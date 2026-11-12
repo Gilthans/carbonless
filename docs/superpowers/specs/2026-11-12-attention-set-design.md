@@ -38,12 +38,6 @@ design replaces it: the turn moves only on explicit acts.
 - Inside carbonless, every hand-off shows who is next before it's sent,
   pre-filled by the rules and editable (Gerrit's reply dialog).
 - "Waiting on" goes away, replaced by handing the PR to that person.
-- **The set is stored in git and shared through it** (owner, 2026-11-12:
-  "I'd like the attention set to be computed and stored in git. Any change
-  should sync both git and github, but I want us to go towards a shared
-  storage in git"). Every hand-off in carbonless writes to both: a git event
-  and the GitHub acts above. GitHub stays a mirror for people outside
-  carbonless and a source for what they do there.
 
 ## Non-goals
 
@@ -53,6 +47,10 @@ design replaces it: the turn moves only on explicit acts.
   "I don't want to store shared repo settings for now").
 - Changing the per-thread attention set (`src/server/attention.ts`) or the
   bots question (CAR-48).
+- Any carbonless storage for the set. It's computed from GitHub alone.
+  Storing it in git means pushing it so other users can share it, and the
+  owner doesn't want to get into that yet (2026-11-12). It's the direction
+  for later, once sync (CAR-12) exists.
 
 ## Anti-goals (what would make this a failure)
 
@@ -72,12 +70,9 @@ Lessons from GitLab's attention requests (live two days in 2022, removed in
 
 ## The rules
 
-The set is computed per PR from two streams merged in time order: the
-hand-off events stored in git ("Storage in git", below) and GitHub's
-timeline. A git hand-off sets the whole set; GitHub events after it change
-it person by person, by the table below. With no git events, the set is
-GitHub's alone, so PRs nobody handled in carbonless still work. Bots never
-join it, and their events are ignored. Logins compare case-insensitively.
+The set is computed per PR from GitHub facts, the same way for every viewer
+(except for assignees, below). Bots never join it, and their events are
+ignored. Logins compare case-insensitively.
 
 **Events, oldest first** (GitHub's timeline):
 
@@ -218,11 +213,9 @@ in the machine's config (`config.json`, a per-repo map, e.g.
 Home's view settings next to the repo. Until answered, assignees are not
 read either (**call**).
 
-Consequence, accepted: two viewers with different answers can read
-GitHub's assignment events differently. Hand-offs made in carbonless don't
-differ, since the git event carries the set itself; only assignments made
-on github.com do. The answer stays the reviewer's own (owner, 2026-11-09:
-no shared repo settings for now), not stored in git.
+Consequence, accepted: two viewers with different answers can see different
+sets on the same PR. With assignees off, assignment events are ignored for
+that viewer.
 
 Writes never touch an assignee who isn't part of the change on the line.
 Assigning needs triage access: when GitHub refuses, the notice says so
@@ -250,9 +243,8 @@ and the review request still goes out.
 
 ## Constraints
 
-- Principle 3 / GitDB: one new ref per writer per repo ("Storage in git"),
-  measured before it ships. The inbox ref loses an event type.
-- Principle 4: git and GitHub are the shared state; no server.
+- Principle 3 / GitDB: no new refs. The inbox ref loses an event type.
+- Principle 4: GitHub is the only shared state; no server.
 - Principle 5: Next line and Pass to… work at 360px (the picker is the
   existing 85%-tall phone sheet), 40px taps.
 - Principle 6: avatars and icons carry it; reasons live in tooltips.
@@ -262,65 +254,6 @@ and the review request still goes out.
   `docs/product-rules.md` "Writing to GitHub" and CLAUDE.md's list.
 - Loading rule: avatars show a spinner while a repo's facts load, never an
   empty set that reads as "nobody".
-
-## Storage in git
-
-Follows `docs/gitdb-design-principles.md` (cited as GitDB *n*); one
-departure, stated below.
-
-**Ref:** `refs/crb/attention/<writer>` in each repo's cache clone, one per
-person who has handed off a PR in that repo, written only by them (GitDB 3),
-events only (GitDB 5), in the commit format of
-`docs/review-data-storage.md` (empty tree, a human summary line, `v`, `id`,
-`type`, `ts`, `by`, `actor`, `details`; slug identities, compare-and-swap;
-GitDB 6, 7, 8, 13, 19). It is a separate ref from `refs/crb/inbox/<writer>`
-because the fetch pattern differs (GitDB 3's exception): everyone reads
-everyone's attention ref, while the inbox (snooze, notes) is the reviewer's
-own.
-
-**Departure from GitDB 16 (one unit per ref):** the ref spans every PR in
-the repo instead of one ref per PR. Home needs the set of every open PR at
-once; per-PR refs would make each Home refresh fetch one ref per open PR,
-and listing them (`ls-remote`) grow with every PR ever handed off. One ref
-per writer keeps both bounded by the number of people. Reading one PR's set
-folds the writer refs' events for that PR, cached by the tips' OIDs
-(GitDB 17).
-
-**Event:**
-
-| Type | Payload |
-|---|---|
-| `attention-handoff` | `pr` (number), `set`: `[{ login, reason }]` (the full set after the hand-off), `after`: the GitHub time of the newest timeline item read back after the hand-off's GitHub writes, `github`: what was written (requested, withdrawn, assigned, unassigned logins; refusals) |
-
-- **Order:** the fold places a git event at its `after` (GitHub's clock,
-  not the writer's), after any GitHub item with the same time, then by `id`.
-  So the GitHub acts a hand-off made itself (its review, its requests) sit
-  before it and are covered by its `set`, and clock skew between machines
-  can't reorder hand-offs (GitDB 11's deterministic rule).
-- **Write rule**, checked on write and on read (GitDB 18): `by: "human"`;
-  the writer's slug matches `actor`; the actor is the PR's author, or held
-  the set, was requested, reviewed or was assigned on the PR before `after`.
-  An event that fails is skipped by readers.
-- **Fails safe:** git can only take people out through a valid hand-off;
-  the invariant (pending GitHub requests and current assignees are always
-  in) still applies after the fold, so a forged or corrupt event can add or
-  reorder, but can't take a turn from anyone GitHub says has one.
-- **Writing:** the GitHub writes first, then the git event (one local
-  commit, right away; GitDB 10). A GitHub write that fails is recorded in
-  `github` and the `set` still says what the reviewer chose; the notice
-  says GitHub didn't follow.
-
-**Sharing:** the ref is pushed to and fetched from the repo's remote.
-Home lists writers with `git ls-remote <remote> 'refs/crb/attention/*'`
-(names only, GitDB 15) and fetches those refs on each refresh; pushes
-follow the review refs' squash-before-push rules
-(`docs/review-data-storage.md`, "Writing"). **Sync with the remote doesn't
-exist yet (CAR-12)**: see "Open questions".
-
-**Measure (GitDB 22):** before the format is final, simulate a repo with 20
-writers, 5,000 PRs and 6 hand-offs each; record packed size after `git gc`,
-a Home refresh's fetch time with nothing new, and fold time, in
-`docs/review-data-storage.md`.
 
 ## Data
 
@@ -377,11 +310,6 @@ two temporary PRs, since closed:
 - Unit: Next line pre-fill (reviewer, author, approvals, dismissed
   approvals), and the writes a send produces for every row of the Pass to…
   table.
-- Unit: the merged fold of git hand-offs and GitHub events (a hand-off
-  covers its own GitHub acts; a later github.com review changes it; two
-  writers' hand-offs order by `after`; skewed `ts` doesn't reorder), the
-  write rule (a forged writer, an outsider's hand-off, `by` not human: all
-  skipped), and the invariant after a hostile hand-off.
 - Fake gh: timeline events, `requested_reviewers` POST/DELETE, assignee
   writes and refusals.
 - Playwright (desktop and phone): Your turn section and row avatars with
@@ -396,20 +324,7 @@ two temporary PRs, since closed:
 - Timeline window size and query cost.
 - Wording of reasons, within the examples' style.
 
-## Open questions for the owner
-
-1. **Sync doesn't exist yet** (CAR-12): today carbonless pushes no refs.
-   Either the attention ref's push and fetch is built here, as sync's first
-   slice (pushing `refs/crb/attention/*` to the repo's remote, so it's
-   visible to the repo's readers, GitDB 20, with the per-repo off switch
-   the storage doc plans), or the ref stays local until CAR-12 and GitHub
-   is the only shared channel until then.
-
 ## Calls made in this doc (for the owner to check)
-
-- One attention ref per writer per repo, not per PR (departure from GitDB 16).
-- A hand-off is valid in git only from the author or someone involved in
-  the PR; the GitHub invariant still applies after the git fold.
 
 - The author handing off to someone already requested withdraws and
   re-sends the request (they're notified again).
