@@ -19,6 +19,8 @@ export interface AcpScenario {
 	initializeError?: string;
 	/** Writes `NAME=<value>` of this env variable to stderr at start (a leaky agent, CAR-59). */
 	stderrEnv?: string;
+	/** Written to stderr as is at start (a crash's log, CAR-143). */
+	stderr?: string;
 	/**
 	 * Answers to prompts: the first whose `match` is a substring of the
 	 * latest message's text, else the last; by default one "ok". `chunks`
@@ -110,6 +112,17 @@ export function writeAcpScenario(dir: string, s: AcpScenario): string {
 export function releaseAcp(path: string, op: AcpHoldOp): void {
 	const s = JSON.parse(readFileSync(path, "utf8")) as AcpScenario;
 	s.hold = (s.hold ?? []).filter((h) => h !== op);
+	writeFileAtomic(path, JSON.stringify(s, null, "\t"));
+}
+
+/**
+ * Holds `op` calls again after a release(). The fake reads whether to wait
+ * at all from the scenario it started with: only an agent that started
+ * with `op` in `hold` waits for it again.
+ */
+export function holdAcp(path: string, op: AcpHoldOp): void {
+	const s = JSON.parse(readFileSync(path, "utf8")) as AcpScenario;
+	if (!s.hold?.includes(op)) s.hold = [...(s.hold ?? []), op];
 	writeFileAtomic(path, JSON.stringify(s, null, "\t"));
 }
 

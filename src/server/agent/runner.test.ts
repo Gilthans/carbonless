@@ -25,12 +25,18 @@ import {
 	type AgentStatus,
 	JOINED_PREAMBLE,
 } from "../../shared/agent.js";
+import { closeCatFiles } from "../catFile.js";
+import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
-import { type AgentHost, buildAgentHost } from "./host.js";
+import {
+	type AgentHost,
+	buildAgentHost,
+	missingCommitsNotice,
+} from "./host.js";
 import { JoinBroker } from "./join.js";
 import {
 	AgentRunner,
@@ -131,11 +137,14 @@ const facts = (): RunnerFacts => ({
 	}),
 	anchored: async () => null,
 	hunk: async () => null,
+	headBase: async () => origin.shas[0] as string,
 	authorOf: async () => "reviewer",
 	join: async (folds: AgentThreadFold[]) => folds,
 	github: async () => null,
 	views: () => ({ patchsets: [], current: prHead }),
 	checkHead: async () => {},
+	missing: (oids) => missingCommits(cache.path, oids),
+	fetchesHead: () => true,
 });
 
 const dir = () => join(agentsDir(), REVIEW);
@@ -255,8 +264,17 @@ afterEach(async () => {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
-	origin.cleanup();
-	cache.cleanup();
+	// Ref reads keep the clone's cat-file up, and Windows won't remove a
+	// directory a process runs in: closed first, and again until removing
+	// works (a read the closed agent still had out starts one anew).
+	await vi.waitFor(
+		async () => {
+			await closeCatFiles();
+			origin.cleanup();
+			cache.cleanup();
+		},
+		{ timeout: 10_000, interval: 100 },
+	);
 	rmSync(tmp, { recursive: true, force: true });
 	rmSync(agentsDir(), { recursive: true, force: true });
 });
@@ -449,6 +467,33 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("two?", 2);
 		await answered(2);
 		expect(treeHead()).toBe(at);
+	});
+
+	it("a head missing from the cache clone: the spawned agent's next names it, by OID only; all present: no notice (CAR-140)", async () => {
+		await ask("one?", 1);
+		makeRunner().poke();
+		await answered(1);
+		// A head the clone never fetched (force-pushed away).
+		const gone = "f".repeat(40);
+		prHead = gone;
+		await ask("two?", 2);
+		await answered(2);
+		const notices = mcpCalls("next")
+			.map(
+				(e) =>
+					(e.response as { value: { envelope?: { notice?: string } } }).value,
+			)
+			.filter((v) => v.envelope)
+			.map((v) => v.envelope?.notice);
+		expect(notices[0]).toBeUndefined();
+		// After the head-moved notice, which names it too.
+		expect(notices[1]?.split("\n")).toEqual([
+			expect.stringMatching(/^The PR's head moved from /),
+			missingCommitsNotice([[gone, "review.head"]]),
+		]);
+		for (const path of [cache.path, tmp, dir(), mcpUrl]) {
+			expect(notices[1]).not.toContain(path);
+		}
 	});
 
 	it("wake: a question on an idle agent sends one short wake prompt, never the question's text", async () => {
@@ -801,7 +846,7 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		makeRunner().poke();
 		await answered(1);
 		const error = await until((s) => s.state === "error");
-		expect(error.error).toContain(`MY_KEY=${AGENT_ENV_MASK}`);
+		expect(error.stderr).toContain(`MY_KEY=${AGENT_ENV_MASK}`);
 		expect(JSON.stringify(error)).not.toContain(secret);
 		// The stop stored in the thread's ref carries the same tail.
 		expect((await threads())[0]?.messages[1]).toMatchObject({
@@ -809,6 +854,47 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 			error: expect.stringContaining(`MY_KEY=${AGENT_ENV_MASK}`),
 		});
 		expect(JSON.stringify(await threads())).not.toContain(secret);
+		await runner.settled();
+	});
+
+	it("a crash's status carries its stderr apart from the error: the last 40 lines, ANSI stripped, the MCP key masked; a restart clears it (CAR-143)", async () => {
+		const MCP_KEY = "crb-access-key-0123456789abcdef";
+		const lines = Array.from(
+			{ length: 100 },
+			(_, i) => `\u001b[31mline ${i}\u001b[0m <b>bold</b>`,
+		);
+		scenario({
+			crashOnPrompt: true,
+			stderr: `${lines.join("\n")}\n\u001b]0;title\u0007key ${MCP_KEY.slice(0, 7)}\u001b[0m${MCP_KEY.slice(7)}\n`,
+		});
+		await ask("one?", 1);
+		makeRunner({ mcp: () => ({ url: mcpUrl, key: MCP_KEY }) }).poke();
+		await answered(1);
+		const s = await until((x) => x.state === "error");
+		expect(s.error).toBe("exited with code 70");
+		const tail = s.stderr ?? "";
+		const shown = tail.split("\n");
+		expect(shown).toHaveLength(40);
+		expect(shown[0]).toBe("line 61 <b>bold</b>");
+		expect(shown.at(-2)).toBe("line 99 <b>bold</b>");
+		expect(shown.at(-1)).toBe(`key ${AGENT_ENV_MASK}`);
+		expect(tail).not.toContain("\u001b");
+		expect(tail).not.toContain("title");
+		expect(JSON.stringify(s)).not.toContain(MCP_KEY);
+		await runner.settled();
+		// A restart (a new question respawns) clears the old tail.
+		scenario({ hold: ["initialize"] });
+		await store.open({
+			anchor: anchor(2),
+			text: "two?",
+			by: "human",
+			clientId: "c2",
+		});
+		runner.poke();
+		const again = await until((x) => x.state === "starting");
+		expect(again.stderr).toBeUndefined();
+		releaseAcp(scenarioPath, "initialize");
+		await until((x) => x.state !== "starting");
 		await runner.settled();
 	});
 
@@ -955,7 +1041,9 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("why?");
 		makeRunner().poke();
 		const failed = await until((s) => s.state === "error");
-		expect(failed.error).toContain("Not logged in");
+		expect(failed.error).toContain("while starting");
+		expect(failed.error).not.toContain("Not logged in");
+		expect(failed.stderr).toBe("Not logged in");
 		expect(failed.connected).toBeUndefined();
 		await runner.settled();
 		expect((await runner.status()).connected).toBeUndefined();

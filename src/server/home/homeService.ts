@@ -1,12 +1,15 @@
 import type {
 	AnnotationOp,
 	Annotations,
+	Coverage,
 	HomeRow,
 	HomeView,
 	Person,
 	RepoHome,
 } from "../../shared/home.js";
 import { join, shared, waitOn, workOf } from "../activity.js";
+import { clonePath } from "../clone.js";
+import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
 import {
@@ -35,7 +38,7 @@ import {
 	turnOf,
 	turnWithWaiting,
 } from "./sections.js";
-import { StartedReviews } from "./started.js";
+import { prKey, StartedReviews } from "./started.js";
 
 /**
  * Home's state: GitHub's PR facts per view repo (a PR started elsewhere
@@ -121,16 +124,21 @@ function refreshReason(error: unknown): string {
 	return message.replace(/^gh: /, "");
 }
 
-interface StartedSource {
+export interface StartedSource {
 	/**
-	 * Coverage only for the repos `withCoverage` names; `only`: that repo's
-	 * clone alone (StartedReviews.list).
+	 * Coverage only for the PRs `withCoverage` names (`prKey`); `only`: that
+	 * repo's clone alone (StartedReviews.list).
 	 */
 	list(
 		slug: string,
 		withCoverage?: ReadonlySet<string>,
 		only?: string,
 	): Promise<StartedReview[]>;
+	/** The coverage of reviews the last list gave, by id (StartedReviews.coverage). */
+	coverage?(
+		slug: string,
+		reviews: readonly StartedReview[],
+	): Promise<Map<string, Coverage | null>>;
 	/** Forgets what it cached (the test hook's reset). */
 	reset?(): void;
 }
@@ -179,11 +187,14 @@ export interface HomeServiceOptions {
 	now?: () => number;
 	/** The server's gh login; none: one of its own. */
 	viewers?: ViewerCache;
+	/** Compacts the started reviews of merged or closed PRs (CAR-13). */
+	compactions?: Compactions;
 }
 
 export class HomeService {
 	readonly #config: ConfigAccess;
 	readonly #started: StartedSource;
+	readonly #compactions: Compactions;
 	readonly #inbox: InboxStore;
 	readonly #now: () => number;
 	/** The gh login (the server's, shared with every review's open). */
@@ -212,6 +223,7 @@ export class HomeService {
 		this.#config = options.config;
 		this.#viewers = options.viewers ?? new ViewerCache();
 		this.#started = options.started ?? new StartedReviews();
+		this.#compactions = options.compactions ?? new Compactions();
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
 	}
@@ -266,8 +278,14 @@ export class HomeService {
 		this.#viewerError = null;
 		this.lastCost = newCost();
 		this.#started.reset?.();
+		this.#compactions.reset();
 		this.#inbox.reset();
 		for (const listener of this.#onReset) listener();
+	}
+
+	/** Resolves once no compaction it started runs (the test hook's reset waits for it). */
+	compactionsIdle(): Promise<void> {
+		return this.#compactions.idle();
 	}
 
 	/** The repos it keeps facts for (the test hook's state). */
@@ -478,8 +496,10 @@ export class HomeService {
 	/**
 	 * A repo's answer as of now, from its facts, the inbox ref and the
 	 * clock. Its started reviews are listed again on every answer (one
-	 * for-each-ref, snapshots cached): coverage is never staler than the
-	 * progress refs, and a review started since the last read shows at once.
+	 * for-each-ref, coverage kept by the refs' tips): coverage is never
+	 * staler than the progress refs, and a review started since the last
+	 * read shows at once. Coverage is asked only for the PRs it has facts
+	 * of (its rows), never for a review of a PR long merged (CAR-324).
 	 */
 	async #repoView(name: string, state: RepoState): Promise<RepoHome> {
 		const now = this.#now();
@@ -488,7 +508,15 @@ export class HomeService {
 		if (viewer.login) {
 			try {
 				state.started = (
-					await this.#started.list(slug, new Set([name]), name)
+					await this.#started.list(
+						slug,
+						new Set(
+							[...state.facts.values()].map(({ facts: f }) =>
+								prKey(f.owner, f.repo, f.number),
+							),
+						),
+						name,
+					)
 				).filter((s) => `${s.owner}/${s.repo}`.toLowerCase() === name);
 			} catch {
 				// Keep the last list.
@@ -501,6 +529,7 @@ export class HomeService {
 		const rows: HomeRow[] = [];
 		for (const { facts } of state.facts.values()) {
 			const started = state.started.filter((s) => s.number === facts.number);
+			if (facts.state !== "OPEN") this.#compact(started, slug);
 			const row = this.#row(
 				facts,
 				viewer,
@@ -525,6 +554,22 @@ export class HomeService {
 			complete: !landing,
 			progress: state.progress,
 		};
+	}
+
+	/**
+	 * A merged or closed PR's started reviews (GitHub's state, principle 7)
+	 * get their refs compacted, in the background (docs/review-data-storage.md,
+	 * "Compaction"). Never one as of a cutoff: its PR was open then.
+	 */
+	#compact(started: readonly StartedReview[], slug: string): void {
+		for (const s of started) {
+			if (s.asOf !== null || !slug) continue;
+			try {
+				this.#compactions.schedule(clonePath(s.owner, s.repo), s.id, slug);
+			} catch {
+				// Not a clone crb could have made: nothing to compact.
+			}
+		}
 	}
 
 	/**
@@ -625,9 +670,10 @@ export class HomeService {
 				id: s.id,
 				label: s.pinnedHead ? s.pinnedHead.slice(0, 7) : "head",
 				pinnedHead: s.pinnedHead,
-				// Listed before the repo joined the view: none read yet, so
-				// nothing claimed (the next read has it).
-				coverage: s.coverage ?? { done: 0, total: 0, unit: "clusters" },
+				// Not counted (or not asked: listed before the repo joined
+				// the view) shows as such, never as 0 / 0; the next read
+				// tries again (CAR-336).
+				coverage: s.coverage ?? null,
 				lastActedAt: s.lastActedAt,
 				headMoved: pr.headOid !== "" && s.head !== pr.headOid,
 			}));
@@ -789,6 +835,14 @@ export class HomeService {
 	/** The viewer's started reviews as of the last view. */
 	startedReviews(): readonly StartedReview[] {
 		return this.#startedList;
+	}
+
+	/**
+	 * The scan of started reviews Home reads with, for another reader of
+	 * them (the MCP `reviews` tool) to share its memos and coverage cache.
+	 */
+	startedSource(): StartedSource {
+		return this.#started;
 	}
 
 	/**

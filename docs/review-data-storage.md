@@ -112,7 +112,8 @@ refs/crb/lookup/<source>/<key-hash>                               lookup: source
 refs/crb/inbox/<reviewer>                                         one per reviewer per repo: Home's annotations
 ```
 
-- **meta** holds review-level events: created, closed, compacted. Anyone may
+- **meta** holds review-level events: created, closed (parsed, not written:
+  GitHub's state is the truth), compacted. Anyone may
   append. Merging two copies is a plain union.
 - **patchsets/<n>** points at the head commit of the reviewer's patch set `n`,
   and **patchsets/<n>-base** at its merge base. An OID stored in an event
@@ -233,7 +234,7 @@ Initial event types:
 |---|---|---|
 | meta | `review-created` | source name and key; for `github-pr`: owner, repo, PR number and URL, base branch, head branch and head repository |
 | meta | `review-closed` | `merged` or `closed`, merge commit if any |
-| meta | `compacted` | see "Compaction" |
+| any event ref | `compacted` | `from` (the old tip), `commits` (how many it replaced); `by: "auto"`; see "Compaction" |
 | progress | `patchset-started` | patch set number, snapshot id (`revision`), merge base, head; optional, from re-review on: `since` (the patch set it follows, a smaller number), `shape` (`S1`, `S3`, `S4a`, `S4b`, `S4c`, `S5`, `S6`, `S7`), `baseBranch` (GitHub's base branch name then), `interdiff` (`available` or `unavailable`) |
 | progress | `cluster-state` | snapshot id (`patchset`), cluster identity hash, file path, state (`unreviewed`, `reviewed`, `crossed-off`), optional reason for crossed off |
 | progress | `carried` | `from` and `to` (patch set numbers, `from < to`), `rule` (`exact` or `rename`), `states`: a list of `{ key, fromKey, state }`, one per cluster carried under that rule, `state` being `reviewed` or `crossed-off`; `fromKey` is written only when it differs from `key` (absent means equal: the reader fills it in) |
@@ -584,7 +585,7 @@ compare-and-swap). Written by `src/server/home/inbox.ts`.
 - **Size**, measured 2026-10-29: 100 commits (125 events: snoozes, waits,
   notes, wakes over 30 PRs) took 404 KiB loose and 18 KiB packed after
   `git gc`; an append took 14 ms and a cold read of the fold 5 ms. No
-  compaction, as for review refs.
+  compaction: unlike a review, the inbox never ends.
 
 ## Agent threads ref
 
@@ -764,8 +765,9 @@ folded from the origins on read (`startedBy`), never stored.
 
   Well inside the bounds set for it (an append under 100 ms of CPU, a cold
   fold under 200 ms, under 300 KiB packed), so texts stay in commit
-  messages; moving long ones to tree blobs (GitDB 6) is the fallback. No
-  compaction, as for review refs. The 100 seen events add 100 commits' worth
+  messages; moving long ones to tree blobs (GitDB 6) is the fallback. The
+  ref is compacted with the rest of the review once its PR is over
+  ("Compaction"). The 100 seen events add 100 commits' worth
   of git objects (loose size) but little packed.
 
   The review conversation, measured 2026-11-15 (`pnpm tsx
@@ -889,7 +891,15 @@ one (and is no cluster of the snapshot):
   piece's (its removed lines at `removedAt` among the hunk's removed ones,
   its added lines at `addedAt` among the hunk's added ones), as the piece's
   whole mark when they cover it in one state, else as the piece's line
-  marks in each state, `from` naming the hunk's lines they come from.
+  marks in each state, `from` naming the hunk's lines they come from;
+- lines the engine line-carried into the hunk (`linesCarried`, CAR-195) go
+  in entries of their own, always with the piece's `lines`, and the fold
+  keeps them carried on the piece (`linesCarried`, CAR-308): they show the
+  carried badge and, like any line carry, carry nothing further. An entry
+  whose `from` touches any carried line is read as carried whole; one with
+  no `lines` (written before CAR-308) can't say which piece lines are the
+  carry's, so the fold skips it and the piece reads unreviewed until the
+  next read writes the carry again, by lines. No new field.
 
 Written once: once a piece holds anything (the carry, or the reviewer's own
 mark), it is left alone, so every later read writes nothing. **The fold**
@@ -998,8 +1008,8 @@ first piece (`splitAtBlankLines` in `src/server/diff/clusters.ts`, called by
 way, nor are added lock files (`LOCK_FILES`, by name: `pnpm-lock.yaml`,
 `package-lock.json`, `Cargo.lock`, `go.sum` and the like), which stay one
 cluster, so a whole-file mark on one stays one event (see "Measurements").
-Files `.gitattributes` marks `linguist-generated` are cut like any other:
-nothing reads that attribute yet. The pieces carry `Cluster.split` like any other, so a review marked
+Nor, since CAR-322, are added machine-made files (see "Machine-made
+files", below). The pieces carry `Cluster.split` like any other, so a review marked
 before (the whole file one cluster) keeps its marks: the split carry puts a
 whole mark on every piece and line marks on the lines they marked. No new
 event and no new stored field. The since view needs nothing of its own: its
@@ -1011,6 +1021,28 @@ Since every added file is now cut, the two CAR-156 cases below are common
 rather than rare: an older crb unticking a split-carried file (see "Mixed
 versions") leaves the pieces marked, and a file carried whole into a later
 patch set counts as N carried clusters, one per piece, not one.
+
+**Machine-made files.** Since CAR-322 (2026-11-27; owner: "If they are
+generated they should stay one block", then "Let's go back to extension
+based exceptions") an added file whose name (any folder, case-sensitive)
+ends like a machine-made one stays one cluster, as a lock file does
+(`MACHINE_MADE` and `addedCut` in `src/server/diff/clusters.ts`):
+`*.min.js`, `*.min.css`, `*.map`, `*.snap`, `*.svg`, `*.pb.go`,
+`*_pb2.py`, `*.g.dart`, `*.designer.cs` and `*.Designer.cs`, `*.generated.*`. Never a
+Markdown file, whose Rendered view needs its block cut (CAR-167). By
+name, not by `.gitattributes`' `linguist-generated`: a name gives every
+machine the same clusters, with no git call and no git version to
+depend on. Its cluster's key is salted (`WHOLE_SALT`, the `salt` of
+`clusterKeys`), so it is not the key the whole file had before CAR-235:
+**nothing is carried**. Any mark on it from before CAR-322 (whole,
+before CAR-235; on its pieces, under CAR-235) reads unreviewed once,
+never more reviewed. The other way round, an older crb reads marks made
+on the salted key as unreviewed (it cuts the file and knows no such key),
+and the split carry is untouched (no new event, no new stored field).
+Lock files keep their key (never cut, nothing to drop). `ENGINE_VERSION`
+went to 9 so no cached comparison names the pieces' keys. A file that
+later joins or leaves the list changes key the same way: treat a change
+to the list as a key change, and say so in the release.
 
 **Mixed versions.** Once progress refs sync, an older crb that unticks the
 whole hunk (its key still a cluster there) leaves pieces already
@@ -1062,7 +1094,16 @@ read forever, would spread the old cut through every reader of states.
 4. Cache the parsed events in memory, keyed by the ref and its tip OID
    (`RefStore.readEvents`, a bounded map). A commit's history never changes,
    so an unchanged tip skips `git log`; folding the cached events again is
-   cheap.
+   cheap. The tip itself is asked of the clone's shared `git cat-file
+   --batch` (`readRef`, `src/server/catFile.ts`), no process per read: a
+   page reads its progress ref many times, and a `git rev-parse` each cost
+   ~90 ms on Windows (CAR-320). crb reads git data only through git's CLI,
+   never git's own files (CAR-326; `src/server/gitFiles.test.ts` fails on
+   code that names them). git resolves a ref afresh on every line the
+   process reads (the loose ref, then `packed-refs`, rechecked by stat), so
+   nothing is cached and a write by anyone shows at once. A ref whose
+   object the clone lacks reads as no ref (git answers "missing" for both):
+   its review reads as empty, never as more coverage.
 5. A caller that reads many refs at once (Home's started-reviews scan,
    `StartedReviews.list`) never starts a git per ref: one `git for-each-ref`
    lists the tips it needs (`RefStore.tips`), and the tips that moved since
@@ -1072,10 +1113,37 @@ read forever, would spread the old cut through every reader of states.
    The scan keeps each review's summary and coverage keyed by its meta and
    progress tips (an unreadable review too, as not started), so a load where
    nothing moved costs one `for-each-ref` per clone, however many reviews
-   were started (CAR-307). A meta ref merged from two copies may hold two
+   were started (CAR-307). Not even that while no crb write touched the
+   clone (CAR-326): every ref update crb makes (`RefStore.transaction`, in
+   the server and the CLI alike) rewrites the clone's stamp, before the
+   update and after it, a file crb owns outside git
+   (`<cache>/carbonless/ref-stamps/`, `src/server/review/refStamp.ts`; a
+   write another program holds is tried again, a final failure logged), and
+   a scan lists a clone's refs again only when its stamp changed, or 5
+   minutes passed (a write that never stamped: a hand-run `git update-ref`).
+   The stamp also carries the process's own count of its writes to that
+   clone, so the server's own writes (an unmark included) show on its next
+   Home load even when no stamp file can be written: Home never reads
+   higher than the refs say. Stamps untouched for 30 days are dropped. A
+   warm Home load with nothing written starts no git at all, however many
+   clones; a cold one (after a restart) a `for-each-ref` and a `git log`
+   per clone. A meta ref merged from two copies may hold two
    `review-created` events; every reader takes the earliest by `(ts, id)`
-   (`reviewCreated`), whatever order it read the commits in. It needs no invalidation: a write by
-   another tab, the crb CLI or a fetch moves a tip, and the next scan sees it.
+   (`reviewCreated`), whatever order it read the commits in. A write by
+   another tab or the crb CLI stamps the clone and moves a tip, and the
+   next scan sees it; a future fetch of `refs/crb` (CAR-12) must stamp too.
+   It must also fetch every ref's commits: a ref whose commit the clone
+   lacks reads as no ref (a patch-set pin as no pin), not as an error.
+6. Opening a review by id when the server doesn't hold it (`/r/<id>` after
+   a restart, `findReviewById`) reads the clone its hint names
+   (`<cache>/carbonless/review-clones/<id>`, written when a review opens
+   and when a scan finds it): its meta ref through that clone's shared
+   `cat-file`, the one the open goes on to use, so no git per clone. A
+   missing or wrong hint costs the old scan, a `for-each-ref` per clone,
+   and leaves the right hint behind. Hints untouched for 30 days are
+   dropped (that review's next lookup scans once). crb's flows are checked
+   to open no file inside a git directory (`src/server/gitFilesSpy.test.ts`,
+   an fs spy; `gitFiles.test.ts` greps as a backstop).
 
 This is the same idea as git's `cat_sort_uniq` notes merge (concatenate, sort,
 drop duplicates), applied to the commit graph: the set of events is the union of
@@ -1116,7 +1184,11 @@ written atomically on every open after the previous value was read into
 `SessionInfo.lastSeen`; `src/server/seen.ts`). It is UI state, private to the
 instance: it lets the page say what is new since the reviewer last looked
 before any patch set exists, and it never affects folding or coverage. An
-unreadable or malformed file reads as none.
+unreadable or malformed file reads as none. crb serve deletes the notes of
+reviews no clone in the cache holds anymore, written over a day ago (one
+`git for-each-ref` per clone; nothing is deleted when a folder of clones or
+a clone can't be listed, or the cache has no clone at all:
+`src/server/diskCaches.ts`, CAR-338).
 
 ## Sync with the remote
 
@@ -1154,19 +1226,94 @@ compare-and-swap, no push. The format below stays ready for sync.
 
 ## Compaction
 
-When a review's PR is merged or closed, compaction can rewrite each of its refs
-to a single commit holding every event (deduplicated and sorted), so `git gc`
-can drop the old commits. Rules:
+Built 2026-11-27 (CAR-13). Once GitHub says a review's PR is merged or closed
+(its state, never history's shape: principle 7), crb rewrites each of the
+review's event refs that holds more than one commit (`meta`, and each
+reviewer's `progress` and `agent/threads`; never a patch set's pins, never
+the lookup ref) to a single root commit holding every event line of its
+history (`src/server/review/compact.ts`). The old commits become
+unreachable, so a later prune can drop them.
 
-- No event may be lost. A test compares the folded state and the set of event
-  IDs before and after.
-- A `compacted` event records that it happened. A client that sees a compacted
-  ref on the remote replaces its local copy instead of merging, otherwise the old
-  history comes back.
-- Pushing a compacted ref needs `--force-with-lease`.
+- **When.** On opening a started review of a PR that is over (`Session`,
+  in the background after the open's own writes; `close()` waits for it),
+  and when Home lists a started review of a merged or closed PR (once per
+  process per review, one review at a time, off the request path; the
+  test hook's reset waits for one under way). The two share one run when
+  they ask at once. A compacted ref with nothing new is left alone (its tip
+  has no parent: one `for-each-ref` tells). A write after compaction (marks
+  on a merged PR stay possible) lands on top as usual; the ref is compacted
+  again only once `RECOMPACT_AFTER` (20) commits sit on its compacted root,
+  since each compaction leaves a full copy of the history unreachable until
+  a prune, and reviewers often finish a review after the merge.
+- **No event lost, no fold changed.** The compacted commit carries the
+  event lines over verbatim (every line past a message's summary line that
+  starts with `{`, trimmed: all `parseEventLines` can read; anything else
+  in a message, which no reader reads, is not kept), in the order readers read them now (`git log
+  --reverse`, the summary line of each message skipped, as `parseEventLines`
+  does), dropping only exact duplicate lines. Lines this version can't read
+  (a newer crb's type or version, a malformed line) are kept too, since a
+  later version may read them. *Departure from the first design* ("every
+  event, deduplicated and sorted"): sorting or deduplicating by id could
+  change which of two events with one id a reader keeps, and parsing would
+  drop the unknown ones; keeping the lines and their order makes every fold
+  (coverage, marks, carries, placements, agent threads, the review's
+  metadata) identical by construction. A test folds a review with every
+  kind of event before and after and gets the same state, the same lines
+  in the same order; another reads Home's started summary (coverage, last
+  action) and MCP's listing before and after.
+- **Marked.** The commit's last line is a `compacted` event (`by: "auto"`,
+  `from`: the old tip, `commits`: how many it replaced), in every compacted
+  ref, not only `meta`: refs are fetched one by one, so each must say it was
+  rewritten. Readers fold nothing from it; older ones skip it as an unknown
+  type. Its `ts` is when crb compacted, not anyone's activity: nothing that
+  shows or sorts by latest activity (Home's and search's "last acted", MCP's
+  `lastActivity`) counts it (`isActivity`, `events.ts`). Stampers (a new
+  event is stamped after the ref's newest) still see it, which only keeps
+  new events after it. Its summary line says `crb: compacted <n> commits`. The reviewer's
+  refs keep the reviewer as author; `meta`'s is the reviewer whose crb
+  compacted it.
+- **Concurrency.** Each ref is its own compare-and-swap (`update-ref <ref>
+  <new> <old>`): a write that lands while it builds (another tab marking a
+  line) makes it read the new tip and build again, up to 5 tries; a ref
+  that keeps moving is left as it was, never half done. Refs are compacted
+  one by one, not in one transaction: each is consistent on its own.
+- **Sync (CAR-12, not built).** A client that sees a remote ref whose tip
+  holds a `compacted` event replaces its copy of that ref instead of
+  merging (keeping only its own unpushed events, rebuilt on top), otherwise
+  the old history comes back. Pushing a compacted ref needs
+  `--force-with-lease`.
+- **Cost.** One `for-each-ref`, then per ref a `log`, a `commit-tree` and an
+  `update-ref`: the same at 4x the events and with 4x the other reviews in
+  the clone (`compact.test.ts`).
+- **When the old commits go.** Nothing crb runs deletes them: `gc.auto=0`
+  and clone maintenance never prunes (CAR-325). They go on a prune (`git gc
+  --prune=<date>`, `git prune`) or a full repack that drops unreachable
+  objects (`git repack -a -d` without `-k`/`-A`/`--cruft`). Until then
+  compaction saves what a pack holds reachable, not disk. A safe policy
+  (proposed, not built): `git prune --expire=2.weeks.ago`, at most weekly.
+  What makes it safe is the expiry window, not a lock: compaction and every
+  ref write run outside the repo lock, and a commit just built but not yet
+  swapped in is unreachable for that moment, so only objects older than the
+  window may go. crb needs no unreachable object for two weeks (a PR head
+  read by OID is fetched again on every open, and the `compacted` event's
+  `from` is informational). Reflogs keep old tips alive past a prune if a
+  user's global config sets `core.logAllRefUpdates=always`; crb's bare
+  clone writes none otherwise.
+
+Measured 2026-11-27 (git 2.53, a synthetic progress ref, one event per
+commit, random 64-hex cluster keys and snapshot ids):
+
+| Events | Commits | Reachable, packed (`repack -a -d`) | Loose before | After compaction + repack -a -d |
+|---|---|---|---|---|
+| 300 | 300 → 1 | 52.5 KiB → 19.6 KiB | 303 objects, 1.2 MiB | 1 pack, 20 KiB |
+| 1,200 | 1,200 → 1 | 205 KiB → 76 KiB | 1,203 objects, 4.7 MiB | 1 pack, 77 KiB |
+
+Right after compaction the old objects are still all there (one new loose
+commit is added); `git maintenance run --task=loose-objects
+--task=incremental-repack` packs them but keeps them (2 packs, 82 KiB at
+300 events); only the full repack or a prune drops them.
 
 Closed reviews are kept forever, compacted, along with their lookup refs.
-Tracked in `docs/todo.md`.
 
 ## Deferred
 

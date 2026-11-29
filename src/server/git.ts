@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { beginCall } from "./activity.js";
+import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
 
 export class GitError extends Error {}
@@ -16,6 +17,12 @@ export interface RunGitOptions {
 	 * aborted, git isn't started.
 	 */
 	signal?: AbortSignal;
+	/**
+	 * A timed git that stays in crb's session (not detached), so it can
+	 * prompt on the terminal (`crb telemetry on|send`); its timeout kills it
+	 * alone, not its children.
+	 */
+	attached?: boolean;
 }
 
 /**
@@ -123,6 +130,36 @@ function gitCommand(args: readonly string[]): string {
 	return "?";
 }
 
+/**
+ * Starts a git that keeps running (a `cat-file --batch` that answers many
+ * reads, catFile.ts): the same environment as runGit's, counted as a spawn,
+ * but not one of the gits a request waits on (gitChildren), since it
+ * outlives requests on purpose. Killed when crb exits, however it ends.
+ */
+export function spawnLongGit(repoPath: string, args: string[]): ChildProcess {
+	noteSpawn("git", args, `git ${gitCommand(args)}`);
+	const child = spawn("git", ["-C", repoPath, ...args], {
+		env: inheritedEnv(),
+		stdio: ["pipe", "pipe", "pipe"],
+		// No console window flashing up on Windows.
+		windowsHide: true,
+	});
+	long.add(child);
+	child.on("close", () => long.delete(child));
+	child.on("error", () => long.delete(child));
+	if (!killLongOnExit) {
+		killLongOnExit = true;
+		process.on("exit", () => {
+			for (const c of long) c.kill("SIGKILL");
+		});
+	}
+	return child;
+}
+
+/** Long-running gits (spawnLongGit) still alive. */
+const long = new Set<ChildProcess>();
+let killLongOnExit = false;
+
 export async function runGit(
 	repoPath: string,
 	args: string[],
@@ -189,6 +226,7 @@ export function runGitFull(
 					},
 				)
 			: null;
+		noteSpawn("git", args, name);
 		const child = spawn("git", ["-C", repoPath, ...args], {
 			env: { ...inheritedEnv(), ...opts.env },
 			stdio: ["pipe", "pipe", "pipe"],
@@ -196,9 +234,11 @@ export function runGitFull(
 			// children too (a credential helper, an alias, a remote helper).
 			// An untimed one stays in ours and goes with a Ctrl-C; a timed one
 			// is killed when crb exits (killDetachedGits).
-			detached: opts.timeoutMs !== undefined,
+			detached: opts.timeoutMs !== undefined && !opts.attached,
+			// Windows: a detached console child would get a window of its own.
+			windowsHide: true,
 		});
-		if (opts.timeoutMs !== undefined) trackDetached(child);
+		if (opts.timeoutMs !== undefined && !opts.attached) trackDetached(child);
 		running.set(child, args);
 		child.on("close", () => running.delete(child));
 		child.on("error", () => running.delete(child));
@@ -211,7 +251,7 @@ export function runGitFull(
 			timedOut = true;
 			endStep();
 			span?.end({ exit: "killed" }, message);
-			if (opts.timeoutMs !== undefined) killGroup(child);
+			if (opts.timeoutMs !== undefined && !opts.attached) killGroup(child);
 			else child.kill("SIGKILL");
 			child.stdout.destroy();
 			child.stderr.destroy();

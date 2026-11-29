@@ -1,16 +1,36 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
+import { seedStartedReviews } from "../../../test/started-seed";
 import type { Snapshot } from "../../shared/types.js";
-import { ensureClone, ensureRepoInit, fetchPr } from "../clone.js";
-import { buildSnapshot } from "../diff/snapshot.js";
+import { clonePath, ensureClone, ensureRepoInit, fetchPr } from "../clone.js";
+import { buildSnapshot, clearSnapshotCaches } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
+import { listJoinable } from "../mcp/reviews.js";
+import { cacheDir } from "../paths.js";
+import { compactReview } from "../review/compact.js";
+import { newEvent } from "../review/events.js";
+import { refsChanged } from "../review/refStamp.js";
 import { RefStore } from "../review/refStore.js";
 import { ReviewService } from "../review/reviews.js";
-import { StartedReviews } from "./started.js";
+import type { BuildInfo } from "../version.js";
+import type { StartedReview } from "./facts.js";
+import { buildKey, StartedReviews, TRUST_MS } from "./started.js";
+
+/** src/server, for a child process that imports crb's own modules. */
+const SRC = join(import.meta.dirname, "..");
 
 // Each fake gh call is a node process, and the scaling test starts 32
 // reviews through them: give a loaded machine time.
@@ -22,6 +42,13 @@ vi.mock("../git.js", async (importOriginal) => {
 	return { ...git, runGit: vi.fn(git.runGit) };
 });
 const gits = vi.mocked(runGit);
+
+/** The build the scanners count as (a clean one: its coverage is kept on disk). */
+const BUILD_A: BuildInfo = { version: "9.9.9-rc.1", commit: "a".repeat(40) };
+
+/** The PR keys Home asks coverage for: acme/widget's PRs `numbers`. */
+const prs = (...numbers: number[]) =>
+	new Set(numbers.map((n) => `acme/widget#${n}`));
 
 const PR = {
 	owner: "acme",
@@ -38,12 +65,13 @@ describe("StartedReviews", () => {
 	let reviews: ReviewService;
 	let snap: Snapshot;
 	let builds: number;
-	const scanner = () =>
+	const scanner = (buildInfo: BuildInfo = BUILD_A) =>
 		new StartedReviews({
 			build: (...args) => {
 				builds++;
 				return buildSnapshot(...args);
 			},
+			buildInfo,
 		});
 
 	beforeEach(async () => {
@@ -94,6 +122,51 @@ describe("StartedReviews", () => {
 		expect(Date.parse(started?.lastActedAt ?? "")).toBeGreaterThanOrEqual(
 			before - 5,
 		);
+	});
+
+	it("reads the same after compaction: summary, last action, coverage, and MCP's listing (CAR-13)", async () => {
+		const id = await reviews.findOrCreateReview(PR, "octo");
+		const [first, second] = keys();
+		for (const key of [first, second, first]) {
+			await reviews.recordStates(id, "octo", snap, [
+				{ key: key as string, state: "reviewed" },
+			]);
+		}
+		const mcp = (list: StartedReview[]) =>
+			listJoinable(
+				{
+					open: () => [],
+					viewer: async () => "octo",
+					started: async () => list,
+					coverage: async (_slug, reviews) =>
+						new Map(reviews.map((r) => [r.id, r.coverage ?? null])),
+					cached: () => undefined,
+					acpConfigured: async () => false,
+					spawned: () => false,
+					joinedOnDisk: () => false,
+				},
+				"http://crb.test",
+			);
+		const before = await scanner().list("octo");
+		const mcpBefore = await mcp(before);
+		expect(before).toHaveLength(1);
+		// Compacted a week later: the marker is dated then, which is not
+		// the reviewer acting.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + 7 * 24 * 3_600_000);
+		try {
+			const done = await compactReview(
+				new RefStore(clonePath("acme", "widget")),
+				id,
+				"octo",
+			);
+			expect(done.compacted.length).toBeGreaterThan(0);
+		} finally {
+			vi.useRealTimers();
+		}
+		const after = await scanner().list("octo");
+		expect(after).toEqual(before);
+		expect(await mcp(after)).toEqual(mcpBefore);
 	});
 
 	it("asked for one repo, scans only that repo's clone", async () => {
@@ -151,15 +224,20 @@ describe("StartedReviews", () => {
 		]);
 	});
 
-	it("reads coverage only for the repos asked: none for one outside the view", async () => {
+	it("reads coverage only for the PRs asked: none for one with no row (CAR-324)", async () => {
 		const id = await reviews.findOrCreateReview(PR, "octo");
 		await reviews.recordStates(id, "octo", snap, [
 			{ key: keys()[0] as string, state: "reviewed" },
 		]);
-		const [outside] = await scanner().list("octo", new Set(["acme/api"]));
-		expect(outside).toMatchObject({ id, coverage: null });
+		const [outside] = await scanner().list("octo", new Set(["acme/api#12"]));
+		expect(outside).toMatchObject({ id });
+		expect(outside && "coverage" in outside).toBe(false);
+		// Another PR of the same repo (its row shown, this one's not).
+		const [otherPr] = await scanner().list("octo", prs(13));
+		expect(otherPr).toMatchObject({ id });
+		expect(otherPr && "coverage" in otherPr).toBe(false);
 		expect(builds).toBe(0);
-		const [inView] = await scanner().list("octo", new Set(["acme/widget"]));
+		const [inView] = await scanner().list("octo", prs(12));
 		expect(inView?.coverage?.done).toBeGreaterThan(0);
 	});
 
@@ -244,42 +322,45 @@ describe("StartedReviews", () => {
 		const warm32 = await homeScan(many);
 		expect(cold32.list).toHaveLength(32);
 		expect(warm32.list).toHaveLength(32);
-		// One clone: a for-each-ref, and a git log only when tips moved.
+		// One clone: a for-each-ref, and a git log only when tips moved;
+		// nothing written since: no git at all (CAR-326).
 		expect(cold32.count).toBe(cold8.count);
 		expect(warm32.count).toBe(warm8.count);
-		expect(warm32.count).toBe(1);
+		expect(warm32.count).toBe(0);
 		expect(cold32.count).toBe(2);
 	});
 
 	it("a repo's scan with coverage reads no git again while nothing moved", async () => {
 		await startMany(100, 4);
 		const s = scanner();
-		const cold = await s.list("octo", new Set(["acme/widget"]));
+		const cold = await s.list("octo", prs(100, 101, 102, 103));
 		expect(cold.every((r) => (r.coverage?.done ?? 0) > 0)).toBe(true);
 		gits.mockClear();
-		const warm = await s.list("octo", new Set(["acme/widget"]), "acme/widget");
-		expect(gits.mock.calls.length).toBe(1);
+		const warm = await s.list("octo", prs(100, 101, 102, 103), "acme/widget");
+		expect(gits.mock.calls.length).toBe(0);
 		expect(warm).toEqual(cold);
 	});
 
 	/** A scanner whose snapshots are `snap`, built without git. */
 	const gitless = (build: () => Promise<Snapshot> = async () => snap) =>
-		new StartedReviews({ build });
+		new StartedReviews({ build, buildInfo: BUILD_A });
 
 	it("Home's view, then its repo's read on the same scanner: coverage with one git log", async () => {
 		await startMany(100, 3);
 		const s = gitless();
 		const listed = await s.list("octo", new Set());
-		expect(listed.map((r) => r.coverage)).toEqual([null, null, null]);
+		// Not asked: no coverage at all, told apart from not counted (null).
+		expect(listed.map((r) => "coverage" in r)).toEqual([false, false, false]);
 		gits.mockClear();
-		const repo = await s.list("octo", new Set(["acme/widget"]), "acme/widget");
+		const repo = await s.list("octo", prs(100, 101, 102), "acme/widget");
 		expect(repo).toHaveLength(3);
 		expect(repo.every((r) => (r.coverage?.done ?? 0) > 0)).toBe(true);
-		// The for-each-ref, and one git log of the three progress tips.
-		expect(gits.mock.calls.length).toBe(2);
-		gits.mockClear();
-		await s.list("octo", new Set(["acme/widget"]), "acme/widget");
+		// No for-each-ref (nothing written since the view's), one git log of
+		// the three progress tips.
 		expect(gits.mock.calls.length).toBe(1);
+		gits.mockClear();
+		await s.list("octo", prs(100, 101, 102), "acme/widget");
+		expect(gits.mock.calls.length).toBe(0);
 	});
 
 	it("coverage that couldn't be read is tried again from the kept events, no git log", async () => {
@@ -293,11 +374,12 @@ describe("StartedReviews", () => {
 			return snap;
 		});
 		const [first] = await s.list("octo");
-		expect(first?.coverage).toEqual({ done: 0, total: 0, unit: "clusters" });
+		// Not counted (null), never a count of nothing (CAR-336, principle 8).
+		expect(first?.coverage).toBeNull();
 		gits.mockClear();
 		const [again] = await s.list("octo");
 		expect(again?.coverage?.done).toBeGreaterThan(0);
-		expect(gits.mock.calls.length).toBe(1);
+		expect(gits.mock.calls.length).toBe(0);
 	});
 
 	it("a review with a broken history is skipped once, not read again while its tips stay", async () => {
@@ -330,7 +412,7 @@ describe("StartedReviews", () => {
 		expect(errors).toHaveBeenCalledTimes(1);
 		gits.mockClear();
 		expect(await s.list("octo", new Set())).toHaveLength(1);
-		expect(gits.mock.calls.length).toBe(1);
+		expect(gits.mock.calls.length).toBe(0);
 		expect(errors).toHaveBeenCalledTimes(1);
 		errors.mockRestore();
 	});
@@ -355,14 +437,448 @@ describe("StartedReviews", () => {
 		expect(Date.parse(next?.lastActedAt ?? "")).toBeGreaterThanOrEqual(
 			Date.parse(first?.lastActedAt ?? ""),
 		);
-		// Removed (its refs deleted): gone at once.
+		// Removed (its refs deleted, a write that says so): gone at once.
 		const repo = await ensureClone("acme", "widget");
 		execFileSync(
 			"git",
 			["update-ref", "-d", `refs/crb/reviews/${id}/reviewers/octo/progress`],
 			{ cwd: repo, env: testGitEnv() },
 		);
+		await refsChanged(repo);
 		expect(await s.list("octo")).toEqual([]);
+	});
+
+	it("a write by another process (the crb CLI) shows on the next scan, with no git while none came", async () => {
+		await startMany(100, 1);
+		const s = scanner();
+		const [before] = await s.list("octo", new Set());
+		gits.mockClear();
+		expect(await s.list("octo", new Set())).toHaveLength(1);
+		expect(gits.mock.calls.length).toBe(0);
+		// Another process, as the crb CLI writes: its own RefStore.
+		const repo = await ensureClone("acme", "widget");
+		const script = [
+			`import { RefStore } from ${JSON.stringify(pathToFileURL(join(SRC, "review/refStore.ts")).href)};`,
+			`import { ReviewService } from ${JSON.stringify(pathToFileURL(join(SRC, "review/reviews.ts")).href)};`,
+			// Its cat-file needs no closing: unreferenced, it ends with the process.
+			`const reviews = new ReviewService(new RefStore(${JSON.stringify(repo)}));`,
+			`const id = await reviews.findOrCreateReview(${JSON.stringify({ ...PR, number: 300, url: `${PR.url}300` })}, "octo");`,
+			`await reviews.recordStates(id, "octo", ${JSON.stringify(snap)}, [{ key: ${JSON.stringify(keys()[0])}, state: "reviewed" }]);`,
+		].join("\n");
+		execFileSync(
+			process.execPath,
+			["--import", "tsx", "--input-type=module", "-e", script],
+			{
+				env: { ...process.env, ...testGitEnv() },
+				stdio: "pipe",
+			},
+		);
+		const after = await s.list("octo", new Set());
+		expect(after.map((r) => r.number).sort()).toEqual([100, 300]);
+		expect(after.find((r) => r.number === 100)).toEqual(before);
+	});
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"an unmark this server made shows on the next scan even when no stamp file can be written: Home never reads higher than the truth",
+		async () => {
+			const id = await reviews.findOrCreateReview(PR, "octo");
+			const [a, b] = keys();
+			await reviews.recordStates(id, "octo", snap, [
+				{ key: a as string, state: "reviewed" },
+				{ key: b as string, state: "reviewed" },
+			]);
+			const s = scanner();
+			const [both] = await s.list("octo", prs(12));
+			const stamps = join(cacheDir(), "ref-stamps");
+			const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+			chmodSync(stamps, 0o555);
+			try {
+				await reviews.recordStates(id, "octo", snap, [
+					{ key: b as string, state: "unreviewed" },
+				]);
+				const [one] = await s.list("octo", prs(12));
+				expect(one?.coverage?.done).toBeLessThan(both?.coverage?.done ?? 0);
+				expect(errors).toHaveBeenCalled();
+			} finally {
+				chmodSync(stamps, 0o755);
+				errors.mockRestore();
+			}
+		},
+	);
+
+	it("a ref written past crb (no stamp) shows once TRUST_MS has passed", async () => {
+		await startMany(100, 1);
+		let now = 1_000_000;
+		const s = new StartedReviews({ build: buildSnapshot, now: () => now });
+		expect(await s.list("octo", new Set())).toHaveLength(1);
+		const repo = await ensureClone("acme", "widget");
+		const [only] = await s.list("octo", new Set());
+		execFileSync(
+			"git",
+			[
+				"update-ref",
+				"-d",
+				`refs/crb/reviews/${only?.id}/reviewers/octo/progress`,
+			],
+			{ cwd: repo, env: testGitEnv() },
+		);
+		now += TRUST_MS - 1;
+		expect(await s.list("octo", new Set())).toHaveLength(1);
+		now += 1;
+		expect(await s.list("octo", new Set())).toEqual([]);
+	});
+
+	it("Home's scan with nothing written starts no git, with 8 clones as with 2", async () => {
+		await startMany(100, 1);
+		const source = await ensureClone("acme", "widget");
+		/** `n` more clones, each holding the same started review. */
+		const clones = async (from: number, n: number) => {
+			for (let i = from; i < from + n; i++) {
+				const repo = await ensureRepoInit("acme", `clone${i}`);
+				execFileSync(
+					"git",
+					["fetch", "--quiet", source, "refs/crb/*:refs/crb/*", "HEAD"],
+					{ cwd: repo, env: testGitEnv() },
+				);
+			}
+		};
+		const measure = async () => {
+			const s = gitless();
+			const cold = await homeScan(s);
+			const warm = await homeScan(s);
+			return { cold, warm };
+		};
+		await clones(0, 1);
+		const few = await measure();
+		await clones(1, 6);
+		const many = await measure();
+		expect(few.cold.list).toHaveLength(2);
+		expect(many.cold.list).toHaveLength(8);
+		expect(many.warm.list).toEqual(many.cold.list);
+		// Cold: a for-each-ref and a git log per clone; warm: none.
+		expect(few.cold.count).toBe(4);
+		expect(many.cold.count).toBe(16);
+		expect(few.warm.count).toBe(0);
+		expect(many.warm.count).toBe(0);
+	});
+
+	it("a clone made again never passes for the one listed before", async () => {
+		await startMany(100, 1);
+		const s = gitless();
+		expect(await s.list("octo", new Set())).toHaveLength(1);
+		const repo = await ensureClone("acme", "widget");
+		rmSync(repo, { recursive: true, force: true });
+		execFileSync("git", ["init", "--quiet", "--bare", repo], {
+			env: testGitEnv(),
+		});
+		expect(await s.list("octo", new Set())).toEqual([]);
+	});
+
+	/** `k` started reviews written straight into the clone (PRs from `from`). */
+	const seed = async (from: number, k: number) =>
+		seedStartedReviews(await ensureClone("acme", "widget"), {
+			owner: "acme",
+			repo: "widget",
+			slug: "octo",
+			k,
+			from,
+			base: snap.base,
+		});
+
+	/** A cold scan of the Home repo view, its rows PRs 1..3 (CAR-324). */
+	const repoView = async (s: StartedReviews) => {
+		clearSnapshotCaches();
+		gits.mockClear();
+		builds = 0;
+		const list = await s.list("octo", prs(1, 2, 3), "acme/widget");
+		return { list, count: gits.mock.calls.length, built: builds };
+	};
+
+	it("a cold repo view counts coverage for its rows alone: as many builds and gits with 4x the started reviews (CAR-324)", async () => {
+		await seed(1, 3);
+		await seed(1000, 6);
+		const small = await repoView(scanner());
+		await seed(2000, 18);
+		// Cold again: no coverage kept from the first count.
+		rmSync(join(cacheDir(), "coverage"), { recursive: true, force: true });
+		const large = await repoView(scanner());
+		expect(small.list).toHaveLength(9);
+		expect(large.list).toHaveLength(27);
+		// Only the rows' three reviews have coverage, and only they are built.
+		expect(large.list.filter((r) => r.coverage).map((r) => r.number)).toEqual(
+			expect.arrayContaining([1, 2, 3]),
+		);
+		expect(large.list.filter((r) => r.coverage)).toHaveLength(3);
+		expect(small.built).toBe(3);
+		expect(large.built).toBe(3);
+		expect(large.count).toBe(small.count);
+	});
+
+	it("a restart counts no coverage again while no tip moved; a moved tip is counted again (CAR-324)", async () => {
+		await seed(1, 3);
+		await seed(1000, 24);
+		const first = await repoView(scanner());
+		expect(first.built).toBe(3);
+		// A second server (a restart): nothing in memory, the same refs.
+		const again = await repoView(scanner());
+		expect(again.built).toBe(0);
+		expect(again.list).toEqual(first.list);
+		// The for-each-ref, and the git log of the moved (all, cold) tips.
+		expect(again.count).toBe(2);
+		// A review marked elsewhere: its progress tip moved, it alone is counted.
+		const [one] = first.list.filter((r) => r.number === 1);
+		const store = new RefStore(await ensureClone("acme", "widget"));
+		await store.appendEvent(
+			`refs/crb/reviews/${one?.id}/reviewers/octo/progress`,
+			"crb: one more",
+			newEvent("cluster-state", "octo", {
+				patchset: "x",
+				cluster: "d".repeat(64),
+				path: "seed/f1.txt",
+				state: "reviewed",
+			} as never),
+			"octo",
+		);
+		const moved = await repoView(scanner());
+		expect(moved.built).toBe(1);
+	});
+
+	/** The one coverage file the scans wrote, parsed, with a writer back. */
+	const coverageFile = () => {
+		const dir = join(cacheDir(), "coverage");
+		const [name] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+		const path = join(dir, name as string);
+		return {
+			data: JSON.parse(readFileSync(path, "utf8")),
+			write: (value: unknown) => writeFileSync(path, JSON.stringify(value)),
+			raw: (text: string) => writeFileSync(path, text),
+		};
+	};
+
+	it("a coverage file that can't be trusted is counted again, never believed (principle 2, CAR-324)", async () => {
+		await startMany(1, 1);
+		const truth = await repoView(scanner());
+		const [review] = truth.list;
+		const real = review?.coverage;
+		expect(real?.done).toBeGreaterThan(0);
+		const file = coverageFile();
+		expect(file.data.version).toBe(buildKey(BUILD_A));
+		const entry = file.data.reviews[review?.id as string];
+		const tampered = (reviewsField: unknown, over: object = {}) => ({
+			...file.data,
+			...over,
+			reviews: reviewsField,
+		});
+		const inflated = { ...entry.coverage, done: entry.coverage.total };
+		const cases: [string, () => void][] = [
+			["not JSON", () => file.raw("{not json")],
+			[
+				"another version",
+				() =>
+					file.write(
+						tampered(
+							{ [review?.id as string]: { ...entry, coverage: inflated } },
+							{
+								version: buildKey({ ...BUILD_A, commit: "b".repeat(40) }),
+							},
+						),
+					),
+			],
+			[
+				"another clone",
+				() =>
+					file.write(
+						tampered(
+							{ [review?.id as string]: { ...entry, coverage: inflated } },
+							{ repo: "/elsewhere/acme/widget.git" },
+						),
+					),
+			],
+			[
+				"done over total",
+				() =>
+					file.write(
+						tampered({
+							[review?.id as string]: {
+								...entry,
+								coverage: { ...entry.coverage, done: entry.coverage.total + 1 },
+							},
+						}),
+					),
+			],
+			[
+				"another reviewer",
+				() =>
+					file.write(
+						tampered(
+							{ [review?.id as string]: { ...entry, coverage: inflated } },
+							{ slug: "someone-else" },
+						),
+					),
+			],
+			[
+				"another meta tip",
+				() =>
+					file.write(
+						tampered({
+							[review?.id as string]: {
+								...entry,
+								metaTip: "e".repeat(40),
+								coverage: inflated,
+							},
+						}),
+					),
+			],
+			[
+				"a tip that isn't an OID",
+				() =>
+					file.write(
+						tampered({
+							[review?.id as string]: {
+								...entry,
+								progressTip: ` ${entry.progressTip}`,
+								coverage: inflated,
+							},
+						}),
+					),
+			],
+			[
+				"an unknown unit",
+				() =>
+					file.write(
+						tampered({
+							[review?.id as string]: {
+								...entry,
+								coverage: { ...inflated, unit: "hunks" },
+							},
+						}),
+					),
+			],
+			[
+				"another progress tip",
+				() =>
+					file.write(
+						tampered({
+							[review?.id as string]: {
+								...entry,
+								progressTip: "f".repeat(40),
+								coverage: inflated,
+							},
+						}),
+					),
+			],
+		];
+		for (const [what, spoil] of cases) {
+			spoil();
+			const after = await repoView(scanner());
+			expect(after.built, what).toBe(1);
+			expect(after.list[0]?.coverage, what).toEqual(real);
+		}
+		// Rewritten by the recount: the next restart trusts it again.
+		expect((await repoView(scanner())).built).toBe(0);
+	});
+
+	it("coverage counted by another build is never read: each build keeps its own file (CAR-324)", async () => {
+		await startMany(1, 1);
+		const a = await repoView(scanner());
+		expect(a.built).toBe(1);
+		// The next RC, or a branch instance on the same cache: counted again.
+		const other = { version: "9.9.9-rc.2", commit: "b".repeat(40) };
+		const b = await repoView(scanner(other));
+		expect(b.built).toBe(1);
+		expect(b.list).toEqual(a.list);
+		// Neither overwrote the other's file.
+		const files = readdirSync(join(cacheDir(), "coverage"));
+		expect(files.filter((f) => f.endsWith(".json"))).toHaveLength(2);
+		expect((await repoView(scanner())).built).toBe(0);
+		expect((await repoView(scanner(other))).built).toBe(0);
+	});
+
+	it("a build its commit doesn't name (dirty tree, no git) neither reads nor keeps coverage (CAR-324)", async () => {
+		await startMany(1, 1);
+		await repoView(scanner());
+		for (const commit of [`${"a".repeat(40)}-dirty`, "unknown"]) {
+			const dev = { ...BUILD_A, commit };
+			const first = await repoView(scanner(dev));
+			expect(first.built, commit).toBe(1);
+			expect((await repoView(scanner(dev))).built, commit).toBe(1);
+		}
+		// Only the clean build's file.
+		const files = readdirSync(join(cacheDir(), "coverage"));
+		expect(files).toHaveLength(1);
+	});
+
+	it("coverage files and crashed temp files not written for two weeks are deleted on the first write (CAR-324)", async () => {
+		await startMany(1, 1);
+		const dir = join(cacheDir(), "coverage");
+		mkdirSync(dir, { recursive: true });
+		const old = Date.now() / 1000 - 15 * 24 * 60 * 60;
+		const stale = join(dir, `${"0".repeat(64)}.json`);
+		const crashed = join(dir, `${"1".repeat(64)}.json.x.tmp`);
+		const recent = join(dir, `${"2".repeat(64)}.json`);
+		for (const f of [stale, crashed, recent]) writeFileSync(f, "{}");
+		utimesSync(stale, old, old);
+		utimesSync(crashed, old, old);
+		await repoView(scanner());
+		const left = readdirSync(dir);
+		expect(left).toContain(`${"2".repeat(64)}.json`);
+		expect(left).not.toContain(`${"0".repeat(64)}.json`);
+		expect(left).not.toContain(`${"1".repeat(64)}.json.x.tmp`);
+		expect(left).toHaveLength(2);
+	});
+
+	it("scans side by side count each review once, at most four builds at a time (CAR-324)", async () => {
+		await seed(1, 8);
+		let running = 0;
+		let most = 0;
+		let started = 0;
+		const gate: (() => void)[] = [];
+		const s = gitless(async () => {
+			started++;
+			running++;
+			most = Math.max(most, running);
+			await new Promise<void>((go) => gate.push(go));
+			running--;
+			return snap;
+		});
+		const want = prs(1, 2, 3, 4, 5, 6, 7, 8);
+		const one = s.list("octo", want, "acme/widget");
+		const two = s.list("octo", want, "acme/widget");
+		// Let the builds through as they come, one at a time.
+		while (started < 8 || gate.length > 0) {
+			const go = gate.shift();
+			if (go) go();
+			await new Promise((r) => setImmediate(r));
+		}
+		const [a, b] = await Promise.all([one, two]);
+		expect(started).toBe(8);
+		expect(most).toBeLessThanOrEqual(4);
+		expect(a.filter((r) => r.coverage)).toHaveLength(8);
+		expect(b).toEqual(a);
+	});
+
+	it("the MCP door counts coverage only for the reviews it asks, after a list without (CAR-324)", async () => {
+		await seed(1, 2);
+		await seed(1000, 12);
+		const s = scanner();
+		const listed = await s.list("octo", new Set());
+		expect(listed.every((r) => !("coverage" in r))).toBe(true);
+		expect(builds).toBe(0);
+		const picked = listed.filter((r) => r.number <= 2);
+		gits.mockClear();
+		const coverage = await s.coverage("octo", picked);
+		expect([...coverage.keys()].sort()).toEqual(picked.map((r) => r.id).sort());
+		expect([...coverage.values()].every((c) => c !== null)).toBe(true);
+		expect(builds).toBe(2);
+		// One git log of the two progress tips; the builds' own gits beside.
+		const logs = gits.mock.calls.filter((c) => c[1]?.includes("log"));
+		expect(logs).toHaveLength(1);
+		// A restart: from disk, no build.
+		const cold = scanner();
+		await cold.list("octo", new Set());
+		builds = 0;
+		expect(await cold.coverage("octo", picked)).toEqual(coverage);
+		expect(builds).toBe(0);
 	});
 
 	it("a reviewer who acted nowhere started nothing", async () => {

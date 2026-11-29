@@ -471,6 +471,12 @@ describe("summarize", () => {
 	});
 });
 
+/** The run directories in `root` (not the size memo, `.sizes.json`). */
+const runsIn = (root: string) =>
+	readdirSync(root)
+		.filter((n) => !n.startsWith("."))
+		.sort();
+
 describe("the run directory", () => {
 	it("prunes runs older than 7 days and keeps newer ones", () => {
 		const root = tempDir();
@@ -484,8 +490,101 @@ describe("the run directory", () => {
 			utimesSync(join(root, name), t, t);
 		}
 		expect(pruneRuns(root, now)).toEqual(["old"]);
-		expect(readdirSync(root)).toEqual(["new"]);
+		expect(runsIn(root)).toEqual(["new"]);
 		expect(pruneRuns(join(root, "missing"), now)).toEqual([]);
+	});
+
+	it("caps the runs' total size: the oldest go first, a run written to lately stays (CAR-338)", () => {
+		const root = tempDir();
+		const now = Date.now();
+		const kb = "x".repeat(1024);
+		// Ten runs of 10 KB each, a day apart (none past the age limit);
+		// "r0" is the oldest by its directory but had a file written now.
+		for (let i = 0; i < 10; i++) {
+			const dir = join(root, `r${i}`);
+			mkdirSync(dir);
+			const file = join(dir, "spans.jsonl");
+			writeFileSync(file, kb.repeat(10));
+			const t = (now - (10 - i) * 3_600_000 * 2) / 1000;
+			utimesSync(file, t, t);
+			utimesSync(dir, t, t);
+		}
+		utimesSync(join(root, "r0", "spans.jsonl"), now / 1000, now / 1000);
+		const gone = pruneRuns(root, now, KEEP_MS, 45 * 1024);
+		// 100 KB down to at most 45: r1..r6 go (the oldest but r0), r0 stays.
+		expect(gone.sort()).toEqual(["r1", "r2", "r3", "r4", "r5", "r6"]);
+		expect(runsIn(root)).toEqual(["r0", "r7", "r8", "r9"]);
+		// The finished runs' sizes are kept for the next prune; a memo that
+		// can't be read is only walked again.
+		expect(readdirSync(root)).toContain(".sizes.json");
+		writeFileSync(join(root, ".sizes.json"), "{oops");
+		expect(pruneRuns(root, now, KEEP_MS, 30 * 1024)).toEqual(["r7"]);
+		expect(runsIn(root)).toEqual(["r0", "r8", "r9"]);
+	});
+
+	it("a run's remembered size is used once it has been still for a day; a younger one is walked (CAR-338)", () => {
+		const root = tempDir();
+		const now = Date.now();
+		const run = (name: string, ageMs: number) => {
+			const dir = join(root, name);
+			mkdirSync(dir);
+			writeFileSync(join(dir, "a.jsonl"), "x".repeat(1000));
+			const t = (now - ageMs) / 1000;
+			utimesSync(join(dir, "a.jsonl"), t, t);
+			utimesSync(dir, t, t);
+		};
+		run("old", 2 * 24 * 3_600_000);
+		// Still for 2 hours (a hold, say): may write again, never remembered.
+		run("paused", 2 * 3_600_000);
+		expect(pruneRuns(root, now, KEEP_MS, 10_000)).toEqual([]);
+		const memo = JSON.parse(readFileSync(join(root, ".sizes.json"), "utf8"));
+		expect(memo.old).toMatchObject({ size: 1000 });
+		expect(memo.paused).toBeUndefined();
+		// Remembered as 1 MB: the cap now drops it with no walk of its files.
+		memo.old.size = 1_000_000;
+		writeFileSync(join(root, ".sizes.json"), JSON.stringify(memo));
+		expect(pruneRuns(root, now, KEEP_MS, 10_000)).toEqual(["old"]);
+	});
+
+	it("removes a memo write a killed runner left, once a day old (CAR-338)", () => {
+		const root = tempDir();
+		const now = Date.now();
+		const stale = join(root, ".sizes.json.123.tmp");
+		const fresh = join(root, ".sizes.json.456.tmp");
+		writeFileSync(stale, "{");
+		writeFileSync(fresh, "{");
+		const t = (now - 2 * 24 * 3_600_000) / 1000;
+		utimesSync(stale, t, t);
+		pruneRuns(root, now);
+		expect(readdirSync(root).sort()).toEqual([
+			".sizes.json",
+			".sizes.json.456.tmp",
+		]);
+	});
+
+	it("bounds the total however many runs pile up (CAR-338)", () => {
+		const root = tempDir();
+		const now = Date.now();
+		for (let i = 0; i < 200; i++) {
+			const dir = join(root, `run${String(i).padStart(3, "0")}`);
+			mkdirSync(join(dir, "sub"), { recursive: true });
+			writeFileSync(join(dir, "a.jsonl"), "x".repeat(500));
+			writeFileSync(join(dir, "sub", "b.jsonl"), "x".repeat(500));
+			const t = (now - 2 * 3_600_000 - (200 - i) * 1000) / 1000;
+			for (const p of [
+				join(dir, "a.jsonl"),
+				join(dir, "sub", "b.jsonl"),
+				join(dir, "sub"),
+				dir,
+			]) {
+				utimesSync(p, t, t);
+			}
+		}
+		pruneRuns(root, now, KEEP_MS, 20_000);
+		const left = runsIn(root);
+		expect(left).toHaveLength(20);
+		// The newest ones.
+		expect(left[0]).toBe("run180");
 	});
 
 	it("is made once in the main process and passed down; CRB_TEST_TRACES=0 turns it off", () => {

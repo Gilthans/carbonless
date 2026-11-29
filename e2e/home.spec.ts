@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
+import { newEvent, serializeCommitMessage } from "../src/server/review/events";
+import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
 import { bumpHomePr, homePr, release } from "../test/fake-gh/scenario";
+import { testGitEnv } from "../test/git-fixture";
 import {
 	expectNoPageOverflow,
 	fileAction,
@@ -186,10 +189,10 @@ function cutTitles(page: Page): Promise<string[]> {
 }
 
 /** Starts the widget review (one file reviewed) and goes Home. */
-async function startReview(
+async function startReview<C extends { url: string }>(
 	page: Page,
-	startCrb: (arg?: string) => Promise<{ url: string }>,
-) {
+	startCrb: (arg?: string) => Promise<C>,
+): Promise<C> {
 	const crb = await startCrb();
 	await openFiles(page, crb.url, "Lines");
 	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
@@ -263,6 +266,88 @@ test("shows the sections from GitHub, and a started review with its coverage", a
 		"href",
 		new URL(crb.url).pathname,
 	);
+});
+
+test("a started review whose patch set's commits aren't readable shows as not counted, never 0 / 0 (CAR-336)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await setup(workdir, pr, { widgetInView: true });
+	const crb = await startReview(page, startCrb);
+	// A second patch set on commits crb's clone doesn't have.
+	const clone = crb.cloneOf(OWNER_REPO);
+	const git = (args: string[], input?: string) =>
+		execFileSync("git", args, {
+			cwd: clone,
+			input,
+			encoding: "utf8",
+			env: {
+				...testGitEnv(),
+				GIT_AUTHOR_NAME: "octo",
+				GIT_AUTHOR_EMAIL: "octo@crb",
+				GIT_COMMITTER_NAME: "crb",
+				GIT_COMMITTER_EMAIL: "crb@crb",
+			},
+		}).trim();
+	const progressRef = () =>
+		git([
+			"for-each-ref",
+			"--format=%(refname)",
+			"refs/crb/reviews/*/reviewers/*/progress",
+		]);
+	// The mark's save lands after the page shows it: wait for it, so no
+	// write of crb's races the one below.
+	await expect
+		.poll(() => {
+			const ref = progressRef();
+			return ref && git(["log", "--format=%B", ref]);
+		})
+		.toContain('"state":"reviewed"');
+	const ref = progressRef();
+	const slug = ref.split("/")[5] as string;
+	const missing = "f".repeat(40);
+	const started = newEvent("patchset-started", slug, {
+		patchset: 2,
+		revision: `${"e".repeat(20)}${missing.slice(0, 20)}`,
+		mergeBase: "e".repeat(40),
+		head: missing,
+		since: 1,
+	});
+	const tree = git(["hash-object", "-w", "-t", "tree", "/dev/null"]);
+	const commit = git(
+		["commit-tree", tree, "-p", ref],
+		serializeCommitMessage("crb: started PS2", [started]),
+	);
+	git(["update-ref", ref, commit]);
+	// Stamped as crb's own ref writes are (RefStore.transaction), in the
+	// server's cache: its Home lists the refs again at once rather than
+	// trusting an earlier listing for TRUST_MS.
+	const cacheHome = dirname(dirname(dirname(dirname(clone))));
+	const env = process.env.XDG_CACHE_HOME;
+	process.env.XDG_CACHE_HOME = cacheHome;
+	try {
+		await refsChanged(clone);
+	} finally {
+		if (env === undefined) delete process.env.XDG_CACHE_HOME;
+		else process.env.XDG_CACHE_HOME = env;
+	}
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await goHome(page, crb.url);
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	const sign = widget.getByRole("img", { name: "Coverage not counted" });
+	await expect(sign).toBeVisible();
+	await expect(widget).not.toContainText(/\d+ \/ \d+/);
+	await expect(widget.getByRole("img", { name: /reviewed$/ })).toHaveCount(0);
+	await expect(widget.getByRole("status")).toHaveCount(0);
+	// Its tooltip says why, on a tap or keyboard focus as on hover.
+	await sign.focus();
+	await expect(page.locator("[role=tooltip]:not([hidden])")).toHaveText(
+		"Coverage not counted: commits not in crb's clone",
+	);
+	await expectNoPageOverflow(page);
 });
 
 test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({

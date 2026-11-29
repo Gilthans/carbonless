@@ -8,6 +8,7 @@ import type { Cluster, Snapshot } from "../src/shared/types";
 import { homePr } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
+	fileProgress,
 	fileSection,
 	ignoreWhitespace,
 	marksReady,
@@ -947,7 +948,7 @@ test("the since view: a re-indent across an accidental unchanged line of markup 
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });
 
-test("the since view: a re-indent of markup nobody marked in PS1 still counts with the switch on (principle 2)", async ({
+test("the since view: a re-indent of markup nobody marked in PS1, whitespace only against the base too, is left out with the switch on, as in the full diff (CAR-319)", async ({
 	page,
 	pr,
 	startCrb,
@@ -959,18 +960,17 @@ test("the since view: a re-indent of markup nobody marked in PS1 still counts wi
 	await sinceReindent(page, pr, startCrb, { base: 2, ps1: 4, ps2: 6 }, [NOTE]);
 	const bar = progress(page);
 	// The card's lines no interdiff piece shows (PS1's re-indent, never
-	// read) are two orphan pieces of their own (CAR-216); placed among the
-	// interdiff's rows, they also cut PS1's `<Title />` off as a piece.
-	await expect(bar).toContainText("0 / 7 clusters reviewed");
+	// read) are two orphan pieces of their own (CAR-216), placed among the
+	// interdiff's rows.
+	await expect(bar).toContainText("0 / 6 clusters reviewed");
 	await ignoreWhitespace(page, true);
-	// On: the orphan pieces (a re-indent against the base, as the full
-	// diff reads them) are left out, and so is the since piece that only
-	// re-indents base lines PS1 left alone (git kept them, byte-equal at
-	// PS1's depth: nothing to read there, as in the full diff; owner
-	// 2026-11-23); all are the card's one cluster, so the `~` says one.
-	// Its other three since pieces, re-indents of lines PS1 changed and
-	// nobody marked, still count with the note.
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	// On: the card is whitespace only against the base (depth 2 to 6), so
+	// the full diff has nothing to read there, and neither does the since
+	// view: its re-indent pieces, read in PS1 or not, and the orphans are
+	// left out (the card's one cluster: the `~` says one). PS1's
+	// `<Title />` pairs with PS2's on the interdiff, though an orphan row
+	// (the base's) shows that twin too (CAR-340). Only the note counts.
+	await expect(bar).toContainText("0 / 1 cluster reviewed");
 	await expect(
 		page
 			.locator("[data-page-bar]")
@@ -978,17 +978,101 @@ test("the since view: a re-indent of markup nobody marked in PS1 still counts wi
 				'[data-testid="ws-left-out"][aria-label="1 whitespace-only cluster not counted"]',
 			),
 	).toBeVisible();
-	// Nor are the counted ones collapsed: they show, `~` rows open; only
-	// the left-alone piece and the two orphans are whitespace-only rows.
+	// The card's re-indents read quiet: whitespace-only rows; no added row.
 	const cardSection = fileSection(page, CARD);
 	await opened(cardSection);
+	await expect(cardSection.getByTestId("ws-cluster").first()).toBeVisible();
 	await expect(
-		cardSection.locator('[data-testid="diff-line"][data-kind="ws"]').first(),
-	).toBeVisible();
-	await expect(cardSection.getByTestId("ws-cluster")).toHaveCount(3);
+		cardSection.locator('[data-testid="diff-line"][data-kind="add"]'),
+	).toHaveCount(0);
 	// Off: everything counts.
 	await ignoreWhitespace(page, false);
-	await expect(bar).toContainText("0 / 7 clusters reviewed");
+	await expect(bar).toContainText("0 / 6 clusters reviewed");
+	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
+});
+
+test("the since view: a .txt line PS1 only re-indented, nobody marked, re-indented again since is nothing to read with the switch on, as in the full diff (CAR-319)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const notes = "notes.txt";
+	const real = "real.txt";
+	const at = (indent: string) =>
+		text([
+			"Shift report",
+			`${indent}Count from the scanner.`,
+			`${indent}Includes children.`,
+			"End",
+		]);
+	// PS1 only re-indents notes.txt (whitespace only against the base),
+	// left unmarked; real.txt's change is reviewed.
+	const p = await pr({
+		base: { [notes]: at("    "), [real]: note("two", "seven") },
+		files: [
+			{
+				message: "Re-indent, edit",
+				files: { [notes]: at("  "), [real]: note("two!", "seven") },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const realSection = fileSection(page, real);
+	await opened(realSection);
+	await marksReady(page, realSection);
+	await expect(boxes(realSection)).toHaveCount(1);
+	await boxes(realSection).first().click();
+	await expect(header(realSection)).toHaveAttribute("data-finished");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS2 re-indents notes.txt again (still whitespace only against the
+	// base) and edits real.txt for real.
+	p.moveHead({
+		message: "Re-indent again, edit",
+		files: { [notes]: at("   "), [real]: note("two!", "seven!") },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const bar = progress(page);
+	// Off: the re-indent counts with the edit.
+	await expect(bar).toContainText(/0 \/ \d+ clusters reviewed/);
+	await expect(bar).not.toContainText("0 / 1 cluster reviewed");
+	// On: the full diff reads notes.txt as whitespace only, and so does
+	// the since view: only real.txt's edit is left to read.
+	await ignoreWhitespace(page, true);
+	await expect(bar).toContainText("0 / 1 cluster reviewed");
+	await expect(page.getByTestId("to-read")).toHaveText(/(^|\s)1 to read$/);
+	// The `~` says what is left out (the removal since, which owns no
+	// line of PS2's cluster, counts on its own).
+	await expect(
+		page.locator("[data-page-bar]").getByTestId("ws-left-out"),
+	).toHaveAttribute(
+		"aria-label",
+		/^\d+ whitespace-only clusters? not counted$/,
+	);
+	const notesSection = fileSection(page, notes);
+	await opened(notesSection);
+	await expect(notesSection.getByTestId("ws-cluster").first()).toBeVisible();
+	await expect(
+		notesSection.locator('[data-testid="diff-line"][data-kind="add"]'),
+	).toHaveCount(0);
+	await expect(
+		notesSection.locator('[data-testid="diff-line"][data-kind="del"]'),
+	).toHaveCount(0);
+	// Off again: it counts.
+	await ignoreWhitespace(page, false);
+	await expect(bar).not.toContainText("0 / 1 cluster reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });
 
@@ -1303,6 +1387,41 @@ test("an added file is one box per blank-line-ended block; ticking each finishes
 	await expect(bar).toContainText("3 / 3 clusters reviewed");
 	await expect(bar).toContainText("100%");
 	await expect(section.locator("header")).toHaveAttribute("data-finished");
+});
+
+test("an added machine-made file (by name, `.min.js`) is one box, next to an ordinary added file cut in three (CAR-322)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const GENERATED = "dist/app.min.js";
+	const body = addedFixture.files?.[0]?.files[ADDED] as string;
+	await pr({
+		...addedFixture,
+		files: [
+			{
+				message: "Add a file and a minified one",
+				files: {
+					[ADDED]: body,
+					[GENERATED]: body,
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	// 3 pieces of the ordinary file, 1 for the minified one.
+	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	const generated = fileSection(page, GENERATED);
+	await generated.getByRole("button", { name: "Expand file" }).click();
+	await expect(generated.locator("table")).toBeVisible();
+	await expect(boxes(generated)).toHaveCount(1);
+	await boxes(generated).click();
+	await expect(bar).toContainText("1 / 4 clusters reviewed");
+	await expect(generated.locator("header")).toHaveAttribute("data-finished");
+	// The ordinary file's three boxes are the rest of the bar's.
+	await expect(fileProgress(fileSection(page, ADDED))).toContainText("0 / 3");
 });
 
 test("a seam marks where one cluster ends and the next starts, only between two of the same colour; it moves nothing (CAR-235)", async ({

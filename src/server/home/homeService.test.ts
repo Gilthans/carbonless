@@ -6,6 +6,8 @@ import {
 } from "../../../test/home-fixture";
 import type { HomeView, RepoHome, SectionId } from "../../shared/home.js";
 import { composeSections } from "../../shared/homeSections.js";
+import { clonePath } from "../clone.js";
+import { Compactions } from "../review/compact.js";
 import type { StartedReview } from "./facts.js";
 import {
 	configAccess,
@@ -509,9 +511,13 @@ describe("HomeService", () => {
 			now: () => T0,
 		});
 		const view = await refresh(home);
-		// Coverage is asked only for the view's repos: none for the view's
-		// suggestions, its own for a repo's rows.
-		expect(asked.map((s) => [...(s ?? [])])).toEqual([[], ["acme/api"]]);
+		// Coverage is asked only for rows' PRs: none for the view's
+		// suggestions, a repo's own PRs for its rows (CAR-324).
+		const [forView, forRepo] = asked.map((s) => [...(s ?? [])]);
+		expect(asked).toHaveLength(2);
+		expect(forView).toEqual([]);
+		expect(forRepo).toContain("acme/api#3");
+		expect(forRepo?.every((k) => /^acme\/api#\d+$/.test(k))).toBe(true);
 		// The view dialog's suggestions: every started review's repo, newest first.
 		expect(view.startedRepos).toEqual(["other/tool", "acme/api"]);
 		const rows = view.sections.flatMap((s) => s.rows);
@@ -529,6 +535,51 @@ describe("HomeService", () => {
 				lastActedAt: started[1]?.lastActedAt,
 				headMoved: false,
 			},
+		]);
+	});
+
+	it("compacts the started reviews of PRs GitHub says are merged or closed, once each (CAR-13)", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const startedOn = (number: number, asOf: string | null = null) => ({
+			owner: "acme",
+			repo: "api",
+			number,
+			id: `01jb${String(number).padStart(22, "a")}`,
+			pinnedHead: null,
+			head: "3".padStart(40, "0"),
+			asOf,
+			coverage: null,
+			lastActedAt: iso(T0 - H),
+		});
+		const calls: string[] = [];
+		const compactions = new Compactions(async (repoDir, id, actor) => {
+			calls.push(`${repoDir} ${id} ${actor}`);
+			return { compacted: [], skipped: [] };
+		});
+		const home = new HomeService({
+			config: memoryConfig(["acme/api"]).access,
+			started: {
+				list: async () => [
+					startedOn(3),
+					startedOn(5),
+					startedOn(6),
+					startedOn(7, iso(T0 - 10 * DAY)),
+				],
+			},
+			compactions,
+			now: () => T0,
+		});
+		await refresh(home);
+		await load(home);
+		await compactions.idle();
+		// Once each: Home's answers after that ask for nothing more.
+		await refresh(home);
+		await compactions.idle();
+		const clone = clonePath("acme", "api");
+		// 5 merged and 6 closed; never 3 (open), nor a review as of a cutoff.
+		expect(calls.sort()).toEqual([
+			`${clone} ${startedOn(5).id} octo`,
+			`${clone} ${startedOn(6).id} octo`,
 		]);
 	});
 
@@ -571,6 +622,24 @@ describe("HomeService", () => {
 		expect(ids(back, "reviewing")).toContain(3);
 		expect(row(back, 3)?.reviews).toHaveLength(1);
 		expect(row(back, 3)?.annotations.note).toBe("after lunch");
+	});
+
+	it("a started review it couldn't count shows as not counted, never 0 / 0 (CAR-336)", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const started: StartedReview = {
+			owner: "acme",
+			repo: "api",
+			number: 3,
+			id: "01jbaaaaaaaaaaaaaaaaaaaaaa",
+			pinnedHead: null,
+			head: "3".padStart(40, "0"),
+			asOf: null,
+			coverage: null,
+			lastActedAt: iso(T0 - H),
+		};
+		const { home } = service({ started: [started] });
+		const out = await refresh(home);
+		expect(row(out, 3)?.reviews.map((r) => r.coverage)).toEqual([null]);
 	});
 
 	it("orders each section by newest activity, whoever's turn it is", async () => {
@@ -930,11 +999,11 @@ describe("HomeService, final round", () => {
 			now: () => T0,
 		});
 		const first = await refresh(home);
-		expect(row(first, 3)?.reviews[0]?.coverage.done).toBe(120);
+		expect(row(first, 3)?.reviews[0]?.coverage?.done).toBe(120);
 		// Two clusters marked unreviewed again, and PR 4 started: no refresh.
 		list = [review(3, 100), review(4, 1)];
 		const next = await load(home);
-		expect(row(next, 3)?.reviews[0]?.coverage.done).toBe(100);
+		expect(row(next, 3)?.reviews[0]?.coverage?.done).toBe(100);
 		expect(row(next, 4)?.reviews).toHaveLength(1);
 		expect(ids(next, "reviewing")).toContain(4);
 	});

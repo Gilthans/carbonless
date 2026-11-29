@@ -35,6 +35,7 @@ import {
 	AgentConflictError,
 	type AgentGithub,
 	type AgentHost,
+	AgentRequestError,
 	anchoredFile,
 	anchorHunk,
 	authorOf,
@@ -44,6 +45,7 @@ import {
 	CoverageError,
 	commentPostsOf,
 	type HostRunner,
+	missingCommitsNotice,
 	NotHandedError,
 	NotHoldingError,
 	OwnThreadError,
@@ -528,18 +530,41 @@ describe("AgentHost with a session joined through MCP", () => {
 			return key in fileAt ? (fileAt[key] ?? null) : { text: "hello\n" };
 		},
 		hunk: async () => "@@ -1 +1 @@\n-a\n+b",
+		headBase: async (h) => {
+			const b = headBaseOf[h];
+			if (b instanceof Error) throw b;
+			return b ?? mergeBase;
+		},
 		authorOf: async () => "reviewer",
 		join: async (folds) => folds,
 		github: async () => ghThread,
-		views: () => ({ patchsets, current: head }),
+		views: () => ({ patchsets, current: current ?? head }),
 		checkHead: async () => {},
+		missing: async (oids) => {
+			missingAsked.push([...oids]);
+			if (missingFails) throw new Error("git: cat-file failed");
+			return oids.filter((o) => gone.includes(o));
+		},
+		fetchesHead: () => fetchesHead,
 	};
+	/** GitHub's newest head as the stub facts list it (unset: the PR's head). */
+	let current: string | undefined;
+	/** Whether the stub session fetches GitHub's head (false: pinned, or not open). */
+	let fetchesHead: boolean;
+	/** The stub's missing-commit check fails while set. */
+	let missingFails: boolean;
+	/** Commits the stub clone doesn't have. */
+	let gone: string[];
+	/** Each `missing` call's OIDs, in order. */
+	let missingAsked: string[][];
 	/** GitHub's thread as the stub facts read it (thread conversations). */
 	let ghThread: GithubThreadFacts | null;
 	/** The PR's files as the stub facts list them. */
 	let prFiles: string[];
 	/** Files the stub `anchored` reads, by `<commit>:<path>` (others: "hello\n"). */
 	let fileAt: Record<string, { text: string } | null>;
+	/** A head's own merge base as the stub facts read it (default: the review's); an Error: unreadable. */
+	let headBaseOf: Record<string, string | Error>;
 	const PATCHSETS: PromptPatchset[] = [
 		{
 			number: 1,
@@ -598,6 +623,12 @@ describe("AgentHost with a session joined through MCP", () => {
 						startedAt: Date.parse(p.startedAt),
 					})),
 				base: () => "c".repeat(40),
+				// A viewed head's own merge base: headBaseOf's, else base()'s.
+				headBase: async (h) => {
+					const b = headBaseOf[h];
+					if (b instanceof Error) throw b;
+					return b ?? "c".repeat(40);
+				},
 				comments: async (ids) => {
 					if (!ghComments) throw new Error("gh: comments unreadable");
 					return ghComments(ids);
@@ -651,10 +682,16 @@ describe("AgentHost with a session joined through MCP", () => {
 		acpSeen = undefined;
 		prFiles = ["a.txt"];
 		fileAt = {};
+		headBaseOf = {};
 		ghDown = false;
 		onThread = undefined;
 		ghComments = undefined;
 		head = "d".repeat(40);
+		gone = [];
+		missingAsked = [];
+		current = undefined;
+		fetchesHead = true;
+		missingFails = false;
 		patchsets = PATCHSETS;
 		mergeBase = "c".repeat(40);
 		codeWindow = undefined;
@@ -1705,6 +1742,22 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 	});
 
+	it("an invited session's status drops a crashed spawn's error and stderr (CAR-143)", async () => {
+		await approve();
+		runner.status = async () => ({
+			state: "error",
+			configured: true,
+			since: new Date(0).toISOString(),
+			waiting: 0,
+			error: "exited with code 70",
+			stderr: "panic",
+		});
+		const s = await host.status();
+		expect(s.via).toBe("mcp");
+		expect(s.error).toBeUndefined();
+		expect(s.stderr).toBeUndefined();
+	});
+
 	it("a leftover acp-off file means nothing: no flag, the gate closed", async () => {
 		writeFileSync(join(dir, "acp-off"), "");
 		expect(acpOff()).toBe(true);
@@ -2076,6 +2129,176 @@ describe("AgentHost with a session joined through MCP", () => {
 				commit: M2,
 				text: "patch set 2's base\n",
 			});
+		});
+
+		it("a span on a removed line of a head no patch set has: threads, its code window and next name that head's own merge base (CAR-315)", async () => {
+			patchsets = [PS1];
+			mergeBase = M1;
+			head = H1;
+			codeWindow = windowOf;
+			const H9 = "9".repeat(40);
+			const M9 = "8".repeat(40);
+			headBaseOf[H9] = M9;
+			fileAt[`${M9}:src/cache.ts`] = { text: "the rebased head's base\n" };
+			const x = await host.open({
+				clientId: "c1",
+				text: "Why was this removed?",
+				span: removedLine(H9),
+			});
+			const token = await approve();
+			const listed = (await host.sessionThreads(token)).find(
+				(t) => t.id === x.id,
+			);
+			expect(listed?.anchor).toMatchObject(onBase(M9));
+			expect(listed?.code?.anchor).toMatchObject(onBase(M9));
+			const q = await host.sessionNext(token);
+			expect(codeOf(q)?.thread.anchor).toMatchObject(onBase(M9));
+			expect(q?.anchoredFile).toMatchObject({
+				commit: M9,
+				text: "the rebased head's base\n",
+			});
+			expect(codeOf(q)?.notice ?? "").not.toContain("merge base of");
+		});
+
+		it("a span opened in a view on a head no patch set has: the view stores that head's merge base, and every tool keeps it though a read now would differ (CAR-315 review)", async () => {
+			patchsets = [PS1];
+			mergeBase = M1;
+			head = H1;
+			codeWindow = windowOf;
+			const H9 = "9".repeat(40);
+			const M9 = "8".repeat(40);
+			headBaseOf[H9] = M9;
+			fileAt[`${M9}:src/cache.ts`] = { text: "the rebased head's base\n" };
+			const x = await host.open({
+				clientId: "c1",
+				text: "Why was this removed?",
+				span: removedLine(H9),
+				view: { target: { head: H9 }, from: { branch: true } },
+			});
+			expect(x.messages[0]?.view).toMatchObject({ left: M9, base: M9 });
+			// The base branch then absorbs the head (a stacked parent lands,
+			// or a merge commit lands the PR): a read now says otherwise.
+			headBaseOf[H9] = "7".repeat(40);
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			expect(codeOf(q)?.thread.anchor).toMatchObject(onBase(M9));
+			expect(q?.anchoredFile).toMatchObject({ commit: M9 });
+			for (const now of ["7".repeat(40), H9]) {
+				headBaseOf[H9] = now;
+				const listed = (await host.sessionThreads(token)).find(
+					(t) => t.id === x.id,
+				);
+				expect(listed?.anchor).toMatchObject(onBase(M9));
+				expect(listed?.code?.anchor).toMatchObject(onBase(M9));
+			}
+		});
+
+		it("a view on a head whose merge base can't be read refuses the question, naming the head, and stores nothing (CAR-315 review)", async () => {
+			patchsets = [PS1];
+			mergeBase = M1;
+			head = H1;
+			const H9 = "9".repeat(40);
+			headBaseOf[H9] = new Error("commit gone");
+			await expect(
+				host.open({
+					clientId: "c1",
+					text: "Why was this removed?",
+					span: removedLine(H9),
+					view: { target: { head: H9 }, from: { branch: true } },
+				}),
+			).rejects.toThrow(
+				new AgentRequestError(
+					`The merge base of the viewed head ${H9} can't be read now (commit gone)`,
+				),
+			);
+			expect(await host.threads()).toEqual([]);
+			// A malformed request is refused before any read.
+			delete headBaseOf[H9];
+			let read = 0;
+			headBaseOf = new Proxy(headBaseOf, {
+				get: (o, k) => {
+					read++;
+					return Reflect.get(o, k);
+				},
+			});
+			await expect(
+				host.open({
+					clientId: "c2",
+					text: "Both?",
+					span: removedLine(H9),
+					review: true,
+					view: { target: { head: H9 }, from: { branch: true } },
+				}),
+			).rejects.toThrow("A span, a thread or the review, one of them");
+			expect(read).toBe(0);
+		});
+
+		/**
+		 * CAR-315: after a rebase, GitHub's thread sits on a removed line of
+		 * a head nobody marked (no patch set). Its line is numbered in that
+		 * head's own merge base, not the review's: next and threads name it;
+		 * one that can't be read names no commit and says so.
+		 */
+		it("a GitHub thread on a removed line of a head no patch set has: next and threads name that head's own merge base; unreadable, no commit and a notice (CAR-315)", async () => {
+			patchsets = [PS1];
+			mergeBase = M1;
+			head = H1;
+			const H9 = "9".repeat(40);
+			const M9 = "8".repeat(40);
+			headBaseOf[H9] = M9;
+			ghThreads = [
+				{
+					id: "PRRT_9",
+					path: "src/cache.ts",
+					commit: H9,
+					resolved: false,
+					anchor: {
+						side: "LEFT",
+						line: 20,
+						startSide: "LEFT",
+						startLine: 20,
+					},
+				} as unknown as ReviewThread,
+			];
+			ghThread = { ...ghFacts(false), path: "src/cache.ts", openedOn: H9 };
+			fileAt[`${M9}:src/cache.ts`] = { text: "the rebased head's base\n" };
+			const x = await host.open({
+				clientId: "c1",
+				text: "Is this right?",
+				thread: "PRRT_9",
+			});
+			const token = await approve();
+			const listed = (await host.sessionThreads(token)).find(
+				(t) => t.id === x.id,
+			);
+			expect(listed?.anchor).toMatchObject(onBase(M9));
+			const q = await host.sessionNext(token);
+			expect(codeOf(q)?.thread.anchor).toMatchObject(onBase(M9));
+			expect(q?.anchoredFile).toMatchObject({
+				commit: M9,
+				text: "the rebased head's base\n",
+			});
+
+			headBaseOf[H9] = new Error("commit gone");
+			const again = (await host.sessionThreads(token)).find(
+				(t) => t.id === x.id,
+			);
+			expect(again?.anchor).toMatchObject({ commit: "" });
+			expect(again?.notice).toContain(
+				`The merge base of ${H9} can't be read now (commit gone)`,
+			);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Looks fine.",
+			});
+			await host.message(x.id, { clientId: "c2", text: "Sure?" });
+			const q2 = await host.sessionNext(token);
+			expect(codeOf(q2)?.thread.anchor).toMatchObject({ commit: "" });
+			expect(codeOf(q2)?.thread.anchor).not.toMatchObject({ commit: M1 });
+			expect(codeOf(q2)?.notice).toContain(
+				`The merge base of ${H9} can't be read now (commit gone)`,
+			);
 		});
 
 		/**
@@ -2481,6 +2704,117 @@ describe("AgentHost with a session joined through MCP", () => {
 			const facts = await host.sessionReview(token, true);
 			expect(facts).not.toHaveProperty("tree");
 			expect(facts).toMatchObject({ title: "Cache", head: { ref: "feat-x" } });
+		});
+
+		it("a head missing from the clone is noticed by OID only, in one check per turn; all present: no notice (CAR-140)", async () => {
+			const x = await host.open({ clientId: "c1", text: "Why?", span });
+			const token = await approve();
+			const first = await host.sessionNext(token);
+			expect(first?.envelope.notice).toBeUndefined();
+			expect(missingAsked).toHaveLength(1);
+			// Every commit the envelope names, each once; never the base tip.
+			expect([...(missingAsked[0] ?? [])].sort()).toEqual(
+				["a", "c", "d"].map((c) => c.repeat(40)),
+			);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: first?.replyTo as string,
+				text: "Because.",
+			});
+			await host.message(x.id, { clientId: "c2", text: "And now?" });
+			gone = ["d".repeat(40)];
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			expect(missingAsked).toHaveLength(2);
+			const notice = codeOf(q)?.notice ?? "";
+			expect(notice).toBe(
+				missingCommitsNotice([["d".repeat(40), "review.head"]]),
+			);
+			expect(notice).toBe(
+				`Not in carbonless's clone, so it can't read or diff them (a force-push may have dropped them): ${"d".repeat(40)} (review.head).`,
+			);
+			expect(notice).not.toContain("a".repeat(40));
+			for (const path of [dir, bare.path, "/"]) {
+				expect(notice).not.toContain(path);
+			}
+		});
+
+		it("a GitHub thread conversation: each missing commit once, by where the envelope first names it (CAR-140)", async () => {
+			listGh(false);
+			await store.open({
+				anchor: ghAnchor,
+				text: "Is this fixed?",
+				by: "human",
+				clientId: "g1",
+			});
+			gone = ["c".repeat(40), "d".repeat(40)];
+			const q = await host.sessionNext(await approve());
+			expect(q?.envelope.kind).toBe("github_thread_conversation");
+			expect(codeOf(q)?.notice).toBe(
+				missingCommitsNotice([
+					["d".repeat(40), "review.head"],
+					["c".repeat(40), "review.mergeBase"],
+				]),
+			);
+		});
+
+		it("a pinned review (or a PR not open): GitHub's unfetched head and the base tip are never noticed; a missing head still is (CAR-140)", async () => {
+			listGh(false);
+			await store.open({
+				anchor: ghAnchor,
+				text: "Is this fixed?",
+				by: "human",
+				clientId: "g1",
+			});
+			fetchesHead = false;
+			// A new push and a moved base, read from GitHub but never fetched.
+			current = "e".repeat(40);
+			gone = ["b".repeat(40), "e".repeat(40)];
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			expect(q?.envelope.kind).toBe("github_thread_conversation");
+			expect(codeOf(q)?.current).toBe("e".repeat(40));
+			expect(codeOf(q)?.notice).toBeUndefined();
+			expect(missingAsked[0]).not.toContain("b".repeat(40));
+			expect(missingAsked[0]).not.toContain("e".repeat(40));
+			gone = ["b".repeat(40), "e".repeat(40), "d".repeat(40)];
+			const t = (await store.read())[0];
+			await host.sessionReply(token, {
+				thread: t?.id as string,
+				replyTo: q?.replyTo as string,
+				text: "Not yet.",
+			});
+			await host.message(t?.id as string, { clientId: "g2", text: "Now?" });
+			const again = await host.sessionNext(token);
+			expect(codeOf(again)?.notice).toBe(
+				missingCommitsNotice([["d".repeat(40), "review.head"]]),
+			);
+		});
+
+		it("an open PR: GitHub's newest head missing from the clone is noticed as current (CAR-140)", async () => {
+			listGh(false);
+			await store.open({
+				anchor: ghAnchor,
+				text: "Is this fixed?",
+				by: "human",
+				clientId: "g1",
+			});
+			current = "e".repeat(40);
+			gone = ["e".repeat(40)];
+			const q = await host.sessionNext(await approve());
+			expect(codeOf(q)?.notice).toBe(
+				missingCommitsNotice([["e".repeat(40), "current"]]),
+			);
+		});
+
+		it("a failed missing-commit check adds no notice and the turn goes on (CAR-140)", async () => {
+			const x = await host.open({ clientId: "c1", text: "Why?", span });
+			gone = ["d".repeat(40)];
+			missingFails = true;
+			const q = await host.sessionNext(await approve());
+			expect(q?.thread).toBe(x.id);
+			expect(missingAsked).toHaveLength(1);
+			expect(q?.envelope.notice).toBeUndefined();
 		});
 
 		it("an agent message's posted comment blocks reach the envelope as { block, text } (CAR-83)", async () => {

@@ -162,11 +162,14 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
     (uncommitted ones without it). `pnpm test <path or name>` for one file.
   - `pnpm test:e2e e2e/files.spec.ts -g "<title>" --project=chromium`: builds,
     then runs the given specs only.
-- Agent worktrees: `scripts/agent-worktree.sh <name> [base]` makes
-  `.worktrees/<name>` on branch `<name>` and installs from the shared pnpm
-  store. Playwright browsers are global. Tests take random ports and their own
-  temp dirs and `XDG_CACHE_HOME`/`XDG_STATE_HOME`/`XDG_CONFIG_HOME`, so
-  `pnpm verify` runs in parallel worktrees; for `pnpm dev` in two at once, set
+- Agent worktrees: `scripts/agent-worktree.sh <name> [base]` fetches
+  `origin`, makes `.worktrees/<name>` on branch `<name>` from `base`
+  (default `origin/master`; any branch, ref or SHA; printed as `Base:`, with
+  its date) and installs from the shared pnpm store. A failed fetch warns
+  and goes on from the local refs. Playwright browsers are global. Tests
+  take random ports and their own temp dirs and
+  `XDG_CACHE_HOME`/`XDG_STATE_HOME`/`XDG_CONFIG_HOME`, so `pnpm verify`
+  runs in parallel worktrees; for `pnpm dev` in two at once, set
   `CRB_API_PORT`. Before running `crb` by hand in a worktree, `source` its
   `.envrc` (the script writes it): a private state and config dir, so its
   `crb <pr>` never finds or starts a server in the owner's.
@@ -260,7 +263,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   over 2% (`docs/ci-flakes.md`).
 - Every test run traces itself (spans per test, setup phase, crb request,
   git and gh call) into `~/.cache/carbonless/test-traces/<run>/`, kept 7
-  days. `pnpm test-profile [run|latest] [--compare <run>] [--jaeger]`
+  days and 2 GB at most. `pnpm test-profile [run|latest] [--compare <run>] [--jaeger]`
   says where the time goes (CI uploads its runs as `test-traces-*`
   artifacts; `docs/test-profiling.md`). Unit files start slowest first,
   by a checked-in list: refresh it after a full unit run with
@@ -359,9 +362,14 @@ in the main checkout:
 1. `node scripts/crb-private-env.mjs "$PWD" <port>` (once; worktrees from
    `scripts/agent-worktree.sh` already have `.envrc`), then
    `source .envrc`. The port is fixed per branch, so its links survive
-   restarts: a free one from 4748–4799 (`ss -ltn`), never 4747.
-2. `pnpm build`, then `nohup node dist/cli.js serve --host "$(tailscale ip -4)"
-   --port <port> > .crb-dev/serve.log 2>&1 &` and keep `$!`.
+   restarts: a free one from 4748–4799 (`ss -ltn`), never 4747. The host
+   comes from the main config's `serve.worktreeHost` (`"<your tailscale
+   ip>"`; re-run the script after changing it). Removing it (or a bad
+   value) keeps the worktree's host: delete `serve.host` in its
+   `.crb-dev/config/carbonless/config.json`, or re-run with a new value.
+2. `pnpm build`, then `nohup node dist/cli.js serve --port <port> >
+   .crb-dev/serve.log 2>&1 &` (`--host "$(tailscale ip -4)"` when
+   `worktreeHost` is unset) and keep `$!`.
 3. `node dist/cli.js <pr>` prints the review's link; send that (Tailscale
    IP, with the key).
 4. After a rebuild, stop it by its pid (or `pgrep -f "cli.js serve.*--port
@@ -420,10 +428,11 @@ After the first release (0.1.0) the owner adds the trusted publisher
   session that coordinates writes briefs, reviews and integrates; it doesn't
   implement features itself.
 - One implementing agent per brief, each in its own git worktree (Agent
-  `isolation: "worktree"`, or `scripts/agent-worktree.sh`), on a branch from the
-  feature branch. Agents don't spawn agents. Agents in worktrees can't write to
-  the main checkout's `.superpowers/`: they write reports to the session
-  scratchpad, and the coordinator copies them over.
+  `isolation: "worktree"`, or `scripts/agent-worktree.sh` with the feature
+  branch as `base`), on a branch from the feature branch. Agents don't
+  spawn agents. Agents in worktrees can't write to the main checkout's
+  `.superpowers/`: they write reports to the session scratchpad, and the
+  coordinator copies them over.
 - Every change gets a fresh reviewer with the brief, the report and the diff
   (`git log --stat` + `git diff -U10` of the range, saved to a file). Findings
   go back to the same implementer as fix rounds, then a scoped re-review; small

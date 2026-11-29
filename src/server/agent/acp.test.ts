@@ -25,6 +25,7 @@ import {
 	checkAgent,
 	redactSecrets,
 	StderrTail,
+	stderrForPage,
 	turnError,
 } from "./acp.js";
 
@@ -373,6 +374,134 @@ describe("agentEnv", () => {
 	});
 });
 
+describe("agentEnv secret names", () => {
+	// Names that look like a key, token, password or credential, in any
+	// part (split on `_`, other separators and camelCase).
+	const dropped = [
+		"GH_TOKEN",
+		"GITHUB_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_ACCESS_KEY_ID",
+		"ANTHROPIC_API_KEY",
+		"OPENAI_APIKEY",
+		"API_KEY_ID",
+		"API_KEYS",
+		"STRIPE_KEY_LIVE",
+		"DB_PASSWORD",
+		"MYSQL_PWD",
+		"DB_PASSWD",
+		"REDIS_PASS",
+		"SSH_PASSPHRASE",
+		"GH_PAT",
+		"MY_GITHUB_PAT",
+		"REGISTRY_AUTH",
+		"BASIC_AUTH_HEADER",
+		"NPM_CONFIG__AUTH",
+		"npm_config__auth",
+		"npm_config_//registry.npmjs.org/:_authToken",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"AZURE_CREDENTIAL",
+		"DOCKER_CREDS",
+		"SESSION_COOKIE",
+		"AUTH_COOKIES",
+		"DATABASE_URL",
+		"DB_URL",
+		"SENTRY_DSN",
+		"PG_CONNECTION_STRING",
+		"SIGNING_PRIVATE_KEY",
+		"GITHUBTOKEN",
+		"clientSecret",
+		"apiKey",
+		"ID_JWT",
+		"API_BEARER",
+		"BW_SESSION",
+		"OP_SESSION_my",
+	];
+	const kept = [
+		"HOME",
+		"PATH",
+		"PWD",
+		"OLDPWD",
+		"USER",
+		"SHELL",
+		"LANG",
+		"TERM",
+		"TMPDIR",
+		"KEYBOARD",
+		"KEYBOARD_LAYOUT",
+		"MONKEY",
+		"XKB_DEFAULT_KEYMAP",
+		"LESSKEY",
+		"XAUTHORITY",
+		"AUTHOR_NAME",
+		"AUTHOR_EMAIL",
+		"PASSENGER_ENV",
+		"PATHEXT",
+		"NODE_OPTIONS",
+		"XDG_SESSION_ID",
+		"DBUS_SESSION_BUS_ADDRESS",
+		"HTTP_PROXY",
+		"URL_BASE",
+		"SSH_AUTH_SOCK",
+		"KUBECONFIG",
+		"NETRC",
+		"GNUPGHOME",
+		"SALT",
+	];
+
+	it("drops every secret-looking name and keeps the rest", () => {
+		const saved = { ...process.env };
+		try {
+			for (const name of [...dropped, ...kept]) process.env[name] = "v";
+			const env = agentEnv({});
+			expect(dropped.filter((n) => n in env)).toEqual([]);
+			expect(kept.filter((n) => !(n in env))).toEqual([]);
+		} finally {
+			for (const k of Object.keys(process.env))
+				if (!(k in saved)) delete process.env[k];
+			Object.assign(process.env, saved);
+		}
+	});
+
+	it("drops a value that is a URL with a password, keeps one without", () => {
+		const withPassword = {
+			REDIS_URL: "redis://:hunter2@cache:6379/0",
+			MONGODB_URI: "mongodb+srv://app:hunter2@cluster0.example.net/db",
+			HTTPS_PROXY: "http://me:hunter2@proxy:3128",
+		};
+		const without = {
+			PLAIN_URL: "https://example.com:8443/path@v1",
+			USER_ONLY_URL: "ssh://git@example.com/repo.git",
+			NOT_A_URL: "a:b@c",
+		};
+		const saved = { ...process.env };
+		try {
+			Object.assign(process.env, withPassword, without);
+			const env = agentEnv({});
+			for (const name of Object.keys(withPassword))
+				expect(env[name], name).toBeUndefined();
+			for (const [name, value] of Object.entries(without))
+				expect(env[name], name).toBe(value);
+		} finally {
+			for (const k of Object.keys(process.env))
+				if (!(k in saved)) delete process.env[k];
+			Object.assign(process.env, saved);
+		}
+	});
+
+	it("the config's own env passes as written, secret names and values too", () => {
+		const env = agentEnv({
+			CLAUDE_CODE_OAUTH_TOKEN: "t",
+			MY_PAT: "p",
+			REDIS_URL: "redis://:pw@cache",
+		});
+		expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("t");
+		expect(env.MY_PAT).toBe("p");
+		expect(env.REDIS_URL).toBe("redis://:pw@cache");
+	});
+});
+
 describe("agentEnv PATH", () => {
 	it("the config's PATH is the only PATH (Windows names ignore case)", () => {
 		const env = agentEnv({ PATH: "/only" });
@@ -503,6 +632,63 @@ describe("StderrTail (CAR-59)", () => {
 		const tail = new StderrTail(["node_modules/.bin/claude"]);
 		tail.push(Buffer.from("claude: not logged in"));
 		expect(tail.text()).toBe("claude: not logged in");
+	});
+});
+
+describe("stderrForPage (CAR-143)", () => {
+	it("strips CSI, OSC and other escapes and controls; keeps tags as text", () => {
+		expect(
+			stderrForPage(
+				"\u001b]0;title\u0007\u001b[1;31merror\u001b[0m\u001b(B: <b>x</b>\u0000\r\n",
+			),
+		).toBe("error: <b>x</b>");
+	});
+	it("a secret split by an escape or an invisible character stays masked (review L1)", () => {
+		const env = "sk-ant-api03-abcdefgh";
+		const key = "crb-access-key-0123456789";
+		for (const cut of ["\u001b[0m", "\u200b", "\u001b]8;;\u0007", "\u0000"]) {
+			const page = stderrForPage(
+				`env=${env.slice(0, 6)}${cut}${env.slice(6)} key=${key.slice(0, 9)}${cut}${key.slice(9)}`,
+				[env, key],
+			);
+			expect(page).toBe(`env=${AGENT_ENV_MASK} key=${AGENT_ENV_MASK}`);
+		}
+	});
+	it("an unterminated OSC ends at its line (review L2)", () => {
+		expect(
+			stderrForPage("a\n\u001b]8;;http://x\nError: real cause\nstack\n"),
+		).toBe("a\n\nError: real cause\nstack");
+	});
+	it("keeps HTML-looking text: it is shown as text (review L3)", () => {
+		expect(
+			stderrForPage(
+				"fetch failed: <!-- body\nError: ECONNREFUSED <img src=x>\n at x",
+			),
+		).toBe("fetch failed: <!-- body\nError: ECONNREFUSED <img src=x>\n at x");
+	});
+	it("strips DCS/APC/PM/SOS payloads and C1 controls (review L4)", () => {
+		expect(
+			stderrForPage(
+				"\u001bPq#0;2;0\u001b\\ok \u001b_apc\u0007\u009b31mred\u009b0m\u0085!",
+			),
+		).toBe("ok red!");
+	});
+	it("a lone \\r rewrites its line: the last segment stays", () => {
+		expect(stderrForPage("10%\r50%\r100%\r\nnext\rnow\ndone\r")).toBe(
+			"100%\nnow\ndone",
+		);
+	});
+	it("keeps the last 40 lines", () => {
+		const text = Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n");
+		const lines = stderrForPage(`${text}\n\n`).split("\n");
+		expect(lines).toHaveLength(40);
+		expect(lines[0]).toBe("l10");
+		expect(lines.at(-1)).toBe("l49");
+	});
+	it("a tail holds at most 8 KiB", () => {
+		const tail = new StderrTail([]);
+		tail.push(Buffer.from("y".repeat(20_000)));
+		expect(tail.text()).toHaveLength(8192);
 	});
 });
 

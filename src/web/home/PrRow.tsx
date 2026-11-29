@@ -13,6 +13,7 @@ import {
 	LinkExternalIcon,
 	NoteIcon,
 	PinIcon,
+	QuestionIcon,
 	XCircleIcon,
 	ZapIcon,
 } from "@primer/octicons-react";
@@ -208,8 +209,24 @@ function HeadMoved() {
 	);
 }
 
-/** A started review's coverage: a short bar and "37 / 120". */
-function CoverageCell({ coverage }: { coverage: Coverage }) {
+/**
+ * A started review's coverage: a short bar and "37 / 120"; a muted "?"
+ * when it couldn't be counted, never "0 / 0" nor a spinner that would
+ * never stop (CAR-336, principle 8).
+ */
+function CoverageCell({ coverage }: { coverage: Coverage | null }) {
+	if (!coverage) {
+		return (
+			<Sign
+				focusable
+				label="Coverage not counted"
+				tip="Coverage not counted: commits not in crb's clone"
+				className="text-muted"
+			>
+				<QuestionIcon size={14} aria-hidden />
+			</Sign>
+		);
+	}
 	const { done, total, unit } = coverage;
 	const word = UNIT_WORDS[unit][total === 1 ? 0 : 1];
 	const complete = total > 0 && done >= total;
@@ -374,8 +391,9 @@ export function ColumnHeader() {
 		<div
 			data-testid="home-columns"
 			aria-hidden
-			// Sticks at the top: whichever section is in view, its columns are named.
-			className={`sticky top-0 z-30 hidden items-center gap-x-3 border-b border-line bg-canvas px-[calc(0.75rem+1px)] py-1.5 text-xs font-bold tracking-[0.12em] text-faint uppercase lg:flex ${touch ? "pr-[calc(3rem+1px)]" : ""}`}
+			// Sticks at the top (under the Withdrawn banner: --top-bar): whichever
+			// section is in view, its columns are named.
+			className={`sticky top-[var(--top-bar,0px)] z-30 hidden items-center gap-x-3 border-b border-line bg-canvas px-[calc(0.75rem+1px)] py-1.5 text-xs font-bold tracking-[0.12em] text-faint uppercase lg:flex ${touch ? "pr-[calc(3rem+1px)]" : ""}`}
 		>
 			{(Object.keys(COLUMNS) as Column[]).map((c) => (
 				<span key={c} data-col={c} className={`flex ${COLUMNS[c]}`}>

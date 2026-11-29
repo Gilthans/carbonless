@@ -39,7 +39,11 @@ import {
 	type WriteError,
 } from "../shared/types.js";
 import type { UpdateInfo, UpdateRequest } from "../shared/update.js";
-import { registerAccessKey, registerHostCheck } from "./access.js";
+import {
+	isPublicIcon,
+	registerAccessKey,
+	registerHostCheck,
+} from "./access.js";
 import { activityOf, enterActivity, trackRequest } from "./activity.js";
 import { checkAgent } from "./agent/acp.js";
 import { agentsDir } from "./agent/checkout.js";
@@ -186,6 +190,7 @@ const noUpdate = (): UpdateInfo => ({
 	lastChecked: null,
 	checkError: null,
 	checksOff: "unavailable",
+	withdrawn: null,
 });
 
 /** A malformed request (HTTP 400). */
@@ -551,15 +556,38 @@ export async function buildApp(
 			.type("application/manifest+json")
 			.header("cache-control", "no-store")
 			.send({
+				// The app's identity: start_url carries the key, so without an
+				// id a new key would make a second app on the home screen.
+				id: "/",
 				name: "carbonless",
 				short_name: "carbonless",
 				start_url: `/${key}`,
 				scope: "/",
 				display: "standalone",
+				// --color-surface (src/web/index.css), as the icons' background.
 				background_color: "#12141f",
 				theme_color: "#12141f",
+				// Rendered by `pnpm icons`; served without the key (PUBLIC_ICONS).
 				icons: [
 					{ src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+					{
+						src: "/icon-192.png",
+						sizes: "192x192",
+						type: "image/png",
+						purpose: "any",
+					},
+					{
+						src: "/icon-512.png",
+						sizes: "512x512",
+						type: "image/png",
+						purpose: "any",
+					},
+					{
+						src: "/icon-maskable-512.png",
+						sizes: "512x512",
+						type: "image/png",
+						purpose: "maskable",
+					},
 				],
 			});
 	});
@@ -1325,7 +1353,12 @@ export async function buildApp(
 		await app.register(fastifyStatic, { root: webRoot });
 		// Client routes (TanStack Router) all load the single page.
 		app.setNotFoundHandler((request, reply) => {
-			if (isApi(request.url) || !["GET", "HEAD"].includes(request.method)) {
+			// A missing icon: never the page, which the key's check skipped.
+			if (
+				isApi(request.url) ||
+				!["GET", "HEAD"].includes(request.method) ||
+				isPublicIcon(request)
+			) {
 				return reply.status(404).send({ error: "Not found" });
 			}
 			return reply.sendFile("index.html");

@@ -55,6 +55,13 @@ export interface RunnerFacts {
 	 * read: never another comparison's code in its place (CAR-53).
 	 */
 	hunk(anchor: AgentAnchor, mergeBase: string | null): Promise<string | null>;
+	/**
+	 * `head`'s own merge base with the base branch (a checked OID): what a
+	 * viewed head no patch set has is diffed against, so what a LEFT
+	 * anchor there names (anchorFor's `heads`, CAR-315). The review's own
+	 * head: the review's merge base. Throws when it can't be read.
+	 */
+	headBase(head: string): Promise<string>;
 	authorOf(login: string): Promise<CommentRole>;
 	/**
 	 * The folds joined with GitHub's threads (githubJoin.ts): a live
@@ -71,6 +78,17 @@ export interface RunnerFacts {
 	views(): { patchsets: PromptPatchset[]; current: string };
 	/** Asks GitHub for the PR's head, fetching a new one into the cache clone. */
 	checkHead(): Promise<void>;
+	/**
+	 * Which of `oids` (full OIDs) aren't commits in the review's cache
+	 * clone: one git read for all (CAR-140).
+	 */
+	missing(oids: string[]): Promise<string[]>;
+	/**
+	 * Whether carbonless fetches GitHub's newest head (`views().current`)
+	 * into the clone: false for a pinned review or a PR that isn't open,
+	 * whose `current` is never fetched (Session#noteHead).
+	 */
+	fetchesHead(): boolean;
 }
 
 /** What the runner asks of the review's join broker: its agent joins through it. */
@@ -350,6 +368,8 @@ export class AgentRunner {
 	#state: AgentState = "off";
 	#since: number;
 	#error: string | undefined;
+	/** A crash's or failed start's stderr (stderrForPage, in acp.ts), with state "error". */
+	#stderr: string | undefined;
 	#elsewhere: number | undefined;
 	#configured = false;
 	#problems: string[] = [];
@@ -484,6 +504,9 @@ export class AgentRunner {
 			since: new Date(this.#since).toISOString(),
 			...(hand ? { answering: hand } : {}),
 			...(error ? { error } : {}),
+			...(this.#state === "error" && !stopping && this.#stderr
+				? { stderr: this.#stderr }
+				: {}),
 			...(this.#state === "elsewhere" && this.#elsewhere !== undefined
 				? { elsewhere: this.#elsewhere }
 				: {}),
@@ -856,11 +879,12 @@ export class AgentRunner {
 
 	#set(
 		state: AgentState,
-		extra: { error?: string; elsewhere?: number } = {},
+		extra: { error?: string; stderr?: string; elsewhere?: number } = {},
 	): void {
 		if (state !== this.#state) this.#since = this.#now();
 		this.#state = state;
 		this.#error = extra.error;
+		this.#stderr = extra.stderr || undefined;
 		this.#elsewhere = extra.elsewhere;
 	}
 
@@ -1001,7 +1025,13 @@ export class AgentRunner {
 				command: config.command,
 				args: config.args,
 				env: agentEnv(config.env),
-				secrets: Object.values(config.env),
+				// crb's key reaches the agent (the MCP url or header): an agent
+				// that logs its MCP config never shows it (CAR-143).
+				secrets: [
+					...Object.values(config.env),
+					...(mcp.key ? [mcp.key, encodeURIComponent(mcp.key)] : []),
+					secret,
+				],
 				// The tree's parent, as before: a PR's own harness config (hooks,
 				// MCP servers, allow rules) in the tree is never the agent's.
 				cwd: this.#checkout.dir,
@@ -1019,7 +1049,7 @@ export class AgentRunner {
 			});
 		} catch (error) {
 			if (this.#proc === proc) this.#proc = null;
-			if (!proc.stopping) this.#set("error", { error: startError(error) });
+			if (!proc.stopping) this.#set("error", startError(error));
 			return null;
 		}
 		proc.agent = agent;
@@ -1082,10 +1112,14 @@ export class AgentRunner {
 		if (this.#proc === proc) this.#proc = null;
 		proc.stopping = true;
 		this.#crashes++;
-		const tail = proc.agent?.stderrTail().trim() ?? "";
+		const tail = proc.agent?.stderrTail() ?? "";
 		const reason = `The agent's connection closed${tail ? `: ${tail.slice(-500)}` : ""}`;
 		await this.#gone(reason);
-		this.#set("error", { error: reason });
+		// The status shows the tail apart, under the error (CAR-143).
+		this.#set("error", {
+			error: "The agent's connection closed",
+			stderr: tail,
+		});
 		await proc.agent?.close();
 	}
 
@@ -1094,10 +1128,11 @@ export class AgentRunner {
 		if (this.#proc === proc) this.#proc = null;
 		proc.stopping = true;
 		this.#crashes++;
-		const tail = proc.agent?.stderrTail().trim() ?? "";
+		const tail = proc.agent?.stderrTail() ?? "";
 		const how = signal ? `on ${signal}` : `with code ${code}`;
 		const reason = `exited ${how}${tail ? `: ${tail.slice(-500)}` : ""}`;
-		this.#set("error", { error: reason });
+		// The status shows the tail apart, under the error (CAR-143).
+		this.#set("error", { error: `exited ${how}`, stderr: tail });
 		void this.#gone(reason);
 	}
 
@@ -1411,10 +1446,10 @@ export function viewOf(
 	};
 }
 
-function startError(error: unknown): string {
+/** A failed start as the status shows it: the error, its stderr apart (CAR-143). */
+function startError(error: unknown): { error: string; stderr?: string } {
 	if (error instanceof AgentStartError) {
-		const tail = error.stderr.trim().slice(-500);
-		return tail ? `${error.message}: ${tail}` : error.message;
+		return { error: error.message, stderr: error.stderr };
 	}
-	return (error as Error).message;
+	return { error: (error as Error).message };
 }

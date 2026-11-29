@@ -359,6 +359,30 @@ does), and a browser without Fetch Metadata (Safari before 16.4) sends no
 `Sec-Fetch-*`, so it is let through as crb and an agent's MCP calls are;
 its cross-site writes still lack the cookie and fail the Origin check.
 
+## Does crb's cache folder keep growing?
+
+No. `~/.cache/carbonless` (`$XDG_CACHE_HOME/carbonless`) holds carbonless's
+clones and caches it can rebuild. A running `crb serve` prunes the
+rebuildable ones a few minutes after it starts, then daily
+(`src/server/diskCaches.ts`, CAR-338):
+
+- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `rereview/`: patch-set comparisons, one folder per engine version. A
+  comparison not read for 30 days goes, or the least recently read while
+  they pass 256 MB. A pruned comparison is computed again the next time
+  it's opened: the same carries and placements, a few seconds of git on a
+  large PR.
+- `seen/` (in the state folder): the "new since you looked" note of a
+  review no clone holds anymore, a day after it was last written. When a
+  folder of clones can't be listed, or the cache holds no clone at all
+  (moved or emptied), no note is deleted.
+
+Each running `crb serve` marks its own build's `compile-cache/` folder and
+its engine version's `rereview/` folder as used when it starts and every
+hour. Another build's or version's folder goes only after a week with no
+serve using it, so a branch instance and the main one sharing a cache keep
+each other's. Clones, review refs and your marks are never pruned.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding
@@ -454,10 +478,22 @@ How it differs from a joined session:
   calls don't count), between two answers, never in the middle of one.
 - **The chip** says it was spawned, not joined.
 
-The agent runs with the server's environment minus variables whose name
-contains `TOKEN`, `SECRET` or `PASSWORD` or ends in `KEY` (so `GH_TOKEN`
-and `ANTHROPIC_API_KEY` are not passed; Claude Code uses its own login
-under `HOME`), plus the config's `env`. Its stderr goes to
+The agent runs with the server's environment minus variables that look
+like secrets, plus the config's `env` (passed as written). A variable is
+dropped when its name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+`PASSPHRASE`, `CREDENTIAL`, `APIKEY`, `ACCESSKEY` or `PRIVATEKEY`
+anywhere, or has `KEY`, `KEYS`, `PAT`, `PASS`, `PWD`, `AUTH`, `CREDS`,
+`COOKIE`, `COOKIES`, `DSN`, `JWT` or `BEARER` as a whole part (split on
+`_`, other separators and camelCase), names a connection string
+(`DATABASE_URL`, `DB_URL`, `…CONNECTION_STRING`) or a password-manager
+session (`BW_SESSION`, `OP_SESSION_…`), or when its value is a URL with a
+password (`redis://user:pass@host`). So `GH_TOKEN`, `ANTHROPIC_API_KEY`,
+`API_KEY_ID`, `GH_PAT` and `NPM_CONFIG__AUTH` are not passed, while
+`KEYBOARD`, `MONKEY` and `XAUTHORITY` are; `HOME`, `PATH`, `PWD`,
+`OLDPWD` and `SSH_AUTH_SOCK` always are. Claude Code uses its own login
+under `HOME`; a login your agent reads from a variable (an API key,
+`GOOGLE_APPLICATION_CREDENTIALS` for Vertex) goes in its `env` in
+`config.json`. Its stderr goes to
 `<cache>/agents/<review-id>/agent.stderr.log`.
 
 **What `open` allows.** Everything your harness lets the agent do: read,

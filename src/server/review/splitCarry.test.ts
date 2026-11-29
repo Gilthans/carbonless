@@ -1,10 +1,10 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { Cluster, Snapshot } from "../../shared/types.js";
-import { parseU0Patch } from "../diff/clusters.js";
+import { parseU0Patch, WHOLE_SALT } from "../diff/clusters.js";
 import { clusterKeys } from "../diff/identity.js";
 import { cutClusters } from "../diff/snapshot.js";
-import { buildReviewView } from "./coverage.js";
+import { buildReviewView, humanMarksOf } from "./coverage.js";
 import { type CrbEvent, newEvent } from "./events.js";
 import { foldProgress } from "./fold.js";
 import { splitCarries, withSplitCarries } from "./splitCarry.js";
@@ -134,6 +134,7 @@ const states = (view: ReturnType<typeof carry>["view"]) =>
 		...(c.reviewedLines ? { reviewedLines: c.reviewedLines } : {}),
 		...(c.crossedLines ? { crossedLines: c.crossedLines } : {}),
 		...(c.carried ? { carried: c.carried } : {}),
+		...(c.linesCarried ? { linesCarried: c.linesCarried } : {}),
 	}));
 
 describe("splitCarries", () => {
@@ -298,6 +299,89 @@ describe("splitCarries", () => {
 				carried: { from: 1, rule: "exact" },
 			}),
 		);
+	});
+});
+
+describe("a hunk the engine line-carried (CAR-308)", () => {
+	const K0 = "8".repeat(64);
+	/** PS1 (REV2) reviews K0 whole; PS2 (REV) line-carries 4 of its lines onto H: P1's. */
+	const events = (): CrbEvent[] => [
+		started(REV2, 1),
+		mark(K0, "reviewed", undefined, REV2),
+		started(REV, 2),
+		at(
+			newEvent(
+				"lines-carried",
+				"dan",
+				{
+					from: 1,
+					to: 2,
+					states: [
+						{
+							key: H,
+							fromKey: K0,
+							state: "reviewed",
+							lines: [
+								[0, 2],
+								[6, 8],
+							],
+							fromLines: [[0, 4]],
+						},
+					],
+				},
+				"auto",
+			),
+		),
+	];
+
+	it("carries onto the piece as the engine's, never as the reviewer's own, and only once", () => {
+		const { entries, view, again } = carry(events());
+		expect(entries).toEqual([
+			{
+				key: P1,
+				fromKey: H,
+				state: "reviewed",
+				from: [
+					[0, 2],
+					[6, 8],
+				],
+				lines: [[0, 4]],
+			},
+		]);
+		expect(states(view)).toEqual([
+			{ state: "reviewed", linesCarried: { from: 1, lines: [[0, 4]] } },
+			{ state: "unreviewed" },
+			{ state: "unreviewed" },
+		]);
+		expect(again).toEqual([]);
+		// What the next push's carry reads as the reviewer's: nothing.
+		const progress = foldProgress([
+			...events(),
+			at(
+				newEvent(
+					"split-carried",
+					"dan",
+					{ patchset: REV, states: entries },
+					"auto",
+				),
+			),
+		]);
+		const human = humanMarksOf(
+			snapshot(),
+			progress.statesByRevision.get(REV) ?? new Map(),
+		);
+		expect(human.get(P1)).toMatchObject({ reviewed: [], crossed: [] });
+	});
+
+	it("withSplitCarries, as Home reads it, shows the same carried piece", () => {
+		const view = buildReviewView(
+			snapshot(),
+			withSplitCarries(events(), snapshot(), "dan"),
+		);
+		expect(states(view)?.[0]).toEqual({
+			state: "reviewed",
+			linesCarried: { from: 1, lines: [[0, 4]] },
+		});
 	});
 });
 
@@ -955,5 +1039,52 @@ describe("an added file cut at blank lines (CAR-235): marks from before carry", 
 			{ state: "unreviewed", reviewedLines: [[0, 1]] },
 			{ state: "unreviewed" },
 		]);
+	});
+});
+
+describe("an added machine-made file kept whole (CAR-322): nothing marked before carries", () => {
+	const newLines = ["import x", "", "function a() {", "}", "", "const b = 1;"];
+	const patch = `@@ -0,0 +1,6 @@\n${newLines.map((l) => `+${l}\n`).join("")}`;
+	const hunks = parseU0Patch(patch).map((c) => ({
+		...c,
+		kind: "lines" as const,
+	}));
+	const keysOf = (salt?: string) => (cs: Omit<Cluster, "key">[]) =>
+		clusterKeys("src/a.ts", cs, newLines, salt ? { salt } : {});
+	const text = { oldLines: [], newLines, noNewlineAtEnd: false };
+	const asAdded = (clusters: Cluster[]): Snapshot => {
+		const snap = snapshot();
+		const file = snap.files[0] as Snapshot["files"][number];
+		file.status = "added";
+		file.additions = 6;
+		file.deletions = 0;
+		file.clusters = clusters;
+		return snap;
+	};
+	const [WHOLE] = keysOf()(hunks) as [string];
+	const pieces = cutClusters(hunks, keysOf(), text, { blankLines: true }).map(
+		(c) => c.key,
+	);
+	const whole = () => asAdded(cutClusters(hunks, keysOf(WHOLE_SALT), text));
+
+	it("reads unreviewed once, whatever was marked whole before CAR-235 or on its pieces under it", () => {
+		const [c] = whole().files[0]?.clusters ?? [];
+		expect(c?.key).not.toBe(WHOLE);
+		expect(pieces).not.toContain(c?.key);
+		for (const events of [
+			[started(), mark(WHOLE, "reviewed")],
+			[started(), ...pieces.map((p) => mark(p, "reviewed"))],
+			[started(), lines(WHOLE, "reviewed", [[0, 6]])],
+		]) {
+			const { view, entries } = carry(events, whole());
+			expect(entries).toEqual([]);
+			expect(states(view)).toEqual([{ state: "unreviewed" }]);
+		}
+	});
+
+	it("a mark made on it now reads as made", () => {
+		const key = whole().files[0]?.clusters[0]?.key as string;
+		const { view } = carry([started(), mark(key, "reviewed")], whole());
+		expect(states(view)).toEqual([{ state: "reviewed" }]);
 	});
 });

@@ -1365,6 +1365,73 @@ test("the first step goes to a caret that isn't in view (under the sticky stack)
 	await expect(count(page)).toHaveText(counted(DOC_HIT, ALL), VISIBLE);
 });
 
+test("Enter in the same moment as the keystroke, before the search catches up, still scrolls the new term's hit in another file into view (CAR-342)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(
+		isMobile,
+		"Enter needs a keyboard: the phone's ↓ runs the same step",
+	);
+	// src/b.ts: lines 1–80 changed, a tall hunk above line 300, changed to
+	// the new term's only hit: off screen until a step scrolls to it.
+	const far = numbered("far", 400);
+	await pr({
+		base: { [A]: text(aBase), [B]: text(far) },
+		files: [
+			{
+				message: "edit",
+				files: {
+					[A]: text(aBase.map((l, i) => (i === 4 ? "nearTarget 5" : l))),
+					[B]: text(
+						far.map((l, i) =>
+							i < 80 ? `${l} changed` : i === 299 ? "deepTarget 300" : l,
+						),
+					),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// src/b.ts opened once: its diff is loaded, so a step into it scrolls
+	// in the step's own render, not after the search has caught up.
+	await pickInTree(page, /\sb\.ts\s/);
+	await expect(
+		fileSection(page, B).getByTestId("diff-line").first(),
+	).toBeVisible();
+	await pickInTree(page, /\sa\.ts\s/);
+	await expect(
+		fileSection(page, A).getByTestId("diff-line").first(),
+	).toBeVisible();
+	await openBar(page, isMobile);
+	// A step in src/a.ts; every file's hunks are in once the spinner goes.
+	await search(page, "nearTarget");
+	await box(page).press("Enter");
+	await expect(currentRow(page)).toHaveAttribute("data-new-no", "5");
+	// The new term and Enter in one task: the step comes between the
+	// keystroke's render and the (deferred) search's, every time. This
+	// relies on React flushing the controlled input's update synchronously
+	// before the keydown, while the deferred render waits for a later task.
+	await box(page).evaluate((el: HTMLInputElement) => {
+		const set = Object.getOwnPropertyDescriptor(
+			HTMLInputElement.prototype,
+			"value",
+		)?.set;
+		set?.call(el, "deepTarget");
+		el.dispatchEvent(new Event("input", { bubbles: true }));
+		el.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+		);
+	});
+	await expect(count(page)).toHaveText(counted(1, 1), VISIBLE);
+	await expect(currentSection(page)).toHaveAttribute("aria-label", B);
+	await expect(currentRow(page)).toHaveAttribute("data-new-no", "300");
+	await expect(currentRow(page)).toBeInViewport();
+});
+
 test("Settings stay reachable over the open bar: a switch flips", async ({
 	page,
 	pr,
