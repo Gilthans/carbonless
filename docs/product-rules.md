@@ -891,6 +891,12 @@ there is no group and the lines pair as before.
   12–16", "Lines 7–9 joined into 7"; "A line" / "N lines" for a line without
   a number) is in the line-number button's accessible description and the
   shared Tooltip (hover, focus, long-press).
+- **New lines inside a split.** The run's first and last lines hold part of
+  the one line; a line between may hold none (a new argument, a dropped
+  clause) only inside an open bracket or after a line ending open, and is
+  marked in full. Among a line's possible runs the one taking the most of
+  it wins over its own shorter runs only; going on into the next
+  statement earns nothing (CAR-354).
 - **Cuts end a group.** Whitespace-only lines are their own clusters, so a
   run stops at a lone `)` or `}` that has a whitespace twin; the one line's
   text beyond it is marked removed (over-marks, the safe way).
