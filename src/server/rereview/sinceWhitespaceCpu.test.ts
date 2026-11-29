@@ -24,15 +24,15 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
  * re-indents them again: every interdiff line is matched against the
  * viewed snapshot's whitespace-only clusters. Git is out of the loop
  * (traced once): the cost measured is the hunks' (CLAUDE.md, test/cpu.ts):
- * a file 4x as large against four runs of the quarter, linear about 1x.
+ * a file 8x as large against eight runs of the eighth (CLAUDE.md: where a thin margin needs it), linear about 1x, quadratic 8x.
  */
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 
-/** `blocks` blocks of three lines, ten unchanged lines apart (a hunk each). */
+/** `blocks` blocks of 20 lines, ten unchanged lines apart (a hunk each). */
 const spread = (blocks: number, indent: string) =>
 	Array.from({ length: blocks }, (_, k) => [
 		...Array.from({ length: 10 }, (_, i) => `gap ${k} ${i}`),
-		...[0, 1, 2].map((j) => `${indent}block ${k} ${j}`),
+		...Array.from({ length: 20 }, (_, j) => `${indent}block ${k} ${j}`),
 	]).flat();
 
 /** `lines` lines in one run: one big hunk. */
@@ -46,9 +46,9 @@ describe("the since view's whitespace matching of unmarked lines (CAR-319, CAR-3
 	let view: (path: string) => () => number;
 	beforeAll(async () => {
 		const versions = ["", "  ", "    "].map((ind) => ({
-			"hunks-small.ts": text(spread(200, ind)),
-			"hunks-large.ts": text(spread(800, ind)),
-			"run-small.ts": text(run(1000, ind)),
+			"hunks-small.ts": text(spread(30, ind)),
+			"hunks-large.ts": text(spread(240, ind)),
+			"run-small.ts": text(run(500, ind)),
 			"run-large.ts": text(run(4000, ind)),
 		}));
 		g = createGitFixture(
@@ -83,7 +83,7 @@ describe("the since view's whitespace matching of unmarked lines (CAR-319, CAR-3
 	afterAll(() => g.cleanup());
 
 	it.each([
-		["hunks", 1600],
+		["hunks", 240],
 		["run", 1],
 	])("is linear in a file's %s", (kind, quiet) => {
 		const large = view(`${kind}-large.ts`);
@@ -91,9 +91,9 @@ describe("the since view's whitespace matching of unmarked lines (CAR-319, CAR-3
 		// The matching is in play: the re-indents are left out (none unmarked
 		// is to read), so the pieces the switch hides are there.
 		expect(large()).toBeGreaterThanOrEqual(quiet);
-		const { best, ratio } = bestCpuRatio(large, repeat(4, small));
+		const { best, ratio } = bestCpuRatio(large, repeat(8, small));
 		console.info(
-			`since whitespace matching CPU, ${kind} 4x: ${(best / 1000).toFixed(1)} ms, ${ratio.toFixed(2)}x four quarter files`,
+			`since whitespace matching CPU, ${kind} 8x: ${(best / 1000).toFixed(1)} ms, ${ratio.toFixed(2)}x eight eighths`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
