@@ -23,8 +23,10 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
  * only re-indents lines of the base and nothing is reviewed; PS2
  * re-indents them again: every interdiff line is matched against the
  * viewed snapshot's whitespace-only clusters. Git is out of the loop
- * (traced once): the cost measured is the hunks' (CLAUDE.md, test/cpu.ts):
- * a file 8x as large against eight runs of the eighth (CLAUDE.md: where a thin margin needs it), linear about 1x, quadratic 8x.
+ * (traced once).
+ * Measured: interdiffFileHunks CPU, a file 8x as large against eight runs
+ * of the eighth (CLAUDE.md allows 8x where linear reads above 1x;
+ * test/cpu.ts). Linear about 1x, quadratic well above 2.
  */
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 
@@ -85,12 +87,12 @@ describe("the since view's whitespace matching of unmarked lines (CAR-319, CAR-3
 	it.each([
 		["hunks", 240],
 		["run", 1],
-	])("is linear in a file's %s", (kind, quiet) => {
+	])("is linear in a file's %s", (kind, minPieces) => {
 		const large = view(`${kind}-large.ts`);
 		const small = view(`${kind}-small.ts`);
-		// The matching is in play: the re-indents are left out (none unmarked
-		// is to read), so the pieces the switch hides are there.
-		expect(large()).toBeGreaterThanOrEqual(quiet);
+		// The fixture has at least `minPieces` whitespace-only pieces, so the
+		// matching runs (a file with none would skip it and prove nothing).
+		expect(large()).toBeGreaterThanOrEqual(minPieces);
 		const { best, ratio } = bestCpuRatio(large, repeat(8, small));
 		console.info(
 			`since whitespace matching CPU, ${kind} 8x: ${(best / 1000).toFixed(1)} ms, ${ratio.toFixed(2)}x eight eighths`,
