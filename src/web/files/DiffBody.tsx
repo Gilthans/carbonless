@@ -27,7 +27,7 @@ import {
 	useState,
 } from "react";
 import type { SpanAgentThread } from "../../shared/agent";
-import { inGitOrder } from "../../shared/diffHunk";
+import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk";
 import { has, type LineRanges, size } from "../../shared/lineRanges";
 import {
 	lineIndex,
@@ -1844,6 +1844,21 @@ function PairRow(
 			shared: shared(openLeft),
 			agentKeys: [],
 		};
+		// Not reviewed then, unchanged since (CAR-332): the old side is the
+		// unchanged line, drawn as context; the new side reads as the change.
+		if (keptOnBothSides(line)) {
+			left = {
+				...left,
+				line: {
+					kind: "context",
+					oldNo: line.oldNo,
+					newNo: line.newNo,
+					text: line.text,
+					...(line.noNewline ? { noNewline: true } : {}),
+				},
+				words: undefined,
+			};
+		}
 	} else {
 		if (row.del) {
 			const line = sideLine(row.del, row.ws);

@@ -728,3 +728,51 @@ describe("layoutRows with groups (CAR-130)", () => {
 		expect(twoSidedGaps).toBeGreaterThan(50);
 	});
 });
+
+describe("a since-view row not reviewed then, unchanged since (CAR-332)", () => {
+	// The interdiff's context row at old 11 / new 12, an orphan in its place.
+	const kept = (oldNo: number, newNo: number, text: string): DiffLine => ({
+		...add(newNo, text),
+		oldNo,
+		orphan: true,
+	});
+
+	it("is one row with both sides, anchoring the pairs around it", () => {
+		const rows = [
+			line(kept(11, 12, "@decorator")),
+			line(del(12, "class Old:")),
+			line(add(13, "class New:")),
+			line(kept(13, 14, "    field: int")),
+			line(del(14, ') -> "Old":')),
+			line(add(15, ') -> "New":')),
+		];
+		expect(trace(layoutRows(rows))).toEqual([
+			" 11/12",
+			"[-12|+13]",
+			" 13/14",
+			"[-14|+15]",
+		]);
+		// Its line is on both sides, as a context line is.
+		const s = sides(rows);
+		expect(s.left.map((l) => l.oldNo)).toEqual([11, 12, 13, 14]);
+		expect(s.right.map((l) => l.newNo)).toEqual([12, 13, 14, 15]);
+	});
+
+	it("an added orphan with no old number stays one-sided", () => {
+		const orphan = { ...add(3, "x"), orphan: true as const };
+		expect(trace(layoutRows([line(orphan)]))).toEqual(["[|+3]"]);
+		expect(sides([line(orphan)]).left).toEqual([]);
+	});
+
+	it("stays a plain row with Ignore whitespace on, never a one-sided `~` row", () => {
+		const lines: DiffLine[] = [
+			{ ...del(5, "  x = 1"), orphan: true, clusterKey: "o" },
+			{ ...kept(5, 5, "x = 1"), clusterKey: "o" },
+		];
+		const rows = pairRun(lines, matchHunk(lines));
+		expect(rows.every((r) => r.kind === "line" || r.add === undefined)).toBe(
+			true,
+		);
+		expect(sides(rows).left).toContain(lines[1]);
+	});
+});

@@ -3588,6 +3588,146 @@ test("a changed line unchanged since PS1 but never reviewed there has a box of i
 	).toContainText("You reviewed 9 of 9 lines");
 });
 
+/*
+ * CAR-332 / CAR-331: a file PS1 left unreviewed whose PS2 renames its
+ * class (two one-line edits) and rewrites the methods below. The lines
+ * unchanged since PS1 are "not reviewed in PS1" rows; side by side, the
+ * left column still shows them (PS1's file, line for line), and the two
+ * renamed lines pair in rows of their own.
+ */
+const SCORES = "src/stats/scores.py";
+const OTHER = "src/other.py";
+const scoresHead = [
+	"import dataclasses",
+	"from typing import (",
+	"    Iterable,",
+	"    Optional,",
+];
+const scoresImports = [
+	"    Sequence,",
+	")",
+	"",
+	"from shapes import Box",
+	"",
+	"",
+	"@dataclasses.dataclass(frozen=True)",
+];
+const scoresFields = [
+	"    frame_id: str",
+	"    expected: Sequence[Box]",
+	"    found: Sequence[Box]",
+	"    size: Optional[int]",
+	"",
+	"    @classmethod",
+	"    def of_sample(",
+	"        cls,",
+	"        sample: object,",
+	"        found: Iterable[Box],",
+	"        size: Optional[int],",
+];
+const scoresBody = [
+	"        return cls(",
+	"            frame_id=sample.id,",
+	"            expected=sample.boxes,",
+	"            found=list(found),",
+	"            size=size,",
+	"        )",
+	"",
+];
+const scoresPs1 = text([
+	...scoresHead,
+	...scoresImports,
+	"class FrameScore:",
+	...scoresFields,
+	'    ) -> "FrameScore":',
+	...scoresBody,
+	"    def hits(self, threshold: float) -> int:",
+	"        return sum(1 for b in self.found if b.score >= threshold)",
+]);
+const scoresPs2 = text([
+	...scoresHead,
+	"    Sized,",
+	...scoresImports,
+	"class ImageScore:",
+	...scoresFields,
+	'    ) -> "ImageScore":',
+	...scoresBody,
+	"    def count(self, threshold: float) -> int:",
+	"        matched = [b for b in self.found if b.score >= threshold]",
+	"        return len(matched)",
+]);
+
+test("side by side, the since view's left column is PS1's file: lines not reviewed in PS1 stay on both sides, and a renamed line pairs with its old one (CAR-332)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		base: { [OTHER]: text(["a = 1"]) },
+		files: [
+			{
+				message: "PS1",
+				files: { [OTHER]: text(["a = 2"]), [SCORES]: scoresPs1 },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sideBySide(page, true);
+	// PS1: only the other file reviewed.
+	const first = await expand(page, OTHER);
+	await boxes(first).first().click();
+	await expect(boxes(first).first()).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "PS2", files: { [SCORES]: scoresPs2 } });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const since = fileSection(page, SCORES);
+	// Open or closed, as PS1's move-on left it: open it.
+	const toggle = since
+		.getByRole("button", {
+			name: /^(Expand|Collapse) file$/,
+		})
+		.first();
+	await expect(toggle).toBeVisible(GIT_WAIT);
+	if ((await toggle.getAttribute("aria-label")) === "Expand file") {
+		await toggle.click();
+	}
+	await expect(since.locator('table[data-view="side-by-side"]')).toBeVisible(
+		GIT_WAIT,
+	);
+	const row = (newNo: number) =>
+		since.locator(`tr[data-testid="diff-line"][data-new-no="${newNo}"]`);
+	const cells = (newNo: number) => row(newNo).locator('td[data-testid="code"]');
+	// The decorator: PS1's line 11, unchanged since, never reviewed there.
+	await expect(row(12)).toHaveAttribute("data-old-no", "11", GIT_WAIT);
+	await expect(row(12)).toHaveAttribute("data-orphan", "true");
+	await expect(cells(12).first()).toContainText(
+		"@dataclasses.dataclass(frozen=True)",
+	);
+	await expect(cells(12).first()).toHaveAttribute("data-kind", "context");
+	await expect(cells(12).last()).toHaveAttribute("data-kind", "add");
+	// Still read as not reviewed in PS1, on the right.
+	const run = since.locator("tbody", { has: row(12) });
+	await expect(run.getByTestId("kind-chip")).toHaveText("not reviewed in PS1");
+	// The two renames, each its old line beside its new one.
+	await expect(row(13)).toHaveAttribute("data-old-no", "12");
+	await expect(cells(13).first()).toContainText("class FrameScore:");
+	await expect(cells(13).last()).toContainText("class ImageScore:");
+	await expect(row(25)).toHaveAttribute("data-old-no", "24");
+	await expect(cells(25).first()).toContainText(') -> "FrameScore":');
+	await expect(cells(25).last()).toContainText(') -> "ImageScore":');
+	// The fields between them: on both sides, in order.
+	for (let n = 14; n <= 24; n++) {
+		await expect(row(n)).toHaveAttribute("data-old-no", String(n - 1));
+	}
+	await expectNoPageOverflow(page);
+});
+
 test("the first tick on the viewed head starts PS2 of that snapshot: the since view's chips stay while PS2's answer is read, so no row moves under the pointer (CAR-208)", async ({
 	page,
 	pr,

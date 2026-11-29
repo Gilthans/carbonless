@@ -1,4 +1,4 @@
-import { inGitOrder } from "../../shared/diffHunk.js";
+import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
 import { hunkPairs } from "../../shared/hunkPairs.js";
 import type { ThreadPlacement } from "../../shared/rereview/placement.js";
 import type {
@@ -145,15 +145,26 @@ export function toRanges(numbers: Iterable<number>): Ranges {
 	return out;
 }
 
+/**
+ * A line's sign in unified diff text: a since-view row not reviewed in
+ * PSn that is unchanged since (CAR-332, keptOnBothSides) is context, as
+ * git's diff of the two patch sets shows it (notReviewedThen names it).
+ */
+export const signOf = (l: DiffLine): " " | "+" | "-" =>
+	l.kind === "context" || keptOnBothSides(l)
+		? " "
+		: l.kind === "add"
+			? "+"
+			: "-";
+
 /** A hunk as unified diff text, in git's order, with its heading. */
 export function hunkText(hunk: DisplayHunk): string {
 	const heading = hunk.heading ? ` ${hunk.heading.replace(/[\r\n]/g, "")}` : "";
 	const header = `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${heading}`;
-	const sign = { context: " ", add: "+", del: "-" } as const;
 	const lines = inGitOrder(hunk.lines).flatMap((l) =>
 		l.noNewline
-			? [`${sign[l.kind]}${l.text}`, "\\ No newline at end of file"]
-			: [`${sign[l.kind]}${l.text}`],
+			? [`${signOf(l)}${l.text}`, "\\ No newline at end of file"]
+			: [`${signOf(l)}${l.text}`],
 	);
 	return [header, ...lines].join("\n");
 }

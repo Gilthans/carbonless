@@ -29,7 +29,7 @@ import {
 	startedBy,
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
-import { inGitOrder } from "../../shared/diffHunk.js";
+import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
 import {
 	all,
 	type LineRanges,
@@ -112,6 +112,7 @@ import {
 	MAX_FILE_BYTES,
 	MIN_FILE_BUDGET,
 	orphanRanges,
+	signOf,
 } from "./reads.js";
 import {
 	AgentRunner,
@@ -3220,9 +3221,13 @@ export async function anchorHunk(
 		lines.find((l) => numberOf(l, side) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
-	const count = (kind: DiffLine["kind"]) =>
-		lines.filter((l) => l.kind === "context" || l.kind === kind).length;
-	const header = `@@ -${start("LEFT")},${count("del")} +${start("RIGHT")},${count("add")} @@`;
-	const sign = { context: " ", add: "+", del: "-" } as const;
-	return [header, ...lines.map((l) => `${sign[l.kind]}${l.text}`)].join("\n");
+	// A row not reviewed then but unchanged since (CAR-332) is on both sides.
+	const count = (side: "LEFT" | "RIGHT") =>
+		lines.filter((l) =>
+			side === "LEFT"
+				? l.kind !== "add" || keptOnBothSides(l)
+				: l.kind !== "del",
+		).length;
+	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
+	return [header, ...lines.map((l) => `${signOf(l)}${l.text}`)].join("\n");
 }

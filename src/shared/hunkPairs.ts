@@ -1,3 +1,4 @@
+import { keptOnBothSides } from "./diffHunk.js";
 import {
 	type AlignBudget,
 	alignGroups,
@@ -146,7 +147,14 @@ function stretchesOf(runs: readonly (readonly DiffRow[])[]): Stretch[] {
 	};
 	runs.forEach((rows, r) => {
 		for (const row of rows) {
-			if (row.kind !== "line" || row.line.kind === "context") flush();
+			// A row not reviewed in PSn that is unchanged since (CAR-332) is
+			// an unchanged line: it ends the stretch as context does.
+			if (
+				row.kind !== "line" ||
+				row.line.kind === "context" ||
+				keptOnBothSides(row.line)
+			)
+				flush();
 			else if (row.line.kind === "del") {
 				if (s.adds.length > 0) flush();
 				s.dels.push(row.line);

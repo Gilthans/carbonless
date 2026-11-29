@@ -534,7 +534,11 @@ counterpart wasn't marked, gets nothing (principle 2): an **orphan**
 (CAR-216, `orphanLines`). The since view shows it at its place as the
 change it is (an added line at its new number, a removed base line with
 its base number), each run of them a piece of its own chipped "not
-reviewed in PS*n*", whose box marks exactly those lines with the same
+reviewed in PS*n*". An added one unchanged since keeps its old number
+too (CAR-332, `keptOnBothSides`): the since view's old side stays that
+patch set's file, line for line, and the row aligns as the unchanged
+line it is (a stretch of changes ends at it), only its new side drawn as
+the change still to read. Its box marks exactly those lines with the same
 `lines-state` as any piece (nothing new is stored). Typically git aligned
 the base's identical lines another way in each patch set's diff (a blank
 that was context becomes an added one). Computed on read from the

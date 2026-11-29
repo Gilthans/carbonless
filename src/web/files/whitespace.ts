@@ -1,3 +1,4 @@
+import { keptOnBothSides } from "../../shared/diffHunk";
 import {
 	type DiffRow,
 	type HunkItems,
@@ -127,8 +128,10 @@ export function pairRun(
 	const rows: DiffRow[] = [];
 	let d = 0;
 	let a = 0;
+	// A row not reviewed then but unchanged since (CAR-332) stays a line
+	// of its own: a `~` row would leave its old side out.
 	const one = (line: DiffLine): DiffRow =>
-		!twins.has(line)
+		!twins.has(line) || keptOnBothSides(line)
 			? { kind: "line", line }
 			: line.kind === "del"
 				? { kind: "ws", del: line }
@@ -141,7 +144,9 @@ export function pairRun(
 		const del = dels[i] as DiffLine;
 		const j = addAt.get(twins.get(del) as DiffLine);
 		// Twins come in order; one already passed (never, but never twice).
-		if (j === undefined || j < a) continue;
+		if (j === undefined || j < a || keptOnBothSides(adds[j] as DiffLine)) {
+			continue;
+		}
 		upTo(i, j);
 		rows.push({ kind: "ws", del, add: adds[j] as DiffLine });
 		d = i + 1;
