@@ -484,7 +484,7 @@ describe("StartedReviews", () => {
 				{ key: b as string, state: "reviewed" },
 			]);
 			const s = scanner();
-			const [both] = await s.list("octo", new Set(["acme/widget"]));
+			const [both] = await s.list("octo", prs(12));
 			const stamps = join(cacheDir(), "ref-stamps");
 			const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 			chmodSync(stamps, 0o555);
@@ -492,7 +492,7 @@ describe("StartedReviews", () => {
 				await reviews.recordStates(id, "octo", snap, [
 					{ key: b as string, state: "unreviewed" },
 				]);
-				const [one] = await s.list("octo", new Set(["acme/widget"]));
+				const [one] = await s.list("octo", prs(12));
 				expect(one?.coverage?.done).toBeLessThan(both?.coverage?.done ?? 0);
 				expect(errors).toHaveBeenCalled();
 			} finally {

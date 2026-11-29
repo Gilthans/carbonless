@@ -63,8 +63,9 @@ feels fine here and takes 4-5 s there (CAR-320). No request may start a
 number of gits that grows with the PR (files, threads, commits) or the
 review (patch sets, refs): object reads go through one long-running `git
 cat-file --batch` per clone (`src/server/catFile.ts`), threads' code takes
-one `git diff` per commit pair, ref tips are read off git's files, and
-patch sets' commit counts come from one `rev-list`. `pnpm spawn-counts`
+one `git diff` per commit pair, ref tips come through that same
+cat-file (`readRef`, CAR-326), and patch sets' commit counts come from
+one `rev-list`. `pnpm spawn-counts`
 prints the processes behind each of the page's first reads, and
 `src/server/spawnCounts.test.ts` fails when one grows with the PR
 (`docs/test-profiling.md`, "Processes per request").
