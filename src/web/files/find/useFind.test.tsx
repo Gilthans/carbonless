@@ -864,6 +864,61 @@ describe("useFind", () => {
 		expect(result.current.count).toEqual({ at: 1, of: 1 });
 	});
 
+	it("a step into another file while the results trail the typed term gives that file its step and its current hit in the same render (CAR-342)", async () => {
+		const files = [
+			file(0, [], ["ab"], "zz.txt"),
+			file(1, [], ["x", "abc"], "yy.txt"),
+		];
+		// Every render of file 1's DiffFind: a step (stepSeq) must never show
+		// before its current hit does, or DiffBody spends it with no line to
+		// scroll to.
+		const seen: { seq: number; line: number | undefined }[] = [];
+		let openIndex = 0;
+		const { result, rerender } = renderHook(
+			() => {
+				const f = useFind({ revision: "r1", files, openIndex, active: true });
+				const d = f.diffOf(1);
+				seen.push({ seq: d?.stepSeq ?? 0, line: d?.current?.line });
+				const fired = useRef(false);
+				useEffect(() => {
+					if (f.state.term !== "abc" || !f.searching || fired.current) return;
+					fired.current = true;
+					const hit = f.step(1);
+					// The page opens the hit's file and takes the step into it.
+					if (hit) {
+						openIndex = hit.index;
+						f.stepInto(hit.index);
+					}
+				});
+				return f;
+			},
+			{
+				wrapper: ({ children }: { children: ReactNode }) => (
+					<QueryClientProvider client={client}>{children}</QueryClientProvider>
+				),
+			},
+		);
+		search("ab");
+		await waitFor(() => expect(batches).toHaveLength(1));
+		await act(async () => {
+			batches[0]?.held.release({
+				files: files.map((f) => ({ index: f.index, hunks: hunksOf(f, "z") })),
+			});
+		});
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		seen.length = 0;
+		act(() => findState.setTerm("abc"));
+		rerender();
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		const stepped = seen.filter((r) => r.seq !== 0);
+		expect(stepped.length).toBeGreaterThan(0);
+		expect(stepped.every((r) => r.line === 3)).toBe(true);
+		expect(result.current.caret).toEqual({
+			pos: { index: 1, side: "RIGHT", line: 3, col: 0 },
+			shown: true,
+		});
+	});
+
 	it("Enter right after typing asks about the typed term's caret, not the trailing one in view", async () => {
 		// "sav": its first hit (the line with "sav") is in view; "save": its
 		// first hit is on the next line, off screen.
