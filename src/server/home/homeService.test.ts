@@ -624,6 +624,24 @@ describe("HomeService", () => {
 		expect(row(back, 3)?.annotations.note).toBe("after lunch");
 	});
 
+	it("a started review it couldn't count shows as not counted, never 0 / 0 (CAR-336)", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const started: StartedReview = {
+			owner: "acme",
+			repo: "api",
+			number: 3,
+			id: "01jbaaaaaaaaaaaaaaaaaaaaaa",
+			pinnedHead: null,
+			head: "3".padStart(40, "0"),
+			asOf: null,
+			coverage: null,
+			lastActedAt: iso(T0 - H),
+		};
+		const { home } = service({ started: [started] });
+		const out = await refresh(home);
+		expect(row(out, 3)?.reviews.map((r) => r.coverage)).toEqual([null]);
+	});
+
 	it("orders each section by newest activity, whoever's turn it is", async () => {
 		fx = createHomeFixture({
 			repos: {
@@ -981,11 +999,11 @@ describe("HomeService, final round", () => {
 			now: () => T0,
 		});
 		const first = await refresh(home);
-		expect(row(first, 3)?.reviews[0]?.coverage.done).toBe(120);
+		expect(row(first, 3)?.reviews[0]?.coverage?.done).toBe(120);
 		// Two clusters marked unreviewed again, and PR 4 started: no refresh.
 		list = [review(3, 100), review(4, 1)];
 		const next = await load(home);
-		expect(row(next, 3)?.reviews[0]?.coverage.done).toBe(100);
+		expect(row(next, 3)?.reviews[0]?.coverage?.done).toBe(100);
 		expect(row(next, 4)?.reviews).toHaveLength(1);
 		expect(ids(next, "reviewing")).toContain(4);
 	});

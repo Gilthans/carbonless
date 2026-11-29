@@ -13,6 +13,7 @@ import {
 	LinkExternalIcon,
 	NoteIcon,
 	PinIcon,
+	QuestionIcon,
 	XCircleIcon,
 	ZapIcon,
 } from "@primer/octicons-react";
@@ -208,8 +209,24 @@ function HeadMoved() {
 	);
 }
 
-/** A started review's coverage: a short bar and "37 / 120". */
-function CoverageCell({ coverage }: { coverage: Coverage }) {
+/**
+ * A started review's coverage: a short bar and "37 / 120"; a muted "?"
+ * when it couldn't be counted, never "0 / 0" nor a spinner that would
+ * never stop (CAR-336, principle 8).
+ */
+function CoverageCell({ coverage }: { coverage: Coverage | null }) {
+	if (!coverage) {
+		return (
+			<Sign
+				focusable
+				label="Coverage not counted"
+				tip="Coverage not counted: its commits aren't fetched yet"
+				className="text-muted"
+			>
+				<QuestionIcon size={14} aria-hidden />
+			</Sign>
+		);
+	}
 	const { done, total, unit } = coverage;
 	const word = UNIT_WORDS[unit][total === 1 ? 0 : 1];
 	const complete = total > 0 && done >= total;
