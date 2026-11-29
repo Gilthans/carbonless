@@ -25,7 +25,8 @@ What a script does, in order (`lib.sh` has the pieces):
    which starts the patch set with the engine's carries.
 
 The marks live in the review refs of the clone that opened the PR (the
-instance's `~/.cache/carbonless` clone under its own review id): another
+instance's own clone under its own review id: `~/.cache/carbonless` for
+main, the worktree's `XDG_CACHE_HOME` from `.envrc` for a branch instance): another
 instance opening the same PR starts with none, which is why a case is
 looked at on the instance that seeded it.
 
