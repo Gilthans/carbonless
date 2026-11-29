@@ -915,6 +915,44 @@ describe("AgentSetup: Review Agent (connected)", () => {
 		await waitFor(() => expect(names(writes.log)).toEqual(["postAgentStart"]));
 	});
 
+	it("a crash's stderr shows under the error, collapsed; opened, its lines as plain text (CAR-143)", async () => {
+		current = status({
+			state: "error",
+			spawned: true,
+			error: "exited with code 70",
+			stderr: "boom: <b>not bold</b>\n<img src=x onerror=alert(1)>last line",
+		});
+		const { user, dialog } = await opened();
+		expect(await within(dialog).findByText("exited with code 70")).toBeTruthy();
+		const toggle = within(dialog).getByRole("group", { name: "stderr" });
+		expect(toggle).not.toHaveAttribute("open");
+		const log = within(dialog).getByTestId("agent-stderr-text");
+		expect(log).not.toBeVisible();
+		await user.click(within(toggle).getByText("stderr"));
+		expect(toggle).toHaveAttribute("open");
+		expect(log).toBeVisible();
+		expect(log.textContent).toBe(
+			"boom: <b>not bold</b>\n<img src=x onerror=alert(1)>last line",
+		);
+		expect(dialog.querySelector("b, img")).toBeNull();
+		// Restart and Detach stay.
+		expect(
+			within(dialog).getByRole("button", { name: "Restart" }),
+		).toBeTruthy();
+		expect(within(dialog).getByTestId("agent-detach")).toBeTruthy();
+	});
+
+	it("an error with no stderr shows no stderr box (CAR-143)", async () => {
+		current = status({
+			state: "error",
+			spawned: true,
+			error: "exited with code 70",
+		});
+		const { dialog } = await opened();
+		expect(await within(dialog).findByText("exited with code 70")).toBeTruthy();
+		expect(within(dialog).queryByTestId("agent-stderr")).toBeNull();
+	});
+
 	it("a flag with no config: Error, No agent configured, Detach (never Starting)", async () => {
 		// The server's shape: the runner stays off, the flag is set.
 		current = status({ state: "off", spawned: true, configured: false });

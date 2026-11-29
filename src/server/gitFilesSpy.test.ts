@@ -117,9 +117,14 @@ describe("crb's flows open no file of git's (CAR-326)", () => {
 		await s.close();
 		const clone = clonePath("acme", "widget");
 		const scanner = new StartedReviews();
-		const cold = await scanner.list("octo-cat", new Set(["acme/widget"]));
-		const warm = await scanner.list("octo-cat", new Set(["acme/widget"]));
+		// Its row's coverage: counted, kept on disk, read back (CAR-324).
+		const rows = new Set([pr.arg.toLowerCase()]);
+		const cold = await scanner.list("octo-cat", rows);
+		const warm = await scanner.list("octo-cat", rows);
+		const restarted = await new StartedReviews().list("octo-cat", rows);
 		expect(cold.map((r) => r.id)).toEqual([id]);
+		expect(cold[0]?.coverage?.done).toBeGreaterThan(0);
+		expect(restarted).toEqual(cold);
 		expect(warm).toEqual(cold);
 		// By scan (no hint), then by the hint the scan left.
 		fs.rmSync(`${cacheDir()}${sep}review-clones`, {

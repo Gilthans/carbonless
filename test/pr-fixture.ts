@@ -35,9 +35,9 @@ export interface PrFixture {
 	mergeBase: string;
 	/** The PR's current head. */
 	head: () => string;
-	/** Pushes a commit onto the PR and points the fake gh at it (`executable`: paths made 0755). */
+	/** Pushes a commit onto the PR and points the fake gh at it (`executable`: paths made 0755; null deletes a file). */
 	moveHead: (
-		files: Record<string, string | Buffer>,
+		files: Record<string, string | Buffer | null>,
 		opts?: { executable?: string[] },
 	) => string;
 	/** Moves main to `sha`, by default the PR head (as merging it would). */
@@ -145,6 +145,10 @@ export function createPrFixture(
 				},
 			);
 			for (const [name, content] of Object.entries(files)) {
+				if (content === null) {
+					rmSync(join(work, name), { force: true });
+					continue;
+				}
 				mkdirSync(dirname(join(work, name)), { recursive: true });
 				writeFileSync(join(work, name), content);
 			}

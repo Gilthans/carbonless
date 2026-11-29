@@ -1742,6 +1742,22 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 	});
 
+	it("an invited session's status drops a crashed spawn's error and stderr (CAR-143)", async () => {
+		await approve();
+		runner.status = async () => ({
+			state: "error",
+			configured: true,
+			since: new Date(0).toISOString(),
+			waiting: 0,
+			error: "exited with code 70",
+			stderr: "panic",
+		});
+		const s = await host.status();
+		expect(s.via).toBe("mcp");
+		expect(s.error).toBeUndefined();
+		expect(s.stderr).toBeUndefined();
+	});
+
 	it("a leftover acp-off file means nothing: no flag, the gate closed", async () => {
 		writeFileSync(join(dir, "acp-off"), "");
 		expect(acpOff()).toBe(true);

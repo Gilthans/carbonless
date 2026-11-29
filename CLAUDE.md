@@ -362,9 +362,14 @@ in the main checkout:
 1. `node scripts/crb-private-env.mjs "$PWD" <port>` (once; worktrees from
    `scripts/agent-worktree.sh` already have `.envrc`), then
    `source .envrc`. The port is fixed per branch, so its links survive
-   restarts: a free one from 4748–4799 (`ss -ltn`), never 4747.
-2. `pnpm build`, then `nohup node dist/cli.js serve --host "$(tailscale ip -4)"
-   --port <port> > .crb-dev/serve.log 2>&1 &` and keep `$!`.
+   restarts: a free one from 4748–4799 (`ss -ltn`), never 4747. The host
+   comes from the main config's `serve.worktreeHost` (`"<your tailscale
+   ip>"`; re-run the script after changing it). Removing it (or a bad
+   value) keeps the worktree's host: delete `serve.host` in its
+   `.crb-dev/config/carbonless/config.json`, or re-run with a new value.
+2. `pnpm build`, then `nohup node dist/cli.js serve --port <port> >
+   .crb-dev/serve.log 2>&1 &` (`--host "$(tailscale ip -4)"` when
+   `worktreeHost` is unset) and keep `$!`.
 3. `node dist/cli.js <pr>` prints the review's link; send that (Tailscale
    IP, with the key).
 4. After a rebuild, stop it by its pid (or `pgrep -f "cli.js serve.*--port
