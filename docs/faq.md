@@ -387,6 +387,14 @@ hour. Another build's or version's folder goes only after a week with no
 serve using it, so a branch instance and the main one sharing a cache keep
 each other's. Clones, review refs and your marks are never pruned.
 
+## Why isn't my glossary on another machine, or visible to other reviewers?
+
+A review's glossary is personal (CAR-335): it's kept in your own ref of
+carbonless's clone on the machine where you wrote it, and is never pushed.
+Another reviewer of the same PR has their own, and a crb on another machine
+starts with an empty one. Sharing a glossary is planned as an explicit
+action, not a default.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding
