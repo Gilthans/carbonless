@@ -6,6 +6,7 @@
  * `scripts/gallery-case.ts` runs a plan on GitHub; `e2e/preset-case.ts` runs
  * it against the fake gh.
  */
+import { isAbsolute } from "node:path";
 import {
 	type LineRanges,
 	normalize,
@@ -574,10 +575,14 @@ export function privateCrbProblem(
 ): string | null {
 	const envrc =
 		"run it in a worktree's private crb environment: `source .envrc` first (CLAUDE.md, Branch instance)";
-	if (!PRIVATE("state").test(env.XDG_STATE_HOME ?? "")) {
+	// crb ignores a relative XDG dir (src/server/paths.ts): the default's
+	// server.json is the owner's.
+	const state = env.XDG_STATE_HOME ?? "";
+	const config = env.XDG_CONFIG_HOME ?? "";
+	if (!isAbsolute(state) || !PRIVATE("state").test(state)) {
 		return `XDG_STATE_HOME isn't a worktree's .crb-dev/state: ${envrc}`;
 	}
-	if (!PRIVATE("config").test(env.XDG_CONFIG_HOME ?? "")) {
+	if (!isAbsolute(config) || !PRIVATE("config").test(config)) {
 		return `XDG_CONFIG_HOME isn't a worktree's .crb-dev/config: ${envrc}`;
 	}
 	if (configText === null) {
@@ -590,7 +595,13 @@ export function privateCrbProblem(
 	} catch {
 		return "the worktree's crb config isn't JSON";
 	}
-	if (typeof port !== "number" || !Number.isInteger(port) || port < 0) {
+	// crb's config check puts 4747 in place of a port past 65535.
+	if (
+		typeof port !== "number" ||
+		!Number.isInteger(port) ||
+		port < 0 ||
+		port > 65535
+	) {
 		return "the worktree's crb config names no serve.port: crb would use the owner's 4747";
 	}
 	if (port === OWNER_PORT) {
