@@ -48,6 +48,7 @@ import { useThreadWriter, useThreadWrites } from "../threads/threadWrites";
 import { safeHref } from "../ui";
 import { ignoreWhitespace } from "../viewSettings";
 import { isViewer } from "./blockers";
+import { useKeptSlot } from "./keptSlot";
 import { verdictCommitOf } from "./verdictCommit";
 import { useVerdictDraft, verdictDraftFor } from "./verdictDraft";
 
@@ -433,7 +434,15 @@ function useSinceFollowsHead(
 	const client = useQueryClient();
 	const key = sinceHeadKey(session);
 	const under = facts ? verdictHeadKey(client) : undefined;
-	const stale = under !== undefined && under !== key;
+	// Your verdict on the head itself, nothing since it on screen: so the
+	// server says too, whatever the patch set's number (a first verdict
+	// starts PS1, CAR-309). Asked again all the same, never pending: no
+	// "Comparing" between "Sending" and live, no row pushing the buttons.
+	const onHead =
+		facts?.since === null &&
+		session.head !== null &&
+		facts.yourVerdict?.commitId === session.head.oid;
+	const stale = under !== undefined && under !== key && !onHead;
 	// Again for each answer that lands under an old key (the head moved
 	// while it was asked).
 	useEffect(() => {
@@ -559,6 +568,12 @@ export function VerdictCard(props: {
 		!since &&
 		session.snapshotHead !== "" &&
 		session.snapshotHead !== session.currentHead;
+	// Gone on its own (a mark starts a patch set): its room stays a while,
+	// unless a "Comparing" row or the since line took its place.
+	const olderSlot = useKeptSlot<HTMLParagraphElement>(
+		older,
+		!off && !stale && !since,
+	);
 	const early = () => performance.now() < (props.ignoreClicksUntil ?? 0);
 	const press = (event: VerdictEvent) => {
 		if (early() || reasonOf(event)) return;
@@ -680,12 +695,20 @@ export function VerdictCard(props: {
 			)}
 			{older && (
 				<p
+					ref={olderSlot.ref}
 					data-testid="verdict-older"
 					className="flex items-center gap-1.5 text-sm text-warn"
 				>
 					<InfoIcon size={16} aria-hidden />
 					On {commit.slice(0, 7)}, an older commit
 				</p>
+			)}
+			{!older && olderSlot.kept !== null && (
+				<div
+					aria-hidden
+					data-testid="verdict-older-kept"
+					style={{ height: olderSlot.kept }}
+				/>
 			)}
 			{movedBack !== null && (
 				<p

@@ -25,12 +25,18 @@ import {
 	type AgentStatus,
 	JOINED_PREAMBLE,
 } from "../../shared/agent.js";
+import { closeCatFiles } from "../catFile.js";
+import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
-import { type AgentHost, buildAgentHost } from "./host.js";
+import {
+	type AgentHost,
+	buildAgentHost,
+	missingCommitsNotice,
+} from "./host.js";
 import { JoinBroker } from "./join.js";
 import {
 	AgentRunner,
@@ -131,11 +137,14 @@ const facts = (): RunnerFacts => ({
 	}),
 	anchored: async () => null,
 	hunk: async () => null,
+	headBase: async () => origin.shas[0] as string,
 	authorOf: async () => "reviewer",
 	join: async (folds: AgentThreadFold[]) => folds,
 	github: async () => null,
 	views: () => ({ patchsets: [], current: prHead }),
 	checkHead: async () => {},
+	missing: (oids) => missingCommits(cache.path, oids),
+	fetchesHead: () => true,
 });
 
 const dir = () => join(agentsDir(), REVIEW);
@@ -255,8 +264,17 @@ afterEach(async () => {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
-	origin.cleanup();
-	cache.cleanup();
+	// Ref reads keep the clone's cat-file up, and Windows won't remove a
+	// directory a process runs in: closed first, and again until removing
+	// works (a read the closed agent still had out starts one anew).
+	await vi.waitFor(
+		async () => {
+			await closeCatFiles();
+			origin.cleanup();
+			cache.cleanup();
+		},
+		{ timeout: 10_000, interval: 100 },
+	);
 	rmSync(tmp, { recursive: true, force: true });
 	rmSync(agentsDir(), { recursive: true, force: true });
 });
@@ -449,6 +467,33 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("two?", 2);
 		await answered(2);
 		expect(treeHead()).toBe(at);
+	});
+
+	it("a head missing from the cache clone: the spawned agent's next names it, by OID only; all present: no notice (CAR-140)", async () => {
+		await ask("one?", 1);
+		makeRunner().poke();
+		await answered(1);
+		// A head the clone never fetched (force-pushed away).
+		const gone = "f".repeat(40);
+		prHead = gone;
+		await ask("two?", 2);
+		await answered(2);
+		const notices = mcpCalls("next")
+			.map(
+				(e) =>
+					(e.response as { value: { envelope?: { notice?: string } } }).value,
+			)
+			.filter((v) => v.envelope)
+			.map((v) => v.envelope?.notice);
+		expect(notices[0]).toBeUndefined();
+		// After the head-moved notice, which names it too.
+		expect(notices[1]?.split("\n")).toEqual([
+			expect.stringMatching(/^The PR's head moved from /),
+			missingCommitsNotice([[gone, "review.head"]]),
+		]);
+		for (const path of [cache.path, tmp, dir(), mcpUrl]) {
+			expect(notices[1]).not.toContain(path);
+		}
 	});
 
 	it("wake: a question on an idle agent sends one short wake prompt, never the question's text", async () => {
