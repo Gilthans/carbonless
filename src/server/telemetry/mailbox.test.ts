@@ -529,33 +529,27 @@ describe("the telemetry mailbox", () => {
 	it("a push that landed but wasn't recorded isn't taken for another crb's", async () => {
 		const dir = join(stateDir(), "telemetry");
 		expect((await pushed()).ok).toBe(true);
-		const ref = join(dir, "mailbox.git", "refs", "mailbox", "pushed");
-		const first = {
-			ref: readFileSync(ref, "utf8"),
-			pushed: readFileSync(join(dir, "pushed.json"), "utf8"),
-		};
+		const first = readFileSync(join(dir, "pushed.json"), "utf8");
 		const second = await pushed();
 		expect(second.ok).toBe(true);
 		// As if crb had stopped right after the remote took the second push.
+		const recorded = JSON.parse(readFileSync(join(dir, "pushed.json"), "utf8"));
+		expect(recorded.commit).toBe(second.commit);
 		writeFileSync(
 			join(dir, "pending.json"),
-			JSON.stringify({
-				commit: second.commit,
-				manifest: JSON.parse(readFileSync(join(dir, "pushed.json"), "utf8")),
-			}),
+			JSON.stringify({ commit: second.commit, manifest: recorded.manifest }),
 		);
-		writeFileSync(ref, first.ref);
-		writeFileSync(join(dir, "pushed.json"), first.pushed);
+		writeFileSync(join(dir, "pushed.json"), first);
 		const third = await pushed();
 		expect(third.ok).toBe(true);
 		expect(third.tookOver).toBeUndefined();
 	});
 
-	it("locks a killed git left behind don't stop the next push", async () => {
+	it("an index lock a killed git left behind doesn't stop the next push", async () => {
 		expect((await pushed()).ok).toBe(true);
-		const repo = join(stateDir(), "telemetry", "mailbox.git");
-		writeFileSync(join(repo, "index.lock"), "");
-		writeFileSync(join(repo, "refs", "mailbox", "pushed.lock"), "");
+		// The index lives outside the repo (crb's own file, CAR-326), and
+		// no ref of the mailbox repo is ever updated: nothing else to lock.
+		writeFileSync(join(stateDir(), "telemetry", "outbox.index.lock"), "");
 		const next = await pushed();
 		expect(next.error).toBeUndefined();
 		expect(next.ok).toBe(true);

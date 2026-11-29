@@ -74,6 +74,8 @@ const manifestFile = () => join(telemetryDir(), "outbox.json");
 const pushedFile = () => join(telemetryDir(), "pushed.json");
 /** The push under way: its commit and manifest, until it's known to have landed. */
 const pendingFile = () => join(telemetryDir(), "pending.json");
+/** The work tree's index, outside the repo: its lock is crb's to clear. */
+const indexFile = () => join(telemetryDir(), "outbox.index");
 const lockFile = () => join(telemetryDir(), "push.lock");
 /** An empty file and directory: the user's global ignores, attributes and hooks never apply. */
 const emptyFile = () => join(telemetryDir(), "empty");
@@ -651,6 +653,7 @@ export function gitEnv(opts: {
 		["protocol.ext.allow", "never"],
 	];
 	const env: Record<string, string> = {
+		GIT_INDEX_FILE: indexFile(),
 		GIT_AUTHOR_NAME: "crb telemetry",
 		GIT_AUTHOR_EMAIL: "telemetry@carbonless.invalid",
 		GIT_COMMITTER_NAME: "crb telemetry",
@@ -831,11 +834,14 @@ async function push(
 		return r.stdout.toString("utf8").trim();
 	};
 
-	// Locks a stopped or killed git left (SIGKILL: git can't clean up).
-	// Only mailbox gits use this repo, and push.lock (held) serializes them.
-	await rm(join(repo, "index.lock"), { force: true });
-	await rm(join(repo, "refs", "mailbox", "pushed.lock"), { force: true });
-	if (!(await statOf(join(repo, "HEAD")))) {
+	// The index's lock a stopped or killed git left (SIGKILL: git can't
+	// clean up). The index lives outside the repo (indexFile), so this is
+	// crb's own file, never one of git's (CAR-326); push.lock (held)
+	// serializes every mailbox git.
+	await rm(`${indexFile()}.lock`, { force: true });
+	// A repo yet? Asked of git, not its files.
+	const isRepo = (await git(["rev-parse", "--is-bare-repository"])).code === 0;
+	if (!isRepo) {
 		await runGit(telemetryDir(), ["init", "--quiet", "--bare", repo], {
 			env,
 			timeoutMs: GIT_TIMEOUT_MS,
@@ -892,20 +898,25 @@ async function push(
 		return { filled, commit };
 	};
 
-	const pushedRef = (
-		await git(["rev-parse", "--verify", "--quiet", "refs/mailbox/pushed"])
-	).stdout
-		.toString("utf8")
-		.trim();
+	// What the remote has of this device's: the commit of its last push
+	// that landed (the lease, and the next push's thin-pack base, kept by
+	// prune below) and that snapshot's manifest. In crb's own file, not a
+	// ref: no ref lock for a killed git to leave behind.
+	const recorded = await readJson<{ commit?: string; manifest?: Manifest }>(
+		pushedFile(),
+	);
+	let pushedRef =
+		typeof recorded?.commit === "string" &&
+		/^[0-9a-f]{40,64}$/.test(recorded.commit)
+			? recorded.commit
+			: "";
 	// An earlier push not known to have landed, read before this one's
 	// snapshot replaces it.
 	const pending = await readJson<{ commit: string; manifest: Manifest }>(
 		pendingFile(),
 	);
 	// What the remote has of ours; nothing when this device never pushed.
-	let pushedManifest: Manifest = pushedRef
-		? ((await readJson<Manifest>(pushedFile())) ?? {})
-		: {};
+	let pushedManifest: Manifest = pushedRef ? (recorded?.manifest ?? {}) : {};
 	let { filled, commit } = await snapshot(pushedManifest);
 
 	const branch = `refs/heads/${deviceBranch(device)}`;
@@ -940,10 +951,13 @@ async function push(
 
 			if (tip && pending && tip === pending.commit && tip !== commit) {
 				// This device's own push, landed but not recorded (stopped or
-				// killed before update-ref): not a takeover. The snapshot,
+				// killed before recording it): not a takeover. The snapshot,
 				// measured against older records, adds no more than the cap.
-				await must(["update-ref", "refs/mailbox/pushed", tip]);
-				await writeFileAtomic(pushedFile(), JSON.stringify(pending.manifest));
+				await writeFileAtomic(
+					pushedFile(),
+					JSON.stringify({ commit: tip, manifest: pending.manifest }),
+				);
+				pushedRef = tip;
 				pushedManifest = pending.manifest;
 				({ filled, commit } = await snapshot(pushedManifest));
 			} else {
@@ -973,9 +987,12 @@ async function push(
 		...(tookOver ? { tookOver } : {}),
 	};
 	if (result.code === 0) {
-		await must(["update-ref", "refs/mailbox/pushed", commit]);
 		// Only now: the next push measures what's new against this.
-		await writeFileAtomic(pushedFile(), JSON.stringify(filled.manifest));
+		await writeFileAtomic(
+			pushedFile(),
+			JSON.stringify({ commit, manifest: filled.manifest }),
+		);
+		pushedRef = commit;
 		await rm(pendingFile(), { force: true });
 		outcome.ok = true;
 		outcome.lastOkAt = base.at;
@@ -983,7 +1000,10 @@ async function push(
 		outcome.error = gitError(result.stderr, secrets);
 	}
 	// Loose objects of earlier snapshots: kept are the last pushed one
-	// (the next push's base) and the index's.
-	await git(["prune", "--expire=now"]);
+	// (the next push's base, named here: no ref holds it) and the index's.
+	const keepBase =
+		pushedRef &&
+		(await git(["cat-file", "-e", `${pushedRef}^{commit}`])).code === 0;
+	await git(["prune", "--expire=now", ...(keepBase ? [pushedRef] : [])]);
 	return outcome;
 }

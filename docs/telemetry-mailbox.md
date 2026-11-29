@@ -29,8 +29,10 @@ Under `devices/<device>/` on the branch `device/<device>`:
   catches, like a crash's last words).
 - `state.json`: crb's version and commit, OS and arch, node and git
   versions, the server's pid and uptime, the config, the trace directory's
-  size, and for each clone in crb's cache: owner/repo, size on disk, refs
-  under `refs/crb/` and reviews, last fetch, `git count-objects -v`.
+  size, and for each clone in crb's cache: owner/repo, its objects' size and
+  `git count-objects -v`, refs under `refs/crb/` and reviews. All read
+  through git, never git's own files (CAR-326), so there's no "last fetch"
+  time (git has no command for it).
 - `state-history.jsonl`: a short line per push (version, uptime, trace and
   clone sizes), the last 7 days.
 
@@ -77,8 +79,13 @@ recognised as this device's own and isn't reported as a takeover.
 `state.json` names the machine (`machine.hostname`, `machine.stateDir`),
 so the reader can tell two apart. Give each machine its own `--device`.
 
-Locally: `<state dir>/telemetry/` (`mailbox.git`, the `outbox/` work tree,
-`status.json`), separate from the review clones; no `refs/crb/` involved.
+Locally: `<state dir>/telemetry/` (`mailbox.git`, the `outbox/` work tree
+and its index, `status.json`, `pushed.json`: the last landed push's commit
+and manifest), separate from the review clones; no `refs/crb/` involved.
+The mailbox repo is written only through git and has no refs of its own:
+the last landed commit is kept by naming it to `git prune`, so a killed
+git leaves no ref lock behind, and the index (outside the repo) is the
+only lock crb clears.
 The user's global git settings don't change what's stored: no global
 ignores (a `*.log` rule), attributes, hooks, autocrlf or signing apply.
 

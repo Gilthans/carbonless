@@ -117,18 +117,20 @@ async function sizeOnDisk(path: string): Promise<number> {
 
 interface CloneState {
 	repo: string;
+	/** Its objects' size on disk, as `git count-objects -v` says (loose, packs, garbage). */
 	bytes: number;
 	/** Refs under refs/crb/. */
 	crbRefs: number;
 	/** Reviews with a meta ref (refs/crb/reviews/<id>/meta). */
 	reviews: number;
-	/** When it last fetched (FETCH_HEAD's mtime), if ever. */
-	lastFetch: string | null;
 	/** `git count-objects -v`, as numbers. */
 	objects: Record<string, number>;
 }
 
-/** Each of crb's clones (cacheDir/repos/<owner>/<repo>.git). */
+/**
+ * Each of crb's clones (cacheDir/repos/<owner>/<repo>.git), found by
+ * listing the cache's own directories and read through git.
+ */
 async function cloneStates(): Promise<CloneState[]> {
 	const root = join(cacheDir(), "repos");
 	const out: CloneState[] = [];
@@ -165,16 +167,17 @@ async function cloneStates(): Promise<CloneState[]> {
 				const m = /^([\w-]+):\s*(\d+)$/.exec(line.trim());
 				if (m) objects[m[1] as string] = Number(m[2]);
 			}
-			const fetched = await stat(join(path, "FETCH_HEAD")).then(
-				(s) => s.mtime.toISOString(),
-				() => null,
-			);
+			// Through git only, never its files (CAR-326): no walk of the
+			// clone, no FETCH_HEAD (so no "last fetch" time either).
+			const kib =
+				(objects.size ?? 0) +
+				(objects["size-pack"] ?? 0) +
+				(objects["size-garbage"] ?? 0);
 			out.push({
 				repo: `${owner.name}/${repo.name.slice(0, -".git".length)}`,
-				bytes: await sizeOnDisk(path),
+				bytes: kib * 1024,
 				crbRefs: refs.length,
 				reviews,
-				lastFetch: fetched,
 				objects,
 			});
 		}
