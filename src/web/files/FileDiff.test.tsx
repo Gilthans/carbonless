@@ -3230,6 +3230,49 @@ describe("FileDiff: the renderer seam", () => {
 		expect(hunkReads(paths)).toEqual([]);
 	});
 
+	it("since view, Text with hunks: no spinner slot while the answer is pending, so its arrival moves nothing (CAR-343)", async () => {
+		// The slot is what would take space and then give it back (jsdom
+		// lays nothing out: its absence is what keeps the height).
+		const { user, update } = setup(
+			file([cluster("k1")]),
+			undefined,
+			hunks,
+			"clusters",
+			{
+				since: 1,
+				sincePending: true,
+			},
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findAllByTestId("diff-line")).not.toHaveLength(0);
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		update({ sincePending: false });
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+	});
+
+	it("since view, Text with no hunk since: while the answer is pending a spinner, never Nothing to read (CAR-343)", async () => {
+		const { user } = setup(
+			file([
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			]),
+			undefined,
+			{ newLineCount: 3, hunks: [] },
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findByTestId("since-notes-loading")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+	});
+
 	it("since view, lines hidden: a failed answer never reads as Nothing to read (CAR-343)", async () => {
 		const svg = file(
 			[

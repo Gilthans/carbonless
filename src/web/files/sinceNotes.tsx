@@ -62,9 +62,10 @@ function unshownToRead(
  * mistake). `unshown`: when false, that note is left to another view.
  * `fileLevel`: the since view's file-level pieces shown (SincePiece.file,
  * CAR-297), something to read, so never "nothing".
- * `answer`: the engine's answer still on its way (a spinner where the
- * notes go, never "Nothing to read": its kinds and pieces aren't known
- * yet), or failed (nothing: the page's banner says so). Principle 8.
+ * `answer`: the engine's answer still on its way (never "Nothing to
+ * read": its kinds and pieces aren't known yet; a spinner in its place
+ * where it could show), or failed (nothing: the page's banner says so).
+ * Principle 8.
  */
 export function SinceNotes(props: {
 	from: number;
@@ -77,8 +78,15 @@ export function SinceNotes(props: {
 }) {
 	const { from, clusters, hunks } = props;
 	if (props.answer === "failed") return null;
+	const fileRows = clusters.filter((c) => c.kind === "file").length;
+	// Notes can only take space where "Nothing to read" could show: a body
+	// with no row of its own. Only there does the spinner hold their place,
+	// so the answer arriving moves nothing (principle 8); a body with rows
+	// shows none (its notes, if any, come with the answer).
+	const bare =
+		hunks.hunks.length === 0 && fileRows === 0 && (props.fileLevel ?? 0) === 0;
 	if (props.answer === "pending") {
-		return (
+		return bare ? (
 			<div
 				aria-busy="true"
 				data-testid="since-notes-loading"
@@ -86,11 +94,10 @@ export function SinceNotes(props: {
 			>
 				<Spinner label="Computing what changed" />
 			</div>
-		);
+		) : null;
 	}
 	const toRead = unshownToRead(clusters, props.kinds, hunks);
 	const carried = clusters.filter((c) => c.carried).length;
-	const fileRows = clusters.filter((c) => c.kind === "file").length;
 	return (
 		<>
 			{props.unshown !== false && toRead > 0 && (
@@ -105,17 +112,14 @@ export function SinceNotes(props: {
 					<span className="text-muted">{carried} carried</span>
 				</p>
 			)}
-			{hunks.hunks.length === 0 &&
-				fileRows === 0 &&
-				(props.fileLevel ?? 0) === 0 &&
-				toRead === 0 && (
-					<p
-						data-testid="since-empty"
-						className="flex min-h-10 items-center gap-2 px-3 text-xs text-muted"
-					>
-						Nothing to read since PS{from} · {carried} carried
-					</p>
-				)}
+			{bare && toRead === 0 && (
+				<p
+					data-testid="since-empty"
+					className="flex min-h-10 items-center gap-2 px-3 text-xs text-muted"
+				>
+					Nothing to read since PS{from} · {carried} carried
+				</p>
+			)}
 		</>
 	);
 }

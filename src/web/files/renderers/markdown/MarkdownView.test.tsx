@@ -157,6 +157,7 @@ function serve(fx: { hunks: FileHunks; context: DiffLine[] }) {
 type ShowOpts = {
 	from?: number;
 	kinds?: Map<string, KindEntry>;
+	sinceAnswer?: "pending" | "failed";
 	readOnly?: boolean;
 	onShowText?: () => void;
 	onToggle?: (c: ClusterView, piece?: unknown) => void;
@@ -239,6 +240,7 @@ function show(fx: DocFixture, opts: ShowOpts = {}) {
 					onShowText={o.onShowText ?? (() => {})}
 					from={o.from}
 					kinds={o.kinds}
+					sinceAnswer={o.sinceAnswer}
 					onSinceMark={o.onSinceMark}
 					threads={
 						o.threads
@@ -1501,6 +1503,20 @@ describe("MarkdownView, since view", () => {
 			).toEqual([IMG, SCRIPT]);
 			expect(document.querySelector('img[src="x"]')).toBeNull();
 		});
+	});
+
+	it("a file left alone since, the since answer still on its way: a spinner, never Nothing to read (CAR-343)", async () => {
+		const fx = docFixture(NEW, NEW, [], { since: true });
+		show(
+			{ ...fx, hunks: { ...fx.hunks, hunks: [], pieces: [] } },
+			{ from: 1, sinceAnswer: "pending" },
+		);
+		await doc();
+		expect(screen.getByTestId("since-notes-loading")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+		expect(screen.queryByTestId("since-empty")).toBeNull();
 	});
 
 	it("a file the author left alone since says so", async () => {
