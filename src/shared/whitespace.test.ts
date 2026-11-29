@@ -429,6 +429,36 @@ describe("matchDisplayHunk", () => {
 		expectTwins(lines);
 	});
 
+	it("an orphan row never takes an interdiff line's twin (CAR-340)", () => {
+		const orphan = { orphan: true } as const;
+		// The base's `x`, removed by an orphan row before PS1's removed `x`:
+		// matched as one sequence, the orphan took PS2's `x`.
+		const taken = [del(0, "x", orphan), del(1, "  x"), add(1, "    x")];
+		expect(twinIndexes(taken)).toEqual([
+			// The orphan still draws as `~` (one-sided)...
+			[0, 2],
+			// ... and the interdiff's own lines twin each other.
+			[1, 2],
+			[2, 1],
+		]);
+		// Fails closed: two removed `x` on the interdiff, one added: one
+		// has no twin, whatever the orphans show.
+		const short = [
+			del(0, "x", orphan),
+			del(1, "  x"),
+			del(2, " x"),
+			add(1, "    x"),
+		];
+		const twins = matchDisplayHunk(short);
+		expect([1, 2].filter((i) => twins.has(short[i] as DiffLine))).toHaveLength(
+			1,
+		);
+		// An added orphan stands for an unchanged row: on the interdiff it
+		// is a context line, which keeps its own line (no twin across it).
+		const moved = [add(1, "  a"), add(2, "b", orphan), del(2, "a")];
+		expect(twinIndexes(moved).filter(([l]) => l !== 1)).toEqual([]);
+	});
+
 	it("caches one matching per lines array", () => {
 		const lines = [del(1, "a"), add(1, " a")];
 		expect(matchDisplayHunk(lines)).toBe(matchDisplayHunk(lines));
