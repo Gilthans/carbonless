@@ -385,16 +385,27 @@ describe("clone maintenance", () => {
 /** A git step that never ends by itself: a shell alias (its own child, `sleep`). */
 const hang = (tag: string) => ["-c", `alias.crbhang=!sleep 6${tag}`, "crbhang"];
 
-/** Pids of `sleep 6<tag>` still running (Linux and macOS only). */
-const sleepers = (tag: string) => {
+/**
+ * Pids of the hang's `sleep 6<tag>` still running: by pgrep, or on Windows
+ * by its command line (git's shell and sleep are MSYS processes there).
+ */
+const sleepers = (tag: string): number[] => {
 	try {
-		return execFileSync("pgrep", ["-f", `^sleep 6${tag}$`], {
-			encoding: "utf8",
-		})
-			.trim()
-			.split("\n")
-			.filter(Boolean)
-			.map(Number);
+		const out =
+			process.platform === "win32"
+				? execFileSync(
+						"powershell",
+						[
+							"-NoProfile",
+							"-Command",
+							`Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'sleep*' -and $_.CommandLine -like '*6${tag}*' } | ForEach-Object { $_.ProcessId }`,
+						],
+						{ encoding: "utf8", windowsHide: true },
+					)
+				: execFileSync("pgrep", ["-f", `^sleep 6${tag}$`], {
+						encoding: "utf8",
+					});
+		return out.trim().split(/\s+/).filter(Boolean).map(Number);
 	} catch {
 		return [];
 	}
@@ -408,15 +419,24 @@ describe("maintenance gives way", () => {
 	});
 	afterEach(async () => {
 		// A failed test's hang must not outlive it.
-		if (posix) {
-			for (const t of [0, 1]) {
-				for (const pid of sleepers(`${String(process.pid).slice(-4)}${t}`)) {
+		for (const t of [0, 1]) {
+			for (const pid of sleepers(`${String(process.pid).slice(-4)}${t}`)) {
+				try {
 					process.kill(pid, "SIGKILL");
+				} catch {
+					// Gone meanwhile.
 				}
 			}
 		}
 		await closeCatFiles();
-		rmSync(tmp, { recursive: true, force: true });
+		// Windows releases a killed process's handles (its working
+		// directory here) a moment after it exits.
+		rmSync(tmp, {
+			recursive: true,
+			force: true,
+			maxRetries: 10,
+			retryDelay: 100,
+		});
 	});
 
 	it("to an open that starts waiting for the lock: its git is killed with its children, the open gets the lock, nothing is lost", async () => {
@@ -439,7 +459,11 @@ describe("maintenance gives way", () => {
 		expect(opened).toBe("opened");
 		expect(await run).toEqual({ ran: false, reason: "yielded" });
 		// The whole group went: no sleep left behind.
-		if (posix) expect(sleepers(tag)).toEqual([]);
+		// The whole tree went (Windows: taskkill /t; a query takes ~1 s there).
+		await vi.waitFor(() => expect(sleepers(tag)).toEqual([]), {
+			timeout: 15_000,
+			interval: 200,
+		});
 		// Not recorded: the next pass tries again.
 		expect(
 			git(clone, ["config", "--default", "", "--get", MAINTAINED_AT]),
@@ -466,7 +490,11 @@ describe("maintenance gives way", () => {
 		await vi.waitFor(() =>
 			expect(gitChildren().filter((c) => c.includes(`6${tag}`))).toEqual([]),
 		);
-		if (posix) expect(sleepers(tag)).toEqual([]);
+		// The whole tree went (Windows: taskkill /t; a query takes ~1 s there).
+		await vi.waitFor(() => expect(sleepers(tag)).toEqual([]), {
+			timeout: 15_000,
+			interval: 200,
+		});
 		expect(existsSync(`${clone}.lock`)).toBe(false);
 	});
 
