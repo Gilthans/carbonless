@@ -30,7 +30,7 @@ h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: v
 .lead code, .note code { font-family: var(--mono); font-size: 12px; color: var(--ink-soft); }
 .frames { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
 .frame { border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); overflow: hidden; }
-.frame.desk { width: 1040px; max-width: 100%; }
+.frame.desk { width: 940px; max-width: 100%; }
 .frame.phone { width: 360px; max-width: 100%; }
 .cap { display: flex; gap: 8px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 12px; color: var(--muted); }
 .cap b { color: var(--ink); font-size: 13px; }
@@ -45,7 +45,7 @@ svg.i { width: 16px; height: 16px; fill: currentColor; flex: none; }
 
 .split { display: flex; min-width: 0; }
 .split > .main { flex: 1; min-width: 0; position: relative; }
-.drawer { width: 380px; flex: none; border-left: 1px solid var(--edge); background: var(--surface); display: flex; flex-direction: column; }
+.drawer { width: 340px; flex: none; border-left: 1px solid var(--edge); background: var(--surface); display: flex; flex-direction: column; }
 
 .diff { overflow-x: auto; background: var(--code); position: relative; }
 table.d { border-collapse: collapse; width: 100%; font: 12px/22px var(--mono); color: var(--code-ink); }
@@ -84,7 +84,8 @@ code.c { font-family: var(--mono); font-size: 12px; background: var(--overlay); 
 /* Panel */
 .ph { display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px; min-height: 48px; border-bottom: 1px solid var(--line); }
 .ph b { flex: 1; font-size: 14px; }
-.pb { padding: 12px; display: grid; gap: 12px; align-content: start; }
+.pb { padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; }
+.sect { min-width: 0; } .sect > * { min-width: 0; }
 .sect { display: grid; gap: 8px; }
 .sect > .lbl { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--label); letter-spacing: .06em; text-transform: uppercase; }
 .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -213,7 +214,7 @@ code.c { font-family: var(--mono); font-size: 12px; background: var(--overlay); 
 <h2>3 · Desktop: the panel's list and an entry</h2>
 <div class="frames">
 <div class="frame" style="width:380px">
-	<div class="cap"><b>List</b> search, A–Z, ✨ = the agent's</div>
+	<div class="cap"><b>List</b> search, A–Z, sparkle = the agent’s</div>
 	<div class="ph"><svg class="i"><use href="#book"/></svg><b>Glossary</b><span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span></div>
 	<div class="pb" style="gap:0; padding-bottom:0">
 		<div class="row" style="margin-bottom:8px"><div class="input grow" style="color:var(--faint)"><svg class="i" style="vertical-align:-3px"><use href="#search"/></svg> Search terms</div></div>
