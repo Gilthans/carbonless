@@ -55,6 +55,10 @@ that link to each other, and an agent that can draft it.
   it's very crowded as is. Glossary action being the entry point to the
   glossary is fine."
 
+- **The glossary's history.** "looking at the history is out of scope for
+  now" (owner, 2026-11-29): deleted entries and past versions stay in the
+  events, with no UI to browse them yet.
+
 Also out (my calls): underlining terms in GitHub comments, agent messages or
 the PR body; carrying a glossary from one review to another; import/export.
 
@@ -216,7 +220,8 @@ same review).
 
 - **As of a cutoff, viewing as someone else:** no glossary at all, like agent
   threads (the session builds no agent there; the routes answer 404). No
-  underlines, the action disabled with its reason. These are hidden dev modes.
+  underlines, the action disabled with its reason. These are hidden dev modes,
+  and as-of mode is to be removed (CAR-347).
 - **`crb --head <sha>`:** a review of its own, so a glossary of its own, read
   and written like any review's. It does not share the PR's glossary.
 
@@ -256,7 +261,13 @@ same review).
   - `define`: add an entry, or update one by id (term, synonyms, definition).
     An update to a human entry is allowed (my call: the reviewer can ask the
     agent to fix one) and makes it the agent's again until edited.
-  - No delete for the agent (my call: deleting is the reviewer's).
+  - `forget`: delete an entry by id (owner, 2026-11-29: "The agent may delete
+    terms. Since everything is an event in git, it should be restorable").
+    A delete is an event, so nothing is lost: the reviewer's Undo toast covers
+    their own deletes, and the agent can bring an entry back with `define` on
+    its id (a define after a delete restores it). Browsing the history
+    (seeing deleted entries, who deleted what) is out of scope for now
+    (owner, 2026-11-29).
 - **Context:** the attach `instructions` and the spawned agent's prompt
   mention that the reviewer keeps a glossary, readable with `glossary`, and
   that `define` adds to it when asked (e.g. "organize the terms of this PR").
@@ -291,12 +302,14 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
 |---|---|---|
 | `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via}`; a human's carries `details.clientId` |
 | `glossary-synonym-added` | human | `entry`, `synonym` |
-| `glossary-deleted` | human | `entry` |
+| `glossary-deleted` | human or ai | `entry`; ai: `agent` |
 | `glossary-restored` | human | `entry` (Undo of a delete) |
 
 - Fold: the latest `glossary-defined` of an entry sets its term, synonyms,
   definition and `by`; synonym events add on top of it; a delete hides the entry
   until a later define or restore. Events for an unknown entry are dropped.
+  Deleted entries stay in the event history, so a later history view can list
+  and restore them without a format change.
 - **Limits** (my calls; enforced on write and on read): term and synonym 1–100
   characters, at most 20 synonyms, definition at most 2,000 characters, at most
   500 live entries. An event over a limit is dropped on read.
@@ -345,7 +358,8 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
   entry and its ✨ goes; delete and Undo; the panel's loading skeleton (held
   answer) before the list or its empty state.
 - MCP: `define` then `glossary`; an agent entry appears on an open page
-  without reload, with ✨.
+  without reload, with ✨; `forget` removes it from the page and its
+  underlines, and `define` on the same id brings it back.
 - Since view: underlines and the action work the same.
 - Coverage: a review with a glossary has the same coverage as without.
 
