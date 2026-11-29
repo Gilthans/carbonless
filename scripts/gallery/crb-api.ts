@@ -11,6 +11,9 @@ import type {
 } from "../../src/shared/types.js";
 import { describeMark, type Mark, markChanges } from "./case.js";
 
+/** One API call's limit: a mark is ms of work, a head check a gh call. */
+const REQUEST_TIMEOUT_MS = 60_000;
+
 export interface WaitOptions {
 	/** How many reads before giving up. */
 	tries?: number;
@@ -40,6 +43,8 @@ export class CrbReview {
 		if (this.#key) u.searchParams.set("key", this.#key);
 		const res = await fetch(u, {
 			method,
+			// A crb that takes the request and never answers is stuck.
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 			...(body === undefined
 				? {}
 				: {

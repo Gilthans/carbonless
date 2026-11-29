@@ -4,13 +4,17 @@ import {
 	assertPlayground,
 	type CaseDef,
 	caseProblems,
+	cleanGitEnv,
 	fillBody,
 	findLine,
 	flatten,
 	markChanges,
 	playgroundRepo,
+	privateCrbProblem,
+	pushArgs,
 	pushPlan,
 	readmeRow,
+	reviewLinkProblem,
 	text,
 	upsertReadmeRow,
 } from "./case";
@@ -50,7 +54,7 @@ describe("caseProblems", () => {
 				},
 				{
 					message: "",
-					files: { ".git/config": "x" },
+					files: { ".git/config": "x", "a\nb": "x" },
 					marks: [
 						{ do: "tick", file: "a.txt", lines: [] },
 						{ do: "review", file: "a.txt" } as never,
@@ -70,6 +74,7 @@ describe("caseProblems", () => {
 			'PS3: a base move goes with push "rebase"',
 			"PS4: a message is required",
 			'PS4: ".git/config" must not be under .git',
+			'PS4: "a\nb" must not have control characters',
 			"PS4 mark 1: tick needs lines (their text)",
 			"PS4 mark 2: review needs a cluster (a line's text)",
 			'PS4 mark 3: unknown mark "bogus"',
@@ -405,5 +410,114 @@ describe("the README row", () => {
 		);
 		expect(upsertReadmeRow("no table", "x", 1, "y")).toBe("no table");
 		expect(readmeRow("x", 3, "y")).toBe("| x | #3 | y |");
+		// A backslash is escaped too, so `\|` can't unescape the pipe.
+		expect(readmeRow("x", 3, "a\\|b")).toBe("| x | #3 | a\\\\\\|b |");
+	});
+});
+
+describe("never the owner's crb", () => {
+	const wt = "/w/.worktrees/x/.crb-dev";
+	const env = {
+		XDG_STATE_HOME: `${wt}/state`,
+		XDG_CONFIG_HOME: `${wt}/config`,
+	};
+	const config = (port: unknown) => JSON.stringify({ serve: { port } });
+
+	it("passes a worktree's .envrc with a port of its own (0: any free one)", () => {
+		expect(privateCrbProblem(env, config(0))).toBeNull();
+		expect(privateCrbProblem(env, config(4760))).toBeNull();
+	});
+
+	it("refuses a state dir that isn't private: crb would find the owner's server.json", () => {
+		expect(
+			privateCrbProblem({ XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }, config(0)),
+		).toMatch(/XDG_STATE_HOME isn't a worktree's/);
+		expect(
+			privateCrbProblem(
+				{ ...env, XDG_STATE_HOME: "/home/u/.local/state" },
+				config(0),
+			),
+		).toMatch(/XDG_STATE_HOME/);
+	});
+
+	it("refuses a config dir that isn't private", () => {
+		expect(
+			privateCrbProblem({ XDG_STATE_HOME: env.XDG_STATE_HOME }, config(0)),
+		).toMatch(/XDG_CONFIG_HOME isn't a worktree's/);
+	});
+
+	it("refuses a config without a port of its own: crb would use 4747", () => {
+		expect(privateCrbProblem(env, null)).toMatch(/config is missing/);
+		expect(privateCrbProblem(env, "{}")).toMatch(/no serve.port/);
+		expect(privateCrbProblem(env, config("4760"))).toMatch(/no serve.port/);
+		expect(privateCrbProblem(env, "{nope")).toMatch(/isn't JSON/);
+		expect(privateCrbProblem(env, config(4747))).toMatch(/the owner's/);
+	});
+
+	it("refuses a review link on the owner's port", () => {
+		expect(reviewLinkProblem("http://h:43481/r/abc?key=k")).toBeNull();
+		expect(reviewLinkProblem("http://h:4747/r/abc?key=k")).toMatch(
+			/owner's crb/,
+		);
+		expect(reviewLinkProblem("https://h.ts.net:4747/r/abc")).toMatch(
+			/owner's crb/,
+		);
+		for (const bad of [
+			"crb: not running",
+			"ftp://h:1/r/x",
+			"http://h:1/review",
+		]) {
+			expect(reviewLinkProblem(bad)).toMatch(/not a review link/);
+		}
+	});
+});
+
+describe("git never goes elsewhere", () => {
+	it("drops every GIT_* variable that could point git at another repo", () => {
+		expect(
+			cleanGitEnv(
+				{
+					PATH: "/bin",
+					HOME: "/h",
+					GIT_DIR: "/caller/.git",
+					GIT_WORK_TREE: "/caller",
+					GIT_INDEX_FILE: "/caller/.git/index",
+					GIT_OBJECT_DIRECTORY: "/o",
+					GIT_ALTERNATE_OBJECT_DIRECTORIES: "/a",
+					UNSET: undefined,
+				},
+				{ GIT_INDEX_FILE: "/case/index" },
+			),
+		).toEqual({ PATH: "/bin", HOME: "/h", GIT_INDEX_FILE: "/case/index" });
+	});
+
+	it("pushes to the playground's URL with its own git dir, never a remote's name", () => {
+		expect(
+			pushArgs("/tmp/c/repo.git", "Gilthans/carbonless-scratch", {
+				"base/x": "a1",
+				"case/x": "b2",
+			}),
+		).toEqual([
+			"--git-dir=/tmp/c/repo.git",
+			"push",
+			"--quiet",
+			"--force",
+			"--atomic",
+			"https://github.com/Gilthans/carbonless-scratch.git",
+			"a1:refs/heads/base/x",
+			"b2:refs/heads/case/x",
+		]);
+		expect(
+			pushArgs("/g", "Gilthans/carbonless-gallery", { main: "c3" }, false),
+		).toEqual([
+			"--git-dir=/g",
+			"push",
+			"--quiet",
+			"https://github.com/Gilthans/carbonless-gallery.git",
+			"c3:refs/heads/main",
+		]);
+		expect(() =>
+			pushArgs("/g", "Gilthans/carbonless", { "base/x": "a1" }),
+		).toThrow(/refusing to write/);
 	});
 });

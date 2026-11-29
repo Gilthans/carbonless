@@ -19,19 +19,25 @@ import {
 	assertPlayground,
 	type CaseDef,
 	caseProblems,
+	cleanGitEnv,
 	fillBody,
 	type PlannedCommit,
 	type PlannedPush,
 	playgroundRepo,
+	privateCrbProblem,
+	pushArgs,
 	pushPlan,
+	pushUrl,
 	readmeRow,
+	reviewLinkProblem,
 	upsertReadmeRow,
 } from "./gallery/case.js";
 import { CrbReview } from "./gallery/crb-api.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const CLI = join(ROOT, "dist", "cli.js");
-const OWNER_PORT = 4747;
+/** A crb or gh call that takes longer is stuck. */
+const CALL_TIMEOUT_MS = 120_000;
 
 const log = (line: string) => process.stderr.write(`gallery-case: ${line}\n`);
 
@@ -55,36 +61,32 @@ async function loadCase(name: string): Promise<CaseDef> {
 
 /**
  * Refuses unless crb runs in this worktree's private environment (its
- * .envrc), whose server is never the owner's.
+ * .envrc), whose server is never the owner's (privateCrbProblem).
  */
 function checkPrivateCrb() {
 	const xdg = process.env.XDG_CONFIG_HOME ?? "";
-	if (!/[\\/]\.crb-dev[\\/]config[\\/]?$/.test(xdg)) {
-		throw new Error(
-			"run it in a worktree's private crb environment: `source .envrc` first (CLAUDE.md, Branch instance)",
-		);
-	}
 	const config = join(xdg, "carbonless", "config.json");
-	if (existsSync(config)) {
-		const port = (
-			JSON.parse(readFileSync(config, "utf8")) as { serve?: { port?: number } }
-		).serve?.port;
-		if (port === OWNER_PORT) {
-			throw new Error(`${config} sets port ${OWNER_PORT}, the owner's`);
-		}
-	}
+	const text = xdg && existsSync(config) ? readFileSync(config, "utf8") : null;
+	const problem = privateCrbProblem(process.env, text);
+	if (problem) throw new Error(problem);
 	if (!existsSync(CLI)) throw new Error(`no ${CLI}: run pnpm build first`);
 }
 
-/** The case's work clone of `repo` and what is done in it. */
+/**
+ * The case's work clone of `repo` and what is done in it. Every git call
+ * names the clone's git dir and runs without the caller's GIT_* variables,
+ * and every push goes to the playground's URL, never a remote's name.
+ */
 class Clone {
 	readonly dir: string;
 	readonly #repo: string;
+	readonly #gitDir: string;
 	readonly #index: string;
 
 	constructor(repo: string) {
 		this.#repo = assertPlayground(repo);
 		this.dir = mkdtempSync(join(tmpdir(), "crb-gallery-case-"));
+		this.#gitDir = join(this.dir, "repo.git");
 		this.#index = join(this.dir, "case-index");
 		log(`cloning ${repo}`);
 		execFileSync(
@@ -94,18 +96,22 @@ class Clone {
 				"--quiet",
 				"--bare",
 				"--filter=blob:none",
-				`https://github.com/${repo}.git`,
-				join(this.dir, "repo.git"),
+				pushUrl(repo),
+				this.#gitDir,
 			],
-			{ stdio: ["ignore", "ignore", "inherit"] },
+			{
+				cwd: this.dir,
+				stdio: ["ignore", "ignore", "inherit"],
+				env: cleanGitEnv(process.env),
+			},
 		);
 	}
 
-	git(args: string[], env: NodeJS.ProcessEnv = {}, input?: string): string {
-		return execFileSync("git", args, {
-			cwd: join(this.dir, "repo.git"),
+	git(args: string[], env: Record<string, string> = {}, input?: string) {
+		return execFileSync("git", [`--git-dir=${this.#gitDir}`, ...args], {
+			cwd: this.dir,
 			encoding: "utf8",
-			env: { ...process.env, ...env },
+			env: cleanGitEnv(process.env, env),
 			...(input === undefined ? {} : { input }),
 		}).trim();
 	}
@@ -133,33 +139,40 @@ class Clone {
 			);
 		}
 		const tree = this.git(["write-tree"], env);
-		return this.git(["commit-tree", tree, "-p", parent, "-m", c.message], {
-			GIT_AUTHOR_NAME: "Gallery Author",
-			GIT_AUTHOR_EMAIL: "gallery@example.com",
-			GIT_COMMITTER_NAME: "Gallery Author",
-			GIT_COMMITTER_EMAIL: "gallery@example.com",
-			GIT_AUTHOR_DATE: c.date,
-			GIT_COMMITTER_DATE: c.date,
-		});
+		// Unsigned, so a rebuild makes the same SHAs whatever the user's config.
+		return this.git(
+			[
+				"-c",
+				"commit.gpgsign=false",
+				"commit-tree",
+				tree,
+				"-p",
+				parent,
+				"-m",
+				c.message,
+			],
+			{
+				GIT_AUTHOR_NAME: "Gallery Author",
+				GIT_AUTHOR_EMAIL: "gallery@example.com",
+				GIT_COMMITTER_NAME: "Gallery Author",
+				GIT_COMMITTER_EMAIL: "gallery@example.com",
+				GIT_AUTHOR_DATE: c.date,
+				GIT_COMMITTER_DATE: c.date,
+			},
+		);
 	}
 
 	chain(parent: string, commits: readonly PlannedCommit[]): string {
 		return commits.reduce((at, c) => this.commit(at, c), parent);
 	}
 
-	/** Force-pushes `ref`s (sha to branch) together. */
-	push(refs: Record<string, string>) {
-		assertPlayground(this.#repo);
-		this.git([
-			"push",
-			"--quiet",
-			"--force",
-			"--atomic",
-			"origin",
-			...Object.entries(refs).map(
-				([branch, sha]) => `${sha}:refs/heads/${branch}`,
-			),
-		]);
+	/** Pushes `refs` (branch to SHA) to the playground's URL, all or none. */
+	push(refs: Record<string, string>, force = true) {
+		execFileSync("git", pushArgs(this.#gitDir, this.#repo, refs, force), {
+			cwd: this.dir,
+			stdio: ["ignore", "inherit", "inherit"],
+			env: cleanGitEnv(process.env),
+		});
 	}
 
 	cleanup() {
@@ -172,11 +185,17 @@ function ghWrite(repo: string, args: string[], input?: string): string {
 	assertPlayground(repo);
 	return execFileSync("gh", [...args, "-R", repo], {
 		encoding: "utf8",
+		timeout: CALL_TIMEOUT_MS,
 		...(input === undefined ? {} : { input }),
 	}).trim();
 }
 
-function openPr(repo: string, name: string): number | null {
+/** The open PRs of `repo` whose `side` (head or base) is `branch`. */
+function openPrs(
+	repo: string,
+	side: "head" | "base",
+	branch: string,
+): number[] {
 	const out = execFileSync(
 		"gh",
 		[
@@ -184,26 +203,31 @@ function openPr(repo: string, name: string): number | null {
 			"list",
 			"-R",
 			repo,
-			"--head",
-			`case/${name}`,
+			`--${side}`,
+			branch,
 			"--state",
 			"open",
 			"--json",
 			"number",
 		],
-		{ encoding: "utf8" },
+		{ encoding: "utf8", timeout: CALL_TIMEOUT_MS },
 	);
-	const prs = JSON.parse(out) as { number: number }[];
-	return prs[0]?.number ?? null;
+	return (JSON.parse(out) as { number: number }[]).map((p) => p.number);
 }
 
 /** `crb <repo>#<pr>` against this worktree's server: the review. */
 function crbOpen(repo: string, pr: number): CrbReview {
-	const link = execFileSync("node", [CLI, `${repo}#${pr}`], {
+	const out = execFileSync("node", [CLI, `${repo}#${pr}`], {
 		encoding: "utf8",
+		timeout: CALL_TIMEOUT_MS,
+		// crb runs git too: never in the caller's repo.
+		env: cleanGitEnv(process.env),
 	}).trim();
+	const link = out.split("\n").at(-1) ?? out;
+	const problem = reviewLinkProblem(link);
+	if (problem) throw new Error(problem);
 	log(`review: ${link}`);
-	return new CrbReview(link.split("\n").at(-1) ?? link, (l) => log(`  ${l}`));
+	return new CrbReview(link, (l) => log(`  ${l}`));
 }
 
 async function pause(question: string) {
@@ -241,6 +265,9 @@ async function main() {
 	const upto = values.upto === undefined ? undefined : Number(values.upto);
 	const plan = pushPlan(def, upto);
 	const all = pushPlan(def);
+	if (values.step && !process.stdin.isTTY) {
+		throw new Error("--step waits for Enter: run it in a terminal");
+	}
 	if (!values["dry-run"]) checkPrivateCrb();
 
 	const clone = new Clone(repo);
@@ -248,7 +275,8 @@ async function main() {
 		const root = clone.root();
 		const shas = materialize(clone, root, all);
 		const heads = shas.map((s) => s.head);
-		const body = fillBody(def.body, heads);
+		// The heads pushed only: a later patch set's SHA isn't on GitHub.
+		const body = fillBody(def.body, heads.slice(0, plan.length));
 		for (const p of plan) {
 			const s = shas[p.patchset - 1] as { base: string; head: string };
 			const how = p.rewrite ? "force-push" : "push";
@@ -258,7 +286,16 @@ async function main() {
 		}
 		if (values["dry-run"]) return;
 
-		let pr = openPr(repo, def.name);
+		let pr = openPrs(repo, "head", `case/${def.name}`)[0] ?? null;
+		// Every push moves base/<case> too: another PR on it would move with it.
+		const others = openPrs(repo, "base", `base/${def.name}`).filter(
+			(n) => n !== pr,
+		);
+		if (others.length > 0) {
+			throw new Error(
+				`base/${def.name} is the base of open PR(s) ${others.map((n) => `#${n}`).join(", ")}: refusing to force-push it`,
+			);
+		}
 		if (pr !== null && !values["new-pr"] && !values["reuse-pr"]) {
 			// Someone may be walking that PR: rebuilding it force-pushes it.
 			throw new Error(
@@ -306,7 +343,11 @@ async function main() {
 					],
 					body,
 				);
-				pr = Number(url.split("/").at(-1));
+				const number = Number(url.split("/").at(-1));
+				if (!Number.isInteger(number) || number <= 0) {
+					throw new Error(`gh pr create answered ${url}, not a PR's URL`);
+				}
+				pr = number;
 				log(`PR: ${url}`);
 			}
 			review ??= crbOpen(repo, pr);
@@ -336,8 +377,8 @@ async function main() {
 					files: { "README.md": next.endsWith("\n") ? next : `${next}\n` },
 					date: new Date().toISOString(),
 				});
-				assertPlayground(repo);
-				clone.git(["push", "--quiet", "origin", `${sha}:refs/heads/main`]);
+				// A fast-forward only: main is never force-pushed.
+				clone.push({ main: sha }, false);
 				log("README row updated on main");
 			}
 		}

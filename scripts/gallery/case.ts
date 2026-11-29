@@ -119,6 +119,8 @@ function pathProblem(path: string): string | null {
 	if (path === "" || path.startsWith("/") || path.includes("\\")) {
 		return "must be a relative path with forward slashes";
 	}
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: what it refuses
+	if (/[\x00-\x1f\x7f]/.test(path)) return "must not have control characters";
 	const parts = path.split("/");
 	if (parts.some((p) => p === "" || p === "." || p === "..")) {
 		return "must not have empty, . or .. parts";
@@ -517,7 +519,10 @@ export function playgroundRepo(name: string | undefined): string {
 
 /** The case's row of the gallery README's table. */
 export function readmeRow(name: string, pr: number, what: string): string {
-	const cell = what.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+	const cell = what
+		.replace(/\\/g, "\\\\")
+		.replace(/\|/g, "\\|")
+		.replace(/\s*\n\s*/g, " ");
 	return `| ${name} | #${pr} | ${cell} |`;
 }
 
@@ -546,4 +551,113 @@ export function upsertReadmeRow(
 	if (lastRow < 0) return readme;
 	lines.splice(lastRow + 1, 0, row);
 	return lines.join("\n");
+}
+
+// ---- never the owner's crb, never another repo ----------------------------
+
+/** The owner's crb serve (CLAUDE.md, "Versions and instances"). */
+const OWNER_PORT = 4747;
+
+const PRIVATE = (dir: string) =>
+	new RegExp(`[\\\\/]\\.crb-dev[\\\\/]${dir}[\\\\/]?$`);
+
+/**
+ * Why crb, run with `env`, might reach the owner's server, or null when
+ * it can't: the worktree's .envrc sets both its state dir (where `crb`
+ * finds its server) and its config dir, and that config (`configText`,
+ * null when missing) names a port of its own. Without a port crb would
+ * start, or find, one on 4747.
+ */
+export function privateCrbProblem(
+	env: Record<string, string | undefined>,
+	configText: string | null,
+): string | null {
+	const envrc =
+		"run it in a worktree's private crb environment: `source .envrc` first (CLAUDE.md, Branch instance)";
+	if (!PRIVATE("state").test(env.XDG_STATE_HOME ?? "")) {
+		return `XDG_STATE_HOME isn't a worktree's .crb-dev/state: ${envrc}`;
+	}
+	if (!PRIVATE("config").test(env.XDG_CONFIG_HOME ?? "")) {
+		return `XDG_CONFIG_HOME isn't a worktree's .crb-dev/config: ${envrc}`;
+	}
+	if (configText === null) {
+		return "the worktree's crb config is missing: run scripts/crb-private-env.mjs";
+	}
+	let port: unknown;
+	try {
+		port = (JSON.parse(configText) as { serve?: { port?: unknown } }).serve
+			?.port;
+	} catch {
+		return "the worktree's crb config isn't JSON";
+	}
+	if (typeof port !== "number" || !Number.isInteger(port) || port < 0) {
+		return "the worktree's crb config names no serve.port: crb would use the owner's 4747";
+	}
+	if (port === OWNER_PORT) {
+		return `the worktree's crb config sets port ${OWNER_PORT}, the owner's`;
+	}
+	return null;
+}
+
+/** Why a review link `crb <pr>` printed is no private one, or null. */
+export function reviewLinkProblem(link: string): string | null {
+	let url: URL;
+	try {
+		url = new URL(link);
+	} catch {
+		return `not a review link: ${link}`;
+	}
+	if (
+		(url.protocol !== "http:" && url.protocol !== "https:") ||
+		!/\/r\/[^/]+\/?$/.test(url.pathname)
+	) {
+		return `not a review link: ${link}`;
+	}
+	const port =
+		url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port);
+	if (port === OWNER_PORT) {
+		return `the review is on port ${OWNER_PORT}, the owner's crb: refusing to mark there`;
+	}
+	return null;
+}
+
+/** Variables that point git somewhere else than the directory it is given. */
+const GIT_LOCATION = /^GIT_/;
+
+/**
+ * `env` without any GIT_* variable (GIT_DIR, GIT_INDEX_FILE… set by a hook
+ * or a shell would point git at another repo) plus `extra`.
+ */
+export function cleanGitEnv(
+	env: Record<string, string | undefined>,
+	extra: Record<string, string> = {},
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(env)) {
+		if (v !== undefined && !GIT_LOCATION.test(k)) out[k] = v;
+	}
+	return { ...out, ...extra };
+}
+
+/** The URL a case is pushed to: the playground's own, never a remote name. */
+export const pushUrl = (repo: string) =>
+	`https://github.com/${assertPlayground(repo)}.git`;
+
+/** `git push` args forcing `refs` (branch to SHA) onto `repo`, all or none. */
+export function pushArgs(
+	gitDir: string,
+	repo: string,
+	refs: Record<string, string>,
+	force = true,
+): string[] {
+	return [
+		`--git-dir=${gitDir}`,
+		"push",
+		"--quiet",
+		...(force ? ["--force", "--atomic"] : []),
+		pushUrl(repo),
+		...Object.entries(refs).map(
+			([branch, sha]) => `${sha}:refs/heads/${branch}`,
+		),
+	];
 }
