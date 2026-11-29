@@ -371,7 +371,7 @@ describe("compare-threads --placed-from (placements across rounds)", () => {
 			"T12-4": ["file", "file", "", "agree"],
 			"T12-6": ["RIGHT 29", "placed RIGHT 29", "", "agree"],
 		});
-		expect(p.counts).toEqual({ total: 6, agree: 4, disagree: 2, outdated: 0 });
+		expect(p.counts).toEqual({ total: 6, agree: 4, disagree: 2, outdated: 2 });
 		// Strong agreements apart from the weak ones (GitHub's outdated).
 		expect(p.agreements).toEqual({
 			"line-exact": 2,
@@ -436,6 +436,10 @@ describe("compare-threads --placed-from (placements across rounds)", () => {
 			placedFrom: "2099-01-05T00:00:00Z",
 		});
 		expect(c.placements).toMatchObject({ toHead: second, githubHead: third });
+		// GitHub's REST describes its head now (third): only its line: null
+		// threads (T12-1, T12-3) are outdated there, never the as-of head's.
+		expect(c.counts.outdated).toBe(2);
+		expect(c.placements?.counts.outdated).toBe(2);
 		const row = c.placements?.rows.find((r) => r.id === "T12-0");
 		expect(row).toMatchObject({
 			ours: "placed RIGHT 29",
@@ -460,7 +464,7 @@ describe("compare-threads: a stale GitHub line (CAR-207)", () => {
 	 * new.txt deleted). GitHub still gives a `line` for two comments it
 	 * stopped placing: on head 1 (`commit_id`), not on the head.
 	 */
-	const staleRounds = () => {
+	const staleRounds = (opts: { pushedAfter?: boolean } = {}) => {
 		const first = pr.head();
 		const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
 		lines[1] = "line 2 changed";
@@ -469,6 +473,10 @@ describe("compare-threads: a stale GitHub line (CAR-207)", () => {
 			"a.txt": `top 1\ntop 2\ntop 3\n${lines.join("\n")}\n`,
 			"new.txt": null,
 		});
+		// A push after an --as-of cutoff: GitHub's head now.
+		const third = opts.pushedAfter
+			? pr.moveHead({ "later.txt": "later\n" })
+			: second;
 		const opener = (i: number) => [
 			threadComment({
 				login: "rev1",
@@ -481,7 +489,7 @@ describe("compare-threads: a stale GitHub line (CAR-207)", () => {
 		pr.scenario({
 			prs: {
 				12: {
-					view: prView({ headRefOid: second, baseRefName: "main" }),
+					view: prView({ headRefOid: third, baseRefName: "main" }),
 					graphql: {
 						commits: [
 							{
@@ -490,6 +498,16 @@ describe("compare-threads: a stale GitHub line (CAR-207)", () => {
 							{
 								commit: { oid: second, committedDate: "2099-01-06T00:00:00Z" },
 							},
+							...(third === second
+								? []
+								: [
+										{
+											commit: {
+												oid: third,
+												committedDate: "2099-02-01T00:00:00Z",
+											},
+										},
+									]),
 						],
 						reviewThreads: [
 							// GitHub's line 47 off, on head 1.
@@ -515,12 +533,16 @@ describe("compare-threads: a stale GitHub line (CAR-207)", () => {
 				"C12-0": { commit_id: first },
 				"C12-1": { commit_id: first },
 			},
-			commits: { [first]: { contexts: [] }, [second]: { contexts: [] } },
+			commits: {
+				[first]: { contexts: [] },
+				[second]: { contexts: [] },
+				[third]: { contexts: [] },
+			},
 		});
-		return { first, second };
+		return { first, second, third };
 	};
 
-	it("lists a comment whose line is on an older commit as outdated, never compared on the head", async () => {
+	it("reads a line on an older commit as GitHub's outdated, like line: null, and counts it", async () => {
 		const { first } = staleRounds();
 		const c = await compareThreads(pr.arg, {
 			placedFrom: "2099-01-05T00:00:00Z",
@@ -530,22 +552,44 @@ describe("compare-threads: a stale GitHub line (CAR-207)", () => {
 		const p = c.placements;
 		if (!p) throw new Error("no placements");
 		const byId = Object.fromEntries(
-			p.rows.map((r) => [r.id, [r.github, r.kind, r.agreement ?? null]]),
+			p.rows.map((r) => [r.id, [r.github, r.ours, r.kind]]),
 		);
+		// Compared as GitHub's outdated: carbonless placing it on the same
+		// text disagrees, any other outcome agrees by the rule only.
 		expect(byId).toEqual({
 			"T12-0": [
 				`outdated (RIGHT 76 on ${first.slice(0, 7)})`,
-				"outdated",
-				null,
+				"placed RIGHT 29",
+				"we-place-outdated",
 			],
-			"T12-1": [`outdated (RIGHT 1 on ${first.slice(0, 7)})`, "outdated", null],
-			"T12-2": ["RIGHT 29", "agree", "line-exact"],
+			"T12-1": [
+				`outdated (RIGHT 1 on ${first.slice(0, 7)})`,
+				expect.stringMatching(/^(unplaced|outside) /),
+				"agree",
+			],
+			"T12-2": ["RIGHT 29", "placed RIGHT 29", "agree"],
 		});
-		// Neither agrees nor disagrees.
-		expect(p.counts).toEqual({ total: 1, agree: 1, disagree: 0, outdated: 2 });
+		expect(p.rows.find((r) => r.id === "T12-1")?.agreement).toMatch(
+			/^outdated↔/,
+		);
+		expect(p.counts).toEqual({ total: 3, agree: 2, disagree: 1, outdated: 2 });
 		const md = renderMarkdown(c);
-		expect(md).toContain("1/1 agree (1 line-exact), 0 disagree, 2 outdated");
+		expect(md).toMatch(/2\/3 agree \(.*\), 1 disagree, 2 outdated on GitHub/);
 		expect(md).toMatch(/GitHub outdated: 2/);
+	});
+
+	it("judges outdated against GitHub's head now, also with --as-of on a PR that moved on", async () => {
+		staleRounds({ pushedAfter: true });
+		const c = await compareThreads(pr.arg, {
+			asOf: "2099-01-20T00:00:00Z",
+			placedFrom: "2099-01-05T00:00:00Z",
+		});
+		// T12-2 is on GitHub's head now (third), not on the as-of head.
+		expect(c.counts).toMatchObject({ total: 3, mismatches: 0, outdated: 2 });
+		expect(c.placements?.counts).toMatchObject({ outdated: 2 });
+		expect(c.placements?.rows.find((r) => r.id === "T12-2")?.github).toBe(
+			"RIGHT 29",
+		);
 	});
 });
 
@@ -669,33 +713,29 @@ describe("placement cells and kinds", () => {
 		).toBeNull();
 	});
 
-	it("a stale line never stands in for original_line (CAR-207)", () => {
+	it("line stands in for original_line only on the commit it was written on (CAR-207)", () => {
 		const thread = { id: "T", path: "a.ts" } as unknown as Parameters<
 			typeof compareThread
 		>[0];
-		const r = compareThread(
-			thread,
-			rest({ original_line: null, commit_id: "old" }),
-			() => null,
-			"H",
+		const check = (more: Parameters<typeof rest>[0]) =>
+			compareThread(
+				thread,
+				rest({ original_line: null, ...more }),
+				() => null,
+				"H",
+			);
+		// A line on an older commit, or on the head: neither is where it was written.
+		for (const commit_id of ["old", "H"]) {
+			const r = check({ commit_id, original_commit_id: "W" });
+			expect(r.github).toBe("no line");
+			expect(r.causes).toContain("GitHub gives no line");
+		}
+		expect(check({ commit_id: "old" }).outdated).toBe(true);
+		expect(check({ commit_id: "H" }).outdated).toBe(false);
+		// Still on the commit it was written on.
+		expect(check({ commit_id: "W", original_commit_id: "W" }).github).toBe(
+			"RIGHT 10 (no hunk)",
 		);
-		expect(r).toMatchObject({
-			github: "outdated",
-			match: null,
-			outdated: true,
-		});
-		expect(r.causes).toEqual([]);
-		// On the head it does.
-		const now = compareThread(
-			thread,
-			rest({ original_line: null }),
-			() => null,
-			"H",
-		);
-		expect(now).toMatchObject({
-			github: "RIGHT 10 (no hunk)",
-			outdated: false,
-		});
 	});
 
 	it("names each placement and GitHub's place in one cell", () => {
@@ -719,12 +759,20 @@ describe("placement cells and kinds", () => {
 		expect(githubCell(rest({ commit_id: "0123456789" }), "H")).toBe(
 			"outdated (RIGHT 10 on 0123456)",
 		);
+		// ...and read like line: null.
 		expect(placementKind(placed(10), rest({ commit_id: "old" }), "H")).toBe(
-			"outdated",
+			"we-place-outdated",
 		);
 		expect(
 			placementAgreement(placed(10), rest({ commit_id: "old" }), "H"),
 		).toBeNull();
+		expect(
+			placementAgreement(
+				{ kind: "unplaced", fate: "deleted", path: "a.ts", nearest: null },
+				rest({ commit_id: "old" }),
+				"H",
+			),
+		).toBe("outdated↔unplaced");
 	});
 });
 
