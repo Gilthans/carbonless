@@ -865,7 +865,7 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		);
 		scenario({
 			crashOnPrompt: true,
-			stderr: `${lines.join("\n")}\n\u001b]0;title\u0007key ${MCP_KEY}\n`,
+			stderr: `${lines.join("\n")}\n\u001b]0;title\u0007key ${MCP_KEY.slice(0, 7)}\u001b[0m${MCP_KEY.slice(7)}\n`,
 		});
 		await ask("one?", 1);
 		makeRunner({ mcp: () => ({ url: mcpUrl, key: MCP_KEY }) }).poke();

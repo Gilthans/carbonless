@@ -23,7 +23,7 @@ import {
 	type JoinIdentity,
 } from "../../shared/agent.js";
 import { GitError } from "../git.js";
-import { AcpAgent, AgentStartError, agentEnv, stderrForPage } from "./acp.js";
+import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
 import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
@@ -368,7 +368,7 @@ export class AgentRunner {
 	#state: AgentState = "off";
 	#since: number;
 	#error: string | undefined;
-	/** A crash's or failed start's stderr (stderrForPage), with state "error". */
+	/** A crash's or failed start's stderr (stderrForPage, in acp.ts), with state "error". */
 	#stderr: string | undefined;
 	#elsewhere: number | undefined;
 	#configured = false;
@@ -1112,7 +1112,7 @@ export class AgentRunner {
 		if (this.#proc === proc) this.#proc = null;
 		proc.stopping = true;
 		this.#crashes++;
-		const tail = stderrForPage(proc.agent?.stderrTail() ?? "");
+		const tail = proc.agent?.stderrTail() ?? "";
 		const reason = `The agent's connection closed${tail ? `: ${tail.slice(-500)}` : ""}`;
 		await this.#gone(reason);
 		// The status shows the tail apart, under the error (CAR-143).
@@ -1128,7 +1128,7 @@ export class AgentRunner {
 		if (this.#proc === proc) this.#proc = null;
 		proc.stopping = true;
 		this.#crashes++;
-		const tail = stderrForPage(proc.agent?.stderrTail() ?? "");
+		const tail = proc.agent?.stderrTail() ?? "";
 		const how = signal ? `on ${signal}` : `with code ${code}`;
 		const reason = `exited ${how}${tail ? `: ${tail.slice(-500)}` : ""}`;
 		// The status shows the tail apart, under the error (CAR-143).
@@ -1449,7 +1449,7 @@ export function viewOf(
 /** A failed start as the status shows it: the error, its stderr apart (CAR-143). */
 function startError(error: unknown): { error: string; stderr?: string } {
 	if (error instanceof AgentStartError) {
-		return { error: error.message, stderr: stderrForPage(error.stderr) };
+		return { error: error.message, stderr: error.stderr };
 	}
 	return { error: (error as Error).message };
 }

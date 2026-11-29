@@ -895,8 +895,10 @@ question would be on someone else's behalf, or about a past moment.
   too, except absolute paths (not secrets, and a wrong one is what a
   failed Check must show); its log file keeps them. crb's own key, which
   the spawned agent gets for its MCP server, is masked the same way. On
-  the page the tail is plain text, ANSI and control characters stripped,
-  its last 40 lines (8 KiB at most); a crashed or failed start shows it
+  the page the tail is plain text (escape sequences with their payloads,
+  controls and invisible characters stripped, never HTML rules; masked
+  again after, so a secret split by an escape stays masked), its last 40
+  lines (8 KiB at most); a crashed or failed start shows it
   under the status's error, collapsed (CAR-143). Env is edited in
   `config.json` by hand.
 - **One agent per review per machine.** Another server with the review
