@@ -837,10 +837,15 @@ patch set's read-only view reads and writes it (it is not review state).
 - **Writes:** one store per review and reviewer (`Session`), one write at
   a time, each built on the tip it read (`RefStore.appendBuilt`), so the
   limits and the collision check hold across servers. A human clientId
-  already in the ref writes nothing; nor does a define with the content
+  already in the ref writes nothing (one stored for another entry is
+  refused: 400 `client-id-reused`); nor does a define with the content
   and author the entry already has, a synonym it already has, removing
   one it lacks, or deleting a deleted entry. The writer trims names and
-  strips control characters (a definition keeps newlines and tabs).
+  strips control characters and bidi embeddings, overrides and isolates
+  (U+202A–202E, U+2066–2069); U+2028/2029 become a space in a name and a
+  newline in a definition (which keeps newlines and tabs). Readers don't
+  strip them again: an older or hand-written event keeps its characters,
+  and the page renders them as text only.
 - **Privacy:** personal (owner, 2026-11-29: "A glossary should be personal
   unless explicitly shared"). Never pushed, never fetched: sync's push and
   fetch are an allow-list that leaves it out ("Sync with the remote").
