@@ -286,9 +286,25 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 		),
 		box,
 		text: true,
-		selected: rangeText(range),
+		selected: selectionText(range, found.span),
 	};
 };
+
+/**
+ * The selected text, as a copy gives it, for a span on one line of one
+ * side (all an action reads text for: the Glossary's word); undefined for
+ * anything wider, never walked. Cheap: one line's range sits in its cell.
+ * (Read again on every scroll frame while the bar shows.)
+ */
+export function selectionText(
+	range: Range,
+	span: CodeSpan,
+): string | undefined {
+	if (span.subject !== "line") return undefined;
+	if ((span.startLine ?? span.line) !== span.line) return undefined;
+	if ((span.startSide ?? span.side) !== span.side) return undefined;
+	return rangeText(range);
+}
 
 /**
  * Where the bar starts for picked lines: just right of a number cell, so

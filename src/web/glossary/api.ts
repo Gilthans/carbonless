@@ -38,6 +38,9 @@ const glossaryQuery = queryOptions({
 	staleTime: Number.POSITIVE_INFINITY,
 	refetchOnWindowFocus: false,
 	retry: false,
+	// A failed read stays failed until Retry: a pane mounting (the error's
+	// own Retry among them) never reads again by itself.
+	retryOnMount: false,
 });
 
 /**
@@ -53,6 +56,8 @@ export function useGlossary(): {
 	entries?: GlossaryEntry[];
 	isPending: boolean;
 	isError: boolean;
+	/** A read under way (a Retry after a failed one, say). */
+	isFetching: boolean;
 	refetch: () => void;
 } {
 	const on = useGlossaryOn();
@@ -61,6 +66,7 @@ export function useGlossary(): {
 		entries: q.data?.entries,
 		isPending: q.isPending,
 		isError: q.isError,
+		isFetching: q.isFetching,
 		refetch: () => void q.refetch(),
 	};
 }
@@ -95,6 +101,8 @@ export interface DefineInput {
 	term: string;
 	synonyms: string[];
 	definition: string;
+	/** Undo of a delete: back as it was, its author kept (the server's 400 unless deleted). */
+	restore?: boolean;
 }
 
 /** Adds an entry, updates one by id, or brings a deleted one back (Undo). */

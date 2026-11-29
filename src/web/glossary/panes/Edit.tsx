@@ -43,9 +43,9 @@ export function termProblem(
  * entry the reviewer's (✨ goes).
  */
 export function EditPane(props: { id: string }) {
-	const { entries, isPending, isError, refetch } = useGlossary();
+	const { entries, isPending, isError } = useGlossary();
 	if (isPending) return <SkeletonRows label="Loading the glossary" rows={1} />;
-	if (isError || !entries) return <ReadFailed onRetry={refetch} />;
+	if (isError || !entries) return <ReadFailed />;
 	const entry = entries.find((e) => e.id === props.id);
 	if (!entry) {
 		return (
@@ -66,6 +66,11 @@ function EditForm(props: {
 	const [term, setTerm] = useState(entry.term);
 	const [definition, setDefinition] = useState(entry.definition);
 	const define = useDefine();
+	// The chips' writes live here: Save waits for them, so it never sends
+	// a synonym list a chip write is still changing.
+	const add = useAddSynonym();
+	const remove = useRemoveSynonym();
+	const chipsBusy = add.isPending || remove.isPending;
 	const problem = termProblem(entries, {
 		id: entry.id,
 		term,
@@ -73,7 +78,7 @@ function EditForm(props: {
 		definition,
 	});
 	const save = () => {
-		if (problem || define.isPending) return;
+		if (problem || define.isPending || chipsBusy) return;
 		define.mutate(
 			{
 				id: entry.id,
@@ -111,7 +116,7 @@ function EditForm(props: {
 					className={`${FIELD} h-10 font-mono`}
 				/>
 			</Counted>
-			<Synonyms entry={entry} entries={entries} />
+			<Synonyms entry={entry} entries={entries} add={add} remove={remove} />
 			<Counted
 				label="Definition"
 				htmlFor={`${id}-definition`}
@@ -145,7 +150,7 @@ function EditForm(props: {
 				</button>
 				<button
 					type="submit"
-					disabled={problem !== null || define.isPending}
+					disabled={problem !== null || define.isPending || chipsBusy}
 					className={PRIMARY}
 				>
 					Save
@@ -159,12 +164,13 @@ function EditForm(props: {
 function Synonyms(props: {
 	entry: GlossaryEntry;
 	entries: readonly GlossaryEntry[];
+	add: ReturnType<typeof useAddSynonym>;
+	remove: ReturnType<typeof useRemoveSynonym>;
 }) {
 	const { entry, entries } = props;
 	const id = useId();
 	const [text, setText] = useState("");
-	const add = useAddSynonym();
-	const remove = useRemoveSynonym();
+	const { add, remove } = props;
 	const synonym = text.trim();
 	const problem = !synonym
 		? null
@@ -211,7 +217,7 @@ function Synonyms(props: {
 										aria-label={`Remove ${s}`}
 										disabled={remove.isPending}
 										onClick={() => remove.mutate({ id: entry.id, synonym: s })}
-										className="flex h-10 w-9 items-center justify-center rounded-full text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+										className="flex h-10 w-10 items-center justify-center rounded-full text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
 									>
 										<XIcon size={12} aria-hidden />
 									</button>

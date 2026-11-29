@@ -28,8 +28,9 @@ export const offerUndo = (entry: GlossaryEntry): void => set(entry);
 
 /**
  * "Deleted <term>" with Undo, at the bottom of the window (a toast, never
- * a confirm dialog). Undo writes a `glossary-defined` with the entry's id
- * and its last content, which brings it back. Goes by itself after
+ * a confirm dialog). Undo writes a `glossary-defined` with the entry's id,
+ * its last content and `restore`, which brings it back as it was (an
+ * agent's entry stays the agent's). Goes by itself after
  * UNDO_MS, or with a newer delete.
  */
 export function GlossaryUndoToast() {
@@ -53,6 +54,7 @@ export function GlossaryUndoToast() {
 				term: entry.term,
 				synonyms: entry.synonyms,
 				definition: entry.definition,
+				restore: true,
 			},
 			{
 				onSuccess: () => {

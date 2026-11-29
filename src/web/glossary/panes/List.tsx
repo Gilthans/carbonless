@@ -4,7 +4,7 @@ import { type GlossaryEntry, normalizeTerm } from "../../../shared/glossary";
 import { useGlossary } from "../api";
 import { goGlossary } from "../drawerStore";
 import { AgentMark } from "../GlossaryCard";
-import { ReadFailed, SkeletonRows } from "./parts";
+import { FirstLine, ReadFailed, SkeletonRows } from "./parts";
 
 /** Whether `entry`'s term or a synonym holds `query`, both normalized as matching does. */
 export function entryMatches(entry: GlossaryEntry, query: string): boolean {
@@ -21,7 +21,7 @@ export function entryMatches(entry: GlossaryEntry, query: string): boolean {
  * while loading; the empty state only once the answer says empty.
  */
 export function ListPane() {
-	const { entries, isPending, isError, refetch } = useGlossary();
+	const { entries, isPending, isError } = useGlossary();
 	const [query, setQuery] = useState("");
 	const shown = entries?.filter((e) => entryMatches(e, query));
 	return (
@@ -44,7 +44,7 @@ export function ListPane() {
 			{isPending ? (
 				<SkeletonRows label="Loading the glossary" />
 			) : isError || !entries ? (
-				<ReadFailed onRetry={refetch} />
+				<ReadFailed />
 			) : entries.length === 0 ? (
 				<p data-testid="glossary-empty" className="text-sm text-muted">
 					No terms yet
@@ -77,7 +77,7 @@ export function ListPane() {
 								</span>
 								{entry.definition && (
 									<span className="block truncate text-xs text-ink-soft">
-										{entry.definition.split("\n")[0]}
+										<FirstLine text={entry.definition} />
 									</span>
 								)}
 							</button>

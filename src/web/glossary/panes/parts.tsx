@@ -2,7 +2,9 @@
 import { AlertIcon } from "@primer/octicons-react";
 import type { ReactNode } from "react";
 import { ApiError } from "../../api";
-import { SkeletonBar } from "../../Spinner";
+import { SkeletonBar, Spinner } from "../../Spinner";
+import { useGlossary } from "../api";
+import { GlossaryText } from "../GlossaryText";
 
 export const ICON_BUTTON =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint disabled:hover:bg-transparent";
@@ -37,24 +39,42 @@ export function SkeletonRows(props: { label: string; rows?: number }) {
 	);
 }
 
-/** A failed read, apart from loading and empty: why, and Retry. */
-export function ReadFailed(props: { onRetry: () => void }) {
+/**
+ * A failed read, apart from loading and empty: why, and Retry; while the
+ * Retry reads, a spinner in its place (principle 8).
+ */
+export function ReadFailed() {
+	const { refetch, isFetching } = useGlossary();
 	return (
 		<p
 			role="alert"
 			data-testid="glossary-failed"
+			aria-busy={isFetching || undefined}
 			className="flex flex-wrap items-center gap-2 text-sm text-bad"
 		>
 			<AlertIcon size={14} aria-hidden />
 			Couldn't read the glossary
-			<button
-				type="button"
-				onClick={props.onRetry}
-				className="flex h-10 items-center rounded-md px-3 font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-			>
-				Retry
-			</button>
+			{isFetching ? (
+				<span className="flex h-10 w-16 items-center justify-center">
+					<Spinner label="Reading the glossary" />
+				</span>
+			) : (
+				<button
+					type="button"
+					onClick={refetch}
+					className="flex h-10 w-16 items-center justify-center rounded-md font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					Retry
+				</button>
+			)}
 		</p>
+	);
+}
+
+/** A definition's first line in a row: inline code as code, no links (one line, truncated by its row). */
+export function FirstLine(props: { text: string }) {
+	return (
+		<GlossaryText text={props.text.split("\n")[0] ?? ""} onLink={() => {}} />
 	);
 }
 

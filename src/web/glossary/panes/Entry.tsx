@@ -11,10 +11,10 @@ import { ReadFailed, SkeletonRows } from "./parts";
  * Edit and Delete.
  */
 export function EntryPane(props: { id: string; already?: boolean }) {
-	const { entries, isPending, isError, refetch } = useGlossary();
+	const { entries, isPending, isError } = useGlossary();
 	const index = useGlossaryIndex();
 	if (isPending) return <SkeletonRows label="Loading the glossary" rows={1} />;
-	if (isError || !entries) return <ReadFailed onRetry={refetch} />;
+	if (isError || !entries) return <ReadFailed />;
 	const entry = entries.find((e) => e.id === props.id);
 	if (!entry) {
 		return (
@@ -32,7 +32,7 @@ export function EntryPane(props: { id: string; already?: boolean }) {
 			{props.already && (
 				<p
 					data-testid="glossary-already"
-					className="flex items-center gap-1.5 text-sm text-ok"
+					className="flex items-center gap-1.5 text-sm text-muted"
 				>
 					<CheckIcon size={16} aria-hidden />
 					Already defined

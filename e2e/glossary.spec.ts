@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { AGENT_POLL_MS } from "../src/shared/agent";
 import type { GlossaryEntry } from "../src/shared/glossary";
 import { expect, test } from "./agent-ui";
 import {
@@ -9,6 +10,7 @@ import {
 	progress,
 	sideBySide,
 	tapHeight,
+	tapWidth,
 } from "./files-ui";
 import { installClock, type PrOptions } from "./fixtures";
 
@@ -267,6 +269,13 @@ test("a tap opens the card (a bottom sheet on a phone); a selection made across 
 	if (isMobile) await card(page).getByRole("button", { name: "Close" }).tap();
 	else await page.keyboard.press("Escape");
 	await expect(card(page)).toHaveCount(0);
+	// The same term again (a later tap is no double tap): the card again.
+	if (isMobile) await role.tap();
+	else await role.click();
+	await expect(card(page)).toBeVisible();
+	if (isMobile) await card(page).getByRole("button", { name: "Close" }).tap();
+	else await page.keyboard.press("Escape");
+	await expect(card(page)).toHaveCount(0);
 	if (isMobile) return;
 	// A drag over the term selects it: no card.
 	const box = await term(section, LINE(1), "EnrichmentWorker").boundingBox();
@@ -281,7 +290,12 @@ test("a tap opens the card (a bottom sheet on a phone); a selection made across 
 	await expect(card(page)).toHaveCount(0);
 });
 
-test("the since view underlines too", async ({ page, pr, startCrb }) => {
+test("the since view underlines and takes the Glossary action; so does an earlier patch set's read-only view", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
 	const p = await pr(fixture);
 	const s = await startCrb();
 	const ids = await seed(s.url);
@@ -320,6 +334,43 @@ test("the since view underlines too", async ({ page, pr, startCrb }) => {
 	await expect(
 		added.locator("[data-glossary]").filter({ hasText: "Entity" }),
 	).toHaveAttribute("data-glossary", ids.Entity as string);
+	// The action there: "  stop(e: Entity) {}", stop is 2–6.
+	const stopLine = Number(await added.getAttribute("data-new-no"));
+	await select(page, stopLine, 2, 6);
+	await glossaryAction(page, isMobile);
+	await expect(glossary(page).getByTestId("glossary-selection")).toHaveText(
+		"stop",
+	);
+	await expect(
+		glossary(page).getByTestId("glossary-add").getByRole("textbox", {
+			name: "Term",
+		}),
+	).toHaveValue("stop");
+	await glossary(page).getByRole("button", { name: "Close" }).click();
+	await expect(glossary(page)).toHaveCount(0);
+	// A mark on the head starts PS2: PS1 is an earlier patch set, read-only.
+	const box = since
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	await box.click();
+	// The file's only cluster: marked, the file folds; PS2 starts.
+	await expect(page).toHaveURL(/ps=2/, GIT_WAIT);
+	await page.keyboard.press("Control+[");
+	await expect(page).toHaveURL(/ps=1/);
+	await expect(page.getByTestId("read-only-note")).toContainText(
+		"PS1 · as reviewed · read-only",
+	);
+	await expanded(fileSection(page, WORKER));
+	// "export class EnrichmentWorker {": the name is 13–29.
+	await select(page, LINE(1), 13, 29);
+	await expect(
+		bar(page).getByRole("button", { name: "Comment" }),
+	).toHaveAttribute("aria-disabled", "true");
+	await glossaryAction(page, isMobile);
+	await expect(glossary(page).getByTestId("glossary-already")).toBeVisible();
+	await expect(glossary(page).getByTestId("glossary-title")).toHaveText(
+		"EnrichmentWorker",
+	);
 });
 
 const glossary = (page: Page) =>
@@ -506,7 +557,14 @@ test("add the selection as a synonym of a similar entry; edit it; delete and Und
 	// Edit: the definition changes, the synonym chip goes.
 	await glossary(page).getByRole("button", { name: "Edit" }).click();
 	const edit = glossary(page).getByTestId("glossary-edit");
-	await edit.getByRole("button", { name: "Remove enricher" }).click();
+	const removeChip = edit.getByRole("button", { name: "Remove enricher" });
+	if (isMobile) {
+		// A chip's ✕ is a 40px target both ways (principle 5).
+		expect(await tapWidth(removeChip)).toBeGreaterThanOrEqual(40);
+		expect(await tapHeight(removeChip)).toBeGreaterThanOrEqual(40);
+		await expectNoPageOverflow(page);
+	}
+	await removeChip.click();
 	await expect(edit.getByTestId("glossary-synonym-chips")).toHaveCount(0);
 	await edit
 		.getByRole("textbox", { name: "Definition" })
@@ -643,16 +701,28 @@ async function callTool(
 	return JSON.parse(text) as Record<string, unknown>;
 }
 
+/** The page's next agent status poll, reached by moving its clock (agent-join.spec.ts's). */
+async function nextStatusPoll(page: Page): Promise<void> {
+	const polled = page.waitForResponse((r) =>
+		/\/api\/r\/[^/]+\/agent$/.test(new URL(r.url()).pathname),
+	);
+	await page.clock.fastForward(AGENT_POLL_MS);
+	await polled;
+}
+
 test.describe("the agent's entries", () => {
 	// Its own crb serve: a session joins it over /mcp.
 	test.use({ crbServer: "own" });
 
-	test("arrive underlined without a reload, with ✨; the reviewer's edit takes the ✨ away; forget and define bring them and their underlines back", async ({
+	test("arrive underlined without a reload, with ✨; Undo of a delete keeps the ✨, the reviewer's edit takes it away; forget and define bring them and their underlines back", async ({
 		page,
 		pr,
 		agentCrb,
 		isMobile,
 	}) => {
+		// The status polls (every AGENT_POLL_MS) are reached by moving the
+		// page's clock, not waited out (agent-join.spec.ts's reason).
+		await installClock(page);
 		await pr(fixture);
 		const s = await agentCrb({ configured: false, spawn: false });
 		const section = await openWorker(page, s.url);
@@ -665,6 +735,7 @@ test.describe("the agent's entries", () => {
 			harness: "e2e 1.0",
 		});
 		expect(asked.state).toBe("pending");
+		await nextStatusPoll(page);
 		const join = page.getByRole("region", { name: "Join request" });
 		const approve = join.getByRole("button", { name: "Approve" });
 		if (isMobile) await approve.tap();
@@ -683,16 +754,31 @@ test.describe("the agent's entries", () => {
 			definition: "Where raw Entities wait.",
 		})) as unknown as GlossaryEntry;
 		expect(defined.by).toBe("ai");
-		// The status poll (every 5 s, inside the expect's 10 s) reads it.
+		// The next status poll carries the new glossaryRev: read again.
+		await nextStatusPoll(page);
 		const queue = term(section, LINE(2), "IngestQueue");
 		await expect(queue).toHaveAttribute("data-glossary", defined.id);
 		if (isMobile) await queue.tap();
 		else await queue.click();
-		await expect(
-			card(page).getByRole("img", { name: "Written by your agent" }),
-		).toBeVisible();
+		const sparkle = { name: "Written by your agent" };
+		await expect(card(page).getByRole("img", sparkle)).toBeVisible();
+		// Delete, then Undo: back as it was, still the agent's.
+		await card(page).getByRole("button", { name: "Open in glossary" }).click();
+		await glossary(page).getByRole("button", { name: "Delete" }).click();
+		const toast = page.getByTestId("glossary-undo-toast");
+		await toast.getByRole("button", { name: "Undo" }).click();
+		await expect(toast).toHaveCount(0);
+		const listed = glossary(page)
+			.getByTestId("glossary-row")
+			.filter({ hasText: "IngestQueue" });
+		await expect(listed.getByRole("img", sparkle)).toBeVisible();
+		await listed.click();
+		await expect(glossary(page).getByTestId("glossary-title")).toHaveText(
+			"IngestQueue",
+		);
+		await expect(glossary(page).getByRole("img", sparkle)).toBeVisible();
 		// The reviewer's edit makes it theirs.
-		await card(page).getByRole("button", { name: "Edit" }).click();
+		await glossary(page).getByRole("button", { name: "Edit" }).click();
 		const edit = glossary(page).getByTestId("glossary-edit");
 		await edit
 			.getByRole("textbox", { name: "Definition" })
@@ -707,6 +793,7 @@ test.describe("the agent's entries", () => {
 		await glossary(page).getByRole("button", { name: "Close" }).click();
 		// The agent forgets it: its underline goes; define on its id brings it back.
 		await callTool(s.url, "forget", { token, id: defined.id });
+		await nextStatusPoll(page);
 		await expect(
 			row(section, LINE(2)).locator(`[data-glossary="${defined.id}"]`),
 		).toHaveCount(0);
@@ -716,6 +803,7 @@ test.describe("the agent's entries", () => {
 			term: "IngestQueue",
 			definition: "Back again.",
 		});
+		await nextStatusPoll(page);
 		await expect(queue).toHaveAttribute("data-glossary", defined.id);
 	});
 });

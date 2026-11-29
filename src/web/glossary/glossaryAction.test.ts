@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { CodeSpan } from "../files/selectionActions";
+import { type CodeSpan, commentAvailable } from "../files/selectionActions";
 import { closeGlossary, isGlossaryOpen } from "./drawerStore";
 import { GLOSSARY_ACTION, glossaryAvailable } from "./glossaryAction";
 
@@ -55,10 +55,22 @@ describe("glossaryAvailable", () => {
 		expect(glossaryAvailable(line(), { ...on, text: " roleMap " })).toBe(true);
 	});
 
-	it("is on for an earlier patch set's read-only view", () => {
-		expect(glossaryAvailable(line(), { writes: "on", text: "Role" })).toBe(
-			true,
-		);
+	it("is on for an earlier patch set's read-only view (Comment isn't)", () => {
+		expect(
+			glossaryAvailable(line(), { writes: "on", text: "Role", readOnly: true }),
+		).toBe(true);
+		expect(
+			glossaryAvailable(line(), { writes: "on", text: " ", readOnly: true }),
+		).toBe("Select a word or name");
+		// The context is a read-only one: Comment refuses it.
+		expect(
+			commentAvailable(line(), {
+				writes: "on",
+				commentLeft: true,
+				file: { binary: false, submodule: false },
+				readOnly: true,
+			}),
+		).not.toBe(true);
 	});
 });
 

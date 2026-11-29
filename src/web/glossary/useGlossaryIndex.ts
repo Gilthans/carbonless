@@ -1,15 +1,17 @@
 /**
- * The glossary's index and matcher for the page (CAR-335): built once per
- * glossary answer (a trie of normalized words, src/shared/glossary.ts),
- * shared by every rendered line through a context, so a line's matching
- * costs its own words, never the glossary's size or a query per line.
+ * The glossary's index and the lines' matches for the page (CAR-335): the
+ * index is built once per glossary answer (a trie of normalized words,
+ * src/shared/glossary.ts); each rendered line reads its matches from one
+ * page-wide store with useSyncExternalStore. A glossary change notifies
+ * every line, but a line whose matches are the same gets the very array it
+ * had, so React doesn't re-render it: only the lines a change touches
+ * render again, never the whole review.
  */
 import {
-	createContext,
-	createElement,
 	type ReactNode,
-	useContext,
-	useMemo,
+	useEffect,
+	useLayoutEffect,
+	useSyncExternalStore,
 } from "react";
 import {
 	buildGlossaryIndex,
@@ -38,34 +40,77 @@ export function useGlossaryIndex(): GlossaryIndex | undefined {
 	return entries ? glossaryIndexOf(entries) : undefined;
 }
 
-export type GlossaryMatcher = (text: string) => readonly GlossaryMatch[];
-
-/** Matches a line; undefined while loading or with no entries (no underlines). */
-function useGlossaryMatcher(): GlossaryMatcher | undefined {
-	const { entries } = useGlossary();
-	return useMemo(() => {
-		if (!entries || entries.length === 0) return undefined;
-		const index = glossaryIndexOf(entries);
-		return (text: string) => matchText(index, text);
-	}, [entries]);
-}
-
-const MatcherContext = createContext<GlossaryMatcher | undefined>(undefined);
-
-/** Gives the lines below it the page's matcher (App, around the pages). */
-export function GlossaryMatchProvider(props: { children: ReactNode }) {
-	const matcher = useGlossaryMatcher();
-	return createElement(
-		MatcherContext.Provider,
-		{ value: matcher },
-		props.children,
-	);
-}
-
 const NONE: readonly GlossaryMatch[] = [];
 
-/** A line's glossary matches (none outside a GlossaryMatchProvider). */
+const sameMatches = (
+	a: readonly GlossaryMatch[],
+	b: readonly GlossaryMatch[],
+) =>
+	a.length === b.length &&
+	a.every((m, i) => {
+		const n = b[i] as GlossaryMatch;
+		return m.from === n.from && m.to === n.to && m.entry === n.entry;
+	});
+
+/**
+ * The page's lines and the index they match against: matches per line
+ * text for the current index, and the previous index's, so a line whose
+ * matches didn't change keeps its array (a stable snapshot).
+ */
+let index: GlossaryIndex | undefined;
+let current = new Map<string, readonly GlossaryMatch[]>();
+let previous = new Map<string, readonly GlossaryMatch[]>();
+const listeners = new Set<() => void>();
+
+function setLinesIndex(next: GlossaryIndex | undefined): void {
+	if (next === index) return;
+	index = next;
+	previous = current;
+	current = new Map();
+	for (const l of listeners) l();
+}
+
+/** A line's matches for the current index; the same array while they're the same. */
+function lineMatches(text: string): readonly GlossaryMatch[] {
+	const known = current.get(text);
+	if (known) return known;
+	let found = index ? matchText(index, text) : NONE;
+	if (found.length === 0) found = NONE;
+	const before = previous.get(text);
+	if (before && sameMatches(before, found)) found = before;
+	current.set(text, found);
+	return found;
+}
+
+const subscribe = (l: () => void) => {
+	listeners.add(l);
+	return () => {
+		listeners.delete(l);
+	};
+};
+
+/**
+ * Keeps the lines' store on the page's glossary (App, around the pages):
+ * no index while loading, failed or empty (no underlines).
+ */
+export function GlossaryMatchProvider(props: { children: ReactNode }) {
+	const { entries } = useGlossary();
+	const next =
+		entries && entries.length > 0 ? glossaryIndexOf(entries) : undefined;
+	useLayoutEffect(() => setLinesIndex(next), [next]);
+	// Leaving the review forgets its lines.
+	useEffect(
+		() => () => {
+			setLinesIndex(undefined);
+			previous = new Map();
+		},
+		[],
+	);
+	return props.children;
+}
+
+/** A line's glossary matches: re-renders its caller only when they change. */
 export function useLineGlossary(text: string): readonly GlossaryMatch[] {
-	const matcher = useContext(MatcherContext);
-	return useMemo(() => (matcher ? matcher(text) : NONE), [matcher, text]);
+	const get = () => lineMatches(text);
+	return useSyncExternalStore(subscribe, get, get);
 }

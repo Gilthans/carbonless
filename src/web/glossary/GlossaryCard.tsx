@@ -127,6 +127,8 @@ export function GlossaryCardHost() {
 		};
 		const click = (e: MouseEvent) => {
 			if (inCard(e.target)) return;
+			// A double click's second click selects the word, never pins.
+			if (e.detail > 1) return;
 			const term = termOf(e.target);
 			const entry = term?.dataset.glossary;
 			if (!term || !entry) return;
@@ -140,11 +142,16 @@ export function GlossaryCardHost() {
 		const key = (e: KeyboardEvent) => {
 			if (e.key === "Escape" && card) setCard(null);
 		};
+		// A double click on a term selects the word: its first click's card goes.
+		const dbl = (e: MouseEvent) => {
+			if (card && termOf(e.target)) setCard(null);
+		};
 		document.addEventListener("pointerover", over);
 		document.addEventListener("pointerout", out);
 		document.addEventListener("pointerdown", down, true);
 		document.addEventListener("click", click);
 		document.addEventListener("keydown", key);
+		document.addEventListener("dblclick", dbl);
 		return () => {
 			stopOpen();
 			stopClose();
@@ -153,6 +160,7 @@ export function GlossaryCardHost() {
 			document.removeEventListener("pointerdown", down, true);
 			document.removeEventListener("click", click);
 			document.removeEventListener("keydown", key);
+			document.removeEventListener("dblclick", dbl);
 			setCard(null);
 		};
 	}, []);
@@ -182,6 +190,12 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 		let frame = 0;
 		const measure = () => {
 			frame = 0;
+			// Its term went (the file folded, the line drawn anew): the card
+			// goes too, never left at the top left.
+			if (!props.anchor.isConnected) {
+				closeGlossaryCard();
+				return;
+			}
 			const el = box.current;
 			if (!el) return;
 			const at = placeNear(props.anchor.getBoundingClientRect(), {

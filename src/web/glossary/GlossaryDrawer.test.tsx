@@ -229,6 +229,27 @@ describe("Add new term", () => {
 			path: `/api/glossary/${ID(1)}/synonyms`,
 			body: { synonym: "backfiller" },
 		});
+		// The pane's own write moved it: not "Already defined".
+		expect(screen.queryByTestId("glossary-already")).toBeNull();
+	});
+
+	it("Add shows the new entry, never as already defined", async () => {
+		const made = entry(9, "backfiller", { definition: "Fills back." });
+		answer = () => json(made);
+		act(() => openGlossary({ kind: "add", text: "backfiller" }));
+		const { user } = show();
+		await user.type(
+			await screen.findByRole("textbox", { name: "Definition" }),
+			"Fills back.",
+		);
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		await waitFor(() =>
+			expect(screen.getByTestId("glossary-entry")).toHaveAttribute(
+				"data-entry",
+				ID(9),
+			),
+		);
+		expect(screen.queryByTestId("glossary-already")).toBeNull();
 	});
 });
 
@@ -255,6 +276,95 @@ describe("Edit", () => {
 		expect(
 			screen.getAllByText(/^\d+\/2000$/).map((e) => e.textContent),
 		).toEqual([`${"Entity defined.".length + 2001}/2000`]);
+	});
+});
+
+describe("Edit: the chips' writes", () => {
+	it("Save waits while a chip's write is out, so it never sends a stale synonym list", async () => {
+		const held = heldJson();
+		const worker = ENTRIES[1] as GlossaryEntry;
+		answer = (method) =>
+			method === "DELETE"
+				? (held.response as unknown as Response)
+				: json({ ...worker, definition: "New." });
+		act(() => openGlossary({ kind: "edit", id: worker.id }));
+		const { user } = show();
+		const save = await screen.findByRole("button", { name: "Save" });
+		expect(save).toBeEnabled();
+		await user.click(screen.getByRole("button", { name: "Remove enricher" }));
+		await waitFor(() => expect(save).toBeDisabled());
+		await user.click(save);
+		expect(writes.filter((w) => w.method === "POST")).toEqual([]);
+		held.release({ ...worker, synonyms: [] });
+		await waitFor(() => expect(save).toBeEnabled());
+		await user.click(save);
+		await waitFor(() =>
+			expect(writes.at(-1)).toMatchObject({
+				method: "POST",
+				body: { id: worker.id, synonyms: [] },
+			}),
+		);
+	});
+});
+
+describe("names with markup characters", () => {
+	it("render as text everywhere: list, title, chips, toast", async () => {
+		const odd = entry(7, "<img src=x onerror=alert(1)>", {
+			synonyms: ["<T>", "C++"],
+			definition: "Odd `<b>` names.",
+		});
+		read = async () => json({ entries: [odd], revision: "r1" });
+		answer = (method) =>
+			method === "DELETE" ? new Response(null, { status: 204 }) : json(odd);
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		const row = await screen.findByTestId("glossary-row");
+		expect(row).toHaveTextContent("<img src=x onerror=alert(1)>");
+		expect(row).toHaveTextContent("<T>, C++");
+		expect(document.querySelector("img")).toBeNull();
+		await user.click(row);
+		expect(screen.getByTestId("glossary-title")).toHaveTextContent(
+			"<img src=x onerror=alert(1)>",
+		);
+		expect(screen.getByTestId("glossary-synonyms")).toHaveTextContent("<T>C++");
+		await user.click(within(panel()).getByRole("button", { name: "Edit" }));
+		expect(screen.getByRole("textbox", { name: "Term" })).toHaveValue(
+			"<img src=x onerror=alert(1)>",
+		);
+		expect(
+			screen.getByRole("button", { name: "Remove <T>" }),
+		).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		await user.click(within(panel()).getByRole("button", { name: "Delete" }));
+		expect(await screen.findByTestId("glossary-undo-toast")).toHaveTextContent(
+			"Deleted <img src=x onerror=alert(1)>",
+		);
+		expect(document.querySelector("img")).toBeNull();
+	});
+});
+
+describe("Retry", () => {
+	it("a Retry after a failed read shows the loading state, never the error, until the answer", async () => {
+		read = async () => json({ error: "boom" }, 500);
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		const retry = within(
+			await screen.findByTestId("glossary-failed"),
+		).getByRole("button", { name: "Retry" });
+		const held = heldJson();
+		read = () => held.response;
+		await user.click(retry);
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByTestId("glossary-loading") ??
+				screen.queryByRole("status", { name: "Reading the glossary" }),
+			empty: [
+				() => screen.queryByTestId("glossary-empty"),
+				() => screen.queryByRole("button", { name: "Retry" }),
+			],
+			release: () => held.release({ entries: ENTRIES, revision: "r1" }),
+			result: () => screen.queryByTestId("glossary-list"),
+		});
 	});
 });
 
@@ -286,6 +396,7 @@ describe("Delete", () => {
 				term: shard.term,
 				synonyms: shard.synonyms,
 				definition: shard.definition,
+				restore: true,
 			},
 		});
 	});

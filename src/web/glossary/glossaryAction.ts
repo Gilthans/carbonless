@@ -19,7 +19,7 @@ const WORD = "Select a word or name";
 /** Why the selection can't be added to the glossary; true when it can. */
 export function glossaryAvailable(
 	span: CodeSpan,
-	ctx: Pick<SelectionContext, "writes" | "text">,
+	ctx: Pick<SelectionContext, "writes" | "text" | "readOnly">,
 ): true | string {
 	if (ctx.writes === "as-of") return "Glossary is off as of a cutoff";
 	if (ctx.writes === "viewer") {

@@ -13,6 +13,7 @@ import { termProblem } from "./Edit";
 import {
 	Counted,
 	FIELD,
+	FirstLine,
 	Heading,
 	PRIMARY,
 	ReadFailed,
@@ -41,13 +42,19 @@ export function exactEntry(
  * an entry opens that entry instead.
  */
 export function AddPane(props: { text: string }) {
-	const { entries, isPending, isError, refetch } = useGlossary();
-	const already = entries ? exactEntry(entries, props.text) : undefined;
+	const { entries, isPending, isError } = useGlossary();
+	// Once this pane writes (Add, + synonym) the selection names an entry
+	// because of that write: the write's own answer moves the pane, never
+	// the "Already defined" redirect.
+	const [wrote, setWrote] = useState(false);
+	const already =
+		entries && !wrote ? exactEntry(entries, props.text) : undefined;
 	useEffect(() => {
 		if (already)
 			replaceGlossary({ kind: "entry", id: already.id, already: true });
 	}, [already]);
 	if (already) return null;
+	const onWrite = () => setWrote(true);
 	return (
 		<div className="space-y-5">
 			<p
@@ -59,18 +66,22 @@ export function AddPane(props: { text: string }) {
 			{isPending ? (
 				<SkeletonRows label="Loading the glossary" rows={2} />
 			) : isError || !entries ? (
-				<ReadFailed onRetry={refetch} />
+				<ReadFailed />
 			) : (
 				<>
-					<NewTerm text={props.text} entries={entries} />
-					<Similar text={props.text} entries={entries} />
+					<NewTerm text={props.text} entries={entries} onWrite={onWrite} />
+					<Similar text={props.text} entries={entries} onWrite={onWrite} />
 				</>
 			)}
 		</div>
 	);
 }
 
-function NewTerm(props: { text: string; entries: readonly GlossaryEntry[] }) {
+function NewTerm(props: {
+	text: string;
+	entries: readonly GlossaryEntry[];
+	onWrite: () => void;
+}) {
 	const id = useId();
 	const [term, setTerm] = useState(props.text);
 	const [definition, setDefinition] = useState("");
@@ -82,6 +93,7 @@ function NewTerm(props: { text: string; entries: readonly GlossaryEntry[] }) {
 	});
 	const add = () => {
 		if (problem || define.isPending) return;
+		props.onWrite();
 		define.mutate(
 			{ term: term.trim(), synonyms: [], definition },
 			{
@@ -153,7 +165,11 @@ function NewTerm(props: { text: string; entries: readonly GlossaryEntry[] }) {
 	);
 }
 
-function Similar(props: { text: string; entries: readonly GlossaryEntry[] }) {
+function Similar(props: {
+	text: string;
+	entries: readonly GlossaryEntry[];
+	onWrite: () => void;
+}) {
 	const add = useAddSynonym();
 	const similar = similarEntries(props.entries, props.text, 5);
 	if (similar.length === 0) return null;
@@ -177,7 +193,7 @@ function Similar(props: { text: string; entries: readonly GlossaryEntry[] }) {
 								</span>
 								{entry.definition && (
 									<span className="block truncate text-xs text-muted">
-										{entry.definition.split("\n")[0]}
+										<FirstLine text={entry.definition} />
 									</span>
 								)}
 							</span>
@@ -194,15 +210,16 @@ function Similar(props: { text: string; entries: readonly GlossaryEntry[] }) {
 										{...trigger}
 										aria-label={`Add as a synonym of ${entry.term}`}
 										disabled={full || add.isPending}
-										onClick={() =>
+										onClick={() => {
+											props.onWrite();
 											add.mutate(
 												{ id: entry.id, synonym: props.text },
 												{
 													onSuccess: () =>
 														replaceGlossary({ kind: "entry", id: entry.id }),
 												},
-											)
-										}
+											);
+										}}
 										className={SECONDARY}
 									>
 										<PlusIcon size={14} aria-hidden />
