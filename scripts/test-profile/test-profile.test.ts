@@ -11,7 +11,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { otlpLine, type RecordedSpan } from "../../src/server/trace";
@@ -855,6 +855,9 @@ describe("the run directory", () => {
 		).toBe("/ci/traces");
 		expect(traceRoot({ XDG_CACHE_HOME: "/x" })).toBe(
 			"/x/carbonless/test-traces",
+		); // A relative XDG_CACHE_HOME is invalid: ~/.cache, as crb reads it.
+		expect(traceRoot({ XDG_CACHE_HOME: "rel" })).toBe(
+			join(homedir(), ".cache", "carbonless", "test-traces"),
 		);
 	});
 

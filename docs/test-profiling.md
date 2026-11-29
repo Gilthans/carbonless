@@ -12,8 +12,8 @@ never one written to in the last hour: CAR-338; `test/trace-run.ts`,
 `pruneRuns`). Finished runs' sizes are remembered in
 `test-traces/.sizes.json` once untouched for a day, so the prune walks only
 newer runs' files.
-A worktree's `.envrc` gives crb its own `XDG_CACHE_HOME` outside the repo
-(its own clones and caches, CAR-337) but pins `CRB_TEST_TRACE_ROOT` to this
+A worktree's `.envrc` moves `XDG_CACHE_HOME` to the worktree's own folder
+outside the repo (crb's clones and caches, CAR-337) but pins `CRB_TEST_TRACE_ROOT` to this
 shared folder, so runs from every worktree land where `pnpm test-profile` looks.
 Each process writes its own OTLP JSON Lines file (`<service>-<pid>-<id>.jsonl`;
 each line an OTLP `ExportTraceServiceRequest`, like the collector's file

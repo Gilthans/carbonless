@@ -188,7 +188,8 @@ setup) and gh looks there too, finds no login, and every review fails. Set
 `${XDG_CONFIG_HOME:-~/.config}/gh` from before the override); by hand,
 `export GH_CONFIG_DIR=~/.config/gh` before changing `XDG_CONFIG_HOME`.
 The same goes for Playwright's browsers and `XDG_CACHE_HOME`: a worktree's
-`.envrc` gives crb its own cache folder and pins `PLAYWRIGHT_BROWSERS_PATH`
+`.envrc` gives crb its own cache folder and, on Linux (the only platform
+where Playwright follows `XDG_CACHE_HOME`), pins `PLAYWRIGHT_BROWSERS_PATH`
 to the global browsers (`~/.cache/ms-playwright`).
 
 ## Why does my comment show `\<` in GitHub's edit box?

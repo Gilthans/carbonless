@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // `pnpm dev`: crb serve (tsx watch, API only) on $CRB_API_PORT (default
-// 4858, never the owner's 4747) and Vite in front of it. State, config and
-// cache (clones) are always this worktree's .crb-dev/
-// (scripts/crb-private-env.mjs), so a branch's server never finds, nor is
-// found by, the installed one, nor touches its clones. With
+// 4858, never the owner's 4747) and Vite in front of it. State and config
+// are always this worktree's .crb-dev/, its cache (clones) its own folder in
+// ~/.cache/carbonless-worktrees (scripts/crb-private-env.mjs), so a branch's
+// server never finds, nor is found by, the installed one, nor touches its
+// clones. With
 // $CRB_PR, opens that PR through the client once this server answers and
 // prints the review's link.
 import { spawn } from "node:child_process";

@@ -9,7 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { argsSummary, type SpanContext, tracer } from "../src/server/trace";
 
 /*
@@ -26,7 +26,10 @@ import { argsSummary, type SpanContext, tracer } from "../src/server/trace";
  */
 export function traceRoot(env: NodeJS.ProcessEnv = process.env): string {
 	if (env.CRB_TEST_TRACE_ROOT) return env.CRB_TEST_TRACE_ROOT;
-	const cache = env.XDG_CACHE_HOME || join(homedir(), ".cache");
+	// Unset, empty or relative (invalid, says the XDG spec): ~/.cache, as
+	// for crb itself (src/server/paths.ts) and a worktree's .envrc.
+	const xdg = env.XDG_CACHE_HOME;
+	const cache = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
 	return join(cache, "carbonless", "test-traces");
 }
 
