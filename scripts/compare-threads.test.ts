@@ -12,6 +12,7 @@ import {
 import { GIT_TEST_TIMEOUTS } from "../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../test/pr-fixture";
 import {
+	compareThread,
 	compareThreads,
 	githubCell,
 	main,
@@ -19,6 +20,7 @@ import {
 	placementAgreement,
 	placementCell,
 	placementKind,
+	renderMarkdown,
 } from "./compare-threads";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
@@ -369,7 +371,7 @@ describe("compare-threads --placed-from (placements across rounds)", () => {
 			"T12-4": ["file", "file", "", "agree"],
 			"T12-6": ["RIGHT 29", "placed RIGHT 29", "", "agree"],
 		});
-		expect(p.counts).toEqual({ total: 6, agree: 4, disagree: 2 });
+		expect(p.counts).toEqual({ total: 6, agree: 4, disagree: 2, outdated: 0 });
 		// Strong agreements apart from the weak ones (GitHub's outdated).
 		expect(p.agreements).toEqual({
 			"line-exact": 2,
@@ -443,6 +445,110 @@ describe("compare-threads --placed-from (placements across rounds)", () => {
 	});
 });
 
+describe("compare-threads: a stale GitHub line (CAR-207)", () => {
+	let pr: PrFixture;
+
+	beforeEach(() => {
+		pr = createPrFixture();
+	});
+	afterEach(async () => {
+		await pr.cleanup();
+	});
+
+	/**
+	 * Round 1 on head 1, round 2 on head 2 (three lines on top of a.txt,
+	 * new.txt deleted). GitHub still gives a `line` for two comments it
+	 * stopped placing: on head 1 (`commit_id`), not on the head.
+	 */
+	const staleRounds = () => {
+		const first = pr.head();
+		const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+		lines[1] = "line 2 changed";
+		lines[25] = "line 26 changed";
+		const second = pr.moveHead({
+			"a.txt": `top 1\ntop 2\ntop 3\n${lines.join("\n")}\n`,
+			"new.txt": null,
+		});
+		const opener = (i: number) => [
+			threadComment({
+				login: "rev1",
+				text: `Thread ${i}`,
+				commit: first,
+				createdAt: "2099-01-02T09:00:00Z",
+				diffHunk: i === 1 ? "@@ -0,0 +1 @@\n+new" : HUNK_26,
+			}),
+		];
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({ headRefOid: second, baseRefName: "main" }),
+					graphql: {
+						commits: [
+							{
+								commit: { oid: first, committedDate: "2099-01-01T00:00:00Z" },
+							},
+							{
+								commit: { oid: second, committedDate: "2099-01-06T00:00:00Z" },
+							},
+						],
+						reviewThreads: [
+							// GitHub's line 47 off, on head 1.
+							reviewThread(
+								{ path: "a.txt", originalLine: 26, line: 76 },
+								opener(0),
+							),
+							// In a file the head no longer has.
+							reviewThread(
+								{ path: "new.txt", originalLine: 1, line: 1 },
+								opener(1),
+							),
+							// Placed on the head: compared.
+							reviewThread(
+								{ path: "a.txt", originalLine: 26, line: 29 },
+								opener(2),
+							),
+						],
+					},
+				},
+			},
+			restEdits: {
+				"C12-0": { commit_id: first },
+				"C12-1": { commit_id: first },
+			},
+			commits: { [first]: { contexts: [] }, [second]: { contexts: [] } },
+		});
+		return { first, second };
+	};
+
+	it("lists a comment whose line is on an older commit as outdated, never compared on the head", async () => {
+		const { first } = staleRounds();
+		const c = await compareThreads(pr.arg, {
+			placedFrom: "2099-01-05T00:00:00Z",
+		});
+		// Each is still checked where it was written (original_*).
+		expect(c.counts).toMatchObject({ total: 3, mismatches: 0, outdated: 2 });
+		const p = c.placements;
+		if (!p) throw new Error("no placements");
+		const byId = Object.fromEntries(
+			p.rows.map((r) => [r.id, [r.github, r.kind, r.agreement ?? null]]),
+		);
+		expect(byId).toEqual({
+			"T12-0": [
+				`outdated (RIGHT 76 on ${first.slice(0, 7)})`,
+				"outdated",
+				null,
+			],
+			"T12-1": [`outdated (RIGHT 1 on ${first.slice(0, 7)})`, "outdated", null],
+			"T12-2": ["RIGHT 29", "agree", "line-exact"],
+		});
+		// Neither agrees nor disagrees.
+		expect(p.counts).toEqual({ total: 1, agree: 1, disagree: 0, outdated: 2 });
+		const md = renderMarkdown(c);
+		expect(md).toContain("1/1 agree (1 line-exact), 0 disagree, 2 outdated");
+		expect(md).toMatch(/GitHub outdated: 2/);
+	});
+});
+
 describe("placement cells and kinds", () => {
 	const rest = (
 		more: Partial<Parameters<typeof placementKind>[1]> = {},
@@ -456,6 +562,7 @@ describe("placement cells and kinds", () => {
 		side: "RIGHT",
 		start_side: null,
 		original_commit_id: null,
+		commit_id: "H",
 		diff_hunk: "",
 		...more,
 	});
@@ -473,9 +580,9 @@ describe("placement cells and kinds", () => {
 	});
 
 	it("agrees on the same path, side and end line; says which differs", () => {
-		expect(placementKind(placed(10), rest())).toBe("agree");
-		expect(placementKind(placed(11), rest())).toBe("line");
-		expect(placementKind(placed(10, "b.ts"), rest())).toBe("path");
+		expect(placementKind(placed(10), rest(), "H")).toBe("agree");
+		expect(placementKind(placed(11), rest(), "H")).toBe("line");
+		expect(placementKind(placed(10, "b.ts"), rest(), "H")).toBe("path");
 		expect(
 			placementKind(
 				{
@@ -485,6 +592,7 @@ describe("placement cells and kinds", () => {
 					now: [],
 				},
 				rest(),
+				"H",
 			),
 		).toBe("side");
 	});
@@ -496,21 +604,23 @@ describe("placement cells and kinds", () => {
 			path: "a.ts",
 			nearest: null,
 		};
-		expect(placementKind(placed(10), rest({ line: null }))).toBe(
+		expect(placementKind(placed(10), rest({ line: null }), "H")).toBe(
 			"we-place-outdated",
 		);
-		expect(placementKind(gone, rest({ line: null }))).toBe("agree");
-		expect(placementKind(gone, rest())).toBe("we-unplace");
+		expect(placementKind(gone, rest({ line: null }), "H")).toBe("agree");
+		expect(placementKind(gone, rest(), "H")).toBe("we-unplace");
 		expect(
 			placementKind(
 				{ kind: "outside", path: "a.ts", fate: "file-gone" },
 				rest({ subject_type: "file", line: null }),
+				"H",
 			),
 		).toBe("we-unplace");
 		expect(
 			placementKind(
 				{ kind: "file", path: "a.ts" },
 				rest({ subject_type: "file", line: null }),
+				"H",
 			),
 		).toBe("agree");
 	});
@@ -522,11 +632,12 @@ describe("placement cells and kinds", () => {
 			path: "a.ts",
 			nearest: null,
 		};
-		expect(placementAgreement(placed(10), rest())).toBe("line-exact");
+		expect(placementAgreement(placed(10), rest(), "H")).toBe("line-exact");
 		expect(
 			placementAgreement(
 				{ kind: "file", path: "a.ts" },
 				rest({ subject_type: "file", line: null }),
+				"H",
 			),
 		).toBe("file");
 		expect(
@@ -538,20 +649,53 @@ describe("placement cells and kinds", () => {
 					now: [],
 				},
 				rest({ line: null }),
+				"H",
 			),
 		).toBe("outdated↔changed");
-		expect(placementAgreement(gone, rest({ line: null }))).toBe(
+		expect(placementAgreement(gone, rest({ line: null }), "H")).toBe(
 			"outdated↔unplaced",
 		);
 		expect(
 			placementAgreement(
 				{ kind: "outside", path: "a.ts", fate: "reverted" },
 				rest({ line: null }),
+				"H",
 			),
 		).toBe("outdated↔outside");
 		// A disagreement has no label.
-		expect(placementAgreement(placed(11), rest())).toBeNull();
-		expect(placementAgreement(placed(10), rest({ line: null }))).toBeNull();
+		expect(placementAgreement(placed(11), rest(), "H")).toBeNull();
+		expect(
+			placementAgreement(placed(10), rest({ line: null }), "H"),
+		).toBeNull();
+	});
+
+	it("a stale line never stands in for original_line (CAR-207)", () => {
+		const thread = { id: "T", path: "a.ts" } as unknown as Parameters<
+			typeof compareThread
+		>[0];
+		const r = compareThread(
+			thread,
+			rest({ original_line: null, commit_id: "old" }),
+			() => null,
+			"H",
+		);
+		expect(r).toMatchObject({
+			github: "outdated",
+			match: null,
+			outdated: true,
+		});
+		expect(r.causes).toEqual([]);
+		// On the head it does.
+		const now = compareThread(
+			thread,
+			rest({ original_line: null }),
+			() => null,
+			"H",
+		);
+		expect(now).toMatchObject({
+			github: "RIGHT 10 (no hunk)",
+			outdated: false,
+		});
 	});
 
 	it("names each placement and GitHub's place in one cell", () => {
@@ -568,9 +712,19 @@ describe("placement cells and kinds", () => {
 		expect(
 			placementCell({ kind: "outside", path: "x", fate: "reverted" }),
 		).toBe("outside reverted");
-		expect(githubCell(rest({ start_line: 8 }))).toBe("RIGHT 8-10");
-		expect(githubCell(rest({ line: null }))).toBe("outdated");
-		expect(githubCell(rest({ subject_type: "file" }))).toBe("file");
+		expect(githubCell(rest({ start_line: 8 }), "H")).toBe("RIGHT 8-10");
+		expect(githubCell(rest({ line: null }), "H")).toBe("outdated");
+		expect(githubCell(rest({ subject_type: "file" }), "H")).toBe("file");
+		// GitHub's line on an older commit: outdated on the head (CAR-207).
+		expect(githubCell(rest({ commit_id: "0123456789" }), "H")).toBe(
+			"outdated (RIGHT 10 on 0123456)",
+		);
+		expect(placementKind(placed(10), rest({ commit_id: "old" }), "H")).toBe(
+			"outdated",
+		);
+		expect(
+			placementAgreement(placed(10), rest({ commit_id: "old" }), "H"),
+		).toBeNull();
 	});
 });
 

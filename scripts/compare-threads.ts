@@ -25,6 +25,11 @@
  * Placements table in compare.md. Disagreements are listed, not failed:
  * GitHub calls a comment outdated when anything in its hunk changed,
  * carbonless only when its own lines did.
+ *
+ * GitHub's REST `line` is on the comment's `commit_id`, which is the head
+ * only while GitHub places it there: once it stops, `line` may still hold
+ * an older commit's line (CAR-207). Such a comment is outdated on the
+ * head: listed and counted as outdated, never compared as a placement.
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -66,6 +71,8 @@ interface RestComment {
 	side: DiffSide | null;
 	start_side: DiffSide | null;
 	original_commit_id: string | null;
+	/** The commit `line` is on: the head while GitHub places it there. */
+	commit_id?: string | null;
 	diff_hunk: string;
 	in_reply_to_id?: number;
 }
@@ -81,7 +88,10 @@ export interface ThreadResult {
 	source: "clone" | "github" | "pending" | "none";
 	/** carbonless's verdict: "same", "different (<reason>)" or "" (no code). */
 	snapshot: string;
-	match: boolean;
+	/** null: not compared (GitHub gives only a stale line, CAR-207). */
+	match: boolean | null;
+	/** GitHub doesn't place it on the head (no `line`, or one on an older commit). */
+	outdated: boolean;
 	/** Why it doesn't match. */
 	causes: string[];
 	notes: string[];
@@ -94,7 +104,9 @@ export type PlacementKind =
 	| "side"
 	| "path"
 	| "we-unplace"
-	| "we-place-outdated";
+	| "we-place-outdated"
+	/** GitHub's `line` is on an older commit than its head: not compared (CAR-207). */
+	| "outdated";
 
 export interface PlacementRow {
 	id: string;
@@ -102,7 +114,7 @@ export interface PlacementRow {
 	path: string;
 	/** When its opener was published. */
 	opened: string;
-	/** GitHub's place on its head now: "RIGHT 29", "RIGHT 25-26", "outdated", "file". */
+	/** GitHub's place on its head now: "RIGHT 29", "RIGHT 25-26", "outdated", "outdated (RIGHT 76 on abc1234)", "file". */
 	github: string;
 	/** carbonless's on the as-of head: "placed RIGHT 29", "changed RIGHT 2", "unplaced deleted", "outside file-gone", "file". */
 	ours: string;
@@ -135,7 +147,8 @@ export interface Placements {
 	rows: PlacementRow[];
 	/** Unresolved threads opened by --placed-from that GitHub lists no REST comment for. */
 	unlisted: number;
-	counts: { total: number; agree: number; disagree: number };
+	/** total = agree + disagree: the compared rows; outdated ones (a stale `line`) apart. */
+	counts: { total: number; agree: number; disagree: number; outdated: number };
 	/** The agreements by strength, only those that occur. */
 	agreements: Partial<Record<PlacementAgreement, number>>;
 }
@@ -152,6 +165,8 @@ export interface Comparison {
 		total: number;
 		matching: number;
 		mismatches: number;
+		/** Threads GitHub doesn't place on the head (outdated there). */
+		outdated: number;
 		fileComments: number;
 		clone: number;
 		github: number;
@@ -160,6 +175,7 @@ export interface Comparison {
 	};
 }
 
+const short = (oid: string) => oid.slice(0, 7);
 const bare = (text: string) => text.replace(/\r$/, "");
 const numOn = (row: HunkLine, side: DiffSide) =>
 	side === "LEFT" ? row.oldNo : row.newNo;
@@ -206,11 +222,24 @@ function fileAt(repo: string, commit: string, path: string): string[] | null {
 	}
 }
 
-/** One served thread against its REST opener (null: GitHub lists none). */
+/**
+ * Whether GitHub places the comment on `head`: a `line` counts there only
+ * when the comment's `commit_id` is that head (CAR-207).
+ */
+export function onHead(rest: RestComment, head: string | null): boolean {
+	return rest.line !== null && !!head && rest.commit_id === head;
+}
+
+/**
+ * One served thread against its REST opener (null: GitHub lists none).
+ * `head`: the head the read is on, which GitHub's `line` must be on to
+ * stand in for a missing `original_line`.
+ */
 export function compareThread(
 	thread: ReviewThread,
 	rest: RestComment | null,
 	fileAtCommit: (commit: string, path: string) => string[] | null,
+	head: string | null = null,
 ): ThreadResult {
 	const causes: string[] = [];
 	const notes: string[] = [];
@@ -227,6 +256,7 @@ export function compareThread(
 				? "same"
 				: `different (${code.snapshot.reason})`,
 		match: causes.length === 0,
+		outdated: !!rest && rest.subject_type !== "file" && !onHead(rest, head),
 		causes,
 		notes,
 	});
@@ -239,14 +269,21 @@ export function compareThread(
 		if (code) causes.push("code for a file comment");
 		return result("file", code ? "code" : "no code");
 	}
-	const end = rest.original_line ?? rest.line;
+	// `line` stands in for original_line only where it is on the head.
+	const current = onHead(rest, head);
+	const end = rest.original_line ?? (current ? rest.line : null);
 	const side = rest.side ?? "RIGHT";
 	const startSide = rest.start_side ?? side;
 	if (end === null) {
+		if (rest.line !== null) {
+			notes.push("GitHub's line is on an older commit: not compared");
+			return { ...result("outdated", code ? "code" : "no code"), match: null };
+		}
 		causes.push("GitHub gives no line");
 		return result("no line", code ? "code" : "no code");
 	}
-	const start = rest.original_start_line ?? rest.start_line ?? end;
+	const start =
+		rest.original_start_line ?? (current ? rest.start_line : null) ?? end;
 	const github = `${range(startSide, start, side, end)}${rest.diff_hunk ? "" : " (no hunk)"}`;
 	if (!code) {
 		causes.push(rest.diff_hunk ? "no code" : "no code (no hunk either)");
@@ -351,33 +388,39 @@ export function placementCell(p: ThreadPlacement): string {
 	}
 }
 
-/** GitHub's place for a thread on its head now, from the REST opener. */
-export function githubCell(rest: RestComment): string {
+/** GitHub's place for a thread on `head` (its head now), from the REST opener. */
+export function githubCell(rest: RestComment, head: string): string {
 	if (rest.subject_type === "file") return "file";
 	if (rest.line === null) return "outdated";
 	const side = rest.side ?? "RIGHT";
-	return range(
+	const at = range(
 		rest.start_side ?? side,
 		rest.start_line ?? rest.line,
 		side,
 		rest.line,
 	);
+	if (onHead(rest, head)) return at;
+	return `outdated (${at} on ${rest.commit_id ? short(rest.commit_id) : "?"})`;
 }
 
 /**
  * carbonless's placement on GitHub's head against GitHub's REST `line`
  * there: the same path, side and end line is "agree"; a line GitHub calls
  * outdated agrees with anything but "placed" (GitHub outdates a comment
- * when its hunk changed, carbonless says "changed" or a fate).
+ * when its hunk changed, carbonless says "changed" or a fate). A `line` on
+ * a commit other than `head` is "outdated": neither agree nor disagree.
  */
 export function placementKind(
 	ours: ThreadPlacement,
 	rest: RestComment,
+	head: string,
 ): PlacementKind {
 	if (rest.subject_type === "file") {
 		if (ours.kind !== "file") return "we-unplace";
 		return ours.path === rest.path ? "agree" : "path";
 	}
+	// A `line` on an older commit says nothing about the head (CAR-207).
+	if (rest.line !== null && !onHead(rest, head)) return "outdated";
 	if (rest.line === null) {
 		return ours.kind === "placed" ? "we-place-outdated" : "agree";
 	}
@@ -392,8 +435,9 @@ export function placementKind(
 export function placementAgreement(
 	ours: ThreadPlacement,
 	rest: RestComment,
+	head: string,
 ): PlacementAgreement | null {
-	if (placementKind(ours, rest) !== "agree") return null;
+	if (placementKind(ours, rest, head) !== "agree") return null;
 	if (rest.subject_type === "file") return "file";
 	if (rest.line !== null) return "line-exact";
 	switch (ours.kind) {
@@ -505,14 +549,18 @@ async function comparePlacements(
 			id: t.id,
 			path: r.path,
 			opened: when.at,
-			github: githubCell(r),
+			github: githubCell(r, githubHead),
 			ours: placementCell(mine),
 			oursNow: now === ours ? "" : placementCell(mineNow),
-			kind: placementKind(mineNow, r),
-			...((a) => (a ? { agreement: a } : {}))(placementAgreement(mineNow, r)),
+			kind: placementKind(mineNow, r, githubHead),
+			...((a) => (a ? { agreement: a } : {}))(
+				placementAgreement(mineNow, r, githubHead),
+			),
 		});
 	}
 	const agree = rows.filter((r) => r.kind === "agree").length;
+	const outdated = rows.filter((r) => r.kind === "outdated").length;
+	const compared = rows.length - outdated;
 	const agreements: Placements["agreements"] = {};
 	for (const r of rows) {
 		if (r.agreement) {
@@ -526,7 +574,7 @@ async function comparePlacements(
 		githubHead,
 		rows,
 		unlisted,
-		counts: { total: rows.length, agree, disagree: rows.length - agree },
+		counts: { total: compared, agree, disagree: compared - agree, outdated },
 		agreements,
 	};
 }
@@ -574,6 +622,7 @@ export async function compareThreads(
 				fetchThreadSummaries(ref),
 			]);
 			const served = await session.threads(overview.readId, "full");
+			const head = session.snapshot().head;
 			const byNode = new Map(
 				rest.filter((c) => c.in_reply_to_id == null).map((c) => [c.node_id, c]),
 			);
@@ -593,10 +642,13 @@ export async function compareThreads(
 					t,
 					byNode.get(expected.get(t.id) ?? "") ?? null,
 					fileAtCommit,
+					head,
 				);
 				if (!expected.has(t.id))
 					r.causes.push("not on GitHub (as of the cutoff)");
-				r.match = r.causes.length === 0;
+				if (r.match !== null || r.causes.length) {
+					r.match = r.causes.length === 0;
+				}
 				return r;
 			});
 			const servedIds = new Set(served.threads.map((t) => t.id));
@@ -610,6 +662,7 @@ export async function compareThreads(
 					source: "none",
 					snapshot: "",
 					match: false,
+					outdated: false,
 					causes: ["not served"],
 					notes: [],
 				});
@@ -641,8 +694,9 @@ export async function compareThreads(
 			threads,
 			counts: {
 				total: threads.length,
-				matching: count((t) => t.match),
-				mismatches: count((t) => !t.match),
+				matching: count((t) => t.match === true),
+				mismatches: count((t) => t.match === false),
+				outdated: count((t) => t.outdated),
 				fileComments: count((t) => t.github === "file"),
 				clone: count((t) => t.source === "clone"),
 				github: count((t) => t.source === "github"),
@@ -665,10 +719,11 @@ export function renderMarkdown(c: Comparison): string {
 		: c.over
 			? ` (${c.over.toLowerCase()}: as of ${c.asOf}, its last head)`
 			: ` as of ${c.asOf}`;
-	const summary = `${n.matching}/${n.total} match, ${n.mismatches} mismatches (line comments: ${n.total - n.fileComments}, file comments: ${n.fileComments}; code from the clone: ${n.clone}, GitHub's hunk: ${n.github}; snapshot same: ${n.snapshotSame}, different: ${n.snapshotDifferent}).`;
+	const notCompared = n.total - n.matching - n.mismatches;
+	const summary = `${n.matching}/${n.total} match, ${n.mismatches} mismatches${notCompared ? `, ${notCompared} not compared (only a stale line)` : ""}; GitHub outdated: ${n.outdated} (line comments: ${n.total - n.fileComments}, file comments: ${n.fileComments}; code from the clone: ${n.clone}, GitHub's hunk: ${n.github}; snapshot same: ${n.snapshotSame}, different: ${n.snapshotDifferent}).`;
 	const rows = c.threads.map(
 		(t, i) =>
-			`| ${i + 1} | ${cell(t.path)} | ${cell(t.github)} | ${cell(t.ours)} | ${t.source} | ${t.snapshot} | ${t.match ? "yes" : "NO"} | ${cell([...t.causes, ...t.notes].join("; "))} |`,
+			`| ${i + 1} | ${cell(t.path)} | ${cell(t.github)} | ${cell(t.ours)} | ${t.source} | ${t.snapshot} | ${t.match === null ? "-" : t.match ? "yes" : "NO"} | ${cell([...t.causes, ...t.notes].join("; "))} |`,
 	);
 	return `# ${c.pr}${when}
 
@@ -681,8 +736,6 @@ Checks per line comment, against GitHub's REST review comment: path, commit, sid
 ${rows.join("\n")}
 ${c.placements ? renderPlacements(c.placements) : ""}`;
 }
-
-const short = (oid: string) => oid.slice(0, 7);
 
 const STRENGTH_ORDER: PlacementAgreement[] = [
 	"line-exact",
@@ -710,9 +763,9 @@ export function renderPlacements(p: Placements): string {
 	return `
 ## Placements
 
-Unresolved threads opened by ${p.placedFrom} (head ${short(p.fromHead)}), placed by carbonless into ${short(p.toHead)}${moved ? ` and into GitHub's head now, ${short(p.githubHead)}` : ""}, against GitHub's REST \`line\` on ${short(p.githubHead)}: ${p.counts.agree}/${p.counts.total} agree${strengths(p)}, ${p.counts.disagree} disagree${p.unlisted ? `, ${p.unlisted} not listed by GitHub's REST` : ""}.
+Unresolved threads opened by ${p.placedFrom} (head ${short(p.fromHead)}), placed by carbonless into ${short(p.toHead)}${moved ? ` and into GitHub's head now, ${short(p.githubHead)}` : ""}, against GitHub's REST \`line\` on ${short(p.githubHead)}: ${p.counts.agree}/${p.counts.total} agree${strengths(p)}, ${p.counts.disagree} disagree${p.counts.outdated ? `, ${p.counts.outdated} outdated (GitHub's line on an older commit, not compared)` : ""}${p.unlisted ? `, ${p.unlisted} not listed by GitHub's REST` : ""}.
 
-Kinds: agree; line, side, path (both place it, elsewhere); we-unplace (GitHub places it, carbonless lists it unplaced or outside); we-place-outdated (GitHub calls it outdated, carbonless places it on the same text).
+Kinds: agree; line, side, path (both place it, elsewhere); we-unplace (GitHub places it, carbonless lists it unplaced or outside); we-place-outdated (GitHub calls it outdated, carbonless places it on the same text); outdated (GitHub's line is on an older commit than its head: not compared).
 
 GitHub's outdated agrees with every carbonless outcome except placed: GitHub outdates a comment when anything in its hunk changed, carbonless decides per line. So only line-exact and file agreements say both tools put the thread in the same place; an outdated↔changed, outdated↔unplaced or outdated↔outside agreement only says neither keeps it on its old line.
 
@@ -788,7 +841,7 @@ export async function main(argv: string[]): Promise<number> {
 	);
 	writeFileSync(join(out, "compare.md"), renderMarkdown(c));
 	console.log(
-		`${c.counts.matching}/${c.counts.total} match, ${c.counts.mismatches} mismatches${c.placements ? `; placements ${c.placements.counts.agree}/${c.placements.counts.total} agree` : ""}: ${join(out, "compare.md")}`,
+		`${c.counts.matching}/${c.counts.total} match, ${c.counts.mismatches} mismatches, ${c.counts.outdated} outdated on GitHub${c.placements ? `; placements ${c.placements.counts.agree}/${c.placements.counts.total} agree, ${c.placements.counts.outdated} outdated` : ""}: ${join(out, "compare.md")}`,
 	);
 	return c.counts.mismatches ? 1 : 0;
 }
