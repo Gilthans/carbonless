@@ -55,3 +55,9 @@ Tailscale):
    and `sudo loginctl enable-linger $USER` so it runs without a login and
    starts at boot. After `pnpm release local`: `systemctl --user restart crb`.
    Logs: `journalctl --user -u crb`.
+
+Developing carbonless on that machine: `"worktreeHost": "<your tailscale ip>"`
+in the main config's `serve` makes `scripts/crb-private-env.mjs` (run by
+`scripts/agent-worktree.sh`) write that host into each worktree's private
+config, so a branch's `crb serve` (or the one a `crb <pr>` starts) opens
+there instead of on `127.0.0.1`. `crb serve` itself ignores the key.
