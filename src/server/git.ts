@@ -90,15 +90,18 @@ export function inheritedEnv(): NodeJS.ProcessEnv {
 /**
  * Kills a detached child's whole process group (the child alone if that
  * fails). On Windows the tree goes, then a sweep for what it was starting
- * as it went (winTree.ts): `swept` settles once that is done too.
+ * as it went (winTree.ts): the promise settles once that is done too.
+ * `exiting`: crb is on its way out, so the sweep is started detached and
+ * outlives it (else it would go with crb, leaving what it was after).
  */
-function killGroup(child: ChildProcess): Promise<void> {
+function killGroup(child: ChildProcess, exiting = false): Promise<void> {
 	if (process.platform === "win32") {
 		// No process groups: the tree goes (a repack's pack-objects, an
 		// alias's shell), else they outlive git holding the clone's files.
 		const { killed, swept } = killWindowsTree(
 			child,
 			startedAt.get(child) ?? Date.now(),
+			{ detached: exiting },
 		);
 		if (!killed) child.kill("SIGKILL");
 		return swept;
@@ -134,10 +137,10 @@ export function gitChildren(): string[] {
 
 /**
  * Kills every timed git still running, with its children. On crb's way
- * out: a Windows sweep runs on without being waited for.
+ * out: a Windows sweep runs on by itself, detached.
  */
 export function killDetachedGits(): void {
-	for (const child of detached) void killGroup(child);
+	for (const child of detached) void killGroup(child, true);
 	detached.clear();
 }
 
