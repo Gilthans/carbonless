@@ -57,6 +57,11 @@ const specs = readdirSync("e2e")
 // not untested; an entry with no specs, covered by unit tests alone. Files
 // outside src/, e2e/ and test/ (docs, scripts) run none.
 const E2E_MAP = [
+	// The agent's own skills in every agent box (CAR-251): its own spec.
+	[
+		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
+		["agent-skills"],
+	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn

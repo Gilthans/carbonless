@@ -81,7 +81,9 @@ import { HANDLE, HANDLE_OFF } from "./handle";
 import { useLinkProblem } from "./linkProblems";
 import { useHoldComposer, usePendingComposers } from "./pendingThread";
 import { ReRow, StartedButton } from "./ReRow";
+import { SkillHint, useSkillPicker } from "./SkillPicker";
 import { openAgentSetup } from "./setupStore";
+import { splitCall } from "./skills";
 import { useSeenWriter, useSendView } from "./threadAgent";
 
 const plural = (n: number, one: string, many: string) =>
@@ -399,11 +401,32 @@ function HumanMessage(props: { message: AgentMessage; viewer: string }) {
 				className={`${commentSurface(me.tint)} text-sm whitespace-pre-wrap break-words`}
 				{...copy.press}
 			>
-				{props.message.text}
+				<MessageText text={props.message.text} />
 			</p>
 			{copy.menu}
 			{props.message.truncated && <TruncatedChip />}
 		</div>
+	);
+}
+
+/**
+ * A reviewer's message: a leading `/word` (a skill call, listed or not,
+ * CAR-251) as a pill, then the rest; plain text, copyable as a whole.
+ */
+function MessageText(props: { text: string }) {
+	const call = splitCall(props.text);
+	if (!call) return props.text;
+	const head = `/${call.command}`;
+	return (
+		<>
+			<span
+				data-testid="skill-pill"
+				className="rounded-full bg-accent/15 px-1.5 py-px font-mono text-accent"
+			>
+				{head}
+			</span>
+			{props.text.slice(head.length)}
+		</>
 	);
 }
 
@@ -1232,7 +1255,9 @@ function AgentReplyBox(props: { thread: string; off?: boolean }) {
 		replyAgent(client, props.thread, text, newClientId(), view);
 		setText("");
 	};
+	const skills = useSkillPicker({ text, setText, box, send });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			send();
@@ -1240,20 +1265,29 @@ function AgentReplyBox(props: { thread: string; off?: boolean }) {
 	};
 	return (
 		<div className="flex min-w-0 flex-[1_1_14rem] items-end gap-2">
-			<textarea
-				ref={box}
-				id={id}
-				aria-label="Reply to your agent"
-				placeholder={
-					off ? "Couldn't read GitHub's threads" : "Reply to your agent…"
-				}
-				rows={1}
-				value={text}
-				onChange={(e) => setText(e.target.value)}
-				onKeyDown={onKeyDown}
-				disabled={off}
-				className="block max-h-96 min-h-10 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-			/>
+			<div className="relative min-w-0 flex-1">
+				<textarea
+					ref={box}
+					id={id}
+					aria-label="Reply to your agent"
+					placeholder={
+						off ? "Couldn't read GitHub's threads" : "Reply to your agent…"
+					}
+					rows={1}
+					value={text}
+					onChange={(e) => setText(e.target.value)}
+					onKeyDown={onKeyDown}
+					{...skills.boxProps}
+					disabled={off}
+					className="block max-h-96 min-h-10 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+				/>
+				<SkillHint
+					text={text}
+					hint={skills.placeholder}
+					className="rounded-md px-3 py-2 text-sm leading-normal"
+				/>
+				{skills.picker}
+			</div>
 			<button
 				type="button"
 				data-testid="agent-reply-ask"

@@ -377,6 +377,32 @@ describe("AgentThreadCard", () => {
 		expect(screen.queryByTestId("agent-stop-chip")).toBeNull();
 	});
 
+	it("a leading /word shows as a pill, then the text (CAR-251)", () => {
+		const said = (text: string) =>
+			thread({
+				messages: [{ id: "m1", by: "human", at: "2026-11-07T10:00:00Z", text }],
+			});
+		show(said("/rereview focus"), status());
+		let human = screen.getByTestId("agent-message-human");
+		const pill = within(human).getByTestId("skill-pill");
+		expect(pill.textContent).toBe("/rereview");
+		expect(pill.className).toContain("text-accent");
+		expect(human.textContent).toBe("/rereview focus");
+		cleanup();
+
+		show(said("hi /x"), status());
+		human = screen.getByTestId("agent-message-human");
+		expect(within(human).queryByTestId("skill-pill")).toBeNull();
+		expect(human.textContent).toBe("hi /x");
+		cleanup();
+
+		show(said("/<b>x</b>"), status());
+		human = screen.getByTestId("agent-message-human");
+		expect(within(human).queryByTestId("skill-pill")).toBeNull();
+		expect(human.querySelector("b")).toBeNull();
+		expect(human.textContent).toBe("/<b>x</b>");
+	});
+
 	it("the agent's answers stand apart (CAR-270): a neutral ground, the answer railed, the reviewer's on their filled tint", () => {
 		show(answered(), status());
 		const card = screen.getByTestId("agent-thread");

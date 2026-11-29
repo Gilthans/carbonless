@@ -38,6 +38,7 @@ import {
 	withQuestion,
 } from "./quickQuestions";
 import { useReviewConversation } from "./reviewConversation";
+import { SkillHint, useSkillPicker } from "./SkillPicker";
 import {
 	isAgentSetupOpen,
 	openAgentSetup,
@@ -510,7 +511,9 @@ function Composer(props: {
 		}
 		setText("");
 	};
+	const skills = useSkillPicker({ text, setText, box, send });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			send();
@@ -520,16 +523,25 @@ function Composer(props: {
 		<div className="shrink-0 space-y-2 border-t border-line px-4 pt-3 pb-4">
 			<QuickQuestionChips questions={questions} onPick={pick} />
 			<div className="flex items-end gap-2">
-				<textarea
-					ref={box}
-					aria-label="Ask agent"
-					placeholder="Ask agent…"
-					rows={2}
-					value={text}
-					onChange={(e) => setText(e.target.value)}
-					onKeyDown={onKeyDown}
-					className="block max-h-60 min-h-16 w-full min-w-0 flex-1 resize-none rounded-md border border-agent-edge bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-				/>
+				<div className="relative min-w-0 flex-1">
+					<textarea
+						ref={box}
+						aria-label="Ask agent"
+						placeholder="Ask agent…"
+						rows={2}
+						value={text}
+						onChange={(e) => setText(e.target.value)}
+						onKeyDown={onKeyDown}
+						{...skills.boxProps}
+						className="block max-h-60 min-h-16 w-full min-w-0 resize-none rounded-md border border-agent-edge bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+					/>
+					<SkillHint
+						text={text}
+						hint={skills.placeholder}
+						className="rounded-md px-3 py-2 text-sm leading-normal"
+					/>
+					{skills.picker}
+				</div>
 				<Tooltip content="Send to agent" describe={false}>
 					{(trigger) => (
 						<button
