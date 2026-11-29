@@ -95,7 +95,7 @@ export interface AcpScenario {
 }
 
 /** One ACP available command, as an agent advertises it (any shape, for hostile lists). */
-export type AcpCommand =
+type AcpCommand =
 	| { name: string; description: string; input?: { hint: string } }
 	| Record<string, unknown>;
 
