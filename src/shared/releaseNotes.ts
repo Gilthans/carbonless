@@ -160,14 +160,43 @@ export function noneWhyProblems(why: string): string[] {
 }
 
 /**
- * A note's first sentence: the summary shown before Show more. Ends at
- * the first `.`, `!` or `?` followed by a space or the end, outside
- * `code` spans; the whole text when there is none.
+ * A note's summary (its first sentence) and its details (the rest): the
+ * first `.`, `!` or `?` followed by a space, outside `code`. `rest` is
+ * empty for a note of one sentence. What's new shows the summary and the
+ * details on expand; the changelog and the GitHub release put the details
+ * in a collapsed block under the summary (CAR-350).
  */
+export function splitNote(text: string): { first: string; rest: string } {
+	let inCode = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (c === "`") inCode = !inCode;
+		else if (
+			!inCode &&
+			(c === "." || c === "!" || c === "?") &&
+			/\s/.test(text[i + 1] ?? "")
+		) {
+			const rest = text.slice(i + 1).trim();
+			if (rest) return { first: text.slice(0, i + 1), rest };
+		}
+	}
+	return { first: text, rest: "" };
+}
+
+/** A note's first sentence: the summary shown before its details. */
 export function noteSummary(text: string): string {
-	const prose = withoutCode(text) ?? text;
-	const m = /[.!?](?=\s|$)/.exec(prose);
-	return m ? text.slice(0, m.index + 1) : text;
+	return splitNote(text).first;
+}
+
+/** A summary over this many characters gets a warning (never a failure). */
+const SUMMARY_WARN_CHARS = 80;
+
+/** A warning when the note's summary is long (null: it isn't). */
+export function longSummaryWarning(text: string): string | null {
+	const n = [...noteSummary(text)].length;
+	return n > SUMMARY_WARN_CHARS
+		? `the summary (first sentence) is ${n} characters, over ${SUMMARY_WARN_CHARS}: What's new shows it; put details after the first sentence`
+		: null;
 }
 
 /** The rank of a kind in a list of notes: new, improved, fixed. */

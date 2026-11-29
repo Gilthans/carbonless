@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	compareReleaseVersions,
+	longSummaryWarning,
 	MAX_LOCAL_BYTES,
 	MAX_SHIPPED_BYTES,
 	MAX_SHIPPED_VERSIONS,
@@ -32,6 +33,7 @@ import {
 	type ReleaseNotesFile,
 	type ShippedReleaseNotes,
 	sortNotes,
+	splitNote,
 } from "../src/shared/releaseNotes.js";
 import {
 	formatVersion,
@@ -981,11 +983,31 @@ export function renderNotesBody(
 			[
 				`### ${KIND_HEADINGS[kind]}`,
 				"",
-				...of.map(
-					(n) =>
-						`- ${mdNoteText(n.text)} (${[n.id, ...n.prs.map((p) => `#${p}`)].filter((x, i, a) => a.indexOf(x) === i).join(", ")})`,
-				),
-			].join("\n"),
+				...of.map((n) => {
+					const refs = [n.id, ...n.prs.map((p) => `#${p}`)]
+						.filter((x, i, a) => a.indexOf(x) === i)
+						.join(", ");
+					const { first, rest } = splitNote(n.text);
+					const bullet = `- ${mdNoteText(first)} (${refs})`;
+					if (rest === "") return bullet;
+					// The details, collapsed under the bullet (CAR-350): HTML
+					// blocks indented into the list item, blank lines around the
+					// text so GitHub renders its `code` as markdown. The text is
+					// escaped (mdNoteText): it can't close the block. The blank
+					// line after ends the HTML block before the next bullet.
+					return [
+						bullet,
+						"  <details><summary>More</summary>",
+						"",
+						`  ${mdNoteText(rest)}`,
+						"",
+						"  </details>",
+						"",
+					].join("\n");
+				}),
+			]
+				.join("\n")
+				.trimEnd(),
 		);
 	}
 	const prs = range.prs.filter((p) => !p.exempt);
@@ -1226,6 +1248,8 @@ export async function postNote(
 	const url = await postComment(linear, issue.id, line);
 	io.log(`${ticket}: ${line}`);
 	if (url) io.log(url);
+	const long = "none" in note ? null : longSummaryWarning(note.text);
+	if (long) io.log(`warning: ${long}`);
 	await rerunNoteChecks(io, ticket);
 	return line;
 }
@@ -1617,7 +1641,17 @@ export async function prNotesOk(
 	pull: PullForNotes,
 	linear: () => { linear: Linear | null; tried: string[] },
 	files: () => Promise<string[]>,
+	warn: (message: string) => void = () => {},
 ): Promise<string> {
+	// A long summary only warns (the release-note check's annotation): it
+	// never changes the result.
+	const warnLong = (id: string, s: NoteStatus) => {
+		if (s.status !== "notes") return;
+		for (const n of s.notes) {
+			const w = longSummaryWarning(n.text);
+			if (w) warn(`${id}'s note: ${w}`);
+		}
+	};
 	const title = pull.title ?? "";
 	const branch = pull.head?.ref ?? "";
 	// A release PR: its title, its own branch (next/X.Y.Z, notes/X.Y.Z), and
@@ -1666,6 +1700,7 @@ export async function prNotesOk(
 		if (s.status === "invalid") {
 			throw new Error(`#${pull.number}'s Release note: ${s.errors.join("; ")}`);
 		}
+		warnLong(`#${pull.number}`, s);
 		return `#${pull.number}: ${s.status === "none" ? `no note (${s.why})` : `${s.notes.length} note(s)`} in its description`;
 	}
 	// A ticket PR: each ticket's note in Linear, else the description's
@@ -1691,6 +1726,7 @@ export async function prNotesOk(
 			: `its author isn't the repository's (${clip(pull.author_association ?? "unknown")}): Linear isn't read for it`;
 		const s = own("unread");
 		if (s.status === "notes" || s.status === "none") {
+			warnLong(tickets.join(", "), s);
 			return `#${pull.number}: ${decided(s)} in its description (${why})`;
 		}
 		const fix = `add a "Release note (new|improved|fixed): …" or "Release note: none (why)" line to the PR's description`;
@@ -1724,6 +1760,7 @@ export async function prNotesOk(
 			continue;
 		}
 		if (t.status !== "missing") {
+			warnLong(id, t);
 			found.push(`${id}: ${decided(t)}`);
 			continue;
 		}
@@ -1736,7 +1773,10 @@ export async function prNotesOk(
 			problems.push(
 				`${id} has no Release note: ${noteCommand(id)}, or a "Release note" line in the PR's description`,
 			);
-		} else found.push(`${id}: ${decided(d)} in the PR's description`);
+		} else {
+			warnLong(id, d);
+			found.push(`${id}: ${decided(d)} in the PR's description`);
+		}
 	}
 	if (problems.length > 0) {
 		throw new Error(

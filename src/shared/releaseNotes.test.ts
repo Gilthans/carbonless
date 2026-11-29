@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	longSummaryWarning,
 	MAX_NOTE_CHARS,
 	noneWhyProblems,
 	noteSummary,
@@ -113,6 +114,19 @@ describe("noteSummary", () => {
 		expect(noteSummary("Run `a. b` now! Then more.")).toBe("Run `a. b` now!");
 		expect(noteSummary("No full stop")).toBe("No full stop");
 		expect(noteSummary("Version 1.2 is out. Yes.")).toBe("Version 1.2 is out.");
+	});
+});
+
+describe("longSummaryWarning", () => {
+	it("warns past 80 characters of summary, whatever the details' length", () => {
+		const at = `A${"x".repeat(78)}.`;
+		expect(longSummaryWarning(`${at} ${"Details. ".repeat(40).trim()}`)).toBe(
+			null,
+		);
+		expect(longSummaryWarning(`A${"x".repeat(79)}. Details.`)).toBe(
+			"the summary (first sentence) is 81 characters, over 80: What's new shows it; put details after the first sentence",
+		);
+		expect(longSummaryWarning(`A${"x".repeat(80)}`)).toMatch(/81 characters/);
 	});
 });
 

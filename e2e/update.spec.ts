@@ -1166,29 +1166,37 @@ it("What's new while the registry holds the notes: skeleton and spinner in place
 	await expect(m.getByRole("status", { name: "Loading notes" })).toHaveCount(0);
 	expect(await headerBoxes(page)).toEqual(before);
 	expect(installed.registry.asked).toEqual([NEWER]);
-	// A long note: its first sentence, the rest behind its own Show more.
+	// A long note: its summary, the details behind its chevron.
 	const long = m.getByTestId("release-note").first();
 	await expect(long.getByTestId("release-note-text")).toHaveText(
 		"Images show before and after side by side.",
 	);
 	await expectNoPageOverflow(page);
 	await shot(page, "whats-new-loaded", isMobile);
-	await long.getByRole("button", { name: /Show more/ }).click();
+	await long.getByRole("button", { name: "Details" }).click();
 	await expect(long.getByTestId("release-note-text")).toContainText(
 		"A per-file Show as switch picks the view.",
 	);
+	// Open, the details wrap: no page scroll at any width.
+	await expectNoPageOverflow(page);
+	await shot(page, "whats-new-details", isMobile);
 	// 40px targets, and a phone's Update: full width, 44px.
 	const targets = [
 		m.getByRole("button", { name: "Close" }),
 		m.getByRole("link", { name: "Release on GitHub" }).first(),
 		m.getByRole("link", { name: "#118" }),
-		long.getByRole("button", { name: /Show less/ }),
+		long.getByRole("button", { name: "Hide details" }),
 	];
 	for (const t of [...targets, m.getByRole("img", { name: "New" }).first()]) {
 		const box = await t.boundingBox();
 		expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
 		expect(box?.width ?? 0).toBeGreaterThanOrEqual(40);
 	}
+	// The chevron closes the details again.
+	await long.getByRole("button", { name: "Hide details" }).click();
+	await expect(long.getByTestId("release-note-text")).toHaveText(
+		"Images show before and after side by side.",
+	);
 	const update = await m
 		.getByRole("button", { name: `Update to v${NEWER}` })
 		.boundingBox();
@@ -1385,9 +1393,25 @@ it("Global settings: the running version's notes under Version; Show more opens 
 	const more = notes.getByTestId("running-notes-toggle");
 	expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(40);
 	await more.click();
-	// The running version in full, then 5 older versions, folded.
+	// The running version's every note, summaries; each note's details on
+	// its own chevron. Then 5 older versions, folded.
+	await expect(notes.getByTestId("release-note-text")).toHaveCount(4 + 5 * 3);
 	await expect(notes.getByTestId("release-note-text").first()).toHaveText(
+		"Files changed has a Threads tab.",
+	);
+	const threads = notes.getByTestId("release-note").first();
+	const details = threads.getByRole("button", { name: "Details" });
+	const detailsBox = await details.boundingBox();
+	expect(detailsBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+	expect(detailsBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+	await details.click();
+	await expect(threads.getByTestId("release-note-text")).toHaveText(
 		"Files changed has a Threads tab. Every conversation, newest first.",
+	);
+	await expectNoPageOverflow(page);
+	await threads.getByRole("button", { name: "Hide details" }).click();
+	await expect(threads.getByTestId("release-note-text")).toHaveText(
+		"Files changed has a Threads tab.",
 	);
 	const versions = notes.getByTestId("notes-version");
 	await expect(versions).toHaveCount(5);
@@ -1405,10 +1429,10 @@ it("Global settings: the running version's notes under Version; Show more opens 
 	await expect(older.getByTestId("release-date")).toBeVisible();
 	await expectNoPageOverflow(page);
 	await shot(page, "global-settings-notes-more", isMobile);
-	// Its own Show more: all its notes, in full.
+	// Its own Show more: all its notes.
 	await older.getByRole("button", { name: /Show more/ }).click();
 	await expect(older.getByTestId("release-note-text")).toHaveText([
-		"Release 0.1.6, first. Its detail.",
+		"Release 0.1.6, first.",
 		"Second note.",
 		"Third note.",
 		"Fourth note.",

@@ -510,7 +510,9 @@ branch (PRs only), and never create or move a `v*` tag.
   PR; when they approve the merge, the coordinator posts it with `pnpm
   release note CAR-N "<text>" [--kind k]` or `pnpm release note CAR-N
   --none "<why>"` (also before moving a ticket to Done by hand). A PR with
-  no ticket carries the line in its description. GitHub's required
+  no ticket carries the line in its description. A note reads "Summary.
+  Details.": a short first sentence (the line What's new and the changelog
+  show), then details only when they help (behind an expand). GitHub's required
   `release-note` check enforces it on every PR (the ticket's note, else a
   `Release note` line in the PR's description). After a batch of merges,
   `pnpm release notes check`. Promote collects the RC's notes from Linear
