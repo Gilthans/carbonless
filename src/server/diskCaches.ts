@@ -30,7 +30,7 @@ export const RECENT_MS = HOUR_MS;
 export const REREVIEW_MAX_AGE_MS = 30 * DAY_MS;
 
 /** The comparisons kept at most, in bytes (oldest read dropped first). */
-export const REREVIEW_MAX_BYTES = 256 * 1024 * 1024;
+const REREVIEW_MAX_BYTES = 256 * 1024 * 1024;
 
 /** A seen note written this recently is kept even when no clone holds its review. */
 export const SEEN_GRACE_MS = DAY_MS;
@@ -78,7 +78,7 @@ async function remove(path: string): Promise<boolean> {
  * the last RECENT_MS: the other builds' or versions' folders, and files of
  * an older layout. Returns the names deleted.
  */
-export async function pruneSiblings(
+async function pruneSiblings(
 	root: string,
 	keep: string,
 	now = Date.now(),
@@ -232,15 +232,15 @@ export async function pruneSeen(
 }
 
 /** Every prune above, one after another; never throws. */
-export async function pruneDiskCaches(): Promise<void> {
+async function pruneDiskCaches(): Promise<void> {
 	await pruneCompileCache().catch(() => {});
 	await pruneRereviewCache().catch(() => {});
 	await pruneSeen().catch(() => {});
 }
 
 /** When crb serve first prunes after it starts, then how often. */
-export const PRUNE_DELAY_MS = 5 * 60_000;
-export const PRUNE_EVERY_MS = DAY_MS;
+const PRUNE_DELAY_MS = 5 * 60_000;
+const PRUNE_EVERY_MS = DAY_MS;
 
 /**
  * Prunes a while after the start, then every PRUNE_EVERY_MS, one pass at a

@@ -34,7 +34,7 @@ export function traceRoot(env: NodeJS.ProcessEnv = process.env): string {
 export const KEEP_MS = 7 * 24 * 60 * 60_000;
 
 /** The runs' total size kept at most (CAR-338): the oldest go first. */
-export const MAX_BYTES = 2 * 1024 ** 3;
+const MAX_BYTES = 2 * 1024 ** 3;
 
 /** A run written to this recently may still be running: the size cap keeps it. */
 const LIVE_MS = 60 * 60_000;
