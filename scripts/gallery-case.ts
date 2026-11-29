@@ -1,6 +1,7 @@
 /*
  * pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step]
- *                          [--new-pr] [--keep-body] [--readme] [--dry-run]
+ *                          [--new-pr|--reuse-pr] [--keep-body] [--readme]
+ *                          [--dry-run]
  *
  * Builds a preset case (scripts/gallery/cases/<case>.ts, CAR-334) on the
  * gallery or the scratch repo: `base/<case>` and `case/<case>`, the PR, and
@@ -35,7 +36,7 @@ const OWNER_PORT = 4747;
 const log = (line: string) => process.stderr.write(`gallery-case: ${line}\n`);
 
 const USAGE =
-	"usage: pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step] [--new-pr] [--keep-body] [--readme] [--dry-run]";
+	"usage: pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step] [--new-pr|--reuse-pr] [--keep-body] [--readme] [--dry-run]";
 
 async function loadCase(name: string): Promise<CaseDef> {
 	if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(USAGE);
@@ -227,6 +228,7 @@ async function main() {
 			upto: { type: "string" },
 			step: { type: "boolean" },
 			"new-pr": { type: "boolean" },
+			"reuse-pr": { type: "boolean" },
 			"keep-body": { type: "boolean" },
 			readme: { type: "boolean" },
 			"dry-run": { type: "boolean" },
@@ -257,6 +259,12 @@ async function main() {
 		if (values["dry-run"]) return;
 
 		let pr = openPr(repo, def.name);
+		if (pr !== null && !values["new-pr"] && !values["reuse-pr"]) {
+			// Someone may be walking that PR: rebuilding it force-pushes it.
+			throw new Error(
+				`#${pr} is open on case/${def.name}: --reuse-pr force-pushes it again, --new-pr closes it and opens another`,
+			);
+		}
 		if (pr !== null && values["new-pr"]) {
 			log(`closing #${pr} for a new PR`);
 			ghWrite(repo, ["pr", "close", String(pr)]);
