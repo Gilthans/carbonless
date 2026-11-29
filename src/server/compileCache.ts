@@ -18,11 +18,13 @@ export const compileCacheRoot = (cache: string): string =>
  * build-info.json (the same file version.ts reads), `crb-dev` run from
  * source; only file-name-safe characters.
  */
-export function compileCacheName(): string {
-	const here = dirname(fileURLToPath(import.meta.url));
+export function compileCacheName(
+	/** Where build-info.json is: dist (tests pass their own). */
+	root: string = join(dirname(fileURLToPath(import.meta.url)), ".."),
+): string {
 	try {
 		const info = JSON.parse(
-			readFileSync(join(here, "..", "build-info.json"), "utf8"),
+			readFileSync(join(root, "build-info.json"), "utf8"),
 		) as { version?: unknown; commit?: unknown };
 		if (typeof info.version === "string" && typeof info.commit === "string") {
 			return `crb-${info.version}-${info.commit.slice(0, 12)}${info.commit.endsWith("-dirty") ? "-dirty" : ""}`.replace(

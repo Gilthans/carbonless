@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -11,15 +12,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
+import { compileCacheName } from "./compileCache";
 import {
+	type CacheLayout,
 	heldReviewIds,
 	pruneCompileCache,
+	pruneDiskCaches,
 	pruneRereviewCache,
 	pruneSeen,
-	RECENT_MS,
 	REREVIEW_MAX_AGE_MS,
 	SEEN_GRACE_MS,
-	schedulePrune,
+	SIBLING_UNUSED_MS,
+	startCacheUpkeep,
+	touchOwnFolders,
 } from "./diskCaches";
 
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -51,13 +56,13 @@ const file = (path: string, data: string, ageMs: number) => {
 const hex = (n: number) => n.toString(16).padStart(64, "0");
 
 describe("pruneCompileCache", () => {
-	it("keeps this build's folder only; another build's, recently used, stays for now", async () => {
+	it("keeps this build's folder; another build's goes once unused for a week, an old layout's too", async () => {
 		const root = temp();
 		for (const [name, ageMs] of [
-			["crb-0.5.0-aaaa", 10 * DAY], // this build, however old
-			["crb-0.4.0-bbbb", 2 * DAY], // an earlier build
+			["crb-0.5.0-aaaa", 30 * DAY], // this build, however old
+			["crb-0.4.0-bbbb", SIBLING_UNUSED_MS + DAY], // a build unused for 8 days
+			["crb-0.4.1-dddd", SIBLING_UNUSED_MS - DAY], // used 6 days ago
 			["v24.11.0-x64-1234", 30 * DAY], // the layout before: Node's own folder
-			["crb-0.5.0-cccc", RECENT_MS / 2], // another live crb's (an update's restart)
 		] as const) {
 			mkdirSync(join(root, name, "v24", "x"), { recursive: true });
 			writeFileSync(join(root, name, "v24", "x", "f"), "code");
@@ -66,12 +71,66 @@ describe("pruneCompileCache", () => {
 		const deleted = await pruneCompileCache(root, "crb-0.5.0-aaaa", NOW);
 		expect(deleted.sort()).toEqual(["crb-0.4.0-bbbb", "v24.11.0-x64-1234"]);
 		expect(readdirSync(root).sort()).toEqual([
+			"crb-0.4.1-dddd",
 			"crb-0.5.0-aaaa",
-			"crb-0.5.0-cccc",
 		]);
 		expect(await pruneCompileCache(join(root, "missing"), "x", NOW)).toEqual(
 			[],
 		);
+	});
+});
+
+describe("two serves of different builds on one cache", () => {
+	/** A serve's layout in the shared `root`: its build's folders. */
+	const layoutOf = (root: string, build: string, engine: string) => {
+		const l: CacheLayout = {
+			cache: join(root, "cache"),
+			compileRoot: join(root, "compile-cache"),
+			compileName: `crb-${build}`,
+			rereviewRoot: join(root, "rereview"),
+			rereviewDir: join(root, "rereview", `v${engine}`),
+			seenDir: join(root, "seen"),
+		};
+		// What Node and the comparisons write deep in each folder.
+		mkdirSync(join(l.compileRoot, l.compileName, "v24-x64", "ab"), {
+			recursive: true,
+		});
+		writeFileSync(join(l.compileRoot, l.compileName, "v24-x64", "ab", "c"), "");
+		mkdirSync(l.rereviewDir, { recursive: true });
+		writeFileSync(join(l.rereviewDir, `${hex(1)}.json`), "{}");
+		return l;
+	};
+	const day = (n: number) => n * DAY;
+
+	it("never delete each other's folders while both run; one stopped for a week loses them", async () => {
+		const root = temp();
+		const a = layoutOf(root, "0.5.0-aaaa", "3.9");
+		const b = layoutOf(root, "0.6.0-bbbb", "3.10");
+		// Each serve, each day: its touches (startCacheUpkeep's), then its pass.
+		const serveDay = async (l: CacheLayout, d: number) => {
+			await touchOwnFolders(l, new Date(NOW + day(d)));
+			await pruneDiskCaches(l, undefined, NOW + day(d) + 60_000);
+		};
+		for (let d = 0; d < 14; d++) {
+			// Both running: both touch hourly, so by each pass both have.
+			await touchOwnFolders(a, new Date(NOW + day(d)));
+			await serveDay(b, d);
+			await serveDay(a, d);
+		}
+		expect(readdirSync(a.compileRoot).sort()).toEqual([
+			a.compileName,
+			b.compileName,
+		]);
+		expect(readdirSync(a.rereviewRoot).sort()).toEqual(["v3.10", "v3.9"]);
+		// A stops after day 13: B keeps its folders for a week, then drops them.
+		// A last touched on day 13: kept through day 19 (6 days later)...
+		for (let d = 14; d <= 19; d++) await serveDay(b, d);
+		expect(readdirSync(a.compileRoot)).toContain(a.compileName);
+		expect(readdirSync(a.rereviewRoot)).toContain("v3.9");
+		// ...and gone on day 20, a week and a minute after.
+		await serveDay(b, 20);
+		expect(readdirSync(a.compileRoot)).toEqual([b.compileName]);
+		expect(readdirSync(a.rereviewRoot)).toEqual(["v3.10"]);
 	});
 });
 
@@ -92,10 +151,14 @@ describe("pruneRereviewCache", () => {
 		file(join(dir, `${hex(4)}.json.def.tmp`), "{", 0);
 		// Not ours to judge.
 		file(join(dir, "notes.txt"), "x", 400 * DAY);
+		// Another version's folder unused for 8 days, one used 2 days ago,
+		// and a file of the flat layout before.
 		mkdirSync(join(root, "v3.7"));
 		file(join(root, "v3.7", `${hex(5)}.json`), "{}", DAY);
-		age(join(root, "v3.7"), DAY);
-		file(join(root, `${hex(6)}.json`), "{}", 3 * DAY);
+		age(join(root, "v3.7"), SIBLING_UNUSED_MS + DAY);
+		mkdirSync(join(root, "v3.6"));
+		age(join(root, "v3.6"), 2 * DAY);
+		file(join(root, `${hex(6)}.json`), "{}", SIBLING_UNUSED_MS + DAY);
 		const deleted = await pruneRereviewCache({ root, dir, now: NOW });
 		expect(deleted.sort()).toEqual(
 			[
@@ -108,6 +171,7 @@ describe("pruneRereviewCache", () => {
 		expect(readdirSync(dir).sort()).toEqual(
 			[`${hex(2)}.json`, `${hex(4)}.json.def.tmp`, "notes.txt"].sort(),
 		);
+		expect(readdirSync(root).sort()).toEqual(["v3.6", "v3.8"]);
 	});
 
 	it("stays under its byte cap however many entries pile up, the least recently read going first", async () => {
@@ -204,6 +268,51 @@ describe("pruneSeen", () => {
 		expect(readdirSync(seen)).toEqual([`${ID("c")}.json`]);
 	});
 
+	it("drops nothing when a folder of clones can't be listed", async () => {
+		const root = temp();
+		const cache = join(root, "cache");
+		const seen = join(root, "seen");
+		mkdirSync(seen);
+		clone(cache, "one", [ID("a")]);
+		file(join(seen, `${ID("c")}.json`), "{}", 90 * DAY);
+		// An owner folder that is a file (ENOTDIR on listing it)...
+		writeFileSync(join(cache, "repos", "other"), "");
+		// ...isn't a folder: skipped. An owner folder that can't be read is a doubt.
+		expect(await heldReviewIds(cache)).not.toBeNull();
+		if (process.platform !== "win32" && process.getuid?.() !== 0) {
+			mkdirSync(join(cache, "repos", "locked"));
+			chmodSync(join(cache, "repos", "locked"), 0o000);
+			try {
+				expect(await heldReviewIds(cache)).toBeNull();
+				expect(await pruneSeen({ dir: seen, cache, now: NOW })).toEqual([]);
+			} finally {
+				chmodSync(join(cache, "repos", "locked"), 0o755);
+			}
+		}
+		// repos itself not a folder.
+		const odd = join(root, "odd");
+		mkdirSync(odd);
+		writeFileSync(join(odd, "repos"), "");
+		expect(await heldReviewIds(odd)).toBeNull();
+		expect(await pruneSeen({ dir: seen, cache: odd, now: NOW })).toEqual([]);
+		expect(readdirSync(seen)).toEqual([`${ID("c")}.json`]);
+	});
+
+	it("drops nothing from an empty or missing cache (moved or wiped, not every review gone)", async () => {
+		const root = temp();
+		const seen = join(root, "seen");
+		mkdirSync(seen);
+		file(join(seen, `${ID("c")}.json`), "{}", 90 * DAY);
+		const missing = join(root, "missing");
+		const empty = join(root, "empty");
+		mkdirSync(join(empty, "repos", "acme"), { recursive: true });
+		for (const cache of [missing, empty]) {
+			expect(await heldReviewIds(cache)).toBeNull();
+			expect(await pruneSeen({ dir: seen, cache, now: NOW })).toEqual([]);
+		}
+		expect(readdirSync(seen)).toEqual([`${ID("c")}.json`]);
+	});
+
 	it("lists every clone's reviews by their meta refs", async () => {
 		const cache = join(temp(), "cache");
 		clone(cache, "one", [ID("a"), ID("b")]);
@@ -216,23 +325,86 @@ describe("pruneSeen", () => {
 	});
 });
 
-describe("schedulePrune", () => {
-	it("prunes after the delay, then every interval, until stopped", async () => {
+describe("startCacheUpkeep", () => {
+	it("prunes after the delay, then every interval; the stop waits for a pass under way and aborts it", async () => {
 		vi.useFakeTimers();
 		try {
-			const prune = vi.fn(async () => {});
-			const stop = schedulePrune(prune, 1000, 5000);
+			let release = () => {};
+			const signals: AbortSignal[] = [];
+			const prune = vi.fn(async (_l: CacheLayout, signal: AbortSignal) => {
+				signals.push(signal);
+				if (signals.length === 2) {
+					await new Promise<void>((r) => {
+						release = r;
+					});
+				}
+			});
+			const layout: CacheLayout = {
+				cache: join(temp(), "c"),
+				compileRoot: join(temp(), "cc"),
+				compileName: "crb-x",
+				rereviewRoot: join(temp(), "r"),
+				rereviewDir: join(temp(), "r", "v1"),
+				seenDir: join(temp(), "s"),
+			};
+			const touch = vi.fn(async () => {});
+			const stop = startCacheUpkeep({
+				layout,
+				prune,
+				touch,
+				delayMs: 1000,
+				everyMs: 5000,
+				touchEveryMs: 3000,
+			});
+			// Touched at once, then every touchEveryMs (and before each pass).
+			expect(touch).toHaveBeenCalledTimes(1);
 			await vi.advanceTimersByTimeAsync(999);
 			expect(prune).toHaveBeenCalledTimes(0);
 			await vi.advanceTimersByTimeAsync(1);
 			expect(prune).toHaveBeenCalledTimes(1);
 			await vi.advanceTimersByTimeAsync(5000);
 			expect(prune).toHaveBeenCalledTimes(2);
-			stop();
+			// At 0, 1000 (pass), 3000, 6000 (pass and interval).
+			expect(touch.mock.calls.length).toBeGreaterThanOrEqual(5);
+			// The second pass is held: the stop aborts it and waits for it.
+			let stopped = false;
+			const stopping = stop().then(() => {
+				stopped = true;
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(signals[1]?.aborted).toBe(true);
+			expect(stopped).toBe(false);
+			release();
+			await stopping;
+			expect(stopped).toBe(true);
 			await vi.advanceTimersByTimeAsync(50_000);
 			expect(prune).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("compileCacheName", () => {
+	const named = (info: unknown) => {
+		const dir = temp();
+		if (info !== undefined) {
+			writeFileSync(join(dir, "build-info.json"), JSON.stringify(info));
+		}
+		return compileCacheName(dir);
+	};
+	it("names the build by version and short commit, -dirty kept, file-safe; crb-dev from source", () => {
+		const sha = "0123456789abcdef0123456789abcdef01234567";
+		expect(named({ version: "0.5.0-rc.3", commit: sha })).toBe(
+			"crb-0.5.0-rc.3-0123456789ab",
+		);
+		expect(named({ version: "0.5.0", commit: `${sha}-dirty` })).toBe(
+			"crb-0.5.0-0123456789ab-dirty",
+		);
+		expect(named({ version: "1/../x y", commit: sha })).toBe(
+			"crb-1_.._x_y-0123456789ab",
+		);
+		expect(named(undefined)).toBe("crb-dev");
+		expect(named({ version: 5 })).toBe("crb-dev");
 	});
 });

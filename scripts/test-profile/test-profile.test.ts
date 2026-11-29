@@ -522,22 +522,44 @@ describe("the run directory", () => {
 		expect(runsIn(root)).toEqual(["r0", "r8", "r9"]);
 	});
 
-	it("a run's remembered size is used while its directory is unchanged (CAR-338)", () => {
+	it("a run's remembered size is used once it has been still for a day; a younger one is walked (CAR-338)", () => {
 		const root = tempDir();
 		const now = Date.now();
-		const dir = join(root, "old");
-		mkdirSync(dir);
-		writeFileSync(join(dir, "a.jsonl"), "x".repeat(1000));
-		const t = (now - 2 * 3_600_000) / 1000;
-		utimesSync(join(dir, "a.jsonl"), t, t);
-		utimesSync(dir, t, t);
+		const run = (name: string, ageMs: number) => {
+			const dir = join(root, name);
+			mkdirSync(dir);
+			writeFileSync(join(dir, "a.jsonl"), "x".repeat(1000));
+			const t = (now - ageMs) / 1000;
+			utimesSync(join(dir, "a.jsonl"), t, t);
+			utimesSync(dir, t, t);
+		};
+		run("old", 2 * 24 * 3_600_000);
+		// Still for 2 hours (a hold, say): may write again, never remembered.
+		run("paused", 2 * 3_600_000);
 		expect(pruneRuns(root, now, KEEP_MS, 10_000)).toEqual([]);
 		const memo = JSON.parse(readFileSync(join(root, ".sizes.json"), "utf8"));
 		expect(memo.old).toMatchObject({ size: 1000 });
+		expect(memo.paused).toBeUndefined();
 		// Remembered as 1 MB: the cap now drops it with no walk of its files.
 		memo.old.size = 1_000_000;
 		writeFileSync(join(root, ".sizes.json"), JSON.stringify(memo));
 		expect(pruneRuns(root, now, KEEP_MS, 10_000)).toEqual(["old"]);
+	});
+
+	it("removes a memo write a killed runner left, once a day old (CAR-338)", () => {
+		const root = tempDir();
+		const now = Date.now();
+		const stale = join(root, ".sizes.json.123.tmp");
+		const fresh = join(root, ".sizes.json.456.tmp");
+		writeFileSync(stale, "{");
+		writeFileSync(fresh, "{");
+		const t = (now - 2 * 24 * 3_600_000) / 1000;
+		utimesSync(stale, t, t);
+		pruneRuns(root, now);
+		expect(readdirSync(root).sort()).toEqual([
+			".sizes.json",
+			".sizes.json.456.tmp",
+		]);
 	});
 
 	it("bounds the total however many runs pile up (CAR-338)", () => {

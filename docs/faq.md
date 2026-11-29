@@ -366,18 +366,22 @@ clones and caches it can rebuild. A running `crb serve` prunes the
 rebuildable ones a few minutes after it starts, then daily
 (`src/server/diskCaches.ts`, CAR-338):
 
-- `compile-cache/`: Node's compiled code, one folder per crb build; the
-  folders of other builds go.
-- `rereview/`: patch-set comparisons, one folder per engine version; other
-  versions go, and so does a comparison not read for 30 days (or the least
-  recently read while they pass 256 MB). A pruned comparison is computed
-  again the next time it's opened: the same carries and placements, a few
-  seconds of git on a large PR.
+- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `rereview/`: patch-set comparisons, one folder per engine version. A
+  comparison not read for 30 days goes, or the least recently read while
+  they pass 256 MB. A pruned comparison is computed again the next time
+  it's opened: the same carries and placements, a few seconds of git on a
+  large PR.
 - `seen/` (in the state folder): the "new since you looked" note of a
-  review no clone holds anymore.
+  review no clone holds anymore, a day after it was last written. When a
+  folder of clones can't be listed, or the cache holds no clone at all
+  (moved or emptied), no note is deleted.
 
-Anything changed in the last hour stays (another crb may be using it).
-Clones, review refs and your marks are never pruned.
+Each running `crb serve` marks its own build's `compile-cache/` folder and
+its engine version's `rereview/` folder as used when it starts and every
+hour. Another build's or version's folder goes only after a week with no
+serve using it, so a branch instance and the main one sharing a cache keep
+each other's. Clones, review refs and your marks are never pruned.
 
 ## Setting up an agent
 

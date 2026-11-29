@@ -61,9 +61,16 @@ function runStats(path: string): { size: number; changedMs: number } {
  * test-profile's run listing skips) so a prune walks only the runs it
  * hasn't seen finished: walking every file of a week of runs took ~3 s
  * per runner start on the devbox (111k files). Only a memo: lost or
- * unreadable, the runs are walked again.
+ * unreadable, the runs are walked again. A run is remembered only once
+ * nothing in it changed for MEMO_AFTER_MS, so a run stuck on a hold for
+ * an hour that then appends again is still walked (and seen live). Two
+ * runners pruning at once may each cut a run the other just cut, one run
+ * more than needed at worst; the memo's last writer wins.
  */
 const MEMO = ".sizes.json";
+const MEMO_AFTER_MS = 24 * 60 * 60_000;
+/** A memo write that died (its runner killed) is removed after this. */
+const MEMO_TMP_MAX_AGE_MS = 24 * 60 * 60_000;
 
 interface Memo {
 	[run: string]: { size: number; changedMs: number; dirMs: number };
@@ -114,7 +121,16 @@ export function pruneRuns(
 		const path = join(root, name);
 		try {
 			const top = statSync(path);
-			if (!top.isDirectory()) continue;
+			if (!top.isDirectory()) {
+				if (
+					name.startsWith(`${MEMO}.`) &&
+					name.endsWith(".tmp") &&
+					now - top.mtimeMs > MEMO_TMP_MAX_AGE_MS
+				) {
+					rmSync(path, { force: true });
+				}
+				continue;
+			}
 			const known = memo[name];
 			const stats =
 				known && known.dirMs === top.mtimeMs ? known : runStats(path);
@@ -123,8 +139,8 @@ export function pruneRuns(
 				gone.push(name);
 			} else {
 				left.push({ name, size: stats.size, changedMs: stats.changedMs });
-				// A run still going may grow: walked again next time.
-				if (now - stats.changedMs >= LIVE_MS) {
+				// A run that may still grow is walked again next time.
+				if (now - stats.changedMs >= MEMO_AFTER_MS) {
 					nextMemo[name] = {
 						size: stats.size,
 						changedMs: stats.changedMs,

@@ -111,8 +111,9 @@ describe("disk cache prunes against a real review (CAR-338)", () => {
 		await s.close();
 		expect(traces.count).toBe(1);
 		// The touch is never waited for by the read.
-		await vi.waitFor(() =>
-			expect(statSync(file).mtimeMs).toBeGreaterThan(Date.now() - 60_000),
+		await vi.waitFor(
+			() => expect(statSync(file).mtimeMs).toBeGreaterThan(Date.now() - 60_000),
+			{ timeout: 10_000 },
 		);
 		expect(await pruneRereviewCache({ now: Date.now() })).toEqual([]);
 		expect(cached()).toEqual([name]);

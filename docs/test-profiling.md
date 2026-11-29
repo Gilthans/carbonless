@@ -10,7 +10,8 @@ time without anyone remembering to profile.
 starts, older runs are pruned, then the oldest while they total more,
 never one written to in the last hour: CAR-338; `test/trace-run.ts`,
 `pruneRuns`). Finished runs' sizes are remembered in
-`test-traces/.sizes.json`, so the prune walks only new runs' files.
+`test-traces/.sizes.json` once untouched for a day, so the prune walks only
+newer runs' files.
 Each process writes its own OTLP JSON Lines file (`<service>-<pid>-<id>.jsonl`;
 each line an OTLP `ExportTraceServiceRequest`, like the collector's file
 exporter); at the end of a run, files of finished processes are packed into

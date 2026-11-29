@@ -1,4 +1,4 @@
-import { readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { compileCacheName, compileCacheRoot } from "./compileCache.js";
 import { runGit } from "./git.js";
@@ -14,17 +14,36 @@ import { seenDir } from "./seen.js";
  * while after it starts, then daily) and never fails anything: an entry
  * it can't judge or remove stays.
  *
+ * Other builds' folders: every crb serve touches its own compile-cache
+ * folder and its own engine version's re-review folder when it starts and
+ * every TOUCH_EVERY_MS (startCacheUpkeep), so a folder's mtime says when
+ * a serve last used it. A sibling folder is deleted only once untouched
+ * for SIBLING_UNUSED_MS: two serves of different builds sharing a cache
+ * (main and a branch instance) never delete each other's.
+ *
  * Never racing a write: every file here is written whole (a temporary
- * file renamed over it), a read that loses its file to a prune recomputes
- * (a miss), and an entry changed in the last RECENT_MS may be another
- * live crb's (two serves during an update's restart) and is kept.
+ * file renamed over it), and a read that loses its file to a prune
+ * recomputes (a miss). Within this version's re-review folder a file read
+ * or written in the last RECENT_MS is never cut by the size cap, and
+ * temporary files are removed only once a day old.
  */
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Changed this recently: maybe another live crb's, never deleted. */
-export const RECENT_MS = HOUR_MS;
+/** A comparison read or written this recently is never cut by the size cap. */
+const RECENT_MS = HOUR_MS;
+
+/** How often a running crb serve touches its own folders. */
+const TOUCH_EVERY_MS = HOUR_MS;
+
+/**
+ * Another build's or engine version's folder untouched this long is
+ * deleted. A live serve touches its folder hourly, so a week is far past
+ * any live one (a machine asleep for days included), and an old build's
+ * leftovers cost at most a week of disk.
+ */
+export const SIBLING_UNUSED_MS = 7 * DAY_MS;
 
 /** A comparison not read for this long is dropped (computed again when asked). */
 export const REREVIEW_MAX_AGE_MS = 30 * DAY_MS;
@@ -42,15 +61,41 @@ const ENTRY = /^[0-9a-f]{64}\.json$/;
 const SEEN = /^([0-9a-hjkmnp-tv-z]{26})\.json$/;
 const TMP = /\.tmp$/;
 
-async function entries(
-	dir: string,
-): Promise<{ name: string; path: string; isDir: boolean }[]> {
-	const found = await readdir(dir, { withFileTypes: true }).catch(() => []);
-	return found.map((d) => ({
+/** Where this crb's caches are. */
+export interface CacheLayout {
+	/** `<cache>`: its clones under `repos/`. */
+	cache: string;
+	compileRoot: string;
+	/** This build's folder name in compileRoot. */
+	compileName: string;
+	rereviewRoot: string;
+	/** This engine version's folder, in rereviewRoot. */
+	rereviewDir: string;
+	seenDir: string;
+}
+
+const defaultLayout = (): CacheLayout => ({
+	cache: cacheDir(),
+	compileRoot: compileCacheRoot(cacheDir()),
+	compileName: compileCacheName(),
+	rereviewRoot: rereviewCacheRoot(),
+	rereviewDir: rereviewCacheDir(),
+	seenDir: seenDir(),
+});
+
+type Entry = { name: string; path: string; isDir: boolean };
+
+const toEntries = (dir: string, found: import("node:fs").Dirent[]): Entry[] =>
+	found.map((d) => ({
 		name: d.name,
 		path: join(dir, d.name),
 		isDir: d.isDirectory(),
 	}));
+
+/** `dir`'s entries; none when it can't be listed (nothing judged in it). */
+async function entries(dir: string): Promise<Entry[]> {
+	const found = await readdir(dir, { withFileTypes: true }).catch(() => []);
+	return toEntries(dir, found);
 }
 
 async function mtimeOf(
@@ -74,20 +119,45 @@ async function remove(path: string): Promise<boolean> {
 }
 
 /**
- * Deletes every entry of `root` but `keep` (file or folder) not changed in
- * the last RECENT_MS: the other builds' or versions' folders, and files of
- * an older layout. Returns the names deleted.
+ * Marks this serve's own folders as in use (their mtime now): the
+ * compile-cache folder when there is one (a preset NODE_COMPILE_CACHE
+ * leaves it unmade), and this engine version's re-review folder, made if
+ * need be. Never throws.
+ */
+export async function touchOwnFolders(
+	layout: CacheLayout = defaultLayout(),
+	now: Date = new Date(),
+): Promise<void> {
+	await utimes(join(layout.compileRoot, layout.compileName), now, now).catch(
+		() => {},
+	);
+	try {
+		await mkdir(layout.rereviewDir, { recursive: true });
+		await utimes(layout.rereviewDir, now, now);
+	} catch {
+		// Only ages: a week before another serve would judge it.
+	}
+}
+
+/**
+ * Deletes every entry of `root` but `keep` (file or folder) untouched for
+ * SIBLING_UNUSED_MS: the folders of builds or versions no serve has used
+ * in that time, and files of an older layout. Returns the names deleted.
+ * The first pass after an upgrade can remove tens of thousands of files
+ * (the old flat compile cache): once, in the background, on libuv's pool.
  */
 async function pruneSiblings(
 	root: string,
 	keep: string,
 	now = Date.now(),
+	signal?: AbortSignal,
 ): Promise<string[]> {
 	const deleted: string[] = [];
 	for (const e of await entries(root)) {
+		if (signal?.aborted) break;
 		if (e.name === keep) continue;
 		const s = await mtimeOf(e.path);
-		if (!s || now - s.mtimeMs < RECENT_MS) continue;
+		if (!s || now - s.mtimeMs <= SIBLING_UNUSED_MS) continue;
 		if (await remove(e.path)) deleted.push(e.name);
 	}
 	return deleted;
@@ -102,8 +172,9 @@ export function pruneCompileCache(
 	root = compileCacheRoot(cacheDir()),
 	keep = compileCacheName(),
 	now = Date.now(),
+	signal?: AbortSignal,
 ): Promise<string[]> {
-	return pruneSiblings(root, keep, now);
+	return pruneSiblings(root, keep, now, signal);
 }
 
 /**
@@ -120,6 +191,7 @@ export async function pruneRereviewCache(
 		maxAgeMs?: number;
 		maxBytes?: number;
 		now?: number;
+		signal?: AbortSignal;
 	} = {},
 ): Promise<string[]> {
 	const root = opts.root ?? rereviewCacheRoot();
@@ -128,7 +200,7 @@ export async function pruneRereviewCache(
 	const maxAgeMs = opts.maxAgeMs ?? REREVIEW_MAX_AGE_MS;
 	const maxBytes = opts.maxBytes ?? REREVIEW_MAX_BYTES;
 	const version = dir.slice(root.length + 1);
-	const deleted = await pruneSiblings(root, version, now);
+	const deleted = await pruneSiblings(root, version, now, opts.signal);
 	const kept: { name: string; mtimeMs: number; size: number }[] = [];
 	for (const e of await entries(dir)) {
 		if (e.isDir) continue;
@@ -163,18 +235,36 @@ export async function pruneRereviewCache(
 
 /**
  * The review ids every clone of the cache holds (`<cache>/repos/<owner>/
- * <repo>.git`), one `git for-each-ref` per clone, read through git's CLI;
- * null when any clone can't be listed (so nothing is judged by half).
+ * <repo>.git`), one `git for-each-ref` per clone, read through git's CLI.
+ * Null on any doubt, so nothing is judged by half: a folder that can't be
+ * listed (`repos/` missing included), no clone at all (more likely a
+ * moved or emptied cache than every review gone), a clone git can't
+ * list, or `signal` aborted.
  */
 export async function heldReviewIds(
 	cache = cacheDir(),
+	signal?: AbortSignal,
 ): Promise<Set<string> | null> {
+	const list = async (dir: string): Promise<Entry[] | null> => {
+		try {
+			return toEntries(dir, await readdir(dir, { withFileTypes: true }));
+		} catch {
+			return null;
+		}
+	};
+	const repos = await list(join(cache, "repos"));
+	if (!repos) return null;
+	const clones: Entry[] = [];
+	for (const owner of repos) {
+		if (!owner.isDir) continue;
+		const found = await list(owner.path);
+		if (!found) return null;
+		clones.push(...found.filter((e) => e.isDir && e.name.endsWith(".git")));
+	}
+	if (clones.length === 0) return null;
 	const held = new Set<string>();
-	const owners = (await entries(join(cache, "repos"))).filter((e) => e.isDir);
-	const clones = (await Promise.all(owners.map((o) => entries(o.path))))
-		.flat()
-		.filter((e) => e.isDir && e.name.endsWith(".git"));
 	for (const clone of clones) {
+		if (signal?.aborted) return null;
 		let out: string;
 		try {
 			out = await runGit(clone.path, [
@@ -199,7 +289,12 @@ export async function heldReviewIds(
  * no note is old enough to judge. Returns the names deleted.
  */
 export async function pruneSeen(
-	opts: { dir?: string; cache?: string; now?: number } = {},
+	opts: {
+		dir?: string;
+		cache?: string;
+		now?: number;
+		signal?: AbortSignal;
+	} = {},
 ): Promise<string[]> {
 	const dir = opts.dir ?? seenDir();
 	const now = opts.now ?? Date.now();
@@ -219,8 +314,8 @@ export async function pruneSeen(
 		if (id && now - s.mtimeMs > SEEN_GRACE_MS) stale.push({ name: e.name, id });
 	}
 	if (stale.length === 0) return deleted;
-	const held = await heldReviewIds(opts.cache ?? cacheDir());
-	if (!held) return deleted;
+	const held = await heldReviewIds(opts.cache ?? cacheDir(), opts.signal);
+	if (!held || opts.signal?.aborted) return deleted;
 	for (const { name, id } of stale) {
 		if (held.has(id)) continue;
 		// Written again since it was judged (the review was opened): kept.
@@ -231,11 +326,32 @@ export async function pruneSeen(
 	return deleted;
 }
 
-/** Every prune above, one after another; never throws. */
-async function pruneDiskCaches(): Promise<void> {
-	await pruneCompileCache().catch(() => {});
-	await pruneRereviewCache().catch(() => {});
-	await pruneSeen().catch(() => {});
+/** Every prune above, one after another, until `signal` aborts; never throws. */
+export async function pruneDiskCaches(
+	layout: CacheLayout = defaultLayout(),
+	signal?: AbortSignal,
+	now = Date.now(),
+): Promise<void> {
+	await pruneCompileCache(
+		layout.compileRoot,
+		layout.compileName,
+		now,
+		signal,
+	).catch(() => {});
+	if (signal?.aborted) return;
+	await pruneRereviewCache({
+		root: layout.rereviewRoot,
+		dir: layout.rereviewDir,
+		now,
+		signal,
+	}).catch(() => {});
+	if (signal?.aborted) return;
+	await pruneSeen({
+		dir: layout.seenDir,
+		cache: layout.cache,
+		now,
+		signal,
+	}).catch(() => {});
 }
 
 /** When crb serve first prunes after it starts, then how often. */
@@ -243,29 +359,51 @@ const PRUNE_DELAY_MS = 5 * 60_000;
 const PRUNE_EVERY_MS = DAY_MS;
 
 /**
- * Prunes a while after the start, then every PRUNE_EVERY_MS, one pass at a
- * time; the timers never keep the process up. Returns the stop.
+ * crb serve's upkeep of its caches: touches its own folders now and every
+ * TOUCH_EVERY_MS, prunes a while after the start, then every
+ * PRUNE_EVERY_MS, one pass at a time; the timers never keep the process
+ * up. The stop clears them, aborts a pass under way and resolves once it
+ * has ended.
  */
-export function schedulePrune(
-	prune: () => Promise<void> = pruneDiskCaches,
-	delayMs = PRUNE_DELAY_MS,
-	everyMs = PRUNE_EVERY_MS,
-): () => void {
+export function startCacheUpkeep(
+	opts: {
+		layout?: CacheLayout;
+		prune?: (layout: CacheLayout, signal: AbortSignal) => Promise<void>;
+		touch?: (layout: CacheLayout) => Promise<void>;
+		delayMs?: number;
+		everyMs?: number;
+		touchEveryMs?: number;
+	} = {},
+): () => Promise<void> {
+	const layout = opts.layout ?? defaultLayout();
+	const prune = opts.prune ?? pruneDiskCaches;
+	const touch = opts.touch ?? ((l: CacheLayout) => touchOwnFolders(l));
+	const abort = new AbortController();
 	let timer: NodeJS.Timeout | null = null;
-	let stopped = false;
+	let running: Promise<void> = Promise.resolve();
+	void touch(layout);
+	const touching = setInterval(
+		() => void touch(layout),
+		opts.touchEveryMs ?? TOUCH_EVERY_MS,
+	);
+	touching.unref();
 	const run = (wait: number) => {
 		timer = setTimeout(() => {
-			void prune()
-				.catch(() => {})
-				.then(() => {
-					if (!stopped) run(everyMs);
-				});
+			running = (async () => {
+				await touch(layout);
+				await prune(layout, abort.signal).catch(() => {});
+			})();
+			void running.then(() => {
+				if (!abort.signal.aborted) run(opts.everyMs ?? PRUNE_EVERY_MS);
+			});
 		}, wait);
 		timer.unref();
 	};
-	run(delayMs);
-	return () => {
-		stopped = true;
+	run(opts.delayMs ?? PRUNE_DELAY_MS);
+	return async () => {
+		abort.abort();
+		clearInterval(touching);
 		if (timer) clearTimeout(timer);
+		await running;
 	};
 }
