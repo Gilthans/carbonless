@@ -359,6 +359,26 @@ does), and a browser without Fetch Metadata (Safari before 16.4) sends no
 `Sec-Fetch-*`, so it is let through as crb and an agent's MCP calls are;
 its cross-site writes still lack the cookie and fail the Origin check.
 
+## Does crb's cache folder keep growing?
+
+No. `~/.cache/carbonless` (`$XDG_CACHE_HOME/carbonless`) holds carbonless's
+clones and caches it can rebuild. A running `crb serve` prunes the
+rebuildable ones a few minutes after it starts, then daily
+(`src/server/diskCaches.ts`, CAR-338):
+
+- `compile-cache/`: Node's compiled code, one folder per crb build; the
+  folders of other builds go.
+- `rereview/`: patch-set comparisons, one folder per engine version; other
+  versions go, and so does a comparison not read for 30 days (or the least
+  recently read while they pass 256 MB). A pruned comparison is computed
+  again the next time it's opened: the same carries and placements, a few
+  seconds of git on a large PR.
+- `seen/` (in the state folder): the "new since you looked" note of a
+  review no clone holds anymore.
+
+Anything changed in the last hour stays (another crb may be using it).
+Clones, review refs and your marks are never pruned.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding
