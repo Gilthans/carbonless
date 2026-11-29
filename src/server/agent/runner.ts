@@ -55,6 +55,13 @@ export interface RunnerFacts {
 	 * read: never another comparison's code in its place (CAR-53).
 	 */
 	hunk(anchor: AgentAnchor, mergeBase: string | null): Promise<string | null>;
+	/**
+	 * `head`'s own merge base with the base branch (a checked OID): what a
+	 * viewed head no patch set has is diffed against, so what a LEFT
+	 * anchor there names (anchorFor's `heads`, CAR-315). The review's own
+	 * head: the review's merge base. Throws when it can't be read.
+	 */
+	headBase(head: string): Promise<string>;
 	authorOf(login: string): Promise<CommentRole>;
 	/**
 	 * The folds joined with GitHub's threads (githubJoin.ts): a live
@@ -71,6 +78,17 @@ export interface RunnerFacts {
 	views(): { patchsets: PromptPatchset[]; current: string };
 	/** Asks GitHub for the PR's head, fetching a new one into the cache clone. */
 	checkHead(): Promise<void>;
+	/**
+	 * Which of `oids` (full OIDs) aren't commits in the review's cache
+	 * clone: one git read for all (CAR-140).
+	 */
+	missing(oids: string[]): Promise<string[]>;
+	/**
+	 * Whether carbonless fetches GitHub's newest head (`views().current`)
+	 * into the clone: false for a pinned review or a PR that isn't open,
+	 * whose `current` is never fetched (Session#noteHead).
+	 */
+	fetchesHead(): boolean;
 }
 
 /** What the runner asks of the review's join broker: its agent joins through it. */

@@ -53,6 +53,7 @@ import { type AgentHost, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
+import { readBlob } from "./catFile.js";
 import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
@@ -81,7 +82,7 @@ import {
 	type PrRef,
 	resolvePrRef,
 } from "./gh.js";
-import { GitError, runGit, runGitBuffer } from "./git.js";
+import { GitError, runGit } from "./git.js";
 import {
 	type NewThreadTarget,
 	type StartedRecord,
@@ -107,7 +108,7 @@ import {
 	type Traced,
 	traceRereview,
 } from "./rereview/engine.js";
-import { checkOid, commitsOver, commitsSince } from "./rereview/shape.js";
+import { CommitCounter, checkOid, commitsSince } from "./rereview/shape.js";
 import {
 	DeadMoveError,
 	failedInput,
@@ -129,7 +130,7 @@ import {
 	ReviewService,
 	StaleSnapshotError,
 } from "./review/reviews.js";
-import { readSeen, type Seen, writeSeen } from "./seen.js";
+import { readSeen, recordSeen, type Seen, seenSettled } from "./seen.js";
 import { slugify } from "./slug.js";
 import { ThreadCodeSource } from "./threadCode.js";
 import {
@@ -354,8 +355,11 @@ export class Session {
 	 */
 	readonly #commitCounts = new BackgroundCounts((key) => {
 		const [mergeBase = "", head = ""] = key.split(" ");
-		return commitsOver(this.repo, mergeBase, head, this.#stop.signal);
+		this.#counter ??= new CommitCounter(this.repo, this.#stop.signal);
+		return this.#counter.count(mergeBase, head);
 	});
+	/** Batches the counts asked together into one git (CAR-320). */
+	#counter: CommitCounter | undefined;
 	/** Order of PR metadata requests, by start; see #setMeta. */
 	#metaSeq = 0;
 	#metaSeqApplied = 0;
@@ -419,6 +423,8 @@ export class Session {
 	readonly #placing = new Map<string, PlacingJob>();
 	/** Placement jobs placeAgain left running (stale): close waits for them. */
 	readonly #retiredPlacing = new Set<PlacingJob>();
+	/** Compacting the review's refs once its PR is over (#compact): close waits for it. */
+	#compaction: Promise<void> = Promise.resolve();
 
 	private constructor(
 		private readonly repo: string,
@@ -474,6 +480,7 @@ export class Session {
 			snapshot: () => this.#snapshot,
 			fileSnapshot: (base, head, path) =>
 				this.#agentFileSnapshot(base, head, path),
+			headMergeBase: (head) => this.#agentHeadBase(head),
 			prFacts: async () => {
 				const o = await this.overview();
 				return { title: o.title, body: o.body };
@@ -512,6 +519,8 @@ export class Session {
 			},
 			patchsets: () => this.#patchsets,
 			currentHead: () => this.#meta.headOid,
+			// As #noteHead decides whether to fetch it.
+			fetchesHead: () => !this.pinned && this.#meta.state === "OPEN",
 			checkHead: async () => {
 				await this.checkHead();
 			},
@@ -613,9 +622,13 @@ export class Session {
 				...[...this.#placing.values()].map((j) => j.settled),
 				...[...this.#retiredPlacing].map((j) => j.settled),
 				this.#queue,
+				this.#compaction,
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
+			// Then the saves the answers didn't wait for: only now, as a job
+			// that ended above may just have started one.
+			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
 		})();
 		return this.#closed;
 	}
@@ -731,9 +744,10 @@ export class Session {
 		}
 		// What the reviewer saw last time, then this time's head in its place.
 		// Losing the note (an unwritable state dir) costs the toast its
-		// "since you last looked", never the review.
+		// "since you last looked", never the review; the open never waits on
+		// writing it.
 		const lastSeen = await readSeen(reviewId);
-		await writeSeen(reviewId, meta.headOid).catch(() => {});
+		recordSeen(reviewId, meta.headOid);
 		const { mergeBase, head } = state.patchset ?? fetched;
 		const snapshot = await step("crb: snapshot", () =>
 			buildSnapshot(repo, mergeBase, head),
@@ -789,11 +803,32 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
+		// Merged or closed on GitHub (never as of a cutoff): its refs are
+		// compacted in the background, after the open's own writes.
+		if (over) session.#compact();
 		// The open's carry counts as the snapshot's (#carrySplits): done, or
 		// one try spent and one left for the next read.
 		if (carried === true) session.#splitsCarried.add(snapshot.revision);
 		else if (carried === false) session.#splitsTried.set(snapshot.revision, 1);
 		return session;
+	}
+
+	/**
+	 * Compacts the review's refs (docs/review-data-storage.md, "Compaction"),
+	 * never waited for by the open: the page reads the refs as they are
+	 * either way, and a failure only leaves them as they were.
+	 */
+	#compact(): void {
+		this.#compaction = this.reviews.compact(this.reviewId, this.viewer).then(
+			(r) => {
+				for (const s of r.skipped) {
+					console.warn(`crb: not compacted: ${s.ref}: ${s.reason}`);
+				}
+			},
+			(error: unknown) => {
+				console.warn(`crb: compaction failed: ${(error as Error).message}`);
+			},
+		);
 	}
 
 	/** The review's id (its `/r/<id>` URL). */
@@ -1484,7 +1519,7 @@ export class Session {
 	 * the text blobs' cache (an image would push the text out of it).
 	 */
 	async blobBytes(oid: string): Promise<Buffer> {
-		return runGitBuffer(this.repo, ["cat-file", "blob", checkOid(oid)]);
+		return readBlob(this.repo, checkOid(oid));
 	}
 
 	async #interdiffBlobName(
@@ -1928,19 +1963,32 @@ export class Session {
 		checkOid(head);
 		if (base !== null) checkOid(base);
 		if (!isSafePath(path)) throw new Error("its path isn't a safe one");
+		const from = base ?? (await this.#agentHeadBase(head));
 		await this.#agentCommit(head);
-		const from =
-			base ??
-			(
-				await runGit(
-					this.repo,
-					["merge-base", `refs/remotes/origin/${this.#meta.baseBranch}`, head],
-					{ signal: this.#stop.signal },
-				)
-			).trim();
 		checkOid(from);
 		await this.#agentCommit(from);
 		return fileSnapshot(this.repo, from, head, path);
+	}
+
+	/**
+	 * `head`'s own merge base with the base branch, as a viewed head's
+	 * snapshot takes it (#headSnapshot): what the page diffs a head no
+	 * patch set has against, so what an agent's LEFT anchor there names
+	 * (CAR-315). A commit the clone lacks is fetched by OID (#agentCommit).
+	 * A checked OID; throws when it can't be read.
+	 */
+	async #agentHeadBase(head: string): Promise<string> {
+		checkOid(head);
+		await this.#agentCommit(head);
+		const base = (
+			await runGit(
+				this.repo,
+				["merge-base", `refs/remotes/origin/${this.#meta.baseBranch}`, head],
+				{ signal: this.#stop.signal },
+			)
+		).trim();
+		checkOid(base);
+		return base;
 	}
 
 	/** Commits an agent's file snapshot couldn't fetch, until when (ms). */
@@ -1990,8 +2038,8 @@ export class Session {
 					),
 				);
 				// A cache that can't be written costs the next restart a
-				// computation, never the answer.
-				await this.#cache.set(key, traced).catch(() => {});
+				// computation, never the answer, which doesn't wait on it.
+				this.#cache.setInBackground(key, traced);
 				return traced;
 			});
 			this.#tracing.set(key, pending);
