@@ -70,3 +70,63 @@ login's own, so GitHub takes only Comment from it.
 
 After a run, add the case's row to the gallery's README on `main` (the
 script prints the PR number).
+
+## Preset cases (`pnpm gallery-case`)
+
+A multi-push case (a carry scenario: marks carried to later pushes, line
+carries, split carries, rewrites) is described once, as data, and rebuilt
+with one command, patch set by patch set, without force-pushing by hand.
+
+    source .envrc && pnpm build
+    pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step]
+                             [--new-pr] [--keep-body] [--readme] [--dry-run]
+
+A case is `cases/<case>.ts` (TypeScript rather than JSON or YAML: file
+contents read as code, tsc checks the shape, and the e2e suite imports the
+same file). Its default export (`defineCase`, `case.ts`) holds:
+
+- `base`: the base branch's commit, on the repo's first commit;
+- `patchsets`: each push in order: its `message`, the `files` it changes
+  (path to text; `null` deletes), how it's pushed (`push`: `append` by
+  default, `amend`, `squash`, or `rebase` with the `base` the base branch
+  moves on by first), and the `marks` to make on it;
+- `title`, `body` (`{ps1}`, `{ps2}`… become those heads' short SHAs) and
+  `readme` (the README row's "What it shows").
+
+Marks are made in the full diff, as the page makes them: `review-remaining`
+/ `cross-remaining` (a file header's actions; every file without `file`),
+`review` / `cross-off` / `unreview` a cluster (named by one of its lines),
+and `tick` / `cross` / `untick` lines (a since-view piece's box; the
+cluster's other lines keep their marks). A line is named by its trimmed
+text, with `+ ` or `- ` first to pick a side; a name matching no line or
+several fails the run.
+
+What the command does:
+
+1. Builds every commit up front, deterministically (fixed author and
+   dates), so a rebuild makes the same SHAs and `--dry-run` prints them.
+2. Opens the PR (or reuses the open one of `case/<case>`), then for each
+   patch set force-pushes `base/<case>` and `case/<case>`, waits until
+   GitHub reports the new head, and makes its marks through this
+   worktree's crb (`crb <pr>`, its HTTP API: never hand-written refs). It
+   refuses without the worktree's `.envrc`, and with the owner's port.
+3. Sets the PR's title and body (`--keep-body` leaves them), prints the
+   review link and the README row (`--readme` writes it to the repo's
+   `main`).
+
+`--upto N` stops on patch set N without its marks, for the reviewer to walk
+on from there; `--step` waits for Enter between pushes. Rerunning on a PR
+this crb already has patch sets of would continue the old review: it
+refuses, and `--new-pr` closes that PR and opens a fresh one. It writes
+only to Gilthans/carbonless-gallery and Gilthans/carbonless-scratch (a check
+in code refuses any other repo).
+
+To add a case: copy one of `cases/*.ts`, describe the pushes and marks,
+`--dry-run` it, build it on `--repo scratch` first and walk it, then on the
+gallery with `--readme`. `e2e/preset-case.ts` builds the same description
+against the fake gh (its base never moves, so not a `rebase`).
+
+What a preset can't express: a merge of the base into the branch (S3), a
+retarget or stacked PR, comments and verdicts, marks on since-only pieces
+(lines the head no longer has), and anything that needs an older crb (e.g.
+CAR-308's re-cut of a patch set's snapshot).
