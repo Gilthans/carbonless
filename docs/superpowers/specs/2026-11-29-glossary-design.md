@@ -95,7 +95,7 @@ diff response and go stale on every edit.
 
 ## What the reviewer sees
 
-Mockups: `2026-11-29-glossary-mockups.html` (desktop and phone).
+Mockups (desktop and phone): the "Mockups" section of the published design; source `2026-11-29-glossary-mockups.html`.
 
 ### Underlines in the code
 
