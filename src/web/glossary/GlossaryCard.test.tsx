@@ -24,6 +24,7 @@ const ODD: GlossaryEntry = {
 };
 
 afterEach(() => {
+	document.getSelection()?.removeAllRanges();
 	cleanup();
 	document.body.innerHTML = "";
 	vi.unstubAllGlobals();
@@ -78,9 +79,21 @@ describe("GlossaryCardHost", () => {
 		show();
 		const term = screen.getByTestId("term");
 		fireEvent.click(term, { detail: 1 });
-		fireEvent.click(term, { detail: 2 });
-		fireEvent.dblClick(term);
+		expect(card()).not.toBeNull();
+		// The double click selects the word.
+		act(() => {
+			const range = document.createRange();
+			range.selectNodeContents(term);
+			document.getSelection()?.addRange(range);
+			document.dispatchEvent(new Event("selectionchange"));
+		});
 		expect(card()).toBeNull();
+	});
+
+	it("a click counted as a second one (a phone's tap) still opens the card", () => {
+		show();
+		fireEvent.click(screen.getByTestId("term"), { detail: 2 });
+		expect(card()).not.toBeNull();
 	});
 
 	it("its term gone from the page, the card goes on the next placement", async () => {

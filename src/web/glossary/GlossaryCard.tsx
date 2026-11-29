@@ -127,8 +127,6 @@ export function GlossaryCardHost() {
 		};
 		const click = (e: MouseEvent) => {
 			if (inCard(e.target)) return;
-			// A double click's second click selects the word, never pins.
-			if (e.detail > 1) return;
 			const term = termOf(e.target);
 			const entry = term?.dataset.glossary;
 			if (!term || !entry) return;
@@ -142,16 +140,23 @@ export function GlossaryCardHost() {
 		const key = (e: KeyboardEvent) => {
 			if (e.key === "Escape" && card) setCard(null);
 		};
-		// A double click on a term selects the word: its first click's card goes.
-		const dbl = (e: MouseEvent) => {
-			if (card && termOf(e.target)) setCard(null);
+		// Text selected (a double click on a word, a long press) wins over a
+		// card a click just pinned: it goes. Decided by the selection itself,
+		// never by click counts (a phone's tap may arrive as a click with
+		// detail 2 long after the last tap there, and must still open it).
+		const selected = () => {
+			if (!card) return;
+			const selection = document.getSelection();
+			if (!selection || selection.isCollapsed) return;
+			if (inCard(selection.anchorNode?.parentElement ?? null)) return;
+			setCard(null);
 		};
 		document.addEventListener("pointerover", over);
 		document.addEventListener("pointerout", out);
 		document.addEventListener("pointerdown", down, true);
 		document.addEventListener("click", click);
 		document.addEventListener("keydown", key);
-		document.addEventListener("dblclick", dbl);
+		document.addEventListener("selectionchange", selected);
 		return () => {
 			stopOpen();
 			stopClose();
@@ -160,7 +165,7 @@ export function GlossaryCardHost() {
 			document.removeEventListener("pointerdown", down, true);
 			document.removeEventListener("click", click);
 			document.removeEventListener("keydown", key);
-			document.removeEventListener("dblclick", dbl);
+			document.removeEventListener("selectionchange", selected);
 			setCard(null);
 		};
 	}, []);

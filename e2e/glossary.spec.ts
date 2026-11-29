@@ -772,13 +772,12 @@ test.describe("the agent's entries", () => {
 			.getByTestId("glossary-row")
 			.filter({ hasText: "IngestQueue" });
 		await expect(listed.getByRole("img", sparkle)).toBeVisible();
-		await listed.click();
-		await expect(glossary(page).getByTestId("glossary-title")).toHaveText(
-			"IngestQueue",
-		);
-		await expect(glossary(page).getByRole("img", sparkle)).toBeVisible();
+		await glossary(page).getByRole("button", { name: "Close" }).click();
+		if (isMobile) await queue.tap();
+		else await queue.click();
+		await expect(card(page).getByRole("img", sparkle)).toBeVisible();
 		// The reviewer's edit makes it theirs.
-		await glossary(page).getByRole("button", { name: "Edit" }).click();
+		await card(page).getByRole("button", { name: "Edit" }).click();
 		const edit = glossary(page).getByTestId("glossary-edit");
 		await edit
 			.getByRole("textbox", { name: "Definition" })
@@ -806,4 +805,35 @@ test.describe("the agent's entries", () => {
 		await nextStatusPoll(page);
 		await expect(queue).toHaveAttribute("data-glossary", defined.id);
 	});
+});
+
+test("after using the panel, a tap (or click) on the same term opens its card again", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await define(s.url, { term: "IngestQueue", synonyms: [], definition: "Q." });
+	const section = await openWorker(page, s.url);
+	const queue = term(section, LINE(2), "IngestQueue");
+	const open = () => (isMobile ? queue.tap() : queue.click());
+	await open();
+	await expect(card(page)).toBeVisible();
+	// The panel in between (its buttons clicked, not tapped): a phone's next
+	// tap on the term arrives as a click with detail 2 (seen in Chromium).
+	await card(page).getByRole("button", { name: "Open in glossary" }).click();
+	await glossary(page).getByRole("button", { name: "Delete" }).click();
+	const toast = page.getByTestId("glossary-undo-toast");
+	await toast.getByRole("button", { name: "Undo" }).click();
+	await expect(toast).toHaveCount(0);
+	await expect(glossary(page).getByTestId("glossary-row")).toHaveCount(1);
+	await glossary(page).getByRole("button", { name: "Close" }).click();
+	await expect(glossary(page)).toHaveCount(0);
+	await open();
+	await expect(card(page)).toBeVisible();
+	await expect(card(page).getByTestId("glossary-card-term")).toHaveText(
+		"IngestQueue",
+	);
 });
