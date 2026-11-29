@@ -55,6 +55,23 @@ describe("words", () => {
 		expect(words("  ++ -- \t\n")).toEqual([]);
 	});
 
+	it("an acronym's plural s stays on the acronym", () => {
+		expect(
+			words("userIDs getURLs IDsMap HTTPServer APIs").map((w) => w.word),
+		).toEqual([
+			"user",
+			"ids",
+			"get",
+			"urls",
+			"ids",
+			"map",
+			"http",
+			"server",
+			"apis",
+		]);
+		expect(normalizeTerm("URLs")).toBe("urls");
+	});
+
 	it("letters beyond ASCII are letters", () => {
 		expect(words("größeWert").map((w) => w.word)).toEqual(["größe", "wert"]);
 	});
@@ -149,6 +166,34 @@ describe("matchText", () => {
 			expect(matched([ab], text), text).toEqual([[text, "a b"]]);
 		for (const text of ["a  b", "a, b", "a\tb"])
 			expect(matched([ab], text), text).toEqual([]);
+	});
+
+	it("punctuation other than the joiners _ - . / never joins words", () => {
+		const ab = entry("a b");
+		for (const text of ["a,b", "a(b", "a=b", "a);b", 'a"+"b', "a:b"])
+			expect(matched([ab], text), text).toEqual([]);
+		const roleMap = entry("RoleMap");
+		const role = entry("Role");
+		expect(matched([roleMap, role], "f(role,map)")).toEqual([["role", "Role"]]);
+		expect(matched([roleMap], "role=map")).toEqual([]);
+		expect(matched([roleMap], "role._map")).toEqual([["role._map", "RoleMap"]]);
+	});
+
+	it("acronyms match their plural, in code and in prose", () => {
+		const id = entry("ID");
+		const url = entry("URL");
+		const api = entry("API");
+		expect(matched([id, url, api], "userIDs getURLs APIs urls")).toEqual([
+			["IDs", "ID"],
+			["URLs", "URL"],
+			["APIs", "API"],
+			["urls", "URL"],
+		]);
+		// A term typed as the plural matches the lowercase spelling.
+		expect(matched([entry("URLs")], "the urls and getURLs")).toEqual([
+			["urls", "URLs"],
+			["URLs", "URLs"],
+		]);
 	});
 
 	it("terms with regex or HTML characters match as words", () => {

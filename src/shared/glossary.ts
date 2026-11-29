@@ -72,11 +72,12 @@ export interface GlossaryWord {
  * Runs of letters (any script) or of digits; within a run of letters, a
  * word starts at a lower→upper change (`roleMap`) and before the last
  * capital of a run of capitals followed by a lowercase letter (`HTTPServer`
- * → HTTP, Server). Everything else (`_ - . /`, spaces, punctuation)
- * separates words.
+ * → HTTP, Server), except an acronym's plural `s` (`userIDs` → user, IDs;
+ * `getURLs` → get, URLs), so the plural rule matches it. Everything else
+ * (`_ - . /`, spaces, punctuation) separates words.
  */
 const WORD =
-	/\p{Lu}+(?!\p{Ll})|\p{Lu}?[\p{Ll}\p{Lo}\p{Lm}\p{Lt}\p{M}]+|\p{Lu}|\p{N}+/gu;
+	/\p{Lu}{2,}s(?!\p{Ll})|\p{Lu}+(?!\p{Ll})|\p{Lu}?[\p{Ll}\p{Lo}\p{Lm}\p{Lt}\p{M}]+|\p{Lu}|\p{N}+/gu;
 
 /** Lowercased words of `text`, with their offsets in it. */
 export function words(text: string): GlossaryWord[] {
@@ -157,14 +158,17 @@ export interface GlossaryMatch {
 }
 
 /**
- * Two words follow each other in a term when they sit in one
- * whitespace-free token (`roleMap`, `role_map`, `role.map`) or in two
- * tokens separated by exactly one space ("role map"), never across a
- * newline, a tab, two spaces or punctuation plus a space ("role, map").
+ * Two words follow each other in a term when they sit in one identifier
+ * (`roleMap`, nothing between them) or are joined only by the identifier
+ * joiners `_ - . /` (`role_map`, `role.map`), or are two tokens separated
+ * by exactly one space ("role map"). Never across other punctuation
+ * (`f(role,map)`, `role=map`), a newline, a tab, two spaces or
+ * punctuation plus a space ("role, map").
  */
+const JOINERS = /^[_\-./]*$/;
 const consecutive = (text: string, a: GlossaryWord, b: GlossaryWord) => {
 	const gap = text.slice(a.to, b.from);
-	return gap === " " || !/\s/.test(gap);
+	return gap === " " || JOINERS.test(gap);
 };
 
 /**
