@@ -2020,6 +2020,7 @@ export function FilesPage() {
 																)}
 																sincePending={sinceView.pending}
 																sinceFailed={sinceView.error !== null}
+																sinceInterdiff={sinceAnswer?.interdiff}
 																sinceMarks={data.sinceMarks}
 																sincePieces={piecesByFile.get(file.index)}
 																counted={

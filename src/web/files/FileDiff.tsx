@@ -46,7 +46,7 @@ import {
 } from "../agent/placeable";
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import type { FindMark } from "../code/Invisibles";
-import { Spinner } from "../Spinner";
+import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
 import { Tooltip, TooltipPath, type TooltipTriggerProps } from "../Tooltip";
 import { newThreadKey, useDrafts } from "../threads/drafts";
@@ -178,6 +178,8 @@ function HeaderIconButton(props: {
 	confirm?: string;
 	/** Clicks before this `performance.now()` time are ignored. */
 	ignoreClicksUntil?: number;
+	/** What it would do is on its way: off, a spinner in its icon's place. */
+	busy?: string;
 }) {
 	const tone = tones[props.tone];
 	const button = useRef<HTMLButtonElement | null>(null);
@@ -245,7 +247,7 @@ function HeaderIconButton(props: {
 	};
 	return (
 		<Tooltip
-			content={shown ?? props.tooltip}
+			content={shown ?? props.busy ?? props.tooltip}
 			describe={!armed}
 			forceOpen={armed}
 			onDismiss={() => setAskedFor(null)}
@@ -274,7 +276,8 @@ function HeaderIconButton(props: {
 						}}
 						aria-label={shown ?? props.label}
 						aria-pressed={props.pressed}
-						disabled={props.disabled}
+						aria-busy={props.busy !== undefined || undefined}
+						disabled={props.disabled || props.busy !== undefined}
 						data-armed={armed || undefined}
 						data-clicks-from={
 							clicksFrom > 0 ? Math.ceil(clicksFrom) : undefined
@@ -288,7 +291,11 @@ function HeaderIconButton(props: {
 								armed ? ARMED_TONE : props.pressed ? tone.pressed : tone.idle
 							}`}
 						>
-							{props.icon}
+							{props.busy !== undefined ? (
+								<SpinnerIcon size={14} />
+							) : (
+								props.icon
+							)}
 						</span>
 					</button>
 				</span>
@@ -666,6 +673,12 @@ export function FileDiff(props: {
 	sincePending?: boolean;
 	/** The engine's answer failed (the page's banner says why). */
 	sinceFailed?: boolean;
+	/**
+	 * The since view: whether the engine's answer has the interdiff
+	 * (`RereviewAnswer.interdiff`); undefined until it is in. Without one
+	 * the view shows every line as new and nothing is line-carried.
+	 */
+	sinceInterdiff?: "available" | "unavailable";
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
 	/**
@@ -959,24 +972,40 @@ export function FileDiff(props: {
 				];
 	const unCross = resetOf("crossed-off");
 	const unReview = resetOf("reviewed");
-	const crossToggle = {
-		undo: unCross.length > 0,
-		none: !left && unCross.length === 0,
-	};
-	const reviewToggle = {
-		undo: unReview.length > 0,
-		none: !left && unReview.length === 0,
-	};
 	// What the reviewer already read stays reviewed, crossed off stays
 	// crossed off (R21): only the unreviewed is marked. The since view
 	// marks only what it shows (its pieces' lines): never a line the
 	// reviewer can't see there, such as one the engine carried (CAR-333).
+	// Without an interdiff, the since view shows every line (all new) and
+	// nothing is line-carried: whole marks, as in the full diff.
+	const wholeMarks =
+		since === undefined || props.sinceInterdiff === "unavailable";
 	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => [
-		...(since === undefined
+		...(wholeMarks
 			? unreviewed.map((c) => ({ key: c.key, state }))
 			: sinceMarkRest(unreviewed, props.sincePieces ?? [], state)),
 		...sinceChange(state),
 	];
+	// The since view's answer on its way: what the header would mark isn't
+	// known yet, so its marks wait, spinning in place (principle 8).
+	const marksPending =
+		since !== undefined &&
+		props.sinceInterdiff === undefined &&
+		props.sincePending === true;
+	// Something left, but nothing the view shows (since view: lines only
+	// the full diff shows): nothing to do here (CAR-333).
+	const crossToggle = {
+		undo: unCross.length > 0,
+		none: left
+			? !marksPending && markAll("crossed-off").length === 0
+			: unCross.length === 0,
+	};
+	const reviewToggle = {
+		undo: unReview.length > 0,
+		none: left
+			? !marksPending && markAll("reviewed").length === 0
+			: unReview.length === 0,
+	};
 	// A reset is never a finish: it only adds unreviewed clusters.
 	const reset = (changes: StateChange[]) => {
 		if (readOnly) return;
@@ -997,8 +1026,10 @@ export function FileDiff(props: {
 	]
 		.filter(Boolean)
 		.join(" · ");
-	const idle =
-		file.clusters.length === 0 && onlyPieces.length === 0
+	const idle = left
+		? // The since view: only lines it doesn't show are left.
+			"The rest is in the full diff"
+		: file.clusters.length === 0 && onlyPieces.length === 0
 			? "No clusters in this file"
 			: "Nothing unreviewed";
 
@@ -1585,6 +1616,7 @@ export function FileDiff(props: {
 									readOnly={readOnly}
 									idle={idle}
 									ignoreClicksUntil={ignoreMarksUntil}
+									pending={marksPending}
 									onMark={(state) => mark(markAll(state))}
 									onReset={(kind) =>
 										reset(kind === "reviewed" ? unReview : unCross)
@@ -1742,9 +1774,12 @@ function FileMarkActions(props: {
 	/** The tooltip when there is nothing to do. */
 	idle: string;
 	ignoreClicksUntil?: number;
+	/** What the marks would mark is on its way (the since view's answer). */
+	pending?: boolean;
 	onMark: (state: "reviewed" | "crossed-off") => void;
 	onReset: (kind: "reviewed" | "crossed-off") => void;
 }) {
+	const busy = props.pending ? "Loading the comparison" : undefined;
 	const { cross, review, readOnly, idle } = props;
 	return (
 		<>
@@ -1779,6 +1814,7 @@ function FileMarkActions(props: {
 					icon="⊘"
 					tone="purple"
 					pressed={false}
+					busy={busy}
 					disabled={readOnly || cross.none}
 					// What the reviewer already read stays reviewed (R21).
 					onClick={() => props.onMark("crossed-off")}
@@ -1814,6 +1850,7 @@ function FileMarkActions(props: {
 					icon="✓"
 					tone="green"
 					pressed={false}
+					busy={busy}
 					disabled={readOnly || review.none}
 					onClick={() => props.onMark("reviewed")}
 				/>
