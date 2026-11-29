@@ -79,7 +79,8 @@ with one command, patch set by patch set, without force-pushing by hand.
 
     source .envrc && pnpm build
     pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step]
-                             [--new-pr] [--keep-body] [--readme] [--dry-run]
+                             [--new-pr|--reuse-pr] [--keep-body] [--readme]
+                             [--dry-run]
 
 A case is `cases/<case>.ts` (TypeScript rather than JSON or YAML: file
 contents read as code, tsc checks the shape, and the e2e suite imports the
@@ -105,7 +106,9 @@ What the command does:
 
 1. Builds every commit up front, deterministically (fixed author and
    dates), so a rebuild makes the same SHAs and `--dry-run` prints them.
-2. Opens the PR (or reuses the open one of `case/<case>`), then for each
+2. Opens the PR (an open one of `case/<case>` only with `--reuse-pr`,
+   which rebuilds it in place, or `--new-pr`, which closes it first:
+   someone may be walking it), then for each
    patch set force-pushes `base/<case>` and `case/<case>`, waits until
    GitHub reports the new head, and makes its marks through this
    worktree's crb (`crb <pr>`, its HTTP API: never hand-written refs). It
