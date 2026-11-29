@@ -585,7 +585,7 @@ describe("FileDiff", () => {
 					() => ({ status: 200, body: view(f) }),
 					hunks,
 					"clusters",
-					{ since: 1, sincePieces: [gonePiece] },
+					{ since: 1, sincePieces: [gonePiece, ownPiece] },
 				);
 				await act(async () => {
 					queryClient.setQueryData(reviewQuery().queryKey, {
@@ -601,6 +601,34 @@ describe("FileDiff", () => {
 				);
 			},
 		);
+
+		it("✓ marks only the lines its pieces show: a cluster's lines no piece shows stay as they are (owner, 2026-11-29; CAR-333)", async () => {
+			// k2 (2 lines) shows only its line 0; k3 no line at all.
+			const f = file([cluster("k2"), cluster("k3")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{
+					since: 1,
+					sincePieces: [gonePiece, { ...ownPiece, owns: [[0, 1]] }],
+				},
+			);
+			await user.click(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "unreviewed", reviewedLines: [[0, 1]] },
+					{
+						key: "since:1:src/a.ts",
+						state: "reviewed",
+						sinceMark: goneMark("reviewed"),
+					},
+				]),
+			);
+		});
 
 		it("✓ on an open file whose clusters are done finishes it by its pieces left, and moves on (CAR-159)", async () => {
 			const f = file([cluster("k1", { state: "reviewed" })]);
