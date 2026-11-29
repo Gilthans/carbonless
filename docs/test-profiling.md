@@ -6,7 +6,12 @@ time without anyone remembering to profile.
 ## Where traces live
 
 `~/.cache/carbonless/test-traces/<run>/` (`<run>`: start time, `e2e` or
-`unit`, runner pid), kept 7 days (older runs are pruned when a run starts).
+`unit`, runner pid), kept 7 days and at most 2 GB in all (when a run
+starts, older runs are pruned, then the oldest while they total more,
+never one written to in the last hour: CAR-338; `test/trace-run.ts`,
+`pruneRuns`). Finished runs' sizes are remembered in
+`test-traces/.sizes.json` once untouched for a day, so the prune walks only
+newer runs' files.
 Each process writes its own OTLP JSON Lines file (`<service>-<pid>-<id>.jsonl`;
 each line an OTLP `ExportTraceServiceRequest`, like the collector's file
 exporter); at the end of a run, files of finished processes are packed into
@@ -227,7 +232,8 @@ Global setup also points `NODE_COMPILE_CACHE` at one temp directory per
 run (removed at its end), so every crb of the run shares one compile
 cache, which the warm-up fills. Without it each test's own
 `XDG_CACHE_HOME` would leave crb's default cache
-(`$XDG_CACHE_HOME/carbonless/compile-cache`) empty at every start;
+(`$XDG_CACHE_HOME/carbonless/compile-cache/crb-<version>-<commit>`) empty
+at every start;
 `e2e/fixtures.spec.ts` checks both paths.
 
 ## Processes per request (CAR-320)
@@ -249,7 +255,11 @@ with the background work it sets off (settled before the next step).
   `--calls` adds every command line.
 - `src/server/spawnCounts.test.ts` runs it at 15 files / 15 threads and at
   4x that, and fails when any step's count differs: a process per file,
-  thread or commit shows up there.
+  thread or commit shows up there. It also runs the restart and reload
+  with 10 and 40 other started reviews in the clone (`measureOpen`'s
+  `seed`, `test/started-seed.ts`: reviews written with `git fast-import`),
+  and fails when a step's count differs: one review's page reads must not
+  grow with the others (CAR-324).
 
 ## One server for many tests (CAR-106)
 

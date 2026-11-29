@@ -1184,7 +1184,11 @@ written atomically on every open after the previous value was read into
 `SessionInfo.lastSeen`; `src/server/seen.ts`). It is UI state, private to the
 instance: it lets the page say what is new since the reviewer last looked
 before any patch set exists, and it never affects folding or coverage. An
-unreadable or malformed file reads as none.
+unreadable or malformed file reads as none. crb serve deletes the notes of
+reviews no clone in the cache holds anymore, written over a day ago (one
+`git for-each-ref` per clone; nothing is deleted when a folder of clones or
+a clone can't be listed, or the cache has no clone at all:
+`src/server/diskCaches.ts`, CAR-338).
 
 ## Sync with the remote
 

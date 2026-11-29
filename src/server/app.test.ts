@@ -4301,6 +4301,90 @@ describe("API", () => {
 			expect(api.statusCode).toBe(200);
 		});
 
+		it("the manifest lists Android's 192/512 and maskable icons; each is a PNG of its size, served without the key (CAR-18)", async () => {
+			const icons = await buildApp(registry, {
+				webRoot: join(import.meta.dirname, "../web/public"),
+				accessKey: "k3y",
+			});
+			try {
+				const manifest = await icons.inject({
+					url: "/manifest.webmanifest",
+					cookies: { crb_key: "k3y" },
+				});
+				const listed = manifest.json().icons as {
+					src: string;
+					sizes: string;
+					type: string;
+					purpose?: string;
+				}[];
+				const byPurpose = (purpose: string) =>
+					listed
+						.filter((icon) => (icon.purpose ?? "any") === purpose)
+						.map((icon) => icon.sizes);
+				expect(byPurpose("any")).toEqual(
+					expect.arrayContaining(["192x192", "512x512"]),
+				);
+				expect(byPurpose("maskable")).toEqual(["512x512"]);
+				expect(manifest.json().id).toBe("/");
+				expect(manifest.json().theme_color).toBe("#12141f");
+				expect(manifest.json().background_color).toBe("#12141f");
+				for (const icon of listed) {
+					// No cookie, no key: Android fetches icons on its own.
+					const res = await icons.inject(icon.src);
+					expect(res.statusCode, icon.src).toBe(200);
+					expect(res.headers["content-type"], icon.src).toBe("image/png");
+					const png = res.rawPayload;
+					expect(png.subarray(1, 4).toString("latin1"), icon.src).toBe("PNG");
+					// IHDR: width and height, big-endian, at bytes 16 and 20.
+					const [w, h] = icon.sizes.split("x").map(Number);
+					expect(
+						[png.readUInt32BE(16), png.readUInt32BE(20)],
+						icon.src,
+					).toEqual([w, h]);
+				}
+				// Only those fixed raw paths, GET/HEAD, go without the key.
+				for (const url of [
+					"/manifest.webmanifest",
+					"/icon-192.png.bak",
+					"/icon%2D192.png",
+					"/ICON-192.png",
+					"/icon-192.png/",
+				]) {
+					expect((await icons.inject(url)).statusCode, url).toBe(401);
+				}
+				expect(
+					(await icons.inject({ method: "HEAD", url: "/icon-192.png" }))
+						.statusCode,
+				).toBe(200);
+				expect(
+					(await icons.inject({ method: "POST", url: "/icon-192.png" }))
+						.statusCode,
+				).toBe(401);
+				// Another site's page can't probe for a server through them.
+				const probe = await icons.inject({
+					url: "/icon-192.png",
+					headers: {
+						"sec-fetch-site": "cross-site",
+						"sec-fetch-mode": "no-cors",
+						"sec-fetch-dest": "image",
+					},
+				});
+				expect(probe.statusCode).toBe(403);
+			} finally {
+				await icons.close();
+			}
+		});
+
+		it("a missing icon is a 404 without the key, never the page (CAR-18)", async () => {
+			for (const url of ["/icon-192.png", "/favicon-16.png"]) {
+				const res = await keyed.inject(url);
+				expect(res.statusCode, url).toBe(404);
+				expect(res.body, url).not.toContain("spa");
+			}
+			// Behind the key, an unknown path is still the page.
+			expect((await keyed.inject("/settings?key=k3y")).body).toBe("<p>spa</p>");
+		});
+
 		it("with the cookie, another site's page opens nothing without a click, on any path, and writes nothing", async () => {
 			const cookies = { crb_key: "k3y" };
 			const open = vi.spyOn(registry, "open");

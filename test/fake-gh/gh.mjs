@@ -464,6 +464,12 @@ async function call(io) {
 				side: file ? null : (t.diffSide ?? "RIGHT"),
 				start_side: t.startDiffSide ?? null,
 				original_commit_id: opener.originalCommit?.oid ?? null,
+				// What `line` counts on: the head while GitHub places it, else
+				// (outdated) the commit it was written on.
+				commit_id:
+					t.line == null
+						? (opener.originalCommit?.oid ?? null)
+						: (s.prs[n]?.view?.headRefOid ?? null),
 			};
 			const replies = (t.comments?.nodes ?? []).slice(1);
 			const openerId = opener.databaseId ?? (i + 1) * 1000;

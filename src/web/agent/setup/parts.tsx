@@ -1,4 +1,9 @@
-import { ChevronDownIcon, InfoIcon } from "@primer/octicons-react";
+import {
+	ChevronDownIcon,
+	ChevronRightIcon,
+	InfoIcon,
+	TerminalIcon,
+} from "@primer/octicons-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { type Copied, CopyMark, copyInto, copyWord } from "../../CopyMark";
 import { Tooltip } from "../../Tooltip";
@@ -20,6 +25,37 @@ export const PICK =
 export const PICKED =
 	"border-agent-edge text-ink shadow-[inset_0_0_0_1px_var(--color-agent-edge)]";
 export const UNPICKED = "border-line text-ink-soft hover:text-ink";
+
+/**
+ * An agent's stderr as plain text (never HTML): monospace, wrapping, and
+ * scrolling inside its own box (Check's refusal, a crash's status).
+ */
+export const STDERR_BOX =
+	"max-h-40 min-w-0 overflow-auto rounded-md border border-line bg-code px-3 py-2 font-mono text-xs break-words whitespace-pre-wrap text-code-ink";
+
+/** A crashed agent's stderr under its error: collapsed until opened (CAR-143). */
+export function StderrDetails(props: { text: string }) {
+	return (
+		<details
+			data-testid="agent-stderr"
+			aria-label="stderr"
+			className="group/err min-w-0"
+		>
+			<summary className="flex min-h-10 w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-1 text-xs text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+				<ChevronRightIcon
+					size={14}
+					aria-hidden
+					className="transition-transform group-open/err:rotate-90"
+				/>
+				<TerminalIcon size={14} aria-hidden />
+				stderr
+			</summary>
+			<pre data-testid="agent-stderr-text" className={STDERR_BOX}>
+				{props.text}
+			</pre>
+		</details>
+	);
+}
 
 /** A labelled field: its label above it. */
 export function Field(props: { label: string; children: ReactNode }) {

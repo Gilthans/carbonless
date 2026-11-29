@@ -154,7 +154,24 @@ export function useFind(opts: {
 	const { open, term: typedTerm } = state;
 	// The search runs on the term deferred: a keystroke paints at once, the
 	// (possibly long) search after it; `searching` holds while it trails.
-	const term = useDeferredValue(typedTerm);
+	// A step taken while it trails (Enter right after typing) went to the
+	// typed term's hit: from then on the view searches the typed term, so
+	// the step's caret and its file's step show in the same render. A step
+	// shown before its current hit would be spent with no line to scroll
+	// to (DiffBody's useFindStep), leaving the hit current off screen
+	// (CAR-342).
+	const deferredTerm = useDeferredValue(typedTerm);
+	const typedKey = `${open}\0${typedTerm}\0${matchCase}\0${revision}\0${from}`;
+	const [stepped, setStepped] = useState<Stepped | null>(null);
+	// Typing (a new term, match case, a reopen, a new revision) ends a
+	// step's caret, also when it comes back to a key stepped in before
+	// (Backspace): the caret starts over and the search is deferred again.
+	const [lastTyped, setLastTyped] = useState(typedKey);
+	if (lastTyped !== typedKey) {
+		setLastTyped(typedKey);
+		if (stepped) setStepped(null);
+	}
+	const term = stepped?.key === typedKey ? typedTerm : deferredTerm;
 	const searchOn = open && revision !== undefined;
 
 	// Every file's hunks and expanded context, observed while the bar is open.
@@ -237,7 +254,18 @@ export function useFind(opts: {
 		context,
 		from,
 	]);
-	const { all, hits } = useMemo(() => searchFor(term), [searchFor, term]);
+	// A step that searched the typed term (below) hands its result to the
+	// render that shows it: the search runs once, not again here.
+	const stepSearch = useRef<{
+		searchFor: typeof searchFor;
+		term: string;
+		result: ReturnType<typeof searchFor>;
+	} | null>(null);
+	const { all, hits } = useMemo(() => {
+		const kept = stepSearch.current;
+		if (kept?.searchFor === searchFor && kept.term === term) return kept.result;
+		return searchFor(term);
+	}, [searchFor, term]);
 
 	// The caret. Typing (a new term, match case, a reopen, a new revision)
 	// starts over from the file open at that moment. A step's caret holds
@@ -249,7 +277,6 @@ export function useFind(opts: {
 	const [typed, setTyped] = useState({ key: typingKey, openIndex });
 	if (typed.key !== typingKey) setTyped({ key: typingKey, openIndex });
 	const typedOpen = typed.key === typingKey ? typed.openIndex : openIndex;
-	const [stepped, setStepped] = useState<Stepped | null>(null);
 	const order = useMemo(() => files.map((f) => f.index), [files]);
 	// A step's caret whose hit the view stopped showing (a switch to unified
 	// with Ignore whitespace on) moves to the same row's shown hit, never back
@@ -284,7 +311,6 @@ export function useFind(opts: {
 	// Steps read the latest, also two in one frame. While the deferred
 	// search trails the typed term, a step searches the typed term itself
 	// (Enter right after typing goes to the typed term's hit).
-	const typedKey = `${open}\0${typedTerm}\0${matchCase}\0${revision}\0${from}`;
 	const latest = useRef({ hits, caret, typingKey });
 	latest.current = { hits, caret, typingKey };
 	const typedNow = useRef({ typedKey, typedTerm, searchFor, order, stepped });
@@ -296,7 +322,13 @@ export function useFind(opts: {
 			let now = latest.current;
 			const t = typedNow.current;
 			if (now.typingKey !== t.typedKey) {
-				const { all, hits } = t.searchFor(t.typedTerm);
+				const result = t.searchFor(t.typedTerm);
+				stepSearch.current = {
+					searchFor: t.searchFor,
+					term: t.typedTerm,
+					result,
+				};
+				const { all, hits } = result;
 				const kept = t.stepped?.key === t.typedKey ? t.stepped : null;
 				const caret =
 					(kept?.caret ? keptCaret(all, hits, kept.caret) : null) ??
