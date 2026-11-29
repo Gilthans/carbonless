@@ -1412,7 +1412,9 @@ test("Enter in the same moment as the keystroke, before the search catches up, s
 	await box(page).press("Enter");
 	await expect(currentRow(page)).toHaveAttribute("data-new-no", "5");
 	// The new term and Enter in one task: the step comes between the
-	// keystroke's render and the (deferred) search's, every time.
+	// keystroke's render and the (deferred) search's, every time. This
+	// relies on React flushing the controlled input's update synchronously
+	// before the keydown, while the deferred render waits for a later task.
 	await box(page).evaluate((el: HTMLInputElement) => {
 		const set = Object.getOwnPropertyDescriptor(
 			HTMLInputElement.prototype,

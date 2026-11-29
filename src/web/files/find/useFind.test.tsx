@@ -919,6 +919,56 @@ describe("useFind", () => {
 		});
 	});
 
+	it("typing ends a step's caret: back to a term stepped in before, the caret starts over and the search is deferred again (CAR-342)", async () => {
+		const files = [file(0, [], ["ab", "ab x", "ab y"], "zz.txt")];
+		const seen: { typed: string; at: number; searching: boolean }[] = [];
+		const { result } = renderHook(
+			() => {
+				const f = useFind({
+					revision: "r1",
+					files,
+					openIndex: null,
+					active: true,
+				});
+				seen.push({
+					typed: f.state.term,
+					at: f.count?.at ?? -1,
+					searching: f.searching,
+				});
+				return f;
+			},
+			{
+				wrapper: ({ children }: { children: ReactNode }) => (
+					<QueryClientProvider client={client}>{children}</QueryClientProvider>
+				),
+			},
+		);
+		search("ab");
+		await waitFor(() => expect(batches).toHaveLength(1));
+		await act(async () => {
+			batches[0]?.held.release({
+				files: [{ index: 0, hunks: hunksOf(files[0] as FileView, "z") }],
+			});
+		});
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		act(() => {
+			result.current.step(1);
+		});
+		act(() => {
+			result.current.step(1);
+		});
+		expect(result.current.count).toEqual({ at: 2, of: 3 });
+		act(() => findState.setTerm("abx"));
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		seen.length = 0;
+		// Backspace: "ab" again.
+		act(() => findState.setTerm("ab"));
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		// The keystroke's render trails (the search deferred, not run in it).
+		expect(seen.find((r) => r.typed === "ab")?.searching).toBe(true);
+		expect(result.current.count).toEqual({ at: 1, of: 3 });
+	});
+
 	it("Enter right after typing asks about the typed term's caret, not the trailing one in view", async () => {
 		// "sav": its first hit (the line with "sav") is in view; "save": its
 		// first hit is on the next line, off screen.

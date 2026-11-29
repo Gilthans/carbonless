@@ -163,6 +163,14 @@ export function useFind(opts: {
 	const deferredTerm = useDeferredValue(typedTerm);
 	const typedKey = `${open}\0${typedTerm}\0${matchCase}\0${revision}\0${from}`;
 	const [stepped, setStepped] = useState<Stepped | null>(null);
+	// Typing (a new term, match case, a reopen, a new revision) ends a
+	// step's caret, also when it comes back to a key stepped in before
+	// (Backspace): the caret starts over and the search is deferred again.
+	const [lastTyped, setLastTyped] = useState(typedKey);
+	if (lastTyped !== typedKey) {
+		setLastTyped(typedKey);
+		if (stepped) setStepped(null);
+	}
 	const term = stepped?.key === typedKey ? typedTerm : deferredTerm;
 	const searchOn = open && revision !== undefined;
 
@@ -246,7 +254,18 @@ export function useFind(opts: {
 		context,
 		from,
 	]);
-	const { all, hits } = useMemo(() => searchFor(term), [searchFor, term]);
+	// A step that searched the typed term (below) hands its result to the
+	// render that shows it: the search runs once, not again here.
+	const stepSearch = useRef<{
+		searchFor: typeof searchFor;
+		term: string;
+		result: ReturnType<typeof searchFor>;
+	} | null>(null);
+	const { all, hits } = useMemo(() => {
+		const kept = stepSearch.current;
+		if (kept?.searchFor === searchFor && kept.term === term) return kept.result;
+		return searchFor(term);
+	}, [searchFor, term]);
 
 	// The caret. Typing (a new term, match case, a reopen, a new revision)
 	// starts over from the file open at that moment. A step's caret holds
@@ -303,7 +322,13 @@ export function useFind(opts: {
 			let now = latest.current;
 			const t = typedNow.current;
 			if (now.typingKey !== t.typedKey) {
-				const { all, hits } = t.searchFor(t.typedTerm);
+				const result = t.searchFor(t.typedTerm);
+				stepSearch.current = {
+					searchFor: t.searchFor,
+					term: t.typedTerm,
+					result,
+				};
+				const { all, hits } = result;
 				const kept = t.stepped?.key === t.typedKey ? t.stepped : null;
 				const caret =
 					(kept?.caret ? keptCaret(all, hits, kept.caret) : null) ??
