@@ -145,40 +145,60 @@ const C1 = /[\u0080-\u009f]/g;
 const ANSI_OTHER = /\u001b(?:[()*+][0-9A-Za-z]|[@-Z\\^_])/g;
 
 /**
- * An agent's text as the page shows it, as plain text (CAR-143, CAR-346):
- * escape sequences (DCS/APC/PM/SOS and OSC with their payloads, CSI, 8-bit
- * C1), controls and invisible characters gone (sanitizeText: no HTML
- * rules, it is never HTML); a lone \r rewrites its line (the last segment
- * stays); `secrets` masked after that (redactSecrets), so one split by an
- * escape is masked whole. Every agent text that reaches the page, a
- * thread's stored stop or the MCP goes through it: its stderr and its
- * error replies. No agent prompt carries it.
+ * Default-ignorable characters the page draws as nothing (CAR-346):
+ * soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul
+ * fillers, Khmer inherent vowels, Mongolian variation selectors and vowel
+ * separator, variation selectors (and their supplement). sanitizeText
+ * takes the others (zero-width, bidi, tags); prompts keep these.
  */
-function maskAgentText(text: string, secrets: readonly string[] = []): string {
-	const clean = sanitizeText(
+const IGNORABLE =
+	/\u00ad|\u034f|\u061c|\u115f|\u1160|\u17b4|\u17b5|[\u180b-\u180f]|\u3164|[\ufe00-\ufe0f]|\uffa0|[\u{e0100}-\u{e01ef}]/gu;
+
+/**
+ * An agent's text as plain text (CAR-143, CAR-346): escape sequences
+ * (DCS/APC/PM/SOS and OSC with their payloads, CSI, 8-bit C1), controls
+ * and invisible characters gone (sanitizeText and IGNORABLE: no HTML
+ * rules, it is never HTML). A \r stays: its reader decides what it means.
+ */
+function cleanAgentText(text: string): string {
+	return sanitizeText(
 		text
 			.replace(ANSI_STRING, "")
 			.replace(ANSI_OSC, "")
 			.replace(ANSI_OTHER, "")
 			.replace(C1_CSI, "")
-			.replace(C1, ""),
-	)
-		.replace(/\r\n/g, "\n")
-		.split("\n")
-		.map((line) => line.split("\r").findLast((s) => s !== "") ?? "")
-		.join("\n");
-	return redactSecrets(clean, secrets);
+			.replace(C1, "")
+			.replace(IGNORABLE, ""),
+	);
 }
 
 /**
- * An agent's stderr as the page shows it (maskAgentText), at most the
- * last STDERR_LINES lines, trimmed.
+ * An agent's error reply as the page shows it (CAR-346): cleaned
+ * (cleanAgentText), each \r a space, then `secrets` masked
+ * (redactSecrets), so one split by an escape or an invisible character
+ * is masked whole. What a failed turn stores and the MCP and status
+ * show; no agent prompt carries it.
+ */
+function maskAgentText(text: string, secrets: readonly string[] = []): string {
+	return redactSecrets(cleanAgentText(text).replace(/\r/g, " "), secrets);
+}
+
+/**
+ * An agent's stderr as the page shows it (CAR-143): cleaned
+ * (cleanAgentText); a lone \r rewrites its line (the last segment stays);
+ * `secrets` masked after that, so one split by an escape is masked whole;
+ * at most the last STDERR_LINES lines, trimmed. No agent prompt carries it.
  */
 export function stderrForPage(
 	text: string,
 	secrets: readonly string[] = [],
 ): string {
-	return maskAgentText(text, secrets)
+	const clean = cleanAgentText(text)
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.map((line) => line.split("\r").findLast((s) => s !== "") ?? "")
+		.join("\n");
+	return redactSecrets(clean, secrets)
 		.trim()
 		.split("\n")
 		.slice(-STDERR_LINES)
