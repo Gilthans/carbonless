@@ -290,11 +290,21 @@ test("a started review whose patch set's commits aren't readable shows as not co
 				GIT_COMMITTER_EMAIL: "crb@crb",
 			},
 		}).trim();
-	const ref = git([
-		"for-each-ref",
-		"--format=%(refname)",
-		"refs/crb/reviews/*/reviewers/*/progress",
-	]);
+	const progressRef = () =>
+		git([
+			"for-each-ref",
+			"--format=%(refname)",
+			"refs/crb/reviews/*/reviewers/*/progress",
+		]);
+	// The mark's save lands after the page shows it: wait for it, so no
+	// write of crb's races the one below.
+	await expect
+		.poll(() => {
+			const ref = progressRef();
+			return ref && git(["log", "--format=%B", ref]);
+		})
+		.toContain('"state":"reviewed"');
+	const ref = progressRef();
 	const slug = ref.split("/")[5] as string;
 	const missing = "f".repeat(40);
 	const started = newEvent("patchset-started", slug, {
