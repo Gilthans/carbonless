@@ -506,16 +506,16 @@ branch (PRs only), and never create or move a `v*` tag.
   merges, the note for the changelog or explicitly that it needs none.
   The implementer drafts it in its report (`Release note (new|improved|fixed):
   <text>` in the UI's words, for a reviewer who uses crb, or `Release note:
-  none (<why>)` for tests, tooling, refactors). Notes are very short: a few
-  words when possible ("Drag a thread onto another line"), more than one
-  line only for a big, important change; never how it works (the owner:
-  "make the release notes very very concise"). The owner reads it with the
+  none (<why>)` for tests, tooling, refactors). A note reads "Summary.
+  Details.": the summary is a few words when possible ("Drag a thread onto
+  another line"; What's new and the changelog show it), longer only for a
+  big, important change; details, behind an expand, only when they help;
+  never how it works (the owner: "make the release notes very very
+  concise"). The owner reads it with the
   PR; when they approve the merge, the coordinator posts it with `pnpm
   release note CAR-N "<text>" [--kind k]` or `pnpm release note CAR-N
   --none "<why>"` (also before moving a ticket to Done by hand). A PR with
-  no ticket carries the line in its description. A note reads "Summary.
-  Details.": a short first sentence (the line What's new and the changelog
-  show), then details only when they help (behind an expand). GitHub's required
+  no ticket carries the line in its description. GitHub's required
   `release-note` check enforces it on every PR (the ticket's note, else a
   `Release note` line in the PR's description). After a batch of merges,
   `pnpm release notes check`. Promote collects the RC's notes from Linear

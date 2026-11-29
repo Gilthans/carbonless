@@ -300,9 +300,9 @@ checks them from git alone (CAR-242).
   a blank line (a merge report, say); a line right under a note is refused
   as a wrapped note. The text: plain, one line,
   any number of sentences (the first is the summary), at most 600
-  characters (the limit, not the aim: a note is a few words, longer only
-  for a big change; CLAUDE.md, "A release note before merge"), not starting with a lowercase letter (`code` or a digit may
-  start it), `code` in backticks the only markup, no ticket ids, PR or
+  characters (the limit, not the aim: the summary is a few words, longer
+  only for a big change; CLAUDE.md, "A release note before merge"), not
+  starting with a lowercase letter (`code` or a digit may start it), `code` in backticks the only markup, no ticket ids, PR or
   issue references (`#12`, `repo#12`, `owner/repo#12`, `GH-12`: the tools
   add the links) and no `@name` (GitHub would notify them), no control or
   bidi characters (`src/shared/releaseNotes.ts`, `noteTextProblems`). Where
