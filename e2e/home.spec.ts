@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
+import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
 import { bumpHomePr, homePr, release } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
@@ -277,9 +278,10 @@ test("a started review whose patch set's commits aren't readable shows as not co
 	await setup(workdir, pr, { widgetInView: true });
 	const crb = await startReview(page, startCrb);
 	// A second patch set on commits crb's clone doesn't have.
+	const clone = crb.cloneOf(OWNER_REPO);
 	const git = (args: string[], input?: string) =>
 		execFileSync("git", args, {
-			cwd: crb.cloneOf(OWNER_REPO),
+			cwd: clone,
 			input,
 			encoding: "utf8",
 			env: {
@@ -320,6 +322,18 @@ test("a started review whose patch set's commits aren't readable shows as not co
 		serializeCommitMessage("crb: started PS2", [started]),
 	);
 	git(["update-ref", ref, commit]);
+	// Stamped as crb's own ref writes are (RefStore.transaction), in the
+	// server's cache: its Home lists the refs again at once rather than
+	// trusting an earlier listing for TRUST_MS.
+	const cacheHome = dirname(dirname(dirname(dirname(clone))));
+	const env = process.env.XDG_CACHE_HOME;
+	process.env.XDG_CACHE_HOME = cacheHome;
+	try {
+		await refsChanged(clone);
+	} finally {
+		if (env === undefined) delete process.env.XDG_CACHE_HOME;
+		else process.env.XDG_CACHE_HOME = env;
+	}
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await goHome(page, crb.url);
 	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
@@ -330,8 +344,8 @@ test("a started review whose patch set's commits aren't readable shows as not co
 	await expect(widget.getByRole("status")).toHaveCount(0);
 	// Its tooltip says why, on a tap or keyboard focus as on hover.
 	await sign.focus();
-	await expect(page.locator("[role=tooltip]:not([hidden])")).toContainText(
-		"not counted",
+	await expect(page.locator("[role=tooltip]:not([hidden])")).toHaveText(
+		"Coverage not counted: commits not in crb's clone",
 	);
 	await expectNoPageOverflow(page);
 });

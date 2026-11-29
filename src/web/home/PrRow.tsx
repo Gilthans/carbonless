@@ -220,7 +220,7 @@ function CoverageCell({ coverage }: { coverage: Coverage | null }) {
 			<Sign
 				focusable
 				label="Coverage not counted"
-				tip="Coverage not counted: its commits aren't fetched yet"
+				tip="Coverage not counted: commits not in crb's clone"
 				className="text-muted"
 			>
 				<QuestionIcon size={14} aria-hidden />
