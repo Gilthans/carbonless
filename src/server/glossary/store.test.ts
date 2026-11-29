@@ -13,6 +13,7 @@ import {
 	foldGlossary,
 	GlossaryClientIdError,
 	GlossaryLimitError,
+	GlossaryRestoreError,
 	GlossaryStore,
 	glossaryRef,
 	UnknownGlossaryEntryError,
@@ -161,6 +162,66 @@ describe("GlossaryStore", () => {
 		);
 		expect(back).toMatchObject({ id: e.id, definition: "new words", by: "ai" });
 		expect((await store.readWithRevision()).entries).toEqual([back]);
+	});
+
+	it("a restore (the reviewer's Undo) brings a deleted entry back with its author; refused unless deleted", async () => {
+		const e = await store.define(
+			{ term: "Shard", synonyms: ["piece"], definition: "A slice." },
+			ai,
+		);
+		await expect(
+			store.define(
+				{
+					id: e.id,
+					term: "Shard",
+					synonyms: [],
+					definition: "x",
+					restore: true,
+				},
+				human,
+			),
+		).rejects.toBeInstanceOf(GlossaryRestoreError);
+		await store.delete(e.id, human);
+		const n = commits();
+		const back = await store.define(
+			{
+				id: e.id,
+				term: "Shard",
+				synonyms: ["piece"],
+				definition: "A slice.",
+				restore: true,
+				clientId: "undo-1",
+			},
+			human,
+		);
+		expect(back).toEqual(e);
+		expect(commits()).toBe(n + 1);
+		expect((await store.readWithRevision()).entries).toEqual([e]);
+		expect((await refs.readEvents(ref)).at(-1)).toMatchObject({
+			type: "glossary-defined",
+			by: "human",
+			restore: true,
+		});
+		// The agent never restores; nor does a define without an id.
+		await store.delete(e.id, human);
+		await expect(
+			store.define(
+				{
+					id: e.id,
+					term: "Shard",
+					synonyms: [],
+					definition: "",
+					restore: true,
+				},
+				ai,
+			),
+		).rejects.toBeInstanceOf(GlossaryRestoreError);
+		await expect(
+			store.define(
+				{ term: "Other", synonyms: [], definition: "", restore: true },
+				human,
+			),
+		).rejects.toBeInstanceOf(GlossaryRestoreError);
 	});
 
 	it("the agent may delete; its event names its agent", async () => {
@@ -423,6 +484,51 @@ describe("foldGlossary", () => {
 		expect(
 			foldGlossary([...events, defined(e, "Role", 4, ["c"])])[0]?.synonyms,
 		).toEqual(["c"]);
+	});
+
+	it("a restore keeps the deleted entry's last author; one of a live or unknown entry is dropped", () => {
+		const e = id(5);
+		const aiDefine = newEvent(
+			"glossary-defined",
+			"dan",
+			{
+				entry: e,
+				term: "Shard",
+				synonyms: [],
+				definition: "",
+				agent: { name: "a", version: "1", via: "mcp" as const },
+			},
+			"ai",
+			1,
+		);
+		const restore = (ts: number, entry = e) =>
+			newEvent(
+				"glossary-defined",
+				"dan",
+				{
+					entry,
+					term: "Shard",
+					synonyms: [],
+					definition: "back",
+					restore: true,
+				},
+				"human",
+				ts,
+			);
+		const deleted = newEvent(
+			"glossary-deleted",
+			"dan",
+			{ entry: e },
+			"human",
+			2,
+		);
+		expect(foldGlossary([aiDefine, deleted, restore(3)])).toEqual([
+			{ id: e, term: "Shard", synonyms: [], definition: "back", by: "ai" },
+		]);
+		// Live: the restore is dropped (the agent's words stay as they were).
+		expect(foldGlossary([aiDefine, restore(3)])[0]?.definition).toBe("");
+		// Never defined: nothing to restore.
+		expect(foldGlossary([restore(3, id(6))])).toEqual([]);
 	});
 
 	it("events for an entry never defined are dropped", () => {

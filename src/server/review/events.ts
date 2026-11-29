@@ -432,6 +432,11 @@ interface GlossaryDefinedEvent extends EventBase {
 	definition: string;
 	/** Required when by === "ai". */
 	agent?: AgentIdentity;
+	/**
+	 * The reviewer's Undo of a delete (human only): brings the deleted
+	 * entry back as it was, so the fold keeps its last author (`by`).
+	 */
+	restore?: true;
 }
 
 interface GlossarySynonymAddedEvent extends EventBase {
@@ -1547,6 +1552,12 @@ function parseGlossaryEvent(
 			if (glossaryProblem({ term, synonyms, definition })) return null;
 			// The agent's entry names its agent; a human's names none.
 			if (base.by === "ai" && !extras.agent) return null;
+			// A restore is the reviewer's Undo: never the agent's, never anything but true.
+			if (
+				raw.restore !== undefined &&
+				(raw.restore !== true || base.by !== "human")
+			)
+				return null;
 			return {
 				...base,
 				type: "glossary-defined",
@@ -1555,6 +1566,7 @@ function parseGlossaryEvent(
 				synonyms: [...synonyms],
 				definition,
 				...(base.by === "ai" && extras.agent ? { agent: extras.agent } : {}),
+				...(raw.restore === true ? { restore: true as const } : {}),
 			};
 		}
 		case "glossary-synonym-added":

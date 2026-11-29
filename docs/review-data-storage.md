@@ -899,7 +899,7 @@ patch set's read-only view reads and writes it (it is not review state).
 
 | Type | By | Payload |
 |---|---|---|
-| `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via?, machine?}` (required); a human's carries `details.clientId` |
+| `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via?, machine?}` (required); a human's carries `details.clientId`, and `restore: true` on the reviewer's Undo of a delete |
 | `glossary-synonym-added` | human | `entry`, `synonym`; may carry `details.clientId` |
 | `glossary-synonym-removed` | human | `entry`, `synonym` (the stored spelling); may carry `details.clientId` |
 | `glossary-deleted` | human or ai | `entry`; ai: `agent` (required) |
@@ -911,7 +911,12 @@ patch set's read-only view reads and writes it (it is not review state).
   on top of it in order (compared normalized: `role_map` is `RoleMap`); a
   delete hides the entry until a later define of its id. There is no
   restore event: Undo and the agent's restore are a define with the
-  entry's id and content. Events for an entry not live are dropped.
+  entry's id and content. The reviewer's Undo carries `restore: true`:
+  the entry comes back as it was, keeping the `by` of its last define
+  (an agent's entry stays the agent's); a restore of an entry that isn't
+  deleted is refused on write (400 `not-deleted`) and dropped on read,
+  and only a human define may carry it. Events for an entry not live are
+  dropped.
   Deleted entries stay in the history, so a later history view can list
   them without a format change.
 - **Limits** (`GLOSSARY_LIMITS`, `src/shared/glossary.ts`): term and each

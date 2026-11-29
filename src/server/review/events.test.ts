@@ -1211,6 +1211,20 @@ describe("glossary events", () => {
 		}
 	});
 
+	it("a restore is the reviewer's alone, and only true", () => {
+		const restored = { ...defined, restore: true };
+		expect(parseEventLines(msg([restored]))).toEqual([restored]);
+		expect(() => validateForWrite(restored as CrbEvent)).not.toThrow();
+		for (const e of [
+			{ ...aiDefined, restore: true },
+			{ ...defined, restore: "yes" },
+			{ ...defined, restore: false },
+		]) {
+			expect(parseEventLines(msg([e]))).toEqual([]);
+			expect(() => validateForWrite(e as unknown as CrbEvent)).toThrow();
+		}
+	});
+
 	it("a human's define keeps no agent", () => {
 		expect(parseEventLines(msg([{ ...defined, agent }]))).toEqual([defined]);
 	});

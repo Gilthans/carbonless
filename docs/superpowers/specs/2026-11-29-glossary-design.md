@@ -303,7 +303,7 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
 
 | Type | By | Payload |
 |---|---|---|
-| `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via}`; a human's carries `details.clientId` |
+| `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via}`; a human's carries `details.clientId`; the reviewer's Undo carries `restore: true` (back as it was: its last author kept; only for a deleted entry) |
 | `glossary-synonym-added` | human | `entry`, `synonym` |
 | `glossary-synonym-removed` | human | `entry`, `synonym` (owner, 2026-11-29; the agent changes synonyms through `define`, which carries the whole list) |
 | `glossary-deleted` | human or ai | `entry`; ai: `agent` |

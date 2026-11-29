@@ -36,6 +36,9 @@ export class GlossaryLimitError extends Error {}
  */
 export class GlossaryClientIdError extends Error {}
 
+/** A restore (Undo) of an entry that isn't deleted: HTTP 400 `not-deleted`. */
+export class GlossaryRestoreError extends Error {}
+
 /** An entry id the glossary never held (the app answers 404). */
 export class UnknownGlossaryEntryError extends Error {
 	constructor(readonly entry: string) {
@@ -82,6 +85,8 @@ function fold(events: readonly CrbEvent[]): Folded {
 		.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 	const live = new Map<string, GlossaryEntry>();
 	const known = new Set<string>();
+	/** Each entry's author as of its last define (kept across a delete, for a restore). */
+	const author = new Map<string, GlossaryEntry["by"]>();
 	/** Each live entry's normalized names → its id: a collision is one lookup, not a pass over the entries. */
 	const claimed = new Map<string, string>();
 	const free = (names: readonly string[], id: string) =>
@@ -96,12 +101,16 @@ function fold(events: readonly CrbEvent[]): Folded {
 		const current = live.get(e.entry);
 		switch (e.type) {
 			case "glossary-defined": {
+				// A restore brings a deleted entry back as it was (its author
+				// too); one of a live or unknown entry is dropped, as the
+				// store refuses it on write.
+				if (e.restore && (current || !known.has(e.entry))) break;
 				const next: GlossaryEntry = {
 					id: e.entry,
 					term: e.term,
 					synonyms: [...e.synonyms],
 					definition: e.definition,
-					by: e.by,
+					by: e.restore ? (author.get(e.entry) ?? e.by) : e.by,
 				};
 				// Dropped on read like the store refuses on write: a 501st live
 				// entry, or a name another live entry claims.
@@ -109,6 +118,7 @@ function fold(events: readonly CrbEvent[]): Folded {
 				if (!free(namesOf(next), e.entry)) break;
 				put(next);
 				known.add(e.entry);
+				author.set(e.entry, next.by);
 				break;
 			}
 			case "glossary-synonym-added": {
@@ -248,6 +258,11 @@ export class GlossaryStore {
 			synonyms: string[];
 			definition: string;
 			clientId?: string;
+			/**
+			 * The reviewer's Undo of a delete: `id` must be a deleted entry
+			 * (else GlossaryRestoreError); it comes back with its author.
+			 */
+			restore?: boolean;
 		},
 		by: GlossaryAuthor,
 	): Promise<GlossaryEntry> {
@@ -266,6 +281,16 @@ export class GlossaryStore {
 			if (input.id !== undefined && !known.has(input.id))
 				throw new UnknownGlossaryEntryError(input.id);
 			const current = input.id ? live.get(input.id) : undefined;
+			if (input.restore) {
+				if (by.kind !== "human" || input.id === undefined)
+					throw new GlossaryRestoreError(
+						"Only the reviewer restores an entry, by its id",
+					);
+				if (current)
+					throw new GlossaryRestoreError(
+						`Glossary entry ${input.id} isn't deleted: nothing to restore`,
+					);
+			}
 			if (
 				current &&
 				current.term === term &&
@@ -300,6 +325,7 @@ export class GlossaryStore {
 						: input.clientId
 							? { details: { clientId: input.clientId } }
 							: {}),
+					...(input.restore ? { restore: true as const } : {}),
 				},
 				by.kind,
 				stampAfter(events),

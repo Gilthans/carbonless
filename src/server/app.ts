@@ -78,6 +78,7 @@ import { GitError } from "./git.js";
 import {
 	GlossaryClientIdError,
 	GlossaryLimitError,
+	GlossaryRestoreError,
 	type GlossaryStore,
 	UnknownGlossaryEntryError,
 } from "./glossary/store.js";
@@ -447,6 +448,11 @@ export async function buildApp(
 			return reply
 				.status(400)
 				.send({ error: error.message, code: "glossary-limit" });
+		}
+		if (error instanceof GlossaryRestoreError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "not-deleted" });
 		}
 		if (error instanceof GlossaryClientIdError) {
 			return reply
@@ -1622,6 +1628,7 @@ function parseGlossaryDefine(body: unknown): {
 	term: string;
 	synonyms: string[];
 	definition: string;
+	restore?: true;
 	clientId: string;
 } {
 	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
@@ -1630,9 +1637,15 @@ function parseGlossaryDefine(body: unknown): {
 	>;
 	const problem = clientIdProblem(b.clientId);
 	if (problem) throw new BadRequestError(problem);
-	const { id, term, synonyms, definition } = b;
+	const { id, term, synonyms, definition, restore } = b;
 	if (id !== undefined && (typeof id !== "string" || !isLowerUlid(id))) {
 		throw new BadRequestError("id must be a glossary entry id");
+	}
+	if (restore !== undefined && typeof restore !== "boolean") {
+		throw new BadRequestError("restore must be true or false");
+	}
+	if (restore === true && id === undefined) {
+		throw new BadRequestError("restore needs the entry's id");
 	}
 	if (typeof term !== "string") throw new BadRequestError("term must be text");
 	if (typeof definition !== "string") {
@@ -1649,6 +1662,7 @@ function parseGlossaryDefine(body: unknown): {
 		term,
 		synonyms,
 		definition,
+		...(restore === true ? { restore: true } : {}),
 		clientId: b.clientId as string,
 	};
 }

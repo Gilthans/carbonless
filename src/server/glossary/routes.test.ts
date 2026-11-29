@@ -109,6 +109,45 @@ describe("glossary routes", () => {
 		).toMatchObject({ id: entry.id, term: "EnrichmentWorker" });
 	});
 
+	it("restore (the reviewer's Undo) brings back the agent's deleted entry as the agent's; a 400 unless deleted", async () => {
+		const glossary = (await registry.get(id))?.glossary;
+		if (!glossary) throw new Error("no glossary");
+		const entry = await glossary.define(
+			{ term: "Shard", synonyms: ["piece"], definition: "A slice." },
+			{ kind: "ai", agent: { name: "fake", version: "1", via: "mcp" } },
+		);
+		const live = await define({
+			id: entry.id,
+			term: "Shard",
+			synonyms: ["piece"],
+			definition: "A slice.",
+			restore: true,
+			clientId: "r0",
+		});
+		expect(live.statusCode).toBe(400);
+		expect(live.json()).toMatchObject({ code: "not-deleted" });
+		expect((await call("DELETE", `/glossary/${entry.id}`)).statusCode).toBe(
+			204,
+		);
+		const back = await define({
+			id: entry.id,
+			term: "Shard",
+			synonyms: ["piece"],
+			definition: "A slice.",
+			restore: true,
+			clientId: "r1",
+		});
+		expect(back.statusCode, back.body).toBe(200);
+		expect(back.json()).toEqual(entry);
+		// Malformed: restore not a boolean, or without an id.
+		for (const body of [
+			{ id: entry.id, restore: "yes", clientId: "r2" },
+			{ restore: true, clientId: "r3" },
+		]) {
+			expect((await define(body)).statusCode).toBe(400);
+		}
+	});
+
 	it("a limit is a 400 naming it", async () => {
 		const res = await define({ definition: "d".repeat(2001) });
 		expect(res.statusCode).toBe(400);
