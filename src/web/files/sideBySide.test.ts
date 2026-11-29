@@ -764,16 +764,18 @@ describe("a since-view row not reviewed then, unchanged since (CAR-332)", () => 
 		expect(sides([line(orphan)]).left).toEqual([]);
 	});
 
-	it("with Ignore whitespace on, it and its whitespace twin (a removed base line above it) stay plain rows, never `~`", () => {
+	it("with Ignore whitespace on, it stays a plain row on both sides; its whitespace twin keeps its one-sided `~` (the pieces' cut, CAR-218/340)", () => {
 		const lines: DiffLine[] = [
 			{ ...del(5, "  x = 1"), oldNo: undefined, orphan: true, clusterKey: "o" },
 			{ ...kept(5, 5, "x = 1"), clusterKey: "o" },
 		];
 		const twins = matchHunk(lines);
-		// The matching does twin them; the rows don't draw it.
 		expect(twins.get(lines[0] as DiffLine)).toBe(lines[1]);
 		const rows = pairRun(lines, twins);
-		expect(rows).toEqual(lines.map((line) => ({ kind: "line", line })));
+		expect(rows).toEqual([
+			{ kind: "ws", del: lines[0] },
+			{ kind: "line", line: lines[1] },
+		]);
 		expect(sides(rows).left).toEqual(lines);
 	});
 

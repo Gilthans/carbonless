@@ -129,13 +129,11 @@ export function pairRun(
 	let d = 0;
 	let a = 0;
 	// A row not reviewed then but unchanged since (CAR-332) stays a line
-	// of its own: a `~` row would leave its old side out. Its twin, a
-	// removed base line right above it, stays plain too: the twin isn't
-	// elsewhere, it is the row below.
+	// of its own: a `~` row would leave its old side out. Its twin keeps
+	// its `~` (one-sided, the twin is a row of its own): the view's `~`
+	// rows are the pieces' whitespace cut (CAR-218, CAR-340).
 	const one = (line: DiffLine): DiffRow =>
-		!twins.has(line) ||
-		keptOnBothSides(line) ||
-		keptOnBothSides(twins.get(line) as DiffLine)
+		!twins.has(line) || keptOnBothSides(line)
 			? { kind: "line", line }
 			: line.kind === "del"
 				? { kind: "ws", del: line }
