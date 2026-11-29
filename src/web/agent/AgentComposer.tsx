@@ -37,6 +37,7 @@ import {
 import { HANDLE, HANDLE_OFF } from "./handle";
 import { QuickQuestionChips } from "./QuickQuestionChips";
 import { SPAN_QUESTIONS, withQuestion } from "./quickQuestions";
+import { SkillHint, useSkillPicker } from "./SkillPicker";
 import { useSendView } from "./threadAgent";
 
 /**
@@ -182,7 +183,13 @@ export function AgentComposer(props: {
 			getComposers().find((c) => c.clientId === id)?.agentThread;
 		writer.drafts.setNew(id, targetOf(span, carries), joined, props.lineTexts);
 	};
+	const skills = useSkillPicker({
+		text,
+		setText: (t) => setAgentComposerText(clientId, t),
+		box,
+	});
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			ask();
@@ -253,16 +260,25 @@ export function AgentComposer(props: {
 							</p>
 						)}
 						<QuickQuestionChips questions={SPAN_QUESTIONS} onPick={pick} />
-						<textarea
-							ref={box}
-							aria-label="Ask your agent"
-							placeholder="Ask your agent…"
-							rows={3}
-							value={text}
-							onChange={(e) => setAgentComposerText(clientId, e.target.value)}
-							onKeyDown={onKeyDown}
-							className="block max-h-96 min-h-16 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-						/>
+						<div className="relative min-w-0">
+							<textarea
+								ref={box}
+								aria-label="Ask your agent"
+								placeholder="Ask your agent…"
+								rows={3}
+								value={text}
+								onChange={(e) => setAgentComposerText(clientId, e.target.value)}
+								onKeyDown={onKeyDown}
+								{...skills.boxProps}
+								className="block max-h-96 min-h-16 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+							/>
+							<SkillHint
+								text={text}
+								hint={skills.placeholder}
+								className="rounded-md px-3 py-2 text-sm leading-normal"
+							/>
+							{skills.picker}
+						</div>
 						<div className="flex items-center justify-end gap-2">
 							<button
 								type="button"

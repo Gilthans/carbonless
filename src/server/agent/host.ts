@@ -8,6 +8,7 @@ import {
 	type AgentMessageRequest,
 	type AgentOrigin,
 	type AgentPostedRequest,
+	type AgentSkills,
 	type AgentSpanAnchor,
 	type AgentStatus,
 	type AgentThread,
@@ -110,6 +111,7 @@ import {
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
+import { skillList, skillsState } from "./skills.js";
 import {
 	type AgentThreadFold,
 	AgentThreadStore,
@@ -151,6 +153,7 @@ export type HostRunner = Pick<
 	| "fenced"
 	| "holdsAgent"
 	| "pastLimit"
+	| "skills"
 >;
 
 /** A joined session's token isn't (or is no longer) this review's (code unknown-token). */
@@ -633,16 +636,19 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
+		const { skills: _runnerSkills, ...rest0 } = base;
+		const joined = view.joined;
+		const via = view.via ?? "mcp";
+		const skills = this.skills();
 		const out: AgentStatus = {
-			...base,
+			...rest0,
 			...view,
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
+			...(skills ? { skills: skillsState(skills) } : {}),
 		};
-		const joined = view.joined;
 		if (!joined) return out;
 		const handed = this.join.handedOut();
-		const via = view.via ?? "mcp";
 		if (via === "acp") {
 			// crb's own agent: the page shows it as spawned (no `joined`,
 			// which means an invited session there), with its live activity.
@@ -694,6 +700,20 @@ export class AgentHost {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * The agent's skills (CAR-251): a spawned agent's from ACP (also before
+	 * its join), else what it reported with the `skills` tool; an invited
+	 * session's from its `skills` tool. Undefined with no agent.
+	 */
+	skills(): AgentSkills | undefined {
+		const { joined, via } = this.join.view();
+		if (joined && (via ?? "mcp") === "mcp") return this.join.skills();
+		const acp = this.runner.skills();
+		if (acp?.state === "listed" || !joined) return acp;
+		const told = this.join.skills();
+		return told?.state === "listed" ? told : acp;
 	}
 
 	/** `spawned` and `spawnedAt` while this review's spawn flag is set. */
@@ -1170,6 +1190,8 @@ export class AgentHost {
 	 */
 	async sessionNext(secret: string): Promise<SessionQuestion | null> {
 		await this.#token(secret);
+		// It says it's ready: no skills list by now reads as none.
+		this.join.nexted();
 		const { facts, viewer } = this.#facts();
 		const threads = await this.#joined(await this.store.read());
 		const handed = this.join.handedOut();
@@ -2008,6 +2030,20 @@ export class AgentHost {
 			const notice = headBaseNotice(unread);
 			return notice ? { ...out, notice: sanitizeThirdParty(notice) } : out;
 		});
+	}
+
+	/**
+	 * The joined session's skills (the `skills` tool, CAR-251), cleaned;
+	 * the list replaces its last one, in server memory only.
+	 */
+	async sessionSkills(
+		secret: string,
+		raw: unknown,
+	): Promise<{ ok: true; count: number }> {
+		await this.#token(secret);
+		const list = skillList(raw);
+		this.join.setSkills(list);
+		return { ok: true, count: list.skills.length };
 	}
 
 	/**

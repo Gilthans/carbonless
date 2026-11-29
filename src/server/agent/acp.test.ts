@@ -329,6 +329,56 @@ describe("AcpAgent", () => {
 		expect(methodsLogged()).toContain("session/cancel");
 	});
 
+	it("reports available commands sent before any turn", async () => {
+		scenario({ commands: [{ name: "rereview", description: "d" }] });
+		const got: unknown[] = [];
+		const listed = new Promise<void>((resolve) => {
+			void spawn({
+				onCommands: (c) => {
+					got.push(c);
+					resolve();
+				},
+			});
+		});
+		await listed;
+		expect(got).toEqual([[{ name: "rereview", description: "d" }]]);
+		expect(methodsLogged()).not.toContain("session/prompt");
+	});
+
+	it("reports a list sent between turns, once, and not as a turn's update", async () => {
+		scenario({
+			commandsLater: {
+				afterPrompt: 1,
+				commands: [{ name: "later", description: "d" }],
+			},
+		});
+		const got: unknown[] = [];
+		let arrived: () => void = () => {};
+		const later = new Promise<void>((r) => {
+			arrived = r;
+		});
+		const { agent, seen } = await spawn({
+			onCommands: (c) => {
+				got.push(c);
+				arrived();
+			},
+		});
+		await agent.prompt(text("one"));
+		await later;
+		expect(methodsLogged().filter((m) => m === "session/prompt")).toHaveLength(
+			1,
+		);
+		expect(got).toEqual([[{ name: "later", description: "d" }]]);
+		// The queued update drains into the next turn: still reported once.
+		await agent.prompt(text("two"));
+		expect(got).toHaveLength(1);
+		expect(
+			seen.updates.filter(
+				(u) => u.sessionUpdate === "available_commands_update",
+			),
+		).toEqual([]);
+	});
+
 	it("close kills the process", async () => {
 		scenario({ hold: ["prompt"] });
 		const { agent, seen } = await spawn();

@@ -174,6 +174,7 @@ describe("/mcp", () => {
 			"reply",
 			"review",
 			"reviews",
+			"skills",
 			"threads",
 		]);
 		for (const t of tools) expect(t.description).toEqual(expect.any(String));
@@ -1294,6 +1295,91 @@ describe("/mcp", () => {
 		// The token works like a joined session's.
 		const t = await call(right, "threads", { token: ok.value.token });
 		expect(t.error).toBe(false);
+	});
+
+	it("skills stores an invited session's list (CAR-251)", async () => {
+		const client = await connect();
+		const a = await join(client);
+		expect((await status()).skills).toEqual({ state: "pending" });
+		const r = await call(client, "skills", {
+			token: a.token,
+			skills: [
+				{ name: "rereview", description: "d" },
+				{ name: "/compact", description: "a built-in" },
+				{ name: "<b>x</b>", description: "markup" },
+			],
+		});
+		expect(r).toEqual({ error: false, value: { ok: true, count: 1 } });
+		const listed = (await status()).skills;
+		expect(listed).toEqual({
+			state: "listed",
+			rev: expect.any(String),
+			count: 1,
+		});
+		// The list is its own read, by the page once `/` is typed.
+		const read = await api("/agent/skills");
+		expect(read.statusCode, read.body).toBe(200);
+		expect(read.json()).toEqual({
+			state: "listed",
+			rev: (listed as { rev: string }).rev,
+			skills: [{ name: "rereview", description: "d" }],
+		});
+		// Asked by its revision: the list while current, else 409.
+		const rev = (listed as { rev: string }).rev;
+		expect(
+			(await api(`/agent/skills?rev=${encodeURIComponent(rev)}`)).json(),
+		).toMatchObject({ rev, skills: [{ name: "rereview" }] });
+		expect((await api("/agent/skills?rev=other")).statusCode).toBe(409);
+		// The list replaces the last one, under a new revision.
+		await call(client, "skills", { token: a.token, skills: [] });
+		const empty = (await status()).skills;
+		expect(empty).toMatchObject({ state: "listed", count: 0 });
+		expect((empty as { rev: string }).rev).not.toBe(
+			(listed as { rev: string }).rev,
+		);
+		expect((await api("/agent/skills")).json()).toMatchObject({
+			skills: [],
+		});
+		// Gone with the session.
+		await call(client, "detach", { token: a.token });
+		expect((await status()).skills).toBeUndefined();
+		expect((await api("/agent/skills")).json()).toEqual({
+			state: "unreported",
+		});
+		expect(
+			(await api(`/agent/skills?rev=${encodeURIComponent(rev)}`)).statusCode,
+		).toBe(409);
+	});
+
+	it("skills needs a valid token", async () => {
+		const client = await connect();
+		const fake = `${id}.${"A".repeat(43)}`;
+		const r = await call(client, "skills", {
+			token: fake,
+			skills: [{ name: "rereview", description: "d" }],
+		});
+		expect(r).toMatchObject({ error: true, value: { error: "unknown-token" } });
+		expect((await status()).skills).toBeUndefined();
+	});
+
+	it("attach tells an invited agent to report its skills, never a spawned one (its list comes over ACP)", async () => {
+		const client = await connect();
+		const a = await join(client);
+		expect(a.instructions).toContain("call skills once");
+		const agent = registry.peek(id)?.agent;
+		if (!agent) throw new Error("no agent");
+		const secret = "S".repeat(43);
+		const { request } = agent.join.admit(
+			{ name: "fake-acp", machine: "devbox", harness: "1.0.0" },
+			secret,
+		);
+		const spawned = await connectWith({ "X-Crb-Spawn": secret });
+		const ok = await call(spawned, "attach", {
+			review: link(),
+			name: "fake-acp",
+			request,
+		});
+		expect(ok.value.instructions).not.toMatch(/skills/);
 	});
 
 	it("a reviewer's message while the session answers still waits after its reply (Review focus 4)", async () => {
