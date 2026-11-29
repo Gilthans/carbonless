@@ -1,3 +1,4 @@
+import type { PrAttention } from "../../shared/attention.js";
 import type {
 	AnnotationOp,
 	Annotations,
@@ -8,7 +9,9 @@ import type {
 	RepoHome,
 } from "../../shared/home.js";
 import { join, shared, waitOn, workOf } from "../activity.js";
+import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
+import { GhError } from "../errors.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -18,26 +21,17 @@ import {
 	type StartedReview,
 	sameLogin,
 } from "./facts.js";
+import { hiddenReason, InboxStore, wokeOf } from "./inbox.js";
 import {
-	hiddenReason,
-	InboxStore,
-	waitHolds,
-	waitsOnViewer,
-	wokeOf,
-} from "./inbox.js";
-import {
+	DETAILS_MAX_AGE_MS,
+	fetchPrDetails,
 	fetchRepoPrs,
 	fetchViewerTeams,
 	type Known,
 	newCost,
 	type RefreshCost,
 } from "./prFacts.js";
-import {
-	RECENTLY_CLOSED_MS,
-	sectionOf,
-	turnOf,
-	turnWithWaiting,
-} from "./sections.js";
+import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
 
 /**
@@ -622,23 +616,18 @@ export class HomeService {
 		annotations: Annotations,
 		now: number,
 	): HomeRow | null {
-		const section = sectionOf(pr, viewer.login, this.#teams, started, now);
-		if (!section) return null;
-		const hidden = hiddenReason(annotations, pr, now, viewer.login);
-		// A wait overrides the turn while it holds, snoozed or not; one on
-		// the viewer ("me") always.
-		const w = annotations.waiting;
-		const waiting =
-			w &&
-			(waitsOnViewer(w, viewer.login) ||
-				waitHolds(annotations, pr, viewer.login))
-				? w
-				: undefined;
-		const turn = turnWithWaiting(
-			turnOf(pr, viewer.login, this.#teams),
-			waiting,
-			viewer.login,
-		);
+		const role = sectionOf(pr, viewer.login, this.#teams, started, now);
+		if (!role) return null;
+		const attention = foldAttention(pr);
+		// Your turn: an open PR whose set holds the viewer, whatever their
+		// role. A team holding it never puts it there (spec, "Teams").
+		const section =
+			pr.state === "OPEN" &&
+			viewer.login !== "" &&
+			attention.holders.some((h) => !h.team && sameLogin(h.login, viewer.login))
+				? "turn"
+				: role;
+		const hidden = hiddenReason(annotations, pr, now);
 		const reviewers = [
 			...pr.requested.users,
 			...pr.requested.teams,
@@ -654,7 +643,8 @@ export class HomeService {
 		);
 		const people: Record<string, Person> = {};
 		const logins = [
-			...(turn.kind === "people" ? turn.logins : []),
+			...attention.holders.map((h) => h.login),
+			...attention.reviewers.map((r) => r.login),
 			...reviewers,
 		];
 		for (const login of logins) {
@@ -692,15 +682,56 @@ export class HomeService {
 			checks: pr.checks,
 			decision: pr.decision,
 			unresolvedThreads: pr.unresolvedThreads,
-			turn,
+			attention,
 			reviewers,
 			people,
 			annotations,
 			hidden,
-			woke: wokeOf(annotations, pr, now, viewer.login),
+			woke: wokeOf(annotations, pr, now),
 			reviews,
 			openable: pr.state === "OPEN" || reviews.length > 0,
 		};
+	}
+
+	/**
+	 * One PR's attention set (the review page, a hand-off, the agent tools),
+	 * from facts read within DETAILS_MAX_AGE_MS, else read now and cached
+	 * as a refresh would cache them. Throws when GitHub can't be read or
+	 * doesn't know the PR.
+	 */
+	async attentionOf(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrAttention> {
+		const known = this.#repos
+			.get(`${owner}/${repo}`.toLowerCase())
+			?.facts.get(number);
+		if (known && this.#now() - known.readAt < DETAILS_MAX_AGE_MS) {
+			return foldAttention(known.facts);
+		}
+		return foldAttention(await this.#readPr(owner, repo, number));
+	}
+
+	/** Reads one PR's facts again now (after a hand-off), into the cache. */
+	async refreshPr(owner: string, repo: string, number: number): Promise<void> {
+		await this.#readPr(owner, repo, number);
+	}
+
+	async #readPr(owner: string, repo: string, number: number): Promise<PrFacts> {
+		const generation = this.#generation;
+		const readAt = this.#now();
+		const [facts] = await fetchPrDetails([{ owner, repo, number }]);
+		if (!facts) {
+			throw new GhError(`${owner}/${repo}#${number}: not found on GitHub`);
+		}
+		if (generation === this.#generation) {
+			this.#state(`${owner}/${repo}`.toLowerCase()).facts.set(number, {
+				facts,
+				readAt,
+			});
+		}
+		return facts;
 	}
 
 	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
@@ -871,7 +902,7 @@ export class HomeService {
 				for (const pr of list) {
 					out.set(
 						prSlug(pr),
-						hiddenReason(inbox.get(pr.number) ?? {}, pr, now, viewer.login),
+						hiddenReason(inbox.get(pr.number) ?? {}, pr, now),
 					);
 				}
 			}),
