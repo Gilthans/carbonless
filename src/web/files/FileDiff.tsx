@@ -83,7 +83,11 @@ import {
 	rendererPicks,
 	resolveRenderer,
 } from "./renderers";
-import { ImageView } from "./renderers/image/ImageView";
+import {
+	ImageParts,
+	type ImageState,
+	ViewBox,
+} from "./renderers/image/ImageView";
 import { keepPlace } from "./renderers/keepPlace";
 import type { ImageFile } from "./renderers/markdown/images";
 import {
@@ -742,6 +746,8 @@ export function FileDiff(props: {
 	// Rendered fell back to Text by itself (it can't show this document
 	// whole): its button says so until another pick.
 	const [renderFailed, setRenderFailed] = useState(false);
+	// The image view's state, for its box (ViewBox).
+	const [imageState, setImageState] = useState<ImageState>();
 	const [spentFindStep, setSpentFindStep] = useState(findStep);
 	// The image renderer reads no lines: its review rows and threads are
 	// DiffBody's, with the lines hidden. The Markdown one shows the lines'
@@ -1661,25 +1667,32 @@ export function FileDiff(props: {
 						files={props.files}
 					/>
 				) : linesHidden ? (
-					// The file's rows inside the image's view: its toolbar pins over
-					// them too (CAR-345).
-					<ImageView
-						file={file}
-						revision={revision}
-						from={props.since}
-						sideBySide={sideBySideOn}
-						view={viewSwitch(imageModes)}
+					<ViewBox
+						image={imageState}
+						top={
+							<ImageParts
+								file={file}
+								revision={revision}
+								from={props.since}
+								sideBySide={sideBySideOn}
+								view={viewSwitch(imageModes)}
+								onState={setImageState}
+							/>
+						}
 						below={body(true)}
 					/>
 				) : (
-					<>
-						{switchRow && (
-							<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
-								{viewSwitch(imageModes)}
-							</div>
-						)}
-						{body()}
-					</>
+					// The same box and slot as Image's: a switch keeps the rows.
+					<ViewBox
+						top={
+							switchRow && (
+								<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
+									{viewSwitch(imageModes)}
+								</div>
+							)
+						}
+						below={body()}
+					/>
 				))}
 		</section>
 	);

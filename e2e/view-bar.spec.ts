@@ -5,6 +5,7 @@ import {
 	fileSection,
 	marksReady,
 	openFiles,
+	tapFilesButton,
 	tapHeight,
 } from "./files-ui";
 import { expect, reviewPage, test } from "./fixtures";
@@ -241,8 +242,9 @@ const SMALL = "img/small.png";
 
 /**
  * Deep in the rows under a picture (a long file thread): the toolbar is
- * still pinned under the header, the picture scrolled away above it, and
- * the row read shows right under the toolbar.
+ * still pinned under the header, the picture scrolled away above it; and
+ * a Threads tab jump to the thread lands its card right under the
+ * toolbar, never under it.
  */
 async function pinnedOverRows(section: Locator, isMobile: boolean) {
 	const bubble = section.getByRole("button", {
@@ -262,8 +264,39 @@ async function pinnedOverRows(section: Locator, isMobile: boolean) {
 	expect(
 		await bottomOf(section.getByTestId("image-stage").first()),
 	).toBeLessThan(await bottomOf(bar(section)));
-	// The row read shows right under the toolbar (readAt: 2px under it).
-	expect(await topOf(deep)).toBeGreaterThan((await bottomOf(bar(section))) - 4);
+	// The app's own scroll to a target there: a Threads tab row jumps to
+	// the thread, its card's top above the screen now. It lands right
+	// under the toolbar, never under it.
+	const page = section.page();
+	const card = thread.first();
+	expect(await topOf(card)).toBeLessThan(0);
+	if (isMobile) {
+		await tapFilesButton(page);
+		await expect(page.getByRole("dialog", { name: "Files" })).toBeVisible();
+	}
+	await page
+		.getByRole("tablist", { name: "Sidebar" })
+		.getByRole("tab", { name: /^Threads/ })
+		.click();
+	await page
+		.getByRole("button", { name: new RegExp(`^${SMALL.replace(".", "\\.")},`) })
+		.click();
+	if (isMobile)
+		await expect(page.getByRole("dialog", { name: "Files" })).toBeHidden();
+	// Landed right under the toolbar (not under it, nor somewhere lower),
+	// the toolbar still pinned.
+	await expect
+		.poll(async () => {
+			const gap = (await topOf(card)) - (await bottomOf(bar(section)));
+			return gap >= -1 && gap < 40;
+		})
+		.toBe(true);
+	expect(
+		Math.abs((await topOf(bar(section))) - (await bottomOf(header(section)))),
+	).toBeLessThan(1.5);
+	expect(
+		await bottomOf(section.getByTestId("image-stage").first()),
+	).toBeLessThan(await bottomOf(bar(section)));
 	if (isMobile) await expectNoPageOverflow(section.page());
 }
 

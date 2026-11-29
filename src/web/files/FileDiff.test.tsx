@@ -2997,6 +2997,33 @@ describe("FileDiff: the renderer seam", () => {
 		expect(viewBarOver(row)).toBe(bar);
 	});
 
+	it("Image to Binary and back keeps the rows under the picture: a thread opened there stays open (CAR-345)", async () => {
+		const head = "h".repeat(40);
+		const t = {
+			...svgLineThread(head, "F1", "file"),
+			path: "img/logo.png",
+		} as DiffThreads["threads"][number];
+		const { user } = setup(png(), undefined, binaryHunks, "clusters", {
+			threads: { readId: "r", snapshotHead: head, threads: [t] },
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const bubble = () =>
+			screen.getByRole("button", { name: /^1 comment on this file/ });
+		await waitFor(() => expect(bubble()).toBeInTheDocument());
+		await user.click(bubble());
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+		const opened = bubble();
+		await pick(user, "Binary");
+		expect(shown()).toBe("binary");
+		// The same rows: the thread is still open, its bubble the same node.
+		expect(bubble()).toBe(opened);
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+		await pick(user, "Slider");
+		expect(shown()).toBe("image");
+		expect(bubble()).toBe(opened);
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+	});
+
 	it("picking Binary on a PNG renders today's binary rows and persists per path", async () => {
 		const { user, paths, posts } = setup(png(), undefined, binaryHunks);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));

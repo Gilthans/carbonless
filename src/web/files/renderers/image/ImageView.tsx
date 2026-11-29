@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { imageTypeOf, isImagePath } from "../../../../shared/imageTypes";
 import type { FileView } from "../../../../shared/types";
 import { blobUrl } from "../../../api";
@@ -13,12 +13,9 @@ import { type ImageSide, useImageSide } from "./useImageSide";
 
 /**
  * The image renderer's view (spec "Unified view", "Side-by-side view",
- * "Edge cases"), over `below`: `DiffBody linesHidden`, which keeps the
- * file's review rows and threads. Its toolbar (the view bar) pins over
- * its whole box, so those rows sit in it too: the bar stays in reach
- * while any of the file is on screen, and the stack's readers
- * (viewBar.ts) count it over them (CAR-345). It shows; it never writes a
- * review state.
+ * "Edge cases"): its parts (ImageParts) in a ViewBox over `below`,
+ * `DiffBody linesHidden`, which keeps the file's review rows and threads.
+ * It shows; it never writes a review state.
  *
  * - Two versions: one stage with a slider or a fade (unified), or two
  *   single views (side-by-side; stacked on a phone).
@@ -30,7 +27,54 @@ import { type ImageSide, useImageSide } from "./useImageSide";
  *   write; the new revision loads the image anew.
  * - Over the auto-load cap: a button loads it.
  */
-export function ImageView(props: {
+export function ImageView(props: ImageProps & { below?: ReactNode }) {
+	const [state, setState] = useState<ImageState>();
+	return (
+		<ViewBox
+			image={state}
+			top={<ImageParts {...props} onState={setState} />}
+			below={props.below}
+		/>
+	);
+}
+
+/** What the image view shows: its stage, a button, a fallback or stale. */
+export type ImageState =
+	| "stale"
+	| "fallback"
+	| "waiting-tap"
+	| "compare"
+	| "single";
+
+/**
+ * The box a file's view and its rows share (FileDiff), whichever renderer
+ * shows it: `top` (the view bar, or the image's toolbar and picture),
+ * then `below` (the file's rows, DiffBody). The view bar pins over this
+ * whole box, so it stays in reach while any of the file is on screen,
+ * the rows under a picture included, and the stack's readers (viewBar.ts)
+ * count it over them (CAR-345). One element type and slot for every
+ * renderer, so a switch (Image, Binary, Text) keeps the rows mounted: a
+ * thread opened under the picture stays open.
+ * `image`: the image view's state, when the image shows (stale: none).
+ */
+export function ViewBox(props: {
+	image?: ImageState | undefined;
+	top: ReactNode;
+	below: ReactNode;
+}) {
+	const shown = props.image !== undefined && props.image !== "stale";
+	return (
+		<div
+			data-testid={shown ? "image-view" : undefined}
+			data-image-state={shown ? props.image : undefined}
+		>
+			{props.top}
+			{props.below}
+		</div>
+	);
+}
+
+interface ImageProps {
 	file: FileView;
 	revision: string;
 	/** The since view's patch set: its interdiff's sides. */
@@ -42,12 +86,17 @@ export function ImageView(props: {
 	 * waiting for a tap, can't show, stale, shown): nothing moves.
 	 */
 	view?: ReactNode;
-	/** The file's rows under the image (DiffBody), in every state. */
-	below?: ReactNode;
-}) {
-	const { file, revision, from } = props;
+}
+
+/**
+ * The image view's toolbar and what shows under it, for a ViewBox; its
+ * state goes to `onState` (the box's attributes), before paint.
+ */
+export function ImageParts(
+	props: ImageProps & { onState: (state: ImageState | undefined) => void },
+) {
+	const { file, revision, from, onState } = props;
 	const view = props.view;
-	const below = props.below;
 	// An extension crb doesn't know, shown as Image: the server checks the bytes.
 	const sniff = !isImagePath(file.path);
 	// An SVG with no width or height has no size of its own (stage.ts).
@@ -102,26 +151,30 @@ export function ImageView(props: {
 	if (shownBefore) dims.push({ tone: "del", size: sizeOf(shownBefore) });
 	if (shownAfter) dims.push({ tone: "add", size: sizeOf(shownAfter) });
 
-	// One frame in every state, `below` always its third child: the rows
-	// under the picture stay mounted while it loads, fails or goes stale.
-	const frame = (
-		state: string | undefined,
-		toolbar: ReactNode,
-		content: ReactNode,
-	) => (
-		<div
-			data-testid={state === undefined ? undefined : "image-view"}
-			data-image-state={state}
-		>
+	const compare = shownBefore !== null && shownAfter !== null;
+	const state: ImageState = stale
+		? "stale"
+		: failed || present.length === 0
+			? "fallback"
+			: waiting.length > 0
+				? "waiting-tap"
+				: compare
+					? "compare"
+					: "single";
+	useLayoutEffect(() => {
+		onState(state);
+		return () => onState(undefined);
+	}, [state, onState]);
+	// The same two parts in every state: the box's rows stay put.
+	const frame = (toolbar: ReactNode, content: ReactNode) => (
+		<>
 			{toolbar}
 			{content}
-			{below}
-		</div>
+		</>
 	);
 
 	if (stale) {
 		return frame(
-			undefined,
 			view && <ImageToolbar view={view} dims={[]} bytes="" />,
 			<div className="border-line border-b p-3">
 				<p
@@ -136,7 +189,6 @@ export function ImageView(props: {
 
 	if (failed || present.length === 0) {
 		return frame(
-			"fallback",
 			<ImageToolbar
 				view={view}
 				dims={[]}
@@ -156,7 +208,6 @@ export function ImageView(props: {
 			(before.state === "waiting-tap" ? (oldBytes ?? 0) : 0) +
 			(after.state === "waiting-tap" ? (file.newSize ?? 0) : 0);
 		return frame(
-			"waiting-tap",
 			<ImageToolbar view={view} dims={[]} bytes={bytes} />,
 			<div className="flex justify-center p-3">
 				<button
@@ -173,7 +224,6 @@ export function ImageView(props: {
 		);
 	}
 
-	const compare = shownBefore !== null && shownAfter !== null;
 	const single = shownAfter ?? shownBefore;
 	const singleTone: Tone | undefined = once
 		? undefined
@@ -181,7 +231,6 @@ export function ImageView(props: {
 			? "add"
 			: "del";
 	return frame(
-		compare ? "compare" : "single",
 		<ImageToolbar
 			view={view}
 			dims={once ? dims.filter((d) => d.tone === "add") : dims}
