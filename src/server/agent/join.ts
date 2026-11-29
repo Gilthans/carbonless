@@ -10,12 +10,12 @@ import {
 import { join } from "node:path";
 import { monotonicFactory } from "ulid";
 import {
-	type AgentSkill,
 	type AgentSkills,
 	type AgentStatus,
 	JOIN,
 	type JoinIdentity,
 	type JoinLeave,
+	type SkillList,
 } from "../../shared/agent.js";
 import type { Holder, ReviewClaim } from "./claim.js";
 import { oneLine } from "./prompt.js";
@@ -122,7 +122,7 @@ interface Joined {
 	 */
 	spawned?: boolean;
 	/** Its skills, from the `skills` tool (CAR-251); a new session has none. */
-	skills?: AgentSkill[];
+	skills?: SkillList;
 	/** It has called `next`: with no list by then, it reports none. */
 	nexted?: boolean;
 }
@@ -563,8 +563,8 @@ export class JoinBroker {
 	}
 
 	/** The joined session's skills (the `skills` tool): replaces its last list. */
-	setSkills(skills: AgentSkill[]): void {
-		if (this.#joined) this.#joined.skills = skills;
+	setSkills(list: SkillList): void {
+		if (this.#joined) this.#joined.skills = list;
 	}
 
 	/** The joined session called `next`: it says it's ready (skills). */
@@ -579,7 +579,7 @@ export class JoinBroker {
 	skills(): AgentSkills | undefined {
 		const j = this.#joined;
 		if (!j) return undefined;
-		if (j.skills) return { state: "listed", skills: j.skills };
+		if (j.skills) return { state: "listed", ...j.skills };
 		return j.nexted ? { state: "unreported" } : { state: "pending" };
 	}
 

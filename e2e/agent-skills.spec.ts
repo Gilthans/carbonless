@@ -159,6 +159,7 @@ test("a thread conversation and an Ask agent box on a selection", async ({
 	page,
 	pr,
 	agentCrb,
+	acpLogPath,
 	isMobile,
 }) => {
 	await pr(fixture);
@@ -168,6 +169,13 @@ test("a thread conversation and an Ask agent box on a selection", async ({
 	await expect(card.getByTestId("agent-message-ai")).toHaveText("ok");
 	const reply = card.getByRole("textbox", { name: "Reply to your agent" });
 	await pickRereview(page, reply, isMobile);
+	await reply.pressSequentially("in this thread");
+	await card.getByTestId("agent-reply-ask").click();
+	await expect(card.getByTestId("agent-message-ai")).toHaveText([
+		"ok",
+		"Ran rereview.",
+	]);
+	expect(handed(acpLogPath)).toContain("/rereview in this thread");
 
 	await selectText(page, CALC, 3, 13, 18);
 	await bar(page).getByRole("button", { name: "Ask agent" }).click();
@@ -211,7 +219,9 @@ test("an agent that reports none", async ({ page, pr, agentCrb }) => {
 	await box.click();
 	await box.pressSequentially("/re");
 	await expect(picker(page)).toContainText("Fake Agent reports no skills");
-	await expect(picker(page)).toContainText("Enter sends /re as typed");
+	await expect(picker(page)).toContainText(
+		/(Ctrl|⌘)\+Enter sends \/re as typed/,
+	);
 });
 
 test("an unlisted name is sent as typed", async ({
@@ -227,7 +237,7 @@ test("an unlisted name is sent as typed", async ({
 	await box.click();
 	await box.pressSequentially("/rerevue");
 	await expect(picker(page)).toContainText("/rerevue isn't in the list");
-	await expect(picker(page)).toContainText("Enter sends it as typed");
+	await expect(picker(page)).toContainText(/(Ctrl|⌘)\+Enter sends it as typed/);
 	await box.pressSequentially(" x");
 	await expect(picker(page)).toHaveCount(0);
 	await sendDrawer(page, box, isMobile);

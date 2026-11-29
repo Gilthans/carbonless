@@ -187,7 +187,6 @@ export function AgentComposer(props: {
 		text,
 		setText: (t) => setAgentComposerText(clientId, t),
 		box,
-		send: ask,
 	});
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (skills.onKeyDown(e)) return;

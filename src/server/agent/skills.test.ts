@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { cleanSkills, HIDDEN_BUILTINS, SKILL_CAPS } from "./skills.js";
+import {
+	cleanSkills,
+	HIDDEN_BUILTINS,
+	SKILL_CAPS,
+	skillList,
+	skillsState,
+} from "./skills.js";
 
 describe("cleanSkills", () => {
 	it("keeps name, description and hint from an ACP list", () => {
@@ -35,6 +41,16 @@ describe("cleanSkills", () => {
 		]).map((s) => s.name);
 		expect(names).toEqual(["rereview"]);
 		expect(HIDDEN_BUILTINS.has("compact")).toBe(true);
+	});
+
+	it("keeps a built-in's name when the agent marks the skill the reviewer's own", () => {
+		expect(
+			cleanSkills([
+				{ name: "focus", description: "My focus pass (user)" },
+				{ name: "recap", description: "Recap the PR (project)" },
+				{ name: "compact", description: "Free up context" },
+			]).map((s) => s.name),
+		).toEqual(["focus", "recap"]);
 	});
 
 	it("drops built-ins whatever their case", () => {
@@ -80,13 +96,13 @@ describe("cleanSkills", () => {
 		]);
 	});
 
-	it("keeps the first of a duplicate name and at most 200", () => {
+	it("keeps the first of a duplicate name and at most 500", () => {
 		const many = Array.from({ length: 5000 }, (_, i) => ({
 			name: `s${i}`,
 			description: "",
 		}));
 		expect(cleanSkills(many)).toHaveLength(SKILL_CAPS.count);
-		expect(SKILL_CAPS.count).toBe(200);
+		expect(SKILL_CAPS.count).toBe(500);
 		expect(
 			cleanSkills([
 				{ name: "Rereview", description: "first" },
@@ -98,17 +114,31 @@ describe("cleanSkills", () => {
 	it("counts the cap after built-ins are dropped", () => {
 		const list = [
 			...[...HIDDEN_BUILTINS].map((name) => ({ name, description: "" })),
-			...Array.from({ length: 200 }, (_, i) => ({
+			...Array.from({ length: SKILL_CAPS.count }, (_, i) => ({
 				name: `s${i}`,
 				description: "",
 			})),
 		];
-		expect(cleanSkills(list)).toHaveLength(200);
+		expect(cleanSkills(list)).toHaveLength(SKILL_CAPS.count);
 	});
 
 	it("never throws", () => {
 		for (const raw of [null, undefined, {}, "x", [1, null], [[]], 5]) {
 			expect(cleanSkills(raw)).toEqual([]);
 		}
+	});
+});
+
+describe("skillList and skillsState", () => {
+	it("a list's revision moves with the list, and the status carries only its size", () => {
+		const a = skillList([{ name: "a", description: "d" }]);
+		expect(skillList([{ name: "a", description: "d" }]).rev).toBe(a.rev);
+		expect(skillList([{ name: "b", description: "d" }]).rev).not.toBe(a.rev);
+		expect(skillsState({ state: "listed", ...a })).toEqual({
+			state: "listed",
+			rev: a.rev,
+			count: 1,
+		});
+		expect(skillsState({ state: "pending" })).toEqual({ state: "pending" });
 	});
 });

@@ -511,7 +511,7 @@ function Composer(props: {
 		}
 		setText("");
 	};
-	const skills = useSkillPicker({ text, setText, box, send });
+	const skills = useSkillPicker({ text, setText, box });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {

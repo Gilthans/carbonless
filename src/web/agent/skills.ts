@@ -1,5 +1,6 @@
 import {
 	type AgentSkill,
+	type AgentSkills,
 	type AgentStatus,
 	SKILL_NAME,
 } from "../../shared/agent";
@@ -63,19 +64,35 @@ export type PickerState =
 	| { kind: "loading" }
 	| { kind: "list"; skills: AgentSkill[] }
 	| { kind: "none"; agent: string }
-	| { kind: "nolist" };
+	| { kind: "nolist" }
+	| { kind: "error" };
 
 /**
- * The picker's state from the agent's status: loading until the status
- * is in and while the agent may still report; none once it listed no
- * skills; nolist when it reported none, or no agent is there.
+ * The picker's state from the agent's status and the list's own read
+ * (CAR-251): loading while either is on its way, or while the agent may
+ * still report; none once it listed no skills; nolist when it reported
+ * none, or no agent is there; error when a read failed (principle 8:
+ * never the spinner, never empty).
  */
-export function pickerState(status: AgentStatus | undefined): PickerState {
-	const skills = status?.skills;
-	if (!status || skills?.state === "pending") return { kind: "loading" };
+export function pickerState(
+	status: AgentStatus | undefined,
+	read: {
+		statusError?: boolean;
+		list?: AgentSkills;
+		listError?: boolean;
+	} = {},
+): PickerState {
+	if (!status)
+		return read.statusError ? { kind: "error" } : { kind: "loading" };
+	const skills = status.skills;
 	if (!skills || skills.state === "unreported") return { kind: "nolist" };
-	if (skills.skills.length === 0) {
-		return { kind: "none", agent: status.agent?.name || "Your agent" };
-	}
-	return { kind: "list", skills: skills.skills };
+	if (skills.state === "pending") return { kind: "loading" };
+	const agent = status.agent?.name || "Your agent";
+	if (skills.count === 0) return { kind: "none", agent };
+	const list = read.list;
+	if (!list) return read.listError ? { kind: "error" } : { kind: "loading" };
+	if (list.state === "pending") return { kind: "loading" };
+	if (list.state === "unreported") return { kind: "nolist" };
+	if (list.skills.length === 0) return { kind: "none", agent };
+	return { kind: "list", skills: list.skills };
 }

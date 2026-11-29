@@ -396,6 +396,15 @@ describe("AgentThreadCard", () => {
 		expect(human.textContent).toBe("hi /x");
 		cleanup();
 
+		show(said("/rereview <b>x</b>"), status());
+		human = screen.getByTestId("agent-message-human");
+		expect(within(human).getByTestId("skill-pill").textContent).toBe(
+			"/rereview",
+		);
+		expect(human.querySelector("b")).toBeNull();
+		expect(human.textContent).toBe("/rereview <b>x</b>");
+		cleanup();
+
 		show(said("/<b>x</b>"), status());
 		human = screen.getByTestId("agent-message-human");
 		expect(within(human).queryByTestId("skill-pill")).toBeNull();

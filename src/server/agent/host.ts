@@ -8,6 +8,7 @@ import {
 	type AgentMessageRequest,
 	type AgentOrigin,
 	type AgentPostedRequest,
+	type AgentSkills,
 	type AgentSpanAnchor,
 	type AgentStatus,
 	type AgentThread,
@@ -110,7 +111,7 @@ import {
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
-import { cleanSkills } from "./skills.js";
+import { skillList, skillsState } from "./skills.js";
 import {
 	type AgentThreadFold,
 	AgentThreadStore,
@@ -152,6 +153,7 @@ export type HostRunner = Pick<
 	| "fenced"
 	| "holdsAgent"
 	| "pastLimit"
+	| "skills"
 >;
 
 /** A joined session's token isn't (or is no longer) this review's (code unknown-token). */
@@ -634,18 +636,16 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
-		const { skills: acpSkills, ...rest0 } = base;
+		const { skills: _runnerSkills, ...rest0 } = base;
 		const joined = view.joined;
 		const via = view.via ?? "mcp";
-		// A spawned agent's list from ACP (also before its join), an invited
-		// session's from its `skills` tool (CAR-251).
-		const skills = joined && via === "mcp" ? this.join.skills() : acpSkills;
+		const skills = this.skills();
 		const out: AgentStatus = {
 			...rest0,
 			...view,
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
-			...(skills ? { skills } : {}),
+			...(skills ? { skills: skillsState(skills) } : {}),
 		};
 		if (!joined) return out;
 		const handed = this.join.handedOut();
@@ -700,6 +700,20 @@ export class AgentHost {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * The agent's skills (CAR-251): a spawned agent's from ACP (also before
+	 * its join), else what it reported with the `skills` tool; an invited
+	 * session's from its `skills` tool. Undefined with no agent.
+	 */
+	skills(): AgentSkills | undefined {
+		const { joined, via } = this.join.view();
+		if (joined && (via ?? "mcp") === "mcp") return this.join.skills();
+		const acp = this.runner.skills();
+		if (acp?.state === "listed" || !joined) return acp;
+		const told = this.join.skills();
+		return told?.state === "listed" ? told : acp;
 	}
 
 	/** `spawned` and `spawnedAt` while this review's spawn flag is set. */
@@ -2027,9 +2041,9 @@ export class AgentHost {
 		raw: unknown,
 	): Promise<{ ok: true; count: number }> {
 		await this.#token(secret);
-		const skills = cleanSkills(raw);
-		this.join.setSkills(skills);
-		return { ok: true, count: skills.length };
+		const list = skillList(raw);
+		this.join.setSkills(list);
+		return { ok: true, count: list.skills.length };
 	}
 
 	/**

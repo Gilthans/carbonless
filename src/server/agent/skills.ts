@@ -1,4 +1,11 @@
-import { type AgentSkill, SKILL_NAME } from "../../shared/agent.js";
+import { createHash } from "node:crypto";
+import {
+	type AgentSkill,
+	type AgentSkills,
+	type AgentSkillsState,
+	SKILL_NAME,
+	type SkillList,
+} from "../../shared/agent.js";
 import { oneLine } from "./prompt.js";
 
 /**
@@ -88,7 +95,7 @@ export const SKILL_CAPS = {
 	name: 64,
 	description: 200,
 	hint: 120,
-	count: 200,
+	count: 500,
 } as const;
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -100,10 +107,19 @@ const text = (v: unknown, max: number): string =>
 	typeof v === "string" ? oneLine(v, max) : "";
 
 /**
+ * Claude Code marks the reviewer's own skills by where they live, at the
+ * description's end ("(user)", "(project)"): one named like a built-in is
+ * still theirs, and shown.
+ */
+const ownSkill = (description: unknown): boolean =>
+	typeof description === "string" && /\((user|project)\)\s*$/.test(description);
+
+/**
  * An agent's list, cleaned: entries without a one-token name, built-ins
  * and later duplicates (case-insensitive) dropped, a leading `/` taken
  * off, description and hint made one line and capped, at most
- * SKILL_CAPS.count. Takes ACP's shape (`input.hint`) and the skills
+ * SKILL_CAPS.count (the agent's order kept: Claude Code lists the
+ * reviewer's own skills first, so a cut drops plugins' and built-ins'). Takes ACP's shape (`input.hint`) and the skills
  * tool's (`hint`). Never throws: anything else gives [].
  */
 export function cleanSkills(raw: unknown): AgentSkill[] {
@@ -117,7 +133,8 @@ export function cleanSkills(raw: unknown): AgentSkill[] {
 		const name = r.name.startsWith("/") ? r.name.slice(1) : r.name;
 		if (name.length > SKILL_CAPS.name || !SKILL_NAME.test(name)) continue;
 		const key = name.toLowerCase();
-		if (HIDDEN_BUILTINS.has(key) || seen.has(key)) continue;
+		if (seen.has(key)) continue;
+		if (HIDDEN_BUILTINS.has(key) && !ownSkill(r.description)) continue;
 		seen.add(key);
 		const hint = text(record(r.input)?.hint ?? r.hint, SKILL_CAPS.hint);
 		out.push({
@@ -127,4 +144,21 @@ export function cleanSkills(raw: unknown): AgentSkill[] {
 		});
 	}
 	return out;
+}
+
+/** `raw` cleaned (cleanSkills), with its revision. */
+export function skillList(raw: unknown): SkillList {
+	const skills = cleanSkills(raw);
+	const rev = createHash("sha256")
+		.update(JSON.stringify(skills))
+		.digest("base64url")
+		.slice(0, 16);
+	return { skills, rev };
+}
+
+/** What the status carries of `s`: its state, and a list's revision and size. */
+export function skillsState(s: AgentSkills): AgentSkillsState {
+	return s.state === "listed"
+		? { state: "listed", rev: s.rev, count: s.skills.length }
+		: s;
 }

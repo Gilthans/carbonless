@@ -1310,16 +1310,36 @@ describe("/mcp", () => {
 			],
 		});
 		expect(r).toEqual({ error: false, value: { ok: true, count: 1 } });
-		expect((await status()).skills).toEqual({
+		const listed = (await status()).skills;
+		expect(listed).toEqual({
 			state: "listed",
+			rev: expect.any(String),
+			count: 1,
+		});
+		// The list is its own read, by the page once `/` is typed.
+		const read = await api("/agent/skills");
+		expect(read.statusCode, read.body).toBe(200);
+		expect(read.json()).toEqual({
+			state: "listed",
+			rev: (listed as { rev: string }).rev,
 			skills: [{ name: "rereview", description: "d" }],
 		});
-		// The list replaces the last one.
+		// The list replaces the last one, under a new revision.
 		await call(client, "skills", { token: a.token, skills: [] });
-		expect((await status()).skills).toEqual({ state: "listed", skills: [] });
+		const empty = (await status()).skills;
+		expect(empty).toMatchObject({ state: "listed", count: 0 });
+		expect((empty as { rev: string }).rev).not.toBe(
+			(listed as { rev: string }).rev,
+		);
+		expect((await api("/agent/skills")).json()).toMatchObject({
+			skills: [],
+		});
 		// Gone with the session.
 		await call(client, "detach", { token: a.token });
 		expect((await status()).skills).toBeUndefined();
+		expect((await api("/agent/skills")).json()).toEqual({
+			state: "unreported",
+		});
 	});
 
 	it("skills needs a valid token", async () => {
@@ -1333,7 +1353,7 @@ describe("/mcp", () => {
 		expect((await status()).skills).toBeUndefined();
 	});
 
-	it("attach tells the agent to report its skills", async () => {
+	it("attach tells an invited agent to report its skills, never a spawned one (its list comes over ACP)", async () => {
 		const client = await connect();
 		const a = await join(client);
 		expect(a.instructions).toContain("call skills once");
@@ -1350,7 +1370,7 @@ describe("/mcp", () => {
 			name: "fake-acp",
 			request,
 		});
-		expect(ok.value.instructions).toContain("call skills once");
+		expect(ok.value.instructions).not.toMatch(/skills/);
 	});
 
 	it("a reviewer's message while the session answers still waits after its reply (Review focus 4)", async () => {

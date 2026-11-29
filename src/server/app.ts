@@ -18,6 +18,7 @@ import {
 	type AgentConfig,
 	type AgentMessageRequest,
 	type AgentPostedRequest,
+	type AgentSkills,
 	type AgentView,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
@@ -1127,6 +1128,13 @@ export async function buildApp(
 			});
 			// The reviewer's own agent (review buddy): status, private threads.
 			review.get("/agent", (request) => agentOf(request).status());
+			// The agent's own skills (CAR-251): the list the status names by
+			// its revision, read once the reviewer types `/`.
+			review.get(
+				"/agent/skills",
+				(request): AgentSkills =>
+					agentOf(request).skills() ?? { state: "unreported" },
+			);
 			review.get("/agent/threads", async (request) => ({
 				threads: await agentOf(request).threads(),
 			}));

@@ -1,14 +1,24 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type KeyboardEvent, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
-import type { AgentSkills, AgentStatus } from "../../shared/agent";
+import type {
+	AgentSkills,
+	AgentSkillsState,
+	AgentStatus,
+} from "../../shared/agent";
 import { SkillHint, useSkillPicker } from "./SkillPicker";
 
-const status = (skills?: AgentSkills): AgentStatus => ({
+const status = (skills?: AgentSkillsState): AgentStatus => ({
 	state: "ready",
 	configured: true,
 	agent: { name: "Claude Code", version: "1" },
@@ -18,8 +28,9 @@ const status = (skills?: AgentSkills): AgentStatus => ({
 	...(skills ? { skills } : {}),
 });
 
-const LISTED: AgentSkills = {
+const LIST: AgentSkills = {
 	state: "listed",
+	rev: "r1",
 	skills: [
 		{ name: "review-security", description: "Injection, auth, secrets" },
 		{
@@ -30,6 +41,14 @@ const LISTED: AgentSkills = {
 		{ name: "prerelease", description: "Check the release" },
 	],
 };
+/** What the status says of LIST. */
+const LISTED: AgentSkillsState = { state: "listed", rev: "r1", count: 3 };
+/** A status naming a list, and that list's own read. */
+const listing = (list: AgentSkills & { state: "listed" }) =>
+	[
+		json(status({ state: "listed", rev: list.rev, count: list.skills.length })),
+		json(list),
+	] as const;
 
 let sent: string[];
 let parentEsc: number;
@@ -42,7 +61,7 @@ function Box() {
 		sent.push(text);
 		setText("");
 	};
-	const skills = useSkillPicker({ text, setText, box, send });
+	const skills = useSkillPicker({ text, setText, box });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -78,8 +97,21 @@ function Box() {
 	);
 }
 
-function renderBox(answer: () => Promise<Response>) {
-	vi.stubGlobal("fetch", vi.fn(answer));
+let reads: string[];
+/** The box, its status read answered by `answer` and its list read by `list`. */
+function renderBox(
+	answer: () => Promise<Response>,
+	list: () => Promise<Response> = json(LIST),
+) {
+	reads = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string) => {
+			const skills = String(url).endsWith("/agent/skills");
+			reads.push(skills ? "skills" : "status");
+			return skills ? list() : answer();
+		}),
+	);
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -90,8 +122,9 @@ function renderBox(answer: () => Promise<Response>) {
 	);
 	return screen.getByRole("textbox", { name: "Ask agent" });
 }
-const json = (body: unknown) => async () =>
-	new Response(JSON.stringify(body), { status: 200 });
+function json(body: unknown, code = 200) {
+	return async () => new Response(JSON.stringify(body), { status: code });
+}
 
 beforeEach(() => {
 	sent = [];
@@ -213,7 +246,31 @@ describe("useSkillPicker", () => {
 		});
 	});
 
-	it("pending: loading with aria-busy, and the line under it", async () => {
+	it("loading while the list's own read is out, never an empty list; read once, not on every status", async () => {
+		const held = heldJson();
+		const box = renderBox(json(status(LISTED)), () => held.response);
+		const user = userEvent.setup();
+		// Nothing is read until a message starts with /.
+		await user.type(box, "x");
+		expect(reads).toEqual([]);
+		await user.clear(box);
+		await user.type(box, "/re");
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading skills" }),
+			empty: [
+				() => screen.queryByText(/reports no skills/),
+				() => screen.queryByText(/isn't in the list/),
+				() => screen.queryByRole("listbox"),
+			],
+			release: () => held.release(LIST),
+			result: () => screen.queryByRole("listbox"),
+		});
+		await user.type(box, "r");
+		await screen.findByRole("listbox");
+		expect(reads.filter((r) => r === "skills")).toEqual(["skills"]);
+	});
+
+	it("pending: loading with aria-busy, and the line under it; the list isn't read", async () => {
 		const box = renderBox(json(status({ state: "pending" })));
 		const user = userEvent.setup();
 		await user.type(box, "/re");
@@ -222,18 +279,25 @@ describe("useSkillPicker", () => {
 			"aria-busy",
 			"true",
 		);
-		expect(screen.getByText("Enter sends /re as typed")).toBeInTheDocument();
+		expect(
+			screen.getByText("Ctrl+Enter sends /re as typed"),
+		).toBeInTheDocument();
 		expect(screen.queryByText(/reports no skills/)).toBeNull();
+		expect(reads).not.toContain("skills");
 	});
 
-	it("the three non-list states", async () => {
+	it("the three non-list states; plain Enter never sends in them", async () => {
 		const user = userEvent.setup();
-		let box = renderBox(json(status({ state: "listed", skills: [] })));
+		let box = renderBox(json(status({ state: "listed", rev: "r0", count: 0 })));
 		await user.type(box, "/re");
 		expect(
 			await screen.findByText("Claude Code reports no skills"),
 		).toBeInTheDocument();
-		expect(screen.getByText("Enter sends /re as typed")).toBeInTheDocument();
+		expect(
+			screen.getByText("Ctrl+Enter sends /re as typed"),
+		).toBeInTheDocument();
+		await user.keyboard("{Enter}");
+		expect(sent).toEqual([]);
 		cleanup();
 
 		box = renderBox(json(status({ state: "unreported" })));
@@ -241,7 +305,9 @@ describe("useSkillPicker", () => {
 		expect(
 			await screen.findByText("/rerevue isn't in the list"),
 		).toBeInTheDocument();
-		expect(screen.getByText("Enter sends it as typed")).toBeInTheDocument();
+		expect(
+			screen.getByText("Ctrl+Enter sends it as typed"),
+		).toBeInTheDocument();
 		cleanup();
 
 		box = renderBox(json(status(LISTED)));
@@ -249,26 +315,95 @@ describe("useSkillPicker", () => {
 		expect(
 			await screen.findByText("/zz isn't in the list"),
 		).toBeInTheDocument();
-		expect(screen.getByText("Enter sends it as typed")).toBeInTheDocument();
-		// As it says: Enter sends what's typed.
+		expect(
+			screen.getByText("Ctrl+Enter sends it as typed"),
+		).toBeInTheDocument();
+		// Enter is the box's own: a new line, nothing sent.
 		await user.keyboard("{Enter}");
-		expect(sent).toEqual(["/zz"]);
+		expect(sent).toEqual([]);
+		expect(box).toHaveValue("/zz\n");
+		// Ctrl+Enter sends what's typed, as the line says.
+		await user.keyboard("{Control>}{Enter}{/Control}");
+		expect(sent).toEqual(["/zz\n"]);
+	});
+
+	it("plain Enter while loading never sends", async () => {
+		const held = heldJson();
+		const box = renderBox(() => held.response);
+		const user = userEvent.setup();
+		await user.type(box, "/rer");
+		await screen.findByRole("status", { name: "Loading skills" });
+		await user.keyboard("{Enter}");
+		expect(sent).toEqual([]);
+		held.release(status(LISTED));
+	});
+
+	it("a failed read is an error: not the spinner, not empty", async () => {
+		const user = userEvent.setup();
+		let box = renderBox(json({ error: "boom" }, 500));
+		await user.type(box, "/re");
+		expect(
+			await screen.findByText("Couldn't read the skills"),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("status", { name: "Loading skills" })).toBeNull();
+		expect(
+			screen.queryByText(/reports no skills|isn't in the list/),
+		).toBeNull();
+		expect(
+			screen.getByText("Ctrl+Enter sends /re as typed"),
+		).toBeInTheDocument();
+		cleanup();
+
+		box = renderBox(json(status(LISTED)), json({ error: "boom" }, 500));
+		await user.type(box, "/re");
+		expect(
+			await screen.findByText("Couldn't read the skills"),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("status", { name: "Loading skills" })).toBeNull();
+	});
+
+	it("the box is a combobox over the picker, in every state", async () => {
+		const held = heldJson();
+		const box = renderBox(() => held.response);
+		const user = userEvent.setup();
+		expect(box).toHaveAttribute("aria-expanded", "false");
+		expect(box).toHaveAttribute("aria-autocomplete", "list");
+		await user.type(box, "/re");
+		await screen.findByRole("status", { name: "Loading skills" });
+		expect(box).toHaveAttribute("aria-expanded", "true");
+		const controls = box.getAttribute("aria-controls");
+		expect(controls && document.getElementById(controls)).toBe(
+			screen.getByTestId("skill-picker"),
+		);
+		expect(box).not.toHaveAttribute("aria-activedescendant");
+		held.release(status(LISTED));
+		const row = (await screen.findAllByRole("option"))[0];
+		expect(box.getAttribute("aria-activedescendant")).toBe(row?.id);
+	});
+
+	it("an IME's Enter (keyCode 229) never picks", async () => {
+		const box = renderBox(json(status(LISTED)));
+		const user = userEvent.setup();
+		await user.type(box, "/rer");
+		await screen.findByRole("listbox");
+		fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+		expect(box).toHaveValue("/rer");
+		expect(screen.getByRole("listbox")).toBeInTheDocument();
 	});
 
 	it("agent text is plain text", async () => {
 		const box = renderBox(
-			json(
-				status({
-					state: "listed",
-					skills: [
-						{
-							name: "evil",
-							description: "<img src=x onerror=alert(1)>",
-							hint: "<b>hint</b>",
-						},
-					],
-				}),
-			),
+			...listing({
+				state: "listed",
+				rev: "evil",
+				skills: [
+					{
+						name: "evil",
+						description: "<img src=x onerror=alert(1)>",
+						hint: "<b>hint</b>",
+					},
+				],
+			}),
 		);
 		const user = userEvent.setup();
 		await user.type(box, "/ev");

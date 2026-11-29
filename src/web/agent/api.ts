@@ -3,7 +3,11 @@
  * visible), its threads, and the writes that ask, reply, resolve and stop.
  * The config routes are machine-wide, not the review's.
  */
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	queryOptions,
+	useQuery,
+} from "@tanstack/react-query";
 import {
 	useEffect,
 	useMemo,
@@ -21,6 +25,7 @@ import {
 	type AgentResolvedRequest,
 	type AgentSeenRequest,
 	type AgentSetupDone,
+	type AgentSkills,
 	type AgentStatus,
 	type AgentThread,
 	type OpenAgentThreadRequest,
@@ -58,6 +63,20 @@ export function useAgentOn(): boolean {
 }
 
 const fetchAgentStatus = () => review<AgentStatus>("agent");
+
+/**
+ * The agent's skills (CAR-251), by the revision the status names: read
+ * when the reviewer types `/`, again only when the revision moves (the
+ * last list shows meanwhile).
+ */
+export const agentSkillsQuery = (rev: string) =>
+	queryOptions({
+		queryKey: ["agentSkills", rev],
+		queryFn: () => review<AgentSkills>("agent/skills"),
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+		placeholderData: keepPreviousData,
+	});
 
 /** While the agent starts or answers: often enough for its text to stream. */
 export const AGENT_BUSY_POLL_MS = 1000;

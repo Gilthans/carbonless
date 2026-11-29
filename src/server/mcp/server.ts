@@ -100,7 +100,10 @@ class ToolError extends Error {
 	}
 }
 
-/** attach's instructions: report the agent's skills (CAR-251). */
+/**
+ * An invited session's attach instructions: report its skills (CAR-251).
+ * A spawned agent's come over ACP: it is never asked.
+ */
 const SKILLS_STEP =
 	"Then call skills once with your skills (name, description, input hint).";
 
@@ -354,7 +357,7 @@ export function createMcpServer(
 						return {
 							state: "approved",
 							preamble: JOINED_PREAMBLE,
-							instructions: `You are this review's buddy now. ${SKILLS_STEP} Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 							token,
 							waiting,
 							review,
@@ -570,7 +573,7 @@ export function createMcpServer(
 		"skills",
 		{
 			description:
-				"Report your skills to the reviewer (each: name, a one-line description, an optional hint of what to type after it): they pick one by typing / in an agent box, and the message then starts with /name. Call it once after attach, and again when your skills change: the list replaces the last one. Only skills that act on the review's context; not your harness's own commands (e.g. clear, compact, model).",
+				"Report your skills to the reviewer (each: name, a one-line description, an optional hint of what to type after it): they pick one by typing / in an agent box, and the message then starts with /name. Call it once after attach, and again when your skills change: the list replaces the last one. All your skills; not your harness's own commands (e.g. clear, compact, model).",
 			inputSchema: {
 				...TOKEN,
 				skills: z

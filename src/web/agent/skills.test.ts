@@ -86,19 +86,29 @@ describe("pickerState", () => {
 	});
 	it("one state per answer", () => {
 		expect(pickerState(undefined)).toEqual({ kind: "loading" });
+		expect(pickerState(undefined, { statusError: true })).toEqual({
+			kind: "error",
+		});
 		expect(pickerState(status({ skills: { state: "pending" } }))).toEqual({
 			kind: "loading",
 		});
 		expect(
-			pickerState(status({ skills: { state: "listed", skills: [] } })),
+			pickerState(status({ skills: { state: "listed", rev: "r", count: 0 } })),
 		).toEqual({ kind: "none", agent: "Claude Code" });
 		expect(pickerState(status({ skills: { state: "unreported" } }))).toEqual({
 			kind: "nolist",
 		});
 		expect(pickerState(status({}))).toEqual({ kind: "nolist" });
+		const listed = status({ skills: { state: "listed", rev: "r", count: 1 } });
+		// The list's own read: loading while out, an error when it failed.
+		expect(pickerState(listed)).toEqual({ kind: "loading" });
+		expect(pickerState(listed, { listError: true })).toEqual({ kind: "error" });
 		const skills = [skill("rereview")];
 		expect(
-			pickerState(status({ skills: { state: "listed", skills } })),
+			pickerState(listed, { list: { state: "listed", rev: "r", skills } }),
 		).toEqual({ kind: "list", skills });
+		expect(
+			pickerState(listed, { list: { state: "listed", rev: "r", skills: [] } }),
+		).toEqual({ kind: "none", agent: "Claude Code" });
 	});
 });

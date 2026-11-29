@@ -679,6 +679,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
 			pastLimit: vi.fn(() => false),
+			skills: () => undefined,
 		};
 		acpSeen = undefined;
 		prFiles = ["a.txt"];
@@ -1361,7 +1362,11 @@ describe("AgentHost with a session joined through MCP", () => {
 			// It called next with no list: it reports none.
 			expect((await host.status()).skills).toEqual({ state: "unreported" });
 			await host.sessionSkills(token, [{ name: "rereview", description: "d" }]);
-			expect((await host.status()).skills).toEqual({
+			expect((await host.status()).skills).toMatchObject({
+				state: "listed",
+				count: 1,
+			});
+			expect(host.skills()).toMatchObject({
 				state: "listed",
 				skills: [{ name: "rereview", description: "d" }],
 			});

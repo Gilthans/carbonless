@@ -1113,12 +1113,15 @@ of its own.
 
 The list comes from the agent: a spawned agent's ACP
 `available_commands_update` (read whenever it arrives, between turns
-too), an invited agent's `skills` MCP tool (attach's instructions ask
-for it). crb keeps the newest list per agent session in server memory
-only, never in git or on disk, cleaned: one-token names, one-line capped
-descriptions and hints, a bounded count, shown as plain text. A new
-process or a new joined session starts with no list, never the last
-one's.
+too; it is never asked for the `skills` tool), an invited agent's
+`skills` MCP tool (attach's instructions ask for all its skills, no
+filtering by context). crb keeps the newest list per agent session in
+server memory only, never in git or on disk, cleaned: one-token names,
+one-line capped descriptions and hints, a bounded count, shown as plain
+text. A new process or a new joined session starts with no list, never
+the last one's. The agent's status carries only the list's state, size
+and revision; the page reads the list itself (`GET agent/skills`) when
+`/` is first typed, and again only when the revision moves.
 
 A skill call is an ordinary message: `/name` and the text after it go to
 the agent through `next` with the envelope that box always sends, for
@@ -1128,19 +1131,23 @@ sent message shows the `/name` as a pill.
 
 The harness's own commands (`/clear`, `/compact`, `/model`…) are hidden
 from the picker, from one list (`HIDDEN_BUILTINS`,
-`src/server/agent/skills.ts`). One typed anyway goes as plain text like
+`src/server/agent/skills.ts`), unless the agent marks the skill as the
+reviewer's own (Claude Code's "(user)" or "(project)"). One typed anyway goes as plain text like
 any message, so it can't act on the agent's session. A `/name` that
 isn't on the list is still sent as typed: an incomplete list never
 blocks.
 
 The picker floats above the box and moves nothing; arrows move, Enter or
-Tab inserts `/name `, Esc closes it alone, a tap inserts, Ctrl/Cmd+Enter
-still sends. Three states besides the list, each distinct (principle 8):
-"Loading skills" with a spinner while the agent may still report (a
-spawned agent until its first turn ends, an invited one until its first
-`next`); "<agent> reports no skills" once it listed none; "/<typed>
-isn't in the list" for no match or no list at all. Each says Enter sends
-what's typed, and it does.
+Tab inserts `/name `, Esc closes it alone, a tap inserts. The picker
+never sends: plain Enter is the box's own (a new line) whenever there is
+no row to insert, and only Ctrl/Cmd+Enter (or the box's button) sends,
+as the boxes always did. Four states besides the list, each distinct
+(principle 8): "Loading skills" with a spinner while the agent may still
+report (a spawned agent until its first turn ends, an invited one until
+its first `next`) or while the list's read is out; "<agent> reports no
+skills" once it listed none; "/<typed> isn't in the list" for no match
+or no list at all; "Couldn't read the skills" when a read failed. Each
+says Ctrl+Enter (⌘ on a Mac) sends what's typed.
 
 ## Release notes never gate an update
 

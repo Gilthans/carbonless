@@ -1255,7 +1255,7 @@ function AgentReplyBox(props: { thread: string; off?: boolean }) {
 		replyAgent(client, props.thread, text, newClientId(), view);
 		setText("");
 	};
-	const skills = useSkillPicker({ text, setText, box, send });
+	const skills = useSkillPicker({ text, setText, box });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -1278,12 +1278,14 @@ function AgentReplyBox(props: { thread: string; off?: boolean }) {
 					onChange={(e) => setText(e.target.value)}
 					onKeyDown={onKeyDown}
 					{...skills.boxProps}
+					title={skills.placeholder}
 					disabled={off}
 					className="block max-h-96 min-h-10 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
 				/>
 				<SkillHint
 					text={text}
 					hint={skills.placeholder}
+					oneLine
 					className="rounded-md px-3 py-2 text-sm leading-normal"
 				/>
 				{skills.picker}

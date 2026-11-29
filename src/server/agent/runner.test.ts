@@ -1144,8 +1144,15 @@ describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 		scenario({ commands: [{ name: "rereview", description: "d" }] });
 		makeRunner().poke();
 		const s = await runnerUntil((s) => s.skills?.state === "listed");
+		// The status names the list by its revision; the list is its own read.
 		expect(s.skills).toEqual({
 			state: "listed",
+			rev: expect.any(String),
+			count: 1,
+		});
+		expect(runner.skills()).toEqual({
+			state: "listed",
+			rev: (s.skills as { rev: string }).rev,
 			skills: [{ name: "rereview", description: "d" }],
 		});
 	});
@@ -1214,12 +1221,38 @@ describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 		expect(handed).toContain("/rereview x");
 	});
 
+	it("the spawned kickoff never asks for the skills tool (its list comes over ACP)", async () => {
+		scenario({ commands: [{ name: "rereview", description: "d" }] });
+		makeRunner().poke();
+		await runnerUntil((s) => s.skills?.state === "listed");
+		await wait(() => expect(mcpCalls("attach")).toHaveLength(1));
+		for (const p of prompts()) expect(p).not.toMatch(/\bskills\b/);
+		const attach = mcpCalls("attach")[0]?.response as {
+			value: { instructions?: string };
+		};
+		expect(attach.value.instructions).not.toMatch(/\bskills\b/);
+		expect(mcpCalls("skills")).toHaveLength(0);
+	});
+
+	it("an ACP agent with no list may report one with the skills tool", async () => {
+		scenario({ mcp: { skills: [{ name: "told", description: "d" }] } });
+		makeRunner().poke();
+		await until(
+			(s) => s.skills?.state === "listed",
+			() => host?.status() ?? runner.status(),
+		);
+		expect(host?.skills()).toMatchObject({
+			skills: [{ name: "told", description: "d" }],
+		});
+	});
+
 	it("an empty list is listed, not unreported", async () => {
 		scenario({ commands: [] });
 		makeRunner().poke();
 		await runnerUntil((s) => s.state === "ready" && s.skills !== undefined);
 		const s = await runnerUntil((s) => s.skills?.state === "listed");
-		expect(s.skills).toEqual({ state: "listed", skills: [] });
+		expect(s.skills).toMatchObject({ state: "listed", count: 0 });
+		expect(runner.skills()).toMatchObject({ state: "listed", skills: [] });
 	});
 
 	it("the newest list wins, a hostile one cleaned", async () => {
@@ -1235,11 +1268,13 @@ describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 			},
 		});
 		makeRunner().poke();
-		const s = await runnerUntil(
-			(s) =>
-				s.skills?.state === "listed" && s.skills.skills[0]?.name === "second",
+		const first = await runnerUntil((s) => s.skills?.state === "listed");
+		const rev = (first.skills as { rev: string }).rev;
+		// A new list: a new revision.
+		await runnerUntil(
+			(s) => s.skills?.state === "listed" && s.skills.rev !== rev,
 		);
-		expect(s.skills).toEqual({
+		expect(runner.skills()).toMatchObject({
 			state: "listed",
 			skills: [{ name: "second", description: "line break" }],
 		});

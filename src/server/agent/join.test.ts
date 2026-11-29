@@ -836,9 +836,13 @@ describe("JoinBroker: skills (CAR-251)", () => {
 		expect(b.skills()).toEqual({ state: "pending" });
 		b.nexted();
 		expect(b.skills()).toEqual({ state: "unreported" });
-		b.setSkills([{ name: "rereview", description: "d" }]);
+		b.setSkills({
+			skills: [{ name: "rereview", description: "d" }],
+			rev: "r1",
+		});
 		expect(b.skills()).toEqual({
 			state: "listed",
+			rev: "r1",
 			skills: [{ name: "rereview", description: "d" }],
 		});
 	});
@@ -846,7 +850,7 @@ describe("JoinBroker: skills (CAR-251)", () => {
 	it("a new joined session starts with no list", async () => {
 		const b = make();
 		await joined(b);
-		b.setSkills([{ name: "old", description: "A's" }]);
+		b.setSkills({ skills: [{ name: "old", description: "A's" }], rev: "r1" });
 		b.nexted();
 		b.leave("detached");
 		expect(b.skills()).toBeUndefined();
@@ -858,7 +862,7 @@ describe("JoinBroker: skills (CAR-251)", () => {
 	it("a join that replaces another starts with no list", async () => {
 		const b = make();
 		await joined(b);
-		b.setSkills([{ name: "old", description: "A's" }]);
+		b.setSkills({ skills: [{ name: "old", description: "A's" }], rev: "r1" });
 		const { request } = b.request({ name: "B", machine: "laptop" });
 		await b.answer(request, true);
 		expect(b.skills()).toEqual({ state: "pending" });
