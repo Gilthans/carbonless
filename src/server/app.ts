@@ -71,6 +71,7 @@ import { GhError, WriteRefusedError } from "./errors.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
 import {
+	GlossaryClientIdError,
 	GlossaryLimitError,
 	type GlossaryStore,
 	UnknownGlossaryEntryError,
@@ -441,6 +442,11 @@ export async function buildApp(
 			return reply
 				.status(400)
 				.send({ error: error.message, code: "glossary-limit" });
+		}
+		if (error instanceof GlossaryClientIdError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "client-id-reused" });
 		}
 		if (error instanceof UnknownGlossaryEntryError) {
 			return reply

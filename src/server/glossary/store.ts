@@ -30,6 +30,12 @@ export const glossaryRef = (reviewId: string, slug: string): string =>
 /** A write over a limit, or one that claims another entry's name (the app answers 400). */
 export class GlossaryLimitError extends Error {}
 
+/**
+ * A human clientId already stored for another entry (the app answers 400):
+ * a resend names the entry its first write did, so this one is a bug.
+ */
+export class GlossaryClientIdError extends Error {}
+
 /** An entry id the glossary never held (the app answers 404). */
 export class UnknownGlossaryEntryError extends Error {
 	constructor(readonly entry: string) {
@@ -144,15 +150,26 @@ export function foldGlossary(events: readonly CrbEvent[]): GlossaryEntry[] {
 	return [...fold(events).live.values()].sort(byTerm);
 }
 
-/** One line, no control characters, trimmed: a term or synonym. */
-const cleanName = (text: string) =>
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
-	text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+/**
+ * Bidi embeddings, overrides and isolates: they make a term show as
+ * another string (Trojan Source). Stripped from every name and definition,
+ * the reviewer's and the agent's.
+ */
+const BIDI = /[\u202a-\u202e\u2066-\u2069]/g;
 
-/** No control characters but newlines and tabs; line ends normalized. */
+/** One line, no control or bidi characters, trimmed: a term or synonym. */
+const cleanName = (text: string) =>
+	text
+		.replace(BIDI, "")
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+		.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+		.trim();
+
+/** No control or bidi characters but newlines and tabs; line ends normalized. */
 const cleanDefinition = (text: string) =>
 	text
-		.replace(/\r\n?/g, "\n")
+		.replace(BIDI, "")
+		.replace(/\r\n?|[\u2028\u2029]/g, "\n")
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
 		.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
 		.trim();
@@ -244,8 +261,7 @@ export class GlossaryStore {
 		return this.#write((events) => {
 			const { live, known } = fold(events);
 			const human = by.kind === "human";
-			const resent =
-				human && input.clientId && this.#clientIds.get(input.clientId);
+			const resent = human ? this.#resent(input.clientId, input.id) : undefined;
 			if (resent) return { unchanged: this.#live(events, resent) };
 			if (input.id !== undefined && !known.has(input.id))
 				throw new UnknownGlossaryEntryError(input.id);
@@ -306,8 +322,7 @@ export class GlossaryStore {
 			);
 		return this.#write((events) => {
 			const current = this.#live(events, id);
-			if (clientId && this.#clientIds.has(clientId))
-				return { unchanged: current };
+			if (this.#resent(clientId, id)) return { unchanged: current };
 			const key = normalizeTerm(s);
 			if (
 				[current.term, ...current.synonyms].some(
@@ -349,8 +364,7 @@ export class GlossaryStore {
 	): Promise<GlossaryEntry> {
 		return this.#write((events) => {
 			const current = this.#live(events, id);
-			if (clientId && this.#clientIds.has(clientId))
-				return { unchanged: current };
+			if (this.#resent(clientId, id)) return { unchanged: current };
 			const key = normalizeTerm(synonym);
 			const stored = current.synonyms.find((s) => normalizeTerm(s) === key);
 			if (stored === undefined) return { unchanged: current };
@@ -396,6 +410,22 @@ export class GlossaryStore {
 		const found = isLowerUlid(id) ? fold(events).live.get(id) : undefined;
 		if (!found) throw new UnknownGlossaryEntryError(id);
 		return found;
+	}
+
+	/**
+	 * The entry a human write with `clientId` already wrote (a resend),
+	 * undefined for a new clientId. One stored for an entry other than
+	 * `id` is GlossaryClientIdError, never that other entry.
+	 */
+	#resent(clientId: string | undefined, id: string | undefined) {
+		const stored = clientId ? this.#clientIds.get(clientId) : undefined;
+		if (stored === undefined) return undefined;
+		if (id !== undefined && id !== stored) {
+			throw new GlossaryClientIdError(
+				`clientId ${clientId} was already used for another glossary entry`,
+			);
+		}
+		return stored;
 	}
 
 	#remember(e: CrbEvent): void {

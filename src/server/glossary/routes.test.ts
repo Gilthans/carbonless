@@ -126,6 +126,19 @@ describe("glossary routes", () => {
 		expect(taken.json().error).toContain("EnrichmentWorker");
 	});
 
+	it("a clientId reused for another entry is a 400", async () => {
+		await define();
+		const other = (
+			await define({ term: "Shard", synonyms: [], clientId: "g9" })
+		).json() as GlossaryEntry;
+		const res = await call("POST", `/glossary/${other.id}/synonyms`, {
+			synonym: "piece",
+			clientId: "g1",
+		});
+		expect(res.statusCode).toBe(400);
+		expect(res.json()).toMatchObject({ code: "client-id-reused" });
+	});
+
 	it("a malformed request is a 400", async () => {
 		const bad: [string, string, unknown][] = [
 			["POST", "/glossary", { definition: "", synonyms: [], clientId: "a" }],

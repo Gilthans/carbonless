@@ -11,6 +11,7 @@ import { type CrbEvent, newEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
 import {
 	foldGlossary,
+	GlossaryClientIdError,
 	GlossaryLimitError,
 	GlossaryStore,
 	glossaryRef,
@@ -274,6 +275,69 @@ describe("GlossaryStore", () => {
 		expect(commits()).toBe(1);
 	});
 
+	it("a clientId reused for another entry is refused, nothing written", async () => {
+		const a = await store.define(
+			{ term: "Role", synonyms: [], definition: "", clientId: "c8" },
+			human,
+		);
+		const b = await def("Shard");
+		const n = commits();
+		for (const call of [
+			() =>
+				store.define(
+					{
+						id: b.id,
+						term: "Shard",
+						synonyms: [],
+						definition: "x",
+						clientId: "c8",
+					},
+					human,
+				),
+			() => store.addSynonym(b.id, "piece", "c8"),
+			() => store.removeSynonym(b.id, "piece", "c8"),
+		]) {
+			await expect(call()).rejects.toBeInstanceOf(GlossaryClientIdError);
+		}
+		expect(commits()).toBe(n);
+		// Its own entry, by id or without one: the resend it is.
+		expect(
+			await store.define(
+				{
+					id: a.id,
+					term: "Role",
+					synonyms: [],
+					definition: "",
+					clientId: "c8",
+				},
+				human,
+			),
+		).toEqual(a);
+		expect(commits()).toBe(n);
+	});
+
+	it("bidi controls are stripped and line separators break nothing", async () => {
+		const e = await store.define(
+			{
+				term: "Role\u202eMap\u2066",
+				synonyms: ["a\u2028b", "\u202ax\u202c"],
+				definition: "one\u2029two \u2067three\u2069",
+			},
+			human,
+		);
+		expect(e).toMatchObject({
+			term: "RoleMap",
+			synonyms: ["a b", "x"],
+			definition: "one\ntwo three",
+		});
+		// The agent's input is cleaned the same way.
+		const a = await store.define(
+			{ term: "\u202dShard", synonyms: [], definition: "\u202e!" },
+			ai,
+		);
+		expect(a).toMatchObject({ term: "Shard", definition: "!" });
+	});
+
 	it("names are cleaned: control characters out, repeats dropped", async () => {
 		const e = await store.define(
 			{
@@ -423,6 +487,36 @@ describe("foldGlossary", () => {
 				defined(id(1), "Role", 2, ["hat", "cap"]),
 			]),
 		).toEqual([["Role", "hat", "cap"]]);
+	});
+
+	it("drops on read what the writer refuses: a 21st synonym, a synonym onto another entry's name, a 501st entry", () => {
+		const e = id(1);
+		const twenty = Array.from({ length: 20 }, (_, i) => `s${i}`);
+		const add = (entry: string, synonym: string, ts: number) =>
+			newEvent(
+				"glossary-synonym-added",
+				"dan",
+				{ entry, synonym },
+				"human",
+				ts,
+			);
+		expect(
+			foldGlossary([defined(e, "Role", 1, twenty), add(e, "extra", 2)])[0]
+				?.synonyms,
+		).toEqual(twenty);
+		expect(
+			foldGlossary([
+				defined(id(1), "Role", 1),
+				defined(id(2), "Shard", 2),
+				add(id(2), "role", 3),
+			]).find((x) => x.term === "Shard")?.synonyms,
+		).toEqual([]);
+		const many = Array.from({ length: 501 }, (_, i) =>
+			defined(ulid().toLowerCase(), `term${i}`, 10 + i),
+		);
+		const folded = foldGlossary(many);
+		expect(folded).toHaveLength(500);
+		expect(folded.some((x) => x.term === "term500")).toBe(false);
 	});
 
 	it("duplicate event ids fold once", () => {
