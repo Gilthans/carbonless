@@ -9,7 +9,6 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
 	type MouseEvent,
-	memo,
 	type ReactElement,
 	type ReactNode,
 	useCallback,
@@ -90,13 +89,13 @@ import {
 } from "../../threadPlacement";
 import { wordMarks } from "../../wordDiff";
 import { VIEW_BAR } from "../ViewSwitch";
-import { useGlossedHtml } from "./glossaryMarks";
 import {
 	failedImageWhy,
 	type ImageFile,
 	imageResolver,
 	remoteImageUrl,
 } from "./images";
+import { coalesced, MdContent } from "./MdContent";
 import {
 	blockCommentSpan,
 	blocksOf,
@@ -402,6 +401,9 @@ export function MarkdownView(props: {
 								: `c${r.oldBlocks.join(",")}/${r.newBlocks.join(",")}`,
 					)
 					.join(" ");
+	// A block redrawn on its own (a glossary change) with a table in it: once
+	// per commit, however many redraw.
+	const realignSoon = useMemo(() => coalesced(realign), [realign]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: these change the rendered tables.
 	useLayoutEffect(realign, [base, rowsKey, open, split, narrow, realign]);
 	const ready = model !== null && model !== "failed";
@@ -1011,7 +1013,7 @@ export function MarkdownView(props: {
 		<MdContent
 			html={html}
 			className={`markdown-body md-content min-w-0 ${extra}`}
-			onRedrawn={realign}
+			onRedrawn={realignSoon}
 		/>
 	);
 	/**
@@ -1585,40 +1587,6 @@ export const documentContextQuery = (
 	count: number,
 	from?: number,
 ) => contextQuery(revision, index, 1, Math.max(count, 1), from);
-
-/**
- * A rendered block's HTML, the glossary's terms underlined (glossaryMarks.ts):
- * renders again only when its HTML or its matches change.
- */
-const MdContent = memo(function MdContent(props: {
-	html: string;
-	className: string;
-	/** Its HTML drawn anew on its own (a glossary change): tables align again. */
-	onRedrawn: () => void;
-}) {
-	const html = useGlossedHtml(props.html);
-	const el = useRef<HTMLDivElement>(null);
-	const drawn = useRef(html);
-	const { onRedrawn } = props;
-	// The view's passes ran on the HTML it last drew (MarkdownView's
-	// effects): a redraw of this block alone runs them again here.
-	useLayoutEffect(() => {
-		if (drawn.current === html) return;
-		drawn.current = html;
-		for (const d of el.current?.querySelectorAll("details") ?? []) {
-			d.open = true;
-		}
-		onRedrawn();
-	}, [html, onRedrawn]);
-	return (
-		<div
-			ref={el}
-			className={props.className}
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: renderBlocks/renderPair output only, sanitized there (renderBlocks.ts); glossHtml adds only its own spans after sanitizing.
-			dangerouslySetInnerHTML={{ __html: html }}
-		/>
-	);
-});
 
 /** The row key of what no block holds (a document with no rows). */
 const TOP = "top";

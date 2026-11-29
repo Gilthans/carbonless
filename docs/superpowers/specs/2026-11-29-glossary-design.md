@@ -113,9 +113,11 @@ line view's tokens; word marks enter it as private-use sentinel characters
 that `renderBlocks.ts` turns into elements after sanitizing. Glossary
 underlines are added after sanitizing too (`glossaryMarks.ts`), but from the
 rendered text rather than sentinels in the source: the matcher runs on each
-block element's text nodes (a merged block's removed words as the old side
-reads), each match's edges become marker nodes, and `wrapBetween` (the word
-marks' wrapper) turns them into `span.glossary-term[data-glossary]`. Nothing
+block element's text nodes, cut at a line break or an image (a merged
+block's removed words as the old side reads), and each match's slice of
+each text node it covers is wrapped in `span.glossary-term[data-glossary]`
+(an old-side match only in the removed words, so the two sides never nest
+or overlap). Nothing
 in the source is read as a mark, so a match never lands in a URL, an
 attribute or raw HTML, and the content can't forge one; term and definition
 text never enters that HTML (only the entry's id, as an attribute). Each

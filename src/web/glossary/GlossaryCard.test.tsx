@@ -9,9 +9,16 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GlossaryEntry } from "../../shared/glossary";
+import {
+	buildGlossaryIndex,
+	type GlossaryEntry,
+	matchText,
+} from "../../shared/glossary";
+import { markdownBlocks } from "../../shared/markdownBlocks";
 import type { PrOverview } from "../../shared/types";
 import { overviewQuery } from "../api";
+import { glossHtml } from "../files/renderers/markdown/glossaryMarks";
+import { renderBlocks } from "../files/renderers/markdown/renderBlocks";
 import { GLOSSARY_KEY, type GlossaryAnswer } from "./api";
 import { GlossaryCardHost } from "./GlossaryCard";
 
@@ -102,6 +109,27 @@ describe("GlossaryCardHost", () => {
 		});
 		expect(document.getSelection()?.isCollapsed).toBe(false);
 		expect(card()).not.toBeNull();
+	});
+
+	it("a click on a rendered image's placeholder between a term's words never pins a card", () => {
+		show(false);
+		// "Role", a remote image, "Map": RoleMap is a term, but an image
+		// breaks the run, so no underline wraps the placeholder.
+		const lines = ["Role![a](https://remote.example/y.png)Map"];
+		const [block] = renderBlocks(lines, markdownBlocks(lines), {
+			image: () => null,
+		});
+		const index = buildGlossaryIndex([
+			{ ...ODD, term: "RoleMap", synonyms: [] },
+		]);
+		const doc = document.createElement("div");
+		doc.innerHTML = glossHtml(block?.html ?? "", (t) => matchText(index, t));
+		document.body.append(doc);
+		const load = doc.querySelector("button.md-remote-image");
+		expect(load).not.toBeNull();
+		expect(doc.querySelector("[data-glossary]")).toBeNull();
+		fireEvent.click(load as Element, { detail: 1 });
+		expect(card()).toBeNull();
 	});
 
 	it("a click counted as a second one (a phone's tap) still opens the card", () => {

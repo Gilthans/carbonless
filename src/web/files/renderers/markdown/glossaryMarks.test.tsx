@@ -55,6 +55,7 @@ const runs = (el: Element) =>
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 describe("glossHtml", () => {
@@ -205,14 +206,117 @@ describe("glossHtml", () => {
 		);
 		const el = document.createElement("div");
 		el.innerHTML = glossHtml(pair?.merged ?? "", match);
-		const ids = runs(el).map((r) => r[0]);
-		expect(new Set(ids)).toEqual(new Set(["id-RoleMap"]));
+		// One slice per text node, the space between them not underlined.
+		expect(runs(el)).toEqual([
+			["id-RoleMap", "role"],
+			["id-RoleMap", "map"],
+		]);
+		expect(el.querySelector("ins.md-ins [data-glossary]")?.textContent).toBe(
+			"map",
+		);
+	});
+
+	const pairOf = (oldText: string, newText: string, m = match) => {
+		const oldL = [oldText];
+		const newL = [newText];
+		const pair = renderPair(
+			sideBlocks(oldL, markdownBlocks(oldL)),
+			0,
+			sideBlocks(newL, markdownBlocks(newL)),
+			0,
+			opts,
+		);
+		expect(pair).not.toBeNull();
+		const el = document.createElement("div");
+		el.innerHTML = glossHtml(pair?.merged ?? "", m);
+		return el;
+	};
+
+	it("a renamed second word: the shared word keeps the new side's entry, never nested in the old side's", () => {
+		const idx = buildGlossaryIndex([
+			entry("Enrichment"),
+			entry("Enrichment Worker"),
+			entry("Pipeline"),
+		]);
+		const el = pairOf(
+			"Enrichment Worker runs",
+			"Enrichment Pipeline runs",
+			(t) => matchText(idx, t),
+		);
+		expect(runs(el)).toEqual([
+			["id-Enrichment", "Enrichment"],
+			["id-Enrichment Worker", "Worker"],
+			["id-Pipeline", "Pipeline"],
+		]);
+		expect(el.querySelector("[data-glossary] [data-glossary]")).toBeNull();
+		// The old side's underline only in the removed word.
 		expect(
-			runs(el)
-				.map((r) => r[1])
-				.join(""),
-		).toBe("role map");
-		expect(el.querySelector("ins.md-ins")?.textContent).toContain("map");
+			el
+				.querySelector('[data-glossary="id-Enrichment Worker"]')
+				?.closest("del.md-del"),
+		).not.toBeNull();
+	});
+
+	it("a new-side term across a removed word never underlines the struck word", () => {
+		const el = pairOf("Enrichment old Worker", "Enrichment Worker");
+		expect(runs(el)).toEqual([
+			["id-EnrichmentWorker", "Enrichment"],
+			["id-EnrichmentWorker", "Worker"],
+		]);
+		expect(el.querySelector("del.md-del [data-glossary]")).toBeNull();
+		expect(
+			el.querySelector("del.md-del")?.closest("[data-glossary]"),
+		).toBeNull();
+	});
+
+	it("a term split at a link's edge doesn't underline the space after the link", () => {
+		const el = glossed("[Enrichment](https://example.com/e) Worker here");
+		expect(runs(el)).toEqual([
+			["id-EnrichmentWorker", "Enrichment"],
+			["id-EnrichmentWorker", "Worker"],
+		]);
+		expect(el.querySelector("a [data-glossary]")?.textContent).toBe(
+			"Enrichment",
+		);
+	});
+
+	it("an image or its placeholder breaks a run: no underline wraps it", () => {
+		for (const text of [
+			"Role![a](https://remote.example/y.png)Map",
+			"Role![a](pic.png)Map",
+		]) {
+			const el = glossed(text);
+			expect(el.querySelector("img, button.md-remote-image")).not.toBeNull();
+			expect(runs(el), text).toEqual([["id-Role", "Role"]]);
+			expect(
+				el
+					.querySelector("img, button.md-remote-image")
+					?.closest("[data-glossary]"),
+			).toBeNull();
+		}
+	});
+
+	it("an entry's id with quotes and angle brackets lands only as an attribute's value", () => {
+		const hostile = '"><img src=x onerror=alert(1)><span data-glossary="x';
+		const out = glossHtml("<p>A Role here.</p>", (t) =>
+			t.includes("Role")
+				? [
+						{
+							from: t.indexOf("Role"),
+							to: t.indexOf("Role") + 4,
+							entry: hostile,
+						},
+					]
+				: [],
+		);
+		const el = document.createElement("div");
+		el.innerHTML = out;
+		expect(el.querySelector("img")).toBeNull();
+		expect(el.querySelectorAll("[data-glossary]")).toHaveLength(1);
+		expect(
+			el.querySelector<HTMLElement>("[data-glossary]")?.dataset.glossary,
+		).toBe(hostile);
+		expect(el.textContent).toBe("A Role here.");
 	});
 
 	it("glossaryTexts reads one text per block element, and the old side only where words were removed", () => {
@@ -275,6 +379,16 @@ describe("useGlossedHtml", () => {
 			).toHaveTextContent("Role"),
 		);
 		const before = new Map(renders);
+		// Each read of a block's HTML (its texts, or glossing it) parses it
+		// in a template: count them across the change.
+		const create = document.createElement.bind(document);
+		let parses = 0;
+		vi.spyOn(document, "createElement").mockImplementation(
+			(tag: string, o?: ElementCreationOptions) => {
+				if (tag === "template") parses++;
+				return create(tag, o);
+			},
+		);
 		act(() => {
 			client.setQueryData<GlossaryAnswer>(GLOSSARY_KEY, {
 				entries: [entry("Role"), entry("shard")],
@@ -288,5 +402,8 @@ describe("useGlossedHtml", () => {
 		);
 		expect(renders.get(shard)).toBeGreaterThan(before.get(shard) ?? 0);
 		for (const h of blocks) expect(renders.get(h), h).toBe(before.get(h));
+		// Only the changed block was glossed again: its texts were read once
+		// already, and the 30 others kept their output without a parse.
+		expect(parses).toBe(1);
 	});
 });

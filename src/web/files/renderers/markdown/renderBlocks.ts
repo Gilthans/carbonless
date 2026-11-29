@@ -519,7 +519,7 @@ function nextAfter(n: Node | null): Node | null {
  * entered rather than wrapped, so a run crossing a cell or item splits at
  * its edge. Nothing is copied or dropped: nodes only move into wrappers.
  */
-export function wrapBetween(open: Node, close: Node, make: () => HTMLElement) {
+function wrapBetween(open: Node, close: Node, make: () => HTMLElement) {
 	let group: Node[] = [];
 	const flush = () => {
 		const first = group[0];

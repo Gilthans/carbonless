@@ -5,7 +5,7 @@ import {
 	lineMatches,
 	subscribeLines,
 } from "../../../glossary/useGlossaryIndex";
-import { BLOCK_TAGS, wrapBetween } from "./renderBlocks";
+import { BLOCK_TAGS } from "./renderBlocks";
 
 /**
  * Glossary underlines in the Rendered view (CAR-335, spec "Markdown
@@ -13,23 +13,27 @@ import { BLOCK_TAGS, wrapBetween } from "./renderBlocks";
  * renderBlocks / renderPair, and the underlines are added to it after
  * sanitizing, as the word marks are: matching runs on the document's own
  * text as it renders (the text nodes of each block element: a paragraph,
- * an item, a cell), and each match's edges become marker nodes that
- * `wrapBetween` turns into `span.glossary-term[data-glossary=<entry id>]`.
- * No character of the content is read as a mark, so a document can't forge
- * an underline (its own private-use code points and `data-glossary`
- * attributes stay text, or are DOMPurify's to drop), and the term and its
- * definition never enter the HTML: only the entry's id, as an attribute.
+ * an item, a cell, cut at a line break or an image), and each match's
+ * slice of each text node it covers is wrapped in
+ * `span.glossary-term[data-glossary=<entry id>]`. No character of the
+ * content is read as a mark, so a document can't forge an underline (its
+ * own private-use code points and `data-glossary` attributes stay text, or
+ * are DOMPurify's to drop), and the term and its definition never enter
+ * the HTML: only the entry's id, as an attribute.
  *
  * Composes with the word marks: a merged block's added words and shared
- * text are matched as the new side reads (removed words left out), and a
- * removed word as the old side reads; a match crossing a mark's edge is cut
- * at it (`wrapBetween`). Inside a link or a code span the underline goes
- * inside the element, which keeps working. Text the renderer wrote itself
- * (an image placeholder's alt and path) is never matched.
+ * text are matched as the new side reads (removed words left out), and
+ * removed words as the old side reads (only their own slices underlined),
+ * so the two never overlap and a removed word never takes a new-side
+ * term's card. Inside a link or a code span the underline goes inside the
+ * element, which keeps working. Text the renderer wrote itself (an image
+ * placeholder's alt and path) is never matched.
  */
 
 /** Text the renderer wrote (an image placeholder's words): not the document's. */
 const SKIP = "button, .md-image-alt, .md-image-path";
+/** What breaks a run of text: a line break, an image, a placeholder, a checkbox. */
+const BREAKS = "br, img, input, button, .md-local-image";
 const DEL = "del.md-del";
 const INS = "ins.md-ins";
 
@@ -37,7 +41,7 @@ const INS = "ins.md-ins";
 interface Run {
 	text: string;
 	pieces: { node: Text; start: number }[];
-	/** The old side's run: only its matches touching a removed word count. */
+	/** The old side's run: only its slices in removed words are underlined. */
 	old: boolean;
 }
 
@@ -64,16 +68,11 @@ function runsOf(root: DocumentFragment): Run[] {
 	const walker = doc.createTreeWalker(
 		root,
 		NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-		{
-			acceptNode: (n) =>
-				n instanceof Element && n.matches(SKIP)
-					? NodeFilter.FILTER_REJECT
-					: NodeFilter.FILTER_ACCEPT,
-		},
 	);
 	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-		if (n.nodeType === Node.TEXT_NODE) items.push(n as Text);
-		else if (n.nodeName === "BR") items.push("br");
+		if (n.nodeType === Node.TEXT_NODE) {
+			if (!within(n as Text, SKIP)) items.push(n as Text);
+		} else if ((n as Element).matches(BREAKS)) items.push("br");
 	}
 	const side = (old: boolean): Run[] => {
 		const out: Run[] = [];
@@ -114,27 +113,42 @@ export function glossaryTexts(html: string): string[] {
 	return runsOf(parse(html).content).map((r) => r.text);
 }
 
-/** Where a run offset falls: the piece holding character `at` (`end`: `at - 1`). */
-function pointOf(run: Run, at: number, end: boolean) {
-	for (const p of run.pieces) {
-		const len = p.node.data.length;
-		if (end ? at > p.start && at <= p.start + len : at < p.start + len) {
-			return { node: p.node, offset: at - p.start };
-		}
-	}
-	return null;
+/** Where a match lies in one text node: `[from, to)` of its data. */
+interface Slice {
+	from: number;
+	to: number;
+	entry: string;
 }
 
-interface Edge {
-	offset: number;
-	marker: Text;
-	close: boolean;
+const SPACE = /\s/;
+
+/**
+ * A match's slices, one per text node it covers (an old-side run's: only
+ * those of removed words, the new side's run holds the rest), each
+ * trimmed of the spaces at its ends (a match split at a link's edge
+ * doesn't underline the space after it).
+ */
+function slicesOf(run: Run, m: GlossaryMatch): [Text, Slice][] {
+	const out: [Text, Slice][] = [];
+	for (const p of run.pieces) {
+		const data = p.node.data;
+		let from = Math.max(m.from, p.start) - p.start;
+		let to = Math.min(m.to, p.start + data.length) - p.start;
+		if (from >= to) continue;
+		if (run.old && !within(p.node, DEL)) continue;
+		while (from < to && SPACE.test(data[from] as string)) from++;
+		while (to > from && SPACE.test(data[to - 1] as string)) to--;
+		if (from < to) out.push([p.node, { from, to, entry: m.entry }]);
+	}
+	return out;
 }
 
 /**
  * `html` with the glossary's matches underlined: `matchesOf` gives a run
- * text's matches (`glossaryTexts`'s texts). The HTML as it was when
- * nothing matches, or when the marks can't be placed.
+ * text's matches (`glossaryTexts`'s texts). Each match is underlined in
+ * slices, one per text node it covers, so an underline never wraps an
+ * element (a removed word, an image) and never nests in another. The HTML
+ * as it was when nothing matches, or when the underlines can't be placed.
  */
 export function glossHtml(
 	html: string,
@@ -143,68 +157,34 @@ export function glossHtml(
 	const t = parse(html);
 	const root = t.content;
 	const doc = root.ownerDocument;
-	const spans: { open: Text; close: Text; entry: string }[] = [];
-	const edges = new Map<Text, Edge[]>();
-	const edge = (node: Text, e: Edge) => {
-		const list = edges.get(node);
-		if (list) list.push(e);
-		else edges.set(node, [e]);
-	};
+	const slices = new Map<Text, Slice[]>();
 	for (const run of runsOf(root)) {
 		for (const m of matchesOf(run.text)) {
-			const from = pointOf(run, m.from, false);
-			const to = pointOf(run, m.to, true);
-			if (!from || !to) continue;
-			if (run.old) {
-				// The old side's text but a removed word: the new side's run has it.
-				const touched = run.pieces.filter(
-					(p) => p.start < m.to && p.start + p.node.data.length > m.from,
-				);
-				if (!touched.some((p) => within(p.node, DEL))) continue;
+			for (const [node, slice] of slicesOf(run, m)) {
+				const list = slices.get(node);
+				if (list) list.push(slice);
+				else slices.set(node, [slice]);
 			}
-			const open = doc.createTextNode("");
-			const close = doc.createTextNode("");
-			edge(from.node, { offset: from.offset, marker: open, close: false });
-			edge(to.node, { offset: to.offset, marker: close, close: true });
-			spans.push({ open, close, entry: m.entry });
 		}
 	}
-	if (spans.length === 0) return html;
+	if (slices.size === 0) return html;
 	try {
-		for (const [node, list] of edges) {
-			const parent = node.parentNode;
-			if (!parent) throw new Error("detached");
-			const offsets = [...new Set(list.map((e) => e.offset))].sort(
-				(a, b) => b - a,
-			);
-			for (const offset of offsets) {
-				const ref =
-					offset >= node.data.length
-						? node.nextSibling
-						: offset === 0
-							? node
-							: node.splitText(offset);
-				// At one spot, a match's end before the next one's start.
-				const here = list.filter((e) => e.offset === offset);
-				for (const e of [
-					...here.filter((x) => x.close),
-					...here.filter((x) => !x.close),
-				]) {
-					parent.insertBefore(e.marker, ref);
-				}
+		for (const [node, list] of slices) {
+			// Right to left: the node keeps the text before each slice. One
+			// side's matches never overlap, and a node is one side's.
+			list.sort((a, b) => b.from - a.from);
+			let end = Number.POSITIVE_INFINITY;
+			for (const s of list) {
+				if (s.to > end) throw new Error("overlapping slices");
+				end = s.from;
+				if (s.to < node.data.length) node.splitText(s.to);
+				const mid = s.from > 0 ? node.splitText(s.from) : node;
+				const span = doc.createElement("span");
+				span.className = "glossary-term";
+				span.setAttribute("data-glossary", s.entry);
+				mid.parentNode?.insertBefore(span, mid);
+				span.appendChild(mid);
 			}
-		}
-		for (const s of spans) {
-			wrapBetween(s.open, s.close, () => {
-				const el = doc.createElement("span");
-				el.className = "glossary-term";
-				el.setAttribute("data-glossary", s.entry);
-				return el;
-			});
-		}
-		for (const s of spans) {
-			s.open.remove();
-			s.close.remove();
 		}
 		return t.innerHTML;
 	} catch {
