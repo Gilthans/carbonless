@@ -27,7 +27,7 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
  * in PS2 (principle 2).
  */
 const file = (...body: string[]) => `${body.join("\n")}\n`;
-const PATH = "src/stats/report.py";
+const PATH = "src/shop/billing.py";
 const HEAD = [
 	"import dataclasses",
 	"from typing import (",
@@ -38,59 +38,59 @@ const IMPORTS = [
 	"    Sequence,",
 	")",
 	"",
-	"from shapes import Box",
+	"from shop import Item",
 	"",
 	"",
 	"@dataclasses.dataclass(frozen=True)",
 ];
 const FIELDS = [
-	"    frame_id: str",
-	"    expected: Sequence[Box]",
-	"    found: Sequence[Box]",
-	"    size: Optional[int]",
+	"    order_id: str",
+	"    items: Sequence[Item]",
+	"    lines: Sequence[Item]",
+	"    currency: Optional[str]",
 	"",
 	"    @classmethod",
-	"    def of_sample(",
+	"    def from_row(",
 	"        cls,",
-	"        sample: object,",
-	"        found: Iterable[Box],",
-	"        size: Optional[int],",
+	"        row: object,",
+	"        lines: Iterable[Item],",
+	"        currency: Optional[str],",
 ];
 const BODY = [
 	"        return cls(",
-	"            frame_id=sample.id,",
-	"            expected=sample.boxes,",
-	"            found=list(found),",
-	"            size=size,",
+	"            order_id=row.id,",
+	"            items=row.items,",
+	"            lines=list(lines),",
+	"            currency=currency,",
 	"        )",
 	"",
 ];
 const PS2 = file(
 	...HEAD,
 	...IMPORTS,
-	"class FrameScore:",
+	"class Order:",
 	...FIELDS,
-	'    ) -> "FrameScore":',
+	'    ) -> "Order":',
 	...BODY,
 	"    def hits(self, threshold: float) -> int:",
-	"        return sum(1 for b in self.found if b.score >= threshold)",
+	"        return sum(1 for i in self.lines if i.price >= threshold)",
 	"",
 	"    def misses(self, threshold: float) -> int:",
-	"        return len(self.expected) - self.hits(threshold)",
+	"        return len(self.items) - self.hits(threshold)",
 );
 const PS3 = file(
 	...HEAD,
 	"    Sized,",
 	...IMPORTS,
-	"class ImageScore:",
+	"class Invoice:",
 	...FIELDS,
-	'    ) -> "ImageScore":',
+	'    ) -> "Invoice":',
 	...BODY,
-	'    def results(self, thresholds: Sequence[float]) -> "Results":',
-	"        return Results(hits=[self.count(t) for t in thresholds])",
+	'    def results(self, thresholds: Sequence[float]) -> "Totals":',
+	"        return Totals(hits=[self.count(t) for t in thresholds])",
 	"",
 	"    def count(self, threshold: float) -> int:",
-	"        matched = [b for b in self.found if b.score >= threshold]",
+	"        matched = [i for i in self.lines if i.price >= threshold]",
 	"        return len(matched)",
 );
 
@@ -186,27 +186,27 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		const { since } = await since2();
 		const { pairs } = analyse(since.hunks);
 		expect(pairs).toContainEqual([
-			oldNo("class FrameScore:"),
-			newNo("class ImageScore:"),
+			oldNo("class Order:"),
+			newNo("class Invoice:"),
 		]);
 		expect(pairs).toContainEqual([
-			oldNo('    ) -> "FrameScore":'),
-			newNo('    ) -> "ImageScore":'),
+			oldNo('    ) -> "Order":'),
+			newNo('    ) -> "Invoice":'),
 		]);
 		const text = since.hunks.map(hunkText).join("\n");
 		expect(text).toContain(
 			[
 				" @dataclasses.dataclass(frozen=True)",
-				"-class FrameScore:",
-				"+class ImageScore:",
-				"     frame_id: str",
+				"-class Order:",
+				"+class Invoice:",
+				"     order_id: str",
 			].join("\n"),
 		);
 		expect(text).toContain(
 			[
-				"         size: Optional[int],",
-				'-    ) -> "FrameScore":',
-				'+    ) -> "ImageScore":',
+				"         currency: Optional[str],",
+				'-    ) -> "Order":',
+				'+    ) -> "Invoice":',
 				"         return cls(",
 			].join("\n"),
 		);

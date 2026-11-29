@@ -112,7 +112,7 @@ import {
 	MAX_FILE_BYTES,
 	MIN_FILE_BUDGET,
 	orphanRanges,
-	signOf,
+	signsOf,
 } from "./reads.js";
 import {
 	AgentRunner,
@@ -3229,5 +3229,6 @@ export async function anchorHunk(
 				: l.kind !== "del",
 		).length;
 	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
-	return [header, ...lines.map((l) => `${signOf(l)}${l.text}`)].join("\n");
+	const signs = signsOf(lines);
+	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");
 }

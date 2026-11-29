@@ -146,25 +146,33 @@ export function toRanges(numbers: Iterable<number>): Ranges {
 }
 
 /**
- * A line's sign in unified diff text: a since-view row not reviewed in
- * PSn that is unchanged since (CAR-332, keptOnBothSides) is context, as
- * git's diff of the two patch sets shows it (notReviewedThen names it).
+ * Each line's sign in unified diff text, the lines in git's order. A
+ * since-view row not reviewed in PSn that is unchanged since (CAR-332,
+ * keptOnBothSides) is context, as git's diff of the two patch sets shows
+ * it; notReviewedThen names it. Right below removed base lines not
+ * reviewed then either (an unreviewed base edit), it stays `+`: the pair
+ * reads as the one edit (base to head) it is, never as the author
+ * removing a line since PSn.
  */
-export const signOf = (l: DiffLine): " " | "+" | "-" =>
-	l.kind === "context" || keptOnBothSides(l)
-		? " "
-		: l.kind === "add"
-			? "+"
-			: "-";
+export function signsOf(lines: readonly DiffLine[]): (" " | "+" | "-")[] {
+	let baseEdit = false;
+	return lines.map((l) => {
+		if (keptOnBothSides(l)) return baseEdit ? "+" : " ";
+		baseEdit = l.kind === "del" && l.orphan === true;
+		return l.kind === "context" ? " " : l.kind === "add" ? "+" : "-";
+	});
+}
 
 /** A hunk as unified diff text, in git's order, with its heading. */
 export function hunkText(hunk: DisplayHunk): string {
 	const heading = hunk.heading ? ` ${hunk.heading.replace(/[\r\n]/g, "")}` : "";
 	const header = `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${heading}`;
-	const lines = inGitOrder(hunk.lines).flatMap((l) =>
+	const ordered = inGitOrder(hunk.lines);
+	const signs = signsOf(ordered);
+	const lines = ordered.flatMap((l, i) =>
 		l.noNewline
-			? [`${signOf(l)}${l.text}`, "\\ No newline at end of file"]
-			: [`${signOf(l)}${l.text}`],
+			? [`${signs[i]}${l.text}`, "\\ No newline at end of file"]
+			: [`${signs[i]}${l.text}`],
 	);
 	return [header, ...lines].join("\n");
 }

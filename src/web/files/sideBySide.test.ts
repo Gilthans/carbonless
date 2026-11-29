@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { seeded, stretchWithItems } from "../../../test/group-stretches";
 import { type Cluster, pairingClusters } from "../../../test/pairing-fixtures";
-import type { HunkItems } from "../../shared/hunkPairs";
+import { type HunkItems, hunkItems, hunkPairs } from "../../shared/hunkPairs";
 import type { DiffLine } from "../../shared/types";
 import { alignCluster } from "./linePairing";
 import { orderRun, type Partners, partnersOf } from "./pairOrder";
@@ -764,15 +764,67 @@ describe("a since-view row not reviewed then, unchanged since (CAR-332)", () => 
 		expect(sides([line(orphan)]).left).toEqual([]);
 	});
 
-	it("stays a plain row with Ignore whitespace on, never a one-sided `~` row", () => {
+	it("with Ignore whitespace on, it and its whitespace twin (a removed base line above it) stay plain rows, never `~`", () => {
 		const lines: DiffLine[] = [
-			{ ...del(5, "  x = 1"), orphan: true, clusterKey: "o" },
+			{ ...del(5, "  x = 1"), oldNo: undefined, orphan: true, clusterKey: "o" },
 			{ ...kept(5, 5, "x = 1"), clusterKey: "o" },
 		];
-		const rows = pairRun(lines, matchHunk(lines));
-		expect(rows.every((r) => r.kind === "line" || r.add === undefined)).toBe(
-			true,
-		);
-		expect(sides(rows).left).toContain(lines[1]);
+		const twins = matchHunk(lines);
+		// The matching does twin them; the rows don't draw it.
+		expect(twins.get(lines[0] as DiffLine)).toBe(lines[1]);
+		const rows = pairRun(lines, twins);
+		expect(rows).toEqual(lines.map((line) => ({ kind: "line", line })));
+		expect(sides(rows).left).toEqual(lines);
+	});
+
+	it("pairs with the removed base lines right above it for word marks only: it stays one row on both sides", () => {
+		const base = {
+			...del(0, "total = a + b"),
+			oldNo: undefined,
+			orphan: true as const,
+		};
+		const row = kept(7, 7, "total = a + b + c");
+		const rows = [line(base), line(row)];
+		const pairs = hunkPairs(rows);
+		expect(pairs).toEqual([[base, row]]);
+		const partners = partnersOf({ pairs, groups: [] });
+		expect(layoutRows(rows, partners)).toEqual([
+			{ kind: "pair", del: base, ws: false },
+			{ kind: "context", line: row },
+		]);
+	});
+
+	it("split into two kept rows (CAR-130 meets CAR-332): pairs for marks, never a group; both rows stay on both sides", () => {
+		const base = {
+			...del(0, "call(alpha, beta)"),
+			oldNo: undefined,
+			orphan: true as const,
+			clusterKey: "o",
+		};
+		const r1 = { ...kept(7, 7, "call(alpha,"), clusterKey: "o" };
+		const r2 = { ...kept(8, 8, "     beta)"), clusterKey: "o" };
+		const rows = [line(base), line(r1), line(r2)];
+		const items = hunkItems([rows]);
+		expect(items.groups).toEqual([]);
+		expect(items.pairs.length).toBeLessThanOrEqual(1);
+		// The same split between ordinary lines is a group.
+		const [d, a1, a2] = [
+			del(3, "call(alpha, beta)"),
+			add(3, "call(alpha,"),
+			add(4, "     beta)"),
+		];
+		expect(hunkItems([[d, a1, a2].map(line)]).groups).toHaveLength(1);
+		const out = layoutRows(rows, partnersOf(items));
+		expect(out.slice(1)).toEqual([
+			{ kind: "context", line: r1 },
+			{ kind: "context", line: r2 },
+		]);
+		expect(sides(rows).left).toEqual([base, r1, r2]);
+		expect(orderRun(rows, partnersOf(items))).toEqual(rows);
+	});
+
+	it("never pairs with a change of the interdiff above it", () => {
+		const rows = [line(del(3, "class Old:")), line(kept(4, 5, "class Old:"))];
+		expect(hunkPairs(rows)).toEqual([]);
 	});
 });

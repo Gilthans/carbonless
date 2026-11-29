@@ -3595,65 +3595,65 @@ test("a changed line unchanged since PS1 but never reviewed there has a box of i
  * left column still shows them (PS1's file, line for line), and the two
  * renamed lines pair in rows of their own.
  */
-const SCORES = "src/stats/scores.py";
+const BILLING = "src/shop/billing.py";
 const OTHER = "src/other.py";
-const scoresHead = [
+const billingHead = [
 	"import dataclasses",
 	"from typing import (",
 	"    Iterable,",
 	"    Optional,",
 ];
-const scoresImports = [
+const billingImports = [
 	"    Sequence,",
 	")",
 	"",
-	"from shapes import Box",
+	"from shop import Item",
 	"",
 	"",
 	"@dataclasses.dataclass(frozen=True)",
 ];
-const scoresFields = [
-	"    frame_id: str",
-	"    expected: Sequence[Box]",
-	"    found: Sequence[Box]",
-	"    size: Optional[int]",
+const billingFields = [
+	"    order_id: str",
+	"    items: Sequence[Item]",
+	"    lines: Sequence[Item]",
+	"    currency: Optional[str]",
 	"",
 	"    @classmethod",
-	"    def of_sample(",
+	"    def from_row(",
 	"        cls,",
-	"        sample: object,",
-	"        found: Iterable[Box],",
-	"        size: Optional[int],",
+	"        row: object,",
+	"        lines: Iterable[Item],",
+	"        currency: Optional[str],",
 ];
-const scoresBody = [
+const billingBody = [
 	"        return cls(",
-	"            frame_id=sample.id,",
-	"            expected=sample.boxes,",
-	"            found=list(found),",
-	"            size=size,",
+	"            order_id=row.id,",
+	"            items=row.items,",
+	"            lines=list(lines),",
+	"            currency=currency,",
 	"        )",
 	"",
 ];
-const scoresPs1 = text([
-	...scoresHead,
-	...scoresImports,
-	"class FrameScore:",
-	...scoresFields,
-	'    ) -> "FrameScore":',
-	...scoresBody,
+const billingPs1 = text([
+	...billingHead,
+	...billingImports,
+	"class Order:",
+	...billingFields,
+	'    ) -> "Order":',
+	...billingBody,
 	"    def hits(self, threshold: float) -> int:",
-	"        return sum(1 for b in self.found if b.score >= threshold)",
+	"        return sum(1 for i in self.lines if i.price >= threshold)",
 ]);
-const scoresPs2 = text([
-	...scoresHead,
+const billingPs2 = text([
+	...billingHead,
 	"    Sized,",
-	...scoresImports,
-	"class ImageScore:",
-	...scoresFields,
-	'    ) -> "ImageScore":',
-	...scoresBody,
+	...billingImports,
+	"class Invoice:",
+	...billingFields,
+	'    ) -> "Invoice":',
+	...billingBody,
 	"    def count(self, threshold: float) -> int:",
-	"        matched = [b for b in self.found if b.score >= threshold]",
+	"        matched = [i for i in self.lines if i.price >= threshold]",
 	"        return len(matched)",
 ]);
 
@@ -3667,7 +3667,7 @@ test("side by side, the since view's left column is PS1's file: lines not review
 		files: [
 			{
 				message: "PS1",
-				files: { [OTHER]: text(["a = 2"]), [SCORES]: scoresPs1 },
+				files: { [OTHER]: text(["a = 2"]), [BILLING]: billingPs1 },
 			},
 		],
 	});
@@ -3682,14 +3682,14 @@ test("side by side, the since view's left column is PS1's file: lines not review
 		first.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	p.moveHead({ message: "PS2", files: { [SCORES]: scoresPs2 } });
+	p.moveHead({ message: "PS2", files: { [BILLING]: billingPs2 } });
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	const since = fileSection(page, SCORES);
+	const since = fileSection(page, BILLING);
 	// Open or closed, as PS1's move-on left it: open it.
 	const toggle = since
 		.getByRole("button", {
@@ -3721,11 +3721,11 @@ test("side by side, the since view's left column is PS1's file: lines not review
 	await expect(run.getByTestId("kind-chip")).toHaveText("not reviewed in PS1");
 	// The two renames, each its old line beside its new one.
 	await expect(row(13)).toHaveAttribute("data-old-no", "12");
-	await expect(cells(13).first()).toContainText("class FrameScore:");
-	await expect(cells(13).last()).toContainText("class ImageScore:");
+	await expect(cells(13).first()).toContainText("class Order:");
+	await expect(cells(13).last()).toContainText("class Invoice:");
 	await expect(row(25)).toHaveAttribute("data-old-no", "24");
-	await expect(cells(25).first()).toContainText(') -> "FrameScore":');
-	await expect(cells(25).last()).toContainText(') -> "ImageScore":');
+	await expect(cells(25).first()).toContainText(') -> "Order":');
+	await expect(cells(25).last()).toContainText(') -> "Invoice":');
 	// The fields between them: on both sides, in order.
 	for (let n = 14; n <= 24; n++) {
 		await expect(row(n)).toHaveAttribute("data-old-no", String(n - 1));

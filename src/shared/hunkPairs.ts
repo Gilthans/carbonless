@@ -94,7 +94,10 @@ export function hunkItems(
 	stretches.forEach((s, k) => {
 		const pairs = found[k];
 		if (!pairs) return;
+		// A stretch of kept rows (CAR-332) keeps its pairs alone: its
+		// kept rows are drawn on both sides, never as a group's run.
 		const unequal =
+			!s.kept &&
 			s.dels.length !== s.adds.length &&
 			s.delRuns.every(grouped) &&
 			s.addRuns.every(grouped);
@@ -124,13 +127,16 @@ export function hunkItems(
 
 /**
  * A stretch: removed lines directly followed by added ones, both sides
- * non-empty, with each line's view run.
+ * non-empty, with each line's view run. `kept`: its added lines are rows
+ * not reviewed in PSn, unchanged since (CAR-332), paired with the removed
+ * base lines right above them for the word marks only.
  */
 type Stretch = {
 	dels: DiffLine[];
 	adds: DiffLine[];
 	delRuns: number[];
 	addRuns: number[];
+	kept: boolean;
 };
 
 /**
@@ -140,26 +146,50 @@ type Stretch = {
  */
 function stretchesOf(runs: readonly (readonly DiffRow[])[]): Stretch[] {
 	const out: Stretch[] = [];
-	let s: Stretch = { dels: [], adds: [], delRuns: [], addRuns: [] };
+	const fresh = (): Stretch => ({
+		dels: [],
+		adds: [],
+		delRuns: [],
+		addRuns: [],
+		kept: false,
+	});
+	let s = fresh();
+	// Whether every line in `s.dels` is a removed base line not reviewed in
+	// PSn (CAR-332), kept as they go: a scan per row would be quadratic in a
+	// long block.
+	let orphanDels = true;
 	const flush = () => {
 		if (s.dels.length > 0 && s.adds.length > 0) out.push(s);
-		s = { dels: [], adds: [], delRuns: [], addRuns: [] };
+		s = fresh();
+		orphanDels = true;
 	};
 	runs.forEach((rows, r) => {
 		for (const row of rows) {
-			// A row not reviewed in PSn that is unchanged since (CAR-332) is
-			// an unchanged line: it ends the stretch as context does.
-			if (
-				row.kind !== "line" ||
-				row.line.kind === "context" ||
-				keptOnBothSides(row.line)
-			)
-				flush();
+			if (row.kind === "line" && keptOnBothSides(row.line)) {
+				// A row not reviewed in PSn that is unchanged since (CAR-332)
+				// is an unchanged line: it ends a stretch of changes as context
+				// does. Right below a run of removed base lines not reviewed
+				// then either (an unreviewed base edit), it pairs with them
+				// for the word marks only: it stays on both sides (layoutRows,
+				// pairRun).
+				if (
+					s.dels.length > 0 &&
+					orphanDels &&
+					(s.kept || s.adds.length === 0)
+				) {
+					s.adds.push(row.line);
+					s.addRuns.push(r);
+					s.kept = true;
+				} else flush();
+			} else if (row.kind !== "line" || row.line.kind === "context") flush();
 			else if (row.line.kind === "del") {
 				if (s.adds.length > 0) flush();
 				s.dels.push(row.line);
 				s.delRuns.push(r);
+				if (row.line.orphan !== true) orphanDels = false;
 			} else {
+				// The kept rows of a base edit pair only with its removed lines.
+				if (s.kept) flush();
 				s.adds.push(row.line);
 				s.addRuns.push(r);
 			}
