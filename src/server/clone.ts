@@ -70,12 +70,20 @@ export interface LockOptions {
 	 * stops, so the waiter gets the lock at once.
 	 */
 	onWaiter?: () => void;
+	/**
+	 * How many refusals in a row (lockCreateBusy's Windows EPERM/EACCES)
+	 * the wait takes before it fails with the refusal: a delete-pending lock
+	 * clears in milliseconds, a real permission denial never does.
+	 */
+	maxRefusals?: number;
 }
 
 const LOCK_DEFAULTS = {
 	timeoutMs: 120_000,
 	staleMs: 10 * 60_000,
 	heartbeatMs: 30_000,
+	// About 5 s: each look waits 100 ms or more.
+	maxRefusals: 50,
 };
 
 const readLock = (lock: string) =>
@@ -141,7 +149,10 @@ export async function withRepoLock<T>(
 	fn: () => Promise<T>,
 	options: LockOptions = {},
 ): Promise<T> {
-	const { timeoutMs, staleMs, heartbeatMs } = { ...LOCK_DEFAULTS, ...options };
+	const { timeoutMs, staleMs, heartbeatMs, maxRefusals } = {
+		...LOCK_DEFAULTS,
+		...options,
+	};
 	const lock = `${path}.lock`;
 	const mine = `${hostname()} ${process.pid} ${randomUUID()}\n`;
 	await mkdir(dirname(lock), { recursive: true });
@@ -149,10 +160,16 @@ export async function withRepoLock<T>(
 	// Waiting for another holder: what it does now, when it is this
 	// process's (activity.ts); another crb's reads as the lock's wait.
 	let endWait: (() => void) | null = null;
+	// Windows refusals in a row; a holder's lock (EEXIST) ends the run.
+	let refusals = 0;
 	try {
 		for (;;) {
 			const created = await tryCreate(lock, mine);
 			if (created === true) break;
+			refusals = created === false ? 0 : refusals + 1;
+			// Still refused well past a delete-pending moment: a real
+			// permission problem, said as such rather than waited on.
+			if (created !== false && refusals >= maxRefusals) throw created;
 			// A holder that gives way (maintenance) stops for us; asked on
 			// every look, in case it took the lock just as we came.
 			const yielder = yielders.get(path);
@@ -176,8 +193,8 @@ export async function withRepoLock<T>(
 				continue;
 			}
 			if (Date.now() >= deadline) {
-				// Still refused after all this time: a real permission
-				// problem, said as such rather than as a lock to delete.
+				// Refused at the deadline: said as such, not as a lock to
+				// delete (maintenance, which never waits, reads it as busy).
 				if (created !== false) throw created;
 				throw new GitError(
 					`Timed out waiting for ${lock}. If no other crb is running, delete it.`,
