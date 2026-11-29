@@ -440,6 +440,21 @@ describe("never the owner's crb", () => {
 		).toMatch(/XDG_STATE_HOME/);
 	});
 
+	it("refuses relative XDG dirs: crb ignores them and finds the owner's server.json", () => {
+		expect(
+			privateCrbProblem(
+				{ ...env, XDG_STATE_HOME: "x/.crb-dev/state" },
+				config(0),
+			),
+		).toMatch(/XDG_STATE_HOME/);
+		expect(
+			privateCrbProblem(
+				{ ...env, XDG_CONFIG_HOME: ".crb-dev/config" },
+				config(0),
+			),
+		).toMatch(/XDG_CONFIG_HOME/);
+	});
+
 	it("refuses a config dir that isn't private", () => {
 		expect(
 			privateCrbProblem({ XDG_STATE_HOME: env.XDG_STATE_HOME }, config(0)),
@@ -452,6 +467,9 @@ describe("never the owner's crb", () => {
 		expect(privateCrbProblem(env, config("4760"))).toMatch(/no serve.port/);
 		expect(privateCrbProblem(env, "{nope")).toMatch(/isn't JSON/);
 		expect(privateCrbProblem(env, config(4747))).toMatch(/the owner's/);
+		// crb's config check puts 4747 in place of a port past 65535.
+		expect(privateCrbProblem(env, config(65536))).toMatch(/no serve.port/);
+		expect(privateCrbProblem(env, config(65535))).toBeNull();
 	});
 
 	it("refuses a review link on the owner's port", () => {
