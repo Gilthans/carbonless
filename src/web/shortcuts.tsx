@@ -103,6 +103,9 @@ const isMac = () =>
 	typeof navigator !== "undefined" &&
 	/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
+/** The Mod key's name on this platform: ⌘ on a Mac, else Ctrl. */
+export const modName = (): string => (isMac() ? "⌘" : "Ctrl");
+
 /** Whether `e` is the key `keys` names (see `Shortcut`). */
 export function matchesKeys(keys: string, e: KeyboardEvent): boolean {
 	const parts = keys.split("+");

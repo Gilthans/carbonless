@@ -57,6 +57,11 @@ const specs = readdirSync("e2e")
 // not untested; an entry with no specs, covered by unit tests alone. Files
 // outside src/, e2e/ and test/ (docs, scripts) run none.
 const E2E_MAP = [
+	// The agent's own skills in every agent box (CAR-251): its own spec.
+	[
+		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
+		["agent-skills"],
+	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
@@ -98,6 +103,9 @@ const E2E_MAP = [
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
 		["glossary"],
 	],
+	// Clone maintenance (CAR-325): off under the test harness, so no spec
+	// reaches it; its unit tests are the coverage.
+	[/^src\/server\/maintenance\.ts$/, []],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],
@@ -237,6 +245,8 @@ const E2E_MAP = [
 		/^src\/web\/files\/renderers\/|^src\/shared\/imageTypes|^src\/web\/files\/(FileDiff|DiffBody)\.tsx$/,
 		["image-renderer"],
 	],
+	// The view switch's bar pinned mid-file, a switch keeping the place (CAR-317).
+	[/^src\/web\/files\/(renderers\/|FileDiff\.tsx$)/, ["view-bar"]],
 	[/^src\/server\/review\//, ["files", "persistence"]],
 	// score-carry.test.ts's example corpus.
 	[/^test\/fixtures\/score-carry\//, []],

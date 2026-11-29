@@ -670,9 +670,10 @@ export class HomeService {
 				id: s.id,
 				label: s.pinnedHead ? s.pinnedHead.slice(0, 7) : "head",
 				pinnedHead: s.pinnedHead,
-				// Listed before the repo joined the view: none read yet, so
-				// nothing claimed (the next read has it).
-				coverage: s.coverage ?? { done: 0, total: 0, unit: "clusters" },
+				// Not counted (or not asked: listed before the repo joined
+				// the view) shows as such, never as 0 / 0; the next read
+				// tries again (CAR-336).
+				coverage: s.coverage ?? null,
 				lastActedAt: s.lastActedAt,
 				headMoved: pr.headOid !== "" && s.head !== pr.headOid,
 			}));

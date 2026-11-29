@@ -187,6 +187,10 @@ setup) and gh looks there too, finds no login, and every review fails. Set
 `scripts/agent-worktree.sh` do (`$GH_CONFIG_DIR` if set, else
 `${XDG_CONFIG_HOME:-~/.config}/gh` from before the override); by hand,
 `export GH_CONFIG_DIR=~/.config/gh` before changing `XDG_CONFIG_HOME`.
+The same goes for Playwright's browsers and `XDG_CACHE_HOME`: a worktree's
+`.envrc` gives crb its own cache folder and, on Linux (the only platform
+where Playwright follows `XDG_CACHE_HOME`), pins `PLAYWRIGHT_BROWSERS_PATH`
+to the global browsers (`~/.cache/ms-playwright`).
 
 ## Why does my comment show `\<` in GitHub's edit box?
 
@@ -358,6 +362,30 @@ Not covered: any click on another site's page can be a navigation to crb
 does), and a browser without Fetch Metadata (Safari before 16.4) sends no
 `Sec-Fetch-*`, so it is let through as crb and an agent's MCP calls are;
 its cross-site writes still lack the cookie and fail the Origin check.
+
+## Does crb's cache folder keep growing?
+
+No. `~/.cache/carbonless` (`$XDG_CACHE_HOME/carbonless`) holds carbonless's
+clones and caches it can rebuild. A running `crb serve` prunes the
+rebuildable ones a few minutes after it starts, then daily
+(`src/server/diskCaches.ts`, CAR-338):
+
+- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `rereview/`: patch-set comparisons, one folder per engine version. A
+  comparison not read for 30 days goes, or the least recently read while
+  they pass 256 MB. A pruned comparison is computed again the next time
+  it's opened: the same carries and placements, a few seconds of git on a
+  large PR.
+- `seen/` (in the state folder): the "new since you looked" note of a
+  review no clone holds anymore, a day after it was last written. When a
+  folder of clones can't be listed, or the cache holds no clone at all
+  (moved or emptied), no note is deleted.
+
+Each running `crb serve` marks its own build's `compile-cache/` folder and
+its engine version's `rereview/` folder as used when it starts and every
+hour. Another build's or version's folder goes only after a week with no
+serve using it, so a branch instance and the main one sharing a cache keep
+each other's. Clones, review refs and your marks are never pruned.
 
 ## Setting up an agent
 

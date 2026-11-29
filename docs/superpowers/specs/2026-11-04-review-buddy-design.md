@@ -292,7 +292,9 @@ hole carbonless never sees.
   question (call), never in a loop.
 - **One agent per review per machine (call).** Every server on a machine
   shares `~/.cache/carbonless` (the owner's main on 4747 and branch
-  instances on 4748–4799 do), so two servers with the same review open
+  instances on 4748–4799 did; since CAR-337 a branch instance has its own
+  cache folder, so the claim holds per cache folder, and agent threads,
+  local refs never pushed, can't be answered twice across them), so two servers with the same review open
   would both make the checkout, both spawn, and both answer every waiting
   thread. The server that opens the review takes a claim,
   `<cache>/agents/<review-id>/claim` (an `flock`, pid and port inside, so

@@ -46,7 +46,7 @@ const deps = (over: Partial<JoinableDeps> = {}): JoinableDeps => ({
 	viewer: async () => "me",
 	started: async () => [],
 	coverage: async (_slug, reviews) =>
-		new Map(reviews.map((r) => [r.id, r.coverage])),
+		new Map(reviews.map((r) => [r.id, r.coverage ?? null])),
 	cached: () => undefined,
 	acpConfigured: async () => false,
 	spawned: () => false,

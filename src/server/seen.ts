@@ -18,11 +18,14 @@ export interface Seen {
 	at: number;
 }
 
+/** `$XDG_STATE_HOME/carbonless/seen`: every review's note (diskCaches.ts prunes the notes of reviews no clone holds). */
+export const seenDir = (): string => join(stateDir(), "seen");
+
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function seenPath(reviewId: string): string {
 	checkReviewId(reviewId);
-	return join(stateDir(), "seen", `${reviewId}.json`);
+	return join(seenDir(), `${reviewId}.json`);
 }
 
 /**

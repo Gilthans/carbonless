@@ -2,7 +2,9 @@ import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
 import { readConfig, updateConfig } from "./config.js";
+import { startCacheUpkeep } from "./diskCaches.js";
 import { configAccess, HomeService } from "./home/homeService.js";
+import { maintenanceOn, startMaintenance } from "./maintenance.js";
 import { SessionRegistry } from "./registry.js";
 import {
 	accessKey,
@@ -160,6 +162,13 @@ export async function startServer(opts: {
 
 	// Asks npm in the background: never delays or fails a start.
 	void updater.start().catch(() => {});
+	// Keeps the derived disk caches bounded, off every request (CAR-338).
+	const stopUpkeep = startCacheUpkeep();
+	// Packs each clone once a day while it is idle (maintenance.ts). Not
+	// under the test harness: its gits would be a test's leftovers.
+	const maintenance = maintenanceOn(testHooks)
+		? startMaintenance({ log })
+		: null;
 
 	let closed: Promise<void> | null = null;
 	return {
@@ -171,6 +180,8 @@ export async function startServer(opts: {
 				updater.stop();
 				await mailbox.stop();
 				stopOwnLog();
+				await stopUpkeep();
+				await maintenance?.stop();
 				await removeServerState();
 				await app.close();
 				// Their background reads of GitHub and the clones stop with them.

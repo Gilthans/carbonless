@@ -14,6 +14,7 @@ import {
 	type AgentAnchor,
 	type AgentConfig,
 	type AgentIdentity,
+	type AgentSkills,
 	type AgentState,
 	type AgentStatus,
 	type AgentStop,
@@ -22,6 +23,7 @@ import {
 	isAgentQuestion,
 	JOINED_PREAMBLE,
 	type JoinIdentity,
+	type SkillList,
 } from "../../shared/agent.js";
 import { GitError } from "../git.js";
 import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
@@ -36,6 +38,7 @@ import type {
 	PromptReview,
 } from "./prompt.js";
 import { oneLine, sanitizeThirdParty } from "./prompt.js";
+import { skillList, skillsState } from "./skills.js";
 import type { AgentThreadFold, AgentThreadStore } from "./store.js";
 
 /**
@@ -337,6 +340,10 @@ interface Proc {
 	key: string;
 	/** Closed on purpose (config change, close): its exit isn't a crash. */
 	stopping: boolean;
+	/** Its latest available_commands_update, cleaned (CAR-251); a new process has none. */
+	skills?: SkillList;
+	/** Its kickoff turn ended: with no list by then, it reports none. */
+	kickedOff?: boolean;
 }
 
 /** One ACP prompt in flight. */
@@ -373,6 +380,8 @@ export class AgentRunner {
 	#state: AgentState = "off";
 	#since: number;
 	#error: string | undefined;
+	/** A crash's or failed start's stderr (stderrForPage, in acp.ts), with state "error". */
+	#stderr: string | undefined;
 	#elsewhere: number | undefined;
 	#configured = false;
 	#problems: string[] = [];
@@ -491,6 +500,7 @@ export class AgentRunner {
 					? this.#problems.join("; ")
 					: undefined;
 		const hand = this.#liveHand();
+		const skills = stopping ? undefined : this.skills();
 		// The current process up and usable, whatever its last turn did (a
 		// failed turn keeps it) and whatever config it was started with (one
 		// replaced by a config change is connected until it stops).
@@ -507,6 +517,9 @@ export class AgentRunner {
 			since: new Date(this.#since).toISOString(),
 			...(hand ? { answering: hand } : {}),
 			...(error ? { error } : {}),
+			...(this.#state === "error" && !stopping && this.#stderr
+				? { stderr: this.#stderr }
+				: {}),
 			...(this.#state === "elsewhere" && this.#elsewhere !== undefined
 				? { elsewhere: this.#elsewhere }
 				: {}),
@@ -514,7 +527,24 @@ export class AgentRunner {
 			...(connected ? { connected: true } : {}),
 			waiting,
 			...(threadsRev !== undefined ? { threadsRev } : {}),
+			...(skills ? { skills: skillsState(skills) } : {}),
 		};
+	}
+
+	/**
+	 * The spawned agent's skills (CAR-251): its process's latest list;
+	 * pending while it is starting, or up but its kickoff not over (a list
+	 * may still come); unreported once the kickoff ended without one.
+	 * Undefined when no process is starting or up.
+	 */
+	skills(): AgentSkills | undefined {
+		if (this.#closed || this.#off()) return undefined;
+		const proc = this.#proc;
+		if (!proc || proc.stopping) {
+			return this.#state === "starting" ? { state: "pending" } : undefined;
+		}
+		if (proc.skills) return { state: "listed", ...proc.skills };
+		return proc.kickedOff ? { state: "unreported" } : { state: "pending" };
 	}
 
 	/** The handed-out question with its live activity, while the spawned agent holds it. */
@@ -879,11 +909,12 @@ export class AgentRunner {
 
 	#set(
 		state: AgentState,
-		extra: { error?: string; elsewhere?: number } = {},
+		extra: { error?: string; stderr?: string; elsewhere?: number } = {},
 	): void {
 		if (state !== this.#state) this.#since = this.#now();
 		this.#state = state;
 		this.#error = extra.error;
+		this.#stderr = extra.stderr || undefined;
 		this.#elsewhere = extra.elsewhere;
 	}
 
@@ -1024,12 +1055,21 @@ export class AgentRunner {
 				command: config.command,
 				args: config.args,
 				env: agentEnv(config.env),
-				secrets: Object.values(config.env),
+				// crb's key reaches the agent (the MCP url or header): an agent
+				// that logs its MCP config never shows it (CAR-143).
+				secrets: [
+					...Object.values(config.env),
+					...(mcp.key ? [mcp.key, encodeURIComponent(mcp.key)] : []),
+					secret,
+				],
 				// The tree's parent, as before: a PR's own harness config (hooks,
 				// MCP servers, allow rules) in the tree is never the agent's.
 				cwd: this.#checkout.dir,
 				stderrFile: join(this.#checkout.dir, "agent.stderr.log"),
 				onUpdate: (u) => this.#onUpdate(u),
+				onCommands: (c) => {
+					proc.skills = skillList(c);
+				},
 				onPermission: (req) => this.#onPermission(req),
 				onExit: (code, signal) => this.#onExit(proc, code, signal),
 				signal: proc.abort.signal,
@@ -1042,7 +1082,7 @@ export class AgentRunner {
 			});
 		} catch (error) {
 			if (this.#proc === proc) this.#proc = null;
-			if (!proc.stopping) this.#set("error", { error: startError(error) });
+			if (!proc.stopping) this.#set("error", startError(error));
 			return null;
 		}
 		proc.agent = agent;
@@ -1105,10 +1145,14 @@ export class AgentRunner {
 		if (this.#proc === proc) this.#proc = null;
 		proc.stopping = true;
 		this.#crashes++;
-		const tail = proc.agent?.stderrTail().trim() ?? "";
+		const tail = proc.agent?.stderrTail() ?? "";
 		const reason = `The agent's connection closed${tail ? `: ${tail.slice(-500)}` : ""}`;
 		await this.#gone(reason);
-		this.#set("error", { error: reason });
+		// The status shows the tail apart, under the error (CAR-143).
+		this.#set("error", {
+			error: "The agent's connection closed",
+			stderr: tail,
+		});
 		await proc.agent?.close();
 	}
 
@@ -1117,10 +1161,11 @@ export class AgentRunner {
 		if (this.#proc === proc) this.#proc = null;
 		proc.stopping = true;
 		this.#crashes++;
-		const tail = proc.agent?.stderrTail().trim() ?? "";
+		const tail = proc.agent?.stderrTail() ?? "";
 		const how = signal ? `on ${signal}` : `with code ${code}`;
 		const reason = `exited ${how}${tail ? `: ${tail.slice(-500)}` : ""}`;
-		this.#set("error", { error: reason });
+		// The status shows the tail apart, under the error (CAR-143).
+		this.#set("error", { error: `exited ${how}`, stderr: tail });
 		void this.#gone(reason);
 	}
 
@@ -1298,6 +1343,9 @@ export class AgentRunner {
 				this.#disarm();
 			}
 			join.setBusy(false);
+			if (line.kickoff && this.#proc?.agent === agent) {
+				this.#proc.kickedOff = true;
+			}
 		}
 		if (r.stop !== "error") this.#seen = this.#now();
 		const proc = this.#proc;
@@ -1434,10 +1482,10 @@ export function viewOf(
 	};
 }
 
-function startError(error: unknown): string {
+/** A failed start as the status shows it: the error, its stderr apart (CAR-143). */
+function startError(error: unknown): { error: string; stderr?: string } {
 	if (error instanceof AgentStartError) {
-		const tail = error.stderr.trim().slice(-500);
-		return tail ? `${error.message}: ${tail}` : error.message;
+		return { error: error.message, stderr: error.stderr };
 	}
-	return (error as Error).message;
+	return { error: (error as Error).message };
 }

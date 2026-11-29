@@ -88,7 +88,13 @@ import {
 	sinceLeft,
 } from "../../threadPlacement";
 import { wordMarks } from "../../wordDiff";
-import { type ImageFile, imageResolver, remoteImageUrl } from "./images";
+import { VIEW_BAR } from "../ViewSwitch";
+import {
+	failedImageWhy,
+	type ImageFile,
+	imageResolver,
+	remoteImageUrl,
+} from "./images";
 import {
 	blockCommentSpan,
 	blocksOf,
@@ -105,6 +111,7 @@ import {
 	type Tone,
 } from "./markdownDoc";
 import {
+	loadRemoteImage,
 	type PairHtml,
 	renderBlocks,
 	renderPair,
@@ -274,9 +281,10 @@ export function MarkdownView(props: {
 				}
 			} else {
 				for (const piece of hunks.data?.pieces ?? []) {
-					// A file-level piece (CAR-297) has no block to sit on: the
-					// document is left to the Text view, which shows its row.
-					if (piece.file !== undefined) return "failed" as const;
+					// A file-level piece (CAR-297) has no block to sit on: its
+					// row (its box) is the head's, DiffBody's, above the
+					// document (CAR-318).
+					if (piece.file !== undefined) continue;
 					const mark = pieceMark(piece, {
 						clusters,
 						since: from,
@@ -429,13 +437,17 @@ export function MarkdownView(props: {
 	}, [ready, realign]);
 	// An image that fails to load becomes a still placeholder, never a
 	// broken image: in the since view, a removed image the compared patch
-	// set doesn't have. A layout effect: listening before any load ends.
+	// set doesn't have ("Not at this patch set"); any other, a remote one
+	// clicked to load included, "Not loaded" (failedImageWhy). A layout
+	// effect: listening before any load ends.
 	useLayoutEffect(() => {
 		const el = root.current;
 		if (!ready || !el) return;
-		const why = from === undefined ? "Not loaded" : "Not at this patch set";
 		const onError = (e: Event) => {
-			if (e.target instanceof HTMLImageElement) stillImage(e.target, why);
+			const img = e.target;
+			if (img instanceof HTMLImageElement) {
+				stillImage(img, failedImageWhy(img.getAttribute("src") ?? "", from));
+			}
 		};
 		el.addEventListener("error", onError, true);
 		return () => el.removeEventListener("error", onError, true);
@@ -951,10 +963,7 @@ export function MarkdownView(props: {
 		);
 	};
 	const bar = (
-		<div
-			data-testid="view-bar"
-			className="flex min-h-12 flex-wrap items-center gap-2 border-line border-b bg-band px-2 py-1"
-		>
+		<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
 			{props.view}
 		</div>
 	);
@@ -1084,8 +1093,32 @@ export function MarkdownView(props: {
 			? "md-row md-split"
 			: "md-row";
 
+	// The new lines a row shows (`from-to`): a view switch keeps the
+	// reader's place by them (keepPlace.ts, CAR-317).
+	const newBlocks = base && base !== "failed" ? base.newBlocks : [];
+	const linesOf = (key: string): string | undefined => {
+		const n = Number(key.slice(1));
+		const row =
+			key[0] === "c"
+				? doc.rows[n]
+				: key[0] === "f"
+					? doc.rows.find((r) => r.kind === "fold" && r.blocks[0] === n)
+					: undefined;
+		const blocks =
+			key[0] === "s"
+				? [n]
+				: row?.kind === "change"
+					? row.newBlocks
+					: row?.kind === "fold"
+						? row.blocks
+						: [];
+		const first = newBlocks[blocks[0] ?? -1];
+		const last = newBlocks[blocks[blocks.length - 1] ?? -1];
+		return first && last ? `${first.from}-${last.to}` : undefined;
+	};
 	const rowMarks = (key: string) => ({
 		"data-row": key,
+		"data-new-lines": linesOf(key),
 		"data-find-current": findKey === key || undefined,
 	});
 
@@ -1452,6 +1485,9 @@ export function MarkdownView(props: {
 					clusters={file.clusters}
 					kinds={props.kinds}
 					hunks={hunks.data}
+					fileLevel={
+						(hunks.data.pieces ?? []).filter((p) => p.file !== undefined).length
+					}
 				/>
 			)}
 		</>
@@ -1579,11 +1615,7 @@ function onDocClick(event: MouseEvent<HTMLDivElement>) {
 	if (!button || !event.currentTarget.contains(button)) return;
 	const url = remoteImageUrl(button.getAttribute("data-remote-src"));
 	if (!url) return;
-	const img = document.createElement("img");
-	img.referrerPolicy = "no-referrer";
-	img.alt = "";
-	img.src = url;
-	button.replaceWith(img);
+	loadRemoteImage(button, url);
 }
 
 /** A unit's box and what it says of itself. */

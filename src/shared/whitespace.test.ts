@@ -429,6 +429,36 @@ describe("matchDisplayHunk", () => {
 		expectTwins(lines);
 	});
 
+	it("an orphan row never takes an interdiff line's twin (CAR-340)", () => {
+		const orphan = { orphan: true } as const;
+		// The base's `x`, removed by an orphan row before PS1's removed `x`:
+		// matched as one sequence, the orphan took PS2's `x`.
+		const taken = [del(0, "x", orphan), del(1, "  x"), add(1, "    x")];
+		expect(twinIndexes(taken)).toEqual([
+			// The orphan still draws as `~` (one-sided)...
+			[0, 2],
+			// ... and the interdiff's own lines twin each other.
+			[1, 2],
+			[2, 1],
+		]);
+		// Fails closed: two removed `x` on the interdiff, one added: one
+		// has no twin, whatever the orphans show.
+		const short = [
+			del(0, "x", orphan),
+			del(1, "  x"),
+			del(2, " x"),
+			add(1, "    x"),
+		];
+		const twins = matchDisplayHunk(short);
+		expect([1, 2].filter((i) => twins.has(short[i] as DiffLine))).toHaveLength(
+			1,
+		);
+		// An added orphan stands for an unchanged row: on the interdiff it
+		// is a context line, which keeps its own line (no twin across it).
+		const moved = [add(1, "  a"), add(2, "b", orphan), del(2, "a")];
+		expect(twinIndexes(moved).filter(([l]) => l !== 1)).toEqual([]);
+	});
+
 	it("caches one matching per lines array", () => {
 		const lines = [del(1, "a"), add(1, " a")];
 		expect(matchDisplayHunk(lines)).toBe(matchDisplayHunk(lines));
@@ -468,6 +498,83 @@ describe("matchDisplayHunk", () => {
 			if (lastAdd && rand(3) === 0) lastAdd.noNewline = true;
 			expectTwins(lines);
 		}
+	});
+
+	it("orphan rows never change an interdiff line's twin, for any generated hunk (CAR-340)", () => {
+		let seed = 340;
+		const rand = (n: number) => {
+			seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+			return seed % n;
+		};
+		// Repeated lines at varying depths: many whitespace-equal candidates.
+		const words = ["}", "<Title />", "a", ""];
+		const text = () => `${" ".repeat(rand(4) * 2)}${words[rand(words.length)]}`;
+		let checked = 0;
+		for (let n = 0; n < 600; n++) {
+			// The interdiff's display hunk.
+			const interdiff: DiffLine[] = [];
+			let oldNo = 1;
+			let newNo = 1;
+			const keys: string[] = [];
+			const parts = 1 + rand(4);
+			for (let p = 0; p < parts; p++) {
+				for (let c = rand(4); c > 0; c--)
+					interdiff.push(ctx(oldNo++, newNo++, text()));
+				const key = `k${p}`;
+				keys.push(key);
+				for (let d = rand(5); d > 0; d--)
+					interdiff.push(del(oldNo++, text(), { clusterKey: key }));
+				for (let a = rand(5); a > 0; a--)
+					interdiff.push(add(newNo++, text(), { clusterKey: key }));
+			}
+			for (let c = rand(3); c > 0; c--)
+				interdiff.push(ctx(oldNo++, newNo++, text()));
+			// The orphans placed as placeOrphans does: an added one in place
+			// of a context row (same text), removed ones inserted anywhere,
+			// some keyed to an interdiff cluster.
+			const orphanKey = () =>
+				rand(2) === 0 ? (keys[rand(keys.length)] as string) : "orphan";
+			const shown = new Map<DiffLine, DiffLine>();
+			const display: DiffLine[] = [];
+			for (const line of interdiff) {
+				for (let o = rand(4) === 0 ? 1 + rand(3) : 0; o > 0; o--) {
+					display.push({
+						kind: "del",
+						text: text(),
+						baseNo: 1 + rand(20),
+						clusterKey: orphanKey(),
+						orphan: true,
+					});
+				}
+				if (line.kind === "context" && rand(3) === 0) {
+					const orphan: DiffLine = {
+						kind: "add",
+						newNo: line.newNo,
+						text: line.text,
+						clusterKey: orphanKey(),
+						orphan: true,
+					};
+					shown.set(line, orphan);
+					display.push(orphan);
+				} else {
+					shown.set(line, line);
+					display.push(line);
+				}
+			}
+			const own = matchDisplayHunk(interdiff);
+			const twins = matchDisplayHunk(display);
+			for (const line of interdiff) {
+				if (line.kind === "context") continue;
+				const twin = own.get(line);
+				expect(
+					twins.get(line),
+					`hunk ${n}, ${line.kind} ${JSON.stringify(line.text)}`,
+				).toBe(twin === undefined ? undefined : shown.get(twin));
+				if (twin) checked++;
+			}
+		}
+		// The generator does reach twins (not a vacuous pass).
+		expect(checked).toBeGreaterThan(500);
 	});
 
 	it("over the cap costs what its git hunks do apart: a display hunk of four costs four of one", () => {
