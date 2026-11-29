@@ -9,7 +9,13 @@ export function privateDirs(
 	GH_CONFIG_DIR: string;
 };
 export function envrc(dir: string, env?: Env): string;
-export function writePrivateConfig(dir: string, port: number): void;
+export function mainConfigFile(env?: Env): string;
+export function worktreeHost(env?: Env): { host?: string; problem?: string };
+export function writePrivateConfig(
+	dir: string,
+	port: number,
+	host?: string,
+): void;
 export function removeStaleState(dir: string): void;
 export function waitForLiveServer(
 	port: number,
