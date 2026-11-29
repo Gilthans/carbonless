@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, type ReactNode, useEffect, useMemo } from "react";
+import type { GlossaryMatch } from "../../shared/glossary";
 import { unreachable } from "../../shared/unreachable";
 import { highlightLine } from "../files/highlight";
 import { Tooltip } from "../Tooltip";
@@ -418,8 +419,10 @@ function textLeaves(
 	marks: readonly Mark[],
 	finds: readonly FindMark[],
 	words: readonly Mark[],
+	glossary: readonly GlossaryMatch[],
 	out: Leaf[],
 ): void {
+	const glossaryEdges = glossary.flatMap(({ from, to }) => [from, to]);
 	let at = start;
 	for (const segment of segments) {
 		const from = at;
@@ -432,34 +435,58 @@ function textLeaves(
 			const spanned = part.marked;
 			const find = "find" in part ? part.find : undefined;
 			const span = spanned && !find;
-			for (const piece of spanned || !words.length
+			for (const run of spanned || !words.length
 				? [{ text: part.text, at: -1 }]
 				: cutRanges(part.text, offset, words)) {
-				const key = `t${offset}`;
-				offset += piece.text.length;
-				out.push({
-					key,
-					word: piece.at,
-					node:
-						span || find || style ? (
-							<span
-								key={key}
-								style={style}
-								data-span-mark={span || undefined}
-								data-find-mark={find === "mark" || undefined}
-								data-find-current={find === "current" || undefined}
-								className={find ? FIND_CLASS[find] : span ? MARKED : undefined}
-							>
-								{piece.text}
-							</span>
-						) : (
-							piece.text
-						),
-				});
+				for (const piece of glossary.length
+					? cutAt(run.text, offset, glossaryEdges)
+					: [run]) {
+					const key = `t${offset}`;
+					const term = glossaryAt(glossary, offset, piece.text.length);
+					offset += piece.text.length;
+					const className =
+						[find ? FIND_CLASS[find] : span ? MARKED : "", term ? GLOSSARY : ""]
+							.filter(Boolean)
+							.join(" ") || undefined;
+					out.push({
+						key,
+						word: run.at,
+						node:
+							span || find || style || term ? (
+								<span
+									key={key}
+									style={style}
+									data-span-mark={span || undefined}
+									data-find-mark={find === "mark" || undefined}
+									data-find-current={find === "current" || undefined}
+									data-glossary={term}
+									className={className}
+								>
+									{piece.text}
+								</span>
+							) : (
+								piece.text
+							),
+					});
+				}
 			}
 		}
 	}
 }
+
+/**
+ * A glossary term's characters (`glossary-term`, index.css): a dashed
+ * underline in the muted ink, under the syntax colors.
+ */
+const GLOSSARY = "glossary-term";
+
+/** The entry whose match holds the run at `from` (`length` long), if any. */
+const glossaryAt = (
+	glossary: readonly GlossaryMatch[],
+	from: number,
+	length: number,
+): string | undefined =>
+	glossary.find((m) => m.from <= from && from + length <= m.to)?.entry;
 
 /** The wrapper a marker takes when a find or a thread's span covers it (a find wins). */
 function wrapper(
@@ -525,6 +552,7 @@ function paintWords(leaves: Leaf[], tone: Words["tone"]): ReactNode[] {
 
 const NO_MARKS: readonly Mark[] = [];
 const NO_FINDS: readonly FindMark[] = [];
+const NO_GLOSSARY: readonly GlossaryMatch[] = [];
 
 /**
  * One line of code, highlighted (plain until the highlighting arrives), with
@@ -549,6 +577,11 @@ export function CodeLine(props: {
 	words?: Words;
 	/** Draw hidden characters whatever the setting says (a change may be one). */
 	showInvisibles?: boolean;
+	/**
+	 * Glossary terms on the line (CAR-335): their characters underlined,
+	 * each run carrying `data-glossary=<entry id>` for the card.
+	 */
+	glossary?: readonly GlossaryMatch[];
 }) {
 	const { text, lang, newline = true } = props;
 	const setting = useShowInvisibles();
@@ -579,11 +612,18 @@ export function CodeLine(props: {
 	);
 	const marks = props.marks ?? NO_MARKS;
 	const finds = props.finds ?? NO_FINDS;
+	const glossary = props.glossary ?? NO_GLOSSARY;
 	const highlighted = Boolean(tokens.data?.length);
 	const leaves: Leaf[] = [];
 	pieces.forEach((piece, i) => {
 		if (piece.kind === "text") {
-			if (!highlighted && !marks.length && !finds.length && !words.length) {
+			if (
+				!highlighted &&
+				!marks.length &&
+				!finds.length &&
+				!words.length &&
+				!glossary.length
+			) {
 				leaves.push({ key: `t${piece.start}`, node: piece.raw, word: -1 });
 				return;
 			}
@@ -593,6 +633,7 @@ export function CodeLine(props: {
 				marks,
 				finds,
 				words,
+				glossary,
 				leaves,
 			);
 		} else if (piece.kind === "space" && (words.length || finds.length)) {

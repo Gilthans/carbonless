@@ -330,6 +330,26 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 }
 
 /*
+ * A glossary term in the code (CAR-335): a dashed underline in the muted
+ * ink (no review color: green/red/yellow keep their meanings), under the
+ * syntax colors, composing with word tints, finds and thread spans. The
+ * term whose card is open is a notch stronger.
+ */
+@utility glossary-term {
+	text-decoration-line: underline;
+	text-decoration-style: dashed;
+	text-decoration-color: var(--color-muted);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 4px;
+	cursor: help;
+	&[data-glossary-open] {
+		text-decoration-color: var(--color-ink);
+		background-color: color-mix(in srgb, var(--color-accent) 12%, transparent);
+		border-radius: 2px;
+	}
+}
+
+/*
  * Lines picked by their numbers (Files changed): the numbers at 35% accent
  * in `ink` (stronger than thread-mark's 20%: a pick is the thing in hand),
  * every cell under a 10% accent wash. theme.test.ts checks the numbers.

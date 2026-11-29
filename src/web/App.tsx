@@ -39,6 +39,8 @@ import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
 import { SyncNotices } from "./files/SyncNotices";
+import { GlossaryCardHost } from "./glossary/GlossaryCard";
+import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -761,7 +763,10 @@ export function App() {
 					>
 						<FindSlot.Provider value={slot}>
 							<MoveSlot.Provider value={moveSlot}>
-								<KeptPages />
+								{/* Glossary terms underline in every page's code (CAR-335). */}
+								<GlossaryMatchProvider>
+									<KeptPages />
+								</GlossaryMatchProvider>
 							</MoveSlot.Provider>
 						</FindSlot.Provider>
 						{/* Only what isn't a kept page: not found. */}
@@ -790,6 +795,8 @@ export function App() {
 					)}
 					{/* The whole review's conversation, from the chip; none without a PR. */}
 					{pr && <ReviewConversationDrawer key={id} />}
+					{/* A glossary term's card, on hover or tap. */}
+					<GlossaryCardHost key={`card-${id}`} />
 					<AgentSetupHost />
 				</div>
 			</SendViewHost>
