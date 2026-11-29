@@ -13,6 +13,7 @@ import {
 	foldGlossary,
 	GlossaryClientIdError,
 	GlossaryLimitError,
+	GlossaryRestoreContentError,
 	GlossaryRestoreError,
 	GlossaryStore,
 	glossaryRef,
@@ -202,6 +203,30 @@ describe("GlossaryStore", () => {
 			by: "human",
 			restore: true,
 		});
+		// A restore brings back what was deleted, nothing else.
+		await store.delete(e.id, human);
+		await expect(
+			store.define(
+				{
+					id: e.id,
+					term: "Shard",
+					synonyms: ["piece"],
+					definition: "Other words.",
+					restore: true,
+				},
+				human,
+			),
+		).rejects.toBeInstanceOf(GlossaryRestoreContentError);
+		await store.define(
+			{
+				id: e.id,
+				term: "Shard",
+				synonyms: ["piece"],
+				definition: "A slice.",
+				restore: true,
+			},
+			human,
+		);
 		// The agent never restores; nor does a define without an id.
 		await store.delete(e.id, human);
 		await expect(
@@ -501,7 +526,7 @@ describe("foldGlossary", () => {
 			"ai",
 			1,
 		);
-		const restore = (ts: number, entry = e) =>
+		const restore = (ts: number, entry = e, definition = "") =>
 			newEvent(
 				"glossary-defined",
 				"dan",
@@ -509,7 +534,7 @@ describe("foldGlossary", () => {
 					entry,
 					term: "Shard",
 					synonyms: [],
-					definition: "back",
+					definition,
 					restore: true,
 				},
 				"human",
@@ -523,10 +548,24 @@ describe("foldGlossary", () => {
 			2,
 		);
 		expect(foldGlossary([aiDefine, deleted, restore(3)])).toEqual([
-			{ id: e, term: "Shard", synonyms: [], definition: "back", by: "ai" },
+			{ id: e, term: "Shard", synonyms: [], definition: "", by: "ai" },
 		]);
+		// Other text than was deleted: the reviewer's words, not the agent's.
+		expect(foldGlossary([aiDefine, deleted, restore(3, e, "changed")])).toEqual(
+			[
+				{
+					id: e,
+					term: "Shard",
+					synonyms: [],
+					definition: "changed",
+					by: "human",
+				},
+			],
+		);
 		// Live: the restore is dropped (the agent's words stay as they were).
-		expect(foldGlossary([aiDefine, restore(3)])[0]?.definition).toBe("");
+		expect(foldGlossary([aiDefine, restore(3, e, "back")])[0]?.definition).toBe(
+			"",
+		);
 		// Never defined: nothing to restore.
 		expect(foldGlossary([restore(3, id(6))])).toEqual([]);
 	});

@@ -39,6 +39,22 @@ export class GlossaryClientIdError extends Error {}
 /** A restore (Undo) of an entry that isn't deleted: HTTP 400 `not-deleted`. */
 export class GlossaryRestoreError extends Error {}
 
+/**
+ * A restore whose content isn't what was deleted (a restore brings the
+ * entry back as it was, its author with it): HTTP 400 `restore-changed`.
+ */
+export class GlossaryRestoreContentError extends Error {}
+
+/** Whether two contents are the same entry text: term, synonyms (in order), definition. */
+const sameContent = (
+	a: { term: string; synonyms: readonly string[]; definition: string },
+	b: { term: string; synonyms: readonly string[]; definition: string },
+) =>
+	a.term === b.term &&
+	a.definition === b.definition &&
+	a.synonyms.length === b.synonyms.length &&
+	a.synonyms.every((s, i) => s === b.synonyms[i]);
+
 /** An entry id the glossary never held (the app answers 404). */
 export class UnknownGlossaryEntryError extends Error {
 	constructor(readonly entry: string) {
@@ -71,6 +87,8 @@ interface Folded {
 	live: Map<string, GlossaryEntry>;
 	/** Every entry id a define ever named (live or deleted). */
 	known: Set<string>;
+	/** Deleted entries as they were when deleted (what a restore brings back). */
+	gone: Map<string, GlossaryEntry>;
 }
 
 /** An entry's normalized names: its term and synonyms. */
@@ -85,8 +103,8 @@ function fold(events: readonly CrbEvent[]): Folded {
 		.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 	const live = new Map<string, GlossaryEntry>();
 	const known = new Set<string>();
-	/** Each entry's author as of its last define (kept across a delete, for a restore). */
-	const author = new Map<string, GlossaryEntry["by"]>();
+	/** Each deleted entry as it was when deleted: a restore of that very content keeps its author. */
+	const gone = new Map<string, GlossaryEntry>();
 	/** Each live entry's normalized names → its id: a collision is one lookup, not a pass over the entries. */
 	const claimed = new Map<string, string>();
 	const free = (names: readonly string[], id: string) =>
@@ -110,15 +128,20 @@ function fold(events: readonly CrbEvent[]): Folded {
 					term: e.term,
 					synonyms: [...e.synonyms],
 					definition: e.definition,
-					by: e.restore ? (author.get(e.entry) ?? e.by) : e.by,
+					by: e.by,
 				};
 				// Dropped on read like the store refuses on write: a 501st live
 				// entry, or a name another live entry claims.
 				if (!current && live.size >= GLOSSARY_LIMITS.entries) break;
 				if (!free(namesOf(next), e.entry)) break;
+				// Back as it was: the author of what was deleted. A restore
+				// carrying other text is the reviewer's text (the store refuses
+				// one on write: 400 restore-changed).
+				const was = e.restore ? gone.get(e.entry) : undefined;
+				if (was && sameContent(was, next)) next.by = was.by;
 				put(next);
 				known.add(e.entry);
-				author.set(e.entry, next.by);
+				gone.delete(e.entry);
 				break;
 			}
 			case "glossary-synonym-added": {
@@ -140,12 +163,15 @@ function fold(events: readonly CrbEvent[]): Folded {
 				break;
 			}
 			case "glossary-deleted":
-				if (current) for (const n of namesOf(current)) claimed.delete(n);
+				if (current) {
+					for (const n of namesOf(current)) claimed.delete(n);
+					gone.set(e.entry, current);
+				}
 				live.delete(e.entry);
 				break;
 		}
 	}
-	return { live, known };
+	return { live, known, gone };
 }
 
 /**
@@ -274,7 +300,7 @@ export class GlossaryStore {
 		if (input.id !== undefined && !isLowerUlid(input.id))
 			return Promise.reject(new UnknownGlossaryEntryError(input.id));
 		return this.#write((events) => {
-			const { live, known } = fold(events);
+			const { live, known, gone } = fold(events);
 			const human = by.kind === "human";
 			const resent = human ? this.#resent(input.clientId, input.id) : undefined;
 			if (resent) return { unchanged: this.#live(events, resent) };
@@ -289,6 +315,11 @@ export class GlossaryStore {
 				if (current)
 					throw new GlossaryRestoreError(
 						`Glossary entry ${input.id} isn't deleted: nothing to restore`,
+					);
+				const was = gone.get(input.id);
+				if (was && !sameContent(was, { term, synonyms, definition }))
+					throw new GlossaryRestoreContentError(
+						`A restore brings back glossary entry ${input.id} as it was deleted; its content differs (define it instead)`,
 					);
 			}
 			if (

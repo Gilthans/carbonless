@@ -78,6 +78,7 @@ import { GitError } from "./git.js";
 import {
 	GlossaryClientIdError,
 	GlossaryLimitError,
+	GlossaryRestoreContentError,
 	GlossaryRestoreError,
 	type GlossaryStore,
 	UnknownGlossaryEntryError,
@@ -448,6 +449,11 @@ export async function buildApp(
 			return reply
 				.status(400)
 				.send({ error: error.message, code: "glossary-limit" });
+		}
+		if (error instanceof GlossaryRestoreContentError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "restore-changed" });
 		}
 		if (error instanceof GlossaryRestoreError) {
 			return reply

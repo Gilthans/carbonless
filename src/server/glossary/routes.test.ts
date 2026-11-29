@@ -139,6 +139,20 @@ describe("glossary routes", () => {
 		});
 		expect(back.statusCode, back.body).toBe(200);
 		expect(back.json()).toEqual(entry);
+		// Other content than was deleted: 400 restore-changed.
+		expect((await call("DELETE", `/glossary/${entry.id}`)).statusCode).toBe(
+			204,
+		);
+		const changed = await define({
+			id: entry.id,
+			term: "Shard",
+			synonyms: ["piece"],
+			definition: "Other words.",
+			restore: true,
+			clientId: "r4",
+		});
+		expect(changed.statusCode).toBe(400);
+		expect(changed.json()).toMatchObject({ code: "restore-changed" });
 		// Malformed: restore not a boolean, or without an id.
 		for (const body of [
 			{ id: entry.id, restore: "yes", clientId: "r2" },

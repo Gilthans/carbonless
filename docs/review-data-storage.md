@@ -912,10 +912,12 @@ patch set's read-only view reads and writes it (it is not review state).
   delete hides the entry until a later define of its id. There is no
   restore event: Undo and the agent's restore are a define with the
   entry's id and content. The reviewer's Undo carries `restore: true`:
-  the entry comes back as it was, keeping the `by` of its last define
+  the entry comes back as it was, keeping the `by` it had when deleted
   (an agent's entry stays the agent's); a restore of an entry that isn't
-  deleted is refused on write (400 `not-deleted`) and dropped on read,
-  and only a human define may carry it. Events for an entry not live are
+  deleted is refused on write (400 `not-deleted`) and dropped on read; one
+  whose term, synonyms or definition differ from what was deleted is
+  refused on write (400 `restore-changed`) and folded as the reviewer's
+  on read; only a human define may carry it. Events for an entry not live are
   dropped.
   Deleted entries stay in the history, so a later history view can list
   them without a format change.
