@@ -4,11 +4,12 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { catFileCount, closeCatFiles, readObject } from "./catFile";
@@ -55,86 +56,96 @@ interface Grown {
  * a fetch of 100+ objects is), half of them commits fetched by ID with no
  * ref, and `k` crb writes (loose blobs and commits on refs/crb, plus loose
  * objects no ref holds).
+ *
+ * Built in a handful of git calls whatever `k` (CAR-351: a fetch per pack
+ * started ~380 processes at k = 32, past 30 s on a loaded Windows runner):
+ * one fast-import whose every checkpoint closes a pack, as a fetch leaves
+ * one, then the loose objects by hash-object and the refs by update-ref.
  */
 function grow(tmp: string, k: number): Grown {
-	mkdirSync(tmp, { recursive: true });
-	const src = join(tmp, "src");
-	git(tmp, ["init", "--quiet", "-b", "main", src]);
-	// One fast-import for the remote's history: k commits on main, and k
-	// commits on refs/tmp/* that are dropped after (unreachable there too).
+	const clone = join(tmp, "repos", "acme", "widget.git");
+	mkdirSync(join(tmp, "repos", "acme"), { recursive: true });
+	git(tmp, ["init", "--quiet", "--bare", clone]);
+	git(clone, ["config", "gc.auto", "0"]);
+
+	// The fetches: k commits on origin/main, and k commits fetched by ID
+	// (on refs/tmp/*, dropped below: no ref holds them). A checkpoint after
+	// each closes its pack.
 	const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
 	let stream = "";
 	for (let i = 1; i <= k; i++) {
-		stream += `commit refs/heads/main\nmark :${i}\ncommitter t <t@t> ${1_700_000_000 + i} +0000\n${data(`m${i}`)}`;
+		stream += `commit refs/remotes/origin/main\nmark :${i}\ncommitter t <t@t> ${1_700_000_000 + i} +0000\n${data(`m${i}`)}`;
 		if (i > 1) stream += `from :${i - 1}\n`;
 		for (let f = 0; f < 3; f++) {
 			const body = `file ${i} ${f}\n`;
 			stream += `M 100644 inline f${i}-${f}\n${data(body)}`;
 		}
+		stream += "checkpoint\n";
 		const lost = `force-pushed away ${i}\n`;
 		stream += `commit refs/tmp/d${i}\nmark :${k + i}\ncommitter t <t@t> ${1_700_000_000 + i} +0000\n${data(`d${i}`)}M 100644 inline lost\n${data(lost)}`;
+		stream += "checkpoint\n";
 	}
-	git(src, ["fast-import", "--quiet"], stream);
-	const mains = git(src, [
-		"rev-parse",
-		...Array.from({ length: k }, (_, i) => `main~${k - 1 - i}`),
-	]).split("\n");
-	const dangling = git(src, [
-		"rev-parse",
-		...Array.from({ length: k }, (_, i) => `refs/tmp/d${i + 1}`),
-	]).split("\n");
+	const marks = join(tmp, "marks");
 	git(
-		src,
-		["update-ref", "--stdin"],
-		dangling.map((_, i) => `delete refs/tmp/d${i + 1}\n`).join(""),
+		clone,
+		[
+			// Every pack is kept, as a real fetch of 100+ objects is.
+			"-c",
+			"fastimport.unpackLimit=1",
+			"fast-import",
+			"--quiet",
+			`--export-marks=${marks}`,
+		],
+		stream,
+	);
+	const byMark = new Map(
+		readFileSync(marks, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => line.split(" ") as [string, string]),
+	);
+	const dangling = Array.from(
+		{ length: k },
+		(_, i) => byMark.get(`:${k + i + 1}`) as string,
 	);
 
-	const clone = join(tmp, "repos", "acme", "widget.git");
-	mkdirSync(join(tmp, "repos", "acme"), { recursive: true });
-	git(tmp, ["init", "--quiet", "--bare", clone]);
-	git(clone, ["config", "gc.auto", "0"]);
-	// Every fetch keeps its pack, as a real fetch of 100+ objects does.
-	git(clone, ["config", "transfer.unpackLimit", "1"]);
-	const url = pathToFileURL(src).href;
-	const looseUnreachable: string[] = [];
-	for (let i = 0; i < k; i++) {
-		git(clone, [
-			"fetch",
-			"--quiet",
-			url,
-			`${mains[i]}:refs/remotes/origin/main`,
-		]);
-		git(clone, ["fetch", "--quiet", url, dangling[i] as string]);
-		// crb's writes: a loose event commit on a review ref, and a loose
-		// object nothing refers to.
-		const blob = git(
+	// crb's writes: per fetch, a loose event commit on a review ref, and a
+	// loose object nothing refers to.
+	const files = join(tmp, "loose");
+	mkdirSync(files);
+	const hashFiles = (type: string, bodies: string[]) => {
+		const paths = bodies.map((body, i) => {
+			const path = join(files, `${type}${i}`);
+			writeFileSync(path, body);
+			return path;
+		});
+		return git(
 			clone,
-			["hash-object", "-w", "--stdin"],
-			`mark ${i} unreferenced\n`,
-		);
-		looseUnreachable.push(blob);
-		const empty = git(
-			clone,
-			["hash-object", "-t", "tree", "-w", "--stdin"],
-			"",
-		);
-		const event = git(
-			clone,
-			[
-				"-c",
-				"user.name=crb",
-				"-c",
-				"user.email=crb@crb",
-				"commit-tree",
-				empty,
-				"-m",
-				`crb: event ${i}`,
-			],
-			undefined,
-		);
-		git(clone, ["update-ref", `refs/crb/reviews/r${i}/meta`, event]);
-	}
-	git(clone, ["config", "--unset", "transfer.unpackLimit"]);
+			["hash-object", "-t", type, "-w", "--stdin-paths"],
+			`${paths.join("\n")}\n`,
+		).split("\n");
+	};
+	const looseUnreachable = hashFiles(
+		"blob",
+		Array.from({ length: k }, (_, i) => `mark ${i} unreferenced\n`),
+	);
+	const empty = git(clone, ["hash-object", "-t", "tree", "-w", "--stdin"], "");
+	const events = hashFiles(
+		"commit",
+		Array.from(
+			{ length: k },
+			(_, i) =>
+				`tree ${empty}\nauthor crb <crb@crb> ${1_700_000_000 + i} +0000\ncommitter crb <crb@crb> ${1_700_000_000 + i} +0000\n\ncrb: event ${i}\n`,
+		),
+	);
+	git(
+		clone,
+		["update-ref", "--stdin"],
+		[
+			...events.map((oid, i) => `create refs/crb/reviews/r${i}/meta ${oid}\n`),
+			...dangling.map((_, i) => `delete refs/tmp/d${i + 1}\n`),
+		].join(""),
+	);
 	return { clone, dangling, looseUnreachable };
 }
 
