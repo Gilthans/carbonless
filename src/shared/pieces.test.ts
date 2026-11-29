@@ -18,6 +18,7 @@ import {
 	reviewedCount,
 	sinceFileChange,
 	sinceMarkKey,
+	sinceMarkRest,
 	sinceOnlyPieces,
 	sinceOnlyState,
 	sincePieces,
@@ -358,6 +359,63 @@ describe("pieces of a cluster", () => {
 			expect(
 				toggleChange(view({ reviewedLines: [[0, 11]] }), [[11, 12]]),
 			).toEqual({ key: cluster.key, state: "reviewed" });
+		});
+
+		it("the since view's mark-the-rest marks only the lines its pieces show: a carry stays carried, an unshown line unmarked (owner, 2026-11-29)", () => {
+			// Pieces show 4–9 and 11; 0–3 carried, 10 crossed by hand.
+			const pieces = [
+				{ key: cluster.key, owns: [[4, 10]] as LineRanges },
+				{ key: cluster.key, owns: [[11, 12]] as LineRanges },
+				{ key: "other", owns: [[0, 1]] as LineRanges },
+				{ owns: null },
+			];
+			expect(sinceMarkRest([carried], pieces, "reviewed")).toEqual([
+				{
+					key: cluster.key,
+					state: "unreviewed",
+					reviewedLines: [
+						[0, 10],
+						[11, 12],
+					],
+					crossedLines: [[10, 11]],
+				},
+			]);
+			// Crossing off the rest: the carried reviewed lines stay so.
+			expect(sinceMarkRest([carried], pieces, "crossed-off")).toEqual([
+				{
+					key: cluster.key,
+					state: "unreviewed",
+					reviewedLines: [[0, 4]],
+					crossedLines: [[4, 12]],
+				},
+			]);
+			// A line no piece shows stays unmarked (no carry here either).
+			expect(
+				sinceMarkRest(
+					[view()],
+					[{ key: cluster.key, owns: [[0, 11]] }],
+					"reviewed",
+				),
+			).toEqual([
+				{ key: cluster.key, state: "unreviewed", reviewedLines: [[0, 11]] },
+			]);
+			// Every line shown, no carry: a whole mark, as before.
+			expect(
+				sinceMarkRest(
+					[view()],
+					[{ key: cluster.key, owns: [[0, 12]] }],
+					"reviewed",
+				),
+			).toEqual([{ key: cluster.key, state: "reviewed" }]);
+			// Nothing shown or nothing open: no change; a marked cluster: none.
+			expect(sinceMarkRest([view()], [], "reviewed")).toEqual([]);
+			expect(
+				sinceMarkRest(
+					[view({ state: "reviewed" }), view({ reviewedLines: [[0, 6]] })],
+					[{ key: cluster.key, owns: [[0, 6]] }],
+					"reviewed",
+				),
+			).toEqual([]);
 		});
 
 		it("the whole-cluster box confirms it: a whole reviewed", () => {

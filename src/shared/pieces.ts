@@ -252,6 +252,42 @@ export function toggleChange(
 }
 
 /**
+ * The header's "mark the rest" in the since view (the owner, 2026-11-29:
+ * "it should mark everything visible in the current interdiff. Never mark
+ * something that wasn't visible to the reviewer"): each unreviewed
+ * cluster's lines its pieces show (`owns`), the rest of it as it is.
+ * Lines the engine carried (CAR-195), and any other line no piece shows,
+ * keep their marks, or stay unmarked: a carry stays the engine's
+ * (keptCarry). What the reviewer already marked stays as marked (R21).
+ */
+export function sinceMarkRest(
+	clusters: readonly ClusterView[],
+	pieces: readonly Pick<SincePiece, "key" | "owns">[],
+	state: "reviewed" | "crossed-off",
+): StateChange[] {
+	const shown = new Map<string, LineRanges>();
+	for (const p of pieces) {
+		if (p.key === undefined || !p.owns) continue;
+		shown.set(p.key, union(shown.get(p.key) ?? [], p.owns));
+	}
+	const out: StateChange[] = [];
+	for (const c of clusters) {
+		if (c.state !== "unreviewed") continue;
+		const lines = shown.get(c.key);
+		if (!lines || lines.length === 0) continue;
+		const { reviewed, crossed } = marksOf(c);
+		const open = subtract(lines, union(reviewed, crossed));
+		if (open.length === 0) continue;
+		out.push(
+			state === "reviewed"
+				? changeFor(c, union(reviewed, open), crossed)
+				: changeFor(c, reviewed, union(crossed, open)),
+		);
+	}
+	return out;
+}
+
+/**
  * The cross-off toggle's change: the whole cluster without a piece; with
  * one, its lines crossed off, or back to unreviewed when they are.
  */

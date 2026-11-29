@@ -18,6 +18,7 @@ import {
 	type SinceFileAction,
 	type SincePiece,
 	sinceFileChange,
+	sinceMarkRest,
 	sinceOnlyPieces,
 	sinceToggleChange,
 	toggleChange,
@@ -967,9 +968,13 @@ export function FileDiff(props: {
 		none: !left && unReview.length === 0,
 	};
 	// What the reviewer already read stays reviewed, crossed off stays
-	// crossed off (R21): only the unreviewed is marked.
+	// crossed off (R21): only the unreviewed is marked. The since view
+	// marks only what it shows (its pieces' lines): never a line the
+	// reviewer can't see there, such as one the engine carried (CAR-333).
 	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => [
-		...unreviewed.map((c) => ({ key: c.key, state })),
+		...(since === undefined
+			? unreviewed.map((c) => ({ key: c.key, state }))
+			: sinceMarkRest(unreviewed, props.sincePieces ?? [], state)),
 		...sinceChange(state),
 	];
 	// A reset is never a finish: it only adds unreviewed clusters.

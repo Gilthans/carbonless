@@ -519,8 +519,13 @@ line carried while the new marks hold it the way it was carried (see
 `lines-state` below), so ticking other lines leaves the "N carried" chip
 and the carry stops at this patch set. Only a line the reviewer changes
 (unticks, crosses off, or ticks again after unticking) becomes their own
-mark, and so does every line under the whole-cluster box (a whole
-`cluster-state`, an explicit confirm). Their own lines beside the carried
+mark. A bulk mark marks only what the view shows (the owner,
+2026-11-29: "Never mark something that wasn't visible to the
+reviewer"): in the full diff, which shows the carried lines, the
+cluster's box and the file's "Mark remaining" write a whole
+`cluster-state` and confirm them as the reviewer's; in the since view,
+which hides them, "Mark remaining" marks only its pieces' lines
+(`sinceMarkRest`), so the carried lines stay carried. Their own lines beside the carried
 ones carry on to a later patch set like any hand mark (`humanMarksOf`
 and the fold's guard read a mixed cluster line by line, `marks −
 linesCarried`). A line with no counterpart, or one whose

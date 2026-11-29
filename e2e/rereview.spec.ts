@@ -3304,6 +3304,35 @@ test("ticking the shown pieces of a grown cluster keeps the blank's carry: the f
 	);
 });
 
+test("the since view's Mark remaining reviewed marks only what it shows: the blank stays carried; the full diff's box then confirms it (CAR-333)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "review");
+	await since.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(
+		since.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	// The full diff shows the blank: its box (off, then on) makes it yours.
+	await boxes(full).click();
+	await expect(boxes(full)).not.toBeChecked();
+	await boxes(full).click();
+	// Finished again: the file closes; open it.
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
+	await expect(blankRow(full)).toHaveAttribute("data-reviewed", "true");
+});
+
 test("in the full diff, the box of a grown cluster holding a carry confirms it: no more carried (CAR-333)", async ({
 	page,
 	pr,
