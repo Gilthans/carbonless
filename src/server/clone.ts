@@ -151,7 +151,8 @@ export async function withRepoLock<T>(
 	let endWait: (() => void) | null = null;
 	try {
 		for (;;) {
-			if (await tryCreate(lock, mine)) break;
+			const created = await tryCreate(lock, mine);
+			if (created === true) break;
 			// A holder that gives way (maintenance) stops for us; asked on
 			// every look, in case it took the lock just as we came.
 			const yielder = yielders.get(path);
@@ -175,6 +176,9 @@ export async function withRepoLock<T>(
 				continue;
 			}
 			if (Date.now() >= deadline) {
+				// Still refused after all this time: a real permission
+				// problem, said as such rather than as a lock to delete.
+				if (created !== false) throw created;
 				throw new GitError(
 					`Timed out waiting for ${lock}. If no other crb is running, delete it.`,
 				);
@@ -210,13 +214,39 @@ export async function withRepoLock<T>(
 	}
 }
 
-/** Creates `lock` with `content`; false if someone else holds it. */
-async function tryCreate(lock: string, content: string): Promise<boolean> {
+/**
+ * Whether a refused create of the lock (its error code) means the lock is
+ * someone else's for now, to wait for. EEXIST anywhere. On Windows also
+ * EPERM and EACCES: a lock just removed while another handle (a reader's
+ * look, a virus scan) still had it open stays "delete pending" a moment,
+ * and creating it again is refused so (CAR-352). Elsewhere those mean a
+ * cache dir crb can't write, which waiting won't fix: they fail at once,
+ * as does every other error (ENOENT, ENOSPC, EROFS…).
+ */
+export function lockCreateBusy(
+	code: string | undefined,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	if (code === "EEXIST") return true;
+	return platform === "win32" && (code === "EPERM" || code === "EACCES");
+}
+
+/**
+ * Creates `lock` with `content`: true once it's ours; false if someone
+ * else holds it; a Windows refusal (lockCreateBusy) to wait on like a
+ * holder, thrown if it outlasts the wait.
+ */
+async function tryCreate(
+	lock: string,
+	content: string,
+): Promise<true | false | NodeJS.ErrnoException> {
 	let handle: FileHandle;
 	try {
 		handle = await open(lock, "wx");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "EEXIST") return false;
+		if (lockCreateBusy(code)) return error as NodeJS.ErrnoException;
 		throw error;
 	}
 	try {
