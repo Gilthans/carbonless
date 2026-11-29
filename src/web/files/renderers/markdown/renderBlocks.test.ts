@@ -829,6 +829,13 @@ describe("ordered list numbering (CAR-344)", () => {
 		expect(starts("1. a\n7. b\n2. c")).toEqual([1, 2, 3]);
 	});
 
+	it("a loose list, a start of 0 and a tail block between items", () => {
+		expect(starts("1. a\n\n2. b\n\n3. c")).toEqual([1, 2, 3]);
+		expect(starts("0. a\n0. b")).toEqual([0, 1]);
+		const t = starts("1. a\n   para\n   - x\n   tail\n2. b");
+		expect(t[t.length - 1]).toBe(2);
+	});
+
 	it("a bullet, another delimiter or another block starts a new list", () => {
 		expect(starts("2. a\n2) b")).toEqual([2, 2]);
 		expect(starts("5. a\n\npara\n\n5. b")).toEqual([5, null, 5]);
