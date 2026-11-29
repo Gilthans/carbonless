@@ -116,7 +116,9 @@
   ```
   closed/merged → holders []
   draft → [author: draft, since null]
-  holders: ordered map by lowercased login
+  holders: ordered map by lowercased login, starting as {author} (the default holder: the author
+           holds from the start and leaves only by their own request; spec anti-goal "a turn lost as
+           a side effect"; review of brief 01, M2)
   for e of attentionEvents (oldest first), skipping byBot and bots as `who`:
     requested:  set who = (by==who ? kept : seen-before(who) ? rerequested : requested, by, at)
                 if by is the author and who isn't: delete author
@@ -124,8 +126,8 @@
     review by p ≠ author, hands off (APPROVED | CHANGES_REQUESTED | COMMENTED with summary | DISMISSED):
                 delete p; set author = (approved | changes-requested | commented | reviewed, by p, at)
   seed every pr.requested user/team missing from holders: kind pending, since null
-  empty → author: request-review if no request event and no reviewer ever, else nobody-else;
-          since = the last leaving event's time, else null
+  after every event and at the end, empty → author: request-review if no request event and no
+          reviewer ever, else nobody-else; since = the last leaving event's time, else null
   author holds and every non-bot reviewer's opinion is approved and nothing pending → author kind merge
   ```
   "seen-before(who)" means `who` had an earlier request event or review in the window. The reason text comes from one `reasonText(kind, by)` in `src/shared/attention.ts`.
