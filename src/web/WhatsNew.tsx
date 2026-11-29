@@ -104,19 +104,43 @@ export function MoreToggle(props: {
 }
 
 /**
- * One note: its kind's icon (neutral: a kind is no review state), its
- * text, and the PRs that shipped it. `summary`: the first sentence only;
- * `expandable`: the rest behind its own Show more.
+ * A note's details toggle: a 40px chevron, its name and tooltip "Details"
+ * or "Hide details" (CAR-350: the summary shows, details on expand).
  */
-export function NoteRow(props: {
-	note: ReleaseNote;
-	summary?: boolean;
-	expandable?: boolean;
-}) {
+function DetailsToggle(props: { open: boolean; onToggle: () => void }) {
+	const label = props.open ? "Hide details" : "Details";
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<button
+					{...trigger}
+					type="button"
+					data-testid="release-note-details"
+					aria-label={label}
+					aria-expanded={props.open}
+					onClick={props.onToggle}
+					className="-my-2.5 ml-1 inline-flex size-10 items-center justify-center rounded-md align-middle text-faint hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					<ChevronDownIcon
+						size={16}
+						aria-hidden
+						className={`transition-transform motion-reduce:transition-none ${props.open ? "rotate-180" : ""}`}
+					/>
+				</button>
+			)}
+		</Tooltip>
+	);
+}
+
+/**
+ * One note: its kind's icon (neutral: a kind is no review state), its
+ * summary (the first sentence) with its details behind a chevron, and the
+ * PRs that shipped it.
+ */
+export function NoteRow(props: { note: ReleaseNote }) {
 	const { note } = props;
 	const [open, setOpen] = useState(false);
 	const { first, rest } = splitNote(note.text);
-	const short = (props.summary || props.expandable) && rest !== "" && !open;
 	const { label, Icon } = KIND[note.kind];
 	return (
 		<li
@@ -141,14 +165,10 @@ export function NoteRow(props: {
 			</Tooltip>
 			<div className="min-w-0 flex-1 py-2.5 [overflow-wrap:anywhere]">
 				<span data-testid="release-note-text">
-					<NoteText text={short ? first : note.text} />
+					<NoteText text={open ? note.text : first} />
 				</span>
-				{props.expandable && rest !== "" && (
-					<MoreToggle
-						open={open}
-						onToggle={() => setOpen((o) => !o)}
-						className="-my-2.5 ml-2 align-middle"
-					/>
+				{rest !== "" && (
+					<DetailsToggle open={open} onToggle={() => setOpen((o) => !o)} />
 				)}
 			</div>
 			{note.prs.length > 0 && (
@@ -349,7 +369,7 @@ function Section(props: { section: NotesSection; compare: string }) {
 			{section.notes.length > 0 ? (
 				<ul className="m-0 list-none p-0">
 					{section.notes.map((n) => (
-						<NoteRow key={`${n.id}:${n.text}`} note={n} expandable />
+						<NoteRow key={`${n.id}:${n.text}`} note={n} />
 					))}
 				</ul>
 			) : (
