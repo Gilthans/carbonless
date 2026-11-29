@@ -1,7 +1,10 @@
 import {
 	contains,
+	fromIndexes,
+	has,
 	intersect,
 	type LineRanges,
+	normalize,
 	size,
 	subtract,
 	union,
@@ -282,14 +285,26 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 					// doesn't hold every line, leaves the target alone. The
 					// reviewer's own lines beside line carries do (CAR-333).
 					if (!origin || origin.carried !== undefined) continue;
-					const own = subtract(
-						(entry.state === "reviewed" ? origin.lines : origin.crossed) ?? [],
-						origin.linesCarried?.lines ?? [],
-					);
-					const holds =
-						origin.state === entry.state ||
-						(origin.state === "unreviewed" && contains(own, entry.fromLines));
-					if (!holds) continue;
+					// The lines whose counterparts hold it: all of a whole human
+					// mark's; of marks by line, those the reviewer marked that
+					// way by hand, pair by pair (an entry an older crb wrote can
+					// mix those with lines the engine carried: CAR-333). Any
+					// other line is left alone (fails closed).
+					const lines =
+						origin.state === entry.state
+							? entry.lines
+							: origin.state === "unreviewed"
+								? ownPairs(
+										entry,
+										subtract(
+											(entry.state === "reviewed"
+												? origin.lines
+												: origin.crossed) ?? [],
+											origin.linesCarried?.lines ?? [],
+										),
+									)
+								: [];
+					if (lines.length === 0) continue;
 					// Only into a cluster that holds nothing but line carries.
 					const prior = target.get(entry.key);
 					if (prior && (prior.state !== "unreviewed" || !prior.linesCarried)) {
@@ -309,12 +324,12 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 					const next =
 						entry.state === "reviewed"
 							? {
-									lines: union(reviewed, subtract(entry.lines, crossed)),
+									lines: union(reviewed, subtract(lines, crossed)),
 									crossed,
 								}
 							: {
 									lines: reviewed,
-									crossed: union(crossed, subtract(entry.lines, reviewed)),
+									crossed: union(crossed, subtract(lines, reviewed)),
 								};
 					held.delete(heldKey(to.revision, entry.key));
 					target.set(entry.key, {
@@ -424,6 +439,34 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 		sinceMarks,
 		placed,
 	};
+}
+
+/**
+ * Of a line carry's `lines`, those whose counterpart (the one at the same
+ * place in `fromLines`: the engine pairs them in order, one to one) lies
+ * in `own`.
+ */
+function ownPairs(
+	entry: { lines: LineRanges; fromLines: LineRanges },
+	own: LineRanges,
+): LineRanges {
+	if (contains(own, entry.fromLines)) return entry.lines;
+	const to = indexesOf(entry.lines);
+	const from = indexesOf(entry.fromLines);
+	const kept: number[] = [];
+	for (const [k, line] of to.entries()) {
+		const source = from[k];
+		if (source !== undefined && has(own, source)) kept.push(line);
+	}
+	return fromIndexes(kept);
+}
+
+/** Every line of `ranges`, in order. */
+function indexesOf(ranges: LineRanges): number[] {
+	const out: number[] = [];
+	for (const [s, e] of normalize(ranges))
+		for (let i = s; i < e; i++) out.push(i);
+	return out;
 }
 
 /** A line carry a reset put aside: its lines by the state they were carried in. */

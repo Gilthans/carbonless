@@ -162,7 +162,8 @@ export interface CarriedEvent extends EventBase {
  * `lines` of it (its own line index) take `state` because the since view
  * doesn't show them (unchanged since the `from` patch set) and their
  * counterparts there, `fromLines` of cluster `fromKey` (as many, one to
- * one), held that human mark.
+ * one, in order: the k-th line of `lines` stands for the k-th of
+ * `fromLines`), held that human mark.
  */
 export interface LinesCarriedEntry {
 	key: string;

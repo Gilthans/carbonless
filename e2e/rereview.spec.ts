@@ -3304,6 +3304,32 @@ test("ticking the shown pieces of a grown cluster keeps the blank's carry: the f
 	);
 });
 
+test("in the full diff, the box of a grown cluster holding a carry confirms it: no more carried (CAR-333)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "review");
+	await boxes(since).nth(0).click();
+	await expect(boxes(since).nth(0)).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await expect(boxes(full)).toHaveAttribute("aria-checked", "mixed");
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	// The box: every line yours, the blank included.
+	await boxes(full).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
+	await page.reload();
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked(GIT_WAIT);
+	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
+});
+
 test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking the shown pieces finishes the file (CAR-195)", async ({
 	page,
 	pr,

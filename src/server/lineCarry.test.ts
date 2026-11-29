@@ -107,9 +107,10 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		});
 		return head;
 	};
-	const settled = async (s: Session, head: string) => {
+	/** The answer for `head` since patch set `since`, once the engine has it. */
+	const settled = async (s: Session, head: string, since = 1) => {
 		for (;;) {
-			const answer = await s.rereview(1, { head });
+			const answer = await s.rereview(since, { head });
 			if (!("pending" in answer)) return answer;
 			await new Promise((r) => setTimeout(r, 20));
 		}
@@ -371,18 +372,11 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		expect(openUnits(answer, after)).toEqual([]);
 	});
 	describe("ticking other lines of a cluster holding a line carry (CAR-333)", () => {
-		/** PS3: PS2 and a file of its own (the grown cluster unchanged), viewed since PS2. */
-		async function toPs3(s: Session, ps2: ReviewView) {
-			const head = push(commitOn(ps2Head(ps2), { "third.txt": "third\n" }));
+		/** PS3: PS2 (`ps2`, its head) and a file of its own (the grown cluster unchanged), viewed since PS2. */
+		async function toPs3(s: Session, ps2: string) {
+			const head = push(commitOn(ps2, { "third.txt": "third\n" }));
 			await s.checkHead();
-			for (;;) {
-				const answer = await s.rereview(2, { head });
-				if (!("pending" in answer)) {
-					expect(answer.interdiff).toBe("available");
-					break;
-				}
-				await new Promise((r) => setTimeout(r, 20));
-			}
+			expect((await settled(s, head, 2)).interdiff).toBe("available");
 			const view = await s.viewHead(head);
 			const since = await s.interdiffHunks(
 				2,
@@ -391,24 +385,15 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			);
 			return { view, since };
 		}
-		let heads: string[] = [];
-		const ps2Head = (_: ReviewView) => heads.at(-1) ?? "";
-		beforeEach(() => {
-			heads = [];
-		});
 
 		/** PS1 reviewed whole, PS2's grown cluster holding the blank's carry. */
 		async function carriedPs2() {
-			const out = await toPs2(wholeFile, (_, ps1) => {
-				const head = commitOn(ps1, { [PATH]: PS2 });
-				heads.push(head);
-				return head;
-			});
+			const out = await toPs2(wholeFile);
 			expect(grown(out.view).linesCarried).toEqual({
 				from: 1,
 				lines: [[1, 2]],
 			});
-			return out;
+			return { ...out, ps2: out.answer.toHead };
 		}
 		const ownedPieces = (view: ReviewView, pieces: readonly SincePiece[]) =>
 			pieces.filter((p) => p.key === grown(view).key && p.owns);
@@ -432,11 +417,29 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			});
 		});
 
+		it("the server keeps a covering change by lines while the carry stands, whatever the client's view knew", async () => {
+			const { s, view } = await carriedPs2();
+			// A client whose view has no carry: it sends every line by lines.
+			const after = await s.setStates(view.revision, [
+				{
+					key: grown(view).key,
+					state: "unreviewed",
+					reviewedLines: [[0, 4]],
+				},
+			]);
+			expect(marksOfGrown(after)).toEqual({
+				state: "reviewed",
+				reviewedLines: undefined,
+				crossedLines: undefined,
+				linesCarried: { from: 1, lines: [[1, 2]] },
+			});
+		});
+
 		it("the next push carries the lines the reviewer ticked, never the blank: the since view gives it a box", async () => {
-			const { s, view, since } = await carriedPs2();
+			const { s, view, since, ps2 } = await carriedPs2();
 			const done = await tickEveryPiece(s, view, since.pieces ?? []);
 			expect(grown(done).state).toBe("reviewed");
-			const ps3 = await toPs3(s, done);
+			const ps3 = await toPs3(s, ps2);
 			// The cluster is no whole carry: its ticked lines carry, the blank is to read.
 			expect(grown(ps3.view).carried).toBeUndefined();
 			expect(marksOfGrown(ps3.view)).toEqual({
@@ -462,7 +465,7 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		});
 
 		it("the whole-cluster box confirms the blank as the reviewer's: the next push carries the cluster whole", async () => {
-			const { s, view } = await carriedPs2();
+			const { s, view, ps2 } = await carriedPs2();
 			const done = await s.setStates(view.revision, [
 				toggleChange(grown(view)),
 			]);
@@ -472,7 +475,7 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 				crossedLines: undefined,
 				linesCarried: undefined,
 			});
-			const ps3 = await toPs3(s, done);
+			const ps3 = await toPs3(s, ps2);
 			expect(grown(ps3.view)).toMatchObject({
 				state: "reviewed",
 				carried: { from: 2 },
@@ -480,7 +483,7 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		});
 
 		it("unticking the blank makes it unreviewed; ticking it again makes it the reviewer's, and it carries", async () => {
-			const { s, view, since } = await carriedPs2();
+			const { s, view, since, ps2 } = await carriedPs2();
 			const done = await tickEveryPiece(s, view, since.pieces ?? []);
 			const blank: [number, number][] = [[1, 2]];
 			const unticked = await s.setStates(done.revision, [
@@ -504,7 +507,7 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 				crossedLines: undefined,
 				linesCarried: undefined,
 			});
-			const ps3 = await toPs3(s, ticked);
+			const ps3 = await toPs3(s, ps2);
 			expect(grown(ps3.view)).toMatchObject({
 				state: "reviewed",
 				carried: { from: 2 },

@@ -1408,6 +1408,74 @@ describe("lines-carried (CAR-195)", () => {
 			expect(whole.get(K4)).toBeUndefined();
 		});
 
+		it("an entry mixing the reviewer's own lines with carried ones (an older crb wrote one per cluster) carries the own ones, pair by pair", () => {
+			// PS2: K2's lines 0–1 carried, line 2 ticked by hand. PS3: one
+			// entry stands K3's lines 5–7 for K2's 0–2, in order.
+			const entry = (
+				lines: [number, number][],
+				fromLines: [number, number][],
+			) =>
+				at(
+					newEvent(
+						"lines-carried",
+						"dan",
+						{
+							from: 2,
+							to: 3,
+							states: [
+								{
+									key: K3,
+									fromKey: K2,
+									state: "reviewed" as const,
+									lines,
+									fromLines,
+								},
+							],
+						},
+						"auto",
+					),
+				);
+			const fold = (last: () => CrbEvent) =>
+				foldProgress([
+					started(REV, 1),
+					state(K1, "reviewed"),
+					started(OTHER_REV, 2, 1),
+					linesCarried([
+						{
+							key: K2,
+							fromKey: K1,
+							state: "reviewed",
+							lines: [[0, 2]],
+							fromLines: [[0, 2]],
+						},
+					]),
+					...mark([[0, 3]]),
+					started(THIRD_REV, 3, 2),
+					last(),
+				]).states.get(K3);
+			expect(fold(() => entry([[5, 8]], [[0, 3]]))).toEqual({
+				state: "unreviewed",
+				lines: [[7, 8]],
+				linesCarried: { from: 2, lines: [[7, 8]] },
+			});
+			// Split targets: still the k-th for the k-th.
+			expect(
+				fold(() =>
+					entry(
+						[
+							[0, 1],
+							[4, 6],
+						],
+						[[0, 3]],
+					),
+				)?.lines,
+			).toEqual([[5, 6]]);
+			// Only carried lines: nothing.
+			expect(fold(() => entry([[5, 7]], [[0, 2]]))).toBeUndefined();
+			// A line the source doesn't hold at all: nothing for it.
+			expect(fold(() => entry([[5, 7]], [[2, 4]]))?.lines).toEqual([[5, 6]]);
+		});
+
 		it("the order of events within one patch set doesn't matter beyond time: a lines-state before the reset is replaced", () => {
 			const states = carriedThen(() => [
 				linesState(K2, [[2, 3]], on),
