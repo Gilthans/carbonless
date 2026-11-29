@@ -6,7 +6,10 @@ export function privateDirs(
 ): {
 	XDG_STATE_HOME: string;
 	XDG_CONFIG_HOME: string;
+	XDG_CACHE_HOME: string;
 	GH_CONFIG_DIR: string;
+	PLAYWRIGHT_BROWSERS_PATH: string;
+	CRB_TEST_TRACE_ROOT: string;
 };
 export function envrc(dir: string, env?: Env): string;
 export function mainConfigFile(env?: Env): string;

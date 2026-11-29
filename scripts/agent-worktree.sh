@@ -12,9 +12,10 @@
 # Playwright browsers are global (~/.cache/ms-playwright), so none download.
 # Tests use random ports, per-test temp dirs and their own XDG_CACHE_HOME, so
 # `pnpm verify` can run in several worktrees at once. A private
-# XDG_STATE_HOME and XDG_CONFIG_HOME (in .envrc; export them) and a config
-# serving on a free port keep the worktree's crb from finding the owner's
-# crb serve, or starting one on its port.
+# XDG_STATE_HOME, XDG_CONFIG_HOME and XDG_CACHE_HOME (in .envrc; export them)
+# and a config serving on a free port keep the worktree's crb from finding
+# the owner's crb serve, starting one on its port, or touching its clones
+# and caches; gh's login, Playwright's browsers and test traces stay shared.
 # Remove with: git worktree remove .worktrees/<name> && git branch -D <name>
 set -euo pipefail
 

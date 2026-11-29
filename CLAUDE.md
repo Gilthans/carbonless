@@ -171,8 +171,10 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   `XDG_CACHE_HOME`/`XDG_STATE_HOME`/`XDG_CONFIG_HOME`, so `pnpm verify`
   runs in parallel worktrees; for `pnpm dev` in two at once, set
   `CRB_API_PORT`. Before running `crb` by hand in a worktree, `source` its
-  `.envrc` (the script writes it): a private state and config dir, so its
-  `crb <pr>` never finds or starts a server in the owner's.
+  `.envrc` (the script writes it): a private state, config and cache dir
+  (`.crb-dev/`), so its `crb <pr>` never finds or starts a server in the
+  owner's, nor touches main's clones and caches (`~/.cache/carbonless`); gh's
+  login, Playwright's browsers and test traces stay shared.
 - New features get unit tests and, when they change what the user sees or does,
   Playwright tests. Playwright tests run the built CLI against throwaway git repos
   (`test/git-fixture.ts`, `e2e/fixtures.ts`).
@@ -182,7 +184,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   none runs; host and port from `~/.config/carbonless/config.json`, else
   127.0.0.1:4747, which is the owner's: agents use their `.envrc` and another
   port). `--open` also opens the browser. `CRB_PR=<pr> pnpm dev` for watch
-  mode (crb serve on `CRB_API_PORT`, default 4858, state in `.crb-dev/`).
+  mode (crb serve on `CRB_API_PORT`, default 4858, state and cache in `.crb-dev/`).
   `crb --version` must match the server's, or `crb <pr>` refuses. It clones into its own
   cache (`~/.cache/carbonless`), never into the reviewer's working copies. It
   reads from GitHub, and writes to it only on the reviewer's explicit action
@@ -361,7 +363,8 @@ to QA, or the owner asking. One per branch, in that branch's worktree, never
 in the main checkout:
 1. `node scripts/crb-private-env.mjs "$PWD" <port>` (once; worktrees from
    `scripts/agent-worktree.sh` already have `.envrc`), then
-   `source .envrc`. The port is fixed per branch, so its links survive
+   `source .envrc` (its own clones too: a repo's first open there clones
+   afresh). The port is fixed per branch, so its links survive
    restarts: a free one from 4748–4799 (`ss -ltn`), never 4747. The host
    comes from the main config's `serve.worktreeHost` (`"<your tailscale
    ip>"`; re-run the script after changing it). Removing it (or a bad

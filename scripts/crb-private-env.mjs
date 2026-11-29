@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// A worktree's own crb state and config (.crb-dev/), so its crb never finds,
-// nor starts a server on, the owner's (port 4747): pnpm dev
+// A worktree's own crb state, config and cache (.crb-dev/), so its crb never
+// finds, nor starts a server on, the owner's (port 4747), and never reads or
+// writes main's clones and caches (CAR-337): pnpm dev
 // (scripts/dev.mjs) and agent worktrees (scripts/agent-worktree.sh, which
 // runs this as `node scripts/crb-private-env.mjs <dir> <port>` and sources
 // nothing else) use it.
@@ -28,25 +29,53 @@ export function ghConfigDir(env = process.env) {
 	return join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".config"), "gh");
 }
 
+/** The cache dir as `env` has it, before XDG_CACHE_HOME is overridden. */
+function sharedCacheDir(env) {
+	const xdg = env.XDG_CACHE_HOME;
+	return xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+}
+
+/** What stays shared, and so is pinned before the private XDG dirs move it. */
+const SHARED = [
+	"GH_CONFIG_DIR",
+	"PLAYWRIGHT_BROWSERS_PATH",
+	"CRB_TEST_TRACE_ROOT",
+];
+
 /**
- * The environment of the worktree at `dir`: its private XDG dirs, and gh's
- * real config dir (computed from `env`, the environment before them).
+ * The environment of the worktree at `dir`: its private XDG dirs, and what
+ * must stay shared although it follows them, computed from `env` (the
+ * environment before them; a value it already sets wins): gh's login,
+ * Playwright's global browsers, and test runs' traces (where
+ * `pnpm test-profile` looks).
  */
 export function privateDirs(dir, env = process.env) {
+	const cache = sharedCacheDir(env);
 	return {
 		XDG_STATE_HOME: join(dir, ".crb-dev", "state"),
 		XDG_CONFIG_HOME: join(dir, ".crb-dev", "config"),
+		XDG_CACHE_HOME: join(dir, ".crb-dev", "cache"),
 		GH_CONFIG_DIR: ghConfigDir(env),
+		PLAYWRIGHT_BROWSERS_PATH:
+			env.PLAYWRIGHT_BROWSERS_PATH || join(cache, "ms-playwright"),
+		CRB_TEST_TRACE_ROOT:
+			env.CRB_TEST_TRACE_ROOT || join(cache, "carbonless", "test-traces"),
 	};
 }
 
 /**
  * The worktree's .envrc, to source before running crb: the private dirs,
- * and GH_CONFIG_DIR unless the shell already sets one.
+ * and each shared one unless the shell already sets it.
  */
 export function envrc(dir, env = process.env) {
 	const d = privateDirs(dir, env);
-	return `export XDG_STATE_HOME="${d.XDG_STATE_HOME}"\nexport XDG_CONFIG_HOME="${d.XDG_CONFIG_HOME}"\nexport GH_CONFIG_DIR="\${GH_CONFIG_DIR:-${d.GH_CONFIG_DIR}}"\n`;
+	return Object.entries(d)
+		.map(([k, v]) =>
+			SHARED.includes(k)
+				? `export ${k}="\${${k}:-${v}}"\n`
+				: `export ${k}="${v}"\n`,
+		)
+		.join("");
 }
 
 /**

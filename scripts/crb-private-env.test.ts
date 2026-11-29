@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -32,17 +33,67 @@ describe("a worktree's private crb state and config", () => {
 			readFileSync(join(dir, ".crb-dev/config/carbonless/config.json"), "utf8"),
 		);
 
-	it("lives in .crb-dev, whatever XDG the shell has; gh keeps the real login", () => {
-		const env = { XDG_CONFIG_HOME: "/home/me/.cfg" };
+	it("lives in .crb-dev, whatever XDG the shell has; gh, browsers and test traces stay shared", () => {
+		const env = {
+			XDG_CONFIG_HOME: "/home/me/.cfg",
+			XDG_CACHE_HOME: "/home/me/.c",
+		};
+		const state = join(dir, ".crb-dev", "state");
+		const cfg = join(dir, ".crb-dev", "config");
+		const cache = join(dir, ".crb-dev", "cache");
 		expect(privateDirs(dir, env)).toEqual({
-			XDG_STATE_HOME: join(dir, ".crb-dev", "state"),
-			XDG_CONFIG_HOME: join(dir, ".crb-dev", "config"),
+			XDG_STATE_HOME: state,
+			XDG_CONFIG_HOME: cfg,
+			// crb's clones and caches: never the owner's main's (CAR-337).
+			XDG_CACHE_HOME: cache,
 			// gh follows XDG_CONFIG_HOME: pinned to where its login is.
 			GH_CONFIG_DIR: "/home/me/.cfg/gh",
+			// Playwright follows XDG_CACHE_HOME: pinned to the global browsers.
+			PLAYWRIGHT_BROWSERS_PATH: "/home/me/.c/ms-playwright",
+			// Test runs trace under XDG_CACHE_HOME: kept where test-profile
+			// (and every other worktree) finds them.
+			CRB_TEST_TRACE_ROOT: "/home/me/.c/carbonless/test-traces",
 		});
 		expect(envrc(dir, env)).toBe(
-			`export XDG_STATE_HOME="${join(dir, ".crb-dev", "state")}"\nexport XDG_CONFIG_HOME="${join(dir, ".crb-dev", "config")}"\nexport GH_CONFIG_DIR="\${GH_CONFIG_DIR:-/home/me/.cfg/gh}"\n`,
+			[
+				`export XDG_STATE_HOME="${state}"`,
+				`export XDG_CONFIG_HOME="${cfg}"`,
+				`export XDG_CACHE_HOME="${cache}"`,
+				`export GH_CONFIG_DIR="\${GH_CONFIG_DIR:-/home/me/.cfg/gh}"`,
+				`export PLAYWRIGHT_BROWSERS_PATH="\${PLAYWRIGHT_BROWSERS_PATH:-/home/me/.c/ms-playwright}"`,
+				`export CRB_TEST_TRACE_ROOT="\${CRB_TEST_TRACE_ROOT:-/home/me/.c/carbonless/test-traces}"`,
+				"",
+			].join("\n"),
 		);
+	});
+
+	it("finds the real cache dir before the override; a set value wins", () => {
+		const shared = (env: Record<string, string | undefined>) => {
+			const d = privateDirs(dir, env);
+			return [d.PLAYWRIGHT_BROWSERS_PATH, d.CRB_TEST_TRACE_ROOT];
+		};
+		expect(
+			shared({ PLAYWRIGHT_BROWSERS_PATH: "/pw", CRB_TEST_TRACE_ROOT: "/tr" }),
+		).toEqual(["/pw", "/tr"]);
+		// Unset, empty or relative XDG_CACHE_HOME: ~/.cache.
+		for (const xdg of [undefined, "", "rel/dir"]) {
+			expect(shared({ XDG_CACHE_HOME: xdg })).toEqual([
+				join(homedir(), ".cache", "ms-playwright"),
+				join(homedir(), ".cache", "carbonless", "test-traces"),
+			]);
+		}
+	});
+
+	it("a sourced .envrc moves crb's cache into the worktree", () => {
+		writeFileSync(join(dir, ".envrc"), envrc(dir, { XDG_CACHE_HOME: "/x" }));
+		const out = execFileSync(
+			"bash",
+			["-c", `source "${join(dir, ".envrc")}" && printf %s "$XDG_CACHE_HOME"`],
+			{
+				env: { PATH: process.env.PATH, HOME: homedir(), XDG_CACHE_HOME: "/x" },
+			},
+		).toString();
+		expect(out).toBe(join(dir, ".crb-dev", "cache"));
 	});
 
 	it("finds gh's real config dir before the override", () => {
