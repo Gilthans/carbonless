@@ -4301,6 +4301,59 @@ describe("API", () => {
 			expect(api.statusCode).toBe(200);
 		});
 
+		it("the manifest lists Android's 192/512 and maskable icons; each is a PNG of its size, served without the key (CAR-18)", async () => {
+			const icons = await buildApp(registry, {
+				webRoot: join(import.meta.dirname, "../web/public"),
+				accessKey: "k3y",
+			});
+			try {
+				const manifest = await icons.inject({
+					url: "/manifest.webmanifest",
+					cookies: { crb_key: "k3y" },
+				});
+				const listed = manifest.json().icons as {
+					src: string;
+					sizes: string;
+					type: string;
+					purpose?: string;
+				}[];
+				const byPurpose = (purpose: string) =>
+					listed
+						.filter((icon) => (icon.purpose ?? "any") === purpose)
+						.map((icon) => icon.sizes);
+				expect(byPurpose("any")).toEqual(
+					expect.arrayContaining(["192x192", "512x512"]),
+				);
+				expect(byPurpose("maskable")).toEqual(["512x512"]);
+				expect(manifest.json().theme_color).toBe("#12141f");
+				expect(manifest.json().background_color).toBe("#12141f");
+				for (const icon of listed) {
+					// No cookie, no key: Android fetches icons on its own.
+					const res = await icons.inject(icon.src);
+					expect(res.statusCode, icon.src).toBe(200);
+					expect(res.headers["content-type"], icon.src).toBe("image/png");
+					const png = res.rawPayload;
+					expect(png.subarray(1, 4).toString("latin1"), icon.src).toBe("PNG");
+					// IHDR: width and height, big-endian, at bytes 16 and 20.
+					const [w, h] = icon.sizes.split("x").map(Number);
+					expect(
+						[png.readUInt32BE(16), png.readUInt32BE(20)],
+						icon.src,
+					).toEqual([w, h]);
+				}
+				// Only those fixed icons go without the key.
+				for (const url of [
+					"/manifest.webmanifest",
+					"/icon-192.png/../index.html",
+					"/icon-192.png.bak",
+				]) {
+					expect((await icons.inject(url)).statusCode, url).toBe(401);
+				}
+			} finally {
+				await icons.close();
+			}
+		});
+
 		it("with the cookie, another site's page opens nothing without a click, on any path, and writes nothing", async () => {
 			const cookies = { crb_key: "k3y" };
 			const open = vi.spyOn(registry, "open");

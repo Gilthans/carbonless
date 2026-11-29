@@ -557,10 +557,30 @@ export async function buildApp(
 				start_url: `/${key}`,
 				scope: "/",
 				display: "standalone",
+				// --color-surface (src/web/index.css), as the icons' background.
 				background_color: "#12141f",
 				theme_color: "#12141f",
+				// Rendered by `pnpm icons`; served without the key (PUBLIC_ICONS).
 				icons: [
 					{ src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+					{
+						src: "/icon-192.png",
+						sizes: "192x192",
+						type: "image/png",
+						purpose: "any",
+					},
+					{
+						src: "/icon-512.png",
+						sizes: "512x512",
+						type: "image/png",
+						purpose: "any",
+					},
+					{
+						src: "/icon-maskable-512.png",
+						sizes: "512x512",
+						type: "image/png",
+						purpose: "maskable",
+					},
 				],
 			});
 	});
