@@ -62,6 +62,13 @@ import { detectShape, type Shape } from "./shape.js";
 /** Bumped when the engine's cached, state-free result could change for the same inputs. */
 const ENGINE_VERSION = 11;
 
+/**
+ * The versions every cached result depends on: the on-disk cache keeps
+ * each in its own folder, so a crb with other versions drops the old
+ * folder whole (diskCaches.ts).
+ */
+export const REREVIEW_CACHE_VERSION = `${TRACER_VERSION}.${ENGINE_VERSION}`;
+
 /** The patch set a comparison is from, with its snapshot and folded states. */
 export type SincePatchset = PatchsetRecord & {
 	baseBranch: string;
@@ -154,7 +161,7 @@ export const rereviewKey = (
 	/** The earlier patch sets' snapshot ids, latest first (their numbers are the review's own). */
 	earlierRevisions: readonly string[] = [],
 ) =>
-	`${fromRevision}:${toRevision}:${earlierRevisions.join("+")}:${TRACER_VERSION}.${ENGINE_VERSION}`;
+	`${fromRevision}:${toRevision}:${earlierRevisions.join("+")}:${REREVIEW_CACHE_VERSION}`;
 
 /** A mapper under which no line survives (the file is not on that side). */
 export const NONE: LineMapper = {

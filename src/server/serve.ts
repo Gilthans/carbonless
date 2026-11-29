@@ -2,6 +2,7 @@ import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
 import { readConfig, updateConfig } from "./config.js";
+import { startCacheUpkeep } from "./diskCaches.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { SessionRegistry } from "./registry.js";
 import {
@@ -160,6 +161,8 @@ export async function startServer(opts: {
 
 	// Asks npm in the background: never delays or fails a start.
 	void updater.start().catch(() => {});
+	// Keeps the derived disk caches bounded, off every request (CAR-338).
+	const stopUpkeep = startCacheUpkeep();
 
 	let closed: Promise<void> | null = null;
 	return {
@@ -171,6 +174,7 @@ export async function startServer(opts: {
 				updater.stop();
 				await mailbox.stop();
 				stopOwnLog();
+				await stopUpkeep();
 				await removeServerState();
 				await app.close();
 				// Their background reads of GitHub and the clones stop with them.

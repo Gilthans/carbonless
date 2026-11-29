@@ -263,7 +263,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   over 2% (`docs/ci-flakes.md`).
 - Every test run traces itself (spans per test, setup phase, crb request,
   git and gh call) into `~/.cache/carbonless/test-traces/<run>/`, kept 7
-  days. `pnpm test-profile [run|latest] [--compare <run>] [--jaeger]`
+  days and 2 GB at most. `pnpm test-profile [run|latest] [--compare <run>] [--jaeger]`
   says where the time goes (CI uploads its runs as `test-traces-*`
   artifacts; `docs/test-profiling.md`). Unit files start slowest first,
   by a checked-in list: refresh it after a full unit run with
