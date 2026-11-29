@@ -816,7 +816,7 @@ function tailLists(
  * pass per side, so the old side numbers by the old list and the new
  * side by the new.
  */
-export function listNumbers(
+function listNumbers(
 	lines: readonly string[],
 	blocks: readonly MdBlock[],
 ): (number | undefined)[] {
