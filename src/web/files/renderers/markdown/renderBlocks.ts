@@ -475,7 +475,7 @@ export interface MergedOptions extends RenderOptions {
 }
 
 /** Elements a mark never wraps: it goes inside them (a run split at each). */
-const BLOCK_TAGS = new Set([
+export const BLOCK_TAGS = new Set([
 	"BLOCKQUOTE",
 	"DD",
 	"DETAILS",
@@ -519,7 +519,7 @@ function nextAfter(n: Node | null): Node | null {
  * entered rather than wrapped, so a run crossing a cell or item splits at
  * its edge. Nothing is copied or dropped: nodes only move into wrappers.
  */
-function wrapBetween(open: Node, close: Node, make: () => HTMLElement) {
+export function wrapBetween(open: Node, close: Node, make: () => HTMLElement) {
 	let group: Node[] = [];
 	const flush = () => {
 		const first = group[0];

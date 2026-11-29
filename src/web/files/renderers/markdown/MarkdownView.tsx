@@ -9,6 +9,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
 	type MouseEvent,
+	memo,
 	type ReactElement,
 	type ReactNode,
 	useCallback,
@@ -89,6 +90,7 @@ import {
 } from "../../threadPlacement";
 import { wordMarks } from "../../wordDiff";
 import { VIEW_BAR } from "../ViewSwitch";
+import { useGlossedHtml } from "./glossaryMarks";
 import {
 	failedImageWhy,
 	type ImageFile,
@@ -1006,10 +1008,10 @@ export function MarkdownView(props: {
 	const noteId = (key: string) => `${idBase}-note-${key}`;
 
 	const content = (html: string, extra = "") => (
-		<div
+		<MdContent
+			html={html}
 			className={`markdown-body md-content min-w-0 ${extra}`}
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: renderBlocks/renderPair output only, sanitized there (renderBlocks.ts).
-			dangerouslySetInnerHTML={{ __html: html }}
+			onRedrawn={realign}
 		/>
 	);
 	/**
@@ -1167,6 +1169,7 @@ export function MarkdownView(props: {
 							inDiff: true,
 							headUnsure: props.headSure === false,
 							readOnly: props.readOnly === true,
+							rendered: true,
 						})
 					: LOADING;
 		return (
@@ -1582,6 +1585,40 @@ export const documentContextQuery = (
 	count: number,
 	from?: number,
 ) => contextQuery(revision, index, 1, Math.max(count, 1), from);
+
+/**
+ * A rendered block's HTML, the glossary's terms underlined (glossaryMarks.ts):
+ * renders again only when its HTML or its matches change.
+ */
+const MdContent = memo(function MdContent(props: {
+	html: string;
+	className: string;
+	/** Its HTML drawn anew on its own (a glossary change): tables align again. */
+	onRedrawn: () => void;
+}) {
+	const html = useGlossedHtml(props.html);
+	const el = useRef<HTMLDivElement>(null);
+	const drawn = useRef(html);
+	const { onRedrawn } = props;
+	// The view's passes ran on the HTML it last drew (MarkdownView's
+	// effects): a redraw of this block alone runs them again here.
+	useLayoutEffect(() => {
+		if (drawn.current === html) return;
+		drawn.current = html;
+		for (const d of el.current?.querySelectorAll("details") ?? []) {
+			d.open = true;
+		}
+		onRedrawn();
+	}, [html, onRedrawn]);
+	return (
+		<div
+			ref={el}
+			className={props.className}
+			// biome-ignore lint/security/noDangerouslySetInnerHtml: renderBlocks/renderPair output only, sanitized there (renderBlocks.ts); glossHtml adds only its own spans after sanitizing.
+			dangerouslySetInnerHTML={{ __html: html }}
+		/>
+	);
+});
 
 /** The row key of what no block holds (a document with no rows). */
 const TOP = "top";

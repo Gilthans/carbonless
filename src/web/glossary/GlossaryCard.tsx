@@ -130,6 +130,9 @@ export function GlossaryCardHost() {
 			const term = termOf(e.target);
 			const entry = term?.dataset.glossary;
 			if (!term || !entry) return;
+			// A term in a link (the Rendered view): the click is the link's;
+			// its card opens on hover.
+			if (term.closest("a[href]")) return;
 			// A drag that selected text, or a long press's selection: not a tap.
 			const selection = document.getSelection();
 			if (selection && !selection.isCollapsed) return;

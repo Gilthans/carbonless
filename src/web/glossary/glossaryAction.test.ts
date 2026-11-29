@@ -28,6 +28,26 @@ describe("glossaryAvailable", () => {
 		);
 	});
 
+	it("in the Rendered view of a Markdown file, says to switch to Text", () => {
+		// A block's span there: lines, no columns, no selected text.
+		const block = line({
+			startLine: 2,
+			startCol: undefined,
+			endCol: undefined,
+		});
+		expect(glossaryAvailable(block, { writes: "on", rendered: true })).toBe(
+			"Switch to Text to add a term",
+		);
+		// Even with text: the span isn't the text's.
+		expect(
+			glossaryAvailable(line(), { writes: "on", text: "Role", rendered: true }),
+		).toBe("Switch to Text to add a term");
+		// Off for the review: that reason first.
+		expect(glossaryAvailable(block, { writes: "viewer", rendered: true })).toBe(
+			"Glossary is off when viewing as someone else",
+		);
+	});
+
 	it("wants a word or name on one line", () => {
 		const on = { writes: "on" } as const;
 		expect(

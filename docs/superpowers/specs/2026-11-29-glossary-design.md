@@ -111,15 +111,24 @@ Mockups (desktop and phone): the "Mockups" section of the published design; sour
 `MarkdownView.tsx` renders sanitized HTML (`dangerouslySetInnerHTML`), not the
 line view's tokens; word marks enter it as private-use sentinel characters
 that `renderBlocks.ts` turns into elements after sanitizing. Glossary
-underlines take the same route: the matcher runs on the document's own text
-before rendering and wraps matches in sentinels, which become underline
-elements after sanitizing (term and definition text never enters that HTML).
-The card opens through event delegation on the rendered container.
+underlines are added after sanitizing too (`glossaryMarks.ts`), but from the
+rendered text rather than sentinels in the source: the matcher runs on each
+block element's text nodes (a merged block's removed words as the old side
+reads), each match's edges become marker nodes, and `wrapBetween` (the word
+marks' wrapper) turns them into `span.glossary-term[data-glossary]`. Nothing
+in the source is read as a mark, so a match never lands in a URL, an
+attribute or raw HTML, and the content can't forge one; term and definition
+text never enters that HTML (only the entry's id, as an attribute). Each
+block reads its matches from the lines' store, so a glossary change redraws
+only the blocks it touches. The card opens through the same delegated
+listener as in the code; a term inside a link opens it on hover only (the
+click is the link's).
 
 The Glossary action is **not offered in the rendered Markdown view in v1**:
 Markdown selections are block-level spans without columns, and
-`SelectionAction.start(span)` never receives the selected text. The action's
-button shows disabled with a tooltip ("Switch to Text to add a term"). A
+`SelectionAction.start(span)` never receives the selected text. Its reason
+there is "Switch to Text to add a term" (`SelectionContext.rendered`); the
+Rendered view has no selection bar yet, so nothing shows it today. A
 follow-up ticket passes the selected rendered text to actions.
 - **Desktop:** hovering a term for ~300 ms (the shared `Tooltip` delay) opens
   its **card** next to it; moving into the card keeps it open; clicking the

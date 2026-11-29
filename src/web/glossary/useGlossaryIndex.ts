@@ -71,7 +71,7 @@ function setLinesIndex(next: GlossaryIndex | undefined): void {
 }
 
 /** A line's matches for the current index; the same array while they're the same. */
-function lineMatches(text: string): readonly GlossaryMatch[] {
+export function lineMatches(text: string): readonly GlossaryMatch[] {
 	const known = current.get(text);
 	if (known) return known;
 	let found = index ? matchText(index, text) : NONE;
@@ -82,7 +82,11 @@ function lineMatches(text: string): readonly GlossaryMatch[] {
 	return found;
 }
 
-const subscribe = (l: () => void) => {
+/** Whether the page has a glossary to match (none while loading, failed or empty). */
+export const hasLinesIndex = (): boolean => index !== undefined;
+
+/** The store's subscribe: called on every index change. */
+export const subscribeLines = (l: () => void) => {
 	listeners.add(l);
 	return () => {
 		listeners.delete(l);
@@ -112,5 +116,5 @@ export function GlossaryMatchProvider(props: { children: ReactNode }) {
 /** A line's glossary matches: re-renders its caller only when they change. */
 export function useLineGlossary(text: string): readonly GlossaryMatch[] {
 	const get = () => lineMatches(text);
-	return useSyncExternalStore(subscribe, get, get);
+	return useSyncExternalStore(subscribeLines, get, get);
 }

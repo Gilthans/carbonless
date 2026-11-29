@@ -15,16 +15,19 @@ import type {
 import { openGlossary } from "./drawerStore";
 
 const WORD = "Select a word or name";
+/** The Rendered view's spans carry no text to add (CAR-335, spec "Markdown renderer"). */
+const RENDERED = "Switch to Text to add a term";
 
 /** Why the selection can't be added to the glossary; true when it can. */
 export function glossaryAvailable(
 	span: CodeSpan,
-	ctx: Pick<SelectionContext, "writes" | "text" | "readOnly">,
+	ctx: Pick<SelectionContext, "writes" | "text" | "readOnly" | "rendered">,
 ): true | string {
 	if (ctx.writes === "as-of") return "Glossary is off as of a cutoff";
 	if (ctx.writes === "viewer") {
 		return "Glossary is off when viewing as someone else";
 	}
+	if (ctx.rendered) return RENDERED;
 	if (span.subject === "file") return WORD;
 	if (
 		(span.startLine ?? span.line) !== span.line ||

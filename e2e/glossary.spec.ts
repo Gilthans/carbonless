@@ -867,3 +867,159 @@ test("after using the panel, a tap (or click) on the same term opens its card ag
 		"IngestQueue",
 	);
 });
+
+const DOC = "docs/workers.md";
+const DOC_BASE = "# Workers\n\nThe old intro.\n";
+const DOC_NEW = [
+	"# Workers",
+	"",
+	"The Role intro.",
+	"",
+	"The EnrichmentWorker reads a [Role](https://example.com/Role) and `RoleMap`.",
+	"",
+].join("\n");
+const docFixture: PrOptions = {
+	base: { [DOC]: DOC_BASE },
+	files: [{ message: "Workers doc", files: { [DOC]: DOC_NEW } }],
+};
+
+/** The Markdown file's Rendered document, opened. */
+async function openDoc(page: Page, url: string, wait = {}) {
+	await openFiles(page, url);
+	return renderedDoc(page, wait);
+}
+
+async function renderedDoc(page: Page, wait = {}) {
+	const section = fileSection(page, DOC);
+	const expand = section.getByRole("button", { name: "Expand file" });
+	const doc = section.getByTestId("md-doc");
+	await expect(expand.or(doc).first()).toBeVisible(wait);
+	if (await expand.isVisible()) await expand.click();
+	await expect(doc).toBeVisible(wait);
+	return section;
+}
+
+/** A rendered block's underlined runs, by text the block shows. */
+const mdTerm = (section: Locator, text: string) =>
+	section.locator(".md-content [data-glossary]").filter({ hasText: text });
+
+test("rendered Markdown: terms underline in text, a link and a code span and beside the word marks; the card opens on them", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (!isMobile) await installClock(page);
+	await pr(docFixture);
+	const s = await startCrb();
+	const ids = await seed(s.url);
+	const section = await openDoc(page, s.url);
+	await expect(section).toHaveAttribute("data-renderer", "markdown");
+	const para = section
+		.getByTestId("md-block")
+		.filter({ hasText: "reads a" })
+		.locator(".md-content");
+	await expect(para.locator("[data-glossary]")).toHaveText([
+		"EnrichmentWorker",
+		"Role",
+		"RoleMap",
+	]);
+	await expect(para.locator("[data-glossary]").nth(0)).toHaveAttribute(
+		"data-glossary",
+		ids.EnrichmentWorker as string,
+	);
+	// In the link (still a link to its URL) and in the code span.
+	const link = para.getByRole("link", { name: "Role" });
+	await expect(link).toHaveAttribute("href", "https://example.com/Role");
+	await expect(link.locator("[data-glossary]")).toHaveAttribute(
+		"data-glossary",
+		ids.Role as string,
+	);
+	await expect(para.locator("code [data-glossary]")).toHaveAttribute(
+		"data-glossary",
+		ids.RoleMap as string,
+	);
+	// The changed intro: "old" struck, "Role" added and underlined.
+	const intro = section.getByTestId("md-block").filter({ hasText: "intro" });
+	await expect(intro.locator("del.md-del")).toHaveText("old");
+	await expect(intro.locator("ins.md-ins [data-glossary]")).toHaveAttribute(
+		"data-glossary",
+		ids.Role as string,
+	);
+	// The card: a tap (a click) on a term.
+	const worker = mdTerm(section, "EnrichmentWorker");
+	if (isMobile) await worker.tap();
+	else await worker.click();
+	await expect(card(page)).toBeVisible();
+	await expect(card(page)).toHaveAttribute(
+		"data-mode",
+		isMobile ? "sheet" : "popover",
+	);
+	await expect(card(page).getByTestId("glossary-card-term")).toHaveText(
+		"EnrichmentWorker",
+	);
+	await expectNoPageOverflow(page);
+	// Deleting the entry takes its underline away, Undo brings it back: no
+	// reload, the Rendered document follows the glossary.
+	await card(page).getByRole("button", { name: "Open in glossary" }).click();
+	await glossary(page).getByRole("button", { name: "Delete" }).click();
+	await expect(mdTerm(section, "EnrichmentWorker")).toHaveCount(0);
+	await expect(para).toContainText("The EnrichmentWorker reads a Role");
+	await page
+		.getByTestId("glossary-undo-toast")
+		.getByRole("button", { name: "Undo" })
+		.click();
+	await expect(mdTerm(section, "EnrichmentWorker")).toHaveCount(1);
+	await glossary(page).getByRole("button", { name: "Close" }).click();
+	await expect(glossary(page)).toHaveCount(0);
+	if (isMobile) return;
+	// Desktop: the link's term opens its card on hover; its click is the link's.
+	await link.locator("[data-glossary]").hover();
+	await page.clock.fastForward(300);
+	await expect(card(page)).toBeVisible();
+	await expect(card(page).getByTestId("glossary-card-term")).toHaveText("Role");
+	await page.keyboard.press("Escape");
+	await expect(card(page)).toHaveCount(0);
+});
+
+test("rendered Markdown in the since view underlines too", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(docFixture);
+	const s = await startCrb();
+	const ids = await seed(s.url);
+	let section = await openDoc(page, s.url);
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "rework",
+		files: { [DOC]: `${DOC_NEW}\nEach Entity gets its roles.\n` },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	section = await renderedDoc(page, GIT_WAIT);
+	const added = section.getByTestId("md-block").filter({ hasText: "Each" });
+	await expect(added).toHaveAttribute("data-tone", "added", GIT_WAIT);
+	await expect(added.locator(".md-content [data-glossary]")).toHaveText([
+		"Entity",
+		"roles",
+	]);
+	await expect(
+		added.locator(".md-content [data-glossary]").first(),
+	).toHaveAttribute("data-glossary", ids.Entity as string);
+});
