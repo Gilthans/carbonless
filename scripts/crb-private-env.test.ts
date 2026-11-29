@@ -12,9 +12,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { quietFor } from "../test/sleep";
 import {
 	envrc,
+	mainConfigFile,
 	privateDirs,
 	removeStaleState,
 	waitForLiveServer,
+	worktreeHost,
 	writePrivateConfig,
 } from "./crb-private-env.mjs";
 
@@ -75,6 +77,96 @@ describe("a worktree's private crb state and config", () => {
 		writeFileSync(file, "nope");
 		writePrivateConfig(dir, 0);
 		expect(config()).toEqual({ serve: { port: 0 } });
+	});
+
+	it("serves on the host the main config's serve.worktreeHost names", () => {
+		const file = join(dir, ".crb-dev/config/carbonless/config.json");
+		mkdirSync(join(dir, ".crb-dev/config/carbonless"), { recursive: true });
+		writeFileSync(
+			file,
+			JSON.stringify({ serve: { port: 4911, publicUrl: "x" }, views: [1] }),
+		);
+		writePrivateConfig(dir, 4911, "100.64.0.1");
+		expect(config()).toEqual({
+			serve: { port: 4911, publicUrl: "x", host: "100.64.0.1" },
+			views: [1],
+		});
+		// Re-run with a changed value: the new one.
+		writePrivateConfig(dir, 4911, "box.example");
+		expect(config().serve.host).toBe("box.example");
+		// Unset: the host the file has stays, as before the setting.
+		writePrivateConfig(dir, 4911);
+		expect(config().serve.host).toBe("box.example");
+	});
+
+	describe("worktreeHost (the main config's serve.worktreeHost)", () => {
+		let home: string;
+		beforeEach(() => {
+			home = mkdtempSync(join(tmpdir(), "crb-main-"));
+		});
+		afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+		const main = (value: unknown) => {
+			mkdirSync(join(home, "carbonless"), { recursive: true });
+			writeFileSync(
+				join(home, "carbonless", "config.json"),
+				typeof value === "string" ? value : JSON.stringify(value),
+			);
+		};
+		const read = () => worktreeHost({ XDG_CONFIG_HOME: home });
+
+		it("reads the main config, never a worktree's private one", () => {
+			expect(mainConfigFile({ XDG_CONFIG_HOME: home })).toBe(
+				join(home, "carbonless", "config.json"),
+			);
+			// After `source .envrc`, XDG_CONFIG_HOME is some worktree's .crb-dev.
+			for (const xdg of [
+				undefined,
+				"",
+				"rel/dir",
+				join(dir, ".crb-dev", "config"),
+			]) {
+				expect(mainConfigFile({ XDG_CONFIG_HOME: xdg })).toBe(
+					join(homedir(), ".config", "carbonless", "config.json"),
+				);
+			}
+		});
+
+		it("is the host to write, when set and valid", () => {
+			main({ serve: { host: "127.0.0.1", worktreeHost: "100.64.0.1" } });
+			expect(read()).toEqual({ host: "100.64.0.1" });
+			for (const host of ["box.example", "::1", "fd7a:115c::1", " box "]) {
+				main({ serve: { worktreeHost: host } });
+				expect(read()).toEqual({ host: host.trim() });
+			}
+		});
+
+		it("is nothing when unset, or with no main config", () => {
+			expect(read()).toEqual({});
+			main({ serve: { host: "127.0.0.1" } });
+			expect(read()).toEqual({});
+			main("not json");
+			expect(read()).toEqual({});
+		});
+
+		it("refuses a value that isn't a host, saying why", () => {
+			for (const bad of [
+				"http://box.example",
+				"box.example/path",
+				"two words",
+				"box.example:4748",
+				"bad:1",
+				"[::1]",
+				"",
+				42,
+				null,
+			]) {
+				main({ serve: { worktreeHost: bad } });
+				const got = read();
+				expect(got.host).toBeUndefined();
+				expect(got.problem).toMatch(/serve\.worktreeHost/);
+			}
+		});
 	});
 
 	it("removes a stale server.json", () => {

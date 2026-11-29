@@ -295,6 +295,12 @@ export interface AgentStatus {
 		asked?: string;
 	};
 	error?: string;
+	/**
+	 * With state "error": the last lines a spawned agent wrote to stderr
+	 * before it crashed or failed to start (CAR-143). Sanitised, ANSI
+	 * stripped, the config's env values and crb's key masked; plain text.
+	 */
+	stderr?: string;
 	elsewhere?: number;
 	/** threads whose last message is a human's */
 	waiting: number;

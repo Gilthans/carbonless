@@ -63,11 +63,31 @@ feels fine here and takes 4-5 s there (CAR-320). No request may start a
 number of gits that grows with the PR (files, threads, commits) or the
 review (patch sets, refs): object reads go through one long-running `git
 cat-file --batch` per clone (`src/server/catFile.ts`), threads' code takes
-one `git diff` per commit pair, ref tips are read off git's files, and
-patch sets' commit counts come from one `rev-list`. `pnpm spawn-counts`
+one `git diff` per commit pair, ref tips come through that same
+cat-file (`readRef`, CAR-326), and patch sets' commit counts come from
+one `rev-list`. `pnpm spawn-counts`
 prints the processes behind each of the page's first reads, and
 `src/server/spawnCounts.test.ts` fails when one grows with the PR
 (`docs/test-profiling.md`, "Processes per request").
+
+Nor with the reviews that pile up (the owner, 2026-11-27: "I want it to
+stay stable over time"). A review's own page starts the same processes
+however many other reviews its clone holds (`spawnCounts.test.ts`, K vs 4K
+other started reviews). Home and the MCP `reviews` tool count coverage only
+for what they show: Home a repo's rows (its PRs with facts), the tool the
+reviews it answers with, never every review ever started (CAR-324). Counted
+coverage is kept across restarts in `$XDG_CACHE_HOME/carbonless/coverage/`
+(one small JSON file per clone, reviewer and crb build), valid only at the
+meta and progress tips it was counted at and for the build that counted it
+(version and commit, `buildKey` in `src/server/home/started.ts`): a restart
+of the same build counts no review again whose refs didn't move, and an
+update counts each shown review once, so a fix to how lines are counted
+is never hidden behind older counts. A build its commit doesn't name (a
+dev tree with changes) keeps nothing. The file is derived, never the
+truth: one that can't be read, of another build, clone or reviewer, or
+with an entry that doesn't check out (done over total, an unknown unit,
+other tips) is counted again, so it can never show more coverage than the
+refs say (principle 2). Files not written for two weeks are deleted.
 
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
@@ -777,8 +797,12 @@ whitespace-only when every line is a `~` row there and every line was
 read (reviewed or crossed off) at the earlier patch set, or is a base
 line that patch set left alone (nothing to read there; the full diff
 leaves the same re-indent out: owner 2026-11-23, "Interdiff should
-behave similarly to a basediff compare"). A line nobody read there that
-this patch set only re-indented is still unread. The rest of a cluster
+behave similarly to a basediff compare"), or is whitespace only against
+the base too (its new side is in a whitespace-only cluster of the viewed
+snapshot: the full diff leaves it out, read or not; CAR-319). A line
+nobody read there that is a real change against the base (added, or
+edited, by that patch set) and that this patch set only re-indented is
+still unread. The rest of a cluster
 that no piece shows keeps its cluster's flag. A piece collapses by its
 own flag, not its cluster's: a real edit since, in a cluster
 whitespace-only against the base, stays open. A file is
@@ -899,7 +923,13 @@ question would be on someone else's behalf, or about a past moment.
   (its stderr tail and JSON-RPC errors, in Check, the status and a failed
   turn's stored stop) has each env value of 8 or more characters masked
   too, except absolute paths (not secrets, and a wrong one is what a
-  failed Check must show); its log file keeps them. Env is edited in
+  failed Check must show); its log file keeps them. crb's own key, which
+  the spawned agent gets for its MCP server, is masked the same way. On
+  the page the tail is plain text (escape sequences with their payloads,
+  controls and invisible characters stripped, never HTML rules; masked
+  again after, so a secret split by an escape stays masked), its last 40
+  lines (8 KiB at most); a crashed or failed start shows it
+  under the status's error, collapsed (CAR-143). Env is edited in
   `config.json` by hand.
 - **One agent per review per machine.** Another server with the review
   open shows `elsewhere` and leaves the answering to the holder.

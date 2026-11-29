@@ -528,10 +528,19 @@ const TAGS = /[\u{E0000}-\u{E007F}]/gu;
  * Unicode tag characters (U+E0000–U+E007F).
  */
 export function sanitizeThirdParty(text: string): string {
+	return sanitizeText(
+		text.replace(HTML_COMMENT, "").replace(PICTURE, "").replace(IMG, ""),
+	);
+}
+
+/**
+ * sanitizeThirdParty without its HTML rules, for text only ever shown as
+ * text (an agent's stderr, CAR-143): zero-width (a joiner inside an emoji
+ * sequence stays) and bidi characters, ANSI CSI sequences, C0 controls
+ * (tab, newline and return stay) and Unicode tag characters.
+ */
+export function sanitizeText(text: string): string {
 	return text
-		.replace(HTML_COMMENT, "")
-		.replace(PICTURE, "")
-		.replace(IMG, "")
 		.replace(ZERO_WIDTH, "")
 		.replace(LONE_ZWJ, "")
 		.replace(BIDI, "")

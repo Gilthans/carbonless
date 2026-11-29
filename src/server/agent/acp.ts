@@ -22,6 +22,7 @@ import {
 import { inheritedEnv } from "../git.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
+import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
 let sdk: Promise<Sdk> | undefined;
@@ -40,8 +41,10 @@ const AGENT_START_MS = 60_000;
 const KILL_AFTER_MS = 5_000;
 /** How long close() waits for session/close before signalling. */
 const SESSION_CLOSE_MS = 1_000;
-/** The stderr tail an error carries. */
-const STDERR_TAIL = 2048;
+/** The stderr tail an error carries (characters, before stderrForPage). */
+const STDERR_TAIL = 8192;
+/** The most lines of it the page shows (stderrForPage). */
+const STDERR_LINES = 40;
 /** Shorter env values aren't redacted: they'd mangle ordinary output. */
 const MIN_REDACTED = 8;
 /** A secret's fragment cut at the tail's edge is dropped from this length on. */
@@ -129,6 +132,48 @@ export class StderrTail {
 			cut: this.#cut,
 		});
 	}
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_STRING = /\u001b[P^_X][^\n]*?(?:\u001b\\|\u0007|(?=\n)|$)/g;
+// An unterminated one (cut by a crash) ends at its line.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_OSC = /\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)?/g;
+const C1_CSI = /\u009b[0-?]*[ -/]*[@-~]/g;
+const C1 = /[\u0080-\u009f]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_OTHER = /\u001b(?:[()*+][0-9A-Za-z]|[@-Z\\^_])/g;
+
+/**
+ * An agent's stderr as the page shows it, as plain text (CAR-143): escape
+ * sequences (DCS/APC/PM/SOS and OSC with their payloads, CSI, 8-bit C1),
+ * controls and invisible characters gone (sanitizeText: no HTML rules,
+ * it is never HTML); a lone \r rewrites its line (the last segment
+ * stays); `secrets` masked after that, so one split by an escape is
+ * masked whole; at most the last STDERR_LINES lines, trimmed. No agent
+ * prompt carries it.
+ */
+export function stderrForPage(
+	text: string,
+	secrets: readonly string[] = [],
+): string {
+	const clean = sanitizeText(
+		text
+			.replace(ANSI_STRING, "")
+			.replace(ANSI_OSC, "")
+			.replace(ANSI_OTHER, "")
+			.replace(C1_CSI, "")
+			.replace(C1, ""),
+	)
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.map((line) => line.split("\r").findLast((s) => s !== "") ?? "")
+		.join("\n");
+	return redactSecrets(clean, secrets)
+		.trim()
+		.split("\n")
+		.slice(-STDERR_LINES)
+		.join("\n");
 }
 
 /** A failed turn's reason, as stored on its reply and shown in the status. */
@@ -394,7 +439,8 @@ async function start(
 	}
 	const secrets = opts.secrets ?? [];
 	const tail = new StderrTail(secrets);
-	const stderr = () => tail.text();
+	// Cleaned, then masked again (stderrForPage): what every error carries.
+	const stderr = () => stderrForPage(tail.text(), secrets);
 	const redact = (text: string) => redactSecrets(text, secrets);
 	const child = spawn(opts.command, opts.args, {
 		cwd: opts.cwd,
@@ -618,7 +664,7 @@ export class AcpAgent {
 		]);
 	}
 
-	/** The last 2 KiB the agent wrote to stderr. */
+	/** The last lines the agent wrote to stderr, as the page shows them (stderrForPage). */
 	stderrTail(): string {
 		return this.started.stderr();
 	}
@@ -777,7 +823,11 @@ export async function checkAgent(
 		return { ok: true, agent: s.info };
 	} catch (error) {
 		if (error instanceof AgentStartError) {
-			return { ok: false, error: error.message, stderr: error.stderr };
+			return {
+				ok: false,
+				error: error.message,
+				stderr: error.stderr,
+			};
 		}
 		return { ok: false, error: (error as Error).message, stderr: "" };
 	}

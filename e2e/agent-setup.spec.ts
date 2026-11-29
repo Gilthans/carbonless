@@ -494,3 +494,46 @@ test("Copy in the modal works without the Clipboard API, and a copy that didn't 
 	await expect(join).toBeFocused();
 	expect(await clipboard()).toBe(line);
 });
+
+test("a crashed agent's status shows its stderr under the error, collapsed, as plain text (CAR-143)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const long = `trace ${"x".repeat(300)}`;
+	const s = await agentCrb({
+		scenario: {
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			crashOnPrompt: true,
+			stderr: `\u001b[31mpanic:\u001b[0m <b>not bold</b>\n${long}\n`,
+		},
+	});
+	const section = await openFile(page, s.url, CALC);
+	await ask(page, section, 3, "Crash?");
+	await expect(chip(page)).toHaveAttribute("data-state", "error");
+	await chip(page).click();
+	const modal = statusDialog(page);
+	await expect(modal.getByTestId("agent-error")).toHaveText(
+		"exited with code 70",
+	);
+	const stderr = modal.getByRole("group", { name: "stderr" });
+	const text = modal.getByTestId("agent-stderr-text");
+	await expect(stderr).toBeVisible();
+	await expect(text).toBeHidden();
+	await stderr.getByText("stderr", { exact: true }).click();
+	await expect(text).toBeVisible();
+	await expect(text).toHaveText(`panic: <b>not bold</b>\n${long}`);
+	await expect(modal.locator("b")).toHaveCount(0);
+	await expect(modal.getByRole("button", { name: "Restart" })).toBeVisible();
+	await expect(modal.getByTestId("agent-detach")).toBeVisible();
+	// The long line wraps inside its box: nothing scrolls the page sideways.
+	const box = await text.boundingBox();
+	const dialog = await modal.boundingBox();
+	expect(box && dialog && box.x + box.width <= dialog.x + dialog.width).toBe(
+		true,
+	);
+	await expectNoPageOverflow(page);
+	await shot(page, "agent-status-stderr", isMobile);
+});

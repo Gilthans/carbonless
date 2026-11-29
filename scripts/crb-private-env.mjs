@@ -11,6 +11,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -49,10 +50,52 @@ export function envrc(dir, env = process.env) {
 }
 
 /**
- * Sets the private config's serve port (0: any free one), keeping the rest
- * of the file: without it, crb serve would fall back to 4747.
+ * The main carbonless config (`~/.config/carbonless/config.json`, or under
+ * `$XDG_CONFIG_HOME`): the one before a worktree's .envrc overrides it, so a
+ * `.crb-dev/config` XDG_CONFIG_HOME (some worktree's) counts as unset.
  */
-export function writePrivateConfig(dir, port) {
+export function mainConfigFile(env = process.env) {
+	const xdg = env.XDG_CONFIG_HOME;
+	const own =
+		xdg && isAbsolute(xdg) && !/[\\/]\.crb-dev[\\/]config[\\/]*$/.test(xdg);
+	return join(
+		own ? xdg : join(homedir(), ".config"),
+		"carbonless",
+		"config.json",
+	);
+}
+
+/** A bare host name or address: no scheme, path, port or spaces. */
+const isHost = (host) =>
+	isIP(host) !== 0 || /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(host);
+
+/**
+ * The host a worktree's crb serves on, from the main config's
+ * `serve.worktreeHost`: `{ host }`, `{}` when unset (or no main config),
+ * `{ problem }` when it isn't a host.
+ */
+export function worktreeHost(env = process.env) {
+	let config;
+	try {
+		config = JSON.parse(readFileSync(mainConfigFile(env), "utf8"));
+	} catch {
+		return {};
+	}
+	const value = config?.serve?.worktreeHost;
+	if (value === undefined) return {};
+	const host = typeof value === "string" ? value.trim() : "";
+	if (isHost(host)) return { host };
+	return {
+		problem: `serve.worktreeHost must be a host name or address (no scheme, path or spaces), not ${JSON.stringify(value)}; host left as it was`,
+	};
+}
+
+/**
+ * Sets the private config's serve port (0: any free one) and, when given,
+ * its host, keeping the rest of the file: without a port, crb serve would
+ * fall back to 4747.
+ */
+export function writePrivateConfig(dir, port, host) {
 	const configDir = join(privateDirs(dir).XDG_CONFIG_HOME, "carbonless");
 	const file = join(configDir, "config.json");
 	let config = {};
@@ -64,7 +107,7 @@ export function writePrivateConfig(dir, port) {
 	}
 	const serve =
 		config.serve && typeof config.serve === "object" ? config.serve : {};
-	config.serve = { ...serve, port };
+	config.serve = { ...serve, port, ...(host ? { host } : {}) };
 	mkdirSync(configDir, { recursive: true });
 	writeFileSync(file, `${JSON.stringify(config, null, "\t")}\n`);
 }
@@ -100,7 +143,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		console.error("usage: node scripts/crb-private-env.mjs <dir> [port]");
 		process.exit(1);
 	}
-	writePrivateConfig(dir, Number(port));
+	const { host, problem } = worktreeHost();
+	if (problem) console.error(`${mainConfigFile()}: ${problem}`);
+	writePrivateConfig(dir, Number(port), host);
 	writeFileSync(join(dir, ".envrc"), envrc(dir));
 	process.stdout.write(envrc(dir));
 }
