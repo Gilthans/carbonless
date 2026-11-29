@@ -19,6 +19,8 @@ export interface AcpScenario {
 	initializeError?: string;
 	/** Writes `NAME=<value>` of this env variable to stderr at start (a leaky agent, CAR-59). */
 	stderrEnv?: string;
+	/** Written to stderr as is at start (a crash's log, CAR-143). */
+	stderr?: string;
 	/**
 	 * Answers to prompts: the first whose `match` is a substring of the
 	 * latest message's text, else the last; by default one "ok". `chunks`
