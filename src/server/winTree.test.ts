@@ -187,7 +187,12 @@ describe("killing a tree (any platform)", () => {
 			).then(() => {
 				settled = true;
 			});
-			await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true));
+			// A process start: on a loaded runner, past waitFor's default 1 s.
+			// Fake time moves 50 ms per check, so even 10 s of looking stays
+			// under the 20 s cut-off.
+			await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), {
+				timeout: 10_000,
+			});
 			const pid = Number(readFileSync(pidFile, "utf8"));
 			strays.push(pid);
 			expect(settled).toBe(false);
