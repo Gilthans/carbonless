@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary Mockups</title>
+<style>
+:root {
+	--canvas: #0b0d16; --surface: #12141f; --raised: #191c2b; --band: #161927;
+	--overlay: #23263a; --pressed: #2c3048; --line: #262a3d; --line-strong: #72789d; --edge: #363a54;
+	--ink: #f4f1ec; --ink-soft: #d0cde2; --muted: #a0a2c6; --faint: #9396b9; --label: #a397f7;
+	--accent: #8fa6ff; --link: #a9b9ff;
+	--ok: #4ad894; --bad: #ff6f8c; --warn: #f5b625;
+	--code: #0e1019; --code-ink: #e6e3f2;
+	--add: #0f2b22; --add-gutter: #153a2d; --add-ink: #74e8ac;
+	--del: #2d1221; --del-gutter: #3e172c; --del-ink: #ff94aa;
+	--hunk: #151936; --hunk-ink: #a7b0e8;
+	--agent: #0f3534; --agent-edge: #1f7a76; --agent-ink: #5fd6cf;
+	--kw: #c4a7ff; --ty: #8fd3ff; --str: #f0c27a; --cmt: #7f84a8;
+	--gloss: #a0a2c6;
+	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--sans: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.45 var(--sans); }
+body { padding: 24px 16px 64px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--label); margin: 40px 0 12px; }
+.lead { color: var(--muted); margin: 0 0 8px; max-width: 70ch; }
+.lead code, .note code { font-family: var(--mono); font-size: 12px; color: var(--ink-soft); }
+.frames { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.frame { border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.frame.desk { width: 1040px; max-width: 100%; }
+.frame.phone { width: 360px; max-width: 100%; }
+.cap { display: flex; gap: 8px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 12px; color: var(--muted); }
+.cap b { color: var(--ink); font-size: 13px; }
+.note { font-size: 12px; color: var(--muted); padding: 8px 12px; border-top: 1px solid var(--line); }
+svg.i { width: 16px; height: 16px; fill: currentColor; flex: none; }
+
+.appbar { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; min-height: 44px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.appbar b { color: var(--ink); font-weight: 600; }
+.fh { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; min-height: 40px; }
+.fh .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.fh .plus { color: var(--ok); }
+
+.split { display: flex; min-width: 0; }
+.split > .main { flex: 1; min-width: 0; position: relative; }
+.drawer { width: 380px; flex: none; border-left: 1px solid var(--edge); background: var(--surface); display: flex; flex-direction: column; }
+
+.diff { overflow-x: auto; background: var(--code); position: relative; }
+table.d { border-collapse: collapse; width: 100%; font: 12px/22px var(--mono); color: var(--code-ink); }
+table.d td { padding: 0 8px; white-space: pre; }
+table.d td.n { width: 40px; text-align: right; color: var(--faint); user-select: none; padding: 0 6px; }
+table.d td.sg { width: 14px; padding: 0 2px; color: var(--faint); }
+tr.add td { background: var(--add); } tr.add td.n { background: var(--add-gutter); } tr.add td.sg { color: var(--add-ink); }
+tr.hunk td { background: var(--hunk); color: var(--hunk-ink); }
+.phone table.d td.n { width: 28px; }
+.kw { color: var(--kw); } .ty { color: var(--ty); } .str { color: var(--str); } .cmt { color: var(--cmt); }
+/* The glossary underline: dashed, muted, under the syntax color */
+.g { text-decoration: underline dashed var(--gloss); text-decoration-thickness: 1px; text-underline-offset: 4px; cursor: help; }
+.g.hot { text-decoration-color: var(--ink); background: rgba(143,166,255,.12); border-radius: 2px; }
+.sel { background: rgba(143,166,255,.35); }
+
+/* Card */
+.gcard { position: absolute; z-index: 3; width: 320px; border: 1px solid var(--edge); border-radius: 8px; background: var(--raised); box-shadow: 0 10px 28px rgba(0,0,0,.55); font-family: var(--sans); white-space: normal; }
+.gcard .h { display: flex; align-items: center; gap: 2px; padding: 0 2px 0 12px; min-height: 40px; border-bottom: 1px solid var(--line); }
+.gcard .t { font: 600 13px var(--mono); color: var(--ink); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gcard .b { padding: 8px 12px 10px; font-size: 13px; color: var(--ink-soft); display: grid; gap: 6px; }
+.also { font-size: 12px; color: var(--muted); }
+.also span { font-family: var(--mono); color: var(--ink-soft); }
+.lnk { color: var(--link); text-decoration: underline; text-decoration-color: rgba(169,185,255,.4); text-underline-offset: 3px; }
+code.c { font-family: var(--mono); font-size: 12px; background: var(--overlay); padding: 0 4px; border-radius: 4px; }
+.back { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; min-height: 40px; }
+.spark { color: var(--agent-ink); }
+.btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 6px; color: var(--muted); border: 0; background: transparent; flex: none; }
+.btn.hot { background: var(--overlay); color: var(--ink); }
+
+.selbar { position: absolute; z-index: 3; display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--overlay); border: 1px solid var(--edge); box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+.selbar .btn { color: var(--ink); }
+.selbar .btn.agent { color: var(--agent-ink); }
+.selbar .btn.on { background: var(--pressed); color: var(--accent); }
+.tip { position: absolute; z-index: 4; padding: 3px 8px; border-radius: 6px; background: var(--overlay); border: 1px solid var(--edge); color: var(--ink); font-size: 12px; white-space: nowrap; }
+
+/* Panel */
+.ph { display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px; min-height: 48px; border-bottom: 1px solid var(--line); }
+.ph b { flex: 1; font-size: 14px; }
+.pb { padding: 12px; display: grid; gap: 12px; align-content: start; }
+.sect { display: grid; gap: 8px; }
+.sect > .lbl { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--label); letter-spacing: .06em; text-transform: uppercase; }
+.field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.input { min-height: 40px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); color: var(--ink); font-size: 13px; padding: 9px 10px; }
+.input.mono { font-family: var(--mono); }
+.input.area { min-height: 88px; color: var(--faint); }
+.input.focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.grow { flex: 1; min-width: 0; }
+.primary { min-height: 40px; padding: 0 14px; border-radius: 6px; background: var(--accent); color: #0b0d16; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; border: 0; }
+.ghostbtn { min-height: 40px; padding: 0 10px; border-radius: 6px; background: var(--overlay); color: var(--ink); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--edge); flex: none; }
+.sim { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--band); }
+.sim .term { font: 600 13px var(--mono); }
+.sim .def { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quote { font: 13px var(--mono); color: var(--ink); background: var(--overlay); border-radius: 6px; padding: 6px 10px; }
+.list { display: grid; }
+.li { display: grid; gap: 2px; padding: 8px 10px; border-bottom: 1px solid var(--line); min-height: 48px; }
+.li .top { display: flex; align-items: center; gap: 6px; }
+.li .term { font: 600 13px var(--mono); }
+.li .def { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; padding: 0 4px 0 8px; border-radius: 999px; font: 12px var(--mono); color: var(--ink-soft); border: 1px solid var(--edge); background: var(--raised); }
+.skel { height: 12px; border-radius: 4px; background: linear-gradient(90deg, var(--overlay), var(--pressed), var(--overlay)); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; border-top: 1px solid var(--edge); border-radius: 12px 12px 0 0; background: var(--raised); box-shadow: 0 -10px 28px rgba(0,0,0,.55); }
+.grab { width: 36px; height: 4px; border-radius: 2px; background: var(--edge); margin: 6px auto 0; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+	<symbol id="book" viewBox="0 0 16 16"><path d="M0 1.75A.75.75 0 0 1 .75 1h4.253c1.227 0 2.317.59 3 1.501A3.743 3.743 0 0 1 11.006 1h4.245a.75.75 0 0 1 .75.75v10.5a.75.75 0 0 1-.75.75h-4.507a2.25 2.25 0 0 0-1.591.659l-.622.621a.75.75 0 0 1-1.06 0l-.622-.621A2.25 2.25 0 0 0 5.258 13H.75a.75.75 0 0 1-.75-.75Zm7.251 10.324.004-5.073-.002-2.253A2.25 2.25 0 0 0 5.003 2.5H1.5v9h3.757a3.75 3.75 0 0 1 1.994.574ZM8.755 4.75l-.004 7.322a3.752 3.752 0 0 1 1.992-.572H14.5v-9h-3.495a2.25 2.25 0 0 0-2.25 2.25Z"/></symbol>
+	<symbol id="spark" viewBox="0 0 16 16"><path d="M7.53 1.282a.5.5 0 0 1 .94 0l.478 1.306a7.492 7.492 0 0 0 4.464 4.464l1.305.478a.5.5 0 0 1 0 .94l-1.305.478a7.492 7.492 0 0 0-4.464 4.464l-.478 1.305a.5.5 0 0 1-.94 0l-.478-1.305a7.492 7.492 0 0 0-4.464-4.464L1.282 8.47a.5.5 0 0 1 0-.94l1.306-.478a7.492 7.492 0 0 0 4.464-4.464Z"/></symbol>
+	<symbol id="pencil" viewBox="0 0 16 16"><path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm.176 4.823L9.75 4.81l-6.286 6.287a.253.253 0 0 0-.064.108l-.558 1.953 1.953-.558a.253.253 0 0 0 .108-.064Zm1.238-3.763a.25.25 0 0 0-.354 0L10.811 3.75l1.439 1.44 1.263-1.263a.25.25 0 0 0 0-.354Z"/></symbol>
+	<symbol id="expand" viewBox="0 0 16 16"><path d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94V4.75a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-.75.75h-4a.75.75 0 0 1 0-1.5h2.19L3.72 4.78a.75.75 0 0 1 0-1.06ZM10.5 1.75a.75.75 0 0 1 .75-.75h3a.75.75 0 0 1 .75.75v3a.75.75 0 0 1-1.5 0V3.56l-2.22 2.22a.75.75 0 1 1-1.06-1.06l2.22-2.22h-1.19a.75.75 0 0 1-.75-.75ZM1.75 10.5a.75.75 0 0 1 .75.75v1.19l2.22-2.22a.75.75 0 1 1 1.06 1.06L3.56 13.5h1.19a.75.75 0 0 1 0 1.5h-3a.75.75 0 0 1-.75-.75v-3a.75.75 0 0 1 .75-.75Z"/></symbol>
+	<symbol id="x" viewBox="0 0 16 16"><path d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.749.749 0 0 1 1.275.326.749.749 0 0 1-.215.734L9.06 8l3.22 3.22a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L8 9.06l-3.22 3.22a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"/></symbol>
+	<symbol id="left" viewBox="0 0 16 16"><path d="M9.78 12.78a.75.75 0 0 1-1.06 0L4.47 8.53a.75.75 0 0 1 0-1.06l4.25-4.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L6.06 8l3.72 3.72a.75.75 0 0 1 0 1.06Z"/></symbol>
+	<symbol id="comment" viewBox="0 0 16 16"><path d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.573 2.573A1.458 1.458 0 0 1 4 13.543V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></symbol>
+	<symbol id="plus" viewBox="0 0 16 16"><path d="M7.75 2a.75.75 0 0 1 .75.75V7h4.25a.75.75 0 0 1 0 1.5H8.5v4.25a.75.75 0 0 1-1.5 0V8.5H2.75a.75.75 0 0 1 0-1.5H7V2.75A.75.75 0 0 1 7.75 2Z"/></symbol>
+	<symbol id="link" viewBox="0 0 16 16"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"/></symbol>
+	<symbol id="search" viewBox="0 0 16 16"><path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"/></symbol>
+	<symbol id="trash" viewBox="0 0 16 16"><path d="M11 1.75V3h2.25a.75.75 0 0 1 0 1.5H2.75a.75.75 0 0 1 0-1.5H5V1.75C5 .784 5.784 0 6.75 0h2.5C10.216 0 11 .784 11 1.75ZM4.496 6.675l.66 6.6a.25.25 0 0 0 .249.225h5.19a.25.25 0 0 0 .249-.225l.66-6.6a.75.75 0 0 1 1.492.149l-.66 6.6A1.748 1.748 0 0 1 10.595 15h-5.19a1.75 1.75 0 0 1-1.741-1.575l-.66-6.6a.75.75 0 1 1 1.492-.15ZM6.5 1.75V3h3V1.75a.25.25 0 0 0-.25-.25h-2.5a.25.25 0 0 0-.25.25Z"/></symbol>
+</svg>
+
+<h1>Glossary</h1>
+<p class="lead">CAR-335. Personal, per review. Terms underline in the code; hover or tap shows the card; the selection's book icon opens the panel. Design: <code>2026-11-29-glossary-design.md</code>.</p>
+
+<h2>1 · Desktop: hovering a term</h2>
+<div class="frames">
+<div class="frame desk">
+	<div class="cap"><b>Files changed</b> underlines + card; <code>RoleMap</code> wins over <code>Role</code> (longest match)</div>
+	<div class="appbar"><b>acme/ingest #412</b><span>Enrichment pipeline</span></div>
+	<div class="fh"><span class="dot"></span>src/enrich/worker.ts<span class="plus">+38</span></div>
+	<div class="diff" style="min-height:300px">
+		<table class="d">
+			<tr class="hunk"><td class="n"></td><td class="sg"></td><td>@@ -0,0 +1,38 @@</td></tr>
+			<tr class="add"><td class="n">12</td><td class="sg">+</td><td><span class="cmt">// An <span class="g">enricher</span> never writes a <span class="g">Role</span> it didn't read.</span></td></tr>
+			<tr class="add"><td class="n">13</td><td class="sg">+</td><td><span class="kw">export class</span> <span class="ty g hot">EnrichmentWorker</span> {</td></tr>
+			<tr class="add"><td class="n">14</td><td class="sg">+</td><td>  <span class="kw">constructor</span>(<span class="kw">private</span> <span class="g">roleMap</span>: <span class="ty g">RoleMap</span>, <span class="kw">private</span> queue: <span class="ty">IngestQueue</span>) {}</td></tr>
+			<tr class="add"><td class="n">15</td><td class="sg">+</td><td>  <span class="kw">async</span> <span class="g">enrich</span>(e: <span class="ty g">Entity</span>): <span class="ty">Promise</span>&lt;<span class="ty g">EnrichedEntity</span>&gt; {</td></tr>
+			<tr class="add"><td class="n">16</td><td class="sg">+</td><td>    <span class="kw">const</span> <span class="g">roles</span> = <span class="kw">this</span>.<span class="g">roleMap</span>Cache.get(e.id)</td></tr>
+			<tr class="add"><td class="n">17</td><td class="sg">+</td><td>    <span class="kw">return</span> { ...e, <span class="g">roles</span>, by: <span class="str">"enrichment-worker"</span> }</td></tr>
+			<tr class="add"><td class="n">18</td><td class="sg">+</td><td>  }</td></tr>
+		</table>
+		<div class="gcard" style="left:190px; top:88px">
+			<div class="h"><span class="t">EnrichmentWorker</span>
+				<span class="btn spark" title="Written by your agent" aria-label="Written by your agent"><svg class="i"><use href="#spark"/></svg></span>
+				<span class="btn" title="Edit" aria-label="Edit"><svg class="i"><use href="#pencil"/></svg></span>
+				<span class="btn" title="Open in glossary" aria-label="Open in glossary"><svg class="i"><use href="#expand"/></svg></span>
+			</div>
+			<div class="b">
+				<div class="also">also <span>enricher</span>, <span>enrichment job</span></div>
+				<div>Pulls raw <span class="lnk">Entities</span> off the ingest queue and attaches <span class="lnk">Roles</span> from the <span class="lnk">RoleMap</span>, emitting an <span class="lnk">EnrichedEntity</span>. One per shard; started by <code class="c">startWorkers()</code>.</div>
+			</div>
+		</div>
+	</div>
+	<div class="note"><code>roleMapCache</code> on line 16 underlines only <code>roleMap</code>. <code>"enrichment-worker"</code> in a string matches the same term. Linked words in the card move the card to that entry, with ‹ back.</div>
+</div>
+</div>
+
+<h2>2 · Desktop: select → Glossary → add new term</h2>
+<div class="frames">
+<div class="frame desk">
+	<div class="cap"><b>Selection bar</b> Comment · Ask agent · <b>Glossary</b> &nbsp;→&nbsp; the panel opens on “add new term”</div>
+	<div class="split">
+		<div class="main">
+			<div class="fh"><span class="dot"></span>src/enrich/dispatch.ts<span class="plus">+21</span></div>
+			<div class="diff" style="min-height:420px">
+				<table class="d">
+					<tr class="hunk"><td class="n"></td><td class="sg"></td><td>@@ -0,0 +1,21 @@</td></tr>
+					<tr class="add"><td class="n">4</td><td class="sg">+</td><td><span class="kw">export function</span> dispatch(s: <span class="ty">Shard</span>) {</td></tr>
+					<tr class="add"><td class="n">5</td><td class="sg">+</td><td>  <span class="kw">const</span> w = <span class="kw">new</span> <span class="ty g">EnrichmentWorker</span>(<span class="g">roleMap</span>, q)</td></tr>
+					<tr class="add"><td class="n">6</td><td class="sg">+</td><td>  <span class="kw">const</span> <span class="sel">backfiller</span> = <span class="kw">new</span> <span class="ty">Backfiller</span>(w, s.cursor)</td></tr>
+					<tr class="add"><td class="n">7</td><td class="sg">+</td><td>  <span class="kw">return</span> backfiller.run()</td></tr>
+					<tr class="add"><td class="n">8</td><td class="sg">+</td><td>}</td></tr>
+				</table>
+				<div class="selbar" style="left:150px; top:104px">
+					<span class="btn" aria-label="Comment"><svg class="i"><use href="#comment"/></svg></span>
+					<span class="btn agent" aria-label="Ask agent"><svg class="i"><use href="#spark"/></svg></span>
+					<span class="btn on" aria-label="Glossary"><svg class="i"><use href="#book"/></svg></span>
+				</div>
+				<div class="tip" style="left:232px; top:154px">Glossary (g)</div>
+			</div>
+		</div>
+		<aside class="drawer" aria-label="Glossary">
+			<div class="ph"><svg class="i"><use href="#book"/></svg><b>Glossary</b><span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span></div>
+			<div class="pb">
+				<div class="quote">backfiller</div>
+				<div class="sect">
+					<div class="lbl"><svg class="i"><use href="#plus"/></svg>New term</div>
+					<label class="field">Term<div class="input mono">backfiller</div></label>
+					<label class="field">Definition<div class="input area focus">|</div></label>
+					<div class="row"><span class="grow"></span><button class="primary">Add</button></div>
+				</div>
+				<div class="sect">
+					<div class="lbl"><svg class="i"><use href="#link"/></svg>Synonym of</div>
+					<div class="sim"><div class="grow"><div class="term">Backfill</div><div class="def">Replays an old Shard through the EnrichmentWorker…</div></div><button class="ghostbtn"><svg class="i"><use href="#plus"/></svg>synonym</button></div>
+					<div class="sim"><div class="grow"><div class="term">EnrichmentWorker</div><div class="def">Pulls raw Entities off the ingest queue…</div></div><button class="ghostbtn"><svg class="i"><use href="#plus"/></svg>synonym</button></div>
+					<div class="sim"><div class="grow"><div class="term">Shard</div><div class="def">A slice of the ingest queue owned by one…</div></div><button class="ghostbtn"><svg class="i"><use href="#plus"/></svg>synonym</button></div>
+				</div>
+				<a class="back"><svg class="i"><use href="#left"/></svg>All terms</a>
+			</div>
+		</aside>
+	</div>
+	<div class="note">The drawer pushes the diff (like the review conversation drawer) and takes its slot when that one is open. Nothing is added to the header.</div>
+</div>
+</div>
+
+<h2>3 · Desktop: the panel's list and an entry</h2>
+<div class="frames">
+<div class="frame" style="width:380px">
+	<div class="cap"><b>List</b> search, A–Z, ✨ = the agent's</div>
+	<div class="ph"><svg class="i"><use href="#book"/></svg><b>Glossary</b><span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span></div>
+	<div class="pb" style="gap:0; padding-bottom:0">
+		<div class="row" style="margin-bottom:8px"><div class="input grow" style="color:var(--faint)"><svg class="i" style="vertical-align:-3px"><use href="#search"/></svg> Search terms</div></div>
+	</div>
+	<div class="list">
+		<div class="li"><div class="top"><span class="term">EnrichedEntity</span><svg class="i spark"><use href="#spark"/></svg></div><div class="def">An Entity after the EnrichmentWorker attached its Roles.</div></div>
+		<div class="li"><div class="top"><span class="term">EnrichmentWorker</span><svg class="i spark"><use href="#spark"/></svg></div><div class="def">Pulls raw Entities off the ingest queue and attaches…</div></div>
+		<div class="li"><div class="top"><span class="term">Entity</span></div><div class="def">One customer record as ingested, before enrichment.</div></div>
+		<div class="li"><div class="top"><span class="term">Role</span><svg class="i spark"><use href="#spark"/></svg></div><div class="def">A permission bundle an Entity holds in one tenant.</div></div>
+		<div class="li"><div class="top"><span class="term">RoleMap</span></div><div class="def">Tenant → Role lookup, cached per worker; rebuilt hourly.</div></div>
+	</div>
+</div>
+<div class="frame" style="width:380px">
+	<div class="cap"><b>Entry</b> links move the pane, with ‹ back</div>
+	<div class="ph"><span class="btn" aria-label="Back"><svg class="i"><use href="#left"/></svg></span><b style="font-family:var(--mono)">RoleMap</b>
+		<span class="btn" aria-label="Edit"><svg class="i"><use href="#pencil"/></svg></span>
+		<span class="btn" aria-label="Delete"><svg class="i"><use href="#trash"/></svg></span>
+		<span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span></div>
+	<div class="pb">
+		<div class="row" style="flex-wrap:wrap; gap:6px"><span class="chip">roleMap</span><span class="chip">role map</span><span class="chip">roles table</span></div>
+		<div style="font-size:13px; color:var(--ink-soft)">Tenant → <span class="lnk">Role</span> lookup used by the <span class="lnk">EnrichmentWorker</span>. Cached per worker as <code class="c">roleMapCache</code>; rebuilt hourly from the roles table.</div>
+	</div>
+</div>
+<div class="frame" style="width:380px">
+	<div class="cap"><b>Loading</b> skeleton rows, never an empty state</div>
+	<div class="ph"><svg class="i"><use href="#book"/></svg><b>Glossary</b><span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span></div>
+	<div class="list" aria-busy="true" aria-label="Loading glossary">
+		<div class="li"><div class="skel" style="width:40%"></div><div class="skel" style="width:85%"></div></div>
+		<div class="li"><div class="skel" style="width:55%"></div><div class="skel" style="width:70%"></div></div>
+		<div class="li"><div class="skel" style="width:30%"></div><div class="skel" style="width:80%"></div></div>
+	</div>
+</div>
+</div>
+
+<h2>4 · Phone (360px)</h2>
+<div class="frames">
+<div class="frame phone">
+	<div class="cap"><b>Tap a term</b> bottom-sheet card</div>
+	<div style="position:relative; height:520px; overflow:hidden">
+		<div class="fh"><span class="dot"></span>src/enrich/worker.ts</div>
+		<div class="diff">
+			<table class="d">
+				<tr class="add"><td class="n">13</td><td class="sg">+</td><td><span class="kw">export class</span> <span class="ty g">EnrichmentWorker</span> {</td></tr>
+				<tr class="add"><td class="n">14</td><td class="sg">+</td><td>  <span class="kw">constructor</span>(<span class="kw">private</span> <span class="g">roleMap</span>: <span class="ty g hot">RoleMap</span>,</td></tr>
+				<tr class="add"><td class="n">15</td><td class="sg">+</td><td>    <span class="kw">private</span> queue: <span class="ty">IngestQueue</span>) {}</td></tr>
+				<tr class="add"><td class="n">16</td><td class="sg">+</td><td>  <span class="kw">async</span> <span class="g">enrich</span>(e: <span class="ty g">Entity</span>) {</td></tr>
+			</table>
+		</div>
+		<div class="sheet">
+			<div class="grab"></div>
+			<div class="gcard" style="position:static; width:auto; border:0; box-shadow:none; background:transparent">
+				<div class="h"><span class="t">RoleMap</span>
+					<span class="btn" aria-label="Edit"><svg class="i"><use href="#pencil"/></svg></span>
+					<span class="btn" aria-label="Open in glossary"><svg class="i"><use href="#expand"/></svg></span>
+					<span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span>
+				</div>
+				<div class="b" style="padding-bottom:16px">
+					<div class="also">also <span>roleMap</span>, <span>roles table</span></div>
+					<div>Tenant → <span class="lnk">Role</span> lookup used by the <span class="lnk">EnrichmentWorker</span>. Cached per worker; rebuilt hourly.</div>
+				</div>
+			</div>
+		</div>
+	</div>
+</div>
+<div class="frame phone">
+	<div class="cap"><b>Glossary action</b> full-screen panel</div>
+	<div style="height:520px; display:flex; flex-direction:column">
+		<div class="ph"><svg class="i"><use href="#book"/></svg><b>Glossary</b><span class="btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></span></div>
+		<div class="pb">
+			<div class="quote">backfiller</div>
+			<div class="sect">
+				<div class="lbl"><svg class="i"><use href="#plus"/></svg>New term</div>
+				<label class="field">Term<div class="input mono">backfiller</div></label>
+				<label class="field">Definition<div class="input area">Definition</div></label>
+				<div class="row"><span class="grow"></span><button class="primary">Add</button></div>
+			</div>
+			<div class="sect">
+				<div class="lbl"><svg class="i"><use href="#link"/></svg>Synonym of</div>
+				<div class="sim"><div class="grow"><div class="term">Backfill</div><div class="def">Replays an old Shard…</div></div><button class="ghostbtn"><svg class="i"><use href="#plus"/></svg>synonym</button></div>
+				<div class="sim"><div class="grow"><div class="term">Shard</div><div class="def">A slice of the ingest queue…</div></div><button class="ghostbtn"><svg class="i"><use href="#plus"/></svg>synonym</button></div>
+			</div>
+		</div>
+	</div>
+</div>
+</div>
+</body>
+</html>
