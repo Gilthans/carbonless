@@ -846,7 +846,7 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		makeRunner().poke();
 		await answered(1);
 		const error = await until((s) => s.state === "error");
-		expect(error.error).toContain(`MY_KEY=${AGENT_ENV_MASK}`);
+		expect(error.stderr).toContain(`MY_KEY=${AGENT_ENV_MASK}`);
 		expect(JSON.stringify(error)).not.toContain(secret);
 		// The stop stored in the thread's ref carries the same tail.
 		expect((await threads())[0]?.messages[1]).toMatchObject({
@@ -854,6 +854,47 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 			error: expect.stringContaining(`MY_KEY=${AGENT_ENV_MASK}`),
 		});
 		expect(JSON.stringify(await threads())).not.toContain(secret);
+		await runner.settled();
+	});
+
+	it("a crash's status carries its stderr apart from the error: the last 40 lines, ANSI stripped, the MCP key masked; a restart clears it (CAR-143)", async () => {
+		const MCP_KEY = "crb-access-key-0123456789abcdef";
+		const lines = Array.from(
+			{ length: 100 },
+			(_, i) => `\u001b[31mline ${i}\u001b[0m <b>bold</b>`,
+		);
+		scenario({
+			crashOnPrompt: true,
+			stderr: `${lines.join("\n")}\n\u001b]0;title\u0007key ${MCP_KEY}\n`,
+		});
+		await ask("one?", 1);
+		makeRunner({ mcp: () => ({ url: mcpUrl, key: MCP_KEY }) }).poke();
+		await answered(1);
+		const s = await until((x) => x.state === "error");
+		expect(s.error).toBe("exited with code 70");
+		const tail = s.stderr ?? "";
+		const shown = tail.split("\n");
+		expect(shown).toHaveLength(40);
+		expect(shown[0]).toBe("line 61 <b>bold</b>");
+		expect(shown.at(-2)).toBe("line 99 <b>bold</b>");
+		expect(shown.at(-1)).toBe(`key ${AGENT_ENV_MASK}`);
+		expect(tail).not.toContain("\u001b");
+		expect(tail).not.toContain("title");
+		expect(JSON.stringify(s)).not.toContain(MCP_KEY);
+		await runner.settled();
+		// A restart (a new question respawns) clears the old tail.
+		scenario({ hold: ["initialize"] });
+		await store.open({
+			anchor: anchor(2),
+			text: "two?",
+			by: "human",
+			clientId: "c2",
+		});
+		runner.poke();
+		const again = await until((x) => x.state === "starting");
+		expect(again.stderr).toBeUndefined();
+		releaseAcp(scenarioPath, "initialize");
+		await until((x) => x.state !== "starting");
 		await runner.settled();
 	});
 
@@ -1000,7 +1041,9 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("why?");
 		makeRunner().poke();
 		const failed = await until((s) => s.state === "error");
-		expect(failed.error).toContain("Not logged in");
+		expect(failed.error).toContain("while starting");
+		expect(failed.error).not.toContain("Not logged in");
+		expect(failed.stderr).toBe("Not logged in");
 		expect(failed.connected).toBeUndefined();
 		await runner.settled();
 		expect((await runner.status()).connected).toBeUndefined();

@@ -24,6 +24,7 @@ import {
 	Field,
 	PICK,
 	PICKED,
+	STDERR_BOX,
 	Step,
 	UNPICKED,
 } from "./parts";
@@ -318,9 +319,7 @@ export function SpawnTab(props: {
 									{refused.error}
 								</p>
 								{refused.stderr && (
-									<pre className="max-h-40 min-w-0 overflow-auto rounded-md border border-line bg-code px-3 py-2 font-mono text-xs whitespace-pre-wrap text-code-ink">
-										{refused.stderr}
-									</pre>
+									<pre className={STDERR_BOX}>{refused.stderr}</pre>
 								)}
 							</>
 						)}

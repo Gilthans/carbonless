@@ -25,6 +25,7 @@ import {
 	checkAgent,
 	redactSecrets,
 	StderrTail,
+	stderrForPage,
 	turnError,
 } from "./acp.js";
 
@@ -631,6 +632,28 @@ describe("StderrTail (CAR-59)", () => {
 		const tail = new StderrTail(["node_modules/.bin/claude"]);
 		tail.push(Buffer.from("claude: not logged in"));
 		expect(tail.text()).toBe("claude: not logged in");
+	});
+});
+
+describe("stderrForPage (CAR-143)", () => {
+	it("strips CSI, OSC and other escapes and controls; keeps tags as text", () => {
+		expect(
+			stderrForPage(
+				"\u001b]0;title\u0007\u001b[1;31merror\u001b[0m\u001b(B: <b>x</b>\u0000\r\n",
+			),
+		).toBe("error: <b>x</b>");
+	});
+	it("keeps the last 40 lines", () => {
+		const text = Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n");
+		const lines = stderrForPage(`${text}\n\n`).split("\n");
+		expect(lines).toHaveLength(40);
+		expect(lines[0]).toBe("l10");
+		expect(lines.at(-1)).toBe("l49");
+	});
+	it("a tail holds at most 8 KiB", () => {
+		const tail = new StderrTail([]);
+		tail.push(Buffer.from("y".repeat(20_000)));
+		expect(tail.text()).toHaveLength(8192);
 	});
 });
 

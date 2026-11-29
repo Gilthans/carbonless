@@ -22,6 +22,7 @@ import {
 import { inheritedEnv } from "../git.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
+import { sanitizeThirdParty } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
 let sdk: Promise<Sdk> | undefined;
@@ -40,8 +41,10 @@ const AGENT_START_MS = 60_000;
 const KILL_AFTER_MS = 5_000;
 /** How long close() waits for session/close before signalling. */
 const SESSION_CLOSE_MS = 1_000;
-/** The stderr tail an error carries. */
-const STDERR_TAIL = 2048;
+/** The stderr tail an error carries (characters, before stderrForPage). */
+const STDERR_TAIL = 8192;
+/** The most lines of it the page shows (stderrForPage). */
+const STDERR_LINES = 40;
 /** Shorter env values aren't redacted: they'd mangle ordinary output. */
 const MIN_REDACTED = 8;
 /** A secret's fragment cut at the tail's edge is dropped from this length on. */
@@ -129,6 +132,24 @@ export class StderrTail {
 			cut: this.#cut,
 		});
 	}
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_OSC = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_OTHER = /\u001b(?:[()*+][0-9A-Za-z]|[@-Z\\^_])/g;
+
+/**
+ * An agent's stderr tail (already redacted, StderrTail) as the page shows
+ * it, as plain text (CAR-143): OSC and other escapes gone, then
+ * sanitizeThirdParty (CSI, controls, invisible characters), line ends
+ * as \n, at most the last STDERR_LINES lines, trimmed.
+ */
+export function stderrForPage(text: string): string {
+	const clean = sanitizeThirdParty(
+		text.replace(ANSI_OSC, "").replace(ANSI_OTHER, "").replace(/\r\n?/g, "\n"),
+	).trim();
+	return clean.split("\n").slice(-STDERR_LINES).join("\n");
 }
 
 /** A failed turn's reason, as stored on its reply and shown in the status. */
@@ -618,7 +639,7 @@ export class AcpAgent {
 		]);
 	}
 
-	/** The last 2 KiB the agent wrote to stderr. */
+	/** The last 8 KiB the agent wrote to stderr, redacted. */
 	stderrTail(): string {
 		return this.started.stderr();
 	}
@@ -777,7 +798,11 @@ export async function checkAgent(
 		return { ok: true, agent: s.info };
 	} catch (error) {
 		if (error instanceof AgentStartError) {
-			return { ok: false, error: error.message, stderr: error.stderr };
+			return {
+				ok: false,
+				error: error.message,
+				stderr: stderrForPage(error.stderr),
+			};
 		}
 		return { ok: false, error: (error as Error).message, stderr: "" };
 	}

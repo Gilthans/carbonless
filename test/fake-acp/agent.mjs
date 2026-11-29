@@ -39,6 +39,7 @@ log({
 	},
 });
 
+if (s.stderr) process.stderr.write(s.stderr);
 if (s.stderrEnv) {
 	process.stderr.write(`${s.stderrEnv}=${process.env[s.stderrEnv] ?? ""}\n`);
 }
