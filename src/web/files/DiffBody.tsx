@@ -2319,23 +2319,24 @@ export function DiffBody(props: {
 	 * file-level pieces (no block to sit on) stay rows of this body's.
 	 */
 	linesElsewhere?: boolean;
+	/**
+	 * The since view: the file's pieces as the engine's answer has them
+	 * (FileDiff's `sincePieces`). With the lines hidden and not shown
+	 * elsewhere (an image), no hunks are read: the file-level ones among
+	 * them are this body's rows (CAR-343).
+	 */
+	sincePieces?: readonly SincePiece[];
 }) {
 	const { file, revision, find, linesHidden } = props;
-	// With its lines hidden in the since view (an image, or Markdown's
-	// Rendered view, which reads these same hunks), the since hunks are
-	// still read for their file-level pieces (CAR-297, a mode or binary
-	// reverted since): rows of this body's, never hidden behind the other
-	// view (CAR-318 for Markdown, CAR-343 for an image).
-	const hiddenSince = linesHidden === true && props.from !== undefined;
+	// Markdown's Rendered view in the since view reads these same hunks:
+	// their file-level pieces (CAR-297) are rows of this body's, above the
+	// document (CAR-318).
+	const elsewhereSince =
+		props.linesElsewhere === true && props.from !== undefined;
 	const read = useQuery({
 		...hunksQuery(revision, file.index, props.from),
-		enabled: !linesHidden || hiddenSince,
+		enabled: !linesHidden || elsewhereSince,
 	});
-	// An image's since pieces still on their way (Markdown's Rendered view
-	// shows its own skeleton for the same read).
-	const piecesPending = hiddenSince && !props.linesElsewhere && read.isPending;
-	const piecesError =
-		hiddenSince && !props.linesElsewhere && read.isError ? read.error : null;
 	const hunks: HunksRead = linesHidden ? HIDDEN_HUNKS : read;
 	const ignoreWs = ignoreWhitespace.use();
 	const view: View = sideBySide.use() ? "side-by-side" : "unified";
@@ -2409,12 +2410,17 @@ export function DiffBody(props: {
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
 	const fileClusters = file.clusters.filter((c) => c.kind === "file");
+	// The since view's file-level pieces (a mode or binary put back since,
+	// CAR-297): the hunks' own; with the lines hidden in Image view, which
+	// reads no hunks, the answer's (the same pieces, CAR-343).
 	const filePieces =
 		props.from === undefined
 			? []
-			: ((hiddenSince ? read.data : hunks.data)?.pieces ?? []).filter(
-					(p) => p.file !== undefined,
-				);
+			: (
+					(linesHidden && !props.linesElsewhere
+						? props.sincePieces
+						: (elsewhereSince ? read.data : hunks.data)?.pieces) ?? []
+				).filter((p) => p.file !== undefined);
 	const root = useRef<HTMLDivElement>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	const table = useRef<HTMLTableElement>(null);
@@ -3607,36 +3613,16 @@ export function DiffBody(props: {
 					{/* Lines hidden (an image): the view says nothing of lines; the
 					    header's counts and action still hold every unit. Lines
 					    shown elsewhere (Markdown's Rendered view): it says both. */}
-					{piecesPending && (
-						// An image in the since view: its file-level pieces are being
-						// read; never "nothing to read" meanwhile (principle 8).
-						<div
-							aria-busy="true"
-							data-testid="since-pieces-loading"
-							className="flex min-h-10 items-center px-3"
-						>
-							<Spinner label="Loading changes since" />
-						</div>
+					{props.from !== undefined && hunks.data && !props.linesElsewhere && (
+						<SinceNotes
+							from={props.from}
+							clusters={file.clusters}
+							kinds={props.kinds}
+							hunks={hunks.data}
+							unshown={!linesHidden}
+							fileLevel={filePieces.length}
+						/>
 					)}
-					{piecesError && (
-						<div className="p-2">
-							<ErrorMessage error={piecesError} />
-						</div>
-					)}
-					{props.from !== undefined &&
-						hunks.data &&
-						!props.linesElsewhere &&
-						!piecesPending &&
-						!piecesError && (
-							<SinceNotes
-								from={props.from}
-								clusters={file.clusters}
-								kinds={props.kinds}
-								hunks={hunks.data}
-								unshown={!linesHidden}
-								fileLevel={filePieces.length}
-							/>
-						)}
 					{hunks.isPending && (
 						// A screen tall while loading, so a file picked in the tree can
 						// scroll its header to the top before its lines arrive.

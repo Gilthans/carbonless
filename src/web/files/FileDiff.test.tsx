@@ -3149,6 +3149,39 @@ describe("FileDiff: the renderer seam", () => {
 		expect(hunkReads(paths)).toEqual([]);
 	});
 
+	it("since view, lines hidden: a file-level piece (an SVG's mode put back) shows its row and box from the answer, with no hunks read (CAR-343)", async () => {
+		const svg = file(
+			[
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			],
+			{ path: "img/icon.svg" },
+		);
+		const mode: SincePiece = {
+			hunk: -1,
+			line: 0,
+			owns: null,
+			old: [],
+			new: [],
+			kind: "reverted",
+			file: "Mode changed 100755 → 100644",
+		};
+		const { user, paths } = setup(svg, undefined, undefined, "clusters", {
+			since: 1,
+			sincePieces: [mode],
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const row = await screen.findByTestId("since-file-level");
+		expect(row).toHaveTextContent("Mode changed 100755 → 100644");
+		expect(
+			within(row).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).not.toBeChecked();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(hunkReads(paths)).toEqual([]);
+	});
+
 	it("since view, lines hidden: no lines note, and the header still counts the unshown clusters and pieces", async () => {
 		const svg = file([cluster("k1")], { path: "img/icon.svg" });
 		const gone: SincePiece = {

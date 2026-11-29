@@ -1037,7 +1037,7 @@ test("a tiny image's before/after tags sit above it, never over it", async ({
 	}
 });
 
-test("the since view: an SVG shown as Image whose mode PS2 put back shows that file-level row and box with the image's rows, a spinner while it loads; its tick finishes the review (CAR-343)", async ({
+test("the since view: an SVG shown as Image whose mode PS2 put back shows that file-level row and box with the image's rows, reading no hunks; its tick finishes the review (CAR-343)", async ({
 	page,
 	pr,
 	startCrb,
@@ -1071,12 +1071,11 @@ test("the since view: an SVG shown as Image whose mode PS2 put back shows that f
 		"head",
 		GIT_WAIT,
 	);
-	// The since hunks held: a spinner where the row goes, never nothing.
-	const held: Route[] = [];
-	let holding = true;
+	// Image view reads no hunks: the row comes with the since answer.
+	let hunkReads = 0;
 	await page.route("**/files/*/hunks?*", (route) => {
-		if (holding && route.request().url().includes("from=")) held.push(route);
-		else void route.continue();
+		if (route.request().url().includes("from=")) hunkReads++;
+		void route.continue();
 	});
 	await page
 		.getByTestId("head-toast")
@@ -1094,25 +1093,13 @@ test("the since view: an SVG shown as Image whose mode PS2 put back shows that f
 	await shownAs(section, "image");
 	await expect(stageOf(section).first()).toBeVisible();
 	const level = section.getByTestId("since-file-level");
-	await expectLoadingThen({
-		loading: section.getByTestId("since-pieces-loading"),
-		empty: [section.getByTestId("since-empty")],
-		release: async () => {
-			await expect(section.getByTestId("since-pieces-loading")).toHaveAttribute(
-				"aria-busy",
-				"true",
-			);
-			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
-			holding = false;
-			for (const route of held.splice(0)) await route.continue();
-		},
-		result: level,
-	});
 	await expect(level).toContainText("Mode changed 100755 → 100644");
+	await expect(section.getByTestId("since-empty")).toHaveCount(0);
 	await expect(progress(page)).not.toHaveAttribute("aria-valuenow", "100");
 	await marksReady(page, section);
 	await level.getByRole("checkbox", { name: "Mark cluster reviewed" }).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await shownAs(section, "image");
+	expect(hunkReads).toBe(0);
 });

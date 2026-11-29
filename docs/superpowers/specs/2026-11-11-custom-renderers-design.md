@@ -101,10 +101,10 @@ SVG, which has line clusters.
 In the since view, a file-level change since that no cluster of the head
 shows is a since piece with its own row and box (CAR-297): for an image,
 an SVG whose mode was put back since (its clusters are lines, which
-carry). Image view reads the file's since hunks for those pieces alone
-and shows their rows under the picture, beside its own cluster rows, with
-a spinner while they load (CAR-343; Markdown's Rendered view does the
-same above its document, CAR-318). A binary image always has a file-level
+carry). Image view still reads no hunks: it takes those pieces from the
+since answer (the same pieces the hunks carry) and shows their rows under
+the picture, beside its own cluster rows (CAR-343; Markdown's Rendered
+view shows them above its document from the hunks it reads, CAR-318). A binary image always has a file-level
 cluster of the head that shows such a change (reworked), and an image put
 back whole is a gone file, shown as lines.
 

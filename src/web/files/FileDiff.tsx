@@ -1412,6 +1412,7 @@ export function FileDiff(props: {
 			readOnly={readOnly}
 			linesHidden={linesHidden}
 			linesElsewhere={linesHidden && markdown}
+			sincePieces={props.sincePieces}
 		/>
 	);
 
