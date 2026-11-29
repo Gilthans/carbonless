@@ -88,6 +88,11 @@ truth: one that can't be read, of another build, clone or reviewer, or
 with an entry that doesn't check out (done over total, an unknown unit,
 other tips) is counted again, so it can never show more coverage than the
 refs say (principle 2). Files not written for two weeks are deleted.
+A shown review whose coverage can't be counted (its patch set's commits
+not readable in the clone) shows a muted "?" ("Coverage not counted",
+with a tooltip), never "0 / 0" and never a spinner, which would never
+stop; each read tries again (CAR-336). The MCP tool answers
+`progress: null`.
 
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
