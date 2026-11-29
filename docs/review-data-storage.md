@@ -247,7 +247,8 @@ same repo. So `crb serve` maintains its clones (`src/server/maintenance.ts`):
 - **Readers beside it.** Reads don't take the repo lock. The clone's
   long-running `cat-file --batch` (`catFile.ts`) is paused for the run: its
   reads out are answered, it closes and exits before the repack starts, and
-  reads meanwhile each run a `cat-file` of their own (it starts again after).
+  reads meanwhile, objects and refs (`readRef`) alike, each run a `cat-file`
+  of their own (it starts again after).
   Other short gits (a diff) may still run beside the repack; git re-reads
   its pack list when an object isn't where it looked, as it does beside any
   `gc`. On Windows a pack such a reader holds open can't be deleted yet: it
@@ -257,10 +258,9 @@ same repo. So `crb serve` maintains its clones (`src/server/maintenance.ts`):
   count-objects -v` before and after.
 - **Refs are not packed yet.** `pack-refs` would make a ref scan flat in the
   number of crb refs (2k/8k/32k loose ref files: `for-each-ref` 38/92/237 ms,
-  packed ~15 ms), but crb still reads some tips off git's ref files
-  (`refFiles.ts`), whose fallback scans `packed-refs` on every read of a
-  packed ref. That goes with CAR-326 (every read through git's CLI); then
-  `pack-refs` can join this run.
+  packed ~15 ms). Since CAR-326 every ref read goes through git's CLI, so
+  packing is now safe for crb's readers; adding `pack-refs` to this run
+  (and measuring it) is a follow-up.
 
 ## Commit format
 

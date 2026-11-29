@@ -390,6 +390,8 @@ export function readRef(
 	if (!REF_NAME.test(ref) || ref.includes("..") || ref.includes("//")) {
 		return Promise.reject(new GitError(`Not a ref name: ${ref}`));
 	}
+	// Paused (clone maintenance): no process held open beside a repack.
+	if (paused.has(repo)) return readAlone(repo, ref, signal);
 	return processOf(repo).read(ref, signal);
 }
 

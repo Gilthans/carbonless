@@ -212,6 +212,38 @@ describe("catFile", () => {
 		expect(catFileCount()).toBe(1);
 	});
 
+	it("a pause covers ref reads too: readRef runs a cat-file of its own and starts no long one until resumed", async () => {
+		const bare = join(tmp, "pause-refs.git");
+		execFileSync("git", ["clone", "--quiet", "--bare", fx.path, bare], {
+			env: testGitEnv(),
+		});
+		const ref = "refs/crb/reviews/r1/meta";
+		execFileSync("git", ["update-ref", ref, commit], {
+			cwd: bare,
+			env: testGitEnv(),
+		});
+		expect((await readRef(bare, ref))?.oid).toBe(commit);
+		expect(catFileCount()).toBe(1);
+		const resume = await pauseCatFile(bare);
+		const spawns = countSpawns();
+		try {
+			expect(catFileCount()).toBe(0);
+			expect((await readRef(bare, ref))?.oid).toBe(commit);
+			expect(await readRef(bare, "refs/crb/reviews/none/meta")).toBeNull();
+			// Each its own cat-file, which has exited: nothing reopened.
+			expect(spawns.shapes).toEqual([
+				"git cat-file --batch",
+				"git cat-file --batch",
+			]);
+			expect(catFileCount()).toBe(0);
+		} finally {
+			spawns.stop();
+			resume();
+		}
+		expect((await readRef(bare, ref))?.oid).toBe(commit);
+		expect(catFileCount()).toBe(1);
+	});
+
 	it("a pause never fails the reads queued on the clone's process, however many or slow", async () => {
 		await readBlob(fx.path, `${commit}:a.txt`);
 		// A burst of big reads queued just before the pause.
