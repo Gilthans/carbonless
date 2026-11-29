@@ -4,6 +4,7 @@ import {
 	AGENT_TURN_MS,
 	type AgentAnchor,
 	type AgentConfig,
+	type AgentIdentity,
 	type AgentMessage,
 	type AgentMessageRequest,
 	type AgentOrigin,
@@ -997,6 +998,24 @@ export class AgentHost {
 	async sessionWatch(secret: string): Promise<WatchLease | null> {
 		await this.#restored;
 		return this.join.watcher(secret);
+	}
+
+	/**
+	 * The joined session's identity, as its replies store it (sessionReply):
+	 * the agent a glossary write names. A live token only.
+	 */
+	async sessionAgent(secret: string): Promise<AgentIdentity> {
+		await this.#token(secret);
+		const joined = this.join.view().joined;
+		if (!joined) throw new SessionTokenError();
+		return this.join.isSpawned()
+			? { name: joined.name, version: joined.harness ?? "", via: "acp" }
+			: {
+					name: joined.name,
+					version: joined.harness ?? "",
+					via: "mcp",
+					machine: joined.machine,
+				};
 	}
 
 	async #token(secret: string): Promise<void> {

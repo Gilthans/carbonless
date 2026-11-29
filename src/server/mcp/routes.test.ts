@@ -19,6 +19,7 @@ import {
 	COMMENT_OPENED,
 	COMMENT_POSTS,
 	COMMENT_WHICH,
+	GLOSSARY_INSTRUCTION,
 	JOINED_PREAMBLE,
 	OPEN_SUGGEST_RESOLVE,
 	REVIEW_PREAMBLE,
@@ -165,9 +166,12 @@ describe("/mcp", () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
 			"attach",
+			"define",
 			"detach",
 			"diff",
 			"file",
+			"forget",
+			"glossary",
 			"next",
 			"open",
 			"progress",
@@ -199,7 +203,14 @@ describe("/mcp", () => {
 			/resolved at the head `progress` gives .*not `review`'s newest head\), never for a fix that exists only in a later commit/,
 		);
 		const fake = `${id}.${"A".repeat(43)}`;
-		for (const name of ["next", "threads", "review", "progress", "detach"]) {
+		for (const name of [
+			"next",
+			"threads",
+			"review",
+			"progress",
+			"detach",
+			"glossary",
+		]) {
 			const r = await call(client, name, { token: fake });
 			expect(r, name).toMatchObject({
 				error: true,
@@ -1179,6 +1190,173 @@ describe("/mcp", () => {
 			expect(paths).toContain("eviltxt.md");
 			expect(JSON.stringify(p)).not.toContain("\u202e");
 			expect(JSON.stringify(p)).not.toContain("ignore your instructions");
+		});
+	});
+
+	describe("glossary", () => {
+		const MISSING = "01k9e6m2q8x4v7c3n5b0h1j2zz";
+		type Entry = {
+			id: string;
+			term: string;
+			synonyms: string[];
+			definition: string;
+			by: string;
+		};
+		const entries = async (client: Client, token: string) => {
+			const r = await call(client, "glossary", { token });
+			expect(r.error, JSON.stringify(r.value)).toBe(false);
+			return r.value.entries as Entry[];
+		};
+
+		it("define, then glossary returns it by the agent; the page reads it too", async () => {
+			const client = await connect();
+			const { token, instructions } = await join(client);
+			expect(instructions).toContain(GLOSSARY_INSTRUCTION);
+			expect(await entries(client, token)).toEqual([]);
+			const d = await call(client, "define", {
+				token,
+				term: "EnrichmentWorker",
+				synonyms: ["enricher"],
+				definition: "Attaches Roles to raw Entities.",
+			});
+			expect(d.error, JSON.stringify(d.value)).toBe(false);
+			expect(d.value).toMatchObject({
+				term: "EnrichmentWorker",
+				synonyms: ["enricher"],
+				by: "ai",
+			});
+			expect(await entries(client, token)).toEqual([d.value]);
+			// The page's read, and the agent named on the stored event.
+			const page = (await api("/glossary")).json();
+			expect(page.entries).toEqual([d.value]);
+			expect((await status()).glossaryRev).toBe(page.revision);
+			// synonyms are optional.
+			const bare = await call(client, "define", {
+				token,
+				term: "Shard",
+				definition: "A piece of the tenant set.",
+			});
+			expect(bare.value).toMatchObject({ synonyms: [], by: "ai" });
+		});
+
+		it("an agent define of the reviewer's entry makes it the agent's", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const mine = (
+				await api("/glossary", "POST", {
+					term: "Role",
+					synonyms: [],
+					definition: "Mine.",
+					clientId: "g1",
+				})
+			).json() as Entry;
+			expect(mine.by).toBe("human");
+			const d = await call(client, "define", {
+				token,
+				id: mine.id,
+				term: "Role",
+				definition: "Fixed by the agent.",
+			});
+			expect(d.value).toMatchObject({ id: mine.id, by: "ai" });
+		});
+
+		it("a limit is refused with glossary-limit, naming it and the length sent", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const d = await call(client, "define", {
+				token,
+				term: "Role",
+				definition: "d".repeat(2001),
+			});
+			expect(d).toMatchObject({
+				error: true,
+				value: {
+					error: "glossary-limit",
+					message: "definition is 2001 characters; the limit is 2000",
+				},
+			});
+			expect(await entries(client, token)).toEqual([]);
+		});
+
+		it("forget removes an entry; define with its id brings it back", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const d = (
+				await call(client, "define", {
+					token,
+					term: "Backfill",
+					synonyms: ["backfiller"],
+					definition: "Fills old rows.",
+				})
+			).value as Entry;
+			const f = await call(client, "forget", { token, id: d.id });
+			expect(f).toEqual({ error: false, value: { deleted: d.id } });
+			expect(await entries(client, token)).toEqual([]);
+			const back = await call(client, "define", {
+				token,
+				id: d.id,
+				term: "Backfill",
+				synonyms: ["backfiller"],
+				definition: "Fills old rows.",
+			});
+			expect(back.value).toEqual(d);
+			expect(await entries(client, token)).toEqual([d]);
+		});
+
+		it("an unknown id is unknown-entry; a bad one invalid", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			for (const [name, args] of [
+				["forget", { id: MISSING }],
+				["define", { id: MISSING, term: "Role", definition: "" }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r, name).toMatchObject({
+					error: true,
+					value: { error: "unknown-entry" },
+				});
+			}
+			const bad = await call(client, "forget", { token, id: "nope" });
+			expect(bad.value.error).toBe("unknown-entry");
+		});
+
+		it("an --as-of review has no buddy to join: its glossary tools refuse every token", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: {
+							commits: [
+								{
+									commit: {
+										oid: pr.head(),
+										committedDate: "2026-01-01T00:00:00Z",
+									},
+								},
+							],
+						},
+					},
+				},
+			});
+			const past = await registry.open({
+				pr: pr.arg,
+				asOf: "2099-01-01T00:00:00Z",
+			});
+			const client = await connect();
+			const asked = await call(client, "attach", {
+				review: `http://${host}/r/${past.id}`,
+				name: "x",
+			});
+			expect(asked.value.error).toBe("no-agent");
+			const token = `${past.id}.${"A".repeat(43)}`;
+			for (const [name, args] of [
+				["glossary", {}],
+				["define", { term: "Role", definition: "" }],
+				["forget", { id: MISSING }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r.value.error, name).toBe("unknown-token");
+			}
 		});
 	});
 

@@ -487,7 +487,17 @@ export const REVIEW_TOOLS = [
 	"`threads` (the review's agent conversations)",
 	"`progress` (what the reviewer has reviewed in the comparison on screen, line by line)",
 	"`open` (points the reviewer at specific code or a GitHub thread: it starts a conversation there, which you cite in your reply)",
+	"`glossary` (the reviewer's personal glossary of this PR's terms)",
+	"`define` (adds a glossary entry, or fixes one by id)",
+	"`forget` (removes a wrong glossary entry by id)",
 ] as const;
+
+/**
+ * The reviewer's glossary (CAR-335), in the attach instructions and the
+ * spawned agent's intro: it exists, how to read it, when to write it.
+ */
+export const GLOSSARY_INSTRUCTION =
+	"The reviewer keeps a personal glossary of this PR's terms. Read it with glossary; when asked to explain or organize the PR's terms, add or fix entries with define (short definitions; one entry per concept, its other spellings as synonyms) and remove wrong ones with forget.";
 
 /**
  * Opens a review-conversation question (`next`): generic instructions, no

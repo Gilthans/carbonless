@@ -23,6 +23,7 @@ import {
 	type AgentConfig,
 	type AgentSpanAnchor,
 	type AgentStatus,
+	GLOSSARY_INSTRUCTION,
 	JOINED_PREAMBLE,
 } from "../../shared/agent.js";
 import { closeCatFiles } from "../catFile.js";
@@ -1153,6 +1154,8 @@ describe("AgentRunner: what reaches the prompt and the page", () => {
 		const text = introLine(INTRO);
 		expect(text.startsWith(JOINED_PREAMBLE)).toBe(true);
 		expect(text).toContain("Don't run any watch command");
+		// The glossary's tools and when to use them (CAR-335).
+		expect(text).toContain(GLOSSARY_INSTRUCTION);
 		const lines = linesOf(text);
 		expect(lines.get("repo")).toEqual({
 			repo: "acme/widget",
