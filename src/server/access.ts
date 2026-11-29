@@ -25,9 +25,10 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 export const KEY_COOKIE_MAX_AGE_S = 7 * 24 * 60 * 60;
 
 /**
- * The app's icons (src/web/public), the only files served without the key:
- * an install fetches the manifest's icons on its own, without the page's
- * cookie, and they show nothing but the public mark. Exact paths only.
+ * The app's icons (src/web/public), the only files served without the key.
+ * They are fetched outside the page too (OS launchers, an installed app's
+ * update checks, after the key cookie expired) and show only the public
+ * mark. Exact raw paths, GET/HEAD only; a missing one is a 404.
  */
 const PUBLIC_ICONS: ReadonlySet<string> = new Set([
 	"/favicon-16.png",
@@ -38,7 +39,7 @@ const PUBLIC_ICONS: ReadonlySet<string> = new Set([
 	"/icon-maskable-512.png",
 ]);
 
-const isPublicIcon = (request: FastifyRequest) =>
+export const isPublicIcon = (request: FastifyRequest) =>
 	(request.method === "GET" || request.method === "HEAD") &&
 	PUBLIC_ICONS.has(request.url.split("?")[0] ?? "");
 
