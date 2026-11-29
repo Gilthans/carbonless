@@ -1,4 +1,4 @@
-import type { AgentSkill } from "../../shared/agent.js";
+import { type AgentSkill, SKILL_NAME } from "../../shared/agent.js";
 import { oneLine } from "./prompt.js";
 
 /**
@@ -90,9 +90,6 @@ export const SKILL_CAPS = {
 	hint: 120,
 	count: 200,
 } as const;
-
-/** A skill's name: one token, as `/name` is typed. */
-export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
 const record = (v: unknown): Record<string, unknown> | null =>
 	typeof v === "object" && v !== null && !Array.isArray(v)

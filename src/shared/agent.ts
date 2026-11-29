@@ -347,6 +347,9 @@ export interface AgentSkill {
 	hint?: string;
 }
 
+/** A skill's name: one token, as `/name` is typed (CAR-251). */
+export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
 /**
  * pending: the agent may still report its list; unreported: it said it's
  * ready and reported none; listed: its list (maybe empty).
