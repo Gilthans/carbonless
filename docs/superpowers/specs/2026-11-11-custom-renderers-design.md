@@ -104,7 +104,10 @@ an SVG whose mode was put back since (its clusters are lines, which
 carry). Image view still reads no hunks: it takes those pieces from the
 since answer (the same pieces the hunks carry) and shows their rows under
 the picture, beside its own cluster rows (CAR-343; Markdown's Rendered
-view shows them above its document from the hunks it reads, CAR-318). A binary image always has a file-level
+view shows them above its document from the hunks it reads, CAR-318). While
+the since answer is on its way, a spinner holds the place of the since
+notes in every view (never "Nothing to read"); if it fails, the notes say
+nothing and the page's banner says it failed. A binary image always has a file-level
 cluster of the head that shows such a change (reworked), and an image put
 back whole is a gone file, shown as lines.
 

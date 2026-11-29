@@ -6,6 +6,7 @@ import {
 } from "../../shared/lineRanges";
 import { marksOf as lineMarksOf } from "../../shared/pieces";
 import type { ClusterView, FileHunks } from "../../shared/types";
+import { Spinner } from "../Spinner";
 import type { KindEntry } from "./since";
 
 /**
@@ -61,6 +62,9 @@ function unshownToRead(
  * mistake). `unshown`: when false, that note is left to another view.
  * `fileLevel`: the since view's file-level pieces shown (SincePiece.file,
  * CAR-297), something to read, so never "nothing".
+ * `answer`: the engine's answer still on its way (a spinner where the
+ * notes go, never "Nothing to read": its kinds and pieces aren't known
+ * yet), or failed (nothing: the page's banner says so). Principle 8.
  */
 export function SinceNotes(props: {
 	from: number;
@@ -69,8 +73,21 @@ export function SinceNotes(props: {
 	hunks: FileHunks;
 	unshown?: boolean;
 	fileLevel?: number;
+	answer?: "pending" | "failed";
 }) {
 	const { from, clusters, hunks } = props;
+	if (props.answer === "failed") return null;
+	if (props.answer === "pending") {
+		return (
+			<div
+				aria-busy="true"
+				data-testid="since-notes-loading"
+				className="flex min-h-10 items-center px-3"
+			>
+				<Spinner label="Computing what changed" />
+			</div>
+		);
+	}
 	const toRead = unshownToRead(clusters, props.kinds, hunks);
 	const carried = clusters.filter((c) => c.carried).length;
 	const fileRows = clusters.filter((c) => c.kind === "file").length;

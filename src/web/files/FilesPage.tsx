@@ -2019,6 +2019,7 @@ export function FilesPage() {
 																	file.clusters.filter((c) => c.carried).length,
 																)}
 																sincePending={sinceView.pending}
+																sinceFailed={sinceView.error !== null}
 																sinceMarks={data.sinceMarks}
 																sincePieces={piecesByFile.get(file.index)}
 																counted={

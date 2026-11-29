@@ -178,6 +178,9 @@ type Extra = {
 	threads?: DiffThreads;
 	/** The engine's answer for the file (its chips; the since view's kinds). */
 	sinceInfo?: FileSince;
+	/** The engine's answer still on its way, or failed. */
+	sincePending?: boolean;
+	sinceFailed?: boolean;
 	/** The find's view of the file's diff (a step bumps its stepSeq). */
 	find?: DiffFind;
 	/** A thread link landing in the file. */
@@ -211,6 +214,8 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						sinceMarks={data?.sinceMarks}
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
+						sincePending={extra.sincePending}
+						sinceFailed={extra.sinceFailed}
 						find={extra.find}
 						landing={extra.landing}
 					/>
@@ -3180,6 +3185,69 @@ describe("FileDiff: the renderer seam", () => {
 		).not.toBeChecked();
 		expect(screen.queryByTestId("since-empty")).toBeNull();
 		expect(hunkReads(paths)).toEqual([]);
+	});
+
+	it("since view, lines hidden: while the answer is pending a spinner holds the notes' place, never Nothing to read; the file-level row comes with the answer (CAR-343)", async () => {
+		const svg = file(
+			[
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			],
+			{ path: "img/icon.svg" },
+		);
+		const mode: SincePiece = {
+			hunk: -1,
+			line: 0,
+			owns: null,
+			old: [],
+			new: [],
+			kind: "reverted",
+			file: "Mode changed 100755 → 100644",
+		};
+		const { user, update, paths } = setup(
+			svg,
+			undefined,
+			undefined,
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const loading = await screen.findByTestId("since-notes-loading");
+		expect(loading).toHaveAttribute("aria-busy", "true");
+		expect(
+			within(loading).getByRole("status", { name: "Computing what changed" }),
+		).toBeInTheDocument();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(screen.queryByTestId("since-file-level")).toBeNull();
+		update({ sincePending: false, sincePieces: [mode] });
+		expect(await screen.findByTestId("since-file-level")).toHaveTextContent(
+			"Mode changed 100755 → 100644",
+		);
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(hunkReads(paths)).toEqual([]);
+	});
+
+	it("since view, lines hidden: a failed answer never reads as Nothing to read (CAR-343)", async () => {
+		const svg = file(
+			[
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			],
+			{ path: "img/icon.svg" },
+		);
+		const { user } = setup(svg, undefined, undefined, "clusters", {
+			since: 1,
+			sinceFailed: true,
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findByTestId("image-stage")).toBeInTheDocument();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
 	});
 
 	it("since view, lines hidden: no lines note, and the header still counts the unshown clusters and pieces", async () => {

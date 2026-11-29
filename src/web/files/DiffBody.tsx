@@ -2326,6 +2326,11 @@ export function DiffBody(props: {
 	 * them are this body's rows (CAR-343).
 	 */
 	sincePieces?: readonly SincePiece[];
+	/**
+	 * The since view: the engine's answer (its kinds, its pieces) still on
+	 * its way, or failed. Its notes wait for it (SinceNotes `answer`).
+	 */
+	sinceAnswer?: "pending" | "failed";
 }) {
 	const { file, revision, find, linesHidden } = props;
 	// Markdown's Rendered view in the since view reads these same hunks:
@@ -3621,6 +3626,7 @@ export function DiffBody(props: {
 							hunks={hunks.data}
 							unshown={!linesHidden}
 							fileLevel={filePieces.length}
+							answer={props.sinceAnswer}
 						/>
 					)}
 					{hunks.isPending && (

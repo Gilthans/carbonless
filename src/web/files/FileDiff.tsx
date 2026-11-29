@@ -659,6 +659,8 @@ export function FileDiff(props: {
 	countedLeftOut?: number;
 	/** The engine is still computing: the chips' slot spins. */
 	sincePending?: boolean;
+	/** The engine's answer failed (the page's banner says why). */
+	sinceFailed?: boolean;
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
 	/**
@@ -736,6 +738,16 @@ export function FileDiff(props: {
 	// DiffBody the same way.
 	const markdown = renderer === "markdown";
 	const linesHidden = renderer === "image" || markdown;
+	// The since view's answer still on its way or failed: the bodies'
+	// notes wait for it, never "Nothing to read" (principle 8).
+	const sinceAnswer =
+		props.since === undefined
+			? undefined
+			: props.sincePending
+				? ("pending" as const)
+				: props.sinceFailed
+					? ("failed" as const)
+					: undefined;
 	// The image view's layout follows Settings' "Side by side", as code does.
 	const sideBySideOn = sideBySide.use();
 	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
@@ -1413,6 +1425,7 @@ export function FileDiff(props: {
 			linesHidden={linesHidden}
 			linesElsewhere={linesHidden && markdown}
 			sincePieces={props.sincePieces}
+			sinceAnswer={sinceAnswer}
 		/>
 	);
 
@@ -1623,6 +1636,7 @@ export function FileDiff(props: {
 						}}
 						from={props.since}
 						kinds={props.sinceInfo?.kinds}
+						sinceAnswer={sinceAnswer}
 						onSinceMark={sinceMark}
 						sinceMarks={props.sinceMarks}
 						files={props.files}
