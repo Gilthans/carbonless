@@ -1408,9 +1408,7 @@ describe("lines-carried (CAR-195)", () => {
 			expect(whole.get(K4)).toBeUndefined();
 		});
 
-		it("an entry mixing the reviewer's own lines with carried ones (an older crb wrote one per cluster) carries the own ones, pair by pair", () => {
-			// PS2: K2's lines 0–1 carried, line 2 ticked by hand. PS3: one
-			// entry stands K3's lines 5–7 for K2's 0–2, in order.
+		describe("an entry from PS2 into PS3, K2's lines 0–1 carried and line 2 ticked by hand in PS2", () => {
 			const entry = (
 				lines: [number, number][],
 				fromLines: [number, number][],
@@ -1453,27 +1451,42 @@ describe("lines-carried (CAR-195)", () => {
 					started(THIRD_REV, 3, 2),
 					last(),
 				]).states.get(K3);
-			expect(fold(() => entry([[5, 8]], [[0, 3]]))).toEqual({
-				state: "unreviewed",
-				lines: [[7, 8]],
-				linesCarried: { from: 2, lines: [[7, 8]] },
+
+			it("carries the reviewer's own line", () => {
+				expect(fold(() => entry([[7, 8]], [[2, 3]]))).toEqual({
+					state: "unreviewed",
+					lines: [[7, 8]],
+					linesCarried: { from: 2, lines: [[7, 8]] },
+				});
 			});
-			// Split targets: still the k-th for the k-th.
-			expect(
-				fold(() =>
-					entry(
-						[
-							[0, 1],
-							[4, 6],
-						],
-						[[0, 3]],
+
+			it("an entry mixing own lines with carried ones (an older crb wrote one per cluster) carries nothing: which stands for which isn't stored", () => {
+				expect(fold(() => entry([[5, 8]], [[0, 3]]))).toBeUndefined();
+				expect(
+					fold(() =>
+						entry(
+							[
+								[0, 1],
+								[4, 6],
+							],
+							[[0, 3]],
+						),
 					),
-				)?.lines,
-			).toEqual([[5, 6]]);
-			// Only carried lines: nothing.
-			expect(fold(() => entry([[5, 7]], [[0, 2]]))).toBeUndefined();
-			// A line the source doesn't hold at all: nothing for it.
-			expect(fold(() => entry([[5, 7]], [[2, 4]]))?.lines).toEqual([[5, 6]]);
+				).toBeUndefined();
+				// Only carried lines, or a counterpart not marked at all.
+				expect(fold(() => entry([[5, 7]], [[0, 2]]))).toBeUndefined();
+				expect(fold(() => entry([[5, 7]], [[2, 4]]))).toBeUndefined();
+			});
+
+			it("slider twins: sorted lines don't pair in order, so no line of a mixed entry may carry by its place", () => {
+				// The engine pairs in the target's scan order, then stores each
+				// side sorted. A blank at a run's edge (the CAR-195 grown
+				// shape) asks first and takes the last rank: K3's 4 stood for
+				// K2's 2 (own), 5 for 0 and 6 for 1 (carried). Stored sorted,
+				// 4–6 for 0–2 reads as if 6 stood for the own line 2; pairing
+				// by place would carry 6, whose real source was carried.
+				expect(fold(() => entry([[4, 7]], [[0, 3]]))).toBeUndefined();
+			});
 		});
 
 		it("the order of events within one patch set doesn't matter beyond time: a lines-state before the reset is replaced", () => {

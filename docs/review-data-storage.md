@@ -564,11 +564,11 @@ marks covering it as reviewed, carried line by line, never whole.
 **After the upgrade**, a review an older crb touched reads a little
 differently: lines it had adopted (ticked beside a line carry) show the
 "N carried" chip again in their patch set, and a later patch set's line
-carry keeps, pair by pair (`lines` and `fromLines` stand one for one, in
-order), only the lines whose counterpart the reviewer marked by hand.
-So a line the old crb carried on from a carry is to read again there
-(principle 2), while the reviewer's own lines in the same entry still
-carry. It is a new event type, not a field of `cluster-state`: a reader
+carry entry that older crb wrote mixing such lines with the reviewer's
+own carries nothing (which line stands for which isn't stored, so none
+can be told apart): those lines are to read again there (principle 2).
+An entry the current engine writes never mixes them. It is a new event
+type, not a field of `cluster-state`: a reader
 that predates it skips it, and with the reset in front it sees the cluster
 **unreviewed**, never more reviewed than the reviewer marked (GitDB 8:
 fails closed, so no version bump). The fold applies a `lines-state` only to
@@ -1191,9 +1191,9 @@ read forever, would spread the old cut through every reader of states.
    unreviewed, lines, crossed, linesCarried: { from, lines } }`, only when
    its source cluster holds a human mark (not carried, whole or by lines,
    its own lines beside a line carry counting: CAR-333) on the
-   counterparts in `fromLines` in that state (the carried guard, by line:
-   of an entry, only the lines whose counterpart passes are marked), and a
-   human `thread-placed` is kept for reading as a move ("Thread moves").
+   counterparts in `fromLines` in that state, every one of them (the
+   carried guard, by line: an entry with any other counterpart marks
+   nothing), and a human `thread-placed` is kept for reading as a move ("Thread moves").
    For
    each `(patch set, cluster)`, the last event wins, so a human mark after a
    carry overrides it.

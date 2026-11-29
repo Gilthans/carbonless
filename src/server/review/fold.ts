@@ -1,10 +1,7 @@
 import {
 	contains,
-	fromIndexes,
-	has,
 	intersect,
 	type LineRanges,
-	normalize,
 	size,
 	subtract,
 	union,
@@ -286,24 +283,21 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 					// reviewer's own lines beside line carries do (CAR-333).
 					if (!origin || origin.carried !== undefined) continue;
 					// The lines whose counterparts hold it: all of a whole human
-					// mark's; of marks by line, those the reviewer marked that
-					// way by hand, pair by pair (an entry an older crb wrote can
-					// mix those with lines the engine carried: CAR-333). Any
-					// other line is left alone (fails closed).
+					// mark's; of marks by line, only when every counterpart is
+					// one the reviewer marked that way by hand. An entry mixing
+					// those with lines the engine carried (an older crb wrote
+					// one per cluster) carries nothing: which line stands for
+					// which isn't stored, so none can be told apart (fails
+					// closed, CAR-333).
+					const own = subtract(
+						(entry.state === "reviewed" ? origin.lines : origin.crossed) ?? [],
+						origin.linesCarried?.lines ?? [],
+					);
 					const lines =
-						origin.state === entry.state
+						origin.state === entry.state ||
+						(origin.state === "unreviewed" && contains(own, entry.fromLines))
 							? entry.lines
-							: origin.state === "unreviewed"
-								? ownPairs(
-										entry,
-										subtract(
-											(entry.state === "reviewed"
-												? origin.lines
-												: origin.crossed) ?? [],
-											origin.linesCarried?.lines ?? [],
-										),
-									)
-								: [];
+							: [];
 					if (lines.length === 0) continue;
 					// Only into a cluster that holds nothing but line carries.
 					const prior = target.get(entry.key);
@@ -439,34 +433,6 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 		sinceMarks,
 		placed,
 	};
-}
-
-/**
- * Of a line carry's `lines`, those whose counterpart (the one at the same
- * place in `fromLines`: the engine pairs them in order, one to one) lies
- * in `own`.
- */
-function ownPairs(
-	entry: { lines: LineRanges; fromLines: LineRanges },
-	own: LineRanges,
-): LineRanges {
-	if (contains(own, entry.fromLines)) return entry.lines;
-	const to = indexesOf(entry.lines);
-	const from = indexesOf(entry.fromLines);
-	const kept: number[] = [];
-	for (const [k, line] of to.entries()) {
-		const source = from[k];
-		if (source !== undefined && has(own, source)) kept.push(line);
-	}
-	return fromIndexes(kept);
-}
-
-/** Every line of `ranges`, in order. */
-function indexesOf(ranges: LineRanges): number[] {
-	const out: number[] = [];
-	for (const [s, e] of normalize(ranges))
-		for (let i = s; i < e; i++) out.push(i);
-	return out;
 }
 
 /** A line carry a reset put aside: its lines by the state they were carried in. */
