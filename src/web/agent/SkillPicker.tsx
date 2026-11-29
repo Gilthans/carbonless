@@ -370,15 +370,22 @@ function PickerList(props: {
 							onClick={() => props.onChoose(s)}
 							onKeyDown={() => {}}
 							onMouseEnter={() => props.onHover(i)}
-							className={`flex min-h-10 cursor-pointer flex-wrap items-baseline gap-x-2.5 rounded-lg px-2.5 py-1.5 text-sm text-ink ${
+							className={`flex min-h-10 cursor-pointer flex-col justify-center rounded-lg px-2.5 py-1.5 text-sm text-ink ${
 								selected ? "bg-pressed" : ""
 							}`}
 						>
-							<span className="shrink-0 font-mono text-accent">
+							<span
+								data-testid="skill-name"
+								className="break-all font-mono text-accent"
+							>
 								/{marked(s.name, query)}
 							</span>
 							{s.description && (
-								<span className="min-w-0 flex-1 text-muted sm:truncate">
+								<span
+									data-testid="skill-description"
+									title={s.description}
+									className="line-clamp-2 break-words text-xs text-muted"
+								>
 									{s.description}
 								</span>
 							)}

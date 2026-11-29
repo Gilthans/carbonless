@@ -274,6 +274,38 @@ test("the list moves no button", async ({ page, pr, agentCrb, acpLogPath }) => {
 	expect(handed(acpLogPath)).toContain("/re");
 });
 
+test("a long name sits over its description, never beside it", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await pr(fixture);
+	// Long enough to squeeze a description beside it, short enough to leave
+	// it room (a name wider than the row wrapped the old layout anyway).
+	const long = "rereview-since-patch";
+	const description =
+		"Walks every changed file since the last patch set and lists what still needs a human look, file by file";
+	const s = await agentCrb({
+		scenario: scenario({ commands: [{ name: long, description }, ...SKILLS] }),
+	});
+	const box = await drawerBox(page, s.url);
+	await box.click();
+	await box.pressSequentially("/rereview-");
+	await expect(options(page)).toHaveCount(1);
+	const name = options(page).getByTestId("skill-name");
+	const desc = options(page).getByTestId("skill-description");
+	await expect(name).toHaveText(`/${long}`);
+	await expect(desc).toHaveAttribute("title", description);
+	const n = await name.boundingBox();
+	const d = await desc.boundingBox();
+	if (!n || !d) throw new Error("no box");
+	// Stacked: the description starts under the name, at its left edge,
+	// and takes the row's width rather than what the name leaves.
+	expect(d.y).toBeGreaterThanOrEqual(n.y + n.height - 1);
+	expect(Math.abs(d.x - n.x)).toBeLessThanOrEqual(1);
+	expect(d.width).toBeGreaterThan(n.width / 2);
+});
+
 test("the since view: the same pick in the Ask agent box", async ({
 	page,
 	pr,
