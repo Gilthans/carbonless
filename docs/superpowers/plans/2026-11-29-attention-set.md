@@ -328,16 +328,21 @@
 ### Task 8: MCP shows each review's set
 
 **Files:**
-- Modify: `src/server/mcp/reviews.ts` (`JoinableReview.attention`, `JoinableDeps.cached` returns the facts' set), `src/server/mcp/server.ts` (tool descriptions, `review` facts), `src/server/agent/host.ts` (`sessionReview` adds `attention`), `src/server/app.ts` (deps)
+- Modify: `src/server/home/homeService.ts` (`attentionOfMany`), `src/server/mcp/reviews.ts` (`JoinableReview.attention`, a new `JoinableDeps.attention`), `src/server/mcp/server.ts` (tool descriptions, `review` facts), `src/server/agent/host.ts` (`sessionReview` adds `attention`), `src/server/app.ts` (deps)
 - Test: `src/server/mcp/reviews.test.ts`, the MCP server test that covers `review`
 
 **Interfaces:**
 - Consumes: `foldAttention` (Task 2) and `HomeService.attentionOf` (Task 3).
-- Produces: `attention?: { login: string; reason: string; since: string | null; team?: true }[]` on each `JoinableReview`, taken from Home's cached facts. It is absent when uncached (unknown, never empty) and `[]` when closed. The same field is on the `review` tool's facts, read through `attentionOf` (it may ask GitHub). Logins and reasons go through `sanitizeThirdParty`, as titles do.
+- Produces:
+  - `HomeService.attentionOfMany(ids: PrId[]): Promise<Map<string /* prSlug */, PrAttention | { error: string }>>`. Cached facts younger than `DETAILS_MAX_AGE_MS` are used as they are. The rest are read in one `fetchPrDetails` call (DETAILS_BATCH a query) and cached as a refresh would cache them.
+  - `JoinableDeps.attention(ids: PrId[])`, which is the same call.
+  - `attention: { login: string; reason: string; since: string | null; team?: true }[]` on each `JoinableReview`, and the same field on the `review` tool's facts (through `attentionOf`). The tools always compute the set, asking GitHub when Home hasn't read the PR yet (owner, 2026-11-29: "The agent tools should calculate the attention sets if they're not calculated yet"). A closed PR gives `[]`. When GitHub can't be read, the entry carries `attentionError: string` instead, never an empty set.
+  - Logins and reasons go through `sanitizeThirdParty`, as titles do.
 
 - [ ] **Step 1: Write the failing tests.**
   - `"reviews carries each cached review's attention with reasons"`
-  - `"a review with no cached facts has no attention field"`
+  - `"reviews computes the set of a review Home hasn't read, in one batched read"` (fake gh: one details query for the uncached PRs, none for the cached)
+  - `"a failed GitHub read gives attentionError, not an empty set"`
   - `"review returns the set with reasons; a closed PR's is empty"`
   - `"the tool descriptions mention attention"`
 - [ ] **Step 2: Run them to see them fail.** Run `pnpm test src/server/mcp`. Expected: FAIL.
@@ -371,7 +376,7 @@
 - Order: 1 → 2 → 3 → 4, and 5 can start after 3. Then 6 → 7. 8 needs only 2 and 3. 9 comes last. Tasks 3 and 4 must land together on the feature branch (the web won't compile between them).
 - Calls in this plan, not the spec's (tell the owner):
   1. A reviewer's review-mode pre-fill keeps the other pending reviewers on the line. The spec says "the author only", but its own example (Alice approves while Bob is requested → Bob, author) needs Bob kept. Without this, the default send would withdraw Bob.
-  2. The MCP `reviews` field is absent (not empty) when Home has no cached facts for that PR.
+  2. (Owner, 2026-11-29: the agent tools compute the set when it isn't cached, so this is no longer a call.)
   3. A dismissed review counts as a hand-off when it was submitted (`{p} reviewed`).
   4. The replying-reviewer repair waits for GitHub to drop the request before re-sending it, since the drop lands seconds after the reply.
 - Release note (new), for the last PR: "Home's Your turn shows the PRs waiting on you, and every PR shows who holds its turn. Hand a PR on from the verdict card's Next line or with Pass to…, which replaces Waiting on."
