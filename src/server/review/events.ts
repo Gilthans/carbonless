@@ -13,6 +13,7 @@ import {
 	MAX_AGENT_ERROR,
 	MAX_AGENT_TEXT,
 } from "../../shared/agent.js";
+import { GLOSSARY_LIMITS, glossaryProblem } from "../../shared/glossary.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import {
 	MAX_GITHUB_THREAD_ID,
@@ -413,6 +414,53 @@ export type AgentEvent = (
 	| AgentThreadLinkedEvent
 ) & { by: "human" | "ai" };
 
+/**
+ * The reviewer's personal glossary (CAR-335), in
+ * `refs/crb/reviews/<id>/reviewers/<reviewer>/glossary`: never pushed. A
+ * define sets an entry's whole content (new, update, or restore after a
+ * delete); synonym events are the reviewer's edits on top of it. The
+ * agent changes synonyms only through a define. A human's carry
+ * `details: { clientId }` (the store's dedupe). See
+ * docs/review-data-storage.md ("Glossary ref").
+ */
+interface GlossaryDefinedEvent extends EventBase {
+	type: "glossary-defined";
+	/** Lowercase ULID. */
+	entry: string;
+	term: string;
+	synonyms: string[];
+	definition: string;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+}
+
+interface GlossarySynonymAddedEvent extends EventBase {
+	type: "glossary-synonym-added";
+	entry: string;
+	synonym: string;
+}
+
+interface GlossarySynonymRemovedEvent extends EventBase {
+	type: "glossary-synonym-removed";
+	entry: string;
+	synonym: string;
+}
+
+interface GlossaryDeletedEvent extends EventBase {
+	type: "glossary-deleted";
+	entry: string;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+}
+
+/** The glossary is the reviewer's and their agent's, never automatic. */
+export type GlossaryEvent = (
+	| GlossaryDefinedEvent
+	| GlossarySynonymAddedEvent
+	| GlossarySynonymRemovedEvent
+	| GlossaryDeletedEvent
+) & { by: "human" | "ai" };
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -428,7 +476,8 @@ export type CrbEvent =
 	| ReviewClosedEvent
 	| CompactedEvent
 	| InboxEvent
-	| AgentEvent;
+	| AgentEvent
+	| GlossaryEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -571,6 +620,13 @@ export function validateForWrite(e: CrbEvent): void {
 	}
 	if (e.type === "agent-thread-linked" && e.by !== "human") {
 		throw new Error("agent-thread-linked events must be written by a human");
+	}
+	if (
+		(e.type === "glossary-synonym-added" ||
+			e.type === "glossary-synonym-removed") &&
+		e.by !== "human"
+	) {
+		throw new Error(`${e.type} events must be written by a human`);
 	}
 	if (parseEvent(JSON.parse(JSON.stringify(e))) === null) {
 		throw new Error(`Refusing to write an invalid ${e.type} event`);
@@ -973,6 +1029,13 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			return base.by === "auto"
 				? null
 				: parseAgentEvent(raw, { ...base, by: base.by });
+		case "glossary-defined":
+		case "glossary-synonym-added":
+		case "glossary-synonym-removed":
+		case "glossary-deleted":
+			return base.by === "auto"
+				? null
+				: parseGlossaryEvent(raw, { ...base, by: base.by });
 		default:
 			return null;
 	}
@@ -1451,6 +1514,70 @@ function parseAgentEvent(
 			const { github } = raw;
 			if (!isGithubThreadId(github)) return null;
 			return { ...base, type: "agent-thread-linked", thread, github };
+		}
+		default:
+			return null;
+	}
+}
+
+/**
+ * A glossary event, or null. The limits the store refuses on write are
+ * checked here too (GLOSSARY_LIMITS, glossaryProblem): an event over one is
+ * dropped, never truncated.
+ */
+function parseGlossaryEvent(
+	raw: Obj,
+	base: Omit<GlossaryEvent, "type" | "entry">,
+): GlossaryEvent | null {
+	const { entry } = raw;
+	if (typeof entry !== "string" || !LOWER_ULID.test(entry)) return null;
+	switch (raw.type) {
+		case "glossary-defined": {
+			const { term, synonyms, definition } = raw;
+			const extras = parseExtras(raw);
+			if (!extras || typeof term !== "string") return null;
+			if (typeof definition !== "string") return null;
+			if (
+				!Array.isArray(synonyms) ||
+				synonyms.length > GLOSSARY_LIMITS.synonyms ||
+				!synonyms.every((s): s is string => typeof s === "string")
+			) {
+				return null;
+			}
+			if (glossaryProblem({ term, synonyms, definition })) return null;
+			// The agent's entry names its agent; a human's names none.
+			if (base.by === "ai" && !extras.agent) return null;
+			return {
+				...base,
+				type: "glossary-defined",
+				entry,
+				term,
+				synonyms: [...synonyms],
+				definition,
+				...(base.by === "ai" && extras.agent ? { agent: extras.agent } : {}),
+			};
+		}
+		case "glossary-synonym-added":
+		case "glossary-synonym-removed": {
+			// Fail safe: the agent edits synonyms only through a define.
+			if (base.by !== "human") return null;
+			const { synonym } = raw;
+			if (typeof synonym !== "string") return null;
+			if (glossaryProblem({ term: synonym, synonyms: [], definition: "" })) {
+				return null;
+			}
+			return { ...base, type: raw.type, entry, synonym };
+		}
+		case "glossary-deleted": {
+			const extras = parseExtras(raw);
+			if (!extras) return null;
+			if (base.by === "ai" && !extras.agent) return null;
+			return {
+				...base,
+				type: "glossary-deleted",
+				entry,
+				...(base.by === "ai" && extras.agent ? { agent: extras.agent } : {}),
+			};
 		}
 		default:
 			return null;

@@ -1013,7 +1013,7 @@ function movesOf(events: readonly CrbEvent[]): {
 const aiKey = (origin: AgentOrigin, key: string) => `${origin.message} ${key}`;
 
 /** Now, or just after the newest stored event when the clock is behind it. */
-function stampAfter(events: readonly CrbEvent[]): number {
+export function stampAfter(events: readonly CrbEvent[]): number {
 	// A loop, not Math.max(...): spreading many events overflows the stack.
 	let last = -1;
 	for (const e of events) if (e.ts > last) last = e.ts;
