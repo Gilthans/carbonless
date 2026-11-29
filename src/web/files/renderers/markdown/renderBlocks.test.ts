@@ -814,3 +814,44 @@ describe("renderPair never shows the wrong side's attribute (CAR-167)", () => {
 		expect(pair.hidden).toBe(true);
 	});
 });
+
+describe("ordered list numbering (CAR-344)", () => {
+	/** The number each rendered block's first <ol> starts at. */
+	const starts = (text: string): (number | null)[] =>
+		render(text).map((b) => {
+			const ol = dom(b.html).querySelector("ol");
+			return ol ? Number(ol.getAttribute("start") ?? 1) : null;
+		});
+
+	it("counts up from the first marker, whatever the items are written as", () => {
+		expect(starts("1. a\n1. b\n1. c")).toEqual([1, 2, 3]);
+		expect(starts("3. a\n3. b")).toEqual([3, 4]);
+		expect(starts("1. a\n7. b\n2. c")).toEqual([1, 2, 3]);
+	});
+
+	it("a bullet, another delimiter or another block starts a new list", () => {
+		expect(starts("2. a\n2) b")).toEqual([2, 2]);
+		expect(starts("5. a\n\npara\n\n5. b")).toEqual([5, null, 5]);
+		expect(starts("1. a\n- b\n1. c")).toEqual([1, null, 1]);
+	});
+
+	it("nested lists count apart from the list around them", () => {
+		expect(starts("1. a\n   1. x\n   1. y\n1. b")).toEqual([1, 1, 2, 2]);
+	});
+
+	it("pairs number by their own side: old by the old list, new by the new", () => {
+		const oldL = "1. a\n1. b\n1. c".split("\n");
+		const newL = "1. a\n1. new\n1. b\n1. c".split("\n");
+		const old = sideBlocks(oldL, markdownBlocks(oldL));
+		const nu = sideBlocks(newL, markdownBlocks(newL));
+		expect(old.numbers).toEqual([1, 2, 3]);
+		expect(nu.numbers).toEqual([1, 2, 3, 4]);
+		// Old "c" (3rd) pairs with new "c" (4th): each side keeps its own number.
+		const pair = renderPair(old, 2, nu, 3, opts);
+		const start = (h: string) =>
+			dom(h).querySelector("ol")?.getAttribute("start");
+		expect(start(pair?.old ?? "")).toBe("3");
+		expect(start(pair?.new ?? "")).toBe("4");
+		expect(start(pair?.merged ?? "")).toBe("4");
+	});
+});

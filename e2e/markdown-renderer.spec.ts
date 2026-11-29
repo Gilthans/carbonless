@@ -1525,3 +1525,47 @@ test("phone, side by side: a block's threads show under its row across both colu
 	).not.toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 });
+
+test("an ordered list reads as GitHub numbers it: from its first marker, counting up, across an added or removed item (CAR-344)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const ADDED = "docs/added.md";
+	const REMOVED = "docs/removed.md";
+	await pr({
+		base: {
+			[ADDED]: "# Added\n\n1. alpha\n1. bravo\n1. charlie\n",
+			[REMOVED]: "# Removed\n\n3. delta\n3. echo\n3. foxtrot\n3. golf\n",
+		},
+		files: [
+			{
+				message: "lists",
+				files: {
+					[ADDED]: "# Added\n\n1. alpha\n1. inserted\n1. bravo\n1. charlie\n",
+					[REMOVED]: "# Removed\n\n3. delta\n3. echo\n3. golf\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	/** The number a rendered block's list item shows (the ol's start). */
+	const numberOf = (section: Locator, text: string) =>
+		block(section, text)
+			.first()
+			.locator("ol")
+			.first()
+			.evaluate((ol) => (ol as HTMLOListElement).start);
+	const added = await openRendered(page, ADDED);
+	expect(await numberOf(added, "alpha")).toBe(1);
+	expect(await numberOf(added, "inserted")).toBe(2);
+	expect(await numberOf(added, "bravo")).toBe(3);
+	expect(await numberOf(added, "charlie")).toBe(4);
+	const removed = await openRendered(page, REMOVED);
+	expect(await numberOf(removed, "delta")).toBe(3);
+	expect(await numberOf(removed, "echo")).toBe(4);
+	// The removed item keeps its old number; the one after it moves up.
+	expect(await numberOf(removed, "foxtrot")).toBe(5);
+	expect(await numberOf(removed, "golf")).toBe(5);
+});
