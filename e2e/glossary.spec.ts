@@ -140,6 +140,21 @@ async function expanded(section: Locator, wait = {}) {
  */
 const GIT_WAIT = { timeout: 30_000 };
 
+/** A truncating row's text: one line box, its text cut (an ellipsis), never wrapped. */
+async function expectOneRow(el: Locator) {
+	await expect(el).toBeVisible();
+	const box = await el.evaluate((node) => {
+		const style = getComputedStyle(node);
+		return {
+			cut: node.scrollWidth > node.clientWidth,
+			height: node.getBoundingClientRect().height,
+			line: Number.parseFloat(style.lineHeight),
+		};
+	});
+	expect(box.cut).toBe(true);
+	expect(box.height).toBeLessThan(box.line * 1.5);
+}
+
 const card = (page: Page) => page.getByTestId("glossary-card");
 
 /** A term's first underlined run on new line `n`. */
@@ -529,12 +544,18 @@ test("add the selection as a synonym of a similar entry; edit it; delete and Und
 }) => {
 	await pr(fixture);
 	const s = await startCrb();
+	// Long first lines: the rows that show them stay one line, cut by an ellipsis.
+	const long = (words: string) => `${words} `.repeat(12).trim();
 	const worker = await define(s.url, {
 		term: "EnrichmentWorker",
 		synonyms: [],
-		definition: "Pulls raw Entities off the ingest queue.",
+		definition: `${long("Pulls raw Entities off the ingest `queue`.")}\nSecond line.`,
 	});
-	await define(s.url, SEED[1] as Seed);
+	await define(s.url, {
+		term: "Entity",
+		synonyms: [],
+		definition: long("One customer record as ingested."),
+	});
 	const section = await openWorker(page, s.url);
 	// "// An enricher never …": enricher is 6–14.
 	await select(page, LINE(0), 6, 14);
@@ -543,6 +564,9 @@ test("add the selection as a synonym of a similar entry; edit it; delete and Und
 	await expect(similar.getByRole("listitem").first()).toHaveAttribute(
 		"data-entry",
 		worker.id,
+	);
+	await expectOneRow(
+		similar.getByRole("listitem").first().getByTestId("glossary-first-line"),
 	);
 	await similar
 		.getByRole("button", { name: "Add as a synonym of EnrichmentWorker" })
@@ -583,6 +607,12 @@ test("add the selection as a synonym of a similar entry; edit it; delete and Und
 	await expect(row(section, LINE(1)).locator("[data-glossary]")).toHaveCount(0);
 	await toast.getByRole("button", { name: "Undo" }).click();
 	await expect(toast).toHaveCount(0);
+	await expectOneRow(
+		glossary(page)
+			.getByTestId("glossary-row")
+			.filter({ hasText: "Entity" })
+			.getByTestId("glossary-first-line"),
+	);
 	await expect(term(section, LINE(1), "EnrichmentWorker")).toHaveAttribute(
 		"data-glossary",
 		worker.id,

@@ -74,7 +74,11 @@ export function ReadFailed() {
 /** A definition's first line in a row: inline code as code, no links (one line, truncated by its row). */
 export function FirstLine(props: { text: string }) {
 	return (
-		<GlossaryText text={props.text.split("\n")[0] ?? ""} onLink={() => {}} />
+		<GlossaryText
+			text={props.text.split("\n")[0] ?? ""}
+			onLink={() => {}}
+			oneLine
+		/>
 	);
 }
 

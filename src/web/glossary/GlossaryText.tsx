@@ -15,6 +15,11 @@ export function GlossaryText(props: {
 	/** The entry this is the definition of: never a link. */
 	self?: string;
 	onLink: (entry: string) => void;
+	/**
+	 * One line inside a truncating row (a list's first line): no wrapping
+	 * of its own, so the row's `truncate` ends it in an ellipsis.
+	 */
+	oneLine?: boolean;
 }) {
 	const { text, index, self, onLink } = props;
 	const out: ReactNode[] = [];
@@ -58,6 +63,15 @@ export function GlossaryText(props: {
 		if (at < piece.length) out.push(piece.slice(at));
 	});
 	return (
-		<span className="whitespace-pre-line [overflow-wrap:anywhere]">{out}</span>
+		<span
+			data-one-line={props.oneLine || undefined}
+			className={
+				props.oneLine
+					? undefined
+					: "whitespace-pre-line [overflow-wrap:anywhere]"
+			}
+		>
+			{out}
+		</span>
 	);
 }

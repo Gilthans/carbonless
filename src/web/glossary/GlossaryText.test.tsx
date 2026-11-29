@@ -77,4 +77,13 @@ describe("GlossaryText", () => {
 			"Started by startRole() per Role; a stray ` stays",
 		);
 	});
+
+	it("one line: no wrapping of its own, so a truncating row ends it in an ellipsis", () => {
+		const { container } = render(
+			<GlossaryText text="A `long` line" onLink={() => {}} oneLine />,
+		);
+		const root = container.firstElementChild as HTMLElement;
+		expect(root.className).not.toMatch(/whitespace-pre-line|overflow-wrap/);
+		expect(root.querySelector("code")?.textContent).toBe("long");
+	});
 });

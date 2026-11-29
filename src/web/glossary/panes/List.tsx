@@ -76,7 +76,10 @@ export function ListPane() {
 									)}
 								</span>
 								{entry.definition && (
-									<span className="block truncate text-xs text-ink-soft">
+									<span
+										data-testid="glossary-first-line"
+										className="block truncate text-xs text-ink-soft"
+									>
 										<FirstLine text={entry.definition} />
 									</span>
 								)}

@@ -90,6 +90,20 @@ describe("GlossaryCardHost", () => {
 		expect(card()).toBeNull();
 	});
 
+	it("text selected inside the card (to copy a definition) keeps it open", () => {
+		show();
+		fireEvent.click(screen.getByTestId("term"), { detail: 1 });
+		const definition = screen.getByTestId("glossary-card-definition");
+		act(() => {
+			const range = document.createRange();
+			range.selectNodeContents(definition);
+			document.getSelection()?.addRange(range);
+			document.dispatchEvent(new Event("selectionchange"));
+		});
+		expect(document.getSelection()?.isCollapsed).toBe(false);
+		expect(card()).not.toBeNull();
+	});
+
 	it("a click counted as a second one (a phone's tap) still opens the card", () => {
 		show();
 		fireEvent.click(screen.getByTestId("term"), { detail: 2 });

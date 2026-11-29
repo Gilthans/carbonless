@@ -192,7 +192,10 @@ function Similar(props: {
 									{entry.term}
 								</span>
 								{entry.definition && (
-									<span className="block truncate text-xs text-muted">
+									<span
+										data-testid="glossary-first-line"
+										className="block truncate text-xs text-muted"
+									>
 										<FirstLine text={entry.definition} />
 									</span>
 								)}
