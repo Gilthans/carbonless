@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -16,6 +17,7 @@ import type {
 	AgentSkillsState,
 	AgentStatus,
 } from "../../shared/agent";
+import { agentStatusQuery, SKILLS_MOVED_POLL_MS } from "./api";
 import { SkillHint, useSkillPicker } from "./SkillPicker";
 
 const status = (skills?: AgentSkillsState): AgentStatus => ({
@@ -98,6 +100,7 @@ function Box() {
 }
 
 let reads: string[];
+let client: QueryClient;
 /** The box, its status read answered by `answer` and its list read by `list`. */
 function renderBox(
 	answer: () => Promise<Response>,
@@ -107,12 +110,12 @@ function renderBox(
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (url: string) => {
-			const skills = String(url).endsWith("/agent/skills");
+			const skills = String(url).includes("/agent/skills");
 			reads.push(skills ? "skills" : "status");
 			return skills ? list() : answer();
 		}),
 	);
-	const client = new QueryClient({
+	client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
 	render(
@@ -268,6 +271,68 @@ describe("useSkillPicker", () => {
 		await user.type(box, "r");
 		await screen.findByRole("listbox");
 		expect(reads.filter((r) => r === "skills")).toEqual(["skills"]);
+	});
+
+	it("a list read that found another state never sticks under the revision: it ends on the list", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			// The status (read before) says listed r1; the first list read
+			// finds the agent gone (a respawn), the next finds r1 again.
+			const first = heldJson();
+			const second = heldJson();
+			const answers = [first, second];
+			const box = renderBox(json(status(LISTED)), () => {
+				const next = answers.shift();
+				if (!next) throw new Error("a third list read");
+				return next.response;
+			});
+			const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+			await user.type(box, "/re");
+			await screen.findByRole("status", { name: "Loading skills" });
+			first.release({ state: "unreported" });
+			await waitFor(() => expect(answers).toHaveLength(1));
+			// Still loading: never "isn't in the list", never the error.
+			expect(
+				screen.getByRole("status", { name: "Loading skills" }),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/isn't in the list/)).toBeNull();
+			expect(screen.queryByText("Couldn't read the skills")).toBeNull();
+			// Read again while the picker is open.
+			await vi.advanceTimersByTimeAsync(SKILLS_MOVED_POLL_MS);
+			await waitFor(() => expect(answers).toHaveLength(0));
+			second.release(LIST);
+			await screen.findByRole("listbox", { name: "Skills" });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a new revision shows loading, never the last one's rows", async () => {
+		let said: AgentSkillsState = LISTED;
+		const r2 = heldJson();
+		const box = renderBox(
+			async () => json(status(said))(),
+			async () => (said === LISTED ? json(LIST)() : r2.response),
+		);
+		const user = userEvent.setup();
+		await user.type(box, "/re");
+		await screen.findByRole("option", { name: /\/rereview/ });
+		// A new agent with other skills: the status names r2.
+		said = { state: "listed", rev: "r2", count: 1 };
+		await act(() =>
+			client.refetchQueries({ queryKey: agentStatusQuery.queryKey }),
+		);
+		await screen.findByRole("status", { name: "Loading skills" });
+		expect(screen.queryByRole("option")).toBeNull();
+		r2.release({
+			state: "listed",
+			rev: "r2",
+			skills: [{ name: "release", description: "d" }],
+		});
+		expect(
+			await screen.findByRole("option", { name: /\/release/ }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("option", { name: /\/rereview/ })).toBeNull();
 	});
 
 	it("pending: loading with aria-busy, and the line under it; the list isn't read", async () => {

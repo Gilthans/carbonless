@@ -119,8 +119,9 @@ const ownSkill = (description: unknown): boolean =>
  * and later duplicates (case-insensitive) dropped, a leading `/` taken
  * off, description and hint made one line and capped, at most
  * SKILL_CAPS.count (the agent's order kept: Claude Code lists the
- * reviewer's own skills first, so a cut drops plugins' and built-ins'). Takes ACP's shape (`input.hint`) and the skills
- * tool's (`hint`). Never throws: anything else gives [].
+ * reviewer's own skills first, so a cut drops plugins' and built-ins').
+ * Takes ACP's shape (`input.hint`) and the skills tool's (`hint`). Never
+ * throws: anything else gives [].
  */
 export function cleanSkills(raw: unknown): AgentSkill[] {
 	if (!Array.isArray(raw)) return [];
@@ -158,7 +159,8 @@ export function skillList(raw: unknown): SkillList {
 
 /** What the status carries of `s`: its state, and a list's revision and size. */
 export function skillsState(s: AgentSkills): AgentSkillsState {
-	return s.state === "listed"
-		? { state: "listed", rev: s.rev, count: s.skills.length }
-		: s;
+	if (s.state === "listed") {
+		return { state: "listed", rev: s.rev, count: s.skills.length };
+	}
+	return { state: s.state };
 }

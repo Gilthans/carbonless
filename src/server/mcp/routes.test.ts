@@ -1324,6 +1324,12 @@ describe("/mcp", () => {
 			rev: (listed as { rev: string }).rev,
 			skills: [{ name: "rereview", description: "d" }],
 		});
+		// Asked by its revision: the list while current, else 409.
+		const rev = (listed as { rev: string }).rev;
+		expect(
+			(await api(`/agent/skills?rev=${encodeURIComponent(rev)}`)).json(),
+		).toMatchObject({ rev, skills: [{ name: "rereview" }] });
+		expect((await api("/agent/skills?rev=other")).statusCode).toBe(409);
 		// The list replaces the last one, under a new revision.
 		await call(client, "skills", { token: a.token, skills: [] });
 		const empty = (await status()).skills;
@@ -1340,6 +1346,9 @@ describe("/mcp", () => {
 		expect((await api("/agent/skills")).json()).toEqual({
 			state: "unreported",
 		});
+		expect(
+			(await api(`/agent/skills?rev=${encodeURIComponent(rev)}`)).statusCode,
+		).toBe(409);
 	});
 
 	it("skills needs a valid token", async () => {

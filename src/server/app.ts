@@ -1130,10 +1130,26 @@ export async function buildApp(
 			review.get("/agent", (request) => agentOf(request).status());
 			// The agent's own skills (CAR-251): the list the status names by
 			// its revision, read once the reviewer types `/`.
-			review.get(
+			// With `rev` (the revision the page's status named), 409 when that
+			// list is no longer current: the page never files another answer
+			// under it.
+			review.get<{ Querystring: { rev?: unknown } }>(
 				"/agent/skills",
-				(request): AgentSkills =>
-					agentOf(request).skills() ?? { state: "unreported" },
+				async (request, reply) => {
+					const skills: AgentSkills = agentOf(request).skills() ?? {
+						state: "unreported",
+					};
+					const { rev } = request.query;
+					if (
+						typeof rev === "string" &&
+						(skills.state !== "listed" || skills.rev !== rev)
+					) {
+						return reply
+							.status(409)
+							.send({ error: "That skills list is no longer current" });
+					}
+					return skills;
+				},
 			);
 			review.get("/agent/threads", async (request) => ({
 				threads: await agentOf(request).threads(),

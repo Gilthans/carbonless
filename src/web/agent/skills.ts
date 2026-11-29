@@ -79,6 +79,7 @@ export function pickerState(
 	read: {
 		statusError?: boolean;
 		list?: AgentSkills;
+		/** The list's read failed (not a moved revision: that is still loading). */
 		listError?: boolean;
 	} = {},
 ): PickerState {
@@ -89,10 +90,13 @@ export function pickerState(
 	if (skills.state === "pending") return { kind: "loading" };
 	const agent = status.agent?.name || "Your agent";
 	if (skills.count === 0) return { kind: "none", agent };
+	// Only the list of the revision the status names: any other (an older
+	// agent's, an answer read before a respawn) is still loading.
 	const list = read.list;
-	if (!list) return read.listError ? { kind: "error" } : { kind: "loading" };
-	if (list.state === "pending") return { kind: "loading" };
-	if (list.state === "unreported") return { kind: "nolist" };
-	if (list.skills.length === 0) return { kind: "none", agent };
-	return { kind: "list", skills: list.skills };
+	if (list?.state === "listed" && list.rev === skills.rev) {
+		return list.skills.length === 0
+			? { kind: "none", agent }
+			: { kind: "list", skills: list.skills };
+	}
+	return read.listError ? { kind: "error" } : { kind: "loading" };
 }

@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import type { AgentSkill } from "../../shared/agent";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { modName } from "../shortcuts";
-import { agentSkillsQuery, agentStatusQuery } from "./api";
+import { agentSkillsQuery, agentStatusQuery, SkillsMovedError } from "./api";
 import {
 	insertSkill,
 	matchSkills,
@@ -118,7 +118,8 @@ export function useSkillPicker(opts: {
 	const state = pickerState(status, {
 		statusError: statusRead.isError,
 		...(listRead.data ? { list: listRead.data } : {}),
-		listError: listRead.isError,
+		listError:
+			listRead.isError && !(listRead.error instanceof SkillsMovedError),
 	});
 	const [focused, setFocused] = useState(false);
 	const [, setCaretTick] = useState(0);
