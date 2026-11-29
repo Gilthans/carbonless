@@ -10,6 +10,8 @@ import {
 import { join } from "node:path";
 import { monotonicFactory } from "ulid";
 import {
+	type AgentSkill,
+	type AgentSkills,
 	type AgentStatus,
 	JOIN,
 	type JoinIdentity,
@@ -119,6 +121,10 @@ interface Joined {
 	 * the runner's (setBusy), and it leaves when its process goes.
 	 */
 	spawned?: boolean;
+	/** Its skills, from the `skills` tool (CAR-251); a new session has none. */
+	skills?: AgentSkill[];
+	/** It has called `next`: with no list by then, it reports none. */
+	nexted?: boolean;
 }
 
 /** A spawned agent's request until collected: only its process's secret takes it. */
@@ -554,6 +560,27 @@ export class JoinBroker {
 		if (!this.#joined) return null;
 		if (this.#lease) return this.#now();
 		return this.#seen;
+	}
+
+	/** The joined session's skills (the `skills` tool): replaces its last list. */
+	setSkills(skills: AgentSkill[]): void {
+		if (this.#joined) this.#joined.skills = skills;
+	}
+
+	/** The joined session called `next`: it says it's ready (skills). */
+	nexted(): void {
+		if (this.#joined) this.#joined.nexted = true;
+	}
+
+	/**
+	 * The joined session's skills (CAR-251): its list; pending until its
+	 * first `next`, then unreported. Undefined with no session joined.
+	 */
+	skills(): AgentSkills | undefined {
+		const j = this.#joined;
+		if (!j) return undefined;
+		if (j.skills) return { state: "listed", skills: j.skills };
+		return j.nexted ? { state: "unreported" } : { state: "pending" };
 	}
 
 	/** `thread` was handed to the session by `next` (presence busy). */

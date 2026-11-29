@@ -291,6 +291,12 @@ export interface AcpSpawn {
 	cwd: string;
 	stderrFile: string;
 	onUpdate(update: SessionUpdate): void;
+	/**
+	 * Every available_commands_update's list, as the agent sent it (not
+	 * cleaned), whenever it comes: before the first turn, during one or
+	 * between turns (CAR-251). Never also given to onUpdate.
+	 */
+	onCommands?(commands: unknown): void;
 	onPermission(req: RequestPermissionRequest): RequestPermissionResponse;
 	onExit(code: number | null, signal: string | null): void;
 	/** Stops a start under way (the session closing): killed, AgentStartError "exited". */
@@ -510,10 +516,22 @@ async function start(
 		);
 	});
 	timeout.catch(() => {});
-	const app = client({ name: "carbonless" }).onRequest(
-		methods.client.session.requestPermission,
-		(cx) => opts.onPermission(cx.params),
-	);
+	const app = client({ name: "carbonless" })
+		.onRequest(methods.client.session.requestPermission, (cx) =>
+			opts.onPermission(cx.params),
+		)
+		// The SDK's session router queues every update for the session's
+		// nextUpdate (read only during a turn) and lets it on to here: the
+		// agent's commands are read at once, between turns too.
+		.onNotification(methods.client.session.update, (cx) => {
+			const u = cx.params.update;
+			if (u.sessionUpdate !== "available_commands_update") return;
+			try {
+				opts.onCommands?.(u.availableCommands);
+			} catch {
+				// The listener's trouble is not the connection's.
+			}
+		});
 	const stdin = child.stdin;
 	const stdout = child.stdout;
 	if (!stdin || !stdout) throw new Error("agent stdio missing");
@@ -691,6 +709,8 @@ export class AcpAgent {
 					return { text, stop };
 				}
 				const u = m.update;
+				// Read as it arrived (start's onNotification): not twice.
+				if (u.sessionUpdate === "available_commands_update") continue;
 				if (
 					u.sessionUpdate === "agent_message_chunk" &&
 					u.content.type === "text"

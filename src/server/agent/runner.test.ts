@@ -1139,6 +1139,113 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 	});
 });
 
+describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
+	it("status lists the spawned agent's skills", async () => {
+		scenario({ commands: [{ name: "rereview", description: "d" }] });
+		makeRunner().poke();
+		const s = await runnerUntil((s) => s.skills?.state === "listed");
+		expect(s.skills).toEqual({
+			state: "listed",
+			skills: [{ name: "rereview", description: "d" }],
+		});
+	});
+
+	it("pending until the kickoff ends, then unreported without a list", async () => {
+		scenario({ hold: ["initialize"] });
+		makeRunner().poke();
+		await runnerUntil((s) => s.state === "starting");
+		await wait(() =>
+			expect(acpLog(logPath).some((e) => e.method === "initialize")).toBe(true),
+		);
+		expect((await runner.status()).skills).toEqual({ state: "pending" });
+		releaseAcp(scenarioPath, "initialize");
+		await runnerUntil((s) => s.skills?.state === "unreported");
+		// The kickoff attached: the agent said it's ready.
+		expect(mcpCalls("attach")).toHaveLength(1);
+	});
+
+	it("a respawned agent starts with no list", async () => {
+		scenario({
+			commands: [{ name: "old", description: "d" }],
+			crashOnPrompt: true,
+		});
+		await ask("one?", 1);
+		makeRunner().poke();
+		await answered(1);
+		const crashed = await until((s) => s.state === "error");
+		expect(crashed.skills).toBeUndefined();
+		scenario({ hold: ["initialize"], answers: [{ text: "fine" }] });
+		await ask("two?", 2);
+		await wait(() => expect(spawns()).toHaveLength(2));
+		await wait(() =>
+			expect(
+				acpLog(logPath).filter((e) => e.method === "initialize"),
+			).toHaveLength(2),
+		);
+		expect((await runner.status()).skills).toEqual({ state: "pending" });
+		releaseAcp(scenarioPath, "initialize");
+		await answered(2);
+		const after = await runnerUntil((s) => s.skills?.state === "unreported");
+		expect(after.skills).toEqual({ state: "unreported" });
+	});
+
+	it("a skill call is never an ACP prompt", async () => {
+		scenario({
+			commands: [{ name: "rereview", description: "d" }],
+			answers: [{ match: "/rereview", text: "Ran it." }, { text: "ok" }],
+		});
+		makeRunner();
+		await ask("/rereview x", 1);
+		await answered(1);
+		expect((await threads())[0]?.messages[1]?.text).toBe("Ran it.");
+		expect(prompts().length).toBeGreaterThan(0);
+		for (const p of prompts()) {
+			expect(p.startsWith("/")).toBe(false);
+			expect(p).not.toContain("/rereview");
+		}
+		const handed = mcpCalls("next").map(
+			(e) =>
+				(
+					e.response as {
+						value: { envelope?: { messages?: Array<{ text: string }> } };
+					}
+				).value.envelope?.messages?.at(-1)?.text,
+		);
+		expect(handed).toContain("/rereview x");
+	});
+
+	it("an empty list is listed, not unreported", async () => {
+		scenario({ commands: [] });
+		makeRunner().poke();
+		await runnerUntil((s) => s.state === "ready" && s.skills !== undefined);
+		const s = await runnerUntil((s) => s.skills?.state === "listed");
+		expect(s.skills).toEqual({ state: "listed", skills: [] });
+	});
+
+	it("the newest list wins, a hostile one cleaned", async () => {
+		scenario({
+			commands: [{ name: "first", description: "d" }],
+			commandsLater: {
+				afterPrompt: 1,
+				commands: [
+					{ name: "/second", description: "line\nbreak" },
+					{ name: "<b>x</b>", description: "d" },
+					{ name: "compact", description: "d" },
+				],
+			},
+		});
+		makeRunner().poke();
+		const s = await runnerUntil(
+			(s) =>
+				s.skills?.state === "listed" && s.skills.skills[0]?.name === "second",
+		);
+		expect(s.skills).toEqual({
+			state: "listed",
+			skills: [{ name: "second", description: "line break" }],
+		});
+	});
+});
+
 describe("isCrbToolCall", () => {
 	it("knows crb's own tools by Claude Code's tool name, a name field or the title; another server's or a plain tool isn't", () => {
 		const yes = [

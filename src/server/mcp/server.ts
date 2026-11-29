@@ -100,6 +100,10 @@ class ToolError extends Error {
 	}
 }
 
+/** attach's instructions: report the agent's skills (CAR-251). */
+const SKILLS_STEP =
+	"Then call skills once with your skills (name, description, input hint).";
+
 const JOIN_REQUEST = /^[0-9a-hjkmnp-tv-z]{26}$/;
 const IDENTITY = z.string().max(1000);
 
@@ -350,7 +354,7 @@ export function createMcpServer(
 						return {
 							state: "approved",
 							preamble: JOINED_PREAMBLE,
-							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+							instructions: `You are this review's buddy now. ${SKILLS_STEP} Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 							token,
 							waiting,
 							review,
@@ -359,7 +363,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. Call detach when you stop. ${OPEN_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. Call detach when you stop. ${OPEN_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -559,6 +563,31 @@ export function createMcpServer(
 					...(startLine !== undefined ? { startLine } : {}),
 					...(endLine !== undefined ? { endLine } : {}),
 				});
+			}),
+	);
+
+	server.registerTool(
+		"skills",
+		{
+			description:
+				"Report your skills to the reviewer (each: name, a one-line description, an optional hint of what to type after it): they pick one by typing / in an agent box, and the message then starts with /name. Call it once after attach, and again when your skills change: the list replaces the last one. Only skills that act on the review's context; not your harness's own commands (e.g. clear, compact, model).",
+			inputSchema: {
+				...TOKEN,
+				skills: z
+					.array(
+						z.object({
+							name: z.string().max(200),
+							description: z.string().max(4000).optional(),
+							hint: z.string().max(1000).optional(),
+						}),
+					)
+					.max(1000),
+			},
+		},
+		({ token, skills }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionSkills(secret, skills);
 			}),
 	);
 

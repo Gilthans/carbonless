@@ -827,3 +827,40 @@ describe("JoinBroker: a spawned agent (admit)", () => {
 		expect(c.replaceGrace()).toBeNull();
 	});
 });
+
+describe("JoinBroker: skills (CAR-251)", () => {
+	it("pending until the first next, then unreported", async () => {
+		const b = make();
+		expect(b.skills()).toBeUndefined();
+		await joined(b);
+		expect(b.skills()).toEqual({ state: "pending" });
+		b.nexted();
+		expect(b.skills()).toEqual({ state: "unreported" });
+		b.setSkills([{ name: "rereview", description: "d" }]);
+		expect(b.skills()).toEqual({
+			state: "listed",
+			skills: [{ name: "rereview", description: "d" }],
+		});
+	});
+
+	it("a new joined session starts with no list", async () => {
+		const b = make();
+		await joined(b);
+		b.setSkills([{ name: "old", description: "A's" }]);
+		b.nexted();
+		b.leave("detached");
+		expect(b.skills()).toBeUndefined();
+		const { request } = b.request({ name: "B", machine: "laptop" });
+		await b.answer(request, true);
+		expect(b.skills()).toEqual({ state: "pending" });
+	});
+
+	it("a join that replaces another starts with no list", async () => {
+		const b = make();
+		await joined(b);
+		b.setSkills([{ name: "old", description: "A's" }]);
+		const { request } = b.request({ name: "B", machine: "laptop" });
+		await b.answer(request, true);
+		expect(b.skills()).toEqual({ state: "pending" });
+	});
+});

@@ -110,6 +110,7 @@ import {
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
+import { cleanSkills } from "./skills.js";
 import {
 	type AgentThreadFold,
 	AgentThreadStore,
@@ -633,16 +634,21 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
+		const { skills: acpSkills, ...rest0 } = base;
+		const joined = view.joined;
+		const via = view.via ?? "mcp";
+		// A spawned agent's list from ACP (also before its join), an invited
+		// session's from its `skills` tool (CAR-251).
+		const skills = joined && via === "mcp" ? this.join.skills() : acpSkills;
 		const out: AgentStatus = {
-			...base,
+			...rest0,
 			...view,
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
+			...(skills ? { skills } : {}),
 		};
-		const joined = view.joined;
 		if (!joined) return out;
 		const handed = this.join.handedOut();
-		const via = view.via ?? "mcp";
 		if (via === "acp") {
 			// crb's own agent: the page shows it as spawned (no `joined`,
 			// which means an invited session there), with its live activity.
@@ -1170,6 +1176,8 @@ export class AgentHost {
 	 */
 	async sessionNext(secret: string): Promise<SessionQuestion | null> {
 		await this.#token(secret);
+		// It says it's ready: no skills list by now reads as none.
+		this.join.nexted();
 		const { facts, viewer } = this.#facts();
 		const threads = await this.#joined(await this.store.read());
 		const handed = this.join.handedOut();
@@ -2008,6 +2016,20 @@ export class AgentHost {
 			const notice = headBaseNotice(unread);
 			return notice ? { ...out, notice: sanitizeThirdParty(notice) } : out;
 		});
+	}
+
+	/**
+	 * The joined session's skills (the `skills` tool, CAR-251), cleaned;
+	 * the list replaces its last one, in server memory only.
+	 */
+	async sessionSkills(
+		secret: string,
+		raw: unknown,
+	): Promise<{ ok: true; count: number }> {
+		await this.#token(secret);
+		const skills = cleanSkills(raw);
+		this.join.setSkills(skills);
+		return { ok: true, count: skills.length };
 	}
 
 	/**
