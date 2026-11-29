@@ -16,6 +16,12 @@ import {
 } from "react";
 import { type AgentThread, MAX_AGENT_TEXT } from "../../shared/agent";
 import { sessionQuery } from "../api";
+import {
+	DRAWER_WIDTH,
+	type DrawerMode,
+	DrawerShell,
+	useDrawerMode,
+} from "../DrawerShell";
 import { Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
@@ -52,10 +58,8 @@ import {
 	useSeenWriter,
 } from "./threadAgent";
 
-/** From here up the drawer pushes the page narrower; below, it overlays (a phone: full screen). */
-const DRAWER_PUSH = "(min-width: 1024px)";
-/** The drawer's width beside the page (desktop). */
-export const DRAWER_WIDTH = "clamp(360px, 40vw, 480px)";
+export { DRAWER_WIDTH };
+
 /** The draft store's key for the review conversation's composer (no GitHub thread id looks like it). */
 const DRAFT_KEY = ":review";
 /** The shortcut that toggles the drawer. */
@@ -85,79 +89,13 @@ const ICON_BUTTON =
  * desktop): App narrows the page, header included, by DRAWER_WIDTH.
  */
 export function useDrawerPush(): boolean {
-	return useDrawerMode() === "push";
+	return useReviewDrawerMode() === "push";
 }
 
-/**
- * Where the page's pinned top (the join and find bars, the header, as
- * much of it as is on screen) ends: an overlaid drawer starts below it, so
- * the chip, Refresh, Settings and Find stay in reach. Followed on scroll
- * and resize, once a frame.
- */
-function usePinnedTop(
-	on: boolean,
-	panel: React.RefObject<HTMLElement | null>,
-): void {
-	useLayoutEffect(() => {
-		const el = panel.current;
-		if (!on || !el) return;
-		let frame = 0;
-		// Straight onto the element: no render per scroll frame, never a frame late.
-		const measure = () => {
-			frame = 0;
-			let b = 0;
-			for (const pinned of document.querySelectorAll<HTMLElement>(
-				"[data-pinned-top], [data-app-header]",
-			)) {
-				if (pinned.hidden) continue;
-				b = Math.max(b, pinned.getBoundingClientRect().bottom);
-			}
-			const top = `${Math.max(0, Math.round(b))}px`;
-			if (el.style.top !== top) el.style.top = top;
-		};
-		const schedule = () => {
-			if (!frame) frame = requestAnimationFrame(measure);
-		};
-		measure();
-		window.addEventListener("scroll", schedule, { passive: true });
-		window.addEventListener("resize", schedule);
-		const observer =
-			typeof ResizeObserver === "undefined"
-				? null
-				: new ResizeObserver(schedule);
-		for (const pinned of document.querySelectorAll(
-			"[data-pinned-top], [data-app-header]",
-		)) {
-			observer?.observe(pinned);
-		}
-		return () => {
-			cancelAnimationFrame(frame);
-			window.removeEventListener("scroll", schedule);
-			window.removeEventListener("resize", schedule);
-			observer?.disconnect();
-			el.style.removeProperty("top");
-		};
-	}, [on, panel]);
-}
-
-function useDrawerMode(): "push" | "overlay" | "phone" | null {
+function useReviewDrawerMode(): DrawerMode | null {
 	const open = useReviewDrawerOpen();
 	const on = useAgentOn();
-	const wide = useMedia(DRAWER_PUSH);
-	const desktop = useMedia(NOT_PHONE);
-	const mode =
-		!open || !on ? null : wide ? "push" : desktop ? "overlay" : "phone";
-	const docked = mode === "push" || mode === "overlay";
-	// Fixed things on the right (toasts, notices, the Files button) keep clear of it.
-	useEffect(() => {
-		if (!docked) return;
-		const root = document.documentElement;
-		root.style.setProperty("--drawer-push", DRAWER_WIDTH);
-		return () => {
-			root.style.removeProperty("--drawer-push");
-		};
-	}, [docked]);
-	return mode;
+	return useDrawerMode(open && on);
 }
 
 const focusChip = () =>
@@ -217,10 +155,7 @@ export function ReviewConversationDrawer() {
 function Drawer() {
 	const client = useQueryClient();
 	const phone = !useMedia(NOT_PHONE);
-	const push = useMedia(DRAWER_PUSH);
-	// Over the page (a narrower desktop): below its pinned top, never over the header's buttons.
 	const panel = useRef<HTMLElement>(null);
-	usePinnedTop(!phone && !push, panel);
 	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
 	const viewer =
 		useQuery({ ...sessionQuery, enabled: false }).data?.viewer ?? "you";
@@ -290,32 +225,6 @@ function Drawer() {
 		closeReviewDrawer();
 		focusChip();
 	};
-	const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-		if (e.defaultPrevented) return;
-		if (e.key === "Escape") {
-			e.preventDefault();
-			close();
-			return;
-		}
-		// A phone's drawer is modal: Tab keeps to it.
-		if (e.key !== "Tab" || !phone) return;
-		const focusable = [
-			...(panel.current?.querySelectorAll<HTMLElement>(
-				'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
-			) ?? []),
-		];
-		const first = focusable[0];
-		const last = focusable.at(-1);
-		if (!first || !last) return;
-		const at = document.activeElement;
-		if (e.shiftKey && (at === first || at === panel.current)) {
-			e.preventDefault();
-			last.focus();
-		} else if (!e.shiftKey && at === last) {
-			e.preventDefault();
-			first.focus();
-		}
-	};
 	// A phone's full-screen drawer gives way to the code or conversation a link leads to.
 	const onClick = (e: MouseEvent<HTMLElement>) => {
 		if (!phone) return;
@@ -325,23 +234,12 @@ function Drawer() {
 	};
 	const count = thread?.messages.length ?? 0;
 	return (
-		<aside
-			ref={panel}
+		<DrawerShell
 			id="review-conversation"
-			data-testid="review-conversation"
-			data-mode={phone ? "phone" : push ? "push" : "overlay"}
-			{...(phone
-				? { role: "dialog", "aria-modal": true }
-				: { role: "complementary" })}
-			aria-label="Whole review conversation"
-			tabIndex={-1}
-			onKeyDown={onKeyDown}
-			style={phone ? undefined : { width: DRAWER_WIDTH }}
-			className={`fixed z-40 flex flex-col bg-surface outline-none ${
-				phone
-					? "inset-0"
-					: `inset-y-0 right-0 border-l border-agent-edge ${push ? "" : "shadow-float"}`
-			}`}
+			label="Whole review conversation"
+			panel={panel}
+			edge="border-agent-edge"
+			onClose={close}
 		>
 			<div className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-band pr-2 pl-4">
 				<SparkleFillIcon
@@ -454,7 +352,7 @@ function Drawer() {
 				</div>
 			</div>
 			{!loading && !failed && <Composer thread={thread} box={box} />}
-		</aside>
+		</DrawerShell>
 	);
 }
 

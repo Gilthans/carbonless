@@ -118,12 +118,25 @@ async function underlines(line: Locator): Promise<[string, string][]> {
 
 async function openWorker(page: Page, url: string) {
 	await openFiles(page, url);
-	const section = fileSection(page, WORKER);
+	return expanded(fileSection(page, WORKER));
+}
+
+/** The file's section with its lines shown: opened when it came collapsed. */
+async function expanded(section: Locator, wait = {}) {
 	const expand = section.getByRole("button", { name: "Expand file" });
+	const line = section.getByTestId("diff-line").first();
+	// Collapsed or open: known only once the section has drawn one of them.
+	await expect(expand.or(line).first()).toBeVisible(wait);
 	if (await expand.isVisible()) await expand.click();
-	await expect(section.getByTestId("diff-line").first()).toBeVisible();
+	await expect(line).toBeVisible(wait);
 	return section;
 }
+
+/**
+ * The new head's read and the since view's engine run git: on a loaded
+ * machine they pass the expects' 10 s (rereview.spec.ts's GIT_WAIT).
+ */
+const GIT_WAIT = { timeout: 30_000 };
 
 const card = (page: Page) => page.getByTestId("glossary-card");
 
@@ -291,22 +304,418 @@ test("the since view underlines too", async ({ page, pr, startCrb }) => {
 	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
 		"data-state",
 		"head",
-		{ timeout: 30_000 },
+		GIT_WAIT,
 	);
 	await page
 		.getByTestId("head-toast")
 		.getByRole("button", { name: "View" })
 		.click();
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
-	const since = fileSection(page, WORKER);
-	const expand = since.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	const since = await expanded(fileSection(page, WORKER), GIT_WAIT);
 	const added = since
 		.getByTestId("diff-line")
 		.filter({ hasText: "stop(e: Entity)" })
 		.first();
-	await expect(added).toBeVisible({ timeout: 30_000 });
+	await expect(added).toBeVisible(GIT_WAIT);
 	await expect(
 		added.locator("[data-glossary]").filter({ hasText: "Entity" }),
 	).toHaveAttribute("data-glossary", ids.Entity as string);
+});
+
+const glossary = (page: Page) =>
+	page
+		.getByRole("complementary", { name: "Glossary" })
+		.or(page.getByRole("dialog", { name: "Glossary" }));
+const bar = (page: Page) => page.getByTestId("selection-bar");
+const book = (page: Page) =>
+	bar(page).getByRole("button", { name: "Glossary" });
+
+/** Opens the glossary on what is selected: `g` on a desktop, the book on a phone. */
+async function glossaryAction(page: Page, isMobile: boolean) {
+	await expect(book(page)).not.toHaveAttribute("aria-disabled");
+	if (isMobile) await book(page).tap();
+	else await page.keyboard.press("g");
+	await expect(glossary(page)).toBeVisible();
+}
+
+/** Selects from new line `a`'s column `from` to new line `b`'s column `to`. */
+async function selectAcross(
+	page: Page,
+	a: number,
+	from: number,
+	b: number,
+	to: number,
+) {
+	await page.evaluate(
+		({ path, a, from, b, to }) => {
+			const code = (n: number) =>
+				document.querySelector(
+					`[data-path="${path}"] tr[data-new-no="${n}"] > [data-code-cell][data-side="RIGHT"] [data-code]`,
+				);
+			const at = (el: Element, col: number): [Node, number] => {
+				const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+				let left = col;
+				for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+					const len = (t as Text).data.length;
+					if (left <= len) return [t, left];
+					left -= len;
+				}
+				throw new Error("past the line");
+			};
+			const start = code(a);
+			const end = code(b);
+			if (!start || !end) throw new Error("no line");
+			const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
+			document.dispatchEvent(
+				new PointerEvent("pointerdown", { bubbles: true, pointerType }),
+			);
+			const range = document.createRange();
+			range.setStart(...at(start, from));
+			range.setEnd(...at(end, to));
+			const selection = document.getSelection();
+			selection?.removeAllRanges();
+			selection?.addRange(range);
+			document.dispatchEvent(
+				new PointerEvent("pointerup", { bubbles: true, pointerType }),
+			);
+		},
+		{ path: WORKER, a, from, b, to },
+	);
+}
+
+/** Selects characters `from`..`to` of new line `n`. */
+const select = (page: Page, n: number, from: number, to: number) =>
+	selectAcross(page, n, from, n, to);
+
+test("select a word, Glossary, Add: it and its other spellings underline; the panel loads with skeletons, never empty", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await define(s.url, SEED[1] as Seed);
+	// The glossary's first read held: skeletons in the panel, never "No terms".
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let asked = 0;
+	let passed = 0;
+	const READ = /\/api\/r\/[^/]+\/glossary(\?.*)?$/;
+	await page.route(READ, async (route) => {
+		if (route.request().method() !== "GET") return route.continue();
+		asked++;
+		await held;
+		await route.continue();
+		passed++;
+	});
+	const section = await openWorker(page, s.url);
+	// "  constructor(private roleMap: RoleMap, …": roleMap is 22–29.
+	await select(page, LINE(2), 22, 29);
+	await glossaryAction(page, isMobile);
+	await expect(glossary(page).getByTestId("glossary-selection")).toHaveText(
+		"roleMap",
+	);
+	await expect(glossary(page).getByTestId("glossary-loading")).toBeVisible();
+	await expect(glossary(page).getByTestId("glossary-add")).toHaveCount(0);
+	await expect.poll(() => asked).toBeGreaterThan(0);
+	release();
+	// Unrouted mid-flight, continue() would throw: the held reads go first.
+	await expect.poll(() => passed).toBe(asked);
+	await page.unroute(READ);
+	const add = glossary(page).getByTestId("glossary-add");
+	await expect(add.getByRole("textbox", { name: "Term" })).toHaveValue(
+		"roleMap",
+	);
+	await add
+		.getByRole("textbox", { name: "Definition" })
+		.fill("Tenant → Role lookup.");
+	await add.getByRole("button", { name: "Add" }).click();
+	await expect(glossary(page).getByTestId("glossary-title")).toHaveText(
+		"roleMap",
+	);
+	const id = await glossary(page)
+		.getByTestId("glossary-entry")
+		.getAttribute("data-entry");
+	expect(id).toBeTruthy();
+	if (isMobile) {
+		// Full screen, its controls 40px, the page never wider than the screen.
+		await expect(glossary(page)).toHaveAttribute("data-mode", "phone");
+		for (const name of ["Back", "Edit", "Delete", "Close"]) {
+			expect(
+				await tapHeight(glossary(page).getByRole("button", { name })),
+			).toBeGreaterThanOrEqual(40);
+		}
+		await expectNoPageOverflow(page);
+		await glossary(page).getByRole("button", { name: "Close" }).tap();
+	} else {
+		await expect(glossary(page)).toHaveAttribute("data-mode", "push");
+		await page.keyboard.press("Escape");
+	}
+	await expect(glossary(page)).toHaveCount(0);
+	// roleMap, RoleMap and roleMapCache's roleMap are one name.
+	await expect(term(section, LINE(2), "roleMap")).toHaveAttribute(
+		"data-glossary",
+		id as string,
+	);
+	await expect(term(section, LINE(2), "RoleMap")).toHaveAttribute(
+		"data-glossary",
+		id as string,
+	);
+	await expect(term(section, LINE(4), "roleMap")).toHaveAttribute(
+		"data-glossary",
+		id as string,
+	);
+});
+
+test("add the selection as a synonym of a similar entry; edit it; delete and Undo", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	const worker = await define(s.url, {
+		term: "EnrichmentWorker",
+		synonyms: [],
+		definition: "Pulls raw Entities off the ingest queue.",
+	});
+	await define(s.url, SEED[1] as Seed);
+	const section = await openWorker(page, s.url);
+	// "// An enricher never …": enricher is 6–14.
+	await select(page, LINE(0), 6, 14);
+	await glossaryAction(page, isMobile);
+	const similar = glossary(page).getByTestId("glossary-similar");
+	await expect(similar.getByRole("listitem").first()).toHaveAttribute(
+		"data-entry",
+		worker.id,
+	);
+	await similar
+		.getByRole("button", { name: "Add as a synonym of EnrichmentWorker" })
+		.click();
+	await expect(glossary(page).getByTestId("glossary-synonyms")).toHaveText(
+		"enricher",
+	);
+	await expect(term(section, LINE(0), "enricher")).toHaveAttribute(
+		"data-glossary",
+		worker.id,
+	);
+	// Edit: the definition changes, the synonym chip goes.
+	await glossary(page).getByRole("button", { name: "Edit" }).click();
+	const edit = glossary(page).getByTestId("glossary-edit");
+	await edit.getByRole("button", { name: "Remove enricher" }).click();
+	await expect(edit.getByTestId("glossary-synonym-chips")).toHaveCount(0);
+	await edit
+		.getByRole("textbox", { name: "Definition" })
+		.fill("Enriches Entities.");
+	await edit.getByRole("button", { name: "Save" }).click();
+	await expect(glossary(page).getByTestId("glossary-definition")).toHaveText(
+		"Enriches Entities.",
+	);
+	await expect(
+		row(section, LINE(0)).locator(`[data-glossary="${worker.id}"]`),
+	).toHaveCount(0);
+	// Delete, with Undo in a toast.
+	await glossary(page).getByRole("button", { name: "Delete" }).click();
+	const toast = page.getByTestId("glossary-undo-toast");
+	await expect(toast).toContainText("Deleted EnrichmentWorker");
+	await expect(row(section, LINE(1)).locator("[data-glossary]")).toHaveCount(0);
+	await toast.getByRole("button", { name: "Undo" }).click();
+	await expect(toast).toHaveCount(0);
+	await expect(term(section, LINE(1), "EnrichmentWorker")).toHaveAttribute(
+		"data-glossary",
+		worker.id,
+	);
+});
+
+test("the Glossary action says why it can't run (several lines, viewing as someone else) and isn't offered on picked lines", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "the reasons are the same on a phone");
+	await pr(fixture);
+	const s = await startCrb();
+	await openWorker(page, s.url);
+	await selectAcross(page, LINE(0), 3, LINE(1), 6);
+	await expect(book(page)).toHaveAttribute("aria-disabled", "true");
+	await expect(book(page)).toHaveAccessibleDescription("Select one line");
+	await page.keyboard.press("g");
+	await expect(glossary(page)).toHaveCount(0);
+	await page.evaluate(() => document.getSelection()?.removeAllRanges());
+	await select(page, LINE(1), 13, 29);
+	await expect(book(page)).not.toHaveAttribute("aria-disabled");
+	await expect(book(page)).toHaveAccessibleName("Glossary");
+	// Picked lines carry no word: the bar doesn't offer it.
+	await page.evaluate(() => document.getSelection()?.removeAllRanges());
+	const section = fileSection(page, WORKER);
+	await row(section, LINE(1)).getByTestId("new").click();
+	await expect(row(section, LINE(1))).toHaveAttribute("data-picked", "true");
+	await expect(
+		bar(page).getByRole("button", { name: "Comment" }),
+	).toBeVisible();
+	await expect(book(page)).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	const viewer = await startCrb(undefined, ["--viewer", "someone-else"]);
+	await openWorker(page, viewer.url);
+	await select(page, LINE(1), 13, 29);
+	await expect(book(page)).toHaveAttribute("aria-disabled", "true");
+	await expect(book(page)).toHaveAccessibleDescription(
+		"Glossary is off when viewing as someone else",
+	);
+	await expect(
+		page.locator(`[data-path="${WORKER}"] [data-glossary]`),
+	).toHaveCount(0);
+});
+
+/** A JSON-RPC result from a JSON or an SSE (`data: …`) answer. */
+async function rpcResult(response: Response): Promise<unknown> {
+	const text = await response.text();
+	if (!response.ok) throw new Error(`/mcp ${response.status}: ${text}`);
+	const json = (response.headers.get("content-type") ?? "").includes(
+		"text/event-stream",
+	)
+		? text
+				.split("\n")
+				.filter((l) => l.startsWith("data:"))
+				.map((l) => l.slice(5).trim())
+				.at(-1)
+		: text;
+	const message = JSON.parse(json ?? "null") as {
+		result?: unknown;
+		error?: { message: string };
+	};
+	if (message.error) throw new Error(message.error.message);
+	return message.result;
+}
+
+/** Calls MCP tool `name` on the review's server (agent-join.spec.ts's). */
+async function callTool(
+	reviewUrl: string,
+	name: string,
+	args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+	const u = new URL(reviewUrl);
+	const key = u.searchParams.get("key");
+	const url = `${u.origin}/mcp${key ? `?${new URLSearchParams({ key })}` : ""}`;
+	const post = (body: unknown) =>
+		fetch(url, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify(body),
+		});
+	await rpcResult(
+		await post({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "initialize",
+			params: {
+				protocolVersion: "2025-03-26",
+				capabilities: {},
+				clientInfo: { name: "e2e", version: "0" },
+			},
+		}),
+	);
+	const result = (await rpcResult(
+		await post({
+			jsonrpc: "2.0",
+			id: 2,
+			method: "tools/call",
+			params: { name, arguments: args },
+		}),
+	)) as {
+		structuredContent?: Record<string, unknown>;
+		content?: Array<{ type: string; text?: string }>;
+		isError?: boolean;
+	};
+	if (result.isError) {
+		throw new Error(result.content?.find((c) => c.type === "text")?.text);
+	}
+	if (result.structuredContent) return result.structuredContent;
+	const text = result.content?.find((c) => c.type === "text")?.text ?? "{}";
+	return JSON.parse(text) as Record<string, unknown>;
+}
+
+test.describe("the agent's entries", () => {
+	// Its own crb serve: a session joins it over /mcp.
+	test.use({ crbServer: "own" });
+
+	test("arrive underlined without a reload, with ✨; the reviewer's edit takes the ✨ away; forget and define bring them and their underlines back", async ({
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}) => {
+		await pr(fixture);
+		const s = await agentCrb({ configured: false, spawn: false });
+		const section = await openWorker(page, s.url);
+		const u = new URL(s.url);
+		const review = `${u.origin}${u.pathname}`;
+		const session = { name: "carbonless · e2e", machine: "devbox" };
+		const asked = await callTool(s.url, "attach", {
+			review,
+			...session,
+			harness: "e2e 1.0",
+		});
+		expect(asked.state).toBe("pending");
+		const join = page.getByRole("region", { name: "Join request" });
+		const approve = join.getByRole("button", { name: "Approve" });
+		if (isMobile) await approve.tap();
+		else await approve.click();
+		const approved = await callTool(s.url, "attach", {
+			review,
+			...session,
+			request: asked.request,
+		});
+		expect(approved.state).toBe("approved");
+		const token = approved.token as string;
+		const defined = (await callTool(s.url, "define", {
+			token,
+			term: "IngestQueue",
+			synonyms: ["ingest queue"],
+			definition: "Where raw Entities wait.",
+		})) as unknown as GlossaryEntry;
+		expect(defined.by).toBe("ai");
+		// The status poll (every 5 s, inside the expect's 10 s) reads it.
+		const queue = term(section, LINE(2), "IngestQueue");
+		await expect(queue).toHaveAttribute("data-glossary", defined.id);
+		if (isMobile) await queue.tap();
+		else await queue.click();
+		await expect(
+			card(page).getByRole("img", { name: "Written by your agent" }),
+		).toBeVisible();
+		// The reviewer's edit makes it theirs.
+		await card(page).getByRole("button", { name: "Edit" }).click();
+		const edit = glossary(page).getByTestId("glossary-edit");
+		await edit
+			.getByRole("textbox", { name: "Definition" })
+			.fill("Raw Entities wait here.");
+		await edit.getByRole("button", { name: "Save" }).click();
+		await expect(glossary(page).getByTestId("glossary-definition")).toHaveText(
+			"Raw Entities wait here.",
+		);
+		await expect(
+			glossary(page).getByRole("img", { name: "Written by your agent" }),
+		).toHaveCount(0);
+		await glossary(page).getByRole("button", { name: "Close" }).click();
+		// The agent forgets it: its underline goes; define on its id brings it back.
+		await callTool(s.url, "forget", { token, id: defined.id });
+		await expect(
+			row(section, LINE(2)).locator(`[data-glossary="${defined.id}"]`),
+		).toHaveCount(0);
+		await callTool(s.url, "define", {
+			token,
+			id: defined.id,
+			term: "IngestQueue",
+			definition: "Back again.",
+		});
+		await expect(queue).toHaveAttribute("data-glossary", defined.id);
+	});
 });

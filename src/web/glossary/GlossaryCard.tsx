@@ -119,6 +119,8 @@ export function GlossaryCardHost() {
 			if (from === card?.anchor || inCard(e.target)) closeSoon();
 		};
 		const down = (e: PointerEvent) => {
+			// A press (perhaps a drag's start) cancels a hover's pending open.
+			stopOpen();
 			if (!card || inCard(e.target)) return;
 			if (termOf(e.target) === card.anchor) return;
 			setCard(null);
