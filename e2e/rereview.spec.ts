@@ -3677,7 +3677,10 @@ test("side by side, the since view's left column is PS1's file: lines not review
 	// PS1: only the other file reviewed.
 	const first = await expand(page, OTHER);
 	await boxes(first).first().click();
-	await expect(boxes(first).first()).toBeChecked();
+	// Its only box: the file is done and closes.
+	await expect(
+		first.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	p.moveHead({ message: "PS2", files: { [SCORES]: scoresPs2 } });
 	await page.reload();

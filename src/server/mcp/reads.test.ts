@@ -816,7 +816,10 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			changed: false,
 			notReviewedThen: { LEFT: [[26, 26]], RIGHT: [[26, 26]] },
 		});
-		expect(by("a.txt")?.diff).toContain("+line 26 changed");
+		// Unchanged since PS1, so context there (CAR-332), as git's diff of
+		// the two patch sets shows it; notReviewedThen names it.
+		expect(by("a.txt")?.diff).toContain("\n line 26 changed");
+		expect(by("a.txt")?.diff).not.toContain("+line 26 changed");
 		expect(by("new.txt")).toMatchObject({
 			changed: false,
 			notReviewedThen: { LEFT: [], RIGHT: [[1, 1]] },

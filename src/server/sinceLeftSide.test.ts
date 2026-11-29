@@ -175,11 +175,11 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 			oldNo: oldNo("@dataclasses.dataclass(frozen=True)"),
 			newNo: newNo("@dataclasses.dataclass(frozen=True)"),
 		});
+		const deco12 = newNo("@dataclasses.dataclass(frozen=True)");
 		const notReviewed = orphanRanges(since.hunks);
-		expect(notReviewed?.RIGHT).toContainEqual([
-			newNo("@dataclasses.dataclass(frozen=True)"),
-			newNo("@dataclasses.dataclass(frozen=True)"),
-		]);
+		expect(
+			notReviewed?.RIGHT.some(([a, b]) => a <= deco12 && deco12 <= b),
+		).toBe(true);
 	});
 
 	it("the renamed lines pair as git pairs them, the unchanged lines between them context (CAR-331)", async () => {
