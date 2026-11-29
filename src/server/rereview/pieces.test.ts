@@ -1530,6 +1530,99 @@ describe("a line PS1 only re-indented, unmarked, re-indented again since (CAR-31
 	});
 });
 
+describe("a removal whose whitespace twin an orphan row also shows (CAR-340)", () => {
+	// A card's markup, re-indented by two in PS1 (unmarked) and again in
+	// PS2: whitespace only against the base. The since view shows PS1's
+	// re-indent as orphan rows among the interdiff's (CAR-216); the base's
+	// `<Title />`, removed by an orphan row, is whitespace-equal to PS2's.
+	// card-gone.tsx: the same, but PS2 also drops `<Title />` (a real
+	// change against the base): PS1's `<Title />` has no twin there.
+	const markup = [
+		"<div>",
+		"  <div>",
+		"    <Title />",
+		"  </div>",
+		"  <Body />",
+		"</div>",
+	];
+	const card = (depth: number, title = true) =>
+		text([
+			"export function Card() {",
+			"  return (",
+			...markup
+				.filter((l) => title || !l.includes("Title"))
+				.map((l) => `${" ".repeat(depth)}${l}`),
+			"  );",
+			"}",
+		]);
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{
+				message: "base",
+				files: { "card.tsx": card(2), "card-gone.tsx": card(2) },
+			},
+			{
+				message: "ps1",
+				files: { "card.tsx": card(4), "card-gone.tsx": card(4) },
+			},
+			{
+				message: "ps2",
+				files: { "card.tsx": card(6), "card-gone.tsx": card(6, false) },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	const at = (path: string) => b.files.findIndex((f) => f.path === path);
+	/** Each piece's lines (an orphan one's own rows), and its flags. */
+	const shape = (hunks: FileHunks) =>
+		(hunks.pieces ?? []).map((p) => {
+			const n = p.orphan && p.owns ? size(p.owns) : size(p.old) + size(p.new);
+			return [
+				hunks.hunks[p.hunk]?.lines
+					.slice(p.line, p.line + n)
+					.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text.trim()}`),
+				p.orphan === true,
+				p.whitespaceOnly === true,
+			];
+		});
+
+	it("pairs with its twin on the interdiff, so nothing is left to read with the switch on", async () => {
+		const view = await sinceView(r.path, a, b, new Map());
+		const hunks = view.hunks(at("card.tsx"));
+		const shown = shape(hunks);
+		// PS1's `<Title />` removal reads with PS2's `<Title />`.
+		const title = shown.find(
+			([lines, orphan]) =>
+				!orphan && (lines as string[]).includes("-<Title />"),
+		);
+		expect(title).toEqual([
+			["-<Title />", "+<div>", "+<Title />", "+</div>", "+<Body />"],
+			false,
+			true,
+		]);
+		expect(shown.every(([, , ws]) => ws)).toBe(true);
+		expectAgree(hunks, true, "card.tsx");
+	});
+
+	it("fails closed: with no twin on the interdiff, the removal still counts", async () => {
+		const view = await sinceView(r.path, a, b, new Map());
+		const hunks = view.hunks(at("card-gone.tsx"));
+		const title = shape(hunks).find(
+			([lines, orphan]) =>
+				!orphan && (lines as string[]).includes("-<Title />"),
+		);
+		expect(title?.[2]).toBe(false);
+		expectAgree(hunks, true, "card-gone.tsx");
+	});
+});
+
 describe("the since pieces' whitespace cost (CAR-218)", () => {
 	// A file of `blocks` blocks of three lines, ten unchanged lines apart
 	// (a display hunk each): PS1 changes every block (reviewed), PS2
