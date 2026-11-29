@@ -1229,6 +1229,36 @@ describe("/mcp", () => {
 			// The page's read, and the agent named on the stored event.
 			const page = (await api("/glossary")).json();
 			expect(page.entries).toEqual([d.value]);
+			const repo = ((await registry.get(id)) as unknown as { repo: string })
+				.repo;
+			const git = (...args: string[]) =>
+				execFileSync("git", args, {
+					cwd: repo,
+					encoding: "utf8",
+					env: testGitEnv(),
+				}).trim();
+			const [ref = ""] = git(
+				"for-each-ref",
+				"--format=%(refname)",
+				`refs/crb/reviews/${id}/reviewers/*/glossary`,
+			).split("\n");
+			expect(ref).toMatch(/\/glossary$/);
+			const stored = git("log", "-1", "--format=%B", ref)
+				.split("\n")
+				.filter((l) => l.startsWith("{"))
+				.map((l) => JSON.parse(l));
+			expect(stored).toEqual([
+				expect.objectContaining({
+					type: "glossary-defined",
+					by: "ai",
+					agent: {
+						name: "carbonless · main",
+						version: "Claude Code 2.1",
+						via: "mcp",
+						machine: "devbox",
+					},
+				}),
+			]);
 			expect((await status()).glossaryRev).toBe(page.revision);
 			// synonyms are optional.
 			const bare = await call(client, "define", {
