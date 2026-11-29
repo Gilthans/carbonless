@@ -175,8 +175,10 @@ Panes:
   skeleton rows.
 - **Entry:** term, synonyms, definition with links (clicking moves the pane to
   that entry, with back), ✨, Edit, Delete (with Undo in a toast, not a
-  confirm dialog).
-- **Edit:** term, synonyms (chips: add, remove), definition. Save turns an
+  confirm dialog; Undo writes a `glossary-defined` with the entry's id and
+  its last content, which brings it back).
+- **Edit:** term, synonyms (chips: add, remove; a removed chip is a
+  `glossary-synonym-removed` event), definition. Save turns an
   agent entry into the reviewer's (✨ goes away).
 - **Add new term** (opened by the Glossary action, prefilled with the
   selection):
@@ -188,7 +190,7 @@ Panes:
 │   Term  [enricher            ]     │
 │   Definition [               ]     │
 │                        [ Add ]     │
-│ ≈ Synonym of…                      │
+│ OR: add as a synonym of…           │
 │   EnrichmentWorker   [＋ synonym]   │
 │   Enrichment         [＋ synonym]   │
 │   Entity             [＋ synonym]   │
@@ -200,8 +202,9 @@ Panes:
     characters disables the action with a tooltip saying why.
   - **Similar terms:** up to 5 entries ranked by similarity of the selection to
     each term and synonym (normalized words shared, then prefix, then edit
-    distance), best first. One click adds the selection as that entry's
-    synonym and shows the entry. With an empty glossary this section is absent.
+    distance), best first, under a heading that reads as the other choice:
+    **"OR: add as a synonym of…"** (owner, 2026-11-29). One click adds the
+    selection as that entry's synonym and shows the entry. With an empty glossary this section is absent.
   - If the selection already matches an entry exactly, the pane opens on that
     entry instead (with an "already defined" note), not on Add.
 
@@ -302,17 +305,23 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
 |---|---|---|
 | `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via}`; a human's carries `details.clientId` |
 | `glossary-synonym-added` | human | `entry`, `synonym` |
+| `glossary-synonym-removed` | human | `entry`, `synonym` (owner, 2026-11-29; the agent changes synonyms through `define`, which carries the whole list) |
 | `glossary-deleted` | human or ai | `entry`; ai: `agent` |
-| `glossary-restored` | human | `entry` (Undo of a delete) |
 
 - Fold: the latest `glossary-defined` of an entry sets its term, synonyms,
-  definition and `by`; synonym events add on top of it; a delete hides the entry
-  until a later define or restore. Events for an unknown entry are dropped.
+  definition and `by`; synonym events add or remove on top of it (in event
+  order); a delete hides the entry until a later define. Events for an
+  unknown entry are dropped. No separate restore event (owner, 2026-11-29:
+  "unnecessary for now"): Undo and the agent's restore are a define.
   Deleted entries stay in the event history, so a later history view can list
   and restore them without a format change.
-- **Limits** (my calls; enforced on write and on read): term and synonym 1–100
-  characters, at most 20 synonyms, definition at most 2,000 characters, at most
-  500 live entries. An event over a limit is dropped on read.
+- **Limits** (my calls): term and synonym 1–100 characters, at most 20
+  synonyms, definition at most 2,000 characters, at most 500 live entries.
+  **Refused on write** (owner, 2026-11-29: "so the agent/user knows to be
+  concise"), never truncated: the API answers 400 and MCP `define` returns
+  an error naming the limit and the length sent, and the editor shows the
+  count and disables Save over a limit. **Also checked on read:** an event
+  over a limit is dropped.
 - **Size:** a typical glossary (30 entries × ~300 bytes, a few edits) is about
   15 KiB before gc. It is read only when a review opens and when it changes.
   Measure it when built and add it to the "Measurements" section.
@@ -320,7 +329,8 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
 ## Server and API
 
 - `GET /api/r/<id>/glossary` returns the folded entries; writes are `POST`
-  under the same path (define, synonym, delete, restore) with a `clientId`.
+  under the same path (define, add synonym, remove synonym, delete) with a
+  `clientId`.
 - As of a cutoff and when viewing as someone else the routes answer 404, as
   for agent threads.
 - The browser holds the glossary in one TanStack Query. There is no push
@@ -350,7 +360,8 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
 
 - Normalization and matching: casing, separators, acronyms, digits, plurals,
   longest match, no part-word matches, no overlap.
-- The fold: defines, synonyms, delete and restore, agent → human ownership,
+- The fold: defines, synonyms added and removed, delete and a define after
+  it, agent → human ownership,
   limits, unknown entries dropped.
 - e2e (desktop and phone): select a word → Glossary → add → the word and its
   other spellings underline; hover/tap shows the card; a link in the card moves
