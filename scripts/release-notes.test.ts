@@ -1152,6 +1152,31 @@ describe("against a repository", {
 			);
 		});
 
+		it("details starting like a list, heading or quote stay text; `</details>` in code stays code (CAR-350)", () => {
+			const details = (text: string) =>
+				renderNotesBody(
+					{
+						version: "0.5.0",
+						date: null,
+						none: [],
+						notes: [{ id: "CAR-1", kind: "new", prs: [1], text }],
+					},
+					{ from: null, prs: [], other: [] },
+				).split("\n")[5];
+			expect(details("Summary. - x")).toBe("  \\- x");
+			expect(details("Summary. * x")).toBe("  \\* x");
+			expect(details("Summary. + x")).toBe("  \\+ x");
+			expect(details("Summary. # x")).toBe("  \\# x");
+			expect(details("Summary. > x")).toBe("  &gt; x");
+			// A code span starts no line's HTML block: GitHub shows it as code.
+			expect(details("Summary. Use `</details>` here.")).toBe(
+				"  Use `</details>` here.",
+			);
+			expect(details("Summary. `</details>` first.")).toBe(
+				"  `</details>` first.",
+			);
+		});
+
 		it("puts the version's section on top and keeps the older ones as they are", () => {
 			const old = "# Changelog\n\n## 0.3.0 (2026-11-01)\n\n- Old PR (#50)\n";
 			const once = withChangelogSection(
@@ -3238,6 +3263,24 @@ describe("ci:pr-note, as the workflow runs it (CAR-211)", () => {
 		expect(failed.out).toMatch(
 			/^::error title=Release note::no Linear key .*line to the PR's description\n$/,
 		);
+	});
+
+	it("a long summary: a warning annotation, then the result, and it passes (CAR-350)", {
+		timeout: 30_000,
+	}, () => {
+		const long = `${"Long words ".repeat(9)}end.`;
+		expect(
+			ciPrNote({
+				number: 9,
+				title: "Threads",
+				body: `Release note (new): ${long} Details.`,
+				head: { ref: "threads" },
+				author_association: "MEMBER",
+			}),
+		).toEqual({
+			code: 0,
+			out: "::warning title=Release note::#9's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence\n#9: 1 note(s) in its description\n",
+		});
 	});
 
 	it("keeps a PR's text to one printable annotation line", () => {

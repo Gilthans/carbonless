@@ -968,6 +968,18 @@ function mdNoteText(text: string): string {
 	return parts.map((p, i) => (i % 2 === 1 ? p : mdText(p))).join("`");
 }
 
+/**
+ * Text that starts a markdown paragraph, never a block: a leading list or
+ * heading marker (`- `, `* `, `+ `, `# `, `1. `, `1) `) backslash-escaped,
+ * so it shows as written. A quote's `>` needs none: `mdText` makes it
+ * `&gt;`, which starts no block.
+ */
+function asParagraph(text: string): string {
+	return text.replace(/^([-*+#]|\d+(?=[.)]))/, (m) =>
+		/^\d/.test(m) ? `${m}\\` : `\\${m}`,
+	);
+}
+
 /** A version's changelog body (no heading): its notes by kind, then every PR. */
 export function renderNotesBody(
 	file: ReleaseNotesFile | null,
@@ -999,7 +1011,7 @@ export function renderNotesBody(
 						bullet,
 						"  <details><summary>More</summary>",
 						"",
-						`  ${mdNoteText(rest)}`,
+						`  ${mdNoteText(asParagraph(rest))}`,
 						"",
 						"  </details>",
 						"",

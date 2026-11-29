@@ -159,12 +159,17 @@ export function noneWhyProblems(why: string): string[] {
 	return problems;
 }
 
+// Abbreviations whose dot ends no sentence, even before a capital.
+const ABBREVIATION = /(?:^|[^\p{L}.])(?:e\.g|i\.e|vs|etc|approx|cf)\.$/iu;
+
 /**
  * A note's summary (its first sentence) and its details (the rest): the
- * first `.`, `!` or `?` followed by a space, outside `code`. `rest` is
- * empty for a note of one sentence. What's new shows the summary and the
- * details on expand; the changelog and the GitHub release put the details
- * in a collapsed block under the summary (CAR-350).
+ * first `.`, `!` or `?` followed by a space, outside `code`, where what
+ * follows starts with neither a lowercase letter nor a digit and the dot
+ * doesn't end an abbreviation ("e.g. j and k", "vs. 0.4.0", "etc. Then").
+ * `rest` is empty for a note of one sentence. What's new shows the
+ * summary and the details on expand; the changelog and the GitHub release
+ * put the details in a collapsed block under the summary (CAR-350).
  */
 export function splitNote(text: string): { first: string; rest: string } {
 	let inCode = false;
@@ -177,7 +182,9 @@ export function splitNote(text: string): { first: string; rest: string } {
 			/\s/.test(text[i + 1] ?? "")
 		) {
 			const rest = text.slice(i + 1).trim();
-			if (rest) return { first: text.slice(0, i + 1), rest };
+			if (!rest || /^[\p{Ll}\d]/u.test(rest)) continue;
+			if (c === "." && ABBREVIATION.test(text.slice(0, i + 1))) continue;
+			return { first: text.slice(0, i + 1), rest };
 		}
 	}
 	return { first: text, rest: "" };
