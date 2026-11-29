@@ -216,11 +216,12 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		]);
 		const after = await tickEveryPiece(s, view, since.pieces ?? []);
 		expect(openUnits(answer, after)).toEqual([]);
+		// Done, and the blank still the engine's carry, not a tick (CAR-333).
 		expect(marksOfGrown(after)).toEqual({
 			state: "reviewed",
 			reviewedLines: undefined,
 			crossedLines: undefined,
-			linesCarried: undefined,
+			linesCarried: { from: 1, lines: [[1, 2]] },
 		});
 		expect(after.progress.clusters.reviewed).toBe(
 			after.progress.clusters.total,
@@ -368,5 +369,146 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		const after = await tickEveryPiece(s, view, since.pieces ?? []);
 		expect(grown(after).state).toBe("reviewed");
 		expect(openUnits(answer, after)).toEqual([]);
+	});
+	describe("ticking other lines of a cluster holding a line carry (CAR-333)", () => {
+		/** PS3: PS2 and a file of its own (the grown cluster unchanged), viewed since PS2. */
+		async function toPs3(s: Session, ps2: ReviewView) {
+			const head = push(commitOn(ps2Head(ps2), { "third.txt": "third\n" }));
+			await s.checkHead();
+			for (;;) {
+				const answer = await s.rereview(2, { head });
+				if (!("pending" in answer)) {
+					expect(answer.interdiff).toBe("available");
+					break;
+				}
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			const view = await s.viewHead(head);
+			const since = await s.interdiffHunks(
+				2,
+				view.revision,
+				fileOf(view).index,
+			);
+			return { view, since };
+		}
+		let heads: string[] = [];
+		const ps2Head = (_: ReviewView) => heads.at(-1) ?? "";
+		beforeEach(() => {
+			heads = [];
+		});
+
+		/** PS1 reviewed whole, PS2's grown cluster holding the blank's carry. */
+		async function carriedPs2() {
+			const out = await toPs2(wholeFile, (_, ps1) => {
+				const head = commitOn(ps1, { [PATH]: PS2 });
+				heads.push(head);
+				return head;
+			});
+			expect(grown(out.view).linesCarried).toEqual({
+				from: 1,
+				lines: [[1, 2]],
+			});
+			return out;
+		}
+		const ownedPieces = (view: ReviewView, pieces: readonly SincePiece[]) =>
+			pieces.filter((p) => p.key === grown(view).key && p.owns);
+
+		it("ticking another line keeps the blank carried, in the full diff and on a fresh open", async () => {
+			const { s, view, since } = await carriedPs2();
+			const [first] = ownedPieces(view, since.pieces ?? []);
+			const after = await s.setStates(view.revision, [
+				toggleChange(grown(view), first?.owns ?? []),
+			]);
+			expect(marksOfGrown(after)).toEqual({
+				state: "unreviewed",
+				reviewedLines: [[0, 2]],
+				crossedLines: undefined,
+				linesCarried: { from: 1, lines: [[1, 2]] },
+			});
+			const again = await Session.open(pr.arg, process.cwd());
+			expect(grown(await again.review()).linesCarried).toEqual({
+				from: 1,
+				lines: [[1, 2]],
+			});
+		});
+
+		it("the next push carries the lines the reviewer ticked, never the blank: the since view gives it a box", async () => {
+			const { s, view, since } = await carriedPs2();
+			const done = await tickEveryPiece(s, view, since.pieces ?? []);
+			expect(grown(done).state).toBe("reviewed");
+			const ps3 = await toPs3(s, done);
+			// The cluster is no whole carry: its ticked lines carry, the blank is to read.
+			expect(grown(ps3.view).carried).toBeUndefined();
+			expect(marksOfGrown(ps3.view)).toEqual({
+				state: "unreviewed",
+				reviewedLines: [
+					[0, 1],
+					[2, 4],
+				],
+				crossedLines: undefined,
+				linesCarried: {
+					from: 2,
+					lines: [
+						[0, 1],
+						[2, 4],
+					],
+				},
+			});
+			// The since view (PS3 since PS2) shows the blank as a piece of its own.
+			const blank = (ps3.since.pieces ?? []).filter(
+				(p) => p.key === grown(ps3.view).key && p.owns,
+			);
+			expect(blank.map((p) => p.owns)).toEqual([[[1, 2]]]);
+		});
+
+		it("the whole-cluster box confirms the blank as the reviewer's: the next push carries the cluster whole", async () => {
+			const { s, view } = await carriedPs2();
+			const done = await s.setStates(view.revision, [
+				toggleChange(grown(view)),
+			]);
+			expect(marksOfGrown(done)).toEqual({
+				state: "reviewed",
+				reviewedLines: undefined,
+				crossedLines: undefined,
+				linesCarried: undefined,
+			});
+			const ps3 = await toPs3(s, done);
+			expect(grown(ps3.view)).toMatchObject({
+				state: "reviewed",
+				carried: { from: 2 },
+			});
+		});
+
+		it("unticking the blank makes it unreviewed; ticking it again makes it the reviewer's, and it carries", async () => {
+			const { s, view, since } = await carriedPs2();
+			const done = await tickEveryPiece(s, view, since.pieces ?? []);
+			const blank: [number, number][] = [[1, 2]];
+			const unticked = await s.setStates(done.revision, [
+				toggleChange(grown(done), blank),
+			]);
+			expect(marksOfGrown(unticked)).toEqual({
+				state: "unreviewed",
+				reviewedLines: [
+					[0, 1],
+					[2, 4],
+				],
+				crossedLines: undefined,
+				linesCarried: undefined,
+			});
+			const ticked = await s.setStates(unticked.revision, [
+				toggleChange(grown(unticked), blank),
+			]);
+			expect(marksOfGrown(ticked)).toEqual({
+				state: "reviewed",
+				reviewedLines: undefined,
+				crossedLines: undefined,
+				linesCarried: undefined,
+			});
+			const ps3 = await toPs3(s, ticked);
+			expect(grown(ps3.view)).toMatchObject({
+				state: "reviewed",
+				carried: { from: 2 },
+			});
+		});
 	});
 });

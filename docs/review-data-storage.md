@@ -514,10 +514,16 @@ The earlier marks are read through the coverage join, by hand only
 (`humanMarksOf`: a mark still the engine's, a cluster's or lines', carries
 no further, as with `carried`). A hand mark of part of the cluster (a
 since piece's tick) writes the cluster's whole set of marks, carried lines
-included, so it **adopts** them: from then on they are the reviewer's own
-marks, and they carry on to a later patch set like any hand mark (each hop
-is a line unchanged since a line marked by hand, so content-equivalent).
-Only the "N carried" chip goes with that. A line with no counterpart, or one whose
+included, but **doesn't adopt** them (CAR-333): the fold keeps a carried
+line carried while the new marks hold it the way it was carried (see
+`lines-state` below), so ticking other lines leaves the "N carried" chip
+and the carry stops at this patch set. Only a line the reviewer changes
+(unticks, crosses off, or ticks again after unticking) becomes their own
+mark, and so does every line under the whole-cluster box (a whole
+`cluster-state`, an explicit confirm). Their own lines beside the carried
+ones carry on to a later patch set like any hand mark (`humanMarksOf`
+and the fold's guard read a mixed cluster line by line, `marks −
+linesCarried`). A line with no counterpart, or one whose
 counterpart wasn't marked, gets nothing (principle 2): an **orphan**
 (CAR-216, `orphanLines`). The since view shows it at its place as the
 change it is (an added line at its new number, a removed base line with
@@ -545,7 +551,16 @@ event only from the patch set its target follows (`since`), and, as with
 lines (each only when non-empty). The whole cluster's marks, every time:
 no merging with earlier ones. When the marks cover every line one way, the
 writer writes the whole mark (`cluster-state` `reviewed` or `crossed-off`)
-instead. It is a new event type, not a field of `cluster-state`: a reader
+instead, unless lines the engine carried into the cluster stay marked as
+they were carried (`keptCarry`): then it stays line marks, so the carried
+lines stay the engine's (CAR-333). In the fold, the reset puts the
+cluster's carried lines aside by state (as marked just before it), and
+each `lines-state` after it keeps `linesCarried` = those of its lines
+still marked that way; a whole `cluster-state`, or any other entry set on
+the cluster, drops them. Nothing stored changes: the same events, read
+with more care. An older crb folds them as before (the carried lines as
+the reviewer's: no worse than it was), and reads a cluster left as line
+marks covering it as reviewed, carried line by line, never whole. It is a new event type, not a field of `cluster-state`: a reader
 that predates it skips it, and with the reset in front it sees the cluster
 **unreviewed**, never more reviewed than the reviewer marked (GitDB 8:
 fails closed, so no version bump). The fold applies a `lines-state` only to
@@ -1157,7 +1172,8 @@ read forever, would spread the old cut through every reader of states.
    in order, a human `cluster-state` sets its cluster's entry in the patch
    set on its snapshot id (none: ignored), a human `lines-state` marks its
    lines of a cluster that holds no whole mark (reviewed lines and crossed
-   lines, each taking its lines from the other), a human `since-lines-state`
+   lines, each taking its lines from the other; lines the engine carried
+   stay carried while marked as they were: "`lines-state`" above), a human `since-lines-state`
    replaces the patch set's mark on since-only pieces of its (since, path),
    a `carried` entry sets the `to`
    patch set's entry as `{ state, carried: { from, rule } }`, a
@@ -1165,8 +1181,9 @@ read forever, would spread the old cut through every reader of states.
    hunk's mark ("Split carries"), a `lines-carried` entry marks its `lines`
    of a cluster that holds nothing but line carries, as `{ state:
    unreviewed, lines, crossed, linesCarried: { from, lines } }`, only when
-   its source cluster holds a human mark (not carried, whole or by lines)
-   covering `fromLines` in that state (the carried guard, by line), and a
+   its source cluster holds a human mark (not carried, whole or by lines,
+   its own lines beside a line carry counting: CAR-333) covering
+   `fromLines` in that state (the carried guard, by line), and a
    human `thread-placed` is kept for reading as a move ("Thread moves").
    For
    each `(patch set, cluster)`, the last event wins, so a human mark after a

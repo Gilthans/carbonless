@@ -1,5 +1,6 @@
 import {
 	contains,
+	intersect,
 	type LineRanges,
 	size,
 	subtract,
@@ -73,15 +74,18 @@ export interface ProgressState {
  * `cluster-state` sets the cluster's entry in the patch set on its
  * snapshot id (none: ignored); a human `lines-state` marks its lines of
  * an unreviewed cluster reviewed or crossed off, and a later
- * `cluster-state` replaces them all; a human `since-lines-state` replaces
+ * `cluster-state` replaces them all, except that lines the engine carried
+ * stay carried through a reset and the `lines-state` after it while those
+ * mark them the same way (CAR-333: only lines the reviewer changes, or
+ * the whole-cluster box, become theirs); a human `since-lines-state` replaces
  * the patch set's mark on since-only pieces of its (since, path); a
  * `carried` entry sets the target's entry
  * only when, at that moment, its source cluster in `from` holds a human
  * state equal to it (CLAUDE.md principle 2: anything else leaves the
  * target unreviewed); a `lines-carried` entry marks its lines of a target
  * cluster holding nothing but line carries, only when its source cluster
- * holds a human mark (not carried) covering its `fromLines` in that state
- * (CAR-195); a `split-carried` entry fills a piece of a split
+ * holds a human mark (not carried; beside a line carry, its own lines)
+ * covering its `fromLines` in that state (CAR-195, CAR-333); a `split-carried` entry fills a piece of a split
  * hunk that holds nothing yet with the hunk's mark (whole, or the lines it
  * names), only when the hunk's key holds that mark at that moment, a
  * carried one staying carried (a whole carry as `carried`, lines the
@@ -132,6 +136,14 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 		sinceMarks.set(record.revision, []);
 	}
 
+	// A line carry a reset put aside (CAR-333), by patch set and cluster:
+	// the carried lines as they were marked just before the reset, which
+	// stay carried as far as the lines-state that follow mark them the
+	// same way. Any other entry set on the cluster drops it.
+	const held = new Map<string, Held>();
+	const heldKey = (revision: string, cluster: string) =>
+		`${revision}\u0000${cluster}`;
+
 	for (const e of ordered) {
 		switch (e.type) {
 			case "cluster-state": {
@@ -139,6 +151,17 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 				if (e.by !== "human") break;
 				const states = statesByRevision.get(e.patchset);
 				if (!states) break;
+				const at = heldKey(e.patchset, e.cluster);
+				held.delete(at);
+				// The writer resets a cluster to unreviewed before its lines
+				// (marking part of it): the lines the engine carried, as they
+				// are marked now, wait for them. A whole mark (the box) makes
+				// everything the reviewer's own.
+				const prior = states.get(e.cluster);
+				if (e.state === "unreviewed" && prior?.linesCarried) {
+					const carry = heldOf(prior, prior.linesCarried);
+					if (carry) held.set(at, carry);
+				}
 				states.set(
 					e.cluster,
 					e.reason !== undefined
@@ -168,10 +191,25 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 								lines: subtract(reviewed, e.lines),
 								crossed: union(crossed, e.lines),
 							};
+				// Carried lines stay carried while marked as they were (from
+				// the reset before, else as the entry holds them); the lines
+				// this marks otherwise become the reviewer's own (CAR-333).
+				const carry =
+					held.get(heldKey(e.patchset, e.cluster)) ??
+					(prior?.linesCarried ? heldOf(prior, prior.linesCarried) : undefined);
+				const kept = carry
+					? union(
+							intersect(carry.reviewed, next.lines),
+							intersect(carry.crossed, next.crossed),
+						)
+					: [];
 				states.set(e.cluster, {
 					state: "unreviewed",
 					...(next.lines.length > 0 ? { lines: next.lines } : {}),
 					...(next.crossed.length > 0 ? { crossed: next.crossed } : {}),
+					...(carry && kept.length > 0
+						? { linesCarried: { from: carry.from, lines: kept } }
+						: {}),
 				});
 				break;
 			}
@@ -215,6 +253,7 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 					) {
 						continue;
 					}
+					held.delete(heldKey(to.revision, entry.key));
 					target.set(entry.key, {
 						state: origin.state,
 						...(origin.reason !== undefined ? { reason: origin.reason } : {}),
@@ -239,23 +278,17 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 					if (size(entry.lines) !== size(entry.fromLines)) continue;
 					const origin = source.get(entry.fromKey);
 					// Only a human mark carries (principle 2): one the engine
-					// carried, or a mark that doesn't hold every line, leaves the
-					// target alone.
-					if (
-						!origin ||
-						origin.carried !== undefined ||
-						origin.linesCarried !== undefined
-					) {
-						continue;
-					}
+					// carried (the cluster's, or those lines'), or a mark that
+					// doesn't hold every line, leaves the target alone. The
+					// reviewer's own lines beside line carries do (CAR-333).
+					if (!origin || origin.carried !== undefined) continue;
+					const own = subtract(
+						(entry.state === "reviewed" ? origin.lines : origin.crossed) ?? [],
+						origin.linesCarried?.lines ?? [],
+					);
 					const holds =
 						origin.state === entry.state ||
-						(origin.state === "unreviewed" &&
-							contains(
-								(entry.state === "reviewed" ? origin.lines : origin.crossed) ??
-									[],
-								entry.fromLines,
-							));
+						(origin.state === "unreviewed" && contains(own, entry.fromLines));
 					if (!holds) continue;
 					// Only into a cluster that holds nothing but line carries.
 					const prior = target.get(entry.key);
@@ -283,6 +316,7 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 									lines: reviewed,
 									crossed: union(crossed, subtract(entry.lines, reviewed)),
 								};
+					held.delete(heldKey(to.revision, entry.key));
 					target.set(entry.key, {
 						state: "unreviewed",
 						...(next.lines.length > 0 ? { lines: next.lines } : {}),
@@ -315,6 +349,7 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 							...(origin.reason !== undefined ? { reason: origin.reason } : {}),
 							...(origin.carried ? { carried: origin.carried } : {}),
 						});
+						held.delete(heldKey(e.patchset, entry.key));
 						filled.add(entry.key);
 						continue;
 					}
@@ -336,6 +371,7 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 						// next read's split carry writes it again, by lines.
 						if (carried) continue;
 						states.set(entry.key, { state: entry.state });
+						held.delete(heldKey(e.patchset, entry.key));
 						filled.add(entry.key);
 						continue;
 					}
@@ -365,6 +401,7 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 						...(next.crossed.length > 0 ? { crossed: next.crossed } : {}),
 						...(tagged ? { linesCarried: tagged } : {}),
 					});
+					held.delete(heldKey(e.patchset, entry.key));
 					filled.add(entry.key);
 				}
 				break;
@@ -387,6 +424,25 @@ export function foldProgress(events: CrbEvent[]): ProgressState {
 		sinceMarks,
 		placed,
 	};
+}
+
+/** A line carry a reset put aside: its lines by the state they were carried in. */
+interface Held {
+	from: number;
+	reviewed: LineRanges;
+	crossed: LineRanges;
+}
+
+/** An entry's carried lines as it marks them, or undefined when none is. */
+function heldOf(
+	entry: StateEntry,
+	carry: NonNullable<StateEntry["linesCarried"]>,
+): Held | undefined {
+	const reviewed = intersect(carry.lines, entry.lines ?? []);
+	const crossed = intersect(carry.lines, entry.crossed ?? []);
+	return reviewed.length > 0 || crossed.length > 0
+		? { from: carry.from, reviewed, crossed }
+		: undefined;
 }
 
 function compare(a: string, b: string): number {

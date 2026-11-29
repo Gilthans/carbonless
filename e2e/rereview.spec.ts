@@ -3267,6 +3267,43 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	await expect(progress(page)).toContainText("1 / 4 clusters reviewed");
 });
 
+test("ticking the shown pieces of a grown cluster keeps the blank's carry: the full diff still says 1 carried, done or not (CAR-333)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "review");
+	const all = boxes(since);
+	await all.nth(0).click();
+	await expect(all.nth(0)).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Another line ticked: the blank is still the engine's carry, not a tick.
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await expect(boxes(full)).toHaveAttribute("aria-checked", "mixed");
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	await toSince(page);
+	for (let i = 1; i < 3; i++) await all.nth(i).click();
+	await expect(
+		since.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	// The last unread line ticked: reviewed, and the blank still carried.
+	await toFullDiff(page);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	await expect(blankRow(full)).toHaveAttribute("data-reviewed", "true");
+	// A reload reads the same from the stored marks.
+	await page.reload();
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(full.getByTestId("lines-carried")).toHaveText(
+		"1 carried",
+		GIT_WAIT,
+	);
+});
+
 test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking the shown pieces finishes the file (CAR-195)", async ({
 	page,
 	pr,

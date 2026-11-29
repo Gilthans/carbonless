@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { fromIndexes } from "./lineRanges";
+import { fromIndexes, type LineRanges } from "./lineRanges";
 import { blockOfLine, markdownBlocks } from "./markdownBlocks";
 import type { SincePiece } from "./pieces";
 import {
@@ -9,6 +9,7 @@ import {
 	crossOffChange,
 	cutRunsAtBlocks,
 	fitRanges,
+	keptCarry,
 	lineIndex,
 	lineRuns,
 	partlyMarked,
@@ -290,6 +291,80 @@ describe("pieces of a cluster", () => {
 		expect(changeFor(cluster, [])).toEqual({
 			key: cluster.key,
 			state: "unreviewed",
+		});
+	});
+
+	describe("lines the engine carried into it (CAR-333)", () => {
+		// Lines 0–3 carried reviewed, 10 crossed off by hand; the rest unread.
+		const carried = view({
+			reviewedLines: [[0, 4]],
+			crossedLines: [[10, 11]],
+			linesCarried: { from: 1, lines: [[0, 4]] },
+		});
+
+		it("keptCarry: a carried line stays carried only while marked as it was", () => {
+			const before = { reviewed: [[0, 4]] as LineRanges, crossed: [] };
+			expect(
+				keptCarry([[0, 4]], before, { reviewed: [[0, 6]], crossed: [] }),
+			).toEqual([[0, 4]]);
+			// Unticked (line 1), crossed off (line 2): theirs now.
+			expect(
+				keptCarry([[0, 4]], before, {
+					reviewed: [
+						[0, 1],
+						[3, 4],
+					],
+					crossed: [[2, 3]],
+				}),
+			).toEqual([
+				[0, 1],
+				[3, 4],
+			]);
+		});
+
+		it("ticking the last unread lines keeps the change by lines, not a whole reviewed", () => {
+			const all = view({
+				reviewedLines: [[0, 11]],
+				linesCarried: { from: 1, lines: [[0, 4]] },
+			});
+			expect(toggleChange(all, [[11, 12]])).toEqual({
+				key: cluster.key,
+				state: "unreviewed",
+				reviewedLines: [[0, 12]],
+			});
+			// Crossing off the last ones too.
+			expect(
+				crossOffChange(
+					view({
+						crossedLines: [[0, 11]],
+						linesCarried: { from: 1, lines: [[0, 4]] },
+					}),
+					[[11, 12]],
+				),
+			).toEqual({
+				key: cluster.key,
+				state: "unreviewed",
+				crossedLines: [[0, 12]],
+			});
+		});
+
+		it("collapses to a whole mark once no carried line stays carried", () => {
+			// The carried lines crossed off by hand: nothing carried is left.
+			expect(changeFor(carried, [], [[0, 12]])).toEqual({
+				key: cluster.key,
+				state: "crossed-off",
+			});
+			// No carry at all: as before.
+			expect(
+				toggleChange(view({ reviewedLines: [[0, 11]] }), [[11, 12]]),
+			).toEqual({ key: cluster.key, state: "reviewed" });
+		});
+
+		it("the whole-cluster box confirms it: a whole reviewed", () => {
+			expect(toggleChange(carried)).toEqual({
+				key: cluster.key,
+				state: "reviewed",
+			});
 		});
 	});
 
