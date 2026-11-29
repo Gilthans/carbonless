@@ -302,6 +302,60 @@ describe("AcpAgent", () => {
 		expect(agent.alive).toBe(true);
 	});
 
+	// Each kind of secret the runner masks (CAR-346): a config env value,
+	// crb's key raw and URL-encoded, the spawn's own secret.
+	const KEY = "crb+key/0123456789=";
+	const SECRETS = {
+		env: "sk-ant-api03-abcdefgh",
+		key: KEY,
+		encoded: encodeURIComponent(KEY),
+		spawn: "Zm9vYmFyYmF6cXV4LXNwYXduLXNlY3JldC0wMTIzNDU2",
+	};
+	const CUTS = {
+		CSI: "\u001b[0m",
+		OSC: "\u001b]8;;\u0007",
+		ZWSP: "\u200b",
+		NUL: "\u0000",
+	};
+	const split = (cut: string) =>
+		Object.entries(SECRETS)
+			.map(([name, v]) => `${name}=${v.slice(0, 6)}${cut}${v.slice(6)}`)
+			.join(" ");
+	const leaks = (text: string) =>
+		Object.values(SECRETS).filter((v) =>
+			[v.slice(0, 6), v.slice(6)].some((part) => text.includes(part)),
+		);
+
+	for (const [name, cut] of Object.entries(CUTS)) {
+		it(`a turn error masks a secret split by ${name} (CAR-346)`, async () => {
+			scenario({ answers: [{ text: "", stop: "error", error: split(cut) }] });
+			const { agent } = await spawn({ secrets: Object.values(SECRETS) });
+			const reply = await agent.prompt(text("go"));
+			expect(reply.error).toBe(
+				`Internal error: ${Object.keys(SECRETS)
+					.map((k) => `${k}=${AGENT_ENV_MASK}`)
+					.join(" ")}`,
+			);
+			expect(leaks(reply.error ?? "")).toEqual([]);
+		});
+
+		it(`a protocol error masks a secret split by ${name} (CAR-346)`, async () => {
+			scenario({ sessionNewError: split(cut) });
+			const failure = await AcpAgent.spawn(
+				options({ secrets: Object.values(SECRETS) }),
+			).catch((e: unknown) => e);
+			expect(failure).toBeInstanceOf(AgentStartError);
+			expect(failure).toMatchObject({ reason: "protocol" });
+			const message = (failure as AgentStartError).message;
+			expect(message).toContain(
+				Object.keys(SECRETS)
+					.map((k) => `${k}=${AGENT_ENV_MASK}`)
+					.join(" "),
+			);
+			expect(leaks(message)).toEqual([]);
+		});
+	}
+
 	it('an agent that names itself "" is known by its command\'s name', async () => {
 		scenario({ agent: { name: "", version: "2.0.0" } });
 		const { agent } = await spawn({
