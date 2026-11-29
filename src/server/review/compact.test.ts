@@ -15,6 +15,7 @@ import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
 import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
 import { foldProgress } from "./fold.js";
+import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import { listReviews, ReviewService } from "./reviews.js";
 
@@ -347,6 +348,21 @@ describe("compactReview", () => {
 		const c = compactReview(store, id, "dan");
 		expect(c).not.toBe(a);
 		expect((await c).compacted).toEqual([]);
+	});
+
+	it("says the clone's refs changed, and a warm store's next read sees the rewrite (CAR-326)", async () => {
+		const id = await seedReview(5);
+		const dan = progressRef(id, "dan");
+		// Warm: the clone's cat-file has read the tip already.
+		const before = await store.tip(dan);
+		const stamp = await refStamp(repo);
+		const result = await compactReview(store, id, "dan");
+		const to = result.compacted.find((c) => c.ref === dan)?.to;
+		expect(to).toBeDefined();
+		expect(to).not.toBe(before);
+		expect(await refStamp(repo)).not.toBe(stamp);
+		expect(await store.tip(dan)).toBe(to);
+		expect(await new RefStore(repo).tip(dan)).toBe(to);
 	});
 
 	it("keeps a write that lands while it compacts (compare-and-swap, then again)", async () => {
