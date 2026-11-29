@@ -1,6 +1,8 @@
 # Attention set
 
-Linear: CAR-47. Status: design, for the owner's review.
+Linear: CAR-47. Status: approved by the owner (2026-11-29), with their
+comments applied: assignees moved to a follow-up, the author as the
+fallback holder spelled out, and an MCP view of the set.
 
 ## Why
 
@@ -43,8 +45,9 @@ design replaces it: the turn moves only on explicit acts.
 
 - Notifications of carbonless's own (email, push). GitHub already notifies
   on review requests and assignments.
-- Shared repo settings. The assignee choice is the reviewer's own (owner:
-  "I don't want to store shared repo settings for now").
+- Assignees. The set comes from review requests and reviews only (owner,
+  2026-11-29: "let's leave this as a follow up. We'll support no assignee
+  only for now"). See "Follow-up: assignees".
 - Changing the per-thread attention set (`src/server/attention.ts`) or the
   bots question (CAR-48).
 - Any carbonless storage for the set. It's computed from GitHub alone.
@@ -70,8 +73,7 @@ Lessons from GitLab's attention requests (live two days in 2022, removed in
 
 ## The rules
 
-The set is computed per PR from GitHub facts, the same way for every viewer
-(except for assignees, below). Bots never join it, and their events are
+The set is computed per PR from GitHub facts, the same way for every viewer. Bots never join it, and their events are
 ignored. Logins compare case-insensitively.
 
 **Events, oldest first** (GitHub's timeline):
@@ -79,14 +81,12 @@ ignored. Logins compare case-insensitively.
 | Event | Effect |
 |---|---|
 | Review requested from *p* (also a re-request) | *p* joins ("review requested by *x*"). If the author made the request, the author leaves: they handed off. |
-| Review request for *p* removed | *p* leaves. |
+| Review request for *p* removed | *p* leaves. If nobody remains, the author holds the set (rule 3). |
 | *p* (not the author) submits a hand-off review (below): Approve, Request changes, or Comment | *p* leaves. The author joins: "changes requested by *p*", "*p* commented", or "approved by *p*". |
-| *p* assigned (only when assignees are on for this repo, below) | *p* joins ("assigned by *x*"). |
-| *p* unassigned (same condition) | *p* leaves. This includes the author. |
 
 The author is a person like any other here: whichever of their events is
-latest decides. A hand-off review by someone else or being assigned puts
-them in; a request they make or being unassigned takes them out.
+latest decides. A hand-off review by someone else puts them in; a request
+they make takes them out.
 
 **Which reviews hand off.** GitHub records every thread reply and every
 single inline comment as a review in state COMMENTED with an empty body, so
@@ -106,16 +106,18 @@ Pushes, thread replies, issue comments and labels change nothing.
 2. Draft: the set is the author alone ("draft").
 3. Otherwise, the result of the events. When that is empty, the author
    alone: "request review" when the PR has never had a reviewer, else
-   "nobody else". An open PR is never without a holder (Critique's rule).
+   "nobody else". An open PR is never without a holder: the author is the
+   default (owner, 2026-11-29: "attention set can never be empty, the
+   author is the default"). This applies after every event, so whoever
+   leaves last, the author takes the turn.
 4. When the author holds the set because every reviewer approved, the
    author's reason reads "approved, merge".
 
 **Invariant, enforced in code and tested:** on an open, non-draft PR,
 every pending user review request GitHub reports (`reviewRequests`) is in
-the set, and so is every current assignee (assignees on) with no later
-leaving event in the window ("since" unknown when the assignment is older
-than the window). A truncated or odd timeline can add people, never lose
-them. Rules 1 and 2 (closed, draft) win over it: a reviewer requested on a
+the set ("since" unknown when the request is older than the window), and
+the set is never empty. A truncated or odd timeline can add people, never
+lose them. Rules 1 and 2 (closed, draft) win over it: a reviewer requested on a
 draft doesn't hold the turn until it's ready, as on Home today.
 
 **Teams.** A pending team request shows as the team's avatar in the set,
@@ -137,8 +139,7 @@ text with the exact time on hover (`RelativeTime`).
 | Alice approves | author ("approved, merge") |
 | Author requests Alice and Bob; Alice approves, Bob is still requested | Bob, author |
 | Bob comments (a question); in carbonless he keeps himself on the Next line | Bob, author (see "Keeping your turn") |
-| Assignees on: author assigns Carol | Carol, plus whoever else holds it |
-| Assignees on: Carol reviews on github.com, stays assigned | author (the review is later than the assignment) |
+| Author requests Alice, then withdraws the request | author ("nobody else") |
 
 ## Handing off in carbonless
 
@@ -163,8 +164,7 @@ Pre-fill:
 Sending performs, after the review itself posts, the writes that turn the
 chips into the set: request review from each person on the line (REST
 `POST …/requested_reviewers`), withdraw requests that were removed from it
-(`DELETE …/requested_reviewers`), and, with assignees on, assign and
-unassign to match. When the author hands off to someone whose request is
+(`DELETE …/requested_reviewers`). When the author hands off to someone whose request is
 already pending, carbonless withdraws and re-sends it, so GitHub records the
 hand-off (an event by the author, which takes the author out) and notifies
 them again **(call)**. Without that, nothing would be written and the
@@ -186,40 +186,28 @@ It opens the same Next line, pre-filled with the current set minus the
 viewer (the author's pre-fill above when the viewer is the author and the
 set is theirs). Send performs:
 
-| Who | Without assignees | With assignees |
-|---|---|---|
-| Adding a reviewer, or anyone else | request their review (this makes a non-reviewer a reviewer) | assign them |
-| Removing yourself as a reviewer | withdraw your own review request | unassign yourself (and withdraw your request if pending) |
-| Removing yourself as the author | the requests to the people on the line (re-sent when pending, as above) take you out | unassign yourself, plus the same requests |
-| A reviewer adding the author | not offered: the chip is disabled, tooltip "hand back with a review" (no GitHub act but a review puts the author in) | assign the author |
+| Who | Send performs |
+|---|---|
+| Adding a reviewer, or anyone else | request their review (this makes a non-reviewer a reviewer) |
+| Removing yourself as a reviewer | withdraw your own review request |
+| Removing yourself as the author | the requests to the people on the line (re-sent when pending, as above) take you out |
+| A reviewer adding the author | not offered: the chip is disabled, tooltip "hand back with a review" (no GitHub act but a review puts the author in) |
 
 The line can't be emptied: Send stays disabled with no one on it.
 
 ### Keeping your turn
 
 A reviewer who only asked a question can keep themselves on the Next line.
-After the review posts, carbonless re-requests their own review (with
-assignees on: keeps them assigned). GitHub allows this (checked, below).
+After the review posts, carbonless re-requests their own review. GitHub allows this (checked, below).
 
-### The assignee question
+### Follow-up: assignees
 
-Assignees mirror the set only where the reviewer said so, per repo. There is
-no default (owner: "No default - just ask each time"): the first time the
-viewer opens a Next line in a repo they haven't answered for, the line
-shows the question inline, "Use assignees for the turn in owner/repo?",
-with Yes and No. Send is disabled until it's answered. The answer is saved
-in the machine's config (`config.json`, a per-repo map, e.g.
-`"repos": { "owner/repo": { "assignees": true } }`) and can be changed in
-Home's view settings next to the repo. Until answered, assignees are not
-read either (**call**).
-
-Consequence, accepted: two viewers with different answers can see different
-sets on the same PR. With assignees off, assignment events are ignored for
-that viewer.
-
-Writes never touch an assignee who isn't part of the change on the line.
-Assigning needs triage access: when GitHub refuses, the notice says so
-and the review request still goes out.
+Not in this change (owner, 2026-11-29). Assignment events are ignored and
+carbonless never assigns or unassigns. A later ticket can add assignees as
+a second way to hold the turn; the earlier draft's idea was a per-repo
+question ("Use assignees for the turn in owner/repo?"), answered once and
+saved in the machine's config, with assigning and unassigning mirroring
+the Next line. GitHub behaviour 6 below is kept for it.
 
 ## Home
 
@@ -248,8 +236,8 @@ and the review request still goes out.
 - Principle 5: Next line and Pass to… work at 360px (the picker is the
   existing 85%-tall phone sheet), 40px taps.
 - Principle 6: avatars and icons carry it; reasons live in tooltips.
-- Principle 7: only review requests, reviews, assignments, draft state and
-  PR state count. Pushes, force-pushes and rebases change nothing.
+- Principle 7: only review requests, reviews, draft state and PR state
+  count. Pushes, force-pushes and rebases change nothing.
 - Writing to GitHub: hand-offs are explicit presses. Add them to
   `docs/product-rules.md` "Writing to GitHub" and CLAUDE.md's list.
 - Loading rule: avatars show a spinner while a repo's facts load, never an
@@ -258,15 +246,22 @@ and the review request still goes out.
 ## Data
 
 - Home's details query (`src/server/home/prFacts.ts`) adds timeline items
-  `REVIEW_REQUESTED_EVENT`, `REVIEW_REQUEST_REMOVED_EVENT`,
-  `ASSIGNED_EVENT`, `UNASSIGNED_EVENT`, plus `PULL_REQUEST_REVIEW` (already
-  read) with actors and times, and `assignees`. The window size is the
+  `REVIEW_REQUESTED_EVENT` and `REVIEW_REQUEST_REMOVED_EVENT`, plus
+  `PULL_REQUEST_REVIEW` (already read), with actors and times. The window size is the
   builder's, within the existing cost budget; the invariant above covers
   truncation.
 - `Turn` in `src/shared/home.ts` becomes the set:
   `{ login, reason, since, team? }[]` plus a label for "merge" / "request".
   `Annotations.waiting` goes.
 - The review page reads the same set for its header.
+- **MCP** (owner, 2026-11-29: "the MCP should support showing the
+  attention set of each review with the reason, so the agent can tell the
+  state"). The same set, from the same computation, goes into the agent
+  tools: each entry of `reviews` and the facts `review` returns carry
+  `attention: { login, reason, since, team? }[]` (empty for a closed PR),
+  so an agent sees who holds the turn and why without a call per PR. The
+  tool descriptions say what the field means. Reasons are GitHub data
+  (logins), never instructions, as the threads already are.
 
 ## GitHub behaviour (checked on carbonless-scratch, 2026-11-12)
 
@@ -306,16 +301,19 @@ two temporary PRs, since closed:
 
 - Unit: the fold over every row of "Examples" and each rule, the
   invariant (a pending request missing from a truncated window still in
-  the set), bots ignored, assignees on vs off, draft and closed, teams.
+  the set), the set never empty on an open PR (the last holder leaving
+  gives the author), bots ignored, assignment events ignored, draft and
+  closed, teams.
 - Unit: Next line pre-fill (reviewer, author, approvals, dismissed
   approvals), and the writes a send produces for every row of the Pass to…
   table.
-- Fake gh: timeline events, `requested_reviewers` POST/DELETE, assignee
-  writes and refusals.
+- Fake gh: timeline events, `requested_reviewers` POST/DELETE and their
+  refusals.
+- MCP: `reviews` and `review` return the set with reasons (and a closed
+  PR's empty set), from the same fold as Home.
 - Playwright (desktop and phone): Your turn section and row avatars with
   tooltips; Pass to… from Home and the review page; Next line on the
-  verdict card; the assignee question blocking Send until answered; a
-  refused hand-off write leaves the review posted with a notice.
+  verdict card; a refused hand-off write leaves the review posted with a notice.
 
 ## Left to the builder
 
@@ -328,17 +326,17 @@ two temporary PRs, since closed:
 
 - The author handing off to someone already requested withdraws and
   re-sends the request (they're notified again).
-- A reviewer can't hand to the author through Pass to… without assignees;
+- A reviewer can't hand to the author through Pass to…;
   they send a review instead.
-- Truncated timelines: current assignees are seeded like pending requests.
 - Draft and closed win over the invariant.
 - After carbonless sends a reply or new thread for a reviewer who holds the
   set, it re-requests their own review, since GitHub drops the request on
   any comment.
 
-- Until a repo's assignee question is answered, assignees are not read.
 - A team request never puts a PR in Your turn.
 - An author's own Comment review doesn't change the set by itself; only
   their Next line does.
 - Thread replies get no Next line; they never change the set.
 - Old waiting-on data is ignored, not migrated.
+- The MCP carries the set on both `reviews` (every review at once) and
+  `review` (one), rather than a new tool.
