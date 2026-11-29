@@ -465,6 +465,9 @@ function matchWith(
 				s.key === (b[i] as Side).key && s.context === (b[i] as Side).context,
 		);
 	if (!same && a.length * b.length > SPLIT_CELLS) {
+		// In the interdiff's matching an added orphan (context there) is
+		// still a change run to lineRuns: harmless, that run pairs nothing
+		// (its removed orphans are dropped).
 		for (const run of lineRuns(lines)) {
 			if (run.change) matchChanges(run.lines, twins);
 		}
