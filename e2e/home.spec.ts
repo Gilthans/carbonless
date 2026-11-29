@@ -65,6 +65,8 @@ async function setup(
 						number: 1,
 						title: "Snooze PRs from the inbox",
 						author: VIEWER,
+						// Bob's turn: it stays in Mine (CAR-47).
+						requested: ["bob"],
 						checks: "SUCCESS",
 						updatedAt: iso(5),
 					}),
@@ -73,7 +75,15 @@ async function setup(
 						number: 2,
 						title: "Rate-limit gh polling per repo",
 						author: "alice",
-						requested: [VIEWER],
+						// The viewer reviewed, handing it back: Reviewing, alice's turn.
+						reviews: [
+							{
+								login: VIEWER,
+								state: "COMMENTED",
+								body: "Looks close",
+								at: iso(12),
+							},
+						],
 						checks: "FAILURE",
 						threads: { unresolved: 2 },
 						updatedAt: iso(10),
@@ -121,7 +131,16 @@ async function setup(
 						title:
 							"Add widget cache with a rather long title: WidgetCacheInvalidationAcrossEveryRegionAndTenant",
 						author: "alice",
-						requested: [VIEWER, "bob", "carol"],
+						// The viewer asked for changes; bob and carol still asked:
+						// three hold its turn, none of them the viewer (Reviewing).
+						requested: ["bob", "carol"],
+						reviews: [
+							{
+								login: VIEWER,
+								state: "CHANGES_REQUESTED",
+								at: iso(60 * 24 * 300),
+							},
+						],
 						checks: "PENDING",
 						decision: "CHANGES_REQUESTED",
 						threads: { unresolved: 123 },
@@ -1191,6 +1210,8 @@ test("a repo's first read shows its rows as batches land, newest first: the chip
 					number: n,
 					title: `Older change ${n}`,
 					author: VIEWER,
+					// Someone else's turn: they stay in Mine (CAR-47).
+					requested: ["bob"],
 					updatedAt: iso(60 * 24 + n),
 				}),
 			),
@@ -1271,193 +1292,92 @@ test("a snooze moves the row behind its footer, Wake up brings it back, and acti
 	).toBeVisible();
 });
 
-test("waiting on someone hides the row until they act; a note shows on the row", async ({
+test("Your turn holds the PR the viewer must act on; avatars name who holds each row", async ({
 	page,
 	workdir,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.repos?.["acme/api"]?.prs.push(
+			homePr({
+				repo: "acme/api",
+				number: 8,
+				title: "Retry flaky uploads",
+				author: "alice",
+				requested: [VIEWER],
+				requestEvents: [{ who: VIEWER, by: "alice", at: iso(30) }],
+				updatedAt: iso(30),
+			}),
+		);
+	});
 	const crb = await startCrb();
 	await goHome(page, crb.url);
+	// Your turn comes first, and holds the PR asked of the viewer.
+	await expect(page.getByRole("region").first()).toHaveAccessibleName(
+		/^Your turn/,
+	);
+	const turn = section(page, "Your turn");
+	const row = rowOf(turn, "Retry flaky uploads");
+	await expect(turn.getByTestId("home-row")).toHaveCount(1);
+	await expect(row.getByRole("img", { name: "Reviewing" })).toBeVisible();
+	const me = row.getByRole("img", {
+		name: `${VIEWER}: review requested by alice`,
+	});
+	await expect(me).toBeVisible();
+	await expect(me.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
+		"data-me",
+		"true",
+	);
+	// Who and why in the tooltip, on a tap or hover; since when too.
+	if (isMobile) await me.tap();
+	else await me.hover();
+	await expect(page.locator("[role=tooltip]:not([hidden])")).toContainText(
+		new RegExp(`^${VIEWER} · review requested by alice · \\d+ minutes ago`),
+	);
+	// Every open row names its holders: Mine's is bob's, asked by the viewer
+	// (seeded from GitHub's pending requests); a closed row names none.
+	const mine = rowOf(section(page, "Mine"), "Snooze PRs from the inbox");
+	await expect(
+		mine.getByRole("img", { name: "bob: review requested" }),
+	).toBeVisible();
+	await expect(
+		rowOf(section(page, "Reviewing"), "Rate-limit").getByRole("img", {
+			name: `alice: ${VIEWER} commented`,
+		}),
+	).toBeVisible();
+	await expect(
+		rowOf(section(page, "Recently closed"), "Ignore whitespace").getByTestId(
+			"holders",
+		),
+	).toHaveCount(0);
+	// On a phone the avatars stay on the row's second line, inside it.
+	if (isMobile) {
+		const title = await row.getByRole("link").boundingBox();
+		const avatars = await row.getByTestId("holders").boundingBox();
+		const box = await row.boundingBox();
+		expect(avatars?.y ?? 0).toBeGreaterThan(
+			(title?.y ?? 0) + (title?.height ?? 0) - 1,
+		);
+		expect((avatars?.x ?? 0) + (avatars?.width ?? 0)).toBeLessThanOrEqual(
+			(box?.x ?? 0) + (box?.width ?? 0),
+		);
+	}
+	await expectNoPageOverflow(page);
+	// A note still shows on the row.
 	const other = section(page, "Other open");
-	const title = "Migrate alerts table";
-
-	let dialog = await rowAction(page, rowOf(other, title), "Note");
+	const dialog = await rowAction(page, rowOf(other, "Migrate alerts"), "Note");
 	await dialog.getByRole("textbox").fill("awaiting Tomer's decision");
 	await dialog.getByRole("button", { name: "Save" }).click();
 	await expect(
-		rowOf(other, title).getByRole("img", {
+		rowOf(other, "Migrate alerts").getByRole("img", {
 			name: "Note: awaiting Tomer's decision",
 		}),
 	).toBeVisible();
-
-	dialog = await rowAction(page, rowOf(other, title), "Waiting on");
-	await dialog.getByRole("button", { name: /bob/ }).click();
-	await expect(other.getByRole("button", { name: "1 waiting" })).toBeVisible();
-	await expect(other.getByTestId("home-row")).toHaveCount(0);
-
-	// Someone else's activity doesn't end it; bob's does.
-	bumpHomePr(
-		made.scenarioPath,
-		"acme/api",
-		4,
-		new Date().toISOString(),
-		"alice",
-	);
-	await page.getByRole("button", { name: "Refresh" }).click();
-	await expect(other.getByRole("button", { name: "1 waiting" })).toBeVisible();
-	bumpHomePr(
-		made.scenarioPath,
-		"acme/api",
-		4,
-		new Date(Date.now() + 1000).toISOString(),
-		"bob",
-	);
-	await page.getByRole("button", { name: "Refresh" }).click();
-	await expect(other.getByTestId("home-row")).toHaveCount(1);
-	await expect(other.getByRole("button", { name: /waiting/ })).toBeHidden();
-});
-
-test("waiting on suggests people as you type: the viewer's orgs and repos' people, then GitHub's", async ({
-	page,
-	workdir,
-	pr,
-	startCrb,
-	isMobile,
-}) => {
-	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
-	const made = await setup(workdir, pr);
-	made.editScenario((s) => {
-		s.orgMembers = { acme: [VIEWER, "alicia", "malik"] };
-		s.githubUsers = ["alibaba-dev", "alice", { login: "alien-org", org: true }];
-	});
-	const crb = await startCrb();
-	await goHome(page, crb.url);
-	const other = section(page, "Other open");
-	const title = "Migrate alerts table";
-	const dialog = await rowAction(page, rowOf(other, title), "Waiting on");
-	const field = dialog.getByRole("combobox", { name: "Someone else" });
-	await field.pressSequentially("ali");
-	// alice authors the view's PRs, alicia and malik are in the viewer's
-	// org: theirs first, starting with the text first; then GitHub's, never
-	// an org.
-	await expect(
-		page.getByRole("group", { name: "People" }).getByRole("option"),
-	).toHaveText(["alice", "alicia", "malik"]);
-	await expect(
-		page.getByRole("group", { name: "GitHub" }).getByRole("option"),
-	).toHaveText(["alibaba-dev"]);
-	await expectNoPageOverflow(page);
-	await page.getByRole("option", { name: "alibaba-dev" }).click();
-	await expect(other.getByRole("button", { name: "1 waiting" })).toBeVisible();
-});
-
-test("with the waiting-on suggestions open, one click (a tap) on a person takes it; the list moves neither the people nor Clear", async ({
-	page,
-	workdir,
-	pr,
-	startCrb,
-	isMobile,
-}) => {
-	// Tall enough that a mouse's list opens under the input, clear of the
-	// people above it.
-	if (!isMobile) await page.setViewportSize({ width: 1280, height: 1000 });
-	const made = await setup(workdir, pr);
-	made.editScenario((s) => {
-		s.orgMembers = { acme: [VIEWER, "alicia", "malik"] };
-	});
-	const crb = await startCrb();
-	await goHome(page, crb.url);
-	const other = section(page, "Other open");
-	const title = "Migrate alerts table";
-	/** Opens Waiting on, then its suggestions: `name` doesn't move. */
-	const withList = async (row: Locator, name: string | RegExp) => {
-		const dialog = await rowAction(page, row, "Waiting on");
-		const field = dialog.getByRole("combobox", { name: "Someone else" });
-		const target = dialog.getByRole("button", { name });
-		await field.focus();
-		const closed = await target.boundingBox();
-		await field.pressSequentially("ali");
-		await expect(
-			page.getByRole("group", { name: "People" }).getByRole("option"),
-		).toHaveText(["alice", "alicia", "malik"]);
-		expect(await target.boundingBox()).toEqual(closed);
-		return { field, target };
-	};
-	const bob = await withList(rowOf(other, title), /^bob/);
-	if (isMobile) await bob.target.tap();
-	else await bob.target.click();
-	const foot = other.getByRole("button", { name: "1 waiting" });
-	await expect(foot).toBeVisible();
-	await expect(other.getByTestId("home-row")).toHaveCount(0);
-	await foot.click();
-	const clear = await withList(other.getByTestId("home-row-hidden"), "Clear");
-	// The list floats over Clear: shut first.
-	await clear.field.press("Escape");
-	await clear.target.click();
-	await expect(other.getByTestId("home-row")).toHaveCount(1);
-	await expect(foot).toBeHidden();
-});
-
-test("on a short window the waiting-on suggestions stay inside it, and inside the phone's sheet", async ({
-	page,
-	workdir,
-	pr,
-	startCrb,
-	isMobile,
-}) => {
-	if (!isMobile) await page.setViewportSize({ width: 1280, height: 600 });
-	const made = await setup(workdir, pr);
-	made.editScenario((s) => {
-		s.orgMembers = {
-			acme: [VIEWER, ...Array.from({ length: 12 }, (_, i) => `ali${i}`)],
-		};
-	});
-	const crb = await startCrb();
-	await goHome(page, crb.url);
-	const other = section(page, "Other open");
-	const dialog = await rowAction(
-		page,
-		rowOf(other, "Migrate alerts table"),
-		"Waiting on",
-	);
-	await dialog
-		.getByRole("combobox", { name: "Someone else" })
-		.pressSequentially("ali");
-	const list = page.getByRole("listbox", { name: "Suggestions" });
-	await expect(list.getByRole("option").first()).toBeVisible();
-	// Inside the window, and on a phone inside its sheet (a modal dialog
-	// that scrolls: anything above its top could never be reached).
-	const box = await list.evaluate((el) => {
-		const r = (el.parentElement as HTMLElement).getBoundingClientRect();
-		const sheet = el.closest("dialog")?.getBoundingClientRect();
-		return {
-			top: r.top,
-			bottom: r.bottom,
-			height: window.innerHeight,
-			sheetTop: sheet?.top ?? 0,
-		};
-	});
-	expect(box.top).toBeGreaterThanOrEqual(isMobile ? box.sheetTop : 0);
-	if (!isMobile) expect(box.bottom).toBeLessThanOrEqual(box.height);
-	// Every suggestion can be reached and tapped: the first and the last.
-	for (const option of [
-		list.getByRole("option").first(),
-		list.getByRole("option").last(),
-	]) {
-		await option.scrollIntoViewIfNeeded();
-		await expect(option).toBeInViewport();
-		const hit = await option.evaluate((el) => {
-			const r = el.getBoundingClientRect();
-			const at = document.elementFromPoint(
-				r.left + r.width / 2,
-				r.top + r.height / 2,
-			);
-			return !!at && el.contains(at);
-		});
-		expect(hit).toBe(true);
-	}
+	// Waiting on is gone.
+	await expect(page.getByRole("button", { name: "Waiting on" })).toHaveCount(0);
 });
 
 test("a note sits under the title on one line; hover or a tap shows all of it", async ({
@@ -1812,7 +1732,7 @@ test("with a coarse pointer and hover (a touch laptop) the bar's buttons are 40p
 		await page.setViewportSize({ width, height: 800 });
 		await r.hover();
 		await expect(bar).toHaveCSS("opacity", "1");
-		for (const name of ["Snooze", "Waiting on", "Note"]) {
+		for (const name of ["Snooze", "Note"]) {
 			const box = await r
 				.getByRole("button", { name, exact: true })
 				.boundingBox();
@@ -2023,23 +1943,33 @@ test("at desktop width a long login or many signs stay inside their columns", as
 }) => {
 	test.skip(isMobile, "columns with a mouse; touch shares the layout");
 	await page.setViewportSize({ width: 1280, height: 900 });
-	await setup(workdir, pr, { widgetInView: true });
+	const made = await setup(workdir, pr, { widgetInView: true });
+	made.editScenario((s) => {
+		const migrate = s.repos?.["acme/api"]?.prs.find((p) => p.number === 4);
+		if (migrate) {
+			migrate.reviewRequests.nodes = [
+				"a-rather-long-github-login-of-39-chars",
+				"bob",
+				"carol",
+				"dave",
+			].map((login) => ({
+				requestedReviewer: {
+					__typename: "User",
+					login,
+					avatarUrl: `https://avatars.example/${login}`,
+				},
+			}));
+		}
+	});
 	const crb = await startReview(page, startCrb);
 	await goHome(page, crb.url);
-	const other = section(page, "Other open");
 	const login = "a-rather-long-github-login-of-39-chars";
-	const dialog = await rowAction(
-		page,
-		rowOf(other, "Migrate alerts table"),
-		"Waiting on",
-	);
-	await dialog.getByRole("combobox", { name: "Someone else" }).fill(login);
-	await dialog.getByRole("combobox", { name: "Someone else" }).press("Enter");
-	await other.getByRole("button", { name: "1 waiting" }).click();
-	const hidden = other.getByTestId("home-row-hidden");
-	// Cut on the row, whole in its name (the tooltip).
+	// Its turn held by a long login (an avatar, the login in its name).
 	await expect(
-		hidden.getByRole("img", { name: `Waiting on ${login}` }),
+		rowOf(section(page, "Other open"), "Migrate alerts table").getByRole(
+			"img",
+			{ name: `${login}: review requested` },
+		),
 	).toBeVisible();
 	const spills = await page.evaluate(() =>
 		[
@@ -2217,11 +2147,7 @@ test("screenshots of view settings and the loading page (CRB_HOME_SHOTS only)", 
 	});
 	await page.keyboard.press("Escape");
 	await page.keyboard.press("Escape");
-	// A long note under its title, then Waiting on's suggestions.
-	made.editScenario((s) => {
-		s.orgMembers = { acme: [VIEWER, "alicia", "malik"] };
-		s.githubUsers = ["alibaba-dev", "alice"];
-	});
+	// A long note under its title.
 	const other = section(page, "Other open");
 	const note = await rowAction(page, rowOf(other, "Migrate alerts"), "Note");
 	await note
@@ -2231,20 +2157,6 @@ test("screenshots of view settings and the loading page (CRB_HOME_SHOTS only)", 
 		);
 	await note.getByRole("button", { name: "Save" }).click();
 	await expect(note).toBeHidden();
-	const waiting = await rowAction(
-		page,
-		rowOf(other, "Migrate alerts"),
-		"Waiting on",
-	);
-	await waiting
-		.getByRole("combobox", { name: "Someone else" })
-		.pressSequentially("ali");
-	await expect(page.getByRole("group", { name: "GitHub" })).toBeVisible();
-	await page.screenshot({
-		path: join(shots as string, `waiting-on-${at}.png`),
-	});
-	await page.keyboard.press("Escape");
-	await page.keyboard.press("Escape");
 	await page.mouse.move(0, 0);
 	await rowOf(other, "Migrate alerts").scrollIntoViewIfNeeded();
 	await page.screenshot({

@@ -1,17 +1,18 @@
 import {
-	ArrowRightIcon,
 	BellIcon,
 	CheckCircleIcon,
 	CheckIcon,
 	ClockIcon,
 	CommentIcon,
 	DotFillIcon,
+	EyeIcon,
 	FileDiffIcon,
 	GitCommitIcon,
 	GitMergeIcon,
 	GitPullRequestClosedIcon,
 	LinkExternalIcon,
 	NoteIcon,
+	PersonIcon,
 	PinIcon,
 	QuestionIcon,
 	XCircleIcon,
@@ -25,8 +26,10 @@ import type {
 	RowReview,
 	SectionId,
 } from "../../shared/home";
+import { HolderAvatars } from "../attention/HolderAvatars";
 import { Meter } from "../files/ProgressBar";
 import { fullDate, RelativeTime } from "../RelativeTime";
+import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
@@ -98,12 +101,17 @@ export function Avatar(props: { person: Person; me?: boolean; size?: number }) {
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-const personOf = (row: HomeRow, login: string): Person =>
-	row.people[login] ??
-	(same(row.author.login, login) ? row.author : { login, avatarUrl: "" });
-
 /** Checks, review decision, open threads and author, each only when it applies. */
-function StatusIcons({ row, section }: { row: HomeRow; section: SectionId }) {
+function StatusIcons(props: {
+	row: HomeRow;
+	section: SectionId;
+	viewer: string;
+}) {
+	const { row, section } = props;
+	// The viewer's own PR (Mine, or theirs in Your turn) leaves the author out.
+	const mine =
+		section === "mine" ||
+		(section === "turn" && same(row.author.login, props.viewer));
 	return (
 		// Many signs wrap inside the Status column rather than spill.
 		<span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -151,7 +159,7 @@ function StatusIcons({ row, section }: { row: HomeRow; section: SectionId }) {
 					{row.unresolvedThreads}
 				</Sign>
 			)}
-			{section !== "mine" && (
+			{!mine && (
 				<Sign label={`Author: ${row.author.login}`}>
 					<Avatar person={row.author} />
 				</Sign>
@@ -160,36 +168,39 @@ function StatusIcons({ row, section }: { row: HomeRow; section: SectionId }) {
 	);
 }
 
-/** Whose turn the facts say it is: an arrow and their avatars, "you" ringed. */
-function TurnCell({ row, viewer }: { row: HomeRow; viewer: string }) {
-	const { turn } = row;
-	if (turn.kind === "none") return null;
-	if (turn.kind === "no-reviewer") {
-		return <span className="shrink-0 text-muted">no reviewer</span>;
-	}
-	const names = turn.logins.map((l) => (same(l, viewer) ? "you" : l));
-	const label =
-		turn.label === "request"
-			? "No reviewer: request one"
-			: `Turn: ${names.join(", ")}${turn.label === "merge" ? ", merge" : ""}`;
-	const first = names[0] ?? "";
-	return (
-		<Sign
-			label={label}
-			className={`max-w-full min-w-0 ${names.includes("you") ? "font-semibold text-ink" : ""}`}
-		>
-			<ArrowRightIcon size={14} aria-hidden className="shrink-0 text-accent" />
-			{turn.logins.slice(0, 3).map((l) => (
-				<Avatar key={l} person={personOf(row, l)} me={same(l, viewer)} />
-			))}
-			<span
-				aria-hidden
-				className="hidden min-w-0 truncate sm:inline lg:max-w-16"
-			>
-				{turn.label === "merge"
-					? "merge"
-					: `${first}${names.length > 1 ? ` +${names.length - 1}` : ""}`}
+/**
+ * Who holds the turn (the attention set, CAR-47); nothing for a closed
+ * PR. An answer without the set (from a server before it, still being
+ * read again) spins: never an empty set that reads as "nobody".
+ */
+function HoldersCell({ row, viewer }: { row: HomeRow; viewer: string }) {
+	if (row.state !== "OPEN") return null;
+	if (!row.attention) {
+		return (
+			<span aria-busy="true" className="flex">
+				<Spinner label="Loading turn" size={14} testId="holders-loading" />
 			</span>
+		);
+	}
+	const people = { [row.author.login]: row.author, ...row.people };
+	return (
+		<HolderAvatars
+			holders={row.attention.holders}
+			people={people}
+			viewer={viewer}
+		/>
+	);
+}
+
+/** In Your turn: the viewer's role on the PR, as an icon. */
+function RoleIcon({ row, viewer }: { row: HomeRow; viewer: string }) {
+	return same(row.author.login, viewer) ? (
+		<Sign label="Your PR" className="text-muted" testId="row-role">
+			<PersonIcon size={14} aria-hidden />
+		</Sign>
+	) : (
+		<Sign label="Reviewing" className="text-muted" testId="row-role">
+			<EyeIcon size={14} aria-hidden />
 		</Sign>
 	);
 }
@@ -256,9 +267,9 @@ function shortDate(iso: string, nowMs = Date.now()): string {
 	).format(date);
 }
 
-/** Why a hidden row is hidden: its snooze date (a bolt when activity wakes it) or whom it waits on. */
+/** Why a hidden row is hidden: its snooze date (a bolt when activity wakes it). */
 function Reason({ row }: { row: HomeRow }) {
-	const { snooze, waiting } = row.annotations;
+	const { snooze } = row.annotations;
 	if (row.hidden === "snoozed" && snooze) {
 		const full = fullDate(new Date(snooze.until));
 		return (
@@ -270,20 +281,6 @@ function Reason({ row }: { row: HomeRow }) {
 				<ClockIcon size={12} aria-hidden />
 				{shortDate(snooze.until)}
 				{snooze.wakeOnActivity && <ZapIcon size={12} aria-hidden />}
-			</Sign>
-		);
-	}
-	if (row.hidden === "waiting" && waiting) {
-		return (
-			<Sign
-				focusable
-				label={`Waiting on ${waiting.who}`}
-				// Inside its column: a long login is cut, whole in the tooltip.
-				className="max-w-full min-w-0 rounded-full border border-edge bg-raised px-2 text-xs text-muted"
-			>
-				<ArrowRightIcon size={12} aria-hidden className="shrink-0" />
-				<Avatar person={personOf(row, waiting.who)} size={16} />
-				<span className="hidden min-w-0 truncate sm:inline">{waiting.who}</span>
 			</Sign>
 		);
 	}
@@ -463,6 +460,7 @@ export function PrRow(props: {
 					<span
 						className={`flex min-w-0 items-center gap-2 ${touch ? "" : "max-lg:min-h-8 max-lg:any-pointer-coarse:min-h-12"}`}
 					>
+						{section === "turn" && <RoleIcon row={row} viewer={viewer} />}
 						<TitleLink row={row} />
 						{row.draft && (
 							<span className="shrink-0 rounded-full bg-overlay px-1.5 text-xs font-semibold text-muted">
@@ -511,13 +509,13 @@ export function PrRow(props: {
 					className="order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm"
 				>
 					<Cell col="status">
-						<StatusIcons row={row} section={section} />
+						<StatusIcons row={row} section={section} viewer={viewer} />
 					</Cell>
 					<Cell col="turn">
 						{hidden ? (
 							<Reason row={row} />
 						) : (
-							<TurnCell row={row} viewer={viewer} />
+							<HoldersCell row={row} viewer={viewer} />
 						)}
 					</Cell>
 					<Cell col="coverage" className="gap-1.5">

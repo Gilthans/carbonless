@@ -8,16 +8,20 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quietFor } from "../../../test/sleep";
 import type { HomeRow, PeopleResult } from "../../shared/home";
 import { HomePage } from "./HomePage";
 import { repoKey } from "./homeApi";
+import { PersonInput } from "./RowActions";
 import { snoozePresets } from "./snooze";
 import {
 	ago,
+	attention,
 	type Call,
 	fakeApi,
+	holder,
 	person,
 	renderWithQuery,
 	repoAnswer,
@@ -36,7 +40,7 @@ const base = row({
 	number: 7,
 	title: "Seven",
 	author: person("tomer"),
-	turn: { kind: "people", logins: ["noa"] },
+	attention: attention([holder("noa")]),
 	people: { noa: person("noa") },
 });
 
@@ -133,40 +137,6 @@ describe("RowActions", () => {
 		});
 	});
 
-	it("waits on the author, the reviewers and the turn's people (once each), me or a typed login", async () => {
-		const api = setup(() => base, {
-			...base,
-			reviewers: ["noa", "ido"],
-			turn: { kind: "people", logins: ["noa", "liat"] },
-			people: { noa: person("noa"), ido: person("ido"), liat: person("liat") },
-		});
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		let pop = screen.getByRole("dialog", { name: "Waiting on" });
-		const names = within(pop)
-			.getAllByRole("button")
-			.map((b) => b.textContent);
-		expect(names).toEqual([
-			"Me",
-			"tomerauthor",
-			"noareviewer",
-			"idoreviewer",
-			"liat",
-		]);
-		await userEvent.click(within(pop).getByRole("button", { name: /tomer/ }));
-		await waitFor(() => expect(posted(api)).toHaveLength(1));
-		expect(posted(api)[0]).toEqual({ op: "wait", who: "tomer" });
-
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		pop = screen.getByRole("dialog", { name: "Waiting on" });
-		await userEvent.type(
-			within(pop).getByLabelText("Someone else"),
-			"@gil{Enter}",
-		);
-		await waitFor(() => expect(posted(api)).toHaveLength(2));
-		expect(posted(api)[1]).toEqual({ op: "wait", who: "gil" });
-	});
-
 	it("saves a note and clears it", async () => {
 		const api = setup((call) => ({
 			...base,
@@ -239,46 +209,6 @@ describe("RowActions", () => {
 		);
 	});
 
-	it("offers the reviewers when the turn is the author's alone", async () => {
-		setup(() => base, {
-			...base,
-			reviewers: ["noa"],
-			turn: { kind: "people", logins: ["tomer"] },
-			people: { noa: person("noa") },
-		});
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		within(screen.getByRole("dialog", { name: "Waiting on" })).getByRole(
-			"button",
-			{ name: /noa/ },
-		);
-	});
-
-	it("marks the current wait and clears it, also a 'me' wait that never hides the row", async () => {
-		const mine: HomeRow = {
-			...base,
-			annotations: { waiting: { who: "dan", at: ago(5) } },
-		};
-		const api = setup(() => base, mine);
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		const pop = screen.getByRole("dialog", { name: "Waiting on" });
-		expect(within(pop).getByRole("button", { name: "Me" })).toHaveAttribute(
-			"aria-pressed",
-			"true",
-		);
-		await userEvent.click(within(pop).getByRole("button", { name: "Clear" }));
-		await waitFor(() => expect(posted(api)).toEqual([{ op: "wake" }]));
-	});
-
-	it("has no Clear while nothing is waited on", async () => {
-		setup();
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		const pop = screen.getByRole("dialog", { name: "Waiting on" });
-		expect(within(pop).queryByRole("button", { name: "Clear" })).toBeNull();
-	});
-
 	it("floats the actions over the row's end, out of its columns, shown on hover and focus", async () => {
 		setup();
 		await screen.findByText("Seven");
@@ -295,7 +225,7 @@ describe("RowActions", () => {
 			"group-hover:opacity-100",
 			"group-focus-within:opacity-100",
 		);
-		for (const name of ["Snooze", "Waiting on", "Note"]) {
+		for (const name of ["Snooze", "Note"]) {
 			// 40px wherever a finger may press it.
 			expect(within(bar).getByRole("button", { name })).toHaveClass(
 				"any-pointer-coarse:h-10",
@@ -377,20 +307,60 @@ describe("RowActions", () => {
 	it("focuses the section's footer when a row moves behind it", async () => {
 		setup(() => ({
 			...base,
-			hidden: "waiting",
-			annotations: { waiting: { who: "noa", at: ago(0) } },
+			hidden: "snoozed",
+			annotations: {
+				snooze: {
+					until: new Date(Date.now() + 86_400_000).toISOString(),
+					wakeOnActivity: true,
+					at: ago(0),
+				},
+			},
 		}));
 		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		await userEvent.click(
-			within(screen.getByRole("dialog", { name: "Waiting on" })).getByRole(
-				"button",
-				{ name: /noa/ },
-			),
-		);
+		await userEvent.click(screen.getByRole("button", { name: "Snooze" }));
+		const pop = screen.getByRole("dialog", { name: "Snooze" });
+		await userEvent.click(within(pop).getAllByRole("button")[0] as HTMLElement);
 		await waitFor(() =>
-			expect(screen.getByRole("button", { name: "1 waiting" })).toHaveFocus(),
+			expect(screen.getByRole("button", { name: "1 snoozed" })).toHaveFocus(),
 		);
+	});
+
+	it("no Waiting on action, in the bar or the touch sheet", async () => {
+		setup();
+		await screen.findByText("Seven");
+		const r = screen.getByTestId("home-row");
+		const bar = within(r)
+			.getByRole("button", { name: "Snooze" })
+			.closest("[data-row-actions]") as HTMLElement;
+		expect(
+			within(bar)
+				.getAllByRole("button")
+				.map((b) => b.getAttribute("aria-label")),
+		).toEqual(["Snooze", "Note"]);
+		expect(screen.queryByRole("button", { name: "Waiting on" })).toBeNull();
+		cleanup();
+		vi.stubGlobal(
+			"matchMedia",
+			(query: string) =>
+				({
+					matches:
+						!query.includes("hover: hover") && !query.includes("min-width"),
+					media: query,
+					addEventListener: () => {},
+					removeEventListener: () => {},
+				}) as unknown as MediaQueryList,
+		);
+		setup();
+		await screen.findByText("Seven");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Actions for #7" }),
+		);
+		const sheet = screen.getByRole("dialog", { name: "#7" });
+		expect(
+			within(sheet)
+				.getAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(["Close", "Snooze", "Note"]);
 	});
 
 	it("an older read of the row's repo in flight can't undo a write on screen", async () => {
@@ -430,37 +400,7 @@ describe("RowActions", () => {
 		expect(screen.getByRole("img", { name: "Note: kept" })).toBeInTheDocument();
 	});
 
-	it("'Me' waits on the viewer's own login", async () => {
-		const api = setup();
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		await userEvent.click(
-			within(screen.getByRole("dialog", { name: "Waiting on" })).getByRole(
-				"button",
-				{ name: "Me" },
-			),
-		);
-		await waitFor(() =>
-			expect(posted(api)).toEqual([{ op: "wait", who: "dan" }]),
-		);
-	});
-
-	it("leaves teams out of Waiting on: a team never acts, so the wait could never end", async () => {
-		setup(() => base, {
-			...base,
-			reviewers: ["noa", "acme/backend"],
-			people: { noa: person("noa"), "acme/backend": person("acme/backend") },
-		});
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		const pop = screen.getByRole("dialog", { name: "Waiting on" });
-		expect(
-			within(pop).queryByRole("button", { name: /acme\/backend/ }),
-		).toBeNull();
-		within(pop).getByRole("button", { name: /noa/ });
-	});
-
-	describe("Someone else: suggestions as you type", () => {
+	describe("PersonInput: suggestions as you type", () => {
 		const peopleFor = (q: string): PeopleResult => {
 			const text = q.trim().toLowerCase();
 			return {
@@ -476,34 +416,50 @@ describe("RowActions", () => {
 				pending: false,
 			};
 		};
-		function open() {
-			const api = fakeApi(view({ reviewing: [base] }), {
-				[ANNOTATE]: () => base,
-				"GET /api/home/people": (call) =>
-					peopleFor(new URL(call.url, "http://x").searchParams.get("q") ?? ""),
-			});
-			renderWithQuery(<HomePage />);
-			return api;
-		}
-		const field = () =>
-			within(screen.getByRole("dialog", { name: "Waiting on" })).getByRole(
-				"combobox",
-				{ name: "Someone else" },
+		/** The input as a form uses it: a pick, or Enter on what was typed. */
+		function Harness(props: { onPick: (login: string) => void }) {
+			const [value, setValue] = useState("");
+			return (
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						const login = value.trim().replace(/^@/, "");
+						if (login) props.onPick(login);
+					}}
+				>
+					<PersonInput
+						value={value}
+						onChange={setValue}
+						onPick={props.onPick}
+					/>
+				</form>
 			);
+		}
+		function open(handlers?: Parameters<typeof fakeApi>[1]) {
+			const api = fakeApi(
+				view(),
+				handlers ?? {
+					"GET /api/home/people": (call) =>
+						peopleFor(
+							new URL(call.url, "http://x").searchParams.get("q") ?? "",
+						),
+				},
+			);
+			const picks: string[] = [];
+			renderWithQuery(<Harness onPick={(l) => picks.push(l)} />);
+			return { api, picks };
+		}
+		const field = () => screen.getByRole("combobox", { name: "Someone else" });
 
 		it("spins while the answer for what's typed is coming; nobody found says no matches", async () => {
 			let release: () => void = () => {};
 			const gate = new Promise<void>((r) => {
 				release = r;
 			});
-			fakeApi(view({ reviewing: [base] }), {
-				[ANNOTATE]: () => base,
+			open({
 				"GET /api/home/people": () =>
 					gate.then(() => ({ close: [], others: [], pending: false })),
 			});
-			renderWithQuery(<HomePage />);
-			await screen.findByText("Seven");
-			await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
 			await userEvent.type(field(), "zz");
 			const group = await screen.findByRole("group", { name: "People" });
 			expect(group).toHaveAttribute("aria-busy", "true");
@@ -515,9 +471,7 @@ describe("RowActions", () => {
 		});
 
 		it("yours first (orgs, your repos' people), then GitHub's; arrows and Enter pick one", async () => {
-			const api = open();
-			await screen.findByText("Seven");
-			await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
+			const { api, picks } = open();
 			await userEvent.type(field(), "bo");
 			const people = await screen.findByRole("group", { name: "People" });
 			await waitFor(() =>
@@ -539,15 +493,11 @@ describe("RowActions", () => {
 					?.url,
 			).toBe("/api/home/people?q=bo");
 			await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
-			await waitFor(() =>
-				expect(posted(api as never)).toEqual([{ op: "wait", who: "bobcat" }]),
-			);
+			await waitFor(() => expect(picks).toEqual(["bobcat"]));
 		});
 
 		it("never offers a team, even if the server sent one", async () => {
 			open();
-			await screen.findByText("Seven");
-			await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
 			await userEvent.type(field(), "acme");
 			await waitFor(() =>
 				expect(
@@ -556,33 +506,15 @@ describe("RowActions", () => {
 			);
 		});
 
-		it("a typed login nobody suggests is still taken; Escape closes the list, not the popover", async () => {
-			const api = open();
-			await screen.findByText("Seven");
-			await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
+		it("a typed login nobody suggests is still taken; Escape closes the list", async () => {
+			const { picks } = open();
 			await userEvent.type(field(), "b");
 			await screen.findByRole("option", { name: "bob" });
 			await userEvent.keyboard("{Escape}");
 			expect(screen.queryByRole("listbox")).toBeNull();
-			expect(screen.getByRole("dialog", { name: "Waiting on" })).toBeVisible();
 			await userEvent.clear(field());
 			await userEvent.type(field(), "@zoe-unknown{Enter}");
-			await waitFor(() =>
-				expect(posted(api as never)).toEqual([
-					{ op: "wait", who: "zoe-unknown" },
-				]),
-			);
+			await waitFor(() => expect(picks).toEqual(["zoe-unknown"]));
 		});
-	});
-
-	it("hides 'Me' while the viewer's login is unknown", async () => {
-		fakeApi(
-			view({ reviewing: [base] }, { viewer: { login: "", avatarUrl: "" } }),
-		);
-		renderWithQuery(<HomePage />);
-		await screen.findByText("Seven");
-		await userEvent.click(screen.getByRole("button", { name: "Waiting on" }));
-		const pop = screen.getByRole("dialog", { name: "Waiting on" });
-		expect(within(pop).queryByRole("button", { name: "Me" })).toBeNull();
 	});
 });

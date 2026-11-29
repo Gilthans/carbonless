@@ -2,7 +2,6 @@ import {
 	BellIcon,
 	CalendarIcon,
 	ClockIcon,
-	HourglassIcon,
 	KebabHorizontalIcon,
 	NoteIcon,
 	ZapIcon,
@@ -14,7 +13,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	type FormEvent,
 	type ReactNode,
 	type RefObject,
 	useEffect,
@@ -40,11 +38,10 @@ import { minPick, pickedDate, snoozePresets } from "./snooze";
 
 const repoOf = (row: HomeRow) => `${row.owner}/${row.repo}`;
 
-type Panel = "snooze" | "wait" | "note";
+type Panel = "snooze" | "note";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
 	{ id: "snooze", label: "Snooze", icon: <ClockIcon aria-hidden /> },
-	{ id: "wait", label: "Waiting on", icon: <HourglassIcon aria-hidden /> },
 	{ id: "note", label: "Note", icon: <NoteIcon aria-hidden /> },
 ];
 
@@ -146,94 +143,16 @@ function SnoozePanel(props: { onPick: (op: AnnotationOp) => void }) {
 	);
 }
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-function WaitPanel(props: {
-	row: HomeRow;
-	viewer: string;
-	onPick: (op: AnnotationOp) => void;
-}) {
-	const { row, viewer } = props;
-	const [who, setWho] = useState("");
-	// The author, the reviewers, then whoever else the turn names: once each.
-	const people: { person: Person; role: string }[] = [];
-	const add = (login: string, role: string) => {
-		if (same(login, viewer)) return;
-		// A team (org/slug) never acts itself: a wait on it could never end.
-		if (login.includes("/")) return;
-		if (people.some((p) => same(p.person.login, login))) return;
-		const person = same(login, row.author.login)
-			? row.author
-			: (row.people[login] ?? { login, avatarUrl: "" });
-		people.push({ person, role });
-	};
-	add(row.author.login, "author");
-	for (const login of row.reviewers ?? []) add(login, "reviewer");
-	if (row.turn.kind === "people") {
-		for (const login of row.turn.logins) add(login, "");
-	}
-	const current = row.annotations.waiting?.who;
-	const pressed = (login: string) => !!current && same(current, login);
-	const pick = (login: string) => props.onPick({ op: "wait", who: login });
-	const submit = (e: FormEvent) => {
-		e.preventDefault();
-		const login = who.trim().replace(/^@/, "");
-		if (login) pick(login);
-	};
-	return (
-		<div className="space-y-0.5">
-			{viewer && (
-				<button
-					type="button"
-					aria-pressed={pressed(viewer)}
-					className={`${itemClass} aria-pressed:bg-pressed`}
-					// "Me" is the viewer's own login: never hides, the turn says you.
-					onClick={() => props.onPick({ op: "wait", who: viewer })}
-				>
-					Me
-				</button>
-			)}
-			{people.map(({ person, role }) => (
-				<button
-					key={person.login}
-					type="button"
-					aria-pressed={pressed(person.login)}
-					className={`${itemClass} aria-pressed:bg-pressed`}
-					onClick={() => props.onPick({ op: "wait", who: person.login })}
-				>
-					<Avatar person={person} size={20} />
-					{person.login}
-					{role && <span className="ml-auto text-xs text-muted">{role}</span>}
-				</button>
-			))}
-			<form onSubmit={submit} className="px-1 py-0.5">
-				<PersonInput value={who} onChange={setWho} onPick={pick} />
-			</form>
-			{current && (
-				<div className="flex justify-end px-1 pt-1">
-					<button
-						type="button"
-						// Ends the wait (and a snooze, which a shown row doesn't have).
-						onClick={() => props.onPick({ op: "wake" })}
-						className={`${smallButton} border border-edge text-ink-soft hover:bg-pressed`}
-					>
-						Clear
-					</button>
-				</div>
-			)}
-		</div>
-	);
-}
-
 /**
  * "Someone else…": a login, with people suggested as you type (owner,
  * 2026-10-31: "autocomplete on github users, with users from my orgs or
  * interacting with my repos appearing first"): the viewer's orgs' members
  * and their repos' people, then GitHub's user search (the server asks it
  * from 2 characters). Arrows pick one, Enter or a click takes it; Enter
- * with none picked takes what was typed. Teams are never offered.
+ * with none picked takes what was typed. Teams are never offered. Waiting
+ * on used it; the attention set's Next line will (CAR-47).
  */
-function PersonInput(props: {
+export function PersonInput(props: {
 	value: string;
 	onChange: (value: string) => void;
 	onPick: (login: string) => void;
@@ -423,9 +342,9 @@ function NotePanel(props: {
 }
 
 /**
- * A row's snooze, waiting on and note. With a mouse: three buttons that
- * show on hover or focus, each opening a popover. On touch: a 40px "⋯"
- * that opens the same three in a bottom sheet (no hover, no long-press).
+ * A row's snooze and note. With a mouse: buttons that show on hover or
+ * focus, each opening a popover. On touch: a 40px "⋯" that opens the same
+ * in a bottom sheet (no hover, no long-press).
  * Each posts its op and puts the server's row in the cache.
  */
 export function RowActions(props: {
@@ -455,7 +374,7 @@ export function RowActions(props: {
 		},
 	});
 	const pick = (op: AnnotationOp) => save.mutate(op);
-	// A hidden row's Wake up: ends the snooze or the wait at once.
+	// A hidden row's Wake up: ends the snooze at once.
 	const hidden = row.hidden !== null;
 	const wake = () => save.mutate({ op: "wake" });
 	// A popover closes on Escape and on a press or focus elsewhere.
@@ -484,8 +403,6 @@ export function RowActions(props: {
 	const body = (p: Panel) =>
 		p === "snooze" ? (
 			<SnoozePanel onPick={pick} />
-		) : p === "wait" ? (
-			<WaitPanel row={row} viewer={props.viewer} onPick={pick} />
 		) : (
 			<NotePanel note={row.annotations.note ?? ""} onPick={pick} />
 		);
@@ -508,8 +425,6 @@ export function RowActions(props: {
 				</button>
 				<Sheet
 					open={sheet}
-					// Its top stays put while the suggestions open and close.
-					full={panel === "wait"}
 					title={`#${row.number}`}
 					onClose={() => setSheet(false)}
 				>

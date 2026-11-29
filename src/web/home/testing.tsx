@@ -3,6 +3,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { configure, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { vi } from "vitest";
+import {
+	type AttentionHolder,
+	type AttentionKind,
+	reasonText,
+} from "../../shared/attention";
 import type {
 	HomeRow,
 	HomeSection,
@@ -26,6 +31,34 @@ export const person = (login: string) => ({
 	avatarUrl: `https://avatars.example/${login}.png`,
 });
 
+/** An attention holder: `login`, why (`kind`, `by`), since `minutesAgo`. */
+export const holder = (
+	login: string,
+	kind: AttentionKind = "requested",
+	by = "tomer",
+	minutesAgo: number | null = 60,
+	team?: true,
+): AttentionHolder => ({
+	login,
+	kind,
+	reason: reasonText(kind, by),
+	since: minutesAgo === null ? null : ago(minutesAgo),
+	...(team ? { team } : {}),
+});
+
+/** A row's attention set: these holders (none by default), author tomer. */
+export const attention = (
+	holders: AttentionHolder[] = [],
+	over: Partial<HomeRow["attention"]> = {},
+): HomeRow["attention"] => ({
+	holders,
+	author: "tomer",
+	reviewers: [],
+	state: "OPEN",
+	draft: false,
+	...over,
+});
+
 export function row(over: Partial<HomeRow> = {}): HomeRow {
 	return {
 		owner: "acme",
@@ -42,7 +75,7 @@ export function row(over: Partial<HomeRow> = {}): HomeRow {
 		checks: null,
 		decision: null,
 		unresolvedThreads: 0,
-		turn: { kind: "none" },
+		attention: attention(),
 		reviewers: [],
 		people: {},
 		annotations: {},
@@ -55,6 +88,7 @@ export function row(over: Partial<HomeRow> = {}): HomeRow {
 }
 
 const SECTION_IDS: SectionId[] = [
+	"turn",
 	"mine",
 	"reviewing",
 	"grabs",
