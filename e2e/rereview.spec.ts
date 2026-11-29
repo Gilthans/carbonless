@@ -3715,7 +3715,9 @@ test("side by side, the since view's left column is PS1's file: lines not review
 	await expect(cells(12).first()).toHaveAttribute("data-kind", "context");
 	await expect(cells(12).last()).toHaveAttribute("data-kind", "add");
 	// Still read as not reviewed in PS1, on the right.
-	const run = since.locator("tbody", { has: row(12) });
+	const run = since.locator("tbody", {
+		has: page.locator('tr[data-testid="diff-line"][data-new-no="12"]'),
+	});
 	await expect(run.getByTestId("kind-chip")).toHaveText("not reviewed in PS1");
 	// The two renames, each its old line beside its new one.
 	await expect(row(13)).toHaveAttribute("data-old-no", "12");
