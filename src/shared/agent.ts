@@ -304,6 +304,12 @@ export interface AgentStatus {
 	 * while they can't be read.
 	 */
 	threadsRev?: string;
+	/**
+	 * The reviewer's glossary ref's tip ("" before the first write): the
+	 * page reads the glossary again when it moves (CAR-335). Absent with no
+	 * glossary or while it can't be read.
+	 */
+	glossaryRev?: string;
 	/** Who answers: the ACP buddy, or a session joined through MCP. */
 	via?: "acp" | "mcp";
 	/** The session joined through MCP. */

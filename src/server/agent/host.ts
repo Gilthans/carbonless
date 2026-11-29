@@ -57,7 +57,8 @@ import { readConfig } from "../config.js";
 import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
 import { chooseEncoding, decodeLines } from "../diff/text.js";
 import type { PrMeta } from "../gh.js";
-import { runGitBuffer } from "../git.js";
+import { GitError, runGitBuffer } from "../git.js";
+import type { GlossaryStore } from "../glossary/store.js";
 import { stripMarker } from "../marker.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
@@ -337,6 +338,8 @@ export interface SessionFacts {
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** A text file's lines at `commit:path` from crb's clone, as the page decodes them. */
 	fileLines?(commit: string, path: string): Promise<FileLinesRead>;
+	/** The reviewer's glossary: its revision rides on the status (`glossaryRev`). */
+	glossary?: GlossaryStore;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -633,11 +636,13 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
+		const glossaryRev = await this.#glossaryRev();
 		const out: AgentStatus = {
 			...base,
 			...view,
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
+			...(glossaryRev !== undefined ? { glossaryRev } : {}),
 		};
 		const joined = view.joined;
 		if (!joined) return out;
@@ -688,6 +693,23 @@ export class AgentHost {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * The glossary ref's tip ("" before the first write), so the page reads
+	 * the glossary again when the agent (or another server) writes it.
+	 * Absent with no glossary, or while git can't read the ref (as
+	 * `threadsRev`).
+	 */
+	async #glossaryRev(): Promise<string | undefined> {
+		const glossary = this.session?.glossary;
+		if (!glossary) return undefined;
+		try {
+			return await glossary.revision();
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
+			return undefined;
+		}
 	}
 
 	/** `spawned` and `spawnedAt` while this review's spawn flag is set. */
@@ -2641,6 +2663,8 @@ const HUNK_CONTEXT = 20;
 export interface ReviewAgentSource {
 	/** The reviewer's agent threads store, when the session holds one (one per review and reviewer). */
 	store?: AgentThreadStore;
+	/** The reviewer's glossary store (one per review and reviewer): the agent's MCP tools and `glossaryRev`. */
+	glossary?: GlossaryStore;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -2977,6 +3001,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 		session: {
 			facts,
 			viewer: src.viewer,
+			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.diff ? { diff: src.diff } : {}),
 			...(src.reviewPatchsets ? { reviewPatchsets: src.reviewPatchsets } : {}),

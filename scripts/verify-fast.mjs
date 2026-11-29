@@ -92,6 +92,12 @@ const E2E_MAP = [
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
 	],
+	// The glossary (CAR-335): its model and matcher, its store and its
+	// routes; the underlines, card and panel are its own spec's.
+	[
+		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
+		["glossary"],
+	],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],

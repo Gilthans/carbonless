@@ -70,6 +70,11 @@ import { FailureLog } from "./errorLog.js";
 import { GhError, WriteRefusedError } from "./errors.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
+import {
+	GlossaryLimitError,
+	type GlossaryStore,
+	UnknownGlossaryEntryError,
+} from "./glossary/store.js";
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
@@ -194,6 +199,9 @@ class BadRequestError extends Error {}
 
 /** A review with no agent: --viewer, --as-of (HTTP 404, code "no-agent"). */
 class NoAgentError extends Error {}
+
+/** A review with no glossary: --viewer, --as-of (HTTP 404, code "no-glossary"). */
+class NoGlossaryError extends Error {}
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
@@ -423,6 +431,21 @@ export async function buildApp(
 		}
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
+		}
+		if (error instanceof NoGlossaryError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof GlossaryLimitError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "glossary-limit" });
+		}
+		if (error instanceof UnknownGlossaryEntryError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "unknown-entry" });
 		}
 		if (error instanceof JoinElsewhereError) {
 			return reply.status(409).send({
@@ -1205,6 +1228,43 @@ export async function buildApp(
 				await agentOf(request).detach();
 				return { ok: true };
 			});
+			// The reviewer's personal glossary (CAR-335): never pushed.
+			review.get("/glossary", (request) =>
+				glossaryOf(request).readWithRevision(),
+			);
+			review.post("/glossary", (request) => {
+				const { clientId, ...input } = parseGlossaryDefine(request.body);
+				return glossaryOf(request).define(
+					{ ...input, clientId },
+					{ kind: "human" },
+				);
+			});
+			review.post<{ Params: { entry: string } }>(
+				"/glossary/:entry/synonyms",
+				(request) => {
+					const entry = glossaryEntryParam(request.params.entry);
+					const { synonym, clientId } = parseGlossarySynonym(request.body);
+					return glossaryOf(request).addSynonym(entry, synonym, clientId);
+				},
+			);
+			review.delete<{ Params: { entry: string; synonym: string } }>(
+				"/glossary/:entry/synonyms/:synonym",
+				(request) =>
+					glossaryOf(request).removeSynonym(
+						glossaryEntryParam(request.params.entry),
+						request.params.synonym,
+					),
+			);
+			review.delete<{ Params: { entry: string } }>(
+				"/glossary/:entry",
+				async (request, reply) => {
+					await glossaryOf(request).delete(
+						glossaryEntryParam(request.params.entry),
+						{ kind: "human" },
+					);
+					return reply.status(204).send();
+				},
+			);
 			review.post("/refresh", (request) => sessionOf(request).refresh());
 			review.get("/head", (request) =>
 				sessionOf(request).checkHead({ reuseOpen: true }),
@@ -1469,6 +1529,83 @@ function agentOf(request: FastifyRequest): AgentHost {
 		);
 	}
 	return agent;
+}
+
+/** The review's glossary; a NoGlossaryError for one that has none. */
+function glossaryOf(request: FastifyRequest): GlossaryStore {
+	const glossary = sessionOf(request).glossary;
+	if (!glossary) {
+		throw new NoGlossaryError(
+			"No glossary here: this review is as of a past moment or as someone else",
+		);
+	}
+	return glossary;
+}
+
+/** A glossary entry id (a lowercase ULID); 400 otherwise. */
+function glossaryEntryParam(raw: string): string {
+	if (!isLowerUlid(raw)) {
+		throw new BadRequestError(`Not a glossary entry id: ${raw}`);
+	}
+	return raw;
+}
+
+/**
+ * POST glossary's body: `term`, `synonyms` (strings), `definition` and a
+ * `clientId`; `id` (an entry's) to update or restore one. Lengths are the
+ * store's to refuse (400 glossary-limit, naming the limit).
+ */
+function parseGlossaryDefine(body: unknown): {
+	id?: string;
+	term: string;
+	synonyms: string[];
+	definition: string;
+	clientId: string;
+} {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const problem = clientIdProblem(b.clientId);
+	if (problem) throw new BadRequestError(problem);
+	const { id, term, synonyms, definition } = b;
+	if (id !== undefined && (typeof id !== "string" || !isLowerUlid(id))) {
+		throw new BadRequestError("id must be a glossary entry id");
+	}
+	if (typeof term !== "string") throw new BadRequestError("term must be text");
+	if (typeof definition !== "string") {
+		throw new BadRequestError("definition must be text");
+	}
+	if (
+		!Array.isArray(synonyms) ||
+		!synonyms.every((x): x is string => typeof x === "string")
+	) {
+		throw new BadRequestError("synonyms must be a list of text");
+	}
+	return {
+		...(id !== undefined ? { id } : {}),
+		term,
+		synonyms,
+		definition,
+		clientId: b.clientId as string,
+	};
+}
+
+/** POST glossary/:entry/synonyms' body: `synonym` and a `clientId`. */
+function parseGlossarySynonym(body: unknown): {
+	synonym: string;
+	clientId: string;
+} {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const problem = clientIdProblem(b.clientId);
+	if (problem) throw new BadRequestError(problem);
+	if (typeof b.synonym !== "string") {
+		throw new BadRequestError("synonym must be text");
+	}
+	return { synonym: b.synonym, clientId: b.clientId as string };
 }
 
 /** A join request id (a lowercase ULID); 400 otherwise. */
