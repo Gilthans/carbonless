@@ -823,6 +823,8 @@ export interface HomePrNode {
 		}[];
 	};
 	timelineItems: { nodes: Record<string, unknown>[] };
+	/** Review-request events and reviews (prFacts.ts PR_FIELDS' `attention`). */
+	attention: { nodes: unknown[] };
 }
 
 const avatar = (login: string) => `https://avatars.example/${login}`;
@@ -846,8 +848,30 @@ export function homePr(p: {
 	created?: string;
 	/** Logins, or `org/slug` for a team. */
 	requested?: string[];
-	/** `bot`: the author is a GitHub App (`__typename` Bot). */
-	reviews?: { login: string; state?: string; at: string; bot?: boolean }[];
+	/**
+	 * `bot`: the author is a GitHub App (`__typename` Bot); `body`: the
+	 * review's summary (default none).
+	 */
+	reviews?: {
+		login: string;
+		state?: string;
+		at: string;
+		bot?: boolean;
+		body?: string;
+	}[];
+	/**
+	 * Review requests made (or, `removed`, withdrawn) for `who` (a login, or
+	 * `org/slug` with `team`) by `by` (a GitHub App with `byBot`), in the
+	 * `attention` timeline only: `requested` stays what GitHub lists now.
+	 */
+	requestEvents?: {
+		who: string;
+		by: string;
+		at: string;
+		removed?: boolean;
+		team?: boolean;
+		byBot?: boolean;
+	}[];
 	comments?: { login: string; at: string }[];
 	commits?: { login?: string; at: string }[];
 	checks?: "SUCCESS" | "FAILURE" | "PENDING" | null;
@@ -905,6 +929,35 @@ export function homePr(p: {
 				submittedAt: r.at,
 				state: r.state ?? "COMMENTED",
 				author: reviewer(r),
+			},
+		})),
+	].sort((a, b) => a.at.localeCompare(b.at));
+	const requestedReviewer = (who: string, team?: boolean) => {
+		const [org, slug] = who.split("/");
+		return team
+			? { __typename: "Team", slug, organization: { login: org } }
+			: { __typename: "User", login: who };
+	};
+	const attention = [
+		...(p.requestEvents ?? []).map((e) => ({
+			at: e.at,
+			node: {
+				__typename: e.removed
+					? "ReviewRequestRemovedEvent"
+					: "ReviewRequestedEvent",
+				createdAt: e.at,
+				actor: { __typename: e.byBot ? "Bot" : "User", login: e.by },
+				requestedReviewer: requestedReviewer(e.who, e.team),
+			},
+		})),
+		...(p.reviews ?? []).map((r) => ({
+			at: r.at,
+			node: {
+				__typename: "PullRequestReview",
+				submittedAt: r.at,
+				state: r.state ?? "COMMENTED",
+				body: r.body ?? "",
+				author: { __typename: r.bot ? "Bot" : "User", login: r.login },
 			},
 		})),
 	].sort((a, b) => a.at.localeCompare(b.at));
@@ -970,6 +1023,8 @@ export function homePr(p: {
 				: [],
 		},
 		timelineItems: { nodes: timeline.slice(-30).map((t) => t.node) },
+		// prFacts.ts ATTENTION_WINDOW.
+		attention: { nodes: attention.slice(-50).map((t) => t.node) },
 	};
 }
 

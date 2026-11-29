@@ -130,6 +130,150 @@ describe("mapPrNode", () => {
 	});
 });
 
+describe("mapPrNode: attention facts (CAR-47)", () => {
+	const T1 = iso(NOW - 3000);
+	const T2 = iso(NOW - 2000);
+	const T3 = iso(NOW - 1000);
+	const base = { repo: "acme/api", number: 7, author: "alice" };
+	it("maps review-request events and reviews into attentionEvents, oldest first", () => {
+		const node = homePr({
+			...base,
+			author: "dana",
+			requestEvents: [
+				{ who: "alice", by: "dana", at: T1 },
+				{ who: "alice", by: "dana", at: T3, removed: true },
+			],
+			reviews: [{ login: "bob", state: "COMMENTED", at: T2, body: "why?" }],
+		});
+		expect(mapPrNode("acme", "api", node)?.attentionEvents).toEqual([
+			{
+				type: "requested",
+				who: "alice",
+				team: false,
+				by: "dana",
+				byBot: false,
+				at: T1,
+			},
+			{
+				type: "review",
+				by: "bob",
+				byBot: false,
+				state: "COMMENTED",
+				summary: true,
+				at: T2,
+			},
+			{
+				type: "request-removed",
+				who: "alice",
+				team: false,
+				by: "dana",
+				byBot: false,
+				at: T3,
+			},
+		]);
+	});
+	it("a review with an empty body has summary false", () => {
+		const node = homePr({
+			...base,
+			reviews: [
+				{ login: "bob", state: "COMMENTED", at: T1 },
+				{ login: "carol", state: "COMMENTED", at: T2, body: "  \n " },
+				{ login: "dave", state: "PENDING", at: T3, body: "draft" },
+			],
+		});
+		expect(mapPrNode("acme", "api", node)?.attentionEvents).toEqual([
+			expect.objectContaining({ by: "bob", summary: false }),
+			expect.objectContaining({ by: "carol", summary: false }),
+		]);
+	});
+	it("a team request event names org/slug and team true", () => {
+		const node = homePr({
+			...base,
+			requestEvents: [{ who: "acme/backend", by: "alice", at: T1, team: true }],
+		});
+		expect(mapPrNode("acme", "api", node)?.attentionEvents).toEqual([
+			expect.objectContaining({
+				type: "requested",
+				who: "acme/backend",
+				team: true,
+			}),
+		]);
+	});
+	it("a bot's review is marked byBot", () => {
+		const node = homePr({
+			...base,
+			reviews: [
+				{ login: "copilot-pull-request-reviewer", bot: true, at: T1 },
+				{ login: "lint[bot]", at: T2 },
+				{ login: "bob", at: T3 },
+			],
+			requestEvents: [{ who: "bob", by: "ci[bot]", at: T1 }],
+		});
+		const events = mapPrNode("acme", "api", node)?.attentionEvents ?? [];
+		expect(events.map((e) => [e.by, e.byBot])).toEqual([
+			["ci[bot]", true],
+			["copilot-pull-request-reviewer", true],
+			["lint[bot]", true],
+			["bob", false],
+		]);
+	});
+	it("opinions holds each reviewer's latest state, never the author's", () => {
+		const node = homePr({
+			...base,
+			reviews: [
+				{ login: "Bob", state: "CHANGES_REQUESTED", at: T1 },
+				{ login: "Bob", state: "APPROVED", at: T2 },
+				{ login: "carol", state: "DISMISSED", at: T2 },
+				{ login: "alice", state: "COMMENTED", at: T3 },
+				{ login: "dave", state: "PENDING", at: T3 },
+			],
+		});
+		expect(mapPrNode("acme", "api", node)?.opinions).toEqual({
+			bob: "APPROVED",
+			carol: "DISMISSED",
+		});
+	});
+	it("events with a missing actor or bad time are skipped, never thrown", () => {
+		const node = homePr({
+			...base,
+			requestEvents: [{ who: "bob", by: "alice", at: T2 }],
+		});
+		const good = node.attention.nodes[0] as Record<string, unknown>;
+		node.attention.nodes = [
+			{ ...good, actor: null },
+			{ ...good, createdAt: "not a time" },
+			{ ...good, requestedReviewer: null },
+			{
+				__typename: "PullRequestReview",
+				submittedAt: T1,
+				state: "APPROVED",
+				author: null,
+			},
+			{
+				__typename: "PullRequestReview",
+				submittedAt: "x",
+				state: "APPROVED",
+				author: { login: "bob" },
+			},
+			{
+				__typename: "PullRequestReview",
+				submittedAt: T1,
+				state: "WEIRD",
+				author: { login: "bob" },
+			},
+			null,
+			"junk",
+			good,
+		];
+		expect(mapPrNode("acme", "api", node)?.attentionEvents).toEqual([
+			expect.objectContaining({ type: "requested", who: "bob", by: "alice" }),
+		]);
+		expect(
+			mapPrNode("acme", "api", { ...node, attention: "junk" })?.attentionEvents,
+		).toEqual([]);
+	});
+});
+
 describe("fetchRepoPrs (fake gh)", () => {
 	const open = (n: number, at = NOW - n * 1000) =>
 		homePr({

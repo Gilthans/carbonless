@@ -2,7 +2,7 @@ import type { Person } from "../../shared/home.js";
 import { phase } from "../activity.js";
 import { GhError } from "../errors.js";
 import { runGh } from "../gh.js";
-import type { PrFacts } from "./facts.js";
+import type { AttentionEvent, PrFacts, ReviewState } from "./facts.js";
 
 /**
  * GitHub's facts about PRs for Home. A refresh of a repo lists its open PRs
@@ -15,6 +15,16 @@ import type { PrFacts } from "./facts.js";
 
 const PERSON = "login avatarUrl(size: 40)";
 
+/**
+ * Review-request events and reviews read for the attention set (CAR-47):
+ * the last this many. A pending request older than that still holds (the
+ * fold seeds it from reviewRequests). A 20-PR details batch cost 1 point on
+ * GitHub with and without them (CAR-47 brief 01 report).
+ */
+export const ATTENTION_WINDOW = 50;
+const REQUESTED =
+	"requestedReviewer { __typename ... on User { login } ... on Mannequin { login } ... on Team { slug organization { login } } }";
+
 /** The fields of one PR node (PR_NODE in test/fake-gh/scenario.ts serves them). */
 const PR_FIELDS = `number title url isDraft state updatedAt closedAt mergedAt headRefOid
 author { ${PERSON} }
@@ -23,7 +33,8 @@ reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User {
 latestReviews(first: 30) { nodes { author { __typename ${PERSON} } state submittedAt } }
 reviewThreads(first: 100) { totalCount nodes { isResolved } }
 commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
-timelineItems(last: 30, itemTypes: [PULL_REQUEST_COMMIT, ISSUE_COMMENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestCommit { commit { committedDate author { user { ${PERSON} } } } } ... on IssueComment { createdAt author { ${PERSON} } } ... on PullRequestReview { submittedAt state author { __typename ${PERSON} } } } }`;
+timelineItems(last: 30, itemTypes: [PULL_REQUEST_COMMIT, ISSUE_COMMENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestCommit { commit { committedDate author { user { ${PERSON} } } } } ... on IssueComment { createdAt author { ${PERSON} } } ... on PullRequestReview { submittedAt state author { __typename ${PERSON} } } } }
+attention: timelineItems(last: ${ATTENTION_WINDOW}, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on ReviewRequestedEvent { createdAt actor { __typename login } ${REQUESTED} } ... on ReviewRequestRemovedEvent { createdAt actor { __typename login } ${REQUESTED} } ... on PullRequestReview { submittedAt state body author { __typename login } } } }`;
 
 /** One query's worth of a repo's PR list: number and updatedAt only. */
 const LIST_QUERY = `query($owner: String!, $name: String!, $openCursor: String, $closedCursor: String, $withOpen: Boolean!, $withClosed: Boolean!) {
@@ -183,6 +194,14 @@ export function mapPrNode(
 			acted(p, t.submittedAt);
 		}
 	}
+	const opinionsByLogin: Record<string, ReviewState> = {};
+	for (const r of list(n.latestReviews)) {
+		const login = str(rec(rec(r).author).login);
+		const state = reviewState(rec(r).state);
+		if (login && state && !isAuthor(login)) {
+			opinionsByLogin[login.toLowerCase()] = state;
+		}
+	}
 	const lastCommit = rec(rec(list(n.commits)[0]).commit);
 	// Credited to the author whoever pushed, at its commit date (which can
 	// predate the push): a wait on a co-author who pushes doesn't clear.
@@ -221,8 +240,78 @@ export function mapPrNode(
 		reviewers,
 		bots,
 		lastActivity,
+		attentionEvents: attentionEvents(n.attention),
+		opinions: opinionsByLogin,
 		people,
 	};
+}
+
+const REVIEW_STATES: readonly string[] = [
+	"APPROVED",
+	"CHANGES_REQUESTED",
+	"COMMENTED",
+	"DISMISSED",
+];
+const reviewState = (v: unknown): ReviewState | null =>
+	typeof v === "string" && REVIEW_STATES.includes(v)
+		? (v as ReviewState)
+		: null;
+const isBot = (who: unknown) =>
+	rec(who).__typename === "Bot" || /\[bot\]$/i.test(String(rec(who).login));
+const time = (v: unknown): string | null => {
+	const at = str(v);
+	return at && Number.isFinite(Date.parse(at)) ? at : null;
+};
+
+/**
+ * The `attention` connection as events, oldest first. Untrusted: an event
+ * without an actor, a reviewer or a time is skipped; a pending review (its
+ * author's alone) and a bot requested as reviewer (no login asked) too.
+ */
+function attentionEvents(conn: unknown): AttentionEvent[] {
+	const events: AttentionEvent[] = [];
+	for (const item of list(conn)) {
+		const t = rec(item);
+		if (t.__typename === "PullRequestReview") {
+			const by = str(rec(t.author).login);
+			const state = reviewState(t.state);
+			const at = time(t.submittedAt);
+			if (!by || !state || !at) continue;
+			const summary = typeof t.body === "string" && t.body.trim() !== "";
+			events.push({
+				type: "review",
+				by,
+				byBot: isBot(t.author),
+				state,
+				summary,
+				at,
+			});
+			continue;
+		}
+		const type =
+			t.__typename === "ReviewRequestedEvent"
+				? "requested"
+				: t.__typename === "ReviewRequestRemovedEvent"
+					? "request-removed"
+					: null;
+		const by = str(rec(t.actor).login);
+		const at = time(t.createdAt);
+		if (!type || !by || !at) continue;
+		const r = rec(t.requestedReviewer);
+		let who: string | null;
+		const team = r.__typename === "Team";
+		if (team) {
+			const org = str(rec(r.organization).login);
+			const slug = str(r.slug);
+			who = org && slug ? `${org}/${slug}` : null;
+		} else {
+			who = r.__typename === "Bot" ? null : str(r.login);
+		}
+		if (!who) continue;
+		events.push({ type, who, team, by, byBot: isBot(t.actor), at });
+	}
+	// GitHub gives them in order; a stable sort keeps ties as given.
+	return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 /**
