@@ -112,17 +112,23 @@ What the command does:
    patch set force-pushes `base/<case>` and `case/<case>`, waits until
    GitHub reports the new head, and makes its marks through this
    worktree's crb (`crb <pr>`, its HTTP API: never hand-written refs). It
-   refuses without the worktree's `.envrc`, and with the owner's port.
-3. Sets the PR's title and body (`--keep-body` leaves them), prints the
+   refuses unless both `XDG_STATE_HOME` and `XDG_CONFIG_HOME` are the
+   worktree's `.crb-dev/` dirs (its `.envrc`) and that config names a
+   `serve.port` other than 4747, and it refuses a review link on 4747.
+   It also refuses while another open PR uses `base/<case>` as its base.
+3. Sets the PR's title and body (`--keep-body` leaves them; with
+   `--upto`, a later patch set's `{psN}` stays as written), prints the
    review link and the README row (`--readme` writes it to the repo's
    `main`).
 
 `--upto N` stops on patch set N without its marks, for the reviewer to walk
-on from there; `--step` waits for Enter between pushes. Rerunning on a PR
+on from there; `--step` waits for Enter between pushes (in a terminal
+only). Rerunning on a PR
 this crb already has patch sets of would continue the old review: it
 refuses, and `--new-pr` closes that PR and opens a fresh one. It writes
-only to Gilthans/carbonless-gallery and Gilthans/carbonless-scratch (a check
-in code refuses any other repo).
+only to Gilthans/carbonless-gallery and Gilthans/carbonless-scratch: a check
+in code refuses any other repo, and every git call names its clone's git
+dir, drops the caller's `GIT_*` variables and pushes to the playground's URL.
 
 To add a case: copy one of `cases/*.ts`, describe the pushes and marks,
 `--dry-run` it, build it on `--repo scratch` first and walk it, then on the
