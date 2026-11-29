@@ -47,6 +47,10 @@ A path names a run directory or a directory of runs (its newest).
 `CRB_TRACE_DIR=<dir> crb serve` traces a real server the same way (no
 OpenTelemetry SDK: `src/server/trace.ts` writes the files). Unset, tracing
 is off and costs a property check per git or gh call.
+The telemetry mailbox ([telemetry-mailbox.md](telemetry-mailbox.md)), when
+on, makes crb serve trace into `<state dir>/traces` while `$CRB_TRACE_DIR`
+is unset, and pushes the files to a git repo you own; `pnpm telemetry pull`
+brings another device's here for `pnpm test-profile`.
 
 A server runs for weeks, so its tracing is meant to stay on (the service
 unit in [remote-machine.md](remote-machine.md) sets it):
@@ -245,7 +249,11 @@ with the background work it sets off (settled before the next step).
   `--calls` adds every command line.
 - `src/server/spawnCounts.test.ts` runs it at 15 files / 15 threads and at
   4x that, and fails when any step's count differs: a process per file,
-  thread or commit shows up there.
+  thread or commit shows up there. It also runs the restart and reload
+  with 10 and 40 other started reviews in the clone (`measureOpen`'s
+  `seed`, `test/started-seed.ts`: reviews written with `git fast-import`),
+  and fails when a step's count differs: one review's page reads must not
+  grow with the others (CAR-324).
 
 ## One server for many tests (CAR-106)
 
