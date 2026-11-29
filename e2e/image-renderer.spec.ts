@@ -10,6 +10,7 @@ import {
 	fileActionButton,
 	fileProgress,
 	fileSection,
+	marksReady,
 	openFiles,
 	progress,
 	sideBySide,
@@ -1034,4 +1035,84 @@ test("a tiny image's before/after tags sit above it, never over it", async ({
 			path: `${shots}/tiny-image-tags-${isMobile ? "phone" : "desktop"}.png`,
 		});
 	}
+});
+
+test("the since view: an SVG shown as Image whose mode PS2 put back shows that file-level row and box with the image's rows, a spinner while it loads; its tick finishes the review (CAR-343)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const GIT_WAIT = { timeout: 30_000 };
+	const p = await pr({
+		base: { [SVG]: badge("red") },
+		files: [
+			{
+				message: "recolor, executable",
+				files: { [SVG]: badge("lime") },
+				chmod: { [SVG]: "755" },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	let section = await openImage(page, SVG);
+	await marksReady(page, section);
+	await fileActionButton(section, "Mark remaining reviewed").click();
+	await expect(fileActionButton(section, "Unmark reviewed")).toBeVisible();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Only the mode put back: the lines carry, and no cluster of the head
+	// is file-level, so the since view's one unit is the interdiff's
+	// file-level piece, which Image view used to hide (principle 2).
+	p.moveHead({ message: "mode back", files: {}, chmod: { [SVG]: "644" } });
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	// The since hunks held: a spinner where the row goes, never nothing.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/files/*/hunks?*", (route) => {
+		if (holding && route.request().url().includes("from=")) held.push(route);
+		else void route.continue();
+	});
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	section = fileSection(page, SVG);
+	const expand = section.getByRole("button", { name: "Expand file" });
+	await expect(expand.or(stageOf(section).first())).toBeVisible(GIT_WAIT);
+	if (await expand.isVisible()) await expand.click();
+	await shownAs(section, "image");
+	await expect(stageOf(section).first()).toBeVisible();
+	const level = section.getByTestId("since-file-level");
+	await expectLoadingThen({
+		loading: section.getByTestId("since-pieces-loading"),
+		empty: [section.getByTestId("since-empty")],
+		release: async () => {
+			await expect(section.getByTestId("since-pieces-loading")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			);
+			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: level,
+	});
+	await expect(level).toContainText("Mode changed 100755 → 100644");
+	await expect(progress(page)).not.toHaveAttribute("aria-valuenow", "100");
+	await marksReady(page, section);
+	await level.getByRole("checkbox", { name: "Mark cluster reviewed" }).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await shownAs(section, "image");
 });

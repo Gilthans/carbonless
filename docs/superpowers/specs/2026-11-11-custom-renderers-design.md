@@ -98,6 +98,16 @@ like a renamed file's or a mode change's (`src/server/rereview/engine.ts`,
 file-level since clusters). The rest of this section matters only for an
 SVG, which has line clusters.
 
+In the since view, a file-level change since that no cluster of the head
+shows is a since piece with its own row and box (CAR-297): for an image,
+an SVG whose mode was put back since (its clusters are lines, which
+carry). Image view reads the file's since hunks for those pieces alone
+and shows their rows under the picture, beside its own cluster rows, with
+a spinner while they load (CAR-343; Markdown's Rendered view does the
+same above its document, CAR-318). A binary image always has a file-level
+cluster of the head that shows such a change (reworked), and an image put
+back whole is a gone file, shown as lines.
+
 The owner, 2026-11-15, on SVG: "a tick should cover all changed lines. If
 you want to review line by line, you should be doing it on the line diff
 view". In Image view, one press covers every changed line the view shows;
