@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { setPriority } from "node:os";
 import { beginCall } from "./activity.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
@@ -155,6 +154,40 @@ function trackDetached(child: ChildProcess): void {
 	}
 }
 
+/**
+ * Windows: sets its own priority, then runs the command it is given with
+ * this process's stdio and exits with its code (lowPriorityCommand).
+ */
+const LOW_PRIORITY_WRAPPER = [
+	'try { require("node:os").setPriority(19); } catch {}',
+	"const [command, ...args] = process.argv.slice(1);",
+	'const c = require("node:child_process").spawn(command, args, { stdio: "inherit", windowsHide: true });',
+	'c.on("error", (e) => { process.stderr.write(e.message + "\\n"); process.exit(127); });',
+	'c.on("exit", (code) => process.exit(code ?? 1));',
+].join("\n");
+
+/**
+ * How to start `git <args>` at the lowest CPU priority from its first
+ * process on (CAR-353): what it starts (pack-objects, an alias's shell)
+ * inherits it. Setting it on the pid after spawn came too late: git could
+ * have started a child at normal priority by then. POSIX: under `nice`.
+ * Windows has none, so a node wrapper lowers its own priority class first
+ * (a child's class follows a below-normal parent's), then starts git. CPU
+ * only: no I/O priority.
+ */
+export function lowPriorityCommand(
+	gitArgs: string[],
+	platform: NodeJS.Platform = process.platform,
+): [string, string[]] {
+	if (platform === "win32") {
+		return [
+			process.execPath,
+			["-e", LOW_PRIORITY_WRAPPER, "--", "git", ...gitArgs],
+		];
+	}
+	return ["nice", ["-n", "19", "git", ...gitArgs]];
+}
+
 /** Spans of each git run, when $CRB_TRACE_DIR is set (trace.ts). */
 const traced = tracer();
 
@@ -265,7 +298,10 @@ export function runGitFull(
 				)
 			: null;
 		noteSpawn("git", args, name);
-		const child = spawn("git", ["-C", repoPath, ...args], {
+		const [command, argv] = opts.lowPriority
+			? lowPriorityCommand(["-C", repoPath, ...args])
+			: ["git", ["-C", repoPath, ...args]];
+		const child = spawn(command, argv, {
 			env: { ...inheritedEnv(), ...opts.env },
 			stdio: ["pipe", "pipe", "pipe"],
 			// A timed git gets its own process group, so the timeout kills its
@@ -277,17 +313,6 @@ export function runGitFull(
 			windowsHide: true,
 		});
 		if (opts.timeoutMs !== undefined && !opts.attached) trackDetached(child);
-		if (opts.lowPriority && child.pid !== undefined) {
-			try {
-				// Its children (pack-objects) inherit it. CPU only: no I/O
-				// priority. On Windows, git on PATH is often a launcher that
-				// starts the real git at once, which may then keep normal
-				// priority (a race): gentler, never wrong.
-				setPriority(child.pid, 19);
-			} catch {
-				// Not allowed here: it runs at normal priority.
-			}
-		}
 		running.set(child, args);
 		child.on("close", () => running.delete(child));
 		child.on("error", () => running.delete(child));

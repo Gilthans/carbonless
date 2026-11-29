@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
@@ -9,7 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { killDetachedGits, runGit } from "./git";
+import {
+	killDetachedGits,
+	lowPriorityCommand,
+	runGit,
+	runGitFull,
+} from "./git";
 
 const alive = (pid: number) => {
 	try {
@@ -135,5 +140,47 @@ const wait = setInterval(() => {
 				allowFailure: true,
 			}),
 		).toBe("");
+	});
+});
+
+describe("lowPriority (CAR-353)", () => {
+	// git's first child, an alias's shell, says its own niceness: started
+	// before crb could set it on git's pid, it must already have it.
+	const niceOfChild = ["-c", "alias.nice=!ps -o ni= -p $$", "nice"];
+
+	it.skipIf(process.platform === "win32")(
+		"git's children run at the lowest priority from their start",
+		async () => {
+			const { code, stdout } = await runGitFull(".", niceOfChild, {
+				lowPriority: true,
+				timeoutMs: 30_000,
+			});
+			expect(code).toBe(0);
+			expect(stdout.toString().trim()).toBe("19");
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"without it, they run at crb's own",
+		async () => {
+			const { stdout } = await runGitFull(".", niceOfChild);
+			expect(Number(stdout.toString().trim())).toBeLessThan(19);
+		},
+	);
+
+	it("Windows' wrapper lowers its own priority before git starts, keeps git's output and exit code", () => {
+		// The wrapper is plain node: it runs the same here.
+		const [command, args] = lowPriorityCommand(
+			["-c", "alias.exit3=!echo out; exit 3", "exit3"],
+			"win32",
+		);
+		expect(command).toBe(process.execPath);
+		const run = spawnSync(command, args, { encoding: "utf8" });
+		expect(run.stdout.trim()).toBe("out");
+		expect(run.status).toBe(3);
+		if (process.platform !== "win32") {
+			const [c, a] = lowPriorityCommand(niceOfChild, "win32");
+			expect(spawnSync(c, a, { encoding: "utf8" }).stdout.trim()).toBe("19");
+		}
 	});
 });

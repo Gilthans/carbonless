@@ -410,7 +410,6 @@ const sleepers = (tag: string): number[] => {
 		return [];
 	}
 };
-const posix = process.platform !== "win32";
 
 describe("maintenance gives way", () => {
 	let tmp: string;
@@ -449,11 +448,14 @@ describe("maintenance gives way", () => {
 		await vi.waitFor(() =>
 			expect(gitChildren().some((c) => c.includes(`6${tag}`))).toBe(true),
 		);
-		if (posix) {
-			await vi.waitFor(() => expect(sleepers(tag)).toHaveLength(1));
-			// lowPriority: what it starts runs at the lowest priority.
-			expect(getPriority(sleepers(tag)[0])).toBe(19);
-		}
+		await vi.waitFor(() => expect(sleepers(tag)).toHaveLength(1), {
+			// Windows: one process query takes ~1 s there.
+			timeout: 15_000,
+			interval: 200,
+		});
+		// lowPriority: what it starts runs at the lowest priority, from its
+		// start (CAR-353). Windows maps its idle class to 19.
+		expect(getPriority(sleepers(tag)[0])).toBe(19);
 		// An open: it would wait 120 s, the hang 600 s; it gets the lock now.
 		const opened = await withRepoLock(clone, async () => "opened");
 		expect(opened).toBe("opened");
