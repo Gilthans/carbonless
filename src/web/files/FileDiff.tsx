@@ -1661,16 +1661,16 @@ export function FileDiff(props: {
 						files={props.files}
 					/>
 				) : linesHidden ? (
-					<>
-						<ImageView
-							file={file}
-							revision={revision}
-							from={props.since}
-							sideBySide={sideBySideOn}
-							view={viewSwitch(imageModes)}
-						/>
-						{body(true)}
-					</>
+					// The file's rows inside the image's view: its toolbar pins over
+					// them too (CAR-345).
+					<ImageView
+						file={file}
+						revision={revision}
+						from={props.since}
+						sideBySide={sideBySideOn}
+						view={viewSwitch(imageModes)}
+						below={body(true)}
+					/>
 				) : (
 					<>
 						{switchRow && (

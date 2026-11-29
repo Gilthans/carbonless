@@ -13,8 +13,12 @@ import { type ImageSide, useImageSide } from "./useImageSide";
 
 /**
  * The image renderer's view (spec "Unified view", "Side-by-side view",
- * "Edge cases"), above `DiffBody linesHidden`, which keeps the file's
- * review rows and threads. It shows; it never writes a review state.
+ * "Edge cases"), over `below`: `DiffBody linesHidden`, which keeps the
+ * file's review rows and threads. Its toolbar (the view bar) pins over
+ * its whole box, so those rows sit in it too: the bar stays in reach
+ * while any of the file is on screen, and the stack's readers
+ * (viewBar.ts) count it over them (CAR-345). It shows; it never writes a
+ * review state.
  *
  * - Two versions: one stage with a slider or a fade (unified), or two
  *   single views (side-by-side; stacked on a phone).
@@ -38,9 +42,12 @@ export function ImageView(props: {
 	 * waiting for a tap, can't show, stale, shown): nothing moves.
 	 */
 	view?: ReactNode;
+	/** The file's rows under the image (DiffBody), in every state. */
+	below?: ReactNode;
 }) {
 	const { file, revision, from } = props;
 	const view = props.view;
+	const below = props.below;
 	// An extension crb doesn't know, shown as Image: the server checks the bytes.
 	const sniff = !isImagePath(file.path);
 	// An SVG with no width or height has no size of its own (stage.ts).
@@ -95,36 +102,52 @@ export function ImageView(props: {
 	if (shownBefore) dims.push({ tone: "del", size: sizeOf(shownBefore) });
 	if (shownAfter) dims.push({ tone: "add", size: sizeOf(shownAfter) });
 
+	// One frame in every state, `below` always its third child: the rows
+	// under the picture stay mounted while it loads, fails or goes stale.
+	const frame = (
+		state: string | undefined,
+		toolbar: ReactNode,
+		content: ReactNode,
+	) => (
+		<div
+			data-testid={state === undefined ? undefined : "image-view"}
+			data-image-state={state}
+		>
+			{toolbar}
+			{content}
+			{below}
+		</div>
+	);
+
 	if (stale) {
-		return (
-			<div className="border-line border-b">
-				{view && <ImageToolbar view={view} dims={[]} bytes="" />}
-				<div className="p-3">
-					<p
-						role="status"
-						className="rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-ink text-sm"
-					>
-						{STALE_MESSAGE}
-					</p>
-				</div>
-			</div>
+		return frame(
+			undefined,
+			view && <ImageToolbar view={view} dims={[]} bytes="" />,
+			<div className="border-line border-b p-3">
+				<p
+					role="status"
+					className="rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-ink text-sm"
+				>
+					{STALE_MESSAGE}
+				</p>
+			</div>,
 		);
 	}
 
 	if (failed || present.length === 0) {
-		return (
-			<div data-testid="image-view" data-image-state="fallback">
-				<ImageToolbar
-					view={view}
-					dims={[]}
-					bytes={bytesPair(oldBytes, file.newSize)}
-					failed={
-						failed?.state === "too-big"
-							? "Too big to show as an image"
-							: "Can't show this as an image"
-					}
-				/>
-			</div>
+		return frame(
+			"fallback",
+			<ImageToolbar
+				view={view}
+				dims={[]}
+				bytes={bytesPair(oldBytes, file.newSize)}
+				failed={
+					failed?.state === "too-big"
+						? "Too big to show as an image"
+						: "Can't show this as an image"
+				}
+			/>,
+			null,
 		);
 	}
 
@@ -132,22 +155,21 @@ export function ImageView(props: {
 		const total =
 			(before.state === "waiting-tap" ? (oldBytes ?? 0) : 0) +
 			(after.state === "waiting-tap" ? (file.newSize ?? 0) : 0);
-		return (
-			<div data-testid="image-view" data-image-state="waiting-tap">
-				<ImageToolbar view={view} dims={[]} bytes={bytes} />
-				<div className="flex justify-center p-3">
-					<button
-						type="button"
-						onClick={() => {
-							before.load();
-							after.load();
-						}}
-						className="min-h-10 rounded-md border border-line-strong px-3 text-ink text-sm hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-					>
-						Load image ({formatBytes(total)})
-					</button>
-				</div>
-			</div>
+		return frame(
+			"waiting-tap",
+			<ImageToolbar view={view} dims={[]} bytes={bytes} />,
+			<div className="flex justify-center p-3">
+				<button
+					type="button"
+					onClick={() => {
+						before.load();
+						after.load();
+					}}
+					className="min-h-10 rounded-md border border-line-strong px-3 text-ink text-sm hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					Load image ({formatBytes(total)})
+				</button>
+			</div>,
 		);
 	}
 
@@ -158,19 +180,17 @@ export function ImageView(props: {
 		: shownAfter
 			? "add"
 			: "del";
-	return (
-		<div
-			data-testid="image-view"
-			data-image-state={compare ? "compare" : "single"}
-			className="@container border-line border-b"
-		>
-			<ImageToolbar
-				view={view}
-				dims={once ? dims.filter((d) => d.tone === "add") : dims}
-				bytes={once ? bytesPair(undefined, file.newSize) : bytes}
-				actual={actual}
-				onActual={setActual}
-			/>
+	return frame(
+		compare ? "compare" : "single",
+		<ImageToolbar
+			view={view}
+			dims={once ? dims.filter((d) => d.tone === "add") : dims}
+			bytes={once ? bytesPair(undefined, file.newSize) : bytes}
+			actual={actual}
+			onActual={setActual}
+		/>,
+		// The stage's box: side by side goes by its width, not the rows'.
+		<div className="@container border-line border-b">
 			<div className="grid min-w-0 justify-items-center gap-2 p-3">
 				{compare && !props.sideBySide && (
 					<ImageCompare
@@ -223,7 +243,7 @@ export function ImageView(props: {
 					</div>
 				)}
 			</div>
-		</div>
+		</div>,
 	);
 }
 

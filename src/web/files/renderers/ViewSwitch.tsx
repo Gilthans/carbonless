@@ -112,7 +112,8 @@ export function pressedView(
  * file's Rendered view, the image toolbar), marked `data-view-bar`: pinned
  * under the file's sticky header (`--file-head`, FileDiff) while any of
  * what it sits over is on screen, so the view can be swapped mid-file
- * (CAR-317). In the flow, so it pushes what follows and never covers the
+ * (CAR-317). Its parent holds the whole rest of the file, the rows under
+ * an image's picture included (ImageView's `below`, CAR-345). In the flow, so it pushes what follows and never covers the
  * header; the stack's other readers (stickyBottom, the cluster controls)
  * count it.
  */
