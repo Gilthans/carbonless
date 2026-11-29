@@ -1,0 +1,192 @@
+import {
+	type AttentionHolder,
+	type AttentionKind,
+	type Opinion,
+	type PrAttention,
+	reasonText,
+} from "../../shared/attention.js";
+import type { PrFacts, ReviewState } from "../home/facts.js";
+
+/**
+ * A PR's attention set from GitHub's facts (spec: "The rules"). Pure and
+ * the same for every viewer: ordering the viewer first is the page's job.
+ * Only review requests, reviews, draft and PR state count; bots never
+ * hold and their events are ignored; logins compare case-insensitively.
+ * An open PR's set is never empty (the author is the default), and every
+ * pending request GitHub lists is in it, whatever the window held.
+ */
+export function foldAttention(pr: PrFacts): PrAttention {
+	const author = pr.author.login;
+	const key = (login: string) => login.toLowerCase();
+	const isAuthor = (login: string) => key(login) === key(author);
+	const botSet = new Set(pr.bots.map(key));
+	const isBot = (login: string) =>
+		botSet.has(key(login)) || /\[bot\]$/i.test(login);
+	const teams = new Set(pr.requested.teams.map(key));
+
+	const holders = new Map<string, AttentionHolder>();
+	const put = (
+		login: string,
+		kind: AttentionKind,
+		by: string,
+		since: string | null,
+		team: boolean,
+	) => {
+		holders.delete(key(login));
+		holders.set(key(login), {
+			login,
+			kind,
+			reason: reasonText(kind, by),
+			since,
+			...(team ? { team: true as const } : {}),
+		});
+	};
+	/** Logins (and teams) with a request event or a review in the window. */
+	const seen = new Set<string>();
+	let everRequested = false;
+	let lastLeft: string | null = null;
+	const leave = (login: string, at: string) => {
+		if (holders.delete(key(login))) lastLeft = at;
+	};
+
+	for (const e of pr.attentionEvents) {
+		if (e.byBot || isBot(e.by)) continue;
+		if (e.type === "requested") {
+			if (isBot(e.who) || isAuthor(e.who)) continue;
+			const kind: AttentionKind =
+				key(e.by) === key(e.who)
+					? "kept"
+					: seen.has(key(e.who))
+						? "rerequested"
+						: "requested";
+			seen.add(key(e.who));
+			everRequested = true;
+			put(e.who, kind, e.by, e.at, e.team);
+			// The author asking for review hands the PR off.
+			if (isAuthor(e.by)) leave(author, e.at);
+		} else if (e.type === "request-removed") {
+			if (isBot(e.who)) continue;
+			seen.add(key(e.who));
+			leave(e.who, e.at);
+		} else if (e.type === "review") {
+			if (isAuthor(e.by)) continue;
+			seen.add(key(e.by));
+			const kind = handOff(e.state, e.summary);
+			if (!kind) continue;
+			leave(e.by, e.at);
+			put(author, kind, e.by, e.at, false);
+		}
+	}
+
+	const reviewers = reviewersOf(pr, holders, isAuthor, isBot, teams);
+	const base = {
+		author,
+		reviewers,
+		state: pr.state,
+		draft: pr.draft,
+	};
+	if (pr.state !== "OPEN") return { ...base, holders: [] };
+	if (pr.draft) {
+		return {
+			...base,
+			holders: [{ login: author, kind: "draft", reason: "draft", since: null }],
+		};
+	}
+
+	// The invariant: every pending request GitHub lists holds.
+	for (const login of pr.requested.users) {
+		if (isBot(login) || isAuthor(login) || holders.has(key(login))) continue;
+		put(login, "pending", "", null, false);
+	}
+	for (const team of pr.requested.teams) {
+		if (holders.has(key(team))) continue;
+		put(team, "pending", "", null, true);
+	}
+
+	if (holders.size === 0) {
+		const kind: AttentionKind =
+			everRequested || reviewers.length > 0 ? "nobody-else" : "request-review";
+		put(author, kind, "", lastLeft, false);
+	}
+	const held = holders.get(key(author));
+	if (
+		held &&
+		reviewers.length > 0 &&
+		reviewers.every((r) => r.opinion === "approved")
+	) {
+		put(author, "merge", "", held.since, false);
+	}
+	return { ...base, holders: [...holders.values()] };
+}
+
+/** The holder kind a review by someone else gives the author; null: no hand-off. */
+function handOff(state: ReviewState, summary: boolean): AttentionKind | null {
+	switch (state) {
+		case "APPROVED":
+			return "approved";
+		case "CHANGES_REQUESTED":
+			return "changes-requested";
+		case "DISMISSED":
+			return "reviewed";
+		case "COMMENTED":
+			// A reply or a single inline comment is a summary-less COMMENTED.
+			return summary ? "commented" : null;
+	}
+}
+
+const REQUEST_KINDS: ReadonlySet<AttentionKind> = new Set([
+	"requested",
+	"rerequested",
+	"kept",
+	"pending",
+]);
+
+const OPINIONS: Record<ReviewState, Opinion> = {
+	APPROVED: "approved",
+	CHANGES_REQUESTED: "changes-requested",
+	COMMENTED: "commented",
+	DISMISSED: "dismissed",
+};
+
+/**
+ * Everyone requested (by GitHub, or holding by a request in the fold) or
+ * who reviewed, but the author and bots, with their latest opinion: a
+ * pending request wins over an earlier review.
+ */
+function reviewersOf(
+	pr: PrFacts,
+	holders: ReadonlyMap<string, AttentionHolder>,
+	isAuthor: (login: string) => boolean,
+	isBot: (login: string) => boolean,
+	teams: ReadonlySet<string>,
+): PrAttention["reviewers"] {
+	const out = new Map<string, PrAttention["reviewers"][number]>();
+	const requested = new Set(
+		[
+			...pr.requested.users,
+			...pr.requested.teams,
+			...[...holders.values()]
+				.filter((h) => REQUEST_KINDS.has(h.kind))
+				.map((h) => h.login),
+		].map((l) => l.toLowerCase()),
+	);
+	const add = (login: string) => {
+		const k = login.toLowerCase();
+		if (out.has(k) || isAuthor(login) || isBot(login)) return;
+		const team = teams.has(k) || holders.get(k)?.team === true;
+		const state = pr.opinions[k];
+		const opinion: Opinion = requested.has(k)
+			? "requested"
+			: state
+				? OPINIONS[state]
+				: "commented";
+		out.set(k, { login, opinion, ...(team ? { team: true as const } : {}) });
+	};
+	for (const h of holders.values()) {
+		if (REQUEST_KINDS.has(h.kind)) add(h.login);
+	}
+	for (const login of pr.requested.users) add(login);
+	for (const team of pr.requested.teams) add(team);
+	for (const login of pr.reviewers) add(login);
+	return [...out.values()];
+}
