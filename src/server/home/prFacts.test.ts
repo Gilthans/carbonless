@@ -5,6 +5,7 @@ import {
 	type HomeFixture,
 } from "../../../test/home-fixture";
 import {
+	ATTENTION_WINDOW,
 	DETAILS_BATCH,
 	DETAILS_MAX_AGE_MS,
 	FIRST_BATCH,
@@ -232,6 +233,19 @@ describe("mapPrNode: attention facts (CAR-47)", () => {
 			bob: "APPROVED",
 			carol: "DISMISSED",
 		});
+	});
+	it("the fake serves the last ATTENTION_WINDOW events, as GitHub's last: does", () => {
+		const node = homePr({
+			...base,
+			requestEvents: Array.from({ length: ATTENTION_WINDOW + 10 }, (_, i) => ({
+				who: `r${i}`,
+				by: "alice",
+				at: iso(NOW - (ATTENTION_WINDOW + 10 - i) * 1000),
+			})),
+		});
+		const events = mapPrNode("acme", "api", node)?.attentionEvents ?? [];
+		expect(events).toHaveLength(ATTENTION_WINDOW);
+		expect(events[0]).toMatchObject({ who: "r10" });
 	});
 	it("events with a missing actor or bad time are skipped, never thrown", () => {
 		const node = homePr({
