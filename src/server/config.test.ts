@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentConfig } from "../shared/agent.js";
 import {
+	ConfigUnreadableError,
 	DEFAULT_CONFIG,
 	readConfig,
 	saveUpdateChannel,
@@ -263,6 +264,19 @@ describe("config", () => {
 			check: false,
 			channel: "latest",
 		});
+	});
+
+	it("saveUpdateChannel never writes over a config.json that doesn't read: refused with a short why (CAR-376)", async () => {
+		for (const [text, why] of [
+			['{ "updates": { "check": false, }', "config.json is not valid JSON"],
+			["[1, 2]", "config.json is not a JSON object"],
+		] as const) {
+			write(text);
+			const saving = saveUpdateChannel("rc");
+			await expect(saving).rejects.toBeInstanceOf(ConfigUnreadableError);
+			await expect(saving).rejects.toThrow(new RegExp(`^${why}$`));
+			expect(readFileSync(file(), "utf8")).toBe(text);
+		}
 	});
 
 	it("updateConfig over garbage rewrites a valid file, unknown keys of the good parts kept", async () => {

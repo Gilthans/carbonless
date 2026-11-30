@@ -537,6 +537,26 @@ describe("GlobalSettingsPage", () => {
 			expect(group().getByRole("button", { name: "rc" })).toBeEnabled();
 		});
 
+		it("a failed switch's alert goes once fresher info arrives (a check)", async () => {
+			serve({
+				get: () => INFO,
+				channel: () => json(409, { error: "config.json is not valid JSON" }),
+				check: () =>
+					json(200, { ...INFO, lastChecked: new Date().toISOString() }),
+			});
+			show();
+			await section();
+			await userEvent.click(group().getByRole("button", { name: "latest" }));
+			expect(await screen.findByTestId("channel-failed")).toHaveTextContent(
+				"Not switched: config.json is not valid JSON",
+			);
+			await userEvent.click(checkButton());
+			await waitFor(() =>
+				expect(screen.queryByTestId("channel-failed")).toBeNull(),
+			);
+			expect(result()).toHaveTextContent("Up to date");
+		});
+
 		it("off while an update is under way", async () => {
 			serve({ get: () => ({ ...INFO, ...OFFER, state: "installing" }) });
 			show();

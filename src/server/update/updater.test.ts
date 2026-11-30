@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfigUnreadableError } from "../config";
 import { BOOT_ID } from "../version";
 import type { Install } from "./install";
 import { type RegistryAnswer, RegistryError } from "./registry";
@@ -311,6 +312,7 @@ describe("Updater", () => {
 			await u.start();
 			await vi.waitFor(() => expect(releases).toHaveLength(1));
 			const switched = u.switchChannel("latest");
+			await vi.waitFor(() => expect(u.info().channel).toBe("latest"));
 			// The old (rc) check answers late, with an RC.
 			releases[0]?.(answer("0.3.0-rc.9"));
 			await vi.waitFor(() => expect(releases).toHaveLength(2));
@@ -335,6 +337,76 @@ describe("Updater", () => {
 			await started;
 			await settle(u);
 			expect(u.info().channel).toBe("latest");
+			u.stop();
+		});
+
+		it("a switch that lands while start() reads the remembered file wins", async () => {
+			let readIt: (text: string) => void = () => {};
+			let reading = false;
+			const channels: string[] = [];
+			const { u } = updater({
+				check: tagsCheck({ latest: "0.2.0", rc: "0.3.0-rc.1" }, channels),
+				readChannelFile: () => {
+					reading = true;
+					return new Promise((r) => {
+						readIt = r;
+					});
+				},
+			});
+			const started = u.start();
+			await vi.waitFor(() => expect(reading).toBe(true));
+			await u.switchChannel("latest");
+			// The file remembers rc; the choice made meanwhile wins.
+			readIt("rc\n");
+			await started;
+			await settle(u);
+			expect(u.info().channel).toBe("latest");
+			expect(channels).toEqual(["latest", "latest"]);
+			u.stop();
+		});
+
+		it("the new channel's first answer says what is on offer: a release only rc names is dropped on latest", async () => {
+			let tags = { latest: "0.2.0", rc: "0.3.0" };
+			const { u } = updater({
+				channel: "rc",
+				check: async (current, channel) => {
+					const named =
+						channel === "rc" ? [tags.rc, tags.latest] : [tags.latest];
+					const newest = named.reduce((a, b) => (isNewer(b, a) ? b : a));
+					return answer(isNewer(newest, current) ? newest : null, {
+						tagged: newest,
+					});
+				},
+			});
+			await u.start();
+			await settle(u);
+			expect(u.info().available).toBe("0.3.0");
+			expect(await u.switchChannel("latest")).toMatchObject({
+				channel: "latest",
+				available: null,
+			});
+			// Later checks of the same channel keep what they found, as before.
+			tags = { latest: "0.3.0", rc: "0.3.0" };
+			await u.checkNow();
+			tags = { latest: "0.2.0", rc: "0.3.0" };
+			await u.checkNow();
+			expect(u.info().available).toBe("0.3.0");
+			u.stop();
+		});
+
+		it("config.json that doesn't read: refused with why, nothing changes", async () => {
+			const { u, channels } = updater({
+				saveChannel: async () => {
+					throw new ConfigUnreadableError("config.json is not valid JSON");
+				},
+			});
+			await u.start();
+			await settle(u);
+			const refused = u.switchChannel("rc");
+			await expect(refused).rejects.toBeInstanceOf(UpdateRefusedError);
+			await expect(refused).rejects.toThrow("config.json is not valid JSON");
+			expect(u.info().channel).toBe("latest");
+			expect(channels).toEqual(["latest"]);
 			u.stop();
 		});
 

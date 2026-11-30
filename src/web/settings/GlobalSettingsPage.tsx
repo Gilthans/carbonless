@@ -404,7 +404,10 @@ function VersionSection() {
 		onError: () => setFailedAt(Date.now()),
 	});
 	// The channel switch: saved, then checked on the new channel; its
-	// answer the fresh info.
+	// answer the fresh info. A failure shows until fresher info arrives
+	// (a check, the toast's poll, another tab's switch): the info it
+	// failed on, by when that was read.
+	const [switchFailedOn, setSwitchFailedOn] = useState(-1);
 	const channel = useMutation({
 		mutationFn: (to: Channel) =>
 			fetchJson<UpdateInfo>("/api/update/channel", {
@@ -414,6 +417,8 @@ function VersionSection() {
 				body: JSON.stringify({ channel: to } satisfies ChannelRequest),
 			}),
 		onSuccess: (answer) => client.setQueryData(UPDATE_KEY, answer),
+		onError: () =>
+			setSwitchFailedOn(client.getQueryState(UPDATE_KEY)?.dataUpdatedAt ?? 0),
 	});
 	const data = info.data;
 	if (!data) {
@@ -492,16 +497,18 @@ function VersionSection() {
 					</>
 				)}
 			</Row>
-			{channel.isError && !data.checksOff && (
-				<p
-					role="alert"
-					data-testid="channel-failed"
-					className="flex min-h-10 items-center gap-2 pl-6 text-bad"
-				>
-					<AlertIcon size={16} aria-hidden className="shrink-0" />
-					Not switched: {channel.error.message}
-				</p>
-			)}
+			{channel.isError &&
+				info.dataUpdatedAt === switchFailedOn &&
+				!data.checksOff && (
+					<p
+						role="alert"
+						data-testid="channel-failed"
+						className="flex min-h-10 items-center gap-2 pl-6 text-bad"
+					>
+						<AlertIcon size={16} aria-hidden className="shrink-0" />
+						Not switched: {channel.error.message}
+					</p>
+				)}
 			{!data.checksOff && (
 				<>
 					<Row icon={<SyncIcon />} label="Last check" testId="version-checked">

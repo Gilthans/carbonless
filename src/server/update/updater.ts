@@ -19,6 +19,7 @@ import {
 	type UpdateInfo,
 } from "../../shared/update.js";
 import type { UpdateNotes } from "../../shared/whatsNew.js";
+import { ConfigUnreadableError } from "../config.js";
 import { cacheDir, stateDir } from "../paths.js";
 import { BOOT_ID, type BuildInfo } from "../version.js";
 import {
@@ -128,6 +129,8 @@ export interface UpdaterOptions {
 	 * `updates.channel`, updateConfig); default: none (kept in memory).
 	 */
 	saveChannel?: (channel: Channel) => Promise<void>;
+	/** Reads the remembered channel's file (default: fs; tests hold it). */
+	readChannelFile?: (file: string) => Promise<string>;
 	checkEveryMs?: number;
 	service?: () => Promise<Service | null>;
 	/** Stops the server and exits with `code` (crb serve's shutdown). */
@@ -185,6 +188,12 @@ export class Updater {
 	#channel: Channel;
 	/** The channel chosen (config.json, or the page since): over the remembered one. */
 	#chosen: Channel | null;
+	/**
+	 * A switch happened: the new channel's first successful check says
+	 * what is on offer, nulls included (an offer the new channel doesn't
+	 * carry is dropped, release or not).
+	 */
+	#replaceOffer = false;
 	/** The newest version the followed tags named at the last check (RegistryAnswer.tagged). */
 	#tagged: string | null = null;
 	#lastChecked: Date | null = null;
@@ -223,11 +232,14 @@ export class Updater {
 		if (!this.#o.enabled) {
 			// Never checks, but the page shows the channel it would follow
 			// (read only: nothing is remembered for a crb that never checks).
-			this.#channel = await this.#stickyChannel(false);
+			const sticky = await this.#stickyChannel(false);
+			this.#channel = this.#chosen ?? sticky;
 			return;
 		}
 		await this.#readResult();
-		this.#channel = await this.#stickyChannel(true);
+		const sticky = await this.#stickyChannel(true);
+		// A switch that landed while the file was read wins (CAR-376).
+		this.#channel = this.#chosen ?? sticky;
 		this.#service = await (this.#o.service ?? detectService)().catch(
 			() => null,
 		);
@@ -295,9 +307,20 @@ export class Updater {
 					this.#available = null;
 				}
 				// Only a strictly newer semver reaches the page or a command line.
-				if (newer !== null && newer.length <= 64 && isNewer(newer, current)) {
-					this.#available = newer;
+				const valid =
+					newer !== null && newer.length <= 64 && isNewer(newer, current)
+						? newer
+						: null;
+				if (valid !== null) this.#available = valid;
+				else if (
+					answer &&
+					this.#replaceOffer &&
+					!this.#starting &&
+					this.#state === "idle"
+				) {
+					this.#available = null;
 				}
+				if (answer) this.#replaceOffer = false;
 				// Unknown this time (undefined): the last answer stands.
 				if (answer && answer.withdrawn !== undefined) {
 					this.#withdrawn =
@@ -337,6 +360,10 @@ export class Updater {
 		try {
 			await this.#o.saveChannel?.(channel);
 		} catch (error) {
+			// Unreadable by hand: never rewritten from the defaults.
+			if (error instanceof ConfigUnreadableError) {
+				throw new UpdateRefusedError(error.message);
+			}
 			const why = error instanceof Error ? error.message : String(error);
 			throw new ChannelSaveError(`config.json not saved: ${why}`);
 		}
@@ -344,6 +371,7 @@ export class Updater {
 		if (channel !== this.#channel) {
 			this.#channel = channel;
 			this.#tagged = null;
+			this.#replaceOffer = true;
 			// Only `rc` carries prereleases (and `rc` takes `latest` too).
 			if (
 				channel === "latest" &&
@@ -377,7 +405,9 @@ export class Updater {
 				.catch(() => {});
 			return "rc";
 		}
-		const text = await readFile(file, "utf8").catch(() => "");
+		const text = await (
+			this.#o.readChannelFile ?? ((f) => readFile(f, "utf8"))
+		)(file).catch(() => "");
 		return text.trim() === "rc" ? "rc" : "latest";
 	}
 

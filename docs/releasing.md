@@ -868,7 +868,9 @@ on one click (CAR-108; never automatically). Code: `src/server/update`,
     `updates.channel` (every other key kept) and crb follows it at once,
     no restart: an RC on offer is dropped on `latest`, and the new channel
     is checked before the page gets its answer (a spinner over the choice
-    meanwhile; a failed save says why and changes nothing). Off while
+    meanwhile; a failed save says why and changes nothing; a config.json that
+    isn't valid JSON is refused, never rewritten). The new channel's first
+    answer replaces the offer, so nothing only the old channel names stays. Off while
     checks are off or an update is under way. `/api/update`'s `channel` is
     the one followed (config, else remembered, else by version), also
     while checks are off.
