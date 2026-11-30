@@ -640,12 +640,30 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	};
 	const lines = (text: string) => text.replace(/\n$/, "").split("\n");
 	/**
-	 * A click on the second row's new text, near its start: the selection
-	 * bar a drag leaves (its last button, Glossary) can sit over the cell's
-	 * middle, and Playwright would scroll the page to get past it, moving
-	 * the next drag's start under the sticky header.
+	 * Clicks a cell where the selection bar isn't. The bar floats under a
+	 * selection's end, over the next row's cells, and comes up a moment
+	 * after the pointer is let go (sooner or later than this click, by
+	 * load). A click on the cell's middle could land on it: Playwright then
+	 * scrolled the row up under the sticky file header, and the next drag
+	 * began on the header and selected nothing (CAR-360). A fixed spot near
+	 * the cell's start holds only while the bar stays narrow. So: wait for
+	 * the bar, then click an end of the cell it leaves clear.
 	 */
-	const collapse = () => cell(1, "RIGHT").click({ position: { x: 30, y: 4 } });
+	const clickClear = async (target: Locator) => {
+		const bar = selectionBar(page);
+		await expect(bar).toBeVisible();
+		const b = await bar.boundingBox();
+		const c = await target.boundingBox();
+		if (!b || !c) throw new Error("no box for the bar or the cell");
+		const y = c.height / 2;
+		const free = [4, c.width - 4].find((x) => {
+			const px = c.x + x;
+			const py = c.y + y;
+			return px < b.x || px > b.x + b.width || py < b.y || py > b.y + b.height;
+		});
+		if (free === undefined) throw new Error("the bar covers the cell");
+		await target.click({ position: { x: free, y } });
+	};
 
 	// Across the table, from the first row's new text to the third row's old
 	// side: the old cells in between (one with text, one blank) are skipped.
@@ -668,7 +686,7 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	expect(lines(await copy())).toEqual(newLines);
 
 	// A click collapses the selection: the mark goes, both sides selectable again.
-	await collapse();
+	await clickClear(cell(1, "RIGHT"));
 	await expect(section.locator("table")).not.toHaveAttribute("data-selecting");
 	await dragTo(cell(1, "LEFT"), "end");
 	await expect(section.locator("table")).toHaveAttribute(
@@ -681,7 +699,7 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	// so the selection's focus (what the Range says, not only its text) is on
 	// the new side. (The third row's old cell is blank, with no side: it takes
 	// the focus either way.)
-	await collapse();
+	await clickClear(cell(1, "RIGHT"));
 	await expect(section.locator("table")).not.toHaveAttribute("data-selecting");
 	await dragTo(cell(1, "LEFT"), "middle", 1);
 	await expect(section.locator("table")).toHaveAttribute(
