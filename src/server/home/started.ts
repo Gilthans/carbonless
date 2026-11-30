@@ -41,7 +41,7 @@ const MAX_BUILDS = 4;
  * any change to the code that counts (the diff, clusters, the fold, split
  * carries, `coverageOf`) is never read with counts made by other code.
  */
-const COVERAGE_VERSION = 1;
+const COVERAGE_VERSION = 2;
 
 /**
  * The summaries' format and the code that makes them (`summary`: the
@@ -100,10 +100,17 @@ const summaryDir = () => join(cacheDir(), "started");
 export const prKey = (owner: string, repo: string, number: number): string =>
 	`${owner}/${repo}#${number}`.toLowerCase();
 
-/** One review's counted coverage on disk, valid only at these tips. */
+/**
+ * One review's counted coverage on disk, valid only at these tips and for
+ * a summary of this head: the head of the patch set the counting build's
+ * fold chose (CAR-367). A summary another build kept (a rollback, two
+ * builds on one cache) that says another head is a miss, so its row is
+ * folded again and the summary corrected, never shown beside this count.
+ */
 interface DiskEntry {
 	metaTip: string;
 	progressTip: string;
+	head: string;
 	coverage: Coverage;
 }
 
@@ -117,10 +124,17 @@ const count = (n: unknown): n is number =>
  */
 function diskEntry(value: unknown): DiskEntry | null {
 	if (typeof value !== "object" || value === null) return null;
-	const { metaTip, progressTip, coverage } = value as Record<string, unknown>;
-	// Tips are only ever compared for equality with tips git listed: any
-	// string that isn't one of them is a miss.
-	if (typeof metaTip !== "string" || typeof progressTip !== "string") {
+	const { metaTip, progressTip, head, coverage } = value as Record<
+		string,
+		unknown
+	>;
+	// Tips and head are only ever compared for equality with ones git
+	// listed or a fold read: any string that isn't one of them is a miss.
+	if (
+		typeof metaTip !== "string" ||
+		typeof progressTip !== "string" ||
+		typeof head !== "string"
+	) {
 		return null;
 	}
 	if (typeof coverage !== "object" || coverage === null) return null;
@@ -132,6 +146,7 @@ function diskEntry(value: unknown): DiskEntry | null {
 	return {
 		metaTip,
 		progressTip,
+		head,
 		coverage: { done, total, unit: unit as Coverage["unit"] },
 	};
 }
@@ -224,6 +239,12 @@ function coverageOf(
 	return { done: lines.reviewed, total: lineTotal, unit: "lines" };
 }
 
+/** A count: the coverage, and the head of the patch set it's of. */
+interface Counted {
+	coverage: Coverage;
+	head: string;
+}
+
 /**
  * What a review's two refs said at their tips: its summary (null: not
  * started, as-of, or its history unreadable), and its coverage once read. Kept per review while
@@ -245,6 +266,8 @@ interface Memo {
 	unconfirmed?: true;
 	/** The coverage for these tips, once a caller wanted it. */
 	coverage?: Coverage;
+	/** The head of the patch set `coverage` was counted for (DiskEntry). */
+	coverageHead?: string;
 	/**
 	 * The progress events, kept only while coverage couldn't be read (its
 	 * commits not fetched yet), so the next try needs no git log.
@@ -297,7 +320,7 @@ export class StartedReviews {
 	 * beside another (two tabs, Home and the MCP tool) waits for the same
 	 * count instead of building again.
 	 */
-	readonly #counting = new Map<string, Promise<Coverage | undefined>>();
+	readonly #counting = new Map<string, Promise<Counted | undefined>>();
 	#buildsRunning = 0;
 	readonly #buildsWaiting: (() => void)[] = [];
 
@@ -580,7 +603,9 @@ export class StartedReviews {
 					review: summary(id, meta, events),
 				};
 				memos.set(id, memo);
-				summarized = true;
+				// Only started ones are kept (SummaryEntry): a fresh read of
+				// one not started leaves the file as it was.
+				if (memo.review) summarized = true;
 				if (memo.review && this.#wants(memo.review, withCoverage)) {
 					memo.events = events;
 					toCover.push(memo);
@@ -636,9 +661,13 @@ export class StartedReviews {
 			if (
 				hit &&
 				hit.metaTip === memo.metaTip &&
-				hit.progressTip === memo.progressTip
+				hit.progressTip === memo.progressTip &&
+				hit.head === memo.review?.head
 			) {
 				memo.coverage = hit.coverage;
+				memo.coverageHead = hit.head;
+				// This build's fold chose this head at these tips.
+				memo.unconfirmed = undefined;
 				memo.events = undefined;
 			} else misses.push(memo);
 		}
@@ -680,9 +709,10 @@ export class StartedReviews {
 					);
 					this.#counting.set(key, counting);
 				}
-				const coverage = await counting;
-				if (coverage) {
-					memo.coverage = coverage;
+				const done = await counting;
+				if (done) {
+					memo.coverage = done.coverage;
+					memo.coverageHead = done.head;
 					memo.events = undefined;
 					counted = true;
 				}
@@ -726,7 +756,7 @@ export class StartedReviews {
 		repo: string,
 		slug: string,
 		events: CrbEvent[],
-	): Promise<Coverage | undefined> {
+	): Promise<Counted | undefined> {
 		const patchset = foldProgress(events).patchset;
 		if (!patchset) return undefined;
 		try {
@@ -738,7 +768,13 @@ export class StartedReviews {
 			// Home never writes: marks on hunks now cut at whitespace-only
 			// runs count on their pieces as the review's first open writes
 			// them (CAR-156).
-			return coverageOf(snapshot, withSplitCarries(events, snapshot, slug));
+			return {
+				coverage: coverageOf(
+					snapshot,
+					withSplitCarries(events, snapshot, slug),
+				),
+				head: patchset.head,
+			};
 		} catch {
 			return undefined;
 		}
@@ -814,10 +850,11 @@ export class StartedReviews {
 		const memos = this.#memos.get(key);
 		const next = new Map<string, DiskEntry>();
 		for (const [id, memo] of memos ?? []) {
-			if (memo.review && memo.coverage) {
+			if (memo.review && memo.coverage && memo.coverageHead) {
 				next.set(id, {
 					metaTip: memo.metaTip,
 					progressTip: memo.progressTip,
+					head: memo.coverageHead,
 					coverage: memo.coverage,
 				});
 			} else {

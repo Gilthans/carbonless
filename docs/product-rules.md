@@ -99,7 +99,9 @@ check out (another version, clone, reviewer or tips, a summary that isn't
 one) is read fresh from the refs; a review that isn't started, or whose
 history can't be read, is never kept. A kept summary of a row whose
 coverage is counted is checked against that fold (patch set head, last
-action) and corrected, so one made by other code never hides a moved head.
+action) and corrected, so one made by other code never hides a moved head;
+a coverage entry also names the head its count was of, and a summary that
+says another one (written by another build on the same cache) is a miss.
 Bump `SUMMARY_VERSION` with any change to what `summary` reads:
 `started.summary.test.ts` hashes those sources and fails until it's
 decided. A file in use is marked hourly, so pruning (two weeks unwritten)

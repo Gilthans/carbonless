@@ -983,6 +983,40 @@ describe("StartedReviews", () => {
 		expect(next.list.find((r) => r.number === 1)?.head).toBe(real?.head);
 	});
 
+	it("a summary another build kept, beside this build's counted coverage, is a miss: the row shows the head its fold chose (principle 2, CAR-367)", async () => {
+		await seed(1, 3);
+		const truth = await repoView(scanner());
+		const real = truth.list.find((r) => r.number === 1);
+		// Another build on the same cache (a rollback, a branch instance)
+		// summarized the same tips another way, after this build counted.
+		const file = summaryFile();
+		const entry = file.data.reviews[real?.id as string];
+		file.write({
+			...file.data,
+			reviews: {
+				...file.data.reviews,
+				[real?.id as string]: {
+					...entry,
+					review: { ...entry.review, head: "e".repeat(40) },
+				},
+			},
+		});
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			// A restart of this build: its coverage file holds these tips.
+			const after = await repoView(scanner());
+			const row = after.list.find((r) => r.number === 1);
+			expect(row?.head).toBe(real?.head);
+			expect(row?.coverage).toEqual(real?.coverage);
+			// Only that row is counted again; the others' hits stand.
+			expect(after.built).toBe(1);
+		} finally {
+			errors.mockRestore();
+		}
+		const next = await restartScan();
+		expect(next.list.find((r) => r.number === 1)?.head).toBe(real?.head);
+	});
+
 	it("a quiet clone's summary file outlives 30 days of restarts while other clones write theirs (CAR-367)", async () => {
 		await seed(1, 3);
 		const quiet = await ensureClone("acme", "widget");
