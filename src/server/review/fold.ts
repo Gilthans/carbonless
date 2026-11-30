@@ -665,14 +665,20 @@ export function foldProgress(
 			return;
 		}
 		const target = legacyTarget(e, revisions);
-		if (target !== undefined && unresolved.has(target)) return;
 		const at = target === undefined ? undefined : cut.get(target);
 		if (at !== undefined && i > at) {
-			if (e.type === "cluster-state" || e.type === "lines-state") {
+			// Read by key through the snapshot: only for a patch set read.
+			if (
+				(e.type === "cluster-state" || e.type === "lines-state") &&
+				!unresolved.has(target as string)
+			) {
 				after.push(e);
 			}
 			return;
 		}
+		// Every old mark folds by key (no snapshot needed), so an old carry
+		// out of a patch set not read still finds its source's state; only
+		// the reading as lines is skipped for those (below).
 		legacyCount++;
 		before.push(e);
 	});
@@ -684,6 +690,7 @@ export function foldProgress(
 	let last = 0;
 	for (const e of ordered) if (e.ts > last) last = e.ts;
 	for (const record of patchsets) {
+		if (unresolved.has(record.revision)) continue;
 		const states = legacy.statesByRevision.get(record.revision);
 		if (!states || states.size === 0) continue;
 		const snapshot = lookup(record);
@@ -705,6 +712,7 @@ export function foldProgress(
 	const marks = new Map<string, PatchsetMarks>();
 	for (const record of patchsets) {
 		marks.set(record.revision, new Map());
+		if (unresolved.has(record.revision)) continue;
 		const states = legacy.statesByRevision.get(record.revision);
 		if (!states || states.size === 0) continue;
 		const snapshot = lookup(record);

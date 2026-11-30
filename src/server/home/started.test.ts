@@ -125,6 +125,76 @@ describe("StartedReviews", () => {
 		);
 	});
 
+	it("an old review's carries by cluster key count on Home, its earlier snapshot never built (CAR-373)", async () => {
+		const repo = await ensureClone("acme", "widget");
+		const store = new RefStore(repo);
+		const id = await reviews.findOrCreateReview(PR, "octo");
+		const ref = `refs/crb/reviews/${id}/reviewers/octo/progress`;
+		const first = snap.files.flatMap((f) => f.clusters)[0];
+		if (!first || first.lines === 0) throw new Error("no line cluster");
+		const none = {
+			since: null,
+			shape: null,
+			baseBranch: null,
+			interdiff: null,
+			carried: [],
+		};
+		await reviews.ensurePatchset(id, "octo", snap, none);
+		await store.appendEvent(
+			ref,
+			"crb: old mark",
+			newEvent("cluster-state", "octo", {
+				patchset: snap.revision,
+				cluster: first.key,
+				path: "x",
+				state: "reviewed",
+			}),
+			"octo",
+		);
+		const newHead = fx.moveHead({ "later.txt": "later\n" });
+		const { mergeBase, head } = await fetchPr(repo, {
+			...PR,
+			title: "t",
+			headOid: newHead,
+			state: "OPEN",
+		});
+		const snap2 = await buildSnapshot(repo, mergeBase, head);
+		await reviews.ensurePatchset(id, "octo", snap2, {
+			...none,
+			since: 1,
+			shape: "S1",
+			baseBranch: "main",
+		});
+		// The carry as a crb before line marks wrote it, by cluster key.
+		await store.appendEvent(
+			ref,
+			"crb: old carry",
+			newEvent(
+				"carried",
+				"octo",
+				{
+					from: 1,
+					to: 2,
+					rule: "exact",
+					states: [{ key: first.key, state: "reviewed" }],
+				},
+				"auto",
+			),
+			"octo",
+		);
+		const heads: string[] = [];
+		const s = new StartedReviews({
+			build: (r, base, h) => {
+				heads.push(h);
+				return buildSnapshot(r, base, h);
+			},
+			buildInfo: { version: "9.9.9-rc.4", commit: "d".repeat(40) },
+		});
+		const [row] = await s.list("octo");
+		expect(row?.coverage?.done).toBe(first.lines);
+		expect(heads).not.toContain(snap.head);
+	});
+
 	it("an earlier patch set whose snapshot can't be built reads its old marks unreviewed, never costing the review its coverage (CAR-373)", async () => {
 		const repo = await ensureClone("acme", "widget");
 		const store = new RefStore(repo);

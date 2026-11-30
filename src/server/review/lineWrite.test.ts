@@ -381,6 +381,35 @@ describe("lineWrite", () => {
 	});
 });
 
+describe("lineWrite against carries that fail their content check", () => {
+	it("writes a tick on lines whose carry reads unreviewed, never keeping it 'carried'", () => {
+		const c = clusters[1]?.c as Cluster;
+		const marks = new Map();
+		const fm = { old: new SideMarks(), new: new SideMarks() };
+		// Lines 21-24 carried, but the check names other text.
+		fm.new.assign([[21, 25]], {
+			state: "reviewed",
+			carried: {
+				from: 1,
+				rule: "lines",
+				check: { hash: "0".repeat(16), old: [], new: [[21, 25]] },
+			},
+		});
+		marks.set("a.ts", fm);
+		const { files } = lineWrite(snapshot, marks, undefined, [
+			{
+				cluster: c,
+				change: { key: c.key, state: "unreviewed", reviewedLines: [[0, 4]] },
+				parted: true,
+				payload: { path: "a.ts" },
+			},
+		]);
+		expect(files).toEqual([
+			{ path: "a.ts", marks: [{ state: "reviewed", new: [[21, 25]] }] },
+		]);
+	});
+});
+
 describe("lineWrite's reset (fail closed for an older crb)", () => {
 	it("leaves a cluster's carried lines unmarked, never the reviewer's own", () => {
 		const c = clusters[1]?.c as Cluster;

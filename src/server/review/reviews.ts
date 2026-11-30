@@ -21,9 +21,10 @@ import {
 	type EventBase,
 	isSlug,
 	type LinesCarriedEvent,
-	MAX_EVENT_FILES,
 	type MarksCarriedEntry,
 	newEvent,
+	packCarries,
+	packLineMarks,
 	parseEventLines,
 	type ReviewCreatedEvent,
 	type ShapeCode,
@@ -716,15 +717,12 @@ export class ReviewService {
 					stamp(),
 				),
 			);
-			for (let i = 0; i < files.length; i += MAX_EVENT_FILES) {
+			for (const chunk of packLineMarks(files)) {
 				events.push(
 					newEvent(
 						"line-marks",
 						slug,
-						{
-							patchset: snapshot.revision,
-							files: files.slice(i, i + MAX_EVENT_FILES),
-						},
+						{ patchset: snapshot.revision, files: chunk },
 						"human",
 						stamp(),
 					),
@@ -848,19 +846,15 @@ export class ReviewService {
 			if (source) add(from, lineCarriesOf(snapshot, source, states));
 		}
 		const carried = [...byFrom].flatMap(([from, files]) => {
-			const out = [];
-			for (let i = 0; i < files.length; i += MAX_EVENT_FILES) {
-				out.push(
-					newEvent(
-						"marks-carried",
-						slug,
-						{ from, to: number, files: files.slice(i, i + MAX_EVENT_FILES) },
-						"auto",
-						stamp(),
-					),
-				);
-			}
-			return out;
+			return packCarries(files).map((chunk) =>
+				newEvent(
+					"marks-carried",
+					slug,
+					{ from, to: number, files: chunk },
+					"auto",
+					stamp(),
+				),
+			);
 		});
 		const total = start.carried.reduce((n, e) => n + e.states.length, 0);
 		const lineTotal = (start.linesCarried?.states ?? []).reduce(

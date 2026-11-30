@@ -5,7 +5,10 @@ import {
 	MAX_EVENT_FILES,
 	MAX_FILE_MARKS,
 	newEvent,
+	packCarries,
+	packLineMarks,
 	parseEventLines,
+	validateForWrite,
 } from "./events.js";
 import {
 	clusterStates,
@@ -384,6 +387,63 @@ describe("old-format events", () => {
 		});
 	});
 
+	it("an old carry into the patch set read still finds its source, whose snapshot isn't asked", () => {
+		const head = [
+			started(1, REV1),
+			clusterState(REV1, key(1), "reviewed"),
+			clusterState(REV1, key(2), "reviewed"),
+			started(2, REV2),
+		];
+		const carried = at(
+			newEvent(
+				"carried",
+				"dan",
+				{
+					from: 1,
+					to: 2,
+					rule: "exact",
+					states: [{ key: key(1), state: "reviewed" }],
+				},
+				"auto",
+			),
+		);
+		const lines = at(
+			newEvent(
+				"lines-carried",
+				"dan",
+				{
+					from: 1,
+					to: 2,
+					states: [
+						{
+							key: key(2),
+							fromKey: key(2),
+							state: "reviewed",
+							lines: [[0, 1]],
+							fromLines: [[0, 1]],
+						},
+					],
+				},
+				"auto",
+			),
+		);
+		const events = [...head, carried, lines];
+		// Only PS2 asked: PS1's snapshot neither needed nor given.
+		expect(legacyPatchsets(events, [REV2]).map((p) => p.number)).toEqual([2]);
+		const lazy = foldProgress(events, new Map([[REV2, ps2]]), [REV2]);
+		const got = clusterStates(lazy, ps2);
+		expect(got.get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+		expect(got.get(key(2))).toEqual({
+			state: "unreviewed",
+			lines: [[0, 1]],
+			linesCarried: { from: 1, lines: [[0, 1]] },
+		});
+		expect(got).toEqual(states(events, ps2));
+	});
+
 	it("after a patch set's first new-format event, an old cluster-state still applies in order", () => {
 		const events = [
 			started(1, REV1),
@@ -541,5 +601,53 @@ describe("line-marks and marks-carried write rules", () => {
 		const { check: _, ...none } = entry;
 		expect(read(carry(none))).toEqual([]);
 		expect(read(carry({ ...entry, check: "xyz" }))).toEqual([]);
+	});
+});
+
+describe("writers split events under the caps", () => {
+	it("a huge write by line packs into events that each pass the write rules, every range kept", () => {
+		// 600 files, each 1,000 ranges a side: 1.2M ranges, far past one event.
+		const ranges = (from: number): [number, number][] =>
+			Array.from({ length: 1000 }, (_, i) => [from + i * 3, from + i * 3 + 1]);
+		const files = Array.from({ length: 600 }, (_, f) => ({
+			path: `src/f${f}.ts`,
+			marks: [{ state: "reviewed" as const, old: ranges(1), new: ranges(2) }],
+		}));
+		const chunks = packLineMarks(files);
+		expect(chunks.length).toBeGreaterThan(1);
+		let total = 0;
+		for (const chunk of chunks) {
+			const e = newEvent("line-marks", "dan", { patchset: REV1, files: chunk });
+			expect(() => validateForWrite(e)).not.toThrow();
+			total += chunk.reduce(
+				(n, f) =>
+					n +
+					f.marks.reduce(
+						(m, x) => m + (x.old?.length ?? 0) + (x.new?.length ?? 0),
+						0,
+					),
+				0,
+			);
+		}
+		expect(total).toBe(600 * 2000);
+		const entries = Array.from({ length: 400 }, (_, i) => ({
+			path: `src/f${i}.ts`,
+			rule: "exact" as const,
+			state: "reviewed" as const,
+			check: "0123456789abcdef",
+			old: ranges(1),
+			fromOld: ranges(2),
+			new: ranges(2),
+			fromNew: ranges(1),
+		}));
+		for (const chunk of packCarries(entries)) {
+			const e = newEvent(
+				"marks-carried",
+				"dan",
+				{ from: 1, to: 2, files: chunk },
+				"auto",
+			);
+			expect(() => validateForWrite(e)).not.toThrow();
+		}
 	});
 });

@@ -234,7 +234,7 @@ async function compactRef(
 	firstTip: string,
 	author: string,
 	options: CompactOptions,
-	convert?: (lines: string[]) => Promise<string[] | null>,
+	convert?: (lines: string[]) => Promise<ConvertOutcome>,
 ): Promise<CompactedRef | null> {
 	let tip: string | null = firstTip;
 	for (let attempt = 1; ; attempt++) {
@@ -249,8 +249,12 @@ async function compactRef(
 			convert !== undefined &&
 			history.lines.some(isLegacyLine) &&
 			!(history.unconverted && (commits <= 1 || commits - 1 < after));
-		const converted = tryConvert ? await convert(history.lines) : null;
-		const failed = tryConvert && converted === null;
+		const outcome = tryConvert ? await convert(history.lines) : null;
+		const converted = Array.isArray(outcome) ? outcome : null;
+		// Only a conversion that can't fold the same is recorded; one whose
+		// snapshots couldn't be built (a transient git failure) is tried
+		// again by the next process.
+		const failed = outcome === "mismatch";
 		const lines = converted ?? history.lines;
 		// Already one commit (another compaction won the race): done.
 		if (commits <= 1 && !converted && !failed) return null;
@@ -304,12 +308,19 @@ function isLegacyLine(line: string): boolean {
  * each patch set's snapshot built from its pins (else its record); null
  * when a snapshot can't be built or the conversion doesn't fold the same.
  */
+/**
+ * A conversion's outcome: the converted lines; "mismatch" when it can't
+ * fold the same (or a pin names another snapshot: lasting); "unavailable"
+ * when a snapshot couldn't be built (maybe transient).
+ */
+type ConvertOutcome = string[] | "mismatch" | "unavailable";
+
 async function convertRef(
 	store: RefStore,
 	ref: string,
 	lines: string[],
 	author: string,
-): Promise<string[] | null> {
+): Promise<ConvertOutcome> {
 	const events = lines.map(parseLine).filter((e): e is CrbEvent => e !== null);
 	const reviewer = ref.slice(0, -"/progress".length);
 	const snapshots = new Map<string, Snapshot>();
@@ -324,13 +335,13 @@ async function convertRef(
 				base ?? record.mergeBase,
 				head ?? record.head,
 			);
-			if (snapshot.revision !== record.revision) return null;
+			if (snapshot.revision !== record.revision) return "mismatch";
 			snapshots.set(snapshot.revision, snapshot);
 		}
 	} catch {
-		return null;
+		return "unavailable";
 	}
-	return convertLegacy(lines, snapshots, author);
+	return convertLegacy(lines, snapshots, author) ?? "mismatch";
 }
 
 type RunCompaction = (

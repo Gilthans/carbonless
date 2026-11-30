@@ -355,7 +355,8 @@ a reader drops what breaks them:
   (`0 <= start < end`; new-side lines from 1; old-side line 0 only as
   `[0, 1]` alone, never merged into a run of lines), each entry has a
   side, a reason only on `crossed-off`; at most 2,000 files, 4,000 marks
-  a file and 200,000 ranges an event (writers split; a writer refuses an
+  a file and 200,000 ranges an event (writers split by files, marks,
+  ranges and bytes, `packLineMarks`, `packCarries`; a writer refuses an
   event over 4 MiB). One bad entry drops the event.
 - `marks-carried` must have `by: "auto"`; its rule `exact`, `rename` or
   `lines`, its state `reviewed` or `crossed-off`, a 16-hex `check`, and
@@ -538,10 +539,16 @@ show as line carries ("N carried").
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
 since CAR-373 folds with no diff. Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
-viewed, and those its line carries come from, on and on;
+viewed, and those its `marks-carried` come from, on and on;
 `legacyPatchsets` names them), built lazily from the pins (the session's
-snapshots, Home's); a fold that didn't read a patch set's old marks
-refuses to give its states (`clusterStates` throws: never a guess). The
+snapshots, Home's); a fold that didn't read a patch set's old marks as
+lines refuses to give its states (`clusterStates` throws: never a guess).
+Every old event still folds by key in `foldLegacy` (no snapshot needed),
+so an old carry into the patch set read finds its source's state without
+the source's snapshot; only the split carry onto a source's pieces needs
+it, and is skipped there (a carry from a piece key only a split carry
+gave a state reads unreviewed: the safe direction; old crbs wrote their
+split carries to the ref). The
 service keeps folds by ref tip (an unchanged ref folds once), unless a
 snapshot it needed failed to build. A snapshot that can't be built (a
 head gone from the clone) reads that patch set's old marks unreviewed,
@@ -1670,9 +1677,12 @@ unreachable, so a later prune can drop them.
   latest activity (Home's "last acted") is refused. **A crb older than
   CAR-373 reads a converted review as unreviewed** (it skips the new
   types): after a downgrade, its marks are lost to it (fail closed).
-- **A failed conversion** (verbatim compaction) is recorded in the
+- **A failed conversion** (verbatim compaction): one that can't fold the
+  same (or whose pin names another snapshot) is recorded in the
   `compacted` marker (`details.unconverted`, read by compaction only,
-  never by a fold), and not tried again while nothing lands on top.
+  never by a fold) and tried again only when the ref is compacted again
+  anyway; one whose snapshots couldn't be built (maybe transient) records
+  nothing and is tried again by the next process.
 - **Dropping old events.** Compaction is not enough to drop the old
   reader: it runs only on merged or closed PRs a crb opens or lists, so
   open (and abandoned) reviews keep old events, as do refs whose

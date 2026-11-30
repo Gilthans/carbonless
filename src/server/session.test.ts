@@ -1767,6 +1767,63 @@ describe("Session", () => {
 			return { newHead, snap2 };
 		};
 
+		it("an old review's carry by cluster key reads carried on the latest patch set (CAR-373)", async () => {
+			const s = await Session.open(pr.arg, process.cwd());
+			const ps1 = s.snapshot();
+			const key = firstKey(s);
+			const path =
+				ps1.files.find((f) => f.clusters.some((c) => c.key === key))?.path ??
+				"";
+			await oldClusterState(s.id, ps1, path, key);
+			// PS2 started as that crb did: no mark on it yet, the carry next.
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			await s.refresh();
+			const clone = clonePath("acme", "widget");
+			const snap2 = await buildSnapshot(clone, pr.mergeBase, newHead);
+			await new ReviewService(new RefStore(clone)).ensurePatchset(
+				s.id,
+				"octo-cat",
+				snap2,
+				{
+					since: 1,
+					shape: "S1",
+					baseBranch: "main",
+					interdiff: "available",
+					carried: [],
+				},
+			);
+			if (!snap2.files.some((f) => f.clusters.some((c) => c.key === key))) {
+				throw new Error("the cluster isn't in PS2");
+			}
+			const store = new RefStore(clonePath("acme", "widget"));
+			await store.appendEvent(
+				`refs/crb/reviews/${s.id}/reviewers/octo-cat/progress`,
+				"crb: old carry",
+				newEvent(
+					"carried",
+					"octo-cat",
+					{
+						from: 1,
+						to: 2,
+						rule: "exact",
+						states: [{ key, state: "reviewed" }],
+					},
+					"auto",
+				),
+				"octo-cat",
+			);
+			const again = await Session.open(pr.arg, process.cwd());
+			const view = await again.review();
+			expect(view.revision).toBe(snap2.revision);
+			const shown = view.files
+				.flatMap((f) => f.clusters)
+				.find((c) => c.key === key);
+			expect(shown).toMatchObject({
+				state: "reviewed",
+				carried: { from: 1, rule: "exact" },
+			});
+		});
+
 		it("reads marks made on a whole hunk before it split on its pieces, in the latest patch set and an earlier one, writing nothing (CAR-156, CAR-373)", async () => {
 			pr.moveHead({ "a.txt": splitA() });
 			const s = await Session.open(pr.arg, process.cwd());

@@ -30,6 +30,7 @@ import {
 	SideMarks,
 	type SideRanges,
 	textOf,
+	verifiedMarks,
 } from "./lineMarks.js";
 
 /** One cluster change of a write, as recordStates checked it. */
@@ -70,7 +71,7 @@ interface Written {
  */
 export function lineWrite(
 	snapshot: Snapshot,
-	marks: PatchsetMarks,
+	stored: PatchsetMarks,
 	legacy: ReadonlyMap<string, StateEntry> | undefined,
 	parts: WritePart[],
 ): { resets: string[]; files: LineMarksEvent["files"] } {
@@ -86,6 +87,13 @@ export function lineWrite(
 		}
 		return f;
 	};
+	// The marks as the reviewer sees them: a carry failing its content
+	// check is no carry (verifiedMarks), so a tick on its lines is written.
+	const marks: PatchsetMarks = new Map();
+	for (const [path, file] of stored) {
+		const clusters = snapshot.files.find((f) => f.path === path)?.clusters;
+		marks.set(path, clusters ? verifiedMarks(clusters, file) : file);
+	}
 	const planned = parts.map((part) => ({ part, ...plan(part, marks) }));
 
 	// The resets, and what the reviewer still holds on their lines.

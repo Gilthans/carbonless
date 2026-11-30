@@ -2049,9 +2049,9 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 		expect(await view()).toEqual(before);
 	});
 
-	it("keeps the lines when a snapshot can't be built (its pin and record gone)", async () => {
+	it("keeps the lines when a snapshot can't be built, and tries again next time (no marker)", async () => {
 		await oldReview();
-		// The pins point at nothing a snapshot can be built from.
+		// The pin and the record point at nothing a snapshot can be built from.
 		await runGit(repo, [
 			"update-ref",
 			"-d",
@@ -2072,8 +2072,22 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 		await svc.compact(id, "dan");
 		const events = await store.readEvents(progressRef());
 		expect(events.some((e) => e.type === "cluster-state")).toBe(true);
-		// The failed try is recorded, so no later run tries again until
-		// something lands on top.
+		// Nothing recorded, nothing rewritten: maybe a transient failure.
+		expect(events.some((e) => e.type === "compacted")).toBe(false);
+		expect(await store.tip(progressRef())).toBe(root);
+	});
+
+	it("records a conversion that can't fold the same, and doesn't try it again", async () => {
+		await oldReview();
+		// PS1's pin names another snapshot (the same tree, another head).
+		await runGit(repo, [
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/dan/patchsets/1`,
+			rewrittenHead,
+		]);
+		await svc.compact(id, "dan");
+		const events = await store.readEvents(progressRef());
+		expect(events.some((e) => e.type === "cluster-state")).toBe(true);
 		const marker = events.find((e) => e.type === "compacted");
 		expect(marker?.details).toEqual({ unconverted: true });
 		const tip = await store.tip(progressRef());

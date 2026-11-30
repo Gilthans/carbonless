@@ -4,10 +4,11 @@ import {
 	type CrbEvent,
 	isActivity,
 	type LineMarksEvent,
-	MAX_EVENT_FILES,
 	MAX_FILE_MARKS,
 	type MarksCarriedEntry,
 	newEvent,
+	packCarries,
+	packLineMarks,
 	parseEventLines,
 } from "./events.js";
 import {
@@ -142,9 +143,7 @@ export function convertLegacy(
 			const source = revisionOf.get(from);
 			const snapshot = source && snapshots.get(source.revision);
 			if (!snapshot || !checked(files, snapshot)) return null;
-			for (const chunk of files.length > 0
-				? chunked(files, MAX_EVENT_FILES)
-				: [[]]) {
+			for (const chunk of files.length > 0 ? packCarries(files) : [[]]) {
 				out.push(
 					newEvent(
 						"marks-carried",
@@ -158,7 +157,7 @@ export function convertLegacy(
 		}
 		const own = ownOf(marks);
 		const ownTs = Math.max(carryTs, lastOn.get(record.revision) ?? 0);
-		for (const chunk of chunked(own, MAX_EVENT_FILES)) {
+		for (const chunk of packLineMarks(own)) {
 			out.push(
 				newEvent(
 					"line-marks",

@@ -595,6 +595,78 @@ export const MAX_EVENT_FILES = 2000;
 export const MAX_FILE_MARKS = 4000;
 /** At most this many line ranges in one `line-marks` or `marks-carried` event. */
 const MAX_EVENT_RANGES = 200_000;
+
+/** A `line-marks` entry's or `marks-carried` entry's ranges, every side. */
+function rangeCount(item: LineMarksEntry | MarksCarriedEntry): number {
+	return (
+		(item.old?.length ?? 0) +
+		(item.new?.length ?? 0) +
+		("fromOld" in item ? (item.fromOld?.length ?? 0) : 0) +
+		("fromNew" in item ? (item.fromNew?.length ?? 0) : 0)
+	);
+}
+
+/**
+ * Items packed into events under the caps: at most MAX_EVENT_FILES items,
+ * MAX_EVENT_RANGES ranges and a quarter of MAX_EVENT_BYTES of JSON each
+ * (the rest of an event is small), in order.
+ */
+function pack<T>(items: T[], ranges: (item: T) => number): T[][] {
+	const out: T[][] = [];
+	let current: T[] = [];
+	let r = 0;
+	let bytes = 0;
+	for (const item of items) {
+		const ir = ranges(item);
+		const ib = Buffer.byteLength(JSON.stringify(item)) + 1;
+		if (
+			current.length > 0 &&
+			(current.length >= MAX_EVENT_FILES ||
+				r + ir > MAX_EVENT_RANGES ||
+				bytes + ib > MAX_EVENT_BYTES / 4)
+		) {
+			out.push(current);
+			current = [];
+			r = 0;
+			bytes = 0;
+		}
+		current.push(item);
+		r += ir;
+		bytes += ib;
+	}
+	if (current.length > 0) out.push(current);
+	return out;
+}
+
+/**
+ * A write's `line-marks` files as the `files` of one event or more, each
+ * under the caps (a file's marks split across entries of its path where
+ * they don't fit one: later entries apply after, and the marks of one
+ * write never overlap).
+ */
+export function packLineMarks(
+	files: LineMarksEvent["files"],
+): LineMarksEvent["files"][] {
+	const pieces: LineMarksEvent["files"] = [];
+	for (const file of files) {
+		for (const marks of pack(file.marks, rangeCount)) {
+			for (let i = 0; i < marks.length; i += MAX_FILE_MARKS) {
+				pieces.push({
+					path: file.path,
+					marks: marks.slice(i, i + MAX_FILE_MARKS),
+				});
+			}
+		}
+	}
+	return pack(pieces, (f) => f.marks.reduce((n, m) => n + rangeCount(m), 0));
+}
+
+/** Carry entries as the `files` of one `marks-carried` event or more, each under the caps. */
+export function packCarries(
+	entries: MarksCarriedEntry[],
+): MarksCarriedEntry[][] {
+	return pack(entries, rangeCount);
+}
 /** A carry's content check (lineMarks.ts contentHash). */
 const CHECK = /^[0-9a-f]{16}$/;
 const SIDES: readonly string[] = ["LEFT", "RIGHT"];
