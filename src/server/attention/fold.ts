@@ -136,9 +136,15 @@ export function foldAttention(pr: PrFacts): PrAttention {
 
 	const held = holders.get(key(author));
 	if (held && byDefault) {
+		// Beside someone else, the default author is just that ("author");
+		// alone, it's theirs to ask for a review, or nobody else holds.
 		replace(
 			author,
-			everRequested || reviewers.length > 0 ? "nobody-else" : "request-review",
+			holders.size > 1
+				? "author"
+				: everRequested || reviewers.length > 0
+					? "nobody-else"
+					: "request-review",
 			defaultSince,
 		);
 	}

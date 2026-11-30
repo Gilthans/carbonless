@@ -241,7 +241,7 @@ describe("foldAttention: rules", () => {
 			at: t(1),
 		} as unknown as PrFacts["attentionEvents"][number]);
 		expect(holders(pr)).toEqual([
-			["ann", "nobody-else"],
+			["ann", "author"],
 			["alice", "pending"],
 		]);
 	});
@@ -284,7 +284,7 @@ describe("foldAttention: rules", () => {
 		});
 		// The withdrawal gave the author the turn; GitHub's list adds alice.
 		expect(holders(pr)).toEqual([
-			["ann", "nobody-else"],
+			["ann", "author"],
 			["alice", "pending"],
 		]);
 	});
@@ -365,13 +365,38 @@ describe("foldAttention: rules", () => {
 			["acme/backend", "pending"],
 		]);
 	});
+	it("the default author reads author beside another holder; alone, request review or nobody else", () => {
+		const beside = foldAttention(
+			facts({
+				requested: ["alice"],
+				requestEvents: [{ who: "alice", by: "dana", at: t(1) }],
+			}),
+		);
+		expect(beside.holders[0]).toEqual({
+			login: "ann",
+			kind: "author",
+			reason: "author",
+			since: null,
+		});
+		expect(holders(facts())).toEqual([["ann", "request-review"]]);
+		expect(
+			holders(
+				facts({
+					requestEvents: [
+						{ who: "alice", by: "ann", at: t(1) },
+						{ who: "alice", by: "ann", at: t(2), removed: true },
+					],
+				}),
+			),
+		).toEqual([["ann", "nobody-else"]]);
+	});
 	it("the author holds from the start: a teammate asking someone doesn't take their turn", () => {
 		const pr = facts({
 			requested: ["alice"],
 			requestEvents: [{ who: "alice", by: "dana", at: t(1) }],
 		});
 		expect(foldAttention(pr).holders).toEqual([
-			{ login: "ann", kind: "nobody-else", reason: "nobody else", since: null },
+			{ login: "ann", kind: "author", reason: "author", since: null },
 			{
 				login: "alice",
 				kind: "requested",
@@ -388,7 +413,7 @@ describe("foldAttention: rules", () => {
 			],
 		});
 		expect(holders(pr)).toEqual([
-			["ann", "nobody-else"],
+			["ann", "author"],
 			["alice", "pending"],
 		]);
 	});
@@ -402,7 +427,7 @@ describe("foldAttention: rules", () => {
 			],
 		});
 		expect(foldAttention(pr).holders).toEqual([
-			{ login: "ann", kind: "nobody-else", reason: "nobody else", since: t(2) },
+			{ login: "ann", kind: "author", reason: "author", since: t(2) },
 			{
 				login: "bob",
 				kind: "requested",

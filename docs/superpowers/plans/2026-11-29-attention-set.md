@@ -19,7 +19,7 @@
 - Writes to GitHub happen only on an explicit press (the verdict's send, Pass's Send). Add them to `docs/product-rules.md` "Writing to GitHub" and to CLAUDE.md's list (Task 9).
 - No new git refs. `pr-waiting-on` events are still parsed (old data) but ignored, and never written again.
 - Principle 5: Next line and Pass to… work at 360px, 40px taps; the picker is the existing phone sheet. Principle 6: avatars and icons, reasons in tooltips. Principle 8: avatars show a spinner while a repo's facts load, never an empty set.
-- Reason texts (exact): `review requested by {by}`, `review re-requested by {by}`, `kept their turn` (self-request), `changes requested by {p}`, `{p} commented`, `approved by {p}`, `{p} reviewed` (a dismissed review), `approved, merge`, `request review`, `nobody else`, `draft`, `review requested` (seeded by the invariant, since unknown). A team holder's reason is the same text with the team as the holder.
+- Reason texts (exact): `review requested by {by}`, `review re-requested by {by}`, `kept their turn` (self-request), `changes requested by {p}`, `{p} commented`, `approved by {p}`, `{p} reviewed` (a dismissed review), `approved, merge`, `request review` and `nobody else` (the default author alone), `author` (the default author beside other holders; since null unless an event put them there; coordinator, fix round 1 of brief 01), `draft`, `review requested` (seeded by the invariant, since unknown). A team holder's reason is the same text with the team as the holder.
 - Text from GitHub (logins, team names) is data: rendered as React text, never HTML, and passed to `gh` only as a JSON body or a checked argument.
 
 ## Review Focus
@@ -79,7 +79,7 @@
 - Produces, in `src/shared/attention.ts`:
   ```ts
   export type AttentionKind = "requested" | "rerequested" | "kept" | "changes-requested" | "commented"
-    | "approved" | "reviewed" | "merge" | "request-review" | "nobody-else" | "draft" | "pending";
+    | "approved" | "reviewed" | "merge" | "request-review" | "nobody-else" | "author" | "draft" | "pending";
   export interface AttentionHolder {
     login: string;          // GitHub's spelling; `org/slug` for a team
     kind: AttentionKind;

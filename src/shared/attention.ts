@@ -17,6 +17,7 @@ export type AttentionKind =
 	| "merge"
 	| "request-review"
 	| "nobody-else"
+	| "author"
 	| "draft"
 	| "pending";
 
@@ -76,6 +77,8 @@ export function reasonText(kind: AttentionKind, by = ""): string {
 			return "request review";
 		case "nobody-else":
 			return "nobody else";
+		case "author":
+			return "author";
 		case "draft":
 			return "draft";
 		case "pending":
