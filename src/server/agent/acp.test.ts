@@ -849,12 +849,18 @@ describe("checkAgent", () => {
 			const kills = vi.mocked(killWindowsTree);
 			kills.mockClear();
 			const logFile = join(dir, "check.log");
+			const saved = process.env.CRB_FAKE_ACP_LOG;
 			process.env.CRB_FAKE_ACP_LOG = logFile;
 			try {
-				await withFake(() => checkAgent(cfg(), dir));
+				await withFake(() =>
+					checkAgent(cfg(), dir, undefined, (swept) => sweeps.push(swept)),
+				);
 			} finally {
-				delete process.env.CRB_FAKE_ACP_LOG;
+				if (saved === undefined) delete process.env.CRB_FAKE_ACP_LOG;
+				else process.env.CRB_FAKE_ACP_LOG = saved;
 			}
+			expect(sweeps.length).toBeGreaterThan(0);
+			await allSwept();
 			const log = acpLog(logFile);
 			const agentPid = log.find((e) => e.method === "spawn")?.pid as number;
 			const child = log.find((e) => e.method === "child")?.params as {

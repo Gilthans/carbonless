@@ -429,6 +429,8 @@ export class AgentRunner {
 	#closed: Promise<void> | null = null;
 	/** Windows sweeps of this runner's stopped agents' trees still running (CAR-359). */
 	#sweeps = new Set<Promise<void>>();
+	/** Its agents' close()s under way (their kill, so their sweep, may be to come). */
+	#closes = new Set<Promise<void>>();
 	/** A detach under way (the reviewer's, or ACP found off on a status). */
 	#detaching: Promise<void> | null = null;
 	/** The last message from the agent's connection (ms). */
@@ -1103,7 +1105,7 @@ export class AgentRunner {
 		) {
 			if (this.#proc === proc) this.#proc = null;
 			proc.stopping = true;
-			await agent.close();
+			await this.#close(agent);
 			return null;
 		}
 		// The agent's own words: one line each, sanitised, capped (as a
@@ -1137,12 +1139,27 @@ export class AgentRunner {
 	}
 
 	/**
-	 * Once this runner's stopped agents' Windows sweeps are done: what their
-	 * trees were starting as they went is gone before the checkout and the
-	 * claim are handed back (CAR-359). Never another review's.
+	 * Once this runner's agents' closes under way are done, then their
+	 * Windows sweeps: what their trees were starting as they went is gone
+	 * before the checkout and the claim are handed back (CAR-359). A close
+	 * started elsewhere (an overran turn's) counts too. Never another
+	 * review's.
 	 */
 	async #swept(): Promise<void> {
+		await Promise.all([...this.#closes]);
 		await Promise.all([...this.#sweeps]);
+	}
+
+	/** Closes `agent`, kept in #closes while it runs. */
+	async #close(agent: AcpAgent | null | undefined): Promise<void> {
+		if (!agent) return;
+		const closing = agent.close();
+		this.#closes.add(closing);
+		try {
+			await closing;
+		} finally {
+			this.#closes.delete(closing);
+		}
 	}
 
 	async #stopProc(): Promise<void> {
@@ -1155,7 +1172,7 @@ export class AgentRunner {
 		if (proc.agent) this.#deps.join.spawnedGone("disconnected");
 		this.#clearHand();
 		this.#disarm();
-		await proc.agent?.close();
+		await this.#close(proc.agent);
 	}
 
 	/**
@@ -1175,7 +1192,7 @@ export class AgentRunner {
 			error: "The agent's connection closed",
 			stderr: tail,
 		});
-		await proc.agent?.close();
+		await this.#close(proc.agent);
 	}
 
 	#onExit(proc: Proc, code: number | null, signal: string | null): void {

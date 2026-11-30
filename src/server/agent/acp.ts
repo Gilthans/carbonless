@@ -878,6 +878,8 @@ export async function checkAgent(
 	cfg: AgentConfig,
 	cwd: string,
 	timeoutMs = AGENT_START_MS,
+	/** The stop's Windows sweep (AcpSpawn.onSweep); none waits for it by default. */
+	onSweep?: (swept: Promise<void>) => void,
 ): Promise<AgentCheck> {
 	try {
 		mkdirSync(cwd, { recursive: true });
@@ -890,6 +892,7 @@ export async function checkAgent(
 				cwd,
 				onUpdate: () => {},
 				onPermission: () => ({ outcome: { outcome: "cancelled" } }),
+				...(onSweep ? { onSweep } : {}),
 			},
 			timeoutMs,
 			async () => {},
