@@ -26,7 +26,7 @@ import {
 	type SkillList,
 } from "../../shared/agent.js";
 import { GitError } from "../git.js";
-import { AcpAgent, AgentStartError, agentEnv, agentSweeps } from "./acp.js";
+import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
 import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
@@ -427,6 +427,8 @@ export class AgentRunner {
 	#pump: Promise<void> | null = null;
 	#again = false;
 	#closed: Promise<void> | null = null;
+	/** Windows sweeps of this runner's stopped agents' trees still running (CAR-359). */
+	#sweeps = new Set<Promise<void>>();
 	/** A detach under way (the reviewer's, or ACP found off on a status). */
 	#detaching: Promise<void> | null = null;
 	/** The last message from the agent's connection (ms). */
@@ -715,7 +717,7 @@ export class AgentRunner {
 		await this.#stopProc();
 		// Windows: what the tree was starting as it went is gone before its
 		// files and claim are handed back (CAR-359).
-		await agentSweeps();
+		await this.#swept();
 		if (!opts.keepCheckout) {
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
@@ -755,7 +757,7 @@ export class AgentRunner {
 			await this.#detaching;
 			await this.#stopProc();
 			await this.#pump;
-			await agentSweeps();
+			await this.#swept();
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
 			await this.#release?.().catch(() => {});
@@ -968,7 +970,7 @@ export class AgentRunner {
 		if (!config) {
 			// Off: another server may take the review's agent (and sweep its
 			// dir), so the tree goes with the claim.
-			await agentSweeps();
+			await this.#swept();
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
 			await this.#release?.().catch(() => {});
@@ -1077,6 +1079,7 @@ export class AgentRunner {
 				},
 				onPermission: (req) => this.#onPermission(req),
 				onExit: (code, signal) => this.#onExit(proc, code, signal),
+				onSweep: (swept) => this.#sweep(swept),
 				signal: proc.abort.signal,
 				mcp: {
 					url: mcp.url,
@@ -1126,6 +1129,20 @@ export class AgentRunner {
 		this.#seen = this.#now();
 		this.#set("ready");
 		return agent;
+	}
+
+	#sweep(swept: Promise<void>): void {
+		this.#sweeps.add(swept);
+		void swept.finally(() => this.#sweeps.delete(swept));
+	}
+
+	/**
+	 * Once this runner's stopped agents' Windows sweeps are done: what their
+	 * trees were starting as they went is gone before the checkout and the
+	 * claim are handed back (CAR-359). Never another review's.
+	 */
+	async #swept(): Promise<void> {
+		await Promise.all([...this.#sweeps]);
 	}
 
 	async #stopProc(): Promise<void> {

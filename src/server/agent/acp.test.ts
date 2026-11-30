@@ -23,7 +23,6 @@ import {
 	type AcpSpawn,
 	AgentStartError,
 	agentEnv,
-	agentSweeps,
 	checkAgent,
 	redactSecrets,
 	StderrTail,
@@ -63,8 +62,12 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "crb-acp-"));
 	logPath = join(dir, "acp.log");
 });
+/** Every stop's sweep (onSweep): none runs on into the next test. */
+const sweeps: Promise<void>[] = [];
+const allSwept = () => Promise.all(sweeps.splice(0)).then(() => {});
 afterEach(async () => {
 	await Promise.all(agents.splice(0).map((a) => a.close()));
+	await allSwept();
 	rmSync(dir, { recursive: true, force: true });
 });
 
@@ -100,6 +103,7 @@ function options(over: Partial<AcpSpawn> = {}): AcpSpawn & { seen: Seen } {
 			return { outcome: { outcome: "selected", optionId: "allow" } };
 		},
 		onExit: (code, signal) => seen.exits.push([code, signal]),
+		onSweep: (swept) => sweeps.push(swept),
 		...over,
 	};
 }
@@ -511,7 +515,7 @@ describe("AcpAgent", () => {
 		releaseAcp(scenarioPath, "prompt");
 	});
 
-	it("close kills the agent's own processes (Windows: through killWindowsTree, its sweep kept in agentSweeps)", async () => {
+	it("close kills the agent's own processes (Windows: through killWindowsTree, its sweep given to onSweep)", async () => {
 		scenario({ child: true });
 		const { agent } = await spawn();
 		const child = acpLog(logPath).find((e) => e.method === "child")?.params as {
@@ -521,7 +525,8 @@ describe("AcpAgent", () => {
 		const kills = vi.mocked(killWindowsTree);
 		kills.mockClear();
 		await agent.close();
-		await agentSweeps();
+		expect(sweeps.length).toBeGreaterThan(0);
+		await allSwept();
 		await vi.waitFor(() => expect(alive(child.pid)).toBe(false), {
 			timeout: 20_000,
 			interval: 20,
@@ -538,7 +543,7 @@ describe("AcpAgent", () => {
 	});
 
 	it.runIf(process.platform === "win32")(
-		"close doesn't wait for the tree's sweep; agentSweeps does (CAR-359)",
+		"close doesn't wait for the tree's sweep; onSweep has it (CAR-359)",
 		async () => {
 			scenario();
 			const { agent } = await spawn();
@@ -557,7 +562,7 @@ describe("AcpAgent", () => {
 			try {
 				await agent.close();
 				let swept = false;
-				const all = agentSweeps().then(() => {
+				const all = allSwept().then(() => {
 					swept = true;
 				});
 				await Promise.resolve();
