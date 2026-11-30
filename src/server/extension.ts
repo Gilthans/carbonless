@@ -1,0 +1,71 @@
+/**
+ * crb's side of the Chrome extension (CAR-370,
+ * `docs/superpowers/specs/2026-11-30-chrome-extension-design.md`): the key
+ * for Connect, the key's digest for Global settings' status, and the
+ * extension's release notes this build bundles.
+ */
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import type { FastifyInstance } from "fastify";
+import { keyDigest } from "../shared/extension.js";
+import {
+	compareReleaseVersions,
+	parseReleaseNotesFile,
+	type ReleaseNotesFile,
+} from "../shared/releaseNotes.js";
+
+/** The header Connect's request carries (a custom one forces a CORS preflight). */
+const EXTENSION_HEADER = "x-crb-extension";
+
+/** This build's bundled notes (`dist/extension-notes.json`, scripts/extension-notes.mjs). */
+export const bundledExtensionNotes = (): string =>
+	fileURLToPath(new URL("../../dist/extension-notes.json", import.meta.url));
+
+/**
+ * The extension's notes in `path`, newest first: a version that fails
+ * the strict reader is left out, a missing or unreadable file is none.
+ */
+async function readExtensionNotes(path: string): Promise<ReleaseNotesFile[]> {
+	let value: unknown;
+	try {
+		value = JSON.parse(await readFile(path, "utf8"));
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(value)) return [];
+	const files: ReleaseNotesFile[] = [];
+	for (const entry of value.slice(0, 500)) {
+		const parsed = parseReleaseNotesFile(entry);
+		if (parsed.ok) files.push(parsed.file);
+	}
+	return files.sort((a, b) => compareReleaseVersions(b.version, a.version));
+}
+
+export function registerExtensionRoutes(
+	app: FastifyInstance,
+	options: { accessKey: string | null; notesPath: string },
+): void {
+	// The key for the extension's connect page. Behind the access key like
+	// every route; the custom header makes any other site's request a
+	// CORS preflight, which crb never answers, so only crb's own page gets
+	// here. POST: no link or <img> reaches it.
+	app.post("/api/extension/connect", async (request, reply) => {
+		if (request.headers[EXTENSION_HEADER] !== "1") {
+			return reply.status(403).send({ error: "Not from crb's page" });
+		}
+		return reply
+			.header("cache-control", "no-store")
+			.header("cross-origin-resource-policy", "same-origin")
+			.send({ key: options.accessKey });
+	});
+	// Whether the extension holds this crb's current key, without showing it.
+	const key = options.accessKey;
+	const digest = key ? keyDigest(key) : Promise.resolve(null);
+	app.get("/api/extension/status", async (_request, reply) => {
+		reply.header("cache-control", "no-store");
+		return { keyDigest: await digest };
+	});
+	app.get("/api/extension/notes", async () =>
+		readExtensionNotes(options.notesPath),
+	);
+}

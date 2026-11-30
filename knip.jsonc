@@ -26,6 +26,7 @@
 				"e2e/trace-reporter.ts",
 				// Inside package.json's `build` (`sh -c '…'`, which knip doesn't parse).
 				"scripts/build-info.mjs",
+				"scripts/extension-notes.mjs",
 				// Run by a systemd timer (CLAUDE.local.md), not package.json.
 				"scripts/dependabot-sweep.mjs",
 				// Run by hand, as their headers say.

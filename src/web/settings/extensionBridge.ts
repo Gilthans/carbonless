@@ -1,0 +1,60 @@
+import {
+	type BridgeReply,
+	type BridgeRequest,
+	EXTENSION_ID,
+	MSG,
+} from "../../shared/extension";
+
+/** The extension's pages' origin: every message to or from it is checked against it. */
+export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
+
+/** How long a status ask waits: no answer by then reads as "not installed". */
+const STATUS_TIMEOUT_MS = 1500;
+
+/**
+ * Asks the extension through its `bridge.html`, in a hidden frame mounted
+ * for this one request: posts `req` once the frame loads, resolves on the
+ * frame's reply carrying `req.id`, or null after `timeoutMs` (no extension:
+ * Chrome blocks the frame). The frame is removed either way, so an open
+ * extension page never holds off Chrome's idle install.
+ */
+export function askExtension(
+	req: BridgeRequest,
+	opts: { timeoutMs: number } = { timeoutMs: STATUS_TIMEOUT_MS },
+): Promise<BridgeReply | null> {
+	return new Promise((resolve) => {
+		const frame = document.createElement("iframe");
+		frame.hidden = true;
+		frame.setAttribute("aria-hidden", "true");
+		frame.tabIndex = -1;
+		frame.dataset.crbExtBridge = "";
+		frame.src = `${EXTENSION_ORIGIN}/bridge.html`;
+		const done = (reply: BridgeReply | null) => {
+			window.removeEventListener("message", onMessage);
+			clearTimeout(timer);
+			frame.remove();
+			resolve(reply);
+		};
+		const onMessage = (event: MessageEvent) => {
+			if (event.origin !== EXTENSION_ORIGIN) return;
+			if (event.source !== frame.contentWindow || !frame.contentWindow) return;
+			const data = event.data as Partial<BridgeReply> | null;
+			if (
+				typeof data !== "object" ||
+				data === null ||
+				data.ns !== MSG ||
+				data.id !== req.id ||
+				data.type !== req.type
+			) {
+				return;
+			}
+			done(data as BridgeReply);
+		};
+		const timer = setTimeout(() => done(null), opts.timeoutMs);
+		window.addEventListener("message", onMessage);
+		frame.addEventListener("load", () => {
+			frame.contentWindow?.postMessage(req, EXTENSION_ORIGIN);
+		});
+		document.body.append(frame);
+	});
+}

@@ -100,9 +100,14 @@ const E2E_MAP = [
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],
-	// The Chrome extension's shared constants and messages (CAR-370): no
-	// crb page reads them yet; its unit tests are the coverage.
-	[/^src\/shared\/extension\.ts$/, []],
+	// The Chrome extension's crb side (CAR-370): Global settings' section,
+	// its bridge, the endpoint and the shared messages. Global settings'
+	// spec is update's; the extension's own specs (extension/e2e) join
+	// with its Playwright project.
+	[
+		/^src\/shared\/extension\.ts$|^src\/server\/extension\.ts$|^src\/web\/settings\/(ExtensionSection|extensionBridge|parts)\.tsx?$/,
+		["update"],
+	],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],

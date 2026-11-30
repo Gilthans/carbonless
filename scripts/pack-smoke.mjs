@@ -98,6 +98,11 @@ try {
 			!files.some((f) => /carbonless-extension|\.pem$/.test(f)),
 		"no Chrome extension files",
 	);
+	// ...but its release notes, bundled for Global settings' what's new.
+	check(
+		files.includes("package/dist/extension-notes.json"),
+		"dist/extension-notes.json packed",
+	);
 	// The bundled packages' notices ship with the package (OFL fonts too).
 	const notices = inside("dist/THIRD-PARTY-NOTICES.md");
 	check(

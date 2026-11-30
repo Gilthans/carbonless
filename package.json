@@ -20,7 +20,7 @@
 	},
 	"scripts": {
 		"dev": "node scripts/dev.mjs",
-		"build": "node scripts/dist-lock.mjs sh -c 'rm -rf dist && tsc -p tsconfig.build.json && node scripts/build-info.mjs && vite build'",
+		"build": "node scripts/dist-lock.mjs sh -c 'rm -rf dist && tsc -p tsconfig.build.json && node scripts/build-info.mjs && node scripts/extension-notes.mjs && vite build'",
 		"build:extension": "pnpm --filter carbonless-extension build",
 		"start": "node dist/cli.js",
 		"typecheck": "tsc -p tsconfig.json && tsc -p extension/tsconfig.json",

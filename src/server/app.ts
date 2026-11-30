@@ -73,6 +73,7 @@ import { isCloning } from "./clone.js";
 import { updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
 import { GhError, WriteRefusedError } from "./errors.js";
+import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
 import type { HomeService } from "./home/homeService.js";
@@ -165,6 +166,8 @@ export interface AppOptions {
 	updater?: Updater;
 	/** The running build's own release notes (default: its package's file). */
 	ownNotes?: () => Promise<ParsedNotes | null>;
+	/** The Chrome extension's bundled notes (default: dist/extension-notes.json). */
+	extensionNotesPath?: string;
 	/**
 	 * Where a server-side failure's line goes (failureLine): stderr by
 	 * default, so the service's journal has it (tests).
@@ -535,6 +538,11 @@ export async function buildApp(
 			options.updater?.info().current ?? BUILD.version,
 			own,
 		);
+	});
+	// The Chrome extension's Connect, status and notes (CAR-370).
+	registerExtensionRoutes(app, {
+		accessKey: options.accessKey,
+		notesPath: options.extensionNotesPath ?? bundledExtensionNotes(),
 	});
 	// Global settings' "Check for updates": a check now (sharing one under
 	// way), its answer the fresh info. The hourly timer keeps its times.
