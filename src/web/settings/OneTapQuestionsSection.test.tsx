@@ -481,7 +481,7 @@ describe("One-tap questions on Global settings (CAR-204)", () => {
 		await user.type(box, "/re");
 		const picker = await screen.findByTestId("skill-picker");
 		expect(within(picker).getByTestId("skill-picker-from")).toHaveTextContent(
-			/claude · 2h ago/,
+			/^claude·2 hours ago$/,
 		);
 		await waitFor(() =>
 			expect(within(picker).getAllByRole("option")).toHaveLength(1),

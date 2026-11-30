@@ -2896,8 +2896,16 @@ describe("API", () => {
 					"carbonless",
 					"config.json",
 				);
+			/** Outside the review scope: app-wide routes. */
+			const at = (url: string, extra: Record<string, unknown> = {}) =>
+				app.inject({ method: "GET", url, headers: { host }, ...extra });
+			const get = async (url: string) => {
+				const res = await at(url);
+				expect(res.statusCode, res.body).toBe(200);
+				return res.json();
+			};
 			const send = (method: "PUT" | "DELETE", url: string, body?: unknown) =>
-				inject(url, {
+				at(url, {
 					method,
 					...(body === undefined
 						? {}

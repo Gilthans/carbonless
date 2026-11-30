@@ -72,6 +72,8 @@ export function OneTapQuestionsSection() {
 		el.scrollIntoView?.({ block: "start" });
 		const name = el.querySelector<HTMLElement>("[data-list-name]") ?? el;
 		name.focus({ preventScroll: true });
+		// Again after the router's own scroll on arriving, which may follow.
+		requestAnimationFrame(() => el.scrollIntoView?.({ block: "start" }));
 	}, [data]);
 	return (
 		<section

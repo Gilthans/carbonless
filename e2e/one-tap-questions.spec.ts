@@ -169,9 +169,9 @@ test("Settings: edit with a Shift+Enter newline, add, reorder, remove and reset 
 		.not.toContain("Is this tested?");
 	// …then Undo puts it back where it was.
 	await span.getByRole("button", { name: /^Undo/ }).click();
-	await expect(entries(span).last()).toHaveText("Is this tested?");
+	await expect(entries(span).nth(3)).toHaveText("Is this tested?");
 	await expect
-		.poll(async () => (await saved(page)).lists.span?.at(-1))
+		.poll(async () => (await saved(page)).lists.span?.[3])
 		.toBe("Is this tested?");
 	// Undo goes after a few seconds.
 	await tested.getByRole("button", { name: "Remove" }).click();
@@ -287,6 +287,12 @@ test("the lists reach the chips, full and since views: the pen opens its list an
 	await expect(drawerBox).toHaveValue("my draft");
 	await drawerBox.fill("");
 	await reviewDrawer(page).getByRole("button", { name: "Close" }).click();
+	// The page came back: the file as it was, or folded again.
+	const expand = section.getByRole("button", { name: "Expand file" });
+	await expect(
+		section.getByTestId("diff-line").first().or(expand),
+	).toBeVisible();
+	if (await expand.isVisible()) await expand.click();
 	await selectText(page, CALC, 3, 13, 18);
 	await bar(page).getByRole("button", { name: "Ask agent" }).click();
 	const composer = section.getByTestId("agent-composer");
