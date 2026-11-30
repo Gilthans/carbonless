@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { setPriority } from "node:os";
 import { beginCall } from "./activity.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
@@ -144,8 +143,10 @@ export function killDetachedGits(): void {
 	detached.clear();
 }
 
-function trackDetached(child: ChildProcess): void {
-	startedAt.set(child, Date.now());
+/** `at`: taken before the spawn, so a Windows sweep's window opens before
+ * the first process of the tree (a low-priority git's wrapper) starts. */
+function trackDetached(child: ChildProcess, at: number): void {
+	startedAt.set(child, at);
 	detached.add(child);
 	child.on("close", () => detached.delete(child));
 	if (!killOnExit) {
@@ -153,6 +154,49 @@ function trackDetached(child: ChildProcess): void {
 		// However crb ends (a signal handler's exit, an uncaught error).
 		process.on("exit", killDetachedGits);
 	}
+}
+
+/**
+ * Windows: sets its own priority, then runs the command it is given with
+ * this process's stdio and exits with its code (lowPriorityCommand).
+ */
+const LOW_PRIORITY_WRAPPER = [
+	'try { require("node:os").setPriority(19); } catch {}',
+	"const [command, ...args] = process.argv.slice(1);",
+	'const c = require("node:child_process").spawn(command, args, { stdio: "inherit", windowsHide: true });',
+	'c.on("error", (e) => { process.stderr.write(e.message + "\\n"); process.exit(127); });',
+	'c.on("exit", (code) => process.exit(code ?? 1));',
+].join("\n");
+
+/** Set once `nice` was found missing (ENOENT): low priority then runs plain git. */
+let niceMissing = false;
+
+/**
+ * How to start `git <args>` at the lowest CPU priority from its first
+ * process on (CAR-353): what it starts (pack-objects, an alias's shell)
+ * inherits it. Setting it on the pid after spawn came too late: git could
+ * have started a child at normal priority by then. POSIX: under `nice`
+ * (plain git if there is none). Windows has none, so a node wrapper lowers
+ * its own priority class first (a child's class follows a below-normal
+ * parent's), then starts git; without NODE_OPTIONS, which is crb's, not
+ * the wrapper's (a broken one would stop it before git starts). CPU only:
+ * no I/O priority.
+ */
+export function lowPriorityCommand(
+	gitArgs: string[],
+	platform: NodeJS.Platform = process.platform,
+	env: NodeJS.ProcessEnv = {},
+): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
+	if (platform === "win32") {
+		const { NODE_OPTIONS: _crbs, ...rest } = env;
+		return {
+			command: process.execPath,
+			args: ["-e", LOW_PRIORITY_WRAPPER, "--", "git", ...gitArgs],
+			env: rest,
+		};
+	}
+	if (niceMissing) return { command: "git", args: gitArgs, env };
+	return { command: "nice", args: ["-n", "19", "git", ...gitArgs], env };
 }
 
 /** Spans of each git run, when $CRB_TRACE_DIR is set (trace.ts). */
@@ -265,8 +309,14 @@ export function runGitFull(
 				)
 			: null;
 		noteSpawn("git", args, name);
-		const child = spawn("git", ["-C", repoPath, ...args], {
-			env: { ...inheritedEnv(), ...opts.env },
+		const gitArgs = ["-C", repoPath, ...args];
+		const env = { ...inheritedEnv(), ...opts.env };
+		const run = opts.lowPriority
+			? lowPriorityCommand(gitArgs, process.platform, env)
+			: { command: "git", args: gitArgs, env };
+		const spawnedAt = Date.now();
+		const child = spawn(run.command, run.args, {
+			env: run.env,
 			stdio: ["pipe", "pipe", "pipe"],
 			// A timed git gets its own process group, so the timeout kills its
 			// children too (a credential helper, an alias, a remote helper).
@@ -276,18 +326,8 @@ export function runGitFull(
 			// Windows: a detached console child would get a window of its own.
 			windowsHide: true,
 		});
-		if (opts.timeoutMs !== undefined && !opts.attached) trackDetached(child);
-		if (opts.lowPriority && child.pid !== undefined) {
-			try {
-				// Its children (pack-objects) inherit it. CPU only: no I/O
-				// priority. On Windows, git on PATH is often a launcher that
-				// starts the real git at once, which may then keep normal
-				// priority (a race): gentler, never wrong.
-				setPriority(child.pid, 19);
-			} catch {
-				// Not allowed here: it runs at normal priority.
-			}
-		}
+		if (opts.timeoutMs !== undefined && !opts.attached)
+			trackDetached(child, spawnedAt);
 		running.set(child, args);
 		child.on("close", () => running.delete(child));
 		child.on("error", () => running.delete(child));
@@ -335,6 +375,22 @@ export function runGitFull(
 			span?.end(undefined, error.message);
 			clearTimeout(timer);
 			opts.signal?.removeEventListener("abort", onAbort);
+			if (
+				run.command === "nice" &&
+				(error as NodeJS.ErrnoException).code === "ENOENT" &&
+				!timedOut
+			) {
+				// No `nice` here: git at normal priority, as before CAR-353,
+				// rather than no maintenance at all.
+				niceMissing = true;
+				// Settled by the retry: the failed spawn's close says nothing.
+				timedOut = true;
+				process.stderr.write(
+					"crb: no `nice` on PATH: maintenance's git runs at normal priority\n",
+				);
+				runGitFull(repoPath, args, opts).then(resolve, reject);
+				return;
+			}
 			fail(error.message);
 		});
 		child.on("close", (code) => {
