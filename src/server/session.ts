@@ -1690,6 +1690,7 @@ export class Session {
 							newLineCount,
 							wholeGap: true,
 							...(hunks.pieces ? { pieces: hunks.pieces } : {}),
+							...(hunks.oldPath ? { oldPath: hunks.oldPath } : {}),
 						}
 					: { ...hunks, newLineCount };
 			},

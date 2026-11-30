@@ -47,7 +47,11 @@ export function repoPathOf(src: string, mdPath: string): string | null {
 export interface ImageSideOpts {
 	/** The Markdown file's path at the head. */
 	mdPath: string;
-	/** Its path on the old side when the PR moved it (`FileSummary.oldPath`). */
+	/**
+	 * Its path on the old side when it moved: the full diff's, the base's
+	 * (`FileSummary.oldPath`); the since view's, the compared patch set's
+	 * (the since hunks' `oldPath`, the interdiff's rename).
+	 */
 	mdOldPath?: string;
 	files: readonly ImageFile[];
 	side: "old" | "new";
@@ -57,18 +61,21 @@ export interface ImageSideOpts {
 
 /**
  * The repo path a src names on this side, and the review's changed file
- * it is, if any. The full diff's old side is the base's: its srcs resolve
- * against the Markdown file's old path and name a renamed image by its old
- * path (the PR moved them; the base has them there). The new side, and the
- * since view's old side (the compared patch set's, which already holds the
- * PR's renames), go by the head's paths.
+ * it is, if any. An old side's srcs resolve against the Markdown file's
+ * old path (where that side's file was: the base's, or the compared patch
+ * set's). The full diff's old side also names a renamed image by its old
+ * path (the base has it there). The new side, and the since view's old
+ * side, look images up by the head's paths: one the PR renamed after the
+ * compared patch set isn't found by its old name and loads through the
+ * tree route at that patch set's head, where that name is.
  */
 function sideLookup(opts: ImageSideOpts): (src: string) => {
 	path: string | null;
 	file: ImageFile | undefined;
 } {
-	const base = opts.side === "old" && opts.from === undefined;
-	const mdPath = base ? (opts.mdOldPath ?? opts.mdPath) : opts.mdPath;
+	const old = opts.side === "old";
+	const base = old && opts.from === undefined;
+	const mdPath = old ? (opts.mdOldPath ?? opts.mdPath) : opts.mdPath;
 	const byPath = new Map<string, ImageFile>();
 	for (const f of opts.files) {
 		byPath.set(base ? (f.oldPath ?? f.path) : f.path, f);

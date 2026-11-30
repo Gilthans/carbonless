@@ -2706,6 +2706,8 @@ describe("Session", () => {
 				hunks: [],
 				newLineCount: 1,
 				wholeGap: true,
+				// Its path at PS1 (CAR-268: a moved Markdown file's old images).
+				oldPath: "new.txt",
 			});
 			expect(await s.interdiffContext(1, view.revision, renamed, 1, 1)).toEqual(
 				[{ kind: "context", oldNo: 1, newNo: 1, text: "new" }],
@@ -2925,6 +2927,32 @@ describe("Session", () => {
 				expect(await s.blob(view.revision, 0, "new", 1)).toMatchObject({
 					path: "a.txt",
 				});
+			});
+
+			it("since hunks (CAR-268): a file moved since the patch set carries its path there; one that didn't, none", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				const text = git(pr.repo.path, "show", `${ps1.head}:a.txt`);
+				const newHead = pr.moveHead({
+					"moved.txt": `${text}\n`,
+					"a.txt": null,
+					"new.txt": "new, again\n",
+				});
+				await s.checkHead();
+				const view = await s.viewHead(newHead);
+				const index = (path: string) =>
+					view.files.find((f) => f.path === path)?.index as number;
+				const moved = await s.interdiffHunks(
+					1,
+					view.revision,
+					index("moved.txt"),
+				);
+				expect(moved.oldPath).toBe("a.txt");
+				const kept = await s.interdiffHunks(1, view.revision, index("new.txt"));
+				expect(kept.oldPath).toBeUndefined();
 			});
 
 			it("treeBlob (CAR-268): the snapshot's head, or patch set `from`'s, never another commit; an unsafe path throws", async () => {

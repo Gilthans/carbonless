@@ -184,12 +184,25 @@ describe("renames (CAR-268 review)", () => {
 		expect(fresh.searchParams.get("path")).toBe("guide/img/c.png");
 	});
 
-	it("the since view's old side goes by the head's paths (the patch set already holds the renames)", () => {
-		expect(at("old", 1)("../docs/img/b.png")).toMatch(/\/files\/2\/blob\?/);
+	it("the since view's old side resolves against the file's path at the compared patch set; images by the head's paths, else at that patch set's head", () => {
+		// The since hunks' oldPath: the file was docs/README.md at PS1.
+		expect(at("old", 1)("img/b.png")).toMatch(/\/files\/2\/blob\?/);
+		// Renamed after PS1: its PS1 name, read at PS1's head.
 		const gone = new URL(at("old", 1)("img/a.png") as string, "http://x");
 		expect(gone.pathname).toBe("/api/tree/blob");
-		expect(gone.searchParams.get("path")).toBe("guide/img/a.png");
+		expect(gone.searchParams.get("path")).toBe("docs/img/a.png");
 		expect(gone.searchParams.get("from")).toBe("1");
+		// Not moved since PS1 (no oldPath): the head's path.
+		const still = imageResolver({
+			mdPath: "guide/README.md",
+			files: renamed,
+			revision: "r1",
+			side: "old",
+			from: 1,
+		})("img/c.png") as string;
+		expect(new URL(still, "http://x").searchParams.get("path")).toBe(
+			"guide/img/c.png",
+		);
 	});
 
 	it("the change control finds a renamed image on either side", () => {

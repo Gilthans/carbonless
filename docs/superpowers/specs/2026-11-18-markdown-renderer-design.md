@@ -312,9 +312,13 @@ side too (a file the PR didn't change is the same at the merge base), the
 since view's old side at the compared patch set's head (not the
 interdiff's virtual rebase: for an image only the base changed between
 patch sets, a changed block's old image is that patch set's; its text
-lines stay to read, so nothing hides). The full diff's old side reads
-the base's names: its srcs resolve against the Markdown file's old path
-(a moved file), and a renamed image is found by its old path. While an
+lines stay to read, so nothing hides). An old side's srcs resolve
+against where that side's Markdown file was: the full diff's against its
+base path, the since view's against its path at the compared patch set
+(the since hunks' `oldPath`, the interdiff's rename). The full diff's old
+side also finds a renamed image by its old path; the since view's looks
+images up by the head's paths, and one renamed after the patch set loads
+by its old name at that patch set's head. While an
 image loads it is a skeleton in its own place (busy), never a blank. A
 relative image it can't load (above the repo root, not an image extension, a side its
 file lacks, an LFS pointer, a submodule) shows as a still placeholder (its
@@ -328,7 +332,10 @@ views. In the since view, when the image also changed since the compared
 patch set, "Since PS n" offers the interdiff's sides as a second choice;
 when it didn't (its interdiff sides are the same blob, read from the blob
 route's ETags), there is no second choice ("Unchanged since PS n"), so
-two identical pictures never show as a change. One control per image: a
+two identical pictures never show as a change. When that check can't
+tell (a network error, a side over the size cap, no ETag), "Since PS n"
+is offered: a choice that may show the same picture twice beats one
+hidden that had a change to show. One control per image: a
 merged block's removed and added copies of the same file share the added
 one's, and an image that fails to load loses its control. The owner
 (2026-11-30): "it should also include an option to load a specific image

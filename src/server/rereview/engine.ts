@@ -1076,8 +1076,16 @@ export function interdiffFileHunks(
 	// that snapshot's head, and an orphan run is never cut (CAR-328: else
 	// the since view offered no Rendered view of it).
 	const markdown = !file && targetFile?.markdownBlocks === true;
+	// Its path at the compared patch set, when it moved since (CAR-268).
+	const moved =
+		file?.oldPath !== undefined && file.oldPath !== file.path
+			? { oldPath: file.oldPath }
+			: {};
 	const withFile = (hunks: FileHunks) => {
-		const out = withFileLevel(hunks, traced, target, answer, entry, file);
+		const out = {
+			...withFileLevel(hunks, traced, target, answer, entry, file),
+			...moved,
+		};
 		return markdown ? { ...out, markdownBlocks: true as const } : out;
 	};
 	const plain = withFile(

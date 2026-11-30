@@ -1054,6 +1054,27 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 	);
 });
 
+describe("MarkdownView: a Markdown file moved since the compared patch set (CAR-268)", () => {
+	it("since view: a removed image resolves against the file's path at PS1, read at PS1's head", async () => {
+		const fx = docFixture(
+			["Intro.", "", "![Map](img/map.png)", "", "End."],
+			["Intro.", "", "Gone.", "", "End."],
+			[{ key: "m", old: [3, 4], new: [3, 4] }],
+			{ path: "guide/README.md", since: true },
+		);
+		// The interdiff's rename: docs/README.md at PS1.
+		fx.hunks = { ...fx.hunks, oldPath: "docs/README.md" };
+		show(fx, { from: 1, files: [] });
+		const root = await doc();
+		const img = root.querySelector('img[alt="Map"]');
+		expect(img).not.toBeNull();
+		const src = new URL(img?.getAttribute("src") ?? "", "http://test");
+		expect(src.pathname).toMatch(/\/tree\/blob$/);
+		expect(src.searchParams.get("path")).toBe("docs/img/map.png");
+		expect(src.searchParams.get("from")).toBe("1");
+	});
+});
+
 describe("MarkdownView: a changed image's change in the since view (CAR-268)", () => {
 	const image = (index: number, path: string) => ({
 		index,

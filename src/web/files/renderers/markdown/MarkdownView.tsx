@@ -238,9 +238,12 @@ export function MarkdownView(props: {
 			if (!sides) return "failed" as const;
 			const oldBlocks = blocksOf(sides.old);
 			const newBlocks = blocksOf(sides.new);
+			// The old side's own path when the file moved: the base's in the
+			// full diff, the compared patch set's in the since view.
+			const mdOldPath = from === undefined ? file.oldPath : hunks.data.oldPath;
 			const where = (s: "old" | "new") => ({
 				mdPath: file.path,
-				...(file.oldPath === undefined ? {} : { mdOldPath: file.oldPath }),
+				...(mdOldPath === undefined ? {} : { mdOldPath }),
 				files,
 				side: s,
 				...(from === undefined ? {} : { from }),
