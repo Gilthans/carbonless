@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { type Readable, Transform } from "node:stream";
 import { beginCall } from "./activity.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
@@ -410,5 +411,121 @@ export function runGitFull(
 			}
 		});
 		child.stdin.end(opts.input ?? "");
+	});
+}
+
+/**
+ * A git's stdout as a stream, for output too big to hold (a blob's bytes,
+ * CAR-189). Resolves once git has written at least `prefix` bytes, or
+ * ended: the stream still carries every byte, and `head` is what has
+ * arrived so far (at least `prefix` of them unless the output is shorter).
+ * A git that fails before then rejects (GitError, its stderr), so a caller
+ * can still answer with a status. One that fails after (or whose output is
+ * not `expected` bytes long) destroys the stream with a GitError, never
+ * ends it cleanly: a reader sees a failure, not a short success.
+ * Destroying the stream kills git, and the child counts in `gitChildren`
+ * until it has exited. Not detached: it is in crb's own process group.
+ */
+export function spawnGitStream(
+	repoPath: string,
+	args: string[],
+	opts: { prefix?: number; expected?: number } = {},
+): Promise<{ stream: Readable; head: Buffer }> {
+	const prefix = Math.max(1, opts.prefix ?? 1);
+	noteSpawn("git", args, `git ${gitCommand(args)}`);
+	const child = spawn("git", ["-C", repoPath, ...args], {
+		env: inheritedEnv(),
+		stdio: ["ignore", "pipe", "pipe"],
+		windowsHide: true,
+	});
+	running.set(child, args);
+	long.add(child);
+	const gone = () => {
+		running.delete(child);
+		long.delete(child);
+	};
+	child.on("close", gone);
+	child.on("error", gone);
+	const stdout = child.stdout;
+	const stderr: Buffer[] = [];
+	let errBytes = 0;
+	child.stderr.on("data", (c: Buffer) => {
+		if (errBytes < 4096) {
+			stderr.push(c);
+			errBytes += c.length;
+		}
+	});
+	const exited = new Promise<number | string>((resolve) => {
+		child.once("close", (code) => resolve(code ?? -1));
+		child.once("error", (e) => resolve(e.message));
+	});
+	const failure = (code: number | string): GitError => {
+		const text = Buffer.concat(stderr).toString("utf8").trim();
+		return new GitError(text || `git exited with code ${code}`);
+	};
+	let handedOver = false;
+	let bytes = 0;
+	// Counts as it passes: the only reader of stdout beside the pipe, so a
+	// reader that stops reading stops git (backpressure), never drains it.
+	const out = new Transform({
+		transform(chunk: Buffer, _enc, done) {
+			bytes += chunk.length;
+			done(null, chunk);
+		},
+	});
+	stdout.pipe(out, { end: false });
+	/** Git has exited and its output is all here: end the stream, or fail it. */
+	const finish = (code: number | string) => {
+		if (out.destroyed) return;
+		if (code !== 0) out.destroy(failure(code));
+		else if (opts.expected !== undefined && bytes !== opts.expected) {
+			out.destroy(
+				new GitError(`git gave ${bytes} bytes, expected ${opts.expected}`),
+			);
+		} else out.end();
+	};
+	// A reader that goes (a client hanging up) stops git.
+	out.once("close", () => {
+		if (child.exitCode === null && child.signalCode === null) {
+			child.kill("SIGKILL");
+		}
+	});
+	return new Promise((resolve, reject) => {
+		const head: Buffer[] = [];
+		let have = 0;
+		const settle = () => {
+			// Reading `out` is the reader's; the head is a copy of its start.
+			handedOver = true;
+			resolve({ stream: out, head: Buffer.concat(head) });
+		};
+		const onData = (c: Buffer) => {
+			head.push(c);
+			have += c.length;
+			if (have >= prefix) {
+				stdout.off("data", onData);
+				settle();
+			}
+		};
+		stdout.on("data", onData);
+		stdout.once("end", () => {
+			stdout.off("data", onData);
+			void exited.then((code) => {
+				if (!handedOver) {
+					// Failed before the caller had the stream: it rejects, the
+					// stream goes quietly (nobody listens for its error).
+					if (code !== 0) {
+						out.destroy();
+						reject(failure(code));
+						return;
+					}
+					settle();
+				}
+				finish(code);
+			});
+		});
+		child.once("error", (e) => {
+			out.destroy();
+			reject(new GitError(e.message));
+		});
 	});
 }

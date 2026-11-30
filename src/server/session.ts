@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import type {
 	AgentPlacementsAnswer,
 	AgentView,
@@ -53,7 +54,6 @@ import { type AgentHost, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
-import { readBlob } from "./catFile.js";
 import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
@@ -82,7 +82,7 @@ import {
 	type PrRef,
 	resolvePrRef,
 } from "./gh.js";
-import { GitError, runGit } from "./git.js";
+import { GitError, runGit, spawnGitStream } from "./git.js";
 import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
@@ -1530,11 +1530,22 @@ export class Session {
 	}
 
 	/**
-	 * A blob's bytes, by the oid `blob` gave: on their own, never through
-	 * the text blobs' cache (an image would push the text out of it).
+	 * A blob's bytes as a stream, by the oid `blob` gave, from a `git
+	 * cat-file` of its own: memory stays flat however big the blob is.
+	 * Resolves once git has written `prefix` bytes (`head`: what arrived),
+	 * so a failed read rejects here, before any status is sent. A failure
+	 * later destroys the stream; destroying it kills git. `size` (what
+	 * `blob` gave) is checked against what git wrote.
 	 */
-	async blobBytes(oid: string): Promise<Buffer> {
-		return readBlob(this.repo, checkOid(oid));
+	blobStream(
+		oid: string,
+		size: number,
+		prefix = 1,
+	): Promise<{ stream: Readable; head: Buffer }> {
+		return spawnGitStream(this.repo, ["cat-file", "blob", checkOid(oid)], {
+			prefix,
+			expected: size,
+		});
 	}
 
 	async #interdiffBlobName(
