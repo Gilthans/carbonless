@@ -4962,11 +4962,7 @@ describe("blob route", () => {
 describe("tree route (CAR-268)", () => {
 	const TOKEN = "0123456789abcdef0123456789abcdef";
 	/** An image outside every repo, a symlink's target: never served. */
-	const OUTSIDE = join(
-		tmpdir(),
-		`crb-tree-outside-${process.pid}-${Date.now()}`,
-		"target.png",
-	);
+	let OUTSIDE = "";
 	const png = (n: number) =>
 		Buffer.concat([
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, n]),
@@ -4982,6 +4978,8 @@ describe("tree route (CAR-268)", () => {
 	let revision: string;
 
 	beforeEach(async () => {
+		OUTSIDE = join(mkdtempSync(join(tmpdir(), "crb-tree-outside-")), "t.png");
+		writeFileSync(OUTSIDE, png(9));
 		pr = createPrFixture({
 			base: {
 				binary: {
@@ -5019,6 +5017,7 @@ describe("tree route (CAR-268)", () => {
 		await app.close();
 		await registry.closeAll();
 		await pr.cleanup();
+		rmSync(dirname(OUTSIDE), { recursive: true, force: true });
 	});
 
 	const inject = (
@@ -5156,20 +5155,14 @@ describe("tree route (CAR-268)", () => {
 	});
 
 	it("a file symlink is never followed: it serves its link text, in the repo or out of it", async () => {
-		mkdirSync(dirname(OUTSIDE), { recursive: true });
-		writeFileSync(OUTSIDE, png(9));
-		try {
-			// In the repo: still.png's bytes would be png(1).
-			const alias = await tree("docs/alias.png");
-			expect(alias.statusCode, alias.body).toBe(200);
-			expect(alias.rawPayload.toString("utf8")).toBe("still.png");
-			// Outside the repo, by an absolute path: its text, never its bytes.
-			const outside = await tree("docs/outside.png");
-			expect(outside.statusCode, outside.body).toBe(200);
-			expect(outside.rawPayload.toString("utf8")).toBe(OUTSIDE);
-		} finally {
-			rmSync(dirname(OUTSIDE), { recursive: true, force: true });
-		}
+		// In the repo: still.png's bytes would be png(1).
+		const alias = await tree("docs/alias.png");
+		expect(alias.statusCode, alias.body).toBe(200);
+		expect(alias.rawPayload.toString("utf8")).toBe("still.png");
+		// Outside the repo, by an absolute path: its text, never its bytes.
+		const outside = await tree("docs/outside.png");
+		expect(outside.statusCode, outside.body).toBe(200);
+		expect(outside.rawPayload.toString("utf8")).toBe(OUTSIDE);
 	});
 
 	it("a directory symlink is never followed: a path through it is no entry (404)", async () => {
