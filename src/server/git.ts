@@ -272,18 +272,29 @@ const NETWORK = new Set([
 	"clone",
 	"fetch-pack",
 	"send-pack",
-	"archive",
 ]);
 
-/** git's subcommand in `args` (after `-c k=v` options). */
-function gitCommand(args: readonly string[]): string {
+/** git's subcommand in `args` (after its global options and their values). */
+export function gitCommand(args: readonly string[]): string {
 	for (let i = 0; i < args.length; i++) {
 		const a = args[i] as string;
-		if (a === "-c" || a === "-C") i++;
+		if (VALUED.has(a)) i++;
 		else if (!a.startsWith("-")) return a;
 	}
 	return "?";
 }
+
+/** git's global options whose value is the next argument (`--git-dir <p>`). */
+const VALUED = new Set([
+	"-c",
+	"-C",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--super-prefix",
+	"--config-env",
+	"--attr-source",
+]);
 
 /**
  * Starts a git that keeps running (a `cat-file --batch` that answers many

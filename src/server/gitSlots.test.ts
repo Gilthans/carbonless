@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { gitCommand } from "./git";
 import {
 	defaultGitSlots,
 	FOREGROUND_BURST,
@@ -152,5 +153,23 @@ describe("GitSlots (CAR-368)", () => {
 		expect(defaultGitSlots("win32", 16, {})).toBe(4);
 		expect(defaultGitSlots("linux", 2, {})).toBe(8);
 		expect(defaultGitSlots("darwin", 64, {})).toBe(32);
+	});
+});
+
+describe("gitCommand: the subcommand a git runs (what NETWORK checks)", () => {
+	it("skips global options, and the values of those that take one", () => {
+		expect(gitCommand(["fetch", "origin"])).toBe("fetch");
+		expect(gitCommand(["-c", "a.b=c", "-C", "x", "fetch"])).toBe("fetch");
+		expect(
+			gitCommand(["--git-dir", "/r.git", "--work-tree", ".", "push"]),
+		).toBe("push");
+		expect(gitCommand(["--git-dir=/r.git", "--work-tree=.", "push"])).toBe(
+			"push",
+		);
+		expect(gitCommand(["--namespace", "ns", "ls-remote"])).toBe("ls-remote");
+		expect(gitCommand(["--config-env", "a.b=E", "--no-pager", "fetch"])).toBe(
+			"fetch",
+		);
+		expect(gitCommand(["--bare"])).toBe("?");
 	});
 });
