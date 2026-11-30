@@ -15,8 +15,6 @@ import type {
 import { openGlossary } from "./drawerStore";
 
 const WORD = "Select a word or name";
-/** The Rendered view's spans carry no text to add (CAR-335, spec "Markdown renderer"). */
-const RENDERED = "Switch to Text to add a term";
 
 /** Why the selection can't be added to the glossary; true when it can. */
 export function glossaryAvailable(
@@ -27,11 +25,13 @@ export function glossaryAvailable(
 	if (ctx.writes === "viewer") {
 		return "Glossary is off when viewing as someone else";
 	}
-	if (ctx.rendered) return RENDERED;
 	if (span.subject === "file") return WORD;
+	// The Rendered view's span is its blocks' lines (CAR-356): the text
+	// alone says whether it is one line.
 	if (
-		(span.startLine ?? span.line) !== span.line ||
-		(span.startSide ?? span.side) !== span.side
+		!ctx.rendered &&
+		((span.startLine ?? span.line) !== span.line ||
+			(span.startSide ?? span.side) !== span.side)
 	) {
 		return "Select one line";
 	}

@@ -63,8 +63,8 @@ export interface SelectionContext {
 	/** The selected text (as a copy gives it); none for picked lines. */
 	text?: string;
 	/**
-	 * The span comes from the Rendered view of a Markdown file: block-level
-	 * lines, no columns, no selected text.
+	 * The span comes from the Rendered view of a Markdown file: its blocks'
+	 * lines, no columns (CAR-356); `text` is what was selected in them.
 	 */
 	rendered?: boolean;
 }
