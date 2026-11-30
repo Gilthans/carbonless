@@ -1,0 +1,82 @@
+/**
+ * setup.html, the "not connected" page (and the options page): points the
+ * reviewer at crb's Global settings, and takes a pasted crb link instead,
+ * saved only after the same question connect.html asks.
+ */
+import { type Crb, setCrb } from "./storage";
+
+/** A key as it can ride in `?key=`: visible ASCII, no spaces. */
+const KEY_RE = /^[\x21-\x7e]{1,1024}$/;
+
+/**
+ * The crb a pasted link (`crb <pr>` prints `https://host:port/r/…?key=…`)
+ * points at: its origin and key. Null for anything else: other schemes
+ * (`javascript:`, `file:`, …), relative paths, credentials in the URL, an
+ * empty or malformed key.
+ */
+export function parsePastedLink(text: string): Crb | null {
+	let u: URL;
+	try {
+		u = new URL(text.trim());
+	} catch {
+		return null;
+	}
+	if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+	if (!u.hostname || u.username || u.password) return null;
+	const key = u.searchParams.get("key");
+	if (key !== null && !KEY_RE.test(key)) return null;
+	return { origin: u.origin, key };
+}
+
+/** Renders the page into `root` and wires it. */
+export function mountSetup(root: HTMLElement): void {
+	root.innerHTML = `
+		<h1>carbonless</h1>
+		<p>Open crb ▸ Settings ▸ Connect</p>
+		<input data-testid="paste" type="url" aria-label="crb link" placeholder="https://…?key=…" autocomplete="off" spellcheck="false">
+		<p data-testid="error" role="alert" hidden>✗ Not a crb link</p>
+		<div data-testid="confirm" class="confirm" hidden>
+			<span data-testid="question"></span>
+			<button data-testid="connect" type="button">Connect</button>
+			<button data-testid="cancel" type="button">Cancel</button>
+		</div>
+		<p data-testid="done" role="status" hidden>✓ Connected</p>`;
+	const el = <T extends HTMLElement>(id: string) =>
+		root.querySelector(`[data-testid=${id}]`) as T;
+	const input = el<HTMLInputElement>("paste");
+	const error = el("error");
+	const confirm = el("confirm");
+	const question = el("question");
+	const done = el("done");
+	let pending: Crb | null = null;
+
+	input.addEventListener("input", () => {
+		const text = input.value.trim();
+		pending = text ? parsePastedLink(text) : null;
+		error.hidden = !text || pending !== null;
+		confirm.hidden = pending === null;
+		done.hidden = true;
+		if (pending) {
+			question.textContent = `Connect to crb at ${new URL(pending.origin).host}?`;
+		}
+	});
+	el("cancel").addEventListener("click", () => {
+		pending = null;
+		confirm.hidden = true;
+		input.value = "";
+	});
+	el("connect").addEventListener("click", () => {
+		const crb = pending;
+		if (!crb) return;
+		pending = null;
+		void setCrb(crb).then(() => {
+			confirm.hidden = true;
+			input.value = "";
+			done.hidden = false;
+		});
+	});
+}
+
+const root =
+	typeof document !== "undefined" && document.getElementById("setup");
+if (root) mountSetup(root);

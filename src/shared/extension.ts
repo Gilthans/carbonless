@@ -1,0 +1,72 @@
+/**
+ * What crb and the Chrome extension (`extension/`, CAR-370) both know: the
+ * extension's fixed ID, its store listing, and the messages between crb's
+ * Global settings and the extension's `connect.html` / `bridge.html`
+ * (`docs/superpowers/specs/2026-11-30-chrome-extension-design.md`). The
+ * extension imports this file by a relative path; keep it free of Node and
+ * DOM-only APIs (Web Crypto and TextEncoder are in both).
+ */
+
+/**
+ * The ID Chrome gives the extension: from the public key in
+ * `extension/manifest.base.json` (the store adopts it from the private key
+ * the owner uploads first). Changing it drops every connection.
+ */
+export const EXTENSION_ID = "cmndaljfbmhloffgjkfpkdefilifejpo";
+
+/** The Chrome Web Store listing; null until the item is published. @public */
+export const STORE_URL: string | null = null;
+
+/** Every message carries `ns: MSG`. @public */
+export const MSG = "crb-ext";
+
+/** connect.html <-> crb settings (the opener). @public */
+export type ConnectMsg =
+	| { ns: "crb-ext"; type: "connect-ready" }
+	| { ns: "crb-ext"; type: "connect"; key: string | null }
+	| { ns: "crb-ext"; type: "connected" }
+	| { ns: "crb-ext"; type: "connect-cancelled" };
+
+/** bridge.html (iframe) <-> crb settings. @public */
+export type BridgeRequest =
+	| { ns: "crb-ext"; type: "status"; id: string }
+	| { ns: "crb-ext"; type: "update"; id: string };
+
+/** What bridge.html reports to crb settings. @public */
+export interface ExtensionStatus {
+	version: string;
+	/** The stored crb origin is the asking page's `event.origin`. */
+	connectedOrigin: boolean;
+	/** `keyDigest(stored key)`, null when no key is stored. */
+	keyDigest: string | null;
+	/** A downloaded update Chrome hasn't installed yet. */
+	waiting: string | null;
+	/** The version before the last update (runtime.onInstalled). */
+	previous: string | null;
+}
+
+/** @public */
+export type UpdateOutcome =
+	| "reloading"
+	| "up_to_date"
+	| "throttled"
+	| "refused"
+	| "error";
+
+/** @public */
+export type BridgeReply =
+	| { ns: "crb-ext"; type: "status"; id: string; status: ExtensionStatus }
+	| { ns: "crb-ext"; type: "update"; id: string; outcome: UpdateOutcome };
+
+/**
+ * The first 16 hex digits of sha256(key): lets settings tell whether the
+ * extension holds this crb's current key without either side showing it.
+ */
+export async function keyDigest(key: string): Promise<string> {
+	const bytes = new Uint8Array(
+		await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
+	);
+	let hex = "";
+	for (const b of bytes.subarray(0, 8)) hex += b.toString(16).padStart(2, "0");
+	return hex;
+}

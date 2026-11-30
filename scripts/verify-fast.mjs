@@ -100,6 +100,9 @@ const E2E_MAP = [
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],
+	// The Chrome extension's shared constants and messages (CAR-370): no
+	// crb page reads them yet; its unit tests are the coverage.
+	[/^src\/shared\/extension\.ts$/, []],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],

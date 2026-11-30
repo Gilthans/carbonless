@@ -92,6 +92,12 @@ try {
 		!files.some((f) => f.endsWith(".map") || /\.test\.|\.d\.ts$/.test(f)),
 		`${files.length} files, no maps, tests or typings`,
 	);
+	// The Chrome extension (extension/) is its own package, never crb's.
+	check(
+		!files.some((f) => /^package\/extension\//.test(f)) &&
+			!files.some((f) => /carbonless-extension|\.pem$/.test(f)),
+		"no Chrome extension files",
+	);
 	// The bundled packages' notices ship with the package (OFL fonts too).
 	const notices = inside("dist/THIRD-PARTY-NOTICES.md");
 	check(

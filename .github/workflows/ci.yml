@@ -46,6 +46,14 @@ jobs:
         run: pnpm lint
       - id: typecheck
         run: pnpm typecheck
+      # The Chrome extension (extension/, CAR-370): builds, and its store
+      # zip's manifest asks for exactly its permissions, at package.json's
+      # version, with no key (extension/scripts/manifest.mjs).
+      - name: Extension build and manifest check
+        id: extension
+        run: |
+          pnpm build:extension
+          node extension/scripts/manifest.mjs --check
       # A wall-clock limit per test step, the net for a hung test: no Vitest
       # timeout can end a microtask loop (e.g. a waitFor callback that writes
       # the DOM wakes its own MutationObserver, so timers never fire). The
