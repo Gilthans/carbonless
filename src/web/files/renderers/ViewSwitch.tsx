@@ -23,6 +23,8 @@ export interface ViewOption {
 	mode?: CompareMode;
 	label: string;
 	icon: Icon;
+	/** Why it can't be picked: the button stays (greyed, focusable) and says why. */
+	disabled?: string;
 }
 
 const IMAGE_MODES: ViewOption[] = [
@@ -72,6 +74,9 @@ const OTHERS: Record<"text" | "binary", ViewOption> = {
  */
 export function viewOptions(file: RendererFile, modes: boolean): ViewOption[] {
 	const choices = rendererChoices(file);
+	// Over the size cap: Rendered shown disabled beside Text (CAR-365).
+	if (file.markdownSkipped && choices.length < 2 && !file.binary)
+		return [{ ...RENDERED, disabled: "Too large to render" }, OTHERS.text];
 	if (choices.length < 2) return [];
 	const out: ViewOption[] = [];
 	if (choices.includes("image")) out.push(...(modes ? IMAGE_MODES : [IMAGE]));
@@ -155,23 +160,35 @@ export function ViewSwitch(props: {
 				return (
 					<Tooltip
 						key={option.id}
-						content={warning ? `${option.label}: ${warning}` : option.label}
+						content={
+							option.disabled
+								? `${option.label}: ${option.disabled}`
+								: warning
+									? `${option.label}: ${warning}`
+									: option.label
+						}
 						describe={false}
 					>
 						{(trigger) => (
 							<button
 								type="button"
 								{...trigger}
-								aria-label={option.label}
+								aria-label={
+									option.disabled
+										? `${option.label}: ${option.disabled}`
+										: option.label
+								}
+								aria-disabled={option.disabled ? true : undefined}
 								aria-describedby={
 									warning ? `${warnId}-${option.id}` : undefined
 								}
 								aria-pressed={props.pressed === option.id}
 								// The shown one again does nothing (no pick is kept).
 								onClick={() => {
-									if (props.pressed !== option.id) props.onPick(option);
+									if (!option.disabled && props.pressed !== option.id)
+										props.onPick(option);
 								}}
-								className={`${ICON_BUTTON} not-first:border-line-strong not-first:border-l`}
+								className={`${ICON_BUTTON} aria-disabled:cursor-not-allowed aria-disabled:opacity-50 not-first:border-line-strong not-first:border-l`}
 							>
 								<span className="relative flex">
 									<ViewIcon aria-hidden size={20} />

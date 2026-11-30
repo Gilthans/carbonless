@@ -733,6 +733,90 @@ test("phone: side by side shows old and new rendered in two columns, the control
 	await shot(since, "md-sbs-phone-since");
 });
 
+// Over the 512 KiB cap (snapshot.ts MARKDOWN_CUT_MAX_BYTES): ~600 KiB.
+const HUGE = `${"A line of prose that fills the file.\n\n".repeat(16_000)}Tail.\n`;
+
+test("a .md over the size cap opens as Text with Rendered greyed out and saying why, in the full diff and the since view (CAR-365)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const HUGE_MD = "huge.md";
+	const p = await pr({
+		base: { [HUGE_MD]: HUGE, [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: {
+					[HUGE_MD]: HUGE.replace("Tail.", "Tail, changed."),
+					[NOTES]: "Notes, changed.\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = fileSection(page, HUGE_MD);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(section, "text");
+	const rendered = section
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(rendered).toHaveAttribute("aria-disabled", "true");
+	await expect(viewButton(section, "Text")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	// A tap or the keyboard reaches the reason; a press changes nothing.
+	await rendered.focus();
+	await expect(page.locator("[role=tooltip]:visible")).toHaveText(
+		"Rendered: Too large to render",
+	);
+	await rendered.click({ force: true });
+	await shownAs(section, "text");
+	// A small .md beside it is unaffected.
+	const small = fileSection(page, NOTES);
+	await small.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(small, "markdown");
+	await expect(
+		small.getByRole("button", { name: /Too large to render/ }),
+	).toHaveCount(0);
+
+	// The since view: the same.
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "rework",
+		files: { [HUGE_MD]: HUGE.replace("Tail.", "Tail, again.") },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	const since = fileSection(page, HUGE_MD);
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(since, "text");
+	await expect(
+		since
+			.getByRole("group", { name: "View" })
+			.getByRole("button", { name: "Rendered: Too large to render" }),
+	).toHaveAttribute("aria-disabled", "true", GIT_WAIT);
+	await expectNoPageOverflow(page);
+});
+
 test("the since view: one box per piece on its block; a tick in Rendered is the same piece's tick in Text", async ({
 	page,
 	pr,

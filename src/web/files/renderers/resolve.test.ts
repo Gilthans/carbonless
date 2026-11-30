@@ -16,6 +16,20 @@ const f = (path: string, over: Partial<RendererFile> = {}): RendererFile => ({
 	...over,
 });
 
+describe("a Markdown file over the size cap (CAR-365)", () => {
+	const big = f("a.md", { markdownSkipped: "size" });
+	it("is shown as Text whatever was picked", () => {
+		expect(rendererChoices(big)).toEqual(["text"]);
+		expect(resolveRenderer(big, undefined)).toBe("text");
+		expect(resolveRenderer(big, "markdown")).toBe("text");
+	});
+	it("in the since view the since answer's reason decides", () => {
+		const ok = f("a.md", { markdownBlocks: true });
+		expect(rendererFileIn(ok, { markdownSkipped: "size" })).toEqual(big);
+		expect(rendererFileIn(big, { markdownBlocks: true })).toEqual(ok);
+	});
+});
+
 describe("rendererChoices", () => {
 	it.each<[string, RendererFile, RendererId[]]>([
 		[

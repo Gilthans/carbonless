@@ -756,16 +756,14 @@ export function answerRereview(
 			if (!targetAt.has(t.index)) targetAt.set(t.index, t);
 		}
 		for (const f of files) {
-			const { pieces = [], markdownBlocks: cut } = interdiffFileHunks(
-				traced,
-				target,
-				answer,
-				f.index,
-				sources,
-				false,
-			);
+			const {
+				pieces = [],
+				markdownBlocks: cut,
+				markdownSkipped: skipped,
+			} = interdiffFileHunks(traced, target, answer, f.index, sources, false);
 			if (pieces.length > 0) f.pieces = pieces;
 			if (cut) f.markdownBlocks = true;
+			if (skipped) f.markdownSkipped = skipped;
 			const carries = sinceLineCarries(
 				traced,
 				target,
@@ -1076,9 +1074,14 @@ export function interdiffFileHunks(
 	// that snapshot's head, and an orphan run is never cut (CAR-328: else
 	// the since view offered no Rendered view of it).
 	const markdown = !file && targetFile?.markdownBlocks === true;
+	const skipped = !file ? targetFile?.markdownSkipped : undefined;
 	const withFile = (hunks: FileHunks) => {
 		const out = withFileLevel(hunks, traced, target, answer, entry, file);
-		return markdown ? { ...out, markdownBlocks: true as const } : out;
+		return {
+			...out,
+			...(markdown ? { markdownBlocks: true as const } : {}),
+			...(skipped ? { markdownSkipped: skipped } : {}),
+		};
 	};
 	const plain = withFile(
 		sinceFileHunks(traced, entry, file, targetClusters, [], sources),
@@ -1403,6 +1406,9 @@ function sinceFileHunks(
 			hunks: [],
 			newLineCount: file.newLines.length,
 			...(file.markdown ? { markdownBlocks: true as const } : {}),
+			...(file.markdownSkipped
+				? { markdownSkipped: file.markdownSkipped }
+				: {}),
 		};
 	}
 	const byNew = new Map<number, string>();
@@ -1640,6 +1646,7 @@ function sinceFileHunks(
 		newLineCount: file.newLines.length,
 		pieces,
 		...(file.markdown ? { markdownBlocks: true as const } : {}),
+		...(file.markdownSkipped ? { markdownSkipped: file.markdownSkipped } : {}),
 	};
 }
 

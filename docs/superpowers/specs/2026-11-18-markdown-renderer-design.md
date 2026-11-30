@@ -208,7 +208,10 @@ affects how words are marked, never coverage.
 
 Files over a size cap the builder sets (measured; at least plannotator's
 300 KiB) skip the block cut and keep today's clusters; the rendered view is
-then not offered for them.
+then not offered for them: the view switch still shows Rendered, greyed
+out, its tooltip and accessible name saying "Too large to render" (CAR-365;
+the server sends `markdownSkipped: "size"`, in the since view too). A symlink
+or an LFS pointer is not a Markdown document and says nothing.
 
 ### The Rendered view (web)
 
