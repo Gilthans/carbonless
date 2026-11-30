@@ -238,6 +238,17 @@ test("the card: hover opens it after a rest, a link moves it to that entry and b
 	await card(page).hover();
 	await page.clock.fastForward(1000);
 	await expect(card(page)).toBeVisible();
+	// A term inside Markdown's bold is a link too (CAR-357).
+	const entities = card(page).locator("strong [data-glossary-link]");
+	await expect(entities).toHaveText("Entities");
+	await entities.click();
+	await expect(card(page).getByTestId("glossary-card-term")).toHaveText(
+		"Entity",
+	);
+	await card(page).getByRole("button", { name: "Back" }).click();
+	await expect(card(page).getByTestId("glossary-card-term")).toHaveText(
+		"EnrichmentWorker",
+	);
 	await card(page).getByRole("button", { name: "RoleMap" }).click();
 	await expect(card(page).getByTestId("glossary-card-term")).toHaveText(
 		"RoleMap",
@@ -1150,4 +1161,141 @@ test("in the since view a definition's file link keeps the since comparison", as
 	await expect(target).toBeInViewport();
 	await expect(page).toHaveURL(new RegExp(`head=${head}`));
 	await expect(page).not.toHaveURL(/path=/);
+});
+
+test("a file link in the panel's entry: on a wide desktop the panel stays beside the file; over the page (a phone, a narrow desktop) it gives way", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(linkFixture);
+	const s = await startCrb();
+	await define(s.url, {
+		term: "EnrichmentWorker",
+		synonyms: [],
+		definition: `Defined in \`${ROLES}:50\`.`,
+	});
+	const follow = async () => {
+		// Opened afresh: a landing shows its file alone, the worker folded.
+		const section = await openWorker(page, s.url);
+		const worker = term(section, LINE(1), "EnrichmentWorker");
+		if (isMobile) await worker.tap();
+		else await worker.click();
+		await card(page).getByRole("button", { name: "Open in glossary" }).click();
+		const link = glossary(page)
+			.getByTestId("glossary-definition")
+			.getByRole("link", { name: `${ROLES}:50` });
+		if (isMobile) await link.tap();
+		else await link.click();
+	};
+	await follow();
+	const target = row(fileSection(page, ROLES), 50);
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(target).toBeInViewport();
+	if (isMobile) {
+		await expect(glossary(page)).toHaveCount(0);
+		return;
+	}
+	// 1024px and wider: the panel pushes the page, the file beside it.
+	await expect(glossary(page)).toBeVisible();
+	await glossary(page).getByRole("button", { name: "Close" }).click();
+	await expect(glossary(page)).toHaveCount(0);
+	// Narrower, the panel lies over the page: it goes.
+	await page.setViewportSize({ width: 900, height: 720 });
+	await follow();
+	await expect(glossary(page)).toHaveCount(0);
+	await expect(target).toBeInViewport();
+});
+
+test("on an earlier patch set a definition's file link keeps that patch set", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	const section = await openWorker(page, s.url);
+	await marksReady(page, section);
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	const n = await boxes.count();
+	for (let i = 0; i < n; i++) await boxes.nth(i).click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	p.moveHead({
+		message: "rework",
+		files: {
+			[WORKER]: `${[...BASE, ...ADDED.slice(0, 7), "  stop(e: Entity) {}", "}"].join("\n")}\n`,
+		},
+	});
+	await define(s.url, {
+		term: "EnrichmentWorker",
+		synonyms: [],
+		definition: `Enriches at \`${WORKER}:${LINE(4)}\`.`,
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const since = await expanded(fileSection(page, WORKER), GIT_WAIT);
+	// A mark on the head starts PS2: PS1 is an earlier patch set.
+	await since
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(page).toHaveURL(/ps=2/, GIT_WAIT);
+	await page.keyboard.press("Control+[");
+	await expect(page).toHaveURL(/ps=1/);
+	const earlier = await expanded(fileSection(page, WORKER));
+	const worker = term(earlier, LINE(1), "EnrichmentWorker");
+	if (isMobile) await worker.tap();
+	else await worker.click();
+	const link = card(page).getByRole("link", { name: `${WORKER}:${LINE(4)}` });
+	if (isMobile) await link.tap();
+	else await link.click();
+	await expect(card(page)).toHaveCount(0);
+	const target = row(fileSection(page, WORKER), LINE(4));
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(target).toBeInViewport();
+	await expect(page).toHaveURL(/ps=1/);
+	await expect(page.getByTestId("read-only-note")).toContainText("PS1");
+});
+
+test("a long definition: the desktop card keeps to the screen and scrolls", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "the phone's sheet has its own limit");
+	await pr(fixture);
+	const s = await startCrb();
+	await define(s.url, {
+		term: "EnrichmentWorker",
+		synonyms: [],
+		definition: Array.from({ length: 40 }, (_, i) => `- step ${i}`).join("\n"),
+	});
+	const section = await openWorker(page, s.url);
+	await term(section, LINE(1), "EnrichmentWorker").click();
+	await expect(card(page).getByRole("listitem")).toHaveCount(40);
+	const box = await card(page).evaluate((el) => ({
+		height: el.getBoundingClientRect().height,
+		scrolls: el.scrollHeight > el.clientHeight,
+		viewport: window.innerHeight,
+	}));
+	expect(box.height).toBeLessThanOrEqual(box.viewport * 0.7 + 1);
+	expect(box.scrolls).toBe(true);
+	const last = card(page).getByRole("listitem").last();
+	await last.scrollIntoViewIfNeeded();
+	await expect(last).toBeInViewport();
 });

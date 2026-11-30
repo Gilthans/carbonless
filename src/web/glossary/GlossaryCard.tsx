@@ -251,7 +251,7 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 			className={`fixed z-50 border border-edge bg-raised font-sans text-sm text-ink-soft shadow-float ${
 				phone
 					? "inset-x-0 bottom-0 max-h-[60vh] overflow-y-auto rounded-t-xl pb-[env(safe-area-inset-bottom)]"
-					: "w-80 max-w-[calc(100vw-16px)] rounded-lg"
+					: "max-h-[min(70vh,32rem)] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg"
 			}`}
 		>
 			{phone && (
