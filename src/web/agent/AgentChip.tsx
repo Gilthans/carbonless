@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
 import { ApiError, overviewQuery } from "../api";
+import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -92,7 +93,7 @@ export function agentTip(status: AgentStatus): string {
  * moves, the threads are read again (a reply landed, a question was taken
  * up).
  */
-export function useAgentSync(
+function useAgentSync(
 	client: QueryClient,
 	status: AgentStatus | undefined,
 ): void {
@@ -115,6 +116,17 @@ export function useAgentSync(
 			exact: true,
 		});
 	}, [key, client]);
+	// The glossary's revision (CAR-335): the agent's define or forget, or a
+	// write from another tab, reads the glossary again.
+	const glossaryRev = status?.glossaryRev;
+	const lastRev = useRef(glossaryRev);
+	useEffect(() => {
+		if (glossaryRev === undefined || glossaryRev === lastRev.current) return;
+		const first = lastRev.current === undefined;
+		lastRev.current = glossaryRev;
+		if (first) return;
+		void client.invalidateQueries({ queryKey: GLOSSARY_KEY, exact: true });
+	}, [glossaryRev, client]);
 }
 
 /**
@@ -150,7 +162,7 @@ export function chipOpensDrawer(status: AgentStatus | undefined): boolean {
 let earlyPress = false;
 
 /** The drawer's composer (else the drawer): where focus goes as the setup over it closes. */
-export const drawerFocusTarget = (): HTMLElement | null => {
+const drawerFocusTarget = (): HTMLElement | null => {
 	const drawer = document.getElementById("review-conversation");
 	return (
 		drawer?.querySelector<HTMLElement>('textarea[aria-label="Ask agent"]') ??
@@ -206,7 +218,7 @@ export function agentInk(status: AgentStatus): string {
 }
 
 /** The chip's one size, wherever it is (and the space kept for it): its tap target. */
-export const CHIP_BOX = "flex h-10 w-10 shrink-0 items-center justify-center";
+const CHIP_BOX = "flex h-10 w-10 shrink-0 items-center justify-center";
 
 /**
  * The header's right column for the chip, mirroring the logo on the left:

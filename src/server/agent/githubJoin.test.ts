@@ -223,6 +223,7 @@ describe("resolveView", () => {
 			from: { branch: true },
 			left: H3,
 			right: H2,
+			base: H3,
 		});
 		expect(
 			resolveView(
@@ -235,6 +236,8 @@ describe("resolveView", () => {
 			from: { patchset: 1 },
 			left: H1,
 			right: H2,
+			// LEFT lines name PS2's merge base in the since view too (CAR-276).
+			base: H3,
 		});
 		const head = "4".repeat(40);
 		// A head no patch set holds: the snapshot's merge base.
@@ -245,8 +248,27 @@ describe("resolveView", () => {
 			from: { branch: true },
 			left: MB,
 			right: head,
+			base: MB,
 		});
+		// A head no patch set holds, its own merge base read (CAR-315): that one.
+		const own = "5".repeat(40);
+		expect(
+			resolveView(
+				{ target: { head }, from: { branch: true } },
+				patchsets,
+				MB,
+				own,
+			),
+		).toMatchObject({ left: own, base: own, right: head });
 		// A head that is a patch set's: that patch set's merge base.
+		expect(
+			resolveView(
+				{ target: { head: H2 }, from: { branch: true } },
+				patchsets,
+				MB,
+				own,
+			)?.left,
+		).toBe(H3);
 		expect(
 			resolveView(
 				{ target: { head: H2 }, from: { branch: true } },
@@ -261,6 +283,7 @@ describe("resolveView", () => {
 			from: { patchset: 1 },
 			left: H1,
 			right: head,
+			base: MB,
 		});
 	});
 

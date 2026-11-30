@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	longSummaryWarning,
 	MAX_NOTE_CHARS,
 	noneWhyProblems,
 	noteSummary,
@@ -7,6 +8,7 @@ import {
 	parseReleaseNotesFile,
 	parseShippedReleaseNotes,
 	sortNotes,
+	splitNote,
 } from "./releaseNotes.js";
 
 describe("noteTextProblems", () => {
@@ -113,6 +115,57 @@ describe("noteSummary", () => {
 		expect(noteSummary("Run `a. b` now! Then more.")).toBe("Run `a. b` now!");
 		expect(noteSummary("No full stop")).toBe("No full stop");
 		expect(noteSummary("Version 1.2 is out. Yes.")).toBe("Version 1.2 is out.");
+	});
+});
+
+describe("splitNote", () => {
+	it("splits at a sentence's end, not at an abbreviation or before lowercase or a digit", () => {
+		expect(splitNote("Threads tab. Newest first.")).toEqual({
+			first: "Threads tab.",
+			rest: "Newest first.",
+		});
+		expect(splitNote("Shortcuts, e.g. j and k, move between files.")).toEqual({
+			first: "Shortcuts, e.g. j and k, move between files.",
+			rest: "",
+		});
+		expect(splitNote("Faster load vs. 0.4.0.")).toEqual({
+			first: "Faster load vs. 0.4.0.",
+			rest: "",
+		});
+		expect(splitNote("Keys, i.e. Shift and Alt, work. More here.")).toEqual({
+			first: "Keys, i.e. Shift and Alt, work.",
+			rest: "More here.",
+		});
+		expect(splitNote("Images, PDFs, etc. Then more.")).toEqual({
+			first: "Images, PDFs, etc. Then more.",
+			rest: "",
+		});
+		expect(splitNote("Diffs vs. Main stay. Details.")).toEqual({
+			first: "Diffs vs. Main stay.",
+			rest: "Details.",
+		});
+		// A word merely ending like one is no abbreviation.
+		expect(splitNote("Fixed canvas. Details.")).toEqual({
+			first: "Fixed canvas.",
+			rest: "Details.",
+		});
+		expect(splitNote("Done! `crb` starts. More.")).toEqual({
+			first: "Done!",
+			rest: "`crb` starts. More.",
+		});
+	});
+});
+
+describe("longSummaryWarning", () => {
+	it("warns past 80 characters of summary, whatever the details' length", () => {
+		const at = `A${"x".repeat(78)}.`;
+		expect(longSummaryWarning(`${at} ${"Details. ".repeat(40).trim()}`)).toBe(
+			null,
+		);
+		expect(longSummaryWarning(`A${"x".repeat(79)}. Details.`)).toBe(
+			"the summary (first sentence) is 81 characters, over 80: What's new shows it; put details after the first sentence",
+		);
+		expect(longSummaryWarning(`A${"x".repeat(80)}`)).toMatch(/81 characters/);
 	});
 });
 

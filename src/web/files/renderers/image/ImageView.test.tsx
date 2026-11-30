@@ -17,6 +17,7 @@ import { REVIEW_KEY } from "../../../api";
 import { newQueryClient } from "../../../queryClient";
 import { imageMode } from "../../../viewSettings";
 import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
+import { viewBarOver } from "../../viewBar";
 import {
 	imageModesOf,
 	pressedView,
@@ -94,11 +95,17 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function show(f: FileView, opts: { sideBySide?: boolean; from?: number } = {}) {
+function show(
+	f: FileView,
+	opts: { sideBySide?: boolean; from?: number; below?: boolean } = {},
+) {
 	const client = newQueryClient();
 	const view = render(
 		<QueryClientProvider client={client}>
 			<ImageView
+				{...(opts.below
+					? { below: <input data-testid="below" aria-label="Below" /> }
+					: {})}
 				file={f}
 				revision="r1"
 				sideBySide={opts.sideBySide ?? false}
@@ -113,6 +120,49 @@ function show(f: FileView, opts: { sideBySide?: boolean; from?: number } = {}) {
 }
 
 describe("ImageView", () => {
+	/**
+	 * The rows under the picture (CAR-345): inside what the toolbar pins
+	 * over in every state, so it stays pinned over them and the stack's
+	 * readers count it; and the same node throughout, so a box being
+	 * written there survives the image loading or failing.
+	 */
+	it("the file's rows sit under the toolbar's pin in every state, never remounted", async () => {
+		fetchMock.mockResolvedValue(new Response(null, { status: 200 }));
+		const big = IMAGE_AUTO_LOAD_BYTES + 1;
+		const { container } = show(file({ oldSize: big, newSize: big }), {
+			below: true,
+		});
+		container.setAttribute("data-file-index", "0");
+		const below = screen.getByTestId("below") as HTMLInputElement;
+		fireEvent.change(below, { target: { value: "draft" } });
+		const pinnedOver = () => {
+			const el = screen.getByTestId("below");
+			expect(el).toBe(below);
+			expect(viewBarOver(el)).toBe(container.querySelector("[data-view-bar]"));
+			expect(viewBarOver(el)).not.toBeNull();
+		};
+		expect(screen.getByTestId("image-view")).toHaveAttribute(
+			"data-image-state",
+			"waiting-tap",
+		);
+		pinnedOver();
+		fireEvent.click(screen.getByRole("button", { name: /^Load image/ }));
+		expect(screen.getByTestId("image-view")).toHaveAttribute(
+			"data-image-state",
+			"compare",
+		);
+		pinnedOver();
+		fireEvent.error(screen.getByAltText("After"));
+		await waitFor(() =>
+			expect(screen.getByTestId("image-view")).toHaveAttribute(
+				"data-image-state",
+				"fallback",
+			),
+		);
+		pinnedOver();
+		expect(below.value).toBe("draft");
+	});
+
 	it("loading: a spinner over a busy stage and a skeleton for the dimensions, then the sizes", () => {
 		show(file());
 		const stage = screen.getByTestId("image-stage");

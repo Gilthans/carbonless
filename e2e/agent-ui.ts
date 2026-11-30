@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import {
@@ -6,6 +6,7 @@ import {
 	FAKE_ACP_BIN,
 	writeAcpScenario,
 } from "../test/fake-acp/scenario";
+import type { Scenario } from "../test/fake-gh/scenario";
 import { fileSection, openFiles } from "./files-ui";
 import {
 	test as base,
@@ -13,6 +14,7 @@ import {
 	expect,
 	OWNER_REPO,
 	PR_NUMBER,
+	type Pr,
 	type PrOptions,
 	runCli,
 	type Served,
@@ -116,7 +118,7 @@ export async function askReviewByApi(url: string, text: string): Promise<void> {
 export const chipName = (tip: string) =>
 	`Review conversation · Your agent: ${tip}`;
 
-export const DEFAULT_SCENARIO: AcpScenario = {
+const DEFAULT_SCENARIO: AcpScenario = {
 	agent: { name: "Fake Agent", version: "9.9.9" },
 	answers: [{ text: "ok" }],
 };
@@ -350,3 +352,72 @@ export const setupDialog = (page: Page) =>
 /** The agent modal's connected view: the agent's status, Detach. */
 export const statusDialog = (page: Page) =>
 	page.getByRole("dialog", { name: "Review Agent", exact: true });
+
+/** Whether the fake gh has the PR's first thread resolved (its writes are kept in the scenario). */
+export function storedResolved(p: Pr): boolean | undefined {
+	const s = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+	const threads = (s.prs[7]?.graphql?.reviewThreads ?? []) as {
+		isResolved: boolean;
+	}[];
+	return threads[0]?.isResolved;
+}
+
+/** The fake gh's resolve mutations so far. */
+export const resolveWrites = (p: Pr) =>
+	(p.ghLog().match(/\bresolveReviewThread\(/g) ?? []).length;
+
+/**
+ * `el`'s top from `scroller`'s top edge, read once the page has drawn two
+ * frames (a ResizeObserver's pin runs in the frame after a change).
+ */
+export async function topIn(el: Locator, scroller: Locator): Promise<number> {
+	return el.evaluate(
+		(e, sc) =>
+			new Promise<number>((done) =>
+				requestAnimationFrame(() =>
+					requestAnimationFrame(() =>
+						done(
+							e.getBoundingClientRect().top -
+								(sc as Element).getBoundingClientRect().top,
+						),
+					),
+				),
+			),
+		await scroller.elementHandle(),
+	);
+}
+
+/** Whether `el` lies wholly inside `scroller`'s box (1px either way). */
+export async function inBox(el: Locator, scroller: Locator): Promise<boolean> {
+	return el.evaluate(
+		(e, sc) => {
+			const r = e.getBoundingClientRect();
+			const b = (sc as Element).getBoundingClientRect();
+			return r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+		},
+		await scroller.elementHandle(),
+	);
+}
+
+/**
+ * Scrolls `scroller` so `el`'s top sits `at` px below its top edge (by
+ * scrollBy: right in a reversed box too).
+ */
+export async function scrollTopTo(
+	el: Locator,
+	scroller: Locator,
+	at: number,
+): Promise<void> {
+	await el.evaluate(
+		(e, [sc, y]) => {
+			const s = sc as Element;
+			s.scrollBy(
+				0,
+				e.getBoundingClientRect().top -
+					s.getBoundingClientRect().top -
+					(y as number),
+			);
+		},
+		[await scroller.elementHandle(), at] as const,
+	);
+}

@@ -26,7 +26,7 @@ import type {
 } from "../../shared/types";
 import { createAppRouter } from "../router";
 import { ignoreWhitespace } from "../viewSettings";
-import { nothingToReread, sinceLine } from "./VerdictCard";
+import { nothingToReread, sinceCounts, sinceLine } from "./VerdictCard";
 
 /*
  * The verdict card's "since your verdict" lines (VerdictFacts.since): what
@@ -193,6 +193,8 @@ function renderTab(
 		head?: Promise<Response>;
 		overview?: Promise<Response>;
 		reviewOf?: (patchset: number | null) => ReviewView;
+		/** GET /api/session's answer (each call), else `info`. */
+		session?: () => SessionInfo | Promise<Response>;
 	} = {},
 ) {
 	posted = [];
@@ -201,8 +203,10 @@ function renderTab(
 			const json = (body: unknown) =>
 				new Response(JSON.stringify(body), { status: 200 });
 			switch (local(input)) {
-				case "/api/session":
-					return json(info);
+				case "/api/session": {
+					const answer = more.session?.() ?? info;
+					return answer instanceof Promise ? answer : json(answer);
+				}
 				case "/api/overview":
 					return more.overview ?? json(overview);
 				case "/api/head":
@@ -275,6 +279,34 @@ describe("sinceLine and nothingToReread", () => {
 		expect(sinceLine({ ...done, files: 0, reworked: 0, new: 0, gone: 2 })).toBe(
 			"3 commits · 2 gone",
 		);
+	});
+
+	it("counts the whole line with or without whitespace-only clusters by the switch (CAR-266)", () => {
+		const done = {
+			...(given().changes as Extract<
+				VerdictSince["changes"],
+				{ status: "done" }
+			>),
+			withoutWhitespaceOnly: { files: 1, reworked: 0, new: 1 },
+		};
+		expect(sinceLine(sinceCounts(done, false))).toBe(
+			"3 commits · 2 files · 1 reworked, 1 new cluster",
+		);
+		expect(sinceLine(sinceCounts(done, true))).toBe(
+			"3 commits · 1 file · 1 new cluster",
+		);
+		// Nothing whitespace-only: the same counts either way.
+		const { withoutWhitespaceOnly: _, ...plain } = done;
+		expect(sinceCounts(plain, true)).toEqual(plain);
+		// An identical diff of only whitespace-only clusters: nothing to re-read
+		// with the switch on, its clusters counted with it off.
+		const same = {
+			...SAME,
+			new: 1,
+			withoutWhitespaceOnly: { files: 0, reworked: 0, new: 0 },
+		} as Extract<VerdictSince["changes"], { status: "done" }>;
+		expect(nothingToReread(sinceCounts(same, true))).toBe(true);
+		expect(nothingToReread(sinceCounts(same, false))).toBe(false);
 	});
 
 	it("is nothing to re-read only for an identical diff with nothing counted (principle 2)", () => {
@@ -353,6 +385,40 @@ describe("the verdict card since your verdict", () => {
 		await userEvent.click(again);
 		await waitFor(() => expect(posted).toHaveLength(1));
 		expect(posted[0]).toMatchObject({ event: "APPROVE", commit: NEW });
+	});
+
+	it("Ignore whitespace on, an identical diff of only whitespace-only clusters: nothing to re-read and Approve again, both (CAR-266)", async () => {
+		ignoreWhitespace.set(true);
+		renderTab(() =>
+			facts(
+				given({
+					to: { head: NEW, patchset: null },
+					changes: {
+						...SAME,
+						files: 1,
+						new: 1,
+						withoutWhitespaceOnly: { files: 0, reworked: 0, new: 0 },
+					} as typeof SAME,
+				}),
+			),
+		);
+		const c = await card();
+		const since = await within(c).findByTestId("verdict-since");
+		expect(since).toHaveTextContent("Rebased, same diff · nothing to re-read");
+		expect(
+			within(c).getByRole("button", { name: /^Approve again on / }),
+		).toBeInTheDocument();
+		// Off: the cluster counts, on the line and the button alike.
+		act(() => ignoreWhitespace.set(false));
+		// Another element (the changed line): asked for again.
+		await waitFor(() =>
+			expect(within(c).getByTestId("verdict-since")).toHaveTextContent(
+				"Since then: 2 commits · 1 file · 1 new cluster",
+			),
+		);
+		expect(
+			within(c).queryByRole("button", { name: /Approve again/ }),
+		).toBeNull();
 	});
 
 	it("an identical diff with a cluster the engine calls new is never nothing to re-read", async () => {
@@ -511,6 +577,126 @@ describe("the verdict card since your verdict", () => {
 		);
 		expect(asked).toEqual([PS2, NEW]);
 	});
+	it("a first verdict that starts PS1: the buttons go live once and stay so, no comparing row, while the session and the verdict are read again (CAR-309)", async () => {
+		// A fresh review, no patch set yet: the verdict on the head starts
+		// PS1. The rereads the landing starts come back session first, under
+		// a new key (`oid:1`), while the verdict's is still out. Nothing can
+		// have changed since a verdict on the head itself (the server says
+		// since: null): no "Comparing", no row pushing the buttons down, no
+		// live button going dead under the finger (principles 5, 8).
+		const fresh = session({
+			snapshotHead: PS1,
+			currentHead: PS1,
+			patchset: null,
+			patchsets: [],
+			head: {
+				oid: PS1,
+				mergeBase: "e".repeat(40),
+				baseBranch: "main",
+				commits: 1,
+			},
+		});
+		const started = session({
+			snapshotHead: PS1,
+			currentHead: PS1,
+			patchset: 1,
+			patchsets: [patchset(1, PS1)],
+			head: fresh.head,
+		});
+		const before = { ...facts(null), head: PS1 };
+		// Held answers a fetch may ask for more than once (a Response reads once).
+		const hold = <T,>() => {
+			let release: (body: T) => void = () => {};
+			const body = new Promise<T>((r) => {
+				release = r;
+			});
+			const response = () =>
+				body.then((b) => new Response(JSON.stringify(b), { status: 200 }));
+			return { response, release };
+		};
+		const sessionAgain = hold<SessionInfo>();
+		const verdictAgain = hold<VerdictFacts>();
+		const { client } = renderTab(
+			() => (posted.length === 0 ? before : verdictAgain.response()),
+			fresh,
+			() => null,
+			{
+				session: () => (posted.length === 0 ? fresh : sessionAgain.response()),
+			},
+		);
+		const c = await card();
+		const verdictButtons = () =>
+			within(c).getAllByTestId(/^verdict-(approve|comment|request_changes)$/);
+		await userEvent.click(
+			await within(c).findByRole("button", { name: "Approve" }),
+		);
+		await waitFor(() => expect(posted).toHaveLength(1));
+		// Landed: "Sending" gone, the buttons live.
+		await waitFor(() =>
+			expect(within(c).getByTestId("your-verdict")).toHaveTextContent(
+				/^You approved/,
+			),
+		);
+		for (const b of verdictButtons())
+			expect(b).not.toHaveAttribute("aria-disabled");
+		// From here on, nothing in the card goes dead or busy, and no row comes.
+		const seen: string[] = [];
+		const note = (records: MutationRecord[]) => {
+			for (const r of records) {
+				const el = r.target as HTMLElement;
+				if (r.type === "attributes" && el.getAttribute("aria-disabled"))
+					seen.push(`${el.dataset.testid} went dead`);
+				for (const n of r.addedNodes) {
+					if (!(n instanceof HTMLElement)) continue;
+					if (n.matches('[data-testid="verdict-since"], [aria-busy="true"]'))
+						seen.push(`${n.dataset.testid ?? n.tagName} came`);
+					for (const busy of n.querySelectorAll('[aria-busy="true"]'))
+						seen.push(`${(busy as HTMLElement).dataset.testid} came`);
+				}
+			}
+		};
+		const watch = new MutationObserver(note);
+		watch.observe(c, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ["aria-disabled"],
+		});
+		const landed = (pred: () => boolean) =>
+			new Promise<void>((r) => {
+				if (pred()) return r();
+				const stop = client.getQueryCache().subscribe(() => {
+					if (pred()) {
+						stop();
+						r();
+					}
+				});
+			});
+		sessionAgain.release(started);
+		await landed(
+			() => client.getQueryData<SessionInfo>(["session"])?.patchset === 1,
+		);
+		// A render past the session's landing.
+		await act(async () => {});
+		// The server's answer: your verdict on the head, nothing since it.
+		verdictAgain.release({
+			...facts(given({ head: PS1 })),
+			head: PS1,
+			since: null,
+		});
+		await landed(
+			() => client.getQueryState(["verdict"])?.fetchStatus === "idle",
+		);
+		await act(async () => {});
+		// Any mutation still queued counts too.
+		note(watch.takeRecords());
+		watch.disconnect();
+		expect(seen).toEqual([]);
+		expect(within(c).queryByTestId("verdict-since")).toBeNull();
+		for (const b of verdictButtons())
+			expect(b).not.toHaveAttribute("aria-disabled");
+	});
+
 	it("the head moved back onto PS1's (S6): the buttons post on it, the card says the head moved back to PS1", async () => {
 		const info = session({
 			currentHead: PS1,

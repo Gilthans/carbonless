@@ -57,6 +57,25 @@ const specs = readdirSync("e2e")
 // not untested; an entry with no specs, covered by unit tests alone. Files
 // outside src/, e2e/ and test/ (docs, scripts) run none.
 const E2E_MAP = [
+	// The agent's own skills in every agent box (CAR-251): its own spec.
+	[
+		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
+		["agent-skills"],
+	],
+	// The Markdown renderer's Rendered view (CAR-167): its own spec.
+	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// crb's self-update: the check, the toast, What's new, the Withdrawn
+	// banner (CAR-212). Where the banner mounts (router, App, sticky)
+	// stays unmapped: every page.
+	[
+		/^src\/server\/update\/|^src\/shared\/update\.ts$|^src\/web\/(UpdateToast|UpdateCommand|UpdateByHand|WhatsNew|WithdrawnBanner)\.tsx?$|^e2e\/update\.spec\.ts$/,
+		["update"],
+	],
+	// A message's long press and its menu (CAR-280).
+	[
+		/^src\/web\/(longPress|messageCopy)\.tsx?$|^e2e\/long-press-copy\.spec\.ts$/,
+		["long-press-copy"],
+	],
 	// Marks carried onto split pieces (CAR-156). The split and the counted
 	// progress (src/shared/whitespace.ts, progress.ts) feed every page:
 	// left unmapped, they run every spec.
@@ -64,15 +83,29 @@ const E2E_MAP = [
 		/^src\/server\/review\/(splitCarry|fold|events|reviews)\.ts$|^src\/server\/home\/started\.ts$|^e2e\/ws-split\.spec\.ts$/,
 		["ws-split", "whitespace"],
 	],
+	// The page's spans, only while crb serve traces (CAR-288).
+	[
+		/^src\/web\/trace\/|^src\/server\/browserTrace\.ts$|^e2e\/browser-trace\.spec\.ts$/,
+		["browser-trace"],
+	],
 	// Pure (hunks and texts in, placements out), but where threads sit on
 	// the re-review and agent pages follows it (CAR-95).
 	[/^src\/shared\/tracer\//, ["rereview", "agent"]],
 	// The similarity pairing: the side-by-side view's pairs and the
 	// tracer's (CAR-95).
 	[
-		/^src\/shared\/(linePairing|tokenize)\.ts$/,
+		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
 	],
+	// The glossary (CAR-335): its model and matcher, its store and its
+	// routes; the underlines, card and panel are its own spec's.
+	[
+		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
+		["glossary"],
+	],
+	// Clone maintenance (CAR-325): off under the test harness, so no spec
+	// reaches it; its unit tests are the coverage.
+	[/^src\/server\/maintenance\.ts$/, []],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],
@@ -113,6 +146,7 @@ const E2E_MAP = [
 			"thread-agent",
 			"agent-join",
 			"agent-open",
+			"agent-reads",
 			"review-conversation",
 			"agent-comment",
 			"agent-comment-github",
@@ -211,6 +245,8 @@ const E2E_MAP = [
 		/^src\/web\/files\/renderers\/|^src\/shared\/imageTypes|^src\/web\/files\/(FileDiff|DiffBody)\.tsx$/,
 		["image-renderer"],
 	],
+	// The view switch's bar pinned mid-file, a switch keeping the place (CAR-317).
+	[/^src\/web\/files\/(renderers\/|FileDiff\.tsx$)/, ["view-bar"]],
 	[/^src\/server\/review\//, ["files", "persistence"]],
 	// score-carry.test.ts's example corpus.
 	[/^test\/fixtures\/score-carry\//, []],
@@ -225,6 +261,11 @@ const E2E_MAP = [
 	[
 		/^src\/web\/files\/(linePairing|pairOrder|wordBlocks|whitespace|sideBySide|hiddenLines|DiffBody)\.tsx?$/,
 		["linePairing"],
+	],
+	// A line split or joined: its group, bracket and marks (CAR-130).
+	[
+		/^src\/web\/files\/(GroupBracket|groupSpans|pairOrder|sideBySide|whitespace|wordDiff|wordWork|wordWorker|hiddenLines|ThreadRow|DiffBody)\.tsx?$|^src\/shared\/hunkPairs\.ts$|^e2e\/split-lines\.spec\.ts$/,
+		["split-lines"],
 	],
 	[
 		/^src\/server\/home\/|^src\/shared\/home(Sections)?\.ts$/,
@@ -251,7 +292,7 @@ const E2E_MAP = [
 	[/^src\/server\/pinnedHead\.ts$/, ["pinned-head"]],
 	[/^src\/server\/agent\/|^test\/fake-acp\//, ["agent", "agent-join"]],
 	// crb's MCP (joined sessions, and the spawned agent's tools and bridge).
-	[/^src\/server\/mcp\//, ["agent", "agent-join"]],
+	[/^src\/server\/mcp\//, ["agent", "agent-join", "agent-reads"]],
 	[
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
 		["design", "mobile"],

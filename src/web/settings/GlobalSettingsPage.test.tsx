@@ -48,6 +48,7 @@ const INFO: UpdateInfo = {
 	lastChecked: new Date(Date.now() - 3 * 60_000).toISOString(),
 	checkError: null,
 	checksOff: null,
+	withdrawn: null,
 };
 const OFFER: Partial<UpdateInfo> = {
 	available: "0.3.0-rc.7",
@@ -512,7 +513,7 @@ describe("GlobalSettingsPage", () => {
 		const texts = () =>
 			screen.queryAllByTestId("release-note-text").map((t) => t.textContent);
 
-		it("loading: skeletons, never 'No user-facing changes'; then the first three, first sentence each", async () => {
+		it("loading: skeletons, never 'No user-facing changes'; then the first three, summary each", async () => {
 			const held = heldJson();
 			serve({ get: () => INFO, own: () => held.response });
 			show();
@@ -531,7 +532,7 @@ describe("GlobalSettingsPage", () => {
 			]);
 		});
 
-		it("Show more: the running version in full, then 5 older versions folded, each with its own Show more; Show less folds back", async () => {
+		it("Show more: every note of the running version (summaries, details on each one's chevron), then 5 older versions folded, each with its own Show more; Show less folds back", async () => {
 			serve({ get: () => INFO, own: () => OWN });
 			show();
 			await section();
@@ -539,7 +540,7 @@ describe("GlobalSettingsPage", () => {
 			expect(more).toHaveAttribute("aria-expanded", "false");
 			await userEvent.click(more);
 			expect(texts()).toEqual([
-				"Threads tab. Every conversation, newest first.",
+				"Threads tab.",
 				"One agent conversation.",
 				"Whitespace fix.",
 				"A fourth note.",
@@ -550,11 +551,14 @@ describe("GlobalSettingsPage", () => {
 			).toEqual(["0.2.0"]);
 			// One earlier version: no Show more versions.
 			expect(screen.queryByTestId("more-versions")).toBeNull();
+			// A note's details on its own chevron, open or folded.
+			await userEvent.click(screen.getByRole("button", { name: "Details" }));
+			expect(texts()[0]).toBe("Threads tab. Every conversation, newest first.");
 			await userEvent.click(screen.getByTestId("running-notes-toggle"));
 			expect(texts()).toHaveLength(3);
 		});
 
-		it("Show more versions: 5 at a time, all the way back; an older version's own Show more opens its notes in full", async () => {
+		it("Show more versions: 5 at a time, all the way back; an older version's own Show more opens all its notes", async () => {
 			// Twelve earlier releases, newest first, as the package's file
 			// carries them (uncapped); each with four notes, the first long.
 			const earlier = Array.from({ length: 12 }, (_, i) => {
@@ -596,7 +600,7 @@ describe("GlobalSettingsPage", () => {
 			expect(
 				within(first0).getAllByRole("link", { name: /Release/ }),
 			).toHaveLength(1);
-			// Each older version folded: its first 3 notes, first sentence each.
+			// Each older version folded: its first 3 notes, summary each.
 			const first = screen.getAllByTestId("notes-version")[0] as HTMLElement;
 			expect(
 				within(first)
@@ -615,7 +619,7 @@ describe("GlobalSettingsPage", () => {
 					.getAllByTestId("release-note-text")
 					.map((t) => t.textContent),
 			).toEqual([
-				"Note one of 0.1.11. More of it.",
+				"Note one of 0.1.11.",
 				"Note two of 0.1.11.",
 				"Note three of 0.1.11.",
 				"Note four of 0.1.11.",

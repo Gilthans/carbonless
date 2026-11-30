@@ -45,9 +45,11 @@ import {
 	notesFromInput,
 	parseNoteLine,
 	postNote,
+	prBodiesIo,
 	prBodyNote,
 	prNotesOk,
 	promoteNotes,
+	rcNotes,
 	readNotesFile,
 	releaseRange,
 	renderNotesBody,
@@ -57,6 +59,7 @@ import {
 	subjectPr,
 	ticketNote,
 	titleTickets,
+	undescribedPrs,
 	withChangelogSection,
 	workflowText,
 	writeNotes,
@@ -1093,6 +1096,87 @@ describe("against a repository", {
 			expect(mdText("a & b")).toBe("a &amp; b");
 		});
 
+		it("a note with details: the summary bullet, the details collapsed under it, escaped (CAR-350)", () => {
+			const file = (text: string) => ({
+				version: "0.5.0",
+				date: null,
+				none: [],
+				notes: [
+					{ id: "CAR-1", kind: "new" as const, prs: [1], text },
+					{ id: "CAR-2", kind: "new" as const, prs: [2], text: "Short." },
+				],
+			});
+			const none = { from: null, prs: [], other: [] };
+			expect(
+				renderNotesBody(
+					file(
+						"Threads tab. Every thread & `<b>` </details><script>alert(1)</script> here.",
+					),
+					none,
+				),
+			).toBe(
+				[
+					"### New",
+					"",
+					"- Threads tab. (CAR-1, #1)",
+					"  <details><summary>More</summary>",
+					"",
+					"  Every thread &amp; `<b>` &lt;/details&gt;&lt;script&gt;alert(1)&lt;/script&gt; here.",
+					"",
+					"  </details>",
+					"",
+					"- Short. (CAR-2, #2)",
+				].join("\n"),
+			);
+			// The last bullet's details end the section without trailing blanks.
+			expect(
+				renderNotesBody(
+					{ ...file("A. B."), notes: file("A. B.").notes.reverse() },
+					none,
+				),
+			).toBe(
+				"### New\n\n- A. (CAR-1, #1)\n  <details><summary>More</summary>\n\n  B.\n\n  </details>\n\n- Short. (CAR-2, #2)",
+			);
+			const kinds = renderNotesBody(
+				{
+					...file("A. B."),
+					notes: [
+						{ id: "CAR-1", kind: "new", prs: [1], text: "A. B." },
+						{ id: "CAR-3", kind: "fixed", prs: [3], text: "C." },
+					],
+				},
+				none,
+			);
+			expect(kinds).toBe(
+				"### New\n\n- A. (CAR-1, #1)\n  <details><summary>More</summary>\n\n  B.\n\n  </details>\n\n### Fixed\n\n- C. (CAR-3, #3)",
+			);
+		});
+
+		it("details starting like a list, heading or quote stay text; `</details>` in code stays code (CAR-350)", () => {
+			const details = (text: string) =>
+				renderNotesBody(
+					{
+						version: "0.5.0",
+						date: null,
+						none: [],
+						notes: [{ id: "CAR-1", kind: "new", prs: [1], text }],
+					},
+					{ from: null, prs: [], other: [] },
+				).split("\n")[5];
+			expect(details("Summary. - x")).toBe("  \\- x");
+			expect(details("Summary. * x")).toBe("  \\* x");
+			expect(details("Summary. + x")).toBe("  \\+ x");
+			expect(details("Summary. # x")).toBe("  \\# x");
+			expect(details("Summary. > x")).toBe("  &gt; x");
+			// A code span starts no line's HTML block: GitHub shows it as code.
+			expect(details("Summary. Use `</details>` here.")).toBe(
+				"  Use `</details>` here.",
+			);
+			expect(details("Summary. `</details>` first.")).toBe(
+				"  `</details>` first.",
+			);
+		});
+
 		it("puts the version's section on top and keeps the older ones as they are", () => {
 			const old = "# Changelog\n\n## 0.3.0 (2026-11-01)\n\n- Old PR (#50)\n";
 			const once = withChangelogSection(
@@ -1452,6 +1536,257 @@ describe("against a repository", {
 				["CAR-67", "new", "Other."],
 				["CAR-66", "improved", "Keepalive also on phones."],
 			]);
+		});
+
+		describe("an RC's notes so far (CAR-321: best effort)", () => {
+			/** PR descriptions as the RC workflow fetches them (gh pr list --json number,body). */
+			const BODIES = [
+				{ number: 125, body: "Release note: none (test tooling)\n" },
+				{ number: 126, body: "Fixes CAR-172\n" },
+			];
+
+			it("returns the notes it finds and skips the ones missing, never asking gh itself (descriptions from the fetched list)", async () => {
+				history();
+				const { io, calls } = repoIo(repo);
+				const { linear, queries } = linearFor0_4();
+				const r = await rcNotes(
+					prBodiesIo(io, BODIES),
+					{ linear, tried: [] },
+					"0.4.0",
+					"HEAD",
+					{ cwd: repo },
+				);
+				expect(r.file).toEqual({
+					version: "0.4.0",
+					date: null,
+					notes: [
+						{
+							id: "CAR-183",
+							kind: "new",
+							prs: [110, 127],
+							text: "Files changed has a Threads tab.",
+						},
+					],
+					none: [
+						{ id: "CAR-66", prs: [111], why: "refactor" },
+						{ id: "#125", prs: [125], why: "test tooling" },
+						{ id: "CAR-171", prs: [126], why: "flaky test fix" },
+					],
+				});
+				// CAR-172 has no note anywhere: skipped, counted, not an error.
+				expect(r.missing).toBe(1);
+				expect(calls.filter((c) => c.startsWith("gh"))).toEqual([]);
+				expect(queries.some((q) => /mutation/.test(q))).toBe(false);
+			});
+
+			it("a PR the fetched list lacks reads as no description: its ticket is skipped, nothing fails", async () => {
+				history();
+				const { io } = repoIo(repo);
+				const r = await rcNotes(
+					prBodiesIo(io, []),
+					{ linear: linearFor0_4().linear, tried: [] },
+					"0.4.0",
+					"HEAD",
+					{ cwd: repo },
+				);
+				expect(r.file?.none.map((n) => n.id)).toEqual(["CAR-66", "CAR-171"]);
+				expect(r.missing).toBe(2);
+			});
+
+			it("no key, Linear failing or too slow: no notes and a warning, never a throw", async () => {
+				history();
+				const { io } = repoIo(repo);
+				const bodies = prBodiesIo(io, BODIES);
+				const noKey = await rcNotes(
+					bodies,
+					{ linear: null, tried: ["$LINEAR_API_KEY"] },
+					"0.4.0",
+					"HEAD",
+					{ cwd: repo },
+				);
+				expect(noKey.file).toBeNull();
+				expect(noKey.warnings).toEqual([
+					expect.stringMatching(/^no Linear key \(tried \$LINEAR_API_KEY\)/),
+				]);
+				// The range is read before the key is needed: the caller can
+				// still tell which PRs' descriptions it lacked (not #60, exempt).
+				expect(noKey.prs).toEqual([110, 111, 125, 126, 127]);
+				expect(undescribedPrs(noKey.prs, BODIES)).toEqual([110, 111, 127]);
+				expect(undescribedPrs(noKey.prs, [])).toEqual(noKey.prs);
+				const down: Linear = {
+					query: async () => {
+						throw new Error("Linear answered 503: no data");
+					},
+				};
+				const failed = await rcNotes(
+					bodies,
+					{ linear: down, tried: [] },
+					"0.4.0",
+					"HEAD",
+					{ cwd: repo },
+				);
+				expect(failed.file).toBeNull();
+				expect(failed.warnings).toEqual([
+					expect.stringMatching(/Linear answered 503/),
+				]);
+				const hang: Linear = { query: () => new Promise(() => {}) };
+				const slow = await rcNotes(
+					bodies,
+					{ linear: hang, tried: [] },
+					"0.4.0",
+					"HEAD",
+					{ cwd: repo, timeoutMs: 20 },
+				);
+				expect(slow.file).toBeNull();
+				expect(slow.warnings).toEqual([expect.stringMatching(/timed out/)]);
+				// Not a release: a warning too.
+				const bad = await rcNotes(
+					bodies,
+					{ linear: linearFor0_4().linear, tried: [] },
+					"0.4.0-rc.1",
+					"HEAD",
+					{ cwd: repo },
+				);
+				expect(bad.file).toBeNull();
+				expect(bad.warnings).toEqual([expect.stringMatching(/not a release/)]);
+			});
+
+			it("an RC build ships them over the committed file (theirs win per id, the file's others stay), and only PRs still without a note are listed", async () => {
+				history();
+				commit("notes: 0.4.0 (#140)", {
+					"release-notes/0.4.0.json": notesFile({
+						version: "0.4.0",
+						notes: [
+							{ id: "CAR-183", kind: "new", prs: [110], text: "Old text." },
+						],
+						none: [{ id: "CAR-172", prs: [126], why: "flaky test fix" }],
+					}),
+				});
+				const { io } = repoIo(repo);
+				const { file } = await rcNotes(
+					prBodiesIo(io, BODIES),
+					{ linear: linearFor0_4().linear, tried: [] },
+					"0.4.0",
+					"HEAD",
+					{ cwd: repo },
+				);
+				expect(file).not.toBeNull();
+				const shipped = await shippedNotes(
+					io,
+					"0.4.0-rc.2",
+					repo,
+					file ?? undefined,
+				);
+				expect(shipped[0]).toEqual({
+					version: "0.4.0",
+					date: null,
+					notes: [
+						{
+							id: "CAR-183",
+							kind: "new",
+							prs: [110, 127],
+							text: "Files changed has a Threads tab.",
+						},
+					],
+					uncovered: [],
+				});
+				// Without them: today's behaviour, the file and the uncovered PRs.
+				expect((await shippedNotes(io, "0.4.0-rc.2", repo))[0]).toEqual({
+					version: "0.4.0",
+					date: null,
+					notes: [
+						{ id: "CAR-183", kind: "new", prs: [110], text: "Old text." },
+					],
+					// #126 also carries CAR-171.
+					uncovered: [111, 125, 126],
+				});
+				// Another release's notes are refused.
+				await expect(
+					shippedNotes(io, "0.4.0-rc.2", repo, {
+						version: "0.5.0",
+						date: null,
+						notes: [],
+						none: [],
+					}),
+				).rejects.toThrow(
+					/notes for 0\.5\.0 given to a build of 0\.4\.0-rc\.2/,
+				);
+			});
+
+			it("ci:set-version takes an RC's notes from $RC_NOTES (the collecting job's output) into crbReleaseNotes; unreadable ones only warn", () => {
+				history();
+				const tsx = join(import.meta.dirname, "../node_modules/.bin/tsx");
+				const encoded = encodeNotesInput({
+					version: "0.4.0",
+					date: null,
+					notes: [
+						{
+							id: "CAR-183",
+							kind: "new",
+							prs: [110, 127],
+							text: "Threads tab.",
+						},
+					],
+					none: [{ id: "#125", prs: [125], why: "test tooling" }],
+				});
+				const set = (rcNotesEnv: string) => {
+					const out = execFileSync(
+						tsx,
+						[
+							join(import.meta.dirname, "release.ts"),
+							"ci:set-version",
+							"0.4.0-rc.2",
+							repo,
+						],
+						{
+							encoding: "utf8",
+							env: { ...process.env, RC_NOTES: rcNotesEnv },
+						},
+					);
+					const pkg = JSON.parse(
+						readFileSync(join(repo, "package.json"), "utf8"),
+					);
+					git("update-index", "--no-skip-worktree", "package.json");
+					git("checkout", "--", "package.json");
+					return {
+						out,
+						top: (pkg.crbReleaseNotes as ShippedReleaseNotes[])[0],
+					};
+				};
+				const withNotes = set(encoded);
+				expect(withNotes.top).toEqual({
+					version: "0.4.0",
+					date: null,
+					notes: [
+						{
+							id: "CAR-183",
+							kind: "new",
+							prs: [110, 127],
+							text: "Threads tab.",
+						},
+					],
+					uncovered: [111, 126],
+				});
+				const broken = set("not base64 gzip");
+				expect(broken.out).toMatch(/^::warning::.*RC_NOTES/m);
+				expect(broken.top).toEqual({
+					version: "0.4.0",
+					date: null,
+					notes: [],
+					uncovered: [110, 111, 125, 126, 127],
+				});
+				// Another version's: ignored with a warning, too.
+				const other = set(
+					encodeNotesInput({
+						version: "0.5.0",
+						date: null,
+						notes: [],
+						none: [],
+					}),
+				);
+				expect(other.out).toMatch(/^::warning::/m);
+				expect(other.top?.notes).toEqual([]);
+			});
 		});
 
 		it('--pr: a notes/X.Y.Z branch from origin/master with the file, pushed, and a "notes: X.Y.Z" PR', async () => {
@@ -1895,6 +2230,60 @@ describe("merge-ok's note check", () => {
 		);
 	});
 
+	it("warns about a long summary without changing the result (CAR-350)", async () => {
+		const long = `${"Long words ".repeat(9)}end. Details.`;
+		const warnings: string[] = [];
+		const warn = (w: string) => warnings.push(w);
+		const short = await prNotesOk(
+			pull("Threads", "Release note (new): Threads tab. Details."),
+			never,
+			noFiles,
+		);
+		expect(
+			await prNotesOk(
+				pull("Threads", `Release note (new): Threads tab. Details.`),
+				never,
+				noFiles,
+				warn,
+			),
+		).toBe(short);
+		expect(warnings).toEqual([]);
+		expect(
+			await prNotesOk(
+				pull("Threads", `Release note (new): ${long}`),
+				never,
+				noFiles,
+				warn,
+			),
+		).toBe(short);
+		expect(warnings).toEqual([
+			"#9's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence",
+		]);
+		// A ticket's note in Linear.
+		warnings.length = 0;
+		expect(
+			await prNotesOk(
+				pull("Threads (CAR-183)", "Fixes CAR-183"),
+				linearWith({
+					"CAR-183": {
+						labels: ["Feature"],
+						comments: [
+							{
+								body: `Release note: ${long}`,
+								updatedAt: "2026-11-15T00:00:00Z",
+							},
+						],
+					},
+				}),
+				noFiles,
+				warn,
+			),
+		).toBe("CAR-183: 1 note(s)");
+		expect(warnings).toEqual([
+			"CAR-183's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence",
+		]);
+	});
+
 	it("prints no control characters from a PR's text", async () => {
 		const err = await prNotesOk(
 			pull("Threads", "Release note: \u001b]8;;x\u0007Hi.", "car-1-\u001b[2Jx"),
@@ -1991,6 +2380,33 @@ describe("pnpm release note (posts one comment)", () => {
 			status: "notes",
 			notes: [{ kind: "new", text: "Threads tab. Newest first." }],
 		});
+	});
+
+	it("warns about a long summary and still posts; a short one doesn't warn (CAR-350)", async () => {
+		const writes: Record<string, unknown>[] = [];
+		const { linear } = fakeLinear(
+			{ "CAR-183": { labels: ["Feature"] } },
+			writes,
+		);
+		const long = `${"A long summary ".repeat(6)}here. Details.`;
+		const { io: a, lines } = io();
+		await postNote(a, linear, "CAR-183", { text: long });
+		expect(writes).toEqual([
+			{ issueId: "uuid-CAR-183", body: `Release note (new): ${long}` },
+		]);
+		const summary = (ls: string[]) =>
+			ls.filter((l) => l.startsWith("warning: the summary"));
+		expect(summary(lines)).toEqual([
+			"warning: the summary (first sentence) is 95 characters, over 80: What's new shows it; put details after the first sentence",
+		]);
+		const { io: b, lines: quiet } = io();
+		// 80 characters exactly, then long details: no warning.
+		await postNote(b, linear, "CAR-183", {
+			text: `${"x".repeat(79).replace(/^x/, "A")}. ${"More detail. ".repeat(10).trim()}`,
+		});
+		await postNote(b, linear, "CAR-183", { none: "refactor" });
+		expect(summary(quiet)).toEqual([]);
+		expect(writes).toHaveLength(3);
 	});
 
 	it("refuses a bad note, a bad reason, or a missing kind, before writing anything", async () => {
@@ -2847,6 +3263,24 @@ describe("ci:pr-note, as the workflow runs it (CAR-211)", () => {
 		expect(failed.out).toMatch(
 			/^::error title=Release note::no Linear key .*line to the PR's description\n$/,
 		);
+	});
+
+	it("a long summary: a warning annotation, then the result, and it passes (CAR-350)", {
+		timeout: 30_000,
+	}, () => {
+		const long = `${"Long words ".repeat(9)}end.`;
+		expect(
+			ciPrNote({
+				number: 9,
+				title: "Threads",
+				body: `Release note (new): ${long} Details.`,
+				head: { ref: "threads" },
+				author_association: "MEMBER",
+			}),
+		).toEqual({
+			code: 0,
+			out: "::warning title=Release note::#9's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence\n#9: 1 note(s) in its description\n",
+		});
 	});
 
 	it("keeps a PR's text to one printable annotation line", () => {

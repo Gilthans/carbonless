@@ -1,7 +1,8 @@
+import { join, shared } from "./activity.js";
 import { GitError } from "./git.js";
 import { cacheDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
-import { findReviewById } from "./review/reviews.js";
+import { findReviewById, rememberReviewClone } from "./review/reviews.js";
 import { Session, SessionClosedError } from "./session.js";
 import { ViewerCache } from "./viewerCache.js";
 
@@ -133,9 +134,10 @@ export class SessionRegistry {
 			return Promise.resolve({ id: known, session: entry.session });
 		}
 		const pending = this.#opening.get(key);
-		if (pending) return pending;
+		// Joined: a request waiting on the open shows its step (activity.ts).
+		if (pending) return join(pending);
 		const generation = this.#generation;
-		const run = (async () => {
+		const run = shared(async () => {
 			if (known !== undefined) await this.#afterClose(known);
 			const session = await Session.open(
 				req.pr,
@@ -157,11 +159,14 @@ export class SessionRegistry {
 				throw new SessionClosedError("The server was reset");
 			}
 			const kept = this.#keep(session, req.viewer);
+			// A restart's /r/<id> then finds its clone with no scan (CAR-326).
+			const { owner, repo } = kept.prMeta();
+			void rememberReviewClone(cacheDir(), kept.id, owner, repo);
 			// The agent spawns after the open, never in its way (first open).
 			kept.agent?.start();
 			this.#idOf.set(key, kept.id);
 			return { id: kept.id, session: kept };
-		})();
+		});
 		this.#opening.set(key, run);
 		// Only its own entry: a reset may have dropped it, and a newer open
 		// of the same request taken the key.
@@ -169,7 +174,7 @@ export class SessionRegistry {
 			if (this.#opening.get(key) === run) this.#opening.delete(key);
 		};
 		run.then(forget, forget);
-		return run;
+		return join(run);
 	}
 
 	/** Closes `session`, out of #open already, tracked until it has closed. */
@@ -222,9 +227,9 @@ export class SessionRegistry {
 		}
 		if (!REVIEW_ID.test(id)) throw new UnknownReviewError(`No review ${id}`);
 		const pending = this.#reopening.get(id);
-		if (pending) return pending;
+		if (pending) return join(pending);
 		const generation = this.#generation;
-		const run = (async () => {
+		const run = shared(async () => {
 			await this.#afterClose(id);
 			const found = await findReviewById(cacheDir(), id);
 			if (!found) throw new UnknownReviewError(`No review ${id}`);
@@ -244,13 +249,13 @@ export class SessionRegistry {
 				);
 			}
 			return session;
-		})();
+		});
 		this.#reopening.set(id, run);
 		const forget = () => {
 			if (this.#reopening.get(id) === run) this.#reopening.delete(id);
 		};
 		run.then(forget, forget);
-		return run;
+		return join(run);
 	}
 
 	/**

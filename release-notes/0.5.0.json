@@ -1,0 +1,645 @@
+{
+	"version": "0.5.0",
+	"date": "2026-11-29",
+	"notes": [
+		{
+			"id": "CAR-139",
+			"kind": "new",
+			"prs": [149],
+			"text": "Move a thread to the line it's about: drag its handle onto a line, or tap the handle, pick lines and Place here. Works for review threads and agent threads, in the full diff and in the since view; a gray \"moved\" chip with Undo shows it, later pushes follow it from there, and nothing is sent to GitHub."
+		},
+		{
+			"id": "CAR-202",
+			"kind": "new",
+			"prs": [174],
+			"text": "Comment boxes have a Write / Preview toggle (Ctrl/Cmd+Shift+P) that shows how your comment will look on GitHub; the agent's suggested comment opens in Preview."
+		},
+		{
+			"id": "CAR-167",
+			"kind": "new",
+			"prs": [185],
+			"text": "Markdown files open rendered, with a review box on each changed block (words marked, removed blocks struck, long unchanged stretches folded), in the full diff and the since view, side by side included; Text is one tap away and kept per file."
+		},
+		{
+			"id": "CAR-182",
+			"kind": "new",
+			"prs": [196],
+			"text": "Your agent can now read the PR's diff, including what changed since your last review, any file of the PR, your patch sets, and where each comment sits on the current head, with the same whitespace and line-pair analysis you see."
+		},
+		{
+			"id": "CAR-291",
+			"kind": "new",
+			"prs": [228],
+			"text": "Opening a PR of a repo crb hasn't cloned yet says so beside the spinner (\"Cloning the repo for the first time, this might take a while\"), and `crb <pr>` prints the same line."
+		},
+		{
+			"id": "CAR-280",
+			"kind": "new",
+			"prs": [230],
+			"text": "On a phone, long-press a comment or an agent message for Copy message (its Markdown) or Select text; selecting text in a Files thread no longer jumps around."
+		},
+		{
+			"id": "CAR-292",
+			"kind": "new",
+			"prs": [231],
+			"text": "Click a repo on Home to show only its PRs; click it again to show all repos."
+		},
+		{
+			"id": "CAR-296",
+			"kind": "new",
+			"prs": [238],
+			"text": "A slow load now says what it is waiting on beside its spinner (e.g. \"GitHub: pr view · 4s\"), when opening a PR, on a thread's code, on the overview and in Home's repo spinners; `crb <pr>` prints the same steps."
+		},
+		{
+			"id": "CAR-212",
+			"kind": "new",
+			"prs": [261, 277],
+			"text": "When the maintainer withdraws a crb version, crb running it shows a red Withdrawn banner with the reason, and Update to the fix as soon as it's out; a withdrawn version is never offered as an update."
+		},
+		{
+			"id": "CAR-323",
+			"kind": "new",
+			"prs": [262],
+			"text": "Telemetry mailbox: `crb telemetry on <your private repo>` makes crb push its traces, logs and a snapshot of its state (no keys or tokens) to that repo, so you can diagnose crb on another machine; `crb telemetry status|send|off`."
+		},
+		{
+			"id": "CAR-251",
+			"kind": "new",
+			"prs": [292],
+			"text": "Type / in any agent box to pick one of your agent's own skills, such as /rereview, and run it on that conversation."
+		},
+		{
+			"id": "CAR-234",
+			"kind": "improved",
+			"prs": [164],
+			"text": "Hidden characters (spaces, tabs, line endings) now show in a quieter grey of their own, no longer like code comments."
+		},
+		{
+			"id": "CAR-241",
+			"kind": "improved",
+			"prs": [165],
+			"text": "On the Overview, a thread card shows Resolve (or Unresolve) without opening Show more."
+		},
+		{
+			"id": "CAR-233",
+			"kind": "improved",
+			"prs": [176],
+			"text": "In the since view, a comment on a removed line that only the earlier patch set had now posts on that patch set's commit, where GitHub shows it as outdated, and carbonless shows it on that row. If a force-push has since dropped that commit from the PR, carbonless refuses the comment, because GitHub would put it on the wrong line. Any new comment GitHub moves onto a force-pushed head is removed again, with \"The PR moved on; refresh\"."
+		},
+		{
+			"id": "CAR-236",
+			"kind": "improved",
+			"prs": [177],
+			"text": "A review comment posted from an agent conversation now ties that conversation to its new GitHub thread: one thread on the line, and later suggestions reply to it."
+		},
+		{
+			"id": "CAR-246",
+			"kind": "improved",
+			"prs": [182],
+			"text": "A long agent conversation on code scrolls inside its own box. It opens at the latest message and keeps the reply box in view; the question being answered floats at the top, and a tap jumps to it."
+		},
+		{
+			"id": "CAR-237",
+			"kind": "improved",
+			"prs": [183],
+			"text": "An agent-suggested comment in a conversation tied to a GitHub thread now says Reply on its button, and the agent is told to write it as a reply to that thread."
+		},
+		{
+			"id": "CAR-264",
+			"kind": "improved",
+			"prs": [189],
+			"text": "In the since view, an agent conversation on a line only the earlier patch set had can now become a GitHub comment, posted on that patch set's commit like a direct comment there; the agent's suggested comments there post too."
+		},
+		{
+			"id": "CAR-265",
+			"kind": "improved",
+			"prs": [198],
+			"text": "A conversation your agent opens on a GitHub thread while answering a request can suggest resolving it: the thread shows Resolve By Agent Suggestion, and only you resolve."
+		},
+		{
+			"id": "CAR-255",
+			"kind": "improved",
+			"prs": [199],
+			"text": "In the since view, a comment on a line deleted before the compared patch set now says so and links to it in the full diff."
+		},
+		{
+			"id": "CAR-235",
+			"kind": "improved",
+			"prs": [219],
+			"text": "A file the PR adds is split into one cluster per block, each ending at a blank line, so you can tick it off piece by piece, with a subtle line where two clusters of the same colour meet; lock files stay one cluster. Reviews already in progress keep their marks."
+		},
+		{
+			"id": "CAR-276",
+			"kind": "improved",
+			"prs": [220],
+			"text": "In the since view, a removed line marked \"not reviewed in PS1\" can now be picked, commented on and asked about; the comment goes on GitHub's line for it (the base line) and shows on that row. An agent conversation on a since view's removed line can now become a GitHub comment too."
+		},
+		{
+			"id": "CAR-290",
+			"kind": "improved",
+			"prs": [224],
+			"text": "Home shows a repo's newest PRs as soon as they're read, and more appear below as they load; the spinner by the repo's name shows until all are in."
+		},
+		{
+			"id": "CAR-289",
+			"kind": "improved",
+			"prs": [226],
+			"text": "Threads on commits a force-push dropped show their code sooner: the missing commits are fetched together, not one after another."
+		},
+		{
+			"id": "CAR-270",
+			"kind": "improved",
+			"prs": [229],
+			"text": "The agent's answers now stand apart from your own messages: they sit in a box with a teal bar on its left, no person's comment colour looks like the agent's teal, and the first people to speak in a PR get clearly different colours."
+		},
+		{
+			"id": "CAR-298",
+			"kind": "improved",
+			"prs": [237],
+			"text": "Find in PR: after you open a file, Next and Previous go on from that file (Next from its start, Previous from its end)"
+		},
+		{
+			"id": "CAR-307",
+			"kind": "improved",
+			"prs": [254],
+			"text": "Home opens faster when you have started many reviews: it no longer rereads every review's history on each load."
+		},
+		{
+			"id": "CAR-320",
+			"kind": "improved",
+			"prs": [263],
+			"text": "Opening and reloading a review starts far fewer git processes (a fixed handful instead of several per file and thread), so reviews open much faster on Windows."
+		},
+		{
+			"id": "CAR-317",
+			"kind": "improved",
+			"prs": [265],
+			"text": "The Rendered/Text switch (and the image toolbar) stays pinned under the file header as you scroll, and switching mid-file keeps your place."
+		},
+		{
+			"id": "CAR-318",
+			"kind": "improved",
+			"prs": [266],
+			"text": "Rendered Markdown: a removed line in the since view sits by the line that replaced it, a code block with a blank line keeps one box, a numbered item's continuation stays in its list, failed images say why, and a file-level change since no longer sends the file to Text."
+		},
+		{
+			"id": "CAR-322",
+			"kind": "improved",
+			"prs": [267],
+			"text": "Added machine-made files (by name: .min.js, .min.css, .map, .snap, .svg, .pb.go, _pb2.py, .g.dart, .Designer.cs/.designer.cs, .generated.*) are one cluster, like lock files, instead of one per block. In a review already open when you update, such a file reads unreviewed once."
+		},
+		{
+			"id": "CAR-326",
+			"kind": "improved",
+			"prs": [269],
+			"text": "Home and reopening a review after a restart start far fewer git processes when many repos are cached."
+		},
+		{
+			"id": "CAR-324",
+			"kind": "improved",
+			"prs": [270],
+			"text": "Home opens a repo faster after crb restarts or updates: coverage is counted only for the PRs it shows and kept between restarts."
+		},
+		{
+			"id": "CAR-321",
+			"kind": "improved",
+			"prs": [276],
+			"text": "What's new on an RC now lists the release notes written so far, not only the merged PRs' titles."
+		},
+		{
+			"id": "CAR-143",
+			"kind": "improved",
+			"prs": [279],
+			"text": "A crashed or failed Review Agent now shows what it wrote to stderr under its error in the agent's status, collapsed until you open it."
+		},
+		{
+			"id": "CAR-18",
+			"kind": "improved",
+			"prs": [283],
+			"text": "Android installs carbonless as an app too, with its own icon."
+		},
+		{
+			"id": "CAR-338",
+			"kind": "improved",
+			"prs": [290],
+			"text": "The cache folder no longer grows without limit: old compiled code, stale patch-set comparisons and notes of reviews that are gone are cleaned up automatically."
+		},
+		{
+			"id": "CAR-229",
+			"kind": "fixed",
+			"prs": [161],
+			"text": "A mark saved just as another tab or crb started a new patch set is now refused as read-only, instead of silently landing on the old patch set."
+		},
+		{
+			"id": "CAR-216",
+			"kind": "fixed",
+			"prs": [169],
+			"text": "In the since view, a changed line that was unchanged since the earlier patch set but never reviewed there now gets its own box (\"not reviewed in PS1\"), so ticking every box finishes the file."
+		},
+		{
+			"id": "CAR-222",
+			"kind": "fixed",
+			"prs": [172],
+			"text": "An agent rereading its threads now sees a conversation on a removed line at the base commit where that line exists, matching what `next` shows, including after a PR is retargeted."
+		},
+		{
+			"id": "CAR-218",
+			"kind": "fixed",
+			"prs": [178],
+			"text": "A block that only moved deeper reads as whitespace-only all the way through, even where git splits it around a line that happens to match, in the full diff and in the since view. With Ignore whitespace on, the since view leaves out re-indents of lines you read at the earlier patch set or that it left unchanged; a re-indent of a change you never read still counts. Marks a review in progress made on a few of those whitespace-only clusters read unreviewed again."
+		},
+		{
+			"id": "CAR-243",
+			"kind": "fixed",
+			"prs": [180],
+			"text": "With a comparison open in the full diff and Ignore whitespace on, \"to read\" no longer counts whitespace-only clusters, matching the progress bar."
+		},
+		{
+			"id": "CAR-245",
+			"kind": "fixed",
+			"prs": [181],
+			"text": "When two crb servers save to the same review or Home inbox at the same moment, a thread move, an undo, an agent conversation message or a snooze/wake no longer lands out of order or twice."
+		},
+		{
+			"id": "CAR-247",
+			"kind": "fixed",
+			"prs": [187],
+			"text": "The patch set graph's cards no longer count whitespace-only changes as clusters to read when Ignore whitespace is on."
+		},
+		{
+			"id": "CAR-248",
+			"kind": "fixed",
+			"prs": [188],
+			"text": "On a phone, the floating Files button no longer covers a comment's or a question's buttons (such as Comment instead): it steps aside while one is under it."
+		},
+		{
+			"id": "CAR-257",
+			"kind": "fixed",
+			"prs": [193],
+			"text": "A file's Cross off button no longer ignores a click made right after a cluster's own Undo cross-off."
+		},
+		{
+			"id": "CAR-59",
+			"kind": "fixed",
+			"prs": [195],
+			"text": "The agent setup no longer sends your agent's env values, such as tokens, to the browser; saving keeps them in config.json."
+		},
+		{
+			"id": "CAR-253",
+			"kind": "fixed",
+			"prs": [197],
+			"text": "In the since view, a link to an old line (from a thread, the Threads tab or the agent) now highlights the right line, or says the line isn't in this view and links to it in the full diff."
+		},
+		{
+			"id": "CAR-8",
+			"kind": "fixed",
+			"prs": [202],
+			"text": "A comment on a removed (old-side) line now follows the line GitHub showed the commenter, even after the base moved. When that line can't be found, it shows as \"base unknown\" instead of on a wrong line."
+		},
+		{
+			"id": "CAR-271",
+			"kind": "fixed",
+			"prs": [203],
+			"text": "A comment just posted no longer shows \"place unknown\" after a passing failure. Thread places that couldn't be computed are asked for again by themselves and clear once the server answers."
+		},
+		{
+			"id": "CAR-124",
+			"kind": "fixed",
+			"prs": [205],
+			"text": "A thread's agent panel shows a spinner while its messages load, and \"Agent messages couldn't load\" with Retry when they fail, instead of looking like an empty conversation. Send to agent waits until the messages are in."
+		},
+		{
+			"id": "CAR-272",
+			"kind": "fixed",
+			"prs": [208],
+			"text": "A double click on the confirm of \"Undo cross-off\" or \"Unmark reviewed\" no longer crosses off or marks the file again right away."
+		},
+		{
+			"id": "CAR-266",
+			"kind": "fixed",
+			"prs": [209],
+			"text": "With Ignore whitespace on, the verdict's \"Since then\" line no longer counts whitespace-only changes, and in the full diff the patch set graph's card for the comparison you're viewing counts the same clusters as the bar's \"to read\"."
+		},
+		{
+			"id": "CAR-278",
+			"kind": "fixed",
+			"prs": [218],
+			"text": "Copy buttons inside a dialog (such as Setup Review Agent) copy again when crb is opened over plain http, and a copy that didn't happen shows \"Copy failed\" instead of the check."
+		},
+		{
+			"id": "CAR-277",
+			"kind": "fixed",
+			"prs": [225],
+			"text": "After a rebase onto a base that changed a line the PR then changes, the since view shows that line once instead of twice, and one tick covers it."
+		},
+		{
+			"id": "CAR-293",
+			"kind": "fixed",
+			"prs": [232],
+			"text": "In the since view, a line a later patch set put back as the base had it no longer offers Comment that GitHub then refuses: Comment is off there and says why."
+		},
+		{
+			"id": "CAR-297",
+			"kind": "fixed",
+			"prs": [235],
+			"text": "In the since view, a mode change, binary file, submodule pointer or rename that was put back since your last review now shows with its label and a box, and counts as to read until you mark it."
+		},
+		{
+			"id": "CAR-53",
+			"kind": "fixed",
+			"prs": [236],
+			"text": "A follow-up question to the agent on lines from an earlier patch set now shows the agent that patch set's code, not the code now at those line numbers."
+		},
+		{
+			"id": "CAR-301",
+			"kind": "fixed",
+			"prs": [244],
+			"text": "An agent conversation scrolled to its end now keeps following the answer after you send a reply; before, it sometimes stayed put and the answer landed out of sight."
+		},
+		{
+			"id": "CAR-309",
+			"kind": "fixed",
+			"prs": [249],
+			"text": "After a verdict, the verdict buttons no longer flicker off and jump down under a \"Comparing with your verdict\" row."
+		},
+		{
+			"id": "CAR-308",
+			"kind": "fixed",
+			"prs": [251],
+			"text": "Marks carried over line by line onto a block that crb later splits into pieces keep their \"carried\" badge, and no longer carry on to the next push as if you had ticked them."
+		},
+		{
+			"id": "CAR-312",
+			"kind": "fixed",
+			"prs": [252],
+			"text": "Your agent no longer sees environment variables that look like keys, tokens, passwords or credentials (e.g. a `*_PAT`, `*_AUTH`, or a URL with a password). A login your agent reads from a variable now goes in its `env` in the config."
+		},
+		{
+			"id": "CAR-310",
+			"kind": "fixed",
+			"prs": [255],
+			"text": "Marking a change at the bottom of a short page no longer shifts the header's buttons under your finger."
+		},
+		{
+			"id": "CAR-315",
+			"kind": "fixed",
+			"prs": [256],
+			"text": "Asking the agent about a removed line on a head you haven't marked yet, after a rebase or a base merge, now points it at the right line."
+		},
+		{
+			"id": "CAR-181",
+			"kind": "fixed",
+			"prs": [259],
+			"text": "On Windows, saving settings, seen marks and other local state no longer fails now and then when another program (an antivirus, an indexer, an editor) has the file open for a moment"
+		},
+		{
+			"id": "CAR-140",
+			"kind": "fixed",
+			"prs": [260],
+			"text": "A review buddy is told when a commit of the review is gone from carbonless's clone (for example, force-pushed away), whether carbonless started it or it joined"
+		},
+		{
+			"id": "CAR-319",
+			"kind": "fixed",
+			"prs": [264],
+			"text": "In the since view with Ignore whitespace on, a line only re-indented compared with the base no longer counts as something to read, even if you didn't mark it in the earlier push. A gone file no longer shows a \"0 gone\" chip."
+		},
+		{
+			"id": "CAR-316",
+			"kind": "fixed",
+			"prs": [268],
+			"text": "In the whole-review conversation and a thread's agent panel, a reply landing while you are scrolled up no longer moves the message you are reading."
+		},
+		{
+			"id": "CAR-328",
+			"kind": "fixed",
+			"prs": [274],
+			"text": "In the since view, Markdown files with \"not reviewed in PS1\" changes open Rendered again (they showed \"Couldn't render this file\" or had no Rendered option), with those lines shown under their block."
+		},
+		{
+			"id": "CAR-336",
+			"kind": "fixed",
+			"prs": [285],
+			"text": "Home shows a started review whose coverage couldn't be counted as \"not counted\" (a ? with a tooltip) instead of 0 / 0."
+		},
+		{
+			"id": "CAR-340",
+			"kind": "fixed",
+			"prs": [287],
+			"text": "In the since view with Ignore whitespace on, a removed line that is only re-indented no longer stays to read when a \"not reviewed in PS1\" row shows the same line."
+		},
+		{
+			"id": "CAR-342",
+			"kind": "fixed",
+			"prs": [289],
+			"text": "Pressing Enter in Find right after typing now always scrolls to the match, also when it's in another file."
+		}
+	],
+	"none": [
+		{
+			"id": "CAR-230",
+			"prs": [160],
+			"why": "flaky test fix"
+		},
+		{
+			"id": "CAR-224",
+			"prs": [162],
+			"why": "flaky test fix"
+		},
+		{
+			"id": "CAR-231",
+			"prs": [163],
+			"why": "flaky test fix"
+		},
+		{
+			"id": "CAR-232",
+			"prs": [168],
+			"why": "test tooling"
+		},
+		{
+			"id": "CAR-238",
+			"prs": [170],
+			"why": "flaky test fix"
+		},
+		{
+			"id": "CAR-242",
+			"prs": [173],
+			"why": "release tooling"
+		},
+		{
+			"id": "CAR-239",
+			"prs": [175, 241],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-244",
+			"prs": [179],
+			"why": "fixes a CAR-218 change that hasn't been released"
+		},
+		{
+			"id": "#184",
+			"prs": [184],
+			"why": "docs: repository settings"
+		},
+		{
+			"id": "CAR-258",
+			"prs": [190],
+			"why": "lint rules; no behaviour change"
+		},
+		{
+			"id": "CAR-252",
+			"prs": [191],
+			"why": "already fixed by CAR-217; regression tests only"
+		},
+		{
+			"id": "CAR-254",
+			"prs": [192],
+			"why": "already fixed by CAR-217 and CAR-139; regression tests only"
+		},
+		{
+			"id": "CAR-259",
+			"prs": [200],
+			"why": "CI security scanning; the Home route change only refuses malformed requests no UI sends"
+		},
+		{
+			"id": "CAR-273",
+			"prs": [207],
+			"why": "repo maintenance tooling"
+		},
+		{
+			"id": "CAR-274",
+			"prs": [211],
+			"why": "test harness fix"
+		},
+		{
+			"id": "CAR-260",
+			"prs": [214],
+			"why": "lint rules for tests"
+		},
+		{
+			"id": "CAR-250",
+			"prs": [215],
+			"why": "internal change, nothing visible"
+		},
+		{
+			"id": "CAR-249",
+			"prs": [216],
+			"why": "internal change, nothing visible"
+		},
+		{
+			"id": "CAR-261",
+			"prs": [217],
+			"why": "compiler flags"
+		},
+		{
+			"id": "CAR-281",
+			"prs": [222],
+			"why": "tooling: tracing rotation and retention for operators"
+		},
+		{
+			"id": "CAR-287",
+			"prs": [223],
+			"why": "tooling: version on trace files for profiling"
+		},
+		{
+			"id": "CAR-288",
+			"prs": [227],
+			"why": "tooling: browser spans in local traces"
+		},
+		{
+			"id": "CAR-262",
+			"prs": [233],
+			"why": "lint"
+		},
+		{
+			"id": "CAR-295",
+			"prs": [234],
+			"why": "tests"
+		},
+		{
+			"id": "CAR-263",
+			"prs": [240],
+			"why": "tests"
+		},
+		{
+			"id": "CAR-299",
+			"prs": [242],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-300",
+			"prs": [243],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-305",
+			"prs": [245],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-303",
+			"prs": [246],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-304",
+			"prs": [247],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-313",
+			"prs": [248],
+			"why": "tooling: CodeQL suite and dead-code cleanup"
+		},
+		{
+			"id": "CAR-311",
+			"prs": [250],
+			"why": "repo tooling"
+		},
+		{
+			"id": "CAR-314",
+			"prs": [253],
+			"why": "tooling"
+		},
+		{
+			"id": "#257",
+			"prs": [257],
+			"why": "lint fix"
+		},
+		{
+			"id": "CAR-13",
+			"prs": [271],
+			"why": "storage housekeeping: compacts a merged review's refs, nothing visible changes"
+		},
+		{
+			"id": "CAR-330",
+			"prs": [275],
+			"why": "tooling"
+		},
+		{
+			"id": "#278",
+			"prs": [278],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-337",
+			"prs": [280],
+			"why": "Dev tooling: branch instances' cache folder"
+		},
+		{
+			"id": "CAR-339",
+			"prs": [282],
+			"why": "developer tooling"
+		},
+		{
+			"id": "CAR-207",
+			"prs": [284],
+			"why": "developer tool"
+		},
+		{
+			"id": "CAR-341",
+			"prs": [288],
+			"why": "test only"
+		}
+	]
+}

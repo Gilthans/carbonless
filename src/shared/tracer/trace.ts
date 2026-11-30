@@ -162,8 +162,8 @@ function traceRight(pos: Position, diffs: TraceDiffs): Placement {
  * next function. Wider runs, or more word lines, measured no better on a
  * real review's threads: they hit the pairing's caps (CAR-95).
  */
-export const REGION_GAP = 5;
-export const REGION_GAP_WORDS = 1;
+const REGION_GAP = 5;
+const REGION_GAP_WORDS = 1;
 
 /**
  * A line the pairing left without a partner still goes to the replacing
@@ -580,7 +580,7 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
  * "unknown", never a guess (ten-word items one word apart, given a word
  * each, cross by 0.087: unplaced, never wrong). A tie is no crossing.
  */
-export const SWAP_MARGIN = 0.1;
+const SWAP_MARGIN = 0.1;
 
 /**
  * Letters and digits each line of a swap needs to move (CAR-279): generic
@@ -592,7 +592,7 @@ export const SWAP_MARGIN = 0.1;
  * (20, TUNING.minAlnum, which is for a block): a swap is two lines that
  * cross-check each other.
  */
-export const SWAP_MIN_ALNUM = 14;
+const SWAP_MIN_ALNUM = 14;
 
 /**
  * How far apart, in old lines, two look-alike lines of one block may sit

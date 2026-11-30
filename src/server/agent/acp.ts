@@ -2,6 +2,7 @@ import { type ChildProcess, spawnSync } from "node:child_process";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { basename, dirname } from "node:path";
 import { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import type {
 	ActiveSession,
 	ClientConnection,
@@ -11,15 +12,17 @@ import type {
 	SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import spawn from "cross-spawn";
-import type {
-	AgentCheck,
-	AgentConfig,
-	AgentIdentity,
-	AgentStop,
+import {
+	AGENT_ENV_MASK,
+	type AgentCheck,
+	type AgentConfig,
+	type AgentIdentity,
+	type AgentStop,
 } from "../../shared/agent.js";
 import { inheritedEnv } from "../git.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
+import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
 let sdk: Promise<Sdk> | undefined;
@@ -33,29 +36,251 @@ const loadSdk = (): Promise<Sdk> => {
 };
 
 /** How long spawn + initialize + session/new may take. */
-export const AGENT_START_MS = 60_000;
+const AGENT_START_MS = 60_000;
 /** How long close() waits after SIGTERM before SIGKILL. */
 const KILL_AFTER_MS = 5_000;
 /** How long close() waits for session/close before signalling. */
 const SESSION_CLOSE_MS = 1_000;
-/** The stderr tail an error carries. */
-const STDERR_TAIL = 2048;
+/** The stderr tail an error carries (characters, before stderrForPage). */
+const STDERR_TAIL = 8192;
+/** The most lines of it the page shows (stderrForPage). */
+const STDERR_LINES = 40;
+/** Shorter env values aren't redacted: they'd mangle ordinary output. */
+const MIN_REDACTED = 8;
+/** A secret's fragment cut at the tail's edge is dropped from this length on. */
+const MIN_FRAGMENT = 4;
+/** An absolute path (`/…`, `C:\…`): not a secret, and what a failed Check most likely needs shown. */
+const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/])/;
+
+/** The env values redactSecrets masks: 8 or more characters, not a path. */
+const redacted = (secrets: readonly string[]): string[] =>
+	[...new Set(secrets)]
+		.filter((v) => v.length >= MIN_REDACTED && !ABSOLUTE_PATH.test(v))
+		.sort((a, b) => b.length - a.length);
+
+/**
+ * `text` with each of the config's env values (CAR-59: tokens) of
+ * MIN_REDACTED or more characters, absolute paths aside, replaced by
+ * AGENT_ENV_MASK; then at most the last `max` characters. A value's
+ * fragment at the end is dropped (a tail read mid-write), and one at the
+ * start only when the start was cut (`cut`: the text is a tail of more, or
+ * `max` cut it). Values that overlap in the text are masked one after
+ * another, so the second may stay partly visible (unlikely with real env
+ * values). For the agent's stderr tail and error text, which reach the
+ * page (Check, the status) and a stopped thread's ref.
+ */
+export function redactSecrets(
+	text: string,
+	secrets: readonly string[],
+	opts: { max?: number; cut?: boolean } = {},
+): string {
+	const values = redacted(secrets);
+	let out = text;
+	for (const v of values) out = out.split(v).join(AGENT_ENV_MASK);
+	let cut = opts.cut === true;
+	// Cut to `max` before the edges are looked at: the cut is an edge too.
+	if (opts.max !== undefined && out.length > opts.max) {
+		out = out.slice(-opts.max);
+		cut = true;
+	}
+	for (const v of values) {
+		for (let k = v.length - 1; cut && k >= MIN_FRAGMENT; k--) {
+			if (out.startsWith(v.slice(-k))) {
+				out = out.slice(k);
+				break;
+			}
+		}
+		for (let k = v.length - 1; k >= MIN_FRAGMENT; k--) {
+			if (out.endsWith(v.slice(0, k))) {
+				out = out.slice(0, -k);
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * The last STDERR_TAIL characters an agent wrote to stderr, redacted
+ * (redactSecrets). Chunks are decoded as one stream: a character split
+ * between two chunks (a non-ASCII value) stays whole.
+ */
+export class StderrTail {
+	#tail = "";
+	#cut = false;
+	readonly #decoder = new StringDecoder("utf8");
+	readonly #keep: number;
+
+	constructor(
+		private readonly secrets: readonly string[],
+		private readonly max = STDERR_TAIL,
+	) {
+		// Long enough that a value cut at the raw tail's start is cut whole
+		// once redacted (or dropped as a fragment).
+		this.#keep = max + Math.max(0, ...secrets.map((v) => v.length));
+	}
+
+	push(chunk: Buffer): void {
+		const joined = this.#tail + this.#decoder.write(chunk);
+		if (joined.length > this.#keep) this.#cut = true;
+		this.#tail = joined.slice(-this.#keep);
+	}
+
+	text(): string {
+		return redactSecrets(this.#tail, this.secrets, {
+			max: this.max,
+			cut: this.#cut,
+		});
+	}
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_STRING = /\u001b[P^_X][^\n]*?(?:\u001b\\|\u0007|(?=\n)|$)/g;
+// An unterminated one (cut by a crash) ends at its line.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_OSC = /\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)?/g;
+const C1_CSI = /\u009b[0-?]*[ -/]*[@-~]/g;
+const C1 = /[\u0080-\u009f]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes are what it strips
+const ANSI_OTHER = /\u001b(?:[()*+][0-9A-Za-z]|[@-Z\\^_])/g;
+
+/**
+ * Default-ignorable characters the page draws as nothing (CAR-346):
+ * soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul
+ * fillers, Khmer inherent vowels, Mongolian variation selectors and vowel
+ * separator, variation selectors (and their supplement). sanitizeText
+ * takes the others (zero-width, bidi, tags); prompts keep these.
+ */
+const IGNORABLE =
+	/\u00ad|\u034f|\u061c|\u115f|\u1160|\u17b4|\u17b5|[\u180b-\u180f]|\u3164|[\ufe00-\ufe0f]|\uffa0|[\u{e0100}-\u{e01ef}]/gu;
+
+/**
+ * An agent's text as plain text (CAR-143, CAR-346): escape sequences
+ * (DCS/APC/PM/SOS and OSC with their payloads, CSI, 8-bit C1), controls
+ * and invisible characters gone (sanitizeText and IGNORABLE: no HTML
+ * rules, it is never HTML). A \r stays: its reader decides what it means.
+ */
+function cleanAgentText(text: string): string {
+	return sanitizeText(
+		text
+			.replace(ANSI_STRING, "")
+			.replace(ANSI_OSC, "")
+			.replace(ANSI_OTHER, "")
+			.replace(C1_CSI, "")
+			.replace(C1, "")
+			.replace(IGNORABLE, ""),
+	);
+}
+
+/**
+ * An agent's error reply as the page shows it (CAR-346): cleaned
+ * (cleanAgentText), each \r a space, then `secrets` masked
+ * (redactSecrets), so one split by an escape or an invisible character
+ * is masked whole. What a failed turn stores and the MCP and status
+ * show; no agent prompt carries it.
+ */
+function maskAgentText(text: string, secrets: readonly string[] = []): string {
+	return redactSecrets(cleanAgentText(text).replace(/\r/g, " "), secrets);
+}
+
+/**
+ * An agent's stderr as the page shows it (CAR-143): cleaned
+ * (cleanAgentText); a lone \r rewrites its line (the last segment stays);
+ * `secrets` masked after that, so one split by an escape is masked whole;
+ * at most the last STDERR_LINES lines, trimmed. No agent prompt carries it.
+ */
+export function stderrForPage(
+	text: string,
+	secrets: readonly string[] = [],
+): string {
+	const clean = cleanAgentText(text)
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.map((line) => line.split("\r").findLast((s) => s !== "") ?? "")
+		.join("\n");
+	return redactSecrets(clean, secrets)
+		.trim()
+		.split("\n")
+		.slice(-STDERR_LINES)
+		.join("\n");
+}
+
 /** A failed turn's reason, as stored on its reply and shown in the status. */
-export const MAX_TURN_ERROR = 300;
+const MAX_TURN_ERROR = 300;
 
 const WINDOWS = process.platform === "win32";
 
 /**
- * Names never passed to the agent: secrets of the server's environment
- * (GH_TOKEN, GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, ANTHROPIC_API_KEY, …).
- * The agent's harness uses its own login, which lives under HOME.
+ * Words that mark a secret anywhere in a name, even run together
+ * (GITHUBTOKEN, clientSecret, OPENAI_APIKEY).
  */
-export const SECRET_ENV = /TOKEN|SECRET|PASSWORD|KEY$/i;
+const SECRET_WORDS =
+	/TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|APIKEY|PRIVATEKEY|ACCESSKEY/i;
+
+/**
+ * Parts of a name (split on `_`, other separators and camelCase) that mark
+ * a secret only as a whole part: API_KEY_ID and GH_PAT, but not KEYBOARD,
+ * MONKEY, PATH or XAUTHORITY.
+ */
+const SECRET_PARTS = new Set([
+	"KEY",
+	"KEYS",
+	"PAT",
+	"PASS",
+	"PWD",
+	"AUTH",
+	"CREDS",
+	"COOKIE",
+	"COOKIES",
+	"DSN",
+	"JWT",
+	"BEARER",
+]);
+
+/** Parts that, together, name a connection string (DATABASE_URL). */
+const CONNECTION_PARTS = [
+	["DATABASE", "URL"],
+	["DB", "URL"],
+	["CONNECTION", "STRING"],
+];
+
+/** Live password-manager sessions (Bitwarden, 1Password's OP_SESSION_<account>). */
+const SESSION_NAME = /^(?:BW_SESSION|OP_SESSION_.*)$/i;
+
+/**
+ * Names the agent needs as they are, whatever the rules above say.
+ * SSH_AUTH_SOCK is a socket path: the checkout may fetch over SSH.
+ */
+const ALWAYS_KEPT = new Set(["HOME", "PATH", "PWD", "OLDPWD", "SSH_AUTH_SOCK"]);
+
+/** A URL with a password in it: scheme://user:pass@host… */
+const URL_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i;
+
+/**
+ * Whether a name of the server's environment is a secret never passed to
+ * the agent (GH_TOKEN, AWS_SECRET_ACCESS_KEY, ANTHROPIC_API_KEY, GH_PAT,
+ * NPM_CONFIG__AUTH, DATABASE_URL, …). The agent's harness uses its own
+ * login, which lives under HOME.
+ */
+function isSecretEnvName(name: string): boolean {
+	if (ALWAYS_KEPT.has(name.toUpperCase())) return false;
+	if (SECRET_WORDS.test(name) || SESSION_NAME.test(name)) return true;
+	const parts = name
+		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+		.toUpperCase()
+		.split(/[^A-Z0-9]+/)
+		.filter(Boolean);
+	if (parts.some((p) => SECRET_PARTS.has(p))) return true;
+	return CONNECTION_PARTS.some((words) =>
+		words.every((w) => parts.includes(w)),
+	);
+}
 
 /**
  * The agent's environment: the server's (without the GIT_* variables that
- * redirect git, inheritedEnv) minus secrets, HOME and PATH as they are, and
- * the config's `env` on top.
+ * redirect git, inheritedEnv) minus secrets (by name, or a value that is a
+ * URL with a password), HOME and PATH as they are, and the config's `env`
+ * on top, passed as written.
  */
 export function agentEnv(
 	extra: Record<string, string>,
@@ -67,7 +292,7 @@ export function agentEnv(
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(inheritedEnv())) {
 		if (value === undefined || replaced.has(fold(key))) continue;
-		if (SECRET_ENV.test(key) && key !== "HOME" && key !== "PATH") continue;
+		if (isSecretEnvName(key) || URL_WITH_PASSWORD.test(value)) continue;
 		env[key] = value;
 	}
 	return { ...env, ...extra };
@@ -87,9 +312,20 @@ export interface AcpSpawn {
 	command: string;
 	args: string[];
 	env: Record<string, string>;
+	/**
+	 * The config's own env values: redacted from the stderr tail every
+	 * error, Check and status carry (redactSecrets). The log file keeps them.
+	 */
+	secrets?: readonly string[];
 	cwd: string;
 	stderrFile: string;
 	onUpdate(update: SessionUpdate): void;
+	/**
+	 * Every available_commands_update's list, as the agent sent it (not
+	 * cleaned), whenever it comes: before the first turn, during one or
+	 * between turns (CAR-251). Never also given to onUpdate.
+	 */
+	onCommands?(commands: unknown): void;
 	onPermission(req: RequestPermissionRequest): RequestPermissionResponse;
 	onExit(code: number | null, signal: string | null): void;
 	/** Stops a start under way (the session closing): killed, AgentStartError "exited". */
@@ -106,14 +342,14 @@ export interface AcpSpawn {
 }
 
 /** Where a spawned agent reaches crb's `/mcp`. */
-export interface McpTarget {
+interface McpTarget {
 	url: string;
 	key: string | null;
 	headers: { name: string; value: string }[];
 }
 
 /** session/new's `crb` server for `mcp`: HTTP when `http`, else the stdio bridge. */
-export function crbMcpServer(
+function crbMcpServer(
 	mcp: McpTarget,
 	http: boolean,
 	bridge: { command: string; args: string[] } = bridgeCommand(),
@@ -206,6 +442,8 @@ interface Started {
 	mcpHttp: boolean;
 	exited: Promise<{ code: number | null; signal: string | null }>;
 	stderr: () => string;
+	/** The agent's own text cleaned, then its secrets masked (maskAgentText). */
+	redact: (text: string) => string;
 }
 
 /**
@@ -234,8 +472,12 @@ async function start(
 		});
 		file = stream;
 	}
-	let tail = "";
-	const stderr = () => tail;
+	const secrets = opts.secrets ?? [];
+	const tail = new StderrTail(secrets);
+	// Cleaned, then masked again (stderrForPage): what every error carries.
+	const stderr = () => stderrForPage(tail.text(), secrets);
+	// The agent's error replies: cleaned before they're masked, as stderr is.
+	const redact = (text: string) => maskAgentText(text, secrets);
 	const child = spawn(opts.command, opts.args, {
 		cwd: opts.cwd,
 		env: opts.env,
@@ -247,7 +489,7 @@ async function start(
 	track(child);
 	child.stderr?.on("data", (chunk: Buffer) => {
 		file?.write(chunk);
-		tail = (tail + chunk.toString("utf8")).slice(-STDERR_TAIL);
+		tail.push(chunk);
 	});
 	child.stdin?.on("error", () => {});
 	const exited = new Promise<{ code: number | null; signal: string | null }>(
@@ -304,10 +546,22 @@ async function start(
 		);
 	});
 	timeout.catch(() => {});
-	const app = client({ name: "carbonless" }).onRequest(
-		methods.client.session.requestPermission,
-		(cx) => opts.onPermission(cx.params),
-	);
+	const app = client({ name: "carbonless" })
+		.onRequest(methods.client.session.requestPermission, (cx) =>
+			opts.onPermission(cx.params),
+		)
+		// The SDK's session router queues every update for the session's
+		// nextUpdate (read only during a turn) and lets it on to here: the
+		// agent's commands are read at once, between turns too.
+		.onNotification(methods.client.session.update, (cx) => {
+			const u = cx.params.update;
+			if (u.sessionUpdate !== "available_commands_update") return;
+			try {
+				opts.onCommands?.(u.availableCommands);
+			} catch {
+				// The listener's trouble is not the connection's.
+			}
+		});
 	const stdin = child.stdin;
 	const stdout = child.stdout;
 	if (!stdin || !stdout) throw new Error("agent stdio missing");
@@ -328,7 +582,7 @@ async function start(
 						terminal: false,
 					},
 				})
-				.catch((error: unknown) => afterBreak(conn, error, stderr));
+				.catch((error: unknown) => afterBreak(conn, error, stderr, redact));
 			// A nameless agent goes by its command's name (a stored reply
 			// must name its agent).
 			const named = init.agentInfo?.name;
@@ -347,6 +601,7 @@ async function start(
 				mcpHttp: init.agentCapabilities?.mcpCapabilities?.http === true,
 				exited,
 				stderr,
+				redact,
 			};
 			await then(started);
 			return started;
@@ -372,15 +627,20 @@ function afterBreak(
 	conn: ClientConnection,
 	error: unknown,
 	stderr: () => string,
+	redact: (text: string) => string,
 ): Promise<never> {
 	if (conn.signal.aborted) return new Promise<never>(() => {});
-	return Promise.reject(protocolError(error, stderr));
+	return Promise.reject(protocolError(error, stderr, redact));
 }
 
-function protocolError(error: unknown, stderr: () => string): AgentStartError {
+function protocolError(
+	error: unknown,
+	stderr: () => string,
+	redact: (text: string) => string,
+): AgentStartError {
 	const message = error instanceof Error ? error.message : String(error);
 	return new AgentStartError(
-		`The agent answered with an error: ${message}`,
+		`The agent answered with an error: ${redact(message)}`,
 		"protocol",
 		stderr(),
 	);
@@ -416,7 +676,9 @@ export class AcpAgent {
 			session = await s.conn.agent
 				.buildSession({ cwd: opts.cwd, mcpServers })
 				.start()
-				.catch((error: unknown) => afterBreak(s.conn, error, s.stderr));
+				.catch((error: unknown) =>
+					afterBreak(s.conn, error, s.stderr, s.redact),
+				);
 		});
 		if (!session) throw new Error("no session");
 		const agent = new AcpAgent(started, session, opts.onUpdate);
@@ -450,7 +712,7 @@ export class AcpAgent {
 		]);
 	}
 
-	/** The last 2 KiB the agent wrote to stderr. */
+	/** The last lines the agent wrote to stderr, as the page shows them (stderrForPage). */
 	stderrTail(): string {
 		return this.started.stderr();
 	}
@@ -477,6 +739,8 @@ export class AcpAgent {
 					return { text, stop };
 				}
 				const u = m.update;
+				// Read as it arrived (start's onNotification): not twice.
+				if (u.sessionUpdate === "available_commands_update") continue;
 				if (
 					u.sessionUpdate === "agent_message_chunk" &&
 					u.content.type === "text"
@@ -492,7 +756,7 @@ export class AcpAgent {
 		} catch (error) {
 			// The connection broke (an exit): the exit says why.
 			if (this.started.conn.signal.aborted) return { text, stop: "error" };
-			const reason = turnError(error);
+			const reason = turnError(error, this.started.redact);
 			return reason
 				? { text, stop: "error", error: reason }
 				: { text, stop: "error" };
@@ -538,10 +802,14 @@ export class AcpAgent {
 
 /**
  * A JSON-RPC error's message (with its `data.details` or `data.message`)
- * on one line: control characters out, whitespace collapsed, cut at
- * MAX_TURN_ERROR. The agent's text, never trusted: shown as plain text.
+ * on one line: cleaned and its secrets masked (`redact`, maskAgentText),
+ * control characters out, whitespace collapsed, cut at MAX_TURN_ERROR. The
+ * agent's text, never trusted: shown as plain text.
  */
-export function turnError(error: unknown): string | undefined {
+export function turnError(
+	error: unknown,
+	redact: (text: string) => string = (t) => maskAgentText(t),
+): string | undefined {
 	if (!(error instanceof Error)) return undefined;
 	const data = (error as { data?: unknown }).data;
 	const extra =
@@ -553,7 +821,8 @@ export function turnError(error: unknown): string | undefined {
 			: typeof data === "string"
 				? data
 				: undefined;
-	const raw = [error.message, extra].filter(Boolean).join(": ");
+	// Redacted before the cut: a cut value would no longer match.
+	const raw = redact([error.message, extra].filter(Boolean).join(": "));
 	const line = raw
 		.replace(/\p{Cc}+/gu, " ")
 		.replace(/\s+/g, " ")
@@ -586,6 +855,7 @@ export async function checkAgent(
 				command: cfg.command,
 				args: cfg.args,
 				env: agentEnv(cfg.env),
+				secrets: Object.values(cfg.env),
 				cwd,
 				onUpdate: () => {},
 				onPermission: () => ({ outcome: { outcome: "cancelled" } }),
@@ -603,7 +873,11 @@ export async function checkAgent(
 		return { ok: true, agent: s.info };
 	} catch (error) {
 		if (error instanceof AgentStartError) {
-			return { ok: false, error: error.message, stderr: error.stderr };
+			return {
+				ok: false,
+				error: error.message,
+				stderr: error.stderr,
+			};
 		}
 		return { ok: false, error: (error as Error).message, stderr: "" };
 	}

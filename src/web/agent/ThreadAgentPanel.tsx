@@ -1,23 +1,30 @@
-import { CheckCircleIcon, SquareFillIcon } from "@primer/octicons-react";
+import {
+	AlertIcon,
+	CheckCircleIcon,
+	SquareFillIcon,
+} from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { AgentMessage, AgentThread } from "../../shared/agent";
 import type { ReviewThread } from "../../shared/types";
 import { sessionQuery } from "../api";
+import { Spinner } from "../Spinner";
 import { canToggle } from "../threads/ResolveButton";
 import { useThreadWriter, useWritesOn } from "../threads/threadWrites";
 import { AgentMessageItems, agentName, useAnswering } from "./AgentThreadCard";
 import { useAgentWrites } from "./agentWrites";
 import { agentStatusQuery, postAgentCancel } from "./api";
+import { END_PIN, useEndPin } from "./endPin";
 import {
 	standingSuggestion,
 	unseenMessages,
+	useAgentThreadsRead,
 	useSeenWriter,
 	useThreadAgentContext,
 } from "./threadAgent";
 
 /** The strip of the comments left uncovered: their avatar column, a tap target. */
-export const AGENT_STRIP_PX = 40;
+const AGENT_STRIP_PX = 40;
 /** The slide, in ms (`transform` only; none under reduced motion). */
 const SLIDE_MS = 250;
 
@@ -115,8 +122,12 @@ function useEntered(open: boolean): boolean {
  * under the latest message that suggests it, which resolves the GitHub
  * thread (the card's Resolve, a human's press) and is gone once it is
  * resolved. The card header and the composer row stay outside it.
+ * Before the agent threads are first read, a spinner; once their read
+ * failed with nothing in hand, the error with Retry (a spinner in its
+ * slot while it reads again): never what reads as an empty conversation.
+ * Pending writes show under either.
  */
-export function ThreadAgentPanel(props: {
+function ThreadAgentPanel(props: {
 	thread: ReviewThread;
 	conversation: AgentThread | undefined;
 	open: boolean;
@@ -131,7 +142,14 @@ export function ThreadAgentPanel(props: {
 	const { thread, conversation, open, shown } = props;
 	const entered = useEntered(shown && open);
 	const scroller = useRef<HTMLDivElement>(null);
+	const content = useRef<HTMLDivElement>(null);
 	useSeenWriter(conversation, open, scroller);
+	// Opened at the newest message, kept there while the reader is; scrolled
+	// up, nothing in sight moves as an answer lands (CAR-316).
+	const pin = useEndPin(scroller, content, { active: shown });
+	// No conversation before the first answer or after a failed read: a
+	// spinner or the error, never what reads as an empty one (principle 8).
+	const read = useAgentThreadsRead();
 	// The first agent message unseen as it opened: the divider stays there.
 	const [divider, setDivider] = useState<string | undefined>(undefined);
 	const firstUnseen = conversation?.unread
@@ -150,7 +168,7 @@ export function ThreadAgentPanel(props: {
 					data-testid="thread-agent-strip"
 					onClick={props.onClose}
 					style={{ width: props.stripWidth }}
-					className="absolute inset-y-0 left-0 z-10 cursor-pointer rounded-l-md hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+					className="absolute inset-y-0 left-0 z-[8] cursor-pointer rounded-l-md hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 				/>
 			)}
 			<section
@@ -160,7 +178,7 @@ export function ThreadAgentPanel(props: {
 				aria-hidden={!open}
 				inert={!open}
 				style={{ width: `calc(100% - ${props.stripWidth}px)` }}
-				className={`absolute inset-y-0 right-0 z-10 flex flex-col rounded-md border border-agent-edge bg-surface shadow-control transition-transform duration-250 ease-out motion-reduce:transition-none ${
+				className={`absolute inset-y-0 right-0 z-[8] flex flex-col rounded-md border border-agent-edge bg-surface shadow-control transition-transform duration-250 ease-out motion-reduce:transition-none ${
 					shown ? "" : "hidden"
 				} ${entered ? "translate-x-0" : "translate-x-[calc(100%+2px)]"}`}
 			>
@@ -168,14 +186,63 @@ export function ThreadAgentPanel(props: {
 					<div
 						ref={scroller}
 						data-testid="thread-agent-scroll"
-						className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain p-2.5"
+						onScroll={pin.onScroll}
+						className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2.5 ${END_PIN}`}
 					>
-						<div className="space-y-2">
-							<PanelMessages
-								thread={thread}
-								conversation={conversation}
-								divider={divider}
-							/>
+						{/* Short, it all sits at the bottom, by the composer. */}
+						<div ref={content} className="flex flex-1 flex-col justify-end">
+							{read.state === "loading" && !conversation && (
+								<div
+									data-testid="thread-agent-panel-loading"
+									aria-busy="true"
+									className="flex flex-1 items-center justify-center"
+								>
+									<Spinner label="Loading agent messages" size={24} />
+								</div>
+							)}
+							{read.state === "failed" && !conversation && (
+								<p
+									role="alert"
+									data-testid="thread-agent-panel-failed"
+									aria-busy={read.retrying}
+									className="flex flex-wrap items-center gap-2 text-sm text-bad"
+								>
+									<AlertIcon size={14} aria-hidden />
+									Agent messages couldn't load
+									{/* While it reads again: a spinner in Retry's slot, the
+									    button kept (focus stays) and inert to presses. */}
+									<span className="relative inline-flex">
+										<button
+											type="button"
+											aria-label="Retry"
+											aria-disabled={read.retrying}
+											onClick={() => {
+												if (!read.retrying) read.retry();
+											}}
+											className="flex h-10 items-center rounded-md px-3 font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
+										>
+											<span className={read.retrying ? "invisible" : undefined}>
+												Retry
+											</span>
+										</button>
+										{read.retrying && (
+											<Spinner
+												label="Loading agent messages"
+												size={16}
+												className="pointer-events-none absolute inset-0 justify-center"
+											/>
+										)}
+									</span>
+								</p>
+							)}
+							{/* The messages (and any pending write) last, at the bottom. */}
+							<div className="space-y-2">
+								<PanelMessages
+									thread={thread}
+									conversation={conversation}
+									divider={divider}
+								/>
+							</div>
 						</div>
 					</div>
 				)}

@@ -39,8 +39,7 @@ import { Command } from "./UpdateCommand";
 import { NOT_PHONE, useMedia } from "./useMedia";
 
 /** The notes of the version on offer (`/api/update/notes`), by version. */
-export const notesKey = (version: string) =>
-	["update", "notes", version] as const;
+const notesKey = (version: string) => ["update", "notes", version] as const;
 
 const KIND: Record<NoteKind, { label: string; Icon: typeof PlusCircleIcon }> = {
 	new: { label: "New", Icon: PlusCircleIcon },
@@ -54,7 +53,7 @@ const TEXT_BUTTON =
 	"flex h-10 shrink-0 items-center gap-1 rounded-md px-3 text-sm font-semibold text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent";
 
 /** A note's text: plain text and `code` spans, as React text (never HTML). */
-export function NoteText(props: { text: string }) {
+function NoteText(props: { text: string }) {
 	let at = 0;
 	const parts = noteParts(props.text).map((part) => {
 		const key = at;
@@ -105,19 +104,43 @@ export function MoreToggle(props: {
 }
 
 /**
- * One note: its kind's icon (neutral: a kind is no review state), its
- * text, and the PRs that shipped it. `summary`: the first sentence only;
- * `expandable`: the rest behind its own Show more.
+ * A note's details toggle: a 40px chevron, its name and tooltip "Details"
+ * or "Hide details" (CAR-350: the summary shows, details on expand).
  */
-export function NoteRow(props: {
-	note: ReleaseNote;
-	summary?: boolean;
-	expandable?: boolean;
-}) {
+function DetailsToggle(props: { open: boolean; onToggle: () => void }) {
+	const label = props.open ? "Hide details" : "Details";
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<button
+					{...trigger}
+					type="button"
+					data-testid="release-note-details"
+					aria-label={label}
+					aria-expanded={props.open}
+					onClick={props.onToggle}
+					className="-my-2.5 ml-1 inline-flex size-10 items-center justify-center rounded-md align-middle text-faint hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					<ChevronDownIcon
+						size={16}
+						aria-hidden
+						className={`transition-transform motion-reduce:transition-none ${props.open ? "rotate-180" : ""}`}
+					/>
+				</button>
+			)}
+		</Tooltip>
+	);
+}
+
+/**
+ * One note: its kind's icon (neutral: a kind is no review state), its
+ * summary (the first sentence) with its details behind a chevron, and the
+ * PRs that shipped it.
+ */
+export function NoteRow(props: { note: ReleaseNote }) {
 	const { note } = props;
 	const [open, setOpen] = useState(false);
 	const { first, rest } = splitNote(note.text);
-	const short = (props.summary || props.expandable) && rest !== "" && !open;
 	const { label, Icon } = KIND[note.kind];
 	return (
 		<li
@@ -142,14 +165,10 @@ export function NoteRow(props: {
 			</Tooltip>
 			<div className="min-w-0 flex-1 py-2.5 [overflow-wrap:anywhere]">
 				<span data-testid="release-note-text">
-					<NoteText text={short ? first : note.text} />
+					<NoteText text={open ? note.text : first} />
 				</span>
-				{props.expandable && rest !== "" && (
-					<MoreToggle
-						open={open}
-						onToggle={() => setOpen((o) => !o)}
-						className="-my-2.5 ml-2 align-middle"
-					/>
+				{rest !== "" && (
+					<DetailsToggle open={open} onToggle={() => setOpen((o) => !o)} />
 				)}
 			</div>
 			{note.prs.length > 0 && (
@@ -200,7 +219,7 @@ const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
  * or focus ("2026 Nov 15"), never a clock time it doesn't have. A full
  * timestamp falls back to RelativeTime.
  */
-export function ReleaseDate(props: { date: string; className?: string }) {
+function ReleaseDate(props: { date: string; className?: string }) {
 	const now = useNow();
 	const m = DAY.exec(props.date);
 	if (!m) return <RelativeTime iso={props.date} className={props.className} />;
@@ -248,7 +267,7 @@ export function ReleaseDate(props: { date: string; className?: string }) {
 }
 
 /** Whether `text` is a version crb links (`0.4.0`, `0.4.0-rc.5`). */
-export const isVersion = (text: string): boolean =>
+const isVersion = (text: string): boolean =>
 	text.length <= 64 &&
 	/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(
 		text,
@@ -350,7 +369,7 @@ function Section(props: { section: NotesSection; compare: string }) {
 			{section.notes.length > 0 ? (
 				<ul className="m-0 list-none p-0">
 					{section.notes.map((n) => (
-						<NoteRow key={`${n.id}:${n.text}`} note={n} expandable />
+						<NoteRow key={`${n.id}:${n.text}`} note={n} />
 					))}
 				</ul>
 			) : (

@@ -148,7 +148,10 @@ that are clearly similar instead, and marks the words that changed in each
 pair. Unified shows a pair together, the removed line right above its
 added one; side by side puts it on one row. Unpaired lines keep today's
 layout, nothing is hidden, and each side stays in its own order. This is
-the first place carbonless deliberately differs from GitHub.
+the first place carbonless deliberately differs from GitHub. A line split
+into several, or several joined into one, reads as one group with a bracket
+in the gutter, and only the text that changed is marked (a pure split marks
+nothing; its lines are still changed and unreviewed).
 
 ## Why doesn't Find in PR find a line I know is in the file?
 
@@ -187,6 +190,10 @@ setup) and gh looks there too, finds no login, and every review fails. Set
 `scripts/agent-worktree.sh` do (`$GH_CONFIG_DIR` if set, else
 `${XDG_CONFIG_HOME:-~/.config}/gh` from before the override); by hand,
 `export GH_CONFIG_DIR=~/.config/gh` before changing `XDG_CONFIG_HOME`.
+The same goes for Playwright's browsers and `XDG_CACHE_HOME`: a worktree's
+`.envrc` gives crb its own cache folder and, on Linux (the only platform
+where Playwright follows `XDG_CACHE_HOME`), pins `PLAYWRIGHT_BROWSERS_PATH`
+to the global browsers (`~/.cache/ms-playwright`).
 
 ## Why does my comment show `\<` in GitHub's edit box?
 
@@ -362,6 +369,38 @@ does), and a browser without Fetch Metadata (Safari before 16.4) sends no
 `Sec-Fetch-*`, so it is let through as crb and an agent's MCP calls are;
 its cross-site writes still lack the cookie and fail the Origin check.
 
+## Does crb's cache folder keep growing?
+
+No. `~/.cache/carbonless` (`$XDG_CACHE_HOME/carbonless`) holds carbonless's
+clones and caches it can rebuild. A running `crb serve` prunes the
+rebuildable ones a few minutes after it starts, then daily
+(`src/server/diskCaches.ts`, CAR-338):
+
+- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `rereview/`: patch-set comparisons, one folder per engine version. A
+  comparison not read for 30 days goes, or the least recently read while
+  they pass 256 MB. A pruned comparison is computed again the next time
+  it's opened: the same carries and placements, a few seconds of git on a
+  large PR.
+- `seen/` (in the state folder): the "new since you looked" note of a
+  review no clone holds anymore, a day after it was last written. When a
+  folder of clones can't be listed, or the cache holds no clone at all
+  (moved or emptied), no note is deleted.
+
+Each running `crb serve` marks its own build's `compile-cache/` folder and
+its engine version's `rereview/` folder as used when it starts and every
+hour. Another build's or version's folder goes only after a week with no
+serve using it, so a branch instance and the main one sharing a cache keep
+each other's. Clones, review refs and your marks are never pruned.
+
+## Why isn't my glossary on another machine, or visible to other reviewers?
+
+A review's glossary is personal (CAR-335): it's kept in your own ref of
+carbonless's clone on the machine where you wrote it, and is never pushed.
+Another reviewer of the same PR has their own, and a crb on another machine
+starts with an empty one. Sharing a glossary is planned as an explicit
+action, not a default.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding
@@ -402,7 +441,7 @@ only in the reviews where it was spawned.
 
 **How does a spawned agent answer?** Like a session you invite: through
 crb's MCP tools (`attach`, `next`, `reply`, `open`, `threads`, `review`,
-`detach`). Spawn hands it crb's `/mcp` when its session starts (over HTTP
+`progress`, `diff`, `file`, `detach`). Spawn hands it crb's `/mcp` when its session starts (over HTTP
 when the agent supports it, else through `crb mcp-bridge` over stdio) and
 a join that pressing Spawn already approved: there is no Approve bar, and
 that join works only for the process Spawn started (a secret only it was
@@ -457,10 +496,22 @@ How it differs from a joined session:
   calls don't count), between two answers, never in the middle of one.
 - **The chip** says it was spawned, not joined.
 
-The agent runs with the server's environment minus variables whose name
-contains `TOKEN`, `SECRET` or `PASSWORD` or ends in `KEY` (so `GH_TOKEN`
-and `ANTHROPIC_API_KEY` are not passed; Claude Code uses its own login
-under `HOME`), plus the config's `env`. Its stderr goes to
+The agent runs with the server's environment minus variables that look
+like secrets, plus the config's `env` (passed as written). A variable is
+dropped when its name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+`PASSPHRASE`, `CREDENTIAL`, `APIKEY`, `ACCESSKEY` or `PRIVATEKEY`
+anywhere, or has `KEY`, `KEYS`, `PAT`, `PASS`, `PWD`, `AUTH`, `CREDS`,
+`COOKIE`, `COOKIES`, `DSN`, `JWT` or `BEARER` as a whole part (split on
+`_`, other separators and camelCase), names a connection string
+(`DATABASE_URL`, `DB_URL`, `…CONNECTION_STRING`) or a password-manager
+session (`BW_SESSION`, `OP_SESSION_…`), or when its value is a URL with a
+password (`redis://user:pass@host`). So `GH_TOKEN`, `ANTHROPIC_API_KEY`,
+`API_KEY_ID`, `GH_PAT` and `NPM_CONFIG__AUTH` are not passed, while
+`KEYBOARD`, `MONKEY` and `XAUTHORITY` are; `HOME`, `PATH`, `PWD`,
+`OLDPWD` and `SSH_AUTH_SOCK` always are. Claude Code uses its own login
+under `HOME`; a login your agent reads from a variable (an API key,
+`GOOGLE_APPLICATION_CREDENTIALS` for Vertex) goes in its `env` in
+`config.json`. Its stderr goes to
 `<cache>/agents/<review-id>/agent.stderr.log`.
 
 **What `open` allows.** Everything your harness lets the agent do: read,
@@ -494,6 +545,8 @@ and carbonless strips every `…TOKEN` variable from the agent's
 environment. Put it in the agent's own `env` in `config.json`
 (`"env": { "CLAUDE_CODE_OAUTH_TOKEN": "…" }`), which is passed as written,
 or log in with `claude` interactively (the login under `HOME` is used).
+The page never sees those values: carbonless sends it the names only, and
+a Save in the setup modal keeps them.
 
 **The agent is "not found on PATH" under the service.** A systemd service
 gets the `PATH` of its unit, which may lack nvm's global bin where

@@ -1,10 +1,11 @@
-import type { Cluster } from "../../shared/types.js";
+import { isMarkdownPath } from "../../shared/markdownBlocks.js";
+import type { Cluster, HunkPart, LineCluster } from "../../shared/types.js";
 import { cutByLines, type HunkCut } from "../../shared/whitespace.js";
 import { GitError, runGitBuffer } from "../git.js";
 import { type ChangedFile, DIFF_ARGS } from "./files.js";
 import { chooseEncoding, type TextEncoding } from "./text.js";
 
-export type LineCluster = Omit<Cluster, "key" | "kind" | "label">;
+export type { HunkPart, LineCluster } from "../../shared/types.js";
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
@@ -61,13 +62,6 @@ export function parseU0Patch(patch: string): LineCluster[] {
 		}
 	}
 	return clusters;
-}
-
-/** One piece of a split hunk, and where its lines sit in the hunk. */
-export interface HunkPart<C> {
-	cluster: C;
-	removedAt: number;
-	addedAt: number;
 }
 
 /**
@@ -137,6 +131,124 @@ export function splitCluster<C extends LineCluster>(
 			...flag(p.whitespaceOnly),
 		} as C;
 		return { cluster, removedAt: p.removedFrom, addedAt: p.addedFrom };
+	});
+}
+
+/** An empty line, or one of only whitespace (a CRLF line's `\r` included). */
+const isBlankLine = (line: string): boolean => /^\s*$/.test(line);
+
+/**
+ * Lock files, by name (any folder): an added one stays one cluster, never
+ * cut at its blank lines (owner 2026-11-24: "skip the custom split on a
+ * blocklist of files (like lock)"). One cluster a file keeps a whole-file
+ * mark one event: cut, a 4,000-line lockfile was 916 clusters and a 51 KB
+ * commit for one "Mark all reviewed" (docs/review-data-storage.md).
+ */
+const LOCK_FILES: ReadonlySet<string> = new Set([
+	".terraform.lock.hcl",
+	"Cargo.lock",
+	"Gemfile.lock",
+	"Package.resolved",
+	"Pipfile.lock",
+	"Podfile.lock",
+	"bun.lock",
+	"composer.lock",
+	"conan.lock",
+	"deno.lock",
+	"flake.lock",
+	"go.sum",
+	"gradle.lockfile",
+	"mix.lock",
+	"npm-shrinkwrap.json",
+	"package-lock.json",
+	"packages.lock.json",
+	"pdm.lock",
+	"pnpm-lock.yaml",
+	"poetry.lock",
+	"pubspec.lock",
+	"uv.lock",
+	"yarn.lock",
+]);
+
+/**
+ * Files almost always machine-made, by the end of their name (any folder,
+ * case-sensitive): an added one stays one cluster, as a lock file (CAR-322,
+ * owner 2026-11-27: "Let's go back to extension based exceptions"). Never
+ * Markdown, whose Rendered view needs its block cut. Short and obvious on
+ * purpose: the owner amends it.
+ */
+const MACHINE_MADE: readonly RegExp[] = [
+	/\.min\.js$/,
+	/\.min\.css$/,
+	/\.map$/,
+	/\.snap$/,
+	/\.svg$/,
+	/\.pb\.go$/,
+	/_pb2\.py$/,
+	/\.g\.dart$/,
+	/\.designer\.cs$/,
+	// Visual Studio's own spelling (Form1.Designer.cs).
+	/\.Designer\.cs$/,
+	/\.generated\.[^/]+$/,
+];
+
+/**
+ * How an added file at `path` is cut (CAR-235, CAR-322): `"blocks"`, at its
+ * blank lines; `"lock"`, whole (a lock file, LOCK_FILES); `"machine"`,
+ * whole (a machine-made file, MACHINE_MADE), its key salted (`WHOLE_SALT`)
+ * so marks on the pieces CAR-235 cut it into never read on the whole.
+ */
+export function addedCut(path: string): "blocks" | "lock" | "machine" {
+	const name = path.slice(path.lastIndexOf("/") + 1);
+	if (LOCK_FILES.has(name)) return "lock";
+	if (isMarkdownPath(name)) return "blocks";
+	return MACHINE_MADE.some((r) => r.test(name)) ? "machine" : "blocks";
+}
+
+/**
+ * The key salt of an added machine-made file's cluster (CAR-322): a new
+ * key, so nothing marked on it before (whole before CAR-235, or its pieces
+ * under it) carries. Reads unreviewed once, never more reviewed.
+ */
+export const WHOLE_SALT = "whole:CAR-322";
+
+/**
+ * A pure addition (an added file's hunk) cut at its blank lines (CAR-235,
+ * owner 2026-11-22: "each cluster should end when reaching a line of only
+ * whitespace"): a blank line ends its cluster and stays in it, as does a
+ * run of them; blank lines before the first non-blank one join the
+ * cluster that line starts. A cluster with removed lines, or with no
+ * non-blank line after a blank one, comes back as itself. Pieces are
+ * numbered as git would number them as hunks; the end-of-file flag stays
+ * on the last.
+ */
+export function splitAtBlankLines<C extends LineCluster>(c: C): HunkPart<C>[] {
+	const starts = [0];
+	if (c.removed.length === 0) {
+		let text = false;
+		let afterBlank = false;
+		c.added.forEach((line, i) => {
+			const blank = isBlankLine(line);
+			if (!blank && afterBlank && text) starts.push(i);
+			if (!blank) text = true;
+			afterBlank = blank;
+		});
+	}
+	if (starts.length === 1) return [{ cluster: c, removedAt: 0, addedAt: 0 }];
+	return starts.map((from, k) => {
+		const to = starts[k + 1] ?? c.added.length;
+		const { noNewlineNew: _n, ...rest } = c;
+		const cluster = {
+			...rest,
+			newStart: c.newStart + from,
+			newCount: to - from,
+			added: c.added.slice(from, to),
+			lines: to - from,
+			...(c.noNewlineNew && to === c.added.length
+				? { noNewlineNew: true }
+				: {}),
+		} as C;
+		return { cluster, removedAt: 0, addedAt: from };
 	});
 }
 
@@ -241,7 +353,7 @@ export function splitPatch(patch: Buffer): Map<string, Buffer> {
  * must add up to the file's numstat counts (taken with the same diff
  * options and zero context), or this throws: a cluster can never go missing.
  */
-export function clustersFromSection(
+function clustersFromSection(
 	section: Buffer,
 	file: ChangedFile,
 	encoding?: TextEncoding,

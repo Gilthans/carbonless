@@ -39,6 +39,12 @@ import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
 import { SyncNotices } from "./files/SyncNotices";
+import { GlossaryCardHost } from "./glossary/GlossaryCard";
+import {
+	GlossaryDrawer,
+	useGlossaryDrawerPush,
+} from "./glossary/GlossaryDrawer";
+import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -51,7 +57,13 @@ import { Settings } from "./Settings";
 import { SkeletonBar, Spinner } from "./Spinner";
 import { useShortcutHelp } from "./shortcuts";
 import { useStackTop } from "./stackTop";
-import { AppHeaderHeight, FindSlot, MoveSlot, useHeight } from "./sticky";
+import {
+	AppHeaderHeight,
+	bannerSlot,
+	FindSlot,
+	MoveSlot,
+	useHeight,
+} from "./sticky";
 import { Tooltip } from "./Tooltip";
 import { EDITOR_KEYS } from "./threads/ReplyBox";
 import { useThreadWritesSetup } from "./threads/threadWrites";
@@ -390,7 +402,14 @@ export function App() {
 	// Move mode's bar (CAR-139), under the find bar's.
 	const [moveSlot, setMoveSlot] = useState<HTMLDivElement | null>(null);
 	const moveBar = useHeight(() => moveSlot, moveSlot);
-	const above = joinBar + (swapped ? findBar : 0) + moveBar;
+	// The Withdrawn banner (CAR-212), above everything: Root's, placed here.
+	const [topSlot, setTopSlot] = useState<HTMLDivElement | null>(null);
+	useLayoutEffect(() => {
+		bannerSlot.set(topSlot);
+		return () => bannerSlot.set(null);
+	}, [topSlot]);
+	const banner = useHeight(() => topSlot, topSlot);
+	const above = banner + joinBar + (swapped ? findBar : 0) + moveBar;
 	const id = useReviewId();
 	const navigate = useNavigate();
 	/** The toast's View: the Files page with the comparison target on the head. */
@@ -422,7 +441,10 @@ export function App() {
 	const chip = useChipDock(yieldToFind, above, !!session.data?.asOf);
 	// The review conversation's drawer, open on a wide desktop: the whole
 	// page, header included, narrows beside it (it pushes, never covers).
-	const drawerPush = useDrawerPush();
+	const reviewDrawerPush = useDrawerPush();
+	// The glossary's drawer takes the same slot (one at a time).
+	const glossaryDrawerPush = useGlossaryDrawerPush();
+	const drawerPush = reviewDrawerPush || glossaryDrawerPush;
 	// The sticky stack's top: the find bar, then the header's stuck row.
 	const stackTop = above + (yieldToFind ? 0 : compact);
 	useStackTop(stackTop, swapped);
@@ -444,7 +466,7 @@ export function App() {
 					className="min-h-screen bg-canvas font-sans text-ink"
 				>
 					{/*
-					 * The top of the page, pinned: a session's join request, then
+					 * The top of the page, pinned: the Withdrawn banner, a session's join request, then
 					 * Files changed's open find bar (FindSlot). Both push the page
 					 * down; the header sticks under them (`above`).
 					 */}
@@ -453,6 +475,8 @@ export function App() {
 						className="sticky z-[35]"
 						style={{ top: "var(--vv-top, 0px)" }}
 					>
+						{/* The Withdrawn banner (WithdrawnBanner, from Root). */}
+						<div ref={setTopSlot} data-banner-slot />
 						{/* Like the chip, none without a PR: nothing to join. */}
 						<div ref={setJoinSlot}>{pr && <JoinBar />}</div>
 						<div ref={setSlot} data-find-slot />
@@ -746,7 +770,10 @@ export function App() {
 					>
 						<FindSlot.Provider value={slot}>
 							<MoveSlot.Provider value={moveSlot}>
-								<KeptPages />
+								{/* Glossary terms underline in every page's code (CAR-335). */}
+								<GlossaryMatchProvider>
+									<KeptPages />
+								</GlossaryMatchProvider>
 							</MoveSlot.Provider>
 						</FindSlot.Provider>
 						{/* Only what isn't a kept page: not found. */}
@@ -775,6 +802,10 @@ export function App() {
 					)}
 					{/* The whole review's conversation, from the chip; none without a PR. */}
 					{pr && <ReviewConversationDrawer key={id} />}
+					{/* A glossary term's card, on hover or tap. */}
+					<GlossaryCardHost key={`card-${id}`} />
+					{/* The glossary panel, from the selection's book icon or a card. */}
+					{pr && <GlossaryDrawer key={`glossary-${id}`} />}
 					<AgentSetupHost />
 				</div>
 			</SendViewHost>

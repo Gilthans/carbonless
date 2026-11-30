@@ -19,17 +19,25 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture.js";
 import {
+	AGENT_ENV_MASK,
 	type AgentConfig,
 	type AgentSpanAnchor,
 	type AgentStatus,
+	GLOSSARY_INSTRUCTION,
 	JOINED_PREAMBLE,
 } from "../../shared/agent.js";
+import { closeCatFiles } from "../catFile.js";
+import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
-import { type AgentHost, buildAgentHost } from "./host.js";
+import {
+	type AgentHost,
+	buildAgentHost,
+	missingCommitsNotice,
+} from "./host.js";
 import { JoinBroker } from "./join.js";
 import {
 	AgentRunner,
@@ -130,11 +138,14 @@ const facts = (): RunnerFacts => ({
 	}),
 	anchored: async () => null,
 	hunk: async () => null,
+	headBase: async () => origin.shas[0] as string,
 	authorOf: async () => "reviewer",
 	join: async (folds: AgentThreadFold[]) => folds,
 	github: async () => null,
 	views: () => ({ patchsets: [], current: prHead }),
 	checkHead: async () => {},
+	missing: (oids) => missingCommits(cache.path, oids),
+	fetchesHead: () => true,
 });
 
 const dir = () => join(agentsDir(), REVIEW);
@@ -254,8 +265,17 @@ afterEach(async () => {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
-	origin.cleanup();
-	cache.cleanup();
+	// Ref reads keep the clone's cat-file up, and Windows won't remove a
+	// directory a process runs in: closed first, and again until removing
+	// works (a read the closed agent still had out starts one anew).
+	await vi.waitFor(
+		async () => {
+			await closeCatFiles();
+			origin.cleanup();
+			cache.cleanup();
+		},
+		{ timeout: 10_000, interval: 100 },
+	);
 	rmSync(tmp, { recursive: true, force: true });
 	rmSync(agentsDir(), { recursive: true, force: true });
 });
@@ -448,6 +468,33 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("two?", 2);
 		await answered(2);
 		expect(treeHead()).toBe(at);
+	});
+
+	it("a head missing from the cache clone: the spawned agent's next names it, by OID only; all present: no notice (CAR-140)", async () => {
+		await ask("one?", 1);
+		makeRunner().poke();
+		await answered(1);
+		// A head the clone never fetched (force-pushed away).
+		const gone = "f".repeat(40);
+		prHead = gone;
+		await ask("two?", 2);
+		await answered(2);
+		const notices = mcpCalls("next")
+			.map(
+				(e) =>
+					(e.response as { value: { envelope?: { notice?: string } } }).value,
+			)
+			.filter((v) => v.envelope)
+			.map((v) => v.envelope?.notice);
+		expect(notices[0]).toBeUndefined();
+		// After the head-moved notice, which names it too.
+		expect(notices[1]?.split("\n")).toEqual([
+			expect.stringMatching(/^The PR's head moved from /),
+			missingCommitsNotice([[gone, "review.head"]]),
+		]);
+		for (const path of [cache.path, tmp, dir(), mcpUrl]) {
+			expect(notices[1]).not.toContain(path);
+		}
 	});
 
 	it("wake: a question on an idle agent sends one short wake prompt, never the question's text", async () => {
@@ -789,6 +836,69 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		expect(JSON.stringify(await threads())).not.toContain('"stray"');
 	});
 
+	it("a crash's stderr reaches the status and the stored stop with the config's env values masked (CAR-59)", async () => {
+		const secret = "sk-ant-api03-leaked-token";
+		config = {
+			agent: { ...AGENT, env: { MY_KEY: secret } },
+			problems: [],
+		};
+		scenario({ crashOnPrompt: true, stderrEnv: "MY_KEY" });
+		await ask("one?", 1);
+		makeRunner().poke();
+		await answered(1);
+		const error = await until((s) => s.state === "error");
+		expect(error.stderr).toContain(`MY_KEY=${AGENT_ENV_MASK}`);
+		expect(JSON.stringify(error)).not.toContain(secret);
+		// The stop stored in the thread's ref carries the same tail.
+		expect((await threads())[0]?.messages[1]).toMatchObject({
+			stop: "error",
+			error: expect.stringContaining(`MY_KEY=${AGENT_ENV_MASK}`),
+		});
+		expect(JSON.stringify(await threads())).not.toContain(secret);
+		await runner.settled();
+	});
+
+	it("a crash's status carries its stderr apart from the error: the last 40 lines, ANSI stripped, the MCP key masked; a restart clears it (CAR-143)", async () => {
+		const MCP_KEY = "crb-access-key-0123456789abcdef";
+		const lines = Array.from(
+			{ length: 100 },
+			(_, i) => `\u001b[31mline ${i}\u001b[0m <b>bold</b>`,
+		);
+		scenario({
+			crashOnPrompt: true,
+			stderr: `${lines.join("\n")}\n\u001b]0;title\u0007key ${MCP_KEY.slice(0, 7)}\u001b[0m${MCP_KEY.slice(7)}\n`,
+		});
+		await ask("one?", 1);
+		makeRunner({ mcp: () => ({ url: mcpUrl, key: MCP_KEY }) }).poke();
+		await answered(1);
+		const s = await until((x) => x.state === "error");
+		expect(s.error).toBe("exited with code 70");
+		const tail = s.stderr ?? "";
+		const shown = tail.split("\n");
+		expect(shown).toHaveLength(40);
+		expect(shown[0]).toBe("line 61 <b>bold</b>");
+		expect(shown.at(-2)).toBe("line 99 <b>bold</b>");
+		expect(shown.at(-1)).toBe(`key ${AGENT_ENV_MASK}`);
+		expect(tail).not.toContain("\u001b");
+		expect(tail).not.toContain("title");
+		expect(JSON.stringify(s)).not.toContain(MCP_KEY);
+		await runner.settled();
+		// A restart (a new question respawns) clears the old tail.
+		scenario({ hold: ["initialize"] });
+		await store.open({
+			anchor: anchor(2),
+			text: "two?",
+			by: "human",
+			clientId: "c2",
+		});
+		runner.poke();
+		const again = await until((x) => x.state === "starting");
+		expect(again.stderr).toBeUndefined();
+		releaseAcp(scenarioPath, "initialize");
+		await until((x) => x.state !== "starting");
+		await runner.settled();
+	});
+
 	it("a crash mid-question: the thread shows the exit, the join ends, no wake follows; the next question respawns once; a second crash stays error", async () => {
 		scenario({ crashOnPrompt: true });
 		const t = await ask("one?", 1);
@@ -840,6 +950,28 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("four?", 4);
 		await answered(4);
 		expect(spawns()).toHaveLength(3);
+	});
+
+	it("a failed turn's error echoing an env value is stored and shown masked (CAR-59)", async () => {
+		const secret = "sk-ant-api03-leaked-token";
+		config = {
+			agent: { ...AGENT, env: { MY_KEY: secret } },
+			problems: [],
+		};
+		scenario({
+			answers: [{ text: "", stop: "error", error: `401 for key ${secret}` }],
+		});
+		await ask("why?");
+		makeRunner().poke();
+		await answered(1);
+		expect((await threads())[0]?.messages[1]).toMatchObject({
+			stop: "error",
+			error: `Internal error: 401 for key ${AGENT_ENV_MASK}`,
+		});
+		expect(JSON.stringify(await threads())).not.toContain(secret);
+		const failed = await runnerUntil((s) => s.state === "error");
+		expect(JSON.stringify(failed)).not.toContain(secret);
+		await runner.settled();
 	});
 
 	it("a turn the agent fails: the held question shows its reason, the status too; the process lives on", async () => {
@@ -910,7 +1042,9 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		await ask("why?");
 		makeRunner().poke();
 		const failed = await until((s) => s.state === "error");
-		expect(failed.error).toContain("Not logged in");
+		expect(failed.error).toContain("while starting");
+		expect(failed.error).not.toContain("Not logged in");
+		expect(failed.stderr).toBe("Not logged in");
 		expect(failed.connected).toBeUndefined();
 		await runner.settled();
 		expect((await runner.status()).connected).toBeUndefined();
@@ -1006,6 +1140,148 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 	});
 });
 
+describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
+	it("status lists the spawned agent's skills", async () => {
+		scenario({ commands: [{ name: "rereview", description: "d" }] });
+		makeRunner().poke();
+		const s = await runnerUntil((s) => s.skills?.state === "listed");
+		// The status names the list by its revision; the list is its own read.
+		expect(s.skills).toEqual({
+			state: "listed",
+			rev: expect.any(String),
+			count: 1,
+		});
+		expect(runner.skills()).toEqual({
+			state: "listed",
+			rev: (s.skills as { rev: string }).rev,
+			skills: [{ name: "rereview", description: "d" }],
+		});
+	});
+
+	it("pending until the kickoff ends, then unreported without a list", async () => {
+		scenario({ hold: ["initialize"] });
+		makeRunner().poke();
+		await runnerUntil((s) => s.state === "starting");
+		await wait(() =>
+			expect(acpLog(logPath).some((e) => e.method === "initialize")).toBe(true),
+		);
+		expect((await runner.status()).skills).toEqual({ state: "pending" });
+		releaseAcp(scenarioPath, "initialize");
+		await runnerUntil((s) => s.skills?.state === "unreported");
+		// The kickoff attached: the agent said it's ready.
+		expect(mcpCalls("attach")).toHaveLength(1);
+	});
+
+	it("a respawned agent starts with no list", async () => {
+		scenario({
+			commands: [{ name: "old", description: "d" }],
+			crashOnPrompt: true,
+		});
+		await ask("one?", 1);
+		makeRunner().poke();
+		await answered(1);
+		const crashed = await until((s) => s.state === "error");
+		expect(crashed.skills).toBeUndefined();
+		scenario({ hold: ["initialize"], answers: [{ text: "fine" }] });
+		await ask("two?", 2);
+		await wait(() => expect(spawns()).toHaveLength(2));
+		await wait(() =>
+			expect(
+				acpLog(logPath).filter((e) => e.method === "initialize"),
+			).toHaveLength(2),
+		);
+		expect((await runner.status()).skills).toEqual({ state: "pending" });
+		releaseAcp(scenarioPath, "initialize");
+		await answered(2);
+		const after = await runnerUntil((s) => s.skills?.state === "unreported");
+		expect(after.skills).toEqual({ state: "unreported" });
+	});
+
+	it("a skill call is never an ACP prompt", async () => {
+		scenario({
+			commands: [{ name: "rereview", description: "d" }],
+			answers: [{ match: "/rereview", text: "Ran it." }, { text: "ok" }],
+		});
+		makeRunner();
+		await ask("/rereview x", 1);
+		await answered(1);
+		expect((await threads())[0]?.messages[1]?.text).toBe("Ran it.");
+		expect(prompts().length).toBeGreaterThan(0);
+		for (const p of prompts()) {
+			expect(p.startsWith("/")).toBe(false);
+			expect(p).not.toContain("/rereview");
+		}
+		const handed = mcpCalls("next").map(
+			(e) =>
+				(
+					e.response as {
+						value: { envelope?: { messages?: Array<{ text: string }> } };
+					}
+				).value.envelope?.messages?.at(-1)?.text,
+		);
+		expect(handed).toContain("/rereview x");
+	});
+
+	it("the spawned kickoff never asks for the skills tool (its list comes over ACP)", async () => {
+		scenario({ commands: [{ name: "rereview", description: "d" }] });
+		makeRunner().poke();
+		await runnerUntil((s) => s.skills?.state === "listed");
+		await wait(() => expect(mcpCalls("attach")).toHaveLength(1));
+		for (const p of prompts()) expect(p).not.toMatch(/\bskills\b/);
+		const attach = mcpCalls("attach")[0]?.response as {
+			value: { instructions?: string };
+		};
+		expect(attach.value.instructions).not.toMatch(/\bskills\b/);
+		expect(mcpCalls("skills")).toHaveLength(0);
+	});
+
+	it("an ACP agent with no list may report one with the skills tool", async () => {
+		scenario({ mcp: { skills: [{ name: "told", description: "d" }] } });
+		makeRunner().poke();
+		await until(
+			(s) => s.skills?.state === "listed",
+			() => host?.status() ?? runner.status(),
+		);
+		expect(host?.skills()).toMatchObject({
+			skills: [{ name: "told", description: "d" }],
+		});
+	});
+
+	it("an empty list is listed, not unreported", async () => {
+		scenario({ commands: [] });
+		makeRunner().poke();
+		await runnerUntil((s) => s.state === "ready" && s.skills !== undefined);
+		const s = await runnerUntil((s) => s.skills?.state === "listed");
+		expect(s.skills).toMatchObject({ state: "listed", count: 0 });
+		expect(runner.skills()).toMatchObject({ state: "listed", skills: [] });
+	});
+
+	it("the newest list wins, a hostile one cleaned", async () => {
+		scenario({
+			commands: [{ name: "first", description: "d" }],
+			commandsLater: {
+				afterPrompt: 1,
+				commands: [
+					{ name: "/second", description: "line\nbreak" },
+					{ name: "<b>x</b>", description: "d" },
+					{ name: "compact", description: "d" },
+				],
+			},
+		});
+		makeRunner().poke();
+		const first = await runnerUntil((s) => s.skills?.state === "listed");
+		const rev = (first.skills as { rev: string }).rev;
+		// A new list: a new revision.
+		await runnerUntil(
+			(s) => s.skills?.state === "listed" && s.skills.rev !== rev,
+		);
+		expect(runner.skills()).toMatchObject({
+			state: "listed",
+			skills: [{ name: "second", description: "line break" }],
+		});
+	});
+});
+
 describe("isCrbToolCall", () => {
 	it("knows crb's own tools by Claude Code's tool name, a name field or the title; another server's or a plain tool isn't", () => {
 		const yes = [
@@ -1063,6 +1339,8 @@ describe("AgentRunner: what reaches the prompt and the page", () => {
 		const text = introLine(INTRO);
 		expect(text.startsWith(JOINED_PREAMBLE)).toBe(true);
 		expect(text).toContain("Don't run any watch command");
+		// The glossary's tools and when to use them (CAR-335).
+		expect(text).toContain(GLOSSARY_INSTRUCTION);
 		const lines = linesOf(text);
 		expect(lines.get("repo")).toEqual({
 			repo: "acme/widget",

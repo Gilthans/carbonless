@@ -1,5 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { beginCall } from "./activity.js";
+import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
+import { killWindowsTree } from "./winTree.js";
 
 export class GitError extends Error {}
 
@@ -15,6 +18,23 @@ export interface RunGitOptions {
 	 * aborted, git isn't started.
 	 */
 	signal?: AbortSignal;
+	/**
+	 * A timed git that stays in crb's session (not detached), so it can
+	 * prompt on the terminal (`crb telemetry on|send`); its timeout kills it
+	 * alone, not its children.
+	 */
+	attached?: boolean;
+	/**
+	 * Runs git (and what it starts) at the lowest CPU priority: background
+	 * work no request waits on (clone maintenance).
+	 */
+	lowPriority?: boolean;
+	/**
+	 * On a timeout or an abort, settle only once git has exited: for a
+	 * holder of the repo lock, which must not hand it over while its git
+	 * still runs.
+	 */
+	waitForExit?: boolean;
 }
 
 /**
@@ -66,15 +86,36 @@ export function inheritedEnv(): NodeJS.ProcessEnv {
 	return env;
 }
 
-/** Kills a detached child's whole process group (the child alone if that fails). */
-function killGroup(child: ChildProcess): void {
+/**
+ * Kills a detached child's whole process group (the child alone if that
+ * fails). On Windows the tree goes, then a sweep for what it was starting
+ * as it went (winTree.ts): the promise settles once that is done too.
+ * `exiting`: crb is on its way out, so the sweep is started detached and
+ * outlives it (else it would go with crb, leaving what it was after).
+ */
+function killGroup(child: ChildProcess, exiting = false): Promise<void> {
+	if (process.platform === "win32") {
+		// No process groups: the tree goes (a repack's pack-objects, an
+		// alias's shell), else they outlive git holding the clone's files.
+		const { killed, swept } = killWindowsTree(
+			child,
+			startedAt.get(child) ?? Date.now(),
+			{ detached: exiting },
+		);
+		if (!killed) child.kill("SIGKILL");
+		return swept;
+	}
 	try {
 		if (child.pid === undefined) throw new Error("not started");
 		process.kill(-child.pid, "SIGKILL");
 	} catch {
 		child.kill("SIGKILL");
 	}
+	return Promise.resolve();
 }
+
+/** When each timed git started: a Windows sweep's lower bound. */
+const startedAt = new WeakMap<ChildProcess, number>();
 
 /**
  * Timed gits still running. They are in their own process groups, so a
@@ -93,13 +134,19 @@ export function gitChildren(): string[] {
 	);
 }
 
-/** Kills every timed git still running, with its children. */
+/**
+ * Kills every timed git still running, with its children. On crb's way
+ * out: a Windows sweep runs on by itself, detached.
+ */
 export function killDetachedGits(): void {
-	for (const child of detached) killGroup(child);
+	for (const child of detached) void killGroup(child, true);
 	detached.clear();
 }
 
-function trackDetached(child: ChildProcess): void {
+/** `at`: taken before the spawn, so a Windows sweep's window opens before
+ * the first process of the tree (a low-priority git's wrapper) starts. */
+function trackDetached(child: ChildProcess, at: number): void {
+	startedAt.set(child, at);
 	detached.add(child);
 	child.on("close", () => detached.delete(child));
 	if (!killOnExit) {
@@ -107,6 +154,49 @@ function trackDetached(child: ChildProcess): void {
 		// However crb ends (a signal handler's exit, an uncaught error).
 		process.on("exit", killDetachedGits);
 	}
+}
+
+/**
+ * Windows: sets its own priority, then runs the command it is given with
+ * this process's stdio and exits with its code (lowPriorityCommand).
+ */
+const LOW_PRIORITY_WRAPPER = [
+	'try { require("node:os").setPriority(19); } catch {}',
+	"const [command, ...args] = process.argv.slice(1);",
+	'const c = require("node:child_process").spawn(command, args, { stdio: "inherit", windowsHide: true });',
+	'c.on("error", (e) => { process.stderr.write(e.message + "\\n"); process.exit(127); });',
+	'c.on("exit", (code) => process.exit(code ?? 1));',
+].join("\n");
+
+/** Set once `nice` was found missing (ENOENT): low priority then runs plain git. */
+let niceMissing = false;
+
+/**
+ * How to start `git <args>` at the lowest CPU priority from its first
+ * process on (CAR-353): what it starts (pack-objects, an alias's shell)
+ * inherits it. Setting it on the pid after spawn came too late: git could
+ * have started a child at normal priority by then. POSIX: under `nice`
+ * (plain git if there is none). Windows has none, so a node wrapper lowers
+ * its own priority class first (a child's class follows a below-normal
+ * parent's), then starts git; without NODE_OPTIONS, which is crb's, not
+ * the wrapper's (a broken one would stop it before git starts). CPU only:
+ * no I/O priority.
+ */
+export function lowPriorityCommand(
+	gitArgs: string[],
+	platform: NodeJS.Platform = process.platform,
+	env: NodeJS.ProcessEnv = {},
+): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
+	if (platform === "win32") {
+		const { NODE_OPTIONS: _crbs, ...rest } = env;
+		return {
+			command: process.execPath,
+			args: ["-e", LOW_PRIORITY_WRAPPER, "--", "git", ...gitArgs],
+			env: rest,
+		};
+	}
+	if (niceMissing) return { command: "git", args: gitArgs, env };
+	return { command: "nice", args: ["-n", "19", "git", ...gitArgs], env };
 }
 
 /** Spans of each git run, when $CRB_TRACE_DIR is set (trace.ts). */
@@ -121,6 +211,36 @@ function gitCommand(args: readonly string[]): string {
 	}
 	return "?";
 }
+
+/**
+ * Starts a git that keeps running (a `cat-file --batch` that answers many
+ * reads, catFile.ts): the same environment as runGit's, counted as a spawn,
+ * but not one of the gits a request waits on (gitChildren), since it
+ * outlives requests on purpose. Killed when crb exits, however it ends.
+ */
+export function spawnLongGit(repoPath: string, args: string[]): ChildProcess {
+	noteSpawn("git", args, `git ${gitCommand(args)}`);
+	const child = spawn("git", ["-C", repoPath, ...args], {
+		env: inheritedEnv(),
+		stdio: ["pipe", "pipe", "pipe"],
+		// No console window flashing up on Windows.
+		windowsHide: true,
+	});
+	long.add(child);
+	child.on("close", () => long.delete(child));
+	child.on("error", () => long.delete(child));
+	if (!killLongOnExit) {
+		killLongOnExit = true;
+		process.on("exit", () => {
+			for (const c of long) c.kill("SIGKILL");
+		});
+	}
+	return child;
+}
+
+/** Long-running gits (spawnLongGit) still alive. */
+const long = new Set<ChildProcess>();
+let killLongOnExit = false;
 
 export async function runGit(
 	repoPath: string,
@@ -176,25 +296,38 @@ export function runGitFull(
 			fail("git was stopped");
 			return;
 		}
+		const name = `git ${gitCommand(args)}`;
+		// What a request waiting on it says (activity.ts), always.
+		const endStep = beginCall(name);
 		const span = traced.enabled
 			? traced.start(
-					`git ${gitCommand(args)}`,
+					name,
 					{ args: argsSummary(args) },
 					{
 						kind: "client",
 					},
 				)
 			: null;
-		const child = spawn("git", ["-C", repoPath, ...args], {
-			env: { ...inheritedEnv(), ...opts.env },
+		noteSpawn("git", args, name);
+		const gitArgs = ["-C", repoPath, ...args];
+		const env = { ...inheritedEnv(), ...opts.env };
+		const run = opts.lowPriority
+			? lowPriorityCommand(gitArgs, process.platform, env)
+			: { command: "git", args: gitArgs, env };
+		const spawnedAt = Date.now();
+		const child = spawn(run.command, run.args, {
+			env: run.env,
 			stdio: ["pipe", "pipe", "pipe"],
 			// A timed git gets its own process group, so the timeout kills its
 			// children too (a credential helper, an alias, a remote helper).
 			// An untimed one stays in ours and goes with a Ctrl-C; a timed one
 			// is killed when crb exits (killDetachedGits).
-			detached: opts.timeoutMs !== undefined,
+			detached: opts.timeoutMs !== undefined && !opts.attached,
+			// Windows: a detached console child would get a window of its own.
+			windowsHide: true,
 		});
-		if (opts.timeoutMs !== undefined) trackDetached(child);
+		if (opts.timeoutMs !== undefined && !opts.attached)
+			trackDetached(child, spawnedAt);
 		running.set(child, args);
 		child.on("close", () => running.delete(child));
 		child.on("error", () => running.delete(child));
@@ -205,12 +338,25 @@ export function runGitFull(
 		let timedOut = false;
 		const stop = (message: string) => {
 			timedOut = true;
+			endStep();
 			span?.end({ exit: "killed" }, message);
-			if (opts.timeoutMs !== undefined) killGroup(child);
+			let swept = Promise.resolve();
+			if (opts.timeoutMs !== undefined && !opts.attached)
+				swept = killGroup(child);
 			else child.kill("SIGKILL");
 			child.stdout.destroy();
 			child.stderr.destroy();
-			fail(message);
+			if (opts.waitForExit) {
+				// Its tree too: what git was starting as it went (Windows).
+				const exited =
+					child.exitCode === null
+						? new Promise<void>((r) => {
+								child.once("close", () => r());
+								child.once("error", () => r());
+							})
+						: Promise.resolve();
+				void Promise.all([exited, swept]).then(() => fail(message));
+			} else fail(message);
 		};
 		const timer =
 			opts.timeoutMs === undefined
@@ -225,12 +371,30 @@ export function runGitFull(
 		child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
 		child.stdin.on("error", () => {});
 		child.on("error", (error) => {
+			endStep();
 			span?.end(undefined, error.message);
 			clearTimeout(timer);
 			opts.signal?.removeEventListener("abort", onAbort);
+			if (
+				run.command === "nice" &&
+				(error as NodeJS.ErrnoException).code === "ENOENT" &&
+				!timedOut
+			) {
+				// No `nice` here: git at normal priority, as before CAR-353,
+				// rather than no maintenance at all.
+				niceMissing = true;
+				// Settled by the retry: the failed spawn's close says nothing.
+				timedOut = true;
+				process.stderr.write(
+					"crb: no `nice` on PATH: maintenance's git runs at normal priority\n",
+				);
+				runGitFull(repoPath, args, opts).then(resolve, reject);
+				return;
+			}
 			fail(error.message);
 		});
 		child.on("close", (code) => {
+			endStep();
 			span?.end({ exit: code ?? -1 });
 			clearTimeout(timer);
 			opts.signal?.removeEventListener("abort", onAbort);

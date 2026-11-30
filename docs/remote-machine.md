@@ -36,6 +36,7 @@ Tailscale):
 
    [Service]
    Environment="PATH=<Node 24 bin dir>:%h/.local/share/pnpm/bin:/usr/local/bin:/usr/bin:/bin"
+   Environment="CRB_TRACE_DIR=%h/.local/state/carbonless/traces"
    ExecStart=%h/.local/share/pnpm/bin/crb serve
    Restart=on-failure
    RestartSec=5
@@ -44,7 +45,22 @@ Tailscale):
    WantedBy=default.target
    ```
 
+   `CRB_TRACE_DIR` keeps tracing on: the server writes its spans there,
+   rolls its files and deletes old ones by itself (14 days, 1 GiB by
+   default), and `pnpm test-profile <that dir> --since 1d` shows its
+   slowest routes and gh/git calls ([test-profiling.md](test-profiling.md#crb-outside-tests)).
+   Leave it out to run without tracing.
+
    Then `systemctl --user daemon-reload && systemctl --user enable --now crb`,
    and `sudo loginctl enable-linger $USER` so it runs without a login and
    starts at boot. After `pnpm release local`: `systemctl --user restart crb`.
    Logs: `journalctl --user -u crb`.
+
+Developing carbonless on that machine: `"worktreeHost": "<your tailscale ip>"`
+in the main config's `serve` makes `scripts/crb-private-env.mjs` (run by
+`scripts/agent-worktree.sh`) write that host into each worktree's private
+config, so a branch's `crb serve` (or the one a `crb <pr>` starts) opens
+there instead of on `127.0.0.1`. `crb serve` itself ignores the key.
+Removing the key (or a bad value) leaves a worktree's host as it is: to
+reset it, delete `serve.host` in that worktree's
+`.crb-dev/config/carbonless/config.json`, or re-run the script with a new value.

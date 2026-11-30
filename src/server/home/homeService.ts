@@ -1,12 +1,15 @@
 import type {
 	AnnotationOp,
 	Annotations,
+	Coverage,
 	HomeRow,
 	HomeView,
 	Person,
 	RepoHome,
 } from "../../shared/home.js";
-import { GhError } from "../errors.js";
+import { join, shared, waitOn, workOf } from "../activity.js";
+import { clonePath } from "../clone.js";
+import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
 import {
@@ -35,7 +38,7 @@ import {
 	turnOf,
 	turnWithWaiting,
 } from "./sections.js";
-import { StartedReviews } from "./started.js";
+import { prKey, StartedReviews } from "./started.js";
 
 /**
  * Home's state: GitHub's PR facts per view repo (a PR started elsewhere
@@ -74,13 +77,13 @@ export function configAccess<C extends HomeConfig>(
 
 /**
  * A repo's facts answer from the cache for refresh.minutes after its last
- * read began (doubled per failure in a row, up to MAX_BACKOFF_MS), never
+ * read ended (doubled per failure in a row, up to MAX_BACKOFF_MS), never
  * less than this: however many tabs and devices ask on their own timers,
  * a repo costs one read per period. `fresh` (Refresh, Retry) always reads.
  */
 export const FRESH_MS = 30_000;
 /** A failing repo's cache period doubles per failure, up to this. */
-export const MAX_BACKOFF_MS = 30 * 60_000;
+const MAX_BACKOFF_MS = 30 * 60_000;
 /** A repo out of the view keeps its facts this long (re-added: incremental). */
 export const KEEP_MS = 3_600_000;
 /** The viewer's teams are read again this often. */
@@ -97,7 +100,7 @@ const REPO_URL =
 	/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:[/?#].*)?$/i;
 
 /** `owner/repo`, lowercased, from that form or a GitHub URL; null otherwise. */
-export function parseRepo(input: string): string | null {
+function parseRepo(input: string): string | null {
 	const text = input.trim();
 	const m = OWNER_REPO.exec(text) ?? REPO_URL.exec(text);
 	if (!m || m[2] === "." || m[2] === "..") return null;
@@ -105,7 +108,7 @@ export function parseRepo(input: string): string | null {
 }
 
 /** Why a read failed, short, for the repo's status. */
-export function refreshReason(error: unknown): string {
+function refreshReason(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	if (/could not resolve to a repository/i.test(message)) {
 		return "Not found on GitHub";
@@ -121,16 +124,21 @@ export function refreshReason(error: unknown): string {
 	return message.replace(/^gh: /, "");
 }
 
-interface StartedSource {
+export interface StartedSource {
 	/**
-	 * Coverage only for the repos `withCoverage` names; `only`: that repo's
-	 * clone alone (StartedReviews.list).
+	 * Coverage only for the PRs `withCoverage` names (`prKey`); `only`: that
+	 * repo's clone alone (StartedReviews.list).
 	 */
 	list(
 		slug: string,
 		withCoverage?: ReadonlySet<string>,
 		only?: string,
 	): Promise<StartedReview[]>;
+	/** The coverage of reviews the last list gave, by id (StartedReviews.coverage). */
+	coverage?(
+		slug: string,
+		reviews: readonly StartedReview[],
+	): Promise<Map<string, Coverage | null>>;
 	/** Forgets what it cached (the test hook's reset). */
 	reset?(): void;
 }
@@ -141,13 +149,35 @@ interface RepoState {
 	facts: Map<number, Known>;
 	/** When the last read that worked began (fetchRepoPrs' listedSince). */
 	listedAt: number | undefined;
-	/** When the last read, worked or not, began: FRESH_MS counts from it. */
+	/** When the last read, worked or not, ended: FRESH_MS counts from it. */
 	checkedAt: number;
 	error: string | null;
 	failures: number;
 	/** The viewer's started reviews of its PRs, as of its last answer. */
 	started: StartedReview[];
 	reading: Promise<void> | null;
+	/**
+	 * Bumped as each batch of a first read lands (RepoHome.progress): an
+	 * ask that has seen this many waits for the next.
+	 */
+	progress: number;
+	/** Resolves at the next bump, or as the read ends. */
+	progressed: Promise<void>;
+	bump: () => void;
+}
+
+/**
+ * A first read's ask that has seen everything so far answers at the next
+ * batch, the read's end, or after this long (the page then asks again).
+ */
+export const PROGRESS_WAIT_MS = 20_000;
+
+function progressGate(): Pick<RepoState, "progressed" | "bump"> {
+	let bump = () => {};
+	const progressed = new Promise<void>((resolve) => {
+		bump = resolve;
+	});
+	return { progressed, bump };
 }
 
 export interface HomeServiceOptions {
@@ -157,11 +187,14 @@ export interface HomeServiceOptions {
 	now?: () => number;
 	/** The server's gh login; none: one of its own. */
 	viewers?: ViewerCache;
+	/** Compacts the started reviews of merged or closed PRs (CAR-13). */
+	compactions?: Compactions;
 }
 
 export class HomeService {
 	readonly #config: ConfigAccess;
 	readonly #started: StartedSource;
+	readonly #compactions: Compactions;
 	readonly #inbox: InboxStore;
 	readonly #now: () => number;
 	/** The gh login (the server's, shared with every review's open). */
@@ -190,6 +223,7 @@ export class HomeService {
 		this.#config = options.config;
 		this.#viewers = options.viewers ?? new ViewerCache();
 		this.#started = options.started ?? new StartedReviews();
+		this.#compactions = options.compactions ?? new Compactions();
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
 	}
@@ -230,6 +264,9 @@ export class HomeService {
 	 */
 	reset(): void {
 		this.#generation++;
+		// Asks held on a first read's progress answer now (from state no
+		// longer kept), not at that read's end.
+		for (const state of this.#repos.values()) state.bump();
 		this.#viewer = null;
 		this.#viewers.forget();
 		this.#teams = null;
@@ -241,8 +278,14 @@ export class HomeService {
 		this.#viewerError = null;
 		this.lastCost = newCost();
 		this.#started.reset?.();
+		this.#compactions.reset();
 		this.#inbox.reset();
 		for (const listener of this.#onReset) listener();
+	}
+
+	/** Resolves once no compaction it started runs (the test hook's reset waits for it). */
+	compactionsIdle(): Promise<void> {
+		return this.#compactions.idle();
 	}
 
 	/** The repos it keeps facts for (the test hook's state). */
@@ -290,6 +333,8 @@ export class HomeService {
 				failures: 0,
 				started: [],
 				reading: null,
+				progress: 0,
+				...progressGate(),
 			};
 			this.#repos.set(name, state);
 		}
@@ -304,11 +349,20 @@ export class HomeService {
 	 * out of knownPrs until saved, and goes KEEP_MS after a save leaves it
 	 * out, or on any ask once read over KEEP_MS ago). GitHub's failures are
 	 * the answer's `error`, never a throw.
+	 *
+	 * A repo never read in full answers as its first read goes (owner,
+	 * 2026-11-24: "as soon as anything is loaded we show it"): at its next
+	 * batch of facts after the `seen` one (RepoHome.progress; none: the
+	 * first), or its end, or PROGRESS_WAIT_MS on, `complete` false until
+	 * the read ends. A repo read before keeps its rows and answers once the
+	 * read is done, as a whole; so does an ask that says it holds a whole
+	 * list (`whole`: the page already shows every row, from before a
+	 * restart or an eviction): it never trades them for a partial one.
 	 */
 	async repo(
 		owner: string,
 		repo: string,
-		opts: { fresh?: boolean } = {},
+		opts: { fresh?: boolean; seen?: number; whole?: boolean } = {},
 	): Promise<RepoHome> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const { config } = await this.#config.read();
@@ -331,10 +385,33 @@ export class HomeService {
 			opts.fresh ||
 			this.#now() - state.checkedAt >= period
 		) {
-			state.reading ??= this.#read(name, state).finally(() => {
-				state.reading = null;
-			});
-			await state.reading;
+			// Shared: every ask waiting on it shows its step (activity.ts).
+			state.reading ??= shared(() =>
+				this.#read(name, state).finally(() => {
+					state.reading = null;
+					state.bump();
+				}),
+			);
+			const reading = state.reading;
+			if (state.listedAt !== undefined || opts.whole) await join(reading);
+			// Seen as much or more (a page from before a restart, whose read
+			// was further along): wait for the next batch too, never an
+			// answer with fewer rows at once.
+			else if (state.progress <= (opts.seen ?? 0)) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				await waitOn(
+					Promise.race([
+						reading,
+						state.progressed,
+						new Promise<void>((resolve) => {
+							timer = setTimeout(resolve, PROGRESS_WAIT_MS);
+							timer.unref?.();
+						}),
+					]),
+					() => workOf(reading),
+				);
+				clearTimeout(timer);
+			}
 		}
 		return this.#repoView(name, state);
 	}
@@ -345,25 +422,37 @@ export class HomeService {
 		for (const listener of this.#onRefresh) listener();
 		const [owner = "", repo = ""] = name.split("/");
 		const cost = newCost();
+		// Never read in full: its facts show as they land. A repo read
+		// before keeps its last facts whole until the read is done.
+		const progressive = state.listedAt === undefined;
+		const known = state.facts;
+		// This read's progress only, and only while it runs: a batch landing
+		// after it ended (failed) never shows.
+		let live = true;
+		// A gate the last read's end left open: this read's asks wait anew.
+		Object.assign(state, progressGate());
 		try {
 			const viewer = await this.#ensureViewer();
 			const teamsError = await this.#ensureTeams(viewer.login, begun);
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
-				known: state.facts,
+				known,
 				listedSince: state.listedAt,
 				now: begun,
 				cost,
 				missing,
+				...(progressive && {
+					onProgress: (so: PrFacts[]) => {
+						if (!live || generation !== this.#generation) return;
+						state.facts = this.#known(so, known, begun);
+						state.progress++;
+						const { bump } = state;
+						Object.assign(state, progressGate());
+						bump();
+					},
+				}),
 			});
-			const facts = new Map<number, Known>();
-			for (const pr of prs) {
-				const before = state.facts.get(pr.number);
-				// Kept facts keep the time they were read.
-				const readAt = before && before.facts === pr ? before.readAt : begun;
-				facts.set(pr.number, { facts: pr, readAt });
-			}
-			state.facts = facts;
+			state.facts = this.#known(prs, known, begun);
 			state.listedAt = begun;
 			state.failures = 0;
 			const errors = [
@@ -379,16 +468,38 @@ export class HomeService {
 			state.failures++;
 			state.error = refreshReason(error);
 		} finally {
-			state.checkedAt = begun;
+			live = false;
+			// The period counts from the read's end: a read slower than it
+			// isn't followed at once by another, and its failure is answered.
+			state.checkedAt = this.#now();
 			if (generation === this.#generation) this.lastCost = cost;
 		}
+	}
+
+	/** `prs` by number; kept facts (from `before`) keep the time they were read. */
+	#known(
+		prs: readonly PrFacts[],
+		before: ReadonlyMap<number, Known>,
+		readAt: number,
+	): Map<number, Known> {
+		const facts = new Map<number, Known>();
+		for (const pr of prs) {
+			const k = before.get(pr.number);
+			facts.set(pr.number, {
+				facts: pr,
+				readAt: k && k.facts === pr ? k.readAt : readAt,
+			});
+		}
+		return facts;
 	}
 
 	/**
 	 * A repo's answer as of now, from its facts, the inbox ref and the
 	 * clock. Its started reviews are listed again on every answer (one
-	 * for-each-ref, snapshots cached): coverage is never staler than the
-	 * progress refs, and a review started since the last read shows at once.
+	 * for-each-ref, coverage kept by the refs' tips): coverage is never
+	 * staler than the progress refs, and a review started since the last
+	 * read shows at once. Coverage is asked only for the PRs it has facts
+	 * of (its rows), never for a review of a PR long merged (CAR-324).
 	 */
 	async #repoView(name: string, state: RepoState): Promise<RepoHome> {
 		const now = this.#now();
@@ -397,7 +508,15 @@ export class HomeService {
 		if (viewer.login) {
 			try {
 				state.started = (
-					await this.#started.list(slug, new Set([name]), name)
+					await this.#started.list(
+						slug,
+						new Set(
+							[...state.facts.values()].map(({ facts: f }) =>
+								prKey(f.owner, f.repo, f.number),
+							),
+						),
+						name,
+					)
 				).filter((s) => `${s.owner}/${s.repo}`.toLowerCase() === name);
 			} catch {
 				// Keep the last list.
@@ -410,6 +529,7 @@ export class HomeService {
 		const rows: HomeRow[] = [];
 		for (const { facts } of state.facts.values()) {
 			const started = state.started.filter((s) => s.number === facts.number);
+			if (facts.state !== "OPEN") this.#compact(started, slug);
 			const row = this.#row(
 				facts,
 				viewer,
@@ -420,14 +540,36 @@ export class HomeService {
 			if (row) rows.push(row);
 		}
 		const refreshedAt = state.listedAt;
+		const landing = state.reading !== null && state.listedAt === undefined;
 		return {
 			repo: name,
 			rows,
 			refreshedAt:
 				refreshedAt === undefined ? null : new Date(refreshedAt).toISOString(),
-			error: state.error,
+			// A first read landing again (a retry): the last one's failure is
+			// not its answer; the spinner shows, not the alert.
+			error: landing ? null : state.error,
 			failures: state.failures,
+			// Never read in full and a read out: more rows are coming.
+			complete: !landing,
+			progress: state.progress,
 		};
+	}
+
+	/**
+	 * A merged or closed PR's started reviews (GitHub's state, principle 7)
+	 * get their refs compacted, in the background (docs/review-data-storage.md,
+	 * "Compaction"). Never one as of a cutoff: its PR was open then.
+	 */
+	#compact(started: readonly StartedReview[], slug: string): void {
+		for (const s of started) {
+			if (s.asOf !== null || !slug) continue;
+			try {
+				this.#compactions.schedule(clonePath(s.owner, s.repo), s.id, slug);
+			} catch {
+				// Not a clone crb could have made: nothing to compact.
+			}
+		}
 	}
 
 	/**
@@ -528,9 +670,10 @@ export class HomeService {
 				id: s.id,
 				label: s.pinnedHead ? s.pinnedHead.slice(0, 7) : "head",
 				pinnedHead: s.pinnedHead,
-				// Listed before the repo joined the view: none read yet, so
-				// nothing claimed (the next read has it).
-				coverage: s.coverage ?? { done: 0, total: 0, unit: "clusters" },
+				// Not counted (or not asked: listed before the repo joined
+				// the view) shows as such, never as 0 / 0; the next read
+				// tries again (CAR-336).
+				coverage: s.coverage ?? null,
 				lastActedAt: s.lastActedAt,
 				headMoved: pr.headOid !== "" && s.head !== pr.headOid,
 			}));
@@ -695,6 +838,14 @@ export class HomeService {
 	}
 
 	/**
+	 * The scan of started reviews Home reads with, for another reader of
+	 * them (the MCP `reviews` tool) to share its memos and coverage cache.
+	 */
+	startedSource(): StartedSource {
+		return this.#started;
+	}
+
+	/**
 	 * The hidden reason of each PR (by prSlug), for search's "snoozed" tag:
 	 * one inbox read per repo, whatever the PR count.
 	 */
@@ -733,5 +884,3 @@ export class HomeService {
 const viewReposOf = (config: HomeConfig) => [
 	...new Set((config.views[0]?.repos ?? []).map((r) => r.toLowerCase())),
 ];
-
-export { GhError };

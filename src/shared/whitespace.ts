@@ -380,6 +380,10 @@ const wsByHunk = new WeakMap<readonly DiffLine[], ReadonlySet<DiffLine>>();
  * crosses a git hunk there, and a git hunk over the cap on its own has no
  * twins (one change). Cached per `lines` array: callers must never change
  * it in place.
+ *
+ * Orphan rows (the since view's, CAR-216, CAR-340): the interdiff's own
+ * lines are matched without them (matchLines), so the soundness above
+ * holds for those; an orphan's twin only says how it draws.
  */
 export function matchDisplayHunk(
 	lines: readonly DiffLine[],
@@ -404,13 +408,49 @@ export function whitespaceLines(
 	return ws;
 }
 
+/**
+ * A display hunk with orphan rows (the since view's, CAR-216): matched
+ * twice. The orphans are no lines of the interdiff (a removed one is a
+ * base line; an added one stands for an unchanged row), so the
+ * interdiff's own removed and added lines take the interdiff's matching:
+ * the hunk without its removed orphans, each added orphan the unchanged
+ * row it stands for (CAR-340: an orphan row whitespace-equal to a line
+ * never takes that line's twin from it). The orphans keep the whole
+ * hunk's matching, which only draws them (an orphan piece is
+ * whitespace-only as its cluster is). So an orphan's twin may twin
+ * another line: the only twins that aren't mutual.
+ */
 function matchLines(lines: readonly DiffLine[]): Map<DiffLine, DiffLine> {
+	if (!lines.some((l) => l.orphan)) return matchWith(lines, () => false);
+	// Only orphans changed (a file the interdiff doesn't touch): no
+	// interdiff line to match.
+	if (lines.every((l) => l.orphan || l.kind === "context")) {
+		return matchWith(lines, () => false);
+	}
+	const own = matchWith(
+		lines.filter((l) => !(l.orphan && l.kind === "del")),
+		(l) => l.orphan === true,
+	);
 	const twins = new Map<DiffLine, DiffLine>();
-	const old = lines.filter((l) => l.kind !== "add");
-	const young = lines.filter((l) => l.kind !== "del");
+	for (const [l, t] of matchWith(lines, () => false)) {
+		if (l.orphan) twins.set(l, t);
+	}
+	for (const [l, t] of own) twins.set(l, t);
+	return twins;
+}
+
+/** matchLines over `lines`, each line `asContext` an unchanged one. */
+function matchWith(
+	lines: readonly DiffLine[],
+	asContext: (line: DiffLine) => boolean,
+): Map<DiffLine, DiffLine> {
+	const twins = new Map<DiffLine, DiffLine>();
+	const isContext = (l: DiffLine) => l.kind === "context" || asContext(l);
+	const old = lines.filter((l) => l.kind !== "add" || isContext(l));
+	const young = lines.filter((l) => l.kind !== "del" || isContext(l));
 	const side = (l: DiffLine): Side => ({
 		key: lineKey(l),
-		context: l.kind === "context",
+		context: isContext(l),
 	});
 	const a = old.map(side);
 	const b = young.map(side);
@@ -425,6 +465,9 @@ function matchLines(lines: readonly DiffLine[]): Map<DiffLine, DiffLine> {
 				s.key === (b[i] as Side).key && s.context === (b[i] as Side).context,
 		);
 	if (!same && a.length * b.length > SPLIT_CELLS) {
+		// In the interdiff's matching an added orphan (context there) is
+		// still a change run to lineRuns: harmless, that run pairs nothing
+		// (its removed orphans are dropped).
 		for (const run of lineRuns(lines)) {
 			if (run.change) matchChanges(run.lines, twins);
 		}
@@ -433,19 +476,19 @@ function matchLines(lines: readonly DiffLine[]): Map<DiffLine, DiffLine> {
 	const oldKeys = new Set(a.map((s) => s.key));
 	const newKeys = new Set(b.map((s) => s.key));
 	const can =
-		old.some((l, i) => l.kind === "del" && newKeys.has((a[i] as Side).key)) ||
-		young.some((l, j) => l.kind === "add" && oldKeys.has((b[j] as Side).key));
+		old.some((l, i) => !isContext(l) && newKeys.has((a[i] as Side).key)) ||
+		young.some((l, j) => !isContext(l) && oldKeys.has((b[j] as Side).key));
 	if (!can) return twins;
 	let contextSides = 0;
 	for (const [i, j] of matchSides(a, b)) {
 		const o = old[i] as DiffLine;
 		const n = young[j] as DiffLine;
-		if (o.kind === "context") contextSides++;
-		if (n.kind === "context") contextSides++;
-		if (o.kind === "del") twins.set(o, n);
-		if (n.kind === "add") twins.set(n, o);
+		if (isContext(o)) contextSides++;
+		else twins.set(o, n);
+		if (isContext(n)) contextSides++;
+		else twins.set(n, o);
 	}
-	const contexts = lines.filter((l) => l.kind === "context").length;
+	const contexts = lines.filter(isContext).length;
 	if (contextSides !== 2 * contexts) twins.clear();
 	return twins;
 }
