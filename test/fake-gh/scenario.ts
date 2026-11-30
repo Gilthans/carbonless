@@ -79,7 +79,9 @@ export interface Scenario {
 		 * ("verdict"; stored as submitted with `afterWrite`), or a review's
 		 * REST dismissal ("dismiss"; dismissed with `afterWrite`), or the
 		 * REST list of a PR's reviews ("reviews", a read: `afterWrite` means
-		 * nothing).
+		 * nothing), or a hand-off's REST review request or withdrawal
+		 * ("requested_reviewers"; logged in requestWrites either way), or
+		 * its REST read of the PR's requests ("pull", a read).
 		 */
 		op:
 			| "reply"
@@ -89,7 +91,9 @@ export interface Scenario {
 			| "comment"
 			| "verdict"
 			| "dismiss"
-			| "reviews";
+			| "reviews"
+			| "requested_reviewers"
+			| "pull";
 		status?: number;
 		afterWrite?: boolean;
 		/** GitHub's message (default: the status's usual one). */
@@ -188,6 +192,16 @@ export interface Scenario {
 	 * refreshes, rewrite the scenario (bumpHomePr).
 	 */
 	repos?: Record<string, { prs: HomePrNode[] }>;
+	/**
+	 * Every hand-off write (REST `requested_reviewers`) the fake took, in
+	 * order, as sent (refused ones too): written by the fake, for tests.
+	 */
+	requestWrites?: {
+		method: "POST" | "DELETE";
+		number: number;
+		reviewers: string[];
+		team_reviewers: string[];
+	}[];
 	/** PRs per page of Home's list query (default 100, like GitHub's). */
 	homePageSize?: number;
 	/** Home's list and details queries answer this late. */
@@ -600,7 +614,8 @@ export type HoldOp =
 	| "edit"
 	| "delete"
 	| "verdict"
-	| "dismiss";
+	| "dismiss"
+	| "requested_reviewers";
 
 /** Lets the held calls of kind `op` go (the scenario file at `path`, its writes kept). */
 export function release(path: string, op: HoldOp): void {

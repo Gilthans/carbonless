@@ -2298,4 +2298,139 @@ describe("the verdict, through the session and the fake gh", () => {
 			).rejects.toThrow("Can not dismiss a commented pull request review");
 		});
 	});
+
+	describe("the hand-off after a verdict (CAR-47)", () => {
+		const writes = () =>
+			(
+				JSON.parse(
+					readFileSync(process.env.CRB_FAKE_GH ?? "", "utf8"),
+				) as Scenario
+			).requestWrites ?? [];
+		const asked = (...logins: string[]) => ({
+			reviewRequests: logins.map((login) => ({ __typename: "User", login })),
+		});
+
+		it("a verdict with next runs the hand-off after the review posts", async () => {
+			// The viewer and rev2 asked; the viewer comments and keeps their turn.
+			scenario({}, asked("Octo_Cat", "rev2"));
+			const answer = await session.submitVerdict(
+				request({
+					event: "COMMENT",
+					body: "A question",
+					// The fixture's login has a "_" (no GitHub login does): its slug.
+					next: ["octo-author", "rev2", "octo-cat"],
+				}),
+			);
+			expect(answer.handoffFailed).toBeUndefined();
+			expect(answer.review.state).toBe("COMMENTED");
+			// The review dropped the viewer's request; it is sent again, rev2
+			// (still asked) and the author never written.
+			expect(writes()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["octo-cat"],
+					team_reviewers: [],
+				},
+			]);
+			const log = pr.ghLog();
+			expect(log.indexOf("pulls/12/reviews ")).toBeLessThan(
+				log.indexOf("pulls/12/requested_reviewers"),
+			);
+		});
+
+		it("an approval keeping the line as it was writes nothing; without next, nothing is read", async () => {
+			scenario({}, asked("Octo_Cat", "rev2"));
+			await session.submitVerdict(request({ next: ["octo-author", "rev2"] }));
+			expect(writes()).toEqual([]);
+			expect(pr.ghLog()).toMatch(/^api repos\/acme\/widget\/pulls\/12$/m);
+			const before = pr.ghLog().length;
+			await session.submitVerdict(request({ event: "COMMENT", body: "Hm" }));
+			expect(pr.ghLog().slice(before)).not.toMatch(
+				/pulls\/12$|requested_reviewers/m,
+			);
+		});
+
+		it("a refused hand-off leaves the review posted and answers handoffFailed", async () => {
+			scenario(
+				{
+					failNext: {
+						op: "requested_reviewers",
+						status: 422,
+						message: "Reviews may only be requested from collaborators.",
+					},
+				},
+				asked("Octo_Cat"),
+			);
+			const req = request({
+				event: "REQUEST_CHANGES",
+				body: "Please fix",
+				next: ["octo-author", "stranger"],
+			});
+			const answer = await session.submitVerdict(req);
+			expect(answer).toMatchObject({
+				review: { state: "CHANGES_REQUESTED", body: "Please fix" },
+				handoffFailed: "Reviews may only be requested from collaborators.",
+			});
+			expect(stored().map((r) => r.state)).toEqual(["CHANGES_REQUESTED"]);
+			// A resend answers the same, posting and writing nothing again.
+			expect(await session.submitVerdict({ ...req, retry: true })).toEqual(
+				answer,
+			);
+			expect(posts()).toHaveLength(1);
+			expect(writes()).toHaveLength(1);
+		});
+
+		it("a resend after the review landed runs the hand-off once", async () => {
+			scenario(
+				{ failNext: { op: "verdict", status: 502, afterWrite: true } },
+				asked("Octo_Cat"),
+			);
+			const req = request({ next: ["octo-author", "carol"] });
+			await expect(session.submitVerdict(req)).rejects.toBeInstanceOf(GhError);
+			expect(writes()).toEqual([]);
+			const answer = await session.submitVerdict({ ...req, retry: true });
+			expect(answer.review.state).toBe("APPROVED");
+			expect(await session.submitVerdict({ ...req, retry: true })).toEqual(
+				answer,
+			);
+			expect(posts()).toHaveLength(1);
+			expect(writes()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["carol"],
+					team_reviewers: [],
+				},
+			]);
+		});
+
+		it("the hand-off's read fails: the review stays posted, and the resend finishes the hand-off without posting again", async () => {
+			scenario({ failNext: { op: "pull", status: 502 } }, asked("Octo_Cat"));
+			const req = request({ next: ["octo-author", "carol"] });
+			await expect(session.submitVerdict(req)).rejects.toBeInstanceOf(GhError);
+			expect(stored().map((r) => r.state)).toEqual(["APPROVED"]);
+			expect(writes()).toEqual([]);
+			const answer = await session.submitVerdict({ ...req, retry: true });
+			expect(answer.handoffFailed).toBeUndefined();
+			expect(posts()).toHaveLength(1);
+			expect(writes()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["carol"],
+					team_reviewers: [],
+				},
+			]);
+		});
+
+		it("a next that is no Next line is refused before anything is sent", async () => {
+			for (const next of [[], ["<b>x</b>"], Array(21).fill("a")]) {
+				expect(
+					(await refused(session.submitVerdict(request({ next })))).code,
+				).toBe("invalid");
+			}
+			expect(posts()).toEqual([]);
+		});
+	});
 });

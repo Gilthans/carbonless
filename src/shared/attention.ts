@@ -85,3 +85,22 @@ export function reasonText(kind: AttentionKind, by = ""): string {
 			return "review requested";
 	}
 }
+
+/** The most people a Next line may hand to. */
+const MAX_NEXT = 20;
+/** A Next line's entry: a GitHub login, or a team as `org/slug`. */
+const NEXT_ENTRY =
+	/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9_.-]{1,100})?$/;
+
+/** Why `next` is no Next line to send (a hand-off's), or null when it is one. */
+export function nextProblem(next: unknown): string | null {
+	if (
+		!Array.isArray(next) ||
+		next.length === 0 ||
+		next.length > MAX_NEXT ||
+		!next.every((x) => typeof x === "string" && NEXT_ENTRY.test(x))
+	) {
+		return `next must be 1 to ${MAX_NEXT} GitHub logins or org/team names`;
+	}
+	return null;
+}

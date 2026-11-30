@@ -1,3 +1,4 @@
+import { nextProblem } from "../shared/attention.js";
 import {
 	MAX_REPLY,
 	type PrOverview,
@@ -10,6 +11,7 @@ import {
 	type VerdictSince,
 } from "../shared/types.js";
 import { atOrBefore } from "./asOf.js";
+import { type HandoffDeps, handOffAfterReview } from "./attention/handoff.js";
 import { WriteRefusedError } from "./errors.js";
 import {
 	dismissReview,
@@ -376,10 +378,14 @@ export interface VerdictRecord {
 	event: VerdictEvent;
 	answer: VerdictAnswer;
 	/**
-	 * Done: false only for a comment on GitHub whose withdrawal of the
-	 * standing opinion (withdraw) hasn't finished; a resend finishes it.
+	 * Done: false while a step after the post hasn't finished (a comment's
+	 * withdrawal of the standing opinion, the hand-off); a resend finishes it.
 	 */
 	settled: boolean;
+	/** A comment's withdrawal of the standing opinion is done (or not needed). */
+	withdrawn: boolean;
+	/** The hand-off's writes ran (or none were asked): never twice. */
+	handedOff: boolean;
 }
 
 /** What sending a verdict needs of the session (Session.submitVerdict). */
@@ -412,6 +418,8 @@ export interface VerdictTarget {
 	 * when the snapshot is none yet (and refuses an earlier one, 409 stale).
 	 */
 	startPatchset?: () => Promise<void>;
+	/** Home's set, for the hand-off after the review (`req.next`); absent without Home. */
+	handoff?: HandoffDeps;
 }
 
 const EVENTS: readonly unknown[] = [
@@ -464,6 +472,7 @@ export function verdictProblem(req: unknown): string | null {
 		return "attemptedAt must be a time";
 	}
 	if (typeof r.retry !== "boolean") return "retry must be true or false";
+	if (r.next !== undefined) return nextProblem(r.next);
 	return null;
 }
 
@@ -625,7 +634,7 @@ export async function submitVerdict(
 			);
 		}
 		if (known.settled) return known.answer;
-		return settle(target, req, known.answer);
+		return settle(target, req, known.answer, known);
 	}
 	if (req.retry) {
 		const found = await lookFor(target, req);
@@ -677,29 +686,55 @@ export async function submitVerdict(
 /**
  * The review `answer` is on GitHub: remembered at once (a resend never
  * posts it again), then, for a comment, the standing opinion withdrawn,
- * and remembered as done.
+ * then, with `req.next`, the hand-off's writes (once: a resend after they
+ * ran never runs them again), each step remembered as done. A failed read
+ * in a step throws (GhError): the record stays unsettled, and the resend
+ * (`known`) finishes the steps left. A refused hand-off write is the
+ * answer's `handoffFailed`: the review stays posted.
  */
 async function settle(
 	target: VerdictTarget,
 	req: VerdictRequest,
 	answer: VerdictAnswer,
+	known?: VerdictRecord,
 ): Promise<VerdictAnswer> {
-	const comment = req.event === "COMMENT";
-	target.rememberSent(req.clientId, {
+	let record: VerdictRecord = known ?? {
 		event: req.event,
 		answer,
-		settled: !comment,
-	});
-	target.landed();
-	if (!comment) return answer;
-	const done = await withdraw(target, answer);
-	target.rememberSent(req.clientId, {
-		event: req.event,
-		answer: done,
-		settled: true,
-	});
-	target.landed();
-	return done;
+		settled: false,
+		withdrawn: req.event !== "COMMENT",
+		handedOff: req.next === undefined,
+	};
+	const remember = (r: VerdictRecord) => {
+		record = { ...r, settled: r.withdrawn && r.handedOff };
+		target.rememberSent(req.clientId, record);
+		target.landed();
+	};
+	remember(record);
+	if (!record.withdrawn) {
+		remember({
+			...record,
+			answer: await withdraw(target, record.answer),
+			withdrawn: true,
+		});
+	}
+	if (!record.handedOff && req.next) {
+		const failed = await handOffAfterReview(
+			target.handoff,
+			target.ref,
+			target.viewer,
+			req.next,
+		);
+		remember({
+			...record,
+			answer:
+				failed === null
+					? record.answer
+					: { ...record.answer, handoffFailed: failed },
+			handedOff: true,
+		});
+	}
+	return record.answer;
 }
 
 /**

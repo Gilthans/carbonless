@@ -105,6 +105,31 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	["REST comment read", ["api", `repos/${REPO}/pulls/comments/1000`], [REPO]],
+	["REST PR read (CAR-47)", ["api", `repos/${REPO}/pulls/7`], [REPO]],
+	[
+		"REST review request (CAR-47)",
+		[
+			"api",
+			"-X",
+			"POST",
+			`repos/${REPO}/pulls/7/requested_reviewers`,
+			"--input",
+			"-",
+		],
+		[REPO],
+	],
+	[
+		"REST review request withdrawn (CAR-47)",
+		[
+			"api",
+			"-X",
+			"DELETE",
+			`repos/${REPO}/pulls/7/requested_reviewers`,
+			"--input",
+			"-",
+		],
+		[REPO],
+	],
 	[
 		"REST PR commits (CAR-233)",
 		["api", `repos/${REPO}/pulls/7/commits`, "--paginate", "--jq", ".[].sha"],

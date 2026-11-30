@@ -68,6 +68,7 @@ import {
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
 import { parseAsOf } from "./asOf.js";
+import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
 import { updateConfig } from "./config.js";
@@ -1090,14 +1091,18 @@ export async function buildApp(
 				const problem = verdictProblem(request.body);
 				if (problem) throw new WriteRefusedError(problem, "invalid");
 				const r = request.body as VerdictRequest;
-				return sessionOf(request).submitVerdict({
-					clientId: r.clientId,
-					event: r.event,
-					...(r.body === undefined ? {} : { body: r.body }),
-					commit: r.commit,
-					attemptedAt: r.attemptedAt,
-					retry: r.retry,
-				});
+				return sessionOf(request).submitVerdict(
+					{
+						clientId: r.clientId,
+						event: r.event,
+						...(r.body === undefined ? {} : { body: r.body }),
+						commit: r.commit,
+						attemptedAt: r.attemptedAt,
+						retry: r.retry,
+						...(r.next === undefined ? {} : { next: r.next }),
+					},
+					options.home,
+				);
 			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
@@ -1342,6 +1347,7 @@ export async function buildApp(
 
 	if (options.home) {
 		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
+		await registerAttentionRoutes(app, options.home);
 	}
 	if (options.testHooks) {
 		await registerTestHooks(app, {
