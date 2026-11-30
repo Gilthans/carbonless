@@ -1093,10 +1093,15 @@ export function AgentMessageItems(props: {
 				);
 			})}
 			{answering && (
+				// At least the waiting row's height (min-h-10): the row it takes
+				// the place of. A row shorter than that shrank the box at its end
+				// and the browser clamped its scroll; read once the answer had
+				// grown it again, that clamp looked like the reader leaving the
+				// end, and the answer landed out of sight (CAR-362).
 				<div
 					data-testid="agent-answering"
 					aria-busy="true"
-					className="min-w-0 space-y-1"
+					className="min-h-10 min-w-0 space-y-1"
 				>
 					<Who>
 						<SparkleFillIcon size={14} aria-hidden className="text-agent-ink" />
