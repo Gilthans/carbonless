@@ -512,8 +512,11 @@ async function start(
 		windowsHide: true,
 	});
 	track(child);
-	const kill = (signal: NodeJS.Signals) =>
-		opts.onSweep?.(signalGroup(child, signal));
+	const kill = (signal: NodeJS.Signals) => {
+		// Killed whether or not anyone takes the sweep.
+		const swept = signalGroup(child, signal);
+		opts.onSweep?.(swept);
+	};
 	child.stderr?.on("data", (chunk: Buffer) => {
 		file?.write(chunk);
 		tail.push(chunk);

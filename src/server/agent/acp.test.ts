@@ -777,6 +777,29 @@ describe("checkAgent", () => {
 		});
 	});
 
+	it("stops the agent it checked, with its own processes", async () => {
+		scenario({ child: true });
+		const logFile = join(dir, "check.log");
+		process.env.CRB_FAKE_ACP_LOG = logFile;
+		try {
+			await withFake(() => checkAgent(cfg(), dir));
+		} finally {
+			delete process.env.CRB_FAKE_ACP_LOG;
+		}
+		const log = acpLog(logFile);
+		const agentPid = log.find((e) => e.method === "spawn")?.pid as number;
+		const child = log.find((e) => e.method === "child")?.params as {
+			pid: number;
+		};
+		await vi.waitFor(
+			() => {
+				expect(alive(agentPid)).toBe(false);
+				expect(alive(child.pid)).toBe(false);
+			},
+			{ timeout: 20_000, interval: 20 },
+		);
+	});
+
 	it("an initialize failure carries its stderr", async () => {
 		scenario({ initializeError: "not logged in" });
 		const check = await withFake(() => checkAgent(cfg(), dir));
