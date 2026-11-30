@@ -579,7 +579,7 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
  * "unknown", never a guess (ten-word items one word apart, given a word
  * each, cross by 0.087: unplaced, never wrong). A tie is no crossing.
  */
-export const SWAP_MARGIN = 0.1;
+const SWAP_MARGIN = 0.1;
 
 /**
  * Letters and digits each line of a swap needs to move (CAR-279): generic
@@ -591,7 +591,7 @@ export const SWAP_MARGIN = 0.1;
  * (20, TUNING.minAlnum, which is for a block): a swap is two lines that
  * cross-check each other.
  */
-export const SWAP_MIN_ALNUM = 14;
+const SWAP_MIN_ALNUM = 14;
 
 /** A line's words (letters, digits, `_`), for what tells two lines apart. */
 const words = (t: string) => new Set(t.match(/[\p{L}\p{N}_]+/gu) ?? []);
