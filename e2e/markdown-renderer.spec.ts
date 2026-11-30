@@ -769,7 +769,8 @@ test("a .md over the size cap opens as Text with Rendered greyed out and saying 
 	);
 	// A press focuses it and shows the reason; it changes nothing. (The
 	// keyboard path: ViewSwitch.test.)
-	await rendered.click();
+	// force: Playwright won't click an aria-disabled button; a user can.
+	await rendered.click({ force: true });
 	await expect(page.locator("[role=tooltip]:visible")).toHaveText(
 		"Rendered: Too large to render",
 	);
@@ -801,7 +802,7 @@ test("a .md over the size cap opens as Text with Rendered greyed out and saying 
 	// reason stands in) and stays put when the answer arrives.
 	const held: Route[] = [];
 	let holding = true;
-	await page.route("**/api/rereview?*", (route) => {
+	await page.route("**/api/r/*/rereview?**", (route) => {
 		if (holding) held.push(route);
 		else void route.continue();
 	});
@@ -819,7 +820,7 @@ test("a .md over the size cap opens as Text with Rendered greyed out and saying 
 	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
 	const before = await sinceRendered.boundingBox();
 	const answered = page.waitForResponse(
-		(r) => r.url().includes("/api/rereview?") && r.ok(),
+		(r) => r.url().includes("/rereview?") && r.ok(),
 		GIT_WAIT,
 	);
 	holding = false;
