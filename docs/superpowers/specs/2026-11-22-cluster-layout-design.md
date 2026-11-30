@@ -190,12 +190,24 @@ between them form a **run**; unchanged lines between runs are a **gap**.
 function in two and realign it next to its moved copy later, and the split
 holds.
 
-**Join.** `{ before: row }` on the first row after a gap: that gap no
-longer separates its two clusters. A join where no gap is (any more) does
-nothing.
+**Join.** `{ after: rowA, before: rowB }`: names both sides of the gap it
+closes, so that gap no longer separates its two clusters. Valid only while
+A and B are changed rows, adjacent in display order with only unchanged
+lines between them; otherwise it does nothing (owner, 2026-11-29: "I'm
+worried about how we carry over the clusters, and I imagine e.g. a Join
+that spanned 2 lines suddenly spanning 20"). Joins are strict and cuts are
+robust, on purpose (owner agreed 2026-11-30): a cut that drifts only adds a
+boundary near where it was put, so clusters get finer; a join that drifts
+would merge what nobody chose to merge, so it drops instead.
+
+**Undo, not stacking** (owner, 2026-11-29: "Joining split cluster resets
+the split; splitting a joined cluster resets the join"). Joining at a
+stored cut removes the cut; splitting at a stored join removes the join; a
+cut where a default boundary already is stores nothing. A boundary never
+holds both a cut and a join.
 
 **Boundaries.** Clusters are cut at:
-- every gap, unless a join names the row after it;
+- every gap, unless a join names both its sides;
 - inside a run, at its stored cuts when the layout holds any cut in that
   run; a run with no stored cut takes the default split (today's
   whitespace-run cuts).
@@ -219,8 +231,11 @@ row parses, is in range, and is a changed line on that side. Entries are a
 set: no order to get wrong, duplicates collapse, and a cut that falls where
 a boundary already is changes nothing.
 
-**When matching changes** (a pairing update such as CAR-130 or CAR-221, an
-AI or hand realignment): removed lines move in the display order, and each
+**When matching changes** (being revised: the owner showed on 2026-11-29
+that a realignment can change which lines are changed, not only where
+removed lines show; a spike on realignment is under way and this paragraph
+will be rewritten from it). A pairing update such as CAR-130 or CAR-221, an
+AI or hand realignment: removed lines move in the display order, and each
 cut or join moves with its row. A removed line can move from one cluster to
 another, and a cluster can empty out and vanish. Marks stay on lines (a
 cluster that gains an unmarked line reads partly reviewed); every changed
@@ -239,8 +254,10 @@ default does later.
 is.
 
 **Authorship.** Each cut and join records who made it: the human, or the
-agent's name. Edits elsewhere in the file keep each one's author, so an
-agent's cut keeps its sparkle until someone removes it (principle 1).
+agent's name, as data (principle 1). Nothing on screen shows it: a cut or
+join made by hand or by an agent looks exactly like a default boundary
+(owner, 2026-11-29: "a manual/ai cluster split/join should be
+indistinguishable from a native one. They should look the same").
 
 **Whitespace-only.** A layout cluster whose every line is whitespace-only
 change is flagged `whitespaceOnly` (the quiet row with "Ignore whitespace"
@@ -250,20 +267,20 @@ on); a mixed one is a normal cluster.
 
 ## Marks
 
-- **Ticking a layout cluster** writes, for each hunk-cluster under it, its
-  new set of marks through the existing writer, which already stores a
-  whole `cluster-state` when the marks cover every line of the hunk in one
-  state, else `lines-state`. So a split hunk whose parts are all ticked is
-  stored whole and carries to the next patch set like any hunk (builder
-  check). No new mark event.
-- **Crossing off** works the same; a reason is kept when a whole hunk is
-  crossed, as today. (My call: a reason for crossing part of a hunk is a
-  later change, as it is for since-view pieces now.)
-- **A layout cluster's state** is computed from its lines: reviewed when all
-  are reviewed or crossed off with at least one reviewed, crossed off when
-  all are crossed, else unreviewed with its marked lines showing (as a
-  partly marked cluster shows today).
-- **Carried** marks show as today, per line.
+Review marks are stored per line only, never per cluster (CAR-373, built
+first; owner, 2026-11-30: "store review marks as by-line only, never by
+cluster. Clusters become a visual indicator, not a stored progress
+artifact"). So this feature adds no mark event and no mark translation:
+
+- **Ticking a cluster** writes line marks for its lines, like any other
+  mark. A split or merge changes no mark: marks stay on their lines, and
+  each cluster's state is read from its lines when the file is shown.
+- **A cluster's state** is computed from its lines: reviewed when all are
+  reviewed or crossed off with at least one reviewed, crossed off when all
+  are crossed, else unreviewed with its marked lines showing.
+- **Crossing off** works the same; a reason for crossing part of what used
+  to be one hunk follows CAR-373's rules.
+- **Carried** marks carry by line (CAR-373), whatever the layout.
 
 ## Patch sets and carries
 
@@ -278,9 +295,12 @@ on); a mixed one is a normal cluster.
 - **Carry.** When the next patch set starts, each file's layout is carried in
   the same commit as the `carried` events: each entry's row maps through
   the interdiff's line maps (head to head for an added line, base to base
-  for a removed one; identity when the base didn't move). An entry whose
-  row changed, vanished or is no longer a changed line is dropped (a cut's
-  two clusters join; a join's clusters separate). New hunks are their own clusters
+  for a removed one; identity when the base didn't move). A cut whose row
+  changed, vanished or is no longer a changed line is dropped (its two
+  clusters join). A join is kept only if both its rows map and are still
+  adjacent changed rows with only a gap between them; otherwise it is
+  dropped (its clusters separate), so a join never grows to cover lines
+  the reviewer didn't join. New hunks are their own clusters
   (gaps are boundaries by default). A file whose cuts and joins all drop
   goes back to the default layout.
 - Carried layouts are written once, `by: "auto"`, and only from a layout a
@@ -293,7 +313,7 @@ same change; read `docs/gitdb-design-principles.md` first):
 
 | Event | Fields |
 |---|---|
-| `cluster-layout` | `patchset`, `path`, `cuts` and `joins`: lists of `{ before: ["n" | "o", line], by }`, `by` `"h"` or an agent name; or `null` for both (back to the default layout). The whole layout of that file; the latest per (`patchset`, `path`) wins. Event `by: "human"` or `"ai"` (with `agent`), whoever made this edit. |
+| `cluster-layout` | `patchset`, `path`, `cuts`: a list of `{ before: row, by }`; `joins`: a list of `{ after: row, before: row, by }`; a row is `["n" | "o", line]`; `by` `"h"` or an agent name; or `null` for both (back to the default layout). The whole layout of that file; the latest per (`patchset`, `path`) wins. Event `by: "human"` or `"ai"` (with `agent`), whoever made this edit. |
 | `layout-carried` | `from`, `to`, `files`: list of `{ path, cuts, joins }` (as carried, already filtered, authors kept). `by: "auto"`, in the `patchset-started` commit. |
 
 Write rules (in `validateForWrite` and `parseEvent`, tested):
@@ -301,8 +321,8 @@ Write rules (in `validateForWrite` and `parseEvent`, tested):
   only `"auto"`.
 - Neither carries a state field; one that does is dropped.
 - `cuts` and `joins` are arrays of at most 2,000 entries in all, each
-  `before` a side (`"n"` or `"o"`) and a positive integer, and `by` a short
-  string.
+  row (`before`, and a join's `after`) a side (`"n"` or `"o"`) and a
+  positive integer, and `by` a short string.
   Anything else drops the event (the file shows its default layout). Read-time
   validity against the diff (Model) drops single entries.
 
@@ -315,17 +335,14 @@ grows with edits, not with PR size.
 ## Server
 
 - The snapshot stays as today. A new pure module (`src/shared/layout.ts`)
-  takes a file's changed lines, its hunk-clusters and a layout, drops invalid
-  cuts, and returns layout clusters, each with its **parts**: the
-  hunk-cluster keys and line ranges it covers. Shared, so server and web
-  agree, and the property test exercises the one function.
+  takes a file's changed rows in display order and a layout, drops invalid
+  entries, and returns the clusters, each with its rows. Shared, so server
+  and web agree, and the property test exercises the one function.
 - `FileView.clusters` become layout clusters. Each keeps the fields the web
-  renders today (old/new ranges, lines, state, marked lines) and adds
-  `parts`, `layout: "default" | "custom"`, and for an AI cut its agent
-  (builder's call on the exact shape and on the layout cluster's id, which
+  renders today (old/new ranges, lines, state, marked lines) and adds its
+  rows and `layout: "default" | "custom"` (builder's call on the exact shape and on the layout cluster's id, which
   must be stable while its cuts don't change).
-- Mark writes from a layout cluster's box go through one endpoint that
-  translates to the hunk-cluster writes above, in one commit.
+- Mark writes from a cluster's box are line marks (CAR-373).
 - New endpoints write and reset a file's layout (the latest patch set only,
   409 otherwise, as other writes).
 - Home's progress and MCP `progress` count layout clusters.
@@ -372,12 +389,15 @@ clusters show a thin divider so each box is clearly its own; a merged
 cluster spanning a gap keeps the gap's context rows (and their "⋯ N lines"
 fold) inside its bar.
 
+Splitting where a join is removes the join, and joining where a cut is
+removes the cut (Model, "Undo, not stacking").
+
 In the file header, a **reset** button (Advanced on, custom layout only)
 returns the file to the default layout. Resetting writes `cuts: null`; no
-mark changes.
+mark changes. (Owner, 2026-11-29: first "Reset is unnecessary", then "Let's
+keep the reset file option (on advanced)".)
 
-A divider cut by an agent shows a small sparkle with the agent's name in its
-tooltip (principle 1: the AI's decision is visible and editable).
+Dividers look the same whoever made them (Model, "Authorship").
 
 ### Phone
 
@@ -426,13 +446,14 @@ any time, not only while holding a question; no setting needed):
 - **`clusters`**: per changed file of the latest head, its clusters:
   an id, its rows in display order (as inclusive old and new line
   ranges), changed line counts, reviewed and crossed lines, and whether the
-  layout is default, the reviewer's, or an agent's.
+  file's layout is default or custom.
 - **`split`**: a file `path` and two rows, `from` and `to` (each a side,
   `LEFT` or `RIGHT`, and a line): the rows from one to the other in display
   order become one cluster (the bar's scissors). Refused with a reason
   when a row isn't a changed line or `to` comes before `from`.
 - **`merge`**: a `path` and the ids of two or more adjacent clusters (no
-  gaps in the run; refused with the missing ids otherwise).
+  gaps in the run; refused with the missing ids otherwise). Merging across
+  a stored cut removes it, as in the UI.
 - **`reset`**: a `path`, back to the default layout.
 
 Each write returns the file's clusters after it, is stored `by: "ai"` with
