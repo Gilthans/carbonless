@@ -2,7 +2,7 @@ import DOMPurify from "dompurify";
 import { Lexer, type Links, Marked, Parser } from "marked";
 import { type MdBlock, parseable } from "../../../../shared/markdownBlocks";
 import { safeHref } from "../../../ui";
-import { hasUnseen, looksOf } from "./visibleText";
+import { CHANGE_CONTROL, hasUnseen, looksOf } from "./visibleText";
 import {
 	DEL_CLOSE,
 	DEL_OPEN,
@@ -330,6 +330,34 @@ function localPlaceholder(
  */
 const IMAGE_TOKEN = "crb-image:";
 
+/** An image still loading: a skeleton in its place (markdownView.css). */
+const PENDING_CLASS = "md-img-pending";
+
+/** `img` loading: a skeleton, busy, until `imageSettled` (MarkdownView). */
+function markPending(img: HTMLImageElement) {
+	img.classList.add(PENDING_CLASS);
+	img.setAttribute("aria-busy", "true");
+}
+
+/** An image that loaded (or failed): its skeleton goes. */
+export function imageSettled(img: HTMLImageElement) {
+	img.classList.remove(PENDING_CLASS);
+	if (!img.getAttribute("class")) img.removeAttribute("class");
+	img.removeAttribute("aria-busy");
+}
+
+/**
+ * The images under `root` already loaded (a cached one, a block drawn
+ * anew): their skeletons go. One still loading settles on its load event.
+ */
+export function settleLoaded(root: Element) {
+	for (const img of root.querySelectorAll<HTMLImageElement>(
+		`img.${PENDING_CLASS}`,
+	)) {
+		if (img.complete && img.naturalWidth > 0) imageSettled(img);
+	}
+}
+
 /** A loaded image's path as written (placeImage). */
 const PATH_ATTR = "data-md-path";
 
@@ -343,6 +371,11 @@ export function stillImage(img: HTMLImageElement, why: string): boolean {
 	const path = img.getAttribute(PATH_ATTR);
 	if (path === null) return false;
 	const alt = (img.getAttribute("alt") ?? "").trim();
+	// Nothing loaded to show the change of: its control goes too.
+	const next = img.nextElementSibling;
+	if (next?.matches(CHANGE_CONTROL)) {
+		next.remove();
+	}
 	img.replaceWith(localPlaceholder(img.ownerDocument, path, alt, why));
 	return true;
 }
@@ -359,6 +392,7 @@ export function loadRemoteImage(button: Element, url: string): void {
 	img.setAttribute("referrerpolicy", "no-referrer");
 	img.alt = button.querySelector(".md-image-alt")?.textContent ?? "";
 	img.setAttribute(PATH_ATTR, url);
+	markPending(img);
 	img.src = url;
 	button.replaceWith(img);
 }
@@ -382,6 +416,7 @@ function placeImage(
 		// Its path as written, for the still it becomes if it fails to
 		// load (`stillImage`). Set after DOMPurify: content can't forge it.
 		img.setAttribute(PATH_ATTR, raw.trim());
+		markPending(img);
 		if (change !== null) img.after(changeButton(doc, change));
 	} else if (src !== null) {
 		img.replaceWith(localPlaceholder(doc, raw.trim(), alt));
@@ -508,6 +543,8 @@ export interface MergedOptions extends RenderOptions {
 	 * blob. `image` when unset.
 	 */
 	oldImage?: (src: string) => string | null;
+	/** The old side's `imageChange` (its srcs may name a renamed image's old path). `imageChange` when unset. */
+	oldImageChange?: (src: string) => number | null;
 	/** The file's reference definitions (`[a]: url`), as `renderBlocks` resolves them. */
 	links?: Links;
 	/**
@@ -688,13 +725,36 @@ function resolveImages(
 		const old =
 			only === undefined ? img.closest("del.md-del") !== null : only === "old";
 		const resolve = old ? (opts.oldImage ?? opts.image) : opts.image;
+		const change = old
+			? (opts.oldImageChange ?? opts.imageChange)
+			: opts.imageChange;
 		placeImage(
 			img,
 			raws.get(src) ?? src,
 			src,
 			resolve(src),
-			opts.imageChange?.(src) ?? null,
+			change?.(src) ?? null,
 		);
+	}
+	// The merged block shows both copies; a side's own render keeps one.
+	if (only === undefined) oneControlPerFile(body);
+}
+
+/**
+ * One change control per changed file in a merged block (its removed and
+ * added copies both name it): the added side's, else the first.
+ */
+function oneControlPerFile(body: HTMLElement) {
+	const byFile = new Map<string, Element[]>();
+	for (const b of body.querySelectorAll(CHANGE_CONTROL)) {
+		const key = b.getAttribute(IMAGE_CHANGE_ATTR) ?? "";
+		byFile.set(key, [...(byFile.get(key) ?? []), b]);
+	}
+	for (const buttons of byFile.values()) {
+		if (buttons.length < 2) continue;
+		const keep =
+			buttons.find((b) => b.closest("del.md-del") === null) ?? buttons[0];
+		for (const b of buttons) if (b !== keep) b.remove();
 	}
 }
 
@@ -1131,19 +1191,28 @@ function marksHidden(body: HTMLElement): boolean {
 }
 
 /** Attributes the renderer sets the same way on both sides, or per side (an image's URL). */
-const OWN_ATTRS = new Set(["class", "src", "target", "rel", "referrerpolicy"]);
+const OWN_ATTRS = new Set([
+	"class",
+	"src",
+	"target",
+	"rel",
+	"referrerpolicy",
+	"aria-busy",
+]);
 
 /** A mark's elements: each one's tag, look and content-given attributes. */
 function elementsOf(m: Element) {
-	return [...m.querySelectorAll("*")].map((el) => ({
-		tag: el.nodeName,
-		look: looksOf(el),
-		attrs: [...el.attributes]
-			.filter((a) => !OWN_ATTRS.has(a.name))
-			.map((a) => `${a.name}=${a.value}`)
-			.sort()
-			.join(" "),
-	}));
+	return [...m.querySelectorAll("*")]
+		.filter((el) => el.closest(CHANGE_CONTROL) === null)
+		.map((el) => ({
+			tag: el.nodeName,
+			look: looksOf(el),
+			attrs: [...el.attributes]
+				.filter((a) => !OWN_ATTRS.has(a.name))
+				.map((a) => `${a.name}=${a.value}`)
+				.sort()
+				.join(" "),
+		}));
 }
 
 const isContinuation = (b: MdBlock, own: readonly string[]) =>
@@ -1170,7 +1239,10 @@ export function renderPair(
 	oi: number,
 	nu: SideBlocks,
 	ni: number,
-	opts: Pick<MergedOptions, "image" | "oldImage" | "imageChange">,
+	opts: Pick<
+		MergedOptions,
+		"image" | "oldImage" | "imageChange" | "oldImageChange"
+	>,
 ): PairHtml | null {
 	const ob = old.blocks[oi];
 	const nb = nu.blocks[ni];
@@ -1207,6 +1279,7 @@ export function renderPair(
 			sources: { old: uo.lines.join("\n"), new: un.lines.join("\n") },
 			...(opts.oldImage ? { oldImage: opts.oldImage } : {}),
 			...(opts.imageChange ? { imageChange: opts.imageChange } : {}),
+			...(opts.oldImageChange ? { oldImageChange: opts.oldImageChange } : {}),
 			links: { ...old.links, ...nu.links },
 			...(header === undefined ? {} : { header }),
 		};

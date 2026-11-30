@@ -406,24 +406,28 @@ test("images load only from the review's own commits; a remote one on a click, h
 	);
 });
 
-test("in-repo images show at the file's revision, changed or not; a changed one's control shows its change in this PR; full diff and since view (CAR-268)", async ({
+test("in-repo images show at the file's revision, changed or not, a skeleton while they load; a changed one's control shows its change in this PR, and in the since view what changed since; full diff and since view, desktop and phone (CAR-268)", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
 	const DOC = (title: string) =>
-		`# ${title}\n\n![Unchanged](img/unchanged.png)\n\n![Changed](img/changed.png)\n`;
+		`# ${title}\n\n![Unchanged](img/unchanged.png)\n\n![Changed](img/changed.png)\n\n![Kept](img/kept.png)\n`;
 	const p = await pr({
 		base: { [README]: "# Guide\n" },
 		baseBinary: {
 			"img/unchanged.png": pngImage(30, 20, BLUE),
 			"img/changed.png": pngImage(40, 20, RED),
+			"img/kept.png": pngImage(50, 20, RED),
 		},
 		files: [
 			{
 				message: "images",
 				files: { [README]: DOC("Guide") },
-				binary: { "img/changed.png": pngImage(40, 20, GREEN) },
+				binary: {
+					"img/changed.png": pngImage(40, 20, GREEN),
+					"img/kept.png": pngImage(50, 20, GREEN),
+				},
 			},
 		],
 	});
@@ -431,54 +435,137 @@ test("in-repo images show at the file's revision, changed or not; a changed one'
 	const origin = new URL(s.url).origin;
 	const natural = (img: Locator) =>
 		img.evaluate((i) => (i as HTMLImageElement).naturalWidth);
-	const check = async (section: Locator, from: boolean) => {
+	const fromOf = (src: string) => new URL(src, origin).searchParams.get("from");
+	const sidesOf = (dialog: Locator) =>
+		dialog
+			.locator("img")
+			.evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src") ?? ""));
+	const noSideScroll = () =>
+		page.evaluate(
+			() =>
+				document.documentElement.scrollWidth <=
+				document.documentElement.clientWidth,
+		);
+	const tapSize = async (el: Locator) => {
+		const box = await el.boundingBox();
+		expect(box?.width).toBeGreaterThanOrEqual(40);
+		expect(box?.height).toBeGreaterThanOrEqual(40);
+	};
+	const openChange = async (doc: Locator, alt: string) => {
+		const control = doc
+			.locator(`img[alt="${alt}"] + button.md-image-change`)
+			.first();
+		await expect(control).toHaveAccessibleName("Show this image's change");
+		await tapSize(control);
+		await control.click();
+		return control;
+	};
+	const check = async (section: Locator, since: boolean) => {
 		const doc = section.getByTestId("md-doc");
-		const unchanged = doc.locator('img[alt="Unchanged"]');
-		const changed = doc.locator('img[alt="Changed"]');
+		const unchanged = doc.locator('img[alt="Unchanged"]').first();
+		const changed = doc.locator('img[alt="Changed"]').first();
 		// The image the PR didn't change: by its path, at the head, loaded.
 		const src = new URL((await unchanged.getAttribute("src")) ?? "", origin);
 		expect(src.pathname).toMatch(/\/tree\/blob$/);
 		expect(src.searchParams.get("path")).toBe("img/unchanged.png");
 		expect(src.searchParams.has("from")).toBe(false);
 		await expect.poll(() => natural(unchanged)).toBe(30);
+		await expect(unchanged).not.toHaveAttribute("aria-busy", "true");
 		// The changed one: its file at the revision, not its change.
 		expect(
 			new URL((await changed.getAttribute("src")) ?? "", origin).pathname,
 		).toMatch(/\/files\/\d+\/blob$/);
 		await expect.poll(() => natural(changed)).toBe(40);
 		await expect(page.getByTestId("md-image-change")).toHaveCount(0);
-		const controls = doc.getByRole("button", {
-			name: "Show this image's change",
-		});
-		await expect(controls).toHaveCount(1);
-		await controls.click();
+		// One control per changed image (the unchanged one has none).
+		await expect(
+			doc.locator('img[alt="Unchanged"] + button.md-image-change'),
+		).toHaveCount(0);
+
+		// The changed image: the PR's change (base to head) first.
+		const control = await openChange(doc, "Changed");
 		const dialog = page.getByRole("dialog", { name: "img/changed.png" });
 		await expect(dialog).toBeVisible();
 		const view = dialog.getByTestId("image-view");
-		// Before and after (the since view's, from its patch set), on one stage.
 		await expect(view).toHaveAttribute("data-image-state", "compare");
-		const sides = await dialog
-			.locator("img")
-			.evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src") ?? ""));
-		for (const side of sides) {
-			expect(new URL(side, origin).searchParams.has("from")).toBe(from);
+		for (const side of await sidesOf(dialog)) expect(fromOf(side)).toBeNull();
+		expect(await noSideScroll()).toBe(true);
+		await tapSize(dialog.getByRole("button", { name: "Close" }));
+		if (since) {
+			// Changed since PS1 too: that change on request.
+			const scope = dialog.getByTestId("md-image-scope");
+			const sinceButton = scope.getByRole("button", { name: "Since PS1" });
+			await expect(sinceButton).toBeVisible();
+			await tapSize(sinceButton);
+			await sinceButton.click();
+			await expect(view).toHaveAttribute("data-image-state", "compare");
+			await expect
+				.poll(async () => (await sidesOf(dialog)).map(fromOf))
+				.toEqual(["1", "1"]);
+		} else {
+			await expect(dialog.getByTestId("md-image-scope")).toHaveCount(0);
 		}
 		await page.keyboard.press("Escape");
 		await expect(dialog).toHaveCount(0);
-		await expect(controls).toBeFocused();
+		await expect(control).toBeFocused();
+
+		if (since) {
+			// Unchanged since PS1: the PR's change only, no second choice.
+			await openChange(doc, "Kept");
+			const kept = page.getByRole("dialog", { name: "img/kept.png" });
+			await expect(
+				kept.getByRole("img", { name: "Unchanged since PS1" }),
+			).toBeVisible();
+			await expect(kept.getByRole("button", { name: "Since PS1" })).toHaveCount(
+				0,
+			);
+			await expect(kept.getByTestId("image-view")).toHaveAttribute(
+				"data-image-state",
+				"compare",
+			);
+			for (const side of await sidesOf(kept)) expect(fromOf(side)).toBeNull();
+			await kept.getByRole("button", { name: "Close" }).click();
+			await expect(kept).toHaveCount(0);
+		}
 	};
 
+	// A document image still loading: a busy skeleton in its place, never
+	// a blank or a "Not loaded" placeholder (principle 8).
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/tree/blob?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
 	await openFiles(page, s.url);
-	await check(await openRendered(page), false);
+	const section = await openRendered(page);
+	const doc = section.getByTestId("md-doc");
+	await expectLoadingThen({
+		loading: doc.locator('img[alt="Unchanged"][aria-busy="true"]'),
+		empty: [doc.locator(".md-local-image")],
+		release: async () => {
+			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+			await expect(
+				doc.locator('img[alt="Unchanged"].md-img-pending'),
+			).toBeVisible();
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: doc.locator('img[alt="Unchanged"]:not([aria-busy])'),
+	});
+	await check(section, false);
 
-	// The since view: the same images, the same control.
-	const section = fileSection(page, README);
+	// The since view: PS2 changes the "Changed" image again, not "Kept".
 	await marksReady(page, section);
 	await section
 		.getByRole("button", { name: "Mark remaining reviewed" })
 		.click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	p.moveHead({ message: "retitle", files: { [README]: DOC("Guide, again") } });
+	p.moveHead({
+		message: "retitle, recolour",
+		files: { [README]: DOC("Guide, again") },
+		binary: { "img/changed.png": pngImage(40, 20, BLUE) },
+	});
 	await page.reload();
 	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
 		"data-state",

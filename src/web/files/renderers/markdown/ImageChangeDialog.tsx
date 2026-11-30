@@ -1,5 +1,8 @@
 import { GitCompareIcon, XIcon } from "@primer/octicons-react";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { blobUrl } from "../../../api";
+import { SpinnerIcon } from "../../../Spinner";
 import { Tooltip, TooltipLayer } from "../../../Tooltip";
 import { ImageParts, type ImageState, ViewBox } from "../image/ImageView";
 import type { ImageFile } from "./images";
@@ -8,11 +11,19 @@ import type { ImageFile } from "./images";
  * A changed image's change in this PR (CAR-268), opened from the control
  * beside it in a rendered Markdown file: the image view's own parts
  * (ImageParts: before and after on one stage with the slider or fade, side
- * by side when the diff is; an added or deleted one alone) for that file,
- * in the full diff's or the since view's sides (`from`). Never the
- * default: the document shows each image at its revision. A modal dialog;
- * Escape, the backdrop and ✕ close it, focus going back to the control.
- * It only shows: nothing here marks anything.
+ * by side when the diff is; an added or deleted one alone) for that file.
+ * Never the default: the document shows each image at its revision.
+ *
+ * It opens on the PR's change, base to head, in both views (the owner:
+ * "an option to load a specific image change in this PR"). In the since
+ * view, when the image also changed since the compared patch set, "Since
+ * PS n" offers that change too (the interdiff's sides); when it didn't,
+ * that choice is off ("Unchanged since PS n"), so two identical pictures
+ * never show as a change. Whether it changed is read from the blob
+ * route's ETags (the blob ids) of the interdiff's two sides.
+ *
+ * A modal dialog; Escape, the backdrop and ✕ close it, focus going back
+ * to the control. It only shows: nothing here marks anything.
  */
 export function ImageChangeDialog(props: {
 	file: ImageFile;
@@ -29,7 +40,9 @@ export function ImageChangeDialog(props: {
 		setLayer(el);
 	}, []);
 	const [state, setState] = useState<ImageState>();
+	const [since, setSince] = useState(false);
 	const titleId = useId();
+	const { from } = props;
 	useEffect(() => {
 		const d = dialog.current;
 		if (!d) return;
@@ -73,6 +86,15 @@ export function ImageChangeDialog(props: {
 					>
 						{file.path}
 					</h2>
+					{from !== undefined && (
+						<SinceChoice
+							file={file}
+							revision={props.revision}
+							from={from}
+							since={since}
+							onSince={setSince}
+						/>
+					)}
 					<Tooltip content="Close" describe={false}>
 						{(trigger) => (
 							<button
@@ -92,9 +114,11 @@ export function ImageChangeDialog(props: {
 						image={state}
 						top={
 							<ImageParts
+								// Each scope its own sides from the start.
+								key={since ? "since" : "pr"}
 								file={file}
 								revision={props.revision}
-								{...(props.from === undefined ? {} : { from: props.from })}
+								{...(since && from !== undefined ? { from } : {})}
 								sideBySide={props.sideBySide}
 								onState={setState}
 							/>
@@ -104,5 +128,112 @@ export function ImageChangeDialog(props: {
 				</div>
 			</TooltipLayer.Provider>
 		</dialog>
+	);
+}
+
+/** Whether the image changed since patch set `from`: its interdiff's sides differ. */
+type SinceChange = "changed" | "unchanged";
+
+/**
+ * The interdiff's two sides of `index` compared by their blob ids (the
+ * blob route's ETag, HEAD: no bytes). A side the patch set or the head
+ * lacks (404) differs from one it has; both lacking is unchanged. Anything
+ * else (an error, no ETag) reads as changed: the choice stays offered.
+ */
+async function sinceChange(
+	revision: string,
+	index: number,
+	from: number,
+): Promise<SinceChange> {
+	const side = async (s: "old" | "new") => {
+		const res = await fetch(blobUrl(revision, index, s, from), {
+			method: "HEAD",
+		});
+		if (res.status === 404) return "none";
+		return res.ok ? (res.headers.get("etag") ?? null) : null;
+	};
+	const [old, now] = await Promise.all([side("old"), side("new")]);
+	return old !== null && old === now ? "unchanged" : "changed";
+}
+
+/**
+ * The dialog's two scopes in the since view: This PR (base to head, the
+ * default) and Since PS n, offered only when the image changed since. One
+ * slot of a fixed width: while the answer is pending a spinner lies over
+ * it (nothing moves), then the choice, or a still "unchanged" mark.
+ */
+function SinceChoice(props: {
+	file: ImageFile;
+	revision: string;
+	from: number;
+	since: boolean;
+	onSince: (since: boolean) => void;
+}) {
+	const { file, revision, from } = props;
+	const change = useQuery({
+		queryKey: ["md-image-since", revision, file.index, from],
+		queryFn: () => sinceChange(revision, file.index, from),
+		retry: false,
+		staleTime: Number.POSITIVE_INFINITY,
+	});
+	const label = `Since PS${from}`;
+	const segment =
+		"relative flex h-10 shrink-0 items-center justify-center rounded-md px-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-accent";
+	const on = "bg-pressed text-ink";
+	const off = "text-muted hover:bg-overlay hover:text-ink";
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: a toggle pair in the dialog's header, not a form's fieldset.
+		<div
+			role="group"
+			aria-label="Which change"
+			data-testid="md-image-scope"
+			className="flex shrink-0 items-center gap-0.5"
+		>
+			<button
+				type="button"
+				aria-pressed={!props.since}
+				onClick={() => props.onSince(false)}
+				className={`${segment} ${props.since ? off : on}`}
+			>
+				This PR
+			</button>
+			{change.isPending ? (
+				<span
+					role="status"
+					aria-label={`Checking ${label}`}
+					aria-busy="true"
+					data-testid="md-image-since-pending"
+					className={`${segment} text-muted`}
+				>
+					<span className="invisible">{label}</span>
+					<SpinnerIcon className="absolute" />
+				</span>
+			) : change.data === "unchanged" ? (
+				<Tooltip content={`Unchanged since PS${from}`} describe={false}>
+					{(trigger) => (
+						<span
+							{...trigger}
+							role="img"
+							aria-label={`Unchanged since PS${from}`}
+							data-testid="md-image-since-unchanged"
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+							tabIndex={0}
+							className={`${segment} text-faint line-through`}
+						>
+							{label}
+						</span>
+					)}
+				</Tooltip>
+			) : (
+				<button
+					type="button"
+					aria-pressed={props.since}
+					onClick={() => props.onSince(true)}
+					className={`${segment} ${props.since ? on : off}`}
+				>
+					{label}
+				</button>
+			)}
+		</div>
 	);
 }

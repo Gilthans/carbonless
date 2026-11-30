@@ -323,6 +323,20 @@ const rowByKey = (root: HTMLElement, key: string) =>
 const keyOfUnit = (root: HTMLElement, unit: string) =>
 	rowOf(root, unit)?.getAttribute("data-row");
 
+/** The blob route's sides an image dialog shows: file, side and `from`, sorted. */
+const sidesOf = (dialog: HTMLElement) =>
+	[...dialog.querySelectorAll("img")]
+		.map((i) => {
+			const url = new URL(i.getAttribute("src") ?? "", "http://test");
+			return {
+				index: /\/files\/(\d+)\/blob$/.exec(url.pathname)?.[1],
+				side: url.searchParams.get("side") ?? undefined,
+				from: url.searchParams.get("from") ?? undefined,
+			};
+		})
+		.sort((a, b) => String(a.side).localeCompare(String(b.side)));
+const params = (src: string | null | undefined) =>
+	Object.fromEntries(new URL(src ?? "", "http://test").searchParams);
 const doc = async () => {
 	await screen.findByTestId("md-doc");
 	return screen.getByTestId("md-doc");
@@ -819,8 +833,6 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 		"The export dialog is new in this release.",
 	];
 	const imgEdit: Edit[] = [{ key: "img", old: [3, 4], new: [3, 4] }];
-	const params = (src: string | null | undefined) =>
-		Object.fromEntries(new URL(src ?? "", "http://test").searchParams);
 
 	it.each([
 		["full diff", undefined],
@@ -1030,25 +1042,140 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 			expect(
 				within(dialog).getByRole("heading", { name: "md/img/departures.png" }),
 			).toBeInTheDocument();
-			// The image view's sides of that file (before and after), the
-			// since view's with `from`.
-			const srcs = [...dialog.querySelectorAll("img")].map(
-				(i) => i.getAttribute("src") ?? "",
-			);
-			expect(srcs.map((src) => params(src).side).sort()).toEqual([
-				"new",
-				"old",
+			// The PR's change, base to head, in both views: never the
+			// interdiff's unless asked (the owner, 2026-11-30).
+			expect(sidesOf(dialog)).toEqual([
+				{ index: "1", side: "new", from: undefined },
+				{ index: "1", side: "old", from: undefined },
 			]);
-			for (const src of srcs) {
-				expect(src).toContain("/files/1/blob");
-				expect(params(src).from).toBe(
-					from === undefined ? undefined : String(from),
-				);
-			}
 			fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
 			expect(screen.queryByTestId("md-image-change")).toBeNull();
 		},
 	);
+});
+
+describe("MarkdownView: a changed image's change in the since view (CAR-268)", () => {
+	const image = (index: number, path: string) => ({
+		index,
+		path: `md/${path}`,
+		status: "modified" as const,
+		binary: true,
+		submodule: false,
+	});
+	const FILES: ImageFile[] = [image(1, "img/departures.png")];
+	const LINES = ["Intro.", "", "![Departures](img/departures.png)", ""];
+	const NEWL = ["Intro, again.", "", "![Departures](img/departures.png)", ""];
+	/**
+	 * The interdiff's sides answered with these ETags (null: 404), each
+	 * HEAD held until `release` when `hold`; anything else as `serve`.
+	 */
+	const blobHeads = (
+		etags: { old: string | null; new: string | null },
+		hold = false,
+	) => {
+		const inner = globalThis.fetch;
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		if (!hold) release();
+		const heads: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input), "http://test");
+				if (init?.method === "HEAD" && url.pathname.endsWith("/blob")) {
+					heads.push(String(input));
+					await held;
+					const etag =
+						url.searchParams.get("side") === "old" ? etags.old : etags.new;
+					return etag === null
+						? new Response(null, { status: 404 })
+						: new Response(null, { headers: { etag: `"${etag}"` } });
+				}
+				return inner(input, init);
+			}),
+		);
+		return { heads, release: () => release() };
+	};
+	/** Opens the dialog, the HEADs answered with `etags` (blobHeads). */
+	const open = async (
+		etags: { old: string | null; new: string | null },
+		hold = false,
+	) => {
+		show(
+			docFixture(LINES, NEWL, [{ key: "t", old: [1, 2], new: [1, 2] }], {
+				path: "md/images.md",
+				since: true,
+			}),
+			{ files: FILES, from: 1 },
+		);
+		const root = await doc();
+		// After show: its own fetch stub answers everything else.
+		const probe = blobHeads(etags, hold);
+		const control = root.querySelector<HTMLElement>("button.md-image-change");
+		expect(control).not.toBeNull();
+		fireEvent.click(control as HTMLElement);
+		return { probe, dialog: await screen.findByTestId("md-image-change") };
+	};
+
+	it("changed since PS1 too: This PR first, then Since PS1 offers the interdiff's sides", async () => {
+		const { probe, dialog } = await open({ old: "a", new: "b" });
+		expect(sidesOf(dialog).every((s) => s.from === undefined)).toBe(true);
+		const scope = within(dialog).getByTestId("md-image-scope");
+		expect(
+			within(scope).getByRole("button", { name: "This PR" }),
+		).toHaveAttribute("aria-pressed", "true");
+		const since = await within(scope).findByRole("button", {
+			name: "Since PS1",
+		});
+		// The probe compared the interdiff's two sides, by HEAD.
+		expect(probe.heads.map((u) => params(u).side).sort()).toEqual([
+			"new",
+			"old",
+		]);
+		expect(probe.heads.every((u) => params(u).from === "1")).toBe(true);
+		fireEvent.click(since);
+		expect(since).toHaveAttribute("aria-pressed", "true");
+		await waitFor(() =>
+			expect(sidesOf(dialog).every((s) => s.from === "1")).toBe(true),
+		);
+		fireEvent.click(within(scope).getByRole("button", { name: "This PR" }));
+		await waitFor(() =>
+			expect(sidesOf(dialog).every((s) => s.from === undefined)).toBe(true),
+		);
+	});
+
+	it("unchanged since PS1: no second choice, never two identical pictures; a spinner in its slot until the answer", async () => {
+		const { probe, dialog } = await open({ old: "same", new: "same" }, true);
+		const scope = within(dialog).getByTestId("md-image-scope");
+		// Pending: a busy spinner in the slot, no choice and no "unchanged" yet.
+		const pending = await within(scope).findByTestId("md-image-since-pending");
+		expect(pending).toHaveAttribute("aria-busy", "true");
+		expect(
+			within(scope).queryByRole("button", { name: "Since PS1" }),
+		).toBeNull();
+		expect(within(scope).queryByTestId("md-image-since-unchanged")).toBeNull();
+		probe.release();
+		const unchanged = await within(scope).findByTestId(
+			"md-image-since-unchanged",
+		);
+		expect(unchanged).toHaveAccessibleName("Unchanged since PS1");
+		expect(
+			within(scope).queryByRole("button", { name: "Since PS1" }),
+		).toBeNull();
+		expect(within(scope).queryByTestId("md-image-since-pending")).toBeNull();
+		// The PR's change stays on show.
+		expect(sidesOf(dialog).every((s) => s.from === undefined)).toBe(true);
+	});
+
+	it("added since PS1 (no old side at the patch set): the choice is offered", async () => {
+		const { dialog } = await open({ old: null, new: "b" });
+		await within(within(dialog).getByTestId("md-image-scope")).findByRole(
+			"button",
+			{ name: "Since PS1" },
+		);
+	});
 });
 
 describe("MarkdownView, since view", () => {

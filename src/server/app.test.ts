@@ -9,7 +9,7 @@ import {
 import { request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFakeAcp, writeAcpScenario } from "../../test/fake-acp/scenario";
@@ -4961,6 +4961,12 @@ describe("blob route", () => {
 
 describe("tree route (CAR-268)", () => {
 	const TOKEN = "0123456789abcdef0123456789abcdef";
+	/** An image outside every repo, a symlink's target: never served. */
+	const OUTSIDE = join(
+		tmpdir(),
+		`crb-tree-outside-${process.pid}-${Date.now()}`,
+		"target.png",
+	);
 	const png = (n: number) =>
 		Buffer.concat([
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, n]),
@@ -4986,6 +4992,13 @@ describe("tree route (CAR-268)", () => {
 				},
 				files: { "docs/still.svg": SVG, "docs/notes.txt": "notes\n" },
 				submodule: { "mod.png": "1".repeat(40) },
+				// Symlinks are tree entries, never followed (CAR-268 review).
+				symlink: {
+					"docs/alias.png": "still.png",
+					"docs/outside.png": OUTSIDE,
+					linkdir: "docs",
+					up: "..",
+				},
 			},
 			pr: {
 				delete: ["gone.png"],
@@ -5140,6 +5153,69 @@ describe("tree route (CAR-268)", () => {
 		}
 		// The directory's own file is served.
 		expect((await tree("dir.png/inner.png")).statusCode).toBe(200);
+	});
+
+	it("a file symlink is never followed: it serves its link text, in the repo or out of it", async () => {
+		mkdirSync(dirname(OUTSIDE), { recursive: true });
+		writeFileSync(OUTSIDE, png(9));
+		try {
+			// In the repo: still.png's bytes would be png(1).
+			const alias = await tree("docs/alias.png");
+			expect(alias.statusCode, alias.body).toBe(200);
+			expect(alias.rawPayload.toString("utf8")).toBe("still.png");
+			// Outside the repo, by an absolute path: its text, never its bytes.
+			const outside = await tree("docs/outside.png");
+			expect(outside.statusCode, outside.body).toBe(200);
+			expect(outside.rawPayload.toString("utf8")).toBe(OUTSIDE);
+		} finally {
+			rmSync(dirname(OUTSIDE), { recursive: true, force: true });
+		}
+	});
+
+	it("a directory symlink is never followed: a path through it is no entry (404)", async () => {
+		// Followed, linkdir/still.png would be docs/still.png's png(1).
+		for (const path of ["linkdir/still.png", "up/docs/still.png"]) {
+			const res = await tree(path);
+			expect(res.statusCode, path).toBe(404);
+		}
+	});
+
+	it("a percent-encoded climb is decoded before the check; a ':' in the path is part of the path, never another commit", async () => {
+		const stat = vi.spyOn(Session.prototype, "treeBlob");
+		try {
+			for (const raw of [
+				"%2e%2e%2fpic.png",
+				"docs%2F%2E%2E%2Fpic.png",
+				"%2Fpic.png",
+			]) {
+				const res = await inject(`/tree/blob?revision=${revision}&path=${raw}`);
+				expect(res.statusCode, raw).toBe(400);
+			}
+			expect(stat).not.toHaveBeenCalled();
+		} finally {
+			stat.mockRestore();
+		}
+		// The base's pic.png is png(4): `<base>:pic.png` as a path is a
+		// missing name in the head's tree, never the base's file.
+		for (const path of [`${pr.mergeBase}:pic.png`, "a:b.png", ":pic.png"]) {
+			const res = await tree(path);
+			expect(res.statusCode, path).toBe(404);
+		}
+	});
+
+	it("with an access key, the route answers 401 without the cookie", async () => {
+		const keyed = await buildApp(registry, { accessKey: "k3y" });
+		try {
+			const url = `/api/r/${id}/tree/blob?revision=${revision}&path=docs/still.png`;
+			const refused = await keyed.inject({ url });
+			expect(refused.statusCode).toBe(401);
+			expect(refused.headers["x-content-type-options"]).toBe("nosniff");
+			const res = await keyed.inject({ url, cookies: { crb_key: "k3y" } });
+			expect(res.statusCode).toBe(200);
+			expect(res.rawPayload.equals(png(1))).toBe(true);
+		} finally {
+			await keyed.close();
+		}
 	});
 
 	it("never reads a commit the request names: only the snapshot's head, or a patch set's", async () => {

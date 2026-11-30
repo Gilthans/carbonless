@@ -309,15 +309,28 @@ changed image files loads through the blob route at the same revision, by
 the file's index (CAR-38's `blobUrl`); any other through the tree route
 (below), by its repo path: the new side at the head, the full diff's old
 side too (a file the PR didn't change is the same at the merge base), the
-since view's old side at the compared patch set's head. A relative image
-it can't load (above the repo root, not an image extension, a side its
+since view's old side at the compared patch set's head (not the
+interdiff's virtual rebase: for an image only the base changed between
+patch sets, a changed block's old image is that patch set's; its text
+lines stay to read, so nothing hides). The full diff's old side reads
+the base's names: its srcs resolve against the Markdown file's old path
+(a moved file), and a renamed image is found by its old path. While an
+image loads it is a skeleton in its own place (busy), never a blank. A
+relative image it can't load (above the repo root, not an image extension, a side its
 file lacks, an LFS pointer, a submodule) shows as a still placeholder (its
 icon, alt and path, "Not loaded"). A changed image has a change control
 beside it (an icon button, "Show this image's change"): by default the
 image shows at the revision, never its change; the control opens the
 image view's own parts for that file in a dialog (before and after on one
 stage with the slider or fade, side by side when the diff is; an added or
-deleted one alone), the full diff's sides, or the since view's. The owner
+deleted one alone). It opens on the PR's change, base to head, in both
+views. In the since view, when the image also changed since the compared
+patch set, "Since PS n" offers the interdiff's sides as a second choice;
+when it didn't (its interdiff sides are the same blob, read from the blob
+route's ETags), there is no second choice ("Unchanged since PS n"), so
+two identical pictures never show as a change. One control per image: a
+merged block's removed and added copies of the same file share the added
+one's, and an image that fails to load loses its control. The owner
 (2026-11-30): "it should also include an option to load a specific image
 change in this PR, though it shouldn't do it be default". Remote images are not loaded by default (a
 placeholder showing the URL, click to load, http(s) only) because loading
@@ -348,8 +361,12 @@ tested by a refusal that fails without it):
 - `<oid>:<path>` is built from the checked oid and the checked path and
   goes to `git cat-file`'s stdin, never argv; only a blob of that tree is
   served (a missing path, a directory, a submodule's gitlink: 404). Git
-  reads the commit's tree, never the disk: a symlink's entry is its link
-  text, never followed;
+  reads the commit's tree, never the disk, and never follows a symlink: a
+  file symlink serves its link text (in the repo or out of it), a path
+  through a directory symlink is no entry (404);
+- a `%2e`-encoded climb is decoded before the check (400); a `:` in the
+  path is part of the path, never another commit; the access key applies
+  (401 without it);
 - the blob route's answer: the size cap (413), a strong ETag and an
   immutable cache on a 200 or 304 only, nosniff, and an SVG's sandbox CSP.
 

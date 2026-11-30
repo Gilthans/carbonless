@@ -10,6 +10,7 @@ export type ImageFile = Pick<
 	FileSummary,
 	| "index"
 	| "path"
+	| "oldPath"
 	| "status"
 	| "binary"
 	| "lfs"
@@ -42,37 +43,67 @@ export function repoPathOf(src: string, mdPath: string): string | null {
 	return out.length ? out.join("/") : null;
 }
 
+/** Where one side of a Markdown file reads its images (`imageResolver`, `imageChange`). */
+export interface ImageSideOpts {
+	/** The Markdown file's path at the head. */
+	mdPath: string;
+	/** Its path on the old side when the PR moved it (`FileSummary.oldPath`). */
+	mdOldPath?: string;
+	files: readonly ImageFile[];
+	side: "old" | "new";
+	/** The since view's compared patch set (blobUrl's `from`). */
+	from?: number;
+}
+
+/**
+ * The repo path a src names on this side, and the review's changed file
+ * it is, if any. The full diff's old side is the base's: its srcs resolve
+ * against the Markdown file's old path and name a renamed image by its old
+ * path (the PR moved them; the base has them there). The new side, and the
+ * since view's old side (the compared patch set's, which already holds the
+ * PR's renames), go by the head's paths.
+ */
+function sideLookup(opts: ImageSideOpts): (src: string) => {
+	path: string | null;
+	file: ImageFile | undefined;
+} {
+	const base = opts.side === "old" && opts.from === undefined;
+	const mdPath = base ? (opts.mdOldPath ?? opts.mdPath) : opts.mdPath;
+	const byPath = new Map<string, ImageFile>();
+	for (const f of opts.files) {
+		byPath.set(base ? (f.oldPath ?? f.path) : f.path, f);
+	}
+	return (src) => {
+		const path = repoPathOf(src, mdPath);
+		return { path, file: path === null ? undefined : byPath.get(path) };
+	};
+}
+
 /**
  * The image resolver for one side of a Markdown file (renderBlocks'
- * `image`). A relative src resolves to a repo path (`repoPathOf`); one with
- * an image extension loads at the file's revision (CAR-268):
+ * `image`). A relative src resolves to a repo path (`sideLookup`); one
+ * with an image extension loads at the file's revision (CAR-268):
  *
  * - one of the review's changed files loads that file's side through the
  *   blob route, by its index (that route never reads a path); a side the
  *   file doesn't have, an LFS pointer or a submodule gets null;
  * - any other loads through the tree route, by its path: the new side at
- *   the head, the old side too in the full diff (a file the PR didn't
- *   change is the same at the merge base), the since view's old side at
- *   the compared patch set's head (`from`).
+ *   the head, the full diff's old side too (a file the PR didn't change is
+ *   the same at the merge base), the since view's old side at the compared
+ *   patch set's head (`from`).
  *
  * Anything else (above the repo root, not an image type) gets null, the
  * still placeholder, and loads nothing. In the since view (`from`) the old
  * side is the compared patch set's, so a file the base lacks may still
  * have one.
  */
-export function imageResolver(opts: {
-	mdPath: string;
-	files: readonly ImageFile[];
-	revision: string;
-	side: "old" | "new";
-	/** The since view's compared patch set (blobUrl's `from`). */
-	from?: number;
-}): (src: string) => string | null {
-	const byPath = new Map(opts.files.map((f) => [f.path, f]));
+export function imageResolver(
+	opts: ImageSideOpts & { revision: string },
+): (src: string) => string | null {
+	const lookup = sideLookup(opts);
 	return (src) => {
-		const path = repoPathOf(src, opts.mdPath);
+		const { path, file } = lookup(src);
 		if (path === null || !isImagePath(path)) return null;
-		const file = byPath.get(path);
 		if (!file) {
 			return treeBlobUrl(
 				opts.revision,
@@ -97,19 +128,17 @@ export function imageResolver(opts: {
 }
 
 /**
- * The review's changed image a relative src names, for its change control
- * (renderBlocks' `imageChange`, CAR-268): the file's index, or null for
- * any other image (not changed in the PR, the same bytes on both sides, an
- * LFS pointer, a submodule, above the repo root).
+ * The review's changed image a src names on this side, for its change
+ * control (renderBlocks' `imageChange`, CAR-268): the file's index, or
+ * null for any other image (not changed in the PR, the same bytes on both
+ * sides, an LFS pointer, a submodule, above the repo root).
  */
-export function imageChange(opts: {
-	mdPath: string;
-	files: readonly ImageFile[];
-}): (src: string) => number | null {
-	const byPath = new Map(opts.files.map((f) => [f.path, f]));
+export function imageChange(
+	opts: ImageSideOpts,
+): (src: string) => number | null {
+	const lookup = sideLookup(opts);
 	return (src) => {
-		const path = repoPathOf(src, opts.mdPath);
-		const file = path === null ? undefined : byPath.get(path);
+		const { file } = lookup(src);
 		if (!file || !isImagePath(file.path)) return null;
 		if (file.lfs || file.submodule || file.sameBlob) return null;
 		return file.index;

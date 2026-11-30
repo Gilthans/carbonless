@@ -115,14 +115,17 @@ import {
 } from "./markdownDoc";
 import {
 	IMAGE_CHANGE_ATTR,
+	imageSettled,
 	loadRemoteImage,
 	type PairHtml,
 	renderBlocks,
 	renderPair,
+	settleLoaded,
 	sideBlocks,
 	stillImage,
 } from "./renderBlocks";
 import { alignTables, syncTableScroll } from "./tableAlign";
+import { CHANGE_CONTROL } from "./visibleText";
 
 /**
  * The Rendered view of a Markdown file (CAR-167, spec "The Rendered
@@ -202,6 +205,7 @@ export function MarkdownView(props: {
 		(props.files ?? []).map((f) => [
 			f.index,
 			f.path,
+			f.oldPath ?? null,
 			f.status,
 			f.binary,
 			f.lfs ?? false,
@@ -234,9 +238,16 @@ export function MarkdownView(props: {
 			if (!sides) return "failed" as const;
 			const oldBlocks = blocksOf(sides.old);
 			const newBlocks = blocksOf(sides.new);
+			const where = (s: "old" | "new") => ({
+				mdPath: file.path,
+				...(file.oldPath === undefined ? {} : { mdOldPath: file.oldPath }),
+				files,
+				side: s,
+				...(from === undefined ? {} : { from }),
+			});
 			const side = (s: "old" | "new") =>
-				imageResolver({ mdPath: file.path, files, revision, side: s, from });
-			const change = imageChange({ mdPath: file.path, files });
+				imageResolver({ ...where(s), revision });
+			const change = (s: "old" | "new") => imageChange(where(s));
 			const oldSide = sideBlocks(sides.old, oldBlocks);
 			const newSide = sideBlocks(sides.new, newBlocks);
 			const pairs = new Map<string, PairHtml | null>();
@@ -246,11 +257,11 @@ export function MarkdownView(props: {
 				newBlocks,
 				oldHtml: renderBlocks(sides.old, oldBlocks, {
 					image: side("old"),
-					imageChange: change,
+					imageChange: change("old"),
 				}),
 				newHtml: renderBlocks(sides.new, newBlocks, {
 					image: side("new"),
-					imageChange: change,
+					imageChange: change("new"),
 				}),
 				pair: (o: number, n: number): PairHtml | null => {
 					const key = `${o}:${n}`;
@@ -260,7 +271,8 @@ export function MarkdownView(props: {
 							renderPair(oldSide, o, newSide, n, {
 								image: side("new"),
 								oldImage: side("old"),
-								imageChange: change,
+								imageChange: change("new"),
+								oldImageChange: change("old"),
 							}),
 						);
 					}
@@ -270,7 +282,16 @@ export function MarkdownView(props: {
 		} catch {
 			return "failed" as const;
 		}
-	}, [hunks.data, context.data, count, file.path, files, revision, from]);
+	}, [
+		hunks.data,
+		context.data,
+		count,
+		file.path,
+		file.oldPath,
+		files,
+		revision,
+		from,
+	]);
 	// The units on it (the clusters or the since pieces, with their marks)
 	// and where each sits: again on each mark, cheaply.
 	const model = useMemo(() => {
@@ -466,11 +487,22 @@ export function MarkdownView(props: {
 		const onError = (e: Event) => {
 			const img = e.target;
 			if (img instanceof HTMLImageElement) {
+				imageSettled(img);
 				stillImage(img, failedImageWhy(img.getAttribute("src") ?? "", from));
 			}
 		};
+		// A loaded image's skeleton goes (principle 8: a loading image is a
+		// skeleton in its place, never a blank); one already in, at once.
+		const onLoad = (e: Event) => {
+			if (e.target instanceof HTMLImageElement) imageSettled(e.target);
+		};
+		settleLoaded(el);
 		el.addEventListener("error", onError, true);
-		return () => el.removeEventListener("error", onError, true);
+		el.addEventListener("load", onLoad, true);
+		return () => {
+			el.removeEventListener("error", onError, true);
+			el.removeEventListener("load", onLoad, true);
+		};
 	}, [ready, from]);
 	const idBase = useId();
 	// The changed image whose change shows (its file's index), CAR-268.
@@ -1538,9 +1570,7 @@ export function MarkdownView(props: {
  * `changeButton`, CAR-268): its file's index, else null.
  */
 function imageChangeOf(event: MouseEvent<HTMLDivElement>): number | null {
-	const button = (event.target as Element).closest(
-		`button.md-image-change[${IMAGE_CHANGE_ATTR}]`,
-	);
+	const button = (event.target as Element).closest(CHANGE_CONTROL);
 	if (!button || !event.currentTarget.contains(button)) return null;
 	const raw = button.getAttribute(IMAGE_CHANGE_ATTR) ?? "";
 	return /^\d+$/.test(raw) ? Number(raw) : null;

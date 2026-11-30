@@ -6,6 +6,7 @@ import {
 	markdownBlocks,
 } from "../../../../shared/markdownBlocks";
 import {
+	imageSettled,
 	type RenderedBlock,
 	type RenderOptions,
 	renderBlocks,
@@ -13,6 +14,7 @@ import {
 	renderPair,
 	renderSource,
 	sideBlocks,
+	stillImage,
 	tableHeaders,
 } from "./renderBlocks";
 import { mergedSource } from "./wordMarks";
@@ -552,6 +554,57 @@ describe("sanitizing", () => {
 		);
 		expect(d.querySelector("button")).toBeNull();
 		expect(d.querySelector("[data-image-change]")).toBeNull();
+	});
+
+	it("a changed image that fails to load: its control goes with it (nothing loaded to show the change of)", () => {
+		const d = only("![a](img/c.png) after", { ...opts, imageChange: () => 7 });
+		const img = d.querySelector("img") as HTMLImageElement;
+		expect(d.querySelector("button.md-image-change")).not.toBeNull();
+		expect(stillImage(img, "Not loaded")).toBe(true);
+		expect(d.querySelector("button.md-image-change")).toBeNull();
+		expect(d.querySelector(".md-local-image")).not.toBeNull();
+		expect(d.textContent).toContain("after");
+	});
+
+	it("an image loading is a busy skeleton until it settles (principle 8)", () => {
+		const d = only("![a](img/c.png)");
+		const img = d.querySelector("img") as HTMLImageElement;
+		expect(img.classList.contains("md-img-pending")).toBe(true);
+		expect(img.getAttribute("aria-busy")).toBe("true");
+		imageSettled(img);
+		expect(img.hasAttribute("class")).toBe(false);
+		expect(img.hasAttribute("aria-busy")).toBe(false);
+		// A placeholder is no skeleton: it isn't loading.
+		const still = only("![a](img/c.png)", { image: () => null });
+		expect(still.querySelector("[aria-busy]")).toBeNull();
+	});
+
+	it("an alt-only edit of a changed image: one control in the merged block, the added side's; the old side's own render keeps its own", () => {
+		const oldL = ["![old alt](img/c.png)"];
+		const newL = ["![new alt](img/c.png)"];
+		const pair = renderPair(
+			sideBlocks(oldL, markdownBlocks(oldL)),
+			0,
+			sideBlocks(newL, markdownBlocks(newL)),
+			0,
+			{
+				image: (src) => `/new/${src}`,
+				oldImage: (src) => `/old/${src}`,
+				imageChange: () => 2,
+				oldImageChange: () => 2,
+			},
+		);
+		expect(pair).not.toBeNull();
+		const merged = dom(pair?.merged ?? "");
+		expect(merged.querySelectorAll("img")).toHaveLength(2);
+		const buttons = merged.querySelectorAll("button.md-image-change");
+		expect(buttons).toHaveLength(1);
+		expect(buttons[0]?.closest("del.md-del")).toBeNull();
+		for (const side of [pair?.old, pair?.new]) {
+			expect(
+				dom(side ?? "").querySelectorAll("button.md-image-change"),
+			).toHaveLength(1);
+		}
 	});
 
 	it("a changed image in a changed block: the control in the merged, old and new renders, each image from its side", () => {

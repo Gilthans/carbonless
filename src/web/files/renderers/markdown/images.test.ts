@@ -141,9 +141,74 @@ describe("imageResolver", () => {
 	});
 });
 
+describe("renames (CAR-268 review)", () => {
+	const renamed: ImageFile[] = [
+		{
+			index: 1,
+			path: "guide/README.md",
+			oldPath: "docs/README.md",
+			status: "renamed",
+			binary: false,
+			submodule: false,
+		},
+		{
+			index: 2,
+			path: "docs/img/b.png",
+			oldPath: "docs/img/a.png",
+			status: "renamed",
+			binary: true,
+			submodule: false,
+		},
+	];
+	const at = (side: "old" | "new", from?: number) =>
+		imageResolver({
+			mdPath: "guide/README.md",
+			mdOldPath: "docs/README.md",
+			files: renamed,
+			revision: "r1",
+			side,
+			...(from === undefined ? {} : { from }),
+		});
+
+	it("the full diff's old side resolves against the moved file's old path, and finds a renamed image by its old path", () => {
+		// The base's docs/README.md wrote img/a.png: the renamed file's old side.
+		const old = at("old")("img/a.png") as string;
+		expect(old).toMatch(/\/files\/2\/blob\?/);
+		expect(old).toContain("side=old");
+		// An image the PR didn't move: by its old directory, at the head.
+		const still = new URL(at("old")("img/c.png") as string, "http://x");
+		expect(still.searchParams.get("path")).toBe("docs/img/c.png");
+		// The new side goes by the head's paths.
+		expect(at("new")("../docs/img/b.png")).toMatch(/\/files\/2\/blob\?/);
+		const fresh = new URL(at("new")("img/c.png") as string, "http://x");
+		expect(fresh.searchParams.get("path")).toBe("guide/img/c.png");
+	});
+
+	it("the since view's old side goes by the head's paths (the patch set already holds the renames)", () => {
+		expect(at("old", 1)("../docs/img/b.png")).toMatch(/\/files\/2\/blob\?/);
+		const gone = new URL(at("old", 1)("img/a.png") as string, "http://x");
+		expect(gone.pathname).toBe("/api/tree/blob");
+		expect(gone.searchParams.get("path")).toBe("guide/img/a.png");
+		expect(gone.searchParams.get("from")).toBe("1");
+	});
+
+	it("the change control finds a renamed image on either side", () => {
+		const where = (side: "old" | "new") => ({
+			mdPath: "guide/README.md",
+			mdOldPath: "docs/README.md",
+			files: renamed,
+			side,
+		});
+		expect(imageChange(where("old"))("img/a.png")).toBe(2);
+		expect(imageChange(where("new"))("../docs/img/b.png")).toBe(2);
+		expect(imageChange(where("new"))("img/a.png")).toBeNull();
+	});
+});
+
 describe("imageChange", () => {
 	const change = imageChange({
 		mdPath: "docs/README.md",
+		side: "new",
 		files: [
 			...files,
 			{
