@@ -1083,11 +1083,10 @@ test("a file link in a definition opens that file at its line; the card (a phone
 	if (isMobile) await link.tap();
 	else await link.click();
 	await expect(card(page)).toHaveCount(0);
-	await expect(page).toHaveURL(/\/files\?/);
-	const url = new URL(page.url());
-	expect(url.searchParams.get("path")).toBe(ROLES);
-	expect(url.searchParams.get("line")).toBe("50");
-	await expect(row(fileSection(page, ROLES), 50)).toBeInViewport();
+	// Landed on the line (the page drops the landing's params once read).
+	const target = row(fileSection(page, ROLES), 50);
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(target).toBeInViewport();
 });
 
 test("in the since view a definition's file link keeps the since comparison", async ({
@@ -1145,8 +1144,10 @@ test("in the since view a definition's file link keeps the since comparison", as
 	if (isMobile) await link.tap();
 	else await link.click();
 	await expect(card(page)).toHaveCount(0);
-	await expect(page).toHaveURL(new RegExp(`line=${stopLine}`));
-	// The comparison stays: the head viewed, the since view's rows.
+	// Landed on the line, in the since view: the head still viewed.
+	const target = row(fileSection(page, WORKER), stopLine);
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(target).toBeInViewport();
 	await expect(page).toHaveURL(new RegExp(`head=${head}`));
-	await expect(row(fileSection(page, WORKER), stopLine)).toBeInViewport();
+	await expect(page).not.toHaveURL(/path=/);
 });
