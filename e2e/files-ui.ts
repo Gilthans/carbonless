@@ -15,6 +15,19 @@ export async function passLanding(page: Page) {
 	await page.clock.fastForward(2500 + 1000);
 }
 
+/**
+ * Waits until every review state the page shows is stored. The page shows a
+ * mark at once and saves it after; SyncNotices is up exactly while a change
+ * waits for the server (StateSync's pending), and goes once the server's
+ * answer, sent after its refs are written, arrives. Call it once the page
+ * shows the change, so the change is queued. A read that must see the mark
+ * (Home, the Overview, a reload) waits for it first: one made while the
+ * save is under way finds the review as it was (CAR-361).
+ */
+export async function marksStored(page: Page) {
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+}
+
 export const progress = (page: Page) =>
 	page.getByRole("progressbar", { name: "Review progress" });
 

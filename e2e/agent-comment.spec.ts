@@ -10,6 +10,7 @@ import {
 	expectNoPageOverflow,
 	fileSection,
 	marksReady,
+	marksStored,
 	tapFilesButton,
 } from "./files-ui";
 import type { Pr } from "./fixtures";
@@ -715,6 +716,8 @@ test("an earlier patch set that doesn't list the joined thread shows the convers
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
+	// PS1 stored before the push and the reload read it.
+	await marksStored(page);
 	// A push that leaves calc.ts alone, viewed: a comment there starts PS2.
 	const NEW = "src/new.ts";
 	p.moveHead({

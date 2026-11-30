@@ -11,6 +11,7 @@ import {
 	expectNoPageOverflow,
 	fileAction,
 	fileSection,
+	marksStored,
 	openFiles,
 } from "./files-ui";
 import {
@@ -188,23 +189,15 @@ function cutTitles(page: Page): Promise<string[]> {
 	);
 }
 
-/**
- * Marks new.txt reviewed and waits until the server has stored it. The
- * page shows a mark before its save lands, and leaving then (goHome)
- * cancels the save: Home would list the review as not started (CAR-361).
- */
+/** Marks new.txt reviewed and waits until it is stored (marksStored). */
 async function markNewTxtReviewed(page: Page) {
-	const stored = page.waitForResponse(
-		(r) =>
-			r.request().method() === "POST" && r.url().endsWith("/review/states"),
-	);
 	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
 	await expect(
 		fileSection(page, "new.txt").getByRole("progressbar", {
 			name: "File progress",
 		}),
 	).toHaveAttribute("aria-valuenow", "100");
-	expect((await stored).ok()).toBe(true);
+	await marksStored(page);
 }
 
 /** Starts the widget review (one file reviewed, stored). */
