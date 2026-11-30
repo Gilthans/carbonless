@@ -30,7 +30,7 @@ export interface RenderedRange {
 	rows: { head: Element; last: Element };
 }
 
-export const MD_DOC = '[data-testid="md-doc"]';
+const MD_DOC = '[data-testid="md-doc"]';
 const MD_BLOCK = '[data-testid="md-block"]';
 
 const elementOf = (node: Node): Element | null =>
