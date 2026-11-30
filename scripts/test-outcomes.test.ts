@@ -158,6 +158,52 @@ describe("reading reports", () => {
 		]);
 	});
 
+	it("playwright: a project with a testDir of its own (the extension's) has its files from the repo's root", () => {
+		// Playwright names files from the config's testDir (e2e/).
+		const r = playwrightResults({
+			suites: [
+				{
+					title: "../extension/e2e/link.spec.ts",
+					file: "../extension/e2e/link.spec.ts",
+					specs: [
+						{
+							title: "a click",
+							file: "../extension/e2e/link.spec.ts",
+							line: 9,
+							tests: [
+								{
+									projectName: "extension",
+									status: "unexpected",
+									results: [{ status: "failed", error: { message: "boom" } }],
+								},
+							],
+						},
+					],
+				},
+			],
+		});
+		expect(r.failed).toEqual([
+			{
+				file: "extension/e2e/link.spec.ts",
+				title: "a click",
+				project: "extension",
+				line: 9,
+				error: "boom",
+			},
+		]);
+		expect(
+			rerunArgs("playwright", r.failed, {
+				scripts: "scripts",
+				outputDir: "out",
+			}),
+		).toEqual(
+			expect.arrayContaining([
+				"--project=extension",
+				"extension/e2e/link.spec.ts:9",
+			]),
+		);
+	});
+
 	it("an error head has no colors and a bounded length", () => {
 		expect(errorHead("\u001b[2mdim\u001b[22m")).toBe("dim");
 		expect(errorHead("x".repeat(1000)).length).toBeLessThan(310);

@@ -67,9 +67,15 @@
 				"src/connect.html",
 				"src/bridge.html",
 				"src/**/*.test.ts",
-				"scripts/**/*.test.ts"
+				"scripts/**/*.test.ts",
+				"e2e/**/*.spec.ts"
 			],
-			"project": ["src/**/*.ts", "scripts/**/*.mjs", "*.config.ts"]
+			"project": [
+				"src/**/*.ts",
+				"scripts/**/*.mjs",
+				"e2e/**/*.ts",
+				"*.config.ts"
+			]
 		}
 	},
 	// System tools the scripts run (flock: the test queue and dist lock; bwrap: the sweep's sandbox).

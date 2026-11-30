@@ -25,7 +25,8 @@
 		"scripts",
 		"*.config.ts",
 		"extension/*.config.ts",
-		"extension/scripts"
+		"extension/scripts",
+		"extension/e2e"
 	],
 	// The gallery's case files, data for wordBlocks.fixture.test.ts.
 	"exclude": ["test/fixtures/inline-diff", "test/fixtures/pairing"]
