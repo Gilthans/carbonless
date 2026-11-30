@@ -2044,3 +2044,81 @@ test("the since view: a thread on a line only the compared push had, in a .md fi
 		),
 	).toHaveAttribute("data-commented", "", GIT_WAIT);
 });
+
+test("the since view: in a .md file put back to base since, Rendered turns Comment off on the head's lines, as Text does, and keeps it on the compared push's own (CAR-269, CAR-256)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GUIDE = "docs/guide.md";
+	const guide = (edited: boolean) =>
+		`# Guide\n\nStep one${edited ? ", edited" : ""}.\n\nStep two.\n`;
+	const p = await pr({
+		base: { [GUIDE]: guide(false), [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: { [GUIDE]: guide(true), [NOTES]: "Notes, changed.\n" },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sincePs1(page, p, [GUIDE, NOTES], {
+		message: "put it back",
+		files: { [GUIDE]: guide(false), [NOTES]: "Notes, again.\n" },
+	});
+	const section = fileSection(page, GUIDE);
+	await expect(section).toHaveAttribute("data-gone-file", GUIDE, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	// The head's line: not in GitHub's diff (the PR no longer changes the file).
+	const head = block(section, "Step one.").getByTestId("md-comment");
+	await expect(head).toHaveAttribute("aria-disabled", "true");
+	await expect(head).toHaveAccessibleDescription("File no longer in the PR");
+	// PS1's own line: a comment goes on its commit there.
+	const own = block(section, "Step one, edited").getByTestId("md-comment");
+	await expect(own).toBeVisible();
+	await expect(own).not.toHaveAttribute("aria-disabled", "true");
+	// A selection in the head's block: Comment off, with why.
+	await page.evaluate((path) => {
+		const md = document
+			.querySelector(`[data-gone-file="${path}"]`)
+			?.querySelector('[data-testid="md-doc"]');
+		if (!md) throw new Error("no document");
+		const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
+		let node: Text | null = null;
+		for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+			const el = t.parentElement;
+			if (el?.closest(".md-content") && (t as Text).data.includes("one.")) {
+				node = t as Text;
+				break;
+			}
+		}
+		if (!node) throw new Error("no text");
+		const at = node.data.indexOf("one.");
+		node.parentElement?.scrollIntoView({ block: "center" });
+		(document.activeElement as HTMLElement | null)?.blur();
+		const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
+		document.dispatchEvent(
+			new PointerEvent("pointerdown", { bubbles: true, pointerType }),
+		);
+		const range = document.createRange();
+		range.setStart(node, at);
+		range.setEnd(node, at + 4);
+		const selection = document.getSelection();
+		selection?.removeAllRanges();
+		selection?.addRange(range);
+		document.dispatchEvent(
+			new PointerEvent("pointerup", { bubbles: true, pointerType }),
+		);
+	}, GUIDE);
+	const bar = page.getByTestId("selection-bar");
+	await expect(bar).toBeVisible();
+	const comment = bar.getByRole("button", { name: "Comment" });
+	await expect(comment).toHaveAttribute("aria-disabled", "true");
+	await expect(comment).toHaveAccessibleDescription("File no longer in the PR");
+});

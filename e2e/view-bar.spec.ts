@@ -635,15 +635,16 @@ test("the since view: in a .md file put back to base since (a gone file), switch
 		await folds.first().click();
 		await expect(folds).toHaveCount(n - 1);
 	}
-	// Deep in Rendered: Text keeps the paragraph read where it was, and back.
-	await switchKeepsPlaceIn(
+	// Deep in Rendered: Text keeps the paragraph read where it was, and back;
+	// the bar pinned under the gone file's header, as on any file.
+	await switchKeepsPlace(
 		section,
 		renderedRow(section, "Para 50 stays"),
 		"Text",
 		textRow(section, "Para 50 stays"),
 		"text",
 	);
-	await switchKeepsPlaceIn(
+	await switchKeepsPlace(
 		section,
 		textRow(section, "Para 71 stays"),
 		"Rendered",
@@ -651,23 +652,3 @@ test("the since view: in a .md file put back to base since (a gone file), switch
 		"markdown",
 	);
 });
-
-/**
- * switchKeepsPlace without the pin under the header: a gone file's header
- * isn't sticky, so its bar pins under the page's bars alone.
- */
-async function switchKeepsPlaceIn(
-	section: Locator,
-	from: Locator,
-	to: string,
-	toRow: Locator,
-	renderer: string,
-) {
-	await readAt(section, from);
-	const was = await topOf(from);
-	await viewButton(section, to).click();
-	await shownAs(section, renderer);
-	await expect
-		.poll(async () => Math.abs((await topOf(toRow)) - was))
-		.toBeLessThan(2);
-}

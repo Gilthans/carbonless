@@ -2089,9 +2089,11 @@ export function GoneFile(props: {
 	);
 	// Rendered places the file's threads itself, as FileDiff does: each
 	// under the block holding its line (the hunks and the document), a line
-	// only the compared patch set had on its removed row (CAR-256). Until
-	// the document is in, none (the view shows its skeleton); with a
-	// document that can't be read, the header's (never dropped).
+	// only the compared patch set had on its removed block (CAR-256). Until
+	// the document is in, none (the view shows its skeleton). What no block
+	// takes (a document that can't be read) isn't listed here: a gone
+	// file's threads are the tracer's `outside`, which "Not in this
+	// comparison" lists after the files, as for Text.
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const snapshotHead =
 		props.threads?.snapshotHead ?? session?.snapshotHead ?? "";
@@ -2139,13 +2141,14 @@ export function GoneFile(props: {
 					earlierPending: props.threads.earlierPending,
 				})
 			: null;
+	// The agent's as Text places them in a gone file (DiffBody): by their
+	// own anchors, without the tracer's placements, so the two views agree.
 	const agentPlacement =
 		markdown && snapshotHead
 			? placeOnView({
 					...onDocument,
 					threads: agentPlaceables,
 					snapshotHead,
-					placements: agentPlacing.placements,
 					earlierPending: agentEarlier,
 				})
 			: null;
@@ -2295,6 +2298,7 @@ export function GoneFile(props: {
 						placement={placement}
 						agentPlacement={agentPlacement}
 						headSure={props.headSure}
+						gone
 					/>
 				) : (
 					linesView(
