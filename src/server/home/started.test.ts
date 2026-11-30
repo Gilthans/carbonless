@@ -556,9 +556,11 @@ describe("StartedReviews", () => {
 		expect(few.cold.list).toHaveLength(2);
 		expect(many.cold.list).toHaveLength(8);
 		expect(many.warm.list).toEqual(many.cold.list);
-		// Cold: a for-each-ref and a git log per clone; warm: none.
+		// Cold: a for-each-ref per clone, and a git log per clone whose
+		// summaries aren't kept on disk (the first two's are: CAR-367);
+		// warm: none.
 		expect(few.cold.count).toBe(4);
-		expect(many.cold.count).toBe(16);
+		expect(many.cold.count).toBe(8 + 6);
 		expect(few.warm.count).toBe(0);
 		expect(many.warm.count).toBe(0);
 	});
@@ -600,8 +602,9 @@ describe("StartedReviews", () => {
 		await seed(1000, 6);
 		const small = await repoView(scanner());
 		await seed(2000, 18);
-		// Cold again: no coverage kept from the first count.
+		// Cold again: no coverage or summary kept from the first count.
 		rmSync(join(cacheDir(), "coverage"), { recursive: true, force: true });
+		rmSync(join(cacheDir(), "started"), { recursive: true, force: true });
 		const large = await repoView(scanner());
 		expect(small.list).toHaveLength(9);
 		expect(large.list).toHaveLength(27);
@@ -624,8 +627,8 @@ describe("StartedReviews", () => {
 		const again = await repoView(scanner());
 		expect(again.built).toBe(0);
 		expect(again.list).toEqual(first.list);
-		// The for-each-ref, and the git log of the moved (all, cold) tips.
-		expect(again.count).toBe(2);
+		// The for-each-ref alone: summaries are kept too (CAR-367).
+		expect(again.count).toBe(1);
 		// A review marked elsewhere: its progress tip moved, it alone is counted.
 		const [one] = first.list.filter((r) => r.number === 1);
 		const store = new RefStore(await ensureClone("acme", "widget"));
@@ -642,6 +645,246 @@ describe("StartedReviews", () => {
 		);
 		const moved = await repoView(scanner());
 		expect(moved.built).toBe(1);
+	});
+
+	/** The git logs since the last mockClear, by the tips each read. */
+	const logs = () =>
+		gits.mock.calls
+			.filter(([, args]) => args.includes("log"))
+			.map(([, , opts]) => (opts?.input ?? "").toString().trim().split("\n"));
+
+	/** A Home scan (no coverage) by a new scanner: a restart's first load. */
+	const restartScan = async (buildInfo: BuildInfo = BUILD_A) => {
+		gits.mockClear();
+		const list = await scanner(buildInfo).list("octo", new Set());
+		return { list, count: gits.mock.calls.length, logs: logs() };
+	};
+
+	it("a restart reads no review history while no tip moved, with 4x the started reviews as with N (CAR-367)", async () => {
+		await seed(1, 6);
+		const first = await restartScan();
+		expect(first.logs).toHaveLength(1);
+		const small = await restartScan();
+		await seed(100, 18);
+		// The 18 new ones are read once; the 6 kept are not read again.
+		const grown = await restartScan();
+		expect(grown.logs).toHaveLength(1);
+		expect(grown.logs[0]).toHaveLength(18 * 2);
+		const large = await restartScan();
+		expect(small.list).toHaveLength(6);
+		expect(large.list).toHaveLength(24);
+		// The for-each-ref alone, however many reviews: no git log at all.
+		expect(small.logs).toEqual([]);
+		expect(large.logs).toEqual([]);
+		expect(large.count).toBe(small.count);
+		expect(large.count).toBe(1);
+		// What the restart shows is what reading the refs shows.
+		gits.mockClear();
+		const fresh = await scanner({ ...BUILD_A, commit: "unknown" }).list(
+			"octo",
+			new Set(),
+		);
+		expect(logs()).toHaveLength(1);
+		const byId = (l: StartedReview[]) =>
+			[...l].sort((a, b) => a.id.localeCompare(b.id));
+		expect(byId(large.list)).toEqual(byId(fresh));
+	});
+
+	it("an update keeps the summaries: a restart on the next build reads no history (CAR-367)", async () => {
+		await seed(1, 4);
+		await restartScan();
+		const next = await restartScan({
+			version: "9.9.9-rc.2",
+			commit: "b".repeat(40),
+		});
+		expect(next.list).toHaveLength(4);
+		expect(next.logs).toEqual([]);
+	});
+
+	it("a restart reads again only the review whose tip moved, and shows its new state (CAR-367)", async () => {
+		const [one] = await seed(1, 4);
+		const before = await restartScan();
+		const store = new RefStore(await ensureClone("acme", "widget"));
+		const progress = `refs/crb/reviews/${one?.id}/reviewers/octo/progress`;
+		await store.appendEvent(
+			progress,
+			"crb: one more",
+			newEvent("cluster-state", "octo", {
+				patchset: "x",
+				cluster: "d".repeat(64),
+				path: "seed/f1.txt",
+				state: "reviewed",
+			} as never),
+			"octo",
+		);
+		const tip = (await store.tips([progress])).get(progress);
+		const moved = await restartScan();
+		expect(moved.logs).toHaveLength(1);
+		// Its meta and progress tips alone.
+		expect(moved.logs[0]).toHaveLength(2);
+		expect(moved.logs[0]).toContain(tip);
+		const was = before.list.find((r) => r.id === one?.id);
+		const now = moved.list.find((r) => r.id === one?.id);
+		expect(Date.parse(now?.lastActedAt ?? "")).toBeGreaterThan(
+			Date.parse(was?.lastActedAt ?? ""),
+		);
+		// Kept again: the next restart reads nothing.
+		expect((await restartScan()).logs).toEqual([]);
+	});
+
+	/** The one summary file the scans wrote, parsed, with a writer back. */
+	const summaryFile = () => {
+		const dir = join(cacheDir(), "started");
+		const [name] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+		const path = join(dir, name as string);
+		return {
+			data: JSON.parse(readFileSync(path, "utf8")),
+			write: (value: unknown) => writeFileSync(path, JSON.stringify(value)),
+			raw: (text: string) => writeFileSync(path, text),
+		};
+	};
+
+	it("a summary file that can't be trusted is read fresh from the refs, never believed (principle 2, CAR-367)", async () => {
+		const [a, b] = await seed(1, 2);
+		const truth = await restartScan();
+		const file = summaryFile();
+		const original = file.data;
+		const id = a?.id as string;
+		const entry = original.reviews[id];
+		const other = original.reviews[b?.id as string];
+		const withEntry = (value: unknown, over: object = {}) => ({
+			...original,
+			...over,
+			reviews: { ...original.reviews, [id]: value },
+		});
+		// A summary that, believed, would show something the refs don't.
+		const lie = {
+			...entry,
+			review: { ...entry.review, number: 999, head: "e".repeat(40) },
+		};
+		const cases: [string, () => void][] = [
+			["not JSON", () => file.raw("{not json")],
+			["an array", () => file.raw("[]")],
+			["another version", () => file.write(withEntry(lie, { version: 999 }))],
+			[
+				"another clone",
+				() =>
+					file.write(withEntry(lie, { repo: "/elsewhere/acme/widget.git" })),
+			],
+			[
+				"another reviewer",
+				() => file.write(withEntry(lie, { slug: "someone-else" })),
+			],
+			[
+				"another meta tip",
+				() => file.write(withEntry({ ...lie, metaTip: "e".repeat(40) })),
+			],
+			[
+				"another progress tip",
+				() => file.write(withEntry({ ...lie, progressTip: "f".repeat(40) })),
+			],
+			[
+				"another review's summary",
+				() => file.write(withEntry({ ...entry, review: other.review })),
+			],
+			[
+				"not started, at tips it was",
+				() => file.write(withEntry({ ...entry, review: undefined })),
+			],
+			[
+				"as-of",
+				() =>
+					file.write(
+						withEntry({
+							...entry,
+							review: { ...entry.review, asOf: "2020-01-01T00:00:00Z" },
+						}),
+					),
+			],
+			[
+				"a head that isn't an OID",
+				() =>
+					file.write(
+						withEntry({ ...entry, review: { ...entry.review, head: "main" } }),
+					),
+			],
+			[
+				"a number that isn't one",
+				() =>
+					file.write(
+						withEntry({ ...entry, review: { ...entry.review, number: "12" } }),
+					),
+			],
+			[
+				"a date that isn't one",
+				() =>
+					file.write(
+						withEntry({
+							...entry,
+							review: { ...entry.review, lastActedAt: "yesterday" },
+						}),
+					),
+			],
+		];
+		const byId = (l: StartedReview[]) =>
+			[...l].sort((x, y) => x.id.localeCompare(y.id));
+		for (const [what, spoil] of cases) {
+			spoil();
+			const after = await restartScan();
+			expect(after.logs, what).toHaveLength(1);
+			expect(byId(after.list), what).toEqual(byId(truth.list));
+		}
+		// Rewritten by the fresh read: the next restart trusts it again.
+		expect((await restartScan()).logs).toEqual([]);
+	});
+
+	it("a review that isn't started is kept as such; a broken history is read again after a restart (CAR-367)", async () => {
+		// Opened, never acted on: a progress ref, no patch set.
+		await reviews.findOrCreateReview(PR, "octo");
+		expect((await restartScan()).list).toEqual([]);
+		expect((await restartScan()).logs).toEqual([]);
+		// A broken history is never kept: each restart tries it again.
+		const repo = await ensureClone("acme", "widget");
+		const git = (args: string[], input?: string) =>
+			execFileSync("git", args, {
+				cwd: repo,
+				input,
+				encoding: "utf8",
+				env: testGitEnv(),
+			}).trim();
+		const tree = git(["hash-object", "-w", "-t", "tree", "/dev/null"]);
+		const broken = git(
+			["hash-object", "-w", "-t", "commit", "--stdin"],
+			`tree ${tree}\nparent ${"1".repeat(40)}\nauthor octo <octo@crb> 0 +0000\ncommitter crb <crb@crb> 0 +0000\n\ncrb: x\n`,
+		);
+		const id = "0".repeat(26);
+		git([
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/octo/progress`,
+			broken,
+		]);
+		git(["update-ref", `refs/crb/reviews/${id}/meta`, broken]);
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			expect((await restartScan()).logs).toHaveLength(1);
+			const again = await restartScan();
+			expect(again.list).toEqual([]);
+			expect(again.logs).toHaveLength(1);
+			// Its tips alone (meta and progress are the same commit here).
+			expect(again.logs[0]).toEqual([broken]);
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	it("a build its commit doesn't name neither reads nor keeps summaries (CAR-367)", async () => {
+		await seed(1, 2);
+		for (const commit of [`${"a".repeat(40)}-dirty`, "unknown"]) {
+			const dev = { ...BUILD_A, commit };
+			expect((await restartScan(dev)).logs, commit).toHaveLength(1);
+			expect((await restartScan(dev)).logs, commit).toHaveLength(1);
+		}
+		expect(readdirSync(cacheDir())).not.toContain("started");
 	});
 
 	/** The one coverage file the scans wrote, parsed, with a writer back. */
