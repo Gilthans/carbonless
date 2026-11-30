@@ -14,6 +14,7 @@ import {
 	extensionSection,
 	test,
 	VERSION,
+	watchEverShown,
 } from "./fixtures";
 
 /** A crb serve's URL as this browser opens it (it binds 0.0.0.0, keyed). */
@@ -113,10 +114,14 @@ test.describe("with a keyed crb", () => {
 		const newKey = new URL(second.url).searchParams.get("key");
 		expect(newKey).not.toBe(oldKey);
 		await page.goto(reachable(second.url));
+		// From the settings page's first node: ✓ never shows, not even
+		// while the extension is still being asked.
+		const everConnected = await watchEverShown(page, "ext-connected");
 		await page.goto(`${origin}/settings`);
 		const reconnect = section.getByTestId("ext-reconnect");
 		await expect(reconnect).toBeVisible();
 		await expect(section.getByTestId("ext-connected")).toHaveCount(0);
+		expect(await everConnected()).toBe(false);
 
 		const popup = page.waitForEvent("popup");
 		await reconnect.getByRole("button", { name: "Reconnect" }).click();
@@ -124,6 +129,8 @@ test.describe("with a keyed crb", () => {
 		await expect(section.getByTestId("ext-connected")).toBeVisible();
 		await expect(reconnect).toHaveCount(0);
 		expect((await ext.stored()).crb).toEqual({ origin, key: newKey });
+		// The watch itself sees ✓ once it does show.
+		expect(await everConnected()).toBe(true);
 	});
 });
 
@@ -136,12 +143,15 @@ test("connected to another crb: this one's settings offer Connect, never ✓ (RF
 	await pr();
 	const origin = new URL((await startCrb()).url).origin;
 	await ext.connectTo("http://127.0.0.1:9", "elsewhere");
+	const everConnected = await watchEverShown(page, "ext-connected");
 	await page.goto(`${origin}/settings`);
 	const section = extensionSection(page);
 	await expect(section.getByTestId("ext-connect")).toBeVisible();
 	await expect(section.getByText(`v${VERSION}`)).toBeVisible();
 	await expect(section.getByTestId("ext-connected")).toHaveCount(0);
 	await expect(section.getByTestId("ext-reconnect")).toHaveCount(0);
+	// Not for a moment either, while settings asked.
+	expect(await everConnected()).toBe(false);
 });
 
 const EVIL = "https://evil.example";
@@ -263,7 +273,7 @@ test.describe("a hostile page (RF5)", () => {
 			type: "update",
 			outcome: "refused",
 		});
-		// The worker was never asked to check.
+		// No check or reload happened: bridge.html refused before asking the worker.
 		expect(await ext.counts()).toEqual({ reloads: 0, checks: 0 });
 		// The framed connect.html never said it was ready.
 		const got = await page.evaluate(

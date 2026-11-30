@@ -70,7 +70,7 @@ const attr = (key: string) =>
 test.describe("Chrome's own matching (RF3)", () => {
 	test.use({ extensionBuild: "rf3-probe" });
 
-	test("lights PR pages and their variants, not the PR list or a new PR", async ({
+	test("lights PR pages and their variants, not the PR list, a new PR or a malformed number", async ({
 		context,
 		ext,
 	}) => {
@@ -117,18 +117,24 @@ test.describe("Chrome's own matching (RF3)", () => {
 		// Chrome loads a rule's script files into a renderer after addRules
 		// answers, and a page that loads before then runs neither: each URL
 		// loads in one tab until "seen" ran there (CI's runner needed more
-		// than one load where the devbox didn't). Chrome sends a load's
+		// than one load where the devbox didn't). Each try starts from
+		// about:blank, so it is a new document even when only the hash
+		// differs from the last URL (a same-document jump runs no rules,
+		// and would keep the last page's marks). Chrome sends a load's
 		// matched scripts in one pass, down one channel to the page: once
 		// "seen" ran, "lit" had its turn.
 		const tab = await context.newPage();
 		const html = tab.locator("html");
 		const lit = async (url: string) => {
 			await expect(async () => {
+				await tab.goto("about:blank");
 				await tab.goto(url);
 				await expect(html).toHaveAttribute(attr(PROBE_SEEN), "1", {
 					timeout: 1_000,
 				});
-			}).toPass();
+				// Bounded: a URL whose loads never get the probe fails here,
+				// naming it, rather than as the whole test's timeout.
+			}, `no probe script ran on ${url}`).toPass({ timeout: 20_000 });
 			return (await html.getAttribute(attr(PROBE_LIT))) === "1";
 		};
 		// A PR page lit first: both scripts are in.
@@ -136,6 +142,7 @@ test.describe("Chrome's own matching (RF3)", () => {
 		for (const url of [
 			"https://github.com/acme/widget/pull/12?w=1",
 			"https://github.com/acme/widget/pull/12/files#diff-1",
+			"https://github.com/acme/widget/pull/12/",
 			"https://github.com/Acme/widget/pull/12",
 		]) {
 			expect(await lit(url), url).toBe(true);
@@ -143,6 +150,7 @@ test.describe("Chrome's own matching (RF3)", () => {
 		for (const url of [
 			"https://github.com/acme/widget/pulls",
 			"https://github.com/acme/widget/pull/new/x",
+			"https://github.com/acme/widget/pull/12abc",
 		]) {
 			expect(await lit(url), url).toBe(false);
 		}

@@ -18,10 +18,8 @@ import {
 	existsSync,
 	mkdtempSync,
 	readFileSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Worker } from "@playwright/test";
@@ -47,7 +45,7 @@ export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
  *  - "test": dist-test as built;
  *  - "rf3-probe": a copy of it that may run a script on github.com
  *    (`host_permissions`), so a test can watch Chrome's own
- *    declarativeContent matching (link.spec.ts): Chrome doesn't tell an
+ *    declarativeContent matching (ext-link.spec.ts): Chrome doesn't tell an
  *    extension which icon a tab shows, nor `action.isEnabled` a
  *    declarative ShowAction, but a RequestContentScript action on the
  *    same conditions runs a script the page can see. Never the build a
@@ -137,13 +135,15 @@ export const test = base.extend<{
 
 	// A persistent context per test: a fresh profile, so each test's
 	// extension starts newly installed (its onInstalled, empty storage).
-	context: async ({ playwright, extensionBuild, viewport }, use) => {
+	// The profile and the probe build live in the test's workdir, which the
+	// harness removes after the context closes, however the test ends.
+	context: async ({ playwright, extensionBuild, viewport, workdir }, use) => {
 		if (!existsSync(join(DIST_TEST, "manifest.json"))) {
 			throw new Error(
 				`${DIST_TEST} is missing: pnpm build:extension --mode test (pnpm test:e2e builds it)`,
 			);
 		}
-		const dir = mkdtempSync(join(tmpdir(), "crb-ext-e2e-"));
+		const dir = mkdtempSync(join(workdir, "extension-"));
 		const extension =
 			extensionBuild === "rf3-probe" ? probeBuild(dir) : DIST_TEST;
 		const context = await playwright.chromium.launchPersistentContext(
@@ -158,17 +158,16 @@ export const test = base.extend<{
 				],
 			},
 		);
-		// Nothing reaches the network: a test routes the pages it opens
-		// (GitHub stand-ins, a hostile site) over this; crb is on loopback.
-		await context.route(
-			(url) => !LOCAL.test(url.href),
-			(route) => route.abort("blockedbyclient"),
-		);
 		try {
+			// Nothing reaches the network: a test routes the pages it opens
+			// (GitHub stand-ins, a hostile site) over this; crb is on loopback.
+			await context.route(
+				(url) => !LOCAL.test(url.href),
+				(route) => route.abort("blockedbyclient"),
+			);
 			await use(context);
 		} finally {
 			await context.close();
-			rmSync(dir, { recursive: true, force: true });
 		}
 	},
 
@@ -223,6 +222,36 @@ export const test = base.extend<{
 		await use(ext);
 	},
 });
+
+/**
+ * Watches every document `page` loads from now on for an element with
+ * `testId`, from its first node: the returned check says whether one was
+ * ever there (a state shown for a moment, while settings still asked,
+ * counts too).
+ */
+export async function watchEverShown(
+	page: Page,
+	testId: string,
+): Promise<() => Promise<boolean>> {
+	await page.addInitScript((id) => {
+		const w = window as unknown as { __crbEverShown?: boolean };
+		w.__crbEverShown = false;
+		const look = () => {
+			if (document.querySelector(`[data-testid="${id}"]`))
+				w.__crbEverShown = true;
+		};
+		new MutationObserver(look).observe(document, {
+			subtree: true,
+			childList: true,
+		});
+	}, testId);
+	return () =>
+		page.evaluate(
+			() =>
+				(window as unknown as { __crbEverShown?: boolean }).__crbEverShown ===
+				true,
+		);
+}
 
 /** The section on crb's Global settings (`/settings`). */
 export const extensionSection = (page: Page) =>

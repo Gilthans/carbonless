@@ -163,12 +163,12 @@ describe("reading reports", () => {
 		const r = playwrightResults({
 			suites: [
 				{
-					title: "../extension/e2e/link.spec.ts",
-					file: "../extension/e2e/link.spec.ts",
+					title: "../extension/e2e/ext-link.spec.ts",
+					file: "../extension/e2e/ext-link.spec.ts",
 					specs: [
 						{
 							title: "a click",
-							file: "../extension/e2e/link.spec.ts",
+							file: "../extension/e2e/ext-link.spec.ts",
 							line: 9,
 							tests: [
 								{
@@ -184,7 +184,7 @@ describe("reading reports", () => {
 		});
 		expect(r.failed).toEqual([
 			{
-				file: "extension/e2e/link.spec.ts",
+				file: "extension/e2e/ext-link.spec.ts",
 				title: "a click",
 				project: "extension",
 				line: 9,
@@ -199,7 +199,7 @@ describe("reading reports", () => {
 		).toEqual(
 			expect.arrayContaining([
 				"--project=extension",
-				"extension/e2e/link.spec.ts:9",
+				"extension/e2e/ext-link.spec.ts:9",
 			]),
 		);
 	});

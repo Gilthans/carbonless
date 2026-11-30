@@ -103,7 +103,10 @@ test("a downloaded update waits: ↑ on the badge, ready in settings, and Update
 	await expect.poll(() => ext.counts()).toEqual({ checks: 0, reloads: 1 });
 
 	// The test build's reload only counts: the extension comes back on the
-	// same version, which settings says once it is done asking.
+	// same version, which settings says once it is done asking. The clock
+	// held from here (advanceUntilVisible's contract): only the test moves
+	// it through the 60 status polls.
+	await page.clock.pauseAt(Date.now() + 1_000);
 	await advanceUntilVisible(page, section.getByTestId("ext-outcome"), {
 		stepMs: 1000,
 		maxMs: 70_000,
