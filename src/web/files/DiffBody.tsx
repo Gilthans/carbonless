@@ -2490,6 +2490,18 @@ export function DiffBody(props: {
 	 * file-level pieces (no block to sit on) stay rows of this body's.
 	 */
 	linesElsewhere?: boolean;
+	/**
+	 * The since view: the file's pieces as the engine's answer has them
+	 * (FileDiff's `sincePieces`). With the lines hidden and not shown
+	 * elsewhere (an image), no hunks are read: the file-level ones among
+	 * them are this body's rows (CAR-343).
+	 */
+	sincePieces?: readonly SincePiece[];
+	/**
+	 * The since view: the engine's answer (its kinds, its pieces) still on
+	 * its way, or failed. Its notes wait for it (SinceNotes `answer`).
+	 */
+	sinceAnswer?: "pending" | "failed";
 }) {
 	const { file, revision, find, linesHidden } = props;
 	// Markdown's Rendered view in the since view reads these same hunks:
@@ -2575,12 +2587,17 @@ export function DiffBody(props: {
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
 	const fileClusters = file.clusters.filter((c) => c.kind === "file");
+	// The since view's file-level pieces (a mode or binary put back since,
+	// CAR-297): the hunks' own; with the lines hidden in Image view, which
+	// reads no hunks, the answer's (the same pieces, CAR-343).
 	const filePieces =
 		props.from === undefined
 			? []
-			: ((elsewhereSince ? read.data : hunks.data)?.pieces ?? []).filter(
-					(p) => p.file !== undefined,
-				);
+			: (
+					(linesHidden && !props.linesElsewhere
+						? props.sincePieces
+						: (elsewhereSince ? read.data : hunks.data)?.pieces) ?? []
+				).filter((p) => p.file !== undefined);
 	const root = useRef<HTMLDivElement>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	const table = useRef<HTMLTableElement>(null);
@@ -3782,6 +3799,7 @@ export function DiffBody(props: {
 							hunks={hunks.data}
 							unshown={!linesHidden}
 							fileLevel={filePieces.length}
+							answer={props.sinceAnswer}
 						/>
 					)}
 					{hunks.isPending && (

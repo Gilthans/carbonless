@@ -169,6 +169,8 @@ export function MarkdownView(props: {
 	/** The since view's compared patch set. */
 	from?: number;
 	kinds?: Map<string, KindEntry>;
+	/** The engine's answer pending or failed: SinceNotes waits for it. */
+	sinceAnswer?: "pending" | "failed";
 	onSinceMark?: (piece: SincePiece, cross: boolean) => void;
 	sinceMarks?: SinceMark[];
 	/** The review's files: a relative image loads only from one of them. */
@@ -1488,6 +1490,7 @@ export function MarkdownView(props: {
 					fileLevel={
 						(hunks.data.pieces ?? []).filter((p) => p.file !== undefined).length
 					}
+					answer={props.sinceAnswer}
 				/>
 			)}
 		</>
