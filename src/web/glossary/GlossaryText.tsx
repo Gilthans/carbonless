@@ -85,7 +85,7 @@ interface Ctx {
 }
 
 const CODE =
-	"rounded bg-overlay px-1 font-mono text-[0.92em] text-ink-soft [overflow-wrap:anywhere]";
+	"rounded bg-overlay px-1 font-mono text-[0.92em] [overflow-wrap:anywhere]";
 
 /** Classes per tag kept (the card's size: compact, design tokens only). */
 const TAGS: Record<string, string> = {
@@ -172,7 +172,9 @@ function node(n: Node, ctx: Ctx, key: string): ReactNode {
 			<code
 				key={key}
 				className={
-					inPre ? "font-mono" : ctx.inLink ? `${CODE} !text-link` : CODE
+					inPre
+						? "font-mono"
+						: `${CODE} ${ctx.inLink ? "text-link" : "text-ink-soft"}`
 				}
 			>
 				{children(el, { ...ctx, plain: true }, key)}
