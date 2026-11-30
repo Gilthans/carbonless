@@ -235,7 +235,7 @@ describe("/mcp", () => {
 		expect(o.value.error).toBe("unknown-token");
 	});
 
-	it("reviews lists the open review on the request's origin, without asking GitHub", async () => {
+	it("reviews lists the open review on the request's origin; on a server without Home it asks GitHub nothing", async () => {
 		const client = await connect();
 		const before = pr.ghLog();
 		const r = await call(client, "reviews", {});

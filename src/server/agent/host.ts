@@ -1089,13 +1089,12 @@ export class AgentHost {
 		// One read of the patch sets per call: the placing reuses it.
 		const { current, ...sets } = await this.#sessionPatchsets();
 		const withSets = { ...withFacts, ...sets };
-		const withAttention =
-			"attention" in opts
-				? { ...withSets, ...(await sessionAttention(r, opts.attention)) }
-				: withSets;
-		return withThreads
-			? { ...withAttention, ...(await this.#sessionThreads(current)) }
-			: withAttention;
+		// The set and the threads are separate GitHub reads: run together.
+		const [attention, threads] = await Promise.all([
+			"attention" in opts ? sessionAttention(r, opts.attention) : {},
+			withThreads ? this.#sessionThreads(current) : {},
+		]);
+		return { ...withSets, ...attention, ...threads };
 	}
 
 	/**

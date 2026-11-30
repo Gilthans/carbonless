@@ -569,6 +569,10 @@ export interface PrId {
  * but for the last (the answer is all of them); its first batch is
  * FIRST_BATCH.
  */
+/** Whether `id` is one fetchPrDetails accepts (a checked owner, repo and number). */
+export const validPrId = (id: PrId): boolean =>
+	OWNER.test(id.owner) && REPO.test(id.repo) && Number.isSafeInteger(id.number);
+
 export async function fetchPrDetails(
 	ids: readonly PrId[],
 	cost: RefreshCost = newCost(),
@@ -576,11 +580,7 @@ export async function fetchPrDetails(
 	onProgress?: (read: PrFacts[]) => void,
 ): Promise<PrFacts[]> {
 	for (const id of ids) {
-		if (
-			!OWNER.test(id.owner) ||
-			!REPO.test(id.repo) ||
-			!Number.isSafeInteger(id.number)
-		) {
+		if (!validPrId(id)) {
 			throw new GhError(`Not a PR: ${id.owner}/${id.repo}#${id.number}`);
 		}
 	}

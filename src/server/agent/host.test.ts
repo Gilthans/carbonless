@@ -960,6 +960,55 @@ describe("AgentHost with a session joined through MCP", () => {
 					expect(t.atHead).toEqual({ kind: "unknown", why: "placing failed" });
 				}
 			});
+
+			it("review reads the attention set and the threads together, not one after the other (CAR-47)", async () => {
+				let threadsStarted!: () => void;
+				const started = new Promise<void>((r) => {
+					threadsStarted = r;
+				});
+				githubExtra = {
+					threadsAt: async () => {
+						threadsStarted();
+						return { threads: [], at: "2026-11-23T00:00:00Z" };
+					},
+				};
+				await rebuild();
+				const token = await approve();
+				let sawThreads = false;
+				const r = await host.sessionReview(token, true, true, {
+					attention: async (owner, repo, number) => {
+						// Serial reads would reach this before the threads' read
+						// starts: the fallback only ends that case.
+						sawThreads = await Promise.race([
+							started.then(() => true),
+							new Promise<boolean>((r) => setTimeout(() => r(false), 2000)),
+						]);
+						return {
+							holders: [
+								{
+									login: "rev",
+									kind: "requested",
+									reason: `review requested by ${owner}/${repo}#${number}`,
+									since: null,
+								},
+							],
+							author: "octo",
+							reviewers: [],
+							state: "OPEN",
+							draft: false,
+						};
+					},
+				});
+				expect(sawThreads).toBe(true);
+				expect(r.attention).toEqual([
+					{
+						login: "rev",
+						reason: expect.stringMatching(/^review requested by /),
+						since: null,
+					},
+				]);
+				expect(r.threads).toEqual([]);
+			});
 		});
 
 		describe("progress", () => {

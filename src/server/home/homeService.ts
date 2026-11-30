@@ -31,6 +31,7 @@ import {
 	newCost,
 	type PrId,
 	type RefreshCost,
+	validPrId,
 } from "./prFacts.js";
 import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
@@ -213,6 +214,14 @@ export class HomeService {
 	readonly #onReset: (() => void)[] = [];
 	/** Bumped by reset(): a read begun before it keeps none of its answers. */
 	#generation = 0;
+	/**
+	 * Facts the agent tools read of PRs Home doesn't hold (attentionOfMany),
+	 * by prSlug, kept DETAILS_MAX_AGE_MS; never read by Home's rows,
+	 * search, coverage or compaction.
+	 */
+	readonly #agentMemo = new Map<string, Known>();
+	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
+	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
 
 	constructor(options: HomeServiceOptions) {
 		this.#config = options.config;
@@ -268,6 +277,8 @@ export class HomeService {
 		this.#teamsAt = Number.NEGATIVE_INFINITY;
 		this.#teamsReading = null;
 		this.#repos.clear();
+		this.#agentMemo.clear();
+		this.#agentReads.clear();
 		this.#inView = new Set();
 		this.#startedList = [];
 		this.#viewerError = null;
@@ -742,55 +753,102 @@ export class HomeService {
 
 	/**
 	 * Many PRs' attention sets (the MCP `reviews` tool), by prSlug: from
-	 * facts read within DETAILS_MAX_AGE_MS, the rest read in one
-	 * fetchPrDetails call (DETAILS_BATCH a query) and cached as #readPr
-	 * caches. A PR GitHub doesn't know, or a read that fails, gives its
-	 * entries an error, never an empty set.
+	 * facts read within DETAILS_MAX_AGE_MS (Home's, else the agent memo),
+	 * the rest read in one fetchPrDetails call (DETAILS_BATCH a query).
+	 * What it reads refreshes Home's facts of a PR Home already holds (when
+	 * older than this read); any other PR's facts go only into the agent
+	 * memo, which Home's rows, search, coverage and compaction never read.
+	 * Concurrent asks for a PR share one read. A malformed id, a PR GitHub
+	 * doesn't know, or a read that fails gives its entries an error, never
+	 * an empty set.
 	 */
 	async attentionOfMany(
 		ids: readonly PrId[],
 	): Promise<Map<string, PrAttention | { error: string }>> {
 		const out = new Map<string, PrAttention | { error: string }>();
+		const waits = new Map<string, Promise<PrFacts | null>>();
 		const stale = new Map<string, PrId>();
 		const now = this.#now();
+		for (const [slug, m] of this.#agentMemo) {
+			if (now - m.readAt >= DETAILS_MAX_AGE_MS) this.#agentMemo.delete(slug);
+		}
 		for (const id of ids) {
 			const slug = prSlug(id);
-			if (out.has(slug) || stale.has(slug)) continue;
-			const known = this.#repos
-				.get(`${id.owner}/${id.repo}`.toLowerCase())
-				?.facts.get(id.number);
-			if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
-				out.set(slug, foldAttention(known.facts));
-			} else stale.set(slug, id);
-		}
-		if (stale.size === 0) return out;
-		const generation = this.#generation;
-		const readAt = this.#now();
-		let read: PrFacts[];
-		try {
-			read = await fetchPrDetails([...stale.values()]);
-		} catch (error) {
-			const why = refreshReason(error);
-			for (const slug of stale.keys()) out.set(slug, { error: why });
-			return out;
-		}
-		const bySlug = new Map(read.map((f) => [prSlug(f), f]));
-		for (const [slug, id] of stale) {
-			const facts = bySlug.get(slug);
-			if (!facts) {
+			if (out.has(slug) || waits.has(slug) || stale.has(slug)) continue;
+			if (!validPrId(id)) {
 				out.set(slug, {
-					error: `${id.owner}/${id.repo}#${id.number}: not found on GitHub`,
+					error: `Not a PR: ${id.owner}/${id.repo}#${id.number}`,
 				});
 				continue;
 			}
-			// Cached as #readPr caches: only into a repo read in full before.
-			const state = this.#repos.get(`${id.owner}/${id.repo}`.toLowerCase());
-			if (generation === this.#generation && state?.listedAt !== undefined) {
-				state.facts.set(id.number, { facts, readAt });
-			}
-			out.set(slug, foldAttention(facts));
+			const known = this.#repos
+				.get(`${id.owner}/${id.repo}`.toLowerCase())
+				?.facts.get(id.number);
+			const memo = this.#agentMemo.get(slug);
+			const flight = this.#agentReads.get(slug);
+			if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
+				out.set(slug, foldAttention(known.facts));
+			} else if (memo) {
+				out.set(slug, foldAttention(memo.facts));
+			} else if (flight) {
+				waits.set(slug, flight);
+			} else stale.set(slug, id);
 		}
+		if (stale.size > 0) {
+			const generation = this.#generation;
+			const readAt = this.#now();
+			const read = fetchPrDetails([...stale.values()]).then(
+				(list) => new Map(list.map((f) => [prSlug(f), f])),
+			);
+			for (const [slug, id] of stale) {
+				const one = read.then((bySlug) => {
+					const facts = bySlug.get(slug) ?? null;
+					if (facts && generation === this.#generation) {
+						this.#keepAgentRead(id, slug, facts, readAt);
+					}
+					return facts;
+				});
+				const flight = one.finally(() => {
+					if (this.#agentReads.get(slug) === flight) {
+						this.#agentReads.delete(slug);
+					}
+				});
+				// Its failure is answered through `waits`, never unhandled.
+				flight.catch(() => {});
+				this.#agentReads.set(slug, flight);
+				waits.set(slug, flight);
+			}
+		}
+		await Promise.all(
+			[...waits].map(async ([slug, wait]) => {
+				try {
+					const facts = await wait;
+					out.set(
+						slug,
+						facts
+							? foldAttention(facts)
+							: { error: `${slug}: not found on GitHub` },
+					);
+				} catch (error) {
+					out.set(slug, { error: refreshReason(error) });
+				}
+			}),
+		);
 		return out;
+	}
+
+	/**
+	 * A PR read for the agent tools: a refresh of Home's facts when Home
+	 * holds the PR and its facts are older than this read; else the memo.
+	 */
+	#keepAgentRead(id: PrId, slug: string, facts: PrFacts, readAt: number) {
+		const state = this.#repos.get(`${id.owner}/${id.repo}`.toLowerCase());
+		const held = state?.facts.get(id.number);
+		if (state && held) {
+			if (held.readAt < readAt) state.facts.set(id.number, { facts, readAt });
+			return;
+		}
+		this.#agentMemo.set(slug, { facts, readAt });
 	}
 
 	/** Reads one PR's facts again now (after a hand-off), into the cache. */

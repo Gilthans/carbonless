@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bumpHomePr, homePr, release } from "../../../test/fake-gh/scenario";
+import {
+	bumpHomePr,
+	homePr,
+	letThrough,
+	release,
+} from "../../../test/fake-gh/scenario";
 import {
 	createHomeFixture,
 	type HomeFixture,
@@ -364,6 +369,164 @@ describe("HomeService", () => {
 		await expect(home.attentionOf("acme", "api", 404)).rejects.toThrow(
 			/not found|could not resolve/i,
 		);
+	});
+
+	describe("attentionOfMany (the agent tools)", () => {
+		const details = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		const withOthers = () =>
+			createHomeFixture({
+				repos: {
+					"acme/api": {
+						prs: [
+							...scenarioPrs(),
+							// Merged long ago: Home's listing never has it.
+							homePr({
+								repo: "acme/api",
+								number: 50,
+								author: "alice",
+								requested: [],
+								state: "MERGED",
+								closedAt: iso(T0 - 60 * DAY),
+								updatedAt: iso(T0 - 60 * DAY),
+							}),
+						],
+					},
+					// In no view: Home never reads it.
+					"acme/web": {
+						prs: [
+							homePr({
+								repo: "acme/web",
+								number: 1,
+								author: "carol",
+								requested: ["dana"],
+							}),
+							homePr({ repo: "acme/web", number: 2, author: "erin" }),
+						],
+					},
+				},
+			});
+		const holdersOf = (
+			v: Awaited<ReturnType<HomeService["attentionOfMany"]>>,
+			slug: string,
+		) => {
+			const a = v.get(slug);
+			return a && "holders" in a ? a.holders.map((h) => h.login) : a;
+		};
+
+		it("a PR Home doesn't hold goes to a memo, never into Home's rows, search or repos; a second ask reads nothing", async () => {
+			fx = withOthers();
+			const { home, clock } = service();
+			await refresh(home);
+			expect(home.cachedPr("acme", "api", 50)).toBeUndefined();
+			const before = details();
+			const ids = [
+				{ owner: "acme", repo: "api", number: 50 },
+				{ owner: "acme", repo: "web", number: 1 },
+				{ owner: "acme", repo: "api", number: 4 },
+			];
+			const first = await home.attentionOfMany(ids);
+			// One query, for the two Home doesn't hold (api#4 is cached).
+			expect(details()).toBe(before + 1);
+			expect(holdersOf(first, "acme/api#50")).toEqual([]);
+			expect(holdersOf(first, "acme/web#1")).toEqual(["dana"]);
+			expect(holdersOf(first, "acme/api#4")).toEqual(["bob"]);
+			// Home's state is as it was: no repo for acme/web, no #50 anywhere.
+			expect(home.cachedRepos()).toEqual(["acme/api"]);
+			expect(home.cachedPr("acme", "web", 1)).toBeUndefined();
+			expect(home.cachedPr("acme", "api", 50)).toBeUndefined();
+			expect(home.knownPrs().map((p) => p.number)).not.toContain(50);
+			const view = await load(home);
+			expect(row(view, 50)).toBeUndefined();
+			// Asked again: from the memo and Home's facts, no query.
+			const again = await home.attentionOfMany(ids);
+			expect(details()).toBe(before + 1);
+			expect(again).toEqual(first);
+			// The memo keeps DETAILS_MAX_AGE_MS: past it, read again.
+			clock.now += 3 * H;
+			await home.attentionOfMany([ids[1] as (typeof ids)[number]]);
+			expect(details()).toBe(before + 2);
+		});
+
+		it("refreshes Home's own old facts of a PR it holds, in place", async () => {
+			fx = withOthers();
+			const { home, clock } = service();
+			await refresh(home);
+			clock.now += 3 * H;
+			const before = details();
+			bumpHomePr(fx.path, "acme/api", 4, iso(clock.now - H));
+			await home.attentionOfMany([{ owner: "acme", repo: "api", number: 4 }]);
+			expect(details()).toBe(before + 1);
+			expect(home.cachedPr("acme", "api", 4)?.updatedAt).toBe(
+				iso(clock.now - H),
+			);
+			// Fresh now: attentionOf answers from it.
+			await home.attentionOf("acme", "api", 4);
+			expect(details()).toBe(before + 1);
+		});
+
+		it("concurrent asks for the same PRs share one read", async () => {
+			fx = withOthers();
+			const { home } = service();
+			const ids = [
+				{ owner: "acme", repo: "web", number: 1 },
+				{ owner: "acme", repo: "web", number: 2 },
+			];
+			const [a, b] = await Promise.all([
+				home.attentionOfMany(ids),
+				home.attentionOfMany([...ids].reverse()),
+			]);
+			expect(details()).toBe(1);
+			expect(holdersOf(a, "acme/web#1")).toEqual(["dana"]);
+			expect(holdersOf(b, "acme/web#1")).toEqual(["dana"]);
+			expect(holdersOf(b, "acme/web#2")).toEqual(["erin"]);
+		});
+
+		it("a malformed id gives that PR an error; the others are read", async () => {
+			fx = withOthers();
+			const { home } = service();
+			const v = await home.attentionOfMany([
+				{ owner: "acme widget", repo: "x", number: 1 },
+				{ owner: "acme", repo: "web", number: 1 },
+			]);
+			expect(v.get("acme widget/x#1")).toEqual({
+				error: expect.stringMatching(/Not a PR/),
+			});
+			expect(holdersOf(v, "acme/web#1")).toEqual(["dana"]);
+		});
+
+		it("a read that started before a newer one of Home's never overwrites it", async () => {
+			fx = withOthers();
+			const { home, clock } = service();
+			await refresh(home);
+			clock.now += 3 * H;
+			const before = details();
+			fx.scenario({ hold: ["homePr:4"] });
+			// The agent's read starts and waits, with the old facts.
+			const asked = home.attentionOfMany([
+				{ owner: "acme", repo: "api", number: 4 },
+			]);
+			await vi.waitFor(() => expect(details()).toBe(before + 1), {
+				timeout: 10_000,
+			});
+			// Then the PR changes and Home reads it again, landing first.
+			bumpHomePr(fx.path, "acme/api", 4, iso(clock.now));
+			letThrough(fx.path, "homePr:4");
+			clock.now += 1000;
+			await home.refreshPr("acme", "api", 4);
+			expect(home.cachedPr("acme", "api", 4)?.updatedAt).toBe(
+				iso(clock.now - 1000),
+			);
+			release(fx.path, "homePr:4");
+			await asked;
+			// Home keeps the newer read.
+			expect(home.cachedPr("acme", "api", 4)?.updatedAt).toBe(
+				iso(clock.now - 1000),
+			);
+		});
 	});
 
 	it("lists every row of a long section (the fold is the page's)", async () => {
