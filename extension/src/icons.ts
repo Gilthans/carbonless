@@ -1,8 +1,9 @@
 /**
  * The toolbar icon's two states (rendered by `pnpm icons` from crb's mark):
- * `default-*` (greyed) everywhere, `lit-*` (full colour) on a GitHub PR
- * page. declarativeContent's SetIcon takes only image data, so the worker
- * draws the lit PNGs onto an OffscreenCanvas.
+ * `default-*` (toned down) everywhere, `lit-*` (gold lines and glow) on a
+ * GitHub PR page; `store-*` is the manifest's icon. declarativeContent's
+ * SetIcon takes only image data, so the worker draws the lit PNGs onto an
+ * OffscreenCanvas.
  */
 const ICON_SIZES = [16, 32] as const;
 
