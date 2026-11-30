@@ -325,7 +325,7 @@ describe("RowActions", () => {
 		);
 	});
 
-	it("no Waiting on action, in the bar or the touch sheet", async () => {
+	it("Pass to replaces Waiting on in the hover actions and the action sheet", async () => {
 		setup();
 		await screen.findByText("Seven");
 		const r = screen.getByTestId("home-row");
@@ -336,8 +336,19 @@ describe("RowActions", () => {
 			within(bar)
 				.getAllByRole("button")
 				.map((b) => b.getAttribute("aria-label")),
-		).toEqual(["Snooze", "Note"]);
+		).toEqual(["Pass to…", "Snooze", "Note"]);
 		expect(screen.queryByRole("button", { name: "Waiting on" })).toBeNull();
+		// It opens the Next line, pre-filled with the set but the viewer.
+		await userEvent.click(
+			within(bar).getByRole("button", { name: "Pass to…" }),
+		);
+		const pop = screen.getByRole("dialog", { name: "Pass to…" });
+		expect(
+			within(pop).getByRole("button", { name: "Remove noa" }),
+		).toBeInTheDocument();
+		expect(
+			within(pop).getByRole("button", { name: "Pass" }),
+		).toBeInTheDocument();
 		cleanup();
 		vi.stubGlobal(
 			"matchMedia",
@@ -360,7 +371,87 @@ describe("RowActions", () => {
 			within(sheet)
 				.getAllByRole("button")
 				.map((b) => b.textContent),
-		).toEqual(["Close", "Snooze", "Note"]);
+		).toEqual(["Close", "Pass to…", "Snooze", "Note"]);
+		await userEvent.click(
+			within(sheet).getByRole("button", { name: "Pass to…" }),
+		);
+		expect(
+			within(sheet).getByRole("group", { name: "Next" }),
+		).toBeInTheDocument();
+	});
+
+	it("a closed row offers no Pass to…", async () => {
+		setup(() => base, {
+			...base,
+			state: "MERGED",
+			attention: attention([], { state: "MERGED" }),
+		});
+		await screen.findByText("Seven");
+		expect(screen.queryByRole("button", { name: "Pass to…" })).toBeNull();
+	});
+
+	it("a pass moves the row at once, then the repo is read again", async () => {
+		const mine = {
+			...base,
+			section: "turn" as const,
+			attention: attention([holder("dan")]),
+		};
+		const after = attention([holder("noa", "requested", "dan")]);
+		const api = fakeApi(view({ turn: [mine] }), {
+			"POST /api/attention/acme/api/7/pass": () => {
+				// The server's next read: the row in Reviewing, noa's turn.
+				api.state.home = view({
+					reviewing: [{ ...mine, attention: after }],
+				});
+				return { attention: after };
+			},
+		});
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Seven");
+		const turn = screen.getByRole("region", { name: /^Your turn/ });
+		const r = within(turn).getByTestId("home-row");
+		const bar = within(r)
+			.getByRole("button", { name: "Snooze" })
+			.closest("[data-row-actions]") as HTMLElement;
+		await userEvent.click(
+			within(bar).getByRole("button", { name: "Pass to…" }),
+		);
+		const pop = screen.getByRole("dialog", { name: "Pass to…" });
+		await userEvent.click(
+			within(pop).getByRole("button", { name: "Add someone" }),
+		);
+		await userEvent.type(
+			within(pop).getByRole("combobox", { name: "Someone else" }),
+			"noa{Enter}",
+		);
+		await userEvent.click(within(pop).getByRole("button", { name: "Pass" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: "Pass to…" })).toBeNull(),
+		);
+		expect(
+			api.calls.find((c) => c.url === "/api/attention/acme/api/7/pass")?.body,
+		).toEqual({ next: ["noa"] });
+		// Then the repo, read again, confirms it.
+		const at = api.calls.findIndex((c) => c.url.endsWith("/pass"));
+		await waitFor(() =>
+			expect(
+				api.calls
+					.slice(at)
+					.some((c) => c.url.startsWith("/api/home/repos/acme/api")),
+			).toBe(true),
+		);
+		// Out of Your turn at once: dan no longer holds it.
+		expect(
+			within(screen.getByRole("region", { name: /^Your turn/ })).queryByTestId(
+				"home-row",
+			),
+		).toBeNull();
+		const reviewing = screen.getByRole("region", { name: /^Reviewing/ });
+		expect(
+			within(reviewing).getByRole("img", {
+				name: "noa: review requested by dan",
+			}),
+		).toBeInTheDocument();
 	});
 
 	it("an older read of the row's repo in flight can't undo a write on screen", async () => {

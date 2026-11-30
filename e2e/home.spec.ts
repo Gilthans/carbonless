@@ -1474,6 +1474,264 @@ test("the verdict card's Next line hands the PR to the author; Home shows it in 
 	).toHaveCount(0);
 });
 
+/** Opens Pass to… on `row`, then its people picker. */
+async function openPicker(page: Page, row: Locator) {
+	const dialog = await rowAction(page, row, "Pass to…");
+	await dialog.getByRole("button", { name: "Add someone" }).click();
+	return {
+		dialog,
+		field: dialog.getByRole("combobox", { name: "Someone else" }),
+	};
+}
+
+test("Pass to… suggests people as you type: the viewer's orgs and repos' people, then GitHub's", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.orgMembers = { acme: [VIEWER, "alicia", "malik"] };
+		s.githubUsers = ["alibaba-dev", "alice", { login: "alien-org", org: true }];
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const other = section(page, "Other open");
+	const { dialog, field } = await openPicker(
+		page,
+		rowOf(other, "Migrate alerts table"),
+	);
+	await field.pressSequentially("ali");
+	// alice authors the view's PRs, alicia and malik are in the viewer's
+	// org: theirs first, starting with the text first; then GitHub's, never
+	// an org.
+	await expect(
+		page.getByRole("group", { name: "People" }).getByRole("option"),
+	).toHaveText(["alice", "alicia", "malik"]);
+	await expect(
+		page.getByRole("group", { name: "GitHub" }).getByRole("option"),
+	).toHaveText(["alibaba-dev"]);
+	await expectNoPageOverflow(page);
+	await page.getByRole("option", { name: "alibaba-dev" }).click();
+	await expect(
+		dialog
+			.getByRole("group", { name: "Next" })
+			.getByRole("button", { name: "Remove alibaba-dev" }),
+	).toBeVisible();
+});
+
+test("with Pass to…'s suggestions open, one click (a tap) on a person takes it; the list moves neither the line nor Send", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	// Tall enough that a mouse's list opens under the input.
+	if (!isMobile) await page.setViewportSize({ width: 1280, height: 1000 });
+	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.orgMembers = { acme: [VIEWER, "alicia", "malik"] };
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const other = section(page, "Other open");
+	const { dialog, field } = await openPicker(
+		page,
+		rowOf(other, "Migrate alerts table"),
+	);
+	const line = dialog.getByRole("group", { name: "Next" });
+	const send = dialog.getByRole("button", { name: "Pass" });
+	const bob = line.getByRole("button", { name: "Remove bob" });
+	const before = [await bob.boundingBox(), await send.boundingBox()];
+	await field.pressSequentially("ali");
+	await expect(
+		page.getByRole("group", { name: "People" }).getByRole("option"),
+	).toHaveText(["alice", "alicia", "malik"]);
+	expect([await bob.boundingBox(), await send.boundingBox()]).toEqual(before);
+	const alicia = page.getByRole("option", { name: "alicia" });
+	if (isMobile) await alicia.tap();
+	else await alicia.click();
+	await expect(
+		line.getByRole("button", { name: "Remove alicia" }),
+	).toBeVisible();
+	await expect(field).toHaveCount(0);
+});
+
+test("on a short window Pass to…'s suggestions stay inside it, and inside the phone's sheet", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (!isMobile) await page.setViewportSize({ width: 1280, height: 600 });
+	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.orgMembers = {
+			acme: [VIEWER, ...Array.from({ length: 12 }, (_, i) => `ali${i}`)],
+		};
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const other = section(page, "Other open");
+	const { field } = await openPicker(
+		page,
+		rowOf(other, "Migrate alerts table"),
+	);
+	await field.pressSequentially("ali");
+	const list = page.getByRole("listbox", { name: "Suggestions" });
+	await expect(list.getByRole("option").first()).toBeVisible();
+	// Inside the window, and on a phone inside its sheet (a modal dialog
+	// that scrolls: anything above its top could never be reached).
+	const box = await list.evaluate((el) => {
+		const r = (el.parentElement as HTMLElement).getBoundingClientRect();
+		const sheet = el.closest("dialog")?.getBoundingClientRect();
+		return {
+			top: r.top,
+			bottom: r.bottom,
+			height: window.innerHeight,
+			sheetTop: sheet?.top ?? 0,
+		};
+	});
+	expect(box.top).toBeGreaterThanOrEqual(isMobile ? box.sheetTop : 0);
+	if (!isMobile) expect(box.bottom).toBeLessThanOrEqual(box.height);
+	// Every suggestion can be reached and tapped: the first and the last.
+	for (const option of [
+		list.getByRole("option").first(),
+		list.getByRole("option").last(),
+	]) {
+		await option.scrollIntoViewIfNeeded();
+		await expect(option).toBeInViewport();
+		const hit = await option.evaluate((el) => {
+			const r = el.getBoundingClientRect();
+			const at = document.elementFromPoint(
+				r.left + r.width / 2,
+				r.top + r.height / 2,
+			);
+			return !!at && el.contains(at);
+		});
+		expect(hit).toBe(true);
+	}
+});
+
+test("Pass to… from Home moves the PR out of Your turn and names the new holder", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.repos?.["acme/api"]?.prs.push(
+			homePr({
+				repo: "acme/api",
+				number: 8,
+				title: "Retry flaky uploads",
+				author: "alice",
+				requested: [VIEWER],
+				requestEvents: [{ who: VIEWER, by: "alice", at: iso(30) }],
+				updatedAt: iso(30),
+			}),
+		);
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const turn = section(page, "Your turn");
+	const dialog = await rowAction(
+		page,
+		rowOf(turn, "Retry flaky uploads"),
+		"Pass to…",
+	);
+	const line = dialog.getByRole("group", { name: "Next" });
+	const send = dialog.getByRole("button", { name: "Pass" });
+	// Only the viewer held it: an empty line (the author offered greyed,
+	// only a review hands back to them), Send off.
+	await expect(
+		line.getByRole("img", { name: "alice: Hand back with a review" }),
+	).toBeVisible();
+	await expect(send).toHaveAttribute("aria-disabled", "true");
+	if (isMobile) {
+		expect((await send.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(40);
+		await expectNoPageOverflow(page);
+	}
+	await line.getByRole("button", { name: "Add someone" }).click();
+	await dialog
+		.getByRole("combobox", { name: "Someone else" })
+		.pressSequentially("carol");
+	await page.keyboard.press("Enter");
+	await send.click();
+	await expect(dialog).toBeHidden();
+	await expect(rowOf(turn, "Retry flaky uploads")).toHaveCount(0);
+	await expect(
+		rowOf(page, "Retry flaky uploads").getByRole("img", {
+			name: `carol: review requested by ${VIEWER}`,
+		}),
+	).toBeVisible();
+	// carol asked first, then the viewer's own request withdrawn.
+	expect(requestWrites(made)).toEqual([
+		{ method: "POST", number: 8, reviewers: ["carol"], team_reviewers: [] },
+		{ method: "DELETE", number: 8, reviewers: [VIEWER], team_reviewers: [] },
+	]);
+});
+
+test("Pass to… from the review header", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	const crb = await startCrb();
+	await page.goto(reviewPage(crb.url, "files"));
+	const holders = page.getByTestId("review-holders");
+	await expect(
+		holders.getByRole("img", {
+			name: new RegExp(`${VIEWER}: review requested by alice`),
+		}),
+	).toBeVisible();
+	await holders.getByRole("button", { name: "Pass to…" }).click();
+	const dialog = page.getByRole("dialog", { name: "Pass to…" });
+	const line = dialog.getByRole("group", { name: "Next" });
+	// The set but the viewer: bob and carol; the author greyed.
+	await expect(line.getByRole("button", { name: /^Remove / })).toHaveCount(2);
+	await expect(
+		line.getByRole("img", { name: "alice: Hand back with a review" }),
+	).toBeVisible();
+	await expectNoPageOverflow(page);
+	await dialog.getByRole("button", { name: "Pass" }).click();
+	await expect(dialog).toBeHidden();
+	// The viewer's own request withdrawn; bob and carol kept as they were.
+	await expect
+		.poll(() => requestWrites(made))
+		.toEqual([
+			{
+				method: "DELETE",
+				number: PR_NUMBER,
+				reviewers: [VIEWER],
+				team_reviewers: [],
+			},
+		]);
+	await expect(
+		holders.getByRole("img", { name: /bob: review requested by alice/ }),
+	).toBeVisible();
+	await expect(
+		holders.getByRole("img", { name: new RegExp(`${VIEWER}: `) }),
+	).toHaveCount(0);
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toHaveCount(0);
+});
+
 test("a note sits under the title on one line; hover or a tap shows all of it", async ({
 	page,
 	workdir,

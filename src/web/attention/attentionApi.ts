@@ -25,3 +25,17 @@ export function useAttention(
 		enabled,
 	});
 }
+
+/** Pass to…: hands the PR's turn to `next` (`POST …/pass`); the set after it. */
+export function passTurn(
+	owner: string,
+	repo: string,
+	number: number,
+	next: string[],
+): Promise<{ attention: PrAttention; failed?: string }> {
+	return fetchJson(`${path(owner, repo, number)}/pass`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ next }),
+	});
+}

@@ -362,7 +362,10 @@ Request changes also dismisses that review (REST `PUT
 owner's tooltip defines Comment: "No approval, but approval by someone
 else acceptable". GitHub keeps the latest APPROVED or CHANGES_REQUESTED
 review standing through later comments, so without the dismissal the
-switch wouldn't happen.
+switch wouldn't happen. Handing the PR's turn on (the attention set,
+CAR-47): the verdict's Next line, and Pass to… on Home and the review
+header, request and withdraw reviews (REST `…/requested_reviewers`) so the
+set becomes who the line shows (`src/server/attention/handoff.ts`).
 
 - **The telemetry mailbox is the one push crb makes on its own**, and only
   after the reviewer turns it on and names the repo (`crb telemetry on
@@ -383,6 +386,20 @@ switch wouldn't happen.
   reviews, a dismissed opinion followed by a comment of the same reviewer
   reads as that comment.
 
+- **Hand-offs (CAR-47).** The verdict card's Next line and Pass to… show
+  who holds the turn after the press, pre-filled and editable; the press
+  writes only review requests: those on the line not yet asked are asked,
+  and only pending holders the reviewer took off the line (or the
+  reviewer themself) are withdrawn. Nobody else is ever withdrawn, the
+  author is never written, and assignees never are. The author handing to
+  someone already asked withdraws and re-sends the request, so GitHub
+  records the hand-off as the author's. After a verdict the writes follow
+  the review, once per verdict (a resend finishes a half-done hand-off,
+  never repeats it); a refused one is a yellow notice with GitHub's
+  message, the review still posted. Pass to… asks the next holder first
+  and withdraws the reviewer only after, and not at all when the request
+  was refused.
+
 - **One explicit action, one write.** Every write is one click (or the send
   shortcut) on one thread. Nothing posts, resolves or retries a refused write
   on its own, nothing is written as a side effect of review progress, and
@@ -392,7 +409,8 @@ switch wouldn't happen.
   one exception is Comment over the viewer's own standing approval or
   request for changes: that one press makes two writes, the comment and
   then the dismissal of that review, since that is what Comment means
-  (below). Its tooltip says so before the press.
+  (below). Its tooltip says so before the press. A verdict's Next line and
+  Pass to… make the review-request writes the line shows (above).
 - **AI-suggested comments (CAR-83).** The reviewer's agent may suggest a
   review comment as a ```` ```comment ```` block in its answer; crb shows it
   as an editable box with **Reply** when it posts as a reply to a GitHub

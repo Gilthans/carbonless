@@ -4,11 +4,14 @@ import {
 	ClockIcon,
 	KebabHorizontalIcon,
 	NoteIcon,
+	PeopleIcon,
 	ZapIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type PrAttention, sameLogin } from "../../shared/attention";
 import type { AnnotationOp, HomeRow } from "../../shared/home";
+import { PassTo } from "../attention/PassTo";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
 import { useMedia } from "../useMedia";
@@ -17,12 +20,37 @@ import { minPick, pickedDate, snoozePresets } from "./snooze";
 
 const repoOf = (row: HomeRow) => `${row.owner}/${row.repo}`;
 
-type Panel = "snooze" | "note";
+type Panel = "snooze" | "note" | "pass";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
+	{ id: "pass", label: "Pass to…", icon: <PeopleIcon aria-hidden /> },
 	{ id: "snooze", label: "Snooze", icon: <ClockIcon aria-hidden /> },
 	{ id: "note", label: "Note", icon: <NoteIcon aria-hidden /> },
 ];
+
+/**
+ * A row after Pass to… answered: its new set, and its section as the set
+ * puts it (Your turn while the viewer holds it, else its role's), until
+ * the repo's next read says.
+ */
+function passedRow(
+	row: HomeRow,
+	attention: PrAttention,
+	viewer: string,
+): HomeRow {
+	const holds = attention.holders.some(
+		(h) => !h.team && sameLogin(h.login, viewer),
+	);
+	const section =
+		row.state === "OPEN" && holds
+			? "turn"
+			: row.section === "turn"
+				? sameLogin(row.author.login, viewer)
+					? "mine"
+					: "reviewing"
+				: row.section;
+	return { ...row, attention, section };
+}
 
 const itemClass =
 	"flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
@@ -197,6 +225,13 @@ export function RowActions(props: {
 		},
 	});
 	const pick = (op: AnnotationOp) => save.mutate(op);
+	// Pass to… (CAR-47): open PRs only; its answer moves the row at once.
+	const panels = PANELS.filter((p) => p.id !== "pass" || row.state === "OPEN");
+	const passed = (attention: PrAttention) => {
+		void client.cancelQueries({ queryKey: repoKey(repoOf(row)) });
+		setRow(client, passedRow(row, attention, props.viewer));
+		void client.invalidateQueries({ queryKey: repoKey(repoOf(row)) });
+	};
 	// A hidden row's Wake up: ends the snooze at once.
 	const hidden = row.hidden !== null;
 	const wake = () => save.mutate({ op: "wake" });
@@ -226,6 +261,20 @@ export function RowActions(props: {
 	const body = (p: Panel) =>
 		p === "snooze" ? (
 			<SnoozePanel onPick={pick} />
+		) : p === "pass" ? (
+			<PassTo
+				owner={row.owner}
+				repo={row.repo}
+				number={row.number}
+				attention={row.attention}
+				people={row.people}
+				viewer={props.viewer}
+				onAnswer={passed}
+				onDone={() => {
+					setPanel(null);
+					setSheet(false);
+				}}
+			/>
 		) : (
 			<NotePanel note={row.annotations.note ?? ""} onPick={pick} />
 		);
@@ -248,6 +297,8 @@ export function RowActions(props: {
 				</button>
 				<Sheet
 					open={sheet}
+					// The people picker needs the room (Waiting on's sheet did).
+					full={panel === "pass"}
 					title={`#${row.number}`}
 					onClose={() => setSheet(false)}
 				>
@@ -266,7 +317,7 @@ export function RowActions(props: {
 									Wake up
 								</button>
 							)}
-							{PANELS.map((p) => (
+							{panels.map((p) => (
 								<button
 									key={p.id}
 									type="button"
@@ -307,7 +358,7 @@ export function RowActions(props: {
 					<BellIcon aria-hidden />
 				</BarButton>
 			)}
-			{PANELS.map((p) => (
+			{panels.map((p) => (
 				<BarButton
 					key={p.id}
 					label={p.label}
@@ -376,7 +427,7 @@ function BarButton(props: {
 	);
 }
 
-function Popover(props: { label: string; children: ReactNode }) {
+export function Popover(props: { label: string; children: ReactNode }) {
 	const id = useId();
 	return (
 		<div
@@ -399,7 +450,7 @@ function Popover(props: { label: string; children: ReactNode }) {
  * A bottom sheet (modal dialog): Close, Escape or the backdrop close it.
  * As tall as what it holds, or `full`: 85% of the window whatever it holds.
  */
-function Sheet(props: {
+export function Sheet(props: {
 	open: boolean;
 	full?: boolean;
 	title: string;
