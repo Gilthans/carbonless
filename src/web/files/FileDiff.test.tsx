@@ -174,9 +174,8 @@ type Extra = {
 	/** The since view: the compared patch set, and the file's pieces. */
 	since?: number;
 	sincePieces?: readonly SincePiece[];
-	/** The since view's answer: its interdiff, and whether it is on its way. */
+	/** The since view's answer: its interdiff. */
 	sinceInterdiff?: "available" | "unavailable";
-	sincePending?: boolean;
 	/** The PR's review threads. */
 	threads?: DiffThreads;
 	/** The engine's answer for the file (its chips; the since view's kinds). */
@@ -215,7 +214,6 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						since={extra.since}
 						sincePieces={extra.sincePieces}
 						sinceInterdiff={extra.sinceInterdiff}
-						sincePending={extra.sincePending}
 						sinceMarks={data?.sinceMarks}
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
