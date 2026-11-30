@@ -29,6 +29,7 @@ import {
 	type AgentThread,
 } from "../shared/agent";
 import { IMAGE_MAX_BYTES } from "../shared/imageTypes";
+import { DEFAULT_QUESTIONS } from "../shared/quickQuestions";
 import type {
 	CommentsView,
 	DiffLine,
@@ -39,6 +40,7 @@ import type {
 } from "../shared/types";
 import { trackedRequests } from "./activity";
 import { agentConfigSaveCount, setServerMcp } from "./agent/host";
+import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
 import { clonePath } from "./clone";
 import { GitError } from "./git";
@@ -1986,10 +1988,15 @@ describe("API", () => {
 				["POST", "/api/agent/detach", {}],
 				["PUT", "/api/config/agent", null],
 				["POST", "/api/config/agent/check", { command: "x" }],
+				["PUT", "/api/questions/span", { questions: ["x"] }],
+				["DELETE", "/api/questions/span", null],
 			] as const) {
 				const res = await app.inject({
 					method,
-					url: url.startsWith("/api/config") ? url : r(url),
+					url:
+						url.startsWith("/api/config") || url.startsWith("/api/questions")
+							? url
+							: r(url),
 					payload: JSON.stringify(payload),
 					headers: {
 						host,
@@ -2880,6 +2887,116 @@ describe("API", () => {
 			expect(own.statusCode).toBe(200);
 			// The browser sends none.
 			expect((await inject(r("/api/session"))).statusCode).toBe(200);
+		});
+
+		describe("one-tap questions (CAR-204)", () => {
+			const file = () =>
+				join(
+					process.env.XDG_CONFIG_HOME as string,
+					"carbonless",
+					"config.json",
+				);
+			const send = (method: "PUT" | "DELETE", url: string, body?: unknown) =>
+				inject(url, {
+					method,
+					...(body === undefined
+						? {}
+						: {
+								payload: JSON.stringify(body),
+								headers: { host, "content-type": "application/json" },
+							}),
+				});
+			beforeEach(() => rmSync(file(), { force: true }));
+
+			it("GET is the defaults until a list is edited", async () => {
+				const res = await get("/api/questions");
+				expect(res.lists.span).toEqual([...DEFAULT_QUESTIONS.span]);
+				expect(res.lists.rereview).toEqual([...DEFAULT_QUESTIONS.rereview]);
+				expect(res.edited).toEqual({
+					span: false,
+					newPr: false,
+					rereview: false,
+				});
+			});
+
+			it("PUT replaces one list (trimmed, newlines kept); DELETE resets it", async () => {
+				const put = await send("PUT", "/api/questions/rereview", {
+					questions: [" /rereview ", "Line one\nline two"],
+				});
+				expect(put.statusCode, put.body).toBe(200);
+				expect(put.json().lists.rereview).toEqual([
+					"/rereview",
+					"Line one\nline two",
+				]);
+				expect(put.json().edited.rereview).toBe(true);
+				expect(JSON.parse(readFileSync(file(), "utf8")).questions).toEqual({
+					rereview: ["/rereview", "Line one\nline two"],
+				});
+				expect((await get("/api/questions")).lists.rereview).toEqual([
+					"/rereview",
+					"Line one\nline two",
+				]);
+				// Emptied: a list, not the defaults.
+				await send("PUT", "/api/questions/span", { questions: [] });
+				expect((await get("/api/questions")).lists.span).toEqual([]);
+				const reset = await send("DELETE", "/api/questions/rereview");
+				expect(reset.statusCode, reset.body).toBe(200);
+				expect(reset.json().lists.rereview).toEqual([
+					...DEFAULT_QUESTIONS.rereview,
+				]);
+				expect(reset.json().edited).toMatchObject({
+					rereview: false,
+					span: true,
+				});
+			});
+
+			it("refuses what breaks the limits, an unknown list and a bad body", async () => {
+				for (const [url, body] of [
+					["/api/questions/span", { questions: ["a", " a "] }],
+					["/api/questions/span", { questions: [""] }],
+					["/api/questions/span", { questions: ["x".repeat(2001)] }],
+					[
+						"/api/questions/span",
+						{ questions: Array.from({ length: 13 }, (_, i) => `q${i}`) },
+					],
+					["/api/questions/span", { questions: "a" }],
+					["/api/questions/span", ["a"]],
+					["/api/questions/other", { questions: ["a"] }],
+				] as const) {
+					const res = await send("PUT", url, body);
+					expect(res.statusCode, JSON.stringify(body)).toBe(400);
+				}
+				expect((await send("DELETE", "/api/questions/other")).statusCode).toBe(
+					400,
+				);
+				expect((await get("/api/questions")).edited.span).toBe(false);
+			});
+
+			it("GET /api/skills/latest: none, then the last one an agent reported", async () => {
+				forgetLatestSkills();
+				rmSync(
+					join(
+						process.env.XDG_STATE_HOME as string,
+						"carbonless",
+						"latest-skills.json",
+					),
+					{ force: true },
+				);
+				expect(await get("/api/skills/latest")).toEqual({ latest: null });
+				await noteLatestSkills(
+					"claude",
+					{ skills: [{ name: "rereview", description: "Again" }], rev: "r" },
+					new Date("2026-11-30T10:00:00Z"),
+				);
+				expect(await get("/api/skills/latest")).toEqual({
+					latest: {
+						agent: "claude",
+						at: "2026-11-30T10:00:00.000Z",
+						skills: [{ name: "rereview", description: "Again" }],
+					},
+				});
+				forgetLatestSkills();
+			});
 		});
 
 		it("POST /api/reviews opens a review and answers its URL", async () => {

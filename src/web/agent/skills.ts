@@ -4,6 +4,7 @@ import {
 	type AgentStatus,
 	SKILL_NAME,
 } from "../../shared/agent";
+import type { LatestSkills } from "../../shared/quickQuestions";
 
 /**
  * The `/` picker's logic (CAR-251): which skills a typed `/query` shows,
@@ -65,7 +66,25 @@ export type PickerState =
 	| { kind: "list"; skills: AgentSkill[] }
 	| { kind: "none"; agent: string }
 	| { kind: "nolist" }
+	| { kind: "nolatest" }
 	| { kind: "error" };
+
+/**
+ * Settings' picker state from the latest list crb has (CAR-204): loading
+ * while it's read, nolatest before any agent reported one, none when the
+ * latest listed no skills, error when the read failed.
+ */
+export function latestPickerState(
+	failed: boolean,
+	latest: LatestSkills | undefined,
+): PickerState {
+	if (failed) return { kind: "error" };
+	if (latest === undefined) return { kind: "loading" };
+	if (latest === null) return { kind: "nolatest" };
+	return latest.skills.length === 0
+		? { kind: "none", agent: latest.agent }
+		: { kind: "list", skills: latest.skills };
+}
 
 /**
  * The picker's state from the agent's status and the list's own read

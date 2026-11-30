@@ -40,6 +40,7 @@ import {
 	missingCommitsNotice,
 } from "./host.js";
 import { JoinBroker } from "./join.js";
+import { forgetLatestSkills, readLatestSkills } from "./latestSkills.js";
 import {
 	AgentRunner,
 	holdLine,
@@ -1222,6 +1223,7 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 
 describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 	it("status lists the spawned agent's skills", async () => {
+		await resetLatestSkills();
 		scenario({ commands: [{ name: "rereview", description: "d" }] });
 		makeRunner().poke();
 		const s = await runnerUntil((s) => s.skills?.state === "listed");
@@ -1236,6 +1238,13 @@ describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 			rev: (s.skills as { rev: string }).rev,
 			skills: [{ name: "rereview", description: "d" }],
 		});
+		// Settings' picker keeps it, named by the agent (CAR-204).
+		await vi.waitFor(async () =>
+			expect(await readLatestSkills()).toMatchObject({
+				agent: expect.any(String),
+				skills: [{ name: "rereview", description: "d" }],
+			}),
+		);
 	});
 
 	it("pending until the kickoff ends, then unreported without a list", async () => {
@@ -2231,3 +2240,17 @@ describe("AgentRunner: the waiting count", () => {
 		expect((await r.status()).waiting).toBe(0);
 	});
 });
+
+/** No latest skill list in memory or on disk (CAR-204). */
+async function resetLatestSkills() {
+	forgetLatestSkills();
+	const { rm } = await import("node:fs/promises");
+	await rm(
+		join(
+			process.env.XDG_STATE_HOME as string,
+			"carbonless",
+			"latest-skills.json",
+		),
+		{ force: true },
+	);
+}

@@ -1,7 +1,137 @@
-import { ChevronDownIcon, ChevronUpIcon } from "@primer/octicons-react";
+import {
+	AlertIcon,
+	ChevronDownIcon,
+	ChevronUpIcon,
+	PencilIcon,
+} from "@primer/octicons-react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useRouter } from "@tanstack/react-router";
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+	type QuestionList,
+	questionListAnchor,
+} from "../../shared/quickQuestions";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { questionsQuery } from "./questionsApi";
+import { chipText } from "./quickQuestions";
+import { splitCall } from "./skills";
+
+/**
+ * The chip row with its data (CAR-204): `list`'s questions as crb has
+ * them (null: which list applies isn't known yet), and the pen to Global
+ * settings at the row's end, shown at once, whatever the list's state
+ * (an emptied list leaves only the pen, so the way back is never lost).
+ */
+export function OneTapQuestions(props: {
+	list: QuestionList | null;
+	onPick: (question: string) => void;
+}) {
+	const read = useQuery(questionsQuery);
+	const questions =
+		props.list === null || !read.data ? null : read.data.lists[props.list];
+	return (
+		<div
+			data-testid="agent-one-tap"
+			className="flex min-w-0 items-start gap-1.5"
+		>
+			<div className="min-w-0 flex-1">
+				{read.isError && props.list !== null ? (
+					<p
+						role="alert"
+						data-testid="agent-quick-questions-error"
+						className="flex min-h-10 flex-wrap items-center gap-x-2 text-xs text-bad"
+					>
+						<AlertIcon size={14} aria-hidden className="shrink-0" />
+						Questions didn't load
+						<button
+							type="button"
+							onClick={() => void read.refetch()}
+							onMouseDown={(e) => e.preventDefault()}
+							className="flex h-10 items-center rounded-md px-2 font-semibold text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							Retry
+						</button>
+					</p>
+				) : (
+					<QuickQuestionChips questions={questions} onPick={props.onPick} />
+				)}
+			</div>
+			<EditQuestionsPen list={props.list} />
+		</div>
+	);
+}
+
+const PEN_LABEL = "Edit one-tap questions";
+
+/**
+ * The pen to Global settings at `list`'s block (the section, while which
+ * list applies isn't known): the router's link, or a plain one where no
+ * router runs (component tests). 32px to see, 40px to tap.
+ */
+function EditQuestionsPen(props: { list: QuestionList | null }) {
+	const router = useRouter({ warn: false }) as ReturnType<
+		typeof useRouter
+	> | null;
+	const hash = props.list ? questionListAnchor(props.list) : "one-tap";
+	const className =
+		"group flex h-10 w-10 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-accent";
+	const icon = (
+		<span className="flex h-8 w-8 items-center justify-center rounded-full text-muted group-hover:bg-overlay group-hover:text-ink">
+			<PencilIcon size={16} aria-hidden />
+		</span>
+	);
+	return (
+		<Tooltip content={PEN_LABEL} describe={false}>
+			{(trigger) =>
+				router ? (
+					<Link
+						{...trigger}
+						to="/settings"
+						hash={hash}
+						data-testid="agent-quick-questions-edit"
+						aria-label={PEN_LABEL}
+						className={className}
+					>
+						{icon}
+					</Link>
+				) : (
+					<a
+						{...trigger}
+						href={`/settings#${hash}`}
+						data-testid="agent-quick-questions-edit"
+						aria-label={PEN_LABEL}
+						className={className}
+					>
+						{icon}
+					</a>
+				)
+			}
+		</Tooltip>
+	);
+}
+
+/**
+ * A question's text: a leading `/name` (a skill call, CAR-251's name
+ * pattern) as the skill pill, as a sent message shows it; the rest plain.
+ * React text only: a question is the reviewer's text, never HTML.
+ */
+export function QuestionText(props: { text: string }) {
+	const call = splitCall(props.text);
+	if (!call) return props.text;
+	const head = `/${call.command}`;
+	return (
+		<>
+			<span
+				data-testid="skill-pill"
+				className="rounded-full bg-accent/15 px-1.5 py-px font-mono text-accent"
+			>
+				{head}
+			</span>
+			{props.text.slice(head.length)}
+		</>
+	);
+}
 
 /**
  * One-tap questions above an Ask agent box (quickQuestions.ts): a tap puts
@@ -21,6 +151,7 @@ export function QuickQuestionChips(props: {
 	questions: readonly string[] | null;
 	onPick: (question: string) => void;
 }) {
+	if (props.questions?.length === 0) return null;
 	if (props.questions === null) {
 		// As tall as the list it stands for (a one-line chip per row at
 		// most, 40px: the chip's edge is a ring, no border), so nothing
@@ -99,6 +230,8 @@ function QuestionChip(props: {
 		return () => ro.disconnect();
 	}, [expanded]);
 	const label = expanded ? "Show less" : "Show more";
+	// One line: newlines show as spaces; a tap puts the question in whole.
+	const shown = chipText(props.question);
 	return (
 		<li
 			className={`flex min-w-0 max-w-full items-start rounded-[20px] bg-agent/60 text-xs leading-snug text-ink-soft ring-1 ring-agent-edge ring-inset hover:bg-agent hover:ring-agent-ink ${expanded ? "" : "min-h-10"}`}
@@ -117,7 +250,7 @@ function QuestionChip(props: {
 					data-testid="agent-quick-question-text"
 					className={`min-w-0 ${expanded ? "break-words" : "truncate"}`}
 				>
-					{props.question}
+					<QuestionText text={shown} />
 				</span>
 			</button>
 			{(cut || expanded) && (

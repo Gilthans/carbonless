@@ -30,6 +30,7 @@ import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
 import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
+import { noteLatestSkills } from "./latestSkills.js";
 import { decidePermission } from "./policy.js";
 import type {
 	CommentRole,
@@ -1078,6 +1079,13 @@ export class AgentRunner {
 				onUpdate: (u) => this.#onUpdate(u),
 				onCommands: (c) => {
 					proc.skills = skillList(c);
+					// The Settings picker's list (CAR-204).
+					void noteLatestSkills(
+						this.#identity?.name ||
+							oneLine(basename(config.command), 80) ||
+							"agent",
+						proc.skills,
+					);
 				},
 				onPermission: (req) => this.#onPermission(req),
 				onExit: (code, signal) => this.#onExit(proc, code, signal),

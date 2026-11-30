@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentSkill, AgentStatus } from "../../shared/agent";
 import {
 	insertSkill,
+	latestPickerState,
 	matchSkills,
 	pickerState,
 	slashQuery,
@@ -110,5 +111,24 @@ describe("pickerState", () => {
 		expect(
 			pickerState(listed, { list: { state: "listed", rev: "r", skills: [] } }),
 		).toEqual({ kind: "none", agent: "Claude Code" });
+	});
+});
+
+describe("latestPickerState (CAR-204: Settings' picker)", () => {
+	it("loading, none yet, the latest's skills or none, and an error apart", () => {
+		expect(latestPickerState(false, undefined)).toEqual({ kind: "loading" });
+		expect(latestPickerState(false, null)).toEqual({ kind: "nolatest" });
+		const at = "2026-11-30T10:00:00Z";
+		expect(
+			latestPickerState(false, { agent: "claude", at, skills: [] }),
+		).toEqual({ kind: "none", agent: "claude" });
+		expect(
+			latestPickerState(false, {
+				agent: "claude",
+				at,
+				skills: [skill("rereview")],
+			}),
+		).toEqual({ kind: "list", skills: [skill("rereview")] });
+		expect(latestPickerState(true, undefined)).toEqual({ kind: "error" });
 	});
 });
