@@ -4,6 +4,7 @@ import {
 	type CSSProperties,
 	type MouseEvent,
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useId,
@@ -79,6 +80,7 @@ import {
 	whitespaceLeftOutLabel,
 } from "./ProgressBar";
 import {
+	type RendererFile,
 	rendererChoices,
 	rendererFileIn,
 	rendererPicks,
@@ -724,45 +726,23 @@ export function FileDiff(props: {
 	// The open header's height, for the view bar pinned under it
 	// (`--file-head`: VIEW_BAR).
 	const headHeight = useHeight(() => headerEl.current, expanded);
-	// A pick's wait for its view to keep the reader's place (keepPlace.ts).
-	const placeWait = useRef<(() => void) | null>(null);
-	useEffect(() => () => placeWait.current?.(), []);
 	const toggleButton = useRef<HTMLButtonElement>(null);
 	const otherOpenNow = useRef(props.otherOpen ?? false);
 	otherOpenNow.current = props.otherOpen ?? false;
-	// How the body shows the file (renderers/): the reviewer's pick for
-	// its path, else the renderer that claims it. Only the view: never a
-	// review state.
-	// In the since view, Rendered goes by the since answer's flag.
-	const viewed = rendererFileIn(
-		file,
-		props.since === undefined ? undefined : props.sinceInfo,
-	);
-	const resolved = resolveRenderer(viewed, rendererPicks.use(file.path));
-	// A line target (a find's step, a thread link) shows the file as Text
-	// for the view: Image has no lines. The Rendered view takes a find's
-	// step on its block itself, and asks for Text (`onShowText`) only for a
-	// hit its rendered text doesn't show (a link's URL); a thread link
-	// still lands on its exact line in Text, as does a document Rendered
-	// can't show whole.
-	const asText = useLineTargetText(
-		(resolved === "image" || resolved === "markdown") &&
-			rendererChoices(viewed).includes("text"),
-		resolved === "markdown" ? undefined : props.find,
-		props.landing,
-	);
-	const renderer = asText.on ? "text" : resolved;
-	// The Rendered view's find steps: the one this file was mounted with
-	// (a new snapshot's remount) and the one it sent to Text are spent, so
-	// Rendered picked again after that switch never bounces back; a fresh
-	// step (into a file it opens, too) is not.
-	const findStep = props.find?.current ? props.find.stepSeq : 0;
-	// Rendered fell back to Text by itself (it can't show this document
-	// whole): its button says so until another pick.
-	const [renderFailed, setRenderFailed] = useState(false);
+	// How the body shows the file, and its view switch (useFileView):
+	// in the since view, Rendered goes by the since answer's flag.
+	const view = useFileView({
+		file: rendererFileIn(
+			file,
+			props.since === undefined ? undefined : props.sinceInfo,
+		),
+		section: sectionEl,
+		find: props.find,
+		landing: props.landing,
+	});
+	const { viewed, renderer, asText, viewSwitch } = view;
 	// The image view's state, for its box (ViewBox).
 	const [imageState, setImageState] = useState<ImageState>();
-	const [spentFindStep, setSpentFindStep] = useState(findStep);
 	// The image renderer reads no lines: its review rows and threads are
 	// DiffBody's, with the lines hidden. The Markdown one shows the lines'
 	// clusters on its blocks, and leaves the file's rows and threads to
@@ -781,37 +761,6 @@ export function FileDiff(props: {
 					: undefined;
 	// The image view's layout follows Settings' "Side by side", as code does.
 	const sideBySideOn = sideBySide.use();
-	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
-	// row of its own over Text and Binary, for a file with more than one
-	// renderer. A pick only changes the view: never a review state.
-	const mode = imageMode.use();
-	const pickView = (option: ViewOption) => {
-		// Mid-file, what the reader is on stays where it is (CAR-317).
-		placeWait.current?.();
-		placeWait.current = null;
-		const section = sectionEl.current;
-		const follow = section ? keepPlace(section) : null;
-		if (follow) placeWait.current = follow(option.renderer);
-		asText.clear();
-		setRenderFailed(false);
-		// Kept per path only when it differs from what the file shows
-		// without a line target's Text: Image again after one writes nothing.
-		if (option.renderer !== resolved)
-			rendererPicks.set(file.path, option.renderer);
-		if (option.mode) imageMode.set(option.mode);
-	};
-	const viewSwitch = (modes: boolean) => (
-		<ViewSwitch
-			options={viewOptions(viewed, modes)}
-			pressed={pressedView(renderer, mode, modes)}
-			onPick={pickView}
-			warn={
-				renderFailed && renderer === "text"
-					? { markdown: "Couldn't render this file" }
-					: undefined
-			}
-		/>
-	);
 	// Whether Image compares two versions on one stage (Slider and Fade
 	// apply): decided once from the file's facts, so the switch keeps its
 	// shape in every view and state (principle 8: nothing moves).
@@ -1685,17 +1634,8 @@ export function FileDiff(props: {
 						landing={props.landing}
 						view={viewSwitch(false)}
 						head={body(true)}
-						onShowText={() => {
-							// Rendered can't show it whole: Text, and Rendered says why.
-							setRenderFailed(true);
-							asText.show();
-						}}
+						{...view.markdown}
 						agentPlacement={agentPlaced}
-						findSpent={findStep === spentFindStep}
-						onFindText={() => {
-							setSpentFindStep(findStep);
-							asText.show();
-						}}
 						from={props.since}
 						kinds={props.sinceInfo?.kinds}
 						sinceAnswer={sinceAnswer}
@@ -1719,20 +1659,127 @@ export function FileDiff(props: {
 						below={body(true)}
 					/>
 				) : (
-					// The same box and slot as Image's: a switch keeps the rows.
-					<ViewBox
-						top={
-							switchRow && (
-								<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
-									{viewSwitch(imageModes)}
-								</div>
-							)
-						}
-						below={body()}
-					/>
+					linesView(switchRow && viewSwitch(imageModes), body())
 				))}
 		</section>
 	);
+}
+
+/**
+ * Text or Binary, with the view switch in a row of its own over it when
+ * the file has another view: the same box and slot as Image's, so a switch
+ * keeps the rows (FileDiff, GoneFile). Called, not mounted as a component
+ * of its own: the tree stays Image's `ViewBox`, so its rows (and a thread
+ * open in them) live through the switch (CAR-345).
+ */
+function linesView(view: ReactNode, body: ReactNode) {
+	return (
+		<ViewBox
+			top={
+				view && (
+					<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
+						{view}
+					</div>
+				)
+			}
+			below={body}
+		/>
+	);
+}
+
+/**
+ * How a file's body shows it (renderers/), shared by FileDiff and
+ * GoneFile: the reviewer's pick for its path, else the renderer that
+ * claims `file` (as the view reads it: `rendererFileIn`); Text for the view
+ * while a line target needs it (useLineTargetText) or Rendered can't show
+ * the document whole. Its switch (`viewSwitch`) keeps the reader's place
+ * across a pick (keepPlace.ts, CAR-317). Only the view: never a review state.
+ */
+function useFileView(props: {
+	file: RendererFile;
+	/** The file's section: what a pick keeps in place. */
+	section: RefObject<HTMLElement | null>;
+	find?: DiffFind;
+	landing?: Landing;
+}) {
+	const { file } = props;
+	// A pick's wait for its view to keep the reader's place (keepPlace.ts).
+	const placeWait = useRef<(() => void) | null>(null);
+	useEffect(() => () => placeWait.current?.(), []);
+	const resolved = resolveRenderer(file, rendererPicks.use(file.path));
+	// A line target (a find's step, a thread link) shows the file as Text
+	// for the view: Image has no lines. The Rendered view takes a find's
+	// step on its block itself, and asks for Text (`onShowText`) only for a
+	// hit its rendered text doesn't show (a link's URL); a thread link
+	// still lands on its exact line in Text, as does a document Rendered
+	// can't show whole.
+	const asText = useLineTargetText(
+		(resolved === "image" || resolved === "markdown") &&
+			rendererChoices(file).includes("text"),
+		resolved === "markdown" ? undefined : props.find,
+		props.landing,
+	);
+	const renderer = asText.on ? "text" : resolved;
+	// The Rendered view's find steps: the one this file was mounted with
+	// (a new snapshot's remount) and the one it sent to Text are spent, so
+	// Rendered picked again after that switch never bounces back; a fresh
+	// step (into a file it opens, too) is not.
+	const findStep = props.find?.current ? props.find.stepSeq : 0;
+	const [spentFindStep, setSpentFindStep] = useState(findStep);
+	// Rendered fell back to Text by itself (it can't show this document
+	// whole): its button says so until another pick.
+	const [renderFailed, setRenderFailed] = useState(false);
+	const mode = imageMode.use();
+	const pickView = (option: ViewOption) => {
+		// Mid-file, what the reader is on stays where it is (CAR-317).
+		placeWait.current?.();
+		placeWait.current = null;
+		const section = props.section.current;
+		const follow = section ? keepPlace(section) : null;
+		if (follow) placeWait.current = follow(option.renderer);
+		asText.clear();
+		setRenderFailed(false);
+		// Kept per path only when it differs from what the file shows
+		// without a line target's Text: Image again after one writes nothing.
+		if (option.renderer !== resolved)
+			rendererPicks.set(file.path, option.renderer);
+		if (option.mode) imageMode.set(option.mode);
+	};
+	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
+	// row of its own over Text and Binary, for a file with more than one
+	// renderer. A pick only changes the view: never a review state.
+	const viewSwitch = (modes: boolean) => (
+		<ViewSwitch
+			options={viewOptions(file, modes)}
+			pressed={pressedView(renderer, mode, modes)}
+			onPick={pickView}
+			warn={
+				renderFailed && renderer === "text"
+					? { markdown: "Couldn't render this file" }
+					: undefined
+			}
+		/>
+	);
+	return {
+		viewed: file,
+		resolved,
+		renderer,
+		asText,
+		viewSwitch,
+		/** MarkdownView's ways back to Text, and its find step's state. */
+		markdown: {
+			onShowText: () => {
+				// Rendered can't show it whole: Text, and Rendered says why.
+				setRenderFailed(true);
+				asText.show();
+			},
+			findSpent: findStep === spentFindStep,
+			onFindText: () => {
+				setSpentFindStep(findStep);
+				asText.show();
+			},
+		},
+	};
 }
 
 /**
@@ -1932,6 +1979,8 @@ export function GoneFile(props: {
 	onFinished?: () => void;
 	/** Opened by a move-on: marks are ignored before then (FileDiff's). */
 	ignoreMarksUntil?: number;
+	/** The review's files: a relative image in a Rendered .md loads from one. */
+	files?: readonly ImageFile[];
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -1940,46 +1989,26 @@ export function GoneFile(props: {
 		props.onExpandedChange?.(next);
 	};
 	const toggleButton = useRef<HTMLButtonElement>(null);
+	const file = goneFileView(props);
+	const sectionEl = useRef<HTMLElement>(null);
+	// The open header sticks, as any file's does, and the view bar pins
+	// under it (`--file-head`: VIEW_BAR); a switch keeps the place read
+	// under both (keepPlace, stickyBottom).
+	const headerEl = useRef<HTMLElement>(null);
+	const headHeight = useHeight(() => headerEl.current, expanded);
+	// How the body shows it, as FileDiff does (useFileView): Rendered by
+	// the since answer's flag. Only lines otherwise: it has no image body
+	// (`linesOnly`), so an image path shows its text as before (CAR-269).
+	const view = useFileView({
+		file: { ...rendererFileIn(file, props.info ?? {}), linesOnly: true },
+		section: sectionEl,
+		find: props.find,
+	});
+	const { renderer, viewSwitch } = view;
+	const markdown = renderer === "markdown";
+	const sideBySideOn = sideBySide.use();
 	// The same read DiffBody makes (one query): its lines arriving restart
 	// a move-on's wait for marks.
-	const file = goneFileView(props);
-	// How the body shows it (renderers/), as FileDiff does: Rendered by the
-	// since answer's flag (until it's in, none: Text), the reviewer's pick
-	// per path. Only the view: never a mark.
-	const viewed = rendererFileIn(file, props.info ?? {});
-	const resolved = resolveRenderer(viewed, rendererPicks.use(file.path));
-	// Rendered can't show it whole, or a find's hit it doesn't show: Text
-	// for the view (FileDiff's useLineTargetText, with no line targets here).
-	const asText = useLineTargetText(
-		resolved === "markdown" && rendererChoices(viewed).includes("text"),
-		undefined,
-		undefined,
-	);
-	const renderer = asText.on ? "text" : resolved;
-	const markdown = renderer === "markdown";
-	const [renderFailed, setRenderFailed] = useState(false);
-	const findStep = props.find?.current ? props.find.stepSeq : 0;
-	const [spentFindStep, setSpentFindStep] = useState(findStep);
-	const sideBySideOn = sideBySide.use();
-	const options = viewOptions(viewed, false);
-	const viewSwitch =
-		options.length > 0 ? (
-			<ViewSwitch
-				options={options}
-				pressed={pressedView(renderer, "slider", false)}
-				onPick={(option) => {
-					asText.clear();
-					setRenderFailed(false);
-					if (option.renderer !== resolved)
-						rendererPicks.set(file.path, option.renderer);
-				}}
-				warn={
-					renderFailed && renderer === "text"
-						? { markdown: "Couldn't render this file" }
-						: undefined
-				}
-			/>
-		) : null;
 	const hunks = useQuery({
 		...hunksQuery(props.revision, props.index, props.since),
 		enabled: expanded,
@@ -2058,7 +2087,9 @@ export function GoneFile(props: {
 	);
 	return (
 		<section
+			ref={sectionEl}
 			id={`file-${props.index}`}
+			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-gone-file={props.path}
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
@@ -2069,7 +2100,14 @@ export function GoneFile(props: {
 			}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
-			<header className="@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5">
+			<header
+				ref={headerEl}
+				className={`@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 ${
+					expanded
+						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
+						: ""
+				}`}
+			>
 				<button
 					ref={toggleButton}
 					type="button"
@@ -2119,33 +2157,21 @@ export function GoneFile(props: {
 						onToggle={() => {}}
 						onCrossOff={() => {}}
 						find={props.find}
-						view={viewSwitch}
+						view={viewSwitch(false)}
 						// The file's own rows (a file-level piece) above the document.
 						head={body(true)}
-						onShowText={() => {
-							// Rendered can't show it whole: Text, and Rendered says why.
-							setRenderFailed(true);
-							asText.show();
-						}}
-						findSpent={findStep === spentFindStep}
-						onFindText={() => {
-							setSpentFindStep(findStep);
-							asText.show();
-						}}
+						{...view.markdown}
 						from={props.since}
 						kinds={props.info?.kinds}
 						onSinceMark={sinceMark}
 						sinceMarks={props.sinceMarks}
+						files={props.files}
 					/>
 				) : (
-					<>
-						{viewSwitch && (
-							<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
-								{viewSwitch}
-							</div>
-						)}
-						{body()}
-					</>
+					linesView(
+						viewOptions(view.viewed, false).length > 0 && viewSwitch(false),
+						body(),
+					)
 				))}
 		</section>
 	);
