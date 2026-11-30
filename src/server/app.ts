@@ -969,17 +969,20 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread({
-					clientId: r.clientId,
-					body: r.body,
-					attemptedAt: r.attemptedAt,
-					retry: r.retry,
-					path: r.path,
-					commit: r.commit,
-					subject: r.subject,
-					...line,
-					...(r.earlier === true ? { earlier: true } : {}),
-				});
+				const answer = await sessionOf(request).startThread(
+					{
+						clientId: r.clientId,
+						body: r.body,
+						attemptedAt: r.attemptedAt,
+						retry: r.retry,
+						path: r.path,
+						commit: r.commit,
+						subject: r.subject,
+						...line,
+						...(r.earlier === true ? { earlier: true } : {}),
+					},
+					options.home,
+				);
 				// Started from an agent conversation: GitHub has the thread, so
 				// the conversation becomes its (a resend links nothing new). A
 				// link that fails leaves the conversation on its span, still
@@ -1031,6 +1034,7 @@ export async function buildApp(
 							clientId,
 							knownCommentIds,
 						},
+						options.home,
 					);
 				},
 			);

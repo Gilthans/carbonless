@@ -753,6 +753,28 @@ export class HomeService {
 	}
 
 	/**
+	 * One PR's attention set from facts read within DETAILS_MAX_AGE_MS
+	 * (Home's, what attentionOf answers without reading; else the agent
+	 * memo's, where attentionOf's reads of a PR Home doesn't hold go),
+	 * else null. Never reads GitHub (keepAfterComment's check after a reply).
+	 */
+	knownAttention(
+		owner: string,
+		repo: string,
+		number: number,
+	): PrAttention | null {
+		const now = this.#now();
+		const fresh = (k: { readAt: number } | undefined) =>
+			k !== undefined && now - k.readAt < DETAILS_MAX_AGE_MS;
+		const known = this.#repos
+			.get(`${owner}/${repo}`.toLowerCase())
+			?.facts.get(number);
+		if (known && fresh(known)) return foldAttention(known.facts);
+		const memo = this.#agentMemo.get(prSlug({ owner, repo, number }));
+		return memo && fresh(memo) ? foldAttention(memo.facts) : null;
+	}
+
+	/**
 	 * Many PRs' attention sets (the MCP `reviews` tool), by prSlug: from
 	 * Home's facts read within DETAILS_MAX_AGE_MS, else the agent memo's
 	 * (kept for Home's refresh period, refresh.minutes),

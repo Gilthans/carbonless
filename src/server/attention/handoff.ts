@@ -1,4 +1,8 @@
-import { type PrAttention, sameLogin } from "../../shared/attention.js";
+import {
+	type AttentionKind,
+	type PrAttention,
+	sameLogin,
+} from "../../shared/attention.js";
 import {
 	fetchPullRequests,
 	type PrRef,
@@ -220,7 +224,11 @@ export const keepWaits = {
 export function keepRequest(
 	ref: PrRef,
 	viewer: string,
-	opts: { polls?: number; everyMs?: number; deps?: HandoffDeps } = {},
+	opts: {
+		polls?: number;
+		everyMs?: number;
+		deps?: Pick<HandoffDeps, "refreshPr">;
+	} = {},
 ): Promise<void> {
 	const polls = opts.polls ?? 10;
 	const everyMs = opts.everyMs ?? 1000;
@@ -265,6 +273,70 @@ export function keepRequest(
 		if (set.size === 0 && keeps.get(key) === set) keeps.delete(key);
 	});
 	return keep.done;
+}
+
+/** What keeping a commenter's request needs of Home (HomeService). */
+export interface KeepDeps {
+	/**
+	 * The PR's set from Home's cached facts (attentionOf's, while fresh),
+	 * else null: never reads GitHub.
+	 */
+	knownAttention(
+		owner: string,
+		repo: string,
+		number: number,
+	): PrAttention | null;
+	refreshPr(owner: string, repo: string, number: number): Promise<void>;
+}
+
+/** The kinds a reviewer holds the set by while their review is requested. */
+const REQUEST_KINDS: ReadonlySet<AttentionKind> = new Set([
+	"requested",
+	"rerequested",
+	"kept",
+	"pending",
+]);
+
+/**
+ * `viewer`'s login as `attention` spells it when they hold the set as a
+ * reviewer whose review is requested (not the author, not a team), else
+ * null.
+ */
+export function requestHolder(
+	attention: PrAttention,
+	viewer: string,
+): string | null {
+	if (sameLogin(attention.author, viewer)) return null;
+	const holder = attention.holders.find(
+		(h) => !h.team && sameLogin(h.login, viewer),
+	);
+	return holder && REQUEST_KINDS.has(holder.kind) ? holder.login : null;
+}
+
+/**
+ * After the viewer's reply or new thread posted (threadWrites.ts,
+ * newThreads.ts): GitHub drops a requested reviewer's request seconds
+ * after any comment of theirs, so when Home's cached set has the viewer
+ * holding it as a reviewer with a request, it is kept (keepRequest) in
+ * the background. Without cached facts nothing happens: GitHub is never
+ * read just for this. Never waits, never throws.
+ */
+export function keepAfterComment(
+	deps: KeepDeps | undefined,
+	ref: PrRef,
+	viewer: string,
+	opts: { polls?: number; everyMs?: number } = {},
+): void {
+	if (!deps) return;
+	let login: string | null;
+	try {
+		const attention = deps.knownAttention(ref.owner, ref.repo, ref.number);
+		login = attention ? requestHolder(attention, viewer) : null;
+	} catch {
+		return;
+	}
+	if (login === null) return;
+	void keepRequest(ref, login, { ...opts, deps });
 }
 
 /**

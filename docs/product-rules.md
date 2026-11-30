@@ -365,7 +365,10 @@ review standing through later comments, so without the dismissal the
 switch wouldn't happen. Handing the PR's turn on (the attention set,
 CAR-47): the verdict's Next line, and Pass to… on Home and the review
 header, request and withdraw reviews (REST `…/requested_reviewers`) so the
-set becomes who the line shows (`src/server/attention/handoff.ts`).
+set becomes who the line shows (`src/server/attention/handoff.ts`). A
+reply or a new thread by a reviewer whose review is requested re-requests
+their own review once GitHub has dropped it (below), so commenting never
+loses them their turn.
 
 - **The telemetry mailbox is the one push crb makes on its own**, and only
   after the reviewer turns it on and names the repo (`crb telemetry on
@@ -402,7 +405,11 @@ set becomes who the line shows (`src/server/attention/handoff.ts`).
   asked again only once GitHub has dropped it (it drops it seconds after
   any comment of theirs, and ignores a re-request while it's pending), in
   the background; a later hand-off on the PR, the PR closing or the server
-  stopping ends that wait without writing. After a verdict the writes follow the review, once per
+  stopping ends that wait without writing. The same goes for a reply or a
+  new thread carbonless posts for a reviewer who holds the turn by a
+  request (requested, re-requested, kept or pending), as Home's cached
+  facts have it (never a GitHub read just to check; none cached, nothing
+  is re-requested). It never delays or fails the reply. After a verdict the writes follow the review, once per
   verdict; whatever fails (a refused write, an unreadable PR, a bad line)
   is a yellow notice with the reason, the review still posted. A session
   that can't write (as of a cutoff, viewing as someone else) shows no Next
@@ -419,7 +426,9 @@ set becomes who the line shows (`src/server/attention/handoff.ts`).
   request for changes: that one press makes two writes, the comment and
   then the dismissal of that review, since that is what Comment means
   (below). Its tooltip says so before the press. A verdict's Next line and
-  Pass to… make the review-request writes the line shows (above).
+  Pass to… make the review-request writes the line shows, and a reply or
+  new thread by a reviewer holding the turn by a request re-requests their
+  own review once GitHub drops it (above).
 - **AI-suggested comments (CAR-83).** The reviewer's agent may suggest a
   review comment as a ```` ```comment ```` block in its answer; crb shows it
   as an editable box with **Reply** when it posts as a reply to a GitHub

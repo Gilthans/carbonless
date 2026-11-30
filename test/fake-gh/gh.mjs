@@ -496,7 +496,7 @@ async function call(io) {
 	// -H "Accept: …" -f body=…`, to the opening comment's REST id.
 	const restReply =
 		args[0] === "api" && args[1] === "-X" && args[2] === "POST"
-			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(args[3] ?? "")
+			? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(args[3] ?? "")
 			: null;
 	const restComment =
 		args[0] === "api" && args[1] === "-X" && (args[2] === "PATCH" || args[2] === "DELETE")
@@ -511,7 +511,7 @@ async function call(io) {
 	// REST new thread: `api -X POST repos/<o>/<r>/pulls/<n>/comments -H "Accept: …" --input -`.
 	const restCreate =
 		args[0] === "api" && args[1] === "-X" && args[2] === "POST"
-			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/comments$/.exec(args[3] ?? "")
+			? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/comments$/.exec(args[3] ?? "")
 			: null;
 	// REST compare, for its merge base, its smallest page (no files):
 	// `api repos/<o>/<r>/compare/<base>...<head>?per_page=1&page=2 --jq .merge_base_commit.sha`.
@@ -662,8 +662,40 @@ async function call(io) {
 	const rendered = (body) => render(body).text;
 	/** A comment's bodyHTML as GitHub renders it (render). */
 	const renderedHtml = (body) => `<p dir="auto">${render(body).html}</p>`;
+	/** The Home node of PR `n` of `owner/repo` (any case), if the scenario has one. */
+	const homeNodeOf = (owner, repo, n) => {
+		const key = Object.keys(s.repos ?? {}).find((k) => k.toLowerCase() === `${owner}/${repo}`.toLowerCase());
+		return key ? s.repos[key].prs.find((p) => p.number === Number(n)) : undefined;
+	};
+	/** Who a Home node's or a review PR's request names: a login, or `org/slug`. */
+	const requestKey = (r) =>
+		r.__typename === "Team" ? `${r.organization?.login ?? s.nameWithOwner?.split("/")[0] ?? ""}/${r.slug}` : (r.login ?? "");
+	/** Drops `who` (logins or `org/slug`, any case) from PR `n`'s pending requests. */
+	function dropRequests(owner, repo, n, who) {
+		const gone = (r) => who.some((w) => w.toLowerCase() === requestKey(r).toLowerCase());
+		const node = homeNodeOf(owner, repo, n);
+		if (node) node.reviewRequests.nodes = node.reviewRequests.nodes.filter((x) => !gone(x.requestedReviewer));
+		const view = s.prs[n]?.view;
+		if (view?.reviewRequests) view.reviewRequests = view.reviewRequests.filter((r) => !gone(r));
+	}
+	/**
+	 * A comment by the gh login (a review, a reply, a new thread) drops
+	 * their pending review request (GitHub behaviour 1 in the attention
+	 * set's spec): at once, or, with `dropRequestOnComment`, after that many
+	 * more reads of REST `pulls/<n>` (GitHub's delay).
+	 */
+	function commentDropsRequest(owner, repo, n) {
+		if (typeof s.dropRequestOnComment === "number") {
+			s.requestDrops = [
+				...(s.requestDrops ?? []),
+				{ number: Number(n), login: s.user.login, reads: s.dropRequestOnComment },
+			];
+		} else {
+			dropRequests(owner, repo, n, [s.user.login]);
+		}
+	}
 	if (restCreate && !s.loggedOut) {
-		const [, n] = restCreate;
+		const [, owner, repo, n] = restCreate;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
 			unsupported();
 		}
@@ -760,6 +792,7 @@ async function call(io) {
 		pr.graphql ??= {};
 		pr.graphql.reviewThreads ??= [];
 		pr.graphql.reviewThreads.push(thread);
+		commentDropsRequest(owner, repo, n);
 		save();
 		const i = pr.graphql.reviewThreads.length - 1;
 		if (f) failAs(f);
@@ -807,22 +840,6 @@ async function call(io) {
 	// events (the viewer the actor) to the Home node's timeline, and are
 	// logged in `requestWrites`. A review (the verdict's REST post) drops
 	// its author's request, as GitHub does.
-	/** The Home node of PR `n` of `owner/repo` (any case), if the scenario has one. */
-	const homeNodeOf = (owner, repo, n) => {
-		const key = Object.keys(s.repos ?? {}).find((k) => k.toLowerCase() === `${owner}/${repo}`.toLowerCase());
-		return key ? s.repos[key].prs.find((p) => p.number === Number(n)) : undefined;
-	};
-	/** Who a Home node's or a review PR's request names: a login, or `org/slug`. */
-	const requestKey = (r) =>
-		r.__typename === "Team" ? `${r.organization?.login ?? s.nameWithOwner?.split("/")[0] ?? ""}/${r.slug}` : (r.login ?? "");
-	/** Drops `who` (logins or `org/slug`, any case) from PR `n`'s pending requests. */
-	function dropRequests(owner, repo, n, who) {
-		const gone = (r) => who.some((w) => w.toLowerCase() === requestKey(r).toLowerCase());
-		const node = homeNodeOf(owner, repo, n);
-		if (node) node.reviewRequests.nodes = node.reviewRequests.nodes.filter((x) => !gone(x.requestedReviewer));
-		const view = s.prs[n]?.view;
-		if (view?.reviewRequests) view.reviewRequests = view.reviewRequests.filter((r) => !gone(r));
-	}
 	/**
 	 * The review PRs (`prs`) as Home's details query reads a PR, for a repo
 	 * Home has no nodes of (`repos`): on GitHub every PR answers it. From
@@ -892,6 +909,7 @@ async function call(io) {
 		if (!node && !view) httpFail(404, "Not Found");
 		const f = failNextFor("pull");
 		if (f) failAs(f);
+		await delay("pull", 0);
 		// GitHub drops a reviewer's request seconds after their comment:
 		// `dropRequestOnComment` reads still list them, the next one doesn't.
 		const due = (s.requestDrops ?? []).filter((d) => d.number === Number(n));
@@ -1122,14 +1140,7 @@ async function call(io) {
 		];
 		// A review drops its author's request (GitHub behaviour 1 in the
 		// attention set's spec), and shows on the PR's Home node.
-		if (typeof s.dropRequestOnComment === "number") {
-			s.requestDrops = [
-				...(s.requestDrops ?? []),
-				{ number: Number(n), login: s.user.login, reads: s.dropRequestOnComment },
-			];
-		} else {
-			dropRequests(owner, repo, n, [s.user.login]);
-		}
+		commentDropsRequest(owner, repo, n);
 		const node = homeNodeOf(owner, repo, n);
 		if (node) {
 			node.attentionReviews.nodes.push({
@@ -1277,7 +1288,7 @@ async function call(io) {
 	}
 	if (args[0] === "api" && args[1] === "-X" && !restReply && !restComment && !restCreate && !restReviewPost && !restDismiss) unsupported();
 	if (restReply && !s.loggedOut) {
-		const [, n, id] = restReply;
+		const [, owner, repo, n, id] = restReply;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
 			unsupported();
 		}
@@ -1311,6 +1322,7 @@ async function call(io) {
 		}
 		if (nodes[i].viewerCanReply === false) httpFail(403, HTTP_MESSAGES[403]);
 		if (!body?.trim()) httpFail(422, "Validation Failed", ["Body can't be blank"]);
+		commentDropsRequest(owner, repo, n);
 		const posted = storeReply(n, i, body);
 		if (s.replyDeletesThread) {
 			s.deletedThreads = [...(s.deletedThreads ?? []), nodes[i].id];

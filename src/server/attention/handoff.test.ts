@@ -4,15 +4,18 @@ import {
 	createHomeFixture,
 	type HomeFixture,
 } from "../../../test/home-fixture";
+import type { AttentionKind, PrAttention } from "../../shared/attention";
 import { type HomeConfig, HomeService } from "../home/homeService";
 import {
 	applyHandoff,
 	handOffAfterReview,
+	keepAfterComment,
 	keepRequest,
 	keepsSettled,
 	keepWaits,
 	passTurn,
 	planHandoff,
+	requestHolder,
 	stopAllKeeps,
 } from "./handoff";
 
@@ -438,6 +441,106 @@ describe("keepRequest", () => {
 		expect(fx.current().requestWrites).toEqual([
 			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
 		]);
+	});
+});
+
+describe("requestHolder", () => {
+	const set = (
+		holders: { login: string; kind: AttentionKind; team?: true }[],
+		author = "ann",
+	): PrAttention => ({
+		holders: holders.map((h) => ({ ...h, reason: "", since: null })),
+		author,
+		reviewers: [],
+		state: "OPEN",
+		draft: false,
+	});
+
+	it("a reviewer holding by a request is named as the set spells them", () => {
+		for (const kind of [
+			"requested",
+			"rerequested",
+			"kept",
+			"pending",
+		] as const) {
+			expect(requestHolder(set([{ login: "Bob", kind }]), "bob"), kind).toBe(
+				"Bob",
+			);
+		}
+	});
+
+	it("the author, another kind, a team or someone not holding is not", () => {
+		expect(
+			requestHolder(set([{ login: "ann", kind: "requested" }]), "ann"),
+		).toBeNull();
+		expect(
+			requestHolder(set([{ login: "bob", kind: "commented" }]), "bob"),
+		).toBeNull();
+		expect(
+			requestHolder(
+				set([{ login: "acme/bob", kind: "requested", team: true }]),
+				"acme/bob",
+			),
+		).toBeNull();
+		expect(
+			requestHolder(set([{ login: "carol", kind: "requested" }]), "bob"),
+		).toBeNull();
+	});
+});
+
+describe("keepAfterComment", () => {
+	it("with Home's cached set, a requested reviewer's comment keeps their request", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			// GitHub drops it a read after the comment.
+			requestDrops: [{ number: 1, login: "bob", reads: 1 }],
+		});
+		keepWaits.sleep = async () => {};
+		const home = homeOf();
+		// The review page's read: cached for the check.
+		await home.attentionOf("acme", "api", 1);
+		const before = fx.ghLog();
+		keepAfterComment(home, ref, "bob");
+		await keepsSettled();
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
+		]);
+		// No read of the set for the check: only the keep's own reads (and
+		// its refresh of the PR after the write).
+		expect(
+			fx
+				.ghLog()
+				.slice(before.length)
+				.split("\n")
+				.filter((l) => l.startsWith("api repos/acme/api/pulls/1")),
+		).toHaveLength(2);
+	});
+
+	it("without cached facts, GitHub isn't read and nothing is written", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+		});
+		keepAfterComment(homeOf(), ref, "bob");
+		await keepsSettled();
+		expect(fx.ghLog()).toBe("");
+		expect(fx.current().requestWrites).toBeUndefined();
+	});
+
+	it("a commenter not holding by a request keeps nothing", async () => {
+		fx = createHomeFixture({
+			user: { login: "carol" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+		});
+		const home = homeOf();
+		await home.attentionOf("acme", "api", 1);
+		const before = fx.ghLog();
+		keepAfterComment(home, ref, "carol");
+		keepAfterComment(home, ref, "ann");
+		await keepsSettled();
+		expect(fx.ghLog().slice(before.length)).toBe("");
+		expect(fx.current().requestWrites).toBeUndefined();
 	});
 });
 

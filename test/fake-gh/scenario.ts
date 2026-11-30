@@ -198,8 +198,9 @@ export interface Scenario {
 	repos?: Record<string, { prs: HomePrNode[] }>;
 	/**
 	 * GitHub drops a requested reviewer's request seconds after their
-	 * comment, not at once: with this, a review's author stays requested
-	 * for this many more reads of REST `pulls/<n>` (absent: dropped at once).
+	 * comment, not at once: with this, the author of a review, a reply or
+	 * a new thread stays requested for this many more reads of REST
+	 * `pulls/<n>` (absent: dropped at once).
 	 */
 	dropRequestOnComment?: number;
 	/** The drops still due (the fake keeps them). */
@@ -633,7 +634,9 @@ export type HoldOp =
 	| "delete"
 	| "verdict"
 	| "dismiss"
-	| "requested_reviewers";
+	| "requested_reviewers"
+	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
+	| "pull";
 
 /** Lets the held calls of kind `op` go (the scenario file at `path`, its writes kept). */
 export function release(path: string, op: HoldOp): void {

@@ -53,7 +53,11 @@ import { type AgentHost, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
-import type { HandoffDeps } from "./attention/handoff.js";
+import {
+	type HandoffDeps,
+	type KeepDeps,
+	keepAfterComment,
+} from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
 import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
@@ -2311,9 +2315,17 @@ export class Session {
 	 * the same thread still running: a resend waits for the first attempt,
 	 * then finds it posted.
 	 */
-	replyToThread(threadId: string, req: ReplyRequest): Promise<ThreadUpdate> {
+	replyToThread(
+		threadId: string,
+		req: ReplyRequest,
+		keep?: KeepDeps,
+	): Promise<ThreadUpdate> {
 		return this.#threadExclusive(threadId, () =>
-			replyToThread(this.#writeTarget(), threadId, req),
+			replyToThread(
+				this.#commentTarget(this.#writeTarget(), keep),
+				threadId,
+				req,
+			),
 		);
 	}
 
@@ -2353,10 +2365,28 @@ export class Session {
 	 * still being started: a resend waits for the first attempt, then
 	 * finds it posted.
 	 */
-	startThread(req: NewThreadRequest): Promise<NewThreadAnswer> {
+	startThread(
+		req: NewThreadRequest,
+		keep?: KeepDeps,
+	): Promise<NewThreadAnswer> {
 		return this.#threadExclusive(NEW_THREADS, () =>
-			startThread(this.#newThreadTarget(req.commit), req),
+			startThread(
+				this.#commentTarget(this.#newThreadTarget(req.commit), keep),
+				req,
+			),
 		);
+	}
+
+	/**
+	 * `target`, keeping the viewer's review request after their comment
+	 * posts (keepAfterComment, from Home's cached set `keep`).
+	 */
+	#commentTarget<T extends ThreadWriteTarget>(target: T, keep?: KeepDeps): T {
+		if (!keep) return target;
+		return {
+			...target,
+			commented: () => keepAfterComment(keep, target.ref, target.viewer),
+		};
 	}
 
 	/**
