@@ -1652,3 +1652,118 @@ test("phone, side by side: a block's threads show under its row across both colu
 	).not.toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 });
+
+test("an ordered list reads as GitHub numbers it: from its first marker, counting up, across an added or removed item (CAR-344)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const ADDED = "docs/added.md";
+	const REMOVED = "docs/removed.md";
+	await pr({
+		base: {
+			[ADDED]: "# Added\n\n1. alpha\n1. bravo\n1. charlie\n",
+			[REMOVED]: "# Removed\n\n3. delta\n3. echo\n3. foxtrot\n3. golf\n",
+		},
+		files: [
+			{
+				message: "lists",
+				files: {
+					[ADDED]: "# Added\n\n1. alpha\n1. inserted\n1. bravo\n1. charlie\n",
+					[REMOVED]: "# Removed\n\n3. delta\n3. echo\n3. golf\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	/** The number a rendered block's list item shows (the ol's start). */
+	const numberOf = (section: Locator, text: string) =>
+		block(section, text)
+			.first()
+			.locator("ol")
+			.first()
+			.evaluate((ol) => (ol as HTMLOListElement).start);
+	const added = await openRendered(page, ADDED);
+	expect(await numberOf(added, "alpha")).toBe(1);
+	expect(await numberOf(added, "inserted")).toBe(2);
+	expect(await numberOf(added, "bravo")).toBe(3);
+	expect(await numberOf(added, "charlie")).toBe(4);
+	const removed = await openRendered(page, REMOVED);
+	expect(await numberOf(removed, "delta")).toBe(3);
+	expect(await numberOf(removed, "echo")).toBe(4);
+	// The removed item keeps its old number; the one after it moves up.
+	expect(await numberOf(removed, "foxtrot")).toBe(5);
+	expect(await numberOf(removed, "golf")).toBe(5);
+});
+
+test("side by side and the since view: each column numbers by its own list when an item is added or removed (CAR-344)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const LIST = "docs/list.md";
+	const doc = (items: string[]) =>
+		`# List\n\n${items.map((i) => `1. ${i}`).join("\n")}\n`;
+	const p = await pr({
+		base: { [LIST]: doc(["alpha", "bravo", "charlie", "delta words here"]) },
+		files: [
+			{
+				message: "insert",
+				files: {
+					[LIST]: doc([
+						"alpha",
+						"inserted",
+						"bravo",
+						"charlie",
+						"delta words changed",
+					]),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sideBySide(page, true);
+	const numberIn = (section: Locator, text: string, col: "old" | "new") =>
+		block(section, text)
+			.locator(`.md-body[data-col="${col}"] ol`)
+			.first()
+			.evaluate((ol) => (ol as HTMLOListElement).start);
+	// Full diff: the changed item is the 4th of the old list, the 5th of the new.
+	const full = await openRendered(page, LIST);
+	await expect(block(full, "delta").locator(".md-body")).toHaveCount(2);
+	expect(await numberIn(full, "delta", "old")).toBe(4);
+	expect(await numberIn(full, "delta", "new")).toBe(5);
+
+	await marksReady(page, full);
+	await full.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The push takes the inserted item out again: now the 5th, then the 4th.
+	p.moveHead({
+		message: "remove",
+		files: {
+			[LIST]: doc(["alpha", "bravo", "charlie", "delta words changed again"]),
+		},
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const since = fileSection(page, LIST);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	expect(await numberIn(since, "delta", "old")).toBe(5);
+	expect(await numberIn(since, "delta", "new")).toBe(4);
+});

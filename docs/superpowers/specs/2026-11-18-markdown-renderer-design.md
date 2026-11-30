@@ -127,6 +127,14 @@ A block is the smallest rendered unit a reviewer ticks:
 | blockquote | each block inside it, as above |
 | front matter (`---` at the top), raw HTML block, link reference definitions | one each, shown as source |
 
+A numbered item shows the number GitHub gives it, not the one it was
+written with: a list's first item gives its marker's number and each next
+item of the same list (same depth and delimiter, no other block between)
+counts up from it ("1. 1. 1." reads 1, 2, 3; "3. 3." reads 3, 4). Each side
+numbers by its own list, so with an item added or removed the old side keeps
+the old numbers and the new side the new ones (`listNumbers`,
+`renderBlocks.ts`).
+
 Blank lines belong to no block. A changed blank line goes with the block it
 follows (or the next block, at the top of the file). An added Markdown
 file is not cut again at blank lines (CAR-235's cut for added files): the
