@@ -154,7 +154,11 @@ const SECRET_NAMES = [
 export async function main(argv, env, deps = {}) {
 	const [item, zipPath] = argv;
 	if (!item || !zipPath || argv.length !== 2) {
-		throw new Error("usage: node scripts/cws-upload.mjs <item id> <zip>");
+		// Exit code 2, as a usage error always was.
+		throw Object.assign(
+			new Error("usage: node scripts/cws-upload.mjs <item id> <zip>"),
+			{ exitCode: 2 },
+		);
 	}
 	const output = (line) => {
 		if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${line}\n`);
@@ -201,6 +205,6 @@ const isMain = (() => {
 if (isMain) {
 	main(process.argv.slice(2), process.env).catch((error) => {
 		console.error(`error: ${error?.message ?? error}`);
-		process.exit(1);
+		process.exit(error?.exitCode ?? 1);
 	});
 }
