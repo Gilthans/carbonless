@@ -64,6 +64,8 @@ const E2E_MAP = [
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// The tree route's path check (CAR-268): the Rendered view's images.
+	[/^src\/server\/treePath\.ts$/, ["markdown-renderer"]],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
 	// stays unmapped: every page.
