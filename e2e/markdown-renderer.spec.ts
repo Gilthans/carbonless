@@ -767,12 +767,12 @@ test("a .md over the size cap opens as Text with Rendered greyed out and saying 
 		"aria-pressed",
 		"true",
 	);
-	// A tap or the keyboard reaches the reason; a press changes nothing.
-	await rendered.focus();
+	// A press focuses it and shows the reason; it changes nothing. (The
+	// keyboard path: ViewSwitch.test.)
+	await rendered.click();
 	await expect(page.locator("[role=tooltip]:visible")).toHaveText(
 		"Rendered: Too large to render",
 	);
-	await rendered.click({ force: true });
 	await shownAs(section, "text");
 	// A small .md beside it is unaffected.
 	const small = fileSection(page, NOTES);
@@ -797,23 +797,41 @@ test("a .md over the size cap opens as Text with Rendered greyed out and saying 
 		"head",
 		GIT_WAIT,
 	);
+	// Hold the since answer: the switch is already there (the full diff's
+	// reason stands in) and stays put when the answer arrives.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/api/rereview?*", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
 	await page
 		.getByTestId("head-toast")
 		.getByRole("button", { name: "View" })
 		.click();
 	const since = fileSection(page, HUGE_MD);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(since, "text");
+	const sinceRendered = since
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+	const before = await sinceRendered.boundingBox();
+	const answered = page.waitForResponse(
+		(r) => r.url().includes("/api/rereview?") && r.ok(),
+		GIT_WAIT,
+	);
+	holding = false;
+	for (const route of held.splice(0)) await route.continue();
+	await answered;
 	await expect(
 		page
 			.getByTestId("ps-node-ps1")
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await since.getByRole("button", { name: "Expand file" }).click();
-	await shownAs(since, "text");
-	await expect(
-		since
-			.getByRole("group", { name: "View" })
-			.getByRole("button", { name: "Rendered: Too large to render" }),
-	).toHaveAttribute("aria-disabled", "true", GIT_WAIT);
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	expect(await sinceRendered.boundingBox()).toEqual(before);
 	await expectNoPageOverflow(page);
 });
 

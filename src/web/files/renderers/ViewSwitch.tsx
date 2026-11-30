@@ -188,7 +188,7 @@ export function ViewSwitch(props: {
 									if (!option.disabled && props.pressed !== option.id)
 										props.onPick(option);
 								}}
-								className={`${ICON_BUTTON} aria-disabled:cursor-not-allowed aria-disabled:opacity-50 not-first:border-line-strong not-first:border-l`}
+								className={`${ICON_BUTTON} aria-disabled:cursor-not-allowed aria-disabled:text-line-strong aria-disabled:hover:bg-transparent aria-disabled:hover:text-line-strong not-first:border-line-strong not-first:border-l`}
 							>
 								<span className="relative flex">
 									<ViewIcon aria-hidden size={20} />
