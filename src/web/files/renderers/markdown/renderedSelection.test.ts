@@ -39,7 +39,7 @@ function unified() {
 		</div>
 		<div data-testid="md-block" data-tone="changed" data-row="c4" data-new-lines="13-13" data-old-lines="14-14">
 			<div class="md-gutter"></div>
-			<div class="md-body" data-col="doc"><div class="markdown-body md-content"><p id="merged">Keep <del class="md-del" id="struck">gone</del><ins class="md-ins" id="put">put</ins> here.</p></div></div>
+			<div class="md-body" data-col="doc"><div class="markdown-body md-content"><p id="merged">Keep <del class="md-del" id="struck">gone</del><ins class="md-ins" id="put">put</ins> here, <del id="strike">struck in the text</del>.</p></div></div>
 		</div>
 	</div>
 </section>`;
@@ -254,6 +254,13 @@ describe("renderedRange", () => {
 			startLine: 14,
 			side: "LEFT",
 			line: 14,
+		});
+		// The document's own ~~strike~~ (a classless del) is its new text.
+		expect(lines(range(at("strike", 0), at("strike", 6)))).toEqual({
+			startSide: "RIGHT",
+			startLine: 13,
+			side: "RIGHT",
+			line: 13,
 		});
 		expect(lines(range(at("put", 0), at("put", 3)))).toEqual({
 			startSide: "RIGHT",

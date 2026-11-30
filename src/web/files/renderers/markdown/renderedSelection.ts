@@ -22,7 +22,7 @@ import type { DiffSide } from "../../../../shared/types";
  *   chips or threads;
  * - the side of a piece of text: side by side, its column
  *   (`data-col="old"`/`"new"`); unified, a struck old block
- *   (`.md-content.md-old`) or a struck word of a changed block (`del`) is
+ *   (`.md-content.md-old`) or a struck word of a changed block (`del.md-del`) is
  *   the old side, any other the new one; a changed line shown as source
  *   by its `data-kind` (`del`, `add`).
  *
@@ -80,8 +80,11 @@ function sideOf(row: Element, text: Node): DiffSide {
 	const col = colOf(text);
 	if (col) return col === "old" ? "LEFT" : "RIGHT";
 	if (el?.closest(".md-content.md-old")) return "LEFT";
-	// A changed block's merged rendering: its struck words are the old side's.
-	if (el?.closest("del") && row.hasAttribute("data-old-lines")) return "LEFT";
+	// A changed block's merged rendering: its struck words (the word diff's
+	// `md-del`, never the document's own ~~strike~~) are the old side's.
+	if (el?.closest("del.md-del") && row.hasAttribute("data-old-lines")) {
+		return "LEFT";
+	}
 	return "RIGHT";
 }
 
