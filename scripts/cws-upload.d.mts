@@ -10,3 +10,12 @@ export function cwsUpload(opts: {
 	polls?: number;
 	pollMs?: number;
 }): Promise<void>;
+export function main(
+	argv: string[],
+	env: Record<string, string | undefined>,
+	deps?: {
+		fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+		sleep?: (ms: number) => Promise<void>;
+		log?: (line: string) => void;
+	},
+): Promise<void>;

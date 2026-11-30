@@ -174,7 +174,7 @@ describe("extension releases (CAR-370)", {
 
 	it("the range: PRs since the newest extension tag that needed the extension's decision", async () => {
 		const { io: i } = io({}, "local");
-		const range = await extensionRange(i, "extension-v0.1.0", "HEAD");
+		const range = await extensionRange(i, "refs/tags/extension-v0.1.0", "HEAD");
 		expect(range.prs.map((p) => [p.number, p.tickets, p.exempt])).toEqual([
 			[22, ["CAR-30"], false],
 			// Tests alone still say something (a none): as the merge gate asks.
@@ -379,23 +379,68 @@ describe("extension releases (CAR-370)", {
 			);
 		});
 
-		it("refuses with no extension changes since the tag, and while master's version is untagged", async () => {
-			git("tag", "-f", "extension-v0.1.0", "HEAD");
-			publish();
-			git("push", "-q", "--force", "origin", "refs/tags/extension-v0.1.0");
-			await expect(
-				releaseExtension(io().io, linear, "minor", join(dir, "a")),
-			).rejects.toThrow(/no extension changes since extension-v0\.1\.0/);
-			commit("extension: 0.2.0 (#30)", {
+		it("refuses while master's version is untagged, and with no extension changes since its notes", async () => {
+			const notes = commit("extension: 0.2.0 (#30)", {
 				"extension/package.json": pkg("0.2.0"),
 				"extension/release-notes/0.2.0.json": notesFile("0.2.0"),
 			});
 			publish();
 			await expect(
-				releaseExtension(io().io, linear, "minor", join(dir, "b")),
+				releaseExtension(io().io, linear, "minor", join(dir, "a")),
 			).rejects.toThrow(
 				/the extension's 0\.2\.0 on master isn't released yet \(no tag extension-v0\.2\.0\)/,
 			);
+			commit("crb only (CAR-12) (#31)", { "src/d.ts": "d\n" });
+			git("tag", "extension-v0.2.0", notes);
+			publish();
+			await expect(
+				releaseExtension(io().io, linear, "minor", join(dir, "b")),
+			).rejects.toThrow(
+				new RegExp(
+					`no extension changes since 0\\.2\\.0's notes \\(${notes.slice(0, 7)}\\)`,
+				),
+			);
+		});
+
+		it("a PR merged between the bump and its CI (released from it, tagged there) gets its note in the next version", async () => {
+			commit("extension: 0.2.0 (#30)", {
+				"extension/package.json": pkg("0.2.0"),
+				"extension/release-notes/0.2.0.json": notesFile("0.2.0"),
+			});
+			// #30's run is skipped (no longer master's tip); #31's releases
+			// 0.2.0 and tags #31: its note is in no file yet.
+			const late = commit("Late fix (CAR-40) (#31)", {
+				"extension/src/late.ts": "l\n",
+			});
+			git("tag", "extension-v0.2.0", late);
+			publish();
+			const wt = join(dir, "wt");
+			let notesText = "";
+			const { io: i } = io({ "pr create": `${PR_URL}\n` });
+			const run = i.run;
+			i.run = async (cmd, args, opts) => {
+				if (cmd === "gh" && args[0] === "pr") {
+					notesText = readFileSync(
+						join(wt, "extension/release-notes/0.3.0.json"),
+						"utf8",
+					);
+				}
+				return run(cmd, args, opts);
+			};
+			await releaseExtension(
+				i,
+				fakeLinear({
+					"CAR-40": {
+						labels: ["Bug"],
+						comments: ["Release note (extension): Late fix."],
+					},
+				}),
+				"minor",
+				wt,
+			);
+			expect(readNotesFile(notesText, "0.3.0.json").notes).toEqual([
+				{ id: "CAR-40", kind: "fixed", prs: [31], text: "Late fix." },
+			]);
 		});
 	});
 
@@ -414,6 +459,22 @@ describe("extension releases (CAR-370)", {
 			});
 			expect(planOutput(plan)).toBe(
 				`action=release\nversion=0.2.0\ntag=extension-v0.2.0\nitem=${ID}`,
+			);
+		});
+
+		it("the version as its numbers: stray spaces never reach the tag or paths", async () => {
+			commit("extension: 0.2.0 (#30)", {
+				"extension/package.json": pkg(" 0.2.0 "),
+				"extension/release-notes/0.2.0.json": notesFile("0.2.0"),
+			});
+			expect(await extensionPlan(io({}, "local").io)).toMatchObject({
+				action: "release",
+				version: "0.2.0",
+				tag: "extension-v0.2.0",
+			});
+			commit("bad (#31)", { "extension/package.json": pkg("0.2") });
+			await expect(extensionPlan(io({}, "local").io)).rejects.toThrow(
+				/has no X\.Y\.Z version: "0\.2"/,
 			);
 		});
 

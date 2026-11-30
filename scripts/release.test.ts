@@ -3100,6 +3100,9 @@ esac
 				expect(code(job)).toContain(
 					'node scripts/cws-upload.mjs "$ITEM" "$RUNNER_TEMP/extension/carbonless-extension-$VERSION.zip"',
 				);
+				// It writes $GITHUB_OUTPUT itself: its stdout (log lines, a
+				// ::warning::) is never teed there, which would fail the step.
+				expect(code(job)).not.toMatch(/cws-upload[^\n]*GITHUB_OUTPUT/);
 				// The secrets only in the step that uploads.
 				const steps = job.split(/\n(?= {6}- )/);
 				expect(
@@ -3134,6 +3137,104 @@ esac
 		expect(build).toContain("ci:extension-zip");
 		expect(build).toContain("ci:extension-notes");
 		expect(code(byName.get("plan") ?? "")).toContain("ci:extension-plan");
+	});
+});
+
+describe("extension-release.yml's tag job re-runs (CAR-370)", () => {
+	const tagJob = () =>
+		new Map(jobs(workflow("extension-release.yml"))).get("tag") ?? "";
+	const stepScript = (name: string) => {
+		const step =
+			tagJob()
+				.split(/\n(?= {6}- )/)
+				.find((s) => s.includes(`- name: ${name}\n`)) ?? "";
+		return (runValues(step)[0] ?? "")
+			.replace(/^\s*run: \|\n/, "")
+			.replace(/^ {10}/gm, "");
+	};
+	const SHA = "c".repeat(40);
+	/** Runs a step's script with fake git and gh answering from `answers`; returns its exit code and their calls. */
+	const run = (
+		script: string,
+		answers: { remote?: string; view?: boolean },
+	) => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-ext-tag-"));
+		try {
+			const calls = join(dir, "calls");
+			writeFileSync(calls, "");
+			writeFileSync(
+				join(dir, "git"),
+				`#!/usr/bin/env bash\necho "git $*" >>"${calls}"\nif [[ "$1" == ls-remote ]]; then ${answers.remote ? `printf '%s\\trefs/tags/x\\n' "${answers.remote}"` : "true"}; fi\n`,
+				{ mode: 0o755 },
+			);
+			writeFileSync(
+				join(dir, "gh"),
+				`#!/usr/bin/env bash\necho "gh $*" >>"${calls}"\nif [[ "$2" == view ]]; then exit ${answers.view ? 0 : 1}; fi\n`,
+				{ mode: 0o755 },
+			);
+			let code = 0;
+			try {
+				execFileSync(
+					"bash",
+					["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+					{
+						stdio: "pipe",
+						env: {
+							...process.env,
+							PATH: `${dir}:${process.env.PATH}`,
+							TAG: "extension-v0.2.0",
+							VERSION: "0.2.0",
+							SHA,
+							TOKEN: "t",
+							GITHUB_REPOSITORY: "o/r",
+							RUNNER_TEMP: dir,
+							GITHUB_STEP_SUMMARY: join(dir, "summary"),
+						},
+					},
+				);
+			} catch (error) {
+				code = (error as { status?: number }).status ?? -1;
+			}
+			return {
+				code,
+				calls: readFileSync(calls, "utf8").split("\n").filter(Boolean),
+			};
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	};
+
+	it("tags and pushes when origin has no tag; leaves one at this commit alone; fails on one elsewhere", () => {
+		const script = stepScript("Tag");
+		const fresh = run(script, {});
+		expect(fresh.code).toBe(0);
+		expect(fresh.calls).toEqual([
+			"git ls-remote origin refs/tags/extension-v0.2.0",
+			`git tag extension-v0.2.0 ${SHA}`,
+			"git push origin refs/tags/extension-v0.2.0",
+		]);
+		const again = run(script, { remote: SHA });
+		expect(again.code).toBe(0);
+		expect(again.calls).toEqual([
+			"git ls-remote origin refs/tags/extension-v0.2.0",
+		]);
+		const elsewhere = run(script, { remote: "d".repeat(40) });
+		expect(elsewhere.code).toBe(1);
+		expect(elsewhere.calls.some((c) => /^git (tag|push)/.test(c))).toBe(false);
+	});
+
+	it("creates the GitHub release once", () => {
+		const script = stepScript("GitHub release");
+		const fresh = run(script, { view: false });
+		expect(fresh.code).toBe(0);
+		expect(
+			fresh.calls.filter((c) => c.startsWith("gh release create")),
+		).toHaveLength(1);
+		const again = run(script, { view: true });
+		expect(again.code).toBe(0);
+		expect(again.calls.some((c) => c.startsWith("gh release create"))).toBe(
+			false,
+		);
 	});
 });
 

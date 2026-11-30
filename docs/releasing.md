@@ -507,9 +507,13 @@ own version (`extension/package.json`), notes, changelog and tags
 - **Releasing a version** (an agent, on the owner's word): `pnpm release
   extension <patch|minor|major>` bumps master's extension version, which
   must already be tagged (released), collects the extension notes of the
-  PRs since the newest `extension-v*` tag that changed the extension (as
-  crb's are collected; it refuses while any lacks a decision, or with no
-  changes), and opens **"extension: A.B.C"** on `extension/A.B.C`: the
+  PRs that changed the extension since the commit that wrote that
+  version's notes file (its "extension: A.B.C" merge; without one, since
+  its tag). Not since the tag: a PR merged between that merge and its CI
+  run is released from the later commit, which the tag lands on, but its
+  note was in no file yet; it goes in the next version's. As crb's notes
+  are collected; it refuses while any lacks a decision, or with no
+  changes. It opens **"extension: A.B.C"** on `extension/A.B.C`: the
   version, `extension/release-notes/A.B.C.json` and a `## A.B.C` section
   on top of `extension/CHANGELOG.md` (escaped as crb's changelog). Merging
   it approves the notes' wording.
@@ -529,9 +533,11 @@ own version (`extension/package.json`), notes, changelog and tags
   (master only; Setup, step 13), runs `scripts/cws-upload.mjs` (no
   dependencies, no install, node only; the Chrome Web Store API v1.1: an
   access token from the refresh token, the upload, then publish, which
-  submits it for Google's review). Without the secrets it warns and stops:
-  no tag. `tag` (git and gh, the only write) tags `extension-vA.B.C` and
-  makes its GitHub release (the notes, the zip; not marked latest). The
+  submits it for Google's review; it writes `submitted=` to
+  `$GITHUB_OUTPUT` itself). Without the secrets it warns and stops: no
+  tag; with only some of them it fails. `tag` (git and gh, the only
+  write; re-runnable) tags `extension-vA.B.C` and makes its GitHub
+  release (the notes, the zip; not marked latest). The
   tag means "submitted": the review (about a day) isn't waited for; a
   rejected version is fixed in a PR and released as the next version.
   Agents never create the tag by hand.
@@ -1169,6 +1175,23 @@ the website, approve only the stage id in the promote run's summary.
   wrong. The next RC run moves it (any merge; it does so even when it
   publishes no RC), or `gh workflow run release.yml --ref master -f
   mode=fixup -f version=X.Y.Z`.
+- **Extension release: `submit` failed at the upload** (the store refused
+  the zip, e.g. its version isn't above the published one): nothing is
+  submitted or tagged. Fix it in a PR (a version is never reused: `pnpm
+  release extension` the next one when the zip itself was wrong).
+- **Extension release: uploaded, but publish failed** (e.g. the previous
+  version is still in review: `ITEM_PENDING_REVIEW`): the store holds the
+  new version as a draft, nothing is tagged, and each later run on master
+  uploads it again and tries again. Wait for the review to end, then
+  re-run the run's failed jobs (or let the next merge do it). Or submit
+  the draft by hand in the store's dashboard and then tag it yourself
+  (`git tag extension-vA.B.C <the run's commit> && git push origin
+  extension-vA.B.C`), so no run uploads it again.
+- **Extension release: `tag` failed** (the tag push, or `gh release
+  create` after it): re-run the failed jobs. The tag step leaves a tag
+  already on origin at the run's commit alone (it fails on one at another
+  commit) and the release step one that exists, so nothing is uploaded
+  again and nothing is done twice.
 
 ## Later cleanup
 

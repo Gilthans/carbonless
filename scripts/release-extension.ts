@@ -109,7 +109,8 @@ export function newestExtensionTag(
 
 /**
  * The PRs of an extension release: master's first-parent commits after
- * `from` (an extension tag; null: since the extension began) up to `to`
+ * `from` (a revision: where the previous version's notes were written, or
+ * its tag; null: since the extension began) up to `to`
  * that changed the extension so its PR needed the extension's decision
  * (notesNeeded, as the merge gate judges). An `extension: A.B.C` PR is kept,
  * exempt. Git only (the workflow runs it with no token).
@@ -128,7 +129,7 @@ export async function extensionRange(
 			"--first-parent",
 			"--reverse",
 			"--format=%H %s",
-			from ? `refs/tags/${from}..${to}` : to,
+			from ? `${from}..${to}` : to,
 			"--",
 			EXTENSION_DIR,
 		],
@@ -169,12 +170,44 @@ async function extensionVersionAt(
 	});
 	if (r.code !== 0) throw new Error(`no ${EXTENSION_PACKAGE} at ${ref}`);
 	const version = (JSON.parse(r.stdout) as { version?: unknown }).version;
-	if (typeof version !== "string" || !releaseVersion(version)) {
+	const v = typeof version === "string" ? releaseVersion(version.trim()) : null;
+	if (!v) {
 		throw new Error(
-			`${EXTENSION_PACKAGE} at ${ref} has no X.Y.Z version: ${String(version)}`,
+			`${EXTENSION_PACKAGE} at ${ref} has no X.Y.Z version: ${JSON.stringify(version)}`,
 		);
 	}
-	return version;
+	// Formatted from its numbers: nothing else reaches tags or paths.
+	return formatVersion(v);
+}
+
+/**
+ * The first-parent commit up to `ref` that added `version`'s notes file
+ * (its "extension: A.B.C" PR), else null.
+ */
+async function notesAddedAt(
+	io: Io,
+	version: string,
+	ref: string,
+	cwd?: string,
+): Promise<string | null> {
+	const sha = (
+		await must(
+			io,
+			"git",
+			[
+				"log",
+				"--first-parent",
+				"--diff-filter=A",
+				"--format=%H",
+				"-1",
+				ref,
+				"--",
+				extensionNotesPath(version),
+			],
+			{ cwd },
+		)
+	).trim();
+	return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
 }
 
 /** extension/package.json's text with its top-level `version` replaced, its formatting kept. */
@@ -216,11 +249,21 @@ export async function releaseExtension(
 	if (tags.includes(extensionTag(version))) {
 		throw new Error(`${extensionTag(version)} exists already`);
 	}
-	const range = await extensionRange(io, newest?.tag ?? null, "origin/master");
+	// Since the released version's notes were written (its "extension:
+	// A.B.C" commit), not since its tag: a PR merged between that commit and
+	// its CI run is released from the later commit (the tag lands there),
+	// but its note was in no file yet, so it goes in this one. Without a
+	// notes file (a version tagged by hand), since the tag.
+	const added = await notesAddedAt(io, current, "origin/master");
+	const since = added ?? (newest ? `refs/tags/${newest.tag}` : null);
+	const sinceName = added
+		? `${current}'s notes (${added.slice(0, 7)})`
+		: (newest?.tag ?? "the start");
+	const range = await extensionRange(io, since, "origin/master");
 	const changes = range.prs.filter((p) => !p.exempt);
 	if (changes.length === 0) {
 		throw new Error(
-			`no extension changes since ${newest?.tag ?? "the start"}: nothing to release`,
+			`no extension changes since ${sinceName}: nothing to release`,
 		);
 	}
 	const files = await notesFilesAt(
@@ -314,7 +357,7 @@ export async function releaseExtension(
 					"--title",
 					`extension: ${version}`,
 					"--body",
-					`The Chrome extension's ${version} (was ${current}): ${changes.length} PR(s) since ${newest?.tag ?? "the start"}, ${collected.file.notes.length} note(s). Merging it approves the notes' wording; then extension-release.yml uploads ${version} to the Chrome Web Store, tags ${extensionTag(version)} and makes its GitHub release.`,
+					`The Chrome extension's ${version} (was ${current}): ${changes.length} PR(s) since ${sinceName}, ${collected.file.notes.length} note(s). Merging it approves the notes' wording; then extension-release.yml uploads ${version} to the Chrome Web Store, tags ${extensionTag(version)} and makes its GitHub release.`,
 				],
 				{ cwd: worktree },
 			)
@@ -472,6 +515,11 @@ export async function extensionReleaseBody(
 	const file: ReleaseNotesFile | undefined = files.get(version);
 	if (!file) throw new Error(`no ${extensionNotesPath(version)} at ${sha}`);
 	const before = newestExtensionTag(await extensionTags(io, cwd), v);
-	const range = await extensionRange(io, before?.tag ?? null, sha, cwd);
+	const range = await extensionRange(
+		io,
+		before ? `refs/tags/${before.tag}` : null,
+		sha,
+		cwd,
+	);
 	return renderNotesBody(file, range);
 }

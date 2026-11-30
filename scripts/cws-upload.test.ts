@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { cwsUpload } from "./cws-upload.mjs";
+import { cwsUpload, main } from "./cws-upload.mjs";
 
 const ITEM = "abcdefghijklmnopabcdefghijklmnop";
 const SECRETS = {
@@ -199,6 +199,8 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 		try {
 			const zip = join(dir, "x.zip");
 			writeFileSync(zip, "PK");
+			const output = join(dir, "output");
+			writeFileSync(output, "");
 			const out = execFileSync(
 				process.execPath,
 				[join(import.meta.dirname, "cws-upload.mjs"), ITEM, zip],
@@ -206,6 +208,7 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 					encoding: "utf8",
 					env: {
 						PATH: process.env.PATH ?? "",
+						GITHUB_OUTPUT: output,
 						CWS_CLIENT_ID: "",
 						CWS_CLIENT_SECRET: "",
 						CWS_REFRESH_TOKEN: "",
@@ -213,10 +216,90 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 				},
 			);
 			expect(out).toMatch(/^::warning::the Chrome Web Store isn't set up/m);
-			expect(out.trim().split("\n").at(-1)).toBe("submitted=false");
+			// $GITHUB_OUTPUT gets KEY=value lines only (the runner fails a
+			// step whose output file has anything else).
+			expect(readFileSync(output, "utf8")).toBe("submitted=false\n");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	describe("the command's $GITHUB_OUTPUT", () => {
+		const withDir = async (
+			f: (dir: string, zip: string, output: string) => Promise<void>,
+		) => {
+			const dir = mkdtempSync(join(tmpdir(), "crb-cws-"));
+			try {
+				const zip = join(dir, "x.zip");
+				writeFileSync(zip, "PK");
+				const output = join(dir, "output");
+				writeFileSync(output, "");
+				await f(dir, zip, output);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		};
+		const env = (output: string, over: Record<string, string> = {}) => ({
+			GITHUB_OUTPUT: output,
+			CWS_CLIENT_ID: SECRETS.clientId,
+			CWS_CLIENT_SECRET: SECRETS.clientSecret,
+			CWS_REFRESH_TOKEN: SECRETS.refreshToken,
+			...over,
+		});
+		const keyValueOnly = (text: string) => {
+			for (const line of text.split("\n").filter((l) => l !== "")) {
+				expect(line).toMatch(/^[a-z_]+=/);
+			}
+		};
+
+		it("a successful upload and publish: submitted=true there, the log lines elsewhere", async () => {
+			await withDir(async (_dir, zip, output) => {
+				const logged: string[] = [];
+				await main([ITEM, zip], env(output), {
+					fetch: fakeStore({}).fetch,
+					sleep: async () => {},
+					log: (l) => logged.push(l),
+				});
+				const text = readFileSync(output, "utf8");
+				keyValueOnly(text);
+				expect(text).toBe("submitted=true\n");
+				expect(logged).toEqual([
+					`uploaded to item ${ITEM}`,
+					`submitted item ${ITEM} for review`,
+				]);
+			});
+		});
+
+		it("not set up: submitted=false there, the warning elsewhere", async () => {
+			await withDir(async (_dir, zip, output) => {
+				const logged: string[] = [];
+				await main(
+					[ITEM, zip],
+					{ GITHUB_OUTPUT: output },
+					{ log: (l) => logged.push(l) },
+				);
+				const text = readFileSync(output, "utf8");
+				keyValueOnly(text);
+				expect(text).toBe("submitted=false\n");
+				expect(logged[0]).toMatch(/^::warning::/);
+			});
+		});
+
+		it("only some of the secrets: fails, naming what's missing, and writes nothing", async () => {
+			await withDir(async (_dir, zip, output) => {
+				const store = fakeStore({});
+				await expect(
+					main([ITEM, zip], env(output, { CWS_REFRESH_TOKEN: "" }), {
+						fetch: store.fetch,
+						log: () => {},
+					}),
+				).rejects.toThrow(
+					/only some of the store's secrets are set \(missing: CWS_REFRESH_TOKEN\)/,
+				);
+				expect(store.calls).toEqual([]);
+				expect(readFileSync(output, "utf8")).toBe("");
+			});
+		});
 	});
 
 	it("imports nothing but node's own modules (it runs where the store's secrets are)", () => {
@@ -225,7 +308,7 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 			"utf8",
 		);
 		expect(source.match(/^import .* from "([^"]+)";$/gm)).toEqual([
-			'import { readFileSync, realpathSync } from "node:fs";',
+			'import { appendFileSync, readFileSync, realpathSync } from "node:fs";',
 			'import { fileURLToPath } from "node:url";',
 		]);
 	});
