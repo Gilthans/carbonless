@@ -18,20 +18,6 @@ export async function passLanding(page: Page) {
 export const progress = (page: Page) =>
 	page.getByRole("progressbar", { name: "Review progress" });
 
-/**
- * The next review-state write the server stored (its 2xx answer). Start it
- * before the click whose write it waits for. A mark shows at once, before
- * its write lands (the pending overlay), so a test that reloads after one
- * awaits this first: a reload aborts a write still on its way (CAR-363).
- */
-export const storedWrite = (page: Page) =>
-	page.waitForResponse(
-		(r) =>
-			r.url().endsWith("/review/states") &&
-			r.request().method() === "POST" &&
-			r.ok(),
-	);
-
 export type UnitName = "Lines" | "Clusters" | "Files";
 
 /** Opens the Files page and counts in `unit`. */
