@@ -1793,7 +1793,9 @@ test("the since view: a .md file only the compared push changed opens Rendered, 
 	// PS1: the added file reviewed.
 	let section = await openRendered(page, GONE);
 	await marksReady(page, section);
-	await section.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
