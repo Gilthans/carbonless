@@ -824,12 +824,18 @@ async function call(io) {
 	/**
 	 * The review PRs (`prs`) as Home's details query reads a PR, for a repo
 	 * Home has no nodes of (`repos`): on GitHub every PR answers it. From
-	 * the review PR's view (author, state, draft, requests), its reviews
+	 * the review PR's view (author, state, draft, requests; its URL names
+	 * its repo, else `nameWithOwner`), its reviews
 	 * and the request events hand-offs wrote (`graphql.attentionRequests`).
 	 */
 	function reviewPrsAsHome(owner, name) {
-		if ((s.nameWithOwner ?? "").toLowerCase() !== `${owner}/${name}`.toLowerCase()) return undefined;
-		const prs = Object.entries(s.prs ?? {}).map(([n, pr]) => {
+		const want = `${owner}/${name}`.toLowerCase();
+		// A PR's repo: the one its URL names, else the scenario's.
+		const repoOf = (pr) =>
+			(/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.view?.url ?? "")?.[1] ?? s.nameWithOwner ?? "").toLowerCase();
+		const mine = Object.entries(s.prs ?? {}).filter(([, pr]) => repoOf(pr) === want);
+		if (mine.length === 0) return undefined;
+		const prs = mine.map(([n, pr]) => {
 			const v = pr.view ?? {};
 			const reviews = (pr.graphql?.reviews ?? []).filter((r) => r.state !== "PENDING");
 			const latest = new Map();

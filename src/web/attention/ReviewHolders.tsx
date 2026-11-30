@@ -63,7 +63,7 @@ export function ReviewHolders(props: {
 			<span
 				data-testid="review-holders"
 				aria-busy={attention.isPending || undefined}
-				className="flex min-h-6 items-center"
+				className="flex h-5 items-center"
 			>
 				{attention.isError ? (
 					<Sign
@@ -96,7 +96,9 @@ export function ReviewHolders(props: {
 		<span
 			ref={wrapper}
 			data-testid="review-holders"
-			className="relative flex min-w-0 items-center gap-1.5"
+			// The 40px taps overflow the text line (negative margins): the
+			// header keeps its height, so nothing under it moves.
+			className="relative -my-2.5 flex min-w-0 items-center gap-1.5"
 		>
 			<HolderAvatars holders={a.holders} people={{}} viewer={props.viewer} />
 			<Tooltip content="Pass to…" describe={false}>

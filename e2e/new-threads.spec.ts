@@ -412,10 +412,18 @@ async function expectInView(page: Page) {
  */
 async function lastLine(page: Page, url: string, name: string) {
 	const section = await openFile(page, url, GREET);
-	// src/greet.ts comes last; new line 15 is its last row shown.
+	// src/greet.ts comes last; new line 15 is its last row shown. The page
+	// at its end; on a screen too short for the end card below it (a phone
+	// in landscape, the card with its Next line), the line brought back
+	// into the screen's middle.
 	await page.evaluate(() =>
 		window.scrollTo(0, document.documentElement.scrollHeight),
 	);
+	await row(section, "RIGHT", 15).evaluate((el) => {
+		if (el.getBoundingClientRect().bottom < 120) {
+			el.scrollIntoView({ block: "center" });
+		}
+	});
 	await selectText(page, GREET, 15, 0, 4);
 	await expect(bar(page)).toBeVisible();
 	const sel = async () =>
