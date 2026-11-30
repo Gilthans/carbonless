@@ -2,6 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
 import { attention, holder } from "../home/testing";
@@ -98,5 +99,36 @@ describe("ReviewHolders", () => {
 			screen.getByRole("status", { name: "Loading who has the turn" }),
 		).toBeInTheDocument();
 		await waitFor(() => expect(screen.queryByRole("img")).toBeNull());
+	});
+
+	it("while writes are unknown the Pass to… slot is kept, spinning and disabled; then it's the button, in the same place", async () => {
+		const fetch = vi.fn(async () => json(attention([holder("noa")])));
+		vi.stubGlobal("fetch", fetch);
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const at = (writes: "on" | undefined) => (
+			<QueryClientProvider client={client}>
+				<ReviewHolders
+					owner="acme"
+					repo="api"
+					number={7}
+					viewer="dan"
+					asOf={false}
+					writes={writes}
+				/>
+			</QueryClientProvider>
+		);
+		const { rerender } = render(at(undefined));
+		const slot = await screen.findByRole("button", { name: "Pass to…" });
+		expect(slot).toHaveAttribute("aria-disabled", "true");
+		expect(slot).toHaveAttribute("aria-busy", "true");
+		await userEvent.click(slot);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		rerender(at("on"));
+		const button = screen.getByRole("button", { name: "Pass to…" });
+		// The same element: nothing popped in beside the avatars.
+		expect(button).toBe(slot);
+		expect(button).not.toHaveAttribute("aria-disabled");
 	});
 });

@@ -131,6 +131,8 @@ export async function applyHandoff(
 ): Promise<string | null> {
 	let failed: string | null = null;
 	let refused = false;
+	const lost: string[] = [];
+	let lostWhy: string | null = null;
 	const run = async (
 		list: string[],
 		write: typeof requestReviewers,
@@ -152,19 +154,52 @@ export async function applyHandoff(
 		refused = true;
 		// Withdrawn but not asked again: put the request back.
 		const { users, teams } = split([who]);
-		await requestReviewers(ref, users, teams).catch(() => undefined);
+		try {
+			await requestReviewers(ref, users, teams);
+		} catch (error) {
+			// Still gone: say whose, not only GitHub's words.
+			lost.push(who);
+			lostWhy ??= messageOf(error);
+		}
+	}
+	if (lost.length > 0) {
+		return `${lost.join(", ")} ${lost.length === 1 ? "was" : "were"} no longer asked for a review: ${lostWhy ?? failed}`;
 	}
 	if (refused) return failed;
 	await run(plan.withdraw, removeRequestedReviewers);
 	return failed;
 }
 
-/** keepRequest runs started after verdicts and not yet done. */
-const keeping = new Set<Promise<void>>();
+/** A keepRequest under way: a later hand-off on its PR, or the server closing, stops it. */
+interface Keep {
+	done: Promise<void>;
+	stopped: boolean;
+	stop: () => void;
+}
+
+/** keepRequest runs not yet done, by PR (`owner/repo#n`, lowercased). */
+const keeps = new Map<string, Set<Keep>>();
+const prKey = (ref: PrRef) =>
+	`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
 
 /** Resolves once every keepRequest started so far is done (tests). */
 export async function keepsSettled(): Promise<void> {
-	while (keeping.size > 0) await Promise.all([...keeping]);
+	for (;;) {
+		const all = [...keeps.values()].flatMap((set) => [...set]);
+		if (all.length === 0) return;
+		await Promise.all(all.map((k) => k.done));
+	}
+}
+
+/** Stops the keeps of `ref`'s PR: a later hand-off there has the last word. */
+function stopKeeps(ref: PrRef): void {
+	for (const k of keeps.get(prKey(ref)) ?? []) k.stop();
+}
+
+/** Stops every keep and waits for them (the server closing). */
+export async function stopAllKeeps(): Promise<void> {
+	for (const set of keeps.values()) for (const k of set) k.stop();
+	await keepsSettled();
 }
 
 /** How keepRequest waits between reads (tests swap it). */
@@ -178,31 +213,58 @@ export const keepWaits = {
  * re-requesting while it's still pending records nothing. So it reads
  * `pulls/<n>` until the request is gone (up to `polls` reads, `everyMs`
  * apart), then requests it once; a request GitHub never drops is never
- * re-sent. Never throws: a failure is logged (it runs after the answer).
+ * re-sent. It writes nothing once the PR is closed or merged, nor once a
+ * later hand-off on the PR (stopKeeps) or the server closing stopped it.
+ * Never throws: a failure is logged (it runs after the answer).
  */
-export async function keepRequest(
+export function keepRequest(
 	ref: PrRef,
 	viewer: string,
 	opts: { polls?: number; everyMs?: number; deps?: HandoffDeps } = {},
 ): Promise<void> {
 	const polls = opts.polls ?? 10;
 	const everyMs = opts.everyMs ?? 1000;
-	try {
-		for (let i = 0; i < polls; i++) {
-			if (i > 0) await keepWaits.sleep(everyMs);
-			const pr = await fetchPullRequests(ref);
-			if (has(pr.users, viewer)) continue;
-			await requestReviewers(ref, [viewer], []);
-			await opts.deps
-				?.refreshPr(ref.owner, ref.repo, ref.number)
-				.catch(() => undefined);
-			return;
+	let wake = () => {};
+	const woken = new Promise<void>((r) => {
+		wake = r;
+	});
+	const keep: Keep = {
+		done: Promise.resolve(),
+		stopped: false,
+		stop: () => {
+			keep.stopped = true;
+			wake();
+		},
+	};
+	const run = async () => {
+		try {
+			for (let i = 0; i < polls; i++) {
+				if (i > 0) await Promise.race([keepWaits.sleep(everyMs), woken]);
+				if (keep.stopped) return;
+				const pr = await fetchPullRequests(ref);
+				if (keep.stopped || !pr.open) return;
+				if (has(pr.users, viewer)) continue;
+				await requestReviewers(ref, [viewer], []);
+				await opts.deps
+					?.refreshPr(ref.owner, ref.repo, ref.number)
+					.catch(() => undefined);
+				return;
+			}
+		} catch (error) {
+			console.error(
+				`crb: keeping ${viewer}'s review request on ${ref.owner}/${ref.repo}#${ref.number}: ${messageOf(error)}`,
+			);
 		}
-	} catch (error) {
-		console.error(
-			`crb: keeping ${viewer}'s review request on ${ref.owner}/${ref.repo}#${ref.number}: ${messageOf(error)}`,
-		);
-	}
+	};
+	const key = prKey(ref);
+	const set = keeps.get(key) ?? new Set<Keep>();
+	keeps.set(key, set);
+	set.add(keep);
+	keep.done = run().finally(() => {
+		set.delete(keep);
+		if (set.size === 0 && keeps.get(key) === set) keeps.delete(key);
+	});
+	return keep.done;
 }
 
 /**
@@ -216,6 +278,9 @@ async function handOff(
 	line: { viewer: string; next: string[]; removed: string[] },
 	afterReview: boolean,
 ): Promise<{ failed: string | null; keep: string | null }> {
+	// This hand-off is the viewer's latest word on the PR: an earlier keep
+	// must not undo it.
+	stopKeeps(ref);
 	let pr: Awaited<ReturnType<typeof fetchPullRequests>>;
 	try {
 		pr = await fetchPullRequests(ref);
@@ -255,12 +320,7 @@ export async function handOffAfterReview(
 ): Promise<string | null> {
 	const done = await handOff(deps, ref, line, true);
 	if (done.keep !== null) {
-		const kept = keepRequest(ref, done.keep, {
-			...keep,
-			...(deps ? { deps } : {}),
-		});
-		keeping.add(kept);
-		void kept.finally(() => keeping.delete(kept));
+		void keepRequest(ref, done.keep, { ...keep, ...(deps ? { deps } : {}) });
 	}
 	return done.failed;
 }

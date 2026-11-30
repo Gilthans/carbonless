@@ -68,6 +68,7 @@ import {
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
 import { parseAsOf } from "./asOf.js";
+import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
@@ -1346,6 +1347,9 @@ export async function buildApp(
 		...(options.mcpKeepAliveMs ? { keepAliveMs: options.mcpKeepAliveMs } : {}),
 	});
 
+	// A keep of a reviewer's turn (CAR-47) sleeping between reads stops
+	// with the server: nothing writes after it closed.
+	app.addHook("onClose", () => stopAllKeeps());
 	if (options.home) {
 		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
 		await registerAttentionRoutes(app, options.home);

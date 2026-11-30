@@ -1,4 +1,4 @@
-import { nextProblem, removedProblem } from "../shared/attention.js";
+import { lineProblem } from "../shared/attention.js";
 import {
 	MAX_REPLY,
 	type PrOverview,
@@ -725,7 +725,7 @@ async function settle(
 	}
 	if (!record.handedOff && req.next !== undefined) {
 		const removed = req.removed ?? [];
-		const bad = nextProblem(req.next) ?? removedProblem(removed);
+		const bad = lineProblem(req.next, removed);
 		const failed =
 			bad ??
 			(await handOffAfterReview(target.handoff, target.ref, {

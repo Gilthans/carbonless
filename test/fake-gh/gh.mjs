@@ -130,7 +130,9 @@ async function call(io) {
 	function failNextFor(op) {
 		const f = s.failNext;
 		if (!f || f.op !== op) return undefined;
-		delete s.failNext;
+		// `times`: fails that many calls in a row, then is used up.
+		if (typeof f.times === "number" && f.times > 1) s.failNext = { ...f, times: f.times - 1 };
+		else delete s.failNext;
 		save();
 		return f;
 	}
@@ -903,8 +905,10 @@ async function call(io) {
 		const requests = node
 			? node.reviewRequests.nodes.map((x) => x.requestedReviewer)
 			: (view.reviewRequests ?? []).map(({ asCodeOwner, ...r }) => r);
+		const state = node?.state ?? view?.state ?? "OPEN";
 		print({
 			number: Number(n),
+			state: state === "OPEN" ? "open" : "closed",
 			user: { login: node?.author?.login ?? view?.author?.login ?? "" },
 			requested_reviewers: requests.filter((r) => r.__typename !== "Team").map((r) => ({ login: r.login })),
 			requested_teams: requests

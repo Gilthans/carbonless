@@ -13,6 +13,7 @@ import {
 	keepWaits,
 	passTurn,
 	planHandoff,
+	stopAllKeeps,
 } from "./handoff";
 
 // Each fake gh call is a node process: give a loaded machine time.
@@ -243,6 +244,31 @@ describe("applyHandoff, through the fake gh", () => {
 		expect(pendingOf()?.sort()).toEqual(["bob", "dave"]);
 	});
 
+	it("a re-send whose request and restore are both refused names who is no longer asked", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr(["bob", "dave"])] } },
+			failNext: {
+				op: "requested_reviewers",
+				method: "POST",
+				status: 422,
+				message: COLLAB,
+				times: 2,
+			},
+		});
+		const failed = await applyHandoff(ref, {
+			request: [],
+			resend: ["bob"],
+			withdraw: ["dave"],
+		});
+		expect(failed).toBe(`bob was no longer asked for a review: ${COLLAB}`);
+		expect(fx.current().requestWrites?.map((w) => w.method)).toEqual([
+			"DELETE",
+			"POST",
+			"POST",
+		]);
+		expect(pendingOf()).toEqual(["dave"]);
+	});
+
 	it("a refused withdrawal of a re-send leaves it pending and still runs the rest", async () => {
 		fx = createHomeFixture({
 			repos: { "acme/api": { prs: [pr(["bob", "dave"])] } },
@@ -311,6 +337,89 @@ describe("keepRequest", () => {
 		await expect(keepRequest(ref, "bob")).resolves.toBeUndefined();
 		expect(log).toHaveBeenCalledWith(expect.stringContaining("bob"));
 		log.mockRestore();
+	});
+
+	it("a later hand-off on the PR stops a keep: removing yourself in Pass to… is never undone", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			// GitHub hasn't dropped bob's request yet.
+			requestDrops: [{ number: 1, login: "bob", reads: 3 }],
+		});
+		let wake = () => {};
+		const slept = new Promise<void>((r) => {
+			wake = r;
+		});
+		// The keep's first read, then it sleeps until the test says.
+		let sleeping = () => {};
+		const asleep = new Promise<void>((r) => {
+			sleeping = r;
+		});
+		keepWaits.sleep = () => {
+			sleeping();
+			return slept;
+		};
+		const failed = await handOffAfterReview(undefined, ref, {
+			viewer: "bob",
+			next: ["ann", "bob"],
+			removed: [],
+		});
+		expect(failed).toBeNull();
+		await asleep;
+		// Bob passes on, removing himself: his request is withdrawn.
+		await passTurn(homeOf(), ref, {
+			viewer: "bob",
+			next: ["carol"],
+			removed: [],
+		});
+		wake();
+		await keepsSettled();
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["carol"], team_reviewers: [] },
+			{ method: "DELETE", number: 1, reviewers: ["bob"], team_reviewers: [] },
+		]);
+	});
+
+	it("a keep writes nothing once the PR is closed", async () => {
+		fx = createHomeFixture({
+			repos: {
+				"acme/api": {
+					prs: [
+						homePr({
+							repo: "acme/api",
+							number: 1,
+							author: "ann",
+							state: "MERGED",
+							closedAt: "2026-10-02T00:00:00Z",
+						}),
+					],
+				},
+			},
+		});
+		keepWaits.sleep = async () => {};
+		await keepRequest(ref, "bob", { everyMs: 0 });
+		expect(fx.current().requestWrites).toBeUndefined();
+	});
+
+	it("the server closing stops a keep sleeping between reads", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			requestDrops: [{ number: 1, login: "bob", reads: 1 }],
+		});
+		let sleeping = () => {};
+		const asleep = new Promise<void>((r) => {
+			sleeping = r;
+		});
+		// A sleep that never ends by itself.
+		keepWaits.sleep = () => {
+			sleeping();
+			return new Promise<void>(() => {});
+		};
+		const kept = keepRequest(ref, "bob");
+		await asleep;
+		await stopAllKeeps();
+		await kept;
+		expect(fx.current().requestWrites).toBeUndefined();
 	});
 
 	it("after a verdict, the viewer keeping their turn waits for GitHub's drop in the background", async () => {

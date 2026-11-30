@@ -128,6 +128,31 @@ export function removedProblem(removed: unknown): string | null {
 }
 
 /**
+ * Why a verdict's line (`next`, `removed`) can't be handed off, in the
+ * reviewer's words (the card's notice: "Posted; not handed on: …"), or
+ * null. A login from the line is shown as text, cut at 60 characters.
+ */
+export function lineProblem(next: unknown, removed: unknown): string | null {
+	if (!Array.isArray(next) || next.length === 0) {
+		return "no one on the Next line";
+	}
+	if (next.length > MAX_NEXT) {
+		return `more than ${MAX_NEXT} people on the Next line`;
+	}
+	const off = removed === undefined ? [] : removed;
+	if (!Array.isArray(off) || off.length > MAX_REMOVED) {
+		return "the Next line's changes couldn't be read";
+	}
+	const bad = [...next, ...off].find((x) => !isNextEntry(x));
+	if (bad !== undefined) {
+		const text = String(bad);
+		const shown = text.length > 60 ? `${text.slice(0, 59)}…` : text;
+		return `${shown} isn't a GitHub login`;
+	}
+	return null;
+}
+
+/**
  * The chips taken off a line: those of `built` (the pre-fill it started
  * from) not on `now`.
  */

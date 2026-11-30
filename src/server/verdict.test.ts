@@ -2434,13 +2434,18 @@ describe("the verdict, through the session and the fake gh", () => {
 		});
 
 		it("a next that is no Next line costs only the hand-off: the review posts, the answer says why", async () => {
-			const bad = [[], ["<b>x</b>"], Array(21).fill("a")];
-			for (const next of bad) {
+			// Said in the reviewer's words, never the API's.
+			const bad: [string[], string][] = [
+				[[], "no one on the Next line"],
+				[["<b>x</b>"], "<b>x</b> isn't a GitHub login"],
+				[Array(21).fill("a"), "more than 20 people on the Next line"],
+			];
+			for (const [next, why] of bad) {
 				const answer = await session.submitVerdict(
 					request({ event: "COMMENT", body: "Hm", next }),
 				);
 				expect(answer.review.state).toBe("COMMENTED");
-				expect(answer.handoffFailed).toMatch(/^next must be/);
+				expect(answer.handoffFailed).toBe(why);
 			}
 			const removed = await session.submitVerdict(
 				request({
@@ -2450,7 +2455,7 @@ describe("the verdict, through the session and the fake gh", () => {
 					removed: ["<b>"],
 				}),
 			);
-			expect(removed.handoffFailed).toMatch(/^removed must be/);
+			expect(removed.handoffFailed).toBe("<b> isn't a GitHub login");
 			expect(posts()).toHaveLength(bad.length + 1);
 			expect(writes()).toEqual([]);
 		});

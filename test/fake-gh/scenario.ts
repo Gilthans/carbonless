@@ -98,6 +98,8 @@ export interface Scenario {
 		afterWrite?: boolean;
 		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
 		method?: "POST" | "DELETE";
+		/** Fail this many such calls in a row (default 1). */
+		times?: number;
 		/** GitHub's message (default: the status's usual one). */
 		message?: string;
 		/** Fail as GraphQL errors do instead: this error, its type only if given. */

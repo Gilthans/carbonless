@@ -416,9 +416,10 @@ export function App() {
 		});
 	const pr = session.data?.pr;
 	// Pass to… writes as the reviewer: only where the overview says writes
-	// are on (never as of a cutoff or viewing as someone else).
-	const overviewWrites = useQuery({ ...overviewQuery, enabled: false }).data
-		?.writes;
+	// are on (never as of a cutoff or viewing as someone else). Read here
+	// too, so any tab knows (shared with the pages that read it).
+	const overviewWrites = useQuery({ ...overviewQuery, enabled: Boolean(pr) })
+		.data?.writes;
 	const prUrl = safeHref(pr?.url);
 	// The tab names the PR, so several reviews open side by side tell apart.
 	useEffect(() => {

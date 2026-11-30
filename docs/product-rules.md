@@ -395,12 +395,14 @@ set becomes who the line shows (`src/server/attention/handoff.ts`).
   withdrawn, the author is never written, and assignees never are. The
   author handing to someone already asked withdraws and re-sends the
   request, one person at a time (a refused re-send is asked once more, so
-  nobody pending is lost), so GitHub records the hand-off as the author's.
+  nobody pending is lost; if that fails too, the notice names who is no
+  longer asked), so GitHub records the hand-off as the author's.
   New requests go first; withdrawals run only once every request went. A
   reviewer keeping their turn after their review has their own request
   asked again only once GitHub has dropped it (it drops it seconds after
   any comment of theirs, and ignores a re-request while it's pending), in
-  the background. After a verdict the writes follow the review, once per
+  the background; a later hand-off on the PR, the PR closing or the server
+  stopping ends that wait without writing. After a verdict the writes follow the review, once per
   verdict; whatever fails (a refused write, an unreadable PR, a bad line)
   is a yellow notice with the reason, the review still posted. A session
   that can't write (as of a cutoff, viewing as someone else) shows no Next

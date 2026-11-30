@@ -6,7 +6,7 @@ import type { RepoHome } from "../../shared/home";
 import { repoKey } from "../home/homeApi";
 import { Sign } from "../home/PrRow";
 import { Popover, Sheet } from "../home/RowActions";
-import { Spinner } from "../Spinner";
+import { Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { useMedia } from "../useMedia";
 import { attentionKey, useAttention } from "./attentionApi";
@@ -60,6 +60,7 @@ export function ReviewHolders(props: {
 		};
 	}, [open, hover]);
 	if (props.asOf) return null;
+	const pending = props.writes === undefined;
 	const set = (a: PrAttention) =>
 		client.setQueryData(attentionKey(owner, repo, number), a);
 	// Who's ringed and what Pass pre-fills need the viewer: a spinner until then.
@@ -116,7 +117,10 @@ export function ReviewHolders(props: {
 				people={people}
 				viewer={props.viewer}
 			/>
-			{props.writes === "on" && (
+			{/* Its slot kept while `writes` is unknown (a spinning, disabled
+			    button): it never pops in and moves the avatars. Gone only
+			    once the session is known not to write. */}
+			{(props.writes === "on" || pending) && (
 				<Tooltip content="Pass to…" describe={false}>
 					{(trigger) => (
 						<button
@@ -129,10 +133,18 @@ export function ReviewHolders(props: {
 							aria-label="Pass to…"
 							aria-haspopup="dialog"
 							aria-expanded={open}
-							onClick={() => setOpen((o) => !o)}
+							aria-disabled={pending || undefined}
+							aria-busy={pending || undefined}
+							onClick={() => {
+								if (!pending) setOpen((o) => !o);
+							}}
 							className="flex h-7 w-7 items-center justify-center rounded-md text-muted any-pointer-coarse:h-10 any-pointer-coarse:w-10 hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-pressed aria-expanded:text-ink"
 						>
-							<PeopleIcon size={16} aria-hidden />
+							{pending ? (
+								<SpinnerIcon size={16} />
+							) : (
+								<PeopleIcon size={16} aria-hidden />
+							)}
 						</button>
 					)}
 				</Tooltip>

@@ -2558,9 +2558,13 @@ export async function fetchReviews(ref: PrRef): Promise<RestReview[]> {
  * `requested_reviewers` (logins) and `requested_teams` (as `owner/slug`:
  * a PR's teams are its repo owner's).
  */
-export async function fetchPullRequests(
-	ref: PrRef,
-): Promise<{ author: string; users: string[]; teams: string[] }> {
+export async function fetchPullRequests(ref: PrRef): Promise<{
+	author: string;
+	users: string[];
+	teams: string[];
+	/** REST's `state`: "open" or "closed" (merged too). */
+	open: boolean;
+}> {
 	const out = rec(
 		safeJson(
 			await runGh(
@@ -2582,6 +2586,7 @@ export async function fetchPullRequests(
 			.map((t) => str(rec(t).slug))
 			.filter(Boolean)
 			.map((slug) => `${ref.owner}/${slug}`),
+		open: out.state === "open",
 	};
 }
 
