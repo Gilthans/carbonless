@@ -319,7 +319,18 @@ test("comment with a message; request changes with the box off opens and focuses
 	).toBeChecked();
 	expect(submitted(p)).toHaveLength(1);
 	await page.keyboard.type("Please add tests");
-	// By keyboard: the message, then the buttons.
+	// By keyboard: the message, the Next line (its sign, its chips, Add
+	// last), then the buttons.
+	const line = card.getByRole("group", { name: "Next" });
+	const add = line.getByRole("button", { name: "Add someone" });
+	await expect(add).toBeVisible();
+	await page.keyboard.press("Tab");
+	await expect(line.getByRole("img", { name: "Next" })).toBeFocused();
+	const stops = await line.evaluate(
+		(el) => el.querySelectorAll("button, [tabindex='0']").length,
+	);
+	for (let i = 1; i < stops; i++) await page.keyboard.press("Tab");
+	await expect(add).toBeFocused();
 	await page.keyboard.press("Tab");
 	await expect(verdictButton(card, "Approve")).toBeFocused();
 	await page.keyboard.press("Tab");

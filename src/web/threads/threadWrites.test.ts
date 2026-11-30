@@ -732,6 +732,7 @@ describe("overlayThreads", () => {
 			refused: [],
 			verdict: null,
 			verdictStillStands: null,
+			verdictHandoffFailed: null,
 			gone: new Set<string>(),
 		};
 		const out = overlayThreads(

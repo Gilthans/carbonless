@@ -657,7 +657,7 @@ about 3,000 loose commits of under 1 KB each until a squash and `git gc`.
 
 ## Inbox ref
 
-Home's per-PR annotations (snooze, waiting on, note; spec
+Home's per-PR annotations (snooze, note; spec
 `docs/superpowers/specs/2026-10-28-home-and-always-on-server-design.md`) are
 the reviewer's own, so they live in `refs/crb/inbox/<reviewer>` of each
 repo's cache clone, next to the review refs: one ref per reviewer per
@@ -668,9 +668,9 @@ compare-and-swap). Written by `src/server/home/inbox.ts`.
 | Type | Payload |
 |---|---|
 | `pr-snoozed` | `pr` (number), `until` (ms since epoch), `wakeOnActivity` |
-| `pr-waiting-on` | `pr`, `who` (a GitHub login; the reviewer's own means me) |
+| `pr-waiting-on` | `pr`, `who`: old data, read and ignored, never written (Waiting on gave way to the attention set, CAR-47) |
 | `pr-note` | `pr`, `text` (empty clears the note) |
-| `pr-cleared` | `pr`, `kind` (`snooze` or `waiting`) |
+| `pr-cleared` | `pr`, `kind` (`snooze`; an old `waiting` is ignored) |
 
 - **Write rule**, enforced on write and on read: all four need
   `by: "human"`. Nothing automatic hides a PR; an inbox event by anyone

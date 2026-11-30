@@ -409,7 +409,9 @@ code-review meaning.
   (`ok` passing, `bad` failing, `warn` running; none when there are no
   checks), review decision (`ok` approved, `bad` changes requested),
   unresolved thread count (`warn`, bubble), author avatar (not on Mine).
-- **Turn**: an arrow and the avatar(s) of whoever the facts say should act,
+- **Turn** (replaced by the attention set, CAR-47:
+  [its spec](2026-11-12-attention-set-design.md); the table below is history):
+  an arrow and the avatar(s) of whoever the facts say should act,
   with "you" ringed in `accent` when it's the viewer; "no reviewer" in
   `muted` for Up for grabs. Rules, first match wins **(call)**:
 

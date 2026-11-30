@@ -146,8 +146,9 @@ describe("/api/home", () => {
 		expect(repo.statusCode).toBe(200);
 		const answer = repo.json<RepoHome>();
 		expect(answer.repo).toBe("acme/api");
+		// The viewer's own PR with no reviewer: theirs to act on (CAR-47).
 		expect(answer.rows.map((r) => [r.number, r.section])).toEqual([
-			[1, "mine"],
+			[1, "turn"],
 		]);
 		expect(answer.refreshedAt).not.toBe(null);
 		// Fresh: the cache answers; fresh=1 reads again.
@@ -241,9 +242,18 @@ describe("/api/home", () => {
 		expect(
 			(await post({ op: "note", text: "hi" })).json<HomeRow>().annotations.note,
 		).toBe("hi");
-		expect(
-			(await post({ op: "wait", who: "bob" })).json<HomeRow>().hidden,
-		).toBe("waiting");
+	});
+
+	it("a wait op is refused as invalid", async () => {
+		const { app } = await setup();
+		await app.inject({ method: "GET", url: "/api/home/repos/acme/api" });
+		const res = await app.inject({
+			method: "POST",
+			url: "/api/home/prs/acme/api/1/annotations",
+			payload: { op: "wait", who: "bob" },
+		});
+		expect(res.statusCode).toBe(400);
+		expect(res.json<{ error: string }>().error).toMatch(/snooze, note or wake/);
 	});
 
 	it("annotations: 400 on a bad op, a past until, a long note; 404 off Home", async () => {
@@ -258,7 +268,6 @@ describe("/api/home", () => {
 			{ op: "snooze", until: "soon", wakeOnActivity: true },
 			{ op: "snooze", until: iso(Date.now() + 1000) },
 			{ op: "note", text: "x".repeat(MAX_NOTE + 1) },
-			{ op: "wait", who: "not a login" },
 		]) {
 			const res = await post(url, bad);
 			expect(res.statusCode, JSON.stringify(bad)).toBe(400);

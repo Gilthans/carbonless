@@ -8,6 +8,7 @@ import type { HomeRow, HomeSection, SectionId } from "./home.js";
  */
 
 export const SECTION_IDS: readonly SectionId[] = [
+	"turn",
 	"mine",
 	"reviewing",
 	"grabs",
@@ -33,7 +34,7 @@ export function compareRows(a: Sortable, b: Sortable): number {
 }
 
 /**
- * All five sections, in order, from `rows` (any repos'). Every row lands
+ * All six sections, in order, from `rows` (any repos'). Every row lands
  * in one: one whose section this page doesn't know goes to Other open
  * rather than nowhere. Hidden rows stay, flagged (the page folds them).
  */

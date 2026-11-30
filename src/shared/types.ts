@@ -971,6 +971,17 @@ export interface VerdictRequest {
 	attemptedAt: string;
 	/** A resend after a failed or unknown attempt: look for it first. */
 	retry: boolean;
+	/**
+	 * The Next line (CAR-47): who holds the attention set after this
+	 * review (logins, `org/slug` teams); the hand-off writes that make it
+	 * so follow the review (src/server/attention/handoff.ts). Absent: none.
+	 */
+	next?: string[];
+	/**
+	 * With `next`: the chips the reviewer took off the line, against the set
+	 * it was built from. Only these (still pending) are withdrawn.
+	 */
+	removed?: string[];
 }
 
 /**
@@ -1001,6 +1012,11 @@ export interface VerdictAnswer {
 	 * message. Still a success: the comment is on GitHub, never resent.
 	 */
 	stillStands?: { state: "APPROVED" | "CHANGES_REQUESTED"; message: string };
+	/**
+	 * With `next`: the review posted, but a hand-off write failed; GitHub's
+	 * message. Still a success: the review is on GitHub, never resent.
+	 */
+	handoffFailed?: string;
 }
 
 /** The longest reply GitHub takes (a comment body's limit). */

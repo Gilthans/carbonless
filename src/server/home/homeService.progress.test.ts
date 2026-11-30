@@ -9,7 +9,7 @@ import {
 	PROGRESS_WAIT_MS,
 } from "./homeService.js";
 import type { InboxStore } from "./inbox.js";
-import { fetchRepoPrs, mapPrNode } from "./prFacts.js";
+import { fetchPrDetails, fetchRepoPrs, mapPrNode } from "./prFacts.js";
 
 // A repo's first read, as its batches land (CAR-290). GitHub's side is a
 // stand-in fetchRepoPrs the test drives batch by batch: what's checked is
@@ -17,6 +17,7 @@ import { fetchRepoPrs, mapPrNode } from "./prFacts.js";
 vi.mock("./prFacts.js", async (original) => ({
 	...(await original<typeof import("./prFacts.js")>()),
 	fetchRepoPrs: vi.fn(),
+	fetchPrDetails: vi.fn(),
 	fetchViewerTeams: vi.fn(async () => []),
 }));
 
@@ -348,5 +349,62 @@ describe("a repo's first read answers as it lands", () => {
 		expect(await waiting).toMatchObject({ complete: false, progress: 1 });
 		vi.useRealTimers();
 		read.finish(prs(1, 11));
+	});
+});
+
+describe("one PR read on its own while its repo is read (CAR-47)", () => {
+	beforeEach(() => vi.mocked(fetchPrDetails).mockReset());
+	/** PR #2 after a hand-off: bob asked by the author. */
+	const handedOff = () =>
+		mapPrNode(
+			"acme",
+			"api",
+			homePr({
+				repo: "acme/api",
+				number: 2,
+				author: "octo",
+				requested: ["bob"],
+				updatedAt: iso(T0 + 60_000),
+			}),
+		) as PrFacts;
+	const holdersOf2 = (r: RepoHome) =>
+		r.rows
+			.find((row) => row.number === 2)
+			?.attention.holders.map((h) => h.login);
+
+	it("a refreshPr during a held repo read keeps its fresher facts when the read lands", async () => {
+		const { home, clock } = service();
+		const first = home.repo("acme", "api");
+		(await current()).finish(prs(1, 3));
+		expect(holdersOf2(await first)).toEqual(["octo"]);
+		clock.now += 10 * 60_000;
+		const again = home.repo("acme", "api", { fresh: true });
+		await vi.waitFor(() => expect(reads).toHaveLength(2));
+		const read = reads[1] as Driven;
+		// The hand-off, after the read began: PR #2 read on its own.
+		clock.now += 1000;
+		vi.mocked(fetchPrDetails).mockResolvedValueOnce([handedOff()]);
+		await home.refreshPr("acme", "api", 2);
+		// The read lands with what it read since it began: #2 before.
+		read.finish(prs(1, 3));
+		expect(holdersOf2(await again)).toEqual(["bob"]);
+		expect(
+			(await home.attentionOf("acme", "api", 2)).holders.map((h) => h.login),
+		).toEqual(["bob"]);
+		expect(fetchPrDetails).toHaveBeenCalledTimes(1);
+	});
+
+	it("a repo never read gets no state from a PR read on its own", async () => {
+		const { home } = service();
+		vi.mocked(fetchPrDetails).mockResolvedValue([pr(2)]);
+		await home.attentionOf("acme", "api", 2);
+		await home.refreshPr("acme", "api", 2);
+		expect(home.cachedRepos()).toEqual([]);
+		// Its first read starts from nothing: no lone row.
+		const first = home.repo("acme", "api");
+		const read = await current();
+		expect(read.options.known?.size ?? 0).toBe(0);
+		read.finish(prs(1, 3));
+		await first;
 	});
 });
