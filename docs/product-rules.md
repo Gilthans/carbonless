@@ -88,6 +88,11 @@ truth: one that can't be read, of another build, clone or reviewer, or
 with an entry that doesn't check out (done over total, an unknown unit,
 other tips) is counted again, so it can never show more coverage than the
 refs say (principle 2). Files not written for two weeks are deleted.
+A shown review whose coverage can't be counted (its patch set's commits
+not readable in the clone) shows a muted "?" ("Coverage not counted",
+with a tooltip), never "0 / 0" and never a spinner, which would never
+stop; each read tries again (CAR-336). The MCP tool answers
+`progress: null`.
 
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
@@ -863,6 +868,44 @@ shows a whole list (the server restarted, or forgot the repo) asks with
 `whole` and gets only a whole answer: a list never shrinks to a batch;
 if that read fails, the list stays with the failure on it.
 
+## A line split or joined pairs as a group
+
+One line against an adjacent run of 2 to 20 lines on the other side (a
+line split into several, or several joined into one; CAR-130, spec
+`docs/superpowers/specs/2026-11-24-split-joined-lines-design.md`) is a
+group. It is found where step 2 pairs lines (`hunkItems`,
+`src/shared/hunkPairs.ts`): in an unequal stretch, inside one run of the
+view, after the pairs, from what the pairs left of the budget. In doubt
+there is no group and the lines pair as before.
+
+- **Marks.** The one line is word-diffed against the run joined, and the
+  marks are painted back on each line. The break is not a change:
+  indentation, a trailing `\r` (CRLF files) and a comment leader (`//`,
+  `#`, `--`, `;`, `%`, `*` in a block comment, followed by a space, a tab or
+  the line's end; both lines comments with the same leader) are never marked.
+  A leader in a Markdown file never counts: a new bullet or heading is
+  marked. A pure split marks nothing; any other added text is marked.
+- **The bracket.** In the gutter, in unified and side by side, on desktop and
+  phone; it runs on past rows inserted inside the group (a thread, a
+  comment box). It is not interactive. Its label ("Line 12 split into
+  12–16", "Lines 7–9 joined into 7"; "A line" / "N lines" for a line without
+  a number) is in the line-number button's accessible description and the
+  shared Tooltip (hover, focus, long-press).
+- **Cuts end a group.** Whitespace-only lines are their own clusters, so a
+  run stops at a lone `)` or `}` that has a whitespace twin; the one line's
+  text beyond it is marked removed (over-marks, the safe way).
+- **Coverage is untouched.** Every line of a group is a changed line and
+  stays unreviewed until marked; clusters, keys and counts are the same
+  with or without groups. A group never hides a change (principle 2).
+- **The since view.** Groups are cut at the pieces: a line added in one patch
+  set and split in the next shows as today (the old line in a gone piece, the
+  new lines in a new piece). A base line rewritten in patch set 1 and split
+  in patch set 2 is one piece, and groups.
+- **Loading.** Every line of a group shows pending while its marks are
+  computed, failed on all of them if the work fails.
+- Known limit: a split that changes behaviour by its break alone (`return` /
+  `x`) is a pure split and marks nothing.
+
 ## "Side by side" is a view
 
 Settings' "Side by side" (`src/web/files/sideBySide.ts`) lays the same
@@ -877,7 +920,10 @@ review state or refetches anything. What it guarantees, pure and checked
 for any input (principle 2): every removed, added and context line of the
 hunk is in the rows exactly once per side, left cells in old-file order,
 right cells in new-file order, a changed line never in a cell of the wrong
-side, and a blank cell only once the other side has run out. The sides
+side, and a blank cell only once the other side of that gap or group has
+run out (a line split into several shares its first row with the run's
+first line, the run's other lines get rows of their own; a join mirrors
+it). The sides
 never widen the page: code wraps in its cell, on a phone too.
 
 ## Agent threads are the reviewer's own
@@ -1101,6 +1147,53 @@ question would be on someone else's behalf, or about a past moment.
   reviewer's press resolves, through the same GitHub write as Resolve. A
   thread conversation has no resolved state of its own: it folds and
   reopens with its GitHub thread, whoever resolves it, on GitHub too.
+
+## Skills are the agent's
+
+Typing `/` as a message's first character in any agent box (the review
+conversation, a thread conversation, an Ask agent box on a selection, in
+the since view too) lists the conversation's agent's own skills (CAR-251).
+The skills live in the agent and run with its own skill mechanism: crb
+never stores, rewrites or expands a skill's text, and has no skill store
+of its own.
+
+The list comes from the agent: a spawned agent's ACP
+`available_commands_update` (read whenever it arrives, between turns
+too; it is never asked for the `skills` tool), an invited agent's
+`skills` MCP tool (attach's instructions ask for all its skills, no
+filtering by context). crb keeps the newest list per agent session in
+server memory only, never in git or on disk, cleaned: one-token names,
+one-line capped descriptions and hints, a bounded count, shown as plain
+text. A new process or a new joined session starts with no list, never
+the last one's. The agent's status carries only the list's state, size
+and revision; the page reads the list itself (`GET agent/skills`) when
+`/` is first typed, and again only when the revision moves.
+
+A skill call is an ordinary message: `/name` and the text after it go to
+the agent through `next` with the envelope that box always sends, for
+spawned and invited agents alike, and never as an ACP prompt. Both
+preambles say a message starting with `/name` is a skill call. The
+sent message shows the `/name` as a pill.
+
+The harness's own commands (`/clear`, `/compact`, `/model`…) are hidden
+from the picker, from one list (`HIDDEN_BUILTINS`,
+`src/server/agent/skills.ts`), unless the agent marks the skill as the
+reviewer's own (Claude Code's "(user)" or "(project)"). One typed anyway goes as plain text like
+any message, so it can't act on the agent's session. A `/name` that
+isn't on the list is still sent as typed: an incomplete list never
+blocks.
+
+The picker floats above the box and moves nothing; arrows move, Enter or
+Tab inserts `/name `, Esc closes it alone, a tap inserts. The picker
+never sends: plain Enter is the box's own (a new line) whenever there is
+no row to insert, and only Ctrl/Cmd+Enter (or the box's button) sends,
+as the boxes always did. Four states besides the list, each distinct
+(principle 8): "Loading skills" with a spinner while the agent may still
+report (a spawned agent until its first turn ends, an invited one until
+its first `next`) or while the list's read is out; "<agent> reports no
+skills" once it listed none; "/<typed> isn't in the list" for no match
+or no list at all; "Couldn't read the skills" when a read failed. Each
+says Ctrl+Enter (⌘ on a Mac) sends what's typed.
 
 ## Release notes never gate an update
 

@@ -56,6 +56,13 @@ export interface AcpScenario {
 	 * `initialize` holds the handshake (the status stays `starting`).
 	 */
 	hold?: AcpHoldOp[];
+	/**
+	 * An available_commands_update sent right after the session/new
+	 * response, before any turn (CAR-251).
+	 */
+	commands?: AcpCommand[];
+	/** An available_commands_update sent between turns, after turn `afterPrompt` (1-based) ends. */
+	commandsLater?: { afterPrompt: number; commands: AcpCommand[] };
 	/** Advertise `mcpCapabilities.http` at initialize (default true): else crb gives a stdio server. */
 	mcpHttp?: boolean;
 	/**
@@ -80,10 +87,17 @@ export interface AcpScenario {
 		strayReply?: string;
 		/** false: attaches but never calls next (an agent that ignores crb). */
 		next?: boolean;
+		/** With a token: call crb's `skills` tool with this list right after attach (CAR-251). */
+		skills?: unknown[];
 		/** Report each crb tool call as a tool_call update first, as Claude Code does (`mcp__crb__<tool>`). */
 		report?: boolean;
 	};
 }
+
+/** One ACP available command, as an agent advertises it (any shape, for hostile lists). */
+type AcpCommand =
+	| { name: string; description: string; input?: { hint: string } }
+	| Record<string, unknown>;
 
 /** One `open` call of the fake agent (AcpScenario.answers[].open). */
 interface AcpOpenStep {

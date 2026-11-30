@@ -21,6 +21,7 @@ import {
 	type AgentResolvedRequest,
 	type AgentSeenRequest,
 	type AgentSetupDone,
+	type AgentSkills,
 	type AgentStatus,
 	type AgentThread,
 	type OpenAgentThreadRequest,
@@ -58,6 +59,48 @@ export function useAgentOn(): boolean {
 }
 
 const fetchAgentStatus = () => review<AgentStatus>("agent");
+
+/** A skills list read found its revision no longer current (409, or an answer under another). */
+export class SkillsMovedError extends Error {}
+
+/** How often a moved list is read again while the picker is open (the status moves too). */
+export const SKILLS_MOVED_POLL_MS = 1000;
+
+/**
+ * The agent's skills (CAR-251), by the revision the status names: read
+ * when the reviewer types `/`, again only when the revision moves. Only
+ * the list of exactly `rev` is ever filed under it: the server's 409 (or
+ * any other answer) is a SkillsMovedError, never cached data, and is read
+ * again while the picker is open; a new revision starts empty (loading),
+ * never with the last one's rows.
+ */
+export const agentSkillsQuery = (rev: string) =>
+	queryOptions({
+		queryKey: ["agentSkills", rev],
+		queryFn: async () => {
+			let list: AgentSkills;
+			try {
+				list = await review<AgentSkills>(
+					`agent/skills?${new URLSearchParams({ rev })}`,
+				);
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 409) {
+					throw new SkillsMovedError("moved");
+				}
+				throw error;
+			}
+			if (list.state !== "listed" || list.rev !== rev) {
+				throw new SkillsMovedError("moved");
+			}
+			return list;
+		},
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+		refetchInterval: (query) =>
+			query.state.error instanceof SkillsMovedError
+				? SKILLS_MOVED_POLL_MS
+				: false,
+	});
 
 /** While the agent starts or answers: often enough for its text to stream. */
 export const AGENT_BUSY_POLL_MS = 1000;

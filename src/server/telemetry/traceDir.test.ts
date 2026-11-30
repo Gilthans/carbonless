@@ -105,6 +105,7 @@ describe("tracing follows the mailbox", () => {
 				"cli.ts",
 				"server/atomicFile.ts",
 				"server/buildInfo.ts",
+				"server/compileCache.ts",
 				"server/config.ts",
 				"server/paths.ts",
 				"server/telemetry/traceDir.ts",

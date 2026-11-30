@@ -139,7 +139,7 @@ describe("StartedReviews", () => {
 					viewer: async () => "octo",
 					started: async () => list,
 					coverage: async (_slug, reviews) =>
-						new Map(reviews.map((r) => [r.id, r.coverage])),
+						new Map(reviews.map((r) => [r.id, r.coverage ?? null])),
 					cached: () => undefined,
 					acpConfigured: async () => false,
 					spawned: () => false,
@@ -230,10 +230,12 @@ describe("StartedReviews", () => {
 			{ key: keys()[0] as string, state: "reviewed" },
 		]);
 		const [outside] = await scanner().list("octo", new Set(["acme/api#12"]));
-		expect(outside).toMatchObject({ id, coverage: null });
+		expect(outside).toMatchObject({ id });
+		expect(outside && "coverage" in outside).toBe(false);
 		// Another PR of the same repo (its row shown, this one's not).
 		const [otherPr] = await scanner().list("octo", prs(13));
-		expect(otherPr).toMatchObject({ id, coverage: null });
+		expect(otherPr).toMatchObject({ id });
+		expect(otherPr && "coverage" in otherPr).toBe(false);
 		expect(builds).toBe(0);
 		const [inView] = await scanner().list("octo", prs(12));
 		expect(inView?.coverage?.done).toBeGreaterThan(0);
@@ -347,7 +349,8 @@ describe("StartedReviews", () => {
 		await startMany(100, 3);
 		const s = gitless();
 		const listed = await s.list("octo", new Set());
-		expect(listed.map((r) => r.coverage)).toEqual([null, null, null]);
+		// Not asked: no coverage at all, told apart from not counted (null).
+		expect(listed.map((r) => "coverage" in r)).toEqual([false, false, false]);
 		gits.mockClear();
 		const repo = await s.list("octo", prs(100, 101, 102), "acme/widget");
 		expect(repo).toHaveLength(3);
@@ -371,7 +374,8 @@ describe("StartedReviews", () => {
 			return snap;
 		});
 		const [first] = await s.list("octo");
-		expect(first?.coverage).toEqual({ done: 0, total: 0, unit: "clusters" });
+		// Not counted (null), never a count of nothing (CAR-336, principle 8).
+		expect(first?.coverage).toBeNull();
 		gits.mockClear();
 		const [again] = await s.list("octo");
 		expect(again?.coverage?.done).toBeGreaterThan(0);
@@ -858,7 +862,7 @@ describe("StartedReviews", () => {
 		await seed(1000, 12);
 		const s = scanner();
 		const listed = await s.list("octo", new Set());
-		expect(listed.every((r) => r.coverage === null)).toBe(true);
+		expect(listed.every((r) => !("coverage" in r))).toBe(true);
 		expect(builds).toBe(0);
 		const picked = listed.filter((r) => r.number <= 2);
 		gits.mockClear();

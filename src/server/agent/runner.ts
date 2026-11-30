@@ -14,6 +14,7 @@ import {
 	type AgentAnchor,
 	type AgentConfig,
 	type AgentIdentity,
+	type AgentSkills,
 	type AgentState,
 	type AgentStatus,
 	type AgentStop,
@@ -21,6 +22,7 @@ import {
 	isAgentQuestion,
 	JOINED_PREAMBLE,
 	type JoinIdentity,
+	type SkillList,
 } from "../../shared/agent.js";
 import { GitError } from "../git.js";
 import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
@@ -35,6 +37,7 @@ import type {
 	PromptReview,
 } from "./prompt.js";
 import { oneLine, sanitizeThirdParty } from "./prompt.js";
+import { skillList, skillsState } from "./skills.js";
 import type { AgentThreadFold, AgentThreadStore } from "./store.js";
 
 /**
@@ -332,6 +335,10 @@ interface Proc {
 	key: string;
 	/** Closed on purpose (config change, close): its exit isn't a crash. */
 	stopping: boolean;
+	/** Its latest available_commands_update, cleaned (CAR-251); a new process has none. */
+	skills?: SkillList;
+	/** Its kickoff turn ended: with no list by then, it reports none. */
+	kickedOff?: boolean;
 }
 
 /** One ACP prompt in flight. */
@@ -488,6 +495,7 @@ export class AgentRunner {
 					? this.#problems.join("; ")
 					: undefined;
 		const hand = this.#liveHand();
+		const skills = stopping ? undefined : this.skills();
 		// The current process up and usable, whatever its last turn did (a
 		// failed turn keeps it) and whatever config it was started with (one
 		// replaced by a config change is connected until it stops).
@@ -514,7 +522,24 @@ export class AgentRunner {
 			...(connected ? { connected: true } : {}),
 			waiting,
 			...(threadsRev !== undefined ? { threadsRev } : {}),
+			...(skills ? { skills: skillsState(skills) } : {}),
 		};
+	}
+
+	/**
+	 * The spawned agent's skills (CAR-251): its process's latest list;
+	 * pending while it is starting, or up but its kickoff not over (a list
+	 * may still come); unreported once the kickoff ended without one.
+	 * Undefined when no process is starting or up.
+	 */
+	skills(): AgentSkills | undefined {
+		if (this.#closed || this.#off()) return undefined;
+		const proc = this.#proc;
+		if (!proc || proc.stopping) {
+			return this.#state === "starting" ? { state: "pending" } : undefined;
+		}
+		if (proc.skills) return { state: "listed", ...proc.skills };
+		return proc.kickedOff ? { state: "unreported" } : { state: "pending" };
 	}
 
 	/** The handed-out question with its live activity, while the spawned agent holds it. */
@@ -1037,6 +1062,9 @@ export class AgentRunner {
 				cwd: this.#checkout.dir,
 				stderrFile: join(this.#checkout.dir, "agent.stderr.log"),
 				onUpdate: (u) => this.#onUpdate(u),
+				onCommands: (c) => {
+					proc.skills = skillList(c);
+				},
 				onPermission: (req) => this.#onPermission(req),
 				onExit: (code, signal) => this.#onExit(proc, code, signal),
 				signal: proc.abort.signal,
@@ -1310,6 +1338,9 @@ export class AgentRunner {
 				this.#disarm();
 			}
 			join.setBusy(false);
+			if (line.kickoff && this.#proc?.agent === agent) {
+				this.#proc.kickedOff = true;
+			}
 		}
 		if (r.stop !== "error") this.#seen = this.#now();
 		const proc = this.#proc;

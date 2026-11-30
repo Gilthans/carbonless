@@ -19,6 +19,7 @@ import {
 	JOINED_PREAMBLE,
 	JOINED_THREAD_PREAMBLE,
 	REVIEW_PREAMBLE,
+	SKILL_INSTRUCTION,
 	SUGGEST_RESOLVE,
 } from "../../shared/agent.js";
 import type {
@@ -678,6 +679,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
 			pastLimit: vi.fn(() => false),
+			skills: () => undefined,
 		};
 		acpSeen = undefined;
 		prFiles = ["a.txt"];
@@ -1345,6 +1347,39 @@ describe("AgentHost with a session joined through MCP", () => {
 			});
 			expect(q?.envelope.messages.at(-1)?.text).toBe("q");
 			noReviewData(q);
+		});
+
+		it("a /name question reaches the agent through next unchanged (CAR-251)", async () => {
+			listGh(false);
+			const token = await approve();
+			expect((await host.status()).skills).toEqual({ state: "pending" });
+			const text = "/rereview focus on the retry";
+			const t = await host.open({ clientId: "c1", text, review: true });
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(t.id);
+			expect(q?.envelope.messages.at(-1)?.text).toBe(text);
+			expect(q?.preamble).toContain(SKILL_INSTRUCTION);
+			// It called next with no list: it reports none.
+			expect((await host.status()).skills).toEqual({ state: "unreported" });
+			await host.sessionSkills(token, [{ name: "rereview", description: "d" }]);
+			expect((await host.status()).skills).toMatchObject({
+				state: "listed",
+				count: 1,
+			});
+			expect(host.skills()).toMatchObject({
+				state: "listed",
+				skills: [{ name: "rereview", description: "d" }],
+			});
+		});
+
+		it("a /name question on code carries the skill instruction too", async () => {
+			listGh(false);
+			const token = await approve();
+			const text = "/rereview this line";
+			await host.open({ clientId: "c1", text, span });
+			const q = await host.sessionNext(token);
+			expect(q?.envelope.messages.at(-1)?.text).toBe(text);
+			expect(q?.preamble).toContain(SKILL_INSTRUCTION);
 		});
 
 		it("next hands out a review question with no review data (spawned)", async () => {

@@ -7,6 +7,7 @@ import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { closeCatFiles } from "./catFile";
 import { clonePath } from "./clone";
+import { heldReviewIds, pruneSeen } from "./diskCaches";
 import { StartedReviews } from "./home/started";
 import { cacheDir } from "./paths";
 import { RefStore } from "./review/refStore";
@@ -20,8 +21,9 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
  * CAR-326, the owner: "I don't want us reading refs not through git's
  * CLI". Every fs call crb's real flows make (a review's open and mark,
  * Home's scan cold and warm, finding a review by id hinted and by scan,
- * ref tips and events) is recorded, and none may name a path inside a
- * git directory: git's files are read by git processes only. The clone
+ * ref tips and events, the disk-cache prune's listing of reviews) is
+ * recorded, and none may name a path inside a git directory: git's files
+ * are read by git processes only. The clone
  * directory itself (crb's existence and identity checks) and its lock
  * beside it (`<clone>.git.lock`) are crb's own.
  */
@@ -133,6 +135,9 @@ describe("crb's flows open no file of git's (CAR-326)", () => {
 		});
 		expect((await findReviewById(cacheDir(), id))?.repoDir).toBe(clone);
 		expect((await findReviewById(cacheDir(), id))?.repoDir).toBe(clone);
+		// The disk-cache prune lists every clone's reviews (CAR-338).
+		expect(await heldReviewIds(cacheDir())).toEqual(new Set([id]));
+		expect(await pruneSeen({ cache: cacheDir() })).toEqual([]);
 		const store = new RefStore(clone);
 		const ref = `refs/crb/reviews/${id}/reviewers/octo-cat/progress`;
 		expect(await store.tip(ref)).toMatch(/^[0-9a-f]{40}$/);

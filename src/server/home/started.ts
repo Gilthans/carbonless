@@ -466,13 +466,12 @@ export class StartedReviews {
 		const out: StartedReview[] = [];
 		for (const memo of memos.values()) {
 			if (!memo.review) continue;
-			const wanted = this.#wants(memo.review, withCoverage);
-			out.push({
-				...memo.review,
-				coverage: wanted
-					? (memo.coverage ?? { done: 0, total: 0, unit: "clusters" })
-					: null,
-			});
+			out.push(
+				this.#wants(memo.review, withCoverage)
+					? // Null: couldn't count (tried again next scan), never 0 / 0.
+						{ ...memo.review, coverage: memo.coverage ?? null }
+					: memo.review,
+			);
 		}
 		return out;
 	}
@@ -550,7 +549,8 @@ export class StartedReviews {
 
 	/**
 	 * The coverage of a progress ref's `events`; undefined when the patch
-	 * set's commits aren't readable: no coverage to claim (shown as none),
+	 * set's commits aren't readable: no coverage to claim (shown as not
+	 * counted),
 	 * tried again next time from the memo's kept events.
 	 */
 	async #count(

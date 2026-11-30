@@ -20,7 +20,11 @@ export interface RowReview {
 	id: string; // review id, for /r/<id>
 	label: string; // "head", or the pinned head's 7-char sha
 	pinnedHead: string | null;
-	coverage: Coverage;
+	/**
+	 * Null: not counted (its patch set's commits not readable yet), shown
+	 * as such, never as "0 / 0" (CAR-336, principle 8).
+	 */
+	coverage: Coverage | null;
 	lastActedAt: string;
 	/** The PR's head moved past the head this review's patch set is on. */
 	headMoved: boolean;

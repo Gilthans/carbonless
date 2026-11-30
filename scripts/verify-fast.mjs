@@ -57,6 +57,11 @@ const specs = readdirSync("e2e")
 // not untested; an entry with no specs, covered by unit tests alone. Files
 // outside src/, e2e/ and test/ (docs, scripts) run none.
 const E2E_MAP = [
+	// The agent's own skills in every agent box (CAR-251): its own spec.
+	[
+		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
+		["agent-skills"],
+	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
@@ -92,6 +97,9 @@ const E2E_MAP = [
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
 	],
+	// Clone maintenance (CAR-325): off under the test harness, so no spec
+	// reaches it; its unit tests are the coverage.
+	[/^src\/server\/maintenance\.ts$/, []],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],
@@ -247,6 +255,11 @@ const E2E_MAP = [
 	[
 		/^src\/web\/files\/(linePairing|pairOrder|wordBlocks|whitespace|sideBySide|hiddenLines|DiffBody)\.tsx?$/,
 		["linePairing"],
+	],
+	// A line split or joined: its group, bracket and marks (CAR-130).
+	[
+		/^src\/web\/files\/(GroupBracket|groupSpans|pairOrder|sideBySide|whitespace|wordDiff|wordWork|wordWorker|hiddenLines|ThreadRow|DiffBody)\.tsx?$|^src\/shared\/hunkPairs\.ts$|^e2e\/split-lines\.spec\.ts$/,
+		["split-lines"],
 	],
 	[
 		/^src\/server\/home\/|^src\/shared\/home(Sections)?\.ts$/,

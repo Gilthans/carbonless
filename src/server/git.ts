@@ -1,7 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { setPriority } from "node:os";
 import { beginCall } from "./activity.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
+import { killWindowsTree } from "./winTree.js";
 
 export class GitError extends Error {}
 
@@ -23,6 +25,17 @@ export interface RunGitOptions {
 	 * alone, not its children.
 	 */
 	attached?: boolean;
+	/**
+	 * Runs git (and what it starts) at the lowest CPU priority: background
+	 * work no request waits on (clone maintenance).
+	 */
+	lowPriority?: boolean;
+	/**
+	 * On a timeout or an abort, settle only once git has exited: for a
+	 * holder of the repo lock, which must not hand it over while its git
+	 * still runs.
+	 */
+	waitForExit?: boolean;
 }
 
 /**
@@ -74,15 +87,36 @@ export function inheritedEnv(): NodeJS.ProcessEnv {
 	return env;
 }
 
-/** Kills a detached child's whole process group (the child alone if that fails). */
-function killGroup(child: ChildProcess): void {
+/**
+ * Kills a detached child's whole process group (the child alone if that
+ * fails). On Windows the tree goes, then a sweep for what it was starting
+ * as it went (winTree.ts): the promise settles once that is done too.
+ * `exiting`: crb is on its way out, so the sweep is started detached and
+ * outlives it (else it would go with crb, leaving what it was after).
+ */
+function killGroup(child: ChildProcess, exiting = false): Promise<void> {
+	if (process.platform === "win32") {
+		// No process groups: the tree goes (a repack's pack-objects, an
+		// alias's shell), else they outlive git holding the clone's files.
+		const { killed, swept } = killWindowsTree(
+			child,
+			startedAt.get(child) ?? Date.now(),
+			{ detached: exiting },
+		);
+		if (!killed) child.kill("SIGKILL");
+		return swept;
+	}
 	try {
 		if (child.pid === undefined) throw new Error("not started");
 		process.kill(-child.pid, "SIGKILL");
 	} catch {
 		child.kill("SIGKILL");
 	}
+	return Promise.resolve();
 }
+
+/** When each timed git started: a Windows sweep's lower bound. */
+const startedAt = new WeakMap<ChildProcess, number>();
 
 /**
  * Timed gits still running. They are in their own process groups, so a
@@ -101,13 +135,17 @@ export function gitChildren(): string[] {
 	);
 }
 
-/** Kills every timed git still running, with its children. */
+/**
+ * Kills every timed git still running, with its children. On crb's way
+ * out: a Windows sweep runs on by itself, detached.
+ */
 export function killDetachedGits(): void {
-	for (const child of detached) killGroup(child);
+	for (const child of detached) void killGroup(child, true);
 	detached.clear();
 }
 
 function trackDetached(child: ChildProcess): void {
+	startedAt.set(child, Date.now());
 	detached.add(child);
 	child.on("close", () => detached.delete(child));
 	if (!killOnExit) {
@@ -239,6 +277,17 @@ export function runGitFull(
 			windowsHide: true,
 		});
 		if (opts.timeoutMs !== undefined && !opts.attached) trackDetached(child);
+		if (opts.lowPriority && child.pid !== undefined) {
+			try {
+				// Its children (pack-objects) inherit it. CPU only: no I/O
+				// priority. On Windows, git on PATH is often a launcher that
+				// starts the real git at once, which may then keep normal
+				// priority (a race): gentler, never wrong.
+				setPriority(child.pid, 19);
+			} catch {
+				// Not allowed here: it runs at normal priority.
+			}
+		}
 		running.set(child, args);
 		child.on("close", () => running.delete(child));
 		child.on("error", () => running.delete(child));
@@ -251,11 +300,23 @@ export function runGitFull(
 			timedOut = true;
 			endStep();
 			span?.end({ exit: "killed" }, message);
-			if (opts.timeoutMs !== undefined && !opts.attached) killGroup(child);
+			let swept = Promise.resolve();
+			if (opts.timeoutMs !== undefined && !opts.attached)
+				swept = killGroup(child);
 			else child.kill("SIGKILL");
 			child.stdout.destroy();
 			child.stderr.destroy();
-			fail(message);
+			if (opts.waitForExit) {
+				// Its tree too: what git was starting as it went (Windows).
+				const exited =
+					child.exitCode === null
+						? new Promise<void>((r) => {
+								child.once("close", () => r());
+								child.once("error", () => r());
+							})
+						: Promise.resolve();
+				void Promise.all([exited, swept]).then(() => fail(message));
+			} else fail(message);
 		};
 		const timer =
 			opts.timeoutMs === undefined

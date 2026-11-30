@@ -18,7 +18,6 @@ import {
 	type NotesSection,
 	type OwnNotes,
 	RELEASES_URL,
-	splitNote,
 } from "../../shared/whatsNew";
 import { fetchJson } from "../api";
 import { Logo } from "../brand/Brand";
@@ -217,14 +216,12 @@ const NOTES_FOLDED = 3;
 /** How many earlier releases Show more opens, and Show more versions adds. */
 const OLDER_STEP = 5;
 
-/** Notes that show more once unfolded: past NOTES_FOLDED, or a note past its first sentence. */
-const foldable = (notes: ReleaseNote[]) =>
-	notes.length > NOTES_FOLDED ||
-	notes.some((n) => splitNote(n.text).rest !== "");
+/** Notes that show more once unfolded: past NOTES_FOLDED (each note's details open on its own). */
+const foldable = (notes: ReleaseNote[]) => notes.length > NOTES_FOLDED;
 
 /**
  * An earlier release under the running version's notes: its version and
- * day, its first notes folded, its own Show more for all of them in full.
+ * day, its first notes folded, its own Show more for all of them.
  */
 function OlderVersion(props: { section: NotesSection }) {
 	const { section } = props;
@@ -240,7 +237,7 @@ function OlderVersion(props: { section: NotesSection }) {
 			{notes.length > 0 ? (
 				<ul className="m-0 list-none p-0">
 					{notes.map((n) => (
-						<NoteRow key={`${n.id}:${n.text}`} note={n} summary={!open} />
+						<NoteRow key={`${n.id}:${n.text}`} note={n} />
 					))}
 				</ul>
 			) : (
@@ -257,8 +254,8 @@ function OlderVersion(props: { section: NotesSection }) {
 
 /**
  * The running version's notes, under Version (from its own package, no
- * network): the first NOTES_FOLDED, first sentence each; Show more
- * expands in place to every note in full and the earlier releases. A
+ * network): the first NOTES_FOLDED, each its summary with its details on
+ * expand; Show more expands in place to every note and the earlier releases. A
  * build without notes (a local build) shows nothing here.
  */
 function RunningNotes() {
@@ -303,7 +300,7 @@ function RunningNotes() {
 			{notes.length > 0 ? (
 				<ul className="m-0 list-none p-0">
 					{notes.map((n) => (
-						<NoteRow key={`${n.id}:${n.text}`} note={n} summary={!open} />
+						<NoteRow key={`${n.id}:${n.text}`} note={n} />
 					))}
 				</ul>
 			) : (

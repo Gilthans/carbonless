@@ -50,27 +50,7 @@ export const prUrl = (n: number): string | null =>
 export const compareUrl = (from: string, to: string): string =>
 	`${REPO}/compare/v${encodeURIComponent(from)}...v${encodeURIComponent(to)}`;
 
-/**
- * A note's first sentence (its summary) and the rest: the first `.`, `!`
- * or `?` followed by a space, outside `code`. `rest` is empty for a note
- * of one sentence.
- */
-export function splitNote(text: string): { first: string; rest: string } {
-	let inCode = false;
-	for (let i = 0; i < text.length; i++) {
-		const c = text[i];
-		if (c === "`") inCode = !inCode;
-		else if (
-			!inCode &&
-			(c === "." || c === "!" || c === "?") &&
-			/\s/.test(text[i + 1] ?? "")
-		) {
-			const rest = text.slice(i + 1).trim();
-			if (rest) return { first: text.slice(0, i + 1), rest };
-		}
-	}
-	return { first: text, rest: "" };
-}
+export { splitNote } from "./releaseNotes.js";
 
 /**
  * A note's text in parts: plain text and `code` spans (backticks, the one
