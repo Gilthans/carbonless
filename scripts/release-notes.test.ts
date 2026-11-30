@@ -3638,7 +3638,7 @@ describe("the extension's notes (CAR-370)", () => {
 		const at = "2026-11-30T00:00:00Z";
 
 		it("crb's notes list an extension-only ticket or PR as none (extension only), so promote's coverage holds", async () => {
-			const { io } = ghIo({
+			const { io, calls } = ghIo({
 				41: "Release note (extension): none (tests)",
 				42: "Release note: none (refactor)",
 			});
@@ -3676,6 +3676,14 @@ describe("the extension's notes (CAR-370)", () => {
 			expect(
 				coverage(range, got.file, new Map(), "0.6.0").missing.map((m) => m.id),
 			).toEqual(["CAR-372"]);
+			// Each description read once, though crb's and the extension's
+			// decisions both look at it.
+			for (const n of [41, 43]) {
+				expect(
+					calls.filter((c) => c.includes(`/pulls/${n} `)),
+					`#${n}`,
+				).toHaveLength(1);
+			}
 		});
 
 		it("the extension's notes: its lines only, each description read once", async () => {
@@ -3716,7 +3724,7 @@ describe("the extension's notes (CAR-370)", () => {
 					/^#51 \(#51\): no extension Release note: add a "Release note \(extension, kind\): …"/,
 				),
 			]);
-			expect(calls.filter((c) => c.endsWith("pulls/51"))).toHaveLength(1);
+			expect(calls.filter((c) => c.includes("/pulls/51 "))).toHaveLength(1);
 		});
 	});
 
