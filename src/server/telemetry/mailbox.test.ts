@@ -21,7 +21,7 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture";
 import { type CrbConfig, DEFAULT_CONFIG } from "../config";
-import { runGit } from "../git";
+import { inBackgroundNow, runGit } from "../git";
 import { cacheDir, stateDir } from "../paths";
 import { sanitize, scrubText } from "./collect";
 import {
@@ -729,6 +729,8 @@ describe("the telemetry mailbox", () => {
 						JSON.stringify(status),
 					);
 					expect(o.by).toBe("serve");
+					// Its gits queue behind every request's (CAR-368).
+					expect(inBackgroundNow()).toBe(true);
 					return { status };
 				},
 			});

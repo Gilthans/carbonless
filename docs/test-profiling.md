@@ -264,6 +264,32 @@ with the background work it sets off (settled before the next step).
   and fails when a step's count differs: one review's page reads must not
   grow with the others (CAR-324).
 
+### Git processes at once (CAR-368)
+
+Starting fewer processes is half of it; the other half is how many run at
+once. On the owner's Windows device a git alone took ~100–150 ms, about
+the same up to ~5 at once, then each git's cost grew with the count while
+the throughput stayed flat; at the 40+ a Home load once started, each
+took seconds, the page's own gits included. So every `runGit` waits for
+one of a few slots (`src/server/gitSlots.ts`): 4 on Windows, the cores
+(8 to 32) elsewhere, where starting a process is cheap (on an 8-core
+Linux box the throughput peaked at 8 at once) and the limit only stops a
+burst. `$CRB_GIT_SLOTS` overrides it.
+
+- Foreground (what a request waits on) starts before background:
+  maintenance (`lowPriority`), compaction and telemetry's scheduled push
+  (`inBackground`, which marks everything under it). Background takes at
+  most half the slots (at least one), so a repack never holds them all,
+  and after 16 foreground gits pass a waiting background one, it goes
+  next: neither queue waits forever.
+- A timeout counts from git's start, not from the queue; an abort drops a
+  queued git. The wait shows as the git's step (`/api/activity`) and as
+  `queuedMs` on its span.
+- A `cat-file --batch` reader (`spawnLongGit`) and an `attached` git take
+  no slot: held for their life they would deadlock the rest.
+- `node scripts/spawn-cost.mjs` (CI's Windows job prints it) also
+  measures throughput and each git's cost at 1 to 16 gits at once.
+
 ## One server for many tests (CAR-106)
 
 A Playwright worker's tests share one `crb serve` (`e2e/shared-server.ts`),

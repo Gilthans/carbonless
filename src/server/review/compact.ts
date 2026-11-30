@@ -1,4 +1,4 @@
-import { runGit } from "../git.js";
+import { inBackground, runGit } from "../git.js";
 import { tracer } from "../trace.js";
 import { isSlug, newEvent, parseEventLines } from "./events.js";
 import { RefConflictError, RefStore } from "./refStore.js";
@@ -273,7 +273,10 @@ export class Compactions {
 		this.#queue = this.#queue.then(async () => {
 			if (generation !== this.#generation) return;
 			try {
-				const result = await this.run(repoDir, reviewId, actor);
+				// Its gits queue behind every request's (CAR-368).
+				const result = await inBackground(() =>
+					this.run(repoDir, reviewId, actor),
+				);
 				for (const s of result.skipped) {
 					console.warn(`crb: not compacted: ${s.ref}: ${s.reason}`);
 				}

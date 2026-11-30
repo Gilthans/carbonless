@@ -7,6 +7,7 @@ import {
 import type { HomeView, RepoHome, SectionId } from "../../shared/home.js";
 import { composeSections } from "../../shared/homeSections.js";
 import { clonePath } from "../clone.js";
+import { inBackgroundNow } from "../git.js";
 import { Compactions } from "../review/compact.js";
 import type { StartedReview } from "./facts.js";
 import {
@@ -553,6 +554,8 @@ describe("HomeService", () => {
 		});
 		const calls: string[] = [];
 		const compactions = new Compactions(async (repoDir, id, actor) => {
+			// Its gits queue behind every request's (CAR-368).
+			expect(inBackgroundNow()).toBe(true);
 			calls.push(`${repoDir} ${id} ${actor}`);
 			return { compacted: [], skipped: [] };
 		});

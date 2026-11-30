@@ -1,5 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { beginCall } from "./activity.js";
+import {
+	defaultGitSlots,
+	type GitPriority,
+	GitSlots,
+	type SlotStats,
+} from "./gitSlots.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
 import { killWindowsTree } from "./winTree.js";
@@ -26,9 +33,16 @@ export interface RunGitOptions {
 	attached?: boolean;
 	/**
 	 * Runs git (and what it starts) at the lowest CPU priority: background
-	 * work no request waits on (clone maintenance).
+	 * work no request waits on (clone maintenance). Queued as background
+	 * too (gitSlots.ts).
 	 */
 	lowPriority?: boolean;
+	/**
+	 * Which queue it waits in for a slot (gitSlots.ts): by default
+	 * background when lowPriority or run under `inBackground`, else
+	 * foreground.
+	 */
+	priority?: GitPriority;
 	/**
 	 * On a timeout or an abort, settle only once git has exited: for a
 	 * holder of the repo lock, which must not hand it over while its git
@@ -124,14 +138,53 @@ const startedAt = new WeakMap<ChildProcess, number>();
 const detached = new Set<ChildProcess>();
 let killOnExit = false;
 
+/**
+ * How many gits run at once (CAR-368): every runGit waits for a slot,
+ * foreground first. A long-running git (spawnLongGit) and an `attached`
+ * one (which may wait on the terminal) take none: holding one for their
+ * whole life would starve the rest, or deadlock.
+ */
+let slots = new GitSlots(defaultGitSlots());
+
+/** The slots' counts now (tests, traces). */
+export const gitSlotStats = (): SlotStats => slots.stats();
+
+/** Swaps the slots (tests): returns the restore. */
+export function useGitSlots(next: GitSlots): () => void {
+	const before = slots;
+	slots = next;
+	return () => {
+		slots = before;
+	};
+}
+
+const background = new AsyncLocalStorage<true>();
+
+/**
+ * Runs `fn` as background work (compaction, telemetry's scheduled push):
+ * its gits, and those of what it starts, queue behind every request's.
+ */
+export const inBackground = <T>(fn: () => T): T => background.run(true, fn);
+
+/** Whether a git started now queues as background (tests). */
+export const inBackgroundNow = (): boolean => background.getStore() === true;
+
+/** Gits waiting for a slot: their args (the leak check counts them too). */
+const queued = new Set<{ args: readonly string[] }>();
+
 /** Every git this process started and that hasn't exited yet: its args. */
 const running = new Map<ChildProcess, readonly string[]>();
 
 /** The gits still running (the test hook's leak check), as `git <args>`. */
 export function gitChildren(): string[] {
-	return [...running.values()].map((args) =>
-		`git ${args.join(" ")}`.slice(0, 160),
-	);
+	return [
+		...[...running.values()].map((args) =>
+			`git ${args.join(" ")}`.slice(0, 160),
+		),
+		...[...queued].map(({ args }) =>
+			`git ${args.join(" ")} (queued)`.slice(0, 160),
+		),
+	];
 }
 
 /**
@@ -296,26 +349,100 @@ export function runGitFull(
 			fail("git was stopped");
 			return;
 		}
-		const name = `git ${gitCommand(args)}`;
-		// What a request waiting on it says (activity.ts), always.
-		const endStep = beginCall(name);
-		const span = traced.enabled
-			? traced.start(
-					name,
-					{ args: argsSummary(args) },
-					{
-						kind: "client",
-					},
-				)
-			: null;
-		noteSpawn("git", args, name);
-		const gitArgs = ["-C", repoPath, ...args];
-		const env = { ...inheritedEnv(), ...opts.env };
-		const run = opts.lowPriority
-			? lowPriorityCommand(gitArgs, process.platform, env)
-			: { command: "git", args: gitArgs, env };
-		const spawnedAt = Date.now();
-		const child = spawn(run.command, run.args, {
+		if (opts.attached) {
+			startGit(repoPath, args, opts, resolve, reject, fail, () => {}, 0);
+			return;
+		}
+		const priority =
+			opts.priority ??
+			(opts.lowPriority || background.getStore() ? "background" : "foreground");
+		const queuedAt = Date.now();
+		// What a request waiting on it says (activity.ts), queued or running.
+		const endWait = beginCall(`git ${gitCommand(args)}`);
+		// A slot may come free in another git's exit: this git's request,
+		// span and background mark are the ones it was queued in.
+		const inContext = AsyncLocalStorage.snapshot();
+		const entry = { args };
+		queued.add(entry);
+		let started = false;
+		const onAbort = () => {
+			leave();
+			queued.delete(entry);
+			endWait();
+			fail("git was stopped");
+		};
+		const leave = slots.acquire(priority, (release) => {
+			started = true;
+			queued.delete(entry);
+			opts.signal?.removeEventListener("abort", onAbort);
+			endWait();
+			inContext(() =>
+				startGit(
+					repoPath,
+					args,
+					opts,
+					resolve,
+					reject,
+					fail,
+					release,
+					Date.now() - queuedAt,
+				),
+			);
+		});
+		if (!started)
+			opts.signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+/**
+ * Spawns the git runGitFull queued, once it holds a slot; `release` frees
+ * it when git has exited (or could not start). Its timeout counts from
+ * here, not from the queue.
+ */
+function startGit(
+	repoPath: string,
+	args: string[],
+	opts: RunGitOptions,
+	resolve: (result: GitResult) => void,
+	reject: (error: unknown) => void,
+	fail: (message: string) => void,
+	release: () => void,
+	queuedMs: number,
+): void {
+	if (opts.signal?.aborted) {
+		release();
+		fail("git was stopped");
+		return;
+	}
+	const name = `git ${gitCommand(args)}`;
+	// What a request waiting on it says (activity.ts), always.
+	const endStep = beginCall(name);
+	const span = traced.enabled
+		? traced.start(
+				name,
+				{
+					args: argsSummary(args),
+					...(queuedMs > 0 ? { queuedMs } : {}),
+				},
+				{
+					kind: "client",
+				},
+			)
+		: null;
+	noteSpawn("git", args, name);
+	const gitArgs = ["-C", repoPath, ...args];
+	const env = { ...inheritedEnv(), ...opts.env };
+	const run = opts.lowPriority
+		? lowPriorityCommand(gitArgs, process.platform, env)
+		: { command: "git", args: gitArgs, env };
+	const spawnedAt = Date.now();
+	let child: ChildProcess & {
+		stdin: NonNullable<ChildProcess["stdin"]>;
+		stdout: NonNullable<ChildProcess["stdout"]>;
+		stderr: NonNullable<ChildProcess["stderr"]>;
+	};
+	try {
+		child = spawn(run.command, run.args, {
 			env: run.env,
 			stdio: ["pipe", "pipe", "pipe"],
 			// A timed git gets its own process group, so the timeout kills its
@@ -326,89 +453,100 @@ export function runGitFull(
 			// Windows: a detached console child would get a window of its own.
 			windowsHide: true,
 		});
+	} catch (error) {
+		release();
+		endStep();
+		span?.end(undefined, (error as Error).message);
+		fail((error as Error).message);
+		return;
+	}
+	// The slot is free once git itself has exited (or never started),
+	// whatever its pipes or its children still do.
+	child.once("exit", release);
+	child.once("error", release);
+	if (opts.timeoutMs !== undefined && !opts.attached)
+		trackDetached(child, spawnedAt);
+	running.set(child, args);
+	child.on("close", () => running.delete(child));
+	child.on("error", () => running.delete(child));
+	const out: Buffer[] = [];
+	const err: Buffer[] = [];
+	// A timeout or an abort settles at once, without waiting for the
+	// pipes to close.
+	let timedOut = false;
+	const stop = (message: string) => {
+		timedOut = true;
+		endStep();
+		span?.end({ exit: "killed" }, message);
+		let swept = Promise.resolve();
 		if (opts.timeoutMs !== undefined && !opts.attached)
-			trackDetached(child, spawnedAt);
-		running.set(child, args);
-		child.on("close", () => running.delete(child));
-		child.on("error", () => running.delete(child));
-		const out: Buffer[] = [];
-		const err: Buffer[] = [];
-		// A timeout or an abort settles at once, without waiting for the
-		// pipes to close.
-		let timedOut = false;
-		const stop = (message: string) => {
-			timedOut = true;
-			endStep();
-			span?.end({ exit: "killed" }, message);
-			let swept = Promise.resolve();
-			if (opts.timeoutMs !== undefined && !opts.attached)
-				swept = killGroup(child);
-			else child.kill("SIGKILL");
-			child.stdout.destroy();
-			child.stderr.destroy();
-			if (opts.waitForExit) {
-				// Its tree too: what git was starting as it went (Windows).
-				const exited =
-					child.exitCode === null
-						? new Promise<void>((r) => {
-								child.once("close", () => r());
-								child.once("error", () => r());
-							})
-						: Promise.resolve();
-				void Promise.all([exited, swept]).then(() => fail(message));
-			} else fail(message);
-		};
-		const timer =
-			opts.timeoutMs === undefined
-				? undefined
-				: setTimeout(
-						() => stop(`git timed out after ${opts.timeoutMs} ms`),
-						opts.timeoutMs,
-					);
-		const onAbort = () => stop("git was stopped");
-		opts.signal?.addEventListener("abort", onAbort, { once: true });
-		child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-		child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-		child.stdin.on("error", () => {});
-		child.on("error", (error) => {
-			endStep();
-			span?.end(undefined, error.message);
-			clearTimeout(timer);
-			opts.signal?.removeEventListener("abort", onAbort);
-			if (
-				run.command === "nice" &&
-				(error as NodeJS.ErrnoException).code === "ENOENT" &&
-				!timedOut
-			) {
-				// No `nice` here: git at normal priority, as before CAR-353,
-				// rather than no maintenance at all.
-				niceMissing = true;
-				// Settled by the retry: the failed spawn's close says nothing.
-				timedOut = true;
-				process.stderr.write(
-					"crb: no `nice` on PATH: maintenance's git runs at normal priority\n",
+			swept = killGroup(child);
+		else child.kill("SIGKILL");
+		child.stdout.destroy();
+		child.stderr.destroy();
+		if (opts.waitForExit) {
+			// Its tree too: what git was starting as it went (Windows).
+			const exited =
+				child.exitCode === null
+					? new Promise<void>((r) => {
+							child.once("close", () => r());
+							child.once("error", () => r());
+						})
+					: Promise.resolve();
+			void Promise.all([exited, swept]).then(() => fail(message));
+		} else fail(message);
+	};
+	const timer =
+		opts.timeoutMs === undefined
+			? undefined
+			: setTimeout(
+					() => stop(`git timed out after ${opts.timeoutMs} ms`),
+					opts.timeoutMs,
 				);
-				runGitFull(repoPath, args, opts).then(resolve, reject);
-				return;
-			}
-			fail(error.message);
-		});
-		child.on("close", (code) => {
-			endStep();
-			span?.end({ exit: code ?? -1 });
-			clearTimeout(timer);
-			opts.signal?.removeEventListener("abort", onAbort);
-			if (timedOut) {
-				// Already settled.
-			} else {
-				resolve({
-					// A signal kill reports no code; it is a failure like any other.
-					code: code ?? -1,
-					stdout: Buffer.concat(out),
-					stderr: Buffer.concat(err).toString("utf8"),
-				});
-			}
-		});
-		child.stdin.end(opts.input ?? "");
+	const onAbort = () => stop("git was stopped");
+	opts.signal?.addEventListener("abort", onAbort, { once: true });
+	child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+	child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+	child.stdin.on("error", () => {});
+	child.on("error", (error) => {
+		endStep();
+		span?.end(undefined, error.message);
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
+		if (
+			run.command === "nice" &&
+			(error as NodeJS.ErrnoException).code === "ENOENT" &&
+			!timedOut
+		) {
+			// No `nice` here: git at normal priority, as before CAR-353,
+			// rather than no maintenance at all.
+			niceMissing = true;
+			// Settled by the retry: the failed spawn's close says nothing.
+			timedOut = true;
+			process.stderr.write(
+				"crb: no `nice` on PATH: maintenance's git runs at normal priority\n",
+			);
+			release();
+			runGitFull(repoPath, args, opts).then(resolve, reject);
+			return;
+		}
+		fail(error.message);
 	});
+	child.on("close", (code) => {
+		endStep();
+		span?.end({ exit: code ?? -1 });
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
+		if (timedOut) {
+			// Already settled.
+		} else {
+			resolve({
+				// A signal kill reports no code; it is a failure like any other.
+				code: code ?? -1,
+				stdout: Buffer.concat(out),
+				stderr: Buffer.concat(err).toString("utf8"),
+			});
+		}
+	});
+	child.stdin.end(opts.input ?? "");
 }
