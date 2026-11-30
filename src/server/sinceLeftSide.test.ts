@@ -1,5 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
+import { prView } from "../../test/fake-gh/scenario";
+import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import {
 	pieceState,
@@ -210,6 +215,102 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 				"         return cls(",
 			].join("\n"),
 		);
+	});
+
+	/** Every hunk's old side is PS2's lines in order; no one-sided added row (CAR-332, CAR-374). */
+	const expectPs2OnTheLeft = (
+		hunks: { lines: DiffLine[]; oldStart: number; oldCount: number }[],
+	) => {
+		expect(hunks.length).toBeGreaterThan(0);
+		for (const hunk of hunks) {
+			const left = hunk.lines.filter(
+				(l): l is DiffLine & { oldNo: number } => l.oldNo !== undefined,
+			);
+			expect(left.map((l) => l.oldNo)).toEqual(
+				Array.from({ length: hunk.oldCount }, (_, i) => hunk.oldStart + i),
+			);
+			expect(left.map((l) => l.text)).toEqual(
+				left.map((l) => oldLines[l.oldNo - 1]),
+			);
+			expect(
+				hunk.lines.filter((l) => l.kind === "add" && l.oldNo === undefined),
+			).toEqual([]);
+		}
+	};
+
+	const repoGit = (...args: string[]) =>
+		execFileSync("git", args, {
+			cwd: pr.repo.path,
+			encoding: "utf8",
+			env: testGitEnv(),
+		}).trim();
+	/** A commit on `parent` with these files (a worktree of the GitHub-side repo). */
+	const commitOn = (parent: string, files: Record<string, string>) => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-since-left-"));
+		repoGit("worktree", "add", "--quiet", "--detach", dir, parent);
+		const w = (...args: string[]) =>
+			execFileSync("git", args, {
+				cwd: dir,
+				encoding: "utf8",
+				env: testGitEnv(),
+			}).trim();
+		for (const [name, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, name)), { recursive: true });
+			writeFileSync(join(dir, name), content);
+		}
+		w("add", "--all");
+		w("commit", "--quiet", "-m", "change");
+		const sha = w("rev-parse", "HEAD");
+		repoGit("worktree", "remove", "--force", dir);
+		rmSync(dir, { recursive: true, force: true });
+		return sha;
+	};
+
+	it("rebased onto a moved base, a file byte-identical since PS2 and unreviewed there: PS2's file on the left, no one-sided rows (CAR-374)", async () => {
+		pr.moveHead({ [PATH]: PS2 });
+		const s = await Session.open(pr.arg, process.cwd());
+		await review(s, await s.review(), "a.txt");
+		const ps2 = pr.moveHead({ "new.txt": "new.txt changed at PS2\n" });
+		await s.checkHead();
+		await review(s, await s.viewHead(ps2), "new.txt");
+		// Main moves on elsewhere; PS3 is PS2 rebased onto it: every PR
+		// file as PS2 has it, the billing file byte for byte.
+		const moved = commitOn(pr.mergeBase, {
+			"docs/notes.txt": "main moved on\n",
+		});
+		pr.moveMain(moved);
+		const prFiles = repoGit("diff", "--name-only", pr.mergeBase, ps2)
+			.split("\n")
+			.filter(Boolean);
+		const ps3 = commitOn(
+			moved,
+			Object.fromEntries(
+				prFiles.map((f) => [f, `${repoGit("show", `${ps2}:${f}`)}\n`]),
+			),
+		);
+		expect(repoGit("rev-parse", `${ps3}:${PATH}`)).toBe(
+			repoGit("rev-parse", `${ps2}:${PATH}`),
+		);
+		repoGit("update-ref", "refs/pull/12/head", ps3);
+		pr.scenario({
+			prs: { 12: { view: prView({ headRefOid: ps3, baseRefName: "main" }) } },
+		});
+		await s.checkHead();
+		const answer = await settled(s, 2, ps3);
+		expect(answer.interdiff).toBe("available");
+		const view = await s.viewHead(ps3);
+		const since = await s.interdiffHunks(2, view.revision, fileOf(view).index);
+		expectPs2OnTheLeft(since.hunks);
+		// The agent's diff text (what the buddy's diff tool reads): every
+		// line unchanged, none a one-sided addition.
+		const text = since.hunks.map(hunkText).join("\n").split("\n");
+		expect(text.filter((l) => /^[+-]/.test(l))).toEqual([]);
+		// Still not reviewed in PS2, on the right (principle 2).
+		expect(since.hunks.flatMap((h) => h.lines).some((l) => l.orphan)).toBe(
+			true,
+		);
+		const after = await tickEveryPiece(s, view, since.pieces ?? []);
+		expect(openUnits(answer, after)).toEqual([]);
 	});
 
 	it("counts stay whole: ticking every box finishes the file", async () => {
