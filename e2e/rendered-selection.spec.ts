@@ -81,9 +81,13 @@ async function selectRendered(
 			const section = document.querySelector(`[data-path="${path}"]`);
 			const md = section?.querySelector('[data-testid="md-doc"]');
 			if (!md) throw new Error("no document");
-			const find = (needle: string): [Node, number] => {
+			// The first `needle` from `after` on (the end: at or after the start).
+			const find = (needle: string, after?: Node): [Node, number] => {
 				const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
+				let on = after === undefined;
 				for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+					if (t === after) on = true;
+					if (!on) continue;
 					const el = t.parentElement;
 					if (!el?.closest(".md-content")) continue;
 					if (
@@ -98,7 +102,7 @@ async function selectRendered(
 				throw new Error(`no text ${needle}`);
 			};
 			const [startNode, startAt] = find(from);
-			const [endNode, endAt] = find(to);
+			const [endNode, endAt] = find(to, startNode);
 			(document.activeElement as HTMLElement | null)?.blur();
 			const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
 			document.dispatchEvent(
