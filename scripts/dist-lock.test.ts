@@ -54,6 +54,8 @@ beforeEach(() => {
 		"queue-line.mjs",
 		"flake-check-args.mjs",
 		"run-child.mjs",
+		// A real build step: no extension/release-notes here, so it writes [].
+		"extension-notes.mjs",
 	]) {
 		copyFileSync(join(here, f), join(tree, "scripts", f));
 	}
