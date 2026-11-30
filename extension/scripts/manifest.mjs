@@ -177,7 +177,11 @@ export function writeOutputs(root = here, { mode = "production" } = {}) {
 	const { pkg, base } = inputs(root);
 	const dist = join(root, mode === "test" ? "dist-test" : "dist");
 	if (!existsSync(dist)) throw new Error(`${dist} is missing: run vite build`);
-	cpSync(join(root, "icons"), join(dist, "icons"), { recursive: true });
+	// The PNGs only: icons/src/ holds the SVGs `pnpm icons` renders them from.
+	cpSync(join(root, "icons"), join(dist, "icons"), {
+		recursive: true,
+		filter: (src) => !src.startsWith(join(root, "icons", "src")),
+	});
 	writeJson(
 		join(dist, "manifest.json"),
 		manifestFor(base, pkg, { store: false }),

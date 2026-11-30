@@ -102,6 +102,9 @@ describe("writeOutputs / checkOutputs", () => {
 		writeFileSync(join(root, "manifest.base.json"), JSON.stringify(base));
 		mkdirSync(join(root, "icons"));
 		writeFileSync(join(root, "icons", "lit-16.png"), "png");
+		// The icons' SVG sources stay out of the builds.
+		mkdirSync(join(root, "icons", "src"));
+		writeFileSync(join(root, "icons", "src", "lit.svg"), "<svg/>");
 		mkdirSync(join(root, "dist"));
 		writeFileSync(join(root, "dist", "worker.js"), "// worker");
 	});
