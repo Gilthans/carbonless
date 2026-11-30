@@ -1195,7 +1195,9 @@ test("the agent picking a question up never shrinks the conversation: the answer
 	await expect(waiting).toHaveCount(0);
 	expect(await height(answering)).toBeGreaterThanOrEqual(before.row - 0.5);
 	expect(await content()).toBeGreaterThanOrEqual(before.box);
-	releaseAcp(acpScenario, "prompt");
+	// Stopped while held (an empty answer is never stored): the turn ends.
+	await card.getByTestId("agent-stop").click();
+	await expect(card).toHaveAttribute("aria-label", "Agent thread, answered");
 	await expect(answering).toHaveCount(0);
 });
 
