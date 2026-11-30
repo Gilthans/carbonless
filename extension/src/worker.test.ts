@@ -102,3 +102,125 @@ describe("click", () => {
 		);
 	});
 });
+
+describe("updates", () => {
+	const menuTitle = () => fake.menus.get("crb-update")?.title;
+	const called = () => fake.calls.map(([n]) => n);
+	const clickMenu = () =>
+		fake.contextMenus.onClicked.fire({
+			menuItemId: "crb-update",
+		} as chrome.contextMenus.OnClickData);
+
+	it("on install puts Check for update on the icon's menu, no badge", async () => {
+		await loadWorker();
+		fake.runtime.onInstalled.fire({ reason: "install" });
+		await vi.waitFor(() => expect(menuTitle()).toBe("Check for update"));
+		expect(fake.badge.text).toBe("");
+		expect(fake.store.previous).toBeUndefined();
+	});
+
+	it("on update stores the previous version, clears waiting and the badge", async () => {
+		await loadWorker({ waiting: "1.3.0" });
+		fake.version = "1.3.0";
+		fake.runtime.onInstalled.fire({
+			reason: "update",
+			previousVersion: "1.2.0",
+		});
+		await vi.waitFor(() => expect(fake.store.previous).toBe("1.2.0"));
+		await vi.waitFor(() => expect(menuTitle()).toBe("Check for update"));
+		expect(fake.store.waiting).toBeNull();
+		expect(fake.badge).toMatchObject({ text: "", title: "Open in crb" });
+	});
+
+	it("a reload of the same version keeps the earlier previous", async () => {
+		await loadWorker({ previous: "1.1.0" });
+		fake.version = "1.2.0";
+		fake.runtime.onInstalled.fire({
+			reason: "update",
+			previousVersion: "1.2.0",
+		});
+		await vi.waitFor(() => expect(menuTitle()).toBe("Check for update"));
+		expect(fake.store.previous).toBe("1.1.0");
+	});
+
+	it("an update Chrome holds back shows ↑, its title and Update now (X)", async () => {
+		await loadWorker();
+		fake.runtime.onUpdateAvailable.fire({ version: "1.3.0" });
+		await vi.waitFor(() => expect(menuTitle()).toBe("Update now (1.3.0)"));
+		expect(fake.store.waiting).toBe("1.3.0");
+		expect(fake.badge).toMatchObject({
+			text: "↑",
+			title: "Update ready: 1.3.0",
+		});
+	});
+
+	it("on browser start shows a waiting update again", async () => {
+		await loadWorker({ waiting: "1.3.0" });
+		fake.runtime.onStartup.fire();
+		await vi.waitFor(() => expect(menuTitle()).toBe("Update now (1.3.0)"));
+		expect(fake.badge.text).toBe("↑");
+	});
+
+	it("on browser start drops a waiting version that is already installed", async () => {
+		await loadWorker({ waiting: "1.3.0" });
+		fake.version = "1.3.0";
+		fake.runtime.onStartup.fire();
+		await vi.waitFor(() => expect(menuTitle()).toBe("Check for update"));
+		expect(fake.store.waiting).toBeNull();
+		expect(fake.badge.text).toBe("");
+	});
+
+	it("Update now on the menu reloads into the waiting version", async () => {
+		await loadWorker({ waiting: "1.3.0" });
+		clickMenu();
+		await vi.waitFor(() => expect(called()).toContain("runtime.reload"));
+		expect(called()).not.toContain("requestUpdateCheck");
+	});
+
+	it("Check for update asks Chrome, then reloads once the download is in", async () => {
+		await loadWorker();
+		fake.updateChecks.push("update_available");
+		clickMenu();
+		await vi.waitFor(() => expect(called()).toContain("requestUpdateCheck"));
+		expect(called()).not.toContain("runtime.reload");
+		fake.runtime.onUpdateAvailable.fire({ version: "1.3.0" });
+		await vi.waitFor(() => expect(called()).toContain("runtime.reload"));
+	});
+
+	it("answers the bridge's update with the outcome", async () => {
+		await loadWorker();
+		fake.updateChecks.push("throttled");
+		await expect(
+			fake.runtime.sendMessage({ ns: "crb-ext", type: "update" }),
+		).resolves.toBe("throttled");
+	});
+
+	it("runs one check for two Update clicks at once", async () => {
+		await loadWorker();
+		fake.updateChecks.push("no_update", "throttled");
+		const both = await Promise.all([
+			fake.runtime.sendMessage({ ns: "crb-ext", type: "update" }),
+			fake.runtime.sendMessage({ ns: "crb-ext", type: "update" }),
+		]);
+		expect(both).toEqual(["up_to_date", "up_to_date"]);
+		expect(called().filter((n) => n === "requestUpdateCheck")).toHaveLength(1);
+	});
+
+	it("doesn't answer other messages", async () => {
+		await loadWorker();
+		await expect(
+			fake.runtime.sendMessage({ ns: "crb-ext", type: "status", id: "1" }),
+		).rejects.toThrow(/Receiving end/);
+		await expect(fake.runtime.sendMessage("update")).rejects.toThrow(
+			/Receiving end/,
+		);
+	});
+});
+
+describe("test hooks", () => {
+	it("aren't on the worker outside the test build", async () => {
+		await loadWorker();
+		expect("__crbTestClick" in globalThis).toBe(false);
+		expect("__crbTestUpdates" in globalThis).toBe(false);
+	});
+});

@@ -4,7 +4,7 @@
 // builds dist-test/ for the e2e project.
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
-import { checkOutputs, writeOutputs } from "./manifest.mjs";
+import { checkOutputs, testBuildProblems, writeOutputs } from "./manifest.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -17,9 +17,7 @@ await build({
 	logLevel: "warn",
 });
 writeOutputs(root, { mode });
-if (mode !== "test") {
-	const problems = checkOutputs(root);
-	for (const p of problems) console.error(`✗ ${p}`);
-	if (problems.length) process.exit(1);
-}
+const problems = mode === "test" ? testBuildProblems(root) : checkOutputs(root);
+for (const p of problems) console.error(`✗ ${p}`);
+if (problems.length) process.exit(1);
 console.log(`extension built (${mode})`);

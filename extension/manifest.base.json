@@ -21,5 +21,8 @@
 		"48": "icons/store-48.png",
 		"128": "icons/store-128.png"
 	},
-	"options_ui": { "page": "setup.html", "open_in_tab": true }
+	"options_ui": { "page": "setup.html", "open_in_tab": true },
+	"web_accessible_resources": [
+		{ "resources": ["connect.html", "bridge.html"], "matches": ["<all_urls>"] }
+	]
 }

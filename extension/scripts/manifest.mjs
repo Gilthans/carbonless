@@ -10,8 +10,10 @@
 //     does dist-test/ only (the e2e build).
 //   node scripts/manifest.mjs --check
 //     checks those outputs (CI's lint job): the version is package.json's,
-//     the permissions are exactly PERMISSIONS, no host permissions, `key`
-//     only in the unpacked build, and the zip holds dist-store/ exactly.
+//     the permissions are exactly PERMISSIONS, no host permissions, the
+//     web-accessible resources are exactly WEB_ACCESSIBLE, `key` only in
+//     the unpacked build, no e2e test hook (`__crbTest…`) in either build,
+//     and the zip holds dist-store/ exactly.
 import { createHash } from "node:crypto";
 import {
 	cpSync,
@@ -34,6 +36,17 @@ export const PERMISSIONS = [
 	"storage",
 	"contextMenus",
 ];
+
+/**
+ * The pages any site may reach: crb's settings opens connect.html and
+ * frames bridge.html, from whatever origin crb is browsed at.
+ */
+export const WEB_ACCESSIBLE = [
+	{ resources: ["connect.html", "bridge.html"], matches: ["<all_urls>"] },
+];
+
+/** The e2e build's hooks on the worker (src/updates.test-impl.ts). */
+export const TEST_HOOKS = ["__crbTestClick", "__crbTestUpdates"];
 
 /** The ID Chrome derives from a manifest `key` (base64 DER public key). */
 export function extensionId(key) {
@@ -77,6 +90,13 @@ export function manifestProblems(manifest, pkg, { store, key }) {
 		if (field in manifest) problems.push(`has ${field}`);
 	const scripts = manifest.content_scripts ?? [];
 	if (scripts.length) problems.push("has content_scripts");
+	if (
+		JSON.stringify(manifest.web_accessible_resources) !==
+		JSON.stringify(WEB_ACCESSIBLE)
+	)
+		problems.push(
+			`web_accessible_resources ${JSON.stringify(manifest.web_accessible_resources)}, want exactly ${JSON.stringify(WEB_ACCESSIBLE)}`,
+		);
 	if (store && "key" in manifest) problems.push("the store manifest has a key");
 	if (!store && manifest.key !== key)
 		problems.push("the unpacked manifest's key isn't manifest.base.json's");
@@ -201,6 +221,24 @@ export function writeOutputs(root = here, { mode = "production" } = {}) {
 	writeFileSync(join(root, zipName(pkg.version)), zip(entries));
 }
 
+/** The script files under `dir` that hold an e2e test hook. */
+function hookProblems(dir) {
+	return filesUnder(dir)
+		.filter((f) => /\.(m?js|html)$/.test(f))
+		.filter((f) => readFileSync(join(dir, f), "utf8").includes("__crbTest"))
+		.map((f) => `${f} holds a test hook (__crbTest…)`);
+}
+
+/** What's wrong with the e2e build (dist-test/): its worker lacks a hook. */
+export function testBuildProblems(root = here) {
+	const worker = join(root, "dist-test", "worker.js");
+	if (!existsSync(worker)) return ["dist-test/worker.js is missing"];
+	const code = readFileSync(worker, "utf8");
+	return TEST_HOOKS.filter((h) => !code.includes(h)).map(
+		(h) => `dist-test/worker.js lacks ${h}`,
+	);
+}
+
 /** What's wrong with the built outputs; empty when nothing is. */
 export function checkOutputs(root = here) {
 	const { pkg, base } = inputs(root);
@@ -226,6 +264,10 @@ export function checkOutputs(root = here) {
 				store: true,
 			}),
 		),
+	);
+	problems.push(
+		...at("dist", hookProblems(dist)),
+		...at("dist-store", hookProblems(store)),
 	);
 	const entries = unzip(readFileSync(zipPath));
 	const names = entries.map(([n]) => n).sort();

@@ -61,7 +61,13 @@
 		// The Chrome extension (CAR-370): its worker and pages, its build
 		// scripts, and its tests (run by the root's Vitest).
 		"extension": {
-			"entry": ["src/setup.html", "src/**/*.test.ts", "scripts/**/*.test.ts"],
+			"entry": [
+				"src/setup.html",
+				"src/connect.html",
+				"src/bridge.html",
+				"src/**/*.test.ts",
+				"scripts/**/*.test.ts"
+			],
 			"project": ["src/**/*.ts", "scripts/**/*.mjs", "*.config.ts"]
 		}
 	},

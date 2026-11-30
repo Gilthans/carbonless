@@ -3,10 +3,7 @@
  * reviewer at crb's Global settings, and takes a pasted crb link instead,
  * saved only after the same question connect.html asks.
  */
-import { type Crb, setCrb } from "./storage";
-
-/** A key as it can ride in `?key=`: visible ASCII, no spaces. */
-const KEY_RE = /^[\x21-\x7e]{1,1024}$/;
+import { type Crb, isKey, setCrb } from "./storage";
 
 /** GitHub itself (a PR's own link pasted by mistake) is never a crb. */
 const isGitHub = (host: string) =>
@@ -34,7 +31,7 @@ export function parsePastedLink(text: string): Crb | null {
 	if (!u.hostname || u.username || u.password) return null;
 	if (isGitHub(u.hostname)) return null;
 	const key = u.searchParams.get("key");
-	if (key !== null && !KEY_RE.test(key)) return null;
+	if (key !== null && !isKey(key)) return null;
 	return { origin: u.origin, key };
 }
 

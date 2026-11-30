@@ -1,0 +1,81 @@
+/* The extension's own pages (setup.html, connect.html): crb's design
+   tokens (src/web/index.css). */
+:root {
+	color-scheme: dark;
+	--surface: #12141f;
+	--surface-raised: #191c2b;
+	--line-strong: #72789d;
+	--text: #f4f1ec;
+	--muted: #a0a2c6;
+	--danger: #ff6f8c;
+	--ok: #4ad894;
+}
+body {
+	margin: 0;
+	background: var(--surface);
+	color: var(--text);
+	font:
+		15px / 1.5 system-ui,
+		sans-serif;
+}
+main {
+	max-width: 32rem;
+	margin: 3rem auto;
+	padding: 0 1rem;
+}
+h1 {
+	font-size: 1.25rem;
+}
+input {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 40px;
+	padding: 0 0.6rem;
+	border: 1px solid var(--line-strong);
+	border-radius: 6px;
+	background: var(--surface-raised);
+	color: var(--text);
+}
+.confirm {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin-top: 0.75rem;
+}
+[hidden],
+.confirm[hidden] {
+	display: none;
+}
+button {
+	min-height: 40px;
+	min-width: 40px;
+	padding: 0 1rem;
+	border-radius: 6px;
+	border: 1px solid var(--line-strong);
+	background: var(--surface-raised);
+	color: var(--text);
+	cursor: pointer;
+}
+[data-testid="error"],
+[data-testid="refused"],
+[data-testid="framed"] {
+	color: var(--danger);
+}
+[data-testid="done"] {
+	color: var(--ok);
+}
+.spinner {
+	display: inline-block;
+	width: 1rem;
+	height: 1rem;
+	border: 2px solid var(--line-strong);
+	border-top-color: var(--text);
+	border-radius: 50%;
+	animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}

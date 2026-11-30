@@ -15,6 +15,7 @@ import {
 	manifestFor,
 	manifestProblems,
 	PERMISSIONS,
+	testBuildProblems,
 	unzip,
 	writeOutputs,
 	zip,
@@ -81,6 +82,44 @@ describe("the manifest", () => {
 			"the unpacked manifest's key isn't manifest.base.json's",
 		]);
 	});
+
+	it("lets any page open connect.html and frame bridge.html, in every build", () => {
+		for (const store of [false, true])
+			expect(
+				manifestFor(base, pkg, { store }).web_accessible_resources,
+			).toEqual([
+				{ resources: ["connect.html", "bridge.html"], matches: ["<all_urls>"] },
+			]);
+	});
+
+	it("flags web-accessible resources other than connect.html and bridge.html for all URLs", () => {
+		const ok = manifestFor(base, pkg, { store: true });
+		const problems = (war: unknown) =>
+			manifestProblems({ ...ok, web_accessible_resources: war }, pkg, {
+				store: true,
+			});
+		const want = expect.stringContaining("web_accessible_resources");
+		expect(problems(undefined)).toEqual([want]);
+		expect(
+			problems([{ resources: ["connect.html"], matches: ["<all_urls>"] }]),
+		).toEqual([want]);
+		expect(
+			problems([
+				{
+					resources: ["connect.html", "bridge.html", "setup.html"],
+					matches: ["<all_urls>"],
+				},
+			]),
+		).toEqual([want]);
+		expect(
+			problems([
+				{
+					resources: ["connect.html", "bridge.html"],
+					matches: ["https://*/*"],
+				},
+			]),
+		).toEqual([want]);
+	});
 });
 
 it("the extension package declares no dependencies (they live in the root's)", () => {
@@ -94,12 +133,28 @@ it("the extension package declares no dependencies (they live in the root's)", (
 		expect(pkg).not.toHaveProperty(field);
 });
 
-it("setup.html links its files relatively (the extension's root isn't /)", () => {
-	const html = readFileSync(new URL("src/setup.html", extDir), "utf8");
-	const links = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map((m) => m[1]);
-	expect(links.length).toBeGreaterThan(0);
-	for (const link of links) expect(link).toMatch(/^\.\//);
+it("the ↑ badge uses crb's pending colour (--color-warn) and the manifest's title", () => {
+	const badge = readFileSync(new URL("src/badge.ts", extDir), "utf8");
+	const css = readFileSync(new URL("../src/web/index.css", extDir), "utf8");
+	const color = badge.match(/BADGE_COLOR = "(#[0-9a-f]{6})"/i)?.[1];
+	const warn = css.match(/--color-warn:\s*(#[0-9a-f]{6})/i)?.[1];
+	expect(color).toBeDefined();
+	expect(color?.toLowerCase()).toBe(warn?.toLowerCase());
+	const title = badge.match(/DEFAULT_TITLE = "([^"]+)"/)?.[1];
+	expect(title).toBe(base.action.default_title);
 });
+
+it.each(["setup.html", "connect.html", "bridge.html"])(
+	"%s links its files relatively (the extension's root isn't /)",
+	(page) => {
+		const html = readFileSync(new URL(`src/${page}`, extDir), "utf8");
+		const links = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map(
+			(m) => m[1],
+		);
+		expect(links.length).toBeGreaterThan(0);
+		for (const link of links) expect(link).toMatch(/^\.\//);
+	},
+);
 
 describe("zip", () => {
 	it("round-trips its entries", () => {
@@ -180,5 +235,32 @@ describe("writeOutputs / checkOutputs", () => {
 		expect(checkOutputs(root)).toEqual([
 			`${zipName(pkg.version)} doesn't hold dist-store/ exactly`,
 		]);
+	});
+
+	it("fails the check when the e2e build's test hooks reach dist or the store", () => {
+		mkdirSync(join(root, "dist", "assets"));
+		writeFileSync(
+			join(root, "dist", "assets", "x.js"),
+			"globalThis.__crbTestClick=c",
+		);
+		writeOutputs(root);
+		expect(checkOutputs(root)).toEqual([
+			"dist: assets/x.js holds a test hook (__crbTest…)",
+			"dist-store: assets/x.js holds a test hook (__crbTest…)",
+		]);
+	});
+
+	it("checks the e2e build has both test hooks on its worker", () => {
+		mkdirSync(join(root, "dist-test"));
+		writeFileSync(join(root, "dist-test", "worker.js"), "// worker");
+		expect(testBuildProblems(root)).toEqual([
+			"dist-test/worker.js lacks __crbTestClick",
+			"dist-test/worker.js lacks __crbTestUpdates",
+		]);
+		writeFileSync(
+			join(root, "dist-test", "worker.js"),
+			"g.__crbTestUpdates=h;g.__crbTestClick=c",
+		);
+		expect(testBuildProblems(root)).toEqual([]);
 	});
 });

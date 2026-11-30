@@ -17,11 +17,40 @@ export interface StoredState {
 	previous: string | null;
 }
 
+/** A key as it can ride in `?key=`: visible ASCII, no spaces. */
+const KEY_RE = /^[\x21-\x7e]{1,1024}$/;
+
+/** A crb access key as the extension accepts one (pasted or sent). */
+export const isKey = (value: unknown): value is string =>
+	typeof value === "string" && KEY_RE.test(value);
+
 function isCrb(value: unknown): value is Crb {
 	if (typeof value !== "object" || value === null) return false;
 	const { origin, key } = value as Record<string, unknown>;
 	if (typeof origin !== "string" || !/^https?:\/\//.test(origin)) return false;
 	return key === null || (typeof key === "string" && key !== "");
+}
+
+const asVersion = (v: unknown) => (typeof v === "string" && v ? v : null);
+
+/** A downloaded update Chrome hasn't installed, and the version before the last update. */
+export async function getUpdateState(): Promise<{
+	waiting: string | null;
+	previous: string | null;
+}> {
+	const { waiting, previous } = await chrome.storage.local.get([
+		"waiting",
+		"previous",
+	]);
+	return { waiting: asVersion(waiting), previous: asVersion(previous) };
+}
+
+export async function setWaiting(waiting: string | null): Promise<void> {
+	await chrome.storage.local.set({ waiting });
+}
+
+export async function setPrevious(previous: string | null): Promise<void> {
+	await chrome.storage.local.set({ previous });
 }
 
 /** The connected crb, or undefined when none is (or what's stored is bad). */
