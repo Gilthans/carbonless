@@ -133,13 +133,23 @@ it("the extension package declares no dependencies (they live in the root's)", (
 		expect(pkg).not.toHaveProperty(field);
 });
 
-it("the ↑ badge uses crb's pending colour (--color-warn) and the manifest's title", () => {
+it.each([
+	["BADGE_COLOR", "warn"],
+	["OK_COLOR", "ok"],
+	["BAD_COLOR", "bad"],
+])("the badge's %s is crb's --color-%s", (name, token) => {
 	const badge = readFileSync(new URL("src/badge.ts", extDir), "utf8");
 	const css = readFileSync(new URL("../src/web/index.css", extDir), "utf8");
-	const color = badge.match(/BADGE_COLOR = "(#[0-9a-f]{6})"/i)?.[1];
-	const warn = css.match(/--color-warn:\s*(#[0-9a-f]{6})/i)?.[1];
+	const color = badge.match(new RegExp(`${name} = "(#[0-9a-f]{6})"`, "i"))?.[1];
+	const want = css.match(
+		new RegExp(`--color-${token}:\\s*(#[0-9a-f]{6})`, "i"),
+	)?.[1];
 	expect(color).toBeDefined();
-	expect(color?.toLowerCase()).toBe(warn?.toLowerCase());
+	expect(color?.toLowerCase()).toBe(want?.toLowerCase());
+});
+
+it("the badge's default title is the manifest's", () => {
+	const badge = readFileSync(new URL("src/badge.ts", extDir), "utf8");
 	const title = badge.match(/DEFAULT_TITLE = "([^"]+)"/)?.[1];
 	expect(title).toBe(base.action.default_title);
 });

@@ -66,13 +66,20 @@ export async function runUpdate(
 		return "reloading";
 	};
 	try {
-		if (await state.waiting()) return reloadSoon();
-		// Listen before asking: the download can land before check() resolves.
+		// Listen first: the download can land while waiting is read or
+		// before check() resolves, and Chrome won't announce it again.
 		const arrived = state.nextAvailable();
+		if (await state.waiting()) return reloadSoon();
 		const result = await u.check();
 		if (result === "no_update") return "up_to_date";
 		if (result === "throttled") return "throttled";
-		await within(arrived, timeoutMs);
+		try {
+			await within(arrived, timeoutMs);
+		} catch {
+			// One last look: the worker stores what this run didn't hear.
+			if (await state.waiting()) return reloadSoon();
+			return "error";
+		}
 		return reloadSoon();
 	} catch {
 		return "error";

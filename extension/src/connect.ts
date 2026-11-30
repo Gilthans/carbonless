@@ -1,11 +1,17 @@
 /**
  * connect.html: crb's Global settings opens it (`window.open`, no key in
  * the URL), waits for `connect-ready`, then posts `{type:"connect", key}`.
- * The page asks "Connect to crb at <host>?" with the host of the sender's
+ * The page asks "Connect to crb at <origin>?" with the sender's
  * `event.origin` (never a value in the message), and saves only on the
  * reviewer's click. It refuses to run in a frame (no overlaying it to trick
  * the click), listens to its opener only, and takes only the first
  * connect, so the question can't be swapped under the reviewer's cursor.
+ *
+ * Any page may open it (it is web-accessible), sized and placed under the
+ * cursor, and post `connect` at once: a "double-click here" would land the
+ * second click on Connect. So Connect stays disabled until the page has
+ * been visible and focused for ARM_MS, and that wait restarts on every
+ * focus or visibility gain.
  */
 import { MSG } from "../../src/shared/extension";
 import { isKey, setCrb } from "./storage";
@@ -13,7 +19,14 @@ import { isKey, setCrb } from "./storage";
 export type ConnectWindow = Pick<
 	Window,
 	"top" | "opener" | "close" | "addEventListener"
->;
+> & {
+	document: Pick<Document, "hasFocus" | "visibilityState" | "addEventListener">;
+};
+
+/** How long the page must be visible and focused before Connect works. */
+export const ARM_MS = 600;
+/** How long to wait for crb's connect before saying it didn't come. */
+export const NO_ANSWER_MS = 15_000;
 
 const isWebOrigin = (origin: string) => /^https?:\/\/[^/]+$/.test(origin);
 
@@ -34,10 +47,11 @@ export function mountConnect(
 	root.innerHTML = `
 		<h1>carbonless</h1>
 		<p data-testid="waiting" aria-busy="true"><span class="spinner" role="progressbar" aria-label="Waiting for crb"></span></p>
+		<p data-testid="no-answer" role="alert" hidden>✗ No answer from crb</p>
 		<p data-testid="refused" role="alert" hidden>✗ Not a crb address</p>
 		<div data-testid="confirm" class="confirm" hidden>
 			<span data-testid="question"></span>
-			<button data-testid="connect" type="button">Connect</button>
+			<button data-testid="connect" type="button" disabled>Connect</button>
 			<button data-testid="cancel" type="button">Cancel</button>
 		</div>
 		<p data-testid="error" role="alert" hidden></p>
@@ -47,8 +61,34 @@ export function mountConnect(
 	const waiting = el("waiting");
 	const confirm = el("confirm");
 	const error = el("error");
+	const connect = el("connect") as HTMLButtonElement;
+	const doc = win.document;
 	let asked: { origin: string; key: string | null } | null = null;
 	let answered = false;
+
+	// The click guard: Connect works only after ARM_MS visible and focused.
+	let armTimer: ReturnType<typeof setTimeout> | undefined;
+	const disarm = () => {
+		clearTimeout(armTimer);
+		armTimer = undefined;
+		connect.disabled = true;
+	};
+	const rearm = () => {
+		disarm();
+		if (!asked || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
+		armTimer = setTimeout(() => {
+			connect.disabled = false;
+		}, ARM_MS);
+	};
+	win.addEventListener("focus", rearm);
+	win.addEventListener("blur", disarm);
+	doc.addEventListener("visibilitychange", rearm);
+
+	const noAnswer = setTimeout(() => {
+		waiting.hidden = true;
+		waiting.removeAttribute("aria-busy");
+		el("no-answer").hidden = false;
+	}, NO_ANSWER_MS);
 
 	win.addEventListener("message", (event: MessageEvent) => {
 		if (asked || answered || event.source !== opener) return;
@@ -57,22 +97,25 @@ export function mountConnect(
 		if (data.ns !== MSG || data.type !== "connect") return;
 		const key = data.key;
 		if (key !== null && !isKey(key)) return;
+		clearTimeout(noAnswer);
 		waiting.hidden = true;
 		waiting.removeAttribute("aria-busy");
+		el("no-answer").hidden = true;
 		if (!isWebOrigin(event.origin)) {
 			answered = true;
 			el("refused").hidden = false;
 			return;
 		}
 		asked = { origin: event.origin, key };
-		el("question").textContent =
-			`Connect to crb at ${new URL(event.origin).host}?`;
+		// The whole origin: http and https read differently.
+		el("question").textContent = `Connect to crb at ${event.origin}?`;
 		confirm.hidden = false;
+		rearm();
 	});
 
-	el("connect").addEventListener("click", () => {
+	connect.addEventListener("click", () => {
 		const crb = asked;
-		if (!crb || answered) return;
+		if (!crb || answered || connect.disabled) return;
 		answered = true;
 		void setCrb(crb).then(
 			() => {

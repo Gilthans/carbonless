@@ -37,7 +37,10 @@ export interface ExtensionStatus {
 	version: string;
 	/** The stored crb origin is the asking page's `event.origin`. */
 	connectedOrigin: boolean;
-	/** `keyDigest(stored key)`, null when no key is stored. */
+	/**
+	 * `keyDigest(stored key)`; null when no key is stored, or when asked
+	 * from an origin other than the connected one.
+	 */
 	keyDigest: string | null;
 	/** A downloaded update Chrome hasn't installed yet. */
 	waiting: string | null;

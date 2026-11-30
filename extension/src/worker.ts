@@ -6,7 +6,7 @@
  * gives only the clicked tab's URL (activeTab).
  */
 import { MSG, type UpdateOutcome } from "../../src/shared/extension";
-import { showBadge } from "./badge";
+import { type Note, showBadge } from "./badge";
 import { clickTarget } from "./click";
 import { litImageData } from "./icons";
 import { MENU_ID, showMenu } from "./menu";
@@ -61,27 +61,43 @@ function isNewer(a: string, b: string): boolean {
 	return false;
 }
 
-/** The badge and the right-click item for `waiting`. */
-async function showUpdateUi(waiting: string | null): Promise<void> {
-	try {
-		await Promise.all([showBadge(waiting), showMenu(waiting)]);
-	} catch (error) {
-		console.error("crb: couldn't show the update state", error);
-	}
-}
+/** How long the menu check's outcome (✓ / !) stays on the badge. */
+const NOTE_MS = 4000;
+/** The menu check's note: `…` while it runs, then its outcome for NOTE_MS. */
+let note: Note | null = null;
+let noteTimer: ReturnType<typeof setTimeout> | undefined;
+let ui: Promise<void> = Promise.resolve();
 
 /**
- * Brings the badge and menu in line with storage, dropping a waiting
- * version that is no longer newer than this one (Chrome installed it).
+ * Brings the badge and the right-click item in line with storage and the
+ * note, dropping a waiting version that is no longer newer than this one
+ * (Chrome installed it). Runs one at a time, each reading the state when
+ * its turn comes, so racing events (startup, an update arriving) never
+ * leave a stale label.
  */
-async function syncUpdateUi(): Promise<void> {
-	let { waiting } = await getUpdateState();
-	const current = chrome.runtime.getManifest().version;
-	if (waiting && !isNewer(waiting, current)) {
-		waiting = null;
-		await setWaiting(null);
-	}
-	await showUpdateUi(waiting);
+function refreshUi(): Promise<void> {
+	ui = ui
+		.then(async () => {
+			let { waiting } = await getUpdateState();
+			const current = chrome.runtime.getManifest().version;
+			if (waiting && !isNewer(waiting, current)) {
+				waiting = null;
+				await setWaiting(null);
+			}
+			await Promise.all([showBadge(waiting, note), showMenu(waiting, note)]);
+		})
+		.catch((error: unknown) => {
+			console.error("crb: couldn't show the update state", error);
+		});
+	return ui;
+}
+
+function setNote(next: Note | null): void {
+	clearTimeout(noteTimer);
+	note = next;
+	void refreshUi();
+	if (next && next !== "checking")
+		noteTimer = setTimeout(() => setNote(null), NOTE_MS);
 }
 
 async function onInstalled({
@@ -96,25 +112,50 @@ async function onInstalled({
 			await setPrevious(previousVersion);
 		await setWaiting(null);
 	}
-	await syncUpdateUi();
+	await refreshUi();
 }
 
 const arrivals = availableWaiters();
 updates.onAvailable((version) => {
 	arrivals.notify(version);
-	void setWaiting(version).then(() => showUpdateUi(version));
+	void setWaiting(version).then(refreshUi);
 });
 
+/**
+ * After "reloading", how long later calls share that run: past the
+ * reload's delay (updateFlow.ts), by when Chrome has ended this worker.
+ * (The e2e build's reload() only counts, so the worker lives on.)
+ */
+const RELOAD_SETTLE_MS = 1000;
 let running: Promise<UpdateOutcome> | null = null;
-/** Update now; two at once (menu and settings) share one run. */
+/**
+ * Update now; two at once (menu and settings) share one run, and an Update
+ * just after "reloading" gets that run too, so reload happens once.
+ */
 function update(): Promise<UpdateOutcome> {
 	running ??= runUpdate(updates, {
 		waiting: async () => (await getUpdateState()).waiting,
 		nextAvailable: () => arrivals.next(),
-	}).finally(() => {
-		running = null;
+	}).then((outcome) => {
+		if (outcome !== "reloading") running = null;
+		else
+			setTimeout(() => {
+				running = null;
+			}, RELOAD_SETTLE_MS);
+		return outcome;
 	});
 	return running;
+}
+
+/** The right-click item: Update now with feedback on the badge. */
+async function updateFromMenu(): Promise<void> {
+	setNote("checking");
+	const outcome = await update();
+	setNote(
+		outcome === "up_to_date" || outcome === "throttled" || outcome === "error"
+			? outcome
+			: null,
+	);
 }
 
 const isUpdateRequest = (m: unknown) =>
@@ -129,7 +170,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 chrome.runtime.onStartup.addListener(() => {
 	void registerRules();
-	void syncUpdateUi();
+	void refreshUi();
 });
 
 chrome.action.onClicked.addListener((tab) => {
@@ -137,7 +178,7 @@ chrome.action.onClicked.addListener((tab) => {
 });
 
 chrome.contextMenus.onClicked.addListener((info) => {
-	if (info.menuItemId === MENU_ID) void update();
+	if (info.menuItemId === MENU_ID) void updateFromMenu();
 });
 
 // bridge.html relays Update from the connected crb (it has checked the

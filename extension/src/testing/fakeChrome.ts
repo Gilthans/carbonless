@@ -53,8 +53,8 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
 		ruleErrors: {} as { removeRules?: string; addRules?: string },
 		/** The installed version (`runtime.getManifest().version`). */
 		version: "0.1.0",
-		/** What the next `requestUpdateCheck` calls give, in order. */
-		updateChecks: [] as UpdateCheck[],
+		/** What the next `requestUpdateCheck` calls give, in order (a promise holds it). */
+		updateChecks: [] as (UpdateCheck | Promise<UpdateCheck>)[],
 		/** The action's badge and title as last set. */
 		badge: { text: "", title: "", color: "", textColor: "" },
 		/** The context menu items as they stand, by id. */
@@ -111,24 +111,30 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
 			onMessage: new FakeEvent<Parameters<OnMessage>>(),
 			async requestUpdateCheck() {
 				calls.push(["requestUpdateCheck"]);
-				const next = fake.updateChecks.shift() ?? "no_update";
+				const next = await (fake.updateChecks.shift() ?? "no_update");
 				if (next instanceof Error) throw next;
 				return { status: next };
 			},
 			reload() {
 				calls.push(["runtime.reload"]);
 			},
-			/** sendMessage from an extension page to the worker. */
-			sendMessage(message: unknown): Promise<unknown> {
+			/**
+			 * sendMessage from an extension page to the worker; `sender`
+			 * stands in for another extension's (Chrome never delivers those
+			 * to onMessage, but the worker checks anyway).
+			 */
+			sendMessage(
+				message: unknown,
+				sender: chrome.runtime.MessageSender = {
+					id: "fakeid",
+					url: "chrome-extension://fakeid/bridge.html",
+				},
+			): Promise<unknown> {
 				calls.push(["runtime.sendMessage", message]);
 				const listeners = fake.runtime.onMessage.listeners as OnMessage[];
 				return new Promise((resolve, reject) => {
 					let answering = false;
 					for (const fn of listeners) {
-						const sender = {
-							id: "fakeid",
-							url: "chrome-extension://fakeid/bridge.html",
-						};
 						if (fn(structuredClone(message), sender, resolve) === true)
 							answering = true;
 					}
@@ -172,6 +178,17 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
 				if (!error) fake.menus.set(id, props);
 				if (done) fake.callback(done, error);
 				return id;
+			},
+			update(
+				id: string,
+				props: Omit<chrome.contextMenus.CreateProperties, "id">,
+				done?: () => void,
+			) {
+				calls.push(["contextMenus.update", id, props]);
+				const item = fake.menus.get(id);
+				const error = item ? undefined : `Cannot find menu item with id ${id}`;
+				if (item) fake.menus.set(id, { ...item, ...props } as typeof item);
+				if (done) fake.callback(done, error);
 			},
 		},
 		tabs: {

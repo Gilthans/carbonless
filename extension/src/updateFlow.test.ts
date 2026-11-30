@@ -44,10 +44,14 @@ afterEach(() => {
 describe("runUpdate", () => {
 	it("on update_available reloads only once onAvailable has fired", async () => {
 		const u = fakeUpdates(["update_available"]);
-		const outcome = runUpdate(u, stateFor(u, null), opts);
+		let settled = false;
+		const outcome = runUpdate(u, stateFor(u, null), opts).finally(() => {
+			settled = true;
+		});
 		await vi.waitFor(() => expect(u.checks).toBe(1));
 		// The download has only started: reloading now reloads the old version.
-		await Promise.resolve();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		expect(settled).toBe(false);
 		expect(u.reload).not.toHaveBeenCalled();
 		u.fire("1.3.0");
 		await expect(outcome).resolves.toBe("reloading");
@@ -65,6 +69,51 @@ describe("runUpdate", () => {
 			"reloading",
 		);
 		await vi.waitFor(() => expect(u.reload).toHaveBeenCalledTimes(1));
+	});
+
+	it("catches an onAvailable that fires while it reads waiting", async () => {
+		vi.useFakeTimers();
+		const u = fakeUpdates(["update_available"]);
+		const waiters = availableWaiters();
+		u.onAvailable((v) => waiters.notify(v));
+		const state = {
+			// The storage read is slow; the download lands during it, and
+			// Chrome won't fire the event again.
+			waiting: async () => {
+				u.fire("1.3.0");
+				return null;
+			},
+			nextAvailable: () => waiters.next(),
+		};
+		let settled = false;
+		const outcome = runUpdate(u, state, {
+			timeoutMs: 1000,
+			reloadDelayMs: 0,
+		}).finally(() => {
+			settled = true;
+		});
+		// Heard at once, before the timeout's second look could find it.
+		await vi.advanceTimersByTimeAsync(999);
+		expect(settled).toBe(true);
+		await expect(outcome).resolves.toBe("reloading");
+	});
+
+	it("reloads when the wait times out but waiting got set meanwhile", async () => {
+		vi.useFakeTimers();
+		const u = fakeUpdates(["update_available"]);
+		let waiting: string | null = null;
+		const state = {
+			waiting: async () => waiting,
+			// An event this run never hears of; the worker stored it.
+			nextAvailable: () => new Promise<string>(() => {}),
+		};
+		const outcome = runUpdate(u, state, { timeoutMs: 1000, reloadDelayMs: 0 });
+		await vi.advanceTimersByTimeAsync(10);
+		waiting = "1.3.0";
+		await vi.advanceTimersByTimeAsync(1000);
+		await expect(outcome).resolves.toBe("reloading");
+		await vi.advanceTimersByTimeAsync(1);
+		expect(u.reload).toHaveBeenCalledTimes(1);
 	});
 
 	it("reloads at once, without a check, when a version is already waiting", async () => {
