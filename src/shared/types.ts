@@ -201,7 +201,10 @@ export interface DiffLine {
 	 * set, but no change reviewed there (git aligned the base's lines
 	 * another way). Shown as the change it is, an added line at its new
 	 * number, a removed one with its base number (`baseNo`, no `oldNo`),
-	 * in a piece of its own (SincePiece.orphan).
+	 * in a piece of its own (SincePiece.orphan). An added one keeps the
+	 * old number of the unchanged row it stands for, when it has one
+	 * (CAR-332, keptOnBothSides): the since view's old side is still that
+	 * patch set's line, and the row aligns as the unchanged line it is.
 	 */
 	orphan?: true;
 	/**

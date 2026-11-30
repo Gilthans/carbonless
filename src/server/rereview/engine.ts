@@ -1308,9 +1308,10 @@ function orphanLines(
 /**
  * Hunks of nothing but orphans (a file the interdiff doesn't touch): a
  * hunk per run of them, no context (the gaps load it). The old side is
- * the new head's: an orphan has no line there of its own (an added one's
- * line is its new one, unchanged since), so a hunk's old span is empty,
- * at its place.
+ * the new head's: an added orphan's old line is its new one, unchanged
+ * since (CAR-332: the old side keeps it, keptOnBothSides), so a hunk's
+ * old span is its added orphans' new lines; a removed one has no line
+ * there (empty, at its place).
  */
 function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
 	const hunks: DisplayHunk[] = [];
@@ -1330,8 +1331,13 @@ function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
 		}
 		hunk.lines.push(line);
 		if (line.kind === "add") {
-			if (hunk.newCount === 0) hunk.newStart = line.newNo as number;
+			if (hunk.newCount === 0) {
+				hunk.newStart = line.newNo as number;
+				hunk.oldStart = line.newNo as number;
+			}
+			line.oldNo = line.newNo as number;
 			hunk.newCount++;
+			hunk.oldCount++;
 			end = line.newNo as number;
 		} else end = place;
 	}
@@ -1348,10 +1354,10 @@ function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
  * back to none: fail closed).
  *
  * The hunks' spans stay as they are: an added orphan's new line is the
- * row it stands for, and its old line (the interdiff's context) is still
- * in the old span, only not shown; a removed orphan is no line of the
- * since view's old side (it has a base number, no old one), so it
- * counts in neither.
+ * row it stands for, and it keeps that row's old line (the interdiff's
+ * context, CAR-332: shown on the old side as the unchanged line it is);
+ * a removed orphan is no line of the since view's old side (it has a
+ * base number, no old one), so it counts in neither.
  */
 export function placeOrphans(
 	hunks: DisplayHunk[],
@@ -1375,6 +1381,10 @@ export function placeOrphans(
 			}
 			if (row.noNewline) line.noNewline = true;
 			else delete line.noNewline;
+			// The old side keeps the row's line (CAR-332): the since view's
+			// old side is the compared patch set's file, line for line, and
+			// the row aligns as the unchanged line it is (keptOnBothSides).
+			if (row.oldNo !== undefined) line.oldNo = row.oldNo;
 			(hunks[at.hunk] as DisplayHunk).lines[at.index] = line;
 			continue;
 		}
