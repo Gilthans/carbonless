@@ -37,6 +37,8 @@ describe("parsePastedLink", () => {
 		["https://host.example/?key="],
 		["https://host.example/?key=a%20b"],
 		["https://host.example/?key=a%0Ab"],
+		["https://github.com/acme/widget/pull/7?key=a"],
+		["https://gist.github.com/x?key=a"],
 		["garbage"],
 		[""],
 	])("refuses %j", (text) => {
@@ -105,8 +107,28 @@ describe("setup page", () => {
 		paste("javascript:alert(1)");
 		expect(byId("confirm").hidden).toBe(true);
 		expect(byId("error").hidden).toBe(false);
+		expect(byId("error").textContent).toBe("✗ Not a crb link");
 		paste("");
 		expect(byId("error").hidden).toBe(true);
+	});
+
+	it("says a GitHub link isn't crb's, and asks nothing", () => {
+		paste("https://github.com/acme/widget/pull/7");
+		expect(byId("confirm").hidden).toBe(true);
+		expect(byId("error").hidden).toBe(false);
+		expect(byId("error").textContent).toBe("✗ That's GitHub: paste crb's link");
+	});
+
+	it("shows why a save failed, and doesn't say connected", async () => {
+		chromeFake.failNextSet = "QUOTA_BYTES quota exceeded";
+		paste("https://host.example:4747/r/01H?key=abc");
+		byId("connect").click();
+		await vi.waitFor(() => expect(byId("error").hidden).toBe(false));
+		expect(byId("error").textContent).toBe(
+			"✗ Not saved: QUOTA_BYTES quota exceeded",
+		);
+		expect(byId("done").hidden).toBe(true);
+		expect(chromeFake.store.crb).toBeUndefined();
 	});
 
 	it("replaces an earlier connection", async () => {

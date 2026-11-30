@@ -8,21 +8,31 @@ import { type Crb, setCrb } from "./storage";
 /** A key as it can ride in `?key=`: visible ASCII, no spaces. */
 const KEY_RE = /^[\x21-\x7e]{1,1024}$/;
 
+/** GitHub itself (a PR's own link pasted by mistake) is never a crb. */
+const isGitHub = (host: string) =>
+	host === "github.com" || host.endsWith(".github.com");
+
+/** The pasted text as a URL, or null. */
+function toUrl(text: string): URL | null {
+	try {
+		return new URL(text.trim());
+	} catch {
+		return null;
+	}
+}
+
 /**
  * The crb a pasted link (`crb <pr>` prints `https://host:port/r/…?key=…`)
  * points at: its origin and key. Null for anything else: other schemes
  * (`javascript:`, `file:`, …), relative paths, credentials in the URL, an
- * empty or malformed key.
+ * empty or malformed key, GitHub's own pages.
  */
 export function parsePastedLink(text: string): Crb | null {
-	let u: URL;
-	try {
-		u = new URL(text.trim());
-	} catch {
-		return null;
-	}
+	const u = toUrl(text);
+	if (!u) return null;
 	if (u.protocol !== "http:" && u.protocol !== "https:") return null;
 	if (!u.hostname || u.username || u.password) return null;
+	if (isGitHub(u.hostname)) return null;
 	const key = u.searchParams.get("key");
 	if (key !== null && !KEY_RE.test(key)) return null;
 	return { origin: u.origin, key };
@@ -34,7 +44,7 @@ export function mountSetup(root: HTMLElement): void {
 		<h1>carbonless</h1>
 		<p>Open crb ▸ Settings ▸ Connect</p>
 		<input data-testid="paste" type="url" aria-label="crb link" placeholder="https://…?key=…" autocomplete="off" spellcheck="false">
-		<p data-testid="error" role="alert" hidden>✗ Not a crb link</p>
+		<p data-testid="error" role="alert" hidden></p>
 		<div data-testid="confirm" class="confirm" hidden>
 			<span data-testid="question"></span>
 			<button data-testid="connect" type="button">Connect</button>
@@ -49,11 +59,22 @@ export function mountSetup(root: HTMLElement): void {
 	const question = el("question");
 	const done = el("done");
 	let pending: Crb | null = null;
+	const showError = (text: string | null) => {
+		error.hidden = text === null;
+		error.textContent = text ?? "";
+	};
 
 	input.addEventListener("input", () => {
 		const text = input.value.trim();
 		pending = text ? parsePastedLink(text) : null;
-		error.hidden = !text || pending !== null;
+		const host = toUrl(text)?.hostname ?? "";
+		showError(
+			!text || pending
+				? null
+				: isGitHub(host)
+					? "✗ That's GitHub: paste crb's link"
+					: "✗ Not a crb link",
+		);
 		confirm.hidden = pending === null;
 		done.hidden = true;
 		if (pending) {
@@ -69,11 +90,17 @@ export function mountSetup(root: HTMLElement): void {
 		const crb = pending;
 		if (!crb) return;
 		pending = null;
-		void setCrb(crb).then(() => {
-			confirm.hidden = true;
-			input.value = "";
-			done.hidden = false;
-		});
+		void setCrb(crb).then(
+			() => {
+				confirm.hidden = true;
+				input.value = "";
+				done.hidden = false;
+			},
+			(e: unknown) => {
+				confirm.hidden = true;
+				showError(`✗ Not saved: ${e instanceof Error ? e.message : String(e)}`);
+			},
+		);
 	});
 }
 

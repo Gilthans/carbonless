@@ -10,10 +10,4 @@ describe("prFromUrl", () => {
 	it.each(NOT_PR_PAGES)("%s is not a PR page", (url) => {
 		expect(prFromUrl(url)).toBeNull();
 	});
-
-	it("refuses a number past the safe integer range", () => {
-		expect(
-			prFromUrl("https://github.com/acme/widget/pull/99999999999999999999"),
-		).toBeNull();
-	});
 });

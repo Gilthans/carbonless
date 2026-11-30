@@ -9,7 +9,7 @@ export const GITHUB_HOST = "github.com";
  * it.
  */
 export const PR_ORIGIN_AND_PATH =
-	"^https://github\\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)(/.*)?$";
+	"^https://github\\.com/([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,14})(/.*)?$";
 
 export interface PrRef {
 	owner: string;

@@ -10,6 +10,16 @@ export const PR_PAGES: [
 		"https://github.com/acme/widget/pull/7",
 		{ owner: "acme", repo: "widget", number: 7 },
 	],
+	// An Enterprise Managed User's handle has an underscore.
+	[
+		"https://github.com/alice_acme/widget/pull/8",
+		{ owner: "alice_acme", repo: "widget", number: 8 },
+	],
+	// The largest number the pattern takes: 15 digits.
+	[
+		"https://github.com/acme/widget/pull/999999999999999",
+		{ owner: "acme", repo: "widget", number: 999999999999999 },
+	],
 	[
 		"https://github.com/acme/widget/pull/7/files#diff-1",
 		{ owner: "acme", repo: "widget", number: 7 },
@@ -56,6 +66,10 @@ export const NOT_PR_PAGES: string[] = [
 	"https://github.com/acme/widget/pull/new/branch",
 	"https://github.com/acme/widget/pull/",
 	"https://github.com/acme/widget/pull/0",
+	// 16 digits: past the pattern's cap (and near the safe integer limit).
+	"https://github.com/acme/widget/pull/1000000000000000",
+	"https://github.com/acme/widget/pull/99999999999999999999",
+	"https://github.com/_acme/widget/pull/7",
 	"https://github.com/acme/widget/issues/7",
 	"https://github.com/acme/pull/7",
 	"https://github.com/pulls",

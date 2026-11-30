@@ -83,6 +83,24 @@ describe("the manifest", () => {
 	});
 });
 
+it("the extension package declares no dependencies (they live in the root's)", () => {
+	// The Dependabot sweep refuses bumps that touch extension/package.json.
+	for (const field of [
+		"dependencies",
+		"devDependencies",
+		"peerDependencies",
+		"optionalDependencies",
+	])
+		expect(pkg).not.toHaveProperty(field);
+});
+
+it("setup.html links its files relatively (the extension's root isn't /)", () => {
+	const html = readFileSync(new URL("src/setup.html", extDir), "utf8");
+	const links = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map((m) => m[1]);
+	expect(links.length).toBeGreaterThan(0);
+	for (const link of links) expect(link).toMatch(/^\.\//);
+});
+
 describe("zip", () => {
 	it("round-trips its entries", () => {
 		const entries: [string, Buffer][] = [
