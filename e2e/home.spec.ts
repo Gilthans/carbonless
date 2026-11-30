@@ -188,19 +188,33 @@ function cutTitles(page: Page): Promise<string[]> {
 	);
 }
 
-/** Starts the widget review (one file reviewed) and goes Home. */
-async function startReview<C extends { url: string }>(
-	page: Page,
-	startCrb: (arg?: string) => Promise<C>,
-): Promise<C> {
-	const crb = await startCrb();
-	await openFiles(page, crb.url, "Lines");
+/**
+ * Marks new.txt reviewed and waits until the server has stored it. The
+ * page shows a mark before its save lands, and leaving then (goHome)
+ * cancels the save: Home would list the review as not started (CAR-361).
+ */
+async function markNewTxtReviewed(page: Page) {
+	const stored = page.waitForResponse(
+		(r) =>
+			r.request().method() === "POST" && r.url().endsWith("/review/states"),
+	);
 	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
 	await expect(
 		fileSection(page, "new.txt").getByRole("progressbar", {
 			name: "File progress",
 		}),
 	).toHaveAttribute("aria-valuenow", "100");
+	expect((await stored).ok()).toBe(true);
+}
+
+/** Starts the widget review (one file reviewed, stored). */
+async function startReview<C extends { url: string }>(
+	page: Page,
+	startCrb: (arg?: string) => Promise<C>,
+): Promise<C> {
+	const crb = await startCrb();
+	await openFiles(page, crb.url, "Lines");
+	await markNewTxtReviewed(page);
 	return crb;
 }
 
@@ -292,21 +306,13 @@ test("a started review whose patch set's commits aren't readable shows as not co
 				GIT_COMMITTER_EMAIL: "crb@crb",
 			},
 		}).trim();
-	const progressRef = () =>
-		git([
-			"for-each-ref",
-			"--format=%(refname)",
-			"refs/crb/reviews/*/reviewers/*/progress",
-		]);
-	// The mark's save lands after the page shows it: wait for it, so no
-	// write of crb's races the one below.
-	await expect
-		.poll(() => {
-			const ref = progressRef();
-			return ref && git(["log", "--format=%B", ref]);
-		})
-		.toContain('"state":"reviewed"');
-	const ref = progressRef();
+	// startReview waited for the mark's save: no write of crb's races the one below.
+	const ref = git([
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/crb/reviews/*/reviewers/*/progress",
+	]);
+	expect(git(["log", "--format=%B", ref])).toContain('"state":"reviewed"');
 	const slug = ref.split("/")[5] as string;
 	const missing = "f".repeat(40);
 	const started = newEvent("patchset-started", slug, {
@@ -1957,12 +1963,7 @@ test("at desktop width: every title in full, and the header names the columns in
 	await page.goto(`${origin}/pr/${OWNER_REPO}/${PR_NUMBER}?head=${head}`);
 	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
 	await openFiles(page, page.url(), "Lines");
-	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
-	await expect(
-		fileSection(page, "new.txt").getByRole("progressbar", {
-			name: "File progress",
-		}),
-	).toHaveAttribute("aria-valuenow", "100");
+	await markNewTxtReviewed(page);
 	await goHome(page, crb.url);
 	await expect(page.getByTestId("home-subrow")).toHaveCount(2);
 	await expect(page.getByText(/WidgetCacheInvalidation/)).toBeVisible();
