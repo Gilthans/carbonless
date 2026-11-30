@@ -40,12 +40,15 @@ export function Section(props: {
 	busy?: boolean;
 	children: ReactNode;
 }) {
-	const id = `settings-${props.title.toLowerCase()}`;
+	const name = props.title.toLowerCase();
+	// An id has no spaces (aria-labelledby splits on them); the test id
+	// keeps the title as it is.
+	const id = `settings-${name.replace(/\s+/g, "-")}`;
 	return (
 		<section
 			aria-labelledby={id}
 			aria-busy={props.busy || undefined}
-			data-testid={id}
+			data-testid={`settings-${name}`}
 			className="rounded-lg border border-line bg-surface px-4 py-3"
 		>
 			<h2

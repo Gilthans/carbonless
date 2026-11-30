@@ -88,6 +88,18 @@ describe("askExtension", () => {
 		expect(frame()).toBeNull();
 	});
 
+	it("waits 4 s by default: a cold extension still answers", async () => {
+		vi.useFakeTimers();
+		const asked = askExtension({ ns: MSG, type: "status", id: "d1" });
+		await vi.advanceTimersByTimeAsync(3_999);
+		expect(frame()).not.toBeNull();
+		reply({ ns: MSG, type: "status", id: "d1", status: STATUS });
+		await expect(asked).resolves.toMatchObject({ id: "d1" });
+		const late = askExtension({ ns: MSG, type: "status", id: "d2" });
+		await vi.advanceTimersByTimeAsync(4_000);
+		await expect(late).resolves.toBeNull();
+	});
+
 	it("gives null on timeout and removes the frame", async () => {
 		vi.useFakeTimers();
 		const asked = askExtension(

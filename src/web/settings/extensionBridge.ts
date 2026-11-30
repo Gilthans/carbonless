@@ -8,8 +8,11 @@ import {
 /** The extension's pages' origin: every message to or from it is checked against it. */
 export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
 
-/** How long a status ask waits: no answer by then reads as "not installed". */
-const STATUS_TIMEOUT_MS = 1500;
+/**
+ * How long an ask waits by default: Chrome may have to start the
+ * extension (its first page since Chrome started, on a loaded machine).
+ */
+const STATUS_TIMEOUT_MS = 4000;
 
 /**
  * Asks the extension through its `bridge.html`, in a hidden frame mounted

@@ -28,7 +28,7 @@ const ORIGIN = `chrome-extension://${EXTENSION_ID}`;
 
 const fake = vi.hoisted(() => ({
 	store: null as string | null,
-	phone: false,
+	kind: "chrome" as "chrome" | "mobile" | "other",
 	/** Each ask: what the bridge answers (null: no extension). */
 	ask: (async () => null) as (
 		req: BridgeRequest,
@@ -55,10 +55,7 @@ vi.mock("./extensionBridge", async (original) => {
 		},
 	};
 });
-vi.mock("../useMedia", async (original) => {
-	const real = await original<typeof import("../useMedia")>();
-	return { ...real, useMedia: () => !fake.phone };
-});
+vi.mock("./browserKind", () => ({ browserKind: () => fake.kind }));
 
 const DIGEST = "0123456789abcdef";
 const STATUS: ExtensionStatus = {
@@ -139,7 +136,7 @@ const section = () => screen.getByTestId("settings-browser extension");
 
 beforeEach(() => {
 	fake.store = null;
-	fake.phone = false;
+	fake.kind = "chrome";
 	fake.asked = [];
 	bridge(null);
 	localStorage.clear();
@@ -154,11 +151,18 @@ afterEach(() => {
 describe("ExtensionSection", () => {
 	it("pending: a spinner with aria-busy, never Install or Connect (RF4)", async () => {
 		fake.store = "https://chromewebstore.google.com/detail/x";
+		// Held until released; then this ask and every later one get no answer.
+		let released = false;
 		let answer: (r: BridgeReply | null) => void = () => {};
 		fake.ask = () =>
-			new Promise((resolve) => {
-				answer = resolve;
-			});
+			released
+				? Promise.resolve(null)
+				: new Promise((resolve) => {
+						answer = (r) => {
+							released = true;
+							resolve(r);
+						};
+					});
 		serve();
 		show();
 		await expectLoadingThen({
@@ -200,6 +204,33 @@ describe("ExtensionSection", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent("boom");
 		expect(screen.queryByTestId("ext-connected")).toBeNull();
 		expect(screen.queryByTestId("ext-connect")).toBeNull();
+	});
+
+	it("is a region named by its heading", async () => {
+		serve();
+		show();
+		await screen.findByTestId("ext-not-installed");
+		expect(screen.getByRole("region", { name: "Browser extension" })).toBe(
+			section(),
+		);
+	});
+
+	it("asks twice before settling on not installed (a cold extension)", async () => {
+		let n = 0;
+		fake.ask = async (req) =>
+			++n === 1
+				? null
+				: { ns: MSG, type: "status", id: req.id, status: STATUS };
+		serve();
+		show();
+		expect(await screen.findByTestId("ext-connected")).toBeVisible();
+	});
+
+	it("no reply to either ask: not installed", async () => {
+		serve();
+		show();
+		await screen.findByTestId("ext-not-installed");
+		expect(fake.asked.filter((r) => r.type === "status")).toHaveLength(2);
 	});
 
 	it("no reply, a store listing: Install opens the store in a new tab", async () => {
@@ -265,8 +296,8 @@ describe("ExtensionSection", () => {
 		expect(await screen.findByTestId("ext-reconnect")).toBeVisible();
 	});
 
-	it("phone with no extension: the desktop-only icon, no Install", async () => {
-		fake.phone = true;
+	it("a phone or tablet: Desktop Chrome only, no Install, nothing asked", async () => {
+		fake.kind = "mobile";
 		fake.store = "https://chromewebstore.google.com/detail/x";
 		serve();
 		show();
@@ -274,7 +305,24 @@ describe("ExtensionSection", () => {
 		expect(
 			within(only).getByRole("img", { name: "Desktop Chrome only" }),
 		).toBeVisible();
+		expect(only).toHaveTextContent("Desktop Chrome only");
 		expect(screen.queryByTestId("ext-install")).toBeNull();
+		expect(fake.asked).toEqual([]);
+	});
+
+	it("Firefox or Safari on a desktop: Chrome only, no Install", async () => {
+		fake.kind = "other";
+		fake.store = "https://chromewebstore.google.com/detail/x";
+		serve();
+		show();
+		const only = await screen.findByTestId("ext-desktop-only");
+		expect(
+			within(only).getByRole("img", { name: "Chrome only" }),
+		).toBeVisible();
+		expect(only).toHaveTextContent("Chrome only");
+		expect(screen.queryByTestId("ext-install")).toBeNull();
+		expect(screen.queryByTestId("ext-not-installed")).toBeNull();
+		expect(fake.asked).toEqual([]);
 	});
 
 	describe("Update", () => {
@@ -324,6 +372,54 @@ describe("ExtensionSection", () => {
 				expect(screen.getByTestId("ext-connected")).toHaveTextContent("v0.2.0"),
 			);
 			expect(screen.queryByTestId("ext-update")).toBeNull();
+		});
+
+		/** Clicks Update with the bridge answering reloading, then `after` to every status ask. */
+		async function updateThen(after: ExtensionStatus | null) {
+			let status: ExtensionStatus | null = { ...STATUS, waiting: "0.2.0" };
+			fake.ask = async (req) =>
+				req.type === "status"
+					? status && { ns: MSG, type: "status", id: req.id, status }
+					: { ns: MSG, type: "update", id: req.id, outcome: "reloading" };
+			serve();
+			show();
+			vi.useFakeTimers({ shouldAdvanceTime: true });
+			fireEvent.click(
+				within(await screen.findByTestId("ext-update")).getByRole("button", {
+					name: "Update",
+				}),
+			);
+			await screen.findByRole("status", { name: "Updating the extension" });
+			status = after;
+			for (let i = 0; i < 70; i++) {
+				await act(() => vi.advanceTimersByTimeAsync(1_000));
+			}
+		}
+
+		it("the extension silent through every reload ask: No answer, never Not installed", async () => {
+			await updateThen(null);
+			await waitFor(() =>
+				expect(screen.getByTestId("ext-outcome")).toHaveTextContent(
+					"No answer: reload Chrome",
+				),
+			);
+			expect(screen.queryByTestId("ext-not-installed")).toBeNull();
+			expect(
+				screen.queryByRole("status", { name: "Updating the extension" }),
+			).toBeNull();
+		});
+
+		it("back on the old version after every reload ask: the update didn't apply", async () => {
+			await updateThen({ ...STATUS, waiting: "0.2.0" });
+			await waitFor(() =>
+				expect(screen.getByTestId("ext-outcome")).toHaveTextContent(
+					"Update didn't apply",
+				),
+			);
+			expect(screen.getByTestId("ext-connected")).toHaveTextContent("v0.1.0");
+			expect(
+				screen.queryByRole("status", { name: "Updating the extension" }),
+			).toBeNull();
 		});
 
 		it.each([
@@ -446,6 +542,22 @@ describe("ExtensionSection", () => {
 			expect(screen.queryByTestId("ext-whats-new")).toBeNull();
 		});
 
+		it("the same note in two versions gets distinct keys", async () => {
+			const error = vi.spyOn(console, "error");
+			bridge({ ...STATUS, version: "0.3.0", previous: "0.1.0" });
+			serve({
+				notes: () => [note("0.3.0", "Same."), note("0.2.0", "Same.")],
+			});
+			show();
+			const box = await screen.findByTestId("ext-whats-new");
+			await waitFor(() =>
+				expect(within(box).getAllByTestId("release-note")).toHaveLength(2),
+			);
+			expect(
+				error.mock.calls.some((c) => String(c[0]).includes("same key")),
+			).toBe(false);
+		});
+
 		it("note text is text, never HTML", async () => {
 			bridge({ ...STATUS, version: "0.2.0", previous: "0.1.0" });
 			serve({
@@ -478,6 +590,7 @@ describe("ExtensionSection", () => {
 					screen.queryByRole("status", {
 						name: "Loading the extension's notes",
 					}),
+				empty: [() => screen.queryByText("No notes")],
 				release: () => held.release([note("0.2.0", "Second.")]),
 				result: () => screen.queryByTestId("release-note"),
 			});
@@ -539,6 +652,41 @@ describe("ExtensionSection", () => {
 				"https://evil.example",
 			);
 			await fromTab(t.w, { ns: "other", type: "connect-ready" });
+			await act(() => Promise.resolve());
+			expect(calls.some((c) => c.url === "/api/extension/connect")).toBe(false);
+			expect(t.post).not.toHaveBeenCalled();
+		});
+
+		it.each(["connected", "connect-cancelled"])(
+			"ignores a %s from another window or origin",
+			async (type) => {
+				bridge({ ...STATUS, connectedOrigin: false });
+				serve();
+				const t = tab();
+				show();
+				await userEvent.click(await screen.findByTestId("ext-connect"));
+				const asks = fake.asked.length;
+				await fromTab(window, { ns: MSG, type });
+				await fromTab(t.w, { ns: MSG, type }, "https://evil.example");
+				await act(() => Promise.resolve());
+				expect(fake.asked.length).toBe(asks);
+				// The real tab still gets the key: the flow wasn't stopped.
+				await fromTab(t.w, { ns: MSG, type: "connect-ready" });
+				await waitFor(() => expect(t.post).toHaveBeenCalled());
+			},
+		);
+
+		it("stops listening once the connect tab was closed (seen on focus)", async () => {
+			bridge({ ...STATUS, connectedOrigin: false });
+			const calls = serve();
+			const t = tab();
+			show();
+			await userEvent.click(await screen.findByTestId("ext-connect"));
+			Object.defineProperty(t.w, "closed", { get: () => true });
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			await fromTab(t.w, { ns: MSG, type: "connect-ready" });
 			await act(() => Promise.resolve());
 			expect(calls.some((c) => c.url === "/api/extension/connect")).toBe(false);
 			expect(t.post).not.toHaveBeenCalled();

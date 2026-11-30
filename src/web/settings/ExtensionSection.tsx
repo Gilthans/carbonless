@@ -33,8 +33,8 @@ import {
 import { fetchJson } from "../api";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
-import { NOT_PHONE, useMedia } from "../useMedia";
 import { NoteRow } from "../WhatsNew";
+import { type BrowserKind, browserKind } from "./browserKind";
 import { askExtension, EXTENSION_ORIGIN } from "./extensionBridge";
 import { BUTTON, Row, Section } from "./parts";
 
@@ -60,10 +60,16 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 let asks = 0;
 const askId = () => `${Date.now().toString(36)}-${++asks}`;
 
-/** The extension's status, or null when no extension answers. */
+/**
+ * The extension's status, or null when no extension answers: asked twice
+ * before that (a cold Chrome may start the extension slower than a wait).
+ */
 async function askStatus(): Promise<ExtensionStatus | null> {
-	const reply = await askExtension({ ns: MSG, type: "status", id: askId() });
-	return reply?.type === "status" ? reply.status : null;
+	for (let i = 0; i < 2; i++) {
+		const reply = await askExtension({ ns: MSG, type: "status", id: askId() });
+		if (reply?.type === "status") return reply.status;
+	}
+	return null;
 }
 
 function readSeen(): string | null {
@@ -86,7 +92,10 @@ type UpdatePhase =
 	| { kind: "idle" }
 	| { kind: "asking"; check: boolean }
 	| { kind: "reloading"; from: string; polls: number }
-	| { kind: "done"; outcome: Exclude<UpdateOutcome, "reloading"> | "silent" };
+	| {
+			kind: "done";
+			outcome: Exclude<UpdateOutcome, "reloading"> | "silent" | "not_applied";
+	  };
 
 const OUTCOME: Record<
 	Extract<UpdatePhase, { kind: "done" }>["outcome"],
@@ -113,10 +122,31 @@ const OUTCOME: Record<
 		tone: "text-bad",
 	},
 	silent: {
-		text: "No answer",
+		text: "No answer: reload Chrome",
 		icon: <AlertIcon className="text-bad" />,
 		tone: "text-bad",
 	},
+	not_applied: {
+		text: "Update didn't apply",
+		icon: <AlertIcon className="text-bad" />,
+		tone: "text-bad",
+	},
+};
+
+/** The result of the last Update or Check for update. */
+function OutcomeRow(props: { outcome: keyof typeof OUTCOME }) {
+	const o = OUTCOME[props.outcome];
+	return (
+		<Row icon={o.icon} label={o.text} testId="ext-outcome">
+			<span className={o.tone}>{o.text}</span>
+		</Row>
+	);
+}
+
+/** Where the extension can't go: a phone or tablet, or a browser that isn't Chrome. */
+const NOT_HERE: Record<Exclude<BrowserKind, "chrome">, string> = {
+	mobile: "Desktop Chrome only",
+	other: "Chrome only",
 };
 
 /**
@@ -158,7 +188,10 @@ function ExtensionNotes(props: { from: string; to: string; empty?: string }) {
 						compareReleaseVersions(f.version, to) <= 0,
 				)
 			: [];
-	const list = shown.flatMap((f) => f.notes);
+	// Keyed by version too: two versions may carry the same note.
+	const list = shown.flatMap((f) =>
+		f.notes.map((note, i) => ({ key: `${f.version}:${i}:${note.id}`, note })),
+	);
 	if (list.length === 0) {
 		return props.empty ? (
 			<p className="flex min-h-10 items-center pl-6 text-muted">
@@ -168,8 +201,8 @@ function ExtensionNotes(props: { from: string; to: string; empty?: string }) {
 	}
 	return (
 		<ul className="m-0 min-w-0 list-none p-0 pl-6">
-			{list.map((n) => (
-				<NoteRow key={`${n.id}:${n.text}`} note={n} />
+			{list.map(({ key, note }) => (
+				<NoteRow key={key} note={note} />
 			))}
 		</ul>
 	);
@@ -215,6 +248,7 @@ function WhatsNew(props: { status: ExtensionStatus }) {
  */
 function useConnect(onDone: () => void) {
 	const stop = useRef<(() => void) | null>(null);
+	const opened = useRef<Window | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	useEffect(() => () => stop.current?.(), []);
 	const connect = useCallback(() => {
@@ -250,22 +284,31 @@ function useConnect(onDone: () => void) {
 			}
 		};
 		window.addEventListener("message", onMessage);
+		opened.current = tab;
 		stop.current = () => {
 			window.removeEventListener("message", onMessage);
 			stop.current = null;
+			opened.current = null;
 		};
 	}, [onDone]);
-	return { connect, error };
+	// Back on settings with the connect tab closed (no Connect, no Cancel):
+	// stop listening for it.
+	const sweep = useCallback(() => {
+		if (opened.current?.closed) stop.current?.();
+	}, []);
+	return { connect, error, sweep };
 }
 
 /** Global settings' "Browser extension": install, connect, version, update, what's new. */
 export function ExtensionSection() {
 	const client = useQueryClient();
-	const desktop = useMedia(NOT_PHONE);
+	const [kind] = useState(browserKind);
 	const [phase, setPhase] = useState<UpdatePhase>({ kind: "idle" });
 	const bridge = useQuery({
 		queryKey: BRIDGE_KEY,
 		queryFn: askStatus,
+		// A phone or Firefox has no such extension: nothing to ask.
+		enabled: kind === "chrome",
 		retry: false,
 		staleTime: Number.POSITIVE_INFINITY,
 		refetchOnWindowFocus: false,
@@ -275,6 +318,7 @@ export function ExtensionSection() {
 		queryKey: DIGEST_KEY,
 		queryFn: () =>
 			fetchJson<{ keyDigest: string | null }>("/api/extension/status"),
+		enabled: kind === "chrome",
 		retry: false,
 		refetchOnWindowFocus: false,
 	});
@@ -282,16 +326,24 @@ export function ExtensionSection() {
 		void client.invalidateQueries({ queryKey: BRIDGE_KEY });
 		void client.invalidateQueries({ queryKey: DIGEST_KEY });
 	}, [client]);
+	const {
+		connect,
+		error: connectError,
+		sweep: sweepConnect,
+	} = useConnect(reask);
 	// Back from the store or the connect tab: Install turns into Connect,
 	// Connect into connected, with no reload.
 	useEffect(() => {
-		window.addEventListener("focus", reask);
-		return () => window.removeEventListener("focus", reask);
-	}, [reask]);
-	const { connect, error: connectError } = useConnect(reask);
+		const onFocus = () => {
+			sweepConnect();
+			reask();
+		};
+		window.addEventListener("focus", onFocus);
+		return () => window.removeEventListener("focus", onFocus);
+	}, [reask, sweepConnect]);
 
 	// Reloading into the update: done once the extension answers with
-	// another version; "No answer" after RELOAD_POLLS asks.
+	// another version; after RELOAD_POLLS asks, "No answer" or "didn't apply".
 	const status = bridge.data;
 	const polledAt = bridge.dataUpdatedAt;
 	useEffect(() => {
@@ -299,8 +351,9 @@ export function ExtensionSection() {
 		setPhase((p) => {
 			if (p.kind !== "reloading") return p;
 			if (status && status.version !== p.from) return { kind: "idle" };
+			// Out of asks: silent (reload Chrome), or back on the old version.
 			if (p.polls + 1 >= RELOAD_POLLS)
-				return { kind: "done", outcome: "silent" };
+				return { kind: "done", outcome: status ? "not_applied" : "silent" };
 			return { ...p, polls: p.polls + 1 };
 		});
 	}, [polledAt, status]);
@@ -319,6 +372,19 @@ export function ExtensionSection() {
 		}
 	};
 
+	if (kind !== "chrome") {
+		return (
+			<Section title="Browser extension">
+				<Row
+					icon={<DeviceDesktopIcon />}
+					label={NOT_HERE[kind]}
+					testId="ext-desktop-only"
+				>
+					<span className="text-muted">{NOT_HERE[kind]}</span>
+				</Row>
+			</Section>
+		);
+	}
 	if (bridge.isPending || digest.isPending) {
 		return (
 			<Section title="Browser extension" busy>
@@ -349,14 +415,9 @@ export function ExtensionSection() {
 	if (!status) {
 		return (
 			<Section title="Browser extension">
-				{!desktop ? (
-					<Row
-						icon={<DeviceDesktopIcon />}
-						label="Desktop Chrome only"
-						testId="ext-desktop-only"
-					>
-						<span className="text-muted">Desktop only</span>
-					</Row>
+				{phase.kind === "done" ? (
+					// The extension went quiet after an Update: say so, not "not installed".
+					<OutcomeRow outcome={phase.outcome} />
 				) : (
 					<Row
 						icon={<PlugIcon />}
@@ -499,17 +560,7 @@ export function ExtensionSection() {
 					<ExtensionNotes from={status.version} to={status.waiting} />
 				</>
 			)}
-			{phase.kind === "done" && (
-				<Row
-					icon={OUTCOME[phase.outcome].icon}
-					label={OUTCOME[phase.outcome].text}
-					testId="ext-outcome"
-				>
-					<span className={OUTCOME[phase.outcome].tone}>
-						{OUTCOME[phase.outcome].text}
-					</span>
-				</Row>
-			)}
+			{phase.kind === "done" && <OutcomeRow outcome={phase.outcome} />}
 			<WhatsNew status={status} />
 		</Section>
 	);
