@@ -251,6 +251,14 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"GraphQL a PR's withdrawn review requests (a comment keep)",
+		graphql(
+			"query RequestRemovals($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(last: 10, itemTypes: [REVIEW_REQUEST_REMOVED_EVENT]) { nodes { ... on ReviewRequestRemovedEvent { createdAt actor { login } requestedReviewer { ... on User { login } ... on Mannequin { login } } } } } } } }",
+			{ ...R, number: "7" },
+		),
+		[REPO],
+	],
+	[
 		"GraphQL Home's PR list",
 		graphql(
 			"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { open: pullRequests(states: OPEN, first: 50) { nodes { number } } } }",
