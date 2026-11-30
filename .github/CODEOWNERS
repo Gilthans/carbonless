@@ -6,6 +6,9 @@
 /scripts/release*.ts @Gilthans
 /scripts/rc-fixup.mjs @Gilthans
 /scripts/rc-fixup.d.mts @Gilthans
+# What can upload the Chrome extension to the Chrome Web Store (CAR-370).
+/scripts/cws-upload.mjs @Gilthans
+/scripts/cws-upload.d.mts @Gilthans
 /scripts/ci-passed.mjs @Gilthans
 /scripts/ci-passed.d.mts @Gilthans
 /scripts/hotfix-prs.mjs @Gilthans
