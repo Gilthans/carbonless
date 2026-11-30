@@ -224,6 +224,26 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 		}
 	});
 
+	it("a usage error exits with code 2; a failure with 1", () => {
+		const status = (args: string[], env: Record<string, string> = {}) => {
+			try {
+				execFileSync(
+					process.execPath,
+					[join(import.meta.dirname, "cws-upload.mjs"), ...args],
+					{ stdio: "pipe", env: { PATH: process.env.PATH ?? "", ...env } },
+				);
+				return 0;
+			} catch (error) {
+				return (error as { status?: number }).status ?? -1;
+			}
+		};
+		expect(status([])).toBe(2);
+		expect(status([ITEM])).toBe(2);
+		expect(status([ITEM, "x.zip", "extra"])).toBe(2);
+		// Only some of the secrets: a failure, not a usage error.
+		expect(status([ITEM, "x.zip"], { CWS_CLIENT_ID: "x" })).toBe(1);
+	});
+
 	describe("the command's $GITHUB_OUTPUT", () => {
 		const withDir = async (
 			f: (dir: string, zip: string, output: string) => Promise<void>,

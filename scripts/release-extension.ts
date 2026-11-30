@@ -8,8 +8,8 @@
 //                         extension/package.json and writes
 //                         extension/release-notes/A.B.C.json and
 //                         extension/CHANGELOG.md from the extension notes of
-//                         the PRs that changed the extension since the newest
-//                         extension-v* tag
+//                         the PRs that changed the extension and no notes
+//                         file lists yet
 //
 // Once it merges, .github/workflows/extension-release.yml (on CI's success
 // on master) sees the untagged version (ci:extension-plan), builds the
@@ -20,7 +20,10 @@
 // release-lib.ts.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ReleaseNotesFile } from "../src/shared/releaseNotes.js";
+import {
+	compareReleaseVersions,
+	type ReleaseNotesFile,
+} from "../src/shared/releaseNotes.js";
 import {
 	bump,
 	compareVersions,
@@ -224,10 +227,10 @@ export function withExtensionVersion(text: string, version: string): string {
  * `pnpm release extension <kind>`: the PR `extension: A.B.C` (branch
  * extension/A.B.C from origin/master) that bumps extension/package.json
  * and writes its notes file and changelog section, from the extension
- * notes of the PRs that changed the extension since the newest extension
- * tag. Refuses while master's extension version has no tag (the workflow
- * hasn't released it yet), with no extension changes since the tag, or
- * while any of them lacks a decision. Reads Linear only.
+ * notes of the PRs that changed the extension and no notes file lists yet.
+ * Refuses while master's extension version has no tag (the workflow
+ * hasn't released it yet), with no such changes, or while any of them
+ * lacks a decision. Reads Linear only.
  */
 export async function releaseExtension(
 	io: Io,
@@ -249,29 +252,39 @@ export async function releaseExtension(
 	if (tags.includes(extensionTag(version))) {
 		throw new Error(`${extensionTag(version)} exists already`);
 	}
-	// Since the released version's notes were written (its "extension:
-	// A.B.C" commit), not since its tag: a PR merged between that commit and
-	// its CI run is released from the later commit (the tag lands there),
-	// but its note was in no file yet, so it goes in this one. Without a
-	// notes file (a version tagged by hand), since the tag.
-	const added = await notesAddedAt(io, current, "origin/master");
-	const since = added ?? (newest ? `refs/tags/${newest.tag}` : null);
-	const sinceName = added
-		? `${current}'s notes (${added.slice(0, 7)})`
-		: (newest?.tag ?? "the start");
-	const range = await extensionRange(io, since, "origin/master");
-	const changes = range.prs.filter((p) => !p.exempt);
-	if (changes.length === 0) {
-		throw new Error(
-			`no extension changes since ${sinceName}: nothing to release`,
-		);
-	}
+	// Every PR that needed the extension's decision since the extension's
+	// first notes file was added (0.1.0's, with the extension itself), less
+	// those an existing notes file lists. Not since the newest tag or file:
+	// a PR merged while an "extension: A.B.C" PR waited (after its notes
+	// were collected), or between its merge and its CI run (released from
+	// the later commit, which the tag lands on), ships in A.B.C with its
+	// note in no file yet; it goes in this one. With no notes file yet,
+	// since the newest tag (else the start).
 	const files = await notesFilesAt(
 		io,
 		"origin/master",
 		undefined,
 		EXTENSION_NOTES_DIR,
 	);
+	const oldest = [...files.keys()].sort(compareReleaseVersions)[0];
+	const added = oldest ? await notesAddedAt(io, oldest, "origin/master") : null;
+	const since = added ?? (newest ? `refs/tags/${newest.tag}` : null);
+	const listed = new Set(
+		[...files.values()].flatMap((f) =>
+			[...f.notes, ...f.none].flatMap((e) => e.prs),
+		),
+	);
+	const all = await extensionRange(io, since, "origin/master");
+	const range = { ...all, prs: all.prs.filter((p) => !listed.has(p.number)) };
+	const sinceName = added
+		? `${oldest}'s notes (${added.slice(0, 7)}) not in a notes file`
+		: (newest?.tag ?? "the start");
+	const changes = range.prs.filter((p) => !p.exempt);
+	if (changes.length === 0) {
+		throw new Error(
+			`no extension changes since ${sinceName}: nothing to release`,
+		);
+	}
 	const collected = await collectNotes(
 		io,
 		linear,

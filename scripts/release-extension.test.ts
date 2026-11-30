@@ -30,8 +30,18 @@ import { type Linear, readNotesFile } from "./release-notes.js";
 const ID = "abcdefghijklmnopabcdefghijklmnop";
 const pkg = (version: string) =>
 	`{\n\t"name": "carbonless-extension",\n\t"private": true,\n\t"version": "${version}"\n}\n`;
-const notesFile = (version: string) =>
-	`${JSON.stringify({ version, date: null, notes: [], none: [] }, null, "\t")}\n`;
+/** A notes file listing `prs` (as none entries, one per PR). */
+const notesFile = (version: string, ...prs: number[]) =>
+	`${JSON.stringify(
+		{
+			version,
+			date: null,
+			notes: [],
+			none: prs.map((n) => ({ id: `#${n}`, prs: [n], why: "tests" })),
+		},
+		null,
+		"\t",
+	)}\n`;
 
 type Issue = { labels?: string[]; comments?: string[] };
 
@@ -379,10 +389,10 @@ describe("extension releases (CAR-370)", {
 			);
 		});
 
-		it("refuses while master's version is untagged, and with no extension changes since its notes", async () => {
+		it("refuses while master's version is untagged, and with no extension change that no notes file lists", async () => {
 			const notes = commit("extension: 0.2.0 (#30)", {
 				"extension/package.json": pkg("0.2.0"),
-				"extension/release-notes/0.2.0.json": notesFile("0.2.0"),
+				"extension/release-notes/0.2.0.json": notesFile("0.2.0", 22, 24, 25),
 			});
 			publish();
 			await expect(
@@ -396,16 +406,60 @@ describe("extension releases (CAR-370)", {
 			await expect(
 				releaseExtension(io().io, linear, "minor", join(dir, "b")),
 			).rejects.toThrow(
-				new RegExp(
-					`no extension changes since 0\\.2\\.0's notes \\(${notes.slice(0, 7)}\\)`,
-				),
+				/no extension changes since 0\.1\.0's notes \([0-9a-f]{7}\) not in a notes file/,
 			);
+		});
+
+		/** Runs pnpm release extension minor; returns the notes file it wrote. */
+		const releaseNotesOf = async (
+			version: string,
+			issues: Record<string, Issue>,
+			gh: Record<string, string> = {},
+		) => {
+			const wt = join(dir, "wt");
+			let text = "";
+			const { io: i } = io({ ...gh, "pr create": `${PR_URL}\n` });
+			const run = i.run;
+			i.run = async (cmd, args, opts) => {
+				if (cmd === "gh" && args[0] === "pr") {
+					text = readFileSync(
+						join(wt, `extension/release-notes/${version}.json`),
+						"utf8",
+					);
+				}
+				return run(cmd, args, opts);
+			};
+			await releaseExtension(i, fakeLinear(issues), "minor", wt);
+			return readNotesFile(text, `${version}.json`);
+		};
+		const CAR_40 = {
+			"CAR-40": {
+				labels: ["Bug"],
+				comments: ["Release note (extension): Late fix."],
+			},
+		};
+
+		it("a PR merged while the extension: A.B.C PR waited (after its notes were collected) gets its note in the next version", async () => {
+			// 0.2.0's notes were collected before #31 merged; #31 lands before
+			// the "extension: 0.2.0" merge and ships in 0.2.0.
+			commit("Late fix (CAR-40) (#31)", { "extension/src/late.ts": "l\n" });
+			const bump = commit("extension: 0.2.0 (#32)", {
+				"extension/package.json": pkg("0.2.0"),
+				"extension/release-notes/0.2.0.json": notesFile("0.2.0", 22, 24, 25),
+			});
+			git("tag", "extension-v0.2.0", bump);
+			publish();
+			const file = await releaseNotesOf("0.3.0", CAR_40);
+			expect(file.notes).toEqual([
+				{ id: "CAR-40", kind: "fixed", prs: [31], text: "Late fix." },
+			]);
+			expect(file.none).toEqual([]);
 		});
 
 		it("a PR merged between the bump and its CI (released from it, tagged there) gets its note in the next version", async () => {
 			commit("extension: 0.2.0 (#30)", {
 				"extension/package.json": pkg("0.2.0"),
-				"extension/release-notes/0.2.0.json": notesFile("0.2.0"),
+				"extension/release-notes/0.2.0.json": notesFile("0.2.0", 22, 24, 25),
 			});
 			// #30's run is skipped (no longer master's tip); #31's releases
 			// 0.2.0 and tags #31: its note is in no file yet.
@@ -414,33 +468,27 @@ describe("extension releases (CAR-370)", {
 			});
 			git("tag", "extension-v0.2.0", late);
 			publish();
-			const wt = join(dir, "wt");
-			let notesText = "";
-			const { io: i } = io({ "pr create": `${PR_URL}\n` });
-			const run = i.run;
-			i.run = async (cmd, args, opts) => {
-				if (cmd === "gh" && args[0] === "pr") {
-					notesText = readFileSync(
-						join(wt, "extension/release-notes/0.3.0.json"),
-						"utf8",
-					);
-				}
-				return run(cmd, args, opts);
-			};
-			await releaseExtension(
-				i,
-				fakeLinear({
-					"CAR-40": {
-						labels: ["Bug"],
-						comments: ["Release note (extension): Late fix."],
-					},
-				}),
-				"minor",
-				wt,
-			);
-			expect(readNotesFile(notesText, "0.3.0.json").notes).toEqual([
+			expect((await releaseNotesOf("0.3.0", CAR_40)).notes).toEqual([
 				{ id: "CAR-40", kind: "fixed", prs: [31], text: "Late fix." },
 			]);
+		});
+
+		it("a PR an older notes file lists is never collected again", async () => {
+			// 0.2.0 listed #22 and #24 only; #25 is new to 0.3.0.
+			const bump = commit("extension: 0.2.0 (#30)", {
+				"extension/package.json": pkg("0.2.0"),
+				"extension/release-notes/0.2.0.json": notesFile("0.2.0", 22, 24),
+			});
+			git("tag", "extension-v0.2.0", bump);
+			publish();
+			const file = await releaseNotesOf("0.3.0", {
+				"CAR-31": {
+					labels: ["Feature"],
+					comments: ["Release note (extension): Connects."],
+				},
+			});
+			expect(file.notes.map((n) => n.prs)).toEqual([[25]]);
+			expect(file.none).toEqual([]);
 		});
 	});
 

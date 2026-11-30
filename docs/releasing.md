@@ -507,13 +507,16 @@ own version (`extension/package.json`), notes, changelog and tags
 - **Releasing a version** (an agent, on the owner's word): `pnpm release
   extension <patch|minor|major>` bumps master's extension version, which
   must already be tagged (released), collects the extension notes of the
-  PRs that changed the extension since the commit that wrote that
-  version's notes file (its "extension: A.B.C" merge; without one, since
-  its tag). Not since the tag: a PR merged between that merge and its CI
-  run is released from the later commit, which the tag lands on, but its
-  note was in no file yet; it goes in the next version's. As crb's notes
-  are collected; it refuses while any lacks a decision, or with no
-  changes. It opens **"extension: A.B.C"** on `extension/A.B.C`: the
+  PRs that needed the extension's decision since the extension's first
+  notes file was added (`0.1.0.json`, with the extension itself), less
+  every PR an existing `extension/release-notes/*.json` lists (in its
+  notes or none). With no notes file, since the newest tag. Not since the
+  newest tag or file: a PR merged while an "extension: A.B.C" PR waits
+  (after its notes were collected), or between its merge and its CI run
+  (released from the later commit, which the tag lands on), ships in
+  A.B.C with its note in no file yet; it goes in the next version's,
+  and no PR is collected twice. As crb's notes are collected; it refuses
+  while any lacks a decision, or with no such change. It opens **"extension: A.B.C"** on `extension/A.B.C`: the
   version, `extension/release-notes/A.B.C.json` and a `## A.B.C` section
   on top of `extension/CHANGELOG.md` (escaped as crb's changelog). Merging
   it approves the notes' wording.
