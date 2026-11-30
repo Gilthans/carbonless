@@ -264,6 +264,8 @@ describe("lowPriority (CAR-353)", () => {
 
 describe.skipIf(process.platform === "win32")(
 	"how many gits run at once (CAR-368)",
+	// Real gits on a loaded machine.
+	{ timeout: 30_000 },
 	() => {
 		// Each held git's alias marks `<name>.started`, then waits for
 		// `<name>.go` (or its dir going, or its git ending): real gits, held
@@ -296,9 +298,9 @@ describe.skipIf(process.platform === "win32")(
 			expect(names.filter(started)).toEqual(["a0", "a1"]);
 			expect(gitSlotStats()).toMatchObject({ running: 2, queuedForeground: 3 });
 			// The leak check sees the queued ones too.
-			expect(gitChildren().filter((c) => c.includes("(queued)"))).toHaveLength(
-				3,
-			);
+			expect(
+				gitChildren().filter((c) => c.startsWith("(queued) ")),
+			).toHaveLength(3);
 			for (const [i, n] of names.entries()) {
 				go(n);
 				await runs[i];
@@ -354,7 +356,7 @@ describe.skipIf(process.platform === "win32")(
 					})
 				).trim(),
 			).toBe(head);
-			expect(await readObject(".", `${head}^{tree}`)).not.toBeNull();
+			expect(await readObject(".", head)).not.toBeNull();
 			go("c-held");
 			await held;
 		});

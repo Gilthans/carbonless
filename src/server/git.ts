@@ -175,14 +175,17 @@ const queued = new Set<{ args: readonly string[] }>();
 /** Every git this process started and that hasn't exited yet: its args. */
 const running = new Map<ChildProcess, readonly string[]>();
 
-/** The gits still running (the test hook's leak check), as `git <args>`. */
+/**
+ * The gits still running (the test hook's leak check), as `git <args>`,
+ * then those waiting for a slot, as `(queued) git <args>`.
+ */
 export function gitChildren(): string[] {
 	return [
 		...[...running.values()].map((args) =>
 			`git ${args.join(" ")}`.slice(0, 160),
 		),
 		...[...queued].map(({ args }) =>
-			`git ${args.join(" ")} (queued)`.slice(0, 160),
+			`(queued) git ${args.join(" ")}`.slice(0, 160),
 		),
 	];
 }
