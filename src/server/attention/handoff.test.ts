@@ -564,7 +564,11 @@ describe("keepAfterComment", () => {
 			firstRead();
 			await gated;
 		};
+		// The reply's keep, and a plain one (the verdict's kind): the
+		// Pass's withdrawal of bob is an event the reply's keep also sees,
+		// so the plain one is what pins the hand-off generation.
 		keepAfterComment(home, ref, "bob");
+		void keepRequest(ref, "bob");
 		await read;
 		release(fx.path, "requested_reviewers");
 		await passing;

@@ -411,7 +411,8 @@ loses them their turn.
   facts have it (never a GitHub read just to check; none cached, nothing
   is re-requested). There it writes only after its own reads saw the
   request listed and then gone (not listed at its first read: nothing),
-  and never when GitHub records someone else withdrawing it meanwhile.
+  and never when GitHub records a withdrawal of it meanwhile (by anyone,
+  the reviewer on github.com too; GitHub's own drop records none).
   No keep writes once a hand-off on the PR ran or runs since it started.
   It never delays or fails the reply. After a verdict the writes follow the review, once per
   verdict; whatever fails (a refused write, an unreadable PR, a bad line)

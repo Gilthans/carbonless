@@ -571,15 +571,13 @@ describe("thread writes", () => {
 			}
 		});
 
-		it("a withdrawal by someone else while the keep waits is never undone", async () => {
-			threads({ dropRequestOnComment: 5 }, [], asked);
+		/** Between the keep's first read and its next, `by` takes the viewer out on github.com (an event, unlike GitHub's drop). */
+		const withdrawnBy = (by: string) => {
 			const path = process.env.CRB_FAKE_GH ?? "";
-			let withdrawn = false;
-			// Between the keep's first read and its next: the author takes
-			// the viewer out on github.com (an event, unlike GitHub's drop).
+			const state = { withdrawn: false };
 			keepWaits.sleep = async () => {
-				if (withdrawn) return;
-				withdrawn = true;
+				if (state.withdrawn) return;
+				state.withdrawn = true;
 				const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
 				const pr12 = s.prs[12] as {
 					view: { reviewRequests?: unknown[] };
@@ -590,17 +588,32 @@ describe("thread writes", () => {
 					{
 						__typename: "ReviewRequestRemovedEvent",
 						createdAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
-						actor: { __typename: "User", login: "octo-author" },
+						actor: { __typename: "User", login: by },
 						requestedReviewer: { __typename: "User", login: "Octo_Cat" },
 					},
 				];
 				s.requestDrops = [];
 				writeFileAtomic(path, JSON.stringify(s, null, "\t"));
 			};
+			return state;
+		};
+
+		it("a withdrawal by someone else while the keep waits is never undone", async () => {
+			threads({ dropRequestOnComment: 5 }, [], asked);
+			const state = withdrawnBy("octo-author");
 			await replyKeeping("It's a cache.", home("requested"));
 			await keepsSettled();
-			expect(withdrawn).toBe(true);
+			expect(state.withdrawn).toBe(true);
 			expect(log().some((l) => l.includes("query RequestRemovals"))).toBe(true);
+			expect(requestWrites()).toBeUndefined();
+		});
+
+		it("a reviewer withdrawing themselves on github.com while the keep waits is not re-requested", async () => {
+			threads({ dropRequestOnComment: 5 }, [], asked);
+			const state = withdrawnBy("Octo_Cat");
+			await replyKeeping("It's a cache.", home("requested"));
+			await keepsSettled();
+			expect(state.withdrawn).toBe(true);
 			expect(requestWrites()).toBeUndefined();
 		});
 

@@ -229,10 +229,10 @@ export const keepWaits = {
 };
 
 /**
- * Whether GitHub records a withdrawal of `viewer`'s request by someone
- * else at or after `since` (ms; GitHub's times are whole seconds). The
- * viewer's own withdrawals are carbonless's hand-offs (`handoffs` covers
- * them); an unknown actor counts as someone else.
+ * Whether GitHub records a withdrawal of `viewer`'s request at or after
+ * `since` (ms; GitHub's times are whole seconds), by anyone: GitHub's own
+ * drop after a comment records none (spec, GitHub behaviour 4), so an
+ * event is someone's deliberate act, the viewer's own on github.com too.
  */
 async function withdrawnSince(
 	ref: PrRef,
@@ -241,10 +241,7 @@ async function withdrawnSince(
 ): Promise<boolean> {
 	const from = Math.floor(since / 1000) * 1000;
 	return (await fetchRequestRemovals(ref)).some(
-		(e) =>
-			sameLogin(e.who, viewer) &&
-			!(e.by !== null && sameLogin(e.by, viewer)) &&
-			Date.parse(e.at) >= from,
+		(e) => sameLogin(e.who, viewer) && Date.parse(e.at) >= from,
 	);
 }
 
@@ -271,8 +268,8 @@ export function keepRequest(
 		 * that the viewer is asked is Home's cache: requests only after one
 		 * of its own reads listed the viewer and a later one doesn't (none
 		 * listing them at first: nothing written), and not when GitHub
-		 * records a withdrawal of the viewer by someone else since it
-		 * started (GitHub's own drop records none).
+		 * records a withdrawal of the viewer, by anyone, since it started
+		 * (GitHub's own drop records none).
 		 */
 		afterComment?: boolean;
 	} = {},
