@@ -299,7 +299,7 @@ function backwards(selection: Selection): boolean {
  * CAR-356): its blocks' lines, placed by the text selected; the text when it is in one block (all the Glossary
  * reads; never walked over many).
  */
-export function ofRendered(
+function ofRendered(
 	range: Range,
 	selection: Selection,
 	commit: string,
