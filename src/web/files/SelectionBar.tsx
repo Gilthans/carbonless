@@ -26,6 +26,7 @@ import {
 } from "./codeSpan";
 import { getPicks, type Picks, setPicks, usePicks } from "./linePicks";
 import { rowSelector } from "./orphanLeft";
+import { renderedSpanOf } from "./renderedSpans";
 import {
 	type CodeSpan,
 	type SelectionAction,
@@ -66,6 +67,8 @@ export interface BarTarget {
 	text: boolean;
 	/** The text selected, as a copy gives it (none for picked lines). */
 	selected?: string;
+	/** Selected in the Rendered view of a Markdown file (CAR-356). */
+	rendered?: boolean;
 }
 
 const GAP = 6;
@@ -254,7 +257,7 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 	}
 	const range = selection.getRangeAt(0);
 	const found = spanOfRange(range, commit, earlier);
-	if (!found) return null;
+	if (!found) return ofRendered(range, selection, commit, earlier);
 	// (Engines without range geometry, such as test DOMs: no rects.)
 	const rects =
 		typeof range.getClientRects === "function"
@@ -264,18 +267,7 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 		typeof range.getBoundingClientRect === "function"
 			? range.getBoundingClientRect()
 			: new DOMRect();
-	// Made backwards: the drag ended at the start (the focus before the anchor).
-	let reversed = false;
-	if (selection.anchorNode && selection.focusNode) {
-		const at = document.createRange();
-		at.setStart(selection.anchorNode, selection.anchorOffset);
-		try {
-			reversed =
-				at.comparePoint(selection.focusNode, selection.focusOffset) < 0;
-		} catch {
-			reversed = false;
-		}
-	}
+	const reversed = backwards(selection);
 	const codeOf = (cell: Element) =>
 		rectOf(cell.querySelector("[data-code]") ?? cell);
 	return {
@@ -290,6 +282,65 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 		selected: selectionText(range, found.span),
 	};
 };
+
+/** Made backwards: the drag ended at the start (the focus before the anchor). */
+function backwards(selection: Selection): boolean {
+	if (!selection.anchorNode || !selection.focusNode) return false;
+	const at = document.createRange();
+	at.setStart(selection.anchorNode, selection.anchorOffset);
+	try {
+		return at.comparePoint(selection.focusNode, selection.focusOffset) < 0;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * A selection in a rendered view (the Rendered view of a Markdown file,
+ * CAR-356): its blocks' lines, placed by the text selected; the text when it is in one block (all the Glossary
+ * reads; never walked over many).
+ */
+function ofRendered(
+	range: Range,
+	selection: Selection,
+	commit: string,
+	earlier?: string,
+): BarTarget | null {
+	const found = renderedSpanOf(range, commit, earlier);
+	if (!found) return null;
+	// The selected text's own boxes, never an element's (a block wholly
+	// selected, the other column's text, a thread under it): its first
+	// line in the first block, its last in the last.
+	const rectsOf = (r: Range) =>
+		typeof r.getClientRects === "function"
+			? [...r.getClientRects()].filter((b) => b.width > 0 && b.height > 0)
+			: [];
+	const heads = rectsOf(found.text.first);
+	const tails = rectsOf(found.text.last);
+	const first = heads[0] ?? new DOMRect();
+	const last = tails.at(-1) ?? first;
+	const box = new DOMRect(
+		Math.min(first.left, last.left),
+		first.top,
+		Math.max(first.right, last.right) - Math.min(first.left, last.left),
+		last.bottom - first.top,
+	);
+	return {
+		span: found.span,
+		inDiff: found.inDiff,
+		sameAsBase: found.sameAsBase,
+		noLine: found.noLine,
+		first,
+		last,
+		anchor: backwards(selection) ? first.left : last.right,
+		box,
+		text: true,
+		rendered: true,
+		...(found.rows.head === found.rows.last
+			? { selected: rangeText(range) }
+			: {}),
+	};
+}
 
 /**
  * The selected text, as a copy gives it, for a span on one line of one
@@ -644,6 +695,7 @@ export function SelectionBar(props: {
 					readOnly: props.readOnly === true,
 					gone: props.gonePaths?.has(target.span.path) === true,
 					...(target.selected !== undefined ? { text: target.selected } : {}),
+					...(target.rendered ? { rendered: true } : {}),
 				}
 			: null;
 	const run = (action: SelectionAction) => {
