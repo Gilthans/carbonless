@@ -41,41 +41,72 @@ export function foldAttention(pr: PrFacts): PrAttention {
 			...(team ? { team: true as const } : {}),
 		});
 	};
+	/** Its reason changed, its place kept. */
+	const replace = (
+		login: string,
+		kind: AttentionKind,
+		since: string | null,
+	) => {
+		const was = holders.get(key(login));
+		if (was)
+			holders.set(key(login), {
+				...was,
+				kind,
+				reason: reasonText(kind),
+				since,
+			});
+	};
 	/** Logins (and teams) with a request event or a review in the window. */
 	const seen = new Set<string>();
 	let everRequested = false;
-	let lastLeft: string | null = null;
-	const leave = (login: string, at: string) => {
-		if (holders.delete(key(login))) lastLeft = at;
+	const leave = (login: string) => holders.delete(key(login));
+	// The author holds from the start (the default holder) and leaves only
+	// by their own request (spec: rule 3, anti-goal "a turn lost as a side
+	// effect"). `byDefault`: they hold as the default, since `defaultSince`
+	// (null: from the start); their reason is settled at the end.
+	let byDefault = true;
+	let defaultSince: string | null = null;
+	put(author, "request-review", "", null, false);
+	/** Whoever left last, the author takes the turn. */
+	const fallBack = (at: string) => {
+		if (holders.size > 0) return;
+		put(author, "request-review", "", at, false);
+		byDefault = true;
+		defaultSince = at;
 	};
 
 	for (const e of pr.attentionEvents) {
 		if (e.byBot || isBot(e.by)) continue;
 		if (e.type === "requested") {
 			if (isBot(e.who) || isAuthor(e.who)) continue;
+			// Asking for your own review again keeps your turn; a first ask
+			// of your own (volunteering) reads as any request.
+			const again = seen.has(key(e.who));
 			const kind: AttentionKind =
-				key(e.by) === key(e.who)
+				key(e.by) === key(e.who) && again
 					? "kept"
-					: seen.has(key(e.who))
+					: again
 						? "rerequested"
 						: "requested";
 			seen.add(key(e.who));
 			everRequested = true;
 			put(e.who, kind, e.by, e.at, e.team);
 			// The author asking for review hands the PR off.
-			if (isAuthor(e.by)) leave(author, e.at);
+			if (isAuthor(e.by)) leave(author);
 		} else if (e.type === "request-removed") {
 			if (isBot(e.who)) continue;
 			seen.add(key(e.who));
-			leave(e.who, e.at);
+			leave(e.who);
 		} else if (e.type === "review") {
 			if (isAuthor(e.by)) continue;
 			seen.add(key(e.by));
 			const kind = handOff(e.state, e.summary);
 			if (!kind) continue;
-			leave(e.by, e.at);
+			leave(e.by);
 			put(author, kind, e.by, e.at, false);
+			byDefault = false;
 		}
+		fallBack(e.at);
 	}
 
 	const reviewers = reviewersOf(pr, holders, isAuthor, isBot, teams);
@@ -103,18 +134,20 @@ export function foldAttention(pr: PrFacts): PrAttention {
 		put(team, "pending", "", null, true);
 	}
 
-	if (holders.size === 0) {
-		const kind: AttentionKind =
-			everRequested || reviewers.length > 0 ? "nobody-else" : "request-review";
-		put(author, kind, "", lastLeft, false);
-	}
 	const held = holders.get(key(author));
+	if (held && byDefault) {
+		replace(
+			author,
+			everRequested || reviewers.length > 0 ? "nobody-else" : "request-review",
+			defaultSince,
+		);
+	}
 	if (
 		held &&
 		reviewers.length > 0 &&
 		reviewers.every((r) => r.opinion === "approved")
 	) {
-		put(author, "merge", "", held.since, false);
+		replace(author, "merge", held.since);
 	}
 	return { ...base, holders: [...holders.values()] };
 }

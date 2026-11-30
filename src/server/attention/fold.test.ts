@@ -232,7 +232,7 @@ describe("foldAttention: rules", () => {
 		expect(foldAttention(pr).reviewers.map((r) => r.login)).toEqual(["alice"]);
 	});
 	it("assignment-like events GitHub gives in the window are ignored", () => {
-		const pr = facts({ requested: ["alice"] });
+		const pr = facts({ requested: ["alice"], requestEvents: [] });
 		pr.attentionEvents.unshift({
 			// An unknown type (e.g. assigned) a future query might carry.
 			type: "assigned",
@@ -240,12 +240,16 @@ describe("foldAttention: rules", () => {
 			by: "ann",
 			at: t(1),
 		} as unknown as PrFacts["attentionEvents"][number]);
-		expect(holders(pr)).toEqual([["alice", "pending"]]);
+		expect(holders(pr)).toEqual([
+			["ann", "nobody-else"],
+			["alice", "pending"],
+		]);
 	});
 	it("a pending request missing from a truncated window is seeded, kind pending, since null", () => {
 		// Truncated: the window holds only a later review by someone else.
 		const pr = facts({
 			requested: ["alice", "acme/backend"],
+			requestEvents: [],
 			reviews: [{ login: "carl", state: "APPROVED", at: t(5) }],
 		});
 		expect(foldAttention(pr).holders).toEqual([
@@ -278,7 +282,11 @@ describe("foldAttention: rules", () => {
 				{ who: "alice", by: "ann", at: t(2), removed: true },
 			],
 		});
-		expect(holders(pr)).toEqual([["alice", "pending"]]);
+		// The withdrawal gave the author the turn; GitHub's list adds alice.
+		expect(holders(pr)).toEqual([
+			["ann", "nobody-else"],
+			["alice", "pending"],
+		]);
 	});
 	it("a team request event puts the team in, team true", () => {
 		const pr = facts({
@@ -299,15 +307,25 @@ describe("foldAttention: rules", () => {
 		]);
 	});
 	it("the last holder leaving gives the author: request review when nobody was ever asked, else nobody else", () => {
-		// A reviewer who only commented inline, then withdrew a self-request.
+		// The author asked bob, who withdrew himself: the author, since then.
 		const selfRemoved = facts({
 			requestEvents: [
-				{ who: "bob", by: "bob", at: t(1) },
+				{ who: "bob", by: "ann", at: t(1) },
 				{ who: "bob", by: "bob", at: t(2), removed: true },
 			],
 		});
 		expect(foldAttention(selfRemoved).holders).toEqual([
 			{ login: "ann", kind: "nobody-else", reason: "nobody else", since: t(2) },
+		]);
+		// A volunteer who withdrew: the author never left, held from the start.
+		const volunteer = facts({
+			requestEvents: [
+				{ who: "bob", by: "bob", at: t(1) },
+				{ who: "bob", by: "bob", at: t(2), removed: true },
+			],
+		});
+		expect(foldAttention(volunteer).holders).toEqual([
+			{ login: "ann", kind: "nobody-else", reason: "nobody else", since: null },
 		]);
 		// No request ever, but someone reviewed (inline only): nobody else.
 		const reviewedOnly = facts({
@@ -339,12 +357,117 @@ describe("foldAttention: rules", () => {
 		expect(holders(oneCommented)).toEqual([["ann", "commented"]]);
 		const teamPending = facts({
 			requested: ["acme/backend"],
+			requestEvents: [],
 			reviews: [{ login: "alice", state: "APPROVED", at: t(2) }],
 		});
 		expect(holders(teamPending)).toEqual([
 			["ann", "approved"],
 			["acme/backend", "pending"],
 		]);
+	});
+	it("the author holds from the start: a teammate asking someone doesn't take their turn", () => {
+		const pr = facts({
+			requested: ["alice"],
+			requestEvents: [{ who: "alice", by: "dana", at: t(1) }],
+		});
+		expect(foldAttention(pr).holders).toEqual([
+			{ login: "ann", kind: "nobody-else", reason: "nobody else", since: null },
+			{
+				login: "alice",
+				kind: "requested",
+				reason: "review requested by dana",
+				since: t(1),
+			},
+		]);
+	});
+	it("a bot's request (an auto-assign) leaves the author holding, beside the seeded reviewer", () => {
+		const pr = facts({
+			requested: ["alice"],
+			requestEvents: [
+				{ who: "alice", by: "assign[bot]", at: t(1), byBot: true },
+			],
+		});
+		expect(holders(pr)).toEqual([
+			["ann", "nobody-else"],
+			["alice", "pending"],
+		]);
+	});
+	it("whoever leaves last mid-timeline, the author takes the turn, and keeps it past a later request by someone else", () => {
+		const pr = facts({
+			requested: ["bob"],
+			requestEvents: [
+				{ who: "alice", by: "ann", at: t(1) },
+				{ who: "alice", by: "alice", at: t(2), removed: true },
+				{ who: "bob", by: "alice", at: t(3) },
+			],
+		});
+		expect(foldAttention(pr).holders).toEqual([
+			{ login: "ann", kind: "nobody-else", reason: "nobody else", since: t(2) },
+			{
+				login: "bob",
+				kind: "requested",
+				reason: "review requested by alice",
+				since: t(3),
+			},
+		]);
+	});
+	it("a first request of your own reads as a request; asking again for yourself keeps your turn", () => {
+		const first = facts({
+			requested: ["bob"],
+			requestEvents: [{ who: "bob", by: "bob", at: t(1) }],
+		});
+		expect(foldAttention(first).holders[1]).toMatchObject({
+			login: "bob",
+			kind: "requested",
+			reason: "review requested by bob",
+		});
+	});
+	it("a request kept past 50 thread replies still holds (separate windows)", () => {
+		// GitHub dropped alice's request on her first reply; her 60 replies
+		// fill the reviews window, never the requests one.
+		const pr = facts({
+			requestEvents: [{ who: "alice", by: "ann", at: "2026-11-01T09:00:00Z" }],
+			reviews: Array.from({ length: 60 }, (_, i) => ({
+				login: "alice",
+				state: "COMMENTED",
+				at: new Date(
+					Date.parse("2026-11-01T10:00:00Z") + i * 60_000,
+				).toISOString(),
+			})),
+		});
+		expect(foldAttention(pr).holders).toEqual([
+			{
+				login: "alice",
+				kind: "requested",
+				reason: "review requested by ann",
+				since: "2026-11-01T09:00:00Z",
+			},
+		]);
+	});
+	it("an approval followed by a reply still reads approved, and the author holds as merge", () => {
+		const a = foldAttention(
+			facts({
+				requestEvents: [{ who: "alice", by: "ann", at: t(1) }],
+				reviews: [
+					{ login: "alice", state: "APPROVED", at: t(2) },
+					{ login: "alice", state: "COMMENTED", at: t(3) },
+				],
+			}),
+		);
+		expect(a.reviewers).toEqual([{ login: "alice", opinion: "approved" }]);
+		expect(a.holders.map((h) => [h.login, h.kind])).toEqual([["ann", "merge"]]);
+	});
+	it("a comment after a dismissed review reads as that comment", () => {
+		const a = foldAttention(
+			facts({
+				requestEvents: [{ who: "alice", by: "ann", at: t(1) }],
+				reviews: [
+					{ login: "alice", state: "DISMISSED", at: t(2) },
+					{ login: "alice", state: "COMMENTED", at: t(3) },
+				],
+			}),
+		);
+		expect(a.reviewers).toEqual([{ login: "alice", opinion: "commented" }]);
 	});
 	it("logins match case-insensitively", () => {
 		const pr = facts({
@@ -370,8 +493,9 @@ describe("foldAttention: rules", () => {
 			author: "ann",
 			requestEvents: [{ who: "zed", by: "ann", at: t(1) }],
 		});
-		(gone.attention.nodes[0] as Record<string, unknown>).requestedReviewer =
-			null;
+		(
+			gone.attentionRequests.nodes[0] as Record<string, unknown>
+		).requestedReviewer = null;
 		const goneFacts = mapPrNode("acme", "api", gone);
 		if (!goneFacts) throw new Error("no facts");
 		expect(holders(goneFacts)).toEqual([["ann", "request-review"]]);
