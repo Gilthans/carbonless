@@ -962,27 +962,25 @@ describe("AgentHost with a session joined through MCP", () => {
 			});
 
 			it("review reads the attention set and the threads together, not one after the other (CAR-47)", async () => {
-				let threadsStarted!: () => void;
-				const started = new Promise<void>((r) => {
-					threadsStarted = r;
-				});
+				let threadsBegun = false;
 				githubExtra = {
 					threadsAt: async () => {
-						threadsStarted();
+						threadsBegun = true;
 						return { threads: [], at: "2026-11-23T00:00:00Z" };
 					},
 				};
 				await rebuild();
 				const token = await approve();
-				let sawThreads = false;
 				const r = await host.sessionReview(token, true, true, {
+					// Waits for the threads' read to begin: read one after the
+					// other, it never does, and the set comes back an error.
 					attention: async (owner, repo, number) => {
-						// Serial reads would reach this before the threads' read
-						// starts: the fallback only ends that case.
-						sawThreads = await Promise.race([
-							started.then(() => true),
-							new Promise<boolean>((r) => setTimeout(() => r(false), 2000)),
-						]);
+						await vi.waitFor(
+							() => {
+								if (!threadsBegun) throw new Error("threads not begun");
+							},
+							{ timeout: 5000 },
+						);
 						return {
 							holders: [
 								{
@@ -999,7 +997,7 @@ describe("AgentHost with a session joined through MCP", () => {
 						};
 					},
 				});
-				expect(sawThreads).toBe(true);
+				expect(r.attentionError).toBeUndefined();
 				expect(r.attention).toEqual([
 					{
 						login: "rev",

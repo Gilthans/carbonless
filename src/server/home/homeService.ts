@@ -790,7 +790,7 @@ export class HomeService {
 				out.set(slug, foldAttention(known.facts));
 			} else if (memo) {
 				out.set(slug, foldAttention(memo.facts));
-			} else if (flight) {
+			} else if (flight !== undefined) {
 				waits.set(slug, flight);
 			} else stale.set(slug, id);
 		}
