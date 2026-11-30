@@ -75,7 +75,8 @@ export function mountSetup(root: HTMLElement): void {
 		confirm.hidden = pending === null;
 		done.hidden = true;
 		if (pending) {
-			question.textContent = `Connect to crb at ${new URL(pending.origin).host}?`;
+			// The whole origin, as connect.html asks: http and https read differently.
+			question.textContent = `Connect to crb at ${pending.origin}?`;
 		}
 	});
 	el("cancel").addEventListener("click", () => {

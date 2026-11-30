@@ -81,9 +81,15 @@ describe("setup page", () => {
 		paste("https://host.example:4747/r/01H?key=abc");
 		expect(byId("confirm").hidden).toBe(false);
 		expect(byId("question").textContent).toBe(
-			"Connect to crb at host.example:4747?",
+			"Connect to crb at https://host.example:4747?",
 		);
 		expect(chromeFake.store.crb).toBeUndefined();
+		// http and https read differently: the scheme is asked too.
+		paste("http://host.example:4747/r/01H?key=abc");
+		expect(byId("question").textContent).toBe(
+			"Connect to crb at http://host.example:4747?",
+		);
+		paste("https://host.example:4747/r/01H?key=abc");
 
 		byId("connect").click();
 		await vi.waitFor(() =>
