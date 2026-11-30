@@ -1,7 +1,11 @@
+import type { Snapshot } from "../../shared/types.js";
 import { Activity, runIn } from "../activity.js";
+import { buildSnapshot } from "../diff/snapshot.js";
 import { inBackground, runGit } from "../git.js";
 import { tracer } from "../trace.js";
-import { isSlug, newEvent, parseEventLines } from "./events.js";
+import { conversionPatchsets, convertLegacy, parseLine } from "./convert.js";
+import { type CrbEvent, isSlug, newEvent, parseEventLines } from "./events.js";
+import { isLegacyMark } from "./fold.js";
 import { RefConflictError, RefStore } from "./refStore.js";
 
 /*
@@ -107,10 +111,23 @@ async function compactNow(
 	const result: CompactResult = { compacted: [], skipped: [] };
 	try {
 		for (const { ref, tip, parents } of await eventRefs(store, reviewId)) {
-			if (parents === 0) continue;
+			const progress = ref.endsWith("/progress");
+			// A single commit has nothing to compact, unless it is a progress
+			// ref still holding old-format marks to convert (CAR-373).
+			if (parents === 0 && !progress) continue;
 			const author = EVENT_REF.exec(ref)?.[1] ?? actor;
+			const convert = progress
+				? (lines: string[]) => convertRef(store, ref, lines, author)
+				: undefined;
 			try {
-				const done = await compactRef(store, ref, tip, author, options);
+				const done = await compactRef(
+					store,
+					ref,
+					tip,
+					author,
+					options,
+					convert,
+				);
 				if (done) result.compacted.push(done);
 			} catch (error) {
 				result.skipped.push({
@@ -206,15 +223,25 @@ async function compactRef(
 	firstTip: string,
 	author: string,
 	options: CompactOptions,
+	convert?: (lines: string[]) => Promise<string[] | null>,
 ): Promise<CompactedRef | null> {
 	let tip: string | null = firstTip;
 	for (let attempt = 1; ; attempt++) {
-		const { commits, lines, compactedRoot } = await historyOf(store, tip);
+		const history = await historyOf(store, tip);
+		const { commits, compactedRoot } = history;
+		// Old-format marks become line marks when the result folds the same
+		// (convert.ts); else the lines stay as they are.
+		const converted =
+			convert && history.lines.some(isLegacyLine)
+				? await convert(history.lines)
+				: null;
+		const lines = converted ?? history.lines;
 		// Already one commit (another compaction won the race): done.
-		if (commits <= 1) return null;
-		// Compacted before, and too little on top yet to be worth a copy.
+		if (commits <= 1 && !converted) return null;
+		// Compacted before, and too little on top yet to be worth a copy,
+		// unless it still holds old-format marks to convert (once).
 		const after = options.recompactAfter ?? RECOMPACT_AFTER;
-		if (compactedRoot && commits - 1 < after) return null;
+		if (compactedRoot && commits - 1 < after && !converted) return null;
 		const marker = newEvent(
 			"compacted",
 			author,
@@ -242,6 +269,46 @@ async function compactRef(
 			if (!tip) return null;
 		}
 	}
+}
+
+/** An event line a crb before CAR-373 wrote: a mark by cluster key. */
+function isLegacyLine(line: string): boolean {
+	const event = parseLine(line);
+	return event !== null && isLegacyMark(event);
+}
+
+/**
+ * A progress ref's lines with its old-format marks converted (convertLegacy),
+ * each patch set's snapshot built from its pins (else its record); null
+ * when a snapshot can't be built or the conversion doesn't fold the same.
+ */
+async function convertRef(
+	store: RefStore,
+	ref: string,
+	lines: string[],
+	author: string,
+): Promise<string[] | null> {
+	const events = lines.map(parseLine).filter((e): e is CrbEvent => e !== null);
+	const reviewer = ref.slice(0, -"/progress".length);
+	const snapshots = new Map<string, Snapshot>();
+	try {
+		for (const record of conversionPatchsets(events)) {
+			const [head, base] = await Promise.all([
+				store.tip(`${reviewer}/patchsets/${record.number}`),
+				store.tip(`${reviewer}/patchsets/${record.number}-base`),
+			]);
+			const snapshot = await buildSnapshot(
+				store.repo,
+				base ?? record.mergeBase,
+				head ?? record.head,
+			);
+			if (snapshot.revision !== record.revision) return null;
+			snapshots.set(snapshot.revision, snapshot);
+		}
+	} catch {
+		return null;
+	}
+	return convertLegacy(lines, snapshots, author);
 }
 
 type RunCompaction = (
