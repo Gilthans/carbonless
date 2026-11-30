@@ -17,14 +17,15 @@ const set = (next: boolean) => {
 /** onClick handlers: take no argument. */
 export const openReviewDrawer = (): void => set(true);
 export const closeReviewDrawer = (): void => set(false);
-export const toggleReviewDrawer = (): void => set(!open);
 
-const subscribe = (l: () => void) => {
+/** Calls `l` whenever the drawer opens or closes (the glossary gives way to it). */
+export const subscribeReviewDrawer = (l: () => void): (() => void) => {
 	listeners.add(l);
 	return () => {
 		listeners.delete(l);
 	};
 };
+const subscribe = subscribeReviewDrawer;
 const getOpen = () => open;
 
 /** Whether the drawer is open now (outside React). */

@@ -1,8 +1,23 @@
-import type { LineRanges } from "../../shared/lineRanges";
+import { covers, type LineRanges, union } from "../../shared/lineRanges";
 import { sinceMarkKey, sinceOnlyState } from "../../shared/pieces";
 import type { ClusterState, SinceMark, StateChange } from "../../shared/types";
 
-type Cluster = { key: string; state: ClusterState };
+type Cluster = { key: string; state: ClusterState; lines?: number };
+
+/**
+ * A cluster's state once `change` applies: a mark of part of it that
+ * covers every line (kept by lines for its carried ones, CAR-333) is done.
+ */
+function stateAfter(c: Cluster, change: StateChange | undefined): ClusterState {
+	if (!change) return c.state;
+	if (change.reviewedLines === undefined && change.crossedLines === undefined) {
+		return change.state;
+	}
+	const marked = union(change.reviewedLines ?? [], change.crossedLines ?? []);
+	return c.lines !== undefined && covers(marked, c.lines)
+		? "reviewed"
+		: "unreviewed";
+}
 
 /**
  * The since view's pieces of one file that no cluster owns (gone,
@@ -45,8 +60,8 @@ export function finishes(
 	only?: SinceOnly,
 ): boolean {
 	if (!fileLeft(clusters, only)) return false;
-	const next = new Map(changes.map((c) => [c.key, c.state]));
-	if (clusters.some((c) => (next.get(c.key) ?? c.state) === "unreviewed")) {
+	const next = new Map(changes.map((c) => [c.key, c]));
+	if (clusters.some((c) => stateAfter(c, next.get(c.key)) === "unreviewed")) {
 		return false;
 	}
 	if (only === undefined) return true;

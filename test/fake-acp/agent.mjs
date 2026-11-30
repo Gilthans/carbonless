@@ -5,7 +5,12 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, closeSync, readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
-import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
+import {
+	agent,
+	methods,
+	ndJsonStream,
+	RequestError,
+} from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
 	getDefaultEnvironment,
@@ -38,6 +43,11 @@ log({
 		env: Object.keys(process.env).sort(),
 	},
 });
+
+if (s.stderr) process.stderr.write(s.stderr);
+if (s.stderrEnv) {
+	process.stderr.write(`${s.stderrEnv}=${process.env[s.stderrEnv] ?? ""}\n`);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
@@ -83,6 +93,23 @@ function split(text, n) {
 
 const cancelled = new Set();
 let calls = 0;
+/** Turns ended so far (commandsLater's count). */
+let turnsEnded = 0;
+
+/** An available_commands_update, sent after the current message is out. */
+function sendCommands(cx, sessionId, availableCommands) {
+	setTimeout(() => {
+		void cx.client
+			.notify(methods.client.session.update, {
+				sessionId,
+				update: {
+					sessionUpdate: "available_commands_update",
+					availableCommands,
+				},
+			})
+			.catch(() => {});
+	}, 0);
+}
 
 /** The `crb` MCP server session/new gave (null: none, the old text-answer mode). */
 let crbServer = null;
@@ -256,19 +283,23 @@ async function mcpTurn(cx, sessionId, prompt) {
 		const args = attachArgs(text);
 		if (args) {
 			const r = await tool("attach", { name, ...args });
-			if (r.value.state === "approved") token = r.value.token;
+			if (r.value.state === "approved") {
+				token = r.value.token;
+				if (cfg.skills) await tool("skills", { token, skills: cfg.skills });
+			}
 		}
 	}
 	if (!token) return { stopReason: "end_turn" };
-	for (const t of cfg.tools ?? []) await tool(t, { token });
-	let crashed = false;
+	for (const t of cfg.tools ?? []) {
+		if (typeof t === "string") await tool(t, { token });
+		else await tool(t.name, { token, ...(t.args ?? {}) });
+	}
 	for (;;) {
 		if (cfg.next === false) break;
 		if (stopped()) return { stopReason: "cancelled" };
 		const q = await tool("next", { token });
 		if (q.error || q.value.none) break;
-		if (s.crashOnPrompt && !crashed) {
-			crashed = true;
+		if (s.crashOnPrompt) {
 			process.stdout.write("", () => process.exit(70));
 			return new Promise(() => {});
 		}
@@ -341,56 +372,22 @@ agent({ name })
 	})
 	.onRequest(methods.agent.session.new, async (cx) => {
 		log({ method: "session/new", params: cx.params });
+		// The agent's own words as the JSON-RPC error's message (as an auth failure answers).
+		if (s.sessionNewError) throw new RequestError(-32000, s.sessionNewError);
 		crbServer =
 			(cx.params.mcpServers ?? []).find((m) => m.name === "crb") ?? null;
-		return { sessionId: `fake-${process.pid}` };
+		const sessionId = `fake-${process.pid}`;
+		if (s.commands) sendCommands(cx, sessionId, s.commands);
+		return { sessionId };
 	})
 	.onRequest(methods.agent.session.prompt, async (cx) => {
-		const { sessionId, prompt } = cx.params;
-		log({ method: "session/prompt", params: cx.params });
-		cancelled.delete(sessionId);
-		const stopped = () => cancelled.has(sessionId);
-		const update = (u) =>
-			cx.client.notify(methods.client.session.update, { sessionId, update: u });
-		if (crbServer) return mcpTurn(cx, sessionId, prompt);
-		await permissions(cx, update, sessionId);
-		const answer = answerFor(latestText(prompt));
-		// A command the agent runs in its cwd before answering (e.g. a checkout).
-		if (answer.run?.length) {
-			execFileSync(answer.run[0], answer.run.slice(1), { stdio: "ignore" });
+		const result = await turn(cx);
+		turnsEnded++;
+		const later = s.commandsLater;
+		if (later && later.afterPrompt === turnsEnded) {
+			sendCommands(cx, cx.params.sessionId, later.commands);
 		}
-		const [first = "", ...rest] = split(answer.text, answer.chunks);
-		await update({
-			sessionUpdate: "agent_message_chunk",
-			content: { type: "text", text: first },
-		});
-		if (s.lingerOnPrompt) {
-			// Its stdout closes, the process lives on (until killed).
-			process.stdout.write("", () => {
-				process.stdout.on("error", () => {});
-				closeSync(1);
-				setInterval(() => {}, 1000);
-			});
-			return new Promise(() => {});
-		}
-		if (s.crashOnPrompt) {
-			// Flushed first: the client sees the chunk, then the exit.
-			process.stdout.write("", () => process.exit(70));
-			return new Promise(() => {});
-		}
-		await hold("prompt", stopped);
-		for (const piece of rest) {
-			if (stopped()) break;
-			await update({
-				sessionUpdate: "agent_message_chunk",
-				content: { type: "text", text: piece },
-			});
-		}
-		if (stopped()) return { stopReason: "cancelled" };
-		if (answer.stop === "error") {
-			throw new Error(answer.error ?? "fake agent: error");
-		}
-		return { stopReason: answer.stop ?? "end_turn" };
+		return result;
 	})
 	.onNotification(methods.agent.session.cancel, async (cx) => {
 		log({ method: "session/cancel", params: cx.params });
@@ -399,3 +396,52 @@ agent({ name })
 	.connect(
 		ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)),
 	);
+
+/** One session/prompt: its answer, from the scenario. */
+async function turn(cx) {
+	const { sessionId, prompt } = cx.params;
+	log({ method: "session/prompt", params: cx.params });
+	cancelled.delete(sessionId);
+	const stopped = () => cancelled.has(sessionId);
+	const update = (u) =>
+		cx.client.notify(methods.client.session.update, { sessionId, update: u });
+	if (crbServer) return mcpTurn(cx, sessionId, prompt);
+	await permissions(cx, update, sessionId);
+	const answer = answerFor(latestText(prompt));
+	// A command the agent runs in its cwd before answering (e.g. a checkout).
+	if (answer.run?.length) {
+		execFileSync(answer.run[0], answer.run.slice(1), { stdio: "ignore" });
+	}
+	const [first = "", ...rest] = split(answer.text, answer.chunks);
+	await update({
+		sessionUpdate: "agent_message_chunk",
+		content: { type: "text", text: first },
+	});
+	if (s.lingerOnPrompt) {
+		// Its stdout closes, the process lives on (until killed).
+		process.stdout.write("", () => {
+			process.stdout.on("error", () => {});
+			closeSync(1);
+			setInterval(() => {}, 1000);
+		});
+		return new Promise(() => {});
+	}
+	if (s.crashOnPrompt) {
+		// Flushed first: the client sees the chunk, then the exit.
+		process.stdout.write("", () => process.exit(70));
+		return new Promise(() => {});
+	}
+	await hold("prompt", stopped);
+	for (const piece of rest) {
+		if (stopped()) break;
+		await update({
+			sessionUpdate: "agent_message_chunk",
+			content: { type: "text", text: piece },
+		});
+	}
+	if (stopped()) return { stopReason: "cancelled" };
+	if (answer.stop === "error") {
+		throw new Error(answer.error ?? "fake agent: error");
+	}
+	return { stopReason: answer.stop ?? "end_turn" };
+}

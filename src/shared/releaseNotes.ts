@@ -25,7 +25,7 @@ export type NoteKind = (typeof NOTE_KINDS)[number];
 /** A note's text: at most this many characters (a sanity bound, not a style limit). */
 export const MAX_NOTE_CHARS = 600;
 /** A `none` reason: at most this many characters. */
-export const MAX_NONE_WHY_CHARS = 120;
+const MAX_NONE_WHY_CHARS = 120;
 /** `crbReleaseNotes` keeps at most this many versions, newest first. */
 export const MAX_SHIPPED_VERSIONS = 10;
 /** ... and at most this many bytes of JSON (oldest versions dropped first). */
@@ -159,19 +159,55 @@ export function noneWhyProblems(why: string): string[] {
 	return problems;
 }
 
+// Abbreviations whose dot ends no sentence, even before a capital.
+const ABBREVIATION = /(?:^|[^\p{L}.])(?:e\.g|i\.e|vs|etc|approx|cf)\.$/iu;
+
 /**
- * A note's first sentence: the summary shown before Show more. Ends at
- * the first `.`, `!` or `?` followed by a space or the end, outside
- * `code` spans; the whole text when there is none.
+ * A note's summary (its first sentence) and its details (the rest): the
+ * first `.`, `!` or `?` followed by a space, outside `code`, where what
+ * follows starts with neither a lowercase letter nor a digit and the dot
+ * doesn't end an abbreviation ("e.g. j and k", "vs. 0.4.0", "etc. Then").
+ * `rest` is empty for a note of one sentence. What's new shows the
+ * summary and the details on expand; the changelog and the GitHub release
+ * put the details in a collapsed block under the summary (CAR-350).
  */
+export function splitNote(text: string): { first: string; rest: string } {
+	let inCode = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (c === "`") inCode = !inCode;
+		else if (
+			!inCode &&
+			(c === "." || c === "!" || c === "?") &&
+			/\s/.test(text[i + 1] ?? "")
+		) {
+			const rest = text.slice(i + 1).trim();
+			if (!rest || /^[\p{Ll}\d]/u.test(rest)) continue;
+			if (c === "." && ABBREVIATION.test(text.slice(0, i + 1))) continue;
+			return { first: text.slice(0, i + 1), rest };
+		}
+	}
+	return { first: text, rest: "" };
+}
+
+/** A note's first sentence: the summary shown before its details. */
 export function noteSummary(text: string): string {
-	const prose = withoutCode(text) ?? text;
-	const m = /[.!?](?=\s|$)/.exec(prose);
-	return m ? text.slice(0, m.index + 1) : text;
+	return splitNote(text).first;
+}
+
+/** A summary over this many characters gets a warning (never a failure). */
+const SUMMARY_WARN_CHARS = 80;
+
+/** A warning when the note's summary is long (null: it isn't). */
+export function longSummaryWarning(text: string): string | null {
+	const n = [...noteSummary(text)].length;
+	return n > SUMMARY_WARN_CHARS
+		? `the summary (first sentence) is ${n} characters, over ${SUMMARY_WARN_CHARS}: What's new shows it; put details after the first sentence`
+		: null;
 }
 
 /** The rank of a kind in a list of notes: new, improved, fixed. */
-export function kindRank(kind: NoteKind): number {
+function kindRank(kind: NoteKind): number {
 	return NOTE_KINDS.indexOf(kind);
 }
 
@@ -211,7 +247,7 @@ function prsProblem(v: unknown): string | null {
 }
 
 /** Why `v` isn't a valid note (null: it is). */
-export function releaseNoteProblem(v: unknown): string | null {
+function releaseNoteProblem(v: unknown): string | null {
 	if (!isRecord(v)) return "isn't an object";
 	if (typeof v.id !== "string" || !NOTE_ID.test(v.id))
 		return "id isn't CAR-N or #N";

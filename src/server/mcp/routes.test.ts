@@ -19,8 +19,11 @@ import {
 	COMMENT_OPENED,
 	COMMENT_POSTS,
 	COMMENT_WHICH,
+	GLOSSARY_INSTRUCTION,
 	JOINED_PREAMBLE,
+	OPEN_SUGGEST_RESOLVE,
 	REVIEW_PREAMBLE,
+	SUGGEST_RESOLVE,
 } from "../../shared/agent";
 import type { ReviewView } from "../../shared/types";
 import { buildApp } from "../app";
@@ -163,13 +166,19 @@ describe("/mcp", () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
 			"attach",
+			"define",
 			"detach",
+			"diff",
+			"file",
+			"forget",
+			"glossary",
 			"next",
 			"open",
 			"progress",
 			"reply",
 			"review",
 			"reviews",
+			"skills",
 			"threads",
 		]);
 		for (const t of tools) expect(t.description).toEqual(expect.any(String));
@@ -186,8 +195,23 @@ describe("/mcp", () => {
 		expect(desc("reply")).toContain(COMMENT_WHICH);
 		expect(desc("open")).not.toContain(COMMENT_WHICH);
 		expect(desc("open")).toContain(COMMENT_OPENED);
+		// open on a GitHub thread may suggest resolving it, as reply may (CAR-265).
+		expect(desc("open")).toContain(OPEN_SUGGEST_RESOLVE);
+		expect(OPEN_SUGGEST_RESOLVE).toContain(SUGGEST_RESOLVE);
+		// Judged at the question's comparison (progress's head), never
+		// review's newest head: a fix only in a later push never suggests.
+		expect(desc("open")).toMatch(
+			/resolved at the head `progress` gives .*not `review`'s newest head\), never for a fix that exists only in a later commit/,
+		);
 		const fake = `${id}.${"A".repeat(43)}`;
-		for (const name of ["next", "threads", "review", "progress", "detach"]) {
+		for (const name of [
+			"next",
+			"threads",
+			"review",
+			"progress",
+			"detach",
+			"glossary",
+		]) {
 			const r = await call(client, name, { token: fake });
 			expect(r, name).toMatchObject({
 				error: true,
@@ -541,6 +565,14 @@ describe("/mcp", () => {
 						{ author: "rev", body: "Fix this" },
 						{ author: "octo-author", body: "Done" },
 					],
+					atHead: {
+						kind: "placed",
+						path: "a.txt",
+						side: "RIGHT",
+						startSide: "RIGHT",
+						startLine: 2,
+						line: 2,
+					},
 				},
 			]);
 		});
@@ -870,7 +902,7 @@ describe("/mcp", () => {
 
 		it("the default comparison's reviewed and unreviewed lines, as the page's coverage counts them; calling it writes nothing", async () => {
 			const before = await view();
-			let v = await mark(before, [
+			await mark(before, [
 				{ key: keyOf(before, "a.txt", 2), state: "reviewed" },
 				// Part of a cluster: its added line only (index 1 of del + add).
 				{
@@ -879,7 +911,7 @@ describe("/mcp", () => {
 					reviewedLines: [[1, 2]],
 				},
 			]);
-			v = await view();
+			const v = await view();
 			await askReview();
 			const client = await connect();
 			const a = await join(client);
@@ -1162,6 +1194,203 @@ describe("/mcp", () => {
 		});
 	});
 
+	describe("glossary", () => {
+		const MISSING = "01k9e6m2q8x4v7c3n5b0h1j2zz";
+		type Entry = {
+			id: string;
+			term: string;
+			synonyms: string[];
+			definition: string;
+			by: string;
+		};
+		const entries = async (client: Client, token: string) => {
+			const r = await call(client, "glossary", { token });
+			expect(r.error, JSON.stringify(r.value)).toBe(false);
+			return r.value.entries as Entry[];
+		};
+
+		it("define, then glossary returns it by the agent; the page reads it too", async () => {
+			const client = await connect();
+			const { token, instructions } = await join(client);
+			expect(instructions).toContain(GLOSSARY_INSTRUCTION);
+			expect(await entries(client, token)).toEqual([]);
+			const d = await call(client, "define", {
+				token,
+				term: "EnrichmentWorker",
+				synonyms: ["enricher"],
+				definition: "Attaches Roles to raw Entities.",
+			});
+			expect(d.error, JSON.stringify(d.value)).toBe(false);
+			expect(d.value).toMatchObject({
+				term: "EnrichmentWorker",
+				synonyms: ["enricher"],
+				by: "ai",
+			});
+			expect(await entries(client, token)).toEqual([d.value]);
+			// The page's read, and the agent named on the stored event.
+			const page = (await api("/glossary")).json();
+			expect(page.entries).toEqual([d.value]);
+			const repo = ((await registry.get(id)) as unknown as { repo: string })
+				.repo;
+			const git = (...args: string[]) =>
+				execFileSync("git", args, {
+					cwd: repo,
+					encoding: "utf8",
+					env: testGitEnv(),
+				}).trim();
+			const [ref = ""] = git(
+				"for-each-ref",
+				"--format=%(refname)",
+				`refs/crb/reviews/${id}/reviewers/*/glossary`,
+			).split("\n");
+			expect(ref).toMatch(/\/glossary$/);
+			const stored = git("log", "-1", "--format=%B", ref)
+				.split("\n")
+				.filter((l) => l.startsWith("{"))
+				.map((l) => JSON.parse(l));
+			expect(stored).toEqual([
+				expect.objectContaining({
+					type: "glossary-defined",
+					by: "ai",
+					agent: {
+						name: "carbonless · main",
+						version: "Claude Code 2.1",
+						via: "mcp",
+						machine: "devbox",
+					},
+				}),
+			]);
+			expect((await status()).glossaryRev).toBe(page.revision);
+			// synonyms are optional.
+			const bare = await call(client, "define", {
+				token,
+				term: "Shard",
+				definition: "A piece of the tenant set.",
+			});
+			expect(bare.value).toMatchObject({ synonyms: [], by: "ai" });
+		});
+
+		it("an agent define of the reviewer's entry makes it the agent's", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const mine = (
+				await api("/glossary", "POST", {
+					term: "Role",
+					synonyms: [],
+					definition: "Mine.",
+					clientId: "g1",
+				})
+			).json() as Entry;
+			expect(mine.by).toBe("human");
+			const d = await call(client, "define", {
+				token,
+				id: mine.id,
+				term: "Role",
+				definition: "Fixed by the agent.",
+			});
+			expect(d.value).toMatchObject({ id: mine.id, by: "ai" });
+		});
+
+		it("a limit is refused with glossary-limit, naming it and the length sent", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const d = await call(client, "define", {
+				token,
+				term: "Role",
+				definition: "d".repeat(2001),
+			});
+			expect(d).toMatchObject({
+				error: true,
+				value: {
+					error: "glossary-limit",
+					message: "definition is 2001 characters; the limit is 2000",
+				},
+			});
+			expect(await entries(client, token)).toEqual([]);
+		});
+
+		it("forget removes an entry; define with its id brings it back", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const d = (
+				await call(client, "define", {
+					token,
+					term: "Backfill",
+					synonyms: ["backfiller"],
+					definition: "Fills old rows.",
+				})
+			).value as Entry;
+			const f = await call(client, "forget", { token, id: d.id });
+			expect(f).toEqual({ error: false, value: { deleted: d.id } });
+			expect(await entries(client, token)).toEqual([]);
+			const back = await call(client, "define", {
+				token,
+				id: d.id,
+				term: "Backfill",
+				synonyms: ["backfiller"],
+				definition: "Fills old rows.",
+			});
+			expect(back.value).toEqual(d);
+			expect(await entries(client, token)).toEqual([d]);
+		});
+
+		it("an unknown id is unknown-entry; a bad one invalid", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			for (const [name, args] of [
+				["forget", { id: MISSING }],
+				["define", { id: MISSING, term: "Role", definition: "" }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r, name).toMatchObject({
+					error: true,
+					value: { error: "unknown-entry" },
+				});
+			}
+			const bad = await call(client, "forget", { token, id: "nope" });
+			expect(bad.value.error).toBe("unknown-entry");
+		});
+
+		it("an --as-of review has no buddy to join: its glossary tools refuse every token", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: {
+							commits: [
+								{
+									commit: {
+										oid: pr.head(),
+										committedDate: "2026-01-01T00:00:00Z",
+									},
+								},
+							],
+						},
+					},
+				},
+			});
+			const past = await registry.open({
+				pr: pr.arg,
+				asOf: "2099-01-01T00:00:00Z",
+			});
+			const client = await connect();
+			const asked = await call(client, "attach", {
+				review: `http://${host}/r/${past.id}`,
+				name: "x",
+			});
+			expect(asked.value.error).toBe("no-agent");
+			const token = `${past.id}.${"A".repeat(43)}`;
+			for (const [name, args] of [
+				["glossary", {}],
+				["define", { term: "Role", definition: "" }],
+				["forget", { id: MISSING }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r.value.error, name).toBe("unknown-token");
+			}
+		});
+	});
+
 	it("a review question goes through next and reply over MCP", async () => {
 		const res = await api("/agent/threads", "POST", {
 			clientId: "r1",
@@ -1274,6 +1503,91 @@ describe("/mcp", () => {
 		// The token works like a joined session's.
 		const t = await call(right, "threads", { token: ok.value.token });
 		expect(t.error).toBe(false);
+	});
+
+	it("skills stores an invited session's list (CAR-251)", async () => {
+		const client = await connect();
+		const a = await join(client);
+		expect((await status()).skills).toEqual({ state: "pending" });
+		const r = await call(client, "skills", {
+			token: a.token,
+			skills: [
+				{ name: "rereview", description: "d" },
+				{ name: "/compact", description: "a built-in" },
+				{ name: "<b>x</b>", description: "markup" },
+			],
+		});
+		expect(r).toEqual({ error: false, value: { ok: true, count: 1 } });
+		const listed = (await status()).skills;
+		expect(listed).toEqual({
+			state: "listed",
+			rev: expect.any(String),
+			count: 1,
+		});
+		// The list is its own read, by the page once `/` is typed.
+		const read = await api("/agent/skills");
+		expect(read.statusCode, read.body).toBe(200);
+		expect(read.json()).toEqual({
+			state: "listed",
+			rev: (listed as { rev: string }).rev,
+			skills: [{ name: "rereview", description: "d" }],
+		});
+		// Asked by its revision: the list while current, else 409.
+		const rev = (listed as { rev: string }).rev;
+		expect(
+			(await api(`/agent/skills?rev=${encodeURIComponent(rev)}`)).json(),
+		).toMatchObject({ rev, skills: [{ name: "rereview" }] });
+		expect((await api("/agent/skills?rev=other")).statusCode).toBe(409);
+		// The list replaces the last one, under a new revision.
+		await call(client, "skills", { token: a.token, skills: [] });
+		const empty = (await status()).skills;
+		expect(empty).toMatchObject({ state: "listed", count: 0 });
+		expect((empty as { rev: string }).rev).not.toBe(
+			(listed as { rev: string }).rev,
+		);
+		expect((await api("/agent/skills")).json()).toMatchObject({
+			skills: [],
+		});
+		// Gone with the session.
+		await call(client, "detach", { token: a.token });
+		expect((await status()).skills).toBeUndefined();
+		expect((await api("/agent/skills")).json()).toEqual({
+			state: "unreported",
+		});
+		expect(
+			(await api(`/agent/skills?rev=${encodeURIComponent(rev)}`)).statusCode,
+		).toBe(409);
+	});
+
+	it("skills needs a valid token", async () => {
+		const client = await connect();
+		const fake = `${id}.${"A".repeat(43)}`;
+		const r = await call(client, "skills", {
+			token: fake,
+			skills: [{ name: "rereview", description: "d" }],
+		});
+		expect(r).toMatchObject({ error: true, value: { error: "unknown-token" } });
+		expect((await status()).skills).toBeUndefined();
+	});
+
+	it("attach tells an invited agent to report its skills, never a spawned one (its list comes over ACP)", async () => {
+		const client = await connect();
+		const a = await join(client);
+		expect(a.instructions).toContain("call skills once");
+		const agent = registry.peek(id)?.agent;
+		if (!agent) throw new Error("no agent");
+		const secret = "S".repeat(43);
+		const { request } = agent.join.admit(
+			{ name: "fake-acp", machine: "devbox", harness: "1.0.0" },
+			secret,
+		);
+		const spawned = await connectWith({ "X-Crb-Spawn": secret });
+		const ok = await call(spawned, "attach", {
+			review: link(),
+			name: "fake-acp",
+			request,
+		});
+		expect(ok.value.instructions).not.toMatch(/skills/);
 	});
 
 	it("a reviewer's message while the session answers still waits after its reply (Review focus 4)", async () => {

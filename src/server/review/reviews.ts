@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { ulid } from "ulid";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import { changeFor, fitRanges, sinceMarkKey } from "../../shared/pieces.js";
@@ -10,7 +10,11 @@ import type {
 	Snapshot,
 	StateChange,
 } from "../../shared/types.js";
+import { readBlob, readRef } from "../catFile.js";
+import { clonePathIn } from "../clone.js";
 import { runGit } from "../git.js";
+import { type CompactResult, compactReview } from "./compact.js";
+import { clusterView } from "./coverage.js";
 import {
 	type CarriedEvent,
 	type ClusterStateEvent,
@@ -23,7 +27,8 @@ import {
 	type ReviewCreatedEvent,
 	type ShapeCode,
 } from "./events.js";
-import { foldProgress, type ProgressState } from "./fold.js";
+import { foldProgress, type ProgressState, type StateEntry } from "./fold.js";
+import { pruneOlderThan, STAMP_MAX_AGE_MS } from "./refStamp.js";
 import { RefConflictError, RefStore } from "./refStore.js";
 import { splitCarries } from "./splitCarry.js";
 
@@ -185,7 +190,7 @@ const reviewerRef = (id: string, slug: string) =>
 const progressRef = (id: string, slug: string) =>
 	`${reviewerRef(id, slug)}/progress`;
 /** The refs pinning patch set `n`'s head and merge base (storage doc, "Ref layout"). */
-export const patchsetRefs = (reviewer: string, n: number) => ({
+const patchsetRefs = (reviewer: string, n: number) => ({
 	head: `${reviewer}/patchsets/${n}`,
 	base: `${reviewer}/patchsets/${n}-base`,
 });
@@ -253,6 +258,14 @@ export class ReviewService {
 			if (winner) return winner;
 			throw error;
 		}
+	}
+
+	/**
+	 * Compacts the review's event refs (its PR is merged or closed): see
+	 * compact.ts and docs/review-data-storage.md, "Compaction".
+	 */
+	compact(reviewId: string, actor: string): Promise<CompactResult> {
+		return compactReview(this.store, reviewId, actor);
 	}
 
 	async getProgress(reviewId: string, slug: string): Promise<ProgressState> {
@@ -427,10 +440,31 @@ export class ReviewService {
 			const cluster = clusterOf.get(key) as Cluster;
 			const parted =
 				change.reviewedLines !== undefined || change.crossedLines !== undefined;
-			// A whole mark when one covers every line, or none is marked.
+			return {
+				cluster,
+				change,
+				parted,
+				payload: {
+					patchset: snapshot.revision,
+					cluster: key,
+					path,
+					...(trimmed && !parted ? { reason: trimmed } : {}),
+				},
+			};
+		});
+		/**
+		 * A change as stored: a mark of part of the cluster is a whole mark
+		 * when one covers every line, or none is marked, unless lines the
+		 * engine carried into it (as the stored marks hold it now) stay
+		 * carried (CAR-333): then it stays by lines.
+		 */
+		const normalOf = (
+			{ cluster, change, parted }: (typeof payloads)[number],
+			states: ReadonlyMap<string, StateEntry> | undefined,
+		) => {
 			const normal = parted
 				? changeFor(
-						cluster,
+						clusterView(cluster, states?.get(cluster.key)),
 						change.reviewedLines ?? [],
 						change.crossedLines ?? [],
 					)
@@ -442,18 +476,8 @@ export class ReviewService {
 							crossed: normal.crossedLines ?? [],
 						}
 					: null;
-			return {
-				cluster,
-				lines,
-				payload: {
-					patchset: snapshot.revision,
-					cluster: key,
-					path,
-					state: normal.state,
-					...(trimmed && !parted ? { reason: trimmed } : {}),
-				},
-			};
-		});
+			return { state: normal.state, lines };
+		};
 
 		const ref = progressRef(reviewId, slug);
 		let progress = foldProgress(await this.store.readEvents(ref));
@@ -496,18 +520,22 @@ export class ReviewService {
 		// take writes and the stamps must follow the new tip's events. A mark
 		// never lands silently on a patch set that became read-only (CAR-229).
 		await this.store.appendBuilt(ref, slug, (current) => {
-			checkWritable(foldProgress(current), snapshot);
+			const folded = foldProgress(current);
+			checkWritable(folded, snapshot);
+			const states = folded.statesByRevision.get(snapshot.revision);
 			const stamp = stamper(current);
 			// Every change of the call in one commit: a reader (a reload, another
 			// tab) sees all of them or none, never a reset half done (CAR-215).
 			const events: CrbEvent[] = [];
 			const parts: SummaryPart[] = [];
-			for (const { cluster, lines, payload } of payloads) {
+			for (const part of payloads) {
+				const { cluster, payload } = part;
+				const { state, lines } = normalOf(part, states);
 				if (lines === null) {
 					const event: ClusterStateEvent = newEvent(
 						"cluster-state",
 						slug,
-						payload,
+						{ ...payload, state },
 						"human",
 						stamp(),
 					);
@@ -738,9 +766,7 @@ export class ReviewService {
 	async #readLookup(ref: string): Promise<string | null> {
 		const oid = await this.store.tip(ref);
 		if (!oid) return null;
-		const id = (
-			await runGit(this.store.repo, ["cat-file", "blob", oid])
-		).trim();
+		const id = (await readBlob(this.store.repo, oid)).toString("utf8").trim();
 		if (!REVIEW_ID.test(id)) {
 			throw new Error(`Lookup ref ${ref} doesn't hold a review id`);
 		}
@@ -845,10 +871,26 @@ export interface StoredReview {
 
 const META = /^refs\/crb\/reviews\/([0-9a-hjkmnp-tv-z]{26})\/meta$/;
 
+/**
+ * The meta ref's review-created event: the earliest by (ts, id) when a merge
+ * of two copies holds more than one, so every reader picks the same one
+ * whatever order it read the commits in.
+ */
+export function reviewCreated(
+	events: readonly CrbEvent[],
+): ReviewCreatedEvent | undefined {
+	let first: ReviewCreatedEvent | undefined;
+	for (const e of events) {
+		if (e.type !== "review-created") continue;
+		if (!first || e.ts < first.ts || (e.ts === first.ts && e.id < first.id)) {
+			first = e;
+		}
+	}
+	return first;
+}
+
 function storedReview(id: string, events: CrbEvent[]): StoredReview | null {
-	const created = events.find(
-		(e): e is ReviewCreatedEvent => e.type === "review-created",
-	);
+	const created = reviewCreated(events);
 	if (!created) return null;
 	const { asOf, head } = created.details ?? {};
 	return {
@@ -898,16 +940,106 @@ export function listReviews(repoDir: string): Promise<StoredReview[]> {
 	return readMetas(repoDir, "refs/crb/reviews/*/meta");
 }
 
+/** `<cacheRoot>/review-clones/<id>`: which clone holds the review (a hint); null for no review id. */
+function hintFile(cacheRoot: string, id: string): string | null {
+	const dir = resolve(cacheRoot, "review-clones");
+	const file = resolve(dir, id);
+	return REVIEW_ID.test(id) && file.startsWith(dir + sep) ? file : null;
+}
+
+/** `<cacheRoot>/repos/<owner>/<repo>.git` (clone.ts's rules), or null for names that aren't a clone's. */
+function cloneDir(
+	cacheRoot: string,
+	owner: string,
+	repo: string,
+): string | null {
+	try {
+		return clonePathIn(resolve(cacheRoot, "repos"), owner, repo);
+	} catch {
+		return null;
+	}
+}
+
+/** Hints untouched this long are dropped (a review's next lookup scans once). */
+const HINT_MAX_AGE_MS = STAMP_MAX_AGE_MS;
+let hintsPruned = false;
+
 /**
- * The review `id` and the clone that holds it, searched among the cache's
- * clones (`<cacheRoot>/repos/<owner>/<repo>.git`): how a server that never
- * opened it (a restart, a bookmark) finds it. Null when none has it.
+ * Notes that clone `<owner>/<repo>` holds review `id`, so findReviewById
+ * finds it with no scan of every clone (CAR-326). A file crb owns, outside
+ * git; only a hint: the review is still read from the clone's refs, through
+ * git. Never fails.
+ */
+export async function rememberReviewClone(
+	cacheRoot: string,
+	id: string,
+	owner: string,
+	repo: string,
+): Promise<void> {
+	const name = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+	const file = hintFile(cacheRoot, id);
+	if (!file || !cloneDir(cacheRoot, owner, repo)) return;
+	if (!hintsPruned) {
+		hintsPruned = true;
+		void pruneOlderThan(join(cacheRoot, "review-clones"), HINT_MAX_AGE_MS);
+	}
+	try {
+		const known = await readFile(file, "utf8").catch(() => null);
+		if (known === name) return;
+		await mkdir(join(cacheRoot, "review-clones"), { recursive: true });
+		const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+		await writeFile(tmp, name);
+		await rename(tmp, file);
+	} catch {
+		// Only a hint: the next lookup scans.
+	}
+}
+
+/**
+ * The review `id` in the clone its hint names, its meta ref read through
+ * the clone's shared `git cat-file` (no process of its own); null when the
+ * hint is missing, odd or wrong.
+ */
+async function findByHint(
+	cacheRoot: string,
+	id: string,
+): Promise<{ repoDir: string; review: StoredReview } | null> {
+	const file = hintFile(cacheRoot, id);
+	if (!file) return null;
+	const name = (await readFile(file, "utf8").catch(() => "")).trim();
+	const [owner = "", repo = "", ...rest] = name.split("/");
+	const repoDir = rest.length === 0 ? cloneDir(cacheRoot, owner, repo) : null;
+	if (!repoDir) return null;
+	try {
+		const tip = await readRef(repoDir, `refs/crb/reviews/${id}/meta`);
+		if (!tip || tip.type !== "commit") return null;
+		const text = tip.content.toString("utf8");
+		const body = text.indexOf("\n\n");
+		const review =
+			storedReview(id, parseEventLines(body < 0 ? "" : text.slice(body + 2))) ??
+			storedReview(
+				id,
+				await new RefStore(repoDir).readEvents(`refs/crb/reviews/${id}/meta`),
+			);
+		return review ? { repoDir, review } : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The review `id` and the clone that holds it: the clone its hint names
+ * (rememberReviewClone), else searched among the cache's clones
+ * (`<cacheRoot>/repos/<owner>/<repo>.git`, a git each): how a server that
+ * never opened it (a restart, a bookmark) finds it. Null when none has it.
  */
 export async function findReviewById(
 	cacheRoot: string,
 	id: string,
 ): Promise<{ repoDir: string; review: StoredReview } | null> {
 	if (!REVIEW_ID.test(id)) return null;
+	const hinted = await findByHint(cacheRoot, id);
+	if (hinted) return hinted;
 	const repos = join(cacheRoot, "repos");
 	const dirs = async (dir: string) =>
 		(await readdir(dir, { withFileTypes: true }).catch(() => []))
@@ -925,5 +1057,14 @@ export async function findReviewById(
 			return review ? { repoDir, review } : null;
 		}),
 	);
-	return hits.find((h) => h !== null) ?? null;
+	const hit = hits.find((h) => h !== null) ?? null;
+	if (hit) {
+		await rememberReviewClone(
+			cacheRoot,
+			id,
+			basename(dirname(hit.repoDir)),
+			basename(hit.repoDir).replace(/\.git$/, ""),
+		);
+	}
+	return hit;
 }

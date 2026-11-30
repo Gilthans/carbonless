@@ -31,10 +31,17 @@ import {
 } from "../api";
 import { formatArgs } from "../args";
 import { closeReviewDrawer, openReviewDrawer } from "../drawerStore";
-import { BUTTON, CloseButton, ErrorLine, Footer, SECTION } from "./parts";
+import {
+	BUTTON,
+	CloseButton,
+	ErrorLine,
+	Footer,
+	SECTION,
+	StderrDetails,
+} from "./parts";
 
 /** Stop current's tooltip for a joined session: carbonless can't interrupt its turn. */
-export const STOP_IN_SESSION = "Stop it in the session";
+const STOP_IN_SESSION = "Stop it in the session";
 
 /** The state pill: its words, colour and whether it spins. */
 function pillOf(status: AgentStatus): {
@@ -250,6 +257,9 @@ export function StatusView(props: { status: AgentStatus; onClose(): void }) {
 						</dl>
 					</div>
 					{why && <ErrorLine testId="agent-error">{why}</ErrorLine>}
+					{failed && why && status.stderr && (
+						<StderrDetails text={status.stderr} />
+					)}
 				</section>
 				<Activity status={status} onClose={onClose} />
 			</div>

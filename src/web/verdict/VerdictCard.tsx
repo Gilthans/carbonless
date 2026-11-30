@@ -48,6 +48,7 @@ import { useThreadWriter, useThreadWrites } from "../threads/threadWrites";
 import { safeHref } from "../ui";
 import { ignoreWhitespace } from "../viewSettings";
 import { isViewer } from "./blockers";
+import { useKeptSlot } from "./keptSlot";
 import { verdictCommitOf } from "./verdictCommit";
 import { useVerdictDraft, verdictDraftFor } from "./verdictDraft";
 
@@ -70,7 +71,7 @@ const OPINION_NAME = {
  * The viewer's approval or change request standing on GitHub (Comment
  * withdraws it): the verdict read's, else the Overview's opinion.
  */
-export function standingOpinion(
+function standingOpinion(
 	facts: VerdictFacts | undefined,
 	overview: PrOverview,
 ): keyof typeof OPINION_NAME | null {
@@ -250,6 +251,29 @@ export function nothingToReread(changes: VerdictSince["changes"]): boolean {
 	);
 }
 
+/**
+ * The since line's counts as the reviewer reads them: with "Ignore
+ * whitespace" on, every one without the whitespace-only clusters (the
+ * server's withoutWhitespaceOnly, absent when the same), so the line's
+ * numbers all come from the same choice.
+ */
+export function sinceCounts(c: SinceDone, ignoreWs: boolean): SinceDone {
+	const { withoutWhitespaceOnly: without, ...counts } = c;
+	return ignoreWs && without ? { ...counts, ...without } : counts;
+}
+
+/**
+ * What changed since the verdict as the card shows it, the line and the
+ * Approve button alike: done counts picked by the switch (sinceCounts),
+ * pending and failed as they are.
+ */
+function shownChanges(
+	changes: VerdictSince["changes"],
+	ignoreWs: boolean,
+): VerdictSince["changes"] {
+	return changes.status === "done" ? sinceCounts(changes, ignoreWs) : changes;
+}
+
 /** "3 commits · 2 files · 1 reworked, 1 new cluster" (and "· 1 gone"). */
 export function sinceLine(c: SinceDone): string {
 	const parts = [plural(c.commits, "commit")];
@@ -318,7 +342,7 @@ function SinceVerdict(props: {
 	counted: Counted | null;
 }) {
 	const { since, review } = props;
-	const { changes } = since;
+	const changes = shownChanges(since.changes, ignoreWhitespace.use());
 	if (changes.status === "pending") return <SincePending />;
 	if (changes.status === "failed") {
 		return (
@@ -410,7 +434,15 @@ function useSinceFollowsHead(
 	const client = useQueryClient();
 	const key = sinceHeadKey(session);
 	const under = facts ? verdictHeadKey(client) : undefined;
-	const stale = under !== undefined && under !== key;
+	// Your verdict on the head itself, nothing since it on screen: so the
+	// server says too, whatever the patch set's number (a first verdict
+	// starts PS1, CAR-309). Asked again all the same, never pending: no
+	// "Comparing" between "Sending" and live, no row pushing the buttons.
+	const onHead =
+		facts?.since === null &&
+		session.head !== null &&
+		facts.yourVerdict?.commitId === session.head.oid;
+	const stale = under !== undefined && under !== key && !onHead;
 	// Again for each answer that lands under an old key (the head moved
 	// while it was asked).
 	useEffect(() => {
@@ -449,6 +481,7 @@ export function VerdictCard(props: {
 }) {
 	const { overview, session, place } = props;
 	const reviewId = useReviewId();
+	const ignoreWs = ignoreWhitespace.use();
 	const client = useQueryClient();
 	const writer = useThreadWriter();
 	const writes = useThreadWrites();
@@ -512,10 +545,12 @@ export function VerdictCard(props: {
 	// compared with (the latest patch set's, or the PR's head past it,
 	// which the verdict then starts); else on the snapshot's, as before.
 	const commit = verdictCommitOf(props.facts, session);
+	// "Approve again" exactly when the since line says nothing to re-read:
+	// the same counts, picked by the same switch (CAR-266).
 	const again =
 		since !== null &&
 		since.state === "APPROVED" &&
-		nothingToReread(since.changes);
+		nothingToReread(shownChanges(since.changes, ignoreWs));
 	// The verdict goes on an older commit than the PR's head (no since
 	// line: the snapshot's); or, with one, the PR's head moved back onto an
 	// earlier patch set's (S6): that is still the head, said as such.
@@ -533,6 +568,12 @@ export function VerdictCard(props: {
 		!since &&
 		session.snapshotHead !== "" &&
 		session.snapshotHead !== session.currentHead;
+	// Gone on its own (a mark starts a patch set): its room stays a while,
+	// unless a "Comparing" row or the since line took its place.
+	const olderSlot = useKeptSlot<HTMLParagraphElement>(
+		older,
+		!off && !stale && !since,
+	);
 	const early = () => performance.now() < (props.ignoreClicksUntil ?? 0);
 	const press = (event: VerdictEvent) => {
 		if (early() || reasonOf(event)) return;
@@ -654,12 +695,20 @@ export function VerdictCard(props: {
 			)}
 			{older && (
 				<p
+					ref={olderSlot.ref}
 					data-testid="verdict-older"
 					className="flex items-center gap-1.5 text-sm text-warn"
 				>
 					<InfoIcon size={16} aria-hidden />
 					On {commit.slice(0, 7)}, an older commit
 				</p>
+			)}
+			{!older && olderSlot.kept !== null && (
+				<div
+					aria-hidden
+					data-testid="verdict-older-kept"
+					style={{ height: olderSlot.kept }}
+				/>
 			)}
 			{movedBack !== null && (
 				<p

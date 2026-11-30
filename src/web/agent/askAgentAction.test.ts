@@ -40,10 +40,11 @@ afterEach(() => {
 });
 
 describe("Ask agent", () => {
-	it("is registered after Comment", () => {
+	it("is registered after Comment, before Glossary", () => {
 		expect(selectionActions().map((a) => a.id)).toEqual([
 			"comment",
 			"ask-agent",
+			"glossary",
 		]);
 		expect(ASK_AGENT_ACTION.shortcut).toBe("a");
 		expect(ASK_AGENT_ACTION.label).toBe("Ask agent");

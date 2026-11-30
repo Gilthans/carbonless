@@ -17,6 +17,12 @@ export interface AcpScenario {
 	agent: { name: string; version: string };
 	/** Print to stderr and exit 1 instead of answering initialize. */
 	initializeError?: string;
+	/** session/new fails with this JSON-RPC error message (code -32000): crb's protocol error. */
+	sessionNewError?: string;
+	/** Writes `NAME=<value>` of this env variable to stderr at start (a leaky agent, CAR-59). */
+	stderrEnv?: string;
+	/** Written to stderr as is at start (a crash's log, CAR-143). */
+	stderr?: string;
 	/**
 	 * Answers to prompts: the first whose `match` is a substring of the
 	 * latest message's text, else the last; by default one "ok". `chunks`
@@ -52,6 +58,13 @@ export interface AcpScenario {
 	 * `initialize` holds the handshake (the status stays `starting`).
 	 */
 	hold?: AcpHoldOp[];
+	/**
+	 * An available_commands_update sent right after the session/new
+	 * response, before any turn (CAR-251).
+	 */
+	commands?: AcpCommand[];
+	/** An available_commands_update sent between turns, after turn `afterPrompt` (1-based) ends. */
+	commandsLater?: { afterPrompt: number; commands: AcpCommand[] };
 	/** Advertise `mcpCapabilities.http` at initialize (default true): else crb gives a stdio server. */
 	mcpHttp?: boolean;
 	/**
@@ -70,18 +83,26 @@ export interface AcpScenario {
 	mcp?: {
 		attach?: boolean;
 		replies?: "answer" | "none";
-		tools?: string[];
+		/** A tool by name (called with the token alone), or with its arguments. */
+		tools?: (string | { name: string; args?: Record<string, unknown> })[];
 		detach?: boolean;
 		strayReply?: string;
 		/** false: attaches but never calls next (an agent that ignores crb). */
 		next?: boolean;
+		/** With a token: call crb's `skills` tool with this list right after attach (CAR-251). */
+		skills?: unknown[];
 		/** Report each crb tool call as a tool_call update first, as Claude Code does (`mcp__crb__<tool>`). */
 		report?: boolean;
 	};
 }
 
+/** One ACP available command, as an agent advertises it (any shape, for hostile lists). */
+type AcpCommand =
+	| { name: string; description: string; input?: { hint: string } }
+	| Record<string, unknown>;
+
 /** One `open` call of the fake agent (AcpScenario.answers[].open). */
-export interface AcpOpenStep {
+interface AcpOpenStep {
 	text: string;
 	key?: string;
 	code?: {
@@ -110,6 +131,17 @@ export function releaseAcp(path: string, op: AcpHoldOp): void {
 	writeFileAtomic(path, JSON.stringify(s, null, "\t"));
 }
 
+/**
+ * Holds `op` calls again after a release(). The fake reads whether to wait
+ * at all from the scenario it started with: only an agent that started
+ * with `op` in `hold` waits for it again.
+ */
+export function holdAcp(path: string, op: AcpHoldOp): void {
+	const s = JSON.parse(readFileSync(path, "utf8")) as AcpScenario;
+	if (!s.hold?.includes(op)) s.hold = [...(s.hold ?? []), op];
+	writeFileAtomic(path, JSON.stringify(s, null, "\t"));
+}
+
 /** One line of CRB_FAKE_ACP_LOG: a request the fake got, or a permission answer it was given. */
 export interface AcpLogEntry {
 	/** The fake process that logged it. */
@@ -120,10 +152,17 @@ export interface AcpLogEntry {
 	response?: unknown;
 }
 
-/** The log at `path` (CRB_FAKE_ACP_LOG), oldest first; [] before anything was logged. */
+/**
+ * The log at `path` (CRB_FAKE_ACP_LOG), oldest first; [] before anything was
+ * logged. Only whole lines: a read while the fake's append is under way can
+ * see part of its line (one write() isn't atomic to a reader; CAR-305), and
+ * that entry isn't logged until its newline is.
+ */
 export function acpLog(path: string): AcpLogEntry[] {
 	if (!existsSync(path)) return [];
-	return readFileSync(path, "utf8")
+	const text = readFileSync(path, "utf8");
+	return text
+		.slice(0, text.lastIndexOf("\n") + 1)
 		.split("\n")
 		.filter(Boolean)
 		.map((line) => JSON.parse(line) as AcpLogEntry);

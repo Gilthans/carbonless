@@ -25,6 +25,10 @@ import type {
 	SinceMark,
 } from "../../shared/types";
 import { agentThreadsQuery } from "../agent/api";
+import {
+	openAgentComposer,
+	resetAgentComposers,
+} from "../agent/askAgentAction";
 import { AgentPlacingProvider } from "../agent/placeable";
 import { reviewQuery, sessionQuery } from "../api";
 import {
@@ -32,6 +36,7 @@ import {
 	resetShowInvisibles,
 	setShowInvisibles,
 } from "../code/Invisibles";
+import { openComposer, resetComposers } from "../threads/newThreads";
 import { ignoreWhitespace, sideBySide } from "../viewSettings";
 import { contextRanges } from "./contextRanges";
 import type { DiffFind, DiffThreads } from "./DiffBody";
@@ -44,6 +49,7 @@ import { threadFocus } from "./threadFocus";
 import type { Placements } from "./threadPlacement";
 import type { Unit } from "./unit";
 import { stateSyncFor, useReviewView } from "./useSetStates";
+import { viewBarOver } from "./viewBar";
 
 /**
  * A diff line's code by its whole text: a pair's word marks split its text
@@ -169,10 +175,15 @@ type Extra = {
 	/** The since view: the compared patch set, and the file's pieces. */
 	since?: number;
 	sincePieces?: readonly SincePiece[];
+	/** The since view's answer: its interdiff. */
+	sinceInterdiff?: "available" | "unavailable";
 	/** The PR's review threads. */
 	threads?: DiffThreads;
 	/** The engine's answer for the file (its chips; the since view's kinds). */
 	sinceInfo?: FileSince;
+	/** The engine's answer still on its way, or failed. */
+	sincePending?: boolean;
+	sinceFailed?: boolean;
 	/** The find's view of the file's diff (a step bumps its stepSeq). */
 	find?: DiffFind;
 	/** A thread link landing in the file. */
@@ -203,9 +214,12 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						pathFind={extra.pathFind}
 						since={extra.since}
 						sincePieces={extra.sincePieces}
+						sinceInterdiff={extra.sinceInterdiff}
 						sinceMarks={data?.sinceMarks}
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
+						sincePending={extra.sincePending}
+						sinceFailed={extra.sinceFailed}
 						find={extra.find}
 						landing={extra.landing}
 					/>
@@ -575,7 +589,7 @@ describe("FileDiff", () => {
 					() => ({ status: 200, body: view(f) }),
 					hunks,
 					"clusters",
-					{ since: 1, sincePieces: [gonePiece] },
+					{ since: 1, sincePieces: [gonePiece, ownPiece] },
 				);
 				await act(async () => {
 					queryClient.setQueryData(reviewQuery().queryKey, {
@@ -591,6 +605,34 @@ describe("FileDiff", () => {
 				);
 			},
 		);
+
+		it("✓ marks only the lines its pieces show: a cluster's lines no piece shows stay as they are (owner, 2026-11-29; CAR-333)", async () => {
+			// k2 (2 lines) shows only its line 0; k3 no line at all.
+			const f = file([cluster("k2"), cluster("k3")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{
+					since: 1,
+					sincePieces: [gonePiece, { ...ownPiece, owns: [[0, 1]] }],
+				},
+			);
+			await user.click(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "unreviewed", reviewedLines: [[0, 1]] },
+					{
+						key: "since:1:src/a.ts",
+						state: "reviewed",
+						sinceMark: goneMark("reviewed"),
+					},
+				]),
+			);
+		});
 
 		it("✓ on an open file whose clusters are done finishes it by its pieces left, and moves on (CAR-159)", async () => {
 			const f = file([cluster("k1", { state: "reviewed" })]);
@@ -617,6 +659,83 @@ describe("FileDiff", () => {
 					},
 				]),
 			);
+		});
+
+		it("without an interdiff (S4c: every line shown as new, nothing line-carried), ✓ marks the clusters whole and finishes the file (CAR-333)", async () => {
+			const f = file([cluster("k2")]);
+			const onFinished = vi.fn();
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{
+					since: 1,
+					sincePieces: [],
+					sinceInterdiff: "unavailable",
+					onFinished,
+				},
+			);
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			await screen.findAllByText(codeLine("new five"));
+			await user.click(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			);
+			expect(onFinished).toHaveBeenCalledTimes(1);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "reviewed" },
+				]),
+			);
+		});
+
+		it("while the answer is on its way, ✓ and ⊘ wait, spinning in place; once in, they mark (CAR-333)", async () => {
+			const f = file([cluster("k2")]);
+			const { posts, user, update } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ since: 1, sincePending: true },
+			);
+			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
+				const b = screen.getByRole("button", { name });
+				expect(b).toBeDisabled();
+				expect(b).toHaveAttribute("aria-busy", "true");
+				expect(b).toHaveAccessibleDescription("Loading the comparison");
+				// Never the empty state while it waits.
+				expect(b).not.toHaveAccessibleDescription(
+					"The rest is in the full diff",
+				);
+			}
+			update({
+				sincePending: false,
+				sinceInterdiff: "available",
+				sincePieces: [ownPiece],
+			});
+			const b = screen.getByRole("button", { name: "Mark remaining reviewed" });
+			expect(b).toBeEnabled();
+			expect(b).not.toHaveAttribute("aria-busy");
+			await user.click(b);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "reviewed" },
+				]),
+			);
+		});
+
+		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and say where the rest is (CAR-333)", async () => {
+			const f = file([cluster("k3")]);
+			setup(f, () => ({ status: 200, body: view(f) }), hunks, "clusters", {
+				since: 1,
+				sinceInterdiff: "available",
+				sincePieces: [],
+			});
+			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
+				const b = screen.getByRole("button", { name });
+				expect(b).toBeDisabled();
+				expect(b).toHaveAccessibleDescription("The rest is in the full diff");
+			}
 		});
 
 		it("once the pieces are marked too, the reset takes back clusters and pieces of its kind", async () => {
@@ -1843,6 +1962,42 @@ describe("FileDiff", () => {
 		await waitFor(() => expect(posts()).toHaveLength(1));
 	});
 
+	it("a Rendered Markdown file: marks wait a moment after its document arrives late", async () => {
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const unchanged = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5)
+			.map((n) => ctx(n, n));
+		const doc = heldJson();
+		const { posts, user } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? doc.response
+					: { status: 200, body: view(md) },
+			hunks,
+			"clusters",
+			{ ignoreMarksUntil: 1000 + UNDO_ARM_MS },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(shown()).toBe("markdown");
+		// The page's wait is over before the document is in.
+		tick(2 * UNDO_ARM_MS);
+		doc.release(unchanged);
+		const box = await screen.findByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		// It showed up under the pointer just now: not marked.
+		await user.click(box);
+		expect(posts()).toHaveLength(0);
+		expect(box).not.toBeChecked();
+		tick();
+		await user.click(box);
+		await waitFor(() => expect(posts()).toHaveLength(1));
+	});
+
 	it("can't reset a file that isn't finished: it marks the rest", () => {
 		setup(file([cluster("k1", { state: "reviewed" }), cluster("k2")]));
 		expect(
@@ -2935,6 +3090,48 @@ describe("FileDiff: the renderer seam", () => {
 		expect(rendererPicks.get("img/logo.png")).toBe("image");
 	});
 
+	it("Image: the toolbar pins over the file's rows under the picture too (CAR-345)", async () => {
+		const { user } = setup(png(), undefined, binaryHunks);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const row = await screen.findByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		const bar = screen
+			.getByTestId("image-view")
+			.querySelector<HTMLElement>("[data-view-bar]");
+		expect(bar).not.toBeNull();
+		// What the bar pins over (its parent) holds the row: the bar stays
+		// pinned over it, and scroll targets there land below the bar.
+		expect(viewBarOver(row)).toBe(bar);
+	});
+
+	it("Image to Binary and back keeps the rows under the picture: a thread opened there stays open (CAR-345)", async () => {
+		const head = "h".repeat(40);
+		const t = {
+			...svgLineThread(head, "F1", "file"),
+			path: "img/logo.png",
+		} as DiffThreads["threads"][number];
+		const { user } = setup(png(), undefined, binaryHunks, "clusters", {
+			threads: { readId: "r", snapshotHead: head, threads: [t] },
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const bubble = () =>
+			screen.getByRole("button", { name: /^1 comment on this file/ });
+		await waitFor(() => expect(bubble()).toBeInTheDocument());
+		await user.click(bubble());
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+		const opened = bubble();
+		await pick(user, "Binary");
+		expect(shown()).toBe("binary");
+		// The same rows: the thread is still open, its bubble the same node.
+		expect(bubble()).toBe(opened);
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+		await pick(user, "Slider");
+		expect(shown()).toBe("image");
+		expect(bubble()).toBe(opened);
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+	});
+
 	it("picking Binary on a PNG renders today's binary rows and persists per path", async () => {
 		const { user, paths, posts } = setup(png(), undefined, binaryHunks);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -3030,6 +3227,61 @@ describe("FileDiff: the renderer seam", () => {
 		expect(hunkReads(paths)).toEqual([]);
 	});
 
+	it("a Rendered Markdown file: a line thread shows under its block, one on no line stays in the file bubble, never dropped", async () => {
+		const head = "h".repeat(40);
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const on = (id: string, side: "LEFT" | "RIGHT", line: number) => {
+			const t = svgLineThread(head, id);
+			return {
+				...t,
+				path: "README.md",
+				line,
+				anchor: {
+					...(t.anchor as NonNullable<typeof t.anchor>),
+					path: "README.md",
+					side,
+					line,
+					startSide: side,
+					startLine: line,
+				},
+			} as typeof t;
+		};
+		const unchanged = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5)
+			.map((n) => ctx(n, n));
+		const { user } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? { status: 200, body: unchanged }
+					: { status: 200, body: view(md) },
+			hunks,
+			"clusters",
+			{
+				threads: {
+					readId: "r",
+					snapshotHead: head,
+					threads: [on("T1", "RIGHT", 5), on("T2", "LEFT", 999)],
+				},
+			},
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const doc = await screen.findByTestId("md-doc");
+		expect(
+			within(doc).getByRole("button", { name: "1 comment on this block" }),
+		).toBeInTheDocument();
+		// The line no row is: in the file's bubble, flagged.
+		expect(
+			screen.getByRole("button", {
+				name: /^1 comment on this file.*line not in this diff/,
+			}),
+		).toBeInTheDocument();
+		expect(within(doc).getAllByTestId("thread-bubble")).toHaveLength(1);
+	});
+
 	it("since view, lines hidden: an SVG with nothing left to read says so, never an empty table", async () => {
 		const svg = file(
 			[
@@ -3051,6 +3303,145 @@ describe("FileDiff: the renderer seam", () => {
 			"Nothing to read since PS1",
 		);
 		expect(hunkReads(paths)).toEqual([]);
+	});
+
+	it("since view, lines hidden: a file-level piece (an SVG's mode put back) shows its row and box from the answer, with no hunks read (CAR-343)", async () => {
+		const svg = file(
+			[
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			],
+			{ path: "img/icon.svg" },
+		);
+		const mode: SincePiece = {
+			hunk: -1,
+			line: 0,
+			owns: null,
+			old: [],
+			new: [],
+			kind: "reverted",
+			file: "Mode changed 100755 → 100644",
+		};
+		const { user, paths } = setup(svg, undefined, undefined, "clusters", {
+			since: 1,
+			sincePieces: [mode],
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const row = await screen.findByTestId("since-file-level");
+		expect(row).toHaveTextContent("Mode changed 100755 → 100644");
+		expect(
+			within(row).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).not.toBeChecked();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(hunkReads(paths)).toEqual([]);
+	});
+
+	it("since view, lines hidden: while the answer is pending a spinner holds the notes' place, never Nothing to read; the file-level row comes with the answer (CAR-343)", async () => {
+		const svg = file(
+			[
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			],
+			{ path: "img/icon.svg" },
+		);
+		const mode: SincePiece = {
+			hunk: -1,
+			line: 0,
+			owns: null,
+			old: [],
+			new: [],
+			kind: "reverted",
+			file: "Mode changed 100755 → 100644",
+		};
+		const { user, update, paths } = setup(
+			svg,
+			undefined,
+			undefined,
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const loading = await screen.findByTestId("since-notes-loading");
+		expect(loading).toHaveAttribute("aria-busy", "true");
+		expect(
+			within(loading).getByRole("status", { name: "Computing what changed" }),
+		).toBeInTheDocument();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(screen.queryByTestId("since-file-level")).toBeNull();
+		update({ sincePending: false, sincePieces: [mode] });
+		expect(await screen.findByTestId("since-file-level")).toHaveTextContent(
+			"Mode changed 100755 → 100644",
+		);
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(hunkReads(paths)).toEqual([]);
+	});
+
+	it("since view, Text with hunks: no spinner slot while the answer is pending, so its arrival moves nothing (CAR-343)", async () => {
+		// The slot is what would take space and then give it back (jsdom
+		// lays nothing out: its absence is what keeps the height).
+		const { user, update } = setup(
+			file([cluster("k1")]),
+			undefined,
+			hunks,
+			"clusters",
+			{
+				since: 1,
+				sincePending: true,
+			},
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findAllByTestId("diff-line")).not.toHaveLength(0);
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		update({ sincePending: false });
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+	});
+
+	it("since view, Text with no hunk since: while the answer is pending a spinner, never Nothing to read (CAR-343)", async () => {
+		const { user } = setup(
+			file([
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			]),
+			undefined,
+			{ newLineCount: 3, hunks: [] },
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findByTestId("since-notes-loading")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+	});
+
+	it("since view, lines hidden: a failed answer never reads as Nothing to read (CAR-343)", async () => {
+		const svg = file(
+			[
+				cluster("k1", {
+					state: "reviewed",
+					carried: { from: 1, rule: "exact" },
+				}),
+			],
+			{ path: "img/icon.svg" },
+		);
+		const { user } = setup(svg, undefined, undefined, "clusters", {
+			since: 1,
+			sinceFailed: true,
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findByTestId("image-stage")).toBeInTheDocument();
+		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
 	});
 
 	it("since view, lines hidden: no lines note, and the header still counts the unshown clusters and pieces", async () => {
@@ -3338,6 +3729,268 @@ describe("FileDiff: review in the image view", () => {
 		// A later step switches again.
 		update({ find: stepped(5, 2) });
 		expect(shown()).toBe("text");
+	});
+
+	it("a Rendered Markdown file: a step into it (opened by the step) onto a link's URL shows Text once; Rendered picked again stays; a later step switches again", async () => {
+		const LINK = "see [docs](https://example.com/guide)";
+		const linked: FileHunks = {
+			...hunks,
+			hunks: hunks.hunks.map((h) => ({
+				...h,
+				lines: h.lines.map((l) =>
+					l.kind === "add" ? { ...l, text: LINK } : l,
+				),
+			})),
+		};
+		const unchanged = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5)
+			.map((n) => ctx(n, n));
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const onUrl = (stepSeq: number): DiffFind => {
+			const from = LINK.indexOf("example");
+			return {
+				marksOf: (side, n) =>
+					side === "RIGHT" && n === 5
+						? [{ from, to: from + 7, current: true }]
+						: [],
+				current: { old: false, line: 5 },
+				shown: true,
+				stepSeq,
+			};
+		};
+		Element.prototype.scrollIntoView = vi.fn();
+		const { user, update } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? { status: 200, body: unchanged }
+					: { status: 200, body: view(md) },
+			linked,
+		);
+		// The page steps into the closed file and opens it at once.
+		update({ find: onUrl(1) });
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await waitFor(() => expect(shown()).toBe("text"));
+		expect(rendererPicks.get("README.md")).toBeUndefined();
+		// Rendered again: that step is spent, it stays.
+		await pick(user, "Rendered");
+		expect(await screen.findByTestId("md-doc")).toBeInTheDocument();
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		expect(shown()).toBe("markdown");
+		// A later step onto the URL: Text again.
+		update({ find: onUrl(2) });
+		await waitFor(() => expect(shown()).toBe("text"));
+	});
+
+	it("a Rendered Markdown file: an agent thread on a line shows under its block only, never also in the header", async () => {
+		const head = "h".repeat(40);
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const unchanged = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5)
+			.map((n) => ctx(n, n));
+		const { user, queryClient } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? { status: 200, body: unchanged }
+					: { status: 200, body: view(md) },
+			hunks,
+			"clusters",
+			{ threads: { readId: "r", snapshotHead: head, threads: [] } },
+		);
+		await act(async () => {
+			queryClient.setQueryData(sessionQuery.queryKey, {
+				snapshotHead: head,
+			} as SessionInfo);
+			queryClient.setQueryData(agentThreadsQuery.queryKey, {
+				threads: [
+					{
+						id: "A5",
+						anchor: {
+							subject: "line",
+							path: "README.md",
+							commit: head,
+							side: "RIGHT",
+							line: 5,
+							startSide: "RIGHT",
+							startLine: 5,
+						},
+						openedBy: "human",
+						at: "2026-11-07T10:00:00Z",
+						messages: [
+							{
+								id: "m1",
+								by: "human",
+								at: "2026-11-07T10:00:00Z",
+								text: "Why?",
+							},
+						],
+						resolved: false,
+						waiting: false,
+						unread: false,
+					},
+				],
+			});
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const doc = await screen.findByTestId("md-doc");
+		await within(doc).findByTestId("agent-bubble");
+		expect(screen.getAllByTestId("agent-bubble")).toHaveLength(1);
+	});
+
+	it("Rendered falling back to Text by itself marks its button, said in its description", async () => {
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		// A document with a line missing: Rendered can't show it whole.
+		const holey = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5 && n !== 30)
+			.map((n) => ctx(n, n));
+		const { user } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? { status: 200, body: holey }
+					: { status: 200, body: view(md) },
+			hunks,
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await waitFor(() => expect(shown()).toBe("text"));
+		const rendered = () =>
+			within(viewSwitch() as HTMLElement).getByRole("button", {
+				name: "Rendered",
+			});
+		expect(rendered()).toHaveAccessibleDescription("Couldn't render this file");
+		expect(screen.getByTestId("view-warn")).toBeInTheDocument();
+		// Rendered again: it tries, and says so again.
+		await pick(user, "Rendered");
+		await waitFor(() => expect(shown()).toBe("text"));
+		expect(screen.getByTestId("view-warn")).toBeInTheDocument();
+	});
+
+	it("Text picked by hand on a Markdown file shows no fallback mark", async () => {
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const unchanged = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5)
+			.map((n) => ctx(n, n));
+		const { user } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? { status: 200, body: unchanged }
+					: { status: 200, body: view(md) },
+			hunks,
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await screen.findByTestId("md-doc");
+		await pick(user, "Text");
+		expect(shown()).toBe("text");
+		expect(screen.queryByTestId("view-warn")).toBeNull();
+	});
+
+	describe("a Rendered Markdown file's line comments and questions being written", () => {
+		const head = "h".repeat(40);
+		const span = {
+			path: "README.md",
+			commit: head,
+			subject: "line" as const,
+			startSide: "RIGHT" as const,
+			startLine: 5,
+			side: "RIGHT" as const,
+			line: 5,
+		};
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const unchanged = Array.from({ length: 50 }, (_, i) => i + 1)
+			.filter((n) => n !== 5)
+			.map((n) => ctx(n, n));
+		afterEach(() => {
+			resetComposers();
+			resetAgentComposers();
+		});
+		const open = (context: Result) => {
+			openComposer(span);
+			openAgentComposer(span);
+			return setup(
+				md,
+				(url) =>
+					url.pathname === "/api/files/0/context"
+						? context
+						: { status: 200, body: view(md) },
+				hunks,
+				"clusters",
+				{ threads: { readId: "r", snapshotHead: head, threads: [] } },
+			);
+		};
+
+		it("show once each, under their block", async () => {
+			const { user } = open({ status: 200, body: unchanged });
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			const doc = await screen.findByTestId("md-doc");
+			expect(screen.getAllByTestId("new-thread")).toHaveLength(1);
+			expect(screen.getAllByTestId("agent-composer")).toHaveLength(1);
+			expect(within(doc).getByTestId("new-thread")).toBeInTheDocument();
+			expect(within(doc).getByTestId("agent-composer")).toBeInTheDocument();
+		});
+
+		it("the document can't be read: they show beside its error, once each, never nowhere", async () => {
+			const { user } = open({ status: 500, body: { error: "boom" } });
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			await screen.findByRole("alert", undefined, { timeout: 5000 });
+			expect(screen.queryByTestId("md-doc")).toBeNull();
+			expect(screen.getAllByTestId("new-thread")).toHaveLength(1);
+			expect(screen.getAllByTestId("agent-composer")).toHaveLength(1);
+		});
+	});
+
+	it("a Rendered Markdown file whose document can't be read: its line threads stay in the file bubble", async () => {
+		const head = "h".repeat(40);
+		const md = file([cluster("k1")], {
+			path: "README.md",
+			markdownBlocks: true,
+		});
+		const t = svgLineThread(head);
+		const thread = {
+			...t,
+			path: "README.md",
+			anchor: {
+				...(t.anchor as NonNullable<typeof t.anchor>),
+				path: "README.md",
+			},
+		} as typeof t;
+		const { user } = setup(
+			md,
+			(url) =>
+				url.pathname === "/api/files/0/context"
+					? { status: 500, body: { error: "boom" } }
+					: { status: 200, body: view(md) },
+			hunks,
+			"clusters",
+			{ threads: { readId: "r", snapshotHead: head, threads: [thread] } },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(
+			await screen.findByRole(
+				"button",
+				{ name: /^1 comment on this file.*line not in this diff/ },
+				{ timeout: 5000 },
+			),
+		).toBeInTheDocument();
 	});
 
 	it("a thread link to an SVG line in Image view shows it as Text for the view, not stored", async () => {

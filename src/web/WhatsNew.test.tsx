@@ -35,6 +35,7 @@ const OFFER: UpdateInfo = {
 	lastChecked: "2026-11-12T10:00:00.000Z",
 	checkError: null,
 	checksOff: null,
+	withdrawn: null,
 };
 
 const NOTES: UpdateNotes = {
@@ -190,7 +191,7 @@ describe("What's new", () => {
 		expect(within(modal).getByText("No user-facing changes")).toBeTruthy();
 	});
 
-	it("a long note: its first sentence, the rest behind its own Show more", async () => {
+	it("a long note: its summary, the details behind its chevron, which opens and closes them", async () => {
 		serve({ notes: () => json(200, NOTES) });
 		show();
 		const modal = await openModal();
@@ -199,15 +200,24 @@ describe("What's new", () => {
 		expect(within(fixed).getByTestId("release-note-text").textContent).toBe(
 			"Ignore whitespace also applies to the verdict.",
 		);
-		await userEvent.click(
-			within(fixed).getByRole("button", { name: /Show more/ }),
-		);
+		const details = within(fixed).getByRole("button", { name: "Details" });
+		expect(details).toHaveAttribute("aria-expanded", "false");
+		// Icon only: its name, no text.
+		expect(details.textContent).toBe("");
+		await userEvent.click(details);
 		expect(within(fixed).getByTestId("release-note-text").textContent).toBe(
 			NOTES.sections[0]?.notes[1]?.text,
 		);
-		expect(
-			within(fixed).getByRole("button", { name: /Show less/ }),
-		).toHaveAttribute("aria-expanded", "true");
+		const hide = within(fixed).getByRole("button", { name: "Hide details" });
+		expect(hide).toHaveAttribute("aria-expanded", "true");
+		await userEvent.click(hide);
+		expect(within(fixed).getByTestId("release-note-text").textContent).toBe(
+			"Ignore whitespace also applies to the verdict.",
+		);
+		// A note of one sentence has no chevron.
+		const one = (await within(modal).findAllByTestId("release-note"))[0];
+		if (!one) throw new Error("no note");
+		expect(within(one).queryByRole("button", { name: "Details" })).toBeNull();
 	});
 
 	it("failed: a warn notice with the reason, Retry and the release; Update still works; Retry loads them", async () => {

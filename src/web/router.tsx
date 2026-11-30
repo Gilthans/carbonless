@@ -16,7 +16,7 @@ import { ApiError, bindReview, sessionQuery } from "./api";
 import { parseFilesSearch } from "./files/landing";
 import { threadFocus } from "./files/threadFocus";
 import { useUnsavedGuard } from "./files/useSetStates";
-import { HomePage } from "./home/HomePage";
+import { HomeRoute, parseHomeSearch } from "./home/HomePage";
 import { OpeningPage, parseOpeningSearch } from "./OpeningPage";
 import { parseOverviewSearch } from "./overview/threadLink";
 import { FilesPage, OverviewPage, VerdictPage } from "./pages";
@@ -25,6 +25,7 @@ import { GlobalSettingsPage } from "./settings/GlobalSettingsPage";
 import { ShortcutsProvider } from "./shortcuts";
 import { ToastStack } from "./Toasts";
 import { UpdateToast } from "./UpdateToast";
+import { WithdrawnBanner } from "./WithdrawnBanner";
 
 /**
  * Why the server answered this address with its 404 page (a PR that can't
@@ -69,6 +70,7 @@ function Root() {
 		<ShortcutsProvider>
 			<ToastStack>
 				<UpdateToast>
+					<WithdrawnBanner />
 					<Outlet />
 				</UpdateToast>
 			</ToastStack>
@@ -115,7 +117,9 @@ const rootRoute = createRootRoute({
 const homeRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/",
-	component: HomePage,
+	// `?repo=`: the repo filter (a view repo's chip).
+	validateSearch: parseHomeSearch,
+	component: HomeRoute,
 });
 
 /** crb's own settings (the gear's "Global settings"). */

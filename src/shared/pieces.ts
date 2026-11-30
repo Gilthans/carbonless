@@ -1,8 +1,11 @@
+import { groupByBlocks } from "./blockCut.js";
+import { HUNK_ALIGN_WORD_OPS } from "./linePairing.js";
 import {
 	all,
 	contains,
 	covers,
 	fromIndexes,
+	intersect,
 	type LineRanges,
 	normalize,
 	size,
@@ -10,6 +13,7 @@ import {
 	union,
 	within,
 } from "./lineRanges.js";
+import { blockOfLine, type MdBlock } from "./markdownBlocks.js";
 import type {
 	Cluster,
 	ClusterState,
@@ -142,7 +146,7 @@ export function marksOf(cluster: ClusterView): {
 }
 
 /** The cluster's reviewed lines. */
-export const reviewedLines = (cluster: ClusterView): LineRanges =>
+const reviewedLines = (cluster: ClusterView): LineRanges =>
 	marksOf(cluster).reviewed;
 
 /** How many of the cluster's lines are reviewed (all, some, or none). */
@@ -171,20 +175,51 @@ export function pieceState(
 }
 
 /**
+ * Of the lines the engine carried into a cluster (`linesCarried`,
+ * CAR-195), those a change of its marks from `before` to `after` leaves
+ * carried: each still marked the way it was (CAR-333). A line the change
+ * ticks, unticks or crosses off is the reviewer's own from then on; the
+ * rest stay the engine's, never chaining to a later patch set.
+ */
+export function keptCarry(
+	carried: LineRanges,
+	before: { reviewed: LineRanges; crossed: LineRanges },
+	after: { reviewed: LineRanges; crossed: LineRanges },
+): LineRanges {
+	return union(
+		intersect(intersect(carried, before.reviewed), after.reviewed),
+		intersect(intersect(carried, before.crossed), after.crossed),
+	);
+}
+
+/**
  * The change that leaves the cluster with exactly these lines reviewed
  * and crossed off: a whole mark when one covers every line (or none is
- * marked), else unreviewed with its lines.
+ * marked), else unreviewed with its lines. A cluster view whose carried
+ * lines stay carried (keptCarry) keeps its lines even when they cover it:
+ * only the whole-cluster box makes them the reviewer's own (CAR-333).
  */
 export function changeFor(
-	cluster: Cluster,
+	cluster: Cluster | ClusterView,
 	reviewed: LineRanges,
 	crossed: LineRanges = [],
 ): StateChange {
 	const r = normalize(reviewed);
 	const c = subtract(normalize(crossed), r);
 	const key = cluster.key;
-	if (covers(r, cluster.lines)) return { key, state: "reviewed" };
-	if (covers(c, cluster.lines)) return { key, state: "crossed-off" };
+	// Lines the engine carried that stay carried keep the change by lines
+	// (CAR-333): a whole mark would make them the reviewer's own.
+	const kept =
+		"state" in cluster && cluster.linesCarried
+			? keptCarry(cluster.linesCarried.lines, marksOf(cluster), {
+					reviewed: r,
+					crossed: c,
+				})
+			: [];
+	if (kept.length === 0) {
+		if (covers(r, cluster.lines)) return { key, state: "reviewed" };
+		if (covers(c, cluster.lines)) return { key, state: "crossed-off" };
+	}
 	if (r.length === 0 && c.length === 0) return { key, state: "unreviewed" };
 	return {
 		key,
@@ -214,6 +249,42 @@ export function toggleChange(
 	return pieceState(cluster, piece) === "unreviewed"
 		? changeFor(cluster, union(reviewed, piece), subtract(crossed, piece))
 		: changeFor(cluster, subtract(reviewed, piece), subtract(crossed, piece));
+}
+
+/**
+ * The header's "mark the rest" in the since view (the owner, 2026-11-29:
+ * "it should mark everything visible in the current interdiff. Never mark
+ * something that wasn't visible to the reviewer"): each unreviewed
+ * cluster's lines its pieces show (`owns`), the rest of it as it is.
+ * Lines the engine carried (CAR-195), and any other line no piece shows,
+ * keep their marks, or stay unmarked: a carry stays the engine's
+ * (keptCarry). What the reviewer already marked stays as marked (R21).
+ */
+export function sinceMarkRest(
+	clusters: readonly ClusterView[],
+	pieces: readonly Pick<SincePiece, "key" | "owns">[],
+	state: "reviewed" | "crossed-off",
+): StateChange[] {
+	const shown = new Map<string, LineRanges>();
+	for (const p of pieces) {
+		if (p.key === undefined || !p.owns) continue;
+		shown.set(p.key, union(shown.get(p.key) ?? [], p.owns));
+	}
+	const out: StateChange[] = [];
+	for (const c of clusters) {
+		if (c.state !== "unreviewed") continue;
+		const lines = shown.get(c.key);
+		if (!lines || lines.length === 0) continue;
+		const { reviewed, crossed } = marksOf(c);
+		const open = subtract(lines, union(reviewed, crossed));
+		if (open.length === 0) continue;
+		out.push(
+			state === "reviewed"
+				? changeFor(c, union(reviewed, open), crossed)
+				: changeFor(c, reviewed, union(crossed, open)),
+		);
+	}
+	return out;
 }
 
 /**
@@ -251,10 +322,11 @@ export function fitRanges(
 
 /**
  * A hunk's lines in runs: context runs, and runs of changed lines with one
- * cluster key (or none). A changed run is never merged into context, so
- * an unkeyed removal shows, and is marked, as a piece of its own; nor are
- * orphan lines (DiffLine.orphan, CAR-216) merged with other changed lines
- * of their cluster: a run of them is a piece of its own.
+ * cluster key (or none) and one `blockPiece` (cutRunsAtBlocks). A changed
+ * run is never merged into context, so an unkeyed removal shows, and is
+ * marked, as a piece of its own; nor are orphan lines (DiffLine.orphan,
+ * CAR-216) merged with other changed lines of their cluster: a run of them
+ * is a piece of its own.
  */
 export function lineRuns(
 	lines: readonly DiffLine[],
@@ -274,6 +346,7 @@ export function lineRuns(
 			last &&
 			last.change === change &&
 			last.key === key &&
+			last.lines[0]?.blockPiece === line.blockPiece &&
 			(last.orphan === true) === orphan
 		) {
 			last.lines.push(line);
@@ -287,6 +360,66 @@ export function lineRuns(
 		}
 	}
 	return out;
+}
+
+/**
+ * The since view's hunks of a Markdown file cut at its blocks (CAR-167),
+ * as the full diff's clusters are (blockCut.ts): each run of one
+ * cluster's changed lines (lineRuns) is grouped by `groupByBlocks`, its
+ * removed lines by their block on the since view's old side
+ * (`blocks.old`, by `oldNo`), its added lines by theirs on the new side
+ * (`blocks.new`, by `newNo`), with a pairing budget of its own (a run's
+ * cut never depends on another's). A run cut in several has its lines
+ * laid out group by group, each group's removals before its additions as
+ * git shows a hunk, and tagged with the group's `blockPiece` (unique in
+ * the hunk), so each group is a run, and a piece (sincePieces), of its
+ * own. The same lines, only regrouped: every line stays in exactly one
+ * run. A run whose removals don't all come before its additions isn't cut
+ * (one piece, as without the cut). Hunks with nothing to cut are returned
+ * as they are.
+ */
+export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	blocks: { old: readonly MdBlock[]; new: readonly MdBlock[] },
+): H[] {
+	return hunks.map((hunk) => {
+		let cut = false;
+		// Group tags new in this hunk: past any it has (a cut made before,
+		// the engine's of an interdiff cluster's lines), so two runs of one
+		// key never share one and merge.
+		let next = 0;
+		for (const l of hunk.lines) {
+			if (l.blockPiece !== undefined) next = Math.max(next, l.blockPiece + 1);
+		}
+		const lines = lineRuns(hunk.lines).flatMap((run) => {
+			// An orphan run (CAR-216) is a piece of its own already, and its
+			// removed lines have no old number here to find their block by.
+			if (!run.change || run.orphan) return run.lines;
+			const removed = run.lines.filter((l) => l.kind === "del");
+			const added = run.lines.filter((l) => l.kind === "add");
+			const sorted = run.lines.every((l, i) =>
+				i < removed.length ? l.kind === "del" : l.kind === "add",
+			);
+			if (!sorted || removed.length + added.length < 2) return run.lines;
+			const groups = groupByBlocks(
+				removed.map((l) => l.text),
+				added.map((l) => l.text),
+				(i) => blockOfLine(blocks.old, removed[i]?.oldNo ?? 0),
+				(i) => blockOfLine(blocks.new, added[i]?.newNo ?? 0),
+				{ left: HUNK_ALIGN_WORD_OPS },
+			);
+			if (groups.length <= 1) return run.lines;
+			cut = true;
+			return groups.flatMap(({ removed: [rf, rt], added: [af, at] }) => {
+				const tag = next++;
+				return [...removed.slice(rf, rt), ...added.slice(af, at)].map((l) => ({
+					...l,
+					blockPiece: tag,
+				}));
+			});
+		});
+		return cut ? { ...hunk, lines } : hunk;
+	});
 }
 
 /**
@@ -345,7 +478,27 @@ export interface SincePiece {
 	 * reviewed there, nothing carried; it owns exactly them.
 	 */
 	orphan?: true;
+	/**
+	 * A file-level change of the interdiff (a mode, a binary file, a
+	 * submodule pointer: its label, as the full diff labels it) that no
+	 * reworked or new file-level cluster of the viewed snapshot shows
+	 * (CAR-297: the author reverted it since, say). It has no lines and
+	 * no row (`hunk` -1): it is marked on its own, on the since mark's
+	 * old-side line 0, which no line has (fileLevelSides), and counts as one
+	 * unit of no lines.
+	 */
+	file?: string;
 }
+
+/**
+ * The since mark's sides a file-level piece (SincePiece.file) is marked
+ * by: old-side line 0, which no real line has (they start at 1). A fresh
+ * copy each call: nothing shares its arrays.
+ */
+export const fileLevelSides = (): { old: LineRanges; new: LineRanges } => ({
+	old: [[0, 1]],
+	new: [],
+});
 
 /**
  * What sincePieces needs to cut whitespace-only runs (CAR-218): the
@@ -725,8 +878,13 @@ export function sinceUnits(
 		const base = { index: file.index, path: file.path };
 		for (const p of file.pieces ?? []) {
 			// An orphan's removed lines have no number here: its own lines.
+			// A file-level piece has none (its line 0 is the change itself).
 			const lines =
-				p.orphan && p.owns ? size(p.owns) : size(p.old) + size(p.new);
+				p.file !== undefined
+					? 0
+					: p.orphan && p.owns
+						? size(p.owns)
+						: size(p.old) + size(p.new);
 			const cluster = p.key === undefined ? undefined : clusters.get(p.key);
 			if (p.owns && cluster && p.key !== undefined) {
 				owned.set(p.key, union(owned.get(p.key) ?? [], p.owns));

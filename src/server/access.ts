@@ -25,11 +25,30 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 export const KEY_COOKIE_MAX_AGE_S = 7 * 24 * 60 * 60;
 
 /**
+ * The app's icons (src/web/public), the only files served without the key.
+ * They are fetched outside the page too (OS launchers, an installed app's
+ * update checks, after the key cookie expired) and show only the public
+ * mark. Exact raw paths, GET/HEAD only; a missing one is a 404.
+ */
+const PUBLIC_ICONS: ReadonlySet<string> = new Set([
+	"/favicon-16.png",
+	"/favicon-32.png",
+	"/apple-touch-icon.png",
+	"/icon-192.png",
+	"/icon-512.png",
+	"/icon-maskable-512.png",
+]);
+
+export const isPublicIcon = (request: FastifyRequest) =>
+	(request.method === "GET" || request.method === "HEAD") &&
+	PUBLIC_ICONS.has(request.url.split("?")[0] ?? "");
+
+/**
  * Requires `key` on every request (API and static) when it's set: as
  * `?key=<key>`, which also sets an HttpOnly cookie (named per listening
  * port) for the page's later requests, or as that cookie. Every request the
  * key lets through sets the cookie again, so it lasts a week from the last
- * visit. Used when crb listens beyond loopback.
+ * visit. Used when crb listens beyond loopback. `PUBLIC_ICONS` go without.
  */
 export async function registerAccessKey(
 	app: FastifyInstance,
@@ -50,6 +69,7 @@ export async function registerAccessKey(
 
 	await app.register(fastifyCookie);
 	app.addHook("onRequest", async (request, reply) => {
+		if (isPublicIcon(request)) return;
 		const cookie = cookieName(app);
 		const query = request.query as Record<string, unknown> | undefined;
 		if (!matches(query?.key) && !matches(request.cookies[cookie])) {

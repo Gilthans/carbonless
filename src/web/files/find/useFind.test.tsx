@@ -350,19 +350,116 @@ describe("useFind", () => {
 		expect(hit).toMatchObject({ index: 1, col: 2 });
 	});
 
-	it("a file opened after typing doesn't move the caret; typing again starts from it", () => {
-		const files = [file(0, [], ["save"]), file(1, [], ["save"])];
+	it("a file opened after typing moves the caret to its start: Next goes to its first hit, Previous to its last; typing again starts from it (CAR-298)", () => {
+		const files = [
+			file(0, [], ["save", "save"]),
+			file(1, [], ["nothing"]),
+			file(2, [], ["save", "x save"]),
+		];
 		const { result, rerender } = renderFind({
 			revision: "r1",
 			files,
-			openIndex: 1,
+			openIndex: 0,
 		});
-		search("sav");
-		expect(result.current.caret?.pos.index).toBe(1);
+		search("save");
+		expect(result.current.count).toEqual({ at: 1, of: 4 });
+		// A reviewer's open: the caret sits at file 2's start, unshown, the
+		// count on the hit Next goes to; nothing is stepped to.
+		rerender({ revision: "r1", files, openIndex: 2 });
+		expect(result.current.caret).toMatchObject({
+			pos: { index: 2, line: 2 },
+			shown: false,
+		});
+		expect(result.current.count).toEqual({ at: 3, of: 4 });
+		let hit: ReturnType<typeof result.current.step> = null;
+		act(() => {
+			hit = result.current.step(-1, () => true);
+		});
+		expect(hit).toMatchObject({ index: 2, line: 3 });
+		expect(result.current.count).toEqual({ at: 4, of: 4 });
+
+		// File 1 has none: Previous goes to the last hit before it…
+		rerender({ revision: "r1", files, openIndex: 1 });
+		act(() => {
+			hit = result.current.step(-1);
+		});
+		expect(hit).toMatchObject({ index: 0, line: 3 });
+		// …and Next, after opening it again, to the first after it.
+		rerender({ revision: "r1", files, openIndex: null });
+		rerender({ revision: "r1", files, openIndex: 1 });
+		act(() => {
+			hit = result.current.step(1, () => false);
+		});
+		expect(hit).toMatchObject({ index: 2, line: 2 });
+
+		// Typing again starts from the open file.
 		rerender({ revision: "r1", files, openIndex: 0 });
-		expect(result.current.caret?.pos.index).toBe(1);
-		act(() => findState.setTerm("save"));
+		act(() => findState.setTerm("sav"));
 		expect(result.current.caret?.pos.index).toBe(0);
+	});
+
+	it("a step that opens its hit's file keeps the caret on that hit (CAR-298)", () => {
+		const files = [file(0, [], ["save"]), file(1, [], ["save", "save"])];
+		const { result, rerender } = renderFind({
+			revision: "r1",
+			files,
+			openIndex: 0,
+		});
+		search("save");
+		act(() => {
+			result.current.step(1, () => true);
+		});
+		expect(result.current.caret).toMatchObject({
+			pos: { index: 1, line: 2 },
+			shown: true,
+		});
+		// The page opens the file the step went into.
+		rerender({ revision: "r1", files, openIndex: 1 });
+		act(() => {
+			result.current.step(1);
+		});
+		expect(result.current.caret?.pos).toMatchObject({ index: 1, line: 3 });
+		expect(result.current.count).toEqual({ at: 3, of: 3 });
+		// Previous and Next again: on from the caret, never the file's start.
+		act(() => {
+			result.current.step(-1);
+		});
+		expect(result.current.count).toEqual({ at: 2, of: 3 });
+	});
+
+	it("an opened file's hits that arrive after the open count from its start (CAR-298)", async () => {
+		const files = [
+			file(0, [], ["save"]),
+			file(1, [], ["x"]),
+			file(2, [], ["save"]),
+		];
+		const { result, rerender } = renderFind({
+			revision: "r1",
+			files,
+			openIndex: 0,
+		});
+		search("save");
+		await waitFor(() => expect(batches).toHaveLength(1));
+		// File 1 opened while its hunks are held: the caret is on file 2's hit.
+		rerender({ revision: "r1", files, openIndex: 1 });
+		expect(result.current.caret?.pos.index).toBe(2);
+		expect(result.current.count).toEqual({ at: 2, of: 2 });
+		await act(async () => {
+			batches[0]?.held.release({
+				files: files.map((f) => ({
+					index: f.index,
+					hunks: hunksOf(f, f.index === 1 ? "save here" : "z"),
+				})),
+			});
+		});
+		// Its context line's hit came: the caret is at it, Next goes to it.
+		await waitFor(() => expect(result.current.count).toEqual({ at: 2, of: 3 }));
+		expect(result.current.caret?.pos).toMatchObject({ index: 1, line: 1 });
+		let hit: ReturnType<typeof result.current.step> = null;
+		act(() => {
+			hit = result.current.step(1);
+		});
+		expect(hit).toMatchObject({ index: 1, line: 1 });
 	});
 
 	it("keeps the caret on the same characters when hits arrive before it", async () => {
@@ -765,6 +862,111 @@ describe("useFind", () => {
 			shown: true,
 		});
 		expect(result.current.count).toEqual({ at: 1, of: 1 });
+	});
+
+	it("a step into another file while the results trail the typed term gives that file its step and its current hit in the same render (CAR-342)", async () => {
+		const files = [
+			file(0, [], ["ab"], "zz.txt"),
+			file(1, [], ["x", "abc"], "yy.txt"),
+		];
+		// Every render of file 1's DiffFind: a step (stepSeq) must never show
+		// before its current hit does, or DiffBody spends it with no line to
+		// scroll to.
+		const seen: { seq: number; line: number | undefined }[] = [];
+		let openIndex = 0;
+		const { result, rerender } = renderHook(
+			() => {
+				const f = useFind({ revision: "r1", files, openIndex, active: true });
+				const d = f.diffOf(1);
+				seen.push({ seq: d?.stepSeq ?? 0, line: d?.current?.line });
+				const fired = useRef(false);
+				useEffect(() => {
+					if (f.state.term !== "abc" || !f.searching || fired.current) return;
+					fired.current = true;
+					const hit = f.step(1);
+					// The page opens the hit's file and takes the step into it.
+					if (hit) {
+						openIndex = hit.index;
+						f.stepInto(hit.index);
+					}
+				});
+				return f;
+			},
+			{
+				wrapper: ({ children }: { children: ReactNode }) => (
+					<QueryClientProvider client={client}>{children}</QueryClientProvider>
+				),
+			},
+		);
+		search("ab");
+		await waitFor(() => expect(batches).toHaveLength(1));
+		await act(async () => {
+			batches[0]?.held.release({
+				files: files.map((f) => ({ index: f.index, hunks: hunksOf(f, "z") })),
+			});
+		});
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		seen.length = 0;
+		act(() => findState.setTerm("abc"));
+		rerender();
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		const stepped = seen.filter((r) => r.seq !== 0);
+		expect(stepped.length).toBeGreaterThan(0);
+		expect(stepped.every((r) => r.line === 3)).toBe(true);
+		expect(result.current.caret).toEqual({
+			pos: { index: 1, side: "RIGHT", line: 3, col: 0 },
+			shown: true,
+		});
+	});
+
+	it("typing ends a step's caret: back to a term stepped in before, the caret starts over and the search is deferred again (CAR-342)", async () => {
+		const files = [file(0, [], ["ab", "ab x", "ab y"], "zz.txt")];
+		const seen: { typed: string; at: number; searching: boolean }[] = [];
+		const { result } = renderHook(
+			() => {
+				const f = useFind({
+					revision: "r1",
+					files,
+					openIndex: null,
+					active: true,
+				});
+				seen.push({
+					typed: f.state.term,
+					at: f.count?.at ?? -1,
+					searching: f.searching,
+				});
+				return f;
+			},
+			{
+				wrapper: ({ children }: { children: ReactNode }) => (
+					<QueryClientProvider client={client}>{children}</QueryClientProvider>
+				),
+			},
+		);
+		search("ab");
+		await waitFor(() => expect(batches).toHaveLength(1));
+		await act(async () => {
+			batches[0]?.held.release({
+				files: [{ index: 0, hunks: hunksOf(files[0] as FileView, "z") }],
+			});
+		});
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		act(() => {
+			result.current.step(1);
+		});
+		act(() => {
+			result.current.step(1);
+		});
+		expect(result.current.count).toEqual({ at: 2, of: 3 });
+		act(() => findState.setTerm("abx"));
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		seen.length = 0;
+		// Backspace: "ab" again.
+		act(() => findState.setTerm("ab"));
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		// The keystroke's render trails (the search deferred, not run in it).
+		expect(seen.find((r) => r.typed === "ab")?.searching).toBe(true);
+		expect(result.current.count).toEqual({ at: 1, of: 3 });
 	});
 
 	it("Enter right after typing asks about the typed term's caret, not the trailing one in view", async () => {

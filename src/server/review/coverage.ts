@@ -92,7 +92,7 @@ export function clusterView(c: Cluster, stored?: StateEntry): ClusterView {
  * A view of a cluster marked by lines, with the lines the engine carried
  * (CAR-195): only lines it has, and only while they are marked.
  */
-export function withLinesCarried(
+function withLinesCarried(
 	view: ClusterView,
 	carried: { from: number; lines: LineRanges } | undefined,
 ): ClusterView {
@@ -117,8 +117,9 @@ export interface HumanMarks {
  * cluster of a patch set (its snapshot and folded states), by cluster
  * key, under the coverage join's rules (clusters sharing a key: none). A
  * mark the engine carried (a cluster's, or lines') is no one's here: only
- * a human mark carries on (principle 2, as the `carried` guard). What a
- * later since view's line carry reads (CAR-195).
+ * a human mark carries on (principle 2, as the `carried` guard). Beside
+ * a line carry, the lines the reviewer marked are theirs (CAR-333). What
+ * a later since view's line carry reads (CAR-195).
  */
 export function humanMarksOf(
 	snapshot: Snapshot,
@@ -130,12 +131,25 @@ export function humanMarksOf(
 		for (const c of file.clusters) {
 			if (out.has(c.key)) twice.add(c.key);
 			const stored = states.get(c.key);
-			const human =
-				stored && !stored.carried && !stored.linesCarried ? stored : undefined;
+			const human = stored && !stored.carried ? ownOf(stored) : undefined;
 			const { reviewed, crossed } = marksOf(clusterView(c, human));
 			out.set(c.key, { cluster: c, reviewed, crossed });
 		}
 	}
 	for (const key of twice) out.delete(key);
 	return out;
+}
+
+/** A stored state without the lines the engine carried into it (CAR-333). */
+function ownOf(stored: StateEntry): StateEntry {
+	const carry = stored.linesCarried;
+	if (!carry) return stored;
+	const { linesCarried: _, lines, crossed, ...rest } = stored;
+	const own = subtract(lines ?? [], carry.lines);
+	const ownCrossed = subtract(crossed ?? [], carry.lines);
+	return {
+		...rest,
+		...(own.length > 0 ? { lines: own } : {}),
+		...(ownCrossed.length > 0 ? { crossed: ownCrossed } : {}),
+	};
 }

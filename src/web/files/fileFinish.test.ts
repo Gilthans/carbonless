@@ -50,6 +50,27 @@ describe("finishes", () => {
 		).toBe(false);
 		// The last piece: changeFor makes the whole cluster's state.
 		expect(finishes(clusters, [{ key: "b", state: "reviewed" }])).toBe(true);
+		// The last piece of a cluster holding a line carry stays by lines
+		// (CAR-333): every line marked, it finishes all the same.
+		const sized = [
+			c("a", "reviewed"),
+			{ key: "b", state: "unreviewed" as const, lines: 5 },
+		];
+		expect(
+			finishes(sized, [
+				{
+					key: "b",
+					state: "unreviewed",
+					reviewedLines: [[0, 3]],
+					crossedLines: [[3, 5]],
+				},
+			]),
+		).toBe(true);
+		expect(
+			finishes(sized, [
+				{ key: "b", state: "unreviewed", reviewedLines: [[0, 4]] },
+			]),
+		).toBe(false);
 		// A since-only piece's mark has its own key, never a cluster's.
 		expect(
 			finishes(clusters, [
@@ -61,6 +82,46 @@ describe("finishes", () => {
 	it("ignores a change for a key the file doesn't have", () => {
 		const clusters = [c("a", "unreviewed")];
 		expect(finishes(clusters, [{ key: "x", state: "reviewed" }])).toBe(false);
+	});
+});
+
+describe("finishes, the file's since mark as the changes leave it", () => {
+	const a = { old: [[1, 2]] as [number, number][], new: [] };
+	const b = { old: [[5, 6]] as [number, number][], new: [] };
+	const mark = (reviewed: [number, number][]): SinceMark => ({
+		since: 1,
+		path: "src/a.ts",
+		reviewed: { old: reviewed, new: [] },
+		crossed: { old: [], new: [] },
+	});
+	const only: SinceOnly = {
+		marks: [mark([[1, 2]])],
+		since: 1,
+		path: "src/a.ts",
+		pieces: [a, b],
+	};
+	const both = mark([
+		[1, 2],
+		[5, 6],
+	]);
+	const tick = {
+		key: sinceMarkKey(1, "src/a.ts"),
+		state: "reviewed" as const,
+		sinceMark: both,
+	};
+
+	it("the new mark replaces the file's old one: ticking the last piece finishes it", () => {
+		expect(finishes([c("k", "reviewed")], [tick], only)).toBe(true);
+	});
+
+	it("reads the file's own mark among the changes, not the last change's", () => {
+		expect(
+			finishes(
+				[c("k", "reviewed")],
+				[tick, { key: "k", state: "reviewed" }],
+				only,
+			),
+		).toBe(true);
 	});
 });
 

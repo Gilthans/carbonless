@@ -65,7 +65,7 @@ export function formatVersion(v: Version): string {
 export const tagOf = (v: Version) => `v${formatVersion(v)}`;
 
 /** The release an RC is a candidate for: `X.Y.Z-rc.N` -> `X.Y.Z`. */
-export const releaseOf = (v: Version): Version => ({
+const releaseOf = (v: Version): Version => ({
 	major: v.major,
 	minor: v.minor,
 	patch: v.patch,
@@ -183,7 +183,8 @@ export type RunResult = { code: number; stdout: string; stderr: string };
 export type Runner = (
 	cmd: string,
 	args: readonly string[],
-	opts?: { cwd?: string },
+	/** `env`: added to the process's environment for this call. */
+	opts?: { cwd?: string; env?: Record<string, string> },
 ) => Promise<RunResult>;
 
 export type Io = {
@@ -232,30 +233,53 @@ export type NpmState = {
 	versions: string[];
 } | null;
 
-/** The package's dist-tags and versions on npm; null before its first publish. */
-export async function npmState(io: Io): Promise<NpmState> {
+/**
+ * `npm view <spec> <fields...> --json`, fresh from the registry
+ * (`--prefer-online`, not npm's cache: a publish may have just happened),
+ * parsed; null on a 404 (nothing published). The one reader of `npm view`
+ * for status, publish and withdraw.
+ */
+export async function npmView(
+	io: Io,
+	spec: string,
+	fields: readonly string[],
+): Promise<unknown> {
 	const r = await io.run("npm", [
 		"view",
-		PACKAGE,
-		"dist-tags",
-		"versions",
+		spec,
+		...fields,
 		"--json",
-		// Fresh from the registry, not npm's cache: a publish may have just happened.
 		"--prefer-online",
 	]);
 	if (r.code !== 0) {
 		if (/E404|404 Not Found/.test(r.stderr + r.stdout)) return null;
-		throw new Error(`npm view ${PACKAGE} failed: ${r.stderr.trim()}`);
+		throw new Error(`npm view ${spec} failed: ${r.stderr.trim()}`);
 	}
-	const data = JSON.parse(r.stdout) as {
-		"dist-tags"?: Record<string, string>;
-		versions?: string[] | string;
-	};
-	const versions = data.versions ?? [];
-	return {
-		distTags: data["dist-tags"] ?? {},
-		versions: Array.isArray(versions) ? versions : [versions],
-	};
+	return r.stdout.trim() === "" ? undefined : (JSON.parse(r.stdout) as unknown);
+}
+
+/** The package's dist-tags and versions on npm; null before its first publish. */
+export async function npmState(io: Io): Promise<NpmState> {
+	const parsed = await npmView(io, PACKAGE, ["dist-tags", "versions"]);
+	if (parsed === null) return null;
+	// An object, or (npm 12, a package with a non-semver-ordered version
+	// such as 0.0.0-stage) an array of one.
+	const data = ((Array.isArray(parsed) ? parsed[0] : parsed) ?? {}) as Record<
+		string,
+		unknown
+	>;
+	const distTags: Record<string, string> = {};
+	const tags = data["dist-tags"];
+	if (typeof tags === "object" && tags !== null) {
+		for (const [k, v] of Object.entries(tags)) {
+			if (typeof v === "string") distTags[k] = v;
+		}
+	}
+	const raw = data.versions ?? [];
+	const versions = (Array.isArray(raw) ? raw : [raw]).filter(
+		(v): v is string => typeof v === "string",
+	);
+	return { distTags, versions };
 }
 
 /** master's package.json version on GitHub. */
@@ -418,6 +442,29 @@ export async function promote(
 		throw new Error(`${release} is already released`);
 	}
 	const notes = await check(tag, formatVersion(releaseOf(version)));
+	return dispatchPromote(
+		io,
+		[
+			"-f",
+			`rc=${tag}`,
+			"-f",
+			`next=${next}`,
+			...(notes ? ["-f", `notes=${notes}`] : []),
+		],
+		`Promoting ${tag}: checks ${release}, packs and stages it on npm; then the owner approves it: pnpm release publish (npm OTP)`,
+	);
+}
+
+/**
+ * Starts release.yml's promote on master with `inputs` (gh's `-f k=v`
+ * pairs, each one argv entry), logs `what`, then the run's URL (found
+ * among the newest dispatched runs when gh doesn't print it).
+ */
+export async function dispatchPromote(
+	io: Io,
+	inputs: readonly string[],
+	what: string,
+): Promise<string> {
 	const started = io.now().getTime();
 	const out = await must(io, "gh", [
 		"workflow",
@@ -429,15 +476,9 @@ export async function promote(
 		"master",
 		"-f",
 		"mode=promote",
-		"-f",
-		`rc=${tag}`,
-		"-f",
-		`next=${next}`,
-		...(notes ? ["-f", `notes=${notes}`] : []),
+		...inputs,
 	]);
-	io.log(
-		`Promoting ${tag}: checks ${release}, packs and stages it on npm; then the owner approves it: pnpm release publish (npm OTP)`,
-	);
+	io.log(what);
 	let url = RUN_URL.exec(out)?.[0];
 	for (let i = 0; !url && i < 20; i++) {
 		await io.sleep(1500);
@@ -569,7 +610,7 @@ export async function next(
  * to rc.4 on master, their tags local only): their numbers count as used, so
  * no CI-published RC repeats one. Nothing when git can't say.
  */
-export async function historyVersions(io: Io, ref = "HEAD"): Promise<string[]> {
+async function historyVersions(io: Io, ref = "HEAD"): Promise<string[]> {
 	// A shallow history would undercount, and reuse a number.
 	const shallow = await must(io, "git", [
 		"rev-parse",
@@ -743,8 +784,11 @@ export async function resolvePromote(
 /** What promote's check job made: the tarball and what it must be. */
 export type Manifest = {
 	version: string; // X.Y.Z
-	tag: string; // the RC tag it was built from
-	sha: string; // that tag's commit
+	// The RC tag it was built from; a hotfix's: the release tag it starts from.
+	tag: string;
+	sha: string; // that tag's commit; a hotfix's: its branch's head
+	// A hotfix (`hotfix/X.Y.Z`, CAR-212): built from that branch's head.
+	hotfix?: string;
 	sha256: string; // hex, of the tarball
 	integrity: string; // sha512-<base64>, as npm records it
 	next: Kind; // the bump of the "next" PR
@@ -754,18 +798,46 @@ export type Manifest = {
 	stageId?: string;
 };
 
+/**
+ * A hotfix's start: the newest release tag below `version` (a release),
+ * of its line (`v0.4.0` for 0.4.1; for 0.4.2 too when npm has a 0.4.1 we
+ * didn't build, with no tag); null when the line has none.
+ */
+export function hotfixStartFor(
+	version: Version,
+	tags: readonly string[],
+): string | null {
+	const start = parseTag(previousRelease(tags, version) ?? "");
+	return start &&
+		version.rc === undefined &&
+		start.major === version.major &&
+		start.minor === version.minor
+		? tagOf(start)
+		: null;
+}
+
 /** promote's manifest.json, checked field by field. */
 export function parseManifest(text: string): Manifest {
 	const m = JSON.parse(text) as Partial<Manifest>;
 	const version = parseVersion(m.version ?? "");
 	const tag = parseTag(m.tag ?? "");
+	// An RC's release, or a hotfix of the release tag one patch below.
+	const builtFrom =
+		m.hotfix === undefined
+			? tag?.rc !== undefined && formatVersion(releaseOf(tag)) === m.version
+			: m.hotfix === `hotfix/${m.version}` &&
+				version !== null &&
+				tag !== null &&
+				tag.rc === undefined &&
+				tag.major === version.major &&
+				tag.minor === version.minor &&
+				tag.patch < version.patch;
 	if (
 		!version ||
 		version.rc !== undefined ||
 		formatVersion(version) !== m.version ||
 		!tag ||
-		tag.rc === undefined ||
-		formatVersion(releaseOf(tag)) !== m.version ||
+		!builtFrom ||
 		!/^[0-9a-f]{40}$/.test(m.sha ?? "") ||
 		!/^[0-9a-f]{64}$/.test(m.sha256 ?? "") ||
 		!/^sha512-[A-Za-z0-9+/]+=*$/.test(m.integrity ?? "") ||
@@ -817,7 +889,7 @@ export async function publishedIntegrity(
  * version with this very tarball (a publish that ran before), an error when
  * npm has it with another one.
  */
-export async function needsPublish(io: Io, m: Manifest): Promise<boolean> {
+async function needsPublish(io: Io, m: Manifest): Promise<boolean> {
 	const published = await publishedIntegrity(io, m.version);
 	if (published === null) return true;
 	if (published === m.integrity) return false;
@@ -838,7 +910,7 @@ export type PublishIo = Io & {
  * manifest's, its build-info is the release's version at the RC tag's
  * commit, that tag points there on GitHub, and the commit is on master.
  */
-export async function checkedRelease(
+async function checkedRelease(
 	io: Io,
 	dir: string,
 ): Promise<{ manifest: Manifest; tarball: string; notes: unknown }> {
@@ -882,6 +954,11 @@ export async function checkedRelease(
 	if (wrong.length > 0) {
 		throw new Error(`the tarball's package.json says ${wrong.join(", ")}`);
 	}
+	if (manifest.hotfix !== undefined) {
+		// A hotfix: its head is on its branch, on top of the release it starts from.
+		await checkHotfixCommit(io, manifest);
+		return { manifest, tarball, notes: pkg.crbReleaseNotesFile };
+	}
 	const tagSha = await tagCommit(io, manifest.tag);
 	if (tagSha !== manifest.sha) {
 		throw new Error(
@@ -892,6 +969,40 @@ export async function checkedRelease(
 		throw new Error(`${manifest.tag} is not on master`);
 	}
 	return { manifest, tarball, notes: pkg.crbReleaseNotesFile };
+}
+
+/** GitHub's compare of two refs or commits: ahead, behind, identical, diverged. */
+async function compareStatus(io: Io, base: string, head: string) {
+	return (
+		await must(io, "gh", [
+			"api",
+			`repos/${io.repo}/compare/${base}...${head}`,
+			"--jq",
+			".status",
+		])
+	).trim();
+}
+
+/**
+ * Fails unless a hotfix manifest's commit is on its branch on GitHub and
+ * strictly after the release tag it starts from.
+ */
+export async function checkHotfixCommit(io: Io, m: Manifest): Promise<void> {
+	const onBranch = await compareStatus(io, m.sha, m.hotfix ?? "");
+	if (!["ahead", "identical"].includes(onBranch)) {
+		throw new Error(`${m.sha} is not on ${m.hotfix} (${onBranch})`);
+	}
+	// By the tag's commit, never its name (a branch could share the name).
+	const tagSha = await tagCommit(io, m.tag);
+	if (tagSha === m.sha) {
+		throw new Error(`${m.sha} is ${m.tag} itself: nothing on top of it`);
+	}
+	const afterStart = await compareStatus(io, tagSha, m.sha);
+	if (afterStart !== "ahead") {
+		throw new Error(
+			`${m.sha} is not on top of ${m.tag} (${afterStart}): a hotfix starts from that release`,
+		);
+	}
 }
 
 /**
@@ -920,7 +1031,7 @@ export function notesLines(field: unknown, version: string): string[] {
 }
 
 /** The commit a tag points at on GitHub, exactly (a branch of that name doesn't count). */
-async function tagCommit(io: Io, tag: string): Promise<string> {
+export async function tagCommit(io: Io, tag: string): Promise<string> {
 	const ref = JSON.parse(
 		await must(io, "gh", [
 			"api",
@@ -983,7 +1094,7 @@ export async function checkPromoteRun(io: Io, run: string): Promise<void> {
  * 15 s for up to 5 min: "match" when it has this integrity, "missing" when it
  * never showed; an error when npm has another tarball.
  */
-export async function waitForIntegrity(
+async function waitForIntegrity(
 	io: Io,
 	version: string,
 	integrity: string,
@@ -1013,7 +1124,10 @@ export const MIN_NPM = "12.2.0";
  * Fails unless this machine's npm is MIN_NPM or newer: an older one answers
  * `npm stage` with "Unknown command" halfway through. Says the fix.
  */
-async function checkNpmVersion(io: Io): Promise<void> {
+export async function checkNpmVersion(
+	io: Io,
+	command = "pnpm release publish",
+): Promise<void> {
 	const r = await io.run("npm", ["--version"]);
 	const found = r.code === 0 ? r.stdout.trim() : "";
 	const have = /^\d+\.\d+\.\d+$/.test(found) ? parseVersion(found) : null;
@@ -1024,7 +1138,7 @@ async function checkNpmVersion(io: Io): Promise<void> {
 			? `npm --version failed (${r.code}): ${r.stderr.trim() || r.stdout.trim()}`
 			: `this npm is ${found || "(no version)"}`;
 	throw new Error(
-		`pnpm release publish needs npm >= ${MIN_NPM} (npm stage); ${what}. Fix: npm install -g npm@12 (npm 12 needs Node ^22.22.2 or ^24.15.0, or newer)`,
+		`${command} needs npm >= ${MIN_NPM} (npm stage); ${what}. Fix: npm install -g npm@12 (npm 12 needs Node ^22.22.2 or ^24.15.0, or newer)`,
 	);
 }
 
@@ -1219,7 +1333,9 @@ export async function publishRelease(
 			await checkStaged(io, stageId, manifest, dir);
 		}
 		io.log(
-			`Release ${manifest.version} from ${manifest.tag} (${manifest.sha})`,
+			manifest.hotfix
+				? `Hotfix ${manifest.version} from ${manifest.hotfix} (${manifest.sha}, on top of ${manifest.tag})`
+				: `Release ${manifest.version} from ${manifest.tag} (${manifest.sha})`,
 		);
 		io.log(
 			`  promote run ${run}, ${manifest.tarball}, sha256 ${manifest.sha256}`,
@@ -1233,7 +1349,9 @@ export async function publishRelease(
 		);
 		for (const line of notesLines(notes, manifest.version)) io.log(line);
 		io.log(
-			`  then release-finish: tag v${manifest.version}, rc, changelog, "next: ${manifest.next}" PR`,
+			manifest.hotfix
+				? `  then release-finish: tag v${manifest.version} on ${manifest.hotfix}, rc only if older, the port PR to master (the fix, the changelog); no "next" PR, master isn't frozen`
+				: `  then release-finish: tag v${manifest.version}, rc, changelog, "next: ${manifest.next}" PR`,
 		);
 		if (!(await io.ask(`Go on? [y/N] `))) {
 			io.log("Nothing done.");
@@ -1322,30 +1440,61 @@ export async function finishPlan(
 	version: string,
 	m: Manifest,
 	masterVersion: string,
-): Promise<{ pushTag: boolean; nextPr: boolean }> {
+): Promise<{ pushTag: boolean; nextPr: boolean; hotfix?: string }> {
 	if (m.version !== version) {
 		throw new Error(`the promote run released ${m.version}, not ${version}`);
 	}
-	// The manifest's tag and commit, checked here too: the tag is at that
-	// commit, and the commit is on master (this checkout, full history).
-	const rcTag = await io.run("git", [
-		"rev-parse",
-		"-q",
-		"--verify",
-		`refs/tags/${m.tag}^{commit}`,
-	]);
-	if (rcTag.code !== 0 || rcTag.stdout.trim() !== m.sha) {
-		throw new Error(
-			`${m.tag} is not at ${m.sha} here (${rcTag.stdout.trim() || "no such tag"})`,
-		);
+	const isAncestor = async (a: string, b: string) => {
+		const r = await io.run("git", ["merge-base", "--is-ancestor", a, b]);
+		if (r.code === 0 || r.code === 1) return r.code === 0;
+		throw new Error(`git merge-base failed: ${r.stderr.trim()}`);
+	};
+	if (m.hotfix !== undefined) {
+		// A hotfix (CAR-212): it starts from the newest release tag below
+		// it, its commit is on its branch (this checkout has every branch)
+		// and after that release.
+		const v = parseVersion(m.version) as Version;
+		const start = hotfixStartFor(v, await remoteTags(io));
+		if (start !== m.tag) {
+			throw new Error(
+				`${m.version} starts from ${start ?? "no release"}, not ${m.tag}`,
+			);
+		}
+		if (!(await isAncestor(m.sha, `refs/remotes/origin/${m.hotfix}`))) {
+			throw new Error(`${m.sha} is not on ${m.hotfix}`);
+		}
+		if (
+			m.sha ===
+				(
+					await io.run("git", [
+						"rev-parse",
+						"-q",
+						"--verify",
+						`refs/tags/${m.tag}^{commit}`,
+					])
+				).stdout.trim() ||
+			!(await isAncestor(`refs/tags/${m.tag}`, m.sha))
+		) {
+			throw new Error(`${m.sha} is not on top of ${m.tag}`);
+		}
+	} else {
+		// The manifest's tag and commit, checked here too: the tag is at that
+		// commit, and the commit is on master (this checkout, full history).
+		const rcTag = await io.run("git", [
+			"rev-parse",
+			"-q",
+			"--verify",
+			`refs/tags/${m.tag}^{commit}`,
+		]);
+		if (rcTag.code !== 0 || rcTag.stdout.trim() !== m.sha) {
+			throw new Error(
+				`${m.tag} is not at ${m.sha} here (${rcTag.stdout.trim() || "no such tag"})`,
+			);
+		}
+		if (!(await isAncestor(m.sha, "HEAD"))) {
+			throw new Error(`${m.sha} is not on master`);
+		}
 	}
-	const ancestor = await io.run("git", [
-		"merge-base",
-		"--is-ancestor",
-		m.sha,
-		"HEAD",
-	]);
-	if (ancestor.code !== 0) throw new Error(`${m.sha} is not on master`);
 	// The registry may lag the owner's publish.
 	if ((await waitForIntegrity(io, version, m.integrity)) !== "match") {
 		throw new Error(
@@ -1364,6 +1513,11 @@ export async function finishPlan(
 			throw new Error(`v${version} is at ${tag.stdout.trim()}, not ${m.sha}`);
 		}
 		pushTag = false;
+	}
+	// A hotfix opens no "next" PR (master's next release stays) and so
+	// never freezes master; its fix reaches master through the port PR.
+	if (m.hotfix !== undefined) {
+		return { pushTag, nextPr: false, hotfix: m.hotfix };
 	}
 	return { pushTag, nextPr: masterVersion === version };
 }

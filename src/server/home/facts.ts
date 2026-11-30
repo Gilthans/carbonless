@@ -63,8 +63,12 @@ export interface StartedReview {
 	/** The head of the viewer's patch set: what the coverage is of. */
 	head: string;
 	asOf: string | null;
-	/** Null when not asked for (a repo outside the view: never shown). */
-	coverage: Coverage | null;
+	/**
+	 * Absent when not asked for (a repo outside the view: never shown);
+	 * null when asked but not counted (the patch set's commits not readable
+	 * in the clone): never a count of nothing (CAR-336, principle 8).
+	 */
+	coverage?: Coverage | null;
 	/** The viewer's last event in the review's progress ref. */
 	lastActedAt: string;
 }

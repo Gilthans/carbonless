@@ -28,25 +28,13 @@ import {
 } from "react";
 import type { SpanAgentThread } from "../../shared/agent";
 import { inGitOrder } from "../../shared/diffHunk";
+import { has, type LineRanges, size } from "../../shared/lineRanges";
 import {
-	contains,
-	covers,
-	has,
-	type LineRanges,
-	size,
-	union,
-} from "../../shared/lineRanges";
-import {
-	crossedCount,
 	lineIndex,
 	marksOf as lineMarksOf,
-	partlyMarked,
-	pieceState,
-	reviewedCount,
 	type SincePiece,
-	sinceMarkKey,
-	sinceOnlyState,
 } from "../../shared/pieces";
+import { proseFile } from "../../shared/proseFile";
 import type {
 	ClusterView,
 	DiffLine,
@@ -72,8 +60,10 @@ import {
 import {
 	type CommentScope,
 	CommentScopeProvider,
+	earlierSpan,
 	onHeadMove,
 	spanInHunks,
+	spanOffGithub,
 } from "../agent/commentOnGithub";
 import {
 	type PendingComposers,
@@ -95,6 +85,8 @@ import {
 	type Words,
 } from "../code/Invisibles";
 import { DEFAULT_TAB_WIDTH } from "../code/invisibleChars";
+import { useLineGlossary } from "../glossary/useGlossaryIndex";
+import { useLongPress } from "../longPress";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import {
 	clickPointer,
@@ -117,10 +109,25 @@ import { useThreadWriter } from "../threads/threadWrites";
 import { ErrorMessage } from "../ui";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
+import {
+	ClusterControls,
+	READ_ONLY_TIP,
+	UNTICK_TO_CROSS,
+} from "./ClusterControls";
 import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
 import { contextRanges, rangesKeyOf } from "./contextRanges";
 import { FullDiffLink, type FullDiffTarget } from "./FullDiffLink";
+import {
+	type BracketAt,
+	BracketPiece,
+	GroupThrough,
+	THROUGH_CELL,
+	type Through,
+	throughLeft,
+	useGroupThrough,
+} from "./GroupBracket";
 import { EXPAND_STEP, fileGaps, type Gap, gapState } from "./gaps";
+import { type GroupSpan, groupSpans } from "./groupSpans";
 import { Labelled, labelReserve } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
@@ -135,22 +142,21 @@ import {
 	setPicks,
 	usePicks,
 } from "./linePicks";
+import { isOrphanLeft, leftNo, orphanBase, rowSelector } from "./orphanLeft";
+import { type Marker, pieceMark } from "./pieceMark";
 import { type ResolveCollapse, useResolveCollapse } from "./resolveCollapse";
 import { stickyBottom } from "./scrollAnchor";
 import { type CodeSpan, describeSpan } from "./selectionActions";
 import { layoutRows, type SideRow } from "./sideBySide";
 import type { KindEntry } from "./since";
-import {
-	CONTROLS,
-	SLOT,
-	StackControls,
-	useStickyControls,
-} from "./stickyControls";
+import { SinceNotes } from "./sinceNotes";
+import { StackControls, useStickyControls } from "./stickyControls";
 import { BubbleSlot, ThreadBubble } from "./ThreadBubble";
 import { notHereText } from "./ThreadFate";
 import {
 	AgentThreadRow,
 	type CardPlace,
+	SIDE_BY_SIDE_COLUMNS,
 	TailRow,
 	ThreadRow,
 } from "./ThreadRow";
@@ -233,7 +239,7 @@ export interface FileLead {
  * Side by side it sits at the right with the line bubbles, in the first
  * row's right cell when that is code (PairRow).
  */
-export function FileBubbleSlot(props: { children: ReactNode; count?: number }) {
+function FileBubbleSlot(props: { children: ReactNode; count?: number }) {
 	return (
 		<span
 			data-testid="file-bubble-slot"
@@ -348,7 +354,7 @@ function FileLabel(props: { children: ReactNode; bubble?: ReactNode }) {
  * copy), rather than mid-name; a name wider than the line still breaks
  * anywhere (FileLabel). Plain text: React escapes it.
  */
-export function breakablePath(text: string | undefined): ReactNode {
+function breakablePath(text: string | undefined): ReactNode {
 	if (!text) return null;
 	const parts = text.split("/");
 	return parts.map((part, i) =>
@@ -458,6 +464,10 @@ interface WsLine {
 	psNo?: number;
 	/** Its removed line's, in the since view (DiffLine.psMoved). */
 	psMoved?: true;
+	/** Its removed line's, in the since view (DiffLine.orphan, CAR-276). */
+	orphan?: true;
+	/** Its added line's, in the since view (DiffLine.offGithub). */
+	offGithub?: true;
 }
 
 /** What a diff row shows: a line as it is, or a whitespace-only pair. */
@@ -475,6 +485,8 @@ const rowLine = (row: DiffRow): RowLine => {
 		...(row.del?.baseNo === undefined ? {} : { baseNo: row.del.baseNo }),
 		...(row.del?.psNo === undefined ? {} : { psNo: row.del.psNo }),
 		...(row.del?.psMoved ? { psMoved: true as const } : {}),
+		...(row.del?.orphan ? { orphan: true as const } : {}),
+		...(row.add?.offGithub ? { offGithub: true as const } : {}),
 	};
 };
 
@@ -490,6 +502,8 @@ const sideLine = (line: DiffLine, ws: boolean): RowLine =>
 				...(line.baseNo === undefined ? {} : { baseNo: line.baseNo }),
 				...(line.psNo === undefined ? {} : { psNo: line.psNo }),
 				...(line.psMoved ? { psMoved: true as const } : {}),
+				...(line.orphan ? { orphan: true as const } : {}),
+				...(line.offGithub ? { offGithub: true as const } : {}),
 			}
 		: line;
 
@@ -500,6 +514,22 @@ const sideLine = (line: DiffLine, ws: boolean): RowLine =>
  */
 const baseAttr = (baseNo: number | null | undefined) =>
 	baseNo === undefined ? undefined : baseNo === null ? "" : baseNo;
+
+/** A number cell's pick button. */
+const NUMBER_BUTTON =
+	"block w-full cursor-pointer text-right hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
+
+/** A number button with no number to show (a since-view orphan removed row's). */
+const NO_NUMBER = "\u00a0";
+
+/**
+ * Where a row's old side is, as its bubble names it: its old number, or a
+ * since-view orphan removed row's base line (it has no old number there).
+ */
+const oldWhere = (line: RowLine) =>
+	line.oldNo === undefined && typeof line.baseNo === "number"
+		? `on base line ${line.baseNo}`
+		: `on old line ${line.oldNo}`;
 
 /** Which side(s) a whitespace-only row shows (tests). */
 const wsSide = (line: WsLine) =>
@@ -527,7 +557,8 @@ type View = "unified" | "side-by-side";
  * by side, rail, controls, old number, old code, new number, new code. Every
  * row that spans the table takes this.
  */
-const columnsOf = (view: View) => (view === "side-by-side" ? 6 : 5);
+const columnsOf = (view: View) =>
+	view === "side-by-side" ? SIDE_BY_SIDE_COLUMNS : SIDE_BY_SIDE_COLUMNS - 1;
 
 /** The table's shape, the same for every row. */
 interface Shape {
@@ -622,35 +653,6 @@ const RAIL: Record<ClusterView["state"], string> = {
 };
 
 /** What a piece's controls do (the since view): its own mark, not its cluster's. */
-interface Marker {
-	toggle: () => void;
-	crossOff: () => void;
-}
-
-/**
- * A piece shown as a cluster of its own: reviewed or crossed off when every
- * line it owns is; whitespace only as the piece is (`whitespaceOnly`, judged
- * on the interdiff, CAR-218), never as its cluster is against the base.
- */
-function pieceView(
-	whole: ClusterView,
-	piece: LineRanges,
-	whitespaceOnly: boolean,
-): ClusterView {
-	const {
-		reviewedLines: _,
-		crossedLines: __,
-		reason: ___,
-		whitespaceOnly: ____,
-		...rest
-	} = whole;
-	return {
-		...rest,
-		state: pieceState(whole, piece),
-		...(whitespaceOnly ? { whitespaceOnly: true } : {}),
-	};
-}
-
 /** A line of a cluster marked one piece at a time: its own mark. */
 function lineReviewedState(
 	cluster: ClusterView,
@@ -686,6 +688,20 @@ const rowState = (
 	r.kind === "line"
 		? lineState(r.line)
 		: combined([r.del, r.add], lineState, state);
+
+/**
+ * A changed row's colour, for the seams between clusters (HunkRows): its
+ * state and its kind (a pair row's two sides); a gone run's are red. Null
+ * for a row with no cluster colour (context, no state).
+ */
+const toneOf = (
+	state: ClusterView["state"] | undefined,
+	kind: string,
+	gone: boolean,
+): string | null =>
+	state === undefined || kind === "context"
+		? null
+		: `${state}:${kind}${gone ? ":gone" : ""}`;
 
 const pairState = (
 	r: SideRow,
@@ -775,7 +791,7 @@ export function codeCellOf(line: RowLine): {
 } {
 	// A context line is one line, always RIGHT (the spec's cells contract).
 	if (line.kind === "del" || line.newNo === undefined) {
-		return { side: "LEFT", line: line.oldNo as number };
+		return { side: "LEFT", line: leftNo(line) as number };
 	}
 	return { side: "RIGHT", line: line.newNo };
 }
@@ -824,6 +840,12 @@ interface NumberPick {
 	label: string;
 	button: boolean;
 	picked: boolean;
+	/**
+	 * A since-view removed orphan row's (CAR-276): its button shows no
+	 * number (the old side is the compared patch set's, which hasn't the
+	 * line) and is named by its base line.
+	 */
+	orphan?: boolean;
 }
 
 /** The pick a number makes for code cell `code`: its key, its name, whether it is picked. */
@@ -833,11 +855,15 @@ const pickOf = (
 	picker: Picker | undefined,
 ): NumberPick => {
 	const key = pickKey(code);
+	const orphan = code.side === "LEFT" && isOrphanLeft(code.line);
 	return {
 		key,
-		label: `${code.side === "LEFT" ? "Old line" : "Line"} ${code.line}`,
+		label: orphan
+			? `Base line ${orphanBase(code.line)}`
+			: `${code.side === "LEFT" ? "Old line" : "Line"} ${code.line}`,
 		button,
 		picked: picker?.keys.has(key) ?? false,
+		...(orphan ? { orphan } : {}),
 	};
 };
 
@@ -1031,35 +1057,129 @@ function NumberCell(props: {
 	className: string;
 	picker?: Picker;
 	pick?: NumberPick;
+	/**
+	 * Its line's group label (a split or joined line, CAR-130): its pick
+	 * button's description (from a `hidden` span, so it's read once) and
+	 * tooltip (hover, focus, a long press); a cell without a button has it
+	 * in its accessible name, and
+	 * shows it as its own `title`.
+	 */
+	group?: string;
 }) {
-	const { picker, pick, n } = props;
+	const { picker, pick, n, group } = props;
+	const groupId = useId();
+	const picks = Boolean(picker && pick?.button);
+	// A finger's long press on a group line's number holds its label open
+	// (a tap picks the line, and the bar that brings can move the number,
+	// closing a tap's tip); the next press anywhere closes it. The press is
+	// timed (useLongPress: iOS sends no contextmenu for a finger), and
+	// Android's contextmenu, when it comes first, holds it at once. The
+	// click a fired press may leave is swallowed: a long press never picks.
+	const [held, setHeld] = useState(false);
+	const press = useLongPress(() => setHeld(true));
+	useEffect(() => {
+		if (!held) return;
+		const close = () => setHeld(false);
+		window.addEventListener("pointerdown", close, true);
+		return () => window.removeEventListener("pointerdown", close, true);
+	}, [held]);
+	/** The pick's button, showing `shown`; a tooltip saying `tip` when given. */
+	const button = (shown: ReactNode, tip?: ReactNode) => {
+		if (!picker || !pick) return null;
+		const stop = stopOf(props.side, pick.key);
+		const render = (trigger?: TooltipTriggerProps) => (
+			<button
+				{...trigger}
+				type="button"
+				data-pick={pick.key}
+				tabIndex={picker.roving === stop ? 0 : -1}
+				aria-label={pick.label}
+				aria-describedby={group ? groupId : undefined}
+				aria-pressed={pick.picked}
+				onKeyDown={(e) => {
+					trigger?.onKeyDown(e);
+					picker.onKeyDown(e);
+				}}
+				onFocus={(e) => {
+					trigger?.onFocus(e);
+					picker.onFocus(stop);
+				}}
+				{...(group
+					? {
+							onPointerDown: press.onPointerDown,
+							onPointerMove: press.onPointerMove,
+							onPointerUp: press.onPointerUp,
+							onPointerCancel: press.onPointerCancel,
+							onClickCapture: press.onClickCapture,
+							onContextMenu: (e: MouseEvent<HTMLElement>) => {
+								// A finger's long press (Android's contextmenu): the
+								// label, no menu. A mouse's right click keeps its menu.
+								press.onContextMenu(e);
+								if (e.defaultPrevented || !isTap(clickPointer(e))) return;
+								e.preventDefault();
+								setHeld(true);
+							},
+						}
+					: {})}
+				className={NUMBER_BUTTON}
+			>
+				{shown}
+			</button>
+		);
+		return tip ? (
+			<Tooltip
+				content={tip}
+				describe={false}
+				lazy
+				forceOpen={held}
+				onDismiss={() => setHeld(false)}
+			>
+				{render}
+			</Tooltip>
+		) : (
+			render()
+		);
+	};
 	return (
 		// biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard uses the number button (see above).
 		<td
 			data-testid={props.side === "LEFT" ? "old" : "new"}
 			data-side={props.side}
 			data-picked={pick?.picked || undefined}
+			title={group && !picks ? group : undefined}
 			onPointerDown={picker?.onPointerDown}
 			onPointerEnter={picker?.onPointerEnter}
 			onClick={picker?.onClick}
 			className={`${NUMBER_W} ${NUMBER_PAD} text-right align-top select-none ${props.className} ${picker ? "cursor-pointer" : ""}`}
 		>
-			{picker && pick?.button && n !== undefined ? (
-				<button
-					type="button"
-					data-pick={pick.key}
-					tabIndex={picker.roving === stopOf(props.side, pick.key) ? 0 : -1}
-					aria-label={pick.label}
-					aria-pressed={pick.picked}
-					onKeyDown={picker.onKeyDown}
-					onFocus={() => picker.onFocus(stopOf(props.side, pick.key))}
-					className="block w-full cursor-pointer text-right hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
-				>
-					{n}
-				</button>
-			) : (
-				n
-			)}
+			{picks && n !== undefined
+				? button(n, group)
+				: picks && pick?.orphan
+					? // No number to show: its name says which line it picks (CAR-276).
+						button(
+							NO_NUMBER,
+							group ? (
+								<>
+									{pick.label}
+									<br />
+									{group}
+								</>
+							) : (
+								pick.label
+							),
+						)
+					: n}
+			{group &&
+				(picks ? (
+					// The button's description: read with it, once (hidden, a
+					// description still).
+					<span id={groupId} hidden>
+						{group}
+					</span>
+				) : (
+					// No button: the cell's own name says it.
+					<span className="sr-only">{group}</span>
+				))}
 		</td>
 	);
 }
@@ -1094,6 +1214,8 @@ function CodeCell(props: {
 	words?: Words;
 	/** The find's hits on the line's characters. */
 	finds?: readonly FindMark[];
+	/** Its piece of a group's bracket (GroupBracket.tsx), in its left padding. */
+	bracket?: { at: BracketAt; label: string };
 	/** Side by side only: the cell's own paint, kind, landing, mark, pick and find. */
 	cell?: {
 		paint: string;
@@ -1104,6 +1226,8 @@ function CodeCell(props: {
 	};
 }) {
 	const { line, cell, bubble, lead, agentBubble } = props;
+	// Glossary terms (CAR-335): the page's matcher, run on this line.
+	const glossary = useLineGlossary(line.text);
 	const bubbles =
 		(bubble ? 1 : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
@@ -1116,6 +1240,7 @@ function CodeCell(props: {
 			data-len={line.text.length}
 			data-hunk={props.hunk}
 			data-order={props.order}
+			data-orphan={line.orphan || undefined}
 			data-kind={cell ? line.kind : undefined}
 			data-landed={cell?.landed || undefined}
 			data-commented={cell?.commented ? "" : undefined}
@@ -1123,8 +1248,11 @@ function CodeCell(props: {
 			data-find-current={cell?.current || undefined}
 			aria-busy={props.words?.pending || undefined}
 			// Top-aligned next to its number, however tall the other side makes the row.
-			className={`${cell ? "align-top whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre"} ${bubblePad(bubbles)} ${cell?.paint ?? ""}`}
+			className={`${cell ? "align-top whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre"} ${bubblePad(bubbles)} ${cell?.paint ?? ""} ${props.bracket ? "relative" : ""}`}
 		>
+			{props.bracket && (
+				<BracketPiece at={props.bracket.at} label={props.bracket.label} />
+			)}
 			{bubbles > 0 && (
 				<BubbleSlot>
 					{lead}
@@ -1149,6 +1277,7 @@ function CodeCell(props: {
 				marks={props.marks}
 				finds={props.finds}
 				words={props.words}
+				glossary={glossary}
 			/>
 		</td>
 	);
@@ -1197,6 +1326,13 @@ interface RowProps {
 	pendingWords?: ReadonlySet<DiffLine>;
 	/** The paired lines whose word marks couldn't be computed (wordWork.ts). */
 	failedWords?: ReadonlySet<DiffLine>;
+	/** Each split or joined line's place in its group's rows as shown, and its label (groupSpans.ts). */
+	groups?: ReadonlyMap<DiffLine, GroupSpan>;
+	/**
+	 * The row starts a cluster right under another of the same colour
+	 * (HunkRows): a darker hairline at its top edge (`cluster-seam`).
+	 */
+	seam?: boolean;
 }
 
 /** The spans painted over a cell's characters: those of the threads on its keys. */
@@ -1392,24 +1528,48 @@ function NoNewlineRow(props: {
 	right?: boolean;
 }) {
 	const columns = columnsOf(props.shape.view);
+	// Inside a split or joined line's group: its bracket runs on past.
+	const through = useGroupThrough();
 	if (props.shape.view === "unified") {
 		return (
 			<tr data-testid="no-newline" className="select-none">
 				<Rail state={props.state} />
-				<td colSpan={columns - 1} className="px-2 text-muted italic">
+				<td
+					colSpan={columns - 1}
+					className={`px-2 text-muted italic ${through ? THROUGH_CELL : ""}`}
+				>
+					{through && (
+						<BracketPiece
+							at="through"
+							label={through.label}
+							left={throughLeft("unified", through.side, "controls")}
+						/>
+					)}
 					{NO_NEWLINE}
 				</td>
 			</tr>
 		);
 	}
+	const piece = (side: DiffSide) =>
+		through?.side === side && (
+			<BracketPiece at="through" label={through.label} />
+		);
+	const cls = (side: DiffSide) =>
+		`px-2 ${through?.side === side ? THROUGH_CELL : ""}`;
 	return (
 		<tr data-testid="no-newline" className="text-muted italic select-none">
 			<Rail state={props.state} />
 			<ControlsCell />
 			<td />
-			<td className="px-2">{props.left && NO_NEWLINE}</td>
+			<td className={cls("LEFT")}>
+				{piece("LEFT")}
+				{props.left && NO_NEWLINE}
+			</td>
 			<td />
-			<td className="px-2">{props.right && NO_NEWLINE}</td>
+			<td className={cls("RIGHT")}>
+				{piece("RIGHT")}
+				{props.right && NO_NEWLINE}
+			</td>
 		</tr>
 	);
 }
@@ -1436,7 +1596,7 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 		(line.kind === "ws" &&
 			ending.length > 0 &&
 			ending.every((t) => t.anchor?.side === "LEFT"));
-	const where = onOld ? `on old line ${line.oldNo}` : `on line ${line.newNo}`;
+	const where = onOld ? oldWhere(line) : `on line ${line.newNo}`;
 	// The commented range: the accent stripe and tinted numbers (thread-mark),
 	// unlike a landed line's tint and rail; not while it is landed on.
 	const mark = commented && landed !== "on" ? "thread-mark" : "";
@@ -1448,6 +1608,14 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 	// The number GitHub knows the row by takes the pick's button (and its
 	// tab stop); the other number picks the row too, by pointer.
 	const pick = (side: DiffSide) => pickOf(cell, side === cell.side, picker);
+	// A split or joined line (CAR-130): its piece of the bracket, its label
+	// on its own number, and what's inserted under it inside the group.
+	const group =
+		line.kind === "ws" ? undefined : props.groups?.get(line as DiffLine);
+	const through: Through | null =
+		group && group.at !== "last"
+			? { label: group.label, side: cell.side }
+			: null;
 	return (
 		<>
 			<tr
@@ -1461,11 +1629,14 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 				data-base-no={baseAttr(line.baseNo)}
 				data-ps-no={line.psNo}
 				data-ps-moved={line.psMoved || undefined}
+				data-orphan={line.orphan || undefined}
+				data-off-github={line.offGithub || undefined}
 				data-landed={landed === "on" || undefined}
 				data-commented={commented ? "" : undefined}
 				data-picked={isPicked || undefined}
 				data-find-current={current || undefined}
-				className={`${rowBg} ${landed ? LANDED_CLASS[landed] : ""} ${mark} ${isPicked ? "line-picked" : ""} ${current ? "mark-tint" : ""}`}
+				data-seam={props.seam || undefined}
+				className={`${rowBg} ${landed ? LANDED_CLASS[landed] : ""} ${mark} ${isPicked ? "line-picked" : ""} ${current ? "mark-tint" : ""} ${props.seam ? "cluster-seam" : ""}`}
 			>
 				<Rail state={state} gone={props.gone} />
 				<ControlsCell>{props.checkbox}</ControlsCell>
@@ -1475,6 +1646,7 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 					className={numberBg}
 					picker={picker}
 					pick={pick("LEFT")}
+					group={cell.side === "LEFT" ? group?.label : undefined}
 				/>
 				<NumberCell
 					side="RIGHT"
@@ -1482,10 +1654,12 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 					className={numberBg}
 					picker={picker}
 					pick={pick("RIGHT")}
+					group={cell.side === "RIGHT" ? group?.label : undefined}
 				/>
 				<CodeCell
 					side={cell.side}
 					line={line}
+					bracket={group && { at: group.at, label: group.label }}
 					lang={props.lang}
 					tabWidth={props.tabWidth}
 					hunk={props.hunk}
@@ -1511,24 +1685,32 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 					agentBubble={agentBubbleOf(asked, agentKeys, props.agent, where)}
 				/>
 			</tr>
-			{line.noNewline && <NoNewlineRow shape={shape} state={state} />}
-			<RowTail
-				opened={
-					open && endKey ? [{ endKey, keys, ending, side: cell.side }] : []
-				}
-				composing={[{ side: cell.side, items: composing }]}
-				threads={threads}
-				composers={props.composers}
-				agentOpened={
-					asked.open && asked.endKey
-						? [{ endKey: asked.endKey, ending: asked.ending, side: cell.side }]
-						: []
-				}
-				agentComposing={[{ side: cell.side, items: asking }]}
-				agent={props.agent}
-				shape={shape}
-				state={state}
-			/>
+			<GroupThrough.Provider value={through}>
+				{line.noNewline && <NoNewlineRow shape={shape} state={state} />}
+				<RowTail
+					opened={
+						open && endKey ? [{ endKey, keys, ending, side: cell.side }] : []
+					}
+					composing={[{ side: cell.side, items: composing }]}
+					threads={threads}
+					composers={props.composers}
+					agentOpened={
+						asked.open && asked.endKey
+							? [
+									{
+										endKey: asked.endKey,
+										ending: asked.ending,
+										side: cell.side,
+									},
+								]
+							: []
+					}
+					agentComposing={[{ side: cell.side, items: asking }]}
+					agent={props.agent}
+					shape={shape}
+					state={state}
+				/>
+			</GroupThrough.Provider>
 		</>
 	);
 }
@@ -1668,7 +1850,7 @@ function PairRow(
 				line,
 				row.del,
 				threads ? rowKeys(line) : [],
-				`on old line ${line.oldNo}`,
+				oldWhere(line),
 			);
 		}
 		if (row.add) {
@@ -1730,6 +1912,23 @@ function PairRow(
 		};
 	};
 	const own = !shape.split;
+	// A split or joined line's group (CAR-130): each side's line's place
+	// in it; the bracket runs down the run's side.
+	const sourceOf = (side: DiffSide) =>
+		row.kind === "context" ? undefined : side === "LEFT" ? row.del : row.add;
+	const groupOf = (side: DiffSide) => {
+		const source = sourceOf(side);
+		return source ? props.groups?.get(source) : undefined;
+	};
+	const runSide = (["LEFT", "RIGHT"] as const).find((side) => {
+		const g = groupOf(side);
+		return g && g.group.one !== sourceOf(side);
+	});
+	const runGroup = runSide && groupOf(runSide);
+	const through: Through | null =
+		runSide && runGroup && runGroup.at !== "last"
+			? { label: runGroup.label, side: runSide }
+			: null;
 	const cells = (side: DiffSide, cell: Cell | undefined) => {
 		if (!cell) return <BlankCells side={side} />;
 		const { line } = cell;
@@ -1753,10 +1952,16 @@ function PairRow(
 					className={`${numberBg} ${mark}`}
 					picker={picker}
 					pick={cell.pick}
+					group={groupOf(side)?.label}
 				/>
 				<CodeCell
 					side={side}
 					line={line}
+					bracket={
+						side === runSide && runGroup
+							? { at: runGroup.at, label: runGroup.label }
+							: undefined
+					}
 					lang={props.lang}
 					tabWidth={props.tabWidth}
 					hunk={props.hunk}
@@ -1794,61 +1999,66 @@ function PairRow(
 				data-base-no={baseAttr(left?.line.baseNo)}
 				data-ps-no={left?.line.psNo}
 				data-ps-moved={left?.line.psMoved || undefined}
+				data-orphan={left?.line.orphan || right?.line.orphan || undefined}
+				data-off-github={right?.line.offGithub || undefined}
 				data-landed={phase === "on" || undefined}
 				data-commented={commented ? "" : undefined}
 				data-picked={isPicked || undefined}
-				className={phase ? LANDED_ROW[phase] : ""}
+				data-seam={props.seam || undefined}
+				className={`${phase ? LANDED_ROW[phase] : ""} ${props.seam ? "cluster-seam" : ""}`}
 			>
 				<Rail state={state} gone={props.gone} />
 				<ControlsCell>{props.checkbox}</ControlsCell>
 				{cells("LEFT", left)}
 				{cells("RIGHT", right)}
 			</tr>
-			{own && (
-				<BubbleRow
-					// A context line's bubble once, on the right.
-					left={row.kind === "context" ? {} : bubblesOf("LEFT", left)}
-					right={bubblesOf("RIGHT", right)}
+			<GroupThrough.Provider value={through}>
+				{own && (
+					<BubbleRow
+						// A context line's bubble once, on the right.
+						left={row.kind === "context" ? {} : bubblesOf("LEFT", left)}
+						right={bubblesOf("RIGHT", right)}
+						state={state}
+					/>
+				)}
+				{lead?.row(columnsOf(shape.view), state ? RAIL[state] : undefined)}
+				{(noNewline.left || noNewline.right) && (
+					<NoNewlineRow shape={shape} state={state} {...noNewline} />
+				)}
+				<RowTail
+					opened={sides.flatMap(([side, cell]) =>
+						cell?.open && cell.endKey
+							? [
+									{
+										endKey: cell.endKey,
+										keys: cell.shared?.keys ?? cell.keys,
+										ending: cell.ending,
+										side,
+									},
+								]
+							: [],
+					)}
+					composing={sides.map(([side, cell]) => ({
+						side,
+						items: props.composers?.at(cell?.keys ?? []) ?? [],
+					}))}
+					threads={threads}
+					composers={props.composers}
+					agentOpened={sides.flatMap(([side, cell]) => {
+						const asked = cellAgent(cell?.agentKeys ?? [], agent);
+						return asked.open && asked.endKey
+							? [{ endKey: asked.endKey, ending: asked.ending, side }]
+							: [];
+					})}
+					agentComposing={sides.map(([side, cell]) => ({
+						side,
+						items: agent?.composersAt(cell?.agentKeys ?? []) ?? [],
+					}))}
+					agent={agent}
+					shape={shape}
 					state={state}
 				/>
-			)}
-			{lead?.row(columnsOf(shape.view), state ? RAIL[state] : undefined)}
-			{(noNewline.left || noNewline.right) && (
-				<NoNewlineRow shape={shape} state={state} {...noNewline} />
-			)}
-			<RowTail
-				opened={sides.flatMap(([side, cell]) =>
-					cell?.open && cell.endKey
-						? [
-								{
-									endKey: cell.endKey,
-									keys: cell.shared?.keys ?? cell.keys,
-									ending: cell.ending,
-									side,
-								},
-							]
-						: [],
-				)}
-				composing={sides.map(([side, cell]) => ({
-					side,
-					items: props.composers?.at(cell?.keys ?? []) ?? [],
-				}))}
-				threads={threads}
-				composers={props.composers}
-				agentOpened={sides.flatMap(([side, cell]) => {
-					const asked = cellAgent(cell?.agentKeys ?? [], agent);
-					return asked.open && asked.endKey
-						? [{ endKey: asked.endKey, ending: asked.ending, side }]
-						: [];
-				})}
-				agentComposing={sides.map(([side, cell]) => ({
-					side,
-					items: agent?.composersAt(cell?.agentKeys ?? []) ?? [],
-				}))}
-				agent={agent}
-				shape={shape}
-				state={state}
-			/>
+			</GroupThrough.Provider>
 		</>
 	);
 }
@@ -1870,6 +2080,7 @@ function BubbleRow(props: {
 	const { left, right } = props;
 	// In a run whose touch controls stack, clear of the controls column.
 	const clear = useContext(StackControls);
+	const through = useGroupThrough();
 	const has = (b: Bubbles) => Boolean(b.lead || b.bubble || b.agent);
 	if (!has(left) && !has(right)) return null;
 	const group = (side: DiffSide, b: Bubbles) => (
@@ -1891,8 +2102,15 @@ function BubbleRow(props: {
 			<Rail state={props.state} />
 			<td
 				colSpan={columnsOf("side-by-side") - 1}
-				className={`px-2 py-0 ${clear ? CLEAR_OF_CONTROLS : ""}`}
+				className={`px-2 py-0 ${clear ? CLEAR_OF_CONTROLS : ""} ${through ? THROUGH_CELL : ""}`}
 			>
+				{through && (
+					<BracketPiece
+						at="through"
+						label={through.label}
+						left={throughLeft("side-by-side", through.side, "controls")}
+					/>
+				)}
 				<div className={`grid grid-cols-2 ${UNDER_CONTROLS}`}>
 					{group("LEFT", left)}
 					{group("RIGHT", right)}
@@ -1903,152 +2121,33 @@ function BubbleRow(props: {
 }
 
 /**
- * A cluster's controls. The checkbox is checked when reviewed; a crossed-off
- * cluster shows a mixed box named "Undo cross-off" and described by its note,
- * and clicking it makes the cluster unreviewed again, never reviewed. Next to
- * it, a toggle crosses the cluster off or undoes that (to unreviewed); a
- * reviewed cluster must be unchecked first.
- */
-function ClusterControls(props: {
-	cluster: ClusterView;
-	noteId?: string;
-	onToggle: (cluster: ClusterView) => void;
-	onCrossOff: (cluster: ClusterView) => void;
-	/** An earlier patch set, as reviewed: the marks are locked. */
-	readOnly?: boolean;
-}) {
-	const crossedOff = props.cluster.state === "crossed-off";
-	// Marked one piece at a time, not all of it: a dash; a click reviews
-	// the whole cluster.
-	const partly = partlyMarked(props.cluster);
-	const reviewed = props.cluster.state === "reviewed";
-	const readOnly = props.readOnly === true;
-	// On touch each control gets its own 40×40 target, out of the row's
-	// height (it reaches into the rows around it, above them at z 6), so a
-	// mis-tap can't reach the other one: stacked in a 40px column where the
-	// cluster's own rows have room for it (StackControls), else side by side.
-	// With a mouse they stay compact.
-	const stack = useContext(StackControls);
-	const target =
-		"flex items-center justify-center pointer-coarse:h-10 pointer-coarse:w-10";
-	const reach = stack ? "" : "pointer-coarse:-my-2.5";
-	const box = (trigger: Partial<TooltipTriggerProps> = {}) => (
-		<label
-			{...trigger}
-			data-testid="cluster-box-target"
-			className={`${target} ${stack ? "pointer-coarse:-mt-2.5" : reach} ${readOnly ? "cursor-not-allowed" : "cursor-pointer"}`}
-		>
-			<input
-				type="checkbox"
-				aria-label={crossedOff ? "Undo cross-off" : "Mark cluster reviewed"}
-				aria-describedby={crossedOff ? props.noteId : undefined}
-				aria-checked={partly ? "mixed" : undefined}
-				data-partly={partly || undefined}
-				ref={(el) => {
-					if (el) el.indeterminate = crossedOff || partly;
-				}}
-				checked={props.cluster.state === "reviewed"}
-				disabled={readOnly}
-				onChange={() => props.onToggle(props.cluster)}
-				className={`h-3.5 w-3.5 cursor-pointer disabled:cursor-not-allowed ${
-					crossedOff ? "accent-crossed" : "accent-ok-fill"
-				}`}
-			/>
-		</label>
-	);
-	return (
-		// The slot keeps its size while the controls float (stickyControls.ts).
-		<span
-			{...{ [SLOT]: "" }}
-			data-stacked={stack || undefined}
-			className={`block ${stack ? "pointer-coarse:relative pointer-coarse:h-5 pointer-coarse:w-10" : ""}`}
-		>
-			<span
-				{...{ [CONTROLS]: "" }}
-				className={`relative z-[5] flex w-fit items-center gap-1 rounded-md data-[stuck=end]:z-[6] data-[stuck=fixed]:z-[6] pointer-coarse:z-[6] pointer-coarse:gap-0 ${stack ? "pointer-coarse:absolute pointer-coarse:top-0 pointer-coarse:left-0 pointer-coarse:flex-col" : ""} data-[stuck]:bg-raised data-[stuck]:shadow-control data-[stuck]:ring-1 data-[stuck]:ring-line-strong`}
-			>
-				{readOnly ? (
-					<Tooltip content={READ_ONLY_TIP} describe={false} lazy>
-						{(trigger) => box(trigger)}
-					</Tooltip>
-				) : partly ? (
-					<Tooltip content={partlyTip(props.cluster)} lazy>
-						{(trigger) => box(trigger)}
-					</Tooltip>
-				) : (
-					box()
-				)}
-				<Tooltip
-					content={
-						readOnly
-							? READ_ONLY_TIP
-							: crossedOff
-								? "Undo cross-off"
-								: reviewed
-									? UNTICK_TO_CROSS
-									: "Cross off cluster"
-					}
-					// Disabled, its reason is its description (its name says what it does).
-					describe={readOnly || reviewed}
-				>
-					{({ ref, onMouseEnter, onMouseLeave, ...trigger }) => (
-						// The wrapper takes the hover, so a disabled button still
-						// explains itself; focus (and so tap) goes to the button.
-						// biome-ignore lint/a11y/noStaticElementInteractions: hover only; the button inside is the control.
-						<span
-							ref={ref}
-							onMouseEnter={onMouseEnter}
-							onMouseLeave={onMouseLeave}
-							className="flex [&>button:disabled]:pointer-events-none"
-						>
-							<button
-								type="button"
-								{...trigger}
-								aria-label="Cross off cluster"
-								aria-pressed={crossedOff}
-								disabled={readOnly || reviewed}
-								onClick={() => props.onCrossOff(props.cluster)}
-								// Stacked under the box on touch, its glyph at the top of its
-								// target: on the cluster's second row, not two rows down.
-								className={`${target} ${stack ? "pointer-coarse:items-start" : reach} group/x rounded focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30`}
-							>
-								<span
-									aria-hidden
-									className={`flex h-4 w-4 items-center justify-center rounded font-sans text-xs leading-none ${
-										crossedOff
-											? "bg-crossed-strong text-ink"
-											: "text-done group-hover/x:bg-crossed/25"
-									}`}
-								>
-									⊘
-								</span>
-							</button>
-						</span>
-					)}
-				</Tooltip>
-			</span>
-		</span>
-	);
-}
-
-/** "Partly reviewed: 3 of 10 lines" (and how many are crossed off). */
-function partlyTip(cluster: ClusterView): string {
-	const crossed = crossedCount(cluster);
-	return `Partly reviewed: ${reviewedCount(cluster)} of ${cluster.lines} lines${
-		crossed > 0 ? `, ${crossed} crossed off` : ""
-	}`;
-}
-
-/** Why a reviewed cluster's cross-off is off (R21: untick it first). */
-export const UNTICK_TO_CROSS = "Reviewed: untick to cross off";
-
-/** Why a mark can't change on an earlier patch set. */
-export const READ_ONLY_TIP = "Read-only: an earlier patch set, as reviewed";
-
-/**
  * A row above a cluster's lines saying what happened to it since the
  * compared patch set (KindChip): reworked, new, gone, or carried.
  */
+/** A cluster's chip kind on its KindRow: gone, reworked, new or carried. */
+const kindOf = (
+	entry: KindEntry | undefined,
+	carried: ClusterView["carried"],
+) =>
+	entry?.kind === "gone"
+		? "gone"
+		: entry?.kind === "reworked" || entry?.kind === "new"
+			? entry.kind
+			: carried
+				? "carried"
+				: null;
+
+/** Whether KindRow draws a row (HunkRows' seams: a band row between two runs). */
+const kindRowShows = (props: {
+	entry?: KindEntry;
+	carried?: ClusterView["carried"];
+	linesCarried?: ClusterView["linesCarried"];
+	sinceOnly?: string;
+}) =>
+	kindOf(props.entry, props.carried) !== null ||
+	props.sinceOnly !== undefined ||
+	(props.linesCarried ? size(props.linesCarried.lines) : 0) > 0;
+
 function KindRow(props: {
 	columns: number;
 	state?: ClusterView["state"];
@@ -2064,16 +2163,9 @@ function KindRow(props: {
 	sinceOnly?: "reverted" | "removed" | "unreviewed";
 	from?: number;
 }) {
-	const kind =
-		props.entry?.kind === "gone"
-			? "gone"
-			: props.entry?.kind === "reworked" || props.entry?.kind === "new"
-				? props.entry.kind
-				: props.carried
-					? "carried"
-					: null;
+	const kind = kindOf(props.entry, props.carried);
 	const lines = props.linesCarried ? size(props.linesCarried.lines) : 0;
-	if (!kind && !props.sinceOnly && lines === 0) return null;
+	if (!kindRowShows(props)) return null;
 	return (
 		<tr
 			data-testid="cluster-kind"
@@ -2269,7 +2361,7 @@ const OWN_CONTROLS = "button, a, input, textarea, select, [role=button]";
  * on the row's top half and ↑ on its bottom half. None over the row's other
  * controls (a bubble, Retry), which keep their own clicks.
  */
-export function gapRowTarget(
+function gapRowTarget(
 	e: { target: EventTarget | null; currentTarget: Element; clientY: number },
 	count: number,
 ): number | null {
@@ -2289,6 +2381,57 @@ type HunksRead = Pick<
 	UseQueryResult<FileHunks>,
 	"data" | "isSuccess" | "isPending" | "isError" | "error"
 >;
+
+/**
+ * What Comment on an Ask-agent composer can do with its span here: its
+ * head's facts, and whether GitHub's diff has both ends of the rows it is
+ * on (`rowsOf`: in the since view, a removed line by its own row,
+ * CAR-217; `hunkKeys`: the hunks' lines by side, null until they are in),
+ * and whether either end is a since-view line GitHub's diff hasn't
+ * (`offKeys`, CAR-293: it reads as the base there). The line view's and
+ * the Rendered view's composers both ask it.
+ */
+export function agentCommentOn(
+	span: CodeSpan,
+	at: {
+		rowsOf: (range: SpanRange & { earlier?: boolean }) => SpanRange | null;
+		hunkKeys: ReadonlySet<string> | null;
+		offKeys: ReadonlySet<string>;
+		head: string | undefined;
+		file: Pick<FileView, "binary" | "submodule">;
+		headUnsure: boolean;
+		readOnly: boolean;
+	},
+): AgentCommentContext {
+	const rows =
+		span.subject === "line" && span.side && span.line !== undefined
+			? at.rowsOf({
+					// Lines only the compared patch set had (CAR-233): its RIGHT
+					// lines there, on the removed rows that show them.
+					earlier: span.earlier,
+					startSide: span.startSide ?? span.side,
+					startLine: span.startLine ?? span.line,
+					side: span.side,
+					line: span.line,
+				})
+			: null;
+	return {
+		// Its comment would open on that head: an orphan draft at once.
+		...headFacts(span, at.head),
+		file: { binary: at.file.binary, submodule: at.file.submodule },
+		inDiff:
+			at.hunkKeys && rows
+				? at.hunkKeys.has(`${rows.startSide}:${rows.startLine}`) &&
+					at.hunkKeys.has(`${rows.side}:${rows.line}`)
+				: undefined,
+		sameAsBase:
+			!!rows &&
+			(at.offKeys.has(`${rows.startSide}:${rows.startLine}`) ||
+				at.offKeys.has(`${rows.side}:${rows.line}`)),
+		headUnsure: at.headUnsure,
+		readOnly: at.readOnly,
+	};
+}
 
 /** `linesHidden`: no lines, settled at once (never a spinner or "nothing"). */
 const HIDDEN_HUNKS: HunksRead = {
@@ -2344,51 +2487,37 @@ export function DiffBody(props: {
 	 * its line threads listed under the header as a binary file's are.
 	 */
 	linesHidden?: boolean;
+	/**
+	 * With `linesHidden`: another renderer shows the lines (Markdown's
+	 * Rendered view), and says itself what the since view has to read; it
+	 * shows the line comments being written too. The since view's
+	 * file-level pieces (no block to sit on) stay rows of this body's.
+	 */
+	linesElsewhere?: boolean;
+	/**
+	 * The since view: the file's pieces as the engine's answer has them
+	 * (FileDiff's `sincePieces`). With the lines hidden and not shown
+	 * elsewhere (an image), no hunks are read: the file-level ones among
+	 * them are this body's rows (CAR-343).
+	 */
+	sincePieces?: readonly SincePiece[];
+	/**
+	 * The since view: the engine's answer (its kinds, its pieces) still on
+	 * its way, or failed. Its notes wait for it (SinceNotes `answer`).
+	 */
+	sinceAnswer?: "pending" | "failed";
 }) {
 	const { file, revision, find, linesHidden } = props;
+	// Markdown's Rendered view in the since view reads these same hunks:
+	// their file-level pieces (CAR-297) are rows of this body's, above the
+	// document (CAR-318).
+	const elsewhereSince =
+		props.linesElsewhere === true && props.from !== undefined;
 	const read = useQuery({
 		...hunksQuery(revision, file.index, props.from),
-		enabled: !linesHidden,
+		enabled: !linesHidden || elsewhereSince,
 	});
 	const hunks: HunksRead = linesHidden ? HIDDEN_HUNKS : read;
-	// The since view: unreviewed clusters the engine lists as reworked or
-	// new whose lines these hunks don't show (gap 5: unreviewed on the
-	// compared patch set, unchanged since), and the carried count.
-	const unshownToRead = useMemo(() => {
-		if (props.from === undefined || !props.kinds || !hunks.data) return 0;
-		// A cluster's lines the pieces here can mark (they own them).
-		const owned = new Map<string, LineRanges>();
-		const shownKeys = new Set<string>();
-		for (const hunk of hunks.data.hunks) {
-			for (const line of hunk.lines) {
-				if (line.clusterKey !== undefined) shownKeys.add(line.clusterKey);
-			}
-		}
-		for (const p of hunks.data.pieces ?? []) {
-			if (p.key && p.owns) {
-				owned.set(p.key, [...(owned.get(p.key) ?? []), ...p.owns]);
-			}
-		}
-		return file.clusters.filter((c) => {
-			// As the counts do (sinceUnits): a reworked or new cluster, or one
-			// whose carried mark the reviewer replaced.
-			const kind = props.kinds?.get(c.key)?.kind;
-			if (kind !== "reworked" && kind !== "new" && c.carried) return false;
-			if (c.state !== "unreviewed") return false;
-			if (!shownKeys.has(c.key)) return true;
-			// Its pieces all marked, it still has lines no piece owns (not
-			// unchanged since a reviewed line): those are the full diff's.
-			const pieces = hunks.data?.pieces;
-			if (!pieces) return false;
-			const own = owned.get(c.key) ?? [];
-			const { reviewed, crossed } = lineMarksOf(c);
-			return (
-				contains(union(reviewed, crossed), own) &&
-				!covers(union(own, []), c.lines)
-			);
-		}).length;
-	}, [props.from, props.kinds, hunks.data, file.clusters]);
-	const carriedHere = file.clusters.filter((c) => c.carried).length;
 	const ignoreWs = ignoreWhitespace.use();
 	const view: View = sideBySide.use() ? "side-by-side" : "unified";
 	const wide = useMedia(NOT_PHONE);
@@ -2427,6 +2556,7 @@ export function DiffBody(props: {
 		),
 	});
 	const lang = languageFor(file.path);
+	const prose = proseFile(file.path);
 	const clusters = new Map(file.clusters.map((c) => [c.key, c]));
 	// The since view: every run of changed lines is a piece (pieces.ts,
 	// the engine's), marked on its own, by the run's first line.
@@ -2443,49 +2573,35 @@ export function DiffBody(props: {
 	/** A piece as a cluster of its own, and what its controls do. */
 	const markOf = (
 		piece: SincePiece,
-	): { cluster: ClusterView; marker: Marker } | undefined => {
-		const { owns } = piece;
-		if (owns) {
-			const whole = piece.key ? clusters.get(piece.key) : undefined;
-			if (!whole) return undefined;
-			return {
-				// Whitespace only as the piece is (judged on the interdiff,
-				// CAR-218), not as its cluster is against the base.
-				cluster: pieceView(whole, owns, piece.whitespaceOnly === true),
-				marker: {
-					toggle: () => props.onToggle(whole, owns),
-					crossOff: () => props.onCrossOff(whole, owns),
-				},
-			};
-		}
-		if (props.from === undefined) return undefined;
-		const since = props.from;
-		return {
-			cluster: {
-				key: `${sinceMarkKey(since, file.path)}:${piece.hunk}:${piece.line}`,
-				kind: "lines",
-				oldStart: 0,
-				oldCount: 0,
-				newStart: 0,
-				newCount: 0,
-				removed: [],
-				added: [],
-				lines: size(piece.old) + size(piece.new),
-				state: sinceOnlyState(props.sinceMarks, since, file.path, piece),
-				...(piece.whitespaceOnly ? { whitespaceOnly: true } : {}),
-			},
-			marker: {
-				toggle: () => props.onSinceMark?.(piece, false),
-				crossOff: () => props.onSinceMark?.(piece, true),
-			},
-		};
-	};
+	): { cluster: ClusterView; marker: Marker } | undefined =>
+		props.from === undefined
+			? undefined
+			: pieceMark(piece, {
+					clusters,
+					since: props.from,
+					path: file.path,
+					sinceMarks: props.sinceMarks,
+					onToggle: props.onToggle,
+					onCrossOff: props.onCrossOff,
+					onSinceMark: props.onSinceMark,
+				});
 	const idBase = useId();
 	const noteIds = new Map(
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
 	const fileClusters = file.clusters.filter((c) => c.kind === "file");
+	// The since view's file-level pieces (a mode or binary put back since,
+	// CAR-297): the hunks' own; with the lines hidden in Image view, which
+	// reads no hunks, the answer's (the same pieces, CAR-343).
+	const filePieces =
+		props.from === undefined
+			? []
+			: (
+					(linesHidden && !props.linesElsewhere
+						? props.sincePieces
+						: (elsewhereSince ? read.data : hunks.data)?.pieces) ?? []
+				).filter((p) => p.file !== undefined);
 	const root = useRef<HTMLDivElement>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	const table = useRef<HTMLTableElement>(null);
@@ -2496,6 +2612,7 @@ export function DiffBody(props: {
 	const overflow = useScrollbarProxy(scroller, table, proxy);
 	useBubbleFocusKept(scroller, wide);
 	const onPointerDown = useOneSideSelection(table, view);
+	useCardSelection(table);
 	// With its lines hidden (an image) no line is shown to land on: a
 	// thread link to a line, or a find's step, neither scrolls nor hints.
 	// Their file shows as Text to take them (FileDiff); a remount back to
@@ -2683,9 +2800,12 @@ export function DiffBody(props: {
 			})
 		: null;
 	// Written on a row that isn't shown (a gap): above the diff, never lost.
-	const unshown = hunks.data
-		? lineItems.filter((_, i) => !placement?.spansShown.has(i))
-		: [];
+	// With the lines shown elsewhere (Markdown's Rendered view), that view
+	// shows them, under the block holding their line.
+	const unshown =
+		hunks.data && !props.linesElsewhere
+			? lineItems.filter((_, i) => !placement?.spansShown.has(i))
+			: [];
 	const [openThreads, setOpenThreads] = useState<ReadonlySet<LineKey>>(
 		() => new Set(),
 	);
@@ -2744,8 +2864,10 @@ export function DiffBody(props: {
 	};
 	// Each line's text by both keys, to quote a span above its composer.
 	const textAt = new Map<LineKey, string>();
-	// GitHub's diff's own lines (a hunk's), where it takes a comment.
+	// GitHub's diff's own lines (a hunk's), where it takes a comment; the
+	// since view's lines GitHub's diff hasn't (CAR-293) are left out.
 	const hunkKeys = new Set<string>();
+	const offKeys = new Set<string>();
 	for (const [lines, inHunk] of [
 		[hunks.data?.hunks.flatMap((h) => h.lines) ?? [], true],
 		[[...loaded.values()], false],
@@ -2755,7 +2877,8 @@ export function DiffBody(props: {
 				const k = lineKey(side, l);
 				if (!k) continue;
 				textAt.set(k, l.text);
-				if (inHunk) hunkKeys.add(k);
+				if (inHunk && side === "RIGHT" && l.offGithub) offKeys.add(k);
+				else if (inHunk) hunkKeys.add(k);
 			}
 		}
 	}
@@ -2798,7 +2921,29 @@ export function DiffBody(props: {
 			side: span.side,
 			line: span.line,
 		});
-		return describeSpan(rows ? { ...span, ...rows } : span);
+		if (!rows) return describeSpan(span);
+		const orphan = (side: DiffSide, n: number) =>
+			side === "LEFT" && isOrphanLeft(n);
+		if (
+			!orphan(rows.startSide, rows.startLine) &&
+			!orphan(rows.side, rows.line)
+		) {
+			return describeSpan({ ...span, ...rows });
+		}
+		// An orphan removed row has no number of this view's: its base
+		// line names it, as its button does (CAR-276).
+		const word = (side: DiffSide, n: number) =>
+			side === "RIGHT" ? "new" : orphan(side, n) ? "base" : "old";
+		const no = (side: DiffSide, n: number) =>
+			orphan(side, n) ? orphanBase(n) : n;
+		const from = no(rows.startSide, rows.startLine);
+		const to = no(rows.side, rows.line);
+		const [a, b] = [
+			word(rows.startSide, rows.startLine),
+			word(rows.side, rows.line),
+		];
+		if (a !== b) return `${a} ${from} – ${b} ${to}`;
+		return from === to ? `line ${to}, ${b}` : `lines ${from}–${to}, ${b}`;
 	};
 	/** A span's first and last line's text, on the rows it is on here (kept with a draft). */
 	const spanLineTexts = (span: CodeSpan): LineTexts | undefined =>
@@ -2909,29 +3054,16 @@ export function DiffBody(props: {
 		});
 	// GitHub's diff takes a comment on the rows a span is on here (in the
 	// since view, a removed line by its own row: CAR-217).
-	const commentOn = (span: CodeSpan): AgentCommentContext => {
-		const rows =
-			span.subject === "line" && span.side && span.line !== undefined
-				? onRows({
-						startSide: span.startSide ?? span.side,
-						startLine: span.startLine ?? span.line,
-						side: span.side,
-						line: span.line,
-					})
-				: null;
-		return {
-			// Its comment would open on that head: an orphan draft at once.
-			...headFacts(span, snapshotHead ?? sessionHead),
-			file: { binary: file.binary, submodule: file.submodule },
-			inDiff:
-				hunks.data && rows
-					? hunkKeys.has(`${rows.startSide}:${rows.startLine}`) &&
-						hunkKeys.has(`${rows.side}:${rows.line}`)
-					: undefined,
+	const commentOn = (span: CodeSpan): AgentCommentContext =>
+		agentCommentOn(span, {
+			rowsOf: onRows,
+			hunkKeys: hunks.data ? hunkKeys : null,
+			offKeys,
+			head: snapshotHead ?? sessionHead,
+			file,
 			headUnsure: props.headSure === false,
 			readOnly: props.readOnly === true,
-		};
-	};
+		});
 	const agentRows: AgentRows | undefined = agentPlacement
 		? {
 				placement: agentPlacement,
@@ -2951,8 +3083,10 @@ export function DiffBody(props: {
 		: undefined;
 	// Asked on a row that isn't shown (a gap), or on an earlier head: above
 	// the diff, never lost.
+	// With the lines shown elsewhere (Markdown's Rendered view), that view
+	// shows those on lines, under the block holding their line.
 	const agentUnshown = [
-		...(hunks.data
+		...(hunks.data && !props.linesElsewhere
 			? agentLineItems.filter((_, i) => !agentPlacement?.spansShown.has(i))
 			: []),
 		...agentOrphans,
@@ -3403,6 +3537,47 @@ export function DiffBody(props: {
 			</tbody>
 		);
 	});
+	// The since view's file-level change no cluster of this snapshot shows
+	// (SincePiece.file, CAR-297: a mode or binary reverted since): its label,
+	// its chip, and a box of its own, on its since mark.
+	const filePieceRows = filePieces.map((piece) => {
+		const marked = markOf(piece);
+		if (!marked) return null;
+		const { cluster, marker } = marked;
+		const entry =
+			piece.key === undefined ? undefined : props.kinds?.get(piece.key);
+		const gone = entry?.kind === "gone";
+		const lead = takeLead();
+		return (
+			<tbody
+				key={`file-level:${piece.key ?? ""}`}
+				className="group"
+				data-testid="since-file-level"
+				{...(gone ? { "data-gone": "" } : {})}
+			>
+				<KindRow
+					columns={columns}
+					state={cluster.state}
+					gone={gone && cluster.state === "unreviewed"}
+					entry={gone ? entry : undefined}
+					sinceOnly={gone ? undefined : piece.kind}
+					from={props.from}
+				/>
+				<tr className={cluster.state === "reviewed" ? "text-muted" : ""}>
+					<Rail state={cluster.state} />
+					<ControlsCell className="py-1">
+						{checkbox(cluster, marker)}
+					</ControlsCell>
+					<td colSpan={columns - 2} className="px-2 py-1 font-sans text-sm">
+						<FileLabel bubble={lead?.bubble}>
+							{breakablePath(piece.file ?? "")}
+						</FileLabel>
+					</td>
+				</tr>
+				{lead?.row(columns, RAIL[cluster.state])}
+			</tbody>
+		);
+	});
 	const hunkRows = hunks.data?.hunks.map((hunk, index) => (
 		<Fragment key={hunkHeader(hunk)}>
 			{gapRows(gapAt(index), takeLead)}
@@ -3414,6 +3589,7 @@ export function DiffBody(props: {
 				clusters={clusters}
 				kinds={props.kinds}
 				lang={lang}
+				prose={prose}
 				tabWidth={file.tabWidth}
 				checkbox={checkbox}
 				pieces={pieces}
@@ -3441,16 +3617,38 @@ export function DiffBody(props: {
 	// Comment on an agent card here: the head's diff shown, and whether a
 	// span's ends are this diff's lines (as the selection bar asks).
 	const hunkList = hunks.data?.hunks;
-	const commentScope = useMemo<CommentScope>(
-		() => ({
+	// The since view: GitHub's numbers on this view's rows (commentOn), never
+	// matched against its old side's numbers (the compared patch set's).
+	const sinceInDiff = useRef(commentOn);
+	sinceInDiff.current = commentOn;
+	const since = left !== undefined;
+	const commentScope = useMemo<CommentScope>(() => {
+		// The since view: a conversation on lines only its compared patch
+		// set had comments there, on that commit (CAR-264).
+		const renamed =
+			hunkList?.some((h) => h.lines.some((l) => l.psMoved)) === true;
+		return {
 			headSure: props.headSure !== false,
 			inDiff: (span) =>
 				hunkList && span.path === file.path
-					? spanInHunks(span, hunkList)
+					? since && !span.earlier
+						? sinceInDiff.current(span).inDiff
+						: spanInHunks(span, hunkList)
 					: undefined,
-		}),
-		[props.headSure, hunkList, file.path],
-	);
+			// The head's lines only (an earlier patch set's go there, CAR-264).
+			sameAsBase: (span) =>
+				!!hunkList &&
+				span.path === file.path &&
+				!span.earlier &&
+				spanOffGithub(span, hunkList),
+			...(early
+				? {
+						earlier: (span: CodeSpan) =>
+							earlierSpan(span, early, { path: file.path, renamed }),
+					}
+				: {}),
+		};
+	}, [props.headSure, hunkList, file.path, early, since]);
 
 	// A composer drawn in its conversation's card: what this diff gives one.
 	// Its functions read this render's (a ref), so the value changes only
@@ -3572,6 +3770,7 @@ export function DiffBody(props: {
 								</tbody>
 							)}
 							{clusterRows}
+							{filePieceRows}
 							{hunkRows}
 							{tailRows}
 						</table>
@@ -3594,41 +3793,27 @@ export function DiffBody(props: {
 						</div>
 					)}
 					{/* Lines hidden (an image): the view says nothing of lines; the
-			    header's counts and action still hold every unit. */}
-					{props.from !== undefined &&
-						!linesHidden &&
-						hunks.data &&
-						unshownToRead > 0 && (
-							// Clusters the engine says are to read (reworked or new) with no
-							// line in these hunks (unreviewed on the compared patch set and
-							// unchanged since): never "nothing to read"; the full diff has them.
-							<p
-								data-testid="since-unshown"
-								className="flex min-h-10 items-center gap-2 px-3 text-xs text-warn"
-							>
-								{unshownToRead} to read · only in the full diff ·{" "}
-								<span className="text-muted">{carriedHere} carried</span>
-							</p>
-						)}
-					{/* Lines hidden too: with no file-level row, nothing else shows. */}
-					{props.from !== undefined &&
-						hunks.data &&
-						hunks.data.hunks.length === 0 &&
-						fileClusters.length === 0 &&
-						unshownToRead === 0 && (
-							// The since view of a file the author left alone: say so (never
-							// an empty table that reads as "nothing changed" by mistake).
-							<p
-								data-testid="since-empty"
-								className="flex min-h-10 items-center gap-2 px-3 text-xs text-muted"
-							>
-								Nothing to read since PS{props.from} · {carriedHere} carried
-							</p>
-						)}
+					    header's counts and action still hold every unit. Lines
+					    shown elsewhere (Markdown's Rendered view): it says both. */}
+					{props.from !== undefined && hunks.data && !props.linesElsewhere && (
+						<SinceNotes
+							from={props.from}
+							clusters={file.clusters}
+							kinds={props.kinds}
+							hunks={hunks.data}
+							unshown={!linesHidden}
+							fileLevel={filePieces.length}
+							answer={props.sinceAnswer}
+						/>
+					)}
 					{hunks.isPending && (
 						// A screen tall while loading, so a file picked in the tree can
 						// scroll its header to the top before its lines arrive.
-						<div aria-busy="true" className="min-h-[100dvh] px-3 py-2">
+						<div
+							aria-busy="true"
+							data-testid="diff-loading"
+							className="min-h-[100dvh] px-3 py-2"
+						>
 							<Spinner label="Loading diff" />
 						</div>
 					)}
@@ -3658,6 +3843,57 @@ const markSelecting = (
 	if (side) table.dataset.selecting = side;
 	else delete table.dataset.selecting;
 };
+
+/**
+ * A text selection begun in a card under a line (a thread, a composer, an
+ * agent conversation: TailRow's `data-tail-card`) stays out of the code
+ * (CAR-280). The card is sticky at the diff's left while the lines scroll
+ * sideways under it: on a phone, a selection handle dragged past the
+ * card's edge reached into the code rows, whose lines run far wider than
+ * the screen, and the browser scrolled the diff sideways to show the
+ * selection's end. The lines slid under a card that stays put, and the
+ * selection jumped from line to line under the finger. While a selection
+ * starts in a card, the table carries `data-card-selecting` and, on touch,
+ * its rows' cells can't be selected but the cards' contents can
+ * (index.css).
+ */
+function useCardSelection(table: RefObject<HTMLTableElement | null>) {
+	useEffect(() => {
+		const el = table.current;
+		if (!el) return;
+		cardTables.add(el);
+		markCardSelecting(el);
+		return () => {
+			cardTables.delete(el);
+			delete el.dataset.cardSelecting;
+		};
+	}, [table]);
+}
+
+/** The diff tables on the page, for one document listener among them all. */
+const cardTables = new Set<HTMLTableElement>();
+
+/** Marks `el` while the document's selection starts in one of its cards. */
+function markCardSelecting(el: HTMLTableElement) {
+	const selection = document.getSelection();
+	const anchor = selection?.anchorNode;
+	const from =
+		anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
+	const inCard =
+		!!selection &&
+		!selection.isCollapsed &&
+		!!from &&
+		el.contains(from) &&
+		from.closest("[data-tail-card]") !== null;
+	if (inCard) el.dataset.cardSelecting = "";
+	else delete el.dataset.cardSelecting;
+}
+
+if (typeof document !== "undefined") {
+	document.addEventListener("selectionchange", () => {
+		for (const el of cardTables) markCardSelecting(el);
+	});
+}
 
 /**
  * Side by side, a text selection stays on one side: the table carries
@@ -3922,18 +4158,18 @@ export interface Landed {
 }
 
 const landedPhase = (landed: Landed | null, line: RowLine) =>
-	landed && (landed.old ? line.oldNo : line.newNo) === landed.line
+	landed && (landed.old ? leftNo(line) : line.newNo) === landed.line
 		? landed.phase
 		: undefined;
 
 /** A line by its number on one side (a landing's or the find's). */
-export interface LineRef {
+interface LineRef {
 	old: boolean;
 	line: number;
 }
 
 const landingOn = (target: LineRef | null, line: RowLine) =>
-	target !== null && (target.old ? line.oldNo : line.newNo) === target.line;
+	target !== null && (target.old ? leftNo(line) : line.newNo) === target.line;
 
 /**
  * Why a landing found no line: the text and its tooltip; `full`, the
@@ -3980,9 +4216,7 @@ function useFindStep(
 		if (!el || !ready || seq === 0 || done.current === seq) return;
 		done.current = seq;
 		if (line === undefined) return;
-		const row = el.querySelector(
-			`tr[data-${old ? "old" : "new"}-no="${line}"]`,
-		);
+		const row = el.querySelector(rowSelector(Boolean(old), line));
 		if (row) scrollUnderStack(el, row, 60);
 	}, [root, seq, ready, old, line]);
 }
@@ -4039,9 +4273,7 @@ function useLanding(
 				: landing.moved
 					? earlierRow(landing, earlyNow.current)
 					: landingRow(side, landing.line, leftNow.current);
-		const row =
-			at &&
-			el.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
+		const row = at && el.querySelector(rowSelector(at.old, at.line));
 		if (!row || !at) {
 			// A line no row of the since view shows: the full diff may.
 			const since = leftNow.current !== undefined;
@@ -4166,6 +4398,8 @@ function HunkRows(props: {
 	/** The since view: what happened to each cluster (DiffBody `kinds`). */
 	kinds?: Map<string, KindEntry>;
 	lang: string | null;
+	/** A prose file (`proseFile`): no comment leader in a group's break. */
+	prose: boolean;
 	tabWidth?: number;
 	checkbox: (cluster: ClusterView, marker?: Marker) => ReactNode;
 	/** The since view's pieces, by their run's first line; null in the full diff. */
@@ -4205,14 +4439,15 @@ function HunkRows(props: {
 	// matching is O(n·m) over the whole hunk), not again on a toggle, a
 	// landing, a thread opening or a context load. Rows never leave their
 	// run: unified, a run's rows are already in hunkView's order (a
-	// similarity pair reads together); side by side, they're laid out as
-	// rows with a pair on one (sideBySide.ts, by the hunk's partners), so the
+	// similarity pair or a split/joined group reads together); side by
+	// side, they're laid out as rows with a pair on one, a group from its
+	// first (sideBySide.ts, by the hunk's partners), so the
 	// whitespace and pairing compose. A pair whose lines sit in two runs
 	// gets its marks only: neither row moves.
 	// The since view: each piece is a run of its own (its first line starts
 	// one), so every piece has its controls (CAR-218).
 	const sincePieces = props.pieces;
-	const { hunkRuns, pairs } = useMemo(() => {
+	const { hunkRuns, items, groups } = useMemo(() => {
 		const starts = sincePieces
 			? new Set(hunk.lines.filter((l) => sincePieces.has(l)))
 			: undefined;
@@ -4222,21 +4457,33 @@ function HunkRows(props: {
 			side:
 				view === "side-by-side" ? layoutRows(run.rows, shown.partners) : null,
 		}));
-		return { hunkRuns: runs, pairs: shown.pairs };
+		return {
+			hunkRuns: runs,
+			items: shown.items,
+			// Each split or joined line's place in its group as shown (its
+			// bracket piece) and the group's label (CAR-130).
+			groups: groupSpans(shown.items, view),
+		};
 	}, [hunk, ignoreWhitespace, view, sincePieces]);
-	// The word marks of the hunk's pairs: those done before and those the
+	// A prose file keeps a leader (`*`, `#`) in a group's marks: a new
+	// item (proseFile). The file's path never changes under a hunk.
+	const prose = props.prose;
+	// The word marks of the hunk's pairs and groups: those done before and those the
 	// render budget allows now; the rest are marked off the render path and
 	// come in with `marked`, chunk by chunk (wordWork.ts, CAR-135). Their
 	// lines show a spinner meanwhile, or a warning if marking them failed.
 	// Unmounted, the hunk stops waiting, and work nobody waits for is dropped.
 	const [marked, setMarked] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `marked` says more pairs are done.
-	const hunkMarks = useMemo(() => hunkWords(pairs), [pairs, marked]);
+	const hunkMarks = useMemo(
+		() => hunkWords(items, prose),
+		[items, prose, marked],
+	);
 	const words = hunkMarks.marks;
 	useEffect(() => {
 		if (hunkMarks.later.length === 0) return;
-		return requestMarks(hunkMarks.later, () => setMarked((n) => n + 1));
-	}, [hunkMarks]);
+		return requestMarks(hunkMarks.later, prose, () => setMarked((n) => n + 1));
+	}, [hunkMarks, prose]);
 	// The lines whose change doesn't show with hidden characters off (none
 	// to look for while they show).
 	const showHidden = useShowInvisibles();
@@ -4248,13 +4495,16 @@ function HunkRows(props: {
 						hunkRuns.flatMap((run) => run.rows),
 						words,
 						props.tabWidth ?? DEFAULT_TAB_WIDTH,
-						pairs,
+						items,
 					),
-		[showHidden, hunkRuns, words, pairs, props.tabWidth],
+		[showHidden, hunkRuns, words, items, props.tabWidth],
 	);
 	const columns = columnsOf(view);
 	// Unified, the file bubble is centred on rows that aren't code (FileBubbleSlot).
 	const centred = view === "unified";
+	// The colour of the last row of the run drawn so far, when nothing
+	// follows it (the seams, below); null at the hunk's top.
+	let above: string | null = null;
 	return (
 		<>
 			<tbody>
@@ -4297,7 +4547,8 @@ function HunkRows(props: {
 				// Its chip: reverted or removed (a piece of its own, or a cluster's
 				// piece of removals only); a run of orphan lines (CAR-216): not
 				// reviewed in the compared patch set.
-				const sinceOnly = run.orphan ? "unreviewed" : piece?.kind;
+				const sinceOnly: "reverted" | "removed" | "unreviewed" | undefined =
+					run.orphan ? "unreviewed" : piece?.kind;
 				// A cluster the review doesn't list still shows as unreviewed.
 				const state = cluster
 					? cluster.state
@@ -4314,22 +4565,24 @@ function HunkRows(props: {
 					(cluster.reviewedLines || cluster.crossedLines)
 						? lineReviewedState(cluster, line)
 						: state;
+				const kinds = {
+					// A piece of its own isn't its neighbour's: only gone says where it came from.
+					entry:
+						(piece?.owns === null && entry?.kind !== "gone") || run.orphan
+							? undefined
+							: entry,
+					carried: cluster?.carried,
+					// The carried lines are the full diff's to show: the since
+					// view never shows them.
+					linesCarried: props.pieces ? undefined : cluster?.linesCarried,
+					sinceOnly,
+				};
 				const kindRow = (
 					<KindRow
 						columns={columns}
 						state={state}
 						gone={gone}
-						// A piece of its own isn't its neighbour's: only gone says where it came from.
-						entry={
-							(piece?.owns === null && entry?.kind !== "gone") || run.orphan
-								? undefined
-								: entry
-						}
-						carried={cluster?.carried}
-						// The carried lines are the full diff's to show: the since
-						// view never shows them.
-						linesCarried={props.pieces ? undefined : cluster?.linesCarried}
-						sinceOnly={sinceOnly}
+						{...kinds}
 						from={props.from}
 					/>
 				);
@@ -4352,6 +4605,7 @@ function HunkRows(props: {
 					hidden,
 					pendingWords: hunkMarks.pending,
 					failedWords: hunkMarks.failed,
+					groups,
 				};
 				/** Whether anything renders under a line's row (RowTail, BubbleRow, NoNewlineRow): its threads, the agent's, composers, no newline. */
 				const tailed = (line?: RowLine) => {
@@ -4373,6 +4627,36 @@ function HunkRows(props: {
 								: tailed(r.del) || tailed(r.add),
 						)
 					: rows.map((r) => tailed(rowLine(r)));
+				// The seam (CAR-235): this run's first row right under the last
+				// row of the run above, both the same colour (state and row
+				// kind), with nothing between (a kind row, a thread, a cross-off
+				// note, a collapsed whitespace cluster): a hairline says where
+				// one cluster ends and the next starts.
+				const collapsed = Boolean(
+					state && ignoreWhitespace && cluster?.whitespaceOnly,
+				);
+				const tones = run.side
+					? run.side.map((r) =>
+							r.kind === "context"
+								? null
+								: toneOf(
+										pairState(r, lineState, state),
+										`${r.del ? r.del.kind : ""}/${r.add ? r.add.kind : ""}`,
+										gone,
+									),
+						)
+					: rows.map((r) =>
+							toneOf(rowState(r, lineState, state), rowLine(r).kind, gone),
+						);
+				const top =
+					collapsed || kindRowShows(kinds) ? null : (tones[0] ?? null);
+				const seam = top !== null && top === above;
+				above =
+					collapsed ||
+					cluster?.state === "crossed-off" ||
+					rowTails.at(-1) === true
+						? null
+						: (tones.at(-1) ?? null);
 				const stack = props.stackOf(
 					runKey,
 					() =>
@@ -4399,6 +4683,7 @@ function HunkRows(props: {
 										row={r}
 										checkbox={i === 0 ? controls : undefined}
 										{...rowProps}
+										seam={i === 0 && seam}
 										state={pairState(r, lineState, state)}
 									/>
 								);
@@ -4414,6 +4699,7 @@ function HunkRows(props: {
 										order={shown ? orderOf(shown) : undefined}
 										checkbox={i === 0 ? controls : undefined}
 										{...rowProps}
+										seam={i === 0 && seam}
 										state={rowState(r, lineState, state)}
 									/>
 								);
@@ -4600,6 +4886,9 @@ function WhitespaceCluster(props: {
 		</tbody>
 	);
 }
+
+/** Kept here for the tests and views that read them with DiffBody. */
+export { READ_ONLY_TIP, UNTICK_TO_CROSS };
 
 /** The arrow keys: a step through the number buttons, or a side to go to. */
 const ARROWS: Record<

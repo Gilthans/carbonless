@@ -350,6 +350,35 @@ describe("HomePage", () => {
 		expect(within(r).queryAllByTestId("home-subrow")).toHaveLength(0);
 	});
 
+	it("shows a started review it couldn't count as not counted: an icon, never 0 / 0 (CAR-336)", async () => {
+		fakeApi(
+			view({
+				reviewing: [
+					row({
+						reviews: [
+							{
+								id: "01REV",
+								label: "head",
+								pinnedHead: null,
+								coverage: null,
+								lastActedAt: ago(5),
+								headMoved: false,
+							},
+						],
+					}),
+				],
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		const r = (await screen.findAllByTestId("home-row"))[0] as HTMLElement;
+		const sign = within(r).getByRole("img", { name: "Coverage not counted" });
+		expect(sign).toHaveAttribute("tabindex", "0");
+		expect(r).not.toHaveTextContent(/\d+ \/ \d+/);
+		expect(within(r).queryByRole("img", { name: /reviewed$/ })).toBeNull();
+		expect(within(r).queryByRole("status")).toBeNull();
+		expect(r.querySelector("[aria-busy='true']")).toBeNull();
+	});
+
 	it("lists several started reviews as sub-rows, newest activity first", async () => {
 		fakeApi(
 			view({
@@ -716,8 +745,9 @@ describe("HomePage", () => {
 		await waitFor(() =>
 			expect(calls.map((c) => c.url).sort()).toEqual([
 				"/api/home",
-				"/api/home/repos/acme/api",
-				"/api/home/repos/acme/console",
+				// Restored whole lists: only whole answers replace them (CAR-290).
+				"/api/home/repos/acme/api?whole=1",
+				"/api/home/repos/acme/console?whole=1",
 			]),
 		);
 		act(() => gate.release());

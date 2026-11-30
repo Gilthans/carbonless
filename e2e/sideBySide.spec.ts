@@ -639,6 +639,13 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 		return page.evaluate(() => navigator.clipboard.readText());
 	};
 	const lines = (text: string) => text.replace(/\n$/, "").split("\n");
+	/**
+	 * A click on the second row's new text, near its start: the selection
+	 * bar a drag leaves (its last button, Glossary) can sit over the cell's
+	 * middle, and Playwright would scroll the page to get past it, moving
+	 * the next drag's start under the sticky header.
+	 */
+	const collapse = () => cell(1, "RIGHT").click({ position: { x: 30, y: 4 } });
 
 	// Across the table, from the first row's new text to the third row's old
 	// side: the old cells in between (one with text, one blank) are skipped.
@@ -661,7 +668,7 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	expect(lines(await copy())).toEqual(newLines);
 
 	// A click collapses the selection: the mark goes, both sides selectable again.
-	await cell(1, "RIGHT").click();
+	await collapse();
 	await expect(section.locator("table")).not.toHaveAttribute("data-selecting");
 	await dragTo(cell(1, "LEFT"), "end");
 	await expect(section.locator("table")).toHaveAttribute(
@@ -674,7 +681,7 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	// so the selection's focus (what the Range says, not only its text) is on
 	// the new side. (The third row's old cell is blank, with no side: it takes
 	// the focus either way.)
-	await cell(1, "RIGHT").click();
+	await collapse();
 	await expect(section.locator("table")).not.toHaveAttribute("data-selecting");
 	await dragTo(cell(1, "LEFT"), "middle", 1);
 	await expect(section.locator("table")).toHaveAttribute(
