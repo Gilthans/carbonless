@@ -277,7 +277,7 @@ function octicon(doc: Document, d: string): SVGSVGElement {
 }
 
 /** The change control's name and tooltip (CAR-268). */
-export const IMAGE_CHANGE_LABEL = "Show this image's change";
+const IMAGE_CHANGE_LABEL = "Show this image's change";
 
 /** The attribute naming a change control's file (its index). */
 export const IMAGE_CHANGE_ATTR = "data-image-change";

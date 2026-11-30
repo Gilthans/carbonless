@@ -10,7 +10,7 @@
  */
 
 /** Longer than any path a reviewer's repo would hold (git's own PATH_MAX). */
-export const MAX_TREE_PATH = 4096;
+const MAX_TREE_PATH = 4096;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses.
 const CONTROL = /[\u0000-\u001f\u007f]/;

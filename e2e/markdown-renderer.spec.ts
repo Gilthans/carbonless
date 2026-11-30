@@ -271,7 +271,11 @@ test("images load only from the review's own commits; a remote one on a click, h
 	page,
 	pr,
 	startCrb,
+	expectConsoleError,
 }) => {
+	// `/.//evil.example/p.png` is a repo path the head hasn't: the tree
+	// route's 404 (CAR-268), shown as a still placeholder.
+	expectConsoleError(/404/);
 	const IMAGES = `# Images
 
 ![ok](img/logo.png)
@@ -516,7 +520,7 @@ async function framedIn(el: Locator, token: string) {
 	}, token);
 }
 
-test("a changed image: the removed one framed red and faded from the old side, the added one framed green; an alt-only change shows both alts; full diff and since view (CAR-167 QA)", async ({
+test("a changed image: the removed one framed red and faded from the old side, the added one framed green; an alt-only change of an image the PR didn't change shows it with both alts; full diff and since view (CAR-167 QA, CAR-268)", async ({
 	page,
 	pr,
 	startCrb,
@@ -545,7 +549,7 @@ test("a changed image: the removed one framed red and faded from the old side, t
 	const check = async (section: Locator, from?: string) => {
 		const row = section
 			.getByTestId("md-block")
-			.filter({ has: page.locator("del.md-del img") });
+			.filter({ has: page.locator('del.md-del img[alt="Screen"]') });
 		const removed = row.locator("del.md-del img");
 		const added = row.locator("ins.md-ins img");
 		await expect(removed).toHaveCount(1);
@@ -566,22 +570,31 @@ test("a changed image: the removed one framed red and faded from the old side, t
 		const green = await framedIn(added, "--color-ok");
 		expect(green.match).toBe(true);
 		expect(green.opacity).toBe(1);
-		// The route map isn't in the PR: placeholders, each with its alt.
-		const maps = section.getByTestId("md-block").locator(".md-local-image");
+		// The route map isn't in the PR: shown at the revision by its path
+		// (CAR-268), each side with its alt.
+		const maps = section
+			.getByTestId("md-block")
+			.locator('img[src*="/tree/blob?"]');
 		await expect(maps).toHaveCount(2);
+		for (const map of await maps.all()) {
+			await expect
+				.poll(() => map.evaluate((i) => (i as HTMLImageElement).naturalWidth))
+				.toBe(40);
+		}
 		expect((await framedIn(maps.first(), "--color-bad")).match).toBe(true);
 		expect((await framedIn(maps.last(), "--color-ok")).match).toBe(true);
+		expect((await params(maps.first())).get("from")).toBe(from ?? null);
+		expect((await params(maps.last())).get("from")).toBeNull();
 		return maps;
 	};
 
 	const section = await openRendered(page);
 	const maps = await check(section);
-	await expect(maps.first().locator(".md-image-alt")).toHaveText(
+	await expect(maps.first()).toHaveAttribute(
+		"alt",
 		"Route map of the three ports",
 	);
-	await expect(maps.last().locator(".md-image-alt")).toHaveText(
-		"Route map: Strandkaien",
-	);
+	await expect(maps.last()).toHaveAttribute("alt", "Route map: Strandkaien");
 	await shot(section, "md-images-full");
 
 	// The since view: push 2 puts the departures screen back, and retitles
@@ -614,12 +627,11 @@ test("a changed image: the removed one framed red and faded from the old side, t
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	const sinceMaps = await check(since, "1");
-	await expect(sinceMaps.first().locator(".md-image-alt")).toHaveText(
+	await expect(sinceMaps.first()).toHaveAttribute(
+		"alt",
 		"Route map: Strandkaien",
 	);
-	await expect(sinceMaps.last().locator(".md-image-alt")).toHaveText(
-		"Route map: Nordnes",
-	);
+	await expect(sinceMaps.last()).toHaveAttribute("alt", "Route map: Nordnes");
 	await shot(since, "md-images-since");
 });
 
