@@ -1,11 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
 import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
-import { bumpHomePr, homePr, release } from "../test/fake-gh/scenario";
+import {
+	bumpHomePr,
+	homePr,
+	release,
+	type Scenario,
+} from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import {
 	expectNoPageOverflow,
@@ -21,6 +26,7 @@ import {
 	OWNER_REPO,
 	PR_NUMBER,
 	type Pr,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -1382,6 +1388,90 @@ test("Your turn holds the PR the viewer must act on; avatars name who holds each
 	).toBeVisible();
 	// Waiting on is gone.
 	await expect(page.getByRole("button", { name: "Waiting on" })).toHaveCount(0);
+});
+
+/** The hand-off writes the fake gh took (REST requested_reviewers), in order. */
+const requestWrites = (made: Pr) =>
+	(JSON.parse(readFileSync(made.scenarioPath, "utf8")) as Scenario)
+		.requestWrites ?? [];
+
+/** widget#7 asked of the viewer, bob and carol (by alice): the viewer's turn. */
+function askViewer(made: Pr) {
+	made.editScenario((s) => {
+		const widget = s.repos?.[OWNER_REPO]?.prs[0];
+		if (!widget) throw new Error("no widget PR on Home");
+		const asked = [VIEWER, "bob", "carol"];
+		Object.assign(
+			widget,
+			homePr({
+				repo: OWNER_REPO,
+				number: PR_NUMBER,
+				title: widget.title,
+				author: "alice",
+				requested: asked,
+				requestEvents: asked.map((who) => ({ who, by: "alice", at: iso(30) })),
+				head: widget.headRefOid,
+				updatedAt: iso(30),
+			}),
+		);
+	});
+}
+
+test("the verdict card's Next line hands the PR to the author; Home shows it in their set", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toBeVisible();
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const card = page.getByTestId("verdict-card-tab");
+	const line = card.getByRole("group", { name: "Next" });
+	// The author locked (the review hands it to them), bob and carol kept,
+	// the viewer off.
+	await expect(
+		line.getByRole("img", { name: "alice: Your review hands the PR to them" }),
+	).toBeVisible();
+	await expect(line.getByRole("button", { name: /^Remove / })).toHaveCount(2);
+	await expect(line.getByText(VIEWER, { exact: true })).toHaveCount(0);
+	const removeCarol = line.getByRole("button", { name: "Remove carol" });
+	if (isMobile) {
+		const box = await removeCarol.boundingBox();
+		expect(box?.height ?? 0).toBeGreaterThanOrEqual(36);
+		await expectNoPageOverflow(page);
+	}
+	await removeCarol.click();
+	await card.getByRole("button", { name: "Approve", exact: true }).click();
+	await expect(card.getByTestId("your-verdict")).toContainText("You approved");
+	// One write: carol's request withdrawn; bob kept, the author never written.
+	await expect
+		.poll(() => requestWrites(made))
+		.toEqual([
+			{
+				method: "DELETE",
+				number: PR_NUMBER,
+				reviewers: ["carol"],
+				team_reviewers: [],
+			},
+		]);
+	await goHome(page, crb.url);
+	const row = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expect(
+		row.getByRole("img", { name: `alice: approved by ${VIEWER}` }),
+	).toBeVisible();
+	await expect(row.getByRole("img", { name: /^bob: / })).toBeVisible();
+	await expect(row.getByRole("img", { name: /^carol: / })).toHaveCount(0);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toHaveCount(0);
 });
 
 test("a note sits under the title on one line; hover or a tap shows all of it", async ({

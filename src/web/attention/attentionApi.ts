@@ -1,0 +1,27 @@
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import type { PrAttention } from "../../shared/attention";
+import { fetchJson } from "../api";
+
+/** A PR's path under `/api/attention`. */
+const path = (owner: string, repo: string, number: number) =>
+	`/api/attention/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;
+
+/** The attention set's query key for a PR (`setQueryData` after a hand-off). */
+export const attentionKey = (owner: string, repo: string, number: number) =>
+	["attention", owner.toLowerCase(), repo.toLowerCase(), number] as const;
+
+/** A PR's attention set (`GET /api/attention/…`), for the Next line and the review header. */
+export function useAttention(
+	owner: string,
+	repo: string,
+	number: number,
+	enabled = true,
+): UseQueryResult<PrAttention> {
+	return useQuery({
+		queryKey: attentionKey(owner, repo, number),
+		queryFn: ({ signal }) =>
+			fetchJson<PrAttention>(path(owner, repo, number), { signal }),
+		staleTime: 30_000,
+		enabled,
+	});
+}

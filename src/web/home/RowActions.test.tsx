@@ -12,9 +12,9 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quietFor } from "../../../test/sleep";
 import type { HomeRow, PeopleResult } from "../../shared/home";
+import { PersonInput } from "../attention/PersonInput";
 import { HomePage } from "./HomePage";
 import { repoKey } from "./homeApi";
-import { PersonInput } from "./RowActions";
 import { snoozePresets } from "./snooze";
 import {
 	ago,

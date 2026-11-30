@@ -26,6 +26,8 @@ export interface VerdictSending {
 	attemptedAt: string;
 	/** Its request has gone out at least once: a resend looks for it first. */
 	sentOnce: boolean;
+	/** The Next line (CAR-47): who holds the turn after it; absent, no hand-off. */
+	next?: string[];
 }
 
 export interface VerdictDraft {
@@ -83,7 +85,9 @@ function isSending(value: unknown): value is VerdictSending {
 		(s.body === undefined || typeof s.body === "string") &&
 		typeof s.commit === "string" &&
 		typeof s.attemptedAt === "string" &&
-		typeof s.sentOnce === "boolean"
+		typeof s.sentOnce === "boolean" &&
+		(s.next === undefined ||
+			(Array.isArray(s.next) && s.next.every((x) => typeof x === "string")))
 	);
 }
 

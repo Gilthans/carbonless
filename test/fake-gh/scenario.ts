@@ -319,6 +319,12 @@ export interface Scenario {
 				timelineItems?: unknown[];
 				/** `commits { totalCount }` for the timeline (default: its commits). */
 				commitCount?: number;
+				/**
+				 * Review-request events hand-offs wrote (the fake keeps them
+				 * here when Home has no node of the PR): Home's details query
+				 * reads this PR from `view` and these when `repos` lacks it.
+				 */
+				attentionRequests?: unknown[];
 			};
 		}
 	>;

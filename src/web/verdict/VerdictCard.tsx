@@ -20,6 +20,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import type { RepoHome } from "../../shared/home";
 import { countedProgress } from "../../shared/progress";
 import type {
 	PrOverview,
@@ -31,6 +32,8 @@ import type {
 	VerdictSince,
 } from "../../shared/types";
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
+import { attentionKey, useAttention } from "../attention/attentionApi";
+import { NextLine, useNextLine } from "../attention/NextLine";
 import {
 	CommentPreview,
 	PreviewToggle,
@@ -38,6 +41,7 @@ import {
 } from "../CommentPreview";
 import { Meter, WhitespaceLeftOut } from "../files/ProgressBar";
 import { useReviewView } from "../files/useSetStates";
+import { repoKey } from "../home/homeApi";
 import { LabeledIcon } from "../overview/parts";
 import { WriteWarnings } from "../overview/WriteWarnings";
 import { RelativeTime } from "../RelativeTime";
@@ -540,6 +544,34 @@ export function VerdictCard(props: {
 			VERDICT_TIPS[event]
 		);
 	const stillStands = writes.verdictStillStands;
+	const handoffFailed = writes.verdictHandoffFailed;
+	// The Next line (CAR-47): who holds the turn after this verdict.
+	const pr = session.pr;
+	const handing = !off && overview.writes === "on" && overview.state === "OPEN";
+	const attention = useAttention(pr.owner, pr.repo, pr.number, handing);
+	const line = useNextLine(attention.data, session.viewer, "review");
+	// Avatars from Home's rows, when Home read the PR; else initials.
+	const people =
+		client
+			.getQueryData<RepoHome>(repoKey(`${pr.owner}/${pr.repo}`))
+			?.rows.find((r) => r.number === pr.number)?.people ?? {};
+	const nextOf = () => {
+		const a = attention.data;
+		if (!handing || !a) return undefined;
+		// The author's line emptied: the set stays theirs.
+		return line.value.length > 0 ? line.value : [a.author];
+	};
+	// A verdict landed (or settled): the set moved; the line starts afresh.
+	const wasSending = useRef(false);
+	useEffect(() => {
+		if (wasSending.current && !sending) {
+			line.reset();
+			void client.invalidateQueries({
+				queryKey: attentionKey(pr.owner, pr.repo, pr.number),
+			});
+		}
+		wasSending.current = sending;
+	});
 	const since = props.facts?.since ?? null;
 	// With a verdict to compare, every verdict goes on the head it is
 	// compared with (the latest patch set's, or the PR's head past it,
@@ -580,7 +612,7 @@ export function VerdictCard(props: {
 		const text = store.text();
 		if (event === "APPROVE") {
 			const body = checked && text.trim() ? text : undefined;
-			if (writer.submitVerdict(event, body, commit) && body) {
+			if (writer.submitVerdict(event, body, commit, nextOf()) && body) {
 				setChecked(false);
 			}
 			return;
@@ -591,7 +623,7 @@ export function VerdictCard(props: {
 			setFocusAsk((n) => n + 1);
 			return;
 		}
-		if (writer.submitVerdict(event, text, commit)) {
+		if (writer.submitVerdict(event, text, commit, nextOf())) {
 			setChecked(false);
 		}
 	};
@@ -693,6 +725,18 @@ export function VerdictCard(props: {
 					</span>
 				</p>
 			)}
+			{handoffFailed && (
+				<p
+					data-testid="verdict-handoff-failed"
+					role="status"
+					className="flex items-start gap-1.5 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn"
+				>
+					<AlertIcon size={16} aria-hidden className="mt-0.5 shrink-0" />
+					<span className="min-w-0 break-words">
+						Posted; not handed on: {handoffFailed}
+					</span>
+				</p>
+			)}
 			{older && (
 				<p
 					ref={olderSlot.ref}
@@ -760,6 +804,21 @@ export function VerdictCard(props: {
 						/>
 					)}
 				</div>
+			)}
+			{handing && (
+				<NextLine
+					attention={attention.data}
+					viewer={session.viewer}
+					mode="review"
+					value={line.value}
+					onChange={line.onChange}
+					people={people}
+					error={
+						attention.isError && !attention.data
+							? "Couldn't read who has the turn"
+							: null
+					}
+				/>
 			)}
 			<div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
 				{BUTTONS.map((b) => {

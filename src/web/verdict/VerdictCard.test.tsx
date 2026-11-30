@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
+import type { PrAttention } from "../../shared/attention";
 import { fileFlags, reviewProgress } from "../../shared/progress";
 import type {
 	ClusterState,
@@ -173,6 +174,24 @@ const facts = (since: VerdictSince | null): VerdictFacts => {
 
 let posted: VerdictRequest[];
 
+const holder = (login: string): PrAttention["holders"][number] => ({
+	login,
+	kind: "requested",
+	reason: "review requested by alice",
+	since: null,
+});
+/** octo (the viewer) and bob asked by alice. */
+const ATTENTION: PrAttention = {
+	holders: [holder("octo"), holder("bob")],
+	author: "alice",
+	reviewers: [
+		{ login: "octo", opinion: "requested" },
+		{ login: "bob", opinion: "requested" },
+	],
+	state: "OPEN",
+	draft: false,
+};
+
 const local = (input: RequestInfo | URL) =>
 	new URL(String(input), "http://test").pathname.replace(
 		`/api/r/${ID}/`,
@@ -195,6 +214,8 @@ function renderTab(
 		reviewOf?: (patchset: number | null) => ReviewView;
 		/** GET /api/session's answer (each call), else `info`. */
 		session?: () => SessionInfo | Promise<Response>;
+		/** GET /api/attention's answer (each call), else ATTENTION. */
+		attention?: () => PrAttention | Promise<Response>;
 	} = {},
 ) {
 	posted = [];
@@ -217,6 +238,10 @@ function renderTab(
 					return json({ threads: [], complete: true });
 				case "/api/timeline":
 					return json({ events: [], gaps: [] });
+				case "/api/attention/acme/widget/12": {
+					const answer = more.attention?.() ?? ATTENTION;
+					return answer instanceof Promise ? answer : json(answer);
+				}
 				case "/api/verdict": {
 					if (init?.method === "POST") {
 						const req = JSON.parse(String(init.body)) as VerdictRequest;
@@ -968,5 +993,156 @@ describe("the verdict's message: Write / Preview (CAR-202)", () => {
 			event: "COMMENT",
 			body: "Looks **good**",
 		});
+	});
+});
+
+describe("the verdict card's Next line (CAR-47)", () => {
+	const approve = (c: HTMLElement) =>
+		within(c).findByRole("button", { name: "Approve" });
+
+	it("while the set loads the line shows a spinner, never an empty line; then its chips", async () => {
+		const held = heldJson();
+		renderTab(
+			() => facts(null),
+			session(),
+			() => null,
+			{
+				attention: () => held.response,
+			},
+		);
+		const c = await card();
+		const line = within(c).getByRole("group", { name: "Next" });
+		await expectLoadingThen({
+			loading: () =>
+				within(line).queryByRole("status", { name: "Loading who's next" }),
+			empty: [
+				() => within(line).queryByRole("button", { name: /^Remove / }),
+				() => within(line).queryByRole("button", { name: "Add someone" }),
+			],
+			release: () => held.release(ATTENTION),
+			result: () => within(line).queryByRole("button", { name: "Remove bob" }),
+		});
+		expect(line).not.toHaveAttribute("aria-busy");
+		// The author, locked: the review hands the PR to them.
+		expect(
+			within(line).getByRole("img", {
+				name: "alice: Your review hands the PR to them",
+			}),
+		).toBeInTheDocument();
+		expect(within(line).queryByText("octo")).toBeNull();
+	});
+
+	it("a set that can't be read says so, distinct from loading and from empty; the verdict goes without a hand-off", async () => {
+		renderTab(
+			() => facts(null),
+			session(),
+			() => null,
+			{
+				attention: async () =>
+					new Response(JSON.stringify({ error: "GitHub is down" }), {
+						status: 502,
+					}),
+			},
+		);
+		const c = await card();
+		expect(
+			await within(c).findByText("Couldn't read who has the turn"),
+		).toBeInTheDocument();
+		expect(
+			within(c).queryByRole("status", { name: "Loading who's next" }),
+		).toBeNull();
+		await userEvent.click(await approve(c));
+		await waitFor(() => expect(posted).toHaveLength(1));
+		expect(posted[0]).not.toHaveProperty("next");
+	});
+
+	it("sending a verdict sends the line as next", async () => {
+		renderTab(() => facts(null));
+		const c = await card();
+		await userEvent.click(
+			await within(c).findByRole("button", { name: "Remove bob" }),
+		);
+		await userEvent.click(await approve(c));
+		await waitFor(() => expect(posted).toHaveLength(1));
+		expect(posted[0]?.next).toEqual(["alice"]);
+	});
+
+	it("Retry of a refused verdict sends its Next line again", async () => {
+		let refusals = 1;
+		renderTab(
+			() => facts(null),
+			session(),
+			() =>
+				refusals-- > 0
+					? new Response(
+							JSON.stringify({ error: "GitHub said no", code: "invalid" }),
+							{ status: 422 },
+						)
+					: null,
+		);
+		const c = await card();
+		await userEvent.click(
+			await within(c).findByRole("button", { name: "Remove bob" }),
+		);
+		await userEvent.click(await approve(c));
+		const item = await screen.findByTestId("refused-write");
+		await userEvent.click(
+			within(item).getByRole("button", { name: /^Retry / }),
+		);
+		await waitFor(() => expect(posted).toHaveLength(2));
+		expect(posted.map((r) => r.next)).toEqual([["alice"], ["alice"]]);
+	});
+
+	it("a handoffFailed answer shows a yellow notice with GitHub's message, the review shown as posted", async () => {
+		renderTab(
+			() => facts(null),
+			session(),
+			(req) =>
+				new Response(
+					JSON.stringify({
+						review: {
+							id: "R9",
+							state: "APPROVED",
+							submittedAt: new Date().toISOString(),
+							commitId: req.commit,
+							body: "",
+						},
+						handoffFailed: "Reviews may only be requested from collaborators.",
+					}),
+					{ status: 200 },
+				),
+		);
+		const c = await card();
+		await within(c).findByRole("button", { name: "Remove bob" });
+		await userEvent.click(await approve(c));
+		const notice = await within(c).findByTestId("verdict-handoff-failed");
+		expect(notice).toHaveTextContent(
+			"Posted; not handed on: Reviews may only be requested from collaborators.",
+		);
+		// Posted: no refusal listed, and the buttons free again.
+		expect(screen.queryByTestId("refused-write")).toBeNull();
+		expect(await approve(c)).not.toHaveAttribute("aria-disabled");
+		expect(posted).toHaveLength(1);
+	});
+
+	it("logins from GitHub reach the line as text, never as HTML", async () => {
+		const evil = "<img src=x onerror=alert(1)>";
+		renderTab(
+			() => facts(null),
+			session(),
+			() => null,
+			{
+				attention: () => ({
+					...ATTENTION,
+					holders: [holder("octo"), holder(evil)],
+				}),
+			},
+		);
+		const c = await card();
+		expect(
+			await within(c).findByRole("button", { name: `Remove ${evil}` }),
+		).toBeInTheDocument();
+		expect(within(c).getByText(evil)).toBeInTheDocument();
+		expect(document.querySelector("img[src=x], [onerror]")).toBeNull();
 	});
 });

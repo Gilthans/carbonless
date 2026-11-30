@@ -175,6 +175,8 @@ export interface WriteFailure {
 	 * message" was off): what its Retry sends, never the box's text now.
 	 */
 	body?: string;
+	/** A refused verdict: its Next line (CAR-47), which its Retry sends too. */
+	next?: string[];
 	/** When GitHub refused it (ISO; a repeat keeps the first): the list's order. */
 	at: string;
 	/** Retried: on its way again, listed until GitHub has it. */
@@ -243,6 +245,11 @@ export interface ThreadWritesState {
 	 * still stands on GitHub (VerdictAnswer.stillStands); until the next press.
 	 */
 	verdictStillStands: NonNullable<VerdictAnswer["stillStands"]> | null;
+	/**
+	 * The last verdict this page sent posted, but a hand-off write failed
+	 * (VerdictAnswer.handoffFailed: GitHub's message); until the next press.
+	 */
+	verdictHandoffFailed: string | null;
 	/**
 	 * Threads whose last comment the viewer deleted: gone on GitHub, still
 	 * listed for FADE_MS (an Overview card fades) before the page drops them.
@@ -417,6 +424,7 @@ export class ThreadWrites {
 	#inFlight = 0;
 	#pendingReview: { url: string } | null = null;
 	#stillStands: ThreadWritesState["verdictStillStands"] = null;
+	#handoffFailed: string | null = null;
 	#lastAttempt = 0;
 	#delayTimer: ReturnType<typeof setTimeout> | undefined;
 	/** Threads gone on GitHub, fading before the page drops them. */
@@ -469,16 +477,23 @@ export class ThreadWrites {
 	 * REQUEST_CHANGES: blank, nothing is sent). It shows at once as
 	 * sending, kept across reloads (verdictDraft) until GitHub has it; the
 	 * message leaves the box meanwhile. One at a time: a press while one is
-	 * on its way sends nothing (false).
+	 * on its way sends nothing (false). `next`: the Next line (CAR-47),
+	 * whose hand-off follows the review.
 	 */
-	submitVerdict(event: VerdictEvent, body: string | undefined, commit: string) {
+	submitVerdict(
+		event: VerdictEvent,
+		body: string | undefined,
+		commit: string,
+		next?: string[],
+	) {
 		const store = this.#deps.verdictDraft;
 		const text = body?.trim() ? body : undefined;
 		if (event !== "APPROVE" && !text) return false;
 		if (this.#verdictOut() || store?.sending()) return false;
 		const lane = this.#lane(VERDICT_LANE);
-		const sending = this.#newVerdict(event, text, commit);
+		const sending = this.#newVerdict(event, text, commit, true, next);
 		this.#stillStands = null;
+		this.#handoffFailed = null;
 		// The new press supersedes a refused one; its message stays the reviewer's.
 		this.#settleVerdict(lane, sending.body);
 		this.#push(lane, { kind: "verdict", sending, retry: false });
@@ -517,6 +532,7 @@ export class ThreadWrites {
 		body: string | undefined,
 		commit: string,
 		fromBox = true,
+		next?: string[],
 	): VerdictSending {
 		const sending: VerdictSending = {
 			clientId: (this.#deps.newId ?? newClientId)(),
@@ -525,6 +541,7 @@ export class ThreadWrites {
 			commit,
 			attemptedAt: this.#stamp(),
 			sentOnce: false,
+			...(next ? { next } : {}),
 		};
 		const store = this.#deps.verdictDraft;
 		store?.setSending(sending);
@@ -646,6 +663,7 @@ export class ThreadWrites {
 					failed.body?.trim() ? failed.body : undefined,
 					this.#deps.verdictCommit?.() ?? "",
 					false,
+					failed.next,
 				),
 				retry: false,
 			};
@@ -1311,6 +1329,7 @@ export class ThreadWrites {
 				...(sending.body ? { body: sending.body } : {}),
 				commit: sending.commit,
 				attemptedAt: sending.attemptedAt,
+				...(sending.next ? { next: sending.next } : {}),
 				// Out once already (this page or an earlier one): look first.
 				retry:
 					op.retry ||
@@ -1334,6 +1353,9 @@ export class ThreadWrites {
 		// A comment landed and the opinion it withdraws still stands: said
 		// once, as a notice; never "not posted" (the comment is on GitHub).
 		this.#stillStands = answer.stillStands ?? null;
+		// The review landed and a hand-off write didn't: a notice, never
+		// "not posted".
+		this.#handoffFailed = answer.handoffFailed ?? null;
 		try {
 			this.#deps.verdictLanded?.(answer, sending.event);
 		} catch {
@@ -1460,6 +1482,7 @@ export class ThreadWrites {
 				? {
 						event: op.sending.event,
 						...(op.sending.body ? { body: op.sending.body } : {}),
+						...(op.sending.next ? { next: op.sending.next } : {}),
 					}
 				: {}),
 		};
@@ -1611,6 +1634,7 @@ export class ThreadWrites {
 			refused: refused.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)),
 			verdict,
 			verdictStillStands: this.#stillStands,
+			verdictHandoffFailed: this.#handoffFailed,
 			gone: this.#goneIds,
 		};
 	}

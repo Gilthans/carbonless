@@ -87,7 +87,7 @@ export function reasonText(kind: AttentionKind, by = ""): string {
 }
 
 /** The most people a Next line may hand to. */
-const MAX_NEXT = 20;
+export const MAX_NEXT = 20;
 /** A Next line's entry: a GitHub login, or a team as `org/slug`. */
 const NEXT_ENTRY =
 	/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9_.-]{1,100})?$/;
@@ -103,4 +103,82 @@ export function nextProblem(next: unknown): string | null {
 		return `next must be 1 to ${MAX_NEXT} GitHub logins or org/team names`;
 	}
 	return null;
+}
+
+/**
+ * The same GitHub login, any case. A session's viewer is its slug
+ * (lowercase, anything outside [a-z0-9-] a "-"), which a real login equals
+ * lowercased.
+ */
+export const sameLogin = (a: string, b: string) => {
+	const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9/-]/g, "-");
+	return slug(a) === slug(b);
+};
+
+/** A Next line's pre-fill (CAR-47 spec, "The Next line" and "Pass to…"). */
+export interface NextPrefill {
+	/** On the line, in order. */
+	logins: string[];
+	/** Shown, can't be removed. */
+	locked: string[];
+	/** Offered greyed, with a tooltip; never on the line. */
+	disabled: string[];
+}
+
+/**
+ * Who a Next line starts with:
+ * - the author, sending a review (or passing while they hold the set):
+ *   every reviewer who hasn't approved (dismissed approvals included); with
+ *   none, in review mode, the author's own chip, locked (the set is never
+ *   empty);
+ * - a reviewer's review: the holders but the viewer (other pending
+ *   reviewers stay: an approval never takes their turn), and the author,
+ *   locked (the review hands the PR to them);
+ * - a reviewer's Pass (or the author's, while others hold): the holders
+ *   but the viewer; the author locked when holding, else disabled (only a
+ *   review hands back to them).
+ * Teams are chips of their own.
+ */
+export function nextPrefill(
+	a: PrAttention,
+	viewer: string,
+	mode: "review" | "pass",
+): NextPrefill {
+	const p = prefill(a, viewer, mode);
+	// No author known (an account GitHub lost): no chip for them.
+	const known = (list: string[]) => list.filter((x) => x !== "");
+	return {
+		logins: known(p.logins),
+		locked: known(p.locked),
+		disabled: known(p.disabled),
+	};
+}
+
+function prefill(
+	a: PrAttention,
+	viewer: string,
+	mode: "review" | "pass",
+): NextPrefill {
+	const isAuthor = sameLogin(viewer, a.author);
+	const holders = a.holders.map((h) => h.login);
+	const authorHolds = holders.some((h) => sameLogin(h, a.author));
+	const others = holders.filter(
+		(h) => !sameLogin(h, viewer) && !sameLogin(h, a.author),
+	);
+	if (isAuthor && (mode === "review" || authorHolds)) {
+		const logins = a.reviewers
+			.filter((r) => r.opinion !== "approved")
+			.map((r) => r.login);
+		if (logins.length === 0 && mode === "review") {
+			return { logins: [a.author], locked: [a.author], disabled: [] };
+		}
+		return { logins, locked: [], disabled: [] };
+	}
+	if (isAuthor) return { logins: others, locked: [], disabled: [] };
+	if (mode === "review") {
+		return { logins: [a.author, ...others], locked: [a.author], disabled: [] };
+	}
+	return authorHolds
+		? { logins: [a.author, ...others], locked: [a.author], disabled: [] }
+		: { logins: others, locked: [], disabled: [a.author] };
 }

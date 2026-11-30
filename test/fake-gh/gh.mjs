@@ -821,6 +821,60 @@ async function call(io) {
 		const view = s.prs[n]?.view;
 		if (view?.reviewRequests) view.reviewRequests = view.reviewRequests.filter((r) => !gone(r));
 	}
+	/**
+	 * The review PRs (`prs`) as Home's details query reads a PR, for a repo
+	 * Home has no nodes of (`repos`): on GitHub every PR answers it. From
+	 * the review PR's view (author, state, draft, requests), its reviews
+	 * and the request events hand-offs wrote (`graphql.attentionRequests`).
+	 */
+	function reviewPrsAsHome(owner, name) {
+		if ((s.nameWithOwner ?? "").toLowerCase() !== `${owner}/${name}`.toLowerCase()) return undefined;
+		const prs = Object.entries(s.prs ?? {}).map(([n, pr]) => {
+			const v = pr.view ?? {};
+			const reviews = (pr.graphql?.reviews ?? []).filter((r) => r.state !== "PENDING");
+			const latest = new Map();
+			for (const r of reviews) latest.set(r.author?.login?.toLowerCase(), r);
+			const requested = (v.reviewRequests ?? []).map(({ asCodeOwner, ...r }) =>
+				r.__typename === "Team" ? { ...r, organization: { login: owner } } : r,
+			);
+			const state = typeof v.state === "string" ? v.state : "OPEN";
+			return {
+				number: Number(n),
+				title: v.title ?? `PR ${n}`,
+				url: v.url ?? `https://github.com/${owner}/${name}/pull/${n}`,
+				isDraft: v.isDraft === true,
+				state,
+				updatedAt: v.updatedAt ?? "2026-01-01T00:00:00Z",
+				closedAt: state === "OPEN" ? null : (v.closedAt ?? v.updatedAt ?? null),
+				mergedAt: state === "MERGED" ? (v.mergedAt ?? v.updatedAt ?? null) : null,
+				headRefOid: v.headRefOid ?? "",
+				author: v.author?.login ? { login: v.author.login, avatarUrl: "" } : null,
+				reviewDecision: v.reviewDecision ?? null,
+				reviewRequests: { nodes: requested.map((r) => ({ requestedReviewer: r })) },
+				latestReviews: {
+					nodes: [...latest.values()].map((r) => ({
+						author: { __typename: r.author?.__typename ?? "User", login: r.author?.login ?? "", avatarUrl: "" },
+						state: r.state,
+						submittedAt: r.submittedAt,
+					})),
+				},
+				reviewThreads: { totalCount: 0, nodes: [] },
+				commits: { nodes: [] },
+				timelineItems: { nodes: [] },
+				attentionRequests: { nodes: (pr.graphql?.attentionRequests ?? []).slice(-50) },
+				attentionReviews: {
+					nodes: reviews.slice(-50).map((r) => ({
+						__typename: "PullRequestReview",
+						submittedAt: r.submittedAt,
+						state: r.state,
+						body: r.body ?? "",
+						author: { __typename: r.author?.__typename ?? "User", login: r.author?.login ?? "" },
+					})),
+				},
+			};
+		});
+		return { prs };
+	}
 	const restPullRead =
 		args[0] === "api" && args.length === 2 ? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(args[1] ?? "") : null;
 	if (restPullRead && !s.loggedOut) {
@@ -900,15 +954,19 @@ async function call(io) {
 				}
 			}
 		}
+		const events = changed.map((who) => ({
+			__typename: method === "DELETE" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
+			createdAt: now,
+			actor: { __typename: "User", login: s.user.login },
+			requestedReviewer: reviewerNode(who),
+		}));
+		if (!node && s.prs[n]) {
+			// Read back by reviewPrsAsHome.
+			s.prs[n].graphql ??= {};
+			s.prs[n].graphql.attentionRequests = [...(s.prs[n].graphql.attentionRequests ?? []), ...events];
+		}
 		if (node) {
-			node.attentionRequests.nodes.push(
-				...changed.map((who) => ({
-					__typename: method === "DELETE" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
-					createdAt: now,
-					actor: { __typename: "User", login: s.user.login },
-					requestedReviewer: reviewerNode(who),
-				})),
-			);
+			node.attentionRequests.nodes.push(...events);
 			node.updatedAt = now;
 		}
 		save();
@@ -1850,7 +1908,9 @@ async function call(io) {
 					const [, alias, owner, name] = m;
 					// This repo's PR aliases: up to the next repo (or the fragment).
 					const body = f.query.slice(m.index, heads[k + 1]?.index ?? f.query.indexOf("fragment F"));
-					const r = homeRepo(JSON.parse(owner), JSON.parse(name));
+					const r =
+						homeRepo(JSON.parse(owner), JSON.parse(name)) ??
+						reviewPrsAsHome(JSON.parse(owner), JSON.parse(name));
 					if (!r) {
 						data[alias] = null;
 						errors.push({ type: "NOT_FOUND", path: [alias], message: `Could not resolve to a Repository with the name '${JSON.parse(owner)}/${JSON.parse(name)}'.` });
