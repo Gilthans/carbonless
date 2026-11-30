@@ -114,6 +114,23 @@ test.describe("Chrome's own matching (RF3)", () => {
 			);
 		}, null);
 
+		// Chrome loads a rule's script files into its renderers after
+		// addRules answers: a page that loads before that gets neither. A
+		// PR page reloaded until both scripts run there says both are in.
+		const warm = await context.newPage();
+		await warm.goto("https://github.com/warm/up/pull/1");
+		await expect(async () => {
+			await warm.reload();
+			const html = warm.locator("html");
+			await expect(html).toHaveAttribute(attr(PROBE_SEEN), "1", {
+				timeout: 1_000,
+			});
+			await expect(html).toHaveAttribute(attr(PROBE_LIT), "1", {
+				timeout: 1_000,
+			});
+		}).toPass();
+		await warm.close();
+
 		const lit = async (url: string) => {
 			const page = await context.newPage();
 			await page.goto(url);
