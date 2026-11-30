@@ -166,6 +166,9 @@ answer for this feature is where each removed line shows, which it has to
 answer anyway. Its own open edges: a move to another file (per-file
 layouts can't make that one cluster; that is review groups, CAR-34/35),
 and whether an identical moved line still needs review (assumed yes, Model).
+A second spike (2026-11-30) modelled realignment as Beyond Compare does it
+and found it can change which lines are changed; see Model, "When matching
+changes", and the document on CAR-32.
 
 ## Model
 
@@ -231,18 +234,28 @@ row parses, is in range, and is a changed line on that side. Entries are a
 set: no order to get wrong, duplicates collapse, and a cut that falls where
 a boundary already is changes nothing.
 
-**When matching changes** (being revised: the owner showed on 2026-11-29
-that a realignment can change which lines are changed, not only where
-removed lines show; a spike on realignment is under way and this paragraph
-will be rewritten from it). A pairing update such as CAR-130 or CAR-221, an
-AI or hand realignment: removed lines move in the display order, and each
-cut or join moves with its row. A removed line can move from one cluster to
-another, and a cluster can empty out and vanish. Marks stay on lines (a
-cluster that gains an unmarked line reads partly reviewed); every changed
-line is still in exactly one cluster. **Assumption:** matching only changes
-where a removed line shows, never which lines are changed (principle 2). If
-realignment ever made a line count as unchanged, gaps would move and this
-needs revisiting.
+**When matching changes** (a pairing update such as CAR-130 or CAR-221, and
+later a realignment, CAR-31/32/33). The layout takes as input the file's
+changed rows, their display order and their pairs, and nothing else, so it
+works whatever produces them:
+- A cut follows its row wherever that row is shown, and is dropped if the
+  row stops being a changed row (clusters only get coarser there).
+- A join applies only while its two rows are adjacent changed rows with a
+  gap between them; otherwise it is dropped (the clusters separate).
+- Every changed row lands in exactly one contiguous cluster for any row
+  list and order (rule 2). A spike on 20 realignment cases (2026-11-30)
+  held this in every one, whether a realignment re-pairs lines or
+  re-diffs them.
+
+The owner showed (2026-11-29, 2026-11-30) that a realignment can change
+which lines are changed, not only where removed lines show. How
+realignment handles that is its own design, left for when it is built
+(owner, 2026-11-30: "this feature and the realignment are tied closely
+together, but this feature is more important … we'll have to solve this
+problem when we get to it"). The spike's findings, cases and suggestions
+are kept on CAR-32. The one constraint this feature relies on is
+principle 2: whatever realignment does, every line git shows as changed
+stays a line to review.
 
 **Writing a run's cuts.** The first edit that cuts inside a run stores that
 run's whole set of cuts as shown at that moment (its default whitespace
