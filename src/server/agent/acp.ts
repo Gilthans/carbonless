@@ -389,25 +389,38 @@ function track(child: ChildProcess): void {
 		killOnExit = true;
 		process.on("exit", () => {
 			// crb is on its way out: a Windows sweep runs on by itself.
-			for (const c of live) void signalGroup(c, "SIGKILL", true);
+			for (const c of live) signalGroup(c, "SIGKILL", true);
 		});
 	}
+}
+
+/** Windows sweeps of stopped agents' trees still running (CAR-359). */
+const sweeps = new Set<Promise<void>>();
+
+/**
+ * Settles once every Windows sweep of a stopped agent's tree started so
+ * far is done (each at most winTree's 2 s settle plus its 20 s cut; never
+ * rejects): what crb awaits before it hands back the files and claim an
+ * orphan could still hold (the checkout's removal, the claim's release).
+ * Stopping alone never waits for it. Elsewhere: at once.
+ */
+export function agentSweeps(): Promise<void> {
+	return Promise.all([...sweeps]).then(() => {});
 }
 
 /**
  * Signals the child's process group (its own tools too), else the child.
  * On Windows (no process groups or signals) the tree goes at once, else
  * killing a .cmd shim's cmd.exe would orphan the agent under it; then a
- * sweep for what the tree was starting as it went (winTree.ts, CAR-359).
- * Settles once that sweep is done (at most winTree's 20 s cut), at once
- * elsewhere. `exiting`: crb is on its way out, so the sweep is started
- * detached and outlives it, and the promise settles at once.
+ * sweep for what the tree was starting as it went (winTree.ts, CAR-359),
+ * run in the background and kept in agentSweeps(). `exiting`: crb is on
+ * its way out, so the sweep is started detached and outlives it.
  */
 function signalGroup(
 	child: ChildProcess,
 	signal: NodeJS.Signals,
 	exiting = false,
-): Promise<void> {
+): void {
 	if (WINDOWS) {
 		const { killed, swept } = killWindowsTree(
 			child,
@@ -415,7 +428,9 @@ function signalGroup(
 			{ detached: exiting },
 		);
 		if (!killed) child.kill(signal);
-		return swept;
+		sweeps.add(swept);
+		void swept.finally(() => sweeps.delete(swept));
+		return;
 	}
 	try {
 		if (child.pid === undefined) throw new Error("not started");
@@ -423,7 +438,6 @@ function signalGroup(
 	} catch {
 		child.kill(signal);
 	}
-	return Promise.resolve();
 }
 
 const STOPS: readonly string[] = [
@@ -624,10 +638,9 @@ async function start(
 		return await Promise.race([handshake, failed, timeout, stopped]);
 	} catch (error) {
 		conn.close();
-		const swept = signalGroup(child, "SIGKILL");
+		signalGroup(child, "SIGKILL");
 		// Gone (reaped) before the caller goes on.
 		await Promise.race([exited, wait(KILL_AFTER_MS)]);
-		await swept;
 		throw error;
 	} finally {
 		clearTimeout(timer);
@@ -807,11 +820,10 @@ export class AcpAgent {
 			}
 			this.session.dispose();
 			conn.close();
-			const swept = signalGroup(child, "SIGTERM");
+			signalGroup(child, "SIGTERM");
 			if (!(await Promise.race([gone, wait(KILL_AFTER_MS).then(() => false)])))
-				await signalGroup(child, "SIGKILL");
+				signalGroup(child, "SIGKILL");
 			await exited;
-			await swept;
 		})();
 		return this.#closing;
 	}
@@ -881,13 +893,12 @@ export async function checkAgent(
 			async () => {},
 		);
 		s.conn.close();
-		const swept = signalGroup(s.child, "SIGTERM");
+		signalGroup(s.child, "SIGTERM");
 		const gone = await Promise.race([
 			s.exited.then(() => true),
 			wait(KILL_AFTER_MS).then(() => false),
 		]);
-		if (!gone) await signalGroup(s.child, "SIGKILL");
-		await swept;
+		if (!gone) signalGroup(s.child, "SIGKILL");
 		return { ok: true, agent: s.info };
 	} catch (error) {
 		if (error instanceof AgentStartError) {

@@ -31,6 +31,7 @@ import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
+import { agentSweeps } from "./acp.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import {
@@ -75,6 +76,13 @@ vi.mock("./checkout.js", async (importOriginal) => {
 			},
 		),
 	};
+});
+
+// agentSweeps as it is, watched: a test holds it as a Windows sweep that
+// runs long (CAR-359).
+vi.mock("./acp.js", async (importOriginal) => {
+	const real = await importOriginal<typeof import("./acp.js")>();
+	return { ...real, agentSweeps: vi.fn(real.agentSweeps) };
 });
 
 const REVIEW = "01k9e6m2q8x4v7c3n5b0h1j2t6";
@@ -1527,6 +1535,46 @@ describe("AgentRunner: lifecycle", () => {
 		await runnerUntil((x) => x.state === "off");
 		await runner.settled();
 		expect(() => process.kill(secondPid, 0)).toThrow();
+	});
+
+	it("a stopped tree's Windows sweep (CAR-359): a config change respawns without waiting for it; Detach removes the checkout and releases the claim only after it", async () => {
+		makeRunner().poke();
+		const h = host as AgentHost;
+		await until((s) => s.state === "ready" && s.via === "acp");
+		await wait(() => expect(mcpCalls("attach")).toHaveLength(1));
+		await runner.settled();
+		const sweeps = vi.mocked(agentSweeps);
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		sweeps.mockClear();
+		sweeps.mockImplementation(() => held);
+		try {
+			config = { agent: { ...AGENT, args: ["--again"] }, problems: [] };
+			await until((s) => s.via === "acp" && spawns().length === 2);
+			await wait(() => expect(mcpCalls("attach")).toHaveLength(2));
+			expect(sweeps).not.toHaveBeenCalled();
+			let detached = false;
+			const detaching = h.detach().then(() => {
+				detached = true;
+			});
+			await wait(() => expect(sweeps).toHaveBeenCalled());
+			expect(detached).toBe(false);
+			expect(exists(tree())).toBe(true);
+			expect(exists(join(dir(), "claim.json"))).toBe(true);
+			release();
+			await detaching;
+			expect(exists(tree())).toBe(false);
+			expect(exists(join(dir(), "claim.json"))).toBe(false);
+		} finally {
+			release();
+			sweeps.mockReset();
+			sweeps.mockImplementation(
+				(await vi.importActual<typeof import("./acp.js")>("./acp.js"))
+					.agentSweeps,
+			);
+		}
 	});
 
 	it("a config change during a question cancels it; the new agent answers the thread", async () => {

@@ -26,7 +26,7 @@ import {
 	type SkillList,
 } from "../../shared/agent.js";
 import { GitError } from "../git.js";
-import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
+import { AcpAgent, AgentStartError, agentEnv, agentSweeps } from "./acp.js";
 import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
@@ -713,6 +713,9 @@ export class AgentRunner {
 		await this.#pump;
 		// A spawn that finished meanwhile is closed too.
 		await this.#stopProc();
+		// Windows: what the tree was starting as it went is gone before its
+		// files and claim are handed back (CAR-359).
+		await agentSweeps();
 		if (!opts.keepCheckout) {
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
@@ -752,6 +755,7 @@ export class AgentRunner {
 			await this.#detaching;
 			await this.#stopProc();
 			await this.#pump;
+			await agentSweeps();
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
 			await this.#release?.().catch(() => {});
@@ -964,6 +968,7 @@ export class AgentRunner {
 		if (!config) {
 			// Off: another server may take the review's agent (and sweep its
 			// dir), so the tree goes with the claim.
+			await agentSweeps();
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
 			await this.#release?.().catch(() => {});
