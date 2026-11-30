@@ -1464,7 +1464,7 @@ export class Session {
 	 */
 	async viewHead(oid: string): Promise<ReviewView> {
 		const snapshot = await this.#headSnapshot(oid);
-		const progress = await this.#progress();
+		const progress = await this.#progress([snapshot.revision]);
 		const view = buildReviewView(snapshot, progress);
 		const since = progress.patchset;
 		if (view.patchset !== null || !since) return view;
@@ -2026,7 +2026,7 @@ export class Session {
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
-				const progress = await this.#progress();
+				const progress = await this.#progress("all");
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
@@ -2060,7 +2060,7 @@ export class Session {
 				.filter((record) => record.number <= since.number)
 				.map((record) => this.#snapshotOf(record)),
 		);
-		const progress = await this.#progress();
+		const progress = await this.#progress("all");
 		return answerRereview(
 			traced,
 			await this.#sinceOf(since, progress),
@@ -2826,7 +2826,10 @@ export class Session {
 
 	async review(): Promise<ReviewView> {
 		const snapshot = this.#snapshot;
-		const view = buildReviewView(snapshot, await this.#progress());
+		const view = buildReviewView(
+			snapshot,
+			await this.#progress([snapshot.revision]),
+		);
 		if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 		return view;
 	}
@@ -2847,7 +2850,10 @@ export class Session {
 			);
 			if (!record) throw new RangeError(`No patch set ${target.patchset}`);
 			const snapshot = await this.#snapshotOf(record);
-			const view = buildReviewView(snapshot, progress);
+			const view = buildReviewView(
+				snapshot,
+				await this.#progress([snapshot.revision]),
+			);
 			return { base: snapshot.base, head: snapshot.head, view };
 		}
 		if (target) {
@@ -2859,7 +2865,10 @@ export class Session {
 			return { base: snapshot.base, head: snapshot.head, view };
 		}
 		const snapshot = this.#snapshot;
-		const view = buildReviewView(snapshot, await this.#progress());
+		const view = buildReviewView(
+			snapshot,
+			await this.#progress([snapshot.revision]),
+		);
 		return { base: snapshot.base, head: snapshot.head, view };
 	}
 
@@ -2876,7 +2885,7 @@ export class Session {
 		);
 		if (!record) throw new RangeError(`No patch set ${patchset}`);
 		const snapshot = await this.#snapshotOf(record);
-		return buildReviewView(snapshot, await this.#progress());
+		return buildReviewView(snapshot, await this.#progress([snapshot.revision]));
 	}
 
 	/** The patch set's snapshot: the current one, a kept one, or rebuilt. */
@@ -3138,9 +3147,14 @@ export class Session {
 		return { owner, repo, number };
 	}
 
-	async #progress(): Promise<ProgressState> {
+	/**
+	 * The reviewer's progress. `need`: the patch sets whose marks will be
+	 * read (snapshot ids, or "all"; default the latest): old-format marks
+	 * are read, building snapshots, only for those (fold.ts).
+	 */
+	async #progress(need?: string[] | "all"): Promise<ProgressState> {
 		return this.#noted(
-			await this.reviews.getProgress(this.reviewId, this.viewer),
+			await this.reviews.getProgress(this.reviewId, this.viewer, [], need),
 		);
 	}
 

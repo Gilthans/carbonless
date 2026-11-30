@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { Cluster, FileSummary, Snapshot } from "../../shared/types.js";
-import { type CrbEvent, newEvent } from "./events.js";
+import {
+	type CrbEvent,
+	MAX_EVENT_FILES,
+	MAX_FILE_MARKS,
+	newEvent,
+	parseEventLines,
+} from "./events.js";
 import {
 	clusterStates,
 	foldLegacy,
 	foldProgress,
 	legacyPatchsets,
 } from "./fold.js";
+import { contentHash, textOf } from "./lineMarks.js";
 
 /*
  * The fold by line (CAR-373): new-format events, old ones read through
@@ -32,8 +39,9 @@ function cluster(
 		oldCount: r,
 		newStart,
 		newCount: a,
-		removed: Array.from({ length: r }, (_, i) => `old ${oldStart + i}`),
-		added: Array.from({ length: a }, (_, i) => `new ${newStart + i}`),
+		// The same text wherever the cluster sits (a carry's content check).
+		removed: Array.from({ length: r }, (_, i) => `${k} old ${i}`),
+		added: Array.from({ length: a }, (_, i) => `${k} new ${i}`),
 		lines: r + a,
 	};
 }
@@ -190,10 +198,13 @@ describe("marks-carried", () => {
 				"auto",
 			),
 		);
+	const k1 = ps1.files[0]?.clusters[0] as Cluster;
+	const text = textOf(k1, [[0, k1.lines]]);
 	const exact = {
 		path: "a.ts",
 		rule: "exact",
 		state: "reviewed",
+		check: contentHash(text.old, text.new),
 		old: [[15, 17]],
 		fromOld: [[10, 12]],
 		new: [[15, 18]],
@@ -276,6 +287,32 @@ describe("marks-carried", () => {
 				]),
 			).get(key(1)),
 		).toEqual({ state: "reviewed", carried: { from: 1, rule: "rename" } });
+	});
+
+	it("carries nothing onto lines that read otherwise than its source did (the content check)", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			// A translation bug: the right source, the wrong target lines
+			// (key 3's, which read otherwise).
+			carry([
+				{
+					...exact,
+					old: [[50, 51]],
+					fromOld: [[10, 11]],
+					new: [[51, 52]],
+					fromNew: [[10, 11]],
+					check: contentHash(["k"], ["k"]),
+				},
+			]),
+		];
+		expect(states(events, ps2).has(key(3))).toBe(false);
+		// The same carry with the content its lines hold counts.
+		const ok = [...events.slice(0, -1), carry([exact])];
+		expect(states(ok, ps2).get(key(1))).toMatchObject({ state: "reviewed" });
 	});
 
 	it("drops an entry whose sides don't pair up", () => {
@@ -416,5 +453,93 @@ describe("old-format events", () => {
 			expect(got.get(key(10))).toEqual({ state });
 			expect(got.get(key(11))).toEqual({ state });
 		}
+	});
+});
+
+describe("line-marks and marks-carried write rules", () => {
+	const read = (e: unknown) => parseEventLines(`x\n${JSON.stringify(e)}`);
+	const marks = (files: unknown) => ({
+		...newEvent("line-marks", "dan", { patchset: REV1, files: [] }),
+		files,
+	});
+
+	it("old-side line 0 only alone: never merged into a run of lines", () => {
+		expect(
+			read(
+				marks([{ path: "a", marks: [{ state: "reviewed", old: [[0, 1]] }] }]),
+			),
+		).toHaveLength(1);
+		expect(
+			read(
+				marks([{ path: "a", marks: [{ state: "reviewed", old: [[0, 5]] }] }]),
+			),
+		).toEqual([]);
+		// Given apart, they still merge on read: refused too.
+		expect(
+			read(
+				marks([
+					{
+						path: "a",
+						marks: [
+							{
+								state: "reviewed",
+								old: [
+									[0, 1],
+									[1, 3],
+								],
+							},
+						],
+					},
+				]),
+			),
+		).toEqual([]);
+		expect(
+			read(
+				marks([{ path: "a", marks: [{ state: "reviewed", new: [[0, 1]] }] }]),
+			),
+		).toEqual([]);
+	});
+
+	it("caps the files and marks of one event", () => {
+		const file = (i: number) => ({
+			path: `f${i}`,
+			marks: [{ state: "reviewed", new: [[1, 2]] }],
+		});
+		expect(
+			read(marks(Array.from({ length: MAX_EVENT_FILES }, (_, i) => file(i)))),
+		).toHaveLength(1);
+		expect(
+			read(
+				marks(Array.from({ length: MAX_EVENT_FILES + 1 }, (_, i) => file(i))),
+			),
+		).toEqual([]);
+		const many = Array.from({ length: MAX_FILE_MARKS + 1 }, () => ({
+			state: "reviewed",
+			new: [[1, 2]],
+		}));
+		expect(read(marks([{ path: "a", marks: many }]))).toEqual([]);
+	});
+
+	it("a carry entry needs its content check", () => {
+		const carry = (entry: Record<string, unknown>) => ({
+			...newEvent(
+				"marks-carried",
+				"dan",
+				{ from: 1, to: 2, files: [] },
+				"auto",
+			),
+			files: [entry],
+		});
+		const entry = {
+			path: "a",
+			rule: "exact",
+			state: "reviewed",
+			new: [[1, 2]],
+			check: "0123456789abcdef",
+		};
+		expect(read(carry(entry))).toHaveLength(1);
+		const { check: _, ...none } = entry;
+		expect(read(carry(none))).toEqual([]);
+		expect(read(carry({ ...entry, check: "xyz" }))).toEqual([]);
 	});
 });

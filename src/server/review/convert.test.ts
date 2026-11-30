@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Cluster, FileSummary, Snapshot } from "../../shared/types.js";
 import { convertLegacy, parseLine, sameProgress } from "./convert.js";
 import { buildReviewView } from "./coverage.js";
-import { type CrbEvent, newEvent } from "./events.js";
+import { type CrbEvent, isActivity, newEvent } from "./events.js";
 import { foldProgress, isLegacyMark } from "./fold.js";
 
 /*
@@ -132,6 +132,10 @@ const lines = (
 		}),
 	);
 
+/** The latest activity's time, as Home's "last acted" reads it. */
+const lastActed = (events: CrbEvent[]) =>
+	Math.max(...events.filter(isActivity).map((e) => e.ts));
+
 const text = (events: CrbEvent[]) => events.map((e) => JSON.stringify(e));
 const parsed = (out: string[]) =>
 	out.map(parseLine).filter((e): e is CrbEvent => e !== null);
@@ -219,7 +223,9 @@ describe("convertLegacy", () => {
 		expect(after.filter(isLegacyMark)).toEqual([]);
 		const a = foldProgress(events, snapshots);
 		const b = foldProgress(after, snapshots);
-		expect(sameProgress(a, b)).toBe(true);
+		expect(sameProgress(a, b, snapshots)).toBe(true);
+		// Nothing that shows the latest activity moves (Home's "last acted").
+		expect(lastActed(after)).toBe(lastActed(events));
 		for (const snap of [ps1, ps2]) {
 			expect(buildReviewView(snap, b)).toEqual(buildReviewView(snap, a));
 		}
@@ -324,12 +330,13 @@ describe("convertLegacy", () => {
 					expect(out).not.toBeNull();
 					const after = parsed(out as string[]);
 					expect(after.filter(isLegacyMark)).toEqual([]);
-					expect(
-						sameProgress(
-							foldProgress(events, snapshots),
-							foldProgress(after, snapshots),
-						),
-					).toBe(true);
+					// Every patch set reads the same, and Home's last action.
+					const a = foldProgress(events, snapshots);
+					const b = foldProgress(after, snapshots);
+					for (const snap of [ps1, ps2]) {
+						expect(buildReviewView(snap, b)).toEqual(buildReviewView(snap, a));
+					}
+					expect(lastActed(after)).toBe(lastActed(events));
 				},
 			),
 		);

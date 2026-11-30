@@ -21,6 +21,7 @@ import {
 	type EventBase,
 	isSlug,
 	type LinesCarriedEvent,
+	MAX_EVENT_FILES,
 	type MarksCarriedEntry,
 	newEvent,
 	parseEventLines,
@@ -215,8 +216,19 @@ const patchsetRefs = (reviewer: string, n: number) => ({
  * Reviews of GitHub pull requests and each reviewer's patch sets and cluster
  * states, stored in crb refs. See docs/review-data-storage.md.
  */
+/** Folds a service keeps (by ref tip and what was asked). */
+const MAX_FOLDS = 16;
+
+/** The latest patch set's snapshot id in `events`, if any. */
+function latestRevision(events: CrbEvent[]): [string] | undefined {
+	const latest = foldProgress(events, undefined, []).patchset;
+	return latest ? [latest.revision] : undefined;
+}
+
 export class ReviewService {
 	#source: SnapshotSource;
+	/** Folds by ref tip and need (#fold). */
+	readonly #folds = new Map<string, ProgressState>();
 	/** Snapshots the default source built, by snapshot id. */
 	readonly #built = new Map<string, Promise<Snapshot>>();
 
@@ -257,6 +269,8 @@ export class ReviewService {
 		checkSlug(slug);
 		return foldProgress(
 			await this.store.readEvents(progressRef(reviewId, slug)),
+			undefined,
+			[],
 		);
 	}
 
@@ -278,19 +292,21 @@ export class ReviewService {
 	}
 
 	/**
-	 * The snapshots folding `events` needs (legacyPatchsets), besides
-	 * `known`: one that can't be built is left out (its old marks read
-	 * unreviewed: fail closed).
+	 * The snapshots folding `events` for `need` takes (legacyPatchsets),
+	 * besides `known`: one that can't be built is left out (its old marks
+	 * read unreviewed: fail closed). Built only when asked for: a review
+	 * written since CAR-373 needs none.
 	 */
 	async #snapshotsFor(
 		reviewId: string,
 		slug: string,
 		events: CrbEvent[],
-		known: Snapshot[] = [],
+		known: Snapshot[],
+		need: string[] | undefined,
 	): Promise<Map<string, Snapshot>> {
 		const out = new Map(known.map((s) => [s.revision, s]));
 		await Promise.all(
-			legacyPatchsets(events)
+			legacyPatchsets(events, need)
 				.filter((r) => !out.has(r.revision))
 				.map(async (record) => {
 					try {
@@ -304,17 +320,44 @@ export class ReviewService {
 		return out;
 	}
 
-	/** The fold of `events`, with the snapshots its old-format marks need. */
+	/**
+	 * The fold of `events` (read at `tip`) for `need` (patch set snapshot
+	 * ids; undefined: all), with the snapshots its old-format marks need,
+	 * kept by tip: a page's many reads of an unchanged ref fold once.
+	 */
 	async #fold(
 		reviewId: string,
 		slug: string,
+		tip: string | null,
 		events: CrbEvent[],
-		known: Snapshot[] = [],
+		known: Snapshot[],
+		need: string[] | undefined,
 	): Promise<ProgressState> {
-		return foldProgress(
+		const key = `${reviewId}\0${slug}\0${tip}\0${need === undefined ? "*" : [...need].sort().join(",")}\0${known
+			.map((s) => s.revision)
+			.sort()
+			.join(",")}`;
+		const kept = tip === null ? undefined : this.#folds.get(key);
+		if (kept) return kept;
+		const wanted = legacyPatchsets(events, need);
+		const snapshots = await this.#snapshotsFor(
+			reviewId,
+			slug,
 			events,
-			await this.#snapshotsFor(reviewId, slug, events, known),
+			known,
+			need,
 		);
+		const folded = foldProgress(events, snapshots, need);
+		// Kept only when every snapshot it needed was there: one that failed
+		// to build is tried again on the next read.
+		if (tip !== null && wanted.every((r) => snapshots.has(r.revision))) {
+			if (this.#folds.size >= MAX_FOLDS) {
+				const oldest = this.#folds.keys().next().value;
+				if (oldest !== undefined) this.#folds.delete(oldest);
+			}
+			this.#folds.set(key, folded);
+		}
+		return folded;
 	}
 
 	/** The review of this PR (or of `view` of it), or null if nobody started one. */
@@ -383,16 +426,31 @@ export class ReviewService {
 		return compactReview(this.store, reviewId, actor);
 	}
 
-	/** The reviewer's progress; `known`: snapshots already at hand. */
+	/**
+	 * The reviewer's progress; `known`: snapshots already at hand. `need`:
+	 * the patch sets (snapshot ids) whose marks the caller reads, "all", or
+	 * by default the latest and those of `known`: old-format marks are read
+	 * only for those (clusterStates refuses the others).
+	 */
 	async getProgress(
 		reviewId: string,
 		slug: string,
 		known: Snapshot[] = [],
+		need?: string[] | "all",
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
-		const events = await this.store.readEvents(progressRef(reviewId, slug));
-		return this.#fold(reviewId, slug, events, known);
+		const { tip, events } = await this.store.readEventsAt(
+			progressRef(reviewId, slug),
+		);
+		const wanted =
+			need === "all"
+				? undefined
+				: (need ?? [
+						...known.map((s) => s.revision),
+						...(latestRevision(events) ?? []),
+					]);
+		return this.#fold(reviewId, slug, tip, events, known, wanted);
 	}
 
 	/**
@@ -439,9 +497,9 @@ export class ReviewService {
 			// makes the compare-and-swap fail and retry, never the reverse.
 			const tip = await this.store.tip(ref);
 			const existing = await this.store.readEvents(ref);
-			const progress = foldProgress(existing);
+			const progress = foldProgress(existing, undefined, []);
 			if (progress.patchsets.some((p) => p.revision === snapshot.revision)) {
-				return this.#fold(reviewId, slug, existing, [snapshot]);
+				return this.getProgress(reviewId, slug, [snapshot]);
 			}
 			// `since` and the carries were computed against the latest patch
 			// set as the caller saw it. If that is not the latest now (another
@@ -575,10 +633,16 @@ export class ReviewService {
 		});
 		const ref = progressRef(reviewId, slug);
 		const read = await this.store.readEvents(ref);
-		let progress = foldProgress(read);
+		let progress = foldProgress(read, undefined, []);
 		// The snapshots its old-format marks need, fetched before the
 		// synchronous build below (a patch set started meanwhile has none).
-		let lookup = await this.#snapshotsFor(reviewId, slug, read, [snapshot]);
+		let lookup = await this.#snapshotsFor(
+			reviewId,
+			slug,
+			read,
+			[snapshot],
+			[snapshot.revision],
+		);
 		const known = progress.patchsets.some(
 			(p) => p.revision === snapshot.revision,
 		);
@@ -609,8 +673,14 @@ export class ReviewService {
 			else {
 				await this.ensurePatchset(reviewId, slug, snapshot, how);
 				const events = await this.store.readEvents(ref);
-				progress = foldProgress(events);
-				lookup = await this.#snapshotsFor(reviewId, slug, events, [snapshot]);
+				progress = foldProgress(events, undefined, []);
+				lookup = await this.#snapshotsFor(
+					reviewId,
+					slug,
+					events,
+					[snapshot],
+					[snapshot.revision],
+				);
 				checkWritable(progress, snapshot);
 			}
 		}
@@ -621,7 +691,7 @@ export class ReviewService {
 		// take writes and the stamps must follow the new tip's events. A mark
 		// never lands silently on a patch set that became read-only (CAR-229).
 		await this.store.appendBuilt(ref, slug, (current) => {
-			const folded = foldProgress(current, lookup);
+			const folded = foldProgress(current, lookup, [snapshot.revision]);
 			checkWritable(folded, snapshot);
 			const stamp = stamper(current);
 			// Every change of the call in one commit: a reader (a reload, another
@@ -646,12 +716,15 @@ export class ReviewService {
 					stamp(),
 				),
 			);
-			if (files.length > 0) {
+			for (let i = 0; i < files.length; i += MAX_EVENT_FILES) {
 				events.push(
 					newEvent(
 						"line-marks",
 						slug,
-						{ patchset: snapshot.revision, files },
+						{
+							patchset: snapshot.revision,
+							files: files.slice(i, i + MAX_EVENT_FILES),
+						},
 						"human",
 						stamp(),
 					),
@@ -774,15 +847,21 @@ export class ReviewService {
 			const source = sources.get(from);
 			if (source) add(from, lineCarriesOf(snapshot, source, states));
 		}
-		const carried = [...byFrom].map(([from, files]) =>
-			newEvent(
-				"marks-carried",
-				slug,
-				{ from, to: number, files },
-				"auto",
-				stamp(),
-			),
-		);
+		const carried = [...byFrom].flatMap(([from, files]) => {
+			const out = [];
+			for (let i = 0; i < files.length; i += MAX_EVENT_FILES) {
+				out.push(
+					newEvent(
+						"marks-carried",
+						slug,
+						{ from, to: number, files: files.slice(i, i + MAX_EVENT_FILES) },
+						"auto",
+						stamp(),
+					),
+				);
+			}
+			return out;
+		});
 		const total = start.carried.reduce((n, e) => n + e.states.length, 0);
 		const lineTotal = (start.linesCarried?.states ?? []).reduce(
 			(n, e) => n + size(e.lines),

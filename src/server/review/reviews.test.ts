@@ -1551,6 +1551,10 @@ describe("patch set n+1", () => {
 				...(renamed ? { fromPath: `old/${path(i)}` } : {}),
 				rule: renamed ? ("rename" as const) : ("exact" as const),
 				state: i % 3 === 0 ? ("crossed-off" as const) : ("reviewed" as const),
+				check: createHash("sha256")
+					.update(`lines ${i}`)
+					.digest("hex")
+					.slice(0, 16),
 				old: [[at + moved, at + moved + 4]] as [number, number][],
 				new: [[at + moved, at + moved + 6]] as [number, number][],
 				...(moved
@@ -2053,8 +2057,8 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 			"-d",
 			`refs/crb/reviews/${id}/reviewers/dan/patchsets/1`,
 		]);
-		const events = await store.readEvents(progressRef());
-		const forged = events.map((e) =>
+		const original = await store.readEvents(progressRef());
+		const forged = original.map((e) =>
 			e.type === "patchset-started" ? { ...e, head: "f".repeat(40) } : e,
 		);
 		const root = await store.commit(null, "crb: forged", forged, "dan");
@@ -2066,10 +2070,62 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 			},
 		]);
 		await svc.compact(id, "dan");
-		expect(
-			(await store.readEvents(progressRef())).some(
-				(e) => e.type === "cluster-state",
-			),
-		).toBe(true);
+		const events = await store.readEvents(progressRef());
+		expect(events.some((e) => e.type === "cluster-state")).toBe(true);
+		// The failed try is recorded, so no later run tries again until
+		// something lands on top.
+		const marker = events.find((e) => e.type === "compacted");
+		expect(marker?.details).toEqual({ unconverted: true });
+		const tip = await store.tip(progressRef());
+		await svc.compact(id, "dan");
+		expect(await store.tip(progressRef())).toBe(tip);
+	});
+});
+
+describe("reading old marks costs only what is asked (CAR-373)", () => {
+	const FIRST: PatchsetStart = {
+		since: null,
+		shape: null,
+		baseBranch: null,
+		interdiff: null,
+		carried: [],
+	};
+	const oldMark = (key: string) =>
+		store.appendEvent(
+			progressRef(),
+			"crb: old mark",
+			newEvent("cluster-state", "dan", {
+				patchset: snap.revision,
+				cluster: key,
+				path: "x",
+				state: "reviewed",
+			}),
+			"dan",
+		);
+
+	it("builds an earlier patch set's snapshot only for a view that reads it; an unchanged ref folds once", async () => {
+		await svc.ensurePatchset(id, "dan", snap, FIRST);
+		await oldMark(k1);
+		await svc.ensurePatchset(id, "dan", otherSnap, {
+			...FIRST,
+			since: 1,
+			shape: "S1",
+		});
+		const built: number[] = [];
+		const counting = new ReviewService(store, async (record) => {
+			built.push(record.number);
+			return record.number === 1 ? snap : otherSnap;
+		});
+		// The latest (PS2) holds no old mark and carries nothing: no build.
+		const latest = await counting.getProgress(id, "dan");
+		expect(built).toEqual([]);
+		expect(() => statesOf(latest, snap)).toThrow();
+		// Asked for PS1: built once, and the unchanged ref's fold is kept.
+		const ps1 = await counting.getProgress(id, "dan", [], [snap.revision]);
+		expect(built).toEqual([1]);
+		expect(statesOf(ps1, snap).get(k1)).toEqual({ state: "reviewed" });
+		expect(await counting.getProgress(id, "dan", [], [snap.revision])).toBe(
+			ps1,
+		);
 	});
 });

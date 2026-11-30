@@ -327,7 +327,7 @@ Initial event types:
 | any event ref | `compacted` | `from` (the old tip), `commits` (how many it replaced); `by: "auto"`; see "Compaction" |
 | progress | `patchset-started` | patch set number, snapshot id (`revision`), merge base, head; optional, from re-review on: `since` (the patch set it follows, a smaller number), `shape` (`S1`, `S3`, `S4a`, `S4b`, `S4c`, `S5`, `S6`, `S7`), `baseBranch` (GitHub's base branch name then), `interdiff` (`available` or `unavailable`) |
 | progress | `line-marks` | snapshot id (`patchset`), `files`: a list of `{ path, marks }`, each mark `{ state, old?, new?, reason? }`: these lines of the file (real numbers; `old` the patch set's merge base, `new` its head; old-side line 0 the file-level change) take `state` (`reviewed`, `crossed-off`, or `unreviewed`), in order; see "Line marks" (CAR-373) |
-| progress | `marks-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, fromPath?, rule, state, old?, fromOld?, new?, fromNew? }`, each side's lines in `to` taking `state` (`reviewed` or `crossed-off`) from as many lines in `from`, paired in order; `rule` `exact`, `rename` or `lines`; the `from*` fields written only when they differ; see "Line marks" |
+| progress | `marks-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, fromPath?, rule, state, check, old?, fromOld?, new?, fromNew? }`, each side's lines in `to` taking `state` (`reviewed` or `crossed-off`) from as many lines in `from`, paired in order; `rule` `exact`, `rename` or `lines`; `check` a 16-hex hash of the source lines' text; the `from*` fields written only when they differ; see "Line marks" |
 | progress | `cluster-state` | **read only since CAR-373**, but for the one reset in "Line marks": snapshot id (`patchset`), cluster identity hash, file path, state (`unreviewed`, `reviewed`, `crossed-off`), optional reason for crossed off |
 | progress | `carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `rule` (`exact` or `rename`), `states`: a list of `{ key, fromKey, state }`, one per cluster carried under that rule, `state` being `reviewed` or `crossed-off`; `fromKey` is written only when it differs from `key` (absent means equal: the reader fills it in) |
 | progress | `lines-carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `states`: a list of `{ key, fromKey, state, lines, fromLines }`, `lines` of cluster `key` in `to` taking `state` (`reviewed` or `crossed-off`) from as many `fromLines` of cluster `fromKey` in `from`; see "Line carries" |
@@ -352,11 +352,15 @@ Write rules, enforced in code (`validateForWrite`, `parseEvent`) and tested;
 a reader drops what breaks them:
 
 - `line-marks` must have `by: "human"`; its ranges must parse
-  (`0 <= start < end`; new-side lines from 1), each entry has a side,
-  a reason only on `crossed-off`. One bad entry drops the event.
+  (`0 <= start < end`; new-side lines from 1; old-side line 0 only as
+  `[0, 1]` alone, never merged into a run of lines), each entry has a
+  side, a reason only on `crossed-off`; at most 2,000 files, 4,000 marks
+  a file and 200,000 ranges an event (writers split; a writer refuses an
+  event over 4 MiB). One bad entry drops the event.
 - `marks-carried` must have `by: "auto"`; its rule `exact`, `rename` or
-  `lines`, its state `reviewed` or `crossed-off`, and each side's lines
-  as many as their source lines. One bad entry drops the event.
+  `lines`, its state `reviewed` or `crossed-off`, a 16-hex `check`, and
+  each side's lines as many as their source lines; at most 2,000 entries
+  and 200,000 ranges an event. One bad entry drops the event.
 - `cluster-state` must have `by: "human"`.
 - `carried` must have `by: "auto"`; every entry's keys are cluster keys (64
   hex characters, a repeat's `:2` suffix allowed; `fromKey` absent reads as
@@ -502,10 +506,10 @@ write puts, in the same commit and stamped first, one `cluster-state`
 `unreviewed` on each old-format key marking that cluster (its key, the
 hunk its piece was cut from, `split.key`, or the CAR-156 piece a Markdown
 cut split again, `split.piece`), and its `line-marks` write again what the
-reviewer still holds on those keys' lines (their own marks, and whole
-carries, which become theirs as an untick beside a carry always made
-them; a line carry, CAR-195, isn't the reviewer's to write and is dropped:
-those lines are to read again, the safe direction). At most once per
+reviewer still holds on those keys' lines, their own marks only: a
+carried line (whole or by line) isn't the reviewer's to write and is left
+unmarked, to read again (the safe direction; a wrong carry never becomes
+a mark of theirs), even where the change asked it ticked. At most once per
 old-marked key (after it the old state is unreviewed); never on a review
 started since CAR-373. It disappears with old-event support. Tested as a
 property (`lineWrite.test.ts`: random hand marks on a review upgraded
@@ -518,7 +522,12 @@ with both patch sets' snapshots (`carriesOf`, `lineCarriesOf`): a
 cluster's carry pairs every line with its counterpart side by side (the
 same content), a line carry its lines; an entry whose sides don't pair up
 (a removed line for an added one) carries nothing. A renamed file carries
-from `fromPath`. The fold sets a target line only when its source line
+from `fromPath`. **Content check:** each entry holds a short hash of its
+source lines' text (`contentHash`); a cluster's state is derived only
+after checking every carried run against the target snapshot's text at
+its lines (`verifiedMarks`): lines that read otherwise, or that are no
+changed lines, count as unmarked, so a translation bug can never mark
+lines of other content (principle 2). The fold itself stays diff-free. The fold sets a target line only when its source line
 holds, at that moment, the reviewer's **own** mark in that state (never a
 carried one: principle 2, one carry never feeds another); a `lines` entry
 only from the patch set the target follows. A cluster whose every line was
@@ -528,8 +537,15 @@ show as line carries ("N carried").
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
 since CAR-373 folds with no diff. Old events are read through the patch
-set's snapshot (`legacyPatchsets` names the patch sets that need one; the
-session's snapshots, Home's, or the pins'):
+set's snapshot, only for the patch sets a read needs (`need`: the one
+viewed, and those its line carries come from, on and on;
+`legacyPatchsets` names them), built lazily from the pins (the session's
+snapshots, Home's); a fold that didn't read a patch set's old marks
+refuses to give its states (`clusterStates` throws: never a guess). The
+service keeps folds by ref tip (an unchanged ref folds once), unless a
+snapshot it needed failed to build. A snapshot that can't be built (a
+head gone from the clone) reads that patch set's old marks unreviewed,
+never costing the review its coverage (Home included):
 
 1. Per patch set, its old-format marks up to its first new-format event
    (its **cut**) fold as they always did (`foldLegacy`, the old fold
@@ -558,9 +574,9 @@ states (`clusterStates`).
 then fully covered now carries whole to the next push (its lines say so;
 before, it carried only by line). Marks survive a hunk cut differently
 (no split carry needed). Opening a review written before CAR-373 builds
-the snapshots of its patch sets with old marks (the session keeps them;
-Home only for a latest patch set that carries from one), until
-compaction converts it.
+the snapshot of an earlier patch set with old marks only when a view
+reads it (that patch set's own view, the since view, a latest patch set
+whose line carries come from it), until compaction converts it.
 
 **Conversion** ("Compaction"): compaction rewrites a progress ref's old
 mark events as line marks (`convertLegacy`, `src/server/review/convert.ts`)
@@ -1646,6 +1662,17 @@ unreachable, so a later prune can drop them.
   A ref compacted before that still holds old marks is compacted again,
   once, whatever `RECOMPACT_AFTER` says (a single-commit progress ref is
   read for it: one `git log` per such ref per run).
+- **What conversion changes.** Old events that fold to nothing (a key no
+  cluster has, a carry whose source wasn't marked) are dropped (an old
+  carry into a patch set leaves an empty `marks-carried` at its time, so
+  the latest activity stays put). Converted events are stamped at the
+  last old event they replace, and a conversion that would move the
+  latest activity (Home's "last acted") is refused. **A crb older than
+  CAR-373 reads a converted review as unreviewed** (it skips the new
+  types): after a downgrade, its marks are lost to it (fail closed).
+- **A failed conversion** (verbatim compaction) is recorded in the
+  `compacted` marker (`details.unconverted`, read by compaction only,
+  never by a fold), and not tried again while nothing lands on top.
 - **Dropping old events.** Compaction is not enough to drop the old
   reader: it runs only on merged or closed PRs a crb opens or lists, so
   open (and abandoned) reviews keep old events, as do refs whose

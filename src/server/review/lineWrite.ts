@@ -1,7 +1,6 @@
 import {
 	intersect,
 	type LineRanges,
-	MAX_RANGES,
 	normalize,
 	size,
 	subtract,
@@ -13,21 +12,24 @@ import type {
 	Snapshot,
 	StateChange,
 } from "../../shared/types.js";
-import type {
-	LineMarksEntry,
-	LineMarksEvent,
-	LinesCarriedEntry,
-	MarksCarriedEntry,
+import {
+	type LineMarksEvent,
+	type LinesCarriedEntry,
+	MAX_FILE_MARKS,
+	type MarksCarriedEntry,
 } from "./events.js";
 import { keyLines, type StateEntry } from "./fold.js";
 import {
 	clusterLines,
+	contentHash,
 	indexOf,
+	lineMarksEntries,
 	type PatchsetMarks,
 	realOf,
 	SIDES,
 	SideMarks,
 	type SideRanges,
+	textOf,
 } from "./lineMarks.js";
 
 /** One cluster change of a write, as recordStates checked it. */
@@ -62,8 +64,9 @@ interface Written {
  *   `cluster-state` unreviewed, so the older crb sees it unreviewed,
  *   never more reviewed than the reviewer left it. The reset clears those
  *   keys' lines here too, so the line marks re-write what the reviewer
- *   still holds on them (a line carry, CAR-195, isn't the reviewer's to
- *   write: it is dropped, to read again).
+ *   still holds on them, their own marks only: a carried line (whole or
+ *   by line) isn't the reviewer's to write, and is left to read again,
+ *   never turned into a mark of theirs.
  */
 export function lineWrite(
 	snapshot: Snapshot,
@@ -103,7 +106,9 @@ export function lineWrite(
 			const out = fileOf(found.path);
 			for (const side of SIDES) {
 				for (const seg of held[side].within(found.lines[side])) {
-					if (seg.mark.carried?.rule === "lines") continue;
+					// A carry isn't the reviewer's to write: left unmarked, to
+					// read again (the safe direction), never made theirs.
+					if (seg.mark.carried) continue;
 					out[side].assign([[seg.start, seg.end]], {
 						state: seg.mark.state,
 						...(seg.mark.reason !== undefined
@@ -140,42 +145,14 @@ export function lineWrite(
 				g[side].push([seg.start, seg.end]);
 			}
 		}
-		const entries: LineMarksEntry[] = [];
-		for (const g of groups.values()) {
-			for (const side of SIDES) {
-				const ranges = normalize(g[side]);
-				for (let i = 0; i < ranges.length; i += MAX_RANGES) {
-					entries.push({
-						state: g.mark.state,
-						[side]: ranges.slice(i, i + MAX_RANGES),
-						...(g.mark.reason !== undefined ? { reason: g.mark.reason } : {}),
-					});
-				}
-			}
+		const entries = [...groups.values()].flatMap((g) =>
+			lineMarksEntries(g.mark.state, g.mark.reason, g.old, g.new),
+		);
+		for (let i = 0; i < entries.length; i += MAX_FILE_MARKS) {
+			files.push({ path, marks: entries.slice(i, i + MAX_FILE_MARKS) });
 		}
-		if (entries.length > 0) files.push({ path, marks: merged(entries) });
 	}
 	return { resets, files };
-}
-
-/** Entries of one state with one side each joined where both fit in one. */
-function merged(entries: LineMarksEntry[]): LineMarksEntry[] {
-	const out: LineMarksEntry[] = [];
-	for (const e of entries) {
-		const last = out.at(-1);
-		if (
-			last &&
-			last.state === e.state &&
-			last.reason === e.reason &&
-			last.old &&
-			!last.new &&
-			e.new &&
-			!e.old
-		) {
-			last.new = e.new;
-		} else out.push({ ...e });
-	}
-	return out;
 }
 
 /** Whether an old fold's state marks anything. */
@@ -278,7 +255,11 @@ const sameRanges = (a: LineRanges, b: LineRanges) =>
  */
 function entryOf(
 	target: { path: string; lines: SideRanges },
-	source: { path: string; lines: SideRanges },
+	source: {
+		path: string;
+		lines: SideRanges;
+		text: { old: string[]; new: string[] };
+	},
 	rule: MarksCarriedEntry["rule"],
 	state: MarksCarriedEntry["state"],
 ): MarksCarriedEntry | undefined {
@@ -294,6 +275,7 @@ function entryOf(
 		...(source.path !== target.path ? { fromPath: source.path } : {}),
 		rule,
 		state,
+		check: contentHash(source.text.old, source.text.new),
 		...(old.length > 0 ? { old } : {}),
 		...(old.length > 0 && !sameRanges(old, source.lines.old)
 			? { fromOld: source.lines.old }
@@ -328,7 +310,13 @@ export function carriesOf(
 		if (!to || !from) continue;
 		const entry = entryOf(
 			{ path: to.path, lines: clusterLines(to.cluster) },
-			{ path: from.path, lines: clusterLines(from.cluster) },
+			{
+				path: from.path,
+				lines: clusterLines(from.cluster),
+				text: textOf(from.cluster, [
+					[0, from.cluster.kind === "file" ? 1 : from.cluster.lines],
+				]),
+			},
 			rule,
 			state,
 		);
@@ -356,7 +344,11 @@ export function lineCarriesOf(
 		if (from.cluster.kind !== "lines") continue;
 		const entry = entryOf(
 			{ path: to.path, lines: realOf(to.cluster, lines) },
-			{ path: from.path, lines: realOf(from.cluster, fromLines) },
+			{
+				path: from.path,
+				lines: realOf(from.cluster, fromLines),
+				text: textOf(from.cluster, fromLines),
+			},
 			"lines",
 			state,
 		);

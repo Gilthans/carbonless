@@ -703,8 +703,8 @@ export class StartedReviews {
 							return;
 						}
 					}
-					counting = this.#count(repo, slug, events).finally(() =>
-						this.#counting.delete(key),
+					counting = this.#count(repo, slug, memo.review?.id, events).finally(
+						() => this.#counting.delete(key),
 					);
 					this.#counting.set(key, counting);
 				}
@@ -753,34 +753,64 @@ export class StartedReviews {
 	 */
 	async #count(
 		repo: string,
-		_slug: string,
+		slug: string,
+		reviewId: string | undefined,
 		events: CrbEvent[],
 	): Promise<Counted | undefined> {
-		const patchset = foldProgress(events).patchset;
+		const patchset = foldProgress(events, undefined, []).patchset;
 		if (!patchset) return undefined;
+		let snapshot: Snapshot;
 		try {
-			const snapshot = await this.#snapshot(
-				repo,
-				patchset.mergeBase,
-				patchset.head,
-			);
-			// Old-format marks read through their patch sets' snapshots
-			// (fold.ts: marks on hunks now cut at whitespace-only runs count
-			// on their pieces, CAR-156).
-			const known = new Map([[snapshot.revision, snapshot]]);
-			for (const record of legacyPatchsets(events)) {
-				// The latest one is the snapshot just built.
-				if (record.revision === patchset.revision) continue;
-				const built = await this.#snapshot(repo, record.mergeBase, record.head);
-				known.set(built.revision, built);
-			}
-			return {
-				coverage: coverageOf(snapshot, foldProgress(events, known)),
-				head: patchset.head,
-			};
+			snapshot = await this.#snapshot(repo, patchset.mergeBase, patchset.head);
 		} catch {
 			return undefined;
 		}
+		// Old-format marks read through their patch sets' snapshots (fold.ts:
+		// marks on hunks now cut at whitespace-only runs count on their
+		// pieces, CAR-156): only those the latest patch set's marks read
+		// (its own, and those its line carries come from), from their pins.
+		// One that can't be built reads unreviewed (fail closed), never
+		// costing the review its coverage.
+		const known = new Map([[snapshot.revision, snapshot]]);
+		const need = [patchset.revision];
+		await Promise.all(
+			legacyPatchsets(events, need)
+				.filter((record) => record.revision !== patchset.revision)
+				.map(async (record) => {
+					try {
+						const pins = await this.#pins(repo, slug, reviewId, record.number);
+						const built = await this.#snapshot(
+							repo,
+							pins.base ?? record.mergeBase,
+							pins.head ?? record.head,
+						);
+						known.set(built.revision, built);
+					} catch {
+						// Fail closed: its old marks read unreviewed.
+					}
+				}),
+		);
+		return {
+			coverage: coverageOf(snapshot, foldProgress(events, known, need)),
+			head: patchset.head,
+		};
+	}
+
+	/** Patch set `n`'s pin refs (null each when missing or unreadable). */
+	async #pins(
+		repo: string,
+		slug: string,
+		reviewId: string | undefined,
+		n: number,
+	): Promise<{ head: string | null; base: string | null }> {
+		if (!reviewId) return { head: null, base: null };
+		const ref = `refs/crb/reviews/${reviewId}/reviewers/${slug}/patchsets/${n}`;
+		const store = this.#store(repo);
+		const [head, base] = await Promise.all([
+			store.tip(ref).catch(() => null),
+			store.tip(`${ref}-base`).catch(() => null),
+		]);
+		return { head, base };
 	}
 
 	/**

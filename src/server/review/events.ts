@@ -256,6 +256,11 @@ export interface MarksCarriedEntry {
 	fromPath?: string;
 	rule: "exact" | "rename" | "lines";
 	state: "reviewed" | "crossed-off";
+	/**
+	 * A short hash of the source lines' text (lineMarks.ts contentHash):
+	 * a carried line counts only where the target lines read the same.
+	 */
+	check: string;
 	old?: LineRanges;
 	fromOld?: LineRanges;
 	new?: LineRanges;
@@ -584,6 +589,14 @@ const SHAPES: readonly string[] = [
 ] satisfies ShapeCode[];
 /** A cluster key: sha256 hex, repeats suffixed `:2`, `:3`… (diff/identity.ts). */
 const CLUSTER_KEY = /^[0-9a-f]{64}(?::[1-9][0-9]*)?$/;
+/** At most this many files in one `line-marks` or `marks-carried` event (writers split). */
+export const MAX_EVENT_FILES = 2000;
+/** At most this many marks for one file of a `line-marks` event. */
+export const MAX_FILE_MARKS = 4000;
+/** At most this many line ranges in one `line-marks` or `marks-carried` event. */
+const MAX_EVENT_RANGES = 200_000;
+/** A carry's content check (lineMarks.ts contentHash). */
+const CHECK = /^[0-9a-f]{16}$/;
 const SIDES: readonly string[] = ["LEFT", "RIGHT"];
 /** A full commit ID (SHA-1 or SHA-256). */
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -639,7 +652,16 @@ export function newEvent<T extends CrbEventType>(
 }
 
 /** Throws unless the event follows the write rules and readers would keep it. */
+/** The longest `line-marks` or `marks-carried` event a writer writes (JSON bytes). */
+const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+
 export function validateForWrite(e: CrbEvent): void {
+	if (
+		(e.type === "line-marks" || e.type === "marks-carried") &&
+		Buffer.byteLength(JSON.stringify(e)) > MAX_EVENT_BYTES
+	) {
+		throw new Error(`Refusing to write a ${e.type} event over its size cap`);
+	}
 	if (e.type === "cluster-state" && e.by !== "human") {
 		throw new Error("cluster-state events must be written by a human");
 	}
@@ -775,7 +797,11 @@ function parseLineSides(
 		if (value[side] === undefined) continue;
 		const ranges = parseRanges(value[side]);
 		if (!ranges || ranges.length === 0) return null;
-		if (side === "new" && (ranges[0] as [number, number])[0] < 1) return null;
+		const [first] = ranges as [[number, number]];
+		// New-side lines start at 1; old-side line 0 (the file-level
+		// change) only alone, never merged into a run of lines.
+		if (side === "new" && first[0] < 1) return null;
+		if (side === "old" && first[0] === 0 && first[1] !== 1) return null;
 		out[side] = ranges;
 	}
 	return out.old || out.new ? out : null;
@@ -975,20 +1001,34 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			// Fail safe: only a human marks lines.
 			if (base.by !== "human") return null;
 			const { patchset, files } = raw;
-			if (!isStr(patchset) || !Array.isArray(files) || files.length === 0) {
+			if (
+				!isStr(patchset) ||
+				!Array.isArray(files) ||
+				files.length === 0 ||
+				files.length > MAX_EVENT_FILES
+			) {
 				return null;
 			}
 			const out: LineMarksEvent["files"] = [];
+			let ranges = 0;
 			for (const file of files) {
 				if (!isObj(file) || !isStr(file.path)) return null;
-				if (!Array.isArray(file.marks) || file.marks.length === 0) return null;
+				if (
+					!Array.isArray(file.marks) ||
+					file.marks.length === 0 ||
+					file.marks.length > MAX_FILE_MARKS
+				) {
+					return null;
+				}
 				const marks: LineMarksEntry[] = [];
 				for (const entry of file.marks) {
 					if (!isObj(entry)) return null;
 					const { state, reason } = entry;
 					const sides = parseLineSides(entry);
+					ranges += (sides?.old?.length ?? 0) + (sides?.new?.length ?? 0);
 					if (
 						!sides ||
+						ranges > MAX_EVENT_RANGES ||
 						typeof state !== "string" ||
 						!CLUSTER_STATES.includes(state) ||
 						(reason !== undefined &&
@@ -1011,20 +1051,29 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			if (base.by !== "auto") return null;
 			const { from, to, files } = raw;
 			if (!isPosInt(from) || !isPosInt(to) || from >= to) return null;
-			if (!Array.isArray(files)) return null;
+			if (!Array.isArray(files) || files.length > MAX_EVENT_FILES) return null;
 			const out: MarksCarriedEntry[] = [];
+			let ranges = 0;
 			for (const entry of files) {
 				if (!isObj(entry)) return null;
-				const { path, rule, state } = entry;
+				const { path, rule, state, check } = entry;
 				const fromPath = entry.fromPath === undefined ? path : entry.fromPath;
 				const sides = parseLineSides(entry);
 				const fromSides = parseLineSides({
 					old: entry.fromOld === undefined ? entry.old : entry.fromOld,
 					new: entry.fromNew === undefined ? entry.new : entry.fromNew,
 				});
+				ranges +=
+					(sides?.old?.length ?? 0) +
+					(sides?.new?.length ?? 0) +
+					(fromSides?.old?.length ?? 0) +
+					(fromSides?.new?.length ?? 0);
 				if (
+					ranges > MAX_EVENT_RANGES ||
 					!isStr(path) ||
 					!isStr(fromPath) ||
+					typeof check !== "string" ||
+					!CHECK.test(check) ||
 					(rule !== "exact" && rule !== "rename" && rule !== "lines") ||
 					typeof state !== "string" ||
 					!CARRIED_STATES.includes(state) ||
@@ -1040,6 +1089,7 @@ function parseEvent(raw: unknown): CrbEvent | null {
 					fromPath,
 					rule,
 					state: state as MarksCarriedEntry["state"],
+					check,
 					...(sides.old ? { old: sides.old, fromOld: fromSides.old } : {}),
 					...(sides.new ? { new: sides.new, fromNew: fromSides.new } : {}),
 				});

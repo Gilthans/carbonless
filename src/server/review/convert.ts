@@ -1,8 +1,11 @@
+import type { LineRanges } from "../../shared/lineRanges.js";
 import type { Snapshot } from "../../shared/types.js";
 import {
 	type CrbEvent,
-	type LineMarksEntry,
+	isActivity,
 	type LineMarksEvent,
+	MAX_EVENT_FILES,
+	MAX_FILE_MARKS,
 	type MarksCarriedEntry,
 	newEvent,
 	parseEventLines,
@@ -17,11 +20,15 @@ import {
 import {
 	type CarryRule,
 	clusterLines,
+	contentHash,
+	fileText,
 	type LineMark,
+	lineMarksEntries,
 	type PatchsetMarks,
 	realOf,
 	SIDES,
 	type Side,
+	verifiedMarks,
 } from "./lineMarks.js";
 
 /*
@@ -69,13 +76,17 @@ export function conversionPatchsets(events: CrbEvent[]): PatchsetRecord[] {
  * `lines` (a progress ref's event lines, in order) with its old-format
  * mark events replaced by line marks folding the same: per patch set, the
  * engine's carries as `marks-carried` (the line pairing taken from the old
- * carry events through both snapshots) and the reviewer's own marks as one
- * `line-marks`, both stamped at the patch set's start and placed after its
- * `patchset-started` line. Every other line stays as it is. Null when
- * there is nothing to convert, or when the result wouldn't fold to the
- * same patch sets, marks, since marks and placements (a snapshot missing,
- * an old event an older crb wrote after the upgrade, a carry whose
- * pairing can't be told): the caller keeps the lines.
+ * carry events through both snapshots, stamped at the last old carry into
+ * it, else its start) and the reviewer's own marks as `line-marks`
+ * (stamped at the last old mark event on it, so nothing that shows the
+ * latest activity moves), placed after its `patchset-started` line.
+ * Every other line stays as it is; an old event that folds to nothing
+ * (a key no cluster has) is dropped. Null when there is nothing to
+ * convert, or when the result wouldn't fold to the same patch sets,
+ * marks (as read through the snapshots), since marks, placements and
+ * latest activity (a snapshot missing, an old event an older crb wrote
+ * after the upgrade, a carry whose pairing can't be told): the caller
+ * keeps the lines.
  */
 export function convertLegacy(
 	lines: string[],
@@ -93,41 +104,75 @@ export function convertLegacy(
 	);
 	const sources = sourceMaps(events, legacy, snapshots);
 	if (!sources) return null;
+	const revisionOf = new Map(legacy.patchsets.map((p) => [p.number, p]));
+
+	// The last old event on each patch set (all of them, and the carries).
+	const lastOn = new Map<string, number>();
+	const lastCarry = new Map<string, number>();
+	const carryFrom = new Map<string, number>();
+	for (const e of events) {
+		const revision =
+			e.type === "carried" || e.type === "lines-carried"
+				? revisionOf.get(e.to)?.revision
+				: e.type === "cluster-state" ||
+						e.type === "lines-state" ||
+						e.type === "split-carried"
+					? e.patchset
+					: undefined;
+		if (revision === undefined) continue;
+		lastOn.set(revision, Math.max(lastOn.get(revision) ?? 0, e.ts));
+		if (e.type === "carried" || e.type === "lines-carried") {
+			lastCarry.set(revision, Math.max(lastCarry.get(revision) ?? 0, e.ts));
+			carryFrom.set(revision, e.from);
+		}
+	}
 
 	const added = new Map<string, string[]>();
 	for (const record of legacy.patchsets) {
-		const marks = legacy.marks.get(record.revision);
-		if (!marks || marks.size === 0) continue;
+		const marks = legacy.marks.get(record.revision) ?? new Map();
 		const out: CrbEvent[] = [];
 		const carried = carriesOf(marks, sources.get(record.number));
 		if (carried === null) return null;
+		const carryTs = lastCarry.get(record.revision) ?? record.startedAt;
+		// Old carries that carried nothing still happened then: an empty
+		// carry keeps their time (the latest activity doesn't move).
+		const from = carryFrom.get(record.revision);
+		if (carried.size === 0 && from !== undefined) carried.set(from, []);
 		for (const [from, files] of carried) {
-			out.push(
-				newEvent(
-					"marks-carried",
-					actor,
-					{ from, to: record.number, files },
-					"auto",
-					record.startedAt,
-				),
-			);
+			const source = revisionOf.get(from);
+			const snapshot = source && snapshots.get(source.revision);
+			if (!snapshot || !checked(files, snapshot)) return null;
+			for (const chunk of files.length > 0
+				? chunked(files, MAX_EVENT_FILES)
+				: [[]]) {
+				out.push(
+					newEvent(
+						"marks-carried",
+						actor,
+						{ from, to: record.number, files: chunk },
+						"auto",
+						carryTs,
+					),
+				);
+			}
 		}
 		const own = ownOf(marks);
-		if (own.length > 0) {
+		const ownTs = Math.max(carryTs, lastOn.get(record.revision) ?? 0);
+		for (const chunk of chunked(own, MAX_EVENT_FILES)) {
 			out.push(
 				newEvent(
 					"line-marks",
 					actor,
-					{ patchset: record.revision, files: own },
+					{ patchset: record.revision, files: chunk },
 					"human",
-					record.startedAt,
+					ownTs,
 				),
 			);
 		}
-		added.set(
-			record.revision,
-			out.map((e) => JSON.stringify(e)),
-		);
+		const written = out.map((e) => JSON.stringify(e));
+		// Nothing written may fail to read back (a cap, a range).
+		if (written.some((line) => parseLine(line) === null)) return null;
+		if (written.length > 0) added.set(record.revision, written);
 	}
 
 	const result: string[] = [];
@@ -141,11 +186,70 @@ export function convertLegacy(
 		}
 	});
 	if (added.size > 0) return null;
-	const after = foldProgress(
-		result.map(parseLine).filter((e): e is CrbEvent => e !== null),
-		snapshots,
-	);
-	return sameProgress(before, after) ? result : null;
+	const converted = result
+		.map(parseLine)
+		.filter((e): e is CrbEvent => e !== null);
+	const after = foldProgress(converted, snapshots);
+	return sameProgress(before, after, snapshots) &&
+		lastActivity(events) === lastActivity(converted)
+		? result
+		: null;
+}
+
+/** The latest `ts` of anything someone did (isActivity): Home's "last acted". */
+function lastActivity(events: CrbEvent[]): number {
+	let last = 0;
+	for (const e of events) if (isActivity(e) && e.ts > last) last = e.ts;
+	return last;
+}
+
+const sameRanges = (a?: LineRanges, b?: LineRanges) =>
+	JSON.stringify(a) === JSON.stringify(b);
+
+/** `items` in runs of at most `size`. */
+function chunked<T>(items: T[], size: number): T[][] {
+	const out: T[][] = [];
+	for (let i = 0; i < items.length; i += size)
+		out.push(items.slice(i, i + size));
+	return out;
+}
+
+/**
+ * Fills in each carry entry's content check from its source lines' text
+ * in `source` (the patch set it carries from); false when a source line
+ * is no changed line there.
+ */
+function checked(files: MarksCarriedEntry[], source: Snapshot): boolean {
+	const texts = new Map<string, ReturnType<typeof fileText>>();
+	for (const entry of files) {
+		const path = entry.fromPath ?? entry.path;
+		let text = texts.get(path);
+		if (!text) {
+			const file = source.files.find((f) => f.path === path);
+			if (!file) return false;
+			text = fileText(file.clusters);
+			texts.set(path, text);
+		}
+		const read = (side: Side, ranges: LineRanges | undefined) => {
+			const out: string[] = [];
+			for (const [s, e] of ranges ?? []) {
+				for (let i = s; i < e; i++) {
+					const t = text?.[side].get(i);
+					if (t === undefined) return null;
+					out.push(t);
+				}
+			}
+			return out;
+		};
+		const old = read("old", entry.fromOld ?? entry.old);
+		const fresh = read("new", entry.fromNew ?? entry.new);
+		if (old === null || fresh === null) return false;
+		entry.check = contentHash(old, fresh);
+		// The from* fields only where they differ (parse fills them in).
+		if (sameRanges(entry.fromOld, entry.old)) delete entry.fromOld;
+		if (sameRanges(entry.fromNew, entry.new)) delete entry.fromNew;
+	}
+	return true;
 }
 
 /** Where each carried line came from: by `to` patch set number, then `path\0side\0line`. */
@@ -261,6 +365,8 @@ function carriesOf(
 						run &&
 						run.mark === seg.mark &&
 						run.next === line &&
+						// Old-side line 0 (the file-level change) stays alone.
+						!(side === "old" && line === 1) &&
 						run.nextFrom === source.line &&
 						(run.entry.fromPath ?? path) === source.fromPath
 					) {
@@ -277,6 +383,8 @@ function carriesOf(
 						...(source.fromPath !== path ? { fromPath: source.fromPath } : {}),
 						rule: carry.rule as CarryRule,
 						state,
+						// Filled in once the run is whole (checked).
+						check: "",
 						[side]: [[line, line + 1]],
 						[fromSide]: [[source.line, source.line + 1]],
 					};
@@ -300,63 +408,101 @@ function carriesOf(
 function ownOf(marks: PatchsetMarks): LineMarksEvent["files"] {
 	const files: LineMarksEvent["files"] = [];
 	for (const [path, file] of marks) {
-		const entries: LineMarksEntry[] = [];
+		const groups = new Map<
+			string,
+			{ mark: LineMark; old: LineRanges; new: LineRanges }
+		>();
 		for (const side of SIDES) {
-			const groups = new Map<string, LineMarksEntry>();
 			for (const seg of file[side].segs) {
 				if (seg.mark.carried) continue;
 				const id = `${seg.mark.state}\u0000${seg.mark.reason ?? ""}`;
 				let g = groups.get(id);
 				if (!g) {
-					g = {
-						state: seg.mark.state,
-						[side]: [],
-						...(seg.mark.reason !== undefined
-							? { reason: seg.mark.reason }
-							: {}),
-					};
+					g = { mark: seg.mark, old: [], new: [] };
 					groups.set(id, g);
-					entries.push(g);
 				}
-				(g[side] as [number, number][]).push([seg.start, seg.end]);
+				g[side].push([seg.start, seg.end]);
 			}
 		}
-		if (entries.length > 0) files.push({ path, marks: entries });
+		const entries = [...groups.values()].flatMap((g) =>
+			lineMarksEntries(g.mark.state, g.mark.reason, g.old, g.new),
+		);
+		for (const chunk of chunked(entries, MAX_FILE_MARKS)) {
+			files.push({ path, marks: chunk });
+		}
 	}
 	return files;
 }
 
-/** Two folds give the same patch sets, line marks, since marks and placements. */
-export function sameProgress(a: ProgressState, b: ProgressState): boolean {
-	return canonical(a) === canonical(b);
+/**
+ * Two folds give the same patch sets, line marks (as read through
+ * `snapshots`: a carry whose content check fails counts as unmarked;
+ * a check itself is no difference), since marks and placements.
+ */
+export function sameProgress(
+	a: ProgressState,
+	b: ProgressState,
+	snapshots: ReadonlyMap<string, Snapshot>,
+): boolean {
+	return canonical(a, snapshots) === canonical(b, snapshots);
+}
+
+/** A value as JSON with its keys sorted at every depth. */
+function stable(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+	if (value && typeof value === "object") {
+		return `{${Object.keys(value)
+			.sort()
+			.map(
+				(k) =>
+					`${JSON.stringify(k)}:${stable((value as Record<string, unknown>)[k])}`,
+			)
+			.join(",")}}`;
+	}
+	return JSON.stringify(value);
 }
 
 /** A fold as text, its line marks as merged runs (how they were cut doesn't matter). */
-function canonical(p: ProgressState): string {
+function canonical(
+	p: ProgressState,
+	snapshots: ReadonlyMap<string, Snapshot>,
+): string {
 	const marks = [...p.marks]
-		.map(([revision, files]) => [
-			revision,
-			[...files]
-				.map(([path, f]) => [
-					path,
-					SIDES.map((side) => {
-						const runs: [number, number, string][] = [];
-						for (const seg of f[side].segs) {
-							const mark = JSON.stringify(
-								seg.mark,
-								Object.keys(seg.mark).sort(),
-							);
-							const last = runs.at(-1);
-							if (last && last[1] === seg.start && last[2] === mark) {
-								last[1] = seg.end;
-							} else runs.push([seg.start, seg.end, mark]);
-						}
-						return runs;
-					}),
-				])
-				.filter(([, sides]) => (sides as unknown[][]).some((s) => s.length > 0))
-				.sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
-		])
+		.map(([revision, files]) => {
+			const snapshot = snapshots.get(revision);
+			return [
+				revision,
+				[...files]
+					.map(([path, stored]) => {
+						const clusters = snapshot?.files.find(
+							(f) => f.path === path,
+						)?.clusters;
+						const f = clusters ? verifiedMarks(clusters, stored) : stored;
+						return [
+							path,
+							SIDES.map((side) => {
+								const runs: [number, number, string][] = [];
+								for (const seg of f[side].segs) {
+									const { check: _, ...carried } = seg.mark.carried ?? {};
+									const mark = stable({
+										...seg.mark,
+										...(seg.mark.carried ? { carried } : {}),
+									});
+									const last = runs.at(-1);
+									if (last && last[1] === seg.start && last[2] === mark) {
+										last[1] = seg.end;
+									} else runs.push([seg.start, seg.end, mark]);
+								}
+								return runs;
+							}),
+						];
+					})
+					.filter(([, sides]) =>
+						(sides as unknown[][]).some((s) => s.length > 0),
+					)
+					.sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+			];
+		})
 		.sort((x, y) => String(x[0]).localeCompare(String(y[0])));
 	return JSON.stringify({
 		patchsets: p.patchsets,

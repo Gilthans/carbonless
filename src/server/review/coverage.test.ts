@@ -14,7 +14,7 @@ import {
 } from "./fold.js";
 
 /** A progress as tests write it: states by cluster key per patch set. */
-type TestProgress = Omit<ProgressState, "marks"> & {
+type TestProgress = Omit<ProgressState, "marks" | "unresolved"> & {
 	statesByRevision: Map<string, Map<string, StateEntry>>;
 };
 
@@ -24,6 +24,7 @@ function buildReviewView(snapshot: Snapshot, p: TestProgress) {
 	const states = statesByRevision.get(snapshot.revision);
 	return realBuild(snapshot, {
 		...rest,
+		unresolved: new Set(),
 		marks: new Map(
 			states ? [[snapshot.revision, marksFromStates(snapshot, states)]] : [],
 		),

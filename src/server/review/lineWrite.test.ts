@@ -17,6 +17,7 @@ import type {
 import { buildReviewView, clusterView } from "./coverage.js";
 import { type CrbEvent, newEvent } from "./events.js";
 import { foldLegacy, foldProgress } from "./fold.js";
+import { SideMarks } from "./lineMarks.js";
 import { carriesOf, lineCarriesOf, lineWrite } from "./lineWrite.js";
 
 /*
@@ -380,6 +381,46 @@ describe("lineWrite", () => {
 	});
 });
 
+describe("lineWrite's reset (fail closed for an older crb)", () => {
+	it("leaves a cluster's carried lines unmarked, never the reviewer's own", () => {
+		const c = clusters[1]?.c as Cluster;
+		// k2's lines 21-24 carried whole from PS1, as an old event set them.
+		const folded = foldProgress([started()], lookup);
+		const marks = folded.marks.get(REV) ?? new Map();
+		const fm = { old: new SideMarks(), new: new SideMarks() };
+		fm.new.assign([[21, 25]], {
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+		marks.set("a.ts", fm);
+		const legacy = new Map([
+			[
+				c.key,
+				{
+					state: "reviewed" as const,
+					carried: { from: 1, rule: "exact" as const },
+				},
+			],
+		]);
+		// Untick its first line.
+		const { resets, files } = lineWrite(snapshot, marks, legacy, [
+			{
+				cluster: c,
+				change: { key: c.key, state: "unreviewed", reviewedLines: [[1, 4]] },
+				parted: true,
+				payload: { path: "a.ts" },
+			},
+		]);
+		expect(resets).toEqual([c.key]);
+		// Only the change's own lines: the untick, and the ticks asked over
+		// carried lines already holding them stay unwritten (the reset clears
+		// them: unmarked, to read again).
+		expect(files).toEqual([
+			{ path: "a.ts", marks: [{ state: "unreviewed", new: [[21, 22]] }] },
+		]);
+	});
+});
+
 describe("carries by cluster key, as lines", () => {
 	const later: Snapshot = {
 		...snapshot,
@@ -398,6 +439,7 @@ describe("carries by cluster key, as lines", () => {
 				path: "a.ts",
 				rule: "exact",
 				state: "reviewed",
+				check: expect.stringMatching(/^[0-9a-f]{16}$/),
 				old: [[12, 14]],
 				fromOld: [[10, 12]],
 				new: [[15, 18]],
@@ -414,6 +456,7 @@ describe("carries by cluster key, as lines", () => {
 				fromPath: "b.ts",
 				rule: "rename",
 				state: "crossed-off",
+				check: expect.stringMatching(/^[0-9a-f]{16}$/),
 				old: [[1, 2]],
 				new: [[1, 2]],
 			},
@@ -436,6 +479,7 @@ describe("carries by cluster key, as lines", () => {
 				path: "a.ts",
 				rule: "lines",
 				state: "reviewed",
+				check: expect.stringMatching(/^[0-9a-f]{16}$/),
 				new: [[15, 17]],
 				fromNew: [[10, 12]],
 			},

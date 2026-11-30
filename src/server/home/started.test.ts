@@ -125,6 +125,110 @@ describe("StartedReviews", () => {
 		);
 	});
 
+	it("an earlier patch set whose snapshot can't be built reads its old marks unreviewed, never costing the review its coverage (CAR-373)", async () => {
+		const repo = await ensureClone("acme", "widget");
+		const store = new RefStore(repo);
+		const id = await reviews.findOrCreateReview(PR, "octo");
+		await reviews.ensurePatchset(id, "octo", snap, {
+			since: null,
+			shape: null,
+			baseBranch: null,
+			interdiff: null,
+			carried: [],
+		});
+		const first = snap.files.flatMap((f) => f.clusters)[0];
+		if (!first || first.lines === 0) throw new Error("no line cluster");
+		// PS1 marked as a crb before line marks did.
+		await store.appendEvent(
+			`refs/crb/reviews/${id}/reviewers/octo/progress`,
+			"crb: old mark",
+			newEvent("cluster-state", "octo", {
+				patchset: snap.revision,
+				cluster: first.key,
+				path: "x",
+				state: "reviewed",
+			}),
+			"octo",
+		);
+		// PS2 carries it by line.
+		const newHead = fx.moveHead({ "later.txt": "later\n" });
+		const { mergeBase, head } = await fetchPr(repo, {
+			...PR,
+			title: "t",
+			headOid: newHead,
+			state: "OPEN",
+		});
+		const snap2 = await buildSnapshot(repo, mergeBase, head);
+		await reviews.ensurePatchset(id, "octo", snap2, {
+			since: 1,
+			shape: "S1",
+			baseBranch: "main",
+			interdiff: "available",
+			carried: [
+				{
+					type: "carried",
+					from: 1,
+					rule: "exact",
+					states: [{ key: first.key, state: "reviewed" }],
+				},
+			],
+		});
+		const [carried] = await scanner().list("octo");
+		expect(carried?.coverage?.done).toBe(first.lines);
+		// PS1's head is gone from the clone (a force-push GC'd): counted, the
+		// carry unreviewed, never "not counted".
+		const blind = new StartedReviews({
+			build: (r, base, h) => {
+				if (h === snap.head) return Promise.reject(new Error("gone"));
+				return buildSnapshot(r, base, h);
+			},
+			buildInfo: { version: "9.9.9-rc.2", commit: "b".repeat(40) },
+		});
+		const [row] = await blind.list("octo");
+		expect(row?.coverage).not.toBeNull();
+		expect(row?.coverage?.done).toBe(0);
+	});
+
+	it("an old-format review converted by compaction reads the same on Home: last action and coverage (CAR-373)", async () => {
+		const repo = await ensureClone("acme", "widget");
+		const store = new RefStore(repo);
+		const id = await reviews.findOrCreateReview(PR, "octo");
+		await reviews.ensurePatchset(id, "octo", snap, {
+			since: null,
+			shape: null,
+			baseBranch: null,
+			interdiff: null,
+			carried: [],
+		});
+		const [first, second] = snap.files.flatMap((f) => f.clusters);
+		const ref = `refs/crb/reviews/${id}/reviewers/octo/progress`;
+		for (const c of [first, second]) {
+			if (!c) continue;
+			await store.appendEvent(
+				ref,
+				"crb: old mark",
+				newEvent("cluster-state", "octo", {
+					patchset: snap.revision,
+					cluster: c.key,
+					path: "x",
+					state: "reviewed",
+				}),
+				"octo",
+			);
+		}
+		const [before] = await scanner().list("octo");
+		await compactReview(store, id, "octo");
+		const events = await store.readEvents(ref);
+		expect(events.some((e) => e.type === "cluster-state")).toBe(false);
+		expect(events.some((e) => e.type === "line-marks")).toBe(true);
+		const [after] = await scanner({
+			version: "9.9.9-rc.3",
+			commit: "c".repeat(40),
+		}).list("octo");
+		expect(after?.lastActedAt).toBe(before?.lastActedAt);
+		expect(after?.coverage).toEqual(before?.coverage);
+	});
+
 	it("reads the same after compaction: summary, last action, coverage, and MCP's listing (CAR-13)", async () => {
 		const id = await reviews.findOrCreateReview(PR, "octo");
 		const [first, second] = keys();

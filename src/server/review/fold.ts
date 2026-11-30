@@ -19,6 +19,7 @@ import {
 	type ThreadPlacedEvent,
 } from "./events.js";
 import {
+	type CarryCheck,
 	clusterLines,
 	fileMarksOf,
 	type LineMark,
@@ -513,6 +514,11 @@ export interface ProgressState {
 	patchset: PatchsetRecord | null;
 	/** Each patch set's marks by line (lineMarks.ts), by its snapshot id. */
 	marks: Map<string, PatchsetMarks>;
+	/**
+	 * Patch sets whose old-format marks this fold didn't read (not
+	 * needed): their marks are incomplete, and clusterStates refuses them.
+	 */
+	unresolved: ReadonlySet<string>;
 	/** Each patch set's marks on since-only pieces (`since-lines-state`), by its snapshot id. */
 	sinceMarks: Map<string, SinceMark[]>;
 	/**
@@ -527,7 +533,11 @@ export interface ProgressState {
  * holding old-format marks (by cluster key). None for a review written
  * since CAR-373 only: its fold needs no diff.
  */
-export function legacyPatchsets(events: CrbEvent[]): PatchsetRecord[] {
+export function legacyPatchsets(
+	events: CrbEvent[],
+	/** Only those a fold that needs these patch sets reads (foldProgress `need`). */
+	need?: Iterable<string>,
+): PatchsetRecord[] {
 	if (!events.some(isLegacyMark)) return [];
 	const { patchsets } = foldLegacy(events.filter((e) => !isLegacyMark(e)));
 	const wanted = new Set<string>();
@@ -536,7 +546,13 @@ export function legacyPatchsets(events: CrbEvent[]): PatchsetRecord[] {
 		const target = legacyTarget(e, byNumber);
 		if (target) wanted.add(target);
 	}
-	return patchsets.filter((p) => wanted.has(p.revision));
+	const closure =
+		need === undefined
+			? undefined
+			: closureOf(orderEvents(events), new Set(need), byNumber);
+	return patchsets.filter(
+		(p) => wanted.has(p.revision) && (!closure || closure.has(p.revision)),
+	);
 }
 
 /** The snapshot id an old-format mark event writes to. */
@@ -585,6 +601,13 @@ function legacyTarget(
 export function foldProgress(
 	events: CrbEvent[],
 	snapshots?: SnapshotLookup,
+	/**
+	 * The patch sets (snapshot ids) whose marks the caller reads: only
+	 * their old-format marks, and those of the patch sets they carry from,
+	 * are read through snapshots (the rest are `unresolved`). All when
+	 * absent.
+	 */
+	need?: Iterable<string>,
 ): ProgressState {
 	const ordered = orderEvents(events);
 	const read = foldLegacy(ordered.filter((e) => !isLegacyMark(e)));
@@ -615,8 +638,20 @@ export function foldProgress(
 		if (record) fresh.add(record.number);
 	});
 
+	// The patch sets whose old marks are read: `need`, and the patch sets
+	// their line carries come from, on and on.
+	const unresolved = new Set<string>();
+	if (need !== undefined) {
+		const closure = closureOf(ordered, new Set(need), revisions);
+		for (const e of ordered) {
+			const target = isLegacyMark(e) ? legacyTarget(e, revisions) : undefined;
+			if (target !== undefined && !closure.has(target)) unresolved.add(target);
+		}
+	}
+
 	const before: CrbEvent[] = [];
 	const after: CrbEvent[] = [];
+	let legacyCount = 0;
 	ordered.forEach((e, i) => {
 		if (!isLegacyMark(e)) {
 			if (e.type === "line-marks" || e.type === "marks-carried") after.push(e);
@@ -630,6 +665,7 @@ export function foldProgress(
 			return;
 		}
 		const target = legacyTarget(e, revisions);
+		if (target !== undefined && unresolved.has(target)) return;
 		const at = target === undefined ? undefined : cut.get(target);
 		if (at !== undefined && i > at) {
 			if (e.type === "cluster-state" || e.type === "lines-state") {
@@ -637,11 +673,13 @@ export function foldProgress(
 			}
 			return;
 		}
+		legacyCount++;
 		before.push(e);
 	});
 
-	// Phase 1: the old fold, the split carry in memory, then by line.
-	let legacy = foldLegacy(before);
+	// Phase 1: the old fold, the split carry in memory, then by line
+	// (nothing to do for a review with no old mark).
+	let legacy = legacyCount > 0 ? foldLegacy(before) : read;
 	const splits: CrbEvent[] = [];
 	let last = 0;
 	for (const e of ordered) if (e.ts > last) last = e.ts;
@@ -718,6 +756,13 @@ export function foldProgress(
 					const sf = paired && source.get(entry.fromPath ?? entry.path);
 					if (!sf) continue;
 					const tf = fileMarksOf(target, entry.path);
+					// What the target lines must read for the carry to count
+					// (checked against the snapshot: lineMarks.ts verifiedMarks).
+					const check: CarryCheck = {
+						hash: entry.check,
+						old: entry.old ?? [],
+						new: entry.new ?? [],
+					};
 					for (const side of SIDES) {
 						const lines = entry[side] ?? [];
 						const fromLines =
@@ -735,7 +780,7 @@ export function foldProgress(
 										...(seg.mark.reason !== undefined
 											? { reason: seg.mark.reason }
 											: {}),
-										carried: { from: e.from, rule: entry.rule },
+										carried: { from: e.from, rule: entry.rule, check },
 									},
 								);
 							}
@@ -781,9 +826,35 @@ export function foldProgress(
 		patchsets,
 		patchset: read.patchset,
 		marks,
+		unresolved,
 		sinceMarks: read.sinceMarks,
 		placed: read.placed,
 	};
+}
+
+/**
+ * `need` and every patch set a `marks-carried` into one of them comes
+ * from, on and on (their marks are what the carries' guards read).
+ */
+function closureOf(
+	ordered: CrbEvent[],
+	need: Set<string>,
+	revisions: ReadonlyMap<number, string>,
+): Set<string> {
+	const out = new Set(need);
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const e of ordered) {
+			if (e.type !== "marks-carried") continue;
+			const to = revisions.get(e.to);
+			const from = revisions.get(e.from);
+			if (to && from && out.has(to) && !out.has(from)) {
+				out.add(from);
+				grew = true;
+			}
+		}
+	}
+	return out;
 }
 
 /**
@@ -925,11 +996,17 @@ export function keyLines(
  * cluster key. Empty unless the snapshot is one of the patch sets.
  */
 export function clusterStates(
-	progress: Pick<ProgressState, "patchsets" | "marks">,
+	progress: Pick<ProgressState, "patchsets" | "marks"> &
+		Partial<Pick<ProgressState, "unresolved">>,
 	snapshot: Snapshot,
 ): Map<string, StateEntry> {
 	if (!progress.patchsets.some((p) => p.revision === snapshot.revision)) {
 		return new Map();
+	}
+	// A fold that didn't read this patch set's old marks can't say (a
+	// caller's bug: never guess, never show less or more than stored).
+	if (progress.unresolved?.has(snapshot.revision)) {
+		throw new Error(`Patch set ${snapshot.revision} wasn't folded`);
 	}
 	return statesOf(snapshot, progress.marks.get(snapshot.revision));
 }

@@ -177,7 +177,13 @@ async function eventRefs(
 async function historyOf(
 	store: RefStore,
 	tip: string,
-): Promise<{ commits: number; lines: string[]; compactedRoot: boolean }> {
+): Promise<{
+	commits: number;
+	lines: string[];
+	compactedRoot: boolean;
+	/** The root's compaction found its old marks couldn't be converted. */
+	unconverted: boolean;
+}> {
 	const out = await runGit(store.repo, [
 		"--no-replace-objects",
 		"-c",
@@ -211,10 +217,15 @@ async function historyOf(
 			lines.push(text);
 		}
 	}
-	const compactedRoot = parseEventLines(records[0] ?? "").some(
+	const marker = parseEventLines(records[0] ?? "").find(
 		(e) => e.type === "compacted",
 	);
-	return { commits: records.length, lines, compactedRoot };
+	return {
+		commits: records.length,
+		lines,
+		compactedRoot: marker !== undefined,
+		unconverted: marker?.details?.unconverted === true,
+	};
 }
 
 async function compactRef(
@@ -230,22 +241,33 @@ async function compactRef(
 		const history = await historyOf(store, tip);
 		const { commits, compactedRoot } = history;
 		// Old-format marks become line marks when the result folds the same
-		// (convert.ts); else the lines stay as they are.
-		const converted =
-			convert && history.lines.some(isLegacyLine)
-				? await convert(history.lines)
-				: null;
+		// (convert.ts); else the lines stay as they are. A conversion that
+		// failed is recorded in the marker and not tried again until
+		// something lands on top (a ref of that one commit).
+		const tryConvert =
+			convert !== undefined &&
+			history.lines.some(isLegacyLine) &&
+			!(history.unconverted && commits <= 1);
+		const converted = tryConvert ? await convert(history.lines) : null;
+		const failed = tryConvert && converted === null;
 		const lines = converted ?? history.lines;
 		// Already one commit (another compaction won the race): done.
-		if (commits <= 1 && !converted) return null;
+		if (commits <= 1 && !converted && !failed) return null;
 		// Compacted before, and too little on top yet to be worth a copy,
 		// unless it still holds old-format marks to convert (once).
 		const after = options.recompactAfter ?? RECOMPACT_AFTER;
-		if (compactedRoot && commits - 1 < after && !converted) return null;
+		if (compactedRoot && commits - 1 < after && !converted && !failed) {
+			return null;
+		}
 		const marker = newEvent(
 			"compacted",
 			author,
-			{ from: tip, commits },
+			{
+				from: tip,
+				commits,
+				// Read by compaction only (never by a fold): see historyOf.
+				...(failed ? { details: { unconverted: true } } : {}),
+			},
 			"auto",
 		);
 		const message = `crb: compacted ${commits} commits\n\n${[
