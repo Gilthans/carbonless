@@ -242,12 +242,13 @@ async function compactRef(
 		const { commits, compactedRoot } = history;
 		// Old-format marks become line marks when the result folds the same
 		// (convert.ts); else the lines stay as they are. A conversion that
-		// failed is recorded in the marker and not tried again until
-		// something lands on top (a ref of that one commit).
+		// failed is recorded in the marker (one rewrite) and not tried again
+		// until the ref is compacted again anyway.
+		const after = options.recompactAfter ?? RECOMPACT_AFTER;
 		const tryConvert =
 			convert !== undefined &&
 			history.lines.some(isLegacyLine) &&
-			!(history.unconverted && commits <= 1);
+			!(history.unconverted && (commits <= 1 || commits - 1 < after));
 		const converted = tryConvert ? await convert(history.lines) : null;
 		const failed = tryConvert && converted === null;
 		const lines = converted ?? history.lines;
@@ -255,7 +256,6 @@ async function compactRef(
 		if (commits <= 1 && !converted && !failed) return null;
 		// Compacted before, and too little on top yet to be worth a copy,
 		// unless it still holds old-format marks to convert (once).
-		const after = options.recompactAfter ?? RECOMPACT_AFTER;
 		if (compactedRoot && commits - 1 < after && !converted && !failed) {
 			return null;
 		}
