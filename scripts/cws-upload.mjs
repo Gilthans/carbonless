@@ -8,12 +8,13 @@
 //   CWS_CLIENT_ID=… CWS_CLIENT_SECRET=… CWS_REFRESH_TOKEN=… \
 //     node scripts/cws-upload.mjs <item id> <zip>
 //
-// Prints `submitted=true` for $GITHUB_OUTPUT once the store took the
-// upload and the publish (Google's review follows, about a day). Without
-// the three variables it prints `submitted=false` and a warning, and exits
-// 0: the owner hasn't set the store up yet (docs/releasing.md, "Setup").
-// The credentials never appear in what it prints or throws.
-import { readFileSync, realpathSync } from "node:fs";
+// Writes `submitted=true` to $GITHUB_OUTPUT once the store took the upload
+// and the publish (Google's review follows, about a day). Without any of
+// the three variables it writes `submitted=false`, warns, and exits 0: the
+// owner hasn't set the store up yet (docs/releasing.md, "Setup"); with only
+// some of them it fails. The credentials never appear in what it prints or
+// throws.
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -137,30 +138,53 @@ export async function cwsUpload({
 	}
 }
 
-async function main(argv, env) {
+const SECRET_NAMES = [
+	"CWS_CLIENT_ID",
+	"CWS_CLIENT_SECRET",
+	"CWS_REFRESH_TOKEN",
+];
+
+/**
+ * The command: `submitted=true|false` goes to $GITHUB_OUTPUT itself (the
+ * file the runner names; stdout without one), never mixed with the log
+ * lines and workflow commands it prints, which aren't KEY=value. With none
+ * of the three secrets: not set up (a warning, submitted=false, success).
+ * With only some: a mistake, which fails. `deps` lets tests fake the store.
+ */
+export async function main(argv, env, deps = {}) {
 	const [item, zipPath] = argv;
 	if (!item || !zipPath || argv.length !== 2) {
-		console.error("usage: node scripts/cws-upload.mjs <item id> <zip>");
-		process.exit(2);
+		throw new Error("usage: node scripts/cws-upload.mjs <item id> <zip>");
 	}
-	const clientId = env.CWS_CLIENT_ID ?? "";
-	const clientSecret = env.CWS_CLIENT_SECRET ?? "";
-	const refreshToken = env.CWS_REFRESH_TOKEN ?? "";
-	if (!clientId || !clientSecret || !refreshToken) {
-		console.log(
+	const output = (line) => {
+		if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${line}\n`);
+		else console.log(line);
+	};
+	const log = deps.log ?? ((line) => console.log(line));
+	const set = SECRET_NAMES.filter((n) => (env[n] ?? "") !== "");
+	if (set.length === 0) {
+		log(
 			"::warning::the Chrome Web Store isn't set up (no CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN in the chrome-web-store environment): nothing uploaded, nothing tagged",
 		);
-		console.log("submitted=false");
+		output("submitted=false");
 		return;
 	}
+	if (set.length < SECRET_NAMES.length) {
+		throw new Error(
+			`only some of the store's secrets are set (missing: ${SECRET_NAMES.filter((n) => !set.includes(n)).join(", ")}): set all three in the chrome-web-store environment`,
+		);
+	}
 	await cwsUpload({
-		clientId,
-		clientSecret,
-		refreshToken,
+		clientId: env.CWS_CLIENT_ID,
+		clientSecret: env.CWS_CLIENT_SECRET,
+		refreshToken: env.CWS_REFRESH_TOKEN,
 		item,
 		zip: readFileSync(zipPath),
+		log,
+		...(deps.fetch ? { fetch: deps.fetch } : {}),
+		...(deps.sleep ? { sleep: deps.sleep } : {}),
 	});
-	console.log("submitted=true");
+	output("submitted=true");
 }
 
 const isMain = (() => {
