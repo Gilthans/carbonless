@@ -1,7 +1,7 @@
 import { readdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { pauseCatFile } from "./catFile.js";
-import { repoLockLastUsed, withRepoLock } from "./clone.js";
+import { lockCreateBusy, repoLockLastUsed, withRepoLock } from "./clone.js";
 import { GitError, runGit } from "./git.js";
 import { cacheDir } from "./paths.js";
 import { tracer } from "./trace.js";
@@ -214,7 +214,13 @@ export async function maintainClone(
 			{ timeoutMs: 0, onWaiter: onAbort },
 		);
 	} catch (error) {
-		if (!locked && error instanceof GitError) {
+		// A holder, or on Windows a lock just released and still going away
+		// (CAR-352): in use, tried again later, nothing recorded.
+		if (
+			!locked &&
+			(error instanceof GitError ||
+				lockCreateBusy((error as NodeJS.ErrnoException).code))
+		) {
 			return { ran: false, reason: "busy" };
 		}
 		// Recorded too, so a clone that can't even be locked (EACCES) is
