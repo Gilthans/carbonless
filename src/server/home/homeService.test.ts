@@ -445,10 +445,66 @@ describe("HomeService", () => {
 			const again = await home.attentionOfMany(ids);
 			expect(details()).toBe(before + 1);
 			expect(again).toEqual(first);
-			// The memo keeps DETAILS_MAX_AGE_MS: past it, read again.
-			clock.now += 3 * H;
-			await home.attentionOfMany([ids[1] as (typeof ids)[number]]);
+			// The memo lives for Home's refresh period (2 minutes here):
+			// within it no query, past it read again.
+			const web1 = ids[1] as (typeof ids)[number];
+			clock.now += 2 * 60_000 - 1;
+			await home.attentionOfMany([web1]);
+			expect(details()).toBe(before + 1);
+			clock.now += 1;
+			await home.attentionOfMany([web1]);
 			expect(details()).toBe(before + 2);
+		});
+
+		it("the memo follows Home's refresh period as configured", async () => {
+			fx = withOthers();
+			const { home, clock } = service({ minutes: 10 });
+			const web1 = [{ owner: "acme", repo: "web", number: 1 }];
+			await home.attentionOfMany(web1);
+			clock.now += 10 * 60_000 - 1;
+			await home.attentionOfMany(web1);
+			expect(details()).toBe(1);
+			clock.now += 1;
+			await home.attentionOfMany(web1);
+			expect(details()).toBe(2);
+		});
+
+		it("a PR read on its own outside Home's repos (a hand-off's refreshPr) replaces its memo entry", async () => {
+			fx = withOthers();
+			const { home } = service();
+			const web1 = [{ owner: "acme", repo: "web", number: 1 }];
+			const first = await home.attentionOfMany(web1);
+			expect(holdersOf(first, "acme/web#1")).toEqual(["dana"]);
+			// The hand-off: dana requested changes, so carol holds it.
+			const repos = fx.current().repos ?? {};
+			fx.scenario({
+				repos: {
+					...repos,
+					"acme/web": {
+						prs: [
+							homePr({
+								repo: "acme/web",
+								number: 1,
+								author: "carol",
+								reviews: [
+									{
+										login: "dana",
+										state: "CHANGES_REQUESTED",
+										at: iso(T0 - H),
+									},
+								],
+							}),
+							homePr({ repo: "acme/web", number: 2, author: "erin" }),
+						],
+					},
+				},
+			});
+			await home.refreshPr("acme", "web", 1);
+			const before = details();
+			const after = await home.attentionOfMany(web1);
+			expect(details()).toBe(before);
+			expect(holdersOf(after, "acme/web#1")).toEqual(["carol"]);
+			expect(home.cachedRepos()).toEqual([]);
 		});
 
 		it("refreshes Home's own old facts of a PR it holds, in place", async () => {

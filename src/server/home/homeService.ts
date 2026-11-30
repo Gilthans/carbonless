@@ -215,9 +215,10 @@ export class HomeService {
 	/** Bumped by reset(): a read begun before it keeps none of its answers. */
 	#generation = 0;
 	/**
-	 * Facts the agent tools read of PRs Home doesn't hold (attentionOfMany),
-	 * by prSlug, kept DETAILS_MAX_AGE_MS; never read by Home's rows,
-	 * search, coverage or compaction.
+	 * Facts the agent tools read of PRs Home doesn't hold (attentionOfMany,
+	 * and #readPr's reads not cached into a repo), by prSlug, kept for
+	 * Home's refresh period; never read by Home's rows, search, coverage or
+	 * compaction.
 	 */
 	readonly #agentMemo = new Map<string, Known>();
 	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
@@ -753,7 +754,8 @@ export class HomeService {
 
 	/**
 	 * Many PRs' attention sets (the MCP `reviews` tool), by prSlug: from
-	 * facts read within DETAILS_MAX_AGE_MS (Home's, else the agent memo),
+	 * Home's facts read within DETAILS_MAX_AGE_MS, else the agent memo's
+	 * (kept for Home's refresh period, refresh.minutes),
 	 * the rest read in one fetchPrDetails call (DETAILS_BATCH a query).
 	 * What it reads refreshes Home's facts of a PR Home already holds (when
 	 * older than this read); any other PR's facts go only into the agent
@@ -768,9 +770,16 @@ export class HomeService {
 		const out = new Map<string, PrAttention | { error: string }>();
 		const waits = new Map<string, Promise<PrFacts | null>>();
 		const stale = new Map<string, PrId>();
+		// The memo lives for Home's refresh period: a set changed on GitHub
+		// looks no staler to an agent than Home's rows do.
+		const config = await this.#config
+			.read()
+			.then((r) => r.config)
+			.catch(() => null);
+		const ttl = Math.max(FRESH_MS, (config?.refresh.minutes ?? 0) * 60_000);
 		const now = this.#now();
 		for (const [slug, m] of this.#agentMemo) {
-			if (now - m.readAt >= DETAILS_MAX_AGE_MS) this.#agentMemo.delete(slug);
+			if (now - m.readAt >= ttl) this.#agentMemo.delete(slug);
 		}
 		for (const id of ids) {
 			const slug = prSlug(id);
@@ -867,8 +876,19 @@ export class HomeService {
 		// still on its first read) answers without it, so its first rows are
 		// never a lone PR read on its own.
 		const state = this.#repos.get(`${owner}/${repo}`.toLowerCase());
-		if (generation === this.#generation && state?.listedAt !== undefined) {
-			state.facts.set(number, { facts, readAt });
+		if (generation === this.#generation) {
+			if (state?.listedAt !== undefined) {
+				state.facts.set(number, { facts, readAt });
+			} else {
+				// Not Home's: the agent memo, so `reviews` agrees with it (a
+				// hand-off's refreshPr, review's attentionOf).
+				const slug = prSlug(facts);
+				// One begun no later than this read gives way to it.
+				const prev = this.#agentMemo.get(slug);
+				if (!prev || prev.readAt <= readAt) {
+					this.#agentMemo.set(slug, { facts, readAt });
+				}
+			}
 		}
 		return facts;
 	}
