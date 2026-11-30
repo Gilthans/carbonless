@@ -629,7 +629,7 @@ export function createMcpServer(
 		"define",
 		{
 			description:
-				"Add an entry to the reviewer's glossary, or (with id, as glossary lists it) replace one's term, synonyms and definition: a deleted entry's id brings it back. One entry per concept, its other spellings as synonyms (up to 20, each 1–100 characters); term 1–100 characters; definition plain text, short, at most 2000 characters (other entries' terms in it become links); at most 500 entries, and no term or synonym another entry already has. Over a limit it is refused (glossary-limit), never cut: shorten and try again. Returns the entry, by ai until the reviewer edits it.",
+				"Add an entry to the reviewer's glossary, or (with id, as glossary lists it) replace one's term, synonyms and definition: a deleted entry's id brings it back. One entry per concept, its other spellings as synonyms (up to 20, each 1–100 characters); term 1–100 characters; definition Markdown, short, at most 2000 characters (other entries' terms in it become links, and `path` or `path:line` of the PR's files links to that file); at most 500 entries, and no term or synonym another entry already has. Over a limit it is refused (glossary-limit), never cut: shorten and try again. Returns the entry, by ai until the reviewer edits it.",
 			inputSchema: {
 				...TOKEN,
 				id: z.string().max(100).optional(),
