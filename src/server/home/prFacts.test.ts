@@ -299,6 +299,29 @@ describe("mapPrNode: attention facts (CAR-47)", () => {
 			expect.objectContaining({ type: "review", by: "carol" }),
 		]);
 	});
+	it("the fake asks a pending reviewer who reviewed before after their last review", () => {
+		const node = homePr({
+			...base,
+			requested: ["bob"],
+			reviews: [{ login: "bob", state: "CHANGES_REQUESTED", at: T1 }],
+		});
+		const events = mapPrNode("acme", "api", node)?.attentionEvents ?? [];
+		expect(events.map((e) => e.type)).toEqual(["review", "requested"]);
+		expect(Date.parse(events[1]?.at ?? "")).toBe(Date.parse(T1) + 1000);
+	});
+	it("reviewsFrom: a full reviews window's oldest time, else null", () => {
+		const reviews = (n: number) =>
+			Array.from({ length: n }, (_, i) => ({
+				login: "bob",
+				at: iso(NOW - (n - i) * 1000),
+			}));
+		const full = homePr({ ...base, reviews: reviews(ATTENTION_WINDOW + 5) });
+		expect(mapPrNode("acme", "api", full)?.reviewsFrom).toBe(
+			iso(NOW - ATTENTION_WINDOW * 1000),
+		);
+		const some = homePr({ ...base, reviews: reviews(3) });
+		expect(mapPrNode("acme", "api", some)?.reviewsFrom).toBe(null);
+	});
 	it("events with a missing actor or bad time are skipped, never thrown", () => {
 		const node = homePr({
 			...base,

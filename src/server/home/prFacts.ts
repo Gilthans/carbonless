@@ -239,6 +239,7 @@ export function mapPrNode(
 		bots,
 		lastActivity,
 		attentionEvents: events,
+		reviewsFrom: windowFrom(n.attentionReviews),
 		opinions: opinionsByLogin,
 		people,
 	};
@@ -312,6 +313,17 @@ function opinionsOf(
 				: opinion.state;
 	}
 	return out;
+}
+
+/** A full reviews window's oldest submittedAt; null when it holds them all. */
+function windowFrom(conn: unknown): string | null {
+	const nodes = list(conn);
+	if (nodes.length < ATTENTION_WINDOW) return null;
+	const times = nodes
+		.map((n) => time(rec(n).submittedAt))
+		.filter((t): t is string => t !== null)
+		.sort((a, b) => Date.parse(a) - Date.parse(b));
+	return times[0] ?? null;
 }
 
 /**

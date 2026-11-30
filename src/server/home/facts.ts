@@ -40,6 +40,11 @@ export interface PrFacts {
 	lastActivity: Record<string, string>;
 	/** Review-request events and submitted reviews, oldest first (the last ATTENTION_WINDOW). */
 	attentionEvents: AttentionEvent[];
+	/**
+	 * The reviews window's oldest time when the window is full (older
+	 * reviews weren't read), else null: a hand-off review may lie before it.
+	 */
+	reviewsFrom: string | null;
 	/** Each reviewer's latest review state (latestReviews), by lowercased login; the author never. */
 	opinions: Record<string, ReviewState>;
 	/** Avatars of the people above (author, requested, reviewers), by lowercased login; teams by `org/slug`. */

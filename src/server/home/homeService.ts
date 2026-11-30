@@ -488,6 +488,8 @@ export class HomeService {
 		live: ReadonlyMap<number, Known>,
 		begun: number,
 	): Map<number, Known> {
+		// Strictly later: one read in the very millisecond the repo read began
+		// (only a test's fixed clock makes that likely) is left to the read.
 		for (const [number, k] of live) {
 			if (k.readAt > begun) next.set(number, k);
 		}

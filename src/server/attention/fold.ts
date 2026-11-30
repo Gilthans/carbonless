@@ -109,6 +109,29 @@ export function foldAttention(pr: PrFacts): PrAttention {
 		fallBack(e.at);
 	}
 
+	// The reviews window may start later than the requests one: a holder
+	// asked before it, whom GitHub no longer lists, may have handed back by
+	// a review it doesn't hold. The author stays too ("author"): a short
+	// window adds people, never loses them.
+	const from = pr.reviewsFrom ? Date.parse(pr.reviewsFrom) : Number.NaN;
+	const listed = new Set(
+		[...pr.requested.users, ...pr.requested.teams].map(key),
+	);
+	if (
+		Number.isFinite(from) &&
+		!holders.has(key(author)) &&
+		[...holders.values()].some(
+			(h) =>
+				REQUEST_KINDS.has(h.kind) &&
+				h.since !== null &&
+				Date.parse(h.since) < from &&
+				!listed.has(key(h.login)),
+		)
+	) {
+		put(author, "author", "", null, false);
+		byDefault = false;
+	}
+
 	const reviewers = reviewersOf(pr, holders, isAuthor, isBot, teams);
 	const base = {
 		author,

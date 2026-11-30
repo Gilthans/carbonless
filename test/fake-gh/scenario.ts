@@ -949,12 +949,21 @@ export function homePr(p: {
 			.sort()[0] ?? "2026-10-01T00:00:00Z";
 	const requestEvents =
 		p.requestEvents ??
-		(p.requested ?? []).map((who) => ({
-			who,
-			by: p.author,
-			at: first,
-			team: who.includes("/"),
-		}));
+		(p.requested ?? []).map((who) => {
+			// After their last review, if they reviewed: GitHub lists a
+			// reviewer again only once re-requested.
+			const last = (p.reviews ?? [])
+				.filter((r) => r.login.toLowerCase() === who.toLowerCase())
+				.map((r) => r.at)
+				.sort()
+				.at(-1);
+			const at = last
+				? new Date(
+						Math.max(Date.parse(first), Date.parse(last) + 1000),
+					).toISOString()
+				: first;
+			return { who, by: p.author, at, team: who.includes("/") };
+		});
 	const byTime = <T extends { at: string }>(list: T[]) =>
 		[...list].sort((a, b) => a.at.localeCompare(b.at));
 	const requestNodes = byTime(requestEvents).map((e) => ({

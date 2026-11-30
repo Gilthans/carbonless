@@ -460,6 +460,7 @@ describe("foldAttention: rules", () => {
 				).toISOString(),
 			})),
 		});
+		// The author too: a hand-off review may lie before the full window.
 		expect(foldAttention(pr).holders).toEqual([
 			{
 				login: "alice",
@@ -467,6 +468,30 @@ describe("foldAttention: rules", () => {
 				reason: "review requested by ann",
 				since: "2026-11-01T09:00:00Z",
 			},
+			{ login: "ann", kind: "author", reason: "author", since: null },
+		]);
+	});
+	it("an approval past a full reviews window never loses the author", () => {
+		// The author asks alice; she approves (GitHub drops her request);
+		// 60 replies push the approval out of the reviews window, while the
+		// request stays in the requests one.
+		const pr = facts({
+			requestEvents: [{ who: "alice", by: "ann", at: "2026-11-01T09:00:00Z" }],
+			reviews: [
+				{ login: "alice", state: "APPROVED", at: "2026-11-01T09:30:00Z" },
+				...Array.from({ length: 60 }, (_, i) => ({
+					login: "bob",
+					state: "COMMENTED",
+					at: new Date(
+						Date.parse("2026-11-01T10:00:00Z") + i * 60_000,
+					).toISOString(),
+				})),
+			],
+		});
+		expect(pr.reviewsFrom).not.toBe(null);
+		expect(holders(pr)).toEqual([
+			["alice", "requested"],
+			["ann", "author"],
 		]);
 	});
 	it("an approval followed by a reply still reads approved, and the author holds as merge", () => {

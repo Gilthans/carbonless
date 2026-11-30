@@ -27,6 +27,7 @@ function pr(over: Partial<PrFacts> = {}): PrFacts {
 		reviewers: [],
 		lastActivity: {},
 		attentionEvents: [],
+		reviewsFrom: null,
 		opinions: {},
 		people: {},
 		bots: [],
