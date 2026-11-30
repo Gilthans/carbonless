@@ -438,7 +438,11 @@ export class HomeService {
 				...(progressive && {
 					onProgress: (so: PrFacts[]) => {
 						if (!live || generation !== this.#generation) return;
-						state.facts = this.#known(so, known, begun);
+						state.facts = this.#keepNewer(
+							this.#known(so, known, begun),
+							state.facts,
+							begun,
+						);
 						state.progress++;
 						const { bump } = state;
 						Object.assign(state, progressGate());
@@ -446,7 +450,11 @@ export class HomeService {
 					},
 				}),
 			});
-			state.facts = this.#known(prs, known, begun);
+			state.facts = this.#keepNewer(
+				this.#known(prs, known, begun),
+				state.facts,
+				begun,
+			);
 			state.listedAt = begun;
 			state.failures = 0;
 			const errors = [
@@ -468,6 +476,22 @@ export class HomeService {
 			state.checkedAt = this.#now();
 			if (generation === this.#generation) this.lastCost = cost;
 		}
+	}
+
+	/**
+	 * `next`, but for PRs read on their own (#readPr: a hand-off's refresh)
+	 * after the repo read began: those facts are fresher than the read's,
+	 * and stay (else a hand-off's set would go back to before it).
+	 */
+	#keepNewer(
+		next: Map<number, Known>,
+		live: ReadonlyMap<number, Known>,
+		begun: number,
+	): Map<number, Known> {
+		for (const [number, k] of live) {
+			if (k.readAt > begun) next.set(number, k);
+		}
+		return next;
 	}
 
 	/** `prs` by number; kept facts (from `before`) keep the time they were read. */
@@ -695,8 +719,8 @@ export class HomeService {
 
 	/**
 	 * One PR's attention set (the review page, a hand-off, the agent tools),
-	 * from facts read within DETAILS_MAX_AGE_MS, else read now and cached
-	 * as a refresh would cache them. Throws when GitHub can't be read or
+	 * from facts read within DETAILS_MAX_AGE_MS, else read now (and cached,
+	 * when Home has read its repo in full). Throws when GitHub can't be read or
 	 * doesn't know the PR.
 	 */
 	async attentionOf(
@@ -725,11 +749,12 @@ export class HomeService {
 		if (!facts) {
 			throw new GhError(`${owner}/${repo}#${number}: not found on GitHub`);
 		}
-		if (generation === this.#generation) {
-			this.#state(`${owner}/${repo}`.toLowerCase()).facts.set(number, {
-				facts,
-				readAt,
-			});
+		// Cached only into a repo read in full before: a repo never read (or
+		// still on its first read) answers without it, so its first rows are
+		// never a lone PR read on its own.
+		const state = this.#repos.get(`${owner}/${repo}`.toLowerCase());
+		if (generation === this.#generation && state?.listedAt !== undefined) {
+			state.facts.set(number, { facts, readAt });
 		}
 		return facts;
 	}

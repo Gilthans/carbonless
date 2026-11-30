@@ -225,7 +225,13 @@ describe("HomeService", () => {
 		expect(row(view, 2)).toMatchObject({
 			openable: true,
 			attention: {
-				holders: [{ login: "octo", kind: "pending", since: null }],
+				holders: [
+					{
+						login: "octo",
+						kind: "requested",
+						reason: "review requested by alice",
+					},
+				],
 				author: "alice",
 			},
 			reviews: [],
@@ -311,7 +317,7 @@ describe("HomeService", () => {
 		expect(row(view, 8)).toMatchObject({
 			section: "grabs",
 			attention: {
-				holders: [{ login: "acme/backend", kind: "pending", team: true }],
+				holders: [{ login: "acme/backend", kind: "requested", team: true }],
 			},
 		});
 		expect(ids(view, "turn")).not.toContain(8);
@@ -326,7 +332,7 @@ describe("HomeService", () => {
 		expect(row(view, 5)?.attention.state).toBe("MERGED");
 	});
 
-	it("attentionOf answers from fresh facts, else reads the PR and caches it", async () => {
+	it("attentionOf answers from fresh facts, else reads the PR (caching it once Home read the repo)", async () => {
 		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
 		const { home, clock } = service();
 		const details = () =>
@@ -334,20 +340,27 @@ describe("HomeService", () => {
 				?.ghLog()
 				.split("\n")
 				.filter((l) => /r0: repository/.test(l)).length ?? 0;
-		// Not read yet: one details read, then from the cache.
+		// A repo Home never read: read each time, no state made for it.
 		expect((await home.attentionOf("acme", "api", 4)).holders).toEqual([
-			expect.objectContaining({ login: "bob", kind: "pending" }),
+			expect.objectContaining({ login: "bob", kind: "requested" }),
 		]);
-		expect(details()).toBe(1);
-		await home.attentionOf("acme", "api", 4);
-		expect(details()).toBe(1);
-		// Older than DETAILS_MAX_AGE_MS: read again.
-		clock.now += 3 * H;
 		await home.attentionOf("acme", "api", 4);
 		expect(details()).toBe(2);
+		expect(home.cachedRepos()).toEqual([]);
+		// Read in full: from its facts, no read.
+		await refresh(home);
+		const after = details();
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(after);
+		// Older than DETAILS_MAX_AGE_MS: read again, then cached.
+		clock.now += 3 * H;
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(after + 1);
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(after + 1);
 		// refreshPr reads now, whatever the cache.
 		await home.refreshPr("acme", "api", 4);
-		expect(details()).toBe(3);
+		expect(details()).toBe(after + 2);
 		await expect(home.attentionOf("acme", "api", 404)).rejects.toThrow(
 			/not found|could not resolve/i,
 		);

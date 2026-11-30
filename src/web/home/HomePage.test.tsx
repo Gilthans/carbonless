@@ -724,6 +724,8 @@ describe("HomePage", () => {
 		];
 		const role = within(own).getByTestId("row-role");
 		expect(role).toHaveAccessibleName("Your PR");
+		// Focusable: a tap opens its tooltip too.
+		expect(role).toHaveAttribute("tabindex", "0");
 		await userEvent.hover(role);
 		expect(await shownTooltip()).toHaveTextContent("Your PR");
 		expect(within(asked).getByTestId("row-role")).toHaveAccessibleName(
@@ -779,6 +781,32 @@ describe("HomePage", () => {
 		expect(await shownTooltip()).toHaveTextContent(
 			/^noa · review re-requested by tomer · 2 days ago/,
 		);
+	});
+
+	it("an open row whose set came empty still names its author, never nobody", async () => {
+		fakeApi(
+			view({
+				other: [
+					row({ title: "Odd", attention: attention([]) }),
+					row({
+						number: 2,
+						title: "Gone",
+						state: "MERGED",
+						attention: attention([], { state: "MERGED" }),
+					}),
+				],
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Odd");
+		const rowNamed = (title: string) =>
+			screen
+				.getAllByTestId("home-row")
+				.find((r) => r.textContent?.includes(title)) as HTMLElement;
+		const odd = rowNamed("Odd");
+		const gone = rowNamed("Gone");
+		within(odd).getByRole("img", { name: "tomer: nobody else" });
+		expect(within(gone).queryByTestId("holders")).toBeNull();
 	});
 
 	it("a login or reason from GitHub reaches the page as text, never as HTML", async () => {

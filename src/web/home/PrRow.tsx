@@ -19,6 +19,7 @@ import {
 	ZapIcon,
 } from "@primer/octicons-react";
 import { type ReactNode, useState } from "react";
+import { reasonText } from "../../shared/attention";
 import type {
 	Coverage,
 	HomeRow,
@@ -183,23 +184,30 @@ function HoldersCell({ row, viewer }: { row: HomeRow; viewer: string }) {
 		);
 	}
 	const people = { [row.author.login]: row.author, ...row.people };
-	return (
-		<HolderAvatars
-			holders={row.attention.holders}
-			people={people}
-			viewer={viewer}
-		/>
-	);
+	// An open PR is never without a holder (the fold's invariant): an
+	// answer with none still names the author, never "nobody".
+	const holders =
+		row.attention.holders.length > 0
+			? row.attention.holders
+			: [
+					{
+						login: row.author.login,
+						kind: "nobody-else" as const,
+						reason: reasonText("nobody-else"),
+						since: null,
+					},
+				];
+	return <HolderAvatars holders={holders} people={people} viewer={viewer} />;
 }
 
 /** In Your turn: the viewer's role on the PR, as an icon. */
 function RoleIcon({ row, viewer }: { row: HomeRow; viewer: string }) {
 	return same(row.author.login, viewer) ? (
-		<Sign label="Your PR" className="text-muted" testId="row-role">
+		<Sign focusable label="Your PR" className="text-muted" testId="row-role">
 			<PersonIcon size={14} aria-hidden />
 		</Sign>
 	) : (
-		<Sign label="Reviewing" className="text-muted" testId="row-role">
+		<Sign focusable label="Reviewing" className="text-muted" testId="row-role">
 			<EyeIcon size={14} aria-hidden />
 		</Sign>
 	);

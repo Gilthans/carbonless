@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { holder, person, shownTooltip } from "../home/testing";
 import { HolderAvatars } from "./HolderAvatars";
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
 
 describe("HolderAvatars", () => {
 	it("viewer first and ringed, +N past three, tooltip with reason and time", async () => {
@@ -71,6 +74,50 @@ describe("HolderAvatars", () => {
 			/>,
 		);
 		expect(screen.getByTestId("avatar-dan")).not.toHaveAttribute("data-me");
+	});
+
+	it("on touch, the cluster is one target whose tooltip lists every holder", async () => {
+		vi.stubGlobal(
+			"matchMedia",
+			(query: string) =>
+				({
+					matches: !query.includes("hover: hover"),
+					media: query,
+					addEventListener: () => {},
+					removeEventListener: () => {},
+				}) as unknown as MediaQueryList,
+		);
+		render(
+			<HolderAvatars
+				holders={[
+					holder("noa", "approved", "ido", 3 * 60),
+					holder("dan"),
+					holder("ido"),
+					holder("eve", "pending", "", null),
+				]}
+				people={{}}
+				viewer="dan"
+			/>,
+		);
+		const box = screen.getByTestId("holders");
+		// One target, 40px at least, its name every holder, the viewer first.
+		const target = within(box).getByRole("img");
+		expect(within(box).getAllByRole("img")).toHaveLength(1);
+		expect(target).toHaveAttribute("data-testid", "holders-target");
+		expect(target).toHaveClass("min-h-10", "min-w-10");
+		expect(target).toHaveAccessibleName(
+			"dan: review requested by tomer, noa: approved by ido, ido: review requested by tomer, eve: review requested",
+		);
+		expect(within(target).getByText("+1")).toBeInTheDocument();
+		expect(within(target).getByTestId("avatar-dan")).toHaveAttribute(
+			"data-me",
+			"true",
+		);
+		act(() => target.focus());
+		const tip = await shownTooltip();
+		expect(tip).toHaveTextContent("noa · approved by ido · 3 hours ago");
+		expect(tip).toHaveTextContent("eve · review requested");
+		expect(tip.querySelectorAll("time")).toHaveLength(3);
 	});
 
 	it("no holders, nothing (a closed PR)", () => {

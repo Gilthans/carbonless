@@ -1337,11 +1337,11 @@ test("Your turn holds the PR the viewer must act on; avatars name who holds each
 	await expect(page.locator("[role=tooltip]:not([hidden])")).toContainText(
 		new RegExp(`^${VIEWER} · review requested by alice · \\d+ minutes ago`),
 	);
-	// Every open row names its holders: Mine's is bob's, asked by the viewer
-	// (seeded from GitHub's pending requests); a closed row names none.
+	// Every open row names its holders: Mine's is bob's, asked by the
+	// viewer; a closed row names none.
 	const mine = rowOf(section(page, "Mine"), "Snooze PRs from the inbox");
 	await expect(
-		mine.getByRole("img", { name: "bob: review requested" }),
+		mine.getByRole("img", { name: `bob: review requested by ${VIEWER}` }),
 	).toBeVisible();
 	await expect(
 		rowOf(section(page, "Reviewing"), "Rate-limit").getByRole("img", {
@@ -1353,8 +1353,12 @@ test("Your turn holds the PR the viewer must act on; avatars name who holds each
 			"holders",
 		),
 	).toHaveCount(0);
-	// On a phone the avatars stay on the row's second line, inside it.
+	// On a phone the holders are one target, 40px at least, and stay on the
+	// row's second line, inside it.
 	if (isMobile) {
+		const target = await row.getByTestId("holders-target").boundingBox();
+		expect(target?.height ?? 0).toBeGreaterThanOrEqual(40);
+		expect(target?.width ?? 0).toBeGreaterThanOrEqual(40);
 		const title = await row.getByRole("link").boundingBox();
 		const avatars = await row.getByTestId("holders").boundingBox();
 		const box = await row.boundingBox();
