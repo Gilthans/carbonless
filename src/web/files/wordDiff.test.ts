@@ -840,6 +840,26 @@ describe("groupMarks", () => {
 			run: [[], [], [], [at(run[3] as string, ",")], []],
 		});
 	});
+	it("marks only the new parameter and its comma in a split that adds one (CAR-354)", () => {
+		const one = "def resize(self, image: Image) -> None:";
+		const run = [
+			"def resize(",
+			"    self,",
+			"    image: Image,",
+			"    quality: int = DEFAULT_QUALITY,",
+			") -> None:",
+		];
+		expect(split(one, run)).toEqual({
+			one: [],
+			run: [
+				[],
+				[],
+				[at(run[2] as string, ",")],
+				[at(run[3] as string, "quality: int = DEFAULT_QUALITY,")],
+				[],
+			],
+		});
+	});
 	it("marks the added words of a wrapped comment on both lines, not its leader or kept comma", () => {
 		const one = "  // Scale each row by the factor and matrix, rows first";
 		const run = [
