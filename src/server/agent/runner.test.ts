@@ -970,12 +970,40 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		const s = await runner.status();
 		expect(s.state).toBe("error");
 		expect(s.error).toContain("exited with code 70");
-		await runner.settled();
-		expect(spawns()).toHaveLength(1);
 		// A human asking after the crash: one more try, as before.
 		scenario({ answers: [{ text: "fine now" }] });
 		await ask("two?", 2);
 		await answered(2);
+		expect(spawns()).toHaveLength(2);
+	});
+
+	it("a crash with another question asked meanwhile: one respawn answers it, the crashed one keeps its error (CAR-362 review)", async () => {
+		// The first process reads its scenario (crash) and waits at the
+		// handshake; whatever spawns after reads the one written below.
+		scenario({ crashOnPrompt: true, hold: ["initialize"] });
+		const t1 = await ask("one?", 1);
+		makeRunner().poke();
+		await wait(() => expect(spawns()).toHaveLength(1));
+		// Asked while the first agent is starting: its poke is pending when
+		// that agent's turn crashes on the first question.
+		await store.open({
+			anchor: anchor(2),
+			text: "two?",
+			by: "human",
+			clientId: "c2",
+		});
+		runner.asked();
+		// Releases the handshake; a respawn answers.
+		scenario({ answers: [{ text: "two done" }] });
+		await answered(2);
+		await runner.settled();
+		const [one, two] = await threads();
+		expect(one?.id).toBe(t1.id);
+		expect(one?.messages[1]).toMatchObject({
+			stop: "error",
+			error: expect.stringContaining("exited with code 70"),
+		});
+		expect(two?.messages[1]).toMatchObject({ by: "ai", text: "two done" });
 		expect(spawns()).toHaveLength(2);
 	});
 
