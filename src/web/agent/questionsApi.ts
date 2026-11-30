@@ -1,8 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
-import type {
-	LatestSkills,
-	QuestionList,
-	QuestionsAnswer,
+import {
+	type LatestSkills,
+	QUESTION_LISTS,
+	type QuestionList,
+	type QuestionsAnswer,
 } from "../../shared/quickQuestions";
 import { fetchJson } from "../api";
 
@@ -15,7 +16,14 @@ export const QUESTIONS_KEY = ["questions"] as const;
 
 export const questionsQuery = queryOptions({
 	queryKey: QUESTIONS_KEY,
-	queryFn: () => fetchJson<QuestionsAnswer>("/api/questions"),
+	queryFn: async () => {
+		const answer = await fetchJson<QuestionsAnswer>("/api/questions");
+		// Never a crash on an answer of another shape: an error, with Retry.
+		if (!QUESTION_LISTS.every((l) => Array.isArray(answer?.lists?.[l]))) {
+			throw new Error("Unexpected answer");
+		}
+		return answer;
+	},
 	refetchOnWindowFocus: true,
 	retry: false,
 });
@@ -36,7 +44,8 @@ export const deleteQuestions = (list: QuestionList) =>
 export const latestSkillsQuery = queryOptions({
 	queryKey: ["skills", "latest"],
 	queryFn: async () =>
-		(await fetchJson<{ latest: LatestSkills }>("/api/skills/latest")).latest,
+		(await fetchJson<{ latest?: LatestSkills }>("/api/skills/latest"))
+			?.latest ?? null,
 	refetchOnWindowFocus: true,
 	retry: false,
 });
