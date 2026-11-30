@@ -33,6 +33,7 @@ import {
 } from "../../../threads/newThreads";
 import { ignoreWhitespace, showInvisibles } from "../../../viewSettings";
 import type { DiffFind } from "../../DiffBody";
+import { renderedSpanOf } from "../../renderedSpans";
 import type { KindEntry } from "../../since";
 import { placeThreads, sinceEarlier, sinceLeft } from "../../threadPlacement";
 import { type DocFixture, docFixture, type Edit } from "./docFixture";
@@ -260,6 +261,7 @@ function show(fx: DocFixture, opts: ShowOpts = {}) {
 	const result = render(tree(opts));
 	return {
 		...result,
+		client,
 		/** New props, as the page rerenders it (a find's step). */
 		update: (next: Partial<ShowOpts>) => {
 			Object.assign(opts, next);
@@ -2515,4 +2517,132 @@ describe("MarkdownView, a change the rendering doesn't show: attributes, invisib
 			}
 		},
 	);
+});
+
+/** A range over `needle` in the document's text (its `nth` occurrence's node). */
+function textRange(root: HTMLElement, needle: string, to = needle): Range {
+	const find = (n: string, after?: Node): [Node, number] => {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		let on = after === undefined;
+		for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+			if (t === after) on = true;
+			if (!on || !t.parentElement?.closest(".md-content")) continue;
+			const i = (t as Text).data.indexOf(n);
+			if (i >= 0) return [t, i];
+		}
+		throw new Error(`no text ${n}`);
+	};
+	const [a, i] = find(needle);
+	const [b, j] = find(to, a);
+	const r = document.createRange();
+	r.setStart(a, i);
+	r.setEnd(b, j + to.length);
+	return r;
+}
+
+describe("MarkdownView: a text selection's span (CAR-356)", () => {
+	const VIEWED = "v".repeat(40);
+
+	it("is on the head the bar gives (the viewed one), not the session's, while the threads aren't loaded", async () => {
+		const fx = docFixture(OLD, NEW, EDITS);
+		show(fx);
+		const root = await doc();
+		const got = renderedSpanOf(textRange(root, "words"), VIEWED);
+		expect(got?.span).toMatchObject({
+			commit: VIEWED,
+			startSide: "RIGHT",
+			startLine: 3,
+			side: "RIGHT",
+			line: 3,
+			startCol: null,
+			endCol: null,
+		});
+	});
+
+	it("a hard-wrapped paragraph changed in its middle: its lines in GitHub's diff; an unchanged block keeps its own", async () => {
+		const para = (word: string) =>
+			Array.from({ length: 10 }, (_, i) =>
+				i === 5 ? `line ${i} ${word}` : `line ${i} of the paragraph`,
+			);
+		const old = ["# Title", "", ...para("old"), "", "Tail block."];
+		const neu = ["# Title", "", ...para("new"), "", "Tail block."];
+		const fx = docFixture(old, neu, [{ key: "k", old: [8, 9], new: [8, 9] }]);
+		show(fx);
+		const root = await doc();
+		const got = renderedSpanOf(textRange(root, "line 0"), HEAD);
+		expect(got?.span).toMatchObject({
+			startSide: "RIGHT",
+			startLine: 8,
+			side: "RIGHT",
+			line: 8,
+		});
+		expect(got?.inDiff).toBe(true);
+		// From the paragraph into the unchanged block: its start clamped,
+		// its end the block's own (outside the diff: Comment says why).
+		const across = renderedSpanOf(textRange(root, "line 0", "Tail"), HEAD);
+		expect(across?.span).toMatchObject({ startLine: 8, line: 14 });
+		expect(across?.inDiff).toBe(false);
+	});
+
+	it("since view: a removed block's selection is on its base lines (CAR-217); one only the earlier patch set had, on its commit (CAR-233)", async () => {
+		const fx = docFixture(OLD, NEW, EDITS, { since: true });
+		for (const l of fx.hunks.hunks[3]?.lines ?? []) {
+			if (l.oldNo !== undefined) l.baseNo = l.oldNo + 100;
+		}
+		const view = show(fx, { from: 1 });
+		const root = await doc();
+		const got = renderedSpanOf(textRange(root, "Gone"), HEAD);
+		expect(got?.span).toMatchObject({
+			commit: HEAD,
+			startSide: "LEFT",
+			startLine: 112,
+			side: "LEFT",
+			line: 112,
+		});
+		expect(got?.noLine).toBeNull();
+		view.unmount();
+		const EARLIER = "e".repeat(40);
+		const fx2 = docFixture(OLD, NEW, EDITS, { since: true });
+		for (const l of fx2.hunks.hunks[3]?.lines ?? []) {
+			if (l.oldNo !== undefined) {
+				l.baseNo = null;
+				l.psNo = l.oldNo + 30;
+			}
+		}
+		show(fx2, { from: 1, earlierHead: EARLIER });
+		const root2 = await doc();
+		const early = renderedSpanOf(textRange(root2, "Gone"), HEAD, EARLIER);
+		expect(early?.span).toMatchObject({
+			commit: EARLIER,
+			earlier: true,
+			startSide: "RIGHT",
+			startLine: 42,
+			side: "RIGHT",
+			line: 42,
+		});
+	});
+
+	it("the document shown again after an error takes selections again", async () => {
+		const fx = docFixture(OLD, NEW, EDITS);
+		const { client } = show(fx);
+		let root = await doc();
+		expect(renderedSpanOf(textRange(root, "words"), HEAD)).not.toBeNull();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("no", { status: 500 })),
+		);
+		await client
+			.refetchQueries({ predicate: (q) => q.queryKey[0] === "hunks" })
+			.catch(() => {});
+		await waitFor(() => expect(screen.queryByTestId("md-doc")).toBeNull());
+		serve(fx);
+		await client.refetchQueries({
+			predicate: (q) => q.queryKey[0] === "hunks",
+		});
+		root = await doc();
+		expect(renderedSpanOf(textRange(root, "words"), HEAD)?.span).toMatchObject({
+			startLine: 3,
+			line: 3,
+		});
+	});
 });

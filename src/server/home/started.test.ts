@@ -144,6 +144,7 @@ describe("StartedReviews", () => {
 					acpConfigured: async () => false,
 					spawned: () => false,
 					joinedOnDisk: () => false,
+					attention: async () => new Map(),
 				},
 				"http://crb.test",
 			);

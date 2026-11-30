@@ -12,7 +12,9 @@ import {
 } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
+import type { AttentionKind, PrAttention } from "../shared/attention";
 import { MAX_REPLY, type ReplyRequest } from "../shared/types";
+import { type KeepDeps, keepsSettled, keepWaits } from "./attention/handoff";
 import { GhError, WriteRefusedError } from "./errors";
 import { OverviewRead } from "./overviewRead";
 import { Session } from "./session";
@@ -51,11 +53,19 @@ describe("thread writes", () => {
 			createdAt: `2026-01-03T10:0${m}:00Z`,
 			commit: pr.head(),
 		});
-	const threads = (over: Partial<Scenario> = {}, reviews: unknown[] = []) =>
+	const threads = (
+		over: Partial<Scenario> = {},
+		reviews: unknown[] = [],
+		view: Record<string, unknown> = {},
+	) =>
 		pr.scenario({
 			prs: {
 				12: {
-					view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						...view,
+					}),
 					graphql: {
 						reviewThreads: [
 							reviewThread({ path: "a.txt", line: 2 }, [
@@ -431,6 +441,217 @@ describe("thread writes", () => {
 		await expect(
 			session.setThreadResolved("T12-0", false),
 		).resolves.toMatchObject({ resolved: false });
+	});
+
+	describe("keeping a replying reviewer's request (CAR-47)", () => {
+		const asked = {
+			reviewRequests: [{ __typename: "User", login: "Octo_Cat" }],
+		};
+		const requestWrites = () =>
+			(
+				JSON.parse(
+					readFileSync(process.env.CRB_FAKE_GH ?? "", "utf8"),
+				) as Scenario
+			).requestWrites;
+		const pullReads = () =>
+			log().filter((l) => l === "api repos/acme/widget/pulls/12").length;
+		/** Home's cached set, with the viewer holding it as `kind`. */
+		const home = (
+			kind: AttentionKind | null,
+			author = "octo-author",
+		): KeepDeps & { refreshed: number } => {
+			const deps = {
+				refreshed: 0,
+				knownAttention: (): PrAttention => ({
+					holders:
+						kind === null
+							? [
+									{
+										login: author,
+										kind: "author",
+										reason: "author",
+										since: null,
+									},
+								]
+							: [{ login: "Octo_Cat", kind, reason: "", since: null }],
+					author,
+					reviewers: [],
+					state: "OPEN",
+					draft: false,
+				}),
+				refreshPr: async () => {
+					deps.refreshed++;
+				},
+			};
+			return deps;
+		};
+		const replyKeeping = (body: string, keep: KeepDeps) =>
+			session.replyToThread("T12-0", request(body), keep);
+		const realKeepSleep = keepWaits.sleep;
+		beforeEach(() => {
+			keepWaits.sleep = async () => {};
+		});
+		afterEach(async () => {
+			await keepsSettled();
+			keepWaits.sleep = realKeepSleep;
+		});
+
+		it("a holder's reply re-requests their review once GitHub drops it", async () => {
+			// GitHub still lists the viewer for two reads after the reply.
+			threads({ dropRequestOnComment: 2 }, [], asked);
+			const keep = home("requested");
+			await replyKeeping("It's a cache.", keep);
+			await keepsSettled();
+			expect(requestWrites()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["Octo_Cat"],
+					team_reviewers: [],
+				},
+			]);
+			// Two reads still listed the viewer, the third didn't.
+			expect(pullReads()).toBe(3);
+			expect(keep.refreshed).toBe(1);
+		});
+
+		it("each request kind keeps the request: requested, rerequested, kept, pending", async () => {
+			for (const kind of ["rerequested", "kept", "pending"] as const) {
+				threads({ dropRequestOnComment: 1 }, [], asked);
+				await replyKeeping(`As ${kind}`, home(kind));
+				await keepsSettled();
+				expect(requestWrites(), kind).toHaveLength(1);
+			}
+		});
+
+		it("a reply by someone not holding as a reviewer writes nothing", async () => {
+			// Holding as a commenter's author would, or not holding at all.
+			for (const keep of [
+				home(null),
+				home("commented"),
+				home("requested", "Octo_Cat"),
+			]) {
+				threads({}, [], asked);
+				await replyKeeping("Thanks", keep);
+				await keepsSettled();
+				expect(requestWrites()).toBeUndefined();
+			}
+			expect(pullReads()).toBe(0);
+		});
+
+		it("without Home's cached facts, GitHub isn't read for it and nothing is written", async () => {
+			threads({}, [], asked);
+			let asked2 = 0;
+			await replyKeeping("Thanks", {
+				knownAttention: () => {
+					asked2++;
+					return null;
+				},
+				refreshPr: async () => {},
+			});
+			await keepsSettled();
+			expect(asked2).toBe(1);
+			expect(pullReads()).toBe(0);
+			expect(requestWrites()).toBeUndefined();
+		});
+
+		it("not pending at the keep's first read (a stale cache): no write, one read", async () => {
+			// Never asked on GitHub, though Home's cached set says so; or
+			// dropped before the keep's first read could see it.
+			for (const [over, view] of [
+				[{}, {}],
+				[{}, asked],
+			] as const) {
+				threads(over, [], view);
+				const before = pullReads();
+				await replyKeeping("Thanks", home("requested"));
+				await keepsSettled();
+				expect(pullReads() - before).toBe(1);
+				expect(requestWrites()).toBeUndefined();
+			}
+		});
+
+		/** Between the keep's first read and its next, `by` takes the viewer out on github.com (an event, unlike GitHub's drop). */
+		const withdrawnBy = (by: string) => {
+			const path = process.env.CRB_FAKE_GH ?? "";
+			const state = { withdrawn: false };
+			keepWaits.sleep = async () => {
+				if (state.withdrawn) return;
+				state.withdrawn = true;
+				const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+				const pr12 = s.prs[12] as {
+					view: { reviewRequests?: unknown[] };
+					graphql: { attentionRequests?: unknown[] };
+				};
+				pr12.view.reviewRequests = [];
+				pr12.graphql.attentionRequests = [
+					{
+						__typename: "ReviewRequestRemovedEvent",
+						createdAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+						actor: { __typename: "User", login: by },
+						requestedReviewer: { __typename: "User", login: "Octo_Cat" },
+					},
+				];
+				s.requestDrops = [];
+				writeFileAtomic(path, JSON.stringify(s, null, "\t"));
+			};
+			return state;
+		};
+
+		it("a withdrawal by someone else while the keep waits is never undone", async () => {
+			threads({ dropRequestOnComment: 5 }, [], asked);
+			const state = withdrawnBy("octo-author");
+			await replyKeeping("It's a cache.", home("requested"));
+			await keepsSettled();
+			expect(state.withdrawn).toBe(true);
+			expect(log().some((l) => l.includes("query RequestRemovals"))).toBe(true);
+			expect(requestWrites()).toBeUndefined();
+		});
+
+		it("a reviewer withdrawing themselves on github.com while the keep waits is not re-requested", async () => {
+			threads({ dropRequestOnComment: 5 }, [], asked);
+			const state = withdrawnBy("Octo_Cat");
+			await replyKeeping("It's a cache.", home("requested"));
+			await keepsSettled();
+			expect(state.withdrawn).toBe(true);
+			expect(requestWrites()).toBeUndefined();
+		});
+
+		it("a request GitHub never drops is not re-sent", async () => {
+			// Still listed after every one of keepRequest's reads.
+			threads({ dropRequestOnComment: 100 }, [], asked);
+			await replyKeeping("It's a cache.", home("requested"));
+			await keepsSettled();
+			expect(pullReads()).toBe(10);
+			expect(requestWrites()).toBeUndefined();
+		});
+
+		it("the reply's answer doesn't wait for the keep", async () => {
+			threads({ hold: ["pull"], dropRequestOnComment: 1 }, [], asked);
+			const answer = await replyKeeping("It's a cache.", home("requested"));
+			expect(answer.comment?.body).toBe("It's a cache.");
+			// The keep's read is out, held: nothing written yet.
+			await vi.waitFor(() => expect(pullReads()).toBe(1), { timeout: 10_000 });
+			expect(requestWrites()).toBeUndefined();
+			release(process.env.CRB_FAKE_GH ?? "", "pull");
+			await keepsSettled();
+			expect(requestWrites()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["Octo_Cat"],
+					team_reviewers: [],
+				},
+			]);
+		});
+
+		it("a failed reply keeps nothing", async () => {
+			threads({ failNext: { op: "reply", status: 403 } }, [], asked);
+			await expect(replyKeeping("No", home("requested"))).rejects.toThrow();
+			await keepsSettled();
+			expect(pullReads()).toBe(0);
+			expect(requestWrites()).toBeUndefined();
+		});
 	});
 
 	describe("a write GitHub took shows in the kept read at once, its re-read still out", () => {

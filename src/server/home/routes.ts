@@ -21,7 +21,6 @@ import type { HomeSearch } from "./search.js";
 export const MAX_NOTE = 500;
 const MAX_REPOS = 100;
 const MAX_QUERY = 300;
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NUMBER = /^[1-9]\d{0,9}$/;
 
 /** The op a request body names, or a HomeRequestError saying what's wrong. */
@@ -49,11 +48,6 @@ export function parseAnnotationOp(
 				wakeOnActivity: b.wakeOnActivity,
 			};
 		}
-		case "wait":
-			if (typeof b.who !== "string" || !LOGIN.test(b.who)) {
-				throw fail("who must be a GitHub login (your own means me)");
-			}
-			return { op: "wait", who: b.who };
 		case "note":
 			if (typeof b.text !== "string") throw fail("text must be a string");
 			if (b.text.length > MAX_NOTE) {
@@ -63,7 +57,7 @@ export function parseAnnotationOp(
 		case "wake":
 			return { op: "wake" };
 		default:
-			throw fail("op must be snooze, wait, note or wake");
+			throw fail("op must be snooze, note or wake");
 	}
 }
 
@@ -72,7 +66,7 @@ export async function registerHomeRoutes(
 	home: HomeService,
 	search: HomeSearch,
 	options: {
-		/** The waiting-on suggestions; one for `home` by default. */
+		/** The people picker's suggestions; one for `home` by default. */
 		people?: HomePeople;
 	} = {},
 ): Promise<void> {

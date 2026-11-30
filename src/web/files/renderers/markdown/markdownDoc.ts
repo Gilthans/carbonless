@@ -1,3 +1,4 @@
+import { keptOnBothSides } from "../../../../shared/diffHunk";
 import {
 	type LineRanges,
 	normalize,
@@ -63,7 +64,12 @@ export function rebuildSides(
 		) {
 			same.set(line.oldNo, line.newNo);
 		}
-		if (line.kind !== "add" && line.oldNo !== undefined) {
+		// A row not reviewed then but unchanged since is on the old side
+		// too (CAR-332, keptOnBothSides).
+		if (
+			(line.kind !== "add" || keptOnBothSides(line)) &&
+			line.oldNo !== undefined
+		) {
 			old[line.oldNo - 1] = line.text;
 		}
 		if (line.kind !== "del" && line.newNo !== undefined) {

@@ -372,6 +372,8 @@ export async function startThread(
 		target.setInDoubt(req.clientId, false);
 		// It posted: no pending review stands in the way (any more).
 		target.setPendingReview(null);
+		// GitHub drops a requested reviewer's request after their comment.
+		target.commented?.();
 	}
 	const out = await answer(target, req.clientId, record);
 	// In the reads now: placed anew from here on.

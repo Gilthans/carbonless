@@ -23,7 +23,7 @@ import { reviewQuery, sessionQuery } from "../api";
 import { parseFilesSearch } from "../files/landing";
 import { parseSearch, stringifySearch } from "../search";
 import { AgentMarkdown } from "./AgentMarkdown";
-import { codeLinkSearch, codeLinkTarget } from "./codeLinks";
+import { codeLinkSearch, codeLinkTarget, linkCodeRefs } from "./codeLinks";
 
 afterEach(cleanup);
 
@@ -200,5 +200,78 @@ describe("code links in an agent's answer", () => {
 		);
 		expect(screen.getByText("src/a.ts:12")).toBeTruthy();
 		expect(screen.queryAllByTestId("agent-code-link")).toHaveLength(0);
+	});
+});
+
+describe("linkCodeRefs with a bare path (the glossary's, CAR-357)", () => {
+	const linked = (html: string, paths?: ReadonlySet<string>) => {
+		const root = document.createElement("div");
+		root.innerHTML = html;
+		const refs: unknown[] = [];
+		linkCodeRefs(
+			root,
+			(ref) => {
+				if (!files.has(ref.path)) return null;
+				refs.push(ref);
+				const a = document.createElement("a");
+				a.dataset.ref = ref.path;
+				return a;
+			},
+			paths ? { paths } : undefined,
+		);
+		return {
+			refs,
+			links: [...root.querySelectorAll("a[data-ref]")].map(
+				(a) => a.textContent,
+			),
+		};
+	};
+
+	it("links a path of the PR on its own, in code and in bare text, only when asked", () => {
+		const html = "<p><code>src/a.ts</code> and docs/b.md. Also src/a.ts:4.</p>";
+		expect(linked(html, files)).toEqual({
+			links: ["src/a.ts", "docs/b.md", "src/a.ts:4"],
+			refs: [
+				{ path: "src/a.ts" },
+				{ path: "docs/b.md" },
+				{ path: "src/a.ts", start: 4, end: 4 },
+			],
+		});
+		// The agent's links: only path:line.
+		expect(linked(html).links).toEqual(["src/a.ts:4"]);
+	});
+
+	it("never a path the PR doesn't have, nor a part of a longer path or word", () => {
+		expect(
+			linked(
+				"<p>src/a.tsx, lib/src/a.ts, <code>src/nope.ts</code>, a.ts, src</p>",
+				files,
+			).links,
+		).toEqual([]);
+	});
+
+	it("a word with no / or . links only when it is exactly one of the PR's files", () => {
+		const withMakefile = new Set([...files, "Makefile"]);
+		const root = document.createElement("div");
+		root.innerHTML = "<p>Makefile and make and Make</p>";
+		const out: string[] = [];
+		linkCodeRefs(
+			root,
+			(ref) => {
+				if (!withMakefile.has(ref.path)) return null;
+				out.push(ref.path);
+				return document.createElement("a");
+			},
+			{ paths: withMakefile },
+		);
+		expect(out).toEqual(["Makefile"]);
+	});
+});
+
+describe("codeLinkSearch for a bare path", () => {
+	it("opens the file at its top, in the current view", () => {
+		expect(
+			codeLinkSearch({ path: "src/a.ts" }, undefined, files, patchsets),
+		).toEqual({ path: "src/a.ts" });
 	});
 });

@@ -57,7 +57,7 @@ const orphansOf = (n: number): Orphan[] => {
 };
 
 describe("placing orphans (CAR-216)", () => {
-	it("an added one stands for its context row, a removed one goes before the row below its place; the spans stay", () => {
+	it("an added one stands for its context row, keeping its old number; a removed one goes before the row below its place; the spans stay", () => {
 		const hunks = [contextHunk(4)];
 		placeOrphans(hunks, orphansOf(4));
 		expect(
@@ -67,13 +67,13 @@ describe("placing orphans (CAR-216)", () => {
 		).toEqual([
 			"context 1/1 l1",
 			"del -/- gone 1",
-			"add -/2 l2",
+			"add 2/2 l2",
 			"context 3/3 l3",
 			"del -/- gone 3",
-			"add -/4 l4",
+			"add 4/4 l4",
 		]);
 		// The header's spans are the interdiff's: an added orphan's old line
-		// is still in the old span (not shown), a removed one is in neither.
+		// is still in the old span (shown, CAR-332), a removed one is in neither.
 		expect(hunks[0]).toMatchObject({
 			oldStart: 1,
 			oldCount: 4,

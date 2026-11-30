@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { HomeRow, SectionId, Turn } from "./home.js";
+import type { HomeRow, SectionId } from "./home.js";
 import { compareRows, composeSections, SECTION_IDS } from "./homeSections.js";
 
 const NOW = Date.parse("2026-10-29T12:00:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
-
-const people = (...logins: string[]): Turn => ({ kind: "people", logins });
 
 function row(
 	repo: string,
@@ -29,7 +27,13 @@ function row(
 		checks: null,
 		decision: null,
 		unresolvedThreads: 0,
-		turn: { kind: "no-reviewer" },
+		attention: {
+			holders: [],
+			author: "alice",
+			reviewers: [],
+			state: section === "closed" ? "MERGED" : "OPEN",
+			draft: false,
+		},
 		reviewers: [],
 		people: {},
 		annotations: {},
@@ -45,12 +49,15 @@ const ids = (sections: ReturnType<typeof composeSections>, id: SectionId) =>
 	sections.find((s) => s.id === id)?.rows.map((r) => `${r.repo}#${r.number}`);
 
 describe("compareRows", () => {
-	const r = (number: number, minutesAgo: number, turn: string[] | null) => ({
+	const r = (
+		number: number,
+		minutesAgo: number,
+		_holders: string[] | null,
+	) => ({
 		owner: "acme",
 		repo: "api",
 		number,
 		updatedAt: iso(NOW - minutesAgo * 60_000),
-		turn: turn ? people(...turn) : ({ kind: "no-reviewer" } as const),
 	});
 	it("sorts by last activity, newest first, whoever's turn it is (owner, 2026-11-14)", () => {
 		const rows = [
@@ -83,7 +90,17 @@ describe("compareRows", () => {
 });
 
 describe("composeSections", () => {
-	it("all five sections in order, always, even with no rows", () => {
+	it("Your turn comes first", () => {
+		expect(SECTION_IDS[0]).toBe("turn");
+		const sections = composeSections([
+			row("api", 1, "mine", 1),
+			row("api", 2, "turn", 50),
+		]);
+		expect(sections[0]).toMatchObject({ id: "turn" });
+		expect(ids(sections, "turn")).toEqual(["api#2"]);
+	});
+
+	it("all six sections in order, always, even with no rows", () => {
 		const sections = composeSections([]);
 		expect(sections.map((s) => s.id)).toEqual(SECTION_IDS);
 		expect(sections.every((s) => s.rows.length === 0)).toBe(true);
@@ -92,14 +109,14 @@ describe("composeSections", () => {
 	it("merges several repos' rows into their sections, newest activity first", () => {
 		const api = [
 			row("api", 1, "mine", 5),
-			row("api", 2, "reviewing", 30, { turn: people("octo") }),
+			row("api", 2, "reviewing", 30),
 			row("api", 3, "grabs", 1),
 			row("api", 5, "closed", 60),
 		];
 		const web = [
 			row("web", 10, "mine", 1),
-			row("web", 11, "reviewing", 2, { turn: people("bob") }),
-			row("web", 12, "reviewing", 50, { turn: people("Octo", "bob") }),
+			row("web", 11, "reviewing", 2),
+			row("web", 12, "reviewing", 50),
 			row("web", 13, "closed", 10),
 		];
 		const sections = composeSections([...api, ...web]);
@@ -115,7 +132,7 @@ describe("composeSections", () => {
 			row(i % 2 ? "api" : "web", i + 1, "other", i),
 		);
 		const snoozed = row("api", 99, "other", 0, { hidden: "snoozed" });
-		const waiting = row("web", 98, "other", 0, { hidden: "waiting" });
+		const waiting = row("web", 98, "other", 0, { hidden: "snoozed" });
 		const started = row("api", 97, "reviewing", 0, {
 			reviews: [
 				{

@@ -2418,8 +2418,10 @@ describe("Session", () => {
 			expect(await s.interdiffHunks(1, view.revision, 0)).toEqual({
 				hunks: [
 					{
-						oldStart: 25,
-						oldCount: 0,
+						// The old side is the new one (the file is unchanged
+						// since PS1): line 26 is on both (CAR-332).
+						oldStart: 26,
+						oldCount: 1,
 						newStart: 26,
 						newCount: 1,
 						lines: [
@@ -2432,6 +2434,7 @@ describe("Session", () => {
 							},
 							{
 								kind: "add",
+								oldNo: 26,
 								newNo: 26,
 								text: "line 26 changed",
 								clusterKey: lineKey,

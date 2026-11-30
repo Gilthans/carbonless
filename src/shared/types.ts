@@ -182,6 +182,13 @@ export interface DiffLine {
 	 */
 	psNo?: number;
 	/**
+	 * The since view's context lines of a file the full diff doesn't have
+	 * (a gone file) only: the line's number on the compared patch set's
+	 * head, which that patch set left alone; a thread made there shows on
+	 * this row (CAR-256). Never a place a comment starts.
+	 */
+	psKept?: number;
+	/**
 	 * The since view's removed lines with `baseNo` null only: the compared
 	 * patch set's diff adds it, but at another path than the head's (a
 	 * rename since): no comment can go there by this file's path (CAR-233).
@@ -194,7 +201,10 @@ export interface DiffLine {
 	 * set, but no change reviewed there (git aligned the base's lines
 	 * another way). Shown as the change it is, an added line at its new
 	 * number, a removed one with its base number (`baseNo`, no `oldNo`),
-	 * in a piece of its own (SincePiece.orphan).
+	 * in a piece of its own (SincePiece.orphan). An added one keeps the
+	 * old number of the unchanged row it stands for, when it has one
+	 * (CAR-332, keptOnBothSides): the since view's old side is still that
+	 * patch set's line, and the row aligns as the unchanged line it is.
 	 */
 	orphan?: true;
 	/**
@@ -978,6 +988,17 @@ export interface VerdictRequest {
 	attemptedAt: string;
 	/** A resend after a failed or unknown attempt: look for it first. */
 	retry: boolean;
+	/**
+	 * The Next line (CAR-47): who holds the attention set after this
+	 * review (logins, `org/slug` teams); the hand-off writes that make it
+	 * so follow the review (src/server/attention/handoff.ts). Absent: none.
+	 */
+	next?: string[];
+	/**
+	 * With `next`: the chips the reviewer took off the line, against the set
+	 * it was built from. Only these (still pending) are withdrawn.
+	 */
+	removed?: string[];
 }
 
 /**
@@ -1008,6 +1029,11 @@ export interface VerdictAnswer {
 	 * message. Still a success: the comment is on GitHub, never resent.
 	 */
 	stillStands?: { state: "APPROVED" | "CHANGES_REQUESTED"; message: string };
+	/**
+	 * With `next`: the review posted, but a hand-off write failed; GitHub's
+	 * message. Still a success: the review is on GitHub, never resent.
+	 */
+	handoffFailed?: string;
 }
 
 /** The longest reply GitHub takes (a comment body's limit). */

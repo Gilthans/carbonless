@@ -66,6 +66,11 @@ const E2E_MAP = [
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// The tree route's path check (CAR-268): the Rendered view's images.
 	[/^src\/server\/treePath\.ts$/, ["markdown-renderer"]],
+	// Selecting text in the Rendered view (CAR-356).
+	[
+		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
+		["rendered-selection"],
+	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
 	// stays unmapped: every page.

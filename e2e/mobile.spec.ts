@@ -6,6 +6,7 @@ import {
 	expectNoPageOverflow,
 	fileAction,
 	fileSection,
+	marksStored,
 	openFiles,
 	sideBySide,
 	tapFilesButton,
@@ -421,6 +422,8 @@ test.describe("phone", () => {
 				.getByRole("checkbox", { name: "Mark cluster reviewed" })
 				.click();
 			await expect(fileProgress).toHaveAttribute("aria-valuenow", "0");
+			// The undo stored before the next width's page reads the review.
+			await marksStored(page);
 		}
 	});
 

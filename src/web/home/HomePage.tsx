@@ -251,7 +251,7 @@ export function HomeRoute() {
 }
 
 /**
- * Home: the view's PRs in five sections, the open box, the view's repos
+ * Home: the view's PRs in six sections, the open box, the view's repos
  * and the refresh. Each view repo is its own query (repoQuery), read again
  * every refresh.minutes; the sections are composed here from all of them,
  * so one repo's failure or slowness never holds the others' rows.

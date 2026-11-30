@@ -101,6 +101,12 @@ export interface ThreadWriteTarget {
 	 * write without waiting on GitHub.
 	 */
 	known: (id: string, edit: (nodes: ThreadNodes) => ThreadNodes) => void;
+	/**
+	 * Called once a reply or a new thread of the viewer's posted (not
+	 * found posted by a resend): keeps their review request (the attention
+	 * set's keepAfterComment). Must not wait or throw.
+	 */
+	commented?: () => void;
 }
 
 /**
@@ -524,6 +530,8 @@ export async function replyToThread(
 	);
 	// It posted: no pending review stands in the way (any more).
 	target.setPendingReview(null);
+	// GitHub drops a requested reviewer's request after their comment.
+	target.commented?.();
 	return answerWith(target, threadId, record);
 }
 

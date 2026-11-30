@@ -68,6 +68,8 @@ import {
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
 import { parseAsOf } from "./asOf.js";
+import { stopAllKeeps } from "./attention/handoff.js";
+import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
 import { updateConfig } from "./config.js";
@@ -1059,17 +1061,20 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread({
-					clientId: r.clientId,
-					body: r.body,
-					attemptedAt: r.attemptedAt,
-					retry: r.retry,
-					path: r.path,
-					commit: r.commit,
-					subject: r.subject,
-					...line,
-					...(r.earlier === true ? { earlier: true } : {}),
-				});
+				const answer = await sessionOf(request).startThread(
+					{
+						clientId: r.clientId,
+						body: r.body,
+						attemptedAt: r.attemptedAt,
+						retry: r.retry,
+						path: r.path,
+						commit: r.commit,
+						subject: r.subject,
+						...line,
+						...(r.earlier === true ? { earlier: true } : {}),
+					},
+					options.home,
+				);
 				// Started from an agent conversation: GitHub has the thread, so
 				// the conversation becomes its (a resend links nothing new). A
 				// link that fails leaves the conversation on its span, still
@@ -1121,6 +1126,7 @@ export async function buildApp(
 							clientId,
 							knownCommentIds,
 						},
+						options.home,
 					);
 				},
 			);
@@ -1182,14 +1188,19 @@ export async function buildApp(
 				const problem = verdictProblem(request.body);
 				if (problem) throw new WriteRefusedError(problem, "invalid");
 				const r = request.body as VerdictRequest;
-				return sessionOf(request).submitVerdict({
-					clientId: r.clientId,
-					event: r.event,
-					...(r.body === undefined ? {} : { body: r.body }),
-					commit: r.commit,
-					attemptedAt: r.attemptedAt,
-					retry: r.retry,
-				});
+				return sessionOf(request).submitVerdict(
+					{
+						clientId: r.clientId,
+						event: r.event,
+						...(r.body === undefined ? {} : { body: r.body }),
+						commit: r.commit,
+						attemptedAt: r.attemptedAt,
+						retry: r.retry,
+						...(r.next === undefined ? {} : { next: r.next }),
+						...(r.removed === undefined ? {} : { removed: r.removed }),
+					},
+					options.home,
+				);
 			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
@@ -1451,19 +1462,30 @@ export async function buildApp(
 	});
 
 	// A session joining a review as its buddy (MCP), and its watcher.
-	const joinable = joinableDeps(registry, options.home);
+	const home = options.home;
+	const joinable = joinableDeps(registry, home);
 	registerMcp(app, {
 		registry,
 		reviews: (origin, query) => listJoinable(joinable, origin, query),
 		accessKey: options.accessKey,
 		joinedOnDisk: (id) => existsSync(join(agentsDir(), id, "joined.json")),
+		...(home
+			? {
+					attention: (owner: string, repo: string, number: number) =>
+						home.attentionOf(owner, repo, number),
+				}
+			: {}),
 		...(options.publicUrl ? { publicUrl: options.publicUrl } : {}),
 		baseUrl: () => options.baseUrl?.() ?? "http://localhost",
 		...(options.mcpKeepAliveMs ? { keepAliveMs: options.mcpKeepAliveMs } : {}),
 	});
 
+	// A keep of a reviewer's turn (CAR-47) sleeping between reads stops
+	// with the server: nothing writes after it closed.
+	app.addHook("onClose", () => stopAllKeeps());
 	if (options.home) {
 		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
+		await registerAttentionRoutes(app, options.home);
 	}
 	if (options.testHooks) {
 		await registerTestHooks(app, {

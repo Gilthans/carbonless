@@ -534,7 +534,11 @@ counterpart wasn't marked, gets nothing (principle 2): an **orphan**
 (CAR-216, `orphanLines`). The since view shows it at its place as the
 change it is (an added line at its new number, a removed base line with
 its base number), each run of them a piece of its own chipped "not
-reviewed in PS*n*", whose box marks exactly those lines with the same
+reviewed in PS*n*". An added one unchanged since keeps its old number
+too (CAR-332, `keptOnBothSides`): the since view's old side stays that
+patch set's file, line for line, and the row aligns as the unchanged
+line it is (a stretch of changes ends at it), only its new side drawn as
+the change still to read. Its box marks exactly those lines with the same
 `lines-state` as any piece (nothing new is stored). Typically git aligned
 the base's identical lines another way in each patch set's diff (a blank
 that was context becomes an added one). Computed on read from the
@@ -657,7 +661,7 @@ about 3,000 loose commits of under 1 KB each until a squash and `git gc`.
 
 ## Inbox ref
 
-Home's per-PR annotations (snooze, waiting on, note; spec
+Home's per-PR annotations (snooze, note; spec
 `docs/superpowers/specs/2026-10-28-home-and-always-on-server-design.md`) are
 the reviewer's own, so they live in `refs/crb/inbox/<reviewer>` of each
 repo's cache clone, next to the review refs: one ref per reviewer per
@@ -668,9 +672,9 @@ compare-and-swap). Written by `src/server/home/inbox.ts`.
 | Type | Payload |
 |---|---|
 | `pr-snoozed` | `pr` (number), `until` (ms since epoch), `wakeOnActivity` |
-| `pr-waiting-on` | `pr`, `who` (a GitHub login; the reviewer's own means me) |
+| `pr-waiting-on` | `pr`, `who`: old data, read and ignored, never written (Waiting on gave way to the attention set, CAR-47) |
 | `pr-note` | `pr`, `text` (empty clears the note) |
-| `pr-cleared` | `pr`, `kind` (`snooze` or `waiting`) |
+| `pr-cleared` | `pr`, `kind` (`snooze`; an old `waiting` is ignored) |
 
 - **Write rule**, enforced on write and on read: all four need
   `by: "human"`. Nothing automatic hides a PR; an inbox event by anyone

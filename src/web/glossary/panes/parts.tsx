@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { ApiError } from "../../api";
 import { SkeletonBar, Spinner } from "../../Spinner";
 import { useGlossary } from "../api";
-import { GlossaryText } from "../GlossaryText";
+import { GlossaryLine } from "../GlossaryText";
 
 export const ICON_BUTTON =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint disabled:hover:bg-transparent";
@@ -71,15 +71,9 @@ export function ReadFailed() {
 	);
 }
 
-/** A definition's first line in a row: inline code as code, no links (one line, truncated by its row). */
+/** A definition's first line in a row: plain text, its Markdown marks gone (one line, truncated by its row). */
 export function FirstLine(props: { text: string }) {
-	return (
-		<GlossaryText
-			text={props.text.split("\n")[0] ?? ""}
-			onLink={() => {}}
-			oneLine
-		/>
-	);
+	return <GlossaryLine text={props.text} />;
 }
 
 /** A refused or failed write: the server's reason (it names the limit). */
