@@ -506,7 +506,12 @@ branch (PRs only), and never create or move a `v*` tag.
   merges, the note for the changelog or explicitly that it needs none.
   The implementer drafts it in its report (`Release note (new|improved|fixed):
   <text>` in the UI's words, for a reviewer who uses crb, or `Release note:
-  none (<why>)` for tests, tooling, refactors); the owner reads it with the
+  none (<why>)` for tests, tooling, refactors). A note reads "Summary.
+  Details.": the summary is a few words when possible ("Drag a thread onto
+  another line"; What's new and the changelog show it), longer only for a
+  big, important change; details, behind an expand, only when they help;
+  never how it works (the owner: "make the release notes very very
+  concise"). The owner reads it with the
   PR; when they approve the merge, the coordinator posts it with `pnpm
   release note CAR-N "<text>" [--kind k]` or `pnpm release note CAR-N
   --none "<why>"` (also before moving a ticket to Done by hand). A PR with

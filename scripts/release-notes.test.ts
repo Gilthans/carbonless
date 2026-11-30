@@ -1096,6 +1096,87 @@ describe("against a repository", {
 			expect(mdText("a & b")).toBe("a &amp; b");
 		});
 
+		it("a note with details: the summary bullet, the details collapsed under it, escaped (CAR-350)", () => {
+			const file = (text: string) => ({
+				version: "0.5.0",
+				date: null,
+				none: [],
+				notes: [
+					{ id: "CAR-1", kind: "new" as const, prs: [1], text },
+					{ id: "CAR-2", kind: "new" as const, prs: [2], text: "Short." },
+				],
+			});
+			const none = { from: null, prs: [], other: [] };
+			expect(
+				renderNotesBody(
+					file(
+						"Threads tab. Every thread & `<b>` </details><script>alert(1)</script> here.",
+					),
+					none,
+				),
+			).toBe(
+				[
+					"### New",
+					"",
+					"- Threads tab. (CAR-1, #1)",
+					"  <details><summary>More</summary>",
+					"",
+					"  Every thread &amp; `<b>` &lt;/details&gt;&lt;script&gt;alert(1)&lt;/script&gt; here.",
+					"",
+					"  </details>",
+					"",
+					"- Short. (CAR-2, #2)",
+				].join("\n"),
+			);
+			// The last bullet's details end the section without trailing blanks.
+			expect(
+				renderNotesBody(
+					{ ...file("A. B."), notes: file("A. B.").notes.reverse() },
+					none,
+				),
+			).toBe(
+				"### New\n\n- A. (CAR-1, #1)\n  <details><summary>More</summary>\n\n  B.\n\n  </details>\n\n- Short. (CAR-2, #2)",
+			);
+			const kinds = renderNotesBody(
+				{
+					...file("A. B."),
+					notes: [
+						{ id: "CAR-1", kind: "new", prs: [1], text: "A. B." },
+						{ id: "CAR-3", kind: "fixed", prs: [3], text: "C." },
+					],
+				},
+				none,
+			);
+			expect(kinds).toBe(
+				"### New\n\n- A. (CAR-1, #1)\n  <details><summary>More</summary>\n\n  B.\n\n  </details>\n\n### Fixed\n\n- C. (CAR-3, #3)",
+			);
+		});
+
+		it("details starting like a list, heading or quote stay text; `</details>` in code stays code (CAR-350)", () => {
+			const details = (text: string) =>
+				renderNotesBody(
+					{
+						version: "0.5.0",
+						date: null,
+						none: [],
+						notes: [{ id: "CAR-1", kind: "new", prs: [1], text }],
+					},
+					{ from: null, prs: [], other: [] },
+				).split("\n")[5];
+			expect(details("Summary. - x")).toBe("  \\- x");
+			expect(details("Summary. * x")).toBe("  \\* x");
+			expect(details("Summary. + x")).toBe("  \\+ x");
+			expect(details("Summary. # x")).toBe("  \\# x");
+			expect(details("Summary. > x")).toBe("  &gt; x");
+			// A code span starts no line's HTML block: GitHub shows it as code.
+			expect(details("Summary. Use `</details>` here.")).toBe(
+				"  Use `</details>` here.",
+			);
+			expect(details("Summary. `</details>` first.")).toBe(
+				"  `</details>` first.",
+			);
+		});
+
 		it("puts the version's section on top and keeps the older ones as they are", () => {
 			const old = "# Changelog\n\n## 0.3.0 (2026-11-01)\n\n- Old PR (#50)\n";
 			const once = withChangelogSection(
@@ -2149,6 +2230,60 @@ describe("merge-ok's note check", () => {
 		);
 	});
 
+	it("warns about a long summary without changing the result (CAR-350)", async () => {
+		const long = `${"Long words ".repeat(9)}end. Details.`;
+		const warnings: string[] = [];
+		const warn = (w: string) => warnings.push(w);
+		const short = await prNotesOk(
+			pull("Threads", "Release note (new): Threads tab. Details."),
+			never,
+			noFiles,
+		);
+		expect(
+			await prNotesOk(
+				pull("Threads", `Release note (new): Threads tab. Details.`),
+				never,
+				noFiles,
+				warn,
+			),
+		).toBe(short);
+		expect(warnings).toEqual([]);
+		expect(
+			await prNotesOk(
+				pull("Threads", `Release note (new): ${long}`),
+				never,
+				noFiles,
+				warn,
+			),
+		).toBe(short);
+		expect(warnings).toEqual([
+			"#9's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence",
+		]);
+		// A ticket's note in Linear.
+		warnings.length = 0;
+		expect(
+			await prNotesOk(
+				pull("Threads (CAR-183)", "Fixes CAR-183"),
+				linearWith({
+					"CAR-183": {
+						labels: ["Feature"],
+						comments: [
+							{
+								body: `Release note: ${long}`,
+								updatedAt: "2026-11-15T00:00:00Z",
+							},
+						],
+					},
+				}),
+				noFiles,
+				warn,
+			),
+		).toBe("CAR-183: 1 note(s)");
+		expect(warnings).toEqual([
+			"CAR-183's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence",
+		]);
+	});
+
 	it("prints no control characters from a PR's text", async () => {
 		const err = await prNotesOk(
 			pull("Threads", "Release note: \u001b]8;;x\u0007Hi.", "car-1-\u001b[2Jx"),
@@ -2245,6 +2380,33 @@ describe("pnpm release note (posts one comment)", () => {
 			status: "notes",
 			notes: [{ kind: "new", text: "Threads tab. Newest first." }],
 		});
+	});
+
+	it("warns about a long summary and still posts; a short one doesn't warn (CAR-350)", async () => {
+		const writes: Record<string, unknown>[] = [];
+		const { linear } = fakeLinear(
+			{ "CAR-183": { labels: ["Feature"] } },
+			writes,
+		);
+		const long = `${"A long summary ".repeat(6)}here. Details.`;
+		const { io: a, lines } = io();
+		await postNote(a, linear, "CAR-183", { text: long });
+		expect(writes).toEqual([
+			{ issueId: "uuid-CAR-183", body: `Release note (new): ${long}` },
+		]);
+		const summary = (ls: string[]) =>
+			ls.filter((l) => l.startsWith("warning: the summary"));
+		expect(summary(lines)).toEqual([
+			"warning: the summary (first sentence) is 95 characters, over 80: What's new shows it; put details after the first sentence",
+		]);
+		const { io: b, lines: quiet } = io();
+		// 80 characters exactly, then long details: no warning.
+		await postNote(b, linear, "CAR-183", {
+			text: `${"x".repeat(79).replace(/^x/, "A")}. ${"More detail. ".repeat(10).trim()}`,
+		});
+		await postNote(b, linear, "CAR-183", { none: "refactor" });
+		expect(summary(quiet)).toEqual([]);
+		expect(writes).toHaveLength(3);
 	});
 
 	it("refuses a bad note, a bad reason, or a missing kind, before writing anything", async () => {
@@ -3101,6 +3263,24 @@ describe("ci:pr-note, as the workflow runs it (CAR-211)", () => {
 		expect(failed.out).toMatch(
 			/^::error title=Release note::no Linear key .*line to the PR's description\n$/,
 		);
+	});
+
+	it("a long summary: a warning annotation, then the result, and it passes (CAR-350)", {
+		timeout: 30_000,
+	}, () => {
+		const long = `${"Long words ".repeat(9)}end.`;
+		expect(
+			ciPrNote({
+				number: 9,
+				title: "Threads",
+				body: `Release note (new): ${long} Details.`,
+				head: { ref: "threads" },
+				author_association: "MEMBER",
+			}),
+		).toEqual({
+			code: 0,
+			out: "::warning title=Release note::#9's note: the summary (first sentence) is 103 characters, over 80: What's new shows it; put details after the first sentence\n#9: 1 note(s) in its description\n",
+		});
 	});
 
 	it("keeps a PR's text to one printable annotation line", () => {

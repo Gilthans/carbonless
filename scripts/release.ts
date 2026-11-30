@@ -603,7 +603,16 @@ async function main(argv: string[]) {
 				.flatMap((p) => (Array.isArray(p) ? p : [p]))
 				.map((f) => String((f as { filename?: unknown })?.filename ?? ""));
 			try {
-				console.log(await prNotesOk(pull, findLinear, async () => files));
+				console.log(
+					await prNotesOk(
+						pull,
+						findLinear,
+						async () => files,
+						// A long summary: a warning annotation, the check stays green.
+						(w) =>
+							console.log(`::warning title=Release note::${workflowText(w)}`),
+					),
+				);
 			} catch (error) {
 				console.log(
 					`::error title=Release note::${workflowText((error as Error).message)}`,

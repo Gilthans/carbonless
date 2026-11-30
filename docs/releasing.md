@@ -300,8 +300,9 @@ checks them from git alone (CAR-242).
   a blank line (a merge report, say); a line right under a note is refused
   as a wrapped note. The text: plain, one line,
   any number of sentences (the first is the summary), at most 600
-  characters, not starting with a lowercase letter (`code` or a digit may
-  start it), `code` in backticks the only markup, no ticket ids, PR or
+  characters (the limit, not the aim: the summary is a few words, longer
+  only for a big change; CLAUDE.md, "A release note before merge"), not
+  starting with a lowercase letter (`code` or a digit may start it), `code` in backticks the only markup, no ticket ids, PR or
   issue references (`#12`, `repo#12`, `owner/repo#12`, `GH-12`: the tools
   add the links) and no `@name` (GitHub would notify them), no control or
   bidi characters (`src/shared/releaseNotes.ts`, `noteTextProblems`). Where
@@ -312,6 +313,16 @@ checks them from git alone (CAR-242).
   `pnpm release note CAR-N --none "<why>"` checks it and posts the comment
   (its only Linear write). The implementer drafts the note in its report;
   the coordinator posts it once the owner approves the merge.
+- **Summary, then details** (CAR-350): a note's first sentence is its
+  summary, a few words; the sentences after it, if any, are its details.
+  Same text, no extra field (`splitNote`). What's new and Global settings
+  show the summary, with a chevron (Details) opening the rest; the
+  changelog and the GitHub release make the summary the bullet and put
+  the details under it in a collapsed `<details><summary>More</summary>`,
+  escaped like the rest (`renderNotesBody`). A summary over 80 characters
+  (`SUMMARY_WARN_CHARS`) only warns: `pnpm release note` prints a warning
+  and still posts, the release-note check adds a warning annotation and
+  stays green; merge-ok and promote ignore it.
 - **A PR without a ticket** carries the line in its description. A note
   there must name its kind, as there are no labels to take it from
   (`Release note (fixed): …`); or `Release note: none (test tooling)`.
