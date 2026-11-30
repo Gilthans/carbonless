@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { homePr } from "../../../test/fake-gh/scenario";
+import { homePr, release } from "../../../test/fake-gh/scenario";
 import {
 	createHomeFixture,
 	type HomeFixture,
@@ -173,7 +173,7 @@ const realSleep = keepWaits.sleep;
 
 const ref = { owner: "acme", repo: "api", number: 1 };
 
-function homeOf(): HomeService {
+function homeOf(now?: () => number): HomeService {
 	const config: HomeConfig = {
 		views: [{ name: "My PRs", repos: ["acme/api"] }],
 		refresh: { minutes: 2 },
@@ -184,6 +184,7 @@ function homeOf(): HomeService {
 			update: async () => config,
 		},
 		started: { list: async () => [] },
+		...(now ? { now } : {}),
 	});
 }
 
@@ -515,6 +516,83 @@ describe("keepAfterComment", () => {
 				.split("\n")
 				.filter((l) => l.startsWith("api repos/acme/api/pulls/1")),
 		).toHaveLength(2);
+	});
+
+	it("a cached request GitHub no longer has (not pending at the first read): no write", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+		});
+		const home = homeOf();
+		await home.attentionOf("acme", "api", 1);
+		// Ann withdrew bob on github.com since Home's read.
+		fx.scenario({ repos: { "acme/api": { prs: [pr([])] } } });
+		keepAfterComment(home, ref, "bob");
+		await keepsSettled();
+		expect(fx.current().requestWrites).toBeUndefined();
+	});
+
+	it("a reply's keep started while a Pass runs never undoes it", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			hold: ["requested_reviewers"],
+		});
+		keepWaits.sleep = async () => {};
+		const home = homeOf();
+		await home.attentionOf("acme", "api", 1);
+		// Bob passes to carol, taking himself out: its request is held.
+		const passing = passTurn(home, ref, {
+			viewer: "bob",
+			next: ["carol"],
+			removed: [],
+		});
+		await vi.waitFor(
+			() => expect(fx?.ghLog()).toContain("requested_reviewers"),
+			{ timeout: 10_000 },
+		);
+		// A reply of his posts meanwhile: its keep reads him still asked.
+		let firstRead = () => {};
+		const read = new Promise<void>((r) => {
+			firstRead = r;
+		});
+		let gate = () => {};
+		const gated = new Promise<void>((r) => {
+			gate = r;
+		});
+		keepWaits.sleep = async () => {
+			firstRead();
+			await gated;
+		};
+		keepAfterComment(home, ref, "bob");
+		await read;
+		release(fx.path, "requested_reviewers");
+		await passing;
+		gate();
+		await keepsSettled();
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["carol"], team_reviewers: [] },
+			{ method: "DELETE", number: 1, reviewers: ["bob"], team_reviewers: [] },
+		]);
+	});
+
+	it("a PR outside Home's repos counts as cached for the memo's lifetime (the refresh period), not longer", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+		});
+		let now = Date.parse("2026-11-30T10:00:00Z");
+		const home = homeOf(() => now);
+		// The review page's read: into the agent memo (Home never listed acme/api).
+		await home.attentionOf("acme", "api", 1);
+		// Any config read notes the refresh period (2 minutes here).
+		await home.attentionOfMany([]);
+		now += 60_000;
+		expect(home.knownAttention("acme", "api", 1)?.holders[0]?.login).toBe(
+			"bob",
+		);
+		now += 2 * 60_000;
+		expect(home.knownAttention("acme", "api", 1)).toBeNull();
 	});
 
 	it("without cached facts, GitHub isn't read and nothing is written", async () => {

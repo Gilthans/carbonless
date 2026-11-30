@@ -409,7 +409,11 @@ loses them their turn.
   new thread carbonless posts for a reviewer who holds the turn by a
   request (requested, re-requested, kept or pending), as Home's cached
   facts have it (never a GitHub read just to check; none cached, nothing
-  is re-requested). It never delays or fails the reply. After a verdict the writes follow the review, once per
+  is re-requested). There it writes only after its own reads saw the
+  request listed and then gone (not listed at its first read: nothing),
+  and never when GitHub records someone else withdrawing it meanwhile.
+  No keep writes once a hand-off on the PR ran or runs since it started.
+  It never delays or fails the reply. After a verdict the writes follow the review, once per
   verdict; whatever fails (a refused write, an unreadable PR, a bad line)
   is a yellow notice with the reason, the review still posted. A session
   that can't write (as of a cutoff, viewing as someone else) shows no Next

@@ -1867,6 +1867,15 @@ async function call(io) {
 				}
 				print({ data: { repository: { nameWithOwner: key } } });
 			}
+			// A comment keep's check for withdrawals (gh.ts fetchRequestRemovals):
+			// the request events a Home node or a review PR has, the removals'
+			// last 10.
+			if (/^query RequestRemovals\(/.test(f.query ?? "")) {
+				const node = homeNodeOf(f.owner, f.name, f.number);
+				const all = node ? node.attentionRequests.nodes : (s.prs[f.number]?.graphql?.attentionRequests ?? []);
+				const nodes = all.filter((e) => e.__typename === "ReviewRequestRemovedEvent").slice(-10);
+				print({ data: { repository: { pullRequest: { timelineItems: { nodes } } } } });
+			}
 			const homeList = (f.query ?? "").includes("open: pullRequests(states: OPEN");
 			const homeDetails = /\br\d+: repository\(owner: "/.test(f.query ?? "");
 			if (homeList || homeDetails) {

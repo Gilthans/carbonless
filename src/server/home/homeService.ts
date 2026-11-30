@@ -221,6 +221,16 @@ export class HomeService {
 	 * compaction.
 	 */
 	readonly #agentMemo = new Map<string, Known>();
+	/**
+	 * The memo's lifetime (Home's refresh period, at least FRESH_MS), as of
+	 * the last config read (knownAttention can't wait for one).
+	 */
+	#memoTtl = FRESH_MS;
+	/** Notes `config`'s refresh period as the memo's lifetime; returns it. */
+	#noteTtl(config: { refresh: { minutes: number } }): number {
+		this.#memoTtl = Math.max(FRESH_MS, config.refresh.minutes * 60_000);
+		return this.#memoTtl;
+	}
 	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
 	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
 
@@ -373,6 +383,7 @@ export class HomeService {
 	): Promise<RepoHome> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const { config } = await this.#config.read();
+		this.#noteTtl(config);
 		const repos = viewReposOf(config);
 		this.#inView = new Set(repos);
 		// Picks never saved don't stay for the process's life.
@@ -627,6 +638,7 @@ export class HomeService {
 
 	async #homeView(viewer: Person, viewerError: string | null) {
 		const { config, problems } = await this.#config.read();
+		this.#noteTtl(config);
 		const repos = viewReposOf(config);
 		this.#inView = new Set(repos);
 		return {
@@ -753,10 +765,12 @@ export class HomeService {
 	}
 
 	/**
-	 * One PR's attention set from facts read within DETAILS_MAX_AGE_MS
-	 * (Home's, what attentionOf answers without reading; else the agent
-	 * memo's, where attentionOf's reads of a PR Home doesn't hold go),
-	 * else null. Never reads GitHub (keepAfterComment's check after a reply).
+	 * One PR's attention set from cached facts, else null: Home's, read
+	 * within DETAILS_MAX_AGE_MS (what attentionOf answers without reading);
+	 * else the agent memo's (where attentionOf's reads of a PR Home doesn't
+	 * hold go), within the memo's lifetime (the refresh period as of the
+	 * last config read, at least FRESH_MS). Never reads GitHub
+	 * (keepAfterComment's check after a reply).
 	 */
 	knownAttention(
 		owner: string,
@@ -764,14 +778,16 @@ export class HomeService {
 		number: number,
 	): PrAttention | null {
 		const now = this.#now();
-		const fresh = (k: { readAt: number } | undefined) =>
-			k !== undefined && now - k.readAt < DETAILS_MAX_AGE_MS;
 		const known = this.#repos
 			.get(`${owner}/${repo}`.toLowerCase())
 			?.facts.get(number);
-		if (known && fresh(known)) return foldAttention(known.facts);
+		if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
+			return foldAttention(known.facts);
+		}
 		const memo = this.#agentMemo.get(prSlug({ owner, repo, number }));
-		return memo && fresh(memo) ? foldAttention(memo.facts) : null;
+		return memo && now - memo.readAt < this.#memoTtl
+			? foldAttention(memo.facts)
+			: null;
 	}
 
 	/**
@@ -798,7 +814,7 @@ export class HomeService {
 			.read()
 			.then((r) => r.config)
 			.catch(() => null);
-		const ttl = Math.max(FRESH_MS, (config?.refresh.minutes ?? 0) * 60_000);
+		const ttl = config ? this.#noteTtl(config) : FRESH_MS;
 		const now = this.#now();
 		for (const [slug, m] of this.#agentMemo) {
 			if (now - m.readAt >= ttl) this.#agentMemo.delete(slug);

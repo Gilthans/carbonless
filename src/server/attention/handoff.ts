@@ -5,6 +5,7 @@ import {
 } from "../../shared/attention.js";
 import {
 	fetchPullRequests,
+	fetchRequestRemovals,
 	type PrRef,
 	removeRequestedReviewers,
 	requestReviewers,
@@ -195,6 +196,22 @@ export async function keepsSettled(): Promise<void> {
 	}
 }
 
+/**
+ * Hand-offs by PR (prKey): `gen` counts their starts and ends, `running`
+ * those under way. A keep writes only if neither moved since it started,
+ * so a keep that began while a hand-off ran never undoes it. Entries stay
+ * (one per PR handed off), so a generation never comes round again.
+ */
+const handoffs = new Map<string, { gen: number; running: number }>();
+const handoffOf = (key: string) => {
+	let h = handoffs.get(key);
+	if (!h) {
+		h = { gen: 0, running: 0 };
+		handoffs.set(key, h);
+	}
+	return h;
+};
+
 /** Stops the keeps of `ref`'s PR: a later hand-off there has the last word. */
 function stopKeeps(ref: PrRef): void {
 	for (const k of keeps.get(prKey(ref)) ?? []) k.stop();
@@ -212,13 +229,34 @@ export const keepWaits = {
 };
 
 /**
+ * Whether GitHub records a withdrawal of `viewer`'s request by someone
+ * else at or after `since` (ms; GitHub's times are whole seconds). The
+ * viewer's own withdrawals are carbonless's hand-offs (`handoffs` covers
+ * them); an unknown actor counts as someone else.
+ */
+async function withdrawnSince(
+	ref: PrRef,
+	viewer: string,
+	since: number,
+): Promise<boolean> {
+	const from = Math.floor(since / 1000) * 1000;
+	return (await fetchRequestRemovals(ref)).some(
+		(e) =>
+			sameLogin(e.who, viewer) &&
+			!(e.by !== null && sameLogin(e.by, viewer)) &&
+			Date.parse(e.at) >= from,
+	);
+}
+
+/**
  * Keeps `viewer`'s own review request after they commented: GitHub drops
  * a requested reviewer's request seconds after any comment of theirs, and
  * re-requesting while it's still pending records nothing. So it reads
  * `pulls/<n>` until the request is gone (up to `polls` reads, `everyMs`
  * apart), then requests it once; a request GitHub never drops is never
  * re-sent. It writes nothing once the PR is closed or merged, nor once a
- * later hand-off on the PR (stopKeeps) or the server closing stopped it.
+ * later hand-off on the PR (stopKeeps; or one that ran or still runs
+ * since it started: `handoffs`) or the server closing stopped it.
  * Never throws: a failure is logged (it runs after the answer).
  */
 export function keepRequest(
@@ -228,10 +266,24 @@ export function keepRequest(
 		polls?: number;
 		everyMs?: number;
 		deps?: Pick<HandoffDeps, "refreshPr">;
+		/**
+		 * After a reply or a new thread (keepAfterComment), whose only word
+		 * that the viewer is asked is Home's cache: requests only after one
+		 * of its own reads listed the viewer and a later one doesn't (none
+		 * listing them at first: nothing written), and not when GitHub
+		 * records a withdrawal of the viewer by someone else since it
+		 * started (GitHub's own drop records none).
+		 */
+		afterComment?: boolean;
 	} = {},
 ): Promise<void> {
 	const polls = opts.polls ?? 10;
 	const everyMs = opts.everyMs ?? 1000;
+	const key = prKey(ref);
+	const startedAt = Date.now();
+	const handoff = handoffOf(key);
+	const startGen = handoff.gen;
+	const handedOff = () => handoff.gen !== startGen || handoff.running > 0;
 	let wake = () => {};
 	const woken = new Promise<void>((r) => {
 		wake = r;
@@ -246,12 +298,21 @@ export function keepRequest(
 	};
 	const run = async () => {
 		try {
+			// The verdict's keep follows its hand-off's own fresh read.
+			let seen = opts.afterComment !== true;
 			for (let i = 0; i < polls; i++) {
 				if (i > 0) await Promise.race([keepWaits.sleep(everyMs), woken]);
 				if (keep.stopped) return;
 				const pr = await fetchPullRequests(ref);
 				if (keep.stopped || !pr.open) return;
-				if (has(pr.users, viewer)) continue;
+				if (has(pr.users, viewer)) {
+					seen = true;
+					continue;
+				}
+				if (!seen) return;
+				if (opts.afterComment && (await withdrawnSince(ref, viewer, startedAt)))
+					return;
+				if (keep.stopped || handedOff()) return;
 				await requestReviewers(ref, [viewer], []);
 				await opts.deps
 					?.refreshPr(ref.owner, ref.repo, ref.number)
@@ -264,7 +325,6 @@ export function keepRequest(
 			);
 		}
 	};
-	const key = prKey(ref);
 	const set = keeps.get(key) ?? new Set<Keep>();
 	keeps.set(key, set);
 	set.add(keep);
@@ -317,9 +377,10 @@ export function requestHolder(
  * After the viewer's reply or new thread posted (threadWrites.ts,
  * newThreads.ts): GitHub drops a requested reviewer's request seconds
  * after any comment of theirs, so when Home's cached set has the viewer
- * holding it as a reviewer with a request, it is kept (keepRequest) in
- * the background. Without cached facts nothing happens: GitHub is never
- * read just for this. Never waits, never throws.
+ * holding it as a reviewer with a request, it is kept (keepRequest,
+ * `afterComment`: only once its own reads saw GitHub drop it, never over a
+ * withdrawal) in the background. Without cached facts nothing happens:
+ * GitHub is never read just for this. Never waits, never throws.
  */
 export function keepAfterComment(
 	deps: KeepDeps | undefined,
@@ -336,7 +397,7 @@ export function keepAfterComment(
 		return;
 	}
 	if (login === null) return;
-	void keepRequest(ref, login, { ...opts, deps });
+	void keepRequest(ref, login, { ...opts, deps, afterComment: true });
 }
 
 /**
@@ -350,9 +411,27 @@ async function handOff(
 	line: { viewer: string; next: string[]; removed: string[] },
 	afterReview: boolean,
 ): Promise<{ failed: string | null; keep: string | null }> {
-	// This hand-off is the viewer's latest word on the PR: an earlier keep
-	// must not undo it.
+	// This hand-off is the viewer's latest word on the PR: no keep started
+	// before it ends may undo it (keepRequest checks `handoffs`).
 	stopKeeps(ref);
+	const h = handoffOf(prKey(ref));
+	h.gen++;
+	h.running++;
+	try {
+		return await handOffNow(deps, ref, line, afterReview);
+	} finally {
+		h.gen++;
+		h.running--;
+		stopKeeps(ref);
+	}
+}
+
+async function handOffNow(
+	deps: HandoffDeps | undefined,
+	ref: PrRef,
+	line: { viewer: string; next: string[]; removed: string[] },
+	afterReview: boolean,
+): Promise<{ failed: string | null; keep: string | null }> {
 	let pr: Awaited<ReturnType<typeof fetchPullRequests>>;
 	try {
 		pr = await fetchPullRequests(ref);

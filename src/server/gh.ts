@@ -2590,6 +2590,48 @@ export async function fetchPullRequests(ref: PrRef): Promise<{
 	};
 }
 
+const REQUEST_REMOVALS_QUERY =
+	"query RequestRemovals($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(last: 10, itemTypes: [REVIEW_REQUEST_REMOVED_EVENT]) { nodes { ... on ReviewRequestRemovedEvent { createdAt actor { login } requestedReviewer { ... on User { login } ... on Mannequin { login } } } } } } } }";
+
+/**
+ * PR `ref`'s last 10 withdrawn review requests of users (GraphQL
+ * `REVIEW_REQUEST_REMOVED_EVENT`s), oldest first: whose request, who
+ * withdrew it (null: unknown), when. Teams' are left out.
+ */
+export async function fetchRequestRemovals(
+	ref: PrRef,
+): Promise<{ who: string; by: string | null; at: string }[]> {
+	const out = rec(
+		safeJson(
+			await runGh(
+				[
+					"api",
+					"graphql",
+					"-f",
+					`query=${REQUEST_REMOVALS_QUERY}`,
+					"-f",
+					`owner=${ref.owner}`,
+					"-f",
+					`name=${ref.repo}`,
+					"-F",
+					`number=${ref.number}`,
+				],
+				{ what: "the PR's withdrawn review requests" },
+			),
+		),
+	);
+	const nodes = rec(
+		rec(rec(rec(rec(out.data).repository).pullRequest).timelineItems),
+	).nodes;
+	const str = (v: unknown) => (typeof v === "string" ? v : "");
+	return (Array.isArray(nodes) ? nodes : []).flatMap((n) => {
+		const who = str(rec(rec(n).requestedReviewer).login);
+		const at = str(rec(n).createdAt);
+		if (!who || !at) return [];
+		return [{ who, by: str(rec(rec(n).actor).login) || null, at }];
+	});
+}
+
 /** `org/slug` teams as REST's `team_reviewers` takes them: the slug alone. */
 const teamSlugs = (teams: string[]) =>
 	teams.map((t) => t.slice(t.indexOf("/") + 1));
