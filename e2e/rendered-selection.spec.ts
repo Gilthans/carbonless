@@ -74,6 +74,9 @@ async function expandRendered(page: Page, path = DOC) {
 	await expect(expand.or(md).first()).toBeVisible(GIT_WAIT);
 	if (await expand.isVisible()) await expand.click();
 	await expect(md).toBeVisible(GIT_WAIT);
+	// Unchanged blocks folded: open, so their text can be selected.
+	const folds = section.getByTestId("md-fold");
+	while ((await folds.count()) > 0) await folds.first().click();
 	return section;
 }
 
@@ -117,6 +120,8 @@ async function selectRendered(
 			};
 			const [startNode, startAt] = find(from);
 			const [endNode, endAt] = find(to, startNode, startAt);
+			// On screen, as a reader's selection is: the bar goes by it.
+			startNode.parentElement?.scrollIntoView({ block: "center" });
 			(document.activeElement as HTMLElement | null)?.blur();
 			const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
 			document.dispatchEvent(
