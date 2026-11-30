@@ -326,14 +326,17 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 					</p>
 				)}
 				{entry.definition && (
-					<p data-testid="glossary-card-definition">
+					<div data-testid="glossary-card-definition">
 						<GlossaryText
 							text={entry.definition}
 							index={index}
 							self={entry.id}
 							onLink={(next) => setStack((s) => [...s, next])}
+							// The file opens where the card would cover it (beside its
+							// term, or the phone's sheet): the card goes.
+							onFile={closeGlossaryCard}
 						/>
-					</p>
+					</div>
 				)}
 				{stack.length > 1 && (
 					<button

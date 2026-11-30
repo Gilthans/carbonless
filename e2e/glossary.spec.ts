@@ -51,7 +51,7 @@ const SEED: Seed[] = [
 		term: "EnrichmentWorker",
 		synonyms: ["enricher"],
 		definition:
-			"Pulls raw Entities off the ingest queue and attaches Roles from the RoleMap. Started by `startWorkers()`.",
+			"Pulls raw **Entities** off the ingest queue and attaches Roles from the RoleMap. Started by `startWorkers()`.",
 	},
 	{ term: "Entity", synonyms: [], definition: "One customer record." },
 	{ term: "Role", synonyms: [], definition: "A permission bundle." },
@@ -781,7 +781,8 @@ test.describe("the agent's entries", () => {
 			token,
 			term: "IngestQueue",
 			synonyms: ["ingest queue"],
-			definition: "Where raw Entities wait.",
+			definition:
+				"Where raw **Entities** wait:\n\n- one per tenant\n- never empty",
 		})) as unknown as GlossaryEntry;
 		expect(defined.by).toBe("ai");
 		// The next status poll carries the new glossaryRev: read again.
@@ -792,6 +793,13 @@ test.describe("the agent's entries", () => {
 		else await queue.click();
 		const sparkle = { name: "Written by your agent" };
 		await expect(card(page).getByRole("img", sparkle)).toBeVisible();
+		// Its Markdown renders (CAR-357): bold and a list.
+		const definition = card(page).getByTestId("glossary-card-definition");
+		await expect(definition.locator("strong")).toHaveText("Entities");
+		await expect(definition.getByRole("listitem")).toHaveText([
+			"one per tenant",
+			"never empty",
+		]);
 		// Delete, then Undo: back as it was, still the agent's.
 		await card(page).getByRole("button", { name: "Open in glossary" }).click();
 		await glossary(page).getByRole("button", { name: "Delete" }).click();
@@ -1022,4 +1030,123 @@ test("rendered Markdown in the since view underlines too", async ({
 	await expect(
 		added.locator(".md-content [data-glossary]").first(),
 	).toHaveAttribute("data-glossary", ids.Entity as string);
+});
+
+/*
+ * Markdown definitions with links to the PR's files (CAR-357,
+ * docs/superpowers/specs/2026-11-30-glossary-markdown-design.md).
+ */
+
+const ROLES = "src/enrich/roles.ts";
+const linkFixture: PrOptions = {
+	base: { ...fixture.base, [ROLES]: "export const none = 0;\n" },
+	files: [
+		{
+			message: "Enrichment worker and roles",
+			files: {
+				[WORKER]: `${[...BASE, ...ADDED].join("\n")}\n`,
+				[ROLES]: `${[
+					"export const none = 0;",
+					...Array.from({ length: 60 }, (_, i) => `export const r${i} = ${i};`),
+				].join("\n")}\n`,
+			},
+		},
+	],
+};
+
+test("a file link in a definition opens that file at its line; the card (a phone's sheet) closes", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(linkFixture);
+	const s = await startCrb();
+	await define(s.url, {
+		term: "EnrichmentWorker",
+		synonyms: [],
+		definition: `Defined in \`${ROLES}:50\`, beside ${WORKER}.`,
+	});
+	await define(s.url, { term: "Role", synonyms: [], definition: "R." });
+	const section = await openWorker(page, s.url);
+	const worker = term(section, LINE(1), "EnrichmentWorker");
+	if (isMobile) await worker.tap();
+	else await worker.click();
+	const definition = card(page).getByTestId("glossary-card-definition");
+	const link = definition.getByRole("link", { name: `${ROLES}:50` });
+	await expect(link).toHaveAttribute("data-testid", "glossary-file-link");
+	await expect(link.locator("code")).toHaveText(`${ROLES}:50`);
+	// A bare path of the PR links too; Role in a path never links its entry.
+	await expect(definition.getByRole("link", { name: WORKER })).toBeVisible();
+	await expect(definition.locator("[data-glossary-link]")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+	if (isMobile) await link.tap();
+	else await link.click();
+	await expect(card(page)).toHaveCount(0);
+	await expect(page).toHaveURL(/\/files\?/);
+	const url = new URL(page.url());
+	expect(url.searchParams.get("path")).toBe(ROLES);
+	expect(url.searchParams.get("line")).toBe("50");
+	await expect(row(fileSection(page, ROLES), 50)).toBeInViewport();
+});
+
+test("in the since view a definition's file link keeps the since comparison", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	const section = await openWorker(page, s.url);
+	await marksReady(page, section);
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	const n = await boxes.count();
+	for (let i = 0; i < n; i++) await boxes.nth(i).click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	p.moveHead({
+		message: "rework",
+		files: {
+			[WORKER]: `${[...BASE, ...ADDED.slice(0, 7), "  stop(e: Entity) {}", "}"].join("\n")}\n`,
+		},
+	});
+	// The added line, 0-based 7 in ADDED's place.
+	const stopLine = LINE(7);
+	await define(s.url, {
+		term: "Entity",
+		synonyms: [],
+		definition: `Stopped at \`${WORKER}:${stopLine}\`.`,
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const head = new URL(page.url()).searchParams.get("head");
+	const since = await expanded(fileSection(page, WORKER), GIT_WAIT);
+	const entity = row(since, stopLine)
+		.locator('[data-code-cell][data-side="RIGHT"] [data-glossary]')
+		.filter({ hasText: "Entity" });
+	await expect(entity).toBeVisible(GIT_WAIT);
+	if (isMobile) await entity.tap();
+	else await entity.click();
+	const link = card(page).getByRole("link", {
+		name: `${WORKER}:${stopLine}`,
+	});
+	if (isMobile) await link.tap();
+	else await link.click();
+	await expect(card(page)).toHaveCount(0);
+	await expect(page).toHaveURL(new RegExp(`line=${stopLine}`));
+	// The comparison stays: the head viewed, the since view's rows.
+	await expect(page).toHaveURL(new RegExp(`head=${head}`));
+	await expect(row(fileSection(page, WORKER), stopLine)).toBeInViewport();
 });

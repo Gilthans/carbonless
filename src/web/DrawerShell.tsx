@@ -15,7 +15,7 @@ import {
 import { NOT_PHONE, useMedia } from "./useMedia";
 
 /** From here up the drawer pushes the page narrower; below, it overlays (a phone: full screen). */
-const DRAWER_PUSH = "(min-width: 1024px)";
+export const DRAWER_PUSH = "(min-width: 1024px)";
 /** The drawer's width beside the page (desktop). */
 export const DRAWER_WIDTH = "clamp(360px, 40vw, 480px)";
 
