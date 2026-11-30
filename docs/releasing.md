@@ -472,6 +472,77 @@ checks them from git alone (CAR-242).
   `release-notes/*.json` strictly (biome skips them) and checks each is
   named for its version, so a bad hand edit fails its PR, not the next RC.
 
+### Extension releases
+
+The Chrome extension (`extension/`, CAR-370; spec:
+`docs/superpowers/specs/2026-11-30-chrome-extension-design.md`) has its
+own version (`extension/package.json`), notes, changelog and tags
+(`extension-vA.B.C`), apart from crb's (`scripts/release-extension.ts`).
+
+- **Its notes** use the same Linear comments, PR descriptions and text
+  rules, with a target first in the parentheses:
+  `Release note (extension): <text>` (the kind from the labels),
+  `Release note (extension, new|improved|fixed): <text>`, or
+  `Release note (extension): none (<why>)`. `(extension, none)` and
+  `(new, extension)` are refused. crb's and the extension's lines may share
+  one comment or sit in separate ones: each target reads its newest
+  comment with a line for it (a broken line counts for both). `pnpm
+  release note CAR-N --extension "<text>" [--kind k]` or `--extension
+  --none "<why>"` posts one.
+- **Which decisions a PR needs**, by its files (`notesNeeded`; the
+  release-note check and merge-ok): crb's when it changes anything outside
+  `extension/`; the extension's when it changes `extension/` other than
+  `extension/e2e/`, `*.test.ts(x)`, `extension/release-notes/` and
+  `extension/CHANGELOG.md`; both when both. A PR of only the extension's
+  tests or release files needs the extension's (a none). The shared
+  constants module (`src/shared/extension.ts`) counts as crb's: add the
+  extension's line too when its change reaches the extension. An
+  `extension: A.B.C` PR on its own `extension/A.B.C` branch changing only
+  `extension/package.json`, `extension/CHANGELOG.md` and
+  `extension/release-notes/` needs none, like `next:`.
+- **In crb's releases** an extension-only change (every merge is in an
+  RC's range) is listed in crb's notes file as none, `extension only`,
+  when its ticket or PR has an extension decision and no crb one, so
+  promote's coverage holds and crb's notes show nothing for it.
+- **Releasing a version** (an agent, on the owner's word): `pnpm release
+  extension <patch|minor|major>` bumps master's extension version, which
+  must already be tagged (released), collects the extension notes of the
+  PRs since the newest `extension-v*` tag that changed the extension (as
+  crb's are collected; it refuses while any lacks a decision, or with no
+  changes), and opens **"extension: A.B.C"** on `extension/A.B.C`: the
+  version, `extension/release-notes/A.B.C.json` and a `## A.B.C` section
+  on top of `extension/CHANGELOG.md` (escaped as crb's changelog). Merging
+  it approves the notes' wording.
+- **The store upload** (`.github/workflows/extension-release.yml`, workflow
+  "Extension release"): on CI's success for a push to master (every job
+  guards it, checks out CI's commit, and only master's tip goes on, as
+  `release.yml`'s RC). `ci:extension-plan` skips a tagged version (and a
+  commit without `extension/`); an untagged one needs its notes file, a
+  version after every extension tag (never reused) and `EXTENSION_ID` in
+  `src/shared/extension.ts` (the store item). `build` runs `pnpm
+  build:extension` (expects `extension/carbonless-extension-A.B.C.zip`,
+  the store build: no manifest `key`), checks the zip's manifest
+  (`ci:extension-zip`: Manifest V3, that version, exactly
+  `activeTab`, `contextMenus`, `declarativeContent`, `storage`, no host
+  permissions, no `key`) and writes the release's text
+  (`ci:extension-notes`). `submit`, in the environment `chrome-web-store`
+  (master only; Setup, step 13), runs `scripts/cws-upload.mjs` (no
+  dependencies, no install, node only; the Chrome Web Store API v1.1: an
+  access token from the refresh token, the upload, then publish, which
+  submits it for Google's review). Without the secrets it warns and stops:
+  no tag. `tag` (git and gh, the only write) tags `extension-vA.B.C` and
+  makes its GitHub release (the notes, the zip; not marked latest). The
+  tag means "submitted": the review (about a day) isn't waited for; a
+  rejected version is fixed in a PR and released as the next version.
+  Agents never create the tag by hand.
+- **Where the notes reach users:** crb's Global settings ("what's new"
+  after an update; crb's build bundles `extension/release-notes/`), the
+  GitHub release, and `extension/CHANGELOG.md`, which the store listing
+  links to (the store's API can't edit the listing).
+- **CI checks the committed files:** every `extension/release-notes/*.json`
+  parses strictly and is named for its version
+  (`scripts/release-extension.test.ts`).
+
 ### The version in a build, without a dirty tree
 
 The workflows set the version only in the runner's checkout
@@ -1031,6 +1102,24 @@ machine.
     branch (they are master's), so requiring them there would block every
     hotfix PR; promote checks the notes instead. The `npm` environment
     stays `master` only (step 2).
+13. **The Chrome Web Store** (CAR-370, "Extension releases"), before the
+    first store upload: a developer account; create the item by hand with
+    the store zip of the extension's first version (the `extension`
+    artifact of an Extension release run, or `pnpm build:extension`) and
+    the `key.pem` the builder handed over, so the store adopts the ID crb
+    knows (`EXTENSION_ID`); listing text, screenshots, icon, privacy
+    answers (no data collected), and a link to `extension/CHANGELOG.md`.
+    Since that version is now on the store, tag it yourself (agents never
+    create tags): `git tag extension-v0.1.0 <its commit> && git push origin
+    extension-v0.1.0`; the workflow would otherwise upload it again. Then
+    an OAuth client (Google Cloud, Chrome Web Store API enabled) and a
+    refresh token for it, and Settings → Environments → New environment
+    **`chrome-web-store`**: Deployment branches and tags → Selected →
+    `master`; secrets `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`,
+    `CWS_REFRESH_TOKEN`. Check the environment's page shows the branch
+    rule (as step 2). Until all of this, each run warns "the Chrome Web
+    Store isn't set up" and tags nothing. Optionally add the workflow's
+    jobs to a ruleset; they aren't PR checks.
 
 From then on a release is: `pnpm release promote` (CI stages it), then
 `pnpm release publish` (the owner approves it with the OTP). Promoting the

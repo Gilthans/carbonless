@@ -1,0 +1,12 @@
+export function cwsUpload(opts: {
+	clientId: string;
+	clientSecret: string;
+	refreshToken: string;
+	item: string;
+	zip: Uint8Array | string;
+	fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+	sleep?: (ms: number) => Promise<void>;
+	log?: (line: string) => void;
+	polls?: number;
+	pollMs?: number;
+}): Promise<void>;

@@ -28,7 +28,9 @@ import {
 	coverage,
 	decodeNotesInput,
 	descriptionsNote,
+	EXTENSION_ONLY,
 	encodeNotesInput,
+	extensionNoteFile,
 	finishNotes,
 	formatNotesFile,
 	kindFromLabels,
@@ -43,6 +45,7 @@ import {
 	NOTE_WORKFLOW_NAME,
 	notesCheck,
 	notesFromInput,
+	notesNeeded,
 	parseNoteLine,
 	postNote,
 	prBodiesIo,
@@ -2138,9 +2141,9 @@ describe("merge-ok's note check", () => {
 		(...names: string[]) =>
 		async () =>
 			names;
-	const noFiles = async (): Promise<string[]> => {
-		throw new Error("no files asked here");
-	};
+	// crb's code only: a crb decision, no extension one (CAR-370 reads every
+	// PR's files to tell).
+	const noFiles = async (): Promise<string[]> => ["src/server/app.ts"];
 
 	it("passes a ticket with a note or an explicit none", async () => {
 		expect(
@@ -2557,9 +2560,8 @@ describe("the release-note check (CAR-211): the ticket's note, else the PR's des
 		tried: TRIED,
 	});
 	const noKey = () => ({ linear: null, tried: TRIED });
-	const noFiles = async (): Promise<string[]> => {
-		throw new Error("no files asked here");
-	};
+	// crb's code only (CAR-370 reads every PR's files).
+	const noFiles = async (): Promise<string[]> => ["src/server/app.ts"];
 	const empty = {
 		comments: [{ body: "LGTM", updatedAt: "2026-11-15T00:00:00Z" }],
 	};
@@ -3285,5 +3287,473 @@ describe("ci:pr-note, as the workflow runs it (CAR-211)", () => {
 
 	it("keeps a PR's text to one printable annotation line", () => {
 		expect(workflowText("a%b\r\n::warning::x")).toBe("a%25b%0D%0A::warning::x");
+	});
+});
+
+describe("the extension's notes (CAR-370)", () => {
+	it("reads the extension's forms, target first; crb's lines carry no target", () => {
+		expect(parseNoteLine("Release note (extension): Opens the PR.")).toEqual({
+			kind: null,
+			text: "Opens the PR.",
+			target: "extension",
+		});
+		expect(
+			parseNoteLine("Release note (extension, new): Opens the PR."),
+		).toEqual({ kind: "new", text: "Opens the PR.", target: "extension" });
+		expect(
+			parseNoteLine("release note ( Extension ,Fixed ): Lights up."),
+		).toEqual({ kind: "fixed", text: "Lights up.", target: "extension" });
+		expect(parseNoteLine("Release note (extension): none (tests)")).toEqual({
+			none: "tests",
+			target: "extension",
+		});
+		expect(parseNoteLine("Release note (new): Threads tab.")).toEqual({
+			kind: "new",
+			text: "Threads tab.",
+		});
+	});
+
+	it("refuses (extension, none), the target after the kind, two kinds, and the same text rules", () => {
+		for (const [line, error] of [
+			["Release note (extension, none): x", /none goes after the colon/],
+			["Release note (new, extension): X.", /extension comes first/],
+			["Release note (new, fixed): X.", /one kind/],
+			["Release note (extension, huge): X.", /not huge/],
+			["Release note (extension, new, fixed): X.", /isn't "Release note/],
+			["Release note (extension, new): none (x)", /none takes no kind/],
+			["Release note (extension): none", /none needs a reason/],
+			["Release note (extension): fixes CAR-12.", /lowercase.*names a ticket/],
+			["Release note (extension, new): A <b>bold</b> claim.", /has HTML/],
+		] as const) {
+			const r = parseNoteLine(line);
+			expect("error" in r && r.error, line).toMatch(error);
+		}
+	});
+
+	it("each target reads its own lines: one comment with both, or separate comments (the newest per target wins)", () => {
+		const c = (body: string, updatedAt: string) => ({ body, updatedAt });
+		const both = [
+			c(
+				"Release note (new): Settings section.\nRelease note (extension): Opens the PR.",
+				"2026-11-30T00:00:00Z",
+			),
+		];
+		expect(ticketNote(both, ["Feature"])).toEqual({
+			status: "notes",
+			notes: [{ kind: "new", text: "Settings section." }],
+		});
+		expect(ticketNote(both, ["Feature"], "extension")).toEqual({
+			status: "notes",
+			notes: [{ kind: "new", text: "Opens the PR." }],
+		});
+		// The extension's note posted later doesn't hide crb's, nor the reverse.
+		const apart = [
+			c("Release note: none (refactor)", "2026-11-29T00:00:00Z"),
+			c("Release note (extension, fixed): Lights up.", "2026-11-30T00:00:00Z"),
+			c("Release note (extension): none (old)", "2026-11-28T00:00:00Z"),
+		];
+		expect(ticketNote(apart, [])).toEqual({ status: "none", why: "refactor" });
+		expect(ticketNote(apart, [], "extension")).toEqual({
+			status: "notes",
+			notes: [{ kind: "fixed", text: "Lights up." }],
+		});
+		// Only crb's: the extension's is missing; a kindless one names its form.
+		expect(ticketNote(apart.slice(0, 1), [], "extension")).toEqual({
+			status: "missing",
+		});
+		const kindless = ticketNote(
+			[c("Release note (extension): Lights up.", "2026-11-30T00:00:00Z")],
+			["perf"],
+			"extension",
+		);
+		expect(kindless.status === "invalid" && kindless.errors[0]).toMatch(
+			/Release note \(extension, new\|improved\|fixed\)/,
+		);
+		// A broken line counts for both: which one it meant can't be told.
+		const broken = [
+			c(
+				"Release note (new): Fine.\nRelease note (extension, huge): X.",
+				"2026-11-30T00:00:00Z",
+			),
+		];
+		expect(ticketNote(broken, []).status).toBe("invalid");
+		expect(ticketNote(broken, [], "extension").status).toBe("invalid");
+		// A description: the same per target.
+		const body =
+			"Release note (fixed): Crb side.\nRelease note (extension): none (tests)";
+		expect(prBodyNote(body)).toEqual({
+			status: "notes",
+			notes: [{ kind: "fixed", text: "Crb side." }],
+		});
+		expect(prBodyNote(body, undefined, "extension")).toEqual({
+			status: "none",
+			why: "tests",
+		});
+	});
+
+	it("which decisions a PR needs, by the files it changes", () => {
+		for (const [files, needed] of [
+			[["src/server/app.ts"], ["crb"]],
+			[[], ["crb"]],
+			[["extension/src/background.ts"], ["extension"]],
+			[["extension/package.json", "extension/manifest.json"], ["extension"]],
+			[
+				["extension/src/a.ts", "src/web/settings/X.tsx"],
+				["crb", "extension"],
+			],
+			[["src/shared/extension.ts"], ["crb"]],
+			// The extension's tests and release files: no extension note …
+			[["extension/e2e/link.spec.ts", "src/x.ts"], ["crb"]],
+			[["extension/src/a.test.ts", "src/x.ts"], ["crb"]],
+			[["extension/release-notes/0.2.0.json", "src/x.ts"], ["crb"]],
+			[["extension/CHANGELOG.md", "src/x.ts"], ["crb"]],
+			// … but a PR of only those still says something: the extension's.
+			[["extension/e2e/link.spec.ts"], ["extension"]],
+			[["extension/src/a.test.tsx"], ["extension"]],
+			// Not the extension: a lookalike folder.
+			[["extensions/x.ts"], ["crb"]],
+			[["src/extension/x.ts"], ["crb"]],
+		] as const) {
+			expect(notesNeeded(files), files.join(" ")).toEqual(needed);
+		}
+		expect(extensionNoteFile("extension/src/connect.ts")).toBe(true);
+		expect(extensionNoteFile("extension/e2e/fixtures.ts")).toBe(false);
+	});
+
+	describe("the release-note check and merge-ok", () => {
+		const pull = (title: string, body = "", ref = "car-370-x") => ({
+			number: 9,
+			title,
+			body,
+			head: { ref },
+			author_association: "OWNER",
+		});
+		const TRIED = ["$LINEAR_API_KEY"];
+		const linearWith = (issues: Record<string, RawIssue>) => () => ({
+			linear: fakeLinear(issues).linear,
+			tried: TRIED,
+		});
+		const noKey = () => ({ linear: null, tried: TRIED });
+		const never = () => {
+			throw new Error("no Linear here");
+		};
+		const files =
+			(...names: string[]) =>
+			async () =>
+				names;
+		const EXT = files("extension/src/background.ts");
+		const BOTH = files("extension/src/background.ts", "src/web/x.tsx");
+		const at = "2026-11-30T00:00:00Z";
+
+		it("an extension-only PR needs the extension's decision, not crb's", async () => {
+			expect(
+				await prNotesOk(
+					pull(
+						"Icon lights up",
+						"Release note (extension, new): Lights up.",
+						"x",
+					),
+					never,
+					EXT,
+				),
+			).toBe("#9: extension: 1 note(s) in its description");
+			await expect(
+				prNotesOk(
+					pull("Icon lights up", "Release note (new): Lights up.", "x"),
+					never,
+					EXT,
+				),
+			).rejects.toThrow(
+				/^#9 changes the extension: its description needs a "Release note \(extension, new\|improved\|fixed\): …" or "Release note \(extension\): none \(why\)" line$/,
+			);
+			// Its tests alone: the extension's none.
+			expect(
+				await prNotesOk(
+					pull("e2e", "Release note (extension): none (tests)", "x"),
+					never,
+					files("extension/e2e/link.spec.ts"),
+				),
+			).toBe("#9: extension: no note (tests) in its description");
+			// A ticket whose note is the extension's only.
+			expect(
+				await prNotesOk(
+					pull("Icon (CAR-371)"),
+					linearWith({
+						"CAR-371": {
+							labels: ["Feature"],
+							comments: [
+								{ body: "Release note (extension): Lights up.", updatedAt: at },
+							],
+						},
+					}),
+					EXT,
+				),
+			).toBe("CAR-371 (extension): 1 note(s)");
+		});
+
+		it("a PR that changes both needs both: in Linear, the description, or one of each", async () => {
+			await expect(
+				prNotesOk(
+					pull("Chrome extension (CAR-370)"),
+					linearWith({
+						"CAR-370": {
+							labels: ["Feature"],
+							comments: [
+								{ body: "Release note: Settings section.", updatedAt: at },
+							],
+						},
+					}),
+					BOTH,
+				),
+			).rejects.toThrow(
+				/^#9 can't merge without its release notes: CAR-370 has no extension Release note: pnpm release note CAR-370 --extension "<text>"/,
+			);
+			expect(
+				await prNotesOk(
+					pull(
+						"Chrome extension (CAR-370)",
+						"Release note (extension): Opens the PR you're on in crb.",
+					),
+					linearWith({
+						"CAR-370": {
+							labels: ["Feature"],
+							comments: [
+								{ body: "Release note: Settings section.", updatedAt: at },
+							],
+						},
+					}),
+					BOTH,
+				),
+			).toBe(
+				"CAR-370: 1 note(s), CAR-370 (extension): 1 note(s) in the PR's description",
+			);
+			// No Linear key: the description's lines, both.
+			const body =
+				"Fixes CAR-370\n\nRelease note (new): Settings section.\nRelease note (extension, new): Opens the PR.";
+			expect(
+				await prNotesOk(pull("Chrome extension (CAR-370)", body), noKey, BOTH),
+			).toBe(
+				"#9: 1 note(s) in its description; extension: 1 note(s) in its description (no Linear key here: CAR-370's notes unread)",
+			);
+			await expect(
+				prNotesOk(
+					pull(
+						"Chrome extension (CAR-370)",
+						"Release note (new): Settings section.",
+					),
+					noKey,
+					BOTH,
+				),
+			).rejects.toThrow(
+				/CAR-370's extension Release note can't be read here: add a "Release note \(extension, new\|improved\|fixed\): …"/,
+			);
+			// Ticket-less, both: each side's line.
+			await expect(
+				prNotesOk(
+					pull("Both", "Release note (extension): none (tests)", "x"),
+					never,
+					BOTH,
+				),
+			).rejects.toThrow(/^#9 has no ticket and no "Release note \(new/);
+			await expect(
+				prNotesOk(
+					pull(
+						"Both",
+						"Release note: none (tests)\nRelease note (extension, huge): X.",
+						"x",
+					),
+					never,
+					BOTH,
+				),
+			).rejects.toThrow(/^#9's Release note: .*not huge/);
+		});
+
+		it("crb's changes alone never ask for the extension's", async () => {
+			expect(
+				await prNotesOk(
+					pull("Docs", "Release note: none (docs)", "x"),
+					never,
+					files("docs/releasing.md", "extension/release-notes/0.2.0.json"),
+				),
+			).toBe("#9: no note (docs) in its description");
+		});
+
+		it("an extension: A.B.C PR needs none: its title, its own branch, only the extension's release files", async () => {
+			expect(
+				await prNotesOk(
+					pull("extension: 0.2.0", "", "extension/0.2.0"),
+					never,
+					files(
+						"extension/package.json",
+						"extension/CHANGELOG.md",
+						"extension/release-notes/0.2.0.json",
+					),
+				),
+			).toMatch(/no note needed/);
+			for (const [ref, changed] of [
+				["car-9-sneaky", ["extension/package.json"]],
+				["extension/0.3.0", ["extension/package.json"]],
+				["extension/0.2.0", ["extension/package.json", "extension/src/a.ts"]],
+				["extension/0.2.0", ["extension/package.json", "package.json"]],
+			] as const) {
+				await expect(
+					prNotesOk(
+						pull("extension: 0.2.0", "", ref),
+						noKey,
+						files(...changed),
+					),
+					`${ref} ${changed.join(" ")}`,
+				).rejects.toThrow(
+					/^#9( has no ticket|'s branch| changes the extension)/,
+				);
+			}
+		});
+	});
+
+	describe("collecting", () => {
+		const ghIo = (bodies: Record<number, string>) => {
+			const calls: string[] = [];
+			const io: Io = {
+				repo: "owner/repo",
+				log: () => {},
+				now: () => new Date("2026-11-30T10:00:00Z"),
+				sleep: async () => {},
+				run: async (cmd, args) => {
+					calls.push([cmd, ...args].join(" "));
+					const m = /^repos\/owner\/repo\/pulls\/(\d+)$/.exec(args[1] ?? "");
+					if (cmd === "gh" && m) {
+						return { code: 0, stdout: bodies[Number(m[1])] ?? "", stderr: "" };
+					}
+					return { code: 127, stdout: "", stderr: "unexpected" };
+				},
+			};
+			return { io, calls };
+		};
+		const pr = (number: number, title: string) => ({
+			number,
+			title,
+			tickets: titleTickets(title),
+			exempt: false,
+		});
+		const at = "2026-11-30T00:00:00Z";
+
+		it("crb's notes list an extension-only ticket or PR as none (extension only), so promote's coverage holds", async () => {
+			const { io } = ghIo({
+				41: "Release note (extension): none (tests)",
+				42: "Release note: none (refactor)",
+			});
+			const { linear } = fakeLinear({
+				"CAR-371": {
+					labels: ["Feature"],
+					comments: [
+						{ body: "Release note (extension): Lights up.", updatedAt: at },
+					],
+				},
+				"CAR-372": { comments: [{ body: "LGTM", updatedAt: at }] },
+			});
+			const range = {
+				from: "v0.5.0",
+				prs: [
+					pr(40, "Icon (CAR-371)"),
+					pr(41, "e2e"),
+					pr(42, "Refactor"),
+					pr(43, "Nothing (CAR-372)"),
+				],
+				other: [],
+			};
+			const got = await collectNotes(io, linear, "0.6.0", range, new Map());
+			expect(got.file.notes).toEqual([]);
+			expect(got.file.none).toEqual([
+				{ id: "CAR-371", prs: [40], why: EXTENSION_ONLY },
+				{ id: "#41", prs: [41], why: EXTENSION_ONLY },
+				{ id: "#42", prs: [42], why: "refactor" },
+			]);
+			expect(got.missing).toEqual([
+				expect.stringMatching(
+					/^CAR-372 \(#43\): no Release note: pnpm release note CAR-372 "<text>"/,
+				),
+			]);
+			expect(
+				coverage(range, got.file, new Map(), "0.6.0").missing.map((m) => m.id),
+			).toEqual(["CAR-372"]);
+		});
+
+		it("the extension's notes: its lines only, each description read once", async () => {
+			const { io, calls } = ghIo({
+				50: "Release note (extension, fixed): Works on /files.",
+				51: "Release note (new): Crb only.",
+			});
+			const { linear } = fakeLinear({
+				"CAR-370": {
+					labels: ["Feature"],
+					comments: [
+						{
+							body: "Release note (new): Settings.\nRelease note (extension): Opens the PR.",
+							updatedAt: at,
+						},
+					],
+				},
+			});
+			const range = {
+				from: "extension-v0.1.0",
+				prs: [pr(49, "Extension (CAR-370)"), pr(50, "Fix"), pr(51, "Other")],
+				other: [],
+			};
+			const got = await collectNotes(
+				io,
+				linear,
+				"0.2.0",
+				range,
+				new Map(),
+				"extension",
+			);
+			expect(got.file.notes).toEqual([
+				{ id: "CAR-370", kind: "new", prs: [49], text: "Opens the PR." },
+				{ id: "#50", kind: "fixed", prs: [50], text: "Works on /files." },
+			]);
+			expect(got.missing).toEqual([
+				expect.stringMatching(
+					/^#51 \(#51\): no extension Release note: add a "Release note \(extension, kind\): …"/,
+				),
+			]);
+			expect(calls.filter((c) => c.endsWith("pulls/51"))).toHaveLength(1);
+		});
+	});
+
+	it("pnpm release note --extension posts the extension's line", async () => {
+		const writes: Record<string, unknown>[] = [];
+		const { linear } = fakeLinear(
+			{ "CAR-370": { labels: ["Feature"] } },
+			writes,
+		);
+		const io: Io = {
+			repo: "owner/repo",
+			log: () => {},
+			now: () => new Date(),
+			sleep: async () => {},
+			run: async () => ({ code: 0, stdout: "[]", stderr: "" }),
+		};
+		await postNote(
+			io,
+			linear,
+			"CAR-370",
+			{ text: "Opens the PR." },
+			"extension",
+		);
+		await postNote(io, linear, "CAR-370", { none: "tests" }, "extension");
+		expect(writes.map((w) => w.body)).toEqual([
+			"Release note (extension, new): Opens the PR.",
+			"Release note (extension): none (tests)",
+		]);
+		expect(
+			ticketNote(
+				[{ body: String(writes[0]?.body), updatedAt: "2026-11-30T00:00:00Z" }],
+				[],
+				"extension",
+			),
+		).toEqual({
+			status: "notes",
+			notes: [{ kind: "new", text: "Opens the PR." }],
+		});
 	});
 });

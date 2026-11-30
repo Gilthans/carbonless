@@ -55,10 +55,20 @@ const TEAM = "CAR";
 // ---------------------------------------------------------------------------
 // The `Release note` lines (a Linear comment, or a ticket-less PR's description).
 
-/** One parsed `Release note` line. */
-export type NoteLine =
+/**
+ * Whose release a note is for: crb's (the npm package) or the Chrome
+ * extension's (CAR-370, its own version and store releases).
+ */
+export type NoteTarget = "crb" | "extension";
+
+/**
+ * One parsed `Release note` line. `target` is set only for the extension's
+ * lines (`Release note (extension…)`); without it a line is crb's.
+ */
+export type NoteLine = (
 	| { kind: NoteKind | null; text: string }
-	| { none: string };
+	| { none: string }
+) & { target?: "extension" };
 
 /** A ticket's (or PR's) decision: notes, an explicit none, nothing, or a line that breaks the rules. */
 export type NoteStatus =
@@ -68,18 +78,46 @@ export type NoteStatus =
 	| { status: "invalid"; errors: string[] };
 
 const MARKER = /^\s*release note\b/i;
-const LINE = /^\s*release note\s*(?:\(\s*([a-z]+)\s*\))?\s*:\s*(.*?)\s*$/i;
+const LINE = /^\s*release note\s*(?:\(([^)]*)\))?\s*:\s*(.*?)\s*$/i;
 
-/** Parses one `Release note…` line (`line` must start with the marker). */
+/**
+ * Parses one `Release note…` line (`line` must start with the marker). The
+ * parentheses hold a kind (`new`, `improved`, `fixed`), or for the
+ * extension's notes (CAR-370) `extension` and then, optionally, a kind:
+ * `Release note (extension, new): …`, `Release note (extension): none (why)`.
+ */
 export function parseNoteLine(line: string): NoteLine | { error: string } {
 	const m = LINE.exec(line);
-	if (!m) {
+	const words =
+		m?.[1] === undefined
+			? []
+			: m[1].split(",").map((w) => w.trim().toLowerCase());
+	if (!m || words.length > 2 || words.some((w) => !/^[a-z]+$/.test(w))) {
 		return {
-			error: `"${clip(line)}" isn't "Release note (new|improved|fixed): text" or "Release note: none (why)"`,
+			error: `"${clip(line)}" isn't "Release note (new|improved|fixed): text" or "Release note: none (why)" (the extension's: "Release note (extension, new|improved|fixed): text" or "Release note (extension): none (why)")`,
 		};
 	}
-	const kindWord = m[1]?.toLowerCase();
+	const extension = words[0] === "extension";
+	if (!extension && words.includes("extension")) {
+		return {
+			error: `"${clip(line)}": extension comes first, e.g. "Release note (extension, new): text"`,
+		};
+	}
+	if (!extension && words.length > 1) {
+		return {
+			error: `"${clip(line)}": one kind (new, improved or fixed), not ${words.join(", ")}`,
+		};
+	}
+	const kindWord = extension ? words[1] : words[0];
+	const target: { target?: "extension" } = extension
+		? { target: "extension" }
+		: {};
 	const rest = m[2] ?? "";
+	if (kindWord === "none") {
+		return {
+			error: `"${clip(line)}": none goes after the colon, e.g. "Release note (extension): none (why)"`,
+		};
+	}
 	if (/^none\b/i.test(rest)) {
 		const why = /^none\s*\((.*)\)$/i.exec(rest)?.[1]?.trim();
 		if (kindWord) return { error: `"${clip(line)}": none takes no kind` };
@@ -92,7 +130,7 @@ export function parseNoteLine(line: string): NoteLine | { error: string } {
 		if (problems.length > 0) {
 			return { error: `"${clip(line)}": the reason ${problems.join(", ")}` };
 		}
-		return { none: why };
+		return { none: why, ...target };
 	}
 	let kind: NoteKind | null = null;
 	if (kindWord !== undefined) {
@@ -107,8 +145,11 @@ export function parseNoteLine(line: string): NoteLine | { error: string } {
 	if (problems.length > 0) {
 		return { error: `"${clip(line)}": the note ${problems.join(", ")}` };
 	}
-	return { kind, text: rest };
+	return { kind, text: rest, ...target };
 }
+
+/** A line's target: the extension's when it says so, else crb's. */
+const lineTarget = (l: NoteLine): NoteTarget => l.target ?? "crb";
 
 /** Text from a PR or Linear, shortened and safe to print (no control or bidi characters). */
 const clip = (s: string) => {
@@ -133,14 +174,18 @@ export function kindFromLabels(labels: readonly string[]): NoteKind | null {
 }
 
 /**
- * The status of a set of parsed lines, kinds defaulting to `defaultKind`;
- * `noKind` says why a line without one has none to take.
+ * The status of a set of parsed lines for `target` (crb's by default),
+ * kinds defaulting to `defaultKind`; `noKind` says why a line without one
+ * has none to take. A broken line counts for every target: which one it
+ * meant can't be told.
  */
 function statusOf(
-	lines: (NoteLine | { error: string })[],
+	all: (NoteLine | { error: string })[],
 	defaultKind: NoteKind | null,
 	noKind: string,
+	target: NoteTarget = "crb",
 ): NoteStatus {
+	const lines = all.filter((l) => "error" in l || lineTarget(l) === target);
 	if (lines.length === 0) return { status: "missing" };
 	const errors: string[] = [];
 	const notes: { kind: NoteKind; text: string }[] = [];
@@ -152,7 +197,7 @@ function statusOf(
 			notes.push({ kind: (l.kind ?? defaultKind) as NoteKind, text: l.text });
 		} else {
 			errors.push(
-				`"${clip(l.text)}": no kind, and ${noKind} (write "Release note (new|improved|fixed): …")`,
+				`"${clip(l.text)}": no kind, and ${noKind} (write "Release note (${target === "crb" ? "" : "extension, "}new|improved|fixed): …")`,
 			);
 		}
 	}
@@ -204,18 +249,31 @@ export function commentNoteLines(
 
 export type LinearComment = { body: string; updatedAt: string };
 
-/** A ticket's note: its newest release-note comment (by updatedAt) wins. */
+/**
+ * A ticket's note for `target` (crb's by default): its newest release-note
+ * comment (by updatedAt) with a line for that target, or a broken line,
+ * wins; so crb's and the extension's notes may be posted in separate
+ * comments (CAR-370).
+ */
 export function ticketNote(
 	comments: readonly LinearComment[],
 	labels: readonly string[],
+	target: NoteTarget = "crb",
 ): NoteStatus {
 	const marked = comments
 		.map((c) => ({ c, lines: commentNoteLines(c.body) }))
-		.filter((x) => x.lines !== null)
+		.filter((x) =>
+			x.lines?.some((l) => "error" in l || lineTarget(l) === target),
+		)
 		.sort((a, b) => b.c.updatedAt.localeCompare(a.c.updatedAt));
 	const newest = marked[0];
 	if (!newest?.lines) return { status: "missing" };
-	return statusOf(newest.lines, kindFromLabels(labels), "its labels don't say");
+	return statusOf(
+		newest.lines,
+		kindFromLabels(labels),
+		"its labels don't say",
+		target,
+	);
 }
 
 /**
@@ -227,6 +285,7 @@ export function ticketNote(
 export function prBodyNote(
 	body: string | null | undefined,
 	ticket?: { labels: readonly string[] } | "unread",
+	target: NoteTarget = "crb",
 ): NoteStatus {
 	const lines = markedLines(body ?? "");
 	if (ticket === undefined) {
@@ -234,6 +293,7 @@ export function prBodyNote(
 			lines,
 			null,
 			"a PR without a ticket has no labels to take it from",
+			target,
 		);
 	}
 	if (ticket === "unread") {
@@ -241,12 +301,14 @@ export function prBodyNote(
 			lines,
 			null,
 			"the ticket's labels aren't read here: state the kind",
+			target,
 		);
 	}
 	return statusOf(
 		lines,
 		kindFromLabels(ticket.labels),
 		"its ticket's labels don't say",
+		target,
 	);
 }
 
@@ -279,7 +341,7 @@ export type RangePr = {
 	number: number;
 	title: string;
 	tickets: string[];
-	/** `next: X.Y.Z` (release-finish) or `notes: X.Y.Z`: no note needed. */
+	/** `next: X.Y.Z` (release-finish), `notes: X.Y.Z` or `extension: X.Y.Z`: no note needed. */
 	exempt: boolean;
 };
 
@@ -293,23 +355,75 @@ export function titleTickets(title: string): string[] {
 	return out;
 }
 
-/** A release PR's title: `next: X.Y.Z` (release-finish) or `notes: X.Y.Z`. */
-const isExemptTitle = (title: string) =>
-	/^(next|notes): \d+\.\d+\.\d+$/.test(title.trim());
+/** The Chrome extension's package (CAR-370). */
+export const EXTENSION_DIR = "extension/";
+
+/**
+ * A release PR's title: `next: X.Y.Z` (release-finish), `notes: X.Y.Z`, or
+ * `extension: X.Y.Z` (`pnpm release extension`, CAR-370).
+ */
+const RELEASE_TITLE = /^(next|notes|extension): (\d+\.\d+\.\d+)$/;
+const isExemptTitle = (title: string) => RELEASE_TITLE.test(title.trim());
+
+/** Whether a PR is a release PR by its title and what it changes (no note needed). */
+export const isReleasePr = (title: string, files: readonly string[]) =>
+	isExemptTitle(title) && releasePrFiles(title, files);
 
 /**
  * Whether a release PR's changes make it one: only package.json,
- * docs/changelog.md and release-notes/. A PR with such a title that
- * changes anything else needs a note like any other (the title alone is
- * anyone's to write).
+ * docs/changelog.md and release-notes/ (an extension release:
+ * extension/package.json, extension/CHANGELOG.md and
+ * extension/release-notes/). A PR with such a title that changes anything
+ * else needs a note like any other (the title alone is anyone's to write).
  */
-const releasePrFiles = (files: readonly string[]) =>
-	files.every(
-		(f) =>
-			f === "package.json" ||
-			f === "docs/changelog.md" ||
-			/^release-notes\/[^/]+$/.test(f),
+const releasePrFiles = (title: string, files: readonly string[]) =>
+	title.trim().startsWith("extension: ")
+		? files.every(
+				(f) =>
+					f === `${EXTENSION_DIR}package.json` ||
+					f === `${EXTENSION_DIR}CHANGELOG.md` ||
+					new RegExp(`^${EXTENSION_DIR}release-notes/[^/]+$`).test(f),
+			)
+		: files.every(
+				(f) =>
+					f === "package.json" ||
+					f === "docs/changelog.md" ||
+					/^release-notes\/[^/]+$/.test(f),
+			);
+
+/**
+ * Whether a changed file changes what the extension's users get, so its PR
+ * needs an extension note (or an extension none): anything under
+ * extension/ but its tests (extension/e2e/, *.test.ts(x)) and its release
+ * files (release-notes/, CHANGELOG.md).
+ */
+export function extensionNoteFile(file: string): boolean {
+	if (!file.startsWith(EXTENSION_DIR)) return false;
+	const rest = file.slice(EXTENSION_DIR.length);
+	return !(
+		rest.startsWith("e2e/") ||
+		rest.startsWith("release-notes/") ||
+		rest === "CHANGELOG.md" ||
+		/\.test\.tsx?$/.test(rest)
 	);
+}
+
+/**
+ * Which decisions a PR needs, by what it changes (CAR-370): crb's when it
+ * changes anything outside extension/ (or nothing GitHub listed), the
+ * extension's when it changes the extension (extensionNoteFile). A PR that
+ * changes only the extension's tests or release files needs the
+ * extension's (a none, usually), so every PR still says something.
+ */
+export function notesNeeded(files: readonly string[]): NoteTarget[] {
+	const crb =
+		files.length === 0 || files.some((f) => !f.startsWith(EXTENSION_DIR));
+	const extension = files.some(extensionNoteFile) || !crb;
+	return [
+		...(crb ? (["crb"] as const) : []),
+		...(extension ? (["extension"] as const) : []),
+	];
+}
 
 /** A first-parent subject's PR: the title and `(#N)` at its end; null when it isn't a PR. */
 export function subjectPr(subject: string): RangePr | null {
@@ -380,7 +494,10 @@ export async function releaseRange(
 				["diff", "--name-only", `${sha}^1`, sha, "--"],
 				{ cwd },
 			);
-			pr.exempt = releasePrFiles(files.split("\n").filter((f) => f !== ""));
+			pr.exempt = releasePrFiles(
+				pr.title,
+				files.split("\n").filter((f) => f !== ""),
+			);
 		}
 		prs.push(pr);
 	}
@@ -416,24 +533,26 @@ export function readNotesFile(text: string, name: string): ReleaseNotesFile {
 	return parsed.file;
 }
 
-/** Every release-notes/*.json at `ref` (git only), by version. */
+/**
+ * Every release-notes/*.json at `ref` (git only), by version; `dir` another
+ * folder of notes files (the extension's, CAR-370).
+ */
 export async function notesFilesAt(
 	io: Io,
 	ref: string,
 	cwd?: string,
+	dir = NOTES_DIR,
 ): Promise<Map<string, ReleaseNotesFile>> {
-	const r = await io.run(
-		"git",
-		["ls-tree", "--name-only", `${ref}:${NOTES_DIR}`],
-		{ cwd },
-	);
+	const r = await io.run("git", ["ls-tree", "--name-only", `${ref}:${dir}`], {
+		cwd,
+	});
 	const files = new Map<string, ReleaseNotesFile>();
 	// No such directory at that commit (before the first notes): none.
 	if (r.code !== 0) return files;
 	for (const name of r.stdout.split("\n")) {
 		const m = /^(\d+\.\d+\.\d+)\.json$/.exec(name.trim());
 		if (!m?.[1]) continue;
-		const path = notesPath(m[1]);
+		const path = `${dir}/${m[1]}.json`;
 		const file = readNotesFile(
 			await must(io, "git", ["show", `${ref}:${path}`], { cwd }),
 			path,
@@ -1041,13 +1160,24 @@ export function withChangelogSection(
 	existing: string | null,
 	version: string,
 	section: string,
+	/** The file's heading (the extension's changelog has its own, CAR-370). */
+	title = "# Changelog",
 ): string {
 	const sections = (existing ?? "")
-		.replace(/^# Changelog\s*/, "")
+		.replace(new RegExp(`^${title}\\s*`), "")
 		.split(/^(?=## )/m)
 		.map((s) => s.trim())
-		.filter((s) => s !== "" && !s.startsWith(`## ${version} (`));
-	return `# Changelog\n\n${[section.trim(), ...sections].join("\n\n")}\n`;
+		.filter((s) => {
+			const head = s.split("\n")[0] ?? "";
+			// `## X.Y.Z (date)`, or `## X.Y.Z` (an extension version, dated
+			// by its tag).
+			return (
+				s !== "" &&
+				!head.startsWith(`## ${version} (`) &&
+				head.trim() !== `## ${version}`
+			);
+		});
+	return `${title}\n\n${[section.trim(), ...sections].join("\n\n")}\n`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1216,19 +1346,27 @@ async function postComment(
 	return data.commentCreate.comment?.url ?? null;
 }
 
-const noteCommand = (id: string) =>
-	`pnpm release note ${id} "<text>" [--kind new|improved|fixed] or pnpm release note ${id} --none "<why>"`;
+const noteCommand = (id: string, target: NoteTarget = "crb") => {
+	const t = target === "crb" ? "" : " --extension";
+	return `pnpm release note ${id}${t} "<text>" [--kind new|improved|fixed] or pnpm release note ${id}${t} --none "<why>"`;
+};
 
 // ---------------------------------------------------------------------------
-// pnpm release note CAR-NNN "<text>" [--kind k] | --none "<why>"
+// pnpm release note CAR-NNN [--extension] "<text>" [--kind k] | --none "<why>"
 
-/** `pnpm release note`: validates the note and posts it as a comment on the ticket. */
+/**
+ * `pnpm release note`: validates the note and posts it as a comment on the
+ * ticket; with `target` "extension" (`--extension`, CAR-370) as the
+ * extension's note.
+ */
 export async function postNote(
 	io: Io,
 	linear: Linear,
 	id: string,
 	note: { text: string; kind?: NoteKind } | { none: string },
+	target: NoteTarget = "crb",
 ): Promise<string> {
+	const ext = target === "extension";
 	const ticket = /^CAR-[1-9]\d*$/i.test(id) ? id.toUpperCase() : null;
 	if (!ticket) {
 		throw new Error(
@@ -1240,7 +1378,7 @@ export async function postNote(
 		const problems = noneWhyProblems(note.none);
 		if (problems.length > 0)
 			throw new Error(`the reason ${problems.join(", ")}`);
-		line = `Release note: none (${note.none})`;
+		line = `Release note${ext ? " (extension)" : ""}: none (${note.none})`;
 	} else {
 		const problems = noteTextProblems(note.text);
 		if (problems.length > 0) throw new Error(`the note ${problems.join(", ")}`);
@@ -1255,7 +1393,7 @@ export async function postNote(
 				`${ticket}'s labels (${issue.labels.join(", ") || "none"}) don't say new, improved or fixed: give --kind`,
 			);
 		}
-		line = `Release note (${kind}): ${note.text}`;
+		line = `Release note (${ext ? "extension, " : ""}${kind}): ${note.text}`;
 	}
 	const url = await postComment(linear, issue.id, line);
 	io.log(`${ticket}: ${line}`);
@@ -1289,9 +1427,19 @@ export type Collected = {
 };
 
 /**
+ * Why crb's notes file lists a ticket (or PR) whose only decision is the
+ * extension's (CAR-370): an extension-only change, in crb's range as every
+ * merge is, which the merge gate let through without a crb decision.
+ */
+export const EXTENSION_ONLY = "extension only";
+
+/**
  * The notes of release `version` from Linear (tickets) and GitHub
  * (ticket-less PRs' descriptions), as release-notes/X.Y.Z.json. Reads
- * only: never writes to Linear.
+ * only: never writes to Linear. `target` "extension" (CAR-370) collects
+ * the extension's notes instead (`range` then holds the PRs that changed
+ * the extension, `files` its notes files). For crb's, a ticket or PR with
+ * no crb decision but an extension one counts as none (EXTENSION_ONLY).
  */
 export async function collectNotes(
 	io: Io,
@@ -1299,6 +1447,7 @@ export async function collectNotes(
 	version: string,
 	range: ReleaseRange,
 	files: Map<string, ReleaseNotesFile>,
+	target: NoteTarget = "crb",
 ): Promise<Collected> {
 	const notes: ReleaseNote[] = [];
 	const none: ReleaseNoneEntry[] = [];
@@ -1309,28 +1458,45 @@ export async function collectNotes(
 		(f) => compareReleaseVersions(f.version, version) < 0,
 	);
 	const inRange = new Map(range.prs.map((p) => [p.number, p]));
+	// Each description read once, whichever targets ask.
+	const bodies = new Map<number, string>();
+	const body = async (n: number) => {
+		const known = bodies.get(n);
+		if (known !== undefined) return known;
+		const text = await prBody(io, n);
+		bodies.set(n, text);
+		return text;
+	};
 	for (const [id, prs] of neededIds(range)) {
-		let status: NoteStatus;
-		if (id.startsWith("#")) {
-			status = prBodyNote(await prBody(io, prs[0] ?? 0));
-		} else {
-			const issue = await linearIssue(linear, id);
+		let issue: LinearIssue | null = null;
+		if (!id.startsWith("#")) {
+			issue = await linearIssue(linear, id);
 			if (!issue) {
 				missing.push(`${id} (${prList(prs)}): Linear has no such ticket`);
 				continue;
 			}
-			status = ticketNote(issue.comments, issue.labels);
+		}
+		const statusFor = async (t: NoteTarget): Promise<NoteStatus> => {
+			if (!issue) return prBodyNote(await body(prs[0] ?? 0), undefined, t);
+			const s = ticketNote(issue.comments, issue.labels, t);
+			if (s.status !== "missing") return s;
 			// No note in Linear: its PRs' descriptions may carry one (CAR-211,
 			// as the release-note check accepts). Linear's wins when both do.
-			if (status.status === "missing") {
-				const statuses: NoteStatus[] = [];
-				for (const n of prs) {
-					statuses.push(
-						prBodyNote(await prBody(io, n), { labels: issue.labels }),
-					);
-				}
-				status = descriptionsNote(statuses);
+			const statuses: NoteStatus[] = [];
+			for (const n of prs) {
+				statuses.push(prBodyNote(await body(n), { labels: issue.labels }, t));
 			}
+			return descriptionsNote(statuses);
+		};
+		const status = await statusFor(target);
+		if (target === "crb" && status.status === "missing") {
+			const ext = await statusFor("extension");
+			if (ext.status === "notes" || ext.status === "none") {
+				none.push({ id, prs, why: EXTENSION_ONLY });
+				continue;
+			}
+		}
+		if (issue) {
 			// Linear's PR attachments, cross-checked against the titles.
 			for (const url of issue.attachments) {
 				const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(
@@ -1346,10 +1512,14 @@ export async function collectNotes(
 			}
 		}
 		const how = id.startsWith("#")
-			? `add a "Release note (kind): …" or "Release note: none (why)" line to #${id.slice(1)}'s description`
-			: `${noteCommand(id)} (or a "Release note" line in ${prList(prs)}'s description)`;
+			? target === "crb"
+				? `add a "Release note (kind): …" or "Release note: none (why)" line to #${id.slice(1)}'s description`
+				: `add a "Release note (extension, kind): …" or "Release note (extension): none (why)" line to #${id.slice(1)}'s description`
+			: `${noteCommand(id, target)} (or a "Release note${target === "crb" ? "" : " (extension…)"}" line in ${prList(prs)}'s description)`;
 		if (status.status === "missing") {
-			missing.push(`${id} (${prList(prs)}): no Release note: ${how}`);
+			missing.push(
+				`${id} (${prList(prs)}): no ${target === "crb" ? "" : "extension "}Release note: ${how}`,
+			);
 			continue;
 		}
 		if (status.status === "invalid") {
@@ -1601,6 +1771,11 @@ export async function auditNotes(io: Io, linear: Linear): Promise<string[]> {
 			// and the release-note check take them (CAR-211).
 			s = await attachedPrsNote(io, issue);
 		}
+		// The extension's note only (CAR-370): an extension-only ticket.
+		if (s.status === "missing") {
+			const ext = ticketNote(issue.comments, issue.labels, "extension");
+			if (ext.status === "notes" || ext.status === "none") continue;
+		}
 		if (s.status === "missing") {
 			warnings.push(
 				`warning: done: ${issue.identifier} ${clip(issue.title)}: no Release note: ${noteCommand(issue.identifier)}`,
@@ -1666,17 +1841,20 @@ export async function prNotesOk(
 	};
 	const title = pull.title ?? "";
 	const branch = pull.head?.ref ?? "";
-	// A release PR: its title, its own branch (next/X.Y.Z, notes/X.Y.Z), and
-	// only release files changed.
-	const kind = /^(next|notes): (\d+\.\d+\.\d+)$/.exec(title.trim());
+	// Which decisions it needs, by what it changes (CAR-370): crb's, the
+	// extension's, or both.
+	const changed = await files();
+	// A release PR: its title, its own branch (next/X.Y.Z, notes/X.Y.Z,
+	// extension/X.Y.Z), and only release files changed.
+	const kind = RELEASE_TITLE.exec(title.trim());
 	if (
 		kind &&
-		isExemptTitle(title) &&
 		branch === `${kind[1]}/${kind[2]}` &&
-		releasePrFiles(await files())
+		releasePrFiles(title, changed)
 	) {
 		return `#${pull.number} is "${title}": no note needed`;
 	}
+	const targets = notesNeeded(changed);
 	const tickets = titleTickets(title);
 	if (tickets.length === 0 && /^car-\d+/i.test(branch)) {
 		throw new Error(
@@ -1702,23 +1880,48 @@ export async function prNotesOk(
 			);
 		}
 	}
+	/** "" for crb's decision (its messages as before CAR-370), "extension " for the extension's. */
+	const tw = (target: NoteTarget) => (target === "crb" ? "" : "extension ");
+	/** What a description line looks like, for `target`. */
+	const lineForm = (target: NoteTarget) =>
+		target === "crb"
+			? `"Release note (new|improved|fixed): …" or "Release note: none (why)"`
+			: `"Release note (extension, new|improved|fixed): …" or "Release note (extension): none (why)"`;
+	/** A log part: crb's as before, the extension's labelled. */
+	const part = (target: NoteTarget, text: string) =>
+		target === "crb" ? text : `extension: ${text}`;
 	if (tickets.length === 0) {
-		const s = prBodyNote(body);
-		if (s.status === "missing") {
-			throw new Error(
-				`#${pull.number} has no ticket and no "Release note (new|improved|fixed): …" or "Release note: none (why)" line in its description`,
+		const parts: string[] = [];
+		for (const target of targets) {
+			const s = prBodyNote(body, undefined, target);
+			if (s.status === "missing") {
+				throw new Error(
+					target === "crb"
+						? `#${pull.number} has no ticket and no ${lineForm(target)} line in its description`
+						: `#${pull.number} changes the extension: its description needs a ${lineForm(target)} line`,
+				);
+			}
+			if (s.status === "invalid") {
+				throw new Error(
+					`#${pull.number}'s ${tw(target)}Release note: ${s.errors.join("; ")}`,
+				);
+			}
+			warnLong(`#${pull.number}${target === "crb" ? "" : " (extension)"}`, s);
+			parts.push(
+				part(
+					target,
+					`${s.status === "none" ? `no note (${s.why})` : `${s.notes.length} note(s)`} in its description`,
+				),
 			);
 		}
-		if (s.status === "invalid") {
-			throw new Error(`#${pull.number}'s Release note: ${s.errors.join("; ")}`);
-		}
-		warnLong(`#${pull.number}`, s);
-		return `#${pull.number}: ${s.status === "none" ? `no note (${s.why})` : `${s.notes.length} note(s)`} in its description`;
+		return `#${pull.number}: ${parts.join("; ")}`;
 	}
 	// A ticket PR: each ticket's note in Linear, else the description's
 	// (CAR-211: "either through the PR description or through the ticket").
-	const own = (ticket: { labels: readonly string[] } | "unread") =>
-		prBodyNote(body, ticket);
+	const own = (
+		ticket: { labels: readonly string[] } | "unread",
+		target: NoteTarget,
+	) => prBodyNote(body, ticket, target);
 	if (tickets.length > MAX_PR_TICKETS) {
 		throw new Error(
 			`#${pull.number}'s title names ${tickets.length} tickets: at most ${MAX_PR_TICKETS} (split the PR, or name fewer)`,
@@ -1736,19 +1939,27 @@ export async function prNotesOk(
 		const why = trusted
 			? `no Linear key here: ${tickets.join(", ")}'s notes unread`
 			: `its author isn't the repository's (${clip(pull.author_association ?? "unknown")}): Linear isn't read for it`;
-		const s = own("unread");
-		if (s.status === "notes" || s.status === "none") {
-			warnLong(tickets.join(", "), s);
-			return `#${pull.number}: ${decided(s)} in its description (${why})`;
+		const parts: string[] = [];
+		for (const target of targets) {
+			const s = own("unread", target);
+			if (s.status === "notes" || s.status === "none") {
+				warnLong(
+					`${tickets.join(", ")}${target === "crb" ? "" : " (extension)"}`,
+					s,
+				);
+				parts.push(part(target, `${decided(s)} in its description`));
+				continue;
+			}
+			const fix = `add a ${lineForm(target)} line to the PR's description`;
+			throw new Error(
+				s.status === "invalid"
+					? `#${pull.number}'s ${tw(target)}Release note: ${s.errors.join("; ")}`
+					: trusted
+						? `${noLinearKey(tried)}; so ${tickets.join(", ")}'s ${tw(target)}Release note can't be read here: ${fix}`
+						: `#${pull.number}: ${why}, so ${tickets.join(", ")}'s ${tw(target)}Release note there doesn't count: ${fix}`,
+			);
 		}
-		const fix = `add a "Release note (new|improved|fixed): …" or "Release note: none (why)" line to the PR's description`;
-		throw new Error(
-			s.status === "invalid"
-				? `#${pull.number}'s Release note: ${s.errors.join("; ")}`
-				: trusted
-					? `${noLinearKey(tried)}; so ${tickets.join(", ")}'s Release note can't be read here: ${fix}`
-					: `#${pull.number}: ${why}, so ${tickets.join(", ")}'s Release note there doesn't count: ${fix}`,
-		);
+		return `#${pull.number}: ${parts.join("; ")} (${why})`;
 	}
 	const problems: string[] = [];
 	const found: string[] = [];
@@ -1766,28 +1977,33 @@ export async function prNotesOk(
 			problems.push(`${id}: Linear has no such ticket`);
 			continue;
 		}
-		const t = ticketNote(issue.comments, issue.labels);
-		if (t.status === "invalid") {
-			problems.push(`${id}'s Release note: ${t.errors.join("; ")}`);
-			continue;
-		}
-		if (t.status !== "missing") {
-			warnLong(id, t);
-			found.push(`${id}: ${decided(t)}`);
-			continue;
-		}
-		const d = own({ labels: issue.labels });
-		if (d.status === "invalid") {
-			problems.push(
-				`${id} has no Release note, and the description's is broken: ${d.errors.join("; ")}`,
-			);
-		} else if (d.status === "missing") {
-			problems.push(
-				`${id} has no Release note: ${noteCommand(id)}, or a "Release note" line in the PR's description`,
-			);
-		} else {
-			warnLong(id, d);
-			found.push(`${id}: ${decided(d)} in the PR's description`);
+		for (const target of targets) {
+			const label = target === "crb" ? id : `${id} (extension)`;
+			const t = ticketNote(issue.comments, issue.labels, target);
+			if (t.status === "invalid") {
+				problems.push(
+					`${id}'s ${tw(target)}Release note: ${t.errors.join("; ")}`,
+				);
+				continue;
+			}
+			if (t.status !== "missing") {
+				warnLong(label, t);
+				found.push(`${label}: ${decided(t)}`);
+				continue;
+			}
+			const d = own({ labels: issue.labels }, target);
+			if (d.status === "invalid") {
+				problems.push(
+					`${id} has no ${tw(target)}Release note, and the description's is broken: ${d.errors.join("; ")}`,
+				);
+			} else if (d.status === "missing") {
+				problems.push(
+					`${id} has no ${tw(target)}Release note: ${noteCommand(id, target)}, or a "Release note${target === "crb" ? "" : " (extension…)"}" line in the PR's description`,
+				);
+			} else {
+				warnLong(label, d);
+				found.push(`${label}: ${decided(d)} in the PR's description`);
+			}
 		}
 	}
 	if (problems.length > 0) {
