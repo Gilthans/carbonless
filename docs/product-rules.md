@@ -192,7 +192,10 @@ the word that told them apart (a key, `primary_host:`; a subject,
 line; only one kept it: `rewritten`. Generic lines, either one under 14
 letters and digits (`return err`, `return false`, `return nil, err`),
 never move on a crossing: `rewritten`. Further than three lines apart,
-two lines told apart only by a number (`toBe(200)`, `timeout = 3000`)
+only a clean swap counts: a crossing one way only, or by less, is passed
+over and the edit in place stands, since there it is as often a chain of
+edits under one subject (`"pending"`→`"active"`, then
+`"active"`→`"archived"`); a far look-alike never unplaces a thread. Two lines told apart only by a number (`toBe(200)`, `timeout = 3000`)
 are look-alikes by chance more often than swapped: each stays on its edit,
 and so does a block's header renamed (a test's title, a method's name, a
 `case` label fixed onto its body: the block stayed). Look-alikes in two

@@ -733,9 +733,10 @@ function keepsLead(own: string, other: string, mine: string): boolean {
  * its own. Both crossed by SWAP_MARGIN: the look-alike's replacement, the
  * new line it went to, and the look-alike's old line. Crossed one way
  * only, by less, with more than one look-alike, between generic lines, or
- * with only one of the two keeping what told it apart: "unknown". null:
- * nothing crossed, or both kept their key and only values swapped: it
- * stayed. A window of WIDE_SWAP_LINES each way: no whole-file work.
+ * with only one of the two keeping what told it apart: "unknown"; a far
+ * look-alike counts only when it swapped cleanly (one that didn't is
+ * passed over). null: nothing crossed, or both kept their key and only
+ * values swapped: it stayed. A window of WIDE_SWAP_LINES each way: no whole-file work.
  */
 function swappedWith(
 	hunk: MapHunk,
@@ -801,16 +802,21 @@ function swappedWith(
 		const keptTheirs =
 			keepsOwn(other, own, their, mine) || keepsLead(other, own, their);
 		if (keptMine && keptTheirs) continue;
-		if (
-			found === null &&
+		const clean =
 			!keptMine &&
 			!keptTheirs &&
 			// Generic lines (`return err`, `return nil`): too little text
 			// to say they moved.
 			Math.min(alnum(own), alnum(other)) >= SWAP_MIN_ALNUM &&
 			ahead >= SWAP_MARGIN - EPS &&
-			back >= SWAP_MARGIN - EPS
-		) {
+			back >= SWAP_MARGIN - EPS;
+		// Further apart, only a clean swap counts: a weak or one-way
+		// crossing there is as often a chain of edits under one subject
+		// (`"pending"`→`"active"`, then `"active"`→`"archived"`), so the
+		// edit in place stands and nothing far away ever unplaces a thread
+		// (the owner's call, CAR-294).
+		if (far.has(n) && !clean) continue;
+		if (found === null && clean) {
 			found = { line: p.line, other: n };
 		} else {
 			unsure = true;

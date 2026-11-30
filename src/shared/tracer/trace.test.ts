@@ -868,8 +868,10 @@ describe("tracePosition: look-alike lines swapped across a wider gap (CAR-294)",
 		expect(landing(d, 6)).toBe(2);
 	});
 
-	it("crossed by less than the margin far apart: can't tell", () => {
-		// CAR-279's near miss (0.087), five lines apart.
+	it("crossed by less than the margin far apart: no clean swap, the edits in place stand", () => {
+		// CAR-279's near miss (0.087), five lines apart. Near, it is
+		// `rewritten`; far, only a clean swap counts, and nothing else
+		// unplaces a thread (the owner's call, CAR-294).
 		const d = inPlace(
 			[
 				"- Run the full build script for the main web package now",
@@ -882,19 +884,66 @@ describe("tracePosition: look-alike lines swapped across a wider gap (CAR-294)",
 				"- Run the full build script for the main web package now twice",
 			],
 		);
-		expect(landing(d, 1)).toBe("rewritten");
-		expect(landing(d, 6)).toBe("rewritten");
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 6)).toBe(6);
 	});
 
-	it("three look-alikes rotated far apart: can't tell", () => {
+	it("three look-alikes rotated far apart: no clean swap, the edits in place stand", () => {
 		const C = "value = computeTotal(gamma)";
 		const d = inPlace(
 			[A, ...kept(4), B, ...kept(4), C],
 			[C, ...kept(4), A, ...kept(4), B],
 		);
-		expect(landing(d, 1)).toBe("rewritten");
-		expect(landing(d, 6)).toBe("rewritten");
-		expect(landing(d, 11)).toBe("rewritten");
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 6)).toBe(6);
+		expect(landing(d, 11)).toBe(11);
+	});
+
+	it("chained or one-way edits of far look-alikes under one subject stay on their edit", () => {
+		// "pending"→"active" above, "active"→"archived" below: the upper
+		// line's new text is the lower one's old text, a crossing one way.
+		const chain = inPlace(
+			[
+				'\texpect(order.status).toBe("pending")',
+				...kept(6).map((t) => `\t${t}`),
+				'\texpect(order.status).toBe("active")',
+			],
+			[
+				'\texpect(order.status).toBe("active")',
+				...kept(6).map((t) => `\t${t}`),
+				'\texpect(order.status).toBe("archived")',
+			],
+		);
+		expect(landing(chain, 1)).toBe(1);
+		expect(landing(chain, 8)).toBe(8);
+		const oneWay = inPlace(
+			[
+				'\texpect(machine.state).toEqual("waiting_for_payment")',
+				...kept(5).map((t) => `\t${t}`),
+				'\texpect(machine.state).toEqual("payment_received")',
+			],
+			[
+				'\texpect(machine.state).toEqual("payment_received")',
+				...kept(5).map((t) => `\t${t}`),
+				'\texpect(machine.state).toEqual("payment_received_and_logged")',
+			],
+		);
+		expect(landing(oneWay, 1)).toBe(1);
+		expect(landing(oneWay, 7)).toBe(7);
+		const logs = inPlace(
+			[
+				'\tlog.Info("syncing users from upstream")',
+				...kept(8).map((t) => `\t${t}`),
+				'\tlog.Info("syncing teams from upstream")',
+			],
+			[
+				'\tlog.Info("syncing teams from upstream")',
+				...kept(8).map((t) => `\t${t}`),
+				'\tlog.Info("syncing projects from upstream")',
+			],
+		);
+		expect(landing(logs, 1)).toBe(1);
+		expect(landing(logs, 10)).toBe(10);
 	});
 
 	it("a far swap never overrides a block that moved elsewhere: can't tell", () => {
@@ -1196,7 +1245,8 @@ describe("tracePosition: look-alike lines swapped across a wider gap (CAR-294)",
 		// One function of look-alike calls, every other line edited: each
 		// line's swap check reads WIDE_SWAP_LINES around it, never the
 		// whole block. Measured on the dev machine: 1.0-1.2x; a whole-block
-		// window 4.1-4.5x.
+		// window 4.1-4.5x. About 1 s of CPU; under a load average of 30 it
+		// ran 5.6-6.3 s wall, past Vitest's 5 s default, hence 30 s.
 		const traceAll = (n: number) => () => {
 			const old = ["func f() {"];
 			const now = ["func f() {"];
@@ -1214,7 +1264,7 @@ describe("tracePosition: look-alike lines swapped across a wider gap (CAR-294)",
 		const n = 30;
 		const { ratio } = bestCpuRatio(traceAll(4 * n), repeat(4, traceAll(n)));
 		expect(ratio).toBeLessThan(2);
-	});
+	}, 30_000);
 });
 
 describe("traceRange", () => {
