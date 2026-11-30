@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Coverage } from "../../shared/home.js";
 import type { Snapshot } from "../../shared/types.js";
@@ -49,8 +49,16 @@ const COVERAGE_VERSION = 1;
  * bumped whenever either changes. Unlike coverage, summaries aren't keyed
  * by the build, so they outlive an update (crb restarts on every RC):
  * a review whose refs didn't move costs no git after one (CAR-367).
+ * `started.summary.test.ts` hashes what `summary` reads (here, in
+ * events.ts, reviews.ts and fold.ts) and fails on any change until this
+ * is bumped, or the change is judged not to alter a summary. And a kept
+ * summary of a shown row is checked against a fresh fold whenever its
+ * coverage is counted (`#cover`), so a stale head never hides a moved one.
  */
-const SUMMARY_VERSION = 1;
+export const SUMMARY_VERSION = 1;
+
+/** A summary file in use is marked so at most this often (its mtime), so pruning never takes it. */
+const TOUCH_EVERY_MS = 60 * 60_000;
 
 /** Coverage and summary files not written for this long are deleted (other builds', removed clones', crashed temp files). */
 const PRUNE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
@@ -58,7 +66,8 @@ const PRUNE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
 /**
  * The key a build's coverage files carry, or null when the build's code
  * isn't named by its commit (a dev tree with changes, no git): then
- * nothing is read from disk or kept there.
+ * nothing is read from disk or kept there, coverage or summaries (its
+ * summary code may differ from what SUMMARY_VERSION names).
  */
 export function buildKey(build: BuildInfo): string | null {
 	if (build.commit === "unknown" || build.commit.endsWith("-dirty")) {
@@ -129,15 +138,24 @@ function diskEntry(value: unknown): DiskEntry | null {
 
 type Summary = Omit<StartedReview, "coverage">;
 
-/** One review's summary on disk (null: not started), valid only at these tips. */
+/**
+ * One started review's summary on disk, valid only at these tips. Reviews
+ * not started aren't kept: a restart reads them again, so a stale or
+ * forged "not started" can never hide one (they're few, and small).
+ */
 interface SummaryEntry {
 	metaTip: string;
 	progressTip: string;
-	review: Summary | null;
+	review: Summary;
 }
 
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+/** A pinned head as `crb --head` takes it (pinnedHead.ts): 7+ hex digits. */
+const PINNED = /^[0-9a-f]{7,64}$/;
+/** An owner or repo name as clone.ts accepts it. */
+const NAME = /^[A-Za-z0-9._-]+$/;
+const name = (v: unknown): v is string =>
+	typeof v === "string" && NAME.test(v) && v !== "." && v !== "..";
 
 /**
  * A summary entry as read for review `id`, or null when anything about it
@@ -149,14 +167,18 @@ function summaryEntry(id: string, value: unknown): SummaryEntry | null {
 	if (typeof metaTip !== "string" || typeof progressTip !== "string") {
 		return null;
 	}
-	if (review === null) return { metaTip, progressTip, review: null };
-	if (typeof review !== "object") return null;
+	if (typeof review !== "object" || review === null) return null;
 	const r = review as Record<string, unknown>;
 	const { owner, repo, number, head, pinnedHead, asOf, lastActedAt } = r;
-	if (r.id !== id || !text(owner) || !text(repo)) return null;
+	if (r.id !== id || !name(owner) || !name(repo)) return null;
 	if (typeof number !== "number" || !Number.isSafeInteger(number)) return null;
 	if (number <= 0 || typeof head !== "string" || !OID.test(head)) return null;
-	if (pinnedHead !== null && !text(pinnedHead)) return null;
+	if (
+		pinnedHead !== null &&
+		(typeof pinnedHead !== "string" || !PINNED.test(pinnedHead))
+	) {
+		return null;
+	}
 	// As-of reviews are never started: a summary that says one is is off.
 	if (asOf !== null || typeof lastActedAt !== "string") return null;
 	const at = Date.parse(lastActedAt);
@@ -216,6 +238,11 @@ interface Memo {
 	 * never kept on disk (read again after a restart).
 	 */
 	broken?: true;
+	/**
+	 * Its summary came from disk and no fold has confirmed it yet: the next
+	 * fold of its progress events (`#cover`) checks it.
+	 */
+	unconfirmed?: true;
 	/** The coverage for these tips, once a caller wanted it. */
 	coverage?: Coverage;
 	/**
@@ -532,7 +559,12 @@ export class StartedReviews {
 			}
 			const kept = savedAt({ id, metaTip, progressTip });
 			if (kept) {
-				const memo: Memo = { metaTip, progressTip, review: kept.review };
+				const memo: Memo = {
+					metaTip,
+					progressTip,
+					review: kept.review,
+					unconfirmed: true,
+				};
 				memos.set(id, memo);
 				if (memo.review && this.#wants(memo.review, withCoverage)) {
 					toCover.push(memo);
@@ -620,6 +652,8 @@ export class StartedReviews {
 				? await this.#store(repo).eventsOfTips(unread)
 				: new Map<string, CrbEvent[] | Error>();
 		let counted = false;
+		// A kept summary the fold contradicts (CAR-367).
+		let changed = false;
 		await Promise.all(
 			misses.map(async (memo) => {
 				const key = keyOf(memo);
@@ -634,6 +668,13 @@ export class StartedReviews {
 						return;
 					}
 					const events = memo.events;
+					if (this.#confirm(memo, events)) {
+						changed = true;
+						if (!memo.review) {
+							memo.events = undefined;
+							return;
+						}
+					}
 					counting = this.#count(repo, slug, events).finally(() =>
 						this.#counting.delete(key),
 					);
@@ -647,7 +688,32 @@ export class StartedReviews {
 				}
 			}),
 		);
+		if (changed) await this.#writeSummaries(repo, slug);
 		if (counted) await this.#writeDisk(repo, slug);
+	}
+
+	/**
+	 * Checks a summary kept on disk against `events`, the progress history
+	 * at its tip, folded by this build: what the progress half says (the
+	 * patch set's head, the last action, started at all) replaces what was
+	 * kept when they differ, so a summary made by other code can never say
+	 * a head the fold doesn't (Home's "head moved" reads it). True when it
+	 * changed. The meta half (the PR, a pinned head) comes from the
+	 * review's creation, which no build reads differently.
+	 */
+	#confirm(memo: Memo, events: CrbEvent[]): boolean {
+		if (!memo.unconfirmed || !memo.review) return false;
+		memo.unconfirmed = undefined;
+		const now = progressSummary(events);
+		const kept = memo.review;
+		if (now?.head === kept.head && now.lastActedAt === kept.lastActedAt) {
+			return false;
+		}
+		console.error(
+			`crb: the kept summary of ${kept.id} differed from its refs; read again`,
+		);
+		memo.review = now ? { ...kept, ...now } : null;
+		return true;
 	}
 
 	/**
@@ -832,6 +898,7 @@ export class StartedReviews {
 					const entry = summaryEntry(id, value);
 					if (entry) entries.set(id, entry);
 				}
+				await this.#touch(this.#summaryPath(repo, slug));
 				return entries;
 			})();
 			this.#summaries.set(key, saved);
@@ -840,10 +907,30 @@ export class StartedReviews {
 	}
 
 	/**
+	 * Marks a file in use (its mtime) when it's older than TOUCH_EVERY_MS,
+	 * so a clone whose reviews don't move keeps its file past pruning
+	 * (which goes by mtime). Best effort: a failure costs a read later.
+	 */
+	async #touch(path: string): Promise<void> {
+		try {
+			const now = this.#now();
+			if (now - (await stat(path)).mtimeMs < TOUCH_EVERY_MS) return;
+			const at = new Date(now);
+			await utimes(path, at, at);
+		} catch {
+			// Gone or not ours: read again at worst.
+		}
+	}
+
+	/**
 	 * Keeps the summaries of the clone's reviews (as the last scan holds
 	 * them, broken ones left out) on disk: one small file per clone and
 	 * slug, bounded by the reviews that exist. A failed write keeps the
-	 * memory copy.
+	 * memory copy. Two crb processes on one cache (main and a branch
+	 * instance) may overwrite each other's: every entry is checked against
+	 * the tips git lists, so that costs at most a miss. Written on the
+	 * request path, only after a git log read something fresh: one small
+	 * atomic write beside that log (and, once per server, the prune).
 	 */
 	async #writeSummaries(repo: string, slug: string): Promise<void> {
 		if (this.#buildKey === null) return;
@@ -854,7 +941,8 @@ export class StartedReviews {
 		const key = `${repo}\0${slug}`;
 		const next = new Map<string, SummaryEntry>();
 		for (const [id, memo] of this.#memos.get(key) ?? []) {
-			if (memo.broken) continue;
+			// Not started (or broken): read again after a restart (SummaryEntry).
+			if (memo.broken || !memo.review) continue;
 			next.set(id, {
 				metaTip: memo.metaTip,
 				progressTip: memo.progressTip,
@@ -910,8 +998,11 @@ function eventsOf(
 	return events;
 }
 
-/** A review's summary from its meta and progress events; null: not started. */
-function summary(
+/**
+ * A review's summary from its meta and progress events; null: not started.
+ * What it reads is pinned by SUMMARY_VERSION (and its test).
+ */
+export function summary(
 	id: string,
 	meta: CrbEvent[],
 	events: CrbEvent[],
@@ -922,11 +1013,8 @@ function summary(
 	const asOf = typeof details.asOf === "string" ? details.asOf : null;
 	// Dev mode views of the past never count as started.
 	if (asOf !== null) return null;
-	const progress = foldProgress(events);
-	if (!progress.patchset) return null;
-	let last = 0;
-	// Only what the reviewer did: never compaction's marker (CAR-13).
-	for (const e of events) if (isActivity(e) && e.ts > last) last = e.ts;
+	const progress = progressSummary(events);
+	if (!progress) return null;
 	const { owner, repo: name, number } = created.pr;
 	return {
 		owner,
@@ -934,8 +1022,23 @@ function summary(
 		number,
 		id,
 		pinnedHead: typeof details.head === "string" ? details.head : null,
-		head: progress.patchset.head,
+		head: progress.head,
 		asOf,
-		lastActedAt: new Date(last).toISOString(),
+		lastActedAt: progress.lastActedAt,
 	};
+}
+
+/**
+ * The part of a summary the reviewer's progress history makes: its patch
+ * set's head and their last action; null: not started (no patch set).
+ */
+function progressSummary(
+	events: CrbEvent[],
+): { head: string; lastActedAt: string } | null {
+	const { patchset } = foldProgress(events);
+	if (!patchset) return null;
+	let last = 0;
+	// Only what the reviewer did: never compaction's marker (CAR-13).
+	for (const e of events) if (isActivity(e) && e.ts > last) last = e.ts;
+	return { head: patchset.head, lastActedAt: new Date(last).toISOString() };
 }

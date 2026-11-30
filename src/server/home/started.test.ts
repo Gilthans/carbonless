@@ -5,6 +5,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -789,7 +790,42 @@ describe("StartedReviews", () => {
 			],
 			[
 				"not started, at tips it was",
+				() => file.write(withEntry({ ...entry, review: null })),
+			],
+			[
+				"no summary",
 				() => file.write(withEntry({ ...entry, review: undefined })),
+			],
+			[
+				"an empty owner",
+				() =>
+					file.write(
+						withEntry({ ...entry, review: { ...entry.review, owner: "" } }),
+					),
+			],
+			[
+				"a repo that isn't a name",
+				() =>
+					file.write(
+						withEntry({ ...entry, review: { ...entry.review, repo: "../x" } }),
+					),
+			],
+			[
+				"a pinned head that isn't a string",
+				() =>
+					file.write(
+						withEntry({ ...entry, review: { ...entry.review, pinnedHead: 7 } }),
+					),
+			],
+			[
+				"a pinned head that isn't a sha",
+				() =>
+					file.write(
+						withEntry({
+							...entry,
+							review: { ...entry.review, pinnedHead: "main" },
+						}),
+					),
 			],
 			[
 				"as-of",
@@ -838,12 +874,37 @@ describe("StartedReviews", () => {
 		expect((await restartScan()).logs).toEqual([]);
 	});
 
-	it("a review that isn't started is kept as such; a broken history is read again after a restart (CAR-367)", async () => {
-		// Opened, never acted on: a progress ref, no patch set.
-		await reviews.findOrCreateReview(PR, "octo");
-		expect((await restartScan()).list).toEqual([]);
-		expect((await restartScan()).logs).toEqual([]);
-		// A broken history is never kept: each restart tries it again.
+	it("a review that isn't started is never kept: each restart reads it again, so a kept 'not started' can't hide one (CAR-367)", async () => {
+		await seed(1, 2);
+		// A progress ref with no patch set: not started.
+		const id = await reviews.findOrCreateReview(PR, "octo");
+		const store = new RefStore(await ensureClone("acme", "widget"));
+		await store.appendEvent(
+			`refs/crb/reviews/${id}/reviewers/octo/progress`,
+			"crb: a mark with no patch set",
+			newEvent("cluster-state", "octo", {
+				patchset: "x",
+				cluster: "d".repeat(64),
+				path: "seed/f1.txt",
+				state: "reviewed",
+			} as never),
+			"octo",
+		);
+		const refs = [
+			`refs/crb/reviews/${id}/meta`,
+			`refs/crb/reviews/${id}/reviewers/octo/progress`,
+		];
+		const tips = [...(await store.tips(refs)).values()];
+		expect((await restartScan()).list).toHaveLength(2);
+		const again = await restartScan();
+		expect(again.list).toHaveLength(2);
+		// Its tips alone: the two started ones are kept.
+		expect(again.logs).toHaveLength(1);
+		expect([...(again.logs[0] ?? [])].sort()).toEqual([...tips].sort());
+		expect(Object.keys(summaryFile().data.reviews)).not.toContain(id);
+	});
+
+	it("a broken history is never kept: each restart reads it again (CAR-367)", async () => {
 		const repo = await ensureClone("acme", "widget");
 		const git = (args: string[], input?: string) =>
 			execFileSync("git", args, {
@@ -875,6 +936,89 @@ describe("StartedReviews", () => {
 		} finally {
 			errors.mockRestore();
 		}
+	});
+
+	it("a kept summary other code made is corrected by the fold that counts its row, with no more git (principle 2, CAR-367)", async () => {
+		await seed(1, 3);
+		const truth = await repoView(scanner());
+		const real = truth.list.find((r) => r.number === 1);
+		// The gits of an update's first repo view, with no lie on disk.
+		rmSync(join(cacheDir(), "coverage"), { recursive: true, force: true });
+		const control = await repoView(scanner());
+		const file = summaryFile();
+		const entry = file.data.reviews[real?.id as string];
+		// What another derivation might have said at the same tips: the PR's
+		// new head (hiding Home's "head moved") and another last action.
+		file.write({
+			...file.data,
+			reviews: {
+				...file.data.reviews,
+				[real?.id as string]: {
+					...entry,
+					review: {
+						...entry.review,
+						head: "e".repeat(40),
+						lastActedAt: "2001-01-01T00:00:00.000Z",
+					},
+				},
+			},
+		});
+		// An update: coverage counted again, so the rows' events are folded.
+		rmSync(join(cacheDir(), "coverage"), { recursive: true, force: true });
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const after = await repoView(scanner());
+			const row = after.list.find((r) => r.number === 1);
+			expect(row?.head).toBe(real?.head);
+			expect(row?.lastActedAt).toBe(real?.lastActedAt);
+			expect(row?.coverage).toEqual(real?.coverage);
+			// As many gits as with no lie: the check reads nothing more.
+			expect(after.count).toBe(control.count);
+		} finally {
+			errors.mockRestore();
+		}
+		// Kept corrected: a Home scan of the next restart reads the truth.
+		const next = await restartScan();
+		expect(next.logs).toEqual([]);
+		expect(next.list.find((r) => r.number === 1)?.head).toBe(real?.head);
+	});
+
+	it("a quiet clone's summary file outlives 30 days of restarts while other clones write theirs (CAR-367)", async () => {
+		await seed(1, 3);
+		const quiet = await ensureClone("acme", "widget");
+		await restartScan();
+		const dir = join(cacheDir(), "started");
+		const [mine] = readdirSync(dir);
+		const path = join(dir, mine as string);
+		const busy = await ensureRepoInit("acme", "busy");
+		execFileSync("git", ["fetch", "--quiet", quiet, "HEAD"], {
+			cwd: busy,
+			env: testGitEnv(),
+		});
+		const day = 24 * 60 * 60;
+		for (let d = 0; d < 30; d++) {
+			// A day passes for the quiet clone's file...
+			const { mtimeMs } = statSync(path);
+			const aged = mtimeMs / 1000 - day;
+			utimesSync(path, aged, aged);
+			// ...and another clone starts a review: its file is written, and
+			// the first write of a server prunes.
+			seedStartedReviews(busy, {
+				owner: "acme",
+				repo: "busy",
+				slug: "octo",
+				k: 1,
+				from: 100 + d,
+				base: snap.base,
+			});
+			gits.mockClear();
+			await scanner().list("octo", new Set());
+			const quietLogs = gits.mock.calls.filter(
+				([cwd, args]) => cwd === quiet && args.includes("log"),
+			);
+			expect(quietLogs, `day ${d + 1}`).toEqual([]);
+		}
+		expect(readdirSync(dir)).toContain(mine);
 	});
 
 	it("a build its commit doesn't name neither reads nor keeps summaries (CAR-367)", async () => {
