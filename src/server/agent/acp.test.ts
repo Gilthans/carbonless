@@ -17,6 +17,7 @@ import {
 } from "../../../test/fake-acp/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
 import { AGENT_ENV_MASK } from "../../shared/agent.js";
+import { killWindowsTree } from "../winTree.js";
 import {
 	AcpAgent,
 	type AcpSpawn,
@@ -40,6 +41,13 @@ vi.mock("node:child_process", async (original) => {
 			return actual.spawn(...args);
 		}) as typeof actual.spawn,
 	};
+});
+
+// killWindowsTree as it is, watched: a Windows stop takes the whole tree
+// through it (CAR-359), not a bare taskkill.
+vi.mock("../winTree.js", async (original) => {
+	const actual = await original<typeof import("../winTree.js")>();
+	return { ...actual, killWindowsTree: vi.fn(actual.killWindowsTree) };
 });
 
 // Real agent processes (node + the SDK): see GIT_TEST_TIMEOUTS.
@@ -492,6 +500,32 @@ describe("AcpAgent", () => {
 		expect(seen.exits).toHaveLength(1);
 		expect((await turn).stop).toBe("error");
 		releaseAcp(scenarioPath, "prompt");
+	});
+
+	it("close kills the agent's own processes too (Windows: its whole tree, with what it was starting as it went)", async () => {
+		scenario({ child: true });
+		const { agent } = await spawn();
+		const child = acpLog(logPath).find((e) => e.method === "child")?.params as {
+			pid: number;
+		};
+		const alive = (pid: number) => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		expect(alive(child.pid)).toBe(true);
+		const kills = vi.mocked(killWindowsTree);
+		kills.mockClear();
+		await agent.close();
+		await vi.waitFor(() => expect(alive(child.pid)).toBe(false));
+		if (process.platform === "win32") {
+			// taskkill, then the sweep for what the tree was starting as it
+			// went (CAR-359): never a bare taskkill /t.
+			expect(kills).toHaveBeenCalled();
+		}
 	});
 });
 

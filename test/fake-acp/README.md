@@ -15,7 +15,9 @@ a substring of the latest message (`answers`, split into `chunks`), makes
 permission requests before answering (`requests`, one `tool_call` each),
 fails `initialize` (`initializeError`: stderr, exit 1) or crashes after the
 first chunk (`crashOnPrompt`: exit 70), or closes its stdout there and
-lingers (`lingerOnPrompt`). `stderr` is written to stderr as is at start. An answer with `stop: "error"` fails the prompt
+lingers (`lingerOnPrompt`). `stderr` is written to stderr as is at start. `child` starts a
+long-lived child process at start, logged as `child` with its `pid` (a
+stopped agent's tree must go with it). An answer with `stop: "error"` fails the prompt
 with its `error` message. `hold: ["prompt"]` keeps a turn
 after its first chunk and `hold: ["initialize"]` keeps the handshake, until
 `releaseAcp(path, op)`; the fake polls the file every 20 ms, like the fake

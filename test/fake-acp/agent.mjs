@@ -2,7 +2,7 @@
 // with the SDK's agent(). It answers from the scenario JSON at
 // $CRB_FAKE_ACP (see scenario.ts) and appends every request it gets, and
 // every permission answer it is given, to $CRB_FAKE_ACP_LOG (JSONL).
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import {
@@ -43,6 +43,23 @@ log({
 		env: Object.keys(process.env).sort(),
 	},
 });
+
+if (s.child) {
+	// A tool of its own, running until killed (or the test runner is gone).
+	const owner = JSON.stringify(
+		new URL("../../scripts/owner.mjs", import.meta.url).href,
+	);
+	const c = spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); setInterval(() => {}, 1000);`,
+		],
+		{ stdio: "ignore", windowsHide: true },
+	);
+	log({ method: "child", params: { pid: c.pid } });
+}
 
 if (s.stderr) process.stderr.write(s.stderr);
 if (s.stderrEnv) {
