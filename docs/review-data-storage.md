@@ -1793,6 +1793,27 @@ the rest"). A compact whole-file entry was considered and declined: it
 would tie stored marks to how a file is cut, and a later change to the cut
 could have unforeseen consequences.
 
+**Line marks** (CAR-373), measured 2026-11-30 in
+`src/server/review/reviews.test.ts` ("storage: line marks", "storage: a
+start carrying 200 clusters, by line"), the same actions as the
+measurements above, before and after:
+
+| What | Before (cluster keys) | After (line marks) |
+|---|---|---|
+| One piece ticked (one commit) | 821 B raw, 363 deflated (reset + `lines-state`) | 448 B raw, 312 deflated (one `line-marks`) |
+| Mark remaining on 30 clusters of a file (one commit) | about 9 KB raw (30 `cluster-state`, ~300 B each) | 1,111 B raw, 517 deflated (one entry, 30 ranges a side) |
+| Heavy review: 200 files, 600 clusters each ticked in 5 writes, a since piece per file, squashed | 5,600 events, 1.8 MB raw, **67 KiB deflated** | 3,200 events, 0.9 MB raw, **25 KiB deflated** |
+| A start carrying 200 clusters (one commit) | 20 KB raw / 8 KB deflated (`fromKey` = key); 35 / 15 (other keys) | 21 KB raw (same lines); 30 KB (moved); 38 KB (moved and renamed) |
+
+The carry's deflated size in the test (1.4–1.6 KB) is low because its
+synthetic paths and line numbers repeat; real paths and numbers compress
+less, but an entry holds no 64-hex key (the old entry's incompressible
+part), so expect it at or below the old figures. A line-marks write no
+longer grows with how a file is cut: "Mark all reviewed" on an added
+file is one entry whatever its blocks (the old table below counted one
+`cluster-state` per block). The test asserts the heavy review under
+100 KiB deflated, a piece's commit under 1 KiB, the carry under 50 KiB raw.
+
 **Everyday git** (ms, median of 5) on a 3,000-commit, 2,000-file repo, with the
 review refs on the remote and the clone using the default refspec:
 
