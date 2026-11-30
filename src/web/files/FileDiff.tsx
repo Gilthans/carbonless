@@ -1897,7 +1897,9 @@ function useMarksWait(
  * A file of the since view that the viewed snapshot no longer changes:
  * everything the reviewer saw of it on the compared patch set was undone,
  * so its clusters are gone. Its header names it; its body is the interdiff,
- * each piece marked on its own (since marks: pieces.ts).
+ * each piece marked on its own (since marks: pieces.ts). A Markdown file
+ * the since answer cut at its blocks (`info.markdownBlocks`) is offered
+ * Rendered and Text, as on any file of the since view (CAR-269).
  */
 export function GoneFile(props: {
 	index: number;
@@ -1940,16 +1942,66 @@ export function GoneFile(props: {
 	const toggleButton = useRef<HTMLButtonElement>(null);
 	// The same read DiffBody makes (one query): its lines arriving restart
 	// a move-on's wait for marks.
+	const file = goneFileView(props);
+	// How the body shows it (renderers/), as FileDiff does: Rendered by the
+	// since answer's flag (until it's in, none: Text), the reviewer's pick
+	// per path. Only the view: never a mark.
+	const viewed = rendererFileIn(file, props.info ?? {});
+	const resolved = resolveRenderer(viewed, rendererPicks.use(file.path));
+	// Rendered can't show it whole, or a find's hit it doesn't show: Text
+	// for the view (FileDiff's useLineTargetText, with no line targets here).
+	const asText = useLineTargetText(
+		resolved === "markdown" && rendererChoices(viewed).includes("text"),
+		undefined,
+		undefined,
+	);
+	const renderer = asText.on ? "text" : resolved;
+	const markdown = renderer === "markdown";
+	const [renderFailed, setRenderFailed] = useState(false);
+	const findStep = props.find?.current ? props.find.stepSeq : 0;
+	const [spentFindStep, setSpentFindStep] = useState(findStep);
+	const sideBySideOn = sideBySide.use();
+	const options = viewOptions(viewed, false);
+	const viewSwitch =
+		options.length > 0 ? (
+			<ViewSwitch
+				options={options}
+				pressed={pressedView(renderer, "slider", false)}
+				onPick={(option) => {
+					asText.clear();
+					setRenderFailed(false);
+					if (option.renderer !== resolved)
+						rendererPicks.set(file.path, option.renderer);
+				}}
+				warn={
+					renderFailed && renderer === "text"
+						? { markdown: "Couldn't render this file" }
+						: undefined
+				}
+			/>
+		) : null;
 	const hunks = useQuery({
 		...hunksQuery(props.revision, props.index, props.since),
 		enabled: expanded,
 	});
+	// The Rendered view reads the file's unchanged lines too (its document).
+	const documentLength = hunks.data?.newLineCount ?? 0;
+	const documentLines = useQuery({
+		...documentContextQuery(
+			props.revision,
+			props.index,
+			documentLength,
+			props.since,
+		),
+		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
+	});
 	const ignoreMarksUntil = useMarksWait(
 		props.ignoreMarksUntil,
-		expanded && !hunks.isPending,
+		expanded &&
+			!hunks.isPending &&
+			!(markdown && documentLength > 0 && documentLines.isPending),
 	);
 	const { save } = useSetStates();
-	const file = goneFileView(props);
 	// The header's whole-file actions, as on any file (CAR-155): every
 	// piece is the file's, marked on its since mark alone.
 	const pieces = props.pieces ?? [];
@@ -1986,10 +2038,30 @@ export function GoneFile(props: {
 				cross,
 			),
 		);
+	// The interdiff's lines (Text), or with its lines hidden under the
+	// Rendered view, which shows them on its blocks.
+	const body = (linesHidden?: true) => (
+		<DiffBody
+			file={file}
+			revision={props.revision}
+			onToggle={() => {}}
+			onCrossOff={() => {}}
+			from={props.since}
+			kinds={props.info?.kinds}
+			onSinceMark={sinceMark}
+			sinceMarks={props.sinceMarks}
+			readOnly={props.readOnly}
+			find={props.find}
+			linesHidden={linesHidden}
+			linesElsewhere={linesHidden}
+		/>
+	);
 	return (
 		<section
 			id={`file-${props.index}`}
 			data-gone-file={props.path}
+			// How the body shows it (renderers/), open or closed.
+			data-renderer={renderer}
 			aria-label={props.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
 			data-marks-from={
@@ -2037,20 +2109,44 @@ export function GoneFile(props: {
 					</div>
 				)}
 			</header>
-			{expanded && (
-				<DiffBody
-					file={file}
-					revision={props.revision}
-					onToggle={() => {}}
-					onCrossOff={() => {}}
-					from={props.since}
-					kinds={props.info?.kinds}
-					onSinceMark={sinceMark}
-					sinceMarks={props.sinceMarks}
-					readOnly={props.readOnly}
-					find={props.find}
-				/>
-			)}
+			{expanded &&
+				(markdown ? (
+					<MarkdownView
+						file={file}
+						revision={props.revision}
+						sideBySide={sideBySideOn}
+						readOnly={props.readOnly}
+						onToggle={() => {}}
+						onCrossOff={() => {}}
+						find={props.find}
+						view={viewSwitch}
+						// The file's own rows (a file-level piece) above the document.
+						head={body(true)}
+						onShowText={() => {
+							// Rendered can't show it whole: Text, and Rendered says why.
+							setRenderFailed(true);
+							asText.show();
+						}}
+						findSpent={findStep === spentFindStep}
+						onFindText={() => {
+							setSpentFindStep(findStep);
+							asText.show();
+						}}
+						from={props.since}
+						kinds={props.info?.kinds}
+						onSinceMark={sinceMark}
+						sinceMarks={props.sinceMarks}
+					/>
+				) : (
+					<>
+						{viewSwitch && (
+							<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
+								{viewSwitch}
+							</div>
+						)}
+						{body()}
+					</>
+				))}
 		</section>
 	);
 }

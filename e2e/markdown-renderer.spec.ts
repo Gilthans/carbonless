@@ -1767,3 +1767,85 @@ test("side by side and the since view: each column numbers by its own list when 
 	expect(await numberIn(since, "delta", "old")).toBe(5);
 	expect(await numberIn(since, "delta", "new")).toBe(4);
 });
+
+test("the since view: a .md file only the compared push changed opens Rendered, its boxes on its blocks, Text and back keep the ticks (CAR-269)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GONE = "docs/added.md";
+	const p = await pr({
+		base: { [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: {
+					[GONE]: "# Added\n\nAdded para.\n\n- item one\n- item two\n",
+					[NOTES]: "Notes, changed.\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: the added file reviewed.
+	let section = await openRendered(page, GONE);
+	await marksReady(page, section);
+	await section.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The push takes it out again: in the since view it's a gone file.
+	p.moveHead({
+		message: "drop it",
+		files: { [NOTES]: "Notes, changed again.\n" },
+		delete: [GONE],
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	section = fileSection(page, GONE);
+	await expect(section).toHaveAttribute("data-gone-file", GONE, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	await expect(viewButton(section, "Rendered")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	// Every block removed, each with its box (heading, paragraph, two items).
+	await expect(section.getByTestId("md-box")).toHaveCount(4);
+	await expect(block(section, "Added para")).toHaveAttribute(
+		"data-tone",
+		"removed",
+	);
+	await shot(section, "markdown-since-gone");
+	await renderedBox(section, "Added para").click();
+	await expect(renderedBox(section, "Added para")).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The same piece's tick in Text, and back.
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	await expect(textBox(section, "Added para")).toBeChecked();
+	await expect(textBox(section, "item one")).not.toBeChecked();
+	await viewButton(section, "Rendered").click();
+	await shownAs(section, "markdown");
+	await expect(renderedBox(section, "Added para")).toBeChecked();
+	await expect(renderedBox(section, "item one")).not.toBeChecked();
+	await expectNoPageOverflow(page);
+});
