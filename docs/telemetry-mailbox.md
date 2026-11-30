@@ -78,8 +78,9 @@ saw, and says so: in `crb telemetry status`, and once in `serve.log`.
 A push that landed but wasn't recorded (crb stopped right after it) is
 recognised as this device's own and isn't reported as a takeover, also
 when pushes failed in between (a laptop shut down mid-push that wakes up
-offline): crb remembers the pushes whose outcome it never learned (the
-last 4, in `pending.json`), not the ones git said failed.
+offline): crb remembers the pushes whose outcome it never learned (in
+`pending.json`: this run's plus up to 3 earlier), not the ones git said
+failed.
 `state.json` names the machine (`machine.hostname`, `machine.stateDir`),
 so the reader can tell two apart. Give each machine its own `--device`.
 

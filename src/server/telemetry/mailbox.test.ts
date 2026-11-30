@@ -316,7 +316,11 @@ describe("the telemetry mailbox", () => {
 	});
 
 	it("a clone git can't measure reads as unknown, not as empty", async () => {
-		// Not a repo (a broken clone): count-objects fails.
+		// Not a repo (a broken clone): count-objects fails, even with a repo
+		// above it (a home under git) that git would otherwise find.
+		execFileSync("git", ["init", "--quiet", cacheDir()], {
+			env: testGitEnv(),
+		});
 		mkdirSync(join(cacheDir(), "repos", "acme", "broken.git"), {
 			recursive: true,
 		});
@@ -622,6 +626,104 @@ describe("the telemetry mailbox", () => {
 		expect(back.tookOver).toBeUndefined();
 		expect(back.newBytes).toBeLessThan(big.length);
 		expect(existsSync(join(dir, "pending.json"))).toBe(false);
+	});
+
+	/**
+	 * A remote hook that waits (bounded: 60 s) until the test releases it,
+	 * then exits with `exit`. Hooks run in the bare remote, under sh (Git
+	 * for Windows' too). post-receive runs once the ref moved, pre-receive
+	 * before.
+	 */
+	const blockingHook = (
+		name: "post-receive" | "pre-receive",
+		exit: number,
+		repo = remote.path,
+	) => {
+		const hook = join(repo, "hooks", name);
+		mkdirSync(join(repo, "hooks"), { recursive: true });
+		writeFileSync(
+			hook,
+			[
+				"#!/bin/sh",
+				"cat >/dev/null",
+				`: > ${name}.started`,
+				"i=0",
+				`while [ ! -f ${name}.release ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`,
+				`exit ${exit}`,
+				"",
+			].join("\n"),
+		);
+		chmodSync(hook, 0o755);
+		return {
+			started: () => existsSync(join(repo, `${name}.started`)),
+			remove: () => {
+				writeFileSync(join(repo, `${name}.release`), "");
+				rmSync(hook, { force: true });
+			},
+		};
+	};
+	/** A push stopped (crb serve closing) once `hook` runs: git is killed, code -1. */
+	const stoppedAt = async (
+		hook: ReturnType<typeof blockingHook>,
+		over: Partial<PushOptions> = {},
+	) => {
+		const stop = new AbortController();
+		const push = pushMailbox(opts({ ...over, signal: stop.signal }));
+		await vi.waitFor(() => expect(hook.started()).toBe(true), {
+			timeout: 20_000,
+			interval: 50,
+		});
+		stop.abort();
+		await expect(push).rejects.toThrow();
+		hook.remove();
+	};
+	const unconfirmed = () =>
+		(
+			JSON.parse(
+				readFileSync(join(stateDir(), "telemetry", "pending.json"), "utf8"),
+			) as { commit: string }[]
+		).map((u) => u.commit);
+
+	it("pushes stopped mid-way, one after the remote took it, are recognised as its own", async () => {
+		const day = 24 * 60 * 60_000;
+		const big = `${"o".repeat(999)}\n`.repeat(1000);
+		traceFile("crb-1-a.20261126.000000.jsonl", big, day);
+		expect((await pushed()).ok).toBe(true);
+		const recorded = readFileSync(
+			join(stateDir(), "telemetry", "pushed.json"),
+			"utf8",
+		);
+		// Stopped after the remote moved the branch: unknown to crb.
+		await stoppedAt(blockingHook("post-receive", 0));
+		const landed = remoteGit("rev-parse", "device/laptop");
+		expect(unconfirmed()).toEqual([landed]);
+		// Stopped again, before a remote took that one (one that hangs: a
+		// bad network; it never saw the landed push, so nothing is learned).
+		const hung = createBareRepo();
+		try {
+			await stoppedAt(blockingHook("pre-receive", 1, hung.path), {
+				telemetry: { mailbox: hung.path, device: "laptop", every: 15 },
+			});
+		} finally {
+			// Windows: the killed tree may hold its files a moment.
+			rmSync(hung.path, {
+				recursive: true,
+				force: true,
+				maxRetries: 10,
+				retryDelay: 100,
+			});
+		}
+		expect(remoteGit("rev-parse", "device/laptop")).toBe(landed);
+		// Both kept: the one that landed isn't the newest.
+		expect(unconfirmed()).toHaveLength(2);
+		expect(unconfirmed()[0]).toBe(landed);
+		expect(
+			readFileSync(join(stateDir(), "telemetry", "pushed.json"), "utf8"),
+		).toBe(recorded);
+		const back = await pushed({ newCap: 1_500_000 });
+		expect(back.ok).toBe(true);
+		expect(back.tookOver).toBeUndefined();
+		expect(back.newBytes).toBeLessThan(big.length);
 	});
 
 	it("keeps the last pushed commit, the next push's base, also past a failed push", async () => {

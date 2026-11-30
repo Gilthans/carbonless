@@ -149,7 +149,9 @@ async function cloneStates(): Promise<CloneState[]> {
 			const refs = (
 				await runGit(
 					path,
-					["for-each-ref", "--format=%(refname)", "refs/crb/"],
+					// --git-dir: the clone itself, never a repo above it
+					// (a broken clone reads as unknown, not as its parent).
+					["--git-dir=.", "for-each-ref", "--format=%(refname)", "refs/crb/"],
 					{
 						allowFailure: true,
 						timeoutMs: 60_000,
@@ -161,10 +163,14 @@ async function cloneStates(): Promise<CloneState[]> {
 			const reviews = refs.filter((r) =>
 				/^refs\/crb\/reviews\/[^/]+\/meta$/.test(r),
 			).length;
-			const counted = await runGit(path, ["count-objects", "-v"], {
-				allowFailure: true,
-				timeoutMs: 60_000,
-			});
+			const counted = await runGit(
+				path,
+				["--git-dir=.", "count-objects", "-v"],
+				{
+					allowFailure: true,
+					timeoutMs: 60_000,
+				},
+			);
 			const objects: Record<string, number> = {};
 			for (const line of counted.split("\n")) {
 				const m = /^([\w-]+):\s*(\d+)$/.exec(line.trim());

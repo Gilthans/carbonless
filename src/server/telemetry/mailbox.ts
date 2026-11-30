@@ -78,7 +78,7 @@ const pushedFile = () => join(telemetryDir(), "pushed.json");
  * a push lands.
  */
 const pendingFile = () => join(telemetryDir(), "pending.json");
-/** At most this many unconfirmed pushes are remembered (the newest). */
+/** At most this many unconfirmed pushes are remembered: this run's and the newest earlier ones. */
 const MAX_UNCONFIRMED = 4;
 /** The work tree's index, outside the repo: its lock is crb's to clear. */
 const indexFile = () => join(telemetryDir(), "outbox.index");

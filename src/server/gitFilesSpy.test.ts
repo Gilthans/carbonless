@@ -186,6 +186,7 @@ describe("crb's flows open no file of git's (CAR-326)", () => {
 			expect(seen.filter(insideGitDir)).toEqual([]);
 		} finally {
 			remote.cleanup();
+			fs.rmSync(traces, { recursive: true, force: true });
 			fs.rmSync(`${stateDir()}${sep}telemetry`, {
 				recursive: true,
 				force: true,
