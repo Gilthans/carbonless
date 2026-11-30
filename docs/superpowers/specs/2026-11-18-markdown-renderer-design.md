@@ -303,11 +303,23 @@ since view too.
 
 `marked` renders to HTML; DOMPurify sanitizes it with an allow-list
 (no `script`, `style`, `iframe`, event handlers; `safeHref` on every link).
-Images: a relative image loads only when it is one of the review's
-changed image files (the blob route at the same revision, by the file's
-index, CAR-38's `blobUrl`); any other relative image shows as a still
-placeholder (its icon, alt and path, "Not in this PR"; loading any image
-of the repo is CAR-268). Remote images are not loaded by default (a
+Images: a relative image with an image extension shows at the file's
+revision, whether or not the PR changed it (CAR-268). One of the review's
+changed image files loads through the blob route at the same revision, by
+the file's index (CAR-38's `blobUrl`); any other through the tree route
+(below), by its repo path: the new side at the head, the full diff's old
+side too (a file the PR didn't change is the same at the merge base), the
+since view's old side at the compared patch set's head. A relative image
+it can't load (above the repo root, not an image extension, a side its
+file lacks, an LFS pointer, a submodule) shows as a still placeholder (its
+icon, alt and path, "Not loaded"). A changed image has a change control
+beside it (an icon button, "Show this image's change"): by default the
+image shows at the revision, never its change; the control opens the
+image view's own parts for that file in a dialog (before and after on one
+stage with the slider or fade, side by side when the diff is; an added or
+deleted one alone), the full diff's sides, or the since view's. The owner
+(2026-11-30): "it should also include an option to load a specific image
+change in this PR, though it shouldn't do it be default". Remote images are not loaded by default (a
 placeholder showing the URL, click to load, http(s) only) because loading
 them would tell a third party the review is open. A placeholder shows the
 image's alt text before its path or URL. A removed image (a removed word
@@ -319,6 +331,29 @@ compared patch set) becomes a still placeholder ("Not at this patch set"),
 never a broken image. Only an old-side image in the since view says "Not
 at this patch set"; any other that fails, a remote one clicked to load
 included, says "Not loaded" (CAR-318). Raw HTML blocks show as source.
+
+**The tree route** (`GET|HEAD /api/r/<id>/tree/blob?revision=&path=[&from=]`,
+CAR-268) is the one route that reads a repo path from the request, so it
+keeps to these rules (`src/server/treePath.ts`, `Session.treeBlob`, each
+tested by a refusal that fails without it):
+
+- the path is a plain relative path: no leading `/`, no `.`, `..` or empty
+  segment, no backslash, no control character, at most 4096 characters,
+  else 400 before git is asked;
+- its extension is an image type (the fixed table, no sniffing), else 415
+  before git is asked;
+- the commit is never the request's: the head of the snapshot `revision`
+  names (409 when stale), or with `from=<n>`, patch set n's head (404 when
+  there's none); a `rev`, `commit` or `oid` beside it changes nothing;
+- `<oid>:<path>` is built from the checked oid and the checked path and
+  goes to `git cat-file`'s stdin, never argv; only a blob of that tree is
+  served (a missing path, a directory, a submodule's gitlink: 404). Git
+  reads the commit's tree, never the disk: a symlink's entry is its link
+  text, never followed;
+- the blob route's answer: the size cap (413), a strong ETag and an
+  immutable cache on a 200 or 304 only, nosniff, and an SVG's sandbox CSP.
+
+The blob route still never reads a path from the request.
 
 **No invisible change.** Sanitizing drops source the rendering never
 shows: an HTML comment (a known prompt-injection channel in README and

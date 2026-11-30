@@ -267,7 +267,7 @@ test("loading shows the skeleton while the hunks are held, never an empty docume
 	});
 });
 
-test("images load only from the review's own files; a remote one on a click, http(s) only; nothing else leaves the review's blob route", async ({
+test("images load only from the review's own commits; a remote one on a click, http(s) only; nothing else leaves the review's routes", async ({
 	page,
 	pr,
 	startCrb,
@@ -321,11 +321,16 @@ test("images load only from the review's own files; a remote one on a click, htt
 	const src = (await imgs.first().getAttribute("src")) ?? "";
 	expect(new URL(src, origin).pathname).toMatch(/\/files\/\d+\/blob$/);
 	expect(src).not.toContain("logo");
-	// A relative one the review can't load: a still placeholder, no
-	// button (a click would load nothing).
+	// A relative one the review can't load (above the root; a path its
+	// head hasn't, asked of the tree route, CAR-268): a still placeholder,
+	// no button (a click would load nothing).
 	const stills = doc.locator(".md-local-image");
 	await expect(stills).toHaveCount(2);
-	await expect(stills.first()).toHaveAttribute("title", "Not in this PR");
+	await expect(stills.first()).toHaveAttribute("title", "Not loaded");
+	await expect(stills.nth(1)).toHaveAttribute(
+		"aria-label",
+		"root, /.//evil.example/p.png: not loaded",
+	);
 	await expect(doc.locator("button", { hasText: "x.png" })).toHaveCount(0);
 	// Every remote one is a placeholder button, loaded by nothing.
 	const holders = doc.locator("button.md-remote-image");
@@ -395,6 +400,104 @@ test("images load only from the review's own files; a remote one on a click, htt
 	expect(offsite.every((u) => u.startsWith("https://remote.example/"))).toBe(
 		true,
 	);
+});
+
+test("in-repo images show at the file's revision, changed or not; a changed one's control shows its change in this PR; full diff and since view (CAR-268)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const DOC = (title: string) =>
+		`# ${title}\n\n![Unchanged](img/unchanged.png)\n\n![Changed](img/changed.png)\n`;
+	const p = await pr({
+		base: { [README]: "# Guide\n" },
+		baseBinary: {
+			"img/unchanged.png": pngImage(30, 20, BLUE),
+			"img/changed.png": pngImage(40, 20, RED),
+		},
+		files: [
+			{
+				message: "images",
+				files: { [README]: DOC("Guide") },
+				binary: { "img/changed.png": pngImage(40, 20, GREEN) },
+			},
+		],
+	});
+	const s = await startCrb();
+	const origin = new URL(s.url).origin;
+	const natural = (img: Locator) =>
+		img.evaluate((i) => (i as HTMLImageElement).naturalWidth);
+	const check = async (section: Locator, from: boolean) => {
+		const doc = section.getByTestId("md-doc");
+		const unchanged = doc.locator('img[alt="Unchanged"]');
+		const changed = doc.locator('img[alt="Changed"]');
+		// The image the PR didn't change: by its path, at the head, loaded.
+		const src = new URL((await unchanged.getAttribute("src")) ?? "", origin);
+		expect(src.pathname).toMatch(/\/tree\/blob$/);
+		expect(src.searchParams.get("path")).toBe("img/unchanged.png");
+		expect(src.searchParams.has("from")).toBe(false);
+		await expect.poll(() => natural(unchanged)).toBe(30);
+		// The changed one: its file at the revision, not its change.
+		expect(
+			new URL((await changed.getAttribute("src")) ?? "", origin).pathname,
+		).toMatch(/\/files\/\d+\/blob$/);
+		await expect.poll(() => natural(changed)).toBe(40);
+		await expect(page.getByTestId("md-image-change")).toHaveCount(0);
+		const controls = doc.getByRole("button", {
+			name: "Show this image's change",
+		});
+		await expect(controls).toHaveCount(1);
+		await controls.click();
+		const dialog = page.getByRole("dialog", { name: "img/changed.png" });
+		await expect(dialog).toBeVisible();
+		const view = dialog.getByTestId("image-view");
+		// Before and after (the since view's, from its patch set), on one stage.
+		await expect(view).toHaveAttribute("data-image-state", "compare");
+		const sides = await dialog
+			.locator("img")
+			.evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src") ?? ""));
+		for (const side of sides) {
+			expect(new URL(side, origin).searchParams.has("from")).toBe(from);
+		}
+		await page.keyboard.press("Escape");
+		await expect(dialog).toHaveCount(0);
+		await expect(controls).toBeFocused();
+	};
+
+	await openFiles(page, s.url);
+	await check(await openRendered(page), false);
+
+	// The since view: the same images, the same control.
+	const section = fileSection(page, README);
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "retitle", files: { [README]: DOC("Guide, again") } });
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const since = fileSection(page, README);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(since, "markdown");
+	for (const fold of await since.getByTestId("md-fold").all()) {
+		await fold.click();
+	}
+	await check(since, true);
 });
 
 /** An image's frame against a design token's color (both computed). */

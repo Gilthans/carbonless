@@ -26,8 +26,10 @@ import {
  *   `sanitizeGithubHtml` (no scripts, styles, ids, data-*, forms or media);
  * - every href goes through `safeHref` (absolute http(s) only) and opens in a
  *   new tab;
- * - an image loads only through `opts.image` (a relative src → the PR's blob);
- *   a relative one it turns down shows still (an icon and its path); a
+ * - an image loads only through `opts.image` (a relative src → the blob at
+ *   the file's revision); one of the PR's changed images gets a button that
+ *   shows its change (`opts.imageChange`, CAR-268); a relative one it turns
+ *   down shows still (an icon and its path); a
  *   remote one (any scheme, or `//host`) becomes a placeholder button that
  *   shows its URL and never loads it.
  *
@@ -56,6 +58,12 @@ interface Lost {
 export interface RenderOptions {
 	/** A relative image src → a URL to load it from; null: show a placeholder. */
 	image: (src: string) => string | null;
+	/**
+	 * A relative image src → the index of the review's changed file it is,
+	 * whose change a control next to the loaded image shows on request
+	 * (CAR-268); null (or unset): no control.
+	 */
+	imageChange?: (src: string) => number | null;
 }
 
 /**
@@ -250,16 +258,57 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const IMAGE_PATH =
 	"M16 13.25A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25V2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75ZM1.75 2.5a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h.94l.03-.03 6.077-6.078a1.75 1.75 0 0 1 2.412-.06L14.5 10.31V2.75a.25.25 0 0 0-.25-.25Zm12.5 11a.25.25 0 0 0 .25-.25v-.917l-4.298-3.889a.25.25 0 0 0-.344.009L4.81 13.5ZM7 6a2 2 0 1 1-3.999.001A2 2 0 0 1 7 6ZM5.5 6a.5.5 0 1 0-1 0 .5.5 0 0 0 1 0Z";
 
+/** Octicons' git-compare (16px). */
+const COMPARE_PATH =
+	"M9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM6 12v-1.646a.25.25 0 0 1 .427-.177l2.396 2.396a.25.25 0 0 1 0 .354l-2.396 2.396A.25.25 0 0 1 6 15.146V13.5H5A2.5 2.5 0 0 1 2.5 11V5.372a2.25 2.25 0 1 1 1.5 0V11a1 1 0 0 0 1 1ZM4 3a.75.75 0 1 0-1.5 0A.75.75 0 0 0 4 3Zm7.5 10a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z";
+
+/** A 16px octicon, hidden from assistive tech (its button names it). */
+function octicon(doc: Document, d: string): SVGSVGElement {
+	const svg = doc.createElementNS(SVG_NS, "svg");
+	svg.setAttribute("viewBox", "0 0 16 16");
+	svg.setAttribute("width", "16");
+	svg.setAttribute("height", "16");
+	svg.setAttribute("aria-hidden", "true");
+	const path = doc.createElementNS(SVG_NS, "path");
+	path.setAttribute("d", d);
+	path.setAttribute("fill", "currentColor");
+	svg.appendChild(path);
+	return svg;
+}
+
+/** The change control's name and tooltip (CAR-268). */
+export const IMAGE_CHANGE_LABEL = "Show this image's change";
+
+/** The attribute naming a change control's file (its index). */
+export const IMAGE_CHANGE_ATTR = "data-image-change";
+
 /**
- * A relative image the review can't load (not one of its changed images):
- * its icon, alt text and path, nothing to click (until CAR-268 loads any
- * image of the repo).
+ * A changed image's change control (CAR-268): an icon button after the
+ * loaded image, naming the file by its index (added after DOMPurify:
+ * content can't forge one, buttons and data-* aren't on its list). The
+ * view's click opens the image view's compare for that file.
+ */
+function changeButton(doc: Document, index: number): HTMLButtonElement {
+	const button = doc.createElement("button");
+	button.type = "button";
+	button.className = "md-image-change";
+	button.setAttribute(IMAGE_CHANGE_ATTR, String(index));
+	button.setAttribute("aria-label", IMAGE_CHANGE_LABEL);
+	button.setAttribute("title", IMAGE_CHANGE_LABEL);
+	button.appendChild(octicon(doc, COMPARE_PATH));
+	return button;
+}
+
+/**
+ * A relative image the review can't load (not an image type, above the
+ * repo root, a side its file lacks, an LFS pointer): its icon, alt text
+ * and path, nothing to click.
  */
 function localPlaceholder(
 	doc: Document,
 	path: string,
 	alt: string,
-	why = "Not in this PR",
+	why = "Not loaded",
 ): HTMLSpanElement {
 	const span = doc.createElement("span");
 	span.className = "md-local-image";
@@ -269,16 +318,7 @@ function localPlaceholder(
 		`${alt ? `${alt}, ` : ""}${path}: ${why.charAt(0).toLowerCase()}${why.slice(1)}`,
 	);
 	span.setAttribute("title", why);
-	const svg = doc.createElementNS(SVG_NS, "svg");
-	svg.setAttribute("viewBox", "0 0 16 16");
-	svg.setAttribute("width", "16");
-	svg.setAttribute("height", "16");
-	svg.setAttribute("aria-hidden", "true");
-	const d = doc.createElementNS(SVG_NS, "path");
-	d.setAttribute("d", IMAGE_PATH);
-	d.setAttribute("fill", "currentColor");
-	svg.appendChild(d);
-	span.appendChild(svg);
+	span.appendChild(octicon(doc, IMAGE_PATH));
 	placeholderText(doc, span, alt, path);
 	return span;
 }
@@ -323,12 +363,16 @@ export function loadRemoteImage(button: Element, url: string): void {
 	button.replaceWith(img);
 }
 
-/** `img`, its src resolved to `url`, or the placeholder it becomes. */
+/**
+ * `img`, its src resolved to `url` (with `change`, a changed file's index,
+ * its change control after it), or the placeholder it becomes.
+ */
 function placeImage(
 	img: HTMLImageElement,
 	raw: string,
 	src: string | null,
 	url: string | null,
+	change: number | null = null,
 ) {
 	const doc = img.ownerDocument;
 	const alt = (img.getAttribute("alt") ?? "").trim();
@@ -338,6 +382,7 @@ function placeImage(
 		// Its path as written, for the still it becomes if it fails to
 		// load (`stillImage`). Set after DOMPurify: content can't forge it.
 		img.setAttribute(PATH_ATTR, raw.trim());
+		if (change !== null) img.after(changeButton(doc, change));
 	} else if (src !== null) {
 		img.replaceWith(localPlaceholder(doc, raw.trim(), alt));
 	} else if (raw) {
@@ -402,7 +447,13 @@ function sanitize(
 			img.setAttribute("src", `${IMAGE_TOKEN}${encodeURIComponent(src)}`);
 			continue;
 		}
-		placeImage(img, raw, src, src === null ? null : opts.image(src));
+		placeImage(
+			img,
+			raw,
+			src,
+			src === null ? null : opts.image(src),
+			src === null ? null : (opts.imageChange?.(src) ?? null),
+		);
 	}
 	for (const table of body.querySelectorAll("table")) {
 		// A table scrolls sideways in its own box (the page never does).
@@ -637,7 +688,13 @@ function resolveImages(
 		const old =
 			only === undefined ? img.closest("del.md-del") !== null : only === "old";
 		const resolve = old ? (opts.oldImage ?? opts.image) : opts.image;
-		placeImage(img, raws.get(src) ?? src, src, resolve(src));
+		placeImage(
+			img,
+			raws.get(src) ?? src,
+			src,
+			resolve(src),
+			opts.imageChange?.(src) ?? null,
+		);
 	}
 }
 
@@ -1113,7 +1170,7 @@ export function renderPair(
 	oi: number,
 	nu: SideBlocks,
 	ni: number,
-	opts: Pick<MergedOptions, "image" | "oldImage">,
+	opts: Pick<MergedOptions, "image" | "oldImage" | "imageChange">,
 ): PairHtml | null {
 	const ob = old.blocks[oi];
 	const nb = nu.blocks[ni];
@@ -1149,6 +1206,7 @@ export function renderPair(
 			// Checked against each block's own source, as written.
 			sources: { old: uo.lines.join("\n"), new: un.lines.join("\n") },
 			...(opts.oldImage ? { oldImage: opts.oldImage } : {}),
+			...(opts.imageChange ? { imageChange: opts.imageChange } : {}),
 			links: { ...old.links, ...nu.links },
 			...(header === undefined ? {} : { header }),
 		};

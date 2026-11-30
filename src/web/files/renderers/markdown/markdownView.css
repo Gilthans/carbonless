@@ -272,6 +272,34 @@
 	margin: 3px 4px 3px 3px;
 }
 
+/*
+ * A changed image's change control (CAR-268): a 40px icon button after
+ * the picture, at its bottom edge.
+ */
+.md-content button.md-image-change {
+	display: inline-flex;
+	width: 40px;
+	height: 40px;
+	margin-left: 2px;
+	align-items: center;
+	justify-content: center;
+	vertical-align: bottom;
+	border: 1px solid var(--color-line-strong);
+	border-radius: 6px;
+	color: var(--color-accent);
+	background-color: var(--color-band);
+	cursor: pointer;
+}
+
+.md-content button.md-image-change:hover {
+	background-color: var(--color-overlay);
+}
+
+.md-content button.md-image-change:focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 1px;
+}
+
 .md-content button.md-remote-image:hover {
 	color: var(--color-ink);
 }

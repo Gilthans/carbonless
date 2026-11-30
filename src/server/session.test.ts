@@ -2926,6 +2926,38 @@ describe("Session", () => {
 					path: "a.txt",
 				});
 			});
+
+			it("treeBlob (CAR-268): the snapshot's head, or patch set `from`'s, never another commit; an unsafe path throws", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				const png = Buffer.from([
+					0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+				]);
+				const newHead = pr.moveHead({ "later.png": png, "a.txt": null });
+				await s.checkHead();
+				const view = await s.viewHead(newHead);
+				// At the head: the new image, and a.txt no more.
+				expect(await s.treeBlob(view.revision, "later.png")).toMatchObject({
+					size: png.length,
+				});
+				expect(await s.treeBlob(view.revision, "a.txt")).toBeNull();
+				// At patch set 1's head: a.txt, and no later.png yet.
+				expect(await s.treeBlob(view.revision, "later.png", 1)).toBeNull();
+				expect(await s.treeBlob(view.revision, "a.txt", 1)).toMatchObject({
+					oid: git(pr.repo.path, "rev-parse", `${ps1.head}:a.txt`),
+				});
+				await expect(s.treeBlob(view.revision, "a.txt", 2)).rejects.toThrow(
+					"No patch set 2",
+				);
+				for (const bad of ["../a.txt", "/a.txt", "./a.txt", "a.txt\n"]) {
+					await expect(s.treeBlob(view.revision, bad), bad).rejects.toThrow(
+						"Not a tree path",
+					);
+				}
+			});
 		});
 
 		it("a new thread and a verdict start a patch set; a reply, a resolve and an unresolve never do", async () => {

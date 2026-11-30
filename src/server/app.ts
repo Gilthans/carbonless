@@ -118,6 +118,7 @@ import {
 import { defaultLimits, registerTestHooks } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
+import { treePath } from "./treePath.js";
 import {
 	NotesError,
 	type ParsedNotes,
@@ -365,6 +366,53 @@ export async function buildApp(
 	trackActivity(app);
 	// Lowered only by a test (/api/_test/limits).
 	const limits = defaultLimits();
+	/**
+	 * An image blob's answer, the blob and tree routes' alike: the size
+	 * cap (413), its type from `blob.path`'s extension (with `sniff`, an
+	 * unknown one's raster signature; else 415), a strong ETag (its oid)
+	 * and an immutable cache on a 200 or 304 only, an SVG's sandbox CSP.
+	 * HEAD reads no bytes.
+	 */
+	const sendImage = async (
+		request: FastifyRequest,
+		reply: import("fastify").FastifyReply,
+		session: Session,
+		blob: { oid: string; path: string; size: number },
+		sniff: boolean,
+	) => {
+		if (blob.size > limits.imageMaxBytes) {
+			return reply.status(413).send({ error: "Too large to show" });
+		}
+		let type = imageTypeOf(blob.path);
+		let bytes: Buffer | null = null;
+		// Only on an explicit pick of Image, and raster types only.
+		if (type === null && sniff) {
+			bytes = await session.blobBytes(blob.oid);
+			type = sniffRaster(bytes.subarray(0, 16));
+		}
+		if (type === null) {
+			return reply.status(415).send({ error: "Not an image" });
+		}
+		const etag = `"${blob.oid}"`;
+		// Only a 200 or 304 carries them: an error must never be cached.
+		const found = {
+			etag,
+			"cache-control": IMMUTABLE,
+			"content-type": type,
+			...(type === "image/svg+xml"
+				? { "content-security-policy": SVG_CSP }
+				: {}),
+		};
+		if (etagMatches(request.headers["if-none-match"], etag)) {
+			return reply.status(304).headers(found).send();
+		}
+		// HEAD (the web's stale probe on an <img> error) reads no bytes.
+		if (request.method === "HEAD" && bytes === null) {
+			return reply.headers({ ...found, "content-length": blob.size }).send();
+		}
+		bytes ??= await session.blobBytes(blob.oid);
+		return reply.headers(found).send(bytes);
+	};
 	// First hook, so even the access checks' 401/403 replies carry them.
 	app.addHook("onRequest", async (_request, reply) => {
 		reply.headers(SECURITY_HEADERS);
@@ -912,40 +960,43 @@ export async function buildApp(
 					if (!blob) {
 						return reply.status(404).send({ error: `No ${side} side` });
 					}
-					if (blob.size > limits.imageMaxBytes) {
-						return reply.status(413).send({ error: "Too large to show" });
+					return sendImage(request, reply, session, blob, sniff === "1");
+				},
+			});
+			// A path's bytes in one of the review's own commits, for an image
+			// a rendered Markdown file embeds that the PR didn't change
+			// (CAR-268): the one route that reads a repo path from the
+			// request. The path is checked (treePath: relative, no climbing,
+			// no control characters) and must name an image type and a blob
+			// in the commit's tree; the commit is never the request's: the
+			// snapshot's head, or with `from=<n>` patch set n's head (the
+			// since view's old side). No sniffing: the extension alone says
+			// the type, SVGs sandboxed as the blob route's.
+			review.route<{
+				Querystring: { revision?: unknown; path?: unknown; from?: unknown };
+			}>({
+				method: ["GET", "HEAD"],
+				url: "/tree/blob",
+				handler: async (request, reply) => {
+					const revision = revisionParam(request.query.revision);
+					const path = treePath(request.query.path);
+					if (path === null) {
+						throw new BadRequestError("path must be a relative repo path");
 					}
-					let type = imageTypeOf(blob.path);
-					let bytes: Buffer | null = null;
-					// Only on an explicit pick of Image, and raster types only.
-					if (type === null && sniff === "1") {
-						bytes = await session.blobBytes(blob.oid);
-						type = sniffRaster(bytes.subarray(0, 16));
-					}
-					if (type === null) {
+					if (imageTypeOf(path) === null) {
 						return reply.status(415).send({ error: "Not an image" });
 					}
-					const etag = `"${blob.oid}"`;
-					// Only a 200 or 304 carries them: an error must never be cached.
-					const found = {
-						etag,
-						"cache-control": IMMUTABLE,
-						"content-type": type,
-						...(type === "image/svg+xml"
-							? { "content-security-policy": SVG_CSP }
-							: {}),
-					};
-					if (etagMatches(request.headers["if-none-match"], etag)) {
-						return reply.status(304).headers(found).send();
+					const { from } = request.query;
+					const session = sessionOf(request);
+					const blob = await session.treeBlob(
+						revision,
+						path,
+						from === undefined ? undefined : patchsetParam(from),
+					);
+					if (!blob) {
+						return reply.status(404).send({ error: "No such image" });
 					}
-					// HEAD (the web's stale probe on an <img> error) reads no bytes.
-					if (request.method === "HEAD" && bytes === null) {
-						return reply
-							.headers({ ...found, "content-length": blob.size })
-							.send();
-					}
-					bytes ??= await session.blobBytes(blob.oid);
-					return reply.headers(found).send(bytes);
+					return sendImage(request, reply, session, { ...blob, path }, false);
 				},
 			});
 			review.get<{

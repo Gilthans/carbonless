@@ -963,7 +963,7 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 		["full diff", false],
 		["since view", true],
 	])(
-		"%s: an alt-only change of an image not in the PR shows each side's alt",
+		"%s: an alt-only change of an image the PR didn't change: each side's alt, each loaded at its revision by path (CAR-268)",
 		async (_, since) => {
 			show(
 				docFixture(ROLD, RNEW, [{ key: "map", old: [3, 4], new: [3, 4] }], {
@@ -974,21 +974,79 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 			);
 			const root = await doc();
 			const row = rowOf(root, since ? "p:0:0" : "map");
-			const old = row?.querySelector(".md-local-image");
-			const stills = [...(row?.querySelectorAll(".md-local-image") ?? [])];
-			expect(stills).toHaveLength(2);
-			const [was, now] = stills;
+			expect(row?.querySelector(".md-local-image")).toBeNull();
+			const imgs = [...(row?.querySelectorAll("img") ?? [])];
+			expect(imgs).toHaveLength(2);
+			const [was, now] = imgs;
 			expect(was?.closest("del.md-del, .md-old")).not.toBeNull();
 			expect(now?.closest("del.md-del, .md-old")).toBeNull();
-			expect(was?.querySelector(".md-image-alt")).toHaveTextContent(
-				"Route map of the three ports",
-			);
-			expect(now?.querySelector(".md-image-alt")).toHaveTextContent(
+			expect(was).toHaveAttribute("alt", "Route map of the three ports");
+			expect(now).toHaveAttribute(
+				"alt",
 				"Route map: Strandkaien, Nordnes and Askøy",
 			);
-			expect(old?.querySelector(".md-image-path")).toHaveTextContent(
-				"img/route-map.png",
+			for (const img of imgs) {
+				expect(img.getAttribute("src")).toMatch(/\/tree\/blob\?/);
+				expect(params(img.getAttribute("src")).path).toBe(
+					"md/img/route-map.png",
+				);
+				// Not one of the PR's changed images: no change control.
+				expect(
+					img.nextElementSibling?.matches("button.md-image-change"),
+				).not.toBe(true);
+			}
+			// The since view's old side is the compared patch set's.
+			expect(params(was?.getAttribute("src")).from).toBe(
+				since ? "1" : undefined,
 			);
+			expect(params(now?.getAttribute("src")).from).toBeUndefined();
+		},
+	);
+
+	it.each([
+		["full diff", undefined],
+		["since view", 1],
+	])(
+		"%s: a changed image shows at its revision; its control opens its change in this PR, closed by ✕ (CAR-268)",
+		async (_, from) => {
+			const files = FILES.map((f) => ({ ...f, status: "modified" as const }));
+			show(
+				docFixture(IOLD, INEW, imgEdit, {
+					path: "md/images.md",
+					since: from !== undefined,
+				}),
+				{ files, ...(from === undefined ? {} : { from }) },
+			);
+			const root = await doc();
+			const row = rowOf(root, from === undefined ? "img" : "p:0:0");
+			const added = row?.querySelector("ins.md-ins img");
+			// By default the image itself, at its revision: no compare.
+			expect(added?.getAttribute("src")).toContain("/files/1/blob");
+			expect(screen.queryByTestId("md-image-change")).toBeNull();
+			const control = added?.nextElementSibling as HTMLElement;
+			expect(control).toHaveAccessibleName("Show this image's change");
+			fireEvent.click(control);
+			const dialog = await screen.findByTestId("md-image-change");
+			expect(
+				within(dialog).getByRole("heading", { name: "md/img/departures.png" }),
+			).toBeInTheDocument();
+			// The image view's sides of that file (before and after), the
+			// since view's with `from`.
+			const srcs = [...dialog.querySelectorAll("img")].map(
+				(i) => i.getAttribute("src") ?? "",
+			);
+			expect(srcs.map((src) => params(src).side).sort()).toEqual([
+				"new",
+				"old",
+			]);
+			for (const src of srcs) {
+				expect(src).toContain("/files/1/blob");
+				expect(params(src).from).toBe(
+					from === undefined ? undefined : String(from),
+				);
+			}
+			fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+			expect(screen.queryByTestId("md-image-change")).toBeNull();
 		},
 	);
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	failedImageWhy,
 	type ImageFile,
+	imageChange,
 	imageResolver,
 	remoteImageUrl,
 	repoPathOf,
@@ -82,12 +84,47 @@ describe("imageResolver", () => {
 		expect(resolve("img/a.png", "old", 2)).toContain("from=2");
 	});
 
-	it("anything else is a placeholder: not in the review, not an image, LFS, above the root, a side the file lacks", () => {
-		expect(resolve("img/other.png")).toBeNull();
+	it("an image the PR didn't change loads through the tree route by its repo path, at the head (CAR-268)", () => {
+		for (const side of ["new", "old"] as const) {
+			const url = resolve("img/other.png", side) as string;
+			expect(url.startsWith("/api/tree/blob?"), side).toBe(true);
+			const query = new URL(url, "http://x").searchParams;
+			expect(query.get("path")).toBe("docs/img/other.png");
+			expect(query.get("revision")).toBe("r1");
+			// The full diff's old side is the head's too: unchanged.
+			expect(query.has("from")).toBe(false);
+		}
+		// A host-looking path is a path, a query value: never a URL's host.
+		const odd = resolve("/.//evil.example/p.png") as string;
+		expect(odd.startsWith("/api/tree/blob?")).toBe(true);
+		expect(new URL(odd, "http://x").searchParams.get("path")).toBe(
+			"evil.example/p.png",
+		);
+		// A path that would break out of the query is encoded.
+		const amp = resolve("a&revision=x#y.png") as string;
+		const ampQuery = new URL(amp, "http://x").searchParams;
+		expect(ampQuery.get("revision")).toBe("r1");
+		expect(ampQuery.get("path")).toBe("docs/a&revision=x#y.png");
+	});
+
+	it("the since view: the new side at the head, the old side at the compared patch set's head", () => {
+		const fresh = new URL(
+			resolve("img/other.png", "new", 2) as string,
+			"http://x",
+		);
+		expect(fresh.searchParams.has("from")).toBe(false);
+		const old = new URL(
+			resolve("img/other.png", "old", 2) as string,
+			"http://x",
+		);
+		expect(old.searchParams.get("from")).toBe("2");
+	});
+
+	it("anything else is a placeholder: not an image, LFS, above the root, a side the file lacks", () => {
 		expect(resolve("notes.txt")).toBeNull();
+		expect(resolve("img/other")).toBeNull();
 		expect(resolve("/big.png")).toBeNull();
 		expect(resolve("../../../x.png")).toBeNull();
-		expect(resolve("/.//evil.example/p.png")).toBeNull();
 		expect(resolve("../logo.png", "old")).toBeNull();
 		expect(resolve("../logo.png", "new")).toMatch(/files\/4\/blob/);
 		expect(resolve("img/a.png?x=1")).toBeNull();
@@ -100,6 +137,56 @@ describe("imageResolver", () => {
 		expect(url).toMatch(/files\/4\/blob/);
 		expect(url).toContain("side=old");
 		expect(url).toContain("from=1");
+	});
+});
+
+describe("imageChange", () => {
+	const change = imageChange({
+		mdPath: "docs/README.md",
+		files: [
+			...files,
+			{
+				index: 7,
+				path: "moved.png",
+				status: "renamed",
+				binary: true,
+				submodule: false,
+				sameBlob: true,
+			},
+		],
+	});
+
+	it("a changed image of the review: its index", () => {
+		expect(change("img/a.png")).toBe(3);
+		expect(change("../logo.png")).toBe(4);
+	});
+
+	it("none for an image the PR didn't change, the same bytes, LFS, not an image, above the root", () => {
+		expect(change("img/other.png")).toBeNull();
+		expect(change("/moved.png")).toBeNull();
+		expect(change("/big.png")).toBeNull();
+		expect(change("notes.txt")).toBeNull();
+		expect(change("../../x.png")).toBeNull();
+	});
+});
+
+describe("failedImageWhy", () => {
+	it("an old side in the since view, either route: not at this patch set", () => {
+		expect(
+			failedImageWhy("/api/tree/blob?revision=r&path=a.png&from=1", 1),
+		).toBe("Not at this patch set");
+		expect(
+			failedImageWhy("/api/r/x/files/3/blob?revision=r&side=old&from=1", 1),
+		).toBe("Not at this patch set");
+		expect(failedImageWhy("/api/tree/blob?revision=r&path=a.png", 1)).toBe(
+			"Not loaded",
+		);
+		expect(
+			failedImageWhy("/api/tree/blob?revision=r&path=a.png&from=1", undefined),
+		).toBe("Not loaded");
+		expect(failedImageWhy("https://x.example/api/tree/blob?from=1", 1)).toBe(
+			"Not loaded",
+		);
 	});
 });
 

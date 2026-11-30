@@ -89,9 +89,11 @@ import {
 } from "../../threadPlacement";
 import { wordMarks } from "../../wordDiff";
 import { VIEW_BAR } from "../ViewSwitch";
+import { ImageChangeDialog } from "./ImageChangeDialog";
 import {
 	failedImageWhy,
 	type ImageFile,
+	imageChange,
 	imageResolver,
 	remoteImageUrl,
 } from "./images";
@@ -112,6 +114,7 @@ import {
 	type Tone,
 } from "./markdownDoc";
 import {
+	IMAGE_CHANGE_ATTR,
 	loadRemoteImage,
 	type PairHtml,
 	renderBlocks,
@@ -203,6 +206,9 @@ export function MarkdownView(props: {
 			f.binary,
 			f.lfs ?? false,
 			f.submodule,
+			f.oldSize ?? null,
+			f.newSize ?? null,
+			f.sameBlob ?? false,
 		]),
 	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the list.
@@ -230,6 +236,7 @@ export function MarkdownView(props: {
 			const newBlocks = blocksOf(sides.new);
 			const side = (s: "old" | "new") =>
 				imageResolver({ mdPath: file.path, files, revision, side: s, from });
+			const change = imageChange({ mdPath: file.path, files });
 			const oldSide = sideBlocks(sides.old, oldBlocks);
 			const newSide = sideBlocks(sides.new, newBlocks);
 			const pairs = new Map<string, PairHtml | null>();
@@ -237,8 +244,14 @@ export function MarkdownView(props: {
 				sides,
 				oldBlocks,
 				newBlocks,
-				oldHtml: renderBlocks(sides.old, oldBlocks, { image: side("old") }),
-				newHtml: renderBlocks(sides.new, newBlocks, { image: side("new") }),
+				oldHtml: renderBlocks(sides.old, oldBlocks, {
+					image: side("old"),
+					imageChange: change,
+				}),
+				newHtml: renderBlocks(sides.new, newBlocks, {
+					image: side("new"),
+					imageChange: change,
+				}),
 				pair: (o: number, n: number): PairHtml | null => {
 					const key = `${o}:${n}`;
 					if (!pairs.has(key)) {
@@ -247,6 +260,7 @@ export function MarkdownView(props: {
 							renderPair(oldSide, o, newSide, n, {
 								image: side("new"),
 								oldImage: side("old"),
+								imageChange: change,
 							}),
 						);
 					}
@@ -459,6 +473,10 @@ export function MarkdownView(props: {
 		return () => el.removeEventListener("error", onError, true);
 	}, [ready, from]);
 	const idBase = useId();
+	// The changed image whose change shows (its file's index), CAR-268.
+	const [changeOf, setChangeOf] = useState<number | null>(null);
+	const changeFile =
+		changeOf === null ? undefined : files.find((f) => f.index === changeOf);
 
 	// Where each line shows: the row of the block holding it (a folded
 	// block's fold while it is closed), by a key the rows carry.
@@ -1460,13 +1478,17 @@ export function MarkdownView(props: {
 		<>
 			{bar}
 			{props.head}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates the remote-image placeholders' and summaries' clicks. */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates the remote-image placeholders', the image change controls' and summaries' clicks. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the placeholders are buttons, keyboard included. */}
 			<div
 				ref={root}
 				data-testid="md-doc"
 				data-changed={changed || undefined}
-				onClick={onDocClick}
+				onClick={(e) => {
+					const index = imageChangeOf(e);
+					if (index === null) onDocClick(e);
+					else setChangeOf(index);
+				}}
 				className="md-doc bg-surface py-2"
 			>
 				{hasExtra(TOP) && (
@@ -1498,8 +1520,30 @@ export function MarkdownView(props: {
 					answer={props.sinceAnswer}
 				/>
 			)}
+			{changeFile && (
+				<ImageChangeDialog
+					file={changeFile}
+					revision={revision}
+					{...(from === undefined ? {} : { from })}
+					sideBySide={props.sideBySide}
+					onClose={() => setChangeOf(null)}
+				/>
+			)}
 		</>
 	);
+}
+
+/**
+ * A click on a changed image's change control (renderBlocks'
+ * `changeButton`, CAR-268): its file's index, else null.
+ */
+function imageChangeOf(event: MouseEvent<HTMLDivElement>): number | null {
+	const button = (event.target as Element).closest(
+		`button.md-image-change[${IMAGE_CHANGE_ATTR}]`,
+	);
+	if (!button || !event.currentTarget.contains(button)) return null;
+	const raw = button.getAttribute(IMAGE_CHANGE_ATTR) ?? "";
+	return /^\d+$/.test(raw) ? Number(raw) : null;
 }
 
 /**

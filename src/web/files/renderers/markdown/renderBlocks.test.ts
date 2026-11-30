@@ -7,6 +7,7 @@ import {
 } from "../../../../shared/markdownBlocks";
 import {
 	type RenderedBlock,
+	type RenderOptions,
 	renderBlocks,
 	renderMerged,
 	renderPair,
@@ -21,7 +22,7 @@ const opts = {
 	image: (src: string) => (/^https?:/.test(src) ? null : local(src)),
 };
 
-const render = (text: string, o = opts): RenderedBlock[] => {
+const render = (text: string, o: RenderOptions = opts): RenderedBlock[] => {
 	const lines = text.split("\n");
 	return renderBlocks(lines, markdownBlocks(lines), o);
 };
@@ -33,7 +34,7 @@ const dom = (html: string): HTMLElement => {
 };
 
 /** The one block of `text`, parsed. */
-const only = (text: string, o = opts): HTMLElement => {
+const only = (text: string, o: RenderOptions = opts): HTMLElement => {
 	const out = render(text, o);
 	expect(out).toHaveLength(1);
 	return dom((out[0] as RenderedBlock).html);
@@ -480,10 +481,10 @@ describe("sanitizing", () => {
 		expect(img?.getAttribute("alt")).toBe("a");
 	});
 
-	it("a relative image image() turns down: a still placeholder (icon, alt, path, Not in this PR), never a button", () => {
+	it("a relative image image() turns down: a still placeholder (icon, alt, path, Not loaded), never a button", () => {
 		const d = only("![a <b>](img/p.png)", { image: () => null });
 		expect(d.querySelector("img")).toBeNull();
-		// A click could load nothing (CAR-268 loads any in-repo image).
+		// A click could load nothing: image() already turned it down.
 		expect(d.querySelector("button")).toBeNull();
 		const still = d.querySelector(".md-local-image");
 		expect(still?.querySelector(".md-image-alt")?.textContent).toBe("a <b>");
@@ -491,10 +492,10 @@ describe("sanitizing", () => {
 			"img/p.png",
 		);
 		expect(still?.querySelector("b")).toBeNull();
-		expect(still?.getAttribute("title")).toBe("Not in this PR");
+		expect(still?.getAttribute("title")).toBe("Not loaded");
 		expect(still?.getAttribute("role")).toBe("img");
 		expect(still?.getAttribute("aria-label")).toBe(
-			"a <b>, img/p.png: not in this PR",
+			"a <b>, img/p.png: not loaded",
 		);
 		expect(still?.querySelector("svg")).not.toBeNull();
 		// No alt: the path alone.
@@ -505,7 +506,78 @@ describe("sanitizing", () => {
 		);
 		expect(
 			bare.querySelector(".md-local-image")?.getAttribute("aria-label"),
-		).toBe("img/p.png: not in this PR");
+		).toBe("img/p.png: not loaded");
+	});
+
+	it("a changed image (imageChange) gets its change control after it, named and by index; others none (CAR-268)", () => {
+		const imageChange = vi.fn((src: string) =>
+			src === "img/c.png" ? 7 : null,
+		);
+		const d = only(
+			"![a](img/c.png) ![b](img/u.png) ![r](https://x.example/r.png)",
+			{
+				...opts,
+				imageChange,
+			},
+		);
+		const buttons = d.querySelectorAll("button.md-image-change");
+		expect(buttons).toHaveLength(1);
+		const button = buttons[0] as HTMLButtonElement;
+		expect(button.previousElementSibling?.getAttribute("alt")).toBe("a");
+		expect(button.getAttribute("data-image-change")).toBe("7");
+		expect(button.getAttribute("type")).toBe("button");
+		expect(button.getAttribute("aria-label")).toBe("Show this image's change");
+		expect(button.getAttribute("title")).toBe("Show this image's change");
+		expect(button.textContent).toBe("");
+		expect(button.querySelector("svg")?.getAttribute("aria-hidden")).toBe(
+			"true",
+		);
+		// A remote image is never asked.
+		expect(imageChange.mock.calls).toEqual([["img/c.png"], ["img/u.png"]]);
+	});
+
+	it("no change control on a changed image image() turns down (nothing loaded to change)", () => {
+		const d = only("![a](img/c.png)", {
+			image: () => null,
+			imageChange: () => 7,
+		});
+		expect(d.querySelector("button.md-image-change")).toBeNull();
+		expect(d.querySelector(".md-local-image")).not.toBeNull();
+	});
+
+	it("content can't forge a change control: its own button and data-* go", () => {
+		const d = only(
+			'x <button class="md-image-change" data-image-change="3">y</button> <img src="img/c.png" data-image-change="4">',
+			opts,
+		);
+		expect(d.querySelector("button")).toBeNull();
+		expect(d.querySelector("[data-image-change]")).toBeNull();
+	});
+
+	it("a changed image in a changed block: the control in the merged, old and new renders, each image from its side", () => {
+		const oldL = ["See ![a](img/c.png) here"];
+		const newL = ["See ![a](img/c.png) there"];
+		const pair = renderPair(
+			sideBlocks(oldL, markdownBlocks(oldL)),
+			0,
+			sideBlocks(newL, markdownBlocks(newL)),
+			0,
+			{
+				image: (src) => `/new/${src}`,
+				oldImage: (src) => `/old/${src}`,
+				imageChange: () => 2,
+			},
+		);
+		expect(pair).not.toBeNull();
+		for (const html of [pair?.merged, pair?.old, pair?.new]) {
+			const button = dom(html ?? "").querySelector("button.md-image-change");
+			expect(button?.getAttribute("data-image-change")).toBe("2");
+		}
+		expect(
+			dom(pair?.old ?? "")
+				.querySelector("img")
+				?.getAttribute("src"),
+		).toBe("/old/img/c.png");
 	});
 
 	it("a remote placeholder shows its alt before its URL", () => {
