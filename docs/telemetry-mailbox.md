@@ -29,8 +29,9 @@ Under `devices/<device>/` on the branch `device/<device>`:
   catches, like a crash's last words).
 - `state.json`: crb's version and commit, OS and arch, node and git
   versions, the server's pid and uptime, the config, the trace directory's
-  size, and for each clone in crb's cache: owner/repo, its objects' size and
-  `git count-objects -v`, refs under `refs/crb/` and reviews. All read
+  size, and for each clone in crb's cache: owner/repo, its objects' size
+  (null when git couldn't measure it) and `git count-objects -v`, refs
+  under `refs/crb/` and reviews. All read
   through git, never git's own files (CAR-326), so there's no "last fetch"
   time (git has no command for it).
 - `state-history.jsonl`: a short line per push (version, uptime, trace and
@@ -75,15 +76,20 @@ that branch moved since its last push (a reinstall, or two machines with
 one device name), it takes the branch over, still with a lease on what it
 saw, and says so: in `crb telemetry status`, and once in `serve.log`.
 A push that landed but wasn't recorded (crb stopped right after it) is
-recognised as this device's own and isn't reported as a takeover.
+recognised as this device's own and isn't reported as a takeover, also
+when pushes failed in between (a laptop shut down mid-push that wakes up
+offline): crb remembers the pushes whose outcome it never learned (the
+last 4, in `pending.json`), not the ones git said failed.
 `state.json` names the machine (`machine.hostname`, `machine.stateDir`),
 so the reader can tell two apart. Give each machine its own `--device`.
 
 Locally: `<state dir>/telemetry/` (`mailbox.git`, the `outbox/` work tree
 and its index, `status.json`, `pushed.json`: the last landed push's commit
-and manifest), separate from the review clones; no `refs/crb/` involved.
+and manifest, `pending.json`: pushes not known to have landed), separate
+from the review clones; no `refs/crb/` involved.
 The mailbox repo is written only through git and has no refs of its own:
-the last landed commit is kept by naming it to `git prune`, so a killed
+the last landed commit (and, until a push lands, the unconfirmed ones) is
+kept by naming it to `git prune`, so a killed
 git leaves no ref lock behind, and the index (outside the repo) is the
 only lock crb clears.
 The user's global git settings don't change what's stored: no global

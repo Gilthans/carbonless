@@ -299,7 +299,32 @@ describe("the telemetry mailbox", () => {
 				bytes: expect.any(Number),
 			}),
 		]);
+		// count-objects' sizes (KiB), in bytes: what git says, not a guess.
+		const counted = Object.fromEntries(
+			execFileSync("git", ["--git-dir", clone, "count-objects", "-v"], {
+				encoding: "utf8",
+				env: testGitEnv(),
+			})
+				.trim()
+				.split("\n")
+				.map((l) => l.split(": ").map((v, i) => (i ? Number(v) : v))),
+		);
+		expect(state.clones[0].bytes).toBe(
+			(counted.size + counted["size-pack"] + counted["size-garbage"]) * 1024,
+		);
 		expect(state.traces.dir).toBe(traces);
+	});
+
+	it("a clone git can't measure reads as unknown, not as empty", async () => {
+		// Not a repo (a broken clone): count-objects fails.
+		mkdirSync(join(cacheDir(), "repos", "acme", "broken.git"), {
+			recursive: true,
+		});
+		expect((await pushed()).ok).toBe(true);
+		const state = JSON.parse(show("state.json"));
+		expect(state.clones).toEqual([
+			expect.objectContaining({ repo: "acme/broken", bytes: null }),
+		]);
 	});
 
 	it("keeps the branch one commit over many pushes; traces stay for 7 days, then leave", async () => {
@@ -543,6 +568,87 @@ describe("the telemetry mailbox", () => {
 		const third = await pushed();
 		expect(third.ok).toBe(true);
 		expect(third.tookOver).toBeUndefined();
+	});
+
+	/** git in this device's mailbox repo (through git, never its files). */
+	const localGit = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["--git-dir", join(stateDir(), "telemetry", "mailbox.git"), ...args],
+			{ encoding: "utf8", input: "", env: testGitEnv() },
+		).trim();
+	const hasCommit = (commit: string) => {
+		try {
+			localGit("cat-file", "-e", `${commit}^{commit}`);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const offline = () => ({
+		telemetry: {
+			mailbox: join(work, "offline.git"),
+			device: "laptop",
+			every: 15,
+		},
+	});
+
+	it("a push stopped after it landed, then a failed push offline, still isn't a takeover", async () => {
+		const dir = join(stateDir(), "telemetry");
+		const day = 24 * 60 * 60_000;
+		const big = `${"o".repeat(999)}\n`.repeat(1000);
+		traceFile("crb-1-a.20261126.000000.jsonl", big, day);
+		expect((await pushed()).ok).toBe(true);
+		const first = readFileSync(join(dir, "pushed.json"), "utf8");
+		const second = await pushed();
+		expect(second.ok).toBe(true);
+		// As if crb had stopped right after the remote took the second push
+		// (a laptop shut down mid-push): unconfirmed, not recorded.
+		const recorded = JSON.parse(readFileSync(join(dir, "pushed.json"), "utf8"));
+		writeFileSync(
+			join(dir, "pending.json"),
+			JSON.stringify([{ commit: second.commit, manifest: recorded.manifest }]),
+		);
+		writeFileSync(join(dir, "pushed.json"), first);
+		// It wakes up offline: pushes fail.
+		for (let i = 0; i < 3; i++) {
+			expect((await pushed(offline())).ok).toBe(false);
+		}
+		// The unconfirmed push's commit stays: the base once it's recognised.
+		expect(hasCommit(second.commit as string)).toBe(true);
+		// Online again: its own push, recognised; nothing sent again.
+		const back = await pushed({ newCap: 1_500_000 });
+		expect(back.ok).toBe(true);
+		expect(back.tookOver).toBeUndefined();
+		expect(back.newBytes).toBeLessThan(big.length);
+		expect(existsSync(join(dir, "pending.json"))).toBe(false);
+	});
+
+	it("keeps the last pushed commit, the next push's base, also past a failed push", async () => {
+		const dir = join(stateDir(), "telemetry");
+		const last = () =>
+			JSON.parse(readFileSync(join(dir, "pushed.json"), "utf8")).commit;
+		expect((await pushed()).ok).toBe(true);
+		expect((await pushed()).ok).toBe(true);
+		expect(hasCommit(last())).toBe(true);
+		// The index holds the failed push's snapshot: only the name keeps it.
+		expect((await pushed(offline())).ok).toBe(false);
+		expect(hasCommit(last())).toBe(true);
+	});
+
+	it("the index lives outside the mailbox repo, which has no refs", async () => {
+		expect((await pushed()).ok).toBe(true);
+		expect(existsSync(join(stateDir(), "telemetry", "outbox.index"))).toBe(
+			true,
+		);
+		// git's default index, asked of git: none (nothing listed).
+		expect(
+			localGit(
+				`--work-tree=${join(stateDir(), "telemetry", "outbox")}`,
+				"ls-files",
+			),
+		).toBe("");
+		expect(localGit("for-each-ref")).toBe("");
 	});
 
 	it("an index lock a killed git left behind doesn't stop the next push", async () => {
