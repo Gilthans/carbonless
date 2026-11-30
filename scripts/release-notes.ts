@@ -5,10 +5,11 @@
 // checks they cover the release from git alone and ships them in the
 // release's package (crbReleaseNotes, crbReleaseNotesFile in package.json,
 // dist/release-notes.json); release-finish commits what was published as
-// release-notes/X.Y.Z.json. `pnpm release notes` can still snapshot them
-// early (a "notes: X.Y.Z" PR), for RCs' What's new. The one Linear key in
-// CI is the release-note check's (CAR-211: read only, in that one step,
-// running master's code).
+// release-notes/X.Y.Z.json. Each RC carries the notes written so far,
+// best effort (CAR-321, rcNotes); `pnpm release notes` can still snapshot
+// them (a "notes: X.Y.Z" PR). The Linear key in CI is read only, in the
+// environment release-note, used in one step of the release-note check
+// (CAR-211) and of the RC run's rc-notes job, each running master's code.
 // Linear and git go through injected clients, so tests drive everything
 // with fakes.
 import { existsSync, readFileSync } from "node:fs";
@@ -17,6 +18,7 @@ import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	compareReleaseVersions,
+	longSummaryWarning,
 	MAX_LOCAL_BYTES,
 	MAX_SHIPPED_BYTES,
 	MAX_SHIPPED_VERSIONS,
@@ -31,6 +33,7 @@ import {
 	type ReleaseNotesFile,
 	type ShippedReleaseNotes,
 	sortNotes,
+	splitNote,
 } from "../src/shared/releaseNotes.js";
 import {
 	formatVersion,
@@ -46,8 +49,8 @@ import {
 	tarballDigests,
 } from "./release-lib.js";
 
-export const NOTES_DIR = "release-notes";
-export const TEAM = "CAR";
+const NOTES_DIR = "release-notes";
+const TEAM = "CAR";
 
 // ---------------------------------------------------------------------------
 // The `Release note` lines (a Linear comment, or a ticket-less PR's description).
@@ -291,7 +294,7 @@ export function titleTickets(title: string): string[] {
 }
 
 /** A release PR's title: `next: X.Y.Z` (release-finish) or `notes: X.Y.Z`. */
-export const isExemptTitle = (title: string) =>
+const isExemptTitle = (title: string) =>
 	/^(next|notes): \d+\.\d+\.\d+$/.test(title.trim());
 
 /**
@@ -300,7 +303,7 @@ export const isExemptTitle = (title: string) =>
  * changes anything else needs a note like any other (the title alone is
  * anyone's to write).
  */
-export const releasePrFiles = (files: readonly string[]) =>
+const releasePrFiles = (files: readonly string[]) =>
 	files.every(
 		(f) =>
 			f === "package.json" ||
@@ -457,7 +460,7 @@ function olderIds(
 }
 
 /** The ids a release's PRs need covered: each ticket, or `#N` for a ticket-less PR. */
-export function neededIds(range: ReleaseRange): Map<string, number[]> {
+function neededIds(range: ReleaseRange): Map<string, number[]> {
 	const ids = new Map<string, number[]>();
 	for (const pr of range.prs) {
 		if (pr.exempt) continue;
@@ -727,7 +730,7 @@ export async function notesFromInput(
  * crbReleaseNotesFile. Null when the package has none (promoted before
  * CAR-242): the caller falls back to the file at the RC's commit.
  */
-export async function publishedNotes(
+async function publishedNotes(
 	io: Io,
 	version: string,
 	dir: string,
@@ -845,7 +848,8 @@ export const LOCAL_NOTES_GIT_PATH = "crb-release-notes.json";
  * no note covers yet) and every earlier released version's (dated by
  * their file, else their tag), newest first, uncapped: `capShipped` for
  * the manifest, `capLocal` for dist. A release's own notes are `given`
- * when passed (promote's, CAR-242), else its file at HEAD.
+ * when passed (promote's, CAR-242), else its file at HEAD; an RC's
+ * `given` (its notes so far, CAR-321) go over its file at HEAD.
  */
 export async function shippedNotes(
 	io: Io,
@@ -857,14 +861,17 @@ export async function shippedNotes(
 	if (!v) throw new Error(`not a version: ${version}`);
 	const rc = v.rc !== undefined;
 	const release = formatVersion({ ...v, rc: undefined });
-	if (given && (rc || given.version !== release)) {
+	if (given && given.version !== release) {
 		throw new Error(
 			`notes for ${given.version} given to a build of ${version}: only that release takes them`,
 		);
 	}
 	const files = await notesFilesAt(io, "HEAD", dir);
 	const tags = new Set(await remoteTags(io, dir));
-	const own = given ?? files.get(release) ?? null;
+	const atHead = files.get(release) ?? null;
+	// An RC's are its notes so far (CAR-321, rcNotes), over any file at
+	// HEAD as promote's are; a release's replace the file.
+	const own = given && rc ? mergeNotes(given, atHead).file : (given ?? atHead);
 	if (!rc && !own) {
 		throw new Error(
 			`no ${notesPath(release)}: a release ships its notes (pnpm release promote sends them)`,
@@ -955,10 +962,22 @@ export function mdText(text: string): string {
  * the tags GitHub keeps (`<details>`, `<a>`, ...), to preserve what a
  * reviewer typed; here nothing of the kind is wanted.
  */
-export function mdNoteText(text: string): string {
+function mdNoteText(text: string): string {
 	const parts = text.split("`");
 	if (parts.length % 2 === 0) return mdText(text);
 	return parts.map((p, i) => (i % 2 === 1 ? p : mdText(p))).join("`");
+}
+
+/**
+ * Text that starts a markdown paragraph, never a block: a leading list or
+ * heading marker (`- `, `* `, `+ `, `# `, `1. `, `1) `) backslash-escaped,
+ * so it shows as written. A quote's `>` needs none: `mdText` makes it
+ * `&gt;`, which starts no block.
+ */
+function asParagraph(text: string): string {
+	return text.replace(/^([-*+#]|\d+(?=[.)]))/, (m) =>
+		/^\d/.test(m) ? `${m}\\` : `\\${m}`,
+	);
 }
 
 /** A version's changelog body (no heading): its notes by kind, then every PR. */
@@ -976,11 +995,31 @@ export function renderNotesBody(
 			[
 				`### ${KIND_HEADINGS[kind]}`,
 				"",
-				...of.map(
-					(n) =>
-						`- ${mdNoteText(n.text)} (${[n.id, ...n.prs.map((p) => `#${p}`)].filter((x, i, a) => a.indexOf(x) === i).join(", ")})`,
-				),
-			].join("\n"),
+				...of.map((n) => {
+					const refs = [n.id, ...n.prs.map((p) => `#${p}`)]
+						.filter((x, i, a) => a.indexOf(x) === i)
+						.join(", ");
+					const { first, rest } = splitNote(n.text);
+					const bullet = `- ${mdNoteText(first)} (${refs})`;
+					if (rest === "") return bullet;
+					// The details, collapsed under the bullet (CAR-350): HTML
+					// blocks indented into the list item, blank lines around the
+					// text so GitHub renders its `code` as markdown. The text is
+					// escaped (mdNoteText): it can't close the block. The blank
+					// line after ends the HTML block before the next bullet.
+					return [
+						bullet,
+						"  <details><summary>More</summary>",
+						"",
+						`  ${mdNoteText(asParagraph(rest))}`,
+						"",
+						"  </details>",
+						"",
+					].join("\n");
+				}),
+			]
+				.join("\n")
+				.trimEnd(),
 		);
 	}
 	const prs = range.prs.filter((p) => !p.exempt);
@@ -1076,7 +1115,7 @@ export function linearClient(
 	};
 }
 
-export type LinearIssue = {
+type LinearIssue = {
 	id: string;
 	identifier: string;
 	title: string;
@@ -1114,7 +1153,7 @@ const toIssue = (r: RawIssue): LinearIssue => ({
 });
 
 /** A ticket by its identifier (`CAR-183`); null when Linear has none. */
-export async function linearIssue(
+async function linearIssue(
 	linear: Linear,
 	identifier: string,
 ): Promise<LinearIssue | null> {
@@ -1132,7 +1171,7 @@ export async function linearIssue(
 }
 
 /** The team's tickets completed since `since` (ISO), every page. */
-export async function doneSince(
+async function doneSince(
 	linear: Linear,
 	since: string,
 ): Promise<LinearIssue[]> {
@@ -1221,6 +1260,8 @@ export async function postNote(
 	const url = await postComment(linear, issue.id, line);
 	io.log(`${ticket}: ${line}`);
 	if (url) io.log(url);
+	const long = "none" in note ? null : longSummaryWarning(note.text);
+	if (long) io.log(`warning: ${long}`);
 	await rerunNoteChecks(io, ticket);
 	return line;
 }
@@ -1593,10 +1634,10 @@ export type PullForNotes = {
 };
 
 /** Whose PRs may have Linear read for them (the rest: description notes only). */
-export const LINEAR_AUTHORS = ["OWNER", "MEMBER", "COLLABORATOR"];
+const LINEAR_AUTHORS = ["OWNER", "MEMBER", "COLLABORATOR"];
 
 /** At most this many tickets read from Linear for one PR. */
-export const MAX_PR_TICKETS = 5;
+const MAX_PR_TICKETS = 5;
 
 /**
  * Refuses (throws) a PR whose tickets have no Release note in Linear nor
@@ -1612,7 +1653,17 @@ export async function prNotesOk(
 	pull: PullForNotes,
 	linear: () => { linear: Linear | null; tried: string[] },
 	files: () => Promise<string[]>,
+	warn: (message: string) => void = () => {},
 ): Promise<string> {
+	// A long summary only warns (the release-note check's annotation): it
+	// never changes the result.
+	const warnLong = (id: string, s: NoteStatus) => {
+		if (s.status !== "notes") return;
+		for (const n of s.notes) {
+			const w = longSummaryWarning(n.text);
+			if (w) warn(`${id}'s note: ${w}`);
+		}
+	};
 	const title = pull.title ?? "";
 	const branch = pull.head?.ref ?? "";
 	// A release PR: its title, its own branch (next/X.Y.Z, notes/X.Y.Z), and
@@ -1661,6 +1712,7 @@ export async function prNotesOk(
 		if (s.status === "invalid") {
 			throw new Error(`#${pull.number}'s Release note: ${s.errors.join("; ")}`);
 		}
+		warnLong(`#${pull.number}`, s);
 		return `#${pull.number}: ${s.status === "none" ? `no note (${s.why})` : `${s.notes.length} note(s)`} in its description`;
 	}
 	// A ticket PR: each ticket's note in Linear, else the description's
@@ -1686,6 +1738,7 @@ export async function prNotesOk(
 			: `its author isn't the repository's (${clip(pull.author_association ?? "unknown")}): Linear isn't read for it`;
 		const s = own("unread");
 		if (s.status === "notes" || s.status === "none") {
+			warnLong(tickets.join(", "), s);
 			return `#${pull.number}: ${decided(s)} in its description (${why})`;
 		}
 		const fix = `add a "Release note (new|improved|fixed): …" or "Release note: none (why)" line to the PR's description`;
@@ -1719,6 +1772,7 @@ export async function prNotesOk(
 			continue;
 		}
 		if (t.status !== "missing") {
+			warnLong(id, t);
 			found.push(`${id}: ${decided(t)}`);
 			continue;
 		}
@@ -1731,7 +1785,10 @@ export async function prNotesOk(
 			problems.push(
 				`${id} has no Release note: ${noteCommand(id)}, or a "Release note" line in the PR's description`,
 			);
-		} else found.push(`${id}: ${decided(d)} in the PR's description`);
+		} else {
+			warnLong(id, d);
+			found.push(`${id}: ${decided(d)} in the PR's description`);
+		}
 	}
 	if (problems.length > 0) {
 		throw new Error(
@@ -1950,6 +2007,52 @@ export async function promoteNotes(
 	const sha = (
 		await must(io, "git", ["rev-parse", `refs/tags/${tag}^{commit}`])
 	).trim();
+	return notesUpTo(io, release, sha, tag, found);
+}
+
+/**
+ * `pnpm release promote --hotfix X.Y.Z` (CAR-212): the hotfix's notes,
+ * as promoteNotes collects an RC's, for exactly its branch's PRs (the
+ * release it starts from up to `sha`, the branch's head on origin).
+ */
+export async function hotfixNotes(
+	io: Io,
+	release: string,
+	branch: string,
+	sha: string,
+	found: { linear: Linear | null; tried: readonly string[] },
+): Promise<string> {
+	if (branch !== `hotfix/${release}` || !/^[0-9a-f]{40}$/.test(sha)) {
+		throw new Error(
+			`not ${release}'s hotfix branch and head: ${branch} ${sha}`,
+		);
+	}
+	await must(io, "git", [
+		"fetch",
+		"origin",
+		`+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+		"--tags",
+	]);
+	const head = (
+		await must(io, "git", [
+			"rev-parse",
+			`refs/remotes/origin/${branch}^{commit}`,
+		])
+	).trim();
+	if (head !== sha) {
+		throw new Error(`${branch} moved on (${head}, not ${sha}): promote again`);
+	}
+	return notesUpTo(io, release, sha, branch, found);
+}
+
+/** promoteNotes and hotfixNotes once the commit is known: `tag` names it (an RC tag or a hotfix branch). */
+async function notesUpTo(
+	io: Io,
+	release: string,
+	sha: string,
+	tag: string,
+	found: { linear: Linear | null; tried: readonly string[] },
+): Promise<string> {
 	const path = notesPath(release);
 	const { linear } = found;
 	if (!linear) {
@@ -1992,4 +2095,128 @@ export async function promoteNotes(
 		`${release}'s notes up to ${tag}: ${collected.file.notes.length} notes, ${collected.file.none.length} none (sent to the run)`,
 	);
 	return encoded;
+}
+
+// ---------------------------------------------------------------------------
+// An RC's notes so far (CAR-321): best effort, never a failure.
+
+/** The PR descriptions the RC workflow fetched (gh pr list --json number,body). */
+export type PrBodies = readonly { number: number; body?: string | null }[];
+
+/**
+ * `io` with gh's PR-description reads answered from `bodies` (a PR not
+ * in it reads as an empty description), any other gh call refused: the
+ * collecting step runs with the Linear key and no GitHub token.
+ */
+export function prBodiesIo(io: Io, bodies: PrBodies): Io {
+	const byNumber = new Map(bodies.map((b) => [b.number, b.body ?? ""]));
+	return {
+		...io,
+		run: (cmd, args, opts) => {
+			if (cmd !== "gh") return io.run(cmd, args, opts);
+			const m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(args[1] ?? "");
+			if (args[0] === "api" && m) {
+				return Promise.resolve({
+					code: 0,
+					stdout: byNumber.get(Number(m[1])) ?? "",
+					stderr: "",
+				});
+			}
+			return Promise.resolve({
+				code: 1,
+				stdout: "",
+				stderr: `gh ${args.join(" ")}: not in this step`,
+			});
+		},
+	};
+}
+
+/**
+ * How long an RC build waits for its notes (then ships without them):
+ * inside the workflow step's own timeout (release.yml, rc-notes).
+ */
+const RC_NOTES_TIMEOUT_MS = 40_000;
+
+/**
+ * The notes of release `version` written so far, for an RC build of it
+ * up to `to`: collectNotes's rules (the ticket's note in Linear, else its
+ * PRs' descriptions), best effort. A ticket or PR without a note is
+ * skipped (`missing` counts them; the RC lists its PR as having none yet),
+ * and no key, Linear or git failing, or the timeout give no notes and a
+ * warning: never a throw. `prs`: the release's PRs (not the exempt ones)
+ * once the range was read, so the caller can tell which descriptions it
+ * lacked. Reads only.
+ */
+export async function rcNotes(
+	io: Io,
+	found: { linear: Linear | null; tried: readonly string[] },
+	version: string,
+	to: string,
+	opts: { cwd?: string; timeoutMs?: number } = {},
+): Promise<{
+	file: ReleaseNotesFile | null;
+	missing: number;
+	prs: number[];
+	warnings: string[];
+}> {
+	const timeoutMs = opts.timeoutMs ?? RC_NOTES_TIMEOUT_MS;
+	let prs: number[] = [];
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`timed out after ${timeoutMs / 1000}s`)),
+			timeoutMs,
+		);
+		timer.unref?.();
+	});
+	try {
+		const collect = (async () => {
+			const v = parseVersion(version);
+			if (!v || v.rc !== undefined) {
+				throw new Error(`not a release X.Y.Z: ${version}`);
+			}
+			const range = await releaseRange(io, version, to, opts.cwd);
+			prs = range.prs.filter((p) => !p.exempt).map((p) => p.number);
+			const { linear } = found;
+			if (!linear) return null;
+			const files = await notesFilesAt(io, to, opts.cwd);
+			return collectNotes(io, linear, version, range, files);
+		})();
+		collect.catch(() => {}); // settled after a timeout: nobody waits
+		const collected = await Promise.race([collect, timeout]);
+		if (!collected) {
+			return {
+				file: null,
+				missing: 0,
+				prs,
+				warnings: [noLinearKey(found.tried)],
+			};
+		}
+		return {
+			file: collected.file,
+			missing: collected.missing.length,
+			prs,
+			warnings: collected.warnings,
+		};
+	} catch (error) {
+		return {
+			file: null,
+			missing: 0,
+			prs,
+			warnings: [
+				`${version}'s notes couldn't be collected: ${(error as Error).message}`,
+			],
+		};
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** The release's PRs `bodies` has no entry for (their descriptions weren't fetched). */
+export function undescribedPrs(
+	prs: readonly number[],
+	bodies: PrBodies,
+): number[] {
+	const have = new Set(bodies.map((b) => b.number));
+	return prs.filter((n) => !have.has(n));
 }

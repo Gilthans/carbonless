@@ -16,12 +16,17 @@ import {
 	writeAcpScenario,
 } from "../../../test/fake-acp/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
+import { AGENT_ENV_MASK } from "../../shared/agent.js";
 import {
 	AcpAgent,
 	type AcpSpawn,
 	AgentStartError,
 	agentEnv,
 	checkAgent,
+	redactSecrets,
+	StderrTail,
+	stderrForPage,
+	turnError,
 } from "./acp.js";
 
 // spawn as it is, watched: a start stopped in time spawns nothing.
@@ -297,6 +302,109 @@ describe("AcpAgent", () => {
 		expect(agent.alive).toBe(true);
 	});
 
+	// Each kind of secret the runner masks (CAR-346): a config env value,
+	// crb's key raw and URL-encoded, the spawn's own secret.
+	const KEY = "crb+key/0123456789=";
+	const SECRETS = {
+		env: "sk-ant-api03-abcdefgh",
+		key: KEY,
+		encoded: encodeURIComponent(KEY),
+		spawn: "Zm9vYmFyYmF6cXV4LXNwYXduLXNlY3JldC0wMTIzNDU2",
+	};
+	const CUTS = {
+		CSI: "\u001b[0m",
+		OSC: "\u001b]8;;\u0007",
+		ZWSP: "\u200b",
+		NUL: "\u0000",
+	};
+	const split = (cut: string) =>
+		Object.entries(SECRETS)
+			.map(([name, v]) => `${name}=${v.slice(0, 6)}${cut}${v.slice(6)}`)
+			.join(" ");
+	const leaks = (text: string) =>
+		Object.values(SECRETS).filter((v) =>
+			[v.slice(0, 6), v.slice(6)].some((part) => text.includes(part)),
+		);
+
+	for (const [name, cut] of Object.entries(CUTS)) {
+		it(`a turn error masks a secret split by ${name} (CAR-346)`, async () => {
+			scenario({ answers: [{ text: "", stop: "error", error: split(cut) }] });
+			const { agent } = await spawn({ secrets: Object.values(SECRETS) });
+			const reply = await agent.prompt(text("go"));
+			expect(reply.error).toBe(
+				`Internal error: ${Object.keys(SECRETS)
+					.map((k) => `${k}=${AGENT_ENV_MASK}`)
+					.join(" ")}`,
+			);
+			expect(leaks(reply.error ?? "")).toEqual([]);
+		});
+
+		it(`a protocol error masks a secret split by ${name} (CAR-346)`, async () => {
+			scenario({ sessionNewError: split(cut) });
+			const failure = await AcpAgent.spawn(
+				options({ secrets: Object.values(SECRETS) }),
+			).catch((e: unknown) => e);
+			expect(failure).toBeInstanceOf(AgentStartError);
+			expect(failure).toMatchObject({ reason: "protocol" });
+			const message = (failure as AgentStartError).message;
+			expect(message).toContain(
+				Object.keys(SECRETS)
+					.map((k) => `${k}=${AGENT_ENV_MASK}`)
+					.join(" "),
+			);
+			expect(leaks(message)).toEqual([]);
+		});
+	}
+
+	// Default-ignorable characters the page draws as nothing (review N1).
+	const IGNORABLES = {
+		SHY: "\u00ad",
+		CGJ: "\u034f",
+		ALM: "\u061c",
+		HF: "\u115f",
+		KIV: "\u17b4",
+		MVS: "\u180e",
+		FVS: "\u180b",
+		HWF: "\uffa0",
+		VS1: "\ufe00",
+		VS16: "\ufe0f",
+		VS17: "\u{e0100}",
+	};
+	const ignorableSplits = Object.values(IGNORABLES)
+		.map((cut) => split(cut))
+		.join(" ");
+
+	it("a turn error masks a secret split by a default-ignorable character (CAR-346, N1)", async () => {
+		scenario({
+			answers: [{ text: "", stop: "error", error: ignorableSplits }],
+		});
+		const { agent } = await spawn({ secrets: Object.values(SECRETS) });
+		const reply = await agent.prompt(text("go"));
+		expect(reply.error).toContain(`env=${AGENT_ENV_MASK}`);
+		expect(leaks(reply.error ?? "")).toEqual([]);
+	});
+
+	it("a protocol error masks a secret split by a default-ignorable character, and a \\r is a space (CAR-346, N1, N2)", async () => {
+		scenario({ sessionNewError: `Rate limited\r: details ${ignorableSplits}` });
+		const failure = await AcpAgent.spawn(
+			options({ secrets: Object.values(SECRETS) }),
+		).catch((e: unknown) => e);
+		const message = (failure as AgentStartError).message;
+		expect(message).toMatch(
+			/^The agent answered with an error: Rate limited : details env=/,
+		);
+		expect(leaks(message)).toEqual([]);
+	});
+
+	it("a turn error keeps the text before a \\r: it is a space (CAR-346, N2)", async () => {
+		scenario({
+			answers: [{ text: "", stop: "error", error: "Rate limited\r: details" }],
+		});
+		const { agent } = await spawn();
+		const reply = await agent.prompt(text("go"));
+		expect(reply.error).toBe("Internal error: Rate limited : details");
+	});
+
 	it('an agent that names itself "" is known by its command\'s name', async () => {
 		scenario({ agent: { name: "", version: "2.0.0" } });
 		const { agent } = await spawn({
@@ -322,6 +430,56 @@ describe("AcpAgent", () => {
 		await agent.cancel();
 		expect(await turn).toEqual({ text: "first ", stop: "cancelled" });
 		expect(methodsLogged()).toContain("session/cancel");
+	});
+
+	it("reports available commands sent before any turn", async () => {
+		scenario({ commands: [{ name: "rereview", description: "d" }] });
+		const got: unknown[] = [];
+		const listed = new Promise<void>((resolve) => {
+			void spawn({
+				onCommands: (c) => {
+					got.push(c);
+					resolve();
+				},
+			});
+		});
+		await listed;
+		expect(got).toEqual([[{ name: "rereview", description: "d" }]]);
+		expect(methodsLogged()).not.toContain("session/prompt");
+	});
+
+	it("reports a list sent between turns, once, and not as a turn's update", async () => {
+		scenario({
+			commandsLater: {
+				afterPrompt: 1,
+				commands: [{ name: "later", description: "d" }],
+			},
+		});
+		const got: unknown[] = [];
+		let arrived: () => void = () => {};
+		const later = new Promise<void>((r) => {
+			arrived = r;
+		});
+		const { agent, seen } = await spawn({
+			onCommands: (c) => {
+				got.push(c);
+				arrived();
+			},
+		});
+		await agent.prompt(text("one"));
+		await later;
+		expect(methodsLogged().filter((m) => m === "session/prompt")).toHaveLength(
+			1,
+		);
+		expect(got).toEqual([[{ name: "later", description: "d" }]]);
+		// The queued update drains into the next turn: still reported once.
+		await agent.prompt(text("two"));
+		expect(got).toHaveLength(1);
+		expect(
+			seen.updates.filter(
+				(u) => u.sessionUpdate === "available_commands_update",
+			),
+		).toEqual([]);
 	});
 
 	it("close kills the process", async () => {
@@ -366,6 +524,134 @@ describe("agentEnv", () => {
 				if (!(k in saved)) delete process.env[k];
 			Object.assign(process.env, saved);
 		}
+	});
+});
+
+describe("agentEnv secret names", () => {
+	// Names that look like a key, token, password or credential, in any
+	// part (split on `_`, other separators and camelCase).
+	const dropped = [
+		"GH_TOKEN",
+		"GITHUB_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_ACCESS_KEY_ID",
+		"ANTHROPIC_API_KEY",
+		"OPENAI_APIKEY",
+		"API_KEY_ID",
+		"API_KEYS",
+		"STRIPE_KEY_LIVE",
+		"DB_PASSWORD",
+		"MYSQL_PWD",
+		"DB_PASSWD",
+		"REDIS_PASS",
+		"SSH_PASSPHRASE",
+		"GH_PAT",
+		"MY_GITHUB_PAT",
+		"REGISTRY_AUTH",
+		"BASIC_AUTH_HEADER",
+		"NPM_CONFIG__AUTH",
+		"npm_config__auth",
+		"npm_config_//registry.npmjs.org/:_authToken",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"AZURE_CREDENTIAL",
+		"DOCKER_CREDS",
+		"SESSION_COOKIE",
+		"AUTH_COOKIES",
+		"DATABASE_URL",
+		"DB_URL",
+		"SENTRY_DSN",
+		"PG_CONNECTION_STRING",
+		"SIGNING_PRIVATE_KEY",
+		"GITHUBTOKEN",
+		"clientSecret",
+		"apiKey",
+		"ID_JWT",
+		"API_BEARER",
+		"BW_SESSION",
+		"OP_SESSION_my",
+	];
+	const kept = [
+		"HOME",
+		"PATH",
+		"PWD",
+		"OLDPWD",
+		"USER",
+		"SHELL",
+		"LANG",
+		"TERM",
+		"TMPDIR",
+		"KEYBOARD",
+		"KEYBOARD_LAYOUT",
+		"MONKEY",
+		"XKB_DEFAULT_KEYMAP",
+		"LESSKEY",
+		"XAUTHORITY",
+		"AUTHOR_NAME",
+		"AUTHOR_EMAIL",
+		"PASSENGER_ENV",
+		"PATHEXT",
+		"NODE_OPTIONS",
+		"XDG_SESSION_ID",
+		"DBUS_SESSION_BUS_ADDRESS",
+		"HTTP_PROXY",
+		"URL_BASE",
+		"SSH_AUTH_SOCK",
+		"KUBECONFIG",
+		"NETRC",
+		"GNUPGHOME",
+		"SALT",
+	];
+
+	it("drops every secret-looking name and keeps the rest", () => {
+		const saved = { ...process.env };
+		try {
+			for (const name of [...dropped, ...kept]) process.env[name] = "v";
+			const env = agentEnv({});
+			expect(dropped.filter((n) => n in env)).toEqual([]);
+			expect(kept.filter((n) => !(n in env))).toEqual([]);
+		} finally {
+			for (const k of Object.keys(process.env))
+				if (!(k in saved)) delete process.env[k];
+			Object.assign(process.env, saved);
+		}
+	});
+
+	it("drops a value that is a URL with a password, keeps one without", () => {
+		const withPassword = {
+			REDIS_URL: "redis://:hunter2@cache:6379/0",
+			MONGODB_URI: "mongodb+srv://app:hunter2@cluster0.example.net/db",
+			HTTPS_PROXY: "http://me:hunter2@proxy:3128",
+		};
+		const without = {
+			PLAIN_URL: "https://example.com:8443/path@v1",
+			USER_ONLY_URL: "ssh://git@example.com/repo.git",
+			NOT_A_URL: "a:b@c",
+		};
+		const saved = { ...process.env };
+		try {
+			Object.assign(process.env, withPassword, without);
+			const env = agentEnv({});
+			for (const name of Object.keys(withPassword))
+				expect(env[name], name).toBeUndefined();
+			for (const [name, value] of Object.entries(without))
+				expect(env[name], name).toBe(value);
+		} finally {
+			for (const k of Object.keys(process.env))
+				if (!(k in saved)) delete process.env[k];
+			Object.assign(process.env, saved);
+		}
+	});
+
+	it("the config's own env passes as written, secret names and values too", () => {
+		const env = agentEnv({
+			CLAUDE_CODE_OAUTH_TOKEN: "t",
+			MY_PAT: "p",
+			REDIS_URL: "redis://:pw@cache",
+		});
+		expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("t");
+		expect(env.MY_PAT).toBe("p");
+		expect(env.REDIS_URL).toBe("redis://:pw@cache");
 	});
 });
 
@@ -416,6 +702,19 @@ describe("checkAgent", () => {
 		expect(check.ok === false && check.stderr).toContain("not logged in");
 	});
 
+	it("the config's env values are masked in its stderr (CAR-59)", async () => {
+		const secret = "sk-ant-api03-leaked-token";
+		scenario({ initializeError: "not logged in", stderrEnv: "MY_KEY" });
+		const check = await withFake(() =>
+			checkAgent({ ...cfg(), env: { MY_KEY: secret } }, dir),
+		);
+		expect(check).toMatchObject({ ok: false });
+		expect(JSON.stringify(check)).not.toContain(secret);
+		expect(check.ok === false && check.stderr).toContain(
+			`MY_KEY=${AGENT_ENV_MASK}`,
+		);
+	});
+
 	it("a missing command is not found", async () => {
 		scenario();
 		const check = await withFake(() => checkAgent(cfg("crb-no-such"), dir));
@@ -423,6 +722,163 @@ describe("checkAgent", () => {
 			ok: false,
 			error: "crb-no-such was not found on PATH",
 		});
+	});
+});
+
+describe("redactSecrets (CAR-59)", () => {
+	const KEY = "sk-ant-api03-abcdefgh";
+	it("masks each value of 8 or more characters, every time; shorter ones stay", () => {
+		expect(
+			redactSecrets(`bad key ${KEY}; again ${KEY} (x=short)`, [KEY, "short"]),
+		).toBe(`bad key ${AGENT_ENV_MASK}; again ${AGENT_ENV_MASK} (x=short)`);
+	});
+	it("a value cut at the tail's start or end is dropped, the cut by `max` too", () => {
+		expect(redactSecrets(`${KEY.slice(5)} then`, [KEY], { cut: true })).toBe(
+			" then",
+		);
+		expect(redactSecrets(`key: ${KEY.slice(0, 9)}`, [KEY])).toBe("key: ");
+		// The last 15 characters cut what was left of KEY: none of it stays.
+		const text = `${KEY.slice(3)}${"y".repeat(10)}`;
+		expect(redactSecrets(text, [KEY], { max: 15 })).toBe("y".repeat(10));
+		expect(redactSecrets(`${KEY}ok`, [KEY], { max: 9 })).toBe(
+			`${AGENT_ENV_MASK.slice(-7)}ok`,
+		);
+	});
+	it("an uncut start that is a value's end stays whole", () => {
+		// A relative command path (absolute ones aren't masked at all).
+		const exe = "node_modules/.bin/claude";
+		expect(redactSecrets("claude: not logged in", [exe])).toBe(
+			"claude: not logged in",
+		);
+		expect(redactSecrets("claude: not logged in", [exe], { max: 100 })).toBe(
+			"claude: not logged in",
+		);
+	});
+	it("absolute paths aren't masked: a wrong one is what Check must show", () => {
+		for (const path of ["/home/u/.local/bin/claude", "C:\\tools\\claude.exe"]) {
+			expect(redactSecrets(`spawn ${path} ENOENT`, [path])).toBe(
+				`spawn ${path} ENOENT`,
+			);
+		}
+		expect(redactSecrets(`key ${KEY}`, ["/home/u/bin", KEY])).toBe(
+			`key ${AGENT_ENV_MASK}`,
+		);
+	});
+	it("a longer value is masked before one it contains", () => {
+		const long = `${KEY}-more`;
+		expect(redactSecrets(`[${long}]`, [KEY, long])).toBe(`[${AGENT_ENV_MASK}]`);
+	});
+});
+
+describe("StderrTail (CAR-59)", () => {
+	it("a non-ASCII value split between two chunks is still masked", () => {
+		const secret = "пароль-секрет-42";
+		const bytes = Buffer.from(`key ${secret}\n`, "utf8");
+		// Inside the second letter's two bytes.
+		const at = Buffer.byteLength("key п", "utf8") + 1;
+		const tail = new StderrTail([secret]);
+		tail.push(bytes.subarray(0, at));
+		tail.push(bytes.subarray(at));
+		expect(tail.text()).toBe(`key ${AGENT_ENV_MASK}\n`);
+	});
+	it("an uncut stderr that starts with a value's end stays whole", () => {
+		const tail = new StderrTail(["node_modules/.bin/claude"]);
+		tail.push(Buffer.from("claude: not logged in"));
+		expect(tail.text()).toBe("claude: not logged in");
+	});
+});
+
+describe("stderrForPage (CAR-143)", () => {
+	it("strips CSI, OSC and other escapes and controls; keeps tags as text", () => {
+		expect(
+			stderrForPage(
+				"\u001b]0;title\u0007\u001b[1;31merror\u001b[0m\u001b(B: <b>x</b>\u0000\r\n",
+			),
+		).toBe("error: <b>x</b>");
+	});
+	it("a secret split by an escape or an invisible character stays masked (review L1)", () => {
+		const env = "sk-ant-api03-abcdefgh";
+		const key = "crb-access-key-0123456789";
+		for (const cut of ["\u001b[0m", "\u200b", "\u001b]8;;\u0007", "\u0000"]) {
+			const page = stderrForPage(
+				`env=${env.slice(0, 6)}${cut}${env.slice(6)} key=${key.slice(0, 9)}${cut}${key.slice(9)}`,
+				[env, key],
+			);
+			expect(page).toBe(`env=${AGENT_ENV_MASK} key=${AGENT_ENV_MASK}`);
+		}
+	});
+	it("an unterminated OSC ends at its line (review L2)", () => {
+		expect(
+			stderrForPage("a\n\u001b]8;;http://x\nError: real cause\nstack\n"),
+		).toBe("a\n\nError: real cause\nstack");
+	});
+	it("keeps HTML-looking text: it is shown as text (review L3)", () => {
+		expect(
+			stderrForPage(
+				"fetch failed: <!-- body\nError: ECONNREFUSED <img src=x>\n at x",
+			),
+		).toBe("fetch failed: <!-- body\nError: ECONNREFUSED <img src=x>\n at x");
+	});
+	it("strips DCS/APC/PM/SOS payloads and C1 controls (review L4)", () => {
+		expect(
+			stderrForPage(
+				"\u001bPq#0;2;0\u001b\\ok \u001b_apc\u0007\u009b31mred\u009b0m\u0085!",
+			),
+		).toBe("ok red!");
+	});
+	it("a secret split by a default-ignorable character stays masked (CAR-346, N1)", () => {
+		const env = "sk-ant-api03-abcdefgh";
+		for (const cut of [
+			"\u00ad",
+			"\u034f",
+			"\u061c",
+			"\u115f",
+			"\u1160",
+			"\u17b4",
+			"\u17b5",
+			"\u180b",
+			"\u180e",
+			"\u180f",
+			"\u3164",
+			"\ufe00",
+			"\ufe0f",
+			"\uffa0",
+			"\u{e0100}",
+			"\u{e01ef}",
+		]) {
+			expect(
+				stderrForPage(`env=${env.slice(0, 6)}${cut}${env.slice(6)}`, [env]),
+			).toBe(`env=${AGENT_ENV_MASK}`);
+		}
+	});
+	it("a lone \\r rewrites its line: the last segment stays", () => {
+		expect(stderrForPage("10%\r50%\r100%\r\nnext\rnow\ndone\r")).toBe(
+			"100%\nnow\ndone",
+		);
+	});
+	it("keeps the last 40 lines", () => {
+		const text = Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n");
+		const lines = stderrForPage(`${text}\n\n`).split("\n");
+		expect(lines).toHaveLength(40);
+		expect(lines[0]).toBe("l10");
+		expect(lines.at(-1)).toBe("l49");
+	});
+	it("a tail holds at most 8 KiB", () => {
+		const tail = new StderrTail([]);
+		tail.push(Buffer.from("y".repeat(20_000)));
+		expect(tail.text()).toHaveLength(8192);
+	});
+});
+
+describe("turnError (CAR-59)", () => {
+	it("masks the config's env values before the cut", () => {
+		const secret = "sk-ant-api03-abcdefgh";
+		const error = Object.assign(new Error("Internal error"), {
+			data: { details: `401 for key ${secret}${" pad".repeat(100)}` },
+		});
+		const reason = turnError(error, (t) => redactSecrets(t, [secret]));
+		expect(reason).toContain(`401 for key ${AGENT_ENV_MASK}`);
+		expect(reason).not.toContain(secret.slice(0, 8));
 	});
 });
 

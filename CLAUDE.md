@@ -162,14 +162,23 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
     (uncommitted ones without it). `pnpm test <path or name>` for one file.
   - `pnpm test:e2e e2e/files.spec.ts -g "<title>" --project=chromium`: builds,
     then runs the given specs only.
-- Agent worktrees: `scripts/agent-worktree.sh <name> [base]` makes
-  `.worktrees/<name>` on branch `<name>` and installs from the shared pnpm
-  store. Playwright browsers are global. Tests take random ports and their own
-  temp dirs and `XDG_CACHE_HOME`/`XDG_STATE_HOME`/`XDG_CONFIG_HOME`, so
-  `pnpm verify` runs in parallel worktrees; for `pnpm dev` in two at once, set
+- Agent worktrees: `scripts/agent-worktree.sh <name> [base]` fetches
+  `origin`, makes `.worktrees/<name>` on branch `<name>` from `base`
+  (default `origin/master`; any branch, ref or SHA; printed as `Base:`, with
+  its date) and installs from the shared pnpm store. A failed fetch warns
+  and goes on from the local refs. Playwright browsers are global. Tests
+  take random ports and their own temp dirs and
+  `XDG_CACHE_HOME`/`XDG_STATE_HOME`/`XDG_CONFIG_HOME`, so `pnpm verify`
+  runs in parallel worktrees; for `pnpm dev` in two at once, set
   `CRB_API_PORT`. Before running `crb` by hand in a worktree, `source` its
-  `.envrc` (the script writes it): a private state and config dir, so its
-  `crb <pr>` never finds or starts a server in the owner's.
+  `.envrc` (the script writes it): a private state and config dir
+  (`.crb-dev/`) and cache dir (`~/.cache/carbonless-worktrees/<name>-<hash>`,
+  outside every repo), so its `crb <pr>` never finds or starts a server in
+  the owner's, nor touches main's clones and caches (`~/.cache/carbonless`);
+  gh's login, Playwright's browsers and test traces stay shared (pnpm's
+  metadata cache doesn't: a `pnpm install` in that shell starts it cold).
+  When removing a worktree, also run `node scripts/crb-private-env.mjs
+  --remove-cache .worktrees/<name>` (only that worktree's cache folder).
 - New features get unit tests and, when they change what the user sees or does,
   Playwright tests. Playwright tests run the built CLI against throwaway git repos
   (`test/git-fixture.ts`, `e2e/fixtures.ts`).
@@ -179,7 +188,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   none runs; host and port from `~/.config/carbonless/config.json`, else
   127.0.0.1:4747, which is the owner's: agents use their `.envrc` and another
   port). `--open` also opens the browser. `CRB_PR=<pr> pnpm dev` for watch
-  mode (crb serve on `CRB_API_PORT`, default 4858, state in `.crb-dev/`).
+  mode (crb serve on `CRB_API_PORT`, default 4858, state in `.crb-dev/`, cache as `.envrc`'s).
   `crb --version` must match the server's, or `crb <pr>` refuses. It clones into its own
   cache (`~/.cache/carbonless`), never into the reviewer's working copies. It
   reads from GitHub, and writes to it only on the reviewer's explicit action
@@ -217,7 +226,8 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   wait" (a timeout of 0, a hold), never as wall-clock time. CPU time is
   checked against a reference measured in the same test (a ratio to a
   reference workload, or a scaling check: the input 4x as large against
-  four runs of the quarter; `test/cpu.ts`), never against an absolute
+  four runs of the quarter, or 8x against eight eighths where linear
+  itself reads well above 1x; `test/cpu.ts`), never against an absolute
   budget measured on the devbox alone, because CI runners' CPUs are slower
   and contended. The exception: a cost the ratio can't see (such as a
   fixed per-run cost both sides pay) may get one generous absolute
@@ -259,7 +269,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   over 2% (`docs/ci-flakes.md`).
 - Every test run traces itself (spans per test, setup phase, crb request,
   git and gh call) into `~/.cache/carbonless/test-traces/<run>/`, kept 7
-  days. `pnpm test-profile [run|latest] [--compare <run>] [--jaeger]`
+  days and 2 GB at most. `pnpm test-profile [run|latest] [--compare <run>] [--jaeger]`
   says where the time goes (CI uploads its runs as `test-traces-*`
   artifacts; `docs/test-profiling.md`). Unit files start slowest first,
   by a checked-in list: refresh it after a full unit run with
@@ -357,10 +367,18 @@ to QA, or the owner asking. One per branch, in that branch's worktree, never
 in the main checkout:
 1. `node scripts/crb-private-env.mjs "$PWD" <port>` (once; worktrees from
    `scripts/agent-worktree.sh` already have `.envrc`), then
-   `source .envrc`. The port is fixed per branch, so its links survive
-   restarts: a free one from 4748–4799 (`ss -ltn`), never 4747.
-2. `pnpm build`, then `nohup node dist/cli.js serve --host "$(tailscale ip -4)"
-   --port <port> > .crb-dev/serve.log 2>&1 &` and keep `$!`.
+   `source .envrc`. It starts with none of main's local data: its own
+   clones (a repo's first open clones afresh), no marks main hasn't pushed,
+   no agent threads, seen marks or started reviews on Home. The port is
+   fixed per branch, so its links survive
+   restarts: a free one from 4748–4799 (`ss -ltn`), never 4747. The host
+   comes from the main config's `serve.worktreeHost` (`"<your tailscale
+   ip>"`; re-run the script after changing it). Removing it (or a bad
+   value) keeps the worktree's host: delete `serve.host` in its
+   `.crb-dev/config/carbonless/config.json`, or re-run with a new value.
+2. `pnpm build`, then `nohup node dist/cli.js serve --port <port> >
+   .crb-dev/serve.log 2>&1 &` (`--host "$(tailscale ip -4)"` when
+   `worktreeHost` is unset) and keep `$!`.
 3. `node dist/cli.js <pr>` prints the review's link; send that (Tailscale
    IP, with the key).
 4. After a rebuild, stop it by its pid (or `pgrep -f "cli.js serve.*--port
@@ -412,6 +430,30 @@ installs the global `crb`; then `systemctl --user restart crb`.
 After the first release (0.1.0) the owner adds the trusted publisher
 (`docs/releasing.md`, "Setup").
 
+**Withdraw and hotfix** (a vulnerability, a serious bug, a version we
+didn't build; `docs/releasing.md`, "Withdraw and hotfix", with the runbook).
+Before the first hotfix, the owner's setup step 12 (rulesets on `hotfix/*`).
+1. **The owner** runs `pnpm release withdraw <version>... "<why>"` (npm
+   OTP): crbs on it show a red Withdrawn banner; `latest`/`rc` move back.
+2. On the owner's word: `pnpm release hotfix` creates `hotfix/X.Y.Z` at
+   the newest release tag (the only start; after a withdraw, the withdrawn
+   release; a version npm has withdrawn, with no tag, is skipped; any
+   other untagged one on npm is refused: finish its release first).
+3. The fix goes in as a PR into `hotfix/X.Y.Z` (a ticket, a release note,
+   the branch's CI); the owner merges it. Only merged PRs enter.
+4. On the owner's word: `pnpm release promote --hotfix X.Y.Z` (no RC
+   first). With no CI run on the head it starts one and stops: run it
+   again once CI passes. When green, **the owner** runs `pnpm release
+   publish`.
+5. release-finish tags it, moves `rc` only if older, opens no "next" PR
+   (no freeze) and opens the port PR (`hotfix-port/X.Y.Z`: the fix and the
+   changelog to master; what doesn't apply, or matches only by ticket, is
+   listed to port or check by hand). Close and reopen it to get CI; merge
+   it on the owner's approval. `pnpm release status` lists a hotfix
+   master still lacks.
+Agents never run `withdraw` or `publish`, never push to a `hotfix/*`
+branch (PRs only), and never create or move a `v*` tag.
+
 ## How we work
 
 - Work is split into briefs (`.superpowers/sdd/<plan>/*-brief.md`, git-ignored):
@@ -419,10 +461,11 @@ After the first release (0.1.0) the owner adds the trusted publisher
   session that coordinates writes briefs, reviews and integrates; it doesn't
   implement features itself.
 - One implementing agent per brief, each in its own git worktree (Agent
-  `isolation: "worktree"`, or `scripts/agent-worktree.sh`), on a branch from the
-  feature branch. Agents don't spawn agents. Agents in worktrees can't write to
-  the main checkout's `.superpowers/`: they write reports to the session
-  scratchpad, and the coordinator copies them over.
+  `isolation: "worktree"`, or `scripts/agent-worktree.sh` with the feature
+  branch as `base`), on a branch from the feature branch. Agents don't
+  spawn agents. Agents in worktrees can't write to the main checkout's
+  `.superpowers/`: they write reports to the session scratchpad, and the
+  coordinator copies them over.
 - Every change gets a fresh reviewer with the brief, the report and the diff
   (`git log --stat` + `git diff -U10` of the range, saved to a file). Findings
   go back to the same implementer as fix rounds, then a scoped re-review; small
@@ -463,7 +506,12 @@ After the first release (0.1.0) the owner adds the trusted publisher
   merges, the note for the changelog or explicitly that it needs none.
   The implementer drafts it in its report (`Release note (new|improved|fixed):
   <text>` in the UI's words, for a reviewer who uses crb, or `Release note:
-  none (<why>)` for tests, tooling, refactors); the owner reads it with the
+  none (<why>)` for tests, tooling, refactors). A note reads "Summary.
+  Details.": the summary is a few words when possible ("Drag a thread onto
+  another line"; What's new and the changelog show it), longer only for a
+  big, important change; details, behind an expand, only when they help;
+  never how it works (the owner: "make the release notes very very
+  concise"). The owner reads it with the
   PR; when they approve the merge, the coordinator posts it with `pnpm
   release note CAR-N "<text>" [--kind k]` or `pnpm release note CAR-N
   --none "<why>"` (also before moving a ticket to Done by hand). A PR with
@@ -474,8 +522,10 @@ After the first release (0.1.0) the owner adds the trusted publisher
   itself and refuses while one is missing; no "notes: X.Y.Z" PR is needed
   (`docs/releasing.md`, "Release notes").
 - On the owner's word only: `pnpm release promote` (starts the promote run,
-  which checks, packs and stages; nothing goes live) and `pnpm release
-  next` (pushes a `next/*` branch, opens its PR) on Gilthans/carbonless.
+  which checks, packs and stages; nothing goes live; `--hotfix X.Y.Z` for a
+  hotfix), `pnpm release hotfix` (creates a `hotfix/*` branch at the newest
+  release tag) and `pnpm release next` (pushes a `next/*` branch, opens its
+  PR) on Gilthans/carbonless.
   `pnpm release status` only reads. `pnpm release publish` (approving a
   staged release, or the first publish) is the owner's alone (their npm
   OTP): agents never run it, never run `npm stage approve`, and never ask

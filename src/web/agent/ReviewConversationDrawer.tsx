@@ -16,6 +16,12 @@ import {
 } from "react";
 import { type AgentThread, MAX_AGENT_TEXT } from "../../shared/agent";
 import { sessionQuery } from "../api";
+import {
+	DRAWER_WIDTH,
+	type DrawerMode,
+	DrawerShell,
+	useDrawerMode,
+} from "../DrawerShell";
 import { Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
@@ -30,6 +36,7 @@ import {
 	isReviewDrawerOpen,
 	useReviewDrawerOpen,
 } from "./drawerStore";
+import { END_PIN, useEndPin } from "./endPin";
 import { QuickQuestionChips } from "./QuickQuestionChips";
 import {
 	reviewQuestions,
@@ -37,6 +44,7 @@ import {
 	withQuestion,
 } from "./quickQuestions";
 import { useReviewConversation } from "./reviewConversation";
+import { SkillHint, useSkillPicker } from "./SkillPicker";
 import {
 	isAgentSetupOpen,
 	openAgentSetup,
@@ -50,14 +58,12 @@ import {
 	useSeenWriter,
 } from "./threadAgent";
 
-/** From here up the drawer pushes the page narrower; below, it overlays (a phone: full screen). */
-export const DRAWER_PUSH = "(min-width: 1024px)";
-/** The drawer's width beside the page (desktop). */
-export const DRAWER_WIDTH = "clamp(360px, 40vw, 480px)";
+export { DRAWER_WIDTH };
+
 /** The draft store's key for the review conversation's composer (no GitHub thread id looks like it). */
 const DRAFT_KEY = ":review";
 /** The shortcut that toggles the drawer. */
-export const DRAWER_KEYS = "Shift+a";
+const DRAWER_KEYS = "Shift+a";
 
 /** Stands in for a conversation not opened yet (useAnswering wants one). */
 const NONE: AgentThread = {
@@ -83,79 +89,13 @@ const ICON_BUTTON =
  * desktop): App narrows the page, header included, by DRAWER_WIDTH.
  */
 export function useDrawerPush(): boolean {
-	return useDrawerMode() === "push";
+	return useReviewDrawerMode() === "push";
 }
 
-/**
- * Where the page's pinned top (the join and find bars, the header, as
- * much of it as is on screen) ends: an overlaid drawer starts below it, so
- * the chip, Refresh, Settings and Find stay in reach. Followed on scroll
- * and resize, once a frame.
- */
-function usePinnedTop(
-	on: boolean,
-	panel: React.RefObject<HTMLElement | null>,
-): void {
-	useLayoutEffect(() => {
-		const el = panel.current;
-		if (!on || !el) return;
-		let frame = 0;
-		// Straight onto the element: no render per scroll frame, never a frame late.
-		const measure = () => {
-			frame = 0;
-			let b = 0;
-			for (const pinned of document.querySelectorAll<HTMLElement>(
-				"[data-pinned-top], [data-app-header]",
-			)) {
-				if (pinned.hidden) continue;
-				b = Math.max(b, pinned.getBoundingClientRect().bottom);
-			}
-			const top = `${Math.max(0, Math.round(b))}px`;
-			if (el.style.top !== top) el.style.top = top;
-		};
-		const schedule = () => {
-			if (!frame) frame = requestAnimationFrame(measure);
-		};
-		measure();
-		window.addEventListener("scroll", schedule, { passive: true });
-		window.addEventListener("resize", schedule);
-		const observer =
-			typeof ResizeObserver === "undefined"
-				? null
-				: new ResizeObserver(schedule);
-		for (const pinned of document.querySelectorAll(
-			"[data-pinned-top], [data-app-header]",
-		)) {
-			observer?.observe(pinned);
-		}
-		return () => {
-			cancelAnimationFrame(frame);
-			window.removeEventListener("scroll", schedule);
-			window.removeEventListener("resize", schedule);
-			observer?.disconnect();
-			el.style.removeProperty("top");
-		};
-	}, [on, panel]);
-}
-
-function useDrawerMode(): "push" | "overlay" | "phone" | null {
+function useReviewDrawerMode(): DrawerMode | null {
 	const open = useReviewDrawerOpen();
 	const on = useAgentOn();
-	const wide = useMedia(DRAWER_PUSH);
-	const desktop = useMedia(NOT_PHONE);
-	const mode =
-		!open || !on ? null : wide ? "push" : desktop ? "overlay" : "phone";
-	const docked = mode === "push" || mode === "overlay";
-	// Fixed things on the right (toasts, notices, the Files button) keep clear of it.
-	useEffect(() => {
-		if (!docked) return;
-		const root = document.documentElement;
-		root.style.setProperty("--drawer-push", DRAWER_WIDTH);
-		return () => {
-			root.style.removeProperty("--drawer-push");
-		};
-	}, [docked]);
-	return mode;
+	return useDrawerMode(open && on);
 }
 
 const focusChip = () =>
@@ -215,10 +155,7 @@ export function ReviewConversationDrawer() {
 function Drawer() {
 	const client = useQueryClient();
 	const phone = !useMedia(NOT_PHONE);
-	const push = useMedia(DRAWER_PUSH);
-	// Over the page (a narrower desktop): below its pinned top, never over the header's buttons.
 	const panel = useRef<HTMLElement>(null);
-	usePinnedTop(!phone && !push, panel);
 	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
 	const viewer =
 		useQuery({ ...sessionQuery, enabled: false }).data?.viewer ?? "you";
@@ -238,6 +175,10 @@ function Drawer() {
 			client.invalidateQueries({ queryKey: agentStatusQuery.queryKey }),
 	});
 	const scroller = useRef<HTMLDivElement>(null);
+	const content = useRef<HTMLDivElement>(null);
+	// Opened at the newest message, kept there while the reader is; scrolled
+	// up, nothing in sight moves as an answer lands (CAR-316).
+	const pin = useEndPin(scroller, content);
 	const box = useRef<HTMLTextAreaElement>(null);
 	// Under the setup's modal the answers aren't read: none is marked seen.
 	const setupOpen = useAgentSetupOpen();
@@ -250,7 +191,7 @@ function Drawer() {
 	useEffect(() => {
 		if (firstUnseen) setDivider((d) => d ?? firstUnseen);
 	}, [firstUnseen]);
-	// Opened at the rule, once it shows (else at the end: the list is reversed).
+	// Opened at the rule, once it shows (else at the end: useEndPin).
 	const scrolledTo = useRef<string | undefined>(undefined);
 	useLayoutEffect(() => {
 		if (!divider || scrolledTo.current === divider) return;
@@ -284,32 +225,6 @@ function Drawer() {
 		closeReviewDrawer();
 		focusChip();
 	};
-	const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-		if (e.defaultPrevented) return;
-		if (e.key === "Escape") {
-			e.preventDefault();
-			close();
-			return;
-		}
-		// A phone's drawer is modal: Tab keeps to it.
-		if (e.key !== "Tab" || !phone) return;
-		const focusable = [
-			...(panel.current?.querySelectorAll<HTMLElement>(
-				'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
-			) ?? []),
-		];
-		const first = focusable[0];
-		const last = focusable.at(-1);
-		if (!first || !last) return;
-		const at = document.activeElement;
-		if (e.shiftKey && (at === first || at === panel.current)) {
-			e.preventDefault();
-			last.focus();
-		} else if (!e.shiftKey && at === last) {
-			e.preventDefault();
-			first.focus();
-		}
-	};
 	// A phone's full-screen drawer gives way to the code or conversation a link leads to.
 	const onClick = (e: MouseEvent<HTMLElement>) => {
 		if (!phone) return;
@@ -319,23 +234,12 @@ function Drawer() {
 	};
 	const count = thread?.messages.length ?? 0;
 	return (
-		<aside
-			ref={panel}
+		<DrawerShell
 			id="review-conversation"
-			data-testid="review-conversation"
-			data-mode={phone ? "phone" : push ? "push" : "overlay"}
-			{...(phone
-				? { role: "dialog", "aria-modal": true }
-				: { role: "complementary" })}
-			aria-label="Whole review conversation"
-			tabIndex={-1}
-			onKeyDown={onKeyDown}
-			style={phone ? undefined : { width: DRAWER_WIDTH }}
-			className={`fixed z-40 flex flex-col bg-surface outline-none ${
-				phone
-					? "inset-0"
-					: `inset-y-0 right-0 border-l border-agent-edge ${push ? "" : "shadow-float"}`
-			}`}
+			label="Whole review conversation"
+			panel={panel}
+			edge="border-agent-edge"
+			onClose={close}
 		>
 			<div className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-band pr-2 pl-4">
 				<SparkleFillIcon
@@ -385,66 +289,70 @@ function Drawer() {
 					)}
 				</Tooltip>
 			</div>
-			{/* The latest message first in the DOM's reverse: opened at the end. */}
+			{/* Opened at the end, kept there while the reader is (useEndPin). */}
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: a delegated listener for the links inside. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the links handle their own keys. */}
 			<div
 				ref={scroller}
 				data-testid="review-conversation-scroll"
 				onClick={onClick}
-				className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain px-4 py-3"
+				onScroll={pin.onScroll}
+				className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3 ${END_PIN}`}
 			>
-				{loading ? (
-					<div
-						data-testid="review-conversation-loading"
-						aria-busy="true"
-						className="flex flex-1 items-center justify-center"
-					>
-						<Spinner label="Loading the conversation" size={24} />
-					</div>
-				) : failed ? (
-					<p
-						role="alert"
-						className="flex flex-wrap items-center gap-2 text-sm text-bad"
-					>
-						<AlertIcon size={14} aria-hidden />
-						Couldn't read the conversation
-						<button
-							type="button"
-							onClick={retry}
-							className="flex h-10 items-center rounded-md px-3 font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+				{/* Short, it sits at the bottom, by the composer. */}
+				<div ref={content} className="flex flex-1 flex-col justify-end">
+					{loading ? (
+						<div
+							data-testid="review-conversation-loading"
+							aria-busy="true"
+							className="flex flex-1 items-center justify-center"
 						>
-							Retry
-						</button>
-					</p>
-				) : (
-					<div className="space-y-3">
-						<AgentMessageItems
-							thread={thread}
-							status={status}
-							answering={answering}
-							viewer={viewer}
-							name={agentName(thread ?? NONE, status)}
-							pending={pending}
-							divider={divider}
-							stop={
-								<button
-									type="button"
-									data-testid="agent-stop"
-									disabled={stop.isPending}
-									onClick={() => stop.mutate()}
-									className="ml-auto flex h-10 items-center gap-1.5 rounded-md border border-line-strong px-3 text-sm font-medium text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint"
-								>
-									<SquareFillIcon size={12} aria-hidden />
-									Stop
-								</button>
-							}
-						/>
-					</div>
-				)}
+							<Spinner label="Loading the conversation" size={24} />
+						</div>
+					) : failed ? (
+						<p
+							role="alert"
+							className="flex flex-wrap items-center gap-2 text-sm text-bad"
+						>
+							<AlertIcon size={14} aria-hidden />
+							Couldn't read the conversation
+							<button
+								type="button"
+								onClick={retry}
+								className="flex h-10 items-center rounded-md px-3 font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								Retry
+							</button>
+						</p>
+					) : (
+						<div className="space-y-3">
+							<AgentMessageItems
+								thread={thread}
+								status={status}
+								answering={answering}
+								viewer={viewer}
+								name={agentName(thread ?? NONE, status)}
+								pending={pending}
+								divider={divider}
+								stop={
+									<button
+										type="button"
+										data-testid="agent-stop"
+										disabled={stop.isPending}
+										onClick={() => stop.mutate()}
+										className="ml-auto flex h-10 items-center gap-1.5 rounded-md border border-line-strong px-3 text-sm font-medium text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint"
+									>
+										<SquareFillIcon size={12} aria-hidden />
+										Stop
+									</button>
+								}
+							/>
+						</div>
+					)}
+				</div>
 			</div>
 			{!loading && !failed && <Composer thread={thread} box={box} />}
-		</aside>
+		</DrawerShell>
 	);
 }
 
@@ -501,7 +409,9 @@ function Composer(props: {
 		}
 		setText("");
 	};
+	const skills = useSkillPicker({ text, setText, box });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			send();
@@ -511,16 +421,25 @@ function Composer(props: {
 		<div className="shrink-0 space-y-2 border-t border-line px-4 pt-3 pb-4">
 			<QuickQuestionChips questions={questions} onPick={pick} />
 			<div className="flex items-end gap-2">
-				<textarea
-					ref={box}
-					aria-label="Ask agent"
-					placeholder="Ask agent…"
-					rows={2}
-					value={text}
-					onChange={(e) => setText(e.target.value)}
-					onKeyDown={onKeyDown}
-					className="block max-h-60 min-h-16 w-full min-w-0 flex-1 resize-none rounded-md border border-agent-edge bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-				/>
+				<div className="relative min-w-0 flex-1">
+					<textarea
+						ref={box}
+						aria-label="Ask agent"
+						placeholder="Ask agent…"
+						rows={2}
+						value={text}
+						onChange={(e) => setText(e.target.value)}
+						onKeyDown={onKeyDown}
+						{...skills.boxProps}
+						className="block max-h-60 min-h-16 w-full min-w-0 resize-none rounded-md border border-agent-edge bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+					/>
+					<SkillHint
+						text={text}
+						hint={skills.placeholder}
+						className="rounded-md px-3 py-2 text-sm leading-normal"
+					/>
+					{skills.picker}
+				</div>
 				<Tooltip content="Send to agent" describe={false}>
 					{(trigger) => (
 						<button

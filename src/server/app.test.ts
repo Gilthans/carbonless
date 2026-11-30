@@ -6,6 +6,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +23,11 @@ import {
 } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
-import type { AgentStatus, AgentThread } from "../shared/agent";
+import {
+	AGENT_ENV_MASK,
+	type AgentStatus,
+	type AgentThread,
+} from "../shared/agent";
 import { IMAGE_MAX_BYTES } from "../shared/imageTypes";
 import type {
 	CommentsView,
@@ -32,6 +37,7 @@ import type {
 	ReviewView,
 	SessionInfo,
 } from "../shared/types";
+import { trackedRequests } from "./activity";
 import { agentConfigSaveCount, setServerMcp } from "./agent/host";
 import { buildApp, prTitle, withPrTitle } from "./app";
 import { clonePath } from "./clone";
@@ -1049,7 +1055,14 @@ describe("API", () => {
 			const stale = await start({ ...ok(), commit: "f".repeat(40) });
 			expect(stale.statusCode).toBe(409);
 			expect(stale.json().code).toBe("stale");
-			const gone = await start({ ...ok(), clientId: "n2", line: 15 });
+			// A LEFT line between hunks: GitHub's 422 (a RIGHT one is refused
+			// before gh, 400: CAR-293).
+			const gone = await start({
+				...ok(),
+				clientId: "n2",
+				side: "LEFT",
+				line: 15,
+			});
 			expect(gone.statusCode, gone.body).toBe(404);
 			expect(gone.json().code).toBe("gone");
 			expect(pr.ghLog()).toMatch(
@@ -2146,6 +2159,8 @@ describe("API", () => {
 					from: { patchset: 1 },
 					left: ps.head,
 					right: head,
+					// The merge base its old lines name (CAR-276).
+					base: ps.mergeBase,
 				});
 				const bad = await post(`/api/agent/threads/${t.id}/messages`, {
 					clientId: "m2",
@@ -2446,7 +2461,9 @@ describe("API", () => {
 				};
 				const res = await put(agent);
 				expect(res.statusCode, res.body).toBe(200);
-				expect(res.json()).toEqual({ agent });
+				expect(res.json()).toEqual({
+					agent: { ...agent, env: { A: AGENT_ENV_MASK } },
+				});
 				expect(JSON.parse(readFileSync(file(), "utf8"))).toMatchObject({
 					mine: 1,
 					agent: { ...agent, note: "keep" },
@@ -2454,6 +2471,156 @@ describe("API", () => {
 				const off = await put(null);
 				expect(off.json()).toEqual({ agent: null });
 				expect(JSON.parse(readFileSync(file(), "utf8")).agent).toBeNull();
+			});
+
+			// CAR-59: an agent's env holds tokens; the page never gets them.
+			const SECRET = "sk-ant-api03-very-secret-value";
+			const stored = {
+				command: "claude-agent-acp",
+				args: [],
+				env: { ANTHROPIC_API_KEY: SECRET, PLAIN: "x" },
+				leash: "open",
+			};
+			const masked = {
+				...stored,
+				env: { ANTHROPIC_API_KEY: AGENT_ENV_MASK, PLAIN: AGENT_ENV_MASK },
+			};
+			const storedEnv = () =>
+				JSON.parse(readFileSync(file(), "utf8")).agent.env;
+
+			it("GET gives the env's names, never its values", async () => {
+				writeFileSync(file(), JSON.stringify({ agent: stored }));
+				const res = await raw("/api/config/agent");
+				expect(res.statusCode, res.body).toBe(200);
+				expect(res.body).not.toContain(SECRET);
+				expect(res.json()).toEqual({ agent: masked, problems: [] });
+			});
+
+			it("a Save of what GET gave keeps the stored env; the PUT's answer is masked too", async () => {
+				writeFileSync(file(), JSON.stringify({ agent: stored }));
+				const read = (await raw("/api/config/agent")).json();
+				const res = await put(read.agent);
+				expect(res.statusCode, res.body).toBe(200);
+				expect(res.body).not.toContain(SECRET);
+				expect(res.json()).toEqual({ agent: masked });
+				expect(storedEnv()).toEqual(stored.env);
+				expect(readFileSync(file(), "utf8")).not.toContain(AGENT_ENV_MASK);
+				// No env at all: the stored one stays.
+				const { env: _, ...bare } = stored;
+				expect((await put(bare)).statusCode).toBe(200);
+				expect(storedEnv()).toEqual(stored.env);
+				// A typed value replaces its own; a name left out goes.
+				expect(
+					(
+						await put({
+							...stored,
+							env: { ANTHROPIC_API_KEY: AGENT_ENV_MASK, NEW: "y" },
+						})
+					).statusCode,
+				).toBe(200);
+				expect(storedEnv()).toEqual({ ANTHROPIC_API_KEY: SECRET, NEW: "y" });
+			});
+
+			it("a mask with nothing stored under its name is refused, config.json untouched", async () => {
+				writeFileSync(file(), JSON.stringify({ agent: stored }));
+				const res = await put({ ...stored, env: { OTHER: AGENT_ENV_MASK } });
+				expect(res.statusCode).toBe(400);
+				expect(res.json()).toEqual({
+					error: "agent.env.OTHER has no stored value to keep; enter it again",
+				});
+				expect(storedEnv()).toEqual(stored.env);
+			});
+
+			it("check runs with the stored value behind a mask", async () => {
+				// The stored CRB_FAKE_ACP names a scenario of its own: the
+				// agent says its name only if it got the stored path, not the mask.
+				const dir = join(pr.repo.path, "stored-acp");
+				mkdirSync(dir, { recursive: true });
+				const path = writeAcpScenario(dir, {
+					agent: { name: "stored-acp", version: "2.0.0" },
+				});
+				writeFileSync(
+					file(),
+					JSON.stringify({ agent: { ...stored, env: { CRB_FAKE_ACP: path } } }),
+				);
+				const check = (env: Record<string, string>) =>
+					raw("/api/config/agent/check", {
+						method: "POST",
+						payload: { ...stored, env },
+					});
+				expect((await check({ CRB_FAKE_ACP: AGENT_ENV_MASK })).json()).toEqual({
+					ok: true,
+					agent: { name: "stored-acp", version: "2.0.0" },
+				});
+				const refused = await check({ OTHER: AGENT_ENV_MASK });
+				expect(refused.statusCode).toBe(400);
+				expect(refused.json()).toEqual({
+					error: "agent.env.OTHER has no stored value to keep; enter it again",
+				});
+			});
+
+			it("check's stderr has the env's values masked", async () => {
+				const dir = join(pr.repo.path, "leaky-acp");
+				mkdirSync(dir, { recursive: true });
+				const path = writeAcpScenario(dir, {
+					agent: { name: "leaky", version: "1.0.0" },
+					initializeError: "Invalid API key",
+					stderrEnv: "ANTHROPIC_API_KEY",
+				});
+				const env = { ANTHROPIC_API_KEY: SECRET, CRB_FAKE_ACP: path };
+				writeFileSync(file(), JSON.stringify({ agent: { ...stored, env } }));
+				const res = await raw("/api/config/agent/check", {
+					method: "POST",
+					payload: {
+						...stored,
+						env: {
+							ANTHROPIC_API_KEY: AGENT_ENV_MASK,
+							CRB_FAKE_ACP: AGENT_ENV_MASK,
+						},
+					},
+				});
+				expect(res.statusCode, res.body).toBe(200);
+				expect(res.body).not.toContain(SECRET);
+				expect(res.json().stderr).toContain(
+					`ANTHROPIC_API_KEY=${AGENT_ENV_MASK}`,
+				);
+			});
+
+			it("another command starts with no env: none kept, a mask refused", async () => {
+				writeFileSync(file(), JSON.stringify({ agent: stored }));
+				const other = { command: "other-acp", args: [], leash: "open" };
+				const masked = await put({
+					...other,
+					env: { ANTHROPIC_API_KEY: AGENT_ENV_MASK },
+				});
+				expect(masked.statusCode).toBe(400);
+				expect(masked.json()).toEqual({
+					error:
+						"agent.env.ANTHROPIC_API_KEY has no stored value to keep; enter it again",
+				});
+				expect(storedEnv()).toEqual(stored.env);
+				const checked = await raw("/api/config/agent/check", {
+					method: "POST",
+					payload: { ...other, env: { ANTHROPIC_API_KEY: AGENT_ENV_MASK } },
+				});
+				expect(checked.statusCode).toBe(400);
+				expect((await put(other)).statusCode).toBe(200);
+				expect(storedEnv()).toEqual({});
+			});
+
+			it("a hand edit between GET and Save: the Save keeps the edited value", async () => {
+				writeFileSync(file(), JSON.stringify({ agent: stored }));
+				const read = (await raw("/api/config/agent")).json();
+				const edited = {
+					...stored.env,
+					ANTHROPIC_API_KEY: "sk-ant-edited-by-hand",
+				};
+				writeFileSync(
+					file(),
+					JSON.stringify({ agent: { ...stored, env: edited } }),
+				);
+				expect((await put(read.agent)).statusCode).toBe(200);
+				expect(storedEnv()).toEqual(edited);
 			});
 
 			it("each Save counts, the same config too (a crashed agent may start again); a bad one doesn't", async () => {
@@ -2765,6 +2932,162 @@ describe("API", () => {
 			}
 			const open = await inject("/manifest.webmanifest");
 			expect(open.json().start_url).toBe("/");
+		});
+
+		it("GET /api/clones/<owner>/<repo>: whether its first clone runs, behind the key; a bad name is a 400 (CAR-291)", async () => {
+			// Not a review's route (inject() would put it under /api/r/<id>).
+			const clones = (url: string) =>
+				app.inject({ method: "GET", url, headers: { host } });
+			const ok = await clones("/api/clones/acme/widget");
+			expect(ok.statusCode).toBe(200);
+			expect(ok.headers["cache-control"]).toBe("no-store");
+			expect(ok.json()).toEqual({ cloning: false });
+			// `..` as a segment never reaches the route (the router's 404).
+			for (const dots of ["/api/clones/acme/%2E%2E", "/api/clones/%2E%2E/w"]) {
+				expect((await clones(dots)).statusCode, dots).not.toBe(200);
+			}
+			for (const bad of [
+				"/api/clones/a.b%2F..%2Fc/widget",
+				"/api/clones/acme/..%2Fwidget",
+				"/api/clones/acme/wid%2Fget",
+				"/api/clones/ac%20me/widget",
+				"/api/clones/acme/wid%3Cget",
+				`/api/clones/${"a".repeat(60)}/widget`,
+			]) {
+				const res = await clones(bad);
+				expect(res.statusCode, bad).toBe(400);
+				expect(res.json().error, bad).toMatch(/^Not a repository/);
+			}
+			const keyed = await buildApp(registry, { accessKey: "k3y" });
+			try {
+				expect((await keyed.inject("/api/clones/acme/widget")).statusCode).toBe(
+					401,
+				);
+				const res = await keyed.inject({
+					url: "/api/clones/acme/widget",
+					cookies: { crb_key: "k3y" },
+				});
+				expect(res.json()).toEqual({ cloning: false });
+			} finally {
+				await keyed.close();
+			}
+		});
+
+		it("GET /api/activity: validated ids, at most 16, an unknown one null; behind the key (CAR-296)", async () => {
+			const ask = (url: string) =>
+				app.inject({ method: "GET", url, headers: { host } });
+			const ok = await ask("/api/activity?req=abcdefgh,unknown-id-1");
+			expect(ok.statusCode).toBe(200);
+			expect(ok.headers["cache-control"]).toBe("no-store");
+			expect(ok.json()).toEqual({
+				steps: { abcdefgh: null, "unknown-id-1": null },
+			});
+			for (const bad of [
+				"/api/activity",
+				"/api/activity?req=",
+				"/api/activity?req=short",
+				"/api/activity?req=abcdefgh,has%20space1",
+				`/api/activity?req=${"a".repeat(33)}`,
+				`/api/activity?req=${Array.from({ length: 17 }, (_, i) => `request-${i}x`).join(",")}`,
+			]) {
+				expect((await ask(bad)).statusCode, bad).toBe(400);
+			}
+			const keyed = await buildApp(registry, { accessKey: "k3y" });
+			try {
+				expect(
+					(await keyed.inject("/api/activity?req=abcdefgh")).statusCode,
+				).toBe(401);
+			} finally {
+				await keyed.close();
+			}
+		});
+
+		it("says what a tagged request waits on while GitHub holds it, through the read it joined; nothing once it answered (CAR-296)", async () => {
+			const scenarioFile = process.env.CRB_FAKE_GH ?? "";
+			pr.scenario({ hold: ["threads"] });
+			const tagged = (url: string, req: string) =>
+				app.inject({
+					method: "GET",
+					url: r(url),
+					headers: { host, "x-crb-req": req },
+				});
+			const { readId } = await get("/api/overview?maxAge=0");
+			// The threads' summary is held: the request waits on the read,
+			// which another request started.
+			const threads = tagged(
+				`/api/threads?read=${readId}&stage=summary`,
+				"threads-req-1",
+			);
+			const step = async () =>
+				(
+					await app.inject({
+						method: "GET",
+						url: "/api/activity?req=threads-req-1",
+						headers: { host },
+					})
+				).json().steps["threads-req-1"];
+			await vi.waitFor(async () =>
+				expect(await step()).toMatchObject({
+					name: "gh api graphql",
+					label: "GitHub: api graphql",
+				}),
+			);
+			const seen = await step();
+			expect(typeof seen.ms).toBe("number");
+			expect(Number.isNaN(Date.parse(seen.since))).toBe(false);
+			release(scenarioFile, "threads");
+			expect((await threads).statusCode).toBe(200);
+			expect(await step()).toBeNull();
+		});
+
+		it("a tagged request's entry goes when it ends: answered, failed, refused by the key, or aborted by the client (CAR-296)", async () => {
+			const scenarioFile = process.env.CRB_FAKE_GH ?? "";
+			const before = trackedRequests();
+			// Failed: a 400 and a 404.
+			for (const [url, status] of [
+				["/api/threads?read=nope&stage=bogus", 400],
+				["/api/nothing-here", 404],
+			] as const) {
+				const res = await app.inject({
+					method: "GET",
+					url: r(url),
+					headers: { host, "x-crb-req": `failed-${status}-req` },
+				});
+				expect(res.statusCode, url).toBe(status);
+			}
+			expect(trackedRequests()).toBe(before);
+			// Refused by the access key.
+			const keyed = await buildApp(registry, { accessKey: "k3y" });
+			try {
+				const res = await keyed.inject({
+					url: "/api/session",
+					headers: { "x-crb-req": "refused-req-1" },
+				});
+				expect(res.statusCode).toBe(401);
+			} finally {
+				await keyed.close();
+			}
+			expect(trackedRequests()).toBe(before);
+			// Aborted: held in GitHub's answer, the client goes away.
+			pr.scenario({ hold: ["threads"] });
+			const { readId } = await get("/api/overview?maxAge=0");
+			const port = Number(host.split(":")[1]);
+			const aborted = request({
+				host: "127.0.0.1",
+				port,
+				path: r(`/api/threads?read=${readId}&stage=summary`),
+				headers: { host, "x-crb-req": "aborted-req-1" },
+			});
+			aborted.on("error", () => {});
+			aborted.end();
+			try {
+				await vi.waitFor(() => expect(trackedRequests()).toBe(before + 1));
+				aborted.destroy();
+				await vi.waitFor(() => expect(trackedRequests()).toBe(before));
+			} finally {
+				aborted.destroy();
+				release(scenarioFile, "threads");
+			}
 		});
 
 		it("GET /api/mcp/setup gives the key behind the key, null without one", async () => {
@@ -3976,6 +4299,90 @@ describe("API", () => {
 			expect(page.body).toBe("js();");
 			const api = await keyed.inject({ url: r("/api/session"), cookies });
 			expect(api.statusCode).toBe(200);
+		});
+
+		it("the manifest lists Android's 192/512 and maskable icons; each is a PNG of its size, served without the key (CAR-18)", async () => {
+			const icons = await buildApp(registry, {
+				webRoot: join(import.meta.dirname, "../web/public"),
+				accessKey: "k3y",
+			});
+			try {
+				const manifest = await icons.inject({
+					url: "/manifest.webmanifest",
+					cookies: { crb_key: "k3y" },
+				});
+				const listed = manifest.json().icons as {
+					src: string;
+					sizes: string;
+					type: string;
+					purpose?: string;
+				}[];
+				const byPurpose = (purpose: string) =>
+					listed
+						.filter((icon) => (icon.purpose ?? "any") === purpose)
+						.map((icon) => icon.sizes);
+				expect(byPurpose("any")).toEqual(
+					expect.arrayContaining(["192x192", "512x512"]),
+				);
+				expect(byPurpose("maskable")).toEqual(["512x512"]);
+				expect(manifest.json().id).toBe("/");
+				expect(manifest.json().theme_color).toBe("#12141f");
+				expect(manifest.json().background_color).toBe("#12141f");
+				for (const icon of listed) {
+					// No cookie, no key: Android fetches icons on its own.
+					const res = await icons.inject(icon.src);
+					expect(res.statusCode, icon.src).toBe(200);
+					expect(res.headers["content-type"], icon.src).toBe("image/png");
+					const png = res.rawPayload;
+					expect(png.subarray(1, 4).toString("latin1"), icon.src).toBe("PNG");
+					// IHDR: width and height, big-endian, at bytes 16 and 20.
+					const [w, h] = icon.sizes.split("x").map(Number);
+					expect(
+						[png.readUInt32BE(16), png.readUInt32BE(20)],
+						icon.src,
+					).toEqual([w, h]);
+				}
+				// Only those fixed raw paths, GET/HEAD, go without the key.
+				for (const url of [
+					"/manifest.webmanifest",
+					"/icon-192.png.bak",
+					"/icon%2D192.png",
+					"/ICON-192.png",
+					"/icon-192.png/",
+				]) {
+					expect((await icons.inject(url)).statusCode, url).toBe(401);
+				}
+				expect(
+					(await icons.inject({ method: "HEAD", url: "/icon-192.png" }))
+						.statusCode,
+				).toBe(200);
+				expect(
+					(await icons.inject({ method: "POST", url: "/icon-192.png" }))
+						.statusCode,
+				).toBe(401);
+				// Another site's page can't probe for a server through them.
+				const probe = await icons.inject({
+					url: "/icon-192.png",
+					headers: {
+						"sec-fetch-site": "cross-site",
+						"sec-fetch-mode": "no-cors",
+						"sec-fetch-dest": "image",
+					},
+				});
+				expect(probe.statusCode).toBe(403);
+			} finally {
+				await icons.close();
+			}
+		});
+
+		it("a missing icon is a 404 without the key, never the page (CAR-18)", async () => {
+			for (const url of ["/icon-192.png", "/favicon-16.png"]) {
+				const res = await keyed.inject(url);
+				expect(res.statusCode, url).toBe(404);
+				expect(res.body, url).not.toContain("spa");
+			}
+			// Behind the key, an unknown path is still the page.
+			expect((await keyed.inject("/settings?key=k3y")).body).toBe("<p>spa</p>");
 		});
 
 		it("with the cookie, another site's page opens nothing without a click, on any path, and writes nothing", async () => {

@@ -479,6 +479,64 @@ describe("humanMarksOf (CAR-195)", () => {
 		expect(marks.get("k2")).toMatchObject({ reviewed: [], crossed: [] });
 		expect(marks.get("k3")).toMatchObject({ reviewed: [], crossed: [] });
 	});
+
+	it("beside a line carry, the reviewer's own lines are theirs (CAR-333)", () => {
+		const snap = snapshot([file(0, "a.ts", [cluster("k1", 5)])]);
+		const marks = humanMarksOf(
+			snap,
+			new Map<string, StateEntry>([
+				[
+					"k1",
+					{
+						state: "unreviewed",
+						lines: [[0, 4]],
+						crossed: [[4, 5]],
+						linesCarried: { from: 1, lines: [[0, 2]] },
+					},
+				],
+			]),
+		);
+		expect(marks.get("k1")).toMatchObject({
+			reviewed: [[2, 4]],
+			crossed: [[4, 5]],
+		});
+	});
+
+	it("a cluster marked by lines with carried ones shows reviewed, its carry kept (CAR-333)", () => {
+		const snap = snapshot([file(0, "a.ts", [cluster("k1", 3)])]);
+		const view = buildReviewView(
+			snap,
+			progress({
+				k1: {
+					state: "unreviewed",
+					lines: [[0, 3]],
+					linesCarried: { from: 1, lines: [[0, 1]] },
+				},
+			}),
+		);
+		expect(view.files[0]?.clusters[0]).toMatchObject({
+			state: "reviewed",
+			linesCarried: { from: 1, lines: [[0, 1]] },
+		});
+	});
+
+	it("leaves out clusters sharing a key, marks and all: nothing of them carries on", () => {
+		// Two files' clusters with one key (never expected): neither is
+		// anyone's mark to carry, as the coverage join leaves both unreviewed.
+		const snap = snapshot([
+			file(0, "a.ts", [cluster("dup", 2), cluster("k1", 2)]),
+			file(1, "b.ts", [cluster("dup", 2)]),
+		]);
+		const marks = humanMarksOf(
+			snap,
+			new Map<string, StateEntry>([
+				["dup", { state: "reviewed" }],
+				["k1", { state: "reviewed" }],
+			]),
+		);
+		expect([...marks.keys()]).toEqual(["k1"]);
+		expect(marks.get("k1")).toMatchObject({ reviewed: [[0, 2]], crossed: [] });
+	});
 });
 
 /*
@@ -549,6 +607,43 @@ describe("buildReviewView and renderers", () => {
 		);
 		expect(plain.progress).toEqual(
 			buildReviewView(snap, progress({ s1a: "reviewed" })).progress,
+		);
+	});
+
+	it("a Markdown file's renderer state (its pick, Rendered's blocks) never marks anything", () => {
+		// CAR-167: the Rendered view only shows the clusters; the picks
+		// (`rendererPicks`), a "markdown" renderer's key, a block's index:
+		// none is a review state.
+		const md = file(2, "README.md", [cluster("m2a", 2), cluster("m2b", 3)]);
+		const view = buildReviewView(
+			snapshot([md]),
+			progress({
+				"README.md": "reviewed",
+				"file:README.md": "reviewed",
+				"markdown:2": "reviewed",
+				markdown: "reviewed",
+				rendererPicks: "reviewed",
+				"block:0": "reviewed",
+				m2a: "reviewed",
+			}),
+		);
+		const [shown] = view.files;
+		expect(shown?.clusters.map((c) => c.state)).toEqual([
+			"reviewed",
+			"unreviewed",
+		]);
+		expect(shown?.done).toBe(false);
+		const json = JSON.stringify(view);
+		for (const forged of ["markdown:2", "rendererPicks", "block:0"]) {
+			expect(json).not.toContain(forged);
+		}
+		// The same file at a path no renderer claims folds the same.
+		const plain = buildReviewView(
+			snapshot([file(2, "README.txt", [cluster("m2a", 2), cluster("m2b", 3)])]),
+			progress({ m2a: "reviewed" }),
+		);
+		expect(plain.files.map(({ path, ...rest }) => rest)).toEqual(
+			view.files.map(({ path, ...rest }) => rest),
 		);
 	});
 });

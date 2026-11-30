@@ -37,9 +37,9 @@ import type {
 	Snapshot,
 	ThreadAnchorRef,
 } from "../../shared/types.js";
+import { readObject } from "../catFile.js";
 import { touchesOldSide } from "../codeWindow.js";
 import { fileText } from "../diff/snapshot.js";
-import { runGitBuffer } from "../git.js";
 import type { DiffBase, ThreadCodeSource } from "../threadCode.js";
 import { type DiffEntry, diffMap, linesMapper, NONE } from "./engine.js";
 
@@ -150,7 +150,7 @@ export interface AgentAsked {
 }
 
 /** An agent thread as the tracer reads it: asked on its anchor's commit. */
-export function agentTraceable(t: AgentAsked): TraceableThread {
+function agentTraceable(t: AgentAsked): TraceableThread {
 	const a = t.anchor;
 	return {
 		id: t.id,
@@ -208,7 +208,7 @@ export async function placeAgentThreads(
  * A moved thread as the tracer reads it: on the move's lines, traced from
  * the move's own snapshot (never from GitHub's line).
  */
-export function movedTraceable(id: string, m: ThreadMove): TraceableThread {
+function movedTraceable(id: string, m: ThreadMove): TraceableThread {
 	const at = new Date(m.ts).toISOString();
 	return {
 		id,
@@ -311,10 +311,7 @@ const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
  * numbers that against its own merge base, which can differ from ours
  * (a base merged in since). `at`: when GitHub said so.
  */
-export function githubAnchor(
-	t: TraceableThread,
-	at: string,
-): CodeAnchor | null {
+function githubAnchor(t: TraceableThread, at: string): CodeAnchor | null {
 	const head = t.currentHead;
 	if (typeof head !== "string" || !OID.test(head)) return null;
 	if (!t.anchor) return { ...anchorOf(t), commit: head, at };
@@ -403,9 +400,19 @@ export class ThreadPlacer {
 		const key = JSON.stringify([commit, path]);
 		let made = this.#texts.get(key);
 		if (!made) {
-			made = runGitBuffer(this.repo, ["cat-file", "blob", `${commit}:${path}`])
-				.then((bytes) => fileText(EMPTY, bytes).newLines)
-				.catch(() => null);
+			// Kept only when git answered: a file that isn't there (or isn't a
+			// blob) stays null; a read that failed (a git that died with
+			// others' reads) is asked again next time.
+			made = readObject(this.repo, `${commit}:${path}`).then(
+				(object) =>
+					object?.type === "blob"
+						? fileText(EMPTY, object.content).newLines
+						: null,
+				() => {
+					this.#texts.delete(key);
+					return null;
+				},
+			);
 			this.#texts.set(key, made);
 		}
 		return made;

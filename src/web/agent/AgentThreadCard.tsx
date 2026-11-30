@@ -39,6 +39,7 @@ import {
 	useFocusCard,
 	useOutlinedMessage,
 } from "../files/threadFocus";
+import { useMessageCopy } from "../messageCopy";
 import { Badge, LabeledIcon } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner } from "../Spinner";
@@ -75,11 +76,14 @@ import {
 	useAgentComment,
 	useCommentScope,
 } from "./commentOnGithub";
+import { END_PIN, useEndPin } from "./endPin";
 import { HANDLE, HANDLE_OFF } from "./handle";
 import { useLinkProblem } from "./linkProblems";
 import { useHoldComposer, usePendingComposers } from "./pendingThread";
 import { ReRow, StartedButton } from "./ReRow";
+import { SkillHint, useSkillPicker } from "./SkillPicker";
 import { openAgentSetup } from "./setupStore";
+import { splitCall } from "./skills";
 import { useSeenWriter, useSendView } from "./threadAgent";
 
 const plural = (n: number, one: string, many: string) =>
@@ -182,9 +186,14 @@ export function ActivityLine(props: { activity: readonly AgentActivity[] }) {
 	);
 }
 
-/** The agent's box: its tint, the text as GitHub-flavored Markdown. */
+/**
+ * The agent's box, the text as GitHub-flavored Markdown: a neutral raised
+ * box inside the agent's edge with a teal rail on its left (CAR-270). Told
+ * apart from a person's message by its shape, not only its hue: theirs is
+ * a filled wash of their tint, never railed.
+ */
 const AGENT_SURFACE =
-	"min-w-0 rounded-md border border-agent-edge bg-agent px-3 py-2";
+	"min-w-0 rounded-md border border-agent-edge border-l-3 border-l-agent-ink bg-raised px-3 py-2";
 
 /**
  * The card's messages in their own capped box with its own scroll bar,
@@ -195,36 +204,16 @@ const AGENT_SURFACE =
  * landing outlines unclipped; `mb-1!` (over the body's space-y-2, which
  * would win otherwise) keeps the gap to the reply row at 8px as it was.
  * A swipe at its end hands on to the page (no overscroll containment):
- * on a phone it is most of the screen.
- *
- * Not the thread agent panel's flex-col-reverse: in a reversed box,
- * Chromium's scroll anchoring let a reader scrolled up jump when a reply
- * landed (measured 70px, e2e "CAR-246"). Here new content lands below
- * what is in sight, so nothing moves unless pinned to the end. Scroll
- * anchoring is off in it: its adjustments (a stored reply taking the
- * streamed one's place) fired scroll events that read as the reader
- * leaving the end, and the pin let go (seen on the phone).
+ * on a phone it is most of the screen. The pin: useEndPin (as the review
+ * conversation's drawer and the thread agent panel, CAR-316).
  */
-export function AgentScroll(props: {
+function AgentScroll(props: {
 	children: ReactNode;
 	/** Who asked: the floating question's avatar. */
 	viewer: string;
 }) {
 	const box = useRef<HTMLDivElement>(null);
 	const content = useRef<HTMLDivElement>(null);
-	const atEnd = useRef(true);
-	// Where the last pin left scrollTop: its scroll event comes a frame
-	// later, maybe after the content grew again, and must not read as the
-	// reader leaving the end.
-	const pinned = useRef<number | null>(null);
-	// Its scrollTop and scrollHeight as last seen (a pin or a scroll
-	// event): moved since by someone else while the content didn't shrink
-	// (a landing's scrollIntoView, in the same frame as the content grew),
-	// the pin lets go rather than undo it. Content that shrank moves it by
-	// a clamp, maybe one restored later (React puts back the scrollTop it
-	// read mid-commit when it refocuses, as Preview hides the comment's
-	// box): that pins again.
-	const seen = useRef({ top: 0, height: 0 });
 	const [turn, setTurn] = useState<Turn | null>(null);
 	// A jump under way (its end handler): the pin stays off until it ends.
 	const jumping = useRef<(() => void) | null>(null);
@@ -239,55 +228,15 @@ export function AgentScroll(props: {
 				: next,
 		);
 	};
-	// biome-ignore lint/correctness/useExhaustiveDependencies: float reads refs and sets state only.
-	useLayoutEffect(() => {
-		const el = box.current;
-		const inner = content.current;
-		if (!el || !inner) return;
-		const toEnd = () => {
-			el.scrollTop = el.scrollHeight;
-			pinned.current = el.scrollTop;
-			seen.current = { top: el.scrollTop, height: el.scrollHeight };
-		};
-		toEnd();
-		if (typeof ResizeObserver === "undefined") return;
-		const pin = new ResizeObserver(() => {
-			float();
-			if (!atEnd.current) return;
-			const moved = Math.abs(el.scrollTop - seen.current.top) >= 1;
-			const shrank = el.scrollHeight < seen.current.height;
-			const end = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-			if (moved && !shrank && !end) {
-				atEnd.current = false;
-				pinned.current = null;
-				seen.current = { top: el.scrollTop, height: el.scrollHeight };
-				return;
-			}
-			toEnd();
-			float();
-		});
-		pin.observe(inner);
-		pin.observe(el);
-		return () => pin.disconnect();
-	}, []);
+	const pin = useEndPin(box, content, {
+		onChange: float,
+		held: () => jumping.current !== null,
+	});
 	return (
 		<div
 			ref={box}
 			data-testid="agent-thread-scroll"
-			onScroll={(e) => {
-				const el = e.currentTarget;
-				seen.current = { top: el.scrollTop, height: el.scrollHeight };
-				float();
-				if (
-					pinned.current !== null &&
-					Math.abs(el.scrollTop - pinned.current) < 1
-				)
-					return;
-				pinned.current = null;
-				atEnd.current =
-					!jumping.current &&
-					el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-			}}
+			onScroll={pin.onScroll}
 			className={AGENT_SCROLL}
 		>
 			{/* Over the box's top, taking no room: showing it moves nothing.
@@ -303,8 +252,7 @@ export function AgentScroll(props: {
 							if (!el) return;
 							// Leaves the end: the pin lets go, and stays off until the
 							// scroll ends (its first frames may still be near the end).
-							atEnd.current = false;
-							pinned.current = null;
+							pin.leave();
 							jumping.current?.();
 							const done = () => {
 								el.removeEventListener("scrollend", done);
@@ -426,8 +374,7 @@ function QuestionBar(props: {
 	);
 }
 
-export const AGENT_SCROLL =
-	"-mx-1 -mt-1 mb-1! max-h-[min(28rem,60vh)] overflow-y-auto scroll-pt-10 p-1 [overflow-anchor:none]";
+const AGENT_SCROLL = `-mx-1 -mt-1 mb-1! max-h-[min(28rem,60vh)] overflow-y-auto scroll-pt-10 p-1 ${END_PIN}`;
 
 function Who(props: { children: React.ReactNode }) {
 	return (
@@ -439,6 +386,8 @@ function Who(props: { children: React.ReactNode }) {
 
 function HumanMessage(props: { message: AgentMessage; viewer: string }) {
 	const me = usePerson(props.viewer);
+	// A long press on a phone: Copy message.
+	const copy = useMessageCopy(props.message.text);
 	return (
 		<div className="min-w-0 space-y-1">
 			<Who>
@@ -450,11 +399,34 @@ function HumanMessage(props: { message: AgentMessage; viewer: string }) {
 			<p
 				data-testid="agent-message-human"
 				className={`${commentSurface(me.tint)} text-sm whitespace-pre-wrap break-words`}
+				{...copy.press}
 			>
-				{props.message.text}
+				<MessageText text={props.message.text} />
 			</p>
+			{copy.menu}
 			{props.message.truncated && <TruncatedChip />}
 		</div>
+	);
+}
+
+/**
+ * A reviewer's message: a leading `/word` (a skill call, listed or not,
+ * CAR-251) as a pill, then the rest; plain text, copyable as a whole.
+ */
+function MessageText(props: { text: string }) {
+	const call = splitCall(props.text);
+	if (!call) return props.text;
+	const head = `/${call.command}`;
+	return (
+		<>
+			<span
+				data-testid="skill-pill"
+				className="rounded-full bg-accent/15 px-1.5 py-px font-mono text-accent"
+			>
+				{head}
+			</span>
+			{props.text.slice(head.length)}
+		</>
 	);
 }
 
@@ -525,6 +497,8 @@ function AiMessage(props: {
 			? { ...known, tip: `${known.tip}: ${message.error}` }
 			: known;
 	const reason = message.stop === "error" ? message.error : undefined;
+	// A long press on a phone: Copy message (its Markdown, as written).
+	const copy = useMessageCopy(message.text || reason || "");
 	return (
 		<div className="min-w-0 space-y-1">
 			<Who>
@@ -556,6 +530,7 @@ function AiMessage(props: {
 			<div
 				data-testid="agent-message-ai"
 				className={`${AGENT_SURFACE} text-sm`}
+				{...copy.press}
 			>
 				{message.text || !reason ? (
 					<AgentMarkdown
@@ -584,6 +559,7 @@ function AiMessage(props: {
 				)}
 			</div>
 			{message.activity && <ActivityLine activity={message.activity} />}
+			{copy.menu}
 		</div>
 	);
 }
@@ -591,7 +567,7 @@ function AiMessage(props: {
 type Answering = NonNullable<AgentStatus["answering"]>;
 
 /** A thread's state, as its name says it; `answering` is what useAnswering shows. */
-export function agentThreadState(
+function agentThreadState(
 	thread: AgentThread,
 	answering: Answering | undefined,
 ): "waiting" | "answering" | "answered" | "resolved" {
@@ -1279,7 +1255,9 @@ function AgentReplyBox(props: { thread: string; off?: boolean }) {
 		replyAgent(client, props.thread, text, newClientId(), view);
 		setText("");
 	};
+	const skills = useSkillPicker({ text, setText, box });
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (skills.onKeyDown(e)) return;
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			send();
@@ -1287,20 +1265,31 @@ function AgentReplyBox(props: { thread: string; off?: boolean }) {
 	};
 	return (
 		<div className="flex min-w-0 flex-[1_1_14rem] items-end gap-2">
-			<textarea
-				ref={box}
-				id={id}
-				aria-label="Reply to your agent"
-				placeholder={
-					off ? "Couldn't read GitHub's threads" : "Reply to your agent…"
-				}
-				rows={1}
-				value={text}
-				onChange={(e) => setText(e.target.value)}
-				onKeyDown={onKeyDown}
-				disabled={off}
-				className="block max-h-96 min-h-10 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-			/>
+			<div className="relative min-w-0 flex-1">
+				<textarea
+					ref={box}
+					id={id}
+					aria-label="Reply to your agent"
+					placeholder={
+						off ? "Couldn't read GitHub's threads" : "Reply to your agent…"
+					}
+					rows={1}
+					value={text}
+					onChange={(e) => setText(e.target.value)}
+					onKeyDown={onKeyDown}
+					{...skills.boxProps}
+					title={skills.placeholder}
+					disabled={off}
+					className="block max-h-96 min-h-10 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+				/>
+				<SkillHint
+					text={text}
+					hint={skills.placeholder}
+					oneLine
+					className="rounded-md px-3 py-2 text-sm leading-normal"
+				/>
+				{skills.picker}
+			</div>
 			<button
 				type="button"
 				data-testid="agent-reply-ask"

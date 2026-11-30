@@ -13,7 +13,16 @@
 #     publish`). The run's artifact `release` holds the tarball and its
 #     manifest. Before the package's first publish nothing is staged: the
 #     owner publishes that one.
+#     With the input `hotfix` (`pnpm release promote --hotfix X.Y.Z`,
+#     CAR-212): the head of branch hotfix/X.Y.Z instead of an RC (CI must
+#     have passed on it; it must be on top of the newest release tag, of
+#     which X.Y.Z is the next patch), packed by this file and master's
+#     scripts: a hotfix branch's own (old) workflows never publish. No RC of
+#     a hotfix is published first; the `npm` environment stays master-only.
 #   - mode=fixup (release-finish): `rc` up to a new release, when behind.
+#
+# A push to hotfix/* never makes an RC: the workflow_run trigger takes
+# master's CI runs only, and rc-build publishes only master's tip.
 #
 # npm: Trusted Publishing (OIDC), no token; npm adds provenance (the repo is
 # public). Only the jobs in the GitHub environment `npm` (master only) get
@@ -28,6 +37,7 @@
 name: Release
 run-name: >-
   ${{ github.event_name == 'workflow_run' && 'Publish RC' ||
+  inputs.mode == 'promote' && inputs.hotfix != '' && format('Promote {0}', inputs.hotfix) ||
   inputs.mode == 'promote' && format('Promote {0} (next {1})', inputs.rc || 'the newest RC', inputs.next) ||
   format('rc up to {0}', inputs.version) }}
 
@@ -56,6 +66,10 @@ on:
         description: "fixup: the release just published (X.Y.Z)"
         required: false
         default: ""
+      hotfix:
+        description: "promote: a hotfix branch (hotfix/X.Y.Z) instead of an RC; empty = an RC"
+        required: false
+        default: ""
       notes:
         description: "promote: the release notes, gzip+base64 (pnpm release promote sends them; empty = release-notes/X.Y.Z.json at the RC)"
         required: false
@@ -80,10 +94,87 @@ defaults:
     shell: bash # -eo pipefail: `cmd | tee` fails when cmd does
 
 jobs:
-  rc-build:
-    # A push to master of this repository (not a PR whose branch is called
-    # master, not a fork), CI green.
+  rc-notes:
+    # CAR-321: the next release's notes written so far (Linear, else the
+    # PRs' descriptions; scripts/release-notes.ts, rcNotes), for the RC's
+    # What's new. Best effort: every step may fail, the RC then shows its
+    # PRs' titles as before. The Linear key (LINEAR_READ_API_KEY, read
+    # only) is a secret of the environment release-note (master only), so
+    # only this job has it; rc-build and rc-publish never see it. The
+    # token only fetches the PR descriptions, before any repo code runs.
     if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Over the steps' own timeouts together (7), so no step's timeout can
+    # turn into the job's (which would count as cancelled).
+    timeout-minutes: 8
+    environment: release-note
+    permissions:
+      contents: read
+      pull-requests: read # the PRs' descriptions
+    outputs:
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # the release's range, from its previous tag
+          persist-credentials: false
+      - name: The PRs' descriptions
+        # Every PR merged since the previous release's range began (by merge
+        # date, not creation: one opened long ago still counts), from a day
+        # before the oldest commit the range can hold (its merge base with
+        # that tag), so time zones can't drop one. ci:rc-notes warns about
+        # any PR of the range still missing.
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          search=()
+          prev="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
+          if [[ -n "$prev" ]]; then
+            base="$(git merge-base "refs/tags/$prev" HEAD)"
+            since="$(date -u -d "$(git log -1 --format=%cI "$base") - 1 day" +%Y-%m-%d)"
+            search=(--search "merged:>=$since")
+          fi
+          gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base master \
+            "${search[@]}" --limit 1000 --json number,body >"$RUNNER_TEMP/prs.json"
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          version: 12.14.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          node-version-file: .nvmrc
+          # No cache: a job with a secret restores nothing.
+      # No install scripts, before the key is in any env.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        continue-on-error: true
+        timeout-minutes: 2
+      - name: Notes so far
+        id: notes
+        continue-on-error: true
+        timeout-minutes: 1 # rcNotes gives up after 40 s
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_READ_API_KEY }}
+        run: pnpm exec tsx scripts/release.ts ci:rc-notes "$RUNNER_TEMP/prs.json" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  rc-build:
+    needs: rc-notes
+    # A push to master of this repository (not a PR whose branch is called
+    # master, not a fork), CI green. Whatever came of rc-notes (best
+    # effort), unless the run was cancelled.
+    if: >-
+      !cancelled() &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -145,11 +236,12 @@ jobs:
           echo "::warning::$REASON"
           echo "No RC: $REASON" >>"$GITHUB_STEP_SUMMARY"
       - name: Set the version and gitHead (the tree stays clean)
-        # And crbReleaseNotes (CAR-192): the notes so far, and the PRs with
-        # none yet, from release-notes/*.json and git.
+        # And crbReleaseNotes (CAR-192): the notes so far (rc-notes', over
+        # release-notes/*.json; CAR-321), and the PRs with none yet.
         if: steps.version.outputs.publish == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          RC_NOTES: ${{ needs.rc-notes.outputs.notes }}
         run: pnpm exec tsx scripts/release.ts ci:set-version "$VERSION"
       - name: Pack
         if: steps.version.outputs.publish == 'true'
@@ -181,8 +273,11 @@ jobs:
     # This run's RC (or, before the first release, only its tag); and the
     # rc fix-up, even when nothing is published (any merge heals rc). The
     # push-of-this-repository check again, not only through needs: this job
-    # gets npm's credential.
+    # gets npm's credential. rc-build itself succeeded: rc-notes (before
+    # it, best effort) never holds the RC back.
     if: >-
+      !cancelled() &&
+      needs.rc-build.result == 'success' &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -323,10 +418,12 @@ jobs:
     permissions:
       contents: read
       actions: read # CI's runs on the RC's commit
+      pull-requests: read # a hotfix's PRs (only merged PRs enter it)
     timeout-minutes: 5
     env:
       # Inputs reach the shell as variables, never pasted into scripts.
       RC_INPUT: ${{ inputs.rc }}
+      HOTFIX_INPUT: ${{ inputs.hotfix }}
     outputs:
       tag: ${{ steps.rc.outputs.tag }}
       sha: ${{ steps.rc.outputs.sha }}
@@ -334,13 +431,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: master
-          fetch-depth: 0 # every tag
+          fetch-depth: 0 # every tag, and every branch (a hotfix's)
           persist-credentials: false
       - name: The RC
         # git only. promote-check plans it again with release.ts and fails
-        # unless it is this tag at this commit.
+        # unless it is this tag (or hotfix branch) at this commit.
         id: rc
         run: |
+          if [[ -n "$HOTFIX_INPUT" ]]; then
+            [[ "$HOTFIX_INPUT" =~ ^hotfix/[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a hotfix branch (hotfix/X.Y.Z): '$HOTFIX_INPUT'"; exit 1; }
+            [[ -z "$RC_INPUT" ]] || { echo "::error::an RC tag or a hotfix branch, not both"; exit 1; }
+            sha="$(git rev-parse --verify --quiet "refs/remotes/origin/$HOTFIX_INPUT^{commit}")" || { echo "::error::no branch $HOTFIX_INPUT"; exit 1; }
+            echo "tag=$HOTFIX_INPUT" >>"$GITHUB_OUTPUT"
+            echo "sha=$sha" >>"$GITHUB_OUTPUT"
+            echo "RC_SHA=$sha" >>"$GITHUB_ENV"
+            echo "BRANCH=$HOTFIX_INPUT" >>"$GITHUB_ENV"
+            # The newest release tag below it (hotfix-prs.mjs's range start;
+            # promote-check checks it is the newest release, of its line).
+            ver="v${HOTFIX_INPUT#hotfix/}"
+            start="$({ git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; echo "$ver"; } | sort -uV | grep -B1 -x "$ver" | head -1)"
+            [[ "$start" != "$ver" ]] || { echo "::error::no release below $ver"; exit 1; }
+            echo "START=$start" >>"$GITHUB_ENV"
+            exit 0
+          fi
           tag="$RC_INPUT"
           if [[ -z "$tag" ]]; then
             tag="$(git tag -l 'v*-rc.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$' | head -1 || true)"
@@ -355,8 +468,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$RC_SHA&event=push&branch=master&per_page=100" \
-            >"$RUNNER_TEMP/ci-runs.json"
+          if [[ -n "${BRANCH:-}" ]]; then
+            # A hotfix branch: its pushes or dispatches (ci-passed.mjs checks).
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$RC_SHA&per_page=100" \
+              >"$RUNNER_TEMP/ci-runs.json"
+            # Its merged PRs, and the rules protecting it (hotfix-prs.mjs judges).
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=$BRANCH&per_page=100" >"$RUNNER_TEMP/pulls.json"
+            gh api "repos/$GITHUB_REPOSITORY/rules/branches/${BRANCH//\//%2F}" >"$RUNNER_TEMP/rules.json"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$RC_SHA&event=push&branch=master&per_page=100" \
+              >"$RUNNER_TEMP/ci-runs.json"
+          fi
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
@@ -365,9 +487,16 @@ jobs:
         # (a re-run that passed counts). No dependencies, no token. Only its
         # verdict passes: an exit 0 that says nothing doesn't.
         run: |
-          out="$(node scripts/ci-passed.mjs "$RC_SHA" "$RUNNER_TEMP/ci-runs.json")"
+          out="$(node scripts/ci-passed.mjs "$RC_SHA" "$RUNNER_TEMP/ci-runs.json" ${BRANCH:+"$BRANCH"})"
           echo "$out"
           [[ "$out" == "CI passed on $RC_SHA ("* ]] || { echo "::error::ci-passed.mjs gave no verdict for $RC_SHA"; exit 1; }
+      - name: Only merged PRs enter a hotfix
+        # Every first-parent commit from the start tag to the head is the
+        # merge of a PR merged into the branch at that commit, and the
+        # Master ruleset protects the branch (setup step 12). No
+        # dependencies, no token.
+        if: env.BRANCH != ''
+        run: node scripts/hotfix-prs.mjs "$BRANCH" "$START" "$RC_SHA" "$RUNNER_TEMP/pulls.json" "$RUNNER_TEMP/rules.json"
 
   promote-check:
     needs: promote-ci
@@ -383,15 +512,16 @@ jobs:
     env:
       # Inputs reach the shell as variables, never pasted into scripts.
       RC_INPUT: ${{ inputs.rc }}
+      HOTFIX_INPUT: ${{ inputs.hotfix }}
       NEXT_INPUT: ${{ inputs.next }}
-      # The RC promote-ci found CI passed on.
+      # The RC (or hotfix branch) promote-ci found CI passed on.
       CI_TAG: ${{ needs.promote-ci.outputs.tag }}
       CI_SHA: ${{ needs.promote-ci.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: master
-          fetch-depth: 0 # every tag; the RC must be in master's history
+          fetch-depth: 0 # every tag and branch; the RC must be in master's history
           persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
@@ -399,22 +529,26 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
+          # No cache: this job installs a hotfix branch's tree, which must
+          # not write the cache master's jobs restore.
       - run: pnpm install --frozen-lockfile
       - name: Plan
         id: plan
-        run: pnpm exec tsx scripts/release.ts ci:promote-plan "$RC_INPUT" | tee -a "$GITHUB_OUTPUT"
+        # A hotfix: the branch's head, after its start tag (the newest
+        # release; the branch's version its next patch).
+        run: pnpm exec tsx scripts/release.ts ci:promote-plan "$RC_INPUT" "$HOTFIX_INPUT" | tee -a "$GITHUB_OUTPUT"
       - name: Check out the RC
         env:
-          TAG: ${{ steps.plan.outputs.tag }}
+          REF: ${{ steps.plan.outputs.ref }}
+          SOURCE: ${{ steps.plan.outputs.source }}
         run: |
           echo "RC_DIR=$RUNNER_TEMP/rc" >>"$GITHUB_ENV"
           RC_DIR="$RUNNER_TEMP/rc"
-          git worktree add --detach "$RC_DIR" "refs/tags/$TAG"
-          sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
-          # The RC promote-ci checked: the same tag at the same commit.
-          if [[ "$TAG" != "$CI_TAG" || "$sha" != "$CI_SHA" ]]; then
-            echo "::error::planned $TAG at $sha, but promote-ci checked $CI_TAG at $CI_SHA"
+          git worktree add --detach "$RC_DIR" "$REF"
+          sha="$(git rev-parse "$REF^{commit}")"
+          # The RC promote-ci checked: the same tag (or hotfix branch) at the same commit.
+          if [[ "$SOURCE" != "$CI_TAG" || "$sha" != "$CI_SHA" ]]; then
+            echo "::error::planned $SOURCE at $sha, but promote-ci checked $CI_TAG at $CI_SHA"
             exit 1
           fi
           echo "RC_SHA=$sha" >>"$GITHUB_ENV"
@@ -472,7 +606,7 @@ jobs:
           TAG: ${{ steps.plan.outputs.tag }}
         run: |
           out="$RUNNER_TEMP/release"
-          pnpm exec tsx scripts/release.ts ci:manifest "$TGZ" "$RELEASE" "$TAG" "$RC_SHA" "$NEXT_INPUT" >"$out/manifest.json"
+          pnpm exec tsx scripts/release.ts ci:manifest "$TGZ" "$RELEASE" "$TAG" "$RC_SHA" "$NEXT_INPUT" ${HOTFIX_INPUT:+"$HOTFIX_INPUT"} >"$out/manifest.json"
           node -e '
             const m = require(process.argv[1]);
             if (m.sha256 !== process.argv[2]) {
@@ -480,14 +614,14 @@ jobs:
               process.exit(1);
             }' "$out/manifest.json" "$PACKED_SHA256"
           {
-            echo "### Ready to publish carbonless-review@$RELEASE from $TAG"
+            echo "### Ready to publish carbonless-review@$RELEASE from ${HOTFIX_INPUT:-$TAG}"
             echo
             echo "| | |"
             echo "|---|---|"
             node -e '
               const m = require(process.argv[1]);
-              for (const k of ["version", "tag", "sha", "sha256", "integrity", "next", "tarball"])
-                console.log(`| ${k} | \`${m[k]}\` |`);' "$out/manifest.json"
+              for (const k of ["version", "tag", "hotfix", "sha", "sha256", "integrity", "next", "tarball"])
+                if (m[k] !== undefined) console.log(`| ${k} | \`${m[k]}\` |`);' "$out/manifest.json"
             echo
             echo "CI passed on its commit, and this tarball passed the smoke test; the stage job stages it on npm for the owner's approval."
           } >>"$GITHUB_STEP_SUMMARY"

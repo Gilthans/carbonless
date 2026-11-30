@@ -9,13 +9,21 @@ import Fastify, {
 	type FastifyRequest,
 } from "fastify";
 import {
+	type ActivityAnswer,
+	MAX_ACTIVITY_IDS,
+	REQUEST_ID,
+	REQUEST_ID_HEADER,
+} from "../shared/activity.js";
+import {
 	type AgentConfig,
 	type AgentMessageRequest,
 	type AgentPostedRequest,
+	type AgentSkills,
 	type AgentView,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
+import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
 import {
@@ -32,15 +40,24 @@ import {
 	type WriteError,
 } from "../shared/types.js";
 import type { UpdateInfo, UpdateRequest } from "../shared/update.js";
-import { registerAccessKey, registerHostCheck } from "./access.js";
+import {
+	isPublicIcon,
+	registerAccessKey,
+	registerHostCheck,
+} from "./access.js";
+import { activityOf, enterActivity, trackRequest } from "./activity.js";
 import { checkAgent } from "./agent/acp.js";
 import { agentsDir } from "./agent/checkout.js";
 import {
+	type AgentConfigInput,
 	AgentConflictError,
 	type AgentHost,
 	AgentRequestError,
 	agentConfig,
+	agentConfigForPage,
+	maskAgentEnv,
 	noteAgentConfigSaved,
+	restoreAgentEnv,
 } from "./agent/host.js";
 import { JoinElsewhereError, StaleJoinRequestError } from "./agent/join.js";
 import { isSafePath } from "./agent/prompt.js";
@@ -51,11 +68,21 @@ import {
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
 import { parseAsOf } from "./asOf.js";
+import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
+import { isCloning } from "./clone.js";
 import { updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
 import { GhError, WriteRefusedError } from "./errors.js";
-import { NODE_ID, parsePrArg } from "./gh.js";
+import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
+import {
+	GlossaryClientIdError,
+	GlossaryLimitError,
+	GlossaryRestoreContentError,
+	GlossaryRestoreError,
+	type GlossaryStore,
+	UnknownGlossaryEntryError,
+} from "./glossary/store.js";
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
@@ -172,6 +199,7 @@ const noUpdate = (): UpdateInfo => ({
 	lastChecked: null,
 	checkError: null,
 	checksOff: "unavailable",
+	withdrawn: null,
 });
 
 /** A malformed request (HTTP 400). */
@@ -179,6 +207,9 @@ class BadRequestError extends Error {}
 
 /** A review with no agent: --viewer, --as-of (HTTP 404, code "no-agent"). */
 class NoAgentError extends Error {}
+
+/** A review with no glossary: --viewer, --as-of (HTTP 404, code "no-glossary"). */
+class NoGlossaryError extends Error {}
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
@@ -254,6 +285,9 @@ function traceRequests(app: FastifyInstance, traced: Tracer): void {
 	if (!traced.enabled) return;
 	const spans = new WeakMap<object, Span>();
 	app.addHook("onRequest", (request, _reply, done) => {
+		// The page's own spans arriving (browserTrace.ts): a span each
+		// would only trace the tracing.
+		if (request.routeOptions.url === "/api/trace") return done();
 		const header = request.headers.traceparent;
 		const incoming = parseTraceparent(
 			typeof header === "string" ? header : undefined,
@@ -281,6 +315,38 @@ function traceRequests(app: FastifyInstance, traced: Tracer): void {
 	});
 }
 
+/**
+ * What each tagged request waits on (CAR-296, activity.ts): a request
+ * whose REQUEST_ID_HEADER is a well-formed id is tracked from its start to
+ * its response or abort, its Activity current for its handler. A callback
+ * hook, as traceRequests: what follows runs in the context it enters.
+ */
+function trackActivity(app: FastifyInstance): void {
+	const ends = new WeakMap<object, () => void>();
+	app.addHook("onRequest", (request, _reply, done) => {
+		const raw = request.headers[REQUEST_ID_HEADER];
+		const id = typeof raw === "string" ? raw : undefined;
+		if (id && REQUEST_ID.test(id) && request.url.startsWith("/api/")) {
+			const tracked = trackRequest(id);
+			ends.set(request, tracked.done);
+			enterActivity(tracked.activity);
+		}
+		done();
+	});
+	const end = (request: object) => {
+		ends.get(request)?.();
+		ends.delete(request);
+	};
+	app.addHook("onResponse", (request, _reply, done) => {
+		end(request);
+		done();
+	});
+	app.addHook("onRequestAbort", (request, done) => {
+		end(request);
+		done();
+	});
+}
+
 export async function buildApp(
 	registry: SessionRegistry,
 	options: AppOptions,
@@ -294,7 +360,9 @@ export async function buildApp(
 		// so there's nothing to drain.
 		forceCloseConnections: true,
 	});
-	traceRequests(app, options.tracer ?? tracer());
+	const traced = options.tracer ?? tracer();
+	traceRequests(app, traced);
+	trackActivity(app);
 	// Lowered only by a test (/api/_test/limits).
 	const limits = defaultLimits();
 	// First hook, so even the access checks' 401/403 replies carry them.
@@ -306,6 +374,8 @@ export async function buildApp(
 		publicUrl: options.publicUrl,
 	});
 	await registerAccessKey(app, options.accessKey, options.publicUrl);
+	// The page's own spans, only while the server traces (CAR-288).
+	if (browserTraceOn(traced)) registerBrowserTrace(app, traced);
 	// A crb of another build must not drive this server (the browser sends
 	// no header and isn't checked: its page comes from this server).
 	app.addHook("onRequest", async (request, reply) => {
@@ -369,6 +439,36 @@ export async function buildApp(
 		}
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
+		}
+		if (error instanceof NoGlossaryError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof GlossaryLimitError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "glossary-limit" });
+		}
+		if (error instanceof GlossaryRestoreContentError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "restore-changed" });
+		}
+		if (error instanceof GlossaryRestoreError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "not-deleted" });
+		}
+		if (error instanceof GlossaryClientIdError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "client-id-reused" });
+		}
+		if (error instanceof UnknownGlossaryEntryError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "unknown-entry" });
 		}
 		if (error instanceof JoinElsewhereError) {
 			return reply.status(409).send({
@@ -498,15 +598,38 @@ export async function buildApp(
 			.type("application/manifest+json")
 			.header("cache-control", "no-store")
 			.send({
+				// The app's identity: start_url carries the key, so without an
+				// id a new key would make a second app on the home screen.
+				id: "/",
 				name: "carbonless",
 				short_name: "carbonless",
 				start_url: `/${key}`,
 				scope: "/",
 				display: "standalone",
+				// --color-surface (src/web/index.css), as the icons' background.
 				background_color: "#12141f",
 				theme_color: "#12141f",
+				// Rendered by `pnpm icons`; served without the key (PUBLIC_ICONS).
 				icons: [
 					{ src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+					{
+						src: "/icon-192.png",
+						sizes: "192x192",
+						type: "image/png",
+						purpose: "any",
+					},
+					{
+						src: "/icon-512.png",
+						sizes: "512x512",
+						type: "image/png",
+						purpose: "any",
+					},
+					{
+						src: "/icon-maskable-512.png",
+						sizes: "512x512",
+						type: "image/png",
+						purpose: "maskable",
+					},
 				],
 			});
 	});
@@ -523,6 +646,41 @@ export async function buildApp(
 			.header("cross-origin-resource-policy", "same-origin")
 			.send({ key: options.accessKey });
 	});
+	// Whether crb is cloning owner/repo for the first time now: an open
+	// waiting on it (the opening page, crb <pr>) polls this to say so.
+	app.get<{ Params: { owner: string; repo: string } }>(
+		"/api/clones/:owner/:repo",
+		async (request, reply): Promise<CloneState> => {
+			reply.header("cache-control", "no-store");
+			const { owner, repo } = request.params;
+			if (!validOwnerRepo(owner, repo)) {
+				throw new BadRequestError(`Not a repository: ${owner}/${repo}`);
+			}
+			return { cloning: isCloning(owner, repo) };
+		},
+	);
+	// What tagged requests wait on now (CAR-296): `req=<id>,…`, each id's
+	// innermost step, null for one unknown or doing nothing. Never waits.
+	app.get<{ Querystring: { req?: unknown } }>(
+		"/api/activity",
+		async (request, reply): Promise<ActivityAnswer> => {
+			reply.header("cache-control", "no-store");
+			const { req } = request.query;
+			if (typeof req !== "string" || !req) {
+				throw new BadRequestError("req is required");
+			}
+			const ids = req.split(",");
+			if (ids.length > MAX_ACTIVITY_IDS) {
+				throw new BadRequestError(
+					`At most ${MAX_ACTIVITY_IDS} requests an ask`,
+				);
+			}
+			if (!ids.every((id) => REQUEST_ID.test(id))) {
+				throw new BadRequestError("Not a request id");
+			}
+			return { steps: activityOf(ids) };
+		},
+	);
 	// Opens (or finds) the review of a PR: crb <pr>.
 	app.post("/api/reviews", async (request) => {
 		const req = parseOpenBody(request.body);
@@ -1011,6 +1169,29 @@ export async function buildApp(
 			});
 			// The reviewer's own agent (review buddy): status, private threads.
 			review.get("/agent", (request) => agentOf(request).status());
+			// The agent's own skills (CAR-251): the list the status names by
+			// its revision, read once the reviewer types `/`.
+			// With `rev` (the revision the page's status named), 409 when that
+			// list is no longer current: the page never files another answer
+			// under it.
+			review.get<{ Querystring: { rev?: unknown } }>(
+				"/agent/skills",
+				async (request, reply) => {
+					const skills: AgentSkills = agentOf(request).skills() ?? {
+						state: "unreported",
+					};
+					const { rev } = request.query;
+					if (
+						typeof rev === "string" &&
+						(skills.state !== "listed" || skills.rev !== rev)
+					) {
+						return reply
+							.status(409)
+							.send({ error: "That skills list is no longer current" });
+					}
+					return skills;
+				},
+			);
 			review.get("/agent/threads", async (request) => ({
 				threads: await agentOf(request).threads(),
 			}));
@@ -1116,6 +1297,43 @@ export async function buildApp(
 				await agentOf(request).detach();
 				return { ok: true };
 			});
+			// The reviewer's personal glossary (CAR-335): never pushed.
+			review.get("/glossary", (request) =>
+				glossaryOf(request).readWithRevision(),
+			);
+			review.post("/glossary", (request) => {
+				const { clientId, ...input } = parseGlossaryDefine(request.body);
+				return glossaryOf(request).define(
+					{ ...input, clientId },
+					{ kind: "human" },
+				);
+			});
+			review.post<{ Params: { entry: string } }>(
+				"/glossary/:entry/synonyms",
+				(request) => {
+					const entry = glossaryEntryParam(request.params.entry);
+					const { synonym, clientId } = parseGlossarySynonym(request.body);
+					return glossaryOf(request).addSynonym(entry, synonym, clientId);
+				},
+			);
+			review.delete<{ Params: { entry: string; synonym: string } }>(
+				"/glossary/:entry/synonyms/:synonym",
+				(request) =>
+					glossaryOf(request).removeSynonym(
+						glossaryEntryParam(request.params.entry),
+						request.params.synonym,
+					),
+			);
+			review.delete<{ Params: { entry: string } }>(
+				"/glossary/:entry",
+				async (request, reply) => {
+					await glossaryOf(request).delete(
+						glossaryEntryParam(request.params.entry),
+						{ kind: "human" },
+					);
+					return reply.status(204).send();
+				},
+			);
 			review.post("/refresh", (request) => sessionOf(request).refresh());
 			review.get("/head", (request) =>
 				sessionOf(request).checkHead({ reuseOpen: true }),
@@ -1125,22 +1343,34 @@ export async function buildApp(
 	);
 
 	// The setup modal: what is configured, save the agent, or try it once.
-	app.get("/api/config/agent", () => agentConfig());
+	// The env's values never reach the page (they hold tokens): it gets
+	// AGENT_ENV_MASK for each, and a Save or Check carrying the mask (or no
+	// env) keeps the stored value (CAR-59).
+	app.get("/api/config/agent", () => agentConfigForPage());
 	app.put("/api/config/agent", async (request) => {
-		const agent = parseAgentConfig(request.body, true);
+		const sent = parseAgentConfig(request.body, true);
 		try {
-			const c = await updateConfig((config) => ({ ...config, agent }));
+			const c = await updateConfig((config) => ({
+				...config,
+				agent: sent && restoreAgentEnv(sent, config.agent),
+			}));
 			noteAgentConfigSaved();
-			return { agent: c.agent };
+			return { agent: maskAgentEnv(c.agent) };
 		} catch (error) {
 			throw new BadRequestError((error as Error).message);
 		}
 	});
 	// Which one-time setups this machine has done (folded in the modal).
 	app.get("/api/config/agent/setup", () => readSetupDone());
-	app.post("/api/config/agent/check", (request) => {
-		const agent = parseAgentConfig(request.body, false);
-		if (!agent) throw new BadRequestError("Expected an agent");
+	app.post("/api/config/agent/check", async (request) => {
+		const sent = parseAgentConfig(request.body, false);
+		if (!sent) throw new BadRequestError("Expected an agent");
+		let agent: AgentConfig;
+		try {
+			agent = restoreAgentEnv(sent, (await agentConfig()).agent);
+		} catch (error) {
+			throw new BadRequestError((error as Error).message);
+		}
 		return checkAgent(agent, agentsDir());
 	});
 
@@ -1225,7 +1455,12 @@ export async function buildApp(
 		await app.register(fastifyStatic, { root: webRoot });
 		// Client routes (TanStack Router) all load the single page.
 		app.setNotFoundHandler((request, reply) => {
-			if (isApi(request.url) || !["GET", "HEAD"].includes(request.method)) {
+			// A missing icon: never the page, which the key's check skipped.
+			if (
+				isApi(request.url) ||
+				!["GET", "HEAD"].includes(request.method) ||
+				isPublicIcon(request)
+			) {
 				return reply.status(404).send({ error: "Not found" });
 			}
 			return reply.sendFile("index.html");
@@ -1368,6 +1603,91 @@ function agentOf(request: FastifyRequest): AgentHost {
 		);
 	}
 	return agent;
+}
+
+/** The review's glossary; a NoGlossaryError for one that has none. */
+function glossaryOf(request: FastifyRequest): GlossaryStore {
+	const glossary = sessionOf(request).glossary;
+	if (!glossary) {
+		throw new NoGlossaryError(
+			"No glossary here: this review is as of a past moment or as someone else",
+		);
+	}
+	return glossary;
+}
+
+/** A glossary entry id (a lowercase ULID); 400 otherwise. */
+function glossaryEntryParam(raw: string): string {
+	if (!isLowerUlid(raw)) {
+		throw new BadRequestError(`Not a glossary entry id: ${raw}`);
+	}
+	return raw;
+}
+
+/**
+ * POST glossary's body: `term`, `synonyms` (strings), `definition` and a
+ * `clientId`; `id` (an entry's) to update or restore one. Lengths are the
+ * store's to refuse (400 glossary-limit, naming the limit).
+ */
+function parseGlossaryDefine(body: unknown): {
+	id?: string;
+	term: string;
+	synonyms: string[];
+	definition: string;
+	restore?: true;
+	clientId: string;
+} {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const problem = clientIdProblem(b.clientId);
+	if (problem) throw new BadRequestError(problem);
+	const { id, term, synonyms, definition, restore } = b;
+	if (id !== undefined && (typeof id !== "string" || !isLowerUlid(id))) {
+		throw new BadRequestError("id must be a glossary entry id");
+	}
+	if (restore !== undefined && typeof restore !== "boolean") {
+		throw new BadRequestError("restore must be true or false");
+	}
+	if (restore === true && id === undefined) {
+		throw new BadRequestError("restore needs the entry's id");
+	}
+	if (typeof term !== "string") throw new BadRequestError("term must be text");
+	if (typeof definition !== "string") {
+		throw new BadRequestError("definition must be text");
+	}
+	if (
+		!Array.isArray(synonyms) ||
+		!synonyms.every((x): x is string => typeof x === "string")
+	) {
+		throw new BadRequestError("synonyms must be a list of text");
+	}
+	return {
+		...(id !== undefined ? { id } : {}),
+		term,
+		synonyms,
+		definition,
+		...(restore === true ? { restore: true } : {}),
+		clientId: b.clientId as string,
+	};
+}
+
+/** POST glossary/:entry/synonyms' body: `synonym` and a `clientId`. */
+function parseGlossarySynonym(body: unknown): {
+	synonym: string;
+	clientId: string;
+} {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const problem = clientIdProblem(b.clientId);
+	if (problem) throw new BadRequestError(problem);
+	if (typeof b.synonym !== "string") {
+		throw new BadRequestError("synonym must be text");
+	}
+	return { synonym: b.synonym, clientId: b.clientId as string };
 }
 
 /** A join request id (a lowercase ULID); 400 otherwise. */
@@ -1574,11 +1894,12 @@ function parseAgentView(
 /**
  * The setup modal's agent: `{command, args, env, leash}` (null when
  * `nullable`, to remove it), checked as config.json's agent section is.
+ * `env` stays absent when the body has none (restoreAgentEnv: the stored).
  */
 function parseAgentConfig(
 	body: unknown,
 	nullable: boolean,
-): AgentConfig | null {
+): AgentConfigInput | null {
 	if (body === null && nullable) return null;
 	const fail = (m: string) => new BadRequestError(m);
 	if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -1587,7 +1908,7 @@ function parseAgentConfig(
 	const {
 		command,
 		args = [],
-		env = {},
+		env,
 		leash = "open",
 	} = body as Record<string, unknown>;
 	if (
@@ -1601,10 +1922,11 @@ function parseAgentConfig(
 		throw fail("agent.args must be an array of strings");
 	}
 	if (
-		typeof env !== "object" ||
-		env === null ||
-		Array.isArray(env) ||
-		!Object.values(env).every((v) => typeof v === "string")
+		env !== undefined &&
+		(typeof env !== "object" ||
+			env === null ||
+			Array.isArray(env) ||
+			!Object.values(env).every((v) => typeof v === "string"))
 	) {
 		throw fail("agent.env must be an object of strings");
 	}
@@ -1614,7 +1936,7 @@ function parseAgentConfig(
 	return {
 		command: command.trim(),
 		args: args as string[],
-		env: env as Record<string, string>,
+		...(env === undefined ? {} : { env: env as Record<string, string> }),
 		leash: "open",
 	};
 }

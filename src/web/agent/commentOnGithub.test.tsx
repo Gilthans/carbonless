@@ -5,11 +5,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAnchor, AgentThread, AgentView } from "../../shared/agent";
-import type {
-	DisplayHunk,
-	PrOverview,
-	ReviewThread,
-	SessionInfo,
+import {
+	type DisplayHunk,
+	type PrOverview,
+	type ReviewThread,
+	SAME_AS_BASE,
+	type SessionInfo,
 } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
 import type { Viewing } from "../files/comparison";
@@ -38,6 +39,7 @@ import {
 	onHeadMove,
 	ShowVersionProvider,
 	spanInHunks,
+	spanOffGithub,
 	versionOf,
 	viewingOf,
 } from "./commentOnGithub";
@@ -227,7 +229,7 @@ describe("agentCommentAvailable", () => {
 		expect(agentCommentAvailable(file, { ...on, inDiff: false })).toBe(true);
 	});
 
-	it("old lines only when asked against the base branch at today's merge base", () => {
+	it("old lines only when numbered in today's merge base: asked against the base branch, or recorded with it (CAR-276)", () => {
 		const left = { ...line, side: "LEFT" as const, startSide: "LEFT" as const };
 		const BASE = "b".repeat(40);
 		const asked = (from: AgentView["from"], l = BASE): AgentView => ({
@@ -263,6 +265,21 @@ describe("agentCommentAvailable", () => {
 				asked: asked({ branch: true }),
 			}),
 		).toBe(true);
+		// Asked in a since view with its merge base recorded (CAR-276): its
+		// old lines are base lines (CAR-217), GitHub's at that base.
+		const PS1 = "e".repeat(40);
+		expect(
+			agentCommentAvailable(left, {
+				...branch,
+				asked: { ...asked({ patchset: 1 }, PS1), base: BASE },
+			}),
+		).toBe(true);
+		expect(
+			agentCommentAvailable(left, {
+				...branch,
+				asked: { ...asked({ patchset: 1 }, PS1), base: "c".repeat(40) },
+			}),
+		).toMatch(/earlier base/);
 		// New lines are the head's whatever it was compared against.
 		expect(
 			agentCommentAvailable(line, { ...on, asked: asked({ patchset: 1 }) }),
@@ -404,6 +421,50 @@ describe("spanInHunks", () => {
 				hunks,
 			),
 		).toBe(false);
+	});
+});
+
+describe("a since-view line GitHub's diff hasn't (CAR-293)", () => {
+	const hunks = [
+		{
+			lines: [
+				{ oldNo: 1, newNo: 1, offGithub: true },
+				{ newNo: 2, offGithub: true },
+				{ oldNo: 2, newNo: 3 },
+				{ newNo: 4 },
+			],
+		},
+	] as unknown as DisplayHunk[];
+	const at = (startLine: number, end: number) =>
+		spanOfAnchor({ ...line, startLine, line: end });
+	it("isn't in GitHub's diff (spanInHunks), and says so (spanOffGithub), at either end", () => {
+		expect(spanInHunks(at(2, 2), hunks)).toBe(false);
+		expect(spanOffGithub(at(2, 2), hunks)).toBe(true);
+		expect(spanInHunks(at(2, 4), hunks)).toBe(false);
+		expect(spanOffGithub(at(2, 4), hunks)).toBe(true);
+		expect(spanInHunks(at(3, 1), hunks)).toBe(false);
+		expect(spanOffGithub(at(3, 1), hunks)).toBe(true);
+		// The lines beside it GitHub's diff has: in, and not off.
+		expect(spanInHunks(at(3, 4), hunks)).toBe(true);
+		expect(spanOffGithub(at(3, 4), hunks)).toBe(false);
+		// A LEFT line isn't the RIGHT line's flag: old 1 is in.
+		const left = spanOfAnchor({
+			...line,
+			side: "LEFT",
+			startSide: "LEFT",
+			line: 1,
+			startLine: 1,
+		});
+		expect(spanInHunks(left, hunks)).toBe(true);
+		expect(spanOffGithub(left, hunks)).toBe(false);
+	});
+
+	it("Comment on GitHub on the conversation shown is off with why; on another version it isn't checked here", () => {
+		const ctx = { ...on, inDiff: false, sameAsBase: true };
+		expect(agentCommentAvailable(line, ctx)).toBe(SAME_AS_BASE);
+		expect(agentCommentAvailable(line, { ...ctx, sameAsBase: undefined })).toBe(
+			"GitHub only takes comments on lines in the diff",
+		);
 	});
 });
 

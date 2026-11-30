@@ -48,14 +48,19 @@ import type {
 	VerdictFacts,
 	VerdictRequest,
 } from "../shared/types.js";
+import { join, phase, shared, waitOn, workOf } from "./activity.js";
 import { type AgentHost, reviewAgentHost } from "./agent/host.js";
+import { isSafePath } from "./agent/prompt.js";
+import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
+import { readBlob } from "./catFile.js";
 import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
-import { contextLines } from "./diff/hunks.js";
+import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
 	blobName,
 	buildSnapshot,
+	fileSnapshot,
 	loadContext,
 	loadFileHunks,
 	loadHunksBatch,
@@ -77,7 +82,8 @@ import {
 	type PrRef,
 	resolvePrRef,
 } from "./gh.js";
-import { GitError, runGit, runGitBuffer } from "./git.js";
+import { GitError, runGit } from "./git.js";
+import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
 	type StartedRecord,
@@ -95,6 +101,7 @@ import {
 	type EarlierPatchset,
 	interdiffBlobName,
 	interdiffFileContext,
+	interdiffFileFacts,
 	interdiffFileHunks,
 	rereviewKey,
 	type SincePatchset,
@@ -102,7 +109,7 @@ import {
 	type Traced,
 	traceRereview,
 } from "./rereview/engine.js";
-import { checkOid, commitsOver, commitsSince } from "./rereview/shape.js";
+import { CommitCounter, checkOid, commitsSince } from "./rereview/shape.js";
 import {
 	DeadMoveError,
 	failedInput,
@@ -124,7 +131,7 @@ import {
 	ReviewService,
 	StaleSnapshotError,
 } from "./review/reviews.js";
-import { readSeen, type Seen, writeSeen } from "./seen.js";
+import { readSeen, recordSeen, type Seen, seenSettled } from "./seen.js";
 import { slugify } from "./slug.js";
 import { ThreadCodeSource } from "./threadCode.js";
 import {
@@ -136,7 +143,7 @@ import {
 	setResolved,
 	type ThreadWriteTarget,
 } from "./threadWrites.js";
-import { type Tracer, tracer } from "./trace.js";
+import { tracer } from "./trace.js";
 import {
 	mapVerdict,
 	ruleOf,
@@ -175,6 +182,12 @@ interface CommentLeft {
 
 /** How long a failed compare stands before commentLeft asks again. */
 const COMMENT_LEFT_RETRY_MS = 30_000;
+/**
+ * How long a commit an agent's file snapshot couldn't fetch is taken as gone
+ * (CAR-53): its follow-ups answer at once with the notice, not after the
+ * fetch's timeout each time; a later one tries again.
+ */
+const UNFETCHABLE_MS = 5 * 60_000;
 
 /** The write queue new threads share (one PR's: one at a time). */
 const NEW_THREADS = "new-threads";
@@ -281,6 +294,11 @@ interface PlacingJob {
 	error: Error | null;
 	/** When it failed (Date.now()): its error is answered until PLACING_FAILURE_KEPT_MS later. */
 	failedAt?: number;
+	/**
+	 * Placing the resolved threads failed (why): the page shows them where
+	 * made; the agent's `review` says so per thread (CAR-182).
+	 */
+	resolvedFailed?: string;
 	settled: Promise<void>;
 	/**
 	 * Started before a thread on another commit joined the read (CAR-233):
@@ -338,8 +356,11 @@ export class Session {
 	 */
 	readonly #commitCounts = new BackgroundCounts((key) => {
 		const [mergeBase = "", head = ""] = key.split(" ");
-		return commitsOver(this.repo, mergeBase, head, this.#stop.signal);
+		this.#counter ??= new CommitCounter(this.repo, this.#stop.signal);
+		return this.#counter.count(mergeBase, head);
 	});
+	/** Batches the counts asked together into one git (CAR-320). */
+	#counter: CommitCounter | undefined;
 	/** Order of PR metadata requests, by start; see #setMeta. */
 	#metaSeq = 0;
 	#metaSeqApplied = 0;
@@ -403,6 +424,8 @@ export class Session {
 	readonly #placing = new Map<string, PlacingJob>();
 	/** Placement jobs placeAgain left running (stale): close waits for them. */
 	readonly #retiredPlacing = new Set<PlacingJob>();
+	/** Compacting the review's refs once its PR is over (#compact): close waits for it. */
+	#compaction: Promise<void> = Promise.resolve();
 
 	private constructor(
 		private readonly repo: string,
@@ -435,8 +458,21 @@ export class Session {
 			reviewId,
 			viewer,
 		);
+		// The reviewer's private glossary (CAR-335): none where there is no
+		// agent either (as of a cutoff, as someone else).
+		this.#glossary =
+			this.writes() === "on"
+				? new GlossaryStore(new RefStore(repo), reviewId, viewer)
+				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+	}
+
+	/** The reviewer's glossary ref's store; none as of a cutoff or as --viewer someone else. */
+	readonly #glossary: GlossaryStore | null;
+
+	get glossary(): GlossaryStore | null {
+		return this.#glossary;
 	}
 
 	/** The reviewer's agent; none as of a cutoff or as --viewer someone else. */
@@ -451,11 +487,15 @@ export class Session {
 	#makeAgent(): AgentHost {
 		return reviewAgentHost({
 			store: this.#threadStore,
+			...(this.#glossary ? { glossary: this.#glossary } : {}),
 			repo: this.repo,
 			reviewId: this.reviewId,
 			viewer: this.viewer,
 			meta: () => this.#meta,
 			snapshot: () => this.#snapshot,
+			fileSnapshot: (base, head, path) =>
+				this.#agentFileSnapshot(base, head, path),
+			headMergeBase: (head) => this.#agentHeadBase(head),
 			prFacts: async () => {
 				const o = await this.overview();
 				return { title: o.title, body: o.body };
@@ -472,8 +512,16 @@ export class Session {
 			threads: async (maxAgeMs) => (await this.#agentGithub(maxAgeMs)).threads,
 			threadsAt: async (maxAgeMs) => {
 				const { read, threads } = await this.#agentGithub(maxAgeMs);
-				return { threads, at: new Date(read.started).toISOString() };
+				return {
+					threads,
+					at: new Date(read.started).toISOString(),
+					readId: read.id,
+				};
 			},
+			placedAtHead: (readId, current) =>
+				this.agentPlacedAtHead(readId, current),
+			diff: (c) => this.agentDiff(c),
+			reviewPatchsets: () => this.agentPatchsets(),
 			thread: async (id, maxAgeMs) => {
 				const { read, threads } = await this.#agentGithub(maxAgeMs);
 				const found = threads.find((t) => t.id === id);
@@ -486,6 +534,8 @@ export class Session {
 			},
 			patchsets: () => this.#patchsets,
 			currentHead: () => this.#meta.headOid,
+			// As #noteHead decides whether to fetch it.
+			fetchesHead: () => !this.pinned && this.#meta.state === "OPEN",
 			checkHead: async () => {
 				await this.checkHead();
 			},
@@ -587,9 +637,13 @@ export class Session {
 				...[...this.#placing.values()].map((j) => j.settled),
 				...[...this.#retiredPlacing].map((j) => j.settled),
 				this.#queue,
+				this.#compaction,
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
+			// Then the saves the answers didn't wait for: only now, as a job
+			// that ended above may just have started one.
+			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
 		})();
 		return this.#closed;
 	}
@@ -615,12 +669,12 @@ export class Session {
 		// Opt-in ($CRB_TRACE_DIR): the open, with its slow steps under it.
 		const traced = tracer();
 		if (!traced.enabled) {
-			return Session.openReview(arg, cwd, progress, options, traced);
+			return Session.openReview(arg, cwd, progress, options);
 		}
 		const span = traced.start("crb: open review");
 		try {
 			return await traced.run(span, () =>
-				Session.openReview(arg, cwd, progress, options, traced),
+				Session.openReview(arg, cwd, progress, options),
 			);
 		} catch (error) {
 			span.end(undefined, (error as Error).message);
@@ -640,13 +694,11 @@ export class Session {
 		cwd: string,
 		progress: (message: string) => void,
 		options: SessionOptions,
-		traced: Tracer,
 	): Promise<Session> {
-		const step = <T>(name: string, run: () => Promise<T>): Promise<T> => {
-			if (!traced.enabled) return run();
-			const span = traced.start(name);
-			return traced.run(span, run).finally(() => span.end());
-		};
+		// Named phases: a span each when tracing, and the step a request
+		// waiting on the open shows (activity.ts).
+		const step = <T>(name: string, run: () => Promise<T>): Promise<T> =>
+			phase(name, {}, run);
 		// No `gh auth status` first: a logged-out gh fails the first call
 		// below as "not logged in" all the same (runGh), and that check was
 		// 0.7 s before anything else on a real open.
@@ -669,10 +721,8 @@ export class Session {
 			meta = { ...meta, headOid, state: "OPEN" };
 		}
 		const [repo, pinned] = await Promise.all([
-			step("crb: clone", () =>
-				ensureClone(meta.owner, meta.repo, () =>
-					progress(`cloning ${meta.owner}/${meta.repo}…`),
-				),
+			ensureClone(meta.owner, meta.repo, () =>
+				progress(`cloning ${meta.owner}/${meta.repo}…`),
 			),
 			// The head is resolved once: the session keeps it for its life.
 			options.head
@@ -684,12 +734,11 @@ export class Session {
 				: null,
 		]);
 		progress(`fetching PR #${meta.number}…`);
-		const fetched = await step("crb: fetch pr", () =>
-			fetchPr(repo, meta, {
-				asOf,
-				pinned: pinned ?? undefined,
-			}),
-		);
+		// Its phase (crb: fetch pr) is fetchPr's own, under the repo lock.
+		const fetched = await fetchPr(repo, meta, {
+			asOf,
+			pinned: pinned ?? undefined,
+		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
 		// base (docs/git-methodology.md). As of a cutoff, meta says OPEN.
@@ -710,9 +759,10 @@ export class Session {
 		}
 		// What the reviewer saw last time, then this time's head in its place.
 		// Losing the note (an unwritable state dir) costs the toast its
-		// "since you last looked", never the review.
+		// "since you last looked", never the review; the open never waits on
+		// writing it.
 		const lastSeen = await readSeen(reviewId);
-		await writeSeen(reviewId, meta.headOid).catch(() => {});
+		recordSeen(reviewId, meta.headOid);
 		const { mergeBase, head } = state.patchset ?? fetched;
 		const snapshot = await step("crb: snapshot", () =>
 			buildSnapshot(repo, mergeBase, head),
@@ -768,11 +818,32 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
+		// Merged or closed on GitHub (never as of a cutoff): its refs are
+		// compacted in the background, after the open's own writes.
+		if (over) session.#compact();
 		// The open's carry counts as the snapshot's (#carrySplits): done, or
 		// one try spent and one left for the next read.
 		if (carried === true) session.#splitsCarried.add(snapshot.revision);
 		else if (carried === false) session.#splitsTried.set(snapshot.revision, 1);
 		return session;
+	}
+
+	/**
+	 * Compacts the review's refs (docs/review-data-storage.md, "Compaction"),
+	 * never waited for by the open: the page reads the refs as they are
+	 * either way, and a failure only leaves them as they were.
+	 */
+	#compact(): void {
+		this.#compaction = this.reviews.compact(this.reviewId, this.viewer).then(
+			(r) => {
+				for (const s of r.skipped) {
+					console.warn(`crb: not compacted: ${s.ref}: ${s.reason}`);
+				}
+			},
+			(error: unknown) => {
+				console.warn(`crb: compaction failed: ${(error as Error).message}`);
+			},
+		);
 	}
 
 	/** The review's id (its `/r/<id>` URL). */
@@ -1119,7 +1190,11 @@ export class Session {
 				// the unresolved placements back (they then show where made).
 				const resolved = await this.#placer
 					.inputs(target, resolvedThreads, this.#diffBase(), at)
-					.catch(() => []);
+					.catch((error: unknown) => {
+						job.resolvedFailed =
+							error instanceof Error ? error.message : String(error);
+						return [];
+					});
 				job.done = {
 					target,
 					inputs: [...unresolved, ...resolved],
@@ -1459,7 +1534,7 @@ export class Session {
 	 * the text blobs' cache (an image would push the text out of it).
 	 */
 	async blobBytes(oid: string): Promise<Buffer> {
-		return runGitBuffer(this.repo, ["cat-file", "blob", checkOid(oid)]);
+		return readBlob(this.repo, checkOid(oid));
 	}
 
 	async #interdiffBlobName(
@@ -1519,6 +1594,11 @@ export class Session {
 	): Promise<{
 		has: (index: number) => boolean;
 		hunks: (index: number) => Promise<FileHunks>;
+		/** The interdiff's own hunks of a file: none when it doesn't change it (no gap read). */
+		changed: (index: number) => FileHunks;
+		/** Whether the since view changes a file, its file-level labels and old path. */
+		facts: (index: number) => ReturnType<typeof interdiffFileFacts>;
+		answer: RereviewAnswer;
 	}> {
 		const snapshot = this.#current(revision);
 		const since = (await this.#progress()).patchsets.find(
@@ -1534,7 +1614,11 @@ export class Session {
 			...answer.files.map((f) => f.index),
 		]);
 		return {
+			answer,
 			has: (index) => known.has(index),
+			changed: (index) =>
+				interdiffFileHunks(traced, snapshot, answer, index, sources),
+			facts: (index) => interdiffFileFacts(traced, answer, index),
 			hunks: async (index) => {
 				const hunks = interdiffFileHunks(
 					traced,
@@ -1559,14 +1643,249 @@ export class Session {
 						: hunks;
 				}
 				if (context === "none") return hunks;
+				// A gone file no interdiff file is at (a rename PS1 made, undone
+				// since: CAR-297): no lines of its own, only its pieces.
+				if (
+					context === "untouched" &&
+					!snapshot.files.some((f) => f.index === index)
+				) {
+					return hunks;
+				}
 				const newLineCount =
 					context === "untouched"
 						? (await loadNewText(this.repo, snapshot, index)).newLines.length
 						: hunks.newLineCount;
+				// A file-level piece (CAR-297) stays: it has no line to show.
 				return newLineCount > 0
-					? { hunks: [], newLineCount, wholeGap: true }
+					? {
+							hunks: [],
+							newLineCount,
+							wholeGap: true,
+							...(hunks.pieces ? { pieces: hunks.pieces } : {}),
+						}
 					: { ...hunks, newLineCount };
 			},
+		};
+	}
+
+	/**
+	 * A comparison for the agent's `diff` read (CAR-182): the full diff of
+	 * the review's snapshot (`to` omitted), of patch set `to`, or of the
+	 * PR's head (`to: "head"`, the page's head dot: #headSnapshot), or, with
+	 * `from`, the since view from patch set `from` ("last": the newest
+	 * patch set before the compared head, the page's defaultBase) to it, by
+	 * the same reads the page's hunks come from (loadFileHunks,
+	 * interdiffFileHunks, interdiffFileFacts). Like the page's reads of a
+	 * patch set, building its snapshot may carry the reviewer's own split
+	 * marks onto its pieces (#carrySplits); nothing else is written. An
+	 * AgentDiffRequestError for a request it can't serve as made.
+	 */
+	async agentDiff(c: {
+		from?: number | "last";
+		to?: number | "head";
+	}): Promise<AgentDiff> {
+		const progress = await this.#progress();
+		const bad = (message: string) => new AgentDiffRequestError(message);
+		const recordOf = (n: number) => {
+			const r = progress.patchsets.find((p) => p.number === n);
+			if (!r) throw bad(`No patch set ${n}`);
+			return r;
+		};
+		// The head dot only when the PR moved past the review's head; else
+		// the review's own snapshot, as the page shows no head dot then.
+		const headMoved =
+			!this.options.asOf && this.#meta.headOid !== this.#snapshot.head;
+		const target =
+			c.to === "head"
+				? headMoved
+					? await this.#headSnapshot(checkOid(this.#meta.headOid))
+					: this.#snapshot
+				: c.to !== undefined
+					? await this.#snapshotOf(recordOf(c.to))
+					: this.#snapshot;
+		const to =
+			typeof c.to === "number"
+				? c.to
+				: (progress.patchsets.find((p) => p.revision === target.revision)
+						?.number ?? null);
+		const fileLabels = (f: Snapshot["files"][number]) =>
+			f.clusters
+				.filter((x) => x.kind === "file" && x.label)
+				.map((x) => x.label as string);
+		if (c.from === undefined) {
+			return {
+				base: target.base,
+				head: target.head,
+				from: null,
+				to,
+				files: target.files.map((f) => {
+					const changes = fileLabels(f);
+					return {
+						index: f.index,
+						path: f.path,
+						...(f.oldPath !== undefined ? { oldPath: f.oldPath } : {}),
+						status: f.status,
+						...(f.binary ? { binary: true } : {}),
+						...(changes.length > 0 ? { changes } : {}),
+					};
+				}),
+				hunks: (index) => loadFileHunks(this.repo, target, index),
+			};
+		}
+		const newest = [...progress.patchsets].sort(
+			(a, b) => b.number - a.number,
+		)[0];
+		// "Since my last pass" with nothing pushed: say so, never the pass itself.
+		if (
+			c.from === "last" &&
+			c.to === "head" &&
+			newest &&
+			newest.revision === target.revision
+		) {
+			return {
+				base: target.head,
+				head: target.head,
+				from: newest.number,
+				to: newest.number,
+				nothingPushed: newest.number,
+				files: [],
+				hunks: async () => {
+					throw new Error("nothing pushed: no hunks");
+				},
+			};
+		}
+		let since: PatchsetRecord;
+		if (c.from === "last") {
+			const before = [...progress.patchsets]
+				.sort((a, b) => a.number - b.number)
+				.filter(
+					(p) =>
+						p.revision !== target.revision && (to === null || p.number < to),
+				)
+				.at(-1);
+			if (!before) {
+				throw bad(
+					"The reviewer has no pass before this head: there is only the full diff (call diff without from)",
+				);
+			}
+			since = before;
+		} else since = recordOf(c.from);
+		if (
+			(to !== null && since.number >= to) ||
+			since.revision === target.revision
+		) {
+			throw bad(`Patch set ${since.number} isn't before the compared head`);
+		}
+		const interdiff = await this.#interdiffOf(since.number, target.revision);
+		const indexes = new Set([
+			...target.files.map((f) => f.index),
+			...interdiff.answer.files.map((f) => f.index),
+		]);
+		const pathOf = new Map([
+			...interdiff.answer.files.map((f) => [f.index, f.path] as const),
+			...target.files.map((f) => [f.index, f.path] as const),
+		]);
+		const binary = new Set(
+			target.files.filter((f) => f.binary).map((f) => f.index),
+		);
+		const files: AgentDiff["files"] = [...indexes]
+			.sort((a, b) => a - b)
+			.map((index) => {
+				const path = pathOf.get(index) as string;
+				let facts: ReturnType<typeof interdiff.facts>;
+				try {
+					facts = interdiff.facts(index);
+				} catch {
+					// Not known to the answer: listed as changed, never as unchanged.
+					return { index, path, changed: true };
+				}
+				// What the page's since view shows of it: its changes since, and
+				// the lines left unreviewed then that nothing carries (CAR-216's
+				// orphans). Listed whenever it shows something.
+				let shown = false;
+				try {
+					shown = interdiff.changed(index).hunks.length > 0;
+				} catch {
+					shown = true;
+				}
+				return {
+					index,
+					path,
+					...(facts.oldPath !== undefined ? { oldPath: facts.oldPath } : {}),
+					...(binary.has(index) ? { binary: true } : {}),
+					changed: facts.changed,
+					shown: facts.changed || shown,
+					...(facts.labels.length > 0 ? { changes: facts.labels } : {}),
+				};
+			});
+		return {
+			base: since.head,
+			head: target.head,
+			from: since.number,
+			to,
+			interdiff: interdiff.answer.interdiff,
+			files,
+			hunks: async (index) => interdiff.changed(index),
+		};
+	}
+
+	/**
+	 * The reviewer's patch sets, read now, which one the review's snapshot
+	 * is (null: a head that is no patch set yet), and the PR's head as last
+	 * read (the page's head dot when it is newer than the snapshot's).
+	 */
+	async agentPatchsets(): Promise<{
+		patchsets: PatchsetRecord[];
+		current: number | null;
+		prHead: { commit: string; newer: boolean };
+	}> {
+		const { patchsets } = await this.#progress();
+		const revision = this.#snapshot.revision;
+		const headOid = this.#meta.headOid;
+		return {
+			patchsets,
+			current: patchsets.find((p) => p.revision === revision)?.number ?? null,
+			prHead: {
+				commit: headOid,
+				newer: !this.options.asOf && headOid !== this.#snapshot.head,
+			},
+		};
+	}
+
+	/**
+	 * Every thread of read `readId` placed on the review's snapshot (its
+	 * patch set `current`, else its head), as the page places them there:
+	 * waits for the placing, resolved threads included; `resolvedFailed`
+	 * says why the resolved ones couldn't be placed.
+	 */
+	async agentPlacedAtHead(
+		readId: string,
+		current?: number | null,
+	): Promise<{
+		placed: Map<string, ThreadPlacement>;
+		resolvedFailed?: string;
+	}> {
+		const ps =
+			current !== undefined ? current : (await this.agentPatchsets()).current;
+		const to =
+			ps !== null ? { patchset: ps } : { head: checkOid(this.#snapshot.head) };
+		const jobOf = () => {
+			const key =
+				"patchset" in to
+					? this.#patchsets.find((p) => p.number === to.patchset)?.revision
+					: `head:${to.head}`;
+			return this.#placing.get(`${key}|${readId}`);
+		};
+		let answer = await this.placements(to, readId);
+		if ("pending" in answer || !answer.complete) {
+			await jobOf()?.settled;
+			answer = await this.placements(to, readId);
+		}
+		if ("pending" in answer) throw new Error("The threads aren't placed yet");
+		const failed = jobOf()?.resolvedFailed;
+		return {
+			placed: new Map(answer.threads.map((t) => [t.id, t.placement])),
+			...(failed ? { resolvedFailed: failed } : {}),
 		};
 	}
 
@@ -1640,6 +1959,73 @@ export class Session {
 		return building;
 	}
 
+	/**
+	 * A snapshot of `base`..`head` holding only `path`'s file, for an agent
+	 * conversation opened on an earlier comparison (CAR-53): fileSnapshot,
+	 * the page's renames, diff options and encoding for that one file;
+	 * `base` null: `head`'s merge base with the base branch, as a viewed
+	 * head's snapshot takes it (#headSnapshot). A commit the clone lacks
+	 * (a force-push dropped it) is fetched by OID (ensureCommit); one that
+	 * can't be is remembered for a while, so follow-ups don't each wait out
+	 * the fetch. Never kept (#snapshots, #building): an agent's read never
+	 * becomes a patch set or a write's target. Throws when it can't be read.
+	 */
+	async #agentFileSnapshot(
+		base: string | null,
+		head: string,
+		path: string,
+	): Promise<Snapshot> {
+		checkOid(head);
+		if (base !== null) checkOid(base);
+		if (!isSafePath(path)) throw new Error("its path isn't a safe one");
+		const from = base ?? (await this.#agentHeadBase(head));
+		await this.#agentCommit(head);
+		checkOid(from);
+		await this.#agentCommit(from);
+		return fileSnapshot(this.repo, from, head, path);
+	}
+
+	/**
+	 * `head`'s own merge base with the base branch, as a viewed head's
+	 * snapshot takes it (#headSnapshot): what the page diffs a head no
+	 * patch set has against, so what an agent's LEFT anchor there names
+	 * (CAR-315). A commit the clone lacks is fetched by OID (#agentCommit).
+	 * A checked OID; throws when it can't be read.
+	 */
+	async #agentHeadBase(head: string): Promise<string> {
+		checkOid(head);
+		await this.#agentCommit(head);
+		const base = (
+			await runGit(
+				this.repo,
+				["merge-base", `refs/remotes/origin/${this.#meta.baseBranch}`, head],
+				{ signal: this.#stop.signal },
+			)
+		).trim();
+		checkOid(base);
+		return base;
+	}
+
+	/** Commits an agent's file snapshot couldn't fetch, until when (ms). */
+	readonly #unfetchable = new Map<string, number>();
+
+	/** Throws unless `oid` is in the clone, fetched by OID if need be. */
+	async #agentCommit(oid: string): Promise<void> {
+		const until = this.#unfetchable.get(oid);
+		if (until !== undefined && Date.now() < until) {
+			throw new Error(`commit ${oid} can't be fetched (tried just now)`);
+		}
+		const signal = this.#stop.signal;
+		const present = await ensureCommit(this.repo, oid, signal);
+		if (present) {
+			this.#unfetchable.delete(oid);
+			return;
+		}
+		if (signal.aborted) throw new Error("this review is closing");
+		this.#unfetchable.set(oid, Date.now() + UNFETCHABLE_MS);
+		throw new Error(`commit ${oid} is not in crb's clone and can't be fetched`);
+	}
+
 	/** The engine's state-free result for `since` → `target`: cached, or computed once. */
 	#traced(since: PatchsetRecord, target: Snapshot): Promise<Traced> {
 		const key = rereviewKey(
@@ -1652,26 +2038,29 @@ export class Session {
 		);
 		let pending = this.#tracing.get(key);
 		if (!pending) {
-			pending = (async () => {
+			// Shared: whoever waits on it shows its step (activity.ts).
+			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
 				const progress = await this.#progress();
-				const traced = await traceRereview(
-					this.repo,
-					await this.#sinceOf(since, progress),
-					await this.#earlierOf(since, progress),
-					this.#targetOf(target),
-					this.#stop.signal,
+				const traced = await phase("crb: since", {}, async () =>
+					traceRereview(
+						this.repo,
+						await this.#sinceOf(since, progress),
+						await this.#earlierOf(since, progress),
+						this.#targetOf(target),
+						this.#stop.signal,
+					),
 				);
 				// A cache that can't be written costs the next restart a
-				// computation, never the answer.
-				await this.#cache.set(key, traced).catch(() => {});
+				// computation, never the answer, which doesn't wait on it.
+				this.#cache.setInBackground(key, traced);
 				return traced;
-			})();
+			});
 			this.#tracing.set(key, pending);
 			pending.catch(() => this.#tracing.delete(key));
 		}
-		return pending;
+		return join(pending);
 	}
 
 	/** The answer and the start the traced result gives under the marks of now. */
@@ -1864,7 +2253,7 @@ export class Session {
 		this.#commentLeftNow();
 		const read = this.#pickRead(maxAgeMs);
 		if (forPage) this.#served = read;
-		return read.overview.then((o) => ({
+		return read.waitFor("overview", read.overview).then((o) => ({
 			...o,
 			commentLeft: this.#commentLeftNow(),
 		}));
@@ -1915,7 +2304,7 @@ export class Session {
 	timeline(readId: string): Promise<TimelineView> {
 		const read = this.#reads.find((r) => r.id === readId);
 		if (!read) throw new UnknownReadError(`No read ${readId}`);
-		return read.timeline;
+		return read.waitFor("timeline", read.timeline);
 	}
 
 	/**
@@ -2321,6 +2710,15 @@ export class Session {
 				}
 			},
 			commentLeft: () => this.commentLeft(snapshot),
+			// GitHub's diff of the head: the snapshot's clusters, with the
+			// full diff's context (CAR-293).
+			rightInDiff: async (path, line) => {
+				const file = snapshot.files.find((f) => f.path === path);
+				if (!file || !inDiffHunks(file.clusters, line)) return false;
+				// Within the file: its end clips the last hunk's context.
+				const { newLines } = await loadNewText(this.repo, snapshot, file.index);
+				return inDiffHunks(file.clusters, line, newLines.length);
+			},
 			startPatchset: this.#startHook(snapshot),
 			started: (clientId) => this.#started.get(clientId),
 			rememberStarted: (clientId, record) =>
@@ -2371,7 +2769,12 @@ export class Session {
 			asOf: asOf ? { at: asOf, head: this.#meta.headOid } : undefined,
 			code: this.#threadCode,
 			base: async () => {
-				await ready?.catch(() => {});
+				// The Refresh's move (shared): the code shows its step meanwhile,
+				// never another part's (activity.ts).
+				const moving = ready?.catch(() => {});
+				if (moving !== undefined) {
+					await waitOn(moving, () => ready && workOf(ready));
+				}
 				return {
 					snapshot: this.#snapshot.base,
 					ref: `refs/remotes/origin/${this.#meta.baseBranch}`,
@@ -2602,32 +3005,35 @@ export class Session {
 			return Promise.resolve(this.info());
 		}
 		// GitHub is read while the snapshot moves; its code once it has.
-		const moved = this.#exclusive(async () => {
-			const seq = ++this.#metaSeq;
-			const signal = this.#stop.signal;
-			const meta = await fetchPrMeta(this.#ref(), { signal });
-			const fetched = await fetchPr(this.repo, meta, {
-				signal,
-				pinned: this.pinned ?? undefined,
-			});
-			this.#setMeta(seq, meta);
-			const progress = await this.#progress();
-			// An unstarted review of a merged or closed PR has nothing to move
-			// to (a merge commit empties the comparison): keep the current
-			// snapshot (headMoved tells the UI). An open PR always moves, even
-			// to an empty comparison.
-			if (!progress.patchset && meta.state !== "OPEN") {
-				this.#patchset = null;
-				this.#head = null;
+		// Shared: the read's code waits on it, showing its step (activity.ts).
+		const moved = shared(() =>
+			this.#exclusive(async () => {
+				const seq = ++this.#metaSeq;
+				const signal = this.#stop.signal;
+				const meta = await fetchPrMeta(this.#ref(), { signal });
+				const fetched = await fetchPr(this.repo, meta, {
+					signal,
+					pinned: this.pinned ?? undefined,
+				});
+				this.#setMeta(seq, meta);
+				const progress = await this.#progress();
+				// An unstarted review of a merged or closed PR has nothing to move
+				// to (a merge commit empties the comparison): keep the current
+				// snapshot (headMoved tells the UI). An open PR always moves, even
+				// to an empty comparison.
+				if (!progress.patchset && meta.state !== "OPEN") {
+					this.#patchset = null;
+					this.#head = null;
+					return this.info();
+				}
+				await this.#moveTo(progress, fetched);
+				this.#fetched(meta, fetched.mergeBase);
+				this.#head = await this.#headInfo(meta, fetched.mergeBase);
 				return this.info();
-			}
-			await this.#moveTo(progress, fetched);
-			this.#fetched(meta, fetched.mergeBase);
-			this.#head = await this.#headInfo(meta, fetched.mergeBase);
-			return this.info();
-		});
+			}),
+		);
 		this.#rereadOverview(moved);
-		return moved;
+		return join(moved);
 	}
 
 	/**

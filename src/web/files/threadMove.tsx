@@ -132,7 +132,7 @@ export function useMoveMode(): Moving | null {
 // Writes.
 
 /** A refused or failed write, shown under its card. */
-export interface MoveFailure {
+interface MoveFailure {
 	message: string;
 	/** Present when trying again can help (not a refusal: 400, 404, 409). */
 	retry?: () => void;
@@ -383,7 +383,7 @@ function land(id: string): void {
 // What a card shows.
 
 /** The thread's move, from the placements that hold it. */
-export function useMoved(thread: ThreadRef): MovedInfo | undefined {
+function useMoved(thread: ThreadRef): MovedInfo | undefined {
 	const info = usePlacementInfo();
 	const agent = useAgentPlacing();
 	return thread.source === "github"
@@ -684,7 +684,7 @@ export function MoveHandle(props: {
 }
 
 /** The sparkle an agent thread's ghost carries. */
-export const AgentAvatar = () => (
+const AgentAvatar = () => (
 	<SparkleFillIcon size={14} aria-hidden className="shrink-0 text-agent-ink" />
 );
 

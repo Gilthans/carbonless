@@ -41,6 +41,7 @@ import { CentredWithHandle } from "../agent/ThreadAgentButton";
 import { AgentCover } from "../agent/ThreadAgentPanel";
 import { ThreadAgentContext, useThreadAgent } from "../agent/threadAgent";
 import { placementsQuery, type RereviewTo, sessionQuery } from "../api";
+import { useMessageCopy } from "../messageCopy";
 import { Badge, BotIcon, Chip, SkeletonBar } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { useReviewId } from "../reviewId";
@@ -124,7 +125,7 @@ export const PlacementProvider = PlacementContext.Provider;
 export const usePlacementInfo = () => useContext(PlacementContext);
 
 /** A fate's word, icon, tone and tooltip. */
-export const FATES: Record<
+const FATES: Record<
 	Fate,
 	{
 		label: string;
@@ -405,7 +406,7 @@ export function ChangedSince({
 }
 
 /** Where a moved thread's original lines are: the move's patch set (none for a head) and file. */
-export const movedOriginalOf = (m: MovedInfo) => ({
+const movedOriginalOf = (m: MovedInfo) => ({
 	ps: "patchset" in m.on ? m.on.patchset : null,
 	path: m.path,
 });
@@ -431,7 +432,7 @@ export type OldLines = Extract<ThreadPlacement, { kind: "changed" }>["old"];
  * commented lines from `fallback` (a changed placement's `old`: the same
  * patch set's lines, never where the thread sits now); else nothing.
  */
-export function OriginalCode({
+function OriginalCode({
 	thread,
 	fallback,
 	moved,
@@ -860,6 +861,8 @@ function UnplacedReplies({
  */
 function Opener({ thread }: { thread: ReviewThread }) {
 	const opener = usePerson(thread.author, thread.avatarUrl);
+	// A long press on a phone: Copy message (its Markdown, as written).
+	const copy = useMessageCopy(thread.body || thread.excerpt);
 	if (thread.unavailable !== undefined || (thread.id === "" && thread.loaded))
 		return <UnavailableText reason={thread.unavailable ?? "unreadable"} />;
 	return (
@@ -886,6 +889,7 @@ function Opener({ thread }: { thread: ReviewThread }) {
 				<div
 					data-testid="thread-body"
 					className={`${commentSurface(opener.tint)} break-words`}
+					{...copy.press}
 				>
 					<CommentBody
 						html={thread.html}
@@ -899,10 +903,12 @@ function Opener({ thread }: { thread: ReviewThread }) {
 				<p
 					data-testid="thread-body"
 					className={`${commentSurface(opener.tint)} text-sm break-words`}
+					{...copy.press}
 				>
 					{thread.excerpt}
 				</p>
 			)}
+			{copy.menu}
 		</div>
 	);
 }
@@ -977,7 +983,7 @@ export function WaitingThreads(props: { waiting: readonly ReviewThread[] }) {
 			<ul
 				data-testid="placing-threads"
 				aria-busy={failed ? undefined : true}
-				className="absolute top-1 right-2 z-10 flex max-w-[calc(100%-1rem)] flex-col items-end gap-1"
+				className="absolute top-1 right-2 z-[8] flex max-w-[calc(100%-1rem)] flex-col items-end gap-1"
 			>
 				{props.waiting.map((t) => (
 					<li

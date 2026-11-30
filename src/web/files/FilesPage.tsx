@@ -1989,6 +1989,7 @@ export function FilesPage() {
 																file={file}
 																revision={data.revision}
 																unit={unit}
+																files={data.files}
 																expanded={open === keyOf(file.index)}
 																onExpandedChange={(expanded, auto) =>
 																	toggleFile(file.index, expanded, auto)
@@ -2020,6 +2021,8 @@ export function FilesPage() {
 																	file.clusters.filter((c) => c.carried).length,
 																)}
 																sincePending={sinceView.pending}
+																sinceFailed={sinceView.error !== null}
+																sinceInterdiff={sinceAnswer?.interdiff}
 																sinceMarks={data.sinceMarks}
 																sincePieces={piecesByFile.get(file.index)}
 																counted={

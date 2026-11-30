@@ -21,6 +21,7 @@ import {
 	type AgentResolvedRequest,
 	type AgentSeenRequest,
 	type AgentSetupDone,
+	type AgentSkills,
 	type AgentStatus,
 	type AgentThread,
 	type OpenAgentThreadRequest,
@@ -57,7 +58,49 @@ export function useAgentOn(): boolean {
 	return useQuery({ ...overviewQuery, enabled: false }).data?.writes === "on";
 }
 
-export const fetchAgentStatus = () => review<AgentStatus>("agent");
+const fetchAgentStatus = () => review<AgentStatus>("agent");
+
+/** A skills list read found its revision no longer current (409, or an answer under another). */
+export class SkillsMovedError extends Error {}
+
+/** How often a moved list is read again while the picker is open (the status moves too). */
+export const SKILLS_MOVED_POLL_MS = 1000;
+
+/**
+ * The agent's skills (CAR-251), by the revision the status names: read
+ * when the reviewer types `/`, again only when the revision moves. Only
+ * the list of exactly `rev` is ever filed under it: the server's 409 (or
+ * any other answer) is a SkillsMovedError, never cached data, and is read
+ * again while the picker is open; a new revision starts empty (loading),
+ * never with the last one's rows.
+ */
+export const agentSkillsQuery = (rev: string) =>
+	queryOptions({
+		queryKey: ["agentSkills", rev],
+		queryFn: async () => {
+			let list: AgentSkills;
+			try {
+				list = await review<AgentSkills>(
+					`agent/skills?${new URLSearchParams({ rev })}`,
+				);
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 409) {
+					throw new SkillsMovedError("moved");
+				}
+				throw error;
+			}
+			if (list.state !== "listed" || list.rev !== rev) {
+				throw new SkillsMovedError("moved");
+			}
+			return list;
+		},
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+		refetchInterval: (query) =>
+			query.state.error instanceof SkillsMovedError
+				? SKILLS_MOVED_POLL_MS
+				: false,
+	});
 
 /** While the agent starts or answers: often enough for its text to stream. */
 export const AGENT_BUSY_POLL_MS = 1000;
@@ -107,7 +150,7 @@ export type JoinPoll = Pick<AgentStatus, "joinRequest" | "left">;
  * `GET /api/r/<id>/agent/join`: a pure lookup on the server (it never
  * opens the review, counts as a use, or wakes its agent).
  */
-export const joinPollQuery = queryOptions({
+const joinPollQuery = queryOptions({
 	queryKey: ["agent-join"],
 	queryFn: () => review<JoinPoll>("agent/join"),
 	refetchInterval: AGENT_HIDDEN_POLL_MS,
@@ -124,7 +167,7 @@ const subscribeVisibility = (onChange: () => void) => {
 const hiddenNow = () => document.visibilityState === "hidden";
 
 /** Whether the tab is hidden, kept current. */
-export function useTabHidden(): boolean {
+function useTabHidden(): boolean {
 	return useSyncExternalStore(subscribeVisibility, hiddenNow, () => false);
 }
 
@@ -213,7 +256,7 @@ export const joinSetupQuery = queryOptions({
 });
 
 /** The MCP URL of this crb, with its access key when one is needed. */
-export const mcpUrl = (origin: string, key: string | null): string =>
+const mcpUrl = (origin: string, key: string | null): string =>
 	`${origin}/mcp${key ? `?${new URLSearchParams({ key })}` : ""}`;
 
 /** The one-time setup line that adds this crb's /mcp to harness `h` (Other: the URL). */
@@ -248,7 +291,7 @@ export const agentThreadsQuery = queryOptions({
  * (the new one is on the viewed head, placed as asked). A failure is
  * retried (useAgentPlacementsFor drops an answer for another snapshot).
  */
-export const agentPlacementsQuery = (
+const agentPlacementsQuery = (
 	to: RereviewTo,
 	revision: string,
 	ids: readonly string[],

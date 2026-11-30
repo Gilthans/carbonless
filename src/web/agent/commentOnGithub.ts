@@ -44,6 +44,11 @@ export interface CommentScope {
 	/** The span is in a gone file (GoneFile, CAR-256): its reason. */
 	gone?: (span: CodeSpan) => boolean;
 	/**
+	 * The since view: an end of the span is a line it shows that GitHub's
+	 * diff hasn't (spanOffGithub, CAR-293); absent elsewhere.
+	 */
+	sameAsBase?: (span: CodeSpan) => boolean;
+	/**
 	 * The since view: a conversation's span on its compared patch set's
 	 * lines that only that patch set had (earlierSpan, CAR-264); absent
 	 * elsewhere.
@@ -103,14 +108,36 @@ export function spanInHunks(
 	hunks: readonly DisplayHunk[],
 ): boolean {
 	if (span.subject === "file") return true;
+	// A since-view line GitHub's diff hasn't isn't one (CAR-293).
 	const has = (side: CodeSpan["side"], n: number | undefined) =>
 		n !== undefined &&
 		hunks.some((h) =>
-			h.lines.some((l) => (side === "LEFT" ? l.oldNo : l.newNo) === n),
+			h.lines.some((l) =>
+				side === "LEFT" ? l.oldNo === n : l.newNo === n && !l.offGithub,
+			),
 		);
 	return (
 		has(span.side, span.line) &&
 		has(span.startSide ?? span.side, span.startLine ?? span.line)
+	);
+}
+
+/**
+ * Whether an end of a line span is a RIGHT line of `hunks` that GitHub's
+ * diff hasn't (DiffLine.offGithub: the since view's, CAR-293).
+ */
+export function spanOffGithub(
+	span: CodeSpan,
+	hunks: readonly DisplayHunk[],
+): boolean {
+	if (span.subject === "file") return false;
+	const off = (side: CodeSpan["side"], n: number | undefined) =>
+		side === "RIGHT" &&
+		n !== undefined &&
+		hunks.some((h) => h.lines.some((l) => l.newNo === n && l.offGithub));
+	return (
+		off(span.side, span.line) ||
+		off(span.startSide ?? span.side, span.startLine ?? span.line)
 	);
 }
 
@@ -127,6 +154,8 @@ export interface AgentCommentContext {
 	inDiff?: boolean;
 	/** The span is in a gone file (GoneFile, CAR-256). */
 	gone?: boolean;
+	/** An end of the span is a since-view line GitHub's diff hasn't (CAR-293). */
+	sameAsBase?: boolean;
 	/**
 	 * The comparison the conversation was first asked in (its first
 	 * question's view): old lines name GitHub's base only when that was the
@@ -254,6 +283,7 @@ export function agentCommentAvailable(
 		headUnsure: onScreen ? ctx.headUnsure : false,
 		inDiff: onScreen ? ctx.inDiff : undefined,
 		gone: onScreen ? ctx.gone : undefined,
+		sameAsBase: onScreen ? ctx.sameAsBase : undefined,
 	});
 	if (rule !== true) return rule;
 	if (!onScreen && ctx.version !== "commentable") {
@@ -265,11 +295,16 @@ export function agentCommentAvailable(
 		const asked = ctx.asked;
 		// No question with its comparison (one the agent opened, or older).
 		if (!asked) return "Old lines: not known to be the base branch's";
-		if (!("branch" in asked.from)) {
+		// The base its old lines are numbered in: the base branch's (left),
+		// or recorded (since CAR-276: a since view's too, whose LEFT lines
+		// are base lines since CAR-217). An older since-view question's
+		// may be a patch set's lines: off.
+		const numbered = asked.base ?? ("branch" in asked.from ? asked.left : null);
+		if (numbered === null) {
 			return "Old lines asked against a patch set, not the base branch";
 		}
 		if (ctx.base === undefined && ctx.baseLoading) return LOADING;
-		if (ctx.base === undefined || asked.left !== ctx.base) {
+		if (ctx.base === undefined || numbered !== ctx.base) {
 			return "Old lines asked against an earlier base";
 		}
 	}
@@ -331,6 +366,7 @@ export function useAgentComment(
 				headUnsure: !scope.headSure,
 				inDiff: scope.inDiff(span),
 				gone: scope.gone?.(span),
+				sameAsBase: scope.sameAsBase?.(span),
 				// Nowhere to go to another version: none takes the comment.
 				version:
 					session && (showVersion ? versionOf(session, commit) : "unknown"),

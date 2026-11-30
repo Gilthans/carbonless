@@ -6,11 +6,12 @@ import {
 	type GitFixture,
 } from "../../../test/git-fixture";
 import { size } from "../../shared/lineRanges";
-import type { SincePiece } from "../../shared/pieces";
+import { markdownBlocks } from "../../shared/markdownBlocks";
+import { lineRuns, type SincePiece } from "../../shared/pieces";
 import type { DiffLine, FileHunks, Snapshot } from "../../shared/types";
 import { matchDisplayHunk, SPLIT_CELLS } from "../../shared/whitespace";
 import { hunkView } from "../../web/files/whitespace";
-import { buildSnapshot } from "../diff/snapshot";
+import { buildSnapshot, MARKDOWN_CUT_MAX_BYTES } from "../diff/snapshot";
 import { humanMarksOf } from "../review/coverage";
 import type { StateEntry } from "../review/fold";
 import {
@@ -22,6 +23,12 @@ import {
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
+
+// The parse itself, spied on: the since view parses each side once (CAR-318).
+vi.mock("../../shared/markdownBlocks", async (actual) => {
+	const real = await actual<typeof import("../../shared/markdownBlocks")>();
+	return { ...real, markdownBlocks: vi.fn(real.markdownBlocks) };
+});
 
 /*
  * The since view's pieces against a real interdiff (pieces.ts, engine.ts
@@ -419,6 +426,330 @@ describe("a file the since patch set didn't touch", () => {
 	});
 });
 
+describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () => {
+	// PS1 adds a list; PS2 edits two adjacent items of it. The same text as
+	// .md and .txt: only the Markdown file's pieces are cut at its items.
+	const ps1 = ["# Title", "", "- one", "- two", "- three", "", "end"];
+	const ps2 = ["# Title", "", "- one!", "- two!", "- three", "", "end"];
+	const baseText = text(["# Title", "", "end"]);
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "list.md": baseText, "list.txt": baseText } },
+			{
+				message: "ps1",
+				files: { "list.md": text(ps1), "list.txt": text(ps1) },
+			},
+			{
+				message: "ps2",
+				files: { "list.md": text(ps2), "list.txt": text(ps2) },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	async function sinceOf(path: string) {
+		const since: SincePatchset = {
+			number: 1,
+			revision: a.revision,
+			mergeBase: a.base,
+			head: a.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: a,
+			states: new Map(),
+		};
+		const target = { ...b, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], target);
+		const { answer } = answerRereview(traced, since, [], target);
+		const index = b.files.findIndex((f) => f.path === path);
+		const hunks = interdiffFileHunks(traced, b, answer, index);
+		/** Each piece's lines, as its run in the hunk shows them. */
+		const shown = (hunks.pieces ?? []).map((p) => {
+			const lines = hunks.hunks[p.hunk]?.lines ?? [];
+			const first = lines[p.line];
+			const out: string[] = [];
+			for (const l of lines.slice(p.line)) {
+				if (
+					l.kind === "context" ||
+					l.clusterKey !== first?.clusterKey ||
+					l.blockPiece !== first?.blockPiece ||
+					(l.orphan === true) !== (first?.orphan === true)
+				) {
+					break;
+				}
+				out.push(`${l.kind === "add" ? "+" : "-"}${l.text}`);
+			}
+			return out;
+		});
+		return { entry: answer.files[index], hunks, shown };
+	}
+
+	it("a .md file's since answer has no piece across two list items, and says so", async () => {
+		const { entry, hunks, shown } = await sinceOf("list.md");
+		expect(entry?.markdownBlocks).toBe(true);
+		expect(hunks.markdownBlocks).toBe(true);
+		expect(entry?.pieces).toEqual(hunks.pieces);
+		// Each removal is keyed by the addition of its block group (CAR-318):
+		// "- two" sits by "- two!", the second item's cluster's (the full
+		// diff cut it), not cut off the first item's on its own.
+		// "- three" and its blank line: unreviewed on PS1 and unchanged
+		// since, an orphan run of their own (CAR-216).
+		expect(shown).toEqual([
+			["-- one", "+- one!"],
+			["-- two", "+- two!"],
+			["+- three", "+"],
+		]);
+		const [one, two] = hunks.pieces ?? [];
+		expect(two?.key).not.toBe(one?.key);
+		expect(two?.owns).not.toBeNull();
+		expect(two?.kind).toBeUndefined();
+	});
+
+	it("parses each side of a .md once for the answer and every since request, not per request (CAR-318)", async () => {
+		const since: SincePatchset = {
+			number: 1,
+			revision: a.revision,
+			mergeBase: a.base,
+			head: a.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: a,
+			states: new Map(),
+		};
+		const target = { ...b, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], target);
+		const file =
+			traced.interdiff.status === "available"
+				? traced.interdiff.files.find((f) => f.path === "list.md")
+				: undefined;
+		expect(file?.markdown).toBe(true);
+		const parse = vi.mocked(markdownBlocks);
+		parse.mockClear();
+		const { answer } = answerRereview(traced, since, [], target);
+		const index = b.files.findIndex((f) => f.path === "list.md");
+		for (let i = 0; i < 3; i++) interdiffFileHunks(traced, b, answer, index);
+		const of = (lines: readonly string[] | undefined) =>
+			parse.mock.calls.filter(([arg]) => arg === lines).length;
+		expect(of(file?.oldLines)).toBe(1);
+		expect(of(file?.newLines)).toBe(1);
+	});
+
+	it("a .txt file with the same text isn't cut", async () => {
+		const { entry, hunks, shown } = await sinceOf("list.txt");
+		expect(entry?.markdownBlocks).toBeUndefined();
+		expect(hunks.markdownBlocks).toBeUndefined();
+		expect(shown).toEqual([
+			["-- one", "-- two", "+- one!", "+- two!"],
+			["+- three", "+"],
+		]);
+	});
+});
+
+describe("a Markdown since view whose patch sets the full diff cut differently (CAR-167)", () => {
+	// A list of three items; each patch set edits items one and two.
+	const list = (mark: string) => [
+		"# Title",
+		"",
+		`- one${mark}`,
+		`- two${mark}`,
+		"- three",
+		"",
+	];
+	// Enough unchanged text that git pairs a rename.
+	const filler = Array.from(
+		{ length: 30 },
+		(_, i) => `Line ${i} of a paragraph long enough to keep the rename.`,
+	);
+	// Over the cap with few lines: one long line per paragraph.
+	const para = `${"x".repeat(999)}\n\n`;
+	const pad = para.repeat(Math.ceil(MARKDOWN_CUT_MAX_BYTES / para.length));
+	const doc = (mark: string, tail: string) =>
+		`${text([...list(mark), ...filler])}\n${tail}`;
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{
+				message: "base",
+				files: {
+					"notes.txt": doc("", ""),
+					"half.md": doc("", ""),
+					"big.md": doc("", pad),
+					"big.txt": doc("", pad),
+				},
+			},
+			{
+				message: "ps1",
+				files: {
+					// Not Markdown on PS1: its full diff isn't cut.
+					"notes.txt": doc("!", ""),
+					// Over the cap on PS1 only.
+					"half.md": doc("!", pad),
+					// Over the cap on both; and the same text, not Markdown.
+					"big.md": doc("!", pad),
+					"big.txt": doc("!", pad),
+				},
+			},
+			{
+				message: "ps2",
+				rename: { "notes.txt": "notes.md" },
+				files: {
+					"notes.md": doc("?", ""),
+					"half.md": doc("?", ""),
+					"big.md": doc("?", pad),
+					"big.txt": doc("?", pad),
+				},
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	async function sinceOf(path: string) {
+		const since: SincePatchset = {
+			number: 1,
+			revision: a.revision,
+			mergeBase: a.base,
+			head: a.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: a,
+			states: new Map(),
+		};
+		const target = { ...b, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], target);
+		const { answer } = answerRereview(traced, since, [], target);
+		const index = b.files.findIndex((f) => f.path === path);
+		expect(index).toBeGreaterThanOrEqual(0);
+		const hunks = interdiffFileHunks(traced, b, answer, index);
+		return { entry: answer.files[index], hunks };
+	}
+
+	/**
+	 * Every changed line, on both sides, is in exactly one piece; returns how
+	 * many. Orphan lines (CAR-216: nothing reviewed on PS1, unchanged since)
+	 * are counted apart: their pieces own them by cluster, with no numbers
+	 * here, so each orphan line is held by the one orphan piece that starts
+	 * its run (CAR-318).
+	 */
+	const coveredOnce = (hunks: Awaited<ReturnType<typeof sinceOf>>["hunks"]) => {
+		const orphanPieces = (hunks.pieces ?? []).filter((p) => p.orphan);
+		const orphanRuns: string[] = [];
+		hunks.hunks.forEach((h, hunk) => {
+			let at = 0;
+			for (const run of lineRuns(h.lines)) {
+				if (run.orphan) {
+					expect(run.lines.every((l) => l.orphan)).toBe(true);
+					const holders = orphanPieces.filter(
+						(p) => p.hunk === hunk && p.line === at,
+					);
+					expect(holders, `orphan run at ${hunk}:${at}`).toHaveLength(1);
+					orphanRuns.push(`${hunk}:${at}`);
+				}
+				at += run.lines.length;
+			}
+		});
+		// No orphan piece holds anything but its own run.
+		expect(orphanPieces.map((p) => `${p.hunk}:${p.line}`).sort()).toEqual(
+			[...orphanRuns].sort(),
+		);
+		const pieces = (hunks.pieces ?? []).filter((p) => !p.orphan);
+		const inRanges = (ranges: [number, number][], n: number) =>
+			ranges.some(([f, t]) => f <= n && n < t);
+		let changed = 0;
+		for (const hunk of hunks.hunks) {
+			for (const l of hunk.lines) {
+				if (l.kind === "context" || l.orphan) continue;
+				changed++;
+				const holders = pieces.filter((p) =>
+					l.kind === "del"
+						? inRanges(p.old, l.oldNo as number)
+						: inRanges(p.new, l.newNo as number),
+				);
+				expect(holders, `${l.kind} ${l.text}`).toHaveLength(1);
+			}
+		}
+		const size = (ranges: [number, number][]) =>
+			ranges.reduce((n, [f, t]) => n + t - f, 0);
+		expect(pieces.reduce((n, p) => n + size(p.old) + size(p.new), 0)).toBe(
+			changed,
+		);
+		return changed;
+	};
+	const runsOf = (hunks: Awaited<ReturnType<typeof sinceOf>>["hunks"]) =>
+		hunks.hunks.flatMap((h) =>
+			lineRuns(h.lines)
+				.filter((run) => run.change && !run.orphan)
+				.map((run) =>
+					run.lines.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
+				),
+		);
+
+	it("renamed from .txt since the compared patch set: cut, every changed line in exactly one piece", async () => {
+		const { entry, hunks } = await sinceOf("notes.md");
+		expect(entry?.markdownBlocks).toBe(true);
+		expect(hunks.markdownBlocks).toBe(true);
+		expect(coveredOnce(hunks)).toBe(4);
+		// No piece spans the two items.
+		for (const run of runsOf(hunks)) {
+			expect(
+				run.some((l) => l.includes("one")) &&
+					run.some((l) => l.includes("two")),
+			).toBe(false);
+		}
+	});
+
+	it("over the cap on the compared patch set only: not cut, no flag, every changed line in exactly one piece", async () => {
+		const { entry, hunks } = await sinceOf("half.md");
+		expect(entry?.markdownBlocks).toBeUndefined();
+		expect(hunks.markdownBlocks).toBeUndefined();
+		expect(coveredOnce(hunks)).toBeGreaterThan(4);
+		expect(
+			hunks.hunks.every((h) =>
+				h.lines.every((l) => l.blockPiece === undefined),
+			),
+		).toBe(true);
+	});
+
+	it("over the cap on both: runs as before, no flag on the file or its hunks", async () => {
+		const { entry, hunks } = await sinceOf("big.md");
+		expect(entry?.markdownBlocks).toBeUndefined();
+		expect(hunks.markdownBlocks).toBeUndefined();
+		expect(coveredOnce(hunks)).toBe(4);
+		expect(
+			hunks.hunks.every((h) =>
+				h.lines.every((l) => l.blockPiece === undefined),
+			),
+		).toBe(true);
+		// Exactly as the same text that isn't Markdown (CAR-318): the same
+		// runs, the same pieces.
+		const txt = await sinceOf("big.txt");
+		expect(runsOf(hunks)).toEqual(runsOf(txt.hunks));
+		expect(hunks.pieces?.map(({ key: _, ...p }) => p)).toEqual(
+			txt.hunks.pieces?.map(({ key: _, ...p }) => p),
+		);
+		expect(runsOf(hunks).length).toBeGreaterThan(0);
+	});
+});
+
 describe("since pieces judged on the interdiff (CAR-218)", () => {
 	const head = Array.from({ length: 12 }, (_, i) => `head ${i + 1}`);
 	const tail = Array.from({ length: 12 }, (_, i) => `tail ${i + 1}`);
@@ -690,10 +1021,11 @@ describe("since pieces and the view's `~` rows agree (CAR-218)", () => {
 	});
 	afterAll(() => r.cleanup());
 
-	it("every piece starts a view run; every whitespace-only piece's lines are `~` rows; nothing marked, only re-indents of lines PS1 left alone are", async () => {
+	it("every piece starts a view run; every whitespace-only piece's lines are `~` rows; nothing marked, only re-indents of lines PS1 left alone or whitespace-only against the base are", async () => {
 		let flagged = 0;
 		let wsRows = 0;
 		let leftAlone = 0;
+		let quietSince = 0;
 		for (const marked of [true, false]) {
 			const view = await sinceView(
 				r.path,
@@ -709,21 +1041,40 @@ describe("since pieces and the view's `~` rows agree (CAR-218)", () => {
 				const hunks = view.hunks(f.index);
 				const seen = expectAgree(hunks, cut, f.path);
 				if (!marked) {
-					// Each line of a flagged piece stands for a removed line
-					// no cluster of PS1 added (itself, or an added line's twin).
+					// Each line of a flagged piece is whitespace only against
+					// the base, as the full diff reads it (CAR-319): its new
+					// side (itself, or a removed line's added twin) is in a
+					// whitespace-only cluster of PS2; or it stands for a
+					// removed line no cluster of PS1 added (itself, or an
+					// added line's twin).
 					const addedThen = view.traced.lineKeys.old[f.path] ?? {};
+					const quiet = new Set(
+						(b.files.find((x) => x.path === f.path)?.clusters ?? []).flatMap(
+							(c) =>
+								c.kind === "lines" && c.whitespaceOnly
+									? Array.from({ length: c.newCount }, (_, i) => c.newStart + i)
+									: [],
+						),
+					);
 					for (const p of hunks.pieces ?? []) {
 						// An orphan's flag is its cluster's (CAR-216), not a twin's.
 						if (!p.whitespaceOnly || p.orphan) continue;
 						const all = hunks.hunks[p.hunk]?.lines ?? [];
 						const twins = matchDisplayHunk(all);
 						const n = size(p.old) + size(p.new);
+						let alone = true;
 						for (const l of all.slice(p.line, p.line + n)) {
+							const young = l.kind === "del" ? twins.get(l) : l;
+							if (young?.kind === "add" && quiet.has(young.newNo as number)) {
+								alone = false;
+								continue;
+							}
 							const old = l.kind === "add" ? twins.get(l) : l;
 							expect(old?.kind, f.path).toBe("del");
 							expect(addedThen[old?.oldNo as number], f.path).toBeUndefined();
 						}
-						leftAlone++;
+						if (alone) leftAlone++;
+						else quietSince++;
 					}
 				}
 				flagged += seen.flagged;
@@ -733,6 +1084,165 @@ describe("since pieces and the view's `~` rows agree (CAR-218)", () => {
 		expect(wsRows).toBeGreaterThan(0);
 		expect(flagged).toBeGreaterThan(0);
 		expect(leftAlone).toBeGreaterThan(0);
+		expect(quietSince).toBeGreaterThan(0);
+	});
+});
+
+describe("a Markdown file's since view: the block cut, then the whitespace cut (CAR-167, CAR-218)", () => {
+	// Random Markdown files: list items, headings, table rows, paragraphs;
+	// each patch set edits, inserts, deletes and re-indents lines. The
+	// since view cuts each run at the blocks, then at whitespace-only runs:
+	// every changed line in one piece, every piece a run of the view with
+	// its box, each all `~` rows or none, and no piece across two blocks.
+	let seed = 167218;
+	const rand = (k: number) => {
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		return (seed >>> 16) % k;
+	};
+	const words = ["- one", "- two", "# Head", "| a | b |", "", "Some text."];
+	const pad = ["", " ", "  "];
+	const line = () => `${words[rand(words.length)]}${pad[rand(pad.length)]}`;
+	const respace = (l: string) => (l === "" ? l : `${l.trimEnd()} `);
+	const edit = (old: string[]) =>
+		old.flatMap((l) => {
+			const r = rand(8);
+			if (r === 0) return [];
+			if (r === 1) return [line()];
+			if (r === 2) return [l, line()];
+			if (r < 5) return [respace(l)];
+			return [l];
+		});
+	const FILES = 16;
+	const names = Array.from({ length: FILES }, (_, i) => `d${i}.md`);
+	const bases = names.map(() => Array.from({ length: 6 + rand(24) }, line));
+	const ps1s = bases.map(edit);
+	const ps2s = ps1s.map(edit);
+	const files = (texts: string[][]) =>
+		Object.fromEntries(names.map((n, i) => [n, text(texts[i] as string[])]));
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: files(bases) },
+			{ message: "ps1", files: files(ps1s) },
+			{ message: "ps2", files: files(ps2s) },
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	it("pieces and the view's rows agree, and no piece spans two blocks", async () => {
+		let flagged = 0;
+		let cutAtBlocks = 0;
+		const view = await sinceView(r.path, a, b, allReviewed(a));
+		for (const f of view.answer.files) {
+			const cut =
+				Object.keys(view.traced.lineKeys.old[f.path] ?? {}).length > 0;
+			const hunks = view.hunks(f.index);
+			expect(hunks.markdownBlocks, f.path).toBe(true);
+			flagged += expectAgree(hunks, cut, f.path).flagged;
+			for (const p of hunks.pieces ?? []) {
+				// An orphan run (CAR-216) isn't block cut here: its lines are
+				// one cluster's, which the full diff cut at the blocks.
+				if (p.orphan) continue;
+				const lines = (hunks.hunks[p.hunk]?.lines ?? []).slice(
+					p.line,
+					p.line + size(p.old) + size(p.new),
+				);
+				// One block group: one run of lineRuns, one blockPiece.
+				expect(lineRuns(lines), f.path).toHaveLength(1);
+				if (lines[0]?.blockPiece !== undefined) cutAtBlocks++;
+			}
+		}
+		expect(flagged).toBeGreaterThan(0);
+		expect(cutAtBlocks).toBeGreaterThan(0);
+	});
+});
+
+describe("a Markdown since run cut at its blocks, then one block group at whitespace runs (CAR-167, CAR-218)", () => {
+	// PS1 adds a list to a .txt file (not cut at blocks: one cluster over
+	// its items, marked); PS2 renames it to .md, edits items one and two,
+	// and only re-indents item two's continuation. The interdiff's removals
+	// are that one cluster's lines: one run over two items. The block cut
+	// parts the items, then the whitespace cut parts item two's group, its
+	// edited line from its re-indented one.
+	const intro = ["# Title", "", "Intro one.", "Intro two.", "Intro three."];
+	const list = (one: string, two: string, more: string) => [
+		...intro,
+		"",
+		one,
+		two,
+		more,
+		"- three",
+		"",
+		"end",
+	];
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "doc.txt": text([...intro, "", "end"]) } },
+			{
+				message: "ps1",
+				files: { "doc.txt": text(list("- one", "- two", "  more two")) },
+			},
+			{
+				message: "ps2",
+				rename: { "doc.txt": "doc.md" },
+				files: { "doc.md": text(list("- one!", "- two!", "    more two")) },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	it("applies both cuts: every changed line in one piece, each all `~` or none", async () => {
+		const view = await sinceView(r.path, a, b, allReviewed(a));
+		const hunks = view.hunks(b.files.findIndex((f) => f.path === "doc.md"));
+		expect(hunks.markdownBlocks).toBe(true);
+		expectAgree(hunks, true, "doc.md");
+		const pieces = (hunks.pieces ?? []).map((p) => {
+			const lines = (hunks.hunks[p.hunk]?.lines ?? []).slice(
+				p.line,
+				p.line + size(p.old) + size(p.new),
+			);
+			return {
+				texts: lines.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
+				key: p.key,
+				block: lines[0]?.blockPiece,
+				ws: p.whitespaceOnly === true,
+			};
+		});
+		const of = (t: string) => pieces.find((p) => p.texts.includes(t));
+		const one = of("-- one");
+		const two = of("-- two");
+		const more = of("-  more two");
+		// One interdiff cluster over both items, cut at the blocks; item
+		// two's removals keyed by its own addition's cluster, so they sit
+		// by it (CAR-318)...
+		const twoNew = of("+- two!");
+		expect(two?.key).toBe(twoNew?.key);
+		expect(two?.key).not.toBe(one?.key);
+		expect(more?.key).toBe(two?.key);
+		expect(one).toMatchObject({ texts: ["-- one", "+- one!"], ws: false });
+		expect(two?.block).toBeDefined();
+		expect(one?.block).not.toBe(two?.block);
+		// ... and item two's group cut again: the re-indent a piece of its
+		// own, whitespace-only; the edit next to it not.
+		expect(two).toMatchObject({ texts: ["-- two"], ws: false });
+		expect(more).toMatchObject({
+			texts: ["-  more two"],
+			block: two?.block,
+			ws: true,
+		});
+		expect(of("+    more two")).toMatchObject({ ws: true });
+		expect(of("+- two!")).toMatchObject({ ws: false });
 	});
 });
 
@@ -951,10 +1461,19 @@ describe("a base line PS1 left alone, only re-indented since (CAR-218)", () => {
 		const view = await sinceView(r.path, a, b, new Map());
 		const { baseLine: _, ...keys } = view.traced.lineKeys;
 		const stale = { ...view.traced, lineKeys: keys };
+		// Nor the full diff's judgment (CAR-319, which would leave these
+		// re-indents out on its own): only the placement is asked here.
+		const noWs: Snapshot = {
+			...b,
+			files: b.files.map((f) => ({
+				...f,
+				clusters: f.clusters.map(({ whitespaceOnly: _w, ...c }) => c),
+			})),
+		};
 		for (const path of ["a.ts", "b.ts"]) {
 			const hunks = interdiffFileHunks(
 				stale,
-				b,
+				noWs,
 				view.answer,
 				at(path),
 				view.sources,
@@ -990,6 +1509,184 @@ describe("a base line PS1 left alone, only re-indented since (CAR-218)", () => {
 		const pieces = view.hunks(at("c.ts")).pieces ?? [];
 		expect(pieces.length).toBeGreaterThan(0);
 		expect(pieces.filter((p) => p.whitespaceOnly)).toEqual([]);
+	});
+});
+
+describe("a line PS1 only re-indented, unmarked, re-indented again since (CAR-319)", () => {
+	const head = Array.from({ length: 8 }, (_, i) => `head ${i + 1}`);
+	const tail = Array.from({ length: 8 }, (_, i) => `tail ${i + 1}`);
+	// notes.txt: PS1 only re-indents two lines (whitespace only against
+	// the base), and nobody marks them; PS2 re-indents them again, still
+	// whitespace only against the base. real.txt: PS1 changes a line for
+	// real (unmarked), PS2 only re-indents it: a real change against the
+	// base. new.txt: PS1 adds two lines (unmarked), PS2 re-indents them.
+	const files = (
+		notes: string[],
+		real: string,
+		added: string[],
+	): Record<string, string> => ({
+		"notes.txt": text([...head, ...notes, ...tail]),
+		"real.txt": text([...head, real, ...tail]),
+		"new.txt": text([...head, ...added, ...tail]),
+	});
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{
+				message: "base",
+				files: files(["    count", "    total"], "keep", []),
+			},
+			{
+				message: "ps1",
+				files: files(["  count", "  total"], "kept", ["  one", "  two"]),
+			},
+			{
+				message: "ps2",
+				files: files(["   count", "   total"], "  kept", ["one", "two"]),
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	const at = (path: string) => b.files.findIndex((f) => f.path === path);
+	const shape = (hunks: FileHunks) =>
+		(hunks.pieces ?? []).map((p) => [
+			hunks.hunks[p.hunk]?.lines
+				.slice(p.line, p.line + size(p.old) + size(p.new))
+				.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
+			p.orphan === true,
+			p.whitespaceOnly === true,
+		]);
+
+	it("whitespace only against the base too: nothing to read with the switch on, as in the full diff", async () => {
+		const cluster = b.files[at("notes.txt")]?.clusters[0];
+		expect(cluster?.kind === "lines" && cluster.whitespaceOnly).toBe(true);
+		const view = await sinceView(r.path, a, b, new Map());
+		const hunks = view.hunks(at("notes.txt"));
+		// The re-indent since PS1, and the orphan piece of PS1's own
+		// re-indent of the base (CAR-216, whitespace only as its cluster
+		// is): all left out.
+		const shown = shape(hunks);
+		expect(shown.filter(([, orphan]) => !orphan)).toEqual([
+			[["-  count", "-  total"], false, true],
+			[["+   count", "+   total"], false, true],
+		]);
+		expect(shown.every(([, , ws]) => ws)).toBe(true);
+		expectAgree(hunks, true, "notes.txt");
+		// The answer's pieces are the page's.
+		expect(
+			view.answer.files.find((f) => f.path === "notes.txt")?.pieces,
+		).toEqual(hunks.pieces);
+	});
+
+	it("a real change against the base, never reviewed, still counts when only re-indented since (principle 2)", async () => {
+		const view = await sinceView(r.path, a, b, new Map());
+		for (const path of ["real.txt", "new.txt"]) {
+			const pieces = view.hunks(at(path)).pieces ?? [];
+			expect(pieces.length, path).toBeGreaterThan(0);
+			expect(
+				pieces.filter((p) => p.whitespaceOnly),
+				path,
+			).toEqual([]);
+		}
+	});
+});
+
+describe("a removal whose whitespace twin an orphan row also shows (CAR-340)", () => {
+	// A card's markup, re-indented by two in PS1 (unmarked) and again in
+	// PS2: whitespace only against the base. The since view shows PS1's
+	// re-indent as orphan rows among the interdiff's (CAR-216); the base's
+	// `<Title />`, removed by an orphan row, is whitespace-equal to PS2's.
+	// card-gone.tsx: the same, but PS2 also drops `<Title />` (a real
+	// change against the base): PS1's `<Title />` has no twin there.
+	const markup = [
+		"<div>",
+		"  <div>",
+		"    <Title />",
+		"  </div>",
+		"  <Body />",
+		"</div>",
+	];
+	const card = (depth: number, title = true) =>
+		text([
+			"export function Card() {",
+			"  return (",
+			...markup
+				.filter((l) => title || !l.includes("Title"))
+				.map((l) => `${" ".repeat(depth)}${l}`),
+			"  );",
+			"}",
+		]);
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{
+				message: "base",
+				files: { "card.tsx": card(2), "card-gone.tsx": card(2) },
+			},
+			{
+				message: "ps1",
+				files: { "card.tsx": card(4), "card-gone.tsx": card(4) },
+			},
+			{
+				message: "ps2",
+				files: { "card.tsx": card(6), "card-gone.tsx": card(6, false) },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	const at = (path: string) => b.files.findIndex((f) => f.path === path);
+	/** Each piece's lines (an orphan one's own rows), and its flags. */
+	const shape = (hunks: FileHunks) =>
+		(hunks.pieces ?? []).map((p) => {
+			const n = p.orphan && p.owns ? size(p.owns) : size(p.old) + size(p.new);
+			return [
+				hunks.hunks[p.hunk]?.lines
+					.slice(p.line, p.line + n)
+					.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text.trim()}`),
+				p.orphan === true,
+				p.whitespaceOnly === true,
+			];
+		});
+
+	it("pairs with its twin on the interdiff, so nothing is left to read with the switch on", async () => {
+		const view = await sinceView(r.path, a, b, new Map());
+		const hunks = view.hunks(at("card.tsx"));
+		const shown = shape(hunks);
+		// PS1's `<Title />` removal reads with PS2's `<Title />`.
+		const title = shown.find(
+			([lines, orphan]) =>
+				!orphan && (lines as string[]).includes("-<Title />"),
+		);
+		expect(title).toEqual([
+			["-<Title />", "+<div>", "+<Title />", "+</div>", "+<Body />"],
+			false,
+			true,
+		]);
+		expect(shown.every(([, , ws]) => ws)).toBe(true);
+		expectAgree(hunks, true, "card.tsx");
+	});
+
+	it("fails closed: with no twin on the interdiff, the removal still counts", async () => {
+		const view = await sinceView(r.path, a, b, new Map());
+		const hunks = view.hunks(at("card-gone.tsx"));
+		const title = shape(hunks).find(
+			([lines, orphan]) =>
+				!orphan && (lines as string[]).includes("-<Title />"),
+		);
+		expect(title?.[2]).toBe(false);
+		expectAgree(hunks, true, "card-gone.tsx");
 	});
 });
 

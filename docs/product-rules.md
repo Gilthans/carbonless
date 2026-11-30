@@ -35,6 +35,10 @@ both right after `crb` starts and when it has been running a while. Never block
 a page on slow data: render what is ready, show skeletons per section, and load
 long lists in stages (what's visible plus one "load more" page first). Caching
 for reloads is secondary.
+`CRB_TRACE_DIR=<dir> crb serve` measures these on a real server: the page's
+own spans (`browser.ui.header`, `browser.ui.threads_code`, Home's
+`browser.ui.repo_done`, ...) with the server's requests under them
+(`docs/test-profiling.md`, "Browser spans").
 The skeletons and spinners follow "Loading never looks empty" below.
 
 Fewer GitHub calls never at the cost of the first paint (the owner,
@@ -49,6 +53,63 @@ more), so merging them would make the thread list later. The gh login is kept
 per server for 10 minutes (`src/server/viewerCache.ts`), and the page's
 first head check answers from the open's read when it is under 10 s old
 (`HEAD_REUSE_MS`).
+Commits the threads sit on that the clone lacks (a force-push dropped them)
+come in one `git fetch` for the whole read, not one per commit (CAR-289: five
+such commits took 10.7 s one by one on a real PR).
+
+Count processes, not just time: starting a `git` or `gh` costs ~90 ms on
+Windows (more under load) against a few ms on Linux, so a page that runs 50
+feels fine here and takes 4-5 s there (CAR-320). No request may start a
+number of gits that grows with the PR (files, threads, commits) or the
+review (patch sets, refs): object reads go through one long-running `git
+cat-file --batch` per clone (`src/server/catFile.ts`), threads' code takes
+one `git diff` per commit pair, ref tips come through that same
+cat-file (`readRef`, CAR-326), and patch sets' commit counts come from
+one `rev-list`. `pnpm spawn-counts`
+prints the processes behind each of the page's first reads, and
+`src/server/spawnCounts.test.ts` fails when one grows with the PR
+(`docs/test-profiling.md`, "Processes per request").
+
+Nor with the reviews that pile up (the owner, 2026-11-27: "I want it to
+stay stable over time"). A review's own page starts the same processes
+however many other reviews its clone holds (`spawnCounts.test.ts`, K vs 4K
+other started reviews). Home and the MCP `reviews` tool count coverage only
+for what they show: Home a repo's rows (its PRs with facts), the tool the
+reviews it answers with, never every review ever started (CAR-324). Counted
+coverage is kept across restarts in `$XDG_CACHE_HOME/carbonless/coverage/`
+(one small JSON file per clone, reviewer and crb build), valid only at the
+meta and progress tips it was counted at and for the build that counted it
+(version and commit, `buildKey` in `src/server/home/started.ts`): a restart
+of the same build counts no review again whose refs didn't move, and an
+update counts each shown review once, so a fix to how lines are counted
+is never hidden behind older counts. A build its commit doesn't name (a
+dev tree with changes) keeps nothing. The file is derived, never the
+truth: one that can't be read, of another build, clone or reviewer, or
+with an entry that doesn't check out (done over total, an unknown unit,
+other tips) is counted again, so it can never show more coverage than the
+refs say (principle 2). Files not written for two weeks are deleted.
+A shown review whose coverage can't be counted (its patch set's commits
+not readable in the clone) shows a muted "?" ("Coverage not counted",
+with a tooltip), never "0 / 0" and never a spinner, which would never
+stop; each read tries again (CAR-336). The MCP tool answers
+`progress: null`.
+
+A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
+of a 29 s open on a large repo), which no later open pays. The owner,
+2026-11-24: "If the backend is cloning the repo, UI should show a message
+[...] so the user knows this is irregular." While the server clones a repo
+for the first time (`isCloning`, `src/server/clone.ts`: from the clone's
+start to its end, never while an existing clone only fetches), every open
+waiting on that repo says "Cloning <owner/repo> for the first time, this
+might take a while": under the opening page's spinner (`/pr/...`, where
+Home's open box, its rows and a bare number all go), and once on `crb
+<pr>`'s stderr. Both poll `GET /api/clones/<owner>/<repo>` while their open
+is pending (the page every second, the CLI every half second): the answer
+is the repo's, so an open that joined another's, or waits on another
+open's clone, says it too, and the open's own request stays one JSON
+answer. A clone shorter than a poll goes unsaid. The review page
+(`/r/<id>`) never waits on a clone: a review lives in its repo's clone, so
+a reopen finds one there.
 
 ## Loading never looks empty
 
@@ -70,11 +131,52 @@ result should always be easily distinguishable for a still loading result."
   (Files changed: "Loading comments" in the progress bar, the file tree and
   the open file's bubble; the Timeline: "Loading threads" on a review run
   and its comments).
+  A thread's agent panel, before the agent threads are first read,
+  shows a spinner in place of the messages; a failed read with nothing in
+  hand shows "Agent messages couldn't load" with Retry, kept while it reads
+  again (a spinner in Retry's slot, never swapped for a full spinner by a
+  refetch; the thread's red agent handle likewise stays, a spinner in its
+  icon's place); Send to agent waits until the read answers (a conversation may
+  exist unseen); an empty conversation only once the answer has none for
+  the thread (CAR-124).
 - **In place, never moving the page.** A spinner appears in place:
   showing or hiding it never moves anything (owner, 2026-11-02: "Make sure
   spinners appear somewhere static so the UI doesn't jitter"). It takes a
   slot kept whether or not it spins, replaces something of its size, or is
   laid over; tested by comparing bounding boxes before, while and after.
+- **A slow wait says what it waits on (CAR-296).** The owner, 2026-11-24:
+  "when possible, I'd like the loading to say what it's doing. So that I
+  can know what's blocking me if something is slow". Once a load has been
+  pending 1.5 s, one short muted line beside its spinner says the step its
+  requests are on, with the seconds spent on it: "GitHub: pr view · 4s",
+  "git fetch · 12s", "Fetching dropped commits", "GitHub: PR details 3 of
+  13". A fast load looks as before: the page asks nothing until then. The
+  line sits in a kept slot or is laid over the skeleton (nothing moves),
+  in an `aria-live="polite"` region outside the `aria-busy` one; only the
+  label is read out (the seconds are `aria-hidden`), and many panes of one
+  wait have one live region. A line whose requests are gone for two asks
+  in a row clears, though the load is still pending: a step that ended
+  never stays. Where: the opening page (under its spinner; the first
+  clone keeps its own wording), the overview's frames (over the first
+  one), a thread's code still being built (over its frame's foot), and
+  Home's repo chips (in the spinner's tooltip and accessible name, every
+  repo in the same asks, 16 requests an ask: a chip has no room for a line; the spinner's tap
+  target is 40px around it, so a tap opens the tooltip). `crb <pr>`
+  prints each new step on stderr once an open has taken 2 s.
+  How: every API request of the page (`src/web/loadingStep.ts`) and of
+  `crb <pr>` carries an id (`x-crb-req`); the server keeps each tagged
+  request's steps while it runs (`src/server/activity.ts`: every gh and
+  git call, and named phases); `GET /api/activity?req=<id>,…` (at most 16,
+  checked) answers each one's innermost step and never waits. A request
+  waiting on work another started (an open, an overview read, a commit
+  batch, a Home repo read, the repo lock) shows that work's step; work in
+  parts side by side (an overview read's overview, summaries, texts, code
+  and timeline; the lock's work beside its holder's other calls) keeps
+  each part apart, so a wait shows a part it waits on. A wait whose work
+  shows nothing reads "Working…", never another step. The
+  labels are crb's words, mapped from the span names
+  ([test-profiling.md](test-profiling.md), "Loading steps"): no paths,
+  OIDs, branches or logins.
 - **Errors are a third state.** A failed read shows its error (red; or a
   `warn` notice where only a part is missing, per "Flag uncertainty", like
   Files changed's "Threads not shown"; with Retry where it can), never the
@@ -120,7 +222,14 @@ would be; a full-diff-only feature is a gap with a ticket. Numbers the since
 view shows on its old side are the compared patch set's: anything stored
 or sent (a move, a comment, a link) goes through the full diff's lines,
 never the interdiff's own numbers (thread moves: `moveEnd`,
-`src/web/files/threadMove.tsx`).
+`src/web/files/threadMove.tsx`). Whether a line takes a GitHub comment
+is GitHub's diff's call too, never the interdiff's: a line the since view
+shows as changed that reads as the base (a later patch set put it back)
+isn't in GitHub's diff, so Comment, the agent's Comment on GitHub and a
+suggested comment are off there ("Same as the base: GitHub can't take a
+comment here"), and the server refuses it before calling GitHub
+(`DiffLine.offGithub`, CAR-293). A GitHub refusal of lines that check
+out says the PR moved on, with refresh.
 
 ## Re-review never hides a change
 
@@ -128,7 +237,9 @@ The since view, the "needs eyes" filter, carried marks, thread placement
 and the verdict's since line organise what changed; none of them removes
 anything. Every unreviewed cluster stays countable and in the full diff,
 one drag of the comparison base away; a reviewed cluster the author
-removed shows as `gone`; a thread that can't be placed is listed under its
+removed shows as `gone`, a file-level one (a mode, a binary file, a
+submodule pointer or a rename reverted since) too, with its label and a box of its
+own (CAR-297); a thread that can't be placed is listed under its
 file or under "Not in this comparison" until it is resolved; a failure
 says so where the answer would be. "Nothing to read" and "nothing to
 re-read" show only when the engine's answer says so: an identical diff
@@ -253,6 +364,12 @@ else acceptable". GitHub keeps the latest APPROVED or CHANGES_REQUESTED
 review standing through later comments, so without the dismissal the
 switch wouldn't happen.
 
+- **The telemetry mailbox is the one push crb makes on its own**, and only
+  after the reviewer turns it on and names the repo (`crb telemetry on
+  <repo>`): it pushes the device's own branch `device/<device>` of that
+  repo, nothing else, with the device's git credentials
+  ([telemetry-mailbox.md](telemetry-mailbox.md)).
+
 - **Withdrawing an opinion by Comment.** The comment posts first, then the
   dismissal, so a failed dismissal never leaves the reviewer with neither.
   The review dismissed is the viewer's latest opinionated one, from a fresh
@@ -362,8 +479,15 @@ switch wouldn't happen.
   which puts the comment into the viewer's pending review. What is sent is
   what the thread then reads back: the answer is the thread as GitHub's
   GraphQL lists it, mapped like any other. Only on the head the page shows
-  (else 409 `stale`: refresh). A line or file GitHub's diff doesn't have
-  (its 422 "could not be resolved") is 404 `gone`; a pending review refuses
+  (else 409 `stale`: refresh). A `RIGHT` line outside the snapshot's
+  diff (its hunks' lines, within the file) is refused before gh, 400
+  `invalid` "Same as the base: GitHub can't take a comment here"
+  (CAR-293), but only while GitHub's merge base is the snapshot's
+  (`commentLeft`; else GitHub decides). GitHub's 422 "could not be
+  resolved" on lines that check passed means its diff moved on since:
+  409 `stale`, refresh. Any other line or file GitHub's diff doesn't have
+  (that 422 on `LEFT` lines, a file, or unchecked lines) is 404 `gone`;
+  a pending review refuses
   it as it refuses replies (409 `pending-review`). `LEFT` lines take
   comments only when GitHub's merge base for the snapshot's head (REST
   compare of the PR's base commit, `baseRefOid`, and the head: what GitHub
@@ -678,8 +802,12 @@ whitespace-only when every line is a `~` row there and every line was
 read (reviewed or crossed off) at the earlier patch set, or is a base
 line that patch set left alone (nothing to read there; the full diff
 leaves the same re-indent out: owner 2026-11-23, "Interdiff should
-behave similarly to a basediff compare"). A line nobody read there that
-this patch set only re-indented is still unread. The rest of a cluster
+behave similarly to a basediff compare"), or is whitespace only against
+the base too (its new side is in a whitespace-only cluster of the viewed
+snapshot: the full diff leaves it out, read or not; CAR-319). A line
+nobody read there that is a real change against the base (added, or
+edited, by that patch set) and that this patch set only re-indented is
+still unread. The rest of a cluster
 that no piece shows keeps its cluster's flag. A piece collapses by its
 own flag, not its cluster's: a real edit since, in a cluster
 whitespace-only against the base, stays open. A file is
@@ -725,6 +853,59 @@ placeholder rows stand in until every repo has answered (owner,
 a still loading result"). A repo never read successfully is unknown, not
 empty: the counts carry an alert naming it, and no section says "none".
 
+A repo's first read shows its rows as they land (owner, 2026-11-24: "as
+soon as anything is loaded we show it"): its PRs' facts are read newest
+`updatedAt` first, open and closed together, in batches (10, then 20),
+and each batch shows once those before it are in, so later rows are older
+and land below the ones shown. Until the last batch the repo's chip spins
+and Home counts nothing (the same spinners, placeholders and no "none" as
+above). A read that fails mid-way keeps the rows so far and says why; the
+spinner stops; a retry spins again (never the last read's alert) as its
+rows land. A refresh of a repo read before keeps its rows whole until it
+is done (`RepoHome.complete`, `progress`; the page's next ask sends
+`seen` and the server answers at the next batch). A page that already
+shows a whole list (the server restarted, or forgot the repo) asks with
+`whole` and gets only a whole answer: a list never shrinks to a batch;
+if that read fails, the list stays with the failure on it.
+
+## A line split or joined pairs as a group
+
+One line against an adjacent run of 2 to 20 lines on the other side (a
+line split into several, or several joined into one; CAR-130, spec
+`docs/superpowers/specs/2026-11-24-split-joined-lines-design.md`) is a
+group. It is found where step 2 pairs lines (`hunkItems`,
+`src/shared/hunkPairs.ts`): in an unequal stretch, inside one run of the
+view, after the pairs, from what the pairs left of the budget. In doubt
+there is no group and the lines pair as before.
+
+- **Marks.** The one line is word-diffed against the run joined, and the
+  marks are painted back on each line. The break is not a change:
+  indentation, a trailing `\r` (CRLF files) and a comment leader (`//`,
+  `#`, `--`, `;`, `%`, `*` in a block comment, followed by a space, a tab or
+  the line's end; both lines comments with the same leader) are never marked.
+  A leader in a Markdown file never counts: a new bullet or heading is
+  marked. A pure split marks nothing; any other added text is marked.
+- **The bracket.** In the gutter, in unified and side by side, on desktop and
+  phone; it runs on past rows inserted inside the group (a thread, a
+  comment box). It is not interactive. Its label ("Line 12 split into
+  12–16", "Lines 7–9 joined into 7"; "A line" / "N lines" for a line without
+  a number) is in the line-number button's accessible description and the
+  shared Tooltip (hover, focus, long-press).
+- **Cuts end a group.** Whitespace-only lines are their own clusters, so a
+  run stops at a lone `)` or `}` that has a whitespace twin; the one line's
+  text beyond it is marked removed (over-marks, the safe way).
+- **Coverage is untouched.** Every line of a group is a changed line and
+  stays unreviewed until marked; clusters, keys and counts are the same
+  with or without groups. A group never hides a change (principle 2).
+- **The since view.** Groups are cut at the pieces: a line added in one patch
+  set and split in the next shows as today (the old line in a gone piece, the
+  new lines in a new piece). A base line rewritten in patch set 1 and split
+  in patch set 2 is one piece, and groups.
+- **Loading.** Every line of a group shows pending while its marks are
+  computed, failed on all of them if the work fails.
+- Known limit: a split that changes behaviour by its break alone (`return` /
+  `x`) is a pure split and marks nothing.
+
 ## "Side by side" is a view
 
 Settings' "Side by side" (`src/web/files/sideBySide.ts`) lays the same
@@ -739,7 +920,10 @@ review state or refetches anything. What it guarantees, pure and checked
 for any input (principle 2): every removed, added and context line of the
 hunk is in the rows exactly once per side, left cells in old-file order,
 right cells in new-file order, a changed line never in a cell of the wrong
-side, and a blank cell only once the other side has run out. The sides
+side, and a blank cell only once the other side of that gap or group has
+run out (a line split into several shares its first row with the run's
+first line, the run's other lines get rows of their own; a join mirrors
+it). The sides
 never widen the page: code wraps in its cell, on a phone too.
 
 ## Agent threads are the reviewer's own
@@ -775,6 +959,24 @@ question would be on someone else's behalf, or about a past moment.
 - **Setting the agent is running a command.** `PUT /api/config/agent` and
   its Check run any command as the server's user, for whoever holds the
   access key (on a loopback bind with no key, any local process).
+- **The agent's env never reaches the page (CAR-59).** It holds tokens.
+  `GET /api/config/agent` (and the PUT's answer) gives each env name with
+  a mask (`AGENT_ENV_MASK`), never its value. A Save or Check carrying the
+  mask, or no `env` at all, keeps the stored value; a mask with nothing
+  stored under its name is refused (400), so the mask is never run or
+  written to `config.json`. Only for the stored command: another command
+  starts with no env, and a mask for it is refused. The agent's own text
+  (its stderr tail and JSON-RPC errors, in Check, the status and a failed
+  turn's stored stop) has each env value of 8 or more characters masked
+  too, except absolute paths (not secrets, and a wrong one is what a
+  failed Check must show); its log file keeps them. crb's own key, which
+  the spawned agent gets for its MCP server, is masked the same way. On
+  the page the tail is plain text (escape sequences with their payloads,
+  controls and invisible characters stripped, never HTML rules; masked
+  again after, so a secret split by an escape stays masked), its last 40
+  lines (8 KiB at most); a crashed or failed start shows it
+  under the status's error, collapsed (CAR-143). Env is edited in
+  `config.json` by hand.
 - **One agent per review per machine.** Another server with the review
   open shows `elsewhere` and leaves the answering to the holder.
 - **Agent threads are traced like comments (owner, 2026-11-09).** One
@@ -848,7 +1050,8 @@ question would be on someone else's behalf, or about a past moment.
   makes, never posted to GitHub. Its message records the request it came
   from (`origin`) and shows a Re row pointing back; the request shows
   Started N. `open` writes only that agent-thread event: no reviewed
-  state, no resolve, no GitHub write (principle 2), and an origin message
+  state, no resolve (on a thread it may only suggest one, as `reply`
+  does), no GitHub write (principle 2), and an origin message
   answers no question, so one waiting on that thread stays waiting
   (principle 8). It is refused with no question held, past the question's
   time limit, on code outside the PR or lines out of range, on a
@@ -856,6 +1059,42 @@ question would be on someone else's behalf, or about a past moment.
   the request's own thread, and past 25 from one request. A citation in
   the agent's reply (`crb:c/<id>`) links only a conversation of this
   review, labelled by crb, never with an href the agent wrote.
+- **The agent reads the review as the reviewer sees it, and only reads
+  (CAR-182).** crb's MCP `diff`, `file`, `progress` and `review` serve
+  crb's clone and caches, never the reviewer's working copy, the same for
+  a spawned and a joined agent. They write no review mark, agent thread
+  or resolved state. One write can happen, the page's own: building a
+  patch set's snapshot for a read may run the split carry the page runs
+  when it opens that patch set (#carrySplits), which carries the
+  reviewer's own marks on a whole hunk onto its pieces and never marks
+  anything the reviewer didn't; the agent and the page then see the
+  same pieces. `diff` gives the full diff of the review's head, of a
+  patch set, or of the PR's head (`to: "head"`, the page's head dot),
+  and the since view from a patch set (`"last"`: the newest before the
+  compared head, the page's default; `"last"` to `"head"` is what the
+  author pushed since the reviewer's last pass, or, with nothing pushed,
+  an explicit `nothingPushed` and no files, never the last pass itself), with the page's own
+  analysis (whitespace-only lines, paired lines with "Ignore whitespace"
+  off; never a second computation) and file-level changes labelled as
+  crb labels them (a mode, a binary file; in the since view, what changed
+  since). An unchanged file in the since view can still hold lines to
+  read (`progress` says). The since view lists every file the
+  page's since view shows: one its engine says the author changed (never
+  decided from the hunks' count), and one with lines left unreviewed at
+  that patch set that nothing carries (CAR-216's "not reviewed in PSn"
+  pieces), each file saying `changed` and those lines as
+  `notReviewedThen`, so the agent never presents them as new code. crb
+  detects no moved blocks yet, and `diff` says so rather than guess.
+  Past its budget, the remaining files are named (`omitted`, `unread`,
+  with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is
+  an error, never an empty diff. `file` reads only commits `review`
+  names (base, merge base, head, the PR's head, a patch set's head or
+  merge base), paths checked (relative, no `..`, never an option),
+  refuses a blob over 4 MiB before reading it, and decodes as the page
+  does (UTF-8, else latin1). `review`'s threads each carry `atHead`, the
+  page's placement on the review's head, or `unknown` with why (never
+  absent); GitHub's line is kept beside it, never offered as where the
+  thread is now.
 - **A question never waits on the agent to be sent.** Ask agent writes
   the thread at once; it waits (yellow) until an agent answers, whether
   none is set up, it is starting, busy, crashed or elsewhere.
@@ -894,11 +1133,89 @@ question would be on someone else's behalf, or about a past moment.
   suggests with a final `[suggest-resolve]` line, stripped and stored as
   data (`suggests: "resolve"`), and only for a fix in the patch set the
   reviewer is viewing (a fix found only in a later push is said plainly,
-  "fixed later, in PS m", and never suggests). The suggestion shows, inside the reply,
+  "fixed later, in PS m", and never suggests). A message the agent
+  writes with MCP `open` on a GitHub thread (a new conversation, or one
+  added to its conversation) may suggest it the same way, on the same rule
+  (CAR-265); `open` on code refuses the marker, as code has nothing to
+  resolve. An `open` message counts like an answer here: one that
+  suggests stands, and one that doesn't withdraws a standing suggestion,
+  so an older opinion never outlives a newer one (principle 2). On a
+  review-conversation request the agent judges at the head `progress`
+  gives (the comparison the reviewer asked in), never `review`'s newest
+  head. The suggestion shows, inside the reply,
   "Resolve By Agent Suggestion" and rings Resolve in `ok`; only the
   reviewer's press resolves, through the same GitHub write as Resolve. A
   thread conversation has no resolved state of its own: it folds and
   reopens with its GitHub thread, whoever resolves it, on GitHub too.
+
+## The glossary is the reviewer's own
+
+A review's glossary (CAR-335) is personal: the owner (2026-11-29), "A
+glossary should be personal unless explicitly shared." It lives in the
+reviewer's `glossary` ref of carbonless's clone, written only by this
+server on their behalf (or their agent's, through the MCP), never pushed
+or fetched; sharing is a later, explicit feature. As-of and viewer views
+have none.
+
+- **Decoration only.** An underline never hides, collapses, reorders or
+  marks anything, and never changes coverage (principle 2). A selection
+  drag over a term always selects.
+- **The agent's entries are editable and marked** (principle 1): ✨ until
+  the reviewer edits one; an Undo of a delete brings an entry back as it
+  was, author included. The agent may add, edit and delete entries; every
+  change is an event, so nothing is lost even with no history view yet.
+- **Limits are refused, never truncated**, so the reviewer or the agent
+  knows to be concise (owner, 2026-11-29).
+- **Text only.** Terms and definitions reach the page as text; in rendered
+  Markdown underlines are added after sanitizing, around the document's own
+  text.
+
+## Skills are the agent's
+
+Typing `/` as a message's first character in any agent box (the review
+conversation, a thread conversation, an Ask agent box on a selection, in
+the since view too) lists the conversation's agent's own skills (CAR-251).
+The skills live in the agent and run with its own skill mechanism: crb
+never stores, rewrites or expands a skill's text, and has no skill store
+of its own.
+
+The list comes from the agent: a spawned agent's ACP
+`available_commands_update` (read whenever it arrives, between turns
+too; it is never asked for the `skills` tool), an invited agent's
+`skills` MCP tool (attach's instructions ask for all its skills, no
+filtering by context). crb keeps the newest list per agent session in
+server memory only, never in git or on disk, cleaned: one-token names,
+one-line capped descriptions and hints, a bounded count, shown as plain
+text. A new process or a new joined session starts with no list, never
+the last one's. The agent's status carries only the list's state, size
+and revision; the page reads the list itself (`GET agent/skills`) when
+`/` is first typed, and again only when the revision moves.
+
+A skill call is an ordinary message: `/name` and the text after it go to
+the agent through `next` with the envelope that box always sends, for
+spawned and invited agents alike, and never as an ACP prompt. Both
+preambles say a message starting with `/name` is a skill call. The
+sent message shows the `/name` as a pill.
+
+The harness's own commands (`/clear`, `/compact`, `/model`…) are hidden
+from the picker, from one list (`HIDDEN_BUILTINS`,
+`src/server/agent/skills.ts`), unless the agent marks the skill as the
+reviewer's own (Claude Code's "(user)" or "(project)"). One typed anyway goes as plain text like
+any message, so it can't act on the agent's session. A `/name` that
+isn't on the list is still sent as typed: an incomplete list never
+blocks.
+
+The picker floats above the box and moves nothing; arrows move, Enter or
+Tab inserts `/name `, Esc closes it alone, a tap inserts. The picker
+never sends: plain Enter is the box's own (a new line) whenever there is
+no row to insert, and only Ctrl/Cmd+Enter (or the box's button) sends,
+as the boxes always did. Four states besides the list, each distinct
+(principle 8): "Loading skills" with a spinner while the agent may still
+report (a spawned agent until its first turn ends, an invited one until
+its first `next`) or while the list's read is out; "<agent> reports no
+skills" once it listed none; "/<typed> isn't in the list" for no match
+or no list at all; "Couldn't read the skills" when a read failed. Each
+says Ctrl+Enter (⌘ on a Mac) sends what's typed.
 
 ## Release notes never gate an update
 

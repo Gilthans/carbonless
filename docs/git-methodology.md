@@ -68,7 +68,11 @@ history.
   later check, and a Refresh, asks GitHub.
 - **Thread code** (`src/server/threadCode.ts`). A line comment's code pane is
   the PR's diff of its file at the commit the comment was made on, from the
-  clone (a commit a force-push dropped is fetched by OID): its old side is
+  clone (commits a force-push dropped are fetched by OID, all a read's
+  threads need in one `git fetch`; `ensureCommit`, `src/server/clone.ts`,
+  drops a commit GitHub names as unknown and fetches the rest again, all
+  within one 60 s lock budget per batch, retries included: what's still
+  unfetched then gets GitHub's hunk until a Refresh): its old side is
   `merge-base(commit, snapshot base)`, and that must be the merge base with
   the base branch *as it stood when the comment was made*, or the old-side
   rows could be ones the commenter never saw. "As it stood" is the last
@@ -193,6 +197,14 @@ Every permutation proves:
     head's merge base moved since the comment), and one on the updated head
     next to the base's own change shows that change as context on both
     sides;
+  - agent conversations on an unmarked head (CAR-315): at the updated
+    stage, before any mark on the updated head, a conversation opened on
+    a removed line of `a.txt` names the head's own merge base (GitHub's
+    three-dot one, which the page diffed) and that base's line, in `next`
+    (envelope, anchored file, hunk) and `threads`; after the landing and
+    a refresh it still does, from the merge base the opening view recorded
+    (never re-read from the base branch, which by then may hold the head:
+    a merge commit, a landed stacked parent), never the head itself;
   - thread moves (CAR-139): a review thread and an agent thread made on the
     opened stage, moved to `a.txt` line 2 on PS1, are followed from that
     line onto line 2 of the updated stage (for `base-absorbs`, the base's
@@ -215,7 +227,10 @@ The shapes the engine tells apart on throwaway repos outside the matrix
 (`src/server/rereview/shape.test.ts`, `interdiff.test.ts`,
 `engine.test.ts`): S5 (squash), S6 (head moved back), S7 (retargeted), a
 reverted commit, unrelated histories and a shallow clone (no virtual
-rebase), a conflicted file the PR deletes. After a retarget each patch set
+rebase), a conflicted file the PR deletes. A since-view line a later
+patch set put back as the base had it is off GitHub's diff (no comment
+there, CAR-293) alike when PS2 was rebased or merged the base in
+(`engine.test.ts`). After a retarget each patch set
 keeps the base branch it was reviewed against (its graph card's "Against";
 only the head's card names the PR's current base; `session.test.ts`, S7).
 

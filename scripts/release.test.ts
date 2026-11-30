@@ -45,6 +45,7 @@ import {
 	tarballDigests,
 	withVersion,
 } from "./release-lib.js";
+import { withdraw, withdrawnStatus } from "./release-withdraw.js";
 
 const v = (text: string) => {
 	const parsed = parseVersion(text);
@@ -1822,6 +1823,7 @@ const DISPATCH_GUARD = [
 	"github.ref == 'refs/heads/master'",
 ];
 const RELEASE_GUARDS: Record<string, string[]> = {
+	"rc-notes": WORKFLOW_RUN_GUARD,
 	"rc-build": WORKFLOW_RUN_GUARD,
 	"rc-publish": WORKFLOW_RUN_GUARD,
 	"promote-ci": DISPATCH_GUARD,
@@ -2015,7 +2017,7 @@ describe("release-finish: each step only once", () => {
 			"inputs.mode == 'promote' && format('Promote {0} (next {1})', inputs.rc || 'the newest RC', inputs.next)",
 		);
 		expect(promote).toContain(
-			'for (const k of ["version", "tag", "sha", "sha256", "integrity", "next", "tarball"])',
+			'for (const k of ["version", "tag", "hotfix", "sha", "sha256", "integrity", "next", "tarball"])',
 		);
 		expect(promote).toContain("pnpm release publish $GITHUB_RUN_ID");
 		// A release is only staged (latest, fixed at stage time); never published.
@@ -2110,7 +2112,9 @@ describe("release-finish: each step only once", () => {
 				.exec(text)?.[1]
 				?.replace(/ +#.*$/gm, "");
 		// Least privilege: only promote-ci reads CI's runs.
-		expect(permissions(ci)).toBe("      contents: read\n      actions: read\n");
+		expect(permissions(ci)).toBe(
+			"      contents: read\n      actions: read\n      pull-requests: read\n",
+		);
 		expect(permissions(job)).toBe("      contents: read\n");
 		expect(job).toMatch(/^ {4}needs: promote-ci$/m);
 		/** Each text's index in `text`, which must be increasing. */
@@ -2157,7 +2161,7 @@ describe("release-finish: each step only once", () => {
 		inOrder(job, [
 			"ci:promote-plan",
 			'git worktree add --detach "$RC_DIR"',
-			'if [[ "$TAG" != "$CI_TAG" || "$sha" != "$CI_SHA" ]]; then',
+			'if [[ "$SOURCE" != "$CI_TAG" || "$sha" != "$CI_SHA" ]]; then',
 			"name: Install the RC",
 			"ci:set-version",
 			'pnpm pack --pack-destination "$out"',
@@ -2240,7 +2244,12 @@ describe("release-finish: each step only once", () => {
 			.filter(([, job]) => /github\.token/.test(code(job)))
 			.map(([name]) => name)
 			.sort();
-		expect(withToken).toEqual(["promote-ci", "rc-build", "rc-publish"]);
+		expect(withToken).toEqual([
+			"promote-ci",
+			"rc-build",
+			"rc-notes",
+			"rc-publish",
+		]);
 		// The check catches each way a token could reach repo code.
 		const ciPassed = "      - name: CI passed on the RC's commit\n";
 		const ghApi = '            >"$RUNNER_TEMP/ci-runs.json"\n';
@@ -2551,10 +2560,21 @@ esac
 			// Linear is read only where its key is: no key in CI but the
 			// release-note check's (CAR-211: read only, one step, master's
 			// code; scripts/release-notes.test.ts checks that workflow), and
-			// no other workflow gains a secret of any kind.
+			// no other workflow gains a secret of any kind. And release.yml's
+			// rc-notes job (CAR-321: the same environment and key, one step;
+			// "an RC's notes so far" below checks it): no other job of it.
 			if (file === "release-note.yml") continue;
-			expect(code(workflow(file)), file).not.toMatch(/linear/i);
-			expect(code(workflow(file)), file).not.toMatch(/\bsecrets\./);
+			const text = code(workflow(file));
+			const rest =
+				file === "release.yml"
+					? text.slice(0, text.indexOf("\njobs:\n")) +
+						jobs(text)
+							.filter(([name]) => name !== "rc-notes")
+							.map(([, job]) => job)
+							.join("\n")
+					: text;
+			expect(rest, file).not.toMatch(/linear/i);
+			expect(rest, file).not.toMatch(/\bsecrets\./);
 		}
 		const check = code(
 			new Map(jobs(workflow("release.yml"))).get("promote-check") ?? "",
@@ -2576,7 +2596,7 @@ esac
 		// After the RC it checks is planned and pinned, before anything is built.
 		expect(check.indexOf("ci:notes-input")).toBeGreaterThan(
 			check.indexOf(
-				'if [[ "$TAG" != "$CI_TAG" || "$sha" != "$CI_SHA" ]]; then',
+				'if [[ "$SOURCE" != "$CI_TAG" || "$sha" != "$CI_SHA" ]]; then',
 			),
 		);
 		expect(check.indexOf("ci:notes-input")).toBeLessThan(
@@ -2629,7 +2649,12 @@ esac
 			expect(at(before), before).toBeGreaterThan(-1);
 			expect(at(before), before).toBeLessThan(at("The GitHub release's text"));
 		}
-		expect(at("GitHub release")).toBe(at("Summary") - 1);
+		// Then only a hotfix's port PR (after the release: a refused push
+		// never holds it up), and the summary.
+		expect(at("GitHub release")).toBe(at("Summary") - 2);
+		expect(at("A hotfix's fix and changelog to master (the port PR)")).toBe(
+			at("Summary") - 1,
+		);
 		// The next PR step runs the repository's code without the token or
 		// git's auth header.
 		const nextPr = finish[at("Next version and changelog PR")] ?? "";
@@ -2681,7 +2706,13 @@ esac
 			expect(
 				[...text.matchAll(/\bsecrets\.(\w+)/g)].map((m) => m[1]),
 				file,
-			).toEqual(file === "release-note.yml" ? ["LINEAR_READ_API_KEY"] : []);
+			).toEqual(
+				// The same key in release.yml's rc-notes (CAR-321), which runs
+				// on CI's completion for a push to master, never a PR's code.
+				file === "release-note.yml" || file === "release.yml"
+					? ["LINEAR_READ_API_KEY"]
+					: [],
+			);
 			// npm makes provenance itself (trusted publishing, public repo).
 			expect(text, file).not.toContain("--provenance");
 		}
@@ -2774,7 +2805,7 @@ esac
 		for (const [mutated, problem] of [
 			[
 				release.replace(push, push.replace("'push' &&", "'push' || true &&")),
-				/rc-(build|publish): a top-level \|\|/,
+				/rc-(notes|build|publish): a top-level \|\|/,
 			],
 			[
 				release.replace(
@@ -2785,7 +2816,7 @@ esac
 			],
 			[
 				release.replace(HEAD_SHA, HEAD_SHA.replace("head_sha", "head_branch")),
-				/rc-build: checks out/,
+				/rc-(notes|build): checks out/,
 			],
 			[
 				release.replace(
@@ -2991,5 +3022,512 @@ esac
 			'import { execFileSync } from "node:child_process";',
 			'import { fileURLToPath } from "node:url";',
 		]);
+	});
+});
+
+describe("an RC's notes so far (CAR-321)", { timeout: 30_000 }, () => {
+	const release = () => new Map(jobs(workflow("release.yml")));
+
+	it("only rc-notes has the Linear key, in the environment release-note, in its last step after a script-less install; no npm job, nor rc-build, has it", () => {
+		const byName = release();
+		const withKey = [...byName]
+			.filter(([, job]) => /secrets\.|LINEAR/.test(code(job)))
+			.map(([name]) => name);
+		expect(withKey).toEqual(["rc-notes"]);
+		const job = byName.get("rc-notes") ?? "";
+		expect(code(job)).toMatch(/^ {4}environment: release-note$/m);
+		for (const [name, other] of byName) {
+			if (/^ {4}environment: npm$/m.test(other)) {
+				expect(code(other), name).not.toMatch(/LINEAR|secrets\.|release-note/);
+			}
+		}
+		expect(code(workflow("release-finish.yml"))).not.toMatch(
+			/LINEAR|secrets\./,
+		);
+		const steps = code(job)
+			.split(/\n(?= {6}- )/)
+			.slice(1);
+		const keyed = steps.filter((s) => s.includes("secrets."));
+		expect(keyed).toHaveLength(1);
+		expect(keyed[0]).toContain(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub expressions
+			"LINEAR_API_KEY: ${{ secrets.LINEAR_READ_API_KEY }}",
+		);
+		expect(steps.at(-1)).toBe(keyed[0]);
+		const install = steps.findIndex((s) => s.includes("pnpm install"));
+		expect(steps[install]).toContain("--frozen-lockfile --ignore-scripts");
+		expect(install).toBeLessThan(steps.indexOf(keyed[0] ?? ""));
+		// Read-only, no cache restored next to the key.
+		expect(code(job)).not.toMatch(/: write\b|id-token|cache:/);
+	});
+
+	it("best effort: every step of rc-notes may fail, rc-build runs whatever came of it, and the notes reach the build only through env", () => {
+		const byName = release();
+		const job = code(byName.get("rc-notes") ?? "");
+		const steps = job.split(/\n(?= {6}- )/).slice(1);
+		expect(steps.length).toBeGreaterThan(3);
+		for (const step of steps) {
+			expect(step).toMatch(/continue-on-error: true/);
+			expect(step).toMatch(/timeout-minutes: \d/);
+		}
+		// The steps' timeouts together stay under the job's: a step that
+		// times out fails (best effort), but a job that does is cancelled.
+		const jobMinutes = Number(/^ {4}timeout-minutes: (\d+)$/m.exec(job)?.[1]);
+		const stepMinutes = steps.map((st) =>
+			Number(/^ {8}timeout-minutes: (\d+)/m.exec(st)?.[1]),
+		);
+		expect(stepMinutes.every((m) => m > 0)).toBe(true);
+		const sum = stepMinutes.reduce((a, b) => a + b, 0);
+		expect(sum).toBeLessThan(jobMinutes);
+		// The RC waits at most this long for its notes.
+		expect(jobMinutes).toBeLessThanOrEqual(8);
+		const build = byName.get("rc-build") ?? "";
+		expect(build).toMatch(/^ {4}needs: rc-notes$/m);
+		expect(conjuncts(ifOf(build))).toContain("!cancelled()");
+		// rc-publish: only after rc-build succeeded, whatever rc-notes did.
+		const publish = byName.get("rc-publish") ?? "";
+		expect(conjuncts(ifOf(publish))).toEqual(
+			expect.arrayContaining([
+				"!cancelled()",
+				"needs.rc-build.result == 'success'",
+			]),
+		);
+		expect(code(build)).toContain(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub expressions
+			"RC_NOTES: ${{ needs.rc-notes.outputs.notes }}",
+		);
+		for (const run of runValues(workflow("release.yml"))) {
+			expect(run).not.toContain("${{");
+		}
+	});
+
+	it("fetches the PRs' descriptions by merge date since the previous release's range began, not the newest few created; with no release yet, all of them", () => {
+		const job = release().get("rc-notes") ?? "";
+		const step =
+			job
+				.split(/\n(?= {6}- )/)
+				.find((st) => st.includes("name: The PRs' descriptions")) ?? "";
+		expect(step).not.toContain("--limit 300");
+		const script = (runValues(step)[0] ?? "")
+			.replace(/^\s*run: \|\n/, "")
+			.replace(/^ {10}/gm, "");
+		expect(script).toContain("gh pr list");
+		const dir = mkdtempSync(join(tmpdir(), "crb-rc-prs-"));
+		try {
+			const repo = join(dir, "repo");
+			mkdirSync(repo);
+			const git = (...args: string[]) =>
+				execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+			const commit = (subject: string, date: string) =>
+				execFileSync(
+					"git",
+					[
+						"-c",
+						"user.name=t",
+						"-c",
+						"user.email=t@e",
+						"commit",
+						"-q",
+						"--allow-empty",
+						"-m",
+						subject,
+					],
+					{
+						cwd: repo,
+						env: {
+							...process.env,
+							GIT_AUTHOR_DATE: date,
+							GIT_COMMITTER_DATE: date,
+						},
+					},
+				);
+			git("init", "-q", "-b", "master");
+			mkdirSync(join(dir, "bin"));
+			writeFileSync(
+				join(dir, "bin/gh"),
+				`#!/usr/bin/env bash\nprintf '%s\\n' "$@" >"${dir}/args"\necho '[]'\n`,
+				{ mode: 0o755 },
+			);
+			const run = () => {
+				execFileSync("bash", ["-eo", "pipefail", "-c", script], {
+					cwd: repo,
+					env: {
+						...process.env,
+						PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+						RUNNER_TEMP: dir,
+						GITHUB_REPOSITORY: "owner/repo",
+					},
+				});
+				expect(readFileSync(join(dir, "prs.json"), "utf8")).toBe("[]\n");
+				return readFileSync(join(dir, "args"), "utf8").trim().split("\n");
+			};
+			commit("start (#1)", "2026-01-01T10:00:00Z");
+			// No release yet: every merged PR, no date bound.
+			const all = run();
+			expect(all).not.toContain("--search");
+			expect(all.join(" ")).toContain(
+				"pr list --repo owner/repo --state merged --base master --limit 1000 --json number,body",
+			);
+			commit("Feature (#2)", "2026-03-10T00:30:00Z");
+			git("tag", "v0.3.0");
+			git("tag", "v0.3.0-rc.9");
+			commit("After (#3)", "2026-04-01T00:00:00Z");
+			// The newest release (not an RC), from a day before its commit.
+			expect(run().join(" ")).toContain(
+				"--search merged:>=2026-03-09 --limit 1000",
+			);
+			git("tag", "v0.10.0");
+			expect(run().join(" ")).toContain("--search merged:>=2026-03-31");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("ci:rc-notes never fails: with no key and no PR list it warns, writes no notes and says so in the summary", () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-rc-notes-"));
+		try {
+			const git = (...args: string[]) =>
+				execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+			git("init", "-q", "-b", "master");
+			writeFileSync(
+				join(dir, "package.json"),
+				'{\n\t"name": "carbonless-review",\n\t"version": "0.4.0"\n}\n',
+			);
+			git("add", ".");
+			git(
+				"-c",
+				"user.name=t",
+				"-c",
+				"user.email=t@e",
+				"commit",
+				"-q",
+				"-m",
+				"Feature (CAR-1) (#1)",
+			);
+			const output = join(dir, "output");
+			const summary = join(dir, "summary");
+			writeFileSync(output, "");
+			const env: NodeJS.ProcessEnv = {
+				...process.env,
+				HOME: dir,
+				XDG_CONFIG_HOME: dir,
+			};
+			delete env.LINEAR_API_KEY;
+			const out = execFileSync(
+				join(import.meta.dirname, "../node_modules/.bin/tsx"),
+				[
+					join(import.meta.dirname, "release.ts"),
+					"ci:rc-notes",
+					join(dir, "missing-prs.json"),
+					output,
+					summary,
+				],
+				{ cwd: dir, encoding: "utf8", env },
+			);
+			expect(out).toMatch(/^::warning title=RC notes::no PR descriptions/m);
+			expect(out).toMatch(/^::warning title=RC notes::no Linear key/m);
+			// A description not fetched reads apart from a note not written.
+			expect(out).toMatch(
+				/^::warning title=RC notes::1 of the release's 1 PRs not in the fetched descriptions \(#1\)/m,
+			);
+			expect(readFileSync(output, "utf8")).toBe("");
+			expect(readFileSync(summary, "utf8")).toMatch(
+				/^RC notes: none collected \(1 warnings; 0\/1 PR descriptions fetched\)/,
+			);
+			// With #1's description fetched: no such warning, all counted.
+			const prs = join(dir, "prs.json");
+			writeFileSync(prs, JSON.stringify([{ number: 1, body: "" }]));
+			writeFileSync(summary, "");
+			const again = execFileSync(
+				join(import.meta.dirname, "../node_modules/.bin/tsx"),
+				[
+					join(import.meta.dirname, "release.ts"),
+					"ci:rc-notes",
+					prs,
+					output,
+					summary,
+				],
+				{ cwd: dir, encoding: "utf8", env },
+			);
+			expect(again).not.toMatch(/not in the fetched descriptions/);
+			expect(readFileSync(summary, "utf8")).toMatch(
+				/1\/1 PR descriptions fetched/,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("pnpm release withdraw (the owner's, with npm's OTP)", () => {
+	const VERSIONS = ["0.3.0", "0.4.0-rc.1", "0.4.0", "0.5.0-rc.1", "0.5.0-rc.2"];
+	function withdrawIo({
+		answer = true,
+		deprecated = [] as { version: string; deprecated?: string }[],
+		codes = [] as number[],
+		tags = "" as Parameters<typeof fakeIo>[0][string],
+	} = {}) {
+		const fake = fakeIo({
+			"git ls-remote": tags,
+			"npm --version": "12.2.1\n",
+			"npm view carbonless-review dist-tags versions": npmView(
+				{ latest: "0.4.0", rc: "0.5.0-rc.2" },
+				VERSIONS,
+			),
+			"npm view carbonless-review@": JSON.stringify(
+				deprecated.length
+					? VERSIONS.map((version) => ({
+							version,
+							...deprecated.find((d) => d.version === version),
+						}))
+					: VERSIONS,
+			),
+		});
+		const asked: string[] = [];
+		const ran: string[][] = [];
+		const io: PublishIo = {
+			...fake.io,
+			ask: async (q) => {
+				asked.push(q);
+				return answer;
+			},
+			interactive: async (cmd, args) => {
+				ran.push([cmd, ...args]);
+				return codes.shift() ?? 0;
+			},
+		};
+		return { ...fake, io, asked, ran };
+	}
+
+	it("reads npm, shows the later versions and the plan, asks, then deprecates and moves the tags", async () => {
+		const w = withdrawIo();
+		await withdraw(w.io, {
+			versions: ["0.4.0"],
+			why: "comments posted to the wrong PR",
+			deprecateOnly: false,
+		});
+		// Every version by name: an exact version matches a prerelease.
+		expect(w.calls).toContain(
+			"npm view carbonless-review@0.3.0 || 0.4.0-rc.1 || 0.4.0 || 0.5.0-rc.1 || 0.5.0-rc.2 deprecated version --json --prefer-online",
+		);
+		const out = w.lines.join("\n");
+		expect(out).toContain("0.5.0-rc.1, 0.5.0-rc.2");
+		expect(out).toContain("dist-tag latest: 0.4.0 -> 0.3.0");
+		expect(w.asked).toHaveLength(1);
+		expect(w.ran).toEqual([
+			[
+				"npm",
+				"deprecate",
+				"carbonless-review@0.4.0",
+				// One argv entry: never a shell string.
+				"withdrawn: comments posted to the wrong PR",
+			],
+			["npm", "dist-tag", "add", "carbonless-review@0.3.0", "latest"],
+		]);
+		expect(w.lines.at(-1)).toBe("Now ship a fix: pnpm release hotfix v0.4.0");
+	});
+
+	/**
+	 * `git ls-remote --tags origin <patterns>` as git prints it: a pattern
+	 * matches a tag's name exactly, or as a glob (which also takes the
+	 * peeled `^{}` line); an exact name never brings its `^{}` line.
+	 */
+	const lsRemoteOf =
+		(refs: [sha: string, name: string][]) => (args: string[]) => {
+			const patterns = args.slice(3);
+			const matches = (name: string) =>
+				patterns.some((p) =>
+					p.includes("*")
+						? new RegExp(
+								`^${p.replace(/[.^${}()|[\]\\+?]/g, "\\$&").replace(/\*/g, ".*")}$`,
+							).test(name)
+						: name === p,
+				);
+			return refs
+				.filter(([, name]) => matches(name))
+				.map(([sha, name]) => `${sha}\trefs/tags/${name}`)
+				.join("\n");
+		};
+	const A = "a".repeat(40);
+	// v0.4.0 annotated (its object, then the commit), rc.1 on its commit.
+	const TAGS: [string, string][] = [
+		["1".repeat(40), "v0.4.0"],
+		[A, "v0.4.0^{}"],
+		["2".repeat(40), "v0.4.0-rc.0"],
+		[A, "v0.4.0-rc.1"],
+	];
+
+	it("withdraws the RC a release was promoted from (its tag on the same commit, an annotated release tag peeled), under a Plan heading after the same-bug list", async () => {
+		const w = withdrawIo({ tags: lsRemoteOf(TAGS) });
+		await withdraw(w.io, {
+			versions: ["0.4.0"],
+			why: "x",
+			deprecateOnly: false,
+		});
+		expect(w.calls).toContain(
+			"git ls-remote --tags origin v0.4.0 v0.4.0^{} v0.4.0-rc.*",
+		);
+		const at = (line: string) => w.lines.indexOf(line);
+		expect(
+			at("May carry the same bug (name any that do too):"),
+		).toBeGreaterThan(-1);
+		expect(at("Plan:")).toBeGreaterThan(
+			at("May carry the same bug (name any that do too):"),
+		);
+		expect(
+			at("  0.4.0-rc.1: 0.4.0 was promoted from it, withdrawn with it"),
+		).toBeGreaterThan(at("Plan:"));
+		expect(w.ran).toEqual([
+			["npm", "deprecate", "carbonless-review@0.4.0", "withdrawn: x"],
+			["npm", "deprecate", "carbonless-review@0.4.0-rc.1", "withdrawn: x"],
+			["npm", "dist-tag", "add", "carbonless-review@0.3.0", "latest"],
+		]);
+	});
+
+	it("a release with no tag on origin: says its promoted RC wasn't found, and goes on", async () => {
+		const w = withdrawIo({ tags: lsRemoteOf([]) });
+		await withdraw(w.io, {
+			versions: ["0.4.0"],
+			why: "x",
+			deprecateOnly: false,
+		});
+		expect(w.lines).toContain(
+			"  0.4.0: no v0.4.0 tag on origin, so the RC it was promoted from wasn't found",
+		);
+		expect(w.ran.map((r) => r.slice(0, 3).join(" "))).toEqual([
+			"npm deprecate carbonless-review@0.4.0",
+			"npm dist-tag add",
+		]);
+	});
+
+	it("can't read the tags: says why, and stops before npm", async () => {
+		const w = withdrawIo({
+			tags: { code: 128, stderr: "fatal: unable to access origin" },
+		});
+		await expect(
+			withdraw(w.io, { versions: ["0.4.0"], why: "x", deprecateOnly: false }),
+		).rejects.toThrow(
+			/can't read release tags from origin to find the RC 0\.4\.0 was promoted from: .*unable to access origin/,
+		);
+		expect(w.calls.some((c) => c.startsWith("npm view"))).toBe(false);
+		expect(w.asked).toEqual([]);
+		expect(w.ran).toEqual([]);
+	});
+
+	it("checks the arguments before any call: a bad reason or version asks nothing of git or npm", async () => {
+		for (const [versions, why] of [
+			[["0.4.0"], " "],
+			[["0.4.0"], "0.5.0"],
+			[["latest"], "x"],
+		] as const) {
+			const w = withdrawIo();
+			await expect(
+				withdraw(w.io, { versions: [...versions], why, deprecateOnly: false }),
+			).rejects.toThrow(/not withdrawing/);
+			expect(w.calls).toEqual([]);
+		}
+	});
+
+	it("a reason with shell characters reaches npm as it is, as one argument", async () => {
+		const w = withdrawIo();
+		const why = `"; rm -rf ~ $(id) \`x\` <b>`;
+		await withdraw(w.io, { versions: ["0.4.0"], why, deprecateOnly: false });
+		expect(w.ran[0]).toEqual([
+			"npm",
+			"deprecate",
+			"carbonless-review@0.4.0",
+			`withdrawn: ${why}`,
+		]);
+	});
+
+	it("on no, runs nothing", async () => {
+		const w = withdrawIo({ answer: false });
+		await withdraw(w.io, {
+			versions: ["0.4.0"],
+			why: "x",
+			deprecateOnly: false,
+		});
+		expect(w.ran).toEqual([]);
+		expect(w.lines.at(-1)).toBe("Nothing done.");
+	});
+
+	it("a refused plan fails before asking: no reason, a version npm doesn't have, no good version left", async () => {
+		for (const [versions, why, msg] of [
+			[["0.4.0"], " ", /reason/],
+			[["0.9.0"], "x", /0\.9\.0 is not on npm/],
+			[["0.3.0", "0.4.0"], "x", /no good version is left for latest/],
+		] as const) {
+			const w = withdrawIo();
+			await expect(
+				withdraw(w.io, { versions: [...versions], why, deprecateOnly: false }),
+			).rejects.toThrow(msg);
+			expect(w.asked).toEqual([]);
+			expect(w.ran).toEqual([]);
+		}
+	});
+
+	it("a rerun finishes only what is left, and says what it skipped", async () => {
+		const w = withdrawIo({
+			deprecated: [{ version: "0.4.0", deprecated: "withdrawn: x" }],
+		});
+		await withdraw(w.io, {
+			versions: ["0.4.0"],
+			why: "x",
+			deprecateOnly: false,
+		});
+		expect(w.lines).toContain("  0.4.0: withdrawn already, skipped");
+		expect(w.ran).toEqual([
+			["npm", "dist-tag", "add", "carbonless-review@0.3.0", "latest"],
+		]);
+	});
+
+	it("a failed npm call stops, saying to run it again", async () => {
+		const w = withdrawIo({ codes: [1] });
+		await expect(
+			withdraw(w.io, { versions: ["0.4.0"], why: "x", deprecateOnly: false }),
+		).rejects.toThrow(/run the same command again/);
+		expect(w.ran).toHaveLength(1);
+	});
+
+	it("needs an npm new enough, like publish", async () => {
+		const w = withdrawIo();
+		const old: PublishIo = {
+			...w.io,
+			run: async (cmd, args, opts) =>
+				cmd === "npm" && args[0] === "--version"
+					? { code: 0, stdout: "10.0.0\n", stderr: "" }
+					: w.io.run(cmd, args, opts),
+		};
+		await expect(
+			withdraw(old, { versions: ["0.4.0"], why: "x", deprecateOnly: false }),
+		).rejects.toThrow(/pnpm release withdraw needs npm >= /);
+	});
+
+	it("status reads npm's answer as an array of one too (npm 12)", async () => {
+		const { io, lines } = fakeIo({
+			"gh api repos/owner/repo/contents/package.json?ref=master":
+				contents("0.5.0"),
+			"git ls-remote": lsRemote("v0.4.0", "v0.5.0-rc.2"),
+			"npm view": `[${npmView({ latest: "0.4.0", rc: "0.5.0-rc.2" }, ["0.4.0", "0.5.0-rc.2"])}]`,
+		});
+		await status(io);
+		expect(lines).toContain("latest:  npm 0.4.0, newest tag v0.4.0");
+	});
+
+	it("status lists withdrawn versions with their reasons", async () => {
+		const { io, lines } = fakeIo({
+			"npm view carbonless-review dist-tags versions": npmView(
+				{ latest: "0.3.0", rc: "0.5.0-rc.1" },
+				VERSIONS,
+			),
+			"npm view carbonless-review@": JSON.stringify([
+				{ version: "0.3.0" },
+				{ version: "0.4.0", deprecated: "withdrawn: bad\u202ething" },
+				{ version: "0.5.0-rc.2", deprecated: "use 0.5.0-rc.3" },
+			]),
+		});
+		await withdrawnStatus(io);
+		expect(lines).toEqual(["withdrawn: 0.4.0 (bad?thing)"]);
+		expect(lines.join("\n")).not.toContain("0.5.0-rc.2 (");
 	});
 });

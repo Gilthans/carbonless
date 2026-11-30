@@ -11,12 +11,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inRouter } from "../../../../test/in-router";
 import { expectLoadingThen, heldJson } from "../../../../test/loading";
-import type {
-	AgentCheck,
-	AgentConfig,
-	AgentSetupDone,
-	AgentStatus,
-	AgentThread,
+import {
+	AGENT_ENV_MASK,
+	type AgentCheck,
+	type AgentConfig,
+	type AgentSetupDone,
+	type AgentStatus,
+	type AgentThread,
 } from "../../../shared/agent";
 import { mcpLine } from "../api";
 import { closeReviewDrawer, isReviewDrawerOpen } from "../drawerStore";
@@ -426,7 +427,8 @@ describe("AgentSetup: Spawn", () => {
 			agent: {
 				command: "claude-agent-acp",
 				args: [],
-				env: { CLAUDE_CODE_EXECUTABLE: "/opt/claude" },
+				// As GET gives it: the name, a mask for the value (CAR-59).
+				env: { CLAUDE_CODE_EXECUTABLE: AGENT_ENV_MASK },
 				leash: "open",
 			},
 			problems: [],
@@ -536,7 +538,8 @@ describe("AgentSetup: Spawn", () => {
 			agent: {
 				command: abs,
 				args: [],
-				env: { CLAUDE_CODE_EXECUTABLE: "/opt/claude" },
+				// As GET gives it: the name, a mask for the value (CAR-59).
+				env: { CLAUDE_CODE_EXECUTABLE: AGENT_ENV_MASK },
 				leash: "open",
 			},
 			problems: [],
@@ -910,6 +913,44 @@ describe("AgentSetup: Review Agent (connected)", () => {
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 		await waitFor(() => expect(names(writes.log)).toEqual(["postAgentStart"]));
+	});
+
+	it("a crash's stderr shows under the error, collapsed; opened, its lines as plain text (CAR-143)", async () => {
+		current = status({
+			state: "error",
+			spawned: true,
+			error: "exited with code 70",
+			stderr: "boom: <b>not bold</b>\n<img src=x onerror=alert(1)>last line",
+		});
+		const { user, dialog } = await opened();
+		expect(await within(dialog).findByText("exited with code 70")).toBeTruthy();
+		const toggle = within(dialog).getByRole("group", { name: "stderr" });
+		expect(toggle).not.toHaveAttribute("open");
+		const log = within(dialog).getByTestId("agent-stderr-text");
+		expect(log).not.toBeVisible();
+		await user.click(within(toggle).getByText("stderr"));
+		expect(toggle).toHaveAttribute("open");
+		expect(log).toBeVisible();
+		expect(log.textContent).toBe(
+			"boom: <b>not bold</b>\n<img src=x onerror=alert(1)>last line",
+		);
+		expect(dialog.querySelector("b, img")).toBeNull();
+		// Restart and Detach stay.
+		expect(
+			within(dialog).getByRole("button", { name: "Restart" }),
+		).toBeTruthy();
+		expect(within(dialog).getByTestId("agent-detach")).toBeTruthy();
+	});
+
+	it("an error with no stderr shows no stderr box (CAR-143)", async () => {
+		current = status({
+			state: "error",
+			spawned: true,
+			error: "exited with code 70",
+		});
+		const { dialog } = await opened();
+		expect(await within(dialog).findByText("exited with code 70")).toBeTruthy();
+		expect(within(dialog).queryByTestId("agent-stderr")).toBeNull();
 	});
 
 	it("a flag with no config: Error, No agent configured, Detach (never Starting)", async () => {

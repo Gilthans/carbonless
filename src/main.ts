@@ -4,11 +4,12 @@ import { parseArgs } from "node:util";
 import { runClient } from "./client.js";
 import { killDetachedGits } from "./server/git.js";
 import { watchOwner } from "./server/owner.js";
-import { tracer } from "./server/trace.js";
+import { rotationFromEnv, tracer } from "./server/trace.js";
 import { BUILD, formatVersion } from "./server/version.js";
 
 const USAGE = `Usage: crb <pr> [options]
        crb serve [options]
+       crb telemetry on|off|status|send   (crb telemetry --help)
 
 crb <pr> prints the link to the pull request's review, served by this
 machine's crb serve (started in the background when none is running).
@@ -48,6 +49,12 @@ const CLIENT_ONLY = ["open", "head", "as-of", "viewer"] as const;
 async function main(): Promise<void> {
 	// A spawned agent's stdio MCP server (bridge.ts): crb's /mcp over stdio.
 	if (process.argv[2] === "mcp-bridge") return mcpBridge(process.argv.slice(3));
+	// The telemetry mailbox (docs/telemetry-mailbox.md).
+	if (process.argv[2] === "telemetry") {
+		const { telemetryCli } = await import("./server/telemetry/cli.js");
+		process.exitCode = await telemetryCli(process.argv.slice(3));
+		return;
+	}
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,
 		allowNegative: true,
@@ -79,6 +86,9 @@ async function main(): Promise<void> {
 	// Opt-in ($CRB_TRACE_DIR): this process's span, from its start to its exit.
 	const traced = tracer(first === "serve" ? "crb" : "crb-client");
 	traced.root(first === "serve" ? "crb serve" : "crb <pr>");
+	// A server runs for weeks: its files roll and old ones go
+	// ($CRB_TRACE_FILE_MB, $CRB_TRACE_KEEP_DAYS, $CRB_TRACE_MAX_MB).
+	if (first === "serve") traced.rotate(rotationFromEnv());
 	if (first === "serve") {
 		if (extra.length > 0) throw new Error("crb serve takes no arguments");
 		for (const option of CLIENT_ONLY) {

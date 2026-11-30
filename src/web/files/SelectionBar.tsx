@@ -11,18 +11,21 @@ import {
 } from "react";
 import type { DiffSide, FileView } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
+import { rangeText } from "../code/Invisibles";
+import { dockedDrawer } from "../DrawerShell";
 import { useShortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import {
 	CODE_CELL,
-	inHunk,
 	type NoLine,
 	noLineIn,
+	onGithub,
 	spanOfCells,
 	spanOfRange,
 } from "./codeSpan";
 import { getPicks, type Picks, setPicks, usePicks } from "./linePicks";
+import { rowSelector } from "./orphanLeft";
 import {
 	type CodeSpan,
 	type SelectionAction,
@@ -44,6 +47,8 @@ export interface BarTarget {
 	span: CodeSpan;
 	/** Both ends are lines of GitHub's diff. */
 	inDiff: boolean;
+	/** An end is a since-view line GitHub's diff hasn't (CAR-293). */
+	sameAsBase: boolean;
 	/** Why a line of it has no GitHub line (codeSpan.ts noLineIn), or null. */
 	noLine: NoLine | null;
 	/** Viewport rects: the selection's first and last line, and all of it. */
@@ -59,6 +64,8 @@ export interface BarTarget {
 	after?: boolean;
 	/** Text selected (vs lines picked). */
 	text: boolean;
+	/** The text selected, as a copy gives it (none for picked lines). */
+	selected?: string;
 }
 
 const GAP = 6;
@@ -137,10 +144,11 @@ export function currentView(): BarView {
 	const vv = window.visualViewport;
 	const left = vv?.offsetLeft ?? 0;
 	let w = vv?.width ?? document.documentElement.clientWidth;
-	// The review conversation's drawer docked on the right (not a phone's
-	// full screen) takes that much of it: the bar stays left of it.
-	const drawer = document.getElementById("review-conversation");
-	if (drawer && drawer.dataset.mode !== "phone") {
+	// A drawer docked on the right (the review conversation's, the
+	// glossary's; not a phone's full screen) takes that much of it: the bar
+	// stays left of it.
+	const drawer = dockedDrawer();
+	if (drawer) {
 		const x = drawer.getBoundingClientRect().left;
 		if (x > left) w = Math.min(w, x - left);
 	}
@@ -186,7 +194,7 @@ if (typeof document !== "undefined") {
 }
 
 /** Whether the selection was made by touch (or a pen). */
-export function byTouch(): boolean {
+function byTouch(): boolean {
 	if (lastPointer) return lastPointer !== "mouse";
 	return (
 		typeof window.matchMedia === "function" &&
@@ -279,8 +287,25 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 		),
 		box,
 		text: true,
+		selected: selectionText(range, found.span),
 	};
 };
+
+/**
+ * The selected text, as a copy gives it, for a span on one line of one
+ * side (all an action reads text for: the Glossary's word); undefined for
+ * anything wider, never walked. Cheap: one line's range sits in its cell.
+ * (Read again on every scroll frame while the bar shows.)
+ */
+export function selectionText(
+	range: Range,
+	span: CodeSpan,
+): string | undefined {
+	if (span.subject !== "line") return undefined;
+	if ((span.startLine ?? span.line) !== span.line) return undefined;
+	if ((span.startSide ?? span.side) !== span.side) return undefined;
+	return rangeText(range);
+}
 
 /**
  * Where the bar starts for picked lines: just right of a number cell, so
@@ -315,7 +340,7 @@ const ofPicks = (
 	const rowOf = (line: number, side: string) =>
 		document
 			.querySelector(
-				`[data-path="${CSS.escape(picks.path)}"] tr[data-${side === "LEFT" ? "old" : "new"}-no="${line}"] > [${CODE_CELL}][data-side="${side}"]`,
+				`[data-path="${CSS.escape(picks.path)}"] ${rowSelector(side === "LEFT", line)} > [${CODE_CELL}][data-side="${side}"]`,
 			)
 			?.closest("tr") ?? null;
 	const firstRow = rowOf(head.line, head.side);
@@ -333,7 +358,8 @@ const ofPicks = (
 
 	return {
 		span,
-		inDiff: inHunk(head) && inHunk(tail),
+		inDiff: onGithub(head) && onGithub(tail),
+		sameAsBase: !!(head.offGithub || tail.offGithub),
 		noLine: noLineIn(picks.lines, earlier),
 		first,
 		last,
@@ -610,15 +636,17 @@ export function SelectionBar(props: {
 						submodule: file?.submodule ?? false,
 					},
 					inDiff: target.inDiff,
+					sameAsBase: target.sameAsBase,
 					noLine: target.noLine ?? undefined,
 					headUnsure: props.headSure === false,
 					readOnly: props.readOnly === true,
 					gone: props.gonePaths?.has(target.span.path) === true,
+					...(target.selected !== undefined ? { text: target.selected } : {}),
 				}
 			: null;
 	const run = (action: SelectionAction) => {
 		if (!target) return;
-		action.start(target.span);
+		action.start(target.span, target.selected);
 		clear();
 	};
 	const shown = target && ctx && !hidden ? { target, ctx } : null;
@@ -656,6 +684,13 @@ export function SelectionBar(props: {
 		group: "Files changed",
 		when: byKey("a"),
 		run: runKey("a"),
+	});
+	useShortcut({
+		keys: "g",
+		label: "Add selection to the glossary",
+		group: "Files changed",
+		when: byKey("g"),
+		run: runKey("g"),
 	});
 	if (!target || hidden || !ctx) return null;
 	if (moving) {
@@ -737,49 +772,51 @@ export function SelectionBar(props: {
 			style={(place ?? { top: -9999, left: -9999 }) satisfies CSSProperties}
 			className="fixed z-40 flex gap-0.5 rounded-lg border border-edge bg-overlay p-0.5 shadow-float"
 		>
-			{actions.map((action) => {
-				const ok = action.available(target.span, ctx);
-				const IconEl = action.icon;
-				// The key shows on a desktop only: a phone has no shortcuts.
-				const tip =
-					ok !== true
-						? ok
-						: wide && action.shortcut
-							? `${action.label} (${action.shortcut})`
-							: action.label;
-				return (
-					<Tooltip key={action.id} content={tip} describe={ok !== true}>
-						{({ ref, onMouseEnter, onMouseLeave, ...rest }) => (
-							// biome-ignore lint/a11y/noStaticElementInteractions: hover only; the button inside is the control.
-							<span
-								ref={ref}
-								onMouseEnter={onMouseEnter}
-								onMouseLeave={onMouseLeave}
-								className="flex shrink-0"
-							>
-								{/* Disabled but focusable: a tap or Tab shows why. */}
-								<button
-									type="button"
-									{...rest}
-									data-action={action.id}
-									aria-label={action.label}
-									aria-disabled={ok !== true || undefined}
-									onClick={() => {
-										if (ok === true) run(action);
-									}}
-									className="flex h-10 w-10 items-center justify-center rounded-md text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:text-faint aria-disabled:hover:bg-transparent"
+			{actions
+				.filter((action) => target.text || !action.textOnly)
+				.map((action) => {
+					const ok = action.available(target.span, ctx);
+					const IconEl = action.icon;
+					// The key shows on a desktop only: a phone has no shortcuts.
+					const tip =
+						ok !== true
+							? ok
+							: wide && action.shortcut
+								? `${action.label} (${action.shortcut})`
+								: action.label;
+					return (
+						<Tooltip key={action.id} content={tip} describe={ok !== true}>
+							{({ ref, onMouseEnter, onMouseLeave, ...rest }) => (
+								// biome-ignore lint/a11y/noStaticElementInteractions: hover only; the button inside is the control.
+								<span
+									ref={ref}
+									onMouseEnter={onMouseEnter}
+									onMouseLeave={onMouseLeave}
+									className="flex shrink-0"
 								>
-									<IconEl
-										size={18}
-										aria-hidden
-										className={ok === true ? action.iconClassName : undefined}
-									/>
-								</button>
-							</span>
-						)}
-					</Tooltip>
-				);
-			})}
+									{/* Disabled but focusable: a tap or Tab shows why. */}
+									<button
+										type="button"
+										{...rest}
+										data-action={action.id}
+										aria-label={action.label}
+										aria-disabled={ok !== true || undefined}
+										onClick={() => {
+											if (ok === true) run(action);
+										}}
+										className="flex h-10 w-10 items-center justify-center rounded-md text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:text-faint aria-disabled:hover:bg-transparent"
+									>
+										<IconEl
+											size={18}
+											aria-hidden
+											className={ok === true ? action.iconClassName : undefined}
+										/>
+									</button>
+								</span>
+							)}
+						</Tooltip>
+					);
+				})}
 		</div>
 	);
 }

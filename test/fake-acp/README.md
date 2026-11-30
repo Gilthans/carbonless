@@ -15,12 +15,15 @@ a substring of the latest message (`answers`, split into `chunks`), makes
 permission requests before answering (`requests`, one `tool_call` each),
 fails `initialize` (`initializeError`: stderr, exit 1) or crashes after the
 first chunk (`crashOnPrompt`: exit 70), or closes its stdout there and
-lingers (`lingerOnPrompt`). An answer with `stop: "error"` fails the prompt
+lingers (`lingerOnPrompt`). `stderr` is written to stderr as is at start. An answer with `stop: "error"` fails the prompt
 with its `error` message. `hold: ["prompt"]` keeps a turn
 after its first chunk and `hold: ["initialize"]` keeps the handshake, until
 `releaseAcp(path, op)`; the fake polls the file every 20 ms, like the fake
 gh, so a test gates on its own cue and never on the clock. A
 `session/cancel` ends a held turn with `stopReason: "cancelled"`.
+`commands` sends an `available_commands_update` right after the
+`session/new` response, before any turn; `commandsLater: {afterPrompt: N,
+commands}` sends one between turns, after the Nth turn ends (CAR-251).
 
 **As crb's buddy over MCP.** When `session/new` carries an MCP server named
 `crb` (HTTP, or stdio: the fake spawns it), every turn works through it the
@@ -28,7 +31,8 @@ way a joined session does: `attach` with the JSON line `{"review":…,
 "request":…}` the kickoff prompt carries, then `next` → `reply` (the text
 from `answers`, matched against the question's latest message) until none
 waits. `mcp` in the scenario tunes it (`attach: false`, `replies: "none"`,
-`tools`, `strayReply`, `detach`), and `mcpHttp: false` stops it advertising
+`tools`, `strayReply`, `detach`; `skills`: a list it reports with crb's
+`skills` tool right after attach), and `mcpHttp: false` stops it advertising
 HTTP so crb gives it the stdio bridge. An answer's `open` steps call
 crb's `open` after `next` and before `reply`, in order (`ghThread: N`
 takes the id of the Nth GitHub thread `review` lists); the reply's text

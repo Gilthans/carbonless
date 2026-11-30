@@ -13,6 +13,7 @@ import {
 	LinkExternalIcon,
 	NoteIcon,
 	PinIcon,
+	QuestionIcon,
 	XCircleIcon,
 	ZapIcon,
 } from "@primer/octicons-react";
@@ -208,8 +209,24 @@ function HeadMoved() {
 	);
 }
 
-/** A started review's coverage: a short bar and "37 / 120". */
-export function CoverageCell({ coverage }: { coverage: Coverage }) {
+/**
+ * A started review's coverage: a short bar and "37 / 120"; a muted "?"
+ * when it couldn't be counted, never "0 / 0" nor a spinner that would
+ * never stop (CAR-336, principle 8).
+ */
+function CoverageCell({ coverage }: { coverage: Coverage | null }) {
+	if (!coverage) {
+		return (
+			<Sign
+				focusable
+				label="Coverage not counted"
+				tip="Coverage not counted: commits not in crb's clone"
+				className="text-muted"
+			>
+				<QuestionIcon size={14} aria-hidden />
+			</Sign>
+		);
+	}
 	const { done, total, unit } = coverage;
 	const word = UNIT_WORDS[unit][total === 1 ? 0 : 1];
 	const complete = total > 0 && done >= total;
@@ -228,7 +245,7 @@ export function CoverageCell({ coverage }: { coverage: Coverage }) {
 }
 
 /** "Thu" within the week, "Mon 3 Nov" further out: the snooze's date. */
-export function shortDate(iso: string, nowMs = Date.now()): string {
+function shortDate(iso: string, nowMs = Date.now()): string {
 	const date = new Date(iso);
 	const days = (date.getTime() - nowMs) / 86_400_000;
 	return new Intl.DateTimeFormat(
@@ -279,7 +296,7 @@ function mainReview(reviews: RowReview[]): RowReview | undefined {
 	return reviews.find((r) => r.pinnedHead === null);
 }
 
-export const byLastActed = (reviews: RowReview[]) =>
+const byLastActed = (reviews: RowReview[]) =>
 	[...reviews].sort(
 		(a, b) => Date.parse(b.lastActedAt) - Date.parse(a.lastActedAt),
 	);
@@ -342,7 +359,7 @@ function TitleLink({ row }: { row: HomeRow }) {
  * by the rows and the header that names them (ColumnHeader): the last
  * one ends at the row's right edge, the actions float over it.
  */
-export const COLUMNS = {
+const COLUMNS = {
 	repo: "lg:w-32 lg:shrink-0",
 	title: "lg:flex-1",
 	status: "lg:w-32 lg:shrink-0",
@@ -350,7 +367,7 @@ export const COLUMNS = {
 	coverage: "lg:w-36 lg:shrink-0",
 	updated: "lg:w-28 lg:shrink-0 lg:justify-end",
 } as const;
-export type Column = keyof typeof COLUMNS;
+type Column = keyof typeof COLUMNS;
 
 const COLUMN_TITLES: Record<Column, string> = {
 	repo: "Repo",
@@ -374,8 +391,9 @@ export function ColumnHeader() {
 		<div
 			data-testid="home-columns"
 			aria-hidden
-			// Sticks at the top: whichever section is in view, its columns are named.
-			className={`sticky top-0 z-30 hidden items-center gap-x-3 border-b border-line bg-canvas px-[calc(0.75rem+1px)] py-1.5 text-xs font-bold tracking-[0.12em] text-faint uppercase lg:flex ${touch ? "pr-[calc(3rem+1px)]" : ""}`}
+			// Sticks at the top (under the Withdrawn banner: --top-bar): whichever
+			// section is in view, its columns are named.
+			className={`sticky top-[var(--top-bar,0px)] z-30 hidden items-center gap-x-3 border-b border-line bg-canvas px-[calc(0.75rem+1px)] py-1.5 text-xs font-bold tracking-[0.12em] text-faint uppercase lg:flex ${touch ? "pr-[calc(3rem+1px)]" : ""}`}
 		>
 			{(Object.keys(COLUMNS) as Column[]).map((c) => (
 				<span key={c} data-col={c} className={`flex ${COLUMNS[c]}`}>
@@ -428,6 +446,8 @@ export function PrRow(props: {
 		<>
 			<li
 				data-testid={hidden ? "home-row-hidden" : "home-row"}
+				// Its repo, for the page's spans (src/web/trace/milestones.ts).
+				data-repo={`${row.owner}/${row.repo}`}
 				className={`group relative flex min-h-11 flex-wrap any-pointer-coarse:min-h-12 items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-sm first:border-t-0 hover:bg-raised focus-within:bg-raised lg:flex-nowrap ${touch ? "lg:pr-12" : ""}`}
 			>
 				<span

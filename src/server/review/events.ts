@@ -13,6 +13,7 @@ import {
 	MAX_AGENT_ERROR,
 	MAX_AGENT_TEXT,
 } from "../../shared/agent.js";
+import { GLOSSARY_LIMITS, glossaryProblem } from "../../shared/glossary.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import {
 	MAX_GITHUB_THREAD_ID,
@@ -66,7 +67,7 @@ export interface ReviewCreatedEvent extends EventBase {
 	};
 }
 
-export interface PatchsetStartedEvent extends EventBase {
+interface PatchsetStartedEvent extends EventBase {
 	type: "patchset-started";
 	patchset: number;
 	/** The snapshot id. */
@@ -101,7 +102,7 @@ export interface ClusterStateEvent extends EventBase {
  * for the whole cluster first, then these, in one commit: the cluster's
  * marks, whole. Only `by: "human"`. See docs/review-data-storage.md.
  */
-export interface LinesStateEvent extends EventBase {
+interface LinesStateEvent extends EventBase {
 	type: "lines-state";
 	/** The patch set's snapshot id. */
 	patchset: string;
@@ -120,7 +121,7 @@ export interface LinesStateEvent extends EventBase {
  * this head). The whole set for (since, path): the last one wins. They
  * never change a cluster's state, never carry. Only `by: "human"`.
  */
-export interface SinceLinesStateEvent extends EventBase {
+interface SinceLinesStateEvent extends EventBase {
 	type: "since-lines-state";
 	patchset: string;
 	since: number;
@@ -162,7 +163,7 @@ export interface CarriedEvent extends EventBase {
  * `lines` of it (its own line index) take `state` because the since view
  * doesn't show them (unchanged since the `from` patch set) and their
  * counterparts there, `fromLines` of cluster `fromKey` (as many, one to
- * one), held that human mark.
+ * one; the pairing isn't stored), held that human mark.
  */
 export interface LinesCarriedEntry {
 	key: string;
@@ -212,7 +213,7 @@ export interface SplitEntry {
  * entry only when the hunk's key holds that mark at that moment and the
  * piece holds nothing yet (fold.ts).
  */
-export interface SplitCarriedEvent extends EventBase {
+interface SplitCarriedEvent extends EventBase {
 	type: "split-carried";
 	patchset: string;
 	states: SplitEntry[];
@@ -237,7 +238,7 @@ export interface ThreadPlacedEvent extends EventBase {
  * private agent threads ref: `on` is the snapshot (filled in by the
  * server), `anchor` lines of it. Only a human moves a thread.
  */
-export interface ThreadMovedEvent extends EventBase {
+interface ThreadMovedEvent extends EventBase {
 	type: "thread-moved";
 	thread: ThreadRef;
 	on: MoveSnapshot;
@@ -246,17 +247,30 @@ export interface ThreadMovedEvent extends EventBase {
 }
 
 /** The reviewer took back move `move` (a `thread-moved`, or a legacy `thread-placed`) of `thread`. */
-export interface ThreadMoveUndoneEvent extends EventBase {
+interface ThreadMoveUndoneEvent extends EventBase {
 	type: "thread-move-undone";
 	thread: ThreadRef;
 	move: string;
 }
 
 /** Parsed and validated only; not written in this milestone. */
-export interface ReviewClosedEvent extends EventBase {
+interface ReviewClosedEvent extends EventBase {
 	type: "review-closed";
 	outcome: "merged" | "closed";
 	mergeCommit?: string;
+}
+
+/**
+ * The ref holding it was rewritten to one commit holding every event of its
+ * history (docs/review-data-storage.md, "Compaction"): the old tip `from`,
+ * of `commits` commits. Written by crb (`by: "auto"`), in every compacted
+ * ref, last in that commit. A reader folds nothing from it; a client syncing
+ * the ref replaces its copy with the compacted one instead of merging.
+ */
+interface CompactedEvent extends EventBase {
+	type: "compacted";
+	from: string;
+	commits: number;
 }
 
 /**
@@ -264,7 +278,7 @@ export interface ReviewClosedEvent extends EventBase {
  * the reviewer's own annotations of a PR on Home. Only a human writes them.
  * See docs/review-data-storage.md ("Inbox ref").
  */
-export interface PrSnoozedEvent extends EventBase {
+interface PrSnoozedEvent extends EventBase {
 	type: "pr-snoozed";
 	/** PR number. */
 	pr: number;
@@ -274,21 +288,21 @@ export interface PrSnoozedEvent extends EventBase {
 	wakeOnActivity: boolean;
 }
 
-export interface PrWaitingOnEvent extends EventBase {
+interface PrWaitingOnEvent extends EventBase {
 	type: "pr-waiting-on";
 	pr: number;
 	/** A GitHub login; the reviewer's own means "me". */
 	who: string;
 }
 
-export interface PrNoteEvent extends EventBase {
+interface PrNoteEvent extends EventBase {
 	type: "pr-note";
 	pr: number;
 	/** Empty clears the note. */
 	text: string;
 }
 
-export interface PrClearedEvent extends EventBase {
+interface PrClearedEvent extends EventBase {
 	type: "pr-cleared";
 	pr: number;
 	kind: "snooze" | "waiting";
@@ -307,7 +321,7 @@ export type InboxEvent =
  * events carry `details: { clientId }` (the store's dedupe; the fold ignores
  * it). See docs/review-data-storage.md ("Agent threads ref").
  */
-export interface AgentThreadOpenedEvent extends EventBase {
+interface AgentThreadOpenedEvent extends EventBase {
 	type: "agent-thread-opened";
 	/** Lowercase ULID. */
 	thread: string;
@@ -319,11 +333,13 @@ export interface AgentThreadOpenedEvent extends EventBase {
 	agent?: AgentIdentity;
 	/** ai only: the request the agent opened it from (its text is the first message). */
 	origin?: AgentOrigin;
+	/** ai only: its text suggests resolving the GitHub thread (MCP `open` on one). */
+	suggests?: "resolve";
 	/** human only: the comparison on screen. */
 	view?: AgentView;
 }
 
-export interface AgentMessageEvent extends EventBase {
+interface AgentMessageEvent extends EventBase {
 	type: "agent-message";
 	thread: string;
 	text: string;
@@ -349,13 +365,13 @@ export interface AgentMessageEvent extends EventBase {
 }
 
 /** The reviewer has seen the thread up to a message (a lowercase ULID). */
-export interface AgentThreadSeenEvent extends EventBase {
+interface AgentThreadSeenEvent extends EventBase {
 	type: "agent-thread-seen";
 	thread: string;
 	upTo: string;
 }
 
-export interface AgentThreadResolvedEvent extends EventBase {
+interface AgentThreadResolvedEvent extends EventBase {
 	type: "agent-thread-resolved";
 	thread: string;
 	resolved: boolean;
@@ -367,7 +383,7 @@ export interface AgentThreadResolvedEvent extends EventBase {
  * `message`, as `text` (what the box held), under the deterministic
  * `clientId` (agentCommentClientId). Human only: the agent can't post.
  */
-export interface AgentCommentPostedEvent extends EventBase {
+interface AgentCommentPostedEvent extends EventBase {
 	type: "agent-comment-posted";
 	thread: string;
 	message: string;
@@ -382,7 +398,7 @@ export interface AgentCommentPostedEvent extends EventBase {
  * The reviewer started a GitHub thread from a span conversation: it becomes
  * that GitHub thread's conversation (`github`, its node id). Human only.
  */
-export interface AgentThreadLinkedEvent extends EventBase {
+interface AgentThreadLinkedEvent extends EventBase {
 	type: "agent-thread-linked";
 	thread: string;
 	github: string;
@@ -398,6 +414,58 @@ export type AgentEvent = (
 	| AgentThreadLinkedEvent
 ) & { by: "human" | "ai" };
 
+/**
+ * The reviewer's personal glossary (CAR-335), in
+ * `refs/crb/reviews/<id>/reviewers/<reviewer>/glossary`: never pushed. A
+ * define sets an entry's whole content (new, update, or restore after a
+ * delete); synonym events are the reviewer's edits on top of it. The
+ * agent changes synonyms only through a define. A human's carry
+ * `details: { clientId }` (the store's dedupe). See
+ * docs/review-data-storage.md ("Glossary ref").
+ */
+interface GlossaryDefinedEvent extends EventBase {
+	type: "glossary-defined";
+	/** Lowercase ULID. */
+	entry: string;
+	term: string;
+	synonyms: string[];
+	definition: string;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+	/**
+	 * The reviewer's Undo of a delete (human only): brings the deleted
+	 * entry back as it was, so the fold keeps its last author (`by`).
+	 */
+	restore?: true;
+}
+
+interface GlossarySynonymAddedEvent extends EventBase {
+	type: "glossary-synonym-added";
+	entry: string;
+	synonym: string;
+}
+
+interface GlossarySynonymRemovedEvent extends EventBase {
+	type: "glossary-synonym-removed";
+	entry: string;
+	synonym: string;
+}
+
+interface GlossaryDeletedEvent extends EventBase {
+	type: "glossary-deleted";
+	entry: string;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+}
+
+/** The glossary is the reviewer's and their agent's, never automatic. */
+export type GlossaryEvent = (
+	| GlossaryDefinedEvent
+	| GlossarySynonymAddedEvent
+	| GlossarySynonymRemovedEvent
+	| GlossaryDeletedEvent
+) & { by: "human" | "ai" };
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -411,8 +479,10 @@ export type CrbEvent =
 	| ThreadMovedEvent
 	| ThreadMoveUndoneEvent
 	| ReviewClosedEvent
+	| CompactedEvent
 	| InboxEvent
-	| AgentEvent;
+	| AgentEvent
+	| GlossaryEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -427,7 +497,7 @@ const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 /** The latest moment a JS Date holds (ms): later `until`s are skipped on read. */
 const MAX_DATE_MS = 8.64e15;
 /** Longest note a reader keeps (the API's write limit is lower). */
-export const MAX_NOTE_READ = 2000;
+const MAX_NOTE_READ = 2000;
 const INBOX_TYPES: readonly string[] = [
 	"pr-snoozed",
 	"pr-waiting-on",
@@ -541,6 +611,9 @@ export function validateForWrite(e: CrbEvent): void {
 	) {
 		throw new Error(`${e.type} events must be written by a human`);
 	}
+	if (e.type === "compacted" && e.by !== "auto") {
+		throw new Error("compacted events must be written by auto (crb)");
+	}
 	if (e.type === "agent-thread-resolved" && e.by !== "human") {
 		throw new Error("agent-thread-resolved events must be written by a human");
 	}
@@ -552,6 +625,13 @@ export function validateForWrite(e: CrbEvent): void {
 	}
 	if (e.type === "agent-thread-linked" && e.by !== "human") {
 		throw new Error("agent-thread-linked events must be written by a human");
+	}
+	if (
+		(e.type === "glossary-synonym-added" ||
+			e.type === "glossary-synonym-removed") &&
+		e.by !== "human"
+	) {
+		throw new Error(`${e.type} events must be written by a human`);
 	}
 	if (parseEvent(JSON.parse(JSON.stringify(e))) === null) {
 		throw new Error(`Refusing to write an invalid ${e.type} event`);
@@ -565,6 +645,16 @@ export function serializeCommitMessage(
 ): string {
 	const line = summary.replace(/\s*[\r\n]+\s*/g, " ").trim() || "crb";
 	return `${line}\n\n${events.map((e) => `${JSON.stringify(e)}\n`).join("")}`;
+}
+
+/**
+ * Whether an event is something someone did (a mark, a start, a message):
+ * false for crb's own bookkeeping (compaction's `compacted` marker), whose
+ * `ts` is when crb wrote it. Every "last acted" or "latest activity" reads
+ * only these.
+ */
+export function isActivity(e: CrbEvent): boolean {
+	return e.type !== "compacted";
 }
 
 /**
@@ -602,7 +692,7 @@ const isSide = (value: unknown): value is DiffSide =>
 	value === "LEFT" || value === "RIGHT";
 
 /** `{ old, new }` line ranges, or null. */
-export function parseSides(
+function parseSides(
 	value: unknown,
 ): { old: LineRanges; new: LineRanges } | null {
 	if (!isObj(value)) return null;
@@ -916,6 +1006,18 @@ function parseEvent(raw: unknown): CrbEvent | null {
 				...(mergeCommit !== undefined ? { mergeCommit } : {}),
 			};
 		}
+		case "compacted": {
+			const { from, commits } = raw;
+			if (base.by !== "auto") return null;
+			if (
+				typeof from !== "string" ||
+				!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(from)
+			) {
+				return null;
+			}
+			if (!isPosInt(commits)) return null;
+			return { ...base, type: "compacted", from, commits };
+		}
 		case "pr-snoozed":
 		case "pr-waiting-on":
 		case "pr-note":
@@ -932,6 +1034,13 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			return base.by === "auto"
 				? null
 				: parseAgentEvent(raw, { ...base, by: base.by });
+		case "glossary-defined":
+		case "glossary-synonym-added":
+		case "glossary-synonym-removed":
+		case "glossary-deleted":
+			return base.by === "auto"
+				? null
+				: parseGlossaryEvent(raw, { ...base, by: base.by });
 		default:
 			return null;
 	}
@@ -1103,7 +1212,7 @@ function parseAnchor(raw: unknown): AgentAnchor | null {
 const MAX_MACHINE = 80;
 
 /** A GitHub review thread's node id as stored: 1 to 200 characters. */
-export const isGithubThreadId = (value: unknown): value is string =>
+const isGithubThreadId = (value: unknown): value is string =>
 	typeof value === "string" && value !== "" && value.length <= 200;
 
 function parseThreadAnchor(
@@ -1156,7 +1265,7 @@ const isCommit = (value: unknown): value is string =>
 
 function parseView(raw: unknown): AgentView | null {
 	if (!isObj(raw) || !isObj(raw.target) || !isObj(raw.from)) return null;
-	const { target, from, left, right } = raw;
+	const { target, from, left, right, base } = raw;
 	if (!isCommit(left) || !isCommit(right)) return null;
 	let t: AgentViewTarget;
 	if (isPatchset(target.patchset)) t = { patchset: target.patchset };
@@ -1166,7 +1275,15 @@ function parseView(raw: unknown): AgentView | null {
 	if (from.branch === true) f = { branch: true };
 	else if (isPatchset(from.patchset)) f = { patchset: from.patchset };
 	else return null;
-	return { target: t, from: f, left, right };
+	return {
+		target: t,
+		from: f,
+		left,
+		right,
+		// Optional, and it only ever turns Comment on GitHub on: a bad one is
+		// dropped, the message kept (CAR-276).
+		...(isCommit(base) ? { base } : {}),
+	};
 }
 
 /** Two lowercase ULIDs; anything else (the old `{request}` shape too) is null. */
@@ -1249,8 +1366,14 @@ function parseAgentEvent(
 			if (base.by === "ai" && !extras.agent) return null;
 			// The review conversation is opened by the reviewer, never the agent.
 			if (base.by === "ai" && anchor.subject === "review") return null;
-			const { origin, view } = raw;
-			// Fail safe: an origin is the agent's, a view the human's.
+			const { origin, view, suggests } = raw;
+			// Fail safe: an origin and a suggestion are the agent's, a view the human's.
+			if (
+				suggests !== undefined &&
+				(base.by !== "ai" || suggests !== "resolve")
+			) {
+				return null;
+			}
 			let parsedOrigin: AgentOrigin | undefined;
 			if (origin !== undefined) {
 				const o = base.by === "ai" ? parseOrigin(origin) : null;
@@ -1272,6 +1395,12 @@ function parseAgentEvent(
 				anchor,
 				text: raw.text,
 				...extras,
+				// Only a GitHub thread has something to resolve: on code the
+				// field goes (the message stays), so a span conversation
+				// later linked to a thread never inherits a suggestion.
+				...(suggests !== undefined && anchor.subject === "thread"
+					? { suggests: "resolve" as const }
+					: {}),
 			};
 		}
 		case "agent-message": {
@@ -1390,6 +1519,77 @@ function parseAgentEvent(
 			const { github } = raw;
 			if (!isGithubThreadId(github)) return null;
 			return { ...base, type: "agent-thread-linked", thread, github };
+		}
+		default:
+			return null;
+	}
+}
+
+/**
+ * A glossary event, or null. The limits the store refuses on write are
+ * checked here too (GLOSSARY_LIMITS, glossaryProblem): an event over one is
+ * dropped, never truncated.
+ */
+function parseGlossaryEvent(
+	raw: Obj,
+	base: Omit<GlossaryEvent, "type" | "entry">,
+): GlossaryEvent | null {
+	const { entry } = raw;
+	if (typeof entry !== "string" || !LOWER_ULID.test(entry)) return null;
+	switch (raw.type) {
+		case "glossary-defined": {
+			const { term, synonyms, definition } = raw;
+			const extras = parseExtras(raw);
+			if (!extras || typeof term !== "string") return null;
+			if (typeof definition !== "string") return null;
+			if (
+				!Array.isArray(synonyms) ||
+				synonyms.length > GLOSSARY_LIMITS.synonyms ||
+				!synonyms.every((s): s is string => typeof s === "string")
+			) {
+				return null;
+			}
+			if (glossaryProblem({ term, synonyms, definition })) return null;
+			// The agent's entry names its agent; a human's names none.
+			if (base.by === "ai" && !extras.agent) return null;
+			// A restore is the reviewer's Undo: never the agent's, never anything but true.
+			if (
+				raw.restore !== undefined &&
+				(raw.restore !== true || base.by !== "human")
+			)
+				return null;
+			return {
+				...base,
+				type: "glossary-defined",
+				entry,
+				term,
+				synonyms: [...synonyms],
+				definition,
+				...(base.by === "ai" && extras.agent ? { agent: extras.agent } : {}),
+				...(raw.restore === true ? { restore: true as const } : {}),
+			};
+		}
+		case "glossary-synonym-added":
+		case "glossary-synonym-removed": {
+			// Fail safe: the agent edits synonyms only through a define.
+			if (base.by !== "human") return null;
+			const { synonym } = raw;
+			if (typeof synonym !== "string") return null;
+			if (glossaryProblem({ term: synonym, synonyms: [], definition: "" })) {
+				return null;
+			}
+			return { ...base, type: raw.type, entry, synonym };
+		}
+		case "glossary-deleted": {
+			const extras = parseExtras(raw);
+			if (!extras) return null;
+			if (base.by === "ai" && !extras.agent) return null;
+			return {
+				...base,
+				type: "glossary-deleted",
+				entry,
+				...(base.by === "ai" && extras.agent ? { agent: extras.agent } : {}),
+			};
 		}
 		default:
 			return null;

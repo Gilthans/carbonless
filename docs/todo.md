@@ -79,12 +79,9 @@ Foundation for everything below.
   "who else started" from other reviewers' refs. Left out of the PR review view
   milestone, which keeps refs local. See "Sync with the remote" in
   `docs/review-data-storage.md`.
-- **Compact a review when its PR is merged:** rewrite each of the review's refs
-  to a single commit holding all its events, so git can garbage-collect the old
-  commits. Triggered when the PR is merged or closed. No event may be lost;
-  clients that see a compacted ref replace their copy instead of merging it.
-  See "Compaction" in `docs/review-data-storage.md`.
-  Also (owner, 2026-11-08): once every line of a cluster is marked, its
+- **Compact a review when its PR is merged:** built (CAR-13); see
+  "Compaction" in `docs/review-data-storage.md`. Still open (owner,
+  2026-11-08): once every line of a cluster is marked, its
   `lines-state` events compact to one whole `cluster-state`, and the
   `since-lines-state` events of a (since, path) to the last one.
 
@@ -162,7 +159,6 @@ Follow-ups from the first slice's final review (2026-11-07):
 - An agent that ignores a cancel blocks the queue: SIGTERM it after a
   grace period (11a).
 - `authorOf` never returns `pr_author` (11c).
-- GET `/api/config/agent` returns the env's values (11d).
 - An empty `claim.lock` races (13).
 - A leash value from a later version is rewritten to `open` on Save.
 - `snapshotHead` is read cache-only in `AgentOverviewRow`.
@@ -173,8 +169,9 @@ Follow-ups from the first slice's final review (2026-11-07):
   that shows what `config.json` has. A preset's `envHint` pre-fills it,
   with the path resolved where the server can find it (e.g.
   `CLAUDE_CODE_EXECUTABLE=/home/you/.local/bin/claude`). Check and Save
-  use the edited env. A `…TOKEN` value is masked when shown, since GET
-  `/api/config/agent` returning env values is follow-up 11d above.
+  use the edited env. GET `/api/config/agent` gives the values masked
+  (CAR-59, done): an unchanged value goes back as the mask, which keeps
+  the stored one.
 
 ## Future plans
 
