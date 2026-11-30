@@ -498,6 +498,155 @@ describe("alignGroups", () => {
 			groups: [{ one: "del", at: 0, from: 0, to: 5 }],
 		});
 	});
+	// CAR-354: a split that also adds an argument, made-up code.
+	it("a signature split that adds a parameter is one group to its closing line", () => {
+		const dels = ["def resize(self, image: Image) -> None:"];
+		const adds = [
+			"def resize(",
+			"    self,",
+			"    image: Image,",
+			"    quality: int = DEFAULT_QUALITY,",
+			") -> None:",
+		];
+		expect(groups(dels, adds)).toEqual({
+			pairs: [],
+			groups: [{ one: "del", at: 0, from: 0, to: 5 }],
+		});
+	});
+	it("a call split that adds an argument is one group to its closing `); err != nil {`", () => {
+		const dels = ["\tif err := save(ctx, a, b); err != nil {"];
+		const adds = [
+			"\tif err := save(",
+			"\t\tctx,",
+			"\t\ta,",
+			"\t\tb,",
+			"\t\tstore.WithRetryPolicy(defaultRetryPolicy, maxAttempts),",
+			"\t); err != nil {",
+		];
+		expect(groups(dels, adds)).toEqual({
+			pairs: [],
+			groups: [{ one: "del", at: 0, from: 0, to: 6 }],
+		});
+	});
+	it("a new argument sharing a token with the old line still ends the group at the closing line", () => {
+		const dels = ["\tif err := save(ctx, a, b); err != nil {"];
+		const adds = [
+			"\tif err := save(",
+			"\t\tctx,",
+			"\t\ta,",
+			"\t\tb,",
+			"\t\tctx.WithTimeout(defaultTimeoutForSaving, maxSaveAttempts),",
+			"\t); err != nil {",
+		];
+		expect(groups(dels, adds)).toEqual({
+			pairs: [],
+			groups: [{ one: "del", at: 0, from: 0, to: 6 }],
+		});
+	});
+	it("inner lines holding nothing of the one line stay in the group inside open brackets", () => {
+		const dels = ["def connect(self, host):"];
+		// `timeout,` finds nothing `self,` and `host,` left (the one comma
+		// is taken); `*extra` shares no token at all.
+		for (const extra of [
+			["    timeout,"],
+			["    *extra"],
+			["    timeout,", "    *extra"],
+		]) {
+			const adds = ["def connect(", "    self,", "    host,", ...extra, "):"];
+			expect(groups(dels, adds), extra.join(" ")).toEqual({
+				pairs: [],
+				groups: [{ one: "del", at: 0, from: 0, to: adds.length }],
+			});
+		}
+	});
+	it("a join that drops a clause starts at the statement's first line", () => {
+		const dels = [
+			"    var shipsFree =",
+			"        (",
+			"            order.tier == Tier.Gold &&",
+			'            order.region == "domestic"',
+			"        ) ||",
+			"        (",
+			"            hasCoupon &&",
+			"            qualifiesFor(order)",
+			"        );",
+		];
+		const adds = ["    var shipsFree = hasCoupon && qualifiesFor(order);"];
+		expect(groups(dels, adds)).toEqual({
+			pairs: [],
+			groups: [{ one: "add", at: 0, from: 0, to: 9 }],
+		});
+	});
+	it("an unrelated statement between two lines sharing words with a removed line is no part of a group", () => {
+		// Ends anchored, but nothing is left open before `audit(order);`.
+		const dels = ["total = price + tax"];
+		const adds = ["total = price", "audit(order)", "total += tax"];
+		for (const pairs of [alignCluster(dels, adds), []]) {
+			expect(alignGroups(dels, adds, pairs, [0], one(3)).groups).toEqual([]);
+		}
+	});
+	it("a run at another start never borrows the weight of the split before it", () => {
+		// The split is adds 0-1; a later statement holds more of the removed
+		// line's words but scores low: it wins only on its own weight.
+		const dels = ["total = compute(alpha, beta, gamma)"];
+		for (const adds of [
+			[
+				"total = compute(alpha,",
+				"    beta)",
+				"print(total)",
+				"total = compute(",
+				"    alpha, w1, w2, w3, w4,",
+				"    beta, w5, w6, w7,",
+				"    gamma)",
+			],
+			[
+				"total = compute(alpha,",
+				"    beta)",
+				"assert(",
+				"    total, compute, w1, w2, w3, w4,",
+				"    alpha, beta, gamma, w5, w6, w7)",
+			],
+		]) {
+			expect(groups(dels, adds).groups, adds[2]).toEqual([
+				{ one: "del", at: 0, from: 0, to: 2 },
+			]);
+		}
+	});
+	it("a split doesn't take the next statement at its first line's indentation", () => {
+		for (const [dels, adds] of [
+			[
+				["def area(self): return self.width * self.height"],
+				["def area(self):", "    return self.width", "self.cache = None"],
+			],
+			[
+				["if user.active: notify(user, message)"],
+				["if user.active:", "    notify(user)", "audit.record(message)"],
+			],
+			[
+				["def area(self): return self.width * self.height"],
+				[
+					"def area(self):",
+					"    return self.width",
+					"(self.cache, self.hits) = (self.height, 0)",
+				],
+			],
+			[
+				["if (ready) start(app, config);"],
+				["if (ready)", "  start(app);", "(config.hooks || []).forEach(run);"],
+			],
+		] as [string[], string[]][]) {
+			for (const pairs of [alignCluster(dels, adds), []]) {
+				expect(
+					alignGroups(dels, adds, pairs, [0], one(3)).groups,
+					adds[2],
+				).toEqual([{ one: "del", at: 0, from: 0, to: 2 }]);
+			}
+		}
+	});
+	it("an inner line closing a bracket of another kind is no part of the run", () => {
+		// `}` doesn't close the run's `(`: it ends the code around it.
+		expect(groups(["fn(a, b)"], ["  fn(a,", "  }", "  b)"]).groups).toEqual([]);
+	});
 	it("near miss: a list item added (step 2's case 1) is no group", () => {
 		// `'beta'` → `'beta',` + `'gamma'`: the joined text scores 0.67, but
 		// `'gamma'` holds nothing `'beta',` left of the old line.
@@ -632,6 +781,21 @@ describe("alignGroups", () => {
 			alignGroups(dels, split, [], [0], one(5), { left: -1 }).groups,
 		).toEqual([]);
 	});
+	it("with a budget, counts a run's inner lines that share no token (CAR-354)", () => {
+		const dels = ["def connect(self, host):"];
+		const adds = ["def connect(", "    self,", "    host,", "    *extra", "):"];
+		// 8 tokens (1 word step) against the windows from added lines 0-2,
+		// each on to `):` past `*extra` (in an open bracket, or after a
+		// line ending in a comma): 3+2+2+2+2, 2+2+2+2 and 2+2+2 tokens.
+		const cost = 11 + 8 + 6;
+		const fit = { left: cost };
+		expect(alignGroups(dels, adds, [], [0], one(5), fit).groups).toEqual([
+			{ one: "del", at: 0, from: 0, to: 5 },
+		]);
+		expect(fit.left).toBe(0);
+		const short = { left: cost - 1 };
+		expect(alignGroups(dels, adds, [], [0], one(5), short).groups).toEqual([]);
+	});
 
 	// Properties over random stretches of a small vocabulary.
 	const vocab = fc.constantFrom("a", "b", "c", "d", "(", ")", ",", "=", " ");
@@ -711,10 +875,23 @@ describe("alignGroups", () => {
 						lineSimilarity(oneText, lines.join("\n")),
 					).toBeGreaterThanOrEqual(PAIR_MIN_SIMILARITY);
 					expect(joinedLength(lines)).toBeLessThan(WORD_DIFF_MAX);
-					// Every line holds part of it, in order, from what is left.
+					// Its first and last lines hold part of it, in order, from what
+					// is left; a line between that holds none (CAR-354) is inside
+					// the run (a bracket open before it, or the line before ending
+					// open, closing none the run didn't open), and there are no
+					// more of those than lines holding part.
 					const left = new Map<string, number>();
 					for (const t of words(oneText)) left.set(t, (left.get(t) ?? 0) + 1);
-					for (const l of lines) {
+					const depth = (l: string) =>
+						["()", "[]", "{}"].map(
+							([o, c]) =>
+								[...l].filter((x) => x === o).length -
+								[...l].filter((x) => x === c).length,
+						);
+					let open = [0, 0, 0];
+					let holding = 0;
+					let inner = 0;
+					lines.forEach((l, k) => {
 						let took = 0;
 						for (const t of words(l)) {
 							const c = left.get(t) ?? 0;
@@ -723,8 +900,21 @@ describe("alignGroups", () => {
 								took++;
 							}
 						}
-						expect(took).toBeGreaterThan(0);
-					}
+						if (k === 0 || k === lines.length - 1)
+							expect(took).toBeGreaterThan(0);
+						if (took > 0) holding++;
+						else {
+							inner++;
+							const before = lines[k - 1] as string;
+							const after = depth(l).map((d, i) => (open[i] as number) + d);
+							expect(
+								open.some((d) => d > 0) || /[([{,=+\-|&\\]\s*$/u.test(before),
+							).toBe(true);
+							expect(Math.min(...after)).toBeGreaterThanOrEqual(0);
+						}
+						open = depth(l).map((d, i) => (open[i] as number) + d);
+					});
+					expect(inner).toBeLessThanOrEqual(holding);
 				}
 			}),
 			{ numRuns: 500 },

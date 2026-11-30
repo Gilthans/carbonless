@@ -11,13 +11,17 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HomeRow } from "../../shared/home";
 import { newQueryClient } from "../queryClient";
 import { HomePage } from "./HomePage";
 import { HOME_STORAGE_KEY, persistHome } from "./homePersist";
+import { Section } from "./Section";
 import {
 	ago,
+	attention,
 	fakeApi,
 	held,
+	holder,
 	inOrder,
 	person,
 	renderWithQuery,
@@ -56,11 +60,12 @@ const section = (name: string) =>
 	screen.getByRole("region", { name: new RegExp(`^${name}`) });
 
 describe("HomePage", () => {
-	it("shows the five sections in order with their labels", async () => {
+	it("shows the six sections in order with their labels", async () => {
 		fakeApi(view({ mine: [row()] }));
 		renderWithQuery(<HomePage />);
 		const headings = await screen.findAllByRole("heading", { level: 2 });
 		expect(headings.map((h) => h.textContent?.replace(/\d+$/, ""))).toEqual([
+			"Your turn",
 			"Mine",
 			"Reviewing",
 			"Up for grabs",
@@ -108,20 +113,15 @@ describe("HomePage", () => {
 							snooze: { until, wakeOnActivity: false, at: ago(10) },
 						},
 					}),
-					row({
-						number: 4,
-						title: "Waiting one",
-						hidden: "waiting",
-						annotations: { waiting: { who: "noa", at: ago(10) } },
-						people: { noa: person("noa") },
-					}),
 				]),
 				reviewing: [
 					row({
 						number: 5,
-						title: "Waits alone",
-						hidden: "waiting",
-						annotations: { waiting: { who: "noa", at: ago(10) } },
+						title: "Snoozed alone",
+						hidden: "snoozed",
+						annotations: {
+							snooze: { until, wakeOnActivity: false, at: ago(10) },
+						},
 					}),
 				],
 			}),
@@ -131,18 +131,15 @@ describe("HomePage", () => {
 		const mine = section("Mine");
 		expect(within(mine).getByRole("heading")).toHaveTextContent("1");
 		expect(screen.queryByText("Snoozed one")).toBeNull();
-		const foot = within(mine).getByRole("button", {
-			name: "2 snoozed · 1 waiting",
-		});
+		const foot = within(mine).getByRole("button", { name: "2 snoozed" });
 		expect(foot).toHaveAttribute("aria-expanded", "false");
-		// Only the parts that aren't zero.
-		within(section("Reviewing")).getByRole("button", { name: "1 waiting" });
+		within(section("Reviewing")).getByRole("button", { name: "1 snoozed" });
 
 		await userEvent.click(foot);
 		expect(foot).toHaveAttribute("aria-expanded", "true");
 		const hidden = within(mine).getAllByTestId("home-row-hidden");
-		expect(hidden).toHaveLength(3);
-		const [s1, s2, w1] = hidden as [HTMLElement, HTMLElement, HTMLElement];
+		expect(hidden).toHaveLength(2);
+		const [s1, s2] = hidden as [HTMLElement, HTMLElement];
 		expect(
 			within(s1).getByRole("img", {
 				name: /^Snoozed until .*, or sooner on activity$/,
@@ -152,9 +149,6 @@ describe("HomePage", () => {
 			within(s2).getByRole("img", {
 				name: /^Snoozed until \d{4}(?!.*activity)/,
 			}),
-		).toBeInTheDocument();
-		expect(
-			within(w1).getByRole("img", { name: "Waiting on noa" }),
 		).toBeInTheDocument();
 		for (const h of hidden) {
 			within(h).getByRole("button", { name: "Wake up" });
@@ -173,7 +167,7 @@ describe("HomePage", () => {
 						checks: "passing",
 						decision: "changes-requested",
 						unresolvedThreads: 2,
-						turn: { kind: "people", logins: ["dan", "noa"] },
+						attention: attention([holder("noa"), holder("dan")]),
 						people: { dan: person("dan"), noa: person("noa") },
 					}),
 				],
@@ -198,7 +192,15 @@ describe("HomePage", () => {
 		]) {
 			expect(within(r).getByRole("img", { name })).toBeInTheDocument();
 		}
-		const turn = within(r).getByRole("img", { name: "Turn: you, noa" });
+		const turn = within(r).getByTestId("holders");
+		expect(
+			within(turn)
+				.getAllByRole("img")
+				.map((i) => i.getAttribute("aria-label")),
+		).toEqual([
+			"dan: review requested by tomer",
+			"noa: review requested by tomer",
+		]);
 		expect(within(turn).getByTestId("avatar-dan")).toHaveAttribute(
 			"data-me",
 			"true",
@@ -255,7 +257,7 @@ describe("HomePage", () => {
 				reviewing: [
 					row({
 						number: 3,
-						turn: { kind: "people", logins: ["noa"] },
+						attention: attention([holder("noa")]),
 						reviews: [
 							{
 								id: "R1",
@@ -299,12 +301,16 @@ describe("HomePage", () => {
 		}
 	});
 
-	it("leaves the author out on Mine, and says 'no reviewer' for an untaken PR", async () => {
+	it("leaves the author out on Mine; an untaken PR shows its author holding the turn", async () => {
 		fakeApi(
 			view({
 				mine: [row({ title: "Mine", author: person("dan") })],
 				grabs: [
-					row({ number: 2, title: "Free", turn: { kind: "no-reviewer" } }),
+					row({
+						number: 2,
+						title: "Free",
+						attention: attention([holder("tomer", "request-review", "", null)]),
+					}),
 				],
 			}),
 		);
@@ -314,7 +320,9 @@ describe("HomePage", () => {
 			within(section("Mine")).queryByRole("img", { name: /^Author/ }),
 		).toBeNull();
 		expect(
-			within(section("Up for grabs")).getByText("no reviewer"),
+			within(section("Up for grabs")).getByRole("img", {
+				name: "tomer: request review",
+			}),
 		).toBeInTheDocument();
 	});
 
@@ -525,7 +533,12 @@ describe("HomePage", () => {
 			checks: "running",
 			decision: "changes-requested",
 			unresolvedThreads: 12,
-			turn: { kind: "people", logins: ["dan", "noa", "ido"] },
+			attention: attention([
+				holder("dan"),
+				holder("noa"),
+				holder("ido"),
+				holder("someone-with-a-long-login"),
+			]),
 			people: { dan: person("dan"), noa: person("noa"), ido: person("ido") },
 			reviews: [
 				{
@@ -586,7 +599,7 @@ describe("HomePage", () => {
 			...Array.from({ length: 22 }, (_, i) =>
 				row({ number: i + 1, title: `PR ${i + 1}` }),
 			),
-			row({ number: 99, title: "Away", hidden: "waiting" }),
+			row({ number: 99, title: "Away", hidden: "snoozed" }),
 		]);
 		fakeApi(view({ other: rows }));
 		renderWithQuery(<HomePage />);
@@ -595,7 +608,7 @@ describe("HomePage", () => {
 		expect(within(other).getByRole("heading")).toHaveTextContent("22");
 		within(other).getByRole("button", { name: "show 2 more" });
 		await userEvent.click(
-			within(other).getByRole("button", { name: "1 waiting" }),
+			within(other).getByRole("button", { name: "1 snoozed" }),
 		);
 		expect(within(other).getAllByTestId("home-row")).toHaveLength(20);
 		within(other).getByText("Away");
@@ -629,10 +642,9 @@ describe("HomePage", () => {
 		expect(await shownTooltip()).toHaveTextContent(/^Snoozed until \d{4}/);
 	});
 
-	it("says 'no reviewer' in muted, and the logo link has a Home tooltip", async () => {
-		fakeApi(view({ grabs: [row({ turn: { kind: "no-reviewer" } })] }));
+	it("the logo link has a Home tooltip", async () => {
+		fakeApi(view({ grabs: [row()] }));
 		renderWithQuery(<HomePage />);
-		expect(await screen.findByText("no reviewer")).toHaveClass("text-muted");
 		const logo = screen.getByRole("link", { name: "Home" });
 		await userEvent.hover(logo);
 		expect(await shownTooltip()).toHaveTextContent("Home");
@@ -679,28 +691,222 @@ describe("HomePage", () => {
 		within(p).getByRole("img", { name: "New commits since your review" });
 	});
 
-	it("the viewer's own PR with no reviewer is their turn, to request one", async () => {
+	it("Your turn lists the viewer's rows first with their role icon", async () => {
 		fakeApi(
 			view({
-				mine: [
+				turn: inOrder([
 					row({
+						number: 1,
+						title: "My own",
 						author: person("dan"),
-						turn: { kind: "people", logins: ["dan"], label: "request" },
+						attention: attention([holder("dan", "changes-requested", "noa")], {
+							author: "dan",
+						}),
+					}),
+					row({
+						number: 2,
+						title: "Asked of me",
+						attention: attention([holder("dan")]),
+					}),
+				]),
+				mine: [row({ number: 3, title: "Later", author: person("dan") })],
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		await screen.findByText("My own");
+		const regions = screen.getAllByRole("region");
+		expect(regions[0]).toHaveAccessibleName(/^Your turn/);
+		const turn = section("Your turn");
+		expect(within(turn).getByRole("heading")).toHaveTextContent("2");
+		const [own, asked] = within(turn).getAllByTestId("home-row") as [
+			HTMLElement,
+			HTMLElement,
+		];
+		const role = within(own).getByTestId("row-role");
+		expect(role).toHaveAccessibleName("Your PR");
+		// Focusable: a tap opens its tooltip too.
+		expect(role).toHaveAttribute("tabindex", "0");
+		await userEvent.hover(role);
+		expect(await shownTooltip()).toHaveTextContent("Your PR");
+		expect(within(asked).getByTestId("row-role")).toHaveAccessibleName(
+			"Reviewing",
+		);
+		// Their own PR leaves the author out here too.
+		expect(within(own).queryByRole("img", { name: /^Author/ })).toBeNull();
+		within(asked).getByRole("img", { name: "Author: tomer" });
+		// Other sections' rows carry no role icon.
+		expect(within(section("Mine")).queryByTestId("row-role")).toBeNull();
+	});
+
+	it("a row's holders show where the Turn cell was", async () => {
+		fakeApi(
+			view({
+				reviewing: [
+					row({
+						title: "Busy",
+						attention: attention([
+							holder("noa", "rerequested", "tomer", 2 * 24 * 60),
+							holder("dan"),
+							holder("acme/backend", "pending", "", null, true),
+							holder("ido"),
+							holder("eve"),
+						]),
+						people: { noa: person("noa"), dan: person("dan") },
 					}),
 				],
 			}),
 		);
 		renderWithQuery(<HomePage />);
-		const turn = await screen.findByRole("img", {
-			name: "No reviewer: request one",
+		await screen.findByText("Busy");
+		const cell = screen
+			.getByTestId("home-row")
+			.querySelector('[data-col="turn"]') as HTMLElement;
+		const avatars = within(cell).getByTestId("holders");
+		// The viewer first and ringed; three, then +N.
+		expect(
+			within(avatars)
+				.getAllByRole("img")
+				.map((i) => i.getAttribute("aria-label")),
+		).toEqual([
+			"dan: review requested by tomer",
+			"noa: review re-requested by tomer",
+			"acme/backend: review requested",
+			"2 more: ido: review requested by tomer, eve: review requested by tomer",
+		]);
+		expect(within(avatars).getByText("+2")).toBeInTheDocument();
+		const noa = within(avatars).getByRole("img", {
+			name: "noa: review re-requested by tomer",
 		});
-		expect(within(turn).getByTestId("avatar-dan")).toHaveAttribute(
-			"data-me",
-			"true",
+		await userEvent.hover(noa);
+		expect(await shownTooltip()).toHaveTextContent(
+			/^noa · review re-requested by tomer · 2 days ago/,
 		);
-		expect(turn).toHaveTextContent("you");
-		await userEvent.hover(turn);
-		expect(await shownTooltip()).toHaveTextContent("No reviewer: request one");
+	});
+
+	it("an open row whose set came empty still names its author, never nobody", async () => {
+		fakeApi(
+			view({
+				other: [
+					row({ title: "Odd", attention: attention([]) }),
+					row({
+						number: 2,
+						title: "Gone",
+						state: "MERGED",
+						attention: attention([], { state: "MERGED" }),
+					}),
+				],
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Odd");
+		const rowNamed = (title: string) =>
+			screen
+				.getAllByTestId("home-row")
+				.find((r) => r.textContent?.includes(title)) as HTMLElement;
+		const odd = rowNamed("Odd");
+		const gone = rowNamed("Gone");
+		within(odd).getByRole("img", { name: "tomer: nobody else" });
+		expect(within(gone).queryByTestId("holders")).toBeNull();
+	});
+
+	it("a login or reason from GitHub reaches the page as text, never as HTML", async () => {
+		const evil = '<img src=x onerror="alert(1)">';
+		fakeApi(
+			view({
+				reviewing: [
+					row({
+						title: "Evil",
+						attention: attention([holder(evil, "commented", evil)]),
+					}),
+				],
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Evil");
+		const holderImg = screen.getByRole("img", {
+			name: `${evil}: ${evil} commented`,
+		});
+		await userEvent.hover(holderImg);
+		const tip = await shownTooltip();
+		expect(tip).toHaveTextContent(`${evil} · ${evil} commented`);
+		expect(document.querySelector('img[src="x"]')).toBeNull();
+		expect(document.querySelector("[onerror]")).toBeNull();
+	});
+
+	it("while a repo loads, its rows' holder slots show a spinner, not an empty set", async () => {
+		// An answer from before the set (a server not yet updated), shown
+		// while the repo is read again: its holders aren't known yet.
+		const old = row({ title: "Old shape" }) as Partial<HomeRow>;
+		delete old.attention;
+		const first = view({ reviewing: [old as HomeRow] });
+		const api = fakeApi(first);
+		const { client } = renderWithQuery(<HomePage />);
+		await screen.findByText("Old shape");
+		const slot = screen.getByTestId("holders-loading");
+		expect(slot.parentElement).toHaveAttribute("aria-busy", "true");
+		expect(slot).toHaveAccessibleName("Loading turn");
+		expect(screen.queryByTestId("holders")).toBeNull();
+		// The read again, held: still a spinner.
+		const gate = held();
+		const base = api.fetch.getMockImplementation();
+		if (!base) throw new Error("no fetch");
+		let asked = 0;
+		api.fetch.mockImplementation(async (input: string, init) => {
+			if (input.startsWith("/api/home/repos/acme/api")) {
+				asked++;
+				await gate.gate;
+			}
+			return base(input, init);
+		});
+		api.state.home = view({
+			reviewing: [
+				row({ title: "Old shape", attention: attention([holder("noa")]) }),
+			],
+		});
+		void client.invalidateQueries({ queryKey: ["home", "repo"] });
+		await waitFor(() => expect(asked).toBeGreaterThan(0));
+		expect(screen.getByTestId("holders-loading")).toBeInTheDocument();
+		expect(screen.queryByTestId("holders")).toBeNull();
+		gate.release();
+		expect(
+			await screen.findByRole("img", {
+				name: "noa: review requested by tomer",
+			}),
+		).toBeInTheDocument();
+		expect(screen.queryByTestId("holders-loading")).toBeNull();
+	});
+
+	it("a snoozed row in Your turn folds and the section's footer counts it", async () => {
+		const until = new Date(Date.now() + 86_400_000).toISOString();
+		fakeApi(
+			view({
+				turn: inOrder([
+					row({
+						number: 1,
+						title: "Now",
+						attention: attention([holder("dan")]),
+					}),
+					row({
+						number: 2,
+						title: "Later",
+						hidden: "snoozed",
+						attention: attention([holder("dan")]),
+						annotations: {
+							snooze: { until, wakeOnActivity: true, at: ago(5) },
+						},
+					}),
+				]),
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Now");
+		const turn = section("Your turn");
+		expect(within(turn).getByRole("heading")).toHaveTextContent("1");
+		expect(within(turn).queryByText("Later")).toBeNull();
+		await userEvent.click(
+			within(turn).getByRole("button", { name: "1 snoozed" }),
+		);
+		within(turn).getByText("Later");
 	});
 
 	it("back on Home, the last visit's rows show at once while they're read again; the answer replaces them in place", async () => {
@@ -801,5 +1007,29 @@ describe("HomePage", () => {
 		expect(within(mine).queryByTestId("section-none")).toBeNull();
 		act(() => gate.release());
 		await screen.findByText("Only");
+	});
+});
+
+describe("Your turn while loading", () => {
+	it("keeps the room of its none, so an empty answer moves nothing below it", () => {
+		const { rerender } = render(
+			<Section section={{ id: "turn", rows: [] }} viewer="dan" loading />,
+		);
+		const region = screen.getByRole("region", { name: /^Your turn/ });
+		// A spinner for the count, never 0; a bar in none's place, never none.
+		within(region).getByRole("img", { name: "Loading" });
+		expect(within(region).queryByTestId("section-none")).toBeNull();
+		const bar = within(region).getByTestId("row-skeleton");
+		// The same text box as none: the same height, whatever it renders.
+		expect(bar).toHaveClass("px-1", "text-xs", "italic");
+		expect(bar.querySelector(".invisible")).toHaveTextContent("none");
+		expect(within(region).queryByRole("list")).toBeNull();
+		rerender(<Section section={{ id: "turn", rows: [] }} viewer="dan" />);
+		expect(within(region).getByTestId("section-none")).toHaveClass(
+			"px-1",
+			"text-xs",
+			"italic",
+		);
+		expect(within(region).queryByTestId("row-skeleton")).toBeNull();
 	});
 });

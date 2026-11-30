@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page, Route } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
 	fileSection,
@@ -1970,4 +1971,76 @@ test("the since view: an image file only the compared push changed shows its tex
 	await shownAs(section, "text");
 	await expect(section.getByTestId("view-bar")).toHaveCount(0);
 	await expect(section.getByRole("group", { name: "View" })).toHaveCount(0);
+});
+
+test("the since view: a thread on a line only the compared push had, in a .md file put back to base since, shows under its block in Rendered as on its row in Text (CAR-269, CAR-256)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GUIDE = "docs/guide.md";
+	const guide = (edited: boolean) =>
+		`# Guide\n\nStep one${edited ? ", edited" : ""}.\n\nStep two.\n`;
+	const p = await pr({
+		base: { [GUIDE]: guide(false), [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: { [GUIDE]: guide(true), [NOTES]: "Notes, changed.\n" },
+			},
+		],
+	});
+	// A comment on PS1's edited line (its line 3), outdated once it's gone.
+	const ps1Head = p.head();
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread(
+				{
+					path: GUIDE,
+					line: null,
+					originalLine: 3,
+					diffSide: "RIGHT",
+					isOutdated: true,
+				},
+				[
+					threadComment({
+						login: "rev1",
+						text: "Why edit step one?",
+						commit: ps1Head,
+					}),
+				],
+			),
+		];
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sincePs1(page, p, [GUIDE, NOTES], {
+		message: "put it back",
+		files: { [GUIDE]: guide(false), [NOTES]: "Notes, again.\n" },
+	});
+	const section = fileSection(page, GUIDE);
+	await expect(section).toHaveAttribute("data-gone-file", GUIDE, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	// Under the struck block: its bubble opens the thread.
+	const struck = block(section, "Step one, edited");
+	await struck.getByRole("button", { name: /^1 comment/ }).click(GIT_WAIT);
+	await expect(
+		struck
+			.getByTestId("files-thread")
+			.filter({ hasText: "Why edit step one?" }),
+	).toBeVisible();
+	// Text: on its removed row, as before.
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	await expect(
+		section.locator(
+			'tr[data-testid="diff-line"][data-kind="del"][data-old-no="3"]',
+		),
+	).toHaveAttribute("data-commented", "", GIT_WAIT);
 });

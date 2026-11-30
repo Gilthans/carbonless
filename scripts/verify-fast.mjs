@@ -64,6 +64,11 @@ const E2E_MAP = [
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// Selecting text in the Rendered view (CAR-356).
+	[
+		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
+		["rendered-selection"],
+	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
 	// stays unmapped: every page.

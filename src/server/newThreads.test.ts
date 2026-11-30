@@ -12,7 +12,9 @@ import {
 } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
+import type { AttentionKind } from "../shared/attention";
 import { type NewThreadRequest, SAME_AS_BASE } from "../shared/types";
+import { type KeepDeps, keepsSettled, keepWaits } from "./attention/handoff";
 import { GhError, WriteRefusedError } from "./errors";
 import { postThread } from "./gh";
 import { newThreadProblem, placeOf, postedBody } from "./newThreads";
@@ -47,11 +49,19 @@ describe("new threads", () => {
 	let session: Session;
 	let ids = 0;
 
-	const scenario = (over: Partial<Scenario> = {}, reviews: unknown[] = []) =>
+	const scenario = (
+		over: Partial<Scenario> = {},
+		reviews: unknown[] = [],
+		view: Record<string, unknown> = {},
+	) =>
 		pr.scenario({
 			prs: {
 				12: {
-					view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						...view,
+					}),
 					graphql: {
 						reviewThreads: [
 							reviewThread({ path: "a.txt", line: 26 }, [
@@ -131,6 +141,60 @@ describe("new threads", () => {
 		// Never GraphQL's, which would put the comment into a pending review.
 		expect(pr.ghLog()).not.toContain("addPullRequestReviewThread");
 		await pr.cleanup();
+	});
+
+	describe("keeping a commenting reviewer's request (CAR-47)", () => {
+		const asked = {
+			reviewRequests: [{ __typename: "User", login: "Octo_Cat" }],
+		};
+		const requestWrites = () =>
+			(
+				JSON.parse(
+					readFileSync(process.env.CRB_FAKE_GH ?? "", "utf8"),
+				) as Scenario
+			).requestWrites;
+		const home = (kind: AttentionKind): KeepDeps => ({
+			knownAttention: () => ({
+				holders: [{ login: "Octo_Cat", kind, reason: "", since: null }],
+				author: "octo-author",
+				reviewers: [],
+				state: "OPEN",
+				draft: false,
+			}),
+			refreshPr: async () => {},
+		});
+		const realKeepSleep = keepWaits.sleep;
+		beforeEach(() => {
+			keepWaits.sleep = async () => {};
+		});
+		afterEach(async () => {
+			await keepsSettled();
+			keepWaits.sleep = realKeepSleep;
+		});
+
+		it("a holder's new thread re-requests their review once GitHub drops it", async () => {
+			scenario({ dropRequestOnComment: 1 }, [], asked);
+			await session.startThread(request(), home("requested"));
+			await keepsSettled();
+			expect(requestWrites()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["Octo_Cat"],
+					team_reviewers: [],
+				},
+			]);
+		});
+
+		it("a new thread by someone not holding as a reviewer writes nothing", async () => {
+			scenario({}, [], asked);
+			await session.startThread(request(), home("commented"));
+			await keepsSettled();
+			expect(requestWrites()).toBeUndefined();
+			expect(pr.ghLog().split("\n")).not.toContain(
+				"api repos/acme/widget/pulls/12",
+			);
+		});
 	});
 
 	it("a span on one line: REST line + side only, the marker on the body, and the thread GitHub reads back carries the span", async () => {

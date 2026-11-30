@@ -28,22 +28,26 @@ describe("glossaryAvailable", () => {
 		);
 	});
 
-	it("in the Rendered view of a Markdown file, says to switch to Text", () => {
-		// A block's span there: lines, no columns, no selected text.
+	it("in the Rendered view of a Markdown file, takes the selected text over a block's lines (CAR-356)", () => {
+		// A selection's span there: its blocks' lines, no columns.
 		const block = line({
 			startLine: 2,
-			startCol: undefined,
-			endCol: undefined,
+			line: 6,
+			startCol: null,
+			endCol: null,
 		});
-		expect(glossaryAvailable(block, { writes: "on", rendered: true })).toBe(
-			"Switch to Text to add a term",
+		const on = { writes: "on", rendered: true } as const;
+		expect(glossaryAvailable(block, { ...on, text: "Role" })).toBe(true);
+		// The text's own rules stay: a word or a name, on one line.
+		expect(glossaryAvailable(block, on)).toBe("Select a word or name");
+		expect(glossaryAvailable(block, { ...on, text: "a\nb" })).toBe(
+			"Select one line",
 		);
-		// Even with text: the span isn't the text's.
-		expect(
-			glossaryAvailable(line(), { writes: "on", text: "Role", rendered: true }),
-		).toBe("Switch to Text to add a term");
+		expect(glossaryAvailable(block, { ...on, text: "x".repeat(500) })).toMatch(
+			/^Select at most/,
+		);
 		// Off for the review: that reason first.
-		expect(glossaryAvailable(block, { writes: "viewer", rendered: true })).toBe(
+		expect(glossaryAvailable(block, { ...on, writes: "viewer" })).toBe(
 			"Glossary is off when viewing as someone else",
 		);
 	});

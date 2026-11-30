@@ -406,16 +406,19 @@ async function expectInView(page: Page) {
 }
 
 /**
- * Text selected by touch in the last line of the last file, the page
- * scrolled to its end: the bar still goes below it, the handle's room
- * under the line (the page moves up once to make it).
+ * Text selected by touch in the last line of the last file, that line at
+ * the screen's bottom: the bar still goes below it, the handle's room
+ * under the line (the page moves up once, by whole pixels, to make it).
  */
 async function lastLine(page: Page, url: string, name: string) {
 	const section = await openFile(page, url, GREET);
-	// src/greet.ts comes last; new line 15 is its last row shown.
-	await page.evaluate(() =>
-		window.scrollTo(0, document.documentElement.scrollHeight),
+	// src/greet.ts comes last; new line 15 is its last row shown, at the
+	// screen's bottom edge: no room under it (the Files end card below it
+	// is out of sight).
+	await row(section, "RIGHT", 15).evaluate((el) =>
+		el.scrollIntoView({ block: "end" }),
 	);
+	const before = await page.evaluate(() => window.scrollY);
 	await selectText(page, GREET, 15, 0, 4);
 	await expect(bar(page)).toBeVisible();
 	const sel = async () =>
@@ -435,6 +438,8 @@ async function lastLine(page: Page, url: string, name: string) {
 		2 * (line?.height ?? 20) + 8,
 	);
 	await expectInView(page);
+	// No room under it: the page moved up once to make it.
+	expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(before);
 	await shot(page, name, true);
 }
 

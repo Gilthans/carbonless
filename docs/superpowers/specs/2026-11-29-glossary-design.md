@@ -126,12 +126,10 @@ only the blocks it touches. The card opens through the same delegated
 listener as in the code; a term inside a link opens it on hover only (the
 click is the link's).
 
-The Glossary action is **not offered in the rendered Markdown view in v1**:
-Markdown selections are block-level spans without columns, and
-`SelectionAction.start(span)` never receives the selected text. Its reason
-there is "Switch to Text to add a term" (`SelectionContext.rendered`); the
-Rendered view has no selection bar yet, so nothing shows it today. A
-follow-up ticket passes the selected rendered text to actions.
+In the Rendered view, selected text offers the same bar (CAR-356,
+`2026-11-30-rendered-selection-design.md`): its span is the blocks' lines,
+without columns, and the Glossary takes the selected text (one line, a word
+or a name) as the Text view does.
 - **Desktop:** hovering a term for ~300 ms (the shared `Tooltip` delay) opens
   its **card** next to it; moving into the card keeps it open; clicking the
   term pins it open until Escape or a click elsewhere. Focusable terms are not

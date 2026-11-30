@@ -26,6 +26,8 @@ import {
 } from "../../shared/pieces";
 import type {
 	ClusterView,
+	DiffLine,
+	FileHunks,
 	FileView,
 	SinceMark,
 	StateChange,
@@ -42,6 +44,7 @@ import {
 } from "../agent/pendingThread";
 import {
 	agentWaiting,
+	earlierAgentPending,
 	shownAgentPlaceables,
 	useAgentPlacing,
 } from "../agent/placeable";
@@ -121,7 +124,10 @@ import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
 import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
 import { useFocusAmong } from "./threadFocus";
 import {
+	type FilePlacement,
 	fileThreads,
+	type Placeable,
+	type Placements,
 	placeThreads,
 	sinceEarlier,
 	sinceLeft,
@@ -1024,27 +1030,18 @@ export function FileDiff(props: {
 		file.submodule ||
 		(linesHidden && (!markdown || documentFailed));
 	const filePlacement = props.threads
-		? placeThreads({
+		? placeOnView({
 				threads: props.threads.threads,
 				path: file.path,
 				snapshotHead: props.threads.snapshotHead,
-				hunks: placedHunks,
-				loadedContext: placedContext,
-				noLines: placedNoLines,
 				placements: props.threads.placements,
-				// The since view: as its DiffBody places them (LEFT through
-				// the full diff), so the header holds what no row can.
-				...(props.since === undefined
-					? {}
-					: {
-							sinceLeft: sinceLeft(file.clusters, placedHunks?.hunks),
-							...(earlierHead === undefined
-								? {}
-								: {
-										sinceEarlier: sinceEarlier(earlierHead, placedHunks?.hunks),
-										earlierPending: props.threads.earlierPending,
-									}),
-						}),
+				hunks: placedHunks,
+				context: placedContext,
+				noLines: placedNoLines,
+				since: props.since,
+				clusters: file.clusters,
+				earlierHead,
+				earlierPending: props.threads.earlierPending,
 			})
 		: null;
 	const header = filePlacement?.header ?? [];
@@ -1145,6 +1142,16 @@ export function FileDiff(props: {
 	// failed) and asked on an earlier head in the lead row, outdated.
 	// One the tracer put outside the comparison is listed after the files
 	// (AgentNotInComparison), never here.
+	const agentEarlier = useMemo(
+		() =>
+			earlierAgentPending(
+				agentAll ?? [],
+				snapshotHead,
+				agentPlacing,
+				earlierHead,
+			),
+		[agentAll, snapshotHead, agentPlacing, earlierHead],
+	);
 	const agentMineP = agentPlaceables.filter(
 		(p) =>
 			p.path === file.path && agentPlacements?.get(p.id)?.kind !== "outside",
@@ -1154,25 +1161,21 @@ export function FileDiff(props: {
 		? agentMineP.filter((p) => p.commit !== snapshotHead).map((p) => p.thread)
 		: [];
 	const agentPlaced = snapshotHead
-		? placeThreads({
+		? placeOnView({
 				threads: agentPlaceables,
 				path: file.path,
 				snapshotHead,
+				placements: agentPlacements,
 				// As the review threads: a Rendered file's on its document.
 				hunks: placedHunks,
-				loadedContext: placedContext,
+				context: placedContext,
 				noLines: placedNoLines,
-				placements: agentPlacements,
-				...(props.since === undefined
-					? {}
-					: {
-							sinceLeft: sinceLeft(file.clusters, placedHunks?.hunks),
-							...(earlierHead === undefined
-								? {}
-								: {
-										sinceEarlier: sinceEarlier(earlierHead, placedHunks?.hunks),
-									}),
-						}),
+				since: props.since,
+				clusters: file.clusters,
+				earlierHead,
+				// As DiffBody: on the removed row of a line only that patch
+				// set had, never in the header too.
+				earlierPending: agentEarlier,
 			})
 		: null;
 	const agentHeader = agentPlaced?.header ?? [];
@@ -1666,6 +1669,49 @@ export function FileDiff(props: {
 }
 
 /**
+ * A file's threads placed on the rows its view shows (`hunks`, and for a
+ * Rendered document its unchanged lines, `context`), FileDiff's and
+ * GoneFile's alike: in the since view, LEFT through the full diff's
+ * clusters (`sinceLeft`) and the compared patch set's own lines on their
+ * removed rows (`sinceEarlier`, CAR-233), so the header holds what no row
+ * can.
+ */
+function placeOnView<T extends Placeable>(args: {
+	threads: T[];
+	path: string;
+	snapshotHead: string;
+	placements?: Placements | null;
+	hunks: FileHunks | null;
+	context: DiffLine[];
+	noLines: boolean;
+	since: number | undefined;
+	clusters: FileView["clusters"];
+	earlierHead: string | undefined;
+	earlierPending?: readonly T[];
+}): FilePlacement<T> {
+	return placeThreads({
+		threads: args.threads,
+		path: args.path,
+		snapshotHead: args.snapshotHead,
+		hunks: args.hunks,
+		loadedContext: args.context,
+		noLines: args.noLines,
+		placements: args.placements,
+		...(args.since === undefined
+			? {}
+			: {
+					sinceLeft: sinceLeft(args.clusters, args.hunks?.hunks),
+					...(args.earlierHead === undefined
+						? {}
+						: {
+								sinceEarlier: sinceEarlier(args.earlierHead, args.hunks?.hunks),
+								earlierPending: args.earlierPending,
+							}),
+				}),
+	});
+}
+
+/**
  * Text or Binary, with the view switch in a row of its own over it when
  * the file has another view: the same box and slot as Image's, so a switch
  * keeps the rows (FileDiff, GoneFile). Called, not mounted as a component
@@ -1981,6 +2027,14 @@ export function GoneFile(props: {
 	ignoreMarksUntil?: number;
 	/** The review's files: a relative image in a Rendered .md loads from one. */
 	files?: readonly ImageFile[];
+	/**
+	 * The PR's review threads, placed on its rows as on any file's (CAR-256):
+	 * those made on the compared patch set's head on a line only it had,
+	 * on the removed row that shows it (earlierPending).
+	 */
+	threads?: DiffThreads;
+	/** The diff on screen is the viewed head's (FileDiff's). */
+	headSure?: boolean;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2000,7 +2054,10 @@ export function GoneFile(props: {
 	// the since answer's flag. Only lines otherwise: it has no image body
 	// (`linesOnly`), so an image path shows its text as before (CAR-269).
 	const view = useFileView({
-		file: { ...rendererFileIn(file, props.info ?? {}), linesOnly: true },
+		file: {
+			...rendererFileIn(file, props.info ?? {}),
+			linesOnly: true,
+		},
 		section: sectionEl,
 		find: props.find,
 	});
@@ -2030,6 +2087,68 @@ export function GoneFile(props: {
 			!hunks.isPending &&
 			!(markdown && documentLength > 0 && documentLines.isPending),
 	);
+	// Rendered places the file's threads itself, as FileDiff does: each
+	// under the block holding its line (the hunks and the document), a line
+	// only the compared patch set had on its removed row (CAR-256). Until
+	// the document is in, none (the view shows its skeleton); with a
+	// document that can't be read, the header's (never dropped).
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const snapshotHead =
+		props.threads?.snapshotHead ?? session?.snapshotHead ?? "";
+	const earlierHead = session?.patchsets.find(
+		(p) => p.number === props.since,
+	)?.head;
+	const agentAll = useQuery({ ...agentThreadsQuery, enabled: false }).data
+		?.threads;
+	const agentPlacing = useAgentPlacing();
+	const agentPlaceables = useMemo(
+		() => shownAgentPlaceables(agentAll ?? [], snapshotHead, agentPlacing),
+		[agentAll, snapshotHead, agentPlacing],
+	);
+	const agentEarlier = useMemo(
+		() =>
+			earlierAgentPending(
+				agentAll ?? [],
+				snapshotHead,
+				agentPlacing,
+				earlierHead,
+				true,
+			),
+		[agentAll, snapshotHead, agentPlacing, earlierHead],
+	);
+	const documentIn =
+		markdown && hunks.data && (documentLength === 0 || documentLines.data)
+			? hunks.data
+			: null;
+	const onDocument = {
+		path: props.path,
+		hunks: documentIn,
+		context: documentIn ? (documentLines.data ?? []) : [],
+		noLines: hunks.isError || documentLines.isError,
+		since: props.since,
+		clusters: file.clusters,
+		earlierHead,
+	};
+	const placement =
+		markdown && props.threads
+			? placeOnView({
+					...onDocument,
+					threads: props.threads.threads,
+					snapshotHead: props.threads.snapshotHead,
+					placements: props.threads.placements,
+					earlierPending: props.threads.earlierPending,
+				})
+			: null;
+	const agentPlacement =
+		markdown && snapshotHead
+			? placeOnView({
+					...onDocument,
+					threads: agentPlaceables,
+					snapshotHead,
+					placements: agentPlacing.placements,
+					earlierPending: agentEarlier,
+				})
+			: null;
 	const { save } = useSetStates();
 	// The header's whole-file actions, as on any file (CAR-155): every
 	// piece is the file's, marked on its since mark alone.
@@ -2081,6 +2200,9 @@ export function GoneFile(props: {
 			sinceMarks={props.sinceMarks}
 			readOnly={props.readOnly}
 			find={props.find}
+			threads={props.threads}
+			headSure={props.headSure}
+			gone
 			linesHidden={linesHidden}
 			linesElsewhere={linesHidden}
 		/>
@@ -2090,6 +2212,9 @@ export function GoneFile(props: {
 			ref={sectionEl}
 			id={`file-${props.index}`}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
+			// Its rows take a selection's actions as any file's (codeSpan.ts):
+			// `data-gone-file` says none of them is in GitHub's diff on the head.
+			data-path={props.path}
 			data-gone-file={props.path}
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
@@ -2166,6 +2291,10 @@ export function GoneFile(props: {
 						onSinceMark={sinceMark}
 						sinceMarks={props.sinceMarks}
 						files={props.files}
+						threads={props.threads}
+						placement={placement}
+						agentPlacement={agentPlacement}
+						headSure={props.headSure}
 					/>
 				) : (
 					linesView(

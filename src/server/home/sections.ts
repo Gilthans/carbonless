@@ -1,9 +1,9 @@
-import type { Annotations, SectionId, Turn } from "../../shared/home.js";
+import type { SectionId } from "../../shared/home.js";
 import { type PrFacts, type StartedReview, sameLogin } from "./facts.js";
 
 /**
- * Home's static sections and the turn column, from GitHub's PR facts only
- * (principle 7). Spec: "Sections" and "A row" in
+ * Home's role sections, from GitHub's PR facts only (principle 7). Your
+ * turn (the attention set holding the viewer) is HomeService's, over these. Spec: "Sections" and "A row" in
  * docs/superpowers/specs/2026-10-28-home-and-always-on-server-design.md.
  */
 
@@ -55,75 +55,4 @@ export function sectionOf(
 	);
 	if (!pr.draft && !askedOfOthers && !reviewed) return "grabs";
 	return "other";
-}
-
-/** The viewer first, the rest in their order, no one twice. */
-function viewerFirst(logins: readonly string[], viewer: string): string[] {
-	const unique = logins.filter(
-		(l, i) => logins.findIndex((m) => sameLogin(m, l)) === i,
-	);
-	return [
-		...unique.filter((l) => sameLogin(l, viewer)),
-		...unique.filter((l) => !sameLogin(l, viewer)),
-	];
-}
-
-const lastOf = (pr: PrFacts, login: string) => {
-	const at = pr.lastActivity[login.toLowerCase()];
-	const ms = at ? Date.parse(at) : Number.NaN;
-	return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
-};
-
-/**
- * Whose turn the facts say it is; rules in order, first match wins. Teams
- * the viewer is in (`viewerTeams`) come right after the viewer.
- */
-export function turnOf(
-	pr: PrFacts,
-	viewer: string,
-	viewerTeams: readonly string[] | null = null,
-): Turn {
-	const author: Turn = { kind: "people", logins: [pr.author.login] };
-	// 1
-	if (pr.state !== "OPEN") return { kind: "none" };
-	// 2, 3
-	if (pr.draft || pr.decision === "changes-requested") return author;
-	// 4
-	const mine = (t: string) => (viewerTeams ?? []).some((v) => sameLogin(v, t));
-	const requested = [
-		...pr.requested.teams.filter(mine),
-		...pr.requested.users,
-		...pr.requested.teams.filter((t) => !mine(t)),
-	];
-	if (requested.length > 0) {
-		return { kind: "people", logins: viewerFirst(requested, viewer) };
-	}
-	// 5
-	if (pr.decision === "approved") return { ...author, label: "merge" };
-	// 6, 7
-	if (pr.reviewers.length > 0) {
-		const reviewersLast = Math.max(...pr.reviewers.map((r) => lastOf(pr, r)));
-		if (lastOf(pr, pr.author.login) > reviewersLast) {
-			return { kind: "people", logins: viewerFirst(pr.reviewers, viewer) };
-		}
-		return author;
-	}
-	// 8: on the viewer's own PR, it's theirs to request a review.
-	if (sameLogin(pr.author.login, viewer)) {
-		return { kind: "people", logins: [pr.author.login], label: "request" };
-	}
-	return { kind: "no-reviewer" };
-}
-
-/** The viewer's waiting-on overrides the turn of an open PR (their own login: "you"). */
-export function turnWithWaiting(
-	turn: Turn,
-	waiting: Annotations["waiting"],
-	viewer: string,
-): Turn {
-	if (!waiting || turn.kind === "none") return turn;
-	return {
-		kind: "people",
-		logins: [sameLogin(waiting.who, viewer) ? viewer : waiting.who],
-	};
 }

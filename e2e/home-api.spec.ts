@@ -77,8 +77,11 @@ test("crb serve answers /api/home with the scenario's sections", async ({
 				s.rows.map((r) => r.number),
 			]),
 		).toEqual([
-			["mine", [1]],
-			["reviewing", [2]],
+			// The viewer's own PR with no reviewer, and the one asked of them:
+			// theirs to act on (CAR-47).
+			["turn", [1, 2]],
+			["mine", []],
+			["reviewing", []],
 			["grabs", [3]],
 			["other", []],
 			["closed", [4]],

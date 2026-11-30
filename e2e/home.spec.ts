@@ -1,16 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
 import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
-import { bumpHomePr, homePr, release } from "../test/fake-gh/scenario";
+import {
+	bumpHomePr,
+	homePr,
+	release,
+	type Scenario,
+} from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import {
 	expectNoPageOverflow,
 	fileAction,
 	fileSection,
+	marksStored,
 	openFiles,
 } from "./files-ui";
 import {
@@ -21,6 +27,7 @@ import {
 	OWNER_REPO,
 	PR_NUMBER,
 	type Pr,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -65,6 +72,8 @@ async function setup(
 						number: 1,
 						title: "Snooze PRs from the inbox",
 						author: VIEWER,
+						// Bob's turn: it stays in Mine (CAR-47).
+						requested: ["bob"],
 						checks: "SUCCESS",
 						updatedAt: iso(5),
 					}),
@@ -73,7 +82,15 @@ async function setup(
 						number: 2,
 						title: "Rate-limit gh polling per repo",
 						author: "alice",
-						requested: [VIEWER],
+						// The viewer reviewed, handing it back: Reviewing, alice's turn.
+						reviews: [
+							{
+								login: VIEWER,
+								state: "COMMENTED",
+								body: "Looks close",
+								at: iso(12),
+							},
+						],
 						checks: "FAILURE",
 						threads: { unresolved: 2 },
 						updatedAt: iso(10),
@@ -121,7 +138,16 @@ async function setup(
 						title:
 							"Add widget cache with a rather long title: WidgetCacheInvalidationAcrossEveryRegionAndTenant",
 						author: "alice",
-						requested: [VIEWER, "bob", "carol"],
+						// The viewer asked for changes; bob and carol still asked:
+						// three hold its turn, none of them the viewer (Reviewing).
+						requested: ["bob", "carol"],
+						reviews: [
+							{
+								login: VIEWER,
+								state: "CHANGES_REQUESTED",
+								at: iso(60 * 24 * 300),
+							},
+						],
 						checks: "PENDING",
 						decision: "CHANGES_REQUESTED",
 						threads: { unresolved: 123 },
@@ -188,19 +214,25 @@ function cutTitles(page: Page): Promise<string[]> {
 	);
 }
 
-/** Starts the widget review (one file reviewed) and goes Home. */
-async function startReview<C extends { url: string }>(
-	page: Page,
-	startCrb: (arg?: string) => Promise<C>,
-): Promise<C> {
-	const crb = await startCrb();
-	await openFiles(page, crb.url, "Lines");
+/** Marks new.txt reviewed and waits until it is stored (marksStored). */
+async function markNewTxtReviewed(page: Page) {
 	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
 	await expect(
 		fileSection(page, "new.txt").getByRole("progressbar", {
 			name: "File progress",
 		}),
 	).toHaveAttribute("aria-valuenow", "100");
+	await marksStored(page);
+}
+
+/** Starts the widget review (one file reviewed, stored). */
+async function startReview<C extends { url: string }>(
+	page: Page,
+	startCrb: (arg?: string) => Promise<C>,
+): Promise<C> {
+	const crb = await startCrb();
+	await openFiles(page, crb.url, "Lines");
+	await markNewTxtReviewed(page);
 	return crb;
 }
 
@@ -292,21 +324,13 @@ test("a started review whose patch set's commits aren't readable shows as not co
 				GIT_COMMITTER_EMAIL: "crb@crb",
 			},
 		}).trim();
-	const progressRef = () =>
-		git([
-			"for-each-ref",
-			"--format=%(refname)",
-			"refs/crb/reviews/*/reviewers/*/progress",
-		]);
-	// The mark's save lands after the page shows it: wait for it, so no
-	// write of crb's races the one below.
-	await expect
-		.poll(() => {
-			const ref = progressRef();
-			return ref && git(["log", "--format=%B", ref]);
-		})
-		.toContain('"state":"reviewed"');
-	const ref = progressRef();
+	// startReview waited for the mark's save: no write of crb's races the one below.
+	const ref = git([
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/crb/reviews/*/reviewers/*/progress",
+	]);
+	expect(git(["log", "--format=%B", ref])).toContain('"state":"reviewed"');
 	const slug = ref.split("/")[5] as string;
 	const missing = "f".repeat(40);
 	const started = newEvent("patchset-started", slug, {
@@ -1191,6 +1215,8 @@ test("a repo's first read shows its rows as batches land, newest first: the chip
 					number: n,
 					title: `Older change ${n}`,
 					author: VIEWER,
+					// Someone else's turn: they stay in Mine (CAR-47).
+					requested: ["bob"],
 					updatedAt: iso(60 * 24 + n),
 				}),
 			),
@@ -1271,55 +1297,237 @@ test("a snooze moves the row behind its footer, Wake up brings it back, and acti
 	).toBeVisible();
 });
 
-test("waiting on someone hides the row until they act; a note shows on the row", async ({
+test("Your turn holds the PR the viewer must act on; avatars name who holds each row", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.repos?.["acme/api"]?.prs.push(
+			homePr({
+				repo: "acme/api",
+				number: 8,
+				title: "Retry flaky uploads",
+				author: "alice",
+				requested: [VIEWER],
+				requestEvents: [{ who: VIEWER, by: "alice", at: iso(30) }],
+				updatedAt: iso(30),
+			}),
+		);
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	// Your turn comes first, and holds the PR asked of the viewer.
+	await expect(page.getByRole("region").first()).toHaveAccessibleName(
+		/^Your turn/,
+	);
+	const turn = section(page, "Your turn");
+	const row = rowOf(turn, "Retry flaky uploads");
+	await expect(turn.getByTestId("home-row")).toHaveCount(1);
+	await expect(row.getByRole("img", { name: "Reviewing" })).toBeVisible();
+	const me = row.getByRole("img", {
+		name: `${VIEWER}: review requested by alice`,
+	});
+	await expect(me).toBeVisible();
+	await expect(me.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
+		"data-me",
+		"true",
+	);
+	// Who and why in the tooltip, on a tap or hover; since when too.
+	if (isMobile) await me.tap();
+	else await me.hover();
+	await expect(page.locator("[role=tooltip]:not([hidden])")).toContainText(
+		new RegExp(`^${VIEWER} · review requested by alice · \\d+ minutes ago`),
+	);
+	// Every open row names its holders: Mine's is bob's, asked by the
+	// viewer; a closed row names none.
+	const mine = rowOf(section(page, "Mine"), "Snooze PRs from the inbox");
+	await expect(
+		mine.getByRole("img", { name: `bob: review requested by ${VIEWER}` }),
+	).toBeVisible();
+	await expect(
+		rowOf(section(page, "Reviewing"), "Rate-limit").getByRole("img", {
+			name: `alice: ${VIEWER} commented`,
+		}),
+	).toBeVisible();
+	await expect(
+		rowOf(section(page, "Recently closed"), "Ignore whitespace").getByTestId(
+			"holders",
+		),
+	).toHaveCount(0);
+	// On a phone the holders are one target, 40px at least, and stay on the
+	// row's second line, inside it.
+	if (isMobile) {
+		const target = await row.getByTestId("holders-target").boundingBox();
+		expect(target?.height ?? 0).toBeGreaterThanOrEqual(40);
+		expect(target?.width ?? 0).toBeGreaterThanOrEqual(40);
+		const title = await row.getByRole("link").boundingBox();
+		const avatars = await row.getByTestId("holders").boundingBox();
+		const box = await row.boundingBox();
+		expect(avatars?.y ?? 0).toBeGreaterThan(
+			(title?.y ?? 0) + (title?.height ?? 0) - 1,
+		);
+		expect((avatars?.x ?? 0) + (avatars?.width ?? 0)).toBeLessThanOrEqual(
+			(box?.x ?? 0) + (box?.width ?? 0),
+		);
+	}
+	await expectNoPageOverflow(page);
+	// A note still shows on the row.
+	const other = section(page, "Other open");
+	const dialog = await rowAction(page, rowOf(other, "Migrate alerts"), "Note");
+	await dialog.getByRole("textbox").fill("awaiting Tomer's decision");
+	await dialog.getByRole("button", { name: "Save" }).click();
+	await expect(
+		rowOf(other, "Migrate alerts").getByRole("img", {
+			name: "Note: awaiting Tomer's decision",
+		}),
+	).toBeVisible();
+	// Waiting on is gone.
+	await expect(page.getByRole("button", { name: "Waiting on" })).toHaveCount(0);
+});
+
+/** The hand-off writes the fake gh took (REST requested_reviewers), in order. */
+const requestWrites = (made: Pr) =>
+	(JSON.parse(readFileSync(made.scenarioPath, "utf8")) as Scenario)
+		.requestWrites ?? [];
+
+/** widget#7 asked of the viewer, bob and carol (by alice): the viewer's turn. */
+function askViewer(made: Pr) {
+	made.editScenario((s) => {
+		const widget = s.repos?.[OWNER_REPO]?.prs[0];
+		if (!widget) throw new Error("no widget PR on Home");
+		const asked = [VIEWER, "bob", "carol"];
+		Object.assign(
+			widget,
+			homePr({
+				repo: OWNER_REPO,
+				number: PR_NUMBER,
+				title: widget.title,
+				author: "alice",
+				requested: asked,
+				requestEvents: asked.map((who) => ({ who, by: "alice", at: iso(30) })),
+				head: widget.headRefOid,
+				updatedAt: iso(30),
+			}),
+		);
+	});
+}
+
+test("the verdict card's Next line hands the PR to the author; Home shows it in their set", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toBeVisible();
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const card = page.getByTestId("verdict-card-tab");
+	const line = card.getByRole("group", { name: "Next" });
+	// The author locked (the review hands it to them), bob and carol kept,
+	// the viewer off.
+	await expect(
+		line.getByRole("img", { name: "alice: Your review hands the PR to them" }),
+	).toBeVisible();
+	await expect(line.getByRole("button", { name: /^Remove / })).toHaveCount(2);
+	await expect(line.getByText(VIEWER, { exact: true })).toHaveCount(0);
+	const removeCarol = line.getByRole("button", { name: "Remove carol" });
+	if (isMobile) {
+		// 40px taps: each chip's remove, and Add.
+		for (const b of [
+			removeCarol,
+			line.getByRole("button", { name: "Add someone" }),
+		]) {
+			const box = await b.boundingBox();
+			expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+			expect(box?.width ?? 0).toBeGreaterThanOrEqual(40);
+		}
+		await expectNoPageOverflow(page);
+	}
+	await removeCarol.click();
+	await card.getByRole("button", { name: "Approve", exact: true }).click();
+	await expect(card.getByTestId("your-verdict")).toContainText("You approved");
+	// One write: carol's request withdrawn; bob kept, the author never written.
+	await expect
+		.poll(() => requestWrites(made))
+		.toEqual([
+			{
+				method: "DELETE",
+				number: PR_NUMBER,
+				reviewers: ["carol"],
+				team_reviewers: [],
+			},
+		]);
+	await goHome(page, crb.url);
+	const row = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expect(
+		row.getByRole("img", { name: `alice: approved by ${VIEWER}` }),
+	).toBeVisible();
+	await expect(row.getByRole("img", { name: /^bob: / })).toBeVisible();
+	await expect(row.getByRole("img", { name: /^carol: / })).toHaveCount(0);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toHaveCount(0);
+});
+
+test("a refused hand-off write leaves the verdict posted, with a notice saying why", async ({
 	page,
 	workdir,
 	pr,
 	startCrb,
 }) => {
-	const made = await setup(workdir, pr);
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	made.editScenario((s) => {
+		s.failNext = {
+			op: "requested_reviewers",
+			status: 403,
+			message: "Must have admin rights to Repository.",
+		};
+	});
 	const crb = await startCrb();
-	await goHome(page, crb.url);
-	const other = section(page, "Other open");
-	const title = "Migrate alerts table";
-
-	let dialog = await rowAction(page, rowOf(other, title), "Note");
-	await dialog.getByRole("textbox").fill("awaiting Tomer's decision");
-	await dialog.getByRole("button", { name: "Save" }).click();
-	await expect(
-		rowOf(other, title).getByRole("img", {
-			name: "Note: awaiting Tomer's decision",
-		}),
-	).toBeVisible();
-
-	dialog = await rowAction(page, rowOf(other, title), "Waiting on");
-	await dialog.getByRole("button", { name: /bob/ }).click();
-	await expect(other.getByRole("button", { name: "1 waiting" })).toBeVisible();
-	await expect(other.getByTestId("home-row")).toHaveCount(0);
-
-	// Someone else's activity doesn't end it; bob's does.
-	bumpHomePr(
-		made.scenarioPath,
-		"acme/api",
-		4,
-		new Date().toISOString(),
-		"alice",
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const card = page.getByTestId("verdict-card-tab");
+	const line = card.getByRole("group", { name: "Next" });
+	await line.getByRole("button", { name: "Remove carol" }).click();
+	await card.getByRole("button", { name: "Approve", exact: true }).click();
+	await expect(card.getByTestId("verdict-handoff-failed")).toHaveText(
+		"Posted; not handed on: Must have admin rights to Repository.",
 	);
-	await page.getByRole("button", { name: "Refresh" }).click();
-	await expect(other.getByRole("button", { name: "1 waiting" })).toBeVisible();
-	bumpHomePr(
-		made.scenarioPath,
-		"acme/api",
-		4,
-		new Date(Date.now() + 1000).toISOString(),
-		"bob",
-	);
-	await page.getByRole("button", { name: "Refresh" }).click();
-	await expect(other.getByTestId("home-row")).toHaveCount(1);
-	await expect(other.getByRole("button", { name: /waiting/ })).toBeHidden();
+	await expect(card.getByTestId("your-verdict")).toContainText("You approved");
+	await expect(page.getByTestId("refused-write")).toHaveCount(0);
+	// The one write tried: carol's withdrawal, refused; she's still asked.
+	expect(requestWrites(made)).toEqual([
+		{
+			method: "DELETE",
+			number: PR_NUMBER,
+			reviewers: ["carol"],
+			team_reviewers: [],
+		},
+	]);
 });
 
-test("waiting on suggests people as you type: the viewer's orgs and repos' people, then GitHub's", async ({
+/** Opens Pass to… on `row`, then its people picker. */
+async function openPicker(page: Page, row: Locator) {
+	const dialog = await rowAction(page, row, "Pass to…");
+	await dialog.getByRole("button", { name: "Add someone" }).click();
+	return {
+		dialog,
+		field: dialog.getByRole("combobox", { name: "Someone else" }),
+	};
+}
+
+test("Pass to… suggests people as you type: the viewer's orgs and repos' people, then GitHub's", async ({
 	page,
 	workdir,
 	pr,
@@ -1335,9 +1543,10 @@ test("waiting on suggests people as you type: the viewer's orgs and repos' peopl
 	const crb = await startCrb();
 	await goHome(page, crb.url);
 	const other = section(page, "Other open");
-	const title = "Migrate alerts table";
-	const dialog = await rowAction(page, rowOf(other, title), "Waiting on");
-	const field = dialog.getByRole("combobox", { name: "Someone else" });
+	const { dialog, field } = await openPicker(
+		page,
+		rowOf(other, "Migrate alerts table"),
+	);
 	await field.pressSequentially("ali");
 	// alice authors the view's PRs, alicia and malik are in the viewer's
 	// org: theirs first, starting with the text first; then GitHub's, never
@@ -1350,18 +1559,21 @@ test("waiting on suggests people as you type: the viewer's orgs and repos' peopl
 	).toHaveText(["alibaba-dev"]);
 	await expectNoPageOverflow(page);
 	await page.getByRole("option", { name: "alibaba-dev" }).click();
-	await expect(other.getByRole("button", { name: "1 waiting" })).toBeVisible();
+	await expect(
+		dialog
+			.getByRole("group", { name: "Next" })
+			.getByRole("button", { name: "Remove alibaba-dev" }),
+	).toBeVisible();
 });
 
-test("with the waiting-on suggestions open, one click (a tap) on a person takes it; the list moves neither the people nor Clear", async ({
+test("with Pass to…'s suggestions open, one click (a tap) on a person takes it; the list moves neither the line nor Send", async ({
 	page,
 	workdir,
 	pr,
 	startCrb,
 	isMobile,
 }) => {
-	// Tall enough that a mouse's list opens under the input, clear of the
-	// people above it.
+	// Tall enough that a mouse's list opens under the input.
 	if (!isMobile) await page.setViewportSize({ width: 1280, height: 1000 });
 	const made = await setup(workdir, pr);
 	made.editScenario((s) => {
@@ -1370,37 +1582,29 @@ test("with the waiting-on suggestions open, one click (a tap) on a person takes 
 	const crb = await startCrb();
 	await goHome(page, crb.url);
 	const other = section(page, "Other open");
-	const title = "Migrate alerts table";
-	/** Opens Waiting on, then its suggestions: `name` doesn't move. */
-	const withList = async (row: Locator, name: string | RegExp) => {
-		const dialog = await rowAction(page, row, "Waiting on");
-		const field = dialog.getByRole("combobox", { name: "Someone else" });
-		const target = dialog.getByRole("button", { name });
-		await field.focus();
-		const closed = await target.boundingBox();
-		await field.pressSequentially("ali");
-		await expect(
-			page.getByRole("group", { name: "People" }).getByRole("option"),
-		).toHaveText(["alice", "alicia", "malik"]);
-		expect(await target.boundingBox()).toEqual(closed);
-		return { field, target };
-	};
-	const bob = await withList(rowOf(other, title), /^bob/);
-	if (isMobile) await bob.target.tap();
-	else await bob.target.click();
-	const foot = other.getByRole("button", { name: "1 waiting" });
-	await expect(foot).toBeVisible();
-	await expect(other.getByTestId("home-row")).toHaveCount(0);
-	await foot.click();
-	const clear = await withList(other.getByTestId("home-row-hidden"), "Clear");
-	// The list floats over Clear: shut first.
-	await clear.field.press("Escape");
-	await clear.target.click();
-	await expect(other.getByTestId("home-row")).toHaveCount(1);
-	await expect(foot).toBeHidden();
+	const { dialog, field } = await openPicker(
+		page,
+		rowOf(other, "Migrate alerts table"),
+	);
+	const line = dialog.getByRole("group", { name: "Next" });
+	const send = dialog.getByRole("button", { name: "Pass" });
+	const bob = line.getByRole("button", { name: "Remove bob" });
+	const before = [await bob.boundingBox(), await send.boundingBox()];
+	await field.pressSequentially("ali");
+	await expect(
+		page.getByRole("group", { name: "People" }).getByRole("option"),
+	).toHaveText(["alice", "alicia", "malik"]);
+	expect([await bob.boundingBox(), await send.boundingBox()]).toEqual(before);
+	const alicia = page.getByRole("option", { name: "alicia" });
+	if (isMobile) await alicia.tap();
+	else await alicia.click();
+	await expect(
+		line.getByRole("button", { name: "Remove alicia" }),
+	).toBeVisible();
+	await expect(field).toHaveCount(0);
 });
 
-test("on a short window the waiting-on suggestions stay inside it, and inside the phone's sheet", async ({
+test("on a short window Pass to…'s suggestions stay inside it, and inside the phone's sheet", async ({
 	page,
 	workdir,
 	pr,
@@ -1417,14 +1621,11 @@ test("on a short window the waiting-on suggestions stay inside it, and inside th
 	const crb = await startCrb();
 	await goHome(page, crb.url);
 	const other = section(page, "Other open");
-	const dialog = await rowAction(
+	const { field } = await openPicker(
 		page,
 		rowOf(other, "Migrate alerts table"),
-		"Waiting on",
 	);
-	await dialog
-		.getByRole("combobox", { name: "Someone else" })
-		.pressSequentially("ali");
+	await field.pressSequentially("ali");
 	const list = page.getByRole("listbox", { name: "Suggestions" });
 	await expect(list.getByRole("option").first()).toBeVisible();
 	// Inside the window, and on a phone inside its sheet (a modal dialog
@@ -1458,6 +1659,120 @@ test("on a short window the waiting-on suggestions stay inside it, and inside th
 		});
 		expect(hit).toBe(true);
 	}
+});
+
+test("Pass to… from Home moves the PR out of Your turn and names the new holder", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr);
+	made.editScenario((s) => {
+		s.repos?.["acme/api"]?.prs.push(
+			homePr({
+				repo: "acme/api",
+				number: 8,
+				title: "Retry flaky uploads",
+				author: "alice",
+				requested: [VIEWER],
+				requestEvents: [{ who: VIEWER, by: "alice", at: iso(30) }],
+				updatedAt: iso(30),
+			}),
+		);
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const turn = section(page, "Your turn");
+	const dialog = await rowAction(
+		page,
+		rowOf(turn, "Retry flaky uploads"),
+		"Pass to…",
+	);
+	const line = dialog.getByRole("group", { name: "Next" });
+	const send = dialog.getByRole("button", { name: "Pass" });
+	// Only the viewer held it: an empty line (the author offered greyed,
+	// only a review hands back to them), Send off.
+	await expect(
+		line.getByRole("img", { name: "alice: Hand back with a review" }),
+	).toBeVisible();
+	await expect(send).toHaveAttribute("aria-disabled", "true");
+	if (isMobile) {
+		expect((await send.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(40);
+		await expectNoPageOverflow(page);
+	}
+	await line.getByRole("button", { name: "Add someone" }).click();
+	await dialog
+		.getByRole("combobox", { name: "Someone else" })
+		.pressSequentially("carol");
+	await page.keyboard.press("Enter");
+	await send.click();
+	await expect(dialog).toBeHidden();
+	await expect(rowOf(turn, "Retry flaky uploads")).toHaveCount(0);
+	await expect(
+		rowOf(page, "Retry flaky uploads").getByRole("img", {
+			name: `carol: review requested by ${VIEWER}`,
+		}),
+	).toBeVisible();
+	// carol asked first, then the viewer's own request withdrawn.
+	expect(requestWrites(made)).toEqual([
+		{ method: "POST", number: 8, reviewers: ["carol"], team_reviewers: [] },
+		{ method: "DELETE", number: 8, reviewers: [VIEWER], team_reviewers: [] },
+	]);
+});
+
+test("Pass to… from the review header", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	const crb = await startCrb();
+	await page.goto(reviewPage(crb.url, "files"));
+	const holders = page.getByTestId("review-holders");
+	await expect(
+		holders.getByRole("img", {
+			name: new RegExp(`${VIEWER}: review requested by alice`),
+		}),
+	).toBeVisible();
+	await holders.getByRole("button", { name: "Pass to…" }).click();
+	const dialog = page.getByRole("dialog", { name: "Pass to…" });
+	const line = dialog.getByRole("group", { name: "Next" });
+	// The set but the viewer: bob and carol; the author greyed.
+	await expect(line.getByRole("button", { name: /^Remove / })).toHaveCount(2);
+	await expect(
+		line.getByRole("img", { name: "alice: Hand back with a review" }),
+	).toBeVisible();
+	await expectNoPageOverflow(page);
+	await dialog.getByRole("button", { name: "Pass" }).click();
+	await expect(dialog).toBeHidden();
+	// The viewer's own request withdrawn; bob and carol kept as they were.
+	await expect
+		.poll(() => requestWrites(made))
+		.toEqual([
+			{
+				method: "DELETE",
+				number: PR_NUMBER,
+				reviewers: [VIEWER],
+				team_reviewers: [],
+			},
+		]);
+	await expect(
+		holders.getByRole("img", { name: /bob: review requested by alice/ }),
+	).toBeVisible();
+	await expect(
+		holders.getByRole("img", { name: new RegExp(`${VIEWER}: `) }),
+	).toHaveCount(0);
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toHaveCount(0);
 });
 
 test("a note sits under the title on one line; hover or a tap shows all of it", async ({
@@ -1812,7 +2127,7 @@ test("with a coarse pointer and hover (a touch laptop) the bar's buttons are 40p
 		await page.setViewportSize({ width, height: 800 });
 		await r.hover();
 		await expect(bar).toHaveCSS("opacity", "1");
-		for (const name of ["Snooze", "Waiting on", "Note"]) {
+		for (const name of ["Snooze", "Note"]) {
 			const box = await r
 				.getByRole("button", { name, exact: true })
 				.boundingBox();
@@ -1957,12 +2272,7 @@ test("at desktop width: every title in full, and the header names the columns in
 	await page.goto(`${origin}/pr/${OWNER_REPO}/${PR_NUMBER}?head=${head}`);
 	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
 	await openFiles(page, page.url(), "Lines");
-	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
-	await expect(
-		fileSection(page, "new.txt").getByRole("progressbar", {
-			name: "File progress",
-		}),
-	).toHaveAttribute("aria-valuenow", "100");
+	await markNewTxtReviewed(page);
 	await goHome(page, crb.url);
 	await expect(page.getByTestId("home-subrow")).toHaveCount(2);
 	await expect(page.getByText(/WidgetCacheInvalidation/)).toBeVisible();
@@ -2023,23 +2333,33 @@ test("at desktop width a long login or many signs stay inside their columns", as
 }) => {
 	test.skip(isMobile, "columns with a mouse; touch shares the layout");
 	await page.setViewportSize({ width: 1280, height: 900 });
-	await setup(workdir, pr, { widgetInView: true });
+	const made = await setup(workdir, pr, { widgetInView: true });
+	made.editScenario((s) => {
+		const migrate = s.repos?.["acme/api"]?.prs.find((p) => p.number === 4);
+		if (migrate) {
+			migrate.reviewRequests.nodes = [
+				"a-rather-long-github-login-of-39-chars",
+				"bob",
+				"carol",
+				"dave",
+			].map((login) => ({
+				requestedReviewer: {
+					__typename: "User",
+					login,
+					avatarUrl: `https://avatars.example/${login}`,
+				},
+			}));
+		}
+	});
 	const crb = await startReview(page, startCrb);
 	await goHome(page, crb.url);
-	const other = section(page, "Other open");
 	const login = "a-rather-long-github-login-of-39-chars";
-	const dialog = await rowAction(
-		page,
-		rowOf(other, "Migrate alerts table"),
-		"Waiting on",
-	);
-	await dialog.getByRole("combobox", { name: "Someone else" }).fill(login);
-	await dialog.getByRole("combobox", { name: "Someone else" }).press("Enter");
-	await other.getByRole("button", { name: "1 waiting" }).click();
-	const hidden = other.getByTestId("home-row-hidden");
-	// Cut on the row, whole in its name (the tooltip).
+	// Its turn held by a long login (an avatar, the login in its name).
 	await expect(
-		hidden.getByRole("img", { name: `Waiting on ${login}` }),
+		rowOf(section(page, "Other open"), "Migrate alerts table").getByRole(
+			"img",
+			{ name: `${login}: review requested` },
+		),
 	).toBeVisible();
 	const spills = await page.evaluate(() =>
 		[
@@ -2217,11 +2537,7 @@ test("screenshots of view settings and the loading page (CRB_HOME_SHOTS only)", 
 	});
 	await page.keyboard.press("Escape");
 	await page.keyboard.press("Escape");
-	// A long note under its title, then Waiting on's suggestions.
-	made.editScenario((s) => {
-		s.orgMembers = { acme: [VIEWER, "alicia", "malik"] };
-		s.githubUsers = ["alibaba-dev", "alice"];
-	});
+	// A long note under its title.
 	const other = section(page, "Other open");
 	const note = await rowAction(page, rowOf(other, "Migrate alerts"), "Note");
 	await note
@@ -2231,20 +2547,6 @@ test("screenshots of view settings and the loading page (CRB_HOME_SHOTS only)", 
 		);
 	await note.getByRole("button", { name: "Save" }).click();
 	await expect(note).toBeHidden();
-	const waiting = await rowAction(
-		page,
-		rowOf(other, "Migrate alerts"),
-		"Waiting on",
-	);
-	await waiting
-		.getByRole("combobox", { name: "Someone else" })
-		.pressSequentially("ali");
-	await expect(page.getByRole("group", { name: "GitHub" })).toBeVisible();
-	await page.screenshot({
-		path: join(shots as string, `waiting-on-${at}.png`),
-	});
-	await page.keyboard.press("Escape");
-	await page.keyboard.press("Escape");
 	await page.mouse.move(0, 0);
 	await rowOf(other, "Migrate alerts").scrollIntoViewIfNeeded();
 	await page.screenshot({

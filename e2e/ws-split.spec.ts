@@ -12,6 +12,7 @@ import {
 	fileSection,
 	ignoreWhitespace,
 	marksReady,
+	marksStored,
 	openFiles,
 	progress,
 	sideBySide,
@@ -135,6 +136,8 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 	await expect(boxes(section).nth(0)).toBeChecked();
 	await expect(boxes(section).nth(1)).not.toBeChecked();
 	await expect(boxes(section).nth(2)).toBeChecked();
+	// The ticks stored before the Overview reads them.
+	await marksStored(page);
 
 	// The Overview's progress follows the switch too, with the same `~`.
 	await page.goto(reviewPage(s.url, ""));
@@ -314,6 +317,8 @@ test("Ignore whitespace on: the file row reads done, the header and verdict with
 		await expect(plainRow.getByTestId("ws-left-out")).toHaveCount(0);
 		await expect(folderRow(tree).getByTestId("ws-left-out")).toHaveCount(0);
 	});
+	// The ticks stored before the verdict reads them.
+	await marksStored(page);
 
 	// The verdict: everything counted is reviewed, with the `~`.
 	await page.goto(reviewPage(s.url, "verdict"));

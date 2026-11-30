@@ -18,17 +18,32 @@
  * Pure: no git, no I/O, nothing from `src/server/`.
  */
 
-import { alignOrOver, similarityTo } from "../linePairing.js";
+import { alignOrOver, lineSimilarity, similarityTo } from "../linePairing.js";
 import { HAS_WORD, WORD_DIFF_MAX } from "../tokenize.js";
 import type { DiffSide } from "../types.js";
 import type { LineMapper, MapHunk } from "./lineMapper.js";
+import {
+	alnum,
+	claimedByMove,
+	contested,
+	hasTwin,
+	movedTo,
+	onlyCopyAt,
+	sameFileTexts,
+	TUNING,
+	tellingLine,
+} from "./moved.js";
 
 /**
  * Bumped when a placement for the same inputs could change. 2: a line in a
  * replaced hunk goes to its similar partner, else unplaced (was: the same
- * offset in the replacement).
+ * offset in the replacement). 3: a line moved with its block follows it
+ * elsewhere in the file (`moved`); a partner that a line elsewhere
+ * resembles as much is `rewritten`. 4: two look-alike lines swapped around
+ * a kept line follow their text across (a crossing by less, `rewritten`).
+ * 5: and further apart in their block (CAR-294).
  */
-export const TRACER_VERSION = 2;
+export const TRACER_VERSION = 5;
 
 export interface Position {
 	side: DiffSide;
@@ -62,8 +77,18 @@ export interface TraceDiffs {
 export type Placement =
 	/** Same text, at this line; `became: "context"`: the new snapshot no longer changes it. */
 	| { kind: "placed"; side: DiffSide; line: number; became?: "context" }
-	/** The line was edited in place: its replacement, with the text as it was. */
-	| { kind: "changed"; side: DiffSide; line: number; oldText: string | null }
+	/**
+	 * The line was edited in place: its replacement, with the text as it
+	 * was; `moved`: it went elsewhere in the file with its block (moved.ts),
+	 * edited or not.
+	 */
+	| {
+			kind: "changed";
+			side: DiffSide;
+			line: number;
+			oldText: string | null;
+			moved?: true;
+	  }
 	/**
 	 * Gone; `nearest`: the closest surviving line above, in the new
 	 * snapshot. `rewritten`: replaced, but which replacing line carries it
@@ -108,12 +133,13 @@ function traceRight(pos: Position, diffs: TraceDiffs): Placement {
 	}
 	const hunk = bd.hunkRemovingOld(pos.line);
 	const partner = hunk ? partnerIn(hunk, pos.line, diffs) : null;
-	if (typeof partner === "number") {
+	if (partner !== null && typeof partner === "object") {
 		return {
 			kind: "changed",
 			side: "RIGHT",
-			line: partner,
+			line: partner.line,
 			oldText: diffs.oldLineText?.(pos) ?? null,
+			...(partner.moved ? { moved: true as const } : {}),
 		};
 	}
 	return {
@@ -170,7 +196,9 @@ type Region =
 	  }
 	| "unknown";
 
-type Partner = number | null | "unknown";
+/** A replacing line found; `moved`: elsewhere, with its block (moved.ts). */
+type Found = { line: number; moved?: true };
+type Partner = Found | null | "unknown";
 
 /**
  * Per `bd` mapper (TraceDiffs.bd), shared by every thread traced through
@@ -179,9 +207,29 @@ type Partner = number | null | "unknown";
  */
 interface Memo {
 	regions: Map<MapHunk, Region[]>;
-	/** Per hunk, the texts its pairings read: checked on every lookup. */
-	read: Map<MapHunk, Read>;
+	/**
+	 * Per hunk, its joined run (shared by every hunk of it): the run's
+	 * pairing and the texts its pairings read, checked on every lookup.
+	 */
+	runs: Map<MapHunk, Run>;
+	/** Each hunk's index in `bd.hunks`. */
+	index?: Map<MapHunk, number>;
 	partners: Map<number, Partner>;
+}
+
+/** A run of joined hunks: its first and last index, its pairing, its texts. */
+interface Run {
+	first: number;
+	last: number;
+	/**
+	 * A boundary (joinOf) cut it from a neighbouring hunk that adds lines:
+	 * a line that finds nothing alike may have gone there, so it isn't
+	 * "deleted" (rewritten: can't tell).
+	 */
+	blocked: boolean;
+	/** The run's pairing; null for a run of one hunk. */
+	wide: Region | null;
+	read: Read;
 }
 const memos = new WeakMap<LineMapper, Memo>();
 
@@ -191,12 +239,14 @@ interface Read {
 	old: (string | null)[];
 	newFrom: number;
 	fresh: (string | null)[];
+	/** Readers already found to read these texts (checked once each). */
+	checked: WeakSet<(pos: Position) => string | null>;
 }
 
 function memoOf(diffs: TraceDiffs): Memo {
 	let memo = memos.get(diffs.bd);
 	if (!memo) {
-		memo = { regions: new Map(), read: new Map(), partners: new Map() };
+		memo = { regions: new Map(), runs: new Map(), partners: new Map() };
 		memos.set(diffs.bd, memo);
 	}
 	return memo;
@@ -222,16 +272,30 @@ function readFor(
 	for (let n = a.newStart; n < b.newStart + b.newCount; n++) {
 		fresh.push(read(diffs.newLineText, n));
 	}
-	return { from, old, newFrom: a.newStart, fresh };
+	const checked = new WeakSet<(pos: Position) => string | null>();
+	if (diffs.oldLineText) checked.add(diffs.oldLineText);
+	if (diffs.newLineText) checked.add(diffs.newLineText);
+	return { from, old, newFrom: a.newStart, fresh, checked };
 }
 
-/** Whether `diffs` still reads the texts `r` was read from. */
+/**
+ * Whether `diffs` still reads the texts `r` was read from: each reader
+ * checked once (the server hands every thread of a file the same ones).
+ */
 function sameTexts(r: Read, diffs: TraceDiffs): boolean {
-	for (let i = 0; i < r.old.length; i++) {
-		if (read(diffs.oldLineText, r.from + i) !== r.old[i]) return false;
+	const old = diffs.oldLineText;
+	if (old && !r.checked.has(old)) {
+		for (let i = 0; i < r.old.length; i++) {
+			if (read(old, r.from + i) !== r.old[i]) return false;
+		}
+		r.checked.add(old);
 	}
-	for (let i = 0; i < r.fresh.length; i++) {
-		if (read(diffs.newLineText, r.newFrom + i) !== r.fresh[i]) return false;
+	const fresh = diffs.newLineText;
+	if (fresh && !r.checked.has(fresh)) {
+		for (let i = 0; i < r.fresh.length; i++) {
+			if (read(fresh, r.newFrom + i) !== r.fresh[i]) return false;
+		}
+		r.checked.add(fresh);
 	}
 	return true;
 }
@@ -243,7 +307,7 @@ function sameTexts(r: Read, diffs: TraceDiffs): boolean {
  */
 function checkedMemo(hunk: MapHunk, diffs: TraceDiffs): Memo {
 	const memo = memoOf(diffs);
-	const r = memo.read.get(hunk);
+	const r = memo.runs.get(hunk)?.read;
 	if (!r || sameTexts(r, diffs)) return memo;
 	memos.delete(diffs.bd);
 	return memoOf(diffs);
@@ -263,17 +327,36 @@ function between(a: MapHunk, b: MapHunk): [number, number] {
 
 /** Whether `a` and `b` join one region (old text read through `diffs`). */
 function joins(a: MapHunk, b: MapHunk, diffs: TraceDiffs): boolean {
+	return joinOf(a, b, diffs) === "join";
+}
+
+/** A lone closer at the left margin: the end of a top-level block. */
+const TOP_CLOSER = /^(?:[)\]}]+[;,]?|end)\s*$/u;
+
+/**
+ * Whether `a` and `b` join one region ("join"), are cut by a boundary
+ * between two pieces of code ("boundary": a line opening a block, or a
+ * lone closer at the left margin such as a function's `}`), or are just
+ * too far apart ("apart"). Text at the left margin that closes nothing
+ * (Markdown, YAML, a top-level Python line) is no boundary.
+ */
+function joinOf(
+	a: MapHunk,
+	b: MapHunk,
+	diffs: TraceDiffs,
+): "join" | "boundary" | "apart" {
 	const [from, to] = between(a, b);
-	if (to - from + 1 > REGION_GAP) return false;
+	if (to - from + 1 > REGION_GAP) return "apart";
 	let words = 0;
 	for (let n = from; n <= to; n++) {
 		const t = read(diffs.oldLineText, n);
-		if (t === null) return false;
+		if (t === null) return "apart";
+		if (TOP_CLOSER.test(t)) return "boundary";
 		if (!HAS_WORD.test(t)) continue;
-		if (OPENS_BLOCK.test(t)) return false;
+		if (OPENS_BLOCK.test(t)) return "boundary";
 		words++;
 	}
-	return words <= REGION_GAP_WORDS;
+	return words <= REGION_GAP_WORDS ? "join" : "apart";
 }
 
 function linesOf(hunks: readonly MapHunk[], diffs: TraceDiffs): Region {
@@ -319,8 +402,23 @@ function regionsOf(hunk: MapHunk, diffs: TraceDiffs): Region[] {
 	const memo = memoOf(diffs);
 	const known = memo.regions.get(hunk);
 	if (known) return known;
+	const run = runOf(hunk, diffs, memo);
+	const out = [linesOf([hunk], diffs)];
+	if (run.wide !== null) out.push(run.wide);
+	memo.regions.set(hunk, out);
+	return out;
+}
+
+/**
+ * `hunk`'s joined run, found once for all its hunks (a long run of hunks
+ * joined end to end is walked and paired once, not once per hunk).
+ */
+function runOf(hunk: MapHunk, diffs: TraceDiffs, memo: Memo): Run {
+	const known = memo.runs.get(hunk);
+	if (known) return known;
 	const all = diffs.bd.hunks;
-	const i = all.indexOf(hunk);
+	memo.index ??= new Map(all.map((h, i) => [h, i]));
+	const i = memo.index.get(hunk) ?? all.indexOf(hunk);
 	let first = i;
 	let last = i;
 	while (
@@ -333,11 +431,21 @@ function regionsOf(hunk: MapHunk, diffs: TraceDiffs): Region[] {
 		joins(all[last] as MapHunk, all[last + 1] as MapHunk, diffs)
 	)
 		last++;
-	const out = [linesOf([hunk], diffs)];
-	if (first !== last) out.push(linesOf(all.slice(first, last + 1), diffs));
-	memo.regions.set(hunk, out);
-	memo.read.set(hunk, readFor(all, first, last, diffs));
-	return out;
+	const cut = (a: number, b: number) => {
+		const x = all[a];
+		const y = all[b];
+		if (!x || !y || joinOf(x, y, diffs) !== "boundary") return false;
+		return (a < first ? x : y).newCount > 0;
+	};
+	const run: Run = {
+		first,
+		last,
+		blocked: cut(first - 1, first) || cut(last, last + 1),
+		wide: first === last ? null : linesOf(all.slice(first, last + 1), diffs),
+		read: readFor(all, first, last, diffs),
+	};
+	for (let k = first; k <= last; k++) memo.runs.set(all[k] as MapHunk, run);
+	return run;
 }
 
 /** lineSimilarity of the region's old line `k` to its added line `j`. */
@@ -355,6 +463,8 @@ function scoreIn(
  * memoized per line for every thread on the same diff.
  */
 function partnerIn(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
+	// A partner also depends on the whole file's changed lines (moved.ts).
+	if (!sameFileTexts(diffs)) memos.delete(diffs.bd);
 	const memo = checkedMemo(hunk, diffs).partners;
 	let partner = memo.get(line);
 	if (partner === undefined) {
@@ -365,27 +475,449 @@ function partnerIn(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 }
 
 /**
- * The replacing line that carries old line `line`: its partner in the
- * similarity pairing of the hunk's old and new lines (whitespace doesn't
- * count, so a re-indented line is its own partner), or of the hunk with its
- * joined neighbours when that partner is closer ("unknown" when another
- * line there is as close); else the line it most resembles between its neighbours'
- * partners at SHARE_MIN_SIMILARITY or more. null: nothing replacing it
- * resembles it; "unknown": it can't be told (a pairing too large, a text
- * missing, a line past the pairing's length cut, a line without a word).
+ * The replacing line that carries old line `line`: its partner nearby
+ * (`localPartner`) when equal ignoring whitespace; the look-alike's
+ * partner when the two swapped (`swappedWith`); its own when the line was
+ * edited in place (`anchored`); else the partner, where it went with its
+ * moved block (moved.ts) and the file's look-alikes compete on likeness
+ * plus context (`contested`), or, with no partner nearby, the moved
+ * block's line (`moved` when outside its own hunk). An ambiguous move or
+ * contest is "unknown". null: nothing resembles it.
  */
 function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
-	const regions = regionsOf(hunk, diffs);
-	// Nothing at all replaced it: deleted, whatever its text.
-	if (regions.every((r) => r !== "unknown" && r.newLines.length === 0)) {
+	const readers = {
+		...diffs,
+		stays: (n: number, image: number) => {
+			const h = diffs.bd.hunkRemovingOld(n);
+			const p = h ? localPartner(h, n, diffs) : null;
+			return p !== null && p !== "unknown" && p.line !== image;
+		},
+	};
+	let local = localPartner(hunk, line, diffs);
+	const plain = (p: Local): Partner =>
+		p === null || p === "unknown" ? p : { line: p.line };
+	// Equal, ignoring whitespace, in its own region: it stayed. Found equal
+	// only across kept lines, with another removed line of the same text:
+	// which of the two it is can't be told.
+	if (local !== null && local !== "unknown" && local.score >= 1 - EPS) {
+		if (local.wide && diffs.newLineText && hasTwin(line, readers)) {
+			return "unknown";
+		}
+		return plain(local);
+	}
+	const own = read(diffs.oldLineText, line);
+	if (own === null || !HAS_WORD.test(own) || !diffs.newLineText) {
+		return plain(local);
+	}
+	// Found again in its own hunk (a re-indented block too large to pair):
+	// rewritten there, not moved.
+	const away = (at: number): Found =>
+		diffs.bd.hunkAddingNew(at) === hunk
+			? { line: at }
+			: { line: at, moved: true };
+	if (local !== null && local !== "unknown") {
+		// Swapped with a look-alike nearby: decided here, for both lines of
+		// the pair alike, whether or not a neighbour's deletion unanchors one.
+		const swap = swappedWith(hunk, line, local, diffs);
+		if (swap === "unknown") return swap;
+		if (swap !== null) {
+			// A block moved elsewhere, or one claiming the crossed line, is
+			// other evidence of where either line went: can't tell.
+			const elsewhere = (o: number, to: number) => {
+				const m = movedTo(o, readers, false);
+				// Found again as it was only on the crossed line: the swap.
+				const there =
+					m === null ||
+					(m === "copies" && onlyCopyAt(o, to, readers)) ||
+					(typeof m === "object" && m.line === to);
+				return !there || claimedByMove(o, to, readers);
+			};
+			if (elsewhere(line, swap.line) || elsewhere(swap.other, local.line)) {
+				return "unknown";
+			}
+			return away(swap.line);
+		}
+		if (anchored(hunk, line, local.line, diffs)) return plain(local);
+	}
+	// Its partner nearby is where another line moved with its block: that
+	// line's, not this one's.
+	if (
+		local !== null &&
+		local !== "unknown" &&
+		claimedByMove(line, local.line, readers)
+	) {
+		local = null;
+	}
+	// No partner nearby: a move must carry its whole hunk.
+	const moved = movedTo(line, readers, local === null || local === "unknown");
+	if (moved === "ambiguous") return "unknown";
+	if (local === null || local === "unknown") {
+		// Its text is among the added lines as it was, but no move was
+		// decided: "deleted" would be a false claim.
+		if (moved === "copies") return "unknown";
+		return moved ? away(moved.line) : local;
+	}
+	const won = contested(
+		line,
+		local.line,
+		local.score,
+		diffs,
+		moved === null || moved === "copies" ? null : moved.line,
+	);
+	return won === "unknown" ? won : won.moved ? away(won.line) : won;
+}
+
+/**
+ * How much more each of two lines a hunk apart must resemble the other's
+ * replacement than its own for the two to have swapped places (CAR-279),
+ * on lineSimilarity's scale. A look-alike line differs from its sibling
+ * in a word or two: the closest swap measured (two Markdown items of
+ * eight words each, swapped and each given one more word) crosses by
+ * 0.118; YAML keys swapped with their values edited cross by 0.25, Go
+ * calls by 0.29. Lines edited in place beside a look-alike, not swapped,
+ * don't cross at all (the corpus's, CAR-95's, and the tests'). Below
+ * this, a crossing is too close to say which way the lines went:
+ * "unknown", never a guess (ten-word items one word apart, given a word
+ * each, cross by 0.087: unplaced, never wrong). A tie is no crossing.
+ */
+const SWAP_MARGIN = 0.1;
+
+/**
+ * Letters and digits each line of a swap needs to move (CAR-279): generic
+ * statements swapped between branches have 9 to 12 (`return nil` 9,
+ * `return true` 10, `return false` 11, `return nil, err` 12) and are
+ * `unknown`; the shortest real swaps measured have 16 and more
+ * (`value = compute(beta)` 16, `buildPackage("web", opts)` 19). Two clear
+ * of each side. A single line falls short of git's --color-moved minimum
+ * (20, TUNING.minAlnum, which is for a block): a swap is two lines that
+ * cross-check each other.
+ */
+const SWAP_MIN_ALNUM = 14;
+
+/**
+ * How far apart, in old lines, two look-alike lines of one block may sit
+ * and still be checked for a swap past the few lines around a hunk
+ * (CAR-294), on SWAP_MARGIN and every other check of a swap nearby. The
+ * block (sameBlock) keeps coincidence down; this keeps the cost per line
+ * fixed: a whole-block window measured 4.3 ms a line on a 250-line
+ * function of look-alike edits and 15 ms at 1000 (quadratic), this one
+ * 0.6-0.7 ms at both. Thirty lines hold a function's or a list's swaps (the
+ * corpus has none further apart, and none of its placements changed
+ * either way).
+ */
+export const WIDE_SWAP_LINES = 30;
+
+const indentOf = (t: string) => t.length - t.trimStart().length;
+
+/** A Markdown heading, an INI/TOML table header: a section of its own. */
+const HEADING = /^(?:#{1,6}\s|\[[^\]]+\]\s*$)/u;
+
+/**
+ * The old lines a swap of `line` (text `own`) may be with past the lines
+ * around its hunk: removed lines within WIDE_SWAP_LINES at its indentation,
+ * in its block. A line between them less indented closes the block (a
+ * function's `}`, a YAML parent key, a Python `def` of the class); at the
+ * left margin, a lone closer, a line opening a block or a Markdown heading
+ * ends a top-level piece of code or text, as does a Markdown heading or an
+ * INI table header. Both lines of a pair see each other, or neither does.
+ */
+function sameBlock(line: number, own: string, diffs: TraceDiffs): number[] {
+	const depth = indentOf(own);
+	const out: number[] = [];
+	for (const step of [-1, 1]) {
+		for (let k = 1; k <= WIDE_SWAP_LINES; k++) {
+			const n = line + step * k;
+			if (n < 1) break;
+			const t = read(diffs.oldLineText, n);
+			if (t === null) break;
+			if (t.trim() === "") continue;
+			const d = indentOf(t);
+			if (d === depth && diffs.bd.hunkRemovingOld(n)) out.push(n);
+			if (d < depth) break;
+			if (
+				d === 0 &&
+				depth === 0 &&
+				(TOP_CLOSER.test(t) || OPENS_BLOCK.test(t) || HEADING.test(t))
+			) {
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * Whether old line `line` (text `t`) heads a block: it ends opening one
+ * (`{`, `(`, `[`, `:`), or the next line with text is indented deeper.
+ */
+function opensBlock(line: number, t: string, diffs: TraceDiffs): boolean {
+	if (OPENS_BLOCK.test(t)) return true;
+	for (let n = line + 1; n <= line + WIDE_SWAP_LINES; n++) {
+		const next = read(diffs.oldLineText, n);
+		if (next === null) return false;
+		if (next.trim() === "") continue;
+		return indentOf(next) > indentOf(t);
+	}
+	return false;
+}
+
+/** A line's words (letters, digits, `_`), for what tells two lines apart. */
+const words = (t: string) => new Set(t.match(/[\p{L}\p{N}_]+/gu) ?? []);
+
+/** Whether `a` and `b` differ, and every word only one of them has is a number. */
+function onlyNumbersApart(a: string, b: string): boolean {
+	const x = words(a);
+	const y = words(b);
+	let any = false;
+	for (const [p, q] of [
+		[x, y],
+		[y, x],
+	] as const) {
+		for (const w of p) {
+			if (q.has(w)) continue;
+			if (!/^\p{N}+$/u.test(w)) return false;
+			any = true;
+		}
+	}
+	return any;
+}
+
+/**
+ * Whether replacement `mine` kept a word that told old `own` apart from its
+ * look-alike `other` (a key, a call's subject: `primary_host`, `primary` in
+ * `expect(primary)`), one the look-alike's replacement `theirs` lacks.
+ */
+function keepsOwn(
+	own: string,
+	other: string,
+	mine: string,
+	theirs: string,
+): boolean {
+	const o = words(other);
+	const m = words(mine);
+	const t = words(theirs);
+	for (const w of words(own))
+		if (!o.has(w) && m.has(w) && !t.has(w)) return true;
+	return false;
+}
+
+/**
+ * A line's lead: its text before the first `=`, `:` or `(`, trimmed (a
+ * key, an assignment's target, a call); null without one.
+ */
+function leadOf(t: string): string | null {
+	const at = t.search(/[=:(]/u);
+	if (at <= 0) return null;
+	const lead = t.slice(0, at).trim();
+	return HAS_WORD.test(lead) ? lead : null;
+}
+
+/**
+ * Whether replacement `mine` kept old `own`'s lead, one that differs from
+ * its look-alike `other`'s (`handlers["users"]` against
+ * `handlers["teams"]`): a key that stayed, whatever words its value shares
+ * with the other key (CAR-294).
+ */
+function keepsLead(own: string, other: string, mine: string): boolean {
+	const lead = leadOf(own);
+	return lead !== null && lead !== leadOf(other) && leadOf(mine) === lead;
+}
+
+/**
+ * Whether `line`, edited in place onto `local` by its own hunk's pairing,
+ * swapped with a look-alike: another removed line nearby (in a hunk of its
+ * joined run, or within TUNING.contextLines), or further in its block at
+ * its indentation (sameBlock, WIDE_SWAP_LINES; not one told apart from it
+ * only by a number), whose own replacement it
+ * resembles more, while that line resembles `line`'s replacement more than
+ * its own. Both crossed by SWAP_MARGIN: the look-alike's replacement, the
+ * new line it went to, and the look-alike's old line. Crossed one way
+ * only, by less, with more than one look-alike, between generic lines, or
+ * with only one of the two keeping what told it apart: "unknown"; a far
+ * look-alike counts only when it swapped cleanly (one that didn't is
+ * passed over). null: nothing crossed, or both kept their key and only
+ * values swapped: it stayed. A window of WIDE_SWAP_LINES each way: no whole-file work.
+ */
+function swappedWith(
+	hunk: MapHunk,
+	line: number,
+	local: { line: number; score: number },
+	diffs: TraceDiffs,
+): { line: number; other: number } | "unknown" | null {
+	const own = read(diffs.oldLineText, line);
+	const mine = read(diffs.newLineText, local.line);
+	if (own === null || mine === null) return null;
+	const memo = memoOf(diffs);
+	const run = runOf(hunk, diffs, memo);
+	const index = memo.index;
+	let found: { line: number; other: number } | null = null;
+	let unsure = false;
+	// A run joins hunks at most REGION_GAP old lines apart.
+	const reach = REGION_GAP + 1;
+	const near = (n: number) => {
+		if (Math.abs(n - line) <= TUNING.contextLines) return true;
+		if (Math.abs(n - line) > reach) return false;
+		const i = index?.get(diffs.bd.hunkRemovingOld(n) as MapHunk);
+		return i !== undefined && i >= run.first && i <= run.last;
+	};
+	const candidates: number[] = [];
+	for (let n = Math.max(1, line - reach); n <= line + reach; n++) {
+		if (near(n)) candidates.push(n);
+	}
+	// Further apart, lines told apart only by a number (a status code, a
+	// timeout) are look-alikes by chance more often than swapped, and a
+	// block's header renamed (a test's title, a `case` label fixed onto
+	// its body) leaves the block where it was: no evidence either way, so
+	// the edit in place stands.
+	const far = new Set(
+		opensBlock(line, own, diffs)
+			? []
+			: sameBlock(line, own, diffs).filter((n) => {
+					if (near(n)) return false;
+					const other = read(diffs.oldLineText, n);
+					return (
+						other !== null &&
+						!onlyNumbersApart(own, other) &&
+						!opensBlock(n, other, diffs)
+					);
+				}),
+	);
+	for (const n of [...candidates, ...far]) {
+		if (n === line) continue;
+		const theirs = diffs.bd.hunkRemovingOld(n);
+		if (!theirs || theirs === hunk) continue;
+		const other = read(diffs.oldLineText, n);
+		if (other === null || !HAS_WORD.test(other)) continue;
+		const p = localPartner(theirs, n, diffs);
+		if (p === null || p === "unknown" || p.line === local.line) continue;
+		const their = read(diffs.newLineText, p.line);
+		if (their === null) continue;
+		const ahead = lineSimilarity(own, their) - local.score;
+		const back = lineSimilarity(other, mine) - p.score;
+		if (ahead <= EPS && back <= EPS) continue;
+		// Each kept what told it from the other (its key, its subject): the
+		// values swapped, the lines stayed. Only one did: can't tell.
+		const keptMine =
+			keepsOwn(own, other, mine, their) || keepsLead(own, other, mine);
+		const keptTheirs =
+			keepsOwn(other, own, their, mine) || keepsLead(other, own, their);
+		if (keptMine && keptTheirs) continue;
+		const clean =
+			!keptMine &&
+			!keptTheirs &&
+			// Generic lines (`return err`, `return nil`): too little text
+			// to say they moved.
+			Math.min(alnum(own), alnum(other)) >= SWAP_MIN_ALNUM &&
+			ahead >= SWAP_MARGIN - EPS &&
+			back >= SWAP_MARGIN - EPS;
+		// Further apart, only a clean swap counts: a weak or one-way
+		// crossing there is as often a chain of edits under one subject
+		// (`"pending"`→`"active"`, then `"active"`→`"archived"`), so the
+		// edit in place stands and nothing far away ever unplaces a thread
+		// (the owner's call, CAR-294).
+		if (far.has(n) && !clean) continue;
+		if (found === null && clean) {
+			found = { line: p.line, other: n };
+		} else {
+			unsure = true;
+		}
+	}
+	if (unsure) return "unknown";
+	return found;
+}
+
+/**
+ * Whether `line` was edited in place, onto `partner`: every line with a
+ * word within TUNING.contextLines of it either stayed (git kept it) or has
+ * a partner in a hunk's pairing (its own, joined, or the neighbour's own),
+ * landing on the same side of
+ * `partner` and within as many lines of it; and there is one. Its partner
+ * nearby then carries it, whatever looks like it elsewhere: a line copied
+ * into new code and edited at home, a version bumped, an assertion
+ * changed, never jump to the copy.
+ */
+function anchored(
+	hunk: MapHunk,
+	line: number,
+	partner: number,
+	diffs: TraceDiffs,
+): boolean {
+	const regions = regionsOf(hunk, diffs).filter(
+		(r): r is Exclude<Region, "unknown"> => r !== "unknown",
+	);
+	if (regions.length === 0) return false;
+	/**
+	 * A removed neighbour's partner: in this hunk's pairing or the joined
+	 * one's, else in its own hunk's (a table edited row by row is a run of
+	 * small hunks, too large to pair joined).
+	 */
+	const pairedOf = (n: number): number | null => {
+		const theirs = diffs.bd.hunkRemovingOld(n);
+		const own =
+			theirs && theirs !== hunk ? regionsOf(theirs, diffs)[0] : undefined;
+		for (const region of [
+			...regions,
+			...(own && own !== "unknown" ? [own] : []),
+		]) {
+			const at = region.oldLines.indexOf(n);
+			const j = at === -1 ? undefined : region.partner.get(at);
+			if (j !== undefined) return region.newLines[j] ?? null;
+		}
 		return null;
+	};
+	const k = TUNING.contextLines;
+	let any = false;
+	for (let i = -k; i <= k; i++) {
+		const n = line + i;
+		if (i === 0 || n < 1) continue;
+		const t = read(diffs.oldLineText, n);
+		if (t === null || !HAS_WORD.test(t)) continue;
+		any = true;
+		const image = diffs.bd.oldToNew(n) ?? pairedOf(n);
+		if (image === null) return false;
+		const d = image - partner;
+		if (Math.sign(d) !== Math.sign(i) || Math.abs(d) > k) return false;
+	}
+	return any;
+}
+
+/** A partner found nearby, its likeness, and the new lines searched. */
+type Local =
+	| {
+			line: number;
+			score: number;
+			from: number;
+			to: number;
+			/** Found only in the region joined across kept lines, not its own hunk. */
+			wide?: true;
+	  }
+	| null
+	| "unknown";
+
+/**
+ * The replacing line nearby that carries old line `line`: its partner in
+ * the similarity pairing of the hunk's old and new lines (whitespace
+ * doesn't count, so a re-indented line is its own partner), or of the hunk
+ * with its joined neighbours when that partner is closer ("unknown" when
+ * another line there is as close); else the line it most resembles
+ * between its neighbours' partners at SHARE_MIN_SIMILARITY or more. null:
+ * nothing replacing it resembles it; "unknown": it can't be told (a
+ * pairing too large, a text missing, a line past the pairing's length
+ * cut, a line without a word).
+ */
+function localPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Local {
+	const regions = regionsOf(hunk, diffs);
+	// Nothing at all replaced it: deleted, whatever its text (unless a
+	// boundary cut it off from code added beside it: can't tell).
+	if (regions.every((r) => r !== "unknown" && r.newLines.length === 0)) {
+		return cutOff(hunk, line, diffs) ? "unknown" : null;
 	}
 	// A line without a word (a `}`, a blank line) is like every other one:
 	// its likeness says nothing about where it went, nor whether it did.
 	const own = read(diffs.oldLineText, line);
 	if (own === null || !HAS_WORD.test(own)) return "unknown";
 	let widest: Exclude<Region, "unknown"> | null = null;
-	let best: { line: number; score: number } | null = null;
+	let best: { line: number; score: number; wide?: true } | null = null;
 	let twins = false;
 	regions.forEach((region, i) => {
 		if (region === "unknown") return;
@@ -405,24 +937,49 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 				}
 			}
 		}
-		best = { line: region.newLines[partner] as number, score };
+		best = {
+			line: region.newLines[partner] as number,
+			score,
+			...(i > 0 ? { wide: true as const } : {}),
+		};
 	});
-	const found = best as { line: number } | null;
-	if (found) return found.line;
+	const span = widest as Exclude<Region, "unknown"> | null;
+	const from = span?.newLines[0] ?? 0;
+	const to = span?.newLines.at(-1) ?? -1;
+	const found = best as { line: number; score: number; wide?: true } | null;
+	if (found) return { ...found, from, to };
 	// Two lines as like it, past its own hunk: which one carries it can't
 	// be told.
 	if (twins) return "unknown";
-	const shared = widest ? sharedIn(widest, line) : null;
+	const shared = span ? sharedIn(span, line) : null;
+	if (shared !== null && typeof shared === "object") {
+		return { ...shared, from, to };
+	}
 	if (shared !== null) return shared;
 	// No likeness here, but a pairing that couldn't be made might have one.
-	return regions.includes("unknown") ? "unknown" : null;
+	if (regions.includes("unknown")) return "unknown";
+	return cutOff(hunk, line, diffs) ? "unknown" : null;
+}
+
+/**
+ * Whether `line`, finding nothing alike, may have gone past a boundary its
+ * hunk's run was cut at (Run.blocked), into code added there: then not
+ * "deleted" but can't tell, when its text says something on its own
+ * (moved.ts `tellingLine`; a generic `t.Parallel()` stays deleted).
+ */
+function cutOff(hunk: MapHunk, line: number, diffs: TraceDiffs): boolean {
+	return (
+		runOf(hunk, diffs, memoOf(diffs)).blocked &&
+		diffs.newLineText !== undefined &&
+		tellingLine(line, diffs)
+	);
 }
 
 /** SHARE_MIN_SIMILARITY's step: the unpaired line's likeliest replacement. */
 function sharedIn(
 	region: Exclude<Region, "unknown">,
 	line: number,
-): number | "unknown" | null {
+): { line: number; score: number } | "unknown" | null {
 	if (region.newLines.length === 0) return null;
 	const k = region.oldLines.indexOf(line);
 	// A line the pairing can't score never pairs: that says nothing about
@@ -434,16 +991,24 @@ function sharedIn(
 		if (d < k && a > lo) lo = a;
 		if (d > k && a < hi) hi = a;
 	}
+	// A line another old line pairs with exactly was not merged into: it is
+	// that line, as it was.
+	const taken = new Set<number>();
+	for (const [d, a] of region.partner) {
+		if (d !== k && scoreIn(region, d, a) >= 1 - EPS) taken.add(a);
+	}
 	let best = -1;
 	let score = SHARE_MIN_SIMILARITY;
 	for (let j = lo; j <= hi; j++) {
+		if (taken.has(j)) continue;
 		const s = scoreIn(region, k, j);
 		if (s > score || (s === score && best === -1)) {
 			best = j;
 			score = s;
 		}
 	}
-	return best === -1 ? null : (region.newLines[best] ?? null);
+	const at = region.newLines[best];
+	return best === -1 || at === undefined ? null : { line: at, score };
 }
 
 function traceLeft(pos: Position, diffs: TraceDiffs): Placement {
@@ -499,10 +1064,67 @@ function inward(
 				side: p.side,
 				line: p.line,
 				oldText: diffs.oldLineText?.(from) ?? null,
+				...(p.kind === "changed" && p.moved ? { moved: true as const } : {}),
 			};
 		}
 	}
 	return null;
+}
+
+/**
+ * When a range has a line with a word and none of those places, the last
+ * one's unplaced placement; else null (one places, or none has a word).
+ */
+function wordsGone(
+	start: Position,
+	end: Position,
+	diffs: TraceDiffs,
+): Placement | null {
+	let gone: Placement | null = null;
+	for (let n = start.line; n <= end.line; n++) {
+		const t = diffs.oldLineText?.({ side: start.side, line: n });
+		if (t === null || t === undefined) return null;
+		if (!HAS_WORD.test(t)) continue;
+		const p = tracePosition({ side: start.side, line: n }, diffs);
+		if (p.kind !== "unplaced") return null;
+		gone = p;
+	}
+	return gone;
+}
+
+/**
+ * A range split by a move (one-side): the first and last placement of the
+ * part, moved or stayed, with more of its lines with a word (`movedWins`
+ * on a tie); null when it can't be read.
+ */
+function majority(
+	start: Position,
+	end: Position,
+	diffs: TraceDiffs,
+	movedWins: boolean,
+): [Placement, Placement] | null {
+	if (start.side !== end.side) return null;
+	const parts: { moved: Placement[]; stayed: Placement[] } = {
+		moved: [],
+		stayed: [],
+	};
+	for (let n = start.line; n <= end.line; n++) {
+		const t = diffs.oldLineText?.({ side: start.side, line: n });
+		if (t === null || t === undefined) return null;
+		if (!HAS_WORD.test(t)) continue;
+		const p = tracePosition({ side: start.side, line: n }, diffs);
+		if (p.kind === "unplaced") continue;
+		(p.kind === "changed" && p.moved ? parts.moved : parts.stayed).push(p);
+	}
+	const { moved, stayed } = parts;
+	const part =
+		moved.length > stayed.length ||
+		(moved.length === stayed.length && movedWins)
+			? moved
+			: stayed;
+	const a = part[0];
+	const b = part.at(-1);
+	return a && b ? [a, b] : null;
 }
 
 /**
@@ -527,6 +1149,30 @@ export function traceRange(
 		if (last.kind === "unplaced" && !(lost && first.kind === "unplaced")) {
 			last = inward(end, start, diffs) ?? last;
 		}
+		// Its statements all gone, a range doesn't live on in a `}` or a
+		// blank line that stayed: those say nothing about where it went.
+		const gone = start.side === "RIGHT" ? wordsGone(start, end, diffs) : null;
+		if (gone) return { start: gone, end: gone, collapsed: false };
+	}
+	const moved = (p: Placement) => p.kind === "changed" && p.moved === true;
+	// One end moved with its block and the other didn't: the span between
+	// them is no range of the thread's. It follows the part holding more of
+	// its lines with a word (the end's part on a tie), each end as traced.
+	if (
+		first.kind !== "unplaced" &&
+		last.kind !== "unplaced" &&
+		moved(first) !== moved(last)
+	) {
+		const part = majority(start, end, diffs, moved(last));
+		if (part) return { start: part[0], end: part[1], collapsed: true };
+		const collapsed: Placement = {
+			kind: "changed",
+			side: last.side,
+			line: last.line,
+			oldText: diffs.oldLineText?.(end) ?? null,
+			...(moved(last) ? { moved: true as const } : {}),
+		};
+		return { start: collapsed, end: collapsed, collapsed: true };
 	}
 	if (
 		first.kind !== "unplaced" &&

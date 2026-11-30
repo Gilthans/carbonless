@@ -640,12 +640,20 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	};
 	const lines = (text: string) => text.replace(/\n$/, "").split("\n");
 	/**
-	 * A click on the second row's new text, near its start: the selection
-	 * bar a drag leaves (its last button, Glossary) can sit over the cell's
-	 * middle, and Playwright would scroll the page to get past it, moving
-	 * the next drag's start under the sticky header.
+	 * Collapses the selection with a click at the start of the first row's
+	 * new text: inside the selection's own first line, where the selection
+	 * bar never goes (it sits below a selection's end, else above its start,
+	 * else beside it), and where the next drag starts. A click on the second
+	 * row's new cell could land on the bar (CAR-360): Playwright then
+	 * scrolled the row up under the sticky file header, and the next drag
+	 * began on the header and selected nothing.
 	 */
-	const collapse = () => cell(1, "RIGHT").click({ position: { x: 30, y: 4 } });
+	const collapse = async () => {
+		const start = cell(0, "RIGHT");
+		const box = await start.boundingBox();
+		if (!box) throw new Error("the first row's new cell has no box");
+		await start.click({ position: { x: 4, y: box.height / 2 } });
+	};
 
 	// Across the table, from the first row's new text to the third row's old
 	// side: the old cells in between (one with text, one blank) are skipped.
