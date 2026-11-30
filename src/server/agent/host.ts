@@ -27,6 +27,7 @@ import {
 	SUGGEST_RESOLVE,
 	startedBy,
 } from "../../shared/agent.js";
+import type { PrAttention } from "../../shared/attention.js";
 import { inGitOrder } from "../../shared/diffHunk.js";
 import {
 	all,
@@ -60,6 +61,12 @@ import { chooseEncoding, decodeLines } from "../diff/text.js";
 import type { PrMeta } from "../gh.js";
 import { runGitBuffer } from "../git.js";
 import { stripMarker } from "../marker.js";
+import {
+	type AgentAttentionHolder,
+	agentAttention,
+	attentionErrorText,
+	NO_HOME_ATTENTION,
+} from "../mcp/reviews.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
@@ -288,6 +295,28 @@ export interface SessionReviewFacts {
 	prHead?: { commit: string; newer: boolean };
 	/** The reviewer's patch sets couldn't be read (why). */
 	patchsetsError?: string;
+	/**
+	 * Who holds the PR's turn now and why (CAR-47; [] when merged or
+	 * closed), sanitised. Absent when it couldn't be read: attentionError.
+	 */
+	attention?: AgentAttentionHolder[];
+	attentionError?: string;
+}
+
+/** The review's PR's attention set for `review`: the set, or why not. */
+async function sessionAttention(
+	r: { repo: string; pr: number },
+	read:
+		| ((owner: string, repo: string, number: number) => Promise<PrAttention>)
+		| undefined,
+): Promise<Pick<SessionReviewFacts, "attention" | "attentionError">> {
+	if (!read) return { attentionError: NO_HOME_ATTENTION };
+	const [owner = "", repo = ""] = r.repo.split("/");
+	try {
+		return { attention: agentAttention(await read(owner, repo, r.pr)) };
+	} catch (error) {
+		return { attentionError: attentionErrorText(error) };
+	}
 }
 
 /** A patch set as `review` lists it. */
@@ -1028,6 +1057,20 @@ export class AgentHost {
 		secret: string,
 		withPr: boolean,
 		withThreads = false,
+		opts: {
+			/**
+			 * The PR's attention set (HomeService.attentionOf, which reads
+			 * GitHub when Home hasn't): `attention` or `attentionError` is
+			 * added; none given, attentionError says so.
+			 */
+			attention?:
+				| ((
+						owner: string,
+						repo: string,
+						number: number,
+				  ) => Promise<PrAttention>)
+				| undefined;
+		} = {},
 	): Promise<SessionReviewFacts> {
 		await this.#token(secret);
 		const { facts } = this.#facts();
@@ -1046,9 +1089,13 @@ export class AgentHost {
 		// One read of the patch sets per call: the placing reuses it.
 		const { current, ...sets } = await this.#sessionPatchsets();
 		const withSets = { ...withFacts, ...sets };
+		const withAttention =
+			"attention" in opts
+				? { ...withSets, ...(await sessionAttention(r, opts.attention)) }
+				: withSets;
 		return withThreads
-			? { ...withSets, ...(await this.#sessionThreads(current)) }
-			: withSets;
+			? { ...withAttention, ...(await this.#sessionThreads(current)) }
+			: withAttention;
 	}
 
 	/**

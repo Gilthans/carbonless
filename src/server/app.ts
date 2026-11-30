@@ -1322,12 +1322,19 @@ export async function buildApp(
 	});
 
 	// A session joining a review as its buddy (MCP), and its watcher.
-	const joinable = joinableDeps(registry, options.home);
+	const home = options.home;
+	const joinable = joinableDeps(registry, home);
 	registerMcp(app, {
 		registry,
 		reviews: (origin, query) => listJoinable(joinable, origin, query),
 		accessKey: options.accessKey,
 		joinedOnDisk: (id) => existsSync(join(agentsDir(), id, "joined.json")),
+		...(home
+			? {
+					attention: (owner: string, repo: string, number: number) =>
+						home.attentionOf(owner, repo, number),
+				}
+			: {}),
 		...(options.publicUrl ? { publicUrl: options.publicUrl } : {}),
 		baseUrl: () => options.baseUrl?.() ?? "http://localhost",
 		...(options.mcpKeepAliveMs ? { keepAliveMs: options.mcpKeepAliveMs } : {}),

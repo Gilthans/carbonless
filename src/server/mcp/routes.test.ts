@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	homePr,
 	prView,
 	release,
 	reviewThread,
@@ -26,7 +27,9 @@ import {
 } from "../../shared/agent";
 import type { ReviewView } from "../../shared/types";
 import { buildApp } from "../app";
+import { type HomeConfig, HomeService } from "../home/homeService";
 import { SessionRegistry } from "../registry";
+import { NO_HOME_ATTENTION } from "./reviews";
 import { reviewIdOf } from "./server";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
@@ -42,8 +45,12 @@ describe("/mcp", () => {
 	let host: string;
 	let clients: Client[];
 
-	const start = async (accessKey: string | null = null) => {
-		app = await buildApp(registry, { accessKey, mcpKeepAliveMs: 50 });
+	const start = async (accessKey: string | null = null, home?: HomeService) => {
+		app = await buildApp(registry, {
+			accessKey,
+			mcpKeepAliveMs: 50,
+			...(home ? { home } : {}),
+		});
 		await app.listen({ port: 0, host: "127.0.0.1" });
 		const address = app.server.address();
 		if (!address || typeof address === "string") throw new Error("no port");
@@ -178,6 +185,12 @@ describe("/mcp", () => {
 			"threads",
 		]);
 		for (const t of tools) expect(t.description).toEqual(expect.any(String));
+		// The attention set's field, on both tools that carry it (CAR-47).
+		for (const name of ["reviews", "review"]) {
+			expect(tools.find((t) => t.name === name)?.description, name).toContain(
+				"attention: who holds the PR's turn now and why (login, reason, since; team for a team request), from GitHub's review requests and reviews",
+			);
+		}
 		// How to suggest a review comment (CAR-83), where the agent writes text.
 		for (const name of ["reply", "open"]) {
 			expect(tools.find((t) => t.name === name)?.description, name).toContain(
@@ -1470,6 +1483,59 @@ describe("/mcp", () => {
 		const r = await call(client, "review", { token: a.token });
 		expect(Object.keys(r.value)).toEqual(["preamble", "review"]);
 		expect(r.value.review).toMatchObject({ repo: "acme/widget" });
+	});
+
+	it("review returns the set with reasons; a closed PR's is empty", async () => {
+		const client = await connect();
+		const a = await join(client);
+		// No Home on this server: unknown, never an empty set.
+		const none = (await call(client, "review", { token: a.token })).value
+			.review as Record<string, unknown>;
+		expect(none.attention).toBeUndefined();
+		expect(none.attentionError).toBe(NO_HOME_ATTENTION);
+		// With Home: read from GitHub (Home never read acme/widget).
+		const config: HomeConfig = { views: [], refresh: { minutes: 2 } };
+		const home = new HomeService({
+			config: {
+				read: async () => ({ config, problems: [] }),
+				update: async (change) => change(config),
+			},
+			started: { list: async () => [] },
+		});
+		await app.close();
+		await start(null, home);
+		const at = "2026-11-20T10:00:00Z";
+		const widget = (state: "OPEN" | "CLOSED") =>
+			pr.scenario({
+				repos: {
+					"acme/widget": {
+						prs: [
+							homePr({
+								repo: "acme/widget",
+								number: 12,
+								author: "octo-author",
+								requested: ["rev"],
+								requestEvents: [{ who: "rev", by: "octo-author", at }],
+								state,
+								...(state === "CLOSED" ? { closedAt: at } : {}),
+							}),
+						],
+					},
+				},
+			});
+		widget("OPEN");
+		const again = await connect();
+		const open = (await call(again, "review", { token: a.token })).value
+			.review as Record<string, unknown>;
+		expect(open.attention).toEqual([
+			{ login: "rev", reason: "review requested by octo-author", since: at },
+		]);
+		expect(open.attentionError).toBeUndefined();
+		widget("CLOSED");
+		const closed = (await call(again, "review", { token: a.token })).value
+			.review as Record<string, unknown>;
+		expect(closed.attention).toEqual([]);
+		expect(closed.attentionError).toBeUndefined();
 	});
 
 	it("approved attach keeps the token when the facts can't be read (N1)", async () => {

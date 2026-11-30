@@ -29,6 +29,7 @@ import {
 	fetchViewerTeams,
 	type Known,
 	newCost,
+	type PrId,
 	type RefreshCost,
 } from "./prFacts.js";
 import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
@@ -737,6 +738,59 @@ export class HomeService {
 			return foldAttention(known.facts);
 		}
 		return foldAttention(await this.#readPr(owner, repo, number));
+	}
+
+	/**
+	 * Many PRs' attention sets (the MCP `reviews` tool), by prSlug: from
+	 * facts read within DETAILS_MAX_AGE_MS, the rest read in one
+	 * fetchPrDetails call (DETAILS_BATCH a query) and cached as #readPr
+	 * caches. A PR GitHub doesn't know, or a read that fails, gives its
+	 * entries an error, never an empty set.
+	 */
+	async attentionOfMany(
+		ids: readonly PrId[],
+	): Promise<Map<string, PrAttention | { error: string }>> {
+		const out = new Map<string, PrAttention | { error: string }>();
+		const stale = new Map<string, PrId>();
+		const now = this.#now();
+		for (const id of ids) {
+			const slug = prSlug(id);
+			if (out.has(slug) || stale.has(slug)) continue;
+			const known = this.#repos
+				.get(`${id.owner}/${id.repo}`.toLowerCase())
+				?.facts.get(id.number);
+			if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
+				out.set(slug, foldAttention(known.facts));
+			} else stale.set(slug, id);
+		}
+		if (stale.size === 0) return out;
+		const generation = this.#generation;
+		const readAt = this.#now();
+		let read: PrFacts[];
+		try {
+			read = await fetchPrDetails([...stale.values()]);
+		} catch (error) {
+			const why = refreshReason(error);
+			for (const slug of stale.keys()) out.set(slug, { error: why });
+			return out;
+		}
+		const bySlug = new Map(read.map((f) => [prSlug(f), f]));
+		for (const [slug, id] of stale) {
+			const facts = bySlug.get(slug);
+			if (!facts) {
+				out.set(slug, {
+					error: `${id.owner}/${id.repo}#${id.number}: not found on GitHub`,
+				});
+				continue;
+			}
+			// Cached as #readPr caches: only into a repo read in full before.
+			const state = this.#repos.get(`${id.owner}/${id.repo}`.toLowerCase());
+			if (generation === this.#generation && state?.listedAt !== undefined) {
+				state.facts.set(id.number, { facts, readAt });
+			}
+			out.set(slug, foldAttention(facts));
+		}
+		return out;
 	}
 
 	/** Reads one PR's facts again now (after a hand-off), into the cache. */
