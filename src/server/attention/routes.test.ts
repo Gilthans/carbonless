@@ -85,19 +85,22 @@ describe("/api/attention", () => {
 			{ next: ["<img src=x>"] },
 			{ next: ["a/b/c"] },
 			{ next: "carol" },
+			{ next: ["carol"] },
+			{ next: ["carol"], viewer: "bob", removed: ["<b>"] },
 		]) {
 			const res = await pass(a, body);
 			expect(res.statusCode, JSON.stringify(body)).toBe(400);
 		}
-		expect((await pass(a, { next: ["carol"] }, "acme/api/0")).statusCode).toBe(
-			400,
-		);
+		expect(
+			(await pass(a, { next: ["carol"], viewer: "bob" }, "acme/api/0"))
+				.statusCode,
+		).toBe(400);
 		expect(fx?.current().requestWrites).toBeUndefined();
 	});
 
 	it("pass writes and answers the refreshed set", async () => {
 		const a = await setup();
-		const res = await pass(a, { next: ["carol"] });
+		const res = await pass(a, { next: ["carol"], viewer: "bob" });
 		expect(res.statusCode).toBe(200);
 		const answer = res.json<{ attention: PrAttention; failed?: string }>();
 		expect(answer.failed).toBeUndefined();
@@ -112,8 +115,52 @@ describe("/api/attention", () => {
 	it("pass with GitHub failing to read is a 502, nothing written", async () => {
 		const a = await setup();
 		fx?.scenario({ loggedOut: true });
-		const res = await pass(a, { next: ["carol"] });
+		const res = await pass(a, { next: ["carol"], viewer: "bob" });
 		expect(res.statusCode).toBe(502);
 		expect(fx?.current().requestWrites).toBeUndefined();
+	});
+
+	it("a line built for someone else than the gh login (viewing as someone else) is refused as writes-off, nothing written", async () => {
+		const a = await setup();
+		const res = await pass(a, { next: ["carol"], viewer: "ann" });
+		expect(res.statusCode).toBe(403);
+		expect(res.json()).toEqual({
+			error: "Writing to GitHub is off when viewing as someone else",
+			code: "writes-off",
+		});
+		expect(fx?.current().requestWrites).toBeUndefined();
+	});
+
+	it("only chips the viewer removed are withdrawn", async () => {
+		const a = await setup();
+		fx?.scenario({
+			repos: {
+				"acme/api": {
+					prs: [
+						homePr({
+							repo: "acme/api",
+							number: 1,
+							author: "ann",
+							requested: ["bob", "carol", "dave"],
+						}),
+					],
+				},
+			},
+		});
+		const res = await pass(a, {
+			next: ["erin"],
+			viewer: "bob",
+			removed: ["carol"],
+		});
+		expect(res.statusCode).toBe(200);
+		expect(fx?.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["erin"], team_reviewers: [] },
+			{
+				method: "DELETE",
+				number: 1,
+				reviewers: ["carol", "bob"],
+				team_reviewers: [],
+			},
+		]);
 	});
 });

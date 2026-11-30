@@ -12,7 +12,11 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function show(answer: () => Promise<Response>, asOf = false) {
+function show(
+	answer: () => Promise<Response>,
+	asOf = false,
+	more: { writes?: "on" | "viewer"; viewer?: string } = {},
+) {
 	const fetch = vi.fn(async () => answer());
 	vi.stubGlobal("fetch", fetch);
 	const client = new QueryClient({
@@ -24,8 +28,9 @@ function show(answer: () => Promise<Response>, asOf = false) {
 				owner="acme"
 				repo="api"
 				number={7}
-				viewer="dan"
+				viewer={more.viewer ?? "dan"}
 				asOf={asOf}
+				writes={more.writes ?? "on"}
 			/>
 		</QueryClientProvider>,
 	);
@@ -75,5 +80,23 @@ describe("ReviewHolders", () => {
 		const fetch = show(() => json(attention([holder("noa")])), true);
 		expect(screen.queryByTestId("review-holders")).toBeNull();
 		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("viewing as someone else (writes off): the holders, no Pass to…", async () => {
+		show(() => json(attention([holder("noa")])), false, { writes: "viewer" });
+		expect(
+			await screen.findByRole("img", {
+				name: "noa: review requested by tomer",
+			}),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Pass to…" })).toBeNull();
+	});
+
+	it("spins until the session names the viewer, even with the set read", async () => {
+		show(() => json(attention([holder("noa")])), false, { viewer: "" });
+		expect(
+			screen.getByRole("status", { name: "Loading who has the turn" }),
+		).toBeInTheDocument();
+		await waitFor(() => expect(screen.queryByRole("img")).toBeNull());
 	});
 });

@@ -569,7 +569,9 @@ export function SelectionBar(props: {
 		if (touch && !fingerDown && scrolled.current !== kind) {
 			scrolled.current = kind;
 			const top = view.top ?? 0;
-			const short = target.last.bottom + room - (top + view.h);
+			// Whole pixels, up: the page scrolls by whole ones, and a
+			// fraction short leaves the bar no room under the line.
+			const short = Math.ceil(target.last.bottom + room - (top + view.h));
 			// Only while the selection's start stays on screen.
 			if (short > 0 && target.first.top - short >= top) {
 				const y = window.scrollY;

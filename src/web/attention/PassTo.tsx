@@ -33,7 +33,11 @@ export function PassTo(props: {
 	const [failed, setFailed] = useState<string | null>(null);
 	const send = useMutation({
 		mutationFn: () =>
-			passTurn(props.owner, props.repo, props.number, line.value),
+			passTurn(props.owner, props.repo, props.number, {
+				next: line.value,
+				removed: line.removed,
+				viewer: props.viewer,
+			}),
 		onMutate: () => setFailed(null),
 		onSuccess: (answer) => {
 			props.onAnswer?.(answer.attention);

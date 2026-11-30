@@ -10,6 +10,7 @@ import type {
 	VerdictFacts,
 	VerdictRequest,
 } from "../shared/types";
+import { keepsSettled, keepWaits } from "./attention/handoff";
 import { GhError, WriteRefusedError } from "./errors";
 import {
 	dismissReview,
@@ -2309,27 +2310,37 @@ describe("the verdict, through the session and the fake gh", () => {
 		const asked = (...logins: string[]) => ({
 			reviewRequests: logins.map((login) => ({ __typename: "User", login })),
 		});
+		const realKeepSleep = keepWaits.sleep;
+		afterEach(() => keepsSettled());
 
 		it("a verdict with next runs the hand-off after the review posts", async () => {
-			// The viewer and rev2 asked; the viewer comments and keeps their turn.
+			// The viewer and rev2 asked; the viewer comments, asks carol and
+			// keeps their own turn.
 			scenario({}, asked("Octo_Cat", "rev2"));
 			const answer = await session.submitVerdict(
 				request({
 					event: "COMMENT",
 					body: "A question",
-					// The fixture's login has a "_" (no GitHub login does): its slug.
-					next: ["octo-author", "rev2", "octo-cat"],
+					next: ["octo-author", "rev2", "Octo_Cat", "carol"],
 				}),
 			);
 			expect(answer.handoffFailed).toBeUndefined();
 			expect(answer.review.state).toBe("COMMENTED");
-			// The review dropped the viewer's request; it is sent again, rev2
-			// (still asked) and the author never written.
+			await keepsSettled();
+			// carol asked; the viewer's own request asked again once GitHub
+			// dropped it (at once here); rev2 (still asked) and the author
+			// never written.
 			expect(writes()).toEqual([
 				{
 					method: "POST",
 					number: 12,
-					reviewers: ["octo-cat"],
+					reviewers: ["carol"],
+					team_reviewers: [],
+				},
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["Octo_Cat"],
 					team_reviewers: [],
 				},
 			]);
@@ -2405,32 +2416,100 @@ describe("the verdict, through the session and the fake gh", () => {
 			]);
 		});
 
-		it("the hand-off's read fails: the review stays posted, and the resend finishes the hand-off without posting again", async () => {
+		it("the hand-off's read fails: the review is posted and settled, the answer says the hand-off failed", async () => {
 			scenario({ failNext: { op: "pull", status: 502 } }, asked("Octo_Cat"));
 			const req = request({ next: ["octo-author", "carol"] });
-			await expect(session.submitVerdict(req)).rejects.toBeInstanceOf(GhError);
-			expect(stored().map((r) => r.state)).toEqual(["APPROVED"]);
+			const answer = await session.submitVerdict(req);
+			expect(answer.review.state).toBe("APPROVED");
+			expect(answer.handoffFailed).toMatch(
+				/^Couldn't read the PR's review requests/,
+			);
 			expect(writes()).toEqual([]);
-			const answer = await session.submitVerdict({ ...req, retry: true });
-			expect(answer.handoffFailed).toBeUndefined();
+			// Settled: a resend answers the same, nothing posted or written.
+			expect(await session.submitVerdict({ ...req, retry: true })).toEqual(
+				answer,
+			);
 			expect(posts()).toHaveLength(1);
+			expect(writes()).toEqual([]);
+		});
+
+		it("a next that is no Next line costs only the hand-off: the review posts, the answer says why", async () => {
+			const bad = [[], ["<b>x</b>"], Array(21).fill("a")];
+			for (const next of bad) {
+				const answer = await session.submitVerdict(
+					request({ event: "COMMENT", body: "Hm", next }),
+				);
+				expect(answer.review.state).toBe("COMMENTED");
+				expect(answer.handoffFailed).toMatch(/^next must be/);
+			}
+			const removed = await session.submitVerdict(
+				request({
+					event: "COMMENT",
+					body: "Hm",
+					next: ["a"],
+					removed: ["<b>"],
+				}),
+			);
+			expect(removed.handoffFailed).toMatch(/^removed must be/);
+			expect(posts()).toHaveLength(bad.length + 1);
+			expect(writes()).toEqual([]);
+		});
+
+		it("an Enterprise Managed User's login (with `_`) is a login like any other", async () => {
+			scenario({}, { ...asked("rev2"), author: { login: "jdoe_acme" } });
+			const answer = await session.submitVerdict(
+				request({ next: ["jdoe_acme", "rev2"] }),
+			);
+			expect(answer.review.state).toBe("APPROVED");
+			expect(answer.handoffFailed).toBeUndefined();
+			expect(writes()).toEqual([]);
+		});
+
+		it("only chips the reviewer removed are withdrawn, never someone asked since the line was built", async () => {
+			// rev2 and carol asked; the line was built with rev2 only.
+			scenario({}, asked("Octo_Cat", "rev2", "carol"));
+			await session.submitVerdict(
+				request({ next: ["octo-author"], removed: ["rev2"] }),
+			);
 			expect(writes()).toEqual([
 				{
-					method: "POST",
+					method: "DELETE",
 					number: 12,
-					reviewers: ["carol"],
+					reviewers: ["rev2"],
 					team_reviewers: [],
 				},
 			]);
 		});
 
-		it("a next that is no Next line is refused before anything is sent", async () => {
-			for (const next of [[], ["<b>x</b>"], Array(21).fill("a")]) {
-				expect(
-					(await refused(session.submitVerdict(request({ next })))).code,
-				).toBe("invalid");
+		it("keeping your turn waits until GitHub drops your request, then asks it again", async () => {
+			scenario({ dropRequestOnComment: 2 }, asked("Octo_Cat"));
+			keepWaits.sleep = async () => {};
+			try {
+				const answer = await session.submitVerdict(
+					request({
+						event: "COMMENT",
+						body: "A question",
+						next: ["octo-author", "Octo_Cat"],
+					}),
+				);
+				expect(answer.handoffFailed).toBeUndefined();
+				await keepsSettled();
+			} finally {
+				keepWaits.sleep = realKeepSleep;
 			}
-			expect(posts()).toEqual([]);
+			// Asked again only after the reads that still listed them.
+			expect(writes()).toEqual([
+				{
+					method: "POST",
+					number: 12,
+					reviewers: ["Octo_Cat"],
+					team_reviewers: [],
+				},
+			]);
+			const log = pr.ghLog().split("\n");
+			const reads = log.filter((l) => l === "api repos/acme/widget/pulls/12");
+			// The hand-off's own read, then keepRequest's: two listed, one not.
+			expect(reads.length).toBeGreaterThanOrEqual(3);
 		});
 	});
 });

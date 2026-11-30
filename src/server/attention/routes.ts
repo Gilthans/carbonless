@@ -1,6 +1,10 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
-import { nextProblem } from "../../shared/attention.js";
-import { GhError } from "../errors.js";
+import {
+	nextProblem,
+	removedProblem,
+	sameLogin,
+} from "../../shared/attention.js";
+import { GhError, WriteRefusedError } from "../errors.js";
 import { validOwnerRepo } from "../gh.js";
 import type { HomeService } from "../home/homeService.js";
 import { passTurn } from "./handoff.js";
@@ -36,6 +40,11 @@ export async function registerAttentionRoutes(
 			if (error instanceof AttentionRequestError) {
 				return send(400, error.message);
 			}
+			if (error instanceof WriteRefusedError && error.code === "writes-off") {
+				return reply
+					.status(403)
+					.send({ error: error.message, code: error.code });
+			}
 			if (error instanceof GhError) return send(502, error.message);
 			const status = (error as { statusCode?: number }).statusCode;
 			if (status && status >= 400 && status < 500) {
@@ -57,11 +66,34 @@ export async function registerAttentionRoutes(
 			"/api/attention/:owner/:repo/:number/pass",
 			async (request) => {
 				const pr = prOf(request.params);
-				const body = request.body as { next?: unknown } | null;
-				const problem = nextProblem(body?.next);
+				const body = request.body as {
+					next?: unknown;
+					removed?: unknown;
+					viewer?: unknown;
+				} | null;
+				const problem =
+					nextProblem(body?.next) ?? removedProblem(body?.removed ?? []);
 				if (problem) throw new AttentionRequestError(problem);
+				if (typeof body?.viewer !== "string" || body.viewer === "") {
+					throw new AttentionRequestError("viewer must be a login");
+				}
+				// The line was built for `viewer`; the writes go as the gh login.
+				// Anyone else (a session viewing as someone else) writes nothing.
 				const viewer = await home.viewerLogin();
-				return passTurn(home, pr, viewer, body?.next as string[]);
+				if (viewer === "") {
+					throw new GhError("Couldn't read who you are on GitHub");
+				}
+				if (!sameLogin(viewer, body.viewer)) {
+					throw new WriteRefusedError(
+						"Writing to GitHub is off when viewing as someone else",
+						"writes-off",
+					);
+				}
+				return passTurn(home, pr, {
+					viewer,
+					next: body.next as string[],
+					removed: (body.removed ?? []) as string[],
+				});
 			},
 		);
 	}) satisfies FastifyPluginAsync);

@@ -5,7 +5,15 @@ import {
 	type HomeFixture,
 } from "../../../test/home-fixture";
 import { type HomeConfig, HomeService } from "../home/homeService";
-import { applyHandoff, passTurn, planHandoff } from "./handoff";
+import {
+	applyHandoff,
+	handOffAfterReview,
+	keepRequest,
+	keepsSettled,
+	keepWaits,
+	passTurn,
+	planHandoff,
+} from "./handoff";
 
 // Each fake gh call is a node process: give a loaded machine time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -14,119 +22,150 @@ const plan = (p: Partial<Parameters<typeof planHandoff>[0]>) =>
 	planHandoff({
 		viewer: "alice",
 		author: "ann",
-		holders: [],
 		pending: [],
 		next: [],
+		removed: [],
 		afterReview: false,
 		...p,
 	});
+const none = { request: [], resend: [], withdraw: [], keep: null };
 
 describe("planHandoff", () => {
 	it("a reviewer approving with another reviewer pending withdraws nobody", () => {
-		// Alice approved: GitHub dropped her request; Bob is still asked.
+		// Alice approved; Bob is still asked and on her line.
 		expect(
 			plan({
 				viewer: "alice",
-				holders: ["alice", "bob"],
-				pending: ["bob"],
+				pending: ["alice", "bob"],
 				next: ["ann", "bob"],
 				afterReview: true,
 			}),
-		).toEqual({ withdraw: [], request: [] });
+		).toEqual(none);
 	});
 
-	it("the author handing to an already-pending reviewer withdraws and re-requests them", () => {
+	it("the author handing to an already-pending reviewer re-sends them", () => {
 		expect(
-			plan({
-				viewer: "ann",
-				holders: ["ann"],
-				pending: ["Alice"],
-				next: ["alice", "bob"],
-			}),
-		).toEqual({ withdraw: ["alice"], request: ["alice", "bob"] });
+			plan({ viewer: "ann", pending: ["Alice"], next: ["alice", "bob"] }),
+		).toEqual({ ...none, request: ["bob"], resend: ["alice"] });
 	});
 
 	it("a reviewer removing themselves withdraws their own request", () => {
 		expect(
-			plan({
-				viewer: "alice",
-				holders: ["alice", "bob"],
-				pending: ["alice", "bob"],
-				next: ["bob"],
-			}),
-		).toEqual({ withdraw: ["alice"], request: [] });
+			plan({ viewer: "alice", pending: ["alice", "bob"], next: ["bob"] }),
+		).toEqual({ ...none, withdraw: ["alice"] });
 	});
 
 	it("a reviewer passing to someone new requests them and withdraws themselves", () => {
 		expect(
 			plan({
 				viewer: "alice",
-				holders: ["alice"],
 				pending: ["alice"],
 				next: ["carol", "acme/core"],
 			}),
-		).toEqual({ withdraw: ["alice"], request: ["carol", "acme/core"] });
+		).toEqual({
+			...none,
+			request: ["carol", "acme/core"],
+			withdraw: ["alice"],
+		});
 	});
 
-	it("a reviewer keeping their turn after a review re-requests themselves", () => {
+	it("a reviewer keeping their turn after a review keeps it, never a plain request; their own request is never withdrawn after a review", () => {
+		// GitHub still lists alice right after her comment.
 		expect(
 			plan({
 				viewer: "alice",
-				holders: ["alice"],
-				pending: [],
-				next: ["ann", "alice"],
+				pending: ["alice"],
+				next: ["ann", "Alice"],
 				afterReview: true,
 			}),
-		).toEqual({ withdraw: [], request: ["alice"] });
+		).toEqual({ ...none, keep: "Alice" });
+		expect(
+			plan({
+				viewer: "alice",
+				pending: ["alice"],
+				next: ["ann"],
+				afterReview: true,
+			}),
+		).toEqual(none);
 	});
 
 	it("an unchanged line plans no writes for a reviewer", () => {
 		expect(
 			plan({
 				viewer: "alice",
-				holders: ["alice", "bob"],
 				pending: ["alice", "bob"],
 				next: ["alice", "bob"],
 			}),
-		).toEqual({ withdraw: [], request: [] });
+		).toEqual(none);
 	});
 
 	it("the author is never in a plan", () => {
-		const p = plan({
-			viewer: "alice",
-			author: "Ann",
-			holders: ["ann", "alice"],
-			pending: ["alice"],
-			next: ["ann", "ANN"],
-		});
-		expect([...p.withdraw, ...p.request]).not.toContainEqual(
-			expect.stringMatching(/^ann$/i),
-		);
-		expect(p).toEqual({ withdraw: ["alice"], request: [] });
-		// The author passing: never written either.
 		expect(
-			plan({ viewer: "ann", holders: ["ann"], next: ["ann", "bob"] }),
-		).toEqual({ withdraw: [], request: ["bob"] });
+			plan({
+				viewer: "alice",
+				author: "Ann",
+				pending: ["alice"],
+				next: ["ann", "ANN"],
+				removed: ["ann"],
+			}),
+		).toEqual({ ...none, withdraw: ["alice"] });
+		expect(plan({ viewer: "ann", next: ["ann", "bob"] })).toEqual({
+			...none,
+			request: ["bob"],
+		});
 	});
 
-	it("withdraws only pending holders taken off the line, never anyone else", () => {
-		// Carol is pending but not a holder (a draft's leftover, say): kept.
+	it("withdraws only chips the viewer took off the line, still pending: never someone they didn't see", () => {
+		// The server's set has carol now (asked since the line was built);
+		// the viewer removed bob only.
 		expect(
 			plan({
 				viewer: "ann",
-				holders: ["bob", "ann"],
 				pending: ["bob", "carol"],
 				next: ["dave"],
+				removed: ["bob", "erin"],
 			}),
-		).toEqual({ withdraw: ["bob"], request: ["dave"] });
+		).toEqual({ ...none, request: ["dave"], withdraw: ["bob"] });
+		// A reviewer keeping their turn while someone else got asked meanwhile.
+		expect(
+			plan({
+				viewer: "alice",
+				pending: ["alice", "carol"],
+				next: ["ann", "alice"],
+				afterReview: true,
+			}),
+		).toEqual({ ...none, keep: "alice" });
+	});
+
+	it("a team and a user of the same slug are different people", () => {
+		expect(
+			plan({ viewer: "ann", pending: ["acme/core"], next: ["acme-core"] }),
+		).toEqual({ ...none, request: ["acme-core"] });
+		expect(
+			plan({
+				viewer: "ann",
+				pending: ["acme-core"],
+				next: ["x"],
+				removed: ["acme/core"],
+			}),
+		).toEqual({ ...none, request: ["x"] });
+	});
+
+	it("an EMU login (with `_`) matches the session viewer's slug", () => {
+		expect(
+			plan({ viewer: "jdoe-acme", pending: ["jdoe_acme"], next: ["bob"] }),
+		).toEqual({ ...none, request: ["bob"], withdraw: ["jdoe_acme"] });
 	});
 });
 
 let fx: HomeFixture | undefined;
 afterEach(async () => {
+	await keepsSettled();
+	keepWaits.sleep = realSleep;
 	await fx?.cleanup();
 	fx = undefined;
 });
+const realSleep = keepWaits.sleep;
 
 const ref = { owner: "acme", repo: "api", number: 1 };
 
@@ -144,57 +183,157 @@ function homeOf(): HomeService {
 	});
 }
 
-describe("applyHandoff and passTurn, through the fake gh", () => {
-	it("applyHandoff returns GitHub's message on a refused request and still runs the rest", async () => {
+const pr = (requested: string[], author = "ann") =>
+	homePr({ repo: "acme/api", number: 1, author, requested });
+const pendingOf = () =>
+	fx
+		?.current()
+		.repos?.["acme/api"]?.prs[0]?.reviewRequests.nodes.map(
+			(n) => n.requestedReviewer.login ?? n.requestedReviewer.slug,
+		);
+const COLLAB = "Reviews may only be requested from collaborators.";
+
+describe("applyHandoff, through the fake gh", () => {
+	it("a refused request of the new ones still re-sends the pending, and withdraws nobody", async () => {
 		fx = createHomeFixture({
-			repos: {
-				"acme/api": {
-					prs: [
-						homePr({
-							repo: "acme/api",
-							number: 1,
-							author: "ann",
-							requested: ["alice"],
-						}),
-					],
-				},
-			},
+			repos: { "acme/api": { prs: [pr(["bob", "dave"])] } },
 			failNext: {
 				op: "requested_reviewers",
+				method: "POST",
 				status: 422,
-				message: "Reviews may only be requested from collaborators.",
+				message: COLLAB,
 			},
 		});
 		const failed = await applyHandoff(ref, {
-			withdraw: ["alice"],
-			request: ["alice", "acme/core"],
+			request: ["carol"],
+			resend: ["bob"],
+			withdraw: ["dave"],
 		});
-		expect(failed).toBe("Reviews may only be requested from collaborators.");
-		// Exactly these writes, the withdrawal first; the request still went.
+		expect(failed).toBe(COLLAB);
 		expect(fx.current().requestWrites).toEqual([
-			{ method: "DELETE", number: 1, reviewers: ["alice"], team_reviewers: [] },
-			{
-				method: "POST",
-				number: 1,
-				reviewers: ["alice"],
-				team_reviewers: ["core"],
-			},
+			{ method: "POST", number: 1, reviewers: ["carol"], team_reviewers: [] },
+			{ method: "DELETE", number: 1, reviewers: ["bob"], team_reviewers: [] },
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
 		]);
-		const node = fx.current().repos?.["acme/api"]?.prs[0];
-		expect(
-			node?.reviewRequests.nodes.map(
-				(n) => n.requestedReviewer.login ?? n.requestedReviewer.slug,
-			),
-		).toEqual(["alice", "core"]);
+		// Nobody pending lost: bob asked again, dave never withdrawn.
+		expect(pendingOf()?.sort()).toEqual(["bob", "dave"]);
+	});
+
+	it("a refused re-send is put back and reported; the other withdrawals don't run", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr(["bob", "dave"])] } },
+			failNext: {
+				op: "requested_reviewers",
+				method: "POST",
+				status: 422,
+				message: COLLAB,
+			},
+		});
+		const failed = await applyHandoff(ref, {
+			request: [],
+			resend: ["bob"],
+			withdraw: ["dave"],
+		});
+		expect(failed).toBe(COLLAB);
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "DELETE", number: 1, reviewers: ["bob"], team_reviewers: [] },
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
+		]);
+		expect(pendingOf()?.sort()).toEqual(["bob", "dave"]);
+	});
+
+	it("a refused withdrawal of a re-send leaves it pending and still runs the rest", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr(["bob", "dave"])] } },
+			failNext: {
+				op: "requested_reviewers",
+				method: "DELETE",
+				status: 403,
+			},
+		});
+		const failed = await applyHandoff(ref, {
+			request: ["acme/core"],
+			resend: ["bob"],
+			withdraw: ["dave"],
+		});
+		expect(failed).toBe("Resource not accessible by integration");
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: [], team_reviewers: ["core"] },
+			{ method: "DELETE", number: 1, reviewers: ["bob"], team_reviewers: [] },
+			{ method: "DELETE", number: 1, reviewers: ["dave"], team_reviewers: [] },
+		]);
+		expect(pendingOf()?.sort()).toEqual(["bob", "core"]);
 	});
 
 	it("an empty plan writes nothing", async () => {
 		fx = createHomeFixture({ repos: {} });
-		expect(await applyHandoff(ref, { withdraw: [], request: [] })).toBeNull();
+		expect(
+			await applyHandoff(ref, { request: [], resend: [], withdraw: [] }),
+		).toBeNull();
 		expect(fx.ghLog()).toBe("");
 	});
+});
 
-	it("passTurn: the author's pass re-sends a pending request and answers the new set", async () => {
+describe("keepRequest", () => {
+	it("a holder's request is asked again once GitHub drops it", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			// GitHub's delay: two reads still list bob.
+			requestDrops: [{ number: 1, login: "bob", reads: 2 }],
+		});
+		keepWaits.sleep = async () => {};
+		await keepRequest(ref, "bob", { everyMs: 0 });
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
+		]);
+		const reads = fx
+			.ghLog()
+			.split("\n")
+			.filter((l) => l === "api repos/acme/api/pulls/1");
+		expect(reads).toHaveLength(3);
+		expect(pendingOf()).toEqual(["bob"]);
+	});
+
+	it("a request GitHub never drops is not re-sent", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: [pr(["bob"])] } } });
+		keepWaits.sleep = async () => {};
+		await keepRequest(ref, "bob", { polls: 3, everyMs: 0 });
+		expect(fx.current().requestWrites).toBeUndefined();
+	});
+
+	it("a failure is logged, never thrown", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr([])] } },
+			failNext: { op: "pull", status: 502 },
+		});
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		await expect(keepRequest(ref, "bob")).resolves.toBeUndefined();
+		expect(log).toHaveBeenCalledWith(expect.stringContaining("bob"));
+		log.mockRestore();
+	});
+
+	it("after a verdict, the viewer keeping their turn waits for GitHub's drop in the background", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			requestDrops: [{ number: 1, login: "bob", reads: 1 }],
+		});
+		keepWaits.sleep = async () => {};
+		const failed = await handOffAfterReview(undefined, ref, {
+			viewer: "bob",
+			next: ["ann", "bob"],
+			removed: [],
+		});
+		expect(failed).toBeNull();
+		await keepsSettled();
+		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
+		]);
+	});
+});
+
+describe("passTurn, through the fake gh", () => {
+	it("the author's pass re-sends a pending request and answers the new set", async () => {
 		fx = createHomeFixture({
 			user: { login: "ann" },
 			repos: {
@@ -214,48 +353,56 @@ describe("applyHandoff and passTurn, through the fake gh", () => {
 			},
 		});
 		const home = homeOf();
-		const before = await home.attentionOf("acme", "api", 1);
-		expect(before.holders.map((h) => h.login)).toEqual(["bob"]);
-		const answer = await passTurn(home, ref, "ann", ["bob", "carol"]);
+		const answer = await passTurn(home, ref, {
+			viewer: "ann",
+			next: ["bob", "carol"],
+			removed: [],
+		});
 		expect(answer.failed).toBeUndefined();
 		expect(fx.current().requestWrites).toEqual([
+			{ method: "POST", number: 1, reviewers: ["carol"], team_reviewers: [] },
 			{ method: "DELETE", number: 1, reviewers: ["bob"], team_reviewers: [] },
-			{
-				method: "POST",
-				number: 1,
-				reviewers: ["bob", "carol"],
-				team_reviewers: [],
-			},
+			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
 		]);
-		expect(answer.attention.holders.map((h) => [h.login, h.kind])).toEqual([
+		expect(
+			answer.attention.holders.map((h) => [h.login, h.kind]).sort(),
+		).toEqual([
 			["bob", "rerequested"],
 			["carol", "requested"],
 		]);
 	});
 
-	it("passTurn: a refused write answers GitHub's message with the set as it is", async () => {
+	it("a refused write answers GitHub's message with the set as it is", async () => {
 		fx = createHomeFixture({
 			user: { login: "bob" },
-			repos: {
-				"acme/api": {
-					prs: [
-						homePr({
-							repo: "acme/api",
-							number: 1,
-							author: "ann",
-							requested: ["bob"],
-						}),
-					],
-				},
-			},
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
 			failNext: { op: "requested_reviewers", status: 403 },
 		});
-		const answer = await passTurn(homeOf(), ref, "bob", ["carol"]);
+		const answer = await passTurn(homeOf(), ref, {
+			viewer: "bob",
+			next: ["carol"],
+			removed: [],
+		});
 		expect(answer.failed).toBe("Resource not accessible by integration");
 		// The request for carol was refused: bob's own request stays.
 		expect(fx.current().requestWrites).toEqual([
 			{ method: "POST", number: 1, reviewers: ["carol"], team_reviewers: [] },
 		]);
 		expect(answer.attention.holders.map((h) => h.login)).toEqual(["bob"]);
+	});
+
+	it("a read of the requests that fails is the answer's message, nothing written", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			failNext: { op: "pull", status: 502 },
+		});
+		const answer = await passTurn(homeOf(), ref, {
+			viewer: "bob",
+			next: ["carol"],
+			removed: [],
+		});
+		expect(answer.failed).toMatch(/^Couldn't read the PR's review requests/);
+		expect(fx.current().requestWrites).toBeUndefined();
 	});
 });

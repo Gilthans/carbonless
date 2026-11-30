@@ -415,6 +415,10 @@ export function App() {
 			search: { head: oid },
 		});
 	const pr = session.data?.pr;
+	// Pass to… writes as the reviewer: only where the overview says writes
+	// are on (never as of a cutoff or viewing as someone else).
+	const overviewWrites = useQuery({ ...overviewQuery, enabled: false }).data
+		?.writes;
 	const prUrl = safeHref(pr?.url);
 	// The tab names the PR, so several reviews open side by side tell apart.
 	useEffect(() => {
@@ -573,6 +577,7 @@ export function App() {
 											number={pr.number}
 											viewer={session.data?.viewer ?? ""}
 											asOf={Boolean(session.data?.asOf)}
+											writes={overviewWrites}
 										/>
 									</span>
 								</div>

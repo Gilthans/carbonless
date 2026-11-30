@@ -1444,8 +1444,15 @@ test("the verdict card's Next line hands the PR to the author; Home shows it in 
 	await expect(line.getByText(VIEWER, { exact: true })).toHaveCount(0);
 	const removeCarol = line.getByRole("button", { name: "Remove carol" });
 	if (isMobile) {
-		const box = await removeCarol.boundingBox();
-		expect(box?.height ?? 0).toBeGreaterThanOrEqual(36);
+		// 40px taps: each chip's remove, and Add.
+		for (const b of [
+			removeCarol,
+			line.getByRole("button", { name: "Add someone" }),
+		]) {
+			const box = await b.boundingBox();
+			expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+			expect(box?.width ?? 0).toBeGreaterThanOrEqual(40);
+		}
 		await expectNoPageOverflow(page);
 	}
 	await removeCarol.click();
@@ -1472,6 +1479,43 @@ test("the verdict card's Next line hands the PR to the author; Home shows it in 
 	await expect(
 		rowOf(section(page, "Your turn"), "Add widget cache"),
 	).toHaveCount(0);
+});
+
+test("a refused hand-off write leaves the verdict posted, with a notice saying why", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	made.editScenario((s) => {
+		s.failNext = {
+			op: "requested_reviewers",
+			status: 403,
+			message: "Must have admin rights to Repository.",
+		};
+	});
+	const crb = await startCrb();
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const card = page.getByTestId("verdict-card-tab");
+	const line = card.getByRole("group", { name: "Next" });
+	await line.getByRole("button", { name: "Remove carol" }).click();
+	await card.getByRole("button", { name: "Approve", exact: true }).click();
+	await expect(card.getByTestId("verdict-handoff-failed")).toHaveText(
+		"Posted; not handed on: Must have admin rights to Repository.",
+	);
+	await expect(card.getByTestId("your-verdict")).toContainText("You approved");
+	await expect(page.getByTestId("refused-write")).toHaveCount(0);
+	// The one write tried: carol's withdrawal, refused; she's still asked.
+	expect(requestWrites(made)).toEqual([
+		{
+			method: "DELETE",
+			number: PR_NUMBER,
+			reviewers: ["carol"],
+			team_reviewers: [],
+		},
+	]);
 });
 
 /** Opens Pass to… on `row`, then its people picker. */

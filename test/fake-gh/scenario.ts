@@ -96,6 +96,8 @@ export interface Scenario {
 			| "pull";
 		status?: number;
 		afterWrite?: boolean;
+		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
+		method?: "POST" | "DELETE";
 		/** GitHub's message (default: the status's usual one). */
 		message?: string;
 		/** Fail as GraphQL errors do instead: this error, its type only if given. */
@@ -192,6 +194,14 @@ export interface Scenario {
 	 * refreshes, rewrite the scenario (bumpHomePr).
 	 */
 	repos?: Record<string, { prs: HomePrNode[] }>;
+	/**
+	 * GitHub drops a requested reviewer's request seconds after their
+	 * comment, not at once: with this, a review's author stays requested
+	 * for this many more reads of REST `pulls/<n>` (absent: dropped at once).
+	 */
+	dropRequestOnComment?: number;
+	/** The drops still due (the fake keeps them). */
+	requestDrops?: { number: number; login: string; reads: number }[];
 	/**
 	 * Every hand-off write (REST `requested_reviewers`) the fake took, in
 	 * order, as sent (refused ones too): written by the fake, for tests.

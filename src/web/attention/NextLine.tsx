@@ -7,10 +7,12 @@ import {
 } from "@primer/octicons-react";
 import { useEffect, useRef, useState } from "react";
 import {
+	isNextEntry,
 	MAX_NEXT,
 	type NextPrefill,
 	nextPrefill,
 	type PrAttention,
+	removedFrom,
 	sameLogin,
 } from "../../shared/attention";
 import type { Person } from "../../shared/home";
@@ -40,15 +42,28 @@ export function useNextLine(
 	value: string[];
 	onChange: (next: string[]) => void;
 	prefill: NextPrefill | undefined;
+	/** Chips taken off the line, against the pre-fill it was built from. */
+	removed: string[];
 	reset: () => void;
 } {
 	const prefill = attention ? nextPrefill(attention, viewer, mode) : undefined;
 	// Unedited, the line follows the pre-fill of whatever set came last.
-	const [edited, setEdited] = useState<string[] | null>(null);
+	const [edited, setEdited] = useState<{
+		value: string[];
+		built: string[];
+	} | null>(null);
+	const value = edited?.value ?? prefill?.logins ?? [];
 	return {
-		value: edited ?? prefill?.logins ?? [],
-		onChange: setEdited,
+		value,
+		// An edit freezes the line and the pre-fill it was built from: what
+		// it removed is against that, never a set that came after.
+		onChange: (next) =>
+			setEdited((e) => ({
+				value: next,
+				built: e?.built ?? prefill?.logins ?? [],
+			})),
 		prefill,
+		removed: edited ? removedFrom(edited.built, edited.value) : [],
 		reset: () => setEdited(null),
 	};
 }
@@ -56,7 +71,7 @@ export function useNextLine(
 const chipClass =
 	"inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-line-strong bg-raised py-0.5 pr-0.5 pl-1 text-sm text-ink any-pointer-coarse:min-h-10";
 const iconButton =
-	"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent any-pointer-coarse:h-9 any-pointer-coarse:w-9";
+	"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent any-pointer-coarse:h-10 any-pointer-coarse:w-10";
 
 /**
  * Who holds the attention set after this send (CAR-47): their avatars as
@@ -98,7 +113,14 @@ export function NextLine(props: {
 		};
 	const add = (login: string) => {
 		const who = login.trim().replace(/^@/, "");
-		if (who && !has(value, who) && value.length < MAX_NEXT) {
+		// Never the author for a reviewer (disabled: only a review hands
+		// back to them), never twice, never what can't be a login.
+		const offered =
+			isNextEntry(who) &&
+			!has(value, who) &&
+			!has(prefill?.disabled ?? [], who) &&
+			!has(locked, who);
+		if (offered && value.length < MAX_NEXT) {
 			props.onChange([...value, who]);
 		}
 		setTyped("");

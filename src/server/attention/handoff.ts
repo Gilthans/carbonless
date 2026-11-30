@@ -1,11 +1,10 @@
-import type { PrAttention } from "../../shared/attention.js";
+import { type PrAttention, sameLogin } from "../../shared/attention.js";
 import {
 	fetchPullRequests,
 	type PrRef,
 	removeRequestedReviewers,
 	requestReviewers,
 } from "../gh.js";
-import { slugify } from "../slug.js";
 
 /**
  * Hand-offs (CAR-47): the GitHub writes that turn a Next line into the
@@ -15,10 +14,18 @@ import { slugify } from "../slug.js";
  * "Handing off in carbonless".
  */
 
-/** The writes of one hand-off: users or `org/slug` teams; a re-send is in both. */
+/**
+ * The writes of one hand-off: users or `org/slug` teams. `request`: asked
+ * anew (not pending); `resend`: pending, withdrawn and asked again (the
+ * author's re-send); `withdraw`: taken out; `keep`: the viewer's login
+ * (as the line spells it) when they keep their turn after their review
+ * (keepRequest, once GitHub has dropped it), else null.
+ */
 export interface HandoffPlan {
-	withdraw: string[];
 	request: string[];
+	resend: string[];
+	withdraw: string[];
+	keep: string | null;
 }
 
 /** What a hand-off needs of Home (HomeService). */
@@ -31,8 +38,6 @@ export interface HandoffDeps {
 	refreshPr(owner: string, repo: string, number: number): Promise<void>;
 }
 
-/** The same GitHub login, any case (the session's viewer is its slug). */
-const sameLogin = (a: string, b: string) => slugify(a) === slugify(b);
 const has = (list: readonly string[], login: string) =>
 	list.some((x) => sameLogin(x, login));
 
@@ -46,57 +51,59 @@ function unique(list: readonly string[]): string[] {
 /**
  * The writes that make the set what the Next line shows:
  * - the author is never written (on the line only as the locked default);
- * - everyone on the line who isn't pending is requested; the viewer on the
- *   line after a review (keeping their turn) always is;
+ * - everyone on the line who isn't pending is requested;
  * - when the viewer is the author, everyone on the line already pending is
- *   withdrawn and requested again, so GitHub records the hand-off as the
- *   author's (an event that takes the author out);
- * - withdrawn otherwise: only pending holders the viewer took off the line
- *   (holders ∩ pending − next), and the viewer when pending and off it.
- *   Nobody else, so a reviewer's approval never withdraws another
- *   reviewer still asked.
+ *   re-sent (withdrawn and requested again), so GitHub records the
+ *   hand-off as the author's (an event that takes the author out);
+ * - the viewer on the line after their review keeps their turn (`keep`):
+ *   never a plain request, which GitHub ignores while their request is
+ *   still pending and drops seconds later;
+ * - withdrawn: only chips the viewer took off the line (`removed`, as the
+ *   line was built) that are still pending, and, outside a review, the
+ *   viewer when pending and off the line. Nobody the viewer didn't see,
+ *   so a reviewer's approval never withdraws another reviewer still asked.
  */
 export function planHandoff(p: {
 	viewer: string;
 	author: string;
-	/** The set's logins before the send. */
-	holders: string[];
 	/** GitHub's pending requests now (users and `org/slug` teams). */
 	pending: string[];
 	/** The Next line. */
 	next: string[];
-	/** A review just posted (it dropped the viewer's own request). */
+	/** Chips the viewer took off the line, against the set it was built from. */
+	removed: string[];
+	/** A review just posted (GitHub drops the viewer's own request). */
 	afterReview: boolean;
 }): HandoffPlan {
 	const notAuthor = (x: string) => !sameLogin(x, p.author);
 	const line = unique(p.next).filter(notAuthor);
 	const byAuthor = sameLogin(p.viewer, p.author);
-	const withdraw: string[] = [];
-	const request: string[] = [];
+	const plan: HandoffPlan = {
+		request: [],
+		resend: [],
+		withdraw: [],
+		keep: null,
+	};
 	for (const who of line) {
-		if (p.afterReview && sameLogin(who, p.viewer)) {
-			request.push(who);
-		} else if (!has(p.pending, who)) {
-			request.push(who);
-		} else if (byAuthor) {
-			withdraw.push(who);
-			request.push(who);
-		}
+		if (p.afterReview && sameLogin(who, p.viewer)) plan.keep = who;
+		else if (!has(p.pending, who)) plan.request.push(who);
+		else if (byAuthor) plan.resend.push(who);
 	}
-	for (const who of unique(p.holders).filter(notAuthor)) {
-		if (has(p.pending, who) && !has(line, who) && !has(withdraw, who)) {
-			withdraw.push(who);
-		}
+	for (const who of unique(p.removed).filter(notAuthor)) {
+		if (has(p.pending, who) && !has(line, who)) plan.withdraw.push(who);
 	}
+	// GitHub's spelling: the session's viewer is its slug.
+	const own = p.pending.find((x) => sameLogin(x, p.viewer));
 	if (
-		notAuthor(p.viewer) &&
-		has(p.pending, p.viewer) &&
-		!has(line, p.viewer) &&
-		!has(withdraw, p.viewer)
+		!p.afterReview &&
+		own !== undefined &&
+		notAuthor(own) &&
+		!has(line, own) &&
+		!has(plan.withdraw, own)
 	) {
-		withdraw.push(p.viewer);
+		plan.withdraw.push(own);
 	}
-	return { withdraw, request };
+	return plan;
 }
 
 const split = (list: string[]) => ({
@@ -110,99 +117,161 @@ const messageOf = (error: unknown) =>
 		: "GitHub refused the hand-off";
 
 /**
- * Runs `plan` on GitHub, in the order that never empties the set on the
- * way (the fold gives an empty set to the author): the re-sends'
- * withdrawals first (each must land before its request), then the
- * requests, then the other withdrawals (a reviewer passing on leaves only
- * once the next holder is in; not at all when the requests were refused).
- * At most one call each; a failed withdrawal doesn't stop the requests.
+ * Runs `plan` on GitHub, so that nobody pending is lost on the way:
+ * 1. the new requests, one call;
+ * 2. each re-send on its own: its withdrawal, then its request; a refused
+ *    request is sent once more to put it back (and reported);
+ * 3. the other withdrawals, only when every request went (a reviewer
+ *    passing on leaves only once the next holder is in).
  * Null when all went, else the first failure's message (GitHub's).
  */
 export async function applyHandoff(
 	ref: PrRef,
-	plan: HandoffPlan,
+	plan: Pick<HandoffPlan, "request" | "resend" | "withdraw">,
 ): Promise<string | null> {
 	let failed: string | null = null;
+	let refused = false;
 	const run = async (
 		list: string[],
 		write: typeof requestReviewers,
-	): Promise<void> => {
-		if (list.length === 0) return;
+	): Promise<boolean> => {
+		if (list.length === 0) return true;
 		const { users, teams } = split(list);
 		try {
 			await write(ref, users, teams);
+			return true;
 		} catch (error) {
 			failed ??= messageOf(error);
+			return false;
 		}
 	};
-	const resent = plan.withdraw.filter((x) => has(plan.request, x));
-	await run(resent, removeRequestedReviewers);
-	const before = failed;
-	await run(plan.request, requestReviewers);
-	// A refused request keeps the rest where they are: nobody leaves the
-	// set for a holder who never came in (a turn lost as a side effect).
-	if (failed !== null && before === null) return failed;
-	await run(
-		plan.withdraw.filter((x) => !has(resent, x)),
-		removeRequestedReviewers,
-	);
+	if (!(await run(plan.request, requestReviewers))) refused = true;
+	for (const who of plan.resend) {
+		if (!(await run([who], removeRequestedReviewers))) continue;
+		if (await run([who], requestReviewers)) continue;
+		refused = true;
+		// Withdrawn but not asked again: put the request back.
+		const { users, teams } = split([who]);
+		await requestReviewers(ref, users, teams).catch(() => undefined);
+	}
+	if (refused) return failed;
+	await run(plan.withdraw, removeRequestedReviewers);
 	return failed;
 }
 
+/** keepRequest runs started after verdicts and not yet done. */
+const keeping = new Set<Promise<void>>();
+
+/** Resolves once every keepRequest started so far is done (tests). */
+export async function keepsSettled(): Promise<void> {
+	while (keeping.size > 0) await Promise.all([...keeping]);
+}
+
+/** How keepRequest waits between reads (tests swap it). */
+export const keepWaits = {
+	sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+};
+
 /**
- * Reads what a plan needs (GitHub's pending requests by REST, the set
- * from Home), plans and applies it, then re-reads the PR into Home when
- * anything was written. Reads that fail throw (GhError), before any
- * write; a failed write is the answer's message.
+ * Keeps `viewer`'s own review request after they commented: GitHub drops
+ * a requested reviewer's request seconds after any comment of theirs, and
+ * re-requesting while it's still pending records nothing. So it reads
+ * `pulls/<n>` until the request is gone (up to `polls` reads, `everyMs`
+ * apart), then requests it once; a request GitHub never drops is never
+ * re-sent. Never throws: a failure is logged (it runs after the answer).
+ */
+export async function keepRequest(
+	ref: PrRef,
+	viewer: string,
+	opts: { polls?: number; everyMs?: number; deps?: HandoffDeps } = {},
+): Promise<void> {
+	const polls = opts.polls ?? 10;
+	const everyMs = opts.everyMs ?? 1000;
+	try {
+		for (let i = 0; i < polls; i++) {
+			if (i > 0) await keepWaits.sleep(everyMs);
+			const pr = await fetchPullRequests(ref);
+			if (has(pr.users, viewer)) continue;
+			await requestReviewers(ref, [viewer], []);
+			await opts.deps
+				?.refreshPr(ref.owner, ref.repo, ref.number)
+				.catch(() => undefined);
+			return;
+		}
+	} catch (error) {
+		console.error(
+			`crb: keeping ${viewer}'s review request on ${ref.owner}/${ref.repo}#${ref.number}: ${messageOf(error)}`,
+		);
+	}
+}
+
+/**
+ * Reads GitHub's pending requests (REST), plans and applies the hand-off,
+ * then re-reads the PR into Home when anything was written. A read that
+ * fails is the answer's message too: nothing was written.
  */
 async function handOff(
 	deps: HandoffDeps | undefined,
 	ref: PrRef,
-	viewer: string,
-	next: string[],
+	line: { viewer: string; next: string[]; removed: string[] },
 	afterReview: boolean,
-): Promise<string | null> {
-	const pr = await fetchPullRequests(ref);
-	const pending = [...pr.users, ...pr.teams];
-	const before = deps
-		? await deps.attentionOf(ref.owner, ref.repo, ref.number)
-		: undefined;
+): Promise<{ failed: string | null; keep: string | null }> {
+	let pr: Awaited<ReturnType<typeof fetchPullRequests>>;
+	try {
+		pr = await fetchPullRequests(ref);
+	} catch (error) {
+		return {
+			failed: `Couldn't read the PR's review requests: ${messageOf(error)}`,
+			keep: null,
+		};
+	}
 	const plan = planHandoff({
-		viewer,
-		author: pr.author || before?.author || "",
-		// Without Home, GitHub's pending requests stand in for the set.
-		holders: before ? before.holders.map((h) => h.login) : pending,
-		pending,
-		next,
+		...line,
+		author: pr.author,
+		pending: [...pr.users, ...pr.teams],
 		afterReview,
 	});
 	const failed = await applyHandoff(ref, plan);
-	if (deps && (plan.withdraw.length > 0 || plan.request.length > 0)) {
+	const wrote =
+		plan.request.length + plan.resend.length + plan.withdraw.length > 0;
+	if (deps && wrote) {
 		await deps
 			.refreshPr(ref.owner, ref.repo, ref.number)
 			.catch(() => undefined);
 	}
-	return failed;
+	return { failed, keep: plan.keep };
 }
 
-/** The hand-off after a verdict posted (verdict.ts settle): null, or GitHub's message. */
-export function handOffAfterReview(
+/**
+ * The hand-off after a verdict posted (verdict.ts settle): null, or the
+ * message of what failed. Keeping the viewer's turn runs in the
+ * background (keepRequest), never delaying or failing the answer.
+ */
+export async function handOffAfterReview(
 	deps: HandoffDeps | undefined,
 	ref: PrRef,
-	viewer: string,
-	next: string[],
+	line: { viewer: string; next: string[]; removed: string[] },
+	keep: { polls?: number; everyMs?: number } = {},
 ): Promise<string | null> {
-	return handOff(deps, ref, viewer, next, true);
+	const done = await handOff(deps, ref, line, true);
+	if (done.keep !== null) {
+		const kept = keepRequest(ref, done.keep, {
+			...keep,
+			...(deps ? { deps } : {}),
+		});
+		keeping.add(kept);
+		void kept.finally(() => keeping.delete(kept));
+	}
+	return done.failed;
 }
 
 /** Pass to…: hands the turn to the Next line; answers the set after it. */
 export async function passTurn(
 	deps: HandoffDeps,
 	ref: PrRef,
-	viewer: string,
-	next: string[],
+	line: { viewer: string; next: string[]; removed: string[] },
 ): Promise<{ attention: PrAttention; failed?: string }> {
-	const failed = await handOff(deps, ref, viewer, next, false);
+	const { failed } = await handOff(deps, ref, line, false);
 	const attention = await deps.attentionOf(ref.owner, ref.repo, ref.number);
 	return failed === null ? { attention } : { attention, failed };
 }

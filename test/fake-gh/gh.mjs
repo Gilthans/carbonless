@@ -890,6 +890,16 @@ async function call(io) {
 		if (!node && !view) httpFail(404, "Not Found");
 		const f = failNextFor("pull");
 		if (f) failAs(f);
+		// GitHub drops a reviewer's request seconds after their comment:
+		// `dropRequestOnComment` reads still list them, the next one doesn't.
+		const due = (s.requestDrops ?? []).filter((d) => d.number === Number(n));
+		if (due.length > 0) {
+			const dropped = due.filter((d) => d.reads <= 0);
+			for (const d of dropped) dropRequests(owner, repo, n, [d.login]);
+			for (const d of due) d.reads -= 1;
+			s.requestDrops = (s.requestDrops ?? []).filter((d) => !dropped.includes(d));
+			save();
+		}
 		const requests = node
 			? node.reviewRequests.nodes.map((x) => x.requestedReviewer)
 			: (view.reviewRequests ?? []).map(({ asCodeOwner, ...r }) => r);
@@ -917,7 +927,9 @@ async function call(io) {
 		const users = Array.isArray(req.reviewers) ? req.reviewers : [];
 		const slugs = Array.isArray(req.team_reviewers) ? req.team_reviewers : [];
 		s.requestWrites = [...(s.requestWrites ?? []), { method, number: Number(n), reviewers: users, team_reviewers: slugs }];
-		const f = failNextFor("requested_reviewers");
+		// `method`: only a POST (a request) or a DELETE (a withdrawal) fails.
+		const f =
+			!s.failNext?.method || s.failNext.method === method ? failNextFor("requested_reviewers") : undefined;
 		if (f && !f.afterWrite) {
 			save();
 			failAs(f);
@@ -1106,7 +1118,14 @@ async function call(io) {
 		];
 		// A review drops its author's request (GitHub behaviour 1 in the
 		// attention set's spec), and shows on the PR's Home node.
-		dropRequests(owner, repo, n, [s.user.login]);
+		if (typeof s.dropRequestOnComment === "number") {
+			s.requestDrops = [
+				...(s.requestDrops ?? []),
+				{ number: Number(n), login: s.user.login, reads: s.dropRequestOnComment },
+			];
+		} else {
+			dropRequests(owner, repo, n, [s.user.login]);
+		}
 		const node = homeNodeOf(owner, repo, n);
 		if (node) {
 			node.attentionReviews.nodes.push({

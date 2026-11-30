@@ -389,16 +389,23 @@ set becomes who the line shows (`src/server/attention/handoff.ts`).
 - **Hand-offs (CAR-47).** The verdict card's Next line and Pass to… show
   who holds the turn after the press, pre-filled and editable; the press
   writes only review requests: those on the line not yet asked are asked,
-  and only pending holders the reviewer took off the line (or the
-  reviewer themself) are withdrawn. Nobody else is ever withdrawn, the
-  author is never written, and assignees never are. The author handing to
-  someone already asked withdraws and re-sends the request, so GitHub
-  records the hand-off as the author's. After a verdict the writes follow
-  the review, once per verdict (a resend finishes a half-done hand-off,
-  never repeats it); a refused one is a yellow notice with GitHub's
-  message, the review still posted. Pass to… asks the next holder first
-  and withdraws the reviewer only after, and not at all when the request
-  was refused.
+  and only chips the reviewer took off the line (against the set the line
+  was built from), still pending, are withdrawn, plus the reviewer's own
+  request when they pass on. Nobody the reviewer didn't see is ever
+  withdrawn, the author is never written, and assignees never are. The
+  author handing to someone already asked withdraws and re-sends the
+  request, one person at a time (a refused re-send is asked once more, so
+  nobody pending is lost), so GitHub records the hand-off as the author's.
+  New requests go first; withdrawals run only once every request went. A
+  reviewer keeping their turn after their review has their own request
+  asked again only once GitHub has dropped it (it drops it seconds after
+  any comment of theirs, and ignores a re-request while it's pending), in
+  the background. After a verdict the writes follow the review, once per
+  verdict; whatever fails (a refused write, an unreadable PR, a bad line)
+  is a yellow notice with the reason, the review still posted. A session
+  that can't write (as of a cutoff, viewing as someone else) shows no Next
+  line or Pass to…, and the server refuses a pass built for anyone but the
+  gh login.
 
 - **One explicit action, one write.** Every write is one click (or the send
   shortcut) on one thread. Nothing posts, resolves or retries a refused write

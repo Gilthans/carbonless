@@ -88,9 +88,16 @@ export function reasonText(kind: AttentionKind, by = ""): string {
 
 /** The most people a Next line may hand to. */
 export const MAX_NEXT = 20;
-/** A Next line's entry: a GitHub login, or a team as `org/slug`. */
+/**
+ * A Next line's entry: a GitHub login (an Enterprise Managed User's has a
+ * `_`), or a team as `org/slug`.
+ */
 const NEXT_ENTRY =
-	/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9_.-]{1,100})?$/;
+	/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(?:\/[A-Za-z0-9_.-]{1,100})?$/;
+
+/** Whether `x` can be on a Next line: a login or `org/slug`. */
+export const isNextEntry = (x: unknown): x is string =>
+	typeof x === "string" && NEXT_ENTRY.test(x);
 
 /** Why `next` is no Next line to send (a hand-off's), or null when it is one. */
 export function nextProblem(next: unknown): string | null {
@@ -98,12 +105,34 @@ export function nextProblem(next: unknown): string | null {
 		!Array.isArray(next) ||
 		next.length === 0 ||
 		next.length > MAX_NEXT ||
-		!next.every((x) => typeof x === "string" && NEXT_ENTRY.test(x))
+		!next.every(isNextEntry)
 	) {
 		return `next must be 1 to ${MAX_NEXT} GitHub logins or org/team names`;
 	}
 	return null;
 }
+
+/** The most chips a line can lose: everyone it was built with. */
+const MAX_REMOVED = 100;
+
+/** Why `removed` (the chips taken off a line) can't be used, or null. */
+export function removedProblem(removed: unknown): string | null {
+	if (
+		!Array.isArray(removed) ||
+		removed.length > MAX_REMOVED ||
+		!removed.every(isNextEntry)
+	) {
+		return `removed must be at most ${MAX_REMOVED} GitHub logins or org/team names`;
+	}
+	return null;
+}
+
+/**
+ * The chips taken off a line: those of `built` (the pre-fill it started
+ * from) not on `now`.
+ */
+export const removedFrom = (built: readonly string[], now: readonly string[]) =>
+	built.filter((b) => !now.some((n) => sameLogin(n, b)));
 
 /**
  * The same GitHub login, any case. A session's viewer is its slug

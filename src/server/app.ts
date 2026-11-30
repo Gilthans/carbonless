@@ -1100,6 +1100,7 @@ export async function buildApp(
 						attemptedAt: r.attemptedAt,
 						retry: r.retry,
 						...(r.next === undefined ? {} : { next: r.next }),
+						...(r.removed === undefined ? {} : { removed: r.removed }),
 					},
 					options.home,
 				);

@@ -26,16 +26,20 @@ export function useAttention(
 	});
 }
 
-/** Pass to…: hands the PR's turn to `next` (`POST …/pass`); the set after it. */
+/**
+ * Pass to…: hands the PR's turn to `next` (`POST …/pass`), withdrawing the
+ * chips `removed` from it; `viewer`: whom the line was built for (the
+ * server refuses a line built for anyone but the gh login). The set after.
+ */
 export function passTurn(
 	owner: string,
 	repo: string,
 	number: number,
-	next: string[],
+	line: { next: string[]; removed: string[]; viewer: string },
 ): Promise<{ attention: PrAttention; failed?: string }> {
 	return fetchJson(`${path(owner, repo, number)}/pass`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ next }),
+		body: JSON.stringify(line),
 	});
 }

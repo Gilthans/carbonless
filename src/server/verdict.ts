@@ -1,4 +1,4 @@
-import { nextProblem } from "../shared/attention.js";
+import { nextProblem, removedProblem } from "../shared/attention.js";
 import {
 	MAX_REPLY,
 	type PrOverview,
@@ -472,7 +472,8 @@ export function verdictProblem(req: unknown): string | null {
 		return "attemptedAt must be a time";
 	}
 	if (typeof r.retry !== "boolean") return "retry must be true or false";
-	if (r.next !== undefined) return nextProblem(r.next);
+	// A bad `next` or `removed` costs only the hand-off (settle), never
+	// the review.
 	return null;
 }
 
@@ -688,9 +689,13 @@ export async function submitVerdict(
  * posts it again), then, for a comment, the standing opinion withdrawn,
  * then, with `req.next`, the hand-off's writes (once: a resend after they
  * ran never runs them again), each step remembered as done. A failed read
- * in a step throws (GhError): the record stays unsettled, and the resend
- * (`known`) finishes the steps left. A refused hand-off write is the
- * answer's `handoffFailed`: the review stays posted.
+ * in the withdrawal throws (GhError): the record stays unsettled, and the
+ * resend (`known`) finishes the steps left. Whatever fails in the hand-off
+ * (a bad line, a read, a refused write) is the answer's `handoffFailed`:
+ * the review stays posted and settles. A retry that finds the review
+ * after a restart (no record) runs the hand-off again: harmless for a
+ * reviewer, and an author's re-sent reviewers are notified once more,
+ * which is accepted.
  */
 async function settle(
 	target: VerdictTarget,
@@ -718,13 +723,16 @@ async function settle(
 			withdrawn: true,
 		});
 	}
-	if (!record.handedOff && req.next) {
-		const failed = await handOffAfterReview(
-			target.handoff,
-			target.ref,
-			target.viewer,
-			req.next,
-		);
+	if (!record.handedOff && req.next !== undefined) {
+		const removed = req.removed ?? [];
+		const bad = nextProblem(req.next) ?? removedProblem(removed);
+		const failed =
+			bad ??
+			(await handOffAfterReview(target.handoff, target.ref, {
+				viewer: target.viewer,
+				next: req.next,
+				removed,
+			}));
 		remember({
 			...record,
 			answer:

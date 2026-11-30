@@ -977,6 +977,11 @@ export interface VerdictRequest {
 	 * so follow the review (src/server/attention/handoff.ts). Absent: none.
 	 */
 	next?: string[];
+	/**
+	 * With `next`: the chips the reviewer took off the line, against the set
+	 * it was built from. Only these (still pending) are withdrawn.
+	 */
+	removed?: string[];
 }
 
 /**

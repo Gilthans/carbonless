@@ -559,7 +559,8 @@ export function VerdictCard(props: {
 		const a = attention.data;
 		if (!handing || !a) return undefined;
 		// The author's line emptied: the set stays theirs.
-		return line.value.length > 0 ? line.value : [a.author];
+		const next = line.value.length > 0 ? line.value : [a.author];
+		return { next, removed: line.removed };
 	};
 	// A verdict landed (or settled): the set moved; the line starts afresh.
 	const wasSending = useRef(false);

@@ -29,9 +29,11 @@ function Harness(props: {
 	viewer: string;
 	mode: "review" | "pass";
 	seen: (v: string[]) => void;
+	removed?: (r: string[]) => void;
 }) {
 	const line = useNextLine(props.attention, props.viewer, props.mode);
 	props.seen(line.value);
+	props.removed?.(line.removed);
 	return (
 		<NextLine
 			attention={props.attention}
@@ -146,8 +148,9 @@ describe("NextLine", () => {
 		expect(within(line()).queryByRole("button")).toBeNull();
 	});
 
-	it("follows a new set until edited; an edit stays", async () => {
+	it("follows a new set until edited; an edit stays, and what it removed is against the set it was built from", async () => {
 		let value: string[] = [];
+		let removed: string[] = [];
 		fakeApi(view());
 		const at = (a: PrAttention) => (
 			<Harness
@@ -155,6 +158,7 @@ describe("NextLine", () => {
 				viewer="alice"
 				mode="review"
 				seen={(v) => (value = v)}
+				removed={(r) => (removed = r)}
 			/>
 		);
 		const { rerender } = renderWithQuery(at(SET));
@@ -166,6 +170,30 @@ describe("NextLine", () => {
 		);
 		rerender(at({ ...SET, holders: [holder("alice"), holder("dave")] }));
 		expect(value).toEqual(["ann"]);
+		// carol was taken off; dave came after the edit and was never seen.
+		expect(removed).toEqual(["carol"]);
+	});
+
+	it("typing can't add the author on a reviewer's Pass, nor what can't be a login", async () => {
+		const { value } = show(SET, "alice", "pass");
+		for (const typed of ["ann", "Ann", "not a login", "<b>x</b>"]) {
+			await userEvent.click(
+				within(line()).getByRole("button", { name: "Add someone" }),
+			);
+			await userEvent.type(
+				screen.getByRole("combobox", { name: "Someone else" }),
+				`${typed}{Enter}`,
+			);
+			expect(value(), typed).toEqual(["bob"]);
+		}
+		await userEvent.click(
+			within(line()).getByRole("button", { name: "Add someone" }),
+		);
+		await userEvent.type(
+			screen.getByRole("combobox", { name: "Someone else" }),
+			"jdoe_acme{Enter}",
+		);
+		expect(value()).toEqual(["bob", "jdoe_acme"]);
 	});
 
 	it("a login from GitHub is text, never HTML", () => {

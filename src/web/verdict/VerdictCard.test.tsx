@@ -1065,6 +1065,8 @@ describe("the verdict card's Next line (CAR-47)", () => {
 		await userEvent.click(await approve(c));
 		await waitFor(() => expect(posted).toHaveLength(1));
 		expect(posted[0]?.next).toEqual(["alice"]);
+		// Only what the reviewer took off the line may be withdrawn.
+		expect(posted[0]?.removed).toEqual(["bob"]);
 	});
 
 	it("Retry of a refused verdict sends its Next line again", async () => {

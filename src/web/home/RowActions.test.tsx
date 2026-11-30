@@ -430,7 +430,7 @@ describe("RowActions", () => {
 		);
 		expect(
 			api.calls.find((c) => c.url === "/api/attention/acme/api/7/pass")?.body,
-		).toEqual({ next: ["noa"] });
+		).toEqual({ next: ["noa"], removed: [], viewer: "dan" });
 		// Then the repo, read again, confirms it.
 		const at = api.calls.findIndex((c) => c.url.endsWith("/pass"));
 		await waitFor(() =>

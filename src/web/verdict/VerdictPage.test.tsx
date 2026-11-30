@@ -370,6 +370,7 @@ describe("Final Verdict tab", () => {
 			attemptedAt: expect.any(String),
 			retry: false,
 			next: ["alice", "maya"],
+			removed: [],
 		});
 		expect(await screen.findByTestId("your-verdict")).toHaveTextContent(
 			/You approved/,

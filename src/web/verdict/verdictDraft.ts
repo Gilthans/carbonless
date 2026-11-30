@@ -28,6 +28,8 @@ export interface VerdictSending {
 	sentOnce: boolean;
 	/** The Next line (CAR-47): who holds the turn after it; absent, no hand-off. */
 	next?: string[];
+	/** With `next`: the chips taken off the line (withdrawn if pending). */
+	removed?: string[];
 }
 
 export interface VerdictDraft {
@@ -75,6 +77,9 @@ const EVENTS: readonly unknown[] = [
 	"REQUEST_CHANGES",
 ] satisfies VerdictEvent[];
 
+const strings = (v: unknown) =>
+	Array.isArray(v) && v.every((x) => typeof x === "string");
+
 function isSending(value: unknown): value is VerdictSending {
 	if (typeof value !== "object" || value === null) return false;
 	const s = value as Partial<VerdictSending>;
@@ -86,8 +91,8 @@ function isSending(value: unknown): value is VerdictSending {
 		typeof s.commit === "string" &&
 		typeof s.attemptedAt === "string" &&
 		typeof s.sentOnce === "boolean" &&
-		(s.next === undefined ||
-			(Array.isArray(s.next) && s.next.every((x) => typeof x === "string")))
+		(s.next === undefined || strings(s.next)) &&
+		(s.removed === undefined || strings(s.removed))
 	);
 }
 

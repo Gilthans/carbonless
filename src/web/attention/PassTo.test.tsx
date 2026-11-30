@@ -75,7 +75,7 @@ describe("PassTo", () => {
 		expect(send()).not.toHaveAttribute("aria-disabled");
 		await userEvent.click(send());
 		await waitFor(() => expect(done).toEqual([after]));
-		expect(sends()).toEqual([{ next: ["carol"] }]);
+		expect(sends()).toEqual([{ next: ["carol"], removed: [], viewer: "bob" }]);
 	});
 
 	it("a refused write keeps it open with GitHub's message", async () => {

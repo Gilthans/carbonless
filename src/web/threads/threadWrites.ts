@@ -177,6 +177,8 @@ export interface WriteFailure {
 	body?: string;
 	/** A refused verdict: its Next line (CAR-47), which its Retry sends too. */
 	next?: string[];
+	/** A refused verdict: the chips taken off its Next line. */
+	removed?: string[];
 	/** When GitHub refused it (ISO; a repeat keeps the first): the list's order. */
 	at: string;
 	/** Retried: on its way again, listed until GitHub has it. */
@@ -255,6 +257,12 @@ export interface ThreadWritesState {
 	 * listed for FADE_MS (an Overview card fades) before the page drops them.
 	 */
 	gone: ReadonlySet<string>;
+}
+
+/** A verdict's hand-off (CAR-47): the Next line, and the chips taken off it. */
+export interface Handoff {
+	next: string[];
+	removed: string[];
 }
 
 export interface ThreadWritesDeps {
@@ -477,21 +485,21 @@ export class ThreadWrites {
 	 * REQUEST_CHANGES: blank, nothing is sent). It shows at once as
 	 * sending, kept across reloads (verdictDraft) until GitHub has it; the
 	 * message leaves the box meanwhile. One at a time: a press while one is
-	 * on its way sends nothing (false). `next`: the Next line (CAR-47),
-	 * whose hand-off follows the review.
+	 * on its way sends nothing (false). `handoff`: the Next line (CAR-47)
+	 * and the chips taken off it, whose hand-off follows the review.
 	 */
 	submitVerdict(
 		event: VerdictEvent,
 		body: string | undefined,
 		commit: string,
-		next?: string[],
+		handoff?: Handoff,
 	) {
 		const store = this.#deps.verdictDraft;
 		const text = body?.trim() ? body : undefined;
 		if (event !== "APPROVE" && !text) return false;
 		if (this.#verdictOut() || store?.sending()) return false;
 		const lane = this.#lane(VERDICT_LANE);
-		const sending = this.#newVerdict(event, text, commit, true, next);
+		const sending = this.#newVerdict(event, text, commit, true, handoff);
 		this.#stillStands = null;
 		this.#handoffFailed = null;
 		// The new press supersedes a refused one; its message stays the reviewer's.
@@ -532,7 +540,7 @@ export class ThreadWrites {
 		body: string | undefined,
 		commit: string,
 		fromBox = true,
-		next?: string[],
+		handoff?: Handoff,
 	): VerdictSending {
 		const sending: VerdictSending = {
 			clientId: (this.#deps.newId ?? newClientId)(),
@@ -541,7 +549,7 @@ export class ThreadWrites {
 			commit,
 			attemptedAt: this.#stamp(),
 			sentOnce: false,
-			...(next ? { next } : {}),
+			...(handoff ? { next: handoff.next, removed: handoff.removed } : {}),
 		};
 		const store = this.#deps.verdictDraft;
 		store?.setSending(sending);
@@ -663,7 +671,9 @@ export class ThreadWrites {
 					failed.body?.trim() ? failed.body : undefined,
 					this.#deps.verdictCommit?.() ?? "",
 					false,
-					failed.next,
+					failed.next
+						? { next: failed.next, removed: failed.removed ?? [] }
+						: undefined,
 				),
 				retry: false,
 			};
@@ -1329,7 +1339,9 @@ export class ThreadWrites {
 				...(sending.body ? { body: sending.body } : {}),
 				commit: sending.commit,
 				attemptedAt: sending.attemptedAt,
-				...(sending.next ? { next: sending.next } : {}),
+				...(sending.next
+					? { next: sending.next, removed: sending.removed ?? [] }
+					: {}),
 				// Out once already (this page or an earlier one): look first.
 				retry:
 					op.retry ||
@@ -1483,6 +1495,7 @@ export class ThreadWrites {
 						event: op.sending.event,
 						...(op.sending.body ? { body: op.sending.body } : {}),
 						...(op.sending.next ? { next: op.sending.next } : {}),
+						...(op.sending.removed ? { removed: op.sending.removed } : {}),
 					}
 				: {}),
 		};

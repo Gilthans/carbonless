@@ -2,6 +2,8 @@ import { AlertIcon, PeopleIcon } from "@primer/octicons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { PrAttention } from "../../shared/attention";
+import type { RepoHome } from "../../shared/home";
+import { repoKey } from "../home/homeApi";
 import { Sign } from "../home/PrRow";
 import { Popover, Sheet } from "../home/RowActions";
 import { Spinner } from "../Spinner";
@@ -22,8 +24,11 @@ export function ReviewHolders(props: {
 	owner: string;
 	repo: string;
 	number: number;
+	/** The session's viewer; "" while the session loads. */
 	viewer: string;
 	asOf: boolean;
+	/** The overview's `writes`: Pass to… only when "on". */
+	writes: "on" | "as-of" | "viewer" | undefined;
 }) {
 	const { owner, repo, number } = props;
 	const attention = useAttention(owner, repo, number, !props.asOf);
@@ -57,7 +62,13 @@ export function ReviewHolders(props: {
 	if (props.asOf) return null;
 	const set = (a: PrAttention) =>
 		client.setQueryData(attentionKey(owner, repo, number), a);
-	const a = attention.data;
+	// Who's ringed and what Pass pre-fills need the viewer: a spinner until then.
+	const a = props.viewer === "" ? undefined : attention.data;
+	// Avatars from Home's rows, when Home read the PR; else initials.
+	const people =
+		client
+			.getQueryData<RepoHome>(repoKey(`${owner}/${repo}`))
+			?.rows.find((r) => r.number === number)?.people ?? {};
 	if (!a) {
 		return (
 			<span
@@ -65,7 +76,7 @@ export function ReviewHolders(props: {
 				aria-busy={attention.isPending || undefined}
 				className="flex h-5 items-center"
 			>
-				{attention.isError ? (
+				{attention.isError && props.viewer !== "" ? (
 					<Sign
 						focusable
 						label="Couldn't read who has the turn"
@@ -86,7 +97,7 @@ export function ReviewHolders(props: {
 			repo={repo}
 			number={number}
 			attention={a}
-			people={{}}
+			people={people}
 			viewer={props.viewer}
 			onAnswer={set}
 			onDone={() => setOpen(false)}
@@ -100,27 +111,33 @@ export function ReviewHolders(props: {
 			// header keeps its height, so nothing under it moves.
 			className="relative -my-2.5 flex min-w-0 items-center gap-1.5"
 		>
-			<HolderAvatars holders={a.holders} people={{}} viewer={props.viewer} />
-			<Tooltip content="Pass to…" describe={false}>
-				{(trigger) => (
-					<button
-						type="button"
-						{...trigger}
-						ref={(el) => {
-							trigger.ref(el);
-							button.current = el;
-						}}
-						aria-label="Pass to…"
-						aria-haspopup="dialog"
-						aria-expanded={open}
-						onClick={() => setOpen((o) => !o)}
-						className="flex h-7 w-7 items-center justify-center rounded-md text-muted any-pointer-coarse:h-10 any-pointer-coarse:w-10 hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-pressed aria-expanded:text-ink"
-					>
-						<PeopleIcon size={16} aria-hidden />
-					</button>
-				)}
-			</Tooltip>
-			{hover ? (
+			<HolderAvatars
+				holders={a.holders}
+				people={people}
+				viewer={props.viewer}
+			/>
+			{props.writes === "on" && (
+				<Tooltip content="Pass to…" describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							ref={(el) => {
+								trigger.ref(el);
+								button.current = el;
+							}}
+							aria-label="Pass to…"
+							aria-haspopup="dialog"
+							aria-expanded={open}
+							onClick={() => setOpen((o) => !o)}
+							className="flex h-7 w-7 items-center justify-center rounded-md text-muted any-pointer-coarse:h-10 any-pointer-coarse:w-10 hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-pressed aria-expanded:text-ink"
+						>
+							<PeopleIcon size={16} aria-hidden />
+						</button>
+					)}
+				</Tooltip>
+			)}
+			{props.writes !== "on" ? null : hover ? (
 				open && <Popover label="Pass to…">{pass}</Popover>
 			) : (
 				<Sheet full open={open} title="Pass to…" onClose={() => setOpen(false)}>
