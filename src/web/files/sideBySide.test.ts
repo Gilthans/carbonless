@@ -779,6 +779,31 @@ describe("a since-view row not reviewed then, unchanged since (CAR-332)", () => 
 		expect(sides(rows).left).toEqual(lines);
 	});
 
+	const orphanDel = (text: string) => ({
+		...del(0, text),
+		oldNo: undefined,
+		orphan: true as const,
+		clusterKey: "o",
+	});
+	it("unified order (orderRun) keeps a join's kept row below both removed base lines", () => {
+		const j1 = orphanDel("call(alpha,");
+		const j2 = orphanDel("     beta)");
+		const k = { ...kept(7, 7, "call(alpha, beta)"), clusterKey: "o" };
+		const join = [line(j1), line(j2), line(k)];
+		const joinItems = hunkItems([join]);
+		expect(joinItems.pairs.length).toBeGreaterThan(0);
+		expect(orderRun(join, partnersOf(joinItems))).toEqual(join);
+	});
+	it("unified order (orderRun) never moves a kept row above a removed line paired with the next kept row", () => {
+		const d = orphanDel("total = a + b");
+		const k1 = { ...kept(7, 7, "import os"), clusterKey: "o" };
+		const k2 = { ...kept(8, 8, "total = a + b + c"), clusterKey: "o" };
+		const second = [line(d), line(k1), line(k2)];
+		const secondItems = hunkItems([second]);
+		expect(secondItems.pairs).toEqual([[d, k2]]);
+		expect(orderRun(second, partnersOf(secondItems))).toEqual(second);
+	});
+
 	it("pairs with the removed base lines right above it for word marks only: it stays one row on both sides", () => {
 		const base = {
 			...del(0, "total = a + b"),

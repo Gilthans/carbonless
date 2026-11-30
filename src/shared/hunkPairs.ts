@@ -94,8 +94,10 @@ export function hunkItems(
 	stretches.forEach((s, k) => {
 		const pairs = found[k];
 		if (!pairs) return;
-		// A stretch of kept rows (CAR-332) keeps its pairs alone: its
-		// kept rows are drawn on both sides, never as a group's run.
+		// A stretch of kept rows (CAR-332) keeps its pairs alone, the
+		// pairs-only behaviour it had before groups (CAR-130): its pairs
+		// are for word marks only, and layoutRows draws kept rows as
+		// unchanged lines before spansOf sees them.
 		const unequal =
 			!s.kept &&
 			s.dels.length !== s.adds.length &&
