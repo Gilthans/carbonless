@@ -108,6 +108,7 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/progress        one per review
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>   head of patch set n
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>-base   merge base of patch set n
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/agent/threads   the reviewer's private agent threads
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary        the reviewer's private glossary
 refs/crb/lookup/<source>/<key-hash>                               lookup: source key → review id
 refs/crb/inbox/<reviewer>                                         one per reviewer per repo: Home's annotations
 ```
@@ -835,8 +836,9 @@ folded from the origins on read (`startedBy`), never stored.
   4 KiB byte cap is the writer's alone. The anchor's code is computed from the clone on read, never stored.
 - **Privacy:** the threads are the reviewer's own (not secret, only
   theirs). Never pushed; like the inbox, when sync arrives the ref stays
-  local unless the reviewer turns it on (GitDB 20): a future push of
-  `reviewers/<reviewer>/*` must exclude `agent/`.
+  local unless the reviewer turns it on (GitDB 20): a future push pushes
+  only the allow-listed `progress` and `patchsets/*` ("Sync with the
+  remote"), never `agent/`.
 - **Size**, measured 2026-11-11 (`pnpm tsx scripts/measure-agent-ref.ts`, a
   4-core machine, load ~1; CPU is carbonless's process plus its git
   children). Format with thread anchors, a `view` on every human message, a
@@ -874,6 +876,92 @@ folded from the origins on read (`startedBy`), never stored.
 
   It adds to a review what one long agent thread does; the format (one
   more anchor subject, no new event kind, no new ref) changes nothing else.
+
+## Glossary ref
+
+The reviewer's personal glossary of a review (CAR-335, spec
+`docs/superpowers/specs/2026-11-29-glossary-design.md`): terms with
+synonyms and a short definition, written by the reviewer and by their
+agent (MCP `define`, `forget`). One ref per reviewer per review, beside
+progress and agent threads:
+
+```
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary
+```
+
+Outside `agent/`: the glossary is the reviewer's, not agent data, even
+when the agent writes an entry. Written only by this server on the
+reviewer's behalf (GitDB 3, 16), events only (GitDB 5), in the commit
+format above (empty tree, slug identities, compare-and-swap), by
+`src/server/glossary/store.ts`. As of a cutoff and when viewing as
+someone else there is no glossary (the routes answer 404); an earlier
+patch set's read-only view reads and writes it (it is not review state).
+
+| Type | By | Payload |
+|---|---|---|
+| `glossary-defined` | human or ai | `entry` (lowercase ULID, new or existing), `term`, `synonyms` (array), `definition`; ai: `agent` `{name, version, via?, machine?}` (required); a human's carries `details.clientId`, and `restore: true` on the reviewer's Undo of a delete |
+| `glossary-synonym-added` | human | `entry`, `synonym`; may carry `details.clientId` |
+| `glossary-synonym-removed` | human | `entry`, `synonym` (the stored spelling); may carry `details.clientId` |
+| `glossary-deleted` | human or ai | `entry`; ai: `agent` (required) |
+
+- **Fold** (`foldGlossary`): events deduplicated by id and sorted by
+  (ts, id). The latest `glossary-defined` of an entry sets its term,
+  synonyms, definition and `by` (so a human define takes an agent's entry
+  over, and an agent define takes it back); synonym events add or remove
+  on top of it in order (compared normalized: `role_map` is `RoleMap`); a
+  delete hides the entry until a later define of its id. There is no
+  restore event: Undo and the agent's restore are a define with the
+  entry's id and content. The reviewer's Undo carries `restore: true`:
+  the entry comes back as it was, keeping the `by` it had when deleted
+  (an agent's entry stays the agent's); a restore of an entry that isn't
+  deleted is refused on write (400 `not-deleted`) and dropped on read; one
+  whose term, synonyms or definition differ from what was deleted is
+  refused on write (400 `restore-changed`) and folded as the reviewer's
+  on read; only a human define may carry it. Events for an entry not live are
+  dropped.
+  Deleted entries stay in the history, so a later history view can list
+  them without a format change.
+- **Limits** (`GLOSSARY_LIMITS`, `src/shared/glossary.ts`): term and each
+  synonym 1–100 characters with at least one letter or digit, at most 20
+  synonyms, a definition at most 2,000 characters, at most 500 live
+  entries, and no two live entries sharing a normalized term or synonym.
+  Refused on write (the API's 400, MCP's `glossary-limit`, naming the
+  limit and the length sent), never truncated. Readers drop an event over
+  a length limit, a define that would make a 501st live entry or claim
+  another live entry's name, and a synonym added past 20 or onto another
+  entry's name.
+- **Writes:** one store per review and reviewer (`Session`), one write at
+  a time, each built on the tip it read (`RefStore.appendBuilt`), so the
+  limits and the collision check hold across servers. A human clientId
+  already in the ref writes nothing (one stored for another entry is
+  refused: 400 `client-id-reused`); nor does a define with the content
+  and author the entry already has, a synonym it already has, removing
+  one it lacks, or deleting a deleted entry. The writer trims names and
+  strips control characters and bidi embeddings, overrides and isolates
+  (U+202A–202E, U+2066–2069); U+2028/2029 become a space in a name and a
+  newline in a definition (which keeps newlines and tabs). Readers don't
+  strip them again: an older or hand-written event keeps its characters,
+  and the page renders them as text only.
+- **Privacy:** personal (owner, 2026-11-29: "A glossary should be personal
+  unless explicitly shared"). Never pushed, never fetched: sync's push and
+  fetch are an allow-list that leaves it out ("Sync with the remote").
+- **Revision:** the ref's tip (`""` before the first write) rides on the
+  polled agent status as `glossaryRev`, so the agent's writes reach an
+  open page without a push channel.
+- **Size**, measured 2026-11-29 (a scratch script driving `GlossaryStore`
+  on a bare repo; this machine, loaded): 30 entries with a 300-character
+  definition and two synonyms each (10 by the agent), then 10 redefines, 5
+  synonyms added, 3 removed and 2 deletes: 50 commits.
+
+  | Measure | Value |
+  |---|---|
+  | Raw commit objects (sum of `git cat-file -s`) | 33 KiB |
+  | Loose size (`count-objects`, 4 KiB blocks) | 204 KiB |
+  | Packed size (`git gc`) | 10 KiB |
+  | Cold `readWithRevision()` | 14–16 ms wall |
+
+  It is read when a review opens and when it changes, and compacted with
+  the rest of the review once its PR is over ("Compaction").
 
 ## Thread moves
 
@@ -1291,7 +1379,9 @@ compare-and-swap, no push. The format below stays ready for sync.
   slug and their progress are visible to anyone who can read that remote's refs.
   A per-repo setting turns sync off. *(Builder's call on where it lives.)*
 - **Fetch only what's open.** For a review the reviewer opens, fetch its
-  `meta` and the reviewer's own refs (`reviewers/<reviewer>/*`), plus the single
+  `meta` and the reviewer's own shared refs (an allow-list:
+  `reviewers/<reviewer>/progress` and `reviewers/<reviewer>/patchsets/*`;
+  never `agent/`, `glossary` or any private ref added later), plus the single
   `refs/crb/lookup/<source>/<key-hash>` lookup ref. Never fetch `refs/crb/*` as a whole:
   with 100k reviews that made a fetch with nothing new take 2 s instead of 8 ms.
 - **Who else started:** list other crb reviewers with
@@ -1309,7 +1399,10 @@ compare-and-swap, no push. The format below stays ready for sync.
   on top of the fetched remote tip, events that arrived from another machine
   are kept through ancestry and local ones are added on top. No merge commits
   are needed.
-- **Push** only meta and the reviewer's own refs, with `--atomic`.
+- **Push** only meta and the reviewer's own allow-listed refs (`progress`,
+  `patchsets/*`), with `--atomic`. A ref not on the list (the agent
+  threads, the glossary, anything private added later) stays local by
+  default.
   Regular pushes are plain fast-forwards. Only compaction pushes with
   `--force-with-lease`.
 
@@ -1318,7 +1411,7 @@ compare-and-swap, no push. The format below stays ready for sync.
 Built 2026-11-27 (CAR-13). Once GitHub says a review's PR is merged or closed
 (its state, never history's shape: principle 7), crb rewrites each of the
 review's event refs that holds more than one commit (`meta`, and each
-reviewer's `progress` and `agent/threads`; never a patch set's pins, never
+reviewer's `progress`, `agent/threads` and `glossary`; never a patch set's pins, never
 the lookup ref) to a single root commit holding every event line of its
 history (`src/server/review/compact.ts`). The old commits become
 unreachable, so a later prune can drop them.

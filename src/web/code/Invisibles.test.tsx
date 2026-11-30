@@ -624,3 +624,62 @@ describe("the hidden-characters setting", () => {
 		}
 	});
 });
+
+describe("glossary underlines on a line (glossary)", () => {
+	const glossaryOf = (el: Element) =>
+		[...el.querySelectorAll<HTMLElement>("[data-glossary]")].map((g) => [
+			g.dataset.glossary,
+			g.textContent,
+		]);
+
+	it("underlines each match's characters, carrying its entry", () => {
+		renderLine({
+			text: "const roleMapCache = 1;",
+			lang: null,
+			newline: false,
+			glossary: [{ from: 6, to: 13, entry: "e1" }],
+		});
+		expect(glossaryOf(line())).toEqual([["e1", "roleMap"]]);
+		expect(line().querySelector("[data-glossary]")).toHaveClass(
+			"glossary-term",
+		);
+		expect(line().querySelector("[data-code]")?.textContent).toBe(
+			"const roleMapCache = 1;",
+		);
+	});
+
+	it("composes with finds and word marks: the same characters carry both", () => {
+		const text = "const userCount = 1;";
+		renderLine({
+			text,
+			lang: null,
+			newline: false,
+			words: { marks: [[6, 15]], tone: "add" },
+			finds: [{ from: 10, to: 15, current: false }],
+			glossary: [{ from: 6, to: 15, entry: "e2" }],
+		});
+		const both = line().querySelector("[data-glossary][data-find-mark]");
+		expect(both?.textContent).toBe("Count");
+		expect(both?.closest("[data-word]")).not.toBeNull();
+		expect(
+			glossaryOf(line())
+				.map(([, t]) => t)
+				.join(""),
+		).toBe("userCount");
+		expect(line().querySelector("[data-code]")?.textContent).toBe(text);
+	});
+
+	it("a multi-word match underlines its words and the space between, nothing else", () => {
+		renderLine({
+			text: "// enrichment worker",
+			lang: null,
+			newline: false,
+			glossary: [{ from: 3, to: 20, entry: "e3" }],
+		});
+		expect(
+			glossaryOf(line())
+				.map(([, t]) => t)
+				.join("|"),
+		).toBe("enrichment worker");
+	});
+});

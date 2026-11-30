@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
 import { ApiError, overviewQuery } from "../api";
+import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -115,6 +116,17 @@ function useAgentSync(
 			exact: true,
 		});
 	}, [key, client]);
+	// The glossary's revision (CAR-335): the agent's define or forget, or a
+	// write from another tab, reads the glossary again.
+	const glossaryRev = status?.glossaryRev;
+	const lastRev = useRef(glossaryRev);
+	useEffect(() => {
+		if (glossaryRev === undefined || glossaryRev === lastRev.current) return;
+		const first = lastRev.current === undefined;
+		lastRev.current = glossaryRev;
+		if (first) return;
+		void client.invalidateQueries({ queryKey: GLOSSARY_KEY, exact: true });
+	}, [glossaryRev, client]);
 }
 
 /**

@@ -95,6 +95,7 @@ import {
 	imageResolver,
 	remoteImageUrl,
 } from "./images";
+import { coalesced, MdContent } from "./MdContent";
 import {
 	blockCommentSpan,
 	blocksOf,
@@ -402,6 +403,9 @@ export function MarkdownView(props: {
 								: `c${r.oldBlocks.join(",")}/${r.newBlocks.join(",")}`,
 					)
 					.join(" ");
+	// A block redrawn on its own (a glossary change) with a table in it: once
+	// per commit, however many redraw.
+	const realignSoon = useMemo(() => coalesced(realign), [realign]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: these change the rendered tables.
 	useLayoutEffect(realign, [base, rowsKey, open, split, narrow, realign]);
 	const ready = model !== null && model !== "failed";
@@ -1008,10 +1012,10 @@ export function MarkdownView(props: {
 	const noteId = (key: string) => `${idBase}-note-${key}`;
 
 	const content = (html: string, extra = "") => (
-		<div
+		<MdContent
+			html={html}
 			className={`markdown-body md-content min-w-0 ${extra}`}
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: renderBlocks/renderPair output only, sanitized there (renderBlocks.ts).
-			dangerouslySetInnerHTML={{ __html: html }}
+			onRedrawn={realignSoon}
 		/>
 	);
 	/**
@@ -1169,6 +1173,7 @@ export function MarkdownView(props: {
 							inDiff: true,
 							headUnsure: props.headSure === false,
 							readOnly: props.readOnly === true,
+							rendered: true,
 						})
 					: LOADING;
 		return (

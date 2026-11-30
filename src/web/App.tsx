@@ -39,6 +39,12 @@ import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
 import { SyncNotices } from "./files/SyncNotices";
+import { GlossaryCardHost } from "./glossary/GlossaryCard";
+import {
+	GlossaryDrawer,
+	useGlossaryDrawerPush,
+} from "./glossary/GlossaryDrawer";
+import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -435,7 +441,10 @@ export function App() {
 	const chip = useChipDock(yieldToFind, above, !!session.data?.asOf);
 	// The review conversation's drawer, open on a wide desktop: the whole
 	// page, header included, narrows beside it (it pushes, never covers).
-	const drawerPush = useDrawerPush();
+	const reviewDrawerPush = useDrawerPush();
+	// The glossary's drawer takes the same slot (one at a time).
+	const glossaryDrawerPush = useGlossaryDrawerPush();
+	const drawerPush = reviewDrawerPush || glossaryDrawerPush;
 	// The sticky stack's top: the find bar, then the header's stuck row.
 	const stackTop = above + (yieldToFind ? 0 : compact);
 	useStackTop(stackTop, swapped);
@@ -761,7 +770,10 @@ export function App() {
 					>
 						<FindSlot.Provider value={slot}>
 							<MoveSlot.Provider value={moveSlot}>
-								<KeptPages />
+								{/* Glossary terms underline in every page's code (CAR-335). */}
+								<GlossaryMatchProvider>
+									<KeptPages />
+								</GlossaryMatchProvider>
 							</MoveSlot.Provider>
 						</FindSlot.Provider>
 						{/* Only what isn't a kept page: not found. */}
@@ -790,6 +802,10 @@ export function App() {
 					)}
 					{/* The whole review's conversation, from the chip; none without a PR. */}
 					{pr && <ReviewConversationDrawer key={id} />}
+					{/* A glossary term's card, on hover or tap. */}
+					<GlossaryCardHost key={`card-${id}`} />
+					{/* The glossary panel, from the selection's book icon or a card. */}
+					{pr && <GlossaryDrawer key={`glossary-${id}`} />}
 					<AgentSetupHost />
 				</div>
 			</SendViewHost>

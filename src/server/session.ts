@@ -83,6 +83,7 @@ import {
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, runGit } from "./git.js";
+import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
 	type StartedRecord,
@@ -457,8 +458,21 @@ export class Session {
 			reviewId,
 			viewer,
 		);
+		// The reviewer's private glossary (CAR-335): none where there is no
+		// agent either (as of a cutoff, as someone else).
+		this.#glossary =
+			this.writes() === "on"
+				? new GlossaryStore(new RefStore(repo), reviewId, viewer)
+				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+	}
+
+	/** The reviewer's glossary ref's store; none as of a cutoff or as --viewer someone else. */
+	readonly #glossary: GlossaryStore | null;
+
+	get glossary(): GlossaryStore | null {
+		return this.#glossary;
 	}
 
 	/** The reviewer's agent; none as of a cutoff or as --viewer someone else. */
@@ -473,6 +487,7 @@ export class Session {
 	#makeAgent(): AgentHost {
 		return reviewAgentHost({
 			store: this.#threadStore,
+			...(this.#glossary ? { glossary: this.#glossary } : {}),
 			repo: this.repo,
 			reviewId: this.reviewId,
 			viewer: this.viewer,

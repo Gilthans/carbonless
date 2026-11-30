@@ -1149,3 +1149,83 @@ describe("thread moves (CAR-139)", () => {
 		expect(parseEventLines(msg([extra]))).toEqual([moved]);
 	});
 });
+
+describe("glossary events", () => {
+	const entry = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+	const agent = { name: "fake-acp", version: "1.0.0", via: "mcp" as const };
+	const defined = newEvent("glossary-defined", "dan", {
+		entry,
+		term: "EnrichmentWorker",
+		synonyms: ["enricher"],
+		definition: "Attaches Roles.",
+		details: { clientId: "c1" },
+	});
+	const aiDefined = newEvent(
+		"glossary-defined",
+		"dan",
+		{ entry, term: "Role", synonyms: [], definition: "", agent },
+		"ai",
+	);
+	const added = newEvent("glossary-synonym-added", "dan", {
+		entry,
+		synonym: "enrichment job",
+	});
+	const removed = newEvent("glossary-synonym-removed", "dan", {
+		entry,
+		synonym: "enricher",
+	});
+	const deleted = newEvent("glossary-deleted", "dan", { entry });
+	const aiDeleted = newEvent("glossary-deleted", "dan", { entry, agent }, "ai");
+
+	it("round-trip and pass the write rules", () => {
+		const all = [defined, aiDefined, added, removed, deleted, aiDeleted];
+		expect(parseEventLines(msg(all))).toEqual(all);
+		for (const e of all) expect(() => validateForWrite(e)).not.toThrow();
+	});
+
+	it("drops and refuses what breaks the rules", () => {
+		const bad = [
+			{ ...defined, definition: "d".repeat(2001) },
+			{ ...defined, term: "t".repeat(101) },
+			{ ...defined, term: "++" },
+			{ ...defined, synonyms: Array.from({ length: 21 }, (_, i) => `s${i}`) },
+			{ ...defined, synonyms: [3] },
+			{ ...defined, entry: "Not-A-Ulid" },
+			// The agent's entry names its agent.
+			{ ...aiDefined, agent: undefined },
+			{ ...aiDeleted, agent: undefined },
+			// Synonyms are the reviewer's; the agent edits them through a define.
+			{ ...added, by: "ai", agent },
+			{ ...removed, by: "ai", agent },
+			// Never automatic.
+			{ ...defined, by: "auto" },
+			{ ...deleted, by: "auto" },
+			{ ...added, synonym: "" },
+		];
+		for (const e of bad) {
+			expect(
+				parseEventLines(msg([e])),
+				JSON.stringify(e).slice(0, 120),
+			).toEqual([]);
+			expect(() => validateForWrite(e as unknown as CrbEvent)).toThrow();
+		}
+	});
+
+	it("a restore is the reviewer's alone, and only true", () => {
+		const restored = { ...defined, restore: true };
+		expect(parseEventLines(msg([restored]))).toEqual([restored]);
+		expect(() => validateForWrite(restored as CrbEvent)).not.toThrow();
+		for (const e of [
+			{ ...aiDefined, restore: true },
+			{ ...defined, restore: "yes" },
+			{ ...defined, restore: false },
+		]) {
+			expect(parseEventLines(msg([e]))).toEqual([]);
+			expect(() => validateForWrite(e as unknown as CrbEvent)).toThrow();
+		}
+	});
+
+	it("a human's define keeps no agent", () => {
+		expect(parseEventLines(msg([{ ...defined, agent }]))).toEqual([defined]);
+	});
+});

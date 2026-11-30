@@ -97,6 +97,12 @@ const E2E_MAP = [
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
 	],
+	// The glossary (CAR-335): its model and matcher, its store and its
+	// routes; the underlines, card and panel are its own spec's.
+	[
+		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
+		["glossary"],
+	],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],

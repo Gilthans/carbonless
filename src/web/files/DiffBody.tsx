@@ -85,6 +85,7 @@ import {
 	type Words,
 } from "../code/Invisibles";
 import { DEFAULT_TAB_WIDTH } from "../code/invisibleChars";
+import { useLineGlossary } from "../glossary/useGlossaryIndex";
 import { useLongPress } from "../longPress";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import {
@@ -1225,6 +1226,8 @@ function CodeCell(props: {
 	};
 }) {
 	const { line, cell, bubble, lead, agentBubble } = props;
+	// Glossary terms (CAR-335): the page's matcher, run on this line.
+	const glossary = useLineGlossary(line.text);
 	const bubbles =
 		(bubble ? 1 : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
@@ -1274,6 +1277,7 @@ function CodeCell(props: {
 				marks={props.marks}
 				finds={props.finds}
 				words={props.words}
+				glossary={glossary}
 			/>
 		</td>
 	);

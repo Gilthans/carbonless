@@ -475,7 +475,7 @@ export interface MergedOptions extends RenderOptions {
 }
 
 /** Elements a mark never wraps: it goes inside them (a run split at each). */
-const BLOCK_TAGS = new Set([
+export const BLOCK_TAGS = new Set([
 	"BLOCKQUOTE",
 	"DD",
 	"DETAILS",

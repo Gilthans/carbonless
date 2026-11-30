@@ -1148,6 +1148,28 @@ question would be on someone else's behalf, or about a past moment.
   thread conversation has no resolved state of its own: it folds and
   reopens with its GitHub thread, whoever resolves it, on GitHub too.
 
+## The glossary is the reviewer's own
+
+A review's glossary (CAR-335) is personal: the owner (2026-11-29), "A
+glossary should be personal unless explicitly shared." It lives in the
+reviewer's `glossary` ref of carbonless's clone, written only by this
+server on their behalf (or their agent's, through the MCP), never pushed
+or fetched; sharing is a later, explicit feature. As-of and viewer views
+have none.
+
+- **Decoration only.** An underline never hides, collapses, reorders or
+  marks anything, and never changes coverage (principle 2). A selection
+  drag over a term always selects.
+- **The agent's entries are editable and marked** (principle 1): ✨ until
+  the reviewer edits one; an Undo of a delete brings an entry back as it
+  was, author included. The agent may add, edit and delete entries; every
+  change is an event, so nothing is lost even with no history view yet.
+- **Limits are refused, never truncated**, so the reviewer or the agent
+  knows to be concise (owner, 2026-11-29).
+- **Text only.** Terms and definitions reach the page as text; in rendered
+  Markdown underlines are added after sanitizing, around the document's own
+  text.
+
 ## Skills are the agent's
 
 Typing `/` as a message's first character in any agent box (the review

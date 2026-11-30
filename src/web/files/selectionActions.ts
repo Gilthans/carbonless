@@ -60,6 +60,13 @@ export interface SelectionContext {
 	sameAsBase?: boolean;
 	/** An earlier patch set (read-only): GitHub's comments go on the latest. */
 	readOnly?: boolean;
+	/** The selected text (as a copy gives it); none for picked lines. */
+	text?: string;
+	/**
+	 * The span comes from the Rendered view of a Markdown file: block-level
+	 * lines, no columns, no selected text.
+	 */
+	rendered?: boolean;
 }
 
 /**
@@ -119,9 +126,15 @@ export interface SelectionAction {
 	iconClassName?: string;
 	/** Its key in the shortcuts help (desktop only). */
 	shortcut?: string;
+	/**
+	 * Only for selected text: not offered on picked lines (the Glossary
+	 * needs a word; on a phone a wider bar would cover the next number).
+	 */
+	textOnly?: boolean;
 	/** True, or why not (the disabled button's tooltip). */
 	available(span: CodeSpan, ctx: SelectionContext): true | string;
-	start(span: CodeSpan): void;
+	/** `text`: the selected text (none for picked lines). */
+	start(span: CodeSpan, text?: string): void;
 }
 
 /**
