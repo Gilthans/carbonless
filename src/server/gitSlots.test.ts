@@ -143,8 +143,10 @@ describe("GitSlots (CAR-368)", () => {
 		expect(slots.stats().running).toBe(0);
 	});
 
-	it("defaults: $CRB_GIT_SLOTS, else 4 on Windows, else the cores within 8..32", () => {
+	it("defaults: $CRB_GIT_SLOTS (2 at least), else 4 on Windows, else the cores within 8..32", () => {
 		expect(defaultGitSlots("linux", 8, { CRB_GIT_SLOTS: "3" })).toBe(3);
+		// One slot would let a background git hold it from every request.
+		expect(defaultGitSlots("win32", 8, { CRB_GIT_SLOTS: "1" })).toBe(2);
 		expect(defaultGitSlots("linux", 12, { CRB_GIT_SLOTS: "0" })).toBe(12);
 		expect(defaultGitSlots("linux", 12, { CRB_GIT_SLOTS: "x" })).toBe(12);
 		expect(defaultGitSlots("win32", 16, {})).toBe(4);

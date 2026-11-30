@@ -6,6 +6,7 @@ import {
 } from "../../../test/home-fixture";
 import type { HomeView, RepoHome, SectionId } from "../../shared/home.js";
 import { composeSections } from "../../shared/homeSections.js";
+import { Activity, currentActivity, runIn } from "../activity.js";
 import { clonePath } from "../clone.js";
 import { inBackgroundNow } from "../git.js";
 import { Compactions } from "../review/compact.js";
@@ -553,9 +554,15 @@ describe("HomeService", () => {
 			lastActedAt: iso(T0 - H),
 		});
 		const calls: string[] = [];
+		// Home's request: compaction's steps must not show on it.
+		const requestActivity = new Activity();
 		const compactions = new Compactions(async (repoDir, id, actor) => {
-			// Its gits queue behind every request's (CAR-368).
+			// (A failed expect here fails the compaction: `calls` below.)
+			// Its gits queue behind every request's (CAR-368), and show on an
+			// Activity of its own, not a request's.
 			expect(inBackgroundNow()).toBe(true);
+			expect(currentActivity()).toBeDefined();
+			expect(currentActivity()).not.toBe(requestActivity);
 			calls.push(`${repoDir} ${id} ${actor}`);
 			return { compacted: [], skipped: [] };
 		});
@@ -572,8 +579,10 @@ describe("HomeService", () => {
 			compactions,
 			now: () => T0,
 		});
-		await refresh(home);
-		await load(home);
+		await runIn(requestActivity, async () => {
+			await refresh(home);
+			await load(home);
+		});
 		await compactions.idle();
 		// Once each: Home's answers after that ask for nothing more.
 		await refresh(home);

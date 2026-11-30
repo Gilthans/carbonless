@@ -9,11 +9,12 @@ import { cpus } from "node:os";
  *
  * Two queues: foreground (what a request waits on) starts before
  * background (maintenance, compaction, telemetry: `inBackground`,
- * `lowPriority`). Background never takes more than `backgroundMax` slots,
- * so a long background git (a repack) never holds every slot; and once
- * `burst` foreground gits started past a waiting background one, the next
- * free slot is that background git's, so neither queue waits forever.
- * Within a queue, first come, first served.
+ * `lowPriority`). Background never takes more than `backgroundMax` slots
+ * (half), so a long background git (a repack) never holds every slot; and
+ * once `burst` foreground gits started while a background one waited and
+ * could have started, the next free slot is that background git's, so
+ * neither queue waits forever. Within a queue, first come, first served.
+ * Network gits (fetch, push…) take no slot at all (git.ts).
  */
 
 export type GitPriority = "foreground" | "background";
@@ -129,7 +130,8 @@ export class GitSlots {
 }
 
 /**
- * The slots for this machine: `$CRB_GIT_SLOTS` when set, else measured
+ * The slots for this machine: `$CRB_GIT_SLOTS` when set (2 at least),
+ * else measured
  * per platform (docs/test-profiling.md, "Git processes at once"). Windows:
  * 4 (from the owner's device: a git's cost stays near its start cost up to
  * ~5 at once, then grows with the count while the throughput stays flat).
@@ -143,7 +145,9 @@ export function defaultGitSlots(
 	env: NodeJS.ProcessEnv = process.env,
 ): number {
 	const set = Number(env.CRB_GIT_SLOTS);
-	if (Number.isInteger(set) && set >= 1) return set;
+	// At least 2: background takes at most half, so a request's git always
+	// has a slot no background git can hold.
+	if (Number.isInteger(set) && set >= 1) return Math.max(2, set);
 	if (platform === "win32") return 4;
 	return Math.min(32, Math.max(8, cores));
 }

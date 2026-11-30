@@ -1,3 +1,4 @@
+import { Activity, runIn } from "../activity.js";
 import { inBackground, runGit } from "../git.js";
 import { tracer } from "../trace.js";
 import { isSlug, newEvent, parseEventLines } from "./events.js";
@@ -273,9 +274,11 @@ export class Compactions {
 		this.#queue = this.#queue.then(async () => {
 			if (generation !== this.#generation) return;
 			try {
-				// Its gits queue behind every request's (CAR-368).
+				// Its gits queue behind every request's (CAR-368), in an
+				// Activity of its own: never shown as the Home request's that
+				// scheduled it.
 				const result = await inBackground(() =>
-					this.run(repoDir, reviewId, actor),
+					runIn(new Activity(), () => this.run(repoDir, reviewId, actor)),
 				);
 				for (const s of result.skipped) {
 					console.warn(`crb: not compacted: ${s.ref}: ${s.reason}`);

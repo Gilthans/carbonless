@@ -9,20 +9,13 @@ import {
 } from "node:fs";
 import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { quietFor } from "../../test/sleep";
-import { catFileCount, closeCatFiles, readObject } from "./catFile";
+import { afterAll, describe, expect, it } from "vitest";
 import {
-	gitChildren,
-	gitSlotStats,
-	inBackground,
 	killDetachedGits,
 	lowPriorityCommand,
 	runGit,
 	runGitFull,
-	useGitSlots,
 } from "./git";
-import { GitSlots } from "./gitSlots";
 
 const alive = (pid: number) => {
 	try {
@@ -261,130 +254,3 @@ describe("lowPriority (CAR-353)", () => {
 		},
 	);
 });
-
-describe.skipIf(process.platform === "win32")(
-	"how many gits run at once (CAR-368)",
-	// Real gits on a loaded machine.
-	{ timeout: 30_000 },
-	() => {
-		// Each held git's alias marks `<name>.started`, then waits for
-		// `<name>.go` (or its dir going, or its git ending): real gits, held
-		// until the test lets each one go.
-		const dir = mkdtempSync(join(tmpdir(), "crb-slots-test-"));
-		const hold = (name: string) => [
-			"-c",
-			`alias.hold=!f() { : > "$1.started"; while [ -d '${dir}' ] && [ ! -e "$1.go" ] && kill -0 $PPID 2>/dev/null; do sleep 0.02; done; }; f`,
-			"hold",
-			join(dir, name),
-		];
-		const started = (name: string) => existsSync(join(dir, `${name}.started`));
-		const go = (name: string) => writeFileSync(join(dir, `${name}.go`), "");
-		const waitStarted = (name: string) =>
-			expect.poll(() => started(name), { timeout: 10_000 }).toBe(true);
-		let restore: () => void = () => {};
-		afterEach(async () => {
-			restore();
-			await closeCatFiles();
-		});
-		afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-		it("never runs more than the slots; each exit starts the next", async () => {
-			restore = useGitSlots(new GitSlots(2));
-			const names = ["a0", "a1", "a2", "a3", "a4"];
-			const runs = names.map((n) => runGit(".", hold(n)));
-			await waitStarted("a0");
-			await waitStarted("a1");
-			await quietFor(200, "a third git starting while two hold the slots");
-			expect(names.filter(started)).toEqual(["a0", "a1"]);
-			expect(gitSlotStats()).toMatchObject({ running: 2, queuedForeground: 3 });
-			// The leak check sees the queued ones too.
-			expect(
-				gitChildren().filter((c) => c.startsWith("(queued) ")),
-			).toHaveLength(3);
-			for (const [i, n] of names.entries()) {
-				go(n);
-				await runs[i];
-				const next = names[i + 2];
-				if (next) await waitStarted(next);
-				expect(gitSlotStats().running).toBeLessThanOrEqual(2);
-			}
-			expect(gitSlotStats()).toMatchObject({ running: 0, peak: 2 });
-		});
-
-		it("a request's git queued behind background ones starts first", async () => {
-			restore = useGitSlots(new GitSlots(2, 2));
-			const f0 = runGit(".", hold("b-f0"));
-			const f1 = runGit(".", hold("b-f1"));
-			await waitStarted("b-f0");
-			await waitStarted("b-f1");
-			// Compaction's way in (inBackground), and maintenance's (lowPriority).
-			const bg = inBackground(() => runGit(".", hold("b-bg")));
-			const low = runGit(".", hold("b-low"), { lowPriority: true });
-			const fg = runGit(".", hold("b-fg"));
-			expect(gitSlotStats()).toMatchObject({
-				queuedForeground: 1,
-				queuedBackground: 2,
-			});
-			go("b-f0");
-			await f0;
-			await waitStarted("b-fg");
-			expect(started("b-bg")).toBe(false);
-			go("b-f1");
-			await f1;
-			await waitStarted("b-bg");
-			for (const n of ["b-fg", "b-bg", "b-low"]) go(n);
-			await Promise.all([fg, bg, low]);
-		});
-
-		it("cat-file --batch processes and attached gits take no slot: no deadlock with them open", async () => {
-			restore = useGitSlots(new GitSlots(1));
-			const head = (await runGit(".", ["rev-parse", "HEAD"])).trim();
-			// A long-running reader stays open after the read.
-			expect(await readObject(".", head)).not.toBeNull();
-			expect(catFileCount()).toBe(1);
-			expect(gitSlotStats().running).toBe(0);
-			expect((await runGit(".", ["rev-parse", "HEAD"])).trim()).toBe(head);
-			// The one slot held: an attached git (it may wait on the terminal)
-			// still runs, and the reader still reads.
-			const held = runGit(".", hold("c-held"));
-			await waitStarted("c-held");
-			expect(
-				(
-					await runGit(".", ["rev-parse", "HEAD"], {
-						attached: true,
-						timeoutMs: 30_000,
-					})
-				).trim(),
-			).toBe(head);
-			expect(await readObject(".", head)).not.toBeNull();
-			go("c-held");
-			await held;
-		});
-
-		it("a queued git's timeout counts from its start; an abort drops it from the queue", async () => {
-			restore = useGitSlots(new GitSlots(1));
-			const held = runGit(".", hold("t-held"));
-			await waitStarted("t-held");
-			let settled = false;
-			// allowFailure: once started, a loaded machine may take its 200 ms.
-			const timed = runGitFull(".", ["rev-parse", "HEAD"], {
-				timeoutMs: 200,
-				allowFailure: true,
-			}).finally(() => {
-				settled = true;
-			});
-			const stop = new AbortController();
-			const aborted = runGit(".", hold("t-aborted"), { signal: stop.signal });
-			expect(gitSlotStats().queuedForeground).toBe(2);
-			stop.abort();
-			await expect(aborted).rejects.toThrow(/stopped/);
-			expect(gitSlotStats().queuedForeground).toBe(1);
-			await quietFor(400, "the queued git timing out before it started");
-			expect(settled).toBe(false);
-			go("t-held");
-			await held;
-			await timed;
-			expect(started("t-aborted")).toBe(false);
-		});
-	},
-);

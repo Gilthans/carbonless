@@ -140,9 +140,10 @@ let killOnExit = false;
 
 /**
  * How many gits run at once (CAR-368): every runGit waits for a slot,
- * foreground first. A long-running git (spawnLongGit) and an `attached`
- * one (which may wait on the terminal) take none: holding one for their
- * whole life would starve the rest, or deadlock.
+ * foreground first. A long-running git (spawnLongGit), an `attached` one
+ * (which may wait on the terminal) and a network one (NETWORK) take none:
+ * holding one for their whole life, or a stalled remote's, would starve
+ * the rest, or deadlock.
  */
 let slots = new GitSlots(defaultGitSlots());
 
@@ -258,6 +259,22 @@ export function lowPriorityCommand(
 /** Spans of each git run, when $CRB_TRACE_DIR is set (trace.ts). */
 const traced = tracer();
 
+/**
+ * Subcommands that talk to a remote. They take no slot (CAR-368): their
+ * cost is the network's, not the machine's, and one stalled on it (a fetch
+ * has no timeout of its own) must never hold up a local git.
+ */
+const NETWORK = new Set([
+	"fetch",
+	"pull",
+	"push",
+	"ls-remote",
+	"clone",
+	"fetch-pack",
+	"send-pack",
+	"archive",
+]);
+
 /** git's subcommand in `args` (after `-c k=v` options). */
 function gitCommand(args: readonly string[]): string {
 	for (let i = 0; i < args.length; i++) {
@@ -352,7 +369,7 @@ export function runGitFull(
 			fail("git was stopped");
 			return;
 		}
-		if (opts.attached) {
+		if (opts.attached || NETWORK.has(gitCommand(args))) {
 			startGit(repoPath, args, opts, resolve, reject, fail, () => {}, 0);
 			return;
 		}
@@ -360,8 +377,8 @@ export function runGitFull(
 			opts.priority ??
 			(opts.lowPriority || background.getStore() ? "background" : "foreground");
 		const queuedAt = Date.now();
-		// What a request waiting on it says (activity.ts), queued or running.
-		const endWait = beginCall(`git ${gitCommand(args)}`);
+		// What a request waiting on it says (activity.ts) until it starts.
+		const endWait = beginCall(`git ${gitCommand(args)} (queued)`);
 		// A slot may come free in another git's exit: this git's request,
 		// span and background mark are the ones it was queued in.
 		const inContext = AsyncLocalStorage.snapshot();
@@ -379,6 +396,7 @@ export function runGitFull(
 			queued.delete(entry);
 			opts.signal?.removeEventListener("abort", onAbort);
 			endWait();
+			// Never throws: it may run in another git's exit listener.
 			inContext(() =>
 				startGit(
 					repoPath,
@@ -418,33 +436,40 @@ function startGit(
 		return;
 	}
 	const name = `git ${gitCommand(args)}`;
-	// What a request waiting on it says (activity.ts), always.
-	const endStep = beginCall(name);
-	const span = traced.enabled
-		? traced.start(
-				name,
-				{
-					args: argsSummary(args),
-					...(queuedMs > 0 ? { queuedMs } : {}),
-				},
-				{
-					kind: "client",
-				},
-			)
-		: null;
-	noteSpawn("git", args, name);
-	const gitArgs = ["-C", repoPath, ...args];
-	const env = { ...inheritedEnv(), ...opts.env };
-	const run = opts.lowPriority
-		? lowPriorityCommand(gitArgs, process.platform, env)
-		: { command: "git", args: gitArgs, env };
-	const spawnedAt = Date.now();
+	let endStep = () => {};
+	let span: ReturnType<typeof traced.start> | null = null;
+	let run: { command: string; args: string[]; env: NodeJS.ProcessEnv };
+	let spawnedAt = 0;
 	let child: ChildProcess & {
 		stdin: NonNullable<ChildProcess["stdin"]>;
 		stdout: NonNullable<ChildProcess["stdout"]>;
 		stderr: NonNullable<ChildProcess["stderr"]>;
 	};
+	// Up to the spawn, a throw (a spawn listener's, a bad env) fails this
+	// git alone and frees its slot: it may run in another git's exit
+	// listener, where it would crash crb.
 	try {
+		// What a request waiting on it says (activity.ts), always.
+		endStep = beginCall(name);
+		span = traced.enabled
+			? traced.start(
+					name,
+					{
+						args: argsSummary(args),
+						...(queuedMs > 0 ? { queuedMs } : {}),
+					},
+					{
+						kind: "client",
+					},
+				)
+			: null;
+		noteSpawn("git", args, name);
+		const gitArgs = ["-C", repoPath, ...args];
+		const env = { ...inheritedEnv(), ...opts.env };
+		run = opts.lowPriority
+			? lowPriorityCommand(gitArgs, process.platform, env)
+			: { command: "git", args: gitArgs, env };
+		spawnedAt = Date.now();
 		child = spawn(run.command, run.args, {
 			env: run.env,
 			stdio: ["pipe", "pipe", "pipe"],

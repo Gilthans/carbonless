@@ -274,19 +274,26 @@ took seconds, the page's own gits included. So every `runGit` waits for
 one of a few slots (`src/server/gitSlots.ts`): 4 on Windows, the cores
 (8 to 32) elsewhere, where starting a process is cheap (on an 8-core
 Linux box the throughput peaked at 8 at once) and the limit only stops a
-burst. `$CRB_GIT_SLOTS` overrides it.
+burst. `$CRB_GIT_SLOTS` overrides it (2 at least, so a background git
+never holds a request's only slot). On CI's Windows runner throughput
+stopped growing at 4 at once while each git's cost kept growing.
 
 - Foreground (what a request waits on) starts before background:
   maintenance (`lowPriority`), compaction and telemetry's scheduled push
   (`inBackground`, which marks everything under it). Background takes at
   most half the slots (at least one), so a repack never holds them all,
-  and after 16 foreground gits pass a waiting background one, it goes
-  next: neither queue waits forever.
+  and once 16 foreground gits started while a background one waited and
+  could have started, it goes next: neither queue waits forever.
 - A timeout counts from git's start, not from the queue; an abort drops a
-  queued git. The wait shows as the git's step (`/api/activity`) and as
-  `queuedMs` on its span.
-- A `cat-file --batch` reader (`spawnLongGit`) and an `attached` git take
-  no slot: held for their life they would deadlock the rest.
+  queued git. The wait shows as `git <cmd> (queued)` on its request
+  (`/api/activity`) and as `queuedMs` on its span; a git started by
+  another's exit runs in its own request's context.
+- No slot for a `cat-file --batch` reader (`spawnLongGit`), an `attached`
+  git or a network one (fetch, push, ls-remote, clone…): held for their
+  life, or a stalled remote's, they would deadlock or hold up the rest.
+- Tests: `src/server/gitSlots.test.ts` (the queues) and
+  `src/server/gitQueue.test.ts` (real gits, held by a node script), both
+  in CI's Windows job too.
 - `node scripts/spawn-cost.mjs` (CI's Windows job prints it) also
   measures throughput and each git's cost at 1 to 16 gits at once.
 
