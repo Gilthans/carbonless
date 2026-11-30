@@ -82,7 +82,7 @@ interface PatchsetStartedEvent extends EventBase {
 	interdiff?: "available" | "unavailable";
 }
 
-export interface ClusterStateEvent extends EventBase {
+interface ClusterStateEvent extends EventBase {
 	type: "cluster-state";
 	/** The patch set's revision ID. */
 	patchset: string;
@@ -217,6 +217,62 @@ interface SplitCarriedEvent extends EventBase {
 	type: "split-carried";
 	patchset: string;
 	states: SplitEntry[];
+}
+
+/** One run of marks in a `line-marks` event: these lines take `state`. */
+export interface LineMarksEntry {
+	state: ClusterState;
+	/** Old-side lines (the patch set's merge base; line 0: the file-level change). */
+	old?: LineRanges;
+	/** New-side lines (the patch set's head), from 1. */
+	new?: LineRanges;
+	/** Only on crossed-off. */
+	reason?: string;
+}
+
+/**
+ * The reviewer's marks by line (CAR-373): in patch set `patchset` (its
+ * snapshot id), each entry's lines of file `path` take its state
+ * (`unreviewed` clears them), in order; later events win. Never by
+ * cluster: a cluster's state is derived from its lines. Only `by:
+ * "human"`. See docs/review-data-storage.md, "Line marks".
+ */
+export interface LineMarksEvent extends EventBase {
+	type: "line-marks";
+	patchset: string;
+	files: { path: string; marks: LineMarksEntry[] }[];
+}
+
+/**
+ * Lines carried into file `path` of the `to` patch set: on each side, the
+ * i-th line of `old`/`new` takes `state` from the i-th line of
+ * `fromOld`/`fromNew` of file `fromPath` in the `from` patch set. Written
+ * without the `from*` fields when they equal the target's (parse fills
+ * them in). `rule`: a cluster's carry (`exact`, `rename`) or a line carry
+ * (`lines`, CAR-195).
+ */
+export interface MarksCarriedEntry {
+	path: string;
+	fromPath?: string;
+	rule: "exact" | "rename" | "lines";
+	state: "reviewed" | "crossed-off";
+	old?: LineRanges;
+	fromOld?: LineRanges;
+	new?: LineRanges;
+	fromNew?: LineRanges;
+}
+
+/**
+ * The engine's carry of line marks from patch set `from` into `to`, in
+ * the start's commit (CAR-373; replaces `carried` and `lines-carried`).
+ * Only `by: "auto"`. The fold carries a line only when its source line
+ * holds a human mark in that state at that moment (fold.ts).
+ */
+interface MarksCarriedEvent extends EventBase {
+	type: "marks-carried";
+	from: number;
+	to: number;
+	files: MarksCarriedEntry[];
 }
 
 /**
@@ -475,6 +531,8 @@ export type CrbEvent =
 	| CarriedEvent
 	| LinesCarriedEvent
 	| SplitCarriedEvent
+	| LineMarksEvent
+	| MarksCarriedEvent
 	| ThreadPlacedEvent
 	| ThreadMovedEvent
 	| ThreadMoveUndoneEvent
@@ -586,7 +644,9 @@ export function validateForWrite(e: CrbEvent): void {
 		throw new Error("cluster-state events must be written by a human");
 	}
 	if (
-		(e.type === "lines-state" || e.type === "since-lines-state") &&
+		(e.type === "lines-state" ||
+			e.type === "since-lines-state" ||
+			e.type === "line-marks") &&
 		e.by !== "human"
 	) {
 		throw new Error(`${e.type} events must be written by a human`);
@@ -597,7 +657,8 @@ export function validateForWrite(e: CrbEvent): void {
 	if (
 		(e.type === "carried" ||
 			e.type === "split-carried" ||
-			e.type === "lines-carried") &&
+			e.type === "lines-carried" ||
+			e.type === "marks-carried") &&
 		e.by !== "auto"
 	) {
 		throw new Error(`${e.type} events must be written by auto (the engine)`);
@@ -699,6 +760,25 @@ function parseSides(
 	const old = parseRanges(value.old);
 	const fresh = parseRanges(value.new);
 	return old && fresh ? { old, new: fresh } : null;
+}
+
+/**
+ * An entry's `old` and `new` real line ranges: each absent or a non-empty
+ * range list (new-side lines start at 1; old-side line 0 is the file-level
+ * change), at least one present; null when not.
+ */
+function parseLineSides(
+	value: Obj,
+): { old?: LineRanges; new?: LineRanges } | null {
+	const out: { old?: LineRanges; new?: LineRanges } = {};
+	for (const side of ["old", "new"] as const) {
+		if (value[side] === undefined) continue;
+		const ranges = parseRanges(value[side]);
+		if (!ranges || ranges.length === 0) return null;
+		if (side === "new" && (ranges[0] as [number, number])[0] < 1) return null;
+		out[side] = ranges;
+	}
+	return out.old || out.new ? out : null;
 }
 
 /** Returns a clean copy holding only known fields, or null to skip it. */
@@ -890,6 +970,81 @@ function parseEvent(raw: unknown): CrbEvent | null {
 				});
 			}
 			return { ...base, type: "split-carried", patchset, states: entries };
+		}
+		case "line-marks": {
+			// Fail safe: only a human marks lines.
+			if (base.by !== "human") return null;
+			const { patchset, files } = raw;
+			if (!isStr(patchset) || !Array.isArray(files) || files.length === 0) {
+				return null;
+			}
+			const out: LineMarksEvent["files"] = [];
+			for (const file of files) {
+				if (!isObj(file) || !isStr(file.path)) return null;
+				if (!Array.isArray(file.marks) || file.marks.length === 0) return null;
+				const marks: LineMarksEntry[] = [];
+				for (const entry of file.marks) {
+					if (!isObj(entry)) return null;
+					const { state, reason } = entry;
+					const sides = parseLineSides(entry);
+					if (
+						!sides ||
+						typeof state !== "string" ||
+						!CLUSTER_STATES.includes(state) ||
+						(reason !== undefined &&
+							(typeof reason !== "string" || state !== "crossed-off"))
+					) {
+						return null;
+					}
+					marks.push({
+						state: state as ClusterState,
+						...sides,
+						...(reason !== undefined ? { reason } : {}),
+					});
+				}
+				out.push({ path: file.path, marks });
+			}
+			return { ...base, type: "line-marks", patchset, files: out };
+		}
+		case "marks-carried": {
+			// Fail safe: only the engine carries, and only human marks.
+			if (base.by !== "auto") return null;
+			const { from, to, files } = raw;
+			if (!isPosInt(from) || !isPosInt(to) || from >= to) return null;
+			if (!Array.isArray(files)) return null;
+			const out: MarksCarriedEntry[] = [];
+			for (const entry of files) {
+				if (!isObj(entry)) return null;
+				const { path, rule, state } = entry;
+				const fromPath = entry.fromPath === undefined ? path : entry.fromPath;
+				const sides = parseLineSides(entry);
+				const fromSides = parseLineSides({
+					old: entry.fromOld === undefined ? entry.old : entry.fromOld,
+					new: entry.fromNew === undefined ? entry.new : entry.fromNew,
+				});
+				if (
+					!isStr(path) ||
+					!isStr(fromPath) ||
+					(rule !== "exact" && rule !== "rename" && rule !== "lines") ||
+					typeof state !== "string" ||
+					!CARRIED_STATES.includes(state) ||
+					!sides ||
+					!fromSides ||
+					size(sides.old ?? []) !== size(fromSides.old ?? []) ||
+					size(sides.new ?? []) !== size(fromSides.new ?? [])
+				) {
+					return null;
+				}
+				out.push({
+					path,
+					fromPath,
+					rule,
+					state: state as MarksCarriedEntry["state"],
+					...(sides.old ? { old: sides.old, fromOld: fromSides.old } : {}),
+					...(sides.new ? { new: sides.new, fromNew: fromSides.new } : {}),
+				});
+			}
+			return { ...base, type: "marks-carried", from, to, files: out };
 		}
 		case "thread-placed": {
 			// A placement is a decision: the reviewer's or an AI's, never automatic.

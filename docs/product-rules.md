@@ -1221,12 +1221,8 @@ question would be on someone else's behalf, or about a past moment.
   (CAR-182).** crb's MCP `diff`, `file`, `progress` and `review` serve
   crb's clone and caches, never the reviewer's working copy, the same for
   a spawned and a joined agent. They write no review mark, agent thread
-  or resolved state. One write can happen, the page's own: building a
-  patch set's snapshot for a read may run the split carry the page runs
-  when it opens that patch set (#carrySplits), which carries the
-  reviewer's own marks on a whole hunk onto its pieces and never marks
-  anything the reviewer didn't; the agent and the page then see the
-  same pieces. `diff` gives the full diff of the review's head, of a
+  or resolved state, and nothing else either (since CAR-373 the split
+  carry onto a hunk's pieces is read in memory, never written). `diff` gives the full diff of the review's head, of a
   patch set, or of the PR's head (`to: "head"`, the page's head dot),
   and the since view from a patch set (`"last"`: the newest before the
   compared head, the page's default; `"last"` to `"head"` is what the

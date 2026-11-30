@@ -10,11 +10,10 @@ import { buildSnapshot } from "../diff/snapshot.js";
 import { cacheDir } from "../paths.js";
 import { buildReviewView } from "../review/coverage.js";
 import { type CrbEvent, isActivity } from "../review/events.js";
-import { foldProgress } from "../review/fold.js";
+import { foldProgress, legacyPatchsets } from "../review/fold.js";
 import { refStamp } from "../review/refStamp.js";
 import { RefStore } from "../review/refStore.js";
 import { reviewCreated } from "../review/reviews.js";
-import { withSplitCarries } from "../review/splitCarry.js";
 import { BUILD, type BuildInfo } from "../version.js";
 import type { StartedReview } from "./facts.js";
 
@@ -754,7 +753,7 @@ export class StartedReviews {
 	 */
 	async #count(
 		repo: string,
-		slug: string,
+		_slug: string,
 		events: CrbEvent[],
 	): Promise<Counted | undefined> {
 		const patchset = foldProgress(events).patchset;
@@ -765,14 +764,18 @@ export class StartedReviews {
 				patchset.mergeBase,
 				patchset.head,
 			);
-			// Home never writes: marks on hunks now cut at whitespace-only
-			// runs count on their pieces as the review's first open writes
-			// them (CAR-156).
+			// Old-format marks read through their patch sets' snapshots
+			// (fold.ts: marks on hunks now cut at whitespace-only runs count
+			// on their pieces, CAR-156).
+			const known = new Map([[snapshot.revision, snapshot]]);
+			for (const record of legacyPatchsets(events)) {
+				// The latest one is the snapshot just built.
+				if (record.revision === patchset.revision) continue;
+				const built = await this.#snapshot(repo, record.mergeBase, record.head);
+				known.set(built.revision, built);
+			}
 			return {
-				coverage: coverageOf(
-					snapshot,
-					withSplitCarries(events, snapshot, slug),
-				),
+				coverage: coverageOf(snapshot, foldProgress(events, known)),
 				head: patchset.head,
 			};
 		} catch {

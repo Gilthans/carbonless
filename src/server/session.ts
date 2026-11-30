@@ -128,7 +128,11 @@ import {
 	waitingInput,
 } from "./rereview/threads.js";
 import { buildReviewView } from "./review/coverage.js";
-import type { PatchsetRecord, ProgressState } from "./review/fold.js";
+import {
+	clusterStates,
+	type PatchsetRecord,
+	type ProgressState,
+} from "./review/fold.js";
 import { RefStore } from "./review/refStore.js";
 import {
 	type PatchsetStart,
@@ -211,9 +215,6 @@ interface VerdictReadState {
 export class UnknownReadError extends Error {}
 
 /** The session has closed (crb shutting down): HTTP 503. */
-/** Tries per session at a snapshot's split carry (#carrySplits). */
-const SPLIT_CARRY_TRIES = 2;
-
 export class SessionClosedError extends Error {}
 
 /**
@@ -349,10 +350,6 @@ export class Session {
 	 * current one's. Few per reviewer, so never evicted.
 	 */
 	readonly #snapshots = new Map<string, Snapshot>();
-	/** Snapshot ids whose split carries are written (#carrySplits). */
-	readonly #splitsCarried = new Set<string>();
-	/** Snapshot ids' split carry attempts so far, done or not (#carrySplits). */
-	readonly #splitsTried = new Map<string, number>();
 	/**
 	 * Each patch set's commits over its merge base (info().patchsets'
 	 * `commits`), by "<merge base> <head>": counted in the background on
@@ -448,6 +445,8 @@ export class Session {
 	) {
 		this.#meta = meta;
 		this.#snapshot = snapshot;
+		// The fold reads old-format marks through this session's snapshots.
+		reviews.setSnapshotSource((record) => this.#snapshotOf(record));
 		this.#patchset = progress.patchset?.number ?? null;
 		this.#patchsets = progress.patchsets;
 		this.#lastSeen = lastSeen;
@@ -758,7 +757,7 @@ export class Session {
 			? await reviews.findReview(meta, view)
 			: await reviews.findOrCreateReview(meta, viewer, view);
 		const state =
-			reviewId === null ? null : await reviews.getProgress(reviewId, viewer);
+			reviewId === null ? null : await reviews.getPatchsets(reviewId, viewer);
 		if (reviewId === null || state === null || (over && !state.patchset)) {
 			throw new Error(refusal(meta));
 		}
@@ -773,26 +772,12 @@ export class Session {
 			buildSnapshot(repo, mergeBase, head),
 		);
 		// Marks on whole hunks the snapshot now cuts at whitespace-only runs
-		// go onto the pieces, once (CAR-156); a failed write only leaves
-		// them unreviewed.
-		// Never in a view of the past or a pinned head (dev modes that don't
-		// otherwise write): their old marks just read unreviewed there.
-		let carried: boolean | null = null;
-		const progressNow =
-			state.patchset && !asOf && !pinned
-				? await step("crb: split carries", () =>
-						reviews.carrySplits(reviewId, viewer, snapshot),
-					).then(
-						(after) => {
-							carried = true;
-							return after;
-						},
-						() => {
-							carried = false;
-							return state;
-						},
-					)
-				: state;
+		// read on their pieces (CAR-156; fold.ts, in memory since CAR-373).
+		const progressNow = state.patchset
+			? await step("crb: progress", () =>
+					reviews.getProgress(reviewId, viewer, [snapshot]),
+				)
+			: state;
 		// The PR's head as fetched: the graph's head dot, with its commits
 		// over the patch set (none for a view that never moves on).
 		const headInfo =
@@ -826,10 +811,6 @@ export class Session {
 		// Merged or closed on GitHub (never as of a cutoff): its refs are
 		// compacted in the background, after the open's own writes.
 		if (over) session.#compact();
-		// The open's carry counts as the snapshot's (#carrySplits): done, or
-		// one try spent and one left for the next read.
-		if (carried === true) session.#splitsCarried.add(snapshot.revision);
-		else if (carried === false) session.#splitsTried.set(snapshot.revision, 1);
 		return session;
 	}
 
@@ -1680,9 +1661,7 @@ export class Session {
 	 * `from`, the since view from patch set `from` ("last": the newest
 	 * patch set before the compared head, the page's defaultBase) to it, by
 	 * the same reads the page's hunks come from (loadFileHunks,
-	 * interdiffFileHunks, interdiffFileFacts). Like the page's reads of a
-	 * patch set, building its snapshot may carry the reviewer's own split
-	 * marks onto its pieces (#carrySplits); nothing else is written. An
+	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
 	 * AgentDiffRequestError for a request it can't serve as made.
 	 */
 	async agentDiff(c: {
@@ -2074,8 +2053,8 @@ export class Session {
 		target: Snapshot,
 		traced: Traced,
 	): Promise<ReturnType<typeof answerRereview>> {
-		// The patch sets' snapshots first: building one may carry split
-		// marks onto its pieces (#carrySplits), which the states must hold.
+		// The patch sets' snapshots first: the fold reads their old-format
+		// marks through them (fold.ts), kept for the walk back.
 		await Promise.all(
 			(await this.#progress()).patchsets
 				.filter((record) => record.number <= since.number)
@@ -2100,7 +2079,7 @@ export class Session {
 			// the current one (a retarget before it can't be told).
 			baseBranch: record.baseBranch ?? this.#snapshotBase,
 			snapshot: await this.#snapshotOf(record),
-			states: progress.statesByRevision.get(record.revision) ?? new Map(),
+			states: clusterStates(progress, await this.#snapshotOf(record)),
 		};
 	}
 
@@ -2116,7 +2095,7 @@ export class Session {
 			earlier.map(async (record) => ({
 				...record,
 				snapshot: await this.#snapshotOf(record),
-				states: progress.statesByRevision.get(record.revision) ?? new Map(),
+				states: clusterStates(progress, await this.#snapshotOf(record)),
 			})),
 		);
 	}
@@ -2847,8 +2826,6 @@ export class Session {
 
 	async review(): Promise<ReviewView> {
 		const snapshot = this.#snapshot;
-		// A carry the open couldn't write gets its second try here.
-		await this.#carrySplits(snapshot);
 		const view = buildReviewView(snapshot, await this.#progress());
 		if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 		return view;
@@ -2898,7 +2875,6 @@ export class Session {
 			(p) => p.number === patchset,
 		);
 		if (!record) throw new RangeError(`No patch set ${patchset}`);
-		// The snapshot first: building it may carry split marks (#carrySplits).
 		const snapshot = await this.#snapshotOf(record);
 		return buildReviewView(snapshot, await this.#progress());
 	}
@@ -2909,51 +2885,16 @@ export class Session {
 			this.#snapshot.revision === record.revision
 				? this.#snapshot
 				: this.#snapshots.get(record.revision);
-		if (built) {
-			// One whose carry failed gets its second try (#carrySplits).
-			await this.#carrySplits(built);
-			return built;
-		}
-		const pins = await this.reviews.patchsetPins(
+		if (built) return built;
+		const snapshot = await this.reviews.patchsetSnapshot(
 			this.reviewId,
 			this.viewer,
-			record.number,
-		);
-		const snapshot = await buildSnapshot(
-			this.repo,
-			pins.base ?? record.mergeBase,
-			pins.head ?? record.head,
+			record,
 		);
 		// Keyed by what was built: a pin that doesn't match the record gives
 		// another snapshot id, and the record's states never apply to it.
 		this.#snapshots.set(snapshot.revision, snapshot);
-		await this.#carrySplits(snapshot);
 		return snapshot;
-	}
-
-	/**
-	 * Carries marks on whole hunks of a patch set's snapshot onto the
-	 * pieces it now cuts them into (ReviewService.carrySplits, CAR-156),
-	 * once per snapshot per session; writes nothing when there is nothing
-	 * to carry. A failure leaves the pieces unreviewed (principle 2) and is
-	 * tried once more, on the next read of that snapshot (review, reviewAt,
-	 * a comparison); after two failures the session leaves it (a new open
-	 * tries again). Never in an as-of or pinned view.
-	 */
-	async #carrySplits(snapshot: Snapshot): Promise<void> {
-		if (this.#splitsCarried.has(snapshot.revision)) return;
-		if (this.options.asOf || this.pinned) return;
-		const tries = this.#splitsTried.get(snapshot.revision) ?? 0;
-		if (tries >= SPLIT_CARRY_TRIES) return;
-		this.#splitsTried.set(snapshot.revision, tries + 1);
-		try {
-			this.#noted(
-				await this.reviews.carrySplits(this.reviewId, this.viewer, snapshot),
-			);
-			this.#splitsCarried.add(snapshot.revision);
-		} catch {
-			// Unreviewed, never more reviewed: the next build tries again.
-		}
 	}
 
 	/** Display hunks of a file of the snapshot with this `revision`. */
@@ -3224,7 +3165,6 @@ export class Session {
 				(await buildSnapshot(this.repo, mergeBase, head));
 			this.#snapshotBase =
 				progress.patchset?.baseBranch ?? this.#meta.baseBranch;
-			if (progress.patchset) await this.#carrySplits(this.#snapshot);
 		}
 		this.#patchset = progress.patchset?.number ?? null;
 	}

@@ -252,8 +252,7 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			before.files.map((f) => f.clusters.map((c) => c.state)),
 		);
 		expect((await api("/agent/threads")).json()).toEqual(threadsBefore);
-		// This fixture has no split hunk for the page's split carry
-		// (#carrySplits) to carry the reviewer's marks onto: no ref moved.
+		// No ref moved.
 		expect(await refs()).toBe(stored);
 	});
 

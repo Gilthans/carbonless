@@ -5,18 +5,49 @@ import type {
 	FileSummary,
 	Snapshot,
 } from "../../shared/types.js";
-import { buildReviewView, humanMarksOf } from "./coverage.js";
-import type { PatchsetRecord, ProgressState, StateEntry } from "./fold.js";
+import { humanMarksOf, buildReviewView as realBuild } from "./coverage.js";
+import {
+	marksFromStates,
+	type PatchsetRecord,
+	type ProgressState,
+	type StateEntry,
+} from "./fold.js";
+
+/** A progress as tests write it: states by cluster key per patch set. */
+type TestProgress = Omit<ProgressState, "marks"> & {
+	statesByRevision: Map<string, Map<string, StateEntry>>;
+};
+
+/** buildReviewView on a progress whose states are stored as line marks. */
+function buildReviewView(snapshot: Snapshot, p: TestProgress) {
+	const { statesByRevision, ...rest } = p;
+	const states = statesByRevision.get(snapshot.revision);
+	return realBuild(snapshot, {
+		...rest,
+		marks: new Map(
+			states ? [[snapshot.revision, marksFromStates(snapshot, states)]] : [],
+		),
+	});
+}
+
+/** Each key its own lines (a file's clusters never overlap), the same every time. */
+const placed = new Map<string, number>();
+let nextLine = 1;
 
 const REV = "a".repeat(64);
 
 function cluster(key: string, lines: number): Cluster {
+	const at = placed.get(key) ?? nextLine;
+	if (!placed.has(key)) {
+		placed.set(key, at);
+		nextLine += 100;
+	}
 	return {
 		key,
 		kind: "lines",
-		oldStart: 1,
+		oldStart: at,
 		oldCount: 0,
-		newStart: 1,
+		newStart: at,
 		newCount: lines,
 		removed: [],
 		added: Array.from({ length: lines }, (_, i) => `line ${i}`),
@@ -47,14 +78,14 @@ type Stored = ClusterState | [ClusterState, string] | StateEntry;
 function progress(
 	states: Record<string, Stored>,
 	revision: string | null = REV,
-): ProgressState {
+): TestProgress {
 	return progressOf(revision ? [[1, revision, states]] : []);
 }
 
 /** Patch sets in start order, each with its own states. */
 function progressOf(
 	sets: [number, string, Record<string, Stored>][],
-): ProgressState {
+): TestProgress {
 	const patchsets: PatchsetRecord[] = sets.map(([number, revision]) => ({
 		number,
 		revision,
@@ -84,7 +115,6 @@ function progressOf(
 	return {
 		patchsets,
 		patchset,
-		states: (patchset && statesByRevision.get(patchset.revision)) ?? new Map(),
 		statesByRevision,
 		sinceMarks: new Map(sets.map(([, revision]) => [revision, []])),
 		placed: [],
@@ -568,7 +598,7 @@ describe("buildReviewView and renderers", () => {
 	it("a file with a forged or missing cluster stays unreviewed whatever the renderer", () => {
 		// Nothing renderer-side can feed it: the snapshot and the states
 		// only, not even an optional third parameter.
-		expectTypeOf(buildReviewView).parameters.toEqualTypeOf<
+		expectTypeOf(realBuild).parameters.toEqualTypeOf<
 			[Snapshot, ProgressState]
 		>();
 		const snap = snapshot([png(0), svg(1)]);
