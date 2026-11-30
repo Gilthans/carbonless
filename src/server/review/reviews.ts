@@ -14,6 +14,7 @@ import { readBlob, readRef } from "../catFile.js";
 import { clonePathIn } from "../clone.js";
 import { runGit } from "../git.js";
 import { type CompactResult, compactReview } from "./compact.js";
+import { clusterView } from "./coverage.js";
 import {
 	type CarriedEvent,
 	type ClusterStateEvent,
@@ -26,7 +27,7 @@ import {
 	type ReviewCreatedEvent,
 	type ShapeCode,
 } from "./events.js";
-import { foldProgress, type ProgressState } from "./fold.js";
+import { foldProgress, type ProgressState, type StateEntry } from "./fold.js";
 import { pruneOlderThan, STAMP_MAX_AGE_MS } from "./refStamp.js";
 import { RefConflictError, RefStore } from "./refStore.js";
 import { splitCarries } from "./splitCarry.js";
@@ -439,10 +440,31 @@ export class ReviewService {
 			const cluster = clusterOf.get(key) as Cluster;
 			const parted =
 				change.reviewedLines !== undefined || change.crossedLines !== undefined;
-			// A whole mark when one covers every line, or none is marked.
+			return {
+				cluster,
+				change,
+				parted,
+				payload: {
+					patchset: snapshot.revision,
+					cluster: key,
+					path,
+					...(trimmed && !parted ? { reason: trimmed } : {}),
+				},
+			};
+		});
+		/**
+		 * A change as stored: a mark of part of the cluster is a whole mark
+		 * when one covers every line, or none is marked, unless lines the
+		 * engine carried into it (as the stored marks hold it now) stay
+		 * carried (CAR-333): then it stays by lines.
+		 */
+		const normalOf = (
+			{ cluster, change, parted }: (typeof payloads)[number],
+			states: ReadonlyMap<string, StateEntry> | undefined,
+		) => {
 			const normal = parted
 				? changeFor(
-						cluster,
+						clusterView(cluster, states?.get(cluster.key)),
 						change.reviewedLines ?? [],
 						change.crossedLines ?? [],
 					)
@@ -454,18 +476,8 @@ export class ReviewService {
 							crossed: normal.crossedLines ?? [],
 						}
 					: null;
-			return {
-				cluster,
-				lines,
-				payload: {
-					patchset: snapshot.revision,
-					cluster: key,
-					path,
-					state: normal.state,
-					...(trimmed && !parted ? { reason: trimmed } : {}),
-				},
-			};
-		});
+			return { state: normal.state, lines };
+		};
 
 		const ref = progressRef(reviewId, slug);
 		let progress = foldProgress(await this.store.readEvents(ref));
@@ -508,18 +520,22 @@ export class ReviewService {
 		// take writes and the stamps must follow the new tip's events. A mark
 		// never lands silently on a patch set that became read-only (CAR-229).
 		await this.store.appendBuilt(ref, slug, (current) => {
-			checkWritable(foldProgress(current), snapshot);
+			const folded = foldProgress(current);
+			checkWritable(folded, snapshot);
+			const states = folded.statesByRevision.get(snapshot.revision);
 			const stamp = stamper(current);
 			// Every change of the call in one commit: a reader (a reload, another
 			// tab) sees all of them or none, never a reset half done (CAR-215).
 			const events: CrbEvent[] = [];
 			const parts: SummaryPart[] = [];
-			for (const { cluster, lines, payload } of payloads) {
+			for (const part of payloads) {
+				const { cluster, payload } = part;
+				const { state, lines } = normalOf(part, states);
 				if (lines === null) {
 					const event: ClusterStateEvent = newEvent(
 						"cluster-state",
 						slug,
-						payload,
+						{ ...payload, state },
 						"human",
 						stamp(),
 					);

@@ -480,6 +480,46 @@ describe("humanMarksOf (CAR-195)", () => {
 		expect(marks.get("k3")).toMatchObject({ reviewed: [], crossed: [] });
 	});
 
+	it("beside a line carry, the reviewer's own lines are theirs (CAR-333)", () => {
+		const snap = snapshot([file(0, "a.ts", [cluster("k1", 5)])]);
+		const marks = humanMarksOf(
+			snap,
+			new Map<string, StateEntry>([
+				[
+					"k1",
+					{
+						state: "unreviewed",
+						lines: [[0, 4]],
+						crossed: [[4, 5]],
+						linesCarried: { from: 1, lines: [[0, 2]] },
+					},
+				],
+			]),
+		);
+		expect(marks.get("k1")).toMatchObject({
+			reviewed: [[2, 4]],
+			crossed: [[4, 5]],
+		});
+	});
+
+	it("a cluster marked by lines with carried ones shows reviewed, its carry kept (CAR-333)", () => {
+		const snap = snapshot([file(0, "a.ts", [cluster("k1", 3)])]);
+		const view = buildReviewView(
+			snap,
+			progress({
+				k1: {
+					state: "unreviewed",
+					lines: [[0, 3]],
+					linesCarried: { from: 1, lines: [[0, 1]] },
+				},
+			}),
+		);
+		expect(view.files[0]?.clusters[0]).toMatchObject({
+			state: "reviewed",
+			linesCarried: { from: 1, lines: [[0, 1]] },
+		});
+	});
+
 	it("leaves out clusters sharing a key, marks and all: nothing of them carries on", () => {
 		// Two files' clusters with one key (never expected): neither is
 		// anyone's mark to carry, as the coverage join leaves both unreviewed.

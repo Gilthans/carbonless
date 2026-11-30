@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { fromIndexes } from "./lineRanges";
+import { fromIndexes, type LineRanges } from "./lineRanges";
 import { blockOfLine, markdownBlocks } from "./markdownBlocks";
 import type { SincePiece } from "./pieces";
 import {
@@ -9,6 +9,7 @@ import {
 	crossOffChange,
 	cutRunsAtBlocks,
 	fitRanges,
+	keptCarry,
 	lineIndex,
 	lineRuns,
 	partlyMarked,
@@ -17,6 +18,7 @@ import {
 	reviewedCount,
 	sinceFileChange,
 	sinceMarkKey,
+	sinceMarkRest,
 	sinceOnlyPieces,
 	sinceOnlyState,
 	sincePieces,
@@ -290,6 +292,137 @@ describe("pieces of a cluster", () => {
 		expect(changeFor(cluster, [])).toEqual({
 			key: cluster.key,
 			state: "unreviewed",
+		});
+	});
+
+	describe("lines the engine carried into it (CAR-333)", () => {
+		// Lines 0–3 carried reviewed, 10 crossed off by hand; the rest unread.
+		const carried = view({
+			reviewedLines: [[0, 4]],
+			crossedLines: [[10, 11]],
+			linesCarried: { from: 1, lines: [[0, 4]] },
+		});
+
+		it("keptCarry: a carried line stays carried only while marked as it was", () => {
+			const before = { reviewed: [[0, 4]] as LineRanges, crossed: [] };
+			expect(
+				keptCarry([[0, 4]], before, { reviewed: [[0, 6]], crossed: [] }),
+			).toEqual([[0, 4]]);
+			// Unticked (line 1), crossed off (line 2): theirs now.
+			expect(
+				keptCarry([[0, 4]], before, {
+					reviewed: [
+						[0, 1],
+						[3, 4],
+					],
+					crossed: [[2, 3]],
+				}),
+			).toEqual([
+				[0, 1],
+				[3, 4],
+			]);
+		});
+
+		it("ticking the last unread lines keeps the change by lines, not a whole reviewed", () => {
+			const all = view({
+				reviewedLines: [[0, 11]],
+				linesCarried: { from: 1, lines: [[0, 4]] },
+			});
+			expect(toggleChange(all, [[11, 12]])).toEqual({
+				key: cluster.key,
+				state: "unreviewed",
+				reviewedLines: [[0, 12]],
+			});
+			// Crossing off the last ones too.
+			expect(
+				crossOffChange(
+					view({
+						crossedLines: [[0, 11]],
+						linesCarried: { from: 1, lines: [[0, 4]] },
+					}),
+					[[11, 12]],
+				),
+			).toEqual({
+				key: cluster.key,
+				state: "unreviewed",
+				crossedLines: [[0, 12]],
+			});
+		});
+
+		it("collapses to a whole mark once no carried line stays carried", () => {
+			// The carried lines crossed off by hand: nothing carried is left.
+			expect(changeFor(carried, [], [[0, 12]])).toEqual({
+				key: cluster.key,
+				state: "crossed-off",
+			});
+			// No carry at all: as before.
+			expect(
+				toggleChange(view({ reviewedLines: [[0, 11]] }), [[11, 12]]),
+			).toEqual({ key: cluster.key, state: "reviewed" });
+		});
+
+		it("the since view's mark-the-rest marks only the lines its pieces show: a carry stays carried, an unshown line unmarked (owner, 2026-11-29)", () => {
+			// Pieces show 4–9 and 11; 0–3 carried, 10 crossed by hand.
+			const pieces = [
+				{ key: cluster.key, owns: [[4, 10]] as LineRanges },
+				{ key: cluster.key, owns: [[11, 12]] as LineRanges },
+				{ key: "other", owns: [[0, 1]] as LineRanges },
+				{ owns: null },
+			];
+			expect(sinceMarkRest([carried], pieces, "reviewed")).toEqual([
+				{
+					key: cluster.key,
+					state: "unreviewed",
+					reviewedLines: [
+						[0, 10],
+						[11, 12],
+					],
+					crossedLines: [[10, 11]],
+				},
+			]);
+			// Crossing off the rest: the carried reviewed lines stay so.
+			expect(sinceMarkRest([carried], pieces, "crossed-off")).toEqual([
+				{
+					key: cluster.key,
+					state: "unreviewed",
+					reviewedLines: [[0, 4]],
+					crossedLines: [[4, 12]],
+				},
+			]);
+			// A line no piece shows stays unmarked (no carry here either).
+			expect(
+				sinceMarkRest(
+					[view()],
+					[{ key: cluster.key, owns: [[0, 11]] }],
+					"reviewed",
+				),
+			).toEqual([
+				{ key: cluster.key, state: "unreviewed", reviewedLines: [[0, 11]] },
+			]);
+			// Every line shown, no carry: a whole mark, as before.
+			expect(
+				sinceMarkRest(
+					[view()],
+					[{ key: cluster.key, owns: [[0, 12]] }],
+					"reviewed",
+				),
+			).toEqual([{ key: cluster.key, state: "reviewed" }]);
+			// Nothing shown or nothing open: no change; a marked cluster: none.
+			expect(sinceMarkRest([view()], [], "reviewed")).toEqual([]);
+			expect(
+				sinceMarkRest(
+					[view({ state: "reviewed" }), view({ reviewedLines: [[0, 6]] })],
+					[{ key: cluster.key, owns: [[0, 6]] }],
+					"reviewed",
+				),
+			).toEqual([]);
+		});
+
+		it("the whole-cluster box confirms it: a whole reviewed", () => {
+			expect(toggleChange(carried)).toEqual({
+				key: cluster.key,
+				state: "reviewed",
+			});
 		});
 	});
 

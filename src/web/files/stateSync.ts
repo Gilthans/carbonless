@@ -1,4 +1,4 @@
-import { viewOfLines } from "../../shared/pieces";
+import { keptCarry, marksOf, viewOfLines } from "../../shared/pieces";
 import { fileFlags, reviewProgress } from "../../shared/progress";
 import type { ClusterView, ReviewView, StateChange } from "../../shared/types";
 import { ApiError } from "../api";
@@ -529,19 +529,28 @@ export function pendingFiles(
 }
 
 function withState(c: ClusterView, change: StateChange): ClusterView {
-	const { reason: _, reviewedLines: had, crossedLines: hadX, ...rest } = c;
+	const {
+		reason: _,
+		reviewedLines: had,
+		crossedLines: hadX,
+		linesCarried,
+		...rest
+	} = c;
 	if (change.reviewedLines !== undefined || change.crossedLines !== undefined) {
-		// Part of the cluster (pieces.ts): its lines as the change says.
-		return (
-			viewOfLines(
-				rest,
-				change.reviewedLines ?? [],
-				change.crossedLines ?? [],
-			) ?? {
-				...rest,
-				state: "unreviewed",
-			}
-		);
+		// Part of the cluster (pieces.ts): its lines as the change says, the
+		// carried ones it leaves marked as they were still carried (CAR-333).
+		const after = {
+			reviewed: change.reviewedLines ?? [],
+			crossed: change.crossedLines ?? [],
+		};
+		const shown = viewOfLines(rest, after.reviewed, after.crossed);
+		if (!shown) return { ...rest, state: "unreviewed" };
+		const kept = linesCarried
+			? keptCarry(linesCarried.lines, marksOf(c), after)
+			: [];
+		return linesCarried && kept.length > 0
+			? { ...shown, linesCarried: { from: linesCarried.from, lines: kept } }
+			: shown;
 	}
 	if (change.state === "crossed-off") {
 		const reason = change.reason?.trim();

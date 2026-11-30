@@ -5,6 +5,7 @@ import {
 	contains,
 	covers,
 	fromIndexes,
+	intersect,
 	type LineRanges,
 	normalize,
 	size,
@@ -174,20 +175,51 @@ export function pieceState(
 }
 
 /**
+ * Of the lines the engine carried into a cluster (`linesCarried`,
+ * CAR-195), those a change of its marks from `before` to `after` leaves
+ * carried: each still marked the way it was (CAR-333). A line the change
+ * ticks, unticks or crosses off is the reviewer's own from then on; the
+ * rest stay the engine's, never chaining to a later patch set.
+ */
+export function keptCarry(
+	carried: LineRanges,
+	before: { reviewed: LineRanges; crossed: LineRanges },
+	after: { reviewed: LineRanges; crossed: LineRanges },
+): LineRanges {
+	return union(
+		intersect(intersect(carried, before.reviewed), after.reviewed),
+		intersect(intersect(carried, before.crossed), after.crossed),
+	);
+}
+
+/**
  * The change that leaves the cluster with exactly these lines reviewed
  * and crossed off: a whole mark when one covers every line (or none is
- * marked), else unreviewed with its lines.
+ * marked), else unreviewed with its lines. A cluster view whose carried
+ * lines stay carried (keptCarry) keeps its lines even when they cover it:
+ * only the whole-cluster box makes them the reviewer's own (CAR-333).
  */
 export function changeFor(
-	cluster: Cluster,
+	cluster: Cluster | ClusterView,
 	reviewed: LineRanges,
 	crossed: LineRanges = [],
 ): StateChange {
 	const r = normalize(reviewed);
 	const c = subtract(normalize(crossed), r);
 	const key = cluster.key;
-	if (covers(r, cluster.lines)) return { key, state: "reviewed" };
-	if (covers(c, cluster.lines)) return { key, state: "crossed-off" };
+	// Lines the engine carried that stay carried keep the change by lines
+	// (CAR-333): a whole mark would make them the reviewer's own.
+	const kept =
+		"state" in cluster && cluster.linesCarried
+			? keptCarry(cluster.linesCarried.lines, marksOf(cluster), {
+					reviewed: r,
+					crossed: c,
+				})
+			: [];
+	if (kept.length === 0) {
+		if (covers(r, cluster.lines)) return { key, state: "reviewed" };
+		if (covers(c, cluster.lines)) return { key, state: "crossed-off" };
+	}
 	if (r.length === 0 && c.length === 0) return { key, state: "unreviewed" };
 	return {
 		key,
@@ -217,6 +249,42 @@ export function toggleChange(
 	return pieceState(cluster, piece) === "unreviewed"
 		? changeFor(cluster, union(reviewed, piece), subtract(crossed, piece))
 		: changeFor(cluster, subtract(reviewed, piece), subtract(crossed, piece));
+}
+
+/**
+ * The header's "mark the rest" in the since view (the owner, 2026-11-29:
+ * "it should mark everything visible in the current interdiff. Never mark
+ * something that wasn't visible to the reviewer"): each unreviewed
+ * cluster's lines its pieces show (`owns`), the rest of it as it is.
+ * Lines the engine carried (CAR-195), and any other line no piece shows,
+ * keep their marks, or stay unmarked: a carry stays the engine's
+ * (keptCarry). What the reviewer already marked stays as marked (R21).
+ */
+export function sinceMarkRest(
+	clusters: readonly ClusterView[],
+	pieces: readonly Pick<SincePiece, "key" | "owns">[],
+	state: "reviewed" | "crossed-off",
+): StateChange[] {
+	const shown = new Map<string, LineRanges>();
+	for (const p of pieces) {
+		if (p.key === undefined || !p.owns) continue;
+		shown.set(p.key, union(shown.get(p.key) ?? [], p.owns));
+	}
+	const out: StateChange[] = [];
+	for (const c of clusters) {
+		if (c.state !== "unreviewed") continue;
+		const lines = shown.get(c.key);
+		if (!lines || lines.length === 0) continue;
+		const { reviewed, crossed } = marksOf(c);
+		const open = subtract(lines, union(reviewed, crossed));
+		if (open.length === 0) continue;
+		out.push(
+			state === "reviewed"
+				? changeFor(c, union(reviewed, open), crossed)
+				: changeFor(c, reviewed, union(crossed, open)),
+		);
+	}
+	return out;
 }
 
 /**

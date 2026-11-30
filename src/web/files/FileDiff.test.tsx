@@ -175,6 +175,8 @@ type Extra = {
 	/** The since view: the compared patch set, and the file's pieces. */
 	since?: number;
 	sincePieces?: readonly SincePiece[];
+	/** The since view's answer: its interdiff. */
+	sinceInterdiff?: "available" | "unavailable";
 	/** The PR's review threads. */
 	threads?: DiffThreads;
 	/** The engine's answer for the file (its chips; the since view's kinds). */
@@ -212,6 +214,7 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						pathFind={extra.pathFind}
 						since={extra.since}
 						sincePieces={extra.sincePieces}
+						sinceInterdiff={extra.sinceInterdiff}
 						sinceMarks={data?.sinceMarks}
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
@@ -586,7 +589,7 @@ describe("FileDiff", () => {
 					() => ({ status: 200, body: view(f) }),
 					hunks,
 					"clusters",
-					{ since: 1, sincePieces: [gonePiece] },
+					{ since: 1, sincePieces: [gonePiece, ownPiece] },
 				);
 				await act(async () => {
 					queryClient.setQueryData(reviewQuery().queryKey, {
@@ -602,6 +605,34 @@ describe("FileDiff", () => {
 				);
 			},
 		);
+
+		it("✓ marks only the lines its pieces show: a cluster's lines no piece shows stay as they are (owner, 2026-11-29; CAR-333)", async () => {
+			// k2 (2 lines) shows only its line 0; k3 no line at all.
+			const f = file([cluster("k2"), cluster("k3")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{
+					since: 1,
+					sincePieces: [gonePiece, { ...ownPiece, owns: [[0, 1]] }],
+				},
+			);
+			await user.click(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "unreviewed", reviewedLines: [[0, 1]] },
+					{
+						key: "since:1:src/a.ts",
+						state: "reviewed",
+						sinceMark: goneMark("reviewed"),
+					},
+				]),
+			);
+		});
 
 		it("✓ on an open file whose clusters are done finishes it by its pieces left, and moves on (CAR-159)", async () => {
 			const f = file([cluster("k1", { state: "reviewed" })]);
@@ -628,6 +659,83 @@ describe("FileDiff", () => {
 					},
 				]),
 			);
+		});
+
+		it("without an interdiff (S4c: every line shown as new, nothing line-carried), ✓ marks the clusters whole and finishes the file (CAR-333)", async () => {
+			const f = file([cluster("k2")]);
+			const onFinished = vi.fn();
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{
+					since: 1,
+					sincePieces: [],
+					sinceInterdiff: "unavailable",
+					onFinished,
+				},
+			);
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			await screen.findAllByText(codeLine("new five"));
+			await user.click(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			);
+			expect(onFinished).toHaveBeenCalledTimes(1);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "reviewed" },
+				]),
+			);
+		});
+
+		it("while the answer is on its way, ✓ and ⊘ wait, spinning in place; once in, they mark (CAR-333)", async () => {
+			const f = file([cluster("k2")]);
+			const { posts, user, update } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ since: 1, sincePending: true },
+			);
+			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
+				const b = screen.getByRole("button", { name });
+				expect(b).toBeDisabled();
+				expect(b).toHaveAttribute("aria-busy", "true");
+				expect(b).toHaveAccessibleDescription("Loading the comparison");
+				// Never the empty state while it waits.
+				expect(b).not.toHaveAccessibleDescription(
+					"The rest is in the full diff",
+				);
+			}
+			update({
+				sincePending: false,
+				sinceInterdiff: "available",
+				sincePieces: [ownPiece],
+			});
+			const b = screen.getByRole("button", { name: "Mark remaining reviewed" });
+			expect(b).toBeEnabled();
+			expect(b).not.toHaveAttribute("aria-busy");
+			await user.click(b);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{ key: "k2", state: "reviewed" },
+				]),
+			);
+		});
+
+		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and say where the rest is (CAR-333)", async () => {
+			const f = file([cluster("k3")]);
+			setup(f, () => ({ status: 200, body: view(f) }), hunks, "clusters", {
+				since: 1,
+				sinceInterdiff: "available",
+				sincePieces: [],
+			});
+			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
+				const b = screen.getByRole("button", { name });
+				expect(b).toBeDisabled();
+				expect(b).toHaveAccessibleDescription("The rest is in the full diff");
+			}
 		});
 
 		it("once the pieces are marked too, the reset takes back clusters and pieces of its kind", async () => {
