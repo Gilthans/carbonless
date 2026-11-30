@@ -49,7 +49,7 @@ import { useSendView } from "./threadAgent";
 export type AgentCommentContext = Partial<
 	Pick<
 		SelectionContext,
-		"file" | "inDiff" | "sameAsBase" | "headUnsure" | "readOnly"
+		"file" | "inDiff" | "sameAsBase" | "headUnsure" | "readOnly" | "gone"
 	>
 > & {
 	/** Asked on a head other than the one the diff shows. */
@@ -158,6 +158,7 @@ export function AgentComposer(props: {
 						file: props.comment?.file ?? { binary: false, submodule: false },
 						inDiff: props.comment?.inDiff,
 						sameAsBase: props.comment?.sameAsBase,
+						gone: props.comment?.gone,
 						headUnsure: props.comment?.headUnsure,
 						readOnly: props.comment?.readOnly,
 					});

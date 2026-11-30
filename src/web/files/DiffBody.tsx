@@ -73,6 +73,7 @@ import {
 } from "../agent/pendingThread";
 import {
 	type AgentPlaceable,
+	earlierAgentPending,
 	shownAgentPlaceables,
 	useAgentPlacing,
 } from "../agent/placeable";
@@ -2401,6 +2402,8 @@ export function agentCommentOn(
 		file: Pick<FileView, "binary" | "submodule">;
 		headUnsure: boolean;
 		readOnly: boolean;
+		/** A since-view file the full diff doesn't have (GoneFile, CAR-256). */
+		gone?: boolean;
 	},
 ): AgentCommentContext {
 	const rows =
@@ -2419,17 +2422,21 @@ export function agentCommentOn(
 		// Its comment would open on that head: an orphan draft at once.
 		...headFacts(span, at.head),
 		file: { binary: at.file.binary, submodule: at.file.submodule },
+		// A gone file's head lines are never GitHub's on the head (CAR-256).
 		inDiff:
-			at.hunkKeys && rows
-				? at.hunkKeys.has(`${rows.startSide}:${rows.startLine}`) &&
-					at.hunkKeys.has(`${rows.side}:${rows.line}`)
-				: undefined,
+			at.gone && !span.earlier
+				? false
+				: at.hunkKeys && rows
+					? at.hunkKeys.has(`${rows.startSide}:${rows.startLine}`) &&
+						at.hunkKeys.has(`${rows.side}:${rows.line}`)
+					: undefined,
 		sameAsBase:
 			!!rows &&
 			(at.offKeys.has(`${rows.startSide}:${rows.startLine}`) ||
 				at.offKeys.has(`${rows.side}:${rows.line}`)),
 		headUnsure: at.headUnsure,
 		readOnly: at.readOnly,
+		gone: at.gone === true,
 	};
 }
 
@@ -2487,6 +2494,12 @@ export function DiffBody(props: {
 	 * its line threads listed under the header as a binary file's are.
 	 */
 	linesHidden?: boolean;
+	/**
+	 * A since-view file the full diff doesn't have (GoneFile): GitHub's diff
+	 * has none of its lines on the head, only those on the compared patch
+	 * set's commit (CAR-256).
+	 */
+	gone?: boolean;
 	/**
 	 * With `linesHidden`: another renderer shows the lines (Markdown's
 	 * Rendered view), and says itself what the since view has to read; it
@@ -2753,6 +2766,20 @@ export function DiffBody(props: {
 				agentPlacing,
 			),
 		[agentThreads, agentHeadNow, agentPlacing],
+	);
+	// Asked on the compared patch set's head on a line only it had (or a
+	// gone file's line it left alone): on that row, as review threads are
+	// (earlierPending, CAR-256).
+	const agentEarlier = useMemo(
+		() =>
+			earlierAgentPending(
+				agentThreads ?? [],
+				agentHeadNow ?? "",
+				agentPlacing,
+				earlierHead,
+				props.gone === true,
+			),
+		[agentThreads, agentHeadNow, agentPlacing, earlierHead, props.gone],
 	);
 	const agentMine = agentComposerList.filter(
 		(c) => c.span.path === file.path && c.span.subject === "line",
@@ -3040,6 +3067,7 @@ export function DiffBody(props: {
 				spans: agentLineItems.map((c) => c.span as SpanRange),
 				sinceLeft: left,
 				sinceEarlier: early,
+				earlierPending: agentEarlier,
 			})
 		: null;
 	const [openAgent, setOpenAgent] = useState<ReadonlySet<LineKey>>(
@@ -3063,6 +3091,7 @@ export function DiffBody(props: {
 			file,
 			headUnsure: props.headSure === false,
 			readOnly: props.readOnly === true,
+			gone: props.gone === true,
 		});
 	const agentRows: AgentRows | undefined = agentPlacement
 		? {
@@ -3617,6 +3646,7 @@ export function DiffBody(props: {
 	// Comment on an agent card here: the head's diff shown, and whether a
 	// span's ends are this diff's lines (as the selection bar asks).
 	const hunkList = hunks.data?.hunks;
+	const goneFile = props.gone === true;
 	// The since view: GitHub's numbers on this view's rows (commentOn), never
 	// matched against its old side's numbers (the compared patch set's).
 	const sinceInDiff = useRef(commentOn);
@@ -3630,11 +3660,16 @@ export function DiffBody(props: {
 		return {
 			headSure: props.headSure !== false,
 			inDiff: (span) =>
-				hunkList && span.path === file.path
-					? since && !span.earlier
-						? sinceInDiff.current(span).inDiff
-						: spanInHunks(span, hunkList)
-					: undefined,
+				span.path !== file.path
+					? undefined
+					: goneFile && !span.earlier
+						? false
+						: hunkList
+							? since && !span.earlier
+								? sinceInDiff.current(span).inDiff
+								: spanInHunks(span, hunkList)
+							: undefined,
+			gone: (span) => goneFile && span.path === file.path,
 			// The head's lines only (an earlier patch set's go there, CAR-264).
 			sameAsBase: (span) =>
 				!!hunkList &&
@@ -3648,7 +3683,7 @@ export function DiffBody(props: {
 					}
 				: {}),
 		};
-	}, [props.headSure, hunkList, file.path, early, since]);
+	}, [props.headSure, hunkList, file.path, goneFile, early, since]);
 
 	// A composer drawn in its conversation's card: what this diff gives one.
 	// Its functions read this render's (a ref), so the value changes only
