@@ -1168,8 +1168,17 @@ export class AgentRunner {
 	 * The process went (a crash): its join ends at once (before any await,
 	 * so a respawn's new join is never the one ended), then the question it
 	 * held shows why.
+	 *
+	 * A poke still pending is used up too: it came before the crash, for
+	 * what the crashed turn was already at (the page's poll and the ask of
+	 * one question both poke; an ask while the agent starts lands before
+	 * the kickoff takes it). Left set, the pump's next round respawned the
+	 * agent at once and the status went from error back to ready, the
+	 * crash showing only on the question (CAR-362, CAR-355). A human
+	 * asking after the crash pokes again and gets the one more try.
 	 */
 	async #gone(reason: string): Promise<void> {
+		this.#again = false;
 		const { join } = this.#deps;
 		const handed = join.isSpawned() ? join.handedOut() : null;
 		const captured = handed

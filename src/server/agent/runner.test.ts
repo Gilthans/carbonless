@@ -951,6 +951,34 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		expect(spawns()).toHaveLength(3);
 	});
 
+	it("a poke from before a crash doesn't respawn: the question it was for is the one that failed, the status stays error (CAR-362, CAR-355)", async () => {
+		scenario({ crashOnPrompt: true });
+		const t = await ask("one?", 1);
+		// Two pokes for the one question (the page's poll and the ask, or an
+		// ask while the agent starts): the second lands while the first's
+		// round runs, so it is still pending when that round's turn crashes.
+		makeRunner().poke();
+		runner.asked();
+		await answered(1);
+		expect((await threads())[0]?.messages[1]).toMatchObject({
+			stop: "error",
+			error: expect.stringContaining("exited with code 70"),
+			replyTo: t.messages[0]?.id,
+		});
+		await runner.settled();
+		expect(spawns()).toHaveLength(1);
+		const s = await runner.status();
+		expect(s.state).toBe("error");
+		expect(s.error).toContain("exited with code 70");
+		await runner.settled();
+		expect(spawns()).toHaveLength(1);
+		// A human asking after the crash: one more try, as before.
+		scenario({ answers: [{ text: "fine now" }] });
+		await ask("two?", 2);
+		await answered(2);
+		expect(spawns()).toHaveLength(2);
+	});
+
 	it("a failed turn's error echoing an env value is stored and shown masked (CAR-59)", async () => {
 		const secret = "sk-ant-api03-leaked-token";
 		config = {
