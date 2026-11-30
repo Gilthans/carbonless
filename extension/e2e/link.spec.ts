@@ -114,34 +114,25 @@ test.describe("Chrome's own matching (RF3)", () => {
 			);
 		}, null);
 
-		// Chrome loads a rule's script files into its renderers after
-		// addRules answers: a page that loads before that gets neither. A
-		// PR page reloaded until both scripts run there says both are in.
-		const warm = await context.newPage();
-		await warm.goto("https://github.com/warm/up/pull/1");
-		await expect(async () => {
-			await warm.reload();
-			const html = warm.locator("html");
-			await expect(html).toHaveAttribute(attr(PROBE_SEEN), "1", {
-				timeout: 1_000,
-			});
-			await expect(html).toHaveAttribute(attr(PROBE_LIT), "1", {
-				timeout: 1_000,
-			});
-		}).toPass();
-		await warm.close();
-
+		// Chrome loads a rule's script files into a renderer after addRules
+		// answers, and a page that loads before then runs neither: each URL
+		// loads in one tab until "seen" ran there (CI's runner needed more
+		// than one load where the devbox didn't). Chrome sends a load's
+		// matched scripts in one pass, down one channel to the page: once
+		// "seen" ran, "lit" had its turn.
+		const tab = await context.newPage();
+		const html = tab.locator("html");
 		const lit = async (url: string) => {
-			const page = await context.newPage();
-			await page.goto(url);
-			const html = page.locator("html");
-			// Chrome sends a navigation's matched scripts in one pass, down
-			// one channel to the page: once "seen" ran, "lit" had its turn.
-			await expect(html).toHaveAttribute(attr(PROBE_SEEN), "1");
-			const value = await html.getAttribute(attr(PROBE_LIT));
-			await page.close();
-			return value === "1";
+			await expect(async () => {
+				await tab.goto(url);
+				await expect(html).toHaveAttribute(attr(PROBE_SEEN), "1", {
+					timeout: 1_000,
+				});
+			}).toPass();
+			return (await html.getAttribute(attr(PROBE_LIT))) === "1";
 		};
+		// A PR page lit first: both scripts are in.
+		expect(await lit("https://github.com/warm/up/pull/1")).toBe(true);
 		for (const url of [
 			"https://github.com/acme/widget/pull/12?w=1",
 			"https://github.com/acme/widget/pull/12/files#diff-1",
