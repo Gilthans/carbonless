@@ -145,26 +145,55 @@ const C1 = /[\u0080-\u009f]/g;
 const ANSI_OTHER = /\u001b(?:[()*+][0-9A-Za-z]|[@-Z\\^_])/g;
 
 /**
- * An agent's stderr as the page shows it, as plain text (CAR-143): escape
- * sequences (DCS/APC/PM/SOS and OSC with their payloads, CSI, 8-bit C1),
- * controls and invisible characters gone (sanitizeText: no HTML rules,
- * it is never HTML); a lone \r rewrites its line (the last segment
- * stays); `secrets` masked after that, so one split by an escape is
- * masked whole; at most the last STDERR_LINES lines, trimmed. No agent
- * prompt carries it.
+ * Default-ignorable characters the page draws as nothing (CAR-346):
+ * soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul
+ * fillers, Khmer inherent vowels, Mongolian variation selectors and vowel
+ * separator, variation selectors (and their supplement). sanitizeText
+ * takes the others (zero-width, bidi, tags); prompts keep these.
  */
-export function stderrForPage(
-	text: string,
-	secrets: readonly string[] = [],
-): string {
-	const clean = sanitizeText(
+const IGNORABLE =
+	/\u00ad|\u034f|\u061c|\u115f|\u1160|\u17b4|\u17b5|[\u180b-\u180f]|\u3164|[\ufe00-\ufe0f]|\uffa0|[\u{e0100}-\u{e01ef}]/gu;
+
+/**
+ * An agent's text as plain text (CAR-143, CAR-346): escape sequences
+ * (DCS/APC/PM/SOS and OSC with their payloads, CSI, 8-bit C1), controls
+ * and invisible characters gone (sanitizeText and IGNORABLE: no HTML
+ * rules, it is never HTML). A \r stays: its reader decides what it means.
+ */
+function cleanAgentText(text: string): string {
+	return sanitizeText(
 		text
 			.replace(ANSI_STRING, "")
 			.replace(ANSI_OSC, "")
 			.replace(ANSI_OTHER, "")
 			.replace(C1_CSI, "")
-			.replace(C1, ""),
-	)
+			.replace(C1, "")
+			.replace(IGNORABLE, ""),
+	);
+}
+
+/**
+ * An agent's error reply as the page shows it (CAR-346): cleaned
+ * (cleanAgentText), each \r a space, then `secrets` masked
+ * (redactSecrets), so one split by an escape or an invisible character
+ * is masked whole. What a failed turn stores and the MCP and status
+ * show; no agent prompt carries it.
+ */
+function maskAgentText(text: string, secrets: readonly string[] = []): string {
+	return redactSecrets(cleanAgentText(text).replace(/\r/g, " "), secrets);
+}
+
+/**
+ * An agent's stderr as the page shows it (CAR-143): cleaned
+ * (cleanAgentText); a lone \r rewrites its line (the last segment stays);
+ * `secrets` masked after that, so one split by an escape is masked whole;
+ * at most the last STDERR_LINES lines, trimmed. No agent prompt carries it.
+ */
+export function stderrForPage(
+	text: string,
+	secrets: readonly string[] = [],
+): string {
+	const clean = cleanAgentText(text)
 		.replace(/\r\n/g, "\n")
 		.split("\n")
 		.map((line) => line.split("\r").findLast((s) => s !== "") ?? "")
@@ -413,7 +442,7 @@ interface Started {
 	mcpHttp: boolean;
 	exited: Promise<{ code: number | null; signal: string | null }>;
 	stderr: () => string;
-	/** The config's env values masked in the agent's own text (redactSecrets). */
+	/** The agent's own text cleaned, then its secrets masked (maskAgentText). */
 	redact: (text: string) => string;
 }
 
@@ -447,7 +476,8 @@ async function start(
 	const tail = new StderrTail(secrets);
 	// Cleaned, then masked again (stderrForPage): what every error carries.
 	const stderr = () => stderrForPage(tail.text(), secrets);
-	const redact = (text: string) => redactSecrets(text, secrets);
+	// The agent's error replies: cleaned before they're masked, as stderr is.
+	const redact = (text: string) => maskAgentText(text, secrets);
 	const child = spawn(opts.command, opts.args, {
 		cwd: opts.cwd,
 		env: opts.env,
@@ -772,13 +802,13 @@ export class AcpAgent {
 
 /**
  * A JSON-RPC error's message (with its `data.details` or `data.message`)
- * on one line: the config's env values masked (`redact`), control
- * characters out, whitespace collapsed, cut at MAX_TURN_ERROR. The
+ * on one line: cleaned and its secrets masked (`redact`, maskAgentText),
+ * control characters out, whitespace collapsed, cut at MAX_TURN_ERROR. The
  * agent's text, never trusted: shown as plain text.
  */
 export function turnError(
 	error: unknown,
-	redact: (text: string) => string = (t) => t,
+	redact: (text: string) => string = (t) => maskAgentText(t),
 ): string | undefined {
 	if (!(error instanceof Error)) return undefined;
 	const data = (error as { data?: unknown }).data;
