@@ -776,6 +776,11 @@ export function MarkdownView(props: {
 	 */
 	const spanOnGithub = (
 		range: Pick<SpanRange, "startSide" | "startLine" | "side" | "line">,
+		// The head the lines are on, and the since view's compared one.
+		heads: { commit: string; earlier?: string } = {
+			commit: snapshotHead,
+			earlier: earlierHead,
+		},
 	): { span: CodeSpan; noLine: NoLine | null } => {
 		const cell = (side: DiffSide, line: number): SpanCell => {
 			if (side === "RIGHT" || from === undefined) {
@@ -809,10 +814,10 @@ export function MarkdownView(props: {
 							cell(range.side, range.startLine + i),
 						)
 					: [start, end];
-			noLine = noLineIn(cells, earlierHead);
+			noLine = noLineIn(cells, heads.earlier);
 		}
 		return {
-			span: spanOfCells(start, end, snapshotHead, undefined, earlierHead),
+			span: spanOfCells(start, end, heads.commit, undefined, heads.earlier),
 			noLine,
 		};
 	};
@@ -828,25 +833,45 @@ export function MarkdownView(props: {
 	 * the blocks it touches, on its side (renderedSelection.ts), as the
 	 * block's Comment button names lines on GitHub.
 	 */
-	const selectionSpan = (range: Range): RenderedSpan | null => {
+	const selectionSpan = (
+		range: Range,
+		commit: string,
+		earlier?: string,
+	): RenderedSpan | null => {
 		const r = renderedRange(range);
-		if (!r || !snapshotHead) return null;
+		if (!r || !commit) return null;
+		const key = (s: DiffSide, n: number) => `${s}:${n}`;
+		// Each end kept to its block's lines in GitHub's diff, when it has
+		// any: a hard-wrapped paragraph changed in its middle takes a
+		// comment on its lines there; one with none keeps its own lines,
+		// and Comment says why not.
+		const onGithub = (side: DiffSide, n: number) => hunkKeys.has(key(side, n));
+		const clamp = (
+			side: DiffSide,
+			[lo, hi]: [number, number],
+			dir: 1 | -1,
+		): number | undefined => {
+			for (let n = dir > 0 ? lo : hi; n >= lo && n <= hi; n += dir) {
+				if (onGithub(side, n)) return n;
+			}
+			return undefined;
+		};
+		const first = clamp(r.startSide, r.blocks.first, 1) ?? r.startLine;
+		const last = clamp(r.side, r.blocks.last, -1) ?? r.line;
+		// The since view's old side: an unchanged line is the head's.
 		const end = (side: DiffSide, line: number): [DiffSide, number] => {
-			if (side === "LEFT" && !removedRows.has(line)) {
+			if (side === "LEFT" && from !== undefined && !removedRows.has(line)) {
 				const n = contextNew.get(line);
 				if (n !== undefined) return ["RIGHT", n];
 			}
 			return [side, line];
 		};
-		const [startSide, startLine] = end(r.startSide, r.startLine);
-		const [side, line] = end(r.side, r.line);
-		const { span, noLine } = spanOnGithub({
-			startSide,
-			startLine,
-			side,
-			line,
-		});
-		const key = (s: DiffSide, n: number) => `${s}:${n}`;
+		const [startSide, startLine] = end(r.startSide, first);
+		const [side, line] = end(r.side, last);
+		const { span, noLine } = spanOnGithub(
+			{ startSide, startLine, side, line },
+			{ commit, earlier },
+		);
 		const a = key(startSide, startLine);
 		const b = key(side, line);
 		return {
@@ -855,15 +880,24 @@ export function MarkdownView(props: {
 			inDiff: hunkKeys.has(a) && hunkKeys.has(b),
 			sameAsBase: offKeys.has(a) || offKeys.has(b),
 			rows: r.rows,
+			text: r.text,
 		};
 	};
 	const selectionNow = useRef(selectionSpan);
 	selectionNow.current = selectionSpan;
+	// The document's element, as mounted: a new one (an error shown, then
+	// the document again) registers again.
+	const [docEl, setDocEl] = useState<HTMLDivElement | null>(null);
+	const docRef = useCallback((el: HTMLDivElement | null) => {
+		root.current = el;
+		setDocEl(el);
+	}, []);
 	useEffect(() => {
-		const el = root.current;
-		if (!ready || !el) return;
-		return registerRenderedSpans(el, (range) => selectionNow.current(range));
-	}, [ready]);
+		if (!docEl) return;
+		return registerRenderedSpans(docEl, (range, commit, earlier) =>
+			selectionNow.current(range, commit, earlier),
+		);
+	}, [docEl]);
 
 	// The find: a step onto a hit in this file lands on the block that
 	// shows it; a hit its rendered text doesn't show (a link's URL, markup)
@@ -1558,7 +1592,7 @@ export function MarkdownView(props: {
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates the remote-image placeholders' and summaries' clicks. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the placeholders are buttons, keyboard included. */}
 			<div
-				ref={root}
+				ref={docRef}
 				data-testid="md-doc"
 				data-changed={changed || undefined}
 				onClick={onDocClick}

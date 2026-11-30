@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderedRange } from "./renderedSelection";
 
 /*
@@ -31,6 +31,15 @@ function unified() {
 		<div data-testid="md-block" data-tone="added" data-row="c2" data-new-lines="6-8">
 			<div class="md-gutter"></div>
 			<div class="md-body" data-col="doc"><div class="markdown-body md-content md-new"><p id="added">Added para.</p></div></div>
+		</div>
+		<div data-testid="md-block" data-tone="removed" data-row="c3" data-old-lines="10-11">
+			<div class="md-gutter"></div>
+			<div class="md-body" data-col="doc"><div class="markdown-body md-content md-old"><p id="removed">Removed para.</p></div></div>
+			<div class="threads"><p id="thread">A thread under it.</p></div>
+		</div>
+		<div data-testid="md-block" data-tone="changed" data-row="c4" data-new-lines="13-13" data-old-lines="14-14">
+			<div class="md-gutter"></div>
+			<div class="md-body" data-col="doc"><div class="markdown-body md-content"><p id="merged">Keep <del class="md-del" id="struck">gone</del><ins class="md-ins" id="put">put</ins> here.</p></div></div>
 		</div>
 	</div>
 </section>`;
@@ -213,5 +222,71 @@ describe("renderedRange", () => {
 		const r = document.createRange();
 		r.selectNodeContents(button);
 		expect(renderedRange(r)).toBeNull();
+	});
+
+	it("an end outside the block's text (a thread under it) keeps that block, on its own side", () => {
+		unified();
+		expect(lines(range(at("added", 0), at("thread", 3)))).toEqual({
+			startSide: "RIGHT",
+			startLine: 6,
+			side: "LEFT",
+			line: 11,
+		});
+		// Both ends between rows: the rows' own sides.
+		const md = document.querySelector('[data-testid="md-doc"]') as Element;
+		const rows = [...md.children];
+		const nodes = [...md.childNodes];
+		const r = document.createRange();
+		r.setStart(md, nodes.indexOf(rows[2] as Element));
+		r.setEnd(md, nodes.indexOf(rows[3] as Element) + 1);
+		expect(lines(r)).toEqual({
+			startSide: "RIGHT",
+			startLine: 6,
+			side: "LEFT",
+			line: 11,
+		});
+	});
+
+	it("a changed block's merged rendering: a struck word is its old lines, an added one its new", () => {
+		unified();
+		expect(lines(range(at("struck", 0), at("struck", 4)))).toEqual({
+			startSide: "LEFT",
+			startLine: 14,
+			side: "LEFT",
+			line: 14,
+		});
+		expect(lines(range(at("put", 0), at("put", 3)))).toEqual({
+			startSide: "RIGHT",
+			startLine: 13,
+			side: "RIGHT",
+			line: 13,
+		});
+	});
+
+	it("gives each end's block lines and selected text, for the bar and the clamp to GitHub's diff", () => {
+		unified();
+		const got = renderedRange(range(at("new", 4), at("added", 5)));
+		expect(got?.blocks).toEqual({ first: [3, 4], last: [6, 8] });
+		expect(got?.text.first.toString()).toBe("words");
+		expect(got?.text.last.toString()).toBe("Added");
+	});
+
+	it("looks only at the rows between its ends, however long the document", () => {
+		const blocks = Array.from(
+			{ length: 400 },
+			(_, i) =>
+				`<div data-testid="md-block" data-tone="same" data-new-lines="${i + 1}-${i + 1}"><div class="md-body"><div class="markdown-body md-content"><p id="p${i}">Block ${i}.</p></div></div></div>`,
+		).join("");
+		document.body.innerHTML = `<div data-testid="md-doc">${blocks}</div>`;
+		const spy = vi.spyOn(Range.prototype, "intersectsNode");
+		const got = lines(range(at("p200", 0), at("p200", 5)));
+		expect(got).toEqual({
+			startSide: "RIGHT",
+			startLine: 201,
+			side: "RIGHT",
+			line: 201,
+		});
+		expect(spy.mock.calls.length).toBeLessThan(20);
+		spy.mockRestore();
 	});
 });

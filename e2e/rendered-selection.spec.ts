@@ -20,19 +20,31 @@ import { expect, type Pr, test } from "./fixtures";
  */
 
 const DOC = "docs/guide.md";
-/** Lines: 1 heading, 3 Alpha, 5 Beta, 7 Gamma, 9 Delta, 11 Omega. */
-const doc = (alpha: string, beta: string) => `# Guide
-
-Alpha ${alpha} words here.
-
-Beta ${beta} words here.
-
-Gamma stays the same.
-
-Delta stays the same.
-
-Omega stays the same.
-`;
+/**
+ * Lines: 1 heading, 3 Alpha, 5 Beta, 7 Gamma, 9 Delta, 11 Omega, 13–14
+ * Kappa (a paragraph of two lines); without Delta, 9 Omega, 11–12 Kappa.
+ */
+const doc = (
+	alpha: string,
+	beta: string,
+	more: { kappa?: string; delta?: boolean } = {},
+) =>
+	[
+		"# Guide",
+		"",
+		`Alpha ${alpha} words here.`,
+		"",
+		`Beta ${beta} words here.`,
+		"",
+		"Gamma stays the same.",
+		"",
+		...(more.delta === false ? [] : ["Delta stays the same.", ""]),
+		"Omega stays the same.",
+		"",
+		`Kappa ${more.kappa ?? "one"}`,
+		"Kappa two.",
+		"",
+	].join("\n");
 const fixture = {
 	base: { [DOC]: doc("old", "old") },
 	files: [{ message: "docs", files: { [DOC]: doc("new", "new") } }],
@@ -55,8 +67,8 @@ async function openRendered(page: Page, url: string) {
 	return expandRendered(page);
 }
 
-async function expandRendered(page: Page) {
-	const section = fileSection(page, DOC);
+async function expandRendered(page: Page, path = DOC) {
+	const section = fileSection(page, path);
 	const expand = section.getByRole("button", { name: "Expand file" });
 	const md = section.getByTestId("md-doc");
 	await expect(expand.or(md).first()).toBeVisible(GIT_WAIT);
@@ -66,8 +78,8 @@ async function expandRendered(page: Page) {
 }
 
 /**
- * Selects the rendered text from `from` (its first character, plus
- * `skip`) to the end of `to`, in the document's `column` (side by side;
+ * Selects the rendered text from `from` (its first character) to the end
+ * of the first `to` after it, in the document's `column` (side by side;
  * the document itself unified), the way a drag or a long press would.
  */
 async function selectRendered(
@@ -75,14 +87,16 @@ async function selectRendered(
 	from: string,
 	to: string,
 	column?: "old" | "new",
+	path = DOC,
 ) {
 	await page.evaluate(
 		({ path, from, to, column }) => {
 			const section = document.querySelector(`[data-path="${path}"]`);
 			const md = section?.querySelector('[data-testid="md-doc"]');
 			if (!md) throw new Error("no document");
-			// The first `needle` from `after` on (the end: at or after the start).
-			const find = (needle: string, after?: Node): [Node, number] => {
+			// The first `needle` from `after`'s offset `at` on: the end is
+			// never before the start.
+			const find = (needle: string, after?: Node, at = 0): [Node, number] => {
 				const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
 				let on = after === undefined;
 				for (let t = walker.nextNode(); t; t = walker.nextNode()) {
@@ -96,13 +110,13 @@ async function selectRendered(
 					) {
 						continue;
 					}
-					const i = (t as Text).data.indexOf(needle);
+					const i = (t as Text).data.indexOf(needle, t === after ? at : 0);
 					if (i >= 0) return [t, i];
 				}
 				throw new Error(`no text ${needle}`);
 			};
 			const [startNode, startAt] = find(from);
-			const [endNode, endAt] = find(to, startNode);
+			const [endNode, endAt] = find(to, startNode, startAt);
 			(document.activeElement as HTMLElement | null)?.blur();
 			const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
 			document.dispatchEvent(
@@ -118,7 +132,7 @@ async function selectRendered(
 				new PointerEvent("pointerup", { bubbles: true, pointerType }),
 			);
 		},
-		{ path: DOC, from, to, column },
+		{ path, from, to, column },
 	);
 }
 
@@ -134,6 +148,7 @@ const postedThreads = (p: Pr) =>
 							reviewThreads?: {
 								originalLine: number | null;
 								originalStartLine: number | null;
+								startDiffSide: string | null;
 								diffSide: string;
 								first: { nodes: { originalCommit: { oid: string } }[] };
 								comments: { nodes: { body: string }[] };
@@ -145,6 +160,7 @@ const postedThreads = (p: Pr) =>
 		).prs[p.number]?.graphql?.reviewThreads ?? []
 	).map((t) => ({
 		startLine: t.originalStartLine,
+		startSide: t.startDiffSide,
 		line: t.originalLine,
 		side: t.diffSide,
 		commit: t.first.nodes[0]?.originalCommit.oid,
@@ -273,22 +289,72 @@ test("an unchanged block: Comment is off with its reason, Ask agent opens a conv
 	await expectNoPageOverflow(page);
 });
 
-test("side by side: a selection in the old column is on the old lines; one across both columns offers nothing", async ({
+test("side by side: a selection in the old column posts on the old lines, the bar by its text; one across both columns offers nothing", async ({
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
-	await pr(fixture);
+	const p = await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	await sideBySide(page, true);
 	const section = await expandRendered(page);
+	if (!isMobile) {
+		// From Alpha's old text to its row's end: the row's new column is in
+		// the range too, but the bar stays by the old text.
+		await page.evaluate((path) => {
+			const md = document.querySelector(
+				`[data-path="${path}"] [data-testid="md-doc"]`,
+			) as Element;
+			const row = [...md.children].find((r) =>
+				r.textContent?.includes("Alpha"),
+			) as Element;
+			const old = row.querySelector('[data-col="old"] .md-content p');
+			const walker = document.createTreeWalker(
+				old as Node,
+				NodeFilter.SHOW_TEXT,
+			);
+			const text = walker.nextNode() as Text;
+			document.dispatchEvent(
+				new PointerEvent("pointerdown", {
+					bubbles: true,
+					pointerType: "mouse",
+				}),
+			);
+			const range = document.createRange();
+			range.setStart(text, 0);
+			range.setEnd(md, [...md.childNodes].indexOf(row) + 1);
+			getSelection()?.removeAllRanges();
+			getSelection()?.addRange(range);
+			document.dispatchEvent(
+				new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }),
+			);
+		}, DOC);
+		await expect(bar(page)).toBeVisible();
+		const newCol = await block(section, "Alpha")
+			.locator('.md-body[data-col="new"]')
+			.boundingBox();
+		await expect
+			.poll(async () => {
+				const b = await bar(page).boundingBox();
+				return b ? b.x + b.width / 2 : Number.POSITIVE_INFINITY;
+			})
+			.toBeLessThan(newCol?.x ?? 0);
+		await page.evaluate(() => document.getSelection()?.removeAllRanges());
+		await expect(bar(page)).toHaveCount(0);
+	}
 	await selectRendered(page, "Alpha", "old", "old");
 	await expect(bar(page)).toBeVisible();
-	await action(page, "Comment").click();
-	await expect(block(section, "Alpha").getByTestId("new-thread")).toContainText(
-		"line 3, old",
-	);
+	await commentOnSelection(page, section, "Alpha", "line 3, old", "Why old?");
+	expect(postedThreads(p)).toEqual([
+		expect.objectContaining({
+			line: 3,
+			side: "LEFT",
+			commit: p.head(),
+			body: expect.stringContaining("Why old?"),
+		}),
+	]);
 	// From the old column into the new one: no bar.
 	await page.evaluate(() => document.getSelection()?.removeAllRanges());
 	await expect(bar(page)).toHaveCount(0);
@@ -380,6 +446,116 @@ test("the since view: a selection across two changed blocks comments on the head
 			side: "RIGHT",
 			commit: p.head(),
 			body: expect.stringContaining("And since?"),
+		}),
+	]);
+});
+
+test("the since view's old side: a removed block posts on its base line, a block's unchanged line on the head's", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	let section = await expandRendered(page);
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Since PS1: Delta removed, Kappa's first line reworded.
+	p.moveHead({
+		message: "rework",
+		files: { [DOC]: doc("new", "new", { kappa: "uno", delta: false }) },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await sideBySide(page, true);
+	section = await expandRendered(page);
+	await expect(block(section, "uno")).toBeVisible();
+	// Delta: PS1's line 9, the base's 9 too (CAR-217).
+	await selectRendered(page, "Delta", "same", "old");
+	await expect(bar(page)).toBeVisible();
+	await commentOnSelection(page, section, "Delta", "old", "Why gone?");
+	// Kappa's old lines: 13 removed (the base's 13), 14 unchanged (the
+	// head's 12).
+	await selectRendered(page, "Kappa", "two.", "old");
+	await expect(bar(page)).toBeVisible();
+	await commentOnSelection(page, section, "Kappa", "old 13", "Why uno?");
+	expect(postedThreads(p)).toEqual([
+		expect.objectContaining({
+			line: 9,
+			side: "LEFT",
+			commit: p.head(),
+			body: expect.stringContaining("Why gone?"),
+		}),
+		expect.objectContaining({
+			startLine: 13,
+			startSide: "LEFT",
+			line: 12,
+			side: "RIGHT",
+			commit: p.head(),
+			body: expect.stringContaining("Why uno?"),
+		}),
+	]);
+});
+
+/** A paragraph hard-wrapped over 10 lines (3–12), its 6th (line 8) changed. */
+const WRAP = "docs/wrap.md";
+const wrapped = (word: string) =>
+	[
+		"# Wrap",
+		"",
+		...Array.from({ length: 10 }, (_, i) =>
+			i === 5 ? `Line ${i} says ${word}.` : `Line ${i} of the paragraph.`,
+		),
+		"",
+	].join("\n");
+
+test("a long paragraph changed in its middle: a selection in it comments on its lines in GitHub's diff", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		base: { [WRAP]: wrapped("old") },
+		files: [{ message: "wrap", files: { [WRAP]: wrapped("new") } }],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await expandRendered(page, WRAP);
+	await selectRendered(page, "Line 0", "paragraph", undefined, WRAP);
+	await expect(bar(page)).toBeVisible();
+	// The hunk: line 8 and 3 lines around it.
+	await commentOnSelection(
+		page,
+		section,
+		"Line 0",
+		"lines 5–11, new",
+		"Rewrap?",
+	);
+	expect(postedThreads(p)).toEqual([
+		expect.objectContaining({
+			startLine: 5,
+			line: 11,
+			side: "RIGHT",
+			commit: p.head(),
+			body: expect.stringContaining("Rewrap?"),
 		}),
 	]);
 });

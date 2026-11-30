@@ -256,7 +256,7 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 	}
 	const range = selection.getRangeAt(0);
 	const found = spanOfRange(range, commit, earlier);
-	if (!found) return ofRendered(range, selection);
+	if (!found) return ofRendered(range, selection, commit, earlier);
 	// (Engines without range geometry, such as test DOMs: no rects.)
 	const rects =
 		typeof range.getClientRects === "function"
@@ -299,22 +299,31 @@ function backwards(selection: Selection): boolean {
  * CAR-356): its blocks' lines, placed by the text selected; the text when it is in one block (all the Glossary
  * reads; never walked over many).
  */
-function ofRendered(range: Range, selection: Selection): BarTarget | null {
-	const found = renderedSpanOf(range);
+export function ofRendered(
+	range: Range,
+	selection: Selection,
+	commit: string,
+	earlier?: string,
+): BarTarget | null {
+	const found = renderedSpanOf(range, commit, earlier);
 	if (!found) return null;
-	const rects =
-		typeof range.getClientRects === "function"
-			? [...range.getClientRects()]
+	// The selected text's own boxes, never an element's (a block wholly
+	// selected, the other column's text, a thread under it): its first
+	// line in the first block, its last in the last.
+	const rectsOf = (r: Range) =>
+		typeof r.getClientRects === "function"
+			? [...r.getClientRects()].filter((b) => b.width > 0 && b.height > 0)
 			: [];
-	const box =
-		typeof range.getBoundingClientRect === "function"
-			? range.getBoundingClientRect()
-			: new DOMRect();
-	// The text's own first and last rects (a block wraps: its row's box
-	// could be far from a word selected in it).
-	const on = rects.filter((r) => r.width > 0 && r.height > 0);
-	const first = on[0] ?? box;
-	const last = on.at(-1) ?? box;
+	const heads = rectsOf(found.text.first);
+	const tails = rectsOf(found.text.last);
+	const first = heads[0] ?? new DOMRect();
+	const last = tails.at(-1) ?? first;
+	const box = new DOMRect(
+		Math.min(first.left, last.left),
+		first.top,
+		Math.max(first.right, last.right) - Math.min(first.left, last.left),
+		last.bottom - first.top,
+	);
 	return {
 		span: found.span,
 		inDiff: found.inDiff,

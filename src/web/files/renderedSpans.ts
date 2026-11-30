@@ -17,9 +17,20 @@ export interface RenderedSpan {
 	noLine: NoLine | null;
 	/** The elements of its first and last block, as shown. */
 	rows: { head: Element; last: Element };
+	/** The text selected in its first and last block: where the bar goes. */
+	text: { first: Range; last: Range };
 }
 
-type Resolver = (range: Range) => RenderedSpan | null;
+/**
+ * The span a selection makes, its lines on `commit` (the head the diff
+ * shows: the bar's, as the Text view's spans are), or on the since view's
+ * compared patch set's head `earlier` for lines only it had (CAR-233).
+ */
+type Resolver = (
+	range: Range,
+	commit: string,
+	earlier?: string,
+) => RenderedSpan | null;
 
 const roots = new Map<Element, Resolver>();
 
@@ -35,7 +46,11 @@ export function registerRenderedSpans(
 }
 
 /** The span a selection inside a registered root makes, or null. */
-export function renderedSpanOf(range: Range): RenderedSpan | null {
+export function renderedSpanOf(
+	range: Range,
+	commit: string,
+	earlier?: string,
+): RenderedSpan | null {
 	if (roots.size === 0) return null;
 	const node = range.commonAncestorContainer;
 	for (
@@ -45,7 +60,7 @@ export function renderedSpanOf(range: Range): RenderedSpan | null {
 		el = el.parentElement
 	) {
 		const resolve = roots.get(el);
-		if (resolve) return resolve(range);
+		if (resolve) return resolve(range, commit, earlier);
 	}
 	return null;
 }
