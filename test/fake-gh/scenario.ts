@@ -823,8 +823,10 @@ export interface HomePrNode {
 		}[];
 	};
 	timelineItems: { nodes: Record<string, unknown>[] };
-	/** Review-request events and reviews (prFacts.ts PR_FIELDS' `attention`). */
-	attention: { nodes: unknown[] };
+	/** Review-request events (prFacts.ts PR_FIELDS' `attentionRequests`). */
+	attentionRequests: { nodes: unknown[] };
+	/** Reviews, with their bodies (PR_FIELDS' `attentionReviews`). */
+	attentionReviews: { nodes: unknown[] };
 }
 
 const avatar = (login: string) => `https://avatars.example/${login}`;
@@ -862,7 +864,10 @@ export function homePr(p: {
 	/**
 	 * Review requests made (or, `removed`, withdrawn) for `who` (a login, or
 	 * `org/slug` with `team`) by `by` (a GitHub App with `byBot`), in the
-	 * `attention` timeline only: `requested` stays what GitHub lists now.
+	 * attention timeline only: `requested` stays what GitHub lists now.
+	 * Absent: each of `requested` was asked by the author, before anything
+	 * else on the PR (GitHub's timeline has an event per pending request);
+	 * `[]` models a request older than the window.
 	 */
 	requestEvents?: {
 		who: string;
@@ -938,29 +943,39 @@ export function homePr(p: {
 			? { __typename: "Team", slug, organization: { login: org } }
 			: { __typename: "User", login: who };
 	};
-	const attention = [
-		...(p.requestEvents ?? []).map((e) => ({
-			at: e.at,
-			node: {
-				__typename: e.removed
-					? "ReviewRequestRemovedEvent"
-					: "ReviewRequestedEvent",
-				createdAt: e.at,
-				actor: { __typename: e.byBot ? "Bot" : "User", login: e.by },
-				requestedReviewer: requestedReviewer(e.who, e.team),
-			},
-		})),
-		...(p.reviews ?? []).map((r) => ({
-			at: r.at,
-			node: {
-				__typename: "PullRequestReview",
-				submittedAt: r.at,
-				state: r.state ?? "COMMENTED",
-				body: r.body ?? "",
-				author: { __typename: r.bot ? "Bot" : "User", login: r.login },
-			},
-		})),
-	].sort((a, b) => a.at.localeCompare(b.at));
+	const first =
+		[p.created, ...times, p.updatedAt]
+			.filter((t): t is string => !!t)
+			.sort()[0] ?? "2026-10-01T00:00:00Z";
+	const requestEvents =
+		p.requestEvents ??
+		(p.requested ?? []).map((who) => ({
+			who,
+			by: p.author,
+			at: first,
+			team: who.includes("/"),
+		}));
+	const byTime = <T extends { at: string }>(list: T[]) =>
+		[...list].sort((a, b) => a.at.localeCompare(b.at));
+	const requestNodes = byTime(requestEvents).map((e) => ({
+		__typename:
+			"removed" in e && e.removed
+				? "ReviewRequestRemovedEvent"
+				: "ReviewRequestedEvent",
+		createdAt: e.at,
+		actor: {
+			__typename: "byBot" in e && e.byBot ? "Bot" : "User",
+			login: e.by,
+		},
+		requestedReviewer: requestedReviewer(e.who, e.team),
+	}));
+	const reviewNodes = byTime(p.reviews ?? []).map((r) => ({
+		__typename: "PullRequestReview",
+		submittedAt: r.at,
+		state: r.state ?? "COMMENTED",
+		body: r.body ?? "",
+		author: { __typename: r.bot ? "Bot" : "User", login: r.login },
+	}));
 	const lastCommit = [...(p.commits ?? [])]
 		.sort((a, b) => a.at.localeCompare(b.at))
 		.at(-1);
@@ -1023,8 +1038,9 @@ export function homePr(p: {
 				: [],
 		},
 		timelineItems: { nodes: timeline.slice(-30).map((t) => t.node) },
-		// prFacts.ts ATTENTION_WINDOW.
-		attention: { nodes: attention.slice(-50).map((t) => t.node) },
+		// prFacts.ts ATTENTION_WINDOW, each window its own.
+		attentionRequests: { nodes: requestNodes.slice(-50) },
+		attentionReviews: { nodes: reviewNodes.slice(-50) },
 	};
 }
 

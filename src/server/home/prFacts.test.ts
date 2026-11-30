@@ -247,16 +247,73 @@ describe("mapPrNode: attention facts (CAR-47)", () => {
 		expect(events).toHaveLength(ATTENTION_WINDOW);
 		expect(events[0]).toMatchObject({ who: "r10" });
 	});
+	it("opinions read as verdict.ts does: a reply after an approval leaves it standing; a comment after a dismissal is that comment", () => {
+		const node = homePr({
+			...base,
+			reviews: [
+				{ login: "bob", state: "APPROVED", at: T1 },
+				{ login: "bob", state: "COMMENTED", at: T2 },
+				{ login: "carol", state: "DISMISSED", at: T1 },
+				{ login: "carol", state: "COMMENTED", at: T2 },
+				{ login: "dave", state: "CHANGES_REQUESTED", at: T1 },
+				{ login: "dave", state: "APPROVED", at: T2 },
+				{ login: "dave", state: "COMMENTED", at: T3 },
+			],
+		});
+		expect(mapPrNode("acme", "api", node)?.opinions).toEqual({
+			bob: "APPROVED",
+			carol: "COMMENTED",
+			dave: "APPROVED",
+		});
+	});
+	it("thread replies never push a request out: requests and reviews have a window each", () => {
+		const node = homePr({
+			...base,
+			requestEvents: [{ who: "bob", by: "alice", at: iso(NOW - DAY) }],
+			reviews: Array.from({ length: ATTENTION_WINDOW + 10 }, (_, i) => ({
+				login: "bob",
+				state: "COMMENTED",
+				at: iso(NOW - (ATTENTION_WINDOW + 10 - i) * 1000),
+			})),
+		});
+		const events = mapPrNode("acme", "api", node)?.attentionEvents ?? [];
+		expect(events[0]).toMatchObject({ type: "requested", who: "bob" });
+		expect(events.filter((e) => e.type === "review")).toHaveLength(
+			ATTENTION_WINDOW,
+		);
+	});
+	it("without requestEvents, the fake asks each pending reviewer as the author, first", () => {
+		const node = homePr({
+			...base,
+			requested: ["bob", "acme/backend"],
+			reviews: [{ login: "carol", at: T2 }],
+		});
+		expect(mapPrNode("acme", "api", node)?.attentionEvents).toEqual([
+			expect.objectContaining({
+				type: "requested",
+				who: "bob",
+				by: "alice",
+				at: T2,
+			}),
+			expect.objectContaining({ who: "acme/backend", team: true, at: T2 }),
+			expect.objectContaining({ type: "review", by: "carol" }),
+		]);
+	});
 	it("events with a missing actor or bad time are skipped, never thrown", () => {
 		const node = homePr({
 			...base,
 			requestEvents: [{ who: "bob", by: "alice", at: T2 }],
 		});
-		const good = node.attention.nodes[0] as Record<string, unknown>;
-		node.attention.nodes = [
+		const good = node.attentionRequests.nodes[0] as Record<string, unknown>;
+		node.attentionRequests.nodes = [
 			{ ...good, actor: null },
 			{ ...good, createdAt: "not a time" },
 			{ ...good, requestedReviewer: null },
+			null,
+			"junk",
+			good,
+		];
+		node.attentionReviews.nodes = [
 			{
 				__typename: "PullRequestReview",
 				submittedAt: T1,
@@ -276,14 +333,16 @@ describe("mapPrNode: attention facts (CAR-47)", () => {
 				author: { login: "bob" },
 			},
 			null,
-			"junk",
-			good,
 		];
 		expect(mapPrNode("acme", "api", node)?.attentionEvents).toEqual([
 			expect.objectContaining({ type: "requested", who: "bob", by: "alice" }),
 		]);
 		expect(
-			mapPrNode("acme", "api", { ...node, attention: "junk" })?.attentionEvents,
+			mapPrNode("acme", "api", {
+				...node,
+				attentionRequests: "junk",
+				attentionReviews: { nodes: "junk" },
+			})?.attentionEvents,
 		).toEqual([]);
 	});
 });

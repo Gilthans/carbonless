@@ -17,9 +17,12 @@ const PERSON = "login avatarUrl(size: 40)";
 
 /**
  * Review-request events and reviews read for the attention set (CAR-47):
- * the last this many. A pending request older than that still holds (the
- * fold seeds it from reviewRequests). A 20-PR details batch cost 1 point on
- * GitHub with and without them (CAR-47 brief 01 report).
+ * the last this many of each, in two windows, so thread replies (each a
+ * summary-less review) never push a request out. A pending request older
+ * than that still holds (the fold seeds it from reviewRequests). A 20-PR
+ * details batch cost 1 point on GitHub with and without them (CAR-47 brief
+ * 01 report); `latestOpinionatedReviews` beside them made it 2, so opinions
+ * come from the reviews window and latestReviews instead.
  */
 export const ATTENTION_WINDOW = 50;
 const REQUESTED =
@@ -34,7 +37,8 @@ latestReviews(first: 30) { nodes { author { __typename ${PERSON} } state submitt
 reviewThreads(first: 100) { totalCount nodes { isResolved } }
 commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
 timelineItems(last: 30, itemTypes: [PULL_REQUEST_COMMIT, ISSUE_COMMENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestCommit { commit { committedDate author { user { ${PERSON} } } } } ... on IssueComment { createdAt author { ${PERSON} } } ... on PullRequestReview { submittedAt state author { __typename ${PERSON} } } } }
-attention: timelineItems(last: ${ATTENTION_WINDOW}, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on ReviewRequestedEvent { createdAt actor { __typename login } ${REQUESTED} } ... on ReviewRequestRemovedEvent { createdAt actor { __typename login } ${REQUESTED} } ... on PullRequestReview { submittedAt state body author { __typename login } } } }`;
+attentionRequests: timelineItems(last: ${ATTENTION_WINDOW}, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt actor { __typename login } ${REQUESTED} } ... on ReviewRequestRemovedEvent { createdAt actor { __typename login } ${REQUESTED} } } }
+attentionReviews: timelineItems(last: ${ATTENTION_WINDOW}, itemTypes: [PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestReview { submittedAt state body author { __typename login } } } }`;
 
 /** One query's worth of a repo's PR list: number and updatedAt only. */
 const LIST_QUERY = `query($owner: String!, $name: String!, $openCursor: String, $closedCursor: String, $withOpen: Boolean!, $withClosed: Boolean!) {
@@ -194,14 +198,8 @@ export function mapPrNode(
 			acted(p, t.submittedAt);
 		}
 	}
-	const opinionsByLogin: Record<string, ReviewState> = {};
-	for (const r of list(n.latestReviews)) {
-		const login = str(rec(rec(r).author).login);
-		const state = reviewState(rec(r).state);
-		if (login && state && !isAuthor(login)) {
-			opinionsByLogin[login.toLowerCase()] = state;
-		}
-	}
+	const events = attentionEvents(n.attentionRequests, n.attentionReviews);
+	const opinionsByLogin = opinionsOf(n.latestReviews, events, isAuthor);
 	const lastCommit = rec(rec(list(n.commits)[0]).commit);
 	// Credited to the author whoever pushed, at its commit date (which can
 	// predate the push): a wait on a co-author who pushes doesn't clear.
@@ -240,7 +238,7 @@ export function mapPrNode(
 		reviewers,
 		bots,
 		lastActivity,
-		attentionEvents: attentionEvents(n.attention),
+		attentionEvents: events,
 		opinions: opinionsByLogin,
 		people,
 	};
@@ -264,13 +262,70 @@ const time = (v: unknown): string | null => {
 };
 
 /**
- * The `attention` connection as events, oldest first. Untrusted: an event
- * without an actor, a reviewer or a time is skipped; a pending review (its
- * author's alone) and a bot requested as reviewer (no login asked) too.
+ * Each reviewer's opinion (not the author's), as verdict.ts reads one:
+ * their latest opinionated review (approved, changes requested or
+ * dismissed), else their latest comment. A reply after an approval (a
+ * summary-less COMMENTED review) leaves the approval standing; a comment
+ * after a dismissed review reads as that comment. Their latest review is
+ * latestReviews'; the opinionated ones are the reviews window's and
+ * latestReviews' (an approval past the window, followed by 50 replies,
+ * reads as commented: never a missed person, only a missed "merge").
  */
-function attentionEvents(conn: unknown): AttentionEvent[] {
+function opinionsOf(
+	latestReviews: unknown,
+	events: readonly AttentionEvent[],
+	isAuthor: (login: string) => boolean,
+): Record<string, ReviewState> {
+	type Seen = { state: ReviewState; at: string };
+	const latest = new Map<string, Seen>();
+	const opinionated = new Map<string, Seen>();
+	const later = (map: Map<string, Seen>, key: string, seen: Seen) => {
+		const prev = map.get(key);
+		if (!prev || Date.parse(prev.at) <= Date.parse(seen.at)) map.set(key, seen);
+	};
+	for (const r of list(latestReviews)) {
+		const login = str(rec(rec(r).author).login);
+		const state = reviewState(rec(r).state);
+		const at = time(rec(r).submittedAt);
+		if (!login || !state || !at || isAuthor(login)) continue;
+		later(latest, login.toLowerCase(), { state, at });
+		if (state !== "COMMENTED")
+			later(opinionated, login.toLowerCase(), { state, at });
+	}
+	for (const e of events) {
+		if (e.type !== "review" || isAuthor(e.by)) continue;
+		const key = e.by.toLowerCase();
+		const seen = { state: e.state, at: e.at };
+		// latestReviews names everyone who reviewed; the window may add later.
+		later(latest, key, seen);
+		if (e.state !== "COMMENTED") later(opinionated, key, seen);
+	}
+	const out: Record<string, ReviewState> = {};
+	for (const [key, last] of latest) {
+		const opinion = opinionated.get(key);
+		out[key] =
+			!opinion ||
+			(opinion.state === "DISMISSED" &&
+				last.state === "COMMENTED" &&
+				Date.parse(last.at) >= Date.parse(opinion.at))
+				? last.state
+				: opinion.state;
+	}
+	return out;
+}
+
+/**
+ * The request and review windows as events, oldest first. Untrusted: an
+ * event without an actor, a reviewer or a time is skipped; a pending
+ * review (its author's alone) and a bot requested as reviewer (no login
+ * asked) too.
+ */
+function attentionEvents(
+	requests: unknown,
+	reviews: unknown,
+): AttentionEvent[] {
 	const events: AttentionEvent[] = [];
-	for (const item of list(conn)) {
+	for (const item of [...list(requests), ...list(reviews)]) {
 		const t = rec(item);
 		if (t.__typename === "PullRequestReview") {
 			const by = str(rec(t.author).login);
@@ -310,7 +365,8 @@ function attentionEvents(conn: unknown): AttentionEvent[] {
 		if (!who) continue;
 		events.push({ type, who, team, by, byBot: isBot(t.actor), at });
 	}
-	// GitHub gives them in order; a stable sort keeps ties as given.
+	// Each window comes in order; merged by time, a stable sort keeping a
+	// request before a review of the same second.
 	return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
