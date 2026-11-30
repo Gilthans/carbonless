@@ -432,7 +432,21 @@ export function spawnGitStream(
 	opts: { prefix?: number; expected?: number } = {},
 ): Promise<{ stream: Readable; head: Buffer }> {
 	const prefix = Math.max(1, opts.prefix ?? 1);
-	noteSpawn("git", args, `git ${gitCommand(args)}`);
+	const name = `git ${gitCommand(args)}`;
+	// As runGitFull: the activity step and span last until git has exited.
+	const endStep = beginCall(name);
+	const span = traced.enabled
+		? traced.start(name, { args: argsSummary(args) }, { kind: "client" })
+		: null;
+	let ended = false;
+	const end = (exit?: number | null, error?: string) => {
+		if (ended) return;
+		ended = true;
+		endStep();
+		if (error === undefined) span?.end({ exit: exit ?? -1 });
+		else span?.end(undefined, error);
+	};
+	noteSpawn("git", args, name);
 	const child = spawn("git", ["-C", repoPath, ...args], {
 		env: inheritedEnv(),
 		stdio: ["ignore", "pipe", "pipe"],
@@ -444,8 +458,14 @@ export function spawnGitStream(
 		running.delete(child);
 		long.delete(child);
 	};
-	child.on("close", gone);
-	child.on("error", gone);
+	child.on("close", (code) => {
+		gone();
+		end(code);
+	});
+	child.on("error", (e) => {
+		gone();
+		end(null, e.message);
+	});
 	const stdout = child.stdout;
 	const stderr: Buffer[] = [];
 	let errBytes = 0;
@@ -489,6 +509,10 @@ export function spawnGitStream(
 		if (child.exitCode === null && child.signalCode === null) {
 			child.kill("SIGKILL");
 		}
+		// As runGitFull's stop: ours end of the pipe too, so a git the kill
+		// didn't reach (a launcher's child on Windows) isn't left blocked
+		// writing to a pipe nobody reads.
+		stdout.destroy();
 	});
 	return new Promise((resolve, reject) => {
 		const head: Buffer[] = [];
@@ -516,6 +540,17 @@ export function spawnGitStream(
 					if (code !== 0) {
 						out.destroy();
 						reject(failure(code));
+						return;
+					}
+					// Clean exit, but not the length the caller was promised: a
+					// failure, before the caller has a stream to see it on.
+					if (opts.expected !== undefined && bytes !== opts.expected) {
+						out.destroy();
+						reject(
+							new GitError(
+								`git gave ${bytes} bytes, expected ${opts.expected}`,
+							),
+						);
 						return;
 					}
 					settle();

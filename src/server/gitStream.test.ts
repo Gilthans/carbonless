@@ -10,9 +10,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runIn, trackRequest } from "./activity";
 import { GitError, gitChildren, spawnGitStream } from "./git";
 
 /** spawnGitStream (CAR-189): a git's stdout streamed, failures never a clean end. */
+/** A killed git is gone: generous, for a loaded machine and Windows. */
+const GONE_MS = 20_000;
+
 describe("spawnGitStream", () => {
 	let repo: string;
 	const SIZE = 3_000_000;
@@ -74,7 +78,7 @@ describe("spawnGitStream", () => {
 		expect(bytes).toBe(SIZE);
 		// Never held whole: no chunk is anywhere near the blob's size.
 		expect(biggest).toBeLessThan(SIZE / 8);
-		await expect.poll(gitChildren).toEqual([]);
+		await expect.poll(gitChildren, { timeout: GONE_MS }).toEqual([]);
 	});
 
 	it("an empty blob is a clean empty stream", async () => {
@@ -91,7 +95,7 @@ describe("spawnGitStream", () => {
 		await expect(
 			spawnGitStream(repo, ["cat-file", "blob", "0".repeat(40)]),
 		).rejects.toThrow(GitError);
-		await expect.poll(gitChildren).toEqual([]);
+		await expect.poll(gitChildren, { timeout: GONE_MS }).toEqual([]);
 	});
 
 	it("a git that fails part way destroys the stream: never a clean end", async () => {
@@ -104,7 +108,7 @@ describe("spawnGitStream", () => {
 		).rejects.toThrow(GitError);
 		// It had written bytes before it failed: this is the mid-stream case.
 		expect(seen.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
-		await expect.poll(gitChildren).toEqual([]);
+		await expect.poll(gitChildren, { timeout: GONE_MS }).toEqual([]);
 	});
 
 	it("output not the expected length fails the stream", async () => {
@@ -119,6 +123,29 @@ describe("spawnGitStream", () => {
 		// Nobody reads: git fills the pipes and waits.
 		expect(gitChildren().some((c) => c.includes("cat-file blob"))).toBe(true);
 		stream.destroy();
-		await expect.poll(gitChildren).toEqual([]);
+		await expect.poll(gitChildren, { timeout: GONE_MS }).toEqual([]);
+	});
+
+	it("a git that exits clean with the wrong length, before any byte, rejects", async () => {
+		// Nothing is handed over, so there is no stream to fail on: a caller
+		// must not get one (it would sniff it or send it under a 200's headers).
+		await expect(
+			spawnGitStream(repo, ["cat-file", "blob", empty], { expected: 5 }),
+		).rejects.toThrow(/expected 5/);
+		await expect.poll(gitChildren, { timeout: GONE_MS }).toEqual([]);
+	});
+
+	it("the git is a step of the request that started it until it has exited", async () => {
+		const { activity, done } = trackRequest("req-gitstream-step");
+		try {
+			const { stream } = await runIn(activity, () =>
+				spawnGitStream(repo, ["cat-file", "blob", good], { expected: SIZE }),
+			);
+			expect(activity.size).toBe(1);
+			await drain(stream);
+			await expect.poll(() => activity.size, { timeout: GONE_MS }).toBe(0);
+		} finally {
+			done();
+		}
 	});
 });
