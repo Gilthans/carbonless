@@ -10,7 +10,7 @@
  * href is built later from that ref, never from the definition.
  * GlossaryText turns the result into React elements.
  */
-import { Marked } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import { type CodeRef, linkCodeRefs } from "../agent/codeLinks";
 import { sanitizeGithubHtml } from "../sanitizeGithubHtml";
 
@@ -87,11 +87,119 @@ export function definitionDom(
 	return root;
 }
 
+/** The few entities a definition's text plausibly holds, and numeric ones. */
+const ENTITIES: Record<string, string> = {
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	apos: "'",
+	nbsp: " ",
+};
+const decode = (s: string) =>
+	s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+		if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
+		const n =
+			e[1] === "x" || e[1] === "X"
+				? Number.parseInt(e.slice(2), 16)
+				: Number(e.slice(1));
+		return Number.isInteger(n) && n > 0 && n <= 0x10ffff
+			? String.fromCodePoint(n)
+			: m;
+	});
+
+/** The text of inline tokens: marks gone, raw HTML tags dropped. */
+function inlineText(tokens: readonly Token[] | undefined): string {
+	let out = "";
+	for (const t of tokens ?? []) {
+		switch (t.type) {
+			case "html":
+				break;
+			case "br":
+				out += "\n";
+				break;
+			case "codespan":
+			case "escape":
+				out += decode(t.text);
+				break;
+			case "image":
+				out += decode(t.text);
+				break;
+			default: {
+				const kids = (t as { tokens?: Token[] }).tokens;
+				out += kids?.length
+					? inlineText(kids)
+					: decode((t as { text?: string }).text ?? "");
+			}
+		}
+	}
+	return out;
+}
+
+/** The first block with text: its plain text (empty when none has any). */
+function blockText(tokens: readonly Token[]): string {
+	for (const t of tokens) {
+		let text = "";
+		switch (t.type) {
+			case "space":
+			case "hr":
+			case "html":
+			case "def":
+				continue;
+			case "code":
+				text = t.text;
+				break;
+			case "list":
+				text = blockText((t as Tokens.List).items.flatMap((i) => i.tokens));
+				break;
+			case "blockquote":
+				text = blockText((t as Tokens.Blockquote).tokens);
+				break;
+			case "table":
+				text = (t as Tokens.Table).header
+					.map((c) => inlineText(c.tokens))
+					.join(" ");
+				break;
+			default: {
+				const kids = (t as { tokens?: Token[] }).tokens;
+				text = kids
+					? inlineText(kids)
+					: decode((t as { text?: string }).text ?? "");
+			}
+		}
+		const line = text
+			.split("\n")
+			.map((l) => l.replace(/\s+/g, " ").trim())
+			.find((l) => l !== "");
+		if (line) return line;
+	}
+	return "";
+}
+
 /**
- * A list row's text (CAR-357): the definition's first line, rendered and
- * sanitized, as plain text (no marks, no HTML).
+ * A list row's text (CAR-357): the first line of the definition's first
+ * block with text (a paragraph, heading, item, quote or the code of a
+ * fence), its marks gone. From marked's tokens alone: no HTML, no
+ * sanitizer, no DOM, so a long list stays cheap. Plain text, drawn as
+ * a React text node.
  */
+export function firstLineText(text: string): string {
+	return blockText(md.lexer(text));
+}
+
+const lines = new Map<string, string>();
+const LINES_KEPT = 1000;
+
+/** firstLineText, remembered (a list's rows mount again on every filter). */
 export function definitionLine(text: string): string {
-	const first = text.split("\n")[0] ?? "";
-	return (definitionDom(first).textContent ?? "").replace(/\s+/g, " ").trim();
+	let line = lines.get(text);
+	if (line === undefined) {
+		line = firstLineText(text);
+		if (lines.size >= LINES_KEPT) {
+			const oldest = lines.keys().next().value;
+			if (oldest !== undefined) lines.delete(oldest);
+		}
+		lines.set(text, line);
+	}
+	return line;
 }

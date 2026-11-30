@@ -113,6 +113,25 @@ describe("GlossaryText", () => {
 	});
 });
 
+describe("GlossaryText's own href check", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it("draws a link only for an absolute http(s) or mailto href, whatever the DOM it is given holds", async () => {
+		const definition = await import("./definition");
+		vi.spyOn(definition, "definitionDom").mockImplementation(() => {
+			const div = document.createElement("div");
+			div.innerHTML =
+				'<p><a href="//evil.example/a">rel</a> <a href="javascript:alert(1)">js</a> <a href="/r/x">path</a> <a href="mailto:a@b.c">mail</a> <a href="https://ok.example/">ok</a></p>';
+			return div;
+		});
+		withClient(<GlossaryText text="x" onLink={() => {}} />);
+		expect(
+			screen.getAllByRole("link").map((a) => a.getAttribute("href")),
+		).toEqual(["mailto:a@b.c", "https://ok.example/"]);
+		expect(screen.getByText(/rel js path/)).toBeTruthy();
+	});
+});
+
 describe("GlossaryLine", () => {
 	it("one line of plain text, its marks gone", () => {
 		const { container } = render(

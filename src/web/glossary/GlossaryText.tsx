@@ -114,6 +114,24 @@ const TAGS: Record<string, string> = {
 	td: "border border-line px-1.5 py-0.5",
 };
 
+const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+/**
+ * An external link's href, checked again here (the sanitizer already
+ * kept only these): absolute, and http(s) or mailto. Anything else (a
+ * relative or protocol-relative href, another scheme) gives no link.
+ */
+function safeHref(href: string | null): string | null {
+	if (!href) return null;
+	let url: URL;
+	try {
+		url = new URL(href);
+	} catch {
+		return null;
+	}
+	return LINK_PROTOCOLS.has(url.protocol) ? url.href : null;
+}
+
 function children(el: Node, ctx: Ctx, key: string): ReactNode[] {
 	return [...el.childNodes].map((n, i) => node(n, ctx, `${key}.${i}`));
 }
@@ -151,7 +169,7 @@ function node(n: Node, ctx: Ctx, key: string): ReactNode {
 			const inner = children(el, { ...ctx, plain: true, inLink: true }, key);
 			return ref ? ctx.file(ref, inner, key) : inner;
 		}
-		const href = el.getAttribute("href");
+		const href = safeHref(el.getAttribute("href"));
 		const inner = children(el, { ...ctx, plain: true }, key);
 		if (!href) return inner;
 		return (

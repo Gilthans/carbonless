@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { definitionDom, definitionLine, FILE_REF } from "./definition";
+import { bestCpuRatio } from "../../../test/cpu";
+import {
+	definitionDom,
+	definitionLine,
+	FILE_REF,
+	firstLineText,
+} from "./definition";
 
 const files = new Set(["src/enrich/worker.ts", "docs/b.md"]);
 
@@ -36,12 +42,13 @@ describe("definitionDom", () => {
 				"[js](javascript:alert(3)) [data](data:text/html,<b>x</b>)",
 				'<a href="javascript:alert(4)" onclick="alert(5)">raw</a>',
 				'<iframe src="https://example.com"></iframe>',
+				'[rel](//evil.example/a) <a href="//evil.example">raw rel</a>',
 				'<div style="position:fixed" data-crb-ref=\'{"path":"docs/b.md"}\'>styled</div>',
 			].join("\n\n"),
 			files,
 		);
 		expect(out).not.toMatch(
-			/<script|onerror|onclick|javascript:|data:|<iframe|style=|data-crb/i,
+			/<script|onerror|onclick|javascript:|data:|<iframe|style=|data-crb|evil\.example/i,
 		);
 		expect(out).toContain("styled");
 	});
@@ -128,7 +135,43 @@ describe("definitionLine", () => {
 		).toBe("Pulls raw Entities from the queue img");
 		expect(definitionLine("# A heading")).toBe("A heading");
 		expect(definitionLine("- an item")).toBe("an item");
-		expect(definitionLine("<script>alert(1)</script>x &amp; y")).toBe("x & y");
+		expect(
+			definitionLine("Uses <b>bold</b> &amp; <script>x</script>more"),
+		).toBe("Uses bold & xmore");
 		expect(definitionLine("")).toBe("");
+	});
+
+	it("never an empty row or raw marks: a leading fence, marks across the first line break, a reference link", () => {
+		expect(definitionLine("```ts\nconst a = 1;\n```\nmore")).toBe(
+			"const a = 1;",
+		);
+		expect(definitionLine("\n\nPulls **raw\nEntities** in")).toBe("Pulls raw");
+		expect(definitionLine("See [the queue][1]\n\n[1]: https://x.y")).toBe(
+			"See the queue",
+		);
+		expect(definitionLine("> A quote\n> more")).toBe("A quote");
+		expect(definitionLine("<div>\nraw block\n</div>\n\nThen text")).toBe(
+			"Then text",
+		);
+	});
+
+	it("is cheap: tokens only, far less CPU than rendering the definition", () => {
+		const texts = Array.from(
+			{ length: 50 },
+			(_, i) =>
+				`**Pulls** raw \`Entities\` ${i} from [the queue](https://x.y) and the RoleMap;\n- one\n- two`,
+		);
+		// Unique texts, so nothing is remembered between them (definitionLine).
+		const { ratio } = bestCpuRatio(
+			() => {
+				for (const t of texts) firstLineText(t);
+			},
+			() => {
+				for (const t of texts) definitionDom(t);
+			},
+		);
+		// Rendering pays marked's HTML, DOMPurify and a DOM parse a row;
+		// the tokens alone measured under 0.1 of it (jsdom, devbox).
+		expect(ratio).toBeLessThan(0.4);
 	});
 });
