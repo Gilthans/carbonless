@@ -140,7 +140,8 @@ export function useSkillPicker(opts: {
 	});
 	const latest = latestRead.data;
 	const state: PickerState = latestSource
-		? latestPickerState(latestRead.isError, latest)
+		? // A failed refetch keeps the list it already has.
+			latestPickerState(latestRead.isError && latest === undefined, latest)
 		: pickerState(status, {
 				statusError: statusRead.isError,
 				...(listRead.data ? { list: listRead.data } : {}),

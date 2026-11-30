@@ -36,7 +36,8 @@ export function OneTapQuestions(props: {
 			className="flex min-w-0 items-start gap-1.5"
 		>
 			<div className="min-w-0 flex-1">
-				{read.isError && props.list !== null ? (
+				{/* Only a read that never answered: a failed refetch keeps the chips. */}
+				{read.isError && !read.data && props.list !== null ? (
 					<p
 						role="alert"
 						data-testid="agent-quick-questions-error"

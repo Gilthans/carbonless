@@ -2958,6 +2958,33 @@ describe("API", () => {
 				});
 			});
 
+			it("a hand-edited list that doesn't read shows the defaults, marked edited so Reset clears it", async () => {
+				mkdirSync(join(file(), ".."), { recursive: true });
+				writeFileSync(
+					file(),
+					JSON.stringify({ questions: { span: ["a", "a"], newPr: ["ok"] } }),
+				);
+				const read = await get("/api/questions");
+				expect(read.lists.span).toEqual([...DEFAULT_QUESTIONS.span]);
+				expect(read.edited).toEqual({
+					span: true,
+					newPr: true,
+					rereview: false,
+				});
+				const reset = await send("DELETE", "/api/questions/span");
+				expect(reset.json().edited.span).toBe(false);
+				expect(JSON.parse(readFileSync(file(), "utf8")).questions).toEqual({
+					newPr: ["ok"],
+				});
+				// A whole section that doesn't read: every list offers Reset.
+				writeFileSync(file(), JSON.stringify({ questions: "oops" }));
+				expect((await get("/api/questions")).edited).toEqual({
+					span: true,
+					newPr: true,
+					rereview: true,
+				});
+			});
+
 			it("refuses what breaks the limits, an unknown list and a bad body", async () => {
 				for (const [url, body] of [
 					["/api/questions/span", { questions: ["a", " a "] }],

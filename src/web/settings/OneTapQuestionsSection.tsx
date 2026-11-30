@@ -65,13 +65,23 @@ export function OneTapQuestionsSection() {
 	useEffect(() => {
 		if (!data || landed.current) return;
 		landed.current = true;
-		const hash = decodeURIComponent(window.location.hash.slice(1));
+		let hash = "";
+		try {
+			hash = decodeURIComponent(window.location.hash.slice(1));
+		} catch {
+			// A malformed escape (a hand-typed or cut link): no hash.
+			return;
+		}
 		if (!hash.startsWith(SECTION_ANCHOR)) return;
 		const el = document.getElementById(hash);
 		if (!el) return;
 		el.scrollIntoView?.({ block: "start" });
-		const name = el.querySelector<HTMLElement>("[data-list-name]") ?? el;
-		name.focus({ preventScroll: true });
+		// The section's own heading for `#one-tap`, else the list's name.
+		const name =
+			hash === SECTION_ANCHOR
+				? document.getElementById("settings-one-tap")
+				: el.querySelector<HTMLElement>("[data-list-name]");
+		(name ?? el).focus({ preventScroll: true });
 		// Again after the router's own scroll on arriving, which may follow.
 		requestAnimationFrame(() => el.scrollIntoView?.({ block: "start" }));
 	}, [data]);
@@ -85,7 +95,8 @@ export function OneTapQuestionsSection() {
 		>
 			<h2
 				id="settings-one-tap"
-				className="mb-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+				tabIndex={-1}
+				className="mb-1 text-xs font-semibold tracking-[0.18em] text-label uppercase focus-visible:outline-2 focus-visible:outline-accent"
 			>
 				One-tap questions
 			</h2>
@@ -123,8 +134,12 @@ export function OneTapQuestionsSection() {
 	);
 }
 
-/** An entry being edited: its place, or "new" for Add's field at the end. */
-type Editing = { at: number | "new" } | null;
+/**
+ * An entry being edited: its text as it was when the field opened (found
+ * again at commit: a refetch may move it), or "new" for Add's field.
+ */
+type Editing = { question: string } | { new: true } | null;
+type EditOf = string | "new";
 /** What waits for its second press. */
 type Confirming = { kind: "remove"; question: string } | { kind: "reset" };
 /** What Undo puts back, while it shows. */
@@ -136,6 +151,12 @@ type Undo =
 interface Local {
 	questions: string[];
 	edited: boolean;
+	/**
+	 * Saved: the server's answer is in the cache, and this stays on screen
+	 * only until the page's lists move to it (the cache tells its readers a
+	 * moment later), so nothing flickers back to the list before.
+	 */
+	saved?: QuestionsAnswer;
 }
 
 function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
@@ -151,7 +172,37 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 	const [confirming, setConfirming] = useState<Confirming | null>(null);
 	const [undo, setUndo] = useState<Undo | null>(null);
 	const chain = useRef<Promise<unknown>>(Promise.resolve());
+	const root = useRef<HTMLElement>(null);
+	/**
+	 * Where keyboard focus goes after the next render, so it is never lost
+	 * as buttons swap (✕ → Remove?, a removed row → Undo, Undo → the row
+	 * back): only when focus was in this list (or fell to the body).
+	 */
+	const focusNext = useRef<
+		| { kind: "confirm" | "remove"; question: string }
+		| { kind: "removeAt"; at: number }
+		| { kind: "undo" | "reset" }
+		| null
+	>(null);
+	const hadFocus = () => {
+		const a = document.activeElement;
+		return !a || a === document.body || !!root.current?.contains(a);
+	};
 	const seq = useRef(0);
+	// This list as the page has it, to compare by value.
+	const slice = (a: QuestionsAnswer) =>
+		JSON.stringify([a.lists[list], a.edited[list]]);
+	const shown = slice(props.answer);
+	// The page's list when the last write went out.
+	const before = useRef(shown);
+	// A saved version gives way once the page's list shows the answer, or
+	// anything newer than it had (another tab's).
+	useEffect(() => {
+		if (!local?.saved) return;
+		if (shown === slice(local.saved) || shown !== before.current) {
+			setLocal(null);
+		}
+	});
 	const questions = local?.questions ?? props.answer.lists[list];
 	const edited = local?.edited ?? props.answer.edited[list];
 	const name = QUESTION_LIST_NAMES[list];
@@ -161,6 +212,7 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 	 * The reviewer's version stays on screen until the last write answers.
 	 */
 	const write = (next: Local, send: () => Promise<QuestionsAnswer>) => {
+		before.current = shown;
 		setLocal(next);
 		setFailed(null);
 		const mine = ++seq.current;
@@ -170,7 +222,7 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 				const answer = await send();
 				if (mine === seq.current) {
 					client.setQueryData(QUESTIONS_KEY, answer);
-					setLocal(null);
+					setLocal((l) => (l ? { ...l, saved: answer } : l));
 				}
 			} catch (error) {
 				if (mine === seq.current) {
@@ -195,7 +247,17 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 	// Undo shows for a few seconds; a confirmation waits a few too.
 	useEffect(() => {
 		if (!undo) return;
-		const t = setTimeout(() => setUndo(null), UNDO_MS);
+		const t = setTimeout(() => {
+			// Undo gone with focus on it: the row now in its place (or the end).
+			const on = root.current?.querySelector("[data-testid=one-tap-undo]");
+			if (on && on === document.activeElement) {
+				focusNext.current =
+					undo.kind === "reset"
+						? { kind: "reset" }
+						: { kind: "removeAt", at: undo.at };
+			}
+			setUndo(null);
+		}, UNDO_MS);
 		return () => clearTimeout(t);
 	}, [undo]);
 	useEffect(() => {
@@ -203,7 +265,15 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 		const t = setTimeout(() => setConfirming(null), CONFIRM_MS);
 		// Escape or a press anywhere else cancels it.
 		const key = (e: globalThis.KeyboardEvent) => {
-			if (e.key === "Escape") setConfirming(null);
+			if (e.key !== "Escape") return;
+			// Escape on Remove? hands focus back to its ✕.
+			if (
+				confirming.kind === "remove" &&
+				(document.activeElement as Element | null)?.closest?.("[data-confirm]")
+			) {
+				focusNext.current = { kind: "remove", question: confirming.question };
+			}
+			setConfirming(null);
 		};
 		const press = (e: PointerEvent) => {
 			const target = e.target as Element | null;
@@ -221,25 +291,70 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 	const remove = (question: string) => {
 		const at = questions.indexOf(question);
 		if (at < 0) return;
+		if (hadFocus()) focusNext.current = { kind: "undo" };
 		setConfirming(null);
 		setUndo({ kind: "remove", question, at });
 		save(questions.filter((q) => q !== question));
 	};
+	const askRemove = (question: string) => {
+		if (hadFocus()) focusNext.current = { kind: "confirm", question };
+		setConfirming({ kind: "remove", question });
+	};
 	const doReset = () => {
+		if (hadFocus()) focusNext.current = { kind: "undo" };
 		setConfirming(null);
 		setUndo({ kind: "reset", before: [...questions] });
 		reset();
 	};
+	const full = questions.length >= QUESTION_LIMITS.entries;
+	/** Why Undo can't put the entry back now (the list is full), or null. */
+	const undoBlocked =
+		undo?.kind === "remove" && full && !questions.includes(undo.question)
+			? `${QUESTION_LIMITS.entries} questions at most`
+			: null;
 	const doUndo = () => {
-		if (!undo) return;
+		if (!undo || undoBlocked) return;
+		const back = hadFocus();
 		setUndo(null);
-		if (undo.kind === "reset") save(undo.before);
-		else if (!questions.includes(undo.question)) {
+		if (undo.kind === "reset") {
+			if (back) focusNext.current = { kind: "reset" };
+			save(undo.before);
+		} else if (!questions.includes(undo.question)) {
+			if (back) focusNext.current = { kind: "remove", question: undo.question };
 			const next = [...questions];
 			next.splice(Math.min(undo.at, next.length), 0, undo.question);
 			save(next);
 		}
 	};
+	// The planned focus, once its target is on screen.
+	useLayoutEffect(() => {
+		const plan = focusNext.current;
+		const el = root.current;
+		if (!plan || !el) return;
+		focusNext.current = null;
+		const rows = [
+			...el.querySelectorAll<HTMLElement>("[data-testid=one-tap-entry]"),
+		];
+		const rowOf = (q: string) => rows.find((r) => r.dataset.question === q);
+		const button = (scope: Element | undefined, label: string) =>
+			scope?.querySelector<HTMLElement>(`button[aria-label="${label}"]`);
+		let target: HTMLElement | null | undefined;
+		if (plan.kind === "confirm") {
+			target = button(rowOf(plan.question), "Remove?");
+		} else if (plan.kind === "remove") {
+			target = button(rowOf(plan.question), "Remove");
+		} else if (plan.kind === "removeAt") {
+			const row = rows[Math.min(plan.at, rows.length - 1)];
+			target = row
+				? button(row, "Remove")
+				: el.querySelector<HTMLElement>("[data-testid=one-tap-add]");
+		} else if (plan.kind === "undo") {
+			target = el.querySelector<HTMLElement>("[data-testid=one-tap-undo]");
+		} else {
+			target = button(el, `Reset ${name}`);
+		}
+		target?.focus();
+	});
 	// A moved entry's arrow keeps focus (the other arrow at an end).
 	const list_ = useRef<HTMLUListElement>(null);
 	const moved = useRef<{ at: number; up: boolean } | null>(null);
@@ -265,9 +380,15 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 		next.splice(i + by, 0, q as string);
 		save(next);
 	};
-	/** An edit's end: saved, refused (why), or an emptied entry dropped. */
-	const commit = (at: number | "new", text: string): string | null => {
+	/**
+	 * An edit's end: saved, refused (why), or an emptied entry dropped. The
+	 * entry is found by its text: the list may have moved under the field.
+	 * One gone meanwhile (removed in another tab) comes back at the end.
+	 */
+	const commit = (of: EditOf, text: string): string | null => {
 		const t = text.trim();
+		const found = of === "new" ? -1 : questions.indexOf(of);
+		const at: number | "new" = found < 0 ? "new" : found;
 		const others =
 			at === "new" ? questions : questions.filter((_, i) => i !== at);
 		if (!t) {
@@ -288,11 +409,11 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 		return null;
 	};
 
-	const full = questions.length >= QUESTION_LIMITS.entries;
 	const anchor = questionListAnchor(list);
 	const resetConfirming = confirming?.kind === "reset";
 	return (
 		<section
+			ref={root}
 			id={anchor}
 			data-testid={anchor}
 			aria-labelledby={`${anchor}-name`}
@@ -360,12 +481,13 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 					<li
 						key={q}
 						data-testid="one-tap-entry"
+						data-question={q}
 						className="flex min-w-0 items-start gap-1 rounded-md border border-line bg-raised pl-1"
 					>
-						{editing?.at === i ? (
+						{editing && "question" in editing && editing.question === q ? (
 							<EntryEditor
 								initial={q}
-								onCommit={(t) => commit(i, t)}
+								onCommit={(t) => commit(q, t)}
 								onCancel={() => setEditing(null)}
 							/>
 						) : (
@@ -375,7 +497,7 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 								data-testid="one-tap-entry-text"
 								onClick={() => {
 									setConfirming(null);
-									setEditing({ at: i });
+									setEditing({ question: q });
 								}}
 								className="min-h-10 min-w-0 flex-1 rounded-md px-2 py-2 text-left break-words whitespace-pre-wrap text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 							>
@@ -407,10 +529,7 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 								Remove?
 							</button>
 						) : (
-							<IconButton
-								label="Remove"
-								onClick={() => setConfirming({ kind: "remove", question: q })}
-							>
+							<IconButton label="Remove" onClick={() => askRemove(q)}>
 								<XIcon size={16} aria-hidden />
 							</IconButton>
 						)}
@@ -421,10 +540,14 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 						<span className="min-w-0 truncate line-through">
 							<QuestionText text={undo.question} />
 						</span>
-						<UndoButton onUndo={doUndo} what={`Remove "${undo.question}"`} />
+						<UndoButton
+							onUndo={doUndo}
+							what={`Remove "${undo.question}"`}
+							blocked={undoBlocked}
+						/>
 					</li>
 				)}
-				{editing?.at === "new" && (
+				{editing && "new" in editing && (
 					<li className="flex min-w-0 items-start gap-1 rounded-md border border-line bg-raised pl-1">
 						<EntryEditor
 							initial=""
@@ -434,7 +557,7 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 					</li>
 				)}
 			</ul>
-			{editing?.at !== "new" && (
+			{!(editing && "new" in editing) && (
 				<Tooltip
 					content={full ? `${QUESTION_LIMITS.entries} questions at most` : ""}
 					describe={full}
@@ -444,11 +567,12 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 						<button
 							type="button"
 							{...(full ? trigger : {})}
+							data-testid="one-tap-add"
 							aria-disabled={full || undefined}
 							onClick={() => {
 								if (full) return;
 								setConfirming(null);
-								setEditing({ at: "new" });
+								setEditing({ new: true });
 							}}
 							className={`${TEXT_BUTTON} mt-1 ${
 								full ? "text-faint" : "text-link hover:bg-overlay"
@@ -488,17 +612,35 @@ function IconButton(props: {
 	);
 }
 
-function UndoButton(props: { onUndo: () => void; what: string }) {
+/** Undo; `blocked`: why it can't now (the list is full), as Add says it. */
+function UndoButton(props: {
+	onUndo: () => void;
+	what: string;
+	blocked?: string | null;
+}) {
+	const blocked = props.blocked ?? null;
 	return (
-		<button
-			type="button"
-			data-testid="one-tap-undo"
-			aria-label={`Undo: ${props.what}`}
-			onClick={props.onUndo}
-			className={`${TEXT_BUTTON} text-link hover:bg-overlay`}
+		<Tooltip
+			content={blocked ?? ""}
+			describe={blocked !== null}
+			lazy={!blocked}
 		>
-			Undo
-		</button>
+			{(trigger) => (
+				<button
+					type="button"
+					{...(blocked ? trigger : {})}
+					data-testid="one-tap-undo"
+					aria-label={`Undo: ${props.what}`}
+					aria-disabled={blocked ? true : undefined}
+					onClick={props.onUndo}
+					className={`${TEXT_BUTTON} ${
+						blocked ? "text-faint" : "text-link hover:bg-overlay"
+					}`}
+				>
+					Undo
+				</button>
+			)}
+		</Tooltip>
 	);
 }
 

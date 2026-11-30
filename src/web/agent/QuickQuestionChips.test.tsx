@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
+import { quietFor } from "../../../test/sleep";
 import {
 	DEFAULT_QUESTIONS,
 	type QuestionList,
@@ -211,12 +212,13 @@ describe("OneTapQuestions: the reviewer's lists (CAR-204)", () => {
 		const fetch = vi.fn(async () => answer());
 		vi.stubGlobal("fetch", fetch);
 		const onPick = vi.fn();
+		const client = newQueryClient();
 		const result = render(
-			<QueryClientProvider client={newQueryClient()}>
+			<QueryClientProvider client={client}>
 				<OneTapQuestions list={list} onPick={onPick} />
 			</QueryClientProvider>,
 		);
-		return { fetch, onPick, ...result };
+		return { fetch, onPick, client, ...result };
 	}
 	const pen = () =>
 		screen.getByRole("link", { name: "Edit one-tap questions" });
@@ -273,6 +275,26 @@ describe("OneTapQuestions: the reviewer's lists (CAR-204)", () => {
 			2,
 		);
 		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
+	it("a failed refetch keeps the chips already shown (no error over them)", async () => {
+		let fail = false;
+		const { client } = mount("span", async () =>
+			fail
+				? new Response(JSON.stringify({ error: "restarting" }), { status: 500 })
+				: new Response(JSON.stringify(ANSWER)),
+		);
+		expect(await screen.findAllByTestId("agent-quick-question")).toHaveLength(
+			2,
+		);
+		fail = true;
+		await act(() => client.refetchQueries());
+		expect(client.getQueryState(["questions"])?.status).toBe("error");
+		// The query tells its readers a moment later: give the error that
+		// must not show the window to show in.
+		await act(() => quietFor(50, "the read error over the chips"));
+		expect(screen.queryByTestId("agent-quick-questions-error")).toBeNull();
+		expect(screen.getAllByTestId("agent-quick-question")).toHaveLength(2);
 	});
 
 	async function waitForGone() {

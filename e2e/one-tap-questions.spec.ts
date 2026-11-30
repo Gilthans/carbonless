@@ -132,6 +132,13 @@ test("Settings: edit with a Shift+Enter newline, add, reorder, remove and reset 
 	await expect(
 		entry(span, "/explain-deep").getByTestId("skill-pill"),
 	).toHaveText("/explain-deep");
+	// Text that looks like HTML is text (React text only, never markup).
+	const html = '<b>bold</b> & <img src=x onerror="alert(1)">';
+	await span.getByRole("button", { name: "Add question" }).click();
+	await editor(page).fill(html);
+	await editor(page).press("Enter");
+	await expect(entries(span).last()).toHaveText(html);
+	await expect(span.locator("b, img")).toHaveCount(0);
 	// The same text twice is refused inline.
 	await span.getByRole("button", { name: "Add question" }).click();
 	await editor(page).pressSequentially("Is this tested?");
@@ -235,9 +242,14 @@ test("the lists reach the chips, full and since views: the pen opens its list an
 			answers: [{ match: "/rereview", text: "Ran rereview." }, { text: "ok" }],
 		},
 	});
-	// The full view, a selection: the span list's pen.
+	// The full view: a selection's box with a draft, kept through Settings.
 	const section = await openFile(page, s.url, CALC);
 	await expect(chip(page)).not.toHaveAttribute("aria-busy", "true");
+	await selectText(page, CALC, 3, 13, 18);
+	await bar(page).getByRole("button", { name: "Ask agent" }).click();
+	const composer = section.getByTestId("agent-composer");
+	const composerBox = composer.getByRole("textbox", { name: "Ask your agent" });
+	await composerBox.fill("selection draft");
 	// A draft in the review conversation, kept through Settings.
 	await chip(page).click();
 	const drawerBox = reviewDrawer(page).getByRole("textbox", {
@@ -293,17 +305,15 @@ test("the lists reach the chips, full and since views: the pen opens its list an
 		section.getByTestId("diff-line").first().or(expand),
 	).toBeVisible();
 	if (await expand.isVisible()) await expand.click();
-	await selectText(page, CALC, 3, 13, 18);
-	await bar(page).getByRole("button", { name: "Ask agent" }).click();
-	const composer = section.getByTestId("agent-composer");
+	// The selection's draft is still in its box.
+	await expect(composerBox).toHaveValue("selection draft");
+	await composerBox.fill("");
 	const multi = composer
 		.getByTestId("agent-quick-question")
 		.filter({ hasText: "Line one line two" });
 	await expect(multi).toHaveText("Line one line two");
 	await multi.click();
-	await expect(
-		composer.getByRole("textbox", { name: "Ask your agent" }),
-	).toHaveValue("Line one\nline two");
+	await expect(composerBox).toHaveValue("Line one\nline two");
 	await expectNoPageOverflow(page);
 	// Cancel asks before dropping the typed question.
 	page.once("dialog", (d) => void d.accept());
@@ -359,6 +369,11 @@ test("the lists reach the chips, full and since views: the pen opens its list an
 		"/rereview",
 	);
 	await expect(pen(rr)).toHaveAttribute("href", /#one-tap-rereview$/);
+	// Into an empty box: the call alone.
+	await drawerBox.fill("");
+	await rr.getByRole("button", { name: "/rereview" }).click();
+	await expect(drawerBox).toHaveValue("/rereview");
+	// Into typed text: the call first, the text as its input.
 	await drawerBox.fill("also check the tests");
 	await rr.getByRole("button", { name: "/rereview" }).click();
 	await expect(drawerBox).toHaveValue("/rereview also check the tests");
@@ -366,6 +381,9 @@ test("the lists reach the chips, full and since views: the pen opens its list an
 	if (isMobile) {
 		await rr.getByRole("button", { name: "Send to agent" }).click();
 	} else await drawerBox.press("Control+Enter");
+	// A whole agent turn (crb hands the question over next, the fake agent
+	// answers, the drawer reads it): more than one read, and on a loaded
+	// machine it can pass the 10 s default.
 	await expect(rr.getByText("Ran rereview.")).toBeVisible({ timeout: 20_000 });
 	expect(handed(acpLogPath)).toContain("/rereview also check the tests");
 });

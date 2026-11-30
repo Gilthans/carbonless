@@ -15,20 +15,29 @@ import { type CrbConfig, readConfig, updateConfig } from "./config.js";
  * /api/questions/<list>.
  */
 
-/** What the page gets: each list as it applies, and which are edited. */
-function questionsOf(config: CrbConfig): QuestionsAnswer {
+/**
+ * What the page gets: each list as it applies, and which are edited. A
+ * list the file has but that doesn't read (a config problem: the defaults
+ * show) counts as edited, so Settings offers Reset to clear it.
+ */
+function questionsOf(config: CrbConfig, problems: string[]): QuestionsAnswer {
 	const lists = {} as QuestionsAnswer["lists"];
 	const edited = {} as QuestionsAnswer["edited"];
+	const sectionBad = problems.some((p) => p.startsWith("questions must"));
 	for (const list of QUESTION_LISTS) {
 		const own = config.questions?.[list];
 		lists[list] = own ? [...own] : [...DEFAULT_QUESTIONS[list]];
-		edited[list] = own !== undefined;
+		edited[list] =
+			own !== undefined ||
+			sectionBad ||
+			problems.some((p) => p.startsWith(`questions.${list} `));
 	}
 	return { lists, edited };
 }
 
 export async function readQuestions(): Promise<QuestionsAnswer> {
-	return questionsOf((await readConfig()).config);
+	const { config, problems } = await readConfig();
+	return questionsOf(config, problems);
 }
 
 /** A list's name from the URL, or a message why it isn't one. */
@@ -51,23 +60,23 @@ export async function saveQuestions(
 			: undefined;
 	const checked = checkQuestions(sent);
 	if ("error" in checked) return { error: `questions ${checked.error}` };
-	const c = await updateConfig((config) => ({
+	await updateConfig((config) => ({
 		...config,
 		questions: { ...config.questions, [list]: checked.questions },
 	}));
-	return questionsOf(c);
+	return readQuestions();
 }
 
 /** Reset: `list` is the defaults again (and follows later ones). */
 export async function resetQuestions(
 	list: QuestionList,
 ): Promise<QuestionsAnswer> {
-	const c = await updateConfig(
+	await updateConfig(
 		(config) => {
 			const { [list]: _gone, ...rest } = config.questions ?? {};
 			return { ...config, questions: rest };
 		},
 		{ resetQuestions: list },
 	);
-	return questionsOf(c);
+	return readQuestions();
 }

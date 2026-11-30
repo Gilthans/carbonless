@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -12,6 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
+import { quietFor } from "../../../test/sleep";
 import {
 	DEFAULT_QUESTIONS,
 	type LatestSkills,
@@ -78,9 +80,9 @@ function serve(
 	return { writes, own };
 }
 
-function show() {
+function show(client = newQueryClient()) {
 	render(
-		<QueryClientProvider client={newQueryClient()}>
+		<QueryClientProvider client={client}>
 			<OneTapQuestionsSection />
 		</QueryClientProvider>,
 	);
@@ -327,35 +329,157 @@ describe("One-tap questions on Global settings (CAR-204)", () => {
 	});
 
 	it("the confirmation and the Undo each end after a few seconds", async () => {
-		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const { writes } = serve();
-		const user = userEvent.setup({
-			advanceTimers: vi.advanceTimersByTime.bind(vi),
-		});
-		render(
-			<QueryClientProvider client={newQueryClient()}>
-				<OneTapQuestionsSection />
-			</QueryClientProvider>,
-		);
+		show();
 		await ready();
+		// The page's timers only, moved by hand (no real time leaks in):
+		// presses go through fireEvent; the fake crb answers in microtasks,
+		// flushed by hand (vi.waitFor would move the fake clock).
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const li = () => entry("span", "Is this tested?");
-		await user.click(within(li()).getByRole("button", { name: "Remove" }));
+		const press = (name: string) =>
+			fireEvent.click(within(li()).getByRole("button", { name }));
+		press("Remove");
 		act(() => {
-			vi.advanceTimersByTime(CONFIRM_MS + 10);
+			vi.advanceTimersByTime(CONFIRM_MS - 100);
+		});
+		expect(within(li()).getByRole("button", { name: "Remove?" })).toBeVisible();
+		act(() => {
+			vi.advanceTimersByTime(200);
 		});
 		expect(within(li()).queryByRole("button", { name: "Remove?" })).toBeNull();
-		await user.click(within(li()).getByRole("button", { name: "Remove" }));
-		await user.click(within(li()).getByRole("button", { name: "Remove?" }));
-		await waitFor(() => expect(writes).toHaveLength(1));
-		expect(
-			within(block("span")).getByRole("button", { name: /^Undo/ }),
-		).toBeVisible();
+		press("Remove");
+		press("Remove?");
+		for (let i = 0; i < 20 && writes.length === 0; i++) {
+			await act(async () => {});
+		}
+		expect(writes).toHaveLength(1);
+		const undo = () =>
+			within(block("span")).queryByRole("button", { name: /^Undo/ });
+		expect(undo()).toBeVisible();
 		act(() => {
-			vi.advanceTimersByTime(UNDO_MS + 10);
+			vi.advanceTimersByTime(UNDO_MS - 100);
 		});
-		expect(within(block("span")).queryByRole("button", { name: /^Undo/ })).toBe(
+		expect(undo()).toBeVisible();
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(undo()).toBeNull();
+	});
+
+	it("by keyboard: Enter on ✕ focuses Remove?, Enter removes and focuses Undo; Escape goes back to ✕ (review S3)", async () => {
+		const { writes } = serve();
+		const user = show();
+		await ready();
+		const x = within(entry("span", "What calls this?")).getByRole("button", {
+			name: "Remove",
+		});
+		x.focus();
+		await user.keyboard("{Enter}");
+		const confirm = within(entry("span", "What calls this?")).getByRole(
+			"button",
+			{ name: "Remove?" },
+		);
+		expect(confirm).toHaveFocus();
+		await user.keyboard("{Escape}");
+		expect(
+			within(entry("span", "What calls this?")).getByRole("button", {
+				name: "Remove",
+			}),
+		).toHaveFocus();
+		await user.keyboard("{Enter}");
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(writes).toHaveLength(1));
+		const undo = within(block("span")).getByRole("button", { name: /^Undo/ });
+		expect(undo).toHaveFocus();
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(writes).toHaveLength(2));
+		// Back in its place, its ✕ focused.
+		expect(
+			within(entry("span", "What calls this?")).getByRole("button", {
+				name: "Remove",
+			}),
+		).toHaveFocus();
+	});
+
+	it("by keyboard: Reset? then Undo keep focus on the list's own buttons", async () => {
+		const { own } = serve();
+
+		own.span = ["Mine"];
+		const user = show();
+		await ready();
+		within(block("span"))
+			.getByRole("button", { name: "Reset Code selection" })
+			.focus();
+		await user.keyboard("{Enter}");
+		expect(
+			within(block("span")).getByRole("button", {
+				name: "Reset Code selection?",
+			}),
+		).toHaveFocus();
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(
+				within(block("span")).getByRole("button", { name: /^Undo/ }),
+			).toHaveFocus(),
+		);
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(
+				within(block("span")).getByRole("button", {
+					name: "Reset Code selection",
+				}),
+			).toHaveFocus(),
+		);
+	});
+
+	it("Undo never makes a list longer than 12 (review N1)", async () => {
+		const { writes, own } = serve();
+		own.span = Array.from({ length: 12 }, (_, i) => `q${i}`);
+		const user = show();
+		await ready();
+		await user.click(
+			within(entry("span", "q3")).getByRole("button", { name: "Remove" }),
+		);
+		await user.click(
+			within(entry("span", "q3")).getByRole("button", { name: "Remove?" }),
+		);
+		await waitFor(() => expect(writes).toHaveLength(1));
+		await user.click(
+			within(block("span")).getByRole("button", { name: "Add question" }),
+		);
+		await user.type(
+			screen.getByRole("textbox", { name: "Question" }),
+			"new{Enter}",
+		);
+		await waitFor(() => expect(writes).toHaveLength(2));
+		const undo = within(block("span")).getByRole("button", { name: /^Undo/ });
+		expect(undo).toHaveAttribute("aria-disabled", "true");
+		await user.click(undo);
+		expect(writes).toHaveLength(2);
+		expect(within(block("span")).queryByTestId("one-tap-save-error")).toBe(
 			null,
 		);
+	});
+
+	it("an open edit saves to its own question, though the list moved under it (review N3)", async () => {
+		const { writes, own } = serve();
+		own.span = ["A", "B", "C"];
+		const client = newQueryClient();
+		const user = show(client);
+		await ready();
+		await user.click(
+			within(entry("span", "B")).getByRole("button", { name: "Edit question" }),
+		);
+		// Another tab saved: B is now first.
+		own.span = ["B", "A", "C"];
+		await act(() => client.refetchQueries());
+		await user.type(
+			screen.getByRole("textbox", { name: "Question" }),
+			" edited{Enter}",
+		);
+		await waitFor(() => expect(writes).toHaveLength(1));
+		expect(writes[0]?.questions).toEqual(["B edited", "A", "C"]);
 	});
 
 	it("Reset asks first, returns the defaults, then Undo restores the edited list", async () => {
@@ -451,6 +575,62 @@ describe("One-tap questions on Global settings (CAR-204)", () => {
 				}),
 			).toBeNull(),
 		);
+	});
+
+	it("a malformed hash is no hash: the lists still show (review S2)", async () => {
+		window.location.hash = "#one-tap-%";
+		serve();
+		show();
+		expect(await ready()).toBeInTheDocument();
+		expect(texts("span")).toHaveLength(4);
+	});
+
+	it("#one-tap focuses the section's heading, not a list's (review N2)", async () => {
+		window.location.hash = "#one-tap";
+		serve();
+		show();
+		await ready();
+		await waitFor(() =>
+			expect(
+				screen.getByRole("heading", { name: "One-tap questions" }),
+			).toHaveFocus(),
+		);
+	});
+
+	it("a refetch that fails keeps the picker's list (review S1)", async () => {
+		let failLatest = false;
+		serve({
+			latest: {
+				agent: "claude",
+				at: new Date().toISOString(),
+				skills: [{ name: "rereview", description: "Again" }],
+			},
+		});
+		const base = globalThis.fetch;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string, init?: RequestInit) =>
+				url === "/api/skills/latest" && failLatest
+					? new Response(JSON.stringify({ error: "x" }), { status: 500 })
+					: base(url, init),
+			),
+		);
+		const client = newQueryClient();
+		const user = show(client);
+		await ready();
+		await user.click(
+			within(block("span")).getByRole("button", { name: "Add question" }),
+		);
+		await user.type(screen.getByRole("textbox", { name: "Question" }), "/re");
+		expect(await screen.findAllByRole("option")).toHaveLength(1);
+		failLatest = true;
+		await act(() => client.refetchQueries({ queryKey: ["skills", "latest"] }));
+		expect(client.getQueryState(["skills", "latest"])?.status).toBe("error");
+		// The query tells its readers a moment later: the window for the
+		// error that must not show.
+		await act(() => quietFor(50, "the picker's error over its list"));
+		expect(screen.queryByTestId("skill-picker-error")).toBeNull();
+		expect(screen.getAllByRole("option")).toHaveLength(1);
 	});
 
 	it("#one-tap-<list> focuses that list's name once the lists are on screen", async () => {
