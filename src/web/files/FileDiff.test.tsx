@@ -49,6 +49,7 @@ import { threadFocus } from "./threadFocus";
 import type { Placements } from "./threadPlacement";
 import type { Unit } from "./unit";
 import { stateSyncFor, useReviewView } from "./useSetStates";
+import { viewBarOver } from "./viewBar";
 
 /**
  * A diff line's code by its whole text: a pair's word marks split its text
@@ -2979,6 +2980,48 @@ describe("FileDiff: the renderer seam", () => {
 		).toHaveAttribute("aria-pressed", "true");
 		expect(localStorage.getItem("crb.image.mode")).toContain("fade");
 		expect(rendererPicks.get("img/logo.png")).toBe("image");
+	});
+
+	it("Image: the toolbar pins over the file's rows under the picture too (CAR-345)", async () => {
+		const { user } = setup(png(), undefined, binaryHunks);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const row = await screen.findByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		const bar = screen
+			.getByTestId("image-view")
+			.querySelector<HTMLElement>("[data-view-bar]");
+		expect(bar).not.toBeNull();
+		// What the bar pins over (its parent) holds the row: the bar stays
+		// pinned over it, and scroll targets there land below the bar.
+		expect(viewBarOver(row)).toBe(bar);
+	});
+
+	it("Image to Binary and back keeps the rows under the picture: a thread opened there stays open (CAR-345)", async () => {
+		const head = "h".repeat(40);
+		const t = {
+			...svgLineThread(head, "F1", "file"),
+			path: "img/logo.png",
+		} as DiffThreads["threads"][number];
+		const { user } = setup(png(), undefined, binaryHunks, "clusters", {
+			threads: { readId: "r", snapshotHead: head, threads: [t] },
+		});
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		const bubble = () =>
+			screen.getByRole("button", { name: /^1 comment on this file/ });
+		await waitFor(() => expect(bubble()).toBeInTheDocument());
+		await user.click(bubble());
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+		const opened = bubble();
+		await pick(user, "Binary");
+		expect(shown()).toBe("binary");
+		// The same rows: the thread is still open, its bubble the same node.
+		expect(bubble()).toBe(opened);
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
+		await pick(user, "Slider");
+		expect(shown()).toBe("image");
+		expect(bubble()).toBe(opened);
+		expect(bubble()).toHaveAttribute("aria-expanded", "true");
 	});
 
 	it("picking Binary on a PNG renders today's binary rows and persists per path", async () => {
