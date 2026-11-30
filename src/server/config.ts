@@ -396,3 +396,14 @@ export function updateConfig(
 	updates = run.catch(() => {});
 	return run;
 }
+
+/**
+ * Global settings' channel switch (CAR-376): config.json's
+ * `updates.channel`, the same setting as a hand edit; every other key
+ * (`updates.check`, unknown ones) kept.
+ */
+export async function saveUpdateChannel(
+	channel: "rc" | "latest",
+): Promise<void> {
+	await updateConfig((c) => ({ ...c, updates: { ...c.updates, channel } }));
+}

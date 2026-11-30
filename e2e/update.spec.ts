@@ -1002,8 +1002,11 @@ it("Global settings: the running version; Check for updates offers the newer one
 		await page.mouse.move(0, 0);
 	}
 	await expect(version.getByTestId("version-install")).toHaveText(
-		/channel latest\s*· npm global/,
+		/latest\s*rc\s*· npm global/,
 	);
+	await expect(
+		version.getByRole("button", { name: "latest", exact: true }),
+	).toHaveAttribute("aria-pressed", "true");
 	const check = version.getByRole("button", { name: "Check for updates" });
 	// The click asks crb, which asks the registry now: a check newer than
 	// the start's, its answer the page's.
@@ -1107,7 +1110,85 @@ it("Global settings with checks off: the version, why it never checks, no Check 
 	await expect(
 		version.getByRole("button", { name: "Check for updates" }),
 	).toHaveCount(0);
+	// The channel shows, but can't switch.
+	const channels = version.getByRole("group", { name: "Update channel" });
+	await expect(
+		channels.getByRole("button", { name: "latest", exact: true }),
+	).toBeDisabled();
+	await expect(
+		channels.getByRole("button", { name: "rc", exact: true }),
+	).toBeDisabled();
 	await shot(page, "global-settings-off", isMobile);
+});
+
+it("Global settings: switching the channel (CAR-376): rc → latest drops the RC and offers no downgrade; latest → rc offers it again; each saved to config.json", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+}) => {
+	await pr();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 740 });
+	const RC = `${NEWER}-rc.5`;
+	// An RC build: it follows rc (nothing chosen in config.json).
+	installed.setCurrent(`${NEWER}-rc.3`);
+	installed.tags.latest = CURRENT;
+	installed.tags.rc = RC;
+	const configFile = join(workdir, "config", "carbonless", "config.json");
+	const saved = () =>
+		existsSync(configFile)
+			? (
+					JSON.parse(readFileSync(configFile, "utf8")) as {
+						updates?: { channel?: string };
+					}
+				).updates?.channel
+			: undefined;
+	const { url } = await installed.start();
+	const version = await openGlobalSettings(page, url);
+	const channels = version.getByRole("group", { name: "Update channel" });
+	const rc = channels.getByRole("button", { name: "rc", exact: true });
+	const latest = channels.getByRole("button", { name: "latest", exact: true });
+	await expect(rc).toHaveAttribute("aria-pressed", "true");
+	await expect(latest).toHaveAttribute("aria-pressed", "false");
+	await version.getByRole("button", { name: "Check for updates" }).click();
+	const result = version.getByTestId("update-result");
+	await expect(result).toHaveAttribute("data-state", "available");
+	await expect(result).toContainText(`v${RC}`);
+	await expect(toast(page)).toHaveAttribute("data-state", "available");
+	expect(saved()).toBeUndefined();
+
+	// To latest: the RC isn't on it, and latest (older) is never offered.
+	await latest.click();
+	await expect(latest).toHaveAttribute("aria-pressed", "true");
+	await expect(rc).toHaveAttribute("aria-pressed", "false");
+	await expect(result).toHaveAttribute("data-state", "current");
+	await expect(version.getByTestId("channel-older")).toHaveText(
+		`· latest v${CURRENT} is older`,
+	);
+	await expect(toast(page)).toHaveCount(0);
+	expect(saved()).toBe("latest");
+	await expectNoPageOverflow(page);
+	for (const target of [latest, rc]) {
+		const box = await target.boundingBox();
+		expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+		expect(box?.width ?? 0).toBeGreaterThanOrEqual(40);
+	}
+	await shot(page, "global-settings-channel-latest", isMobile);
+	// crb follows it, not the page: a reload reads latest.
+	await page.reload();
+	await expect(latest).toHaveAttribute("aria-pressed", "true");
+	await expect(version.getByTestId("channel-older")).toBeVisible();
+
+	// Back to rc: the RC is offered again, by the page and the toast.
+	await rc.click();
+	await expect(rc).toHaveAttribute("aria-pressed", "true");
+	await expect(result).toHaveAttribute("data-state", "available");
+	await expect(result).toContainText(`v${RC}`);
+	await expect(version.getByTestId("channel-older")).toHaveCount(0);
+	await expect(toast(page)).toHaveAttribute("data-state", "available");
+	expect(saved()).toBe("rc");
+	await expectNoPageOverflow(page);
 });
 
 /** The boxes of the modal's header controls (a spinner showing must move none). */

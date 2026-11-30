@@ -9,7 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentConfig } from "../shared/agent.js";
-import { DEFAULT_CONFIG, readConfig, updateConfig } from "./config";
+import {
+	DEFAULT_CONFIG,
+	readConfig,
+	saveUpdateChannel,
+	updateConfig,
+} from "./config";
 
 describe("config", () => {
 	let dir: string;
@@ -232,6 +237,32 @@ describe("config", () => {
 		expect((await readConfig()).problems).toEqual([
 			"updates must be an object; using the defaults",
 		]);
+	});
+
+	it("saveUpdateChannel writes updates.channel only: every other key kept, also unknown ones (CAR-376)", async () => {
+		write(
+			JSON.stringify({
+				extra: 1,
+				serve: { host: "0.0.0.0", port: 4800, own: "x" },
+				updates: { check: false, other: 1 },
+			}),
+		);
+		await saveUpdateChannel("rc");
+		expect(onDisk()).toMatchObject({
+			extra: 1,
+			serve: { host: "0.0.0.0", port: 4800, own: "x" },
+			updates: { check: false, other: 1, channel: "rc" },
+		});
+		await saveUpdateChannel("latest");
+		expect(onDisk().updates).toEqual({
+			check: false,
+			other: 1,
+			channel: "latest",
+		});
+		expect((await readConfig()).config.updates).toEqual({
+			check: false,
+			channel: "latest",
+		});
 	});
 
 	it("updateConfig over garbage rewrites a valid file, unknown keys of the good parts kept", async () => {

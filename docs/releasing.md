@@ -839,7 +839,8 @@ on one click (CAR-108; never automatically). Code: `src/server/update`,
   failed request keeps the last answer.
 - **Global settings** (`/settings`, the gear's "Global settings" row on
   Home and on a review): the running version and commit (linked to it on
-  GitHub), the channel, how crb was installed (npm global, pnpm global)
+  GitHub), the channel (a `latest` / `rc` switch, below), how crb was
+  installed (npm global, pnpm global)
   and, when it can't update itself, why (the toast's words and FAQ link),
   when it last checked, and **Check for updates**
   (`POST /api/update/check`: checks now, sharing a check already under
@@ -862,6 +863,18 @@ on one click (CAR-108; never automatically). Code: `src/server/update`,
     both. Set `"rc"` for an install made from `@rc` while `rc` pointed at
     a release (it never ran a prerelease, so nothing is remembered). Set
     `"latest"` to leave `rc`; deleting `update-channel` does too.
+  - **Switching on Global settings** (CAR-376): the Install row's
+    `latest` / `rc` switch (`POST /api/update/channel`) writes that same
+    `updates.channel` (every other key kept) and crb follows it at once,
+    no restart: an RC on offer is dropped on `latest`, and the new channel
+    is checked before the page gets its answer (a spinner over the choice
+    meanwhile; a failed save says why and changes nothing). Off while
+    checks are off or an update is under way. `/api/update`'s `channel` is
+    the one followed (config, else remembered, else by version), also
+    while checks are off.
+  - **Never a downgrade.** Leaving `rc` for `latest` while running an RC
+    newer than `latest` offers nothing until `latest` passes it; the page
+    says `latest vX.Y.Z is older` (`channelOlder`).
   - A restart keeps the channel: the file and the config outlive it.
 - **Only builds npm served.** The check runs only when the package crb runs
   from (in some `node_modules`) has a `package.json` whose `gitHead` is the

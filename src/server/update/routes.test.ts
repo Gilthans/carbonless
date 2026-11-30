@@ -39,6 +39,7 @@ describe("/api/update", () => {
 			commit: BUILD.commit,
 			boot: BOOT_ID,
 			channel: expect.stringMatching(/^(rc|latest)$/),
+			channelOlder: null,
 			install: null,
 			byHand: false,
 			byHandReason: null,
@@ -199,6 +200,102 @@ describe("/api/update", () => {
 		expect(
 			(await off.inject({ url: "/api/update", headers: { host } })).json(),
 		).toMatchObject({ checksOff: "config" });
+	});
+
+	it("channel switch (CAR-376): saves, follows at once, answers the fresh info; bad bodies 400, checks off 409, a failed save 500 with why, another site 403", async () => {
+		const saved: string[] = [];
+		const channels: string[] = [];
+		let failSave = false;
+		const updater = new Updater({
+			build: { version: "0.3.0-rc.3", commit: "a".repeat(40) },
+			enabled: true,
+			install: null,
+			check: async (_current, channel) => {
+				channels.push(channel);
+				return channel === "rc"
+					? {
+							newer: "0.3.0-rc.5",
+							withdrawn: null,
+							deprecated: [],
+							tagged: "0.3.0-rc.5",
+						}
+					: { newer: null, withdrawn: null, deprecated: [], tagged: "0.2.0" };
+			},
+			channel: "rc",
+			saveChannel: async (c) => {
+				if (failSave) throw new Error("EACCES");
+				saved.push(c);
+			},
+			service: async () => null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		await updater.checkNow();
+		const a = await app(updater);
+		const post = (payload: unknown, headers: Record<string, string> = {}) =>
+			a.inject({
+				method: "POST",
+				url: "/api/update/channel",
+				headers: { host, ...headers },
+				payload: payload as Record<string, unknown>,
+			});
+		const latest = await post({ channel: "latest" });
+		expect(latest.statusCode).toBe(200);
+		expect(latest.headers["cache-control"]).toBe("no-store");
+		expect(latest.json()).toMatchObject({
+			channel: "latest",
+			available: null,
+			channelOlder: "0.2.0",
+		});
+		expect(saved).toEqual(["latest"]);
+		expect(channels).toEqual(["rc", "latest"]);
+		for (const bad of [{}, { channel: "beta" }, { channel: ["rc"] }]) {
+			expect((await post(bad)).statusCode).toBe(400);
+		}
+		const cross = await post(
+			{ channel: "rc" },
+			{ origin: "https://evil.example" },
+		);
+		expect(cross.statusCode).toBe(403);
+		failSave = true;
+		const broken = await post({ channel: "rc" });
+		expect(broken.statusCode).toBe(500);
+		expect(broken.json().error).toBe("config.json not saved: EACCES");
+		failSave = false;
+		expect((await post({ channel: "rc" })).json()).toMatchObject({
+			channel: "rc",
+			available: "0.3.0-rc.5",
+			channelOlder: null,
+		});
+		expect(saved).toEqual(["latest", "rc"]);
+		const off = await app(
+			new Updater({
+				build: { version: "0.2.0", commit: "a".repeat(40) },
+				enabled: false,
+				off: "env",
+				install: null,
+				exit: () => {},
+				port: () => 4747,
+			}),
+		);
+		const refused = await off.inject({
+			method: "POST",
+			url: "/api/update/channel",
+			headers: { host },
+			payload: { channel: "rc" },
+		});
+		expect(refused.statusCode).toBe(409);
+		const none = await app();
+		expect(
+			(
+				await none.inject({
+					method: "POST",
+					url: "/api/update/channel",
+					headers: { host },
+					payload: { channel: "rc" },
+				})
+			).statusCode,
+		).toBe(409);
 	});
 
 	it("check now is refused from another site", async () => {

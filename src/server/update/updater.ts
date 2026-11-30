@@ -44,7 +44,7 @@ import {
 	RegistryError,
 	registryUrl,
 } from "./registry.js";
-import { channelOf, isNewer } from "./semver.js";
+import { channelOf, isNewer, parseVersion } from "./semver.js";
 import { detectService, type Service } from "./service.js";
 import {
 	HELPER_DIR_PREFIX,
@@ -79,6 +79,9 @@ const HELPER_WAIT_MS = 60_000;
 
 /** A request the updater refuses (HTTP 409). */
 export class UpdateRefusedError extends Error {}
+
+/** A channel switch whose config.json write failed (HTTP 500, its reason). */
+export class ChannelSaveError extends Error {}
 
 /** The package directory this build runs from (dist/server/update/ → root), real. */
 function packageRoot(): string {
@@ -120,6 +123,11 @@ export interface UpdaterOptions {
 	channel?: Channel;
 	/** Where the channel is remembered (`update-channel` in the state dir). */
 	channelFile?: string;
+	/**
+	 * Saves a channel chosen on the Global settings page (config.json's
+	 * `updates.channel`, updateConfig); default: none (kept in memory).
+	 */
+	saveChannel?: (channel: Channel) => Promise<void>;
 	checkEveryMs?: number;
 	service?: () => Promise<Service | null>;
 	/** Stops the server and exits with `code` (crb serve's shutdown). */
@@ -175,6 +183,10 @@ export class Updater {
 	#timer: NodeJS.Timeout | null = null;
 	#checking: Promise<void> | null = null;
 	#channel: Channel;
+	/** The channel chosen (config.json, or the page since): over the remembered one. */
+	#chosen: Channel | null;
+	/** The newest version the followed tags named at the last check (RegistryAnswer.tagged). */
+	#tagged: string | null = null;
 	#lastChecked: Date | null = null;
 	#checkError: string | null = null;
 	readonly #o: UpdaterOptions;
@@ -193,6 +205,7 @@ export class Updater {
 				: (version: string) =>
 						fetchOfferedNotes(version, { registry: registryUrl(options.env) }));
 		this.#notes = new NotesCache(load);
+		this.#chosen = options.channel ?? null;
 		// Until start() reads the remembered one: the version's own.
 		this.#channel = options.channel ?? channelOf(options.build.version);
 	}
@@ -207,9 +220,14 @@ export class Updater {
 
 	/** Reads what an earlier update left, then checks now and every few hours. */
 	async start(): Promise<void> {
-		if (!this.#o.enabled) return;
+		if (!this.#o.enabled) {
+			// Never checks, but the page shows the channel it would follow
+			// (read only: nothing is remembered for a crb that never checks).
+			this.#channel = await this.#stickyChannel(false);
+			return;
+		}
 		await this.#readResult();
-		this.#channel = await this.#stickyChannel();
+		this.#channel = await this.#stickyChannel(true);
 		this.#service = await (this.#o.service ?? detectService)().catch(
 			() => null,
 		);
@@ -241,18 +259,30 @@ export class Updater {
 							also: offered ? [offered] : [],
 						}));
 				const current = this.#o.build.version;
+				const channel = this.#channel;
 				let answer: RegistryAnswer | null;
+				let failure: string | null = null;
 				try {
-					answer = await check(current, this.#channel, this.#available);
-					this.#checkError = null;
+					answer = await check(current, channel, this.#available);
 				} catch (error) {
 					answer = null;
-					this.#checkError =
+					failure =
 						error instanceof RegistryError
 							? error.message
 							: "Registry check failed";
 				}
+				// The channel switched meanwhile: this answer is the old
+				// channel's (switchChannel checks the new one next).
+				if (channel !== this.#channel) return;
+				this.#checkError = failure;
 				this.#lastChecked = this.#now();
+				if (answer && answer.tagged !== undefined) {
+					const t = answer.tagged;
+					this.#tagged =
+						typeof t === "string" && t.length <= 64 && parseVersion(t)
+							? t
+							: null;
+				}
 				const newer = answer?.newer ?? null;
 				// An offer npm now says is deprecated (withdrawn) is dropped,
 				// unless it is being installed already.
@@ -290,16 +320,58 @@ export class Updater {
 	}
 
 	/**
+	 * Follows `channel` from now on (CAR-376, Global settings): saves it
+	 * (config.json's `updates.channel`, as a hand edit would), drops an
+	 * offer the new channel doesn't carry (an RC, on `latest`), and checks
+	 * the new channel at once. Resolves with the fresh info once that check
+	 * is done. Refused while checks are off or an update is under way;
+	 * ChannelSaveError when the config can't be written (nothing changes).
+	 */
+	async switchChannel(channel: Channel): Promise<UpdateInfo> {
+		if (!this.#o.enabled) {
+			throw new UpdateRefusedError("Update checks are off");
+		}
+		if (this.#starting || this.#state !== "idle") {
+			throw new UpdateRefusedError("An update is already under way");
+		}
+		try {
+			await this.#o.saveChannel?.(channel);
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			throw new ChannelSaveError(`config.json not saved: ${why}`);
+		}
+		this.#chosen = channel;
+		if (channel !== this.#channel) {
+			this.#channel = channel;
+			this.#tagged = null;
+			// Only `rc` carries prereleases (and `rc` takes `latest` too).
+			if (
+				channel === "latest" &&
+				this.#available !== null &&
+				channelOf(this.#available) === "rc" &&
+				!this.#starting &&
+				this.#state === "idle"
+			) {
+				this.#available = null;
+			}
+		}
+		await this.settled();
+		await this.checkNow();
+		return this.info();
+	}
+
+	/**
 	 * The channel followed: `rc` once this machine's crb has run a
 	 * prerelease (remembered in the state dir), so an RC user stays on `rc`
 	 * after `rc` moves onto a release; else `latest`. config.json's
 	 * `updates.channel` wins over both (an install from `@rc` while `rc`
 	 * pointed at a release has never run a prerelease: `"rc"` there).
 	 */
-	async #stickyChannel(): Promise<Channel> {
-		if (this.#o.channel) return this.#o.channel;
+	async #stickyChannel(remember: boolean): Promise<Channel> {
+		if (this.#chosen) return this.#chosen;
 		const file = this.#o.channelFile ?? join(stateDir(), "update-channel");
 		if (channelOf(this.#o.build.version) === "rc") {
+			if (!remember) return "rc";
 			await mkdir(dirname(file), { recursive: true })
 				.then(() => writeFile(file, "rc\n"))
 				.catch(() => {});
@@ -372,6 +444,12 @@ export class Updater {
 			commit: this.#o.build.commit,
 			boot: BOOT_ID,
 			channel: this.#channel,
+			channelOlder:
+				this.#o.enabled &&
+				this.#tagged !== null &&
+				isNewer(this.#o.build.version, this.#tagged)
+					? this.#tagged
+					: null,
 			install: this.#o.enabled ? (this.#o.install?.pm ?? null) : null,
 			byHand: reason !== null,
 			byHandReason: reason,
@@ -606,6 +684,7 @@ export function updaterFor(opts: {
 	build: BuildInfo;
 	off: ChecksOff | null;
 	channel?: Channel;
+	saveChannel?: (channel: Channel) => Promise<void>;
 	exit: (code: number) => void;
 	port: () => number;
 	env?: NodeJS.ProcessEnv;
@@ -626,6 +705,7 @@ export function updaterFor(opts: {
 		...(off ? { off } : {}),
 		install: enabled ? detectInstall(root) : null,
 		...(opts.channel ? { channel: opts.channel } : {}),
+		...(opts.saveChannel ? { saveChannel: opts.saveChannel } : {}),
 		exit: opts.exit,
 		port: opts.port,
 		env,
