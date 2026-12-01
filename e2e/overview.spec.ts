@@ -1931,7 +1931,8 @@ test("each section label sits between two hidden flourishes, on one line", async
 			);
 		}
 		// Left, label, right; the label on one line, the right one mirrored back.
-		const [left, right] = await flourishes.all();
+		const left = flourishes.first();
+		const right = flourishes.last();
 		const text = heading.getByText(label, { exact: true });
 		const [l, t, r] = await Promise.all(
 			[left, text, right].map((x) => x.boundingBox()),
