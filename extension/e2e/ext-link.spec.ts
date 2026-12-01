@@ -240,7 +240,7 @@ test("not connected: a click opens the setup page, which connects from a pasted 
 		.getByRole("textbox", { name: "crb link" })
 		.fill("http://box.example:4747/r/01hzzzzzzzzzzzzzzzzzzzzzzz?key=k%2By");
 	await expect(setup.getByTestId("question")).toHaveText(
-		"Connect to crb at http://box.example:4747?",
+		"Connect to crb at http://box.example:4747",
 	);
 	expect((await ext.stored()).crb).toBeUndefined();
 	await setup.getByRole("button", { name: "Connect" }).click();

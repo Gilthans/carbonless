@@ -1,13 +1,14 @@
 /**
- * The question both connect pages ask, "Connect to crb at <origin>?", with
- * the origin in a chip of its own: it is what the reviewer must check
- * before Connect. The scheme and host fill separate spans (textContent
+ * The question both connect pages ask: "Connect to crb at" over the
+ * origin in a chip of its own, the thing the reviewer must check before
+ * Connect. The chip keeps the origin on one line and scrolls inside itself
+ * when it is too long (focusable, so keys scroll it too). The scheme and host fill separate spans (textContent
  * only: an origin is never markup), and `data-scheme` lets plain http read
  * differently from https (page.css).
  */
 
-/** Static markup: no whitespace between the parts, so textContent reads as one sentence. */
-export const QUESTION_HTML = `<p data-testid="question" class="question"><span class="lead">Connect to crb at </span><span class="target"><code data-testid="origin" class="origin"><span class="scheme"></span><span class="host"></span></code><span class="qmark">?</span></span></p>`;
+/** Static markup: textContent reads "Connect to crb at <origin>". */
+export const QUESTION_HTML = `<p data-testid="question" class="question"><span class="lead">Connect to crb at </span><code data-testid="origin" class="origin" tabindex="0"><span class="scheme"></span><span class="host"></span></code></p>`;
 
 /** Fills a QUESTION_HTML block under `root` with `origin`. */
 export function showOrigin(root: ParentNode, origin: string): void {

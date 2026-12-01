@@ -55,8 +55,7 @@
 	--cta-from: #6a3fe0;
 	--cta-to: #c0177a;
 	--cta-ink: #f4f1ec;
-	/* The brand glows behind the card, and the chip's tint. */
-	--glow: 32%;
+	/* The origin chip's tint and edge. */
 	--chip: color-mix(in srgb, var(--violet) 14%, var(--raised));
 	--chip-edge: color-mix(in srgb, var(--violet) 55%, var(--line-strong));
 }
@@ -75,7 +74,6 @@
 		--ok: #12784a;
 		--bad: #c2244a;
 		--warn: #8a5a00;
-		--glow: 30%;
 		--chip: color-mix(in srgb, var(--violet) 8%, #ffffff);
 		--chip-edge: color-mix(in srgb, var(--violet) 45%, #ffffff);
 	}
@@ -91,29 +89,6 @@ body {
 }
 body {
 	background-color: var(--canvas);
-	/* "The carbonless life": the mark's colours, soft, around the card. */
-	background-image:
-		radial-gradient(
-			40rem 26rem at 8% -6%,
-			color-mix(in srgb, var(--magenta) var(--glow), transparent),
-			transparent 70%
-		),
-		radial-gradient(
-			36rem 24rem at 96% 4%,
-			color-mix(in srgb, var(--violet) var(--glow), transparent),
-			transparent 70%
-		),
-		radial-gradient(
-			34rem 24rem at 90% 100%,
-			color-mix(in srgb, var(--teal) calc(var(--glow) * 0.8), transparent),
-			transparent 70%
-		),
-		radial-gradient(
-			30rem 22rem at 0% 96%,
-			color-mix(in srgb, var(--orange) calc(var(--glow) * 0.8), transparent),
-			transparent 70%
-		);
-	background-attachment: fixed;
 	color: var(--ink);
 	font-family: var(--font-sans);
 	font-size: 15px;
@@ -125,7 +100,8 @@ body {
 }
 
 .page {
-	max-width: 30rem;
+	/* Room for a long origin on one line (a tailnet name and port). */
+	max-width: 42rem;
 	margin: 0 auto;
 	padding: 12vh 16px 32px;
 }
@@ -208,6 +184,8 @@ body {
 }
 .card > * {
 	margin: 0;
+	/* A long origin's min-content never widens the card: its chip scrolls. */
+	min-width: 0;
 }
 .card [hidden] {
 	display: none;
@@ -227,49 +205,67 @@ body {
 /* The question; the origin is the thing to check, in a chip of its own. */
 .question {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.5rem 0.35rem;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 0.5rem;
 	margin: 0 0 1.25rem;
 	font-size: 1.05rem;
 	font-weight: 600;
 }
-.question .lead {
-	flex-basis: 100%;
-}
-/* The chip and its "?" stay together; a long origin wraps inside the chip. */
-.question .target {
-	display: flex;
-	align-items: center;
-	gap: 0.35rem;
+.question > * {
 	min-width: 0;
-	max-width: 100%;
 }
-.question .qmark {
-	font-size: 1.25rem;
-	font-weight: 700;
-}
+/*
+ * One line, always: a long origin scrolls inside the chip, never the page.
+ * The scrollbar is drawn (WebKit's own pseudo-elements, which keep it shown
+ * where scrollbars overlay and hide), and a soft edge shows on the side
+ * there is more to see (scroll shadows: local covers, scroll shades).
+ */
 .origin {
-	flex: 0 1 auto;
-	min-width: 0;
+	display: block;
+	max-width: 100%;
 	padding: 0.45rem 0.7rem;
 	border: 1px solid var(--chip-edge);
 	border-radius: 8px;
-	background: var(--chip);
 	font-family: var(--font-mono);
-	font-size: 1.05rem;
+	font-size: 1rem;
 	font-weight: 500;
 	line-height: 1.4;
-	overflow-wrap: anywhere;
+	white-space: nowrap;
+	overflow-x: auto;
+	overflow-y: hidden;
+	background:
+		linear-gradient(to right, var(--chip) 30%, transparent) left / 2rem 100%
+		no-repeat local,
+		linear-gradient(to left, var(--chip) 30%, transparent) right / 2rem 100%
+		no-repeat local,
+		radial-gradient(
+			farthest-side at 0 50%,
+			color-mix(in srgb, var(--violet) 70%, transparent),
+			transparent
+		)
+		left / 1rem 100% no-repeat scroll,
+		radial-gradient(
+			farthest-side at 100% 50%,
+			color-mix(in srgb, var(--violet) 70%, transparent),
+			transparent
+		)
+		right / 1rem 100% no-repeat scroll,
+		var(--chip);
 }
-@media (max-width: 420px) {
-	.card {
-		padding: 1.5rem 1.1rem 1.25rem;
-	}
-	.origin {
-		font-size: 0.9rem;
-		padding: 0.4rem 0.55rem;
-	}
+.origin::-webkit-scrollbar {
+	height: 6px;
+}
+.origin::-webkit-scrollbar-track {
+	background: transparent;
+}
+.origin::-webkit-scrollbar-thumb {
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--violet) 60%, var(--line-strong));
+}
+.origin:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
 }
 .origin .scheme {
 	color: var(--muted);

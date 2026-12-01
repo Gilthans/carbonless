@@ -14,7 +14,7 @@ describe("the origin chip", () => {
 	it("reads as one sentence, the origin in its own chip", () => {
 		showOrigin(root, "https://crb.example:4747");
 		expect(q("[data-testid=question]").textContent).toBe(
-			"Connect to crb at https://crb.example:4747?",
+			"Connect to crb at https://crb.example:4747",
 		);
 		expect(q("[data-testid=origin]").textContent).toBe(
 			"https://crb.example:4747",

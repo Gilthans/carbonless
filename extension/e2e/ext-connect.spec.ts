@@ -1,7 +1,7 @@
 /// <reference types="chrome" />
 /**
  * Connect (CAR-370): crb's Global settings opens the extension's
- * connect.html, which asks "Connect to crb at <origin>?" and saves crb's
+ * connect.html, which asks "Connect to crb at <origin>" and saves crb's
  * key on the reviewer's click. Also what a hostile page can't do with it
  * (RF5), and a key crb changed since (RF2).
  */
@@ -27,7 +27,7 @@ const reachable = (url: string) => url.replace("//0.0.0.0:", "//127.0.0.1:");
  */
 async function confirm(connect: Page, origin: string): Promise<void> {
 	await expect(connect.getByTestId("question")).toHaveText(
-		`Connect to crb at ${origin}?`,
+		`Connect to crb at ${origin}`,
 	);
 	const button = connect.getByRole("button", { name: "Connect" });
 	await connect.clock.fastForward(ARM_MS);
@@ -194,7 +194,7 @@ test.describe("a hostile page (RF5)", () => {
 		const connect = await popup;
 		// The reviewer reads the real sender, not a name the message gives.
 		await expect(connect.getByTestId("question")).toHaveText(
-			`Connect to crb at ${EVIL}?`,
+			`Connect to crb at ${EVIL}`,
 		);
 		// Past the click guard, still no click: nothing saved.
 		await connect.clock.fastForward(ARM_MS);
@@ -284,5 +284,71 @@ test.describe("a hostile page (RF5)", () => {
 			origin: "http://127.0.0.1:9",
 			key: "secret",
 		});
+	});
+});
+
+test("a long origin stays on one line: its chip scrolls, never the page, at 360px and on desktop", async ({
+	page,
+}) => {
+	// A tailnet machine's name, as long as they come (a placeholder).
+	const LONG = "https://some-long-machine-name.tailnet-1234.ts.net:4747";
+	await page.context().route(`${LONG}/**`, (route) =>
+		route.fulfill({
+			contentType: "text/html",
+			body: `<!doctype html><title>crb</title><script>
+window.addEventListener("message", (e) => {
+	if (e.data && e.data.type === "connect-ready")
+		e.source.postMessage({ ns: "crb-ext", type: "connect", key: "k" }, e.origin);
+});
+</script>`,
+		}),
+	);
+	await page.goto(`${LONG}/`);
+	const popup = page.waitForEvent("popup");
+	await page.evaluate(
+		(url) => window.open(url, "_blank"),
+		`${EXTENSION_ORIGIN}/connect.html`,
+	);
+	const connect = await popup;
+	const chip = connect.getByTestId("origin");
+	await expect(connect.getByTestId("question")).toHaveText(
+		`Connect to crb at ${LONG}`,
+	);
+	const measure = () =>
+		chip.evaluate((el) => {
+			const style = getComputedStyle(el);
+			const host = el.querySelector(".host") as HTMLElement;
+			return {
+				whiteSpace: style.whiteSpace,
+				overflowX: style.overflowX,
+				// One line box: the host's text never breaks onto a second.
+				hostLines: host.getClientRects().length,
+				scrolls: el.scrollWidth > el.clientWidth,
+				pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+			};
+		});
+
+	await connect.setViewportSize({ width: 360, height: 740 });
+	await expect.poll(measure).toEqual({
+		whiteSpace: "nowrap",
+		overflowX: "auto",
+		hostLines: 1,
+		scrolls: true,
+		pageOverflow: 0,
+	});
+	// The end of it is a scroll away, inside the chip.
+	await chip.evaluate((el) => {
+		el.scrollLeft = el.scrollWidth;
+	});
+	expect(await chip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+	// On desktop the card is wide enough: no scrolling at all.
+	await connect.setViewportSize({ width: 1280, height: 800 });
+	await expect.poll(measure).toEqual({
+		whiteSpace: "nowrap",
+		overflowX: "auto",
+		hostLines: 1,
+		scrolls: false,
+		pageOverflow: 0,
 	});
 });

@@ -162,7 +162,7 @@ describe("connect.html", () => {
 		await ask(win);
 		expect(visible("confirm")).toBe(true);
 		expect(el("question").textContent).toBe(
-			"Connect to crb at https://box.example:4747?",
+			"Connect to crb at https://box.example:4747",
 		);
 		await flush();
 		expect(fake.store).toEqual({});
@@ -175,7 +175,7 @@ describe("connect.html", () => {
 		mountConnect(root, win);
 		await ask(win, "K", "http://box.example:4747");
 		expect(el("question").textContent).toBe(
-			"Connect to crb at http://box.example:4747?",
+			"Connect to crb at http://box.example:4747",
 		);
 	});
 
@@ -212,7 +212,7 @@ describe("connect.html", () => {
 		await ask(win);
 		win.receive(connectMsg("EVIL"), "https://evil.example");
 		expect(el("question").textContent).toBe(
-			"Connect to crb at https://box.example:4747?",
+			"Connect to crb at https://box.example:4747",
 		);
 		button("connect").click();
 		await flush();
@@ -287,7 +287,7 @@ describe("connect.html", () => {
 		await ask(win, "K", origin);
 		// Through innerHTML the entities would decode to "a<b>".
 		expect(el("question").textContent).toBe(
-			"Connect to crb at https://a&lt;b&gt;.example?",
+			"Connect to crb at https://a&lt;b&gt;.example",
 		);
 	});
 });

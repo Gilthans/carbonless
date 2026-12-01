@@ -1,7 +1,7 @@
 /**
  * connect.html: crb's Global settings opens it (`window.open`, no key in
  * the URL), waits for `connect-ready`, then posts `{type:"connect", key}`.
- * The page asks "Connect to crb at <origin>?" with the sender's
+ * The page asks "Connect to crb at <origin>" with the sender's
  * `event.origin` (never a value in the message), and saves only on the
  * reviewer's click. It refuses to run in a frame (no overlaying it to trick
  * the click), listens to its opener only, and takes only the first
