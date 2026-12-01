@@ -867,3 +867,4 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
+- **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), 14px tall over the header's border. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.
