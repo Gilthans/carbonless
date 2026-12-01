@@ -22,7 +22,6 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
@@ -306,12 +305,13 @@ export function checkOutputs(root = here) {
 		...at("dist-store", hookProblems(store)),
 		...at("dist-store", fontLicenceProblems(store)),
 	);
-	const zipSize = statSync(zipPath).size;
-	if (zipSize > ZIP_MAX_BYTES)
+	// One read: the size checked is the bytes unzipped (no stat-then-read race).
+	const zip = readFileSync(zipPath);
+	if (zip.length > ZIP_MAX_BYTES)
 		problems.push(
-			`${zipName(pkg.version)} is ${zipSize} bytes, over ${ZIP_MAX_BYTES}`,
+			`${zipName(pkg.version)} is ${zip.length} bytes, over ${ZIP_MAX_BYTES}`,
 		);
-	const entries = unzip(readFileSync(zipPath));
+	const entries = unzip(zip);
 	const names = entries.map(([n]) => n).sort();
 	if (JSON.stringify(names) !== JSON.stringify(filesUnder(store)))
 		problems.push(`${zipName(pkg.version)} doesn't hold dist-store/ exactly`);
