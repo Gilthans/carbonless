@@ -19,9 +19,9 @@ export const BRAND_COLORS = [
 	"teal",
 	"violet",
 ] as const;
-export type BrandColor = (typeof BRAND_COLORS)[number];
+type BrandColor = (typeof BRAND_COLORS)[number];
 
-export type SplashShape =
+type SplashShape =
 	| { kind: "stroke"; d: string; color: BrandColor; width: number }
 	| { kind: "blob"; d: string; color: BrandColor }
 	| { kind: "drop"; cx: number; cy: number; r: number; color: BrandColor };
@@ -50,7 +50,7 @@ export function splashSeed(text: string): number {
 }
 
 /** Park–Miller: small, seedable, the same in every browser. */
-export function seededRandom(seed: number): () => number {
+function seededRandom(seed: number): () => number {
 	let s = seed;
 	return () => {
 		s = (s * 16807) % 2147483647;
@@ -59,7 +59,7 @@ export function seededRandom(seed: number): () => number {
 }
 
 /** Three brand hues from one draw: a hue and the two across the wheel from it. */
-export function splashPalette(r: () => number): BrandColor[] {
+function splashPalette(r: () => number): BrandColor[] {
 	const k = Math.floor(r() * BRAND_COLORS.length);
 	return [brand(k), brand(k + 2), brand(k + 3)];
 }
@@ -72,7 +72,7 @@ function brand(i: number, colors: readonly BrandColor[] = BRAND_COLORS) {
 const f = (n: number) => n.toFixed(1);
 
 /** A lumpy closed blob of `n` points around (cx, cy), as quadratic curves. */
-export function blobPath(
+function blobPath(
 	r: () => number,
 	cx: number,
 	cy: number,
