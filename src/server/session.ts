@@ -48,7 +48,15 @@ import type {
 	VerdictFacts,
 	VerdictRequest,
 } from "../shared/types.js";
-import { join, phase, shared, waitOn, workOf } from "./activity.js";
+import {
+	Activity,
+	join,
+	phase,
+	runIn,
+	shared,
+	waitOn,
+	workOf,
+} from "./activity.js";
 import { type AgentHost, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
@@ -87,7 +95,7 @@ import {
 	type PrRef,
 	resolvePrRef,
 } from "./gh.js";
-import { GitError, runGit } from "./git.js";
+import { GitError, inBackground, runGit } from "./git.js";
 import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
@@ -426,6 +434,8 @@ export class Session {
 	readonly #placing = new Map<string, PlacingJob>();
 	/** Placement jobs placeAgain left running (stale): close waits for them. */
 	readonly #retiredPlacing = new Set<PlacingJob>();
+	/** Converting the reviewer's old-format marks (#convertOldMarks): close waits for it. */
+	#conversion: Promise<void> = Promise.resolve();
 	/** Compacting the review's refs once its PR is over (#compact): close waits for it. */
 	#compaction: Promise<void> = Promise.resolve();
 
@@ -642,6 +652,7 @@ export class Session {
 				...[...this.#retiredPlacing].map((j) => j.settled),
 				this.#queue,
 				this.#compaction,
+				this.#conversion,
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
@@ -811,6 +822,10 @@ export class Session {
 		// Merged or closed on GitHub (never as of a cutoff): its refs are
 		// compacted in the background, after the open's own writes.
 		if (over) session.#compact();
+		// Still open: old-format marks become line marks in the background
+		// (CAR-383; compaction converts a review that is over). Never in a
+		// view of the past or a pinned head (dev modes).
+		else if (!asOf && !pinned) session.#convertOldMarks();
 		return session;
 	}
 
@@ -819,6 +834,27 @@ export class Session {
 	 * never waited for by the open: the page reads the refs as they are
 	 * either way, and a failure only leaves them as they were.
 	 */
+	/**
+	 * Converts the reviewer's old-format marks to line marks (CAR-383) off
+	 * the open's path, at low git priority, under an activity of its own:
+	 * the page reads the unconverted ref meanwhile, the same marks either
+	 * way. A failure only leaves it for the next open.
+	 */
+	#convertOldMarks(): void {
+		this.#conversion = inBackground(() =>
+			runIn(new Activity(), () =>
+				this.reviews.convertOldMarks(this.reviewId, this.viewer),
+			),
+		).then(
+			() => {},
+			(error: unknown) => {
+				console.warn(
+					`crb: old marks not converted: ${(error as Error).message}`,
+				);
+			},
+		);
+	}
+
 	#compact(): void {
 		this.#compaction = this.reviews.compact(this.reviewId, this.viewer).then(
 			(r) => {

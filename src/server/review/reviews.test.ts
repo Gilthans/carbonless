@@ -33,6 +33,7 @@ import type { Cluster, Snapshot, StateChange } from "../../shared/types.js";
 import { closeCatFiles } from "../catFile.js";
 import { buildSnapshot } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
+import { convertProgress } from "./compact.js";
 import { buildReviewView } from "./coverage.js";
 import { newEvent, parseEventLines } from "./events.js";
 import { clusterStates, foldProgress, type ProgressState } from "./fold.js";
@@ -2003,6 +2004,97 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 	}
 	const view = async () =>
 		buildReviewView(snap, await svc.getProgress(id, "dan", [snap]));
+
+	const legacyIn = (events: { type: string }[]) =>
+		events.filter((e) =>
+			[
+				"cluster-state",
+				"lines-state",
+				"carried",
+				"lines-carried",
+				"split-carried",
+			].includes(e.type),
+		);
+	const lastActed = (events: { ts: number; type: string }[]) =>
+		Math.max(...events.filter((e) => e.type !== "compacted").map((e) => e.ts));
+
+	it("on open (CAR-383): converts an open review's old marks, every view and the last action the same; a second open writes nothing", async () => {
+		await oldReview();
+		const before = await view();
+		const acted = lastActed(await store.readEvents(progressRef()));
+		expect(await svc.convertOldMarks(id, "dan")).toBe(true);
+		const events = await store.readEvents(progressRef());
+		expect(legacyIn(events)).toEqual([]);
+		expect(events.some((e) => e.type === "line-marks")).toBe(true);
+		expect(await view()).toEqual(before);
+		expect(lastActed(events)).toBe(acted);
+		const tip = await store.tip(progressRef());
+		expect(await svc.convertOldMarks(id, "dan")).toBe(false);
+		expect(await store.tip(progressRef())).toBe(tip);
+	});
+
+	it("on open: a mark written while converting is kept (converted again on the new tip)", async () => {
+		await oldReview();
+		let raced = false;
+		const done = await convertProgress(store, id, "dan", {
+			beforeSwap: async () => {
+				if (raced) return;
+				raced = true;
+				await svc.recordStates(id, "dan", snap, [
+					{ key: k2, state: "reviewed" },
+				]);
+			},
+		});
+		expect(raced).toBe(true);
+		expect(done).not.toBeNull();
+		const events = await store.readEvents(progressRef());
+		expect(legacyIn(events)).toEqual([]);
+		const shown = (await view()).files.flatMap((f) => f.clusters);
+		expect(shown.find((c) => c.key === k2)?.state).toBe("reviewed");
+		expect(shown.find((c) => c.key === k1)?.state).toBe("reviewed");
+	});
+
+	it("on open: a snapshot that can't be built writes nothing (tried on the next open)", async () => {
+		await oldReview();
+		const tip = await store.tip(progressRef());
+		const failing = new ReviewService(store, async () => {
+			throw new Error("commits not fetched");
+		});
+		expect(await failing.convertOldMarks(id, "dan")).toBe(false);
+		expect(await store.tip(progressRef())).toBe(tip);
+		// The next open, with its snapshots, converts.
+		expect(await svc.convertOldMarks(id, "dan")).toBe(true);
+	});
+
+	it("on open: a conversion that can't fold the same is recorded, and not tried again until an old mark lands on top", async () => {
+		await oldReview();
+		// A snapshot of another revision: the conversion can't hold.
+		const wrong = new ReviewService(store, async () => otherSnap);
+		expect(await wrong.convertOldMarks(id, "dan")).toBe(true);
+		let events = await store.readEvents(progressRef());
+		expect(legacyIn(events).length).toBeGreaterThan(0);
+		expect(events.find((e) => e.type === "compacted")?.details).toEqual({
+			unconverted: true,
+		});
+		const tip = await store.tip(progressRef());
+		expect(await svc.convertOldMarks(id, "dan")).toBe(false);
+		expect(await store.tip(progressRef())).toBe(tip);
+		// An older crb writes an old mark on top: the next open tries again.
+		await store.appendEvent(
+			progressRef(),
+			"crb: old mark",
+			newEvent("cluster-state", "dan", {
+				patchset: snap.revision,
+				cluster: k2,
+				path: "x",
+				state: "reviewed",
+			}),
+			"dan",
+		);
+		expect(await svc.convertOldMarks(id, "dan")).toBe(true);
+		events = await store.readEvents(progressRef());
+		expect(legacyIn(events)).toEqual([]);
+	});
 
 	it("rewrites the progress ref with no old mark left; every view the same", async () => {
 		await oldReview();

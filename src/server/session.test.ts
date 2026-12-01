@@ -269,6 +269,55 @@ describe("Session", () => {
 		).toBe("");
 	});
 
+	it("converts an open review's old marks after the open, in the background; the view the same (CAR-383)", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		const snap = s.snapshot();
+		const key = firstKey(s);
+		const path =
+			snap.files.find((f) => f.clusters.some((c) => c.key === key))?.path ?? "";
+		await oldClusterState(s.id, snap, path, key);
+		await s.close();
+		const progress = `refs/crb/reviews/${s.id}/reviewers/octo-cat/progress`;
+		const store = new RefStore(clonePath("acme", "widget"));
+		expect(
+			(await store.readEvents(progress)).some(
+				(e) => e.type === "cluster-state",
+			),
+		).toBe(true);
+		const again = await Session.open(pr.arg, process.cwd());
+		const before = await again.review();
+		// close() waits for the conversion under way.
+		await again.close();
+		const events = await store.readEvents(progress);
+		expect(events.some((e) => e.type === "cluster-state")).toBe(false);
+		expect(events.some((e) => e.type === "line-marks")).toBe(true);
+		const third = await Session.open(pr.arg, process.cwd());
+		expect(await third.review()).toEqual(before);
+		expect(
+			before.files.flatMap((f) => f.clusters).find((c) => c.key === key)?.state,
+		).toBe("reviewed");
+	});
+
+	it("the open never waits for the conversion of old marks (CAR-383)", async () => {
+		let release: () => void = () => {};
+		const held = new Promise<boolean>((go) => {
+			release = () => go(false);
+		});
+		const convert = vi
+			.spyOn(ReviewService.prototype, "convertOldMarks")
+			.mockReturnValue(held);
+		try {
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(convert).toHaveBeenCalledTimes(1);
+			await s.review();
+			release();
+			await s.close();
+		} finally {
+			release();
+			convert.mockRestore();
+		}
+	});
+
 	it("opens a started review even once the PR is merged", async () => {
 		const s = await Session.open(pr.arg, process.cwd());
 		const reviewed = pr.head();

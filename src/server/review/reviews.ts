@@ -14,7 +14,11 @@ import { readBlob, readRef } from "../catFile.js";
 import { clonePathIn } from "../clone.js";
 import { buildSnapshot } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
-import { type CompactResult, compactReview } from "./compact.js";
+import {
+	type CompactResult,
+	compactReview,
+	convertProgress,
+} from "./compact.js";
 import {
 	type CarriedEvent,
 	type CrbEvent,
@@ -425,6 +429,21 @@ export class ReviewService {
 	 */
 	compact(reviewId: string, actor: string): Promise<CompactResult> {
 		return compactReview(this.store, reviewId, actor);
+	}
+
+	/**
+	 * Rewrites the reviewer's progress ref from old-format marks to line
+	 * marks, when it holds any and the result folds the same (CAR-383,
+	 * compact.ts convertProgress), with this service's snapshots. True
+	 * when the ref was rewritten (converted, or a mismatch recorded).
+	 */
+	async convertOldMarks(reviewId: string, slug: string): Promise<boolean> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		const done = await convertProgress(this.store, reviewId, slug, {
+			snapshots: (record) => this.#source(record, reviewId, slug),
+		});
+		return done !== null;
 	}
 
 	/**
