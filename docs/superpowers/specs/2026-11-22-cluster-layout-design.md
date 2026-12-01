@@ -260,7 +260,9 @@ stays a line to review.
 **Writing a run's cuts.** The first edit that cuts inside a run stores that
 run's whole set of cuts as shown at that moment (its default whitespace
 cuts included), so from then on the run is the reviewer's, whatever the
-default does later.
+default does later. A cut on a run's first row marks the run as the
+reviewer's without adding a boundary (the gap above it is decided by its
+join), so a run merged back into one cluster stays one (planning, 2026-12-01).
 
 **Default layout.** A file with no stored layout shows today's clusters
 (hunks cut at whitespace runs) and follows whatever the current algorithm
@@ -347,6 +349,11 @@ grows with edits, not with PR size.
 
 ## Server
 
+- Shape (planning, 2026-12-01): `FileView.clusters` stay the snapshot's
+  hunk pieces and the stored layout rides alongside as `FileView.layout`;
+  one shared function turns them into layout clusters on server and page.
+  A layout cluster's box sends one change per underlying piece through the
+  existing states API. The only new endpoint is the layout write.
 - The snapshot stays as today. A new pure module (`src/shared/layout.ts`)
   takes a file's changed rows in display order and a layout, drops invalid
   entries, and returns the clusters, each with its rows. Shared, so server
