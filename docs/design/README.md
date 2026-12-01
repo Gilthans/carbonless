@@ -827,3 +827,11 @@ earlier events" (the Load more button's style) sits above the rail.
 - **What's new, owner QA.** The toast's "Update available vX" is one
   button opening What's new; Global settings' Show more lists older
   versions 5 at a time, each with its own Show more.
+
+## Flair
+
+- **Filigree (CAR-390).** Overview's section labels (What it does, Who's on
+  it, Is it ready, Timeline, and their loading frames) sit between two
+  mirrored flourishes (`FiligreeLabel`, `src/web/brand/Filigree.tsx`):
+  swirls, petals and dots from `label` to `magenta`. Hidden from assistive
+  tech; they shrink on a phone so the label never wraps.
