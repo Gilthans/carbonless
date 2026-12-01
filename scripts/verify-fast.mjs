@@ -73,6 +73,12 @@ const E2E_MAP = [
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
 		["agent-skills"],
 	],
+	// Preset gallery cases (CAR-334): the command, its pure core, the cases,
+	// and the e2e helper building them against the fake gh.
+	[
+		/^scripts\/gallery(\/|-case\.ts$)|^e2e\/preset-case\.(spec\.)?ts$/,
+		["preset-case"],
+	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// Selecting text in the Rendered view (CAR-356).
