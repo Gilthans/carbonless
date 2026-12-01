@@ -144,7 +144,7 @@ export function OpeningPage() {
 				{why !== null ? (
 					<NotFound reason={why} />
 				) : error ? (
-					<ErrorMessage error={error} />
+					<ErrorMessage error={error} onCanvas />
 				) : (
 					<>
 						<div

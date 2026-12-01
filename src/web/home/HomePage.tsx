@@ -135,7 +135,7 @@ function RepoChip(props: {
 		state === "loading",
 	);
 	// Pressed: accent; a failure keeps its red, on the pressed fill.
-	const tone = `${failed ? "border-bad/50 text-bad" : pressed ? "border-accent text-ink" : "border-edge text-ink-soft"} ${pressed ? "bg-[color-mix(in_srgb,var(--color-accent)_15%,var(--color-canvas))]" : "bg-raised"}`;
+	const tone = `${failed ? "border-bad/50 text-bad" : pressed ? "border-accent text-ink" : "border-edge text-ink-soft"} ${pressed ? "canvas-tint-accent/15" : "bg-raised"}`;
 	return (
 		<span className="inline-flex max-w-full items-center">
 			<span
@@ -421,7 +421,7 @@ export function HomePage(
 				</div>
 			</header>
 			<main className="mx-auto max-w-6xl space-y-5 px-3 py-4 sm:px-6">
-				{home.isError && <ErrorMessage error={home.error} />}
+				{home.isError && <ErrorMessage error={home.error} onCanvas />}
 				{home.isPending &&
 					sections.map((s) => (
 						<Section key={s.id} section={s} viewer="" loading />

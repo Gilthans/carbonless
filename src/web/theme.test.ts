@@ -1251,8 +1251,21 @@ describe("canvas pattern (CAR-400)", () => {
 		);
 	});
 
+	it("canvas-tint is the tone at 10% over canvas: the colour the notices' contrast test checks", () => {
+		const rule =
+			css.match(/@utility canvas-tint-\* \{([\s\S]*?)\n\}/)?.[1] ?? "";
+		const flat = rule.replace(/\s+/g, " ");
+		expect(flat).toContain(
+			"color-mix( in srgb, --value(--color-*) 10%, var(--color-canvas) )",
+		);
+		// The modifier's strength (canvas-tint-accent/15) over canvas too.
+		expect(flat).toContain(
+			"color-mix( in srgb, --value(--color-*) calc(--modifier(integer) * 1%), var(--color-canvas) )",
+		);
+	});
+
 	it("scrolls with the page (no fixed attachment, which repaints on scroll)", () => {
 		expect(body).not.toMatch(/background-attachment/);
-		expect(body).toMatch(/background-size: 40px 40px;/);
+		expect(body).toMatch(/background-size:\s*100% 100%,\s*40px 40px;/);
 	});
 });

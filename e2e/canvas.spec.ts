@@ -65,8 +65,8 @@ async function expectPattern(page: Page) {
 		};
 	});
 	expect(body.image).toContain("data:image/svg+xml");
-	// The dimming layer and the tile, both 40px.
-	expect(body.size).toBe("40px 40px, 40px 40px");
+	// The dimming layer over the whole body, then the 40px tile.
+	expect(body.size).toBe("100% 100%, 40px 40px");
 	// A phone's canvas dims the tile; a wide screen shows it as drawn.
 	const narrow = (page.viewportSize()?.width ?? 1280) < 640;
 	if (narrow) expect(body.dim).not.toBe("transparent");
@@ -79,14 +79,23 @@ async function expectPattern(page: Page) {
 /**
  * Visible text, controls and code with no opaque background anywhere
  * between them and the body: the pattern would sit right under them. A
- * gradient (the call-to-action buttons) is a backing too.
+ * gradient (the call-to-action buttons) is a backing too. A backing under
+ * `opacity` (its own or an ancestor's, a disabled button's) lets the
+ * pattern through, so it counts only when the whole chain is opaque.
  */
 const unbacked = (page: Page) =>
 	page.evaluate(() => {
+		const solid = (el: Element) => {
+			for (let e: Element | null = el; e; e = e.parentElement)
+				if (Number(getComputedStyle(e).opacity) < 0.99) return false;
+			return true;
+		};
 		const backed = (el: Element) => {
 			const s = getComputedStyle(el);
-			if (s.backgroundImage.includes("gradient")) return true;
-			return window.__alpha(s.backgroundColor) >= 0.99;
+			const painted =
+				s.backgroundImage.includes("gradient") ||
+				window.__alpha(s.backgroundColor) >= 0.99;
+			return painted && solid(el);
 		};
 		const out: string[] = [];
 		for (const el of document.body.querySelectorAll("*")) {
@@ -183,4 +192,55 @@ test("Final Verdict and an unknown page keep their text off the pattern", async 
 	await page.goto(reviewPage(s.url, "no-such-page"));
 	await expect(page.getByTestId("not-found")).toBeVisible();
 	expect(await unbacked(page)).toEqual([]);
+});
+
+test.describe("Home", () => {
+	// Its own crb serve: Home reads and may write config views.
+	test.use({ crbServer: "own" });
+
+	test("Home's title, section headings, hints and none keep their text off the pattern", async ({
+		page,
+		pr,
+		startCrb,
+	}) => {
+		await installAlpha(page);
+		await pr(fixture);
+		const s = await startCrb();
+		await page.goto(new URL("/", s.url).href);
+		await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+		// Every section answered: a count, never a spinner.
+		await expect(page.getByRole("img", { name: "Loading" })).toHaveCount(0);
+		await expect(page.getByTestId("section-none").first()).toBeVisible();
+		await expectPattern(page);
+		expect(await unbacked(page)).toEqual([]);
+	});
+});
+
+test("the opening page's Opening… keeps its text off the pattern", async ({
+	page,
+	pr,
+	startCrb,
+	ownerRepo,
+	prNumber,
+}) => {
+	await installAlpha(page);
+	await pr(fixture);
+	const s = await startCrb();
+	// The open's answer held until the audit is done.
+	let answer = () => {};
+	const held = new Promise<void>((done) => {
+		answer = done;
+	});
+	await page.route("**/api/reviews", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto(new URL(`/pr/${ownerRepo}/${prNumber}`, s.url).href);
+	await expect(
+		page.getByRole("main").getByRole("status", { name: "Opening the PR" }),
+	).toBeVisible();
+	await expectPattern(page);
+	expect(await unbacked(page)).toEqual([]);
+	answer();
+	await expect(page).toHaveURL(/\/r\//);
 });

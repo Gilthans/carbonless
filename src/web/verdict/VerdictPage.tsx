@@ -438,8 +438,8 @@ export function VerdictPage() {
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>
-			{overview.isError && <ErrorMessage error={overview.error} />}
-			{facts.isError && <ErrorMessage error={facts.error} />}
+			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
+			{facts.isError && <ErrorMessage error={facts.error} onCanvas />}
 			{(facts.isPending || overview.isPending) && !facts.isError && (
 				<div
 					data-testid="verdict-loading"

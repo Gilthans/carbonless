@@ -1811,7 +1811,9 @@ export function FilesPage() {
 									{(review.isPending || (served && !servedRaw)) && (
 										<FilesSkeleton />
 									)}
-									{review.isError && <ErrorMessage error={review.error} />}
+									{review.isError && (
+										<ErrorMessage error={review.error} onCanvas />
+									)}
 									{data && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
