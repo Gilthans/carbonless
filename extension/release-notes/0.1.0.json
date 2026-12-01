@@ -5,7 +5,7 @@
 		{
 			"id": "CAR-370",
 			"kind": "new",
-			"prs": [],
+			"prs": [325],
 			"text": "Open the GitHub PR you're on in crb."
 		}
 	],

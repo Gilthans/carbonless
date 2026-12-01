@@ -4,4 +4,4 @@
 
 ### New
 
-- Open the GitHub PR you're on in crb. (CAR-370)
+- Open the GitHub PR you're on in crb. (CAR-370, #325)
