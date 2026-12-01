@@ -140,8 +140,7 @@ test("the page meter is a row of flags that follows the counts", async ({
 	await expect
 		.poll(async () => new Set(await meterFlags(page)))
 		.toEqual(new Set(["todo"]));
-	const flags = await meterFlags(page);
-	expect(flags.length).toBeGreaterThanOrEqual(3);
+	expect((await meterFlags(page)).length).toBeGreaterThanOrEqual(3);
 	// The flags fit the meter's box (no page overflow, even on a phone).
 	const box = await meter.boundingBox();
 	const last = await meter.locator("[data-flag]").last().boundingBox();
@@ -157,23 +156,28 @@ test("the page meter is a row of flags that follows the counts", async ({
 		.click();
 	await expect(bar).toHaveAttribute("aria-valuenow", "25");
 	// A quarter, rounded to nearest (a half down), at least one green; the
-	// rest to do.
-	const n = flags.length;
-	const green = Math.max(1, Math.ceil(n / 4 - 0.5));
+	// rest to do. The count follows the meter's width, so the expected row
+	// is worked out from each read.
 	await expect
-		.poll(() => meterFlags(page))
-		.toEqual([
-			...Array(green).fill("reviewed"),
-			...Array(n - green).fill("todo"),
-		]);
+		.poll(async () => {
+			const f = await meterFlags(page);
+			const green = Math.max(1, Math.ceil(f.length / 4 - 0.5));
+			return (
+				f.length >= 3 &&
+				f.every((kind, i) => kind === (i < green ? "reviewed" : "todo"))
+			);
+		})
+		.toBe(true);
 
 	// Crossing off the rest of the file: its cluster is a hatched flag at the end.
 	await fileAction(section, "Cross off file");
 	await expect(bar).toContainText("1 / 3 clusters reviewed");
-	const after = await meterFlags(page);
-	expect(after[0]).toBe("reviewed");
-	expect(after).toContain("todo");
-	expect(after.at(-1)).toBe("crossed-off");
+	await expect
+		.poll(async () => {
+			const f = await meterFlags(page);
+			return [f[0], f.includes("todo"), f.at(-1)];
+		})
+		.toEqual(["reviewed", true, "crossed-off"]);
 });
 
 test("cross off a file without a reason", async ({ page, pr, startCrb }) => {

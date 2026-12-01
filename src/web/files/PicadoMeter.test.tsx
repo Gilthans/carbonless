@@ -5,6 +5,7 @@ import { meterWidths } from "./meterWidths";
 import {
 	type FlagKind,
 	flagCount,
+	flagScale,
 	PicadoMeter,
 	picadoFlags,
 } from "./PicadoMeter";
@@ -127,6 +128,20 @@ describe("flagCount", () => {
 		expect(flagCount(10)).toBe(3);
 		// Not laid out yet: a default.
 		expect(flagCount(0)).toBe(24);
+	});
+});
+
+describe("flagScale", () => {
+	it("draws whole flags while they fit, narrower ones in a cramped meter", () => {
+		// A normal pitch (13px flag + 3px gap) and wider: whole.
+		expect(flagScale(16)).toBe(1);
+		expect(flagScale(40)).toBe(1);
+		// A 32px meter holds its 3 flags at 10.7px each: they shrink to
+		// leave a gap and never overlap (flag width < pitch).
+		const pitch = 32 / 3;
+		expect(flagScale(pitch) * 13).toBeLessThan(pitch);
+		expect(flagScale(pitch)).toBeGreaterThan(0);
+		expect(flagScale(0.5)).toBe(0);
 	});
 });
 

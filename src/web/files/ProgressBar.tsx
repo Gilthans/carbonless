@@ -188,12 +188,19 @@ export function ProgressBar(props: {
 						aria-label="Review progress"
 						aria-busy="true"
 						aria-valuetext="Counting the comparison"
-						className="flex min-w-0 flex-1 basis-0 items-center gap-x-3"
+						// Laid out as the counted bar is (the % line, the meter's 20px
+						// slot under it on a phone), so nothing moves when counts land.
+						className="flex min-w-0 flex-1 basis-0 flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap"
 					>
-						<span className="flex w-11 shrink-0 justify-end">
+						<span className="flex h-6 w-11 shrink-0 items-center justify-end">
 							<Spinner label="Counting the comparison" size={14} />
 						</span>
-						<SkeletonBar className="h-2.5 min-w-8 flex-1" />
+						<div
+							data-testid="meter-skeleton"
+							className="order-last flex h-5 w-full items-center sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
+						>
+							<SkeletonBar className="h-2.5 w-full" />
+						</div>
 						{toRead !== null && (
 							<span
 								data-testid="to-read"
@@ -257,7 +264,7 @@ export function ProgressBar(props: {
 						<PicadoMeter
 							counts={counts}
 							incomplete={left > 0}
-							className="order-last w-full sm:order-none sm:w-auto sm:min-w-8 sm:flex-1"
+							className="order-last w-full sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
 						/>
 						<span className="min-w-0 text-sm text-muted tabular-nums">
 							{empty ? (

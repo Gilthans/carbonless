@@ -839,7 +839,8 @@ earlier events" (the Load more button's style) sits above the rail.
   changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
   on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
   flag is a slice of the bar: green reviewed, grey to do, violet hatch
-  crossed off; brand colours only on the string. Green rounds down but a
-  nonzero share is at least one flag, and one flag stays to do while
-  anything is left. Flag count follows the width. Per-file and tree
-  meters stay plain bars.
+  crossed off; brand colours only on the string. Green rounds to nearest
+  (a half down), and a nonzero share is at least one flag; one flag stays
+  to do while anything is left. Flag count follows the width (flags narrow
+  in a cramped meter). The loading skeleton keeps the meter's 20px slot.
+  Per-file and tree meters stay plain bars.

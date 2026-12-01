@@ -14,6 +14,15 @@ const MIN_FLAGS = 3;
 /** Before the meter has been measured (or where nothing lays out). */
 const DEFAULT_FLAGS = 24;
 
+/**
+ * How wide a flag is drawn, as a share of `FLAG_W`, at `pitch` px per flag:
+ * whole while it fits with a gap, narrower in a cramped meter (fewer than
+ * `MIN_FLAGS` would fit) so flags never overlap or leave the meter.
+ */
+export function flagScale(pitch: number): number {
+	return Math.min(1, Math.max(0, pitch - 1) / FLAG_W);
+}
+
 /** How many flags fit in `width` px. */
 export function flagCount(width: number): number {
 	if (!(width > 0)) return DEFAULT_FLAGS;
@@ -118,16 +127,17 @@ export function PicadoMeter({
 	const flags = picadoFlags(meterWidths(counts, incomplete), n, open);
 	const span = width > 0 ? width : n * (FLAG_W + FLAG_GAP) - FLAG_GAP;
 	const pitch = span / n;
+	const scale = flagScale(pitch);
 	const brand = ["magenta", "orange", "yellow", "teal", "violet"];
 	return (
 		<span
 			ref={ref}
 			aria-hidden
 			data-part="picado"
-			className={`pointer-events-none relative block h-5 ${className}`}
+			className={`pointer-events-none relative block h-5 overflow-hidden ${className}`}
 		>
 			<svg
-				className="absolute inset-0 overflow-visible"
+				className="absolute inset-0 overflow-hidden"
 				width="100%"
 				height={H}
 				viewBox={`0 0 ${span} ${H}`}
@@ -171,16 +181,17 @@ export function PicadoMeter({
 					fill="none"
 				/>
 				{flags.map((kind, i) => {
-					const x = i * pitch + (pitch - FLAG_W) / 2;
+					const x = i * pitch + (pitch - FLAG_W * scale) / 2;
 					return (
 						<g
 							// Flags are positional: index is their identity.
 							// biome-ignore lint/suspicious/noArrayIndexKey: see above.
 							key={i}
 							data-flag={kind}
+							transform={`translate(${x} 0) scale(${scale} 1)`}
 						>
 							<path
-								d={flagPath(x)}
+								d={flagPath(0)}
 								style={{
 									fill:
 										kind === "crossed-off" ? `url(#${id}-hatch)` : FILL[kind],
@@ -190,19 +201,19 @@ export function PicadoMeter({
 							/>
 							{/* The cuts: a diamond and two holes, in the page's colour. */}
 							<path
-								d={`M${x + FLAG_W / 2} 7.5l2 2.5-2 2.5-2-2.5z`}
+								d={`M${FLAG_W / 2} 7.5l2 2.5-2 2.5-2-2.5z`}
 								style={{ fill: "var(--color-canvas)" }}
 								opacity=".85"
 							/>
 							<circle
-								cx={x + 3.2}
+								cx={3.2}
 								cy="6"
 								r=".9"
 								style={{ fill: "var(--color-canvas)" }}
 								opacity=".8"
 							/>
 							<circle
-								cx={x + FLAG_W - 3.2}
+								cx={FLAG_W - 3.2}
 								cy="6"
 								r=".9"
 								style={{ fill: "var(--color-canvas)" }}
