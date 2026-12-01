@@ -123,7 +123,7 @@ export function Section(props: {
 	const compact = id === "turn" && loading && rows.length === 0;
 	return (
 		<section aria-labelledby={headingId} data-section={id}>
-			<div className="flex items-baseline gap-2 px-1 pb-1.5">
+			<div className="flex w-fit items-baseline gap-2 rounded-md bg-canvas px-1 pb-1.5">
 				<h2
 					id={headingId}
 					className="flex items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
@@ -168,7 +168,7 @@ export function Section(props: {
 			{rows.length === 0 && !loading && !missing && !waiting && (
 				<p
 					data-testid="section-none"
-					className="px-1 text-xs text-faint italic"
+					className="w-fit rounded-md bg-canvas px-1 text-xs text-faint italic"
 				>
 					none
 				</p>

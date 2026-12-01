@@ -335,7 +335,7 @@ const E2E_MAP = [
 	[/^src\/server\/mcp\//, ["agent", "agent-join", "agent-reads"]],
 	[
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
-		["design", "mobile"],
+		["design", "mobile", "canvas"],
 	],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
 	[/^src\/server\/access\.ts$|^src\/web\/accessKey\.ts$/, ["cli", "keepalive"]],

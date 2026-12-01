@@ -103,7 +103,7 @@ export function OpeningPage() {
 			? error.message
 			: null);
 	return (
-		<div className="min-h-screen bg-canvas font-sans text-ink">
+		<div className="min-h-screen font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto max-w-5xl px-4 pt-3 pb-3 sm:px-6 sm:pt-4">
 					<div
@@ -147,7 +147,11 @@ export function OpeningPage() {
 					<ErrorMessage error={error} />
 				) : (
 					<>
-						<div data-testid="opening-busy" aria-busy={waiting}>
+						<div
+							data-testid="opening-busy"
+							aria-busy={waiting}
+							className="-mx-1 w-fit rounded-md bg-canvas px-1"
+						>
 							<Spinner label="Opening the PR" className="text-sm">
 								Opening…
 							</Spinner>
@@ -162,7 +166,7 @@ export function OpeningPage() {
 						<p
 							aria-live="polite"
 							data-testid="first-clone"
-							className="mt-2 text-sm break-words text-muted"
+							className="-mx-1 mt-2 w-fit rounded-md bg-canvas px-1 text-sm break-words text-muted"
 						>
 							{cloning ? (
 								firstCloneMessage(`${owner}/${repo}`)

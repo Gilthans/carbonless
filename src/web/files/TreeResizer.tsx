@@ -32,7 +32,7 @@ export function TreeColumn(props: { tree: ReactNode }) {
 		>
 			<aside
 				style={{ width: treeWidth.width }}
-				className="overflow-y-auto rounded-md border border-line px-1 pb-1 [--tree-bg:var(--color-canvas)]"
+				className="overflow-y-auto rounded-md border border-line bg-surface px-1 pb-1 [--tree-bg:var(--color-surface)]"
 			>
 				{props.tree}
 			</aside>

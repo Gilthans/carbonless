@@ -135,7 +135,7 @@ function RepoChip(props: {
 		state === "loading",
 	);
 	// Pressed: accent; a failure keeps its red, on the pressed fill.
-	const tone = `${failed ? "border-bad/50 text-bad" : pressed ? "border-accent text-ink" : "border-edge text-ink-soft"} ${pressed ? "bg-accent/15" : "bg-raised"}`;
+	const tone = `${failed ? "border-bad/50 text-bad" : pressed ? "border-accent text-ink" : "border-edge text-ink-soft"} ${pressed ? "bg-[color-mix(in_srgb,var(--color-accent)_15%,var(--color-canvas))]" : "bg-raised"}`;
 	return (
 		<span className="inline-flex max-w-full items-center">
 			<span
@@ -366,7 +366,7 @@ export function HomePage(
 	}, []);
 
 	return (
-		<div className="min-h-screen bg-canvas font-sans text-ink">
+		<div className="min-h-screen font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:flex-nowrap sm:px-6">
 					<Tooltip content="Home" describe={false}>
@@ -431,7 +431,7 @@ export function HomePage(
 						{data.configProblems.length > 0 && (
 							<ul
 								role="alert"
-								className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn"
+								className="rounded-md border border-warn/40 canvas-tint-warn px-3 py-2 text-sm text-warn"
 							>
 								{data.configProblems.map((p) => (
 									<li key={p}>{p}</li>
@@ -439,7 +439,7 @@ export function HomePage(
 							</ul>
 						)}
 						<div className="flex flex-wrap items-center gap-2">
-							<h1 className="font-display text-base font-bold">
+							<h1 className="-mx-1 rounded-md bg-canvas px-1 font-display text-base font-bold">
 								{data.view.name}
 							</h1>
 							{/* Its place is kept, spinning or not: showing it moves

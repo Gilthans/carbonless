@@ -1173,7 +1173,7 @@ export function PatchsetGraph(props: {
 			role="group"
 			aria-label="Patch sets"
 			data-testid="psrail"
-			className="flex items-start overflow-x-auto px-2 pt-3 pb-1 sm:px-4"
+			className="flex items-start overflow-x-auto bg-canvas px-2 pt-3 pb-1 sm:px-4"
 		>
 			{dots.map((dot, i) => (
 				<div key={dot.id} className="contents">

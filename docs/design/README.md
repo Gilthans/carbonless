@@ -835,3 +835,13 @@ earlier events" (the Load more button's style) sits above the rail.
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
   the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
   is shared for other flair; it is always `aria-hidden`.
+- **Canvas pattern (CAR-400).** The body carries a 40px tile of two tiny
+  skulls (`ink-soft`, `canvas` eyes) and single dots (yellow, teal, magenta,
+  violet) on a 20px grid, at 12% (a third dimmer under 640px), scrolling with
+  the page. Page roots are transparent; everything that holds text or code
+  paints a solid background over it: cards, panels, sticky bars, the file
+  tree (`surface`), drawers, menus, tooltips. Text that sits right on the
+  canvas (Home's section headings, the patch-set rail, the footer, not-found
+  and opening text) gets a plain `bg-canvas` backing; a tone notice there uses
+  `canvas-tint-<tone>` (the tone at 10% over canvas, opaque) instead of
+  `bg-<tone>/10`. `e2e/canvas.spec.ts` fails on visible text with no backing.

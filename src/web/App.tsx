@@ -469,7 +469,7 @@ export function App() {
 				<div
 					data-testid="app-root"
 					style={drawerPush ? { paddingRight: DRAWER_WIDTH } : undefined}
-					className="min-h-screen bg-canvas font-sans text-ink"
+					className="min-h-screen font-sans text-ink"
 				>
 					{/*
 					 * The top of the page, pinned: the Withdrawn banner, a session's join request, then
@@ -796,14 +796,17 @@ export function App() {
 						{/* Only what isn't a kept page: not found. */}
 						<Outlet />
 					</main>
-					{/* Bottom padding keeps it clear of the floating Files button. */}
+					{/* Bottom padding keeps it clear of the floating Files button;
+					 * a plain canvas pill keeps the line off the canvas pattern. */}
 					<footer
 						data-testid="app-footer"
-						className="mx-auto flex max-w-5xl items-center justify-center gap-1.5 px-4 pt-2 pb-24 text-xs text-muted sm:pb-10"
+						className="mx-auto flex max-w-5xl items-center justify-center px-4 pt-2 pb-24 text-xs text-muted sm:pb-10"
 					>
-						<span>Diff by</span>
-						<Mark className="h-4 w-4" />
-						<Wordmark className="text-sm" />
+						<span className="flex items-center gap-1.5 rounded-full bg-canvas px-3 py-1">
+							<span>Diff by</span>
+							<Mark className="h-4 w-4" />
+							<Wordmark className="text-sm" />
+						</span>
 					</footer>
 					<SyncNotices />
 					{pr && <JoinToast />}
