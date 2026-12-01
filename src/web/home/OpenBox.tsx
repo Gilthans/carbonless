@@ -3,7 +3,6 @@ import {
 	GitPullRequestClosedIcon,
 	RepoIcon,
 	SearchIcon,
-	SyncIcon,
 } from "@primer/octicons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
@@ -16,6 +15,7 @@ import {
 } from "react";
 import type { SearchResult } from "../../shared/home";
 import { RelativeTime } from "../RelativeTime";
+import { SpinnerIcon } from "../Spinner";
 import { useShortcut, useShortcutHelp } from "../shortcuts";
 import { goTo, prPath, searchQuery } from "./homeApi";
 import { parseOpenInput } from "./openInput";
@@ -311,11 +311,7 @@ export function OpenBox(props: { className?: string }) {
 					>
 						{pending && (
 							<>
-								<SyncIcon
-									size={12}
-									aria-hidden
-									className="animate-spin motion-reduce:animate-none"
-								/>
+								<SpinnerIcon size={12} />
 								<span className="sr-only">
 									{reposPending ? "Loading your repos" : "Searching GitHub"}
 								</span>

@@ -530,14 +530,7 @@ function VersionSection() {
 							aria-busy={check.isPending || undefined}
 							className={`${BUTTON} ml-auto`}
 						>
-							<SyncIcon
-								aria-hidden
-								className={
-									check.isPending
-										? "animate-spin motion-reduce:animate-none"
-										: ""
-								}
-							/>
+							{check.isPending ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 							Check for updates
 						</button>
 					</Row>

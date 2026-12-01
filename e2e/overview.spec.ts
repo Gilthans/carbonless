@@ -950,6 +950,71 @@ test("the page never waits for the threads: lists, then cards, fill in as they c
 	});
 });
 
+test("loading shows the branded ring and the paint sweep, hidden from assistive tech, still under reduced motion (CAR-406)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		threads: [
+			reviewThread({ path: "src/f.ts", line: 1 }, [
+				threadComment({
+					login: "rev1",
+					text: "Point",
+					diffHunk: "@@ -0,0 +1 @@\n+x",
+				}),
+			]),
+		],
+	});
+	p.editScenario((s) => {
+		s.hold = ["threads"];
+	});
+	const s = await startCrb();
+	const animations = (sel: string) =>
+		page.evaluate(
+			(sel) =>
+				[...document.querySelectorAll(sel)].map(
+					(el) => getComputedStyle(el).animationName,
+				),
+			sel,
+		);
+	await page.goto(s.url);
+	const spinner = page.getByRole("status", { name: "Loading threads" });
+	await expect(spinner).toBeVisible();
+	const ring = spinner.locator("svg[data-spinner]");
+	await expect(ring).toHaveAttribute("aria-hidden", "true");
+	// 16px: the ring and its three drops of paint.
+	await expect(ring.locator("[data-spinner-drops] circle")).toHaveCount(3);
+	const skeleton = page
+		.getByTestId("threads-loading")
+		.first()
+		.locator(".skeleton-sweep");
+	await expect(skeleton.first()).toBeVisible();
+	await expect(skeleton.first()).toHaveAttribute("aria-hidden", "true");
+	expect(new Set(await animations("svg[data-spinner]"))).toEqual(
+		new Set(["spin"]),
+	);
+	expect(new Set(await animations(".skeleton-sweep"))).toEqual(
+		new Set(["skeleton-sweep"]),
+	);
+	// Reduced motion: both hold still, the sweep's band in place.
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	expect(new Set(await animations("svg[data-spinner]"))).toEqual(
+		new Set(["none"]),
+	);
+	expect(new Set(await animations(".skeleton-sweep"))).toEqual(
+		new Set(["none"]),
+	);
+	expect(
+		await skeleton
+			.first()
+			.evaluate((el) => getComputedStyle(el).backgroundImage),
+	).toContain("gradient");
+	release(p.scenarioPath, "threads");
+	await expect(spinner).toHaveCount(0);
+	await expect(page.getByTestId("threads-loading")).toHaveCount(0);
+});
+
 test("a thread's code still on its way says, once slow, what it waits on over its frame; never before (CAR-296)", async ({
 	page,
 	pr,
