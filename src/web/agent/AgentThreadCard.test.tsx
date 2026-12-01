@@ -342,6 +342,22 @@ describe("AgentThreadCard", () => {
 		);
 	});
 
+	it("answering takes no less room than waiting: the box never shrinks as the agent picks the question up (CAR-362)", () => {
+		show(thread(), status());
+		const waiting = screen.getByTestId("agent-waiting");
+		expect(waiting.className.split(" ")).toContain("min-h-10");
+		cleanup();
+		show(
+			thread(),
+			status({
+				state: "busy",
+				answering: { thread: "T1", text: "", activity: [] },
+			}),
+		);
+		const row = screen.getByTestId("agent-answering");
+		expect(row.className.split(" ")).toContain("min-h-10");
+	});
+
 	it("another thread's answer leaves this one waiting", () => {
 		show(
 			thread(),
