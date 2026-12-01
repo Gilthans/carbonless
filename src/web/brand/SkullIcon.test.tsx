@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { SkullIcon, type SkullKind } from "./SkullIcon";
 
 describe("SkullIcon", () => {
-	it.each<SkullKind>(["smile", "talk", "stern", "agent"])(
+	it.each<SkullKind>(["smile", "talk", "stern"])(
 		"%s is decorative, sized, and drawn in the text colour",
 		(kind) => {
 			const { container } = render(<SkullIcon kind={kind} size={20} />);
@@ -12,7 +12,7 @@ describe("SkullIcon", () => {
 			expect(svg).toHaveAttribute("aria-hidden", "true");
 			expect(svg).toHaveAttribute("data-skull", kind);
 			expect(svg).toHaveAttribute("width", "20");
-			// No raw colour: currentColor, or a token class for the agent's pupils.
+			// No raw colour: currentColor only.
 			for (const el of container.querySelectorAll("[fill],[stroke]")) {
 				for (const attr of ["fill", "stroke"]) {
 					const v = el.getAttribute(attr);
@@ -23,11 +23,11 @@ describe("SkullIcon", () => {
 	);
 
 	it("each kind has its own face", () => {
-		const faces = (["smile", "talk", "stern", "agent"] as const).map(
+		const faces = (["smile", "talk", "stern"] as const).map(
 			(kind) => render(<SkullIcon kind={kind} />).container.innerHTML,
 		);
 		expect(
 			new Set(faces.map((f) => f.replace(/data-skull="\w+"/, ""))).size,
-		).toBe(4);
+		).toBe(3);
 	});
 });

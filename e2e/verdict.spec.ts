@@ -313,12 +313,16 @@ test("each verdict choice shows its calavera in the choice's colour, hidden from
 		await expect(skull).toHaveAttribute("data-skull", kind);
 		await expect(skull).toHaveAttribute("aria-hidden", "true");
 		await expect(skull).toBeVisible();
-		// The choice's meaning colour: the button's own text colour.
-		const colours = await button.evaluate((b) => [
+		// Painted in the choice's meaning colour: the outline's stroke and an
+		// eye's fill are the button's own text colour (not just an inherited
+		// `color` that a raw fill would ignore).
+		const [text, outline, eye] = await button.evaluate((b) => [
 			getComputedStyle(b).color,
-			getComputedStyle(b.querySelector("svg") as Element).color,
+			getComputedStyle(b.querySelector("svg > path") as Element).stroke,
+			getComputedStyle(b.querySelector('svg circle[cx="8.8"]') as Element).fill,
 		]);
-		expect(colours[1]).toBe(colours[0]);
+		expect(outline).toBe(text);
+		expect(eye).toBe(text);
 		// In the 16px slot the octicon had.
 		const box = await skull.boundingBox();
 		expect(Math.round(box?.width ?? 0)).toBe(16);

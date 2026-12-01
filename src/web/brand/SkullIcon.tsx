@@ -8,9 +8,8 @@ import type { ReactNode } from "react";
  * - smile: Approve (a grin with stitches)
  * - talk: Comment (an open mouth)
  * - stern: Request changes (frowning brows, a flat stitched mouth)
- * - agent: the AI agent (big eyes, a sparkle nose)
  */
-export type SkullKind = "smile" | "talk" | "stern" | "agent";
+export type SkullKind = "smile" | "talk" | "stern";
 
 const MOUTH: Record<SkullKind, ReactNode> = {
 	smile: (
@@ -45,14 +44,6 @@ const MOUTH: Record<SkullKind, ReactNode> = {
 			/>
 		</>
 	),
-	agent: (
-		<path
-			d="M9.4 17h5.2M10.7 16.3v1.5M12 16.3v1.5M13.3 16.3v1.5"
-			stroke="currentColor"
-			strokeWidth="1"
-			strokeLinecap="round"
-		/>
-	),
 };
 
 export function SkullIcon({
@@ -65,7 +56,6 @@ export function SkullIcon({
 	size?: number;
 	className?: string;
 }) {
-	const agent = kind === "agent";
 	return (
 		<svg
 			aria-hidden
@@ -87,26 +77,10 @@ export function SkullIcon({
 				<circle cx="12" cy="5.4" r=".8" />
 				<circle cx="9.6" cy="6.2" r=".5" />
 				<circle cx="14.4" cy="6.2" r=".5" />
-				{agent ? (
-					<>
-						<circle cx="8.6" cy="10.4" r="2.5" />
-						<circle cx="15.4" cy="10.4" r="2.5" />
-						<path d="M12 12.4l.7 1.3 1.3.7-1.3.7-.7 1.3-.7-1.3-1.3-.7 1.3-.7z" />
-					</>
-				) : (
-					<>
-						<circle cx="8.8" cy="10.6" r="2.1" />
-						<circle cx="15.2" cy="10.6" r="2.1" />
-						<path d="M12 12.8l1 2h-2z" />
-					</>
-				)}
+				<circle cx="8.8" cy="10.6" r="2.1" />
+				<circle cx="15.2" cy="10.6" r="2.1" />
+				<path d="M12 12.8l1 2h-2z" />
 			</g>
-			{agent && (
-				<g className="fill-canvas">
-					<circle cx="8.6" cy="10.4" r="1" />
-					<circle cx="15.4" cy="10.4" r="1" />
-				</g>
-			)}
 			{MOUTH[kind]}
 		</svg>
 	);

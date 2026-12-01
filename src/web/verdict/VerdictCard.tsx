@@ -88,7 +88,8 @@ function standingOpinion(
 }
 
 /** A verdict's icon: a calavera for each verdict, an octicon for dismissed. */
-type VerdictIcon = ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+// Decorative either way: SkullIcon always is, and so is an unlabelled octicon.
+type VerdictIcon = ComponentType<{ size?: number }>;
 
 const BUTTONS: {
 	event: VerdictEvent;
@@ -171,7 +172,7 @@ function CurrentVerdict(props: {
 				data-testid="your-verdict"
 				className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 			>
-				<shown.icon size={16} aria-hidden />
+				<shown.icon size={16} />
 				{shown.text} just now
 				<LabeledIcon icon={ClockIcon} label="Sending" className="text-warn" />
 			</p>
@@ -187,7 +188,7 @@ function CurrentVerdict(props: {
 				data-testid="your-verdict"
 				className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 			>
-				<shown.icon size={16} aria-hidden />
+				<shown.icon size={16} />
 				<span className="min-w-0">
 					{shown.text}{" "}
 					{href ? (
@@ -226,7 +227,7 @@ function CurrentVerdict(props: {
 			data-testid="your-verdict"
 			className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 		>
-			<shown.icon size={16} aria-hidden />
+			<shown.icon size={16} />
 			{shown.text}
 			<RelativeTime iso={mine.submittedAt} className="text-muted" />
 			{earlier && <span className="text-muted">· on an earlier push</span>}
@@ -856,7 +857,7 @@ export function VerdictCard(props: {
 									onClick={() => press(b.event)}
 									className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-lg border px-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 ${reapprove ? "col-span-3 min-h-11 flex-row gap-2 sm:col-auto" : ""} ${b.className} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
 								>
-									<b.icon size={16} aria-hidden />
+									<b.icon size={16} />
 									{reapprove ? (
 										<span>
 											Approve again on{" "}

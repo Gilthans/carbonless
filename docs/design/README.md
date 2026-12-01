@@ -833,5 +833,5 @@ earlier events" (the Load more button's style) sits above the rail.
 - **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
   Request changes, and "You approved / commented / requested changes", show a
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
-  the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern,
-  agent) is shared for other flair; it is always `aria-hidden`.
+  the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
+  is shared for other flair; it is always `aria-hidden`.
