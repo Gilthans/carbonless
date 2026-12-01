@@ -12,6 +12,7 @@ import type {
 	ThreadComments,
 	ThreadsView,
 } from "../../shared/types";
+import { anchorOf } from "../flair/petalBurst";
 import { headerLine } from "../overview/parts";
 import { Tooltip } from "../Tooltip";
 import { type DraftStore, NEW_THREAD, useDrafts } from "../threads/drafts";
@@ -396,8 +397,14 @@ function RefusedItem({
 										disabled={f.retrying}
 										// Focusable still, so its tip says why.
 										aria-disabled={nothing || undefined}
-										onClick={() => {
-											if (!nothing) writer.retry(f.threadId, f.key);
+										onClick={(e) => {
+											if (!nothing) {
+												writer.retry(
+													f.threadId,
+													f.key,
+													anchorOf(e.currentTarget, "retry"),
+												);
+											}
 										}}
 										className={`${ICON_BUTTON} aria-disabled:text-faint aria-disabled:hover:bg-transparent`}
 									>

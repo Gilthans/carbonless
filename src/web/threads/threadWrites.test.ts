@@ -19,6 +19,7 @@ import {
 	RETRY_DELAYS_MS,
 	STALL_ATTEMPTS,
 } from "../files/stateSync";
+import type { BurstAnchor } from "../flair/petalBurst";
 import { DraftStore, type NewTarget } from "./drafts";
 import { RefusalStore } from "./refusals";
 import {
@@ -73,10 +74,13 @@ let theirsCalls: [string, ThreadComment][];
 let applied: ThreadUpdate[];
 let drafts: DraftStore;
 let refusals: RefusalStore;
+/** Petal bursts thrown (CAR-404), by the anchor pressed. */
+let bursts: BurstAnchor[];
 
 /** `storage`: a page's localStorage, kept across "reloads" (a new setup). */
 function setup(storage?: Storage) {
 	calls = [];
+	bursts = [];
 	applied = [];
 	goneCalls = [];
 	theirsCalls = [];
@@ -148,6 +152,7 @@ function setup(storage?: Storage) {
 		posted: () => {
 			postedCount++;
 		},
+		burst: (a) => bursts.push(a),
 	});
 }
 
@@ -158,6 +163,15 @@ let postedCount = 0;
 /** The comment ids the page has per thread, for knownCommentIds. */
 let known: Record<string, string[]> = {};
 let ids = 0;
+
+/** A pressed button's anchor, for the burst tests. */
+const anchor = (seed: string): BurstAnchor => ({
+	el: null,
+	rect: { left: 0, top: 0, width: 40, height: 40 },
+	scrollX: 0,
+	scrollY: 0,
+	seed,
+});
 
 /** Lets settled promises run their `then`s. */
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -694,6 +708,51 @@ describe("ThreadWrites", () => {
 		w.discard("T1");
 		expect(w.state().threads.get("T1")?.replies).toEqual([]);
 		expect(drafts.get()).toEqual([]);
+	});
+
+	it("a reply pressed here bursts once GitHub has it; never when refused, and its Retry bursts on landing", async () => {
+		const w = setup();
+		const sent = anchor("reply");
+		w.reply("T1", "Fixed", sent);
+		// On its way: nothing yet.
+		expect(bursts).toEqual([]);
+		calls[0]?.resolve(update("T1"));
+		await flush();
+		expect(bursts).toEqual([sent]);
+		// Refused: no burst.
+		w.reply("T1", "Again", anchor("reply"));
+		calls[1]?.reject(new ApiError(403, "no"));
+		await flush();
+		expect(bursts).toHaveLength(1);
+		// Its Retry, pressed: bursts from the Retry button once it lands.
+		drafts.setText("T1", "Again");
+		const retry = anchor("retry");
+		w.retry("T1", undefined, retry);
+		calls[2]?.resolve(update("T1"));
+		await flush();
+		expect(bursts).toEqual([sent, retry]);
+	});
+
+	it("a transient failure holds the burst for the resend that lands; a resumed reply never bursts", async () => {
+		const storage = memoryStorage();
+		const w = setup(storage);
+		const sent = anchor("reply");
+		w.reply("T1", "Fixed", sent);
+		calls[0]?.reject(new ApiError(502, "bad gateway"));
+		await flush();
+		expect(bursts).toEqual([]);
+		await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+		calls[1]?.resolve(update("T1"));
+		await flush();
+		expect(bursts).toEqual([sent]);
+		// Another page left one unconfirmed: resent here, but not pressed here.
+		w.reply("T1", "Left over", anchor("reply"));
+		const next = setup(storage);
+		next.resume();
+		await flush();
+		calls.at(-1)?.resolve(update("T1"));
+		await flush();
+		expect(bursts).toEqual([]);
 	});
 
 	it("never sends blank text", () => {

@@ -43,6 +43,7 @@ import {
 } from "../CommentPreview";
 import { Meter, WhitespaceLeftOut } from "../files/ProgressBar";
 import { useReviewView } from "../files/useSetStates";
+import { anchorOf } from "../flair/petalBurst";
 import { repoKey } from "../home/homeApi";
 import { LabeledIcon } from "../overview/parts";
 import { WriteWarnings } from "../overview/WriteWarnings";
@@ -620,12 +621,13 @@ export function VerdictCard(props: {
 		!off && !stale && !since,
 	);
 	const early = () => performance.now() < (props.ignoreClicksUntil ?? 0);
-	const press = (event: VerdictEvent) => {
+	const press = (event: VerdictEvent, button: Element) => {
 		if (early() || reasonOf(event)) return;
 		const text = store.text();
+		const burst = anchorOf(button, `verdict-${event}`);
 		if (event === "APPROVE") {
 			const body = checked && text.trim() ? text : undefined;
-			if (writer.submitVerdict(event, body, commit, nextOf()) && body) {
+			if (writer.submitVerdict(event, body, commit, nextOf(), burst) && body) {
 				setChecked(false);
 			}
 			return;
@@ -636,7 +638,7 @@ export function VerdictCard(props: {
 			setFocusAsk((n) => n + 1);
 			return;
 		}
-		if (writer.submitVerdict(event, text, commit, nextOf())) {
+		if (writer.submitVerdict(event, text, commit, nextOf(), burst)) {
 			setChecked(false);
 		}
 	};
@@ -854,7 +856,7 @@ export function VerdictCard(props: {
 									aria-label={label}
 									// Focusable still, so its tip says why.
 									aria-disabled={reason ? true : undefined}
-									onClick={() => press(b.event)}
+									onClick={(e) => press(b.event, e.currentTarget)}
 									className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-lg border px-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 ${reapprove ? "col-span-3 min-h-11 flex-row gap-2 sm:col-auto" : ""} ${b.className} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
 								>
 									<b.icon size={16} />

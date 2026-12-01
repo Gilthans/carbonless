@@ -47,6 +47,7 @@ import {
 	RETRY_DELAYS_MS,
 	STALL_ATTEMPTS,
 } from "../files/stateSync";
+import { type BurstAnchor, petalBurst } from "../flair/petalBurst";
 import { useReviewId } from "../reviewId";
 import { verdictCommitOf } from "../verdict/verdictCommit";
 import {
@@ -105,6 +106,8 @@ type Op =
 			/** The reviewer discarded it: not sent again (one already out may land). */
 			discarded?: boolean;
 			again?: boolean;
+			/** The button pressed on this page: a petal burst once GitHub has it. */
+			burst?: BurstAnchor;
 	  }
 	| { kind: "resolve"; resolved: boolean; again?: boolean }
 	| {
@@ -134,6 +137,8 @@ type Op =
 			discarded?: boolean;
 			/** A refused verdict's Retry: landing settles the refusal. */
 			again?: boolean;
+			/** The button pressed on this page: a petal burst once GitHub has it. */
+			burst?: BurstAnchor;
 	  }
 	| {
 			kind: "create";
@@ -146,6 +151,8 @@ type Op =
 			discarded?: boolean;
 			/** A refused write's Retry: landing settles the refusal. */
 			again?: boolean;
+			/** The button pressed on this page: a petal burst once GitHub has it. */
+			burst?: BurstAnchor;
 	  };
 
 /**
@@ -320,6 +327,12 @@ export interface ThreadWritesDeps {
 	verdictDraft?: VerdictStore;
 	/** The head a verdict goes on now (verdictCommitOf: what the buttons name). */
 	verdictCommit?: () => string;
+	/**
+	 * A reply, new comment or verdict pressed on this page landed on GitHub:
+	 * the petal burst from its button (CAR-404). Never for a failure, a
+	 * refusal or a resend an earlier page left.
+	 */
+	burst?: (anchor: BurstAnchor) => void;
 }
 
 interface Lane {
@@ -451,8 +464,11 @@ export class ThreadWrites {
 		return this.#deps.drafts;
 	}
 
-	/** Posts `text` as a reply (blank text is never sent); the box clears. */
-	reply(threadId: string, text: string): void {
+	/**
+	 * Posts `text` as a reply (blank text is never sent); the box clears.
+	 * `burst`: the button pressed, for the burst once GitHub has it.
+	 */
+	reply(threadId: string, text: string, burst?: BurstAnchor): void {
 		if (!text.trim()) return;
 		const id = this.#newSending();
 		const { drafts } = this.#deps;
@@ -460,7 +476,7 @@ export class ThreadWrites {
 		drafts.setText(threadId, "");
 		const lane = this.#lane(threadId);
 		this.#settle(threadId, lane, "reply");
-		this.#push(lane, { kind: "reply", text, id, retry: false });
+		this.#push(lane, { kind: "reply", text, id, retry: false, burst });
 	}
 
 	/**
@@ -468,7 +484,7 @@ export class ThreadWrites {
 	 * shows at once as sending, the draft kept until GitHub has it. Its lane
 	 * is `new:<clientId>`.
 	 */
-	createThread(clientId: string): void {
+	createThread(clientId: string, burst?: BurstAnchor): void {
 		const { drafts } = this.#deps;
 		const draft = drafts.newThread(clientId);
 		if (!draft?.create || !draft.text.trim() || draft.create.sending) return;
@@ -476,7 +492,7 @@ export class ThreadWrites {
 		const lane = this.#lane(laneId);
 		this.#settle(laneId, lane, "create");
 		drafts.markNewSending(clientId, this.#stamp());
-		this.#push(lane, { kind: "create", clientId, retry: false });
+		this.#push(lane, { kind: "create", clientId, retry: false, burst });
 	}
 
 	/**
@@ -493,6 +509,7 @@ export class ThreadWrites {
 		body: string | undefined,
 		commit: string,
 		handoff?: Handoff,
+		burst?: BurstAnchor,
 	) {
 		const store = this.#deps.verdictDraft;
 		const text = body?.trim() ? body : undefined;
@@ -504,7 +521,7 @@ export class ThreadWrites {
 		this.#handoffFailed = null;
 		// The new press supersedes a refused one; its message stays the reviewer's.
 		this.#settleVerdict(lane, sending.body);
-		this.#push(lane, { kind: "verdict", sending, retry: false });
+		this.#push(lane, { kind: "verdict", sending, retry: false, burst });
 		return true;
 	}
 
@@ -592,7 +609,7 @@ export class ThreadWrites {
 	 * intended. It stays listed, retrying, until GitHub has it; refused
 	 * again, with GitHub's new message.
 	 */
-	retry(threadId: string, key?: string): void {
+	retry(threadId: string, key?: string, burst?: BurstAnchor): void {
 		const lane = this.#lanes.get(threadId);
 		if (!lane) return;
 		const keys = key
@@ -600,7 +617,7 @@ export class ThreadWrites {
 			: [...lane.refused.values()]
 					.filter((f) => f.code !== "changed")
 					.map((f) => f.key);
-		for (const k of keys) this.#again(threadId, lane, k);
+		for (const k of keys) this.#again(threadId, lane, k, burst);
 		if (lane.timer !== undefined) {
 			clearTimeout(lane.timer);
 			lane.timer = undefined;
@@ -657,7 +674,7 @@ export class ThreadWrites {
 	}
 
 	/** The refusal's write, in line again (nothing to send: settled). */
-	#again(threadId: string, lane: Lane, key: string): void {
+	#again(threadId: string, lane: Lane, key: string, burst?: BurstAnchor): void {
 		const failed = lane.refused.get(key);
 		if (!failed || failed.retrying || !this.sendable(threadId, failed)) return;
 		let op: Op | null = null;
@@ -708,6 +725,12 @@ export class ThreadWrites {
 		// only Drop lets it go.
 		if (!op) return;
 		op.again = true;
+		if (
+			burst &&
+			(op.kind === "reply" || op.kind === "create" || op.kind === "verdict")
+		) {
+			op.burst = burst;
+		}
 		lane.refused.set(key, { ...failed, retrying: true });
 		// A reply's, edit's or new thread's draft holds it now, resent after
 		// a reload; a resolve or delete stays kept until GitHub has it.
@@ -1242,6 +1265,7 @@ export class ThreadWrites {
 		this.#landed(threadId, op, update);
 		if (op.again) this.#settle(threadId, lane, refusalKey(op));
 		if (op.kind === "reply") {
+			this.#burst(op);
 			this.#deps.drafts.confirm(threadId, op.id.attemptedAt);
 			// GitHub took a new reply: a pending review no longer blocks. (A
 			// retry may have found an earlier one while a review is pending.)
@@ -1306,6 +1330,7 @@ export class ThreadWrites {
 			created();
 			drop();
 		}
+		this.#burst(op);
 		if (op.again) this.#settle(laneId, lane, "create");
 		if (!op.retry) {
 			this.#pendingReview = null;
@@ -1379,6 +1404,7 @@ export class ThreadWrites {
 		// sent its message; another's leaves it in the box.
 		if (op.again) this.#settle(laneId, lane, refusalKey(op));
 		else this.#settleVerdict(lane, sending.body);
+		this.#burst(op);
 		// GitHub took a review: no pending review stands in the way.
 		this.#pendingReview = null;
 		this.#deps.posted?.();
@@ -1390,6 +1416,18 @@ export class ThreadWrites {
 		this.#prune(laneId);
 		this.#changed();
 		this.#pump();
+	}
+
+	/** A write pressed on this page landed: its burst, once (not if discarded). */
+	#burst(op: { burst?: BurstAnchor; discarded?: boolean }) {
+		const anchor = op.burst;
+		op.burst = undefined;
+		if (!anchor || op.discarded) return;
+		try {
+			this.#deps.burst?.(anchor);
+		} catch {
+			// Decoration only: GitHub has it all the same.
+		}
 	}
 
 	/** GitHub's answer into the page, and what it settles. */
@@ -1948,6 +1986,7 @@ export function threadWritesFor(client: QueryClient): ThreadWrites {
 					client.getQueryData(sessionQuery.queryKey),
 				),
 			verdictLanded: (answer) => applyVerdict(client, answer),
+			burst: petalBurst,
 			confirmedResolved: (threadId) => {
 				const lists = client.getQueriesData<ThreadsView>({
 					queryKey: ["threads"],
