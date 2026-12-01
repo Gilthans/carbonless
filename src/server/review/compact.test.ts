@@ -15,7 +15,7 @@ import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
 import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
-import { foldProgress } from "./fold.js";
+import { foldLegacy as foldProgress } from "./fold.js";
 import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import { listReviews, ReviewService } from "./reviews.js";

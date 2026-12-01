@@ -120,7 +120,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
 | `crb: snapshot` | `Reading the diff` |
-| `crb: split carries` | `Carrying review marks` |
+| `crb: progress` | `Reading review marks` |
 | `crb: fetch commits` | `Fetching dropped commits` |
 | `crb: home list` | `GitHub: PR list, page <n>` |
 | `crb: home details` | `GitHub: PR details <n> of <m>` |
