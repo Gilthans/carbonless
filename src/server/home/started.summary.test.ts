@@ -152,7 +152,9 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 	 */
 	const PINNED = {
 		version: 1,
-		sources: "bedfa573cff8660422e4c9376f1910325c1811a89263308227a7c64f8174a0c0",
+		// CAR-373 moved the fold (patch sets now from foldLegacy over the
+		// events that aren't old marks): the same summary, no bump.
+		sources: "4a22d1c039ed7477332cb2c5ab1801ee10e4f33d402bc95c9da7570305121823",
 	};
 
 	it("what summary reads hasn't changed since SUMMARY_VERSION was set", () => {
@@ -184,9 +186,13 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 			slice(events, "function parseEvent(", "switch (raw.type)"),
 			slice(events, 'case "review-created": {', "\n\t\tcase "),
 			slice(events, 'case "patchset-started": {', "\n\t\tcase "),
-			// foldProgress's order and its choice of patch set.
-			slice(fold, "export function foldProgress(", "// A line carry a reset"),
+			// foldProgress's order and its choice of patch set: since CAR-373
+			// foldLegacy's, over the events that aren't old-format marks.
+			fn(fold, "orderEvents"),
+			slice(fold, "export function foldLegacy(", "// A line carry a reset"),
 			slice(fold, "const patchset = patchsets.at(-1)", "\n"),
+			slice(fold, "export function foldProgress(", "// Each patch set's cut"),
+			slice(fold, "patchset: read.patchset", "\n"),
 		];
 		const bare = parts
 			.join("\n")

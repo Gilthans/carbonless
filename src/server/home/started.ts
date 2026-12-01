@@ -1105,7 +1105,7 @@ export function summary(
 function progressSummary(
 	events: CrbEvent[],
 ): { head: string; lastActedAt: string } | null {
-	const { patchset } = foldProgress(events);
+	const { patchset } = foldProgress(events, undefined, []);
 	if (!patchset) return null;
 	let last = 0;
 	// Only what the reviewer did: never compaction's marker (CAR-13).
