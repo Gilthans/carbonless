@@ -14,6 +14,7 @@
  * focus or visibility gain.
  */
 import { MSG } from "../../src/shared/extension";
+import { QUESTION_HTML, showOrigin } from "./origin";
 import { isKey, setCrb } from "./storage";
 
 export type ConnectWindow = Pick<
@@ -36,26 +37,27 @@ export function mountConnect(
 	win: ConnectWindow = window,
 ): void {
 	if (win.top !== win) {
-		root.innerHTML = `<p data-testid="framed" role="alert">✗ Open from crb ▸ Settings</p>`;
+		root.innerHTML = `<p data-testid="framed" class="notice bad" role="alert">✗ Open from crb ▸ Settings</p>`;
 		return;
 	}
 	const opener = win.opener as Window | null;
 	if (!opener) {
-		root.innerHTML = `<h1>carbonless</h1><p data-testid="no-opener">Open crb ▸ Settings ▸ Connect</p>`;
+		root.innerHTML = `<p data-testid="no-opener" class="hint">Open crb ▸ Settings ▸ Connect</p>`;
 		return;
 	}
 	root.innerHTML = `
-		<h1>carbonless</h1>
-		<p data-testid="waiting" aria-busy="true"><span class="spinner" role="progressbar" aria-label="Waiting for crb"></span></p>
-		<p data-testid="no-answer" role="alert" hidden>✗ No answer from crb</p>
-		<p data-testid="refused" role="alert" hidden>✗ Not a crb address</p>
+		<p data-testid="waiting" class="waiting" aria-busy="true"><span class="spinner" role="progressbar" aria-label="Waiting for crb"></span></p>
+		<p data-testid="no-answer" class="notice bad" role="alert" hidden>✗ No answer from crb</p>
+		<p data-testid="refused" class="notice bad" role="alert" hidden>✗ Not a crb address</p>
 		<div data-testid="confirm" class="confirm" hidden>
-			<span data-testid="question"></span>
-			<button data-testid="connect" type="button" disabled>Connect</button>
-			<button data-testid="cancel" type="button">Cancel</button>
+			${QUESTION_HTML}
+			<div class="actions">
+				<button data-testid="connect" class="primary" type="button" disabled>Connect</button>
+				<button data-testid="cancel" class="secondary" type="button">Cancel</button>
+			</div>
 		</div>
-		<p data-testid="error" role="alert" hidden></p>
-		<p data-testid="done" role="status" hidden>✓ Connected</p>`;
+		<p data-testid="error" class="notice bad" role="alert" hidden></p>
+		<p data-testid="done" class="notice ok" role="status" hidden>✓ Connected</p>`;
 	const el = (id: string) =>
 		root.querySelector(`[data-testid=${id}]`) as HTMLElement;
 	const waiting = el("waiting");
@@ -108,7 +110,7 @@ export function mountConnect(
 		}
 		asked = { origin: event.origin, key };
 		// The whole origin: http and https read differently.
-		el("question").textContent = `Connect to crb at ${event.origin}?`;
+		showOrigin(root, event.origin);
 		confirm.hidden = false;
 		rearm();
 	});

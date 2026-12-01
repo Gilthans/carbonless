@@ -1,81 +1,391 @@
-/* The extension's own pages (setup.html, connect.html): crb's design
-   tokens (src/web/index.css). */
+/*
+ * The extension's own pages (connect.html, setup.html), in crb's design
+ * language: its tokens (src/web/index.css, docs/design/README.md), its
+ * fonts (bundled: an extension page loads nothing remote), its Mark and
+ * Wordmark (as in crb's footer), the brand gradient and the CTA button.
+ * Dark is crb's own theme; light follows `prefers-color-scheme` with the
+ * same brand colours on light surfaces. Green/red/yellow keep their review
+ * meaning only (✓ done, ✗ failed, plain http).
+ */
+
+/* Licences: licenses/ in the build (scripts/build.mjs). */
+@font-face {
+	font-family: "Outfit Variable";
+	font-style: normal;
+	font-display: swap;
+	font-weight: 100 900;
+	src: url("../../node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2")
+		format("woff2-variations");
+}
+@font-face {
+	font-family: "Atkinson Hyperlegible Next Variable";
+	font-style: normal;
+	font-display: swap;
+	font-weight: 200 800;
+	src: url("../../node_modules/@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-normal.woff2")
+		format("woff2-variations");
+}
+
 :root {
 	color-scheme: dark;
+	--font-sans:
+		"Atkinson Hyperlegible Next Variable", ui-sans-serif, system-ui, sans-serif;
+	--font-brand: "Outfit Variable", ui-sans-serif, system-ui, sans-serif;
+	--font-mono:
+		ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+	/* crb's tokens (dark). */
+	--canvas: #0b0d16;
 	--surface: #12141f;
-	--surface-raised: #191c2b;
+	--raised: #191c2b;
+	--line: #262a3d;
 	--line-strong: #72789d;
-	--text: #f4f1ec;
+	--ink: #f4f1ec;
 	--muted: #a0a2c6;
-	--danger: #ff6f8c;
+	--accent: #8fa6ff;
 	--ok: #4ad894;
+	--bad: #ff6f8c;
+	--warn: #f5b625;
+	--magenta: #ee1f91;
+	--orange: #f17d25;
+	--yellow: #f5b625;
+	--teal: #06c5c0;
+	--violet: #733bf6;
+	--purple: #a33bee;
+	--cta-from: #6a3fe0;
+	--cta-to: #c0177a;
+	--cta-ink: #f4f1ec;
+	/* The brand glows behind the card, and the chip's tint. */
+	--glow: 32%;
+	--chip: color-mix(in srgb, var(--violet) 14%, var(--raised));
+	--chip-edge: color-mix(in srgb, var(--violet) 55%, var(--line-strong));
 }
+
+@media (prefers-color-scheme: light) {
+	:root {
+		color-scheme: light;
+		--canvas: #f6f3fb;
+		--surface: #ffffff;
+		--raised: #f3effa;
+		--line: #e4def0;
+		--line-strong: #8d88a8;
+		--ink: #1b1830;
+		--muted: #5a5675;
+		--accent: #4256c9;
+		--ok: #12784a;
+		--bad: #c2244a;
+		--warn: #8a5a00;
+		--glow: 30%;
+		--chip: color-mix(in srgb, var(--violet) 8%, #ffffff);
+		--chip-edge: color-mix(in srgb, var(--violet) 45%, #ffffff);
+	}
+}
+
+* {
+	box-sizing: border-box;
+}
+html,
 body {
 	margin: 0;
+	min-height: 100%;
+}
+body {
+	background-color: var(--canvas);
+	/* "The carbonless life": the mark's colours, soft, around the card. */
+	background-image:
+		radial-gradient(
+			40rem 26rem at 8% -6%,
+			color-mix(in srgb, var(--magenta) var(--glow), transparent),
+			transparent 70%
+		),
+		radial-gradient(
+			36rem 24rem at 96% 4%,
+			color-mix(in srgb, var(--violet) var(--glow), transparent),
+			transparent 70%
+		),
+		radial-gradient(
+			34rem 24rem at 90% 100%,
+			color-mix(in srgb, var(--teal) calc(var(--glow) * 0.8), transparent),
+			transparent 70%
+		),
+		radial-gradient(
+			30rem 22rem at 0% 96%,
+			color-mix(in srgb, var(--orange) calc(var(--glow) * 0.8), transparent),
+			transparent 70%
+		);
+	background-attachment: fixed;
+	color: var(--ink);
+	font-family: var(--font-sans);
+	font-size: 15px;
+	line-height: 1.6;
+	-webkit-font-smoothing: antialiased;
+}
+::selection {
+	background-color: color-mix(in srgb, var(--violet) 50%, transparent);
+}
+
+.page {
+	max-width: 30rem;
+	margin: 0 auto;
+	padding: 12vh 16px 32px;
+}
+
+/* Mark + Wordmark (Brand.tsx: font-brand, extrabold, -0.01em, its "o" a star). */
+.brand {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.6rem;
+	margin: 0 0 1.5rem;
+	font-size: 2.25rem;
+	font-weight: inherit;
+	line-height: 1;
+}
+.mark {
+	width: 2.75rem;
+	height: 2.75rem;
+}
+.wordmark {
+	display: inline-block;
+	white-space: nowrap;
+	font-family: var(--font-brand);
+	font-weight: 800;
+	letter-spacing: -0.01em;
+	line-height: 1;
+	color: var(--ink);
+}
+.star-o {
+	display: inline-block;
+	width: 0.582em;
+	height: 0.532em;
+	vertical-align: -0.016em;
+	fill: currentColor;
+}
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* The card, under a 3px brand-gradient rule (crb's brand-rule). */
+.card {
+	position: relative;
+	overflow: hidden;
+	padding: 1.75rem 1.5rem 1.5rem;
+	border: 1px solid var(--line);
+	border-radius: 14px;
 	background: var(--surface);
-	color: var(--text);
-	font:
-		15px / 1.5 system-ui,
-		sans-serif;
+	box-shadow:
+		0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent) inset,
+		0 28px 70px -28px color-mix(in srgb, var(--magenta) 55%, transparent),
+		-36px 0 90px -48px color-mix(in srgb, var(--orange) 70%, transparent),
+		36px 0 90px -48px color-mix(in srgb, var(--teal) 70%, transparent);
 }
-main {
-	max-width: 32rem;
-	margin: 3rem auto;
-	padding: 0 1rem;
+.card::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto;
+	height: 3px;
+	background-image: linear-gradient(
+		90deg,
+		var(--magenta),
+		var(--orange),
+		var(--yellow),
+		var(--teal),
+		var(--violet)
+	);
 }
-h1 {
-	font-size: 1.25rem;
+.card {
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
 }
-input {
-	box-sizing: border-box;
-	width: 100%;
-	min-height: 40px;
-	padding: 0 0.6rem;
-	border: 1px solid var(--line-strong);
-	border-radius: 6px;
-	background: var(--surface-raised);
-	color: var(--text);
+.card > * {
+	margin: 0;
 }
-.confirm {
+.card [hidden] {
+	display: none;
+}
+
+.hint {
+	font-weight: 600;
+	text-align: center;
+}
+.card > .or {
+	margin-top: -0.75rem;
+	color: var(--muted);
+	font-size: 0.875rem;
+	text-align: center;
+}
+
+/* The question; the origin is the thing to check, in a chip of its own. */
+.question {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.5rem;
-	margin-top: 0.75rem;
+	gap: 0.5rem 0.35rem;
+	margin: 0 0 1.25rem;
+	font-size: 1.05rem;
+	font-weight: 600;
 }
-[hidden],
-.confirm[hidden] {
-	display: none;
+.question .lead {
+	flex-basis: 100%;
+}
+/* The chip and its "?" stay together; a long origin wraps inside the chip. */
+.question .target {
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	min-width: 0;
+	max-width: 100%;
+}
+.question .qmark {
+	font-size: 1.25rem;
+	font-weight: 700;
+}
+.origin {
+	flex: 0 1 auto;
+	min-width: 0;
+	padding: 0.45rem 0.7rem;
+	border: 1px solid var(--chip-edge);
+	border-radius: 8px;
+	background: var(--chip);
+	font-family: var(--font-mono);
+	font-size: 1.05rem;
+	font-weight: 500;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+	.card {
+		padding: 1.5rem 1.1rem 1.25rem;
+	}
+	.origin {
+		font-size: 0.9rem;
+		padding: 0.4rem 0.55rem;
+	}
+}
+.origin .scheme {
+	color: var(--muted);
+}
+.origin .host {
+	color: var(--ink);
+	font-weight: 700;
+}
+/* Plain http: the scheme in the warning colour, the chip's edge too. */
+.origin[data-scheme="http"] {
+	border-color: var(--warn);
+}
+.origin[data-scheme="http"] .scheme {
+	color: var(--warn);
+	font-weight: 700;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.6rem;
 }
 button {
 	min-height: 40px;
 	min-width: 40px;
-	padding: 0 1rem;
-	border-radius: 6px;
-	border: 1px solid var(--line-strong);
-	background: var(--surface-raised);
-	color: var(--text);
+	padding: 0 1.15rem;
+	border-radius: 8px;
+	font: inherit;
+	font-size: 0.95rem;
+	font-weight: 600;
 	cursor: pointer;
 }
-[data-testid="error"],
-[data-testid="refused"],
-[data-testid="framed"] {
-	color: var(--danger);
+button:focus-visible,
+input:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
 }
-[data-testid="done"] {
+/* crb's CTA: the violet-to-magenta gradient with a magenta glow. */
+.primary {
+	flex: 1 1 8rem;
+	border: 0;
+	color: var(--cta-ink);
+	background-image: linear-gradient(120deg, var(--cta-from), var(--cta-to));
+	box-shadow:
+		0 0 0 1px color-mix(in srgb, #ffffff 8%, transparent) inset,
+		0 6px 24px -6px color-mix(in srgb, var(--magenta) 45%, transparent);
+}
+.primary:hover:not(:disabled) {
+	filter: brightness(1.1);
+}
+.primary:disabled {
+	cursor: default;
+	opacity: 0.55;
+	box-shadow: none;
+}
+.secondary {
+	flex: 0 1 auto;
+	border: 1px solid var(--line-strong);
+	color: var(--ink);
+	background: var(--raised);
+}
+.secondary:hover {
+	background: color-mix(in srgb, var(--violet) 10%, var(--raised));
+}
+
+input {
+	width: 100%;
+	min-height: 40px;
+	padding: 0 0.7rem;
+	border: 1px solid var(--line-strong);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font-family: var(--font-mono);
+	font-size: 0.95rem;
+}
+
+.notice {
+	margin: 0;
+	padding: 0.65rem 0.8rem;
+	border: 1px solid currentColor;
+	border-radius: 8px;
+	font-weight: 600;
+	text-align: center;
+}
+.notice.bad {
+	color: var(--bad);
+	background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+.notice.ok {
 	color: var(--ok);
+	background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.waiting {
+	display: flex;
+	justify-content: center;
+	margin: 0.5rem 0;
 }
 .spinner {
 	display: inline-block;
-	width: 1rem;
-	height: 1rem;
-	border: 2px solid var(--line-strong);
-	border-top-color: var(--text);
+	width: 1.5rem;
+	height: 1.5rem;
+	border: 3px solid var(--line);
+	border-top-color: var(--magenta);
+	border-right-color: var(--violet);
 	border-radius: 50%;
 	animation: spin 0.8s linear infinite;
 }
 @keyframes spin {
 	to {
 		transform: rotate(360deg);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.spinner {
+		animation-duration: 2.4s;
 	}
 }

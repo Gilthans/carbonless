@@ -20,6 +20,8 @@ export function unzip(buf: Buffer): [string, Buffer][];
 export function zipName(version: string): string;
 export function writeOutputs(root?: string, opts?: { mode?: string }): void;
 export function checkOutputs(root?: string): string[];
+export const FONT_LICENCES: Record<string, { from: string; to: string }>;
+export const ZIP_MAX_BYTES: number;
 export function testBuildProblems(root?: string): string[];
 export const WEB_ACCESSIBLE: { resources: string[]; matches: string[] }[];
 export const TEST_HOOKS: string[];

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -12,12 +13,14 @@ import { EXTENSION_ID } from "../../src/shared/extension";
 import {
 	checkOutputs,
 	extensionId,
+	FONT_LICENCES,
 	manifestFor,
 	manifestProblems,
 	PERMISSIONS,
 	testBuildProblems,
 	unzip,
 	writeOutputs,
+	ZIP_MAX_BYTES,
 	zip,
 	zipName,
 } from "./manifest.mjs";
@@ -162,9 +165,41 @@ it.each(["setup.html", "connect.html", "bridge.html"])(
 			(m) => m[1],
 		);
 		expect(links.length).toBeGreaterThan(0);
-		for (const link of links) expect(link).toMatch(/^\.\//);
+		// ./ (the page's own files) or ../ (crb's brand files, bundled by Vite).
+		for (const link of links) expect(link).toMatch(/^\.\.?\//);
 	},
 );
+
+describe("the connect pages wear crb's Mark + Wordmark", () => {
+	// Brand.tsx's StarO, from its own formula: a disc with a four-point star.
+	const r = 190;
+	const k = 0.29 * r;
+	const n = (v: number) => Number(v.toFixed(4));
+	const star = `M297 ${266 - r}Q${n(297 + k)} ${n(266 - k)} ${297 + r} 266Q${n(297 + k)} ${n(266 + k)} 297 ${266 + r}Q${n(297 - k)} ${n(266 + k)} ${297 - r} 266Q${n(297 - k)} ${n(266 - k)} 297 ${266 - r}Z`;
+	const starO = `M15 266A282 266 0 1 0 579 266A282 266 0 1 0 15 266Z${star}`;
+
+	it("keeps Brand.tsx's StarO formula (the test's copy is current)", () => {
+		const brand = readFileSync(
+			new URL("../src/web/brand/Brand.tsx", extDir),
+			"utf8",
+		);
+		expect(brand).toContain("const r = 190;");
+		expect(brand).toContain("const k = 0.29 * r;");
+		expect(brand).toContain(
+			"M15 266A282 266 0 1 0 579 266A282 266 0 1 0 15 266Z$" + "{star}",
+		);
+	});
+
+	it.each(["connect.html", "setup.html"])("%s", (page) => {
+		const html = readFileSync(new URL(`src/${page}`, extDir), "utf8");
+		expect(html).toContain('src="../../src/web/brand/mark.svg"');
+		expect(html).toContain('<span class="sr-only">carbonless</span>');
+		expect(html).toContain(`d="${starO}"`);
+		expect(html).toMatch(
+			/<span aria-hidden="true">carb<\/span><svg class="star-o"[^>]*viewBox="0 0 582 532">/,
+		);
+	});
+});
 
 describe("zip", () => {
 	it("round-trips its entries", () => {
@@ -244,6 +279,37 @@ describe("writeOutputs / checkOutputs", () => {
 		writeFileSync(join(root, "dist-store", "extra.js"), "");
 		expect(checkOutputs(root)).toEqual([
 			`${zipName(pkg.version)} doesn't hold dist-store/ exactly`,
+		]);
+	});
+
+	it("fails the check when a bundled font ships without its licence, or is unknown", () => {
+		mkdirSync(join(root, "dist", "assets"));
+		writeFileSync(join(root, "dist", "assets", "outfit-latin-x1.woff2"), "f");
+		writeFileSync(join(root, "dist", "assets", "comic-sans-x2.woff2"), "f");
+		writeOutputs(root);
+		expect(checkOutputs(root)).toEqual([
+			"dist-store: assets/comic-sans-x2.woff2 is a font with no known licence",
+			`dist-store: assets/outfit-latin-x1.woff2 ships without ${FONT_LICENCES.outfit?.to}`,
+		]);
+	});
+
+	it("passes a bundled font with its licence", () => {
+		mkdirSync(join(root, "dist", "assets"));
+		mkdirSync(join(root, "dist", "licenses"));
+		writeFileSync(join(root, "dist", "assets", "outfit-latin-x1.woff2"), "f");
+		writeFileSync(join(root, "dist", "licenses", "outfit-OFL.txt"), "OFL");
+		writeOutputs(root);
+		expect(checkOutputs(root)).toEqual([]);
+	});
+
+	it("fails the check when the zip outgrows its ceiling", () => {
+		writeFileSync(
+			join(root, "dist", "big.bin"),
+			randomBytes(ZIP_MAX_BYTES + 1000),
+		);
+		writeOutputs(root);
+		expect(checkOutputs(root)).toEqual([
+			expect.stringMatching(/is \d+ bytes, over 200000$/),
 		]);
 	});
 

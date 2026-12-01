@@ -8,7 +8,14 @@
 		<link rel="stylesheet" href="./page.css" />
 	</head>
 	<body>
-		<main id="setup"></main>
+		<div class="page">
+			<!-- crb's Mark + Wordmark (src/web/brand/Brand.tsx), as in its footer. -->
+			<h1 class="brand" data-testid="brand">
+				<img class="mark" src="../../src/web/brand/mark.svg" alt="" aria-hidden="true" />
+				<span class="wordmark"><span class="sr-only">carbonless</span><span aria-hidden="true">carb</span><svg class="star-o" aria-hidden="true" viewBox="0 0 582 532"><path fill-rule="evenodd" d="M15 266A282 266 0 1 0 579 266A282 266 0 1 0 15 266ZM297 76Q352.1 210.9 487 266Q352.1 321.1 297 456Q241.9 321.1 107 266Q241.9 210.9 297 76Z" /></svg><span aria-hidden="true">nless</span></span>
+			</h1>
+			<main id="setup" class="card"></main>
+		</div>
 		<script type="module" src="./setup.ts"></script>
 	</body>
 </html>

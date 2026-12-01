@@ -13,7 +13,8 @@
 //     the permissions are exactly PERMISSIONS, no host permissions, the
 //     web-accessible resources are exactly WEB_ACCESSIBLE, `key` only in
 //     the unpacked build, no e2e test hook (`__crbTest…`) in either build,
-//     and the zip holds dist-store/ exactly.
+//     every bundled font ships with its licence, the zip stays under
+//     ZIP_MAX_BYTES, and the zip holds dist-store/ exactly.
 import { createHash } from "node:crypto";
 import {
 	cpSync,
@@ -21,6 +22,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
@@ -229,6 +231,40 @@ function hookProblems(dir) {
 		.map((f) => `${f} holds a test hook (__crbTest…)`);
 }
 
+/**
+ * The fonts the pages bundle (crb's, OFL-1.1) and the licence each must
+ * ship with, under licenses/ (scripts/build.mjs copies them).
+ */
+export const FONT_LICENCES = {
+	outfit: {
+		from: "@fontsource-variable/outfit/LICENSE",
+		to: "licenses/outfit-OFL.txt",
+	},
+	"atkinson-hyperlegible-next": {
+		from: "@fontsource-variable/atkinson-hyperlegible-next/LICENSE",
+		to: "licenses/atkinson-hyperlegible-next-OFL.txt",
+	},
+};
+
+/** The store zip's ceiling: the fonts are most of it. */
+export const ZIP_MAX_BYTES = 200_000;
+
+/** A bundled font without its licence, or one we don't know. */
+function fontLicenceProblems(dir) {
+	const files = filesUnder(dir);
+	const problems = [];
+	for (const font of files.filter((f) => f.endsWith(".woff2"))) {
+		const name = font.split("/").pop() ?? font;
+		const family = Object.keys(FONT_LICENCES).find((f) =>
+			name.startsWith(`${f}-`),
+		);
+		if (!family) problems.push(`${font} is a font with no known licence`);
+		else if (!files.includes(FONT_LICENCES[family].to))
+			problems.push(`${font} ships without ${FONT_LICENCES[family].to}`);
+	}
+	return problems;
+}
+
 /** What's wrong with the e2e build (dist-test/): its worker lacks a hook. */
 export function testBuildProblems(root = here) {
 	const worker = join(root, "dist-test", "worker.js");
@@ -268,7 +304,13 @@ export function checkOutputs(root = here) {
 	problems.push(
 		...at("dist", hookProblems(dist)),
 		...at("dist-store", hookProblems(store)),
+		...at("dist-store", fontLicenceProblems(store)),
 	);
+	const zipSize = statSync(zipPath).size;
+	if (zipSize > ZIP_MAX_BYTES)
+		problems.push(
+			`${zipName(pkg.version)} is ${zipSize} bytes, over ${ZIP_MAX_BYTES}`,
+		);
 	const entries = unzip(readFileSync(zipPath));
 	const names = entries.map(([n]) => n).sort();
 	if (JSON.stringify(names) !== JSON.stringify(filesUnder(store)))

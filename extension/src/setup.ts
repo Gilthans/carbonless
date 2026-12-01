@@ -3,6 +3,7 @@
  * reviewer at crb's Global settings, and takes a pasted crb link instead,
  * saved only after the same question connect.html asks.
  */
+import { QUESTION_HTML, showOrigin } from "./origin";
 import { type Crb, isKey, setCrb } from "./storage";
 
 /** GitHub itself (a PR's own link pasted by mistake) is never a crb. */
@@ -38,22 +39,23 @@ export function parsePastedLink(text: string): Crb | null {
 /** Renders the page into `root` and wires it. */
 export function mountSetup(root: HTMLElement): void {
 	root.innerHTML = `
-		<h1>carbonless</h1>
-		<p>Open crb ▸ Settings ▸ Connect</p>
+		<p class="hint">Open crb ▸ Settings ▸ Connect</p>
+		<p class="or">or paste a crb link</p>
 		<input data-testid="paste" type="url" aria-label="crb link" placeholder="https://…?key=…" autocomplete="off" spellcheck="false">
-		<p data-testid="error" role="alert" hidden></p>
+		<p data-testid="error" class="notice bad" role="alert" hidden></p>
 		<div data-testid="confirm" class="confirm" hidden>
-			<span data-testid="question"></span>
-			<button data-testid="connect" type="button">Connect</button>
-			<button data-testid="cancel" type="button">Cancel</button>
+			${QUESTION_HTML}
+			<div class="actions">
+				<button data-testid="connect" class="primary" type="button">Connect</button>
+				<button data-testid="cancel" class="secondary" type="button">Cancel</button>
+			</div>
 		</div>
-		<p data-testid="done" role="status" hidden>✓ Connected</p>`;
+		<p data-testid="done" class="notice ok" role="status" hidden>✓ Connected</p>`;
 	const el = <T extends HTMLElement>(id: string) =>
 		root.querySelector(`[data-testid=${id}]`) as T;
 	const input = el<HTMLInputElement>("paste");
 	const error = el("error");
 	const confirm = el("confirm");
-	const question = el("question");
 	const done = el("done");
 	let pending: Crb | null = null;
 	const showError = (text: string | null) => {
@@ -76,7 +78,7 @@ export function mountSetup(root: HTMLElement): void {
 		done.hidden = true;
 		if (pending) {
 			// The whole origin, as connect.html asks: http and https read differently.
-			question.textContent = `Connect to crb at ${pending.origin}?`;
+			showOrigin(root, pending.origin);
 		}
 	});
 	el("cancel").addEventListener("click", () => {
