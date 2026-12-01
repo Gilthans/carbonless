@@ -1178,10 +1178,10 @@ machine.
        that version's upload silently (a tagged version is skipped). Skip
        it if GitHub Actions can't be on the bypass list: the ruleset would
        block the workflow's tags.
-    8. **Once the listing is public:** a PR sets `STORE_URL` in
-       `src/shared/extension.ts` to the listing's URL (a crb change, with
-       a crb release note). Global settings shows Install only after it
-       ships in a crb release; until then it says "Not installed".
+    8. **Nothing to change once the listing is public:** Global
+       settings' Install already links the listing by the fixed ID
+       (`STORE_URL` in `src/shared/extension.ts`); it works as soon as
+       the listing is public.
 
 From then on a release is: `pnpm release promote` (CI stages it), then
 `pnpm release publish` (the owner approves it with the OTP). Promoting the

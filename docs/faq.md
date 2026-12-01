@@ -402,7 +402,8 @@ rather than its IP, another port after a change, `localhost`) is another
 origin, so settings there shows Connect, and a click on a PR opens the
 address it connected from. After changing crb's address, open Global
 settings at the new one and click Connect again (the extension keeps one
-crb). With no Install button at all, the store listing isn't public yet.
+crb). Install links the Chrome Web Store listing; until the listing is
+public, that page says the item isn't found.
 
 ## Why isn't my glossary on another machine, or visible to other reviewers?
 

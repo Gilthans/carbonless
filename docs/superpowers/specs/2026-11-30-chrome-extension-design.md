@@ -333,12 +333,12 @@ the developer account; the first upload by hand from `extension/dist-store`
 plus the private key as `key.pem` at the zip's root; checking the item ID
 equals `EXTENSION_ID`; tagging `extension-v0.1.0`; the `chrome-web-store`
 environment's master-only rule before its secrets; the OAuth client,
-refresh token and publisher ID; an optional `extension-v*` tag ruleset;
-and a PR setting `STORE_URL` once the listing is public.
+refresh token and publisher ID; and an optional `extension-v*` tag
+ruleset.
 
-The code can merge before the listing is live: until `STORE_URL` is set,
-the section shows "Not installed" with no Install button, while Connect,
-status and Update still work for an unpacked build. Until the setup is
+The code can merge before the listing is live: Install links the listing
+by the fixed ID from day one (it answers once the listing is public),
+while Connect, status and Update already work for an unpacked build. Until the setup is
 done, every master merge's Extension release run warns that the store
 isn't set up and tags nothing.
 
@@ -360,8 +360,13 @@ isn't set up and tags nothing.
 - **Settings section:** a "Check for update" button when connected with
   nothing waiting; outcomes `refused` and `error` from the worker,
   `silent` ("No answer: reload Chrome") and `not_applied` in settings;
-  with `STORE_URL` null a muted "Not installed" with no button; "Chrome
-  only" in other desktop browsers and "Desktop Chrome only" on phones.
+  the section comes first on the page (above Version) with one line on
+  what the extension does (the owner, 2026-12-01: "The browser extension
+  section should come above version. It should also explain what the
+  extension does, and link to the install."); "Not installed" with
+  Install, linking the store listing by the fixed ID from day one;
+  "Chrome only" in other desktop browsers and "Desktop Chrome only" on
+  phones.
 - **Badge and menu:** short notes after the right-click check (`…`,
   `✓`, `!` for 4 s); the menu reads "Checking…" while a check runs.
 - **What's new:** dismissed per browser (localStorage

@@ -466,8 +466,8 @@ export function GlobalSettingsPage() {
 				</div>
 			</header>
 			<main className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
-				<VersionSection />
 				<ExtensionSection />
+				<VersionSection />
 			</main>
 		</div>
 	);

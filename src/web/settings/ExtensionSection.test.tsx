@@ -27,7 +27,6 @@ import { ExtensionSection, WHATS_NEW_SEEN } from "./ExtensionSection";
 const ORIGIN = `chrome-extension://${EXTENSION_ID}`;
 
 const fake = vi.hoisted(() => ({
-	store: null as string | null,
 	kind: "chrome" as "chrome" | "mobile" | "other",
 	/** Each ask: what the bridge answers (null: no extension). */
 	ask: (async () => null) as (
@@ -36,15 +35,6 @@ const fake = vi.hoisted(() => ({
 	asked: [] as BridgeRequest[],
 }));
 
-vi.mock("../../shared/extension", async (original) => {
-	const real = await original<typeof import("../../shared/extension")>();
-	return {
-		...real,
-		get STORE_URL() {
-			return fake.store;
-		},
-	};
-});
 vi.mock("./extensionBridge", async (original) => {
 	const real = await original<typeof import("./extensionBridge")>();
 	return {
@@ -135,7 +125,6 @@ function show() {
 const section = () => screen.getByTestId("settings-browser extension");
 
 beforeEach(() => {
-	fake.store = null;
 	fake.kind = "chrome";
 	fake.asked = [];
 	bridge(null);
@@ -150,7 +139,6 @@ afterEach(() => {
 
 describe("ExtensionSection", () => {
 	it("pending: a spinner with aria-busy, never Install or Connect (RF4)", async () => {
-		fake.store = "https://chromewebstore.google.com/detail/x";
 		// Held until released; then this ask and every later one get no answer.
 		let released = false;
 		let answer: (r: BridgeReply | null) => void = () => {};
@@ -233,23 +221,40 @@ describe("ExtensionSection", () => {
 		expect(fake.asked.filter((r) => r.type === "status")).toHaveLength(2);
 	});
 
-	it("no reply, a store listing: Install opens the store in a new tab", async () => {
-		fake.store = "https://chromewebstore.google.com/detail/x";
+	it("no reply: Not installed, and Install opens the store listing in a new tab", async () => {
 		serve();
 		show();
-		const install = await screen.findByTestId("ext-install");
-		expect(install).toHaveAttribute("href", fake.store);
+		expect(await screen.findByTestId("ext-not-installed")).toHaveTextContent(
+			"Not installed",
+		);
+		const install = screen.getByTestId("ext-install");
+		expect(install).toHaveTextContent("Install");
+		expect(install).toHaveAttribute(
+			"href",
+			`https://chromewebstore.google.com/detail/${EXTENSION_ID}`,
+		);
 		expect(install).toHaveAttribute("target", "_blank");
 		expect(install.getAttribute("rel")).toContain("noopener");
 		expect(install.className).toContain("h-10");
 	});
 
-	it("no reply, no store listing yet: Not installed, no Install", async () => {
+	it("says what the extension does, while asking and in every Chrome state", async () => {
+		const about = "Lights up on GitHub PRs; one click opens the PR in crb.";
+		const held = heldJson();
+		bridge(STATUS);
+		serve({ digest: () => held.response });
+		show();
+		await screen.findByRole("status", { name: "Asking the extension" });
+		expect(screen.getByTestId("ext-about")).toHaveTextContent(about);
+		held.release({ keyDigest: DIGEST });
+		await screen.findByTestId("ext-connected");
+		expect(screen.getByTestId("ext-about")).toHaveTextContent(about);
+		cleanup();
+		bridge(null);
 		serve();
 		show();
-		expect(await screen.findByTestId("ext-not-installed")).toBeVisible();
-		expect(screen.queryByTestId("ext-install")).toBeNull();
-		expect(screen.queryByRole("link")).toBeNull();
+		await screen.findByTestId("ext-install");
+		expect(screen.getByTestId("ext-about")).toHaveTextContent(about);
 	});
 
 	it("a reply from an extension connected elsewhere: its version and Connect (RF4)", async () => {
@@ -298,7 +303,6 @@ describe("ExtensionSection", () => {
 
 	it("a phone or tablet: Desktop Chrome only, no Install, nothing asked", async () => {
 		fake.kind = "mobile";
-		fake.store = "https://chromewebstore.google.com/detail/x";
 		serve();
 		show();
 		const only = await screen.findByTestId("ext-desktop-only");
@@ -306,13 +310,13 @@ describe("ExtensionSection", () => {
 			within(only).getByRole("img", { name: "Desktop Chrome only" }),
 		).toBeVisible();
 		expect(only).toHaveTextContent("Desktop Chrome only");
+		expect(screen.queryByTestId("ext-about")).toBeNull();
 		expect(screen.queryByTestId("ext-install")).toBeNull();
 		expect(fake.asked).toEqual([]);
 	});
 
 	it("Firefox or Safari on a desktop: Chrome only, no Install", async () => {
 		fake.kind = "other";
-		fake.store = "https://chromewebstore.google.com/detail/x";
 		serve();
 		show();
 		const only = await screen.findByTestId("ext-desktop-only");
@@ -320,6 +324,7 @@ describe("ExtensionSection", () => {
 			within(only).getByRole("img", { name: "Chrome only" }),
 		).toBeVisible();
 		expect(only).toHaveTextContent("Chrome only");
+		expect(screen.queryByTestId("ext-about")).toBeNull();
 		expect(screen.queryByTestId("ext-install")).toBeNull();
 		expect(screen.queryByTestId("ext-not-installed")).toBeNull();
 		expect(fake.asked).toEqual([]);

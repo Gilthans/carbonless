@@ -1,15 +1,30 @@
 /**
  * Global settings' "Browser extension" (CAR-370) in a browser without the
- * extension: a spinner while its bridge is asked, then "not installed",
- * never an empty or "not installed" section while it waits (principle 8,
- * RF4); on a phone, the desktop-only line, within the width. The
+ * extension, first on the page: what it does, a spinner while its bridge
+ * is asked, then "not installed" with Install (the store listing), never
+ * an empty or "not installed" section while it waits (principle 8, RF4);
+ * on a phone, the desktop-only line, within the width. The
  * extension's own specs (connected, Connect, Update) are the `extension`
  * project's (extension/e2e).
  */
+
+import type { Page } from "@playwright/test";
+import { EXTENSION_ID } from "../src/shared/extension";
 import { expectNoPageOverflow, tapHeight } from "./files-ui";
 import { advanceUntilVisible, expect, installClock, test } from "./fixtures";
 
-test("without the extension: a spinner while it is asked, then not installed, with no Install until the store listing exists", async ({
+const ABOUT = "Lights up on GitHub PRs; one click opens the PR in crb.";
+
+/** The extension's section comes before Version. */
+async function expectAboveVersion(page: Page) {
+	const ext = await page
+		.getByTestId("settings-browser extension")
+		.boundingBox();
+	const version = await page.getByTestId("settings-version").boundingBox();
+	expect(ext && version && ext.y + ext.height <= version.y).toBe(true);
+}
+
+test("without the extension: above Version, what it does, a spinner while it is asked, then not installed with Install", async ({
 	page,
 	pr,
 	startCrb,
@@ -28,7 +43,9 @@ test("without the extension: a spinner while it is asked, then not installed, wi
 		section.getByRole("status", { name: "Asking the extension" }),
 	).toBeVisible();
 	await expect(section).toHaveAttribute("aria-busy", "true");
+	await expect(section.getByTestId("ext-about")).toHaveText(ABOUT);
 	await expect(section.getByTestId("ext-not-installed")).toHaveCount(0);
+	await expect(section.getByTestId("ext-install")).toHaveCount(0);
 	await expect(section.getByTestId("ext-connect")).toHaveCount(0);
 
 	await advanceUntilVisible(page, section.getByTestId("ext-not-installed"), {
@@ -42,8 +59,19 @@ test("without the extension: a spinner while it is asked, then not installed, wi
 	await expect(section.getByTestId("ext-not-installed")).toContainText(
 		"Not installed",
 	);
-	// STORE_URL is unset until the listing is published.
-	await expect(section.getByTestId("ext-install")).toHaveCount(0);
+	await expect(section.getByTestId("ext-about")).toHaveText(ABOUT);
+	// Install: the store listing (it answers once the listing is public).
+	const install = section.getByTestId("ext-install");
+	await expect(install).toHaveText("Install");
+	await expect(install).toHaveAttribute(
+		"href",
+		`https://chromewebstore.google.com/detail/${EXTENSION_ID}`,
+	);
+	await expect(install).toHaveAttribute("target", "_blank");
+	await expect(install).toHaveAttribute("rel", /noopener/);
+	expect(await tapHeight(install)).toBeGreaterThanOrEqual(40);
+	await expect(page.getByTestId("settings-version")).toBeVisible();
+	await expectAboveVersion(page);
 	// The bridge frame is gone once it gave up.
 	await expect(page.locator("iframe[data-crb-ext-bridge]")).toHaveCount(0);
 });
@@ -68,6 +96,10 @@ test("on a phone: desktop Chrome only, within the width", async ({
 	await expect(page.locator("iframe[data-crb-ext-bridge]")).toHaveCount(0);
 	await expect(section.getByRole("status")).toHaveCount(0);
 	await expect(section.getByTestId("ext-connect")).toHaveCount(0);
+	await expect(section.getByTestId("ext-install")).toHaveCount(0);
+	await expect(section.getByTestId("ext-about")).toHaveCount(0);
 	expect(await tapHeight(line)).toBeGreaterThanOrEqual(40);
+	await expect(page.getByTestId("settings-version")).toBeVisible();
+	await expectAboveVersion(page);
 	await expectNoPageOverflow(page);
 });

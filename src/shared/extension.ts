@@ -14,8 +14,12 @@
  */
 export const EXTENSION_ID = "cmndaljfbmhloffgjkfpkdefilifejpo";
 
-/** The Chrome Web Store listing; null until the item is published. @public */
-export const STORE_URL: string | null = null;
+/**
+ * The Chrome Web Store listing (by the fixed ID). Global settings' Install
+ * links it from day one; it answers once the owner's listing is public.
+ * @public
+ */
+export const STORE_URL = `https://chromewebstore.google.com/detail/${EXTENSION_ID}`;
 
 /** Every message carries `ns: MSG`. @public */
 export const MSG = "crb-ext";

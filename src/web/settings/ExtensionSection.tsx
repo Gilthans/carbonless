@@ -143,6 +143,15 @@ function OutcomeRow(props: { outcome: keyof typeof OUTCOME }) {
 	);
 }
 
+/** What the extension does, in a line: above every Chrome state. */
+function About() {
+	return (
+		<p data-testid="ext-about" className="text-muted">
+			Lights up on GitHub PRs; one click opens the PR in crb.
+		</p>
+	);
+}
+
 /** Where the extension can't go: a phone or tablet, or a browser that isn't Chrome. */
 const NOT_HERE: Record<Exclude<BrowserKind, "chrome">, string> = {
 	mobile: "Desktop Chrome only",
@@ -388,6 +397,7 @@ export function ExtensionSection() {
 	if (bridge.isPending || digest.isPending) {
 		return (
 			<Section title="Browser extension" busy>
+				<About />
 				<Spinner label="Asking the extension" className="min-h-10" />
 				<SkeletonBar className="w-48" />
 			</Section>
@@ -396,6 +406,7 @@ export function ExtensionSection() {
 	if (digest.isError) {
 		return (
 			<Section title="Browser extension">
+				<About />
 				<p role="alert" className="py-2 text-bad">
 					{digest.error.message}
 				</p>
@@ -406,6 +417,7 @@ export function ExtensionSection() {
 		// Mid-reload, the extension doesn't answer: not "not installed".
 		return (
 			<Section title="Browser extension" busy>
+				<About />
 				<Spinner label="Updating the extension" className="min-h-10">
 					Updating…
 				</Spinner>
@@ -415,6 +427,7 @@ export function ExtensionSection() {
 	if (!status) {
 		return (
 			<Section title="Browser extension">
+				<About />
 				{phase.kind === "done" ? (
 					// The extension went quiet after an Update: say so, not "not installed".
 					<OutcomeRow outcome={phase.outcome} />
@@ -425,18 +438,16 @@ export function ExtensionSection() {
 						testId="ext-not-installed"
 					>
 						<span className="text-muted">Not installed</span>
-						{STORE_URL && (
-							<a
-								data-testid="ext-install"
-								href={STORE_URL}
-								target="_blank"
-								rel="noopener noreferrer"
-								className={`${BUTTON} ml-auto`}
-							>
-								<DownloadIcon aria-hidden />
-								Install
-							</a>
-						)}
+						<a
+							data-testid="ext-install"
+							href={STORE_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							className={`${BUTTON} ml-auto`}
+						>
+							<DownloadIcon aria-hidden />
+							Install
+						</a>
 					</Row>
 				)}
 			</Section>
@@ -465,6 +476,7 @@ export function ExtensionSection() {
 
 	return (
 		<Section title="Browser extension" busy={busy}>
+			<About />
 			{!here ? (
 				<Row icon={<PlugIcon />} label="Installed, not connected">
 					{version}
