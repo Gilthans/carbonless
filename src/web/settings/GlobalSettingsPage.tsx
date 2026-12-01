@@ -465,7 +465,8 @@ export function GlobalSettingsPage() {
 					</h1>
 				</div>
 			</header>
-			<main className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
+			{/* Its end clears the toasts (--toast-clear): the last buttons scroll out from under them. */}
+			<main className="mx-auto max-w-3xl space-y-4 px-4 pt-6 pb-[calc(1.5rem+var(--toast-clear,0px))] sm:px-6">
 				<ExtensionSection />
 				<VersionSection />
 			</main>
