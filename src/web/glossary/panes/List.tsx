@@ -1,6 +1,7 @@
 import { SearchIcon } from "@primer/octicons-react";
 import { useState } from "react";
 import { type GlossaryEntry, normalizeTerm } from "../../../shared/glossary";
+import { SkullGlyph } from "../../brand/Calavera";
 import { useGlossary } from "../api";
 import { goGlossary } from "../drawerStore";
 import { AgentMark } from "../GlossaryCard";
@@ -47,10 +48,12 @@ export function ListPane() {
 				<ReadFailed />
 			) : entries.length === 0 ? (
 				<p data-testid="glossary-empty" className="text-sm text-muted">
+					<SkullGlyph className="mr-1.5" />
 					No terms yet
 				</p>
 			) : shown && shown.length === 0 ? (
 				<p data-testid="glossary-no-match" className="text-sm text-muted">
+					<SkullGlyph className="mr-1.5" />
 					No match
 				</p>
 			) : (

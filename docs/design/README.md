@@ -827,3 +827,13 @@ earlier events" (the Load more button's style) sits above the rail.
 - **What's new, owner QA.** The toast's "Update available vX" is one
   button opening What's new; Global settings' Show more lists older
   versions 5 at a time, each with its own Show more.
+
+## Flair
+
+- **Empty states (CAR-405).** An empty answer gets a sugar skull
+  (`src/web/brand/Calavera.tsx`): the full calavera, its one eye the
+  logo's magnifier, beside a picker's "No matches"; a 1em `SkullGlyph` in
+  the text's colour before the short ones ("None", "No threads", "Nothing
+  to read", ...). The not-found page's calavera has the `lost` face
+  (cracked lens, no handle, frown): an error never looks like an empty
+  answer. Only once the answer is empty; loading keeps its spinner.

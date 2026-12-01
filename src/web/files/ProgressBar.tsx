@@ -1,5 +1,6 @@
 import { type ReactNode, type Ref, useId } from "react";
 import type { Counts, Progress } from "../../shared/types";
+import { SkullGlyph } from "../brand/Calavera";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import {
@@ -251,7 +252,14 @@ export function ProgressBar(props: {
 						<span
 							className={`font-display text-base font-semibold ${props.instead === "failed" ? "text-bad" : ""}`}
 						>
-							{props.instead === "empty" ? "Nothing to read" : "Not counted"}
+							{props.instead === "empty" ? (
+								<>
+									<SkullGlyph className="mr-1.5" />
+									Nothing to read
+								</>
+							) : (
+								"Not counted"
+							)}
 						</span>
 						{(props.whitespaceLeftOut ?? 0) > 0 && (
 							<WhitespaceLeftOut count={props.whitespaceLeftOut ?? 0} />

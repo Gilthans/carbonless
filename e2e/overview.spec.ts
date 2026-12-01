@@ -1899,3 +1899,30 @@ test("a closed card's Resolve, at the end of its Show more row, resolves without
 	await expect(humans.getByTestId("thread")).toHaveCount(1);
 	await expect(humans.getByRole("radio", { name: "1 resolved" })).toBeVisible();
 });
+
+test("empty answers on the Overview carry the skull glyph, their text unchanged", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr({ overview: { body: "" }, bodyHTML: "", threads: [] });
+	const s = await startCrb();
+	await page.goto(s.url);
+	const what = page.getByRole("region", { name: "What it does" });
+	const who = page.getByRole("region", { name: "Who's on it" });
+	const bots = page.getByRole("region", { name: "Bot reviews" });
+	const cases = [
+		what.getByText("No description", { exact: true }),
+		who.getByText("None", { exact: true }).first(),
+		bots.getByText("No threads", { exact: true }),
+	];
+	for (const text of cases) {
+		await expect(text).toBeVisible();
+		const glyph = text.getByTestId("skull-glyph");
+		await expect(glyph).toHaveAttribute("aria-hidden", "true");
+		// 1em, beside the text: no taller than the line.
+		const g = await glyph.boundingBox();
+		const t = await text.boundingBox();
+		expect(g && t && g.height <= t.height).toBe(true);
+	}
+});

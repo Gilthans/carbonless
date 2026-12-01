@@ -159,6 +159,7 @@ const NO_AGENT_THREADS: AgentThread[] = [];
 
 import { countedProgress } from "../../shared/progress";
 import { requestConversationOpen } from "../agent/conversationLinks";
+import { SkullGlyph } from "../brand/Calavera";
 import { type Unit, useUnit } from "./unit";
 import { STALE_MESSAGE, useReviewView, useSyncStale } from "./useSetStates";
 import { useViewShortcuts } from "./viewShortcuts";
@@ -1949,6 +1950,7 @@ export function FilesPage() {
 													data-testid="since-empty-all"
 													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-ok/30 bg-ok/10 px-3 text-sm text-ink"
 												>
+													<SkullGlyph />
 													{emptySince}
 													{(whitespaceLeftOut ?? 0) > 0 && (
 														<WhitespaceLeftOut count={whitespaceLeftOut ?? 0} />
@@ -1958,6 +1960,7 @@ export function FilesPage() {
 											{data.files.length === 0 && gone.length === 0 ? (
 												<>
 													<p className="mt-4 text-muted">
+														<SkullGlyph className="mr-1.5" />
 														This PR changes no files.
 													</p>
 													{notInComparison}

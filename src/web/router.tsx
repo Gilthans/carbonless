@@ -13,6 +13,7 @@ import {
 import { useEffect } from "react";
 import { App } from "./App";
 import { ApiError, bindReview, sessionQuery } from "./api";
+import { Calavera } from "./brand/Calavera";
 import { parseFilesSearch } from "./files/landing";
 import { threadFocus } from "./files/threadFocus";
 import { useUnsavedGuard } from "./files/useSetStates";
@@ -43,6 +44,7 @@ export function NotFound({ reason }: { reason?: string | null }) {
 	const why = reason ?? notFoundReason();
 	return (
 		<div className="flex flex-col items-start gap-2 text-muted">
+			<Calavera size={96} face="lost" />
 			<p data-testid="not-found">{why ?? "No such page."}</p>
 			<Link
 				to="/"

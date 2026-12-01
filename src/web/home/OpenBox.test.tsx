@@ -266,10 +266,14 @@ describe("OpenBox", () => {
 		await userEvent.type(box(), "zzz");
 		await waitFor(() => expect(status).toHaveTextContent("Searching GitHub"));
 		expect(screen.queryByTestId("suggestions-empty")).toBeNull();
+		expect(screen.queryByTestId("calavera")).toBeNull();
 		release();
-		expect(await screen.findByTestId("suggestions-empty")).toHaveTextContent(
-			"No matches",
-		);
+		const empty = await screen.findByTestId("suggestions-empty");
+		expect(empty.textContent).toBe("No matches");
+		// The calavera beside it: decoration, hidden from assistive tech.
+		const art = within(empty).getByTestId("calavera");
+		expect(art).toHaveAttribute("aria-hidden", "true");
+		expect(art).toHaveAttribute("data-face", "empty");
 		expect(status).toHaveTextContent("");
 	});
 

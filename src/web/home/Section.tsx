@@ -7,6 +7,7 @@ import {
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { HomeRow, HomeSection, SectionId } from "../../shared/home";
+import { SkullGlyph } from "../brand/Calavera";
 import { SkeletonBar } from "../overview/parts";
 import { PrRow, Sign } from "./PrRow";
 import { RowActions } from "./RowActions";
@@ -170,6 +171,7 @@ export function Section(props: {
 					data-testid="section-none"
 					className="px-1 text-xs text-faint italic"
 				>
+					<SkullGlyph className="mr-1" />
 					none
 				</p>
 			)}

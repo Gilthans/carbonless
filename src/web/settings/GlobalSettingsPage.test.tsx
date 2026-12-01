@@ -703,9 +703,11 @@ describe("GlobalSettingsPage", () => {
 			});
 			show();
 			await section();
-			expect(
-				await screen.findByText("No user-facing changes"),
-			).toBeInTheDocument();
+			const none = await screen.findByText("No user-facing changes");
+			expect(none.querySelector('[data-testid="skull-glyph"]')).toHaveAttribute(
+				"aria-hidden",
+				"true",
+			);
 			expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
 		});
 	});
