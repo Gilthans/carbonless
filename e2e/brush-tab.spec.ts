@@ -136,12 +136,13 @@ test("the focus ring paints over the stroke, its bottom edge whole", async ({
 			if (!want) throw new Error(`no ring colour: ${ring}`);
 			const [w0 = 0, w1 = 0, w2 = 0] = want;
 			let out = 0;
-			for (let y = img.height - Math.round(2 * dpr); y < img.height; y++)
-				for (let x = Math.round(img.width / 4); x < (img.width * 3) / 4; x++) {
-					const [r = 0, gr = 0, b = 0] = g.getImageData(x, y, 1, 1).data;
-					const d = Math.abs(r - w0) + Math.abs(gr - w1) + Math.abs(b - w2);
-					if (d > 30) out++;
-				}
+			// The band's middle row (its edges blend with the page).
+			const y = img.height - Math.max(1, Math.round(dpr));
+			for (let x = Math.round(img.width / 4); x < (img.width * 3) / 4; x++) {
+				const [r = 0, gr = 0, b = 0] = g.getImageData(x, y, 1, 1).data;
+				const d = Math.abs(r - w0) + Math.abs(gr - w1) + Math.abs(b - w2);
+				if (d > 30) out++;
+			}
 			return out;
 		},
 		{ png: shot.toString("base64"), ring, dpr },
