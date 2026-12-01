@@ -116,43 +116,57 @@ test.describe("Chrome's own matching (RF3)", () => {
 
 		// Chrome loads a rule's script files into a renderer after addRules
 		// answers, and a page that loads before then runs neither: each URL
-		// loads in one tab until "seen" ran there (CI's runner needed more
+		// loads in one tab until its mark is there (CI's runner needed more
 		// than one load where the devbox didn't). Each try starts from
 		// about:blank, so it is a new document even when only the hash
 		// differs from the last URL (a same-document jump runs no rules,
-		// and would keep the last page's marks). Chrome sends a load's
-		// matched scripts in one pass, down one channel to the page: once
-		// "seen" ran, "lit" had its turn.
+		// and would keep the last page's marks).
+		//
+		// The two rules' scripts come in no fixed order: Chrome applies a
+		// load's matching rules in its own order, so "seen" may run before
+		// "lit" (CI: seen, not yet lit, on /pull/12/). So a page that should
+		// light waits for "lit" itself; a page that shouldn't waits for
+		// "seen" (Chrome evaluated this load), then lets the page's queue
+		// run (a later "lit" would land there), then finds no "lit".
 		const tab = await context.newPage();
 		const html = tab.locator("html");
-		const lit = async (url: string) => {
-			await expect(async () => {
+		const load = async (url: string, mark: string) =>
+			expect(async () => {
 				await tab.goto("about:blank");
 				await tab.goto(url);
-				await expect(html).toHaveAttribute(attr(PROBE_SEEN), "1", {
+				await expect(html).toHaveAttribute(attr(mark), "1", {
 					timeout: 1_000,
 				});
-				// Bounded: a URL whose loads never get the probe fails here,
+				// Bounded: a URL whose loads never get the mark fails here,
 				// naming it, rather than as the whole test's timeout.
-			}, `no probe script ran on ${url}`).toPass({ timeout: 20_000 });
-			return (await html.getAttribute(attr(PROBE_LIT))) === "1";
+			}, `no ${mark} on ${url}`).toPass({ timeout: 20_000 });
+		const expectLit = async (url: string) => {
+			await load(url, PROBE_LIT);
+			await expect(html, url).toHaveAttribute(attr(PROBE_SEEN), "1");
+		};
+		const expectUnlit = async (url: string) => {
+			await load(url, PROBE_SEEN);
+			// Tasks already queued in the page run before these timers do.
+			for (let i = 0; i < 5; i++)
+				await tab.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+			expect(await html.getAttribute(attr(PROBE_LIT)), url).toBeNull();
 		};
 		// A PR page lit first: both scripts are in.
-		expect(await lit("https://github.com/warm/up/pull/1")).toBe(true);
+		await expectLit("https://github.com/warm/up/pull/1");
 		for (const url of [
 			"https://github.com/acme/widget/pull/12?w=1",
 			"https://github.com/acme/widget/pull/12/files#diff-1",
 			"https://github.com/acme/widget/pull/12/",
 			"https://github.com/Acme/widget/pull/12",
 		]) {
-			expect(await lit(url), url).toBe(true);
+			await expectLit(url);
 		}
 		for (const url of [
 			"https://github.com/acme/widget/pulls",
 			"https://github.com/acme/widget/pull/new/x",
 			"https://github.com/acme/widget/pull/12abc",
 		]) {
-			expect(await lit(url), url).toBe(false);
+			await expectUnlit(url);
 		}
 	});
 });
