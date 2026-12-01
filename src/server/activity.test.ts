@@ -212,6 +212,8 @@ describe("step labels (CAR-296)", () => {
 			"GitHub: api orgs/…/members",
 		);
 		expect(stepLabel("git fetch")).toBe("git fetch");
+		// Waiting for a slot (CAR-368).
+		expect(stepLabel("git diff (queued)")).toBe("git diff (queued)");
 		expect(stepLabel("git /home/me/repo")).toBe("Working…");
 		expect(stepLabel("crb: clone", { repo: "acme/widget" })).toBe(
 			"Cloning acme/widget…",

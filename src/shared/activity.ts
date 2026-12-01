@@ -125,7 +125,7 @@ export function stepLabel(name: string, attrs: StepAttrs = {}): string {
 	if (/^gh [a-z-]+(?: [a-z-]+)?$/.test(name)) {
 		return clip(`GitHub: ${name.slice(3)}`);
 	}
-	if (/^git [a-z-]+$/.test(name)) return name;
+	if (/^git [a-z-]+(?: \(queued\))?$/.test(name)) return name;
 	return "Working…";
 }
 

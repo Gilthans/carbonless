@@ -1,4 +1,5 @@
 import type { ConfigRead } from "../config.js";
+import { inBackground } from "../git.js";
 import {
 	type MailboxStatus,
 	type PushOptions,
@@ -100,7 +101,8 @@ export function startMailboxTimer(opts: {
 	};
 
 	const tick = () => {
-		running ??= once()
+		// Its gits queue behind every request's (CAR-368).
+		running ??= inBackground(once)
 			.catch((error: unknown) => {
 				if (stopping.signal.aborted) return;
 				// Never into serving: said once, like a failed push.
