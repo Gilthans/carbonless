@@ -35,27 +35,36 @@ export function extensionSpecs(root = resolve(import.meta.dirname, "..")) {
 }
 
 /**
- * A CLI file filter as Playwright reads it: `:line[:col]` dropped, then a
- * case-insensitive regex (`/re/flags` as written) tested against each
- * test file's absolute path (playwright/lib/util.js: parseLocationArg,
- * forceRegExp). So `e2e/update.spec.ts` matches
- * `extension/e2e/update.spec.ts` too.
+ * Whether a CLI file filter may reach `path`. Playwright drops
+ * `:line[:col]`, then tests the filter as a case-insensitive regex
+ * (`/re/flags` as written) against each test file's absolute path
+ * (playwright/lib/util.js: parseLocationArg, forceRegExp), so
+ * `e2e/update.spec.ts` matches `extension/e2e/update.spec.ts` too. No
+ * regex is built from the argument here: a filter with a regex
+ * metacharacter other than `.`, or in the `/re/` form, may match
+ * anything; any other is a literal, case-insensitive, with `.` matching
+ * any one character, found anywhere in the path.
  */
-function fileFilter(arg) {
-	const file = /^(.*?):(\d+):?(\d+)?$/.exec(arg)?.[1] ?? arg;
-	const slashed = file.match(/^\/(.*)\/([gi]*)$/);
-	const re = slashed
-		? new RegExp(slashed[1], slashed[2].replace("g", ""))
-		: new RegExp(file, "i");
-	return (path) => re.test(path);
+function mayMatch(arg, path) {
+	const filter = /^(.*?):(\d+):?(\d+)?$/.exec(arg)?.[1] ?? arg;
+	if (/[\\^$*+?()[\]{}|]/.test(filter) || /^\/.*\/[gi]*$/.test(filter))
+		return true;
+	const f = filter.toLowerCase();
+	const p = path.toLowerCase();
+	for (let start = 0; start + f.length <= p.length; start++) {
+		let i = 0;
+		while (i < f.length && (f[i] === "." || f[i] === p[start + i])) i++;
+		if (i === f.length) return true;
+	}
+	return false;
 }
 
 /**
  * Whether a Playwright run with `args` may run the Chrome extension's
  * project (CAR-370), which loads extension/dist-test: no `--project`, or
- * one naming `extension`; and no file filter, or one that matches an
- * extension spec the way Playwright matches it (`specs`: their absolute
- * paths). A filter that isn't a valid regex is taken to match.
+ * one naming `extension`; and no file filter, or one that may match an
+ * extension spec (`specs`: their absolute paths) as Playwright matches
+ * (mayMatch: a filter it can't tell counts as a match).
  */
 export function runsExtension(args, specs) {
 	const projects = [];
@@ -70,13 +79,5 @@ export function runsExtension(args, specs) {
 	if (projects.length && !projects.includes("extension")) return false;
 	if (filters.length === 0) return true;
 	const paths = specs ?? extensionSpecs();
-	return filters.some((f) => {
-		let matches;
-		try {
-			matches = fileFilter(f);
-		} catch {
-			return true;
-		}
-		return paths.some(matches);
-	});
+	return filters.some((f) => paths.some((p) => mayMatch(f, p)));
 }

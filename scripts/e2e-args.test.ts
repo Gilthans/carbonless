@@ -42,8 +42,18 @@ describe("runsExtension", () => {
 		);
 	});
 
-	it("a filter that isn't a regex is taken to match", () => {
+	it("`.` matches any one character, as in Playwright's regex", () => {
+		expect(runs("ext.link")).toBe(true);
+		expect(runs("e2e/update.spec.ts".replace("/", "."))).toBe(true);
+		expect(runs("ext.link.spec.tsx")).toBe(false);
+	});
+
+	it("a filter with other regex syntax may match anything: it builds", () => {
 		expect(runs("e2e/(files")).toBe(true);
+		expect(runs("e2e/files\\.spec")).toBe(true);
+		expect(runs("e2e/(files|home)")).toBe(true);
+		expect(runs("^nothing$")).toBe(true);
+		expect(runs("/e2e\\/files/")).toBe(true);
 	});
 
 	it("a --project list without extension doesn't", () => {

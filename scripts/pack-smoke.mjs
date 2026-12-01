@@ -94,8 +94,10 @@ try {
 	);
 	// The Chrome extension (extension/) is its own package, never crb's.
 	check(
-		!files.some((f) => /^package\/extension\//.test(f)) &&
-			!files.some((f) => /carbonless-extension|\.pem$/.test(f)),
+		!files.some((f) => f.startsWith("package/extension/")) &&
+			!files.some(
+				(f) => f.includes("carbonless-extension") || f.endsWith(".pem"),
+			),
 		"no Chrome extension files",
 	);
 	// ...but its release notes, bundled for Global settings' what's new.

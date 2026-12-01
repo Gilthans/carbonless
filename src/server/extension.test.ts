@@ -166,4 +166,18 @@ describe("GET /api/extension/notes", () => {
 		expect(body.map((f) => f.version)).toEqual(["0.10.0", "0.2.0", "0.1.0"]);
 		expect(body[0]).toEqual(note("0.10.0", "Tenth."));
 	});
+
+	it("reads the bundled file once, when the routes register: no file read per request", async () => {
+		const path = join(dir, "once.json");
+		await writeFile(path, JSON.stringify([note("0.1.0", "First.")]));
+		const a = await app(null, path);
+		const first = await a.inject("/api/extension/notes");
+		await writeFile(path, JSON.stringify([note("0.2.0", "Second.")]));
+		await rm(path);
+		const again = await a.inject("/api/extension/notes");
+		expect(again.json()).toEqual(first.json());
+		expect((again.json() as ReleaseNotesFile[]).map((f) => f.version)).toEqual([
+			"0.1.0",
+		]);
+	});
 });

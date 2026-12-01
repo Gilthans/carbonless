@@ -65,7 +65,8 @@ export function registerExtensionRoutes(
 		reply.header("cache-control", "no-store");
 		return { keyDigest: await digest };
 	});
-	app.get("/api/extension/notes", async () =>
-		readExtensionNotes(options.notesPath),
-	);
+	// The notes are this build's, bundled and fixed: read once, here, and
+	// every request is served from memory (no file read per request).
+	const notes = readExtensionNotes(options.notesPath);
+	app.get("/api/extension/notes", async () => notes);
 }
