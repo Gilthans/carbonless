@@ -27,8 +27,8 @@ export function flagCount(width: number): number {
  * The meter's parts (`meterWidths`, in percent) as `n` flags: reviewed from
  * the left, crossed off at the right end, to do between. Each flag is a slice
  * of the bar, but coverage never looks more complete than it is:
- * - green rounds down, and a nonzero reviewed part is at least one flag (1%
- *   never reads as 0);
+ * - green rounds to nearest, a half down, and a nonzero reviewed part is
+ *   at least one flag (1% never reads as 0);
  * - crossed off rounds to nearest, at least one flag when nonzero;
  * - while anything is left (`open`), at least one flag stays to do, taken
  *   from the larger filled part, so no part above zero loses its last flag;
@@ -46,7 +46,7 @@ export function picadoFlags(
 			: 0;
 	let reviewed =
 		widths.reviewed > 0
-			? Math.max(1, Math.floor((widths.reviewed * count) / 100))
+			? Math.max(1, Math.ceil((widths.reviewed * count) / 100 - 0.5))
 			: 0;
 	const room = open ? count - 1 : count;
 	while (reviewed + crossed > room) {

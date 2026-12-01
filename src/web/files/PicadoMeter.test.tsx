@@ -41,14 +41,18 @@ describe("picadoFlags", () => {
 		});
 	});
 
-	it("rounds green down, never up", () => {
-		// 45% of 10 flags is 4.5: four green.
+	it("rounds green to nearest, a half down", () => {
+		// 45% of 10 flags is 4.5: four green, never the 50% five would say.
 		expect(
 			tally(picadoFlags({ reviewed: 45, crossed: 0 }, 10, true)).reviewed,
 		).toBe(4);
 		expect(
 			tally(picadoFlags({ reviewed: 69.9, crossed: 0 }, 10, true)).reviewed,
-		).toBe(6);
+		).toBe(7);
+		// 22% of 9 flags is 1.98: two green.
+		expect(
+			tally(picadoFlags({ reviewed: 22, crossed: 0 }, 9, true)).reviewed,
+		).toBe(2);
 	});
 
 	it("never looks full while anything is left", () => {

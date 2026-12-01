@@ -156,13 +156,15 @@ test("the page meter is a row of flags that follows the counts", async ({
 		.first()
 		.click();
 	await expect(bar).toHaveAttribute("aria-valuenow", "25");
-	// A quarter, rounded down, at least one green; the rest to do.
+	// A quarter, rounded to nearest (a half down), at least one green; the
+	// rest to do.
 	const n = flags.length;
+	const green = Math.max(1, Math.ceil(n / 4 - 0.5));
 	await expect
 		.poll(() => meterFlags(page))
 		.toEqual([
-			...Array(Math.max(1, Math.floor(n / 4))).fill("reviewed"),
-			...Array(n - Math.max(1, Math.floor(n / 4))).fill("todo"),
+			...Array(green).fill("reviewed"),
+			...Array(n - green).fill("todo"),
 		]);
 
 	// Crossing off the rest of the file: its cluster is a hatched flag at the end.
