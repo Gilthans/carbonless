@@ -2586,7 +2586,7 @@ describe("placeBar on a phone: clear of the handles, inside what the screen show
 		expect(currentView()).toEqual({ left: 12, top: 340, w: 180, h: 370 });
 	});
 
-	it("stops at the review conversation's docked drawer, not at a phone's full-screen one", () => {
+	it("stops at a docked drawer (the review conversation's, the glossary's), not at a phone's full-screen one", () => {
 		vi.stubGlobal("visualViewport", {
 			offsetLeft: 0,
 			offsetTop: 0,
@@ -2594,7 +2594,8 @@ describe("placeBar on a phone: clear of the handles, inside what the screen show
 			height: 700,
 		});
 		const drawer = document.createElement("aside");
-		drawer.id = "review-conversation";
+		drawer.id = "glossary";
+		drawer.dataset.drawer = "";
 		drawer.dataset.mode = "push";
 		drawer.getBoundingClientRect = () => new DOMRect(614, 0, 410, 700);
 		document.body.append(drawer);

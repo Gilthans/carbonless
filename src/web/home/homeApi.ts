@@ -301,7 +301,7 @@ export const searchQuery = (q: string, only?: "repos") =>
 		staleTime: 30_000,
 	});
 
-/** Who the waiting-on input suggests for `q` (GitHub's users from 2 characters). */
+/** Who the people picker suggests for `q` (GitHub's users from 2 characters). */
 export const peopleQuery = (q: string) =>
 	queryOptions({
 		queryKey: ["home-people", q],

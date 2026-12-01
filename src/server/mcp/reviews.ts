@@ -1,13 +1,27 @@
+import type { PrAttention } from "../../shared/attention.js";
 import type { Coverage } from "../../shared/home.js";
-import { oneLine } from "../agent/prompt.js";
-import type { StartedReview } from "../home/facts.js";
+import { oneLine, sanitizeThirdParty } from "../agent/prompt.js";
+import { prSlug, type StartedReview } from "../home/facts.js";
+import type { PrId } from "../home/prFacts.js";
 
 /**
  * The reviews a session can ask to join (the MCP `reviews` tool): the
  * reviewer's started reviews and the reviews open on this server, newest
  * activity first. Read from crb's own data (the clones' refs, the open
- * sessions, Home's cached PR facts), never from GitHub.
+ * sessions, Home's cached PR facts); only the attention sets of the PRs
+ * Home has no fresh facts for are read from GitHub, in one batched read
+ * (owner, 2026-11-29: "The agent tools should calculate the attention
+ * sets if they're not calculated yet").
  */
+
+/** One holder of a PR's attention set, as an agent reads it (CAR-47). */
+export interface AgentAttentionHolder {
+	login: string;
+	reason: string;
+	/** ISO; null when unknown. */
+	since: string | null;
+	team?: true;
+}
 
 export interface JoinableReview {
 	/** The review's page on the origin the request came in on (no key). */
@@ -27,6 +41,12 @@ export interface JoinableReview {
 	buddy: "none" | "acp" | "joined" | "pending";
 	joinable: boolean;
 	reason?: string;
+	/**
+	 * Who holds the PR's turn now and why ([] when merged or closed).
+	 * Absent when GitHub couldn't be read: attentionError says why.
+	 */
+	attention?: AgentAttentionHolder[];
+	attentionError?: string;
 }
 
 /** An open review, as the registry has it. */
@@ -79,11 +99,37 @@ export interface JoinableDeps {
 	spawned(id: string): boolean;
 	/** Whether review `id` has a joined session on disk (joined.json). */
 	joinedOnDisk(id: string): boolean;
+	/**
+	 * These PRs' attention sets by prSlug (HomeService.attentionOfMany):
+	 * Home's fresh facts, the rest read from GitHub in one batched read.
+	 */
+	attention(ids: PrId[]): Promise<Map<string, PrAttention | { error: string }>>;
 }
 
 export const MAX_JOINABLE = 50;
 /** A title, author or branch name, in code points. */
 const MAX_TEXT = 300;
+
+/**
+ * A PR's set as an agent reads it: GitHub's logins and the reasons naming
+ * them are third-party text, sanitised as titles are.
+ */
+export const agentAttention = (a: PrAttention): AgentAttentionHolder[] =>
+	a.holders.map((h) => ({
+		login: sanitizeThirdParty(h.login),
+		reason: sanitizeThirdParty(h.reason),
+		since: h.since,
+		...(h.team ? { team: true as const } : {}),
+	}));
+
+/** attentionError on a server without Home (tests): nothing computes the set. */
+export const NO_HOME_ATTENTION =
+	"this server has no Home to read attention sets";
+
+/** Why a set couldn't be read, as one sanitised line. */
+export const attentionErrorText = (error: unknown): string =>
+	oneLine(error instanceof Error ? error.message : String(error), MAX_TEXT) ||
+	"GitHub couldn't be read";
 
 const stateOf = (
 	state: "OPEN" | "CLOSED" | "MERGED",
@@ -206,6 +252,32 @@ export async function listJoinable(
 		for (const [id, r] of answer) {
 			const c = coverage.get(id);
 			if (c) r.progress = { reviewed: c.done, total: c.total, unit: c.unit };
+		}
+	}
+	// Every answered review's attention set: Home's fresh facts, the rest
+	// in one read. Unknown is never empty: attentionError, not [].
+	const prs = new Map<string, PrId>();
+	for (const [, r] of answer) {
+		const [owner = "", repo = ""] = r.repo.split("/");
+		const pr = { owner, repo, number: r.pr };
+		prs.set(prSlug(pr), pr);
+	}
+	if (prs.size > 0) {
+		let sets: Map<string, PrAttention | { error: string }>;
+		try {
+			sets = await deps.attention([...prs.values()]);
+		} catch (error) {
+			const why = attentionErrorText(error);
+			sets = new Map([...prs.keys()].map((k) => [k, { error: why }]));
+		}
+		for (const [, r] of answer) {
+			const [owner = "", repo = ""] = r.repo.split("/");
+			const set = sets.get(prSlug({ owner, repo, number: r.pr }));
+			if (set && "holders" in set) r.attention = agentAttention(set);
+			else
+				r.attentionError = attentionErrorText(
+					set?.error ?? "GitHub couldn't be read",
+				);
 		}
 	}
 	return answer.map(([, r]) => r);

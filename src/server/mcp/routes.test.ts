@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	homePr,
 	prView,
 	release,
 	reviewThread,
@@ -19,6 +20,7 @@ import {
 	COMMENT_OPENED,
 	COMMENT_POSTS,
 	COMMENT_WHICH,
+	GLOSSARY_INSTRUCTION,
 	JOINED_PREAMBLE,
 	OPEN_SUGGEST_RESOLVE,
 	REVIEW_PREAMBLE,
@@ -26,7 +28,9 @@ import {
 } from "../../shared/agent";
 import type { ReviewView } from "../../shared/types";
 import { buildApp } from "../app";
+import { type HomeConfig, HomeService } from "../home/homeService";
 import { SessionRegistry } from "../registry";
+import { NO_HOME_ATTENTION } from "./reviews";
 import { reviewIdOf } from "./server";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
@@ -42,8 +46,12 @@ describe("/mcp", () => {
 	let host: string;
 	let clients: Client[];
 
-	const start = async (accessKey: string | null = null) => {
-		app = await buildApp(registry, { accessKey, mcpKeepAliveMs: 50 });
+	const start = async (accessKey: string | null = null, home?: HomeService) => {
+		app = await buildApp(registry, {
+			accessKey,
+			mcpKeepAliveMs: 50,
+			...(home ? { home } : {}),
+		});
 		await app.listen({ port: 0, host: "127.0.0.1" });
 		const address = app.server.address();
 		if (!address || typeof address === "string") throw new Error("no port");
@@ -165,9 +173,12 @@ describe("/mcp", () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
 			"attach",
+			"define",
 			"detach",
 			"diff",
 			"file",
+			"forget",
+			"glossary",
 			"next",
 			"open",
 			"progress",
@@ -178,6 +189,12 @@ describe("/mcp", () => {
 			"threads",
 		]);
 		for (const t of tools) expect(t.description).toEqual(expect.any(String));
+		// The attention set's field, on both tools that carry it (CAR-47).
+		for (const name of ["reviews", "review"]) {
+			expect(tools.find((t) => t.name === name)?.description, name).toContain(
+				"attention: who holds the PR's turn now and why (login, reason, since; team for a team request), from GitHub's review requests and reviews",
+			);
+		}
 		// How to suggest a review comment (CAR-83), where the agent writes text.
 		for (const name of ["reply", "open"]) {
 			expect(tools.find((t) => t.name === name)?.description, name).toContain(
@@ -200,7 +217,14 @@ describe("/mcp", () => {
 			/resolved at the head `progress` gives .*not `review`'s newest head\), never for a fix that exists only in a later commit/,
 		);
 		const fake = `${id}.${"A".repeat(43)}`;
-		for (const name of ["next", "threads", "review", "progress", "detach"]) {
+		for (const name of [
+			"next",
+			"threads",
+			"review",
+			"progress",
+			"detach",
+			"glossary",
+		]) {
 			const r = await call(client, name, { token: fake });
 			expect(r, name).toMatchObject({
 				error: true,
@@ -222,7 +246,7 @@ describe("/mcp", () => {
 		expect(o.value.error).toBe("unknown-token");
 	});
 
-	it("reviews lists the open review on the request's origin, without asking GitHub", async () => {
+	it("reviews lists the open review on the request's origin; on a server without Home it asks GitHub nothing", async () => {
 		const client = await connect();
 		const before = pr.ghLog();
 		const r = await call(client, "reviews", {});
@@ -1183,6 +1207,203 @@ describe("/mcp", () => {
 		});
 	});
 
+	describe("glossary", () => {
+		const MISSING = "01k9e6m2q8x4v7c3n5b0h1j2zz";
+		type Entry = {
+			id: string;
+			term: string;
+			synonyms: string[];
+			definition: string;
+			by: string;
+		};
+		const entries = async (client: Client, token: string) => {
+			const r = await call(client, "glossary", { token });
+			expect(r.error, JSON.stringify(r.value)).toBe(false);
+			return r.value.entries as Entry[];
+		};
+
+		it("define, then glossary returns it by the agent; the page reads it too", async () => {
+			const client = await connect();
+			const { token, instructions } = await join(client);
+			expect(instructions).toContain(GLOSSARY_INSTRUCTION);
+			expect(await entries(client, token)).toEqual([]);
+			const d = await call(client, "define", {
+				token,
+				term: "EnrichmentWorker",
+				synonyms: ["enricher"],
+				definition: "Attaches Roles to raw Entities.",
+			});
+			expect(d.error, JSON.stringify(d.value)).toBe(false);
+			expect(d.value).toMatchObject({
+				term: "EnrichmentWorker",
+				synonyms: ["enricher"],
+				by: "ai",
+			});
+			expect(await entries(client, token)).toEqual([d.value]);
+			// The page's read, and the agent named on the stored event.
+			const page = (await api("/glossary")).json();
+			expect(page.entries).toEqual([d.value]);
+			const repo = ((await registry.get(id)) as unknown as { repo: string })
+				.repo;
+			const git = (...args: string[]) =>
+				execFileSync("git", args, {
+					cwd: repo,
+					encoding: "utf8",
+					env: testGitEnv(),
+				}).trim();
+			const [ref = ""] = git(
+				"for-each-ref",
+				"--format=%(refname)",
+				`refs/crb/reviews/${id}/reviewers/*/glossary`,
+			).split("\n");
+			expect(ref).toMatch(/\/glossary$/);
+			const stored = git("log", "-1", "--format=%B", ref)
+				.split("\n")
+				.filter((l) => l.startsWith("{"))
+				.map((l) => JSON.parse(l));
+			expect(stored).toEqual([
+				expect.objectContaining({
+					type: "glossary-defined",
+					by: "ai",
+					agent: {
+						name: "carbonless · main",
+						version: "Claude Code 2.1",
+						via: "mcp",
+						machine: "devbox",
+					},
+				}),
+			]);
+			expect((await status()).glossaryRev).toBe(page.revision);
+			// synonyms are optional.
+			const bare = await call(client, "define", {
+				token,
+				term: "Shard",
+				definition: "A piece of the tenant set.",
+			});
+			expect(bare.value).toMatchObject({ synonyms: [], by: "ai" });
+		});
+
+		it("an agent define of the reviewer's entry makes it the agent's", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const mine = (
+				await api("/glossary", "POST", {
+					term: "Role",
+					synonyms: [],
+					definition: "Mine.",
+					clientId: "g1",
+				})
+			).json() as Entry;
+			expect(mine.by).toBe("human");
+			const d = await call(client, "define", {
+				token,
+				id: mine.id,
+				term: "Role",
+				definition: "Fixed by the agent.",
+			});
+			expect(d.value).toMatchObject({ id: mine.id, by: "ai" });
+		});
+
+		it("a limit is refused with glossary-limit, naming it and the length sent", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const d = await call(client, "define", {
+				token,
+				term: "Role",
+				definition: "d".repeat(2001),
+			});
+			expect(d).toMatchObject({
+				error: true,
+				value: {
+					error: "glossary-limit",
+					message: "definition is 2001 characters; the limit is 2000",
+				},
+			});
+			expect(await entries(client, token)).toEqual([]);
+		});
+
+		it("forget removes an entry; define with its id brings it back", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			const d = (
+				await call(client, "define", {
+					token,
+					term: "Backfill",
+					synonyms: ["backfiller"],
+					definition: "Fills old rows.",
+				})
+			).value as Entry;
+			const f = await call(client, "forget", { token, id: d.id });
+			expect(f).toEqual({ error: false, value: { deleted: d.id } });
+			expect(await entries(client, token)).toEqual([]);
+			const back = await call(client, "define", {
+				token,
+				id: d.id,
+				term: "Backfill",
+				synonyms: ["backfiller"],
+				definition: "Fills old rows.",
+			});
+			expect(back.value).toEqual(d);
+			expect(await entries(client, token)).toEqual([d]);
+		});
+
+		it("an unknown id is unknown-entry; a bad one invalid", async () => {
+			const client = await connect();
+			const { token } = await join(client);
+			for (const [name, args] of [
+				["forget", { id: MISSING }],
+				["define", { id: MISSING, term: "Role", definition: "" }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r, name).toMatchObject({
+					error: true,
+					value: { error: "unknown-entry" },
+				});
+			}
+			const bad = await call(client, "forget", { token, id: "nope" });
+			expect(bad.value.error).toBe("unknown-entry");
+		});
+
+		it("an --as-of review has no buddy to join: its glossary tools refuse every token", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: {
+							commits: [
+								{
+									commit: {
+										oid: pr.head(),
+										committedDate: "2026-01-01T00:00:00Z",
+									},
+								},
+							],
+						},
+					},
+				},
+			});
+			const past = await registry.open({
+				pr: pr.arg,
+				asOf: "2099-01-01T00:00:00Z",
+			});
+			const client = await connect();
+			const asked = await call(client, "attach", {
+				review: `http://${host}/r/${past.id}`,
+				name: "x",
+			});
+			expect(asked.value.error).toBe("no-agent");
+			const token = `${past.id}.${"A".repeat(43)}`;
+			for (const [name, args] of [
+				["glossary", {}],
+				["define", { term: "Role", definition: "" }],
+				["forget", { id: MISSING }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r.value.error, name).toBe("unknown-token");
+			}
+		});
+	});
+
 	it("a review question goes through next and reply over MCP", async () => {
 		const res = await api("/agent/threads", "POST", {
 			clientId: "r1",
@@ -1470,6 +1691,59 @@ describe("/mcp", () => {
 		const r = await call(client, "review", { token: a.token });
 		expect(Object.keys(r.value)).toEqual(["preamble", "review"]);
 		expect(r.value.review).toMatchObject({ repo: "acme/widget" });
+	});
+
+	it("review returns the set with reasons; a closed PR's is empty", async () => {
+		const client = await connect();
+		const a = await join(client);
+		// No Home on this server: unknown, never an empty set.
+		const none = (await call(client, "review", { token: a.token })).value
+			.review as Record<string, unknown>;
+		expect(none.attention).toBeUndefined();
+		expect(none.attentionError).toBe(NO_HOME_ATTENTION);
+		// With Home: read from GitHub (Home never read acme/widget).
+		const config: HomeConfig = { views: [], refresh: { minutes: 2 } };
+		const home = new HomeService({
+			config: {
+				read: async () => ({ config, problems: [] }),
+				update: async (change) => change(config),
+			},
+			started: { list: async () => [] },
+		});
+		await app.close();
+		await start(null, home);
+		const at = "2026-11-20T10:00:00Z";
+		const widget = (state: "OPEN" | "CLOSED") =>
+			pr.scenario({
+				repos: {
+					"acme/widget": {
+						prs: [
+							homePr({
+								repo: "acme/widget",
+								number: 12,
+								author: "octo-author",
+								requested: ["rev"],
+								requestEvents: [{ who: "rev", by: "octo-author", at }],
+								state,
+								...(state === "CLOSED" ? { closedAt: at } : {}),
+							}),
+						],
+					},
+				},
+			});
+		widget("OPEN");
+		const again = await connect();
+		const open = (await call(again, "review", { token: a.token })).value
+			.review as Record<string, unknown>;
+		expect(open.attention).toEqual([
+			{ login: "rev", reason: "review requested by octo-author", since: at },
+		]);
+		expect(open.attentionError).toBeUndefined();
+		widget("CLOSED");
+		const closed = (await call(again, "review", { token: a.token })).value
+			.review as Record<string, unknown>;
+		expect(closed.attention).toEqual([]);
+		expect(closed.attentionError).toBeUndefined();
 	});
 
 	it("approved attach keeps the token when the facts can't be read (N1)", async () => {

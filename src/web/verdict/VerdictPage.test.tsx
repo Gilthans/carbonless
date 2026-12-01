@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PrAttention } from "../../shared/attention";
 import type {
 	PrOverview,
 	ReviewThread,
@@ -150,6 +151,31 @@ const review: ReviewView = {
 	},
 };
 
+/** The PR's attention set (CAR-47): octo and maya asked by alice. */
+const attention: PrAttention = {
+	holders: [
+		{
+			login: "octo",
+			kind: "requested",
+			reason: "review requested by alice",
+			since: null,
+		},
+		{
+			login: "maya",
+			kind: "requested",
+			reason: "review requested by alice",
+			since: null,
+		},
+	],
+	author: "alice",
+	reviewers: [
+		{ login: "octo", opinion: "requested" },
+		{ login: "maya", opinion: "requested" },
+	],
+	state: "OPEN",
+	draft: false,
+};
+
 type Route =
 	| { status: number; body: unknown }
 	| ((init?: RequestInit) => Promise<Response>);
@@ -236,6 +262,7 @@ function renderApp(routes: Partial<Routes> = {}, page = "/verdict") {
 		"/api/timeline": ok({ events: [], gaps: [] }),
 		"/api/threads": ok({ threads, complete: true }),
 		"/api/verdict": verdictRoute(),
+		"/api/attention/acme/widget/12": ok(attention),
 		...routes,
 	} as Routes;
 	fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -342,6 +369,8 @@ describe("Final Verdict tab", () => {
 			commit: HEAD,
 			attemptedAt: expect.any(String),
 			retry: false,
+			next: ["alice", "maya"],
+			removed: [],
 		});
 		expect(await screen.findByTestId("your-verdict")).toHaveTextContent(
 			/You approved/,
@@ -680,6 +709,19 @@ describe("Final Verdict tab", () => {
 		const message = screen.getByRole("textbox", { name: "Message" });
 		await user.tab();
 		expect(message).toHaveFocus();
+		// The Next line (CAR-47): its sign, the author's lock, maya's
+		// remove, Add; then the verdicts.
+		await screen.findByRole("button", { name: "Remove maya" });
+		await user.tab();
+		expect(screen.getByRole("img", { name: "Next" })).toHaveFocus();
+		await user.tab();
+		expect(
+			screen.getByRole("img", { name: /^alice: Your review hands/ }),
+		).toHaveFocus();
+		await user.tab();
+		expect(screen.getByRole("button", { name: "Remove maya" })).toHaveFocus();
+		await user.tab();
+		expect(screen.getByRole("button", { name: "Add someone" })).toHaveFocus();
 		await user.tab();
 		expect(await button("Approve")).toHaveFocus();
 		await user.tab();
@@ -690,14 +732,14 @@ describe("Final Verdict tab", () => {
 		await user.keyboard("{Enter}");
 		expect(message).toHaveFocus();
 		await user.keyboard("Needs tests");
-		await user.tab();
-		await user.tab();
-		await user.tab();
+		for (let i = 0; i < 7; i++) await user.tab();
+		expect(changes).toHaveFocus();
 		await user.keyboard("{Enter}");
 		await waitFor(() => expect(posted).toHaveLength(1));
 		expect(posted[0]).toMatchObject({
 			event: "REQUEST_CHANGES",
 			body: "Needs tests",
+			next: ["alice", "maya"],
 		});
 	});
 

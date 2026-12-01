@@ -11,6 +11,7 @@ import {
 	agentThreadsRef,
 	foldAgentThreads,
 } from "../agent/store.js";
+import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
 import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
@@ -209,6 +210,17 @@ async function seedReview(marks: number): Promise<string> {
 		activity: [],
 	});
 	await threads.message(t.id, { by: "human", text: "Thanks", clientId: "c2" });
+	// A glossary.
+	const glossary = new GlossaryStore(store, id, "dan");
+	const role = await glossary.define(
+		{ term: "Role", synonyms: [], definition: "A hat.", clientId: "g1" },
+		{ kind: "human" },
+	);
+	await glossary.addSynonym(role.id, "hat", "g2");
+	await glossary.define(
+		{ term: "Shard", synonyms: [], definition: "A piece." },
+		{ kind: "ai", agent },
+	);
 	// Patch set pins: refs to PR commits, never event refs.
 	const pinned = await store.commitMessage(null, "a PR commit\n", "dan");
 	git("update-ref", `refs/crb/reviews/${id}/reviewers/dan/patchsets/1`, pinned);
@@ -226,6 +238,7 @@ async function readAll(id: string) {
 		threads: foldAgentThreads(
 			await fresh.readEvents(agentThreadsRef(id, "dan")),
 		),
+		glossary: foldGlossary(await fresh.readEvents(glossaryRef(id, "dan"))),
 		// Thread moves and their undos, as the page reads them.
 		moves: await new AgentThreadStore(fresh, id, "dan").moves(),
 		reviews: await listReviews(repo),
@@ -252,6 +265,7 @@ const eventRefs = (id: string) => [
 	progressRef(id, "dan"),
 	progressRef(id, "eve"),
 	agentThreadsRef(id, "dan"),
+	glossaryRef(id, "dan"),
 ];
 
 describe("compactReview", () => {
@@ -269,6 +283,7 @@ describe("compactReview", () => {
 		const tipsBefore = eventRefs(id).map((r) => git("rev-parse", r));
 		expect(before.dan.patchsets).toHaveLength(2);
 		expect(before.threads[0]?.messages).toHaveLength(3);
+		expect(before.glossary.map((e) => e.term)).toEqual(["Role", "Shard"]);
 
 		const result = await compactReview(store, id, "dan");
 
@@ -282,7 +297,7 @@ describe("compactReview", () => {
 		expect(linesAfter[1]).toEqual(
 			(linesBefore[1] as string[]).filter((l, i, all) => all.indexOf(l) === i),
 		);
-		for (const i of [0, 2, 3]) expect(linesAfter[i]).toEqual(linesBefore[i]);
+		for (const i of [0, 2, 3, 4]) expect(linesAfter[i]).toEqual(linesBefore[i]);
 		expect(linesAfter[1]?.some((l) => l.includes("from-the-future"))).toBe(
 			true,
 		);

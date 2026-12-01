@@ -27,7 +27,7 @@ import {
 	useState,
 } from "react";
 import type { SpanAgentThread } from "../../shared/agent";
-import { inGitOrder } from "../../shared/diffHunk";
+import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk";
 import { has, type LineRanges, size } from "../../shared/lineRanges";
 import {
 	lineIndex,
@@ -73,6 +73,7 @@ import {
 } from "../agent/pendingThread";
 import {
 	type AgentPlaceable,
+	earlierAgentPending,
 	shownAgentPlaceables,
 	useAgentPlacing,
 } from "../agent/placeable";
@@ -85,6 +86,7 @@ import {
 	type Words,
 } from "../code/Invisibles";
 import { DEFAULT_TAB_WIDTH } from "../code/invisibleChars";
+import { useLineGlossary } from "../glossary/useGlossaryIndex";
 import { useLongPress } from "../longPress";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import {
@@ -1225,6 +1227,8 @@ function CodeCell(props: {
 	};
 }) {
 	const { line, cell, bubble, lead, agentBubble } = props;
+	// Glossary terms (CAR-335): the page's matcher, run on this line.
+	const glossary = useLineGlossary(line.text);
 	const bubbles =
 		(bubble ? 1 : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
@@ -1274,6 +1278,7 @@ function CodeCell(props: {
 				marks={props.marks}
 				finds={props.finds}
 				words={props.words}
+				glossary={glossary}
 			/>
 		</td>
 	);
@@ -1839,6 +1844,21 @@ function PairRow(
 			shared: shared(openLeft),
 			agentKeys: [],
 		};
+		// Not reviewed then, unchanged since (CAR-332): the old side is the
+		// unchanged line, drawn as context; the new side reads as the change.
+		if (keptOnBothSides(line)) {
+			left = {
+				...left,
+				line: {
+					kind: "context",
+					oldNo: line.oldNo,
+					newNo: line.newNo,
+					text: line.text,
+					...(line.noNewline ? { noNewline: true } : {}),
+				},
+				words: undefined,
+			};
+		}
 	} else {
 		if (row.del) {
 			const line = sideLine(row.del, row.ws);
@@ -2397,6 +2417,8 @@ export function agentCommentOn(
 		file: Pick<FileView, "binary" | "submodule">;
 		headUnsure: boolean;
 		readOnly: boolean;
+		/** A since-view file the full diff doesn't have (GoneFile, CAR-256). */
+		gone?: boolean;
 	},
 ): AgentCommentContext {
 	const rows =
@@ -2415,17 +2437,21 @@ export function agentCommentOn(
 		// Its comment would open on that head: an orphan draft at once.
 		...headFacts(span, at.head),
 		file: { binary: at.file.binary, submodule: at.file.submodule },
+		// A gone file's head lines are never GitHub's on the head (CAR-256).
 		inDiff:
-			at.hunkKeys && rows
-				? at.hunkKeys.has(`${rows.startSide}:${rows.startLine}`) &&
-					at.hunkKeys.has(`${rows.side}:${rows.line}`)
-				: undefined,
+			at.gone && !span.earlier
+				? false
+				: at.hunkKeys && rows
+					? at.hunkKeys.has(`${rows.startSide}:${rows.startLine}`) &&
+						at.hunkKeys.has(`${rows.side}:${rows.line}`)
+					: undefined,
 		sameAsBase:
 			!!rows &&
 			(at.offKeys.has(`${rows.startSide}:${rows.startLine}`) ||
 				at.offKeys.has(`${rows.side}:${rows.line}`)),
 		headUnsure: at.headUnsure,
 		readOnly: at.readOnly,
+		gone: at.gone === true,
 	};
 }
 
@@ -2484,12 +2510,30 @@ export function DiffBody(props: {
 	 */
 	linesHidden?: boolean;
 	/**
+	 * A since-view file the full diff doesn't have (GoneFile): GitHub's diff
+	 * has none of its lines on the head, only those on the compared patch
+	 * set's commit (CAR-256).
+	 */
+	gone?: boolean;
+	/**
 	 * With `linesHidden`: another renderer shows the lines (Markdown's
 	 * Rendered view), and says itself what the since view has to read; it
 	 * shows the line comments being written too. The since view's
 	 * file-level pieces (no block to sit on) stay rows of this body's.
 	 */
 	linesElsewhere?: boolean;
+	/**
+	 * The since view: the file's pieces as the engine's answer has them
+	 * (FileDiff's `sincePieces`). With the lines hidden and not shown
+	 * elsewhere (an image), no hunks are read: the file-level ones among
+	 * them are this body's rows (CAR-343).
+	 */
+	sincePieces?: readonly SincePiece[];
+	/**
+	 * The since view: the engine's answer (its kinds, its pieces) still on
+	 * its way, or failed. Its notes wait for it (SinceNotes `answer`).
+	 */
+	sinceAnswer?: "pending" | "failed";
 }) {
 	const { file, revision, find, linesHidden } = props;
 	// Markdown's Rendered view in the since view reads these same hunks:
@@ -2575,12 +2619,17 @@ export function DiffBody(props: {
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
 	const fileClusters = file.clusters.filter((c) => c.kind === "file");
+	// The since view's file-level pieces (a mode or binary put back since,
+	// CAR-297): the hunks' own; with the lines hidden in Image view, which
+	// reads no hunks, the answer's (the same pieces, CAR-343).
 	const filePieces =
 		props.from === undefined
 			? []
-			: ((elsewhereSince ? read.data : hunks.data)?.pieces ?? []).filter(
-					(p) => p.file !== undefined,
-				);
+			: (
+					(linesHidden && !props.linesElsewhere
+						? props.sincePieces
+						: (elsewhereSince ? read.data : hunks.data)?.pieces) ?? []
+				).filter((p) => p.file !== undefined);
 	const root = useRef<HTMLDivElement>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	const table = useRef<HTMLTableElement>(null);
@@ -2732,6 +2781,20 @@ export function DiffBody(props: {
 				agentPlacing,
 			),
 		[agentThreads, agentHeadNow, agentPlacing],
+	);
+	// Asked on the compared patch set's head on a line only it had (or a
+	// gone file's line it left alone): on that row, as review threads are
+	// (earlierPending, CAR-256).
+	const agentEarlier = useMemo(
+		() =>
+			earlierAgentPending(
+				agentThreads ?? [],
+				agentHeadNow ?? "",
+				agentPlacing,
+				earlierHead,
+				props.gone === true,
+			),
+		[agentThreads, agentHeadNow, agentPlacing, earlierHead, props.gone],
 	);
 	const agentMine = agentComposerList.filter(
 		(c) => c.span.path === file.path && c.span.subject === "line",
@@ -3019,6 +3082,7 @@ export function DiffBody(props: {
 				spans: agentLineItems.map((c) => c.span as SpanRange),
 				sinceLeft: left,
 				sinceEarlier: early,
+				earlierPending: agentEarlier,
 			})
 		: null;
 	const [openAgent, setOpenAgent] = useState<ReadonlySet<LineKey>>(
@@ -3042,6 +3106,7 @@ export function DiffBody(props: {
 			file,
 			headUnsure: props.headSure === false,
 			readOnly: props.readOnly === true,
+			gone: props.gone === true,
 		});
 	const agentRows: AgentRows | undefined = agentPlacement
 		? {
@@ -3596,6 +3661,7 @@ export function DiffBody(props: {
 	// Comment on an agent card here: the head's diff shown, and whether a
 	// span's ends are this diff's lines (as the selection bar asks).
 	const hunkList = hunks.data?.hunks;
+	const goneFile = props.gone === true;
 	// The since view: GitHub's numbers on this view's rows (commentOn), never
 	// matched against its old side's numbers (the compared patch set's).
 	const sinceInDiff = useRef(commentOn);
@@ -3609,11 +3675,16 @@ export function DiffBody(props: {
 		return {
 			headSure: props.headSure !== false,
 			inDiff: (span) =>
-				hunkList && span.path === file.path
-					? since && !span.earlier
-						? sinceInDiff.current(span).inDiff
-						: spanInHunks(span, hunkList)
-					: undefined,
+				span.path !== file.path
+					? undefined
+					: goneFile && !span.earlier
+						? false
+						: hunkList
+							? since && !span.earlier
+								? sinceInDiff.current(span).inDiff
+								: spanInHunks(span, hunkList)
+							: undefined,
+			gone: (span) => goneFile && span.path === file.path,
 			// The head's lines only (an earlier patch set's go there, CAR-264).
 			sameAsBase: (span) =>
 				!!hunkList &&
@@ -3627,7 +3698,7 @@ export function DiffBody(props: {
 					}
 				: {}),
 		};
-	}, [props.headSure, hunkList, file.path, early, since]);
+	}, [props.headSure, hunkList, file.path, goneFile, early, since]);
 
 	// A composer drawn in its conversation's card: what this diff gives one.
 	// Its functions read this render's (a ref), so the value changes only
@@ -3782,6 +3853,7 @@ export function DiffBody(props: {
 							hunks={hunks.data}
 							unshown={!linesHidden}
 							fileLevel={filePieces.length}
+							answer={props.sinceAnswer}
 						/>
 					)}
 					{hunks.isPending && (

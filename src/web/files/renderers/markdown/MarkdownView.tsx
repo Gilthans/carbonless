@@ -58,7 +58,12 @@ import { ErrorMessage } from "../../../ui";
 import { NOT_PHONE, useMedia } from "../../../useMedia";
 import { ignoreWhitespace } from "../../../viewSettings";
 import { ClusterControls } from "../../ClusterControls";
-import { noLineIn, type SpanCell, spanOfCells } from "../../codeSpan";
+import {
+	type NoLine,
+	noLineIn,
+	type SpanCell,
+	spanOfCells,
+} from "../../codeSpan";
 import {
 	agentCommentOn,
 	type DiffFind,
@@ -67,6 +72,7 @@ import {
 import { KindChip } from "../../KindChip";
 import type { Landing } from "../../landing";
 import { pieceMark } from "../../pieceMark";
+import { type RenderedSpan, registerRenderedSpans } from "../../renderedSpans";
 import { useResolveCollapse } from "../../resolveCollapse";
 import {
 	type CodeSpan,
@@ -95,6 +101,7 @@ import {
 	imageResolver,
 	remoteImageUrl,
 } from "./images";
+import { coalesced, MdContent } from "./MdContent";
 import {
 	blockCommentSpan,
 	blocksOf,
@@ -118,6 +125,7 @@ import {
 	sideBlocks,
 	stillImage,
 } from "./renderBlocks";
+import { renderedRange } from "./renderedSelection";
 import { alignTables, syncTableScroll } from "./tableAlign";
 
 /**
@@ -169,6 +177,8 @@ export function MarkdownView(props: {
 	/** The since view's compared patch set. */
 	from?: number;
 	kinds?: Map<string, KindEntry>;
+	/** The engine's answer pending or failed: SinceNotes waits for it. */
+	sinceAnswer?: "pending" | "failed";
 	onSinceMark?: (piece: SincePiece, cross: boolean) => void;
 	sinceMarks?: SinceMark[];
 	/** The review's files: a relative image loads only from one of them. */
@@ -400,6 +410,9 @@ export function MarkdownView(props: {
 								: `c${r.oldBlocks.join(",")}/${r.newBlocks.join(",")}`,
 					)
 					.join(" ");
+	// A block redrawn on its own (a glossary change) with a table in it: once
+	// per commit, however many redraw.
+	const realignSoon = useMemo(() => coalesced(realign), [realign]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: these change the rendered tables.
 	useLayoutEffect(realign, [base, rowsKey, open, split, narrow, realign]);
 	const ready = model !== null && model !== "failed";
@@ -738,15 +751,47 @@ export function MarkdownView(props: {
 		}
 		return out;
 	}, [hunks.data]);
-	/** A block's comment as GitHub takes it, or why it can't be. */
-	const githubSpan = (
-		range: SpanRange,
-	): { span: CodeSpan } | { why: string } => {
+	// The since view's unchanged old lines, by their old number: their new
+	// one (an old block's context line is the head's line, as the line
+	// view's context cell is RIGHT on either side).
+	const contextNew = useMemo(() => {
+		const out = new Map<number, number>();
+		if (from === undefined) return out;
+		for (const h of hunks.data?.hunks ?? []) {
+			for (const l of h.lines) {
+				if (
+					l.kind === "context" &&
+					l.oldNo !== undefined &&
+					l.newNo !== undefined
+				) {
+					out.set(l.oldNo, l.newNo);
+				}
+			}
+		}
+		return out;
+	}, [hunks.data, from]);
+	/**
+	 * A span of this view's lines as GitHub names them, and why GitHub has
+	 * no line for it (null: it has).
+	 */
+	const spanOnGithub = (
+		range: Pick<SpanRange, "startSide" | "startLine" | "side" | "line">,
+		// The head the lines are on, and the since view's compared one.
+		heads: { commit: string; earlier?: string } = {
+			commit: snapshotHead,
+			earlier: earlierHead,
+		},
+	): { span: CodeSpan; noLine: NoLine | null } => {
 		const cell = (side: DiffSide, line: number): SpanCell => {
 			if (side === "RIGHT" || from === undefined) {
 				return { path: file.path, side, line };
 			}
 			const row = removedRows.get(line);
+			// An unchanged line (inside a selected old block): the head's.
+			const same = row ? undefined : contextNew.get(line);
+			if (same !== undefined) {
+				return { path: file.path, side: "RIGHT", line: same };
+			}
 			return {
 				path: file.path,
 				side,
@@ -758,6 +803,7 @@ export function MarkdownView(props: {
 		};
 		const start = cell(range.startSide, range.startLine);
 		const end = cell(range.side, range.line);
+		let noLine: NoLine | null = null;
 		if (from !== undefined) {
 			// Every line of it, as the line view checks every picked line: a
 			// middle line GitHub has none for (or of the other commit) refuses
@@ -768,13 +814,90 @@ export function MarkdownView(props: {
 							cell(range.side, range.startLine + i),
 						)
 					: [start, end];
-			const why = noLineIn(cells, earlierHead);
-			if (why) return { why: noLineReason(why) };
+			noLine = noLineIn(cells, heads.earlier);
 		}
 		return {
-			span: spanOfCells(start, end, snapshotHead, undefined, earlierHead),
+			span: spanOfCells(start, end, heads.commit, undefined, heads.earlier),
+			noLine,
 		};
 	};
+	/** A block's comment as GitHub takes it, or why it can't be. */
+	const githubSpan = (
+		range: SpanRange,
+	): { span: CodeSpan } | { why: string } => {
+		const on = spanOnGithub(range);
+		return on.noLine ? { why: noLineReason(on.noLine) } : { span: on.span };
+	};
+	/**
+	 * A text selection in the document as a span (CAR-356): the lines of
+	 * the blocks it touches, on its side (renderedSelection.ts), as the
+	 * block's Comment button names lines on GitHub.
+	 */
+	const selectionSpan = (
+		range: Range,
+		commit: string,
+		earlier?: string,
+	): RenderedSpan | null => {
+		const r = renderedRange(range);
+		if (!r || !commit) return null;
+		const key = (s: DiffSide, n: number) => `${s}:${n}`;
+		// Each end kept to its block's lines in GitHub's diff, when it has
+		// any: a hard-wrapped paragraph changed in its middle takes a
+		// comment on its lines there; one with none keeps its own lines,
+		// and Comment says why not.
+		const onGithub = (side: DiffSide, n: number) => hunkKeys.has(key(side, n));
+		const clamp = (
+			side: DiffSide,
+			[lo, hi]: [number, number],
+			dir: 1 | -1,
+		): number | undefined => {
+			for (let n = dir > 0 ? lo : hi; n >= lo && n <= hi; n += dir) {
+				if (onGithub(side, n)) return n;
+			}
+			return undefined;
+		};
+		const first = clamp(r.startSide, r.blocks.first, 1) ?? r.startLine;
+		const last = clamp(r.side, r.blocks.last, -1) ?? r.line;
+		// The since view's old side: an unchanged line is the head's.
+		const end = (side: DiffSide, line: number): [DiffSide, number] => {
+			if (side === "LEFT" && from !== undefined && !removedRows.has(line)) {
+				const n = contextNew.get(line);
+				if (n !== undefined) return ["RIGHT", n];
+			}
+			return [side, line];
+		};
+		const [startSide, startLine] = end(r.startSide, first);
+		const [side, line] = end(r.side, last);
+		const { span, noLine } = spanOnGithub(
+			{ startSide, startLine, side, line },
+			{ commit, earlier },
+		);
+		const a = key(startSide, startLine);
+		const b = key(side, line);
+		return {
+			span,
+			noLine,
+			inDiff: hunkKeys.has(a) && hunkKeys.has(b),
+			sameAsBase: offKeys.has(a) || offKeys.has(b),
+			rows: r.rows,
+			text: r.text,
+		};
+	};
+	const selectionNow = useRef(selectionSpan);
+	selectionNow.current = selectionSpan;
+	// The document's element, as mounted: a new one (an error shown, then
+	// the document again) registers again.
+	const [docEl, setDocEl] = useState<HTMLDivElement | null>(null);
+	const docRef = useCallback((el: HTMLDivElement | null) => {
+		root.current = el;
+		setDocEl(el);
+	}, []);
+	useEffect(() => {
+		if (!docEl) return;
+		return registerRenderedSpans(docEl, (range, commit, earlier) =>
+			selectionNow.current(range, commit, earlier),
+		);
+	}, [docEl]);
 
 	// The find: a step onto a hit in this file lands on the block that
 	// shows it; a hit its rendered text doesn't show (a link's URL, markup)
@@ -1006,10 +1129,10 @@ export function MarkdownView(props: {
 	const noteId = (key: string) => `${idBase}-note-${key}`;
 
 	const content = (html: string, extra = "") => (
-		<div
+		<MdContent
+			html={html}
 			className={`markdown-body md-content min-w-0 ${extra}`}
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: renderBlocks/renderPair output only, sanitized there (renderBlocks.ts).
-			dangerouslySetInnerHTML={{ __html: html }}
+			onRedrawn={realignSoon}
 		/>
 	);
 	/**
@@ -1116,9 +1239,21 @@ export function MarkdownView(props: {
 		const last = newBlocks[blocks[blocks.length - 1] ?? -1];
 		return first && last ? `${first.from}-${last.to}` : undefined;
 	};
+	// A changed row's old lines (`from-to`): a selection on its old side
+	// is on them (CAR-356).
+	const oldBlocks = base && base !== "failed" ? base.oldBlocks : [];
+	const oldLinesOf = (key: string): string | undefined => {
+		if (key[0] !== "c") return undefined;
+		const row = doc.rows[Number(key.slice(1))];
+		if (row?.kind !== "change") return undefined;
+		const first = oldBlocks[row.oldBlocks[0] ?? -1];
+		const last = oldBlocks[row.oldBlocks[row.oldBlocks.length - 1] ?? -1];
+		return first && last ? `${first.from}-${last.to}` : undefined;
+	};
 	const rowMarks = (key: string) => ({
 		"data-row": key,
 		"data-new-lines": linesOf(key),
+		"data-old-lines": oldLinesOf(key),
 		"data-find-current": findKey === key || undefined,
 	});
 
@@ -1167,6 +1302,7 @@ export function MarkdownView(props: {
 							inDiff: true,
 							headUnsure: props.headSure === false,
 							readOnly: props.readOnly === true,
+							rendered: true,
 						})
 					: LOADING;
 		return (
@@ -1456,7 +1592,7 @@ export function MarkdownView(props: {
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates the remote-image placeholders' and summaries' clicks. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the placeholders are buttons, keyboard included. */}
 			<div
-				ref={root}
+				ref={docRef}
 				data-testid="md-doc"
 				data-changed={changed || undefined}
 				onClick={onDocClick}
@@ -1488,6 +1624,7 @@ export function MarkdownView(props: {
 					fileLevel={
 						(hunks.data.pieces ?? []).filter((p) => p.file !== undefined).length
 					}
+					answer={props.sinceAnswer}
 				/>
 			)}
 		</>

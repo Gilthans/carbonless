@@ -50,6 +50,27 @@ describe("finishes", () => {
 		).toBe(false);
 		// The last piece: changeFor makes the whole cluster's state.
 		expect(finishes(clusters, [{ key: "b", state: "reviewed" }])).toBe(true);
+		// The last piece of a cluster holding a line carry stays by lines
+		// (CAR-333): every line marked, it finishes all the same.
+		const sized = [
+			c("a", "reviewed"),
+			{ key: "b", state: "unreviewed" as const, lines: 5 },
+		];
+		expect(
+			finishes(sized, [
+				{
+					key: "b",
+					state: "unreviewed",
+					reviewedLines: [[0, 3]],
+					crossedLines: [[3, 5]],
+				},
+			]),
+		).toBe(true);
+		expect(
+			finishes(sized, [
+				{ key: "b", state: "unreviewed", reviewedLines: [[0, 4]] },
+			]),
+		).toBe(false);
 		// A since-only piece's mark has its own key, never a cluster's.
 		expect(
 			finishes(clusters, [

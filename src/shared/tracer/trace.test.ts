@@ -7,6 +7,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { bestCpuRatio, repeat } from "../../../test/cpu";
 import { lineSimilarity } from "../linePairing";
 import type { DiffSide } from "../types";
 import * as tracer from "./index";
@@ -20,6 +21,7 @@ import {
 	tracePosition,
 	traceRange,
 	traceSpan,
+	WIDE_SWAP_LINES,
 } from "./trace";
 
 const R = (line: number): Position => ({ side: "RIGHT", line });
@@ -57,9 +59,9 @@ const rows = (from: number, lines: string[], side: DiffSide = "RIGHT") =>
 	Object.fromEntries(lines.map((t, i) => [`${side}:${from + i}`, t]));
 
 describe("tracePosition", () => {
-	it("exports TRACER_VERSION 2 from the index", () => {
-		expect(TRACER_VERSION).toBe(2);
-		expect(tracer.TRACER_VERSION).toBe(2);
+	it("exports TRACER_VERSION 5 from the index", () => {
+		expect(TRACER_VERSION).toBe(5);
+		expect(tracer.TRACER_VERSION).toBe(5);
 		expect(tracer.createLineMapper).toBe(createLineMapper);
 		expect(tracer.tracePosition).toBe(tracePosition);
 	});
@@ -398,6 +400,871 @@ describe("tracePosition", () => {
 			),
 		).toStrictEqual({ kind: "unplaced", reason: "outside", nearest: null });
 	});
+});
+
+/**
+ * A file whose changed lines were edited in place, line for line (old and
+ * new the same length): each differing line its own one-line hunk, as
+ * `git diff -U0` splits them around the kept lines between.
+ */
+function inPlace(old: string[], now: string[]): TraceDiffs {
+	const hunks: MapHunk[] = [];
+	old.forEach((t, i) => {
+		if (t !== now[i]) {
+			hunks.push({
+				oldStart: i + 1,
+				oldCount: 1,
+				newStart: i + 1,
+				newCount: 1,
+			});
+		}
+	});
+	return withHunks(old, now, hunks);
+}
+
+/** `old` to `now` through the given `git diff -U0` hunks. */
+const withHunks = (old: string[], now: string[], hunks: MapHunk[]) =>
+	diffs({
+		bd: createLineMapper(hunks),
+		texts: rows(1, old),
+		now: rows(1, now),
+	});
+
+/** A one-line hunk: `[old, new]` start and count, as `@@ -o,oc +n,nc @@`. */
+const hunk = (o: number, oc: number, n: number, nc: number): MapHunk => ({
+	oldStart: o,
+	oldCount: oc,
+	newStart: n,
+	newCount: nc,
+});
+
+/** Where old line `n` of the swap's thread lands: its line, or its unplaced reason. */
+function landing(d: TraceDiffs, n: number): number | string {
+	const p = tracePosition(R(n), d);
+	return p.kind === "unplaced" ? p.reason : p.line;
+}
+
+describe("tracePosition: look-alike lines swapped around a kept line (CAR-279)", () => {
+	it("Markdown items swapped and edited follow their own text across the kept line", () => {
+		const d = inPlace(
+			[
+				"# Steps",
+				"",
+				"- Run the build script for the web package",
+				"Note: kept.",
+				"- Run the build script for the server package",
+				"",
+				"End.",
+			],
+			[
+				"# Steps",
+				"",
+				"- Run the build script for the server package twice",
+				"Note: kept.",
+				"- Run the build script for the web package twice",
+				"",
+				"End.",
+			],
+		);
+		expect(tracePosition(R(3), d)).toStrictEqual({
+			kind: "changed",
+			side: "RIGHT",
+			line: 5,
+			oldText: "- Run the build script for the web package",
+			moved: true,
+		});
+		expect(tracePosition(R(5), d)).toStrictEqual({
+			kind: "changed",
+			side: "RIGHT",
+			line: 3,
+			oldText: "- Run the build script for the server package",
+			moved: true,
+		});
+	});
+
+	it("YAML keys swapped and edited follow their own key", () => {
+		const d = inPlace(
+			[
+				"primary_database_host: db-1.internal",
+				"timeout: 30",
+				"replica_database_host: db-2.internal",
+			],
+			[
+				"replica_database_host: db-3.internal",
+				"timeout: 30",
+				"primary_database_host: db-4.internal",
+			],
+		);
+		expect(landing(d, 1)).toBe(3);
+		expect(landing(d, 3)).toBe(1);
+	});
+
+	it("Go statements swapped and edited follow their own call", () => {
+		const d = inPlace(
+			[
+				"func f() {",
+				'\tbuildPackage("web", opts)',
+				"\tkept()",
+				'\tbuildPackage("server", opts)',
+				"}",
+			],
+			[
+				"func f() {",
+				'\tbuildPackage("server", opts, twice)',
+				"\tkept()",
+				'\tbuildPackage("web", opts, twice)',
+				"}",
+			],
+		);
+		expect(landing(d, 2)).toBe(4);
+		expect(landing(d, 4)).toBe(2);
+	});
+
+	it("lines swapped as they were follow their text", () => {
+		const d = inPlace(
+			["value = compute(alpha)", "kept()", "value = compute(beta)"],
+			["value = compute(beta)", "kept()", "value = compute(alpha)"],
+		);
+		expect(landing(d, 1)).toBe(3);
+		expect(landing(d, 3)).toBe(1);
+	});
+
+	it("crossed one way only: can't tell, never a guess", () => {
+		// `register(web…)` resembles the line below more than its own
+		// replacement; `register(server…)` stays closest to its own.
+		const d = inPlace(
+			["register(web, opts)", "kept()", "register(server, opts)"],
+			["register(web_v2, opts)", "kept()", "register(server, web, opts)"],
+		);
+		expect(landing(d, 1)).toBe("rewritten");
+		expect(landing(d, 3)).toBe("rewritten");
+	});
+
+	it("crossed both ways by less than the margin: can't tell", () => {
+		// Both crossings are under SWAP_MARGIN (0.875 over 0.857, 0.615
+		// over 0.533).
+		const d = inPlace(
+			[
+				"send the report to the web team now",
+				"kept()",
+				"fetch the report for the server team",
+			],
+			[
+				"send the report to the team",
+				"kept()",
+				"send the report to the web team later",
+			],
+		);
+		expect(landing(d, 1)).toBe("rewritten");
+		expect(landing(d, 3)).toBe("rewritten");
+	});
+
+	it("a near miss (ten-word items, one word apart, swapped with a word added) can't be told", () => {
+		// Crosses by 0.087 both ways, just under SWAP_MARGIN.
+		const d = inPlace(
+			[
+				"- Run the full build script for the main web package now",
+				"Note: kept.",
+				"- Run the full build script for the main server package now",
+			],
+			[
+				"- Run the full build script for the main server package now twice",
+				"Note: kept.",
+				"- Run the full build script for the main web package now twice",
+			],
+		);
+		expect(landing(d, 1)).toBe("rewritten");
+		expect(landing(d, 3)).toBe("rewritten");
+	});
+
+	it("values swapped under keys that stay put: each thread stays on its key", () => {
+		const d = inPlace(
+			[
+				"primary_host: db-west-1.internal.example.com",
+				"timeout: 30",
+				"replica_host: db-east-2.internal.example.com",
+			],
+			[
+				"primary_host: db-east-2.internal.example.com",
+				"timeout: 30",
+				"replica_host: db-west-1.internal.example.com",
+			],
+		);
+		expect(tracePosition(R(1), d)).toStrictEqual({
+			kind: "changed",
+			side: "RIGHT",
+			line: 1,
+			oldText: "primary_host: db-west-1.internal.example.com",
+		});
+		expect(landing(d, 3)).toBe(3);
+	});
+
+	it("values swapped under call subjects that stay put: each thread stays on its call", () => {
+		const d = inPlace(
+			[
+				'\texpect(primary).toBe("db-east-1.internal.example.com")',
+				"\tkept()",
+				'\texpect(replica).toBe("db-west-2.internal.example.com")',
+			],
+			[
+				'\texpect(primary).toBe("db-west-2.internal.example.com")',
+				"\tkept()",
+				'\texpect(replica).toBe("db-east-1.internal.example.com")',
+			],
+		);
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 3)).toBe(3);
+	});
+
+	it("generic short lines that cross never move: can't tell", () => {
+		const d = inPlace(
+			["if err != nil {", "\treturn err", "}", "return nil"],
+			["if err != nil {", "\treturn nil", "}", "return err"],
+		);
+		expect(landing(d, 2)).toBe("rewritten");
+		expect(landing(d, 4)).toBe("rewritten");
+	});
+
+	it("short generic lines swapped between branches never move: can't tell", () => {
+		const bools = inPlace(
+			["if missing {", "\treturn false", "}", "return true"],
+			["if missing {", "\treturn true", "}", "return false"],
+		);
+		expect(landing(bools, 2)).toBe("rewritten");
+		expect(landing(bools, 4)).toBe("rewritten");
+		const results = inPlace(
+			["if err != nil {", "\treturn nil, err", "}", "return res, nil"],
+			["if err != nil {", "\treturn res, nil", "}", "return nil, err"],
+		);
+		expect(landing(results, 2)).toBe("rewritten");
+		expect(landing(results, 4)).toBe("rewritten");
+	});
+
+	it("a swap never overrides a block that moved elsewhere: can't tell", () => {
+		// Old 1-3 found again word for word at new 6-8, and old 2 also
+		// crosses with old 5 at home.
+		const d = withHunks(
+			[
+				"setupAlphaConnection(pool)",
+				"value = computeTotal(alpha)",
+				"logAlphaTotals(value)",
+				"kept()",
+				"value = computeTotal(beta)",
+				"other()",
+				"more()",
+			],
+			[
+				"value = computeTotal(beta, 2)",
+				"kept()",
+				"value = computeTotal(alpha, 2)",
+				"other()",
+				"more()",
+				"setupAlphaConnection(pool)",
+				"value = computeTotal(alpha)",
+				"logAlphaTotals(value)",
+			],
+			[hunk(1, 3, 1, 1), hunk(5, 1, 3, 1), hunk(7, 0, 6, 3)],
+		);
+		expect(landing(d, 2)).toBe("rewritten");
+		expect(landing(d, 5)).toBe("rewritten");
+	});
+
+	it("a swap decides the same for both lines when a deletion unanchors one", () => {
+		const d = withHunks(
+			[
+				"value = compute(alpha)",
+				"kept()",
+				"value = compute(beta)",
+				"k2()",
+				"drop_this_line(now)",
+			],
+			[
+				"value = compute(beta, 1)",
+				"kept()",
+				"value = compute(alpha, 1)",
+				"k2()",
+			],
+			[hunk(1, 1, 1, 1), hunk(3, 1, 3, 1), hunk(5, 1, 4, 0)],
+		);
+		expect(landing(d, 1)).toBe(3);
+		expect(landing(d, 3)).toBe(1);
+	});
+
+	it("the same, mirrored: a deletion above the first line unanchors it", () => {
+		const mirror = withHunks(
+			[
+				"drop_this_line(now)",
+				"k0()",
+				"value = compute(alpha)",
+				"kept()",
+				"value = compute(beta)",
+			],
+			[
+				"k0()",
+				"value = compute(beta, 1)",
+				"kept()",
+				"value = compute(alpha, 1)",
+			],
+			[hunk(1, 1, 0, 0), hunk(3, 1, 2, 1), hunk(5, 1, 4, 1)],
+		);
+		expect(landing(mirror, 3)).toBe(4);
+		expect(landing(mirror, 5)).toBe(2);
+	});
+
+	it("look-alikes both edited in place, not swapped, stay in place", () => {
+		const d = inPlace(
+			[
+				"- Run the build script for the web package",
+				"Note: kept.",
+				"- Run the build script for the server package",
+			],
+			[
+				"- Run the build script for the web package twice",
+				"Note: kept.",
+				"- Run the build script for the server package twice",
+			],
+		);
+		expect(tracePosition(R(1), d)).toStrictEqual({
+			kind: "changed",
+			side: "RIGHT",
+			line: 1,
+			oldText: "- Run the build script for the web package",
+		});
+		expect(landing(d, 3)).toBe(3);
+	});
+
+	it("a line edited in place next to an unrelated look-alike edit stays in place", () => {
+		const d = inPlace(
+			[
+				"- Deploy the web package",
+				"Note: kept.",
+				"- Deploy the server package",
+			],
+			[
+				"- Deploy the web package to staging",
+				"Note: kept.",
+				"- Deploy the server package to staging",
+			],
+		);
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 3)).toBe(3);
+		// A look-alike that stayed as it was is no candidate.
+		const kept = inPlace(
+			[
+				"- Deploy the web package",
+				"Note: kept.",
+				"- Deploy the server package",
+			],
+			[
+				"- Deploy the web package now",
+				"Note: kept.",
+				"- Deploy the server package",
+			],
+		);
+		expect(landing(kept, 1)).toBe(1);
+	});
+
+	it("twins (the same text twice) stay as they were: no crossing", () => {
+		const d = inPlace(
+			["retry(3, web)", "kept()", "retry(3, web)"],
+			["retry(4, web)", "kept()", "retry(4, web)"],
+		);
+		// Which of the two went where can't be told, and needn't be: either
+		// way each lands on a line of its own text, edited alike.
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 3)).toBe(3);
+		// Twins edited apart resemble both replacements alike: a tie, no
+		// crossing.
+		const apart = inPlace(
+			["retry(3, web)", "kept()", "retry(3, web)"],
+			["retry(4, web)", "kept()", "retry(5, web)"],
+		);
+		expect(landing(apart, 1)).toBe(1);
+		expect(landing(apart, 3)).toBe(3);
+	});
+});
+
+/** `n` kept lines between a swap's two lines. */
+const kept = (n: number) =>
+	Array.from({ length: n }, (_, i) => `step${i + 1}()`);
+
+describe("tracePosition: look-alike lines swapped across a wider gap (CAR-294)", () => {
+	const A = "value = computeTotal(alpha)";
+	const B = "value = computeTotal(beta)";
+
+	for (const gap of [3, 10]) {
+		it(`swapped as they were, ${gap} kept lines apart, follow their text`, () => {
+			const d = inPlace([A, ...kept(gap), B], [B, ...kept(gap), A]);
+			expect(tracePosition(R(1), d)).toStrictEqual({
+				kind: "changed",
+				side: "RIGHT",
+				line: gap + 2,
+				oldText: A,
+				moved: true,
+			});
+			expect(landing(d, gap + 2)).toBe(1);
+		});
+
+		it(`swapped and edited, ${gap} kept lines apart, follow their text`, () => {
+			const d = inPlace(
+				[A, ...kept(gap), B],
+				[
+					"value = computeTotal(beta, 2)",
+					...kept(gap),
+					"value = computeTotal(alpha, 2)",
+				],
+			);
+			expect(landing(d, 1)).toBe(gap + 2);
+			expect(landing(d, gap + 2)).toBe(1);
+		});
+	}
+
+	it("Markdown items of one list swapped and edited four lines apart follow their text", () => {
+		// Crosses by 0.118 both ways, as CAR-279's Markdown case.
+		const d = inPlace(
+			[
+				"- Run the build script for the web package",
+				"- Lint",
+				"- Test",
+				"- Pack",
+				"- Sign",
+				"- Run the build script for the server package",
+			],
+			[
+				"- Run the build script for the server package twice",
+				"- Lint",
+				"- Test",
+				"- Pack",
+				"- Sign",
+				"- Run the build script for the web package twice",
+			],
+		);
+		expect(landing(d, 1)).toBe(6);
+		expect(landing(d, 6)).toBe(1);
+	});
+
+	it("a nested block between the two lines is still their block", () => {
+		const d = inPlace(
+			[
+				"func build() {",
+				'\tbuildPackage("web", opts)',
+				"\tif debug {",
+				"\t\tlog(opts)",
+				"\t}",
+				'\tbuildPackage("server", opts)',
+				"}",
+			],
+			[
+				"func build() {",
+				'\tbuildPackage("server", opts)',
+				"\tif debug {",
+				"\t\tlog(opts)",
+				"\t}",
+				'\tbuildPackage("web", opts)',
+				"}",
+			],
+		);
+		expect(landing(d, 2)).toBe(6);
+		expect(landing(d, 6)).toBe(2);
+	});
+
+	it("crossed by less than the margin far apart: no clean swap, the edits in place stand", () => {
+		// CAR-279's near miss (0.087), five lines apart. Near, it is
+		// `rewritten`; far, only a clean swap counts, and nothing else
+		// unplaces a thread (the owner's call, CAR-294).
+		const d = inPlace(
+			[
+				"- Run the full build script for the main web package now",
+				...kept(4),
+				"- Run the full build script for the main server package now",
+			],
+			[
+				"- Run the full build script for the main server package now twice",
+				...kept(4),
+				"- Run the full build script for the main web package now twice",
+			],
+		);
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 6)).toBe(6);
+	});
+
+	it("three look-alikes rotated far apart: no clean swap, the edits in place stand", () => {
+		const C = "value = computeTotal(gamma)";
+		const d = inPlace(
+			[A, ...kept(4), B, ...kept(4), C],
+			[C, ...kept(4), A, ...kept(4), B],
+		);
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 6)).toBe(6);
+		expect(landing(d, 11)).toBe(11);
+	});
+
+	it("chained or one-way edits of far look-alikes under one subject stay on their edit", () => {
+		// "pending"→"active" above, "active"→"archived" below: the upper
+		// line's new text is the lower one's old text, a crossing one way.
+		const chain = inPlace(
+			[
+				'\texpect(order.status).toBe("pending")',
+				...kept(6).map((t) => `\t${t}`),
+				'\texpect(order.status).toBe("active")',
+			],
+			[
+				'\texpect(order.status).toBe("active")',
+				...kept(6).map((t) => `\t${t}`),
+				'\texpect(order.status).toBe("archived")',
+			],
+		);
+		expect(landing(chain, 1)).toBe(1);
+		expect(landing(chain, 8)).toBe(8);
+		const oneWay = inPlace(
+			[
+				'\texpect(machine.state).toEqual("waiting_for_payment")',
+				...kept(5).map((t) => `\t${t}`),
+				'\texpect(machine.state).toEqual("payment_received")',
+			],
+			[
+				'\texpect(machine.state).toEqual("payment_received")',
+				...kept(5).map((t) => `\t${t}`),
+				'\texpect(machine.state).toEqual("payment_received_and_logged")',
+			],
+		);
+		expect(landing(oneWay, 1)).toBe(1);
+		expect(landing(oneWay, 7)).toBe(7);
+		const logs = inPlace(
+			[
+				'\tlog.Info("syncing users from upstream")',
+				...kept(8).map((t) => `\t${t}`),
+				'\tlog.Info("syncing teams from upstream")',
+			],
+			[
+				'\tlog.Info("syncing teams from upstream")',
+				...kept(8).map((t) => `\t${t}`),
+				'\tlog.Info("syncing projects from upstream")',
+			],
+		);
+		expect(landing(logs, 1)).toBe(1);
+		expect(landing(logs, 10)).toBe(10);
+	});
+
+	it("a far swap never overrides a block that moved elsewhere: can't tell", () => {
+		const d = withHunks(
+			[
+				"setupAlpha(pool)",
+				A,
+				"logAlphaTotals(value)",
+				...kept(5),
+				B,
+				...kept(2),
+			],
+			[
+				B,
+				...kept(5),
+				"value = computeTotal(alpha, 2)",
+				...kept(2),
+				"setupAlpha(pool)",
+				A,
+				"logAlphaTotals(value)",
+			],
+			[hunk(1, 3, 1, 1), hunk(9, 1, 7, 1), hunk(11, 0, 10, 3)],
+		);
+		expect(landing(d, 2)).toBe("rewritten");
+		expect(landing(d, 9)).toBe("rewritten");
+	});
+
+	it("past WIDE_SWAP_LINES nothing is compared: each stays on its edit, as before", () => {
+		const gap = WIDE_SWAP_LINES;
+		const d = inPlace([A, ...kept(gap), B], [B, ...kept(gap), A]);
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, gap + 2)).toBe(gap + 2);
+	});
+
+	it("look-alikes in two functions never swap (Go, Python, a class's methods)", () => {
+		const users = 'rows := db.Query("SELECT id, name FROM users")';
+		const teams = 'rows := db.Query("SELECT id, name FROM teams")';
+		const go = (a: string, b: string) => [
+			"func loadUsers() {",
+			`\t${a}`,
+			"\tdefer rows.Close()",
+			"\treturn scan(rows)",
+			"}",
+			"",
+			"func loadTeams() {",
+			`\t${b}`,
+			"\tdefer rows.Close()",
+			"\treturn scan(rows)",
+			"}",
+		];
+		const goSwap = inPlace(go(users, teams), go(teams, users));
+		expect(landing(goSwap, 2)).toBe(2);
+		expect(landing(goSwap, 8)).toBe(8);
+		const py = (a: string, b: string) => [
+			"def load_users():",
+			`    rows = db.query("SELECT id, name FROM ${a}")`,
+			"    log(rows)",
+			"    return rows",
+			"",
+			"def load_teams():",
+			`    rows = db.query("SELECT id, name FROM ${b}")`,
+			"    log(rows)",
+			"    return rows",
+		];
+		const pySwap = inPlace(py("users", "teams"), py("teams", "users"));
+		expect(landing(pySwap, 2)).toBe(2);
+		expect(landing(pySwap, 7)).toBe(7);
+		const js = (a: string, b: string) => [
+			"class Repo {",
+			"  loadUsers() {",
+			`    return this.db.query("SELECT id, name FROM ${a}")`,
+			"  }",
+			"",
+			"  loadTeams() {",
+			`    return this.db.query("SELECT id, name FROM ${b}")`,
+			"  }",
+			"}",
+		];
+		const jsSwap = inPlace(js("users", "teams"), js("teams", "users"));
+		expect(landing(jsSwap, 3)).toBe(3);
+		expect(landing(jsSwap, 7)).toBe(7);
+	});
+
+	it("look-alikes in two sections never swap (YAML parents, INI tables, Markdown headings)", () => {
+		const yaml = (a: string, b: string) => [
+			"server:",
+			`  log_file: /var/log/${a}.log`,
+			"  host: alpha",
+			"  user: svc",
+			"client:",
+			`  log_file: /var/log/${b}.log`,
+			"  host: beta",
+		];
+		const y = inPlace(
+			yaml("server-main", "client-main"),
+			yaml("client-main", "server-main"),
+		);
+		expect(landing(y, 2)).toBe(2);
+		expect(landing(y, 6)).toBe(6);
+		const ini = (a: string, b: string) => [
+			"[server]",
+			`log_file = /var/log/${a}.log`,
+			"host = alpha",
+			"user = svc",
+			"[client]",
+			`log_file = /var/log/${b}.log`,
+			"host = beta",
+		];
+		const i = inPlace(
+			ini("server-main", "client-main"),
+			ini("client-main", "server-main"),
+		);
+		expect(landing(i, 2)).toBe(2);
+		expect(landing(i, 6)).toBe(6);
+		const md = (a: string, b: string) => [
+			"## Web",
+			`- Run the build script for the ${a} package`,
+			"- Check the output",
+			"",
+			"## Server",
+			`- Run the build script for the ${b} package`,
+			"- Check the logs",
+		];
+		const m = inPlace(md("web", "server"), md("server", "web"));
+		expect(landing(m, 2)).toBe(2);
+		expect(landing(m, 6)).toBe(6);
+	});
+
+	it("far look-alikes told apart only by a number stay on their edit", () => {
+		// 200→201 above, 201→404 below: the lower line's old text is the
+		// upper's new one, a crossing one way, by chance.
+		const chain = inPlace(
+			[
+				"expect(response.status).toBe(200)",
+				...kept(5),
+				"expect(response.status).toBe(201)",
+			],
+			[
+				"expect(response.status).toBe(201)",
+				...kept(5),
+				"expect(response.status).toBe(404)",
+			],
+		);
+		expect(landing(chain, 1)).toBe(1);
+		expect(landing(chain, 7)).toBe(7);
+		// Values swapped under one key: which moved can't be read from the
+		// text; the edits in place stand, as before.
+		const values = inPlace(
+			[
+				"connection_timeout_ms = 3000",
+				...kept(5),
+				"connection_timeout_ms = 5000",
+			],
+			[
+				"connection_timeout_ms = 5000",
+				...kept(5),
+				"connection_timeout_ms = 3000",
+			],
+		);
+		expect(landing(values, 1)).toBe(1);
+		expect(landing(values, 7)).toBe(7);
+	});
+
+	it("block headers whose names swapped far apart stay on their block (tests, methods, cases, arms)", () => {
+		// A mislabelled pair fixed by swapping the titles: the bodies, and
+		// what a thread on the header is about, stayed.
+		const tests = (a: string, b: string) => [
+			'describe("auth", () => {',
+			`\tit("${a}", async () => {`,
+			'\t\tconst res = await get("/x", guest)',
+			"\t\texpect(res.status).toBe(403)",
+			"\t})",
+			"",
+			`\tit("${b}", async () => {`,
+			'\t\tconst res = await get("/x", admin)',
+			"\t\texpect(res.status).toBe(200)",
+			"\t})",
+			"})",
+		];
+		const it2 = inPlace(
+			tests("returns 200 for admin users", "returns 403 for guest users"),
+			tests("returns 403 for guest users", "returns 200 for admin users"),
+		);
+		expect(landing(it2, 2)).toBe(2);
+		expect(landing(it2, 7)).toBe(7);
+		const py = (a: string, b: string) => [
+			"class TestAuth:",
+			`    def ${a}(self):`,
+			"        r = get(guest)",
+			"        assert r.status == 403",
+			"",
+			`    def ${b}(self):`,
+			"        r = get(admin)",
+			"        assert r.status == 200",
+		];
+		const methods = inPlace(
+			py("test_admin_gets_ok", "test_guest_is_forbidden"),
+			py("test_guest_is_forbidden", "test_admin_gets_ok"),
+		);
+		expect(landing(methods, 2)).toBe(2);
+		expect(landing(methods, 6)).toBe(6);
+		const go = (a: string, b: string) => [
+			"\tswitch event.kind {",
+			`\tcase ${a}:`,
+			"\t\tnotifyAdmins(event)",
+			'\t\tmetrics.inc("x")',
+			"\t\taudit(event)",
+			`\tcase ${b}:`,
+			"\t\tarchive(event)",
+			'\t\tmetrics.inc("y")',
+			"\t}",
+		];
+		const cases = inPlace(
+			go("EventKindUserCreated", "EventKindUserDeleted"),
+			go("EventKindUserDeleted", "EventKindUserCreated"),
+		);
+		expect(landing(cases, 2)).toBe(2);
+		expect(landing(cases, 6)).toBe(6);
+		const rust = (a: string, b: string) => [
+			"    match kind {",
+			`        Kind::${a} => {`,
+			"            notify_admins(&ev);",
+			"            audit(&ev);",
+			"        }",
+			`        Kind::${b} => {`,
+			"            archive(&ev);",
+			"        }",
+			"    }",
+		];
+		const arms = inPlace(
+			rust("UserCreated", "UserDeleted"),
+			rust("UserDeleted", "UserCreated"),
+		);
+		expect(landing(arms, 2)).toBe(2);
+		expect(landing(arms, 6)).toBe(6);
+	});
+
+	it("values swapped far apart under keys that stay put stay, even when the key's word is in the value", () => {
+		const d = inPlace(
+			[
+				'handlers["users"] = newHandler("/api/users", usersStore)',
+				"func init() { setup() }",
+				"a := 1",
+				"b := 2",
+				"c := 3",
+				'handlers["teams"] = newHandler("/api/teams", teamsStore)',
+			],
+			[
+				'handlers["users"] = newHandler("/api/teams", teamsStore)',
+				"func init() { setup() }",
+				"a := 1",
+				"b := 2",
+				"c := 3",
+				'handlers["teams"] = newHandler("/api/users", usersStore)',
+			],
+		);
+		expect(landing(d, 1)).toBe(1);
+		expect(landing(d, 6)).toBe(6);
+	});
+
+	it("far look-alikes edited in place, or keeping their keys, stay", () => {
+		const logs = inPlace(
+			[
+				'logger.info("Server started on port", port)',
+				...kept(8),
+				'logger.info("Worker started with id", id)',
+			],
+			[
+				'logger.info("HTTP server started on port", port)',
+				...kept(8),
+				'logger.info("Worker started with id and pool", id, pool)',
+			],
+		);
+		expect(landing(logs, 1)).toBe(1);
+		expect(landing(logs, 10)).toBe(10);
+		const renamed = inPlace(
+			[A, ...kept(5), B],
+			["value = computeSum(alpha)", ...kept(5), "value = computeSum(beta)"],
+		);
+		expect(landing(renamed, 1)).toBe(1);
+		expect(landing(renamed, 7)).toBe(7);
+		const rows = inPlace(
+			[
+				'{name: "empty input", want: errEmptyInput},',
+				...kept(4),
+				'{name: "nil input", want: errNilInput},',
+			],
+			[
+				'{name: "empty input", want: errNilInput},',
+				...kept(4),
+				'{name: "nil input", want: errEmptyInput},',
+			],
+		);
+		expect(landing(rows, 1)).toBe(1);
+		expect(landing(rows, 6)).toBe(6);
+	});
+
+	it("scales linearly: tracing 4x the changed look-alike lines costs about 4 runs of a quarter", () => {
+		// One function of look-alike calls, every other line edited: each
+		// line's swap check reads WIDE_SWAP_LINES around it, never the
+		// whole block. Measured on the dev machine: 1.0-1.2x; a whole-block
+		// window 4.1-4.5x. About 1 s of CPU; under a load average of 30 it
+		// ran 5.6-6.3 s wall, past Vitest's 5 s default, hence 30 s.
+		const traceAll = (n: number) => () => {
+			const old = ["func f() {"];
+			const now = ["func f() {"];
+			for (let i = 0; i < n; i++) {
+				old.push(`\tvalue${i % 7} = computeTotal(item${i}, opts)`);
+				now.push(`\tvalue${i % 7} = computeTotal(item${i}, opts, 2)`);
+				old.push(`\tkept${i}()`);
+				now.push(`\tkept${i}()`);
+			}
+			old.push("}");
+			now.push("}");
+			const d = inPlace(old, now);
+			for (let i = 0; i < n; i++) tracePosition(R(2 + 2 * i), d);
+		};
+		const n = 30;
+		const { ratio } = bestCpuRatio(traceAll(4 * n), repeat(4, traceAll(n)));
+		expect(ratio).toBeLessThan(2);
+	}, 30_000);
 });
 
 describe("traceRange", () => {

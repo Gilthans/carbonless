@@ -639,6 +639,21 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 		return page.evaluate(() => navigator.clipboard.readText());
 	};
 	const lines = (text: string) => text.replace(/\n$/, "").split("\n");
+	/**
+	 * Collapses the selection with a click at the start of the first row's
+	 * new text: inside the selection's own first line, where the selection
+	 * bar never goes (it sits below a selection's end, else above its start,
+	 * else beside it), and where the next drag starts. A click on the second
+	 * row's new cell could land on the bar (CAR-360): Playwright then
+	 * scrolled the row up under the sticky file header, and the next drag
+	 * began on the header and selected nothing.
+	 */
+	const collapse = async () => {
+		const start = cell(0, "RIGHT");
+		const box = await start.boundingBox();
+		if (!box) throw new Error("the first row's new cell has no box");
+		await start.click({ position: { x: 4, y: box.height / 2 } });
+	};
 
 	// Across the table, from the first row's new text to the third row's old
 	// side: the old cells in between (one with text, one blank) are skipped.
@@ -661,7 +676,7 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	expect(lines(await copy())).toEqual(newLines);
 
 	// A click collapses the selection: the mark goes, both sides selectable again.
-	await cell(1, "RIGHT").click();
+	await collapse();
 	await expect(section.locator("table")).not.toHaveAttribute("data-selecting");
 	await dragTo(cell(1, "LEFT"), "end");
 	await expect(section.locator("table")).toHaveAttribute(
@@ -674,7 +689,7 @@ test("a text selection stays on one side, and Copy gives that side only", async 
 	// so the selection's focus (what the Range says, not only its text) is on
 	// the new side. (The third row's old cell is blank, with no side: it takes
 	// the focus either way.)
-	await cell(1, "RIGHT").click();
+	await collapse();
 	await expect(section.locator("table")).not.toHaveAttribute("data-selecting");
 	await dragTo(cell(1, "LEFT"), "middle", 1);
 	await expect(section.locator("table")).toHaveAttribute(

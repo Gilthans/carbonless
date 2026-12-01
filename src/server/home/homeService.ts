@@ -1,3 +1,4 @@
+import type { PrAttention } from "../../shared/attention.js";
 import type {
 	AnnotationOp,
 	Annotations,
@@ -8,7 +9,9 @@ import type {
 	RepoHome,
 } from "../../shared/home.js";
 import { join, shared, waitOn, workOf } from "../activity.js";
+import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
+import { GhError } from "../errors.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -18,26 +21,19 @@ import {
 	type StartedReview,
 	sameLogin,
 } from "./facts.js";
+import { hiddenReason, InboxStore, wokeOf } from "./inbox.js";
 import {
-	hiddenReason,
-	InboxStore,
-	waitHolds,
-	waitsOnViewer,
-	wokeOf,
-} from "./inbox.js";
-import {
+	DETAILS_MAX_AGE_MS,
+	fetchPrDetails,
 	fetchRepoPrs,
 	fetchViewerTeams,
 	type Known,
 	newCost,
+	type PrId,
 	type RefreshCost,
+	validPrId,
 } from "./prFacts.js";
-import {
-	RECENTLY_CLOSED_MS,
-	sectionOf,
-	turnOf,
-	turnWithWaiting,
-} from "./sections.js";
+import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
 
 /**
@@ -218,6 +214,25 @@ export class HomeService {
 	readonly #onReset: (() => void)[] = [];
 	/** Bumped by reset(): a read begun before it keeps none of its answers. */
 	#generation = 0;
+	/**
+	 * Facts the agent tools read of PRs Home doesn't hold (attentionOfMany,
+	 * and #readPr's reads not cached into a repo), by prSlug, kept for
+	 * Home's refresh period; never read by Home's rows, search, coverage or
+	 * compaction.
+	 */
+	readonly #agentMemo = new Map<string, Known>();
+	/**
+	 * The memo's lifetime (Home's refresh period, at least FRESH_MS), as of
+	 * the last config read (knownAttention can't wait for one).
+	 */
+	#memoTtl = FRESH_MS;
+	/** Notes `config`'s refresh period as the memo's lifetime; returns it. */
+	#noteTtl(config: { refresh: { minutes: number } }): number {
+		this.#memoTtl = Math.max(FRESH_MS, config.refresh.minutes * 60_000);
+		return this.#memoTtl;
+	}
+	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
+	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
 
 	constructor(options: HomeServiceOptions) {
 		this.#config = options.config;
@@ -273,6 +288,8 @@ export class HomeService {
 		this.#teamsAt = Number.NEGATIVE_INFINITY;
 		this.#teamsReading = null;
 		this.#repos.clear();
+		this.#agentMemo.clear();
+		this.#agentReads.clear();
 		this.#inView = new Set();
 		this.#startedList = [];
 		this.#viewerError = null;
@@ -366,6 +383,7 @@ export class HomeService {
 	): Promise<RepoHome> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const { config } = await this.#config.read();
+		this.#noteTtl(config);
 		const repos = viewReposOf(config);
 		this.#inView = new Set(repos);
 		// Picks never saved don't stay for the process's life.
@@ -444,7 +462,11 @@ export class HomeService {
 				...(progressive && {
 					onProgress: (so: PrFacts[]) => {
 						if (!live || generation !== this.#generation) return;
-						state.facts = this.#known(so, known, begun);
+						state.facts = this.#keepNewer(
+							this.#known(so, known, begun),
+							state.facts,
+							begun,
+						);
 						state.progress++;
 						const { bump } = state;
 						Object.assign(state, progressGate());
@@ -452,7 +474,11 @@ export class HomeService {
 					},
 				}),
 			});
-			state.facts = this.#known(prs, known, begun);
+			state.facts = this.#keepNewer(
+				this.#known(prs, known, begun),
+				state.facts,
+				begun,
+			);
 			state.listedAt = begun;
 			state.failures = 0;
 			const errors = [
@@ -474,6 +500,24 @@ export class HomeService {
 			state.checkedAt = this.#now();
 			if (generation === this.#generation) this.lastCost = cost;
 		}
+	}
+
+	/**
+	 * `next`, but for PRs read on their own (#readPr: a hand-off's refresh)
+	 * after the repo read began: those facts are fresher than the read's,
+	 * and stay (else a hand-off's set would go back to before it).
+	 */
+	#keepNewer(
+		next: Map<number, Known>,
+		live: ReadonlyMap<number, Known>,
+		begun: number,
+	): Map<number, Known> {
+		// Strictly later: one read in the very millisecond the repo read began
+		// (only a test's fixed clock makes that likely) is left to the read.
+		for (const [number, k] of live) {
+			if (k.readAt > begun) next.set(number, k);
+		}
+		return next;
 	}
 
 	/** `prs` by number; kept facts (from `before`) keep the time they were read. */
@@ -594,6 +638,7 @@ export class HomeService {
 
 	async #homeView(viewer: Person, viewerError: string | null) {
 		const { config, problems } = await this.#config.read();
+		this.#noteTtl(config);
 		const repos = viewReposOf(config);
 		this.#inView = new Set(repos);
 		return {
@@ -622,23 +667,18 @@ export class HomeService {
 		annotations: Annotations,
 		now: number,
 	): HomeRow | null {
-		const section = sectionOf(pr, viewer.login, this.#teams, started, now);
-		if (!section) return null;
-		const hidden = hiddenReason(annotations, pr, now, viewer.login);
-		// A wait overrides the turn while it holds, snoozed or not; one on
-		// the viewer ("me") always.
-		const w = annotations.waiting;
-		const waiting =
-			w &&
-			(waitsOnViewer(w, viewer.login) ||
-				waitHolds(annotations, pr, viewer.login))
-				? w
-				: undefined;
-		const turn = turnWithWaiting(
-			turnOf(pr, viewer.login, this.#teams),
-			waiting,
-			viewer.login,
-		);
+		const role = sectionOf(pr, viewer.login, this.#teams, started, now);
+		if (!role) return null;
+		const attention = foldAttention(pr);
+		// Your turn: an open PR whose set holds the viewer, whatever their
+		// role. A team holding it never puts it there (spec, "Teams").
+		const section =
+			pr.state === "OPEN" &&
+			viewer.login !== "" &&
+			attention.holders.some((h) => !h.team && sameLogin(h.login, viewer.login))
+				? "turn"
+				: role;
+		const hidden = hiddenReason(annotations, pr, now);
 		const reviewers = [
 			...pr.requested.users,
 			...pr.requested.teams,
@@ -654,7 +694,8 @@ export class HomeService {
 		);
 		const people: Record<string, Person> = {};
 		const logins = [
-			...(turn.kind === "people" ? turn.logins : []),
+			...attention.holders.map((h) => h.login),
+			...attention.reviewers.map((r) => r.login),
 			...reviewers,
 		];
 		for (const login of logins) {
@@ -692,15 +733,202 @@ export class HomeService {
 			checks: pr.checks,
 			decision: pr.decision,
 			unresolvedThreads: pr.unresolvedThreads,
-			turn,
+			attention,
 			reviewers,
 			people,
 			annotations,
 			hidden,
-			woke: wokeOf(annotations, pr, now, viewer.login),
+			woke: wokeOf(annotations, pr, now),
 			reviews,
 			openable: pr.state === "OPEN" || reviews.length > 0,
 		};
+	}
+
+	/**
+	 * One PR's attention set (the review page, a hand-off, the agent tools),
+	 * from facts read within DETAILS_MAX_AGE_MS, else read now (and cached,
+	 * when Home has read its repo in full). Throws when GitHub can't be read or
+	 * doesn't know the PR.
+	 */
+	async attentionOf(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrAttention> {
+		const known = this.#repos
+			.get(`${owner}/${repo}`.toLowerCase())
+			?.facts.get(number);
+		if (known && this.#now() - known.readAt < DETAILS_MAX_AGE_MS) {
+			return foldAttention(known.facts);
+		}
+		return foldAttention(await this.#readPr(owner, repo, number));
+	}
+
+	/**
+	 * One PR's attention set from cached facts, else null: Home's, read
+	 * within DETAILS_MAX_AGE_MS (what attentionOf answers without reading);
+	 * else the agent memo's (where attentionOf's reads of a PR Home doesn't
+	 * hold go), within the memo's lifetime (the refresh period as of the
+	 * last config read, at least FRESH_MS). Never reads GitHub
+	 * (keepAfterComment's check after a reply).
+	 */
+	knownAttention(
+		owner: string,
+		repo: string,
+		number: number,
+	): PrAttention | null {
+		const now = this.#now();
+		const known = this.#repos
+			.get(`${owner}/${repo}`.toLowerCase())
+			?.facts.get(number);
+		if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
+			return foldAttention(known.facts);
+		}
+		const memo = this.#agentMemo.get(prSlug({ owner, repo, number }));
+		return memo && now - memo.readAt < this.#memoTtl
+			? foldAttention(memo.facts)
+			: null;
+	}
+
+	/**
+	 * Many PRs' attention sets (the MCP `reviews` tool), by prSlug: from
+	 * Home's facts read within DETAILS_MAX_AGE_MS, else the agent memo's
+	 * (kept for Home's refresh period, refresh.minutes),
+	 * the rest read in one fetchPrDetails call (DETAILS_BATCH a query).
+	 * What it reads refreshes Home's facts of a PR Home already holds (when
+	 * older than this read); any other PR's facts go only into the agent
+	 * memo, which Home's rows, search, coverage and compaction never read.
+	 * Concurrent asks for a PR share one read. A malformed id, a PR GitHub
+	 * doesn't know, or a read that fails gives its entries an error, never
+	 * an empty set.
+	 */
+	async attentionOfMany(
+		ids: readonly PrId[],
+	): Promise<Map<string, PrAttention | { error: string }>> {
+		const out = new Map<string, PrAttention | { error: string }>();
+		const waits = new Map<string, Promise<PrFacts | null>>();
+		const stale = new Map<string, PrId>();
+		// The memo lives for Home's refresh period: a set changed on GitHub
+		// looks no staler to an agent than Home's rows do.
+		const config = await this.#config
+			.read()
+			.then((r) => r.config)
+			.catch(() => null);
+		const ttl = config ? this.#noteTtl(config) : FRESH_MS;
+		const now = this.#now();
+		for (const [slug, m] of this.#agentMemo) {
+			if (now - m.readAt >= ttl) this.#agentMemo.delete(slug);
+		}
+		for (const id of ids) {
+			const slug = prSlug(id);
+			if (out.has(slug) || waits.has(slug) || stale.has(slug)) continue;
+			if (!validPrId(id)) {
+				out.set(slug, {
+					error: `Not a PR: ${id.owner}/${id.repo}#${id.number}`,
+				});
+				continue;
+			}
+			const known = this.#repos
+				.get(`${id.owner}/${id.repo}`.toLowerCase())
+				?.facts.get(id.number);
+			const memo = this.#agentMemo.get(slug);
+			const flight = this.#agentReads.get(slug);
+			if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
+				out.set(slug, foldAttention(known.facts));
+			} else if (memo) {
+				out.set(slug, foldAttention(memo.facts));
+			} else if (flight !== undefined) {
+				waits.set(slug, flight);
+			} else stale.set(slug, id);
+		}
+		if (stale.size > 0) {
+			const generation = this.#generation;
+			const readAt = this.#now();
+			const read = fetchPrDetails([...stale.values()]).then(
+				(list) => new Map(list.map((f) => [prSlug(f), f])),
+			);
+			for (const [slug, id] of stale) {
+				const one = read.then((bySlug) => {
+					const facts = bySlug.get(slug) ?? null;
+					if (facts && generation === this.#generation) {
+						this.#keepAgentRead(id, slug, facts, readAt);
+					}
+					return facts;
+				});
+				const flight = one.finally(() => {
+					if (this.#agentReads.get(slug) === flight) {
+						this.#agentReads.delete(slug);
+					}
+				});
+				// Its failure is answered through `waits`, never unhandled.
+				flight.catch(() => {});
+				this.#agentReads.set(slug, flight);
+				waits.set(slug, flight);
+			}
+		}
+		await Promise.all(
+			[...waits].map(async ([slug, wait]) => {
+				try {
+					const facts = await wait;
+					out.set(
+						slug,
+						facts
+							? foldAttention(facts)
+							: { error: `${slug}: not found on GitHub` },
+					);
+				} catch (error) {
+					out.set(slug, { error: refreshReason(error) });
+				}
+			}),
+		);
+		return out;
+	}
+
+	/**
+	 * A PR read for the agent tools: a refresh of Home's facts when Home
+	 * holds the PR and its facts are older than this read; else the memo.
+	 */
+	#keepAgentRead(id: PrId, slug: string, facts: PrFacts, readAt: number) {
+		const state = this.#repos.get(`${id.owner}/${id.repo}`.toLowerCase());
+		const held = state?.facts.get(id.number);
+		if (state && held) {
+			if (held.readAt < readAt) state.facts.set(id.number, { facts, readAt });
+			return;
+		}
+		this.#agentMemo.set(slug, { facts, readAt });
+	}
+
+	/** Reads one PR's facts again now (after a hand-off), into the cache. */
+	async refreshPr(owner: string, repo: string, number: number): Promise<void> {
+		await this.#readPr(owner, repo, number);
+	}
+
+	async #readPr(owner: string, repo: string, number: number): Promise<PrFacts> {
+		const generation = this.#generation;
+		const readAt = this.#now();
+		const [facts] = await fetchPrDetails([{ owner, repo, number }]);
+		if (!facts) {
+			throw new GhError(`${owner}/${repo}#${number}: not found on GitHub`);
+		}
+		// Cached only into a repo read in full before: a repo never read (or
+		// still on its first read) answers without it, so its first rows are
+		// never a lone PR read on its own.
+		const state = this.#repos.get(`${owner}/${repo}`.toLowerCase());
+		if (generation === this.#generation) {
+			if (state?.listedAt !== undefined) {
+				state.facts.set(number, { facts, readAt });
+			} else {
+				// Not Home's: the agent memo, so `reviews` agrees with it (a
+				// hand-off's refreshPr, review's attentionOf).
+				const slug = prSlug(facts);
+				// One begun no later than this read gives way to it.
+				const prev = this.#agentMemo.get(slug);
+				if (!prev || prev.readAt <= readAt) {
+					this.#agentMemo.set(slug, { facts, readAt });
+				}
+			}
+		}
+		return facts;
 	}
 
 	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
@@ -871,7 +1099,7 @@ export class HomeService {
 				for (const pr of list) {
 					out.set(
 						prSlug(pr),
-						hiddenReason(inbox.get(pr.number) ?? {}, pr, now, viewer.login),
+						hiddenReason(inbox.get(pr.number) ?? {}, pr, now),
 					);
 				}
 			}),

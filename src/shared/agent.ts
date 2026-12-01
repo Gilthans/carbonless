@@ -310,6 +310,12 @@ export interface AgentStatus {
 	 * while they can't be read.
 	 */
 	threadsRev?: string;
+	/**
+	 * The reviewer's glossary ref's tip ("" before the first write): the
+	 * page reads the glossary again when it moves (CAR-335). Absent with no
+	 * glossary or while it can't be read.
+	 */
+	glossaryRev?: string;
 	/** Who answers: the ACP buddy, or a session joined through MCP. */
 	via?: "acp" | "mcp";
 	/** The session joined through MCP. */
@@ -535,7 +541,17 @@ export const REVIEW_TOOLS = [
 	"`threads` (the review's agent conversations)",
 	"`progress` (what the reviewer has reviewed in the comparison on screen, line by line)",
 	"`open` (points the reviewer at specific code or a GitHub thread: it starts a conversation there, which you cite in your reply)",
+	"`glossary` (the reviewer's personal glossary of this PR's terms)",
+	"`define` (adds a glossary entry, or fixes one by id)",
+	"`forget` (removes a wrong glossary entry by id)",
 ] as const;
+
+/**
+ * The reviewer's glossary (CAR-335), in the attach instructions and the
+ * spawned agent's intro: it exists, how to read it, when to write it.
+ */
+export const GLOSSARY_INSTRUCTION =
+	"The reviewer keeps a personal glossary of this PR's terms. Read it with glossary; when asked to explain or organize the PR's terms, add or fix entries with define (short definitions; one entry per concept, its other spellings as synonyms) and remove wrong ones with forget. Definitions are Markdown; say where a term is defined as `path:line`.";
 
 /**
  * Opens a review-conversation question (`next`): generic instructions, no

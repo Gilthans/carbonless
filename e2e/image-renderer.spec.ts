@@ -10,6 +10,7 @@ import {
 	fileActionButton,
 	fileProgress,
 	fileSection,
+	marksReady,
 	openFiles,
 	progress,
 	sideBySide,
@@ -830,6 +831,14 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	await openFiles(page, s.url);
 	let section = await openImage(page, BMP);
 	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	// Its stored answer, before the reload: a reload overtakes a write on
+	// its way (CAR-363; marksStored once CAR-361's #308 lands).
+	const stored = page.waitForResponse(
+		(r) =>
+			r.url().endsWith("/review/states") &&
+			r.request().method() === "POST" &&
+			r.ok(),
+	);
 	await fileActionButton(section, "Mark remaining reviewed").click();
 	await expect(fileActionButton(section, "Unmark reviewed")).toHaveAttribute(
 		"aria-pressed",
@@ -838,6 +847,7 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
 	// Only this file: the PNG is still to read.
 	await expect(progress(page)).toContainText("1 / 2");
+	await stored;
 	await page.reload();
 	section = fileSection(page, BMP);
 	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
@@ -1034,4 +1044,166 @@ test("a tiny image's before/after tags sit above it, never over it", async ({
 			path: `${shots}/tiny-image-tags-${isMobile ? "phone" : "desktop"}.png`,
 		});
 	}
+});
+
+/**
+ * For a step that waits on git in crb's child processes: the head check's
+ * fetch of a new head, or the engine's since answer (merge-tree, the
+ * interdiff). On a loaded machine these pass the expects' 10 s default;
+ * a missing answer still fails.
+ */
+const GIT_WAIT = { timeout: 30_000 };
+/** crb's since answer (the engine's), as the page asks for it. */
+const REREVIEW = "**/api/r/*/rereview?*";
+
+/**
+ * An SVG recoloured and made executable in PS1, reviewed there; PS2 only
+ * puts its mode back. Its lines carry and no cluster of the head is
+ * file-level, so the since view's one unit for it is the interdiff's
+ * file-level piece (CAR-297), which Image view used to hide (CAR-343).
+ * `answer` is set up on the since answer's route before the view opens;
+ * the head's toast's View opens it. Since hunks are counted: Image view
+ * reads none.
+ */
+async function svgModeSince(
+	page: Page,
+	pr: (o: object) => Promise<Pr>,
+	startCrb: () => Promise<{ url: string }>,
+	answer: (route: Route) => Promise<void>,
+) {
+	const p = await pr({
+		base: { [SVG]: badge("red") },
+		files: [
+			{
+				message: "recolor, executable",
+				files: { [SVG]: badge("lime") },
+				chmod: { [SVG]: "755" },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const reviewed = await openImage(page, SVG);
+	await marksReady(page, reviewed);
+	await fileActionButton(reviewed, "Mark remaining reviewed").click();
+	await expect(fileActionButton(reviewed, "Unmark reviewed")).toBeVisible();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "mode back", files: {}, chmod: { [SVG]: "644" } });
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	const reads = { hunks: 0 };
+	await page.route("**/files/*/hunks?*", (route) => {
+		if (route.request().url().includes("from=")) reads.hunks++;
+		void route.continue();
+	});
+	await page.route(REREVIEW, answer);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	return { section: fileSection(page, SVG), reads };
+}
+
+/**
+ * Opens `section` if it is closed. Called only while nothing can open or
+ * close it by itself (the since answer held, or settled), so the one
+ * look at its toggle is the state it stays in.
+ */
+async function expanded(section: Locator) {
+	const toggle = section.getByRole("button", {
+		name: /^(Expand|Collapse) file$/,
+	});
+	if ((await toggle.getAttribute("aria-expanded")) === "false") {
+		await toggle.click();
+	}
+	await expect(toggle).toHaveAttribute("aria-expanded", "true");
+	await expect(stageOf(section).first()).toBeVisible();
+}
+
+test("the since view: an SVG shown as Image whose mode PS2 put back shows that file-level row and box with the image's rows, a spinner (never Nothing to read) while the answer is held; its tick finishes the review (CAR-343)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	let release: () => void = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let asked = 0;
+	const { section, reads } = await svgModeSince(
+		page,
+		pr,
+		startCrb,
+		async (route) => {
+			asked++;
+			await held;
+			await route.continue();
+		},
+	);
+	// Held: nothing opens or closes the file meanwhile.
+	await expect(section.getByTestId("since-chips")).toHaveAttribute(
+		"aria-busy",
+		"true",
+	);
+	await expanded(section);
+	await shownAs(section, "image");
+	const level = section.getByTestId("since-file-level");
+	await expectLoadingThen({
+		loading: section.getByTestId("since-notes-loading"),
+		empty: [section.getByTestId("since-empty")],
+		release: async () => {
+			await expect(section.getByTestId("since-notes-loading")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			);
+			await expect.poll(() => asked).toBeGreaterThanOrEqual(1);
+			release();
+		},
+		result: level,
+		timeout: GIT_WAIT.timeout,
+	});
+	await expect(level).toContainText("Mode changed 100755 → 100644");
+	await expect(section.getByTestId("since-empty")).toHaveCount(0);
+	await expect(progress(page)).not.toHaveAttribute("aria-valuenow", "100");
+	await marksReady(page, section);
+	await level.getByRole("checkbox", { name: "Mark cluster reviewed" }).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await shownAs(section, "image");
+	// A regression guard, not a wait: by now the view has rendered from the
+	// answer, and any since hunk read it made would have been counted.
+	expect(reads.hunks).toBe(0);
+});
+
+test("the since view: an SVG shown as Image whose since answer failed never says Nothing to read (CAR-343)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/500/);
+	const { section } = await svgModeSince(page, pr, startCrb, (route) =>
+		route.fulfill({ status: 500, body: JSON.stringify({ error: "boom" }) }),
+	);
+	// Settled as failed: the bar says so, and nothing changes after.
+	await expect(progress(page)).toHaveAttribute(
+		"data-state",
+		"failed",
+		GIT_WAIT,
+	);
+	await expanded(section);
+	await shownAs(section, "image");
+	await expect(section.getByTestId("since-empty")).toHaveCount(0);
+	await expect(section.getByTestId("since-notes-loading")).toHaveCount(0);
+	await expect(section.getByTestId("since-file-level")).toHaveCount(0);
 });

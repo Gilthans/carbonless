@@ -1744,6 +1744,87 @@ test("a resolved thread keeps carrying: on a later head it shows on its traced l
 	await expect(page.getByTestId("not-in-comparison")).toHaveCount(0);
 });
 
+test("a thread on a block moved elsewhere in its file follows it, moved since, in both views (CAR-95)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the placements in two views: each waits on git.
+	test.setTimeout(120_000);
+	const block = [
+		"const totalWeight = sumAll(items, weights)",
+		'report.write(totalWeight, "weighted sum")',
+	];
+	const withBlock = (after: number) => [
+		...core.slice(0, after),
+		...block,
+		...core.slice(after),
+	];
+	const threads: ReturnType<typeof reviewThread>[] = [];
+	const p = await pr({
+		...fixture,
+		threads,
+		files: [
+			{
+				message: "PR change",
+				files: {
+					"src/core.ts": text(withBlock(2)),
+					"src/util.ts": edit(util, { 3: "util 3 changed" }),
+				},
+			},
+		],
+	});
+	// On the block's second line (3, 4 in PS1).
+	threads.push(threadOn(p.head(), "src/core.ts", 4, "Weighted by what?"));
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (graph) graph.reviewThreads = threads;
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await reviewAll(page);
+	// Push 2: the block moves to the end of the file, as it was.
+	p.moveHead({
+		message: "move the block",
+		files: { "src/core.ts": text(withBlock(38)) },
+	});
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	const coreS = fileSection(page, "src/core.ts");
+	await coreS.getByRole("button", { name: "Expand file" }).click();
+	const check = async () => {
+		// On the head's line 40, once placed (until then it sits on PS1's
+		// line, which the since view shows removed).
+		const bubble = coreS
+			.getByTestId("diff-line")
+			.filter({ hasText: "weighted sum" })
+			.getByRole("button", { name: "1 comment on line 40" });
+		await expect(bubble).toBeVisible(GIT_WAIT);
+		// Its state settled first: open once, then the card stays.
+		await expect(bubble).toHaveAttribute("aria-expanded", /^(true|false)$/);
+		if ((await bubble.getAttribute("aria-expanded")) === "false") {
+			await bubble.click();
+		}
+		await expect(bubble).toHaveAttribute("aria-expanded", "true");
+		const card = coreS
+			.getByTestId("files-thread")
+			.filter({ hasText: "Weighted by what?" });
+		await expect(card).toBeVisible();
+		await expect(card.getByTestId("placement-changed")).toHaveText(
+			"moved since",
+		);
+		await expect(card.getByTestId("placement-fate-line")).toContainText(
+			"Line moved since PS1",
+		);
+		await expect(unplacedRows(coreS)).toHaveCount(0);
+	};
+	// The since view (PS1 → the head), then the full diff.
+	await check();
+	await baseOn(page, "branch", "[");
+	await check();
+});
+
 async function threadsPushed(
 	page: Page,
 	pr: (o: PrOptions) => Promise<Pr>,
@@ -3267,6 +3348,98 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	await expect(progress(page)).toContainText("1 / 4 clusters reviewed");
 });
 
+test("ticking the shown pieces of a grown cluster keeps the blank's carry: the full diff still says 1 carried, done or not (CAR-333)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "review");
+	const all = boxes(since);
+	await all.nth(0).click();
+	await expect(all.nth(0)).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Another line ticked: the blank is still the engine's carry, not a tick.
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await expect(boxes(full)).toHaveAttribute("aria-checked", "mixed");
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	await toSince(page);
+	for (let i = 1; i < 3; i++) await all.nth(i).click();
+	await expect(
+		since.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	// The last unread line ticked: reviewed, and the blank still carried.
+	await toFullDiff(page);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	await expect(blankRow(full)).toHaveAttribute("data-reviewed", "true");
+	// A reload reads the same from the stored marks.
+	await page.reload();
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(full.getByTestId("lines-carried")).toHaveText(
+		"1 carried",
+		GIT_WAIT,
+	);
+});
+
+test("the since view's Mark remaining reviewed marks only what it shows: the blank stays carried; the full diff's box then confirms it (CAR-333)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "review");
+	await since.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(
+		since.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	// The full diff shows the blank: its box (off, then on) makes it yours.
+	await boxes(full).click();
+	await expect(boxes(full)).not.toBeChecked();
+	await boxes(full).click();
+	// Finished again: the file closes; open it.
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
+	await expect(blankRow(full)).toHaveAttribute("data-reviewed", "true");
+});
+
+test("in the full diff, the box of a grown cluster holding a carry confirms it: no more carried (CAR-333)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "review");
+	await boxes(since).nth(0).click();
+	await expect(boxes(since).nth(0)).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await expect(boxes(full)).toHaveAttribute("aria-checked", "mixed");
+	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
+	// The box: every line yours, the blank included.
+	await boxes(full).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked();
+	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
+	await page.reload();
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(full)).toBeChecked(GIT_WAIT);
+	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
+});
+
 test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking the shown pieces finishes the file (CAR-195)", async ({
 	page,
 	pr,
@@ -3413,6 +3586,151 @@ test("a changed line unchanged since PS1 but never reviewed there has a box of i
 	await expect(
 		page.locator("#files-verdict").getByTestId("verdict-info"),
 	).toContainText("You reviewed 9 of 9 lines");
+});
+
+/*
+ * CAR-332 / CAR-331: a file PS1 left unreviewed whose PS2 renames its
+ * class (two one-line edits) and rewrites the methods below. The lines
+ * unchanged since PS1 are "not reviewed in PS1" rows; side by side, the
+ * left column still shows them (PS1's file, line for line), and the two
+ * renamed lines pair in rows of their own.
+ */
+const BILLING = "src/shop/billing.py";
+const OTHER = "src/other.py";
+const billingHead = [
+	"import dataclasses",
+	"from typing import (",
+	"    Iterable,",
+	"    Optional,",
+];
+const billingImports = [
+	"    Sequence,",
+	")",
+	"",
+	"from shop import Item",
+	"",
+	"",
+	"@dataclasses.dataclass(frozen=True)",
+];
+const billingFields = [
+	"    order_id: str",
+	"    items: Sequence[Item]",
+	"    lines: Sequence[Item]",
+	"    currency: Optional[str]",
+	"",
+	"    @classmethod",
+	"    def from_row(",
+	"        cls,",
+	"        row: object,",
+	"        lines: Iterable[Item],",
+	"        currency: Optional[str],",
+];
+const billingBody = [
+	"        return cls(",
+	"            order_id=row.id,",
+	"            items=row.items,",
+	"            lines=list(lines),",
+	"            currency=currency,",
+	"        )",
+	"",
+];
+const billingPs1 = text([
+	...billingHead,
+	...billingImports,
+	"class Order:",
+	...billingFields,
+	'    ) -> "Order":',
+	...billingBody,
+	"    def hits(self, threshold: float) -> int:",
+	"        return sum(1 for i in self.lines if i.price >= threshold)",
+]);
+const billingPs2 = text([
+	...billingHead,
+	"    Sized,",
+	...billingImports,
+	"class Invoice:",
+	...billingFields,
+	'    ) -> "Invoice":',
+	...billingBody,
+	"    def count(self, threshold: float) -> int:",
+	"        matched = [i for i in self.lines if i.price >= threshold]",
+	"        return len(matched)",
+]);
+
+test("side by side, the since view's left column is PS1's file: lines not reviewed in PS1 stay on both sides, and a renamed line pairs with its old one (CAR-332)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		base: { [OTHER]: text(["a = 1"]) },
+		files: [
+			{
+				message: "PS1",
+				files: { [OTHER]: text(["a = 2"]), [BILLING]: billingPs1 },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sideBySide(page, true);
+	// PS1: only the other file reviewed.
+	const first = await expand(page, OTHER);
+	await boxes(first).first().click();
+	// Its only box: the file is done and closes.
+	await expect(
+		first.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "PS2", files: { [BILLING]: billingPs2 } });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const since = fileSection(page, BILLING);
+	// Open or closed, as PS1's move-on left it: open it.
+	const toggle = since
+		.getByRole("button", {
+			name: /^(Expand|Collapse) file$/,
+		})
+		.first();
+	await expect(toggle).toBeVisible(GIT_WAIT);
+	if ((await toggle.getAttribute("aria-label")) === "Expand file") {
+		await toggle.click();
+	}
+	await expect(since.locator('table[data-view="side-by-side"]')).toBeVisible(
+		GIT_WAIT,
+	);
+	const row = (newNo: number) =>
+		since.locator(`tr[data-testid="diff-line"][data-new-no="${newNo}"]`);
+	const cells = (newNo: number) => row(newNo).locator('td[data-testid="code"]');
+	// The decorator: PS1's line 11, unchanged since, never reviewed there.
+	await expect(row(12)).toHaveAttribute("data-old-no", "11", GIT_WAIT);
+	await expect(row(12)).toHaveAttribute("data-orphan", "true");
+	await expect(cells(12).first()).toContainText(
+		"@dataclasses.dataclass(frozen=True)",
+	);
+	await expect(cells(12).first()).toHaveAttribute("data-kind", "context");
+	await expect(cells(12).last()).toHaveAttribute("data-kind", "add");
+	// Still read as not reviewed in PS1, on the right.
+	const run = since.locator("tbody", {
+		has: page.locator('tr[data-testid="diff-line"][data-new-no="12"]'),
+	});
+	await expect(run.getByTestId("kind-chip")).toHaveText("not reviewed in PS1");
+	// The two renames, each its old line beside its new one.
+	await expect(row(13)).toHaveAttribute("data-old-no", "12");
+	await expect(cells(13).first()).toContainText("class Order:");
+	await expect(cells(13).last()).toContainText("class Invoice:");
+	await expect(row(25)).toHaveAttribute("data-old-no", "24");
+	await expect(cells(25).first()).toContainText(') -> "Order":');
+	await expect(cells(25).last()).toContainText(') -> "Invoice":');
+	// The fields between them: on both sides, in order.
+	for (let n = 14; n <= 24; n++) {
+		await expect(row(n)).toHaveAttribute("data-old-no", String(n - 1));
+	}
+	await expectNoPageOverflow(page);
 });
 
 test("the first tick on the viewed head starts PS2 of that snapshot: the since view's chips stay while PS2's answer is read, so no row moves under the pointer (CAR-208)", async ({
@@ -4491,4 +4809,153 @@ test("a rename undone since the last review: the gone file's row says Renamed fr
 	await expect(
 		fileActionButton(fileSection(page, "docs/new.md"), "Undo cross-off"),
 	).toBeVisible(GIT_WAIT);
+});
+
+/** PS1 changes src/back.ts's line 3; PS2 puts it back as the base has it. */
+const BACK = "src/back.ts";
+const backLines = ["back 1", "back 2", "back 3", "back 4", "back 5"];
+const backFixture: PrOptions = {
+	base: { ...fixture.base, [BACK]: text(backLines) },
+	files: [
+		{
+			message: "PR change",
+			files: {
+				...fixture.files?.[0]?.files,
+				[BACK]: edit(backLines, { 3: "back 3 changed" }),
+			},
+		},
+	],
+};
+
+test("a file back to the base's version since PS1 (gone from the full diff): its own line takes a comment on PS1's commit and shows its thread there, after a reload too; a head line takes Ask agent, Comment off with why (CAR-256)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(backFixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of ["src/back.ts", "src/core.ts", "src/util.ts"]) {
+		const button = fileActionButton(
+			fileSection(page, path),
+			"Mark remaining reviewed",
+		);
+		await clicksReady(page, button);
+		await button.click();
+		await expect(
+			fileActionButton(fileSection(page, path), "Unmark reviewed"),
+		).toBeVisible();
+	}
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const ps1Head = p.head();
+	p.moveHead({ message: "back to base", files: { [BACK]: text(backLines) } });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const back = fileSection(page, BACK);
+	await expect(back).toHaveAttribute("data-gone-file", BACK);
+	await back.getByRole("button", { name: "Expand file" }).click();
+	const own = back.locator(
+		'tr[data-testid="diff-line"][data-kind="del"][data-old-no="3"]',
+	);
+	const headRow = back.locator(
+		'tr[data-testid="diff-line"][data-kind="add"][data-new-no="3"]',
+	);
+	await expect(own).toBeVisible(GIT_WAIT);
+	const bar = page.getByTestId("selection-bar");
+	const pick = async (number: Locator) => {
+		if (isMobile) await number.tap();
+		else await number.click();
+		await expect(bar).toBeVisible();
+	};
+
+	// The head's line: not in GitHub's diff (the PR no longer changes the
+	// file), so Comment is off with why; the agent can be asked.
+	await pick(headRow.getByTestId("new"));
+	const comment = bar.getByRole("button", { name: "Comment" });
+	await expect(comment).toHaveAttribute("aria-disabled", "true");
+	await expect(comment).toHaveAccessibleDescription("File no longer in the PR");
+	await bar.getByRole("button", { name: "Ask agent" }).click();
+	const asking = back.getByTestId("agent-composer");
+	const box = asking.getByRole("textbox", { name: "Ask your agent" });
+	await expect(box).toBeFocused();
+	await box.fill("Why put it back?");
+	await asking.getByTestId("agent-composer-ask").click();
+	await expect(asking).toHaveCount(0);
+	await expect(
+		back.getByTestId("agent-thread").filter({ hasText: "Why put it back?" }),
+	).toHaveCount(1);
+	await expectNoPageOverflow(page);
+
+	// PS1's own line: the agent is asked about it there, on PS1's commit.
+	await pick(own.getByTestId("old"));
+	await bar.getByRole("button", { name: "Ask agent" }).click();
+	const askingOwn = back.getByTestId("agent-composer");
+	await askingOwn
+		.getByRole("textbox", { name: "Ask your agent" })
+		.fill("Why was this here?");
+	await askingOwn.getByTestId("agent-composer-ask").click();
+	await expect(askingOwn).toHaveCount(0);
+	await expect(own.getByTestId("agent-bubble")).toBeVisible();
+
+	// And a comment: on PS1's commit, RIGHT 3, an added line of its diff.
+	await pick(own.getByTestId("old"));
+	await bar.getByRole("button", { name: "Comment" }).click();
+	const composer = back.getByTestId("new-thread");
+	await composer
+		.getByRole("textbox", { name: "Comment" })
+		.fill("Why change it, then undo it?");
+	await composer.getByRole("button", { name: "Comment" }).click();
+	await expect(back.getByTestId("new-thread")).toHaveCount(0);
+	await expect(
+		back
+			.getByTestId("files-thread")
+			.filter({ hasText: "Why change it, then undo it?" }),
+	).toBeVisible();
+	expect(postedThreads(p)).toEqual([
+		expect.objectContaining({
+			line: 3,
+			diffSide: "RIGHT",
+			commit: ps1Head,
+			body: expect.stringContaining("Why change it, then undo it?"),
+		}),
+	]);
+	// After a reload, once the tracer has placed it outside the full diff
+	// (listed under Not in this comparison, never gone): its bubble is on
+	// that row still, and the agent's conversation on it.
+	await page.reload();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible(GIT_WAIT);
+	await expect(
+		page
+			.getByTestId("not-in-comparison")
+			.filter({ hasText: "Why change it, then undo it?" }),
+	).toBeVisible(GIT_WAIT);
+	// The agent's placements in too: the question listed after the files.
+	await expect(
+		page
+			.getByTestId("agent-not-in-comparison")
+			.filter({ hasText: "Why was this here?" }),
+	).toBeVisible(GIT_WAIT);
+	const again = fileSection(page, BACK);
+	await again.getByRole("button", { name: "Expand file" }).click();
+	const ownAgain = again.locator(
+		'tr[data-testid="diff-line"][data-kind="del"][data-old-no="3"]',
+	);
+	await expect(ownAgain).toHaveAttribute("data-commented", "", GIT_WAIT);
+	await expect(ownAgain.getByTestId("agent-bubble")).toBeVisible();
+	await ownAgain.getByRole("button", { name: /^1 comment/ }).click();
+	await expect(
+		again
+			.getByTestId("files-thread")
+			.filter({ hasText: "Why change it, then undo it?" }),
+	).toBeVisible();
+	// On its row it is placed, never "deleted before PS1" (CAR-255's note).
+	await expect(again.getByTestId("not-here")).toHaveCount(0);
+	await expectNoPageOverflow(page);
 });

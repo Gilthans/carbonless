@@ -3,9 +3,11 @@ import { join } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { JOIN } from "../../shared/agent.js";
+import type { PrAttention } from "../../shared/attention.js";
 import { agentsDir } from "../agent/checkout.js";
 import { agentConfig } from "../agent/host.js";
 import { ACP_ON_FILE } from "../agent/join.js";
+import { prSlug } from "../home/facts.js";
 import type { HomeService } from "../home/homeService.js";
 import { StartedReviews } from "../home/started.js";
 import { type SessionRegistry, UnknownReviewError } from "../registry.js";
@@ -15,6 +17,7 @@ import {
 	type JoinableDeps,
 	type JoinableReview,
 	listJoinable,
+	NO_HOME_ATTENTION,
 } from "./reviews.js";
 import { createMcpServer, type McpRequestContext } from "./server.js";
 import { isSafeOrigin, parseSessionToken, REVIEW_ID } from "./watch.js";
@@ -37,6 +40,8 @@ export interface McpRouteDeps {
 	baseUrl(): string;
 	/** Whether review `id` has a joined session on disk (joined.json). */
 	joinedOnDisk(id: string): boolean;
+	/** A PR's attention set for `review` (HomeService.attentionOf); none: no Home. */
+	attention?(owner: string, repo: string, number: number): Promise<PrAttention>;
 	/** The watcher's keep-alive period (tests). */
 	keepAliveMs?: number;
 }
@@ -264,6 +269,12 @@ export function joinableDeps(
 		acpConfigured: async () => (await agentConfig()).agent !== null,
 		spawned: (id) => existsSync(dir(id, ACP_ON_FILE)),
 		joinedOnDisk: (id) => existsSync(dir(id, "joined.json")),
+		// Home's facts and its batched read; a server without Home (tests)
+		// says so for each, never an empty set.
+		attention: async (ids) =>
+			home
+				? home.attentionOfMany(ids)
+				: new Map(ids.map((id) => [prSlug(id), { error: NO_HOME_ATTENTION }])),
 	};
 }
 

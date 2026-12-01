@@ -194,7 +194,10 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   reads from GitHub, and writes to it only on the reviewer's explicit action
   (replies, new comments, resolving, editing and deleting your own comments,
   the review verdict: approve, comment, request changes, and Comment
-  dismissing your own standing approval or change request):
+  dismissing your own standing approval or change request, and the
+  review requests a verdict's Next line or Pass to… hand the turn with,
+  and re-requesting your own review after your reply or new comment,
+  which GitHub drops, while you hold the turn by a request):
   `docs/product-rules.md`, "Writing to GitHub".
 - The owner's main instance and branch instances: "Versions and instances" below.
 - Tests never call the real `gh`: `test/fake-gh/gh` serves a scenario

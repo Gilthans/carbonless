@@ -38,9 +38,56 @@ export interface PrFacts {
 	 * ISO time, by lowercased login.
 	 */
 	lastActivity: Record<string, string>;
+	/** Review-request events and submitted reviews, oldest first (the last ATTENTION_WINDOW). */
+	attentionEvents: AttentionEvent[];
+	/**
+	 * The reviews window's oldest time when the window is full (older
+	 * reviews weren't read), else null: a hand-off review may lie before it.
+	 */
+	reviewsFrom: string | null;
+	/** Each reviewer's latest review state (latestReviews), by lowercased login; the author never. */
+	opinions: Record<string, ReviewState>;
 	/** Avatars of the people above (author, requested, reviewers), by lowercased login; teams by `org/slug`. */
 	people: Record<string, Person>;
 }
+
+export type ReviewState =
+	| "APPROVED"
+	| "CHANGES_REQUESTED"
+	| "COMMENTED"
+	| "DISMISSED";
+
+/**
+ * What moves a PR's attention set (src/server/attention/fold.ts): a review
+ * request made or withdrawn, or a submitted review. `who` is a login, or
+ * `org/slug` for a team (`team: true`); `by` the actor. `summary`: the
+ * review has a non-empty body (only then does a Comment hand off).
+ */
+export type AttentionEvent =
+	| {
+			type: "requested";
+			who: string;
+			team: boolean;
+			by: string;
+			byBot: boolean;
+			at: string;
+	  }
+	| {
+			type: "request-removed";
+			who: string;
+			team: boolean;
+			by: string;
+			byBot: boolean;
+			at: string;
+	  }
+	| {
+			type: "review";
+			by: string;
+			byBot: boolean;
+			state: ReviewState;
+			summary: boolean;
+			at: string;
+	  };
 
 export const sameLogin = (a: string, b: string) =>
 	a.toLowerCase() === b.toLowerCase();

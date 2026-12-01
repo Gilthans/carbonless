@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HomePage } from "./HomePage";
 import { homeQuery, isPicked, repoKey } from "./homeApi";
 import {
+	attention,
 	type Call,
 	fakeApi,
 	held,
+	holder,
 	inOrder,
 	renderWithQuery,
 	repoAnswer,
@@ -79,7 +81,7 @@ describe("Home's repos", () => {
 						number: 3,
 						title: "Console mine to do",
 						updatedAt: "2026-09-01T00:00:00Z",
-						turn: { kind: "people", logins: ["dan"] },
+						attention: attention([holder("dan")]),
 					}),
 				],
 			}),
@@ -388,7 +390,7 @@ describe("Home's repos", () => {
 			},
 		});
 		renderWithQuery(<HomePage />);
-		await waitFor(() => expect(screen.getAllByRole("region")).toHaveLength(5));
+		await waitFor(() => expect(screen.getAllByRole("region")).toHaveLength(6));
 		for (const s of screen.getAllByRole("region")) {
 			expect(within(s).getByRole("heading").textContent).not.toMatch(/\d/);
 			expect(within(s).getAllByTestId("row-skeleton").length).toBeGreaterThan(

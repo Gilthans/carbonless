@@ -68,6 +68,8 @@ import {
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
 import { parseAsOf } from "./asOf.js";
+import { stopAllKeeps } from "./attention/handoff.js";
+import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
 import { updateConfig } from "./config.js";
@@ -76,6 +78,14 @@ import { GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
+import {
+	GlossaryClientIdError,
+	GlossaryLimitError,
+	GlossaryRestoreContentError,
+	GlossaryRestoreError,
+	type GlossaryStore,
+	UnknownGlossaryEntryError,
+} from "./glossary/store.js";
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
@@ -202,6 +212,9 @@ class BadRequestError extends Error {}
 
 /** A review with no agent: --viewer, --as-of (HTTP 404, code "no-agent"). */
 class NoAgentError extends Error {}
+
+/** A review with no glossary: --viewer, --as-of (HTTP 404, code "no-glossary"). */
+class NoGlossaryError extends Error {}
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
@@ -431,6 +444,36 @@ export async function buildApp(
 		}
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
+		}
+		if (error instanceof NoGlossaryError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof GlossaryLimitError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "glossary-limit" });
+		}
+		if (error instanceof GlossaryRestoreContentError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "restore-changed" });
+		}
+		if (error instanceof GlossaryRestoreError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "not-deleted" });
+		}
+		if (error instanceof GlossaryClientIdError) {
+			return reply
+				.status(400)
+				.send({ error: error.message, code: "client-id-reused" });
+		}
+		if (error instanceof UnknownGlossaryEntryError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "unknown-entry" });
 		}
 		if (error instanceof JoinElsewhereError) {
 			return reply.status(409).send({
@@ -975,17 +1018,20 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread({
-					clientId: r.clientId,
-					body: r.body,
-					attemptedAt: r.attemptedAt,
-					retry: r.retry,
-					path: r.path,
-					commit: r.commit,
-					subject: r.subject,
-					...line,
-					...(r.earlier === true ? { earlier: true } : {}),
-				});
+				const answer = await sessionOf(request).startThread(
+					{
+						clientId: r.clientId,
+						body: r.body,
+						attemptedAt: r.attemptedAt,
+						retry: r.retry,
+						path: r.path,
+						commit: r.commit,
+						subject: r.subject,
+						...line,
+						...(r.earlier === true ? { earlier: true } : {}),
+					},
+					options.home,
+				);
 				// Started from an agent conversation: GitHub has the thread, so
 				// the conversation becomes its (a resend links nothing new). A
 				// link that fails leaves the conversation on its span, still
@@ -1037,6 +1083,7 @@ export async function buildApp(
 							clientId,
 							knownCommentIds,
 						},
+						options.home,
 					);
 				},
 			);
@@ -1098,14 +1145,19 @@ export async function buildApp(
 				const problem = verdictProblem(request.body);
 				if (problem) throw new WriteRefusedError(problem, "invalid");
 				const r = request.body as VerdictRequest;
-				return sessionOf(request).submitVerdict({
-					clientId: r.clientId,
-					event: r.event,
-					...(r.body === undefined ? {} : { body: r.body }),
-					commit: r.commit,
-					attemptedAt: r.attemptedAt,
-					retry: r.retry,
-				});
+				return sessionOf(request).submitVerdict(
+					{
+						clientId: r.clientId,
+						event: r.event,
+						...(r.body === undefined ? {} : { body: r.body }),
+						commit: r.commit,
+						attemptedAt: r.attemptedAt,
+						retry: r.retry,
+						...(r.next === undefined ? {} : { next: r.next }),
+						...(r.removed === undefined ? {} : { removed: r.removed }),
+					},
+					options.home,
+				);
 			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
@@ -1264,6 +1316,43 @@ export async function buildApp(
 				await agentOf(request).detach();
 				return { ok: true };
 			});
+			// The reviewer's personal glossary (CAR-335): never pushed.
+			review.get("/glossary", (request) =>
+				glossaryOf(request).readWithRevision(),
+			);
+			review.post("/glossary", (request) => {
+				const { clientId, ...input } = parseGlossaryDefine(request.body);
+				return glossaryOf(request).define(
+					{ ...input, clientId },
+					{ kind: "human" },
+				);
+			});
+			review.post<{ Params: { entry: string } }>(
+				"/glossary/:entry/synonyms",
+				(request) => {
+					const entry = glossaryEntryParam(request.params.entry);
+					const { synonym, clientId } = parseGlossarySynonym(request.body);
+					return glossaryOf(request).addSynonym(entry, synonym, clientId);
+				},
+			);
+			review.delete<{ Params: { entry: string; synonym: string } }>(
+				"/glossary/:entry/synonyms/:synonym",
+				(request) =>
+					glossaryOf(request).removeSynonym(
+						glossaryEntryParam(request.params.entry),
+						request.params.synonym,
+					),
+			);
+			review.delete<{ Params: { entry: string } }>(
+				"/glossary/:entry",
+				async (request, reply) => {
+					await glossaryOf(request).delete(
+						glossaryEntryParam(request.params.entry),
+						{ kind: "human" },
+					);
+					return reply.status(204).send();
+				},
+			);
 			review.post("/refresh", (request) => sessionOf(request).refresh());
 			review.get("/head", (request) =>
 				sessionOf(request).checkHead({ reuseOpen: true }),
@@ -1330,19 +1419,30 @@ export async function buildApp(
 	});
 
 	// A session joining a review as its buddy (MCP), and its watcher.
-	const joinable = joinableDeps(registry, options.home);
+	const home = options.home;
+	const joinable = joinableDeps(registry, home);
 	registerMcp(app, {
 		registry,
 		reviews: (origin, query) => listJoinable(joinable, origin, query),
 		accessKey: options.accessKey,
 		joinedOnDisk: (id) => existsSync(join(agentsDir(), id, "joined.json")),
+		...(home
+			? {
+					attention: (owner: string, repo: string, number: number) =>
+						home.attentionOf(owner, repo, number),
+				}
+			: {}),
 		...(options.publicUrl ? { publicUrl: options.publicUrl } : {}),
 		baseUrl: () => options.baseUrl?.() ?? "http://localhost",
 		...(options.mcpKeepAliveMs ? { keepAliveMs: options.mcpKeepAliveMs } : {}),
 	});
 
+	// A keep of a reviewer's turn (CAR-47) sleeping between reads stops
+	// with the server: nothing writes after it closed.
+	app.addHook("onClose", () => stopAllKeeps());
 	if (options.home) {
 		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
+		await registerAttentionRoutes(app, options.home);
 	}
 	if (options.testHooks) {
 		await registerTestHooks(app, {
@@ -1533,6 +1633,91 @@ function agentOf(request: FastifyRequest): AgentHost {
 		);
 	}
 	return agent;
+}
+
+/** The review's glossary; a NoGlossaryError for one that has none. */
+function glossaryOf(request: FastifyRequest): GlossaryStore {
+	const glossary = sessionOf(request).glossary;
+	if (!glossary) {
+		throw new NoGlossaryError(
+			"No glossary here: this review is as of a past moment or as someone else",
+		);
+	}
+	return glossary;
+}
+
+/** A glossary entry id (a lowercase ULID); 400 otherwise. */
+function glossaryEntryParam(raw: string): string {
+	if (!isLowerUlid(raw)) {
+		throw new BadRequestError(`Not a glossary entry id: ${raw}`);
+	}
+	return raw;
+}
+
+/**
+ * POST glossary's body: `term`, `synonyms` (strings), `definition` and a
+ * `clientId`; `id` (an entry's) to update or restore one. Lengths are the
+ * store's to refuse (400 glossary-limit, naming the limit).
+ */
+function parseGlossaryDefine(body: unknown): {
+	id?: string;
+	term: string;
+	synonyms: string[];
+	definition: string;
+	restore?: true;
+	clientId: string;
+} {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const problem = clientIdProblem(b.clientId);
+	if (problem) throw new BadRequestError(problem);
+	const { id, term, synonyms, definition, restore } = b;
+	if (id !== undefined && (typeof id !== "string" || !isLowerUlid(id))) {
+		throw new BadRequestError("id must be a glossary entry id");
+	}
+	if (restore !== undefined && typeof restore !== "boolean") {
+		throw new BadRequestError("restore must be true or false");
+	}
+	if (restore === true && id === undefined) {
+		throw new BadRequestError("restore needs the entry's id");
+	}
+	if (typeof term !== "string") throw new BadRequestError("term must be text");
+	if (typeof definition !== "string") {
+		throw new BadRequestError("definition must be text");
+	}
+	if (
+		!Array.isArray(synonyms) ||
+		!synonyms.every((x): x is string => typeof x === "string")
+	) {
+		throw new BadRequestError("synonyms must be a list of text");
+	}
+	return {
+		...(id !== undefined ? { id } : {}),
+		term,
+		synonyms,
+		definition,
+		...(restore === true ? { restore: true } : {}),
+		clientId: b.clientId as string,
+	};
+}
+
+/** POST glossary/:entry/synonyms' body: `synonym` and a `clientId`. */
+function parseGlossarySynonym(body: unknown): {
+	synonym: string;
+	clientId: string;
+} {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const problem = clientIdProblem(b.clientId);
+	if (problem) throw new BadRequestError(problem);
+	if (typeof b.synonym !== "string") {
+		throw new BadRequestError("synonym must be text");
+	}
+	return { synonym: b.synonym, clientId: b.clientId as string };
 }
 
 /** A join request id (a lowercase ULID); 400 otherwise. */

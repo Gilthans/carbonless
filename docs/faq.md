@@ -246,7 +246,10 @@ for a line on the old side, which GitHub counts against its own merge
 base).
 `rewritten` means a real trace found the lines replaced but can't tell
 where they went (too large to pair, a line with no word, two equally
-likely places), or past the end of the file.
+likely places, an identical block in two places, two look-alike lines
+that may have swapped places), or past the end of the file. A thread whose
+block moved elsewhere in its file, or whose line clearly swapped places
+with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
@@ -400,6 +403,14 @@ origin, so settings there shows Connect, and a click on a PR opens the
 address it connected from. After changing crb's address, open Global
 settings at the new one and click Connect again (the extension keeps one
 crb). With no Install button at all, the store listing isn't public yet.
+
+## Why isn't my glossary on another machine, or visible to other reviewers?
+
+A review's glossary is personal (CAR-335): it's kept in your own ref of
+carbonless's clone on the machine where you wrote it, and is never pushed.
+Another reviewer of the same PR has their own, and a crb on another machine
+starts with an empty one. Sharing a glossary is planned as an explicit
+action, not a default.
 
 ## Setting up an agent
 

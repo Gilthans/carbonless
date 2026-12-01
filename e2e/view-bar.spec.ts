@@ -1,13 +1,15 @@
 import type { Locator, Page, Route } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
 	fileSection,
 	marksReady,
 	openFiles,
+	tapFilesButton,
 	tapHeight,
 } from "./files-ui";
 import { expect, reviewPage, test } from "./fixtures";
-import { GREEN, png as pngImage, RED } from "./images";
+import { BLUE, GREEN, png as pngImage, RED } from "./images";
 
 /*
  * The view switch's bar stays pinned under its file's sticky header while
@@ -234,6 +236,153 @@ test("the image toolbar pins while a tall image scrolls; Fade from deep in it ke
 	).toBeVisible();
 	await pinned(section);
 	if (isMobile) await expectNoPageOverflow(page);
+});
+
+const SMALL = "img/small.png";
+
+/**
+ * Deep in the rows under a picture (a long file thread): the toolbar is
+ * still pinned under the header, the picture scrolled away above it; and
+ * a Threads tab jump to the thread lands its card right under the
+ * toolbar, never under it.
+ */
+async function pinnedOverRows(section: Locator, isMobile: boolean) {
+	const bubble = section.getByRole("button", {
+		name: /^1 comment on this file/,
+	});
+	const thread = section
+		.getByTestId("file-threads")
+		.getByTestId("files-thread");
+	if ((await thread.count()) === 0) await bubble.click();
+	const deep = thread.getByText("Point 30.", { exact: true });
+	await readAt(section, deep);
+	await pinned(section);
+	await expect(
+		bar(section).getByRole("group", { name: "View" }),
+	).toBeInViewport();
+	// The picture is above the toolbar's bottom: these are the rows under it.
+	expect(
+		await bottomOf(section.getByTestId("image-stage").first()),
+	).toBeLessThan(await bottomOf(bar(section)));
+	// The app's own scroll to a target there: a Threads tab row jumps to
+	// the thread, its card's top above the screen now. It lands right
+	// under the toolbar, never under it.
+	const page = section.page();
+	const card = thread.first();
+	expect(await topOf(card)).toBeLessThan(0);
+	if (isMobile) {
+		await tapFilesButton(page);
+		await expect(page.getByRole("dialog", { name: "Files" })).toBeVisible();
+	}
+	await page
+		.getByRole("tablist", { name: "Sidebar" })
+		.getByRole("tab", { name: /^Threads/ })
+		.click();
+	await page
+		.getByRole("button", { name: new RegExp(`^${SMALL.replace(".", "\\.")},`) })
+		.click();
+	if (isMobile)
+		await expect(page.getByRole("dialog", { name: "Files" })).toBeHidden();
+	// Landed right under the toolbar (not under it, nor somewhere lower),
+	// the toolbar still pinned.
+	await expect
+		.poll(async () => {
+			const gap = (await topOf(card)) - (await bottomOf(bar(section)));
+			return gap >= -1 && gap < 40;
+		})
+		.toBe(true);
+	expect(
+		Math.abs((await topOf(bar(section))) - (await bottomOf(header(section)))),
+	).toBeLessThan(1.5);
+	expect(
+		await bottomOf(section.getByTestId("image-stage").first()),
+	).toBeLessThan(await bottomOf(bar(section)));
+	if (isMobile) await expectNoPageOverflow(section.page());
+}
+
+test("the image toolbar stays pinned over the file's rows under the picture (a long file thread); full diff and since view (CAR-345)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr({
+		baseBinary: { [SMALL]: pngImage(40, 40, RED) },
+		files: [
+			{
+				message: "recolor",
+				files: {},
+				binary: { [SMALL]: pngImage(40, 40, GREEN) },
+			},
+		],
+	});
+	const head = p.repo.shas.at(-1) ?? "";
+	const points = Array.from({ length: 80 }, (_, i) => `Point ${i + 1}.`);
+	// Lost on a moveHead: set again after one.
+	const addThread = () =>
+		p.editScenario((sc) => {
+			const graph = sc.prs[p.number]?.graphql;
+			if (!graph) throw new Error("no PR in the scenario");
+			graph.reviewThreads = [
+				reviewThread({ path: SMALL, subjectType: "FILE", line: null }, [
+					threadComment({
+						login: "rev1",
+						text: points.join("\n\n"),
+						html: points.map((t) => `<p dir="auto">${t}</p>`).join(""),
+						commit: head,
+					}),
+				]),
+			];
+		});
+	addThread();
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	let section = fileSection(page, SMALL);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("image-stage").first()).toBeVisible();
+	await shownAs(section, "image");
+	await pinnedOverRows(section, isMobile);
+
+	// The since view: the same.
+	await page.evaluate(() => window.scrollTo(0, 0));
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "again",
+		files: {},
+		binary: { [SMALL]: pngImage(40, 40, BLUE) },
+	});
+	addThread();
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	section = fileSection(page, SMALL);
+	const toggle = section.getByRole("button", {
+		name: /^(Expand|Collapse) file$/,
+	});
+	await expect(toggle).toBeVisible();
+	if ((await toggle.getAttribute("aria-expanded")) === "false")
+		await toggle.click();
+	await expect(section.getByTestId("image-stage").first()).toBeVisible(
+		GIT_WAIT,
+	);
+	await shownAs(section, "image");
+	await pinnedOverRows(section, isMobile);
 });
 
 const TS = "src/long.ts";

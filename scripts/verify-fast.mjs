@@ -75,6 +75,11 @@ const E2E_MAP = [
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// Selecting text in the Rendered view (CAR-356).
+	[
+		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
+		["rendered-selection"],
+	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
 	// stays unmapped: every page.
@@ -107,6 +112,12 @@ const E2E_MAP = [
 	[
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
+	],
+	// The glossary (CAR-335): its model and matcher, its store and its
+	// routes; the underlines, card and panel are its own spec's.
+	[
+		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
+		["glossary"],
 	],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.

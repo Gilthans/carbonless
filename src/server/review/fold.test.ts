@@ -1244,6 +1244,265 @@ describe("lines-carried (CAR-195)", () => {
 		).toBeUndefined();
 	});
 
+	describe("marking other lines of a cluster holding a line carry (CAR-333)", () => {
+		/**
+		 * PS1 reviews K1 whole; PS2 line-carries lines 0–2 of K2 from it
+		 * (reviewed), then `after` (the writer's reset and lines, as one
+		 * piece's tick sends them).
+		 */
+		const carriedThen = (after: () => CrbEvent[]) =>
+			foldProgress([
+				started(REV, 1),
+				state(K1, "reviewed"),
+				started(OTHER_REV, 2, 1),
+				linesCarried([
+					{
+						key: K2,
+						fromKey: K1,
+						state: "reviewed",
+						lines: [[0, 2]],
+						fromLines: [[0, 2]],
+					},
+				]),
+				...after(),
+			]);
+		const on = { patchset: OTHER_REV };
+		/** The writer's events for a piece's change: a reset, then the lines. */
+		const mark = (
+			reviewed: [number, number][],
+			crossed: [number, number][] = [],
+		) => [
+			state(K2, "unreviewed", on),
+			...(reviewed.length > 0 ? [linesState(K2, reviewed, on)] : []),
+			...(crossed.length > 0
+				? [linesState(K2, crossed, { ...on, state: "crossed-off" })]
+				: []),
+		];
+
+		it("ticking another line keeps the carried lines carried; only the ticked line is the reviewer's", () => {
+			const states = carriedThen(() => [...mark([[0, 3]])]).states;
+			expect(states.get(K2)).toEqual({
+				state: "unreviewed",
+				lines: [[0, 3]],
+				linesCarried: { from: 1, lines: [[0, 2]] },
+			});
+		});
+
+		it("ticking the last unread line keeps them carried (marked by lines, never a whole human mark)", () => {
+			// Line 3 of 4 was marked before; ticking 2 leaves every line marked.
+			const states = carriedThen(() => [
+				...mark([[0, 3]]),
+				...mark([[0, 4]]),
+			]).states;
+			expect(states.get(K2)).toEqual({
+				state: "unreviewed",
+				lines: [[0, 4]],
+				linesCarried: { from: 1, lines: [[0, 2]] },
+			});
+		});
+
+		it("unticking or crossing off a carried line makes that line the reviewer's; re-ticking it stays theirs", () => {
+			// Untick line 1: line 0 stays carried.
+			const unticked = carriedThen(() => [...mark([[0, 1]])]);
+			expect(unticked.states.get(K2)).toEqual({
+				state: "unreviewed",
+				lines: [[0, 1]],
+				linesCarried: { from: 1, lines: [[0, 1]] },
+			});
+			// Tick it again: it is the reviewer's own now.
+			const again = carriedThen(() => [...mark([[0, 1]]), ...mark([[0, 2]])]);
+			expect(again.states.get(K2)?.linesCarried).toEqual({
+				from: 1,
+				lines: [[0, 1]],
+			});
+			// Cross off line 1: crossed by hand, line 0 still carried.
+			const crossed = carriedThen(() => [...mark([[0, 1]], [[1, 2]])]);
+			expect(crossed.states.get(K2)).toEqual({
+				state: "unreviewed",
+				lines: [[0, 1]],
+				crossed: [[1, 2]],
+				linesCarried: { from: 1, lines: [[0, 1]] },
+			});
+		});
+
+		it("unmarking every line, then marking them again, makes them the reviewer's", () => {
+			const states = carriedThen(() => [
+				state(K2, "unreviewed", on),
+				...mark([[0, 2]]),
+			]).states;
+			expect(states.get(K2)).toEqual({ state: "unreviewed", lines: [[0, 2]] });
+		});
+
+		it("the whole-cluster box confirms everything as the reviewer's", () => {
+			const states = carriedThen(() => [state(K2, "reviewed", on)]).states;
+			expect(states.get(K2)).toEqual({ state: "reviewed" });
+			// And unticking the box after that leaves nothing carried.
+			const reset = carriedThen(() => [
+				state(K2, "reviewed", on),
+				...mark([[2, 3]]),
+			]).states;
+			expect(reset.get(K2)).toEqual({ state: "unreviewed", lines: [[2, 3]] });
+		});
+
+		it("the next push: the reviewer's own lines carry, the carried ones never again", () => {
+			const events = [
+				started(REV, 1),
+				state(K1, "reviewed"),
+				started(OTHER_REV, 2, 1),
+				linesCarried([
+					{
+						key: K2,
+						fromKey: K1,
+						state: "reviewed",
+						lines: [[0, 2]],
+						fromLines: [[0, 2]],
+					},
+				]),
+				...mark([[0, 3]]),
+				started(THIRD_REV, 3, 2),
+				at(
+					newEvent(
+						"lines-carried",
+						"dan",
+						{
+							from: 2,
+							to: 3,
+							states: [
+								// The ticked line: the reviewer's own, it carries.
+								{
+									key: K3,
+									fromKey: K2,
+									state: "reviewed" as const,
+									lines: [[2, 3] as [number, number]],
+									fromLines: [[2, 3] as [number, number]],
+								},
+								// A carried line: never again.
+								{
+									key: K4,
+									fromKey: K2,
+									state: "reviewed" as const,
+									lines: [[0, 1] as [number, number]],
+									fromLines: [[0, 1] as [number, number]],
+								},
+							],
+						},
+						"auto",
+					),
+				),
+			];
+			const ps3 = foldProgress(events).states;
+			expect(ps3.get(K3)).toEqual({
+				state: "unreviewed",
+				lines: [[2, 3]],
+				linesCarried: { from: 2, lines: [[2, 3]] },
+			});
+			expect(ps3.get(K4)).toBeUndefined();
+			// Nor does the cluster carry whole: it is no human reviewed.
+			const whole = foldProgress([
+				...events.slice(0, -1),
+				carried([{ key: K4, fromKey: K2, state: "reviewed" }], {
+					from: 2,
+					to: 3,
+				}),
+			]).states;
+			expect(whole.get(K4)).toBeUndefined();
+		});
+
+		describe("an entry from PS2 into PS3, K2's lines 0–1 carried and line 2 ticked by hand in PS2", () => {
+			const entry = (
+				lines: [number, number][],
+				fromLines: [number, number][],
+			) =>
+				at(
+					newEvent(
+						"lines-carried",
+						"dan",
+						{
+							from: 2,
+							to: 3,
+							states: [
+								{
+									key: K3,
+									fromKey: K2,
+									state: "reviewed" as const,
+									lines,
+									fromLines,
+								},
+							],
+						},
+						"auto",
+					),
+				);
+			const fold = (last: () => CrbEvent) =>
+				foldProgress([
+					started(REV, 1),
+					state(K1, "reviewed"),
+					started(OTHER_REV, 2, 1),
+					linesCarried([
+						{
+							key: K2,
+							fromKey: K1,
+							state: "reviewed",
+							lines: [[0, 2]],
+							fromLines: [[0, 2]],
+						},
+					]),
+					...mark([[0, 3]]),
+					started(THIRD_REV, 3, 2),
+					last(),
+				]).states.get(K3);
+
+			it("carries the reviewer's own line", () => {
+				expect(fold(() => entry([[7, 8]], [[2, 3]]))).toEqual({
+					state: "unreviewed",
+					lines: [[7, 8]],
+					linesCarried: { from: 2, lines: [[7, 8]] },
+				});
+			});
+
+			it("an entry mixing own lines with carried ones (an older crb wrote one per cluster) carries nothing: which stands for which isn't stored", () => {
+				expect(fold(() => entry([[5, 8]], [[0, 3]]))).toBeUndefined();
+				expect(
+					fold(() =>
+						entry(
+							[
+								[0, 1],
+								[4, 6],
+							],
+							[[0, 3]],
+						),
+					),
+				).toBeUndefined();
+				// Only carried lines, or a counterpart not marked at all.
+				expect(fold(() => entry([[5, 7]], [[0, 2]]))).toBeUndefined();
+				expect(fold(() => entry([[5, 7]], [[2, 4]]))).toBeUndefined();
+			});
+
+			it("slider twins: sorted lines don't pair in order, so no line of a mixed entry may carry by its place", () => {
+				// The engine pairs in the target's scan order, then stores each
+				// side sorted. A blank at a run's edge (the CAR-195 grown
+				// shape) asks first and takes the last rank: K3's 4 stood for
+				// K2's 2 (own), 5 for 0 and 6 for 1 (carried). Stored sorted,
+				// 4–6 for 0–2 reads as if 6 stood for the own line 2; pairing
+				// by place would carry 6, whose real source was carried.
+				expect(fold(() => entry([[4, 7]], [[0, 3]]))).toBeUndefined();
+			});
+		});
+
+		it("the order of events within one patch set doesn't matter beyond time: a lines-state before the reset is replaced", () => {
+			const states = carriedThen(() => [
+				linesState(K2, [[2, 3]], on),
+				...mark([[0, 2]]),
+			]).states;
+			// The tick of line 2 was undone by the later change: 0–1 still carried.
+			expect(states.get(K2)).toEqual({
+				state: "unreviewed",
+				lines: [[0, 2]],
+				linesCarried: { from: 1, lines: [[0, 2]] },
+			});
+		});
+	});
+
 	it("only from the patch set the target follows: a hop past one is ignored", () => {
 		const states = foldProgress([
 			started(REV, 1),

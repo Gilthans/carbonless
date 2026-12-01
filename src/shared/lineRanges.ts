@@ -64,6 +64,10 @@ export function subtract(a: LineRanges, b: LineRanges): LineRanges {
 	return out;
 }
 
+/** The lines in both `a` and `b`. */
+export const intersect = (a: LineRanges, b: LineRanges): LineRanges =>
+	subtract(a, subtract(a, b));
+
 /** How many lines. */
 export const size = (ranges: LineRanges): number =>
 	ranges.reduce((n, [s, e]) => n + (e - s), 0);

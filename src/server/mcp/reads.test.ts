@@ -816,7 +816,10 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			changed: false,
 			notReviewedThen: { LEFT: [[26, 26]], RIGHT: [[26, 26]] },
 		});
-		expect(by("a.txt")?.diff).toContain("+line 26 changed");
+		// An unreviewed base edit reads as the one edit it is (CAR-332): its
+		// new line stays `+` below the base line, never ` ` (which would
+		// read as the author removing `line 26` since PS1).
+		expect(by("a.txt")?.diff).toContain("-line 26\n+line 26 changed");
 		expect(by("new.txt")).toMatchObject({
 			changed: false,
 			notReviewedThen: { LEFT: [], RIGHT: [[1, 1]] },

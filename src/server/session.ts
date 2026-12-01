@@ -53,6 +53,11 @@ import { type AgentHost, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
+import {
+	type HandoffDeps,
+	type KeepDeps,
+	keepAfterComment,
+} from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
 import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
@@ -83,6 +88,7 @@ import {
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, runGit } from "./git.js";
+import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
 	type StartedRecord,
@@ -457,8 +463,21 @@ export class Session {
 			reviewId,
 			viewer,
 		);
+		// The reviewer's private glossary (CAR-335): none where there is no
+		// agent either (as of a cutoff, as someone else).
+		this.#glossary =
+			this.writes() === "on"
+				? new GlossaryStore(new RefStore(repo), reviewId, viewer)
+				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+	}
+
+	/** The reviewer's glossary ref's store; none as of a cutoff or as --viewer someone else. */
+	readonly #glossary: GlossaryStore | null;
+
+	get glossary(): GlossaryStore | null {
+		return this.#glossary;
 	}
 
 	/** The reviewer's agent; none as of a cutoff or as --viewer someone else. */
@@ -473,6 +492,7 @@ export class Session {
 	#makeAgent(): AgentHost {
 		return reviewAgentHost({
 			store: this.#threadStore,
+			...(this.#glossary ? { glossary: this.#glossary } : {}),
 			repo: this.repo,
 			reviewId: this.reviewId,
 			viewer: this.viewer,
@@ -2310,9 +2330,17 @@ export class Session {
 	 * the same thread still running: a resend waits for the first attempt,
 	 * then finds it posted.
 	 */
-	replyToThread(threadId: string, req: ReplyRequest): Promise<ThreadUpdate> {
+	replyToThread(
+		threadId: string,
+		req: ReplyRequest,
+		keep?: KeepDeps,
+	): Promise<ThreadUpdate> {
 		return this.#threadExclusive(threadId, () =>
-			replyToThread(this.#writeTarget(), threadId, req),
+			replyToThread(
+				this.#commentTarget(this.#writeTarget(), keep),
+				threadId,
+				req,
+			),
 		);
 	}
 
@@ -2352,10 +2380,28 @@ export class Session {
 	 * still being started: a resend waits for the first attempt, then
 	 * finds it posted.
 	 */
-	startThread(req: NewThreadRequest): Promise<NewThreadAnswer> {
+	startThread(
+		req: NewThreadRequest,
+		keep?: KeepDeps,
+	): Promise<NewThreadAnswer> {
 		return this.#threadExclusive(NEW_THREADS, () =>
-			startThread(this.#newThreadTarget(req.commit), req),
+			startThread(
+				this.#commentTarget(this.#newThreadTarget(req.commit), keep),
+				req,
+			),
 		);
+	}
+
+	/**
+	 * `target`, keeping the viewer's review request after their comment
+	 * posts (keepAfterComment, from Home's cached set `keep`).
+	 */
+	#commentTarget<T extends ThreadWriteTarget>(target: T, keep?: KeepDeps): T {
+		if (!keep) return target;
+		return {
+			...target,
+			commented: () => keepAfterComment(keep, target.ref, target.viewer),
+		};
 	}
 
 	/**
@@ -2465,9 +2511,12 @@ export class Session {
 	/**
 	 * Sends the reviewer's verdict to GitHub (verdict.ts), after any
 	 * verdict still being sent: a resend waits for the first attempt, then
-	 * finds it sent.
+	 * finds it sent. `handoff`: Home's set, for `req.next`'s hand-off.
 	 */
-	submitVerdict(req: VerdictRequest): Promise<VerdictAnswer> {
+	submitVerdict(
+		req: VerdictRequest,
+		handoff?: HandoffDeps,
+	): Promise<VerdictAnswer> {
 		return this.#threadExclusive(VERDICTS, async () => {
 			// A verdict on the PR's head past the latest patch set (Approve
 			// again on it): its snapshot, built if no view or answer has yet,
@@ -2477,7 +2526,13 @@ export class Session {
 			if (this.#head?.oid === req.commit) {
 				await this.#headSnapshot(req.commit).catch(() => {});
 			}
-			return submitVerdict(this.#verdictTarget(req.commit), req);
+			return submitVerdict(
+				{
+					...this.#verdictTarget(req.commit),
+					...(handoff ? { handoff } : {}),
+				},
+				req,
+			);
 		});
 	}
 

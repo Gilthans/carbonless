@@ -475,7 +475,7 @@ export interface MergedOptions extends RenderOptions {
 }
 
 /** Elements a mark never wraps: it goes inside them (a run split at each). */
-const BLOCK_TAGS = new Set([
+export const BLOCK_TAGS = new Set([
 	"BLOCKQUOTE",
 	"DD",
 	"DETAILS",
@@ -806,6 +806,48 @@ function tailLists(
 	});
 }
 
+/**
+ * The number each numbered list item shows (undefined for any other
+ * block), as GitHub numbers: a list's first item gives its marker's
+ * number and each next item of the same list (same depth, same marker
+ * delimiter) counts up from it, whatever it was written as ("1. 1. 1."
+ * reads 1, 2, 3; "3. 3." reads 3, 4). Any block that is not a list item
+ * ends every list; a shallower item ends the deeper ones. One forward
+ * pass per side, so the old side numbers by the old list and the new
+ * side by the new.
+ */
+function listNumbers(
+	lines: readonly string[],
+	blocks: readonly MdBlock[],
+): (number | undefined)[] {
+	const open: ({ delim: string; next: number } | undefined)[] = [];
+	return blocks.map((b) => {
+		if (b.kind !== "list-item") {
+			open.length = 0;
+			return undefined;
+		}
+		const first = unwrap(lines, b).lines[0] ?? "";
+		if (!LIST_MARKER.test(first)) return undefined; // a tail: no number
+		const m = /^(\d{1,9})([.)])(?:[ \t]|$)/.exec(first);
+		open.length = b.depth + 1;
+		if (!m) {
+			open[b.depth] = undefined;
+			return undefined;
+		}
+		const delim = m[2] as string;
+		const cur = open[b.depth];
+		const n = cur && cur.delim === delim ? cur.next : Number(m[1]);
+		open[b.depth] = { delim, next: n + 1 };
+		return n;
+	});
+}
+
+/** `html` with its first ordered list starting at `n` (when given). */
+const numbered = (html: string, n: number | undefined): string =>
+	n === undefined
+		? html
+		: html.replace(/<ol(?: start="\d+")?(?=[ >])/, `<ol start="${n}"`);
+
 /** A tail's HTML as its item's own: in a list of its kind, with no marker. */
 const continued = (html: string, list: "ol" | "ul"): string =>
 	`<${list}><li class="md-continuation">${html}</li></${list}>`;
@@ -863,6 +905,7 @@ function renderBlock(
 	header: MdBlock | undefined,
 	lost: Lost,
 	tail: "ol" | "ul" = "ul",
+	number?: number,
 ): string {
 	const b = blocks[i] as MdBlock;
 	const { lines: own, quotes } = unwrap(lines, b);
@@ -898,7 +941,10 @@ function renderBlock(
 		return requote(renest(continued(html, tail), nest), quotes);
 	}
 	return requote(
-		renest(renderMarkdown(src, opts, links, undefined, lost), nest),
+		renest(
+			numbered(renderMarkdown(src, opts, links, undefined, lost), number),
+			nest,
+		),
 		quotes,
 	);
 }
@@ -912,6 +958,7 @@ export function renderBlocks(
 	const links = fileLinks(lines, blocks);
 	const headers = tableHeaders(blocks);
 	const tails = tailLists(lines, blocks);
+	const numbers = listNumbers(lines, blocks);
 	return blocks.map((b, index) => {
 		try {
 			const lost: Lost = { any: false };
@@ -924,6 +971,7 @@ export function renderBlocks(
 				headers[index],
 				lost,
 				tails[index],
+				numbers[index],
 			);
 			return lost.any ? { index, html, hidden: true } : { index, html };
 		} catch {
@@ -948,6 +996,8 @@ export interface SideBlocks {
 	headers: readonly (MdBlock | undefined)[];
 	/** Each item tail's list (tailLists). */
 	tails: readonly ("ol" | "ul" | undefined)[];
+	/** Each numbered item's number (listNumbers). */
+	numbers: readonly (number | undefined)[];
 }
 
 export function sideBlocks(
@@ -960,6 +1010,7 @@ export function sideBlocks(
 		links: fileLinks(lines, blocks),
 		headers: tableHeaders(blocks),
 		tails: tailLists(lines, blocks),
+		numbers: listNumbers(lines, blocks),
 	};
 }
 
@@ -1111,12 +1162,15 @@ export function renderPair(
 		};
 		const nest = nestOf(nb, un.lines, un.quotes);
 		if (nest !== nestOf(ob, uo.lines, uo.quotes)) return null;
-		const wrap = (html: string) => wrapBlock(html, tail, un.quotes, nest);
+		const wrap = (html: string, number: number | undefined) =>
+			wrapBlock(numbered(html, number), tail, un.quotes, nest);
 		const shown = sided();
+		const oldNumber = old.numbers[oi];
+		const newNumber = nu.numbers[ni];
 		return {
-			merged: wrap(shown.innerHTML),
-			old: wrap(markedSide(sided("old"), "del")),
-			new: wrap(markedSide(sided("new"), "ins")),
+			merged: wrap(shown.innerHTML, newNumber),
+			old: wrap(markedSide(sided("old"), "del"), oldNumber),
+			new: wrap(markedSide(sided("new"), "ins"), newNumber),
 			...(marksHidden(shown) ? { hidden: true as const } : {}),
 		};
 	} catch {

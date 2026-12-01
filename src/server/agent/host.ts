@@ -4,6 +4,7 @@ import {
 	AGENT_TURN_MS,
 	type AgentAnchor,
 	type AgentConfig,
+	type AgentIdentity,
 	type AgentMessage,
 	type AgentMessageRequest,
 	type AgentOrigin,
@@ -27,7 +28,8 @@ import {
 	SUGGEST_RESOLVE,
 	startedBy,
 } from "../../shared/agent.js";
-import { inGitOrder } from "../../shared/diffHunk.js";
+import type { PrAttention } from "../../shared/attention.js";
+import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
 import {
 	all,
 	type LineRanges,
@@ -58,8 +60,15 @@ import { readConfig } from "../config.js";
 import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
 import { chooseEncoding, decodeLines } from "../diff/text.js";
 import type { PrMeta } from "../gh.js";
-import { runGitBuffer } from "../git.js";
+import { GitError, runGitBuffer } from "../git.js";
+import type { GlossaryStore } from "../glossary/store.js";
 import { stripMarker } from "../marker.js";
+import {
+	type AgentAttentionHolder,
+	agentAttention,
+	attentionErrorText,
+	NO_HOME_ATTENTION,
+} from "../mcp/reviews.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
@@ -103,6 +112,7 @@ import {
 	MAX_FILE_BYTES,
 	MIN_FILE_BUDGET,
 	orphanRanges,
+	signsOf,
 } from "./reads.js";
 import {
 	AgentRunner,
@@ -288,6 +298,28 @@ export interface SessionReviewFacts {
 	prHead?: { commit: string; newer: boolean };
 	/** The reviewer's patch sets couldn't be read (why). */
 	patchsetsError?: string;
+	/**
+	 * Who holds the PR's turn now and why (CAR-47; [] when merged or
+	 * closed), sanitised. Absent when it couldn't be read: attentionError.
+	 */
+	attention?: AgentAttentionHolder[];
+	attentionError?: string;
+}
+
+/** The review's PR's attention set for `review`: the set, or why not. */
+async function sessionAttention(
+	r: { repo: string; pr: number },
+	read:
+		| ((owner: string, repo: string, number: number) => Promise<PrAttention>)
+		| undefined,
+): Promise<Pick<SessionReviewFacts, "attention" | "attentionError">> {
+	if (!read) return { attentionError: NO_HOME_ATTENTION };
+	const [owner = "", repo = ""] = r.repo.split("/");
+	try {
+		return { attention: agentAttention(await read(owner, repo, r.pr)) };
+	} catch (error) {
+		return { attentionError: attentionErrorText(error) };
+	}
 }
 
 /** A patch set as `review` lists it. */
@@ -340,6 +372,8 @@ export interface SessionFacts {
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** A text file's lines at `commit:path` from crb's clone, as the page decodes them. */
 	fileLines?(commit: string, path: string): Promise<FileLinesRead>;
+	/** The reviewer's glossary: its revision rides on the status (`glossaryRev`). */
+	glossary?: GlossaryStore;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -636,6 +670,7 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
+		const glossaryRev = await this.#glossaryRev();
 		const { skills: _runnerSkills, ...rest0 } = base;
 		const joined = view.joined;
 		const via = view.via ?? "mcp";
@@ -645,6 +680,7 @@ export class AgentHost {
 			...view,
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
+			...(glossaryRev !== undefined ? { glossaryRev } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
 		};
 		if (!joined) return out;
@@ -700,6 +736,23 @@ export class AgentHost {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * The glossary ref's tip ("" before the first write), so the page reads
+	 * the glossary again when the agent (or another server) writes it.
+	 * Absent with no glossary, or while git can't read the ref (as
+	 * `threadsRev`).
+	 */
+	async #glossaryRev(): Promise<string | undefined> {
+		const glossary = this.session?.glossary;
+		if (!glossary) return undefined;
+		try {
+			return await glossary.revision();
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
+			return undefined;
+		}
 	}
 
 	/**
@@ -1003,6 +1056,24 @@ export class AgentHost {
 		return this.join.watcher(secret);
 	}
 
+	/**
+	 * The joined session's identity, as its replies store it (sessionReply):
+	 * the agent a glossary write names. A live token only.
+	 */
+	async sessionAgent(secret: string): Promise<AgentIdentity> {
+		await this.#token(secret);
+		const joined = this.join.view().joined;
+		if (!joined) throw new SessionTokenError();
+		return this.join.isSpawned()
+			? { name: joined.name, version: joined.harness ?? "", via: "acp" }
+			: {
+					name: joined.name,
+					version: joined.harness ?? "",
+					via: "mcp",
+					machine: joined.machine,
+				};
+	}
+
 	async #token(secret: string): Promise<void> {
 		await this.#restored;
 		if (!this.join.check(secret)) throw new SessionTokenError();
@@ -1028,6 +1099,20 @@ export class AgentHost {
 		secret: string,
 		withPr: boolean,
 		withThreads = false,
+		opts: {
+			/**
+			 * The PR's attention set (HomeService.attentionOf, which reads
+			 * GitHub when Home hasn't): `attention` or `attentionError` is
+			 * added; none given, attentionError says so.
+			 */
+			attention?:
+				| ((
+						owner: string,
+						repo: string,
+						number: number,
+				  ) => Promise<PrAttention>)
+				| undefined;
+		} = {},
 	): Promise<SessionReviewFacts> {
 		await this.#token(secret);
 		const { facts } = this.#facts();
@@ -1046,9 +1131,12 @@ export class AgentHost {
 		// One read of the patch sets per call: the placing reuses it.
 		const { current, ...sets } = await this.#sessionPatchsets();
 		const withSets = { ...withFacts, ...sets };
-		return withThreads
-			? { ...withSets, ...(await this.#sessionThreads(current)) }
-			: withSets;
+		// The set and the threads are separate GitHub reads: run together.
+		const [attention, threads] = await Promise.all([
+			"attention" in opts ? sessionAttention(r, opts.attention) : {},
+			withThreads ? this.#sessionThreads(current) : {},
+		]);
+		return { ...withSets, ...attention, ...threads };
 	}
 
 	/**
@@ -2683,6 +2771,8 @@ const HUNK_CONTEXT = 20;
 export interface ReviewAgentSource {
 	/** The reviewer's agent threads store, when the session holds one (one per review and reviewer). */
 	store?: AgentThreadStore;
+	/** The reviewer's glossary store (one per review and reviewer): the agent's MCP tools and `glossaryRev`. */
+	glossary?: GlossaryStore;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -3019,6 +3109,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 		session: {
 			facts,
 			viewer: src.viewer,
+			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.diff ? { diff: src.diff } : {}),
 			...(src.reviewPatchsets ? { reviewPatchsets: src.reviewPatchsets } : {}),
@@ -3130,9 +3221,14 @@ export async function anchorHunk(
 		lines.find((l) => numberOf(l, side) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
-	const count = (kind: DiffLine["kind"]) =>
-		lines.filter((l) => l.kind === "context" || l.kind === kind).length;
-	const header = `@@ -${start("LEFT")},${count("del")} +${start("RIGHT")},${count("add")} @@`;
-	const sign = { context: " ", add: "+", del: "-" } as const;
-	return [header, ...lines.map((l) => `${sign[l.kind]}${l.text}`)].join("\n");
+	// A row not reviewed then but unchanged since (CAR-332) is on both sides.
+	const count = (side: "LEFT" | "RIGHT") =>
+		lines.filter((l) =>
+			side === "LEFT"
+				? l.kind !== "add" || keptOnBothSides(l)
+				: l.kind !== "del",
+		).length;
+	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
+	const signs = signsOf(lines);
+	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");
 }
