@@ -1347,7 +1347,7 @@ describe("OverviewPage", () => {
 			within(
 				within(humans).getByText("No unresolved threads", { exact: true }),
 			).getByTestId("skull-glyph"),
-		).toBeTruthy();
+		).toHaveAttribute("aria-hidden", "true");
 		const open = within(humans).getByRole("radio", { name: "0 unresolved" });
 		expect(open).toBeChecked();
 		const done = within(humans).getByRole("radio", { name: "1 resolved" });

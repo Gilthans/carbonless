@@ -1950,7 +1950,6 @@ export function FilesPage() {
 													data-testid="since-empty-all"
 													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-ok/30 bg-ok/10 px-3 text-sm text-ink"
 												>
-													<SkullGlyph />
 													{emptySince}
 													{(whitespaceLeftOut ?? 0) > 0 && (
 														<WhitespaceLeftOut count={whitespaceLeftOut ?? 0} />

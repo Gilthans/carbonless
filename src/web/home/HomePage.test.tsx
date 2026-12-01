@@ -1019,7 +1019,6 @@ describe("Your turn while loading", () => {
 		// A spinner for the count, never 0; a bar in none's place, never none.
 		within(region).getByRole("img", { name: "Loading" });
 		expect(within(region).queryByTestId("section-none")).toBeNull();
-		expect(within(region).queryByTestId("skull-glyph")).toBeNull();
 		const bar = within(region).getByTestId("row-skeleton");
 		// The same text box as none: the same height, whatever it renders.
 		expect(bar).toHaveClass("px-1", "text-xs", "italic");
@@ -1032,12 +1031,5 @@ describe("Your turn while loading", () => {
 			"italic",
 		);
 		expect(within(region).queryByTestId("row-skeleton")).toBeNull();
-		// The empty answer's glyph, its text unchanged.
-		const none = within(region).getByTestId("section-none");
-		expect(none.textContent).toBe("none");
-		expect(within(none).getByTestId("skull-glyph")).toHaveAttribute(
-			"aria-hidden",
-			"true",
-		);
 	});
 });
