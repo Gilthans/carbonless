@@ -827,3 +827,11 @@ earlier events" (the Load more button's style) sits above the rail.
 - **What's new, owner QA.** The toast's "Update available vX" is one
   button opening What's new; Global settings' Show more lists older
   versions 5 at a time, each with its own Show more.
+
+## Flair
+
+- **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
+  Request changes, and "You approved / commented / requested changes", show a
+  small sugar skull (smiling, talking, stern) in the choice's own colour, in
+  the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern,
+  agent) is shared for other flair; it is always `aria-hidden`.

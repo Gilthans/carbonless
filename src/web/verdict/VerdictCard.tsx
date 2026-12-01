@@ -1,17 +1,14 @@
 import {
 	AlertIcon,
 	CheckCircleIcon,
-	CheckIcon,
 	ClockIcon,
-	CommentIcon,
-	FileDiffIcon,
-	type Icon,
 	InfoIcon,
 	SkipIcon,
 } from "@primer/octicons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+	type ComponentType,
 	type KeyboardEvent,
 	useEffect,
 	useId,
@@ -34,6 +31,11 @@ import type {
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
 import { attentionKey, useAttention } from "../attention/attentionApi";
 import { NextLine, useNextLine } from "../attention/NextLine";
+import {
+	SmileSkullIcon,
+	SternSkullIcon,
+	TalkSkullIcon,
+} from "../brand/SkullIcon";
 import {
 	CommentPreview,
 	PreviewToggle,
@@ -85,52 +87,61 @@ function standingOpinion(
 	return state === "APPROVED" || state === "CHANGES_REQUESTED" ? state : null;
 }
 
+/** A verdict's icon: a calavera for each verdict, an octicon for dismissed. */
+type VerdictIcon = ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+
 const BUTTONS: {
 	event: VerdictEvent;
 	label: string;
 	short: string;
-	icon: Icon;
+	icon: VerdictIcon;
 	className: string;
 }[] = [
 	{
 		event: "APPROVE",
 		label: "Approve",
 		short: "Approve",
-		icon: CheckIcon,
+		icon: SmileSkullIcon,
 		className: "border-ok/60 bg-ok/10 text-ok hover:bg-ok/20",
 	},
 	{
 		event: "COMMENT",
 		label: "Comment",
 		short: "Comment",
-		icon: CommentIcon,
+		icon: TalkSkullIcon,
 		className: "border-line-strong bg-raised text-ink-soft hover:bg-overlay",
 	},
 	{
 		event: "REQUEST_CHANGES",
 		label: "Request changes",
 		short: "Changes",
-		icon: FileDiffIcon,
+		icon: SternSkullIcon,
 		className: "border-bad/60 bg-bad/10 text-bad hover:bg-bad/20",
 	},
 ];
 
 /** "You approved", as a verdict's state reads after the reviewer's name. */
-const YOUR: Record<ReviewVerdict, { text: string; icon: Icon; tone: string }> =
-	{
-		APPROVED: { text: "You approved", icon: CheckIcon, tone: "text-ok" },
-		CHANGES_REQUESTED: {
-			text: "You requested changes",
-			icon: FileDiffIcon,
-			tone: "text-bad",
-		},
-		COMMENTED: { text: "You commented", icon: CommentIcon, tone: "text-muted" },
-		DISMISSED: {
-			text: "Your review was dismissed",
-			icon: SkipIcon,
-			tone: "text-muted",
-		},
-	};
+const YOUR: Record<
+	ReviewVerdict,
+	{ text: string; icon: VerdictIcon; tone: string }
+> = {
+	APPROVED: { text: "You approved", icon: SmileSkullIcon, tone: "text-ok" },
+	CHANGES_REQUESTED: {
+		text: "You requested changes",
+		icon: SternSkullIcon,
+		tone: "text-bad",
+	},
+	COMMENTED: {
+		text: "You commented",
+		icon: TalkSkullIcon,
+		tone: "text-muted",
+	},
+	DISMISSED: {
+		text: "Your review was dismissed",
+		icon: SkipIcon,
+		tone: "text-muted",
+	},
+};
 
 const STATE_OF: Record<VerdictEvent, ReviewVerdict> = {
 	APPROVE: "APPROVED",
