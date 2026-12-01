@@ -45,8 +45,8 @@ import {
 	VersionLink,
 } from "../WhatsNew";
 import { ExtensionSection } from "./ExtensionSection";
-import { BUTTON, Row, Section } from "./parts";
 import { OneTapQuestionsSection } from "./OneTapQuestionsSection";
+import { BUTTON, Row, Section } from "./parts";
 
 /** Why crb never checks, in a few words. */
 const OFF_REASON: Record<ChecksOff, string> = {
