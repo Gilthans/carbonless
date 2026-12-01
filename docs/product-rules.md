@@ -88,6 +88,24 @@ truth: one that can't be read, of another build, clone or reviewer, or
 with an entry that doesn't check out (done over total, an unknown unit,
 other tips) is counted again, so it can never show more coverage than the
 refs say (principle 2). Files not written for two weeks are deleted.
+Which reviews are started, and each one's summary (its PR, patch set head
+and last action), is kept the same way in `$XDG_CACHE_HOME/carbonless/started/`
+(one file per clone and reviewer, about 350 bytes a review), valid only at
+the tips it was read at (CAR-367). It is keyed by its own format version
+(`SUMMARY_VERSION`), not the build, so a restart, an update included, reads
+the history only of reviews whose refs moved: Home's first load costs the
+same few gits with 4x the started reviews. A file or entry that doesn't
+check out (another version, clone, reviewer or tips, a summary that isn't
+one) is read fresh from the refs; a review that isn't started, or whose
+history can't be read, is never kept. A kept summary of a row whose
+coverage is counted is checked against that fold (patch set head, last
+action) and corrected, so one made by other code never hides a moved head;
+a coverage entry also names the head its count was of, and a summary that
+says another one (written by another build on the same cache) is a miss.
+Bump `SUMMARY_VERSION` with any change to what `summary` reads:
+`started.summary.test.ts` hashes those sources and fails until it's
+decided. A file in use is marked hourly, so pruning (two weeks unwritten)
+takes only those no clone reads.
 A shown review whose coverage can't be counted (its patch set's commits
 not readable in the clone) shows a muted "?" ("Coverage not counted",
 with a tooltip), never "0 / 0" and never a spinner, which would never

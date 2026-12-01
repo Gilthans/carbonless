@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Coverage } from "../../shared/home.js";
 import type { Snapshot } from "../../shared/types.js";
@@ -41,15 +41,33 @@ const MAX_BUILDS = 4;
  * any change to the code that counts (the diff, clusters, the fold, split
  * carries, `coverageOf`) is never read with counts made by other code.
  */
-const COVERAGE_VERSION = 1;
+const COVERAGE_VERSION = 2;
 
-/** Coverage files not written for this long are deleted (other builds', removed clones', crashed temp files). */
+/**
+ * The summaries' format and the code that makes them (`summary`: the
+ * review's creation, its patch set's head, the reviewer's last action):
+ * bumped whenever either changes. Unlike coverage, summaries aren't keyed
+ * by the build, so they outlive an update (crb restarts on every RC):
+ * a review whose refs didn't move costs no git after one (CAR-367).
+ * `started.summary.test.ts` hashes what `summary` reads (here, in
+ * events.ts, reviews.ts and fold.ts) and fails on any change until this
+ * is bumped, or the change is judged not to alter a summary. And a kept
+ * summary of a shown row is checked against a fresh fold whenever its
+ * coverage is counted (`#cover`), so a stale head never hides a moved one.
+ */
+export const SUMMARY_VERSION = 1;
+
+/** A summary file in use is marked so at most this often (its mtime), so pruning never takes it. */
+const TOUCH_EVERY_MS = 60 * 60_000;
+
+/** Coverage and summary files not written for this long are deleted (other builds', removed clones', crashed temp files). */
 const PRUNE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
  * The key a build's coverage files carry, or null when the build's code
  * isn't named by its commit (a dev tree with changes, no git): then
- * nothing is read from disk or kept there.
+ * nothing is read from disk or kept there, coverage or summaries (its
+ * summary code may differ from what SUMMARY_VERSION names).
  */
 export function buildKey(build: BuildInfo): string | null {
 	if (build.commit === "unknown" || build.commit.endsWith("-dirty")) {
@@ -75,14 +93,24 @@ function cloneOf(only: string): string | null {
 /** `<cache>/carbonless/coverage`: counted coverage, kept across restarts. */
 const coverageDir = () => join(cacheDir(), "coverage");
 
+/** `<cache>/carbonless/started`: review summaries, kept across restarts and updates (CAR-367). */
+const summaryDir = () => join(cacheDir(), "started");
+
 /** The key `withCoverage` names a PR by: `owner/repo#number`, lowercased. */
 export const prKey = (owner: string, repo: string, number: number): string =>
 	`${owner}/${repo}#${number}`.toLowerCase();
 
-/** One review's counted coverage on disk, valid only at these tips. */
+/**
+ * One review's counted coverage on disk, valid only at these tips and for
+ * a summary of this head: the head of the patch set the counting build's
+ * fold chose (CAR-367). A summary another build kept (a rollback, two
+ * builds on one cache) that says another head is a miss, so its row is
+ * folded again and the summary corrected, never shown beside this count.
+ */
 interface DiskEntry {
 	metaTip: string;
 	progressTip: string;
+	head: string;
 	coverage: Coverage;
 }
 
@@ -96,10 +124,17 @@ const count = (n: unknown): n is number =>
  */
 function diskEntry(value: unknown): DiskEntry | null {
 	if (typeof value !== "object" || value === null) return null;
-	const { metaTip, progressTip, coverage } = value as Record<string, unknown>;
-	// Tips are only ever compared for equality with tips git listed: any
-	// string that isn't one of them is a miss.
-	if (typeof metaTip !== "string" || typeof progressTip !== "string") {
+	const { metaTip, progressTip, head, coverage } = value as Record<
+		string,
+		unknown
+	>;
+	// Tips and head are only ever compared for equality with ones git
+	// listed or a fold read: any string that isn't one of them is a miss.
+	if (
+		typeof metaTip !== "string" ||
+		typeof progressTip !== "string" ||
+		typeof head !== "string"
+	) {
 		return null;
 	}
 	if (typeof coverage !== "object" || coverage === null) return null;
@@ -111,7 +146,73 @@ function diskEntry(value: unknown): DiskEntry | null {
 	return {
 		metaTip,
 		progressTip,
+		head,
 		coverage: { done, total, unit: unit as Coverage["unit"] },
+	};
+}
+
+type Summary = Omit<StartedReview, "coverage">;
+
+/**
+ * One started review's summary on disk, valid only at these tips. Reviews
+ * not started aren't kept: a restart reads them again, so a stale or
+ * forged "not started" can never hide one (they're few, and small).
+ */
+interface SummaryEntry {
+	metaTip: string;
+	progressTip: string;
+	review: Summary;
+}
+
+const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/** A pinned head as `crb --head` takes it (pinnedHead.ts): 7+ hex digits. */
+const PINNED = /^[0-9a-f]{7,64}$/;
+/** An owner or repo name as clone.ts accepts it. */
+const NAME = /^[A-Za-z0-9._-]+$/;
+const name = (v: unknown): v is string =>
+	typeof v === "string" && NAME.test(v) && v !== "." && v !== "..";
+
+/**
+ * A summary entry as read for review `id`, or null when anything about it
+ * is off: read fresh from the refs instead, never believed (principle 2).
+ */
+function summaryEntry(id: string, value: unknown): SummaryEntry | null {
+	if (typeof value !== "object" || value === null) return null;
+	const { metaTip, progressTip, review } = value as Record<string, unknown>;
+	if (typeof metaTip !== "string" || typeof progressTip !== "string") {
+		return null;
+	}
+	if (typeof review !== "object" || review === null) return null;
+	const r = review as Record<string, unknown>;
+	const { owner, repo, number, head, pinnedHead, asOf, lastActedAt } = r;
+	if (r.id !== id || !name(owner) || !name(repo)) return null;
+	if (typeof number !== "number" || !Number.isSafeInteger(number)) return null;
+	if (number <= 0 || typeof head !== "string" || !OID.test(head)) return null;
+	if (
+		pinnedHead !== null &&
+		(typeof pinnedHead !== "string" || !PINNED.test(pinnedHead))
+	) {
+		return null;
+	}
+	// As-of reviews are never started: a summary that says one is is off.
+	if (asOf !== null || typeof lastActedAt !== "string") return null;
+	const at = Date.parse(lastActedAt);
+	if (Number.isNaN(at) || new Date(at).toISOString() !== lastActedAt) {
+		return null;
+	}
+	return {
+		metaTip,
+		progressTip,
+		review: {
+			owner,
+			repo,
+			number,
+			id,
+			pinnedHead: pinnedHead as string | null,
+			head,
+			asOf: null,
+			lastActedAt,
+		},
 	};
 }
 
@@ -138,6 +239,12 @@ function coverageOf(
 	return { done: lines.reviewed, total: lineTotal, unit: "lines" };
 }
 
+/** A count: the coverage, and the head of the patch set it's of. */
+interface Counted {
+	coverage: Coverage;
+	head: string;
+}
+
 /**
  * What a review's two refs said at their tips: its summary (null: not
  * started, as-of, or its history unreadable), and its coverage once read. Kept per review while
@@ -146,9 +253,21 @@ function coverageOf(
 interface Memo {
 	metaTip: string;
 	progressTip: string;
-	review: Omit<StartedReview, "coverage"> | null;
+	review: Summary | null;
+	/**
+	 * Its history couldn't be read: not started until a tip moves, and
+	 * never kept on disk (read again after a restart).
+	 */
+	broken?: true;
+	/**
+	 * Its summary came from disk and no fold has confirmed it yet: the next
+	 * fold of its progress events (`#cover`) checks it.
+	 */
+	unconfirmed?: true;
 	/** The coverage for these tips, once a caller wanted it. */
 	coverage?: Coverage;
+	/** The head of the patch set `coverage` was counted for (DiskEntry). */
+	coverageHead?: string;
 	/**
 	 * The progress events, kept only while coverage couldn't be read (its
 	 * commits not fetched yet), so the next try needs no git log.
@@ -190,14 +309,18 @@ export class StartedReviews {
 	readonly #disk = new Map<string, Promise<Map<string, DiskEntry>>>();
 	/** The coverage files' key (buildKey); null: none read or written. */
 	readonly #buildKey: string | null;
+	/** By clone and slug: the summary file as read, by review id (CAR-367). */
+	readonly #summaries = new Map<string, Promise<Map<string, SummaryEntry>>>();
 	/** Old coverage files deleted once per server, on its first write. */
 	#pruned = false;
+	/** Old summary files deleted once per server, on its first write. */
+	#prunedSummaries = false;
 	/**
 	 * Counts under way, by clone, review and progress tip: a scan running
 	 * beside another (two tabs, Home and the MCP tool) waits for the same
 	 * count instead of building again.
 	 */
-	readonly #counting = new Map<string, Promise<Coverage | undefined>>();
+	readonly #counting = new Map<string, Promise<Counted | undefined>>();
 	#buildsRunning = 0;
 	readonly #buildsWaiting: (() => void)[] = [];
 
@@ -220,6 +343,7 @@ export class StartedReviews {
 		this.#memos.clear();
 		this.#listings.clear();
 		this.#disk.clear();
+		this.#summaries.clear();
 	}
 
 	#store(repo: string): RefStore {
@@ -413,12 +537,28 @@ export class StartedReviews {
 				}
 			} else stale.push({ id, metaTip, progressTip });
 		}
-		const read =
+		// Summaries kept on disk at the same tips need no git (CAR-367): a
+		// restart reads only the reviews whose refs moved.
+		const saved =
 			stale.length > 0
+				? await this.#readSummaries(repo, slug)
+				: new Map<string, SummaryEntry>();
+		const savedAt = (s: (typeof stale)[number]) => {
+			const hit = saved.get(s.id);
+			return hit &&
+				hit.metaTip === s.metaTip &&
+				hit.progressTip === s.progressTip
+				? hit
+				: undefined;
+		};
+		const unread = stale.filter((s) => !savedAt(s));
+		const read =
+			unread.length > 0
 				? await store.eventsOfTips(
-						stale.flatMap((s) => [s.metaTip, s.progressTip]),
+						unread.flatMap((s) => [s.metaTip, s.progressTip]),
 					)
 				: new Map<string, CrbEvent[] | Error>();
+		let summarized = false;
 		// A scan beside this one may have stored these tips' memos while this
 		// one read: its memos (and their counts, done or under way) are kept,
 		// never replaced by fresh ones that would count again.
@@ -440,6 +580,20 @@ export class StartedReviews {
 				}
 				continue;
 			}
+			const kept = savedAt({ id, metaTip, progressTip });
+			if (kept) {
+				const memo: Memo = {
+					metaTip,
+					progressTip,
+					review: kept.review,
+					unconfirmed: true,
+				};
+				memos.set(id, memo);
+				if (memo.review && this.#wants(memo.review, withCoverage)) {
+					toCover.push(memo);
+				}
+				continue;
+			}
 			try {
 				const meta = eventsOf(read, metaTip);
 				const events = eventsOf(read, progressTip);
@@ -449,6 +603,9 @@ export class StartedReviews {
 					review: summary(id, meta, events),
 				};
 				memos.set(id, memo);
+				// Only started ones are kept (SummaryEntry): a fresh read of
+				// one not started leaves the file as it was.
+				if (memo.review) summarized = true;
 				if (memo.review && this.#wants(memo.review, withCoverage)) {
 					memo.events = events;
 					toCover.push(memo);
@@ -456,12 +613,15 @@ export class StartedReviews {
 			} catch (error) {
 				// Kept as not started until a tip moves: a broken history is
 				// neither read nor logged again on every load.
-				memos.set(id, { metaTip, progressTip, review: null });
+				memos.set(id, { metaTip, progressTip, review: null, broken: true });
 				console.error(`crb: skipped review ${id} in ${repo}: ${String(error)}`);
 			}
 		}
 		// Reviews gone from the clone leave the memo with it.
 		this.#memos.set(memoKey, memos);
+		if (summarized || [...saved.keys()].some((id) => !memos.has(id))) {
+			await this.#writeSummaries(repo, slug);
+		}
 		await this.#cover(repo, slug, toCover);
 		const out: StartedReview[] = [];
 		for (const memo of memos.values()) {
@@ -501,9 +661,13 @@ export class StartedReviews {
 			if (
 				hit &&
 				hit.metaTip === memo.metaTip &&
-				hit.progressTip === memo.progressTip
+				hit.progressTip === memo.progressTip &&
+				hit.head === memo.review?.head
 			) {
 				memo.coverage = hit.coverage;
+				memo.coverageHead = hit.head;
+				// This build's fold chose this head at these tips.
+				memo.unconfirmed = undefined;
 				memo.events = undefined;
 			} else misses.push(memo);
 		}
@@ -517,6 +681,8 @@ export class StartedReviews {
 				? await this.#store(repo).eventsOfTips(unread)
 				: new Map<string, CrbEvent[] | Error>();
 		let counted = false;
+		// A kept summary the fold contradicts (CAR-367).
+		let changed = false;
 		await Promise.all(
 			misses.map(async (memo) => {
 				const key = keyOf(memo);
@@ -531,20 +697,53 @@ export class StartedReviews {
 						return;
 					}
 					const events = memo.events;
+					if (this.#confirm(memo, events)) {
+						changed = true;
+						if (!memo.review) {
+							memo.events = undefined;
+							return;
+						}
+					}
 					counting = this.#count(repo, slug, events).finally(() =>
 						this.#counting.delete(key),
 					);
 					this.#counting.set(key, counting);
 				}
-				const coverage = await counting;
-				if (coverage) {
-					memo.coverage = coverage;
+				const done = await counting;
+				if (done) {
+					memo.coverage = done.coverage;
+					memo.coverageHead = done.head;
 					memo.events = undefined;
 					counted = true;
 				}
 			}),
 		);
+		if (changed) await this.#writeSummaries(repo, slug);
 		if (counted) await this.#writeDisk(repo, slug);
+	}
+
+	/**
+	 * Checks a summary kept on disk against `events`, the progress history
+	 * at its tip, folded by this build: what the progress half says (the
+	 * patch set's head, the last action, started at all) replaces what was
+	 * kept when they differ, so a summary made by other code can never say
+	 * a head the fold doesn't (Home's "head moved" reads it). True when it
+	 * changed. The meta half (the PR, a pinned head) comes from the
+	 * review's creation, which no build reads differently.
+	 */
+	#confirm(memo: Memo, events: CrbEvent[]): boolean {
+		if (!memo.unconfirmed || !memo.review) return false;
+		memo.unconfirmed = undefined;
+		const now = progressSummary(events);
+		const kept = memo.review;
+		if (now?.head === kept.head && now.lastActedAt === kept.lastActedAt) {
+			return false;
+		}
+		console.error(
+			`crb: the kept summary of ${kept.id} differed from its refs; read again`,
+		);
+		memo.review = now ? { ...kept, ...now } : null;
+		return true;
 	}
 
 	/**
@@ -557,7 +756,7 @@ export class StartedReviews {
 		repo: string,
 		slug: string,
 		events: CrbEvent[],
-	): Promise<Coverage | undefined> {
+	): Promise<Counted | undefined> {
 		const patchset = foldProgress(events).patchset;
 		if (!patchset) return undefined;
 		try {
@@ -569,7 +768,13 @@ export class StartedReviews {
 			// Home never writes: marks on hunks now cut at whitespace-only
 			// runs count on their pieces as the review's first open writes
 			// them (CAR-156).
-			return coverageOf(snapshot, withSplitCarries(events, snapshot, slug));
+			return {
+				coverage: coverageOf(
+					snapshot,
+					withSplitCarries(events, snapshot, slug),
+				),
+				head: patchset.head,
+			};
 		} catch {
 			return undefined;
 		}
@@ -638,17 +843,18 @@ export class StartedReviews {
 		if (this.#buildKey === null) return;
 		if (!this.#pruned) {
 			this.#pruned = true;
-			await pruneCoverage();
+			await prune(coverageDir());
 		}
 		const key = `${repo}\0${slug}`;
 		const disk = await this.#readDisk(repo, slug);
 		const memos = this.#memos.get(key);
 		const next = new Map<string, DiskEntry>();
 		for (const [id, memo] of memos ?? []) {
-			if (memo.review && memo.coverage) {
+			if (memo.review && memo.coverage && memo.coverageHead) {
 				next.set(id, {
 					metaTip: memo.metaTip,
 					progressTip: memo.progressTip,
+					head: memo.coverageHead,
 					coverage: memo.coverage,
 				});
 			} else {
@@ -678,15 +884,131 @@ export class StartedReviews {
 			console.error(`crb: coverage not kept for ${repo}: ${String(error)}`);
 		}
 	}
+
+	/**
+	 * The summary file of `repo` and `slug` (hashed: no path or slug in its
+	 * name). Keyed by SUMMARY_VERSION, not the build: an update keeps it.
+	 */
+	#summaryPath(repo: string, slug: string): string {
+		const name = createHash("sha256")
+			.update(`${repo}\0${slug}\0${SUMMARY_VERSION}`)
+			.digest("hex");
+		return join(summaryDir(), `${name}.json`);
+	}
+
+	/**
+	 * The clone's summary file for `slug`, read once per server. A file that
+	 * can't be read or parsed, of another version, clone or slug is empty;
+	 * an entry that doesn't check out is dropped alone. A build its commit
+	 * doesn't name (a dev tree) reads none: its summary code may differ.
+	 */
+	#readSummaries(
+		repo: string,
+		slug: string,
+	): Promise<Map<string, SummaryEntry>> {
+		const key = `${repo}\0${slug}`;
+		let saved = this.#summaries.get(key);
+		if (!saved) {
+			saved = (async () => {
+				const entries = new Map<string, SummaryEntry>();
+				if (this.#buildKey === null) return entries;
+				let parsed: unknown;
+				try {
+					parsed = JSON.parse(
+						await readFile(this.#summaryPath(repo, slug), "utf8"),
+					);
+				} catch {
+					return entries;
+				}
+				if (typeof parsed !== "object" || parsed === null) return entries;
+				const file = parsed as Record<string, unknown>;
+				if (
+					file.version !== SUMMARY_VERSION ||
+					file.repo !== repo ||
+					file.slug !== slug ||
+					typeof file.reviews !== "object" ||
+					file.reviews === null
+				) {
+					return entries;
+				}
+				for (const [id, value] of Object.entries(file.reviews)) {
+					const entry = summaryEntry(id, value);
+					if (entry) entries.set(id, entry);
+				}
+				await this.#touch(this.#summaryPath(repo, slug));
+				return entries;
+			})();
+			this.#summaries.set(key, saved);
+		}
+		return saved;
+	}
+
+	/**
+	 * Marks a file in use (its mtime) when it's older than TOUCH_EVERY_MS,
+	 * so a clone whose reviews don't move keeps its file past pruning
+	 * (which goes by mtime). Best effort: a failure costs a read later.
+	 */
+	async #touch(path: string): Promise<void> {
+		try {
+			const now = this.#now();
+			if (now - (await stat(path)).mtimeMs < TOUCH_EVERY_MS) return;
+			const at = new Date(now);
+			await utimes(path, at, at);
+		} catch {
+			// Gone or not ours: read again at worst.
+		}
+	}
+
+	/**
+	 * Keeps the summaries of the clone's reviews (as the last scan holds
+	 * them, broken ones left out) on disk: one small file per clone and
+	 * slug, bounded by the reviews that exist. A failed write keeps the
+	 * memory copy. Two crb processes on one cache (main and a branch
+	 * instance) may overwrite each other's: every entry is checked against
+	 * the tips git lists, so that costs at most a miss. Written on the
+	 * request path, only after a git log read something fresh: one small
+	 * atomic write beside that log (and, once per server, the prune).
+	 */
+	async #writeSummaries(repo: string, slug: string): Promise<void> {
+		if (this.#buildKey === null) return;
+		if (!this.#prunedSummaries) {
+			this.#prunedSummaries = true;
+			await prune(summaryDir());
+		}
+		const key = `${repo}\0${slug}`;
+		const next = new Map<string, SummaryEntry>();
+		for (const [id, memo] of this.#memos.get(key) ?? []) {
+			// Not started (or broken): read again after a restart (SummaryEntry).
+			if (memo.broken || !memo.review) continue;
+			next.set(id, {
+				metaTip: memo.metaTip,
+				progressTip: memo.progressTip,
+				review: memo.review,
+			});
+		}
+		this.#summaries.set(key, Promise.resolve(next));
+		try {
+			await writeFileAtomic(
+				this.#summaryPath(repo, slug),
+				JSON.stringify({
+					version: SUMMARY_VERSION,
+					repo,
+					slug,
+					reviews: Object.fromEntries(next),
+				}),
+			);
+		} catch (error) {
+			console.error(`crb: summaries not kept for ${repo}: ${String(error)}`);
+		}
+	}
 }
 
 /**
- * Deletes coverage files (and temp files a crash left) not written for
- * PRUNE_AFTER_MS: other builds' files, removed clones'. One still in use is
- * at worst counted again.
+ * Deletes the files in `dir` (coverage or summaries, and temp files a crash
+ * left) not written for PRUNE_AFTER_MS: other builds' files, removed
+ * clones'. One still in use is at worst counted or read again.
  */
-async function pruneCoverage(): Promise<void> {
-	const dir = coverageDir();
+async function prune(dir: string): Promise<void> {
 	const names = await readdir(dir).catch(() => [] as string[]);
 	const before = Date.now() - PRUNE_AFTER_MS;
 	await Promise.all(
@@ -713,23 +1035,23 @@ function eventsOf(
 	return events;
 }
 
-/** A review's summary from its meta and progress events; null: not started. */
-function summary(
+/**
+ * A review's summary from its meta and progress events; null: not started.
+ * What it reads is pinned by SUMMARY_VERSION (and its test).
+ */
+export function summary(
 	id: string,
 	meta: CrbEvent[],
 	events: CrbEvent[],
-): Omit<StartedReview, "coverage"> | null {
+): Summary | null {
 	const created = reviewCreated(meta);
 	if (!created) return null;
 	const details = created.details ?? {};
 	const asOf = typeof details.asOf === "string" ? details.asOf : null;
 	// Dev mode views of the past never count as started.
 	if (asOf !== null) return null;
-	const progress = foldProgress(events);
-	if (!progress.patchset) return null;
-	let last = 0;
-	// Only what the reviewer did: never compaction's marker (CAR-13).
-	for (const e of events) if (isActivity(e) && e.ts > last) last = e.ts;
+	const progress = progressSummary(events);
+	if (!progress) return null;
 	const { owner, repo: name, number } = created.pr;
 	return {
 		owner,
@@ -737,8 +1059,23 @@ function summary(
 		number,
 		id,
 		pinnedHead: typeof details.head === "string" ? details.head : null,
-		head: progress.patchset.head,
+		head: progress.head,
 		asOf,
-		lastActedAt: new Date(last).toISOString(),
+		lastActedAt: progress.lastActedAt,
 	};
+}
+
+/**
+ * The part of a summary the reviewer's progress history makes: its patch
+ * set's head and their last action; null: not started (no patch set).
+ */
+function progressSummary(
+	events: CrbEvent[],
+): { head: string; lastActedAt: string } | null {
+	const { patchset } = foldProgress(events);
+	if (!patchset) return null;
+	let last = 0;
+	// Only what the reviewer did: never compaction's marker (CAR-13).
+	for (const e of events) if (isActivity(e) && e.ts > last) last = e.ts;
+	return { head: patchset.head, lastActedAt: new Date(last).toISOString() };
 }

@@ -387,6 +387,14 @@ rebuildable ones a few minutes after it starts, then daily
   folder of clones can't be listed, or the cache holds no clone at all
   (moved or emptied), no note is deleted.
 
+Home's own caches are kept apart from that upkeep (`src/server/home/started.ts`):
+
+- `coverage/` (CAR-324) and `started/` (CAR-367): Home's counted coverage
+  and started-review summaries, one small file per clone and reviewer
+  (a few hundred bytes a review), so a restart reads only the reviews that
+  moved. A file not written for two weeks goes on the next write; a file
+  still in use is marked so hourly (`started/`) and never goes.
+
 Each running `crb serve` marks its own build's `compile-cache/` folder and
 its engine version's `rereview/` folder as used when it starts and every
 hour. Another build's or version's folder goes only after a week with no
