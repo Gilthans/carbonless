@@ -1338,7 +1338,7 @@ The list comes from the agent: a spawned agent's ACP
 too; it is never asked for the `skills` tool), an invited agent's
 `skills` MCP tool (attach's instructions ask for all its skills, no
 filtering by context). crb keeps the newest list per agent session in
-server memory only, never in git or on disk, cleaned: one-token names,
+server memory, never in git, cleaned: one-token names,
 one-line capped descriptions and hints, a bounded count, shown as plain
 text. A new process or a new joined session starts with no list, never
 the last one's. The agent's status carries only the list's state, size
@@ -1370,6 +1370,47 @@ its first `next`) or while the list's read is out; "<agent> reports no
 skills" once it listed none; "/<typed> isn't in the list" for no match
 or no list at all; "Couldn't read the skills" when a read failed. Each
 says Ctrl+Enter (⌘ on a Mac) sends what's typed.
+
+## One-tap questions are the reviewer's
+
+The one-tap questions above every Ask agent box (CAR-203: a selection's
+box and the review conversation, in the full and the since view) are the
+reviewer's to edit, on Global settings (CAR-204). The owner (2026-11-29):
+"I want it on the global settings page. Clicking a pen/cog by the one tap
+options takes you there"; "The config is saved per machine like you
+guessed. Shared for all repos for now".
+
+- **Three lists, one per place:** Code selection, First review and
+  Re-review (the review conversation from PS2 on, CAR-203's rule). A pen
+  at the end of every chip row opens Settings at that row's list; an
+  emptied list leaves only the pen, so the way back is never lost.
+- **Saved in this machine's `config.json`** (`questions`), shared by every
+  repo and every browser that opens this crb, never in git. A list the
+  reviewer never edited is absent there and follows crb's defaults, new
+  ones included; Reset returns a list to that. A hand-edited list that
+  doesn't read is a config problem, falls back to the defaults, and stays
+  as written through other saves (Reset clears it). A `config.json` that
+  doesn't read at all is never rewritten by a save or Reset (CAR-376's
+  rule): that list says so, keeps the edit on screen and offers Retry.
+- **Every change saves at once**; Remove and Reset ask in place first
+  ("Remove?", "Reset?"), then offer Undo for a few seconds. A failed save
+  keeps the reviewer's version on screen with Retry.
+- **A question can be a skill call** (`/rereview`, with or without text
+  after it): a tap fills the box exactly as typing it would, so the skill
+  rules below apply. Tapped into a box that has text, the call goes first
+  and the text follows as its input; a call already there is replaced,
+  its text kept. Ordinary questions go on a new line after what was typed.
+  A tap only fills the box; sending stays the reviewer's.
+- **Multi-line questions:** Shift+Enter adds a newline in Settings; a chip
+  shows newlines as spaces, and a tap puts the question in with them.
+- **Settings' `/` picker lists the latest skill list crb heard from any
+  agent** in any review, naming whose and when; crb keeps that one list
+  in its state dir (`latest-skills.json`) so it survives a restart, read
+  back as untrusted (cleaned as an agent's list is). With none yet it
+  says so, and any `/name` can still be typed.
+- **Limits are refused, never truncated:** 1–2000 characters a question,
+  12 a list, no question twice in a list (the server checks; the page's
+  notes are quick feedback). Questions are text, never HTML.
 
 ## Release notes never gate an update
 

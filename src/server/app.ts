@@ -64,6 +64,7 @@ import {
 	restoreAgentEnv,
 } from "./agent/host.js";
 import { JoinElsewhereError, StaleJoinRequestError } from "./agent/join.js";
+import { readLatestSkills } from "./agent/latestSkills.js";
 import { isSafePath } from "./agent/prompt.js";
 import {
 	AgentLinkError,
@@ -76,7 +77,7 @@ import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
-import { updateConfig } from "./config.js";
+import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
 import { GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
@@ -97,6 +98,12 @@ import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
 import { type HeadSpec, parseHead } from "./pinnedHead.js";
+import {
+	questionListParam,
+	readQuestions,
+	resetQuestions,
+	saveQuestions,
+} from "./questions.js";
 import {
 	type OpenRequest,
 	RefusedReviewError,
@@ -444,6 +451,11 @@ export async function buildApp(
 		if (error instanceof BadRequestError) return send(400, error.message);
 		if (error instanceof UpdateRefusedError) return send(409, error.message);
 		if (error instanceof ChannelSaveError) return send(500, error.message);
+		// A save from Global settings over a config.json that doesn't read
+		// (the one-tap questions): as the channel switch refuses it.
+		if (error instanceof ConfigUnreadableError) {
+			return send(409, error.message);
+		}
 		if (error instanceof NotesError) return send(502, error.message);
 		if (error instanceof InvalidPlacementError) {
 			return send(400, error.message);
@@ -1415,6 +1427,31 @@ export async function buildApp(
 		}
 		return checkAgent(agent, agentsDir());
 	});
+
+	// The one-tap questions (CAR-204): this machine's, every repo's.
+	app.get("/api/questions", () => readQuestions());
+	app.put<{ Params: { list: string } }>(
+		"/api/questions/:list",
+		async (request) => {
+			const list = questionListParam(request.params.list);
+			if (!list) throw new BadRequestError("No such list of questions");
+			const saved = await saveQuestions(list, request.body);
+			if ("error" in saved) throw new BadRequestError(saved.error);
+			return saved;
+		},
+	);
+	app.delete<{ Params: { list: string } }>(
+		"/api/questions/:list",
+		(request) => {
+			const list = questionListParam(request.params.list);
+			if (!list) throw new BadRequestError("No such list of questions");
+			return resetQuestions(list);
+		},
+	);
+	// The latest skill list from any agent: the Settings picker's.
+	app.get("/api/skills/latest", async () => ({
+		latest: await readLatestSkills(),
+	}));
 
 	// A typed, pasted or clicked address: the PR's review, opened if need
 	// be. With the web UI the page answers at once and opens the review

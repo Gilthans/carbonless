@@ -37,9 +37,9 @@ import {
 	useReviewDrawerOpen,
 } from "./drawerStore";
 import { END_PIN, useEndPin } from "./endPin";
-import { QuickQuestionChips } from "./QuickQuestionChips";
+import { OneTapQuestions } from "./QuickQuestionChips";
 import {
-	reviewQuestions,
+	reviewQuestionList,
 	viewedPatchset,
 	withQuestion,
 } from "./quickQuestions";
@@ -384,7 +384,7 @@ function Composer(props: {
 	// The one-tap questions: PS2 or later looked at, the re-review's.
 	const patchsets = useQuery({ ...sessionQuery, enabled: false }).data
 		?.patchsets.length;
-	const questions = reviewQuestions(viewedPatchset(view.target, patchsets));
+	const list = reviewQuestionList(viewedPatchset(view.target, patchsets));
 	const caretToEnd = useRef(false);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once the tapped question is in the box.
 	useLayoutEffect(() => {
@@ -419,7 +419,7 @@ function Composer(props: {
 	};
 	return (
 		<div className="shrink-0 space-y-2 border-t border-line px-4 pt-3 pb-4">
-			<QuickQuestionChips questions={questions} onPick={pick} />
+			<OneTapQuestions list={list} onPick={pick} />
 			<div className="flex items-end gap-2">
 				<div className="relative min-w-0 flex-1">
 					<textarea
