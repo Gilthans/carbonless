@@ -17,6 +17,7 @@ import {
 } from "../../../test/fake-acp/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
 import { AGENT_ENV_MASK } from "../../shared/agent.js";
+import { killWindowsTree } from "../winTree.js";
 import {
 	AcpAgent,
 	type AcpSpawn,
@@ -42,6 +43,43 @@ vi.mock("node:child_process", async (original) => {
 	};
 });
 
+// killWindowsTree watched: a Windows stop takes the whole tree through it
+// (CAR-359), not a bare taskkill. The sweep itself is winTree.test's: here
+// it is a plain taskkill /t, its sweep already done, unless a test asks for
+// the real tree kill (`winTree.real`; one per stop path).
+const winTree = vi.hoisted(() => ({ real: false }));
+vi.mock("../winTree.js", async (original) => {
+	const actual = await original<typeof import("../winTree.js")>();
+	const { spawnSync } = await import("node:child_process");
+	return {
+		...actual,
+		killWindowsTree: vi.fn(
+			(...args: Parameters<typeof actual.killWindowsTree>) => {
+				if (winTree.real) return actual.killWindowsTree(...args);
+				const [child] = args;
+				if (child.pid === undefined || child.exitCode !== null)
+					return { killed: true, swept: Promise.resolve() };
+				const r = spawnSync(
+					"taskkill",
+					["/pid", String(child.pid), "/t", "/f"],
+					{ stdio: "ignore", windowsHide: true },
+				);
+				return { killed: !r.error, swept: Promise.resolve() };
+			},
+		),
+	};
+});
+
+/** Runs `test` with the real tree kill (and its sweep) on Windows. */
+async function realTreeKill<T>(test: () => Promise<T>): Promise<T> {
+	winTree.real = true;
+	try {
+		return await test();
+	} finally {
+		winTree.real = false;
+	}
+}
+
 // Real agent processes (node + the SDK): see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
@@ -54,8 +92,12 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "crb-acp-"));
 	logPath = join(dir, "acp.log");
 });
+/** Every stop's sweep (onSweep): none runs on into the next test. */
+const sweeps: Promise<void>[] = [];
+const allSwept = () => Promise.all(sweeps.splice(0)).then(() => {});
 afterEach(async () => {
 	await Promise.all(agents.splice(0).map((a) => a.close()));
+	await allSwept();
 	rmSync(dir, { recursive: true, force: true });
 });
 
@@ -91,6 +133,7 @@ function options(over: Partial<AcpSpawn> = {}): AcpSpawn & { seen: Seen } {
 			return { outcome: { outcome: "selected", optionId: "allow" } };
 		},
 		onExit: (code, signal) => seen.exits.push([code, signal]),
+		onSweep: (swept) => sweeps.push(swept),
 		...over,
 	};
 }
@@ -103,6 +146,14 @@ async function spawn(over: Partial<AcpSpawn> = {}) {
 }
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
 const methodsLogged = () => acpLog(logPath).map((e) => e.method);
 
 describe("AcpAgent", () => {
@@ -493,6 +544,103 @@ describe("AcpAgent", () => {
 		expect((await turn).stop).toBe("error");
 		releaseAcp(scenarioPath, "prompt");
 	});
+
+	it("close kills the agent's own processes (Windows: through killWindowsTree, its sweep given to onSweep)", () =>
+		realTreeKill(async () => {
+			scenario({ child: true });
+			const { agent } = await spawn();
+			const child = acpLog(logPath).find((e) => e.method === "child")
+				?.params as {
+				pid: number;
+			};
+			expect(alive(child.pid)).toBe(true);
+			const kills = vi.mocked(killWindowsTree);
+			kills.mockClear();
+			await agent.close();
+			expect(sweeps.length).toBeGreaterThan(0);
+			await allSwept();
+			await vi.waitFor(() => expect(alive(child.pid)).toBe(false), {
+				timeout: 20_000,
+				interval: 20,
+			});
+			if (process.platform === "win32") {
+				// taskkill, then the sweep for what the tree was starting as it
+				// went (CAR-359), run as crb's child: never a bare taskkill /t.
+				expect(kills).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.any(Number),
+					{ detached: false },
+				);
+			}
+		}));
+
+	it("a start stopped mid-handshake kills the agent's own processes (Windows: through killWindowsTree, its sweep given to onSweep)", () =>
+		realTreeKill(async () => {
+			scenario({ child: true, hold: ["initialize"] });
+			const controller = new AbortController();
+			const kills = vi.mocked(killWindowsTree);
+			kills.mockClear();
+			const starting = AcpAgent.spawn(
+				options({ signal: controller.signal }),
+			).catch((e: unknown) => e);
+			await vi.waitFor(() => expect(methodsLogged()).toContain("initialize"), {
+				timeout: 20_000,
+				interval: 20,
+			});
+			const child = acpLog(logPath).find((e) => e.method === "child")
+				?.params as { pid: number };
+			controller.abort();
+			const error = await starting;
+			expect((error as AgentStartError).message).toBe("Stopped while starting");
+			expect(sweeps.length).toBeGreaterThan(0);
+			await allSwept();
+			await vi.waitFor(() => expect(alive(child.pid)).toBe(false), {
+				timeout: 20_000,
+				interval: 20,
+			});
+			if (process.platform === "win32") {
+				expect(kills).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.any(Number),
+					{ detached: false },
+				);
+			}
+			releaseAcp(scenarioPath, "initialize");
+		}));
+
+	it.runIf(process.platform === "win32")(
+		"close doesn't wait for the tree's sweep; onSweep has it (CAR-359)",
+		async () => {
+			scenario();
+			const { agent } = await spawn();
+			const kills = vi.mocked(killWindowsTree);
+			const real = (
+				await vi.importActual<typeof import("../winTree.js")>("../winTree.js")
+			).killWindowsTree;
+			let release = () => {};
+			const held = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			kills.mockImplementationOnce((...args) => {
+				const r = real(...args);
+				return { killed: r.killed, swept: r.swept.then(() => held) };
+			});
+			try {
+				await agent.close();
+				let swept = false;
+				const all = allSwept().then(() => {
+					swept = true;
+				});
+				await Promise.resolve();
+				expect(swept).toBe(false);
+				release();
+				await all;
+				expect(swept).toBe(true);
+			} finally {
+				release();
+			}
+		},
+	);
 });
 
 describe("agentEnv", () => {
@@ -694,6 +842,45 @@ describe("checkAgent", () => {
 			agent: { name: "fake-acp", version: "1.2.3" },
 		});
 	});
+
+	it("stops the agent it checked, with its own processes (Windows: through killWindowsTree)", () =>
+		realTreeKill(async () => {
+			scenario({ child: true });
+			const kills = vi.mocked(killWindowsTree);
+			kills.mockClear();
+			const logFile = join(dir, "check.log");
+			const saved = process.env.CRB_FAKE_ACP_LOG;
+			process.env.CRB_FAKE_ACP_LOG = logFile;
+			try {
+				await withFake(() =>
+					checkAgent(cfg(), dir, undefined, (swept) => sweeps.push(swept)),
+				);
+			} finally {
+				if (saved === undefined) delete process.env.CRB_FAKE_ACP_LOG;
+				else process.env.CRB_FAKE_ACP_LOG = saved;
+			}
+			expect(sweeps.length).toBeGreaterThan(0);
+			await allSwept();
+			const log = acpLog(logFile);
+			const agentPid = log.find((e) => e.method === "spawn")?.pid as number;
+			const child = log.find((e) => e.method === "child")?.params as {
+				pid: number;
+			};
+			await vi.waitFor(
+				() => {
+					expect(alive(agentPid)).toBe(false);
+					expect(alive(child.pid)).toBe(false);
+				},
+				{ timeout: 20_000, interval: 20 },
+			);
+			if (process.platform === "win32") {
+				expect(kills).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.any(Number),
+					{ detached: false },
+				);
+			}
+		}));
 
 	it("an initialize failure carries its stderr", async () => {
 		scenario({ initializeError: "not logged in" });

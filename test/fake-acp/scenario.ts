@@ -23,6 +23,8 @@ export interface AcpScenario {
 	stderrEnv?: string;
 	/** Written to stderr as is at start (a crash's log, CAR-143). */
 	stderr?: string;
+	/** Starts a long-lived child process at start, logged as `child` with its `pid` (CAR-359). */
+	child?: boolean;
 	/**
 	 * Answers to prompts: the first whose `match` is a substring of the
 	 * latest message's text, else the last; by default one "ok". `chunks`

@@ -31,6 +31,7 @@ import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
+import { AcpAgent } from "./acp.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import {
@@ -74,6 +75,29 @@ vi.mock("./checkout.js", async (importOriginal) => {
 				return real.createCheckout(...args);
 			},
 		),
+	};
+});
+
+// The tree's sweep is winTree.test's and acp.test's (CAR-359): here a
+// Windows stop is a plain taskkill /t, its sweep already done, unless a
+// test asks for the real tree kill (`winTree.real`).
+const winTree = vi.hoisted(() => ({ real: false }));
+vi.mock("../winTree.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../winTree.js")>();
+	const { spawnSync } = await import("node:child_process");
+	return {
+		...actual,
+		killWindowsTree: (...args: Parameters<typeof actual.killWindowsTree>) => {
+			if (winTree.real) return actual.killWindowsTree(...args);
+			const [child] = args;
+			if (child.pid === undefined || child.exitCode !== null)
+				return { killed: true, swept: Promise.resolve() };
+			const r = spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+				stdio: "ignore",
+				windowsHide: true,
+			});
+			return { killed: !r.error, swept: Promise.resolve() };
+		},
 	};
 });
 
@@ -1528,6 +1552,89 @@ describe("AgentRunner: lifecycle", () => {
 		await runner.settled();
 		expect(() => process.kill(secondPid, 0)).toThrow();
 	});
+
+	it("a stopped tree's Windows sweep (CAR-359): a config change respawns without waiting for it; Detach removes the checkout and releases the claim only after it", async () => {
+		// Every sweep this runner's agents report is held until released.
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reported = 0;
+		const realSpawn = AcpAgent.spawn.bind(AcpAgent);
+		const spawnSpy = vi
+			.spyOn(AcpAgent, "spawn")
+			.mockImplementation((opts, ms) =>
+				realSpawn(
+					{
+						...opts,
+						onSweep: (swept) => {
+							reported++;
+							opts.onSweep?.(swept.then(() => held));
+						},
+					},
+					ms,
+				),
+			);
+		try {
+			makeRunner().poke();
+			const h = host as AgentHost;
+			await until((s) => s.state === "ready" && s.via === "acp");
+			await wait(() => expect(mcpCalls("attach")).toHaveLength(1));
+			await runner.settled();
+			config = { agent: { ...AGENT, args: ["--again"] }, problems: [] };
+			await until((s) => s.via === "acp" && spawns().length === 2);
+			await wait(() => expect(mcpCalls("attach")).toHaveLength(2));
+			// The first agent's sweep is still held: the respawn didn't wait.
+			expect(reported).toBeGreaterThan(0);
+			const before = reported;
+			let detached = false;
+			const detaching = h.detach().then(() => {
+				detached = true;
+			});
+			// The second agent stopped: its sweep is held too.
+			await wait(() => expect(reported).toBeGreaterThan(before));
+			expect(detached).toBe(false);
+			expect(exists(tree())).toBe(true);
+			expect(exists(join(dir(), "claim.json"))).toBe(true);
+			release();
+			await detaching;
+			expect(exists(tree())).toBe(false);
+			expect(exists(join(dir(), "claim.json"))).toBe(false);
+		} finally {
+			release();
+			spawnSpy.mockRestore();
+		}
+	});
+
+	it.runIf(process.platform === "win32")(
+		"Detach on Windows, end to end (CAR-359): the agent's own processes are gone, then its checkout and claim",
+		async () => {
+			winTree.real = true;
+			try {
+				scenario({ child: true });
+				makeRunner().poke();
+				const h = host as AgentHost;
+				await until((s) => s.state === "ready" && s.via === "acp");
+				const child = acpLog(logPath).find((e) => e.method === "child")
+					?.params as { pid: number };
+				const alive = (pid: number) => {
+					try {
+						process.kill(pid, 0);
+						return true;
+					} catch {
+						return false;
+					}
+				};
+				expect(alive(child.pid)).toBe(true);
+				await h.detach();
+				await wait(() => expect(alive(child.pid)).toBe(false));
+				expect(exists(tree())).toBe(false);
+				expect(exists(join(dir(), "claim.json"))).toBe(false);
+			} finally {
+				winTree.real = false;
+			}
+		},
+	);
 
 	it("a config change during a question cancels it; the new agent answers the thread", async () => {
 		scenario({ hold: ["prompt"], answers: [{ text: "second agent" }] });
