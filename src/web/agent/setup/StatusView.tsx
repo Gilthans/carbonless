@@ -359,7 +359,7 @@ function Activity(props: { status: AgentStatus; onClose(): void }) {
 				{answering ? (
 					<div className="flex min-w-0 flex-col gap-1">
 						<div className="flex min-w-0 items-start gap-2.5 text-sm text-ink">
-							<SpinnerIcon size={16} className="mt-0.5 text-agent-ink" />
+							<SpinnerIcon size={16} className="mt-0.5" />
 							<span className="min-w-0 break-words">
 								Responding to{" "}
 								{thread && isSpanThread(thread) ? (

@@ -995,7 +995,8 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 	p.editScenario((s) => {
 		s.hold = ["threads", "prView"];
 	});
-	await page.getByRole("button", { name: "Refresh" }).first().click();
+	const refresh = page.getByRole("button", { name: "Refresh" });
+	await refresh.click();
 	const busy = page.getByRole("button", { name: "Refreshing…" });
 	const ring = busy.locator("svg[data-spinner]");
 	await expect(ring).toBeVisible();
@@ -1003,19 +1004,22 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 	// 16px: the ring and its three drops of paint.
 	await expect(ring.locator("[data-spinner-drops] circle")).toHaveCount(3);
 	expect(await animations("svg[data-spinner]")).toContain("spin");
-	// Reduced motion: both hold still, the sweep's band in place.
+	// Reduced motion: the ring holds still.
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	expect(new Set(await animations("svg[data-spinner]"))).toEqual(
 		new Set(["none"]),
 	);
 	release(p.scenarioPath, "threads");
 	release(p.scenarioPath, "prView");
-	await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
-	await expect(ring).toHaveCount(0);
-	// A skeleton under reduced motion: still, still branded.
+	// Idle: the sync icon again, no ring.
+	await expect(refresh).toBeEnabled();
+	await expect(refresh.locator("svg.octicon-sync")).toBeVisible();
+	await expect(refresh.locator("svg[data-spinner]")).toHaveCount(0);
+	// A skeleton bar under reduced motion: still, still branded. (A reload
+	// reads the threads from crb's copy: no held skeleton to look at.)
 	await page.evaluate(() => {
 		const bar = document.createElement("div");
-		bar.className = "skeleton-sweep h-3 w-24";
+		bar.className = "skeleton-sweep h-3 w-24 rounded bg-overlay";
 		bar.dataset.testid = "probe";
 		document.body.append(bar);
 	});

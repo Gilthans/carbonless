@@ -687,7 +687,9 @@ tr[data-drop-line] {
 		var(--color-overlay) 70%,
 		var(--color-overlay) 100%
 	);
-	background-size: 250% 100%;
+	/* The bar shows under 30% of the image: the plain ends, before and after
+	 * the band, so it enters and leaves cleanly at each loop. */
+	background-size: 350% 100%;
 	animation: skeleton-sweep 1.8s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {

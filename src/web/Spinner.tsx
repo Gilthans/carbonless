@@ -11,7 +11,8 @@ export const SPINNER_DROPS_MIN = 14;
  * The spinner's drawing, `aria-hidden`: the logo's gradient ring (magenta,
  * orange, yellow, violet) on a dark track, giving off three drops of paint,
  * for a spinner inside something that has its own name and tooltip (a
- * button, a chip). Brand colours, decoration only. Still under reduced
+ * button, a chip). Brand colours, decoration only: a text colour on it
+ * or its parent doesn't tint it. Never shrinks. Still under reduced
  * motion.
  */
 export function SpinnerIcon(props: { size?: number; className?: string }) {
