@@ -320,23 +320,6 @@ export function splashOffenders(header: Locator) {
 		const bad: string[] = [];
 		const name = (el: Element) =>
 			`${el.tagName.toLowerCase()} ${el.getAttribute("data-testid") ?? el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30)}`;
-		// With pointer events, the path's middle must still hit the path: the
-		// paint lies under it, never over it.
-		const path = h.querySelector("[data-testid=file-path]");
-		splash.style.pointerEvents = "auto";
-		try {
-			if (path) {
-				const r = path.getBoundingClientRect();
-				const hit = document.elementFromPoint(
-					r.left + Math.min(8, r.width / 2),
-					r.top + r.height / 2,
-				);
-				if (!hit || !path.contains(hit))
-					bad.push(`path under ${hit ? name(hit) : "nothing"}`);
-			}
-		} finally {
-			splash.style.pointerEvents = "";
-		}
 		const box = splash.getBoundingClientRect();
 		const backed = (el: Element) => {
 			for (let e: Element | null = el; e && e !== h; e = e.parentElement) {
@@ -348,24 +331,35 @@ export function splashOffenders(header: Locator) {
 			}
 			return false;
 		};
-		for (const el of h.querySelectorAll("*")) {
-			if (
-				splash.contains(el) ||
-				(el.closest("svg") !== el && el.closest("svg"))
-			)
-				continue;
-			const ownText = [...el.childNodes].some(
-				(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
-			);
-			if (!ownText && el.tagName !== "svg" && el.tagName !== "IMG") continue;
-			const r = el.getBoundingClientRect();
-			if (r.width === 0 || r.height === 0) continue;
-			const over =
-				r.left < box.right &&
-				r.right > box.left &&
-				r.top < box.bottom &&
-				r.bottom > box.top;
-			if (over && !backed(el)) bad.push(name(el));
+		// Hit-tested as if the splash took the pointer, the middle of every
+		// text or icon over it must be that content, never the paint: the
+		// paint lies under it. And it must sit on a backing.
+		splash.style.pointerEvents = "auto";
+		try {
+			for (const el of h.querySelectorAll("*")) {
+				if (splash.contains(el)) continue;
+				const svg = el.closest("svg");
+				if (svg && svg !== el) continue;
+				const ownText = [...el.childNodes].some(
+					(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
+				);
+				if (!ownText && el.tagName !== "svg" && el.tagName !== "IMG") continue;
+				const r = el.getBoundingClientRect();
+				if (r.width === 0 || r.height === 0) continue;
+				const left = Math.max(r.left, box.left);
+				const right = Math.min(r.right, box.right);
+				const top = Math.max(r.top, box.top);
+				const bottom = Math.min(r.bottom, box.bottom);
+				if (left >= right || top >= bottom) continue;
+				if (!backed(el)) bad.push(`unbacked ${name(el)}`);
+				const hit = document.elementFromPoint(
+					(left + right) / 2,
+					(top + bottom) / 2,
+				);
+				if (hit && splash.contains(hit)) bad.push(`under paint ${name(el)}`);
+			}
+		} finally {
+			splash.style.pointerEvents = "";
 		}
 		return bad;
 	});
