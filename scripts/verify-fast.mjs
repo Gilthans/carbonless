@@ -173,7 +173,7 @@ const E2E_MAP = [
 	],
 	// The patch set graph, the toast and the since view (the comparison).
 	[
-		/^src\/web\/files\/(PatchsetGraph|HeadToast|graphCards|comparison|FilesPage|FileDiff|DiffBody|FileTree|ProgressBar|useSetStates|landing)\.tsx?$|^src\/web\/(App|shortcuts)\.tsx$|^e2e\/pr-setup\.ts$/,
+		/^src\/web\/files\/(PatchsetGraph|HeadToast|graphCards|comparison|FilesPage|FileDiff|DiffBody|FileTree|ProgressBar|PicadoMeter|meterWidths|useSetStates|landing)\.tsx?$|^src\/web\/(App|shortcuts)\.tsx$|^e2e\/pr-setup\.ts$/,
 		["rereview"],
 	],
 	// The reviewer's agent: review buddy's span threads and the thread

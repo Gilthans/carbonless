@@ -11,6 +11,7 @@ import {
 	fileProgress,
 	fileSection,
 	marksReady,
+	meterFlags,
 	openFiles,
 	pickInTree,
 	progress,
@@ -121,6 +122,56 @@ test("checking a cluster updates file and overall progress", async ({
 	await expect(
 		page.getByRole("radio", { name: "Clusters", exact: true }),
 	).toBeChecked();
+});
+
+test("the page meter is a row of flags that follows the counts", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute("aria-valuenow", "0");
+	const meter = bar.locator('[data-part="picado"]');
+	await expect(meter).toHaveAttribute("aria-hidden", "true");
+	// Nothing reviewed: every flag to do.
+	await expect
+		.poll(async () => new Set(await meterFlags(page)))
+		.toEqual(new Set(["todo"]));
+	const flags = await meterFlags(page);
+	expect(flags.length).toBeGreaterThanOrEqual(3);
+	// The flags fit the meter's box (no page overflow, even on a phone).
+	const box = await meter.boundingBox();
+	const last = await meter.locator("[data-flag]").last().boundingBox();
+	expect(box && last).toBeTruthy();
+	if (box && last) {
+		expect(last.x + last.width).toBeLessThanOrEqual(box.x + box.width + 1);
+	}
+
+	const section = await expand(page, "src/core.ts");
+	await section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	// A quarter, rounded down, at least one green; the rest to do.
+	const n = flags.length;
+	await expect
+		.poll(() => meterFlags(page))
+		.toEqual([
+			...Array(Math.max(1, Math.floor(n / 4))).fill("reviewed"),
+			...Array(n - Math.max(1, Math.floor(n / 4))).fill("todo"),
+		]);
+
+	// Crossing off the rest of the file: its cluster is a hatched flag at the end.
+	await fileAction(section, "Cross off file");
+	await expect(bar).toContainText("1 / 3 clusters reviewed");
+	const after = await meterFlags(page);
+	expect(after[0]).toBe("reviewed");
+	expect(after).toContain("todo");
+	expect(after.at(-1)).toBe("crossed-off");
 });
 
 test("cross off a file without a reason", async ({ page, pr, startCrb }) => {

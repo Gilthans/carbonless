@@ -835,3 +835,11 @@ earlier events" (the Load more button's style) sits above the rail.
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
   the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
   is shared for other flair; it is always `aria-hidden`.
+- **Papel picado meter** (CAR-402). The page's review meter on Files
+  changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
+  on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
+  flag is a slice of the bar: green reviewed, grey to do, violet hatch
+  crossed off; brand colours only on the string. Green rounds down but a
+  nonzero share is at least one flag, and one flag stays to do while
+  anything is left. Flag count follows the width. Per-file and tree
+  meters stay plain bars.
