@@ -43,7 +43,7 @@ export function BrushStroke({ className = "" }: { className?: string }) {
 				d={HIGHLIGHT}
 				fill="none"
 				strokeWidth={0.6}
-				className="stroke-white/25"
+				className="stroke-ink/25"
 			/>
 			<circle
 				cx={99}
@@ -53,11 +53,11 @@ export function BrushStroke({ className = "" }: { className?: string }) {
 			/>
 			<circle
 				cx={1}
-				cy={10.8}
+				cy={10.6}
 				r={0.8}
 				style={{ fill: "var(--color-magenta)" }}
 			/>
-			<circle cx={97} cy={10.4} r={0.6} style={{ fill: "var(--color-teal)" }} />
+			<circle cx={97} cy={10.2} r={0.6} style={{ fill: "var(--color-teal)" }} />
 		</svg>
 	);
 }

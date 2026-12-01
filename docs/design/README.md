@@ -29,7 +29,7 @@ uses is checked for WCAG AA in `src/web/theme.test.ts`; add new pairs there.
 | `cluster-seam` (utility) | where a cluster starts right under another of the same colour (same state, same row kind; e.g. two blocks of an added file, both unreviewed): a 1px hairline at the top of its first row, `canvas` at 45% over the row's own colour, so each cell reads a shade darker of itself. A background image: no height, under the text and the marks' washes, not on the rail. Never between clusters of different colours (their colours already part them), nor where a kind row, a thread, a cross-off note or a collapsed whitespace row sits between (owner, 2026-11-24) |
 | `line-picked` (utility) | lines picked by their numbers in Files changed: the numbers in `ink` on `accent` at 35%, the row under a 10% accent wash; Escape clears |
 | `shade`, `shadow-*` | the one shadow color and the shadows built from it |
-| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`brand-rule`, `cta`), never meaning |
+| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`BrushStroke`, `cta`), never meaning |
 
 ## Color semantics
 
@@ -868,3 +868,4 @@ earlier events" (the Load more button's style) sits above the rail.
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
 - **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), 14px tall over the header's border. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.
+- **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), 14px tall, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.

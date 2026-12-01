@@ -1,26 +1,47 @@
 import type { Page } from "@playwright/test";
-import { expect, reviewPage, test } from "./fixtures";
+import { expect, type PrOptions, reviewPage, test } from "./fixtures";
 
 /*
  * The active tab's underline is a brush stroke (CAR-408): only on the active
- * tab, decoration only, and in its place when the header sticks.
+ * tab, decoration only, beneath the focus ring, and in its place when the
+ * header sticks.
  */
 const TABS = ["Overview", "Files changed", "Final Verdict"] as const;
 
+const text = (lines: string[]) => `${lines.join("\n")}\n`;
+const long = Array.from({ length: 300 }, (_, i) => `long ${i + 1}`);
+/** Long enough that the overview scrolls and the header sticks. */
+const fixture: PrOptions = {
+	overview: { title: "Add widgets" },
+	base: { "long.ts": text(long) },
+	files: [
+		{
+			message: "PR change",
+			files: {
+				"long.ts": text(long.map((l, i) => (i < 150 ? `${l} changed` : l))),
+			},
+		},
+	],
+};
+
+const nav = (page: Page) => page.getByRole("navigation", { name: "PR pages" });
+
 async function expectActive(page: Page, active: (typeof TABS)[number]) {
-	const nav = page.getByRole("navigation", { name: "PR pages" });
 	for (const name of TABS) {
-		const brush = nav.getByRole("link", { name }).getByTestId("brush-stroke");
+		const brush = nav(page)
+			.getByRole("link", { name })
+			.getByTestId("brush-stroke");
 		if (name === active) await expect(brush).toBeVisible();
 		else await expect(brush).toBeHidden();
 	}
-	const tab = nav.getByRole("link", { name: active });
+	const tab = nav(page).getByRole("link", { name: active });
 	const brush = tab.getByTestId("brush-stroke");
 	await expect(brush).toHaveAttribute("aria-hidden", "true");
 	expect(await brush.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe(
 		"none",
 	);
-	// Under the label, across the tab, never over its text.
+	// Under the label, across the tab, never over its text; at most on the
+	// header's 1px border below it, never over the page beneath.
 	const t = await tab.boundingBox();
 	const b = await brush.boundingBox();
 	const label = await tab.evaluate((el) => {
@@ -38,39 +59,92 @@ async function expectActive(page: Page, active: (typeof TABS)[number]) {
 	expect(b.y).toBeGreaterThanOrEqual(label);
 	expect(b.x).toBeGreaterThanOrEqual(t.x - 0.5);
 	expect(b.x + b.width).toBeLessThanOrEqual(t.x + t.width + 0.5);
+	expect(b.y + b.height).toBeLessThanOrEqual(t.y + t.height + 1.5);
 	expect(b.height).toBeGreaterThanOrEqual(12);
 }
 
-test("the active tab wears the brush stroke, the others don't", async ({
+test("the active tab wears the brush stroke, the others don't, also with the header stuck", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
-	await pr({ overview: { title: "Add widgets" } });
+	await pr(fixture);
 	const s = await startCrb();
 	await page.goto(reviewPage(s.url, "files"));
 	await expectActive(page, "Files changed");
-	const nav = page.getByRole("navigation", { name: "PR pages" });
-	const navBox = await nav.boundingBox();
 
-	await nav.getByRole("link", { name: "Overview" }).click();
+	await nav(page).getByRole("link", { name: "Final Verdict" }).click();
+	await expect(page.getByTestId("github-status")).toBeVisible();
+	await expectActive(page, "Final Verdict");
+
+	await nav(page).getByRole("link", { name: "Overview" }).click();
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toContainText("Add widgets");
 	await expectActive(page, "Overview");
 
-	await nav.getByRole("link", { name: "Final Verdict" }).click();
-	await expect(page.getByTestId("github-status")).toBeVisible();
-	await expectActive(page, "Final Verdict");
-	// The stroke takes no room: the tab row keeps its height.
-	expect((await nav.boundingBox())?.height).toBe(navBox?.height);
-
-	// Stuck (compact) header: still there, under the active tab.
+	// Stuck (compact) header: the compact row is live, the stroke still
+	// under the active tab, nothing overflows.
 	await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-	await expectActive(page, "Final Verdict");
+	await expect(page.getByTestId("compact-title")).not.toHaveAttribute("inert");
+	await expect(page.getByTestId("compact-home-link")).not.toHaveAttribute(
+		"inert",
+	);
+	await expectActive(page, "Overview");
 	expect(
 		await page.evaluate(
 			() => document.documentElement.scrollWidth - window.innerWidth,
 		),
 	).toBeLessThanOrEqual(0);
+});
+
+test("the focus ring paints over the stroke, its bottom edge whole", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	const tab = nav(page).getByRole("link", { name: "Final Verdict" });
+	await expect(tab.getByTestId("brush-stroke")).toBeVisible();
+	// Keyboard focus (a key press first marks the input as the keyboard).
+	await page.keyboard.press("Shift");
+	await tab.focus();
+	await expect(tab).toHaveCSS("outline-style", "solid");
+	// Painted beneath the tab's own paint, the outline included: the tab is
+	// its own stacking context and the stroke sits below it.
+	await expect(tab).toHaveCSS("isolation", "isolate");
+	await expect(tab.getByTestId("brush-stroke")).toHaveCSS("z-index", "-10");
+	const ring = await tab.evaluate((el) => getComputedStyle(el).outlineColor);
+	const dpr = await page.evaluate(() => window.devicePixelRatio);
+	const shot = await tab.screenshot({ animations: "disabled" });
+	// The ring's bottom side (outline-2 at -2px: the tab's last 2px), across
+	// the middle of the tab: every pixel is the ring's colour, not paint.
+	const misses = await page.evaluate(
+		async ({ png, ring, dpr }) => {
+			const img = new Image();
+			img.src = `data:image/png;base64,${png}`;
+			await img.decode();
+			const c = document.createElement("canvas");
+			c.width = img.width;
+			c.height = img.height;
+			const g = c.getContext("2d");
+			if (!g) throw new Error("no canvas");
+			g.drawImage(img, 0, 0);
+			const want = ring.match(/\d+/g)?.slice(0, 3).map(Number);
+			if (!want) throw new Error(`no ring colour: ${ring}`);
+			const [w0 = 0, w1 = 0, w2 = 0] = want;
+			let out = 0;
+			for (let y = img.height - Math.round(2 * dpr); y < img.height; y++)
+				for (let x = Math.round(img.width / 4); x < (img.width * 3) / 4; x++) {
+					const [r = 0, gr = 0, b = 0] = g.getImageData(x, y, 1, 1).data;
+					const d = Math.abs(r - w0) + Math.abs(gr - w1) + Math.abs(b - w2);
+					if (d > 30) out++;
+				}
+			return out;
+		},
+		{ png: shot.toString("base64"), ring, dpr },
+	);
+	expect(misses).toBe(0);
 });
