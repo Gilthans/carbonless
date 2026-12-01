@@ -39,7 +39,11 @@ import {
 	type VerdictRequest,
 	type WriteError,
 } from "../shared/types.js";
-import type { UpdateInfo, UpdateRequest } from "../shared/update.js";
+import type {
+	ChannelRequest,
+	UpdateInfo,
+	UpdateRequest,
+} from "../shared/update.js";
 import {
 	isPublicIcon,
 	registerAccessKey,
@@ -128,7 +132,11 @@ import {
 	runningBuildNotes,
 } from "./update/notes.js";
 import { channelOf } from "./update/semver.js";
-import { UpdateRefusedError, type Updater } from "./update/updater.js";
+import {
+	ChannelSaveError,
+	UpdateRefusedError,
+	type Updater,
+} from "./update/updater.js";
 import { verdictProblem } from "./verdict.js";
 import {
 	BOOT_ID,
@@ -196,7 +204,9 @@ const noUpdate = (): UpdateInfo => ({
 	failed: null,
 	commit: BUILD.commit,
 	boot: BOOT_ID,
+	// No updater: nothing is followed; the version's own, for the page.
 	channel: channelOf(BUILD.version),
+	channelOlder: null,
 	install: null,
 	byHand: false,
 	byHandReason: null,
@@ -433,6 +443,7 @@ export async function buildApp(
 		}
 		if (error instanceof BadRequestError) return send(400, error.message);
 		if (error instanceof UpdateRefusedError) return send(409, error.message);
+		if (error instanceof ChannelSaveError) return send(500, error.message);
 		if (error instanceof NotesError) return send(502, error.message);
 		if (error instanceof InvalidPlacementError) {
 			return send(400, error.message);
@@ -558,6 +569,18 @@ export async function buildApp(
 		}
 		if (!options.updater) throw new UpdateRefusedError("No updates here");
 		return reply.status(202).send(await options.updater.update(body.version));
+	});
+	// Global settings' channel switch (CAR-376): saved to config.json,
+	// followed at once; its answer the fresh info, after the new channel's
+	// check.
+	app.post("/api/update/channel", async (request, reply) => {
+		reply.header("cache-control", "no-store");
+		const body = request.body as Partial<ChannelRequest> | undefined;
+		if (body?.channel !== "rc" && body?.channel !== "latest") {
+			throw new BadRequestError('Expected { channel: "rc" | "latest" }');
+		}
+		if (!options.updater) throw new UpdateRefusedError("Update checks are off");
+		return options.updater.switchChannel(body.channel);
 	});
 	// What's new up to the version on offer (the toast's and Global
 	// settings' modal): loaded when the update was found, kept per version.

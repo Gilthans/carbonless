@@ -332,6 +332,13 @@ export async function readConfig(): Promise<ConfigRead> {
 	return read;
 }
 
+/**
+ * config.json exists but doesn't read (not JSON, not an object): a write
+ * that would replace it with the defaults is refused instead. The message
+ * is short (the page shows it).
+ */
+export class ConfigUnreadableError extends Error {}
+
 /** One update at a time in this process: each reads the last one's file. */
 let updates: Promise<unknown> = Promise.resolve();
 
@@ -344,11 +351,21 @@ let updates: Promise<unknown> = Promise.resolve();
  */
 export function updateConfig(
 	change: (c: CrbConfig) => CrbConfig,
-	/** `removeTelemetry`: drop the section even when it doesn't read (crb telemetry off). */
-	options: { removeTelemetry?: boolean } = {},
+	/**
+	 * `removeTelemetry`: drop the section even when it doesn't read (crb
+	 * telemetry off). `keepUnreadable`: refuse (ConfigUnreadableError) when
+	 * the file doesn't read, rather than write the defaults over it.
+	 */
+	options: { removeTelemetry?: boolean; keepUnreadable?: boolean } = {},
 ): Promise<CrbConfig> {
 	const run = updates.then(async () => {
-		const { raw } = await readRaw();
+		const { raw, problem } = await readRaw();
+		if (problem && options.keepUnreadable) {
+			// "config.json is not valid JSON (…); using the defaults": the gist.
+			throw new ConfigUnreadableError(
+				problem.replace(/ \(.*$/, "").replace(/; using the defaults$/, ""),
+			);
+		}
 		const before = validate(raw).config;
 		const next = change(before);
 		const checked = validate(next as unknown as Json);
@@ -395,4 +412,18 @@ export function updateConfig(
 	});
 	updates = run.catch(() => {});
 	return run;
+}
+
+/**
+ * Global settings' channel switch (CAR-376): config.json's
+ * `updates.channel`, the same setting as a hand edit; every other key
+ * (`updates.check`, unknown ones) kept. A file that doesn't read is left
+ * as written (ConfigUnreadableError), never replaced by the defaults.
+ */
+export async function saveUpdateChannel(
+	channel: "rc" | "latest",
+): Promise<void> {
+	await updateConfig((c) => ({ ...c, updates: { ...c.updates, channel } }), {
+		keepUnreadable: true,
+	});
 }

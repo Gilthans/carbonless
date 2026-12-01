@@ -9,7 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentConfig } from "../shared/agent.js";
-import { DEFAULT_CONFIG, readConfig, updateConfig } from "./config";
+import {
+	ConfigUnreadableError,
+	DEFAULT_CONFIG,
+	readConfig,
+	saveUpdateChannel,
+	updateConfig,
+} from "./config";
 
 describe("config", () => {
 	let dir: string;
@@ -232,6 +238,45 @@ describe("config", () => {
 		expect((await readConfig()).problems).toEqual([
 			"updates must be an object; using the defaults",
 		]);
+	});
+
+	it("saveUpdateChannel writes updates.channel only: every other key kept, also unknown ones (CAR-376)", async () => {
+		write(
+			JSON.stringify({
+				extra: 1,
+				serve: { host: "0.0.0.0", port: 4800, own: "x" },
+				updates: { check: false, other: 1 },
+			}),
+		);
+		await saveUpdateChannel("rc");
+		expect(onDisk()).toMatchObject({
+			extra: 1,
+			serve: { host: "0.0.0.0", port: 4800, own: "x" },
+			updates: { check: false, other: 1, channel: "rc" },
+		});
+		await saveUpdateChannel("latest");
+		expect(onDisk().updates).toEqual({
+			check: false,
+			other: 1,
+			channel: "latest",
+		});
+		expect((await readConfig()).config.updates).toEqual({
+			check: false,
+			channel: "latest",
+		});
+	});
+
+	it("saveUpdateChannel never writes over a config.json that doesn't read: refused with a short why (CAR-376)", async () => {
+		for (const [text, why] of [
+			['{ "updates": { "check": false, }', "config.json is not valid JSON"],
+			["[1, 2]", "config.json is not a JSON object"],
+		] as const) {
+			write(text);
+			const saving = saveUpdateChannel("rc");
+			await expect(saving).rejects.toBeInstanceOf(ConfigUnreadableError);
+			await expect(saving).rejects.toThrow(new RegExp(`^${why}$`));
+			expect(readFileSync(file(), "utf8")).toBe(text);
+		}
 	});
 
 	it("updateConfig over garbage rewrites a valid file, unknown keys of the good parts kept", async () => {
