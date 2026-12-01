@@ -500,8 +500,16 @@ test("an empty answer in the open box shows the calavera beside its unchanged te
 	await expect(art).toHaveAttribute("data-face", "empty");
 	// Beside the text, never over it.
 	const artBox = await art.boundingBox();
-	const textBox = await empty.getByText("No matches").boundingBox();
-	expect(artBox && textBox && artBox.x + artBox.width <= textBox.x).toBe(true);
+	const textLeft = await empty.evaluate((p) => {
+		const node = [...p.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+		if (!node) return null;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		return range.getBoundingClientRect().left;
+	});
+	expect(
+		artBox && textLeft !== null && artBox.x + artBox.width <= textLeft,
+	).toBe(true);
 	// The art isn't a tap target: a tap on it lands on the list, not the art.
 	await expect(art).toHaveCSS("pointer-events", "none");
 });
