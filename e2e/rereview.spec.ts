@@ -17,6 +17,7 @@ import {
 	resetFile,
 	rowTop,
 	sideBySide,
+	splashOffenders,
 	tapHeight,
 	treeNumbers,
 	withTree,
@@ -3037,6 +3038,13 @@ test("a file undone since the last review shows no chip for a zero count: none f
 	await expect(done).toHaveAttribute("data-gone-file", "done.txt");
 	// The reviewed edit undone: "1 gone".
 	await expect(chips(done)).toHaveText(["1 gone"]);
+	// The full diff's header splash, here too (principle 9; CAR-388): its
+	// text backed, the paint never over it.
+	await expect(done.locator("header").getByTestId("splash")).toHaveAttribute(
+		"aria-hidden",
+		"true",
+	);
+	expect(await splashOffenders(done.locator("header"))).toEqual([]);
 	// The unread edit undone is no gone work: no chip at all, never "0 gone".
 	await expect(chips(notes)).toHaveCount(0);
 	// done.txt's gone work marked: its count is zero, so no chip.

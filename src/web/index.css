@@ -353,7 +353,8 @@ table[data-selecting="new"] td[data-side="LEFT"] {
  * What must read over a paint splash (the file header, CAR-388): the
  * parent's own background (`--splash-bg`, raised or the finished wash) at
  * 74%, a little past the box, so the paint shows around the text, not
- * under it. A control's hover background still wins (a variant).
+ * under it. A control's hover background still wins (a variant). The
+ * element keeps its own corner radius.
  */
 @utility splash-backing {
 	--backing: color-mix(
@@ -363,7 +364,10 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 	);
 	background-color: var(--backing);
 	box-shadow: 0 0 0 3px var(--backing);
-	border-radius: 5px;
+	/* A hovered control's own background, with no ring of the old one. */
+	&:is(button):hover {
+		box-shadow: none;
+	}
 }
 
 /*

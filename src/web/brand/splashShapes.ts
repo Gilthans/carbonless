@@ -69,7 +69,8 @@ function brand(i: number, colors: readonly BrandColor[] = BRAND_COLORS) {
 	return colors[i % colors.length] as BrandColor;
 }
 
-const f = (n: number) => n.toFixed(1);
+/** Whole viewBox units: at 44px tall a tenth is invisible, and halves the text. */
+const f = (n: number) => String(Math.round(n));
 
 /** A lumpy closed blob of `n` points around (cx, cy), as quadratic curves. */
 function blobPath(
@@ -117,7 +118,8 @@ export function makeSplash(seed: number, options: SplashOptions = {}): Splash {
 			x = nx;
 			y = ny;
 		}
-		shapes.push({ kind: "stroke", d, color, width: 0.7 + r() * 1.3 });
+		const width = Math.round((0.7 + r() * 1.3) * 10) / 10;
+		shapes.push({ kind: "stroke", d, color, width });
 	}
 	// Two blobs on the left edge, where the paint hit.
 	for (let i = 0; i < 2; i++) {
@@ -127,8 +129,9 @@ export function makeSplash(seed: number, options: SplashOptions = {}): Splash {
 		const rad = H * (0.22 + r() * 0.12);
 		shapes.push({ kind: "blob", d: blobPath(r, cx, cy, rad, 10), color });
 	}
-	// Drops, fewer and smaller to the right.
-	for (let i = 0; i < 40; i++) {
+	// Drops, fewer and smaller to the right (20: a 500-file PR's headers
+	// stay light in the DOM).
+	for (let i = 0; i < 20; i++) {
 		const t = r() ** 1.8;
 		const x = t * W * 0.75;
 		const size = (1 - t) * 4.5 * (0.3 + r());
@@ -139,12 +142,28 @@ export function makeSplash(seed: number, options: SplashOptions = {}): Splash {
 		} else {
 			shapes.push({
 				kind: "drop",
-				cx: x,
-				cy: y,
-				r: Math.max(0.6, size),
+				cx: Math.round(x),
+				cy: Math.round(y),
+				r: Math.round(Math.max(0.6, size) * 10) / 10,
 				color,
 			});
 		}
 	}
 	return { width: W, height: H, colors, shapes };
+}
+
+const byPath = new Map<string, Splash>();
+
+/**
+ * A path's splash, drawn once per page: headers remount, and a path's
+ * drawing never changes. Bounded so a long session can't grow it forever.
+ */
+export function splashForPath(path: string): Splash {
+	let splash = byPath.get(path);
+	if (!splash) {
+		if (byPath.size >= 5000) byPath.clear();
+		splash = makeSplash(splashSeed(path));
+		byPath.set(path, splash);
+	}
+	return splash;
 }

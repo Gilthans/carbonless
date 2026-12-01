@@ -17,6 +17,7 @@ import {
 	progress,
 	resetFile,
 	sideBySide,
+	splashOffenders,
 	treeNumbers,
 	withTree,
 } from "./files-ui";
@@ -2470,15 +2471,10 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 	await expect(progress(page)).toBeVisible();
 	expect(await drawing("src/core.ts")).toBe(first);
 
-	// The path reads on top of the paint: its middle hits the path, never
-	// the splash, and it selects as text.
+	// The paint lies under the text, never over it: everything over the
+	// splash is backed, and the path stays on top. It selects as text.
+	expect(await splashOffenders(core.locator("header"))).toEqual([]);
 	const path = core.getByTestId("file-path");
-	const onTop = await path.evaluate((el) => {
-		const r = el.getBoundingClientRect();
-		const hit = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
-		return hit !== null && el.contains(hit);
-	});
-	expect(onTop).toBe(true);
 	await path.locator("span").first().selectText();
 	expect(await page.evaluate(() => String(window.getSelection()))).toContain(
 		"src/core.ts",
@@ -2514,6 +2510,18 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 	expect(done.header).not.toEqual(open.header);
 	expect(done.path.slice(0, 3)).toEqual(done.header);
 	await expect(renamed.locator("header").getByTestId("splash")).toBeVisible();
+	expect(await splashOffenders(renamed.locator("header"))).toEqual([]);
+	// The finished header's 3px green edge stays untinted: the paint
+	// starts past it.
+	const edge = await renamed.locator("header").evaluate((h) => {
+		const s = h.querySelector("[data-testid=splash]") as HTMLElement;
+		return (
+			s.getBoundingClientRect().left -
+			h.getBoundingClientRect().left -
+			h.clientLeft
+		);
+	});
+	expect(edge).toBeGreaterThanOrEqual(3);
 
 	// An open file's header still sticks, splash and all.
 	const section = await expand(page, "src/core.ts");

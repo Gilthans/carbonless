@@ -2,7 +2,12 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Splash } from "./Splash";
-import { BRAND_COLORS, makeSplash, splashSeed } from "./splashShapes";
+import {
+	BRAND_COLORS,
+	makeSplash,
+	splashForPath,
+	splashSeed,
+} from "./splashShapes";
 
 const paths = [
 	"src/api/client.ts",
@@ -57,14 +62,36 @@ describe("makeSplash", () => {
 		}
 	});
 
-	it("keeps every drop and blob centre inside the drawing's height", () => {
-		const { shapes, height } = makeSplash(splashSeed("src/api/client.ts"));
-		for (const s of shapes) {
-			if (s.kind === "drop") {
+	it("keeps every drop's centre inside the drawing's height", () => {
+		for (const path of paths) {
+			const { shapes, height } = makeSplash(splashSeed(path));
+			for (const s of shapes) {
+				if (s.kind !== "drop") continue;
 				expect(s.cy).toBeGreaterThanOrEqual(0);
 				expect(s.cy).toBeLessThanOrEqual(height);
 			}
 		}
+	});
+
+	it("stays light: 27 shapes in whole units (a 500-file PR's headers)", () => {
+		for (const path of paths) {
+			const { shapes } = makeSplash(splashSeed(path));
+			expect(shapes).toHaveLength(5 + 2 + 20);
+			for (const s of shapes) {
+				if (s.kind === "drop") {
+					expect(Number.isInteger(s.cx)).toBe(true);
+					expect(Number.isInteger(s.cy)).toBe(true);
+				} else expect(s.d).not.toMatch(/\./);
+			}
+		}
+	});
+});
+
+describe("splashForPath", () => {
+	it("draws a path once and hands back the same drawing", () => {
+		const a = splashForPath("src/cached.ts");
+		expect(splashForPath("src/cached.ts")).toBe(a);
+		expect(a).toEqual(makeSplash(splashSeed("src/cached.ts")));
 	});
 });
 
@@ -78,9 +105,10 @@ describe("Splash", () => {
 		expect(painted.length).toBeGreaterThan(10);
 		const brand = BRAND_COLORS.map((c) => `var(--color-${c})`);
 		for (const el of painted) {
-			const style = (el as SVGElement).style;
-			const paint =
-				style.fill && style.fill !== "none" ? style.fill : style.stroke;
+			// A stroke's own colour, else its colour group's fill.
+			const own = (el as SVGElement).style.stroke;
+			const group = el.closest("g") as SVGGElement | null;
+			const paint = own || group?.style.fill;
 			expect(brand).toContain(paint);
 			// Not add/del, ok/bad, warn (pending) or crossed: meaning stays theirs.
 			expect(paint).not.toMatch(/ok|bad|add|del|warn|crossed|done/);

@@ -1487,10 +1487,12 @@ export function FileDiff(props: {
 				}`}
 			>
 				{/* Paint from the left, the same for a path every time; on a
-				    phone the top row only (the path's), behind the backings. */}
+				    phone the top row only (the path's), behind the backings.
+				    It starts past the finished header's 3px green edge, which
+				    is the header's own shadow and would sit under the paint. */}
 				<Splash
 					seed={file.path}
-					className="top-0 left-0 h-11 w-[min(40%,520px)] @lg:bottom-0 @lg:h-auto"
+					className="top-0 left-[3px] h-11 w-[min(40%,520px)] @lg:bottom-0 @lg:h-auto"
 				/>
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
@@ -1501,7 +1503,7 @@ export function FileDiff(props: {
 					{(summaryTrigger) => (
 						<div className="flex min-h-11 flex-wrap items-center gap-x-1.5 pt-1 @lg:flex-nowrap @lg:pt-0 @2xl:gap-x-3">
 							<div className="flex min-w-0 flex-1 basis-full items-center gap-1.5 @lg:order-3 @lg:basis-0">
-								<span className="splash-backing flex shrink-0">
+								<span className="splash-backing flex shrink-0 rounded-[5px]">
 									<ChangeKindIcon file={file} tooltip />
 								</span>
 								<PathScroller
@@ -1516,12 +1518,12 @@ export function FileDiff(props: {
 									}
 								/>
 								{file.lfs && (
-									<span className="splash-backing flex shrink-0">
+									<span className="splash-backing flex shrink-0 rounded-[5px]">
 										<LfsIcon />
 									</span>
 								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
-								<span className="splash-backing flex shrink-0">
+								<span className="splash-backing flex shrink-0 rounded-[5px]">
 									<ChangeCount file={file} hover={summaryTrigger} />
 								</span>
 							</div>
@@ -1533,7 +1535,7 @@ export function FileDiff(props: {
 								<span
 									data-testid="since-chips"
 									aria-busy={props.sincePending || undefined}
-									className="splash-backing flex min-h-5 basis-full flex-wrap items-center gap-1 @lg:order-4 @lg:basis-auto"
+									className="splash-backing flex min-h-5 basis-full flex-wrap rounded-[5px] empty:bg-transparent empty:shadow-none items-center gap-1 @lg:order-4 @lg:basis-auto"
 								>
 									{props.sincePending && !props.sinceInfo ? (
 										<Spinner label="Computing what changed" size={12} />
@@ -1557,10 +1559,10 @@ export function FileDiff(props: {
 							>
 								{expanded ? "▾" : "▸"}
 							</button>
-							<span className="splash-backing flex shrink-0 @lg:order-2">
+							<span className="splash-backing flex shrink-0 rounded-[5px] @lg:order-2">
 								<StatusIcon file={shown} hover={summaryTrigger} />
 							</span>
-							<div className="splash-backing ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
+							<div className="splash-backing ml-auto flex shrink-0 items-center gap-1.5 rounded-[5px] @lg:order-5">
 								{!expanded && (agentMine.length > 0 || agentLoading) && (
 									<AgentBubble
 										threads={agentMine}
@@ -1606,7 +1608,7 @@ export function FileDiff(props: {
 								// target never lies over the buttons or the meter.
 								<span
 									data-testid="ws-left-out-slot"
-									className="splash-backing flex shrink-0 items-center justify-center pointer-coarse:size-10 @lg:order-6"
+									className="splash-backing flex shrink-0 items-center justify-center rounded-[5px] pointer-coarse:size-10 @lg:order-6"
 								>
 									<WhitespaceLeftOut count={leftOut} slot />
 								</span>
@@ -2248,30 +2250,39 @@ export function GoneFile(props: {
 			}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
+			{/* The full diff's header splash too (principle 9), same seed. */}
 			<header
 				ref={headerEl}
-				className={`@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 ${
+				className={`@container isolate flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 [--splash-bg:var(--color-raised)] ${
 					expanded
 						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
-						: ""
+						: "relative"
 				}`}
 			>
+				<Splash
+					seed={props.path}
+					className="top-0 left-[3px] h-11 w-[min(40%,520px)] @lg:bottom-0 @lg:h-auto"
+				/>
 				<button
 					ref={toggleButton}
 					type="button"
 					aria-expanded={expanded}
 					aria-label={expanded ? "Collapse file" : "Expand file"}
 					onClick={() => setExpanded(!expanded)}
-					className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+					className="splash-backing flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
 				>
 					{expanded ? "▾" : "▸"}
 				</button>
 				<PathScroller
+					backed
 					text={props.path}
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
-				<span data-testid="since-chips" className="flex items-center gap-1">
+				<span
+					data-testid="since-chips"
+					className="splash-backing flex items-center gap-1 rounded-[5px] empty:bg-transparent empty:shadow-none"
+				>
 					{/* A count of zero shows no chip, never "0 gone" (CAR-319). */}
 					{props.info?.counts.gone !== 0 && (
 						<KindChip
@@ -2282,7 +2293,7 @@ export function GoneFile(props: {
 					)}
 				</span>
 				{pieces.length > 0 && (
-					<div className="ml-auto flex shrink-0 items-center gap-1.5">
+					<div className="splash-backing ml-auto flex shrink-0 items-center gap-1.5 rounded-[5px]">
 						<FileMarkActions
 							cross={{ undo: unCross !== null, none: !left && !unCross }}
 							review={{ undo: unReview !== null, none: !left && !unReview }}

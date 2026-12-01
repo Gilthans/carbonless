@@ -306,3 +306,67 @@ export const tapHeight = (el: Locator) =>
 		// Both ends hit: the run is one longer than their distance.
 		return bottom - top + 1;
 	});
+
+/**
+ * What in a file header the paint splash (CAR-388) could show under: every
+ * text, icon or image over the splash's box must sit on a backing (a
+ * `splash-backing`, or an ancestor with its own background), and the path
+ * must stay on top even with the splash hit-testable. Empty when all is well.
+ */
+export function splashOffenders(header: Locator) {
+	return header.evaluate((h) => {
+		const splash = h.querySelector<HTMLElement>("[data-testid=splash]");
+		if (!splash) return ["no splash"];
+		const bad: string[] = [];
+		const name = (el: Element) =>
+			`${el.tagName.toLowerCase()} ${el.getAttribute("data-testid") ?? el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30)}`;
+		// With pointer events, the path's middle must still hit the path: the
+		// paint lies under it, never over it.
+		const path = h.querySelector("[data-testid=file-path]");
+		splash.style.pointerEvents = "auto";
+		try {
+			if (path) {
+				const r = path.getBoundingClientRect();
+				const hit = document.elementFromPoint(
+					r.left + Math.min(8, r.width / 2),
+					r.top + r.height / 2,
+				);
+				if (!hit || !path.contains(hit))
+					bad.push(`path under ${hit ? name(hit) : "nothing"}`);
+			}
+		} finally {
+			splash.style.pointerEvents = "";
+		}
+		const box = splash.getBoundingClientRect();
+		const backed = (el: Element) => {
+			for (let e: Element | null = el; e && e !== h; e = e.parentElement) {
+				if (e.classList.contains("splash-backing")) return true;
+				const style = getComputedStyle(e);
+				if (style.backgroundImage !== "none") return true;
+				if (!/rgba?\(.*,\s*0\)$|transparent/.test(style.backgroundColor))
+					return true;
+			}
+			return false;
+		};
+		for (const el of h.querySelectorAll("*")) {
+			if (
+				splash.contains(el) ||
+				(el.closest("svg") !== el && el.closest("svg"))
+			)
+				continue;
+			const ownText = [...el.childNodes].some(
+				(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
+			);
+			if (!ownText && el.tagName !== "svg" && el.tagName !== "IMG") continue;
+			const r = el.getBoundingClientRect();
+			if (r.width === 0 || r.height === 0) continue;
+			const over =
+				r.left < box.right &&
+				r.right > box.left &&
+				r.top < box.bottom &&
+				r.bottom > box.top;
+			if (over && !backed(el)) bad.push(name(el));
+		}
+		return bad;
+	});
+}
