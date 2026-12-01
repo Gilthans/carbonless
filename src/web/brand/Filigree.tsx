@@ -7,7 +7,7 @@ import { useId } from "react";
  * The stroke and fill run from the label's violet at the outer end to the
  * brand magenta next to the label.
  */
-export function Flourish({ mirror = false }: { mirror?: boolean }) {
+function Flourish({ mirror = false }: { mirror?: boolean }) {
 	// useId's characters aren't all safe inside url(#…).
 	const id = `flourish-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 	const paint = `url(#${id})`;
