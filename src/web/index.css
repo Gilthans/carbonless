@@ -350,6 +350,23 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 }
 
 /*
+ * What must read over a paint splash (the file header, CAR-388): the
+ * parent's own background (`--splash-bg`, raised or the finished wash) at
+ * 74%, a little past the box, so the paint shows around the text, not
+ * under it. A control's hover background still wins (a variant).
+ */
+@utility splash-backing {
+	--backing: color-mix(
+		in srgb,
+		var(--splash-bg, var(--color-raised)) 74%,
+		transparent
+	);
+	background-color: var(--backing);
+	box-shadow: 0 0 0 3px var(--backing);
+	border-radius: 5px;
+}
+
+/*
  * Lines picked by their numbers (Files changed): the numbers at 35% accent
  * in `ink` (stronger than thread-mark's 20%: a pick is the thing in hand),
  * every cell under a 10% accent wash. theme.test.ts checks the numbers.

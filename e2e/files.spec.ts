@@ -2444,3 +2444,88 @@ for (const c of labelCases) {
 		}
 	});
 }
+
+test("each file header has its own paint splash, behind backed text (CAR-388)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const core = fileSection(page, "src/core.ts");
+	const splash = core.locator("header").getByTestId("splash");
+	await expect(splash).toHaveAttribute("aria-hidden", "true");
+	await expect(splash).toHaveCSS("pointer-events", "none");
+	// Seeded by the path: another file's differs, and a reload draws it again.
+	const drawing = (path: string) =>
+		fileSection(page, path)
+			.locator("header")
+			.getByTestId("splash")
+			.evaluate((el) => el.innerHTML);
+	const first = await drawing("src/core.ts");
+	expect(first).not.toBe(await drawing("src/util.ts"));
+	await page.reload();
+	await expect(progress(page)).toBeVisible();
+	expect(await drawing("src/core.ts")).toBe(first);
+
+	// The path reads on top of the paint: its middle hits the path, never
+	// the splash, and it selects as text.
+	const path = core.getByTestId("file-path");
+	const onTop = await path.evaluate((el) => {
+		const r = el.getBoundingClientRect();
+		const hit = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
+		return hit !== null && el.contains(hit);
+	});
+	expect(onTop).toBe(true);
+	await path.locator("span").first().selectText();
+	expect(await page.evaluate(() => String(window.getSelection()))).toContain(
+		"src/core.ts",
+	);
+
+	// Backings take the header's own background at 74%, finished or not.
+	const backing = async (section: Locator) =>
+		section.evaluate((el) => {
+			// rgb(r g b / a), or color-mix's color(srgb r g b / a) in 0…1.
+			const rgb = (c: string) => {
+				const n = c.match(/[\d.]+/g)?.map(Number) ?? [];
+				const unit = c.startsWith("color(");
+				return n.map((v, i) => (unit && i < 3 ? Math.round(v * 255) : v));
+			};
+			const header = el.querySelector("header") as HTMLElement;
+			const path = el.querySelector("[data-testid=file-path]") as HTMLElement;
+			return {
+				header: rgb(getComputedStyle(header).backgroundColor).slice(0, 3),
+				path: rgb(getComputedStyle(path).backgroundColor),
+			};
+		});
+	const open = await backing(core);
+	expect(open.path.slice(0, 3)).toEqual(open.header);
+	expect(open.path[3]).toBeCloseTo(0.74, 2);
+	const renamed = fileSection(page, "docs/new.md");
+	await fileAction(renamed, "Cross off file");
+	await expect(fileProgress(renamed)).toContainText("crossed off");
+	await expect(renamed.locator("header")).toHaveAttribute(
+		"data-finished",
+		"true",
+	);
+	const done = await backing(renamed);
+	expect(done.header).not.toEqual(open.header);
+	expect(done.path.slice(0, 3)).toEqual(done.header);
+	await expect(renamed.locator("header").getByTestId("splash")).toBeVisible();
+
+	// An open file's header still sticks, splash and all.
+	const section = await expand(page, "src/core.ts");
+	await expect(section.locator("header")).toHaveCSS("position", "sticky");
+	await expect(splash).toBeVisible();
+
+	if (isMobile) {
+		// Two rows on a phone: the paint stays on the path's row.
+		const box = await splash.boundingBox();
+		const head = await section.locator("header").boundingBox();
+		expect(box?.height).toBeLessThanOrEqual(44);
+		expect(head?.height).toBeGreaterThan(44);
+	}
+	await expectNoPageOverflow(page);
+});

@@ -49,6 +49,7 @@ import {
 	useAgentPlacing,
 } from "../agent/placeable";
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
+import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
@@ -401,8 +402,11 @@ function PathScroller({
 	marks = [],
 	className = "",
 	fade = "from-raised",
+	backed = false,
 }: {
 	text: string;
+	/** On a splash-backing, as wide as the text (the header's splash shows beside it). */
+	backed?: boolean;
 	/** The find's hits on the text. */
 	marks?: readonly FindMark[];
 	/** The fade's start color: the header's background. */
@@ -455,7 +459,9 @@ function PathScroller({
 						tabIndex={0}
 						data-testid="file-path"
 						onScroll={(event) => setClipped(event.currentTarget.scrollLeft > 0)}
-						className="overflow-x-auto rounded font-mono text-sm whitespace-nowrap text-ink [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-accent"
+						className={`overflow-x-auto rounded font-mono text-sm whitespace-nowrap text-ink [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-accent ${
+							backed ? "splash-backing w-fit max-w-full" : ""
+						}`}
 					>
 						<span ref={inner} className="inline-block py-1">
 							<MarkedText text={text} marks={marks} />
@@ -535,7 +541,7 @@ function FileProgress(props: {
 				data-state="empty"
 				// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 				tabIndex={0}
-				className="flex h-9 w-28 shrink-0 items-center justify-end rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
+				className="splash-backing flex h-9 w-28 shrink-0 items-center justify-end rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
 			>
 				Nothing to read
 			</div>
@@ -553,7 +559,7 @@ function FileProgress(props: {
 			// Focusable so keyboard and touch users can read the tooltip.
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 			tabIndex={0}
-			className="flex h-9 w-28 shrink-0 flex-col justify-center gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
+			className="splash-backing flex h-9 w-28 shrink-0 flex-col justify-center gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
 		>
 			<span className="truncate text-right text-xs text-muted tabular-nums">
 				<span className="@2xl:hidden">
@@ -1468,16 +1474,24 @@ export function FileDiff(props: {
 				// header must not let lines show through. Finished (every cluster
 				// reviewed or crossed off): an opaque green wash and a green left
 				// edge, so unreviewed files stand out while scrolling.
-				className={`@container border-b border-line px-1.5 ${
+				// The splash's backings take the header's background (--splash-bg);
+				// sticky or relative, it isolates so the splash stays behind.
+				className={`@container isolate border-b border-line px-1.5 ${
 					shown.done
-						? "bg-ok-wash shadow-[inset_3px_0_0_var(--color-ok-fill)]"
-						: "bg-raised"
+						? "bg-ok-wash shadow-[inset_3px_0_0_var(--color-ok-fill)] [--splash-bg:var(--color-ok-wash)]"
+						: "bg-raised [--splash-bg:var(--color-raised)]"
 				} ${
 					expanded
 						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
-						: ""
+						: "relative"
 				}`}
 			>
+				{/* Paint from the left, the same for a path every time; on a
+				    phone the top row only (the path's), behind the backings. */}
+				<Splash
+					seed={file.path}
+					className="top-0 left-0 h-11 w-[min(40%,520px)] @lg:bottom-0 @lg:h-auto"
+				/>
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
 				 * their own row, everything else below it. Wide headers are one row, reordered
@@ -1487,8 +1501,11 @@ export function FileDiff(props: {
 					{(summaryTrigger) => (
 						<div className="flex min-h-11 flex-wrap items-center gap-x-1.5 pt-1 @lg:flex-nowrap @lg:pt-0 @2xl:gap-x-3">
 							<div className="flex min-w-0 flex-1 basis-full items-center gap-1.5 @lg:order-3 @lg:basis-0">
-								<ChangeKindIcon file={file} tooltip />
+								<span className="splash-backing flex shrink-0">
+									<ChangeKindIcon file={file} tooltip />
+								</span>
 								<PathScroller
+									backed
 									text={path}
 									marks={props.pathFind}
 									fade={shown.done ? "from-ok-wash" : "from-raised"}
@@ -1498,9 +1515,15 @@ export function FileDiff(props: {
 											: changeKindLabel(file)
 									}
 								/>
-								{file.lfs && <LfsIcon />}
+								{file.lfs && (
+									<span className="splash-backing flex shrink-0">
+										<LfsIcon />
+									</span>
+								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
-								<ChangeCount file={file} hover={summaryTrigger} />
+								<span className="splash-backing flex shrink-0">
+									<ChangeCount file={file} hover={summaryTrigger} />
+								</span>
 							</div>
 							{/* What happened since the compared patch set; a spinner
 							    while the engine computes (never no chips that read as
@@ -1510,7 +1533,7 @@ export function FileDiff(props: {
 								<span
 									data-testid="since-chips"
 									aria-busy={props.sincePending || undefined}
-									className="flex min-h-5 basis-full flex-wrap items-center gap-1 @lg:order-4 @lg:basis-auto"
+									className="splash-backing flex min-h-5 basis-full flex-wrap items-center gap-1 @lg:order-4 @lg:basis-auto"
 								>
 									{props.sincePending && !props.sinceInfo ? (
 										<Spinner label="Computing what changed" size={12} />
@@ -1530,14 +1553,14 @@ export function FileDiff(props: {
 									if (expanded && marksIgnored()) return;
 									setExpanded(!expanded);
 								}}
-								className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent @lg:order-1"
+								className="splash-backing flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent @lg:order-1"
 							>
 								{expanded ? "▾" : "▸"}
 							</button>
-							<span className="flex shrink-0 @lg:order-2">
+							<span className="splash-backing flex shrink-0 @lg:order-2">
 								<StatusIcon file={shown} hover={summaryTrigger} />
 							</span>
-							<div className="ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
+							<div className="splash-backing ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
 								{!expanded && (agentMine.length > 0 || agentLoading) && (
 									<AgentBubble
 										threads={agentMine}
@@ -1583,7 +1606,7 @@ export function FileDiff(props: {
 								// target never lies over the buttons or the meter.
 								<span
 									data-testid="ws-left-out-slot"
-									className="flex shrink-0 items-center justify-center pointer-coarse:size-10 @lg:order-6"
+									className="splash-backing flex shrink-0 items-center justify-center pointer-coarse:size-10 @lg:order-6"
 								>
 									<WhitespaceLeftOut count={leftOut} slot />
 								</span>
