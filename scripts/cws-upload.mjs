@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Uploads the extension's store zip to the Chrome Web Store and submits it
 // for review (CAR-370; docs/releasing.md, "Extension releases"), through
-// the Chrome Web Store API v1.1. No dependencies, on purpose: it runs in
+// the Chrome Web Store API v2 (v1.1 was retired on 2026-10-15:
+// https://developer.chrome.com/blog/cws-api-v2). No dependencies, on
+// purpose: it runs in
 // extension-release.yml's job that holds the store's credentials, where no
 // dependency code runs (as scripts/rc-fixup.mjs for npm's OIDC).
 //
 //   CWS_CLIENT_ID=… CWS_CLIENT_SECRET=… CWS_REFRESH_TOKEN=… \
-//     node scripts/cws-upload.mjs <item id> <zip>
+//   CWS_PUBLISHER_ID=… node scripts/cws-upload.mjs <item id> <zip>
 //
 // Writes `submitted=true` to $GITHUB_OUTPUT once the store took the upload
 // and the publish (Google's review follows, about a day). Without any of
-// the three variables it writes `submitted=false`, warns, and exits 0: the
+// the four variables it writes `submitted=false`, warns, and exits 0: the
 // owner hasn't set the store up yet (docs/releasing.md, "Setup"); with only
 // some of them it fails. The credentials never appear in what it prints or
 // throws.
@@ -18,9 +20,20 @@ import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
-const API = "https://www.googleapis.com/chromewebstore/v1.1";
-const UPLOAD_API = "https://www.googleapis.com/upload/chromewebstore/v1.1";
+const API = "https://chromewebstore.googleapis.com/v2";
+const UPLOAD_API = "https://chromewebstore.googleapis.com/upload/v2";
 const ITEM_ID = /^[a-p]{32}$/;
+// The publisher ID from the dashboard's Publisher > Settings: one path
+// segment, never a separator or a query.
+const PUBLISHER_ID = /^[A-Za-z0-9._~-]+$/;
+// A submission the store took (PublishItemResponse.state): in review, or
+// already through it. REJECTED, CANCELLED and an unset state fail.
+const SUBMITTED = new Set([
+	"PENDING_REVIEW",
+	"STAGED",
+	"PUBLISHED",
+	"PUBLISHED_TO_TESTERS",
+]);
 
 /** `text` with every secret replaced (never printed, never thrown). */
 function redact(text, secrets) {
@@ -44,17 +57,9 @@ async function json(response, step) {
 	}
 }
 
-/** The store's errors in an item (`itemError`), as one line. */
-function itemErrors(item) {
-	const errors = Array.isArray(item?.itemError) ? item.itemError : [];
-	const text = errors
-		.map((e) => `${e?.error_code ?? "?"}: ${e?.error_detail ?? ""}`.trim())
-		.join("; ");
-	return text || "no error given";
-}
-
 /**
- * Uploads `zip` (bytes) to item `item` and submits it. `fetch` and `sleep`
+ * Uploads `zip` (bytes) to item `item` of publisher `publisher` and
+ * submits it. `fetch` and `sleep`
  * are injected (tests fake the store). Throws on any refusal, with the
  * store's text and never a credential.
  */
@@ -62,6 +67,7 @@ export async function cwsUpload({
 	clientId,
 	clientSecret,
 	refreshToken,
+	publisher,
 	item,
 	zip,
 	fetch = globalThis.fetch,
@@ -74,6 +80,10 @@ export async function cwsUpload({
 	let token = "";
 	try {
 		if (!ITEM_ID.test(String(item))) throw new Error(`not an item id: ${item}`);
+		if (!PUBLISHER_ID.test(String(publisher))) {
+			throw new Error("CWS_PUBLISHER_ID is not a publisher id");
+		}
+		const itemPath = `publishers/${publisher}/items/${item}`;
 		const auth = await json(
 			await fetch(TOKEN_URL, {
 				method: "POST",
@@ -90,49 +100,49 @@ export async function cwsUpload({
 		token = typeof auth.access_token === "string" ? auth.access_token : "";
 		if (!token) throw new Error("token: no access_token in the answer");
 		secrets.push(token);
-		const headers = {
-			authorization: `Bearer ${token}`,
-			"x-goog-api-version": "2",
-		};
-		let upload = await json(
-			await fetch(`${UPLOAD_API}/items/${item}?uploadType=media`, {
-				method: "PUT",
+		const headers = { authorization: `Bearer ${token}` };
+		// media.upload: the zip as the body (UploadItemPackageResponse).
+		const upload = await json(
+			await fetch(`${UPLOAD_API}/${itemPath}:upload`, {
+				method: "POST",
 				headers: { ...headers, "content-type": "application/zip" },
 				body: zip,
 			}),
 			"upload",
 		);
-		// A large upload may still be processed: ask until it settles.
-		for (let i = 0; upload.uploadState === "IN_PROGRESS" && i < polls; i++) {
+		// A large upload may still be processed: ask fetchStatus until its
+		// lastAsyncUploadState settles.
+		let state = upload.uploadState;
+		for (let i = 0; state === "IN_PROGRESS" && i < polls; i++) {
 			await sleep(pollMs);
-			upload = await json(
-				await fetch(`${API}/items/${item}?projection=DRAFT`, { headers }),
+			const status = await json(
+				await fetch(`${API}/${itemPath}:fetchStatus`, { headers }),
 				"upload status",
 			);
+			state = status.lastAsyncUploadState;
 		}
-		if (upload.uploadState !== "SUCCESS") {
+		if (state !== "SUCCEEDED") {
+			// v2 gives no item errors here: a refused package is an HTTP
+			// error above, with the store's text; the rest is on the dashboard.
 			throw new Error(
-				`upload: the store says ${upload.uploadState ?? "nothing"}: ${itemErrors(upload)}`,
+				`upload: the store says ${state ?? "nothing"} (see the item in the Developer Dashboard)`,
 			);
 		}
 		log(`uploaded to item ${item}`);
+		// publish with no body: DEFAULT_PUBLISH, live once approved.
 		const published = await json(
-			await fetch(`${API}/items/${item}/publish`, {
+			await fetch(`${API}/${itemPath}:publish`, {
 				method: "POST",
 				headers: { ...headers, "content-length": "0" },
 			}),
 			"publish",
 		);
-		const status = Array.isArray(published.status) ? published.status : [];
-		if (!status.includes("OK")) {
-			const detail = Array.isArray(published.statusDetail)
-				? published.statusDetail.join("; ")
-				: "";
+		if (!SUBMITTED.has(published.state)) {
 			throw new Error(
-				`publish: the store says ${status.join(", ") || "nothing"}${detail ? `: ${detail}` : ""}`,
+				`publish: the store says ${published.state ?? "nothing"}`,
 			);
 		}
-		log(`submitted item ${item} for review`);
+		log(`submitted item ${item} for review (${published.state})`);
 	} catch (error) {
 		throw new Error(redact(error?.message ?? error, secrets));
 	}
@@ -142,13 +152,14 @@ const SECRET_NAMES = [
 	"CWS_CLIENT_ID",
 	"CWS_CLIENT_SECRET",
 	"CWS_REFRESH_TOKEN",
+	"CWS_PUBLISHER_ID",
 ];
 
 /**
  * The command: `submitted=true|false` goes to $GITHUB_OUTPUT itself (the
  * file the runner names; stdout without one), never mixed with the log
  * lines and workflow commands it prints, which aren't KEY=value. With none
- * of the three secrets: not set up (a warning, submitted=false, success).
+ * of the four secrets: not set up (a warning, submitted=false, success).
  * With only some: a mistake, which fails. `deps` lets tests fake the store.
  */
 export async function main(argv, env, deps = {}) {
@@ -168,20 +179,21 @@ export async function main(argv, env, deps = {}) {
 	const set = SECRET_NAMES.filter((n) => (env[n] ?? "") !== "");
 	if (set.length === 0) {
 		log(
-			"::warning::the Chrome Web Store isn't set up (no CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN in the chrome-web-store environment): nothing uploaded, nothing tagged",
+			"::warning::the Chrome Web Store isn't set up (no CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN, CWS_PUBLISHER_ID in the chrome-web-store environment): nothing uploaded, nothing tagged",
 		);
 		output("submitted=false");
 		return;
 	}
 	if (set.length < SECRET_NAMES.length) {
 		throw new Error(
-			`only some of the store's secrets are set (missing: ${SECRET_NAMES.filter((n) => !set.includes(n)).join(", ")}): set all three in the chrome-web-store environment`,
+			`only some of the store's secrets are set (missing: ${SECRET_NAMES.filter((n) => !set.includes(n)).join(", ")}): set all four in the chrome-web-store environment`,
 		);
 	}
 	await cwsUpload({
 		clientId: env.CWS_CLIENT_ID,
 		clientSecret: env.CWS_CLIENT_SECRET,
 		refreshToken: env.CWS_REFRESH_TOKEN,
+		publisher: env.CWS_PUBLISHER_ID,
 		item,
 		zip: readFileSync(zipPath),
 		log,

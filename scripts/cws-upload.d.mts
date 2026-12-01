@@ -2,6 +2,7 @@ export function cwsUpload(opts: {
 	clientId: string;
 	clientSecret: string;
 	refreshToken: string;
+	publisher: string;
 	item: string;
 	zip: Uint8Array | string;
 	fetch?: (url: string, init?: RequestInit) => Promise<Response>;

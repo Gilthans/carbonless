@@ -333,6 +333,13 @@ describe("ExtensionSection", () => {
 			const row = await screen.findByTestId("ext-update");
 			expect(row).toHaveTextContent("0.2.0");
 			expect(row).toHaveTextContent("ready");
+			// Pending is yellow (principle 6), as the toolbar badge: the warn
+			// token, never the brand accent.
+			const arrow = within(row)
+				.getByRole("img", { name: "Update ready" })
+				.querySelector("svg");
+			expect(arrow).toHaveClass("text-warn");
+			expect(arrow).not.toHaveClass("text-accent");
 			const notes = await screen.findAllByTestId("release-note");
 			expect(notes[0]).toHaveTextContent("Open the file.");
 			expect(notes[0]).not.toHaveTextContent("More words.");

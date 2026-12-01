@@ -25,7 +25,11 @@ import {
 	withExtensionVersion,
 } from "./release-extension.js";
 import type { Io } from "./release-lib.js";
-import { type Linear, readNotesFile } from "./release-notes.js";
+import {
+	type Linear,
+	readNotesFile,
+	renderNotesBody,
+} from "./release-notes.js";
 
 const ID = "abcdefghijklmnopabcdefghijklmnop";
 const pkg = (version: string) =>
@@ -666,19 +670,39 @@ describe("extension releases (CAR-370)", {
 });
 
 describe("the extension's committed release notes", () => {
-	it("every extension/release-notes/*.json parses strictly and is named for its version; the changelog has its heading", () => {
+	it("every extension/release-notes/*.json parses strictly and is named for its version; the changelog has its heading and each version's notes", () => {
 		const root = join(import.meta.dirname, "..");
 		const dir = join(root, EXTENSION_NOTES_DIR);
 		const names = readdirSync(dir).filter((n) => n.endsWith(".json"));
 		expect(names.length).toBeGreaterThan(0);
+		const changelog = readFileSync(
+			join(root, "extension/CHANGELOG.md"),
+			"utf8",
+		);
+		expect(changelog.startsWith(`${EXTENSION_CHANGELOG_TITLE}\n`)).toBe(true);
+		const sections = new Map(
+			changelog
+				.split(/^(?=## )/m)
+				.slice(1)
+				.map((s) => [s.split("\n")[0] ?? "", s.trim()]),
+		);
 		for (const name of names) {
 			const file = readNotesFile(readFileSync(join(dir, name), "utf8"), name);
 			expect(`${file.version}.json`).toBe(name);
+			// The section `pnpm release extension` writes, its notes first (the
+			// "Every PR" list after them needs git); 0.1.0's was written by
+			// hand with the same renderer, as nothing bumps to the first version.
+			const section = sections.get(`## ${file.version}`);
+			expect(
+				section,
+				`## ${file.version} in extension/CHANGELOG.md`,
+			).toBeDefined();
+			expect(
+				section?.startsWith(
+					`## ${file.version}\n\n${renderNotesBody(file, { from: null, prs: [], other: [] })}`,
+				),
+				`## ${file.version}'s notes`,
+			).toBe(true);
 		}
-		expect(
-			readFileSync(join(root, "extension/CHANGELOG.md"), "utf8").startsWith(
-				`${EXTENSION_CHANGELOG_TITLE}\n`,
-			),
-		).toBe(true);
 	});
 });

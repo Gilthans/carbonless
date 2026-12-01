@@ -145,6 +145,14 @@ permissions, no `tabs`. None of these show an install warning.
   - else → `<crb>/?key=<key>`.
   The key in the URL keeps links working after crb's week-long cookie
   lapses; crb already strips `?key=` from the address bar.
+  *Trade-off, decided:* that URL, key included, lands in the browser's
+  history and, with Chrome Sync, on the reviewer's other devices, which
+  Connect avoids for connect.html (below). It's accepted here because
+  every link `crb <pr>` prints carries the key the same way, history and
+  Sync stay in the reviewer's own account, and the alternative (a click
+  that fails once the cookie lapses) breaks the feature. crb redirects to
+  `/r/<id>` and sends `referrer-policy: no-referrer`, so the key leaves
+  the address bar and never reaches another site.
 - URL parsing is one pure function (`prFromUrl`), unit tested on PR
   pages, sub-pages, query/hash, non-PR GitHub pages, other hosts,
   `pulls` lists, malformed numbers, enterprise hosts (not matched).
@@ -264,7 +272,9 @@ Install. Mockups (desktop + phone) are part of the implementation brief.
   notes). The owner approves its merge like any PR.
 - **Store upload:** a workflow on master (after CI passes, like
   `release.yml`) sees the extension version not yet tagged, builds the
-  zip, uploads and submits it through the Chrome Web Store API, tags
+  zip, uploads and submits it through the Chrome Web Store API v2 (v1.1
+  was retired on 2026-10-15; v2 addresses items under a publisher ID,
+  a fourth secret), tags
   `extension-vA.B.C` and makes a GitHub release with the notes. *Builder's
   call (proposed):* the tag and release mean "submitted", made at submit
   without polling the review. A rejected version is fixed in a new PR and
@@ -318,19 +328,68 @@ Install. Mockups (desktop + phone) are part of the implementation brief.
 
 ## Owner setup (once, before the first store upload)
 
-1. Chrome Web Store developer account; create the item by hand with a
-   CI-built zip plus the `key.pem` the builder hands over, so the store
-   adopts the ID crb already knows.
-2. Store API OAuth client + refresh token, saved as secrets in a
-   `chrome-web-store` environment (master only).
-3. Listing text, screenshots, icon (from the brand assets), privacy
-   answers (no data collected).
-4. Add the new workflow's check to rulesets if wanted.
+The ordered list, with commands, is `docs/releasing.md`, Setup, step 13:
+the developer account; the first upload by hand from `extension/dist-store`
+plus the private key as `key.pem` at the zip's root; checking the item ID
+equals `EXTENSION_ID`; tagging `extension-v0.1.0`; the `chrome-web-store`
+environment's master-only rule before its secrets; the OAuth client,
+refresh token and publisher ID; an optional `extension-v*` tag ruleset;
+and a PR setting `STORE_URL` once the listing is public.
 
-The code can merge before the listing is live: until the store item
-exists, the section's Install is hidden (a constant naming the published
-item is unset), while Connect, status and Update still work for an
-unpacked build.
+The code can merge before the listing is live: until `STORE_URL` is set,
+the section shows "Not installed" with no Install button, while Connect,
+status and Update still work for an unpacked build. Until the setup is
+done, every master merge's Extension release run warns that the store
+isn't set up and tags nothing.
+
+## As built (departures from the above)
+
+- **Highlight rule:** `originAndPathMatches` with `hostEquals` and
+  `schemes` (RE2), one pattern shared by the rule and `prFromUrl`; the
+  owner segment allows `_`; `/pull/new/x` and `/pulls` don't match.
+- **CSRF guard:** `POST /api/extension/connect` with a required
+  `x-crb-extension: 1` header (a preflight crb never answers),
+  `no-store`, CORP same-origin, on top of the host check.
+- **Key change:** `GET /api/extension/status` returns `keyDigest`
+  (sha256, 16 hex digits); the bridge returns the stored key's digest to
+  the connected origin only; settings shows "key changed" / Reconnect.
+- **connect.html:** Connect is disabled until the page has been visible
+  and focused for 600 ms, re-armed on each focus or visibility gain
+  (against a popup under the cursor); "No answer from crb" after 15 s;
+  only the first `connect` is taken; non-http(s) origins are refused.
+- **Settings section:** a "Check for update" button when connected with
+  nothing waiting; outcomes `refused` and `error` from the worker,
+  `silent` ("No answer: reload Chrome") and `not_applied` in settings;
+  with `STORE_URL` null a muted "Not installed" with no button; "Chrome
+  only" in other desktop browsers and "Desktop Chrome only" on phones.
+- **Badge and menu:** short notes after the right-click check (`…`,
+  `✓`, `!` for 4 s); the menu reads "Checking…" while a check runs.
+- **What's new:** dismissed per browser (localStorage
+  `crb.extension.whatsNewSeen`); notes served by crb at
+  `GET /api/extension/notes` from `dist/extension-notes.json`, built from
+  `extension/release-notes/`. `previous` is stored only when the version
+  actually changed.
+- **Note rules:** an extension-only PR is listed in crb's notes file as
+  none, "extension only"; a PR of only the extension's tests or release
+  files needs an extension none; `src/shared/extension.ts` counts as
+  crb's; `(extension, none)` and `(new, extension)` are refused; an
+  `extension: A.B.C` PR on `extension/A.B.C` is exempt.
+- **`pnpm release extension`** collects every first-parent PR needing the
+  extension's decision since the commit that added the oldest notes file,
+  less PRs any notes file lists (so PRs merged while a bump waits, or
+  between the bump and its CI, reach the next version), not "since the
+  last tag". It refuses unless master's version is already tagged.
+- **First version:** 0.1.0 is uploaded and tagged by the owner by hand;
+  the workflow has no "tag only" mode. `extension/CHANGELOG.md`'s
+  `## 0.1.0` was written with the release script's renderer.
+- **Workflow:** `submit` runs node and the dependency-free
+  `cws-upload.mjs` only, no install; with no secrets it warns and doesn't
+  tag, with only some it fails; `tag` can be re-run; the GitHub release
+  isn't marked latest. The store API is v2 (`CWS_PUBLISHER_ID`).
+- **e2e:** its own Playwright project, `extension`; `scripts/e2e.mjs`
+  builds `extension/dist-test` (test hooks via `updates.test-impl.ts`)
+  when a run can reach it; the phone layout is in
+  `e2e/extension-settings.spec.ts`.
 
 ## Left to the builder
 

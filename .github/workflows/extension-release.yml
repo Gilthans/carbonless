@@ -8,11 +8,12 @@
 # rejected version is fixed and released as the next one.
 #
 # The store's credentials (CWS_CLIENT_ID, CWS_CLIENT_SECRET,
-# CWS_REFRESH_TOKEN) are secrets of the environment `chrome-web-store`,
+# CWS_REFRESH_TOKEN, and CWS_PUBLISHER_ID for the Chrome Web Store API
+# v2) are secrets of the environment `chrome-web-store`,
 # whose deployment branches are master only, used by one job (submit) that
 # runs node and our dependency-free scripts/cws-upload.mjs only: no pnpm
 # install, no dependency code. Without them (not set up yet) it warns and
-# stops before tagging.
+# stops before tagging; with only some of them it fails.
 #
 # Public repository: a fork's PR runs CI too, and its completion reaches
 # this workflow. Every job checks in its own `if` that CI ran for a push
@@ -184,6 +185,7 @@ jobs:
           CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
         # It writes submitted=… to $GITHUB_OUTPUT itself: its log lines and
         # warnings aren't KEY=value, so its stdout is never teed there.
         run: node scripts/cws-upload.mjs "$ITEM" "$RUNNER_TEMP/extension/carbonless-extension-$VERSION.zip"

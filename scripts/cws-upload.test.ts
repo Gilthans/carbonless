@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { cwsUpload, main } from "./cws-upload.mjs";
 
 const ITEM = "abcdefghijklmnopabcdefghijklmnop";
+const PUBLISHER = "a1b2c3d4-0000-4000-8000-publisher01";
+// The v2 endpoints (https://developer.chrome.com/docs/webstore/using-api).
+const ITEM_PATH = `publishers/${PUBLISHER}/items/${ITEM}`;
 const SECRETS = {
 	clientId: "client-id-1234.apps.example",
 	clientSecret: "SECRET-client-secret-xyz",
@@ -40,7 +43,7 @@ function fakeStore(answers: {
 			? "token"
 			: url.includes("/upload/")
 				? "upload"
-				: url.endsWith("/publish")
+				: url.endsWith(":publish")
 					? "publish"
 					: "status";
 		if (answers.httpError?.step === step) {
@@ -52,9 +55,18 @@ function fakeStore(answers: {
 			step === "token"
 				? (answers.token ?? { access_token: TOKEN, expires_in: 3599 })
 				: step === "upload"
-					? (answers.upload ?? { id: ITEM, uploadState: "SUCCESS" })
+					? (answers.upload ?? {
+							name: ITEM_PATH,
+							itemId: ITEM,
+							crxVersion: "0.2.0",
+							uploadState: "SUCCEEDED",
+						})
 					: step === "publish"
-						? (answers.publish ?? { status: ["OK"], statusDetail: ["OK"] })
+						? (answers.publish ?? {
+								name: ITEM_PATH,
+								itemId: ITEM,
+								state: "PENDING_REVIEW",
+							})
 						: statuses.shift();
 		return new Response(JSON.stringify(body), { status: 200 });
 	};
@@ -64,6 +76,7 @@ function fakeStore(answers: {
 const run = (store: ReturnType<typeof fakeStore>, extra = {}) =>
 	cwsUpload({
 		...SECRETS,
+		publisher: PUBLISHER,
 		item: ITEM,
 		zip: new Uint8Array([80, 75, 3, 4]),
 		fetch: store.fetch,
@@ -80,13 +93,13 @@ const clean = (text: string) => {
 };
 
 describe("the Chrome Web Store upload (CAR-370)", () => {
-	it("exchanges the refresh token, uploads the zip, then publishes", async () => {
+	it("exchanges the refresh token, uploads the zip, then publishes, through the v2 API", async () => {
 		const store = fakeStore({});
 		await run(store);
 		expect(store.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
 			"POST https://oauth2.googleapis.com/token",
-			`PUT https://www.googleapis.com/upload/chromewebstore/v1.1/items/${ITEM}?uploadType=media`,
-			`POST https://www.googleapis.com/chromewebstore/v1.1/items/${ITEM}/publish`,
+			`POST https://chromewebstore.googleapis.com/upload/v2/${ITEM_PATH}:upload`,
+			`POST https://chromewebstore.googleapis.com/v2/${ITEM_PATH}:publish`,
 		]);
 		const form = new URLSearchParams(String(store.calls[0]?.body));
 		expect(Object.fromEntries(form)).toEqual({
@@ -100,62 +113,95 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 		);
 		for (const c of store.calls.slice(1)) {
 			expect(c.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
-			expect(c.headers.get("x-goog-api-version")).toBe("2");
 		}
 		expect(store.calls[1]?.body).toEqual(new Uint8Array([80, 75, 3, 4]));
+		expect(store.calls[1]?.headers.get("content-type")).toBe("application/zip");
+		// No body: DEFAULT_PUBLISH (live once approved), never staged.
+		expect(store.calls[2]?.body).toBeUndefined();
 	});
 
 	it("an upload the store doesn't take fails with its error, and never publishes", async () => {
-		const store = fakeStore({
-			upload: {
-				uploadState: "FAILURE",
-				itemError: [
-					{
-						error_code: "PKG_INVALID_VERSION_NUMBER",
-						error_detail: "The version must be higher than 0.2.0.",
-					},
-				],
+		const failed = fakeStore({
+			upload: { name: ITEM_PATH, itemId: ITEM, uploadState: "FAILED" },
+		});
+		await expect(run(failed)).rejects.toThrow(
+			"upload: the store says FAILED (see the item in the Developer Dashboard)",
+		);
+		expect(failed.calls.some((c) => c.url.endsWith(":publish"))).toBe(false);
+		// A refused package is a Google API error: its text is in the error.
+		const refused = fakeStore({
+			httpError: {
+				step: "upload",
+				status: 400,
+				text: '{"error":{"code":400,"message":"The version must be higher than 0.2.0.","status":"INVALID_ARGUMENT"}}',
 			},
 		});
-		await expect(run(store)).rejects.toThrow(
-			"upload: the store says FAILURE: PKG_INVALID_VERSION_NUMBER: The version must be higher than 0.2.0.",
+		await expect(run(refused)).rejects.toThrow(
+			/upload: HTTP 400: .*The version must be higher than 0\.2\.0\./,
 		);
-		expect(store.calls.some((c) => c.url.endsWith("/publish"))).toBe(false);
+		expect(refused.calls.some((c) => c.url.endsWith(":publish"))).toBe(false);
 	});
 
 	it("an upload still in progress is asked about until it settles, then published; one that never settles fails", async () => {
 		const settles = fakeStore({
-			upload: { uploadState: "IN_PROGRESS" },
-			status: [{ uploadState: "IN_PROGRESS" }, { uploadState: "SUCCESS" }],
+			upload: { name: ITEM_PATH, itemId: ITEM, uploadState: "IN_PROGRESS" },
+			status: [
+				{ itemId: ITEM, lastAsyncUploadState: "IN_PROGRESS" },
+				{ itemId: ITEM, lastAsyncUploadState: "SUCCEEDED" },
+			],
 		});
 		await run(settles);
-		expect(
-			settles.calls.filter((c) => c.url.endsWith("?projection=DRAFT")),
-		).toHaveLength(2);
-		expect(settles.calls.at(-1)?.url).toMatch(/\/publish$/);
+		const asked = settles.calls.filter((c) => c.url.endsWith(":fetchStatus"));
+		expect(asked.map((c) => `${c.method} ${c.url}`)).toEqual(
+			Array(2).fill(
+				`GET https://chromewebstore.googleapis.com/v2/${ITEM_PATH}:fetchStatus`,
+			),
+		);
+		expect(settles.calls.at(-1)?.url).toMatch(/:publish$/);
 		const never = fakeStore({
 			upload: { uploadState: "IN_PROGRESS" },
-			status: Array(3).fill({ uploadState: "IN_PROGRESS" }),
+			status: Array(3).fill({ lastAsyncUploadState: "IN_PROGRESS" }),
 		});
 		await expect(run(never, { polls: 3 })).rejects.toThrow(
 			/upload: the store says IN_PROGRESS/,
 		);
-		expect(never.calls.some((c) => c.url.endsWith("/publish"))).toBe(false);
+		expect(never.calls.some((c) => c.url.endsWith(":publish"))).toBe(false);
+		const failsLater = fakeStore({
+			upload: { uploadState: "IN_PROGRESS" },
+			status: [{ lastAsyncUploadState: "FAILED" }],
+		});
+		await expect(run(failsLater)).rejects.toThrow(
+			/upload: the store says FAILED/,
+		);
 	});
 
-	it("a publish the store refuses fails with its status", async () => {
-		await expect(
-			run(
-				fakeStore({
-					publish: {
-						status: ["ITEM_PENDING_REVIEW"],
-						statusDetail: ["The item is pending review."],
-					},
-				}),
-			),
-		).rejects.toThrow(
-			"publish: the store says ITEM_PENDING_REVIEW: The item is pending review.",
+	it("a submission in review or through it succeeds; a rejected, cancelled or unset one fails with its state", async () => {
+		for (const state of [
+			"PENDING_REVIEW",
+			"STAGED",
+			"PUBLISHED",
+			"PUBLISHED_TO_TESTERS",
+		]) {
+			const logged: string[] = [];
+			await run(fakeStore({ publish: { itemId: ITEM, state } }), {
+				log: (l: string) => logged.push(l),
+			});
+			expect(logged.at(-1)).toBe(
+				`submitted item ${ITEM} for review (${state})`,
+			);
+		}
+		for (const state of ["REJECTED", "CANCELLED", "ITEM_STATE_UNSPECIFIED"]) {
+			await expect(
+				run(fakeStore({ publish: { itemId: ITEM, state } })),
+			).rejects.toThrow(`publish: the store says ${state}`);
+		}
+		await expect(run(fakeStore({ publish: {} }))).rejects.toThrow(
+			"publish: the store says nothing",
 		);
+		// The old v1.1 answer is no v2 success.
+		await expect(
+			run(fakeStore({ publish: { status: ["OK"] } })),
+		).rejects.toThrow("publish: the store says nothing");
 	});
 
 	it("never a credential or the access token in what it throws, even when the store echoes them", async () => {
@@ -175,7 +221,11 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 				},
 			}),
 			fakeStore({
-				publish: { status: ["NOT_AUTHORIZED"], statusDetail: [TOKEN] },
+				httpError: {
+					step: "publish",
+					status: 403,
+					text: `{"error":{"message":"token ${TOKEN} may not publish"}}`,
+				},
 			}),
 		];
 		for (const store of echoed) {
@@ -192,6 +242,13 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 		await expect(run(fakeStore({}), { item: "../../evil" })).rejects.toThrow(
 			/not an item id/,
 		);
+		for (const publisher of ["", "a/b", "x?y", "../evil", "a b"]) {
+			const store = fakeStore({});
+			await expect(run(store, { publisher })).rejects.toThrow(
+				"CWS_PUBLISHER_ID is not a publisher id",
+			);
+			expect(store.calls).toEqual([]);
+		}
 	});
 
 	it("without the store's secrets (not set up yet): a warning, submitted=false, exit 0", () => {
@@ -212,6 +269,7 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 						CWS_CLIENT_ID: "",
 						CWS_CLIENT_SECRET: "",
 						CWS_REFRESH_TOKEN: "",
+						CWS_PUBLISHER_ID: "",
 					},
 				},
 			);
@@ -264,6 +322,7 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 			CWS_CLIENT_ID: SECRETS.clientId,
 			CWS_CLIENT_SECRET: SECRETS.clientSecret,
 			CWS_REFRESH_TOKEN: SECRETS.refreshToken,
+			CWS_PUBLISHER_ID: PUBLISHER,
 			...over,
 		});
 		const keyValueOnly = (text: string) => {
@@ -285,7 +344,7 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 				expect(text).toBe("submitted=true\n");
 				expect(logged).toEqual([
 					`uploaded to item ${ITEM}`,
-					`submitted item ${ITEM} for review`,
+					`submitted item ${ITEM} for review (PENDING_REVIEW)`,
 				]);
 			});
 		});
@@ -306,19 +365,21 @@ describe("the Chrome Web Store upload (CAR-370)", () => {
 		});
 
 		it("only some of the secrets: fails, naming what's missing, and writes nothing", async () => {
-			await withDir(async (_dir, zip, output) => {
-				const store = fakeStore({});
-				await expect(
-					main([ITEM, zip], env(output, { CWS_REFRESH_TOKEN: "" }), {
-						fetch: store.fetch,
-						log: () => {},
-					}),
-				).rejects.toThrow(
-					/only some of the store's secrets are set \(missing: CWS_REFRESH_TOKEN\)/,
-				);
-				expect(store.calls).toEqual([]);
-				expect(readFileSync(output, "utf8")).toBe("");
-			});
+			for (const missing of ["CWS_REFRESH_TOKEN", "CWS_PUBLISHER_ID"]) {
+				await withDir(async (_dir, zip, output) => {
+					const store = fakeStore({});
+					await expect(
+						main([ITEM, zip], env(output, { [missing]: "" }), {
+							fetch: store.fetch,
+							log: () => {},
+						}),
+					).rejects.toThrow(
+						`only some of the store's secrets are set (missing: ${missing}): set all four`,
+					);
+					expect(store.calls).toEqual([]);
+					expect(readFileSync(output, "utf8")).toBe("");
+				});
+			}
 		});
 	});
 
