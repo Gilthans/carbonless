@@ -46,6 +46,14 @@ jobs:
         run: pnpm lint
       - id: typecheck
         run: pnpm typecheck
+      # The Chrome extension (extension/, CAR-370): builds, and its store
+      # zip's manifest asks for exactly its permissions, at package.json's
+      # version, with no key (extension/scripts/manifest.mjs).
+      - name: Extension build and manifest check
+        id: extension
+        run: |
+          pnpm build:extension
+          node extension/scripts/manifest.mjs --check
       # A wall-clock limit per test step, the net for a hung test: no Vitest
       # timeout can end a microtask loop (e.g. a waitFor callback that writes
       # the DOM wakes its own MutationObserver, so timers never fire). The
@@ -202,7 +210,10 @@ jobs:
             exit 1
           fi
       # Queued (scripts/queue.mjs): the lock is free on a runner, and a run
-      # holding it gets a Playwright worker per core.
+      # holding it gets a Playwright worker per core. The shards split every
+      # project's tests, the Chrome extension's (`extension`, CAR-370) too:
+      # scripts/e2e.mjs builds its extension/dist-test for each shard, and
+      # its Chromium loads it in the new headless mode (no display needed).
       - id: tests
         run: pnpm test:e2e --shard=${{ matrix.shard }}/4
         timeout-minutes: 20

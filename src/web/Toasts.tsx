@@ -1,4 +1,10 @@
-import { createContext, type ReactNode, useContext, useState } from "react";
+import {
+	createContext,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 /**
@@ -12,11 +18,46 @@ import { createPortal } from "react-dom";
 const TOAST_PLACE =
 	"pointer-events-none fixed inset-x-3 bottom-[max(5rem,var(--sync-notices,0px))] z-40 flex flex-col-reverse gap-2 sm:inset-x-auto sm:left-4 sm:w-96 sm:max-w-[calc(100vw-2rem-var(--drawer-push,0px))] md:bottom-4";
 
+/**
+ * How far up from the window's bottom the toasts reach while any shows
+ * (0 without one): `--toast-clear` on the root, so a page can pad its end
+ * by it and scroll its last controls clear (bars push, never cover).
+ */
+export const TOAST_CLEAR = "--toast-clear";
+
+function publishClearance(el: HTMLElement) {
+	const top = el.getBoundingClientRect().top;
+	const clear =
+		el.childElementCount > 0 ? Math.max(0, window.innerHeight - top) : 0;
+	document.documentElement.style.setProperty(
+		TOAST_CLEAR,
+		`${Math.ceil(clear)}px`,
+	);
+}
+
 const Stack = createContext<HTMLElement | null>(null);
 
 /** The one place every page's toasts go (the new-head toast, the update toast). */
 export function ToastStack(props: { children: ReactNode }) {
 	const [el, setEl] = useState<HTMLElement | null>(null);
+	useEffect(() => {
+		if (!el) return;
+		const update = () => publishClearance(el);
+		// A toast coming or going, or growing (its notes, its progress).
+		const children = new MutationObserver(update);
+		children.observe(el, { childList: true, subtree: true });
+		const size =
+			typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+		size?.observe(el);
+		window.addEventListener("resize", update);
+		update();
+		return () => {
+			children.disconnect();
+			size?.disconnect();
+			window.removeEventListener("resize", update);
+			document.documentElement.style.removeProperty(TOAST_CLEAR);
+		};
+	}, [el]);
 	return (
 		<Stack.Provider value={el}>
 			{props.children}

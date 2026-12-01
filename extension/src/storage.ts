@@ -1,0 +1,65 @@
+/**
+ * What the extension keeps in `chrome.storage.local` (the plan's "Shared
+ * interfaces"): the connected crb, a downloaded update Chrome hasn't
+ * installed, and the version before the last update.
+ */
+export interface Crb {
+	/** crb's origin, as the reviewer's browser reaches it. */
+	origin: string;
+	/** crb's access key; null when crb runs without one (loopback). */
+	key: string | null;
+}
+
+/** The whole of `chrome.storage.local`. @public */
+export interface StoredState {
+	crb: Crb | undefined;
+	waiting: string | null;
+	previous: string | null;
+}
+
+/** A key as it can ride in `?key=`: visible ASCII, no spaces. */
+const KEY_RE = /^[\x21-\x7e]{1,1024}$/;
+
+/** A crb access key as the extension accepts one (pasted or sent). */
+export const isKey = (value: unknown): value is string =>
+	typeof value === "string" && KEY_RE.test(value);
+
+function isCrb(value: unknown): value is Crb {
+	if (typeof value !== "object" || value === null) return false;
+	const { origin, key } = value as Record<string, unknown>;
+	if (typeof origin !== "string" || !/^https?:\/\//.test(origin)) return false;
+	return key === null || (typeof key === "string" && key !== "");
+}
+
+const asVersion = (v: unknown) => (typeof v === "string" && v ? v : null);
+
+/** A downloaded update Chrome hasn't installed, and the version before the last update. */
+export async function getUpdateState(): Promise<{
+	waiting: string | null;
+	previous: string | null;
+}> {
+	const { waiting, previous } = await chrome.storage.local.get([
+		"waiting",
+		"previous",
+	]);
+	return { waiting: asVersion(waiting), previous: asVersion(previous) };
+}
+
+export async function setWaiting(waiting: string | null): Promise<void> {
+	await chrome.storage.local.set({ waiting });
+}
+
+export async function setPrevious(previous: string | null): Promise<void> {
+	await chrome.storage.local.set({ previous });
+}
+
+/** The connected crb, or undefined when none is (or what's stored is bad). */
+export async function getCrb(): Promise<Crb | undefined> {
+	const { crb } = await chrome.storage.local.get("crb");
+	return isCrb(crb) ? { origin: crb.origin, key: crb.key } : undefined;
+}
+
+/** Connects to `crb`, replacing any earlier connection. */
+export async function setCrb(crb: Crb): Promise<void> {
+	await chrome.storage.local.set({ crb: { origin: crb.origin, key: crb.key } });
+}

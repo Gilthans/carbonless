@@ -472,6 +472,90 @@ checks them from git alone (CAR-242).
   `release-notes/*.json` strictly (biome skips them) and checks each is
   named for its version, so a bad hand edit fails its PR, not the next RC.
 
+### Extension releases
+
+The Chrome extension (`extension/`, CAR-370; spec:
+`docs/superpowers/specs/2026-11-30-chrome-extension-design.md`) has its
+own version (`extension/package.json`), notes, changelog and tags
+(`extension-vA.B.C`), apart from crb's (`scripts/release-extension.ts`).
+
+- **Its notes** use the same Linear comments, PR descriptions and text
+  rules, with a target first in the parentheses:
+  `Release note (extension): <text>` (the kind from the labels),
+  `Release note (extension, new|improved|fixed): <text>`, or
+  `Release note (extension): none (<why>)`. `(extension, none)` and
+  `(new, extension)` are refused. crb's and the extension's lines may share
+  one comment or sit in separate ones: each target reads its newest
+  comment with a line for it (a broken line counts for both). `pnpm
+  release note CAR-N --extension "<text>" [--kind k]` or `--extension
+  --none "<why>"` posts one.
+- **Which decisions a PR needs**, by its files (`notesNeeded`; the
+  release-note check and merge-ok): crb's when it changes anything outside
+  `extension/`; the extension's when it changes `extension/` other than
+  `extension/e2e/`, `*.test.ts(x)`, `extension/release-notes/` and
+  `extension/CHANGELOG.md`; both when both. A PR of only the extension's
+  tests or release files needs the extension's (a none). The shared
+  constants module (`src/shared/extension.ts`) counts as crb's: add the
+  extension's line too when its change reaches the extension. An
+  `extension: A.B.C` PR on its own `extension/A.B.C` branch changing only
+  `extension/package.json`, `extension/CHANGELOG.md` and
+  `extension/release-notes/` needs none, like `next:`.
+- **In crb's releases** an extension-only change (every merge is in an
+  RC's range) is listed in crb's notes file as none, `extension only`,
+  when its ticket or PR has an extension decision and no crb one, so
+  promote's coverage holds and crb's notes show nothing for it.
+- **Releasing a version** (an agent, on the owner's word): `pnpm release
+  extension <patch|minor|major>` bumps master's extension version, which
+  must already be tagged (released), collects the extension notes of the
+  PRs that needed the extension's decision since the extension's first
+  notes file was added (`0.1.0.json`, with the extension itself), less
+  every PR an existing `extension/release-notes/*.json` lists (in its
+  notes or none). With no notes file, since the newest tag. Not since the
+  newest tag or file: a PR merged while an "extension: A.B.C" PR waits
+  (after its notes were collected), or between its merge and its CI run
+  (released from the later commit, which the tag lands on), ships in
+  A.B.C with its note in no file yet; it goes in the next version's,
+  and no PR is collected twice. As crb's notes are collected; it refuses
+  while any lacks a decision, or with no such change. It opens **"extension: A.B.C"** on `extension/A.B.C`: the
+  version, `extension/release-notes/A.B.C.json` and a `## A.B.C` section
+  on top of `extension/CHANGELOG.md` (escaped as crb's changelog). Merging
+  it approves the notes' wording.
+- **The store upload** (`.github/workflows/extension-release.yml`, workflow
+  "Extension release"): on CI's success for a push to master (every job
+  guards it, checks out CI's commit, and only master's tip goes on, as
+  `release.yml`'s RC). `ci:extension-plan` skips a tagged version (and a
+  commit without `extension/`); an untagged one needs its notes file, a
+  version after every extension tag (never reused) and `EXTENSION_ID` in
+  `src/shared/extension.ts` (the store item). `build` runs `pnpm
+  build:extension` (expects `extension/carbonless-extension-A.B.C.zip`,
+  the store build: no manifest `key`), checks the zip's manifest
+  (`ci:extension-zip`: Manifest V3, that version, exactly
+  `activeTab`, `contextMenus`, `declarativeContent`, `storage`, no host
+  permissions, no `key`) and writes the release's text
+  (`ci:extension-notes`). `submit`, in the environment `chrome-web-store`
+  (master only; Setup, step 13), runs `scripts/cws-upload.mjs` (no
+  dependencies, no install, node only; the
+  [Chrome Web Store API v2](https://developer.chrome.com/docs/webstore/api),
+  as v1.1 was retired on 2026-10-15: an access token from the refresh
+  token, the upload to `publishers/<CWS_PUBLISHER_ID>/items/<item>`
+  (`fetchStatus` while it's `IN_PROGRESS`), then publish, which submits
+  it for Google's review (`PENDING_REVIEW`; `REJECTED` or `CANCELLED`
+  fail); it writes `submitted=` to `$GITHUB_OUTPUT` itself). Without the
+  four secrets it warns and stops: no tag; with only some of them it
+  fails. `tag` (git and gh, the only
+  write; re-runnable) tags `extension-vA.B.C` and makes its GitHub
+  release (the notes, the zip; not marked latest). The
+  tag means "submitted": the review (about a day) isn't waited for; a
+  rejected version is fixed in a PR and released as the next version.
+  Agents never create the tag by hand.
+- **Where the notes reach users:** crb's Global settings ("what's new"
+  after an update; crb's build bundles `extension/release-notes/`), the
+  GitHub release, and `extension/CHANGELOG.md`, which the store listing
+  links to (the store's API can't edit the listing).
+- **CI checks the committed files:** every `extension/release-notes/*.json`
+  parses strictly and is named for its version
+  (`scripts/release-extension.test.ts`).
+
 ### The version in a build, without a dirty tree
 
 The workflows set the version only in the runner's checkout
@@ -1031,6 +1115,73 @@ machine.
     branch (they are master's), so requiring them there would block every
     hotfix PR; promote checks the notes instead. The `npm` environment
     stays `master` only (step 2).
+13. **The Chrome Web Store** (CAR-370, "Extension releases"), once
+    CAR-370 has merged. Until it's done, every master merge's Extension
+    release run builds and checks the zip, then warns "the Chrome Web
+    Store isn't set up" and tags nothing: expected, not a failure. In
+    order:
+    1. **A developer account** on the
+       [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole/)
+       (a one-time fee).
+    2. **The first upload, by hand, with the key inside.** The store
+       adopts the ID crb knows (`EXTENSION_ID` in
+       `src/shared/extension.ts`) only when the first zip it gets has the
+       private key at its root, named `key.pem`. CI's zip never has it,
+       and the dashboard has no separate key field. Use the private key
+       you were given; keep it (owner-only, outside every repo): losing
+       it before this upload means a new key pair and a new ID. In a
+       clean checkout of the CAR-370 merge commit:
+       ```sh
+       git worktree add --detach .worktrees/extension-0.1.0 <the CAR-370 merge commit>
+       cd .worktrees/extension-0.1.0 && pnpm install --frozen-lockfile && pnpm build:extension
+       # The key's ID must be EXTENSION_ID (cmndaljfbmhloffgjkfpkdefilifejpo):
+       openssl pkey -in <the private key you were given> -pubout -outform DER \
+         | sha256sum | head -c 32 | tr 0-9a-f a-p; echo
+       dir="$(mktemp -d)"
+       cp -R extension/dist-store/. "$dir/"
+       install -m 600 <the private key you were given> "$dir/key.pem"
+       (cd "$dir" && python3 -m zipfile -c "$HOME/carbonless-extension-0.1.0-first.zip" *)
+       unzip -l "$HOME/carbonless-extension-0.1.0-first.zip" # key.pem and manifest.json at the root
+       ```
+       Dashboard → New item → upload that zip. Then the listing text,
+       screenshots, icon, privacy answers (no data collected) and a link
+       to `extension/CHANGELOG.md`, and submit it for review. Then delete
+       the zip and `$dir` (they hold the key; never commit them).
+    3. **Check the ID:** the dashboard's item ID equals `EXTENSION_ID`.
+       If not, delete that item and redo step 2: Connect, the bridge and
+       the click only reach `EXTENSION_ID`.
+    4. **Tag the hand-uploaded version** (agents never create tags), or
+       the workflow uploads 0.1.0 again: `git tag extension-v0.1.0 <the
+       CAR-370 merge commit> && git push origin extension-v0.1.0`.
+    5. **Protect the environment before it holds anything.** The first
+       master run after CAR-370 already created `chrome-web-store`, with
+       no rules (create it if not). Settings → Environments →
+       `chrome-web-store` → Deployment branches and tags → Selected →
+       `master`, and check the page shows the rule (as step 2), **before**
+       adding the secrets: without it, any branch's workflow could read
+       them.
+    6. **The credentials**, as that environment's secrets:
+       - In Google Cloud: a project, the Chrome Web Store API enabled, an
+         OAuth consent screen set to In production (a Testing one's
+         refresh tokens expire after 7 days) and an OAuth client ID:
+         `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`.
+       - A refresh token for it with the scope
+         `https://www.googleapis.com/auth/chromewebstore` (e.g. the OAuth
+         2.0 Playground with your own client): `CWS_REFRESH_TOKEN`.
+       - The publisher ID, from the dashboard's Publisher → Settings
+         (the API v2 addresses items under it): `CWS_PUBLISHER_ID`.
+       All four, or the run fails ("only some of the store's secrets").
+    7. **Optional: a tag ruleset** (Settings → Rules → Rulesets → New tag
+       ruleset), target `extension-v*`, Restrict creations, updates and
+       deletions, bypass list the owner and the GitHub Actions app (the
+       `tag` job's token). A stray `extension-vA.B.C` tag otherwise stops
+       that version's upload silently (a tagged version is skipped). Skip
+       it if GitHub Actions can't be on the bypass list: the ruleset would
+       block the workflow's tags.
+    8. **Nothing to change once the listing is public:** Global
+       settings' Install already links the listing by the fixed ID
+       (`STORE_URL` in `src/shared/extension.ts`); it works as soon as
+       the listing is public.
 
 From then on a release is: `pnpm release promote` (CI stages it), then
 `pnpm release publish` (the owner approves it with the OTP). Promoting the
@@ -1080,6 +1231,23 @@ the website, approve only the stage id in the promote run's summary.
   wrong. The next RC run moves it (any merge; it does so even when it
   publishes no RC), or `gh workflow run release.yml --ref master -f
   mode=fixup -f version=X.Y.Z`.
+- **Extension release: `submit` failed at the upload** (the store refused
+  the zip, e.g. its version isn't above the published one): nothing is
+  submitted or tagged. Fix it in a PR (a version is never reused: `pnpm
+  release extension` the next one when the zip itself was wrong).
+- **Extension release: uploaded, but publish failed** (e.g. the previous
+  version is still in review, a 4xx from `:publish`): the store holds the
+  new version as a draft, nothing is tagged, and each later run on master
+  uploads it again and tries again. Wait for the review to end, then
+  re-run the run's failed jobs (or let the next merge do it). Or submit
+  the draft by hand in the store's dashboard and then tag it yourself
+  (`git tag extension-vA.B.C <the run's commit> && git push origin
+  extension-vA.B.C`), so no run uploads it again.
+- **Extension release: `tag` failed** (the tag push, or `gh release
+  create` after it): re-run the failed jobs. The tag step leaves a tag
+  already on origin at the run's commit alone (it fails on one at another
+  commit) and the release step one that exists, so nothing is uploaded
+  again and nothing is done twice.
 
 ## Later cleanup
 

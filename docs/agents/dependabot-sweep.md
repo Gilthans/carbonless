@@ -65,7 +65,11 @@ runs on the PR's head and the head's workflow runs. Then, in order:
    the update reaches the first patched version of open Dependabot alerts
    for that package, `Release note (fixed): Updated <package> to
    <version>, which closes security advisory <GHSA ids>` (built from the
-   advisories' ids only).
+   advisories' ids only). When the update changes the Chrome extension
+   (`extension/` beyond its tests and release files: the release-note
+   check's rule, `notesNeeded`; CAR-370), also
+   `Release note (extension): none (dependency update)`. Only the lines
+   the description lacks are appended.
 9. **Checks**: none yet or any running → wait for a later run. Then:
    - `release-gate` failed → comment for the owner once (a freeze), wait;
    - only `release-note` failed → run `pnpm release merge-ok`, which
