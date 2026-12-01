@@ -1,6 +1,7 @@
 import { type CSSProperties, useMemo, useSyncExternalStore } from "react";
 import {
 	type BrandColor,
+	BURST_MS,
 	type Burst,
 	burstsNow,
 	type Particle,
@@ -23,6 +24,9 @@ const STROKE: Record<BrandColor, string> = {
 	teal: "stroke-teal",
 	violet: "stroke-violet",
 };
+
+/** The animations last as long as the burst shows (one source: BURST_MS). */
+const DURATION: CSSProperties = { animationDuration: `${BURST_MS}ms` };
 
 /** Half the layer's box: room for the furthest shape. */
 const HALF_W = 220;
@@ -86,11 +90,13 @@ function OneBurst({ b }: { b: Burst }) {
 							strokeWidth={1.2}
 							strokeLinecap="round"
 							className={`petal-streak fill-none ${STROKE[p.color]}`}
+							style={DURATION}
 						/>
 						<g
 							className="petal-fly"
 							style={
 								{
+									...DURATION,
 									"--dx": `${(-p.x * 0.85).toFixed(1)}px`,
 									"--dy": `${(-p.y * 0.85).toFixed(1)}px`,
 								} as CSSProperties

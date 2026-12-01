@@ -219,6 +219,8 @@ describe("ThreadWrites: new threads", () => {
 			scrollX: 0,
 			scrollY: 0,
 			seed: "comment",
+			at: 0,
+			path: "/",
 		};
 		drafts.setNew("c1", TARGET, "Why trim?");
 		w.createThread("c1", pressed);
@@ -232,6 +234,26 @@ describe("ThreadWrites: new threads", () => {
 		calls[1]?.reject(new ApiError(422, "could not be resolved"));
 		await flush();
 		expect(bursts).toHaveLength(1);
+	});
+
+	it("a new comment discarded while out never bursts, though GitHub takes it", async () => {
+		const w = setup();
+		drafts.setNew("c1", TARGET, "Why trim?");
+		w.createThread("c1", {
+			el: null,
+			rect: { left: 0, top: 0, width: 100, height: 40 },
+			scrollX: 0,
+			scrollY: 0,
+			seed: "comment",
+			at: 0,
+			path: "/",
+		});
+		await flush();
+		expect(calls).toHaveLength(1);
+		w.discard(newThreadKey("c1"));
+		calls[0]?.resolve(answer());
+		await flush();
+		expect(bursts).toEqual([]);
 	});
 
 	it("one from an agent conversation posts with it", async () => {

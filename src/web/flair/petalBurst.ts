@@ -9,6 +9,13 @@
 /** How long a burst shows (its animation's length, then it's dropped). */
 export const BURST_MS = 450;
 
+/**
+ * A write landing later than this after its press lands quietly: a burst
+ * that far from the reviewer's action would read as a poll's animation
+ * (a send and the first transient resends fit in it).
+ */
+export const LATE_MS = 10_000;
+
 /** Where a press happened: the button, and its box at the press. */
 export interface BurstAnchor {
 	/** The button pressed; it may have unmounted by the time GitHub answers. */
@@ -20,6 +27,10 @@ export interface BurstAnchor {
 	scrollY: number;
 	/** Seeds the shapes: the same button throws the same burst. */
 	seed: string;
+	/** When it was pressed (Date.now()): a late landing throws nothing. */
+	at: number;
+	/** The page it was pressed on: on another one now, nothing. */
+	path: string;
 }
 
 /** A burst on screen: its centre and the button's width, in the viewport. */
@@ -45,6 +56,8 @@ export function anchorOf(
 		scrollX: window.scrollX,
 		scrollY: window.scrollY,
 		seed,
+		at: Date.now(),
+		path: window.location.pathname,
 	};
 }
 
@@ -96,9 +109,14 @@ export function subscribeBursts(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
-/** Throws a burst from the press's button, for BURST_MS (none under reduced motion). */
+/**
+ * Throws a burst from the press's button, for BURST_MS: none under reduced
+ * motion, after LATE_MS, or once the page is another than the press's.
+ */
 export function petalBurst(anchor: BurstAnchor | undefined): void {
 	if (!anchor || typeof window === "undefined" || reduced()) return;
+	if (Date.now() - anchor.at > LATE_MS) return;
+	if (window.location.pathname !== anchor.path) return;
 	const place = placeOf(anchor, { x: window.scrollX, y: window.scrollY });
 	const id = nextId++;
 	bursts = [...bursts, { id, seed: anchor.seed, ...place }];

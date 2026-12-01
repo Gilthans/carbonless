@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { BURST_MS } from "../src/web/flair/petalBurst";
 import { release, reviewThread, threadComment } from "../test/fake-gh/scenario";
-import { expectNoPageOverflow } from "./files-ui";
+import { expectNoPageOverflow, fileSection, openFiles } from "./files-ui";
 import {
 	expect,
 	installClock,
@@ -124,6 +124,7 @@ test("a reply GitHub took bursts from its button, not while sending, gone after 
 	});
 	const s = await startCrb();
 	await installClock(page);
+	await countBursts(page);
 	await page.goto(s.url);
 	const { c, box, send } = await openReply(page);
 	await box.fill("Thanks");
@@ -136,6 +137,8 @@ test("a reply GitHub took bursts from its button, not while sending, gone after 
 	release(p.scenarioPath, "reply");
 	await expect(burst(page)).toHaveCount(1);
 	await expectDecoration(burst(page), send);
+	// The counter the "never" tests rely on sees it (their positive control).
+	expect(await shown(page)).toBe(1);
 	await page.clock.fastForward(BURST_MS);
 	await expect(burst(page)).toHaveCount(0);
 });
@@ -165,6 +168,56 @@ test("a verdict GitHub took bursts from its button; no page overflow", async ({
 	await page.clock.fastForward(BURST_MS);
 	await expect(burst(page)).toHaveCount(0);
 	await expect(card.getByTestId("your-verdict")).toContainText("You approved");
+});
+
+test("a new comment GitHub took bursts where its Comment button was, though the composer has closed", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await setup(pr, (s) => {
+		s.hold = ["comment"];
+	});
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const section = fileSection(page, "new.txt");
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("diff-line").first()).toBeVisible();
+	const number = section
+		.locator('tr[data-testid="diff-line"][data-new-no="1"]')
+		.getByTestId("new");
+	if (isMobile) await number.tap();
+	else await number.click();
+	await page
+		.getByTestId("selection-bar")
+		.getByRole("button", { name: "Comment" })
+		.click();
+	const composer = section.getByTestId("new-thread");
+	await composer.getByRole("textbox", { name: "Comment" }).fill("Why new?");
+	const post = composer.getByTestId("new-thread-post");
+	const was = await post.boundingBox();
+	if (!was) throw new Error("no Comment button");
+	await post.click();
+	await expect(burst(page)).toHaveCount(0);
+	await page.clock.pauseAt(Date.now() + 1_000);
+	release(p.scenarioPath, "comment");
+	await expect(burst(page)).toHaveCount(1);
+	await expect(burst(page)).toHaveAttribute("aria-hidden", "true");
+	await expect(burst(page)).toHaveCSS("pointer-events", "none");
+	const at = await burst(page).boundingBox();
+	if (!at) throw new Error("no burst");
+	// Where the button was (it is gone or sending now; nothing scrolled).
+	expect(
+		Math.abs(at.x + at.width / 2 - (was.x + was.width / 2)),
+	).toBeLessThanOrEqual(2);
+	expect(
+		Math.abs(at.y + at.height / 2 - (was.y + was.height / 2)),
+	).toBeLessThanOrEqual(60);
+	await expectNoPageOverflow(page);
+	await page.clock.fastForward(BURST_MS);
+	await expect(burst(page)).toHaveCount(0);
 });
 
 test("a reply GitHub refuses never bursts", async ({

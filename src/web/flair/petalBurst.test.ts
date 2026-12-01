@@ -4,6 +4,7 @@ import {
 	anchorOf,
 	BURST_MS,
 	burstsNow,
+	LATE_MS,
 	PARTICLES,
 	particlesOf,
 	petalBurst,
@@ -102,6 +103,29 @@ describe("petalBurst", () => {
 		expect(burstsNow()).toHaveLength(1);
 		vi.advanceTimersByTime(1);
 		expect(burstsNow()).toHaveLength(0);
+	});
+
+	it("none once LATE_MS has passed since the press", () => {
+		const a = anchorOf(button(0, 0), "reply");
+		vi.advanceTimersByTime(LATE_MS + 1);
+		petalBurst(a);
+		expect(burstsNow()).toHaveLength(0);
+		const b = anchorOf(button(0, 0), "reply");
+		vi.advanceTimersByTime(LATE_MS);
+		petalBurst(b);
+		expect(burstsNow()).toHaveLength(1);
+	});
+
+	it("none once the page is another than the press's", () => {
+		window.history.pushState(null, "", "/r/one/files");
+		const a = anchorOf(button(0, 0), "reply");
+		window.history.pushState(null, "", "/");
+		petalBurst(a);
+		expect(burstsNow()).toHaveLength(0);
+		window.history.pushState(null, "", "/r/one/files");
+		petalBurst(a);
+		expect(burstsNow()).toHaveLength(1);
+		window.history.pushState(null, "", "/");
 	});
 
 	it("none under reduced motion, nor without a button", () => {

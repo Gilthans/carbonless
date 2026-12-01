@@ -453,6 +453,8 @@ describe("ThreadWrites: the verdict", () => {
 			scrollX: 0,
 			scrollY: 0,
 			seed: "verdict-APPROVE",
+			at: 0,
+			path: "/",
 		};
 		expect(
 			w.submitVerdict("APPROVE", undefined, HEAD, undefined, pressed),

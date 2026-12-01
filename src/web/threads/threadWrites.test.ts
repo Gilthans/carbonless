@@ -171,6 +171,8 @@ const anchor = (seed: string): BurstAnchor => ({
 	scrollX: 0,
 	scrollY: 0,
 	seed,
+	at: 0,
+	path: "/",
 });
 
 /** Lets settled promises run their `then`s. */
@@ -733,7 +735,19 @@ describe("ThreadWrites", () => {
 		expect(bursts).toEqual([sent, retry]);
 	});
 
-	it("a transient failure holds the burst for the resend that lands; a resumed reply never bursts", async () => {
+	it("a reply discarded while out never bursts, though GitHub takes it", async () => {
+		const w = setup();
+		w.reply("T1", "Fixed", anchor("reply"));
+		await flush();
+		expect(calls).toHaveLength(1);
+		w.discard("T1");
+		calls[0]?.resolve(update("T1"));
+		await flush();
+		expect(bursts).toEqual([]);
+	});
+
+	// Whether a late one still shows is petalBurst's call (LATE_MS).
+	it("a transient failure passes the press on to the resend that lands; a resumed reply never bursts", async () => {
 		const storage = memoryStorage();
 		const w = setup(storage);
 		const sent = anchor("reply");
