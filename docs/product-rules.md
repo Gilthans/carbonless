@@ -1389,7 +1389,9 @@ guessed. Shared for all repos for now".
   reviewer never edited is absent there and follows crb's defaults, new
   ones included; Reset returns a list to that. A hand-edited list that
   doesn't read is a config problem, falls back to the defaults, and stays
-  as written through other saves.
+  as written through other saves (Reset clears it). A `config.json` that
+  doesn't read at all is never rewritten by a save or Reset (CAR-376's
+  rule): that list says so, keeps the edit on screen and offers Retry.
 - **Every change saves at once**; Remove and Reset ask in place first
   ("Remove?", "Reset?"), then offer Undo for a few seconds. A failed save
   keeps the reviewer's version on screen with Retry.

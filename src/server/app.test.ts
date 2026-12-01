@@ -2985,6 +2985,23 @@ describe("API", () => {
 				});
 			});
 
+			it("a config.json that doesn't read is never rewritten: PUT and DELETE leave it byte for byte and say why (as the channel switch, CAR-376)", async () => {
+				mkdirSync(join(file(), ".."), { recursive: true });
+				for (const text of ['{"questions": {"span": ["a"]', "[1, 2]"]) {
+					writeFileSync(file(), text);
+					for (const res of [
+						await send("PUT", "/api/questions/span", { questions: ["x"] }),
+						await send("DELETE", "/api/questions/span"),
+					]) {
+						expect(res.statusCode, res.body).toBe(409);
+						expect(res.json()).toEqual({
+							error: expect.stringMatching(/^config\.json is not/),
+						});
+					}
+					expect(readFileSync(file(), "utf8")).toBe(text);
+				}
+			});
+
 			it("refuses what breaks the limits, an unknown list and a bad body", async () => {
 				for (const [url, body] of [
 					["/api/questions/span", { questions: ["a", " a "] }],

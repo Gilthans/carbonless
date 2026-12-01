@@ -34,6 +34,8 @@ function serve(
 		read?: () => Promise<Response>;
 		latest?: LatestSkills;
 		fail?: () => boolean;
+		/** A write's own answer instead of the fake's (null: the fake's). */
+		refuse?: () => Response | null;
 	} = {},
 ) {
 	const own: Partial<Record<QuestionList, string[]>> = {};
@@ -64,6 +66,8 @@ function serve(
 			if (m) {
 				const list = m[1] as QuestionList;
 				if (opts.fail?.()) return json({ error: "disk full" }, 500);
+				const refused = opts.refuse?.();
+				if (refused) return refused;
 				if (method === "PUT") {
 					const { questions } = JSON.parse(String(init?.body));
 					writes.push({ method, list, questions });
@@ -536,6 +540,49 @@ describe("One-tap questions on Global settings (CAR-204)", () => {
 		await waitFor(() => expect(writes).toHaveLength(1));
 		await waitFor(() =>
 			expect(within(block("span")).queryByTestId("one-tap-save-error")).toBe(
+				null,
+			),
+		);
+		expect(texts("span")[0]).toBe("Why this change?");
+	});
+
+	it("a config.json that doesn't read: that list says so, apart from other save errors, keeps the edit and offers Retry (CAR-376's rule)", async () => {
+		let unreadable = true;
+		const { writes } = serve({
+			refuse: () =>
+				unreadable
+					? new Response(
+							JSON.stringify({ error: "config.json is not valid JSON" }),
+							{ status: 409 },
+						)
+					: null,
+		});
+		const user = show();
+		await ready();
+		await user.click(
+			within(entry("span", "Why this change?")).getByRole("button", {
+				name: "Move up",
+			}),
+		);
+		const error = await within(block("span")).findByTestId(
+			"one-tap-config-error",
+		);
+		expect(error).toHaveTextContent("config.json is not valid JSON");
+		expect(error).toHaveAttribute("role", "alert");
+		expect(within(block("span")).queryByTestId("one-tap-save-error")).toBe(
+			null,
+		);
+		// Only the list it tried to save.
+		expect(within(block("newPr")).queryByTestId("one-tap-config-error")).toBe(
+			null,
+		);
+		// The reviewer's version stays on screen.
+		expect(texts("span")[0]).toBe("Why this change?");
+		unreadable = false;
+		await user.click(within(error).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(writes).toHaveLength(1));
+		await waitFor(() =>
+			expect(within(block("span")).queryByTestId("one-tap-config-error")).toBe(
 				null,
 			),
 		);

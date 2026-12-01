@@ -77,7 +77,7 @@ import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
-import { updateConfig } from "./config.js";
+import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
 import { GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
@@ -451,6 +451,11 @@ export async function buildApp(
 		if (error instanceof BadRequestError) return send(400, error.message);
 		if (error instanceof UpdateRefusedError) return send(409, error.message);
 		if (error instanceof ChannelSaveError) return send(500, error.message);
+		// A save from Global settings over a config.json that doesn't read
+		// (the one-tap questions): as the channel switch refuses it.
+		if (error instanceof ConfigUnreadableError) {
+			return send(409, error.message);
+		}
 		if (error instanceof NotesError) return send(502, error.message);
 		if (error instanceof InvalidPlacementError) {
 			return send(400, error.message);

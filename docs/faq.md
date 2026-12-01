@@ -444,7 +444,8 @@ defaults (and follows later versions' defaults); Reset on Global settings
 removes it. Each question is 1 to 2000 characters, at most 12 a list,
 none twice. A list that breaks these is reported as a config problem and
 shows the defaults, and crb leaves your text as written until you fix or
-reset it. The lists are shared by every repo and every browser that opens
+reset it. If `config.json` itself isn't valid JSON, Global settings never
+overwrites it: a save says so until you fix the file. The lists are shared by every repo and every browser that opens
 this crb; they aren't synced to other machines.
 
 ## Setting up an agent

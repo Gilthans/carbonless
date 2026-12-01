@@ -2,6 +2,7 @@ import {
 	AlertIcon,
 	ArrowDownIcon,
 	ArrowUpIcon,
+	FileIcon,
 	PlusIcon,
 	XIcon,
 } from "@primer/octicons-react";
@@ -32,6 +33,7 @@ import {
 	questionsQuery,
 } from "../agent/questionsApi";
 import { SkillHint, useSkillPicker } from "../agent/SkillPicker";
+import { ApiError } from "../api";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 
@@ -167,6 +169,8 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 	const [failed, setFailed] = useState<{
 		message: string;
 		retry: () => void;
+		/** crb refused: config.json doesn't read (left as written, CAR-376). */
+		unreadable: boolean;
 	} | null>(null);
 	const [editing, setEditing] = useState<Editing>(null);
 	const [confirming, setConfirming] = useState<Confirming | null>(null);
@@ -229,6 +233,7 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 					setFailed({
 						message: (error as Error).message,
 						retry: () => write(next, send),
+						unreadable: error instanceof ApiError && error.status === 409,
 					});
 				}
 			} finally {
@@ -462,11 +467,21 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 			{failed && (
 				<p
 					role="alert"
-					data-testid="one-tap-save-error"
+					data-testid={
+						failed.unreadable ? "one-tap-config-error" : "one-tap-save-error"
+					}
 					className="flex min-h-10 flex-wrap items-center gap-2 text-bad"
 				>
-					<AlertIcon size={14} aria-hidden className="shrink-0" />
-					<span className="min-w-0">Not saved: {failed.message}</span>
+					{failed.unreadable ? (
+						<FileIcon size={14} aria-hidden className="shrink-0" />
+					) : (
+						<AlertIcon size={14} aria-hidden className="shrink-0" />
+					)}
+					<span className="min-w-0">
+						{failed.unreadable
+							? `Not saved: ${failed.message}. Fix it, then Retry`
+							: `Not saved: ${failed.message}`}
+					</span>
 					<button
 						type="button"
 						onClick={failed.retry}

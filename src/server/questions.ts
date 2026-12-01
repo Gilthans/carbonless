@@ -60,10 +60,15 @@ export async function saveQuestions(
 			: undefined;
 	const checked = checkQuestions(sent);
 	if ("error" in checked) return { error: `questions ${checked.error}` };
-	await updateConfig((config) => ({
-		...config,
-		questions: { ...config.questions, [list]: checked.questions },
-	}));
+	// A file that doesn't read stays as written (ConfigUnreadableError,
+	// CAR-376's rule for saves from Global settings), never the defaults.
+	await updateConfig(
+		(config) => ({
+			...config,
+			questions: { ...config.questions, [list]: checked.questions },
+		}),
+		{ keepUnreadable: true },
+	);
 	return readQuestions();
 }
 
@@ -76,7 +81,7 @@ export async function resetQuestions(
 			const { [list]: _gone, ...rest } = config.questions ?? {};
 			return { ...config, questions: rest };
 		},
-		{ resetQuestions: list },
+		{ resetQuestions: list, keepUnreadable: true },
 	);
 	return readQuestions();
 }
