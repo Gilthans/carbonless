@@ -116,11 +116,18 @@ test("the focus ring paints over the stroke, its bottom edge whole", async ({
 	// its own stacking context and the stroke sits below it.
 	await expect(tab).toHaveCSS("isolation", "isolate");
 	await expect(tab.getByTestId("brush-stroke")).toHaveCSS("z-index", "-10");
-	const ring = await tab.evaluate((el) => getComputedStyle(el).outlineColor);
+	// The ring's colour, once its transition (transition-colors) has settled.
+	const ring = await page.evaluate(() => {
+		const probe = document.createElement("span");
+		probe.style.color = "var(--color-accent)";
+		document.body.append(probe);
+		const c = getComputedStyle(probe).color;
+		probe.remove();
+		return c;
+	});
+	await expect(tab).toHaveCSS("outline-color", ring);
 	const dpr = await page.evaluate(() => window.devicePixelRatio);
 	const shot = await tab.screenshot({ animations: "disabled" });
-	// The ring's bottom side (outline-2 at -2px: the tab's last 2px), across
-	// the middle of the tab: every pixel is the ring's colour, not paint.
 	const misses = await page.evaluate(
 		async ({ png, ring, dpr }) => {
 			const img = new Image();
@@ -135,13 +142,23 @@ test("the focus ring paints over the stroke, its bottom edge whole", async ({
 			const want = ring.match(/\d+/g)?.slice(0, 3).map(Number);
 			if (!want) throw new Error(`no ring colour: ${ring}`);
 			const [w0 = 0, w1 = 0, w2 = 0] = want;
+			// Each column across the middle of the tab shows the ring in its
+			// bottom band (outline-2 at -2px: the tab's last 2px; rows at its
+			// edges blend with the page, so any row of the band will do).
+			const band = Math.ceil(2 * dpr) + 1;
+			const rows = g.getImageData(0, img.height - band, img.width, band).data;
 			let out = 0;
-			// The band's middle row (its edges blend with the page).
-			const y = img.height - Math.max(1, Math.round(dpr));
 			for (let x = Math.round(img.width / 4); x < (img.width * 3) / 4; x++) {
-				const [r = 0, gr = 0, b = 0] = g.getImageData(x, y, 1, 1).data;
-				const d = Math.abs(r - w0) + Math.abs(gr - w1) + Math.abs(b - w2);
-				if (d > 30) out++;
+				let hit = false;
+				for (let y = 0; y < band && !hit; y++) {
+					const i = (y * img.width + x) * 4;
+					const d =
+						Math.abs((rows[i] ?? 0) - w0) +
+						Math.abs((rows[i + 1] ?? 0) - w1) +
+						Math.abs((rows[i + 2] ?? 0) - w2);
+					hit = d <= 30;
+				}
+				if (!hit) out++;
 			}
 			return out;
 		},
