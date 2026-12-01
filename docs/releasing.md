@@ -534,11 +534,15 @@ own version (`extension/package.json`), notes, changelog and tags
   permissions, no `key`) and writes the release's text
   (`ci:extension-notes`). `submit`, in the environment `chrome-web-store`
   (master only; Setup, step 13), runs `scripts/cws-upload.mjs` (no
-  dependencies, no install, node only; the Chrome Web Store API v1.1: an
-  access token from the refresh token, the upload, then publish, which
-  submits it for Google's review; it writes `submitted=` to
-  `$GITHUB_OUTPUT` itself). Without the secrets it warns and stops: no
-  tag; with only some of them it fails. `tag` (git and gh, the only
+  dependencies, no install, node only; the
+  [Chrome Web Store API v2](https://developer.chrome.com/docs/webstore/api),
+  as v1.1 was retired on 2026-10-15: an access token from the refresh
+  token, the upload to `publishers/<CWS_PUBLISHER_ID>/items/<item>`
+  (`fetchStatus` while it's `IN_PROGRESS`), then publish, which submits
+  it for Google's review (`PENDING_REVIEW`; `REJECTED` or `CANCELLED`
+  fail); it writes `submitted=` to `$GITHUB_OUTPUT` itself). Without the
+  four secrets it warns and stops: no tag; with only some of them it
+  fails. `tag` (git and gh, the only
   write; re-runnable) tags `extension-vA.B.C` and makes its GitHub
   release (the notes, the zip; not marked latest). The
   tag means "submitted": the review (about a day) isn't waited for; a
@@ -1111,24 +1115,73 @@ machine.
     branch (they are master's), so requiring them there would block every
     hotfix PR; promote checks the notes instead. The `npm` environment
     stays `master` only (step 2).
-13. **The Chrome Web Store** (CAR-370, "Extension releases"), before the
-    first store upload: a developer account; create the item by hand with
-    the store zip of the extension's first version (the `extension`
-    artifact of an Extension release run, or `pnpm build:extension`) and
-    the `key.pem` the builder handed over, so the store adopts the ID crb
-    knows (`EXTENSION_ID`); listing text, screenshots, icon, privacy
-    answers (no data collected), and a link to `extension/CHANGELOG.md`.
-    Since that version is now on the store, tag it yourself (agents never
-    create tags): `git tag extension-v0.1.0 <its commit> && git push origin
-    extension-v0.1.0`; the workflow would otherwise upload it again. Then
-    an OAuth client (Google Cloud, Chrome Web Store API enabled) and a
-    refresh token for it, and Settings → Environments → New environment
-    **`chrome-web-store`**: Deployment branches and tags → Selected →
-    `master`; secrets `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`,
-    `CWS_REFRESH_TOKEN`. Check the environment's page shows the branch
-    rule (as step 2). Until all of this, each run warns "the Chrome Web
-    Store isn't set up" and tags nothing. Optionally add the workflow's
-    jobs to a ruleset; they aren't PR checks.
+13. **The Chrome Web Store** (CAR-370, "Extension releases"), once
+    CAR-370 has merged. Until it's done, every master merge's Extension
+    release run builds and checks the zip, then warns "the Chrome Web
+    Store isn't set up" and tags nothing: expected, not a failure. In
+    order:
+    1. **A developer account** on the
+       [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole/)
+       (a one-time fee).
+    2. **The first upload, by hand, with the key inside.** The store
+       adopts the ID crb knows (`EXTENSION_ID` in
+       `src/shared/extension.ts`) only when the first zip it gets has the
+       private key at its root, named `key.pem`. CI's zip never has it,
+       and the dashboard has no separate key field. Use the private key
+       you were given; keep it (owner-only, outside every repo): losing
+       it before this upload means a new key pair and a new ID. In a
+       clean checkout of the CAR-370 merge commit:
+       ```sh
+       git worktree add --detach .worktrees/extension-0.1.0 <the CAR-370 merge commit>
+       cd .worktrees/extension-0.1.0 && pnpm install --frozen-lockfile && pnpm build:extension
+       # The key's ID must be EXTENSION_ID (cmndaljfbmhloffgjkfpkdefilifejpo):
+       openssl pkey -in <the private key you were given> -pubout -outform DER \
+         | sha256sum | head -c 32 | tr 0-9a-f a-p; echo
+       dir="$(mktemp -d)"
+       cp -R extension/dist-store/. "$dir/"
+       install -m 600 <the private key you were given> "$dir/key.pem"
+       (cd "$dir" && python3 -m zipfile -c "$HOME/carbonless-extension-0.1.0-first.zip" *)
+       unzip -l "$HOME/carbonless-extension-0.1.0-first.zip" # key.pem and manifest.json at the root
+       ```
+       Dashboard → New item → upload that zip. Then the listing text,
+       screenshots, icon, privacy answers (no data collected) and a link
+       to `extension/CHANGELOG.md`, and submit it for review. Then delete
+       the zip and `$dir` (they hold the key; never commit them).
+    3. **Check the ID:** the dashboard's item ID equals `EXTENSION_ID`.
+       If not, delete that item and redo step 2: Connect, the bridge and
+       the click only reach `EXTENSION_ID`.
+    4. **Tag the hand-uploaded version** (agents never create tags), or
+       the workflow uploads 0.1.0 again: `git tag extension-v0.1.0 <the
+       CAR-370 merge commit> && git push origin extension-v0.1.0`.
+    5. **Protect the environment before it holds anything.** The first
+       master run after CAR-370 already created `chrome-web-store`, with
+       no rules (create it if not). Settings → Environments →
+       `chrome-web-store` → Deployment branches and tags → Selected →
+       `master`, and check the page shows the rule (as step 2), **before**
+       adding the secrets: without it, any branch's workflow could read
+       them.
+    6. **The credentials**, as that environment's secrets:
+       - In Google Cloud: a project, the Chrome Web Store API enabled, an
+         OAuth consent screen set to In production (a Testing one's
+         refresh tokens expire after 7 days) and an OAuth client ID:
+         `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`.
+       - A refresh token for it with the scope
+         `https://www.googleapis.com/auth/chromewebstore` (e.g. the OAuth
+         2.0 Playground with your own client): `CWS_REFRESH_TOKEN`.
+       - The publisher ID, from the dashboard's Publisher → Settings
+         (the API v2 addresses items under it): `CWS_PUBLISHER_ID`.
+       All four, or the run fails ("only some of the store's secrets").
+    7. **Optional: a tag ruleset** (Settings → Rules → Rulesets → New tag
+       ruleset), target `extension-v*`, Restrict creations, updates and
+       deletions, bypass list the owner and the GitHub Actions app (the
+       `tag` job's token). A stray `extension-vA.B.C` tag otherwise stops
+       that version's upload silently (a tagged version is skipped). Skip
+       it if GitHub Actions can't be on the bypass list: the ruleset would
+       block the workflow's tags.
+    8. **Once the listing is public:** a PR sets `STORE_URL` in
+       `src/shared/extension.ts` to the listing's URL (a crb change, with
+       a crb release note). Global settings shows Install only after it
+       ships in a crb release; until then it says "Not installed".
 
 From then on a release is: `pnpm release promote` (CI stages it), then
 `pnpm release publish` (the owner approves it with the OTP). Promoting the
@@ -1183,7 +1236,7 @@ the website, approve only the stage id in the promote run's summary.
   submitted or tagged. Fix it in a PR (a version is never reused: `pnpm
   release extension` the next one when the zip itself was wrong).
 - **Extension release: uploaded, but publish failed** (e.g. the previous
-  version is still in review: `ITEM_PENDING_REVIEW`): the store holds the
+  version is still in review, a 4xx from `:publish`): the store holds the
   new version as a draft, nothing is tagged, and each later run on master
   uploads it again and tries again. Wait for the review to end, then
   re-run the run's failed jobs (or let the next merge do it). Or submit

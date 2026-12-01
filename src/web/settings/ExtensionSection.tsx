@@ -525,7 +525,7 @@ export function ExtensionSection() {
 			{here && status.waiting && (
 				<>
 					<Row
-						icon={<ArrowUpIcon className="text-accent" />}
+						icon={<ArrowUpIcon className="text-warn" />}
 						label="Update ready"
 						testId="ext-update"
 					>

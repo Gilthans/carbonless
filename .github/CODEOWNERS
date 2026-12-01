@@ -9,6 +9,13 @@
 # What can upload the Chrome extension to the Chrome Web Store (CAR-370).
 /scripts/cws-upload.mjs @Gilthans
 /scripts/cws-upload.d.mts @Gilthans
+# What the store zip is built from (permissions, web-accessible resources,
+# the build and its manifest check, the version), in that workflow's build.
+/extension/manifest.base.json @Gilthans
+/extension/scripts/ @Gilthans
+/extension/vite.config.ts @Gilthans
+/extension/package.json @Gilthans
+/pnpm-workspace.yaml @Gilthans
 /scripts/ci-passed.mjs @Gilthans
 /scripts/ci-passed.d.mts @Gilthans
 /scripts/hotfix-prs.mjs @Gilthans

@@ -2721,7 +2721,12 @@ esac
 					: // The store's credentials (CAR-370), in the master-only
 						// environment chrome-web-store, on CI's completion for a push.
 						file === "extension-release.yml"
-						? ["CWS_CLIENT_ID", "CWS_CLIENT_SECRET", "CWS_REFRESH_TOKEN"]
+						? [
+								"CWS_CLIENT_ID",
+								"CWS_CLIENT_SECRET",
+								"CWS_REFRESH_TOKEN",
+								"CWS_PUBLISHER_ID",
+							]
 						: [],
 			);
 			// npm makes provenance itself (trusted publishing, public repo).
@@ -3018,6 +3023,11 @@ esac
 			"/scripts/release*.ts",
 			"/scripts/rc-fixup.mjs",
 			"/scripts/cws-upload.mjs",
+			"/extension/manifest.base.json",
+			"/extension/scripts/",
+			"/extension/vite.config.ts",
+			"/extension/package.json",
+			"/pnpm-workspace.yaml",
 			"/scripts/ci-passed.mjs",
 			"/scripts/release-gate.mjs",
 			"/scripts/pack-smoke.mjs",
@@ -3093,6 +3103,7 @@ esac
 					"CWS_CLIENT_ID",
 					"CWS_CLIENT_SECRET",
 					"CWS_REFRESH_TOKEN",
+					"CWS_PUBLISHER_ID",
 				]);
 				expect(environment).toBe("chrome-web-store");
 				// node and the dependency-free upload script only.
