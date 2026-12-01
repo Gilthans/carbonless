@@ -979,40 +979,52 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 			sel,
 		);
 	await page.goto(s.url);
-	const spinner = page.getByRole("status", { name: "Loading threads" });
-	await expect(spinner).toBeVisible();
-	const ring = spinner.locator("svg[data-spinner]");
-	await expect(ring).toHaveAttribute("aria-hidden", "true");
-	// 16px: the ring and its three drops of paint.
-	await expect(ring.locator("[data-spinner-drops] circle")).toHaveCount(3);
+	// The threads' skeleton: the brand sweep, hidden, moving.
 	const skeleton = page
 		.getByTestId("threads-loading")
 		.first()
 		.locator(".skeleton-sweep");
 	await expect(skeleton.first()).toBeVisible();
 	await expect(skeleton.first()).toHaveAttribute("aria-hidden", "true");
-	expect(new Set(await animations("svg[data-spinner]"))).toEqual(
-		new Set(["spin"]),
-	);
 	expect(new Set(await animations(".skeleton-sweep"))).toEqual(
 		new Set(["skeleton-sweep"]),
 	);
+	release(p.scenarioPath, "threads");
+	await expect(page.getByTestId("threads-loading")).toHaveCount(0);
+	// Refresh, its read held: the ring in the button, hidden, spinning.
+	p.editScenario((s) => {
+		s.hold = ["threads", "prView"];
+	});
+	await page.getByRole("button", { name: "Refresh" }).first().click();
+	const busy = page.getByRole("button", { name: "Refreshing…" });
+	const ring = busy.locator("svg[data-spinner]");
+	await expect(ring).toBeVisible();
+	await expect(ring).toHaveAttribute("aria-hidden", "true");
+	// 16px: the ring and its three drops of paint.
+	await expect(ring.locator("[data-spinner-drops] circle")).toHaveCount(3);
+	expect(await animations("svg[data-spinner]")).toContain("spin");
 	// Reduced motion: both hold still, the sweep's band in place.
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	expect(new Set(await animations("svg[data-spinner]"))).toEqual(
 		new Set(["none"]),
 	);
-	expect(new Set(await animations(".skeleton-sweep"))).toEqual(
-		new Set(["none"]),
-	);
+	release(p.scenarioPath, "threads");
+	release(p.scenarioPath, "prView");
+	await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+	await expect(ring).toHaveCount(0);
+	// A skeleton under reduced motion: still, still branded.
+	await page.evaluate(() => {
+		const bar = document.createElement("div");
+		bar.className = "skeleton-sweep h-3 w-24";
+		bar.dataset.testid = "probe";
+		document.body.append(bar);
+	});
+	expect(await animations("[data-testid=probe]")).toEqual(["none"]);
 	expect(
-		await skeleton
-			.first()
+		await page
+			.getByTestId("probe")
 			.evaluate((el) => getComputedStyle(el).backgroundImage),
 	).toContain("gradient");
-	release(p.scenarioPath, "threads");
-	await expect(spinner).toHaveCount(0);
-	await expect(page.getByTestId("threads-loading")).toHaveCount(0);
 });
 
 test("a thread's code still on its way says, once slow, what it waits on over its frame; never before (CAR-296)", async ({
