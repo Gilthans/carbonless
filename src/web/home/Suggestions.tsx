@@ -2,6 +2,7 @@ import { SyncIcon } from "@primer/octicons-react";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
+	type MouseEvent,
 	type ReactNode,
 	useEffect,
 	useState,
@@ -97,6 +98,10 @@ export function stillComing(
 	);
 }
 
+/** A click the browser opens elsewhere (a modifier or another button). */
+const newTabClick = (e: MouseEvent): boolean =>
+	e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
+
 /**
  * The listbox of a combobox's suggestions, in groups with a spinner on
  * the ones still loading. The options' ids are `${optionId}-${i}`, `i`
@@ -111,6 +116,12 @@ export function SuggestionList<T>(props: {
 	onChoose: (option: T) => void;
 	onHover: (i: number) => void;
 	render: (option: T, selected: boolean) => ReactNode;
+	/**
+	 * Where an option leads, when it opens a page: it is then a real link,
+	 * so a middle, Ctrl/Cmd or Shift click (and the context menu) opens it
+	 * in a new tab, while a plain click still goes through `onChoose`.
+	 */
+	href?: (option: T) => string | undefined;
 	/** Said above the options (a failed GitHub search). */
 	error?: string;
 	/**
@@ -171,19 +182,43 @@ export function SuggestionList<T>(props: {
 								index++;
 								const i = index;
 								const selected = i === props.current;
+								const href = props.href?.(option);
+								const common = {
+									id: `${props.optionId}-${i}`,
+									onMouseEnter: () => props.onHover(i),
+									className: `flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-sm text-ink ${
+										selected ? "bg-pressed" : ""
+									}`,
+								} as const;
+								if (href !== undefined) {
+									return (
+										<a
+											key={i}
+											{...common}
+											role="option"
+											aria-selected={selected}
+											tabIndex={-1}
+											href={href}
+											onClick={(e) => {
+												// The browser's own: a new tab or window, a download.
+												if (newTabClick(e)) return;
+												e.preventDefault();
+												props.onChoose(option);
+											}}
+										>
+											{props.render(option, selected)}
+										</a>
+									);
+								}
 								return (
 									<div
 										key={i}
-										id={`${props.optionId}-${i}`}
+										{...common}
 										role="option"
 										aria-selected={selected}
 										tabIndex={-1}
 										onClick={() => props.onChoose(option)}
 										onKeyDown={() => {}}
-										onMouseEnter={() => props.onHover(i)}
-										className={`flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-sm text-ink ${
-											selected ? "bg-pressed" : ""
-										}`}
 									>
 										{props.render(option, selected)}
 									</div>

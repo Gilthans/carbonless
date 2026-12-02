@@ -11,7 +11,8 @@ export type OpenInput =
 	| { kind: "text"; text: string };
 
 const NAME = "[A-Za-z0-9][A-Za-z0-9-]*";
-const REPO = "[A-Za-z0-9._-]+";
+// Never only dots: GitHub forbids `.` and `..`, and they'd climb the path.
+const REPO = "(?!\\.+(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+";
 
 const URL_RE = new RegExp(
 	`^(?:https?://)?(?:www\\.)?github\\.com/(${NAME})/(${REPO})/pull/(\\d+)(?:[/?#].*)?$`,
