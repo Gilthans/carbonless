@@ -637,7 +637,7 @@ export function WhatsNewModal(props: {
 							el?.setAttribute("autofocus", "");
 						}}
 						tabIndex={-1}
-						className="min-w-0 text-xl font-bold text-ink outline-none"
+						className="min-w-0 shrink-[100] text-xl font-bold text-ink outline-none"
 					>
 						<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
 					</h2>

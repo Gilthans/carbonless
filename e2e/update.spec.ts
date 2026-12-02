@@ -1227,7 +1227,12 @@ it("What's new while the registry holds the notes: skeleton and spinner in place
 		"What's new",
 		m.getByRole("button", { name: "Close" }),
 	);
-	await expect(m.getByTestId("whats-new-range")).toBeVisible();
+	// The range stays whole: the flourishes give way first.
+	const range = m.getByTestId("whats-new-range");
+	await expect(range).toBeVisible();
+	expect(await range.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+		true,
+	);
 	await expect(
 		page.locator('[role="tooltip"]:not([hidden])', { hasText: "Close" }),
 	).toHaveCount(0);
