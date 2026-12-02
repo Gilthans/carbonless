@@ -88,7 +88,8 @@ test("a new review opens on Setup Review Agent", async ({
 	await expectFiligree(
 		d.getByRole("heading", { level: 2 }),
 		"Setup Review Agent",
-		d.getByRole("button", { name: "Close" }),
+		// The header's (the footer has one too).
+		d.getByRole("button", { name: "Close" }).first(),
 	);
 	await expect(d.getByRole("tab", { name: "Invite" })).toHaveAttribute(
 		"aria-selected",
@@ -144,7 +145,8 @@ test("Spawn shows the Review Agent status, Detach returns to setup", async ({
 	await expectFiligree(
 		status.getByRole("heading", { level: 2 }),
 		"Review Agent",
-		status.getByRole("button", { name: "Close" }),
+		// The header's (the footer has one too).
+		status.getByRole("button", { name: "Close" }).first(),
 	);
 	await expectFiligree(
 		status.getByRole("heading", { level: 3, name: "Status" }),
