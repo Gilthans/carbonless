@@ -11,6 +11,7 @@ import { coalesced, MdContent } from "./MdContent";
 
 const entry = (term: string): GlossaryEntry => ({
 	id: `id-${term}`,
+	books: [],
 	term,
 	synonyms: [],
 	definition: "",

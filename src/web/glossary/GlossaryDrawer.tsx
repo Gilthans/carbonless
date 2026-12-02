@@ -8,7 +8,7 @@ import {
 import { useEffect, useRef } from "react";
 import { DrawerShell, useDrawerMode } from "../DrawerShell";
 import { Tooltip } from "../Tooltip";
-import { useDeleteEntry, useGlossary, useGlossaryOn } from "./api";
+import { findEntry, useDeleteEntry, useGlossary, useGlossaryOn } from "./api";
 import {
 	backGlossary,
 	closeGlossary,
@@ -59,11 +59,11 @@ const title = (pane: GlossaryPane, term?: string) =>
 function Panel(props: { pane: GlossaryPane }) {
 	const { pane } = props;
 	const panel = useRef<HTMLElement>(null);
-	const { entries } = useGlossary();
+	const glossary = useGlossary();
 	const remove = useDeleteEntry();
 	const entry =
 		pane.kind === "entry" || pane.kind === "edit"
-			? entries?.find((e) => e.id === pane.id)
+			? findEntry(glossary, pane.id)
 			: undefined;
 	// A card open over the page gives way; focus comes into the panel.
 	useEffect(() => {

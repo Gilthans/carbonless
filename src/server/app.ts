@@ -24,6 +24,7 @@ import {
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
 import type { CloneState } from "../shared/firstClone.js";
+import type { MyBook } from "../shared/glossary.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
 import {
@@ -84,11 +85,17 @@ import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
 import {
+	type BookState,
+	BooksUnavailableError,
+	booksAt,
+	UnknownBookError,
+} from "./glossary/books.js";
+import { REVIEW_BOOK, type ReviewGlossary } from "./glossary/compose.js";
+import {
 	GlossaryClientIdError,
 	GlossaryLimitError,
 	GlossaryRestoreContentError,
 	GlossaryRestoreError,
-	type GlossaryStore,
 	UnknownGlossaryEntryError,
 } from "./glossary/store.js";
 import type { HomeService } from "./home/homeService.js";
@@ -97,6 +104,7 @@ import { HomeSearch } from "./home/search.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
+import { booksRepoDir } from "./paths.js";
 import { type HeadSpec, parseHead } from "./pinnedHead.js";
 import {
 	questionListParam,
@@ -492,6 +500,15 @@ export async function buildApp(
 			return reply
 				.status(400)
 				.send({ error: error.message, code: "client-id-reused" });
+		}
+		if (error instanceof BooksUnavailableError) {
+			// A short message and a code: git's (with local paths) stays in the server.
+			return reply
+				.status(503)
+				.send({ error: error.message, code: "books-unavailable" });
+		}
+		if (error instanceof UnknownBookError) {
+			return reply.status(400).send({ error: error.message, code: "no-book" });
 		}
 		if (error instanceof UnknownGlossaryEntryError) {
 			return reply
@@ -1365,9 +1382,8 @@ export async function buildApp(
 				return { ok: true };
 			});
 			// The reviewer's personal glossary (CAR-335): never pushed.
-			review.get("/glossary", (request) =>
-				glossaryOf(request).readWithRevision(),
-			);
+			// Books (CAR-377): This review plus the user's books it uses.
+			review.get("/glossary", (request) => glossaryOf(request).read());
 			review.post("/glossary", (request) => {
 				const { clientId, ...input } = parseGlossaryDefine(request.body);
 				return glossaryOf(request).define(
@@ -1375,6 +1391,39 @@ export async function buildApp(
 					{ kind: "human" },
 				);
 			});
+			review.post("/glossary/books", async (request, reply) => {
+				await glossaryOf(request).addBook(parseBookBody(request.body), {
+					kind: "human",
+				});
+				return reply.status(204).send();
+			});
+			review.delete<{ Params: { book: string } }>(
+				"/glossary/books/:book",
+				async (request, reply) => {
+					await glossaryOf(request).removeBook(bookParam(request.params.book), {
+						kind: "human",
+					});
+					return reply.status(204).send();
+				},
+			);
+			review.post<{ Params: { entry: string } }>(
+				"/glossary/:entry/books",
+				(request) =>
+					glossaryOf(request).file(
+						glossaryEntryParam(request.params.entry),
+						parseBookBody(request.body, true),
+						{ kind: "human" },
+					),
+			);
+			review.delete<{ Params: { entry: string; book: string } }>(
+				"/glossary/:entry/books/:book",
+				(request) =>
+					glossaryOf(request).unfile(
+						glossaryEntryParam(request.params.entry),
+						bookParam(request.params.book, true),
+						{ kind: "human" },
+					),
+			);
 			review.post<{ Params: { entry: string } }>(
 				"/glossary/:entry/synonyms",
 				(request) => {
@@ -1407,6 +1456,92 @@ export async function buildApp(
 			);
 		}) satisfies FastifyPluginAsync,
 		{ prefix: "/api/r/:id" },
+	);
+
+	// The user's glossary books (CAR-377): private, across every review.
+	const books = () => booksAt(booksRepoDir());
+	const myBook = (book: BookState, used: readonly string[]): MyBook => ({
+		id: book.id,
+		name: book.name,
+		count: book.folded.live.size,
+		lastUsed: book.lastTs || null,
+		used: used.includes(book.id),
+	});
+	const usedIn = async (review: unknown): Promise<string[]> => {
+		if (review === undefined) return [];
+		if (typeof review !== "string" || !isLowerUlid(review))
+			throw new BadRequestError("review must be a review id");
+		return (await reviewGlossary(review)).usedBooks();
+	};
+	const reviewGlossary = async (id: string): Promise<ReviewGlossary> => {
+		const glossary = (await registry.get(id)).glossary;
+		if (!glossary)
+			throw new NoGlossaryError(
+				"No glossary here: this review is as of a past moment or as someone else",
+			);
+		return glossary;
+	};
+	const me = () => registry.viewers.slug();
+	app.get<{ Querystring: { review?: string } }>(
+		"/api/books",
+		async (request) => {
+			const used = await usedIn(request.query.review);
+			const { live } = await books().read();
+			return {
+				books: [...live.values()]
+					.map((b) => myBook(b, used))
+					.sort(
+						(a, b) =>
+							(b.lastUsed ?? 0) - (a.lastUsed ?? 0) ||
+							a.name.localeCompare(b.name),
+					),
+			};
+		},
+	);
+	app.post("/api/books", async (request) => {
+		const { name, review } = parseNewBook(request.body);
+		const glossary = review ? await reviewGlossary(review) : undefined;
+		const book = await books().create(name, { kind: "human" }, await me());
+		if (glossary) await glossary.addBook(book.id, { kind: "human" });
+		return myBook(book, glossary ? [book.id] : []);
+	});
+	app.patch<{ Params: { book: string } }>(
+		"/api/books/:book",
+		async (request) => {
+			const { name } = parseNewBook(request.body);
+			return myBook(
+				await books().rename(
+					bookParam(request.params.book),
+					name,
+					{ kind: "human" },
+					await me(),
+				),
+				[],
+			);
+		},
+	);
+	app.delete<{ Params: { book: string } }>(
+		"/api/books/:book",
+		async (request, reply) => {
+			await books().delete(
+				bookParam(request.params.book),
+				{ kind: "human" },
+				await me(),
+			);
+			return reply.status(204).send();
+		},
+	);
+	app.post<{ Params: { book: string } }>(
+		"/api/books/:book/restore",
+		async (request) =>
+			myBook(
+				await books().restore(
+					bookParam(request.params.book),
+					{ kind: "human" },
+					await me(),
+				),
+				[],
+			),
 	);
 
 	// The setup modal: what is configured, save the agent, or try it once.
@@ -1709,7 +1844,7 @@ function agentOf(request: FastifyRequest): AgentHost {
 }
 
 /** The review's glossary; a NoGlossaryError for one that has none. */
-function glossaryOf(request: FastifyRequest): GlossaryStore {
+function glossaryOf(request: FastifyRequest): ReviewGlossary {
 	const glossary = sessionOf(request).glossary;
 	if (!glossary) {
 		throw new NoGlossaryError(
@@ -1717,6 +1852,42 @@ function glossaryOf(request: FastifyRequest): GlossaryStore {
 		);
 	}
 	return glossary;
+}
+
+/** A book id (a lowercase ULID; "review" too where `review`); 400 `no-book` otherwise. */
+function bookParam(raw: string, review = false): string {
+	if (isLowerUlid(raw) || (review && raw === REVIEW_BOOK)) return raw;
+	throw new UnknownBookError(raw.slice(0, 100));
+}
+
+/** A body's `book`: a book id (bookParam). */
+function parseBookBody(body: unknown, review = false): string {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	if (typeof b.book !== "string")
+		throw new BadRequestError("book must be a book id");
+	return bookParam(b.book, review);
+}
+
+/** POST/PATCH /api/books' body: `name` (the store cleans and checks it), `review` optionally. */
+function parseNewBook(body: unknown): { name: string; review?: string } {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	if (typeof b.name !== "string" || b.name.length > 10_000)
+		throw new BadRequestError("name must be text");
+	if (
+		b.review !== undefined &&
+		(typeof b.review !== "string" || !isLowerUlid(b.review))
+	)
+		throw new BadRequestError("review must be a review id");
+	return {
+		name: b.name,
+		...(typeof b.review === "string" ? { review: b.review } : {}),
+	};
 }
 
 /** A glossary entry id (a lowercase ULID); 400 otherwise. */
@@ -1738,6 +1909,7 @@ function parseGlossaryDefine(body: unknown): {
 	synonyms: string[];
 	definition: string;
 	restore?: true;
+	books?: string[];
 	clientId: string;
 } {
 	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
@@ -1746,7 +1918,15 @@ function parseGlossaryDefine(body: unknown): {
 	>;
 	const problem = clientIdProblem(b.clientId);
 	if (problem) throw new BadRequestError(problem);
-	const { id, term, synonyms, definition, restore } = b;
+	const { id, term, synonyms, definition, restore, books } = b;
+	if (
+		books !== undefined &&
+		(!Array.isArray(books) ||
+			books.length > 200 ||
+			!books.every((x): x is string => typeof x === "string"))
+	) {
+		throw new BadRequestError("books must be a list of book ids");
+	}
 	if (id !== undefined && (typeof id !== "string" || !isLowerUlid(id))) {
 		throw new BadRequestError("id must be a glossary entry id");
 	}
@@ -1772,6 +1952,9 @@ function parseGlossaryDefine(body: unknown): {
 		synonyms,
 		definition,
 		...(restore === true ? { restore: true } : {}),
+		...(books !== undefined
+			? { books: books.map((x) => bookParam(x, true)) }
+			: {}),
 		clientId: b.clientId as string,
 	};
 }

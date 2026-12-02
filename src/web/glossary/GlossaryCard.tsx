@@ -1,4 +1,5 @@
 import {
+	BookIcon,
 	ChevronLeftIcon,
 	PencilIcon,
 	ScreenFullIcon,
@@ -16,7 +17,8 @@ import {
 import { createPortal } from "react-dom";
 import { placeNear, Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { useGlossary } from "./api";
+import { AlsoIn } from "./AlsoIn";
+import { otherBooks, useGlossary } from "./api";
 import { openGlossary } from "./drawerStore";
 import { GlossaryText } from "./GlossaryText";
 import { useGlossaryIndex } from "./useGlossaryIndex";
@@ -183,7 +185,7 @@ const ICON_BUTTON =
 
 function Card(props: { entry: string; anchor: HTMLElement }) {
 	const phone = !useMedia(NOT_PHONE);
-	const { entries } = useGlossary();
+	const { entries, hidden } = useGlossary();
 	const index = useGlossaryIndex();
 	// Links move the card to another entry; back returns.
 	const [stack, setStack] = useState([props.entry]);
@@ -338,6 +340,27 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 						/>
 					</div>
 				)}
+				{otherBooks(entry).length > 0 && (
+					// An edit here reaches every review that uses these books.
+					<p
+						data-testid="glossary-card-books"
+						className="flex min-w-0 items-center gap-1 text-xs text-muted"
+					>
+						<BookIcon size={12} aria-hidden className="shrink-0" />
+						<span className="min-w-0 truncate">
+							{otherBooks(entry)
+								.map((b) => b.name)
+								.join(" · ")}
+						</span>
+					</p>
+				)}
+				<AlsoIn
+					entry={entry.id}
+					hidden={hidden}
+					index={index}
+					onLink={(next) => setStack((s) => [...s, next])}
+					onFile={closeGlossaryCard}
+				/>
 				{stack.length > 1 && (
 					<button
 						type="button"

@@ -28,6 +28,7 @@ const ODD: GlossaryEntry = {
 	synonyms: ["<T>", "C++"],
 	definition: "Odd names.",
 	by: "ai",
+	books: [{ id: "review", name: "This review" }],
 };
 
 afterEach(() => {

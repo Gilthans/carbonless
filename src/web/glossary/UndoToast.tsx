@@ -1,17 +1,23 @@
-import { TrashIcon, XIcon } from "@primer/octicons-react";
+import { BookIcon, TrashIcon, XIcon } from "@primer/octicons-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { GlossaryEntry } from "../../shared/glossary";
+import type { BookRef, GlossaryEntry } from "../../shared/glossary";
 import { ToastSlot } from "../Toasts";
 import { Tooltip } from "../Tooltip";
-import { useDefine } from "./api";
+import { bookIds, useDefine, useRestoreBook } from "./api";
 
 /** How long Undo stays offered after a delete. */
 export const UNDO_MS = 10_000;
 
-/** The entry last deleted from the panel, as it was (Undo defines it again). */
-let deleted: GlossaryEntry | null = null;
+/**
+ * What the panel deleted last: an entry as it was (Undo defines it again,
+ * into the same books), or a book (CAR-377; Undo restores it).
+ */
+type Deleted =
+	| { kind: "entry"; entry: GlossaryEntry }
+	| { kind: "book"; book: BookRef };
+let deleted: Deleted | null = null;
 const listeners = new Set<() => void>();
-const set = (next: GlossaryEntry | null) => {
+const set = (next: Deleted | null) => {
 	deleted = next;
 	for (const l of listeners) l();
 };
@@ -24,7 +30,12 @@ const subscribe = (l: () => void) => {
 const get = () => deleted;
 
 /** Offers Undo for `entry`, just deleted. */
-export const offerUndo = (entry: GlossaryEntry): void => set(entry);
+export const offerUndo = (entry: GlossaryEntry): void =>
+	set({ kind: "entry", entry });
+
+/** Offers Undo for `book`, just deleted. */
+export const offerBookUndo = (book: BookRef): void =>
+	set({ kind: "book", book });
 
 /**
  * "Deleted <term>" with Undo, at the bottom of the window (a toast, never
@@ -36,6 +47,7 @@ export const offerUndo = (entry: GlossaryEntry): void => set(entry);
 export function GlossaryUndoToast() {
 	const entry = useSyncExternalStore(subscribe, get, get);
 	const define = useDefine();
+	const restoreBook = useRestoreBook();
 	const [failed, setFailed] = useState(false);
 	useEffect(() => {
 		setFailed(false);
@@ -47,23 +59,32 @@ export function GlossaryUndoToast() {
 	}, [entry]);
 	useEffect(() => () => set(null), []);
 	if (!entry) return null;
+	const done = {
+		onSuccess: () => {
+			if (get() === entry) set(null);
+		},
+		onError: () => setFailed(true),
+	};
 	const undo = () => {
+		if (entry.kind === "book") {
+			restoreBook.mutate(entry.book.id, done);
+			return;
+		}
+		const e = entry.entry;
 		define.mutate(
 			{
-				id: entry.id,
-				term: entry.term,
-				synonyms: entry.synonyms,
-				definition: entry.definition,
+				id: e.id,
+				term: e.term,
+				synonyms: e.synonyms,
+				definition: e.definition,
 				restore: true,
+				// Back into the same books (none: This review).
+				books: bookIds(e.books),
 			},
-			{
-				onSuccess: () => {
-					if (get() === entry) set(null);
-				},
-				onError: () => setFailed(true),
-			},
+			done,
 		);
 	};
+	const name = entry.kind === "book" ? entry.book.name : entry.entry.term;
 	return (
 		<ToastSlot>
 			<div
@@ -74,12 +95,19 @@ export function GlossaryUndoToast() {
 				<TrashIcon size={16} aria-hidden className="shrink-0 text-muted" />
 				<span className="min-w-0 flex-1 truncate">
 					{failed ? "Couldn't restore " : "Deleted "}
-					<b className="font-mono font-semibold">{entry.term}</b>
+					{entry.kind === "book" && (
+						<BookIcon size={14} aria-hidden className="mr-0.5 inline" />
+					)}
+					<b
+						className={`font-semibold ${entry.kind === "entry" ? "font-mono" : ""}`}
+					>
+						{name}
+					</b>
 				</span>
 				<button
 					type="button"
 					onClick={undo}
-					disabled={define.isPending}
+					disabled={define.isPending || restoreBook.isPending}
 					className="flex h-10 shrink-0 items-center rounded-md px-3 text-sm font-semibold text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint"
 				>
 					Undo
