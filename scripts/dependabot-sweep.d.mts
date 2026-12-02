@@ -66,7 +66,14 @@ export function hasReleaseNote(
 export function releaseNote(
 	bump: { name: string; to: string } | null,
 	alerts: Alert[],
+	files?: string[],
 ): string;
+export const EXTENSION_NONE_NOTE: string;
+export function needsExtensionNote(files: string[]): boolean;
+export function missingNoteLines(
+	body: string | null | undefined,
+	note?: string,
+): string[];
 export function classifyJob(job: unknown): "test" | "build" | "infra";
 export const SCAN_REBASE_WAIT_MS: number;
 export const SCAN_WAITING: RegExp;

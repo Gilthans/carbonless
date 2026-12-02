@@ -2551,3 +2551,138 @@ export async function fetchReviews(ref: PrRef): Promise<RestReview[]> {
 		return r ? [r] : [];
 	});
 }
+
+/**
+ * PR `ref`'s author and pending review requests, by REST `pulls/<n>`
+ * (no GraphQL lag after a hand-off write): `user.login`,
+ * `requested_reviewers` (logins) and `requested_teams` (as `owner/slug`:
+ * a PR's teams are its repo owner's).
+ */
+export async function fetchPullRequests(ref: PrRef): Promise<{
+	author: string;
+	users: string[];
+	teams: string[];
+	/** REST's `state`: "open" or "closed" (merged too). */
+	open: boolean;
+}> {
+	const out = rec(
+		safeJson(
+			await runGh(
+				["api", `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`],
+				{
+					what: "the PR's review requests",
+				},
+			),
+		),
+	);
+	const str = (v: unknown) => (typeof v === "string" ? v : "");
+	const list = (v: unknown) => (Array.isArray(v) ? v : []);
+	return {
+		author: str(rec(out.user).login),
+		users: list(out.requested_reviewers)
+			.map((u) => str(rec(u).login))
+			.filter(Boolean),
+		teams: list(out.requested_teams)
+			.map((t) => str(rec(t).slug))
+			.filter(Boolean)
+			.map((slug) => `${ref.owner}/${slug}`),
+		open: out.state === "open",
+	};
+}
+
+const REQUEST_REMOVALS_QUERY =
+	"query RequestRemovals($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(last: 10, itemTypes: [REVIEW_REQUEST_REMOVED_EVENT]) { nodes { ... on ReviewRequestRemovedEvent { createdAt actor { login } requestedReviewer { ... on User { login } ... on Mannequin { login } } } } } } } }";
+
+/**
+ * PR `ref`'s last 10 withdrawn review requests of users (GraphQL
+ * `REVIEW_REQUEST_REMOVED_EVENT`s), oldest first: whose request, who
+ * withdrew it (null: unknown), when. Teams' are left out.
+ */
+export async function fetchRequestRemovals(
+	ref: PrRef,
+): Promise<{ who: string; by: string | null; at: string }[]> {
+	const out = rec(
+		safeJson(
+			await runGh(
+				[
+					"api",
+					"graphql",
+					"-f",
+					`query=${REQUEST_REMOVALS_QUERY}`,
+					"-f",
+					`owner=${ref.owner}`,
+					"-f",
+					`name=${ref.repo}`,
+					"-F",
+					`number=${ref.number}`,
+				],
+				{ what: "the PR's withdrawn review requests" },
+			),
+		),
+	);
+	const nodes = rec(
+		rec(rec(rec(rec(out.data).repository).pullRequest).timelineItems),
+	).nodes;
+	const str = (v: unknown) => (typeof v === "string" ? v : "");
+	return (Array.isArray(nodes) ? nodes : []).flatMap((n) => {
+		const who = str(rec(rec(n).requestedReviewer).login);
+		const at = str(rec(n).createdAt);
+		if (!who || !at) return [];
+		return [{ who, by: str(rec(rec(n).actor).login) || null, at }];
+	});
+}
+
+/** `org/slug` teams as REST's `team_reviewers` takes them: the slug alone. */
+const teamSlugs = (teams: string[]) =>
+	teams.map((t) => t.slice(t.indexOf("/") + 1));
+
+/**
+ * Requests reviews of PR `ref` from `users` and `teams` (`org/slug`), at
+ * once (REST `POST …/requested_reviewers`, a JSON body). A refusal is a
+ * WriteRefusedError with GitHub's message, a GhError when it may land if
+ * sent again.
+ */
+export async function requestReviewers(
+	ref: PrRef,
+	users: string[],
+	teams: string[],
+): Promise<void> {
+	await reviewRequestsWrite(ref, "POST", users, teams, "the review request");
+}
+
+/** Withdraws PR `ref`'s review requests of `users` and `teams` (REST `DELETE …/requested_reviewers`). */
+export async function removeRequestedReviewers(
+	ref: PrRef,
+	users: string[],
+	teams: string[],
+): Promise<void> {
+	await reviewRequestsWrite(
+		ref,
+		"DELETE",
+		users,
+		teams,
+		"withdrawing the review request",
+	);
+}
+
+async function reviewRequestsWrite(
+	ref: PrRef,
+	method: "POST" | "DELETE",
+	users: string[],
+	teams: string[],
+	what: string,
+): Promise<void> {
+	await runWrite(
+		[
+			"api",
+			"-X",
+			method,
+			`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/requested_reviewers`,
+			"--input",
+			"-",
+		],
+		what,
+		() => null,
+		JSON.stringify({ reviewers: users, team_reviewers: teamSlugs(teams) }),
+	);
+}

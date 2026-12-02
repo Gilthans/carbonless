@@ -15,7 +15,6 @@ import {
 	inboxRef,
 	opEvents,
 	WOKE_MS,
-	waitHolds,
 	wokeOf,
 } from "./inbox.js";
 
@@ -48,7 +47,6 @@ describe("foldInbox", () => {
 			note(1, "first", T0 + 1),
 			snooze(1, T0 + 48 * H, false, T0 + 2),
 			note(1, "second", T0 + 3),
-			wait(1, "bob", T0 + 4),
 			note(2, "other PR", T0 + 5),
 		];
 		const want = new Map<number, Annotations>([
@@ -60,7 +58,6 @@ describe("foldInbox", () => {
 						wakeOnActivity: false,
 						at: iso(T0 + 2),
 					},
-					waiting: { who: "bob", at: iso(T0 + 4) },
 					note: "second",
 				},
 			],
@@ -71,15 +68,27 @@ describe("foldInbox", () => {
 		expect(foldInbox([...events, ...events])).toEqual(want);
 	});
 
+	it("old pr-waiting-on events are ignored when folded", () => {
+		const folded = foldInbox([
+			wait(1, "bob", T0),
+			note(1, "kept", T0 + 1),
+			wait(2, "carol", T0),
+			clear(2, "waiting", T0 + 1),
+		]);
+		expect(folded.get(1)).toEqual({ note: "kept" });
+		// A PR with only old waiting data has no annotations.
+		expect(folded.has(2)).toBe(false);
+	});
+
 	it("cleared removes its kind; an empty note clears the note", () => {
 		const folded = foldInbox([
 			snooze(1, T0 + H, true, T0),
-			wait(1, "bob", T0),
 			note(1, "x", T0),
+			note(1, "y", T0),
 			clear(1, "snooze", T0 + 1),
 			note(1, "", T0 + 2),
 		]);
-		expect(folded.get(1)).toEqual({ waiting: { who: "bob", at: iso(T0) } });
+		expect(folded.has(1)).toBe(false);
 		// A snooze after the clear counts again.
 		const again = foldInbox([
 			clear(1, "snooze", T0),
@@ -118,15 +127,14 @@ describe("foldInbox", () => {
 });
 
 describe("opEvents", () => {
-	it("wake clears both snooze and waiting", () => {
+	it("wake writes only a snooze clear", () => {
 		const events = opEvents("dan", 3, { op: "wake" }, T0);
 		expect(events.map((e) => [e.type, "kind" in e ? e.kind : null])).toEqual([
 			["pr-cleared", "snooze"],
-			["pr-cleared", "waiting"],
 		]);
 		expect(events.every((e) => e.by === "human" && e.pr === 3)).toBe(true);
 	});
-	it("maps snooze, wait and note", () => {
+	it("maps snooze and note", () => {
 		const [s] = opEvents(
 			"dan",
 			3,
@@ -139,12 +147,6 @@ describe("opEvents", () => {
 			wakeOnActivity: false,
 			ts: T0,
 		});
-		expect(opEvents("dan", 3, { op: "wait", who: "bob" }, T0)[0]).toMatchObject(
-			{
-				type: "pr-waiting-on",
-				who: "bob",
-			},
-		);
 		expect(
 			opEvents("dan", 3, { op: "note", text: " hi " }, T0)[0],
 		).toMatchObject({
@@ -190,60 +192,8 @@ describe("hiddenReason", () => {
 		expect(hiddenReason(a, facts(T0 + H), T0 + 2 * H)).toBe("snoozed");
 	});
 
-	it("waiting hides until the named login acts after it", () => {
-		const a: Annotations = { waiting: { who: "Bob", at: iso(T0) } };
-		expect(hiddenReason(a, facts(T0 + H), T0 + 2 * H)).toBe("waiting");
-		// Someone else's activity doesn't clear it.
-		expect(hiddenReason(a, facts(T0 + H, { carol: T0 + H }), T0 + 2 * H)).toBe(
-			"waiting",
-		);
-		// Bob's activity before the annotation, or at its moment, doesn't either.
-		expect(hiddenReason(a, facts(T0 + H, { bob: T0 }), T0 + 2 * H)).toBe(
-			"waiting",
-		);
-		expect(hiddenReason(a, facts(T0 + H, { bob: T0 + 1 }), T0 + 2 * H)).toBe(
-			null,
-		);
-	});
-
-	it("waiting on the viewer's own login (me) never hides; a user named me is anyone", () => {
-		expect(
-			hiddenReason(
-				{ waiting: { who: "Dan", at: iso(T0) } },
-				facts(T0),
-				T0,
-				"dan",
-			),
-		).toBe(null);
-		expect(
-			hiddenReason(
-				{ waiting: { who: "me", at: iso(T0) } },
-				facts(T0),
-				T0,
-				"dan",
-			),
-		).toBe("waiting");
-	});
-
-	it("waitHolds: a wait holds under a snooze too", () => {
-		const a: Annotations = {
-			...snoozed(T0 + 24 * H, false),
-			waiting: { who: "bob", at: iso(T0) },
-		};
-		expect(hiddenReason(a, facts(T0), T0 + 1, "dan")).toBe("snoozed");
-		expect(waitHolds(a, facts(T0), "dan")).toBe(true);
-		expect(waitHolds(a, facts(T0, { bob: T0 + 5 }), "dan")).toBe(false);
-		expect(
-			waitHolds({ waiting: { who: "dan", at: iso(T0) } }, facts(T0), "dan"),
-		).toBe(false);
-	});
-
-	it("snoozed comes before waiting; nothing annotated hides nothing", () => {
-		const a: Annotations = {
-			...snoozed(T0 + H, false),
-			waiting: { who: "bob", at: iso(T0) },
-		};
-		expect(hiddenReason(a, facts(T0), T0 + 1)).toBe("snoozed");
+	it("nothing annotated hides nothing; a note doesn't hide", () => {
+		expect(hiddenReason({}, facts(T0), T0)).toBe(null);
 		expect(hiddenReason({ note: "x" }, facts(T0), T0)).toBe(null);
 	});
 });
@@ -269,15 +219,6 @@ describe("wokeOf", () => {
 		expect(
 			wokeOf(snoozed(T0 + 24 * H, false), facts(T0 + 2 * H), T0 + 3 * H),
 		).toBe(null);
-	});
-
-	it("a wait the person ended", () => {
-		const a: Annotations = { waiting: { who: "bob", at: iso(T0) } };
-		expect(wokeOf(a, facts(T0 + H, { bob: T0 + H }), T0 + 2 * H)).toEqual({
-			at: iso(T0 + H),
-			by: "activity",
-		});
-		expect(wokeOf(a, facts(T0 + H), T0 + 2 * H)).toBe(null);
 	});
 
 	it("still hidden: not woke", () => {
@@ -340,13 +281,14 @@ describe("InboxStore (git)", () => {
 			id,
 		);
 		await inbox.append("dan", "acme", "widget", 12, {
-			op: "wait",
-			who: "tomer",
+			op: "snooze",
+			until: iso(Date.now() + H),
+			wakeOnActivity: true,
 		});
 		const folded = await inbox.read("dan", "acme", "widget");
 		expect(folded.get(12)).toMatchObject({
 			note: "awaiting Tomer",
-			waiting: { who: "tomer" },
+			snooze: { wakeOnActivity: true },
 		});
 	});
 
@@ -369,19 +311,18 @@ describe("InboxStore (git)", () => {
 		expect(git(path, "rev-list", "--count", inboxRef("dan"))).toBe("11");
 	});
 
-	it("wake is one commit of two events", async () => {
+	it("wake is one commit of one event", async () => {
 		const inbox = new InboxStore();
 		await inbox.append("dan", "acme", "widget", 5, {
 			op: "snooze",
 			until: iso(Date.now() + H),
 			wakeOnActivity: true,
 		});
-		await inbox.append("dan", "acme", "widget", 5, { op: "wait", who: "bob" });
 		expect(
 			await inbox.append("dan", "acme", "widget", 5, { op: "wake" }),
 		).toEqual({});
 		const path = clonePath("acme", "widget");
-		expect(git(path, "rev-list", "--count", inboxRef("dan"))).toBe("3");
+		expect(git(path, "rev-list", "--count", inboxRef("dan"))).toBe("2");
 	});
 
 	it("a write whose compare-and-swap loses to another server is stamped after that server's events (CAR-245)", async () => {
@@ -389,7 +330,7 @@ describe("InboxStore (git)", () => {
 		// Another server, its clock a minute ahead of ours.
 		const ahead = Date.now() + 60_000;
 		const other = new InboxStore(() => ahead);
-		await mine.append("dan", "acme", "widget", 5, { op: "wait", who: "bob" });
+		await mine.append("dan", "acme", "widget", 5, { op: "note", text: "x" });
 		const transaction = RefStore.prototype.transaction;
 		let raced = false;
 		const spy = vi
@@ -415,10 +356,10 @@ describe("InboxStore (git)", () => {
 		}
 		expect(raced).toBe(true);
 		// The wake came after the snooze: it clears it.
-		expect(row).toEqual({});
-		expect((await new InboxStore().read("dan", "acme", "widget")).get(5)).toBe(
-			undefined,
-		);
+		expect(row).toEqual({ note: "x" });
+		expect(
+			(await new InboxStore().read("dan", "acme", "widget")).get(5),
+		).toEqual({ note: "x" });
 		const path = clonePath("acme", "widget");
 		expect(git(path, "log", "-1", "--format=%s", inboxRef("dan"))).toBe(
 			"crb: woke #5",

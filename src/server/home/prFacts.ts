@@ -2,7 +2,7 @@ import type { Person } from "../../shared/home.js";
 import { phase } from "../activity.js";
 import { GhError } from "../errors.js";
 import { runGh } from "../gh.js";
-import type { PrFacts } from "./facts.js";
+import type { AttentionEvent, PrFacts, ReviewState } from "./facts.js";
 
 /**
  * GitHub's facts about PRs for Home. A refresh of a repo lists its open PRs
@@ -15,6 +15,19 @@ import type { PrFacts } from "./facts.js";
 
 const PERSON = "login avatarUrl(size: 40)";
 
+/**
+ * Review-request events and reviews read for the attention set (CAR-47):
+ * the last this many of each, in two windows, so thread replies (each a
+ * summary-less review) never push a request out. A pending request older
+ * than that still holds (the fold seeds it from reviewRequests). A 20-PR
+ * details batch cost 1 point on GitHub with and without them (CAR-47 brief
+ * 01 report); `latestOpinionatedReviews` beside them made it 2, so opinions
+ * come from the reviews window and latestReviews instead.
+ */
+export const ATTENTION_WINDOW = 50;
+const REQUESTED =
+	"requestedReviewer { __typename ... on User { login } ... on Mannequin { login } ... on Team { slug organization { login } } }";
+
 /** The fields of one PR node (PR_NODE in test/fake-gh/scenario.ts serves them). */
 const PR_FIELDS = `number title url isDraft state updatedAt closedAt mergedAt headRefOid
 author { ${PERSON} }
@@ -23,7 +36,9 @@ reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User {
 latestReviews(first: 30) { nodes { author { __typename ${PERSON} } state submittedAt } }
 reviewThreads(first: 100) { totalCount nodes { isResolved } }
 commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
-timelineItems(last: 30, itemTypes: [PULL_REQUEST_COMMIT, ISSUE_COMMENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestCommit { commit { committedDate author { user { ${PERSON} } } } } ... on IssueComment { createdAt author { ${PERSON} } } ... on PullRequestReview { submittedAt state author { __typename ${PERSON} } } } }`;
+timelineItems(last: 30, itemTypes: [PULL_REQUEST_COMMIT, ISSUE_COMMENT, PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestCommit { commit { committedDate author { user { ${PERSON} } } } } ... on IssueComment { createdAt author { ${PERSON} } } ... on PullRequestReview { submittedAt state author { __typename ${PERSON} } } } }
+attentionRequests: timelineItems(last: ${ATTENTION_WINDOW}, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt actor { __typename login } ${REQUESTED} } ... on ReviewRequestRemovedEvent { createdAt actor { __typename login } ${REQUESTED} } } }
+attentionReviews: timelineItems(last: ${ATTENTION_WINDOW}, itemTypes: [PULL_REQUEST_REVIEW]) { nodes { __typename ... on PullRequestReview { submittedAt state body author { __typename login } } } }`;
 
 /** One query's worth of a repo's PR list: number and updatedAt only. */
 const LIST_QUERY = `query($owner: String!, $name: String!, $openCursor: String, $closedCursor: String, $withOpen: Boolean!, $withClosed: Boolean!) {
@@ -183,6 +198,8 @@ export function mapPrNode(
 			acted(p, t.submittedAt);
 		}
 	}
+	const events = attentionEvents(n.attentionRequests, n.attentionReviews);
+	const opinionsByLogin = opinionsOf(n.latestReviews, events, isAuthor);
 	const lastCommit = rec(rec(list(n.commits)[0]).commit);
 	// Credited to the author whoever pushed, at its commit date (which can
 	// predate the push): a wait on a co-author who pushes doesn't clear.
@@ -221,8 +238,148 @@ export function mapPrNode(
 		reviewers,
 		bots,
 		lastActivity,
+		attentionEvents: events,
+		reviewsFrom: windowFrom(n.attentionReviews),
+		opinions: opinionsByLogin,
 		people,
 	};
+}
+
+const REVIEW_STATES: readonly string[] = [
+	"APPROVED",
+	"CHANGES_REQUESTED",
+	"COMMENTED",
+	"DISMISSED",
+];
+const reviewState = (v: unknown): ReviewState | null =>
+	typeof v === "string" && REVIEW_STATES.includes(v)
+		? (v as ReviewState)
+		: null;
+const isBot = (who: unknown) =>
+	rec(who).__typename === "Bot" || /\[bot\]$/i.test(String(rec(who).login));
+const time = (v: unknown): string | null => {
+	const at = str(v);
+	return at && Number.isFinite(Date.parse(at)) ? at : null;
+};
+
+/**
+ * Each reviewer's opinion (not the author's), as verdict.ts reads one:
+ * their latest opinionated review (approved, changes requested or
+ * dismissed), else their latest comment. A reply after an approval (a
+ * summary-less COMMENTED review) leaves the approval standing; a comment
+ * after a dismissed review reads as that comment. Their latest review is
+ * latestReviews'; the opinionated ones are the reviews window's and
+ * latestReviews' (an approval past the window, followed by 50 replies,
+ * reads as commented: never a missed person, only a missed "merge").
+ */
+function opinionsOf(
+	latestReviews: unknown,
+	events: readonly AttentionEvent[],
+	isAuthor: (login: string) => boolean,
+): Record<string, ReviewState> {
+	type Seen = { state: ReviewState; at: string };
+	const latest = new Map<string, Seen>();
+	const opinionated = new Map<string, Seen>();
+	const later = (map: Map<string, Seen>, key: string, seen: Seen) => {
+		const prev = map.get(key);
+		if (!prev || Date.parse(prev.at) <= Date.parse(seen.at)) map.set(key, seen);
+	};
+	for (const r of list(latestReviews)) {
+		const login = str(rec(rec(r).author).login);
+		const state = reviewState(rec(r).state);
+		const at = time(rec(r).submittedAt);
+		if (!login || !state || !at || isAuthor(login)) continue;
+		later(latest, login.toLowerCase(), { state, at });
+		if (state !== "COMMENTED")
+			later(opinionated, login.toLowerCase(), { state, at });
+	}
+	for (const e of events) {
+		if (e.type !== "review" || isAuthor(e.by)) continue;
+		const key = e.by.toLowerCase();
+		const seen = { state: e.state, at: e.at };
+		// latestReviews names everyone who reviewed; the window may add later.
+		later(latest, key, seen);
+		if (e.state !== "COMMENTED") later(opinionated, key, seen);
+	}
+	const out: Record<string, ReviewState> = {};
+	for (const [key, last] of latest) {
+		const opinion = opinionated.get(key);
+		out[key] =
+			!opinion ||
+			(opinion.state === "DISMISSED" &&
+				last.state === "COMMENTED" &&
+				Date.parse(last.at) >= Date.parse(opinion.at))
+				? last.state
+				: opinion.state;
+	}
+	return out;
+}
+
+/** A full reviews window's oldest submittedAt; null when it holds them all. */
+function windowFrom(conn: unknown): string | null {
+	const nodes = list(conn);
+	if (nodes.length < ATTENTION_WINDOW) return null;
+	const times = nodes
+		.map((n) => time(rec(n).submittedAt))
+		.filter((t): t is string => t !== null)
+		.sort((a, b) => Date.parse(a) - Date.parse(b));
+	return times[0] ?? null;
+}
+
+/**
+ * The request and review windows as events, oldest first. Untrusted: an
+ * event without an actor, a reviewer or a time is skipped; a pending
+ * review (its author's alone) and a bot requested as reviewer (no login
+ * asked) too.
+ */
+function attentionEvents(
+	requests: unknown,
+	reviews: unknown,
+): AttentionEvent[] {
+	const events: AttentionEvent[] = [];
+	for (const item of [...list(requests), ...list(reviews)]) {
+		const t = rec(item);
+		if (t.__typename === "PullRequestReview") {
+			const by = str(rec(t.author).login);
+			const state = reviewState(t.state);
+			const at = time(t.submittedAt);
+			if (!by || !state || !at) continue;
+			const summary = typeof t.body === "string" && t.body.trim() !== "";
+			events.push({
+				type: "review",
+				by,
+				byBot: isBot(t.author),
+				state,
+				summary,
+				at,
+			});
+			continue;
+		}
+		const type =
+			t.__typename === "ReviewRequestedEvent"
+				? "requested"
+				: t.__typename === "ReviewRequestRemovedEvent"
+					? "request-removed"
+					: null;
+		const by = str(rec(t.actor).login);
+		const at = time(t.createdAt);
+		if (!type || !by || !at) continue;
+		const r = rec(t.requestedReviewer);
+		let who: string | null;
+		const team = r.__typename === "Team";
+		if (team) {
+			const org = str(rec(r.organization).login);
+			const slug = str(r.slug);
+			who = org && slug ? `${org}/${slug}` : null;
+		} else {
+			who = r.__typename === "Bot" ? null : str(r.login);
+		}
+		if (!who) continue;
+		events.push({ type, who, team, by, byBot: isBot(t.actor), at });
+	}
+	// Each window comes in order; merged by time, a stable sort keeping a
+	// request before a review of the same second.
+	return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 /**
@@ -404,6 +561,10 @@ export interface PrId {
 	number: number;
 }
 
+/** Whether `id` is one fetchPrDetails accepts (a checked owner, repo and number). */
+export const validPrId = (id: PrId): boolean =>
+	OWNER.test(id.owner) && REPO.test(id.repo) && Number.isSafeInteger(id.number);
+
 /**
  * The full facts of these PRs, in any repos, DETAILS_BATCH a query (repos
  * and PRs by alias), in `ids`' order. A PR GitHub doesn't know is left
@@ -419,11 +580,7 @@ export async function fetchPrDetails(
 	onProgress?: (read: PrFacts[]) => void,
 ): Promise<PrFacts[]> {
 	for (const id of ids) {
-		if (
-			!OWNER.test(id.owner) ||
-			!REPO.test(id.repo) ||
-			!Number.isSafeInteger(id.number)
-		) {
+		if (!validPrId(id)) {
 			throw new GhError(`Not a PR: ${id.owner}/${id.repo}#${id.number}`);
 		}
 	}

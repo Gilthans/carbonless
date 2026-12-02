@@ -3,14 +3,17 @@
  * inline code or bare text, for paths in the PR only. The link is built
  * here from the matched path and numbers (after checking the path against
  * the PR's files), never from an href the agent wrote; the page follows it
- * through the router. Only these two forms are recognised.
+ * through the router. Only these two forms are recognised, and a bare
+ * `path` too where the caller asks for it (a glossary definition,
+ * CAR-357): then only one exactly among the paths it gives.
  */
 import type { FilesSearch } from "../files/landing";
 
 export interface CodeRef {
 	path: string;
-	start: number;
-	end: number;
+	/** The lines; none for a bare path (the file, at its top). */
+	start?: number;
+	end?: number;
 }
 
 const OID = /^[0-9a-f]{40}$/;
@@ -19,11 +22,19 @@ const OID = /^[0-9a-f]{40}$/;
 const CODE_REF =
 	/(?<![\w./@+-])((?:[\w@+-]+[./])*[\w@+-]+(?:\.[\w@+-]+)*):(\d+)(?:-(\d+))?(?![\w-])/g;
 
-/** The refs of one piece of text, with where each sits. */
-function findCodeRefs(
-	text: string,
-): { index: number; length: number; ref: CodeRef }[] {
-	const out: { index: number; length: number; ref: CodeRef }[] = [];
+/** A bare path: the same shape as CODE_REF's, with no `:line` after it. */
+const PATH_REF =
+	/(?<![\w./@+-])((?:[\w@+-]+[./])*[\w@+-]+(?:\.[\w@+-]+)*)(?![\w/@+-]|:\d)/g;
+
+type Found = { index: number; length: number; ref: CodeRef };
+
+/**
+ * The refs of one piece of text, with where each sits, in order. With
+ * `paths`, a bare path also counts, but only one exactly among them (a
+ * word is never taken for a path unless the PR has a file of that name).
+ */
+function findCodeRefs(text: string, paths?: ReadonlySet<string>): Found[] {
+	const out: Found[] = [];
 	for (const m of text.matchAll(CODE_REF)) {
 		const start = Number(m[2]);
 		const end = m[3] === undefined ? start : Number(m[3]);
@@ -34,7 +45,17 @@ function findCodeRefs(
 			ref: { path: m[1] as string, start, end: Math.max(start, end) },
 		});
 	}
-	return out;
+	if (!paths?.size) return out;
+	for (const m of text.matchAll(PATH_REF)) {
+		const path = m[1] as string;
+		if (!paths.has(path)) continue;
+		const inside = out.some(
+			(f) => m.index < f.index + f.length && f.index < m.index + m[0].length,
+		);
+		if (!inside)
+			out.push({ index: m.index, length: m[0].length, ref: { path } });
+	}
+	return out.sort((a, b) => a.index - b.index);
 }
 
 /**
@@ -49,11 +70,11 @@ export function codeLinkSearch(
 	patchsets: readonly { number: number; head: string }[],
 ): FilesSearch | null {
 	if (!files.has(ref.path)) return null;
-	const search: FilesSearch = {
-		path: ref.path,
-		line: ref.start,
-		side: "RIGHT",
-	};
+	const search: FilesSearch = { path: ref.path };
+	if (ref.start !== undefined) {
+		search.line = ref.start;
+		search.side = "RIGHT";
+	}
 	if (head !== undefined && OID.test(head)) {
 		const ps = patchsets.find((p) => p.head === head);
 		if (ps) search.ps = ps.number;
@@ -79,11 +100,13 @@ export function codeLinkTarget(
 /**
  * Wraps the refs in rendered (already sanitised) prose in links made by
  * `make`: whole inline `code` that is a ref, and refs in bare text. Text in
- * existing links, `pre` and other code is left alone.
+ * existing links, `pre` and other code is left alone. `paths`: a bare path
+ * among them is a ref too (findCodeRefs).
  */
 export function linkCodeRefs(
-	root: HTMLElement,
+	root: HTMLElement | DocumentFragment,
 	make: (ref: CodeRef, label: Node) => HTMLElement | null,
+	opts: { paths?: ReadonlySet<string> } = {},
 ): void {
 	const doc = root.ownerDocument;
 	// A citation's mount (`[data-cite]`, its label drawn by React) is left alone too.
@@ -91,7 +114,7 @@ export function linkCodeRefs(
 		n.parentElement?.closest("a, pre, [data-cite]") != null;
 	for (const code of root.querySelectorAll("code")) {
 		if (inLink(code)) continue;
-		const found = findCodeRefs(code.textContent ?? "");
+		const found = findCodeRefs(code.textContent ?? "", opts.paths);
 		const only = found[0];
 		if (
 			!only ||
@@ -113,7 +136,7 @@ export function linkCodeRefs(
 		}
 	}
 	for (const text of texts) {
-		const found = findCodeRefs(text.data);
+		const found = findCodeRefs(text.data, opts.paths);
 		if (!found.length) continue;
 		const pieces: Node[] = [];
 		let at = 0;

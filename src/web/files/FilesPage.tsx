@@ -449,6 +449,7 @@ function useDiffThreads(
 							snapshotHead,
 							placements,
 							earlierHead,
+							moves,
 						),
 					}
 				: undefined,
@@ -1136,6 +1137,7 @@ export function FilesPage() {
 				: [],
 		[sinceView.since, sinceView.answer, data],
 	);
+	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
 	const findFiles = useMemo(
 		() => (gone.length > 0 ? [...files, ...gone.map(goneFileView)] : files),
 		[files, gone],
@@ -2057,6 +2059,7 @@ export function FilesPage() {
 																sinceMarks={data.sinceMarks}
 																pieces={file.pieces}
 																readOnly={readOnly}
+																files={data.files}
 																expanded={open === keyOf(file.index)}
 																onExpandedChange={(expanded) =>
 																	toggleFile(file.index, expanded)
@@ -2073,6 +2076,8 @@ export function FilesPage() {
 																		? movedOn.until
 																		: undefined
 																}
+																threads={threads}
+																headSure={headSure}
 															/>
 														))}
 														{/* Threads whose file isn't in this comparison at all. */}
@@ -2089,6 +2094,7 @@ export function FilesPage() {
 											{active && <MoveBar />}
 											<SelectionBar
 												files={data.files}
+												gonePaths={gonePaths}
 												commit={agentHead}
 												headSure={headSure}
 												readOnly={readOnly}

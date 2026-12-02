@@ -130,7 +130,9 @@ async function call(io) {
 	function failNextFor(op) {
 		const f = s.failNext;
 		if (!f || f.op !== op) return undefined;
-		delete s.failNext;
+		// `times`: fails that many calls in a row, then is used up.
+		if (typeof f.times === "number" && f.times > 1) s.failNext = { ...f, times: f.times - 1 };
+		else delete s.failNext;
 		save();
 		return f;
 	}
@@ -494,7 +496,7 @@ async function call(io) {
 	// -H "Accept: …" -f body=…`, to the opening comment's REST id.
 	const restReply =
 		args[0] === "api" && args[1] === "-X" && args[2] === "POST"
-			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(args[3] ?? "")
+			? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(args[3] ?? "")
 			: null;
 	const restComment =
 		args[0] === "api" && args[1] === "-X" && (args[2] === "PATCH" || args[2] === "DELETE")
@@ -509,7 +511,7 @@ async function call(io) {
 	// REST new thread: `api -X POST repos/<o>/<r>/pulls/<n>/comments -H "Accept: …" --input -`.
 	const restCreate =
 		args[0] === "api" && args[1] === "-X" && args[2] === "POST"
-			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/comments$/.exec(args[3] ?? "")
+			? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/comments$/.exec(args[3] ?? "")
 			: null;
 	// REST compare, for its merge base, its smallest page (no files):
 	// `api repos/<o>/<r>/compare/<base>...<head>?per_page=1&page=2 --jq .merge_base_commit.sha`.
@@ -660,8 +662,40 @@ async function call(io) {
 	const rendered = (body) => render(body).text;
 	/** A comment's bodyHTML as GitHub renders it (render). */
 	const renderedHtml = (body) => `<p dir="auto">${render(body).html}</p>`;
+	/** The Home node of PR `n` of `owner/repo` (any case), if the scenario has one. */
+	const homeNodeOf = (owner, repo, n) => {
+		const key = Object.keys(s.repos ?? {}).find((k) => k.toLowerCase() === `${owner}/${repo}`.toLowerCase());
+		return key ? s.repos[key].prs.find((p) => p.number === Number(n)) : undefined;
+	};
+	/** Who a Home node's or a review PR's request names: a login, or `org/slug`. */
+	const requestKey = (r) =>
+		r.__typename === "Team" ? `${r.organization?.login ?? s.nameWithOwner?.split("/")[0] ?? ""}/${r.slug}` : (r.login ?? "");
+	/** Drops `who` (logins or `org/slug`, any case) from PR `n`'s pending requests. */
+	function dropRequests(owner, repo, n, who) {
+		const gone = (r) => who.some((w) => w.toLowerCase() === requestKey(r).toLowerCase());
+		const node = homeNodeOf(owner, repo, n);
+		if (node) node.reviewRequests.nodes = node.reviewRequests.nodes.filter((x) => !gone(x.requestedReviewer));
+		const view = s.prs[n]?.view;
+		if (view?.reviewRequests) view.reviewRequests = view.reviewRequests.filter((r) => !gone(r));
+	}
+	/**
+	 * A comment by the gh login (a review, a reply, a new thread) drops
+	 * their pending review request (GitHub behaviour 1 in the attention
+	 * set's spec): at once, or, with `dropRequestOnComment`, after that many
+	 * more reads of REST `pulls/<n>` (GitHub's delay).
+	 */
+	function commentDropsRequest(owner, repo, n) {
+		if (typeof s.dropRequestOnComment === "number") {
+			s.requestDrops = [
+				...(s.requestDrops ?? []),
+				{ number: Number(n), login: s.user.login, reads: s.dropRequestOnComment },
+			];
+		} else {
+			dropRequests(owner, repo, n, [s.user.login]);
+		}
+	}
 	if (restCreate && !s.loggedOut) {
-		const [, n] = restCreate;
+		const [, owner, repo, n] = restCreate;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
 			unsupported();
 		}
@@ -758,6 +792,7 @@ async function call(io) {
 		pr.graphql ??= {};
 		pr.graphql.reviewThreads ??= [];
 		pr.graphql.reviewThreads.push(thread);
+		commentDropsRequest(owner, repo, n);
 		save();
 		const i = pr.graphql.reviewThreads.length - 1;
 		if (f) failAs(f);
@@ -797,12 +832,193 @@ async function call(io) {
 		writeOut(`${mb}\n`);
 		exit(0);
 	}
+	// Review requests (hand-offs, src/server/attention/handoff.ts): REST
+	// `api repos/<o>/<r>/pulls/<n>` (author and pending requests), and
+	// `api -X POST|DELETE repos/<o>/<r>/pulls/<n>/requested_reviewers --input -`
+	// (`{reviewers, team_reviewers}`), which change the PR's requests on its
+	// Home node (`repos`) and its review PR (`prs`) alike, add the request
+	// events (the viewer the actor) to the Home node's timeline, and are
+	// logged in `requestWrites`. A review (the verdict's REST post) drops
+	// its author's request, as GitHub does.
+	/**
+	 * The review PRs (`prs`) as Home's details query reads a PR, for a repo
+	 * Home has no nodes of (`repos`): on GitHub every PR answers it. From
+	 * the review PR's view (author, state, draft, requests; its URL names
+	 * its repo, else `nameWithOwner`), its reviews
+	 * and the request events hand-offs wrote (`graphql.attentionRequests`).
+	 */
+	function reviewPrsAsHome(owner, name) {
+		const want = `${owner}/${name}`.toLowerCase();
+		// A PR's repo: the one its URL names, else the scenario's.
+		const repoOf = (pr) =>
+			(/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.view?.url ?? "")?.[1] ?? s.nameWithOwner ?? "").toLowerCase();
+		const mine = Object.entries(s.prs ?? {}).filter(([, pr]) => repoOf(pr) === want);
+		if (mine.length === 0) return undefined;
+		const prs = mine.map(([n, pr]) => {
+			const v = pr.view ?? {};
+			const reviews = (pr.graphql?.reviews ?? []).filter((r) => r.state !== "PENDING");
+			const latest = new Map();
+			for (const r of reviews) latest.set(r.author?.login?.toLowerCase(), r);
+			const requested = (v.reviewRequests ?? []).map(({ asCodeOwner, ...r }) =>
+				r.__typename === "Team" ? { ...r, organization: { login: owner } } : r,
+			);
+			const state = typeof v.state === "string" ? v.state : "OPEN";
+			return {
+				number: Number(n),
+				title: v.title ?? `PR ${n}`,
+				url: v.url ?? `https://github.com/${owner}/${name}/pull/${n}`,
+				isDraft: v.isDraft === true,
+				state,
+				updatedAt: v.updatedAt ?? "2026-01-01T00:00:00Z",
+				closedAt: state === "OPEN" ? null : (v.closedAt ?? v.updatedAt ?? null),
+				mergedAt: state === "MERGED" ? (v.mergedAt ?? v.updatedAt ?? null) : null,
+				headRefOid: v.headRefOid ?? "",
+				author: v.author?.login ? { login: v.author.login, avatarUrl: "" } : null,
+				reviewDecision: v.reviewDecision ?? null,
+				reviewRequests: { nodes: requested.map((r) => ({ requestedReviewer: r })) },
+				latestReviews: {
+					nodes: [...latest.values()].map((r) => ({
+						author: { __typename: r.author?.__typename ?? "User", login: r.author?.login ?? "", avatarUrl: "" },
+						state: r.state,
+						submittedAt: r.submittedAt,
+					})),
+				},
+				reviewThreads: { totalCount: 0, nodes: [] },
+				commits: { nodes: [] },
+				timelineItems: { nodes: [] },
+				attentionRequests: { nodes: (pr.graphql?.attentionRequests ?? []).slice(-50) },
+				attentionReviews: {
+					nodes: reviews.slice(-50).map((r) => ({
+						__typename: "PullRequestReview",
+						submittedAt: r.submittedAt,
+						state: r.state,
+						body: r.body ?? "",
+						author: { __typename: r.author?.__typename ?? "User", login: r.author?.login ?? "" },
+					})),
+				},
+			};
+		});
+		return { prs };
+	}
+	const restPullRead =
+		args[0] === "api" && args.length === 2 ? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(args[1] ?? "") : null;
+	if (restPullRead && !s.loggedOut) {
+		const [, owner, repo, n] = restPullRead;
+		const node = homeNodeOf(owner, repo, n);
+		const view = s.prs[n]?.view;
+		if (!node && !view) httpFail(404, "Not Found");
+		const f = failNextFor("pull");
+		if (f) failAs(f);
+		await delay("pull", 0);
+		// GitHub drops a reviewer's request seconds after their comment:
+		// `dropRequestOnComment` reads still list them, the next one doesn't.
+		const due = (s.requestDrops ?? []).filter((d) => d.number === Number(n));
+		if (due.length > 0) {
+			const dropped = due.filter((d) => d.reads <= 0);
+			for (const d of dropped) dropRequests(owner, repo, n, [d.login]);
+			for (const d of due) d.reads -= 1;
+			s.requestDrops = (s.requestDrops ?? []).filter((d) => !dropped.includes(d));
+			save();
+		}
+		const requests = node
+			? node.reviewRequests.nodes.map((x) => x.requestedReviewer)
+			: (view.reviewRequests ?? []).map(({ asCodeOwner, ...r }) => r);
+		const state = node?.state ?? view?.state ?? "OPEN";
+		print({
+			number: Number(n),
+			state: state === "OPEN" ? "open" : "closed",
+			user: { login: node?.author?.login ?? view?.author?.login ?? "" },
+			requested_reviewers: requests.filter((r) => r.__typename !== "Team").map((r) => ({ login: r.login })),
+			requested_teams: requests
+				.filter((r) => r.__typename === "Team")
+				.map((r) => ({ slug: r.slug, name: r.name ?? r.slug })),
+		});
+	}
+	const restRequested =
+		args[0] === "api" && args[1] === "-X" && (args[2] === "POST" || args[2] === "DELETE")
+			? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/requested_reviewers$/.exec(args[3] ?? "")
+			: null;
+	if (restRequested && !s.loggedOut) {
+		const [, owner, repo, n] = restRequested;
+		const method = args[2];
+		if (args.slice(4).join(" ") !== "--input -") unsupported();
+		const req = JSON.parse(stdin());
+		const node = homeNodeOf(owner, repo, n);
+		const view = s.prs[n]?.view;
+		if (!node && !view) httpFail(404, "Not Found");
+		const users = Array.isArray(req.reviewers) ? req.reviewers : [];
+		const slugs = Array.isArray(req.team_reviewers) ? req.team_reviewers : [];
+		s.requestWrites = [...(s.requestWrites ?? []), { method, number: Number(n), reviewers: users, team_reviewers: slugs }];
+		// `method`: only a POST (a request) or a DELETE (a withdrawal) fails.
+		const f =
+			!s.failNext?.method || s.failNext.method === method ? failNextFor("requested_reviewers") : undefined;
+		if (f && !f.afterWrite) {
+			save();
+			failAs(f);
+		}
+		await delay("requested_reviewers", 0);
+		const author = node?.author?.login ?? view?.author?.login ?? "";
+		if (method === "POST" && users.some((u) => u.toLowerCase() === author.toLowerCase())) {
+			// GitHub's text (a PR's author can't review it).
+			save();
+			httpFail(422, "Unprocessable Entity", ["Review cannot be requested from pull request author."]);
+		}
+		const teams = slugs.map((slug) => `${owner}/${slug}`);
+		const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+		const reviewerNode = (who) => {
+			const team = who.includes("/");
+			const [org, slug] = who.split("/");
+			return team
+				? { __typename: "Team", slug, organization: { login: org }, avatarUrl: `https://avatars.example/${who}` }
+				: { __typename: "User", login: who, avatarUrl: `https://avatars.example/${who}` };
+		};
+		const all = [...users, ...teams];
+		const pending = new Set(
+			(node ? node.reviewRequests.nodes.map((x) => requestKey(x.requestedReviewer)) : (view.reviewRequests ?? []).map(requestKey)).map(
+				(k) => k.toLowerCase(),
+			),
+		);
+		// GitHub records an event only for a change: none for re-requesting
+		// one pending, or withdrawing one not asked (checked on carbonless-scratch).
+		const changed = all.filter((who) => pending.has(who.toLowerCase()) === (method === "DELETE"));
+		if (method === "DELETE") {
+			dropRequests(owner, repo, n, all);
+		} else {
+			for (const who of changed) {
+				if (node) node.reviewRequests.nodes.push({ requestedReviewer: reviewerNode(who) });
+				if (view) {
+					const r = reviewerNode(who);
+					delete r.avatarUrl;
+					if (r.__typename === "Team") r.name = r.slug;
+					view.reviewRequests = [...(view.reviewRequests ?? []), r];
+				}
+			}
+		}
+		const events = changed.map((who) => ({
+			__typename: method === "DELETE" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
+			createdAt: now,
+			actor: { __typename: "User", login: s.user.login },
+			requestedReviewer: reviewerNode(who),
+		}));
+		if (!node && s.prs[n]) {
+			// Read back by reviewPrsAsHome.
+			s.prs[n].graphql ??= {};
+			s.prs[n].graphql.attentionRequests = [...(s.prs[n].graphql.attentionRequests ?? []), ...events];
+		}
+		if (node) {
+			node.attentionRequests.nodes.push(...events);
+			node.updatedAt = now;
+		}
+		save();
+		if (f) failAs(f);
+		print({ number: Number(n) });
+	}
 	// A verdict: `api -X POST repos/<o>/<r>/pulls/<n>/reviews --input -`
 	// (GitHub's REST review, submitted at once), and the REST list of a PR's
 	// reviews: `api repos/<o>/<r>/pulls/<n>/reviews --paginate --slurp`.
 	const restReviewPost =
 		args[0] === "api" && args[1] === "-X" && args[2] === "POST"
-			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/reviews$/.exec(args[3] ?? "")
+			? /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/reviews$/.exec(args[3] ?? "")
 			: null;
 	const restReviews =
 		args[0] === "api" && args[1] !== "-X"
@@ -863,7 +1079,7 @@ async function call(io) {
 		}
 	}
 	if (restReviewPost && !s.loggedOut) {
-		const [, n] = restReviewPost;
+		const [, owner, repo, n] = restReviewPost;
 		if (args.slice(4).join(" ") !== "--input -") unsupported();
 		const req = JSON.parse(stdin());
 		const pr = s.prs[n];
@@ -922,6 +1138,35 @@ async function call(io) {
 				comments: { totalCount: 0, nodes: [] },
 			},
 		];
+		// A review drops its author's request (GitHub behaviour 1 in the
+		// attention set's spec), and shows on the PR's Home node.
+		commentDropsRequest(owner, repo, n);
+		const node = homeNodeOf(owner, repo, n);
+		if (node) {
+			node.attentionReviews.nodes.push({
+				__typename: "PullRequestReview",
+				submittedAt: now,
+				state: review.state,
+				body: review.body,
+				author: { __typename: "User", login: s.user.login },
+			});
+			const mine = (x) => x.author?.login?.toLowerCase() === s.user.login.toLowerCase();
+			const latest = node.latestReviews.nodes.filter((x) => !mine(x));
+			const prev = node.latestReviews.nodes.find(mine);
+			// latestReviews keeps an opinion over a later comment, as GitHub's does.
+			const keep = prev && review.state === "COMMENTED" && prev.state !== "COMMENTED";
+			node.latestReviews.nodes = [
+				...latest,
+				keep
+					? prev
+					: {
+							author: { __typename: "User", login: s.user.login, avatarUrl: `https://avatars.example/${s.user.login}` },
+							state: review.state,
+							submittedAt: now,
+						},
+			];
+			node.updatedAt = now;
+		}
 		save();
 		if (f) failAs(f);
 		print(restReview(n, review, i));
@@ -1043,7 +1288,7 @@ async function call(io) {
 	}
 	if (args[0] === "api" && args[1] === "-X" && !restReply && !restComment && !restCreate && !restReviewPost && !restDismiss) unsupported();
 	if (restReply && !s.loggedOut) {
-		const [, n, id] = restReply;
+		const [, owner, repo, n, id] = restReply;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
 			unsupported();
 		}
@@ -1077,6 +1322,7 @@ async function call(io) {
 		}
 		if (nodes[i].viewerCanReply === false) httpFail(403, HTTP_MESSAGES[403]);
 		if (!body?.trim()) httpFail(422, "Validation Failed", ["Body can't be blank"]);
+		commentDropsRequest(owner, repo, n);
 		const posted = storeReply(n, i, body);
 		if (s.replyDeletesThread) {
 			s.deletedThreads = [...(s.deletedThreads ?? []), nodes[i].id];
@@ -1621,6 +1867,15 @@ async function call(io) {
 				}
 				print({ data: { repository: { nameWithOwner: key } } });
 			}
+			// A comment keep's check for withdrawals (gh.ts fetchRequestRemovals):
+			// the request events a Home node or a review PR has, the removals'
+			// last 10.
+			if (/^query RequestRemovals\(/.test(f.query ?? "")) {
+				const node = homeNodeOf(f.owner, f.name, f.number);
+				const all = node ? node.attentionRequests.nodes : (s.prs[f.number]?.graphql?.attentionRequests ?? []);
+				const nodes = all.filter((e) => e.__typename === "ReviewRequestRemovedEvent").slice(-10);
+				print({ data: { repository: { pullRequest: { timelineItems: { nodes } } } } });
+			}
 			const homeList = (f.query ?? "").includes("open: pullRequests(states: OPEN");
 			const homeDetails = /\br\d+: repository\(owner: "/.test(f.query ?? "");
 			if (homeList || homeDetails) {
@@ -1703,7 +1958,9 @@ async function call(io) {
 					const [, alias, owner, name] = m;
 					// This repo's PR aliases: up to the next repo (or the fragment).
 					const body = f.query.slice(m.index, heads[k + 1]?.index ?? f.query.indexOf("fragment F"));
-					const r = homeRepo(JSON.parse(owner), JSON.parse(name));
+					const r =
+						homeRepo(JSON.parse(owner), JSON.parse(name)) ??
+						reviewPrsAsHome(JSON.parse(owner), JSON.parse(name));
 					if (!r) {
 						data[alias] = null;
 						errors.push({ type: "NOT_FOUND", path: [alias], message: `Could not resolve to a Repository with the name '${JSON.parse(owner)}/${JSON.parse(name)}'.` });

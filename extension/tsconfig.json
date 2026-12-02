@@ -1,0 +1,11 @@
+{
+	// The extension's own typecheck (`pnpm typecheck` runs it after the
+	// root's): Chrome's APIs and the DOM, no Node globals in src/. Its
+	// vite.config.ts runs in Node: the root tsconfig checks it.
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"types": ["chrome", "vite/client"]
+	},
+	"include": ["src"],
+	"exclude": []
+}

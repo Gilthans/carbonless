@@ -46,6 +46,14 @@ jobs:
         run: pnpm lint
       - id: typecheck
         run: pnpm typecheck
+      # The Chrome extension (extension/, CAR-370): builds, and its store
+      # zip's manifest asks for exactly its permissions, at package.json's
+      # version, with no key (extension/scripts/manifest.mjs).
+      - name: Extension build and manifest check
+        id: extension
+        run: |
+          pnpm build:extension
+          node extension/scripts/manifest.mjs --check
       # A wall-clock limit per test step, the net for a hung test: no Vitest
       # timeout can end a microtask loop (e.g. a waitFor callback that writes
       # the DOM wakes its own MutationObserver, so timers never fire). The
@@ -96,7 +104,8 @@ jobs:
   # The agent's spawn and kill differ on Windows (npm .cmd shims, no process
   # groups), and so do the update helper's wait, install and relaunch, and
   # the telemetry mailbox's paths, file locks and line endings (Windows is
-  # its first real user), and clone maintenance's repack and priority; the
+  # its first real user), clone maintenance's repack and priority, and how
+  # many gits run at once (gitQueue: Windows is what the limit is for); the
   # rest of the suite assumes POSIX. vitest runs unqueued:
   # scripts/queue.mjs takes its lock with flock.
   windows-agent:
@@ -120,7 +129,7 @@ jobs:
         timeout-minutes: 2
         run: node scripts/spawn-cost.mjs 30
       - id: tests
-        run: pnpm exec vitest run src/server/atomicFile.test.ts src/server/agent/acp.test.ts src/server/agent/runner.test.ts src/server/update/updateHelper.test.ts src/server/update/install.test.ts src/server/catFile.test.ts src/server/gitStream.test.ts src/server/gitFiles.test.ts src/server/telemetry/mailbox.test.ts src/server/telemetry/cli.test.ts src/server/maintenance.test.ts src/server/winTree.test.ts
+        run: pnpm exec vitest run src/server/atomicFile.test.ts src/server/agent/acp.test.ts src/server/agent/runner.test.ts src/server/update/updateHelper.test.ts src/server/update/install.test.ts src/server/catFile.test.ts src/server/gitStream.test.ts src/server/gitFiles.test.ts src/server/telemetry/mailbox.test.ts src/server/telemetry/cli.test.ts src/server/maintenance.test.ts src/server/winTree.test.ts src/server/gitSlots.test.ts src/server/gitQueue.test.ts
         env:
           CRB_TEST_JSON: ${{ runner.temp }}/test-outcomes/report.json
       # As in checks (docs/ci-flakes.md): labels failures, never passes the job.
@@ -202,7 +211,10 @@ jobs:
             exit 1
           fi
       # Queued (scripts/queue.mjs): the lock is free on a runner, and a run
-      # holding it gets a Playwright worker per core.
+      # holding it gets a Playwright worker per core. The shards split every
+      # project's tests, the Chrome extension's (`extension`, CAR-370) too:
+      # scripts/e2e.mjs builds its extension/dist-test for each shard, and
+      # its Chromium loads it in the new headless mode (no display needed).
       - id: tests
         run: pnpm test:e2e --shard=${{ matrix.shard }}/4
         timeout-minutes: 20

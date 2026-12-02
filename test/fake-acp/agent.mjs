@@ -2,10 +2,15 @@
 // with the SDK's agent(). It answers from the scenario JSON at
 // $CRB_FAKE_ACP (see scenario.ts) and appends every request it gets, and
 // every permission answer it is given, to $CRB_FAKE_ACP_LOG (JSONL).
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
-import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
+import {
+	agent,
+	methods,
+	ndJsonStream,
+	RequestError,
+} from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
 	getDefaultEnvironment,
@@ -38,6 +43,23 @@ log({
 		env: Object.keys(process.env).sort(),
 	},
 });
+
+if (s.child) {
+	// A tool of its own, running until killed (or the test runner is gone).
+	const owner = JSON.stringify(
+		new URL("../../scripts/owner.mjs", import.meta.url).href,
+	);
+	const c = spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); setInterval(() => {}, 1000);`,
+		],
+		{ stdio: "ignore", windowsHide: true },
+	);
+	log({ method: "child", params: { pid: c.pid } });
+}
 
 if (s.stderr) process.stderr.write(s.stderr);
 if (s.stderrEnv) {
@@ -367,6 +389,8 @@ agent({ name })
 	})
 	.onRequest(methods.agent.session.new, async (cx) => {
 		log({ method: "session/new", params: cx.params });
+		// The agent's own words as the JSON-RPC error's message (as an auth failure answers).
+		if (s.sessionNewError) throw new RequestError(-32000, s.sessionNewError);
 		crbServer =
 			(cx.params.mcpServers ?? []).find((m) => m.name === "crb") ?? null;
 		const sessionId = `fake-${process.pid}`;

@@ -224,9 +224,58 @@ export function bumpFromTitle(title) {
 export const NONE_NOTE = "Release note: none (dependency update)";
 const SWEEP_FIXED_NOTE =
 	/^Release note \(fixed\): Updated [A-Za-z0-9@/._-]+ to [0-9A-Za-z.+-]+, which closes security advisor(y|ies) GHSA(-[0-9a-z]{4}){3}(, GHSA(-[0-9a-z]{4}){3})*$/;
+/**
+ * The Chrome extension's line (CAR-370), for an update that changes
+ * extension/ beyond its tests and release files.
+ */
+export const EXTENSION_NONE_NOTE =
+	"Release note (extension): none (dependency update)";
 /** Is this exactly a note line the sweep writes? */
 export const isSweepNote = (line) =>
-	line === NONE_NOTE || SWEEP_FIXED_NOTE.test(line);
+	line === NONE_NOTE ||
+	line === EXTENSION_NONE_NOTE ||
+	SWEEP_FIXED_NOTE.test(line);
+
+/**
+ * Does a PR changing `files` need the extension's decision? The rule of
+ * scripts/release-notes.ts's notesNeeded (the release-note check), which
+ * this file can't import (it runs under plain node); a test holds the two
+ * to the same answers.
+ */
+export function needsExtensionNote(files) {
+	const ext = (f) => f.startsWith("extension/");
+	const counts = (f) => {
+		const rest = f.slice("extension/".length);
+		return !(
+			rest.startsWith("e2e/") ||
+			rest.startsWith("release-notes/") ||
+			rest === "CHANGELOG.md" ||
+			/\.test\.tsx?$/.test(rest)
+		);
+	};
+	const list = files ?? [];
+	const crb = list.length === 0 || list.some((f) => !ext(f));
+	return list.some((f) => ext(f) && counts(f)) || !crb;
+}
+
+/**
+ * The lines of `note` (one per line) the description lacks. crb's line
+ * counts as present when any crb line the sweep writes is there (none, or
+ * a security fix written earlier); the extension's only as itself.
+ */
+export function missingNoteLines(body, note) {
+	const lines = String(body ?? "")
+		.split("\n")
+		.map((l) => l.trim());
+	const crbThere = lines.some(
+		(l) => l !== EXTENSION_NONE_NOTE && isSweepNote(l),
+	);
+	return String(note ?? NONE_NOTE)
+		.split("\n")
+		.filter(
+			(l) => !lines.includes(l) && (l === EXTENSION_NONE_NOTE || !crbThere),
+		);
+}
 
 /**
  * Lines of the description that mention "Release note" anywhere (quoted,
@@ -262,15 +311,12 @@ export function agentEnabledFrom(env) {
 }
 
 /**
- * Does the description already carry the sweep's note line (exactly, on a
- * line of its own)? Any other note line, wherever it is, is left to the
- * owner before merging (otherNoteLines).
+ * Does the description already carry the sweep's note lines (exactly, each
+ * on a line of its own)? Any other note line, wherever it is, is left to
+ * the owner before merging (otherNoteLines).
  */
 export function hasReleaseNote(body, note) {
-	return String(body ?? "")
-		.split("\n")
-		.map((l) => l.trim())
-		.some((l) => l === note || isSweepNote(l));
+	return missingNoteLines(body, note).length === 0;
 }
 
 const cmpVersion = (a, b) => {
@@ -290,9 +336,19 @@ const cmpVersion = (a, b) => {
 /**
  * The release note line. A bump that closes open Dependabot alerts
  * (same package, first patched version reached) gets a `fixed` note built
- * only from the advisories' ids; anything else is `none`.
+ * only from the advisories' ids; anything else is `none`. When the PR's
+ * `files` change the Chrome extension (needsExtensionNote), a second line:
+ * the extension's none (CAR-370).
  */
-export function releaseNote(bump, alerts) {
+export function releaseNote(bump, alerts, files) {
+	const crb = crbNote(bump, alerts);
+	return files && needsExtensionNote(files)
+		? `${crb}\n${EXTENSION_NONE_NOTE}`
+		: crb;
+}
+
+/** crb's line of releaseNote. */
+function crbNote(bump, alerts) {
 	const ids = bump
 		? [
 				...new Set(
@@ -487,7 +543,13 @@ export function decide(f) {
 	if (pr.mergeable === "UNKNOWN" || pr.mergeStateStatus === "UNKNOWN")
 		return { type: "wait", reason: "GitHub is still computing mergeability" };
 	if (!hasReleaseNote(pr.body, f.note))
-		return { type: "add-note", note: f.note, reason: "no release note" };
+		return {
+			type: "add-note",
+			// Only what's missing: a second crb none would read as "none
+			// more than once" to the release-note check.
+			note: missingNoteLines(pr.body, f.note).join("\n"),
+			reason: "no release note",
+		};
 
 	const checks = f.checks ?? [];
 	if (checks.length === 0) return { type: "wait", reason: "no checks yet" };
@@ -872,7 +934,11 @@ function gatherFacts(n, ctx) {
 		scanRebase: ctx.state.scanRebaseAsked?.[String(n)] ?? null,
 		scanWorkflowRuns,
 		now: Date.now(),
-		note: releaseNote(bump, ctx.alerts),
+		note: releaseNote(
+			bump,
+			ctx.alerts,
+			(pr.files ?? []).map((x) => x.path),
+		),
 		bump,
 		commented: (key) => mine.some((c) => c.body.includes(marker(key))),
 	};

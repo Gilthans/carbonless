@@ -1,0 +1,653 @@
+import { describe, expect, it } from "vitest";
+import type { Cluster, FileSummary, Snapshot } from "../../shared/types.js";
+import {
+	type CrbEvent,
+	MAX_EVENT_FILES,
+	MAX_FILE_MARKS,
+	newEvent,
+	packCarries,
+	packLineMarks,
+	parseEventLines,
+	validateForWrite,
+} from "./events.js";
+import {
+	clusterStates,
+	foldLegacy,
+	foldProgress,
+	legacyPatchsets,
+} from "./fold.js";
+import { contentHash, textOf } from "./lineMarks.js";
+
+/*
+ * The fold by line (CAR-373): new-format events, old ones read through
+ * the patch set's snapshot, and the two mixed.
+ */
+
+const REV1 = "1".repeat(64);
+const REV2 = "2".repeat(64);
+const key = (n: number) => n.toString(16).padStart(64, "0");
+
+/** A cluster removing `r` lines from `oldStart` and adding `a` from `newStart`. */
+function cluster(
+	k: string,
+	oldStart: number,
+	r: number,
+	newStart: number,
+	a: number,
+): Cluster {
+	return {
+		key: k,
+		kind: "lines",
+		oldStart,
+		oldCount: r,
+		newStart,
+		newCount: a,
+		// The same text wherever the cluster sits (a carry's content check).
+		removed: Array.from({ length: r }, (_, i) => `${k} old ${i}`),
+		added: Array.from({ length: a }, (_, i) => `${k} new ${i}`),
+		lines: r + a,
+	};
+}
+
+function file(path: string, clusters: Cluster[]): FileSummary {
+	return {
+		index: 0,
+		path,
+		status: "modified",
+		binary: false,
+		submodule: false,
+		additions: 0,
+		deletions: 0,
+		clusters,
+	};
+}
+
+const snap = (revision: string, files: FileSummary[]): Snapshot => ({
+	base: "b".repeat(40),
+	head: "h".repeat(40),
+	revision,
+	files,
+});
+
+/** PS1: a.ts with two clusters. */
+const ps1 = snap(REV1, [
+	file("a.ts", [cluster(key(1), 10, 2, 10, 3), cluster(key(2), 30, 0, 31, 2)]),
+]);
+/** PS2: the same two clusters, moved down 5 lines, and one more. */
+const ps2 = snap(REV2, [
+	file("a.ts", [
+		cluster(key(1), 15, 2, 15, 3),
+		cluster(key(2), 35, 0, 36, 2),
+		cluster(key(3), 50, 1, 51, 1),
+	]),
+]);
+const both = new Map([
+	[REV1, ps1],
+	[REV2, ps2],
+]);
+
+let clock = 1000;
+const at = <E extends CrbEvent>(e: E): E => ({ ...e, ts: clock++ });
+
+const started = (n: number, revision: string) =>
+	at(
+		newEvent("patchset-started", "dan", {
+			patchset: n,
+			revision,
+			mergeBase: "b".repeat(40),
+			head: "h".repeat(40),
+			...(n > 1 ? { since: n - 1 } : {}),
+		}),
+	);
+
+const lineMarks = (
+	revision: string,
+	marks: {
+		state: "reviewed" | "crossed-off" | "unreviewed";
+		old?: [number, number][];
+		new?: [number, number][];
+	}[],
+	path = "a.ts",
+	by: "human" | "auto" = "human",
+) =>
+	at(
+		newEvent(
+			"line-marks",
+			"dan",
+			{ patchset: revision, files: [{ path, marks }] },
+			by,
+		),
+	);
+
+const clusterState = (
+	revision: string,
+	k: string,
+	state: "reviewed" | "crossed-off" | "unreviewed",
+) =>
+	at(
+		newEvent("cluster-state", "dan", {
+			patchset: revision,
+			cluster: k,
+			path: "a.ts",
+			state,
+		}),
+	);
+
+const states = (events: CrbEvent[], s: Snapshot, lookup = both) =>
+	clusterStates(foldProgress(events, lookup), s);
+
+describe("line-marks", () => {
+	it("marks lines; a cluster whose lines are all marked one way is whole", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+				{ state: "crossed-off", new: [[31, 32]] },
+			]),
+		];
+		const got = states(events, ps1);
+		expect(got.get(key(1))).toEqual({ state: "reviewed" });
+		expect(got.get(key(2))).toEqual({ state: "unreviewed", crossed: [[0, 1]] });
+	});
+
+	it("later wins; unreviewed clears; an AI's or auto's is never read", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			lineMarks(REV1, [{ state: "unreviewed", new: [[12, 13]] }]),
+			lineMarks(REV1, [{ state: "reviewed", new: [[31, 33]] }], "a.ts", "auto"),
+		];
+		const got = states(events, ps1);
+		expect(got.get(key(1))).toEqual({ state: "unreviewed", lines: [[0, 4]] });
+		expect(got.has(key(2))).toBe(false);
+	});
+
+	it("an untick is a state of its own, as a stored unreviewed was (a carry never walks back past it)", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [{ state: "reviewed", new: [[31, 33]] }]),
+			lineMarks(REV1, [{ state: "unreviewed", new: [[31, 33]] }]),
+		];
+		expect(states(events, ps1).get(key(2))).toEqual({ state: "unreviewed" });
+		expect(states(events, ps1).has(key(1))).toBe(false);
+	});
+
+	it("needs no snapshot: a review with no old event folds without one", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [{ state: "reviewed", new: [[31, 33]] }]),
+		];
+		expect(legacyPatchsets(events)).toEqual([]);
+		expect(states(events, ps1, new Map()).get(key(2))).toEqual({
+			state: "reviewed",
+		});
+	});
+});
+
+describe("marks-carried", () => {
+	const carry = (
+		files: Record<string, unknown>[],
+		from = 1,
+		to = 2,
+	): CrbEvent =>
+		at(
+			newEvent(
+				"marks-carried",
+				"dan",
+				// biome-ignore lint/suspicious/noExplicitAny: test data, parsed shapes
+				{ from, to, files: files as any },
+				"auto",
+			),
+		);
+	const k1 = ps1.files[0]?.clusters[0] as Cluster;
+	const text = textOf(k1, [[0, k1.lines]]);
+	const exact = {
+		path: "a.ts",
+		rule: "exact",
+		state: "reviewed",
+		check: contentHash(text.old, text.new),
+		old: [[15, 17]],
+		fromOld: [[10, 12]],
+		new: [[15, 18]],
+		fromNew: [[10, 13]],
+	};
+
+	it("carries the reviewer's own marks line by line, whole when all lines come", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+		];
+		expect(states(events, ps2).get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+	});
+
+	it("carries only lines held in its state by hand (principle 2)", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 12]] },
+				{ state: "crossed-off", new: [[12, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+		];
+		expect(states(events, ps2).get(key(1))).toEqual({
+			state: "unreviewed",
+			lines: [[0, 4]],
+			linesCarried: { from: 1, lines: [[0, 4]] },
+		});
+	});
+
+	it("never carries a carried line further, nor a line carry from a patch set the target doesn't follow", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+			carry([{ ...exact, rule: "lines" }], 1, 3),
+		];
+		expect(states(events, ps3, lookup).has(key(1))).toBe(false);
+	});
+
+	it("reads a renamed file's source at its old path", () => {
+		const renamed = snap(REV2, [file("b.ts", [cluster(key(1), 15, 2, 15, 3)])]);
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([{ ...exact, path: "b.ts", fromPath: "a.ts", rule: "rename" }]),
+		];
+		expect(
+			states(
+				events,
+				renamed,
+				new Map([
+					[REV1, ps1],
+					[REV2, renamed],
+				]),
+			).get(key(1)),
+		).toEqual({ state: "reviewed", carried: { from: 1, rule: "rename" } });
+	});
+
+	it("carries nothing onto lines that read otherwise than its source did (the content check)", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			// A translation bug: the right source, the wrong target lines
+			// (key 3's, which read otherwise).
+			carry([
+				{
+					...exact,
+					old: [[50, 51]],
+					fromOld: [[10, 11]],
+					new: [[51, 52]],
+					fromNew: [[10, 11]],
+					check: contentHash(["k"], ["k"]),
+				},
+			]),
+		];
+		expect(states(events, ps2).has(key(3))).toBe(false);
+		// The same carry with the content its lines hold counts.
+		const ok = [...events.slice(0, -1), carry([exact])];
+		expect(states(ok, ps2).get(key(1))).toMatchObject({ state: "reviewed" });
+	});
+
+	it("drops an entry whose sides don't pair up", () => {
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([{ ...exact, fromNew: [[10, 12]] }]),
+		];
+		expect(states(events, ps2).size).toBe(0);
+	});
+});
+
+describe("old-format events", () => {
+	it("read through the patch set's snapshot as the old fold did", () => {
+		const events = [
+			started(1, REV1),
+			clusterState(REV1, key(1), "reviewed"),
+			at(
+				newEvent("lines-state", "dan", {
+					patchset: REV1,
+					cluster: key(2),
+					path: "a.ts",
+					state: "crossed-off",
+					lines: [[1, 2]],
+				}),
+			),
+		];
+		expect(legacyPatchsets(events).map((p) => p.number)).toEqual([1]);
+		const legacy = foldLegacy(events).statesByRevision.get(REV1);
+		const got = states(events, ps1);
+		expect(got.get(key(1))).toEqual(legacy?.get(key(1)));
+		expect(got.get(key(2))).toEqual({ state: "unreviewed", crossed: [[1, 2]] });
+	});
+
+	it("give nothing without the snapshot, or with another one (fail closed)", () => {
+		const events = [started(1, REV1), clusterState(REV1, key(1), "reviewed")];
+		expect(states(events, ps1, new Map()).size).toBe(0);
+		const other = { ...ps1, revision: REV2 };
+		expect(
+			foldProgress(events, new Map([[REV1, other]])).marks.get(REV1)?.size,
+		).toBe(0);
+	});
+
+	it("a whole carry by cluster key reads as carried lines", () => {
+		const events = [
+			started(1, REV1),
+			clusterState(REV1, key(1), "reviewed"),
+			started(2, REV2),
+			at(
+				newEvent(
+					"carried",
+					"dan",
+					{
+						from: 1,
+						to: 2,
+						rule: "exact",
+						states: [{ key: key(1), state: "reviewed" }],
+					},
+					"auto",
+				),
+			),
+		];
+		expect(states(events, ps2).get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+	});
+
+	it("an old carry into the patch set read still finds its source, whose snapshot isn't asked", () => {
+		const head = [
+			started(1, REV1),
+			clusterState(REV1, key(1), "reviewed"),
+			clusterState(REV1, key(2), "reviewed"),
+			started(2, REV2),
+		];
+		const carried = at(
+			newEvent(
+				"carried",
+				"dan",
+				{
+					from: 1,
+					to: 2,
+					rule: "exact",
+					states: [{ key: key(1), state: "reviewed" }],
+				},
+				"auto",
+			),
+		);
+		const lines = at(
+			newEvent(
+				"lines-carried",
+				"dan",
+				{
+					from: 1,
+					to: 2,
+					states: [
+						{
+							key: key(2),
+							fromKey: key(2),
+							state: "reviewed",
+							lines: [[0, 1]],
+							fromLines: [[0, 1]],
+						},
+					],
+				},
+				"auto",
+			),
+		);
+		const events = [...head, carried, lines];
+		// Only PS2 asked: PS1's snapshot neither needed nor given.
+		expect(legacyPatchsets(events, [REV2]).map((p) => p.number)).toEqual([2]);
+		const lazy = foldProgress(events, new Map([[REV2, ps2]]), [REV2]);
+		const got = clusterStates(lazy, ps2);
+		expect(got.get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+		expect(got.get(key(2))).toEqual({
+			state: "unreviewed",
+			lines: [[0, 1]],
+			linesCarried: { from: 1, lines: [[0, 1]] },
+		});
+		expect(got).toEqual(states(events, ps2));
+	});
+
+	it("after a patch set's first new-format event, an old cluster-state still applies in order", () => {
+		const events = [
+			started(1, REV1),
+			clusterState(REV1, key(1), "reviewed"),
+			lineMarks(REV1, [{ state: "reviewed", new: [[31, 33]] }]),
+			// An older crb unticks it after the upgrade.
+			clusterState(REV1, key(1), "unreviewed"),
+		];
+		const got = states(events, ps1);
+		expect(got.get(key(1))).toEqual({ state: "unreviewed" });
+		expect(got.get(key(2))).toEqual({ state: "reviewed" });
+	});
+
+	it("drops an old carry out of a patch set holding new-format marks (its old state may be stale)", () => {
+		const events = [
+			started(1, REV1),
+			clusterState(REV1, key(1), "reviewed"),
+			lineMarks(REV1, [
+				{ state: "unreviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			at(
+				newEvent(
+					"carried",
+					"dan",
+					{
+						from: 1,
+						to: 2,
+						rule: "exact",
+						states: [{ key: key(1), state: "reviewed" }],
+					},
+					"auto",
+				),
+			),
+		];
+		expect(states(events, ps2).has(key(1))).toBe(false);
+		expect(states(events, ps1).get(key(1))).toEqual({ state: "unreviewed" });
+	});
+
+	it("an old key that resolves to a hunk now cut into pieces marks the pieces", () => {
+		const hunk = key(9);
+		const cut = snap(REV1, [
+			file("a.ts", [
+				{
+					...cluster(key(10), 10, 1, 10, 1),
+					split: { key: hunk, removedAt: 0, addedAt: 0, removed: 2 },
+				},
+				{
+					...cluster(key(11), 11, 1, 11, 1),
+					split: { key: hunk, removedAt: 1, addedAt: 1, removed: 2 },
+				},
+			]),
+		]);
+		const lookup = new Map([[REV1, cut]]);
+		// Before the cut: read through the split carry; after it, by key.
+		const before = [started(1, REV1), clusterState(REV1, hunk, "reviewed")];
+		const afterCut = [
+			started(1, REV1),
+			lineMarks(REV1, [{ state: "reviewed", new: [[40, 41]] }]),
+			clusterState(REV1, hunk, "crossed-off"),
+		];
+		for (const [events, state] of [
+			[before, "reviewed"],
+			[afterCut, "crossed-off"],
+		] as const) {
+			const got = states(events, cut, lookup);
+			expect(got.get(key(10))).toEqual({ state });
+			expect(got.get(key(11))).toEqual({ state });
+		}
+	});
+});
+
+describe("line-marks and marks-carried write rules", () => {
+	const read = (e: unknown) => parseEventLines(`x\n${JSON.stringify(e)}`);
+	const marks = (files: unknown) => ({
+		...newEvent("line-marks", "dan", { patchset: REV1, files: [] }),
+		files,
+	});
+
+	it("old-side line 0 only alone: never merged into a run of lines", () => {
+		expect(
+			read(
+				marks([{ path: "a", marks: [{ state: "reviewed", old: [[0, 1]] }] }]),
+			),
+		).toHaveLength(1);
+		expect(
+			read(
+				marks([{ path: "a", marks: [{ state: "reviewed", old: [[0, 5]] }] }]),
+			),
+		).toEqual([]);
+		// Given apart, they still merge on read: refused too.
+		expect(
+			read(
+				marks([
+					{
+						path: "a",
+						marks: [
+							{
+								state: "reviewed",
+								old: [
+									[0, 1],
+									[1, 3],
+								],
+							},
+						],
+					},
+				]),
+			),
+		).toEqual([]);
+		expect(
+			read(
+				marks([{ path: "a", marks: [{ state: "reviewed", new: [[0, 1]] }] }]),
+			),
+		).toEqual([]);
+	});
+
+	it("caps the files and marks of one event", () => {
+		const file = (i: number) => ({
+			path: `f${i}`,
+			marks: [{ state: "reviewed", new: [[1, 2]] }],
+		});
+		expect(
+			read(marks(Array.from({ length: MAX_EVENT_FILES }, (_, i) => file(i)))),
+		).toHaveLength(1);
+		expect(
+			read(
+				marks(Array.from({ length: MAX_EVENT_FILES + 1 }, (_, i) => file(i))),
+			),
+		).toEqual([]);
+		const many = Array.from({ length: MAX_FILE_MARKS + 1 }, () => ({
+			state: "reviewed",
+			new: [[1, 2]],
+		}));
+		expect(read(marks([{ path: "a", marks: many }]))).toEqual([]);
+	});
+
+	it("a carry entry needs its content check", () => {
+		const carry = (entry: Record<string, unknown>) => ({
+			...newEvent(
+				"marks-carried",
+				"dan",
+				{ from: 1, to: 2, files: [] },
+				"auto",
+			),
+			files: [entry],
+		});
+		const entry = {
+			path: "a",
+			rule: "exact",
+			state: "reviewed",
+			new: [[1, 2]],
+			check: "0123456789abcdef",
+		};
+		expect(read(carry(entry))).toHaveLength(1);
+		const { check: _, ...none } = entry;
+		expect(read(carry(none))).toEqual([]);
+		expect(read(carry({ ...entry, check: "xyz" }))).toEqual([]);
+	});
+});
+
+describe("writers split events under the caps", () => {
+	it("a huge write by line packs into events that each pass the write rules, every range kept", () => {
+		// 600 files, each 1,000 ranges a side: 1.2M ranges, far past one event.
+		const ranges = (from: number): [number, number][] =>
+			Array.from({ length: 1000 }, (_, i) => [from + i * 3, from + i * 3 + 1]);
+		const files = Array.from({ length: 600 }, (_, f) => ({
+			path: `src/f${f}.ts`,
+			marks: [{ state: "reviewed" as const, old: ranges(1), new: ranges(2) }],
+		}));
+		const chunks = packLineMarks(files);
+		expect(chunks.length).toBeGreaterThan(1);
+		let total = 0;
+		for (const chunk of chunks) {
+			const e = newEvent("line-marks", "dan", { patchset: REV1, files: chunk });
+			expect(() => validateForWrite(e)).not.toThrow();
+			total += chunk.reduce(
+				(n, f) =>
+					n +
+					f.marks.reduce(
+						(m, x) => m + (x.old?.length ?? 0) + (x.new?.length ?? 0),
+						0,
+					),
+				0,
+			);
+		}
+		expect(total).toBe(600 * 2000);
+		const entries = Array.from({ length: 400 }, (_, i) => ({
+			path: `src/f${i}.ts`,
+			rule: "exact" as const,
+			state: "reviewed" as const,
+			check: "0123456789abcdef",
+			old: ranges(1),
+			fromOld: ranges(2),
+			new: ranges(2),
+			fromNew: ranges(1),
+		}));
+		for (const chunk of packCarries(entries)) {
+			const e = newEvent(
+				"marks-carried",
+				"dan",
+				{ from: 1, to: 2, files: chunk },
+				"auto",
+			);
+			expect(() => validateForWrite(e)).not.toThrow();
+		}
+	});
+});

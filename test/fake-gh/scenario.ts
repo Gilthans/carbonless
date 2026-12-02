@@ -79,7 +79,9 @@ export interface Scenario {
 		 * ("verdict"; stored as submitted with `afterWrite`), or a review's
 		 * REST dismissal ("dismiss"; dismissed with `afterWrite`), or the
 		 * REST list of a PR's reviews ("reviews", a read: `afterWrite` means
-		 * nothing).
+		 * nothing), or a hand-off's REST review request or withdrawal
+		 * ("requested_reviewers"; logged in requestWrites either way), or
+		 * its REST read of the PR's requests ("pull", a read).
 		 */
 		op:
 			| "reply"
@@ -89,9 +91,15 @@ export interface Scenario {
 			| "comment"
 			| "verdict"
 			| "dismiss"
-			| "reviews";
+			| "reviews"
+			| "requested_reviewers"
+			| "pull";
 		status?: number;
 		afterWrite?: boolean;
+		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
+		method?: "POST" | "DELETE";
+		/** Fail this many such calls in a row (default 1). */
+		times?: number;
 		/** GitHub's message (default: the status's usual one). */
 		message?: string;
 		/** Fail as GraphQL errors do instead: this error, its type only if given. */
@@ -188,6 +196,25 @@ export interface Scenario {
 	 * refreshes, rewrite the scenario (bumpHomePr).
 	 */
 	repos?: Record<string, { prs: HomePrNode[] }>;
+	/**
+	 * GitHub drops a requested reviewer's request seconds after their
+	 * comment, not at once: with this, the author of a review, a reply or
+	 * a new thread stays requested for this many more reads of REST
+	 * `pulls/<n>` (absent: dropped at once).
+	 */
+	dropRequestOnComment?: number;
+	/** The drops still due (the fake keeps them). */
+	requestDrops?: { number: number; login: string; reads: number }[];
+	/**
+	 * Every hand-off write (REST `requested_reviewers`) the fake took, in
+	 * order, as sent (refused ones too): written by the fake, for tests.
+	 */
+	requestWrites?: {
+		method: "POST" | "DELETE";
+		number: number;
+		reviewers: string[];
+		team_reviewers: string[];
+	}[];
 	/** PRs per page of Home's list query (default 100, like GitHub's). */
 	homePageSize?: number;
 	/** Home's list and details queries answer this late. */
@@ -305,6 +332,12 @@ export interface Scenario {
 				timelineItems?: unknown[];
 				/** `commits { totalCount }` for the timeline (default: its commits). */
 				commitCount?: number;
+				/**
+				 * Review-request events hand-offs wrote (the fake keeps them
+				 * here when Home has no node of the PR): Home's details query
+				 * reads this PR from `view` and these when `repos` lacks it.
+				 */
+				attentionRequests?: unknown[];
 			};
 		}
 	>;
@@ -600,7 +633,10 @@ export type HoldOp =
 	| "edit"
 	| "delete"
 	| "verdict"
-	| "dismiss";
+	| "dismiss"
+	| "requested_reviewers"
+	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
+	| "pull";
 
 /** Lets the held calls of kind `op` go (the scenario file at `path`, its writes kept). */
 export function release(path: string, op: HoldOp): void {
@@ -823,6 +859,10 @@ export interface HomePrNode {
 		}[];
 	};
 	timelineItems: { nodes: Record<string, unknown>[] };
+	/** Review-request events (prFacts.ts PR_FIELDS' `attentionRequests`). */
+	attentionRequests: { nodes: unknown[] };
+	/** Reviews, with their bodies (PR_FIELDS' `attentionReviews`). */
+	attentionReviews: { nodes: unknown[] };
 }
 
 const avatar = (login: string) => `https://avatars.example/${login}`;
@@ -846,8 +886,33 @@ export function homePr(p: {
 	created?: string;
 	/** Logins, or `org/slug` for a team. */
 	requested?: string[];
-	/** `bot`: the author is a GitHub App (`__typename` Bot). */
-	reviews?: { login: string; state?: string; at: string; bot?: boolean }[];
+	/**
+	 * `bot`: the author is a GitHub App (`__typename` Bot); `body`: the
+	 * review's summary (default none).
+	 */
+	reviews?: {
+		login: string;
+		state?: string;
+		at: string;
+		bot?: boolean;
+		body?: string;
+	}[];
+	/**
+	 * Review requests made (or, `removed`, withdrawn) for `who` (a login, or
+	 * `org/slug` with `team`) by `by` (a GitHub App with `byBot`), in the
+	 * attention timeline only: `requested` stays what GitHub lists now.
+	 * Absent: each of `requested` was asked by the author, before anything
+	 * else on the PR (GitHub's timeline has an event per pending request);
+	 * `[]` models a request older than the window.
+	 */
+	requestEvents?: {
+		who: string;
+		by: string;
+		at: string;
+		removed?: boolean;
+		team?: boolean;
+		byBot?: boolean;
+	}[];
 	comments?: { login: string; at: string }[];
 	commits?: { login?: string; at: string }[];
 	checks?: "SUCCESS" | "FAILURE" | "PENDING" | null;
@@ -908,6 +973,54 @@ export function homePr(p: {
 			},
 		})),
 	].sort((a, b) => a.at.localeCompare(b.at));
+	const requestedReviewer = (who: string, team?: boolean) => {
+		const [org, slug] = who.split("/");
+		return team
+			? { __typename: "Team", slug, organization: { login: org } }
+			: { __typename: "User", login: who };
+	};
+	const first =
+		[p.created, ...times, p.updatedAt]
+			.filter((t): t is string => !!t)
+			.sort()[0] ?? "2026-10-01T00:00:00Z";
+	const requestEvents =
+		p.requestEvents ??
+		(p.requested ?? []).map((who) => {
+			// After their last review, if they reviewed: GitHub lists a
+			// reviewer again only once re-requested.
+			const last = (p.reviews ?? [])
+				.filter((r) => r.login.toLowerCase() === who.toLowerCase())
+				.map((r) => r.at)
+				.sort()
+				.at(-1);
+			const at = last
+				? new Date(
+						Math.max(Date.parse(first), Date.parse(last) + 1000),
+					).toISOString()
+				: first;
+			return { who, by: p.author, at, team: who.includes("/") };
+		});
+	const byTime = <T extends { at: string }>(list: T[]) =>
+		[...list].sort((a, b) => a.at.localeCompare(b.at));
+	const requestNodes = byTime(requestEvents).map((e) => ({
+		__typename:
+			"removed" in e && e.removed
+				? "ReviewRequestRemovedEvent"
+				: "ReviewRequestedEvent",
+		createdAt: e.at,
+		actor: {
+			__typename: "byBot" in e && e.byBot ? "Bot" : "User",
+			login: e.by,
+		},
+		requestedReviewer: requestedReviewer(e.who, e.team),
+	}));
+	const reviewNodes = byTime(p.reviews ?? []).map((r) => ({
+		__typename: "PullRequestReview",
+		submittedAt: r.at,
+		state: r.state ?? "COMMENTED",
+		body: r.body ?? "",
+		author: { __typename: r.bot ? "Bot" : "User", login: r.login },
+	}));
 	const lastCommit = [...(p.commits ?? [])]
 		.sort((a, b) => a.at.localeCompare(b.at))
 		.at(-1);
@@ -970,6 +1083,9 @@ export function homePr(p: {
 				: [],
 		},
 		timelineItems: { nodes: timeline.slice(-30).map((t) => t.node) },
+		// prFacts.ts ATTENTION_WINDOW, each window its own.
+		attentionRequests: { nodes: requestNodes.slice(-50) },
+		attentionReviews: { nodes: reviewNodes.slice(-50) },
 	};
 }
 

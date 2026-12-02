@@ -17,10 +17,14 @@ export interface AcpScenario {
 	agent: { name: string; version: string };
 	/** Print to stderr and exit 1 instead of answering initialize. */
 	initializeError?: string;
+	/** session/new fails with this JSON-RPC error message (code -32000): crb's protocol error. */
+	sessionNewError?: string;
 	/** Writes `NAME=<value>` of this env variable to stderr at start (a leaky agent, CAR-59). */
 	stderrEnv?: string;
 	/** Written to stderr as is at start (a crash's log, CAR-143). */
 	stderr?: string;
+	/** Starts a long-lived child process at start, logged as `child` with its `pid` (CAR-359). */
+	child?: boolean;
 	/**
 	 * Answers to prompts: the first whose `match` is a substring of the
 	 * latest message's text, else the last; by default one "ok". `chunks`

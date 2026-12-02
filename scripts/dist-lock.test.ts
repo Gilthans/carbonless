@@ -44,9 +44,16 @@ beforeEach(() => {
 	for (const d of [join(tree, "scripts"), bin, out, home]) {
 		mkdirSync(d, { recursive: true });
 	}
-	copyFileSync(join(here, "../package.json"), join(tree, "package.json"));
+	// package.json's scripts, but the Chrome extension's test build (which
+	// e2e.mjs runs, under the lock, for a run that may reach its project):
+	// a stand-in, as the tree has no extension/.
+	const pkg = JSON.parse(readFileSync(join(here, "../package.json"), "utf8"));
+	pkg.scripts["build:extension"] =
+		'mkdir -p extension/dist-test && printf %s "$STAMP" > extension/dist-test/stamp';
+	writeFileSync(join(tree, "package.json"), JSON.stringify(pkg));
 	for (const f of [
 		"e2e.mjs",
+		"e2e-args.mjs",
 		"dist-lock.mjs",
 		"queue.mjs",
 		"queue-config.mjs",
@@ -54,6 +61,8 @@ beforeEach(() => {
 		"queue-line.mjs",
 		"flake-check-args.mjs",
 		"run-child.mjs",
+		// A real build step: no extension/release-notes here, so it writes [].
+		"extension-notes.mjs",
 	]) {
 		copyFileSync(join(here, f), join(tree, "scripts", f));
 	}

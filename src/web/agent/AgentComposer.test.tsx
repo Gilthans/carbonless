@@ -10,12 +10,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultQuestions, seedQuestions } from "../../../test/quickQuestions";
 import type { SessionInfo } from "../../shared/types";
 import { sessionQuery } from "../api";
 import type { CodeSpan } from "../files/selectionActions";
 import { AgentComposer } from "./AgentComposer";
 import { resetAgentWrites } from "./agentWrites";
 import { openAgentComposer, resetAgentComposers } from "./askAgentAction";
+import { questionsQuery } from "./questionsApi";
 
 const lineSpan: CodeSpan = {
 	path: "src/a.ts",
@@ -49,7 +51,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function show(span: CodeSpan) {
+function show(span: CodeSpan, span_?: string[]) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
 	});
@@ -58,6 +60,13 @@ function show(span: CodeSpan) {
 		snapshotHead: "h2",
 		patchsets: [{ number: 1, head: "h2" }],
 	} as unknown as SessionInfo);
+	seedQuestions(client);
+	if (span_) {
+		client.setQueryData(questionsQuery.queryKey, {
+			...defaultQuestions(),
+			lists: { ...defaultQuestions().lists, span: span_ },
+		});
+	}
 	let id = "";
 	act(() => {
 		id = openAgentComposer(span);
@@ -126,5 +135,43 @@ describe("the Ask agent composer's one-tap questions (CAR-203)", () => {
 		const chipEl = chip("Why this change?");
 		expect(fireEvent.mouseDown(chipEl)).toBe(false);
 		expect(box()).toHaveFocus();
+	});
+});
+
+describe("the reviewer's one-tap questions (CAR-204)", () => {
+	it("shows the reviewer's span list, a pen to Settings at its end", () => {
+		show(lineSpan, ["/rereview", "Two\nlines"]);
+		expect(
+			within(screen.getByTestId("agent-quick-questions"))
+				.getAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(["/rereview", "Two lines"]);
+		expect(
+			screen.getByRole("link", { name: "Edit one-tap questions" }),
+		).toHaveAttribute("href", "/settings#one-tap-span");
+	});
+
+	it("a multi-line question goes in with its newlines", async () => {
+		const user = show(lineSpan, ["Two\nlines"]);
+		await user.click(chip("Two lines"));
+		expect(box()).toHaveValue("Two\nlines");
+	});
+
+	it("a skill goes first, the typed text after it; it replaces a call already there", async () => {
+		const user = show(lineSpan, ["/rereview", "/explain"]);
+		await user.type(box(), "also check the tests");
+		await user.click(chip("/rereview"));
+		expect(box()).toHaveValue("/rereview also check the tests");
+		await user.click(chip("/explain"));
+		expect(box()).toHaveValue("/explain also check the tests");
+		expect(posts).toEqual([]);
+	});
+
+	it("an emptied list leaves only the pen", () => {
+		show(lineSpan, []);
+		expect(screen.queryByTestId("agent-quick-question")).toBeNull();
+		expect(
+			screen.getByRole("link", { name: "Edit one-tap questions" }),
+		).toBeInTheDocument();
 	});
 });

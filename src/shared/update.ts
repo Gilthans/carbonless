@@ -24,8 +24,17 @@ export interface UpdateInfo {
 	 * after a restart. Missing from a crb older than CAR-177.
 	 */
 	boot?: string;
-	/** The npm dist-tag followed. */
+	/**
+	 * The npm dist-tag followed (config.json's `updates.channel`, else the
+	 * remembered one, else by version); Global settings switches it.
+	 */
 	channel: "rc" | "latest";
+	/**
+	 * The version the followed channel names when it is older than the
+	 * running one (an RC, after switching to `latest`): never offered, no
+	 * downgrade. Null otherwise, and until a check of this channel said.
+	 */
+	channelOlder: string | null;
 	/** The global install crb updates (null: none it knows, or checks off). */
 	install: "npm" | "pnpm" | null;
 	/** Checks on, but an update is the reviewer's to run (`command`). */
@@ -78,6 +87,11 @@ export interface UpdateFailure {
 /** `POST /api/update`'s body: the version the toast offered. */
 export interface UpdateRequest {
 	version: string;
+}
+
+/** `POST /api/update/channel`'s body: the channel to follow from now on. */
+export interface ChannelRequest {
+	channel: "rc" | "latest";
 }
 
 /** The release page of `version`: its tag on GitHub. */

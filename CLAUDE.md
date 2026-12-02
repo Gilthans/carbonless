@@ -194,7 +194,10 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   reads from GitHub, and writes to it only on the reviewer's explicit action
   (replies, new comments, resolving, editing and deleting your own comments,
   the review verdict: approve, comment, request changes, and Comment
-  dismissing your own standing approval or change request):
+  dismissing your own standing approval or change request, and the
+  review requests a verdict's Next line or Pass to… hand the turn with,
+  and re-requesting your own review after your reply or new comment,
+  which GitHub drops, while you hold the turn by a request):
   `docs/product-rules.md`, "Writing to GitHub".
 - The owner's main instance and branch instances: "Versions and instances" below.
 - Tests never call the real `gh`: `test/fake-gh/gh` serves a scenario
@@ -520,12 +523,19 @@ branch (PRs only), and never create or move a `v*` tag.
   `Release note` line in the PR's description). After a batch of merges,
   `pnpm release notes check`. Promote collects the RC's notes from Linear
   itself and refuses while one is missing; no "notes: X.Y.Z" PR is needed
-  (`docs/releasing.md`, "Release notes").
+  (`docs/releasing.md`, "Release notes"). A PR that changes `extension/`
+  (beyond its tests) also needs the Chrome extension's line, `Release note
+  (extension, new|improved|fixed): <text>` or `Release note (extension):
+  none (<why>)` (`pnpm release note CAR-N --extension …`; one that changes
+  only `extension/` needs no crb line; `docs/releasing.md`, "Extension
+  releases").
 - On the owner's word only: `pnpm release promote` (starts the promote run,
   which checks, packs and stages; nothing goes live; `--hotfix X.Y.Z` for a
   hotfix), `pnpm release hotfix` (creates a `hotfix/*` branch at the newest
-  release tag) and `pnpm release next` (pushes a `next/*` branch, opens its
-  PR) on Gilthans/carbonless.
+  release tag), `pnpm release next` (pushes a `next/*` branch, opens its
+  PR) and `pnpm release extension` (pushes an `extension/*` branch, opens
+  its PR; its merge uploads the Chrome extension to the store) on
+  Gilthans/carbonless.
   `pnpm release status` only reads. `pnpm release publish` (approving a
   staged release, or the first publish) is the owner's alone (their npm
   OTP): agents never run it, never run `npm stage approve`, and never ask

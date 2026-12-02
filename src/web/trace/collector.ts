@@ -103,13 +103,14 @@ export function routeOf(path: string): { route: string; review?: string } {
 
 /**
  * An API request's address as a route template: the review's id, Home's
- * owner/repo, numbers and ids replaced; no query but a threads `stage`.
+ * and the attention set's owner/repo, numbers and ids replaced; no query but a threads `stage`.
  */
 export function apiRoute(url: string): { api: string; stage?: string } {
 	const [path = "", query = ""] = url.split("?");
 	const api = path
 		.replace(/^\/api\/r\/[^/]+/, "/api/r/:id")
 		.replace(/^\/api\/home\/(repos|prs)\/[^/]+\/[^/]+/, "/api/home/$1/:repo")
+		.replace(/^\/api\/attention\/[^/]+\/[^/]+/, "/api/attention/:repo")
 		.split("/")
 		.map((s) =>
 			s === "" || s.startsWith(":") || /^[a-z][a-z_-]{0,30}$/.test(s)

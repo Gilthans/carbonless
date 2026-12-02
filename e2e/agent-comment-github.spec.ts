@@ -16,6 +16,7 @@ import {
 	expectNoPageOverflow,
 	fileSection,
 	marksReady,
+	marksStored,
 	openFiles,
 } from "./files-ui";
 
@@ -465,6 +466,8 @@ test("Comment on a conversation asked on PS1, the PR's new head on screen: the p
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
+	// PS1 stored before the push and the reload read it.
+	await marksStored(page);
 	// Pushed: two lines on top, the asked line is 5 on the new head.
 	const lines = (top: string[]) =>
 		`${[
@@ -556,6 +559,8 @@ test("Comment on a conversation asked in the since view on a line only PS1 had: 
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
+	// PS1 stored before the push and the reload read it.
+	await marksStored(page);
 	// PS2 rewrites PS1's line 3: that line is in neither the base nor the head.
 	const head = p.moveHead({
 		message: "total adds v3",

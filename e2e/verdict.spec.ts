@@ -291,6 +291,51 @@ test("approve with no message: You approved, and the Overview's reviewer list sh
 	).toBeVisible();
 });
 
+test("each verdict choice shows its calavera in the choice's colour, hidden from assistive tech; You approved shows the smiling one", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await setup(pr);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	const card = tabCard(page);
+	for (const [name, kind] of [
+		["Approve", "smile"],
+		["Comment", "talk"],
+		["Request changes", "stern"],
+	] as const) {
+		// The accessible name is the word alone, as before.
+		const button = verdictButton(card, name);
+		await expect(button).toBeVisible();
+		const skull = button.locator("svg");
+		await expect(skull).toHaveCount(1);
+		await expect(skull).toHaveAttribute("data-skull", kind);
+		await expect(skull).toHaveAttribute("aria-hidden", "true");
+		await expect(skull).toBeVisible();
+		// Painted in the choice's meaning colour: the outline's stroke and an
+		// eye's fill are the button's own text colour (not just an inherited
+		// `color` that a raw fill would ignore).
+		const [text, outline, eye] = await button.evaluate((b) => [
+			getComputedStyle(b).color,
+			getComputedStyle(b.querySelector("svg > path") as Element).stroke,
+			getComputedStyle(b.querySelector('svg circle[cx="8.8"]') as Element).fill,
+		]);
+		expect(outline).toBe(text);
+		expect(eye).toBe(text);
+		// In the 16px slot the octicon had.
+		const box = await skull.boundingBox();
+		expect(Math.round(box?.width ?? 0)).toBe(16);
+	}
+	await verdictButton(card, "Approve").click();
+	const yours = card.getByTestId("your-verdict");
+	await expect(yours).toContainText("You approved");
+	await expect(yours.locator('svg[data-skull="smile"]')).toHaveAttribute(
+		"aria-hidden",
+		"true",
+	);
+});
+
 test("comment with a message; request changes with the box off opens and focuses it first", async ({
 	page,
 	pr,
@@ -319,7 +364,18 @@ test("comment with a message; request changes with the box off opens and focuses
 	).toBeChecked();
 	expect(submitted(p)).toHaveLength(1);
 	await page.keyboard.type("Please add tests");
-	// By keyboard: the message, then the buttons.
+	// By keyboard: the message, the Next line (its sign, its chips, Add
+	// last), then the buttons.
+	const line = card.getByRole("group", { name: "Next" });
+	const add = line.getByRole("button", { name: "Add someone" });
+	await expect(add).toBeVisible();
+	await page.keyboard.press("Tab");
+	await expect(line.getByRole("img", { name: "Next" })).toBeFocused();
+	const stops = await line.evaluate(
+		(el) => el.querySelectorAll("button, [tabindex='0']").length,
+	);
+	for (let i = 1; i < stops; i++) await page.keyboard.press("Tab");
+	await expect(add).toBeFocused();
 	await page.keyboard.press("Tab");
 	await expect(verdictButton(card, "Approve")).toBeFocused();
 	await page.keyboard.press("Tab");

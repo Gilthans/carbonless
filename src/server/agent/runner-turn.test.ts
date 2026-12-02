@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfig, AgentStop } from "../../shared/agent.js";
 import { AcpAgent } from "./acp.js";
+import { createCheckout } from "./checkout.js";
 import type { ReviewClaim } from "./claim.js";
 import { JoinBroker } from "./join.js";
 import {
@@ -343,5 +344,56 @@ describe("a turn's limit and the wake-up", () => {
 				}),
 			),
 		);
+	});
+});
+
+describe("Detach while a close is under way (CAR-359)", () => {
+	it("an overran turn's close still running: Detach removes the checkout only once that close is done", async () => {
+		const events: string[] = [];
+		vi.mocked(createCheckout).mockImplementationOnce(
+			async () =>
+				({
+					dir: "/nowhere",
+					tree: "/nowhere/tree",
+					remove: async () => {
+						events.push("remove");
+					},
+					moveTo: async () => null,
+				}) as unknown as Awaited<ReturnType<typeof createCheckout>>,
+		);
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const agent = fakeAgent(false);
+		// Its turn ends at once (the connection closed), the close goes on:
+		// the kill, and so its Windows sweep, may still be to come.
+		const ends = agent.close;
+		agent.close = vi.fn(async () => {
+			await ends();
+			await held;
+			events.push("closed");
+		});
+		start(agent);
+		await vi.waitFor(async () => {
+			await flush();
+			expect(agent.prompts).toBe(1);
+		});
+		// It ignores the cancel: the grace runs out and its close starts
+		// (not awaited by anything Detach waits for).
+		await vi.advanceTimersByTimeAsync(TURN_MS);
+		await vi.advanceTimersByTimeAsync(CANCEL_GRACE_MS);
+		await vi.waitFor(() => expect(agent.close).toHaveBeenCalledTimes(1));
+		let detached = false;
+		const detaching = runner.detach().then(() => {
+			detached = true;
+		});
+		// Everything else Detach waits for is in memory and done.
+		for (let i = 0; i < 10; i++) await flush();
+		expect(events).toEqual([]);
+		expect(detached).toBe(false);
+		release();
+		await detaching;
+		expect(events.slice(0, 2)).toEqual(["closed", "remove"]);
 	});
 });

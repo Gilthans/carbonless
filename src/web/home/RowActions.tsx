@@ -2,51 +2,55 @@ import {
 	BellIcon,
 	CalendarIcon,
 	ClockIcon,
-	HourglassIcon,
 	KebabHorizontalIcon,
 	NoteIcon,
+	PeopleIcon,
 	ZapIcon,
 } from "@primer/octicons-react";
-import {
-	keepPreviousData,
-	useMutation,
-	useQuery,
-	useQueryClient,
-} from "@tanstack/react-query";
-import {
-	type FormEvent,
-	type ReactNode,
-	type RefObject,
-	useEffect,
-	useId,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
-import type { AnnotationOp, HomeRow, Person } from "../../shared/home";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type PrAttention, sameLogin } from "../../shared/attention";
+import type { AnnotationOp, HomeRow } from "../../shared/home";
+import { PassTo } from "../attention/PassTo";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
 import { useMedia } from "../useMedia";
-import { peopleQuery, postAnnotation, repoKey, setRow } from "./homeApi";
-import { Avatar } from "./PrRow";
-import {
-	DEBOUNCE_MS,
-	SuggestionList,
-	stillComing,
-	useDebounced,
-	useSuggestionKeys,
-} from "./Suggestions";
+import { postAnnotation, repoKey, setRow } from "./homeApi";
 import { minPick, pickedDate, snoozePresets } from "./snooze";
 
 const repoOf = (row: HomeRow) => `${row.owner}/${row.repo}`;
 
-type Panel = "snooze" | "wait" | "note";
+type Panel = "snooze" | "note" | "pass";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
+	{ id: "pass", label: "Pass to…", icon: <PeopleIcon aria-hidden /> },
 	{ id: "snooze", label: "Snooze", icon: <ClockIcon aria-hidden /> },
-	{ id: "wait", label: "Waiting on", icon: <HourglassIcon aria-hidden /> },
 	{ id: "note", label: "Note", icon: <NoteIcon aria-hidden /> },
 ];
+
+/**
+ * A row after Pass to… answered: its new set, and its section as the set
+ * puts it (Your turn while the viewer holds it, else its role's), until
+ * the repo's next read says.
+ */
+function passedRow(
+	row: HomeRow,
+	attention: PrAttention,
+	viewer: string,
+): HomeRow {
+	const holds = attention.holders.some(
+		(h) => !h.team && sameLogin(h.login, viewer),
+	);
+	const section =
+		row.state === "OPEN" && holds
+			? "turn"
+			: row.section === "turn"
+				? sameLogin(row.author.login, viewer)
+					? "mine"
+					: "reviewing"
+				: row.section;
+	return { ...row, attention, section };
+}
 
 const itemClass =
 	"flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
@@ -146,240 +150,6 @@ function SnoozePanel(props: { onPick: (op: AnnotationOp) => void }) {
 	);
 }
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-function WaitPanel(props: {
-	row: HomeRow;
-	viewer: string;
-	onPick: (op: AnnotationOp) => void;
-}) {
-	const { row, viewer } = props;
-	const [who, setWho] = useState("");
-	// The author, the reviewers, then whoever else the turn names: once each.
-	const people: { person: Person; role: string }[] = [];
-	const add = (login: string, role: string) => {
-		if (same(login, viewer)) return;
-		// A team (org/slug) never acts itself: a wait on it could never end.
-		if (login.includes("/")) return;
-		if (people.some((p) => same(p.person.login, login))) return;
-		const person = same(login, row.author.login)
-			? row.author
-			: (row.people[login] ?? { login, avatarUrl: "" });
-		people.push({ person, role });
-	};
-	add(row.author.login, "author");
-	for (const login of row.reviewers ?? []) add(login, "reviewer");
-	if (row.turn.kind === "people") {
-		for (const login of row.turn.logins) add(login, "");
-	}
-	const current = row.annotations.waiting?.who;
-	const pressed = (login: string) => !!current && same(current, login);
-	const pick = (login: string) => props.onPick({ op: "wait", who: login });
-	const submit = (e: FormEvent) => {
-		e.preventDefault();
-		const login = who.trim().replace(/^@/, "");
-		if (login) pick(login);
-	};
-	return (
-		<div className="space-y-0.5">
-			{viewer && (
-				<button
-					type="button"
-					aria-pressed={pressed(viewer)}
-					className={`${itemClass} aria-pressed:bg-pressed`}
-					// "Me" is the viewer's own login: never hides, the turn says you.
-					onClick={() => props.onPick({ op: "wait", who: viewer })}
-				>
-					Me
-				</button>
-			)}
-			{people.map(({ person, role }) => (
-				<button
-					key={person.login}
-					type="button"
-					aria-pressed={pressed(person.login)}
-					className={`${itemClass} aria-pressed:bg-pressed`}
-					onClick={() => props.onPick({ op: "wait", who: person.login })}
-				>
-					<Avatar person={person} size={20} />
-					{person.login}
-					{role && <span className="ml-auto text-xs text-muted">{role}</span>}
-				</button>
-			))}
-			<form onSubmit={submit} className="px-1 py-0.5">
-				<PersonInput value={who} onChange={setWho} onPick={pick} />
-			</form>
-			{current && (
-				<div className="flex justify-end px-1 pt-1">
-					<button
-						type="button"
-						// Ends the wait (and a snooze, which a shown row doesn't have).
-						onClick={() => props.onPick({ op: "wake" })}
-						className={`${smallButton} border border-edge text-ink-soft hover:bg-pressed`}
-					>
-						Clear
-					</button>
-				</div>
-			)}
-		</div>
-	);
-}
-
-/**
- * "Someone else…": a login, with people suggested as you type (owner,
- * 2026-10-31: "autocomplete on github users, with users from my orgs or
- * interacting with my repos appearing first"): the viewer's orgs' members
- * and their repos' people, then GitHub's user search (the server asks it
- * from 2 characters). Arrows pick one, Enter or a click takes it; Enter
- * with none picked takes what was typed. Teams are never offered.
- */
-function PersonInput(props: {
-	value: string;
-	onChange: (value: string) => void;
-	onPick: (login: string) => void;
-}) {
-	const [open, setOpen] = useState(false);
-	const input = useRef<HTMLInputElement>(null);
-	const listId = useId();
-	const optionId = useId();
-	const q = props.value.trim().replace(/^@/, "");
-	const debounced = useDebounced(q, DEBOUNCE_MS);
-	const people = useQuery({
-		...peopleQuery(debounced),
-		enabled: debounced !== "",
-		placeholderData: keepPreviousData,
-	});
-	const data = q === "" ? undefined : people.data;
-	const usable = (list: Person[] | undefined) =>
-		(list ?? []).filter((p) => !p.login.includes("/"));
-	const close = usable(data?.close);
-	const others = usable(data?.others);
-	const options = [...close, ...others];
-	const loading = !!data?.pending || stillComing(q, debounced, people);
-	const none = !loading && !!data && options.length === 0 && !data.error;
-	const listOpen = open && q !== "" && (options.length > 0 || loading || none);
-	const keys = useSuggestionKeys({
-		count: options.length,
-		listOpen,
-		// What was typed comes first: a suggestion only once picked.
-		autoSelect: false,
-		onOpen: () => setOpen(true),
-		onClose: () => setOpen(false),
-	});
-	// The list floats over the panel, never moving what a press is on its
-	// way to (a click lands where its press began). With a mouse the panel
-	// is a popover: the list goes under the input, or above it. On touch
-	// it's a full bottom sheet that scrolls: always under the input, so
-	// nothing ends up above the sheet's top where no scroll reaches.
-	const floating = useMedia("(hover: hover)");
-	const place = useListPlace(input, listOpen && floating);
-	return (
-		<div className="relative">
-			<input
-				ref={input}
-				role="combobox"
-				aria-label="Someone else"
-				aria-autocomplete="list"
-				aria-expanded={listOpen}
-				aria-controls={listId}
-				aria-activedescendant={
-					listOpen && keys.current >= 0
-						? `${optionId}-${keys.current}`
-						: undefined
-				}
-				placeholder="Someone else…"
-				value={props.value}
-				onChange={(e) => {
-					props.onChange(e.target.value);
-					setOpen(true);
-					keys.reset();
-				}}
-				onFocus={() => setOpen(true)}
-				onBlur={() => setOpen(false)}
-				onKeyDown={(e) => {
-					if (keys.onKeyDown(e)) return;
-					const picked = listOpen ? options[keys.current] : undefined;
-					if (e.key === "Enter" && picked) {
-						e.preventDefault();
-						props.onPick(picked.login);
-					}
-				}}
-				autoComplete="off"
-				spellCheck={false}
-				className={fieldClass}
-			/>
-			{listOpen && (
-				<SuggestionList
-					listId={listId}
-					optionId={optionId}
-					groups={[
-						{ label: "People", options: close, loading },
-						...(others.length > 0
-							? [{ label: "GitHub", options: others }]
-							: []),
-					]}
-					current={keys.current}
-					onChoose={(p) => props.onPick(p.login)}
-					onHover={keys.setActive}
-					error={data?.error}
-					empty="No matches"
-					// With a mouse under the input, or above it when the window
-					// has no room below; never past the window.
-					className={
-						floating
-							? `absolute inset-x-0 z-50 ${place.up ? "bottom-full mb-1" : "top-full mt-1"}`
-							: "absolute inset-x-0 top-full z-50 mt-1 max-h-60"
-					}
-					style={floating ? { maxHeight: place.max } : undefined}
-					render={(p) => (
-						<>
-							<Avatar person={p} size={20} />
-							<span className="min-w-0 flex-1 truncate">{p.login}</span>
-						</>
-					)}
-				/>
-			)}
-		</div>
-	);
-}
-
-/** Room below the list's input needed before it opens above it instead. */
-const LIST_MIN = 160;
-const LIST_MAX = 240;
-const LIST_MARGIN = 8;
-
-/**
- * Where an input's suggestion list fits in the window: under it, or above
- * it when there's more room there and too little below; its height capped
- * to the room, so it never runs past the window (it scrolls).
- */
-function useListPlace(
-	input: RefObject<HTMLElement | null>,
-	open: boolean,
-): { up: boolean; max: number } {
-	const [place, setPlace] = useState({ up: false, max: LIST_MAX });
-	useLayoutEffect(() => {
-		if (!open) return;
-		const measure = () => {
-			const r = input.current?.getBoundingClientRect();
-			if (!r) return;
-			const below = window.innerHeight - r.bottom - LIST_MARGIN;
-			const above = r.top - LIST_MARGIN;
-			const up = below < LIST_MIN && above > below;
-			const max = Math.max(0, Math.min(LIST_MAX, (up ? above : below) - 4));
-			setPlace((p) => (p.up === up && p.max === max ? p : { up, max }));
-		};
-		measure();
-		window.addEventListener("resize", measure);
-		window.addEventListener("scroll", measure, true);
-		return () => {
-			window.removeEventListener("resize", measure);
-			window.removeEventListener("scroll", measure, true);
-		};
-	}, [open, input]);
-	return place;
-}
-
 function NotePanel(props: {
 	note: string;
 	onPick: (op: AnnotationOp) => void;
@@ -423,9 +193,9 @@ function NotePanel(props: {
 }
 
 /**
- * A row's snooze, waiting on and note. With a mouse: three buttons that
- * show on hover or focus, each opening a popover. On touch: a 40px "⋯"
- * that opens the same three in a bottom sheet (no hover, no long-press).
+ * A row's snooze and note. With a mouse: buttons that show on hover or
+ * focus, each opening a popover. On touch: a 40px "⋯" that opens the same
+ * in a bottom sheet (no hover, no long-press).
  * Each posts its op and puts the server's row in the cache.
  */
 export function RowActions(props: {
@@ -455,7 +225,14 @@ export function RowActions(props: {
 		},
 	});
 	const pick = (op: AnnotationOp) => save.mutate(op);
-	// A hidden row's Wake up: ends the snooze or the wait at once.
+	// Pass to… (CAR-47): open PRs only; its answer moves the row at once.
+	const panels = PANELS.filter((p) => p.id !== "pass" || row.state === "OPEN");
+	const passed = (attention: PrAttention) => {
+		void client.cancelQueries({ queryKey: repoKey(repoOf(row)) });
+		setRow(client, passedRow(row, attention, props.viewer));
+		void client.invalidateQueries({ queryKey: repoKey(repoOf(row)) });
+	};
+	// A hidden row's Wake up: ends the snooze at once.
 	const hidden = row.hidden !== null;
 	const wake = () => save.mutate({ op: "wake" });
 	// A popover closes on Escape and on a press or focus elsewhere.
@@ -484,8 +261,20 @@ export function RowActions(props: {
 	const body = (p: Panel) =>
 		p === "snooze" ? (
 			<SnoozePanel onPick={pick} />
-		) : p === "wait" ? (
-			<WaitPanel row={row} viewer={props.viewer} onPick={pick} />
+		) : p === "pass" ? (
+			<PassTo
+				owner={row.owner}
+				repo={row.repo}
+				number={row.number}
+				attention={row.attention}
+				people={row.people}
+				viewer={props.viewer}
+				onAnswer={passed}
+				onDone={() => {
+					setPanel(null);
+					setSheet(false);
+				}}
+			/>
 		) : (
 			<NotePanel note={row.annotations.note ?? ""} onPick={pick} />
 		);
@@ -508,8 +297,8 @@ export function RowActions(props: {
 				</button>
 				<Sheet
 					open={sheet}
-					// Its top stays put while the suggestions open and close.
-					full={panel === "wait"}
+					// The people picker needs the room (Waiting on's sheet did).
+					full={panel === "pass"}
 					title={`#${row.number}`}
 					onClose={() => setSheet(false)}
 				>
@@ -528,7 +317,7 @@ export function RowActions(props: {
 									Wake up
 								</button>
 							)}
-							{PANELS.map((p) => (
+							{panels.map((p) => (
 								<button
 									key={p.id}
 									type="button"
@@ -569,7 +358,7 @@ export function RowActions(props: {
 					<BellIcon aria-hidden />
 				</BarButton>
 			)}
-			{PANELS.map((p) => (
+			{panels.map((p) => (
 				<BarButton
 					key={p.id}
 					label={p.label}
@@ -638,7 +427,7 @@ function BarButton(props: {
 	);
 }
 
-function Popover(props: { label: string; children: ReactNode }) {
+export function Popover(props: { label: string; children: ReactNode }) {
 	const id = useId();
 	return (
 		<div
@@ -661,7 +450,7 @@ function Popover(props: { label: string; children: ReactNode }) {
  * A bottom sheet (modal dialog): Close, Escape or the backdrop close it.
  * As tall as what it holds, or `full`: 85% of the window whatever it holds.
  */
-function Sheet(props: {
+export function Sheet(props: {
 	open: boolean;
 	full?: boolean;
 	title: string;

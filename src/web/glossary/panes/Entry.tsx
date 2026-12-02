@@ -1,6 +1,8 @@
 import { CheckIcon } from "@primer/octicons-react";
+import { DRAWER_PUSH } from "../../DrawerShell";
+import { useMedia } from "../../useMedia";
 import { useGlossary } from "../api";
-import { goGlossary } from "../drawerStore";
+import { closeGlossary, goGlossary } from "../drawerStore";
 import { GlossaryText } from "../GlossaryText";
 import { useGlossaryIndex } from "../useGlossaryIndex";
 import { ReadFailed, SkeletonRows } from "./parts";
@@ -13,6 +15,7 @@ import { ReadFailed, SkeletonRows } from "./parts";
 export function EntryPane(props: { id: string; already?: boolean }) {
 	const { entries, isPending, isError } = useGlossary();
 	const index = useGlossaryIndex();
+	const beside = useMedia(DRAWER_PUSH);
 	if (isPending) return <SkeletonRows label="Loading the glossary" rows={1} />;
 	if (isError || !entries) return <ReadFailed />;
 	const entry = entries.find((e) => e.id === props.id);
@@ -54,14 +57,19 @@ export function EntryPane(props: { id: string; already?: boolean }) {
 					))}
 				</ul>
 			)}
-			<p data-testid="glossary-definition" className="text-sm text-ink-soft">
+			<div data-testid="glossary-definition" className="text-sm text-ink-soft">
 				<GlossaryText
 					text={entry.definition}
 					index={index}
 					self={entry.id}
 					onLink={(id) => goGlossary({ kind: "entry", id })}
+					// A panel over the page (a phone, a narrow desktop) gives way to
+					// the file; one beside it (DRAWER_PUSH) stays.
+					onFile={() => {
+						if (!beside) closeGlossary();
+					}}
 				/>
-			</p>
+			</div>
 		</div>
 	);
 }

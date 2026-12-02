@@ -251,7 +251,7 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 			className={`fixed z-50 border border-edge bg-raised font-sans text-sm text-ink-soft shadow-float ${
 				phone
 					? "inset-x-0 bottom-0 max-h-[60vh] overflow-y-auto rounded-t-xl pb-[env(safe-area-inset-bottom)]"
-					: "w-80 max-w-[calc(100vw-16px)] rounded-lg"
+					: "max-h-[min(70vh,32rem)] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg"
 			}`}
 		>
 			{phone && (
@@ -326,14 +326,17 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 					</p>
 				)}
 				{entry.definition && (
-					<p data-testid="glossary-card-definition">
+					<div data-testid="glossary-card-definition">
 						<GlossaryText
 							text={entry.definition}
 							index={index}
 							self={entry.id}
 							onLink={(next) => setStack((s) => [...s, next])}
+							// The file opens where the card would cover it (beside its
+							// term, or the phone's sheet): the card goes.
+							onFile={closeGlossaryCard}
 						/>
-					</p>
+					</div>
 				)}
 				{stack.length > 1 && (
 					<button

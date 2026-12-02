@@ -18,3 +18,9 @@ CLAUDE.local.md
 # Mutation testing (pnpm mutation)
 .stryker-tmp/
 reports/mutation/
+
+# The Chrome extension's builds and store zip; its signing key never enters git
+extension/dist/
+extension/dist-*/
+extension/*.zip
+*.pem

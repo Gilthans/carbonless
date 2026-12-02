@@ -15,7 +15,6 @@ import { Marked, type Token, type Tokens, type TokensList } from "marked";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { HunkLine } from "../../shared/diffHunk";
-import { reviewQuery, sessionQuery } from "../api";
 import { languageFor } from "../files/highlight";
 import { type FilesSearch, parseFilesSearch } from "../files/landing";
 import { GithubHtml } from "../GithubHtml";
@@ -25,6 +24,7 @@ import { agentThreadsQuery } from "./api";
 import { Citation } from "./Citation";
 import { codeLinkSearch, linkCodeRefs } from "./codeLinks";
 import { linkCitations } from "./conversationLinks";
+import { useCodeLinkRouter } from "./useCodeLinkRouter";
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
@@ -105,35 +105,19 @@ function useCodeLinks(
 	text: string,
 	head: string | undefined,
 ) {
-	const router = useRouter({ warn: false });
-	const review = useQuery({ ...reviewQuery(), enabled: false }).data;
-	const session = useQuery({ ...sessionQuery, enabled: false }).data;
-	const files = useMemo(
-		() => new Set(review?.files.map((f) => f.path) ?? []),
-		[review],
-	);
-	const patchsets = session?.patchsets;
+	const { router, id, files, patchsets, href, go } = useCodeLinkRouter();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `text` is what re-renders the prose.
 	useLayoutEffect(() => {
 		const el = root.current;
-		if (!el || !router || files.size === 0) return;
-		// The review the page shows (`/r/$id`); none outside a review.
-		const id = router.state.matches
-			.map((m) => (m.params as { id?: string }).id)
-			.find((x) => x);
-		if (!id) return;
+		if (!el || !router || !id || files.size === 0) return;
 		for (const prose of el.querySelectorAll<HTMLElement>(".markdown-body")) {
 			linkCodeRefs(prose, (ref) => {
-				const search = codeLinkSearch(ref, head, files, patchsets ?? []);
+				const search = codeLinkSearch(ref, head, files, patchsets);
 				if (!search) return null;
 				const link = el.ownerDocument.createElement("a");
 				link.dataset.testid = "agent-code-link";
 				link.className = LINK_CLASS;
-				link.href = router.buildLocation({
-					to: "/r/$id/files",
-					params: { id },
-					search,
-				} as never).href;
+				link.href = href(search);
 				// The target travels on the link itself, so a run that re-renders
 				// (new files, patch sets) never leaves a link the click can't read.
 				link.dataset.search = JSON.stringify(search);
@@ -155,15 +139,11 @@ function useCodeLinks(
 			const search: FilesSearch = parseFilesSearch(
 				raw as Record<string, unknown>,
 			);
-			void router.navigate({
-				to: "/r/$id/files",
-				params: { id },
-				search,
-			} as never);
+			go(search);
 		};
 		el.addEventListener("click", onClick);
 		return () => el.removeEventListener("click", onClick);
-	}, [root, router, files, patchsets, head, text]);
+	}, [root, router, id, files, patchsets, head, href, go, text]);
 }
 
 /**

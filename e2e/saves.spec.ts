@@ -247,9 +247,18 @@ test("a change refused for good doesn't hold up the next ones", async ({
 	await fileAction(fileSection(page, "src/a.ts"), "Mark remaining reviewed");
 	const alert = page.getByRole("alert").filter({ hasText: "Unknown cluster" });
 	await expect(alert).toContainText("Reviewed · src/a.ts");
+	// Its stored answer, before the reload: a reload overtakes a write on
+	// its way (CAR-363; marksStored once CAR-361's #308 lands).
+	const bStored = page.waitForResponse(
+		(r) =>
+			r.url().endsWith("/review/states") &&
+			r.request().method() === "POST" &&
+			r.ok(),
+	);
 	await fileAction(fileSection(page, "src/b.ts"), "Mark remaining reviewed");
 	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
 	// b is stored: only a is left unsaved.
+	await bStored;
 	await expect(alert).toContainText("Reviewed · src/a.ts");
 	await expect(page.getByTestId("save-delayed")).toHaveCount(0);
 	await page.unroute("**/api/r/*/review/states");

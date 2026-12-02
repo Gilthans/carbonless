@@ -41,6 +41,8 @@ import { useSendView } from "./threadAgent";
 export interface CommentScope {
 	headSure: boolean;
 	inDiff: (span: CodeSpan) => boolean | undefined;
+	/** The span is in a gone file (GoneFile, CAR-256): its reason. */
+	gone?: (span: CodeSpan) => boolean;
 	/**
 	 * The since view: an end of the span is a line it shows that GitHub's
 	 * diff hasn't (spanOffGithub, CAR-293); absent elsewhere.
@@ -150,6 +152,8 @@ export interface AgentCommentContext {
 	headUnsure?: boolean;
 	/** Both ends of the span are lines of GitHub's diff (undefined: unknown). */
 	inDiff?: boolean;
+	/** The span is in a gone file (GoneFile, CAR-256). */
+	gone?: boolean;
 	/** An end of the span is a since-view line GitHub's diff hasn't (CAR-293). */
 	sameAsBase?: boolean;
 	/**
@@ -278,6 +282,7 @@ export function agentCommentAvailable(
 		readOnly: onScreen ? ctx.readOnly : ctx.version === "read-only",
 		headUnsure: onScreen ? ctx.headUnsure : false,
 		inDiff: onScreen ? ctx.inDiff : undefined,
+		gone: onScreen ? ctx.gone : undefined,
 		sameAsBase: onScreen ? ctx.sameAsBase : undefined,
 	});
 	if (rule !== true) return rule;
@@ -360,6 +365,7 @@ export function useAgentComment(
 				readOnly,
 				headUnsure: !scope.headSure,
 				inDiff: scope.inDiff(span),
+				gone: scope.gone?.(span),
 				sameAsBase: scope.sameAsBase?.(span),
 				// Nowhere to go to another version: none takes the comment.
 				version:
