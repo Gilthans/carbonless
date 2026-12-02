@@ -1093,7 +1093,7 @@ describe("the since view's pieces of a Markdown file, cut at its blocks (CAR-167
 					}
 				},
 			),
-			{ numRuns: 300 },
+			{ numRuns: 500 },
 		);
 	});
 });
@@ -1399,6 +1399,42 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 		expect(one[0]).toBe(hunks[0]);
 	});
 
+	it("a two-pair edit split between its pairs is two pieces, one per layout cluster, each side in order", () => {
+		// Git's order: both removals, then both additions. The page's order
+		// pairs them (-5 +5 -6 +6): the split puts each pair in its own cluster.
+		const lines = [
+			line("context", 4),
+			line("del", 5, "k"),
+			line("del", 6, "k"),
+			line("add", 5, "k"),
+			line("add", 6, "k"),
+			line("context", 7),
+		];
+		const pairOf = (l: DiffLine) =>
+			l.kind === "context"
+				? undefined
+				: (l.kind === "del" ? l.oldNo : l.newNo) === 5
+					? "o5"
+					: "o6";
+		const cut = cutRunsAtLayout([{ newStart: 4, lines }], pairOf);
+		const pieces = sincePieces(cut, [], () => ({}), undefined, pairOf);
+		expect(
+			pieces.map((p) => ({ layout: p.layout, old: p.old, new: p.new })),
+		).toEqual([
+			{ layout: "o5", old: [[5, 6]], new: [[5, 6]] },
+			{ layout: "o6", old: [[6, 7]], new: [[6, 7]] },
+		]);
+		// Each piece's own rows: its removal, then its addition.
+		expect(cut[0]?.lines.map((l) => `${l.kind}${l.oldNo ?? l.newNo}`)).toEqual([
+			"context4",
+			"del5",
+			"add5",
+			"del6",
+			"add6",
+			"context7",
+		]);
+	});
+
 	it("a line the layout doesn't name stays with its run's stretch, never a piece of its own", () => {
 		const lines = [
 			line("del", 1, "k"),
@@ -1440,11 +1476,71 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 		).toEqual([undefined, undefined]);
 	});
 
+	it("a layout over the page's order (pairs interleaved, any cuts): each layout cluster one piece of a run, each side in order", () => {
+		fc.assert(
+			fc.property(
+				// A run's page order: its removals and additions interleaved.
+				fc.array(fc.boolean(), { minLength: 2, maxLength: 16 }),
+				// Where the layout cuts that order, and which lines it doesn't name.
+				fc.array(fc.boolean(), { minLength: 16, maxLength: 16 }),
+				fc.array(fc.boolean(), { minLength: 16, maxLength: 16 }),
+				(page, cuts, unnamed) => {
+					const dels = page.filter((d) => d).length;
+					let d = 0;
+					let a = 0;
+					let segment = 0;
+					const idOf = new Map<string, string | undefined>();
+					page.forEach((isDel, i) => {
+						if (i > 0 && cuts[i]) segment++;
+						const text = isDel ? `del ${10 + d++}` : `add ${10 + a++}`;
+						idOf.set(text, unnamed[i] ? undefined : `s${segment}`);
+					});
+					// Git's order: the removals, then the additions.
+					const lines = [
+						line("context", 9),
+						...Array.from({ length: dels }, (_, k) => line("del", 10 + k, "k")),
+						...Array.from({ length: a }, (_, k) => line("add", 10 + k, "k")),
+					];
+					const layoutOf = (l: DiffLine) => idOf.get(l.text);
+					const cut = cutRunsAtLayout([{ newStart: 9, lines }], layoutOf);
+					const pieces = sincePieces(cut, [], () => ({}), undefined, layoutOf);
+					const named = new Set(
+						[...idOf.values()].filter((id) => id !== undefined),
+					);
+					if (named.size === 0) {
+						expect(pieces).toHaveLength(1);
+						return;
+					}
+					// One piece per layout cluster the run touches.
+					expect(pieces.map((p) => p.layout).sort()).toEqual([...named].sort());
+					for (const p of pieces) {
+						const run = lineRuns(cut[0]?.lines.slice(p.line) ?? [])[0];
+						for (const l of run?.lines ?? []) {
+							const id = layoutOf(l);
+							if (id !== undefined) expect(id).toBe(p.layout);
+						}
+					}
+					// Each side keeps its order.
+					for (const kind of ["del", "add"] as const) {
+						const nos = (cut[0]?.lines ?? [])
+							.filter((l) => l.kind === kind)
+							.map((l) => (kind === "del" ? l.oldNo : l.newNo) as number);
+						expect(nos).toEqual([...nos].sort((x, y) => x - y));
+					}
+				},
+			),
+			{ numRuns: 500 },
+		);
+	});
+
 	it("every changed line in exactly one piece with any layoutOf", () => {
 		const LINE = fc.record({
 			kind: fc.constantFrom("add", "del", "context"),
-			key: fc.constantFrom("a", "b", undefined),
+			// Mostly one key and no earlier tag: long runs, where ids alternate.
+			key: fc.constantFrom("a", "a", "a", "b", undefined),
 			id: fc.constantFrom("x", "y", "z", undefined),
+			// A tag a cut made before (the block cut, or another layout cut).
+			tag: fc.constantFrom(undefined, undefined, undefined, undefined, 0, 3),
 		});
 		fc.assert(
 			fc.property(
@@ -1453,20 +1549,25 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 					maxLength: 3,
 				}),
 				fc.boolean(),
-				(shape, ws) => {
+				fc.func(fc.boolean()),
+				(shape, ws, marked) => {
 					let no = 1;
-					const ids = new Map<DiffLine, string | undefined>();
 					const hunks = shape.map((ls) => {
 						const newStart = no;
-						const lines = ls.map(({ kind, key, id }) => {
+						const lines = ls.map(({ kind, key, tag }) => {
 							const l = line(kind, no++, key);
-							ids.set(l, id);
-							return l;
+							return tag === undefined || kind === "context"
+								? l
+								: { ...l, layoutPiece: tag };
 						});
 						return { newStart, lines };
 					});
 					// Any answer at all, by the line's text (the cut copies lines).
-					const byText = new Map([...ids].map(([l, id]) => [l.text, id]));
+					const byText = new Map(
+						shape.flatMap((ls, h) =>
+							ls.map((x, i) => [hunks[h]?.lines[i]?.text, x.id] as const),
+						),
+					);
 					const layoutOf = (l: DiffLine) => byText.get(l.text);
 					const cut = cutRunsAtLayout(hunks, layoutOf);
 					const all = new Set(
@@ -1476,30 +1577,55 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 						cut,
 						[],
 						() => ({}),
-						ws ? { lines: all, marked: () => true } : undefined,
+						ws
+							? {
+									lines: new Set([...all].filter((l) => marked(l.text))),
+									marked: () => true,
+								}
+							: undefined,
 						layoutOf,
 					);
-					const seen: string[] = [];
-					for (const p of pieces) {
-						const hunk = cut[p.hunk] as (typeof cut)[number];
-						const first = hunk.lines[p.line] as DiffLine;
-						const run = lineRuns(hunk.lines.slice(p.line))[0];
-						expect(run?.lines[0]).toBe(first);
-						expect(run?.change).toBe(true);
-						for (const l of run?.lines ?? []) seen.push(l.text);
-						// No piece crosses a layout cut: one id once filled.
-						const named = (run?.lines ?? [])
-							.map(layoutOf)
-							.filter((id) => id !== undefined);
-						expect(new Set(named).size).toBeLessThanOrEqual(1);
+					// Every changed line exactly once: the pieces' sides.
+					const sides = (ls: DiffLine[]) =>
+						ls
+							.filter((l) => l.kind !== "context")
+							.map((l) => `${l.kind}${l.kind === "del" ? l.oldNo : l.newNo}`)
+							.sort();
+					const fromPieces = pieces
+						.flatMap((p) => [
+							...p.old.flatMap(([a, b]) =>
+								Array.from({ length: b - a }, (_, k) => `del${a + k}`),
+							),
+							...p.new.flatMap(([a, b]) =>
+								Array.from({ length: b - a }, (_, k) => `add${a + k}`),
+							),
+						])
+						.sort();
+					expect(fromPieces).toEqual(sides(hunks.flatMap((h) => h.lines)));
+					// The cut keeps every line, each side in its order.
+					for (const [h, hunk] of hunks.entries()) {
+						const after = cut[h]?.lines ?? [];
+						expect(after.length).toBe(hunk.lines.length);
+						for (const kind of ["add", "del", "context"] as const) {
+							expect(
+								after.filter((l) => l.kind === kind).map((l) => l.text),
+							).toEqual(
+								hunk.lines.filter((l) => l.kind === kind).map((l) => l.text),
+							);
+						}
 					}
-					const changed = hunks.flatMap((h) =>
-						h.lines.filter((l) => l.kind !== "context").map((l) => l.text),
-					);
-					expect(seen).toEqual(changed);
+					if (ws) return;
+					// Without the whitespace cut, no piece holds two layout ids.
+					for (const p of pieces) {
+						const run = lineRuns(cut[p.hunk]?.lines.slice(p.line) ?? [])[0];
+						const ids = new Set(
+							(run?.lines ?? []).map(layoutOf).filter((id) => id !== undefined),
+						);
+						expect(ids.size).toBeLessThanOrEqual(1);
+					}
 				},
 			),
-			{ numRuns: 300 },
+			{ numRuns: 500 },
 		);
 	});
 });

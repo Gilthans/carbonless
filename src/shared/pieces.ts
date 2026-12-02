@@ -427,16 +427,21 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
 /**
  * The since view's hunks cut at the viewed snapshot's cluster layout
  * (CAR-240, spec "Since view"): each run of one cluster's changed lines
- * (lineRuns) is cut where the layout cluster of its lines changes, so a
- * piece never crosses a layout cut. `layoutOf` names a line's layout
- * cluster (undefined: none, a line the layout has no row for, which stays
- * with the line before it in its run, or the first after it at the run's
- * start). A cut run's lines are tagged `layoutPiece`, one tag per stretch
- * (unique in the hunk), so each stretch is a run, and a piece
- * (sincePieces), of its own. Lines are never moved, added or dropped:
- * every line stays in exactly one run, whatever `layoutOf` answers (the
- * invariant: no layout can hide a change). Hunks with nothing to cut are
- * returned as they are.
+ * (lineRuns) is regrouped by the layout cluster of its lines, one group
+ * per layout cluster in the order they first show, each group's lines in
+ * the run's order (its removals before its additions, as git shows them),
+ * so a piece never crosses a layout cut and a layout cluster is one piece
+ * of the run, though the page's order interleaves pairs that git's keeps
+ * apart (a cut between two edited lines' pairs: two pieces, not four).
+ * `layoutOf` names a line's layout cluster; undefined (a line the layout
+ * has no row for) takes its side's line before it, else after it, else
+ * the run's first named one, so it is never a piece by itself. A grouping
+ * that would put a side's lines out of their order (a layout no display
+ * order gives) is cut in place instead, where the id changes. Each group
+ * is tagged `layoutPiece` (unique in the hunk), so it is a run, and a
+ * piece (sincePieces), of its own. Only regrouped: every line stays in
+ * exactly one run, whatever `layoutOf` answers (the invariant: no layout
+ * can hide a change). Hunks with nothing to cut are returned as they are.
  */
 export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 	hunks: readonly H[],
@@ -451,15 +456,33 @@ export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 		}
 		const lines = lineRuns(hunk.lines).flatMap((run) => {
 			if (!run.change || run.lines.length < 2) return run.lines;
-			const ids: (string | undefined)[] = run.lines.map((l) => layoutOf(l));
-			const first = ids.find((id) => id !== undefined);
-			let last = first;
-			const filled = ids.map((id) => {
-				if (id !== undefined) last = id;
-				return last;
-			});
-			if (filled.every((id) => id === filled[0])) return run.lines;
+			const filled = fillIds(run.lines, layoutOf);
+			if (!filled || filled.every((id) => id === filled[0])) return run.lines;
 			cut = true;
+			const groups = new Map<string, number[]>();
+			filled.forEach((id, i) => {
+				const list = groups.get(id) ?? [];
+				list.push(i);
+				groups.set(id, list);
+			});
+			const ordered = groupOrder(run.lines, filled, [...groups.keys()]);
+			const order = (ordered ?? []).flatMap((id) => groups.get(id) ?? []);
+			const inOrder =
+				ordered !== null &&
+				(["del", "add"] as const).every((kind) => {
+					const at = order.filter((i) => run.lines[i]?.kind === kind);
+					return at.every((x, k) => k === 0 || (at[k - 1] as number) < x);
+				});
+			if (inOrder) {
+				return (ordered ?? []).flatMap((id) => {
+					const list = groups.get(id) ?? [];
+					const tag = next++;
+					return list.map((i) => ({
+						...(run.lines[i] as DiffLine),
+						layoutPiece: tag,
+					}));
+				});
+			}
 			let tag = next++;
 			return run.lines.map((l, i) => {
 				if (i > 0 && filled[i] !== filled[i - 1]) tag = next++;
@@ -468,6 +491,73 @@ export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 		});
 		return cut ? { ...hunk, lines } : hunk;
 	});
+}
+
+/**
+ * The order of a run's layout groups that keeps each side's lines in
+ * theirs (cutRunsAtLayout): a group comes before another when one of its
+ * lines comes before one of the other's on the same side; ties in the
+ * order first seen. Null when the sides disagree (no such order).
+ */
+function groupOrder(
+	lines: readonly DiffLine[],
+	filled: readonly string[],
+	seen: readonly string[],
+): string[] | null {
+	const after = new Map<string, Set<string>>(seen.map((id) => [id, new Set()]));
+	for (const kind of ["del", "add"] as const) {
+		let prev: string | undefined;
+		lines.forEach((l, i) => {
+			if (l.kind !== kind) return;
+			const id = filled[i] as string;
+			if (prev !== undefined && prev !== id) after.get(prev)?.add(id);
+			prev = id;
+		});
+	}
+	const before = new Map<string, number>(seen.map((id) => [id, 0]));
+	for (const next of after.values()) {
+		for (const id of next) before.set(id, (before.get(id) ?? 0) + 1);
+	}
+	const out: string[] = [];
+	const left = new Set(seen);
+	while (left.size > 0) {
+		const id = seen.find((x) => left.has(x) && before.get(x) === 0);
+		if (id === undefined) return null;
+		left.delete(id);
+		out.push(id);
+		for (const n of after.get(id) ?? [])
+			before.set(n, (before.get(n) ?? 0) - 1);
+	}
+	return out;
+}
+
+/**
+ * Each line's layout cluster id (cutRunsAtLayout): its own, else its
+ * side's line before it, else its side's line after it, else the run's
+ * first named one. Null when the layout names none of them.
+ */
+function fillIds(
+	lines: readonly DiffLine[],
+	layoutOf: (line: DiffLine) => string | undefined,
+): string[] | null {
+	const ids = lines.map((l) => layoutOf(l));
+	const first = ids.find((id) => id !== undefined);
+	if (first === undefined) return null;
+	const out: (string | undefined)[] = [...ids];
+	for (const kind of ["del", "add"] as const) {
+		const at = lines.flatMap((l, i) => (l.kind === kind ? [i] : []));
+		let last: string | undefined;
+		for (const i of at) {
+			if (ids[i] !== undefined) last = ids[i];
+			else out[i] = last;
+		}
+		let after: string | undefined;
+		for (const i of [...at].reverse()) {
+			if (ids[i] !== undefined) after = ids[i];
+			else if (out[i] === undefined) out[i] = after;
+		}
+	}
+	return out.map((id) => id ?? first);
 }
 
 /**

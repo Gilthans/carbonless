@@ -1939,3 +1939,119 @@ describe("the since view's pieces cut at the viewed snapshot's cluster layout (C
 		expect(own.pieces).toHaveLength(1);
 	});
 });
+
+describe("a since run of two edited lines, its pairs split by the layout (CAR-240)", () => {
+	// PS1 edits line 15; PS2 edits lines 5 and 7 and drops 6: git shows
+	// -5 -6 -7 +5 +7, the page pairs each edit with its old line
+	// (-5 +5 -6 -7 +7). The layout splits after the first pair.
+	const lines = Array.from(
+		{ length: 20 },
+		(_, i) => `const v${i + 1} = ${i + 1};`,
+	);
+	const at = (over: Record<number, string>) =>
+		text(lines.map((l, i) => over[i + 1] ?? l));
+	let r: GitFixture;
+	let ps1: Snapshot;
+	let ps2: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "d.ts": at({}) } },
+			{ message: "ps1", files: { "d.ts": at({ 15: "const v15 = 150;" }) } },
+			{
+				message: "ps2",
+				files: {
+					"d.ts": text(
+						lines
+							.map((l, i) =>
+								i === 4
+									? "const v5 = 500;"
+									: i === 6
+										? "const v7 = 700;"
+										: i === 14
+											? "const v15 = 150;"
+											: l,
+							)
+							.filter((_, i) => i !== 5),
+					),
+				},
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		ps1 = await buildSnapshot(r.path, b0, h1);
+		ps2 = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	it("is two pieces, one per layout cluster, in the hunks and the answer's to read", async () => {
+		const clusters = ps2.files[0]?.clusters ?? [];
+		const edited = clusters.find((c) => c.newStart === 5);
+		if (!edited) throw new Error("no cluster at 5");
+		const o = orderedRows(clusters);
+		// The page's order pairs them.
+		expect(o.rows.slice(0, 5).map(rowKey)).toEqual([
+			"o5",
+			"n5",
+			"o6",
+			"o7",
+			"n6",
+		]);
+		const result = editLayout(
+			o,
+			clusters,
+			null,
+			{ op: "split", from: ["o", 5], to: ["n", 5] },
+			"h",
+		);
+		if (!result.ok || !result.layout) throw new Error("no split");
+		const since: SincePatchset = {
+			number: 1,
+			revision: ps1.revision,
+			mergeBase: ps1.base,
+			head: ps1.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: ps1,
+			states: new Map(
+				ps1.files[0]?.clusters.map((c) => [c.key, { state: "reviewed" }]),
+			),
+			layouts: new Map(),
+		};
+		const answerOf = async (layouts: Map<string, StoredLayout>) => {
+			const t = { ...ps2, baseBranch: "main", layouts };
+			const traced = await traceRereview(r.path, since, [], t);
+			const { answer } = answerRereview(traced, since, [], t);
+			return { answer, hunks: interdiffFileHunks(traced, t, answer, 0) };
+		};
+		const plain = await answerOf(new Map());
+		const cut = await answerOf(new Map([["d.ts", result.layout]]));
+		const ofEdit = (pieces: SincePiece[] | undefined) =>
+			(pieces ?? []).filter((p) => p.key === edited.key);
+		expect(ofEdit(plain.hunks.pieces)).toHaveLength(1);
+		expect(
+			ofEdit(cut.hunks.pieces).map((p) => ({
+				layout: p.layout,
+				old: p.old,
+				new: p.new,
+			})),
+		).toEqual([
+			{ layout: "o5", old: [[5, 6]], new: [[5, 6]] },
+			{ layout: "o6", old: [[6, 8]], new: [[6, 7]] },
+		]);
+		// Each piece's rows: its removals, then its additions.
+		const rows = (cut.hunks.hunks[0]?.lines ?? [])
+			.filter((l) => l.kind !== "context")
+			.map((l) => `${l.kind === "del" ? "-" : "+"}${l.text}`);
+		expect(rows).toEqual([
+			"-const v5 = 5;",
+			"+const v5 = 500;",
+			"-const v6 = 6;",
+			"-const v7 = 7;",
+			"+const v7 = 700;",
+		]);
+		expect(cut.answer.files[0]?.pieces).toEqual(cut.hunks.pieces);
+		expect(cut.answer.toRead.clusters).toBe(plain.answer.toRead.clusters + 1);
+	});
+});
