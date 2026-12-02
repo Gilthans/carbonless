@@ -330,7 +330,7 @@ describe("placeSearch", () => {
 		});
 		expect(placeSearch(f, earlier, undefined)).toBeNull();
 	});
-	it("no target, or a gone file: no link", () => {
+	it("no target: no link; a gone file: the file, no line", () => {
 		expect(placeSearch(f, { target: null }, undefined)).toBeNull();
 		expect(
 			placeSearch(
@@ -338,7 +338,10 @@ describe("placeSearch", () => {
 				{ target: { side: "LEFT", line: 1 } },
 				undefined,
 			),
-		).toBeNull();
+		).toEqual({ path: f.path });
+		expect(
+			placeSearch({ ...f, gone: true }, { target: null }, undefined),
+		).toEqual({ path: f.path });
 	});
 });
 

@@ -1049,6 +1049,20 @@ export function FilesPage() {
 		});
 	};
 
+	// The since view's gone files (their reviewed work, gone since): shown
+	// after the tree's files, and searched there too.
+	const gone = useMemo(
+		() =>
+			sinceView.since !== null && sinceView.answer && data
+				? goneFiles(sinceView.answer, data)
+				: [],
+		[sinceView.since, sinceView.answer, data],
+	);
+	// The since view's answer, with its gone files, is still on its way.
+	const sinceWaiting =
+		sinceView.since !== null &&
+		sinceView.answer === null &&
+		sinceView.error === null;
 	// A thread's file:line link (landing.ts): open that file alone; its diff
 	// scrolls to the line and highlights it, or says the line isn't there.
 	// The params are dropped once read, so the same link works again.
@@ -1082,10 +1096,17 @@ export function FilesPage() {
 			threadFocus.request({ id: search.thread });
 		}
 		const file = landingFile(data.files, search);
+		// A since view's gone file (Used in's row, CAR-382): it opens, at its
+		// top (its rows aren't numbered for a landing). Until the since
+		// answer says which files are gone, a path not in the diff waits.
+		const goneFile = file
+			? undefined
+			: gone.find((g) => g.path === search.path);
+		if (!file && !goneFile && sinceWaiting) return;
 		landingSeq.current += 1;
 		setLanding({
 			...search,
-			index: file?.index ?? null,
+			index: file?.index ?? goneFile?.index ?? null,
 			seq: landingSeq.current,
 		});
 		void navigate({
@@ -1099,6 +1120,10 @@ export function FilesPage() {
 			replace: true,
 			resetScroll: false,
 		});
+		if (goneFile) {
+			openAlone(goneFile.index, false);
+			return;
+		}
 		if (!file) return;
 		setCurrent(file.index);
 		openInTree(file.index);
@@ -1113,6 +1138,8 @@ export function FilesPage() {
 		search.moved,
 		search.conversation,
 		search.message,
+		gone,
+		sinceWaiting,
 	]);
 
 	// "Not in this diff" is about the link just followed: it goes after a
@@ -1129,15 +1156,6 @@ export function FilesPage() {
 
 	// Find in PR: the bar, its search, and stepping through the hits. Typing
 	// only marks and counts; a step opens a closed file and scrolls.
-	// The since view's gone files (their reviewed work, gone since): shown
-	// after the tree's files, and searched there too.
-	const gone = useMemo(
-		() =>
-			sinceView.since !== null && sinceView.answer && data
-				? goneFiles(sinceView.answer, data)
-				: [],
-		[sinceView.since, sinceView.answer, data],
-	);
 	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
 	const goneViews = useMemo(() => gone.map(goneFileView), [gone]);
 	const findFiles = useMemo(
@@ -1146,7 +1164,9 @@ export function FilesPage() {
 	);
 	// Used in (CAR-382) searches the comparison this page shows.
 	usePublishUsedInSource({
-		revision: data?.revision,
+		// Pending until the since view's answer says which files are gone
+		// (a failed answer: on without them, as the page shows none).
+		revision: sinceWaiting ? undefined : data?.revision,
 		files: data?.files,
 		gone: goneViews,
 		from: sinceView.since ?? undefined,

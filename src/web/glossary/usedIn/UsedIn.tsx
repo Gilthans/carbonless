@@ -18,7 +18,11 @@ import { DRAWER_PUSH } from "../../DrawerShell";
 import { SkeletonBar, Spinner } from "../../Spinner";
 import { Tooltip } from "../../Tooltip";
 import { useMedia } from "../../useMedia";
-import { closeGlossary } from "../drawerStore";
+import {
+	closeGlossary,
+	shownGlossaryPane,
+	subscribeGlossary,
+} from "../drawerStore";
 import {
 	placeSearch,
 	placeSnippet,
@@ -32,8 +36,8 @@ import { useUsedIn } from "./useUsedIn";
 
 /**
  * The entry whose pane should show its Used in (the card's count asked).
- * Taken by that pane as it renders; dropped after the click's turn when
- * no pane took it (the entry gone meanwhile), so it never moves a later,
+ * Taken by that pane as it renders, however late it mounts; dropped when
+ * the panel closes or shows anything else, so it never moves a later,
  * unrelated open.
  */
 let wanted: string | null = null;
@@ -45,10 +49,18 @@ const subscribe = (l: () => void) => {
 	};
 };
 const getWanted = () => wanted;
+/** The entry whose Used in is asked for and not yet shown (tests). */
+export const usedInAsked = (): string | null => wanted;
 const setWanted = (next: string | null) => {
 	wanted = next;
 	for (const l of listeners) l();
 };
+
+subscribeGlossary(() => {
+	if (wanted === null) return;
+	const pane = shownGlossaryPane();
+	if (pane?.kind !== "entry" || pane.id !== wanted) setWanted(null);
+});
 
 /** The count's slot: one width whatever it holds, so the header never shifts. */
 const COUNT_SLOT = "flex h-10 w-20 shrink-0 items-center justify-center";
@@ -100,10 +112,6 @@ export function UsedInCount(props: { id: string; onOpen: () => void }) {
 				onClick={() => {
 					setWanted(props.id);
 					props.onOpen();
-					// The pane took it as it rendered, or never will.
-					window.setTimeout(() => {
-						if (wanted === props.id) setWanted(null);
-					}, 0);
 				}}
 				className="flex h-10 items-center rounded-md px-2 text-xs whitespace-nowrap text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 			>

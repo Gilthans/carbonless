@@ -202,7 +202,12 @@ function useDefaultSource(on: boolean): UsedInSourceState {
 	}, [client, targetKey]);
 	return useMemo((): UsedInSourceState => {
 		if (session.isError || review.isError) return ERROR;
-		if (!review.data || !search) return PENDING;
+		// The comparison is the session's to say (the default base may be
+		// a patch set): nothing before it.
+		if (!session.data || !review.data || !search) return PENDING;
+		// The since view's gone files come with its answer: nothing final
+		// before it (a failed answer: on without them, as the page shows).
+		if (asked && !answer && !rereview.isError) return PENDING;
 		return {
 			status: "ready",
 			revision: review.data.revision,
@@ -211,7 +216,18 @@ function useDefaultSource(on: boolean): UsedInSourceState {
 			from,
 			onStale,
 		};
-	}, [session.isError, review.isError, review.data, search, from, onStale]);
+	}, [
+		session.isError,
+		session.data,
+		review.isError,
+		review.data,
+		search,
+		asked,
+		answer,
+		rereview.isError,
+		from,
+		onStale,
+	]);
 }
 
 /** The comparison to search (its files in the tree's order), pending or failed. */

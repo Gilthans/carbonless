@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { quietFor } from "../../../../test/sleep";
 import type { GlossaryEntry } from "../../../shared/glossary";
 import type {
 	FileHunks,
@@ -18,10 +19,16 @@ import type {
 	ReviewView,
 	SessionInfo,
 } from "../../../shared/types";
-import { overviewQuery, reviewQuery, sessionQuery } from "../../api";
+import {
+	overviewQuery,
+	rereviewQuery,
+	reviewQuery,
+	sessionQuery,
+} from "../../api";
 import { GLOSSARY_KEY, type GlossaryAnswer } from "../api";
+import { closeGlossary, openGlossary } from "../drawerStore";
 import { usePublishUsedInSource, useUsedInSource } from "./source";
-import { UsedInCount, UsedInSection } from "./UsedIn";
+import { UsedInCount, UsedInSection, usedInAsked } from "./UsedIn";
 
 const ENTITY: GlossaryEntry = {
 	id: "01jgl000000000000000000001",
@@ -289,10 +296,78 @@ describe("UsedInSection", () => {
 				{ number: 2, head: "b".repeat(40), revision: "r1" },
 			],
 		} as unknown as SessionInfo;
-		show(clientWith([file(0, "a.ts")], { session }), section());
+		const client = clientWith([file(0, "a.ts")], { session });
+		client.setQueryData(rereviewQuery(1, { patchset: 2 }).queryKey, {
+			files: [],
+		} as never);
+		show(client, section());
 		const asked = await gh.next();
 		expect(asked.revision).toBe("r1");
 		expect(asked.from).toBe("1");
+	});
+
+	it("before the session is in, nothing is searched: the comparison is its to say", async () => {
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")]);
+		client.removeQueries({ queryKey: sessionQuery.queryKey });
+		client.setQueryData(["hunks", "r1", 0, null], hunks("an Entity"));
+		show(client, section());
+		expect(screen.getByTestId("used-in-searching")).toBeInTheDocument();
+		expect(screen.queryByTestId("used-in-summary")).toBeNull();
+		expect(gh.asked).toHaveLength(0);
+		// The session: one patch set, the full diff: searched (cached, at once).
+		act(() => {
+			client.setQueryData(sessionQuery.queryKey, SESSION);
+		});
+		await vi.waitFor(() =>
+			expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
+				"1 place · 1 file",
+			),
+		);
+	});
+
+	it("the since view: nothing final until its answer says which files are gone, then those too", async () => {
+		const gh = stubHunks();
+		const session = {
+			snapshotHead: "b".repeat(40),
+			patchsets: [
+				{ number: 1, head: "a".repeat(40), revision: "p1" },
+				{ number: 2, head: "b".repeat(40), revision: "r1" },
+			],
+		} as unknown as SessionInfo;
+		const client = clientWith([file(0, "a.ts")], { session });
+		// The since view's hunks are in already: only the answer is held.
+		client.setQueryData(["hunks", "r1", 0, 1], hunks("nothing"));
+		show(client, section());
+		await act(() => quietFor(20, "a search done before the since answer"));
+		expect(screen.getByTestId("used-in-searching")).toBeInTheDocument();
+		expect(screen.queryByTestId("used-in-none")).toBeNull();
+		expect(gh.asked).toHaveLength(0);
+		// The answer: file 4 is gone, with the term.
+		act(() => {
+			client.setQueryData(rereviewQuery(1, { patchset: 2 }).queryKey, {
+				files: [
+					{
+						index: 4,
+						path: "gone.ts",
+						clusters: [{ kind: "gone" }],
+						pieces: [],
+					},
+				],
+			} as never);
+		});
+		const asked = await gh.next();
+		expect(asked.indexes).toEqual([4]);
+		await asked.answer({ 4: "an Entity" });
+		await vi.waitFor(() =>
+			expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
+				"1 place · 1 file",
+			),
+		);
+		expect(screen.getByTestId("used-in-file")).toHaveAttribute(
+			"data-gone",
+			"true",
+		);
 	});
 
 	it("while Files changed has no answer for its comparison: Searching…, never the full diff's count", async () => {
@@ -388,6 +463,32 @@ describe("useUsedInSource", () => {
 const ON_STALE = async () => undefined;
 
 describe("UsedInCount", () => {
+	it("its request to show Used in waits for the pane, however late it mounts, and goes when the panel shows another pane", async () => {
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")]);
+		const open = () => openGlossary({ kind: "entry", id: ENTITY.id });
+		const view = show(client, <UsedInCount id={ENTITY.id} onOpen={open} />);
+		await (await gh.next()).answer({ 0: "Entity" });
+		fireEvent.click(await screen.findByTestId("glossary-card-uses"));
+		// A later turn: still asked.
+		await act(() => quietFor(20, "the request dropped after the click"));
+		expect(usedInAsked()).toBe(ENTITY.id);
+		view.rerender(
+			<QueryClientProvider client={client}>{section()}</QueryClientProvider>,
+		);
+		expect(usedInAsked()).toBeNull();
+		// Asked again, then the panel closes before any pane shows it.
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<UsedInCount id={ENTITY.id} onOpen={open} />
+			</QueryClientProvider>,
+		);
+		fireEvent.click(await screen.findByTestId("glossary-card-uses"));
+		expect(usedInAsked()).toBe(ENTITY.id);
+		act(() => closeGlossary());
+		expect(usedInAsked()).toBeNull();
+	});
+
 	it("a spinner holds its slot until the count is known, then says it", async () => {
 		const gh = stubHunks();
 		show(clientWith([file(0, "a.ts"), file(1, "b.ts")]), count());

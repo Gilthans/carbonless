@@ -13,6 +13,7 @@ import { ignoreWhitespace, sideBySide } from "../../viewSettings";
 import { contextRanges } from "../contextRanges";
 import type { Hit } from "./findInPr";
 import { findState } from "./findState";
+import { acquirePrefetcher } from "./hunksPrefetch";
 import { useFind } from "./useFind";
 
 const file = (
@@ -175,6 +176,30 @@ const search = (term: string) =>
 	});
 
 describe("useFind", () => {
+	it("on a prefetch shared with another reader (Used in), only its own files count as searching or failed", async () => {
+		const files = [file(0, ["old"], ["save it"])];
+		// Another reader holds the comparison's prefetch and asks file 7 too.
+		const other = acquirePrefetcher(client, "r1", undefined, async () => false);
+		other.p.queue([7]);
+		await waitFor(() => expect(batches).toHaveLength(1));
+		const { result } = renderFind({ revision: "r1", files, openIndex: 0 });
+		search("save");
+		await waitFor(() => expect(batches).toHaveLength(2));
+		await act(async () => {
+			batches[1]?.held.release({
+				files: [{ index: 0, hunks: hunksOf(files[0] as FileView, "ctx") }],
+			});
+		});
+		// File 7 is still out, but it isn't Find's: the search is final.
+		await waitFor(() => expect(result.current.searching).toBe(false));
+		await act(async () => {
+			batches[0]?.held.release({}, 500);
+		});
+		await waitFor(() => expect(other.p.snapshot().failed).toEqual([7]));
+		expect(result.current.failed).toBe(0);
+		other.release();
+	});
+
 	it("searches paths and changed lines at once and counts context once the prefetch lands", async () => {
 		const files = [file(0, ["old"], ["save it"]), file(1, ["x"], ["y"])];
 		const { result } = renderFind({ revision: "r1", files, openIndex: null });

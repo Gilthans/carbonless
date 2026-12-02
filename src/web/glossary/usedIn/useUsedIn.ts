@@ -226,7 +226,7 @@ export function useUsedIn(entry: string, on: boolean): UsedIn {
 			(f, i) =>
 				!searchable(f) ||
 				hunks.data[i] !== undefined ||
-				failedFiles.has(f.index),
+				(failedFiles.has(f.index) && !prefetcher.has(f.index)),
 		) &&
 		!context.waiting.some(Boolean);
 

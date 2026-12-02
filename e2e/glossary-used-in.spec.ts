@@ -419,3 +419,85 @@ test("a row's link keeps an odd path whole and opens that file", async ({
 	await expect(target).toHaveAttribute("data-landed");
 	await expect(target).toBeInViewport();
 });
+
+const GONE = "src/enrich/gone.ts";
+const GONE_BASE = Array.from({ length: 6 }, (_, i) => `const g${i} = ${i};`);
+/** PS1 changes line 3 to use RoleMap; PS2 puts the base back: a gone file. */
+const GONE_PS1 = GONE_BASE.map((l, i) =>
+	i === 2 ? "const g2 = RoleMap.of(2);" : l,
+);
+
+test("the since view's gone file is listed, and its row opens that file", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr({
+		base: { [WORKER]: text(BASE), [GONE]: text(GONE_BASE) },
+		files: [
+			{
+				message: "ps1",
+				files: {
+					[WORKER]: text([...BASE, ...ADDED]),
+					[GONE]: text(GONE_PS1),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of [WORKER, GONE]) {
+		const section = await expanded(fileSection(page, path));
+		await marksReady(page, section);
+		const boxes = section.getByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		const n = await boxes.count();
+		for (let i = 0; i < n; i++) await boxes.nth(i).click();
+	}
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const stop = "  stop(m: RoleMap) {}";
+	p.moveHead({
+		message: "ps2",
+		files: {
+			[WORKER]: text([...BASE, ...ADDED.slice(0, -1), stop, "}"]),
+			[GONE]: text(GONE_BASE),
+		},
+	});
+	await define(s.url, ROLEMAP);
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const stopLine = LINE(ADDED.length - 1);
+	const since = await expanded(fileSection(page, WORKER), GIT_WAIT);
+	await openCard(page, since, stopLine, isMobile);
+	const uses = card(page).getByTestId("glossary-card-uses");
+	await expect(uses).toHaveText("2 uses", GIT_WAIT);
+	await tap(uses, isMobile);
+	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
+		"2 places · 2 files",
+	);
+	const goneFile = usedIn(page).locator(
+		`[data-testid="used-in-file"][data-path="${GONE}"]`,
+	);
+	await expect(goneFile).toHaveAttribute("data-gone", "true");
+	const row = goneFile.getByTestId("used-in-row");
+	const href = new URL((await row.getAttribute("href")) ?? "", page.url());
+	expect(href.searchParams.get("path")).toBe(GONE);
+	expect(href.searchParams.get("line")).toBeNull();
+	await tap(row, isMobile);
+	const section = fileSection(page, GONE);
+	await expect(section.getByTestId("diff-line").first()).toBeVisible();
+	await expect(section).toBeInViewport();
+	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
+});

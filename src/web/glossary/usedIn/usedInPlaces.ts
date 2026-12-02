@@ -53,7 +53,7 @@ export interface UsedInPlace {
 export interface UsedInFile {
 	index: number;
 	path: string;
-	/** A since view's gone file: listed and counted, no landing reaches it. */
+	/** A since view's gone file: its rows open the file (no line). */
 	gone?: true;
 	places: UsedInPlace[];
 }
@@ -234,15 +234,19 @@ export function placeSnippet(place: Pick<UsedInPlace, "text" | "marks">): {
  * `ps`/`head`/`from`: the page keeps its own, as CAR-357's file links
  * rely on): its target, an `earlier` one as a moved line on the compared
  * patch set's head (`comparedHead`, which it needs); null when no landing
- * reaches the row (no target, a gone file, or no such head).
+ * reaches the row (no target, or no such head). A since view's gone
+ * file: the file, at its top.
  */
 export function placeSearch(
 	file: Pick<UsedInFile, "path" | "gone">,
 	place: Pick<UsedInPlace, "target">,
 	comparedHead: string | undefined,
 ): FilesSearch | null {
+	// A gone file opens at its top: the page opens it as Find does (its
+	// rows aren't numbered for a landing).
+	if (file.gone) return { path: file.path };
 	const t = place.target;
-	if (!t || file.gone) return null;
+	if (!t) return null;
 	if (!t.earlier) return { path: file.path, line: t.line, side: t.side };
 	if (!comparedHead) return null;
 	return {
