@@ -248,6 +248,19 @@ function renderOverview(
 	return client;
 }
 
+/**
+ * The Human reviews region once its threads are in. It shows as soon as the
+ * overview lands, with a skeleton list while the threads read is still on its
+ * way (CAR-425): a card or list queried before then isn't there yet.
+ */
+async function humanReviews() {
+	const humans = await screen.findByRole("region", { name: "Human reviews" });
+	await waitFor(() =>
+		expect(within(humans).queryByTestId("threads-loading")).toBeNull(),
+	);
+	return humans;
+}
+
 /** Opens a card's one "Show more": the whole thread, box and Resolve. */
 async function openCard(
 	user: ReturnType<typeof userEvent.setup>,
@@ -278,7 +291,7 @@ describe("resolving from an Overview card", () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 		renderOverview({}, [thread("a"), thread("b")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const open = within(humans).getByRole("list", {
 			name: "Unresolved threads",
 		});
@@ -321,7 +334,7 @@ describe("resolving from an Overview card", () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 		renderOverview({}, [thread("a")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		await openCard(user, card);
 		await user.click(within(card).getByRole("button", { name: "Resolve" }));
@@ -347,7 +360,7 @@ describe("resolving from an Overview card", () => {
 	it("says Moving… while it fades (the still state with reduced motion)", async () => {
 		const user = userEvent.setup();
 		renderOverview({}, [thread("a")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		await openCard(user, card);
 		await user.click(within(card).getByRole("button", { name: "Resolve" }));
@@ -361,7 +374,7 @@ describe("resolving from an Overview card", () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 		renderOverview({}, [thread("a"), thread("b")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const [card] = within(humans).getAllByTestId("thread");
 		if (!card) throw new Error("no card");
 		await openCard(user, card);
@@ -403,7 +416,7 @@ describe("resolving from an Overview card", () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 		const client = renderOverview({}, [thread("a"), thread("b")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => draftsFor(client).setText("b", "Half a thought"));
 		await user.click(await within(humans).findByTestId("drafts-filter"));
 		const list = within(humans).getByRole("list", {
@@ -423,7 +436,7 @@ describe("resolving from an Overview card", () => {
 	it("one Resolve per card: at the closed card's Show more row, in the actions row once open", async () => {
 		const user = userEvent.setup();
 		renderOverview({}, [thread("a")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		const row = within(card).getByTestId("thread-more-row");
 		const closed = within(card).getAllByTestId("resolve-button");
@@ -467,7 +480,7 @@ describe("resolving from an Overview card", () => {
 			} as unknown as AgentThread,
 		];
 		renderOverview({}, [thread("a"), thread("b")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const [a, b] = within(humans).getAllByTestId("thread");
 		if (!a || !b) throw new Error("no cards");
 		const ringed = within(within(a).getByTestId("thread-more-row")).getByTestId(
@@ -480,7 +493,7 @@ describe("resolving from an Overview card", () => {
 	it("the compact Resolve has its tooltip", async () => {
 		const user = userEvent.setup();
 		renderOverview({}, [thread("a")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const resolve = within(humans).getByTestId("resolve-button");
 		// Its name already: the tip is hidden from assistive tech.
 		const tip = () =>
@@ -501,7 +514,7 @@ describe("resolving from an Overview card", () => {
 		]);
 		// A draft opens its card (as the agent's panel does).
 		act(() => draftsFor(client).setText("a", "Half a thought"));
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		const hide = within(card).getByTestId("thread-more");
 		expect(hide).toHaveAccessibleName("Hide");
@@ -523,7 +536,7 @@ describe("resolving from an Overview card", () => {
 				viewerCan: { reply: false, resolve: true, unresolve: false },
 			}),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		// Its Edit and Delete may be behind it: never out of reach.
 		expect(within(card).getByTestId("thread-more")).toHaveAccessibleName(
@@ -542,7 +555,7 @@ describe("resolving from an Overview card", () => {
 				viewerCan: { reply: true, resolve: false, unresolve: true },
 			}),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		await user.click(within(humans).getByRole("radio", { name: "1 resolved" }));
 		const done = within(humans).getByRole("list", { name: "Resolved threads" });
 		const card = within(done).getByTestId("thread");
@@ -559,7 +572,7 @@ describe("resolving from an Overview card", () => {
 		renderOverview({ writes: "as-of", asOf: "2026-01-02T00:00:00Z" }, [
 			thread("a"),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		// Nothing more to show: no toggle, no box, no Resolve.
 		expect(within(card).queryByTestId("thread-more")).toBeNull();
@@ -572,7 +585,7 @@ describe("replying from an Overview card", () => {
 	it("a thread with nothing more to read: the toggle says Reply, opens the box and Resolve, then Hide", async () => {
 		const user = userEvent.setup();
 		renderOverview({}, [thread("a")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		const more = within(card).getByTestId("thread-more");
 		expect(more).toHaveAccessibleName("Reply");
@@ -607,7 +620,7 @@ describe("replying from an Overview card", () => {
 	it("one Show more for the whole thread: it counts the replies and opens to all of them, then the box", async () => {
 		const user = userEvent.setup();
 		renderOverview({}, [thread("a", { commentCount: 4, hasReply: true })]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		const more = within(card).getByTestId("thread-more");
 		expect(more).toHaveAccessibleName("Show more, 3 replies");
@@ -635,7 +648,7 @@ describe("replying from an Overview card", () => {
 				viewerCan: { reply: false, resolve: true, unresolve: false },
 			}),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const card = within(humans).getByTestId("thread");
 		// Nothing to read or reply: nothing behind a toggle but Resolve,
 		// which the card shows itself.
@@ -648,7 +661,7 @@ describe("replying from an Overview card", () => {
 
 	it("counts a reply on its way: Show more, not Reply", async () => {
 		const client = renderOverview({}, [thread("a")], () => null);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const more = within(humans).getByTestId("thread-more");
 		expect(more).toHaveAccessibleName("Reply");
 		act(() => threadWritesFor(client).reply("a", "Fixed"));
@@ -663,7 +676,7 @@ describe("replying from an Overview card", () => {
 			JSON.stringify([{ threadId: "a", text: "Kept" }]),
 		);
 		renderOverview({}, [thread("a"), thread("b")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const [a, b] = within(humans).getAllByTestId("thread");
 		if (!a || !b) throw new Error("no cards");
 		expect(within(a).getByTestId("thread-more")).toHaveAttribute(
@@ -681,7 +694,7 @@ describe("the Drafts filter", () => {
 	it("shows with its count when a thread has a draft, and lists those threads", async () => {
 		const user = userEvent.setup();
 		const client = renderOverview({}, [thread("a"), thread("b")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		expect(within(humans).queryByTestId("drafts-filter")).toBeNull();
 		act(() => draftsFor(client).setText("b", "Half a thought"));
 		const chip = await within(humans).findByTestId("drafts-filter");
@@ -715,7 +728,7 @@ describe("the Drafts filter", () => {
 			thread("b"),
 			thread("c", { resolved: true }),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => draftsFor(client).setText("b", "Half a thought"));
 		const chip = await within(humans).findByTestId("drafts-filter");
 		const open = within(humans).getByRole("radio", { name: "2 unresolved" });
@@ -743,7 +756,7 @@ describe("the Drafts filter", () => {
 			thread("b"),
 			thread("c", { resolved: true }),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => draftsFor(client).setText("b", "Half a thought"));
 		await user.click(await within(humans).findByTestId("drafts-filter"));
 		act(() => draftsFor(client).setText("b", ""));
@@ -782,7 +795,7 @@ describe("the Drafts filter", () => {
 	it("lists a draft whose thread isn't listed, with its text, Copy and Discard", async () => {
 		const user = userEvent.setup();
 		const client = renderOverview({}, [thread("a")]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => draftsFor(client).setText("gone", "Written to a deleted thread"));
 		const chip = await within(humans).findByTestId("drafts-filter");
 		expect(chip).toHaveTextContent("1 draft");
@@ -814,7 +827,7 @@ describe("the Drafts filter", () => {
 			{ writes: "as-of", asOf: "2026-01-02T00:00:00Z" },
 			[thread("a")],
 		);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => draftsFor(client).setText("a", "From a live session"));
 		await user.click(await within(humans).findByTestId("drafts-filter"));
 		expect(within(humans).getByTestId("orphan-draft")).toHaveTextContent(
@@ -824,7 +837,7 @@ describe("the Drafts filter", () => {
 
 	it("counts a reply sent but not yet confirmed", async () => {
 		const client = renderOverview({}, [thread("a")], () => null);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => threadWritesFor(client).reply("a", "Fixed"));
 		expect(
 			await within(humans).findByTestId("drafts-filter"),
@@ -862,7 +875,7 @@ describe("WriteWarnings in who's on it", () => {
 		}));
 		const who = await screen.findByRole("region", { name: "Who's on it" });
 		expect(within(who).queryByTestId("pending-review-warning")).toBeNull();
-		const card = screen.getByTestId("thread");
+		const card = within(await humanReviews()).getByTestId("thread");
 		await openCard(user, card);
 		const box = within(card).getByRole("textbox", { name: "Reply" });
 		await user.type(box, "Fixed");
@@ -893,7 +906,7 @@ describe("WriteWarnings in who's on it", () => {
 		);
 		const who = await screen.findByRole("region", { name: "Who's on it" });
 		expect(within(who).getByTestId("pending-review-warning")).toBeVisible();
-		const card = screen.getByTestId("thread");
+		const card = within(await humanReviews()).getByTestId("thread");
 		await openCard(user, card);
 		await user.type(
 			within(card).getByRole("textbox", { name: "Reply" }),
@@ -969,7 +982,7 @@ describe("WriteWarnings in who's on it", () => {
 			() => null,
 		);
 		const who = await screen.findByRole("region", { name: "Who's on it" });
-		const card = screen.getByTestId("thread");
+		const card = within(await humanReviews()).getByTestId("thread");
 		await openCard(user, card);
 		await user.click(within(card).getByRole("button", { name: "Resolve" }));
 		expect(within(card).getByTestId("thread-head")).toHaveTextContent(
@@ -1104,7 +1117,7 @@ describe("editing and deleting from an Overview card", () => {
 			thread("a", { author: "octo" }),
 			thread("b"),
 		]);
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		act(() => draftsFor(client).setEdit("a", "a-1", "a", "a, reworded"));
 		const chip = await within(humans).findByTestId("drafts-filter");
 		expect(chip).toHaveTextContent("1 draft");
@@ -1130,7 +1143,7 @@ describe("editing and deleting from an Overview card", () => {
 			status: 200,
 			body: { threadId: "a", gone: true },
 		}));
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const [card] = within(humans).getAllByTestId("thread");
 		if (!card) throw new Error("no card");
 		await openCard(user, card);
@@ -1173,7 +1186,7 @@ describe("editing and deleting from an Overview card", () => {
 			status: 200,
 			body: { threadId: "a", gone: true },
 		}));
-		const humans = await screen.findByRole("region", { name: "Human reviews" });
+		const humans = await humanReviews();
 		const [card] = within(humans).getAllByTestId("thread");
 		if (!card) throw new Error("no card");
 		await openCard(user, card);
