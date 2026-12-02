@@ -23,7 +23,10 @@ import { closeCatFiles } from "./catFile";
 import {
 	clonePath,
 	ensureClone,
+	ensureCommit,
 	fetchPr,
+	forgetFetchHistory,
+	noteReview,
 	prefetchPr,
 	queuedPrAsks,
 } from "./clone";
@@ -366,6 +369,37 @@ describe("fetches of a clone", () => {
 		);
 		const before = packBytes();
 		await fetchPr(clone, meta(6, smallPush(6)), { review: "r6" });
+		expect(packBytes() - before).toBeLessThan(32 * 1024);
+	});
+
+	it("after a restart, a force-push's dropped commit is fetched against the review's patch sets", async () => {
+		git(clone, "config", "fetch.unpackLimit", "1");
+		git(origin.path, "config", "uploadpack.allowAnySHA1InWant", "true");
+		const first = bigPr(7, 5);
+		// An earlier crb fetched it and pinned it as patch set 1 of review r7.
+		git(clone, "fetch", "--quiet", "origin", "refs/pull/7/head");
+		git(
+			clone,
+			"update-ref",
+			"refs/crb/reviews/r7/reviewers/me/patchsets/1",
+			first,
+		);
+		// A small commit on it that a force-push then dropped: GitHub keeps
+		// it, by OID only.
+		const dropped = smallPush(7);
+		git(origin.path, "update-ref", "refs/keep/7", dropped);
+		git(
+			origin.path,
+			"update-ref",
+			"refs/pull/7/head",
+			git(origin.path, "rev-parse", "main"),
+		);
+		// A new process: nothing fetched yet but the open noting its review.
+		forgetFetchHistory();
+		noteReview(clone, "r7");
+		const before = packBytes();
+		expect(await ensureCommit(clone, dropped)).toBe(true);
+		// The PR is 320 KB of random bytes; the dropped commit a few hundred.
 		expect(packBytes() - before).toBeLessThan(32 * 1024);
 	});
 

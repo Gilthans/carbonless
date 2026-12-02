@@ -634,14 +634,40 @@ function prTips(
 	const tips: string[] = [];
 	const last = knownHeads.get(path)?.get(number);
 	if (last) tips.push(last);
-	if (review && REVIEW_ID.test(review)) {
-		tips.push(`refs/crb/reviews/${review}/reviewers/*/patchsets/*`);
-	}
+	if (review && REVIEW_ID.test(review)) tips.push(patchsetTips(review));
 	return tips;
 }
 
 /** A review id as crb makes them (a lowercase ULID). */
 const REVIEW_ID = /^[0-9a-z]{1,64}$/;
+
+/** The glob over one review's patch set pins (heads and merge bases). */
+const patchsetTips = (review: string) =>
+	`refs/crb/reviews/${review}/reviewers/*/patchsets/*`;
+
+/**
+ * The reviews whose PRs were fetched lately in each clone (clone path →
+ * review ids, newest last, at most COMMIT_FETCH_TIPS): a commit fetch (a
+ * force-push's dropped commits, threads' code) negotiates with their patch
+ * sets, so after a restart it fetches what the old patch sets lack, not
+ * their history again.
+ */
+const knownReviews = new Map<string, string[]>();
+
+/** Notes that the clone at `path` serves `review` (fetchPr does). */
+export function noteReview(path: string, review: string): void {
+	if (!REVIEW_ID.test(review)) return;
+	const ids = (knownReviews.get(path) ?? []).filter((r) => r !== review);
+	ids.push(review);
+	knownReviews.set(path, ids.slice(-COMMIT_FETCH_TIPS));
+}
+
+/** Forgets the heads, reviews and bases fetched, as a new process would (tests). */
+export function forgetFetchHistory(): void {
+	knownHeads.clear();
+	knownReviews.clear();
+	lastBase.clear();
+}
 
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
@@ -689,8 +715,22 @@ export async function prefetchPr(
 	return { path, base, done, review };
 }
 
-/** The base each PR was last fetched against, by `<clone path>#<number>`. */
+/**
+ * The base each PR was last fetched against, by `<clone path>#<number>`,
+ * the newest last: at most LAST_BASES (the oldest goes first).
+ */
 const lastBase = new Map<string, string>();
+const LAST_BASES = 1024;
+
+function noteBase(path: string, number: number, base: string): void {
+	const key = `${path}#${number}`;
+	lastBase.delete(key);
+	lastBase.set(key, base);
+	if (lastBase.size > LAST_BASES) {
+		const oldest = lastBase.keys().next().value;
+		if (oldest !== undefined) lastBase.delete(oldest);
+	}
+}
 
 /** Each clone's default branch (its HEAD's), once read. */
 const defaults = new Map<string, string>();
@@ -743,6 +783,7 @@ export async function fetchPr(
 	} = {},
 ): Promise<{ baseTip: string; head: string; mergeBase: string }> {
 	const { asOf, signal, pinned, prefetched, review } = options;
+	if (review) noteReview(path, review);
 	const base = meta.baseBranch;
 	const head = pinned ?? meta.headOid;
 	if (!OID.test(head)) {
@@ -829,7 +870,7 @@ function fetchPrRefs(
 		prBatchers.set(path, made);
 		batcher = made;
 	}
-	lastBase.set(`${path}#${number}`, base);
+	noteBase(path, number, base);
 	return batcher.ask(base, number, tips, signal);
 }
 
@@ -1217,11 +1258,14 @@ async function fetchCommits(
 		return fetchOrigin(path, wanted, {
 			timeoutMs,
 			signal,
-			// The PR heads fetched lately: a dropped commit's history is
-			// mostly theirs.
-			tips: [...(knownHeads.get(path)?.values() ?? [])].slice(
-				-COMMIT_FETCH_TIPS,
-			),
+			// The PR heads fetched lately and their reviews' patch sets: a
+			// dropped commit's history is mostly theirs.
+			tips: [
+				...[...(knownHeads.get(path)?.values() ?? [])].slice(
+					-COMMIT_FETCH_TIPS,
+				),
+				...(knownReviews.get(path) ?? []).map(patchsetTips),
+			],
 		});
 	};
 	// Within Windows' command line limit (32K characters).

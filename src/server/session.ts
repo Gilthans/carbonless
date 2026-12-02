@@ -759,16 +759,18 @@ export class Session {
 		]);
 		progress(`fetching PR #${meta.number}…`);
 		// Its phase (crb: fetch pr) is the shared fetch's, under the repo lock.
-		const earlyFetch = await early;
+		// The review's lookup (a ref read) beside the early fetch's end.
+		const [earlyFetch, ownReview] = await Promise.all([
+			early,
+			findReview(repo).catch(() => null),
+		]);
 		// Into this clone only (a renamed repo's gh answer names another).
 		const prefetched = earlyFetch?.path === repo ? earlyFetch : undefined;
 		const fetched = await fetchPr(repo, meta, {
 			asOf,
 			pinned: pinned ?? undefined,
 			prefetched,
-			review: prefetched
-				? prefetched.review
-				: await findReview(repo).catch(() => null),
+			review: prefetched?.review ?? ownReview,
 		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
