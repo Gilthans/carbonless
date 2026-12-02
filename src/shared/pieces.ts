@@ -322,7 +322,8 @@ export function fitRanges(
 
 /**
  * A hunk's lines in runs: context runs, and runs of changed lines with one
- * cluster key (or none) and one `blockPiece` (cutRunsAtBlocks). A changed
+ * cluster key (or none), one `blockPiece` (cutRunsAtBlocks) and one
+ * `layoutPiece` (cutRunsAtLayout). A changed
  * run is never merged into context, so an unkeyed removal shows, and is
  * marked, as a piece of its own; nor are orphan lines (DiffLine.orphan,
  * CAR-216) merged with other changed lines of their cluster: a run of them
@@ -347,6 +348,7 @@ export function lineRuns(
 			last.change === change &&
 			last.key === key &&
 			last.lines[0]?.blockPiece === line.blockPiece &&
+			last.lines[0]?.layoutPiece === line.layoutPiece &&
 			(last.orphan === true) === orphan
 		) {
 			last.lines.push(line);
@@ -423,6 +425,52 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
 }
 
 /**
+ * The since view's hunks cut at the viewed snapshot's cluster layout
+ * (CAR-240, spec "Since view"): each run of one cluster's changed lines
+ * (lineRuns) is cut where the layout cluster of its lines changes, so a
+ * piece never crosses a layout cut. `layoutOf` names a line's layout
+ * cluster (undefined: none, a line the layout has no row for, which stays
+ * with the line before it in its run, or the first after it at the run's
+ * start). A cut run's lines are tagged `layoutPiece`, one tag per stretch
+ * (unique in the hunk), so each stretch is a run, and a piece
+ * (sincePieces), of its own. Lines are never moved, added or dropped:
+ * every line stays in exactly one run, whatever `layoutOf` answers (the
+ * invariant: no layout can hide a change). Hunks with nothing to cut are
+ * returned as they are.
+ */
+export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	layoutOf: (line: DiffLine) => string | undefined,
+): H[] {
+	return hunks.map((hunk) => {
+		let cut = false;
+		// Tags past any the hunk has: two runs never share one and merge.
+		let next = 0;
+		for (const l of hunk.lines) {
+			if (l.layoutPiece !== undefined) next = Math.max(next, l.layoutPiece + 1);
+		}
+		const lines = lineRuns(hunk.lines).flatMap((run) => {
+			if (!run.change || run.lines.length < 2) return run.lines;
+			const ids: (string | undefined)[] = run.lines.map((l) => layoutOf(l));
+			const first = ids.find((id) => id !== undefined);
+			let last = first;
+			const filled = ids.map((id) => {
+				if (id !== undefined) last = id;
+				return last;
+			});
+			if (filled.every((id) => id === filled[0])) return run.lines;
+			cut = true;
+			let tag = next++;
+			return run.lines.map((l, i) => {
+				if (i > 0 && filled[i] !== filled[i - 1]) tag = next++;
+				return { ...l, layoutPiece: tag };
+			});
+		});
+		return cut ? { ...hunk, lines } : hunk;
+	});
+}
+
+/**
  * The line cluster of the viewed snapshot at a place between its new lines
  * `p` and `p + 1` (where the since view shows a removal): one whose added
  * lines include `p + 1`, else `p`, else a pure deletion sitting after `p`.
@@ -488,6 +536,12 @@ export interface SincePiece {
 	 * unit of no lines.
 	 */
 	file?: string;
+	/**
+	 * The id of the viewed snapshot's layout cluster its lines are in
+	 * (CAR-240, cutRunsAtLayout): the first of its lines the layout names.
+	 * Absent when none is (lines the viewed snapshot doesn't change).
+	 */
+	layout?: string;
 }
 
 /**
@@ -518,13 +572,16 @@ export interface SinceWhitespace {
  * the base view's cut cuts git hunks, so a piece never mixes `~` rows with
  * real changes; a piece is `whitespaceOnly` when every line is in
  * `ws.lines` and `ws.marked`. Every changed line is in exactly one piece,
- * in order, with or without it.
+ * in order, with or without it. With `layoutOf` (the one the hunks were
+ * cut by, cutRunsAtLayout), each piece names its layout cluster
+ * (SincePiece.layout); it never changes which lines a piece holds.
  */
 export function sincePieces(
 	hunks: readonly { newStart: number; lines: readonly DiffLine[] }[],
 	clusters: readonly Cluster[],
 	facts: (cluster: Cluster) => PieceFacts = () => ({}),
 	ws?: SinceWhitespace,
+	layoutOf?: (line: DiffLine) => string | undefined,
 ): SincePiece[] {
 	const byKey = new Map(clusters.map((c) => [c.key, c]));
 	const out: SincePiece[] = [];
@@ -555,6 +612,15 @@ export function sincePieces(
 				// An orphan run (CAR-216) isn't on the interdiff: it is read
 				// against the base, so it is whitespace-only as its cluster is.
 				const cluster = run.key === undefined ? undefined : byKey.get(run.key);
+				if (layoutOf) {
+					for (const l of run.lines) {
+						const id = layoutOf(l);
+						if (id !== undefined) {
+							piece.layout = id;
+							break;
+						}
+					}
+				}
 				if (
 					run.orphan
 						? cluster?.kind === "lines" && cluster.whitespaceOnly === true

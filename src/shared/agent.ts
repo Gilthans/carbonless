@@ -316,6 +316,12 @@ export interface AgentStatus {
 	 * glossary or while it can't be read.
 	 */
 	glossaryRev?: string;
+	/**
+	 * Moves after each cluster layout edit the agent made through the MCP
+	 * (CAR-240: split, merge, reset): the page reads the review again.
+	 * Absent before the first.
+	 */
+	layoutRev?: string;
 	/** Who answers: the ACP buddy, or a session joined through MCP. */
 	via?: "acp" | "mcp";
 	/** The session joined through MCP. */

@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
-import { ApiError, overviewQuery } from "../api";
+import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
 import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
@@ -127,6 +127,21 @@ function useAgentSync(
 		if (first) return;
 		void client.invalidateQueries({ queryKey: GLOSSARY_KEY, exact: true });
 	}, [glossaryRev, client]);
+	// The agent's layout edits (CAR-240: split, merge, reset): the review
+	// (its clusters), the engine's answers and the since view's hunks (their
+	// pieces cut at the layout) are read again. Absent until the first edit,
+	// so its first value is a change too.
+	const layoutRev = status?.layoutRev;
+	const lastLayout = useRef(layoutRev);
+	useEffect(() => {
+		if (layoutRev === undefined || layoutRev === lastLayout.current) return;
+		lastLayout.current = layoutRev;
+		void client.invalidateQueries({ queryKey: REVIEW_KEY });
+		void client.invalidateQueries({ queryKey: ["rereview"] });
+		void client.invalidateQueries({
+			predicate: (q) => q.queryKey[0] === "hunks" && q.queryKey[3] !== null,
+		});
+	}, [layoutRev, client]);
 }
 
 /**

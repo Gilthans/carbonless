@@ -50,7 +50,7 @@ import type {
 	VerdictRequest,
 } from "../shared/types.js";
 import { join, phase, shared, waitOn, workOf } from "./activity.js";
-import { type AgentHost, reviewAgentHost } from "./agent/host.js";
+import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
@@ -559,6 +559,24 @@ export class Session {
 				return out;
 			},
 			coverage: (target) => this.coverage(target),
+			// The head the page offers (spec "MCP", ruling PF12): the session's
+			// snapshot, the latest patch set (or the head, before the first).
+			layout: {
+				clusters: async () => {
+					const snapshot = this.#snapshot;
+					const view = buildReviewView(
+						snapshot,
+						await this.#progress([snapshot.revision]),
+					);
+					return view.files.flatMap((f) => fileClusters(f) ?? []);
+				},
+				edit: async (path, edit, agent) => {
+					await this.editLayout(this.#snapshot.revision, path, edit, {
+						by: "ai",
+						agent,
+					});
+				},
+			},
 			githubThread: async (id, view) => {
 				const { read, threads } = await this.#agentGithub();
 				const thread = threads.find((t) => t.id === id);
@@ -1596,7 +1614,13 @@ export class Session {
 		const traced = await this.#traced(since, snapshot);
 		// `sources`: the patch set's human marks the answer judged its pieces'
 		// whitespace by; the page's pieces take the same, so they agree.
-		const { answer, sources } = await this.#answerFor(since, snapshot, traced);
+		// `laidOut`: the snapshot with the layouts the answer's pieces were
+		// cut at (CAR-240); the hunks' pieces take the same, so they agree.
+		const {
+			answer,
+			sources,
+			target: laidOut,
+		} = await this.#answerFor(since, snapshot, traced);
 		const known = new Set([
 			...snapshot.files.map((f) => f.index),
 			...answer.files.map((f) => f.index),
@@ -1605,12 +1629,12 @@ export class Session {
 			answer,
 			has: (index) => known.has(index),
 			changed: (index) =>
-				interdiffFileHunks(traced, snapshot, answer, index, sources),
+				interdiffFileHunks(traced, laidOut, answer, index, sources),
 			facts: (index) => interdiffFileFacts(traced, answer, index),
 			hunks: async (index) => {
 				const hunks = interdiffFileHunks(
 					traced,
-					snapshot,
+					laidOut,
 					answer,
 					index,
 					sources,
@@ -2054,7 +2078,7 @@ export class Session {
 		since: PatchsetRecord,
 		target: Snapshot,
 		traced: Traced,
-	): Promise<ReturnType<typeof answerRereview>> {
+	): Promise<ReturnType<typeof answerRereview> & { target: TargetSnapshot }> {
 		// The patch sets' snapshots first: the fold reads their old-format
 		// marks through them (fold.ts), kept for the walk back.
 		await Promise.all(
@@ -2063,12 +2087,16 @@ export class Session {
 				.map((record) => this.#snapshotOf(record)),
 		);
 		const progress = await this.#progress("all");
-		return answerRereview(
-			traced,
-			await this.#sinceOf(since, progress),
-			await this.#earlierOf(since, progress),
-			this.#targetOf(target),
-		);
+		const laidOut = this.#targetOf(target, progress);
+		return {
+			...answerRereview(
+				traced,
+				await this.#sinceOf(since, progress),
+				await this.#earlierOf(since, progress),
+				laidOut,
+			),
+			target: laidOut,
+		};
 	}
 
 	async #sinceOf(
@@ -2103,8 +2131,20 @@ export class Session {
 		);
 	}
 
-	#targetOf(snapshot: Snapshot): TargetSnapshot {
-		return { ...snapshot, baseBranch: this.#meta.baseBranch };
+	/**
+	 * The engine's target: with `progress`, its own cluster layouts when it
+	 * is a patch set already (CAR-240: the since view's pieces cut at them;
+	 * a head that is none yet takes the carried ones, sinceLayout).
+	 */
+	#targetOf(snapshot: Snapshot, progress?: ProgressState): TargetSnapshot {
+		const target: TargetSnapshot = {
+			...snapshot,
+			baseBranch: this.#meta.baseBranch,
+		};
+		if (progress?.patchsets.some((p) => p.revision === snapshot.revision)) {
+			target.layouts = progress.layouts.get(snapshot.revision) ?? new Map();
+		}
+		return target;
 	}
 
 	/** PS1's start: nothing before it, nothing carried; the base branch's name. */

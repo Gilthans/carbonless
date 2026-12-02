@@ -5,6 +5,8 @@ import {
 	GIT_TEST_TIMEOUTS,
 	type GitFixture,
 } from "../../../test/git-fixture";
+import { orderedRows, rowKey } from "../../shared/displayOrder";
+import { editLayout, fileLayout, type StoredLayout } from "../../shared/layout";
 import { size } from "../../shared/lineRanges";
 import { markdownBlocks } from "../../shared/markdownBlocks";
 import { lineRuns, type SincePiece } from "../../shared/pieces";
@@ -1753,5 +1755,187 @@ describe("the since pieces' whitespace cost (CAR-218)", () => {
 			`since hunks CPU for 120 hunks: ${(best / 1000).toFixed(1)} ms, ${ratio.toFixed(2)}x four 30-hunk files`,
 		);
 		expect(ratio).toBeLessThan(2);
+	});
+});
+
+describe("the since view's pieces cut at the viewed snapshot's cluster layout (CAR-240)", () => {
+	// PS1 edits base 5; PS2 replaces base 5–8 with four new lines: one PS2
+	// cluster, one since run (-edit 5, -base 6..8, +p 1..4) by default.
+	const lines = Array.from({ length: 20 }, (_, i) => `base ${i + 1}`);
+	const at = (over: Record<number, string>) =>
+		text(lines.map((l, i) => over[i + 1] ?? l));
+	let r: GitFixture;
+	let ps1: Snapshot;
+	let ps2: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "c.txt": at({}) } },
+			{ message: "ps1", files: { "c.txt": at({ 5: "edit 5" }) } },
+			{
+				message: "ps2",
+				files: { "c.txt": at({ 5: "p 1", 6: "p 2", 7: "p 3", 8: "p 4" }) },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		ps1 = await buildSnapshot(r.path, b0, h1);
+		ps2 = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	async function sinceOf(
+		target: Parameters<typeof interdiffFileHunks>[1],
+		carried?: StoredLayout,
+	) {
+		const since: SincePatchset = {
+			number: 1,
+			revision: ps1.revision,
+			mergeBase: ps1.base,
+			head: ps1.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: ps1,
+			// PS1 reviewed: no orphan rows, one since run by default.
+			states: new Map(
+				ps1.files[0]?.clusters.map((c) => [c.key, { state: "reviewed" }]),
+			),
+			layouts: new Map(),
+		};
+		const t = { ...ps2, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], t);
+		const { answer } = answerRereview(traced, since, [], t);
+		const file = answer.files[0];
+		if (file && carried) file.layout = carried;
+		return interdiffFileHunks(traced, target, answer, 0);
+	}
+
+	/** A layout of PS2's file: its first two rows in display order one cluster. */
+	const split = () => {
+		const clusters = ps2.files[0]?.clusters ?? [];
+		const o = orderedRows(clusters);
+		const result = editLayout(
+			o,
+			clusters,
+			null,
+			{ op: "split", from: o.rows[0] as never, to: o.rows[1] as never },
+			"h",
+		);
+		if (!result.ok || !result.layout) throw new Error("no split");
+		return result.layout;
+	};
+
+	/** Each piece's layout ids, read from its lines (added by head line, removed by base line). */
+	const idsOf = (hunks: FileHunks, layout: StoredLayout | null) => {
+		const clusters = ps2.files[0]?.clusters ?? [];
+		const byRow = new Map<string, string>();
+		for (const lc of fileLayout(clusters, layout).clusters) {
+			for (const part of lc.parts) {
+				const c = clusters.find((x) => x.key === part.key);
+				if (!c) continue;
+				for (const [a, b] of part.lines) {
+					for (let i = a; i < b; i++) {
+						byRow.set(
+							i < c.removed.length
+								? rowKey(["o", c.oldStart + i])
+								: rowKey(["n", c.newStart + i - c.removed.length]),
+							lc.id,
+						);
+					}
+				}
+			}
+		}
+		return (hunks.pieces ?? []).map((p) => {
+			const run = lineRuns(hunks.hunks[p.hunk]?.lines.slice(p.line) ?? [])[0];
+			const ids = new Set(
+				(run?.lines ?? []).flatMap((l: DiffLine) => {
+					const id =
+						l.kind === "add"
+							? byRow.get(rowKey(["n", l.newNo as number]))
+							: typeof l.baseNo === "number"
+								? byRow.get(rowKey(["o", l.baseNo]))
+								: undefined;
+					return id === undefined ? [] : [id];
+				}),
+			);
+			return { layout: p.layout, ids: [...ids] };
+		});
+	};
+
+	const changed = (hunks: FileHunks) =>
+		hunks.hunks.flatMap((h) =>
+			h.lines
+				.filter((l) => l.kind !== "context")
+				.map((l) => `${l.kind}${l.text}`),
+		);
+
+	it("the since view's pieces honour the viewed patch set's layout", async () => {
+		const plain = await sinceOf({ ...ps2, layouts: new Map() });
+		expect(plain.pieces).toHaveLength(1);
+		const layout = split();
+		const cut = await sinceOf({
+			...ps2,
+			layouts: new Map([["c.txt", layout]]),
+		});
+		expect((cut.pieces ?? []).length).toBeGreaterThan(1);
+		// Each piece in one layout cluster, named by it; the clusters differ.
+		const ids = idsOf(cut, layout);
+		for (const p of ids) {
+			expect(p.ids).toHaveLength(1);
+			expect(p.layout).toBe(p.ids[0]);
+		}
+		expect(new Set(ids.map((p) => p.layout)).size).toBeGreaterThan(1);
+		// The same lines, in the same order: a layout hides nothing.
+		expect(changed(cut)).toEqual(changed(plain));
+	});
+
+	it("the answer's to read counts the layout's pieces, as the since view shows them", async () => {
+		const layout = split();
+		const answerFor = async (layouts: Map<string, StoredLayout>) => {
+			const since: SincePatchset = {
+				number: 1,
+				revision: ps1.revision,
+				mergeBase: ps1.base,
+				head: ps1.head,
+				startedAt: 0,
+				since: null,
+				shape: null,
+				baseBranch: "main",
+				interdiff: null,
+				snapshot: ps1,
+				states: new Map(
+					ps1.files[0]?.clusters.map((c) => [c.key, { state: "reviewed" }]),
+				),
+				layouts: new Map(),
+			};
+			const t = { ...ps2, baseBranch: "main", layouts };
+			const traced = await traceRereview(r.path, since, [], t);
+			return answerRereview(traced, since, [], t).answer;
+		};
+		const plain = await answerFor(new Map());
+		const cut = await answerFor(new Map([["c.txt", layout]]));
+		const hunks = await sinceOf({
+			...ps2,
+			layouts: new Map([["c.txt", layout]]),
+		});
+		expect(cut.files[0]?.pieces).toEqual(hunks.pieces);
+		expect(cut.toRead.clusters).toBe((hunks.pieces ?? []).length);
+		expect(cut.toRead.clusters).toBeGreaterThan(plain.toRead.clusters);
+	});
+
+	it("on a head that is no patch set yet, the pieces cut at the layout its start would carry", async () => {
+		const layout = split();
+		// No layouts of its own: the answer's carried one.
+		const unstarted = await sinceOf(ps2, layout);
+		const started = await sinceOf({
+			...ps2,
+			layouts: new Map([["c.txt", layout]]),
+		});
+		expect((unstarted.pieces ?? []).length).toBeGreaterThan(1);
+		expect(unstarted.pieces).toEqual(started.pieces);
+		// A patch set's own layout wins over the carried one (none: default).
+		const own = await sinceOf({ ...ps2, layouts: new Map() }, layout);
+		expect(own.pieces).toHaveLength(1);
 	});
 });

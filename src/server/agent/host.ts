@@ -30,10 +30,12 @@ import {
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
 import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
+import { fileLayout, type LayoutEdit } from "../../shared/layout.js";
 import {
 	all,
 	type LineRanges,
 	normalize,
+	size,
 	subtract,
 	union,
 } from "../../shared/lineRanges.js";
@@ -374,6 +376,8 @@ export interface SessionFacts {
 	fileLines?(commit: string, path: string): Promise<FileLinesRead>;
 	/** The reviewer's glossary: its revision rides on the status (`glossaryRev`). */
 	glossary?: GlossaryStore;
+	/** The review's cluster layouts (CAR-240): `clusters`, `split`, `merge`, `reset`. */
+	layout?: ReviewAgentSource["layout"];
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -472,6 +476,26 @@ export interface SessionProgress {
 	files: SessionProgressFile[];
 	/** The page's line counts for this comparison. */
 	lines: Counts;
+	/** The page's cluster counts: layout clusters under a custom layout (CAR-240). */
+	clusters: Counts;
+}
+
+/** One cluster as `clusters` lists it (CAR-240): ranges inclusive. */
+export interface LayoutClusterOut {
+	id: string;
+	old: [number, number][];
+	new: [number, number][];
+	/** Its changed lines. */
+	lines: number;
+	reviewed: number;
+	crossedOff: number;
+}
+
+/** A changed file's clusters as `clusters` lists them. */
+export interface FileClustersOut {
+	path: string;
+	layout: "default" | "custom";
+	clusters: LayoutClusterOut[];
 }
 
 /** A request the agent host refuses as made (the app answers 400). */
@@ -681,6 +705,7 @@ export class AgentHost {
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
 			...(glossaryRev !== undefined ? { glossaryRev } : {}),
+			...(this.#layoutRev > 0 ? { layoutRev: String(this.#layoutRev) } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
 		};
 		if (!joined) return out;
@@ -1820,8 +1845,61 @@ export class AgentHost {
 			},
 			files: read.view.files.map(progressFile),
 			lines: { total, reviewed, crossedOff },
+			clusters: { ...read.view.progress.clusters },
 		};
 	}
+
+	/**
+	 * The `clusters` read (CAR-240), read-only: every changed file of the
+	 * review's latest head with its clusters as the page shows them there.
+	 * A read that fails is a CoverageError, never an empty answer.
+	 */
+	async sessionClusters(secret: string): Promise<FileClustersOut[]> {
+		await this.#token(secret);
+		const layout = this.#facts().layout;
+		const fail = (why: string) =>
+			new CoverageError(
+				`The review's clusters can't be read now (${why}): say so, don't guess them`,
+			);
+		if (!layout) throw fail("this review has no layouts");
+		try {
+			return await layout.clusters();
+		} catch (error) {
+			throw fail(sanitizeThirdParty(oneError(error)));
+		}
+	}
+
+	/**
+	 * The agent's `split`, `merge` or `reset` of file `path`'s clusters
+	 * (CAR-240), stored by it (`by: "ai"`), on the review's latest head;
+	 * never a mark. The file's clusters after it. A refused edit throws
+	 * the source's refusal (LayoutRefusedError) and writes nothing.
+	 * Bumps `layoutRev`, so an open page reads the review again.
+	 */
+	async sessionLayout(
+		secret: string,
+		path: string,
+		edit: LayoutEdit,
+	): Promise<FileClustersOut> {
+		const agent = await this.sessionAgent(secret);
+		const layout = this.#facts().layout;
+		if (!layout) {
+			throw new CoverageError("This review's clusters can't be edited here");
+		}
+		await layout.edit(path, edit, agent);
+		this.#layoutRev++;
+		const files = await layout.clusters();
+		return (
+			files.find((f) => f.path === sanitizeThirdParty(path)) ?? {
+				path: sanitizeThirdParty(path),
+				layout: "default",
+				clusters: [],
+			}
+		);
+	}
+
+	/** Successful layout writes through the MCP (`layoutRev` on the status). */
+	#layoutRev = 0;
 
 	/**
 	 * The `diff` read (CAR-182), read-only towards review state: the full
@@ -2622,6 +2700,70 @@ function progressFile(f: FileView): SessionProgressFile {
 	};
 }
 
+/**
+ * A file's clusters for `clusters` (CAR-240): its layout clusters (the
+ * default layout's are its clusters) in display order, each with its id,
+ * old and new lines (inclusive ranges), changed lines, and reviewed and
+ * crossed-off lines read from its lines' marks as progressFile reads them
+ * (fails closed: an unknown state marks nothing, a line both reviewed and
+ * crossed off counts crossed off). Null for a file with no changed lines.
+ * The path is sanitised.
+ */
+export function fileClusters(f: FileView): FileClustersOut | null {
+	if (!f.clusters.some((c) => c.kind === "lines")) return null;
+	const layout = fileLayout(f.clusters, f.layout ?? null);
+	const byKey = new Map(
+		f.clusters.filter((c) => c.kind === "lines").map((c) => [c.key, c]),
+	);
+	const known = (c: ClusterView) =>
+		c.state === "reviewed" ||
+		c.state === "crossed-off" ||
+		c.state === "unreviewed";
+	const inclusive = (r: LineRanges): [number, number][] =>
+		normalize(r).map(([a, b]) => [a, b - 1]);
+	const clusters = layout.clusters.map((lc): LayoutClusterOut => {
+		const old: LineRanges = [];
+		const added: LineRanges = [];
+		let reviewed = 0;
+		let crossedOff = 0;
+		for (const part of lc.parts) {
+			const c = byKey.get(part.key);
+			if (!c) continue;
+			const every = all(c.removed.length + c.added.length);
+			const and = (a: LineRanges, b: LineRanges) => subtract(a, subtract(a, b));
+			// Marks cut to the cluster's lines, then to this part's.
+			const within = (r: LineRanges) => and(part.lines, and(every, r));
+			const marks = known(c) ? marksOf(c) : { reviewed: [], crossed: [] };
+			const crossed = within(marks.crossed);
+			crossedOff += size(crossed);
+			reviewed += size(subtract(within(marks.reviewed), crossed));
+			const removed = c.removed.length;
+			for (const [a, b] of part.lines) {
+				if (a < removed) {
+					old.push([c.oldStart + a, c.oldStart + Math.min(b, removed)]);
+				}
+				if (b > removed) {
+					const from = Math.max(a, removed) - removed;
+					added.push([c.newStart + from, c.newStart + b - removed]);
+				}
+			}
+		}
+		return {
+			id: lc.id,
+			old: inclusive(old),
+			new: inclusive(added),
+			lines: lc.lines,
+			reviewed,
+			crossedOff,
+		};
+	});
+	return {
+		path: sanitizeThirdParty(f.path),
+		layout: layout.custom ? "custom" : "default",
+		clusters,
+	};
+}
+
 /** The notices that are set, one per line; undefined when none is. */
 function joinNotices(parts: (string | undefined)[]): string | undefined {
 	return parts.filter(Boolean).join("\n") || undefined;
@@ -2854,6 +2996,17 @@ export interface ReviewAgentSource {
 	): Promise<Map<string, { author: string; body: string }[]>>;
 	/** The coverage the page shows for a comparison (`progress`). */
 	coverage?(target?: AgentViewTarget): Promise<SessionCoverage>;
+	/**
+	 * The review's cluster layouts on its latest head, the one the page
+	 * offers (CAR-240): `clusters` lists every changed file's clusters
+	 * there (fileClusters); `edit` stores an agent's edit of one file's
+	 * layout there (starting its patch set when it is none yet), never a
+	 * mark, and throws LayoutRefusedError for one that doesn't fit.
+	 */
+	layout?: {
+		clusters(): Promise<FileClustersOut[]>;
+		edit(path: string, edit: LayoutEdit, agent: AgentIdentity): Promise<void>;
+	};
 }
 
 /** What the session reads of one GitHub thread for a thread turn. */
@@ -3111,6 +3264,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
+			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),
 			...(src.reviewPatchsets ? { reviewPatchsets: src.reviewPatchsets } : {}),
 			fileLines: async (commit, path) => {

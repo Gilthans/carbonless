@@ -186,6 +186,13 @@ export interface DiffLine {
 	 */
 	blockPiece?: number;
 	/**
+	 * The since view's layout cut only (CAR-240, pieces.ts cutRunsAtLayout):
+	 * the line's stretch among those its run of one cluster's lines was cut
+	 * into at the viewed snapshot's cluster layout, so each stretch is a run,
+	 * and a piece, of its own (lineRuns).
+	 */
+	layoutPiece?: number;
+	/**
 	 * The since view's removed lines with `baseNo` null only: the line's
 	 * number on the compared (earlier) patch set's head, an added line of
 	 * that commit's diff against its base: a comment on it goes there, on
