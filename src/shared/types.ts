@@ -1,3 +1,4 @@
+import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
 import type { MovedInfo } from "./rereview/moves.js";
@@ -151,6 +152,16 @@ export interface Snapshot {
 	files: FileSummary[];
 }
 
+export type {
+	FileLayout,
+	LayoutCluster,
+	LayoutCut,
+	LayoutJoin,
+	LayoutPart,
+	LayoutRow,
+	StoredLayout,
+} from "./layout.js";
+
 export interface DiffLine {
 	kind: "context" | "add" | "del";
 	oldNo?: number;
@@ -303,6 +314,11 @@ export interface FileView extends Omit<FileSummary, "clusters"> {
 	reviewed: boolean;
 	/** Every cluster is crossed off: the file counts as crossed off. */
 	crossedOff: boolean;
+	/**
+	 * The stored layout of this file in this patch set (raw; layout.ts
+	 * applies it).
+	 */
+	layout?: StoredLayout;
 }
 
 export interface Counts {
