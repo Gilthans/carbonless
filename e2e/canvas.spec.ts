@@ -200,6 +200,54 @@ test("Files changed has no pattern, full diff and since view; leaving it brings 
 	await expectPattern(page);
 });
 
+test("a direct load of Files changed never paints the pattern, not even before the app runs", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Before any page script: as soon as the body exists, and again at
+	// DOMContentLoaded (styles in, the app not yet rendered), note whether
+	// the canvas is plain and what the body paints.
+	await page.addInitScript(() => {
+		const seen: { at: string; plain: boolean; image: string }[] = [];
+		(window as unknown as { __canvasSeen: typeof seen }).__canvasSeen = seen;
+		const note = (at: string) =>
+			seen.push({
+				at,
+				plain: document.documentElement.hasAttribute("data-plain-canvas"),
+				image: document.body
+					? getComputedStyle(document.body).backgroundImage
+					: "",
+			});
+		const watch = new MutationObserver(() => {
+			if (!document.body) return;
+			watch.disconnect();
+			note("body");
+		});
+		watch.observe(document, { childList: true, subtree: true });
+		document.addEventListener("DOMContentLoaded", () => note("ready"));
+	});
+	await pr(fixture);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files"));
+	await expect(page.getByRole("region", { name: "src/core.ts" })).toBeVisible();
+	const seen = await page.evaluate(
+		() =>
+			(
+				window as unknown as {
+					__canvasSeen: { at: string; plain: boolean; image: string }[];
+				}
+			).__canvasSeen,
+	);
+	expect(seen.map((x) => x.at)).toEqual(["body", "ready"]);
+	for (const x of seen) {
+		expect(x.plain, x.at).toBe(true);
+		expect(x.image, x.at).not.toContain("data:image/svg+xml");
+	}
+	expect(seen.find((x) => x.at === "ready")?.image).toBe("none");
+	await expectPlain(page);
+});
+
 test("Final Verdict and an unknown page keep their text off the pattern", async ({
 	page,
 	pr,

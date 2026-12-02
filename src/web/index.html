@@ -16,6 +16,12 @@
 			crossorigin="use-credentials"
 		/>
 		<title>carbonless</title>
+		<!-- Files changed keeps the plain canvas from the first paint, before
+		     the app runs: PLAIN_CANVAS_PATH (plainCanvas.ts), copied here. -->
+		<script>
+			if (/^\/r\/[^/]+\/files\/?$/.test(location.pathname))
+				document.documentElement.setAttribute("data-plain-canvas", "");
+		</script>
 	</head>
 	<body>
 		<div id="root"></div>
