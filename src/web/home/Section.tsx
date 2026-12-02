@@ -140,7 +140,7 @@ export function Section(props: {
 							className="self-center text-accent"
 						/>
 					)}
-					<span>{SECTION_LABELS[id]}</span>
+					<span className="whitespace-nowrap">{SECTION_LABELS[id]}</span>
 					{/* The spinner and the count share one place, as wide as a
 					    two-digit count: one replacing the other moves nothing. */}
 					{loading ? (

@@ -2685,6 +2685,8 @@ test("each section's label sits between two hidden flourishes, with no sideways 
 		if (!l || !t || !r) throw new Error("not laid out");
 		expect(l.x + l.width).toBeLessThanOrEqual(t.x);
 		expect(t.x + t.width).toBeLessThanOrEqual(r.x);
+		// The label stays on one line beside its hint.
+		expect(await label.evaluate((el) => el.getClientRects().length)).toBe(1);
 	}
 	expect(
 		await page.evaluate(
