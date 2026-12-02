@@ -6,7 +6,8 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
-import { ApiError, overviewQuery, REVIEW_KEY, sessionQuery } from "../api";
+import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
+import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
@@ -137,12 +138,9 @@ function useAgentSync(
 		if (layoutRev === undefined || layoutRev === lastLayout.current) return;
 		lastLayout.current = layoutRev;
 		void client.invalidateQueries({ queryKey: REVIEW_KEY });
-		// An edit on an unstarted head starts its patch set: the list of them.
-		void client.invalidateQueries({ queryKey: sessionQuery.queryKey });
-		void client.invalidateQueries({ queryKey: ["rereview"] });
-		void client.invalidateQueries({
-			predicate: (q) => q.queryKey[0] === "hunks" && q.queryKey[3] !== null,
-		});
+		// The patch-set list (an edit on an unstarted head starts one), the
+		// engine's answers, the since view's hunks.
+		layoutMoved(client);
 	}, [layoutRev, client]);
 }
 
