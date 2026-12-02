@@ -11,7 +11,13 @@ import {
 	sideBySide,
 	tapFilesButton,
 } from "./files-ui";
-import { type Crb, expect, type PrOptions, test } from "./fixtures";
+import {
+	type Crb,
+	expect,
+	expectFiligree,
+	type PrOptions,
+	test,
+} from "./fixtures";
 
 const LONG_DIR = "src/server/review/storage/adapters/git/refs/internal/legacy";
 const lines = (n: number, tag: string) =>
@@ -204,6 +210,11 @@ test.describe("phone", () => {
 		const sheet = page.getByRole("dialog", { name: "Files" });
 		await expect(sheet).toBeVisible();
 		await expect(sheet.getByTestId("file-tree")).toBeVisible();
+		await expectFiligree(
+			sheet.getByRole("heading", { level: 2 }),
+			"Files",
+			sheet.getByRole("button", { name: "Close" }),
+		);
 		// No resize handle: the sheet takes the screen's width.
 		await expect(
 			page.getByRole("separator", { name: "Resize file tree" }),

@@ -1,4 +1,4 @@
-import { expect, reviewPage, test } from "./fixtures";
+import { expect, expectFiligree, reviewPage, test } from "./fixtures";
 
 test("Settings sits in the app bar, compact header included, and switches hidden characters", async ({
 	page,
@@ -34,6 +34,11 @@ test("Settings sits in the app bar, compact header included, and switches hidden
 	await gear.click();
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	await expect(dialog).toBeVisible();
+	await expectFiligree(
+		dialog.getByRole("heading", { level: 2 }),
+		"Settings",
+		isMobile ? dialog.getByRole("button", { name: "Close" }) : undefined,
+	);
 	const toggle = dialog.getByRole("switch", { name: "Show hidden characters" });
 	await expect(toggle).toHaveAttribute("aria-checked", "true");
 	expect((await toggle.boundingBox())?.height).toBeGreaterThanOrEqual(40);

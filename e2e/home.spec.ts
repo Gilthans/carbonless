@@ -22,6 +22,7 @@ import {
 import {
 	advanceUntilVisible,
 	expect,
+	expectFiligree,
 	expectLoadingThen,
 	installClock,
 	OWNER_REPO,
@@ -2706,6 +2707,20 @@ test("each section's label sits between two hidden flourishes, with no sideways 
 		expect(t.x + t.width).toBeLessThanOrEqual(r.x);
 		// The label stays on one line beside its hint.
 		expect(await label.evaluate((el) => el.getClientRects().length)).toBe(1);
+	}
+	if (isMobile) {
+		// The phone's row sheet: its title (#n) between flourishes too.
+		const row = section(page, "Mine").getByTestId("home-row").first();
+		await row.getByRole("button", { name: /^Actions for #/ }).click();
+		const sheet = page.getByRole("dialog");
+		await expect(sheet).toBeVisible();
+		const title = sheet.getByRole("heading", { level: 2 });
+		await expectFiligree(
+			title,
+			(await title.textContent()) ?? "",
+			sheet.getByRole("button", { name: "Close" }),
+		);
+		expect(await title.textContent()).toMatch(/^#\d+$/);
 	}
 	expect(
 		await page.evaluate(

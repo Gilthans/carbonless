@@ -63,6 +63,12 @@ export function Flourish({
 	);
 }
 
+/**
+ * Flourishes beside a dialog's large title: small on a phone, where the
+ * title and its Close share the width; the label's size from sm up.
+ */
+export const TITLE_FLOURISH = "h-2.5 w-[53px] sm:h-[18px] sm:w-24";
+
 /** Flourishes for small labels (Home's, a dialog's groups): 16:3 too. */
 export const SMALL_FLOURISH = "h-2.5 w-[53px] sm:h-3 sm:w-16";
 

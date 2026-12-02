@@ -31,6 +31,7 @@ import {
 	type UpdateNotes,
 } from "../shared/whatsNew";
 import { fetchJson } from "./api";
+import { FiligreeLabel, TITLE_FLOURISH } from "./brand/Filigree";
 import { RelativeTime, useNow } from "./RelativeTime";
 import { SkeletonBar, Spinner } from "./Spinner";
 import { Tooltip, TooltipLayer } from "./Tooltip";
@@ -636,9 +637,9 @@ export function WhatsNewModal(props: {
 							el?.setAttribute("autofocus", "");
 						}}
 						tabIndex={-1}
-						className="shrink-0 text-xl font-bold text-ink outline-none"
+						className="min-w-0 text-xl font-bold text-ink outline-none"
 					>
-						What's new
+						<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
 					</h2>
 					{info && version && (
 						<span

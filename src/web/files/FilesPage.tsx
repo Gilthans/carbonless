@@ -50,6 +50,7 @@ import {
 	type RereviewTo,
 	sessionQuery,
 } from "../api";
+import { FiligreeLabel } from "../brand/Filigree";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
@@ -212,9 +213,9 @@ function FilesSheet(props: {
 				<div className="flex items-center justify-between border-b border-line px-4 py-1">
 					<h2
 						id="files-sheet-title"
-						className="text-xs font-semibold tracking-[0.18em] text-label uppercase"
+						className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 					>
-						Files
+						<FiligreeLabel label="Files" />
 					</h2>
 					<button
 						type="button"
