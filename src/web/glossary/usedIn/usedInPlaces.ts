@@ -29,7 +29,7 @@ import { isOrphanLeft, orphanBase } from "../../files/orphanLeft";
  * the compared patch set's head that only it had (the since view's
  * removed row of it, earlierRow, CAR-233).
  */
-export interface PlaceTarget {
+interface PlaceTarget {
 	side: DiffSide;
 	line: number;
 	earlier?: true;

@@ -28,7 +28,7 @@ import { parseComparison, reviewTargetOf } from "../../files/comparison";
 import { treeOrder } from "../../files/fileOrder";
 import { goneFiles, goneFileView } from "../../files/since";
 
-export interface UsedInSource {
+interface UsedInSource {
 	status: "ready";
 	revision: string;
 	/** The tree's files in its order, then the since view's gone files. */
