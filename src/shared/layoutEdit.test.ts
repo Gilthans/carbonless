@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { gapBefore, orderedRows, rowKey } from "./displayOrder";
+import { orderedRows, rowKey } from "./displayOrder";
 import {
 	applyLayout,
 	editLayout,
@@ -169,55 +169,83 @@ describe("editLayout", () => {
 		expect(applyLayout(o, l2).starts).toEqual([0, 5]);
 	});
 
-	it("never a cut and a join at one boundary, but the marker (random edits)", () => {
-		const { clusters, o, rows } = fixture();
-		const n = rows.length;
-		const edit = fc.oneof(
-			fc
-				.tuple(fc.nat(n - 1), fc.nat(n - 1))
-				.map(([a, b]) =>
-					split(at(rows, Math.min(a, b)), at(rows, Math.max(a, b))),
-				),
-			fc.array(fc.nat(6), { minLength: 2, maxLength: 3 }).map(
-				(xs): LayoutEdit => ({
-					op: "merge",
-					ids: xs.map((x) => ids(clusters, null)[x % 3] as string),
-				}),
-			),
-		);
+	it("random edits: exact boundary postconditions, every row in one cluster", () => {
+		// Random files: several hunks, some with a blank line to cut at.
+		const fileArb = fc
+			.array(fc.tuple(fc.nat(4), fc.nat(4), fc.boolean()), {
+				minLength: 1,
+				maxLength: 5,
+			})
+			.map((hunks) => {
+				const out: Cluster[] = [];
+				let oldNo = 1;
+				let newNo = 1;
+				hunks.forEach(([r0, a, blank], h) => {
+					const r = r0 + a === 0 ? 1 : r0;
+					const removed = Array.from({ length: r }, (_, i) =>
+						blank && i === 1 ? "" : `x${h}${i}`,
+					);
+					const added = Array.from({ length: a }, (_, i) =>
+						blank && i === 1 ? "" : `y${h}${i}`,
+					);
+					out.push(cluster(`k${h}`, oldNo, removed, newNo, added));
+					oldNo += r + 5;
+					newNo += a + 5;
+				});
+				return out;
+			});
+		const editArb = fc.tuple(fc.boolean(), fc.nat(50), fc.nat(50));
+		const sameList = (x: number[], y: number[]) => expect(x).toEqual(y);
 		fc.assert(
-			fc.property(fc.array(edit, { maxLength: 8 }), (edits) => {
-				let stored: StoredLayout | null = null;
-				for (const e of edits) {
-					const current = fileLayout(clusters, stored);
-					const r = editLayout(
-						o,
-						clusters,
-						stored,
-						e.op === "merge" ? { op: "merge", ids: e.ids.map((id) => id) } : e,
-						"h",
-					);
-					// merge ids come from the default clusters; stale ones may refuse
-					if (!r.ok) continue;
-					stored = r.layout;
-					void current;
-					const joinBefore = new Set(
-						(stored?.joins ?? []).map((j) => rowKey(j.before)),
-					);
-					for (const c of stored?.cuts ?? []) {
-						const i = rows.findIndex((x) => rowKey(x) === rowKey(c.before));
-						if (joinBefore.has(rowKey(c.before))) {
-							expect(gapBefore(o, i)).toBe(true);
+			fc.property(
+				fileArb,
+				fc.array(editArb, { maxLength: 10 }),
+				(cs, edits) => {
+					const o = orderedRows(cs);
+					const n = o.rows.length;
+					let stored: StoredLayout | null = null;
+					for (const [isSplit, x, y] of edits) {
+						const old = applyLayout(o, stored).starts;
+						let wanted: number[];
+						let r: ReturnType<typeof editLayout>;
+						if (isSplit) {
+							const a = Math.min(x % n, y % n);
+							const b = Math.max(x % n, y % n);
+							r = editLayout(
+								o,
+								cs,
+								stored,
+								split(at(o.rows, a), at(o.rows, b)),
+								"h",
+							);
+							const set = new Set(old.filter((s) => s < a || s > b + 1));
+							set.add(0);
+							if (a > 0) set.add(a);
+							if (b + 1 < n) set.add(b + 1);
+							wanted = [...set].sort((p, q) => p - q);
+						} else {
+							const list = ids(cs, stored);
+							if (list.length < 2) continue;
+							const lo = x % (list.length - 1);
+							const hi = lo + 1 + (y % (list.length - 1 - lo));
+							r = editLayout(
+								o,
+								cs,
+								stored,
+								{ op: "merge", ids: list.slice(lo, hi + 1) },
+								"h",
+							);
+							wanted = old.filter((_, k) => k <= lo || k > hi);
 						}
+						if (!r.ok) throw new Error(`valid edit refused: ${r.reason}`);
+						sameList(applyLayout(o, r.layout).starts, wanted);
+						stored = r.layout;
+						// every changed line in exactly one cluster
+						const lc = fileLayout(cs, stored);
+						expect(lc.clusters.reduce((s, c) => s + c.lines, 0)).toBe(n);
 					}
-					// every row in exactly one cluster
-					const lc = fileLayout(clusters, stored);
-					expect(lc.clusters.reduce((s, c) => s + c.lines, 0)).toBe(n);
-					const starts = applyLayout(o, stored).starts;
-					expect(starts[0]).toBe(0);
-					expect(new Set(starts).size).toBe(starts.length);
-				}
-			}),
+				},
+			),
 			{ numRuns: 200 },
 		);
 	});
@@ -240,7 +268,7 @@ describe("editLayout", () => {
 			{ op: "merge", ids: [a, "o999"] },
 			"h",
 		);
-		expect(unknown.ok).toBe(false);
+		expect(unknown).toMatchObject({ ok: false, ids: ["o999"] });
 		for (const list of [[], [a], [a, a]]) {
 			expect(
 				editLayout(o, clusters, null, { op: "merge", ids: list }, "h").ok,
@@ -299,25 +327,16 @@ describe("editLayout", () => {
 		).toBe(2000);
 	});
 
-	it("refuses a by over the limit", () => {
+	it("cuts a by over the limit to 80 code points, never splitting a pair", () => {
 		const { clusters, o, rows } = fixture();
-		const r = editLayout(
-			o,
-			clusters,
-			null,
-			split(rows[1], rows[1]),
-			"x".repeat(MAX_LAYOUT_BY + 1),
+		const long = "\u{1F600}".repeat(MAX_LAYOUT_BY + 5);
+		const l = layoutOf(
+			editLayout(o, clusters, null, split(rows[1], rows[1]), long),
 		);
-		expect(r.ok).toBe(false);
-		expect(
-			editLayout(
-				o,
-				clusters,
-				null,
-				split(rows[1], rows[1]),
-				"x".repeat(MAX_LAYOUT_BY),
-			).ok,
-		).toBe(true);
+		for (const c of l.cuts) {
+			expect([...c.by]).toHaveLength(MAX_LAYOUT_BY);
+			expect(c.by).toBe("\u{1F600}".repeat(MAX_LAYOUT_BY));
+		}
 	});
 
 	it("reset", () => {
@@ -379,7 +398,7 @@ describe("editLayout", () => {
 	});
 
 	it("refuses when the file's clusters share a key", () => {
-		const { o, rows } = fixture();
+		const { rows } = fixture();
 		const dup = [
 			cluster("D", 1, ["a"], 1, ["b"]),
 			cluster("D", 9, ["a"], 9, ["b"]),
@@ -392,6 +411,5 @@ describe("editLayout", () => {
 			"h",
 		);
 		expect(r.ok).toBe(false);
-		void o;
 	});
 });

@@ -264,8 +264,8 @@ const refuse = (reason: string, ids?: string[]): EditResult =>
  * removes the join, and a cut where a default boundary already is stores
  * nothing. The first cut inside a run stores the run's whole set (marker on
  * its first row, then every boundary showing), so it is the reviewer's from
- * then on. Refuses, never truncates, past MAX_LAYOUT_ENTRIES or a `by`
- * over MAX_LAYOUT_BY. `layout` is null when no entry is left; `changed` says
+ * then on. Refuses, never truncates, a layout past MAX_LAYOUT_ENTRIES; a `by`
+ * over MAX_LAYOUT_BY code points is cut to it. `layout` is null when no entry is left; `changed` says
  * whether the entries differ from the valid stored ones.
  */
 export function editLayout(
@@ -275,7 +275,7 @@ export function editLayout(
 	edit: LayoutEdit,
 	by: string,
 ): EditResult {
-	if (by.length > MAX_LAYOUT_BY) return refuse("by is too long");
+	by = [...by].slice(0, MAX_LAYOUT_BY).join("");
 	if (sharesKey(clusters)) {
 		return refuse("This file's layout can't be edited");
 	}
@@ -375,7 +375,7 @@ export function editLayout(
 	};
 
 	if (edit.op === "split") {
-		const side = (r: LayoutRow) => (r[0] === "n" ? "RIGHT" : "LEFT");
+		const side = (r: LayoutRow) => (r[0] === "o" ? "LEFT" : "RIGHT");
 		const i = index.get(rowKey(edit.from));
 		const j = index.get(rowKey(edit.to));
 		for (const [r, x] of [
@@ -399,7 +399,8 @@ export function editLayout(
 		);
 		const want = new Set(edit.ids);
 		const unknown = [...want].filter((id) => !idOf.includes(id));
-		if (unknown.length) return refuse(`Unknown cluster: ${unknown.join(", ")}`);
+		if (unknown.length)
+			return refuse(`Unknown cluster: ${unknown.join(", ")}`, unknown);
 		if (want.size < 2) return refuse("Merge needs two or more clusters");
 		const picked = idOf.flatMap((id, k) => (want.has(id) ? [k] : []));
 		const lo = picked[0] as number;
