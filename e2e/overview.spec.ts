@@ -998,15 +998,21 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 	const refresh = page.getByRole("button", { name: "Refresh" });
 	await refresh.click();
 	const busy = page.getByRole("button", { name: "Refreshing…" });
-	const ring = busy.locator("svg[data-spinner]");
-	await expect(ring).toBeVisible();
-	await expect(ring).toHaveAttribute("aria-hidden", "true");
-	// 16px: the ring and its three drops of paint.
+	const spinner = busy.locator("[data-spinner]");
+	await expect(spinner).toBeVisible();
+	await expect(spinner).toHaveAttribute("aria-hidden", "true");
+	// 16px: the ring and its three drops of paint, over the handle.
+	const ring = spinner.locator("svg[data-spinner-ring]");
 	await expect(ring.locator("[data-spinner-drops] circle")).toHaveCount(3);
-	expect(await animations("svg[data-spinner]")).toContain("spin");
+	await expect(spinner.locator("svg[data-spinner-handle] line")).toHaveCount(1);
+	// The ring spins; the handle stays put.
+	expect(await animations("svg[data-spinner-ring]")).toContain("spin");
+	expect(new Set(await animations("svg[data-spinner-handle]"))).toEqual(
+		new Set(["none"]),
+	);
 	// Reduced motion: the ring holds still.
 	await page.emulateMedia({ reducedMotion: "reduce" });
-	expect(new Set(await animations("svg[data-spinner]"))).toEqual(
+	expect(new Set(await animations("svg[data-spinner-ring]"))).toEqual(
 		new Set(["none"]),
 	);
 	release(p.scenarioPath, "threads");
@@ -1014,7 +1020,7 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 	// Idle: the sync icon again, no ring.
 	await expect(refresh).toBeEnabled();
 	await expect(refresh.locator("svg.octicon-sync")).toBeVisible();
-	await expect(refresh.locator("svg[data-spinner]")).toHaveCount(0);
+	await expect(refresh.locator("[data-spinner]")).toHaveCount(0);
 	// A skeleton bar under reduced motion: still, still branded. (A reload
 	// reads the threads from crb's copy: no held skeleton to look at.)
 	await page.evaluate(() => {

@@ -13,36 +13,55 @@ afterEach(cleanup);
 /** Every size a spinner is drawn at in the app (default 16, AgentChip 18). */
 const SIZES = [10, 12, 14, 16, 18, 20, 24];
 
+const parts = (container: HTMLElement) => {
+	const box = container.querySelector<HTMLElement>("[data-spinner]");
+	return {
+		box,
+		ring: box?.querySelector("svg[data-spinner-ring]"),
+		handle: box?.querySelector("svg[data-spinner-handle]"),
+	};
+};
+
 describe("SpinnerIcon", () => {
 	it.each(SIZES)(
-		"draws the gradient ring at %ipx, spinning, hidden",
+		"draws the magnifier at %ipx: a spinning ring over a still handle, hidden",
 		(size) => {
 			const { container } = render(<SpinnerIcon size={size} />);
-			const svg = container.querySelector("svg");
-			expect(svg).not.toBeNull();
-			expect(svg?.getAttribute("width")).toBe(String(size));
-			expect(svg?.getAttribute("height")).toBe(String(size));
-			expect(svg?.getAttribute("aria-hidden")).toBe("true");
-			expect(svg).toHaveClass("animate-spin", "motion-reduce:animate-none");
-			// The ring's stroke points at this spinner's own gradient.
-			const gradient = svg?.querySelector("linearGradient");
-			expect(gradient?.id).toBeTruthy();
+			const { box, ring, handle } = parts(container);
+			expect(box?.getAttribute("aria-hidden")).toBe("true");
+			expect(box?.style.width).toBe(`${size}px`);
+			expect(box?.style.height).toBe(`${size}px`);
+			// The first svg spins (what callers' tests look for); the handle
+			// doesn't.
+			expect(container.querySelector("svg")).toBe(ring);
+			expect(ring).toHaveClass("animate-spin", "motion-reduce:animate-none");
+			expect(handle).not.toHaveClass("animate-spin");
+			expect(handle?.getAttribute("width")).toBe(String(size));
+			// Each points at this spinner's own gradient.
+			const [ringGradient, handleGradient] = [ring, handle].map(
+				(svg) => svg?.querySelector("linearGradient")?.id,
+			);
+			expect(ringGradient).toBeTruthy();
+			expect(handleGradient).toBeTruthy();
 			expect(
-				svg?.querySelector(`circle[stroke="url(#${gradient?.id})"]`),
+				ring?.querySelector(`circle[stroke="url(#${ringGradient})"]`),
+			).not.toBeNull();
+			expect(
+				handle?.querySelector(`line[stroke="url(#${handleGradient})"]`),
 			).not.toBeNull();
 			// Paint drops only where they are more than a pixel.
-			expect(svg?.querySelectorAll("[data-spinner-drops] circle")).toHaveLength(
-				size >= SPINNER_DROPS_MIN ? 3 : 0,
-			);
+			expect(
+				ring?.querySelectorAll("[data-spinner-drops] circle"),
+			).toHaveLength(size >= SPINNER_DROPS_MIN ? 3 : 0);
 		},
 	);
 
 	it("is 16px by default", () => {
 		const { container } = render(<SpinnerIcon />);
-		expect(container.querySelector("svg")?.getAttribute("width")).toBe("16");
+		expect(parts(container).box?.style.width).toBe("16px");
 	});
 
-	it("gives each spinner its own gradient id", () => {
+	it("gives each spinner its own gradient ids", () => {
 		const { container } = render(
 			<>
 				<SpinnerIcon />
@@ -52,15 +71,15 @@ describe("SpinnerIcon", () => {
 		const ids = [...container.querySelectorAll("linearGradient")].map(
 			(g) => g.id,
 		);
-		expect(ids).toHaveLength(2);
-		expect(new Set(ids).size).toBe(2);
+		expect(ids).toHaveLength(4);
+		expect(new Set(ids).size).toBe(4);
 		// Usable in url(#…) as is.
 		for (const id of ids) expect(id).toMatch(/^[a-zA-Z0-9_-]+$/);
 	});
 });
 
 describe("Spinner", () => {
-	it("keeps its name and status role around the ring", () => {
+	it("keeps its name and status role around the magnifier", () => {
 		render(
 			<Spinner label="Opening the PR" size={12}>
 				Opening…
@@ -68,7 +87,9 @@ describe("Spinner", () => {
 		);
 		const status = screen.getByRole("status", { name: "Opening the PR" });
 		expect(status).toHaveTextContent("Opening…");
-		expect(status.querySelector("svg")?.getAttribute("width")).toBe("12");
+		expect(
+			status.querySelector<HTMLElement>("[data-spinner]")?.style.width,
+		).toBe("12px");
 	});
 });
 
