@@ -307,6 +307,43 @@ describe("new threads", () => {
 		expect(threads[0]?.comments.map((c) => c.body)).toEqual(["Why not a map?"]);
 	});
 
+	it("not among the PR's newest threads (five started since, while GitHub lagged): found among all of them, then read (CAR-419)", async () => {
+		tweak({ threadUnlisted: true });
+		writeWaits.sleep = async (ms) => {
+			waited.push(ms);
+			if (waited.length > 1) return;
+			// GitHub lists it now, and five threads others started after it.
+			const path = process.env.CRB_FAKE_GH ?? "";
+			listReplies(path);
+			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+			const graph = s.prs[12]?.graphql as { reviewThreads: unknown[] };
+			for (let i = 0; i < 5; i++) {
+				graph.reviewThreads.push(
+					reviewThread({ path: "a.txt", line: 26 }, [
+						threadComment({
+							login: "rev",
+							text: `Later ${i}`,
+							commit: pr.head(),
+						}),
+					]),
+				);
+			}
+			writeFileAtomic(path, JSON.stringify(s, null, "\t"));
+		};
+		const from = pr.ghLog().length;
+		const { thread, comments } = await session.startThread(request());
+		const calls = pr.ghLog().slice(from);
+		expect(thread.id).toBe("T12-1");
+		expect(comments.comments.map((c) => c.body)).toEqual(["Why not a map?"]);
+		// The newest five, after each wait; then all of them, and its re-read.
+		expect(calls.match(/reviewThreads\(last: 5\)/g)).toHaveLength(3);
+		expect(calls).toMatch(/reviewThreads\(first: /);
+		expect(calls).toMatch(
+			/node\(id: \$id\) \{\s*\.\.\. on PullRequestReviewThread/,
+		);
+		expect(posts()).toHaveLength(1);
+	});
+
 	it("a range across lines, a range from LEFT to RIGHT, and a LEFT line: GitHub's exact lines", async () => {
 		const cases: [Partial<NewThreadRequest>, Partial<Stored>][] = [
 			[

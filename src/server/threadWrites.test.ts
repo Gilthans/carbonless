@@ -902,10 +902,18 @@ describe("thread writes", () => {
 			// The write goes through; every read of threads' comments fails:
 			// answered from GitHub's answer to it all the same (CAR-419).
 			threads({ failGraphql: "nodes(ids:" });
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 			await expect(
 				session.setThreadResolved("T12-0", true),
 			).resolves.toMatchObject({ resolved: true });
 			await session.writeFollowUps();
+			// The background re-read's failure is logged, once.
+			expect(
+				warn.mock.calls.filter(([line]) =>
+					/^crb: a thread write's re-read failed: /.test(String(line)),
+				),
+			).toHaveLength(1);
+			warn.mockRestore();
 			expect(stored().prs[12]?.graphql.reviewThreads[0]?.isResolved).toBe(true);
 			expect(await thread(readId)).toMatchObject({ resolved: true });
 			expect(await bodiesIn(readId)).toHaveLength(2);
@@ -1043,6 +1051,56 @@ describe("thread writes", () => {
 			releaseAll(["thread", "threadContent"]);
 			await session.writeFollowUps();
 			expect(threadReads()).toBe(reads);
+		});
+
+		it("close() doesn't wait out a re-read's pause while GitHub lags", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			threads({ replyUnlisted: true });
+			// The pause between re-reads never ends by itself.
+			let parked = false;
+			writeWaits.sleep = () => {
+				parked = true;
+				return new Promise(() => {});
+			};
+			await reply("Lagging");
+			await vi.waitFor(() => expect(parked).toBe(true), { timeout: 10_000 });
+			await session.close();
+			await session.writeFollowUps();
+		});
+
+		it("a reply GitHub doesn't list yet stays when a later resolve's re-read lands", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			threads({ replyUnlisted: true });
+			await reply("Stays");
+			// Its own re-reads gave up: GitHub still doesn't list it.
+			await session.writeFollowUps();
+			await session.setThreadResolved("T12-0", true);
+			// The resolve's re-read: GitHub's copy, resolved, without the reply.
+			await session.writeFollowUps();
+			expect(await thread0()).toMatchObject({
+				resolved: true,
+				commentCount: 3,
+			});
+			expect(await shown(readId, "Stays")).toHaveLength(1);
+			// Listed at last: once, on a read started now too.
+			listReplies(process.env.CRB_FAKE_GH ?? "");
+			const fresh = await session.overview(0);
+			expect(await shown(fresh.readId, "Stays")).toHaveLength(1);
+		});
+
+		it("two quick replies GitHub doesn't list yet: the second's re-read keeps the first", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			threads({ replyUnlisted: true });
+			await reply("One");
+			await session.writeFollowUps();
+			await reply("Two");
+			await session.writeFollowUps();
+			expect((await thread0())?.commentCount).toBe(4);
+			expect(await shown(readId, "One")).toHaveLength(1);
+			expect(await shown(readId, "Two")).toHaveLength(1);
 		});
 	});
 

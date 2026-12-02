@@ -110,12 +110,25 @@ export interface ThreadWriteTarget {
 	/** Stops a write's background re-reads (the session closing). */
 	signal?: AbortSignal;
 	/**
-	 * Keeps `edit` of thread `id` (as `known`) on the reads that start from
-	 * now on too, until the function returned is called: a reply GitHub's
-	 * GraphQL doesn't list yet stays on a page read meanwhile (a Refresh,
-	 * an agent's read). Absent: not carried.
+	 * Carries reply `nodeId` of thread `id` (`edit` adds it, as `known`):
+	 * on the reads that start from now on, and (carried) on top of every
+	 * write's re-read of the thread, until a re-read lists it (uncarry) or
+	 * CARRY_MS pass. A reply GitHub's GraphQL doesn't list yet stays on a
+	 * page read meanwhile (a Refresh, an agent's read), and a later write's
+	 * re-read (a resolve, another reply) doesn't drop it. Absent: not
+	 * carried.
 	 */
-	carry?: (id: string, edit: (nodes: ThreadNodes) => ThreadNodes) => () => void;
+	carry?: (
+		id: string,
+		nodeId: string,
+		edit: (nodes: ThreadNodes) => ThreadNodes,
+	) => void;
+	/** The replies carried for thread `id` (carry), still due. */
+	carried?: (
+		id: string,
+	) => { nodeId: string; edit: (nodes: ThreadNodes) => ThreadNodes }[];
+	/** Ends the carry of reply `nodeId`: a re-read lists it. */
+	uncarry?: (nodeId: string) => void;
 	/**
 	 * Called once a reply or a new thread of the viewer's posted (not
 	 * found posted by a resend): keeps their review request (the attention
@@ -375,7 +388,12 @@ async function update(
 	nodes: ThreadNodes,
 	read: Pick<Reread, "seq" | "startedAt">,
 	commentId?: string,
+	/** GitHub's own copy, when `nodes` add to it: what lists a reply. */
+	github: ThreadNodes = nodes,
 ): Promise<ThreadUpdate> {
+	// Replies GitHub doesn't list yet stay (carry): a re-read never drops
+	// one, whichever write's it is.
+	nodes = withCarried(target, threadId, nodes, github);
 	// What this session deleted stays out, even while GraphQL lists it.
 	nodes = withoutDeleted(target, nodes);
 	target.apply(threadId, nodes, read.seq, read.startedAt);
@@ -383,17 +401,54 @@ async function update(
 }
 
 /**
+ * `nodes` (a re-read of thread `id`) with the replies still carried for
+ * it that they don't list; those they list are carried no more.
+ */
+function withCarried(
+	target: ThreadWriteTarget,
+	id: string,
+	nodes: ThreadNodes,
+	github: ThreadNodes,
+): ThreadNodes {
+	for (const { nodeId, edit } of target.carried?.(id) ?? []) {
+		if (lists(github, nodeId)) target.uncarry?.(nodeId);
+		else nodes = edit(nodes);
+	}
+	return nodes;
+}
+
+/**
  * Runs `work`, a write's follow-up re-read, off the request path
- * (target.background); its failure is only logged by the absence of a
- * fresher copy: the kept reads keep the write's known edit meanwhile.
+ * (target.background, which logs a failure); the kept reads keep the
+ * write's known edit meanwhile.
  */
 function inBackground(
 	target: ThreadWriteTarget,
 	work: () => Promise<unknown>,
 ): void {
-	const run = () => work().catch(() => {});
-	if (target.background) target.background(run);
-	else void run();
+	if (target.background) target.background(work);
+	else void work().catch(() => {});
+}
+
+/**
+ * Waits `ms` between a write's re-reads (writeWaits), or until the
+ * session closes (target.signal): then an AbortError, no more re-reads.
+ */
+async function pause(target: ThreadWriteTarget, ms: number): Promise<void> {
+	const signal = target.signal;
+	if (!signal) return writeWaits.sleep(ms);
+	const stopped = () => new DOMException("The session closed", "AbortError");
+	if (signal.aborted) throw stopped();
+	let onAbort = () => {};
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => reject(stopped());
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+	try {
+		await Promise.race([writeWaits.sleep(ms), aborted]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
 }
 
 /**
@@ -463,7 +518,7 @@ async function answerWith(
 	let read = await reread(target, threadId);
 	for (const wait of LIST_WAITS_MS) {
 		if (!read.nodes || lists(read.nodes, record.nodeId)) break;
-		await writeWaits.sleep(wait);
+		await pause(target, wait);
 		read = await reread(target, threadId);
 	}
 	const base = read.nodes ?? target.cached(threadId);
@@ -471,7 +526,7 @@ async function answerWith(
 		throw gone("Posted, but the thread is gone from GitHub");
 	}
 	const nodes = record.reply ? withPosted(base, record.reply) : base;
-	return update(target, threadId, nodes, read, record.nodeId);
+	return update(target, threadId, nodes, read, record.nodeId, base);
 }
 
 /**
@@ -521,7 +576,7 @@ export async function replyToThread(
 			);
 			const wait = waits[i];
 			if (found || wait === undefined) break;
-			await writeWaits.sleep(wait);
+			await pause(target, wait);
 			now = await reread(target, threadId);
 		}
 		if (found) {
@@ -583,15 +638,14 @@ export async function replyToThread(
 	const kept = target.cached(threadId);
 	if (!kept) return answerWith(target, threadId, record);
 	// Not once this session deleted it (a read started after the delete).
-	const done = target.carry?.(
+	target.carry?.(
 		threadId,
+		reply.nodeId,
 		onNodes((n) =>
 			target.deletedHere(reply.nodeId) ? n : withPosted(n, reply),
 		),
 	);
-	inBackground(target, () =>
-		answerWith(target, threadId, record).finally(() => done?.()),
-	);
+	inBackground(target, () => answerWith(target, threadId, record));
 	return threadUpdate(target, threadId, withPosted(kept, reply), reply.nodeId);
 }
 
@@ -768,7 +822,7 @@ export async function rereadUntil(
 	let read = await reread(target, threadId);
 	for (const wait of LIST_WAITS_MS) {
 		if (!read.nodes || shows(read.nodes)) break;
-		await writeWaits.sleep(wait);
+		await pause(target, wait);
 		read = await reread(target, threadId);
 	}
 	return read;
@@ -920,7 +974,14 @@ export async function editComment(
 	const shown = normal(stripMarker(rest.body));
 	const typed = escapeTags(req.body);
 	if (shown === normal(typed)) {
-		return update(target, threadId, answerNodes(now, rest), now, commentId);
+		return update(
+			target,
+			threadId,
+			answerNodes(now, rest),
+			now,
+			commentId,
+			now.nodes,
+		);
 	}
 	const from = normal(req.from);
 	if (!req.force && shown !== from && normal(unescapeTags(shown)) !== from) {
@@ -948,7 +1009,7 @@ export async function editComment(
 	const read = await rereadUntil(target, threadId, shows);
 	if (!read.nodes) throw gone("Edited, but the thread is gone from GitHub");
 	const nodes = shows(read.nodes) ? read.nodes : answerNodes(read, edited);
-	return update(target, threadId, nodes, read, commentId);
+	return update(target, threadId, nodes, read, commentId, read.nodes);
 }
 
 /**

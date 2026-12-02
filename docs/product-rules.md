@@ -844,9 +844,12 @@ loses them their turn.
 - **A write answers after GitHub's write alone** (CAR-419). A reply or a
   resolve is answered from GitHub's answer to the write, on the thread as
   the kept reads have it; the re-read runs in the background and replaces
-  it when it lands. A read started while GitHub's GraphQL doesn't list
-  the reply yet (a Refresh, an agent's read) carries it until the re-read
-  is done, never twice. A thread whose comments no kept read has yet is
+  it when it lands (so the answer has no one else's comments newer than
+  the kept read; the re-read brings them). Until GitHub's GraphQL lists a
+  reply (two minutes at most), it is carried: onto reads started meanwhile
+  (a Refresh, an agent's read) and onto every later write's re-read of the
+  thread (a quick resolve, another reply), never twice. A re-read that
+  fails is logged once; the write stays shown. A thread whose comments no kept read has yet is
   re-read first, as before. A new thread needs one read more (GitHub's
   comment doesn't name its thread, and GraphQL's thread-making mutation
   would join a pending review): the PR's newest threads, summary and
