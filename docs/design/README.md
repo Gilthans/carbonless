@@ -835,5 +835,8 @@ earlier events" (the Load more button's style) sits above the rail.
   `label` to `magenta`. `FiligreeLabel` centres them on Overview's sections
   (and their loading frames), Final Verdict's Blockers and Reviews, and the
   verdict card, whose header is Overview's (the standing verdict a subtitle
-  under the title); Home's section labels take a smaller `Flourish` pair.
+  under the title), Global settings' sections (Overview's heading bar,
+  `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
+  clear of Close, and its groups, small); Home's section labels take a
+  smaller `Flourish` pair.
   Hidden from assistive tech; they shrink on a phone so a label never wraps.

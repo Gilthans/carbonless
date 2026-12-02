@@ -7,7 +7,7 @@ import {
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { HomeRow, HomeSection, SectionId } from "../../shared/home";
-import { Flourish } from "../brand/Filigree";
+import { Flourish, SMALL_FLOURISH } from "../brand/Filigree";
 import { SkeletonBar } from "../overview/parts";
 import { PrRow, Sign } from "./PrRow";
 import { RowActions } from "./RowActions";
@@ -71,7 +71,7 @@ function SkeletonRow() {
 }
 
 /** Home's labels are smaller than Overview's: so are their flourishes. */
-const HOME_FLOURISH = "h-2.5 w-[53px] self-center sm:h-3 sm:w-16";
+const HOME_FLOURISH = `${SMALL_FLOURISH} self-center`;
 
 /**
  * One section: its visible rows (20, then a fold), and its hidden ones

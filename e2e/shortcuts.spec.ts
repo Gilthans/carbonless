@@ -175,3 +175,51 @@ test("on a phone, Settings has no shortcuts entry and nothing scrolls sideways",
 	).toHaveCount(0);
 	expect(await overflow(page)).toBeLessThanOrEqual(0);
 });
+
+test("the shortcuts help: its title and groups between hidden flourishes, clear of Close, at 390px too", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "no keyboard on a phone: the help isn't offered");
+	await setup(pr);
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expect(
+		page.getByRole("region", { name: "Human reviews" }),
+	).toBeVisible();
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.keyboard.press("?");
+		const dialog = help(page);
+		await expect(dialog).toBeVisible();
+		await expect(dialog).toHaveAccessibleName("Keyboard shortcuts");
+		const title = dialog.getByRole("heading", {
+			level: 2,
+			name: "Keyboard shortcuts",
+		});
+		const flourishes = title.getByTestId("flourish");
+		await expect(flourishes).toHaveCount(2);
+		for (const f of await flourishes.all()) {
+			await expect(f).toHaveAttribute("aria-hidden", "true");
+		}
+		// The right flourish stops short of Close.
+		const close = await dialog
+			.getByRole("button", { name: "Close" })
+			.boundingBox();
+		const right = await flourishes.last().boundingBox();
+		if (!close || !right) throw new Error("not laid out");
+		expect(right.x + right.width).toBeLessThanOrEqual(close.x);
+		// Each group's heading too, its name unchanged.
+		const groups = dialog.getByRole("heading", { level: 3 });
+		expect(await groups.count()).toBeGreaterThan(0);
+		for (const g of await groups.all()) {
+			await expect(g.getByTestId("flourish")).toHaveCount(2);
+			await expect(g).toHaveAccessibleName((await g.textContent()) ?? "");
+		}
+		expect(await overflow(page)).toBeLessThanOrEqual(0);
+		await page.keyboard.press("Escape");
+		await expect(dialog).toBeHidden();
+	}
+});

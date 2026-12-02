@@ -63,17 +63,27 @@ export function Flourish({
 	);
 }
 
+/** Flourishes for small labels (Home's, a dialog's groups): 16:3 too. */
+export const SMALL_FLOURISH = "h-2.5 w-[53px] sm:h-3 sm:w-16";
+
 /**
  * A major section label between two mirrored flourishes. The label never
  * wraps; on a narrow screen the flourishes shrink first. Put it inside a
  * heading: the flourishes are hidden, so the heading's name is the label.
  */
-export function FiligreeLabel({ label }: { label: string }) {
+export function FiligreeLabel({
+	label,
+	size,
+}: {
+	label: string;
+	/** The flourishes' size (Flourish's `size`), for smaller labels. */
+	size?: string;
+}) {
 	return (
 		<span className="flex items-center justify-center gap-2 sm:gap-2.5">
-			<Flourish mirror />
+			<Flourish mirror size={size} />
 			<span className="shrink-0 whitespace-nowrap">{label}</span>
-			<Flourish />
+			<Flourish size={size} />
 		</span>
 	);
 }
