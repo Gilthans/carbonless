@@ -117,7 +117,12 @@ const E2E_MAP = [
 	// routes; the underlines, card and panel are its own spec's.
 	[
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
-		["glossary"],
+		["glossary", "glossary-books"],
+	],
+	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
+	[
+		/^src\/web\/glossary\/(?!.*\.test\.tsx?$)|^e2e\/glossary-books\.spec\.ts$/,
+		["glossary", "glossary-books"],
 	],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.

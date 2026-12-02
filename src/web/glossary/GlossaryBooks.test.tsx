@@ -1,0 +1,951 @@
+// @vitest-environment jsdom
+/** Glossary books in the panel and the card (CAR-377), against mocked answers. */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectLoadingThen, heldJson } from "../../../test/loading";
+import type {
+	BookRef,
+	GlossaryEntry,
+	HiddenEntry,
+	MyBook,
+	UsedBook,
+} from "../../shared/glossary";
+import type { HomeRow, HomeView, RepoHome } from "../../shared/home";
+import type { PrOverview } from "../../shared/types";
+import { overviewQuery } from "../api";
+import { closeGlossary, openGlossary, setBookFilter } from "./drawerStore";
+import { GlossaryCardHost } from "./GlossaryCard";
+import { GlossaryDrawer } from "./GlossaryDrawer";
+import { choiceMatches, reviewChoices } from "./ReviewPicker";
+
+const ID = (n: number) => `01jgl${String(n).padStart(21, "0")}`;
+const REVIEW: BookRef = { id: "review", name: "This review" };
+const KAFKA: BookRef = { id: "01jbk000000000000000000001", name: "Kafka" };
+const BILLING: BookRef = { id: "01jbk000000000000000000002", name: "Billing" };
+
+const entry = (
+	n: number,
+	term: string,
+	books: BookRef[],
+	more: Partial<GlossaryEntry> = {},
+): GlossaryEntry => ({
+	id: ID(n),
+	term,
+	synonyms: [],
+	definition: `${term} defined.`,
+	by: "human",
+	books,
+	...more,
+});
+
+const used = (b: BookRef, more: Partial<UsedBook> = {}): UsedBook => ({
+	...b,
+	count: 1,
+	state: "ok",
+	...more,
+});
+
+const ENTRIES: GlossaryEntry[] = [
+	entry(1, "ConsumerGroup", [KAFKA]),
+	entry(2, "EnrichmentWorker", [REVIEW]),
+	entry(3, "RoleMap", [BILLING, KAFKA]),
+	entry(4, "Worker", [REVIEW], {
+		definition: "In this PR: the enrichment process.",
+	}),
+];
+const HIDDEN: HiddenEntry[] = [
+	{
+		...entry(5, "Worker", [KAFKA], {
+			definition: "A Kafka consumer process.",
+		}),
+		behind: ID(4),
+	},
+];
+const PG: BookRef = { id: "01jbk000000000000000000004", name: "Postgres" };
+const BOOKS: UsedBook[] = [used(KAFKA, { count: 3 }), used(BILLING)];
+
+const mine = (b: BookRef, more: Partial<MyBook> = {}): MyBook => ({
+	...b,
+	count: 2,
+	lastUsed: Date.now() - 3 * 86_400_000,
+	used: false,
+	...more,
+});
+
+const json = (body: unknown, status = 200) =>
+	new Response(status === 204 ? null : JSON.stringify(body), { status });
+
+let routes: Record<string, () => Promise<Response> | Response>;
+let writes: { method: string; path: string; body: unknown }[];
+let answer: (method: string, path: string, body: unknown) => Response;
+
+beforeEach(() => {
+	writes = [];
+	routes = {
+		"GET /api/glossary": () =>
+			json({
+				entries: ENTRIES,
+				books: BOOKS,
+				hidden: HIDDEN,
+				revision: "r1",
+			}),
+		"GET /api/books": () =>
+			json({
+				books: [mine({ id: "01jbk000000000000000000003", name: "Postgres" })],
+			}),
+	};
+	answer = () => json({}, 500);
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: string, init?: RequestInit) => {
+			const url = new URL(input, "http://crb");
+			const method = init?.method ?? "GET";
+			const route = routes[`${method} ${url.pathname}`];
+			if (method === "GET" && route) return route();
+			const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+			writes.push({ method, path: url.pathname, body });
+			return answer(method, url.pathname, body);
+		}),
+	);
+});
+
+afterEach(() => {
+	cleanup();
+	closeGlossary();
+	setBookFilter(null);
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+function show() {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	client.setQueryData(overviewQuery.queryKey, {
+		readId: "r1",
+		writes: "on",
+		pendingReview: null,
+	} as PrOverview);
+	render(
+		<QueryClientProvider client={client}>
+			<GlossaryDrawer />
+		</QueryClientProvider>,
+	);
+	return { client, user: userEvent.setup() };
+}
+
+const strip = () => screen.getByTestId("glossary-strip");
+const stripBooks = () =>
+	within(strip())
+		.getAllByTestId("glossary-strip-book")
+		.map((b) => b.textContent);
+const rows = () =>
+	screen.getAllByTestId("glossary-row").map((r) => r.dataset.entry);
+const chips = () =>
+	screen.getAllByTestId("glossary-book-chip").map((c) => c.dataset.book);
+
+describe("the books strip", () => {
+	it("strip lists This review then used books, + Add book", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		show();
+		await screen.findByTestId("glossary-list");
+		expect(stripBooks()).toEqual(["All", "This review", "Kafka", "Billing"]);
+		expect(
+			within(strip()).getByRole("button", { name: "Add book" }),
+		).toBeInTheDocument();
+		// All: book rows show their books; This review's carry none.
+		const roleMap = screen
+			.getAllByTestId("glossary-row")
+			.find((r) => r.dataset.entry === ID(3)) as HTMLElement;
+		expect(
+			within(roleMap)
+				.getAllByTestId("glossary-row-book")
+				.map((c) => c.textContent),
+		).toEqual(["Billing", "Kafka"]);
+		const worker = screen
+			.getAllByTestId("glossary-row")
+			.find((r) => r.dataset.entry === ID(4)) as HTMLElement;
+		expect(within(worker).queryByTestId("glossary-row-book")).toBeNull();
+		// A clash: two definitions of Worker.
+		expect(within(worker).getByTestId("glossary-clash")).toHaveTextContent("2");
+		expect(
+			within(worker).getByRole("img", { name: "Also in Kafka" }),
+		).toBeInTheDocument();
+	});
+
+	it("tapping a book filters the list and shows its header and count", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		expect(
+			within(strip()).getByRole("button", { name: "Kafka" }),
+		).toHaveAttribute("aria-pressed", "true");
+		// All its terms, the one a clash hides too.
+		expect(rows()).toEqual([ID(1), ID(3), ID(5)]);
+		expect(screen.getByTestId("glossary-book-name")).toHaveTextContent("Kafka");
+		expect(screen.getByTestId("glossary-book-count")).toHaveTextContent(
+			"3 terms",
+		);
+		// Other books an entry is in stay as chips; the filtered one doesn't.
+		const roleMap = screen
+			.getAllByTestId("glossary-row")
+			.find((r) => r.dataset.entry === ID(3)) as HTMLElement;
+		expect(
+			within(roleMap)
+				.getAllByTestId("glossary-row-book")
+				.map((c) => c.textContent),
+		).toEqual(["Billing"]);
+		// This review: its own terms, and no menu (it can't be renamed or used elsewhere).
+		await user.click(
+			within(strip()).getByRole("button", { name: "This review" }),
+		);
+		expect(rows()).toEqual([ID(2), ID(4)]);
+		expect(screen.queryByRole("button", { name: "Book actions" })).toBeNull();
+		await user.click(within(strip()).getByRole("button", { name: "All" }));
+		expect(rows()).toEqual([ID(1), ID(2), ID(3), ID(4)]);
+	});
+
+	it("errored book chip shows Retry", async () => {
+		let reads = 0;
+		routes["GET /api/glossary"] = () => {
+			reads++;
+			return json({
+				entries: ENTRIES.filter(
+					(e) => !e.books.some((b) => b.id === BILLING.id),
+				),
+				books: [used(KAFKA), used(BILLING, { state: "error", count: 0 })],
+				hidden: [],
+				revision: "r1",
+			});
+		};
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		const billing = within(strip())
+			.getAllByTestId("glossary-strip-book")
+			.find((b) => b.dataset.book === BILLING.id) as HTMLElement;
+		expect(billing.dataset.state).toBe("error");
+		// The rest works.
+		expect(rows()).toContain(ID(2));
+		await user.click(
+			within(billing).getByRole("button", { name: "Retry Billing" }),
+		);
+		await waitFor(() => expect(reads).toBe(2));
+	});
+
+	it("shows a skeleton in the strip while the glossary loads, never only This review", async () => {
+		const held = heldJson();
+		routes["GET /api/glossary"] = () => held.response;
+		act(() => openGlossary({ kind: "list" }));
+		show();
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByRole("status", { name: "Loading the books" }),
+			release: () =>
+				held.release({
+					entries: ENTRIES,
+					books: BOOKS,
+					hidden: HIDDEN,
+					revision: "r1",
+				}),
+			result: () =>
+				screen
+					.queryAllByTestId("glossary-strip-book")
+					.find((b) => b.dataset.book === KAFKA.id) ?? null,
+		});
+		expect(strip()).not.toHaveAttribute("aria-busy");
+	});
+
+	it("+ Add book adds a book from the picker; New book… creates one for this review", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		answer = (method, path) =>
+			method === "POST" && path === "/api/books"
+				? json(mine({ id: "01jbk000000000000000000009", name: "Billing v2" }))
+				: json(null, 204);
+		await user.click(within(strip()).getByRole("button", { name: "Add book" }));
+		const picker = await screen.findByTestId("book-picker");
+		await user.click(await within(picker).findByText("Postgres"));
+		await waitFor(() =>
+			expect(writes).toContainEqual({
+				method: "POST",
+				path: "/api/glossary/books",
+				body: { book: "01jbk000000000000000000003" },
+			}),
+		);
+		await waitFor(() => expect(screen.queryByTestId("book-picker")).toBeNull());
+		writes = [];
+		await user.click(within(strip()).getByRole("button", { name: "Add book" }));
+		await user.click(await screen.findByTestId("book-new"));
+		const name = screen.getByRole("textbox", { name: "Book name" });
+		// Names are unique among your books.
+		await user.type(name, "postgres");
+		expect(screen.getByTestId("book-name-problem")).toHaveTextContent(
+			"Taken by Postgres",
+		);
+		await user.clear(name);
+		await user.type(name, "this review");
+		expect(screen.getByTestId("book-name-problem")).toHaveTextContent(
+			"This review's name",
+		);
+		await user.clear(name);
+		await user.type(name, "Billing v2{Enter}");
+		await waitFor(() =>
+			expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual([
+				"POST /api/books",
+				"POST /api/glossary/books",
+			]),
+		);
+		expect(writes[0]?.body).toEqual({ name: "Billing v2" });
+	});
+
+	it("the book menu renames, removes from this review, and deletes with Undo", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		answer = (method, path) =>
+			method === "PATCH"
+				? json(mine(KAFKA, { name: "Kafka streams" }))
+				: path.endsWith("/restore") || method === "DELETE"
+					? json(null, 204)
+					: json({}, 500);
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(screen.getByRole("button", { name: "Rename" }));
+		const name = screen.getByRole("textbox", { name: "Book name" });
+		await user.clear(name);
+		await user.type(name, "Kafka streams{Enter}");
+		await waitFor(() =>
+			expect(writes).toContainEqual({
+				method: "PATCH",
+				path: `/api/books/${KAFKA.id}`,
+				body: { name: "Kafka streams" },
+			}),
+		);
+		await waitFor(() =>
+			expect(screen.queryByTestId("glossary-book-rename")).toBeNull(),
+		);
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(
+			screen.getByRole("button", { name: "Remove from this review" }),
+		);
+		await waitFor(() =>
+			expect(writes).toContainEqual({
+				method: "DELETE",
+				path: `/api/glossary/books/${KAFKA.id}`,
+				body: undefined,
+			}),
+		);
+		// Back to All.
+		await waitFor(() =>
+			expect(screen.queryByTestId("glossary-book-header")).toBeNull(),
+		);
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(screen.getByRole("button", { name: "Delete book" }));
+		const toast = await screen.findByTestId("glossary-undo-toast");
+		expect(toast).toHaveTextContent("Deleted Kafka");
+		await user.click(within(toast).getByRole("button", { name: "Undo" }));
+		await waitFor(() =>
+			expect(writes).toContainEqual({
+				method: "POST",
+				path: `/api/books/${KAFKA.id}/restore`,
+				body: undefined,
+			}),
+		);
+	});
+});
+
+describe("an entry's books", () => {
+	it("book chip × on last book shows This review chip after", async () => {
+		const moved = entry(1, "ConsumerGroup", [REVIEW]);
+		answer = (method, path) => {
+			if (
+				method !== "DELETE" ||
+				path !== `/api/glossary/${ID(1)}/books/${KAFKA.id}`
+			)
+				return json({}, 500);
+			// The server's composition from now on.
+			routes["GET /api/glossary"] = () =>
+				json({
+					entries: ENTRIES.map((e) => (e.id === ID(1) ? moved : e)),
+					books: BOOKS,
+					hidden: HIDDEN,
+					revision: "r2",
+				});
+			return json(moved);
+		};
+		act(() => openGlossary({ kind: "entry", id: ID(1) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		expect(chips()).toEqual([KAFKA.id]);
+		await user.click(screen.getByRole("button", { name: "Take out of Kafka" }));
+		await waitFor(() => expect(chips()).toEqual(["review"]));
+		// This review's chip has no ×: an entry is always somewhere.
+		expect(
+			screen.queryByRole("button", { name: "Take out of This review" }),
+		).toBeNull();
+	});
+
+	it("+ Book puts the entry in a book (the server adds a book the review doesn't use)", async () => {
+		const POSTGRES = { id: "01jbk000000000000000000003", name: "Postgres" };
+		const filed = entry(2, "EnrichmentWorker", [POSTGRES]);
+		answer = (_method, path) => {
+			if (path !== `/api/glossary/${ID(2)}/books`) return json(null, 204);
+			routes["GET /api/glossary"] = () =>
+				json({
+					entries: ENTRIES.map((e) => (e.id === ID(2) ? filed : e)),
+					books: [...BOOKS, used(POSTGRES)],
+					hidden: HIDDEN,
+					revision: "r2",
+				});
+			return json(filed);
+		};
+		act(() => openGlossary({ kind: "entry", id: ID(2) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		await screen.findByText("Postgres");
+		// This review isn't offered to an entry already there.
+		expect(
+			screen
+				.queryAllByTestId("book-pick")
+				.some((b) => b.dataset.book === "review"),
+		).toBe(false);
+		await user.click(screen.getByText("Postgres"));
+		await waitFor(() =>
+			expect(writes).toEqual([
+				{
+					method: "POST",
+					path: `/api/glossary/${ID(2)}/books`,
+					body: { book: "01jbk000000000000000000003" },
+				},
+			]),
+		);
+		await waitFor(() =>
+			expect(chips()).toEqual(["01jbk000000000000000000003"]),
+		);
+	});
+
+	it("the book picker offers This review to an entry in books: back, out of all of them", async () => {
+		const back = entry(3, "RoleMap", [REVIEW]);
+		answer = (method, path) => {
+			if (method !== "POST" || path !== `/api/glossary/${ID(3)}/books`)
+				return json({}, 500);
+			routes["GET /api/glossary"] = () =>
+				json({
+					entries: ENTRIES.map((e) => (e.id === ID(3) ? back : e)),
+					books: BOOKS,
+					hidden: HIDDEN,
+					revision: "r2",
+				});
+			return json(back);
+		};
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		expect(chips()).toEqual([BILLING.id, KAFKA.id]);
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		const pick = (await screen.findAllByTestId("book-pick")).find(
+			(b) => b.dataset.book === "review",
+		) as HTMLElement;
+		expect(pick).toHaveTextContent("This review");
+		await user.click(pick);
+		await waitFor(() =>
+			expect(writes).toEqual([
+				{
+					method: "POST",
+					path: `/api/glossary/${ID(3)}/books`,
+					body: { book: "review" },
+				},
+			]),
+		);
+		await waitFor(() => expect(chips()).toEqual(["review"]));
+	});
+
+	it("a book write refused while the books are unreadable shows the server's message", async () => {
+		answer = () =>
+			json(
+				{
+					error: "Your books can't be read right now",
+					code: "books-unavailable",
+				},
+				503,
+			);
+		act(() => openGlossary({ kind: "entry", id: ID(2) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		await user.click(await screen.findByText("Postgres"));
+		expect(await screen.findByTestId("glossary-write-error")).toHaveTextContent(
+			"Your books can't be read right now",
+		);
+		// The entry stays where it was.
+		expect(chips()).toEqual(["review"]);
+	});
+
+	it("Delete offers Undo that restores to the same books", async () => {
+		answer = (method) =>
+			method === "DELETE"
+				? json(null, 204)
+				: json(entry(3, "RoleMap", [BILLING, KAFKA]));
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Delete" }));
+		const toast = await screen.findByTestId("glossary-undo-toast");
+		await user.click(within(toast).getByRole("button", { name: "Undo" }));
+		await waitFor(() =>
+			expect(writes.at(-1)).toMatchObject({
+				method: "POST",
+				path: "/api/glossary",
+				body: {
+					id: ID(3),
+					restore: true,
+					books: [BILLING.id, KAFKA.id],
+				},
+			}),
+		);
+	});
+
+	it("Also in expands the hidden definition; Open pushes its entry", async () => {
+		act(() => openGlossary({ kind: "entry", id: ID(4) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		const line = screen.getByTestId("glossary-also-in-line");
+		expect(line).toHaveTextContent("Also in Kafka");
+		expect(screen.queryByTestId("glossary-also-in-definition")).toBeNull();
+		await user.click(line);
+		expect(screen.getByTestId("glossary-also-in-definition")).toHaveTextContent(
+			"A Kafka consumer process.",
+		);
+		await user.click(screen.getByRole("button", { name: "Open" }));
+		const pane = await screen.findByTestId("glossary-entry");
+		await waitFor(() => expect(pane.dataset.entry).toBe(ID(5)));
+		expect(chips()).toEqual([KAFKA.id]);
+		// Back returns to the winner.
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		await waitFor(() =>
+			expect(screen.getByTestId("glossary-entry").dataset.entry).toBe(ID(4)),
+		);
+	});
+
+	it("Add puts a new term in the books picked, never in This review too", async () => {
+		answer = () => json(entry(9, "Offset", [KAFKA]));
+		routes["GET /api/books"] = () =>
+			json({ books: [mine(KAFKA, { used: true })] });
+		act(() => openGlossary({ kind: "add", text: "Offset" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-add");
+		expect(chips()).toEqual(["review"]);
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		await user.click(await screen.findByText("Kafka"));
+		expect(chips()).toEqual([KAFKA.id]);
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		await waitFor(() =>
+			expect(writes[0]).toMatchObject({
+				method: "POST",
+				path: "/api/glossary",
+				body: { term: "Offset", books: [KAFKA.id] },
+			}),
+		);
+	});
+
+	it("a name clashes only inside its own books", async () => {
+		act(() => openGlossary({ kind: "edit", id: ID(1) }));
+		const { user } = show();
+		const term = await screen.findByRole("textbox", { name: "Term" });
+		// RoleMap shares Kafka with ConsumerGroup: refused.
+		await user.clear(term);
+		await user.type(term, "RoleMap");
+		expect(screen.getByTestId("glossary-problem")).toHaveTextContent(
+			"Taken by RoleMap",
+		);
+		// EnrichmentWorker is This review's, another book: allowed.
+		await user.clear(term);
+		await user.type(term, "EnrichmentWorker");
+		expect(screen.queryByTestId("glossary-problem")).toBeNull();
+	});
+});
+
+describe("pickers", () => {
+	it('pickers show skeletons, never "No books", while loading', async () => {
+		const held = heldJson();
+		routes["GET /api/books"] = () => held.response;
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Add book" }));
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByRole("status", { name: "Loading your books" }),
+			empty: [() => screen.queryByText(/no books/i)],
+			release: () =>
+				held.release({ books: [mine(KAFKA, { used: true }), mine(PG)] }),
+			result: () =>
+				screen
+					.queryAllByTestId("book-pick")
+					.find((b) => b.dataset.book === PG.id) ?? null,
+		});
+	});
+
+	it("the review picker shows skeletons until every repo is read, open PRs first", async () => {
+		const home = heldJson();
+		const repo = heldJson();
+		routes["GET /api/home"] = () => home.response;
+		routes["GET /api/home/repos/acme/ingest"] = () => repo.response;
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(
+			screen.getByRole("button", { name: "Use in another review…" }),
+		);
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByRole("status", { name: "Loading your reviews" }),
+			empty: [() => screen.queryByTestId("review-picker-empty")],
+			release: () => {
+				home.release({
+					startedRepos: ["acme/ingest"],
+					refreshMinutes: 5,
+				} as Partial<HomeView>);
+				repo.release({
+					repo: "acme/ingest",
+					rows: [
+						homeRow(1, "CLOSED", "Old cleanup", "rv-old"),
+						homeRow(412, "OPEN", "Retry failed enrichments", "rv-412"),
+					],
+					refreshedAt: new Date().toISOString(),
+					error: null,
+					complete: true,
+				} as Partial<RepoHome>);
+			},
+			result: () => screen.queryByText("Retry failed enrichments"),
+		});
+		expect(
+			screen.getAllByTestId("review-pick").map((b) => b.dataset.review),
+		).toEqual(["rv-412", "rv-old"]);
+		answer = () => json(null, 204);
+		await user.click(screen.getByText("Retry failed enrichments"));
+		await waitFor(() =>
+			expect(writes).toContainEqual({
+				method: "POST",
+				path: "/api/r/rv-412/glossary/books",
+				body: { book: KAFKA.id },
+			}),
+		);
+	});
+
+	it("filters reviews by repo, number and title", () => {
+		const rows = [
+			homeRow(412, "OPEN", "Retry failed enrichments", "a"),
+			homeRow(88, "OPEN", "Prorate upgrades", "b"),
+		];
+		const choices = reviewChoices(rows, "b");
+		expect(choices.map((c) => c.review.id)).toEqual(["a"]);
+		const all = reviewChoices(rows, null);
+		expect(all.filter((c) => choiceMatches(c, "#88")).length).toBe(1);
+		expect(
+			all.filter((c) => choiceMatches(c, "acme/ingest retry")).length,
+		).toBe(1);
+	});
+});
+
+function homeRow(
+	number: number,
+	state: HomeRow["state"],
+	title: string,
+	review: string,
+): HomeRow {
+	return {
+		owner: "acme",
+		repo: "ingest",
+		number,
+		state,
+		title,
+		reviews: [
+			{
+				id: review,
+				label: "head",
+				pinnedHead: null,
+				coverage: null,
+				lastActedAt: new Date(Date.now() - number * 1000).toISOString(),
+				headMoved: false,
+			},
+		],
+	} as unknown as HomeRow;
+}
+
+describe("book names are text", () => {
+	const ODD: BookRef = {
+		id: "01jbk000000000000000000007",
+		name: "<img src=x onerror=alert(1)>",
+	};
+
+	it("book name renders as text", async () => {
+		routes["GET /api/glossary"] = () =>
+			json({
+				entries: [entry(1, "Offset", [ODD])],
+				books: [used(ODD)],
+				hidden: [],
+				revision: "r1",
+			});
+		routes["GET /api/books"] = () => json({ books: [mine(ODD)] });
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		expect(stripBooks()).toContain(ODD.name);
+		expect(screen.getByTestId("glossary-row-book")).toHaveTextContent(ODD.name);
+		await user.click(within(strip()).getByRole("button", { name: ODD.name }));
+		expect(screen.getByTestId("glossary-book-name")).toHaveTextContent(
+			ODD.name,
+		);
+		await user.click(screen.getByTestId("glossary-row"));
+		expect(await screen.findByTestId("glossary-book-chip")).toHaveTextContent(
+			ODD.name,
+		);
+		expect(document.querySelector("img")).toBeNull();
+	});
+});
+
+describe("the card", () => {
+	function card(entries: GlossaryEntry[], hidden: HiddenEntry[], id: string) {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise(() => {})),
+		);
+		const client = new QueryClient();
+		client.setQueryData(overviewQuery.queryKey, { writes: "on" } as PrOverview);
+		client.setQueryData(["glossary"], {
+			entries,
+			books: BOOKS,
+			hidden,
+			revision: "r1",
+		});
+		const span = document.createElement("span");
+		span.dataset.testid = "term";
+		span.dataset.glossary = id;
+		span.textContent = "term";
+		document.body.append(span);
+		render(
+			<QueryClientProvider client={client}>
+				<GlossaryCardHost />
+			</QueryClientProvider>,
+		);
+		fireEvent.click(screen.getByTestId("term"), { detail: 1 });
+	}
+
+	afterEach(() => {
+		cleanup();
+		document.body.innerHTML = "";
+	});
+
+	it("card shows book names under the definition", () => {
+		card(ENTRIES, HIDDEN, ID(3));
+		expect(screen.getByTestId("glossary-card-books")).toHaveTextContent(
+			"Billing · Kafka",
+		);
+		cleanup();
+		document.body.innerHTML = "";
+		// This review's: no foot.
+		card(ENTRIES, HIDDEN, ID(2));
+		expect(screen.queryByTestId("glossary-card-books")).toBeNull();
+	});
+
+	it("the card's Also in expands the other definition in place", () => {
+		card(ENTRIES, HIDDEN, ID(4));
+		fireEvent.click(screen.getByTestId("glossary-also-in-line"));
+		expect(screen.getByTestId("glossary-also-in-definition")).toHaveTextContent(
+			"A Kafka consumer process.",
+		);
+		// No Open in the card.
+		expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+	});
+});
+
+describe("fix round 1", () => {
+	it("Enter in the picker's search never submits the Add form around it", async () => {
+		routes["GET /api/books"] = () =>
+			json({
+				books: Array.from({ length: 9 }, (_, i) =>
+					mine({ id: `01jbk0000000000000000001${i}`, name: `Book ${i}` }),
+				),
+			});
+		act(() => openGlossary({ kind: "add", text: "Offset" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-add");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		const search = await screen.findByRole("searchbox", {
+			name: "Find a book",
+		});
+		await user.type(search, "Book 3{Enter}");
+		expect(screen.getByTestId("glossary-add")).toBeInTheDocument();
+		expect(writes.filter((w) => w.path === "/api/glossary")).toEqual([]);
+	});
+
+	it("a filtered book whose read fails shows the error with Retry, never 0 terms or No terms yet", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		const { client, user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		expect(screen.getByTestId("glossary-book-count")).toHaveTextContent(
+			"3 terms",
+		);
+		routes["GET /api/glossary"] = () =>
+			json({
+				entries: ENTRIES.filter((e) => !e.books.some((b) => b.id === KAFKA.id)),
+				books: [used(KAFKA, { state: "error", count: 0 }), used(BILLING)],
+				hidden: [],
+				revision: "r2",
+			});
+		await act(() => client.invalidateQueries({ queryKey: ["glossary"] }));
+		const failed = await screen.findByTestId("glossary-book-failed");
+		expect(failed).toHaveTextContent("Couldn't read Kafka");
+		expect(
+			within(failed).getByRole("button", { name: "Retry" }),
+		).toBeInTheDocument();
+		expect(screen.queryByTestId("glossary-empty")).toBeNull();
+		expect(screen.queryByTestId("glossary-book-count")).toBeNull();
+		// The strip's chip says the same.
+		expect(
+			within(strip()).getByRole("group", { name: "Couldn't read Kafka" }),
+		).toBeInTheDocument();
+	});
+
+	it("the review picker shows a failed repo read as an error with Retry, never No other reviews", async () => {
+		let repoReads = 0;
+		routes["GET /api/home"] = () =>
+			json({ startedRepos: ["acme/ingest"], refreshMinutes: 5 });
+		routes["GET /api/home/repos/acme/ingest"] = () => {
+			repoReads++;
+			return json({ error: "boom" }, 500);
+		};
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(
+			screen.getByRole("button", { name: "Use in another review…" }),
+		);
+		const failed = await screen.findByTestId("review-picker-failed");
+		expect(failed).toHaveTextContent("Couldn't read your reviews");
+		expect(screen.queryByTestId("review-picker-empty")).toBeNull();
+		const before = repoReads;
+		await user.click(within(failed).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(repoReads).toBeGreaterThan(before));
+	});
+
+	it("the page's own rename reads the composition again when the review uses books", async () => {
+		let reads = 0;
+		const base = routes["GET /api/glossary"] as () => Response;
+		routes["GET /api/glossary"] = () => {
+			reads++;
+			return base();
+		};
+		answer = () =>
+			json(entry(4, "Worker2", [REVIEW], { definition: "Renamed." }));
+		act(() => openGlossary({ kind: "edit", id: ID(4) }));
+		const { user } = show();
+		const term = await screen.findByRole("textbox", { name: "Term" });
+		expect(reads).toBe(1);
+		await user.clear(term);
+		await user.type(term, "Worker2");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		// Kafka's Worker may win now: the clash is read again, not guessed.
+		await waitFor(() => expect(reads).toBe(2));
+	});
+
+	it("a book left out past the limit says so in its chip's name", async () => {
+		routes["GET /api/glossary"] = () =>
+			json({
+				entries: ENTRIES,
+				books: [used(KAFKA, { count: 3, dropped: 4 }), used(BILLING)],
+				hidden: HIDDEN,
+				revision: "r1",
+			});
+		act(() => openGlossary({ kind: "list" }));
+		show();
+		await screen.findByTestId("glossary-list");
+		expect(
+			within(strip()).getByRole("button", { name: /^Kafka.*4 left out/ }),
+		).toBeInTheDocument();
+	});
+
+	it("+ Add book is off until the review's books are known; a reopened picker shows no old failure", async () => {
+		const held = heldJson();
+		routes["GET /api/glossary"] = () => held.response;
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		const addBook = await within(strip()).findByRole("button", {
+			name: "Add book",
+		});
+		expect(addBook).toBeDisabled();
+		held.release({
+			entries: ENTRIES,
+			books: BOOKS,
+			hidden: HIDDEN,
+			revision: "r1",
+		});
+		await waitFor(() => expect(addBook).toBeEnabled());
+		answer = () => json({ error: "No such book" }, 400);
+		await user.click(addBook);
+		await user.click(await screen.findByText("Postgres"));
+		expect(await screen.findByTestId("glossary-write-error")).toHaveTextContent(
+			"No such book",
+		);
+		await user.click(addBook);
+		expect(screen.queryByTestId("book-picker")).toBeNull();
+		await user.click(addBook);
+		await screen.findByText("Postgres");
+		expect(screen.queryByTestId("glossary-write-error")).toBeNull();
+	});
+
+	it("New book… in the Add pane creates the book without using it; Add names it", async () => {
+		answer = (method, path) =>
+			method === "POST" && path === "/api/books"
+				? json(mine({ id: "01jbk000000000000000000009", name: "Streams" }))
+				: json(
+						entry(9, "Offset", [
+							{ id: "01jbk000000000000000000009", name: "Streams" },
+						]),
+					);
+		act(() => openGlossary({ kind: "add", text: "Offset" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-add");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		await user.click(await screen.findByTestId("book-new"));
+		await user.type(
+			screen.getByRole("textbox", { name: "Book name" }),
+			"Streams{Enter}",
+		);
+		await waitFor(() =>
+			expect(chips()).toEqual(["01jbk000000000000000000009"]),
+		);
+		// Not used by the review yet: a cancelled Add leaves it as it was.
+		expect(writes).toEqual([
+			{ method: "POST", path: "/api/books", body: { name: "Streams" } },
+		]);
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		await waitFor(() =>
+			expect(writes.at(-1)).toMatchObject({
+				path: "/api/glossary",
+				body: { books: ["01jbk000000000000000000009"] },
+			}),
+		);
+	});
+});

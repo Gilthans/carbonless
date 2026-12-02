@@ -88,6 +88,8 @@ import {
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, runGit } from "./git.js";
+import { booksAt } from "./glossary/books.js";
+import { ReviewGlossary } from "./glossary/compose.js";
 import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
@@ -95,6 +97,7 @@ import {
 	startThread,
 } from "./newThreads.js";
 import { OverviewRead } from "./overviewRead.js";
+import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
 import {
 	BackgroundCounts,
@@ -467,16 +470,21 @@ export class Session {
 		// agent either (as of a cutoff, as someone else).
 		this.#glossary =
 			this.writes() === "on"
-				? new GlossaryStore(new RefStore(repo), reviewId, viewer)
+				? new ReviewGlossary(
+						new GlossaryStore(new RefStore(repo), reviewId, viewer),
+						// The user's books (CAR-377): one store per process, every review's.
+						booksAt(booksRepoDir()),
+						viewer,
+					)
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
 	}
 
 	/** The reviewer's glossary ref's store; none as of a cutoff or as --viewer someone else. */
-	readonly #glossary: GlossaryStore | null;
+	readonly #glossary: ReviewGlossary | null;
 
-	get glossary(): GlossaryStore | null {
+	get glossary(): ReviewGlossary | null {
 		return this.#glossary;
 	}
 
