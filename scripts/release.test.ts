@@ -2563,16 +2563,22 @@ esac
 			// no other workflow gains a secret of any kind. And release.yml's
 			// rc-notes job (CAR-321: the same environment and key, one step;
 			// "an RC's notes so far" below checks it): no other job of it.
+			// The extension's store credentials are in extension-release.yml's
+			// submit job alone (CAR-370; checked below).
 			if (file === "release-note.yml") continue;
 			const text = code(workflow(file));
+			const without = (job: string) =>
+				text.slice(0, text.indexOf("\njobs:\n")) +
+				jobs(text)
+					.filter(([name]) => name !== job)
+					.map(([, j]) => j)
+					.join("\n");
 			const rest =
 				file === "release.yml"
-					? text.slice(0, text.indexOf("\njobs:\n")) +
-						jobs(text)
-							.filter(([name]) => name !== "rc-notes")
-							.map(([, job]) => job)
-							.join("\n")
-					: text;
+					? without("rc-notes")
+					: file === "extension-release.yml"
+						? without("submit")
+						: text;
 			expect(rest, file).not.toMatch(/linear/i);
 			expect(rest, file).not.toMatch(/\bsecrets\./);
 		}
@@ -2679,6 +2685,7 @@ esac
 		expect(files.sort()).toEqual([
 			"ci.yml",
 			"codeql.yml",
+			"extension-release.yml",
 			"flake-report.yml",
 			"release-finish.yml",
 			"release-gate.yml",
@@ -2711,7 +2718,16 @@ esac
 				// on CI's completion for a push to master, never a PR's code.
 				file === "release-note.yml" || file === "release.yml"
 					? ["LINEAR_READ_API_KEY"]
-					: [],
+					: // The store's credentials (CAR-370), in the master-only
+						// environment chrome-web-store, on CI's completion for a push.
+						file === "extension-release.yml"
+						? [
+								"CWS_CLIENT_ID",
+								"CWS_CLIENT_SECRET",
+								"CWS_REFRESH_TOKEN",
+								"CWS_PUBLISHER_ID",
+							]
+						: [],
 			);
 			// npm makes provenance itself (trusted publishing, public repo).
 			expect(text, file).not.toContain("--provenance");
@@ -2958,7 +2974,11 @@ esac
 			"release.yml:rc-publish",
 		]);
 		// Every action in the release workflows is pinned to a commit.
-		for (const file of ["release.yml", "release-finish.yml"]) {
+		for (const file of [
+			"release.yml",
+			"release-finish.yml",
+			"extension-release.yml",
+		]) {
 			for (const uses of workflow(file).match(/uses: \S+/g) ?? []) {
 				expect(uses, file).toMatch(/@[0-9a-f]{40}$/);
 			}
@@ -3002,6 +3022,12 @@ esac
 			"/.github/",
 			"/scripts/release*.ts",
 			"/scripts/rc-fixup.mjs",
+			"/scripts/cws-upload.mjs",
+			"/extension/manifest.base.json",
+			"/extension/scripts/",
+			"/extension/vite.config.ts",
+			"/extension/package.json",
+			"/pnpm-workspace.yaml",
 			"/scripts/ci-passed.mjs",
 			"/scripts/release-gate.mjs",
 			"/scripts/pack-smoke.mjs",
@@ -3022,6 +3048,204 @@ esac
 			'import { execFileSync } from "node:child_process";',
 			'import { fileURLToPath } from "node:url";',
 		]);
+	});
+
+	it("the extension's store release (CAR-370): CI's success on a push to master, every job guarded and on CI's commit; the store's credentials in one job, in its master-only environment, with no dependency code; the token only where it tags", () => {
+		const text = workflow("extension-release.yml");
+		const on = code(
+			text.slice(
+				text.indexOf("\non:\n"),
+				text.search(/\n(permissions|concurrency|jobs):/),
+			),
+		);
+		expect(on.match(/^ {2}\w+:$/gm)).toEqual(["  workflow_run:"]);
+		expect(on).toContain(
+			"workflows: [CI]\n    types: [completed]\n    branches: [master]",
+		);
+		expect(text).toMatch(/^permissions:\n {2}contents: read\n(?! )/m);
+		expect(text).not.toMatch(/id-token|pull_request/);
+		const guards = {
+			plan: WORKFLOW_RUN_GUARD,
+			build: WORKFLOW_RUN_GUARD,
+			submit: WORKFLOW_RUN_GUARD,
+			tag: WORKFLOW_RUN_GUARD,
+		};
+		expect(guardProblems(text, guards)).toEqual([]);
+		expect(ifOf(new Map(jobs(text)).get("plan") ?? "")).toContain(
+			"github.event.workflow_run.conclusion == 'success'",
+		);
+		// The check catches a guard undone, and a checkout of the branch name.
+		const push =
+			"      github.event.workflow_run.event == 'push' &&\n      github.event.workflow_run.head_repository";
+		expect(text).toContain(push);
+		expect(
+			guardProblems(
+				text.replace(push, push.replace("'push' &&", "'push' || true &&")),
+				guards,
+			).join("\n"),
+		).toMatch(/a top-level \|\|/);
+		expect(
+			guardProblems(
+				text.replace(HEAD_SHA, HEAD_SHA.replace("head_sha", "head_branch")),
+				guards,
+			).join("\n"),
+		).toMatch(/checks out something other/);
+		const byName = new Map(jobs(text));
+		for (const [name, job] of byName) {
+			const secrets = [...job.matchAll(/\bsecrets\.(\w+)/g)].map((m) => m[1]);
+			const token = /github\.token|GITHUB_TOKEN/.test(code(job));
+			const environment = /^ {4}environment: (.*)$/m.exec(job)?.[1] ?? null;
+			const writes = (code(job).match(/^ +[\w-]+: write\b/gm) ?? []).map((w) =>
+				w.trim(),
+			);
+			if (name === "submit") {
+				expect(secrets).toEqual([
+					"CWS_CLIENT_ID",
+					"CWS_CLIENT_SECRET",
+					"CWS_REFRESH_TOKEN",
+					"CWS_PUBLISHER_ID",
+				]);
+				expect(environment).toBe("chrome-web-store");
+				// node and the dependency-free upload script only.
+				expect(code(job)).not.toMatch(DEPENDENCY_CODE);
+				expect(code(job)).toContain(
+					'node scripts/cws-upload.mjs "$ITEM" "$RUNNER_TEMP/extension/carbonless-extension-$VERSION.zip"',
+				);
+				// It writes $GITHUB_OUTPUT itself: its stdout (log lines, a
+				// ::warning::) is never teed there, which would fail the step.
+				expect(code(job)).not.toMatch(/cws-upload[^\n]*GITHUB_OUTPUT/);
+				// The secrets only in the step that uploads.
+				const steps = job.split(/\n(?= {6}- )/);
+				expect(
+					steps.filter((s) => /secrets\./.test(s)).map((s) => s.trim()),
+				).toEqual([expect.stringMatching(/^- name: Upload and submit\n/)]);
+				expect(token).toBe(false);
+			} else {
+				expect(secrets, name).toEqual([]);
+				expect(environment, name).toBeNull();
+			}
+			// The tag and the release: git and gh only, the only write.
+			if (name === "tag") {
+				expect(writes).toEqual(["contents: write"]);
+				expect(code(job)).not.toMatch(DEPENDENCY_CODE);
+				expect(code(job)).toContain('git tag "$TAG" "$SHA"');
+				expect(code(job)).toContain('gh release create "$TAG"');
+				expect(ifOf(job)).toContain("needs.submit.outputs.submitted == 'true'");
+			} else {
+				expect(writes, name).toEqual([]);
+			}
+			// The token reaches git only through the extra header, in the tip
+			// check and the tag push, never persisted by checkout.
+			for (const checkout of job.split("actions/checkout@").slice(1)) {
+				expect(checkout.slice(0, 300), name).toContain(
+					"persist-credentials: false",
+				);
+			}
+		}
+		// Built and checked: the store zip of this version, its manifest.
+		const build = code(byName.get("build") ?? "");
+		expect(build).toContain("pnpm build:extension");
+		expect(build).toContain("ci:extension-zip");
+		expect(build).toContain("ci:extension-notes");
+		expect(code(byName.get("plan") ?? "")).toContain("ci:extension-plan");
+	});
+});
+
+describe("extension-release.yml's tag job re-runs (CAR-370)", () => {
+	const tagJob = () =>
+		new Map(jobs(workflow("extension-release.yml"))).get("tag") ?? "";
+	const stepScript = (name: string) => {
+		const step =
+			tagJob()
+				.split(/\n(?= {6}- )/)
+				.find((s) => s.includes(`- name: ${name}\n`)) ?? "";
+		return (runValues(step)[0] ?? "")
+			.replace(/^\s*run: \|\n/, "")
+			.replace(/^ {10}/gm, "");
+	};
+	const SHA = "c".repeat(40);
+	/** Runs a step's script with fake git and gh answering from `answers`; returns its exit code and their calls. */
+	const run = (
+		script: string,
+		answers: { remote?: string; view?: boolean },
+	) => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-ext-tag-"));
+		try {
+			const calls = join(dir, "calls");
+			writeFileSync(calls, "");
+			writeFileSync(
+				join(dir, "git"),
+				`#!/usr/bin/env bash\necho "git $*" >>"${calls}"\nif [[ "$1" == ls-remote ]]; then ${answers.remote ? `printf '%s\\trefs/tags/x\\n' "${answers.remote}"` : "true"}; fi\n`,
+				{ mode: 0o755 },
+			);
+			writeFileSync(
+				join(dir, "gh"),
+				`#!/usr/bin/env bash\necho "gh $*" >>"${calls}"\nif [[ "$2" == view ]]; then exit ${answers.view ? 0 : 1}; fi\n`,
+				{ mode: 0o755 },
+			);
+			let code = 0;
+			try {
+				execFileSync(
+					"bash",
+					["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+					{
+						stdio: "pipe",
+						env: {
+							...process.env,
+							PATH: `${dir}:${process.env.PATH}`,
+							TAG: "extension-v0.2.0",
+							VERSION: "0.2.0",
+							SHA,
+							TOKEN: "t",
+							GITHUB_REPOSITORY: "o/r",
+							RUNNER_TEMP: dir,
+							GITHUB_STEP_SUMMARY: join(dir, "summary"),
+						},
+					},
+				);
+			} catch (error) {
+				code = (error as { status?: number }).status ?? -1;
+			}
+			return {
+				code,
+				calls: readFileSync(calls, "utf8").split("\n").filter(Boolean),
+			};
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	};
+
+	it("tags and pushes when origin has no tag; leaves one at this commit alone; fails on one elsewhere", () => {
+		const script = stepScript("Tag");
+		const fresh = run(script, {});
+		expect(fresh.code).toBe(0);
+		expect(fresh.calls).toEqual([
+			"git ls-remote origin refs/tags/extension-v0.2.0",
+			`git tag extension-v0.2.0 ${SHA}`,
+			"git push origin refs/tags/extension-v0.2.0",
+		]);
+		const again = run(script, { remote: SHA });
+		expect(again.code).toBe(0);
+		expect(again.calls).toEqual([
+			"git ls-remote origin refs/tags/extension-v0.2.0",
+		]);
+		const elsewhere = run(script, { remote: "d".repeat(40) });
+		expect(elsewhere.code).toBe(1);
+		expect(elsewhere.calls.some((c) => /^git (tag|push)/.test(c))).toBe(false);
+	});
+
+	it("creates the GitHub release once", () => {
+		const script = stepScript("GitHub release");
+		const fresh = run(script, { view: false });
+		expect(fresh.code).toBe(0);
+		expect(
+			fresh.calls.filter((c) => c.startsWith("gh release create")),
+		).toHaveLength(1);
+		const again = run(script, { view: true });
+		expect(again.code).toBe(0);
+		expect(again.calls.some((c) => c.startsWith("gh release create"))).toBe(
+			false,
+		);
 	});
 });
 

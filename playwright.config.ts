@@ -55,10 +55,19 @@ export default defineConfig({
 	// CRB_NO_PHONE=1 leaves the phone out (half the run): while iterating on
 	// changes that don't touch layout, never in the final pre-PR verify
 	// (CLAUDE.md, "Development").
+	// The Chrome extension's own specs (CAR-370) load its test build into a
+	// persistent Chromium context of their own (extension/e2e/fixtures.ts):
+	// desktop only, as Chrome on phones runs no extensions. Its section's
+	// layout on a phone is e2e/extension-settings.spec.ts's.
 	projects: [
 		{ name: "chromium", use: { ...devices["Desktop Chrome"] } },
 		...(process.env.CRB_NO_PHONE === "1"
 			? []
 			: [{ name: "phone", use: { ...devices["Pixel 7"] } }]),
+		{
+			name: "extension",
+			testDir: "extension/e2e",
+			use: { ...devices["Desktop Chrome"] },
+		},
 	],
 });

@@ -79,6 +79,9 @@ describe("apiRoute", () => {
 		expect(apiRoute("/api/home/prs/acme/secret/12/annotations")).toEqual({
 			api: "/api/home/prs/:repo/:n/annotations",
 		});
+		expect(apiRoute("/api/attention/acme/widget/12/pass")).toEqual({
+			api: "/api/attention/:repo/:n/pass",
+		});
 		expect(apiRoute("/api/r/x/hunks/abc123/4")).toEqual({
 			api: "/api/r/:id/hunks/:x/:n",
 		});

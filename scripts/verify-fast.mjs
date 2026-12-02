@@ -48,22 +48,49 @@ const changed = [
 	]),
 ];
 
-const specs = readdirSync("e2e")
-	.filter((f) => f.endsWith(".spec.ts"))
-	.map((f) => f.replace(/\.spec\.ts$/, ""));
+// crb's specs by their name under e2e/; the Chrome extension's (its
+// Playwright project, CAR-370) by their path, `extension/e2e/<name>`.
+const specsIn = (dir, prefix) =>
+	readdirSync(dir)
+		.filter((f) => f.endsWith(".spec.ts"))
+		.map((f) => `${prefix}${f.replace(/\.spec\.ts$/, "")}`);
+const specs = [
+	...specsIn("e2e", ""),
+	...specsIn("extension/e2e", "extension/e2e/"),
+];
+const specFile = (s) =>
+	s.startsWith("extension/") ? `${s}.spec.ts` : `e2e/${s}.spec.ts`;
+/** The extension project's specs: what its code and harness can break. */
+const EXTENSION_SPECS = specs.filter((s) => s.startsWith("extension/"));
 
 // Path patterns to the e2e specs (names under e2e/) that cover them. A source
 // file matching none of these runs the whole e2e suite: unmapped means unknown,
 // not untested; an entry with no specs, covered by unit tests alone. Files
 // outside src/, e2e/ and test/ (docs, scripts) run none.
 const E2E_MAP = [
+	// The telemetry mailbox's push, collection and CLI (CAR-323): they run
+	// only with the mailbox on, which no e2e does; unit tests cover them.
+	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
+	// crb serve: unmapped, so all specs.
+	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
 	// The agent's own skills in every agent box (CAR-251): its own spec.
 	[
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
-		["agent-skills"],
+		["agent-skills", "one-tap-questions"],
+	],
+	// The reviewer's one-tap questions (CAR-204): Settings, the chips in
+	// every Ask agent box, the latest skill list.
+	[
+		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
+		["one-tap-questions", "review-conversation"],
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// Selecting text in the Rendered view (CAR-356).
+	[
+		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
+		["rendered-selection"],
+	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
 	// stays unmapped: every page.
@@ -106,6 +133,19 @@ const E2E_MAP = [
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],
+	// The Chrome extension (CAR-370): its code, build, notes and e2e
+	// harness run its Playwright project's specs (extension/e2e).
+	[
+		/^extension\/(?!e2e\/.+\.spec\.ts$)|^scripts\/e2e(-args)?\.mjs$/,
+		EXTENSION_SPECS,
+	],
+	// Its crb side: Global settings' section, its bridge, the endpoint and
+	// the shared messages; the section without the extension and on a
+	// phone (extension-settings), and Global settings at large (update).
+	[
+		/^src\/shared\/extension\.ts$|^src\/server\/extension\.ts$|^src\/web\/settings\/(ExtensionSection|extensionBridge|browserKind|parts)\.tsx?$/,
+		[...EXTENSION_SPECS, "extension-settings", "update"],
+	],
 	// Release notes' formats and text rule (CAR-192): pure, its unit tests
 	// and the release scripts' are the coverage.
 	[/^src\/shared\/releaseNotes\.ts$/, []],
@@ -330,7 +370,9 @@ for (const file of changed) {
 	) {
 		continue;
 	}
-	const spec = file.match(/^e2e\/(.+)\.spec\.ts$/);
+	const spec =
+		file.match(/^e2e\/(.+)\.spec\.ts$/) ??
+		file.match(/^(extension\/e2e\/.+)\.spec\.ts$/);
 	if (spec?.[1]) {
 		e2e.add(spec[1]);
 		continue;
@@ -401,7 +443,7 @@ if (cliGraph.length && !changed.includes("src/cli.test.ts")) {
 if (allE2e || e2e.size) {
 	// Builds, then runs in its turn on a dist no other build in this tree
 	// changes while it runs (scripts/e2e.mjs).
-	const files = allE2e ? [] : [...e2e].map((s) => `e2e/${s}.spec.ts`);
+	const files = allE2e ? [] : [...e2e].map(specFile);
 	steps.push([
 		"node",
 		["scripts/e2e.mjs", ...files, ...passthrough],

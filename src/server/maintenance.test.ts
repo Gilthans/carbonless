@@ -397,29 +397,44 @@ describe("clone maintenance", () => {
 const hang = (tag: string) => ["-c", `alias.crbhang=!sleep 6${tag}`, "crbhang"];
 
 /**
+ * A tag for one test's hang, unique on the machine while this worker
+ * lives (its whole pid: other suites run beside this one, CAR-385).
+ */
+const hangTag = (n: number) => `${process.pid}${n}`;
+
+/**
  * Pids of the hang's `sleep 6<tag>` still running: by pgrep, or on Windows
  * by its command line (git's shell and sleep are MSYS processes there).
+ * Only pgrep's "none matched" (exit 1) reads as none: a failed query
+ * throws, so it can never pass for "gone", nor give getPriority no pid
+ * (which reads this process's own priority, 0: CAR-385).
  */
 const sleepers = (tag: string): number[] => {
+	let out: string;
 	try {
-		const out =
+		out =
 			process.platform === "win32"
 				? execFileSync(
 						"powershell",
 						[
 							"-NoProfile",
 							"-Command",
-							`Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'sleep*' -and $_.CommandLine -like '*6${tag}*' } | ForEach-Object { $_.ProcessId }`,
+							`Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'sleep*' -and $_.CommandLine -match '\\s6${tag}\\s*$' } | ForEach-Object { $_.ProcessId }`,
 						],
 						{ encoding: "utf8", windowsHide: true },
 					)
 				: execFileSync("pgrep", ["-f", `^sleep 6${tag}$`], {
 						encoding: "utf8",
 					});
-		return out.trim().split(/\s+/).filter(Boolean).map(Number);
-	} catch {
-		return [];
+	} catch (error) {
+		if (
+			process.platform !== "win32" &&
+			(error as { status?: number }).status === 1
+		)
+			return [];
+		throw error;
 	}
+	return out.trim().split(/\s+/).filter(Boolean).map(Number);
 };
 
 describe("maintenance gives way", () => {
@@ -430,7 +445,13 @@ describe("maintenance gives way", () => {
 	afterEach(async () => {
 		// A failed test's hang must not outlive it.
 		for (const t of [0, 1]) {
-			for (const pid of sleepers(`${String(process.pid).slice(-4)}${t}`)) {
+			let pids: number[] = [];
+			try {
+				pids = sleepers(hangTag(t));
+			} catch {
+				// No query, nothing to kill by it.
+			}
+			for (const pid of pids) {
 				try {
 					process.kill(pid, "SIGKILL");
 				} catch {
@@ -452,26 +473,34 @@ describe("maintenance gives way", () => {
 	it("to an open that starts waiting for the lock: its git is killed with its children, the open gets the lock, nothing is lost", async () => {
 		const grown = grow(tmp, 4);
 		const { clone } = grown;
-		const tag = `${String(process.pid).slice(-4)}0`;
+		const tag = hangTag(0);
 		const geometric = maintenanceCommands([2, 53])[0] as string[];
 		const run = maintainClone(clone, { steps: [geometric, hang(tag)] });
 		// The repack has run; the next step hangs, holding the lock.
 		await vi.waitFor(() =>
 			expect(gitChildren().some((c) => c.includes(`6${tag}`))).toBe(true),
 		);
-		await vi.waitFor(() => expect(sleepers(tag)).toHaveLength(1), {
-			// Windows: one process query takes ~1 s there.
-			timeout: 15_000,
-			interval: 200,
-		});
+		// Its pid, read once: a second query could find none, and
+		// getPriority(undefined) is this process's own 0 (CAR-385).
+		const sleeper = await vi.waitFor(
+			() => {
+				const pids = sleepers(tag);
+				expect(pids).toHaveLength(1);
+				return pids[0] as number;
+			},
+			{
+				// Windows: one process query takes ~1 s there.
+				timeout: 15_000,
+				interval: 200,
+			},
+		);
 		// lowPriority: what it starts runs at the lowest priority, from its
 		// start (CAR-353). Windows maps its idle class to 19.
-		expect(getPriority(sleepers(tag)[0])).toBe(19);
-		// An open: it would wait 120 s, the hang 600 s; it gets the lock now.
+		expect(getPriority(sleeper)).toBe(19);
+		// An open: it would wait 120 s, the hang far longer; it gets the lock now.
 		const opened = await withRepoLock(clone, async () => "opened");
 		expect(opened).toBe("opened");
 		expect(await run).toEqual({ ran: false, reason: "yielded" });
-		// The whole group went: no sleep left behind.
 		// The whole tree went (Windows: taskkill /t; a query takes ~1 s there).
 		await vi.waitFor(() => expect(sleepers(tag)).toEqual([]), {
 			timeout: 15_000,
@@ -489,7 +518,7 @@ describe("maintenance gives way", () => {
 
 	it("to crb stopping: the signal kills its git and the run ends at once", async () => {
 		const { clone } = grow(tmp, 2);
-		const tag = `${String(process.pid).slice(-4)}1`;
+		const tag = hangTag(1);
 		const stop = new AbortController();
 		const run = maintainClone(clone, {
 			steps: [hang(tag)],

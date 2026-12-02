@@ -28,7 +28,8 @@ import {
 	SUGGEST_RESOLVE,
 	startedBy,
 } from "../../shared/agent.js";
-import { inGitOrder } from "../../shared/diffHunk.js";
+import type { PrAttention } from "../../shared/attention.js";
+import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
 import {
 	all,
 	type LineRanges,
@@ -62,12 +63,19 @@ import type { PrMeta } from "../gh.js";
 import { GitError, runGitBuffer } from "../git.js";
 import type { GlossaryStore } from "../glossary/store.js";
 import { stripMarker } from "../marker.js";
+import {
+	type AgentAttentionHolder,
+	agentAttention,
+	attentionErrorText,
+	NO_HOME_ATTENTION,
+} from "../mcp/reviews.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import { joinRead, liveGithubThreads, resolveView } from "./githubJoin.js";
 import { JoinBroker, type WatchLease } from "./join.js";
+import { noteLatestSkills } from "./latestSkills.js";
 import {
 	type AnchorPatchset,
 	anchorFor,
@@ -105,6 +113,7 @@ import {
 	MAX_FILE_BYTES,
 	MIN_FILE_BUDGET,
 	orphanRanges,
+	signsOf,
 } from "./reads.js";
 import {
 	AgentRunner,
@@ -290,6 +299,28 @@ export interface SessionReviewFacts {
 	prHead?: { commit: string; newer: boolean };
 	/** The reviewer's patch sets couldn't be read (why). */
 	patchsetsError?: string;
+	/**
+	 * Who holds the PR's turn now and why (CAR-47; [] when merged or
+	 * closed), sanitised. Absent when it couldn't be read: attentionError.
+	 */
+	attention?: AgentAttentionHolder[];
+	attentionError?: string;
+}
+
+/** The review's PR's attention set for `review`: the set, or why not. */
+async function sessionAttention(
+	r: { repo: string; pr: number },
+	read:
+		| ((owner: string, repo: string, number: number) => Promise<PrAttention>)
+		| undefined,
+): Promise<Pick<SessionReviewFacts, "attention" | "attentionError">> {
+	if (!read) return { attentionError: NO_HOME_ATTENTION };
+	const [owner = "", repo = ""] = r.repo.split("/");
+	try {
+		return { attention: agentAttention(await read(owner, repo, r.pr)) };
+	} catch (error) {
+		return { attentionError: attentionErrorText(error) };
+	}
 }
 
 /** A patch set as `review` lists it. */
@@ -1069,6 +1100,20 @@ export class AgentHost {
 		secret: string,
 		withPr: boolean,
 		withThreads = false,
+		opts: {
+			/**
+			 * The PR's attention set (HomeService.attentionOf, which reads
+			 * GitHub when Home hasn't): `attention` or `attentionError` is
+			 * added; none given, attentionError says so.
+			 */
+			attention?:
+				| ((
+						owner: string,
+						repo: string,
+						number: number,
+				  ) => Promise<PrAttention>)
+				| undefined;
+		} = {},
 	): Promise<SessionReviewFacts> {
 		await this.#token(secret);
 		const { facts } = this.#facts();
@@ -1087,9 +1132,12 @@ export class AgentHost {
 		// One read of the patch sets per call: the placing reuses it.
 		const { current, ...sets } = await this.#sessionPatchsets();
 		const withSets = { ...withFacts, ...sets };
-		return withThreads
-			? { ...withSets, ...(await this.#sessionThreads(current)) }
-			: withSets;
+		// The set and the threads are separate GitHub reads: run together.
+		const [attention, threads] = await Promise.all([
+			"attention" in opts ? sessionAttention(r, opts.attention) : {},
+			withThreads ? this.#sessionThreads(current) : {},
+		]);
+		return { ...withSets, ...attention, ...threads };
 	}
 
 	/**
@@ -2084,6 +2132,8 @@ export class AgentHost {
 		await this.#token(secret);
 		const list = skillList(raw);
 		this.join.setSkills(list);
+		// The Settings picker's list (CAR-204).
+		void noteLatestSkills(this.join.view().joined?.name ?? "agent", list);
 		return { ok: true, count: list.skills.length };
 	}
 
@@ -3174,9 +3224,14 @@ export async function anchorHunk(
 		lines.find((l) => numberOf(l, side) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
-	const count = (kind: DiffLine["kind"]) =>
-		lines.filter((l) => l.kind === "context" || l.kind === kind).length;
-	const header = `@@ -${start("LEFT")},${count("del")} +${start("RIGHT")},${count("add")} @@`;
-	const sign = { context: " ", add: "+", del: "-" } as const;
-	return [header, ...lines.map((l) => `${sign[l.kind]}${l.text}`)].join("\n");
+	// A row not reviewed then but unchanged since (CAR-332) is on both sides.
+	const count = (side: "LEFT" | "RIGHT") =>
+		lines.filter((l) =>
+			side === "LEFT"
+				? l.kind !== "add" || keptOnBothSides(l)
+				: l.kind !== "del",
+		).length;
+	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
+	const signs = signsOf(lines);
+	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");
 }

@@ -7,7 +7,7 @@ import {
 	type SplitEntry,
 	type ThreadAnchorRef,
 } from "./events.js";
-import { foldProgress, type StateEntry } from "./fold.js";
+import { foldLegacy as foldProgress, type StateEntry } from "./fold.js";
 
 const REV = "a".repeat(64);
 const OTHER_REV = "b".repeat(64);

@@ -21,7 +21,7 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture";
 import { type CrbConfig, DEFAULT_CONFIG } from "../config";
-import { runGit } from "../git";
+import { inBackgroundNow, runGit } from "../git";
 import { cacheDir, stateDir } from "../paths";
 import { sanitize, scrubText } from "./collect";
 import {
@@ -299,7 +299,36 @@ describe("the telemetry mailbox", () => {
 				bytes: expect.any(Number),
 			}),
 		]);
+		// count-objects' sizes (KiB), in bytes: what git says, not a guess.
+		const counted = Object.fromEntries(
+			execFileSync("git", ["--git-dir", clone, "count-objects", "-v"], {
+				encoding: "utf8",
+				env: testGitEnv(),
+			})
+				.trim()
+				.split("\n")
+				.map((l) => l.split(": ").map((v, i) => (i ? Number(v) : v))),
+		);
+		expect(state.clones[0].bytes).toBe(
+			(counted.size + counted["size-pack"] + counted["size-garbage"]) * 1024,
+		);
 		expect(state.traces.dir).toBe(traces);
+	});
+
+	it("a clone git can't measure reads as unknown, not as empty", async () => {
+		// Not a repo (a broken clone): count-objects fails, even with a repo
+		// above it (a home under git) that git would otherwise find.
+		execFileSync("git", ["init", "--quiet", cacheDir()], {
+			env: testGitEnv(),
+		});
+		mkdirSync(join(cacheDir(), "repos", "acme", "broken.git"), {
+			recursive: true,
+		});
+		expect((await pushed()).ok).toBe(true);
+		const state = JSON.parse(show("state.json"));
+		expect(state.clones).toEqual([
+			expect.objectContaining({ repo: "acme/broken", bytes: null }),
+		]);
 	});
 
 	it("keeps the branch one commit over many pushes; traces stay for 7 days, then leave", async () => {
@@ -545,6 +574,185 @@ describe("the telemetry mailbox", () => {
 		expect(third.tookOver).toBeUndefined();
 	});
 
+	/** git in this device's mailbox repo (through git, never its files). */
+	const localGit = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["--git-dir", join(stateDir(), "telemetry", "mailbox.git"), ...args],
+			{ encoding: "utf8", input: "", env: testGitEnv() },
+		).trim();
+	const hasCommit = (commit: string) => {
+		try {
+			localGit("cat-file", "-e", `${commit}^{commit}`);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const offline = () => ({
+		telemetry: {
+			mailbox: join(work, "offline.git"),
+			device: "laptop",
+			every: 15,
+		},
+	});
+
+	it("a push stopped after it landed, then a failed push offline, still isn't a takeover", async () => {
+		const dir = join(stateDir(), "telemetry");
+		const day = 24 * 60 * 60_000;
+		const big = `${"o".repeat(999)}\n`.repeat(1000);
+		traceFile("crb-1-a.20261126.000000.jsonl", big, day);
+		expect((await pushed()).ok).toBe(true);
+		const first = readFileSync(join(dir, "pushed.json"), "utf8");
+		const second = await pushed();
+		expect(second.ok).toBe(true);
+		// As if crb had stopped right after the remote took the second push
+		// (a laptop shut down mid-push): unconfirmed, not recorded.
+		const recorded = JSON.parse(readFileSync(join(dir, "pushed.json"), "utf8"));
+		writeFileSync(
+			join(dir, "pending.json"),
+			JSON.stringify([{ commit: second.commit, manifest: recorded.manifest }]),
+		);
+		writeFileSync(join(dir, "pushed.json"), first);
+		// It wakes up offline: pushes fail.
+		for (let i = 0; i < 3; i++) {
+			expect((await pushed(offline())).ok).toBe(false);
+		}
+		// The unconfirmed push's commit stays: the base once it's recognised.
+		expect(hasCommit(second.commit as string)).toBe(true);
+		// Online again: its own push, recognised; nothing sent again.
+		const back = await pushed({ newCap: 1_500_000 });
+		expect(back.ok).toBe(true);
+		expect(back.tookOver).toBeUndefined();
+		expect(back.newBytes).toBeLessThan(big.length);
+		expect(existsSync(join(dir, "pending.json"))).toBe(false);
+	});
+
+	/**
+	 * A remote hook that waits (bounded: 60 s) until the test releases it,
+	 * then exits with `exit`. Hooks run in the bare remote, under sh (Git
+	 * for Windows' too). post-receive runs once the ref moved, pre-receive
+	 * before.
+	 */
+	const blockingHook = (
+		name: "post-receive" | "pre-receive",
+		exit: number,
+		repo = remote.path,
+	) => {
+		const hook = join(repo, "hooks", name);
+		mkdirSync(join(repo, "hooks"), { recursive: true });
+		writeFileSync(
+			hook,
+			[
+				"#!/bin/sh",
+				"cat >/dev/null",
+				`: > ${name}.started`,
+				"i=0",
+				`while [ ! -f ${name}.release ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`,
+				`exit ${exit}`,
+				"",
+			].join("\n"),
+		);
+		chmodSync(hook, 0o755);
+		return {
+			started: () => existsSync(join(repo, `${name}.started`)),
+			remove: () => {
+				writeFileSync(join(repo, `${name}.release`), "");
+				rmSync(hook, { force: true });
+			},
+		};
+	};
+	/** A push stopped (crb serve closing) once `hook` runs: git is killed, code -1. */
+	const stoppedAt = async (
+		hook: ReturnType<typeof blockingHook>,
+		over: Partial<PushOptions> = {},
+	) => {
+		const stop = new AbortController();
+		const push = pushMailbox(opts({ ...over, signal: stop.signal }));
+		await vi.waitFor(() => expect(hook.started()).toBe(true), {
+			timeout: 20_000,
+			interval: 50,
+		});
+		stop.abort();
+		await expect(push).rejects.toThrow();
+		hook.remove();
+	};
+	const unconfirmed = () =>
+		(
+			JSON.parse(
+				readFileSync(join(stateDir(), "telemetry", "pending.json"), "utf8"),
+			) as { commit: string }[]
+		).map((u) => u.commit);
+
+	it("pushes stopped mid-way, one after the remote took it, are recognised as its own", async () => {
+		const day = 24 * 60 * 60_000;
+		const big = `${"o".repeat(999)}\n`.repeat(1000);
+		traceFile("crb-1-a.20261126.000000.jsonl", big, day);
+		expect((await pushed()).ok).toBe(true);
+		const recorded = readFileSync(
+			join(stateDir(), "telemetry", "pushed.json"),
+			"utf8",
+		);
+		// Stopped after the remote moved the branch: unknown to crb.
+		await stoppedAt(blockingHook("post-receive", 0));
+		const landed = remoteGit("rev-parse", "device/laptop");
+		expect(unconfirmed()).toEqual([landed]);
+		// Stopped again, before a remote took that one (one that hangs: a
+		// bad network; it never saw the landed push, so nothing is learned).
+		const hung = createBareRepo();
+		try {
+			await stoppedAt(blockingHook("pre-receive", 1, hung.path), {
+				telemetry: { mailbox: hung.path, device: "laptop", every: 15 },
+			});
+		} finally {
+			// Windows: the killed tree may hold its files a moment.
+			rmSync(hung.path, {
+				recursive: true,
+				force: true,
+				maxRetries: 10,
+				retryDelay: 100,
+			});
+		}
+		expect(remoteGit("rev-parse", "device/laptop")).toBe(landed);
+		// Both kept: the one that landed isn't the newest.
+		expect(unconfirmed()).toHaveLength(2);
+		expect(unconfirmed()[0]).toBe(landed);
+		expect(
+			readFileSync(join(stateDir(), "telemetry", "pushed.json"), "utf8"),
+		).toBe(recorded);
+		const back = await pushed({ newCap: 1_500_000 });
+		expect(back.ok).toBe(true);
+		expect(back.tookOver).toBeUndefined();
+		expect(back.newBytes).toBeLessThan(big.length);
+	});
+
+	it("keeps the last pushed commit, the next push's base, also past a failed push", async () => {
+		const dir = join(stateDir(), "telemetry");
+		const last = () =>
+			JSON.parse(readFileSync(join(dir, "pushed.json"), "utf8")).commit;
+		expect((await pushed()).ok).toBe(true);
+		expect((await pushed()).ok).toBe(true);
+		expect(hasCommit(last())).toBe(true);
+		// The index holds the failed push's snapshot: only the name keeps it.
+		expect((await pushed(offline())).ok).toBe(false);
+		expect(hasCommit(last())).toBe(true);
+	});
+
+	it("the index lives outside the mailbox repo, which has no refs", async () => {
+		expect((await pushed()).ok).toBe(true);
+		expect(existsSync(join(stateDir(), "telemetry", "outbox.index"))).toBe(
+			true,
+		);
+		// git's default index, asked of git: none (nothing listed).
+		expect(
+			localGit(
+				`--work-tree=${join(stateDir(), "telemetry", "outbox")}`,
+				"ls-files",
+			),
+		).toBe("");
+		expect(localGit("for-each-ref")).toBe("");
+	});
+
 	it("an index lock a killed git left behind doesn't stop the next push", async () => {
 		expect((await pushed()).ok).toBe(true);
 		// The index lives outside the repo (crb's own file, CAR-326), and
@@ -729,6 +937,8 @@ describe("the telemetry mailbox", () => {
 						JSON.stringify(status),
 					);
 					expect(o.by).toBe("serve");
+					// Its gits queue behind every request's (CAR-368).
+					expect(inBackgroundNow()).toBe(true);
 					return { status };
 				},
 			});

@@ -1,5 +1,6 @@
 import {
 	AlertIcon,
+	ArrowRightIcon,
 	ChevronRightIcon,
 	ClockIcon,
 	SyncIcon,
@@ -11,6 +12,7 @@ import { PrRow, Sign } from "./PrRow";
 import { RowActions } from "./RowActions";
 
 const SECTION_LABELS: Record<SectionId, string> = {
+	turn: "Your turn",
 	mine: "Mine",
 	reviewing: "Reviewing",
 	grabs: "Up for grabs",
@@ -24,38 +26,28 @@ const HINTS: Partial<Record<SectionId, string>> = {
 	closed: "last 3 days",
 };
 
-/** "snoozed · waiting": the kinds hidden, no counts (while still loading). */
+/** "snoozed · hidden": the kinds hidden, no counts (while still loading). */
 function hiddenKinds(rows: HomeRow[]): string {
 	const kinds = new Set<string>(
-		rows.map((r) =>
-			r.hidden === "snoozed" || r.hidden === "waiting" ? r.hidden : "hidden",
-		),
+		rows.map((r) => (r.hidden === "snoozed" ? r.hidden : "hidden")),
 	);
-	return ["snoozed", "waiting", "hidden"]
-		.filter((k) => kinds.has(k))
-		.join(" · ");
+	return ["snoozed", "hidden"].filter((k) => kinds.has(k)).join(" · ");
 }
 
 /** A section shows this many visible rows, then "show N more". */
 const FOLD = 20;
 
 /**
- * "2 snoozed · 1 waiting", only the parts that aren't zero; any other
- * reason the server sends counts as "N hidden", so no hidden row goes
- * uncounted.
+ * "2 snoozed · 1 hidden", only the parts that aren't zero; any other
+ * reason the server sends (an old "waiting" too) counts as "N hidden", so
+ * no hidden row goes uncounted.
  */
 function hiddenSummary(rows: HomeRow[]): string {
 	const snoozed = rows.filter((r) => r.hidden === "snoozed").length;
-	const waiting = rows.filter((r) => r.hidden === "waiting").length;
 	const other = rows.filter(
-		(r) =>
-			r.hidden !== null && r.hidden !== "snoozed" && r.hidden !== "waiting",
+		(r) => r.hidden !== null && r.hidden !== "snoozed",
 	).length;
-	return [
-		snoozed ? `${snoozed} snoozed` : "",
-		waiting ? `${waiting} waiting` : "",
-		other ? `${other} hidden` : "",
-	]
+	return [snoozed ? `${snoozed} snoozed` : "", other ? `${other} hidden` : ""]
 		.filter(Boolean)
 		.join(" · ");
 }
@@ -128,6 +120,7 @@ export function Section(props: {
 	}, [focusFoot, anyHidden]);
 	const onHidden = () => setFocusFoot(true);
 	const key = (r: HomeRow) => `${r.owner}/${r.repo}#${r.number}`;
+	const compact = id === "turn" && loading && rows.length === 0;
 	return (
 		<section aria-labelledby={headingId} data-section={id}>
 			<div className="flex items-baseline gap-2 px-1 pb-1.5">
@@ -135,6 +128,13 @@ export function Section(props: {
 					id={headingId}
 					className="flex items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
 				>
+					{id === "turn" && (
+						<ArrowRightIcon
+							size={12}
+							aria-hidden
+							className="self-center text-accent"
+						/>
+					)}
 					{SECTION_LABELS[id]}
 					{/* The spinner and the count share one place, as wide as a
 					    two-digit count: one replacing the other moves nothing. */}
@@ -173,7 +173,22 @@ export function Section(props: {
 					none
 				</p>
 			)}
-			{(rows.length > 0 || loading) && (
+			{/* Your turn is first: still loading with no rows, it keeps the
+			    room "none" will take (a bar where it will be), so an empty
+			    answer moves nothing below it. Rows that come push down. */}
+			{compact && (
+				<div
+					data-testid="row-skeleton"
+					aria-hidden
+					className="relative px-1 text-xs italic"
+				>
+					<span className="invisible">none</span>
+					<div className="absolute inset-x-1 top-0.5">
+						<SkeletonBar className="w-16" />
+					</div>
+				</div>
+			)}
+			{(rows.length > 0 || (loading && !compact)) && (
 				<div className="rounded-xl border border-line bg-surface">
 					<ul>
 						{loading && rows.length === 0 && (

@@ -1,0 +1,257 @@
+# The Chrome extension on the Chrome Web Store (CAR-370; docs/releasing.md,
+# "Extension releases"). CI green on a push to master: when
+# extension/package.json's version has no extension-vA.B.C tag yet (a
+# merged "extension: A.B.C" PR from `pnpm release extension`), build the
+# store zip, check its manifest, upload it and submit it for review, then
+# tag extension-vA.B.C and make its GitHub release with the notes. The tag
+# means "submitted": Google's review (about a day) isn't waited for; a
+# rejected version is fixed and released as the next one.
+#
+# The store's credentials (CWS_CLIENT_ID, CWS_CLIENT_SECRET,
+# CWS_REFRESH_TOKEN, and CWS_PUBLISHER_ID for the Chrome Web Store API
+# v2) are secrets of the environment `chrome-web-store`,
+# whose deployment branches are master only, used by one job (submit) that
+# runs node and our dependency-free scripts/cws-upload.mjs only: no pnpm
+# install, no dependency code. Without them (not set up yet) it warns and
+# stops before tagging; with only some of them it fails.
+#
+# Public repository: a fork's PR runs CI too, and its completion reaches
+# this workflow. Every job checks in its own `if` that CI ran for a push
+# to master of this repository, and checks out the commit CI ran.
+name: Extension release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One at a time, never cancelled (a pending run replaced by a newer CI
+  # completion is harmless: only master's tip releases). A completed CI
+  # that releases nothing gets a group of its own.
+  group: >-
+    ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+    'extension-release' || github.run_id }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: `cmd | tee` fails when cmd does
+
+jobs:
+  plan:
+    # Is this commit master's tip, and is its extension version untagged?
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    outputs:
+      tip: ${{ steps.tip.outputs.release }}
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      item: ${{ steps.plan.outputs.item }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # every extension-v* tag
+          persist-credentials: false
+      - name: Still master's tip?
+        id: tip
+        # CI runs can finish out of order: only the newest push releases.
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          tip="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git ls-remote origin refs/heads/master | cut -f1)"
+          if [[ "$tip" == "$SHA" ]]; then
+            echo "release=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::master moved on to $tip: skipping $SHA"
+            echo "release=false" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.tip.outputs.release == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 12.14.0
+      - if: steps.tip.outputs.release == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: steps.tip.outputs.release == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Plan
+        id: plan
+        if: steps.tip.outputs.release == 'true'
+        run: pnpm exec tsx scripts/release.ts ci:extension-plan | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    # The store zip, its manifest checked, and the release's text.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      needs.plan.outputs.tip == 'true' &&
+      needs.plan.outputs.action == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # the PRs since the previous extension tag
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 12.14.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The store zip
+        # extension/'s store build: no manifest `key` (the store refuses one).
+        run: |
+          pnpm build:extension
+          zip="extension/carbonless-extension-$VERSION.zip"
+          [[ -f "$zip" ]] || { echo "::error::no $zip"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/extension"
+          cp "$zip" "$RUNNER_TEMP/extension/"
+          pnpm exec tsx scripts/release.ts ci:extension-zip "$RUNNER_TEMP/extension/carbonless-extension-$VERSION.zip" "$VERSION"
+      - name: The release's text
+        run: pnpm exec tsx scripts/release.ts ci:extension-notes "$VERSION" "$SHA" >"$RUNNER_TEMP/extension/release-body.md"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: extension
+          path: ${{ runner.temp }}/extension/
+          if-no-files-found: error
+          retention-days: 30
+
+  submit:
+    needs: [plan, build]
+    # Upload and submit, with the store's credentials: node and
+    # scripts/cws-upload.mjs only (no dependencies, no pnpm install).
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: chrome-web-store
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ITEM: ${{ needs.plan.outputs.item }}
+    outputs:
+      submitted: ${{ steps.upload.outputs.submitted }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: extension
+          path: ${{ runner.temp }}/extension
+      - name: Upload and submit
+        id: upload
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+        # It writes submitted=… to $GITHUB_OUTPUT itself: its log lines and
+        # warnings aren't KEY=value, so its stdout is never teed there.
+        run: node scripts/cws-upload.mjs "$ITEM" "$RUNNER_TEMP/extension/carbonless-extension-$VERSION.zip"
+
+  tag:
+    needs: [plan, submit]
+    # Submitted: the tag and the GitHub release. git and gh only.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      needs.submit.outputs.submitted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the extension-vA.B.C tag and its release
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: extension
+          path: ${{ runner.temp }}/extension
+      - name: Tag
+        # Re-runnable (Re-run failed jobs): a tag already on origin at this
+        # commit (an earlier attempt pushed it) is left as it is; one at
+        # another commit fails.
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" == "extension-v$VERSION" && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::refusing to tag $TAG for $VERSION"
+            exit 1
+          }
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          origin_git() {
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git "$@"
+          }
+          remote="$(origin_git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+          if [[ "$remote" == "$SHA" ]]; then
+            echo "$TAG is on origin at $SHA already"
+          elif [[ -n "$remote" ]]; then
+            echo "::error::$TAG is on origin at $remote, not $SHA"
+            exit 1
+          else
+            git tag "$TAG" "$SHA"
+            origin_git push origin "refs/tags/$TAG"
+          fi
+      - name: GitHub release
+        # Once: a re-run leaves an existing release alone. gh only.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG has its GitHub release already"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+              --title "Chrome extension $VERSION" --notes-file "$RUNNER_TEMP/extension/release-body.md" \
+              "$RUNNER_TEMP/extension/carbonless-extension-$VERSION.zip"
+          fi
+          echo "Submitted the Chrome extension $VERSION to the Chrome Web Store, tagged $TAG." >>"$GITHUB_STEP_SUMMARY"

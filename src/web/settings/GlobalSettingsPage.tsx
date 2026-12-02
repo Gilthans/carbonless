@@ -1,5 +1,6 @@
 import {
 	AlertIcon,
+	ArrowLeftIcon,
 	CheckCircleIcon,
 	ChevronDownIcon,
 	CircleSlashIcon,
@@ -9,10 +10,14 @@ import {
 	SyncIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useState } from "react";
+import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import type { ReleaseNote } from "../../shared/releaseNotes";
-import type { ChecksOff, UpdateInfo } from "../../shared/update";
+import type {
+	ChannelRequest,
+	ChecksOff,
+	UpdateInfo,
+} from "../../shared/update";
 import {
 	compareUrl,
 	type NotesSection,
@@ -39,6 +44,9 @@ import {
 	VersionHead,
 	VersionLink,
 } from "../WhatsNew";
+import { ExtensionSection } from "./ExtensionSection";
+import { OneTapQuestionsSection } from "./OneTapQuestionsSection";
+import { BUTTON, Row, Section } from "./parts";
 
 /** Why crb never checks, in a few words. */
 const OFF_REASON: Record<ChecksOff, string> = {
@@ -48,60 +56,71 @@ const OFF_REASON: Record<ChecksOff, string> = {
 	unavailable: "not on this server",
 };
 
-const BUTTON =
-	"inline-flex h-10 shrink-0 items-center gap-2 rounded-md border border-line-strong px-3 text-sm font-semibold text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
+type Channel = UpdateInfo["channel"];
+const CHANNELS: readonly Channel[] = ["latest", "rc"];
+/** What each channel brings, for its tooltip. */
+const CHANNEL_TIP: Record<Channel, string> = {
+	latest: "Follow releases",
+	rc: "Follow release candidates (and newer releases)",
+};
 
-/** One line of a section: an icon, then its content. */
-function Row(props: {
-	icon: ReactNode;
-	label: string;
-	testId?: string;
-	children: ReactNode;
+/**
+ * The channel crb follows, as a switch (CAR-376): `latest` / `rc`.
+ * Choosing one saves it (config.json) and checks it at once; `pending` is
+ * the one being switched to, its spinner over it in place. Off (`off`)
+ * while checks are off (the row says why) or an update is under way.
+ */
+function ChannelSwitch(props: {
+	channel: Channel;
+	pending: Channel | null;
+	off: boolean;
+	choose: (channel: Channel) => void;
 }) {
+	const shown = props.pending ?? props.channel;
 	return (
-		<div
-			data-testid={props.testId}
-			className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+		<fieldset
+			aria-label="Update channel"
+			aria-busy={props.pending ? true : undefined}
+			data-testid="channel-switch"
+			className="m-0 inline-flex min-w-0 shrink-0 rounded-md border border-line-strong p-0"
 		>
-			<Tooltip content={props.label} describe={false}>
-				{(trigger) => (
-					<span
-						{...trigger}
-						role="img"
-						aria-label={props.label}
-						className="flex w-4 shrink-0 text-muted"
-					>
-						{props.icon}
+			{CHANNELS.map((c) => {
+				const on = c === shown;
+				return (
+					<span key={c} className="relative flex">
+						<Tooltip content={CHANNEL_TIP[c]} describe={false}>
+							{(trigger) => (
+								<button
+									type="button"
+									{...trigger}
+									// Its name while the spinner hides its text.
+									aria-label={c}
+									aria-pressed={on}
+									disabled={props.off || props.pending !== null}
+									onClick={() => {
+										if (c !== props.channel) props.choose(c);
+									}}
+									className={`inline-flex h-10 min-w-10 items-center justify-center rounded-md px-3 font-mono text-sm focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default ${
+										on
+											? "bg-overlay font-semibold text-ink"
+											: "text-muted hover:bg-overlay disabled:hover:bg-transparent"
+									} ${props.off ? "opacity-60" : ""}`}
+								>
+									<span className={props.pending === c ? "invisible" : ""}>
+										{c}
+									</span>
+								</button>
+							)}
+						</Tooltip>
+						{props.pending === c && (
+							<span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+								<Spinner label={`Switching to ${c}`} />
+							</span>
+						)}
 					</span>
-				)}
-			</Tooltip>
-			{props.children}
-		</div>
-	);
-}
-
-/** A section of the page: its heading, then its rows. */
-function Section(props: {
-	title: string;
-	busy?: boolean;
-	children: ReactNode;
-}) {
-	const id = `settings-${props.title.toLowerCase()}`;
-	return (
-		<section
-			aria-labelledby={id}
-			aria-busy={props.busy || undefined}
-			data-testid={id}
-			className="rounded-lg border border-line bg-surface px-4 py-3"
-		>
-			<h2
-				id={id}
-				className="mb-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
-			>
-				{props.title}
-			</h2>
-			<div className="space-y-1 text-sm">{props.children}</div>
-		</section>
+				);
+			})}
+		</fieldset>
 	);
 }
 
@@ -196,6 +215,13 @@ function CheckResult(props: {
 			{!version && !failure && (
 				<Row icon={<CheckCircleIcon className="text-ok" />} label="Up to date">
 					<span>Up to date</span>
+					{/* No downgrade (CAR-376): the channel's version is older. */}
+					{info.channelOlder && (
+						<span data-testid="channel-older" className="text-muted">
+							· {info.channel}{" "}
+							<span className="font-mono">v{info.channelOlder}</span> is older
+						</span>
+					)}
 				</Row>
 			)}
 		</div>
@@ -379,6 +405,23 @@ function VersionSection() {
 		onSuccess: (answer) => client.setQueryData(UPDATE_KEY, answer),
 		onError: () => setFailedAt(Date.now()),
 	});
+	// The channel switch: saved, then checked on the new channel; its
+	// answer the fresh info. A failure shows until fresher info arrives
+	// (a check, the toast's poll, another tab's switch): the info it
+	// failed on, by when that was read.
+	const [switchFailedOn, setSwitchFailedOn] = useState(-1);
+	const channel = useMutation({
+		mutationFn: (to: Channel) =>
+			fetchJson<UpdateInfo>("/api/update/channel", {
+				method: "POST",
+				cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ channel: to } satisfies ChannelRequest),
+			}),
+		onSuccess: (answer) => client.setQueryData(UPDATE_KEY, answer),
+		onError: () =>
+			setSwitchFailedOn(client.getQueryState(UPDATE_KEY)?.dataUpdatedAt ?? 0),
+	});
 	const data = info.data;
 	if (!data) {
 		return (
@@ -410,8 +453,10 @@ function VersionSection() {
 		data.checksOff === "config" ||
 		own.data?.file === true;
 	const how = data.install ? `${data.install} global` : null;
+	const switching = channel.isPending ? channel.variables : null;
+	const checking = check.isPending || switching !== null;
 	return (
-		<Section title="Version" busy={check.isPending}>
+		<Section title="Version" busy={checking}>
 			<Row icon={<GitCommitIcon />} label="Running" testId="version-current">
 				{released ? (
 					<VersionLink
@@ -425,9 +470,12 @@ function VersionSection() {
 			</Row>
 			<RunningNotes />
 			<Row icon={<PackageIcon />} label="Install" testId="version-install">
-				<span>
-					channel <b className="font-mono font-semibold">{data.channel}</b>
-				</span>
+				<ChannelSwitch
+					channel={data.channel}
+					pending={switching}
+					off={data.checksOff !== null || updating}
+					choose={(to) => channel.mutate(to)}
+				/>
 				{data.checksOff ? (
 					<span
 						data-testid="updates-off"
@@ -451,6 +499,18 @@ function VersionSection() {
 					</>
 				)}
 			</Row>
+			{channel.isError &&
+				info.dataUpdatedAt === switchFailedOn &&
+				!data.checksOff && (
+					<p
+						role="alert"
+						data-testid="channel-failed"
+						className="flex min-h-10 items-center gap-2 pl-6 text-bad"
+					>
+						<AlertIcon size={16} aria-hidden className="shrink-0" />
+						Not switched: {channel.error.message}
+					</p>
+				)}
 			{!data.checksOff && (
 				<>
 					<Row icon={<SyncIcon />} label="Last check" testId="version-checked">
@@ -466,7 +526,7 @@ function VersionSection() {
 						<button
 							type="button"
 							onClick={() => check.mutate()}
-							disabled={check.isPending || updating}
+							disabled={checking || updating}
 							aria-busy={check.isPending || undefined}
 							className={`${BUTTON} ml-auto`}
 						>
@@ -483,7 +543,7 @@ function VersionSection() {
 					</Row>
 					<CheckResult
 						info={data}
-						checking={check.isPending}
+						checking={checking}
 						updating={updating}
 						failed={failed}
 						retry={() => check.mutate()}
@@ -499,10 +559,29 @@ export function GlobalSettingsPage() {
 	useEffect(() => {
 		document.title = "Global settings · carbonless";
 	}, []);
+	// Back to the page it came from (a review's pen), when there is one.
+	const router = useRouter();
+	const canGoBack = useCanGoBack();
 	return (
 		<div className="min-h-screen bg-canvas font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-6">
+					{canGoBack && (
+						<Tooltip content="Back" describe={false}>
+							{(trigger) => (
+								<button
+									type="button"
+									{...trigger}
+									data-testid="settings-back"
+									aria-label="Back"
+									onClick={() => router.history.back()}
+									className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+								>
+									<ArrowLeftIcon size={20} aria-hidden />
+								</button>
+							)}
+						</Tooltip>
+					)}
 					<Tooltip content="Home" describe={false}>
 						{(trigger) => (
 							<Link
@@ -520,8 +599,11 @@ export function GlobalSettingsPage() {
 					</h1>
 				</div>
 			</header>
-			<main className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
+			{/* Its end clears the toasts (--toast-clear): the last buttons scroll out from under them. */}
+			<main className="mx-auto max-w-3xl space-y-4 px-4 pt-6 pb-[calc(1.5rem+var(--toast-clear,0px))] sm:px-6">
+				<ExtensionSection />
 				<VersionSection />
+				<OneTapQuestionsSection />
 			</main>
 		</div>
 	);

@@ -83,7 +83,8 @@ describe("Home in a real crb serve", () => {
 				.map((r) => [r.number, r.section])
 				.sort((a, b) => Number(a[0]) - Number(b[0])),
 		).toEqual([
-			[1, "mine"],
+			// The viewer's own PR, no reviewer: Your turn (CAR-47).
+			[1, "turn"],
 			[2, "grabs"],
 		]);
 	});

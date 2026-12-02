@@ -6,8 +6,31 @@ import {
 	subtract,
 	union,
 } from "../../shared/lineRanges.js";
-import type { ClusterState, SinceMark } from "../../shared/types.js";
-import type { CrbEvent, ShapeCode, ThreadPlacedEvent } from "./events.js";
+import type {
+	Cluster,
+	ClusterState,
+	SinceMark,
+	Snapshot,
+} from "../../shared/types.js";
+import {
+	type CrbEvent,
+	newEvent,
+	type ShapeCode,
+	type ThreadPlacedEvent,
+} from "./events.js";
+import {
+	type CarryCheck,
+	clusterLines,
+	fileMarksOf,
+	type LineMark,
+	marksOfEntry,
+	type PatchsetMarks,
+	realOf,
+	SIDES,
+	type SideRanges,
+	statesOf,
+} from "./lineMarks.js";
+import { splitCarries } from "./splitCarry.js";
 
 /** One of the reviewer's patch sets, as its `patchset-started` recorded it. */
 export interface PatchsetRecord {
@@ -49,7 +72,8 @@ export interface StateEntry {
 	linesCarried?: { from: number; lines: LineRanges };
 }
 
-export interface ProgressState {
+/** What the old-format fold (foldLegacy) gives: states by cluster key. */
+export interface LegacyProgress {
 	/** Every patch set, in start order. */
 	patchsets: PatchsetRecord[];
 	/** The latest patch set, or null before the reviewer's first action. */
@@ -93,24 +117,14 @@ export interface ProgressState {
  * placement in its patch set. Later events win. The result doesn't depend on the order
  * of `events` or on repeats.
  */
-export function foldProgress(events: CrbEvent[]): ProgressState {
-	// Sorting on the full JSON as a last tie-break keeps the fold deterministic
-	// even if two different events share an id (forged data).
-	const keyed = events.map((e) => ({ e, json: JSON.stringify(e) }));
-	keyed.sort(
-		(a, b) =>
-			a.e.ts - b.e.ts || compare(a.e.id, b.e.id) || compare(a.json, b.json),
-	);
-	const seen = new Set<string>();
-	const ordered = keyed
-		.map(({ e }) => e)
-		.filter((e) => !seen.has(e.id) && seen.add(e.id));
+export function foldLegacy(events: CrbEvent[]): LegacyProgress {
+	const ordered = orderEvents(events);
 
 	const patchsets: PatchsetRecord[] = [];
 	const byNumber = new Map<number, PatchsetRecord>();
-	const statesByRevision: ProgressState["statesByRevision"] = new Map();
+	const statesByRevision: LegacyProgress["statesByRevision"] = new Map();
 	const placed: ThreadPlacedEvent[] = [];
-	const sinceMarks: ProgressState["sinceMarks"] = new Map();
+	const sinceMarks: LegacyProgress["sinceMarks"] = new Map();
 
 	// Patch sets first, whatever their events' timestamps: a state stamped
 	// before its patch set's start (a clock oddity) still belongs to it.
@@ -454,6 +468,553 @@ function heldOf(
 		: undefined;
 }
 
+/**
+ * Events in fold order: duplicate ids dropped, sorted by (ts, id). Sorting
+ * on the full JSON as a last tie-break keeps the fold deterministic even
+ * if two different events share an id (forged data).
+ */
+function orderEvents(events: CrbEvent[]): CrbEvent[] {
+	const keyed = events.map((e) => ({ e, json: JSON.stringify(e) }));
+	keyed.sort(
+		(a, b) =>
+			a.e.ts - b.e.ts || compare(a.e.id, b.e.id) || compare(a.json, b.json),
+	);
+	const seen = new Set<string>();
+	return keyed
+		.map(({ e }) => e)
+		.filter((e) => !seen.has(e.id) && seen.add(e.id));
+}
+
 function compare(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Old-format mark events (before CAR-373): read, never written again (but the reset, see reviews.ts). */
+const LEGACY_MARKS: ReadonlySet<string> = new Set([
+	"cluster-state",
+	"lines-state",
+	"carried",
+	"lines-carried",
+	"split-carried",
+]);
+
+/** Whether `e` is an old-format mark event (cluster-keyed). */
+export const isLegacyMark = (e: CrbEvent): boolean => LEGACY_MARKS.has(e.type);
+
+/** A patch set's snapshot by its id, for reading old-format marks. */
+export type SnapshotLookup =
+	| ReadonlyMap<string, Snapshot>
+	| ((revision: string) => Snapshot | undefined);
+
+/** One reviewer's progress: patch sets, and each one's marks by line. */
+export interface ProgressState {
+	/** Every patch set, in start order. */
+	patchsets: PatchsetRecord[];
+	/** The latest patch set, or null before the reviewer's first action. */
+	patchset: PatchsetRecord | null;
+	/** Each patch set's marks by line (lineMarks.ts), by its snapshot id. */
+	marks: Map<string, PatchsetMarks>;
+	/**
+	 * Patch sets whose old-format marks this fold didn't read (not
+	 * needed): their marks are incomplete, and clusterStates refuses them.
+	 */
+	unresolved: ReadonlySet<string>;
+	/** Each patch set's marks on since-only pieces (`since-lines-state`), by its snapshot id. */
+	sinceMarks: Map<string, SinceMark[]>;
+	/**
+	 * Every `thread-placed` by the reviewer, in order: read as moves
+	 * (CAR-139), never written again.
+	 */
+	placed: ThreadPlacedEvent[];
+}
+
+/**
+ * The patch sets whose snapshot foldProgress needs to read `events`: those
+ * holding old-format marks (by cluster key). None for a review written
+ * since CAR-373 only: its fold needs no diff.
+ */
+export function legacyPatchsets(
+	events: CrbEvent[],
+	/** Only those a fold that needs these patch sets reads (foldProgress `need`). */
+	need?: Iterable<string>,
+): PatchsetRecord[] {
+	if (!events.some(isLegacyMark)) return [];
+	const { patchsets } = foldLegacy(events.filter((e) => !isLegacyMark(e)));
+	const wanted = new Set<string>();
+	const byNumber = new Map(patchsets.map((p) => [p.number, p.revision]));
+	for (const e of events) {
+		const target = legacyTarget(e, byNumber);
+		if (target) wanted.add(target);
+	}
+	const closure =
+		need === undefined
+			? undefined
+			: closureOf(orderEvents(events), new Set(need), byNumber);
+	return patchsets.filter(
+		(p) => wanted.has(p.revision) && (!closure || closure.has(p.revision)),
+	);
+}
+
+/** The snapshot id an old-format mark event writes to. */
+function legacyTarget(
+	e: CrbEvent,
+	byNumber: ReadonlyMap<number, string>,
+): string | undefined {
+	switch (e.type) {
+		case "cluster-state":
+		case "lines-state":
+		case "split-carried":
+			return e.patchset;
+		case "carried":
+		case "lines-carried":
+			return byNumber.get(e.to);
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * Folds one reviewer's progress events into marks by line (CAR-373,
+ * docs/review-data-storage.md, "Line marks"). Patch sets, since marks and
+ * placements as foldLegacy reads them. Then, per patch set P:
+ *
+ * 1. Its old-format marks (cluster-state, lines-state, carries by
+ *    cluster) up to the first new-format event on P (its cut) fold as
+ *    they always did (foldLegacy, plus the split carry onto pieces a
+ *    snapshot now cuts, in memory), and become P's line marks through P's
+ *    snapshot (`snapshots`; none, or one of another revision: they give
+ *    nothing, fail closed). An old carry out of a patch set that holds
+ *    new-format events is dropped (its old state may be stale: fail
+ *    closed).
+ * 2. Then, in (ts, id) order: a human `line-marks` sets its lines; a
+ *    `marks-carried` sets each target line only when its source line
+ *    holds, at that moment, the reviewer's own mark in that state (never
+ *    a carried one: principle 2), a line carry (`lines`) only from the
+ *    patch set P follows; an old `cluster-state` or `lines-state` on P
+ *    after its cut (an older crb writing after the upgrade, or the reset
+ *    in front of a write, reviews.ts) sets the lines of its cluster
+ *    (by key, or the hunk its pieces were cut from); old carries after
+ *    the cut are dropped.
+ *
+ * The result doesn't depend on the order of `events` or on repeats.
+ */
+export function foldProgress(
+	events: CrbEvent[],
+	snapshots?: SnapshotLookup,
+	/**
+	 * The patch sets (snapshot ids) whose marks the caller reads: only
+	 * their old-format marks, and those of the patch sets they carry from,
+	 * are read through snapshots (the rest are `unresolved`). All when
+	 * absent.
+	 */
+	need?: Iterable<string>,
+): ProgressState {
+	const ordered = orderEvents(events);
+	const read = foldLegacy(ordered.filter((e) => !isLegacyMark(e)));
+	const { patchsets } = read;
+	const byNumber = new Map(patchsets.map((p) => [p.number, p]));
+	const revisions = new Map(patchsets.map((p) => [p.number, p.revision]));
+	const lookup = (record: PatchsetRecord): Snapshot | undefined => {
+		const found =
+			typeof snapshots === "function"
+				? snapshots(record.revision)
+				: snapshots?.get(record.revision);
+		return found?.revision === record.revision ? found : undefined;
+	};
+
+	// Each patch set's cut: the first new-format event on it.
+	const cut = new Map<string, number>();
+	const fresh = new Set<number>();
+	ordered.forEach((e, i) => {
+		const target =
+			e.type === "line-marks"
+				? e.patchset
+				: e.type === "marks-carried"
+					? revisions.get(e.to)
+					: undefined;
+		if (target === undefined) return;
+		if (!cut.has(target)) cut.set(target, i);
+		const record = patchsets.find((p) => p.revision === target);
+		if (record) fresh.add(record.number);
+	});
+
+	// The patch sets whose old marks are read: `need`, and the patch sets
+	// their line carries come from, on and on.
+	const unresolved = new Set<string>();
+	if (need !== undefined) {
+		const closure = closureOf(ordered, new Set(need), revisions);
+		for (const e of ordered) {
+			const target = isLegacyMark(e) ? legacyTarget(e, revisions) : undefined;
+			if (target !== undefined && !closure.has(target)) unresolved.add(target);
+		}
+	}
+
+	const before: CrbEvent[] = [];
+	const after: CrbEvent[] = [];
+	let legacyCount = 0;
+	ordered.forEach((e, i) => {
+		if (!isLegacyMark(e)) {
+			if (e.type === "line-marks" || e.type === "marks-carried") after.push(e);
+			else before.push(e);
+			return;
+		}
+		if (
+			(e.type === "carried" || e.type === "lines-carried") &&
+			fresh.has(e.from)
+		) {
+			return;
+		}
+		const target = legacyTarget(e, revisions);
+		const at = target === undefined ? undefined : cut.get(target);
+		if (at !== undefined && i > at) {
+			// Read by key through the snapshot: only for a patch set read.
+			if (
+				(e.type === "cluster-state" || e.type === "lines-state") &&
+				!unresolved.has(target as string)
+			) {
+				after.push(e);
+			}
+			return;
+		}
+		// Every old mark folds by key (no snapshot needed), so an old carry
+		// out of a patch set not read still finds its source's state; only
+		// the reading as lines is skipped for those (below).
+		legacyCount++;
+		before.push(e);
+	});
+
+	// Phase 1: the old fold, the split carry in memory, then by line
+	// (nothing to do for a review with no old mark).
+	let legacy = legacyCount > 0 ? foldLegacy(before) : read;
+	const splits: CrbEvent[] = [];
+	let last = 0;
+	for (const e of ordered) if (e.ts > last) last = e.ts;
+	for (const record of patchsets) {
+		if (unresolved.has(record.revision)) continue;
+		const states = legacy.statesByRevision.get(record.revision);
+		if (!states || states.size === 0) continue;
+		const snapshot = lookup(record);
+		if (!snapshot) continue;
+		const entries = splitCarries(snapshot, states);
+		if (entries.length === 0) continue;
+		splits.push(
+			newEvent(
+				"split-carried",
+				"crb",
+				{ patchset: record.revision, states: entries },
+				"auto",
+				last + 1,
+			),
+		);
+	}
+	if (splits.length > 0) legacy = foldLegacy([...before, ...splits]);
+
+	const marks = new Map<string, PatchsetMarks>();
+	for (const record of patchsets) {
+		marks.set(record.revision, new Map());
+		if (unresolved.has(record.revision)) continue;
+		const states = legacy.statesByRevision.get(record.revision);
+		if (!states || states.size === 0) continue;
+		const snapshot = lookup(record);
+		if (snapshot) marks.set(record.revision, marksFromStates(snapshot, states));
+	}
+
+	// Phase 2: in order.
+	for (const e of after) {
+		switch (e.type) {
+			case "line-marks": {
+				if (e.by !== "human") break;
+				const target = marks.get(e.patchset);
+				if (!target) break;
+				for (const file of e.files) {
+					const fm = fileMarksOf(target, file.path);
+					for (const entry of file.marks) {
+						const mark: LineMark = {
+							state: entry.state,
+							...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+						};
+						fm.old.assign(entry.old ?? [], mark);
+						fm.new.assign(entry.new ?? [], mark);
+					}
+				}
+				break;
+			}
+			case "marks-carried": {
+				if (e.by !== "auto" || e.from >= e.to) break;
+				const from = byNumber.get(e.from);
+				const to = byNumber.get(e.to);
+				if (!from || !to) break;
+				const source = marks.get(from.revision);
+				const target = marks.get(to.revision);
+				if (!source || !target) break;
+				for (const entry of e.files) {
+					// Lines are unchanged since the patch set the target follows,
+					// and only that one (a cluster's carry may walk further back).
+					if (entry.rule === "lines" && to.since !== e.from) continue;
+					// Parse enforces it; the fold holds it on its own too.
+					const paired = SIDES.every(
+						(side) =>
+							size(entry[side] ?? []) ===
+							size(
+								(side === "old" ? entry.fromOld : entry.fromNew) ??
+									entry[side] ??
+									[],
+							),
+					);
+					const sf = paired && source.get(entry.fromPath ?? entry.path);
+					if (!sf) continue;
+					const tf = fileMarksOf(target, entry.path);
+					// What the target lines must read for the carry to count
+					// (checked against the snapshot: lineMarks.ts verifiedMarks).
+					const check: CarryCheck = {
+						hash: entry.check,
+						old: entry.old ?? [],
+						new: entry.new ?? [],
+					};
+					for (const side of SIDES) {
+						const lines = entry[side] ?? [];
+						const fromLines =
+							(side === "old" ? entry.fromOld : entry.fromNew) ?? lines;
+						for (const { at, from: start, length } of align(lines, fromLines)) {
+							for (const seg of sf[side].within([[start, start + length]])) {
+								// Only the reviewer's own mark, as it is, carries.
+								if (seg.mark.carried || seg.mark.state !== entry.state) {
+									continue;
+								}
+								tf[side].assign(
+									[[at + seg.start - start, at + seg.end - start]],
+									{
+										state: entry.state,
+										...(seg.mark.reason !== undefined
+											? { reason: seg.mark.reason }
+											: {}),
+										carried: { from: e.from, rule: entry.rule, check },
+									},
+								);
+							}
+						}
+					}
+				}
+				break;
+			}
+			case "cluster-state":
+			case "lines-state": {
+				if (e.by !== "human") break;
+				const record = patchsets.find((p) => p.revision === e.patchset);
+				const target = marks.get(e.patchset);
+				const snapshot = record && lookup(record);
+				if (!target || !snapshot) break;
+				let found: { path: string; lines: SideRanges } | undefined;
+				if (e.type === "cluster-state") found = keyLines(snapshot, e.cluster);
+				else {
+					const hunk = resolveKey(snapshot, e.cluster);
+					if (hunk) {
+						found = { path: hunk.path, lines: realOf(hunk.cluster, e.lines) };
+					}
+				}
+				if (!found) break;
+				const fm = fileMarksOf(target, found.path);
+				const { lines } = found;
+				const mark: LineMark = {
+					state: e.state,
+					...(e.type === "cluster-state" && e.reason !== undefined
+						? { reason: e.reason }
+						: {}),
+				};
+				fm.old.assign(lines.old, mark);
+				fm.new.assign(lines.new, mark);
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	return {
+		patchsets,
+		patchset: read.patchset,
+		marks,
+		unresolved,
+		sinceMarks: read.sinceMarks,
+		placed: read.placed,
+	};
+}
+
+/**
+ * `need` and every patch set a `marks-carried` into one of them comes
+ * from, on and on (their marks are what the carries' guards read).
+ */
+function closureOf(
+	ordered: CrbEvent[],
+	need: Set<string>,
+	revisions: ReadonlyMap<number, string>,
+): Set<string> {
+	const out = new Set(need);
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const e of ordered) {
+			if (e.type !== "marks-carried") continue;
+			const to = revisions.get(e.to);
+			const from = revisions.get(e.from);
+			if (to && from && out.has(to) && !out.has(from)) {
+				out.add(from);
+				grew = true;
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * Cluster states (by key, as the old fold gives them) as line marks on
+ * `snapshot`, under the coverage join's rules: keys two clusters share,
+ * or no cluster has, give nothing.
+ */
+export function marksFromStates(
+	snapshot: Snapshot,
+	states: ReadonlyMap<string, StateEntry>,
+): PatchsetMarks {
+	const out: PatchsetMarks = new Map();
+	const keyCount = new Map<string, number>();
+	for (const file of snapshot.files) {
+		for (const c of file.clusters) {
+			keyCount.set(c.key, (keyCount.get(c.key) ?? 0) + 1);
+		}
+	}
+	for (const file of snapshot.files) {
+		for (const c of file.clusters) {
+			const entry = states.get(c.key);
+			if (!entry || keyCount.get(c.key) !== 1) continue;
+			const fm = fileMarksOf(out, file.path);
+			for (const { lines, mark } of marksOfEntry(c, entry)) {
+				fm.old.assign(lines.old, mark);
+				fm.new.assign(lines.new, mark);
+			}
+		}
+	}
+	return out;
+}
+
+/** Two equal-sized range lists paired line by line in order: runs of `length` from `at` (target) and `from` (source). */
+function align(
+	target: LineRanges,
+	source: LineRanges,
+): { at: number; from: number; length: number }[] {
+	const out: { at: number; from: number; length: number }[] = [];
+	let i = 0;
+	let j = 0;
+	let ti = target[0]?.[0] ?? 0;
+	let sj = source[0]?.[0] ?? 0;
+	while (i < target.length && j < source.length) {
+		const t = target[i] as [number, number];
+		const s = source[j] as [number, number];
+		const length = Math.min(t[1] - ti, s[1] - sj);
+		out.push({ at: ti, from: sj, length });
+		ti += length;
+		sj += length;
+		if (ti >= t[1]) ti = target[++i]?.[0] ?? 0;
+		if (sj >= s[1]) sj = source[++j]?.[0] ?? 0;
+	}
+	return out;
+}
+
+/**
+ * The cluster an old-format key names in `snapshot`: the one cluster
+ * with that key, or the whole hunk its pieces were cut from (CAR-156,
+ * `split.key`) as one cluster spanning them; none when two clusters share
+ * the key or nothing has it.
+ */
+export function resolveKey(
+	snapshot: Snapshot,
+	key: string,
+): { path: string; cluster: Cluster } | undefined {
+	let found: { path: string; cluster: Cluster } | undefined;
+	let count = 0;
+	for (const file of snapshot.files) {
+		for (const c of file.clusters) {
+			if (c.key !== key) continue;
+			count++;
+			found = { path: file.path, cluster: c };
+		}
+	}
+	if (count === 1) return found;
+	if (count > 1) return undefined;
+	for (const file of snapshot.files) {
+		const pieces = file.clusters.filter((c) => c.split?.key === key);
+		if (pieces.length === 0) continue;
+		const [first] = pieces as [Cluster];
+		const removed = first.split?.removed ?? 0;
+		let oldStart = 0;
+		let newStart = 0;
+		let added = 0;
+		for (const p of pieces) {
+			const split = p.split as NonNullable<Cluster["split"]>;
+			if (p.removed.length > 0) oldStart = p.oldStart - split.removedAt;
+			if (p.added.length > 0) newStart = p.newStart - split.addedAt;
+			added = Math.max(added, split.addedAt + p.added.length);
+		}
+		const hasOld = pieces.some((p) => p.removed.length > 0);
+		const r = hasOld ? removed : 0;
+		return {
+			path: file.path,
+			cluster: {
+				key,
+				kind: "lines",
+				oldStart,
+				oldCount: r,
+				newStart,
+				newCount: added,
+				removed: Array.from({ length: r }, () => ""),
+				added: Array.from({ length: added }, () => ""),
+				lines: r + added,
+			},
+		};
+	}
+	return undefined;
+}
+
+/**
+ * The lines an old-format key names in `snapshot` (resolveKey; or, for the
+ * key of a CAR-156 piece the Markdown block cut split again, every
+ * cluster cut from it, `split.piece`); none when nothing has it.
+ */
+export function keyLines(
+	snapshot: Snapshot,
+	key: string,
+): { path: string; lines: SideRanges } | undefined {
+	const found = resolveKey(snapshot, key);
+	if (found) return { path: found.path, lines: clusterLines(found.cluster) };
+	for (const file of snapshot.files) {
+		const pieces = file.clusters.filter((c) => c.split?.piece === key);
+		if (pieces.length === 0) continue;
+		const lines: SideRanges = { old: [], new: [] };
+		for (const p of pieces) {
+			const own = clusterLines(p);
+			lines.old = union(lines.old, own.old);
+			lines.new = union(lines.new, own.new);
+		}
+		return { path: file.path, lines };
+	}
+	return undefined;
+}
+
+/**
+ * The states of `snapshot`'s clusters as `progress` marks their lines
+ * (entryOf): what the coverage join, the engine and the writers read by
+ * cluster key. Empty unless the snapshot is one of the patch sets.
+ */
+export function clusterStates(
+	progress: Pick<ProgressState, "patchsets" | "marks"> &
+		Partial<Pick<ProgressState, "unresolved">>,
+	snapshot: Snapshot,
+): Map<string, StateEntry> {
+	if (!progress.patchsets.some((p) => p.revision === snapshot.revision)) {
+		return new Map();
+	}
+	// A fold that didn't read this patch set's old marks can't say (a
+	// caller's bug: never guess, never show less or more than stored).
+	if (progress.unresolved?.has(snapshot.revision)) {
+		throw new Error(`Patch set ${snapshot.revision} wasn't folded`);
+	}
+	return statesOf(snapshot, progress.marks.get(snapshot.revision));
 }

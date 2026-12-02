@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ulid } from "ulid";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
-import { changeFor, fitRanges, sinceMarkKey } from "../../shared/pieces.js";
+import { fitRanges, sinceMarkKey } from "../../shared/pieces.js";
 import type {
 	Cluster,
 	SinceMark,
@@ -12,25 +12,33 @@ import type {
 } from "../../shared/types.js";
 import { readBlob, readRef } from "../catFile.js";
 import { clonePathIn } from "../clone.js";
+import { buildSnapshot } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
 import { type CompactResult, compactReview } from "./compact.js";
-import { clusterView } from "./coverage.js";
 import {
 	type CarriedEvent,
-	type ClusterStateEvent,
 	type CrbEvent,
 	type EventBase,
 	isSlug,
 	type LinesCarriedEvent,
+	type MarksCarriedEntry,
 	newEvent,
+	packCarries,
+	packLineMarks,
 	parseEventLines,
 	type ReviewCreatedEvent,
 	type ShapeCode,
 } from "./events.js";
-import { foldProgress, type ProgressState, type StateEntry } from "./fold.js";
+import {
+	foldLegacy,
+	foldProgress,
+	legacyPatchsets,
+	type PatchsetRecord,
+	type ProgressState,
+} from "./fold.js";
+import { carriesOf, lineCarriesOf, lineWrite } from "./lineWrite.js";
 import { pruneOlderThan, STAMP_MAX_AGE_MS } from "./refStamp.js";
 import { RefConflictError, RefStore } from "./refStore.js";
-import { splitCarries } from "./splitCarry.js";
 
 /** The pull request fields a review records (Task 5's PrMeta fits this). */
 export interface ReviewPr {
@@ -84,6 +92,16 @@ export class ReadOnlyPatchsetError extends StaleSnapshotError {}
  * the snapshot relates to it (null when unknown, or for PS1), and the
  * engine's carries into it (`to` is filled in; one event per rule).
  */
+/**
+ * Patch set `record`'s snapshot (of reviewer `slug` in review `reviewId`),
+ * for reading its old-format marks (fold.ts, legacyPatchsets).
+ */
+export type SnapshotSource = (
+	record: PatchsetRecord,
+	reviewId: string,
+	slug: string,
+) => Promise<Snapshot>;
+
 export interface PatchsetStart {
 	since: number | null;
 	shape: ShapeCode | null;
@@ -199,8 +217,149 @@ const patchsetRefs = (reviewer: string, n: number) => ({
  * Reviews of GitHub pull requests and each reviewer's patch sets and cluster
  * states, stored in crb refs. See docs/review-data-storage.md.
  */
+/** Folds a service keeps (by ref tip and what was asked). */
+const MAX_FOLDS = 16;
+
+/** The latest patch set's snapshot id in `events`, if any. */
+function latestRevision(events: CrbEvent[]): [string] | undefined {
+	const latest = foldProgress(events, undefined, []).patchset;
+	return latest ? [latest.revision] : undefined;
+}
+
 export class ReviewService {
-	constructor(private readonly store: RefStore) {}
+	#source: SnapshotSource;
+	/** Folds by ref tip and need (#fold). */
+	readonly #folds = new Map<string, ProgressState>();
+	/** Snapshots the default source built, by snapshot id. */
+	readonly #built = new Map<string, Promise<Snapshot>>();
+
+	constructor(
+		private readonly store: RefStore,
+		snapshots?: SnapshotSource,
+	) {
+		this.#source =
+			snapshots ?? ((record, id, slug) => this.#build(record, id, slug));
+	}
+
+	/**
+	 * Where the fold gets a patch set's snapshot to read its old-format
+	 * marks (a session passes its own, cached ones).
+	 */
+	setSnapshotSource(source: SnapshotSource): void {
+		this.#source = source;
+	}
+
+	/**
+	 * Patch set `record`'s snapshot, from its pins (else its record), built
+	 * once per service.
+	 */
+	patchsetSnapshot(
+		reviewId: string,
+		slug: string,
+		record: PatchsetRecord,
+	): Promise<Snapshot> {
+		return this.#build(record, reviewId, slug);
+	}
+
+	/**
+	 * The reviewer's patch sets, folded without any snapshot: right about
+	 * patch sets, since marks and placements, not about old-format marks.
+	 */
+	async getPatchsets(reviewId: string, slug: string): Promise<ProgressState> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		return foldProgress(
+			await this.store.readEvents(progressRef(reviewId, slug)),
+			undefined,
+			[],
+		);
+	}
+
+	#build(record: PatchsetRecord, reviewId: string, slug: string) {
+		let built = this.#built.get(record.revision);
+		if (!built) {
+			built = (async () => {
+				const pins = await this.patchsetPins(reviewId, slug, record.number);
+				return buildSnapshot(
+					this.store.repo,
+					pins.base ?? record.mergeBase,
+					pins.head ?? record.head,
+				);
+			})();
+			built.catch(() => this.#built.delete(record.revision));
+			this.#built.set(record.revision, built);
+		}
+		return built;
+	}
+
+	/**
+	 * The snapshots folding `events` for `need` takes (legacyPatchsets),
+	 * besides `known`: one that can't be built is left out (its old marks
+	 * read unreviewed: fail closed). Built only when asked for: a review
+	 * written since CAR-373 needs none.
+	 */
+	async #snapshotsFor(
+		reviewId: string,
+		slug: string,
+		events: CrbEvent[],
+		known: Snapshot[],
+		need: string[] | undefined,
+	): Promise<Map<string, Snapshot>> {
+		const out = new Map(known.map((s) => [s.revision, s]));
+		await Promise.all(
+			legacyPatchsets(events, need)
+				.filter((r) => !out.has(r.revision))
+				.map(async (record) => {
+					try {
+						const snapshot = await this.#source(record, reviewId, slug);
+						out.set(snapshot.revision, snapshot);
+					} catch {
+						// Fail closed: those marks read unreviewed.
+					}
+				}),
+		);
+		return out;
+	}
+
+	/**
+	 * The fold of `events` (read at `tip`) for `need` (patch set snapshot
+	 * ids; undefined: all), with the snapshots its old-format marks need,
+	 * kept by tip: a page's many reads of an unchanged ref fold once.
+	 */
+	async #fold(
+		reviewId: string,
+		slug: string,
+		tip: string | null,
+		events: CrbEvent[],
+		known: Snapshot[],
+		need: string[] | undefined,
+	): Promise<ProgressState> {
+		const key = `${reviewId}\0${slug}\0${tip}\0${need === undefined ? "*" : [...need].sort().join(",")}\0${known
+			.map((s) => s.revision)
+			.sort()
+			.join(",")}`;
+		const kept = tip === null ? undefined : this.#folds.get(key);
+		if (kept) return kept;
+		const wanted = legacyPatchsets(events, need);
+		const snapshots = await this.#snapshotsFor(
+			reviewId,
+			slug,
+			events,
+			known,
+			need,
+		);
+		const folded = foldProgress(events, snapshots, need);
+		// Kept only when every snapshot it needed was there: one that failed
+		// to build is tried again on the next read.
+		if (tip !== null && wanted.every((r) => snapshots.has(r.revision))) {
+			if (this.#folds.size >= MAX_FOLDS) {
+				const oldest = this.#folds.keys().next().value;
+				if (oldest !== undefined) this.#folds.delete(oldest);
+			}
+			this.#folds.set(key, folded);
+		}
+		return folded;
+	}
 
 	/** The review of this PR (or of `view` of it), or null if nobody started one. */
 	findReview(pr: ReviewPr, view: PrView = {}): Promise<string | null> {
@@ -268,12 +427,31 @@ export class ReviewService {
 		return compactReview(this.store, reviewId, actor);
 	}
 
-	async getProgress(reviewId: string, slug: string): Promise<ProgressState> {
+	/**
+	 * The reviewer's progress; `known`: snapshots already at hand. `need`:
+	 * the patch sets (snapshot ids) whose marks the caller reads, "all", or
+	 * by default the latest and those of `known`: old-format marks are read
+	 * only for those (clusterStates refuses the others).
+	 */
+	async getProgress(
+		reviewId: string,
+		slug: string,
+		known: Snapshot[] = [],
+		need?: string[] | "all",
+	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
-		return foldProgress(
-			await this.store.readEvents(progressRef(reviewId, slug)),
+		const { tip, events } = await this.store.readEventsAt(
+			progressRef(reviewId, slug),
 		);
+		const wanted =
+			need === "all"
+				? undefined
+				: (need ?? [
+						...known.map((s) => s.revision),
+						...(latestRevision(events) ?? []),
+					]);
+		return this.#fold(reviewId, slug, tip, events, known, wanted);
 	}
 
 	/**
@@ -320,9 +498,9 @@ export class ReviewService {
 			// makes the compare-and-swap fail and retry, never the reverse.
 			const tip = await this.store.tip(ref);
 			const existing = await this.store.readEvents(ref);
-			const progress = foldProgress(existing);
+			const progress = foldProgress(existing, undefined, []);
 			if (progress.patchsets.some((p) => p.revision === snapshot.revision)) {
-				return progress;
+				return this.getProgress(reviewId, slug, [snapshot]);
 			}
 			// `since` and the carries were computed against the latest patch
 			// set as the caller saw it. If that is not the latest now (another
@@ -338,16 +516,18 @@ export class ReviewService {
 				);
 			}
 			try {
+				const sources = await this.#sourcesOf(reviewId, slug, progress, start);
 				await this.#startPatchset(
 					reviewId,
 					slug,
 					snapshot,
 					start,
+					sources,
 					tip,
 					latest ?? 0,
 					stamper(existing),
 				);
-				return this.getProgress(reviewId, slug);
+				return this.getProgress(reviewId, slug, [snapshot]);
 			} catch (error) {
 				if (!(error instanceof RefConflictError) || attempt >= START_TRIES) {
 					throw error;
@@ -452,35 +632,18 @@ export class ReviewService {
 				},
 			};
 		});
-		/**
-		 * A change as stored: a mark of part of the cluster is a whole mark
-		 * when one covers every line, or none is marked, unless lines the
-		 * engine carried into it (as the stored marks hold it now) stay
-		 * carried (CAR-333): then it stays by lines.
-		 */
-		const normalOf = (
-			{ cluster, change, parted }: (typeof payloads)[number],
-			states: ReadonlyMap<string, StateEntry> | undefined,
-		) => {
-			const normal = parted
-				? changeFor(
-						clusterView(cluster, states?.get(cluster.key)),
-						change.reviewedLines ?? [],
-						change.crossedLines ?? [],
-					)
-				: change;
-			const lines =
-				normal.reviewedLines || normal.crossedLines
-					? {
-							reviewed: normal.reviewedLines ?? [],
-							crossed: normal.crossedLines ?? [],
-						}
-					: null;
-			return { state: normal.state, lines };
-		};
-
 		const ref = progressRef(reviewId, slug);
-		let progress = foldProgress(await this.store.readEvents(ref));
+		const read = await this.store.readEvents(ref);
+		let progress = foldProgress(read, undefined, []);
+		// The snapshots its old-format marks need, fetched before the
+		// synchronous build below (a patch set started meanwhile has none).
+		let lookup = await this.#snapshotsFor(
+			reviewId,
+			slug,
+			read,
+			[snapshot],
+			[snapshot.revision],
+		);
 		const known = progress.patchsets.some(
 			(p) => p.revision === snapshot.revision,
 		);
@@ -510,73 +673,71 @@ export class ReviewService {
 			if (!how) checkWritable(progress, snapshot);
 			else {
 				await this.ensurePatchset(reviewId, slug, snapshot, how);
-				progress = foldProgress(await this.store.readEvents(ref));
+				const events = await this.store.readEvents(ref);
+				progress = foldProgress(events, undefined, []);
+				lookup = await this.#snapshotsFor(
+					reviewId,
+					slug,
+					events,
+					[snapshot],
+					[snapshot.revision],
+				);
 				checkWritable(progress, snapshot);
 			}
 		}
-		if (changes.length === 0) return this.getProgress(reviewId, slug);
+		if (changes.length === 0)
+			return this.getProgress(reviewId, slug, [snapshot]);
 		// Built again on every try: if another writer moved the ref in between
 		// (another tab or process started a patch set), the target must still
 		// take writes and the stamps must follow the new tip's events. A mark
 		// never lands silently on a patch set that became read-only (CAR-229).
 		await this.store.appendBuilt(ref, slug, (current) => {
-			const folded = foldProgress(current);
+			const folded = foldProgress(current, lookup, [snapshot.revision]);
 			checkWritable(folded, snapshot);
-			const states = folded.statesByRevision.get(snapshot.revision);
 			const stamp = stamper(current);
 			// Every change of the call in one commit: a reader (a reload, another
 			// tab) sees all of them or none, never a reset half done (CAR-215).
-			const events: CrbEvent[] = [];
-			const parts: SummaryPart[] = [];
-			for (const part of payloads) {
-				const { cluster, payload } = part;
-				const { state, lines } = normalOf(part, states);
-				if (lines === null) {
-					const event: ClusterStateEvent = newEvent(
-						"cluster-state",
-						slug,
-						{ ...payload, state },
-						"human",
-						stamp(),
-					);
-					events.push(event);
-					parts.push({ verb: VERBS[event.state], clusters: true });
-					continue;
-				}
-				// Part of it: the whole cluster unreviewed, then its marked lines
-				// (a reader that predates lines-state sees it unreviewed, never
-				// more reviewed than the reviewer marked).
-				const { patchset, path } = payload;
+			const { resets, files } = lineWrite(
+				snapshot,
+				folded.marks.get(snapshot.revision) ?? new Map(),
+				foldLegacy(current).statesByRevision.get(snapshot.revision),
+				payloads,
+			);
+			const events: CrbEvent[] = resets.map((key) =>
+				newEvent(
+					"cluster-state",
+					slug,
+					{
+						patchset: snapshot.revision,
+						cluster: key,
+						path: pathOf.get(key) ?? hunkPathOf(snapshot, key),
+						state: "unreviewed",
+					},
+					"human",
+					stamp(),
+				),
+			);
+			for (const chunk of packLineMarks(files)) {
 				events.push(
 					newEvent(
-						"cluster-state",
+						"line-marks",
 						slug,
-						{ patchset, cluster: cluster.key, path, state: "unreviewed" },
+						{ patchset: snapshot.revision, files: chunk },
 						"human",
 						stamp(),
 					),
 				);
-				for (const [state, ranges] of [
-					["reviewed", lines.reviewed],
-					["crossed-off", lines.crossed],
-				] as const) {
-					if (ranges.length === 0) continue;
-					events.push(
-						newEvent(
-							"lines-state",
-							slug,
-							{ patchset, cluster: cluster.key, path, state, lines: ranges },
-							"human",
-							stamp(),
-						),
-					);
-				}
-				parts.push({
-					verb: "marked lines of",
-					clusters: true,
-					alone: `marked ${size(lines.reviewed) + size(lines.crossed)} of ${cluster.lines} lines of 1 cluster`,
-				});
 			}
+			const parts: SummaryPart[] = payloads.map(
+				({ cluster, change, parted }) =>
+					parted
+						? {
+								verb: "marked lines of",
+								clusters: true,
+								alone: `marked ${size(change.reviewedLines ?? []) + size(change.crossedLines ?? [])} of ${cluster.lines} lines of 1 cluster`,
+							}
+						: { verb: VERBS[change.state], clusters: true },
+			);
 			const paths = payloads.map((p) => p.payload.path);
 			for (const change of marks) {
 				const mark = change.sinceMark as SinceMark;
@@ -603,64 +764,31 @@ export class ReviewService {
 			}
 			return { summary: subjectOf(parts, paths), events };
 		});
-		return this.getProgress(reviewId, slug);
+		return this.getProgress(reviewId, slug, [snapshot]);
 	}
 
-	/**
-	 * Carries the reviewer's marks on whole hunks of the patch set on
-	 * `snapshot` onto the pieces the snapshot now cuts them into
-	 * (splitCarries, CAR-156): one `split-carried` event by the engine,
-	 * written only when some piece has a mark to take and none of its own,
-	 * so a second call (any later read) writes nothing. Any patch set,
-	 * earlier ones too: it adds no mark the reviewer didn't make. Nothing
-	 * for a snapshot that is no patch set of theirs. The progress after.
-	 */
-	async carrySplits(
+	/** The snapshots of the patch sets `start`'s carries come from, by number. */
+	async #sourcesOf(
 		reviewId: string,
 		slug: string,
-		snapshot: Snapshot,
-	): Promise<ProgressState> {
-		checkReviewId(reviewId);
-		checkSlug(slug);
-		const ref = progressRef(reviewId, slug);
-		for (let attempt = 1; ; attempt++) {
-			// The tip first, then the events: a fold newer than the parent only
-			// makes the compare-and-swap fail and compute again.
-			const tip = await this.store.tip(ref);
-			const existing = await this.store.readEvents(ref);
-			const progress = foldProgress(existing);
-			const states = progress.statesByRevision.get(snapshot.revision);
-			if (!states || states.size === 0) return progress;
-			const entries = splitCarries(snapshot, states);
-			if (entries.length === 0) return progress;
-			const pieces = new Set(entries.map((e) => e.key)).size;
-			const number = progress.patchsets.find(
-				(p) => p.revision === snapshot.revision,
-			)?.number;
-			const event = newEvent(
-				"split-carried",
-				slug,
-				{ patchset: snapshot.revision, states: entries },
-				"auto",
-				stamper(existing)(),
-			);
-			const commit = await this.store.commit(
-				tip,
-				`crb: carried marks onto ${pieces} split cluster${pieces === 1 ? "" : "s"} of PS${number}`,
-				[event],
-				slug,
-			);
-			try {
-				// Lost to another writer (another tab or process opening it too):
-				// read again, so a carry already written isn't written twice.
-				await this.store.transaction([{ ref, newOid: commit, oldOid: tip }]);
-				return this.getProgress(reviewId, slug);
-			} catch (error) {
-				if (!(error instanceof RefConflictError) || attempt >= START_TRIES) {
-					throw error;
-				}
-			}
-		}
+		progress: ProgressState,
+		start: PatchsetStart,
+	): Promise<Map<number, Snapshot>> {
+		const wanted = new Set([
+			...start.carried.map((c) => c.from),
+			...(start.linesCarried ? [start.linesCarried.from] : []),
+		]);
+		const out = new Map<number, Snapshot>();
+		await Promise.all(
+			progress.patchsets
+				.filter((p) => wanted.has(p.number))
+				.map(async (record) => {
+					const built = await this.#source(record, reviewId, slug);
+					// A pin that doesn't match gives another snapshot: no carry.
+					if (built.revision === record.revision) out.set(record.number, built);
+				}),
+		);
+		return out;
 	}
 
 	/**
@@ -674,6 +802,8 @@ export class ReviewService {
 		slug: string,
 		snapshot: Snapshot,
 		start: PatchsetStart,
+		/** The snapshots of the patch sets the carries come from, by number. */
+		sources: ReadonlyMap<number, Snapshot>,
 		/** The progress ref's tip the start builds on (null: no ref yet). */
 		tip: string | null,
 		/** The latest patch set's number (0: none). */
@@ -699,42 +829,34 @@ export class ReviewService {
 			"human",
 			stamp(),
 		);
-		const carried = start.carried.map(({ from, rule, states }) =>
-			newEvent(
-				"carried",
-				slug,
-				{
-					from,
-					to: number,
-					rule,
-					// An entry carried from the same key says so by omission:
-					// half the bytes of the common case (see the storage doc).
-					states: states.map(({ key, fromKey, state }) =>
-						fromKey === undefined || fromKey === key
-							? { key, state }
-							: { key, fromKey, state },
-					),
-				},
-				"auto",
-				stamp(),
-			),
-		);
-		const lineEvents = start.linesCarried
-			? [
-					newEvent(
-						"lines-carried",
-						slug,
-						{
-							from: start.linesCarried.from,
-							to: number,
-							states: start.linesCarried.states,
-						},
-						"auto",
-						stamp(),
-					),
-				]
-			: [];
-		const total = carried.reduce((n, e) => n + e.states.length, 0);
+		// The engine's carries, by cluster key, as lines (CAR-373): one
+		// marks-carried event per patch set they come from.
+		const byFrom = new Map<number, MarksCarriedEntry[]>();
+		const add = (from: number, entries: MarksCarriedEntry[]) => {
+			if (entries.length === 0) return;
+			byFrom.set(from, [...(byFrom.get(from) ?? []), ...entries]);
+		};
+		for (const { from, rule, states } of start.carried) {
+			const source = sources.get(from);
+			if (source) add(from, carriesOf(snapshot, source, rule, states));
+		}
+		if (start.linesCarried) {
+			const { from, states } = start.linesCarried;
+			const source = sources.get(from);
+			if (source) add(from, lineCarriesOf(snapshot, source, states));
+		}
+		const carried = [...byFrom].flatMap(([from, files]) => {
+			return packCarries(files).map((chunk) =>
+				newEvent(
+					"marks-carried",
+					slug,
+					{ from, to: number, files: chunk },
+					"auto",
+					stamp(),
+				),
+			);
+		});
+		const total = start.carried.reduce((n, e) => n + e.states.length, 0);
 		const lineTotal = (start.linesCarried?.states ?? []).reduce(
 			(n, e) => n + size(e.lines),
 			0,
@@ -752,7 +874,7 @@ export class ReviewService {
 		const commit = await this.store.commit(
 			tip,
 			summary,
-			[started, ...carried, ...lineEvents],
+			[started, ...carried],
 			slug,
 		);
 		const refs = patchsetRefs(reviewerRef(reviewId, slug), number);
@@ -772,6 +894,18 @@ export class ReviewService {
 		}
 		return id;
 	}
+}
+
+/** The path of the file whose clusters were cut from hunk or piece `key`. */
+function hunkPathOf(snapshot: Snapshot, key: string): string {
+	for (const file of snapshot.files) {
+		if (
+			file.clusters.some((c) => c.split?.key === key || c.split?.piece === key)
+		) {
+			return file.path;
+		}
+	}
+	return "";
 }
 
 /**
@@ -1012,7 +1146,7 @@ async function findByHint(
 	if (!repoDir) return null;
 	try {
 		const tip = await readRef(repoDir, `refs/crb/reviews/${id}/meta`);
-		if (!tip || tip.type !== "commit") return null;
+		if (tip?.type !== "commit") return null;
 		const text = tip.content.toString("utf8");
 		const body = text.indexOf("\n\n");
 		const review =

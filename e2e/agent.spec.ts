@@ -1164,6 +1164,43 @@ test("a question being typed makes leaving ask; an empty one, an asked one or a 
 	expect(await reloadAsked(page)).toEqual([]);
 });
 
+test("the agent picking a question up never shrinks the conversation: the answering row is as tall as the waiting row (CAR-362)", async ({
+	page,
+	pr,
+	agentCrb,
+	acpScenario,
+}) => {
+	await pr(fixture);
+	// An empty answer held after the hand-out: the answering row is its
+	// own line alone (no text, no activity), its smallest.
+	const s = await agentCrb({
+		scenario: {
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			answers: [{ text: "" }],
+			hold: ["initialize", "prompt"],
+		},
+	});
+	const section = await openFile(page, s.url, CALC);
+	const card = await ask(page, section, 3, "Hold on?");
+	const scroller = card.getByTestId("agent-thread-scroll");
+	const waiting = card.getByTestId("agent-waiting");
+	await expect(waiting).toBeVisible();
+	const height = (l: Locator) =>
+		l.evaluate((el) => el.getBoundingClientRect().height);
+	const content = () => scroller.evaluate((el) => el.scrollHeight);
+	const before = { row: await height(waiting), box: await content() };
+	releaseAcp(acpScenario, "initialize");
+	const answering = card.getByTestId("agent-answering");
+	await expect(answering).toBeVisible();
+	await expect(waiting).toHaveCount(0);
+	expect(await height(answering)).toBeGreaterThanOrEqual(before.row - 0.5);
+	expect(await content()).toBeGreaterThanOrEqual(before.box);
+	// Stopped while held (an empty answer is never stored): the turn ends.
+	await card.getByTestId("agent-stop").click();
+	await expect(card).toHaveAttribute("aria-label", "Agent thread, answered");
+	await expect(answering).toHaveCount(0);
+});
+
 test("the chip: starting while the handshake is held, ready, busy while answering", async ({
 	page,
 	pr,

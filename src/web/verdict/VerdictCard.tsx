@@ -1,17 +1,14 @@
 import {
 	AlertIcon,
 	CheckCircleIcon,
-	CheckIcon,
 	ClockIcon,
-	CommentIcon,
-	FileDiffIcon,
-	type Icon,
 	InfoIcon,
 	SkipIcon,
 } from "@primer/octicons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+	type ComponentType,
 	type KeyboardEvent,
 	useEffect,
 	useId,
@@ -20,6 +17,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import type { RepoHome } from "../../shared/home";
 import { countedProgress } from "../../shared/progress";
 import type {
 	PrOverview,
@@ -31,6 +29,13 @@ import type {
 	VerdictSince,
 } from "../../shared/types";
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
+import { attentionKey, useAttention } from "../attention/attentionApi";
+import { NextLine, useNextLine } from "../attention/NextLine";
+import {
+	SmileSkullIcon,
+	SternSkullIcon,
+	TalkSkullIcon,
+} from "../brand/SkullIcon";
 import {
 	CommentPreview,
 	PreviewToggle,
@@ -38,6 +43,7 @@ import {
 } from "../CommentPreview";
 import { Meter, WhitespaceLeftOut } from "../files/ProgressBar";
 import { useReviewView } from "../files/useSetStates";
+import { repoKey } from "../home/homeApi";
 import { LabeledIcon } from "../overview/parts";
 import { WriteWarnings } from "../overview/WriteWarnings";
 import { RelativeTime } from "../RelativeTime";
@@ -81,52 +87,62 @@ function standingOpinion(
 	return state === "APPROVED" || state === "CHANGES_REQUESTED" ? state : null;
 }
 
+/** A verdict's icon: a calavera for each verdict, an octicon for dismissed. */
+// Decorative either way: SkullIcon always is, and so is an unlabelled octicon.
+type VerdictIcon = ComponentType<{ size?: number }>;
+
 const BUTTONS: {
 	event: VerdictEvent;
 	label: string;
 	short: string;
-	icon: Icon;
+	icon: VerdictIcon;
 	className: string;
 }[] = [
 	{
 		event: "APPROVE",
 		label: "Approve",
 		short: "Approve",
-		icon: CheckIcon,
+		icon: SmileSkullIcon,
 		className: "border-ok/60 bg-ok/10 text-ok hover:bg-ok/20",
 	},
 	{
 		event: "COMMENT",
 		label: "Comment",
 		short: "Comment",
-		icon: CommentIcon,
+		icon: TalkSkullIcon,
 		className: "border-line-strong bg-raised text-ink-soft hover:bg-overlay",
 	},
 	{
 		event: "REQUEST_CHANGES",
 		label: "Request changes",
 		short: "Changes",
-		icon: FileDiffIcon,
+		icon: SternSkullIcon,
 		className: "border-bad/60 bg-bad/10 text-bad hover:bg-bad/20",
 	},
 ];
 
 /** "You approved", as a verdict's state reads after the reviewer's name. */
-const YOUR: Record<ReviewVerdict, { text: string; icon: Icon; tone: string }> =
-	{
-		APPROVED: { text: "You approved", icon: CheckIcon, tone: "text-ok" },
-		CHANGES_REQUESTED: {
-			text: "You requested changes",
-			icon: FileDiffIcon,
-			tone: "text-bad",
-		},
-		COMMENTED: { text: "You commented", icon: CommentIcon, tone: "text-muted" },
-		DISMISSED: {
-			text: "Your review was dismissed",
-			icon: SkipIcon,
-			tone: "text-muted",
-		},
-	};
+const YOUR: Record<
+	ReviewVerdict,
+	{ text: string; icon: VerdictIcon; tone: string }
+> = {
+	APPROVED: { text: "You approved", icon: SmileSkullIcon, tone: "text-ok" },
+	CHANGES_REQUESTED: {
+		text: "You requested changes",
+		icon: SternSkullIcon,
+		tone: "text-bad",
+	},
+	COMMENTED: {
+		text: "You commented",
+		icon: TalkSkullIcon,
+		tone: "text-muted",
+	},
+	DISMISSED: {
+		text: "Your review was dismissed",
+		icon: SkipIcon,
+		tone: "text-muted",
+	},
+};
 
 const STATE_OF: Record<VerdictEvent, ReviewVerdict> = {
 	APPROVE: "APPROVED",
@@ -156,7 +172,7 @@ function CurrentVerdict(props: {
 				data-testid="your-verdict"
 				className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 			>
-				<shown.icon size={16} aria-hidden />
+				<shown.icon size={16} />
 				{shown.text} just now
 				<LabeledIcon icon={ClockIcon} label="Sending" className="text-warn" />
 			</p>
@@ -172,7 +188,7 @@ function CurrentVerdict(props: {
 				data-testid="your-verdict"
 				className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 			>
-				<shown.icon size={16} aria-hidden />
+				<shown.icon size={16} />
 				<span className="min-w-0">
 					{shown.text}{" "}
 					{href ? (
@@ -211,7 +227,7 @@ function CurrentVerdict(props: {
 			data-testid="your-verdict"
 			className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 		>
-			<shown.icon size={16} aria-hidden />
+			<shown.icon size={16} />
 			{shown.text}
 			<RelativeTime iso={mine.submittedAt} className="text-muted" />
 			{earlier && <span className="text-muted">· on an earlier push</span>}
@@ -540,6 +556,35 @@ export function VerdictCard(props: {
 			VERDICT_TIPS[event]
 		);
 	const stillStands = writes.verdictStillStands;
+	const handoffFailed = writes.verdictHandoffFailed;
+	// The Next line (CAR-47): who holds the turn after this verdict.
+	const pr = session.pr;
+	const handing = !off && overview.writes === "on" && overview.state === "OPEN";
+	const attention = useAttention(pr.owner, pr.repo, pr.number, handing);
+	const line = useNextLine(attention.data, session.viewer, "review");
+	// Avatars from Home's rows, when Home read the PR; else initials.
+	const people =
+		client
+			.getQueryData<RepoHome>(repoKey(`${pr.owner}/${pr.repo}`))
+			?.rows.find((r) => r.number === pr.number)?.people ?? {};
+	const nextOf = () => {
+		const a = attention.data;
+		if (!handing || !a) return undefined;
+		// The author's line emptied: the set stays theirs.
+		const next = line.value.length > 0 ? line.value : [a.author];
+		return { next, removed: line.removed };
+	};
+	// A verdict landed (or settled): the set moved; the line starts afresh.
+	const wasSending = useRef(false);
+	useEffect(() => {
+		if (wasSending.current && !sending) {
+			line.reset();
+			void client.invalidateQueries({
+				queryKey: attentionKey(pr.owner, pr.repo, pr.number),
+			});
+		}
+		wasSending.current = sending;
+	});
 	const since = props.facts?.since ?? null;
 	// With a verdict to compare, every verdict goes on the head it is
 	// compared with (the latest patch set's, or the PR's head past it,
@@ -580,7 +625,7 @@ export function VerdictCard(props: {
 		const text = store.text();
 		if (event === "APPROVE") {
 			const body = checked && text.trim() ? text : undefined;
-			if (writer.submitVerdict(event, body, commit) && body) {
+			if (writer.submitVerdict(event, body, commit, nextOf()) && body) {
 				setChecked(false);
 			}
 			return;
@@ -591,7 +636,7 @@ export function VerdictCard(props: {
 			setFocusAsk((n) => n + 1);
 			return;
 		}
-		if (writer.submitVerdict(event, text, commit)) {
+		if (writer.submitVerdict(event, text, commit, nextOf())) {
 			setChecked(false);
 		}
 	};
@@ -693,6 +738,18 @@ export function VerdictCard(props: {
 					</span>
 				</p>
 			)}
+			{handoffFailed && (
+				<p
+					data-testid="verdict-handoff-failed"
+					role="status"
+					className="flex items-start gap-1.5 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn"
+				>
+					<AlertIcon size={16} aria-hidden className="mt-0.5 shrink-0" />
+					<span className="min-w-0 break-words">
+						Posted; not handed on: {handoffFailed}
+					</span>
+				</p>
+			)}
 			{older && (
 				<p
 					ref={olderSlot.ref}
@@ -761,6 +818,21 @@ export function VerdictCard(props: {
 					)}
 				</div>
 			)}
+			{handing && (
+				<NextLine
+					attention={attention.data}
+					viewer={session.viewer}
+					mode="review"
+					value={line.value}
+					onChange={line.onChange}
+					people={people}
+					error={
+						attention.isError && !attention.data
+							? "Couldn't read who has the turn"
+							: null
+					}
+				/>
+			)}
 			<div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
 				{BUTTONS.map((b) => {
 					const reason = reasonOf(b.event);
@@ -785,7 +857,7 @@ export function VerdictCard(props: {
 									onClick={() => press(b.event)}
 									className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-lg border px-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 ${reapprove ? "col-span-3 min-h-11 flex-row gap-2 sm:col-auto" : ""} ${b.className} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
 								>
-									<b.icon size={16} aria-hidden />
+									<b.icon size={16} />
 									{reapprove ? (
 										<span>
 											Approve again on{" "}

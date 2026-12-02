@@ -1,0 +1,12 @@
+{
+	"name": "carbonless-extension",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Chrome extension: open the GitHub PR you're on in crb",
+	"license": "MIT",
+	"type": "module",
+	"scripts": {
+		"build": "node scripts/build.mjs",
+		"check": "node scripts/manifest.mjs --check"
+	}
+}

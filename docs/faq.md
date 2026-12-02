@@ -246,7 +246,10 @@ for a line on the old side, which GitHub counts against its own merge
 base).
 `rewritten` means a real trace found the lines replaced but can't tell
 where they went (too large to pair, a line with no word, two equally
-likely places), or past the end of the file.
+likely places, an identical block in two places, two look-alike lines
+that may have swapped places), or past the end of the file. A thread whose
+block moved elsewhere in its file, or whose line clearly swapped places
+with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
@@ -384,11 +387,31 @@ rebuildable ones a few minutes after it starts, then daily
   folder of clones can't be listed, or the cache holds no clone at all
   (moved or emptied), no note is deleted.
 
+Home's own caches are kept apart from that upkeep (`src/server/home/started.ts`):
+
+- `coverage/` (CAR-324) and `started/` (CAR-367): Home's counted coverage
+  and started-review summaries, one small file per clone and reviewer
+  (a few hundred bytes a review), so a restart reads only the reviews that
+  moved. A file not written for two weeks goes on the next write; a file
+  still in use is marked so hourly (`started/`) and never goes.
+
 Each running `crb serve` marks its own build's `compile-cache/` folder and
 its engine version's `rereview/` folder as used when it starts and every
 hour. Another build's or version's folder goes only after a week with no
 serve using it, so a branch instance and the main one sharing a cache keep
 each other's. Clones, review refs and your marks are never pruned.
+
+## Why does Global settings say the Chrome extension isn't connected?
+
+The extension is tied to the crb address it connected from: the exact
+origin in the browser's address bar when you clicked Connect (scheme, host
+and port). The same crb at another address (its `serve.publicUrl` name
+rather than its IP, another port after a change, `localhost`) is another
+origin, so settings there shows Connect, and a click on a PR opens the
+address it connected from. After changing crb's address, open Global
+settings at the new one and click Connect again (the extension keeps one
+crb). Install links the Chrome Web Store listing; until the listing is
+public, that page says the item isn't found.
 
 ## Why isn't my glossary on another machine, or visible to other reviewers?
 
@@ -397,6 +420,33 @@ carbonless's clone on the machine where you wrote it, and is never pushed.
 Another reviewer of the same PR has their own, and a crb on another machine
 starts with an empty one. Sharing a glossary is planned as an explicit
 action, not a default.
+
+## Where are my one-tap questions kept?
+
+In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
+(`~/.config/carbonless/config.json` by default), under `questions`: one
+list per place, each written only once you edit it on Global settings.
+
+```json
+{
+	"questions": {
+		"span": ["Explain this code please", "/explain-deep"],
+		"newPr": ["Please summarize the changes"],
+		"rereview": ["/rereview", "Please summarize what changed"]
+	}
+}
+```
+
+`span` is the Code selection list (Ask agent on a line, range, text or
+file), `newPr` the review conversation on a first review, `rereview` the
+review conversation from patch set 2 on. A list that is absent is crb's
+defaults (and follows later versions' defaults); Reset on Global settings
+removes it. Each question is 1 to 2000 characters, at most 12 a list,
+none twice. A list that breaks these is reported as a config problem and
+shows the defaults, and crb leaves your text as written until you fix or
+reset it. If `config.json` itself isn't valid JSON, Global settings never
+overwrites it: a save says so until you fix the file. The lists are shared by every repo and every browser that opens
+this crb; they aren't synced to other machines.
 
 ## Setting up an agent
 

@@ -88,6 +88,24 @@ truth: one that can't be read, of another build, clone or reviewer, or
 with an entry that doesn't check out (done over total, an unknown unit,
 other tips) is counted again, so it can never show more coverage than the
 refs say (principle 2). Files not written for two weeks are deleted.
+Which reviews are started, and each one's summary (its PR, patch set head
+and last action), is kept the same way in `$XDG_CACHE_HOME/carbonless/started/`
+(one file per clone and reviewer, about 350 bytes a review), valid only at
+the tips it was read at (CAR-367). It is keyed by its own format version
+(`SUMMARY_VERSION`), not the build, so a restart, an update included, reads
+the history only of reviews whose refs moved: Home's first load costs the
+same few gits with 4x the started reviews. A file or entry that doesn't
+check out (another version, clone, reviewer or tips, a summary that isn't
+one) is read fresh from the refs; a review that isn't started, or whose
+history can't be read, is never kept. A kept summary of a row whose
+coverage is counted is checked against that fold (patch set head, last
+action) and corrected, so one made by other code never hides a moved head;
+a coverage entry also names the head its count was of, and a summary that
+says another one (written by another build on the same cache) is a miss.
+Bump `SUMMARY_VERSION` with any change to what `summary` reads:
+`started.summary.test.ts` hashes those sources and fails until it's
+decided. A file in use is marked hourly, so pruning (two weeks unwritten)
+takes only those no clone reads.
 A shown review whose coverage can't be counted (its patch set's commits
 not readable in the clone) shows a muted "?" ("Coverage not counted",
 with a tooltip), never "0 / 0" and never a spinner, which would never
@@ -261,7 +279,12 @@ pairing (`src/shared/linePairing.ts`, whitespace not counted, so a
 re-indented line is the same line) of the hunk's removed and added lines,
 then of the hunk with its neighbours across a few lines that git cut it
 at (a `}`, a blank line, one other line, never a line opening a block such
-as a function header). A line the pairing leaves alone still goes to the
+as a function header, nor a lone closer at the left margin such as a
+function's closing `}`: the next function is other code; Markdown, YAML or
+top-level Python at the margin still joins). A line that finds nothing
+alike, cut off by such a boundary from code added beside it, is
+`rewritten` when its text says something on its own (it may have gone
+there), else `deleted`. A line the pairing leaves alone still goes to the
 replacing line it most resembles between its neighbours' partners, when
 that is close (two lines merged into one). It shows as "changed since the
 review". Nothing replacing it resembles it: it is listed under its file as
@@ -270,9 +293,97 @@ its place. When it can't be told, it is `rewritten`, also under its file:
 a pairing too large, a text that can't be read, a line with no word (a
 `}`, a blank line: its likeness says nothing), or two lines past its own
 hunk as like it as each other. A range maps to the span its surviving
-lines landed on. Owner, 2026-11-18 (CAR-95): reuse the side-by-side
-similarity; measured on a real review's threads with `pnpm score-carry`
-(`docs/thread-carry-corpus.md`).
+lines landed on; one whose every line with a word is gone is gone too,
+never kept alive by a `}` or a blank line that stayed. Owner, 2026-11-18
+(CAR-95): reuse the side-by-side similarity; measured on a real review's
+threads with `pnpm score-carry` (`docs/thread-carry-corpus.md`).
+
+A line edited in place keeps its thread there: when every line with a
+word within three lines of it stayed or was paired in place beside it, or
+when it sits between the lines git kept nearest above and below it (one
+of them of unique text), nothing elsewhere contests its partner, however
+alike (a version bumped with the old value copied into a new section, an
+assertion changed with the old one in a new test, a function copied and
+the original edited, even with a neighbour deleted). Unless it swapped
+with a look-alike (CAR-279): two edited lines a few lines apart (their
+hunks joined, or within three lines), or further apart in one block
+(CAR-294: up to 30 lines, at the same indentation, with no less indented
+line between them, such as a function's `}`, a YAML parent key or a
+Python `def`; at the left margin no `}`, block opener, Markdown heading
+or INI `[section]` either), each resembling the other's
+replacement more than its own. Crossed both ways by 0.1 or more (about
+one word in ten), each thread follows its own text to the
+other line ("moved since"); crossed one way only, or by less, it is
+`rewritten`: a guess there would put a thread on a wrong line. A tie
+(twins, the same text twice) is no crossing: it stays. Both lines kept
+the word that told them apart (a key, `primary_host:`; a subject,
+`expect(primary)`) and only their values swapped: each stays on its own
+line; only one kept it: `rewritten`. Generic lines, either one under 14
+letters and digits (`return err`, `return false`, `return nil, err`),
+never move on a crossing: `rewritten`. Further than three lines apart,
+only a clean swap counts: a crossing one way only, or by less, is passed
+over and the edit in place stands, since there it is as often a chain of
+edits under one subject (`"pending"`→`"active"`, then
+`"active"`→`"archived"`); a far look-alike never unplaces a thread. Two lines told apart only by a number (`toBe(200)`, `timeout = 3000`)
+are look-alikes by chance more often than swapped: each stays on its edit,
+and so does a block's header renamed (a test's title, a method's name, a
+`case` label fixed onto its body: the block stayed). Look-alikes in two
+functions or sections never swap: they stay as edited in place. A line
+that keeps its own key, the text before its first `=`, `:` or `(`
+(`handlers["users"] =`), stays, whatever words its new value shares with
+the other line's key. Nor does a swap when either line's
+block was found moved elsewhere (or the crossed line is where another
+block moved): `rewritten`. The check is made before anything else on the
+line's partner nearby, so both lines of a pair decide alike, even when a
+deletion beside one unanchors it.
+
+A block moved elsewhere in its file takes its threads with it
+(`src/shared/tracer/moved.ts`): the commented line found again among the
+file's added lines, equal ignoring whitespace, inside a run of the removed
+lines around it found again line for line (equal, or alike beside an equal
+one), of two lines with a word or more and at least 20 letters and digits
+on its equal lines (git's `--color-moved` minimum). A deleted line (no
+partner nearby) follows it only when the run carries all of its hunk's
+removed lines with a word, two at least, those with their own edited
+version at home aside (they stayed): an extracted method, a block moved
+whole. Boilerplate dropped from a function that is still there (two or
+three of its lines, `t.Parallel()` and a `ctx :=` line) and found in new
+code did not move (owner's call, 2026-11-23: wrong is worse than
+unplaced). A line with a partner nearby only lets a move contest it when
+the run carries more than half of its hunk. A block header that differs (`func a() {` against
+`func b() {`) ends a run. The thread shows "moved since" on its new line.
+A line opening a block (`const (`) that didn't move itself, but whose
+whole body (two lines or more, with the opener all of its hunk) did, goes
+to the body's first line, and counts as carried for its body's lines, only
+when the body now sits directly under an opener like it (`const (` under
+`const (`). A block dropped from an `if strict {` or a `with
+mock.patch(...):` and found under another opener left its opener behind:
+it did not move. An identical block that appears twice, or two runs within a
+clear margin of each other, is ambiguous: `rewritten`. With no move
+decided, a line whose text is still among the added lines, and says
+something on its own (20 letters and digits, or once in the old file), is
+`rewritten`, never `deleted` (that would be a false claim); a generic one
+(`t.Parallel()`, `return err` used all over) stays `deleted`. A partner nearby that isn't
+held like that competes with the move, if any, and with the file's
+look-alikes (about as alike, within 0.15, or more): the one whose
+surroundings (three lines each way) also resemble the old ones wins, by a
+clear margin, and a line elsewhere only when its surroundings, not its
+likeness alone, lead. A neighbour git kept at home with unique text never
+counts for a line elsewhere (it stayed: a look-alike of it there is a
+copy). A line in new code (inserted, or with nothing kept around it) never
+wins against a partner nearby: a copy of the old code and the statement
+rewritten into new code read the same, so it is `rewritten`. A partner
+found equal only across kept lines while another removed line has the
+same text, or one where another line's block moved to, is not taken.
+Past 64 look-alikes (a generated table), the partner nearby keeps it. A
+range split by a move follows its part with more lines. The tuning holds
+at its neighbouring settings (a property test: functions sharing
+boilerplate, edits, deleted lines and functions, a moved block, and
+decoys: copied lines, a copied function edited differently, boilerplate in
+new code, a second copy of the block, near-copies). On the same corpus
+(CAR-95 step 3) this ended every wrong-line placement; one entry right by
+a far look-alike in new code (a test function renamed and rewritten)
+became `rewritten`.
 
 ## A thread with nothing to trace from sits on GitHub's line
 
@@ -362,7 +473,13 @@ Request changes also dismisses that review (REST `PUT
 owner's tooltip defines Comment: "No approval, but approval by someone
 else acceptable". GitHub keeps the latest APPROVED or CHANGES_REQUESTED
 review standing through later comments, so without the dismissal the
-switch wouldn't happen.
+switch wouldn't happen. Handing the PR's turn on (the attention set,
+CAR-47): the verdict's Next line, and Pass to… on Home and the review
+header, request and withdraw reviews (REST `…/requested_reviewers`) so the
+set becomes who the line shows (`src/server/attention/handoff.ts`). A
+reply or a new thread by a reviewer whose review is requested re-requests
+their own review once GitHub has dropped it (below), so commenting never
+loses them their turn.
 
 - **The telemetry mailbox is the one push crb makes on its own**, and only
   after the reviewer turns it on and names the repo (`crb telemetry on
@@ -383,6 +500,38 @@ switch wouldn't happen.
   reviews, a dismissed opinion followed by a comment of the same reviewer
   reads as that comment.
 
+- **Hand-offs (CAR-47).** The verdict card's Next line and Pass to… show
+  who holds the turn after the press, pre-filled and editable; the press
+  writes only review requests: those on the line not yet asked are asked,
+  and only chips the reviewer took off the line (against the set the line
+  was built from), still pending, are withdrawn, plus the reviewer's own
+  request when they pass on. Nobody the reviewer didn't see is ever
+  withdrawn, the author is never written, and assignees never are. The
+  author handing to someone already asked withdraws and re-sends the
+  request, one person at a time (a refused re-send is asked once more, so
+  nobody pending is lost; if that fails too, the notice names who is no
+  longer asked), so GitHub records the hand-off as the author's.
+  New requests go first; withdrawals run only once every request went. A
+  reviewer keeping their turn after their review has their own request
+  asked again only once GitHub has dropped it (it drops it seconds after
+  any comment of theirs, and ignores a re-request while it's pending), in
+  the background; a later hand-off on the PR, the PR closing or the server
+  stopping ends that wait without writing. The same goes for a reply or a
+  new thread carbonless posts for a reviewer who holds the turn by a
+  request (requested, re-requested, kept or pending), as Home's cached
+  facts have it (never a GitHub read just to check; none cached, nothing
+  is re-requested). There it writes only after its own reads saw the
+  request listed and then gone (not listed at its first read: nothing),
+  and never when GitHub records a withdrawal of it meanwhile (by anyone,
+  the reviewer on github.com too; GitHub's own drop records none).
+  No keep writes once a hand-off on the PR ran or runs since it started.
+  It never delays or fails the reply. After a verdict the writes follow the review, once per
+  verdict; whatever fails (a refused write, an unreadable PR, a bad line)
+  is a yellow notice with the reason, the review still posted. A session
+  that can't write (as of a cutoff, viewing as someone else) shows no Next
+  line or Pass to…, and the server refuses a pass built for anyone but the
+  gh login.
+
 - **One explicit action, one write.** Every write is one click (or the send
   shortcut) on one thread. Nothing posts, resolves or retries a refused write
   on its own, nothing is written as a side effect of review progress, and
@@ -392,7 +541,10 @@ switch wouldn't happen.
   one exception is Comment over the viewer's own standing approval or
   request for changes: that one press makes two writes, the comment and
   then the dismissal of that review, since that is what Comment means
-  (below). Its tooltip says so before the press.
+  (below). Its tooltip says so before the press. A verdict's Next line and
+  Pass to… make the review-request writes the line shows, and a reply or
+  new thread by a reviewer holding the turn by a request re-requests their
+  own review once GitHub drops it (above).
 - **AI-suggested comments (CAR-83).** The reviewer's agent may suggest a
   review comment as a ```` ```comment ```` block in its answer; crb shows it
   as an editable box with **Reply** when it posts as a reply to a GitHub
@@ -891,6 +1043,12 @@ there is no group and the lines pair as before.
   12–16", "Lines 7–9 joined into 7"; "A line" / "N lines" for a line without
   a number) is in the line-number button's accessible description and the
   shared Tooltip (hover, focus, long-press).
+- **New lines inside a split.** The run's first and last lines hold part of
+  the one line; a line between may hold none (a new argument, a dropped
+  clause) only inside an open bracket or after a line ending open, and is
+  marked in full. Among a line's possible runs the one taking the most of
+  it wins over its own shorter runs only; going on into the next
+  statement earns nothing (CAR-354).
 - **Cuts end a group.** Whitespace-only lines are their own clusters, so a
   run stops at a lone `)` or `}` that has a whitespace twin; the one line's
   text beyond it is marked removed (over-marks, the safe way).
@@ -1063,12 +1221,8 @@ question would be on someone else's behalf, or about a past moment.
   (CAR-182).** crb's MCP `diff`, `file`, `progress` and `review` serve
   crb's clone and caches, never the reviewer's working copy, the same for
   a spawned and a joined agent. They write no review mark, agent thread
-  or resolved state. One write can happen, the page's own: building a
-  patch set's snapshot for a read may run the split carry the page runs
-  when it opens that patch set (#carrySplits), which carries the
-  reviewer's own marks on a whole hunk onto its pieces and never marks
-  anything the reviewer didn't; the agent and the page then see the
-  same pieces. `diff` gives the full diff of the review's head, of a
+  or resolved state, and nothing else either (since CAR-373 the split
+  carry onto a hunk's pieces is read in memory, never written). `diff` gives the full diff of the review's head, of a
   patch set, or of the PR's head (`to: "head"`, the page's head dot),
   and the since view from a patch set (`"last"`: the newest before the
   compared head, the page's default; `"last"` to `"head"` is what the
@@ -1184,7 +1338,7 @@ The list comes from the agent: a spawned agent's ACP
 too; it is never asked for the `skills` tool), an invited agent's
 `skills` MCP tool (attach's instructions ask for all its skills, no
 filtering by context). crb keeps the newest list per agent session in
-server memory only, never in git or on disk, cleaned: one-token names,
+server memory, never in git, cleaned: one-token names,
 one-line capped descriptions and hints, a bounded count, shown as plain
 text. A new process or a new joined session starts with no list, never
 the last one's. The agent's status carries only the list's state, size
@@ -1216,6 +1370,47 @@ its first `next`) or while the list's read is out; "<agent> reports no
 skills" once it listed none; "/<typed> isn't in the list" for no match
 or no list at all; "Couldn't read the skills" when a read failed. Each
 says Ctrl+Enter (⌘ on a Mac) sends what's typed.
+
+## One-tap questions are the reviewer's
+
+The one-tap questions above every Ask agent box (CAR-203: a selection's
+box and the review conversation, in the full and the since view) are the
+reviewer's to edit, on Global settings (CAR-204). The owner (2026-11-29):
+"I want it on the global settings page. Clicking a pen/cog by the one tap
+options takes you there"; "The config is saved per machine like you
+guessed. Shared for all repos for now".
+
+- **Three lists, one per place:** Code selection, First review and
+  Re-review (the review conversation from PS2 on, CAR-203's rule). A pen
+  at the end of every chip row opens Settings at that row's list; an
+  emptied list leaves only the pen, so the way back is never lost.
+- **Saved in this machine's `config.json`** (`questions`), shared by every
+  repo and every browser that opens this crb, never in git. A list the
+  reviewer never edited is absent there and follows crb's defaults, new
+  ones included; Reset returns a list to that. A hand-edited list that
+  doesn't read is a config problem, falls back to the defaults, and stays
+  as written through other saves (Reset clears it). A `config.json` that
+  doesn't read at all is never rewritten by a save or Reset (CAR-376's
+  rule): that list says so, keeps the edit on screen and offers Retry.
+- **Every change saves at once**; Remove and Reset ask in place first
+  ("Remove?", "Reset?"), then offer Undo for a few seconds. A failed save
+  keeps the reviewer's version on screen with Retry.
+- **A question can be a skill call** (`/rereview`, with or without text
+  after it): a tap fills the box exactly as typing it would, so the skill
+  rules below apply. Tapped into a box that has text, the call goes first
+  and the text follows as its input; a call already there is replaced,
+  its text kept. Ordinary questions go on a new line after what was typed.
+  A tap only fills the box; sending stays the reviewer's.
+- **Multi-line questions:** Shift+Enter adds a newline in Settings; a chip
+  shows newlines as spaces, and a tap puts the question in with them.
+- **Settings' `/` picker lists the latest skill list crb heard from any
+  agent** in any review, naming whose and when; crb keeps that one list
+  in its state dir (`latest-skills.json`) so it survives a restart, read
+  back as untrusted (cleaned as an agent's list is). With none yet it
+  says so, and any `/name` can still be typed.
+- **Limits are refused, never truncated:** 1–2000 characters a question,
+  12 a list, no question twice in a list (the server checks; the page's
+  notes are quick feedback). Questions are text, never HTML.
 
 ## Release notes never gate an update
 

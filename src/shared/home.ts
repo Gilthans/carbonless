@@ -1,12 +1,16 @@
 // Home's contract between the server (src/server/home) and the page
 // (src/web/home). Spec: docs/superpowers/specs/2026-10-28-home-and-always-on-server-design.md.
 
-export type SectionId = "mine" | "reviewing" | "grabs" | "other" | "closed";
-export type Turn =
-	| { kind: "none" }
-	// viewer first when present; "request": the viewer's own PR, no reviewer yet
-	| { kind: "people"; logins: string[]; label?: "merge" | "request" }
-	| { kind: "no-reviewer" };
+import type { PrAttention } from "./attention.js";
+
+/** "turn": Your turn, the open PRs whose attention set holds the viewer (CAR-47). */
+export type SectionId =
+	| "turn"
+	| "mine"
+	| "reviewing"
+	| "grabs"
+	| "other"
+	| "closed";
 export interface Person {
 	login: string;
 	avatarUrl: string;
@@ -31,8 +35,6 @@ export interface RowReview {
 }
 export interface Annotations {
 	snooze?: { until: string; wakeOnActivity: boolean; at: string };
-	// A login; the viewer's own means "me" (never hides, the turn shows you).
-	waiting?: { who: string; at: string };
 	note?: string;
 }
 export interface HomeRow {
@@ -51,16 +53,17 @@ export interface HomeRow {
 	checks: "passing" | "failing" | "running" | null;
 	decision: "approved" | "changes-requested" | null;
 	unresolvedThreads: number;
-	turn: Turn; // after the viewer's waiting-on override
+	/** Who holds the PR's turn, and why (src/server/attention/fold.ts). */
+	attention: PrAttention;
 	/**
 	 * Everyone requested as a reviewer or who submitted a review (teams as
-	 * `org/slug`), the viewer first if present, the author never: who the
-	 * Waiting-on picker offers.
+	 * `org/slug`), the viewer first if present, the author never.
 	 */
 	reviewers: string[];
-	people: Record<string, Person>; // avatars for turn logins and reviewers
+	/** Avatars for the holders, `attention.reviewers` and `reviewers`. */
+	people: Record<string, Person>;
 	annotations: Annotations;
-	hidden: "snoozed" | "waiting" | null;
+	hidden: "snoozed" | null;
 	woke: { at: string; by: "activity" | "time" } | null;
 	reviews: RowReview[]; // started reviews, newest activity first; [] when none
 	openable: boolean; // false: merged/closed with no started review → link to GitHub
@@ -104,9 +107,8 @@ export interface RepoHome {
 }
 export type AnnotationOp =
 	| { op: "snooze"; until: string; wakeOnActivity: boolean }
-	| { op: "wait"; who: string }
 	| { op: "note"; text: string }
-	| { op: "wake" }; // clears snooze and waiting
+	| { op: "wake" }; // clears the snooze
 export interface SearchResult {
 	repos: { name: string; inView: boolean; openCount: number | null }[];
 	prs: {
@@ -126,7 +128,7 @@ export interface SearchResult {
 	reposPending: boolean; // the viewer's repo list isn't in yet: Repos shows a spinner (pending too)
 	error?: string; // the GitHub search failed (not pending); the rest still shows
 }
-/** GET /api/home/people: who the waiting-on input suggests for `q`. */
+/** GET /api/home/people: who the people picker suggests for `q`. */
 export interface PeopleResult {
 	close: Person[]; // the viewer's orgs' members and the people on their repos' PRs
 	others: Person[]; // GitHub's user search, from 2 characters; none of `close`

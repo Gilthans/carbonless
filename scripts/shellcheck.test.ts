@@ -279,6 +279,7 @@ describe("workflowRunBlocks", () => {
 				// workflow_dispatch's `inputs: run:`.
 				"release-finish.yml: run:",
 				// Top-level `defaults: run:`.
+				"extension-release.yml: run:",
 				"release-finish.yml: run:",
 				"release.yml: run:",
 			].sort(),

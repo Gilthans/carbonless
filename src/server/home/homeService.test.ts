@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bumpHomePr, homePr, release } from "../../../test/fake-gh/scenario";
+import {
+	bumpHomePr,
+	homePr,
+	letThrough,
+	release,
+} from "../../../test/fake-gh/scenario";
 import {
 	createHomeFixture,
 	type HomeFixture,
 } from "../../../test/home-fixture";
 import type { HomeView, RepoHome, SectionId } from "../../shared/home.js";
 import { composeSections } from "../../shared/homeSections.js";
+import { Activity, currentActivity, runIn } from "../activity.js";
 import { clonePath } from "../clone.js";
+import { inBackgroundNow } from "../git.js";
 import { Compactions } from "../review/compact.js";
 import type { StartedReview } from "./facts.js";
 import {
@@ -117,6 +124,8 @@ const scenarioPrs = () => [
 		repo: "acme/api",
 		number: 1,
 		author: "Octo",
+		// Bob holds its turn: it stays in Mine (CAR-47).
+		requested: ["bob"],
 		updatedAt: iso(T0 - 1 * H),
 	}),
 	homePr({
@@ -176,7 +185,7 @@ const scenarioPrs = () => [
 ];
 
 describe("HomeService", () => {
-	it("builds all five sections in order, newest activity first", async () => {
+	it("builds all six sections in order, newest activity first", async () => {
 		fx = createHomeFixture({
 			repos: { "acme/api": { prs: scenarioPrs() } },
 			viewerTeams: ["acme/backend"],
@@ -189,14 +198,17 @@ describe("HomeService", () => {
 		});
 		expect(view.view).toEqual({ name: "My PRs", repos: ["acme/api"] });
 		expect(view.sections.map((s) => s.id)).toEqual([
+			"turn",
 			"mine",
 			"reviewing",
 			"grabs",
 			"other",
 			"closed",
 		]);
+		// Requested of the viewer: theirs to act on (CAR-47).
+		expect(ids(view, "turn")).toEqual([2]);
 		expect(ids(view, "mine")).toEqual([1]);
-		expect(ids(view, "reviewing")).toEqual([2]);
+		expect(ids(view, "reviewing")).toEqual([]);
 		// Asked only of the viewer's team, nobody reviewed: up for grabs.
 		expect(ids(view, "grabs")).toEqual([9, 3, 8]);
 		expect(ids(view, "other")).toEqual([4]);
@@ -211,15 +223,24 @@ describe("HomeService", () => {
 		]);
 		expect(view.refreshMinutes).toBe(2);
 		expect(view.viewerError).toBe(null);
-		expect(row(view, 2)?.section).toBe("reviewing");
+		expect(row(view, 2)?.section).toBe("turn");
 		expect(row(view, 5)).toMatchObject({
 			openable: false,
 			state: "MERGED",
-			turn: { kind: "none" },
+			attention: { holders: [] },
 		});
 		expect(row(view, 2)).toMatchObject({
 			openable: true,
-			turn: { kind: "people", logins: ["octo"] },
+			attention: {
+				holders: [
+					{
+						login: "octo",
+						kind: "requested",
+						reason: "review requested by alice",
+					},
+				],
+				author: "alice",
+			},
 			reviews: [],
 			hidden: null,
 			woke: null,
@@ -231,12 +252,348 @@ describe("HomeService", () => {
 		expect(row(view, 3)?.reviewers).toEqual([]);
 	});
 
+	it("an open PR whose set holds the viewer is in Your turn, whatever its role", async () => {
+		fx = createHomeFixture({
+			repos: {
+				"acme/api": {
+					prs: [
+						// The viewer's own PR, changes requested: theirs.
+						homePr({
+							repo: "acme/api",
+							number: 1,
+							author: "Octo",
+							requestEvents: [{ who: "bob", by: "Octo", at: iso(T0 - 3 * H) }],
+							reviews: [
+								{
+									login: "bob",
+									state: "CHANGES_REQUESTED",
+									at: iso(T0 - 2 * H),
+								},
+							],
+						}),
+						// Requested of the viewer by the author.
+						homePr({
+							repo: "acme/api",
+							number: 2,
+							author: "alice",
+							requested: ["octo"],
+							requestEvents: [{ who: "octo", by: "alice", at: iso(T0 - H) }],
+							updatedAt: iso(T0 - H),
+						}),
+						// The viewer reviewed, handing back: alice's, not theirs.
+						homePr({
+							repo: "acme/api",
+							number: 3,
+							author: "alice",
+							reviews: [{ login: "Octo", state: "APPROVED", at: iso(T0 - H) }],
+						}),
+					],
+				},
+			},
+		});
+		const view = await refresh(service().home);
+		expect(ids(view, "turn")).toEqual([2, 1]);
+		expect(ids(view, "reviewing")).toEqual([3]);
+		expect(row(view, 1)?.attention.holders).toEqual([
+			{
+				login: "Octo",
+				kind: "changes-requested",
+				reason: "changes requested by bob",
+				since: iso(T0 - 2 * H),
+			},
+		]);
+		expect(row(view, 2)?.attention.holders).toEqual([
+			{
+				login: "octo",
+				kind: "requested",
+				reason: "review requested by alice",
+				since: iso(T0 - H),
+			},
+		]);
+		// Every holder and reviewer has an avatar.
+		expect(row(view, 1)?.people.bob?.login).toBe("bob");
+		expect(row(view, 3)?.people.alice?.login).toBe("alice");
+	});
+
+	it("a team request that includes the viewer stays in Up for grabs", async () => {
+		fx = createHomeFixture({
+			repos: { "acme/api": { prs: scenarioPrs() } },
+			viewerTeams: ["acme/backend"],
+		});
+		const view = await refresh(service().home);
+		expect(row(view, 8)).toMatchObject({
+			section: "grabs",
+			attention: {
+				holders: [{ login: "acme/backend", kind: "requested", team: true }],
+			},
+		});
+		expect(ids(view, "turn")).not.toContain(8);
+	});
+
+	it("closed rows have no holders", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const view = await refresh(service().home);
+		for (const n of [5, 6]) {
+			expect(row(view, n)?.attention).toMatchObject({ holders: [] });
+		}
+		expect(row(view, 5)?.attention.state).toBe("MERGED");
+	});
+
+	it("attentionOf answers from fresh facts, else reads the PR (caching it once Home read the repo)", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const { home, clock } = service();
+		const details = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		// A repo Home never read: read each time, no state made for it.
+		expect((await home.attentionOf("acme", "api", 4)).holders).toEqual([
+			expect.objectContaining({ login: "bob", kind: "requested" }),
+		]);
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(2);
+		expect(home.cachedRepos()).toEqual([]);
+		// Read in full: from its facts, no read.
+		await refresh(home);
+		const after = details();
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(after);
+		// Older than DETAILS_MAX_AGE_MS: read again, then cached.
+		clock.now += 3 * H;
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(after + 1);
+		await home.attentionOf("acme", "api", 4);
+		expect(details()).toBe(after + 1);
+		// refreshPr reads now, whatever the cache.
+		await home.refreshPr("acme", "api", 4);
+		expect(details()).toBe(after + 2);
+		await expect(home.attentionOf("acme", "api", 404)).rejects.toThrow(
+			/not found|could not resolve/i,
+		);
+	});
+
+	describe("attentionOfMany (the agent tools)", () => {
+		const details = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		const withOthers = () =>
+			createHomeFixture({
+				repos: {
+					"acme/api": {
+						prs: [
+							...scenarioPrs(),
+							// Merged long ago: Home's listing never has it.
+							homePr({
+								repo: "acme/api",
+								number: 50,
+								author: "alice",
+								requested: [],
+								state: "MERGED",
+								closedAt: iso(T0 - 60 * DAY),
+								updatedAt: iso(T0 - 60 * DAY),
+							}),
+						],
+					},
+					// In no view: Home never reads it.
+					"acme/web": {
+						prs: [
+							homePr({
+								repo: "acme/web",
+								number: 1,
+								author: "carol",
+								requested: ["dana"],
+							}),
+							homePr({ repo: "acme/web", number: 2, author: "erin" }),
+						],
+					},
+				},
+			});
+		const holdersOf = (
+			v: Awaited<ReturnType<HomeService["attentionOfMany"]>>,
+			slug: string,
+		) => {
+			const a = v.get(slug);
+			return a && "holders" in a ? a.holders.map((h) => h.login) : a;
+		};
+
+		it("a PR Home doesn't hold goes to a memo, never into Home's rows, search or repos; a second ask reads nothing", async () => {
+			fx = withOthers();
+			const { home, clock } = service();
+			await refresh(home);
+			expect(home.cachedPr("acme", "api", 50)).toBeUndefined();
+			const before = details();
+			const ids = [
+				{ owner: "acme", repo: "api", number: 50 },
+				{ owner: "acme", repo: "web", number: 1 },
+				{ owner: "acme", repo: "api", number: 4 },
+			];
+			const first = await home.attentionOfMany(ids);
+			// One query, for the two Home doesn't hold (api#4 is cached).
+			expect(details()).toBe(before + 1);
+			expect(holdersOf(first, "acme/api#50")).toEqual([]);
+			expect(holdersOf(first, "acme/web#1")).toEqual(["dana"]);
+			expect(holdersOf(first, "acme/api#4")).toEqual(["bob"]);
+			// Home's state is as it was: no repo for acme/web, no #50 anywhere.
+			expect(home.cachedRepos()).toEqual(["acme/api"]);
+			expect(home.cachedPr("acme", "web", 1)).toBeUndefined();
+			expect(home.cachedPr("acme", "api", 50)).toBeUndefined();
+			expect(home.knownPrs().map((p) => p.number)).not.toContain(50);
+			const view = await load(home);
+			expect(row(view, 50)).toBeUndefined();
+			// Asked again: from the memo and Home's facts, no query.
+			const again = await home.attentionOfMany(ids);
+			expect(details()).toBe(before + 1);
+			expect(again).toEqual(first);
+			// The memo lives for Home's refresh period (2 minutes here):
+			// within it no query, past it read again.
+			const web1 = ids[1] as (typeof ids)[number];
+			clock.now += 2 * 60_000 - 1;
+			await home.attentionOfMany([web1]);
+			expect(details()).toBe(before + 1);
+			clock.now += 1;
+			await home.attentionOfMany([web1]);
+			expect(details()).toBe(before + 2);
+		});
+
+		it("the memo follows Home's refresh period as configured", async () => {
+			fx = withOthers();
+			const { home, clock } = service({ minutes: 10 });
+			const web1 = [{ owner: "acme", repo: "web", number: 1 }];
+			await home.attentionOfMany(web1);
+			clock.now += 10 * 60_000 - 1;
+			await home.attentionOfMany(web1);
+			expect(details()).toBe(1);
+			clock.now += 1;
+			await home.attentionOfMany(web1);
+			expect(details()).toBe(2);
+		});
+
+		it("a PR read on its own outside Home's repos (a hand-off's refreshPr) replaces its memo entry", async () => {
+			fx = withOthers();
+			const { home } = service();
+			const web1 = [{ owner: "acme", repo: "web", number: 1 }];
+			const first = await home.attentionOfMany(web1);
+			expect(holdersOf(first, "acme/web#1")).toEqual(["dana"]);
+			// The hand-off: dana requested changes, so carol holds it.
+			const repos = fx.current().repos ?? {};
+			fx.scenario({
+				repos: {
+					...repos,
+					"acme/web": {
+						prs: [
+							homePr({
+								repo: "acme/web",
+								number: 1,
+								author: "carol",
+								reviews: [
+									{
+										login: "dana",
+										state: "CHANGES_REQUESTED",
+										at: iso(T0 - H),
+									},
+								],
+							}),
+							homePr({ repo: "acme/web", number: 2, author: "erin" }),
+						],
+					},
+				},
+			});
+			await home.refreshPr("acme", "web", 1);
+			const before = details();
+			const after = await home.attentionOfMany(web1);
+			expect(details()).toBe(before);
+			expect(holdersOf(after, "acme/web#1")).toEqual(["carol"]);
+			expect(home.cachedRepos()).toEqual([]);
+		});
+
+		it("refreshes Home's own old facts of a PR it holds, in place", async () => {
+			fx = withOthers();
+			const { home, clock } = service();
+			await refresh(home);
+			clock.now += 3 * H;
+			const before = details();
+			bumpHomePr(fx.path, "acme/api", 4, iso(clock.now - H));
+			await home.attentionOfMany([{ owner: "acme", repo: "api", number: 4 }]);
+			expect(details()).toBe(before + 1);
+			expect(home.cachedPr("acme", "api", 4)?.updatedAt).toBe(
+				iso(clock.now - H),
+			);
+			// Fresh now: attentionOf answers from it.
+			await home.attentionOf("acme", "api", 4);
+			expect(details()).toBe(before + 1);
+		});
+
+		it("concurrent asks for the same PRs share one read", async () => {
+			fx = withOthers();
+			const { home } = service();
+			const ids = [
+				{ owner: "acme", repo: "web", number: 1 },
+				{ owner: "acme", repo: "web", number: 2 },
+			];
+			const [a, b] = await Promise.all([
+				home.attentionOfMany(ids),
+				home.attentionOfMany([...ids].reverse()),
+			]);
+			expect(details()).toBe(1);
+			expect(holdersOf(a, "acme/web#1")).toEqual(["dana"]);
+			expect(holdersOf(b, "acme/web#1")).toEqual(["dana"]);
+			expect(holdersOf(b, "acme/web#2")).toEqual(["erin"]);
+		});
+
+		it("a malformed id gives that PR an error; the others are read", async () => {
+			fx = withOthers();
+			const { home } = service();
+			const v = await home.attentionOfMany([
+				{ owner: "acme widget", repo: "x", number: 1 },
+				{ owner: "acme", repo: "web", number: 1 },
+			]);
+			expect(v.get("acme widget/x#1")).toEqual({
+				error: expect.stringMatching(/Not a PR/),
+			});
+			expect(holdersOf(v, "acme/web#1")).toEqual(["dana"]);
+		});
+
+		it("a read that started before a newer one of Home's never overwrites it", async () => {
+			fx = withOthers();
+			const { home, clock } = service();
+			await refresh(home);
+			clock.now += 3 * H;
+			const before = details();
+			fx.scenario({ hold: ["homePr:4"] });
+			// The agent's read starts and waits, with the old facts.
+			const asked = home.attentionOfMany([
+				{ owner: "acme", repo: "api", number: 4 },
+			]);
+			await vi.waitFor(() => expect(details()).toBe(before + 1), {
+				timeout: 10_000,
+			});
+			// Then the PR changes and Home reads it again, landing first.
+			bumpHomePr(fx.path, "acme/api", 4, iso(clock.now));
+			letThrough(fx.path, "homePr:4");
+			clock.now += 1000;
+			await home.refreshPr("acme", "api", 4);
+			expect(home.cachedPr("acme", "api", 4)?.updatedAt).toBe(
+				iso(clock.now - 1000),
+			);
+			release(fx.path, "homePr:4");
+			await asked;
+			// Home keeps the newer read.
+			expect(home.cachedPr("acme", "api", 4)?.updatedAt).toBe(
+				iso(clock.now - 1000),
+			);
+		});
+	});
+
 	it("lists every row of a long section (the fold is the page's)", async () => {
 		const prs = Array.from({ length: 25 }, (_, i) =>
 			homePr({
 				repo: "acme/api",
 				number: i + 1,
 				author: "Octo",
+				requested: ["bob"],
 				updatedAt: iso(T0 - i * 1000),
 			}),
 		);
@@ -265,6 +622,7 @@ describe("HomeService", () => {
 							repo: "acme/web",
 							number: 50,
 							author: "Octo",
+							requested: ["bob"],
 							updatedAt: iso(T0),
 						}),
 					],
@@ -453,6 +811,7 @@ describe("HomeService", () => {
 							repo: "acme/web",
 							number: 50,
 							author: "Octo",
+							requested: ["bob"],
 							updatedAt: iso(T0),
 						}),
 					],
@@ -552,7 +911,15 @@ describe("HomeService", () => {
 			lastActedAt: iso(T0 - H),
 		});
 		const calls: string[] = [];
+		// Home's request: compaction's steps must not show on it.
+		const requestActivity = new Activity();
 		const compactions = new Compactions(async (repoDir, id, actor) => {
+			// (A failed expect here fails the compaction: `calls` below.)
+			// Its gits queue behind every request's (CAR-368), and show on an
+			// Activity of its own, not a request's.
+			expect(inBackgroundNow()).toBe(true);
+			expect(currentActivity()).toBeDefined();
+			expect(currentActivity()).not.toBe(requestActivity);
 			calls.push(`${repoDir} ${id} ${actor}`);
 			return { compacted: [], skipped: [] };
 		});
@@ -569,8 +936,10 @@ describe("HomeService", () => {
 			compactions,
 			now: () => T0,
 		});
-		await refresh(home);
-		await load(home);
+		await runIn(requestActivity, async () => {
+			await refresh(home);
+			await load(home);
+		});
 		await compactions.idle();
 		// Once each: Home's answers after that ask for nothing more.
 		await refresh(home);
@@ -647,7 +1016,7 @@ describe("HomeService", () => {
 			repos: {
 				"acme/api": {
 					prs: [
-						// Mine: bob's turn (newer) before mine to request a reviewer (8).
+						// Mine: bob's turn (newer) before carol's (older).
 						homePr({
 							repo: "acme/api",
 							number: 24,
@@ -659,10 +1028,10 @@ describe("HomeService", () => {
 							repo: "acme/api",
 							number: 23,
 							author: "Octo",
+							requested: ["carol"],
 							updatedAt: iso(T0 - 5 * H),
 						}),
-						// Reviewing: the viewer reviewed last, alice's turn (newer),
-						// before a review asked of the viewer (older).
+						// Reviewing: the viewer reviewed, newer before older.
 						homePr({
 							repo: "acme/api",
 							number: 21,
@@ -674,7 +1043,7 @@ describe("HomeService", () => {
 							repo: "acme/api",
 							number: 22,
 							author: "alice",
-							requested: ["octo"],
+							reviews: [{ login: "Octo", at: iso(T0 - 6 * H) }],
 							updatedAt: iso(T0 - 6 * H),
 						}),
 					],
@@ -785,41 +1154,6 @@ describe("HomeService", () => {
 		expect(row(view, 3)).toMatchObject({ hidden: null, woke: { by: "time" } });
 	});
 
-	it("waiting on someone overrides the turn and clears on their activity", async () => {
-		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
-		const clock = { now: Date.now() };
-		const { home } = service({ clock });
-		await refresh(home);
-		const waiting = await home.annotate("acme", "api", 4, {
-			op: "wait",
-			who: "tomer",
-		});
-		expect(waiting).toMatchObject({
-			hidden: "waiting",
-			turn: { kind: "people", logins: ["tomer"] },
-		});
-		const me = await home.annotate("acme", "api", 9, {
-			op: "wait",
-			who: "octo",
-		});
-		expect(me).toMatchObject({
-			hidden: null,
-			turn: { kind: "people", logins: ["Octo"] },
-		});
-		bumpHomePr(fx.path, "acme/api", 4, iso(clock.now + 60_000), "carol");
-		clock.now += 2 * 60_000;
-		expect(row(await refresh(home), 4)?.hidden).toBe("waiting");
-		bumpHomePr(fx.path, "acme/api", 4, iso(clock.now + 60_000), "Tomer");
-		clock.now += 2 * 60_000;
-		const view = await refresh(home);
-		expect(row(view, 4)).toMatchObject({
-			hidden: null,
-			woke: { by: "activity" },
-		});
-		// Its wait over, the facts' turn shows again.
-		expect(row(view, 4)?.turn).toEqual({ kind: "people", logins: ["bob"] });
-	});
-
 	it("a note shows on the row; an empty one clears it", async () => {
 		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
 		const { home } = service();
@@ -859,6 +1193,7 @@ describe("HomeService", () => {
 							repo: "acme/web",
 							number: 50,
 							author: "Octo",
+							requested: ["bob"],
 							updatedAt: iso(T0),
 						}),
 					],
@@ -947,20 +1282,6 @@ describe("HomeService, fix round 1", () => {
 		const ok = await refresh(home);
 		expect(ok.viewer.login).toBe("Octo");
 		expect(ids(ok, "mine")).toEqual([1]);
-	});
-
-	it("a wait shows in the turn under a snooze too", async () => {
-		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
-		const { home } = service({ clock: { now: Date.now() } });
-		await refresh(home);
-		await home.annotate("acme", "api", 4, { op: "wait", who: "tomer" });
-		const r = await home.annotate("acme", "api", 4, {
-			op: "snooze",
-			until: iso(Date.now() + DAY),
-			wakeOnActivity: false,
-		});
-		expect(r.hidden).toBe("snoozed");
-		expect(r.turn).toEqual({ kind: "people", logins: ["tomer"] });
 	});
 
 	it("a repo leaving the view takes its rows and search entries with it; case doesn't matter", async () => {

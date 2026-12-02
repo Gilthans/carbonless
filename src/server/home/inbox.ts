@@ -8,13 +8,15 @@ import {
 	newEvent,
 } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
-import { type PrFacts, sameLogin } from "./facts.js";
+import type { PrFacts } from "./facts.js";
 
 /**
- * The reviewer's own annotations of PRs on Home (snooze, waiting on, note),
+ * The reviewer's own annotations of PRs on Home (snooze, note),
  * as events in `refs/crb/inbox/<reviewer>` of each repo's cache clone. Only
  * the reviewer writes them, by hand (`by: "human"`); nothing automatic ever
- * hides a PR. See docs/review-data-storage.md ("Inbox ref").
+ * hides a PR. See docs/review-data-storage.md ("Inbox ref"). Old
+ * `pr-waiting-on` events (Waiting on, replaced by the attention set,
+ * CAR-47) still parse but are ignored, and never written again.
  */
 
 export const inboxRef = (slug: string) => `refs/crb/inbox/${slug}`;
@@ -46,24 +48,19 @@ export function opEvents(
 					ts,
 				),
 			];
-		case "wait":
-			return [
-				newEvent("pr-waiting-on", slug, { pr, who: op.who }, "human", ts),
-			];
 		case "note":
 			return [
 				newEvent("pr-note", slug, { pr, text: op.text.trim() }, "human", ts),
 			];
 		case "wake":
-			return (["snooze", "waiting"] as const).map((kind) =>
-				newEvent("pr-cleared", slug, { pr, kind }, "human", ts),
-			);
+			return [
+				newEvent("pr-cleared", slug, { pr, kind: "snooze" }, "human", ts),
+			];
 	}
 }
 
 const SUMMARY: Record<AnnotationOp["op"], string> = {
 	snooze: "snoozed",
-	wait: "waiting on",
 	note: "note on",
 	wake: "woke",
 };
@@ -95,15 +92,14 @@ export function foldInbox(
 				};
 				break;
 			case "pr-waiting-on":
-				a.waiting = { who: e.who, at: iso(e.ts) };
-				break;
+				// Old data (CAR-47): ignored.
+				continue;
 			case "pr-note":
 				if (e.text) a.note = e.text;
 				else delete a.note;
 				break;
 			case "pr-cleared":
 				if (e.kind === "snooze") delete a.snooze;
-				else delete a.waiting;
 				break;
 		}
 		out.set(e.pr, a);
@@ -112,7 +108,7 @@ export function foldInbox(
 	return out;
 }
 
-type Activity = Pick<PrFacts, "updatedAt" | "lastActivity">;
+type Activity = Pick<PrFacts, "updatedAt">;
 
 const ms = (at: string | undefined) => {
 	const v = at ? Date.parse(at) : Number.NaN;
@@ -133,71 +129,27 @@ function snoozeEnded(
 	return now >= until ? { at: until, by: "time" } : null;
 }
 
-/** A wait on the viewer's own login: "me". */
-export const waitsOnViewer = (
-	w: NonNullable<Annotations["waiting"]>,
-	viewer: string,
-) => viewer !== "" && sameLogin(w.who, viewer);
-
-/** When the person waited on acted after the annotation, if they have. */
-function waitEnded(
-	w: NonNullable<Annotations["waiting"]>,
-	pr: Activity,
-): number | null {
-	const acted = ms(pr.lastActivity[w.who.toLowerCase()]);
-	return acted > ms(w.at) ? acted : null;
-}
-
-/**
- * Whether a wait on someone else still holds (they haven't acted since),
- * whatever else hides the row. A wait on the viewer ("me") never does.
- */
-export function waitHolds(
-	a: Annotations,
-	pr: Activity,
-	viewer: string,
-): boolean {
-	return (
-		a.waiting !== undefined &&
-		!waitsOnViewer(a.waiting, viewer) &&
-		waitEnded(a.waiting, pr) === null
-	);
-}
-
 /** Why the viewer's annotations hide the row now, if they do. */
 export function hiddenReason(
 	a: Annotations,
 	pr: Activity,
 	now: number,
-	viewer = "",
 ): HomeRow["hidden"] {
 	if (a.snooze && !snoozeEnded(a.snooze, pr, now)) return "snoozed";
-	if (waitHolds(a, pr, viewer)) return "waiting";
 	return null;
 }
 
-/** The row woke (a snooze or a wait ended by itself) within WOKE_MS of `now`. */
+/** The row woke (its snooze ended by itself) within WOKE_MS of `now`. */
 export function wokeOf(
 	a: Annotations,
 	pr: Activity,
 	now: number,
-	viewer = "",
 ): HomeRow["woke"] {
-	if (hiddenReason(a, pr, now, viewer)) return null;
-	const ends: { at: number; by: "activity" | "time" }[] = [];
-	if (a.snooze) {
-		const end = snoozeEnded(a.snooze, pr, now);
-		if (end) ends.push(end);
-	}
-	if (a.waiting && !waitsOnViewer(a.waiting, viewer)) {
-		const at = waitEnded(a.waiting, pr);
-		if (at !== null) ends.push({ at, by: "activity" });
-	}
-	const latest = ends
-		// GitHub's clock may run ahead of ours: activity "later than now" counts.
-		.filter((e) => now - e.at < WOKE_MS)
-		.sort((x, y) => y.at - x.at)[0];
-	return latest ? { at: iso(latest.at), by: latest.by } : null;
+	if (!a.snooze || hiddenReason(a, pr, now)) return null;
+	const end = snoozeEnded(a.snooze, pr, now);
+	// GitHub's clock may run ahead of ours: activity "later than now" counts.
+	if (!end || now - end.at >= WOKE_MS) return null;
+	return { at: iso(end.at), by: end.by };
 }
 
 const exists = (path: string) =>

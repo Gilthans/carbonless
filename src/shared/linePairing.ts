@@ -254,6 +254,87 @@ export function similarityTo(
 	};
 }
 
+/**
+ * `lineSimilarity`, with each text prepared once however often it is
+ * scored (by text, either side): the tracer's move search scores the same
+ * lines many times (CAR-95).
+ */
+export function similarityMemo(): (oldText: string, newText: string) => number {
+	const codes: Codes = new Map();
+	const known = new Map<string, Scored>();
+	const of = (t: string) => {
+		let s = known.get(t);
+		if (!s) {
+			s = prepare(t, codes);
+			known.set(t, s);
+		}
+		return s;
+	};
+	return (a, b) => score(of(a), of(b));
+}
+
+/**
+ * The added lines (indices into `adds`) at least `min` `lineSimilarity`
+ * alike an old line with a word, from an index of their word tokens built
+ * once (the tracer's look-alike check, CAR-95). A line that alike shares
+ * at least `min·|old| / (2 − min)` of the old line's words, so it shares
+ * one of the old line's rarest words (prefix filtering): only those words'
+ * lines are looked at, so a lookup costs what the rare words share, not
+ * the file's size. More candidates than `cap`: null (too common to tell).
+ * Lines without a word never count.
+ */
+export function alikeAtLeast(
+	adds: readonly string[],
+): (oldText: string, min: number, cap?: number) => number[] | null {
+	const codes: Codes = new Map();
+	const fresh = adds.map((t) => prepare(t, codes));
+	const index = new Map<string, Map<number, number>>();
+	fresh.forEach((line, j) => {
+		if (line.long) return;
+		for (const t of line.words) {
+			let posting = index.get(t);
+			if (!posting) {
+				posting = new Map();
+				index.set(t, posting);
+			}
+			posting.set(j, (posting.get(j) ?? 0) + 1);
+		}
+	});
+	return (oldText, min, cap = Number.POSITIVE_INFINITY) => {
+		const a = prepare(oldText, codes);
+		if (a.long || a.words.length === 0) return [];
+		const counts = new Map<string, number>();
+		for (const t of a.words) counts.set(t, (counts.get(t) ?? 0) + 1);
+		const size = a.words.length;
+		const needed = Math.max(1, Math.ceil((min * size) / (2 - min) - EPS));
+		// Words a line may miss and still be alike: it holds at least one
+		// occurrence among any `size - needed + 1` of the old line's.
+		let budget = size - needed + 1;
+		const rare = [...counts].sort(
+			(x, y) => (index.get(x[0])?.size ?? 0) - (index.get(y[0])?.size ?? 0),
+		);
+		const candidates = new Set<number>();
+		for (const [t, c] of rare) {
+			if (budget <= 0) break;
+			budget -= c;
+			for (const j of index.get(t)?.keys() ?? []) candidates.add(j);
+			if (candidates.size > cap) return null;
+		}
+		const out: number[] = [];
+		for (const j of candidates) {
+			const b = at(fresh, j);
+			let common = 0;
+			for (const [t, c] of counts) {
+				const cj = index.get(t)?.get(j);
+				if (cj !== undefined) common += Math.min(c, cj);
+			}
+			if ((2 * common) / (size + b.words.length) < min) continue;
+			if (score(a, b, common) >= min) out.push(j);
+		}
+		return out.sort((x, y) => x - y);
+	};
+}
+
 /** A chosen set of pairs, as a persistent list (earliest pair first). */
 type Chain = { del: number; add: number; rest: Chain } | null;
 type Cell = { total: number; positions: number; chain: Chain };
@@ -408,15 +489,128 @@ type Side = {
 	runOther: readonly number[];
 	/** Whether one line `o` shares a token with other line `x`. */
 	shares: (o: number, x: number) => boolean;
+	/** `opens[3x + k]`: brackets of kind k other lines [0, x) leave open (`bracketDepths`). */
+	opens: Int32Array;
+	/** Per other line, whether it ends an open line (`ENDS_OPEN`). */
+	endsOpen: Uint8Array;
+	/** Per other line, its indentation (leading spaces and tabs). */
+	indent: Int32Array;
+	/** Per other line, its comment leader (`LEADER`), or "". */
+	leader: readonly string[];
+	/** Per other line, whether it starts going on (`STARTS_ON`). */
+	startsOn: Uint8Array;
 };
+
+/**
+ * A line starting with one of these goes on with the line before: a `{`
+ * on its own line (Allman braces), a `.method()` chain, or an operator.
+ * Not `(`, `[` or a closer: a statement may start with the first, and a
+ * closer of the run's own bracket is already inside it.
+ */
+const STARTS_ON = /^\s*(?:[{.?:+]|&&|\|\||=>)/u;
+
+/** A comment leader at a line's start (after its indentation). */
+const LEADER = /^\s*(\/\/+|#+|;+|%)/u;
+
+/** Per line, its indentation and comment leader. */
+function shapes(texts: readonly string[]) {
+	return {
+		indent: Int32Array.from(texts, (t) => t.length - t.trimStart().length),
+		startsOn: Uint8Array.from(texts, (t) => (STARTS_ON.test(t) ? 1 : 0)),
+		leader: texts.map((t) => LEADER.exec(t)?.[1] ?? ""),
+	};
+}
+
+/**
+ * A line ending in one of these leaves its statement open: the next line
+ * goes on with it (an operator, a comma, an opening bracket, a `\`). Not
+ * `.` or `?`, which end sentences in comments.
+ */
+const ENDS_OPEN = /[([{,=+\-|&\\]\s*$/u;
+
+/**
+ * Per kind (`()`, `[]`, `{}`), prefix sums of each line's opening minus
+ * closing brackets: `[3x + k]` for lines [0, x). On raw text: brackets in
+ * strings and comments count. Only which lines may sit inside a run, and
+ * where a statement ends, read it; a miscount can't hide a change.
+ */
+function bracketDepths(texts: readonly string[]): Int32Array {
+	const out = new Int32Array(3 * (texts.length + 1));
+	texts.forEach((t, x) => {
+		for (let k = 0; k < 3; k++) out[3 * x + 3 + k] = out[3 * x + k] as number;
+		for (const ch of t) {
+			const k = "([{".indexOf(ch);
+			if (k >= 0) out[3 * x + 3 + k] = (out[3 * x + 3 + k] as number) + 1;
+			const c = ")]}".indexOf(ch);
+			if (c >= 0) out[3 * x + 3 + c] = (out[3 * x + 3 + c] as number) - 1;
+		}
+	});
+	return out;
+}
+
+/**
+ * The brackets a run starting at `s` leaves open before other line `x`:
+ * -1 when it has closed one of a kind more than it opened (code around it
+ * ends), else 1 when one is open, else 0.
+ */
+function level(side: Side, s: number, x: number): -1 | 0 | 1 {
+	let open = false;
+	for (let k = 0; k < 3; k++) {
+		const d =
+			(side.opens[3 * x + k] as number) - (side.opens[3 * s + k] as number);
+		if (d < 0) return -1;
+		if (d > 0) open = true;
+	}
+	return open ? 1 : 0;
+}
+
+/**
+ * Whether other line `x` of a run starting at `s` goes on with it while
+ * holding nothing of the one line (CAR-354): the run's lines before it leave
+ * a bracket open, or the line before it ends open (`ENDS_OPEN`), and it
+ * closes no bracket the run didn't open (a `})` ending the code around it;
+ * kinds counted apart, so a `}` doesn't close a `(`).
+ */
+function insideRun(side: Side, s: number, x: number): boolean {
+	if (x <= s) return false;
+	if (level(side, s, x + 1) < 0) return false;
+	return level(side, s, x) > 0 || side.endsOpen[x - 1] === 1;
+}
+
+/**
+ * Whether other line `x` of a run starting at `s` starts a new statement:
+ * the line before doesn't end open (`ENDS_OPEN`), and either the brackets
+ * the run opened (`opened`) are closed again or it closes one it didn't
+ * open, or no bracket of the run is open and it is indented no deeper than
+ * the run's first line (a Python body after its `if x:`), unless it starts
+ * going on (`STARTS_ON`: a `{` on its own line, a `.method()` chain) or
+ * both are comments with the same leader (a wrapped comment goes on).
+ */
+function startsStatement(
+	side: Side,
+	s: number,
+	x: number,
+	opened: boolean,
+): boolean {
+	if (side.endsOpen[x - 1] === 1) return false;
+	const depth = level(side, s, x);
+	if (depth < 0 || (opened && depth === 0)) return true;
+	if (depth > 0) return false;
+	if (side.startsOn[x] === 1) return false;
+	const lead = side.leader[s] as string;
+	if (lead !== "" && side.leader[x] === lead) return false;
+	return (side.indent[x] as number) <= (side.indent[s] as number);
+}
 
 /** A candidate item of the choice: a pair of today's, or a group. */
 type Item = {
 	/** Where it ends: the next removed and added line after it. */
 	endDel: number;
 	endAdd: number;
-	/** A pair's similarity, a group's times GROUP_WEIGHT. */
+	/** A pair's similarity, a group's times GROUP_WEIGHT (as alignGroups says). */
 	weight: number;
+	/** 0 for a pair; a group's place among its one line's (coverage, weight), from 1. */
+	rank: number;
 	pair?: [number, number];
 	group?: GroupAt;
 };
@@ -431,9 +625,14 @@ type Item = {
  *
  * - its one line and every run line are in the same view run (`runOfDel`,
  *   `runOfAdd`: each line's), so a run stops at a run's end;
- * - every run line holds part of the one line: walking the run in order
- *   with the one line's non-whitespace tokens (a multiset), each line takes
- *   out at least one token still there (all of its tokens it finds);
+ * - its first and last lines hold part of the one line: walking the run in
+ *   order with the one line's non-whitespace tokens (a multiset), a line
+ *   holds part when it takes out at least one token still there (all of
+ *   its tokens it finds). A line between them may hold none (CAR-354: a
+ *   new argument in a split) only inside the run: a bracket the run's
+ *   lines before it opened is still open, or the line before it ends open
+ *   (`ENDS_OPEN`), and it closes no bracket the run didn't open. There are
+ *   at most as many of those lines as lines holding part;
  * - the one line against the run joined scores at least
  *   `PAIR_MIN_SIMILARITY` (as `lineSimilarity`: words only when both have
  *   one);
@@ -451,8 +650,22 @@ type Item = {
  * each line in one at most, with the most total weight wins. A pair weighs
  * its similarity, a group its similarity times `GROUP_WEIGHT`: a group
  * replaces the pairs it covers only when it scores clearly higher than
- * they do. Ties go to today's pairs, then to the longer groups (a closing
- * `):` that holds no word stays in its split). Only today's pairs are kept or
+ * they do.
+ *
+ * A candidate weighs the most weight of the candidates of its one line it
+ * contains (CAR-354): itself and those whose lines are all among its own,
+ * its shorter selves, which never cover more of the one line. So a run
+ * that goes on to take more of the one line (a split's closing line after
+ * a new argument, which drags its similarity down) ties its shorter self,
+ * and the tie goes to the higher rank: by coverage (the share of the one
+ * line's words, or tokens when it has no word, that the run holds in
+ * order), then by closing the brackets it opened (a split's `) -> None:`),
+ * then by weight. Against today's pairs, and against a run at another
+ * start, it weighs no more than its best shorter self did. A run that goes
+ * on past a statement's start (`startsStatement`) keeps its own weight:
+ * the next statement isn't part of a split. Ties go to today's pairs, then
+ * to the higher ranks, then to the longer groups (a closing `):` that
+ * holds no word stays in its split). Only today's pairs are kept or
  * dropped, never new ones made, and a group crossing a pair it shares no
  * line with is no candidate: a pair is dropped only for a group holding
  * one of its lines. With no group chosen, the pairs are `pairs` as given,
@@ -461,8 +674,9 @@ type Item = {
  * Cost: the bit-parallel LCS streams a window's lines over the one line's
  * masks, so every run length of one start costs one LCS over its longest
  * window. The estimate, Σ over one lines of ⌈tokens/32⌉ × the tokens of
- * every window (a start's run of up to `GROUP_MAX_LINES` lines sharing a
- * token with it, in its view run, joined under `WORD_DIFF_MAX`), must be
+ * every window (`windowsOf`: a start's run of up to `GROUP_MAX_LINES`
+ * lines, in its view run, joined under `WORD_DIFF_MAX`, to its last line
+ * sharing a token with it), must be
  * within `ALIGN_WORD_OPS`, and is taken from `budget` (what the hunk's
  * pairs left: hunkItems); else no group (a stretch over its own guard
  * spends nothing). The words-only state, streamed next to the all-token
@@ -503,6 +717,9 @@ export function alignGroups(
 		runOne: runOfDel,
 		runOther: runOfAdd,
 		shares: (o, x) => at(shared, o).has(x),
+		opens: bracketDepths(adds),
+		endsOpen: Uint8Array.from(adds, (t) => (ENDS_OPEN.test(t) ? 1 : 0)),
+		...shapes(adds),
 	};
 	const joins: Side = {
 		one: "add",
@@ -512,6 +729,9 @@ export function alignGroups(
 		runOne: runOfAdd,
 		runOther: runOfDel,
 		shares: (o, x) => at(shared, x).has(o),
+		opens: bracketDepths(dels),
+		endsOpen: Uint8Array.from(dels, (t) => (ENDS_OPEN.test(t) ? 1 : 0)),
+		...shapes(dels),
 	};
 	const sides = [splits, joins];
 	// Each one line's windows: per start, where its run would end.
@@ -533,24 +753,27 @@ export function alignGroups(
 	}
 	const candidates: GroupAt[] = [];
 	const weights: number[] = [];
+	const ranks: number[] = [];
 	const counts = new Int32Array(codes.size);
 	const used = new Int32Array(codes.size);
 	const stamp = new Int32Array(codes.size);
 	const walk = { stamp: 0, counts, used, stampOf: stamp };
 	sides.forEach((side, k) => {
 		for (const [o, starts] of at(windows, k)) {
-			groupsOf(side, o, starts, walk, candidates, weights);
+			groupsOf(side, o, starts, walk, candidates, weights, ranks);
 		}
 	});
 	if (candidates.length === 0) return keep();
-	return choose(d, a, pairs, candidates, weights);
+	return choose(d, a, pairs, candidates, weights, ranks);
 }
 
 /**
  * Per one line of `side` (by index), its windows: [start, end) runs of up
- * to `GROUP_MAX_LINES` other lines that each share a token with it, in its
- * view run, joined under `WORD_DIFF_MAX`, of 2 lines or more. One lines of
- * `WORD_DIFF_MAX` characters or more, or with no token, have none.
+ * to `GROUP_MAX_LINES` other lines, in its view run, joined under
+ * `WORD_DIFF_MAX`, of 2 lines or more, whose first and last lines share a
+ * token with it and whose lines between do too or are inside the run
+ * (`insideRun`). One lines of `WORD_DIFF_MAX` characters or more, or with
+ * no token, have none. A walk never feeds a line past its window.
  */
 function windowsOf(side: Side): Map<number, [number, number][]> {
 	const out = new Map<number, [number, number][]>();
@@ -560,19 +783,20 @@ function windowsOf(side: Side): Map<number, [number, number][]> {
 		const run = side.runOne[o];
 		const starts: [number, number][] = [];
 		for (let s = 0; s < m; s++) {
+			if (!side.shares(o, s)) continue;
 			let e = s;
+			// The end after the last line sharing a token: a run's last line.
+			let last = s;
 			let len = -1;
-			while (
-				e < m &&
-				e - s < GROUP_MAX_LINES &&
-				side.runOther[e] === run &&
-				side.shares(o, e)
-			) {
+			while (e < m && e - s < GROUP_MAX_LINES && side.runOther[e] === run) {
+				const shares = side.shares(o, e);
+				if (!shares && !insideRun(side, s, e)) break;
 				len += 1 + (side.otherTexts[e] as string).length;
 				if (len >= WORD_DIFF_MAX) break;
 				e++;
+				if (shares) last = e;
 			}
-			if (e - s >= 2) starts.push([s, e]);
+			if (last - s >= 2) starts.push([s, last]);
 		}
 		if (starts.length > 0) out.set(o, starts);
 	});
@@ -591,8 +815,11 @@ const index = (c: string, i: number) => c.charCodeAt(i) - 0x100;
 
 /**
  * The groups of one line `o` of `side`: per window, every run length from 2
- * that holds part of it line by line and scores, streamed. None that
- * overlaps a scoring walk run past a cap (see alignGroups).
+ * that holds part of it at both ends (and inside the run between, see
+ * alignGroups) and scores, streamed. None that overlaps a scoring walk run
+ * past a cap. Each weighs the most of those of `o` it contains, unless it
+ * goes on past a statement's start (see alignGroups); `ranks` orders them
+ * by coverage, closing, weight.
  */
 function groupsOf(
 	side: Side,
@@ -601,6 +828,7 @@ function groupsOf(
 	walk: Walk,
 	out: GroupAt[],
 	weights: number[],
+	ranks: number[],
 ): void {
 	const one = at(side.ones, o);
 	const run = side.runOne[o];
@@ -616,9 +844,15 @@ function groupsOf(
 	}
 	const found: GroupAt[] = [];
 	const foundWeights: number[] = [];
+	// The share of the one line's tokens the run holds, in order (its words
+	// when it has one), and whether the run closes the brackets it opened.
+	const foundCover: number[] = [];
+	const foundCloses: number[] = [];
+	// Whether the run goes on past the end of a statement it opened.
+	const foundPast: boolean[] = [];
 	// Walks that ran past a cap while scoring: their lines [s, x].
 	const vetoes: [number, number][] = [];
-	for (const [s] of starts) {
+	for (const [s, e] of starts) {
 		walk.stamp++;
 		vAll.fill(0xffffffff);
 		vWords.fill(0xffffffff);
@@ -626,8 +860,16 @@ function groupsOf(
 		let wordLen = 0;
 		let joined = -1;
 		let scores = false;
+		// Run lines that took a token, and lines inside the run that took none.
+		let anchored = 0;
+		let inner = 0;
+		// A bracket the run opened, and whether a line starts after a
+		// statement ended (the brackets the run opened closed, or one it
+		// didn't open, the line before not ending open).
+		let opened = false;
+		let past = false;
 		for (let x = s; ; x++) {
-			if (x >= m || side.runOther[x] !== run || !side.shares(o, x)) break;
+			if (x >= m || side.runOther[x] !== run) break;
 			const line = at(side.others, x);
 			// Takes out of what the lines before it left of the one line.
 			let took = 0;
@@ -642,13 +884,19 @@ function groupsOf(
 					took++;
 				}
 			}
-			if (took === 0) break;
+			if (took === 0 && !insideRun(side, s, x)) break;
 			const lines = x - s + 1;
 			joined += 1 + (side.otherTexts[x] as string).length;
 			if (lines > GROUP_MAX_LINES || joined >= WORD_DIFF_MAX) {
-				if (scores) vetoes.push([s, x]);
+				if (scores && took > 0) vetoes.push([s, x]);
 				break;
 			}
+			// Past its window only lines that take nothing (no run end there).
+			if (x >= e) break;
+			if (took > 0) anchored++;
+			else inner++;
+			if (x > s && startsStatement(side, s, x, opened)) past = true;
+			if (level(side, s, x + 1) > 0) opened = true;
 			feed(vAll, one.allMasks, line.all);
 			allLen += line.all.length;
 			if (hasWords && line.words.length > 0) {
@@ -660,24 +908,87 @@ function groupsOf(
 					? [zeros(vWords, one.words.length), one.words.length + wordLen]
 					: [zeros(vAll, one.all.length), one.all.length + allLen];
 			scores = total > 0 && (2 * l) / total >= PAIR_MIN_SIMILARITY;
-			if (lines >= 2 && scores) {
+			if (lines >= 2 && scores && took > 0 && inner <= anchored) {
 				found.push({ one: side.one, at: o, from: s, to: x + 1 });
 				foundWeights.push((GROUP_WEIGHT * 2 * l) / total);
+				foundCover.push(
+					hasWords
+						? zeros(vWords, one.words.length) / one.words.length
+						: zeros(vAll, one.all.length) / one.all.length,
+				);
+				foundCloses.push(opened && level(side, s, x + 1) <= 0 ? 1 : 0);
+				foundPast.push(past);
 			}
 		}
 	}
 	for (let i = 0; i < one.all.length; i++) walk.counts[index(one.all, i)] = 0;
+	const kept: number[] = [];
 	found.forEach((g, k) => {
-		if (vetoes.some(([s, x]) => g.from <= x && g.to > s)) return;
+		if (!vetoes.some(([s, x]) => g.from <= x && g.to > s)) kept.push(k);
+	});
+	// By coverage, then closing its brackets, then weight (the rank, for
+	// ties in the choice).
+	const keys = (k: number) => [
+		foundCover[k] as number,
+		foundCloses[k] as number,
+		foundWeights[k] as number,
+	];
+	const order = (p: number, q: number) => {
+		const [x, y] = [keys(p), keys(q)];
+		for (let i = 0; i < 3; i++) {
+			const d = (x[i] as number) - (y[i] as number);
+			if (Math.abs(d) >= EPS) return d;
+		}
+		return 0;
+	};
+	const weight = (k: number) => foundWeights[k] as number;
+	kept.sort(order);
+	// Each weighs the most of the candidates it contains (itself, and those
+	// whose lines are among its own: its shorter selves, which cover no
+	// more of the one line): best[s][len], the most weight of a candidate
+	// inside lines [s, s + len).
+	let lo = m;
+	let hi = 0;
+	for (const k of kept) {
+		const g = found[k] as GroupAt;
+		lo = Math.min(lo, g.from);
+		hi = Math.max(hi, g.to);
+	}
+	const L = GROUP_MAX_LINES + 1;
+	const best = new Float64Array(Math.max(0, hi - lo) * L);
+	for (const k of kept) {
+		const g = found[k] as GroupAt;
+		const c = (g.from - lo) * L + (g.to - g.from);
+		best[c] = Math.max(best[c] as number, weight(k));
+	}
+	for (let x = hi - 1; x >= lo; x--) {
+		for (let len = 3; len < L && x + len <= hi; len++) {
+			const c = (x - lo) * L + len;
+			let b = Math.max(best[c] as number, best[c - 1] as number);
+			if (x + 1 < hi) b = Math.max(b, best[c + L - 1] as number);
+			best[c] = b;
+		}
+	}
+	let rank = 0;
+	kept.forEach((k, i) => {
+		const prev = kept[i - 1];
+		if (prev === undefined || order(k, prev) !== 0) rank++;
+		const g = found[k] as GroupAt;
 		out.push(g);
-		weights.push(foundWeights[k] as number);
+		// Past a statement's end, a run keeps its own weight.
+		weights.push(
+			foundPast[k]
+				? weight(k)
+				: (best[(g.from - lo) * L + (g.to - g.from)] as number),
+		);
+		ranks.push(rank);
 	});
 }
 
 /**
  * alignGroups' choice over today's pairs and the candidate groups: the
  * non-crossing set, each line once, of the most weight; ties to the pairs'
- * weight, then to the group lines.
+ * weight, then to the groups' ranks, then to the group lines.
  */
 function choose(
 	d: Scored[],
@@ -685,6 +996,7 @@ function choose(
 	pairs: readonly (readonly [number, number])[],
 	candidates: readonly GroupAt[],
 	weights: readonly number[],
+	ranks: readonly number[],
 ): { pairs: [number, number][]; groups: GroupAt[] } {
 	const n = d.length;
 	const m = a.length;
@@ -723,10 +1035,23 @@ function choose(
 		if (crosses) return;
 		groupsLeft++;
 		const weight = weights[k] as number;
+		const rank = ranks[k] as number;
 		if (g.one === "del")
-			put(g.at, g.from, { endDel: g.at + 1, endAdd: g.to, weight, group: g });
+			put(g.at, g.from, {
+				endDel: g.at + 1,
+				endAdd: g.to,
+				weight,
+				rank,
+				group: g,
+			});
 		else
-			put(g.from, g.at, { endDel: g.to, endAdd: g.at + 1, weight, group: g });
+			put(g.from, g.at, {
+				endDel: g.to,
+				endAdd: g.at + 1,
+				weight,
+				rank,
+				group: g,
+			});
 	});
 	if (groupsLeft === 0) {
 		return {
@@ -739,6 +1064,7 @@ function choose(
 			endDel: i + 1,
 			endAdd: j + 1,
 			weight: score(at(d, i), at(a, j)),
+			rank: 0,
 			pair: [i, j],
 		});
 	}
@@ -747,14 +1073,17 @@ function choose(
 	const w = m + 1;
 	const total = new Float64Array((n + 1) * w);
 	const pairW = new Float64Array((n + 1) * w);
+	const rankSum = new Int32Array((n + 1) * w);
 	const glines = new Int32Array((n + 1) * w);
 	const choice: (Item | 0 | 1 | undefined)[] = new Array((n + 1) * w);
-	const better = (t: number, p: number, g: number, c: number) =>
+	const better = (t: number, p: number, r: number, g: number, c: number) =>
 		Math.abs(t - (total[c] as number)) >= EPS
 			? t > (total[c] as number)
 			: Math.abs(p - (pairW[c] as number)) >= EPS
 				? p > (pairW[c] as number)
-				: g > (glines[c] as number);
+				: r !== (rankSum[c] as number)
+					? r > (rankSum[c] as number)
+					: g > (glines[c] as number);
 	for (let i = n; i >= 0; i--) {
 		for (let j = m; j >= 0; j--) {
 			const c = i * w + j;
@@ -763,6 +1092,7 @@ function choose(
 			let from = (i + 1) * w + j;
 			total[c] = total[from] as number;
 			pairW[c] = pairW[from] as number;
+			rankSum[c] = rankSum[from] as number;
 			glines[c] = glines[from] as number;
 			choice[c] = 0;
 			from = i * w + j + 1;
@@ -770,12 +1100,14 @@ function choose(
 				better(
 					total[from] as number,
 					pairW[from] as number,
+					rankSum[from] as number,
 					glines[from] as number,
 					c,
 				)
 			) {
 				total[c] = total[from] as number;
 				pairW[c] = pairW[from] as number;
+				rankSum[c] = rankSum[from] as number;
 				glines[c] = glines[from] as number;
 				choice[c] = 1;
 			}
@@ -783,12 +1115,14 @@ function choose(
 				const r = item.endDel * w + item.endAdd;
 				const t = (total[r] as number) + item.weight;
 				const p = (pairW[r] as number) + (item.pair ? item.weight : 0);
+				const k = (rankSum[r] as number) + item.rank;
 				const g =
 					(glines[r] as number) +
 					(item.group ? item.group.to - item.group.from + 1 : 0);
-				if (better(t, p, g, c)) {
+				if (better(t, p, k, g, c)) {
 					total[c] = t;
 					pairW[c] = p;
+					rankSum[c] = k;
 					glines[c] = g;
 					choice[c] = item;
 				}

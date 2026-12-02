@@ -34,6 +34,7 @@ import {
 } from "./agent/ReviewConversationDrawer";
 import { AgentSetupHost } from "./agent/setup/AgentSetup";
 import { SendViewHost } from "./agent/threadAgent";
+import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
 import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
@@ -420,6 +421,11 @@ export function App() {
 			search: { head: oid },
 		});
 	const pr = session.data?.pr;
+	// Pass to… writes as the reviewer: only where the overview says writes
+	// are on (never as of a cutoff or viewing as someone else). Read here
+	// too, so any tab knows (shared with the pages that read it).
+	const overviewWrites = useQuery({ ...overviewQuery, enabled: Boolean(pr) })
+		.data?.writes;
 	const prUrl = safeHref(pr?.url);
 	// The tab names the PR, so several reviews open side by side tell apart.
 	useEffect(() => {
@@ -573,6 +579,17 @@ export function App() {
 										{pr.owner}/{pr.repo}
 									</span>
 									{session.data?.asOf && <AsOf iso={session.data.asOf} />}
+									{/* Who holds the turn, and Pass to… (CAR-47). */}
+									<span className="ml-auto flex">
+										<ReviewHolders
+											owner={pr.owner}
+											repo={pr.repo}
+											number={pr.number}
+											viewer={session.data?.viewer ?? ""}
+											asOf={Boolean(session.data?.asOf)}
+											writes={overviewWrites}
+										/>
+									</span>
 								</div>
 							)}
 						</div>

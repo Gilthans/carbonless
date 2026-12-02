@@ -41,6 +41,7 @@ const OFFER: UpdateInfo = {
 	commit: "c".repeat(40),
 	boot: "boot-1",
 	channel: "latest",
+	channelOlder: null,
 	install: "npm",
 	byHand: false,
 	byHandReason: null,

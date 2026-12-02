@@ -100,6 +100,22 @@ A candidate is a group when all of these hold:
   (`'beta'` → `'beta',` + `'gamma'`: the joined text scores 0.67) out,
   and also a `}` added after a changed line. *My call*; the exact test is
   the builder's, decided with the rows (before marks).
+
+  *CAR-354:* only the run's **first and last lines** must hold part of
+  it. A line between them may hold none (a new argument or parameter in
+  a split, a dropped clause in a join) when it is inside the run: a
+  bracket the run's lines before it opened is still open, or the line
+  before it ends open (an operator, a comma, an opening bracket, a `\`;
+  not `.` or `?`, which end comment sentences), and it closes no bracket
+  the run didn't open (each kind counted apart: a `}` doesn't close a
+  `(`; on raw text, so brackets in strings and comments count, a miscount
+  that only moves where a group ends). At most as many such
+  lines as lines holding part. So `def wait(self, a: A) -> None:` split
+  one parameter a line plus a new `poll: float = P,` is one group to
+  `) -> None:`, while an unrelated statement between two lines that share
+  words with the one line (nothing left open before it) is never pulled
+  in. Such a line's marks cover all of it (the group's marks diff it
+  against the one line like any other run line).
 - **Small enough:** at most `GROUP_MAX_LINES` lines in the run (*my
   call:* 20), the joined text under `WORD_DIFF_MAX` (1,024 characters,
   as for a pair).
@@ -107,7 +123,9 @@ A candidate is a group when all of these hold:
   *Decided while building:* a line whose run would pass a cap (a 21st
   line, or joined text of 1,024 characters or more) gets no group,
   provided the walk had scored; the veto covers only candidates that
-  overlap that walk.
+  overlap that walk. *CAR-354:* the walk stops at its window's last line
+  sharing a token, so the veto sees a run that goes on past the cap only
+  through lines that share one.
 
 ### Choosing groups and pairs
 
@@ -121,6 +139,34 @@ layout.
 *Decided while building:* a pair weighs its similarity, a group its
 similarity x 0.9 (`GROUP_WEIGHT`). Weighing a group by `g x run.length`
 turned step 2's case 6 into a join.
+
+*CAR-354:* a candidate weighs the most weight of the candidates of its
+one line that it contains: itself and those whose lines are all among
+its own (its shorter selves, which never cover more of the one line). So
+a split's closing line after a new argument (which drags the similarity
+down) ties the shorter run that stopped before it, and the tie goes to
+the higher rank: coverage (the share of the one line's words, or of its
+tokens when it has no word, that the run holds in order), then closing
+the brackets it opened, then weight. A join's run so starts at the
+statement's first line rather than mid-expression. Against today's
+pairs, and against a run at another start, a candidate weighs no more
+than its best shorter self: a pair that beat the short group still beats
+the long one, a pair on a line only the long one holds is kept by the
+choice (it adds its own weight), and a later statement holding more of
+the one line's words wins only on its own weight. A run that goes on
+past the start of a new statement keeps its own weight, so the next
+statement isn't pulled in by a shared word. A new statement starts at a
+line when the line before doesn't end open and either the brackets the
+run opened are closed (or it closed one it didn't open), or no bracket
+of the run is open and the line is indented no deeper than the run's
+first line (a Python body after `if x:`), unless the line starts going
+on (a `{` on its own line, a `.method()` chain, an operator: not `(`,
+`[` or a closer) or both are comments with the same leader (`//`, `#`,
+`;`, `%`: a wrapped comment goes on). Ties: today's pairs, then
+the higher ranks, then the longer groups. Measured on the public corpus (17
+groups: 3 grew, 2 to their expression's end, 1 to its statement's start)
+and a private one (280 groups: 69 changed, 5 new, none lost; by hand 68
+better, 6 neutral, none worse).
 
 *My call:* equal stretches keep step 1's i-th-with-i-th pairs; groups are
 only looked for in unequal ones. A split alone always makes a stretch
@@ -282,6 +328,11 @@ group scoring has the same guard on its own estimate. Hint: for a fixed
 one line and run start, the bit-parallel LCS can stream the run's lines
 over the one line's masks, so every run length costs about one LCS over
 the longest run.
+
+*CAR-354:* a start's window runs on past lines sharing no token while
+they are inside the run (above) and ends at its last line sharing one;
+the estimate counts every line of it, and a walk never feeds a line past
+its window, so the estimate still bounds the work.
 
 *Decided while building:* the agent's `diff` read
 (`src/server/agent/reads.ts`) still reports pairs only.

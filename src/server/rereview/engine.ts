@@ -159,6 +159,14 @@ export interface Traced {
 		 */
 		earlierMoved?: Record<string, number[]>;
 		/**
+		 * By the virtual rebase's path, for each file the target's diff
+		 * doesn't list (a gone file) at the same path on the since patch
+		 * set's head: its lines no interdiff cluster removes, as runs
+		 * `[old line, its line on that head, count]`: where a thread made
+		 * on that head on a line it left alone shows (CAR-256).
+		 */
+		earlierKept?: Record<string, [number, number, number][]>;
+		/**
 		 * By the virtual rebase's path, for each file of the since patch set
 		 * whose head file pairs with it: interdiff removed lines `baseLine`
 		 * has no place for because the base move brought or changed them
@@ -432,6 +440,7 @@ export async function traceRereview(
 	const githubLeft: Record<string, Record<number, number>> = {};
 	const earlierRight: Record<string, Record<number, number>> = {};
 	const earlierMoved: Record<string, number[]> = {};
+	const earlierKept: Record<string, [number, number, number][]> = {};
 	for (const f of interdiff.files) {
 		if (f.conflict) continue;
 		const primePath = f.oldPath ?? f.path;
@@ -493,10 +502,30 @@ export async function traceRereview(
 		githubLeft[primePath] = lines;
 		earlierRight[primePath] = earlier;
 		if (moved.length > 0) earlierMoved[primePath] = moved;
+		// A gone file (CAR-256): its kept lines on that head, as runs.
+		if (!headFile && samePath && toHead) {
+			const removed = new Set<number>();
+			for (const ic of f.clusters) {
+				if (ic.kind !== "lines") continue;
+				for (let i = 0; i < ic.oldCount; i++) removed.add(ic.oldStart + i);
+			}
+			const runs: [number, number, number][] = [];
+			for (let n = 1; n <= f.oldLines.length; n++) {
+				if (removed.has(n)) continue;
+				const h1 = toHead.newToOld(n);
+				if (h1 === null) continue;
+				const last = runs[runs.length - 1];
+				if (last && last[0] + last[2] === n && last[1] + last[2] === h1) {
+					last[2]++;
+				} else runs.push([n, h1, 1]);
+			}
+			if (runs.length > 0) earlierKept[primePath] = runs;
+		}
 	}
 	lineKeys.githubLeft = githubLeft;
 	lineKeys.earlierRight = earlierRight;
 	lineKeys.earlierMoved = earlierMoved;
+	lineKeys.earlierKept = earlierKept;
 	for (const file of ps.snapshot.files) {
 		const toPrime = primeByOld.get(file.path);
 		const primePath = toPrime?.path ?? file.path;
@@ -1282,9 +1311,10 @@ function orphanLines(
 /**
  * Hunks of nothing but orphans (a file the interdiff doesn't touch): a
  * hunk per run of them, no context (the gaps load it). The old side is
- * the new head's: an orphan has no line there of its own (an added one's
- * line is its new one, unchanged since), so a hunk's old span is empty,
- * at its place.
+ * the new head's: an added orphan's old line is its new one, unchanged
+ * since (CAR-332: the old side keeps it, keptOnBothSides), so a hunk's
+ * old span is its added orphans' new lines; a removed one has no line
+ * there (empty, at its place).
  */
 function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
 	const hunks: DisplayHunk[] = [];
@@ -1304,8 +1334,13 @@ function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
 		}
 		hunk.lines.push(line);
 		if (line.kind === "add") {
-			if (hunk.newCount === 0) hunk.newStart = line.newNo as number;
+			if (hunk.newCount === 0) {
+				hunk.newStart = line.newNo as number;
+				hunk.oldStart = line.newNo as number;
+			}
+			line.oldNo = line.newNo as number;
 			hunk.newCount++;
+			hunk.oldCount++;
 			end = line.newNo as number;
 		} else end = place;
 	}
@@ -1322,10 +1357,10 @@ function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
  * back to none: fail closed).
  *
  * The hunks' spans stay as they are: an added orphan's new line is the
- * row it stands for, and its old line (the interdiff's context) is still
- * in the old span, only not shown; a removed orphan is no line of the
- * since view's old side (it has a base number, no old one), so it
- * counts in neither.
+ * row it stands for, and it keeps that row's old line (the interdiff's
+ * context, CAR-332: shown on the old side as the unchanged line it is);
+ * a removed orphan is no line of the since view's old side (it has a
+ * base number, no old one), so it counts in neither.
  */
 export function placeOrphans(
 	hunks: DisplayHunk[],
@@ -1349,6 +1384,10 @@ export function placeOrphans(
 			}
 			if (row.noNewline) line.noNewline = true;
 			else delete line.noNewline;
+			// The old side keeps the row's line (CAR-332): the since view's
+			// old side is the compared patch set's file, line for line, and
+			// the row aligns as the unchanged line it is (keptOnBothSides).
+			if (row.oldNo !== undefined) line.oldNo = row.oldNo;
 			(hunks[at.hunk] as DisplayHunk).lines[at.index] = line;
 			continue;
 		}
@@ -1614,8 +1653,16 @@ function sinceFileHunks(
 			? []
 			: (traced.lineKeys.earlierMoved?.[file.oldPath ?? file.path] ?? []),
 	);
+	const kept = file.conflict
+		? undefined
+		: traced.lineKeys.earlierKept?.[file.oldPath ?? file.path];
 	for (const hunk of shown) {
 		for (const line of hunk.lines) {
+			if (kept && line.kind === "context" && line.oldNo !== undefined) {
+				const n = line.oldNo;
+				const run = kept.find(([at, , count]) => at <= n && n < at + count);
+				if (run) line.psKept = run[1] + (n - run[0]);
+			}
 			if (line.kind !== "del" || line.oldNo === undefined) continue;
 			if (file.conflict) line.baseNo = line.oldNo;
 			else if (left) {
