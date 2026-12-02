@@ -147,6 +147,23 @@ describe("parseOpenInput", () => {
 		expect(parseOpenInput("  con ")).toEqual({ kind: "text", text: "con" });
 	});
 
+	it("a repo of only dots is no repo: . and .. never make a PR or a scope", () => {
+		for (const q of [
+			"acme/..#3",
+			"acme/.#3",
+			"github.com/acme/../pull/3",
+			"acme/.. 3",
+			"acme/.. words",
+		]) {
+			expect(parseOpenInput(q), q).toMatchObject({ kind: "text" });
+		}
+		expect(parseOpenInput("acme/.github#3")).toMatchObject({
+			kind: "pr",
+			repo: ".github",
+		});
+		expect(parseOpenInput("acme/a..b#3")).toMatchObject({ repo: "a..b" });
+	});
+
 	it("a bare number, with or without #, is a number; 0 or 10 digits stay text", () => {
 		for (const q of ["123", "#123", "  123 ", " #123"]) {
 			expect(parseOpenInput(q), q).toEqual({
@@ -284,6 +301,18 @@ describe("OpenBox", () => {
 		}
 		expect(fireEvent.click(option)).toBe(false);
 		expect(goTo).toHaveBeenLastCalledWith("/pr/acme/api/4812");
+	});
+
+	it("a PR result's href encodes its owner and repo", async () => {
+		setup(() => ({
+			...emptySearch,
+			prs: [pr("acme/a?b#c", 1, "Odd name")],
+		}));
+		await userEvent.type(box(), "odd");
+		const option = within(
+			await screen.findByRole("group", { name: "Pull requests" }),
+		).getByRole("option");
+		expect(option).toHaveAttribute("href", "/pr/acme/a%3Fb%23c/1");
 	});
 
 	it("the Open result of a typed owner/repo#n is a link too", async () => {
