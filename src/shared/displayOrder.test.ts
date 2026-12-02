@@ -141,7 +141,7 @@ describe("orderedRows", () => {
 		const at = o.piece.findIndex((p, i) => i > 0 && p !== o.piece[i - 1]);
 		expect(o.run[at]).toBe(0);
 		expect(defaultCut(o, at)).toBe(true);
-		const next = o.run.findIndex((r) => r === 1);
+		const next = o.run.indexOf(1);
 		expect(gapBefore(o, next)).toBe(true);
 		expect(defaultCut(o, next)).toBe(false);
 	});
