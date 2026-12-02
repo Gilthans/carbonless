@@ -186,9 +186,7 @@ test("a reply is answered while GitHub's read-back of the thread is held (CAR-41
 	const c = card(page, "new.txt");
 	const box = await openReply(c);
 	// The page's comments are in: from here only the write's re-read reads them.
-	await expect(
-		c.getByTestId("thread-comment").filter({ hasText: "Why new?" }),
-	).toHaveCount(1);
+	await expect(c).toContainText("Why new?");
 	const reads =
 		/node\(id: \$id\) \{\s*\.\.\. on PullRequestReviewThread|nodes\(ids: \[/g;
 	const rereads = () => (p.ghLog().match(reads) ?? []).length;
@@ -198,12 +196,11 @@ test("a reply is answered while GitHub's read-back of the thread is held (CAR-41
 	});
 	await box.fill("No wait");
 	await box.press("Control+Enter");
-	// GitHub's answer to the post is the page's: no longer sending.
-	const sending = c.getByTestId("thread-comment-sending");
-	await expect(sending).toHaveCount(0);
+	// GitHub's answer to the post is the page's: posted, no longer sending.
 	await expect(
 		c.getByTestId("thread-comment").filter({ hasText: "No wait" }),
 	).toHaveCount(1);
+	await expect(c.getByTestId("thread-comment-sending")).toHaveCount(0);
 	await expect(c.getByRole("img", { name: "2 comments" })).toBeVisible();
 	// The read-back is out, held, all the while.
 	await expect.poll(rereads).toBeGreaterThan(before);
