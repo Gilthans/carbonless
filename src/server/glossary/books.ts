@@ -4,7 +4,7 @@ import { monotonicFactory } from "ulid";
 import type { AgentIdentity } from "../../shared/agent.js";
 import { BOOK_LIMITS } from "../../shared/glossary.js";
 import { stampAfter } from "../agent/store.js";
-import { runGit } from "../git.js";
+import { GitError, runGit } from "../git.js";
 import {
 	type BookEvent,
 	type CrbEvent,
@@ -31,6 +31,17 @@ import {
  */
 
 export const bookRef = (id: string): string => `refs/crb/books/${id}`;
+
+/**
+ * The books repo can't be read (the app answers 503 `books-unavailable`).
+ * Its message never carries git's, which names local paths: that stays
+ * in `cause`, for the server's log.
+ */
+export class BooksUnavailableError extends Error {
+	constructor(cause?: unknown) {
+		super("Your glossary books can't be read right now", { cause });
+	}
+}
 
 /** A book id that names no live book (the app answers 400 `no-book`). */
 export class UnknownBookError extends Error {
@@ -66,10 +77,10 @@ export interface BooksRead {
 export const bookKey = (name: string): string =>
 	name.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
-/** Why `name` (already cleaned) can't be a book's name, or null. */
 /** Names the pseudo-book This review answers to (MCP resolves them to it). */
 const RESERVED = new Set(["review", "this review"]);
 
+/** Why `name` (already cleaned) can't be a book's name, or null. */
 function bookNameProblem(name: string): string | null {
 	if (RESERVED.has(bookKey(name)))
 		return `"${name}" is This review's name; pick another`;
@@ -153,14 +164,25 @@ export class BookStore {
 	 * A write to the repo landed (a book's or an entry's): every
 	 * `maintainEvery` of them, pack the loose objects once they pass
 	 * `looseLimit` (each write leaves a few: a commit, its message). No
-	 * clone's maintenance reaches this repo. Failures are ignored: the
-	 * write itself has landed, and the next check tries again.
+	 * clone's maintenance reaches this repo. It runs in the background,
+	 * never in the write's request (`upkeep()` waits for it). Failures are
+	 * ignored: the write itself has landed, and the next check tries again.
 	 */
-	async written(): Promise<void> {
+	written(): void {
 		if (++this.#writesSinceCheck < this.#maintainEvery) return;
 		this.#writesSinceCheck = 0;
-		const refs = this.#refs;
-		if (!refs) return;
+		if (!this.#refs) return;
+		this.#upkeep = this.#upkeep.then(() => this.#pack()).catch(() => {});
+	}
+
+	#upkeep: Promise<void> = Promise.resolve();
+
+	/** The background upkeep `written` started, settled (tests, shutdown). */
+	upkeep(): Promise<void> {
+		return this.#upkeep;
+	}
+
+	async #pack(): Promise<void> {
 		const out = await runGit(this.#dir, ["count-objects", "-v"], {
 			allowFailure: true,
 		});
@@ -184,7 +206,7 @@ export class BookStore {
 				})
 			).trim();
 			if (bare !== "true") return null;
-			this.#refs = new RefStore(this.#dir);
+			this.#refs = new BooksRefStore(this.#dir);
 			return this.#refs;
 		}
 		this.#ready ??= (async () => {
@@ -200,9 +222,11 @@ export class BookStore {
 					"--quiet",
 					"--bare",
 					this.#dir,
-				]);
+				]).catch((error: unknown) => {
+					throw unavailable(error);
+				});
 			}
-			this.#refs = new RefStore(this.#dir);
+			this.#refs = new BooksRefStore(this.#dir);
 			return this.#refs;
 		})();
 		try {
@@ -438,7 +462,7 @@ export class BookStore {
 					: newEvent(b.type, slug, { ...agent }, by.kind, stampAfter(events));
 			return { summary: `crb: ${b.type}`, events: [event] };
 		});
-		await this.written();
+		this.written();
 	}
 
 	/** Book-level writes one at a time in this process: names and the count hold. */
@@ -446,6 +470,49 @@ export class BookStore {
 		const next = this.#writes.then(run);
 		this.#writes = next.catch(() => {});
 		return next;
+	}
+}
+
+/** A git failure on the books repo as BooksUnavailableError (no path reaches the page). */
+const unavailable = (error: unknown): unknown =>
+	error instanceof GitError ? new BooksUnavailableError(error) : error;
+
+/**
+ * The books repo's RefStore: its git failures (which name local paths)
+ * become BooksUnavailableError, for every reader and writer of a book.
+ */
+class BooksRefStore extends RefStore {
+	override async readEventsAt(
+		ref: string,
+	): Promise<{ tip: string | null; events: CrbEvent[] }> {
+		try {
+			return await super.readEventsAt(ref);
+		} catch (error) {
+			throw unavailable(error);
+		}
+	}
+
+	override async tips(
+		patterns: readonly string[],
+		options: { strict?: boolean } = {},
+	): Promise<Map<string, string>> {
+		try {
+			return await super.tips(patterns, options);
+		} catch (error) {
+			throw unavailable(error);
+		}
+	}
+
+	override async appendBuilt(
+		ref: string,
+		author: string,
+		build: (existing: CrbEvent[]) => { summary: string; events: CrbEvent[] },
+	): Promise<string> {
+		try {
+			return await super.appendBuilt(ref, author, build);
+		} catch (error) {
+			throw unavailable(error);
+		}
 	}
 }
 

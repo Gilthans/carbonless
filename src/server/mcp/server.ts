@@ -28,7 +28,11 @@ import {
 	TooManyOpenedError,
 } from "../agent/host.js";
 import { UnknownAgentThreadError } from "../agent/store.js";
-import { bookKey, UnknownBookError } from "../glossary/books.js";
+import {
+	BooksUnavailableError,
+	bookKey,
+	UnknownBookError,
+} from "../glossary/books.js";
 import {
 	REVIEW_BOOK,
 	type ReviewGlossary,
@@ -115,7 +119,8 @@ class ToolError extends Error {
 			| "no-glossary"
 			| "glossary-limit"
 			| "unknown-entry"
-			| "no-book",
+			| "no-book"
+			| "books-unavailable",
 		message: string,
 	) {
 		super(message);
@@ -186,6 +191,9 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		}
 		if (error instanceof UnknownBookError) {
 			return fail("no-book", error.message);
+		}
+		if (error instanceof BooksUnavailableError) {
+			return fail("books-unavailable", error.message);
 		}
 		if (error instanceof UnknownReviewError) {
 			return fail("unknown-review", error.message);

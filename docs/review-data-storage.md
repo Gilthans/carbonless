@@ -1059,8 +1059,8 @@ $XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the
     So filing writes the book first, then the delete out of This review;
     × on its last book writes This review first, then the delete out of
     the book. A failure in between shows the entry twice (the same id,
-    merged), never zero times. File and unfile leave a deleted book's
-    copy, so the book's Undo brings the entry back with it. A copy keeps
+    merged), never zero times. File, unfile and delete leave a deleted
+    book's copy, so the book's Undo brings the entry back with it. A copy keeps
     the entry's author (an agent's stays `ai`, with its agent). A review's
     own ref is written only for its own entries and its book list. A book
     whose read failed is not in the index: an edit then misses it, and
@@ -1074,7 +1074,9 @@ $XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the
     live book that holds it, which needs the index. The cost stays in the
     user's books repo, never a clone's everyday git. A books repo that
     can't be read leaves the review's own entries and shows each used
-    book as failed; writes that need the books refuse. Per ref
+    book as failed. Edits and deletes of This review's own entries still
+    work; other writes refuse with 503 `books-unavailable` (a short
+    message: git's, which names local paths, stays in the server). Per ref
     the fold is the glossary's; across refs an entry's content is the one
     whose latest kept event is newest by (ts, id), so a partial fan-out
     heals wherever both refs are read. An entry is in a book while that
@@ -1099,7 +1101,8 @@ $XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the
   that book can be stale until the next change that does.
 - **Upkeep:** no clone's maintenance reaches the books repo. Every 50
   writes the server counts its loose objects and, past 1,000, packs them
-  (`git repack -d`, `git prune-packed`).
+  (`git repack -d`, `git prune-packed`), in the background after the
+  write, never inside its request.
 - **Size**, measured 2026-12-02 (a scratch script driving `ReviewGlossary`
   and `BookStore` on bare repos; this machine, loaded): one book with 30
   entries, a 300-character definition and two synonyms each (10 by the

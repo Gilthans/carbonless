@@ -445,6 +445,45 @@ describe("glossary routes", () => {
 			}
 		});
 
+		it("a broken books repo is 503 books-unavailable, naming no path; This review still edits (R2)", async () => {
+			const kafka = await newBook(fresh("Kafka"), id);
+			const own: GlossaryEntry = (
+				await define({ clientId: "r2a", term: "Own" })
+			).json();
+			const glossary = (await registry.get(id))?.glossary;
+			if (!glossary) throw new Error("no glossary");
+			const spy = vi
+				.spyOn(glossary.bookStore, "read")
+				.mockRejectedValue(
+					new Error("fatal: cannot change to '/home/someone/books.git'"),
+				);
+			try {
+				const res = await define({
+					books: [kafka.id],
+					clientId: "r2b",
+					term: "Lag",
+				});
+				expect(res.statusCode).toBe(503);
+				expect(res.json()).toEqual({
+					error: "Your glossary books can't be read right now",
+					code: "books-unavailable",
+				});
+				expect(res.body).not.toContain("/home/");
+				const edited = await define({
+					id: own.id,
+					term: "Own",
+					definition: "Edited.",
+					clientId: "r2c",
+				});
+				expect(edited.statusCode, edited.body).toBe(200);
+				const read = await ok("GET", "/glossary");
+				expect(read.books).toMatchObject([{ id: kafka.id, state: "error" }]);
+				expect(JSON.stringify(read)).not.toContain("/home/");
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
 		it("an edit from another review reaches this one's revision", async () => {
 			const kafka = await newBook(fresh("Kafka"), id);
 			const entry: GlossaryEntry = (await define({ books: [kafka.id] })).json();
