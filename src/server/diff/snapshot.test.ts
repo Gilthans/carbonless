@@ -1143,6 +1143,9 @@ describe("Markdown files are cut at their blocks (CAR-167)", () => {
 		expect(big.newSize).toBeGreaterThan(MARKDOWN_CUT_MAX_BYTES);
 		expect(shape(snap, "big.md")).toEqual(["-6,2+6,2"]);
 		expect(big).not.toHaveProperty("markdownBlocks");
+		// It says why (CAR-365); a small .md and a non-Markdown file say nothing.
+		expect(big.markdownSkipped).toBe("size");
+		expect(fileOf(snap, "list.md")).not.toHaveProperty("markdownSkipped");
 	});
 
 	it("keeps every key of a .md unchanged elsewhere, across snapshots", () => {

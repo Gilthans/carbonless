@@ -961,13 +961,20 @@ export async function buildApp(
 						return reply.status(413).send({ error: "Too large to show" });
 					}
 					let type = imageTypeOf(blob.path);
-					let bytes: Buffer | null = null;
+					// Opened only when its first bytes are needed (the sniff here, the
+					// send below): the bytes stream from git, never held whole
+					// (CAR-189). A read that fails before its first byte rejects here,
+					// so it answers with a status; one that fails after destroys the
+					// response (Session.blobStream).
+					let opened: Awaited<ReturnType<typeof session.blobStream>> | null =
+						null;
 					// Only on an explicit pick of Image, and raster types only.
 					if (type === null && sniff === "1") {
-						bytes = await session.blobBytes(blob.oid);
-						type = sniffRaster(bytes.subarray(0, 16));
+						opened = await session.blobStream(blob.oid, blob.size, 16);
+						type = sniffRaster(opened.head.subarray(0, 16));
 					}
 					if (type === null) {
+						opened?.stream.destroy();
 						return reply.status(415).send({ error: "Not an image" });
 					}
 					const etag = `"${blob.oid}"`;
@@ -981,16 +988,22 @@ export async function buildApp(
 							: {}),
 					};
 					if (etagMatches(request.headers["if-none-match"], etag)) {
+						opened?.stream.destroy();
 						return reply.status(304).headers(found).send();
 					}
 					// HEAD (the web's stale probe on an <img> error) reads no bytes.
-					if (request.method === "HEAD" && bytes === null) {
+					if (request.method === "HEAD") {
+						opened?.stream.destroy();
 						return reply
 							.headers({ ...found, "content-length": blob.size })
 							.send();
 					}
-					bytes ??= await session.blobBytes(blob.oid);
-					return reply.headers(found).send(bytes);
+					opened ??= await session.blobStream(blob.oid, blob.size);
+					// Headers commit with the first byte in hand; the length is the
+					// stat's, so a cut-off body is visible to the client.
+					return reply
+						.headers({ ...found, "content-length": blob.size })
+						.send(opened.stream);
 				},
 			});
 			review.get<{
