@@ -843,4 +843,9 @@ earlier events" (the Load more button's style) sits above the rail.
   (a half down), and a nonzero share is at least one flag; one flag stays
   to do while anything is left. Flag count follows the width (flags narrow
   in a cramped meter). The loading skeleton keeps the meter's 20px slot.
-  Per-file and tree meters stay plain bars.
+  After the reviewer's own mark, newly filled flags fill left to right
+  (50 ms apart, all started within 600 ms, each dropping from the string
+  in 140 ms); never on load, a poll or others' marks, nor with reduced
+  motion; unmarking is instant. A file header's meter uses the same flags,
+  smaller (at most 8, a diamond cut, no holes); the tree's 40px meter
+  stays a plain bar.
