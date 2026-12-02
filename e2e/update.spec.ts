@@ -1230,9 +1230,17 @@ it("What's new while the registry holds the notes: skeleton and spinner in place
 	// The range stays whole: the flourishes give way first.
 	const range = m.getByTestId("whats-new-range");
 	await expect(range).toBeVisible();
-	expect(await range.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
-		true,
-	);
+	// Its text's own width (scrollWidth rounds a cut of under a pixel away).
+	expect(
+		await range.evaluate((el) => {
+			const text = document.createRange();
+			text.selectNodeContents(el);
+			return (
+				text.getBoundingClientRect().width <=
+				el.getBoundingClientRect().width + 0.01
+			);
+		}),
+	).toBe(true);
 	await expect(
 		page.locator('[role="tooltip"]:not([hidden])', { hasText: "Close" }),
 	).toHaveCount(0);

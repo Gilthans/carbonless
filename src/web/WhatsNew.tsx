@@ -637,14 +637,16 @@ export function WhatsNewModal(props: {
 							el?.setAttribute("autofocus", "");
 						}}
 						tabIndex={-1}
-						className="min-w-0 shrink-[100] text-xl font-bold text-ink outline-none"
+						className="min-w-0 text-xl font-bold text-ink outline-none"
 					>
 						<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
 					</h2>
 					{info && version && (
 						<span
 							data-testid="whats-new-range"
-							className="min-w-0 truncate font-mono text-[13px] text-muted"
+							// Whole: the title's flourishes give way instead (it fits
+							// beside the title from 360px up).
+							className="min-w-0 shrink-0 truncate font-mono text-[13px] text-muted"
 						>
 							<span className="max-[400px]:hidden">
 								{range(info.current, version)}{" "}
