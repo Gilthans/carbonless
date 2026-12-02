@@ -114,6 +114,7 @@ import {
 import { RereviewCache } from "./rereview/cache.js";
 import {
 	answerRereview,
+	carryingEarlier,
 	type EarlierPatchset,
 	interdiffBlobName,
 	interdiffFileContext,
@@ -2046,14 +2047,15 @@ export class Session {
 	}
 
 	/** The engine's state-free result for `since` → `target`: cached, or computed once. */
-	#traced(since: PatchsetRecord, target: Snapshot): Promise<Traced> {
+	async #traced(since: PatchsetRecord, target: Snapshot): Promise<Traced> {
+		const progress = await this.#progress("all");
+		const earlier = await this.#earlierOf(since, progress);
+		// Keyed by the earlier patch sets the trace walks: those with a
+		// human state (CAR-418); one gaining one is another key.
 		const key = rereviewKey(
 			since.revision,
 			target.revision,
-			this.#patchsets
-				.filter((p) => p.number < since.number)
-				.sort((a, b) => b.number - a.number)
-				.map((p) => p.revision),
+			carryingEarlier(earlier).map((p) => `${p.number}@${p.revision}`),
 		);
 		let pending = this.#tracing.get(key);
 		if (!pending) {
@@ -2061,12 +2063,11 @@ export class Session {
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
-				const progress = await this.#progress("all");
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
 						await this.#sinceOf(since, progress),
-						await this.#earlierOf(since, progress),
+						earlier,
 						this.#targetOf(target),
 						this.#stop.signal,
 					),
@@ -2096,10 +2097,17 @@ export class Session {
 				.map((record) => this.#snapshotOf(record)),
 		);
 		const progress = await this.#progress("all");
+		const earlier = await this.#earlierOf(since, progress);
+		// A patch set with a human state the trace didn't walk (marks of a
+		// later moment than the trace's): traced again, so no carry is lost.
+		const walked = new Set(traced.earlier);
+		const current = carryingEarlier(earlier).every((p) => walked.has(p.number))
+			? traced
+			: await this.#traced(since, target);
 		return answerRereview(
-			traced,
+			current,
 			await this.#sinceOf(since, progress),
-			await this.#earlierOf(since, progress),
+			earlier,
 			this.#targetOf(target),
 		);
 	}
