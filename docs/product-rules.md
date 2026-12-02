@@ -152,6 +152,20 @@ answer. A clone shorter than a poll goes unsaid. The review page
 (`/r/<id>`) never waits on a clone: a review lives in its repo's clone, so
 a reopen finds one there.
 
+A hidden tab barely polls (CAR-421). Review tabs left open in the
+background were most of crb's requests (the agent's join poll every 15 s,
+overnight too). The owner, 2026-12-02: "instead of pause, let's reduce
+frequency". While a tab is hidden, its polls (`refetchInterval`) skip
+their ticks (TanStack Query's default: a review route would reopen a closed
+review and may ask GitHub). Only the agent's light join route
+(`/agent/join`) is still read, once every `HIDDEN_POLL_MS` (20 min) of a
+hidden spell, never at the hide itself (`useHiddenTick`,
+`src/web/hiddenPoll.ts`). That keeps a spawned buddy alive (its page idle
+time is 30 min) and still puts ⏚ in the tab's title for a join request it
+catches, though most expire (10 min) before a tick reads them. Shown
+again, every poll that missed a tick reads at once, then goes on at its own
+rate (`installHiddenPolling`).
+
 ## Loading never looks empty
 
 Design principle 8 (`CLAUDE.md`). The owner: "Whenever something is
