@@ -1,4 +1,4 @@
-import { CommentIcon, DatabaseIcon } from "@primer/octicons-react";
+import { CommentIcon, DatabaseIcon, UndoIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
 import {
 	type CSSProperties,
@@ -12,7 +12,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { unitClusters } from "../../shared/layoutMarks";
+import { layoutViews, unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
@@ -61,11 +61,17 @@ import {
 } from "../threads/newThreads";
 import { OrphanDraft } from "../threads/OrphanDraft";
 import { useThreadWriter } from "../threads/threadWrites";
-import { ignoreWhitespace, imageMode, sideBySide } from "../viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	imageMode,
+	sideBySide,
+} from "../viewSettings";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
 	type DiffFind,
+	type DiffJoins,
 	type DiffThreads,
 	type FileLead,
 	READ_ONLY_TIP,
@@ -133,6 +139,7 @@ import {
 	formatFileProgress,
 	type Unit,
 } from "./unit";
+import { useLayoutEdit } from "./useLayoutEdit";
 import { useSetStates } from "./useSetStates";
 
 const tones = {
@@ -711,6 +718,16 @@ export function FileDiff(props: {
 	files?: readonly ImageFile[];
 }) {
 	const { file, revision, readOnly } = props;
+	// The Advanced setting's split, merge and reset (CAR-240): on the
+	// latest patch set's diff once it is the viewed head's, for a file with
+	// lines.
+	const advancedOn = advanced.use();
+	const layoutEdit = useLayoutEdit(revision, file.path);
+	const layoutEditable =
+		advancedOn &&
+		!readOnly &&
+		props.headSure !== false &&
+		file.clusters.some((c) => c.kind === "lines");
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
 	const setExpanded = (next: boolean, auto = false) => {
@@ -1480,6 +1497,14 @@ export function FileDiff(props: {
 
 	// Today's body (text, binary), or with its lines hidden (an image, a
 	// rendered Markdown file).
+	const joins: DiffJoins | undefined = layoutEditable
+		? {
+				merge: (ids) => void layoutEdit.run({ op: "merge", ids }),
+				sending:
+					layoutEdit.sending?.op === "merge" ? layoutEdit.sending.ids : null,
+				busy: layoutEdit.pending !== null,
+			}
+		: undefined;
 	const body = (linesHidden?: true) => (
 		<DiffBody
 			lead={lead}
@@ -1488,6 +1513,7 @@ export function FileDiff(props: {
 			onToggle={toggle}
 			onCrossOff={crossOff}
 			onMark={mark}
+			joins={linesHidden ? undefined : joins}
 			landing={props.landing}
 			threads={props.threads}
 			headSure={props.headSure}
@@ -1630,6 +1656,13 @@ export function FileDiff(props: {
 											setFocusFile(true);
 											setExpanded(true);
 										}}
+									/>
+								)}
+								{layoutEditable && layoutViews(file) !== null && (
+									<ResetLayout
+										pending={layoutEdit.pending === "reset"}
+										busy={layoutEdit.pending !== null}
+										onReset={() => void layoutEdit.run({ op: "reset" })}
 									/>
 								)}
 								<FileMarkActions
@@ -1789,6 +1822,40 @@ function useLineTargetText(
 		show: () => setOn(true),
 		clear: () => setOn(false),
 	};
+}
+
+/**
+ * The Advanced setting's reset (CAR-240): the file back to its default
+ * clusters, for a custom layout only. No mark changes. While it is on its
+ * way, a spinner in its icon's place.
+ */
+function ResetLayout(props: {
+	pending: boolean;
+	/** Another layout edit is on its way. */
+	busy: boolean;
+	onReset: () => void;
+}) {
+	return (
+		<Tooltip content="Reset clusters" describe={false}>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					aria-label="Reset clusters"
+					aria-busy={props.pending || undefined}
+					disabled={props.busy}
+					onClick={props.onReset}
+					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed @lg:h-8 @lg:w-8 pointer-coarse:@lg:h-10 pointer-coarse:@lg:w-10"
+				>
+					{props.pending ? (
+						<Spinner label="Resetting clusters" size={14} />
+					) : (
+						<UndoIcon size={16} aria-hidden />
+					)}
+				</button>
+			)}
+		</Tooltip>
+	);
 }
 
 /**

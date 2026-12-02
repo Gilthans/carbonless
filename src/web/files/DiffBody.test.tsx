@@ -38,6 +38,7 @@ import { contextRanges } from "./contextRanges";
 import {
 	DiffBody,
 	type DiffFind,
+	type DiffJoins,
 	type DiffThreads,
 	type FileLead,
 	LANDED_MS,
@@ -3846,7 +3847,9 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 	function show(
 		f: FileView,
 		h: FileHunks,
-		opts: { onMark?: boolean } = { onMark: true },
+		opts: { onMark?: boolean; joins?: DiffJoins; from?: number } = {
+			onMark: true,
+		},
 	) {
 		vi.stubGlobal(
 			"fetch",
@@ -3875,6 +3878,8 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 						onToggle={onToggle}
 						onCrossOff={vi.fn()}
 						onMark={opts.onMark ? onMark : undefined}
+						joins={opts.joins}
+						from={opts.from}
 					/>
 				</AgentPlacingProvider>
 			</QueryClientProvider>,
@@ -4049,5 +4054,180 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 		]);
 		expect(seen[1]).toEqual(seen[0]);
 		expect(seen[2]).toEqual(seen[0]);
+	});
+
+	/** A (new 2–4) and B (new 5–7): two default clusters of one hunk, touching. */
+	const AB = [
+		cluster("A", {
+			oldStart: 2,
+			oldCount: 0,
+			newStart: 2,
+			newCount: 3,
+			added: ADDED.slice(0, 3).map((t) => `added ${t}`),
+			lines: 3,
+		}),
+		cluster("B", {
+			oldStart: 2,
+			oldCount: 0,
+			newStart: 5,
+			newCount: 3,
+			added: ADDED.slice(3).map((t) => `added ${t}`),
+			lines: 3,
+		}),
+	];
+	const abHunks: FileHunks = {
+		newLineCount: 8,
+		hunks: [
+			{
+				...(sixAdded.hunks[0] as FileHunks["hunks"][number]),
+				lines: [
+					ctx(1, 1),
+					...ADDED.map((t, i) => add(2 + i, `added ${t}`, i < 3 ? "A" : "B")),
+					ctx(2, 8),
+				],
+			},
+		],
+	};
+	const merges = () =>
+		screen.queryAllByRole("button", { name: "Merge clusters" });
+	/** A divider's markup, the same whoever made its boundary. */
+	const dividerHtml = () =>
+		Array.from(dividers()).map((d) =>
+			d.outerHTML.replace(/ (id|aria-describedby)="[^"]*"/g, ""),
+		);
+
+	it("join only with Advanced on; same divider for default and custom boundaries", async () => {
+		// The default layout: no divider without the joins.
+		show(file(AB), abHunks);
+		await screen.findByText("added f");
+		expect(dividers()).toHaveLength(0);
+		expect(merges()).toHaveLength(0);
+		cleanup();
+		// A custom one: its divider, no button.
+		const custom: FileView = {
+			...file([A]),
+			layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+		};
+		show(custom, sixAdded);
+		await screen.findByText("added f");
+		expect(dividers()).toHaveLength(1);
+		expect(merges()).toHaveLength(0);
+		cleanup();
+		// With the joins, each boundary has the same divider and a join.
+		const merge = vi.fn();
+		show(file(AB), abHunks, { onMark: true, joins: { merge } });
+		await screen.findByText("added f");
+		expect(merges()).toHaveLength(1);
+		const byDefault = dividerHtml();
+		fireEvent.click(merges()[0] as HTMLElement);
+		expect(merge).toHaveBeenLastCalledWith(["n2", "n5"]);
+		cleanup();
+		show(custom, sixAdded, { onMark: true, joins: { merge } });
+		await screen.findByText("added f");
+		expect(merges()).toHaveLength(1);
+		expect(dividerHtml()).toEqual(byDefault);
+		fireEvent.click(merges()[0] as HTMLElement);
+		expect(merge).toHaveBeenLastCalledWith(["n2", "n5"]);
+	});
+
+	it("a join across a gap sits under the next hunk's header", async () => {
+		const merge = vi.fn();
+		const gap: FileHunks = {
+			newLineCount: 30,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 2,
+					newStart: 1,
+					newCount: 3,
+					lines: [ctx(1, 1), add(2, "added a", "A"), ctx(2, 3)],
+				},
+				{
+					oldStart: 10,
+					oldCount: 2,
+					newStart: 11,
+					newCount: 3,
+					lines: [ctx(10, 11), add(12, "added b", "B"), ctx(11, 13)],
+				},
+			],
+		};
+		show(
+			file([
+				cluster("A", {
+					oldStart: 2,
+					oldCount: 0,
+					newStart: 2,
+					added: ["added a"],
+					lines: 1,
+				}),
+				cluster("B", {
+					oldStart: 11,
+					oldCount: 0,
+					newStart: 12,
+					added: ["added b"],
+					lines: 1,
+				}),
+			]),
+			gap,
+			{ onMark: true, joins: { merge } },
+		);
+		await screen.findByText("added b");
+		expect(merges()).toHaveLength(1);
+		fireEvent.click(merges()[0] as HTMLElement);
+		expect(merge).toHaveBeenCalledWith(["n2", "n12"]);
+	});
+
+	it("a merge on its way: a spinner in its join's place, every join waiting", async () => {
+		show(file(AB), abHunks, {
+			onMark: true,
+			joins: { merge: vi.fn(), sending: ["n2", "n5"], busy: true },
+		});
+		await screen.findByText("added f");
+		const join = merges()[0] as HTMLElement;
+		expect(join).toBeDisabled();
+		expect(join).toHaveAttribute("aria-busy", "true");
+		expect(
+			within(join).getByRole("status", { name: "Merging clusters" }),
+		).toBeInTheDocument();
+		// The old clusters stay meanwhile.
+		expect(boxes()).toHaveLength(2);
+	});
+
+	it("the since view: a join between pieces of two adjacent layout clusters", async () => {
+		const merge = vi.fn();
+		const pieceOf = (line: number, key: string, layout: string, n: number) => ({
+			hunk: 0,
+			line,
+			key,
+			owns: [[0, 3]] as [number, number][],
+			old: [],
+			new: [[n, n + 3]] as [number, number][],
+			layout,
+		});
+		show(
+			file(AB),
+			{
+				...abHunks,
+				pieces: [pieceOf(1, "A", "n2", 2), pieceOf(4, "B", "n5", 5)],
+			},
+			{ onMark: true, joins: { merge }, from: 1 },
+		);
+		await screen.findByText("added f");
+		expect(merges()).toHaveLength(1);
+		fireEvent.click(merges()[0] as HTMLElement);
+		expect(merge).toHaveBeenCalledWith(["n2", "n5"]);
+		cleanup();
+		// Two pieces of one layout cluster: no divider between them.
+		show(
+			file(AB),
+			{
+				...abHunks,
+				pieces: [pieceOf(1, "A", "n2", 2), pieceOf(4, "B", "n2", 5)],
+			},
+			{ onMark: true, joins: { merge }, from: 1 },
+		);
+		await screen.findByText("added f");
+		expect(merges()).toHaveLength(0);
+		expect(dividers()).toHaveLength(0);
 	});
 });

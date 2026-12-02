@@ -17,7 +17,13 @@ import {
 	type AgentThread,
 } from "../../shared/agent";
 import type { PrOverview } from "../../shared/types";
-import { ApiError, overviewQuery, REVIEW_KEY, reviewQuery } from "../api";
+import {
+	ApiError,
+	overviewQuery,
+	REVIEW_KEY,
+	reviewQuery,
+	sessionQuery,
+} from "../api";
 import { ShortcutsProvider } from "../shortcuts";
 import {
 	AgentChip,
@@ -1102,6 +1108,11 @@ describe("the agent chip", () => {
 		await waitFor(() => expect(reviewRead()).toBe(1));
 		expect(REVIEW_KEY).toEqual(reviewQuery().queryKey);
 		expect(invalidate).toHaveBeenCalledWith({ queryKey: ["rereview"] });
+		// An edit on an unstarted head starts its patch set: the session's
+		// patch-set list is read again too.
+		expect(invalidate).toHaveBeenCalledWith({
+			queryKey: sessionQuery.queryKey,
+		});
 		const hunks = invalidate.mock.calls.find(([f]) => f?.predicate)?.[0];
 		const q = (key: unknown[]) => ({ queryKey: key }) as never;
 		expect(hunks?.predicate?.(q(["hunks", "r1", 0, 1]))).toBe(true);

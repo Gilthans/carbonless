@@ -29,8 +29,10 @@ import {
 import type { SpanAgentThread } from "../../shared/agent";
 import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk";
 import {
+	type LayoutOrder,
 	type LayoutView,
 	layoutChanges,
+	layoutOrder,
 	layoutViews,
 } from "../../shared/layoutMarks";
 import { has, type LineRanges, size } from "../../shared/lineRanges";
@@ -2513,6 +2515,13 @@ export function DiffBody(props: {
 	 * stored layout isn't drawn (each git cluster keeps its own box).
 	 */
 	onMark?: (changes: StateChange[]) => void;
+	/**
+	 * The Advanced setting's merge (CAR-240): a divider with a join button
+	 * between every two adjacent layout clusters, default or custom, in
+	 * the full diff and between the since view's pieces. Without it, only
+	 * a custom layout's dividers show, with no button.
+	 */
+	joins?: DiffJoins;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
 	/** The since view: a piece that owns no line of this snapshot ticked (or `cross`ed off). */
 	onSinceMark?: (piece: SincePiece, cross: boolean) => void;
@@ -2665,6 +2674,40 @@ export function DiffBody(props: {
 				onMark(layoutChanges(lv, action)),
 		};
 	}, [lineLayout, hunks.data, onMark]);
+	// The joins between layout clusters (the Advanced setting, CAR-240):
+	// their order, and per hunk the last one shown in the hunks above.
+	const joinsOn = props.joins !== undefined;
+	const order = useMemo(
+		() =>
+			joinsOn
+				? layoutOrder({ clusters: file.clusters, layout: file.layout })
+				: null,
+		[joinsOn, file.clusters, file.layout],
+	);
+	const priorIds = useMemo(() => {
+		const list = hunks.data?.hunks;
+		if (!order || !list) return null;
+		const idOf = (line: DiffLine): string | undefined =>
+			pieces
+				? pieces.get(line)?.layout
+				: line.kind === "context" || line.clusterKey === undefined
+					? undefined
+					: lineLayout
+						? lineLayout(line)?.cluster.id
+						: order.idOfKey.get(line.clusterKey);
+		let last: string | null = null;
+		return list.map((hunk) => {
+			const prior = last;
+			for (const line of hunk.lines) {
+				const id = idOf(line);
+				if (id === undefined) continue;
+				const r = order.rank.get(id);
+				if (r === undefined) continue;
+				if (last === null || r > (order.rank.get(last) ?? -1)) last = id;
+			}
+			return prior;
+		});
+	}, [order, hunks.data, pieces, lineLayout]);
 	const idBase = useId();
 	const noteIds = new Map(
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
@@ -3720,6 +3763,15 @@ export function DiffBody(props: {
 							}
 						: undefined
 				}
+				joins={
+					props.joins && order && priorIds
+						? {
+								...props.joins,
+								order,
+								prior: priorIds[index] ?? null,
+							}
+						: undefined
+				}
 			/>
 		</Fragment>
 	));
@@ -4506,6 +4558,21 @@ function LandingHint({ hint }: { hint: Hint }) {
 	);
 }
 
+/** The Advanced setting's merge between two layout clusters (DiffBody `joins`). */
+export interface DiffJoins {
+	/** Merges the two layout clusters (their ids, top one first). */
+	merge: (ids: [string, string]) => void;
+	/** The ids of the merge on its way: its divider spins. */
+	sending?: readonly string[] | null;
+	/** A layout edit is on its way: every join waits for it. */
+	busy?: boolean;
+}
+
+const sameIds = (
+	a: readonly string[] | null | undefined,
+	b: readonly string[],
+): boolean => a?.length === b.length && a.every((x, i) => x === b[i]);
+
 /** A hunk's header and lines: context runs, and each cluster's run with its rail. */
 function HunkRows(props: {
 	hunk: DisplayHunk;
@@ -4555,6 +4622,11 @@ function HunkRows(props: {
 		above?: ClusterView["state"];
 		mark: (lv: LayoutView, action: "toggle" | "crossOff") => void;
 	};
+	/**
+	 * The Advanced setting's joins (CAR-240): the file's layout order and
+	 * the layout cluster shown last above this hunk (`prior`).
+	 */
+	joins?: DiffJoins & { order: LayoutOrder; prior: string | null };
 }) {
 	const { threads, hunk, ignoreWhitespace, shape, lead } = props;
 	const { view } = shape;
@@ -4659,6 +4731,16 @@ function HunkRows(props: {
 	// whether one was drawn in this hunk yet (a divider above the next).
 	let aboveLayout: string | null = null;
 	let layoutShown = (props.layout?.before.size ?? 0) > 0;
+	// The layout cluster drawn last (the joins): a divider between it and
+	// the next one offers to merge the two when they are adjacent.
+	const joins = props.joins;
+	let lastId = joins?.prior ?? null;
+	const adjacent = (a: string | null, b: string | undefined) => {
+		if (!joins || a === null || b === undefined || a === b) return false;
+		const ra = joins.order.rank.get(a);
+		const rb = joins.order.rank.get(b);
+		return ra !== undefined && rb === ra + 1;
+	};
 	const inside = props.layout?.inside;
 	const railOf = (line: DiffLine) =>
 		line.kind === "context" ? inside?.get(line)?.view.state : undefined;
@@ -4838,8 +4920,23 @@ function HunkRows(props: {
 				const seam = top !== null && top === above && !sameLayout;
 				aboveLayout = lv?.cluster.id ?? null;
 				// Above every layout cluster's first segment but the file's first.
-				const divider = lv !== undefined && run.first && layoutShown;
+				// With the joins, also between two adjacent default clusters,
+				// or two pieces of the since view in adjacent layout clusters.
+				const runId = lv
+					? lv.cluster.id
+					: props.pieces
+						? piece?.layout
+						: run.key === undefined
+							? undefined
+							: joins?.order.idOfKey.get(run.key);
+				const join = adjacent(lastId, runId)
+					? ([lastId, runId] as [string, string])
+					: null;
+				const divider = lv
+					? run.first && layoutShown
+					: join !== null && (!props.pieces || piece !== undefined);
 				if (lv) layoutShown = true;
+				if (runId !== undefined) lastId = runId;
 				above =
 					collapsed ||
 					cluster?.state === "crossed-off" ||
@@ -4901,7 +4998,16 @@ function HunkRows(props: {
 				const withDivider = (body: ReactNode) =>
 					divider ? (
 						<Fragment key={runKey}>
-							<ClusterDivider columns={columns} />
+							<ClusterDivider
+								columns={columns}
+								{...(join && joins
+									? {
+											join: () => joins.merge(join),
+											pending: sameIds(joins.sending, join),
+											disabled: joins.busy,
+										}
+									: {})}
+							/>
 							{body}
 						</Fragment>
 					) : (
