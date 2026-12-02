@@ -862,3 +862,5 @@ earlier events" (the Load more button's style) sits above the rail.
   A band of the header's own colour (`splash-band`: `--splash-bg` at
   `--splash-band`, 78% raised, 88% finished) covers the whole header over
   the paint, so text keeps its contrast (theme.test.ts). On a phone the splash keeps to the path's row.
+  The review title gets one from each side (`TitleSplash`, seeded by the
+  review) under a 55% band of the header's surface.
