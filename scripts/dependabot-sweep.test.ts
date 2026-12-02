@@ -14,7 +14,9 @@ import {
 	isScanRefusal,
 	manifestProblems,
 	metadataMajor,
+	missingNoteLines,
 	missingScans,
+	needsExtensionNote,
 	otherNoteLines,
 	parseResult,
 	recordRebase,
@@ -27,7 +29,7 @@ import {
 	scanWorkflowBusy,
 	scrub,
 } from "./dependabot-sweep.mjs";
-import { prBodyNote } from "./release-notes";
+import { notesNeeded, prBodyNote, prNotesOk } from "./release-notes";
 
 const SHA = "a".repeat(40);
 const BOT_COMMIT = {
@@ -651,6 +653,83 @@ describe("release notes", () => {
 		expect(note).toBe("Release note: none (dependency update)");
 		expect(prBodyNote(`Bumps.\n\n${note}\n`).status).toBe("none");
 		expect(releaseNote(null, alerts)).toBe(note);
+	});
+
+	describe("the Chrome extension's line (CAR-370)", () => {
+		const EXT = "Release note (extension): none (dependency update)";
+		const vitest = bumpFromTitle("Bump vitest from 5.0.4 to 5.0.5");
+
+		it("adds the extension's none when the update changes extension/, and the release-note check passes on it", async () => {
+			const files = ["extension/package.json", "pnpm-lock.yaml"];
+			const note = releaseNote(vitest, alerts, files);
+			expect(note).toBe(`Release note: none (dependency update)\n${EXT}`);
+			expect(releaseNote(vitest, alerts, ["package.json"])).toBe(
+				"Release note: none (dependency update)",
+			);
+			const check = (body: string, changed: string[]) =>
+				prNotesOk(
+					{ number: 5, title: "Bump vitest from 5.0.4 to 5.0.5", body },
+					() => ({ linear: null, tried: [] }),
+					async () => changed,
+				);
+			await expect(check(`Bumps.\n\n${note}\n`, files)).resolves.toMatch(
+				/extension: no note \(dependency update\)/,
+			);
+			// Without the extension's line, the check refuses it.
+			await expect(
+				check("Bumps.\n\nRelease note: none (dependency update)\n", files),
+			).rejects.toThrow(/changes the extension/);
+			// An extension-only update passes on the extension's line too.
+			const only = ["extension/package.json"];
+			await expect(
+				check(`Bumps.\n\n${releaseNote(vitest, alerts, only)}\n`, only),
+			).resolves.toMatch(/extension: no note/);
+		});
+
+		it("holds to the release-note check's rule for which PRs need it", () => {
+			for (const files of [
+				["package.json"],
+				[],
+				["extension/package.json"],
+				["extension/package.json", "pnpm-lock.yaml"],
+				["extension/e2e/a.spec.ts", "package.json"],
+				["extension/e2e/a.spec.ts"],
+				["extension/src/a.test.ts", "x"],
+				["extension/release-notes/0.2.0.json", "x"],
+				["extension/CHANGELOG.md"],
+				["extensions/x", "src/extension/y"],
+			]) {
+				expect(needsExtensionNote(files), files.join(" ")).toBe(
+					notesNeeded(files).includes("extension"),
+				);
+			}
+		});
+
+		it("asks only for the lines the description lacks: never a second crb line", () => {
+			const both = `Release note: none (dependency update)\n${EXT}`;
+			const crbOnly = "Bumps.\n\nRelease note: none (dependency update)\n";
+			expect(missingNoteLines(crbOnly, both)).toEqual([EXT]);
+			expect(hasReleaseNote(crbOnly, both)).toBe(false);
+			expect(hasReleaseNote(`${crbOnly}${EXT}\n`, both)).toBe(true);
+			expect(missingNoteLines("Bumps.", both)).toEqual(both.split("\n"));
+			// A security fix written earlier counts as crb's line.
+			expect(
+				missingNoteLines(
+					"Release note (fixed): Updated x to 1.0.1, which closes security advisory GHSA-c6gr-qvv4-5v3f",
+					both,
+				),
+			).toEqual([EXT]);
+			// The extension's line is the sweep's: not an "other" note line.
+			expect(otherNoteLines(`${crbOnly}${EXT}`)).toEqual([]);
+			expect(
+				decide(
+					facts(
+						{ note: both },
+						{ files: ["extension/package.json", "pnpm-lock.yaml"] },
+					),
+				),
+			).toMatchObject({ type: "add-note", note: EXT });
+		});
 	});
 });
 

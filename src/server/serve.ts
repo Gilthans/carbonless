@@ -1,7 +1,7 @@
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
-import { readConfig, updateConfig } from "./config.js";
+import { readConfig, saveUpdateChannel, updateConfig } from "./config.js";
 import { startCacheUpkeep } from "./diskCaches.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { maintenanceOn, startMaintenance } from "./maintenance.js";
@@ -106,6 +106,8 @@ export async function startServer(opts: {
 			configCheck: config.updates.check,
 		}),
 		...(config.updates.channel ? { channel: config.updates.channel } : {}),
+		// Global settings' switch: the same setting as a hand edit.
+		saveChannel: saveUpdateChannel,
 		exit: (code) => opts.exit?.(code),
 		port: () => actualPort,
 	});

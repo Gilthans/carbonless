@@ -17,7 +17,17 @@
 		"types": ["node", "vite/client", "@testing-library/jest-dom/vitest"],
 		"noEmit": true
 	},
-	"include": ["src", "e2e", "test", "scripts", "*.config.ts"],
+	// extension/src has its own (extension/tsconfig.json: Chrome's types).
+	"include": [
+		"src",
+		"e2e",
+		"test",
+		"scripts",
+		"*.config.ts",
+		"extension/*.config.ts",
+		"extension/scripts",
+		"extension/e2e"
+	],
 	// The gallery's case files, data for wordBlocks.fixture.test.ts.
 	"exclude": ["test/fixtures/inline-diff", "test/fixtures/pairing"]
 }

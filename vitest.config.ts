@@ -15,7 +15,12 @@ if (!watching) requireQueue("pnpm test [files...]");
 export default defineConfig({
 	plugins: [react()],
 	test: {
-		include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
+		include: [
+			"src/**/*.test.{ts,tsx}",
+			"scripts/**/*.test.ts",
+			"extension/src/**/*.test.ts",
+			"extension/scripts/**/*.test.ts",
+		],
 		setupFiles: ["test/setup.ts"],
 		// Puts a trap in front of the real gh; the run fails if it is called.
 		// Then the run's trace directory (docs/test-profiling.md).

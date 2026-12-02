@@ -35,8 +35,8 @@ import {
 	useAgentComposers,
 } from "./askAgentAction";
 import { HANDLE, HANDLE_OFF } from "./handle";
-import { QuickQuestionChips } from "./QuickQuestionChips";
-import { SPAN_QUESTIONS, withQuestion } from "./quickQuestions";
+import { OneTapQuestions } from "./QuickQuestionChips";
+import { withQuestion } from "./quickQuestions";
 import { SkillHint, useSkillPicker } from "./SkillPicker";
 import { useSendView } from "./threadAgent";
 
@@ -260,7 +260,7 @@ export function AgentComposer(props: {
 								{tooLong ? "Too long to ask" : write?.error?.message}
 							</p>
 						)}
-						<QuickQuestionChips questions={SPAN_QUESTIONS} onPick={pick} />
+						<OneTapQuestions list="span" onPick={pick} />
 						<div className="relative min-w-0">
 							<textarea
 								ref={box}

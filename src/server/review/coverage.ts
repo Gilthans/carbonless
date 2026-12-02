@@ -8,7 +8,7 @@ import type {
 	ReviewView,
 	Snapshot,
 } from "../../shared/types.js";
-import type { ProgressState, StateEntry } from "./fold.js";
+import { clusterStates, type ProgressState, type StateEntry } from "./fold.js";
 
 /**
  * The coverage join (CLAUDE.md principle 2): clusters come only from the
@@ -33,7 +33,7 @@ export function buildReviewView(
 	const record = progress.patchsets.find(
 		(p) => p.revision === snapshot.revision,
 	);
-	const states = progress.statesByRevision.get(snapshot.revision);
+	const states = clusterStates(progress, snapshot);
 	const keyCount = new Map<string, number>();
 	for (const file of snapshot.files) {
 		for (const c of file.clusters) {
@@ -45,7 +45,7 @@ export function buildReviewView(
 		const views = file.clusters.map((c) =>
 			clusterView(
 				c,
-				record && keyCount.get(c.key) === 1 ? states?.get(c.key) : undefined,
+				record && keyCount.get(c.key) === 1 ? states.get(c.key) : undefined,
 			),
 		);
 		const { clusters: _, ...summary } = file;

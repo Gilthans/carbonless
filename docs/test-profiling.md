@@ -120,7 +120,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
 | `crb: snapshot` | `Reading the diff` |
-| `crb: split carries` | `Carrying review marks` |
+| `crb: progress` | `Reading review marks` |
 | `crb: fetch commits` | `Fetching dropped commits` |
 | `crb: home list` | `GitHub: PR list, page <n>` |
 | `crb: home details` | `GitHub: PR details <n> of <m>` |
@@ -263,6 +263,39 @@ with the background work it sets off (settled before the next step).
   `seed`, `test/started-seed.ts`: reviews written with `git fast-import`),
   and fails when a step's count differs: one review's page reads must not
   grow with the others (CAR-324).
+
+### Git processes at once (CAR-368)
+
+Starting fewer processes is half of it; the other half is how many run at
+once. On the owner's Windows device a git alone took ~100–150 ms, about
+the same up to ~5 at once, then each git's cost grew with the count while
+the throughput stayed flat; at the 40+ a Home load once started, each
+took seconds, the page's own gits included. So every `runGit` waits for
+one of a few slots (`src/server/gitSlots.ts`): 4 on Windows, the cores
+(8 to 32) elsewhere, where starting a process is cheap (on an 8-core
+Linux box the throughput peaked at 8 at once) and the limit only stops a
+burst. `$CRB_GIT_SLOTS` overrides it (2 at least, so a background git
+never holds a request's only slot). On CI's Windows runner throughput
+stopped growing at 4 at once while each git's cost kept growing.
+
+- Foreground (what a request waits on) starts before background:
+  maintenance (`lowPriority`), compaction and telemetry's scheduled push
+  (`inBackground`, which marks everything under it). Background takes at
+  most half the slots (at least one), so a repack never holds them all,
+  and once 16 foreground gits started while a background one waited and
+  could have started, it goes next: neither queue waits forever.
+- A timeout counts from git's start, not from the queue; an abort drops a
+  queued git. The wait shows as `git <cmd> (queued)` on its request
+  (`/api/activity`) and as `queuedMs` on its span; a git started by
+  another's exit runs in its own request's context.
+- No slot for a `cat-file --batch` reader (`spawnLongGit`), an `attached`
+  git or a network one (fetch, push, ls-remote, clone…): held for their
+  life, or a stalled remote's, they would deadlock or hold up the rest.
+- Tests: `src/server/gitSlots.test.ts` (the queues) and
+  `src/server/gitQueue.test.ts` (real gits, held by a node script), both
+  in CI's Windows job too.
+- `node scripts/spawn-cost.mjs` (CI's Windows job prints it) also
+  measures throughput and each git's cost at 1 to 16 gits at once.
 
 ## One server for many tests (CAR-106)
 

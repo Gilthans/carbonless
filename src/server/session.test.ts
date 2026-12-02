@@ -88,32 +88,42 @@ const splitPieces = (snap: Snapshot) =>
  */
 async function markWholeHunk(s: Session): Promise<void> {
 	const snap = s.snapshot();
-	const pieces = splitPieces(snap);
-	const [first] = pieces;
-	const whole = {
-		key: first?.split?.key as string,
-		kind: "lines" as const,
-		oldStart: first?.oldStart as number,
-		oldCount: pieces.reduce((n, c) => n + c.oldCount, 0),
-		newStart: first?.newStart as number,
-		newCount: pieces.reduce((n, c) => n + c.newCount, 0),
-		removed: pieces.flatMap((c) => c.removed),
-		added: pieces.flatMap((c) => c.added),
-		lines: pieces.reduce((n, c) => n + c.lines, 0),
-	};
-	const before = {
-		...snap,
-		files: snap.files.map((f) =>
-			f.path === "a.txt"
-				? { ...f, clusters: [...f.clusters.filter((c) => !c.split), whole] }
-				: f,
-		),
-	};
-	await new ReviewService(
-		new RefStore(clonePath("acme", "widget")),
-	).recordStates(s.id, "octo-cat", before, [
-		{ key: whole.key, state: "reviewed" },
-	]);
+	const [first] = splitPieces(snap);
+	await oldClusterState(s.id, snap, "a.txt", first?.split?.key as string);
+}
+
+/**
+ * A `cluster-state` reviewed on `key` of `snap` (starting PS1 on it when
+ * there's no patch set), as a crb before CAR-373 wrote it.
+ */
+async function oldClusterState(
+	id: string,
+	snap: Snapshot,
+	path: string,
+	key: string,
+): Promise<void> {
+	const store = new RefStore(clonePath("acme", "widget"));
+	const reviews = new ReviewService(store);
+	if (!(await reviews.getPatchsets(id, "octo-cat")).patchset) {
+		await reviews.ensurePatchset(id, "octo-cat", snap, {
+			since: null,
+			shape: null,
+			baseBranch: null,
+			interdiff: null,
+			carried: [],
+		});
+	}
+	await store.appendEvent(
+		`refs/crb/reviews/${id}/reviewers/octo-cat/progress`,
+		"crb: old mark",
+		newEvent("cluster-state", "octo-cat", {
+			patchset: snap.revision,
+			cluster: key,
+			path,
+			state: "reviewed",
+		}),
+		"octo-cat",
+	);
 }
 
 /** The split-carried events in `id`'s progress ref. */
@@ -1163,7 +1173,7 @@ describe("Session", () => {
 			).rejects.toThrow("--head can't be combined with --as-of");
 		});
 
-		it("never writes a split carry: its old marks read unreviewed (CAR-156)", async () => {
+		it("never writes a split carry; its old marks read on the pieces (CAR-156, CAR-373)", async () => {
 			const then = pr.moveHead({ "a.txt": splitA() });
 			const now = pr.moveHead({ "later.txt": "later\n" });
 			scenarioReviewed(then, now);
@@ -1176,7 +1186,7 @@ describe("Session", () => {
 					.find((f) => f.path === "a.txt")
 					?.clusters.filter((c) => c.split)
 					.map((c) => c.state),
-			).toEqual(["unreviewed", "unreviewed", "unreviewed"]);
+			).toEqual(["reviewed", "reviewed", "reviewed"]);
 			expect(await splitCarried(s.id)).toEqual([]);
 		});
 
@@ -1410,7 +1420,7 @@ describe("Session", () => {
 			expect(pr.ghLog().length).toBe(ghCalls);
 		});
 
-		it("never writes a split carry: its old marks read unreviewed (CAR-156)", async () => {
+		it("never writes a split carry; its old marks read on the pieces (CAR-156, CAR-373)", async () => {
 			const then = pr.moveHead({ "a.txt": splitA() });
 			scenarioAsOf(then, pr.moveHead({ "later.txt": "later\n" }));
 			const open = () =>
@@ -1424,7 +1434,7 @@ describe("Session", () => {
 					.find((f) => f.path === "a.txt")
 					?.clusters.filter((c) => c.split)
 					.map((c) => c.state),
-			).toEqual(["unreviewed", "unreviewed", "unreviewed"]);
+			).toEqual(["reviewed", "reviewed", "reviewed"]);
 			expect(await splitCarried(s.id)).toEqual([]);
 		});
 
@@ -1757,7 +1767,64 @@ describe("Session", () => {
 			return { newHead, snap2 };
 		};
 
-		it("carries marks made on a whole hunk before it split onto its pieces, in the latest patch set and an earlier one (CAR-156)", async () => {
+		it("an old review's carry by cluster key reads carried on the latest patch set (CAR-373)", async () => {
+			const s = await Session.open(pr.arg, process.cwd());
+			const ps1 = s.snapshot();
+			const key = firstKey(s);
+			const path =
+				ps1.files.find((f) => f.clusters.some((c) => c.key === key))?.path ??
+				"";
+			await oldClusterState(s.id, ps1, path, key);
+			// PS2 started as that crb did: no mark on it yet, the carry next.
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			await s.refresh();
+			const clone = clonePath("acme", "widget");
+			const snap2 = await buildSnapshot(clone, pr.mergeBase, newHead);
+			await new ReviewService(new RefStore(clone)).ensurePatchset(
+				s.id,
+				"octo-cat",
+				snap2,
+				{
+					since: 1,
+					shape: "S1",
+					baseBranch: "main",
+					interdiff: "available",
+					carried: [],
+				},
+			);
+			if (!snap2.files.some((f) => f.clusters.some((c) => c.key === key))) {
+				throw new Error("the cluster isn't in PS2");
+			}
+			const store = new RefStore(clonePath("acme", "widget"));
+			await store.appendEvent(
+				`refs/crb/reviews/${s.id}/reviewers/octo-cat/progress`,
+				"crb: old carry",
+				newEvent(
+					"carried",
+					"octo-cat",
+					{
+						from: 1,
+						to: 2,
+						rule: "exact",
+						states: [{ key, state: "reviewed" }],
+					},
+					"auto",
+				),
+				"octo-cat",
+			);
+			const again = await Session.open(pr.arg, process.cwd());
+			const view = await again.review();
+			expect(view.revision).toBe(snap2.revision);
+			const shown = view.files
+				.flatMap((f) => f.clusters)
+				.find((c) => c.key === key);
+			expect(shown).toMatchObject({
+				state: "reviewed",
+				carried: { from: 1, rule: "exact" },
+			});
+		});
+
+		it("reads marks made on a whole hunk before it split on its pieces, in the latest patch set and an earlier one, writing nothing (CAR-156, CAR-373)", async () => {
 			pr.moveHead({ "a.txt": splitA() });
 			const s = await Session.open(pr.arg, process.cwd());
 			expect(
@@ -1765,8 +1832,8 @@ describe("Session", () => {
 			).toEqual([false, true, false]);
 			await markWholeHunk(s);
 			const { snap2 } = await startSecond(s);
-			// PS2 is the latest: opening carries nothing there (its pieces were
-			// never marked); PS1's pieces take the hunk's mark when it opens.
+			// PS2 is the latest: nothing there (its pieces were never marked);
+			// PS1's pieces read the hunk's mark.
 			const again = await Session.open(pr.arg, process.cwd());
 			expect((await again.review()).revision).toBe(snap2.revision);
 			const old = await again.reviewAt(1);
@@ -1778,35 +1845,7 @@ describe("Session", () => {
 				"reviewed",
 				"reviewed",
 			]);
-			expect(await splitCarried(s.id)).toHaveLength(1);
-		});
-
-		it("tries a split carry that failed again on the next read (CAR-156)", async () => {
-			pr.moveHead({ "a.txt": splitA() });
-			const s = await Session.open(pr.arg, process.cwd());
-			await markWholeHunk(s);
-			const carry = vi
-				.spyOn(ReviewService.prototype, "carrySplits")
-				.mockRejectedValueOnce(new Error("disk full"));
-			try {
-				const again = await Session.open(pr.arg, process.cwd());
-				expect(carry).toHaveBeenCalledTimes(1);
-				// The failure leaves them unreviewed, never more; the next read
-				// carries them.
-				const view = await again.review();
-				const states = view.files
-					.find((f) => f.path === "a.txt")
-					?.clusters.filter((c) => c.split)
-					.map((c) => c.state);
-				expect(states).toEqual(["reviewed", "reviewed", "reviewed"]);
-				expect(await splitCarried(s.id)).toHaveLength(1);
-				// Once carried, later reads don't try again.
-				const calls = carry.mock.calls.length;
-				await again.review();
-				expect(carry.mock.calls.length).toBe(calls);
-			} finally {
-				carry.mockRestore();
-			}
+			expect(await splitCarried(s.id)).toEqual([]);
 		});
 
 		it("remembers the head seen on the previous open", async () => {
@@ -2263,20 +2302,8 @@ describe("Session", () => {
 				lines: 5,
 			};
 			expect(pieces.every((c) => c.split?.key === whole.key)).toBe(true);
-			await new ReviewService(
-				new RefStore(clonePath("acme", "widget")),
-			).recordStates(
-				s.id,
-				"octo-cat",
-				{
-					...ps1,
-					files: ps1.files.map((f) =>
-						f.path === "blocks.txt" ? { ...f, clusters: [whole] } : f,
-					),
-				},
-				[{ key: whole.key, state: "reviewed" }],
-			);
-			// The next open writes the split carry: every piece reviewed.
+			await oldClusterState(s.id, ps1, "blocks.txt", whole.key);
+			// The next open reads it on the pieces: every piece reviewed.
 			const again = await Session.open(pr.arg, process.cwd());
 			const view1 = await again.review();
 			expect(
@@ -2284,7 +2311,7 @@ describe("Session", () => {
 					.find((f) => f.path === "blocks.txt")
 					?.clusters.map((c) => c.state),
 			).toEqual(["reviewed", "reviewed", "reviewed"]);
-			expect(await splitCarried(s.id)).toHaveLength(1);
+			expect(await splitCarried(s.id)).toEqual([]);
 			expect(view1.progress.clusters.reviewed).toBe(3);
 
 			// A push: PS2's comparison carries the three pieces, exact.

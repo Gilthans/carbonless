@@ -1,0 +1,13 @@
+{
+	"version": "0.1.0",
+	"date": null,
+	"notes": [
+		{
+			"id": "CAR-370",
+			"kind": "new",
+			"prs": [325],
+			"text": "Open the GitHub PR you're on in crb."
+		}
+	],
+	"none": []
+}

@@ -171,7 +171,12 @@ describe("NewThread's agent button", () => {
 		let land: (r: Response) => void = () => {};
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(() => new Promise<Response>((r) => (land = r))),
+			vi.fn((url: string) =>
+				// The ask's answer only (the one-tap questions' read waits).
+				String(url) === "/api/questions"
+					? new Promise<Response>(() => {})
+					: new Promise<Response>((r) => (land = r)),
+			),
 		);
 		const { client } = show(LINE, "second thought");
 		act(() => {

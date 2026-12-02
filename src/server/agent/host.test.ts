@@ -57,6 +57,7 @@ import {
 	TooManyOpenedError,
 	threadFacts,
 } from "./host.js";
+import { forgetLatestSkills, readLatestSkills } from "./latestSkills.js";
 import type {
 	GithubThreadFacts,
 	PromptCodeEnvelope,
@@ -1397,6 +1398,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 
 		it("a /name question reaches the agent through next unchanged (CAR-251)", async () => {
+			await resetLatestSkills();
 			listGh(false);
 			const token = await approve();
 			expect((await host.status()).skills).toEqual({ state: "pending" });
@@ -1417,6 +1419,13 @@ describe("AgentHost with a session joined through MCP", () => {
 				state: "listed",
 				skills: [{ name: "rereview", description: "d" }],
 			});
+			// Settings' picker keeps it, named by who reported it (CAR-204).
+			await vi.waitFor(async () =>
+				expect(await readLatestSkills()).toMatchObject({
+					agent: expect.any(String),
+					skills: [{ name: "rereview", description: "d" }],
+				}),
+			);
 		});
 
 		it("a /name question on code carries the skill instruction too", async () => {
@@ -3772,3 +3781,17 @@ describe("threadFacts", () => {
 		});
 	});
 });
+
+/** No latest skill list in memory or on disk (CAR-204). */
+async function resetLatestSkills() {
+	forgetLatestSkills();
+	const { rm } = await import("node:fs/promises");
+	await rm(
+		join(
+			process.env.XDG_STATE_HOME as string,
+			"carbonless",
+			"latest-skills.json",
+		),
+		{ force: true },
+	);
+}

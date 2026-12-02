@@ -293,6 +293,15 @@ line (`lines-reviewed`), so cutting a piece needs no carry.
   at full strength and folds like the full diff's. A file-level piece (CAR-297: a mode change
   reverted since) has no block: its row and box show above the document,
   as the file's other rows do, and Rendered stays (CAR-318).
+- **A file only the compared patch set changed** (its changes reverted or
+  dropped since, so the viewed snapshot doesn't list it: a gone file,
+  `GoneFile`) is offered Rendered and Text the same way, by the since
+  answer's flag for it, its pieces' since-only boxes on their blocks, the
+  review's images loading, and a switch keeping the place read (its header
+  sticks as any file's), its threads under their blocks (one on a line
+  only the compared patch set had, CAR-256, under that removed block).
+  Image is never offered there: it has no image body (`linesOnly`,
+  CAR-269).
 - **Comments, threads, find:** as in the full diff; a comment on a removed
   line posts on its base line, as the since line view does (CAR-217).
 

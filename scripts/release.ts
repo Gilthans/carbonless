@@ -51,7 +51,17 @@
 //   pnpm release note <CAR-N> --none "<why>"  checks the note and posts it on the ticket as a
 //                                             "Release note" comment (the kind defaults from
 //                                             the ticket's labels), then reruns the release-note
-//                                             check of each open PR whose title names CAR-N
+//                                             check of each open PR whose title names CAR-N;
+//                                             with --extension, as the Chrome extension's note
+//                                             ("Release note (extension, kind): …", CAR-370)
+//   pnpm release extension <patch|minor|major>
+//                                             ON THE OWNER'S WORD: a branch extension/A.B.C and
+//                                             PR "extension: A.B.C" bumping extension/package.json
+//                                             with its notes file and changelog, from the
+//                                             extension notes of the PRs since the newest
+//                                             extension-v* tag (scripts/release-extension.ts);
+//                                             once merged, extension-release.yml uploads it to the
+//                                             Chrome Web Store and tags it
 //   pnpm release notes [X.Y.Z] [--pr]         writes release-notes/X.Y.Z.json (default: master's
 //                                             next release) from Linear and the PRs merged up to
 //                                             origin/master; prints what is missing; --pr puts
@@ -65,7 +75,8 @@
 // Steps the workflows run (not for people): ci:rc-version, ci:set-version,
 // ci:check-publish, ci:write-version, ci:promote-plan, ci:manifest,
 // ci:check-run, ci:finish-plan, ci:notes-input, ci:published-notes,
-// ci:changelog, ci:release-body, ci:bump, ci:pr-note, ci:port, ci:rc-notes. (CI passed on the
+// ci:changelog, ci:release-body, ci:bump, ci:pr-note, ci:port, ci:rc-notes,
+// ci:extension-plan, ci:extension-zip, ci:extension-notes. (CI passed on the
 // RC's commit: scripts/ci-passed.mjs, with no dependencies.) They print KEY=value
 // lines for $GITHUB_OUTPUT and read the checkout's tags. (The rc fix-up is
 // scripts/rc-fixup.mjs, with no dependencies, for the jobs that hold npm's
@@ -86,6 +97,13 @@ import {
 	type NoteKind,
 	type ReleaseNotesFile,
 } from "../src/shared/releaseNotes.js";
+import {
+	checkExtensionZip,
+	extensionPlan,
+	extensionReleaseBody,
+	planOutput,
+	releaseExtension,
+} from "./release-extension.js";
 import {
 	hotfixStart,
 	hotfixStatus,
@@ -210,7 +228,7 @@ const publishIo: PublishIo = {
 
 function usage(): never {
 	console.error(
-		'usage: pnpm release local [--out <dir>] [--no-install] | status | hotfix [vX.Y.Z] | promote [<rc tag>] [--next patch|minor|major] | promote --hotfix X.Y.Z | publish [<run-id>] | withdraw <version>... "<why>" [--deprecate-only] | next <patch|minor|major|X.Y.Z> | merge-ok <pr> | note <CAR-N> "<text>" [--kind new|improved|fixed] | note <CAR-N> --none "<why>" | notes [X.Y.Z] [--pr] | notes check',
+		'usage: pnpm release local [--out <dir>] [--no-install] | status | hotfix [vX.Y.Z] | promote [<rc tag>] [--next patch|minor|major] | promote --hotfix X.Y.Z | publish [<run-id>] | withdraw <version>... "<why>" [--deprecate-only] | next <patch|minor|major|X.Y.Z> | merge-ok <pr> | note <CAR-N> [--extension] "<text>" [--kind new|improved|fixed] | note <CAR-N> [--extension] --none "<why>" | notes [X.Y.Z] [--pr] | notes check | extension <patch|minor|major>',
 	);
 	process.exit(2);
 }
@@ -540,9 +558,11 @@ async function main(argv: string[]) {
 			let kind: NoteKind | undefined;
 			let none: string | undefined;
 			let text: string | undefined;
+			let extension = false;
 			for (let i = 0; i < args.length; i++) {
 				const a = args[i] ?? "";
-				if (a === "--kind") {
+				if (a === "--extension") extension = true;
+				else if (a === "--kind") {
 					const k = args[++i] ?? "";
 					if (!(NOTE_KINDS as readonly string[]).includes(k)) usage();
 					kind = k as NoteKind;
@@ -559,7 +579,45 @@ async function main(argv: string[]) {
 				mustLinear(),
 				id,
 				none !== undefined ? { none } : { text: text ?? "", kind },
+				extension ? "extension" : "crb",
 			);
+			return;
+		}
+		case "extension": {
+			// pnpm release extension <patch|minor|major> (CAR-370).
+			if (rest.length !== 1) usage();
+			const dir = mkdtempSync(join(tmpdir(), "crb-extension-"));
+			await releaseExtension(
+				io,
+				mustLinear(),
+				kindArg(rest[0]),
+				join(dir, "worktree"),
+			);
+			return;
+		}
+		case "ci:extension-plan": {
+			// ci:extension-plan: what this commit means for the store
+			// (extension-release.yml; git only, the checkout's tags).
+			if (rest.length !== 0) usage();
+			console.log(planOutput(await extensionPlan(io)));
+			return;
+		}
+		case "ci:extension-zip": {
+			// ci:extension-zip <zip> <A.B.C>: fails unless the store zip's
+			// manifest is that version with exactly the extension's permissions
+			// and no key.
+			const [zip, version] = rest;
+			if (!zip || !version || rest.length !== 2) usage();
+			await checkExtensionZip(io, zip, version);
+			return;
+		}
+		case "ci:extension-notes": {
+			// ci:extension-notes <A.B.C> <sha>: extension-vA.B.C's GitHub
+			// release text (git only).
+			const [version, sha] = rest;
+			if (!version || !sha || !/^[0-9a-f]{40}$/.test(sha) || rest.length !== 2)
+				usage();
+			console.log(await extensionReleaseBody(io, version, sha));
 			return;
 		}
 		case "notes": {
