@@ -481,7 +481,7 @@ export interface SessionProgress {
 }
 
 /** One cluster as `clusters` lists it (CAR-240): ranges inclusive. */
-export interface LayoutClusterOut {
+interface LayoutClusterOut {
 	id: string;
 	old: [number, number][];
 	new: [number, number][];

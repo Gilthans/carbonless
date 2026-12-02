@@ -128,7 +128,7 @@ export interface LaidOut {
  * snapshot's own when it is a patch set, else the one its start would
  * carry (sinceFileHunks). Raw: fileLayout drops what doesn't fit.
  */
-export function sinceLayout(
+function sinceLayout(
 	target: LaidOut,
 	entry: { path: string; layout?: StoredLayout },
 ): StoredLayout | undefined {
