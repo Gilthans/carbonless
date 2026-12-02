@@ -8,8 +8,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { quietFor } from "../../../test/sleep";
 import { ConfigUnreadableError } from "../config";
-import { BUSY_TTL_MS, IdleWatch, ignoredRequest, QUIET_MS } from "./idle";
+import {
+	BUSY_TTL_MS,
+	IdleWatch,
+	ignoredRequest,
+	MAX_TABS,
+	QUIET_MS,
+} from "./idle";
 import type { Install } from "./install";
 import { type RegistryAnswer, RegistryError } from "./registry";
 import type { HelperConfig } from "./updateHelper";
@@ -373,6 +380,114 @@ describe("auto-install (CAR-423)", () => {
 			UpdateRefusedError,
 		);
 		expect(existsSync(join(dir, "auto-install.json"))).toBe(false);
+	});
+
+	it("asks npm again right before installing: a version withdrawn since the last check is never installed (fix round 1, S3)", async () => {
+		const { u, helpers, offers, idle, c } = updater();
+		const hold = idle.request();
+		await u.start();
+		await u.settled();
+		expect(u.info().available).toBe("0.3.0");
+		// Withdrawn (deprecated) since: the next look's own check drops it.
+		offers.newer = answer(null, { deprecated: ["0.3.0"] });
+		hold();
+		c.t += QUIET_MS;
+		expect(await u.autoInstallIfIdle()).toBe(false);
+		expect(u.info().available).toBeNull();
+		expect(helpers).toEqual([]);
+		expect(existsSync(join(dir, "auto-install.json"))).toBe(false);
+		u.stop();
+	});
+
+	it("crb turns busy while the record is written: the record goes back, the version is still tried later (S4)", async () => {
+		writeFileSync(
+			join(dir, "auto-install.json"),
+			JSON.stringify({ tried: "0.2.5" }),
+		);
+		let calls = 0;
+		let busyFrom = 3;
+		const { u, helpers, idle, c } = updater({
+			busyElsewhere: () => ++calls >= busyFrom,
+		});
+		const hold = idle.request();
+		await u.start();
+		await u.settled();
+		hold();
+		c.t += QUIET_MS;
+		calls = 0;
+		// Ready, still ready after its check, busy after the write.
+		expect(await u.autoInstallIfIdle()).toBe(false);
+		expect(autoFile()).toEqual({ tried: "0.2.5" });
+		expect(helpers).toEqual([]);
+		busyFrom = Number.POSITIVE_INFINITY;
+		expect(await u.autoInstallIfIdle()).toBe(true);
+		expect(helpers.map((h) => h.version)).toEqual(["0.3.0"]);
+		u.stop();
+	});
+
+	it("under a service manager: a failed install keeps crb, clears `from` (no 'Updated' later), and says it tried (N5, S5)", async () => {
+		const { u } = updater({
+			service: async () => ({ manager: "systemd (crb.service)", exitCode: 75 }),
+			run: async () => ({ code: 1, output: "npm error code E404" }),
+		});
+		await u.start();
+		await u.settled();
+		await expect.poll(() => u.info().failed?.version ?? null).toBe("0.3.0");
+		await expect.poll(() => autoFile()).toEqual({ tried: "0.3.0" });
+		expect(u.info()).toMatchObject({ state: "idle", autoWaiting: "tried" });
+		u.stop();
+	});
+
+	it("under a service manager: after the install, the exit waits for the requests under way (bounded) (S2)", async () => {
+		const exits: number[] = [];
+		const { u, idle } = updater({
+			autoInstall: false,
+			service: async () => ({ manager: "systemd (crb.service)", exitCode: 75 }),
+			run: async () => ({ code: 0, output: "" }),
+			exit: (code) => exits.push(code),
+			graceMs: 10,
+			drainMs: 60_000,
+		});
+		await u.start();
+		await u.settled();
+		// A reply posted while npm installs.
+		const reply = idle.request();
+		await u.update("0.3.0");
+		await expect.poll(() => u.info().state).toBe("restarting");
+		await quietFor(300, "an exit while the reply is under way");
+		expect(exits).toEqual([]);
+		reply();
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("the exit's wait is bounded: a request that never ends doesn't keep crb up", async () => {
+		const exits: number[] = [];
+		const { u, idle } = updater({
+			autoInstall: false,
+			service: async () => ({ manager: "systemd (crb.service)", exitCode: 75 }),
+			run: async () => ({ code: 0, output: "" }),
+			exit: (code) => exits.push(code),
+			graceMs: 10,
+			drainMs: 50,
+		});
+		await u.start();
+		await u.settled();
+		idle.request();
+		await u.update("0.3.0");
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("more busy tabs than it keeps: busy (never one evicted), until the overflow's report runs out (S6)", () => {
+		const { c, idle } = clock();
+		for (let i = 0; i < MAX_TABS; i++) idle.report(`tab-${i}`, true);
+		idle.report("extra", true);
+		expect(idle.busyTabs()).toBe(MAX_TABS + 1);
+		for (let i = 0; i < MAX_TABS; i++) idle.report(`tab-${i}`, false);
+		expect(idle.idle()).toBe(false);
+		c.t += BUSY_TTL_MS;
+		expect(idle.idle()).toBe(true);
 	});
 
 	it("the pages' update polls and busy reports never count as requests", () => {

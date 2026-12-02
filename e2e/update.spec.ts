@@ -15,7 +15,9 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { FAKE_ACP_BIN, writeAcpScenario } from "../test/fake-acp/scenario";
 import { quietFor } from "../test/sleep";
+import { chip, reviewDrawer, spawnAgent } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight } from "./files-ui";
 import {
 	expect,
@@ -2073,14 +2075,70 @@ it("a failed auto-install shows like a failed Update and isn't tried again for t
 	// tried again by itself.
 	await fetch(`${url}/api/update/check`, { method: "POST" });
 	const after = await updateInfo(url);
+	// Why it doesn't come: it tried NEWER already (not idleness).
 	expect(after).toMatchObject({
 		current: CURRENT,
 		available: NEWER,
 		state: "idle",
-		autoWaiting: null,
+		autoWaiting: "tried",
 	});
 	expect(after?.lastChecked).not.toBe(before);
 	await quietFor(500, "a second auto-install of the failed version");
 	expect(npmCalls(installed)).toBe(1);
 	expect((await updateInfo(url))?.state).toBe("idle");
+});
+
+it("Auto-install waits while the review conversation's Ask agent box holds a question (memory only)", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+}) => {
+	test.skip(isMobile, "no layout of its own");
+	test.slow();
+	await pr();
+	const dir = join(workdir, "config", "carbonless");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(
+		join(dir, "config.json"),
+		JSON.stringify({
+			agent: { command: "claude-agent-acp", args: [], env: {}, leash: "open" },
+			updates: { autoInstall: true },
+		}),
+	);
+	installed.tags.latest = CURRENT;
+	installed.tags.rc = CURRENT;
+	const scenario = writeAcpScenario(workdir, {
+		agent: { name: "Fake Agent", version: "9.9.9" },
+		answers: [{ text: "ok" }],
+	});
+	const { url } = await installed.start([], {
+		PATH: `${FAKE_ACP_BIN}:${installed.env.PATH ?? ""}`,
+		CRB_FAKE_ACP: scenario,
+		CRB_FAKE_ACP_LOG: join(workdir, "fake-acp.log"),
+	});
+	const review = await openReview(url);
+	await spawnAgent(review);
+	await page.goto(review);
+	await expect(chip(page)).toHaveAttribute("data-state", /ready|off/);
+	await chip(page).click();
+	const box = reviewDrawer(page).getByRole("textbox", { name: "Ask agent" });
+	const reported = page.waitForResponse(
+		(r) => r.url().endsWith("/api/update/busy") && r.status() === 204,
+	);
+	await box.fill("What about the edge case");
+	await reported;
+	await publishNewer(url, installed);
+	await expect
+		.poll(async () => (await updateInfo(url))?.autoWaiting)
+		.toBe("unsent");
+	await quietFor(500, "an auto-install while a question is unasked");
+	expect(await updateInfo(url)).toMatchObject({
+		state: "idle",
+		current: CURRENT,
+		autoWaiting: "unsent",
+	});
+	expect(npmCalls(installed)).toBe(0);
+	await expect(box).toHaveValue("What about the edge case");
 });

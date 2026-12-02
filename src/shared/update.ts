@@ -68,9 +68,10 @@ export interface UpdateInfo {
 	/**
 	 * An auto-install of `available` waits: a tab has something typed and
 	 * unsent ("unsent"), or a request or an agent's turn is under way
-	 * ("busy"); null otherwise.
+	 * ("busy"); or it never comes, as auto-install tried that version
+	 * already ("tried": it failed); null otherwise.
 	 */
-	autoWaiting: "unsent" | "busy" | null;
+	autoWaiting: "unsent" | "busy" | "tried" | null;
 	/**
 	 * This crb was auto-installed, from `from` (What's new up to it);
 	 * null otherwise.

@@ -21,6 +21,7 @@ import { useTypedUnsent, useUnsaved } from "./files/useSetStates";
 import { SpinnerIcon } from "./Spinner";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
+import { typedFieldsDirty, watchTypedFields } from "./typedFields";
 import { Command, IconButton } from "./UpdateCommand";
 import { WhatsNewModal } from "./WhatsNew";
 
@@ -223,10 +224,14 @@ function Toast(props: {
 	// once with nothing unsaved; else offers Reload, and leaving asks as
 	// always (an ask the reviewer answered at Update covered only what was
 	// unsaved then, and another tab's Update asked nothing here).
+	// Typed text no store keeps (typedFields.ts) asks too: a restart the
+	// reviewer didn't start (an auto-install) never reloads it away.
+	useEffect(() => watchTypedFields(), []);
 	const back = useCallback(
 		(version: string) => {
-			if (unsavedNow.current) setPhase({ kind: "back", version });
-			else window.location.reload();
+			if (unsavedNow.current || typedFieldsDirty()) {
+				setPhase({ kind: "back", version });
+			} else window.location.reload();
 		},
 		[setPhase],
 	);

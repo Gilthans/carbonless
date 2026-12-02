@@ -12,8 +12,11 @@
 export const QUIET_MS = 1_000;
 /** How long a tab's "busy" holds without a fresh report. */
 export const BUSY_TTL_MS = 3 * 60_000;
-/** The most tabs remembered as busy (the oldest report goes first). */
-const MAX_TABS = 200;
+/**
+ * The most tabs remembered as busy. Past it a new busy report is not kept,
+ * but crb counts as busy until BUSY_TTL_MS after it: never one evicted.
+ */
+export const MAX_TABS = 200;
 
 /**
  * Requests that never keep an auto-install waiting: the pages' own polls
@@ -32,6 +35,8 @@ export class IdleWatch {
 	#inFlight = 0;
 	#lastChange: number;
 	readonly #busy = new Map<string, number>();
+	/** Busy past MAX_TABS: until when. */
+	#overflowUntil = 0;
 	readonly #now: () => number;
 	readonly #listeners = new Set<() => void>();
 
@@ -58,12 +63,10 @@ export class IdleWatch {
 	report(tab: string, busy: boolean): void {
 		this.#busy.delete(tab);
 		if (busy) {
-			this.#busy.set(tab, this.#now() + BUSY_TTL_MS);
-			while (this.#busy.size > MAX_TABS) {
-				const oldest = this.#busy.keys().next().value;
-				if (oldest === undefined) break;
-				this.#busy.delete(oldest);
-			}
+			const until = this.#now() + BUSY_TTL_MS;
+			this.busyTabs();
+			if (this.#busy.size >= MAX_TABS) this.#overflowUntil = until;
+			else this.#busy.set(tab, until);
 		} else {
 			this.#changed();
 		}
@@ -75,7 +78,7 @@ export class IdleWatch {
 		for (const [tab, until] of this.#busy) {
 			if (until <= now) this.#busy.delete(tab);
 		}
-		return this.#busy.size;
+		return this.#busy.size + (this.#overflowUntil > now ? 1 : 0);
 	}
 
 	/** Requests under way. */

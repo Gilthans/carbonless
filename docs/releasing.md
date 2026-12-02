@@ -889,27 +889,41 @@ on one click (CAR-108), or by itself once idle when Auto-install is on
   - the last check confirmed it (a successful answer named it; never a
     deprecated or withdrawn version, never one older than or equal to the
     running one);
-  - crb is idle: no API request under way nor for a second (the pages'
-    `/api/update*` polls, `/api/version` and trace posts don't count), no
-    agent in a turn, and no open tab with something typed and unsent: each
-    tab says so (`POST /api/update/busy`, a random tab id) while it has a
-    reply, edit or new-thread draft, a verdict message, a typed agent
-    question or an edited suggested comment (what leaving would lose, and
-    also what storage keeps), again every 30 s; a tab that stops reporting
-    counts as busy for 3 minutes. `/api/update`'s `autoWaiting` says what
-    it waits for (`unsent`, `busy`), shown beside the switch;
+  - npm still offers it: a check runs right before the install, so a
+    version withdrawn since the last hourly check is never installed;
+  - crb is idle: no API request under way nor for a second (every
+    request under `/api/update` counts as none, GET or POST: the pages'
+    polls, Update, the switches, busy reports; so do `/api/version`,
+    `/api/trace` and `/api/activity`; a request refused for a missing key
+    still counts, which only delays), no agent in a turn, and no open tab
+    with something typed and unsent: each tab says so (`POST
+    /api/update/busy`, a random tab id) while it has a reply, edit or
+    new-thread draft, a verdict message, text in an Ask agent box (a
+    thread's, the review conversation's, a code span's), an edited
+    suggested comment, or text typed into any other field (glossary, one-tap
+    questions, agent setup: `src/web/typedFields.ts`, until cleared or
+    closed; search boxes aside), again every 30 s. A tab that stops
+    reporting counts as busy for 3 minutes; past 200 busy tabs crb counts
+    as busy rather than forget one. `/api/update`'s `autoWaiting` says
+    what it waits for (`unsent`, `busy`, shown beside the switch), or
+    `tried` when that version was tried already;
   - auto-install never tried that version before. `auto-install.json` in
     the state dir records `{ tried, from }` before the install starts, so a
     failure (shown like a failed Update) or a crash never loops, across
     restarts; a newer version gets a fresh try. The crb that starts on the
-    tried version reads `from` once (`/api/update`'s `installed`): the toast
+    tried version reads `from` once (`/api/update`'s `installed`; a failure
+    that leaves crb running, or a look that turns out not idle after the
+    record was written, puts the record back without `from`): the toast
     says "Updated vX", and its What's new (`GET /api/update/installed-notes`,
     from the new build's own notes) lists what changed since `from`.
   It looks again every 5 s, after each check, and a moment after the last
   request ends or a tab clears. While it is on, pages poll `/api/update` every 15 s
   (not 10 minutes) when nothing is on offer, and any page that sees crb
   back on another version than it last saw reloads (or shows Reload with
-  unsaved work), as after one-click Update.
+  unsaved work, or text typed in any field), as after one-click Update.
+  Once installed, crb exits only when no request is under way (at most 30 s
+  past the grace), so a reply posted while a service's install ran gets
+  its answer and isn't sent twice.
 - **Only builds npm served.** The check runs only when the package crb runs
   from (in some `node_modules`) has a `package.json` whose `gitHead` is the
   build's own clean commit, at the build's version: CI writes `gitHead` into

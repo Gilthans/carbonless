@@ -167,16 +167,13 @@ function AutoInstallSwitch(props: {
 							onClick={() => {
 								if (!off) props.choose(!props.on);
 							}}
-							className={`flex min-h-10 items-center gap-2 rounded-md px-2 text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${
+							className={`flex min-h-10 min-w-10 items-center justify-center rounded-md px-2 text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${
 								off ? "cursor-default opacity-60 hover:bg-transparent" : ""
 							}`}
 						>
-							<span className={props.pending !== null ? "invisible" : ""}>
-								Auto-install
-							</span>
 							<span
 								aria-hidden
-								className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${
+								className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${props.pending !== null ? "invisible" : ""} ${
 									shown
 										? "border-accent bg-accent"
 										: "border-line-strong bg-pressed"
@@ -192,7 +189,7 @@ function AutoInstallSwitch(props: {
 					)}
 				</Tooltip>
 				{props.pending !== null && (
-					<span className="pointer-events-none absolute inset-y-0 left-2 flex items-center">
+					<span className="pointer-events-none absolute inset-0 flex items-center justify-center">
 						<Spinner label="Saving Auto-install" />
 					</span>
 				)}
@@ -202,11 +199,13 @@ function AutoInstallSwitch(props: {
 					· {props.why}
 				</span>
 			)}
-			{!props.why && props.on && props.waiting && (
-				<span data-testid="auto-install-waiting" className="text-warn">
-					· waits: {props.waiting === "unsent" ? "unsent text" : "crb busy"}
-				</span>
-			)}
+			{!props.why &&
+				props.on &&
+				(props.waiting === "unsent" || props.waiting === "busy") && (
+					<span data-testid="auto-install-waiting" className="text-warn">
+						· waits: {props.waiting === "unsent" ? "unsent text" : "crb busy"}
+					</span>
+				)}
 		</>
 	);
 }

@@ -18,6 +18,7 @@ import {
 import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
 import { useThreadWrites } from "../threads/threadWrites";
+import { useTypedFields } from "../typedFields";
 import { useVerdictDraft, verdictDraftFor } from "../verdict/verdictDraft";
 import { overlayReview, StateSync, type SyncState } from "./stateSync";
 
@@ -227,7 +228,7 @@ export function useUnsaved(): boolean {
  * auto-install waits while any tab says so): whatever leaving would lose
  * (useUnsaved), and also what a reload would keep: reply, edit and
  * new-thread drafts and their writes, the verdict's message, an edited
- * suggested comment.
+ * suggested comment, and text typed into any other field (typedFields.ts).
  */
 export function useTypedUnsent(): boolean {
 	const unsaved = useUnsaved();
@@ -239,8 +240,12 @@ export function useTypedUnsent(): boolean {
 		agentCommentsUnsent,
 		agentCommentsUnsent,
 	);
+	// Any other field's typed text (a glossary pane, a one-tap question,
+	// the agent setup): memory only, so it counts too.
+	const fields = useTypedFields();
 	return (
 		unsaved ||
+		fields ||
 		drafts ||
 		busy ||
 		verdict.text.trim() !== "" ||

@@ -83,6 +83,10 @@ const INSTALL_TIMEOUT_MS = 10 * 60_000;
  */
 const AUTO_TICK_MS = 5_000;
 
+/** How long an exit waits for the requests under way to end, at most. */
+const DRAIN_MS = 30_000;
+const DRAIN_POLL_MS = 100;
+
 /** How long after crb may have turned idle it looks (QUIET_MS and a bit). */
 const QUIET_LOOK_MS = 1_200;
 
@@ -190,6 +194,8 @@ export interface UpdaterOptions {
 	idle?: IdleWatch;
 	/** AUTO_TICK_MS, shorter in tests. */
 	autoTickMs?: number;
+	/** DRAIN_MS, shorter in tests. */
+	drainMs?: number;
 }
 
 /** What the auto-install file holds. */
@@ -354,9 +360,15 @@ export class Updater {
 	 */
 	async autoInstallIfIdle(): Promise<boolean> {
 		if (!this.#autoReady()) return false;
-		const version = this.#available as string;
 		this.#autoRunning = true;
+		const before = this.#tried;
+		let recorded = false;
 		try {
+			// Asked again right now: a version npm withdrew (deprecated) since
+			// the last check is never installed (the check drops it).
+			await this.checkNow();
+			const version = this.#available;
+			if (version === null || !this.#autoReady(true, true)) return false;
 			const record: AutoRecord = {
 				tried: version,
 				from: this.#o.build.version,
@@ -373,39 +385,63 @@ export class Updater {
 				return false;
 			}
 			this.#tried = version;
-			// Still idle and still on offer after the write.
-			if (!this.#autoReady(true)) return false;
+			recorded = true;
+			// Still idle and still this offer after the write: else the
+			// record goes back to what it was (not tried, no `from`).
+			if (this.#available !== version || !this.#autoReady(true)) {
+				this.#tried = before;
+				await this.#writeAuto(before);
+				return false;
+			}
 			this.#log(`[${new Date().toISOString()}] auto-install of ${version}\n`);
 			await this.update(version);
 			return true;
 		} catch {
 			// Shown like a failed Update (#failed); never retried.
+			if (recorded) await this.#writeAuto(this.#tried);
 			return false;
 		} finally {
 			this.#autoRunning = false;
 		}
 	}
 
+	/** The auto file with `tried` alone (no `from`: nothing is being installed). */
+	async #writeAuto(tried: string | null): Promise<void> {
+		await writeFileAtomic(
+			this.#autoFile,
+			`${JSON.stringify(tried ? { tried } : {})}\n`,
+		).catch(() => {});
+	}
+
 	/** An auto-install would start now but for crb's idleness. */
-	#autoCandidate(running = false): boolean {
+	#autoCandidate(running = false, checkTried = !running): boolean {
+		const v = this.#available;
+		return (
+			this.#autoOffer() &&
+			v !== null &&
+			(!this.#autoRunning || running) &&
+			(!checkTried || this.#tried === null || isNewer(v, this.#tried))
+		);
+	}
+
+	/** An offer auto-install may take, but for what was tried and who runs. */
+	#autoOffer(): boolean {
 		const v = this.#available;
 		return (
 			this.#o.enabled &&
 			this.#auto &&
-			(!this.#autoRunning || running) &&
 			!this.#starting &&
 			this.#state === "idle" &&
 			v !== null &&
 			v === this.#confirmed &&
 			isNewer(v, this.#o.build.version) &&
-			(running || this.#tried === null || isNewer(v, this.#tried)) &&
 			this.#oneClick()
 		);
 	}
 
-	#autoReady(running = false): boolean {
+	#autoReady(running = false, checkTried = !running): boolean {
 		return (
-			this.#autoCandidate(running) &&
+			this.#autoCandidate(running, checkTried) &&
 			!this.#o.busyElsewhere?.() &&
 			this.idle.idle()
 		);
@@ -413,6 +449,16 @@ export class Updater {
 
 	/** What an auto-install on its way waits for (UpdateInfo.autoWaiting). */
 	#autoWaiting(): UpdateInfo["autoWaiting"] {
+		const v = this.#available;
+		// Tried before (it failed, or crb didn't come back on it): never again.
+		if (
+			this.#autoOffer() &&
+			v !== null &&
+			this.#tried !== null &&
+			!isNewer(v, this.#tried)
+		) {
+			return "tried";
+		}
 		if (!this.#autoCandidate()) return null;
 		if (this.idle.busyTabs() > 0) return "unsent";
 		if (this.idle.inFlight() > 0 || this.#o.busyElsewhere?.()) return "busy";
@@ -812,6 +858,8 @@ export class Updater {
 					this.#exitSoon(exitCode);
 				} else {
 					this.#failed = { version, tail: tailOf(output), command: display };
+					// crb goes on: nothing installed says "Updated" later.
+					if (this.#tried !== null) void this.#writeAuto(this.#tried);
 					this.#state = "idle";
 				}
 			})();
@@ -854,6 +902,7 @@ export class Updater {
 					tail: `The updater could not start: ${why}`,
 					command: display,
 				};
+				if (this.#tried !== null) void this.#writeAuto(this.#tried);
 				throw error;
 			} finally {
 				this.#starting = null;
@@ -866,11 +915,24 @@ export class Updater {
 		return done;
 	}
 
+	/**
+	 * Exits after RESTART_GRACE_MS, once no request is under way (at most
+	 * DRAIN_MS more): a reply posted while a service's install ran gets its
+	 * answer, never cut off (and sent again as a duplicate).
+	 */
 	#exitSoon(code: number): void {
-		setTimeout(
-			() => this.#o.exit(code),
-			this.#o.graceMs ?? RESTART_GRACE_MS,
-		).unref();
+		const drainUntil =
+			Date.now() +
+			(this.#o.graceMs ?? RESTART_GRACE_MS) +
+			(this.#o.drainMs ?? DRAIN_MS);
+		const exitWhenDrained = () => {
+			if (this.idle.inFlight() === 0 || Date.now() >= drainUntil) {
+				this.#o.exit(code);
+				return;
+			}
+			setTimeout(exitWhenDrained, DRAIN_POLL_MS).unref();
+		};
+		setTimeout(exitWhenDrained, this.#o.graceMs ?? RESTART_GRACE_MS).unref();
 	}
 
 	#log(text: string): void {

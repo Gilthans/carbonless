@@ -336,6 +336,29 @@ describe("UpdateToast", () => {
 			await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
 		});
 
+		it("crb back on another version while a field on the page holds typed text: no reload by itself, Reload instead (fix round 1, S1)", async () => {
+			let info: UpdateInfo = { ...AUTO, available: null };
+			serve({ info: () => info });
+			show();
+			await waitFor(() =>
+				expect(client.getQueryData(["update"])).toMatchObject({
+					current: "0.2.0",
+				}),
+			);
+			await act(() => Promise.resolve());
+			// A glossary definition half written: no store keeps it.
+			const area = document.createElement("textarea");
+			document.body.append(area);
+			area.focus();
+			area.value = "a half-written definition";
+			area.dispatchEvent(new Event("input", { bubbles: true }));
+			info = { ...info, current: "0.3.0" };
+			await act(() => client.refetchQueries({ queryKey: ["update"] }));
+			expect((await toast()).dataset.state).toBe("back");
+			expect(reload).not.toHaveBeenCalled();
+			area.remove();
+		});
+
 		it("after an auto-install: Updated vX, its What's new from the version it left, no Update; seen once", async () => {
 			const info: UpdateInfo = {
 				...OFFER,
