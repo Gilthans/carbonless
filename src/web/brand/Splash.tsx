@@ -42,7 +42,10 @@ export const Splash = memo(function Splash({
 			>
 				<svg
 					viewBox={`0 0 ${splash.width} ${splash.height}`}
-					preserveAspectRatio="none"
+					// Its own proportions, scaled to fill the box and cropped past
+					// it (the fade's side): a narrow phone box shows the dense
+					// left end at full size, never a squeezed copy of the whole.
+					preserveAspectRatio="xMinYMid slice"
 					width="100%"
 					height="100%"
 					className="block"
@@ -90,7 +93,9 @@ export const Splash = memo(function Splash({
 /**
  * The review title's splash: paint from the left and from the right (each
  * its own drawing from the review's key), one band over both across the
- * parent. Narrower on a phone, where the title wraps over most of the row.
+ * parent. On a phone, where the title wraps to several lines, each keeps
+ * to a row-high strip (the left one at the top, the right one at the
+ * bottom), so the paint keeps its long, flung shape.
  */
 export function TitleSplash({ seed }: { seed: string }) {
 	return (
@@ -98,13 +103,13 @@ export function TitleSplash({ seed }: { seed: string }) {
 			<Splash
 				seed={`${seed}:left`}
 				band={false}
-				className="-inset-y-1 -left-2 w-[min(22%,200px)] sm:w-[min(30%,320px)]"
+				className="-top-1 -left-2 h-12 w-[min(60%,260px)] sm:-inset-y-1 sm:h-auto sm:w-[min(30%,320px)]"
 			/>
 			<Splash
 				seed={`${seed}:right`}
 				mirror
 				band="-inset-x-2 -inset-y-1"
-				className="-inset-y-1 -right-2 w-[min(22%,200px)] sm:w-[min(30%,320px)]"
+				className="-right-2 -bottom-1 h-12 w-[min(60%,260px)] sm:-inset-y-1 sm:h-auto sm:w-[min(30%,320px)]"
 			/>
 		</>
 	);

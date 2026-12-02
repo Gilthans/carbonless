@@ -1489,7 +1489,7 @@ export function FileDiff(props: {
 				    header's own shadow and would sit under them. */}
 				<Splash
 					seed={file.path}
-					className="top-0 left-[3px] h-11 w-[min(40%,520px)] @lg:bottom-0 @lg:h-auto"
+					className="top-0 left-[3px] h-11 w-3/5 @lg:bottom-0 @lg:h-auto @lg:w-[min(40%,520px)]"
 					band="inset-y-0 right-0 left-[3px]"
 				/>
 				{/*
@@ -2250,7 +2250,7 @@ export function GoneFile(props: {
 			>
 				<Splash
 					seed={props.path}
-					className="top-0 left-[3px] h-11 w-[min(40%,520px)] @lg:bottom-0 @lg:h-auto"
+					className="top-0 left-[3px] h-11 w-3/5 @lg:bottom-0 @lg:h-auto @lg:w-[min(40%,520px)]"
 					band="inset-y-0 right-0 left-[3px]"
 				/>
 				<button

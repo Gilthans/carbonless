@@ -525,7 +525,7 @@ export function App() {
 								>
 									{/* Paint flung in from both sides, the same for a PR
 									    every time, under a band of the header's colour
-									    across the title row (CAR-388); calmer on a phone. */}
+									    across the title row (CAR-388); on a phone a strip each, top left and bottom right. */}
 									<TitleSplash seed={`${pr.owner}/${pr.repo}#${pr.number}`} />
 									<Tooltip content="Home" describe={false}>
 										{(trigger) => (

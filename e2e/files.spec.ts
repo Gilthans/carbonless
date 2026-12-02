@@ -2546,6 +2546,14 @@ test("each file header has its own paint splash, under a band across the header 
 		expect(box?.height).toBeLessThanOrEqual(44);
 		expect(head?.height).toBeGreaterThan(44);
 	}
+	// Long, not short and fat (the owner on a phone, 2026-12-02): the box is
+	// well wider than tall, and the drawing keeps its own proportions.
+	const box = await splash.boundingBox();
+	expect(box?.width ?? 0).toBeGreaterThan(3 * (box?.height ?? 0));
+	await expect(splash.locator("svg")).toHaveAttribute(
+		"preserveAspectRatio",
+		"xMinYMid slice",
+	);
 	await expectNoPageOverflow(page);
 });
 
@@ -2581,6 +2589,7 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 					html: el.innerHTML,
 					left: r.left - parent.left,
 					right: parent.right - r.right,
+					wide: r.width / r.height,
 				};
 			}),
 		);
@@ -2588,6 +2597,9 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 	expect(left?.html).not.toBe(right?.html);
 	expect(left?.left).toBeLessThanOrEqual(0);
 	expect(right?.right).toBeLessThanOrEqual(0);
+	// Long, flung strips on a phone too, never tall narrow streaks.
+	expect(left?.wide).toBeGreaterThan(3);
+	expect(right?.wide).toBeGreaterThan(3);
 	// The title stays over the paint and the band; the band is the
 	// header's colour at 55%.
 	expect(await splashOffenders(row)).toEqual([]);
