@@ -830,15 +830,12 @@ export class Session {
 	}
 
 	/**
-	 * Compacts the review's refs (docs/review-data-storage.md, "Compaction"),
-	 * never waited for by the open: the page reads the refs as they are
-	 * either way, and a failure only leaves them as they were.
-	 */
-	/**
 	 * Converts the reviewer's old-format marks to line marks (CAR-383) off
 	 * the open's path, at low git priority, under an activity of its own:
 	 * the page reads the unconverted ref meanwhile, the same marks either
-	 * way. A failure only leaves it for the next open.
+	 * way. Its snapshots are built apart from the session's (ReviewService
+	 * convertOldMarks), so no page read waits on a background build. A
+	 * failure only leaves it for the next open.
 	 */
 	#convertOldMarks(): void {
 		this.#conversion = inBackground(() =>
@@ -855,6 +852,11 @@ export class Session {
 		);
 	}
 
+	/**
+	 * Compacts the review's refs (docs/review-data-storage.md, "Compaction"),
+	 * never waited for by the open: the page reads the refs as they are
+	 * either way, and a failure only leaves them as they were.
+	 */
 	#compact(): void {
 		this.#compaction = this.reviews.compact(this.reviewId, this.viewer).then(
 			(r) => {

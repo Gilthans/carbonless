@@ -434,15 +434,16 @@ export class ReviewService {
 	/**
 	 * Rewrites the reviewer's progress ref from old-format marks to line
 	 * marks, when it holds any and the result folds the same (CAR-383,
-	 * compact.ts convertProgress), with this service's snapshots. True
-	 * when the ref was rewritten (converted, or a mismatch recorded).
+	 * compact.ts convertProgress). Its snapshots are its own, built from
+	 * the pins, never this service's shared ones: a page's read never waits
+	 * on a build started at background priority (an earlier patch set may
+	 * be built twice). True when the ref was rewritten (converted, or a
+	 * mismatch recorded).
 	 */
 	async convertOldMarks(reviewId: string, slug: string): Promise<boolean> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
-		const done = await convertProgress(this.store, reviewId, slug, {
-			snapshots: (record) => this.#source(record, reviewId, slug),
-		});
+		const done = await convertProgress(this.store, reviewId, slug);
 		return done !== null;
 	}
 

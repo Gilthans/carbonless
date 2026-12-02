@@ -33,6 +33,7 @@ import { clonePath } from "./clone";
 import { buildSnapshot } from "./diff/snapshot";
 import { GhError } from "./errors";
 import { ghIdle } from "./gh";
+import { inBackgroundNow } from "./git";
 import { registerMcp } from "./mcp/routes";
 import { parseHead } from "./pinnedHead";
 import type { SessionRegistry } from "./registry";
@@ -275,8 +276,10 @@ describe("Session", () => {
 		const key = firstKey(s);
 		const path =
 			snap.files.find((f) => f.clusters.some((c) => c.key === key))?.path ?? "";
-		await oldClusterState(s.id, snap, path, key);
+		// Closed first: its own conversion (nothing to convert) is done before
+		// the old mark is written.
 		await s.close();
+		await oldClusterState(s.id, snap, path, key);
 		const progress = `refs/crb/reviews/${s.id}/reviewers/octo-cat/progress`;
 		const store = new RefStore(clonePath("acme", "widget"));
 		expect(
@@ -303,12 +306,18 @@ describe("Session", () => {
 		const held = new Promise<boolean>((go) => {
 			release = () => go(false);
 		});
+		let background: boolean | undefined;
 		const convert = vi
 			.spyOn(ReviewService.prototype, "convertOldMarks")
-			.mockReturnValue(held);
+			.mockImplementation(() => {
+				// Started at low git priority (CAR-368).
+				background = inBackgroundNow();
+				return held;
+			});
 		try {
 			const s = await Session.open(pr.arg, process.cwd());
 			expect(convert).toHaveBeenCalledTimes(1);
+			expect(background).toBe(true);
 			await s.review();
 			release();
 			await s.close();

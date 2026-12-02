@@ -349,7 +349,9 @@ export async function convertProgress(
 	reviewId: string,
 	slug: string,
 	options: {
+		/** Test hook: the patch sets' snapshots (default: built from the pins). */
 		snapshots?: PatchsetSnapshots;
+		/** Test hook: as CompactOptions.beforeSwap. */
 		beforeSwap?: (ref: string) => Promise<void>;
 	} = {},
 ): Promise<CompactedRef | null> {
@@ -358,8 +360,11 @@ export async function convertProgress(
 	}
 	if (!isSlug(slug)) throw new Error(`Invalid slug: ${slug}`);
 	const ref = `refs/crb/reviews/${reviewId}/reviewers/${slug}/progress`;
-	const tip = await store.tip(ref);
-	if (!tip) return null;
+	// The events as read for the page (cached by tip): no history walk
+	// unless there is something to convert, so opening a converted review
+	// costs nothing more.
+	const { tip, events } = await store.readEventsAt(ref);
+	if (!tip || !hasOldMarksToConvert(events)) return null;
 	return compactRef(
 		store,
 		ref,
@@ -369,6 +374,23 @@ export async function convertProgress(
 		(lines) => convertRef(store, ref, lines, slug, options.snapshots),
 		true,
 	);
+}
+
+/**
+ * Whether `events` (oldest first) hold an old-format mark to convert: any,
+ * unless a recorded mismatch (a `compacted` marker with
+ * `details.unconverted`) came after every one of them.
+ */
+function hasOldMarksToConvert(events: CrbEvent[]): boolean {
+	let lastOld = -1;
+	let lastRefused = -1;
+	events.forEach((e, i) => {
+		if (isLegacyMark(e)) lastOld = i;
+		else if (e.type === "compacted" && e.details?.unconverted === true) {
+			lastRefused = i;
+		}
+	});
+	return lastOld >= 0 && lastOld > lastRefused;
 }
 
 /** An event line a crb before CAR-373 wrote: a mark by cluster key. */

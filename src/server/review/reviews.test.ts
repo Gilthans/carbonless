@@ -2057,10 +2057,13 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 	it("on open: a snapshot that can't be built writes nothing (tried on the next open)", async () => {
 		await oldReview();
 		const tip = await store.tip(progressRef());
-		const failing = new ReviewService(store, async () => {
-			throw new Error("commits not fetched");
-		});
-		expect(await failing.convertOldMarks(id, "dan")).toBe(false);
+		expect(
+			await convertProgress(store, id, "dan", {
+				snapshots: async () => {
+					throw new Error("commits not fetched");
+				},
+			}),
+		).toBeNull();
 		expect(await store.tip(progressRef())).toBe(tip);
 		// The next open, with its snapshots, converts.
 		expect(await svc.convertOldMarks(id, "dan")).toBe(true);
@@ -2069,8 +2072,11 @@ describe("compaction converts old marks to line marks (CAR-373)", () => {
 	it("on open: a conversion that can't fold the same is recorded, and not tried again until an old mark lands on top", async () => {
 		await oldReview();
 		// A snapshot of another revision: the conversion can't hold.
-		const wrong = new ReviewService(store, async () => otherSnap);
-		expect(await wrong.convertOldMarks(id, "dan")).toBe(true);
+		expect(
+			await convertProgress(store, id, "dan", {
+				snapshots: async () => otherSnap,
+			}),
+		).not.toBeNull();
 		let events = await store.readEvents(progressRef());
 		expect(legacyIn(events).length).toBeGreaterThan(0);
 		expect(events.find((e) => e.type === "compacted")?.details).toEqual({

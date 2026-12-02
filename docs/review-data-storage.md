@@ -1695,8 +1695,13 @@ unreachable, so a later prune can drop them.
   `RECOMPACT_AFTER` from it. It runs after the open, in the background
   at low git priority under an activity of its own (the page renders from
   the unconverted ref meanwhile: the same marks either way); the
-  session's close waits for it. It uses the session's snapshots, built
-  once. A mark written while it converts makes its compare-and-swap fail:
+  session's close waits for it. It builds its snapshots from the pins on
+  its own, never through the session's shared ones: a page read of the
+  same patch set (the since view) never waits on a build started at
+  background priority, at the cost of building an earlier patch set
+  twice, once (only for a review that still holds old marks). An open of
+  a converted review reads only its events as the page does (cached by
+  tip): no history walk. A mark written while it converts makes its compare-and-swap fail:
   it reads the new tip and converts again (5 tries, else left as it
   was), so the mark is kept. Never in a view of the past or a pinned
   head (dev modes); a review whose PR is over is compaction's.
@@ -1708,6 +1713,14 @@ unreachable, so a later prune can drop them.
   on top) and pushes it with `--force-with-lease`; an old crb that merged
   the old history back would bring old events back, which the next open
   converts again (they fold the same).
+- **A downgrade.** A crb older than CAR-373 skips line marks. Before
+  CAR-383 only merged or closed reviews were converted; now every review
+  the reviewer opens is too. So after a downgrade below CAR-373 (a
+  withdrawn release, or an older crb pinned on purpose), **every review
+  opened since the upgrade shows its marks as unreviewed** in that older
+  crb: nothing reads as more reviewed than it is (fails closed), but the
+  reviewer has to mark those reviews again there. Upgrading again shows
+  them as they were (nothing was lost from the ref).
 - **Dropping old events.** After CAR-383, old events remain in: reviews
   nobody opens again (open PRs abandoned before the upgrade, closed ones
   Home never lists), refs whose conversion is refused (a recorded
