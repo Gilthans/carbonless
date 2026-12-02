@@ -130,7 +130,7 @@ export function Section(props: {
 			<div className="flex items-baseline gap-2 px-1 pb-1.5">
 				<h2
 					id={headingId}
-					className="flex items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
+					className="flex min-w-0 items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
 				>
 					<Flourish mirror size={HOME_FLOURISH} />
 					{id === "turn" && (
