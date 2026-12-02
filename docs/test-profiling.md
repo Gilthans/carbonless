@@ -134,7 +134,11 @@ The `crb: …` phases are spans too while tracing, the calls under them
 nested. Since CAR-296, `crb: clone` spans only a first clone (it used to
 wrap every open's `ensureClone`, its lock and checks included: an open
 of a cloned repo now has no `crb: clone` span), and `crb: fetch pr` is
-fetchPr's own, under the repo lock, so a head check's fetch has one too.
+a PR fetch's own, under the repo lock, so a head check's fetch has one too.
+Since CAR-416 fetchPrs of one clone share fetches (those asked while one
+runs go in the next, together): one `crb: fetch pr` span may serve several
+opens, and an open's may start before `gh pr view` ends (fetched against a
+guessed base beside it).
 Compare runs from before that change by `git fetch` rather than by
 these spans.
 

@@ -60,7 +60,7 @@ import {
 	keepAfterComment,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
-import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
+import { ensureClone, ensureCommit, fetchPr, prefetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
@@ -718,6 +718,10 @@ export class Session {
 		// below as "not logged in" all the same (runGh), and that check was
 		// 0.7 s before anything else on a real open.
 		const ref = await resolvePrRef(arg, cwd);
+		// The PR's refs are fetched beside GitHub's lookup, against a
+		// guessed base (CAR-416): fetchPr uses the fetch when the guess was
+		// right, and fetches again itself when it wasn't.
+		const early = prefetchPr(ref.owner, ref.repo, ref.number).catch(() => null);
 		// Independent reads: at once (each gh call is a few hundred ms). The
 		// login is the server's (ViewerCache), read only when it has none.
 		let metaAt = 0;
@@ -749,10 +753,13 @@ export class Session {
 				: null,
 		]);
 		progress(`fetching PR #${meta.number}…`);
-		// Its phase (crb: fetch pr) is fetchPr's own, under the repo lock.
+		// Its phase (crb: fetch pr) is the shared fetch's, under the repo lock.
+		const prefetched = await early;
 		const fetched = await fetchPr(repo, meta, {
 			asOf,
 			pinned: pinned ?? undefined,
+			// Into this clone only (a renamed repo's gh answer names another).
+			prefetched: prefetched?.path === repo ? prefetched : undefined,
 		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
@@ -3035,10 +3042,18 @@ export class Session {
 			this.#exclusive(async () => {
 				const seq = ++this.#metaSeq;
 				const signal = this.#stop.signal;
-				const meta = await fetchPrMeta(this.#ref(), { signal });
+				// The PR's refs beside GitHub's lookup, against the base it had
+				// (CAR-416).
+				const ref = this.#ref();
+				const early = prefetchPr(ref.owner, ref.repo, ref.number, signal).catch(
+					() => null,
+				);
+				const meta = await fetchPrMeta(ref, { signal });
+				const prefetched = await early;
 				const fetched = await fetchPr(this.repo, meta, {
 					signal,
 					pinned: this.pinned ?? undefined,
+					prefetched: prefetched?.path === this.repo ? prefetched : undefined,
 				});
 				this.#setMeta(seq, meta);
 				const progress = await this.#progress();

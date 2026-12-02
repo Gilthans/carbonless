@@ -1490,6 +1490,7 @@ async function call(io) {
 	}
 	const known = [
 		"auth status",
+		"auth token",
 		"api user",
 		"api graphql",
 		"repo view",
@@ -1514,6 +1515,12 @@ async function call(io) {
 			writeOut(
 				`github.com\n  ✓ Logged in to github.com account ${s.user.login}\n`,
 			);
+			exit(0);
+			break;
+		case "auth token":
+			// `gh auth token --hostname <host>`: crb's fetches' login (fetchAuth.ts).
+			if (args.length !== 4 || args[2] !== "--hostname") unsupported();
+			writeOut(`${s.authToken ?? "gho_fakeToken0"}\n`);
 			exit(0);
 			break;
 		case "api user":
