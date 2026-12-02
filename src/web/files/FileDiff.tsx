@@ -12,6 +12,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
@@ -866,7 +867,7 @@ export function FileDiff(props: {
 	const leftOut =
 		props.counted !== undefined
 			? (props.countedLeftOut ?? 0)
-			: file.clusters.length - byClusters.clusters.length;
+			: unitClusters(file).length - unitClusters(byClusters).length;
 	/**
 	 * A mark that leaves nothing unreviewed (a cluster's, or the rest of the
 	 * file's) finishes the file: an open one closes at once and the page
@@ -1486,6 +1487,7 @@ export function FileDiff(props: {
 			revision={revision}
 			onToggle={toggle}
 			onCrossOff={crossOff}
+			onMark={mark}
 			landing={props.landing}
 			threads={props.threads}
 			headSure={props.headSure}

@@ -3804,3 +3804,250 @@ describe("touch controls: a cluster's pair stacks only where its own rows have r
 		await waitFor(() => expect(stacked()).toBe(false));
 	});
 });
+
+describe("DiffBody: a custom cluster layout (CAR-240)", () => {
+	beforeEach(() => {
+		window.scrollTo = vi.fn();
+	});
+	afterEach(() => {
+		cleanup();
+		contextRanges.reset();
+		vi.unstubAllGlobals();
+		localStorage.clear();
+	});
+
+	const ADDED = ["a", "b", "c", "d", "e", "f"];
+	/** One cluster of six added lines (new 2–7). */
+	const sixAdded: FileHunks = {
+		newLineCount: 8,
+		hunks: [
+			{
+				oldStart: 1,
+				oldCount: 2,
+				newStart: 1,
+				newCount: 8,
+				lines: [
+					ctx(1, 1),
+					...ADDED.map((t, i) => add(2 + i, `added ${t}`, "A")),
+					ctx(2, 8),
+				],
+			},
+		],
+	};
+	const A = cluster("A", {
+		oldStart: 2,
+		oldCount: 0,
+		newStart: 2,
+		newCount: 6,
+		added: ADDED.map((t) => `added ${t}`),
+		lines: 6,
+	});
+
+	function show(
+		f: FileView,
+		h: FileHunks,
+		opts: { onMark?: boolean } = { onMark: true },
+	) {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				const url = new URL(String(input), "http://test");
+				const body =
+					url.pathname === "/api/files/0/hunks"
+						? h
+						: url.pathname === "/api/comments"
+							? { threads: [] }
+							: {};
+				return new Response(JSON.stringify(body), { status: 200 });
+			}),
+		);
+		const onMark = vi.fn();
+		const onToggle = vi.fn();
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<AgentPlacingProvider value={{ placements: null, until: null }}>
+					<DiffBody
+						file={f}
+						revision="r1"
+						onToggle={onToggle}
+						onCrossOff={vi.fn()}
+						onMark={opts.onMark ? onMark : undefined}
+					/>
+				</AgentPlacingProvider>
+			</QueryClientProvider>,
+		);
+		return { onMark, onToggle };
+	}
+	const boxes = () =>
+		screen.queryAllByRole("checkbox", { name: "Mark cluster reviewed" });
+	const dividers = () =>
+		document.querySelectorAll('[data-testid="cluster-divider"]');
+
+	it("a split cluster shows two boxes; ticking the second sends that part's lines only", async () => {
+		const { onMark, onToggle } = show(
+			{
+				...file([A]),
+				layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+			},
+			sixAdded,
+		);
+		await screen.findByText("added f");
+		expect(boxes()).toHaveLength(2);
+		// One divider between them, none above the file's first cluster.
+		expect(dividers()).toHaveLength(1);
+		fireEvent.click(boxes()[1] as HTMLElement);
+		expect(onMark).toHaveBeenCalledWith([
+			{ key: "A", state: "unreviewed", reviewedLines: [[3, 6]] },
+		]);
+		expect(onToggle).not.toHaveBeenCalled();
+	});
+
+	it("a split cluster's lines each show their own state", async () => {
+		// Lines 3–5 of A reviewed (its second part): the second box ticked.
+		show(
+			{
+				...file([{ ...A, reviewedLines: [[3, 6]] }]),
+				layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+			},
+			sixAdded,
+		);
+		await screen.findByText("added f");
+		const all = screen.getAllByRole("checkbox");
+		expect(all.map((b) => (b as HTMLInputElement).checked)).toEqual([
+			false,
+			true,
+		]);
+		const reviewed = Array.from(
+			document.querySelectorAll<HTMLElement>('[data-testid="diff-line"]'),
+		).map((r) => r.dataset.reviewed === "true");
+		expect(reviewed).toEqual([
+			false,
+			false,
+			false,
+			false,
+			true,
+			true,
+			true,
+			false,
+		]);
+	});
+
+	it("a merged cluster across a gap shows one box and its context inside the bar", async () => {
+		const X = cluster("X", {
+			oldStart: 2,
+			oldCount: 0,
+			newStart: 2,
+			newCount: 1,
+			added: ["x"],
+			lines: 1,
+		});
+		const Y = cluster("Y", {
+			oldStart: 4,
+			oldCount: 0,
+			newStart: 5,
+			newCount: 1,
+			added: ["y"],
+			lines: 1,
+		});
+		const h: FileHunks = {
+			newLineCount: 6,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 4,
+					newStart: 1,
+					newCount: 6,
+					lines: [
+						ctx(1, 1),
+						add(2, "x", "X"),
+						ctx(2, 3),
+						ctx(3, 4),
+						add(5, "y", "Y"),
+						ctx(4, 6),
+					],
+				},
+			],
+		};
+		const merged = {
+			cuts: [],
+			joins: [
+				{ after: ["n", 2] as const, before: ["n", 5] as const, by: "me" },
+			],
+		};
+		const { onMark } = show(
+			{ ...file([X, Y]), layout: merged as FileView["layout"] },
+			h,
+		);
+		await screen.findByText("y");
+		expect(boxes()).toHaveLength(1);
+		expect(dividers()).toHaveLength(0);
+		const rails = Array.from(
+			document.querySelectorAll<HTMLElement>(
+				'[data-testid="diff-line"][data-kind="context"]',
+			),
+		).map((r) => [r.dataset.newNo, r.dataset.rail ?? null]);
+		expect(rails).toEqual([
+			["1", null],
+			["3", "unreviewed"],
+			["4", "unreviewed"],
+			["6", null],
+		]);
+		// Its box marks both clusters' lines, each within its own.
+		fireEvent.click(boxes()[0] as HTMLElement);
+		expect(onMark).toHaveBeenCalledWith([
+			{ key: "X", state: "reviewed" },
+			{ key: "Y", state: "reviewed" },
+		]);
+	});
+
+	it("default layout renders as before", async () => {
+		const roles = () =>
+			Array.from(document.querySelectorAll("tbody")).map((body) =>
+				Array.from(body.querySelectorAll("tr")).map(
+					(tr) =>
+						`${tr.dataset.testid ?? "tr"}:${tr.dataset.kind ?? ""}${
+							tr.dataset.rail ? `:${tr.dataset.rail}` : ""
+						}${tr.querySelector('input[type="checkbox"]') ? ":box" : ""}`,
+				),
+			);
+		const seen: string[][][] = [];
+		for (const [layout, onMark] of [
+			// No layout drawn: no way to mark one.
+			[{ cuts: [{ before: ["n", 5], by: "me" }], joins: [] }, false],
+			// None stored, and one none of whose entries takes effect.
+			[undefined, true],
+			[
+				{
+					cuts: [{ before: ["n", 99], by: "me" }],
+					joins: [{ after: ["o", -1], before: ["x", 2], by: "me" }],
+				},
+				true,
+			],
+		] as const) {
+			show({ ...file([A]), layout: layout as FileView["layout"] }, sixAdded, {
+				onMark,
+			});
+			await screen.findByText("added f");
+			seen.push(roles());
+			cleanup();
+		}
+		expect(seen[0]).toEqual([
+			["hunk-header:"],
+			["diff-line:context"],
+			[
+				"diff-line:add:box",
+				"diff-line:add",
+				"diff-line:add",
+				"diff-line:add",
+				"diff-line:add",
+				"diff-line:add",
+			],
+			["diff-line:context"],
+		]);
+		expect(seen[1]).toEqual(seen[0]);
+		expect(seen[2]).toEqual(seen[0]);
+	});
+});

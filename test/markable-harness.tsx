@@ -28,8 +28,13 @@ const REVISION = "r";
 /** The marks made so far, by key, as the page's pending changes are. */
 export type MarkStore = Map<string, PendingChange>;
 
-function fileView(path: string, clusters: ClusterView[]): FileView {
+function fileView(
+	path: string,
+	clusters: ClusterView[],
+	layout?: FileView["layout"],
+): FileView {
 	return {
+		...(layout ? { layout } : {}),
 		index: 0,
 		path,
 		status: "modified",
@@ -47,6 +52,8 @@ function fileView(path: string, clusters: ClusterView[]): FileView {
 export function MarkableDiff(props: {
 	path: string;
 	clusters: ClusterView[];
+	/** The file's stored cluster layout (raw: may be anything, CAR-240). */
+	layout?: FileView["layout"];
 	store: MarkStore;
 	/** The since view from this patch set, with the engine's kinds. */
 	from?: number;
@@ -54,7 +61,7 @@ export function MarkableDiff(props: {
 	readOnly?: boolean;
 }) {
 	const [, bump] = useState(0);
-	const files = [fileView(props.path, props.clusters)];
+	const files = [fileView(props.path, props.clusters, props.layout)];
 	const served: ReviewView = {
 		revision: REVISION,
 		patchset: 2,
@@ -84,6 +91,9 @@ export function MarkableDiff(props: {
 			sinceMarks={view.sinceMarks}
 			onToggle={(c, piece) => save(toggleChange(c, piece))}
 			onCrossOff={(c, piece) => save(crossOffChange(c, piece))}
+			onMark={(changes) => {
+				for (const change of changes) save(change);
+			}}
 			onSinceMark={(piece, cross) =>
 				props.from !== undefined &&
 				save(

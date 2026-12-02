@@ -108,7 +108,7 @@ export function pairRun(
 }
 
 /** A hunk's run and the rows the view shows for it. */
-interface ViewRun {
+export interface ViewRun {
 	key?: string;
 	/** A run of orphan lines (DiffLine.orphan, CAR-216). */
 	orphan?: true;

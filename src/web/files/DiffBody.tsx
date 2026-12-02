@@ -28,6 +28,11 @@ import {
 } from "react";
 import type { SpanAgentThread } from "../../shared/agent";
 import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk";
+import {
+	type LayoutView,
+	layoutChanges,
+	layoutViews,
+} from "../../shared/layoutMarks";
 import { has, type LineRanges, size } from "../../shared/lineRanges";
 import {
 	lineIndex,
@@ -44,6 +49,7 @@ import type {
 	FileView,
 	ReviewThread,
 	SinceMark,
+	StateChange,
 } from "../../shared/types";
 import { AgentBubble } from "../agent/AgentBubble";
 import {
@@ -115,6 +121,7 @@ import {
 	READ_ONLY_TIP,
 	UNTICK_TO_CROSS,
 } from "./ClusterControls";
+import { ClusterDivider } from "./ClusterDivider";
 import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
 import { contextRanges, rangesKeyOf } from "./contextRanges";
 import { FullDiffLink, type FullDiffTarget } from "./FullDiffLink";
@@ -134,6 +141,16 @@ import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
 import { KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
+import {
+	gapsInside,
+	insideOf,
+	isSegment,
+	type LayoutOf,
+	type LayoutSegment,
+	layoutOf,
+	layoutSegments,
+	seenBefore,
+} from "./layoutRuns";
 import {
 	getPicks,
 	type Picks,
@@ -178,7 +195,7 @@ import {
 	sinceLeft,
 } from "./threadPlacement";
 import { VIEW_KEYS } from "./viewShortcuts";
-import { type DiffRow, hunkView } from "./whitespace";
+import { type DiffRow, hunkView, type ViewRun } from "./whitespace";
 import { hunkWords, requestMarks } from "./wordWork";
 
 /** Review threads to show in a file's diff (FilesPage), and the read they come from. */
@@ -1334,6 +1351,11 @@ interface RowProps {
 	 * (HunkRows): a darker hairline at its top edge (`cluster-seam`).
 	 */
 	seam?: boolean;
+	/**
+	 * A context row inside a layout cluster's bar (between two of its
+	 * segments, CAR-240): the rail in that cluster's colour.
+	 */
+	rail?: ClusterView["state"];
 }
 
 /** The spans painted over a cell's characters: those of the threads on its keys. */
@@ -1637,9 +1659,10 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 				data-picked={isPicked || undefined}
 				data-find-current={current || undefined}
 				data-seam={props.seam || undefined}
+				data-rail={props.rail}
 				className={`${rowBg} ${landed ? LANDED_CLASS[landed] : ""} ${mark} ${isPicked ? "line-picked" : ""} ${current ? "mark-tint" : ""} ${props.seam ? "cluster-seam" : ""}`}
 			>
-				<Rail state={state} gone={props.gone} />
+				<Rail state={state ?? props.rail} gone={props.gone} />
 				<ControlsCell>{props.checkbox}</ControlsCell>
 				<NumberCell
 					side="LEFT"
@@ -2021,9 +2044,10 @@ function PairRow(
 				data-commented={commented ? "" : undefined}
 				data-picked={isPicked || undefined}
 				data-seam={props.seam || undefined}
+				data-rail={props.rail}
 				className={`${phase ? LANDED_ROW[phase] : ""} ${props.seam ? "cluster-seam" : ""}`}
 			>
-				<Rail state={state} gone={props.gone} />
+				<Rail state={state ?? props.rail} gone={props.gone} />
 				<ControlsCell>{props.checkbox}</ControlsCell>
 				{cells("LEFT", left)}
 				{cells("RIGHT", right)}
@@ -2318,6 +2342,8 @@ function GapRowTr(props: {
 	glyphs: Glyph[];
 	onPress: (index: number) => void;
 	className: string;
+	/** Inside a layout cluster's bar (CAR-240). */
+	rail?: ClusterView["state"];
 	children: ReactNode;
 }) {
 	const row = useRef<HTMLTableRowElement>(null);
@@ -2345,6 +2371,7 @@ function GapRowTr(props: {
 		<tr
 			ref={row}
 			data-testid="gap-row"
+			data-rail={props.rail}
 			onPointerMove={(e) => {
 				pointer.current = { target: e.target, clientY: e.clientY };
 				light();
@@ -2480,6 +2507,12 @@ export function DiffBody(props: {
 	revision: string;
 	/** A cluster's checkbox; in the since view, one piece of it (`piece`, pieces.ts). */
 	onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
+	/**
+	 * Line marks to save at once: a layout cluster's box (CAR-240), one
+	 * change per cluster under it, each within its own lines. Without it a
+	 * stored layout isn't drawn (each git cluster keeps its own box).
+	 */
+	onMark?: (changes: StateChange[]) => void;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
 	/** The since view: a piece that owns no line of this snapshot ticked (or `cross`ed off). */
 	onSinceMark?: (piece: SincePiece, cross: boolean) => void;
@@ -2613,6 +2646,25 @@ export function DiffBody(props: {
 					onCrossOff: props.onCrossOff,
 					onSinceMark: props.onSinceMark,
 				});
+	// The full diff under a custom cluster layout (CAR-240): a box per
+	// layout cluster, drawn over the hunks' runs (layoutRuns.ts). Null under
+	// the default layout, which draws as it always did.
+	const views =
+		props.from === undefined && props.onMark ? layoutViews(file) : null;
+	const lineLayout = useMemo(() => (views ? layoutOf(views) : null), [views]);
+	const onMark = props.onMark;
+	const layoutDraw = useMemo(() => {
+		const list = hunks.data?.hunks;
+		if (!lineLayout || !list || !onMark) return null;
+		return {
+			of: lineLayout,
+			inside: insideOf(list, lineLayout),
+			gaps: gapsInside(list, lineLayout),
+			before: seenBefore(list, lineLayout),
+			mark: (lv: LayoutView, action: "toggle" | "crossOff") =>
+				onMark(layoutChanges(lv, action)),
+		};
+	}, [lineLayout, hunks.data, onMark]);
 	const idBase = useId();
 	const noteIds = new Map(
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
@@ -3188,6 +3240,7 @@ export function DiffBody(props: {
 		from: number,
 		to: number,
 		lead?: () => FileLead | undefined,
+		rail?: ClusterView["state"],
 	) => {
 		const rows: ReactNode[] = [];
 		for (let n = from; n <= to; n++) {
@@ -3217,6 +3270,7 @@ export function DiffBody(props: {
 					composers,
 					find,
 					agent: agentRows,
+					rail,
 				};
 				rows.push(
 					view === "side-by-side" ? (
@@ -3286,8 +3340,10 @@ export function DiffBody(props: {
 		}
 		const rows: ReactNode[] = [];
 		let next = gap.from;
+		// Inside a layout cluster that spans the gap: its rail (CAR-240).
+		const rail = layoutDraw?.gaps.get(gap.index)?.view.state;
 		runs.forEach((run, i) => {
-			rows.push(...contextRows(next, run.from - 1, lead));
+			rows.push(...contextRows(next, run.from - 1, lead, rail));
 			next = run.to + 1;
 			const part: Gap = {
 				index: gap.index,
@@ -3374,8 +3430,10 @@ export function DiffBody(props: {
 					}}
 					// Not code: a selection across it leaves it out.
 					className="group/gap bg-hunk text-hunk-ink select-none"
+					rail={rail}
 				>
-					<td colSpan={2} className="px-1 pointer-coarse:px-0.5">
+					{rail && <Rail state={rail} />}
+					<td colSpan={rail ? 1 : 2} className="px-1 pointer-coarse:px-0.5">
 						<div
 							className={`flex ${buttons.length > 1 ? "flex-col items-start" : ""}`}
 						>
@@ -3549,7 +3607,7 @@ export function DiffBody(props: {
 				);
 			}
 		});
-		rows.push(...contextRows(next, gap.to, lead));
+		rows.push(...contextRows(next, gap.to, lead, rail));
 		return <tbody key={`gap${gap.index}`}>{rows}</tbody>;
 	};
 
@@ -3651,6 +3709,17 @@ export function DiffBody(props: {
 				composers={composers}
 				agent={agentRows}
 				lead={takeLead()}
+				layout={
+					layoutDraw
+						? {
+								of: layoutDraw.of,
+								before: layoutDraw.before[index] ?? new Set(),
+								inside: layoutDraw.inside,
+								above: layoutDraw.gaps.get(index)?.view.state,
+								mark: layoutDraw.mark,
+							}
+						: undefined
+				}
 			/>
 		</Fragment>
 	));
@@ -4473,6 +4542,19 @@ function HunkRows(props: {
 	agent?: AgentRows;
 	/** The file's bubble, on the hunk's header row (the diff's first row). */
 	lead?: FileLead;
+	/**
+	 * The full diff under a custom cluster layout (CAR-240): which layout
+	 * cluster each line is in, those shown in hunks above (`before`), the
+	 * context lines inside one's bar, its rail over this hunk's header (the
+	 * gap above is inside one), and its box's marks.
+	 */
+	layout?: {
+		of: LayoutOf;
+		before: ReadonlySet<string>;
+		inside: ReadonlyMap<DiffLine, LayoutView>;
+		above?: ClusterView["state"];
+		mark: (lv: LayoutView, action: "toggle" | "crossOff") => void;
+	};
 }) {
 	const { threads, hunk, ignoreWhitespace, shape, lead } = props;
 	const { view } = shape;
@@ -4497,16 +4579,34 @@ function HunkRows(props: {
 	// The since view: each piece is a run of its own (its first line starts
 	// one), so every piece has its controls (CAR-218).
 	const sincePieces = props.pieces;
+	// A custom layout cuts the runs at its boundaries (layoutRuns.ts): each
+	// layout cluster's first segment has its box, the rest its rail.
+	const lineLayout = sincePieces ? undefined : props.layout?.of;
+	const shownAbove = props.layout?.before;
 	const { hunkRuns, items, groups } = useMemo(() => {
 		const starts = sincePieces
 			? new Set(hunk.lines.filter((l) => sincePieces.has(l)))
 			: undefined;
 		const shown = hunkView(hunk.lines, ignoreWhitespace, starts);
-		const runs = shown.runs.map((run) => ({
-			...run,
-			side:
-				view === "side-by-side" ? layoutRows(run.rows, shown.partners) : null,
-		}));
+		const cut: (ViewRun | LayoutSegment)[] = lineLayout
+			? layoutSegments(
+					shown,
+					lineLayout,
+					new Set(shownAbove),
+					ignoreWhitespace ? hunkView(hunk.lines, false) : undefined,
+				)
+			: shown.runs;
+		const runs = cut.map((x) => {
+			const seg = isSegment(x) ? x : undefined;
+			const run = seg ? seg.run : (x as ViewRun);
+			return {
+				...run,
+				layout: seg?.layout,
+				first: seg?.first === true,
+				side:
+					view === "side-by-side" ? layoutRows(run.rows, shown.partners) : null,
+			};
+		});
 		return {
 			hunkRuns: runs,
 			items: shown.items,
@@ -4514,7 +4614,7 @@ function HunkRows(props: {
 			// bracket piece) and the group's label (CAR-130).
 			groups: groupSpans(shown.items, view),
 		};
-	}, [hunk, ignoreWhitespace, view, sincePieces]);
+	}, [hunk, ignoreWhitespace, view, sincePieces, lineLayout, shownAbove]);
 	// A prose file keeps a leader (`*`, `#`) in a group's marks: a new
 	// item (proseFile). The file's path never changes under a hunk.
 	const prose = props.prose;
@@ -4555,15 +4655,28 @@ function HunkRows(props: {
 	// The colour of the last row of the run drawn so far, when nothing
 	// follows it (the seams, below); null at the hunk's top.
 	let above: string | null = null;
+	// The layout cluster of the run drawn so far (no seam inside one), and
+	// whether one was drawn in this hunk yet (a divider above the next).
+	let aboveLayout: string | null = null;
+	let layoutShown = (props.layout?.before.size ?? 0) > 0;
+	const inside = props.layout?.inside;
+	const railOf = (line: DiffLine) =>
+		line.kind === "context" ? inside?.get(line)?.view.state : undefined;
+	const headerRail = props.layout?.above;
 	return (
 		<>
 			<tbody>
 				{/* Not code: a selection across hunks leaves the header out. */}
 				<tr
 					data-testid="hunk-header"
+					data-rail={headerRail}
 					className="bg-hunk text-hunk-ink select-none"
 				>
-					<td colSpan={columns} className={`${leadText(lead, centred)} py-0.5`}>
+					{headerRail && <Rail state={headerRail} />}
+					<td
+						colSpan={headerRail ? columns - 1 : columns}
+						className={`${leadText(lead, centred)} py-0.5`}
+					>
 						{lead && <LeadSlot lead={lead} centred={centred} />}
 						<Labelled
 							label={hunkHeader(hunk)}
@@ -4588,10 +4701,23 @@ function HunkRows(props: {
 				const piece =
 					props.pieces && first ? props.pieces.get(first) : undefined;
 				const marked = piece ? props.markOf?.(piece) : undefined;
-				const marker = marked?.marker;
-				const cluster: ClusterView | undefined = props.pieces
-					? marked?.cluster
-					: whole;
+				// A layout cluster's segment (CAR-240): its box on its first,
+				// marking its lines alone (layoutChanges), the rail on the rest.
+				const lv = run.layout;
+				const mark = props.layout?.mark;
+				const marker: Marker | undefined =
+					lv && mark
+						? {
+								toggle: () => mark(lv, "toggle"),
+								crossOff: () => mark(lv, "crossOff"),
+							}
+						: marked?.marker;
+				const heads = !lv || run.first;
+				const cluster: ClusterView | undefined = lv
+					? lv.view
+					: props.pieces
+						? marked?.cluster
+						: whole;
 				const entry =
 					run.key === undefined ? undefined : props.kinds?.get(run.key);
 				// Its chip: reverted or removed (a piece of its own, or a cluster's
@@ -4608,25 +4734,32 @@ function HunkRows(props: {
 				// A gone cluster's lines (the compared patch set's): red until marked.
 				const gone = entry?.kind === "gone" && state === "unreviewed";
 				// Marked one piece at a time (full diff): each line its own state.
+				// A layout segment's lines: each its own, from its own cluster.
 				const lineState = (line: DiffLine | undefined) =>
-					cluster &&
-					!props.pieces &&
-					line &&
-					(cluster.reviewedLines || cluster.crossedLines)
-						? lineReviewedState(cluster, line)
-						: state;
-				const kinds = {
-					// A piece of its own isn't its neighbour's: only gone says where it came from.
-					entry:
-						(piece?.owns === null && entry?.kind !== "gone") || run.orphan
-							? undefined
-							: entry,
-					carried: cluster?.carried,
-					// The carried lines are the full diff's to show: the since
-					// view never shows them.
-					linesCarried: props.pieces ? undefined : cluster?.linesCarried,
-					sinceOnly,
-				};
+					lv
+						? whole && line
+							? lineReviewedState(whole, line)
+							: state
+						: cluster &&
+								!props.pieces &&
+								line &&
+								(cluster.reviewedLines || cluster.crossedLines)
+							? lineReviewedState(cluster, line)
+							: state;
+				const kinds = heads
+					? {
+							// A piece of its own isn't its neighbour's: only gone says where it came from.
+							entry:
+								(piece?.owns === null && entry?.kind !== "gone") || run.orphan
+									? undefined
+									: entry,
+							carried: cluster?.carried,
+							// The carried lines are the full diff's to show: the since
+							// view never shows them.
+							linesCarried: props.pieces ? undefined : cluster?.linesCarried,
+							sinceOnly,
+						}
+					: {};
 				const kindRow = (
 					<KindRow
 						columns={columns}
@@ -4700,7 +4833,13 @@ function HunkRows(props: {
 						);
 				const top =
 					collapsed || kindRowShows(kinds) ? null : (tones[0] ?? null);
-				const seam = top !== null && top === above;
+				// No seam inside one layout cluster: it isn't where one ends.
+				const sameLayout = lv !== undefined && lv.cluster.id === aboveLayout;
+				const seam = top !== null && top === above && !sameLayout;
+				aboveLayout = lv?.cluster.id ?? null;
+				// Above every layout cluster's first segment but the file's first.
+				const divider = lv !== undefined && run.first && layoutShown;
+				if (lv) layoutShown = true;
 				above =
 					collapsed ||
 					cluster?.state === "crossed-off" ||
@@ -4735,6 +4874,7 @@ function HunkRows(props: {
 										{...rowProps}
 										seam={i === 0 && seam}
 										state={pairState(r, lineState, state)}
+										rail={r.kind === "context" ? railOf(r.line) : undefined}
 									/>
 								);
 							})
@@ -4751,14 +4891,27 @@ function HunkRows(props: {
 										{...rowProps}
 										seam={i === 0 && seam}
 										state={rowState(r, lineState, state)}
+										rail={r.kind === "line" ? railOf(r.line) : undefined}
 									/>
 								);
 							});
+				const controls =
+					cluster && heads ? props.checkbox(cluster, marker) : undefined;
+				// A layout cluster's first segment starts below a divider.
+				const withDivider = (body: ReactNode) =>
+					divider ? (
+						<Fragment key={runKey}>
+							<ClusterDivider columns={columns} />
+							{body}
+						</Fragment>
+					) : (
+						body
+					);
 				if (gone) {
 					return (
 						<tbody key={runKey} className="group" data-gone="">
 							{kindRow}
-							{runRows(cluster ? props.checkbox(cluster, marker) : undefined)}
+							{runRows(controls)}
 						</tbody>
 					);
 				}
@@ -4792,16 +4945,20 @@ function HunkRows(props: {
 								landingOn(props.find.current, line))
 						);
 					});
-					return (
+					return withDivider(
 						<WhitespaceCluster
 							key={runKey}
 							state={state}
-							lines={cluster?.lines ?? run.lines.length}
+							lines={
+								lv ? run.lines.length : (cluster?.lines ?? run.lines.length)
+							}
+							layout={lv?.cluster.id}
 							pinned={pinned}
 							columns={columns}
-							controls={cluster ? props.checkbox(cluster, marker) : undefined}
+							controls={controls}
 							note={
-								cluster && (
+								cluster &&
+								heads && (
 									<>
 										{(entry?.kind === "reworked" ||
 											entry?.kind === "new" ||
@@ -4827,14 +4984,18 @@ function HunkRows(props: {
 							}
 						>
 							{runRows()}
-						</WhitespaceCluster>
+						</WhitespaceCluster>,
 					);
 				}
-				return (
-					<tbody key={runKey} className={state ? "group" : undefined}>
+				return withDivider(
+					<tbody
+						key={runKey}
+						className={state ? "group" : undefined}
+						data-layout={lv?.cluster.id}
+					>
 						{kindRow}
-						{runRows(cluster ? props.checkbox(cluster, marker) : undefined)}
-						{cluster?.state === "crossed-off" && (
+						{runRows(controls)}
+						{heads && cluster?.state === "crossed-off" && (
 							<tr>
 								<Rail state={cluster.state} />
 								<td colSpan={columns - 1} className="px-2 text-xs">
@@ -4845,7 +5006,7 @@ function HunkRows(props: {
 								</td>
 							</tr>
 						)}
-					</tbody>
+					</tbody>,
 				);
 			})}
 		</>
@@ -4870,6 +5031,8 @@ function WhitespaceCluster(props: {
 	columns: number;
 	controls?: ReactNode;
 	note?: ReactNode;
+	/** The layout cluster it is a segment of (CAR-240). */
+	layout?: string;
 	children: ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
@@ -4881,7 +5044,7 @@ function WhitespaceCluster(props: {
 	const id = useId();
 	const words = `Whitespace only · ${props.lines} ${props.lines === 1 ? "line" : "lines"}`;
 	return (
-		<tbody id={id} className="group">
+		<tbody id={id} className="group" data-layout={props.layout}>
 			<tr
 				data-testid="ws-cluster"
 				data-expanded={shown || undefined}
