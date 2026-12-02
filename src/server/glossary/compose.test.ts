@@ -12,7 +12,12 @@ import {
 import { BOOK_LIMITS } from "../../shared/glossary.js";
 import { newEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
-import { BookStore, bookRef, UnknownBookError } from "./books.js";
+import {
+	BookStore,
+	BooksUnavailableError,
+	bookRef,
+	UnknownBookError,
+} from "./books.js";
 import { REVIEW_BOOK, ReviewGlossary, THIS_REVIEW } from "./compose.js";
 import {
 	GlossaryLimitError,
@@ -497,10 +502,91 @@ describe("ReviewGlossary", () => {
 			]);
 			// A write that needs the books is refused; This review's own new entry isn't.
 			await expect(def(a, "Lag", { books: [kafka.id] })).rejects.toThrow(
-				"books.git unreadable",
+				BooksUnavailableError,
 			);
 			expect((await def(a, "Mine")).books).toEqual([THIS_REVIEW]);
 			broken.mockRestore();
+		});
+	});
+
+	describe("fix round 2", () => {
+		it("deleting an entry leaves a deleted book's copy, so the book's Undo keeps it (R1)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const infra = await books.create("Infra", human, "dan");
+			const topic = await def(a, "Topic", { books: [kafka.id, infra.id] });
+			await books.delete(infra.id, human, "dan");
+			await a.delete(topic.id, human);
+			await a.define(
+				{
+					id: topic.id,
+					term: topic.term,
+					synonyms: topic.synonyms,
+					definition: topic.definition,
+					restore: true,
+					books: [kafka.id],
+				},
+				human,
+			);
+			await books.restore(infra.id, human, "dan");
+			const read = await books.read();
+			expect(read.live.get(infra.id)?.folded.live.has(topic.id)).toBe(true);
+			expect(read.live.get(kafka.id)?.folded.live.has(topic.id)).toBe(true);
+		});
+
+		it("with the books repo broken, This review's entries are still edited and deleted; the error names no path (R2)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			await a.addBook(kafka.id, human);
+			const own = await def(a, "Own");
+			const broken = vi
+				.spyOn(books, "read")
+				.mockRejectedValue(
+					new Error("cannot change to '/secret/place/books.git'"),
+				);
+			expect(
+				await def(a, "Own", { id: own.id, definition: "Edited." }),
+			).toMatchObject({ definition: "Edited." });
+			expect(await a.addSynonym(own.id, "mine", "r2")).toMatchObject({
+				synonyms: ["mine"],
+			});
+			expect(await a.removeSynonym(own.id, "mine", "r3")).toMatchObject({
+				synonyms: [],
+			});
+			await a.delete(own.id, human);
+			expect((await a.read()).entries).toEqual([]);
+			const refused = await def(a, "Lag", { books: [kafka.id] }).catch(
+				(e: unknown) => e as Error,
+			);
+			expect(refused).toBeInstanceOf(BooksUnavailableError);
+			expect((refused as Error).message).not.toContain("/secret");
+			await expect(a.file(own.id, kafka.id, human)).rejects.toThrow(
+				BooksUnavailableError,
+			);
+			broken.mockRestore();
+		});
+
+		it("usedBooks is a copy (R5)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			await a.addBook(kafka.id, human);
+			(await a.usedBooks()).push("x");
+			expect(await a.usedBooks()).toEqual([kafka.id]);
+		});
+
+		it("filing an entry this review doesn't show counts it against the 2,000 (R6)", async () => {
+			const other = await books.create("Other", human, "dan");
+			const far = await def(b, "Far", { books: [other.id] });
+			await def(a, "Own");
+			const made: string[] = [];
+			for (const [n, count] of [500, 500, 500, 499].entries()) {
+				const book = await books.create(`B${n}`, human, "dan");
+				made.push(book.id);
+				await fill(book.id, n, count);
+				await a.addBook(book.id, human);
+			}
+			// 2,000 shown; Far (in Other, unused here) filed into B3 would be 2,001.
+			expect((await a.read()).entries).toHaveLength(2000);
+			await expect(a.file(far.id, made[3] as string, human)).rejects.toThrow(
+				/2001 entries; the limit is 2000/,
+			);
 		});
 
 		it("book ids that aren't lowercase ULIDs never reach a ref name (S4)", async () => {

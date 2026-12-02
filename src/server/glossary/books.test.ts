@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,13 @@ import { BOOK_LIMITS } from "../../shared/glossary.js";
 import { booksRepoDir, cacheDir, stateDir } from "../paths.js";
 import { newEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
-import { BookStore, bookRef, booksAt, UnknownBookError } from "./books.js";
+import {
+	BookStore,
+	BooksUnavailableError,
+	bookRef,
+	booksAt,
+	UnknownBookError,
+} from "./books.js";
 import { GlossaryLimitError } from "./store.js";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
@@ -202,9 +208,46 @@ describe("BookStore", () => {
 			});
 			await kept.create("One", human, "dan");
 			await kept.create("Two", human, "dan");
+			await kept.upkeep();
 			const stats = git("count-objects", "-v");
 			expect(stats).toMatch(/^count: 0$/m);
 			expect(stats).toMatch(/^in-pack: [1-9]/m);
 		});
+	});
+
+	describe("fix round 2", () => {
+		it("packs after the write, never inside it (R3)", async () => {
+			const kept = new BookStore(join(dir, "books.git"), {
+				maintainEvery: 1,
+				looseLimit: 1,
+			});
+			await kept.create("One", human, "dan");
+			// written() starts the upkeep and returns at once.
+			expect(kept.written()).toBeUndefined();
+			await kept.upkeep();
+			expect(git("count-objects", "-v")).toMatch(/^count: 0$/m);
+		});
+
+		// A mode git can't read: not on Windows, nor for root.
+		it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+			"a books repo git can't read is BooksUnavailableError, naming no path (R2)",
+			async () => {
+				await books.create("Kafka", human, "dan");
+				const repo = join(dir, "books.git");
+				chmodSync(repo, 0o000);
+				try {
+					const fresh = new BookStore(repo);
+					const kept = await books
+						.create("Infra", human, "dan")
+						.catch((e: unknown) => e as Error);
+					expect(kept).toBeInstanceOf(BooksUnavailableError);
+					expect((kept as Error).message).not.toContain(dir);
+					// A store that never saw the repo reads it as none yet.
+					expect((await fresh.read()).live.size).toBe(0);
+				} finally {
+					chmodSync(repo, 0o755);
+				}
+			},
+		);
 	});
 });

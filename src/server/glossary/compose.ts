@@ -15,6 +15,7 @@ import {
 	type BookState,
 	type BookStore,
 	type BooksRead,
+	BooksUnavailableError,
 	UnknownBookError,
 } from "./books.js";
 import {
@@ -315,7 +316,19 @@ export class ReviewGlossary {
 
 	/** A write that needs the books: refused when the books repo couldn't be read. */
 	#needBooks(state: State): void {
-		if (state.booksError) throw state.booksError;
+		if (state.booksError) throw new BooksUnavailableError(state.booksError);
+	}
+
+	/**
+	 * With the books repo unreadable, an entry This review holds is still
+	 * edited there (its copies in books, if a failed move left any, heal on
+	 * read). Anything else needs the books.
+	 */
+	#reviewOnlyWhileBroken(state: State, id: string): boolean {
+		if (!state.booksError) return false;
+		if (state.review.live.has(id)) return true;
+		this.#needBooks(state);
+		return false;
 	}
 
 	/**
@@ -395,8 +408,8 @@ export class ReviewGlossary {
 	}
 
 	/** A write that touched the books repo landed: its upkeep (BookStore.written). */
-	async #wrote(targets: readonly string[]): Promise<void> {
-		if (targets.some((t) => t !== REVIEW_BOOK)) await this.bookStore.written();
+	#wrote(targets: readonly string[]): void {
+		if (targets.some((t) => t !== REVIEW_BOOK)) this.bookStore.written();
 	}
 
 	/**
@@ -435,7 +448,7 @@ export class ReviewGlossary {
 			await this.#addUses(state, use, by);
 			let back: StoredEntry | undefined;
 			for (const t of ts) back = await (await this.#store(t)).define(rest, by);
-			await this.#wrote(ts);
+			this.#wrote(ts);
 			if (!back) throw new UnknownGlossaryEntryError(input.id);
 			return this.#entry(back.id, back);
 		}
@@ -454,6 +467,10 @@ export class ReviewGlossary {
 				fresh: resent === undefined,
 				use,
 			});
+		}
+		if (!books && this.#reviewOnlyWhileBroken(state, input.id)) {
+			const e = await this.review.define(rest, by);
+			return this.#entry(e.id, e);
 		}
 		this.#needBooks(state);
 		const holders = this.#holders(state, input.id);
@@ -520,7 +537,7 @@ export class ReviewGlossary {
 		for (const t of targets)
 			await (await this.#store(t)).adopt(entry, agent, by, input.clientId);
 		if (!fresh) await this.#takeOut(state, id, targets, by);
-		await this.#wrote([...targets, ...this.#holders(state, id)]);
+		this.#wrote([...targets, ...this.#holders(state, id)]);
 		return this.#entry(id, entry);
 	}
 
@@ -552,12 +569,14 @@ export class ReviewGlossary {
 	): Promise<GlossaryEntry> {
 		const current = this.#current(state, id);
 		if (!current) throw new UnknownGlossaryEntryError(id);
-		this.#check(state, current.entry, targets, use, false);
+		// `fresh`: counted when this review doesn't show it yet (filed by id
+		// from a book it doesn't use).
+		this.#check(state, current.entry, targets, use, true);
 		await this.#addUses(state, use, by);
 		for (const t of targets)
 			await (await this.#store(t)).adopt(current.entry, current.agent, by);
 		await this.#takeOut(state, id, targets, by);
-		await this.#wrote([...targets, ...this.#holders(state, id)]);
+		this.#wrote([...targets, ...this.#holders(state, id)]);
 		return this.#entry(id, current.entry);
 	}
 
@@ -657,13 +676,14 @@ export class ReviewGlossary {
 		check?: (state: State, holders: readonly string[]) => void,
 	): Promise<GlossaryEntry> {
 		const state = await this.#state(true);
-		this.#needBooks(state);
-		const holders = this.#holders(state, id);
+		const holders = this.#reviewOnlyWhileBroken(state, id)
+			? [REVIEW_BOOK]
+			: this.#holders(state, id);
 		if (holders.length === 0) throw new UnknownGlossaryEntryError(id);
 		check?.(state, holders);
 		let last: StoredEntry | undefined;
 		for (const h of holders) last = await write(await this.#store(h));
-		await this.#wrote(holders);
+		this.#wrote(holders);
 		return this.#entry(id, last as StoredEntry);
 	}
 
@@ -675,9 +695,16 @@ export class ReviewGlossary {
 	 */
 	async delete(id: string, by: GlossaryAuthor): Promise<void> {
 		const state = await this.#state(true);
-		this.#needBooks(state);
-		const holders = this.#holders(state, id);
-		if (holders.length === 0) {
+		if (this.#reviewOnlyWhileBroken(state, id)) {
+			await this.review.delete(id, by);
+			return;
+		}
+		// Live refs only: a deleted book keeps its copy, so its Undo brings
+		// the entry back with it (as file and unfile do).
+		const holders = this.#holders(state, id).filter(
+			(h) => h === REVIEW_BOOK || state.books.live.has(h),
+		);
+		if (this.#holders(state, id).length === 0) {
 			if (
 				[...state.books.all.values()].some(
 					(b) => !(b instanceof Error) && b.folded.known.has(id),
@@ -688,7 +715,7 @@ export class ReviewGlossary {
 			return;
 		}
 		for (const h of holders) await (await this.#store(h)).delete(id, by);
-		await this.#wrote(holders);
+		this.#wrote(holders);
 	}
 
 	/**
@@ -721,6 +748,6 @@ export class ReviewGlossary {
 
 	/** The ids of the books this review uses, in order (deleted ones included). */
 	async usedBooks(): Promise<string[]> {
-		return (await this.review.readFolded()).folded.books;
+		return [...(await this.review.readFolded()).folded.books];
 	}
 }

@@ -79,7 +79,12 @@ import { GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
-import { type BookState, booksAt, UnknownBookError } from "./glossary/books.js";
+import {
+	type BookState,
+	BooksUnavailableError,
+	booksAt,
+	UnknownBookError,
+} from "./glossary/books.js";
 import { REVIEW_BOOK, type ReviewGlossary } from "./glossary/compose.js";
 import {
 	GlossaryClientIdError,
@@ -472,6 +477,12 @@ export async function buildApp(
 			return reply
 				.status(400)
 				.send({ error: error.message, code: "client-id-reused" });
+		}
+		if (error instanceof BooksUnavailableError) {
+			// A short message and a code: git's (with local paths) stays in the server.
+			return reply
+				.status(503)
+				.send({ error: error.message, code: "books-unavailable" });
 		}
 		if (error instanceof UnknownBookError) {
 			return reply.status(400).send({ error: error.message, code: "no-book" });
