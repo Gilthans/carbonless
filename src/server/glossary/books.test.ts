@@ -123,13 +123,13 @@ describe("BookStore", () => {
 	});
 
 	it("bidi and control chars stripped from names", async () => {
-		const book = await books.create("Ka‮fka\u0007⁦ ", human, "dan");
+		const book = await books.create("Ka\u202Efka\u0007\u2066 ", human, "dan");
 		expect(book.name).toBe("Kafka");
 		const stored = git("log", "-1", "--format=%B", bookRef(book.id));
 		expect(stored).toContain('"name":"Kafka"');
 		const renamed = await books.rename(
 			book.id,
-			"<img src=x onerror=alert(1)>‮",
+			"<img src=x onerror=alert(1)>\u202E",
 			human,
 			"dan",
 		);
