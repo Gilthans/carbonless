@@ -815,6 +815,15 @@ export function FilesPage() {
 			root.style.removeProperty("--page-sticky");
 		};
 	}, [pageSticky, active]);
+	// The code's page keeps the plain canvas: no skull pattern behind the
+	// diffs (the owner, 2026-12-02; index.css, CAR-400), full diff and since
+	// view alike. Given back when another page shows.
+	useLayoutEffect(() => {
+		if (!active) return;
+		const root = document.documentElement;
+		root.setAttribute("data-plain-canvas", "");
+		return () => root.removeAttribute("data-plain-canvas");
+	}, [active]);
 	// Switching the unit keeps the row being read where it is on screen,
 	// whatever the counts' new widths do to the sticky bar or headers above it.
 	const unitAnchor = useRef<ScrollAnchor | null>(null);
@@ -1811,9 +1820,7 @@ export function FilesPage() {
 									{(review.isPending || (served && !servedRaw)) && (
 										<FilesSkeleton />
 									)}
-									{review.isError && (
-										<ErrorMessage error={review.error} onCanvas />
-									)}
+									{review.isError && <ErrorMessage error={review.error} />}
 									{data && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
@@ -1895,7 +1902,7 @@ export function FilesPage() {
 											{stale && (
 												<p
 													role="status"
-													className="mt-3 rounded-md border border-warn/30 canvas-tint-warn px-3 py-2 text-sm text-ink"
+													className="mt-3 rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-sm text-ink"
 												>
 													{STALE_MESSAGE}
 													{stale.dropped > 0 && " Unsaved changes dropped."}
@@ -1905,7 +1912,7 @@ export function FilesPage() {
 												// Not "no threads": they couldn't be read (flag uncertainty).
 												<p
 													data-testid="threads-failed"
-													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-warn/30 canvas-tint-warn px-3 text-sm text-ink"
+													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-warn/30 bg-warn/10 px-3 text-sm text-ink"
 												>
 													<LabeledIcon
 														icon={AlertIcon}
@@ -1936,7 +1943,7 @@ export function FilesPage() {
 											{sinceView.error && (
 												<p
 													data-testid="since-failed"
-													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-bad/30 canvas-tint-bad px-3 text-sm text-ink"
+													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-bad/30 bg-bad/10 px-3 text-sm text-ink"
 												>
 													<LabeledIcon
 														icon={AlertIcon}
@@ -1949,7 +1956,7 @@ export function FilesPage() {
 											{emptySince && (
 												<p
 													data-testid="since-empty-all"
-													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-ok/30 canvas-tint-ok px-3 text-sm text-ink"
+													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-ok/30 bg-ok/10 px-3 text-sm text-ink"
 												>
 													{emptySince}
 													{(whitespaceLeftOut ?? 0) > 0 && (
@@ -1959,7 +1966,7 @@ export function FilesPage() {
 											)}
 											{data.files.length === 0 && gone.length === 0 ? (
 												<>
-													<p className="mt-4 w-fit rounded-md bg-canvas px-1 text-muted">
+													<p className="mt-4 text-muted">
 														This PR changes no files.
 													</p>
 													{notInComparison}

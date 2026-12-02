@@ -135,7 +135,7 @@ function RepoChip(props: {
 		state === "loading",
 	);
 	// Pressed: accent; a failure keeps its red, on the pressed fill.
-	const tone = `${failed ? "border-bad/50 text-bad" : pressed ? "border-accent text-ink" : "border-edge text-ink-soft"} ${pressed ? "canvas-tint-accent/15" : "bg-raised"}`;
+	const tone = `${failed ? "border-bad/50 text-bad" : pressed ? "border-accent text-ink" : "border-edge text-ink-soft"} ${pressed ? "bg-accent/15" : "bg-raised"}`;
 	return (
 		<span className="inline-flex max-w-full items-center">
 			<span
@@ -438,8 +438,9 @@ export function HomePage(
 								))}
 							</ul>
 						)}
-						<div className="flex flex-wrap items-center gap-2">
-							<h1 className="-mx-1 rounded-md bg-canvas px-1 font-display text-base font-bold">
+						{/* The view and its repos: a panel like the sections. */}
+						<div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2">
+							<h1 className="font-display text-base font-bold">
 								{data.view.name}
 							</h1>
 							{/* Its place is kept, spinning or not: showing it moves

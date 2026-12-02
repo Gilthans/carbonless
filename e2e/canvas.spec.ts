@@ -1,11 +1,11 @@
 import type { Locator, Page } from "@playwright/test";
-import { fileSection, openFiles, withTree } from "./files-ui";
+import { fileAction, fileSection, openFiles } from "./files-ui";
 import { expect, type PrOptions, reviewPage, test } from "./fixtures";
 
 /*
  * The canvas pattern (CAR-400): tiny skulls and dots on the body, behind
- * every page, never through a card, panel, the tree, a file's header or its
- * code, and never under text that has no backing of its own.
+ * every page but Files changed (plain canvas there), never through a card or
+ * panel, and never under text that has no backing of its own.
  */
 
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
@@ -136,44 +136,68 @@ test("the canvas has the pattern; Overview's cards and text keep their own backi
 	expect(await unbacked(page)).toEqual([]);
 });
 
-test("Files changed: the tree, a file's header and its code are opaque over the pattern", async ({
+/**
+ * Files changed keeps master's plain canvas (the owner, 2026-12-02: "the
+ * background shouldn't be used in the Files changed view").
+ */
+async function expectPlain(page: Page) {
+	await expect(page.locator("html")).toHaveAttribute("data-plain-canvas", "");
+	expect(
+		await page.evaluate(() => getComputedStyle(document.body).backgroundImage),
+	).toBe("none");
+}
+
+test("Files changed has no pattern, full diff and since view; leaving it brings the pattern back", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
 	await installAlpha(page);
-	await pr(fixture);
+	const p = await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	await expectPattern(page);
+	await expectPlain(page);
 	const section = fileSection(page, "src/core.ts");
 	await section.getByRole("button", { name: "Expand file" }).click();
-	const code = section.locator("table").first();
-	await expect(code).toBeVisible();
-	// The file's header, sticky over its diff.
-	expect(await opaque(section.locator("header").first())).toBe(true);
-	// A code cell, or the row or table it paints through, inside the file.
-	expect(
-		await code
-			.locator("td")
-			.last()
-			.evaluate((td) => {
-				for (let e: Element | null = td; e; e = e.parentElement) {
-					if (window.__alpha(getComputedStyle(e).backgroundColor) >= 0.99)
-						return true;
-					if (e.matches("section")) return false;
-				}
-				return false;
-			}),
-	).toBe(true);
-	await withTree(page, async (tree) => {
-		// The panel (desktop sidebar, or the phone's sheet) under the tree.
-		const panel = tree.locator(
-			"xpath=ancestor::*[self::aside or self::dialog][1]",
-		);
-		expect(await opaque(panel)).toBe(true);
+	await expect(section.locator("table").first()).toBeVisible();
+	await expectPlain(page);
+
+	// The since view: PS1 reviewed, PS2 pushed and viewed.
+	await fileAction(section, "Mark remaining reviewed");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	p.moveHead({
+		message: "PS2",
+		files: {
+			"src/core.ts": text(
+				core.map((l, i) =>
+					i === 4 ? "core 5 changed" : i === 9 ? "core 10 new" : l,
+				),
+			),
+		},
 	});
-	expect(await unbacked(page)).toEqual([]);
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		// The head check waits on git in crb's child processes.
+		{ timeout: 30_000 },
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		section
+			.locator('[data-testid="since-chips"] [data-testid="kind-chip"]')
+			.first(),
+	).toBeVisible({ timeout: 30_000 });
+	await expectPlain(page);
+
+	// Another page, the kept Files page hidden: the pattern is back.
+	await page.getByRole("link", { name: "Overview" }).first().click();
+	await expect(page.getByRole("link", { name: /Review files/ })).toBeVisible();
+	await expect(page.locator("html")).not.toHaveAttribute("data-plain-canvas");
+	await expectPattern(page);
 });
 
 test("Final Verdict and an unknown page keep their text off the pattern", async ({
@@ -212,6 +236,16 @@ test.describe("Home", () => {
 		await expect(page.getByRole("img", { name: "Loading" })).toHaveCount(0);
 		await expect(page.getByTestId("section-none").first()).toBeVisible();
 		await expectPattern(page);
+		// Each region is a solid panel, like Overview's: the view's row and
+		// every section, headings and "none" inside them.
+		const sections = page.locator("section[data-section]");
+		expect(await sections.count()).toBeGreaterThan(0);
+		for (const section of await sections.all()) {
+			expect(await opaque(section)).toBe(true);
+			await expect(section.getByRole("heading")).toBeVisible();
+		}
+		const view = page.getByRole("heading", { level: 1 }).locator("..");
+		expect(await opaque(view)).toBe(true);
 		expect(await unbacked(page)).toEqual([]);
 	});
 });

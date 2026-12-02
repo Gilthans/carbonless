@@ -508,6 +508,15 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 		}
 	}
 
+	/*
+	 * Files changed keeps the plain canvas (the owner, 2026-12-02: "the
+	 * background shouldn't be used in the Files changed view"): the page sets
+	 * this while it shows (FilesPage).
+	 */
+	html[data-plain-canvas] body {
+		background-image: none;
+	}
+
 	::selection {
 		background-color: color-mix(in srgb, var(--color-violet) 50%, transparent);
 		color: var(--color-ink);
