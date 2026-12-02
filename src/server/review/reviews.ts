@@ -27,10 +27,12 @@ import {
 	type CrbEvent,
 	type EventBase,
 	isSlug,
+	type LayoutCarriedEvent,
 	type LinesCarriedEvent,
 	type MarksCarriedEntry,
 	newEvent,
 	packCarries,
+	packLayoutCarries,
 	packLineMarks,
 	parseEventLines,
 	type ReviewCreatedEvent,
@@ -98,15 +100,15 @@ export type LayoutAuthor = { by: "human" } | { by: "ai"; agent: AgentIdentity };
 
 /**
  * The layout of file `path` that starting a patch set with `start` carries
- * in: none yet. The seam Task 8 (CAR-240's layout carry) fills from the
- * start's carried layouts, so a layout edit on a snapshot that is no patch
+ * in (its `layoutCarried`), so a layout edit on a snapshot that is no patch
  * set yet is checked against what the reviewer sees before it starts one.
  */
 function layoutOnStart(
-	_start: PatchsetStart | undefined,
-	_path: string,
+	start: PatchsetStart | undefined,
+	path: string,
 ): StoredLayout | undefined {
-	return undefined;
+	const file = start?.layoutCarried?.files.find((f) => f.path === path);
+	return file ? { cuts: file.cuts, joins: file.joins } : undefined;
 }
 
 /** A layout edit that leaves the stored layout as it is: nothing to write. */
@@ -158,6 +160,11 @@ export interface PatchsetStart {
 	carried: Omit<CarriedEvent, keyof EventBase | "to">[];
 	/** The line carries (CAR-195), one event; none: nothing carried by line. */
 	linesCarried?: Pick<LinesCarriedEvent, "from" | "states">;
+	/**
+	 * The cluster layouts carried in (CAR-240), as written: `layout-carried`
+	 * by auto. None: no file carries a layout.
+	 */
+	layoutCarried?: Pick<LayoutCarriedEvent, "from" | "files">;
 }
 
 /** PS1's start: nothing before it, nothing carried. */
@@ -1006,6 +1013,21 @@ export class ReviewService {
 				),
 			);
 		});
+		// The carried cluster layouts (CAR-240): boundaries only, after the
+		// marks, in the same commit.
+		const layoutFrom = start.layoutCarried?.from;
+		const layouts =
+			layoutFrom === undefined
+				? []
+				: packLayoutCarries(start.layoutCarried?.files ?? []).map((files) =>
+						newEvent(
+							"layout-carried",
+							slug,
+							{ from: layoutFrom, to: number, files },
+							"auto",
+							stamp(),
+						),
+					);
 		const total = start.carried.reduce((n, e) => n + e.states.length, 0);
 		const lineTotal = (start.linesCarried?.states ?? []).reduce(
 			(n, e) => n + size(e.lines),
@@ -1024,7 +1046,7 @@ export class ReviewService {
 		const commit = await this.store.commit(
 			tip,
 			summary,
-			[started, ...carried],
+			[started, ...carried, ...layouts],
 			slug,
 		);
 		const refs = patchsetRefs(reviewerRef(reviewId, slug), number);

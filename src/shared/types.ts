@@ -1253,6 +1253,11 @@ export interface RereviewAnswer {
 		index: number;
 		path: string;
 		conflict: boolean;
+		/**
+		 * The since patch set's cluster layout of this file as the start would
+		 * carry it (CAR-240): previewed on a head that is no patch set yet.
+		 */
+		layout?: StoredLayout;
 		clusters: {
 			key: string;
 			kind: ClusterKind;

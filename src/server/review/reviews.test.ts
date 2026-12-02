@@ -1303,6 +1303,64 @@ describe("patch set n+1", () => {
 		expect(statesOf(after).get(k1)).toEqual({ state: "unreviewed" });
 	});
 
+	it("start writes layout-carried in the patchset-started commit, by auto", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const carried = {
+			path: "mod.ts",
+			cuts: [
+				{ before: ["o", 2] as const, by: "h" },
+				{ before: ["n", 2] as const, by: "claude" },
+			],
+			joins: [],
+		};
+		const progress = await svc.ensurePatchset(
+			id,
+			"dan",
+			otherSnap,
+			start({
+				carried: [
+					{
+						type: "carried",
+						from: 1,
+						rule: "exact",
+						states: [{ key: k1, fromKey: k1, state: "reviewed" }],
+					},
+				],
+				layoutCarried: { from: 1, files: [carried] },
+			}),
+		);
+		const tip = (await store.tip(progressRef())) as string;
+		const message = await runGit(repo, ["log", "-1", "--format=%B", tip]);
+		const lines = message
+			.trim()
+			.split("\n")
+			.slice(2)
+			.map((l) => JSON.parse(l));
+		expect(lines.map((e) => [e.type, e.by])).toEqual([
+			["patchset-started", "human"],
+			["marks-carried", "auto"],
+			["layout-carried", "auto"],
+		]);
+		expect(lines[2]).toMatchObject({ from: 1, to: 2, files: [carried] });
+		expect(progress.layouts.get(otherSnap.revision)?.get("mod.ts")).toEqual({
+			cuts: carried.cuts,
+			joins: [],
+		});
+		// The marks are the carry's alone: a layout moves none.
+		expect(statesOf(progress).get(k1)).toEqual({
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+	});
+
+	it("nothing carried → no event", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const progress = await svc.ensurePatchset(id, "dan", otherSnap, start());
+		const types = (await store.readEvents(progressRef())).map((e) => e.type);
+		expect(types).not.toContain("layout-carried");
+		expect(progress.layouts.get(otherSnap.revision)).toBeUndefined();
+	});
+
 	it("a carried entry whose source isn't a human state is written but never counts", async () => {
 		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
 		const progress = await svc.ensurePatchset(
@@ -2286,6 +2344,50 @@ describe("recordLayout (CAR-240)", () => {
 			"patchset-started",
 			"cluster-layout",
 		]);
+	});
+
+	it("a merge of carried clusters on a snapshot that is no patch set yet is checked against the carried layout, and lands", async () => {
+		await svc.recordLayout(id, "dan", snap, "mod.ts", splitFirst(), human);
+		const split = layoutOf(await svc.getProgress(id, "dan", [snap]));
+		if (!split) throw new Error("no split");
+		// otherSnap has snap's diff: the split carries as it is.
+		const carried = fileLayout(file().clusters, split).clusters.map(
+			(c) => c.id,
+		);
+		expect(carried).toHaveLength(3);
+		const [a, b] = carried;
+		const progress = await svc.recordLayout(
+			id,
+			"dan",
+			otherSnap,
+			"mod.ts",
+			{ op: "merge", ids: [a as string, b as string] },
+			human,
+			{
+				since: 1,
+				shape: "S1",
+				baseBranch: "main",
+				interdiff: "available",
+				carried: [],
+				layoutCarried: { from: 1, files: [{ path: "mod.ts", ...split }] },
+			},
+		);
+		expect(progress.patchset?.number).toBe(2);
+		expect((await events()).slice(-3).map((e) => [e.type, e.by])).toEqual([
+			["patchset-started", "human"],
+			["layout-carried", "auto"],
+			["cluster-layout", "human"],
+		]);
+		// Merged back: the default clusters, the run kept as the reviewer's
+		// by its marker cut alone.
+		const merged = layoutOf(progress, otherSnap);
+		expect(merged).toEqual({
+			cuts: [{ before: rows()[0], by: "h" }],
+			joins: [],
+		});
+		expect(
+			fileLayout(file().clusters, merged).clusters.map((c) => c.id),
+		).toEqual(ids());
 	});
 
 	it("an unknown snapshot without a start, once a patch set exists, is stale", async () => {

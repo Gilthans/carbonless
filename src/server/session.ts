@@ -2082,6 +2082,7 @@ export class Session {
 			baseBranch: record.baseBranch ?? this.#snapshotBase,
 			snapshot: await this.#snapshotOf(record),
 			states: clusterStates(progress, await this.#snapshotOf(record)),
+			layouts: progress.layouts.get(record.revision) ?? new Map(),
 		};
 	}
 

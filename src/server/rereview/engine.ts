@@ -1,3 +1,10 @@
+import { orderedRows } from "../../shared/displayOrder.js";
+import {
+	applyLayout,
+	carryLayout,
+	type LayoutMap,
+	type StoredLayout,
+} from "../../shared/layout.js";
 import {
 	all,
 	fromIndexes,
@@ -60,7 +67,7 @@ import {
 import { detectShape, type Shape } from "./shape.js";
 
 /** Bumped when the engine's cached, state-free result could change for the same inputs. */
-const ENGINE_VERSION = 13;
+const ENGINE_VERSION = 14;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -90,6 +97,8 @@ export type SincePatchset = PatchsetRecord & {
 	baseBranch: string;
 	snapshot: Snapshot;
 	states: Map<string, StateEntry>;
+	/** Its stored cluster layouts (CAR-240), by path: what the start carries. */
+	layouts: ReadonlyMap<string, StoredLayout>;
 };
 
 /** An earlier patch set the carry may fall back on (P8). */
@@ -112,6 +121,12 @@ export interface Traced {
 	shape: Shape;
 	interdiff: Interdiff;
 	traced: TracedCluster[];
+	/**
+	 * By the target's path: how its rows map from the since patch set's
+	 * file, for carrying that file's cluster layout (CAR-240). Absent for a
+	 * file the since patch set's head doesn't have.
+	 */
+	layoutMaps: Record<string, LayoutMap>;
 	lineKeys: {
 		/** By the virtual rebase's path, old line → since cluster key. */
 		old: Record<string, Record<number, string>>;
@@ -265,7 +280,11 @@ async function mappersInto(
 	repo: string,
 	source: { mergeBase: string; head: string; snapshot: Snapshot },
 	target: Snapshot,
-): Promise<Map<string, FileMappers>> {
+): Promise<{
+	mappers: Map<string, FileMappers>;
+	/** The same maps as plain hunks, for the layout carry (Traced.layoutMaps). */
+	layoutMaps: Record<string, LayoutMap>;
+}> {
 	const paths = new Set<string>();
 	pathsOf(target, paths);
 	pathsOf(source.snapshot, paths);
@@ -274,11 +293,22 @@ async function mappersInto(
 		diffMap(repo, source.mergeBase, target.base, paths),
 	]);
 	const result = new Map<string, FileMappers>();
+	const layoutMaps: Record<string, LayoutMap> = {};
 	for (const file of target.files) {
 		const head = bd.get(file.path);
 		// Not in the source head: nothing of it could have been reviewed.
 		if (head?.status === "added") continue;
 		const base = ac.get(file.oldPath ?? file.path);
+		layoutMaps[file.path] = {
+			fromPath: head?.oldPath ?? file.path,
+			head: head ? head.hunks : null,
+			base:
+				base === undefined
+					? null
+					: base.status === "added"
+						? "none"
+						: base.hunks,
+		};
 		result.set(file.path, {
 			bd: head ? createLineMapper(head.hunks) : IDENTITY,
 			ac:
@@ -290,7 +320,7 @@ async function mappersInto(
 			...(head?.oldPath !== undefined ? { oldPath: head.oldPath } : {}),
 		});
 	}
-	return result;
+	return { mappers: result, layoutMaps };
 }
 
 const sourceOf = (ps: {
@@ -315,7 +345,7 @@ const sourceOf = (ps: {
  */
 export async function traceRereview(
 	repo: string,
-	ps: Omit<SincePatchset, "states">,
+	ps: Omit<SincePatchset, "states" | "layouts">,
 	earlier: Omit<EarlierPatchset, "states">[],
 	target: TargetSnapshot,
 	signal?: AbortSignal,
@@ -340,14 +370,16 @@ export async function traceRereview(
 	};
 	// No carry across an unavailable interdiff: nothing is traced.
 	if (interdiff.status !== "available") {
-		return { shape, interdiff, traced: [], lineKeys };
+		return { shape, interdiff, traced: [], lineKeys, layoutMaps: {} };
 	}
 	const conflicted = new Set(
 		interdiff.files.filter((f) => f.conflict).map((f) => f.path),
 	);
-	const [latest, ...older] = await Promise.all(
+	const [into, ...olderInto] = await Promise.all(
 		[ps, ...earlier].map((s) => mappersInto(repo, s, target)),
 	);
+	const latest = into?.mappers;
+	const older = olderInto.map((m) => m.mappers);
 	const targetFiles: TargetFile[] = [];
 	const conflictedSources = new Set<string>();
 	for (const file of target.files) {
@@ -627,7 +659,13 @@ export async function traceRereview(
 			t.absorbed = true;
 		}
 	}
-	return { shape, interdiff, traced, lineKeys };
+	return {
+		shape,
+		interdiff,
+		traced,
+		lineKeys,
+		layoutMaps: into?.layoutMaps ?? {},
+	};
 }
 
 /**
@@ -680,10 +718,27 @@ export function answerRereview(
 			{ key: g.fromKey, kind: "gone", from: g.from },
 		]);
 	}
+	// The since patch set's cluster layouts carried into the target's files
+	// (CAR-240, spec "Carry"): the entries that took effect there, mapped
+	// through the heads and the bases. Boundaries only, never a mark.
+	const layoutOf = new Map<string, StoredLayout>();
+	if (ps.layouts.size > 0) {
+		const sourceAt = new Map(ps.snapshot.files.map((f) => [f.path, f]));
+		for (const file of target.files) {
+			const map = traced.layoutMaps[file.path];
+			const stored = map && ps.layouts.get(map.fromPath);
+			const from = map && sourceAt.get(map.fromPath);
+			if (!map || !stored || !from) continue;
+			const { valid } = applyLayout(orderedRows(from.clusters), stored);
+			const carried = carryLayout(valid, map, orderedRows(file.clusters));
+			if (carried) layoutOf.set(file.path, carried);
+		}
+	}
 	const files: RereviewAnswer["files"] = target.files.map((file) => ({
 		index: file.index,
 		path: file.path,
 		conflict: conflicted.has(file.path),
+		...(layoutOf.has(file.path) ? { layout: layoutOf.get(file.path) } : {}),
 		clusters: [
 			...file.clusters.map(
 				(c): RereviewAnswer["files"][number]["clusters"][number] => {
@@ -915,6 +970,14 @@ export function answerRereview(
 		carried: [...events.values()],
 		...(linesCarried.length > 0
 			? { linesCarried: { from: ps.number, states: linesCarried } }
+			: {}),
+		...(layoutOf.size > 0
+			? {
+					layoutCarried: {
+						from: ps.number,
+						files: [...layoutOf].map(([path, l]) => ({ path, ...l })),
+					},
+				}
 			: {}),
 	};
 	return { answer, start, absorbed, sources };

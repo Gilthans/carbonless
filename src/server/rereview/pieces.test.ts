@@ -93,6 +93,7 @@ async function piecesOf(reviewed: (key: string, i: number) => boolean) {
 		interdiff: null,
 		snapshot: s1,
 		states,
+		layouts: new Map(),
 	};
 	const target = { ...s2, baseBranch: "main" };
 	const traced = await traceRereview(g.path, since, [], target);
@@ -224,6 +225,7 @@ describe("a base line removed next to a reverted line", () => {
 			interdiff: null,
 			snapshot: ps1,
 			states,
+			layouts: new Map(),
 		};
 		const target = { ...ps2, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -306,6 +308,7 @@ describe("identical text: a shown removed line is placed in the base by position
 			interdiff: null,
 			snapshot: a,
 			states,
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -340,6 +343,7 @@ describe("identical text: a shown removed line is placed in the base by position
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -414,6 +418,7 @@ describe("a file the since patch set didn't touch", () => {
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -466,6 +471,7 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -527,6 +533,7 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -633,6 +640,7 @@ describe("a Markdown since view whose patch sets the full diff cut differently (
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -796,6 +804,7 @@ describe("since pieces judged on the interdiff (CAR-218)", () => {
 			interdiff: null,
 			snapshot: a,
 			states,
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, ps, [], target);
@@ -960,6 +969,7 @@ async function sinceView(
 		interdiff: null,
 		snapshot: a,
 		states,
+		layouts: new Map(),
 	};
 	const target = { ...b, baseBranch: "main" };
 	const traced = await traceRereview(repo, ps, [], target);

@@ -8,6 +8,12 @@ import {
 } from "./displayOrder.js";
 import { fromIndexes, type LineRanges } from "./lineRanges.js";
 import type { orderRun } from "./pairOrder.js";
+import {
+	createLineMapper,
+	IDENTITY,
+	type LineMapper,
+	type MapHunk,
+} from "./tracer/lineMapper.js";
 import type { Cluster } from "./types.js";
 
 /**
@@ -421,4 +427,77 @@ export function editLayout(
 	const old = sig(before);
 	const changed = now.size !== old.size || [...now].some((k) => !old.has(k));
 	return { ok: true, layout: empty ? null : layout, changed };
+}
+
+/**
+ * How one target file's rows map from the patch set a layout is carried out
+ * of (CAR-240, spec "Carry"): `head` the source head's file to the target
+ * head's (null: identity), `base` the source base's file to the target
+ * base's (null: identity; "none": the file is new in the target base, so no
+ * removed line maps). `fromPath` is the file's path in the source patch set.
+ * Plain hunks, so the rereview cache can hold it as JSON.
+ */
+export interface LayoutMap {
+	fromPath: string;
+	head: MapHunk[] | null;
+	base: MapHunk[] | "none" | null;
+}
+
+/**
+ * A stored layout carried into the next patch set's file (spec "Carry"):
+ * an added row maps through `head`, a removed one through `base`. A cut is
+ * kept when its row maps onto a changed row of `target` (a run's marker cut
+ * included, so a run whose other cuts drop stays one cluster); a join only
+ * when both its rows map and are still adjacent changed rows with a gap
+ * between them, so a join never grows over lines nobody joined. `by` is
+ * kept. Null when nothing is left (the default layout). It only moves
+ * boundaries: never a mark, never a line (principle 2).
+ */
+export function carryLayout(
+	stored: StoredLayout,
+	map: LayoutMap,
+	target: OrderedRows,
+): StoredLayout | null {
+	const head = map.head === null ? IDENTITY : createLineMapper(map.head);
+	const base: LineMapper | null =
+		map.base === "none"
+			? null
+			: map.base === null
+				? IDENTITY
+				: createLineMapper(map.base);
+	const at = new Map<string, number>();
+	target.rows.forEach((r, i) => {
+		at.set(rowKey(r), i);
+	});
+	const image = (x: unknown): number | undefined => {
+		if (!Array.isArray(x) || x.length !== 2) return undefined;
+		const [side, no] = x as unknown[];
+		if (!Number.isSafeInteger(no) || (no as number) <= 0) return undefined;
+		const mapper = side === "n" ? head : side === "o" ? base : null;
+		const to = mapper?.oldToNew(no as number) ?? null;
+		return to === null ? undefined : at.get(rowKey([side as "o" | "n", to]));
+	};
+	const cutAt = new Set<number>();
+	const cuts: LayoutCut[] = [];
+	for (const e of entries(stored, "cuts")) {
+		const i = image(field(e, "before"));
+		if (i === undefined || cutAt.has(i)) continue;
+		cutAt.add(i);
+		cuts.push({ before: target.rows[i] as LayoutRow, by: author(e) });
+	}
+	const joinAt = new Set<number>();
+	const joins: LayoutJoin[] = [];
+	for (const e of entries(stored, "joins")) {
+		const a = image(field(e, "after"));
+		const b = image(field(e, "before"));
+		if (a === undefined || b !== a + 1 || !gapBefore(target, b)) continue;
+		if (joinAt.has(b)) continue;
+		joinAt.add(b);
+		joins.push({
+			after: target.rows[a] as LayoutRow,
+			before: target.rows[b] as LayoutRow,
+			by: author(e),
+		});
+	}
+	return cuts.length + joins.length > 0 ? { cuts, joins } : null;
 }

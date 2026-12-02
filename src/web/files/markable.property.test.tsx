@@ -191,6 +191,7 @@ async function views(ps1Ops: Op[], ps2Ops: Op[]): Promise<Views | null> {
 		...record(1, ps1),
 		snapshot: ps1,
 		states,
+		layouts: new Map(),
 	};
 	const target = { ...ps2, baseBranch: "main" };
 	const traced = await traceRereview(repo, sincePs, [], target);
