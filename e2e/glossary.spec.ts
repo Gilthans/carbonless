@@ -217,6 +217,10 @@ test("the card: hover opens it after a rest, a link moves it to that entry and b
 	await seed(s.url);
 	const section = await openWorker(page, s.url);
 	const worker = term(section, LINE(1), "EnrichmentWorker");
+	await expect(worker).toBeVisible();
+	// The clock held: a hover slow to land (a loaded machine) can't let the
+	// rest pass before "no card yet" is seen.
+	await page.clock.pauseAt(Date.now() + 1000);
 	await worker.hover();
 	await expect(card(page)).toHaveCount(0);
 	await page.clock.fastForward(300);
