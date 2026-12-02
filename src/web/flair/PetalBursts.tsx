@@ -1,11 +1,19 @@
-import { type CSSProperties, useMemo, useSyncExternalStore } from "react";
+import {
+	type CSSProperties,
+	useLayoutEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import {
 	type BrandColor,
 	BURST_MS,
 	type Burst,
 	burstsNow,
 	type Particle,
+	type Place,
 	particlesOf,
+	placeOf,
 	subscribeBursts,
 } from "./petalBurst";
 
@@ -58,6 +66,13 @@ function Shape({ p }: { p: Particle }) {
 }
 
 function OneBurst({ b }: { b: Burst }) {
+	// Pressed, then the press's own re-render lands in the same commit
+	// (a cleared reply box shrinks): measured after it, before paint.
+	const [at, setAt] = useState<Place>(b);
+	useLayoutEffect(() => {
+		const now = placeOf(b.el);
+		if (now) setAt(now);
+	}, [b.el]);
 	const parts = useMemo(
 		() => particlesOf(b.seed, b.width, b.height),
 		[b.seed, b.width, b.height],
@@ -68,8 +83,8 @@ function OneBurst({ b }: { b: Burst }) {
 			aria-hidden
 			className="pointer-events-none fixed z-[1000] motion-reduce:hidden"
 			style={{
-				left: b.x - HALF_W,
-				top: b.y - HALF_H,
+				left: at.x - HALF_W,
+				top: at.y - HALF_H,
 				width: HALF_W * 2,
 				height: HALF_H * 2,
 			}}

@@ -1,92 +1,46 @@
 /**
  * The petal burst (CAR-404): petals, dots and four-point stars thrown from
- * a button once GitHub has taken what it sent (a reply, a new comment, a
- * verdict). Decoration only: never on a failed or refused write, never on
- * a resend the reviewer didn't press on this page, skipped under reduced
- * motion. Shown by `PetalBursts` (one fixed layer), gone after BURST_MS.
+ * a button on the reviewer's press that posts to GitHub (a reply, a new
+ * comment, a verdict, a Retry of one). It plays on the press, not on
+ * GitHub's answer (the owner, 2026-12-02: "the burst should happen upon
+ * click, not when confirmed"): a write that then fails says so in its own
+ * notice. Decoration only, skipped under reduced motion. Shown by
+ * `PetalBursts` (one fixed layer), gone after BURST_MS.
  */
 
 /** How long a burst shows (its animation's length, then it's dropped). */
 export const BURST_MS = 450;
 
-/**
- * A write landing later than this after its press lands quietly: a burst
- * that far from the reviewer's action would read as a poll's animation
- * (a send and the first transient resends fit in it).
- */
-export const LATE_MS = 10_000;
-
-/** Where a press happened: the button, and its box at the press. */
-export interface BurstAnchor {
-	/** The button pressed; it may have unmounted by the time GitHub answers. */
-	el: Element | null;
-	/** Its box in the viewport at the press. */
-	rect: { left: number; top: number; width: number; height: number };
-	/** The window's scroll at the press: a later burst follows the page. */
-	scrollX: number;
-	scrollY: number;
-	/** Seeds the shapes: the same button throws the same burst. */
-	seed: string;
-	/** When it was pressed (Date.now()): a late landing throws nothing. */
-	at: number;
-	/** The page it was pressed on: on another one now, nothing. */
-	path: string;
-}
-
-/** A burst on screen: its centre and the button's width, in the viewport. */
-export interface Burst {
-	id: number;
+/** A box in the viewport: a burst's centre and its button's size. */
+export interface Place {
 	x: number;
 	y: number;
 	width: number;
 	height: number;
-	seed: string;
 }
 
-/** The press, kept for the burst its write may earn (none without a button). */
-export function anchorOf(
-	el: Element | null | undefined,
-	seed: string,
-): BurstAnchor | undefined {
-	if (!el || typeof window === "undefined") return undefined;
-	const r = el.getBoundingClientRect();
-	return {
-		el,
-		rect: { left: r.left, top: r.top, width: r.width, height: r.height },
-		scrollX: window.scrollX,
-		scrollY: window.scrollY,
-		seed,
-		at: Date.now(),
-		path: window.location.pathname,
-	};
+/** A burst on screen. */
+export interface Burst extends Place {
+	id: number;
+	seed: string;
+	/** The control pressed: once the press's re-render has settled, the burst sits on it. */
+	el: Element;
 }
 
 /**
- * Where the burst goes: the button where it is now if it is still shown,
- * else where it was pressed, moved with the page's scroll since.
+ * Where the control is now (the press may move it: a reply box clears and
+ * shrinks), or null once it is gone or hidden (Comment closes its
+ * composer): the burst then stays where it was pressed.
  */
-export function placeOf(
-	a: BurstAnchor,
-	scroll: { x: number; y: number },
-): Omit<Burst, "id" | "seed"> {
-	const el = a.el;
-	if (el?.isConnected) {
-		const r = el.getBoundingClientRect();
-		if (r.width > 0 && r.height > 0) {
-			return {
-				x: r.left + r.width / 2,
-				y: r.top + r.height / 2,
-				width: r.width,
-				height: r.height,
-			};
-		}
-	}
-	const { left, top, width, height } = a.rect;
+export function placeOf(el: Element): Place | null {
+	if (!el.isConnected) return null;
+	const r = el.getBoundingClientRect();
+	if (r.width === 0 && r.height === 0) return null;
 	return {
-		x: left + width / 2 - (scroll.x - a.scrollX),
-		y: top + height / 2 - (scroll.y - a.scrollY),
-		width,
-		height,
+		x: r.left + r.width / 2,
+		y: r.top + r.height / 2,
+		width: r.width,
+		height: r.height,
 	};
 }
 
@@ -110,16 +64,16 @@ export function subscribeBursts(listener: () => void): () => void {
 }
 
 /**
- * Throws a burst from the press's button, for BURST_MS: none under reduced
- * motion, after LATE_MS, or once the page is another than the press's.
+ * Throws a burst from `el` (the control pressed), for BURST_MS. None
+ * under reduced motion, nor without a shown control. `seed`: the same
+ * kind of button always throws the same burst.
  */
-export function petalBurst(anchor: BurstAnchor | undefined): void {
-	if (!anchor || typeof window === "undefined" || reduced()) return;
-	if (Date.now() - anchor.at > LATE_MS) return;
-	if (window.location.pathname !== anchor.path) return;
-	const place = placeOf(anchor, { x: window.scrollX, y: window.scrollY });
+export function petalBurst(el: Element | null | undefined, seed: string): void {
+	if (!el || typeof window === "undefined" || reduced()) return;
+	const place = placeOf(el);
+	if (!place) return;
 	const id = nextId++;
-	bursts = [...bursts, { id, seed: anchor.seed, ...place }];
+	bursts = [...bursts, { id, seed, el, ...place }];
 	changed();
 	setTimeout(() => {
 		bursts = bursts.filter((b) => b.id !== id);

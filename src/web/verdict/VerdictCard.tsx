@@ -43,7 +43,7 @@ import {
 } from "../CommentPreview";
 import { Meter, WhitespaceLeftOut } from "../files/ProgressBar";
 import { useReviewView } from "../files/useSetStates";
-import { anchorOf } from "../flair/petalBurst";
+import { petalBurst } from "../flair/petalBurst";
 import { repoKey } from "../home/homeApi";
 import { LabeledIcon } from "../overview/parts";
 import { WriteWarnings } from "../overview/WriteWarnings";
@@ -624,11 +624,13 @@ export function VerdictCard(props: {
 	const press = (event: VerdictEvent, button: Element) => {
 		if (early() || reasonOf(event)) return;
 		const text = store.text();
-		const burst = anchorOf(button, `verdict-${event}`);
+		// The burst plays on the press that sends it (CAR-404), not on GitHub's answer.
+		const sent = () => petalBurst(button, `verdict-${event}`);
 		if (event === "APPROVE") {
 			const body = checked && text.trim() ? text : undefined;
-			if (writer.submitVerdict(event, body, commit, nextOf(), burst) && body) {
-				setChecked(false);
+			if (writer.submitVerdict(event, body, commit, nextOf())) {
+				sent();
+				if (body) setChecked(false);
 			}
 			return;
 		}
@@ -638,7 +640,8 @@ export function VerdictCard(props: {
 			setFocusAsk((n) => n + 1);
 			return;
 		}
-		if (writer.submitVerdict(event, text, commit, nextOf(), burst)) {
+		if (writer.submitVerdict(event, text, commit, nextOf())) {
+			sent();
 			setChecked(false);
 		}
 	};

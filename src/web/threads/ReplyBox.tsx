@@ -24,7 +24,7 @@ import {
 	PreviewToggle,
 	useWritePreview,
 } from "../CommentPreview";
-import { anchorOf } from "../flair/petalBurst";
+import { petalBurst } from "../flair/petalBurst";
 import type { Shortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { useClearOfNotices } from "./clearOfNotices";
@@ -130,7 +130,9 @@ export function ReplyBox(props: {
 		// What the store holds now, not this render's copy: one send per text.
 		const now = writer.drafts.text(thread.id);
 		if (!now.trim()) return;
-		writer.reply(thread.id, now, anchorOf(sendButton.current, "reply"));
+		writer.reply(thread.id, now);
+		// From the send button, on the press (Ctrl+Enter too), not on GitHub's answer.
+		petalBurst(sendButton.current, "reply");
 	};
 	const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
 		write.onKeyDown(e);

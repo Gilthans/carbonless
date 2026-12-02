@@ -11,7 +11,6 @@ import type {
 } from "../../shared/types";
 import { ApiError } from "../api";
 import { RETRY_DELAYS_MS } from "../files/stateSync";
-import type { BurstAnchor } from "../flair/petalBurst";
 import { DraftStore, type NewTarget, newThreadKey } from "./drafts";
 import { addThread, ThreadWrites } from "./threadWrites";
 
@@ -55,7 +54,6 @@ interface Call {
 let calls: Call[];
 let created: NewThreadAnswer[];
 let posted: number;
-let bursts: BurstAnchor[];
 let drafts: DraftStore;
 
 const never = () => new Promise<ThreadUpdate>(() => {});
@@ -64,7 +62,6 @@ function setup(store = new DraftStore(() => undefined)) {
 	calls = [];
 	created = [];
 	posted = 0;
-	bursts = [];
 	drafts = store;
 	return new ThreadWrites({
 		reply: never,
@@ -82,7 +79,6 @@ function setup(store = new DraftStore(() => undefined)) {
 		create: (req) =>
 			new Promise((resolve, reject) => calls.push({ req, resolve, reject })),
 		created: (a) => created.push(a),
-		burst: (a) => bursts.push(a),
 	});
 }
 
@@ -209,51 +205,6 @@ describe("ThreadWrites: new threads", () => {
 		expect(drafts.get()).toEqual([]);
 		expect(w.state().threads.size).toBe(0);
 		expect(posted).toBe(1);
-	});
-
-	it("a new comment pressed here bursts once GitHub has it, never when refused", async () => {
-		const w = setup();
-		const pressed: BurstAnchor = {
-			el: null,
-			rect: { left: 0, top: 0, width: 100, height: 40 },
-			scrollX: 0,
-			scrollY: 0,
-			seed: "comment",
-			at: 0,
-			path: "/",
-		};
-		drafts.setNew("c1", TARGET, "Why trim?");
-		w.createThread("c1", pressed);
-		await flush();
-		expect(bursts).toEqual([]);
-		calls[0]?.resolve(answer());
-		await flush();
-		expect(bursts).toEqual([pressed]);
-		drafts.setNew("c2", TARGET, "And this?");
-		w.createThread("c2", { ...pressed });
-		calls[1]?.reject(new ApiError(422, "could not be resolved"));
-		await flush();
-		expect(bursts).toHaveLength(1);
-	});
-
-	it("a new comment discarded while out never bursts, though GitHub takes it", async () => {
-		const w = setup();
-		drafts.setNew("c1", TARGET, "Why trim?");
-		w.createThread("c1", {
-			el: null,
-			rect: { left: 0, top: 0, width: 100, height: 40 },
-			scrollX: 0,
-			scrollY: 0,
-			seed: "comment",
-			at: 0,
-			path: "/",
-		});
-		await flush();
-		expect(calls).toHaveLength(1);
-		w.discard(newThreadKey("c1"));
-		calls[0]?.resolve(answer());
-		await flush();
-		expect(bursts).toEqual([]);
 	});
 
 	it("one from an agent conversation posts with it", async () => {

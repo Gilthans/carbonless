@@ -34,7 +34,7 @@ import {
 	describeSpan,
 } from "../files/selectionActions";
 import { useFocusCard } from "../files/threadFocus";
-import { anchorOf } from "../flair/petalBurst";
+import { petalBurst } from "../flair/petalBurst";
 import { LabeledIcon } from "../overview/parts";
 import { Tooltip } from "../Tooltip";
 import { safeHref } from "../ui";
@@ -189,7 +189,9 @@ export function NewThread(props: {
 	const post = () => {
 		const now = writer.drafts.newThread(clientId);
 		if (!now?.text.trim() || notHere !== true) return;
-		writer.createThread(clientId, anchorOf(postButton.current, "comment"));
+		// On the press, from Comment, before the composer closes (CAR-404).
+		petalBurst(postButton.current, "comment");
+		writer.createThread(clientId);
 		closeComposer(clientId);
 		props.onPosted?.();
 	};

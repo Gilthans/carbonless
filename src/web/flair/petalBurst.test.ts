@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	anchorOf,
 	BURST_MS,
 	burstsNow,
-	LATE_MS,
 	PARTICLES,
 	particlesOf,
 	petalBurst,
@@ -78,61 +76,34 @@ describe("particlesOf", () => {
 });
 
 describe("placeOf", () => {
-	it("follows the button while it is shown", () => {
-		const el = button(100, 200);
-		const a = anchorOf(el, "reply");
-		if (!a) throw new Error("no anchor");
-		el.getBoundingClientRect = () => box(100, 150, 40, 40);
-		expect(placeOf(a, { x: 0, y: 50 })).toMatchObject({ x: 120, y: 170 });
-	});
-
-	it("once the button is gone, where it was pressed, moved with the scroll since", () => {
-		const el = button(100, 200);
-		const a = anchorOf(el, "reply");
-		if (!a) throw new Error("no anchor");
+	it("where the button is now; none once it is gone or hidden", () => {
+		const el = button(10, 20, 40, 40);
+		expect(placeOf(el)).toEqual({ x: 30, y: 40, width: 40, height: 40 });
+		el.getBoundingClientRect = () => box(0, 0, 0, 0);
+		expect(placeOf(el)).toBeNull();
 		el.remove();
-		expect(placeOf(a, { x: 0, y: 30 })).toMatchObject({ x: 120, y: 190 });
+		expect(placeOf(el)).toBeNull();
 	});
 });
 
 describe("petalBurst", () => {
-	it("shows for BURST_MS, then is gone", () => {
-		petalBurst(anchorOf(button(0, 0), "reply"));
-		expect(burstsNow()).toHaveLength(1);
+	it("shows on the press, centred on the button, for BURST_MS, then is gone", () => {
+		petalBurst(button(100, 200, 40, 20), "reply");
+		expect(burstsNow()).toMatchObject([
+			{ x: 120, y: 210, width: 40, height: 20, seed: "reply" },
+		]);
 		vi.advanceTimersByTime(BURST_MS - 1);
 		expect(burstsNow()).toHaveLength(1);
 		vi.advanceTimersByTime(1);
 		expect(burstsNow()).toHaveLength(0);
 	});
 
-	it("none once LATE_MS has passed since the press", () => {
-		const a = anchorOf(button(0, 0), "reply");
-		vi.advanceTimersByTime(LATE_MS + 1);
-		petalBurst(a);
-		expect(burstsNow()).toHaveLength(0);
-		const b = anchorOf(button(0, 0), "reply");
-		vi.advanceTimersByTime(LATE_MS);
-		petalBurst(b);
-		expect(burstsNow()).toHaveLength(1);
-	});
-
-	it("none once the page is another than the press's", () => {
-		window.history.pushState(null, "", "/r/one/files");
-		const a = anchorOf(button(0, 0), "reply");
-		window.history.pushState(null, "", "/");
-		petalBurst(a);
-		expect(burstsNow()).toHaveLength(0);
-		window.history.pushState(null, "", "/r/one/files");
-		petalBurst(a);
-		expect(burstsNow()).toHaveLength(1);
-		window.history.pushState(null, "", "/");
-	});
-
-	it("none under reduced motion, nor without a button", () => {
+	it("none under reduced motion, without a button, or from one not shown", () => {
 		motion(true);
-		petalBurst(anchorOf(button(0, 0), "reply"));
+		petalBurst(button(0, 0), "reply");
 		motion(false);
-		petalBurst(undefined);
+		petalBurst(null, "reply");
+		petalBurst(button(0, 0, 0, 0), "reply");
 		expect(burstsNow()).toHaveLength(0);
 	});
 });

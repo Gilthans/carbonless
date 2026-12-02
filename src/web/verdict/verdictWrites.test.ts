@@ -8,7 +8,6 @@ import type {
 } from "../../shared/types";
 import { ApiError } from "../api";
 import { DELAYED_MS, RETRY_DELAYS_MS } from "../files/stateSync";
-import type { BurstAnchor } from "../flair/petalBurst";
 import { DraftStore } from "../threads/drafts";
 import { RefusalStore } from "../threads/refusals";
 import {
@@ -51,7 +50,6 @@ let store: VerdictStore;
 let refusals: RefusalStore;
 let ids: number;
 let commit: string;
-let bursts: BurstAnchor[];
 
 const never = () => new Promise<ThreadUpdate>(() => {});
 
@@ -59,7 +57,6 @@ const never = () => new Promise<ThreadUpdate>(() => {});
 function setup(storage: Storage = memoryStorage()) {
 	calls = [];
 	landed = [];
-	bursts = [];
 	ids = 0;
 	commit = HEAD;
 	store = new VerdictStore(() => storage);
@@ -87,7 +84,6 @@ function setup(storage: Storage = memoryStorage()) {
 		verdictLanded: (answer, event) => landed.push([answer, event]),
 		verdictDraft: store,
 		verdictCommit: () => commit,
-		burst: (a) => bursts.push(a),
 	});
 }
 
@@ -443,32 +439,6 @@ describe("ThreadWrites: the verdict", () => {
 		w.drop(VERDICT_LANE, "verdict");
 		expect(w.state().refused).toEqual([]);
 		expect(w.state().lost).toBe(false);
-	});
-
-	it("a verdict pressed here bursts once GitHub has it, never when refused", async () => {
-		const w = setup();
-		const pressed: BurstAnchor = {
-			el: null,
-			rect: { left: 0, top: 0, width: 120, height: 44 },
-			scrollX: 0,
-			scrollY: 0,
-			seed: "verdict-APPROVE",
-			at: 0,
-			path: "/",
-		};
-		expect(
-			w.submitVerdict("APPROVE", undefined, HEAD, undefined, pressed),
-		).toBe(true);
-		await flush();
-		expect(bursts).toEqual([]);
-		calls[0]?.resolve(answer("APPROVED"));
-		await flush();
-		expect(bursts).toEqual([pressed]);
-		w.submitVerdict("COMMENT", "Hm", HEAD, undefined, { ...pressed });
-		await flush();
-		calls[1]?.reject(refusedError("forbidden", 403));
-		await flush();
-		expect(bursts).toHaveLength(1);
 	});
 
 	it("restores a refused verdict after a reload, and an approval retries without a message", async () => {
