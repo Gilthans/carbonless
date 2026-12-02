@@ -176,7 +176,9 @@ refs/crb/inbox/<reviewer>                                         one per review
   fetch costs the same however many reviews the clone holds, and a small
   push to a fork's PR fetches the push, not the PR again (CAR-416,
   `openFetch.test.ts`; before, a fetch sent one have per review ref: 26
-  with 25 refs, 101 with 100).
+  with 25 refs, 101 with 100). A fetch of commits by OID (a force-push's
+  dropped commits) negotiates with the PR heads fetched lately and the
+  patch sets of the reviews opened lately in that clone (16 of each).
 
 Ref name limits with the default loose-file ref storage (tested on Linux): about
 250 bytes per path component (git adds `.lock` to the filename while writing),
