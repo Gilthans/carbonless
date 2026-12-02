@@ -55,6 +55,25 @@ describe("a repo's next ask (CAR-290 fix round 1)", () => {
 	});
 });
 
+describe("a refresh of rows read before (CAR-415)", () => {
+	it("while the server refreshes: asked again at once, saying it holds a whole list and waits for the refresh", () => {
+		const refreshing = answer({ complete: true, refreshing: true });
+		expect(askOf(refreshing)).toEqual({ whole: true, wait: true });
+		expect(
+			repoRefetchInterval(2, { status: "success", data: refreshing }),
+		).toBe(PROGRESS_POLL_MS);
+		expect(repoRefetchInterval(2, { status: "error", data: refreshing })).toBe(
+			PROGRESS_ERROR_MS,
+		);
+		// Done: refresh.minutes again, a plain whole ask.
+		const done = answer({ complete: true, refreshing: false });
+		expect(askOf(done)).toEqual({ whole: true });
+		expect(repoRefetchInterval(2, { status: "success", data: done })).toBe(
+			repoInterval(2, done),
+		);
+	});
+});
+
 describe("a pick's prefetch (CAR-290 fix round 2)", () => {
 	it("its fallback after a failed ask still says the list it holds is whole", async () => {
 		const client = new QueryClient();

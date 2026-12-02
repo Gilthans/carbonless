@@ -26,7 +26,13 @@ import { SpinnerIcon } from "../Spinner";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
-import { homeQuery, incomplete, refetchRepo, repoQuery } from "./homeApi";
+import {
+	homeQuery,
+	incomplete,
+	refetchRepo,
+	refreshing,
+	repoQuery,
+} from "./homeApi";
 import { OpenBox } from "./OpenBox";
 import { ColumnHeader, Sign } from "./PrRow";
 import { Section } from "./Section";
@@ -325,13 +331,15 @@ export function HomePage(
 				home === "home" &&
 				(kind === "view" || (kind === "repo" && shownKeys.has(String(name)))),
 		}) > 0;
-	// A first read still landing is busy between its asks too: the spinner
-	// stays put until the repo is complete.
+	// A first read still landing, or a refresh the server is making, is
+	// busy between its asks too: the spinner stays put until it's done.
 	const busy =
 		fetching ||
 		viewSave.saving ||
 		refresh.isPending ||
-		repos.some(({ state }) => state === "loading");
+		repos.some(
+			({ state, query }) => state === "loading" || refreshing(query.data),
+		);
 	// Until every repo has answered once (a failure counts), sections show
 	// placeholders, never a count of rows still to come.
 	// A repo a save is still adding isn't read yet: its chip says so,

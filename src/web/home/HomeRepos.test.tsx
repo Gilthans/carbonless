@@ -262,6 +262,71 @@ describe("Home's repos", () => {
 		expect(screen.queryAllByTestId("row-skeleton")).toHaveLength(0);
 	});
 
+	it("a repo the server is refreshing: its saved rows show at once with the spinner and counts; the held refresh's rows replace them (CAR-415)", async () => {
+		const refresh = held();
+		const old = [1, 2].map((n) =>
+			row({
+				number: n,
+				title: `API ${n}`,
+				updatedAt: `2026-10-0${5 - n}T00:00:00Z`,
+			}),
+		);
+		const fresh = [
+			row({
+				number: 1,
+				title: "API 1 renamed",
+				updatedAt: "2026-10-06T00:00:00Z",
+			}),
+			...old.slice(1),
+		];
+		const answer = (rows: typeof old, refreshing: boolean) => ({
+			repo: "acme/api",
+			rows,
+			refreshedAt: "2026-10-05T00:00:00Z",
+			error: null,
+			failures: 0,
+			complete: true,
+			refreshing,
+			progress: 0,
+		});
+		const api = fakeApi(
+			view({}, { view: { name: "My PRs", repos: ["acme/api"] } }),
+			{
+				"GET /api/home/repos/acme/api": async ({ url }) => {
+					if (!url.includes("wait=1")) return answer(old, true);
+					await refresh.gate;
+					return answer(fresh, false);
+				},
+			},
+		);
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(titles("Mine")).toEqual(["API 1", "API 2"]));
+		// Saved rows are whole: counted, the chip ready, the spinner by the
+		// view's name turning while the refresh is out.
+		expect(chip("acme/api")).toHaveAttribute("data-state", "ready");
+		expect(within(section("Mine")).getByRole("heading")).toHaveTextContent(
+			/Mine\s*2/,
+		);
+		await waitFor(() =>
+			expect(repoGets(api.calls, "acme/api").map((c) => c.url)).toContain(
+				"/api/home/repos/acme/api?whole=1&wait=1",
+			),
+		);
+		expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
+		expect(titles("Mine")).toEqual(["API 1", "API 2"]);
+		refresh.release();
+		await waitFor(() =>
+			expect(titles("Mine")).toEqual(["API 1 renamed", "API 2"]),
+		);
+		await waitFor(() =>
+			expect(screen.queryByRole("status", { name: "Loading" })).toBeNull(),
+		);
+		// Done: no ask until refresh.minutes.
+		const asked = repoGets(api.calls, "acme/api").length;
+		await act(async () => {});
+		expect(repoGets(api.calls, "acme/api")).toHaveLength(asked);
+	});
+
 	it("a whole list stays whole: Refresh on a cold server asks for a whole answer, never shrinks to a batch (CAR-290 fix round 1)", async () => {
 		const all = [1, 2, 3].map((n) =>
 			row({

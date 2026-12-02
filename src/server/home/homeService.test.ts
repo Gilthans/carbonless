@@ -23,6 +23,7 @@ import {
 	HomeService,
 	KEEP_MS,
 } from "./homeService.js";
+import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
 // Each fake gh call is a node process: give a loaded machine time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -95,8 +96,14 @@ async function load(
 			const [owner = "", repo = ""] = name.split("/");
 			// As the page does: a first read still landing is asked again.
 			let answer = await home.repo(owner, repo, opts);
-			while (answer.complete === false) {
-				answer = await home.repo(owner, repo, { seen: answer.progress });
+			while (answer.complete === false || answer.refreshing) {
+				answer = await home.repo(
+					owner,
+					repo,
+					answer.refreshing
+						? { whole: true, wait: true }
+						: { seen: answer.progress },
+				);
 			}
 			return answer;
 		}),
@@ -653,9 +660,11 @@ describe("HomeService", () => {
 		clock.now = T0 + 2 * 60_000 - 1;
 		await home.repo("acme", "api");
 		expect(listReads(fx.ghLog())).toEqual(["api"]);
-		// The period is up: the next ask, whoever's, reads.
+		// The period is up: the next ask, whoever's, reads (in the
+		// background: it answers at once, refreshing; CAR-415).
 		clock.now = T0 + 2 * 60_000;
-		await home.repo("acme", "api");
+		expect((await home.repo("acme", "api")).refreshing).toBe(true);
+		await home.repo("acme", "api", { wait: true });
 		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
 		// Refresh or Retry reads at once, however fresh the cache.
 		clock.now += 1000;
@@ -1438,5 +1447,104 @@ describe("HomeService, review round 1", () => {
 		// Retry reads at once.
 		await home.repo("acme", "api", { fresh: true });
 		expect(listReads(fx.ghLog())).toHaveLength(4);
+	});
+});
+
+describe("a repo read before answers its saved rows at once (CAR-415)", () => {
+	const many = (n: number) =>
+		Array.from({ length: n }, (_, i) =>
+			homePr({
+				repo: "acme/api",
+				number: i + 1,
+				author: "alice",
+				updatedAt: iso(T0 - (i + 1) * 60_000),
+			}),
+		);
+	/** The fake gh's details queries (one per batch). */
+	const batches = (log: string) =>
+		log.split("\n").filter((l) => /r0: repository/.test(l)).length;
+
+	/**
+	 * N PRs read, then every one past its max age, the refresh held: the
+	 * ask answers while it is held, with every row, and the request path
+	 * made no details batch.
+	 */
+	async function staleAsk(n: number) {
+		const f = createHomeFixture({ repos: { "acme/api": { prs: many(n) } } });
+		fx = f;
+		const { home, clock } = service();
+		await load(home);
+		const rows = (await home.repo("acme", "api")).rows.length;
+		expect(rows).toBe(n);
+		clock.now += DETAILS_MAX_AGE_MS + 1;
+		f.scenario({ hold: ["home:acme/api"] });
+		const before = f.ghLog().length;
+		// Answers while the refresh (its list query) is held: never waits on it.
+		const answer = await home.repo("acme", "api");
+		const onPath = batches(f.ghLog().slice(before));
+		release(f.path, "home:acme/api");
+		const done = await home.repo("acme", "api", { wait: true });
+		const total = batches(f.ghLog().slice(before));
+		await f.cleanup();
+		fx = undefined;
+		return { answer, onPath, done, total };
+	}
+
+	it("past the max age, N unchanged PRs: rows at once, 0 details batches on the request path, flat at N vs 4N", async () => {
+		const small = await staleAsk(5);
+		const large = await staleAsk(20);
+		for (const [r, n] of [
+			[small, 5],
+			[large, 20],
+		] as const) {
+			expect(r.answer.rows).toHaveLength(n);
+			expect(r.answer).toMatchObject({ complete: true, refreshing: true });
+			expect(r.onPath).toBe(0);
+			// The refresh ran in the background and is done for the next ask.
+			expect(r.done).toMatchObject({ complete: true, refreshing: false });
+			expect(r.done.rows).toHaveLength(n);
+			expect(r.total).toBeGreaterThan(0);
+		}
+		expect(large.onPath).toBe(small.onPath);
+	});
+
+	it("a PR whose updatedAt moved is read again in the background; a `wait` ask gets it once in", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: many(3) } } });
+		const { home, clock } = service();
+		await load(home);
+		clock.now += 3 * 60_000;
+		bumpHomePr(fx.path, "acme/api", 2, iso(clock.now - 1000), "bob");
+		fx.scenario({ hold: ["home:acme/api"] });
+		const at = await home.repo("acme", "api");
+		expect(at.refreshing).toBe(true);
+		expect(at.rows.find((r) => r.number === 2)?.updatedAt).toBe(
+			iso(T0 - 2 * 60_000),
+		);
+		const waiting = home.repo("acme", "api", { wait: true });
+		release(fx.path, "home:acme/api");
+		const done = await waiting;
+		expect(done.refreshing).toBe(false);
+		expect(done.rows.find((r) => r.number === 2)?.updatedAt).toBe(
+			iso(clock.now - 1000),
+		);
+		// Only the moved PR was read again (the others' facts are young).
+		const read = [...fx.ghLog().matchAll(/p(\d+): pullRequest/g)].map((m) =>
+			Number(m[1]),
+		);
+		expect(read.filter((n) => n === 2)).toHaveLength(2);
+		expect(read.filter((n) => n !== 2).sort()).toEqual([1, 3]);
+	});
+
+	it("Refresh (fresh) still answers once its read is done", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: many(2) } } });
+		const { home, clock } = service();
+		await load(home);
+		clock.now += 3 * 60_000;
+		bumpHomePr(fx.path, "acme/api", 1, iso(clock.now - 1000), "bob");
+		const r = await home.repo("acme", "api", { fresh: true });
+		expect(r.refreshing).toBe(false);
+		expect(r.rows.find((x) => x.number === 1)?.updatedAt).toBe(
+			iso(clock.now - 1000),
+		);
 	});
 });

@@ -12,6 +12,7 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
+import { inBackground } from "../git.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -371,15 +372,26 @@ export class HomeService {
 	 * 2026-11-24: "as soon as anything is loaded we show it"): at its next
 	 * batch of facts after the `seen` one (RepoHome.progress; none: the
 	 * first), or its end, or PROGRESS_WAIT_MS on, `complete` false until
-	 * the read ends. A repo read before keeps its rows and answers once the
-	 * read is done, as a whole; so does an ask that says it holds a whole
-	 * list (`whole`: the page already shows every row, from before a
-	 * restart or an eviction): it never trades them for a partial one.
+	 * the read ends. An ask that says it holds a whole list (`whole`: the
+	 * page already shows every row, from before a restart or an eviction)
+	 * of a repo never read in full answers once the read is done: it never
+	 * trades them for a partial one.
+	 *
+	 * A repo read before answers its saved rows at once while its read goes
+	 * on in the background (CAR-415: a refresh that re-read every PR held
+	 * Home's rows for 14 s), `refreshing` true; an ask with `wait` answers
+	 * once that read is done (or PROGRESS_WAIT_MS on, the page then asks
+	 * again), `fresh` (Refresh, Retry) once its own read is.
 	 */
 	async repo(
 		owner: string,
 		repo: string,
-		opts: { fresh?: boolean; seen?: number; whole?: boolean } = {},
+		opts: {
+			fresh?: boolean;
+			seen?: number;
+			whole?: boolean;
+			wait?: boolean;
+		} = {},
 	): Promise<RepoHome> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const { config } = await this.#config.read();
@@ -403,19 +415,25 @@ export class HomeService {
 			opts.fresh ||
 			this.#now() - state.checkedAt >= period
 		) {
+			const readBefore = state.listedAt !== undefined;
+			// Started by an ask that won't wait for it: off the request path.
+			const background = readBefore && !opts.fresh;
 			// Shared: every ask waiting on it shows its step (activity.ts).
-			state.reading ??= shared(() =>
-				this.#read(name, state).finally(() => {
-					state.reading = null;
-					state.bump();
-				}),
-			);
+			state.reading ??= shared(() => {
+				const read = () =>
+					this.#read(name, state).finally(() => {
+						state.reading = null;
+						state.bump();
+					});
+				return background ? inBackground(read) : read();
+			});
 			const reading = state.reading;
-			if (state.listedAt !== undefined || opts.whole) await join(reading);
-			// Seen as much or more (a page from before a restart, whose read
-			// was further along): wait for the next batch too, never an
-			// answer with fewer rows at once.
-			else if (state.progress <= (opts.seen ?? 0)) {
+			if (readBefore ? opts.fresh : opts.whole) await join(reading);
+			// Read before: a `wait` ask answers as the read ends. Never read in
+			// full and seen as much or more (a page from before a restart,
+			// whose read was further along): wait for the next batch too,
+			// never an answer with fewer rows at once.
+			else if (readBefore ? opts.wait : state.progress <= (opts.seen ?? 0)) {
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				await waitOn(
 					Promise.race([
@@ -596,6 +614,8 @@ export class HomeService {
 			failures: state.failures,
 			// Never read in full and a read out: more rows are coming.
 			complete: !landing,
+			// Read before and a read out: these rows are whole, newer ones coming.
+			refreshing: state.reading !== null && !landing,
 			progress: state.progress,
 		};
 	}
