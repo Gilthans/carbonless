@@ -1,8 +1,8 @@
-import { displayGroups } from "./displayGroups";
-import { orderHunkRuns, runs } from "./hunkOrder";
-import type { DiffRow } from "./hunkPairs";
-import type { orderRun } from "./pairOrder";
-import type { Cluster, DiffLine } from "./types";
+import { displayGroups } from "./displayGroups.js";
+import { orderHunkRuns, runs } from "./hunkOrder.js";
+import type { DiffRow } from "./hunkPairs.js";
+import type { orderRun } from "./pairOrder.js";
+import type { Cluster, DiffLine } from "./types.js";
 
 /**
  * The order the page shows a file's changed lines in, worked out once for

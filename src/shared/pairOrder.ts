@@ -1,6 +1,6 @@
-import { keptOnBothSides } from "./diffHunk";
-import type { DiffRow, HunkItems, LineGroup, LinePair } from "./hunkPairs";
-import type { DiffLine } from "./types";
+import { keptOnBothSides } from "./diffHunk.js";
+import type { DiffRow, HunkItems, LineGroup, LinePair } from "./hunkPairs.js";
+import type { DiffLine } from "./types.js";
 
 /**
  * Every line of a pair or a group (hunkItems, CAR-130) → its item: a pair's

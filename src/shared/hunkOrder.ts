@@ -1,7 +1,7 @@
-import { type DiffRow, type HunkItems, hunkItems } from "./hunkPairs";
-import { orderRun, type Partners, partnersOf } from "./pairOrder";
-import { lineRuns } from "./pieces";
-import type { DiffLine } from "./types";
+import { type DiffRow, type HunkItems, hunkItems } from "./hunkPairs.js";
+import { orderRun, type Partners, partnersOf } from "./pairOrder.js";
+import { lineRuns } from "./pieces.js";
+import type { DiffLine } from "./types.js";
 
 /**
  * Splits a hunk into runs of context lines and runs of one cluster's

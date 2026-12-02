@@ -5,10 +5,10 @@ import {
 	type OrderedRows,
 	orderedRows,
 	rowKey,
-} from "./displayOrder";
-import { fromIndexes, type LineRanges } from "./lineRanges";
-import type { orderRun } from "./pairOrder";
-import type { Cluster } from "./types";
+} from "./displayOrder.js";
+import { fromIndexes, type LineRanges } from "./lineRanges.js";
+import type { orderRun } from "./pairOrder.js";
+import type { Cluster } from "./types.js";
 
 /**
  * A file's cluster layout in one patch set (CAR-240, spec "Model"): cuts and
@@ -19,7 +19,7 @@ import type { Cluster } from "./types";
  * dropped, one by one.
  */
 
-export type { LayoutRow } from "./displayOrder";
+export type { LayoutRow } from "./displayOrder.js";
 
 /** A boundary just before a row. */
 export interface LayoutCut {
