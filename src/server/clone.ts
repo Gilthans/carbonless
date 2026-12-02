@@ -705,7 +705,7 @@ export async function fetchPr(
  * fetch` for all their refs under one repo lock hold. N opens of one
  * repo's PRs at once take two fetches in a row, not N.
  */
-export function fetchPrRefs(
+function fetchPrRefs(
 	path: string,
 	base: string,
 	number: number,

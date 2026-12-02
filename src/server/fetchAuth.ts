@@ -14,7 +14,7 @@ import { runGit } from "./git.js";
  */
 
 /** How long a token read from gh is used before it is read again. */
-export const TOKEN_TTL_MS = 10 * 60_000;
+const TOKEN_TTL_MS = 10 * 60_000;
 
 /** Each clone's https origin host, once read (by clone path). */
 const hosts = new Map<string, string | null>();
@@ -29,7 +29,7 @@ const TOKEN = /^[A-Za-z0-9_.-]{1,255}$/;
  * The host of an `https://` origin URL without credentials in it, else
  * null (ssh, a local path, a file:// URL: gh's login isn't theirs).
  */
-export function httpsHost(url: string): string | null {
+function httpsHost(url: string): string | null {
 	let parsed: URL;
 	try {
 		parsed = new URL(url.trim());
