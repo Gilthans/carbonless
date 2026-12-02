@@ -314,6 +314,7 @@ describe("an answer never carries past an untraced earlier patch set with a huma
 		const x = ps1.files
 			.flatMap((f) => f.clusters)
 			.find((c) => c.newStart === 30)?.key as string;
+		expect(x).toBeDefined();
 		const now = [
 			earlierOf(2, ps2, new Map([[x, { state: "unreviewed" as const }]])),
 			earlierOf(1, ps1, marked(ps1)),

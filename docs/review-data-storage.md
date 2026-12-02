@@ -546,9 +546,10 @@ id>`, `ENGINE_VERSION` 14) and lists them (`earlier`). Marks can reach a
 patch set after its trace (synced from another machine): the answer
 (`answerRereview`) then walks back only to the first patch set holding a
 human state the trace didn't walk, so it carries less, never more (an
-untick there may block an older mark), and the session traces again
-(a read that never waits on the engine answers with the shorter walk
-meanwhile). The answer is the one tracing every patch set gives
+untick there may block an older mark), and the session traces again: a
+read that never waits on the engine (the since answer, the viewed head's
+provisional carries) says pending, or shows no carries, until the new
+trace replaces the job's. The answer is the one tracing every patch set gives
 (`earlierDiffs.test.ts`).
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
