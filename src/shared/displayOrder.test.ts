@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { clusterKeys } from "../server/diff/identity";
 import { cutClusters } from "../server/diff/snapshot";
 import { hunkView } from "../web/files/whitespace";
@@ -9,20 +9,8 @@ import {
 	orderedRows,
 	rowKey,
 } from "./displayOrder";
+import type { DiffRow } from "./hunkPairs";
 import type { Cluster, DiffLine } from "./types";
-
-// A stand-in for orderRun that drops the first row, on demand.
-const broken = vi.hoisted(() => ({ on: false }));
-vi.mock("./pairOrder", async (importOriginal) => {
-	const real = await importOriginal<typeof import("./pairOrder")>();
-	return {
-		...real,
-		orderRun: (...args: Parameters<typeof real.orderRun>) => {
-			const rows = real.orderRun(...args);
-			return broken.on ? rows.slice(1) : rows;
-		},
-	};
-});
 
 const cluster = (
 	key: string,
@@ -98,57 +86,64 @@ describe("orderedRows", () => {
 	});
 
 	it("two hunks are two runs; whitespace pieces of one hunk are one run", () => {
+		// 25 lines; lines 1-3 re-indent in the middle, line 20 is another hunk.
+		const filler = (from: number, to: number) =>
+			Array.from({ length: to - from + 1 }, (_, i) => `filler ${from + i}`);
 		const old = [
-			"one",
-			"two",
-			"THREE",
-			"four",
-			"five",
-			"six",
-			"SEVEN",
-			"eight",
+			"x1",
+			"  keep",
+			"y1",
+			...filler(4, 19),
+			"p",
+			...filler(21, 25),
 		];
-		const young = ["1", "two", "THREE", "four", "five", "six", "SEVEN", "8"];
-		const mid = cutClusters(
+		const young = [
+			"x2",
+			"keep",
+			"y2",
+			...filler(4, 19),
+			"q",
+			...filler(21, 25),
+		];
+		const hunk = (
+			start: number,
+			removed: string[],
+			added: string[],
+		): Omit<Cluster, "key"> => ({
+			kind: "lines",
+			label: "",
+			oldStart: start,
+			oldCount: removed.length,
+			newStart: start,
+			newCount: added.length,
+			removed,
+			added,
+			lines: removed.length + added.length,
+		});
+		const cut = cutClusters(
 			[
-				{
-					kind: "lines",
-					label: "",
-					oldStart: 1,
-					oldCount: 3,
-					newStart: 1,
-					newCount: 3,
-					removed: ["x1", "  keep", "y1"],
-					added: ["x2", "keep", "y2"],
-					lines: 6,
-				},
-				{
-					kind: "lines",
-					label: "",
-					oldStart: 20,
-					oldCount: 1,
-					newStart: 20,
-					newCount: 1,
-					removed: ["p"],
-					added: ["q"],
-					lines: 2,
-				},
-			] as Omit<Cluster, "key">[],
+				hunk(1, ["x1", "  keep", "y1"], ["x2", "keep", "y2"]),
+				hunk(20, ["p"], ["q"]),
+			],
 			(cs) => clusterKeys("f.ts", cs, young),
 			{ oldLines: old, newLines: young, noNewlineAtEnd: false },
 		);
-		const lines = mid.filter((c) => c.kind === "lines");
+		const lines = cut.filter((c) => c.kind === "lines");
 		const o = orderedRows(lines);
 		expect(o.rows.length).toBe(lines.reduce((n, c) => n + c.lines, 0));
-		expect(new Set(o.run).size).toBe(2);
 		expect(o.run).toEqual([...o.run].sort((a, b) => a - b));
+		expect(new Set(o.run).size).toBe(2);
 		expect(gapBefore(o, 0)).toBe(true);
-		const pieces = new Set(o.piece.filter((_, i) => o.run[i] === 0));
-		if (pieces.size > 1) {
-			expect(o.run.filter((r) => r === 0).length).toBe(6);
-			const at = o.piece.findIndex((p, i) => i > 0 && p !== o.piece[i - 1]);
-			expect(defaultCut(o, at)).toBe(true);
-		}
+		// The precondition: the re-indent cut the first hunk into pieces.
+		const first = o.piece.filter((_, i) => o.run[i] === 0);
+		expect(new Set(first).size).toBeGreaterThan(1);
+		expect(first.length).toBe(6);
+		const at = o.piece.findIndex((p, i) => i > 0 && p !== o.piece[i - 1]);
+		expect(o.run[at]).toBe(0);
+		expect(defaultCut(o, at)).toBe(true);
+		const next = o.run.findIndex((r) => r === 1);
+		expect(gapBefore(o, next)).toBe(true);
+		expect(defaultCut(o, next)).toBe(false);
 	});
 
 	it("whitespace pieces of one hunk are one run, with a default cut between", () => {
@@ -192,20 +187,21 @@ describe("orderedRows", () => {
 				"gamma(2)",
 			]),
 		];
-		broken.on = true;
-		try {
-			const o = orderedRows(cs);
-			expect(o.rows.map(rowKey)).toEqual([
-				"o10",
-				"o11",
-				"o12",
-				"n10",
-				"n11",
-				"n12",
-			]);
-			expect(o.rows.length).toBe(6);
-		} finally {
-			broken.on = false;
-		}
+		// An order that drops a row.
+		const dropping = (rows: readonly DiffRow[]) => rows.slice(1);
+		const o = orderedRows(cs, dropping);
+		expect(o.rows.map(rowKey)).toEqual([
+			"o10",
+			"o11",
+			"o12",
+			"n10",
+			"n11",
+			"n12",
+		]);
+		expect(o.run).toEqual([0, 0, 0, 0, 0, 0]);
+		// Not memoized: the same array without `order` gives the real order.
+		const real = orderedRows(cs);
+		expect(real.rows).toHaveLength(6);
+		expect(orderedRows(cs, dropping)).not.toBe(real);
 	});
 });

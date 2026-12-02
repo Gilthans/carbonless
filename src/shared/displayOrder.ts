@@ -134,10 +134,12 @@ function displayOrder(
 const memo = new WeakMap<readonly Cluster[], OrderedRows>();
 
 /**
- * Every changed line of the file's line clusters in display order. Memoized
- * per array (not with `order`, a stand-in for orderRun, for tests). Should the display order not hold every line exactly once, the
- * rows are in git order (removed, then added, per cluster): a bug here
- * must never hide a line (CLAUDE.md, design principle 2).
+ * Every changed line of the file's line clusters in display order, in git
+ * order (removed, then added, per cluster) should the display order not hold
+ * every line exactly once: a bug here must never hide a line (CLAUDE.md,
+ * design principle 2). Memoized per array identity (clusters are never
+ * changed in place); `order`, a stand-in for orderRun that tests pass, skips
+ * the memo.
  */
 export function orderedRows(
 	clusters: readonly Cluster[],
