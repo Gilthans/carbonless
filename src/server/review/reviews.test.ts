@@ -2338,6 +2338,23 @@ describe("recordLayout (CAR-240)", () => {
 		expect(await events()).toHaveLength(count);
 	});
 
+	it("a merge refused on a snapshot that is no patch set yet starts nothing", async () => {
+		const [a] = ids();
+		const write = svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			{ op: "merge", ids: [a as string, "o999"] },
+			human,
+		);
+		await expect(write).rejects.toBeInstanceOf(LayoutRefusedError);
+		expect(((await write.catch((e) => e)) as LayoutRefusedError).ids).toEqual([
+			"o999",
+		]);
+		expect(await events()).toEqual([]);
+	});
+
 	it("a split refused on a snapshot that is no patch set yet starts nothing", async () => {
 		const write = svc.recordLayout(
 			id,

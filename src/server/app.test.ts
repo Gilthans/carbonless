@@ -424,6 +424,24 @@ describe("API", () => {
 			if (!a) throw new Error("no a.txt");
 			return { view, a };
 		};
+		/** The types of the events in the reviewer's progress ref (none: no ref). */
+		const progressTypes = async () => {
+			const info: SessionInfo = await get("/api/session");
+			const clone = clonePath(info.pr.owner, info.pr.repo);
+			const ref = execFileSync(
+				"git",
+				[
+					"for-each-ref",
+					"--format=%(refname)",
+					`refs/crb/reviews/${id}/reviewers/`,
+				],
+				{ cwd: clone, encoding: "utf8", env: testGitEnv() },
+			)
+				.split("\n")
+				.find((r) => r.endsWith("/progress"));
+			if (!ref) return [];
+			return (await new RefStore(clone).readEvents(ref)).map((e) => e.type);
+		};
 
 		it("splits a cluster: the view has the layout and one more cluster; marks untouched", async () => {
 			const { view } = await aRows();
@@ -467,7 +485,10 @@ describe("API", () => {
 			});
 			expect(unknown.statusCode).toBe(400);
 			expect(unknown.json().reason).toBeTruthy();
-			// Nothing started.
+			// Nothing started: no patch set, no layout in the progress ref.
+			const types = await progressTypes();
+			expect(types).not.toContain("patchset-started");
+			expect(types).not.toContain("cluster-layout");
 			expect((await get("/api/session")).patchset).toBeNull();
 		});
 

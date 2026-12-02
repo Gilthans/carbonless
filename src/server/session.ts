@@ -2939,28 +2939,66 @@ export class Session {
 	 * lands on a snapshot the reviewer never saw.
 	 */
 	setStates(revision: string, changes: StateChange[]): Promise<ReviewView> {
+		return this.#writeOn(revision, (snapshot, start) =>
+			this.reviews.recordStates(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				changes,
+				start,
+			),
+		);
+	}
+
+	/**
+	 * Records an edit of file `path`'s cluster layout (CAR-240) made against
+	 * the snapshot with this `revision`, as setStates does marks. `author` is
+	 * the reviewer, or an agent.
+	 */
+	editLayout(
+		revision: string,
+		path: string,
+		edit: LayoutEdit,
+		author: LayoutAuthor,
+	): Promise<ReviewView> {
+		return this.#writeOn(revision, (snapshot, start) =>
+			this.reviews.recordLayout(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				path,
+				edit,
+				author,
+				start,
+			),
+		);
+	}
+
+	/**
+	 * A progress write (`write`) against the snapshot with this `revision`,
+	 * the view after it. A snapshot that is no patch set yet starts the next
+	 * one (the first with nothing before it; a later one with the engine's
+	 * carries from the latest, awaited) inside the write. A tab still
+	 * showing a snapshot the session has moved off, by head or by base, or
+	 * an earlier patch set, gets a StaleSnapshotError.
+	 */
+	#writeOn(
+		revision: string,
+		write: (
+			snapshot: Snapshot,
+			start: PatchsetStart | undefined,
+		) => Promise<ProgressState>,
+	): Promise<ReviewView> {
 		return this.#exclusive(async () => {
 			const snapshot = this.#current(revision);
+			let known = false;
 			try {
-				// A snapshot that is no patch set yet starts the next one (the
-				// first with nothing before it; a later one with the engine's
-				// carries from the latest, awaited), then takes the marks.
 				const before = await this.#progress();
-				const known = before.patchsets.some(
-					(p) => p.revision === snapshot.revision,
-				);
+				known = before.patchsets.some((p) => p.revision === snapshot.revision);
 				const start = known
 					? undefined
 					: await this.#startFor(snapshot, before);
-				const progress = this.#noted(
-					await this.reviews.recordStates(
-						this.reviewId,
-						this.viewer,
-						snapshot,
-						changes,
-						start,
-					),
-				);
+				const progress = this.#noted(await write(snapshot, start));
 				if (!known) this.#adopt(snapshot, progress);
 				const view = buildReviewView(snapshot, progress);
 				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
@@ -2973,57 +3011,15 @@ export class Session {
 						mergeBase: snapshot.base,
 						head: snapshot.head,
 					});
-				}
-				throw error;
-			}
-		});
-	}
-
-	/**
-	 * Records an edit of file `path`'s cluster layout (CAR-240) made against
-	 * the snapshot with this `revision`, as setStates does marks: a snapshot
-	 * that is no patch set yet starts the next one (with the engine's
-	 * carries), an earlier patch set or a snapshot the session moved off is
-	 * refused (StaleSnapshotError). `author` is the reviewer, or an agent.
-	 */
-	editLayout(
-		revision: string,
-		path: string,
-		edit: LayoutEdit,
-		author: LayoutAuthor,
-	): Promise<ReviewView> {
-		return this.#exclusive(async () => {
-			const snapshot = this.#current(revision);
-			try {
-				const before = await this.#progress();
-				const known = before.patchsets.some(
-					(p) => p.revision === snapshot.revision,
-				);
-				const start = known
-					? undefined
-					: await this.#startFor(snapshot, before);
-				const progress = this.#noted(
-					await this.reviews.recordLayout(
-						this.reviewId,
-						this.viewer,
-						snapshot,
-						path,
-						edit,
-						author,
-						start,
-					),
-				);
-				if (!known) this.#adopt(snapshot, progress);
-				const view = buildReviewView(snapshot, progress);
-				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
-				return view;
-			} catch (error) {
-				// As setStates: another crb started a patch set elsewhere.
-				if (error instanceof StaleSnapshotError) {
-					await this.#moveTo(await this.#progress(), {
-						mergeBase: snapshot.base,
-						head: snapshot.head,
-					});
+				} else if (!known) {
+					// Refused after its start landed (a race): the session still
+					// takes the patch set it started.
+					const progress = await this.#progress();
+					if (
+						progress.patchsets.some((p) => p.revision === snapshot.revision)
+					) {
+						this.#adopt(snapshot, progress);
+					}
 				}
 				throw error;
 			}

@@ -4,7 +4,11 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { ulid } from "ulid";
 import type { AgentIdentity } from "../../shared/agent.js";
 import { orderedRows } from "../../shared/displayOrder.js";
-import { editLayout, type LayoutEdit } from "../../shared/layout.js";
+import {
+	editLayout,
+	type LayoutEdit,
+	type StoredLayout,
+} from "../../shared/layout.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import { fitRanges, sinceMarkKey } from "../../shared/pieces.js";
 import type {
@@ -91,6 +95,19 @@ export class LayoutRefusedError extends Error {
 
 /** Who edits a layout: the reviewer, or an agent (named in the event). */
 export type LayoutAuthor = { by: "human" } | { by: "ai"; agent: AgentIdentity };
+
+/**
+ * The layout of file `path` that starting a patch set with `start` carries
+ * in: none yet. The seam Task 8 (CAR-240's layout carry) fills from the
+ * start's carried layouts, so a layout edit on a snapshot that is no patch
+ * set yet is checked against what the reviewer sees before it starts one.
+ */
+function layoutOnStart(
+	_start: PatchsetStart | undefined,
+	_path: string,
+): StoredLayout | undefined {
+	return undefined;
+}
 
 /** A layout edit that leaves the stored layout as it is: nothing to write. */
 class UnchangedLayout extends Error {}
@@ -830,14 +847,8 @@ export class ReviewService {
 		// The rows and the clusters from the same snapshot (orderedRows memo).
 		const o = orderedRows(clusters);
 		const by = author.by === "human" ? "h" : author.agent.name;
-		const edited = (progress: ProgressState) => {
-			const result = editLayout(
-				o,
-				clusters,
-				progress.layouts.get(snapshot.revision)?.get(path),
-				edit,
-				by,
-			);
+		const edited = (stored: StoredLayout | undefined) => {
+			const result = editLayout(o, clusters, stored, edit, by);
 			if (!result.ok) throw new LayoutRefusedError(result.reason, result.ids);
 			return result;
 		};
@@ -850,10 +861,14 @@ export class ReviewService {
 		const known = progress.patchsets.some(
 			(p) => p.revision === snapshot.revision,
 		);
-		// Checked before a start is written, so a refused edit starts nothing.
-		// A merge on a snapshot that is no patch set yet names clusters of
-		// the layout its start may carry in: checked once it has started.
-		if (known || edit.op !== "merge") edited(progress);
+		// Checked before a start is written, so a refused edit (any kind)
+		// starts nothing: against the stored layout, or on a snapshot that is
+		// no patch set yet, the one its start would carry in.
+		edited(
+			known
+				? progress.layouts.get(snapshot.revision)?.get(path)
+				: layoutOnStart(start, path),
+		);
 		if (known) checkWritable(progress, snapshot);
 		else {
 			// PS1 needs no start; a later one does (else the tab is stale).
@@ -873,7 +888,7 @@ export class ReviewService {
 			await this.store.appendBuilt(ref, slug, (current) => {
 				const folded = foldProgress(current, undefined, []);
 				checkWritable(folded, snapshot);
-				const result = edited(folded);
+				const result = edited(folded.layouts.get(snapshot.revision)?.get(path));
 				if (!result.changed) throw new UnchangedLayout();
 				const event = newEvent(
 					"cluster-layout",
