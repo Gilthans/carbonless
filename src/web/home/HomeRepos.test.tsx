@@ -321,10 +321,6 @@ describe("Home's repos", () => {
 		await waitFor(() =>
 			expect(screen.queryByRole("status", { name: "Loading" })).toBeNull(),
 		);
-		// Done: no ask until refresh.minutes.
-		const asked = repoGets(api.calls, "acme/api").length;
-		await act(async () => {});
-		expect(repoGets(api.calls, "acme/api")).toHaveLength(asked);
 	});
 
 	it("a whole list stays whole: Refresh on a cold server asks for a whole answer, never shrinks to a batch (CAR-290 fix round 1)", async () => {

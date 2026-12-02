@@ -503,6 +503,28 @@ describe("fetchRepoPrs (fake gh)", () => {
 		for (const k of due) expect(read).toContain(k);
 	});
 
+	it("a read of moved PRs alone fills no batch: the ripe ones wait for their own age (CAR-415)", async () => {
+		const prs = Array.from({ length: 10 }, (_, i) => open(i + 1));
+		fx = createHomeFixture({ repos: { "acme/api": { prs } } });
+		const first = await fetchRepoPrs("acme", "api", SINCE, { now: NOW });
+		const known = new Map<number, Known>(
+			first.map((f) => [f.number, { facts: f, readAt: NOW }]),
+		);
+		// Ripe (past 3/4 of their age), none due yet; PR 3 moves.
+		const now = NOW + 0.74 * DETAILS_MAX_AGE_MS;
+		bumpHomePr(fx.path, "acme/api", 3, iso(now - 1000), "bob");
+		const before = fx.ghLog().length;
+		const got = await fetchRepoPrs("acme", "api", SINCE, { known, now });
+		const read = [
+			...fx
+				.ghLog()
+				.slice(before)
+				.matchAll(/p(\d+): pullRequest/g),
+		].map((m) => Number(m[1]));
+		expect(read).toEqual([3]);
+		expect(got).toHaveLength(10);
+	});
+
 	it("with listedSince, stops listing at known history and keeps the rest", async () => {
 		const prs = Array.from({ length: 250 }, (_, i) =>
 			open(i + 1, NOW - (i + 1) * 60_000),

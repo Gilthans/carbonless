@@ -12,7 +12,6 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
-import { inBackground } from "../git.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -416,19 +415,19 @@ export class HomeService {
 			this.#now() - state.checkedAt >= period
 		) {
 			const readBefore = state.listedAt !== undefined;
-			// Started by an ask that won't wait for it: off the request path.
-			const background = readBefore && !opts.fresh;
 			// Shared: every ask waiting on it shows its step (activity.ts).
-			state.reading ??= shared(() => {
-				const read = () =>
-					this.#read(name, state).finally(() => {
-						state.reading = null;
-						state.bump();
-					});
-				return background ? inBackground(read) : read();
-			});
+			// Only gh runs in it (no git, so no git slot to yield: CAR-368's
+			// inBackground would do nothing), and a Refresh may join it.
+			state.reading ??= shared(() =>
+				this.#read(name, state).finally(() => {
+					state.reading = null;
+					state.bump();
+				}),
+			);
 			const reading = state.reading;
-			if (readBefore ? opts.fresh : opts.whole) await join(reading);
+			if (readBefore ? opts.fresh || !this.#servesSaved(state) : opts.whole) {
+				await join(reading);
+			}
 			// Read before: a `wait` ask answers as the read ends. Never read in
 			// full and seen as much or more (a page from before a restart,
 			// whose read was further along): wait for the next batch too,
@@ -450,6 +449,17 @@ export class HomeService {
 			}
 		}
 		return this.#repoView(name, state);
+	}
+
+	/**
+	 * Whether a repo read before answers its saved rows while its read is
+	 * out (CAR-415), rather than waiting for the read. Always, for now: an
+	 * age limit on what is served at once (e.g. `listedAt` older than some
+	 * bound after a long idle) goes here, and such an ask then waits as a
+	 * `fresh` one does.
+	 */
+	#servesSaved(_state: RepoState): boolean {
+		return true;
 	}
 
 	async #read(name: string, state: RepoState): Promise<void> {

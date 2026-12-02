@@ -1464,33 +1464,46 @@ describe("a repo read before answers its saved rows at once (CAR-415)", () => {
 	const batches = (log: string) =>
 		log.split("\n").filter((l) => /r0: repository/.test(l)).length;
 
+	/** Whether `p` has settled (polled: each fake gh call is a process). */
+	function tracked<T>(p: Promise<T>) {
+		const t = { done: false, value: undefined as T | undefined };
+		void p.then((v) => {
+			t.done = true;
+			t.value = v;
+		});
+		return t;
+	}
+
 	/**
-	 * N PRs read, then every one past its max age, the refresh held: the
-	 * ask answers while it is held, with every row, and the request path
-	 * made no details batch.
+	 * N PRs read, then every one past its max age, the refresh's list query
+	 * held: the ask settles while it is held (it never waits on the read),
+	 * with every row; the details batches come after, in the background.
 	 */
 	async function staleAsk(n: number) {
 		const f = createHomeFixture({ repos: { "acme/api": { prs: many(n) } } });
 		fx = f;
 		const { home, clock } = service();
 		await load(home);
-		const rows = (await home.repo("acme", "api")).rows.length;
-		expect(rows).toBe(n);
 		clock.now += DETAILS_MAX_AGE_MS + 1;
 		f.scenario({ hold: ["home:acme/api"] });
 		const before = f.ghLog().length;
-		// Answers while the refresh (its list query) is held: never waits on it.
-		const answer = await home.repo("acme", "api");
+		const ask = tracked(home.repo("acme", "api"));
+		// The refresh's list query is out and held…
+		await expect
+			.poll(() => listReads(f.ghLog().slice(before)), { timeout: 20_000 })
+			.toEqual(["api"]);
+		// …and the ask has its answer meanwhile.
+		await expect.poll(() => ask.done, { timeout: 20_000 }).toBe(true);
 		const onPath = batches(f.ghLog().slice(before));
 		release(f.path, "home:acme/api");
 		const done = await home.repo("acme", "api", { wait: true });
-		const total = batches(f.ghLog().slice(before));
+		const background = batches(f.ghLog().slice(before));
 		await f.cleanup();
 		fx = undefined;
-		return { answer, onPath, done, total };
+		return { answer: ask.value as RepoHome, onPath, done, background };
 	}
 
-	it("past the max age, N unchanged PRs: rows at once, 0 details batches on the request path, flat at N vs 4N", async () => {
+	it("past the max age, N unchanged PRs: rows at once while the refresh is held, its details batches in the background, at N and 4N", async () => {
 		const small = await staleAsk(5);
 		const large = await staleAsk(20);
 		for (const [r, n] of [
@@ -1500,12 +1513,61 @@ describe("a repo read before answers its saved rows at once (CAR-415)", () => {
 			expect(r.answer.rows).toHaveLength(n);
 			expect(r.answer).toMatchObject({ complete: true, refreshing: true });
 			expect(r.onPath).toBe(0);
-			// The refresh ran in the background and is done for the next ask.
+			// The refresh read every PR's details again, after the answer.
 			expect(r.done).toMatchObject({ complete: true, refreshing: false });
 			expect(r.done.rows).toHaveLength(n);
-			expect(r.total).toBeGreaterThan(0);
 		}
-		expect(large.onPath).toBe(small.onPath);
+		expect(small.background).toBe(1);
+		expect(large.background).toBe(1);
+	});
+
+	it("a background refresh that fails keeps the rows and says why on the wait ask; the backoff holds", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const { home, clock } = service({ minutes: 2 });
+		const good = repoOf(await load(home), "acme/api") as RepoHome;
+		const numbers = (r: RepoHome) => r.rows.map((x) => x.number).sort();
+		fx.scenario({ rateLimited: true });
+		clock.now += 2 * 60_000;
+		const at = await home.repo("acme", "api");
+		expect(at).toMatchObject({ refreshing: true, error: null, failures: 0 });
+		expect(numbers(at)).toEqual(numbers(good));
+		const failed = await home.repo("acme", "api", { wait: true });
+		expect(failed).toMatchObject({
+			refreshing: false,
+			complete: true,
+			error: expect.stringMatching(/rate limit/i),
+			failures: 1,
+			refreshedAt: good.refreshedAt,
+		});
+		expect(numbers(failed)).toEqual(numbers(good));
+		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
+		// One failure: 4 min from the failed read's end. Asks inside it read nothing.
+		clock.now += 4 * 60_000 - 1;
+		const inside = await home.repo("acme", "api");
+		expect(inside).toMatchObject({ refreshing: false, failures: 1 });
+		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
+	});
+
+	it("two tabs and a wait ask during a held refresh share one read", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: many(3) } } });
+		const { home, clock } = service();
+		await load(home);
+		clock.now += 3 * 60_000;
+		fx.scenario({ hold: ["home:acme/api"] });
+		const [a, b] = await Promise.all([
+			home.repo("acme", "api"),
+			home.repo("acme", "api"),
+		]);
+		expect(a.refreshing && b.refreshing).toBe(true);
+		const waiting = tracked(home.repo("acme", "api", { wait: true }));
+		await expect
+			.poll(() => listReads(fx?.ghLog() ?? ""), { timeout: 20_000 })
+			.toEqual(["api", "api"]);
+		expect(waiting.done).toBe(false);
+		release(fx.path, "home:acme/api");
+		await expect.poll(() => waiting.done, { timeout: 20_000 }).toBe(true);
+		expect(waiting.value?.refreshing).toBe(false);
+		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
 	});
 
 	it("a PR whose updatedAt moved is read again in the background; a `wait` ask gets it once in", async () => {

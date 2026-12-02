@@ -749,12 +749,18 @@ export async function fetchRepoPrs(
 	let kept: PrFacts[] = [];
 	const stale: (PrId & { updatedAt: string })[] = [];
 	const seen = new Set<number>();
+	// Some PR is read again only for its age (unchanged, checks done).
+	let aged = false;
+	const old = (k: Known) => k.facts.checks !== "running" && !fresh(k);
 	for (const { number, updatedAt } of listed) {
 		if (seen.has(number)) continue;
 		seen.add(number);
 		const k = known.get(number);
 		if (fresh(k) && k.facts.updatedAt === updatedAt) kept.push(k.facts);
-		else stale.push({ owner, repo, number, updatedAt });
+		else {
+			if (k && k.facts.updatedAt === updatedAt && old(k)) aged = true;
+			stale.push({ owner, repo, number, updatedAt });
+		}
 	}
 	// Known open PRs the list didn't reach (it stopped at known history) or
 	// skipped (a PR updated between two pages' reads moves to a page already
@@ -763,15 +769,21 @@ export async function fetchRepoPrs(
 	for (const [number, k] of known) {
 		if (seen.has(number) || k.facts.state !== "OPEN") continue;
 		if (fresh(k)) kept.push(k.facts);
-		else stale.push({ owner, repo, number, updatedAt: k.facts.updatedAt });
+		else {
+			if (old(k)) aged = true;
+			stale.push({ owner, repo, number, updatedAt: k.facts.updatedAt });
+		}
 	}
-	// A details read due anyway: its last batch takes the kept PRs nearest
+	// A PR read again for its age: the last batch takes the kept PRs nearest
 	// their own max age (past the spread's start), so PRs expire a batch at
 	// a time, never a query for a PR or two each read (CAR-415). Read
-	// together, they're due together again.
+	// together, they're due together again. Only then: a read of PRs that
+	// moved alone (a busy repo, most reads) tops up nothing, or each would
+	// read the ripe ones early, about a fifth more PR nodes a day.
 	const room =
-		stale.length % DETAILS_BATCH &&
-		DETAILS_BATCH - (stale.length % DETAILS_BATCH);
+		aged && stale.length % DETAILS_BATCH
+			? DETAILS_BATCH - (stale.length % DETAILS_BATCH)
+			: 0;
 	if (room > 0) {
 		const ripe = (f: PrFacts) => {
 			const k = known.get(f.number);

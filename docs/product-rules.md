@@ -1025,8 +1025,9 @@ Retry (`fresh`) still answer once their read is done. A read lists the
 repo's PRs and reads again the details only of PRs whose `updatedAt`
 moved, whose checks were running, or whose facts passed their own max
 age: 1½ to 2 hours, spread by PR number (`detailsMaxAge`), and a read
-that is due fills its last batch with the PRs nearest theirs, so a repo's
-PRs expire a batch at a time, never all at one read. A page that already
+that re-reads a PR for its age fills its last batch with the PRs nearest
+theirs, so a repo's PRs expire a batch at a time, never all at one read (a
+read of moved PRs alone fills nothing). A page that already
 shows a whole list (the server restarted, or forgot the repo) asks with
 `whole` and gets only a whole answer: a list never shrinks to a batch;
 if that read fails, the list stays with the failure on it.
