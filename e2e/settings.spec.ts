@@ -156,3 +156,33 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await side.click();
 	await expect(side).toHaveAttribute("aria-checked", "false");
 });
+
+test("The Advanced tooltip shows above the Settings popover or sheet", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await pr();
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files"));
+	await page
+		.getByTestId("app-header-row")
+		.getByRole("button", { name: "Settings" })
+		.click();
+	const dialog = page.getByRole("dialog", { name: "Settings" });
+	await dialog.getByRole("switch", { name: "Advanced" }).focus();
+	const tip = page.getByRole("tooltip", { name: "Split and merge clusters" });
+	await expect(tip).toBeVisible();
+	// The top layer would paint a body-level tooltip under the dialog.
+	const onTop = await tip.evaluate((el) => {
+		// The tip ignores the pointer, so a hit test would skip it.
+		(el as HTMLElement).style.pointerEvents = "auto";
+		const r = el.getBoundingClientRect();
+		return el.contains(
+			document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+		);
+	});
+	expect(onTop).toBe(true);
+});
