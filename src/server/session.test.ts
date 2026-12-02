@@ -2459,6 +2459,8 @@ describe("Session", () => {
 						owns: [[0, 1]],
 						old: [],
 						new: [[1, 2]],
+						// Its layout cluster's id (CAR-240): the default's.
+						layout: "n1",
 					},
 				],
 			});
@@ -2504,6 +2506,7 @@ describe("Session", () => {
 						owns: [[0, 2]],
 						old: [],
 						new: [[26, 27]],
+						layout: "o26",
 					},
 				],
 			});
