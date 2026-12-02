@@ -698,3 +698,80 @@ tr[data-drop-line] {
 		background-position: 50% 0;
 	}
 }
+/*
+ * The marigold bloom (brand/Bloom.tsx): a file the reviewer's mark just
+ * finished, or the review reaching 100%. Brand colours only, mixed for the
+ * middle ring and the heart. It plays once and is gone; with reduced
+ * motion it never mounts (and is hidden here too).
+ */
+.bloom {
+	--bloom-middle: color-mix(in oklab, var(--color-orange), var(--color-yellow));
+	--bloom-heart: color-mix(
+		in oklab,
+		var(--color-orange) 60%,
+		var(--color-violet)
+	);
+}
+.bloom-open,
+.bloom-fly,
+.bloom-glow {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation-timing-function: ease-out;
+	animation-fill-mode: both;
+}
+.bloom-open {
+	animation-name: bloom-open;
+}
+.bloom-fly {
+	animation-name: bloom-fly;
+}
+.bloom-glow {
+	animation-name: bloom-glow;
+}
+@keyframes bloom-open {
+	0% {
+		opacity: 0;
+		transform: scale(0.2) rotate(-50deg);
+	}
+	35% {
+		opacity: 1;
+		transform: scale(1.08) rotate(0deg);
+	}
+	70% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	100% {
+		opacity: 0;
+		transform: scale(1);
+	}
+}
+@keyframes bloom-fly {
+	0% {
+		opacity: 0;
+		transform: translate(0, 0) scale(0.3);
+	}
+	20%,
+	70% {
+		opacity: var(--o, 1);
+	}
+	100% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy)) scale(1);
+	}
+}
+@keyframes bloom-glow {
+	0%,
+	100% {
+		opacity: 0;
+	}
+	30% {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.bloom {
+		display: none;
+	}
+}

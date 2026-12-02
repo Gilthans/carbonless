@@ -337,6 +337,15 @@ const E2E_MAP = [
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
 		["design", "mobile"],
 	],
+	// The marigold bloom (CAR-401): where it hooks in (a file's status, the
+	// meter, the own-mark note) and its own spec.
+	[
+		/^src\/web\/brand\/(Bloom|bloomRules)\.tsx?$|^src\/web\/index\.css$|^src\/web\/files\/(FileDiff|ProgressBar|useSetStates)\.tsx?$|^e2e\/bloom\.spec\.ts$/,
+		["bloom"],
+	],
+	// The move on's smooth scroll (CAR-401): the bloom spec checks it; the
+	// move on itself is the files spec's.
+	[/^src\/web\/files\/smoothScroll\.ts$/, ["bloom", "files"]],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
 	[/^src\/server\/access\.ts$|^src\/web\/accessKey\.ts$/, ["cli", "keepalive"]],
 	// The server log's failure line (CAR-271): placements failing.
