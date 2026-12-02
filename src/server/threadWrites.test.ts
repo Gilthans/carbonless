@@ -363,7 +363,9 @@ describe("thread writes", () => {
 		threads({ replyUnlisted: true });
 		const before = threadReads();
 		const answer = await reply("Later <b>");
-		// The first re-read and one after each wait.
+		// The first re-read and one after each wait (in the background once
+		// the kept read has the thread's comments, CAR-419).
+		await session.writeFollowUps();
 		expect(threadReads() - before).toBe(3);
 		expect(waited).toEqual(LIST_WAITS_MS);
 		expect(answer).toMatchObject({
@@ -389,6 +391,7 @@ describe("thread writes", () => {
 		catchUpAfter(1);
 		const before = threadReads();
 		const answer = await reply("Soon");
+		await session.writeFollowUps();
 		expect(threadReads() - before).toBe(2);
 		expect(answer.commentCount).toBe(3);
 	});
@@ -896,11 +899,13 @@ describe("thread writes", () => {
 		it("a re-read that fails leaves the write shown, and reads never wait on it", async () => {
 			const { readId } = await session.overview();
 			await session.threads(readId, "full");
-			// The write goes through; every read of threads' comments fails.
+			// The write goes through; every read of threads' comments fails:
+			// answered from GitHub's answer to it all the same (CAR-419).
 			threads({ failGraphql: "nodes(ids:" });
 			await expect(
 				session.setThreadResolved("T12-0", true),
-			).rejects.toBeInstanceOf(GhError);
+			).resolves.toMatchObject({ resolved: true });
+			await session.writeFollowUps();
 			expect(stored().prs[12]?.graphql.reviewThreads[0]?.isResolved).toBe(true);
 			expect(await thread(readId)).toMatchObject({ resolved: true });
 			expect(await bodiesIn(readId)).toHaveLength(2);
@@ -917,6 +922,128 @@ describe("thread writes", () => {
 		);
 		expect(order).toEqual(["reply", "resolve"]);
 		expect(await thread0()).toMatchObject({ resolved: true, commentCount: 3 });
+	});
+
+	describe("answered from the write's own result (CAR-419)", () => {
+		/** Every read of GitHub's threads a write or a page could make. */
+		const READS: HoldOp[] = ["thread", "threadContent", "threads", "comments"];
+		const releaseAll = (ops: HoldOp[]) => {
+			for (const op of ops) release(process.env.CRB_FAKE_GH ?? "", op);
+		};
+		/**
+		 * `write`'s answer, which must come while the reads are held: a
+		 * bounded wait (the hold never lets a read through), so a write
+		 * that waits on one fails here rather than hangs.
+		 */
+		const unheld = async <T>(write: Promise<T>): Promise<T> => {
+			let answer: { value: T } | undefined;
+			let failed: unknown;
+			write.then(
+				(value) => {
+					answer = { value };
+				},
+				(e: unknown) => {
+					failed = e;
+				},
+			);
+			await vi.waitFor(
+				() => {
+					if (failed) throw failed;
+					expect(answer).toBeDefined();
+				},
+				{ timeout: 10_000 },
+			);
+			return (answer as { value: T }).value;
+		};
+		const shown = async (readId: string, body: string) =>
+			(await session.comments(readId, ["T12-0"])).threads[0]?.comments.filter(
+				(c) => c.body === body,
+			) ?? [];
+
+		it("a reply: the post only, while every read of GitHub is held; GitHub's copy lands after, the reply once", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			threads({ hold: READS });
+			const reads = threadReads();
+			const answer = await unheld(reply("Quick"));
+			expect(answer).toMatchObject({
+				threadId: "T12-0",
+				commentCount: 3,
+				attention: ["octo-author"],
+				yourTurn: false,
+				comment: { author: "Octo_Cat", body: "Quick", pending: false },
+			});
+			expect(answer.comments.comments.map((c) => c.body)).toEqual([
+				"Should this expire?",
+				"Why would it?",
+				"Quick",
+			]);
+			expect(answer.url).toMatch(/#discussion_r\d+$/);
+			expect(writeCalls()).toHaveLength(1);
+			releaseAll(READS);
+			await session.writeFollowUps();
+			// GitHub's copy, read in the background, replaced the answer's.
+			expect(threadReads()).toBeGreaterThan(reads);
+			expect(await shown(readId, "Quick")).toHaveLength(1);
+			expect((await thread0())?.commentCount).toBe(3);
+		});
+
+		it("a resolve and an unresolve: the mutation only, while every read is held; GitHub's copy agrees after", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			threads({ hold: READS });
+			const resolved = await unheld(session.setThreadResolved("T12-0", true));
+			expect(resolved).toMatchObject({
+				resolved: true,
+				attention: [],
+				viewerCan: { reply: true, resolve: false, unresolve: true },
+			});
+			expect(resolved.comments.comments).toHaveLength(2);
+			expect(writeCalls()).toHaveLength(1);
+			expect((await thread0())?.resolved).toBe(true);
+			const open = await unheld(session.setThreadResolved("T12-0", false));
+			expect(open).toMatchObject({ resolved: false, attention: ["Octo_Cat"] });
+			releaseAll(READS);
+			await session.writeFollowUps();
+			expect(stored().prs[12]?.graphql.reviewThreads[0]?.isResolved).toBe(
+				false,
+			);
+			expect((await thread0())?.resolved).toBe(false);
+		});
+
+		it("a read started while GitHub doesn't list the reply yet keeps it; once listed, every read has it once", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			// The write's re-read held: still under way when the new read starts.
+			threads({ replyUnlisted: true, hold: ["thread"] });
+			await unheld(reply("Laggy"));
+			// A Refresh (or an agent's read) meanwhile: GitHub lacks the reply.
+			const fresh = await session.overview(0);
+			expect(fresh.readId).not.toBe(readId);
+			expect(await shown(fresh.readId, "Laggy")).toHaveLength(1);
+			expect(await shown(readId, "Laggy")).toHaveLength(1);
+			// GitHub lists it; the re-read lands: once, on every read.
+			listReplies(process.env.CRB_FAKE_GH ?? "");
+			release(process.env.CRB_FAKE_GH ?? "", "thread");
+			await session.writeFollowUps();
+			expect(await shown(readId, "Laggy")).toHaveLength(1);
+			expect(await shown(fresh.readId, "Laggy")).toHaveLength(1);
+			const later = await session.overview(0);
+			expect(await shown(later.readId, "Laggy")).toHaveLength(1);
+		});
+
+		it("the background re-read never lands on a closed session's reads, nor starts after close", async () => {
+			const { readId } = await session.overview();
+			await session.comments(readId, ["T12-0"]);
+			threads({ hold: ["thread", "threadContent"] });
+			await unheld(reply("Bye"));
+			const reads = threadReads();
+			// close() waits for the follow-up (its reads aborted), then returns.
+			await session.close();
+			releaseAll(["thread", "threadContent"]);
+			await session.writeFollowUps();
+			expect(threadReads()).toBe(reads);
+		});
 	});
 
 	it("deleted thread → 404 gone", async () => {

@@ -282,6 +282,31 @@ describe("new threads", () => {
 		expect(again?.code?.anchor).toEqual(thread.anchor);
 	});
 
+	it("answered after the post and one read of the PR's newest threads, comments and all (CAR-419)", async () => {
+		const { readId } = await session.overview();
+		await session.threads(readId, "full");
+		const from = pr.ghLog().length;
+		const { thread, comments } = await session.startThread(request());
+		const calls = pr.ghLog().slice(from);
+		// The post, then one read: no thread lookup, then a re-read of it.
+		expect(calls.match(/reviewThreads\(last: \d+\)/g)).toEqual([
+			"reviewThreads(last: 5)",
+		]);
+		expect(calls).not.toMatch(/on PullRequestReviewThread|nodes\(ids: \[/);
+		expect(posts()).toHaveLength(1);
+		expect(thread).toMatchObject({ id: "T12-1", resolved: false });
+		expect(comments.comments).toMatchObject([
+			{
+				body: "Why not a map?",
+				author: "Octo_Cat",
+				viewerCan: { update: true, delete: true },
+			},
+		]);
+		// In the kept reads as GitHub listed it.
+		const { threads } = await session.comments(readId, [thread.id]);
+		expect(threads[0]?.comments.map((c) => c.body)).toEqual(["Why not a map?"]);
+	});
+
 	it("a range across lines, a range from LEFT to RIGHT, and a LEFT line: GitHub's exact lines", async () => {
 		const cases: [Partial<NewThreadRequest>, Partial<Stored>][] = [
 			[

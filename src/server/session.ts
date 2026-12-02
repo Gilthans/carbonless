@@ -161,6 +161,7 @@ import {
 	type PostedRecord,
 	replyToThread,
 	setResolved,
+	type ThreadNodes,
 	type ThreadWriteTarget,
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
@@ -398,6 +399,17 @@ export class Session {
 	#writeSeq = 0;
 	/** Each thread's writes, one at a time (#threadExclusive). */
 	readonly #threadWrites = new Map<string, Promise<void>>();
+	/** Writes' follow-up re-reads, off the request path (CAR-419). */
+	readonly #writeFollowUps = new Set<Promise<void>>();
+	/**
+	 * Known edits that reads started from now on get too (a reply GitHub's
+	 * GraphQL may not list yet: ThreadWriteTarget.carry), by a key each.
+	 */
+	readonly #carried = new Map<
+		number,
+		{ id: string; edit: (nodes: ThreadNodes) => ThreadNodes }
+	>();
+	#carryKeys = 0;
 	/**
 	 * Replies this session posted, by the client's id for each: a resend
 	 * (while the first attempt runs, or after a reload) finds it here.
@@ -653,6 +665,7 @@ export class Session {
 				...[...this.#retiredPlacing].map((j) => j.settled),
 				this.#queue,
 				this.#compaction,
+				this.writeFollowUps(),
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
@@ -2653,6 +2666,16 @@ export class Session {
 		return this.#askCommentLeft(this.#snapshot).known ?? true;
 	}
 
+	/**
+	 * Once the follow-up re-reads of the writes answered so far (and of
+	 * those they start) have settled: the kept reads have GitHub's copy.
+	 */
+	async writeFollowUps(): Promise<void> {
+		while (this.#writeFollowUps.size > 0) {
+			await Promise.all([...this.#writeFollowUps]);
+		}
+	}
+
 	/** Runs thread writes one at a time per thread, in the order asked. */
 	#threadExclusive<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
 		const before = this.#threadWrites.get(threadId) ?? Promise.resolve();
@@ -2727,6 +2750,21 @@ export class Session {
 				for (const read of this.#reads) {
 					read.applyKnown(id, edit, seq, startedAt);
 				}
+			},
+			signal: this.#stop.signal,
+			background: (work) => {
+				if (this.closed) return;
+				const run = work().then(
+					() => {},
+					() => {},
+				);
+				this.#writeFollowUps.add(run);
+				void run.then(() => this.#writeFollowUps.delete(run));
+			},
+			carry: (id, edit) => {
+				const key = ++this.#carryKeys;
+				this.#carried.set(key, { id, edit });
+				return () => this.#carried.delete(key);
 			},
 		};
 	}
@@ -2835,6 +2873,10 @@ export class Session {
 				};
 			},
 		});
+		// A reply GitHub's GraphQL may not list yet stays on it (carry).
+		for (const { id, edit } of this.#carried.values()) {
+			read.applyKnown(id, edit, ++this.#writeSeq, read.started);
+		}
 		// Until it has settled, whether kept or not (close() stops it).
 		this.#live.add(read);
 		void read.settled.then(() => this.#live.delete(read));
