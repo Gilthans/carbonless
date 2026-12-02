@@ -12,9 +12,10 @@ write access to it, through the device's own git credentials.
 Under `devices/<device>/` on the branch `device/<device>`:
 
 - `traces/`: crb serve's trace files (`crb-<pid>-…jsonl`,
-  [test-profiling.md](test-profiling.md), "crb outside tests"; each start's
-  steps too, "Startup") of the last 7 days, up to 300 MB in all (beyond that the oldest are left out). The
-  file being written is sent up to its last whole line.
+  [test-profiling.md](test-profiling.md), "crb outside tests"; each
+  start's steps too, "Startup") of the last 7 days, up to 300 MB in all
+  (beyond that the oldest are left out). The file being written is sent up
+  to its last whole line.
 - `logs/`: `serve.log`, `serve.log.1`, `serve-own.log`, `serve-own.log.1`
   and the updater's `update.log`, each its last 5 MB (up to 10 MB while it
   grows: the tail is cut anew only past twice that, so a growing log is read

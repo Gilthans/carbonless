@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import type { Attrs, SpanContext, Tracer } from "./trace.js";
 
 /*
@@ -22,6 +21,12 @@ interface Step {
 	error?: string;
 }
 
+/** A span id; Web Crypto, so no module load before the entry's own. */
+const hex8 = () =>
+	Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), (b) =>
+		b.toString(16).padStart(2, "0"),
+	).join("");
+
 /** Epoch milliseconds, as the tracer's (performance's clock). */
 const clock = () => performance.timeOrigin + performance.now();
 
@@ -31,9 +36,51 @@ const entryMs = clock();
 /** A server started again in one process (tests) never grows it past this. */
 const MAX_STEPS = 64;
 
-let steps: Step[] = [
-	{ name: "node", startMs: performance.timeOrigin, endMs: entryMs },
-];
+/**
+ * Set by whoever starts crb (the update helper's relaunch, updateHelper.ts):
+ * its Date.now() at spawn, so the trace shows the wait before Node's own
+ * start (process creation, an antivirus scanning the new install).
+ */
+export const SPAWNED_AT_ENV = "CRB_SPAWNED_AT";
+/** Older than this, or later than this crb's start, it isn't this spawn's. */
+const SPAWN_SANE_MS = 10 * 60 * 1000;
+
+/** The steps before any of crb's code ran: spawn, Node's boot, the entry's imports. */
+export function firstSteps(env: NodeJS.ProcessEnv = process.env): Step[] {
+	const origin = performance.timeOrigin;
+	const out: Step[] = [];
+	const spawnedAt = Number(env[SPAWNED_AT_ENV]);
+	// Not passed on to the gits, ghs and agents this crb starts.
+	delete env[SPAWNED_AT_ENV];
+	if (
+		Number.isFinite(spawnedAt) &&
+		spawnedAt > 0 &&
+		spawnedAt <= origin + 50 &&
+		origin - spawnedAt < SPAWN_SANE_MS
+	) {
+		out.push({
+			name: "spawn",
+			startMs: Math.min(spawnedAt, origin),
+			endMs: origin,
+		});
+	}
+	// Node's own start (V8, its snapshot) ends at bootstrapComplete,
+	// milliseconds after timeOrigin; then the entry's imports load.
+	// (Node's global performance is perf_hooks'; the DOM type lacks it.)
+	const boot = (
+		performance as unknown as { nodeTiming?: { bootstrapComplete?: number } }
+	).nodeTiming?.bootstrapComplete;
+	if (typeof boot === "number" && boot > 0 && origin + boot <= entryMs) {
+		out.push({ name: "node boot", startMs: origin, endMs: origin + boot });
+		out.push({ name: "entry imports", startMs: origin + boot, endMs: entryMs });
+	} else {
+		out.push({ name: "node", startMs: origin, endMs: entryMs });
+	}
+	return out;
+}
+
+let steps: Step[] = firstSteps();
+let listenedAtMs: number | null = null;
 const open = new Map<string, number>();
 let facts: Attrs = {};
 
@@ -99,6 +146,16 @@ export function noteStartup(attrs: Attrs): void {
 	facts = { ...facts, ...attrs };
 }
 
+/** Notes that the server listens (main.ts), for the first request's wait. */
+export function noteListening(): void {
+	listenedAtMs ??= clock();
+}
+
+/** When it started listening; null before (or outside crb serve). */
+export function listenedAt(): number | null {
+	return listenedAtMs;
+}
+
 /** The facts noted so far. */
 export function startupFacts(): Attrs {
 	return { ...facts };
@@ -120,7 +177,7 @@ export function recordStartup(
 			name: `startup: ${s.name}`,
 			context: {
 				traceId: parent.traceId,
-				spanId: randomBytes(8).toString("hex"),
+				spanId: hex8(),
 			},
 			parent,
 			startMs: s.startMs,

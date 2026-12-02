@@ -129,6 +129,7 @@ import {
 	SessionClosedError,
 	UnknownReadError,
 } from "./session.js";
+import { listenedAt } from "./startup.js";
 import { defaultLimits, registerTestHooks } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
@@ -309,6 +310,7 @@ function traceRequests(app: FastifyInstance, traced: Tracer): void {
 	// The server's own span, the parent of its first request's (CAR-420).
 	const serverSpan = traced.current();
 	let firstServed = false;
+	const started = new WeakMap<object, number>();
 	app.addHook("onRequest", (request, _reply, done) => {
 		// The page's own spans arriving (browserTrace.ts): a span each
 		// would only trace the tracing.
@@ -327,22 +329,32 @@ function traceRequests(app: FastifyInstance, traced: Tracer): void {
 			parent ? { kind: "server", parent } : { kind: "server" },
 		);
 		spans.set(request, span);
+		if (!firstServed) {
+			started.set(request, performance.timeOrigin + performance.now());
+		}
 		traced.enter(span);
 		done();
 	});
 	app.addHook("onResponse", (request, reply, done) => {
 		const span = spans.get(request);
 		span?.end({ status: reply.statusCode });
-		// From the process's start to its first answer: startup as a
-		// reviewer waits it out (CAR-420). One per server.
+		// From the process's start to its first answer (CAR-420), once per
+		// server. Whoever asks first (crb <pr>'s handshake, a page polling
+		// through a restart); `waited_ms` is the idle time between listening
+		// and that request, not startup.
 		if (span && !firstServed) {
 			firstServed = true;
+			const listened = listenedAt();
+			const at = started.get(request);
 			traced
 				.start(
 					"crb serve: first request",
 					{
 						request: `${request.method} ${request.routeOptions.url ?? "(no route)"}`,
 						status: reply.statusCode,
+						...(listened !== null && at !== undefined
+							? { waited_ms: Math.max(0, Math.round(at - listened)) }
+							: {}),
 					},
 					{ parent: serverSpan, startMs: performance.timeOrigin },
 				)

@@ -1,11 +1,14 @@
-import { flushCompileCache } from "node:module";
+import { flushCompileCache, getCompileCacheDir } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runClient } from "./client.js";
+import { compileCacheEntries } from "./server/compileCache.js";
 import { killDetachedGits } from "./server/git.js";
 import { watchOwner } from "./server/owner.js";
 import {
 	endStartup,
+	noteListening,
 	recordStartup,
 	startupFacts,
 	startupStep,
@@ -160,6 +163,16 @@ async function serve(values: {
 	}
 	// Loaded here, not at the top: crb <pr> is only a client, and the server
 	// (Fastify and all under it) costs it ~0.4 s of CPU to load.
+	// The biggest packages first, each a step, so the trace says what the
+	// load costs by part (CAR-420); serve.js then finds them loaded.
+	await startupStep("load fastify", () => import("fastify"));
+	await startupStep("load mcp sdk", () =>
+		Promise.all([
+			import("@modelcontextprotocol/sdk/server/mcp.js"),
+			import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
+			import("zod"),
+		]),
+	);
 	const { startServer } = await startupStep(
 		"load server",
 		() => import("./server/serve.js"),
@@ -217,17 +230,28 @@ async function serve(values: {
 	);
 	recordStartup(traced, listening.context);
 	listening.end();
+	noteListening();
 	console.error(`carbonless listening on ${server.url}/${key}`);
 	if (server.publicUrl)
 		console.error(`carbonless open at ${server.publicUrl}/${key}`);
 	// The compile cache is written at exit (src/cli.ts); a server may never
 	// exit cleanly (killed, a crash): what it compiled to start, now.
+	// It blocks the loop (a build's first start writes every module's
+	// entry), often before the first request: a span of its own (CAR-420).
 	setImmediate(() => {
+		const span = traced.start("startup: flush compile cache", undefined, {
+			parent: listening.context,
+		});
 		try {
 			flushCompileCache();
 		} catch {
 			// Only the next start is slower.
 		}
+		// Node's folder for this Node, inside the one cli.ts gave it.
+		const dir = traced.enabled ? getCompileCacheDir() : undefined;
+		span.end(
+			dir ? { "compile_cache.entries": compileCacheEntries(dirname(dir)) } : {},
+		);
 	});
 }
 

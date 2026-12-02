@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	beginStartup,
 	endStartup,
+	firstSteps,
 	noteStartup,
 	recordStartup,
 	startupFacts,
@@ -80,5 +81,44 @@ describe("startup steps", () => {
 			"compile_cache.hit": true,
 			"compile_cache.entries": 3,
 		});
+	});
+});
+
+describe("the steps before crb's code", () => {
+	const origin = performance.timeOrigin;
+
+	it("show the spawn when the update helper says when it spawned crb, and forget the variable", () => {
+		const env: NodeJS.ProcessEnv = { CRB_SPAWNED_AT: String(origin - 1500) };
+		const steps = firstSteps(env);
+		expect(steps[0]).toEqual({
+			name: "spawn",
+			startMs: origin - 1500,
+			endMs: origin,
+		});
+		// Not passed on to what crb starts.
+		expect(env.CRB_SPAWNED_AT).toBeUndefined();
+	});
+
+	it("leave out a spawn time that isn't this start's", () => {
+		for (const value of [
+			"",
+			"soon",
+			"-5",
+			String(origin + 60_000), // after Node started
+			String(origin - 60 * 60_000), // an hour before: another spawn's
+		]) {
+			const names = firstSteps({ CRB_SPAWNED_AT: value }).map((s) => s.name);
+			expect(names, value).not.toContain("spawn");
+		}
+		expect(firstSteps({}).map((s) => s.name)).not.toContain("spawn");
+	});
+
+	it("split Node's boot from the entry's imports", () => {
+		const steps = firstSteps({});
+		expect(steps.map((s) => s.name)).toEqual(["node boot", "entry imports"]);
+		const [boot, imports] = steps;
+		expect(boot?.startMs).toBe(origin);
+		expect(boot?.endMs).toBe(imports?.startMs);
+		expect(imports?.endMs).toBeGreaterThanOrEqual(imports?.startMs ?? 0);
 	});
 });
