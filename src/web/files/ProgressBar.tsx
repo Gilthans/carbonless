@@ -1,5 +1,6 @@
-import { type ReactNode, type Ref, useId } from "react";
+import { type ReactNode, type Ref, useId, useRef } from "react";
 import type { Counts, Progress } from "../../shared/types";
+import { ReviewBloom } from "../brand/Bloom";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { meterWidths } from "./meterWidths";
@@ -19,10 +20,12 @@ const HATCH = "hatch";
 
 /** The meter `meterWidths` describes, as two segments over a grey track. */
 export function Meter({
+	ref,
 	counts,
 	incomplete = false,
 	className = "",
 }: {
+	ref?: Ref<HTMLSpanElement>;
 	counts: Counts;
 	incomplete?: boolean;
 	className?: string;
@@ -31,6 +34,7 @@ export function Meter({
 	// Spans, so a meter can sit inside a button (a tree row).
 	return (
 		<span
+			ref={ref}
 			aria-hidden
 			className={`relative block overflow-hidden rounded-full bg-overlay ${className}`}
 		>
@@ -147,6 +151,11 @@ export function ProgressBar(props: {
 	 * leave out. A quiet `~` after the counts says so while any are.
 	 */
 	whitespaceLeftOut?: number;
+	/**
+	 * What the counts are of (the since view, Ignore whitespace): switching
+	 * it never blooms the review (ReviewBloom).
+	 */
+	view?: string;
 }) {
 	const { progress, unit } = props;
 	const toRead =
@@ -171,6 +180,14 @@ export function ProgressBar(props: {
 		counts.total - counts.reviewed - counts.crossedOff === 0 &&
 		left > 0;
 	const note = `${left} ${left === 1 ? "cluster" : "clusters"} without changed lines left`;
+	// Nothing left unreviewed, counted (not pending, not another state):
+	// the reviewer's own mark getting here blooms (ReviewBloom).
+	const complete =
+		!props.pending &&
+		props.instead === undefined &&
+		progress.clusters.total > 0 &&
+		left === 0;
+	const meter = useRef<HTMLSpanElement>(null);
 	return (
 		<div
 			ref={props.ref}
@@ -262,6 +279,7 @@ export function ProgressBar(props: {
 							</span>
 						)}
 						<PicadoMeter
+							ref={meter}
 							counts={counts}
 							incomplete={left > 0}
 							className="order-last w-full sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
@@ -299,6 +317,7 @@ export function ProgressBar(props: {
 			</div>
 			{hiddenLeft && <p className="mt-1 text-xs text-warn">{note}</p>}
 			{props.note}
+			<ReviewBloom complete={complete} anchor={meter} view={props.view} />
 		</div>
 	);
 }

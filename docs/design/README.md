@@ -856,3 +856,14 @@ earlier events" (the Load more button's style) sits above the rail.
   handle. Skeleton bars
   sweep a faint magenta, yellow, teal band over the overlay grey
   (`.skeleton-sweep`, `index.css`). Both hold still under reduced motion.
+- **Marigold bloom** (`src/web/brand/Bloom.tsx`, CAR-401). The reviewer's
+  own mark finishing a file opens a small marigold on its header's status
+  icon (a since view's gone file, which has none: on its toggle; 450 ms;
+  several at once stagger 80 ms); the mark that brings the
+  review to 100% opens a big one at the meter's end, petals scattering over
+  the page (1 s). Never on load, reload, poll, another tab's marks or a
+  view switch (since view, Ignore whitespace); a
+  fixed overlay (no layout, no pointer, `aria-hidden`), under every bar
+  (the review's over its own progress bar only); none with reduced
+  motion. The move on to the next file it plays with scrolls there in a
+  short ease-out (`src/web/files/smoothScroll.ts`).

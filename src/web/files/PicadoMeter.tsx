@@ -1,4 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+	type Ref,
+	useCallback,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import type { Counts } from "../../shared/types";
 import { meterWidths } from "./meterWidths";
 import { ownMarkRecent } from "./ownMark";
@@ -259,11 +266,13 @@ function useStaggered(target: FlagKind[]): {
  * page's meter, or a file's (header, tree row): fewer, simpler flags.
  */
 export function PicadoMeter({
+	ref: outerRef,
 	counts,
 	incomplete = false,
 	size = "page",
 	className = "",
 }: {
+	ref?: Ref<HTMLSpanElement>;
 	counts: Counts;
 	incomplete?: boolean;
 	size?: "page" | "file";
@@ -293,9 +302,17 @@ export function PicadoMeter({
 	const scale = flagScale(pitch, g.w);
 	const brand = ["magenta", "orange", "yellow", "teal", "violet"];
 	const cut = { fill: "var(--color-canvas)" };
+	const setRef = useCallback(
+		(el: HTMLSpanElement | null) => {
+			ref.current = el;
+			if (typeof outerRef === "function") outerRef(el);
+			else if (outerRef) outerRef.current = el;
+		},
+		[outerRef],
+	);
 	return (
 		<span
-			ref={ref}
+			ref={setRef}
 			aria-hidden
 			data-part="picado"
 			data-size={size}
