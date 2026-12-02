@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResult } from "../../shared/home";
@@ -249,6 +255,46 @@ describe("OpenBox", () => {
 		expect(options[1]).toHaveAttribute("aria-selected", "true");
 		await userEvent.click(options[3] as HTMLElement);
 		expect(goTo).toHaveBeenLastCalledWith("/pr/acme/api/4790");
+	});
+
+	it("a PR result is a link to its review: a plain click opens it here, a modified or middle click is the browser's", async () => {
+		setup(mixed);
+		await userEvent.type(box(), "con");
+		const list = await screen.findByRole("listbox");
+		const repo = within(
+			within(list).getByRole("group", { name: "Repos" }),
+		).getAllByRole("option")[0] as HTMLElement;
+		expect(repo.tagName).toBe("DIV");
+		expect(repo).not.toHaveAttribute("href");
+		const option = within(
+			within(list).getByRole("group", { name: "Pull requests" }),
+		).getAllByRole("option")[0] as HTMLElement;
+		expect(option.tagName).toBe("A");
+		expect(option).toHaveAttribute("href", "/pr/acme/api/4812");
+		expect(option).toHaveAttribute("tabindex", "-1");
+		// Navigation in jsdom is a no-op; only whether the page took it counts.
+		for (const init of [
+			{ ctrlKey: true },
+			{ metaKey: true },
+			{ shiftKey: true },
+			{ button: 1 },
+		]) {
+			expect(fireEvent.click(option, init), JSON.stringify(init)).toBe(true);
+			expect(goTo).not.toHaveBeenCalled();
+		}
+		expect(fireEvent.click(option)).toBe(false);
+		expect(goTo).toHaveBeenLastCalledWith("/pr/acme/api/4812");
+	});
+
+	it("the Open result of a typed owner/repo#n is a link too", async () => {
+		setup(mixed);
+		await userEvent.type(box(), "other/thing#3");
+		const option = within(
+			await screen.findByRole("group", { name: "Open" }),
+		).getByRole("option");
+		expect(option).toHaveAttribute("href", "/pr/other/thing/3");
+		expect(fireEvent.click(option)).toBe(false);
+		expect(goTo).toHaveBeenLastCalledWith("/pr/other/thing/3");
 	});
 
 	it("spins while the first answer for what's typed is coming; an empty answer says no matches", async () => {
