@@ -13,7 +13,11 @@ import {
 	MAX_AGENT_ERROR,
 	MAX_AGENT_TEXT,
 } from "../../shared/agent.js";
-import { GLOSSARY_LIMITS, glossaryProblem } from "../../shared/glossary.js";
+import {
+	BOOK_LIMITS,
+	GLOSSARY_LIMITS,
+	glossaryProblem,
+} from "../../shared/glossary.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import {
 	MAX_GITHUB_THREAD_ID,
@@ -466,6 +470,59 @@ export type GlossaryEvent = (
 	| GlossaryDeletedEvent
 ) & { by: "human" | "ai" };
 
+/**
+ * A glossary book (CAR-377), in `refs/crb/books/<book-id>` of the user's
+ * private books repo: a `book-named` creates it (the first) or renames it;
+ * `book-deleted` hides it everywhere until a `book-restored`. Its entries
+ * are glossary events in the same ref. See docs/review-data-storage.md
+ * ("Books").
+ */
+interface BookNamedEvent extends EventBase {
+	type: "book-named";
+	/** 1–60 characters (BOOK_LIMITS.name). */
+	name: string;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+}
+
+interface BookDeletedEvent extends EventBase {
+	type: "book-deleted";
+	agent?: AgentIdentity;
+}
+
+interface BookRestoredEvent extends EventBase {
+	type: "book-restored";
+	agent?: AgentIdentity;
+}
+
+export type BookEvent = (
+	| BookNamedEvent
+	| BookDeletedEvent
+	| BookRestoredEvent
+) & { by: "human" | "ai" };
+
+/**
+ * A review's glossary ref uses a book (CAR-377), or stops using it: the
+ * fold's order of adds is the clash precedence.
+ */
+interface GlossaryBookAddedEvent extends EventBase {
+	type: "glossary-book-added";
+	/** The book's id: a lowercase ULID. */
+	book: string;
+	agent?: AgentIdentity;
+}
+
+interface GlossaryBookRemovedEvent extends EventBase {
+	type: "glossary-book-removed";
+	book: string;
+	agent?: AgentIdentity;
+}
+
+export type GlossaryBookEvent = (
+	| GlossaryBookAddedEvent
+	| GlossaryBookRemovedEvent
+) & { by: "human" | "ai" };
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -482,7 +539,9 @@ export type CrbEvent =
 	| CompactedEvent
 	| InboxEvent
 	| AgentEvent
-	| GlossaryEvent;
+	| GlossaryEvent
+	| BookEvent
+	| GlossaryBookEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -1041,6 +1100,52 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			return base.by === "auto"
 				? null
 				: parseGlossaryEvent(raw, { ...base, by: base.by });
+		case "book-named":
+		case "book-deleted":
+		case "book-restored":
+		case "glossary-book-added":
+		case "glossary-book-removed":
+			return base.by === "auto"
+				? null
+				: parseBookEvent(raw, { ...base, by: base.by });
+		default:
+			return null;
+	}
+}
+
+/**
+ * A book event or a review's use of a book (CAR-377), or null. The
+ * agent's names its agent; a name over BOOK_LIMITS.name, or empty, is
+ * dropped, never truncated.
+ */
+function parseBookEvent(
+	raw: Obj,
+	base: Omit<BookEvent, "type">,
+): BookEvent | GlossaryBookEvent | null {
+	const extras = parseExtras(raw);
+	if (!extras) return null;
+	if (base.by === "ai" && !extras.agent) return null;
+	const agent = base.by === "ai" && extras.agent ? { agent: extras.agent } : {};
+	switch (raw.type) {
+		case "book-named": {
+			const { name } = raw;
+			if (
+				typeof name !== "string" ||
+				name.trim() === "" ||
+				name.length > BOOK_LIMITS.name
+			)
+				return null;
+			return { ...base, type: "book-named", name, ...agent };
+		}
+		case "book-deleted":
+		case "book-restored":
+			return { ...base, type: raw.type, ...agent };
+		case "glossary-book-added":
+		case "glossary-book-removed": {
+			const { book } = raw;
+			if (typeof book !== "string" || !LOWER_ULID.test(book)) return null;
+			return { ...base, type: raw.type, book, ...agent };
+		}
 		default:
 			return null;
 	}

@@ -67,7 +67,12 @@ describe("glossary routes", () => {
 		});
 
 	it("defines, reads, adds and removes a synonym, deletes", async () => {
-		expect(await ok("GET", "/glossary")).toEqual({ entries: [], revision: "" });
+		expect(await ok("GET", "/glossary")).toEqual({
+			entries: [],
+			books: [],
+			hidden: [],
+			revision: "",
+		});
 		const res = await define();
 		expect(res.statusCode, res.body).toBe(200);
 		const entry: GlossaryEntry = res.json();
@@ -309,5 +314,149 @@ describe("glossary routes", () => {
 		const after = await ok("GET", "/agent");
 		expect(after.glossaryRev).toBe((await ok("GET", "/glossary")).revision);
 		expect(after.glossaryRev).not.toBe("");
+	});
+
+	describe("books (CAR-377)", () => {
+		const global = (
+			method: "GET" | "POST" | "PATCH" | "DELETE",
+			path: string,
+			payload?: unknown,
+		) =>
+			app.inject({
+				method,
+				url: `/api/books${path}`,
+				headers: { host },
+				...(payload !== undefined ? { payload: payload as object } : {}),
+			});
+		/** A book name no other test in this file used (books are the user's: one state dir per file). */
+		let n = 0;
+		const fresh = (name: string) => `${name} ${n++}`;
+		const newBook = async (name: string, review?: string) => {
+			const res = await global("POST", "", {
+				name,
+				...(review ? { review } : {}),
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			return res.json() as { id: string; name: string; used: boolean };
+		};
+
+		it("creates, lists, renames, deletes and restores a book", async () => {
+			const name = fresh("Kafka");
+			const book = await newBook(name, id);
+			expect(book).toMatchObject({ name, count: 0, used: true });
+			const list = (await global("GET", `?review=${id}`)).json().books;
+			expect(list[0]).toMatchObject({ id: book.id, used: true });
+			expect(list[0].lastUsed).toEqual(expect.any(Number));
+			const renamed = await global("PATCH", `/${book.id}`, {
+				name: `${name} topics`,
+			});
+			expect(renamed.json()).toMatchObject({ name: `${name} topics` });
+			const dup = await global("POST", "", { name: `${name} TOPICS` });
+			expect(dup.statusCode).toBe(400);
+			expect(dup.json()).toMatchObject({ code: "glossary-limit" });
+			expect((await global("DELETE", `/${book.id}`)).statusCode).toBe(204);
+			expect(
+				(await global("GET", "")).json().books.map((b: { id: string }) => b.id),
+			).not.toContain(book.id);
+			expect((await ok("GET", "/glossary")).books).toEqual([]);
+			const back = await global("POST", `/${book.id}/restore`);
+			expect(back.json()).toMatchObject({ id: book.id });
+			expect((await ok("GET", "/glossary")).books).toMatchObject([
+				{ id: book.id, state: "ok", count: 0 },
+			]);
+			// Unknown or malformed ids: no-book.
+			for (const res of [
+				await global("PATCH", `/${MISSING}`, { name: "x" }),
+				await global("DELETE", "/nope"),
+			]) {
+				expect(res.statusCode).toBe(400);
+				expect(res.json()).toMatchObject({ code: "no-book" });
+			}
+		});
+
+		it("a book name with HTML or bidi characters is stored as text, bidi stripped", async () => {
+			const name = `<img src=x onerror=alert(1)>\u202e${fresh("x")}\u2066`;
+			const book = await newBook(name, id);
+			expect(book.name).toBe(name.replace(/[\u202e\u2066]/g, ""));
+			expect((await ok("GET", "/glossary")).books[0]).toMatchObject({
+				name: book.name,
+			});
+		});
+
+		it("files, unfiles, adds and removes books in a review; Undo restores to the same books", async () => {
+			const kafka = await newBook(fresh("Kafka"));
+			const res = await define({ books: [kafka.id] });
+			expect(res.statusCode, res.body).toBe(200);
+			const entry: GlossaryEntry = res.json();
+			expect(entry.books).toEqual([{ id: kafka.id, name: kafka.name }]);
+			let read = await ok("GET", "/glossary");
+			expect(read.books).toMatchObject([{ id: kafka.id, count: 1 }]);
+			expect(read.revision).toBe((await ok("GET", "/agent")).glossaryRev);
+			// Out of its only book: back to This review, then filed again.
+			expect(
+				await ok("DELETE", `/glossary/${entry.id}/books/${kafka.id}`),
+			).toMatchObject({ books: [{ id: "review", name: "This review" }] });
+			expect(
+				await ok("POST", `/glossary/${entry.id}/books`, { book: kafka.id }),
+			).toMatchObject({ books: [{ id: kafka.id }] });
+			// Delete, then Undo with its books.
+			expect((await call("DELETE", `/glossary/${entry.id}`)).statusCode).toBe(
+				204,
+			);
+			expect((await ok("GET", "/glossary")).entries).toEqual([]);
+			const undo = await define({
+				id: entry.id,
+				restore: true,
+				books: [kafka.id],
+				clientId: "g9",
+			});
+			expect(undo.json()).toEqual(entry);
+			// Remove the book from the review: its terms go, nothing deleted.
+			expect(
+				(await call("DELETE", `/glossary/books/${kafka.id}`)).statusCode,
+			).toBe(204);
+			read = await ok("GET", "/glossary");
+			expect(read).toMatchObject({ entries: [], books: [] });
+			expect(
+				(await call("POST", "/glossary/books", { book: kafka.id })).statusCode,
+			).toBe(204);
+			expect((await ok("GET", "/glossary")).entries).toEqual([entry]);
+			// Unknown books: 400 no-book.
+			for (const r of [
+				await call("POST", "/glossary/books", { book: MISSING }),
+				await call("POST", `/glossary/${entry.id}/books`, { book: MISSING }),
+				await define({ books: [MISSING], clientId: "g10", term: "Other" }),
+				await define({ books: ["<script>"], clientId: "g11", term: "Other" }),
+			]) {
+				expect(r.statusCode, r.body).toBe(400);
+				expect(r.json()).toMatchObject({ code: "no-book" });
+			}
+		});
+
+		it("an edit from another review reaches this one's revision", async () => {
+			const kafka = await newBook(fresh("Kafka"), id);
+			const entry: GlossaryEntry = (await define({ books: [kafka.id] })).json();
+			const before = (await ok("GET", "/agent")).glossaryRev;
+			// Another server's or review's write to the book (its store directly).
+			const other = (await registry.get(id))?.glossary;
+			if (!other) throw new Error("no glossary");
+			const store = await other.bookStore.glossary(kafka.id, "someone");
+			await store.define(
+				{
+					id: entry.id,
+					term: entry.term,
+					synonyms: entry.synonyms,
+					definition: "Edited elsewhere.",
+				},
+				{ kind: "human" },
+			);
+			const after = (await ok("GET", "/agent")).glossaryRev;
+			expect(after).not.toBe(before);
+			const read = await ok("GET", "/glossary");
+			expect(read.revision).toBe(after);
+			expect(read.entries[0]).toMatchObject({
+				definition: "Edited elsewhere.",
+			});
+		});
 	});
 });

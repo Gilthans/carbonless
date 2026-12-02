@@ -38,11 +38,11 @@ const glossary = (n: number): GlossaryIndex =>
 			{ length: n },
 			(_, i): GlossaryEntry => ({
 				id: `e${i}`,
-				books: [],
 				term: termOf(i),
 				synonyms: [`${termOf(i)}Alias`],
 				definition: "",
 				by: "human",
+				books: [],
 			}),
 		),
 	);
@@ -65,6 +65,15 @@ describe("matchText CPU", () => {
 	it("a 500-entry glossary costs about a 5-entry one", () => {
 		const { ratio } = bestCpuRatio(
 			matchAll(glossary(500), file),
+			matchAll(glossary(5), file),
+		);
+		expect(ratio).toBeLessThan(2);
+	});
+
+	// A review's composed glossary with books holds up to 2,000 (CAR-377).
+	it("a 2000-entry glossary costs about a 5-entry one", () => {
+		const { ratio } = bestCpuRatio(
+			matchAll(glossary(2000), file),
 			matchAll(glossary(5), file),
 		);
 		expect(ratio).toBeLessThan(2);

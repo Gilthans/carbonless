@@ -11,12 +11,6 @@
  * regex or HTML characters (`<T>`, `a.b`, `C++`) is only its words.
  */
 
-/** A book (CAR-377); id "review" = This review. */
-export interface BookRef {
-	id: string;
-	name: string;
-}
-
 export interface GlossaryEntry {
 	/** Lowercase ULID. */
 	id: string;
@@ -25,29 +19,38 @@ export interface GlossaryEntry {
 	definition: string;
 	/** Who wrote the entry's latest definition. */
 	by: "human" | "ai";
-	/** The books it's in: This review, or one or more of the reviewer's books. */
+	/** The books the entry is in (CAR-377); This review is `{ id: "review", name: "This review" }`. */
 	books: BookRef[];
 }
 
-/** A book a review uses, in precedence order (This review not among them). */
+/** A glossary book (CAR-377); id "review" = This review. */
+export interface BookRef {
+	id: string;
+	name: string;
+}
+
+/** A book the review uses, in precedence order (CAR-377). */
 export interface UsedBook extends BookRef {
 	count: number;
 	state: "ok" | "error";
+	/** Entries left out past the review's 2,000. */
 	dropped?: number;
 }
 
-/** An entry a clash hides; `behind` is the winning entry's id. */
+/** An entry a clash hides behind another (CAR-377). */
 export interface HiddenEntry extends GlossaryEntry {
+	/** The winning entry's id. */
 	behind: string;
 }
 
-/** One of the reviewer's books; `used` is relative to the review asked about. */
+/** One of the reviewer's books (CAR-377). */
 export interface MyBook extends BookRef {
 	count: number;
 	lastUsed: number | null;
 	used: boolean;
 }
 
+/** Books' limits (CAR-377): name length, live books, a review's composed glossary. */
 export const BOOK_LIMITS = { name: 60, books: 100, perReview: 2000 } as const;
 
 /** Refused on write, dropped on read (lengths in UTF-16 code units). */
