@@ -2548,3 +2548,61 @@ test("each file header has its own paint splash, under a band across the header 
 	}
 	await expectNoPageOverflow(page);
 });
+
+test("the review title has a splash from both sides, under a band (CAR-388)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const row = page.getByTestId("header-title-row");
+	const splashes = row.getByTestId("splash");
+	await expect(splashes).toHaveCount(2);
+	await expect(row.getByTestId("splash-band")).toHaveCount(1);
+	for (const layer of [
+		splashes.first(),
+		splashes.last(),
+		row.getByTestId("splash-band"),
+	]) {
+		await expect(layer).toHaveAttribute("aria-hidden", "true");
+		await expect(layer).toHaveCSS("pointer-events", "none");
+	}
+	// One from each side, each its own drawing.
+	const sides = () =>
+		splashes.evaluateAll((els) =>
+			els.map((el) => {
+				const r = el.getBoundingClientRect();
+				const parent = (
+					el.parentElement as HTMLElement
+				).getBoundingClientRect();
+				return {
+					html: el.innerHTML,
+					left: r.left - parent.left,
+					right: parent.right - r.right,
+				};
+			}),
+		);
+	const [left, right] = await sides();
+	expect(left?.html).not.toBe(right?.html);
+	expect(left?.left).toBeLessThanOrEqual(0);
+	expect(right?.right).toBeLessThanOrEqual(0);
+	// The title stays over the paint and the band; the band is the
+	// header's colour at 55%.
+	expect(await splashOffenders(row)).toEqual([]);
+	const alpha = await row.getByTestId("splash-band").evaluate((el) => {
+		const n = getComputedStyle(el).backgroundColor.match(/[\d.]+/g) ?? [];
+		return Number(n[3]);
+	});
+	expect(alpha).toBeCloseTo(0.55, 2);
+	await expectNoPageOverflow(page);
+	// Seeded by the review: the same on another tab and after a reload.
+	const drawn = (await sides()).map((side) => side.html);
+	await page.getByRole("link", { name: "Overview" }).click();
+	await expect(splashes).toHaveCount(2);
+	expect((await sides()).map((side) => side.html)).toEqual(drawn);
+	await page.reload();
+	await expect(splashes).toHaveCount(2);
+	expect((await sides()).map((side) => side.html)).toEqual(drawn);
+});

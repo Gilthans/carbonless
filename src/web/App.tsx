@@ -36,6 +36,7 @@ import { AgentSetupHost } from "./agent/setup/AgentSetup";
 import { SendViewHost } from "./agent/threadAgent";
 import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
+import { TitleSplash } from "./brand/Splash";
 import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
@@ -518,7 +519,14 @@ export function App() {
 							)}
 							{session.isError && <ErrorMessage error={session.error} />}
 							{pr && (
-								<div className="flex items-center gap-2 sm:gap-3">
+								<div
+									data-testid="header-title-row"
+									className="relative isolate flex items-center gap-2 rounded-lg [--splash-band:var(--splash-band-title)] [--splash-bg:var(--color-surface)] sm:gap-3"
+								>
+									{/* Paint flung in from both sides, the same for a PR
+									    every time, under a band of the header's colour
+									    across the title row (CAR-388); calmer on a phone. */}
+									<TitleSplash seed={`${pr.owner}/${pr.repo}#${pr.number}`} />
 									<Tooltip content="Home" describe={false}>
 										{(trigger) => (
 											<Link

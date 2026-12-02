@@ -342,10 +342,15 @@ export function splashOffenders(header: Locator) {
 			bad.push(
 				`band ${JSON.stringify(br.toJSON())} short of ${JSON.stringify(inner)}`,
 			);
+		// Every splash (the title has two) and the band.
+		const layers = [
+			...h.querySelectorAll<HTMLElement>(
+				"[data-testid=splash], [data-testid=splash-band]",
+			),
+		];
 		const decoration = (el: Element | null) =>
-			!!el && (splash.contains(el) || band.contains(el));
-		splash.style.pointerEvents = "auto";
-		band.style.pointerEvents = "auto";
+			!!el && layers.some((layer) => layer.contains(el));
+		for (const layer of layers) layer.style.pointerEvents = "auto";
 		try {
 			for (const el of h.querySelectorAll("*")) {
 				if (decoration(el)) continue;
@@ -364,8 +369,7 @@ export function splashOffenders(header: Locator) {
 				if (decoration(hit)) bad.push(`under the paint: ${name(el)}`);
 			}
 		} finally {
-			splash.style.pointerEvents = "";
-			band.style.pointerEvents = "";
+			for (const layer of layers) layer.style.pointerEvents = "";
 		}
 		return bad;
 	});

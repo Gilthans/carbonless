@@ -358,11 +358,14 @@ table[data-selecting="new"] td[data-side="LEFT"] {
  * seen through it:
  * - raised 78%: the unreviewed status ring (3:1) binds at 77%;
  * - finished 88%: the deleted count (4.5:1) and the crossed-off icon
- *   (3:1) on the green wash bind at 87%.
+ *   (3:1) on the green wash bind at 87%;
+ * - title 55%: the PR title's splash (from both sides, on the page
+ *   header's surface); its muted #number (4.5:1) binds at 51%.
  */
 :root {
 	--splash-band-raised: 78%;
 	--splash-band-finished: 88%;
+	--splash-band-title: 55%;
 }
 
 @utility splash-band {

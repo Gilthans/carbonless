@@ -17,12 +17,18 @@ export const Splash = memo(function Splash({
 	seed,
 	className = "",
 	band = "inset-y-0 right-0 left-0",
+	mirror = false,
 }: {
 	seed: string;
 	/** Placement and size in the parent (e.g. `inset-y-0 left-0 w-2/5`). */
 	className?: string;
-	/** The band's placement: the whole parent, by default. */
-	band?: string;
+	/**
+	 * The band's placement: the whole parent, by default; `false` for none
+	 * (a second splash in the same parent, whose band the first one draws).
+	 */
+	band?: string | false;
+	/** Flung in from the right edge instead (drawing and fade flipped). */
+	mirror?: boolean;
 }) {
 	const splash = splashForPath(seed);
 	return (
@@ -30,7 +36,9 @@ export const Splash = memo(function Splash({
 			<div
 				aria-hidden
 				data-testid="splash"
-				className={`pointer-events-none absolute -z-10 overflow-hidden opacity-[.42] mix-blend-screen select-none [mask-image:linear-gradient(90deg,black_45%,transparent)] ${className}`}
+				className={`pointer-events-none absolute -z-10 overflow-hidden opacity-[.42] mix-blend-screen select-none [mask-image:linear-gradient(90deg,black_45%,transparent)] ${
+					mirror ? "-scale-x-100" : ""
+				} ${className}`}
 			>
 				<svg
 					viewBox={`0 0 ${splash.width} ${splash.height}`}
@@ -68,11 +76,36 @@ export const Splash = memo(function Splash({
 					))}
 				</svg>
 			</div>
-			<div
-				aria-hidden
-				data-testid="splash-band"
-				className={`splash-band pointer-events-none absolute -z-[5] rounded-[inherit] ${band}`}
-			/>
+			{band !== false && (
+				<div
+					aria-hidden
+					data-testid="splash-band"
+					className={`splash-band pointer-events-none absolute -z-[5] rounded-[inherit] ${band}`}
+				/>
+			)}
 		</>
 	);
 });
+
+/**
+ * The review title's splash: paint from the left and from the right (each
+ * its own drawing from the review's key), one band over both across the
+ * parent. Narrower on a phone, where the title wraps over most of the row.
+ */
+export function TitleSplash({ seed }: { seed: string }) {
+	return (
+		<>
+			<Splash
+				seed={`${seed}:left`}
+				band={false}
+				className="-inset-y-1 -left-2 w-[min(22%,200px)] sm:w-[min(30%,320px)]"
+			/>
+			<Splash
+				seed={`${seed}:right`}
+				mirror
+				band="-inset-x-2 -inset-y-1"
+				className="-inset-y-1 -right-2 w-[min(22%,200px)] sm:w-[min(30%,320px)]"
+			/>
+		</>
+	);
+}

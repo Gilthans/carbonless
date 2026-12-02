@@ -724,7 +724,7 @@ describe("color tokens", () => {
 		}
 	});
 
-	it("a file header's text and icons keep their contrast over the paint splash, seen through the band (CAR-388)", () => {
+	it("a file header's and the review title's text keep their contrast over the paint splash, seen through the band (CAR-388)", () => {
 		// The splash (Splash.tsx): brand paint, screen-blended over the
 		// header at 42%; over it the band, the header's own colour at
 		// --splash-band. Worst case: text over the brightest paint of each
@@ -786,6 +786,33 @@ describe("color tokens", () => {
 				...seen(bg, strength).map(([, behind]) => deltaE(behind, token(bg))),
 			);
 			expect(visible, `paint through the ${state} band`).toBeGreaterThan(2);
+		}
+		// The review title (App.tsx, TitleSplash): paint from both sides on
+		// the page header's surface, a little violet from its glow at worst.
+		const title = band("title");
+		for (const bg of ["surface", "glow"] as const) {
+			const under =
+				bg === "glow"
+					? over(token("violet"), 0.13, token("surface"))
+					: token("surface");
+			for (const hue of ["magenta", "orange", "yellow", "teal", "violet"]) {
+				const painted = over(screen(token(hue), under), SPLASH_OPACITY, under);
+				const behind = over(token("surface"), title, painted);
+				// The title, its #number (muted, a link on hover).
+				for (const t of ["ink", "muted", "link"])
+					expect(
+						contrast(token(t), behind),
+						`${t} over ${hue} through the title band (${bg})`,
+					).toBeGreaterThanOrEqual(4.5);
+				expect(
+					contrast(token("accent"), behind),
+					`focus ring over ${hue} through the title band`,
+				).toBeGreaterThanOrEqual(3);
+				expect(
+					deltaE(behind, under),
+					`${hue} paint through the title band`,
+				).toBeGreaterThan(2);
+			}
 		}
 	});
 
