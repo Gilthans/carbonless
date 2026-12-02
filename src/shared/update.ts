@@ -59,6 +59,23 @@ export interface UpdateInfo {
 	 * (`lastChecked` null).
 	 */
 	withdrawn: { reason: string } | null;
+	/**
+	 * Auto-install (CAR-423, config.json's `updates.autoInstall`, off by
+	 * default): crb installs a newer version on its channel by itself once
+	 * idle (no request under way, nothing unsent in any open tab).
+	 */
+	autoInstall: boolean;
+	/**
+	 * An auto-install of `available` waits: a tab has something typed and
+	 * unsent ("unsent"), or a request or an agent's turn is under way
+	 * ("busy"); null otherwise.
+	 */
+	autoWaiting: "unsent" | "busy" | null;
+	/**
+	 * This crb was auto-installed, from `from` (What's new up to it);
+	 * null otherwise.
+	 */
+	installed: { from: string; version: string } | null;
 }
 
 /**
@@ -93,6 +110,24 @@ export interface UpdateRequest {
 export interface ChannelRequest {
 	channel: "rc" | "latest";
 }
+
+/** `POST /api/update/auto`'s body: auto-install on or off. */
+export interface AutoInstallRequest {
+	on: boolean;
+}
+
+/**
+ * `POST /api/update/busy`'s body (CAR-423): whether this tab (`tab`, a
+ * random id per page) has something typed and unsent, which keeps an
+ * auto-install waiting.
+ */
+export interface BusyReport {
+	tab: string;
+	busy: boolean;
+}
+
+/** A BusyReport's tab id. */
+export const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The release page of `version`: its tag on GitHub. */
 export const releaseUrl = (version: string): string =>

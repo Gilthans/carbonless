@@ -14,11 +14,19 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateInfo } from "../shared/update";
 import { ToastStack } from "./Toasts";
-import { BACK_LIMIT_MS, BACK_POLL_MS, UpdateToast } from "./UpdateToast";
+import {
+	BACK_LIMIT_MS,
+	BACK_POLL_MS,
+	BUSY_REPORT_MS,
+	UpdateToast,
+} from "./UpdateToast";
 
 // Whether the page has unsaved work (useUnsavedGuard's condition).
-const page = vi.hoisted(() => ({ unsaved: false }));
-vi.mock("./files/useSetStates", () => ({ useUnsaved: () => page.unsaved }));
+const page = vi.hoisted(() => ({ unsaved: false, typed: false }));
+vi.mock("./files/useSetStates", () => ({
+	useUnsaved: () => page.unsaved,
+	useTypedUnsent: () => page.typed,
+}));
 
 // user-event stubs the Clipboard API; what reaches the clipboard is
 // copyText's (copyText.test.ts). Here: what each outcome shows.
@@ -42,6 +50,9 @@ const OFFER: UpdateInfo = {
 	boot: "boot-1",
 	channel: "latest",
 	channelOlder: null,
+	autoInstall: false,
+	autoWaiting: null,
+	installed: null,
 	install: "npm",
 	byHand: false,
 	byHandReason: null,
@@ -90,10 +101,34 @@ function serve(opts: {
 	hold?: () => Promise<void> | undefined;
 }) {
 	const posts: unknown[] = [];
+	const busy: unknown[] = [];
 	const asked = { version: 0, update: 0 };
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (url: string, init?: RequestInit) => {
+			if (url === "/api/update/busy" && init?.method === "POST") {
+				busy.push(JSON.parse(String(init.body)));
+				return new Response(null, { status: 204 });
+			}
+			if (url === "/api/update/installed-notes") {
+				return json(200, {
+					current: "0.2.0",
+					available: "0.3.0",
+					sections: [
+						{
+							version: "0.3.0",
+							date: "2026-11-15",
+							notes: [
+								{ id: "CAR-1", kind: "new", prs: [1], text: "Auto notes" },
+							],
+							uncovered: [],
+							released: true,
+						},
+					],
+					older: false,
+					dropped: 0,
+				});
+			}
 			if (url === "/api/update" && init?.method === "POST") {
 				posts.push(JSON.parse(String(init.body)));
 				return (
@@ -119,12 +154,13 @@ function serve(opts: {
 			return json(404, {});
 		}),
 	);
-	return { posts, asked };
+	return { posts, asked, busy };
 }
 
 let reload: ReturnType<typeof vi.fn>;
 beforeEach(() => {
 	page.unsaved = false;
+	page.typed = false;
 	localStorage.clear();
 	reload = vi.fn();
 	Object.defineProperty(window, "location", {
@@ -220,6 +256,118 @@ describe("UpdateToast", () => {
 		expect(screen.getByTestId("whats-new").hasAttribute("open")).toBe(true);
 		expect(screen.getByTestId("toast-stack").contains(t)).toBe(true);
 		expect(screen.queryByTestId("update-command")).toBeNull();
+	});
+
+	describe("auto-install (CAR-423)", () => {
+		const AUTO: UpdateInfo = { ...OFFER, autoInstall: true };
+
+		it("checks off: this page never reports what it has unsent", async () => {
+			page.typed = true;
+			const crb = serve({
+				info: () => ({ ...OFFER, available: null, checksOff: "env" }),
+			});
+			show();
+			await waitFor(() =>
+				expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled(),
+			);
+			await act(() => Promise.resolve());
+			expect(crb.busy).toEqual([]);
+		});
+
+		it("a page with something typed and unsent says so, again every BUSY_REPORT_MS, and says when it cleared", async () => {
+			fakeTimers();
+			page.typed = true;
+			const crb = serve({ info: () => AUTO });
+			const view = show();
+			await vi.waitFor(() => expect(crb.busy).toHaveLength(1));
+			const [first] = crb.busy as { tab: string; busy: boolean }[];
+			expect(first).toEqual({ tab: expect.any(String), busy: true });
+			await act(() => vi.advanceTimersByTimeAsync(BUSY_REPORT_MS));
+			expect(crb.busy).toEqual([first, first]);
+			page.typed = false;
+			view.rerender(
+				<QueryClientProvider client={client}>
+					<ToastStack>
+						<UpdateToast />
+					</ToastStack>
+				</QueryClientProvider>,
+			);
+			await vi.waitFor(() =>
+				expect(crb.busy.at(-1)).toEqual({ tab: first?.tab, busy: false }),
+			);
+			const n = crb.busy.length;
+			await act(() => vi.advanceTimersByTimeAsync(BUSY_REPORT_MS * 2));
+			expect(crb.busy).toHaveLength(n);
+		});
+
+		it("updates by hand: no reports", async () => {
+			page.typed = true;
+			const crb = serve({
+				info: () => ({
+					...AUTO,
+					oneClick: false,
+					byHand: true,
+					byHandReason: "not-writable",
+				}),
+			});
+			show();
+			await toast();
+			expect(crb.busy).toEqual([]);
+		});
+
+		it("crb back on another version this page never saw offered (an auto-install between polls): reloads", async () => {
+			let info: UpdateInfo = { ...AUTO, available: null };
+			serve({ info: () => info });
+			show();
+			// The page saw crb on 0.2.0.
+			await waitFor(() =>
+				expect(client.getQueryData(["update"])).toMatchObject({
+					current: "0.2.0",
+				}),
+			);
+			await act(() => Promise.resolve());
+			info = {
+				...info,
+				current: "0.3.0",
+				installed: { from: "0.2.0", version: "0.3.0" },
+			};
+			expect(reload).not.toHaveBeenCalled();
+			await act(() => client.refetchQueries({ queryKey: ["update"] }));
+			await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+		});
+
+		it("after an auto-install: Updated vX, its What's new from the version it left, no Update; seen once", async () => {
+			const info: UpdateInfo = {
+				...OFFER,
+				current: "0.3.0",
+				available: null,
+				releaseUrl: null,
+				command: null,
+				oneClick: false,
+				autoInstall: true,
+				installed: { from: "0.2.0", version: "0.3.0" },
+			};
+			serve({ info: () => info });
+			const first = show();
+			const t = await toast();
+			expect(t.dataset.state).toBe("installed");
+			expect(t.textContent).toContain("Updated v0.3.0");
+			await userEvent.click(within(t).getByTestId("update-open"));
+			const modal = screen.getByTestId("whats-new");
+			expect(modal.dataset.mode).toBe("installed");
+			expect(await within(modal).findByText("Auto notes")).toBeTruthy();
+			expect(
+				within(modal).getByTestId("whats-new-range").textContent,
+			).toContain("0.2.0");
+			expect(within(modal).queryByTestId("whats-new-footer")).toBeNull();
+			first.unmount();
+			show();
+			await waitFor(() =>
+				expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled(),
+			);
+			await act(() => Promise.resolve());
+			expect(screen.queryByTestId("update-toast")).toBeNull();
+		});
 	});
 
 	it("dismissed per version: stays dismissed, a newer one shows again", async () => {

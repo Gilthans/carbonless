@@ -40,6 +40,9 @@ describe("/api/update", () => {
 			boot: BOOT_ID,
 			channel: expect.stringMatching(/^(rc|latest)$/),
 			channelOlder: null,
+			autoInstall: false,
+			autoWaiting: null,
+			installed: null,
 			install: null,
 			byHand: false,
 			byHandReason: null,
@@ -296,6 +299,118 @@ describe("/api/update", () => {
 				})
 			).statusCode,
 		).toBe(409);
+	});
+
+	it("auto-install (CAR-423): the switch saves and answers the fresh info; tabs' busy reports; installed notes; bad bodies 400, another site 403", async () => {
+		const saved: boolean[] = [];
+		const updater = new Updater({
+			build: { version: "0.2.0", commit: "a".repeat(40) },
+			enabled: true,
+			install: null,
+			check: async () => ({ newer: null, withdrawn: null, deprecated: [] }),
+			saveAutoInstall: async (on) => {
+				saved.push(on);
+			},
+			service: async () => null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		const a = await app(updater);
+		const post = (
+			url: string,
+			payload: unknown,
+			headers: Record<string, string> = {},
+		) =>
+			a.inject({
+				method: "POST",
+				url,
+				headers: { host, ...headers },
+				payload: payload as Record<string, unknown>,
+			});
+		// No install crb knows: by hand, so on is refused; off is saved.
+		expect((await post("/api/update/auto", { on: true })).statusCode).toBe(409);
+		const off = await post("/api/update/auto", { on: false });
+		expect(off.statusCode).toBe(200);
+		expect(off.headers["cache-control"]).toBe("no-store");
+		expect(off.json()).toMatchObject({ autoInstall: false, installed: null });
+		expect(saved).toEqual([false]);
+		for (const bad of [{}, { on: "yes" }]) {
+			expect((await post("/api/update/auto", bad)).statusCode).toBe(400);
+		}
+		expect(
+			(
+				await post(
+					"/api/update/auto",
+					{ on: false },
+					{ origin: "https://evil.example" },
+				)
+			).statusCode,
+		).toBe(403);
+		// A tab's report: busy keeps crb from idling, clearing it lets it.
+		const busy = await post("/api/update/busy", { tab: "t-1", busy: true });
+		expect(busy.statusCode).toBe(204);
+		expect(updater.idle.busyTabs()).toBe(1);
+		await post("/api/update/busy", { tab: "t-1", busy: false });
+		expect(updater.idle.busyTabs()).toBe(0);
+		for (const bad of [
+			{ tab: "t-1" },
+			{ tab: "a b", busy: true },
+			{ tab: "x".repeat(65), busy: true },
+			{ busy: true },
+		]) {
+			expect((await post("/api/update/busy", bad)).statusCode).toBe(400);
+		}
+		expect(
+			(
+				await post(
+					"/api/update/busy",
+					{ tab: "t-2", busy: true },
+					{ origin: "https://evil.example" },
+				)
+			).statusCode,
+		).toBe(403);
+		expect(updater.idle.busyTabs()).toBe(0);
+		// Nothing auto-installed: no notes.
+		const notes = await a.inject({
+			url: "/api/update/installed-notes",
+			headers: { host },
+		});
+		expect(notes.statusCode).toBe(409);
+	});
+
+	it("auto-install waits for requests under way: each API request counts from its start to its response, the update polls never", async () => {
+		const updater = new Updater({
+			build: { version: "0.2.0", commit: "a".repeat(40) },
+			enabled: false,
+			install: null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		const a = await buildApp(new SessionRegistry(), {
+			accessKey: null,
+			updater,
+		});
+		apps.push(a);
+		let open: () => void = () => {};
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		a.get("/api/_held", async () => {
+			await gate;
+			return {};
+		});
+		await a.listen({ port: 0, host: "127.0.0.1" });
+		const address = a.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		host = `127.0.0.1:${address.port}`;
+		const held = a.inject({ url: "/api/_held", headers: { host } });
+		await expect.poll(() => updater.idle.inFlight()).toBe(1);
+		await a.inject({ url: "/api/update", headers: { host } });
+		await a.inject({ url: "/api/version", headers: { host } });
+		expect(updater.idle.inFlight()).toBe(1);
+		open();
+		await held;
+		expect(updater.idle.inFlight()).toBe(0);
 	});
 
 	it("check now is refused from another site", async () => {

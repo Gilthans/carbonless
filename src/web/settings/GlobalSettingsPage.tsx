@@ -8,12 +8,14 @@ import {
 	GitCommitIcon,
 	PackageIcon,
 	SyncIcon,
+	ZapIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { ReleaseNote } from "../../shared/releaseNotes";
 import type {
+	AutoInstallRequest,
 	ChannelRequest,
 	ChecksOff,
 	UpdateInfo,
@@ -121,6 +123,91 @@ function ChannelSwitch(props: {
 				);
 			})}
 		</fieldset>
+	);
+}
+
+/**
+ * Auto-install (CAR-423): a switch, off by default. Choosing saves it
+ * (config.json) and crb follows at once; `pending` (the value being
+ * saved) shows a spinner over the switch, in place. Off, with why beside
+ * it, where one-click Update isn't possible (checks off, updates by hand).
+ */
+function AutoInstallSwitch(props: {
+	on: boolean;
+	pending: boolean | null;
+	why: string | null;
+	busy: boolean;
+	/** What an auto-install on its way waits for (UpdateInfo.autoWaiting). */
+	waiting: UpdateInfo["autoWaiting"];
+	choose: (on: boolean) => void;
+}) {
+	const shown = props.pending ?? props.on;
+	const off = props.why !== null || props.busy || props.pending !== null;
+	return (
+		<>
+			<span className="relative flex">
+				<Tooltip
+					content={
+						props.why
+							? `Auto-install off: ${props.why}`
+							: "Install new versions by itself when idle"
+					}
+					describe={false}
+				>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							role="switch"
+							aria-checked={shown}
+							aria-label="Auto-install"
+							aria-disabled={off || undefined}
+							aria-busy={props.pending !== null || undefined}
+							data-testid="auto-install"
+							onClick={() => {
+								if (!off) props.choose(!props.on);
+							}}
+							className={`flex min-h-10 items-center gap-2 rounded-md px-2 text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${
+								off ? "cursor-default opacity-60 hover:bg-transparent" : ""
+							}`}
+						>
+							<span className={props.pending !== null ? "invisible" : ""}>
+								Auto-install
+							</span>
+							<span
+								aria-hidden
+								className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${
+									shown
+										? "border-accent bg-accent"
+										: "border-line-strong bg-pressed"
+								}`}
+							>
+								<span
+									className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-[left] motion-reduce:transition-none ${
+										shown ? "left-[1.125rem] bg-canvas" : "left-0.5 bg-muted"
+									}`}
+								/>
+							</span>
+						</button>
+					)}
+				</Tooltip>
+				{props.pending !== null && (
+					<span className="pointer-events-none absolute inset-y-0 left-2 flex items-center">
+						<Spinner label="Saving Auto-install" />
+					</span>
+				)}
+			</span>
+			{props.why && (
+				<span data-testid="auto-install-why" className="text-muted">
+					· {props.why}
+				</span>
+			)}
+			{!props.why && props.on && props.waiting && (
+				<span data-testid="auto-install-waiting" className="text-warn">
+					· waits: {props.waiting === "unsent" ? "unsent text" : "crb busy"}
+				</span>
+			)}
+		</>
 	);
 }
 
@@ -422,6 +509,21 @@ function VersionSection() {
 		onError: () =>
 			setSwitchFailedOn(client.getQueryState(UPDATE_KEY)?.dataUpdatedAt ?? 0),
 	});
+	// Auto-install: saved, then followed; a failure shows until fresher
+	// info arrives (as the channel switch's).
+	const [autoFailedOn, setAutoFailedOn] = useState(-1);
+	const auto = useMutation({
+		mutationFn: (on: boolean) =>
+			fetchJson<UpdateInfo>("/api/update/auto", {
+				method: "POST",
+				cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ on } satisfies AutoInstallRequest),
+			}),
+		onSuccess: (answer) => client.setQueryData(UPDATE_KEY, answer),
+		onError: () =>
+			setAutoFailedOn(client.getQueryState(UPDATE_KEY)?.dataUpdatedAt ?? 0),
+	});
 	const data = info.data;
 	if (!data) {
 		return (
@@ -455,8 +557,13 @@ function VersionSection() {
 	const how = data.install ? `${data.install} global` : null;
 	const switching = channel.isPending ? channel.variables : null;
 	const checking = check.isPending || switching !== null;
+	const autoWhy = data.checksOff
+		? "updates off"
+		: data.byHand
+			? "updates by hand"
+			: null;
 	return (
-		<Section title="Version" busy={checking}>
+		<Section title="Version" busy={checking || auto.isPending}>
 			<Row icon={<GitCommitIcon />} label="Running" testId="version-current">
 				{released ? (
 					<VersionLink
@@ -511,6 +618,26 @@ function VersionSection() {
 						Not switched: {channel.error.message}
 					</p>
 				)}
+			<Row icon={<ZapIcon />} label="Auto-install" testId="version-auto">
+				<AutoInstallSwitch
+					on={data.autoInstall}
+					pending={auto.isPending ? auto.variables : null}
+					why={autoWhy}
+					busy={updating}
+					waiting={data.autoWaiting}
+					choose={(on) => auto.mutate(on)}
+				/>
+			</Row>
+			{auto.isError && info.dataUpdatedAt === autoFailedOn && (
+				<p
+					role="alert"
+					data-testid="auto-install-failed"
+					className="flex min-h-10 items-center gap-2 pl-6 text-bad"
+				>
+					<AlertIcon size={16} aria-hidden className="shrink-0" />
+					Not saved: {auto.error.message}
+				</p>
+			)}
 			{!data.checksOff && (
 				<>
 					<Row icon={<SyncIcon />} label="Last check" testId="version-checked">

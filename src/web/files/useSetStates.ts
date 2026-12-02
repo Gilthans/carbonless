@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ReviewView, StateChange } from "../../shared/types";
+import { agentCommentsUnsent, subscribeKept } from "../agent/agentComments";
 import { useUnaskedQuestion } from "../agent/agentWrites";
 import {
 	CURRENT_REVIEW,
@@ -218,5 +219,32 @@ export function useUnsaved(): boolean {
 		verdictUnsaved ||
 		question ||
 		(!durable && (drafts || busy))
+	);
+}
+
+/**
+ * Whether this page has anything typed and unsent (CAR-423: an
+ * auto-install waits while any tab says so): whatever leaving would lose
+ * (useUnsaved), and also what a reload would keep: reply, edit and
+ * new-thread drafts and their writes, the verdict's message, an edited
+ * suggested comment.
+ */
+export function useTypedUnsent(): boolean {
+	const unsaved = useUnsaved();
+	const drafts = unsent(useDrafts());
+	const { busy } = useThreadWrites();
+	const verdict = useVerdictDraft();
+	const agentComments = useSyncExternalStore(
+		subscribeKept,
+		agentCommentsUnsent,
+		agentCommentsUnsent,
+	);
+	return (
+		unsaved ||
+		drafts ||
+		busy ||
+		verdict.text.trim() !== "" ||
+		verdict.sending !== undefined ||
+		agentComments
 	);
 }

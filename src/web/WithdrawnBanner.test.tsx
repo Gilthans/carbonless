@@ -16,7 +16,10 @@ import { ToastStack } from "./Toasts";
 import { UpdateToast } from "./UpdateToast";
 import { WithdrawnBanner } from "./WithdrawnBanner";
 
-vi.mock("./files/useSetStates", () => ({ useUnsaved: () => false }));
+vi.mock("./files/useSetStates", () => ({
+	useUnsaved: () => false,
+	useTypedUnsent: () => false,
+}));
 
 const WITHDRAWN: UpdateInfo = {
 	current: "0.4.0",
@@ -30,6 +33,9 @@ const WITHDRAWN: UpdateInfo = {
 	boot: "boot-1",
 	channel: "latest",
 	channelOlder: null,
+	autoInstall: false,
+	autoWaiting: null,
+	installed: null,
 	install: "npm",
 	byHand: false,
 	byHandReason: null,

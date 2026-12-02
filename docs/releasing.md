@@ -810,7 +810,8 @@ back either.
 ## Updating an installed crb
 
 `crb serve` tells the reviewer when npm has a newer crb and updates itself
-on one click (CAR-108; never automatically). Code: `src/server/update`,
+on one click (CAR-108), or by itself once idle when Auto-install is on
+(CAR-423, off by default). Code: `src/server/update`,
 `src/web/UpdateToast.tsx`.
 
 - **Check.** At start and every hour (RCs land several times a day), crb
@@ -878,6 +879,37 @@ on one click (CAR-108; never automatically). Code: `src/server/update`,
     newer than `latest` offers nothing until `latest` passes it; the page
     says `latest vX.Y.Z is older` (`channelOlder`).
   - A restart keeps the channel: the file and the config outlive it.
+- **Auto-install** (CAR-423), off by default: Global settings' Version
+  switch (`POST /api/update/auto`) writes `"updates": { "autoInstall":
+  true }` in config.json (settable by hand; other keys kept, a config.json
+  that doesn't read is refused). Off, with why, where one-click Update
+  isn't possible (checks off, updates by hand). When on, crb installs the
+  offer by itself (the one-click Update, so the same helper or exit-75
+  restart, and every tab reconnects the same way) only when:
+  - the last check confirmed it (a successful answer named it; never a
+    deprecated or withdrawn version, never one older than or equal to the
+    running one);
+  - crb is idle: no API request under way nor for a second (the pages'
+    `/api/update*` polls, `/api/version` and trace posts don't count), no
+    agent in a turn, and no open tab with something typed and unsent: each
+    tab says so (`POST /api/update/busy`, a random tab id) while it has a
+    reply, edit or new-thread draft, a verdict message, a typed agent
+    question or an edited suggested comment (what leaving would lose, and
+    also what storage keeps), again every 30 s; a tab that stops reporting
+    counts as busy for 3 minutes. `/api/update`'s `autoWaiting` says what
+    it waits for (`unsent`, `busy`), shown beside the switch;
+  - auto-install never tried that version before. `auto-install.json` in
+    the state dir records `{ tried, from }` before the install starts, so a
+    failure (shown like a failed Update) or a crash never loops, across
+    restarts; a newer version gets a fresh try. The crb that starts on the
+    tried version reads `from` once (`/api/update`'s `installed`): the toast
+    says "Updated vX", and its What's new (`GET /api/update/installed-notes`,
+    from the new build's own notes) lists what changed since `from`.
+  It looks again every 5 s, after each check, and a moment after the last
+  request ends or a tab clears. While it is on, pages poll `/api/update` every 15 s
+  (not 10 minutes) when nothing is on offer, and any page that sees crb
+  back on another version than it last saw reloads (or shows Reload with
+  unsaved work), as after one-click Update.
 - **Only builds npm served.** The check runs only when the package crb runs
   from (in some `node_modules`) has a `package.json` whose `gitHead` is the
   build's own clean commit, at the build's version: CI writes `gitHead` into

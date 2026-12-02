@@ -32,8 +32,10 @@ export interface CrbConfig {
 	 * `check: false`: never ask npm for a newer crb (no update toast).
 	 * `channel`: the npm dist-tag to follow, over the one crb remembers
 	 * (src/server/update/updater.ts); unset: remembered, else by version.
+	 * `autoInstall`: install a newer version by itself once idle (CAR-423);
+	 * unset: off.
 	 */
-	updates: { check: boolean; channel?: "rc" | "latest" };
+	updates: { check: boolean; channel?: "rc" | "latest"; autoInstall?: boolean };
 	/**
 	 * The telemetry mailbox (docs/telemetry-mailbox.md): a git remote the
 	 * reviewer owns that crb pushes its traces, logs and state to, on the
@@ -228,6 +230,7 @@ function validate(raw: Json | null): ConfigRead {
 	if (raw?.updates !== undefined) {
 		const check = isObject(raw.updates) ? raw.updates.check : undefined;
 		const channel = isObject(raw.updates) ? raw.updates.channel : undefined;
+		const auto = isObject(raw.updates) ? raw.updates.autoInstall : undefined;
 		if (!isObject(raw.updates)) {
 			problems.push("updates must be an object; using the defaults");
 		} else {
@@ -240,6 +243,14 @@ function validate(raw: Json | null): ConfigRead {
 					updates.channel = channel;
 				} else {
 					problems.push('updates.channel must be "rc" or "latest"; ignored');
+				}
+			}
+			if (auto !== undefined) {
+				if (typeof auto === "boolean") updates.autoInstall = auto;
+				else {
+					problems.push(
+						"updates.autoInstall must be true or false; using false",
+					);
 				}
 			}
 		}
@@ -514,4 +525,17 @@ export async function saveUpdateChannel(
 	await updateConfig((c) => ({ ...c, updates: { ...c.updates, channel } }), {
 		keepUnreadable: true,
 	});
+}
+
+/**
+ * Global settings' Auto-install switch (CAR-423): config.json's
+ * `updates.autoInstall`, the same setting as a hand edit; every other key
+ * kept. A file that doesn't read is left as written
+ * (ConfigUnreadableError), never replaced by the defaults.
+ */
+export async function saveUpdateAutoInstall(on: boolean): Promise<void> {
+	await updateConfig(
+		(c) => ({ ...c, updates: { ...c.updates, autoInstall: on } }),
+		{ keepUnreadable: true },
+	);
 }
