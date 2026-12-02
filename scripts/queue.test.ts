@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -706,16 +707,27 @@ describe.skipIf(!hasFlock)("queue", () => {
 	});
 
 	/**
+	 * Writes the executable script `path` once per test, whole before it
+	 * appears. Another run may be exec'ing it every few ms: rewriting it in
+	 * place made that exec fail (ETXTBSY, the file open for writing) or run
+	 * it empty, so the run died or exited without its slot (CAR-364).
+	 */
+	const writeScript = (path: string, text: string) => {
+		if (existsSync(path)) return;
+		mkdirSync(join(path, ".."), { recursive: true });
+		const tmp = `${path}.tmp`;
+		writeFileSync(tmp, text, { mode: 0o755 });
+		renameSync(tmp, path);
+	};
+	/**
 	 * A `flock` that logs each attempt at a slot by the run `CRB_TEST_NAME`
 	 * names to `attempts()`, then is the real one.
 	 */
 	const fakeFlock = () => {
 		const bin = join(home, "bin");
-		mkdirSync(bin, { recursive: true });
-		writeFileSync(
+		writeScript(
 			join(bin, "flock"),
 			`#!/bin/sh\n[ "$1" = -n ] && echo "$CRB_TEST_NAME" >> ${join(home, "flock.log")}\nexec ${realFlock} "$@"\n`,
-			{ mode: 0o755 },
 		);
 		return bin;
 	};
@@ -747,11 +759,9 @@ describe.skipIf(!hasFlock)("queue", () => {
 	 */
 	const fakeVitest = () => {
 		const bin = join(home, "vitest-bin");
-		mkdirSync(bin, { recursive: true });
-		writeFileSync(
+		writeScript(
 			join(bin, "vitest"),
 			'#!/bin/sh\nexec sh -c "$CRB_TEST_SCRIPT"\n',
-			{ mode: 0o755 },
 		);
 		return join(bin, "vitest");
 	};
