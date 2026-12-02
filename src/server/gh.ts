@@ -2199,7 +2199,7 @@ export async function findThreadOf(
 }
 
 /** How many of the PR's newest threads a new thread's read looks among, in full. */
-export const NEWEST_FULL_THREADS = 5;
+const NEWEST_FULL_THREADS = 5;
 const NEWEST_FULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {

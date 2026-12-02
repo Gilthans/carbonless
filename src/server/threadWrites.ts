@@ -582,7 +582,13 @@ export async function replyToThread(
 	// read has yet is read now, as before.
 	const kept = target.cached(threadId);
 	if (!kept) return answerWith(target, threadId, record);
-	const done = target.carry?.(threadId, posted);
+	// Not once this session deleted it (a read started after the delete).
+	const done = target.carry?.(
+		threadId,
+		onNodes((n) =>
+			target.deletedHere(reply.nodeId) ? n : withPosted(n, reply),
+		),
+	);
 	inBackground(target, () =>
 		answerWith(target, threadId, record).finally(() => done?.()),
 	);
