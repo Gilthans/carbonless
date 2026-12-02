@@ -585,6 +585,45 @@ test("a since view the engine can't count says so in the bar, never the full dif
 	await page.unroute(REREVIEW);
 });
 
+test("the since view's bar keeps its height from counting to counted (the meter's slot is kept)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await pushed(page, s, p);
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let asked = 0;
+	let passed = 0;
+	await page.route(REREVIEW, async (route) => {
+		asked++;
+		await held;
+		await route.continue();
+		passed++;
+	});
+	await toast(page).getByRole("button", { name: "View" }).click();
+	const bar = progress(page);
+	const pageBar = page.locator("[data-page-bar]");
+	await expect(bar).toHaveAttribute("aria-busy", "true", GIT_WAIT);
+	await expect(bar.getByTestId("meter-skeleton")).toBeVisible();
+	await expect.poll(() => asked).toBeGreaterThan(0);
+	const before = await pageBar.boundingBox();
+	release();
+	await expect.poll(() => passed).toBe(asked);
+	await page.unroute(REREVIEW);
+	await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/, GIT_WAIT);
+	await expect(bar.locator("[data-flag]").first()).toBeVisible();
+	const after = await pageBar.boundingBox();
+	expect(before && after).toBeTruthy();
+	expect(Math.abs((after?.height ?? 0) - (before?.height ?? 0))).toBeLessThan(
+		1,
+	);
+});
+
 test("an empty since view says so once the engine has answered, with a spinner until then", async ({
 	page,
 	pr,

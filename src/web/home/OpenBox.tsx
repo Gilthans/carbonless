@@ -137,6 +137,10 @@ const keyOf = (o: Option | undefined): string | null =>
 				? `pr:${o.pr.owner}/${o.pr.repo}#${o.pr.number}`
 				: `open:${o.owner}/${o.repo}#${o.number}`;
 
+/** Where an option leads: a PR's review page; a repo only fills the box. */
+const hrefOf = (o: Option): string | undefined =>
+	o.kind === "repo" ? undefined : prPath(o.kind === "pr" ? o.pr : o);
+
 const STATE_ICON: Record<Pr["state"], ReactNode> = {
 	OPEN: null,
 	MERGED: (
@@ -239,7 +243,8 @@ export function OpenBox(props: { className?: string }) {
 			input.current?.focus();
 			return;
 		}
-		goTo(prPath(option.kind === "pr" ? option.pr : option));
+		const href = hrefOf(option);
+		if (href) goTo(href);
 	};
 
 	const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -332,6 +337,7 @@ export function OpenBox(props: { className?: string }) {
 					groups={groups}
 					current={current}
 					onChoose={choose}
+					href={hrefOf}
 					onHover={keys.setActive}
 					error={error}
 					empty="No matches"

@@ -199,7 +199,7 @@ describe("killing a tree (any platform)", () => {
 			vi.advanceTimersByTime(20_000);
 			await run;
 			expect(lines).toEqual([
-				"crb: the sweep for a killed git's processes was cut short after 20000 ms",
+				"crb: the sweep for a killed process tree was cut short after 20000 ms",
 			]);
 			await vi.waitFor(() => expect(alive(pid)).toBe(false));
 		} finally {

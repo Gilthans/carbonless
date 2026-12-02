@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page, Route } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
 	fileSection,
@@ -731,6 +732,109 @@ test("phone: side by side shows old and new rendered in two columns, the control
 	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	await check(since, "Intro");
 	await shot(since, "md-sbs-phone-since");
+});
+
+// Over the 512 KiB cap (snapshot.ts MARKDOWN_CUT_MAX_BYTES): ~600 KiB.
+const HUGE = `${"A line of prose that fills the file.\n\n".repeat(16_000)}Tail.\n`;
+
+test("a .md over the size cap opens as Text with Rendered greyed out and saying why, in the full diff and the since view (CAR-365)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const HUGE_MD = "huge.md";
+	const p = await pr({
+		base: { [HUGE_MD]: HUGE, [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: {
+					[HUGE_MD]: HUGE.replace("Tail.", "Tail, changed."),
+					[NOTES]: "Notes, changed.\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = fileSection(page, HUGE_MD);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(section, "text");
+	const rendered = section
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(rendered).toHaveAttribute("aria-disabled", "true");
+	await expect(viewButton(section, "Text")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	// A press focuses it and shows the reason; it changes nothing. (The
+	// keyboard path: ViewSwitch.test.)
+	// force: Playwright won't click an aria-disabled button; a user can.
+	await rendered.click({ force: true });
+	await expect(page.locator("[role=tooltip]:visible")).toHaveText(
+		"Rendered: Too large to render",
+	);
+	await shownAs(section, "text");
+	// A small .md beside it is unaffected.
+	const small = fileSection(page, NOTES);
+	await small.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(small, "markdown");
+	await expect(
+		small.getByRole("button", { name: /Too large to render/ }),
+	).toHaveCount(0);
+
+	// The since view: the same.
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "rework",
+		files: { [HUGE_MD]: HUGE.replace("Tail.", "Tail, again.") },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	// Hold the since answer: the switch is already there (the full diff's
+	// reason stands in) and stays put when the answer arrives.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/api/r/*/rereview?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	const since = fileSection(page, HUGE_MD);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(since, "text");
+	const sinceRendered = since
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+	const before = await sinceRendered.boundingBox();
+	const answered = page.waitForResponse(
+		(r) => r.url().includes("/rereview?") && r.ok(),
+		GIT_WAIT,
+	);
+	holding = false;
+	for (const route of held.splice(0)) await route.continue();
+	await answered;
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	expect(await sinceRendered.boundingBox()).toEqual(before);
+	await expectNoPageOverflow(page);
 });
 
 test("the since view: one box per piece on its block; a tick in Rendered is the same piece's tick in Text", async ({
@@ -1766,4 +1870,358 @@ test("side by side and the since view: each column numbers by its own list when 
 	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	expect(await numberIn(since, "delta", "old")).toBe(5);
 	expect(await numberIn(since, "delta", "new")).toBe(4);
+});
+
+test("the since view: a .md file only the compared push changed opens Rendered, its boxes on its blocks, Text and back keep the ticks (CAR-269)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GONE = "docs/added.md";
+	const p = await pr({
+		base: { [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: {
+					[GONE]: "# Added\n\nAdded para.\n\n- item one\n- item two\n",
+					[NOTES]: "Notes, changed.\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: the added file reviewed.
+	let section = await openRendered(page, GONE);
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The push takes it out again: in the since view it's a gone file.
+	p.moveHead({
+		message: "drop it",
+		files: { [NOTES]: "Notes, changed again.\n" },
+		delete: [GONE],
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	section = fileSection(page, GONE);
+	await expect(section).toHaveAttribute("data-gone-file", GONE, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	await expect(viewButton(section, "Rendered")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	// Every block removed, each with its box (heading, paragraph, two items).
+	await expect(section.getByTestId("md-box")).toHaveCount(4);
+	await expect(block(section, "Added para")).toHaveAttribute(
+		"data-tone",
+		"removed",
+	);
+	await shot(section, "markdown-since-gone");
+	await renderedBox(section, "Added para").click();
+	await expect(renderedBox(section, "Added para")).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The same piece's tick in Text, and back.
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	await expect(textBox(section, "Added para")).toBeChecked();
+	await expect(textBox(section, "item one")).not.toBeChecked();
+	await viewButton(section, "Rendered").click();
+	await shownAs(section, "markdown");
+	await expect(renderedBox(section, "Added para")).toBeChecked();
+	await expect(renderedBox(section, "item one")).not.toBeChecked();
+	await expectNoPageOverflow(page);
+});
+
+test("the since view: a .md file put back to base since opens Rendered after its loading skeleton, its review's images loading, its boxes on its blocks (CAR-269)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GUIDE = "docs/guide.md";
+	const LOGO = "docs/logo.png";
+	const guide = (edited: boolean) =>
+		`# Guide\n\n![logo](logo.png)\n\nStep one${edited ? ", edited" : ""}.\n\nStep two.\n`;
+	const p = await pr({
+		base: { [GUIDE]: guide(false), [NOTES]: "Notes.\n" },
+		baseBinary: { [LOGO]: pngImage(40, 20, RED) },
+		files: [
+			{
+				message: "docs",
+				files: { [GUIDE]: guide(true) },
+				binary: { [LOGO]: pngImage(40, 20, GREEN) },
+			},
+		],
+	});
+	const s = await startCrb();
+	const origin = new URL(s.url).origin;
+	await openFiles(page, s.url);
+	// PS1 reviewed; the push puts the guide back to base, the logo stays.
+	await sincePs1(page, p, [GUIDE, LOGO], {
+		message: "put it back",
+		files: { [GUIDE]: guide(false), [NOTES]: "Notes, changed.\n" },
+	});
+	const section = fileSection(page, GUIDE);
+	await expect(section).toHaveAttribute("data-gone-file", GUIDE, GIT_WAIT);
+	// The document's unchanged lines held: the skeleton, never an empty
+	// document or Nothing to read.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/files/*/context?*", (route) => {
+		if (holding && route.request().url().includes("from=")) held.push(route);
+		else void route.continue();
+	});
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expectLoadingThen({
+		loading: section.getByTestId("md-loading"),
+		empty: [section.getByTestId("md-doc"), section.getByTestId("since-empty")],
+		release: async () => {
+			await expect(section.getByTestId("md-loading")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			);
+			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: block(section, "Step one"),
+	});
+	await shownAs(section, "markdown");
+	// The edit undone: the edited line struck, the base line back, each
+	// with its box; no box elsewhere.
+	await expect(section.getByTestId("md-box")).toHaveCount(2);
+	await expect(block(section, "Step one, edited")).toHaveAttribute(
+		"data-tone",
+		"removed",
+	);
+	await expect(block(section, "Step one").getByTestId("md-box")).toHaveCount(2);
+	// The logo is the review's: it loads through its blob route, never a
+	// "Not in this PR" placeholder.
+	for (const fold of await section.getByTestId("md-fold").all()) {
+		await fold.click();
+	}
+	const doc = section.getByTestId("md-doc");
+	await expect(doc.locator(".md-local-image")).toHaveCount(0);
+	const img = doc.locator("img").first();
+	await expect(img).toBeVisible();
+	const src = (await img.getAttribute("src")) ?? "";
+	expect(new URL(src, origin).pathname).toMatch(/\/files\/\d+\/blob$/);
+	// The struck line's box ticked in Rendered is ticked in Text; the base
+	// line's stays open (ticking both would finish the file and close it).
+	const struck = renderedBox(section, "Step one, edited");
+	await struck.click();
+	await expect(struck).toBeChecked();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	await expect(textBox(section, "Step one, edited")).toBeChecked();
+	await expect(textBox(section, "Step one.")).not.toBeChecked();
+	await expectNoPageOverflow(page);
+});
+
+test("the since view: an image file only the compared push changed shows its text with no view switch, as before (CAR-269)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const SVG = "img/icon.svg";
+	const svg =
+		'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>\n';
+	const p = await pr({
+		base: { [NOTES]: "Notes.\n" },
+		files: [{ message: "icon", files: { [SVG]: svg, [NOTES]: "Notes!\n" } }],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sincePs1(page, p, [SVG, NOTES], {
+		message: "drop it",
+		files: { [NOTES]: "Notes, again.\n" },
+		delete: [SVG],
+	});
+	const section = fileSection(page, SVG);
+	await expect(section).toHaveAttribute("data-gone-file", SVG, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		section.getByTestId("diff-line").filter({ hasText: "svg" }),
+	).toBeVisible(GIT_WAIT);
+	await shownAs(section, "text");
+	await expect(section.getByTestId("view-bar")).toHaveCount(0);
+	await expect(section.getByRole("group", { name: "View" })).toHaveCount(0);
+});
+
+test("the since view: a thread on a line only the compared push had, in a .md file put back to base since, shows under its block in Rendered as on its row in Text (CAR-269, CAR-256)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GUIDE = "docs/guide.md";
+	const guide = (edited: boolean) =>
+		`# Guide\n\nStep one${edited ? ", edited" : ""}.\n\nStep two.\n`;
+	const p = await pr({
+		base: { [GUIDE]: guide(false), [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: { [GUIDE]: guide(true), [NOTES]: "Notes, changed.\n" },
+			},
+		],
+	});
+	// A comment on PS1's edited line (its line 3), outdated once it's gone.
+	const ps1Head = p.head();
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread(
+				{
+					path: GUIDE,
+					line: null,
+					originalLine: 3,
+					diffSide: "RIGHT",
+					isOutdated: true,
+				},
+				[
+					threadComment({
+						login: "rev1",
+						text: "Why edit step one?",
+						commit: ps1Head,
+					}),
+				],
+			),
+		];
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sincePs1(page, p, [GUIDE, NOTES], {
+		message: "put it back",
+		files: { [GUIDE]: guide(false), [NOTES]: "Notes, again.\n" },
+	});
+	const section = fileSection(page, GUIDE);
+	await expect(section).toHaveAttribute("data-gone-file", GUIDE, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	// Under the struck block: its bubble opens the thread.
+	const struck = block(section, "Step one, edited");
+	await struck.getByRole("button", { name: /^1 comment/ }).click(GIT_WAIT);
+	await expect(
+		struck
+			.getByTestId("files-thread")
+			.filter({ hasText: "Why edit step one?" }),
+	).toBeVisible();
+	// Text: on its removed row, as before.
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	await expect(
+		section.locator(
+			'tr[data-testid="diff-line"][data-kind="del"][data-old-no="3"]',
+		),
+	).toHaveAttribute("data-commented", "", GIT_WAIT);
+});
+
+test("the since view: in a .md file put back to base since, Rendered turns Comment off on the head's lines, as Text does, and keeps it on the compared push's own (CAR-269, CAR-256)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const GUIDE = "docs/guide.md";
+	const guide = (edited: boolean) =>
+		`# Guide\n\nStep one${edited ? ", edited" : ""}.\n\nStep two.\n`;
+	const p = await pr({
+		base: { [GUIDE]: guide(false), [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: { [GUIDE]: guide(true), [NOTES]: "Notes, changed.\n" },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sincePs1(page, p, [GUIDE, NOTES], {
+		message: "put it back",
+		files: { [GUIDE]: guide(false), [NOTES]: "Notes, again.\n" },
+	});
+	const section = fileSection(page, GUIDE);
+	await expect(section).toHaveAttribute("data-gone-file", GUIDE, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	// The head's line: not in GitHub's diff (the PR no longer changes the file).
+	const head = block(section, "Step one.").getByTestId("md-comment");
+	await expect(head).toHaveAttribute("aria-disabled", "true");
+	await expect(head).toHaveAccessibleDescription("File no longer in the PR");
+	// PS1's own line: a comment goes on its commit there.
+	const own = block(section, "Step one, edited").getByTestId("md-comment");
+	await expect(own).toBeVisible();
+	await expect(own).not.toHaveAttribute("aria-disabled", "true");
+	// A selection in the head's block: Comment off, with why.
+	await page.evaluate((path) => {
+		const md = document
+			.querySelector(`[data-gone-file="${path}"]`)
+			?.querySelector('[data-testid="md-doc"]');
+		if (!md) throw new Error("no document");
+		const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
+		let node: Text | null = null;
+		for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+			const el = t.parentElement;
+			if (el?.closest(".md-content") && (t as Text).data.includes("one.")) {
+				node = t as Text;
+				break;
+			}
+		}
+		if (!node) throw new Error("no text");
+		const at = node.data.indexOf("one.");
+		node.parentElement?.scrollIntoView({ block: "center" });
+		(document.activeElement as HTMLElement | null)?.blur();
+		const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
+		document.dispatchEvent(
+			new PointerEvent("pointerdown", { bubbles: true, pointerType }),
+		);
+		const range = document.createRange();
+		range.setStart(node, at);
+		range.setEnd(node, at + 4);
+		const selection = document.getSelection();
+		selection?.removeAllRanges();
+		selection?.addRange(range);
+		document.dispatchEvent(
+			new PointerEvent("pointerup", { bubbles: true, pointerType }),
+		);
+	}, GUIDE);
+	const bar = page.getByTestId("selection-bar");
+	await expect(bar).toBeVisible();
+	const comment = bar.getByRole("button", { name: "Comment" });
+	await expect(comment).toHaveAttribute("aria-disabled", "true");
+	await expect(comment).toHaveAccessibleDescription("File no longer in the PR");
 });

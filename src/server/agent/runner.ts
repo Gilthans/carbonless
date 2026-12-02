@@ -30,6 +30,7 @@ import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
 import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
+import { noteLatestSkills } from "./latestSkills.js";
 import { decidePermission } from "./policy.js";
 import type {
 	CommentRole,
@@ -432,6 +433,10 @@ export class AgentRunner {
 	#pump: Promise<void> | null = null;
 	#again = false;
 	#closed: Promise<void> | null = null;
+	/** Windows sweeps of this runner's stopped agents' trees still running (CAR-359). */
+	#sweeps = new Set<Promise<void>>();
+	/** Its agents' close()s under way (their kill, so their sweep, may be to come). */
+	#closes = new Set<Promise<void>>();
 	/** A detach under way (the reviewer's, or ACP found off on a status). */
 	#detaching: Promise<void> | null = null;
 	/** The last message from the agent's connection (ms). */
@@ -718,6 +723,9 @@ export class AgentRunner {
 		await this.#pump;
 		// A spawn that finished meanwhile is closed too.
 		await this.#stopProc();
+		// Windows: what the tree was starting as it went is gone before its
+		// files and claim are handed back (CAR-359).
+		await this.#swept();
 		if (!opts.keepCheckout) {
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
@@ -757,6 +765,7 @@ export class AgentRunner {
 			await this.#detaching;
 			await this.#stopProc();
 			await this.#pump;
+			await this.#swept();
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
 			await this.#release?.().catch(() => {});
@@ -969,6 +978,7 @@ export class AgentRunner {
 		if (!config) {
 			// Off: another server may take the review's agent (and sweep its
 			// dir), so the tree goes with the claim.
+			await this.#swept();
 			await this.#checkout?.remove().catch(() => {});
 			this.#checkout = null;
 			await this.#release?.().catch(() => {});
@@ -1074,9 +1084,15 @@ export class AgentRunner {
 				onUpdate: (u) => this.#onUpdate(u),
 				onCommands: (c) => {
 					proc.skills = skillList(c);
+					// The Settings picker's list (CAR-204), named by the agent:
+					// a list before its handshake answered waits for its name.
+					if (this.#identity) {
+						void noteLatestSkills(this.#identity.name, proc.skills);
+					}
 				},
 				onPermission: (req) => this.#onPermission(req),
 				onExit: (code, signal) => this.#onExit(proc, code, signal),
+				onSweep: (swept) => this.#sweep(swept),
 				signal: proc.abort.signal,
 				mcp: {
 					url: mcp.url,
@@ -1100,7 +1116,7 @@ export class AgentRunner {
 		) {
 			if (this.#proc === proc) this.#proc = null;
 			proc.stopping = true;
-			await agent.close();
+			await this.#close(agent);
 			return null;
 		}
 		// The agent's own words: one line each, sanitised, capped (as a
@@ -1116,6 +1132,7 @@ export class AgentRunner {
 			fallback,
 		);
 		this.#identity = { name: who.name, version: who.harness ?? "" };
+		if (proc.skills) void noteLatestSkills(who.name, proc.skills);
 		// Pressing Spawn is the approval: a request already approved.
 		const { request } = this.#deps.join.admit(who, secret, fallback);
 		this.#request = request;
@@ -1128,6 +1145,35 @@ export class AgentRunner {
 		return agent;
 	}
 
+	#sweep(swept: Promise<void>): void {
+		this.#sweeps.add(swept);
+		void swept.finally(() => this.#sweeps.delete(swept));
+	}
+
+	/**
+	 * Once this runner's agents' closes under way are done, then their
+	 * Windows sweeps: what their trees were starting as they went is gone
+	 * before the checkout and the claim are handed back (CAR-359). A close
+	 * started elsewhere (an overran turn's) counts too. Never another
+	 * review's.
+	 */
+	async #swept(): Promise<void> {
+		await Promise.all([...this.#closes]);
+		await Promise.all([...this.#sweeps]);
+	}
+
+	/** Closes `agent`, kept in #closes while it runs. */
+	async #close(agent: AcpAgent | null | undefined): Promise<void> {
+		if (!agent) return;
+		const closing = agent.close();
+		this.#closes.add(closing);
+		try {
+			await closing;
+		} finally {
+			this.#closes.delete(closing);
+		}
+	}
+
 	async #stopProc(): Promise<void> {
 		const proc = this.#proc;
 		if (!proc) return;
@@ -1138,7 +1184,7 @@ export class AgentRunner {
 		if (proc.agent) this.#deps.join.spawnedGone("disconnected");
 		this.#clearHand();
 		this.#disarm();
-		await proc.agent?.close();
+		await this.#close(proc.agent);
 	}
 
 	/**
@@ -1158,7 +1204,7 @@ export class AgentRunner {
 			error: "The agent's connection closed",
 			stderr: tail,
 		});
-		await proc.agent?.close();
+		await this.#close(proc.agent);
 	}
 
 	#onExit(proc: Proc, code: number | null, signal: string | null): void {
@@ -1178,8 +1224,21 @@ export class AgentRunner {
 	 * The process went (a crash): its join ends at once (before any await,
 	 * so a respawn's new join is never the one ended), then the question it
 	 * held shows why.
+	 *
+	 * A poke still pending is put on hold: it came before the crash, and
+	 * may have been for the very question the crashed turn held (the
+	 * page's poll and the ask of one question both poke; an ask while the
+	 * agent starts lands before the kickoff takes it). Respawning for it
+	 * turned the status from error back to ready at once, the crash
+	 * showing only on the question (CAR-362, CAR-355). So it respawns only
+	 * if a question still waits once the crashed one shows its error
+	 * (another asked meanwhile gets its try): a poke, not asked(), so a
+	 * second crash stays error. A human asking after the crash pokes
+	 * again and gets the one more try.
 	 */
 	async #gone(reason: string): Promise<void> {
+		const hadPoke = this.#again;
+		this.#again = false;
 		const { join } = this.#deps;
 		const handed = join.isSpawned() ? join.handedOut() : null;
 		const captured = handed
@@ -1195,6 +1254,11 @@ export class AgentRunner {
 				captured,
 			);
 		}
+		if (!hadPoke || this.#closed !== null) return;
+		// Unreadable a moment: no retry; the question shows waiting, the
+		// chip red, and asking again or Restart tries.
+		const waits = await this.#waiting().catch(() => false);
+		if (waits) this.poke();
 	}
 
 	/** Whether `agent` is the one that should run now. */

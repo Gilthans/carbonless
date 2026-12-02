@@ -1,40 +1,34 @@
 import type { AgentViewTarget } from "../../shared/agent";
+import type { QuestionList } from "../../shared/quickQuestions";
+import { splitCall } from "./skills";
 
 /**
- * The one-tap questions that fill an Ask agent box (CAR-203). The owner's
- * defaults; CAR-204 makes them customizable, replacing these constants.
+ * The one-tap questions that fill an Ask agent box (CAR-203): the
+ * reviewer's, read from crb (CAR-204; the defaults are in
+ * src/shared/quickQuestions.ts).
  */
 
-/** On a code span (a line, a range, highlighted text, a file). */
-export const SPAN_QUESTIONS: readonly string[] = [
-	"Explain this code please",
-	"Why this change?",
-	"What calls this?",
-	"Is this tested?",
-];
-
-/** The whole review conversation, on a first review of the PR. */
-export const NEW_PR_QUESTIONS: readonly string[] = [
-	"Please summarize the changes",
-	"Please highlight all decisions made in code that I might object to",
-	"Please highlight all code that can't be tested directly",
-];
-
-/** The whole review conversation, on a re-review (an earlier patch set reviewed). */
-export const REREVIEW_QUESTIONS: readonly string[] = [
-	"Please summarize what changed",
-	"Please confirm all comments I wrote have been addressed and highlight those that haven't",
-	"Please highlight any change that isn't related to a comment I've made",
-];
-
 /**
- * The box's text once a question is tapped: the question alone in an
- * empty (or blank) box, else on a new line after what was typed.
+ * The box's text once a question is tapped. A question: alone in an empty
+ * (or blank) box, else on a new line after what was typed. A skill call
+ * (`/name …`): first, the typed text after it on the same line, as the
+ * skill's input; a box that already starts with a call has that call
+ * replaced, its rest kept (the owner, 2026-11-30, option a).
  */
 export function withQuestion(text: string, question: string): string {
 	const typed = text.trimEnd();
-	return typed.trim() ? `${typed}\n${question}` : question;
+	if (!typed.trim()) return question;
+	if (splitCall(question)) {
+		const call = splitCall(typed.trimStart());
+		const rest = (call ? call.rest : typed).trim();
+		return rest ? `${question} ${rest}` : question;
+	}
+	return `${typed}\n${question}`;
 }
+
+/** A question as a chip shows it: one line, its newlines as spaces. */
+export const chipText = (question: string): string =>
+	question.replace(/\r?\n/g, " ");
 
 /**
  * The number of the patch set being looked at (the comparison target the
@@ -51,14 +45,14 @@ export function viewedPatchset(
 }
 
 /**
- * The review conversation's questions: the re-review's when the patch set
+ * The review conversation's list: the re-review's when the patch set
  * looked at is PS2 or later (the owner, 2026-11-18: "Re-review means
  * we're looking at Patch Set > 1"), else the new PR's; null while its
  * number isn't known.
  */
-export function reviewQuestions(
+export function reviewQuestionList(
 	viewed: number | undefined,
-): readonly string[] | null {
+): QuestionList | null {
 	if (viewed === undefined) return null;
-	return viewed > 1 ? REREVIEW_QUESTIONS : NEW_PR_QUESTIONS;
+	return viewed > 1 ? "rereview" : "newPr";
 }

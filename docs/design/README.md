@@ -827,3 +827,25 @@ earlier events" (the Load more button's style) sits above the rail.
 - **What's new, owner QA.** The toast's "Update available vX" is one
   button opening What's new; Global settings' Show more lists older
   versions 5 at a time, each with its own Show more.
+
+## Flair
+
+- **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
+  Request changes, and "You approved / commented / requested changes", show a
+  small sugar skull (smiling, talking, stern) in the choice's own colour, in
+  the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
+  is shared for other flair; it is always `aria-hidden`.
+- **Papel picado meter** (CAR-402). The page's review meter on Files
+  changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
+  on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
+  flag is a slice of the bar: green reviewed, grey to do, violet hatch
+  crossed off; brand colours only on the string. Green rounds to nearest
+  (a half down), and a nonzero share is at least one flag; one flag stays
+  to do while anything is left. Flag count follows the width (flags narrow
+  in a cramped meter). The loading skeleton keeps the meter's 20px slot.
+  After the reviewer's own mark, newly filled flags fill left to right
+  (50 ms apart, all started within 600 ms, each dropping from the string
+  in 140 ms); never on load, a poll or others' marks, nor with reduced
+  motion; unmarking is instant. A file header's meter uses the same flags,
+  smaller (at most 8, a diamond cut, no holes); the tree's 40px meter
+  stays a plain bar.

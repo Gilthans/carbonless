@@ -573,6 +573,32 @@ html[data-resizing] * {
 }
 
 /*
+ * A papel picado flag filling after the reviewer's mark (PicadoMeter): it
+ * drops from its string, one after another. With reduced motion there is
+ * no stagger and no drop.
+ */
+@keyframes picado-drop {
+	from {
+		opacity: 0.35;
+		transform: scaleY(0.3);
+	}
+	to {
+		opacity: 1;
+		transform: scaleY(1);
+	}
+}
+.picado-pop {
+	transform-box: fill-box;
+	transform-origin: top;
+	animation: picado-drop 140ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+	.picado-pop {
+		animation: none;
+	}
+}
+
+/*
  * Comment on an agent conversation's card: the card's frame (the agent's
  * edge) becomes the GitHub thread's in place (NewThread drawn in the
  * card). Colour only, nothing moves; with reduced motion it just is.

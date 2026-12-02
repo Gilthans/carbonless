@@ -40,7 +40,11 @@ import {
 	type VerdictRequest,
 	type WriteError,
 } from "../shared/types.js";
-import type { UpdateInfo, UpdateRequest } from "../shared/update.js";
+import type {
+	ChannelRequest,
+	UpdateInfo,
+	UpdateRequest,
+} from "../shared/update.js";
 import {
 	isPublicIcon,
 	registerAccessKey,
@@ -61,6 +65,7 @@ import {
 	restoreAgentEnv,
 } from "./agent/host.js";
 import { JoinElsewhereError, StaleJoinRequestError } from "./agent/join.js";
+import { readLatestSkills } from "./agent/latestSkills.js";
 import { isSafePath } from "./agent/prompt.js";
 import {
 	AgentLinkError,
@@ -73,7 +78,7 @@ import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
 import { isCloning } from "./clone.js";
-import { updateConfig } from "./config.js";
+import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
 import { GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
@@ -101,6 +106,12 @@ import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
 import { booksRepoDir } from "./paths.js";
 import { type HeadSpec, parseHead } from "./pinnedHead.js";
+import {
+	questionListParam,
+	readQuestions,
+	resetQuestions,
+	saveQuestions,
+} from "./questions.js";
 import {
 	type OpenRequest,
 	RefusedReviewError,
@@ -136,7 +147,11 @@ import {
 	runningBuildNotes,
 } from "./update/notes.js";
 import { channelOf } from "./update/semver.js";
-import { UpdateRefusedError, type Updater } from "./update/updater.js";
+import {
+	ChannelSaveError,
+	UpdateRefusedError,
+	type Updater,
+} from "./update/updater.js";
 import { verdictProblem } from "./verdict.js";
 import {
 	BOOT_ID,
@@ -204,7 +219,9 @@ const noUpdate = (): UpdateInfo => ({
 	failed: null,
 	commit: BUILD.commit,
 	boot: BOOT_ID,
+	// No updater: nothing is followed; the version's own, for the page.
 	channel: channelOf(BUILD.version),
+	channelOlder: null,
 	install: null,
 	byHand: false,
 	byHandReason: null,
@@ -441,6 +458,12 @@ export async function buildApp(
 		}
 		if (error instanceof BadRequestError) return send(400, error.message);
 		if (error instanceof UpdateRefusedError) return send(409, error.message);
+		if (error instanceof ChannelSaveError) return send(500, error.message);
+		// A save from Global settings over a config.json that doesn't read
+		// (the one-tap questions): as the channel switch refuses it.
+		if (error instanceof ConfigUnreadableError) {
+			return send(409, error.message);
+		}
 		if (error instanceof NotesError) return send(502, error.message);
 		if (error instanceof InvalidPlacementError) {
 			return send(400, error.message);
@@ -575,6 +598,18 @@ export async function buildApp(
 		}
 		if (!options.updater) throw new UpdateRefusedError("No updates here");
 		return reply.status(202).send(await options.updater.update(body.version));
+	});
+	// Global settings' channel switch (CAR-376): saved to config.json,
+	// followed at once; its answer the fresh info, after the new channel's
+	// check.
+	app.post("/api/update/channel", async (request, reply) => {
+		reply.header("cache-control", "no-store");
+		const body = request.body as Partial<ChannelRequest> | undefined;
+		if (body?.channel !== "rc" && body?.channel !== "latest") {
+			throw new BadRequestError('Expected { channel: "rc" | "latest" }');
+		}
+		if (!options.updater) throw new UpdateRefusedError("Update checks are off");
+		return options.updater.switchChannel(body.channel);
 	});
 	// What's new up to the version on offer (the toast's and Global
 	// settings' modal): loaded when the update was found, kept per version.
@@ -943,13 +978,20 @@ export async function buildApp(
 						return reply.status(413).send({ error: "Too large to show" });
 					}
 					let type = imageTypeOf(blob.path);
-					let bytes: Buffer | null = null;
+					// Opened only when its first bytes are needed (the sniff here, the
+					// send below): the bytes stream from git, never held whole
+					// (CAR-189). A read that fails before its first byte rejects here,
+					// so it answers with a status; one that fails after destroys the
+					// response (Session.blobStream).
+					let opened: Awaited<ReturnType<typeof session.blobStream>> | null =
+						null;
 					// Only on an explicit pick of Image, and raster types only.
 					if (type === null && sniff === "1") {
-						bytes = await session.blobBytes(blob.oid);
-						type = sniffRaster(bytes.subarray(0, 16));
+						opened = await session.blobStream(blob.oid, blob.size, 16);
+						type = sniffRaster(opened.head.subarray(0, 16));
 					}
 					if (type === null) {
+						opened?.stream.destroy();
 						return reply.status(415).send({ error: "Not an image" });
 					}
 					const etag = `"${blob.oid}"`;
@@ -963,16 +1005,22 @@ export async function buildApp(
 							: {}),
 					};
 					if (etagMatches(request.headers["if-none-match"], etag)) {
+						opened?.stream.destroy();
 						return reply.status(304).headers(found).send();
 					}
 					// HEAD (the web's stale probe on an <img> error) reads no bytes.
-					if (request.method === "HEAD" && bytes === null) {
+					if (request.method === "HEAD") {
+						opened?.stream.destroy();
 						return reply
 							.headers({ ...found, "content-length": blob.size })
 							.send();
 					}
-					bytes ??= await session.blobBytes(blob.oid);
-					return reply.headers(found).send(bytes);
+					opened ??= await session.blobStream(blob.oid, blob.size);
+					// Headers commit with the first byte in hand; the length is the
+					// stat's, so a cut-off body is visible to the client.
+					return reply
+						.headers({ ...found, "content-length": blob.size })
+						.send(opened.stream);
 				},
 			});
 			review.get<{
@@ -1527,6 +1575,31 @@ export async function buildApp(
 		}
 		return checkAgent(agent, agentsDir());
 	});
+
+	// The one-tap questions (CAR-204): this machine's, every repo's.
+	app.get("/api/questions", () => readQuestions());
+	app.put<{ Params: { list: string } }>(
+		"/api/questions/:list",
+		async (request) => {
+			const list = questionListParam(request.params.list);
+			if (!list) throw new BadRequestError("No such list of questions");
+			const saved = await saveQuestions(list, request.body);
+			if ("error" in saved) throw new BadRequestError(saved.error);
+			return saved;
+		},
+	);
+	app.delete<{ Params: { list: string } }>(
+		"/api/questions/:list",
+		(request) => {
+			const list = questionListParam(request.params.list);
+			if (!list) throw new BadRequestError("No such list of questions");
+			return resetQuestions(list);
+		},
+	);
+	// The latest skill list from any agent: the Settings picker's.
+	app.get("/api/skills/latest", async () => ({
+		latest: await readLatestSkills(),
+	}));
 
 	// A typed, pasted or clicked address: the PR's review, opened if need
 	// be. With the web UI the page answers at once and opens the review

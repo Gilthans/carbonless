@@ -19,6 +19,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
+import { defaultQuestions } from "../../../test/quickQuestions";
 import type { ReleaseNote } from "../../shared/releaseNotes";
 import type { UpdateInfo } from "../../shared/update";
 import type { OwnNotes } from "../../shared/whatsNew";
@@ -41,6 +42,7 @@ const INFO: UpdateInfo = {
 	commit: SHA,
 	boot: "boot-1",
 	channel: "rc",
+	channelOlder: null,
 	install: "pnpm",
 	byHand: false,
 	byHandReason: null,
@@ -73,6 +75,8 @@ function serve(opts: {
 	own?: () => OwnNotes | Promise<Response>;
 	/** GET /api/update/notes (default: 404). */
 	notes?: () => Response;
+	/** POST /api/update/channel, with the body sent (default: 409). */
+	channel?: (body: unknown) => Response | Promise<Response>;
 }) {
 	const calls: string[] = [];
 	vi.stubGlobal(
@@ -80,6 +84,10 @@ function serve(opts: {
 		vi.fn(async (url: string, init?: RequestInit) => {
 			const method = init?.method ?? "GET";
 			calls.push(`${method} ${url}`);
+			if (url === "/api/update/channel" && method === "POST") {
+				const body = JSON.parse(String(init?.body ?? "null"));
+				return opts.channel?.(body) ?? json(409, { error: "no" });
+			}
 			if (url === "/api/update/check" && method === "POST") {
 				return opts.check?.() ?? json(409, { error: "no" });
 			}
@@ -105,13 +113,14 @@ function serve(opts: {
 			}
 			if (url === "/api/update/notes") return opts.notes?.() ?? json(404, {});
 			if (url === "/api/version") throw new TypeError("Failed to fetch");
+			if (url === "/api/questions") return json(200, defaultQuestions());
 			return json(404, {});
 		}),
 	);
 	return calls;
 }
 
-function show() {
+function show(entries = ["/settings"]) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -131,8 +140,16 @@ function show() {
 				path: "/settings",
 				component: GlobalSettingsPage,
 			}),
+			createRoute({
+				getParentRoute: () => root,
+				path: "/r/$id/files",
+				component: () => <p data-testid="review-page">review</p>,
+			}),
 		]),
-		history: createMemoryHistory({ initialEntries: ["/settings"] }),
+		history: createMemoryHistory({
+			initialEntries: entries,
+			initialIndex: entries.length - 1,
+		}),
 	});
 	render(
 		<QueryClientProvider client={client}>
@@ -160,6 +177,31 @@ afterEach(() => {
 });
 
 describe("GlobalSettingsPage", () => {
+	it("a back arrow only when there is a page to go back to (CAR-204)", async () => {
+		serve({ get: () => INFO });
+		show();
+		await screen.findByTestId("version-current");
+		expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+		cleanup();
+		serve({ get: () => INFO });
+		show(["/r/R1/files", "/settings"]);
+		await screen.findByTestId("version-current");
+		await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+		expect(await screen.findByTestId("review-page")).toBeInTheDocument();
+	});
+
+	it("shows the one-tap questions below Version (CAR-204)", async () => {
+		serve({ get: () => INFO });
+		show();
+		expect(await screen.findByTestId("one-tap-span")).toBeInTheDocument();
+		const order = [...document.querySelectorAll("section[data-testid]")].map(
+			(e) => e.getAttribute("data-testid"),
+		);
+		expect(order.indexOf("settings-version")).toBeLessThan(
+			order.indexOf("settings-one-tap"),
+		);
+	});
+
 	it("loading: a spinner, never a version or 'never checked'", async () => {
 		const held = heldJson();
 		serve({ get: () => held.response });
@@ -191,7 +233,18 @@ describe("GlobalSettingsPage", () => {
 		expect(s.textContent).not.toContain("282f365");
 		expect(within(s).queryByRole("link", { name: /282f365/ })).toBeNull();
 		expect(screen.getByTestId("version-install")).toHaveTextContent(
-			"channel rc· pnpm global",
+			"latestrc· pnpm global",
+		);
+		const channels = within(
+			screen.getByRole("group", { name: "Update channel" }),
+		);
+		expect(channels.getByRole("button", { name: "rc" })).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		expect(channels.getByRole("button", { name: "latest" })).toHaveAttribute(
+			"aria-pressed",
+			"false",
 		);
 		expect(screen.getByTestId("version-checked")).toHaveTextContent(
 			"checked 3 minutes ago",
@@ -391,8 +444,161 @@ describe("GlobalSettingsPage", () => {
 				screen.queryByRole("button", { name: "Check for updates" }),
 			).toBeNull();
 			expect(result()).toBeNull();
+			// The channel shows, but doesn't switch: the row says why.
+			const channels = within(
+				screen.getByRole("group", { name: "Update channel" }),
+			);
+			expect(channels.getByRole("button", { name: "rc" })).toBeDisabled();
+			expect(channels.getByRole("button", { name: "latest" })).toBeDisabled();
 		},
 	);
+
+	describe("channel switch (CAR-376)", () => {
+		const group = () =>
+			within(screen.getByRole("group", { name: "Update channel" }));
+
+		it("rc → latest: saved with a spinner in place (no stale result meanwhile), then the new channel's answer: no downgrade, latest is older", async () => {
+			const held = heldJson();
+			const sent: unknown[] = [];
+			const calls = serve({
+				get: () => ({ ...INFO, ...OFFER }),
+				channel: (body) => {
+					sent.push(body);
+					return held.response;
+				},
+			});
+			show();
+			const r = await screen.findByTestId("update-result");
+			await waitFor(() => expect(r).toHaveAttribute("data-state", "available"));
+			await userEvent.click(group().getByRole("button", { name: "latest" }));
+			expect(sent).toEqual([{ channel: "latest" }]);
+			await expectLoadingThen({
+				loading: () =>
+					screen.queryByRole("status", { name: "Switching to latest" }),
+				empty: [
+					() =>
+						within(screen.getByTestId("settings-version")).queryByText(
+							"v0.3.0-rc.7",
+						),
+					() => screen.queryByText("Up to date"),
+				],
+				release: () =>
+					held.release({
+						...INFO,
+						channel: "latest",
+						channelOlder: "0.2.0",
+						lastChecked: new Date().toISOString(),
+					}),
+				result: () => screen.queryByTestId("channel-older"),
+			});
+			expect(
+				screen.getByRole("group", { name: "Update channel" }),
+			).not.toHaveAttribute("aria-busy");
+			expect(screen.getByTestId("channel-older")).toHaveTextContent(
+				"· latest v0.2.0 is older",
+			);
+			expect(screen.getByTestId("update-result")).toHaveAttribute(
+				"data-state",
+				"current",
+			);
+			expect(group().getByRole("button", { name: "latest" })).toHaveAttribute(
+				"aria-pressed",
+				"true",
+			);
+			// The toast follows: nothing on offer now.
+			await waitFor(() =>
+				expect(screen.queryByTestId("update-toast")).toBeNull(),
+			);
+			expect(
+				calls.filter((c) => c === "POST /api/update/channel"),
+			).toHaveLength(1);
+		});
+
+		it("while switching: the switch and Check are off and the section is busy", async () => {
+			const held = heldJson();
+			serve({ get: () => INFO, channel: () => held.response });
+			show();
+			await section();
+			await userEvent.click(group().getByRole("button", { name: "latest" }));
+			await waitFor(() =>
+				expect(
+					screen.getByRole("status", { name: "Switching to latest" }),
+				).toBeInTheDocument(),
+			);
+			// The spinner over the choice; its text kept in place, hidden.
+			expect(group().getByRole("button", { name: "latest" })).toHaveAttribute(
+				"aria-pressed",
+				"true",
+			);
+			expect(group().getByRole("button", { name: "rc" })).toBeDisabled();
+			expect(checkButton()).toBeDisabled();
+			expect(screen.getByTestId("settings-version")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			);
+			expect(result()).toHaveTextContent("Checking");
+			held.release({ ...INFO, channel: "latest" });
+			await waitFor(() =>
+				expect(group().getByRole("button", { name: "rc" })).toBeEnabled(),
+			);
+		});
+
+		it("the current channel's button does nothing", async () => {
+			const calls = serve({ get: () => INFO });
+			show();
+			await section();
+			await userEvent.click(group().getByRole("button", { name: "rc" }));
+			expect(calls).not.toContain("POST /api/update/channel");
+		});
+
+		it("a failed save: says why, distinct from a result, the channel unchanged", async () => {
+			serve({
+				get: () => INFO,
+				channel: () => json(500, { error: "config.json not saved: EACCES" }),
+			});
+			show();
+			await section();
+			await userEvent.click(group().getByRole("button", { name: "latest" }));
+			expect(await screen.findByTestId("channel-failed")).toHaveTextContent(
+				"Not switched: config.json not saved: EACCES",
+			);
+			expect(screen.getByRole("alert")).toBe(
+				screen.getByTestId("channel-failed"),
+			);
+			expect(group().getByRole("button", { name: "rc" })).toHaveAttribute(
+				"aria-pressed",
+				"true",
+			);
+			expect(group().getByRole("button", { name: "rc" })).toBeEnabled();
+		});
+
+		it("a failed switch's alert goes once fresher info arrives (a check)", async () => {
+			serve({
+				get: () => INFO,
+				channel: () => json(409, { error: "config.json is not valid JSON" }),
+				check: () =>
+					json(200, { ...INFO, lastChecked: new Date().toISOString() }),
+			});
+			show();
+			await section();
+			await userEvent.click(group().getByRole("button", { name: "latest" }));
+			expect(await screen.findByTestId("channel-failed")).toHaveTextContent(
+				"Not switched: config.json is not valid JSON",
+			);
+			await userEvent.click(checkButton());
+			await waitFor(() =>
+				expect(screen.queryByTestId("channel-failed")).toBeNull(),
+			);
+			expect(result()).toHaveTextContent("Up to date");
+		});
+
+		it("off while an update is under way", async () => {
+			serve({ get: () => ({ ...INFO, ...OFFER, state: "installing" }) });
+			show();
+			await section();
+			expect(group().getByRole("button", { name: "latest" })).toBeDisabled();
+		});
+	});
 
 	it("a failed check never hides the update on offer: both show", async () => {
 		serve({

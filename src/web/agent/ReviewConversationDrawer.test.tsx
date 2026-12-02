@@ -13,6 +13,7 @@ import { Profiler, useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inRouter } from "../../../test/in-router";
 import { heldJson } from "../../../test/loading";
+import { defaultQuestions, seedQuestions } from "../../../test/quickQuestions";
 import type { AgentStatus, AgentThread } from "../../shared/agent";
 import type { PrOverview, SessionInfo } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
@@ -26,6 +27,7 @@ import {
 	openReviewDrawer,
 	useReviewDrawerOpen,
 } from "./drawerStore";
+import { questionsQuery } from "./questionsApi";
 import { ReviewConversationDrawer } from "./ReviewConversationDrawer";
 import { AgentSetupHost } from "./setup/AgentSetup";
 import {
@@ -148,6 +150,7 @@ function show(
 		writes: "on",
 		pendingReview: null,
 	} as PrOverview);
+	seedQuestions(client);
 	if (opts.session !== null) {
 		client.setQueryData(sessionQuery.queryKey, {
 			viewer: "octo",
@@ -854,6 +857,28 @@ describe("the review conversation's one-tap questions (CAR-203)", () => {
 		);
 		expect(box).toHaveFocus();
 		expect(box.selectionEnd).toBe(box.value.length);
+		expect(posts).toEqual([]);
+	});
+
+	it("the reviewer's re-review list (CAR-204): a skill tapped into typed text goes first; the pen goes to that list", async () => {
+		openReviewDrawer();
+		const { client, user } = show({ threads: [], session: reReview });
+		act(() =>
+			client.setQueryData(questionsQuery.queryKey, {
+				...defaultQuestions(),
+				lists: { ...defaultQuestions().lists, rereview: ["/rereview"] },
+			}),
+		);
+		await waitFor(() => expect(chips()).toEqual(["/rereview"]));
+		expect(
+			within(drawer()).getByRole("link", { name: "Edit one-tap questions" }),
+		).toHaveAttribute("href", "/settings#one-tap-rereview");
+		const box = composer() as HTMLTextAreaElement;
+		await user.type(box, "also check the tests");
+		await user.click(
+			within(drawer()).getByRole("button", { name: "/rereview" }),
+		);
+		expect(box).toHaveValue("/rereview also check the tests");
 		expect(posts).toEqual([]);
 	});
 

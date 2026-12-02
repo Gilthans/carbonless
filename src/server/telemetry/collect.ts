@@ -117,8 +117,11 @@ async function sizeOnDisk(path: string): Promise<number> {
 
 interface CloneState {
 	repo: string;
-	/** Its objects' size on disk, as `git count-objects -v` says (loose, packs, garbage). */
-	bytes: number;
+	/**
+	 * Its objects' size on disk, as `git count-objects -v` says (loose,
+	 * packs, garbage); null when git couldn't say (unknown, not empty).
+	 */
+	bytes: number | null;
 	/** Refs under refs/crb/. */
 	crbRefs: number;
 	/** Reviews with a meta ref (refs/crb/reviews/<id>/meta). */
@@ -146,7 +149,9 @@ async function cloneStates(): Promise<CloneState[]> {
 			const refs = (
 				await runGit(
 					path,
-					["for-each-ref", "--format=%(refname)", "refs/crb/"],
+					// --git-dir: the clone itself, never a repo above it
+					// (a broken clone reads as unknown, not as its parent).
+					["--git-dir=.", "for-each-ref", "--format=%(refname)", "refs/crb/"],
 					{
 						allowFailure: true,
 						timeoutMs: 60_000,
@@ -158,10 +163,14 @@ async function cloneStates(): Promise<CloneState[]> {
 			const reviews = refs.filter((r) =>
 				/^refs\/crb\/reviews\/[^/]+\/meta$/.test(r),
 			).length;
-			const counted = await runGit(path, ["count-objects", "-v"], {
-				allowFailure: true,
-				timeoutMs: 60_000,
-			});
+			const counted = await runGit(
+				path,
+				["--git-dir=.", "count-objects", "-v"],
+				{
+					allowFailure: true,
+					timeoutMs: 60_000,
+				},
+			);
 			const objects: Record<string, number> = {};
 			for (const line of counted.split("\n")) {
 				const m = /^([\w-]+):\s*(\d+)$/.exec(line.trim());
@@ -169,13 +178,15 @@ async function cloneStates(): Promise<CloneState[]> {
 			}
 			// Through git only, never its files (CAR-326): no walk of the
 			// clone, no FETCH_HEAD (so no "last fetch" time either).
-			const kib =
-				(objects.size ?? 0) +
-				(objects["size-pack"] ?? 0) +
-				(objects["size-garbage"] ?? 0);
+			const sizes = ["size", "size-pack", "size-garbage"].map(
+				(k) => objects[k],
+			);
+			const kib = sizes.some((n) => n === undefined)
+				? null
+				: sizes.reduce((a: number, b) => a + (b ?? 0), 0);
 			out.push({
 				repo: `${owner.name}/${repo.name.slice(0, -".git".length)}`,
-				bytes: kib * 1024,
+				bytes: kib === null ? null : kib * 1024,
 				crbRefs: refs.length,
 				reviews,
 				objects,

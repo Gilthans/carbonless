@@ -402,6 +402,11 @@ async function summarize(
 			...(newSize === undefined ? {} : { newSize }),
 			...(lfs(file) ? { lfs: true as const } : {}),
 			...(markdown ? { markdownBlocks: true as const } : {}),
+			...(!markdown &&
+			text !== null &&
+			markdownTooLarge(file, bytesOf(oldOid), bytesOf(newOid))
+				? { markdownSkipped: "size" as const }
+				: {}),
 			...(oldOid === newOid && !file.submodule
 				? { sameBlob: true as const }
 				: {}),
@@ -453,6 +458,27 @@ export function cutsMarkdown(
 		!isLfsPointer(newBytes) &&
 		oldBytes.length <= MARKDOWN_CUT_MAX_BYTES &&
 		newBytes.length <= MARKDOWN_CUT_MAX_BYTES
+	);
+}
+
+/**
+ * A Markdown path that is not cut only because a side is over the cap
+ * (CAR-365): the Rendered view is shown disabled, saying why. A symlink or
+ * an LFS pointer is not a Markdown document, so says nothing.
+ */
+export function markdownTooLarge(
+	file: Pick<ChangedFile, "path" | "oldMode" | "newMode">,
+	oldBytes: Buffer,
+	newBytes: Buffer,
+): boolean {
+	return (
+		isMarkdownPath(file.path) &&
+		file.oldMode !== SYMLINK_MODE &&
+		file.newMode !== SYMLINK_MODE &&
+		!isLfsPointer(oldBytes) &&
+		!isLfsPointer(newBytes) &&
+		(oldBytes.length > MARKDOWN_CUT_MAX_BYTES ||
+			newBytes.length > MARKDOWN_CUT_MAX_BYTES)
 	);
 }
 

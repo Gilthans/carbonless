@@ -28,6 +28,7 @@ const OFFER: UpdateInfo = {
 	failed: null,
 	commit: "c".repeat(40),
 	channel: "latest",
+	channelOlder: null,
 	install: "npm",
 	byHand: false,
 	byHandReason: null,

@@ -5,8 +5,8 @@ import {
 	subtract,
 } from "../../shared/lineRanges.js";
 import type { Cluster, Snapshot } from "../../shared/types.js";
-import { type CrbEvent, newEvent, type SplitEntry } from "./events.js";
-import { foldProgress, type ProgressState, type StateEntry } from "./fold.js";
+import type { SplitEntry } from "./events.js";
+import type { StateEntry } from "./fold.js";
 
 /** The lines of `a` that are also in `b`. */
 const intersect = (a: LineRanges, b: LineRanges): LineRanges =>
@@ -105,33 +105,4 @@ export function splitCarries(
 		}
 	}
 	return entries;
-}
-
-/**
- * The progress `events` fold to, with the split carries onto `snapshot`'s
- * pieces folded in as if written (never written: for a reader that doesn't
- * write, Home). The same as after ReviewService.carrySplits.
- */
-export function withSplitCarries(
-	events: CrbEvent[],
-	snapshot: Snapshot,
-	actor: string,
-): ProgressState {
-	const progress = foldProgress(events);
-	const states = progress.statesByRevision.get(snapshot.revision);
-	if (!states || states.size === 0) return progress;
-	const entries = splitCarries(snapshot, states);
-	if (entries.length === 0) return progress;
-	let last = 0;
-	for (const e of events) if (e.ts > last) last = e.ts;
-	return foldProgress([
-		...events,
-		newEvent(
-			"split-carried",
-			actor,
-			{ patchset: snapshot.revision, states: entries },
-			"auto",
-			last + 1,
-		),
-	]);
 }

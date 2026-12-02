@@ -4,6 +4,7 @@ import {
 	type CSSProperties,
 	type MouseEvent,
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useId,
@@ -25,6 +26,8 @@ import {
 } from "../../shared/pieces";
 import type {
 	ClusterView,
+	DiffLine,
+	FileHunks,
 	FileView,
 	SinceMark,
 	StateChange,
@@ -74,12 +77,10 @@ import { MarkedText } from "./find/MarkedText";
 import { displayPath } from "./find/pathMarks";
 import { KindChip } from "./KindChip";
 import type { Landing } from "./landing";
+import { PicadoMeter } from "./PicadoMeter";
+import { WhitespaceLeftOut, whitespaceLeftOutLabel } from "./ProgressBar";
 import {
-	Meter,
-	WhitespaceLeftOut,
-	whitespaceLeftOutLabel,
-} from "./ProgressBar";
-import {
+	type RendererFile,
 	rendererChoices,
 	rendererFileIn,
 	rendererPicks,
@@ -120,7 +121,10 @@ import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
 import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
 import { useFocusAmong } from "./threadFocus";
 import {
+	type FilePlacement,
 	fileThreads,
+	type Placeable,
+	type Placements,
 	placeThreads,
 	sinceEarlier,
 	sinceLeft,
@@ -559,10 +563,10 @@ function FileProgress(props: {
 					{formatFileProgress(p, unit, { withUnit: true })}
 				</span>
 			</span>
-			<Meter
+			<PicadoMeter
 				counts={counts}
 				incomplete={p.clustersLeft > 0}
-				className="h-1.5"
+				size="file"
 			/>
 		</div>
 	);
@@ -725,45 +729,23 @@ export function FileDiff(props: {
 	// The open header's height, for the view bar pinned under it
 	// (`--file-head`: VIEW_BAR).
 	const headHeight = useHeight(() => headerEl.current, expanded);
-	// A pick's wait for its view to keep the reader's place (keepPlace.ts).
-	const placeWait = useRef<(() => void) | null>(null);
-	useEffect(() => () => placeWait.current?.(), []);
 	const toggleButton = useRef<HTMLButtonElement>(null);
 	const otherOpenNow = useRef(props.otherOpen ?? false);
 	otherOpenNow.current = props.otherOpen ?? false;
-	// How the body shows the file (renderers/): the reviewer's pick for
-	// its path, else the renderer that claims it. Only the view: never a
-	// review state.
-	// In the since view, Rendered goes by the since answer's flag.
-	const viewed = rendererFileIn(
-		file,
-		props.since === undefined ? undefined : props.sinceInfo,
-	);
-	const resolved = resolveRenderer(viewed, rendererPicks.use(file.path));
-	// A line target (a find's step, a thread link) shows the file as Text
-	// for the view: Image has no lines. The Rendered view takes a find's
-	// step on its block itself, and asks for Text (`onShowText`) only for a
-	// hit its rendered text doesn't show (a link's URL); a thread link
-	// still lands on its exact line in Text, as does a document Rendered
-	// can't show whole.
-	const asText = useLineTargetText(
-		(resolved === "image" || resolved === "markdown") &&
-			rendererChoices(viewed).includes("text"),
-		resolved === "markdown" ? undefined : props.find,
-		props.landing,
-	);
-	const renderer = asText.on ? "text" : resolved;
-	// The Rendered view's find steps: the one this file was mounted with
-	// (a new snapshot's remount) and the one it sent to Text are spent, so
-	// Rendered picked again after that switch never bounces back; a fresh
-	// step (into a file it opens, too) is not.
-	const findStep = props.find?.current ? props.find.stepSeq : 0;
-	// Rendered fell back to Text by itself (it can't show this document
-	// whole): its button says so until another pick.
-	const [renderFailed, setRenderFailed] = useState(false);
+	// How the body shows the file, and its view switch (useFileView):
+	// in the since view, Rendered goes by the since answer's flag.
+	const view = useFileView({
+		file: rendererFileIn(
+			file,
+			props.since === undefined ? undefined : props.sinceInfo,
+		),
+		section: sectionEl,
+		find: props.find,
+		landing: props.landing,
+	});
+	const { viewed, renderer, asText, viewSwitch } = view;
 	// The image view's state, for its box (ViewBox).
 	const [imageState, setImageState] = useState<ImageState>();
-	const [spentFindStep, setSpentFindStep] = useState(findStep);
 	// The image renderer reads no lines: its review rows and threads are
 	// DiffBody's, with the lines hidden. The Markdown one shows the lines'
 	// clusters on its blocks, and leaves the file's rows and threads to
@@ -782,37 +764,6 @@ export function FileDiff(props: {
 					: undefined;
 	// The image view's layout follows Settings' "Side by side", as code does.
 	const sideBySideOn = sideBySide.use();
-	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
-	// row of its own over Text and Binary, for a file with more than one
-	// renderer. A pick only changes the view: never a review state.
-	const mode = imageMode.use();
-	const pickView = (option: ViewOption) => {
-		// Mid-file, what the reader is on stays where it is (CAR-317).
-		placeWait.current?.();
-		placeWait.current = null;
-		const section = sectionEl.current;
-		const follow = section ? keepPlace(section) : null;
-		if (follow) placeWait.current = follow(option.renderer);
-		asText.clear();
-		setRenderFailed(false);
-		// Kept per path only when it differs from what the file shows
-		// without a line target's Text: Image again after one writes nothing.
-		if (option.renderer !== resolved)
-			rendererPicks.set(file.path, option.renderer);
-		if (option.mode) imageMode.set(option.mode);
-	};
-	const viewSwitch = (modes: boolean) => (
-		<ViewSwitch
-			options={viewOptions(viewed, modes)}
-			pressed={pressedView(renderer, mode, modes)}
-			onPick={pickView}
-			warn={
-				renderFailed && renderer === "text"
-					? { markdown: "Couldn't render this file" }
-					: undefined
-			}
-		/>
-	);
 	// Whether Image compares two versions on one stage (Slider and Fade
 	// apply): decided once from the file's facts, so the switch keeps its
 	// shape in every view and state (principle 8: nothing moves).
@@ -1076,27 +1027,18 @@ export function FileDiff(props: {
 		file.submodule ||
 		(linesHidden && (!markdown || documentFailed));
 	const filePlacement = props.threads
-		? placeThreads({
+		? placeOnView({
 				threads: props.threads.threads,
 				path: file.path,
 				snapshotHead: props.threads.snapshotHead,
-				hunks: placedHunks,
-				loadedContext: placedContext,
-				noLines: placedNoLines,
 				placements: props.threads.placements,
-				// The since view: as its DiffBody places them (LEFT through
-				// the full diff), so the header holds what no row can.
-				...(props.since === undefined
-					? {}
-					: {
-							sinceLeft: sinceLeft(file.clusters, placedHunks?.hunks),
-							...(earlierHead === undefined
-								? {}
-								: {
-										sinceEarlier: sinceEarlier(earlierHead, placedHunks?.hunks),
-										earlierPending: props.threads.earlierPending,
-									}),
-						}),
+				hunks: placedHunks,
+				context: placedContext,
+				noLines: placedNoLines,
+				since: props.since,
+				clusters: file.clusters,
+				earlierHead,
+				earlierPending: props.threads.earlierPending,
 			})
 		: null;
 	const header = filePlacement?.header ?? [];
@@ -1216,28 +1158,21 @@ export function FileDiff(props: {
 		? agentMineP.filter((p) => p.commit !== snapshotHead).map((p) => p.thread)
 		: [];
 	const agentPlaced = snapshotHead
-		? placeThreads({
+		? placeOnView({
 				threads: agentPlaceables,
 				path: file.path,
 				snapshotHead,
+				placements: agentPlacements,
 				// As the review threads: a Rendered file's on its document.
 				hunks: placedHunks,
-				loadedContext: placedContext,
+				context: placedContext,
 				noLines: placedNoLines,
-				placements: agentPlacements,
-				...(props.since === undefined
-					? {}
-					: {
-							sinceLeft: sinceLeft(file.clusters, placedHunks?.hunks),
-							...(earlierHead === undefined
-								? {}
-								: {
-										sinceEarlier: sinceEarlier(earlierHead, placedHunks?.hunks),
-										// As DiffBody: on the removed row of a line only
-										// that patch set had, never in the header too.
-										earlierPending: agentEarlier,
-									}),
-						}),
+				since: props.since,
+				clusters: file.clusters,
+				earlierHead,
+				// As DiffBody: on the removed row of a line only that patch
+				// set had, never in the header too.
+				earlierPending: agentEarlier,
 			})
 		: null;
 	const agentHeader = agentPlaced?.header ?? [];
@@ -1699,17 +1634,8 @@ export function FileDiff(props: {
 						landing={props.landing}
 						view={viewSwitch(false)}
 						head={body(true)}
-						onShowText={() => {
-							// Rendered can't show it whole: Text, and Rendered says why.
-							setRenderFailed(true);
-							asText.show();
-						}}
+						{...view.markdown}
 						agentPlacement={agentPlaced}
-						findSpent={findStep === spentFindStep}
-						onFindText={() => {
-							setSpentFindStep(findStep);
-							asText.show();
-						}}
 						from={props.since}
 						kinds={props.sinceInfo?.kinds}
 						sinceAnswer={sinceAnswer}
@@ -1733,20 +1659,170 @@ export function FileDiff(props: {
 						below={body(true)}
 					/>
 				) : (
-					// The same box and slot as Image's: a switch keeps the rows.
-					<ViewBox
-						top={
-							switchRow && (
-								<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
-									{viewSwitch(imageModes)}
-								</div>
-							)
-						}
-						below={body()}
-					/>
+					linesView(switchRow && viewSwitch(imageModes), body())
 				))}
 		</section>
 	);
+}
+
+/**
+ * A file's threads placed on the rows its view shows (`hunks`, and for a
+ * Rendered document its unchanged lines, `context`), FileDiff's and
+ * GoneFile's alike: in the since view, LEFT through the full diff's
+ * clusters (`sinceLeft`) and the compared patch set's own lines on their
+ * removed rows (`sinceEarlier`, CAR-233), so the header holds what no row
+ * can.
+ */
+function placeOnView<T extends Placeable>(args: {
+	threads: T[];
+	path: string;
+	snapshotHead: string;
+	placements?: Placements | null;
+	hunks: FileHunks | null;
+	context: DiffLine[];
+	noLines: boolean;
+	since: number | undefined;
+	clusters: FileView["clusters"];
+	earlierHead: string | undefined;
+	earlierPending?: readonly T[];
+}): FilePlacement<T> {
+	return placeThreads({
+		threads: args.threads,
+		path: args.path,
+		snapshotHead: args.snapshotHead,
+		hunks: args.hunks,
+		loadedContext: args.context,
+		noLines: args.noLines,
+		placements: args.placements,
+		...(args.since === undefined
+			? {}
+			: {
+					sinceLeft: sinceLeft(args.clusters, args.hunks?.hunks),
+					...(args.earlierHead === undefined
+						? {}
+						: {
+								sinceEarlier: sinceEarlier(args.earlierHead, args.hunks?.hunks),
+								earlierPending: args.earlierPending,
+							}),
+				}),
+	});
+}
+
+/**
+ * Text or Binary, with the view switch in a row of its own over it when
+ * the file has another view: the same box and slot as Image's, so a switch
+ * keeps the rows (FileDiff, GoneFile). Called, not mounted as a component
+ * of its own: the tree stays Image's `ViewBox`, so its rows (and a thread
+ * open in them) live through the switch (CAR-345).
+ */
+function linesView(view: ReactNode, body: ReactNode) {
+	return (
+		<ViewBox
+			top={
+				view && (
+					<div data-testid="view-bar" data-view-bar className={VIEW_BAR}>
+						{view}
+					</div>
+				)
+			}
+			below={body}
+		/>
+	);
+}
+
+/**
+ * How a file's body shows it (renderers/), shared by FileDiff and
+ * GoneFile: the reviewer's pick for its path, else the renderer that
+ * claims `file` (as the view reads it: `rendererFileIn`); Text for the view
+ * while a line target needs it (useLineTargetText) or Rendered can't show
+ * the document whole. Its switch (`viewSwitch`) keeps the reader's place
+ * across a pick (keepPlace.ts, CAR-317). Only the view: never a review state.
+ */
+function useFileView(props: {
+	file: RendererFile;
+	/** The file's section: what a pick keeps in place. */
+	section: RefObject<HTMLElement | null>;
+	find?: DiffFind;
+	landing?: Landing;
+}) {
+	const { file } = props;
+	// A pick's wait for its view to keep the reader's place (keepPlace.ts).
+	const placeWait = useRef<(() => void) | null>(null);
+	useEffect(() => () => placeWait.current?.(), []);
+	const resolved = resolveRenderer(file, rendererPicks.use(file.path));
+	// A line target (a find's step, a thread link) shows the file as Text
+	// for the view: Image has no lines. The Rendered view takes a find's
+	// step on its block itself, and asks for Text (`onShowText`) only for a
+	// hit its rendered text doesn't show (a link's URL); a thread link
+	// still lands on its exact line in Text, as does a document Rendered
+	// can't show whole.
+	const asText = useLineTargetText(
+		(resolved === "image" || resolved === "markdown") &&
+			rendererChoices(file).includes("text"),
+		resolved === "markdown" ? undefined : props.find,
+		props.landing,
+	);
+	const renderer = asText.on ? "text" : resolved;
+	// The Rendered view's find steps: the one this file was mounted with
+	// (a new snapshot's remount) and the one it sent to Text are spent, so
+	// Rendered picked again after that switch never bounces back; a fresh
+	// step (into a file it opens, too) is not.
+	const findStep = props.find?.current ? props.find.stepSeq : 0;
+	const [spentFindStep, setSpentFindStep] = useState(findStep);
+	// Rendered fell back to Text by itself (it can't show this document
+	// whole): its button says so until another pick.
+	const [renderFailed, setRenderFailed] = useState(false);
+	const mode = imageMode.use();
+	const pickView = (option: ViewOption) => {
+		// Mid-file, what the reader is on stays where it is (CAR-317).
+		placeWait.current?.();
+		placeWait.current = null;
+		const section = props.section.current;
+		const follow = section ? keepPlace(section) : null;
+		if (follow) placeWait.current = follow(option.renderer);
+		asText.clear();
+		setRenderFailed(false);
+		// Kept per path only when it differs from what the file shows
+		// without a line target's Text: Image again after one writes nothing.
+		if (option.renderer !== resolved)
+			rendererPicks.set(file.path, option.renderer);
+		if (option.mode) imageMode.set(option.mode);
+	};
+	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
+	// row of its own over Text and Binary, for a file with more than one
+	// renderer. A pick only changes the view: never a review state.
+	const viewSwitch = (modes: boolean) => (
+		<ViewSwitch
+			options={viewOptions(file, modes)}
+			pressed={pressedView(renderer, mode, modes)}
+			onPick={pickView}
+			warn={
+				renderFailed && renderer === "text"
+					? { markdown: "Couldn't render this file" }
+					: undefined
+			}
+		/>
+	);
+	return {
+		viewed: file,
+		resolved,
+		renderer,
+		asText,
+		viewSwitch,
+		/** MarkdownView's ways back to Text, and its find step's state. */
+		markdown: {
+			onShowText: () => {
+				// Rendered can't show it whole: Text, and Rendered says why.
+				setRenderFailed(true);
+				asText.show();
+			},
+			findSpent: findStep === spentFindStep,
+			onFindText: () => {
+				setSpentFindStep(findStep);
+				asText.show();
+			},
+		},
+	};
 }
 
 /**
@@ -1911,7 +1987,9 @@ function useMarksWait(
  * A file of the since view that the viewed snapshot no longer changes:
  * everything the reviewer saw of it on the compared patch set was undone,
  * so its clusters are gone. Its header names it; its body is the interdiff,
- * each piece marked on its own (since marks: pieces.ts).
+ * each piece marked on its own (since marks: pieces.ts). A Markdown file
+ * the since answer cut at its blocks (`info.markdownBlocks`) is offered
+ * Rendered and Text, as on any file of the since view (CAR-269).
  */
 export function GoneFile(props: {
 	index: number;
@@ -1944,6 +2022,8 @@ export function GoneFile(props: {
 	onFinished?: () => void;
 	/** Opened by a move-on: marks are ignored before then (FileDiff's). */
 	ignoreMarksUntil?: number;
+	/** The review's files: a relative image in a Rendered .md loads from one. */
+	files?: readonly ImageFile[];
 	/**
 	 * The PR's review threads, placed on its rows as on any file's (CAR-256):
 	 * those made on the compared patch set's head on a line only it had,
@@ -1960,18 +2040,116 @@ export function GoneFile(props: {
 		props.onExpandedChange?.(next);
 	};
 	const toggleButton = useRef<HTMLButtonElement>(null);
+	const file = goneFileView(props);
+	const sectionEl = useRef<HTMLElement>(null);
+	// The open header sticks, as any file's does, and the view bar pins
+	// under it (`--file-head`: VIEW_BAR); a switch keeps the place read
+	// under both (keepPlace, stickyBottom).
+	const headerEl = useRef<HTMLElement>(null);
+	const headHeight = useHeight(() => headerEl.current, expanded);
+	// How the body shows it, as FileDiff does (useFileView): Rendered by
+	// the since answer's flag. Only lines otherwise: it has no image body
+	// (`linesOnly`), so an image path shows its text as before (CAR-269).
+	const view = useFileView({
+		file: {
+			...rendererFileIn(file, props.info ?? {}),
+			linesOnly: true,
+		},
+		section: sectionEl,
+		find: props.find,
+	});
+	const { renderer, viewSwitch } = view;
+	const markdown = renderer === "markdown";
+	const sideBySideOn = sideBySide.use();
 	// The same read DiffBody makes (one query): its lines arriving restart
 	// a move-on's wait for marks.
 	const hunks = useQuery({
 		...hunksQuery(props.revision, props.index, props.since),
 		enabled: expanded,
 	});
+	// The Rendered view reads the file's unchanged lines too (its document).
+	const documentLength = hunks.data?.newLineCount ?? 0;
+	const documentLines = useQuery({
+		...documentContextQuery(
+			props.revision,
+			props.index,
+			documentLength,
+			props.since,
+		),
+		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
+	});
 	const ignoreMarksUntil = useMarksWait(
 		props.ignoreMarksUntil,
-		expanded && !hunks.isPending,
+		expanded &&
+			!hunks.isPending &&
+			!(markdown && documentLength > 0 && documentLines.isPending),
 	);
+	// Rendered places the file's threads itself, as FileDiff does: each
+	// under the block holding its line (the hunks and the document), a line
+	// only the compared patch set had on its removed block (CAR-256). Until
+	// the document is in, none (the view shows its skeleton). What no block
+	// takes (a document that can't be read) isn't listed here: a gone
+	// file's threads are the tracer's `outside`, which "Not in this
+	// comparison" lists after the files, as for Text.
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const snapshotHead =
+		props.threads?.snapshotHead ?? session?.snapshotHead ?? "";
+	const earlierHead = session?.patchsets.find(
+		(p) => p.number === props.since,
+	)?.head;
+	const agentAll = useQuery({ ...agentThreadsQuery, enabled: false }).data
+		?.threads;
+	const agentPlacing = useAgentPlacing();
+	const agentPlaceables = useMemo(
+		() => shownAgentPlaceables(agentAll ?? [], snapshotHead, agentPlacing),
+		[agentAll, snapshotHead, agentPlacing],
+	);
+	const agentEarlier = useMemo(
+		() =>
+			earlierAgentPending(
+				agentAll ?? [],
+				snapshotHead,
+				agentPlacing,
+				earlierHead,
+				true,
+			),
+		[agentAll, snapshotHead, agentPlacing, earlierHead],
+	);
+	const documentIn =
+		markdown && hunks.data && (documentLength === 0 || documentLines.data)
+			? hunks.data
+			: null;
+	const onDocument = {
+		path: props.path,
+		hunks: documentIn,
+		context: documentIn ? (documentLines.data ?? []) : [],
+		noLines: hunks.isError || documentLines.isError,
+		since: props.since,
+		clusters: file.clusters,
+		earlierHead,
+	};
+	const placement =
+		markdown && props.threads
+			? placeOnView({
+					...onDocument,
+					threads: props.threads.threads,
+					snapshotHead: props.threads.snapshotHead,
+					placements: props.threads.placements,
+					earlierPending: props.threads.earlierPending,
+				})
+			: null;
+	// The agent's as Text places them in a gone file (DiffBody): by their
+	// own anchors, without the tracer's placements, so the two views agree.
+	const agentPlacement =
+		markdown && snapshotHead
+			? placeOnView({
+					...onDocument,
+					threads: agentPlaceables,
+					snapshotHead,
+					earlierPending: agentEarlier,
+				})
+			: null;
 	const { save } = useSetStates();
-	const file = goneFileView(props);
 	// The header's whole-file actions, as on any file (CAR-155): every
 	// piece is the file's, marked on its since mark alone.
 	const pieces = props.pieces ?? [];
@@ -2008,13 +2186,38 @@ export function GoneFile(props: {
 				cross,
 			),
 		);
+	// The interdiff's lines (Text), or with its lines hidden under the
+	// Rendered view, which shows them on its blocks.
+	const body = (linesHidden?: true) => (
+		<DiffBody
+			file={file}
+			revision={props.revision}
+			onToggle={() => {}}
+			onCrossOff={() => {}}
+			from={props.since}
+			kinds={props.info?.kinds}
+			onSinceMark={sinceMark}
+			sinceMarks={props.sinceMarks}
+			readOnly={props.readOnly}
+			find={props.find}
+			threads={props.threads}
+			headSure={props.headSure}
+			gone
+			linesHidden={linesHidden}
+			linesElsewhere={linesHidden}
+		/>
+	);
 	return (
 		<section
+			ref={sectionEl}
 			id={`file-${props.index}`}
+			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			// Its rows take a selection's actions as any file's (codeSpan.ts):
 			// `data-gone-file` says none of them is in GitHub's diff on the head.
 			data-path={props.path}
 			data-gone-file={props.path}
+			// How the body shows it (renderers/), open or closed.
+			data-renderer={renderer}
 			aria-label={props.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
 			data-marks-from={
@@ -2022,7 +2225,14 @@ export function GoneFile(props: {
 			}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
-			<header className="@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5">
+			<header
+				ref={headerEl}
+				className={`@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 ${
+					expanded
+						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
+						: ""
+				}`}
+			>
 				<button
 					ref={toggleButton}
 					type="button"
@@ -2062,23 +2272,37 @@ export function GoneFile(props: {
 					</div>
 				)}
 			</header>
-			{expanded && (
-				<DiffBody
-					file={file}
-					revision={props.revision}
-					onToggle={() => {}}
-					onCrossOff={() => {}}
-					from={props.since}
-					kinds={props.info?.kinds}
-					onSinceMark={sinceMark}
-					sinceMarks={props.sinceMarks}
-					readOnly={props.readOnly}
-					find={props.find}
-					threads={props.threads}
-					headSure={props.headSure}
-					gone
-				/>
-			)}
+			{expanded &&
+				(markdown ? (
+					<MarkdownView
+						file={file}
+						revision={props.revision}
+						sideBySide={sideBySideOn}
+						readOnly={props.readOnly}
+						onToggle={() => {}}
+						onCrossOff={() => {}}
+						find={props.find}
+						view={viewSwitch(false)}
+						// The file's own rows (a file-level piece) above the document.
+						head={body(true)}
+						{...view.markdown}
+						from={props.since}
+						kinds={props.info?.kinds}
+						onSinceMark={sinceMark}
+						sinceMarks={props.sinceMarks}
+						files={props.files}
+						threads={props.threads}
+						placement={placement}
+						agentPlacement={agentPlacement}
+						headSure={props.headSure}
+						gone
+					/>
+				) : (
+					linesView(
+						viewOptions(view.viewed, false).length > 0 && viewSwitch(false),
+						body(),
+					)
+				))}
 		</section>
 	);
 }

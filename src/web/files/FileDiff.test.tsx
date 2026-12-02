@@ -1111,10 +1111,12 @@ describe("FileDiff", () => {
 		const progress = screen.getByRole("progressbar", { name: "File progress" });
 		expect(progress).toHaveTextContent("3 / 3 lines · 1 cluster left");
 		expect(progress).toHaveAttribute("aria-valuenow", "99");
-		const reviewed = progress.querySelector<HTMLElement>(
-			'[data-part="reviewed"]',
+		// Its flags keep one to do: the meter never looks full.
+		const flags = [...progress.querySelectorAll("[data-flag]")].map((f) =>
+			f.getAttribute("data-flag"),
 		);
-		expect(Number.parseFloat(reviewed?.style.width ?? "100")).toBeLessThan(100);
+		expect(flags).toContain("reviewed");
+		expect(flags.at(-1)).toBe("todo");
 	});
 
 	it("shows a status phrase for a pure rename in lines", () => {

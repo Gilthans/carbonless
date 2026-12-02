@@ -72,8 +72,14 @@ const historyFile = () => join(telemetryDir(), "state-history.jsonl");
 const manifestFile = () => join(telemetryDir(), "outbox.json");
 /** What the remote has: the outbox manifest of this device's last push that landed. */
 const pushedFile = () => join(telemetryDir(), "pushed.json");
-/** The push under way: its commit and manifest, until it's known to have landed. */
+/**
+ * Pushes not known to have landed or failed (crb stopped or killed during
+ * them, or a push that timed out): each one's commit and manifest, until
+ * a push lands.
+ */
 const pendingFile = () => join(telemetryDir(), "pending.json");
+/** At most this many unconfirmed pushes are remembered: this run's and the newest earlier ones. */
+const MAX_UNCONFIRMED = 4;
 /** The work tree's index, outside the repo: its lock is crb's to clear. */
 const indexFile = () => join(telemetryDir(), "outbox.index");
 const lockFile = () => join(telemetryDir(), "push.lock");
@@ -344,7 +350,7 @@ async function history(state: unknown, now: Date): Promise<string> {
 		traces?: { bytes?: number } | null;
 		clones?: {
 			repo: string;
-			bytes: number;
+			bytes: number | null;
 			crbRefs: number;
 			reviews: number;
 		}[];
@@ -756,6 +762,24 @@ export type PushResult =
 	| { status: MailboxStatus }
 	| { busy: true; status?: undefined };
 
+/** pending.json's entries: a list, or one object (before CAR-366). */
+function unconfirmedEntries(
+	read: unknown,
+): { commit: string; manifest: Manifest }[] {
+	const list = Array.isArray(read) ? read : read ? [read] : [];
+	return list
+		.filter(
+			(u): u is { commit: string; manifest: Manifest } =>
+				typeof u === "object" &&
+				u !== null &&
+				typeof u.commit === "string" &&
+				/^[0-9a-f]{40,64}$/.test(u.commit) &&
+				typeof u.manifest === "object" &&
+				u.manifest !== null,
+		)
+		.slice(-MAX_UNCONFIRMED);
+}
+
 /**
  * Collects the snapshot and pushes it to the mailbox's device branch.
  * Never throws for git or the remote: the outcome is in status.json (and
@@ -868,6 +892,9 @@ async function push(
 			return null;
 		}
 	};
+	// Earlier pushes not known to have landed (a list; one object before
+	// CAR-366).
+	let unconfirmed = unconfirmedEntries(await readJson<unknown>(pendingFile()));
 	/** The snapshot against what the remote has (`pushed`), committed. */
 	const snapshot = async (pushed: Manifest) => {
 		const filled = await fillOutbox({
@@ -889,13 +916,26 @@ async function push(
 			"-m",
 			`crb telemetry: ${device} at ${now.toISOString()}`,
 		]);
-		// Until the push is known to have landed (a stop or kill between the
-		// remote's yes and recording it leaves this behind: R-N1 below).
-		await writeFileAtomic(
-			pendingFile(),
-			JSON.stringify({ commit, manifest: filled.manifest }),
-		);
+		// Until the push is known to have landed or failed (a stop or kill
+		// between the remote's yes and recording it leaves this behind:
+		// R-N1 below). Added to the earlier unconfirmed ones, never in their
+		// place: one of them may be what the remote has.
+		unconfirmed = [
+			...unconfirmed.filter((u) => u.commit !== commit),
+			{ commit, manifest: filled.manifest },
+		].slice(-MAX_UNCONFIRMED);
+		await writeFileAtomic(pendingFile(), JSON.stringify(unconfirmed));
 		return { filled, commit };
+	};
+	/**
+	 * A push that git ran to the end and that said no didn't land: forgotten,
+	 * so a laptop offline for days keeps the unconfirmed push it was stopped
+	 * in. A push that couldn't finish (timed out, stopped: code -1) may have.
+	 */
+	const settled = async (pushed: string, code: number) => {
+		if (code <= 0) return;
+		unconfirmed = unconfirmed.filter((u) => u.commit !== pushed);
+		await writeFileAtomic(pendingFile(), JSON.stringify(unconfirmed));
 	};
 
 	// What the remote has of this device's: the commit of its last push
@@ -910,11 +950,6 @@ async function push(
 		/^[0-9a-f]{40,64}$/.test(recorded.commit)
 			? recorded.commit
 			: "";
-	// An earlier push not known to have landed, read before this one's
-	// snapshot replaces it.
-	const pending = await readJson<{ commit: string; manifest: Manifest }>(
-		pendingFile(),
-	);
 	// What the remote has of ours; nothing when this device never pushed.
 	let pushedManifest: Manifest = pushedRef ? (recorded?.manifest ?? {}) : {};
 	let { filled, commit } = await snapshot(pushedManifest);
@@ -934,6 +969,7 @@ async function push(
 			interactive,
 		);
 	let result = await pushTo(pushedRef);
+	await settled(commit, result.code);
 	let tookOver = false;
 	if (
 		result.code !== 0 &&
@@ -949,16 +985,17 @@ async function push(
 		if (remote.code === 0) {
 			const tip = remote.stdout.toString("utf8").split(/\s/)[0] ?? "";
 
-			if (tip && pending && tip === pending.commit && tip !== commit) {
+			const own = unconfirmed.find((u) => u.commit === tip);
+			if (tip && own && tip !== commit) {
 				// This device's own push, landed but not recorded (stopped or
 				// killed before recording it): not a takeover. The snapshot,
 				// measured against older records, adds no more than the cap.
 				await writeFileAtomic(
 					pushedFile(),
-					JSON.stringify({ commit: tip, manifest: pending.manifest }),
+					JSON.stringify({ commit: tip, manifest: own.manifest }),
 				);
 				pushedRef = tip;
-				pushedManifest = pending.manifest;
+				pushedManifest = own.manifest;
 				({ filled, commit } = await snapshot(pushedManifest));
 			} else {
 				// A reinstall, the branch deleted, or another crb with the same
@@ -972,6 +1009,7 @@ async function push(
 				tookOver = tip !== "";
 			}
 			result = await pushTo(tip);
+			await settled(commit, result.code);
 			if (result.code !== 0) tookOver = false;
 		}
 	}
@@ -1000,10 +1038,17 @@ async function push(
 		outcome.error = gitError(result.stderr, secrets);
 	}
 	// Loose objects of earlier snapshots: kept are the last pushed one
-	// (the next push's base, named here: no ref holds it) and the index's.
-	const keepBase =
-		pushedRef &&
-		(await git(["cat-file", "-e", `${pushedRef}^{commit}`])).code === 0;
-	await git(["prune", "--expire=now", ...(keepBase ? [pushedRef] : [])]);
+	// (the next push's base, named here: no ref holds it), the unconfirmed
+	// ones (one may be what the remote has: the base once recognised) and
+	// the index's. Only commits still here: prune dies on a missing one.
+	const keep: string[] = [];
+	for (const c of new Set([
+		pushedRef,
+		...(result.code === 0 ? [] : unconfirmed.map((u) => u.commit)),
+	])) {
+		if (c && (await git(["cat-file", "-e", `${c}^{commit}`])).code === 0)
+			keep.push(c);
+	}
+	await git(["prune", "--expire=now", ...keep]);
 	return outcome;
 }
