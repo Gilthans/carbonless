@@ -1139,14 +1139,16 @@ export function FilesPage() {
 		[sinceView.since, sinceView.answer, data],
 	);
 	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
+	const goneViews = useMemo(() => gone.map(goneFileView), [gone]);
 	const findFiles = useMemo(
-		() => (gone.length > 0 ? [...files, ...gone.map(goneFileView)] : files),
-		[files, gone],
+		() => (goneViews.length > 0 ? [...files, ...goneViews] : files),
+		[files, goneViews],
 	);
 	// Used in (CAR-382) searches the comparison this page shows.
 	usePublishUsedInSource({
 		revision: data?.revision,
 		files: data?.files,
+		gone: goneViews,
 		from: sinceView.since ?? undefined,
 		onStale: refetchReview,
 	});

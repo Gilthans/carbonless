@@ -21,7 +21,8 @@ import type { DiffLine, FileHunks, FileView } from "../../../shared/types";
 import { contextQuery, hunksQuery } from "../../api";
 import { contextRanges, rangesKeyOf } from "../../files/contextRanges";
 import {
-	HunksPrefetcher,
+	acquirePrefetcher,
+	type HunksPrefetcher,
 	type PrefetchSnapshot,
 	prefetchOrder,
 } from "../../files/find/hunksPrefetch";
@@ -39,6 +40,8 @@ export interface UsedIn {
 	done: boolean;
 	/** Files that couldn't be searched (their hunks or context failed). */
 	failed: number;
+	/** The review itself couldn't be read: nothing can be searched (never "Searching…" forever). */
+	error: boolean;
 	retry: () => void;
 	/** The comparison is the since view (its patch set). */
 	from?: number;
@@ -69,13 +72,15 @@ const searchable = (f: FileView) => !f.binary && !f.submodule;
  * render that changes none of them (nor the hunks loaded) searches nothing.
  */
 export function useUsedIn(entry: string, on: boolean): UsedIn {
-	const source = useUsedInSource();
+	const state = useUsedInSource();
+	const source = state.status === "ready" ? state : undefined;
 	const index = useGlossaryIndex();
 	const client = useQueryClient();
 	const active = on && source !== undefined;
 	const revision = source?.revision;
 	const from = source?.from;
 	const files = source?.files ?? NO_SOURCE_FILES;
+	const gone = source?.gone;
 	const onStale = useRef(source?.onStale);
 	onStale.current = source?.onStale;
 
@@ -122,20 +127,21 @@ export function useUsedIn(entry: string, on: boolean): UsedIn {
 	const prefetcher = started?.key === key ? started.p : null;
 	useEffect(() => {
 		if (!active || revision === undefined) return;
-		const p = new HunksPrefetcher(
+		// Shared with Find in PR and the other Used ins (acquirePrefetcher):
+		// a file one asked for isn't asked again.
+		const { p, release } = acquirePrefetcher(
 			client,
 			revision,
-			undefined,
+			from,
 			async () => {
 				const read = await onStale.current?.();
 				return read !== undefined && read !== revision;
 			},
-			from,
 		);
 		setStarted({ p, key: `${revision}\0${from}` });
 		p.queue(prefetchOrder(filesRef.current, null));
 		return () => {
-			p.stop();
+			release();
 			setStarted(null);
 		};
 	}, [active, revision, from, client]);
@@ -181,10 +187,21 @@ export function useUsedIn(entry: string, on: boolean): UsedIn {
 			(f) => contextBy.get(f.index) ?? NO_LINES,
 			lineMatcher(index),
 			entry,
-			// The since view's lines are its hunks' only.
-			from === undefined,
+			// The since view's lines are its hunks' only, numbered its way.
+			from !== undefined,
+			gone,
 		);
-	}, [active, index, files, hunks.data, ranges, context.data, entry, from]);
+	}, [
+		active,
+		index,
+		files,
+		hunks.data,
+		ranges,
+		context.data,
+		entry,
+		from,
+		gone,
+	]);
 
 	// Failed: the prefetch's, a file's own failed request, a range's;
 	// never a file whose hunks came since.
@@ -240,6 +257,7 @@ export function useUsedIn(entry: string, on: boolean): UsedIn {
 		files: places,
 		done,
 		failed: done ? failedFiles.size : 0,
+		error: state.status === "error",
 		retry,
 		from,
 	};

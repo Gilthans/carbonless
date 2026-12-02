@@ -255,3 +255,58 @@ export function prefetchOrder(
 		.filter((f) => !f.binary && !f.submodule)
 		.map((f) => f.index);
 }
+
+interface Shared {
+	p: HunksPrefetcher;
+	refs: number;
+}
+/** The prefetchers out, per query client and comparison (acquirePrefetcher). */
+const sharedPrefetchers = new WeakMap<QueryClient, Map<string, Shared>>();
+
+/**
+ * One prefetcher per comparison (`revision`, `from`) for everything that
+ * reads every file's hunks at once (Find in PR, the glossary's Used in,
+ * CAR-382): a file asked by one is never asked again by another while its
+ * request is out. Made on the first acquire (its `onStale` is the one
+ * used); stopped once the last holder releases it and none acquires it in
+ * the same turn (a card handing over to the panel keeps it).
+ */
+export function acquirePrefetcher(
+	client: QueryClient,
+	revision: string,
+	from: number | undefined,
+	onStale: () => Promise<boolean>,
+): { p: HunksPrefetcher; release: () => void } {
+	let byKey = sharedPrefetchers.get(client);
+	if (!byKey) {
+		byKey = new Map();
+		sharedPrefetchers.set(client, byKey);
+	}
+	const key = `${revision}\0${from ?? ""}`;
+	let entry = byKey.get(key);
+	if (!entry) {
+		entry = {
+			p: new HunksPrefetcher(client, revision, undefined, onStale, from),
+			refs: 0,
+		};
+		byKey.set(key, entry);
+	}
+	entry.refs++;
+	const held = entry;
+	const map = byKey;
+	let released = false;
+	return {
+		p: held.p,
+		release: () => {
+			if (released) return;
+			released = true;
+			held.refs--;
+			if (held.refs > 0) return;
+			queueMicrotask(() => {
+				if (held.refs > 0 || map.get(key) !== held) return;
+				map.delete(key);
+				held.p.stop();
+			});
+		},
+	};
+}

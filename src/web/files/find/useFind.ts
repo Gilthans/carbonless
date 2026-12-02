@@ -44,7 +44,8 @@ import {
 } from "./findInPr";
 import { type FindState, findState } from "./findState";
 import {
-	HunksPrefetcher,
+	acquirePrefetcher,
+	type HunksPrefetcher,
 	type PrefetchSnapshot,
 	prefetchOrder,
 } from "./hunksPrefetch";
@@ -395,20 +396,20 @@ export function useFind(opts: {
 			: null;
 	useEffect(() => {
 		if (!open || revision === undefined || !active) return;
-		const p = new HunksPrefetcher(
+		// Shared with Used in (CAR-382): a file one asked for isn't asked again.
+		const { p, release } = acquirePrefetcher(
 			client,
 			revision,
-			undefined,
+			from,
 			async () => {
 				const read = await onStale.current?.();
 				return read !== undefined && read !== revision;
 			},
-			from,
 		);
 		setStarted({ p, revision, from });
 		p.queue(prefetchOrder(filesRef.current, openRef.current));
 		return () => {
-			p.stop();
+			release();
 			setStarted(null);
 		};
 	}, [open, revision, active, client, from]);

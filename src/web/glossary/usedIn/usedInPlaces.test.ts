@@ -13,6 +13,7 @@ import type {
 } from "../../../shared/types";
 import {
 	lineMatcher,
+	placeSearch,
 	placeSnippet,
 	shownPlaces,
 	USED_IN_SHOWN,
@@ -87,7 +88,11 @@ const search = (
 	files: FileView[],
 	hunks: Map<number, FileHunks>,
 	id: string,
-	opts: { context?: Map<number, DiffLine[]>; clusters?: boolean } = {},
+	opts: {
+		context?: Map<number, DiffLine[]>;
+		since?: boolean;
+		gone?: ReadonlySet<number>;
+	} = {},
 ) =>
 	usedInPlaces(
 		files,
@@ -95,7 +100,8 @@ const search = (
 		(f) => opts.context?.get(f.index) ?? [],
 		lineMatcher(INDEX),
 		id,
-		opts.clusters ?? true,
+		opts.since ?? false,
+		opts.gone,
 	);
 
 const rows = (found: UsedInFile[]) =>
@@ -194,7 +200,7 @@ describe("usedInPlaces", () => {
 			"src/f0.ts LEFT:4 old Entity",
 			"src/f0.ts RIGHT:4 new Entity",
 		]);
-		expect(search([f], new Map(), "entity", { clusters: false })).toEqual([]);
+		expect(search([f], new Map(), "entity", { since: true })).toEqual([]);
 	});
 
 	it("the since view: its hunks' lines only, its removed lines on the earlier patch set's numbers", () => {
@@ -214,10 +220,72 @@ describe("usedInPlaces", () => {
 		const since = new Map([
 			[0, hunksOf([del(7, "was an Entity"), add(7, "now an Entity")], 7)],
 		]);
-		expect(rows(search([f], since, "entity", { clusters: false }))).toEqual([
+		expect(rows(search([f], since, "entity", { since: true }))).toEqual([
 			"src/f0.ts LEFT:7 was an Entity",
 			"src/f0.ts RIGHT:7 now an Entity",
 		]);
+	});
+
+	it("the since view's removed rows: shown as the view numbers them, linked by their base line, else as the compared patch set's line, else nowhere", () => {
+		const hunks = new Map([
+			[
+				0,
+				hunksOf(
+					[
+						// In the base (line 42), numbered 52 in the compared patch set.
+						{ kind: "del", oldNo: 52, baseNo: 42, text: "a RoleMap kept" },
+						// Only the compared patch set had it: its RIGHT line 3 there.
+						{
+							kind: "del",
+							oldNo: 3,
+							baseNo: null,
+							psNo: 3,
+							text: "early RoleMap",
+						},
+						// Neither (a rename since): no landing reaches it.
+						{ kind: "del", oldNo: 9, baseNo: null, text: "lost RoleMap" },
+						// An orphan removed row: no old number, its base number past ORPHAN_LEFT.
+						{
+							kind: "del",
+							baseNo: 77,
+							orphan: true,
+							text: "orphan RoleMap",
+						} as DiffLine,
+						add(60, "new RoleMap"),
+					],
+					50,
+				),
+			],
+		]);
+		const places = search([file(0)], hunks, "rolemap", { since: true })[0]
+			?.places;
+		expect(places?.map((p) => ({ shown: p.shown, target: p.target }))).toEqual([
+			{ shown: 52, target: { side: "LEFT", line: 42 } },
+			{ shown: 3, target: { side: "RIGHT", line: 3, earlier: true } },
+			{ shown: 9, target: null },
+			{ shown: 77, target: { side: "LEFT", line: 77 } },
+			{ shown: 60, target: { side: "RIGHT", line: 60 } },
+		]);
+		// The full diff's LEFT is the base already: as numbered.
+		const full = search(
+			[file(0)],
+			new Map([[0, hunksOf([del(52, "a RoleMap kept")], 52)]]),
+			"rolemap",
+		)[0]?.places[0];
+		expect(full).toMatchObject({
+			shown: 52,
+			target: { side: "LEFT", line: 52 },
+		});
+	});
+
+	it("the since view's gone files are searched and marked gone", () => {
+		const hunks = new Map([[5, hunksOf([del(2, "old Entity")], 2)]]);
+		const found = search([file(5)], hunks, "entity", {
+			since: true,
+			gone: new Set([5]),
+		});
+		expect(found[0]).toMatchObject({ index: 5, gone: true });
+		expect(found[0]?.places).toHaveLength(1);
 	});
 
 	it("groups by file in the order given (the tree's), leaving out files without a place, binaries and submodules", () => {
@@ -241,6 +309,39 @@ describe("usedInPlaces", () => {
 	});
 });
 
+describe("placeSearch", () => {
+	const f = { path: "a/b&line=9#x.ts" };
+	it("links a place by its target, in the comparison on screen (no ps, head or from)", () => {
+		expect(
+			placeSearch(f, { target: { side: "LEFT", line: 42 } }, undefined),
+		).toEqual({ path: f.path, line: 42, side: "LEFT" });
+	});
+	it("a line only the compared patch set had lands as a moved line on its head; without the head, nowhere", () => {
+		const head = "a".repeat(40);
+		const earlier = {
+			target: { side: "RIGHT" as const, line: 3, earlier: true as const },
+		};
+		expect(placeSearch(f, earlier, head)).toEqual({
+			path: f.path,
+			line: 3,
+			side: "RIGHT",
+			moved: true,
+			commit: head,
+		});
+		expect(placeSearch(f, earlier, undefined)).toBeNull();
+	});
+	it("no target, or a gone file: no link", () => {
+		expect(placeSearch(f, { target: null }, undefined)).toBeNull();
+		expect(
+			placeSearch(
+				{ ...f, gone: true },
+				{ target: { side: "LEFT", line: 1 } },
+				undefined,
+			),
+		).toBeNull();
+	});
+});
+
 describe("shownPlaces", () => {
 	const of = (n: number): UsedInFile => ({
 		index: 0,
@@ -248,6 +349,8 @@ describe("shownPlaces", () => {
 		places: Array.from({ length: n }, (_, i) => ({
 			side: "RIGHT" as const,
 			line: i + 1,
+			shown: i + 1,
+			target: { side: "RIGHT" as const, line: i + 1 },
 			text: "Entity",
 			marks: [{ from: 0, to: 6 }],
 		})),
@@ -268,8 +371,6 @@ describe("placeSnippet", () => {
 	it("drops the indent, the marks moving with the text", () => {
 		expect(
 			placeSnippet({
-				side: "RIGHT",
-				line: 1,
 				text: "\t\tnew Entity()",
 				marks: [{ from: 6, to: 12 }],
 			}),
@@ -279,8 +380,6 @@ describe("placeSnippet", () => {
 	it("starts a little before a match far into a long line, behind …", () => {
 		const text = `${"x".repeat(80)} Entity`;
 		const { text: cut, marks } = placeSnippet({
-			side: "RIGHT",
-			line: 1,
 			text,
 			marks: [{ from: 81, to: 87 }],
 		});
