@@ -1,4 +1,6 @@
+import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import type { LayoutCut, LayoutJoin, LayoutRow } from "../../shared/layout.js";
 import type {
 	Cluster,
 	ClusterState,
@@ -6,7 +8,9 @@ import type {
 	Snapshot,
 } from "../../shared/types.js";
 import { humanMarksOf, buildReviewView as realBuild } from "./coverage.js";
+import { type CrbEvent, newEvent } from "./events.js";
 import {
+	foldProgress,
 	marksFromStates,
 	type PatchsetRecord,
 	type ProgressState,
@@ -119,6 +123,7 @@ function progressOf(
 		statesByRevision,
 		sinceMarks: new Map(sets.map(([, revision]) => [revision, []])),
 		placed: [],
+		layouts: new Map(),
 	};
 }
 
@@ -675,6 +680,139 @@ describe("buildReviewView and renderers", () => {
 		);
 		expect(plain.files.map(({ path, ...rest }) => rest)).toEqual(
 			view.files.map(({ path, ...rest }) => rest),
+		);
+	});
+});
+
+describe("buildReviewView and cluster layouts (CAR-240)", () => {
+	const REV2 = "b".repeat(64);
+	const lineCluster = (
+		key: string,
+		oldStart: number,
+		r: number,
+		newStart: number,
+		a: number,
+	): Cluster => ({
+		key,
+		kind: "lines",
+		oldStart,
+		oldCount: r,
+		newStart,
+		newCount: a,
+		removed: Array.from({ length: r }, (_, i) => `${key} old ${i}`),
+		added: Array.from({ length: a }, (_, i) => `${key} new ${i}`),
+		lines: r + a,
+	});
+	/** a.ts: A removes o1..o4, B adds n40..n41; b.ts: C adds n5..n7. */
+	const snapOf = (revision: string) =>
+		snapshot(
+			[
+				file(0, "a.ts", [
+					lineCluster("A", 1, 4, 1, 0),
+					lineCluster("B", 50, 0, 40, 2),
+				]),
+				file(1, "b.ts", [lineCluster("C", 5, 0, 5, 3)]),
+			],
+			revision,
+		);
+	let ts = 1000;
+	const at = <E extends CrbEvent>(e: E): E => ({ ...e, ts: ts++ });
+	const started = (n: number, revision: string) =>
+		at(
+			newEvent("patchset-started", "dan", {
+				patchset: n,
+				revision,
+				mergeBase: "1".repeat(40),
+				head: "2".repeat(40),
+				...(n > 1 ? { since: n - 1 } : {}),
+			}),
+		);
+	const layout = (
+		revision: string,
+		path: string,
+		cuts: LayoutCut[],
+		joins: LayoutJoin[] = [],
+	) =>
+		at(
+			newEvent("cluster-layout", "dan", {
+				patchset: revision,
+				path,
+				cuts,
+				joins,
+			}),
+		);
+	const split: LayoutCut[] = [{ before: ["o", 3], by: "h" }];
+
+	it("FileView.layout only on the patch set's own revision", () => {
+		const events = [
+			started(1, REV),
+			layout(REV, "a.ts", split),
+			started(2, REV2),
+			layout(REV2, "b.ts", [{ before: ["n", 6], by: "h" }]),
+		];
+		const progress = foldProgress(events);
+		const ps1 = realBuild(snapOf(REV), progress);
+		expect(ps1.files.map((f) => f.layout)).toEqual([
+			{ cuts: split, joins: [] },
+			undefined,
+		]);
+		expect(ps1.files[1] && "layout" in ps1.files[1]).toBe(false);
+		// Split A: three clusters in a.ts, one in b.ts.
+		expect(ps1.progress.clusters.total).toBe(4);
+		const ps2 = realBuild(snapOf(REV2), progress);
+		expect(ps2.files.map((f) => f.layout)).toEqual([
+			undefined,
+			{ cuts: [{ before: ["n", 6], by: "h" }], joins: [] },
+		]);
+		// A revision that is no patch set: no layout at all.
+		const other = realBuild(snapOf("c".repeat(64)), progress);
+		expect(other.files.every((f) => !("layout" in f))).toBe(true);
+		expect(other.progress.clusters.total).toBe(3);
+	});
+
+	it("a forged layout never makes a cluster reviewed", () => {
+		const snap = snapOf(REV);
+		const base = realBuild(snap, foldProgress([started(1, REV)])).progress;
+		const row = fc.tuple(
+			fc.constantFrom("o" as const, "n" as const),
+			fc.oneof(
+				fc.integer({ min: 1, max: 60 }),
+				fc.integer({ min: -3, max: 1e9 }),
+			),
+		) as fc.Arbitrary<LayoutRow>;
+		const by = fc.constantFrom("h", "claude", "");
+		const cuts = fc.array(fc.record({ before: row, by }), { maxLength: 12 });
+		const joins = fc.array(fc.record({ after: row, before: row, by }), {
+			maxLength: 12,
+		});
+		const fileLayout = fc.record({
+			path: fc.constantFrom("a.ts", "b.ts", "c.ts"),
+			cuts,
+			joins,
+		});
+		fc.assert(
+			fc.property(
+				fc.array(fileLayout, { minLength: 1, maxLength: 4 }),
+				(files) => {
+					const events: CrbEvent[] = [started(1, REV)];
+					for (const f of files)
+						events.push(layout(REV, f.path, f.cuts, f.joins));
+					const view = realBuild(snap, foldProgress(events));
+					const { lines, clusters } = view.progress;
+					expect(lines.reviewed).toBe(0);
+					expect(lines.crossedOff).toBe(0);
+					expect(clusters.reviewed).toBe(0);
+					expect(clusters.crossedOff).toBe(0);
+					expect(lines.total).toBe(base.lines.total);
+					expect(view.progress.files.done).toBe(0);
+					for (const f of view.files) {
+						expect(f.clusters.every((c) => c.state === "unreviewed")).toBe(
+							true,
+						);
+					}
+				},
+			),
+			{ numRuns: 50 },
 		);
 	});
 });
