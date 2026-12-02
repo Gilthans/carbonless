@@ -18,6 +18,7 @@ import {
 	CHECK_EVERY_MS,
 	CHECK_FRESH_MS,
 	ChannelSaveError,
+	freshMsFrom,
 	serveChecksOff,
 	UpdateRefusedError,
 	Updater,
@@ -672,6 +673,50 @@ describe("Updater", () => {
 		at += 1;
 		await u.checkSoon();
 		expect(asked).toBe(2);
+	});
+
+	it("a check that lands during an update never changes the offer: every page keeps waiting for the version being installed (CAR-422)", async () => {
+		let release: (v: RegistryAnswer) => void = () => {};
+		let asked = 0;
+		const { u, helpers } = updater({
+			check: () => {
+				asked++;
+				return asked === 1
+					? Promise.resolve(answer("0.3.0"))
+					: new Promise((r) => {
+							release = r;
+						});
+			},
+		});
+		await u.checkNow();
+		// A hover's check out, then Update on the version shown.
+		const checking = u.checkNow();
+		const info = await u.update("0.3.0");
+		expect(info.state).toBe("restarting");
+		release(answer("0.4.0"));
+		await checking;
+		expect(u.info()).toMatchObject({ available: "0.3.0", state: "restarting" });
+		expect(helpers.map((h) => h.version)).toEqual(["0.3.0"]);
+		// No soft check while it runs.
+		await u.checkSoon();
+		expect(asked).toBe(2);
+	});
+
+	it("freshMsFrom: CRB_UPDATE_FRESH_MS only as a positive whole number", () => {
+		expect(freshMsFrom({})).toBeNull();
+		expect(freshMsFrom({ CRB_UPDATE_FRESH_MS: "600000" })).toBe(600_000);
+		for (const bad of [
+			"",
+			" ",
+			"0",
+			"-5",
+			"1.5",
+			"abc",
+			"1e9",
+			"99999999999",
+		]) {
+			expect(freshMsFrom({ CRB_UPDATE_FRESH_MS: bad })).toBeNull();
+		}
 	});
 
 	it("update installs only the version on offer: once the offer moved on, the older one is refused (CAR-422)", async () => {

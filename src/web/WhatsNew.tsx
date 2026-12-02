@@ -745,11 +745,14 @@ export function WhatsNewModal(props: {
 											<button
 												{...trigger}
 												type="button"
+												// Its notes not in yet (an older offer's shown):
+												// confirmed only once they are.
+												disabled={stale}
 												onClick={() => {
 													onClose();
 													props.onUpdate(version);
 												}}
-												className={`cta flex shrink-0 items-center justify-center rounded-md px-[18px] text-sm font-semibold text-ink hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+												className={`cta flex shrink-0 items-center justify-center rounded-md px-[18px] text-sm font-semibold text-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:brightness-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
 													wide ? "h-10" : "h-11 w-full"
 												}`}
 											>

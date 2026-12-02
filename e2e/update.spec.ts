@@ -167,8 +167,9 @@ interface Registry {
 	checked: string[];
 	/** dist-tags requests so far: one per check. */
 	tagsAsked: number;
-	/** Holds every dist-tags answer (the check) until `release()`. */
+	/** Holds every dist-tags answer (the check) until `releaseTags()` or `release()`. */
 	holdTags: () => void;
+	releaseTags: () => void;
 }
 
 /** A registry answering `tags` and `manifests` (the test may change them as it goes). */
@@ -242,6 +243,10 @@ async function fakeRegistry(tags: Record<string, string>): Promise<Registry> {
 			tagsGate ??= new Promise<void>((r) => {
 				openTags = r;
 			});
+		},
+		releaseTags: () => {
+			tagsGate = null;
+			openTags();
 		},
 		release: () => {
 			gate = null;
@@ -1933,7 +1938,11 @@ it("hovering the offer checks again (CAR-422): a newer version replaces it in pl
 }) => {
 	test.skip(isMobile, "no hover on a phone: the tap's test");
 	await pr();
-	const { url } = await installed.start();
+	// The soft checks' window (30 s) far wider: the hovers below count on
+	// being inside it, however slow the runner.
+	const { url } = await installed.start([], {
+		CRB_UPDATE_FRESH_MS: String(60 * 60_000),
+	});
 	await page.goto(`${url}/`);
 	await expect(toast(page)).toContainText(`v${NEWER}`);
 	await page.evaluate(() => {
@@ -2035,8 +2044,20 @@ it("opening What's new checks again (a tap has no hover, CAR-422): the shown ver
 		m.getByRole("button", { name: `Update to v${NEWER}` }),
 	).toBeVisible();
 	const header = await m.getByTestId("whats-new-range").boundingBox();
-	installed.registry.release();
+	// NEWEST found, its notes held: NEWER's stay under the spinner, and
+	// its Update waits for them.
+	installed.registry.hold();
+	installed.registry.releaseTags();
 	await expect(m.getByTestId("whats-new-range")).toContainText(`→ v${NEWEST}`);
+	await expect(m).toHaveAttribute("data-state", "loading");
+	await expect(m.getByTestId("notes-version").first()).toHaveAttribute(
+		"data-version",
+		NEWER,
+	);
+	await expect(
+		m.getByRole("button", { name: `Update to v${NEWEST}` }),
+	).toBeDisabled();
+	installed.registry.release();
 	await expect(m).toHaveAttribute("data-state", "loaded");
 	await expect(m.getByTestId("notes-version").first()).toHaveAttribute(
 		"data-version",
@@ -2044,7 +2065,7 @@ it("opening What's new checks again (a tap has no hover, CAR-422): the shown ver
 	);
 	await expect(
 		m.getByRole("button", { name: `Update to v${NEWEST}` }),
-	).toBeVisible();
+	).toBeEnabled();
 	await expect(m.getByTestId("whats-new-body")).not.toHaveAttribute(
 		"aria-busy",
 	);

@@ -15,7 +15,7 @@ export const fetchUpdate = () =>
 	fetchJson<UpdateInfo>("/api/update", { cache: "no-store" });
 
 /** The offer's soft check under way (outside UPDATE_KEY: never one of its reads). */
-const OFFER_CHECK_KEY = ["update-offer-check"] as const;
+export const OFFER_CHECK_KEY = ["update-offer-check"] as const;
 
 /**
  * Checks for a newer version once more (CAR-422), so the offer the

@@ -22,6 +22,7 @@ import {
 	checkingTrigger,
 	checkOffer,
 	fetchUpdate,
+	OFFER_CHECK_KEY,
 	UPDATE_KEY,
 	useOfferCheck,
 } from "./offerCheck";
@@ -302,8 +303,10 @@ function Toast(props: {
 			return;
 		}
 		setPhase({ kind: "updating", version, since: Date.now() });
-		// A poll still out must not land after the POST's answer, over it.
+		// A poll (or a soft check) still out must not land after the
+		// POST's answer, over it.
 		await client.cancelQueries({ queryKey: UPDATE_KEY });
+		await client.cancelQueries({ queryKey: OFFER_CHECK_KEY });
 		try {
 			const answer = await fetchJson<UpdateInfo>("/api/update", {
 				method: "POST",

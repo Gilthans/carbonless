@@ -155,10 +155,18 @@ function CheckResult(props: {
 		<div
 			data-testid="update-result"
 			data-state={version ? "available" : failure ? "failed" : "current"}
+			aria-busy={(version && offer.checking) || undefined}
 		>
 			{version && (
 				<Row
-					icon={<DownloadIcon className="text-accent" />}
+					icon={
+						// Checking for a newer one: the spinner in the icon's place.
+						offer.checking ? (
+							<SpinnerIcon className="text-accent" />
+						) : (
+							<DownloadIcon className="text-accent" />
+						)
+					}
 					label="Update available"
 				>
 					<span className="font-mono font-semibold">v{version}</span>

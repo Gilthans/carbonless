@@ -325,7 +325,10 @@ export class Updater {
 					newer !== null && newer.length <= 64 && isNewer(newer, current)
 						? newer
 						: null;
-				if (valid !== null) this.#available = valid;
+				// Never while an update is under way: the version being
+				// installed stays the one every page shows and waits for.
+				const idle = this.#state === "idle" && !this.#starting;
+				if (valid !== null && idle) this.#available = valid;
 				else if (
 					answer &&
 					this.#replaceOffer &&
@@ -358,6 +361,8 @@ export class Updater {
 	 * window. Never rejects.
 	 */
 	checkSoon(): Promise<void> {
+		// An update under way: nothing to offer meanwhile.
+		if (this.#starting || this.#state !== "idle") return Promise.resolve();
 		const done = this.#softDone;
 		const fresh = this.#o.freshMs ?? CHECK_FRESH_MS;
 		if (
@@ -740,6 +745,18 @@ export const serveChecksOff = (opts: {
 	!opts.canRestart ? "unavailable" : opts.configCheck ? null : "config";
 
 /**
+ * Test only: `$CRB_UPDATE_FRESH_MS`, a positive whole number of ms, over
+ * CHECK_FRESH_MS (an e2e test widens the window so a slow runner can't
+ * outlast it). Unset or anything else: null, the real window.
+ */
+export function freshMsFrom(env: NodeJS.ProcessEnv): number | null {
+	const raw = env.CRB_UPDATE_FRESH_MS?.trim();
+	if (!raw || !/^\d{1,10}$/.test(raw)) return null;
+	const ms = Number(raw);
+	return ms > 0 ? ms : null;
+}
+
+/**
  * The updater of this crb: on when it is a build npm served
  * (isFromNpm) and neither `$CRB_NO_UPDATE_CHECK` nor config.json's
  * `updates.check: false` turns it off (`off`: "config", or "unavailable"
@@ -764,11 +781,13 @@ export function updaterFor(opts: {
 				? null
 				: "local-build");
 	const enabled = off === null;
+	const freshMs = freshMsFrom(env);
 	return new Updater({
 		build: opts.build,
 		enabled,
 		...(off ? { off } : {}),
 		install: enabled ? detectInstall(root) : null,
+		...(freshMs !== null ? { freshMs } : {}),
 		...(opts.channel ? { channel: opts.channel } : {}),
 		...(opts.saveChannel ? { saveChannel: opts.saveChannel } : {}),
 		exit: opts.exit,

@@ -346,7 +346,17 @@ describe("GlobalSettingsPage", () => {
 			calls.filter((c) => c === "POST /api/update/check").length;
 		fireEvent.mouseEnter(within(r).getByRole("button", { name: "What's new" }));
 		await waitFor(() => expect(checks()).toBe(1));
-		// The shown offer stays while it checks.
+		// The shown offer stays while it checks, a spinner in its icon's place.
+		await waitFor(() =>
+			expect(screen.getByTestId("update-result")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			),
+		);
+		const icon = within(screen.getByTestId("update-result")).getByRole("img", {
+			name: "Update available",
+		});
+		expect(icon.querySelector(".animate-spin")).not.toBeNull();
 		expect(screen.getByTestId("update-result")).toHaveAttribute(
 			"data-state",
 			"available",
@@ -360,6 +370,14 @@ describe("GlobalSettingsPage", () => {
 				"v0.3.0-rc.8available",
 			),
 		);
+		expect(screen.getByTestId("update-result")).not.toHaveAttribute(
+			"aria-busy",
+		);
+		expect(
+			within(screen.getByTestId("update-result"))
+				.getByRole("img", { name: "Update available" })
+				.querySelector(".animate-spin"),
+		).toBeNull();
 		fireEvent.focus(
 			within(screen.getByTestId("update-result")).getByRole("button", {
 				name: "Update",
