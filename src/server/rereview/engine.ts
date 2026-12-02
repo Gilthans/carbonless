@@ -685,6 +685,25 @@ export async function traceRereview(
 }
 
 /**
+ * The earlier patch sets the carry may walk back through with `traced`:
+ * all of them, up to the first holding a human state the trace didn't walk
+ * (marks of a later moment than the trace's, e.g. synced from another
+ * machine). Its states could block an older mark the trace knows nothing
+ * against, so the walk stops there: the answer carries less, never more
+ * (principle 2; CAR-418).
+ */
+function walkBack(
+	traced: Traced,
+	earlier: readonly EarlierPatchset[],
+): readonly EarlierPatchset[] {
+	const walked = new Set(traced.earlier);
+	const stop = earlier.findIndex(
+		(p) => !walked.has(p.number) && hasHumanState(p.states),
+	);
+	return stop === -1 ? earlier : earlier.slice(0, stop);
+}
+
+/**
  * The answer and the patch set start the traced landings give under the
  * marks as they stand now: carries by the pure rule, every cluster of
  * the target by kind, gone clusters under their file (or, for a file only
@@ -708,7 +727,7 @@ export function answerRereview(
 	const { shape, interdiff } = traced;
 	const { carried, reworked, gone, absorbed } = carryTraced(
 		traced.traced,
-		[ps, ...earlier].map(sourceOf),
+		[ps, ...walkBack(traced, earlier)].map(sourceOf),
 	);
 	const carriedByKey = new Map(carried.map((c) => [c.key, c]));
 	const conflicted = new Set(
