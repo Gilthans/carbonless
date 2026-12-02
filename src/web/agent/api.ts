@@ -32,7 +32,7 @@ import {
 	reviewApiPath,
 } from "../api";
 import type { Placements } from "../files/threadPlacement";
-import { useHiddenTick } from "../hiddenPoll";
+import { hiddenRead, useHiddenTick } from "../hiddenPoll";
 
 const json = (method: string, body?: unknown): RequestInit => ({
 	method,
@@ -165,7 +165,7 @@ export function useHiddenJoinPoll(on: boolean): JoinPoll | undefined {
 	const live = on && hidden && tick > 0;
 	const poll = useQuery({
 		queryKey: ["agent-join", tick],
-		queryFn: () => review<JoinPoll>("agent/join"),
+		queryFn: () => hiddenRead(() => review<JoinPoll>("agent/join")),
 		enabled: live,
 		retry: false,
 		refetchOnWindowFocus: false,
