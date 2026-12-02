@@ -9,8 +9,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { cacheDir } from "../paths.js";
 import type { ViewerOrgs } from "./prFacts.js";
-import { TEAMS_MAX_AGE_MS, TEAMS_RETRY_MS, ViewerTeams } from "./teams.js";
+import {
+	TEAMS_MAX_AGE_MS,
+	TEAMS_RETRY_MS,
+	teamsFile,
+	ViewerTeams,
+} from "./teams.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 
@@ -147,7 +153,69 @@ describe("ViewerTeams", () => {
 		expect(await other).toMatchObject({ teams: [] });
 	});
 
+	it("a read for the login before a switch, landing after the new login's, keeps nothing", async () => {
+		const answers = new Map<string, (v: ViewerOrgs) => void>();
+		const teams = new ViewerTeams({
+			now: () => T0,
+			read: (login) =>
+				new Promise<ViewerOrgs>((resolve) => answers.set(login, resolve)),
+		});
+		const a = teams.get("alice");
+		await expect.poll(() => answers.has("alice")).toBe(true);
+		const b = teams.get("bob");
+		await expect.poll(() => answers.has("bob")).toBe(true);
+		answers.get("bob")?.({ orgs: ["b"], teams: ["b/x"] });
+		await b;
+		answers.get("alice")?.({ orgs: ["a"], teams: ["a/x"] });
+		await a;
+		expect(teams.teams("bob")).toEqual(["b/x"]);
+		expect(teams.teams("alice")).toBe(null);
+	});
+
+	it("another GitHub host's list is never used, even for the same login", async () => {
+		const host = { name: "github.com" };
+		let n = 0;
+		const teams = new ViewerTeams({
+			now: () => T0,
+			host: () => host.name,
+			read: async () => (++n === 1 ? BACKEND : { orgs: [], teams: [] }),
+		});
+		await teams.get("octo");
+		host.name = "ghe.example";
+		expect(teams.teams("octo")).toBe(null);
+		expect(await teams.get("octo")).toMatchObject({ teams: [] });
+		expect(n).toBe(2);
+	});
+
 	describe("kept on disk", () => {
+		it("serve's file is in crb's cache dir", () => {
+			expect(teamsFile()).toBe(join(cacheDir(), "home", "teams.json"));
+		});
+
+		it("a kept file of this host and login answers with no read", async () => {
+			const path = file();
+			mkdirSync(join(path, ".."), { recursive: true });
+			writeFileSync(
+				path,
+				JSON.stringify({
+					v: 1,
+					host: "github.com",
+					login: "octo",
+					at: T0,
+					...BACKEND,
+				}),
+			);
+			const g = gate();
+			const teams = new ViewerTeams({
+				file: path,
+				now: () => T0,
+				read: g.read,
+				host: () => "github.com",
+			});
+			expect(await teams.get("Octo")).toMatchObject(BACKEND);
+			expect(g.calls).toEqual([]);
+		});
+
 		it("a restart answers from the file at once, and reads again only once it's old", async () => {
 			const clock = { now: T0 };
 			const path = file();
@@ -159,6 +227,8 @@ describe("ViewerTeams", () => {
 			await before.get("Octo");
 			await before.flushed();
 			expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+				v: 1,
+				host: process.env.GH_HOST || "github.com",
 				login: "Octo",
 				at: T0,
 				...BACKEND,
@@ -181,19 +251,26 @@ describe("ViewerTeams", () => {
 			expect(JSON.parse(readFileSync(path, "utf8")).at).toBe(clock.now);
 		});
 
+		const KEPT = {
+			v: 1,
+			host: "github.com",
+			login: "octo",
+			at: T0,
+			...BACKEND,
+		};
+		const kept = (over: Record<string, unknown>) =>
+			JSON.stringify({ ...KEPT, ...over });
 		it.each([
 			["not JSON", "{"],
 			["not an entry", "[]"],
-			["no login", JSON.stringify({ at: T0, ...BACKEND })],
-			["a bad date", JSON.stringify({ login: "octo", at: "x", ...BACKEND })],
-			[
-				"teams that aren't names",
-				JSON.stringify({ login: "octo", at: T0, orgs: [], teams: [1] }),
-			],
-			[
-				"another login's",
-				JSON.stringify({ login: "someone", at: T0, ...BACKEND }),
-			],
+			["another format", kept({ v: 2 })],
+			["no format", kept({ v: undefined })],
+			["no login", kept({ login: undefined })],
+			["no host", kept({ host: undefined })],
+			["a bad date", kept({ at: "x" })],
+			["teams that aren't names", kept({ orgs: [], teams: [1] })],
+			["another login's", kept({ login: "someone" })],
+			["another host's", kept({ host: "ghe.example" })],
 		])("%s: no list, so the first ask reads", async (_, text) => {
 			const path = file();
 			mkdirSync(join(path, ".."), { recursive: true });
@@ -203,6 +280,7 @@ describe("ViewerTeams", () => {
 				file: path,
 				now: () => T0,
 				read: g.read,
+				host: () => "github.com",
 			});
 			const got = teams.get("octo");
 			await expect.poll(() => g.calls).toEqual(["octo"]);

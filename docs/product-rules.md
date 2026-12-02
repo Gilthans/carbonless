@@ -128,8 +128,9 @@ kept in `$XDG_CACHE_HOME/carbonless/home/teams.json` (CAR-417; the owner,
 while still using the old value in the meantime"). A kept list answers at
 once, across restarts too; once 30 minutes old it is read again in the
 background (a failure keeps the old one and tries again a minute later).
-Only the first read, with nothing kept (or another login's, or a file
-that can't be read), is waited for. Nothing Home reads from GitHub depends
+Only the first read, with nothing kept (another login's or GitHub host's,
+or a file that can't be read), is waited for; it runs alongside the PR
+list's query. Nothing Home reads from GitHub depends
 on the teams: each answer folds its rows with the list as it is then, so a
 changed list shows on the repo's next answer and an unchanged one costs
 nothing more.

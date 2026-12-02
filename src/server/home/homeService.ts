@@ -329,7 +329,8 @@ export class HomeService {
 
 	/**
 	 * The viewer's orgs (the waiting-on suggestions read their members),
-	 * from the same kept read as their teams: one org query, not two.
+	 * from the same kept read as their teams: one org query, not two. It
+	 * needs the viewer's login, as Home does.
 	 */
 	async viewerOrgs(): Promise<string[]> {
 		const viewer = await this.#ensureViewer();
@@ -448,7 +449,11 @@ export class HomeService {
 		Object.assign(state, progressGate());
 		try {
 			const viewer = await this.#ensureViewer();
-			const teamsError = await this.#ensureTeams(viewer.login);
+			// Alongside the PR list (a kept list answers at once; only a
+			// first read takes a round trip): the teams are needed only to
+			// fold the rows, so a batch shows once they are in.
+			const teamsRead = this.#ensureTeams(viewer.login);
+			const teamsIn = teamsRead.then(() => {});
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
 				known,
@@ -464,13 +469,17 @@ export class HomeService {
 							state.facts,
 							begun,
 						);
-						state.progress++;
-						const { bump } = state;
-						Object.assign(state, progressGate());
-						bump();
+						void teamsIn.then(() => {
+							if (!live || generation !== this.#generation) return;
+							state.progress++;
+							const { bump } = state;
+							Object.assign(state, progressGate());
+							bump();
+						});
 					},
 				}),
 			});
+			const teamsError = await teamsRead;
 			state.facts = this.#keepNewer(
 				this.#known(prs, known, begun),
 				state.facts,

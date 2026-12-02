@@ -12,9 +12,9 @@ import { fetchViewerOrgs, type ViewerOrgs } from "./prFacts.js";
  * refresh it every 30 mins, while still using the old value in the
  * meantime". So a kept list answers at once, and once TEAMS_MAX_AGE_MS old
  * it is read again in the background; only the very first read (nothing
- * kept, or another login's) is waited for. The list is kept on disk too
- * (`file`), so a restart (an RC update) doesn't wait either; a missing or
- * unreadable file is no list. Nothing Home reads from GitHub depends on
+ * kept, or another login's or GitHub host's) is waited for. The list is
+ * kept on disk too (`file`), so a restart (an RC update) doesn't wait
+ * either; a missing, unreadable or other-format file is no list. Nothing Home reads from GitHub depends on
  * the teams: every answer folds its rows with the list as it is then, so a
  * changed list shows on the next answer and an unchanged one costs nothing.
  */
@@ -27,7 +27,16 @@ export const TEAMS_RETRY_MS = 60_000;
 /** Where crb keeps the list: its cache dir (crb can read it again). */
 export const teamsFile = (): string => join(cacheDir(), "home", "teams.json");
 
+/** The file's format: a file of another one is no list. */
+const FORMAT = 1;
+
+/** The GitHub host gh reads from (as gh.ts's, `GH_HOST` passes through). */
+const ghHost = (): string => process.env.GH_HOST || "github.com";
+
 interface Entry extends ViewerOrgs {
+	v: typeof FORMAT;
+	/** The GitHub host and login it is of: another's is never used. */
+	host: string;
 	login: string;
 	/** When it was read (ms). */
 	at: number;
@@ -45,11 +54,13 @@ function parseEntry(text: string): Entry | null {
 		return null;
 	}
 	if (typeof o !== "object" || o === null) return null;
-	const { login, at, orgs, teams } = o as Record<string, unknown>;
+	const { v, host, login, at, orgs, teams } = o as Record<string, unknown>;
+	if (v !== FORMAT) return null;
+	if (typeof host !== "string" || host === "") return null;
 	if (typeof login !== "string" || login === "") return null;
 	if (typeof at !== "number" || !Number.isFinite(at)) return null;
 	if (!strings(orgs) || !(teams === null || strings(teams))) return null;
-	return { login, at, orgs, teams };
+	return { v: FORMAT, host, login, at, orgs, teams };
 }
 
 /** The same names, in any order and case. */
@@ -65,16 +76,27 @@ export interface ViewerTeamsOptions {
 	file?: string | null;
 	now?: () => number;
 	read?: (login: string) => Promise<ViewerOrgs>;
+	/** The GitHub host (default: `GH_HOST`, else github.com). */
+	host?: () => string;
 }
 
 export class ViewerTeams {
 	readonly #file: string | null;
 	readonly #now: () => number;
 	readonly #read: (login: string) => Promise<ViewerOrgs>;
+	readonly #host: () => string;
 	#entry: Entry | null = null;
+	/**
+	 * The order the entry's read began in (the file's: 0). A read begun
+	 * before it (another login's, before a switch) landing later keeps
+	 * nothing: it never replaces a newer list.
+	 */
+	#entrySeq = 0;
+	#seq = 0;
 	/** The file's read: once per process (none after reset()). */
 	#loaded: Promise<void> | null = null;
-	#reading: { login: string; entry: Promise<Entry> } | null = null;
+	#reading: { host: string; login: string; entry: Promise<Entry> } | null =
+		null;
 	#failedAt = Number.NEGATIVE_INFINITY;
 	/** Bumped by reset(): a read begun before it keeps nothing. */
 	#generation = 0;
@@ -87,6 +109,7 @@ export class ViewerTeams {
 		this.#file = options.file ?? null;
 		this.#now = options.now ?? Date.now;
 		this.#read = options.read ?? ((login) => fetchViewerOrgs(login));
+		this.#host = options.host ?? ghHost;
 	}
 
 	/**
@@ -127,6 +150,7 @@ export class ViewerTeams {
 	reset(): void {
 		this.#generation++;
 		this.#entry = null;
+		this.#entrySeq = 0;
 		this.#reading = null;
 		this.#failedAt = Number.NEGATIVE_INFINITY;
 		this.#loaded = Promise.resolve();
@@ -137,7 +161,10 @@ export class ViewerTeams {
 
 	#kept(login: string): Entry | null {
 		const entry = this.#entry;
-		return entry && login !== "" && sameLogin(entry.login, login)
+		return entry &&
+			login !== "" &&
+			sameLogin(entry.login, login) &&
+			entry.host.toLowerCase() === this.#host().toLowerCase()
 			? entry
 			: null;
 	}
@@ -157,14 +184,30 @@ export class ViewerTeams {
 	}
 
 	#refresh(login: string): Promise<Entry> {
+		const host = this.#host();
 		const running = this.#reading;
-		if (running && sameLogin(running.login, login)) return running.entry;
+		if (
+			running &&
+			sameLogin(running.login, login) &&
+			running.host.toLowerCase() === host.toLowerCase()
+		) {
+			return running.entry;
+		}
 		const generation = this.#generation;
+		const seq = ++this.#seq;
 		const entry: Promise<Entry> = this.#read(login)
 			.then(
 				(got) => {
-					const next: Entry = { login, at: this.#now(), ...got };
-					if (generation !== this.#generation) return next;
+					const next: Entry = {
+						v: FORMAT,
+						host,
+						login,
+						at: this.#now(),
+						...got,
+					};
+					if (generation !== this.#generation || seq < this.#entrySeq) {
+						return next;
+					}
 					const before = this.#kept(login);
 					if (
 						!before ||
@@ -174,6 +217,7 @@ export class ViewerTeams {
 						this.changes++;
 					}
 					this.#entry = next;
+					this.#entrySeq = seq;
 					this.#save(next);
 					return next;
 				},
@@ -185,7 +229,7 @@ export class ViewerTeams {
 			.finally(() => {
 				if (this.#reading?.entry === entry) this.#reading = null;
 			});
-		this.#reading = { login, entry };
+		this.#reading = { host, login, entry };
 		return entry;
 	}
 

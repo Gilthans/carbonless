@@ -165,6 +165,29 @@ describe("Home's teams list", () => {
 		expect(sectionOf3(await answer)).toBe("grabs");
 	});
 
+	it("a first read sends the teams query alongside the PR list, and answers once both are in", async () => {
+		const f = fixture();
+		f.scenario({ hold: ["teams"] });
+		const clock = { now: T0 };
+		const home = service(clock, new ViewerTeams({ now: () => clock.now }));
+		let answered = false;
+		const answer = home.repo("acme", "api").then((r) => {
+			answered = true;
+			return r;
+		});
+		// Before: the list waited for the held teams query.
+		await vi.waitFor(
+			() => {
+				expect(teamReads()).toBe(1);
+				expect(listReads()).toBe(1);
+			},
+			{ timeout: 10_000, interval: 50 },
+		);
+		expect(answered).toBe(false);
+		release(f.path, "teams");
+		expect(sectionOf3(await answer)).toBe("grabs");
+	});
+
 	it("teams and the waiting-on suggestions' orgs come from one org query", async () => {
 		fixture();
 		const clock = { now: T0 };
