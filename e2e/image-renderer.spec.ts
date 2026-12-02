@@ -11,6 +11,7 @@ import {
 	fileProgress,
 	fileSection,
 	marksReady,
+	marksStored,
 	openFiles,
 	progress,
 	sideBySide,
@@ -831,14 +832,6 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	await openFiles(page, s.url);
 	let section = await openImage(page, BMP);
 	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
-	// Its stored answer, before the reload: a reload overtakes a write on
-	// its way (CAR-363; marksStored once CAR-361's #308 lands).
-	const stored = page.waitForResponse(
-		(r) =>
-			r.url().endsWith("/review/states") &&
-			r.request().method() === "POST" &&
-			r.ok(),
-	);
 	await fileActionButton(section, "Mark remaining reviewed").click();
 	await expect(fileActionButton(section, "Unmark reviewed")).toHaveAttribute(
 		"aria-pressed",
@@ -847,7 +840,8 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
 	// Only this file: the PNG is still to read.
 	await expect(progress(page)).toContainText("1 / 2");
-	await stored;
+	// Stored before the reload: a reload overtakes a write on its way.
+	await marksStored(page);
 	await page.reload();
 	section = fileSection(page, BMP);
 	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
