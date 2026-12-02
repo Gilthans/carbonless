@@ -3039,7 +3039,7 @@ test("a file undone since the last review shows no chip for a zero count: none f
 	// The reviewed edit undone: "1 gone".
 	await expect(chips(done)).toHaveText(["1 gone"]);
 	// The full diff's header splash, here too (principle 9; CAR-388): its
-	// text backed, the paint never over it.
+	// band across the header, the text over both.
 	await expect(done.locator("header").getByTestId("splash")).toHaveAttribute(
 		"aria-hidden",
 		"true",

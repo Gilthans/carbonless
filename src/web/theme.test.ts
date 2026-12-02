@@ -724,6 +724,71 @@ describe("color tokens", () => {
 		}
 	});
 
+	it("a file header's text and icons keep their contrast over the paint splash, seen through the band (CAR-388)", () => {
+		// The splash (Splash.tsx): brand paint, screen-blended over the
+		// header at 42%; over it the band, the header's own colour at
+		// --splash-band. Worst case: text over the brightest paint of each
+		// hue, at full strength (left of the mask's fade).
+		const band = (name: string) => {
+			const m = css.match(new RegExp(`--splash-band-${name}:\\s*(\\d+)%`));
+			if (!m) throw new Error(`no --splash-band-${name} in index.css`);
+			return Number(m[1]) / 100;
+		};
+		const screen = (paint: string, bg: string) => {
+			const p = rgb(paint);
+			const b = rgb(bg);
+			return `#${p
+				.map((v, i) =>
+					Math.round(255 - ((255 - v) * (255 - (b[i] ?? 0))) / 255)
+						.toString(16)
+						.padStart(2, "0"),
+				)
+				.join("")}`;
+		};
+		const SPLASH_OPACITY = 0.42;
+		const seen = (bg: string, strength: number) =>
+			["magenta", "orange", "yellow", "teal", "violet"].map((hue) => {
+				const painted = over(
+					screen(token(hue), token(bg)),
+					SPLASH_OPACITY,
+					token(bg),
+				);
+				return [hue, over(token(bg), strength, painted)] as const;
+			});
+		// What can lie over the splash (the header's left part and the
+		// phone's path row): the toggle, status, change kind, path, LFS,
+		// counts and since chips. Text at 4.5:1, icons and rings at 3:1.
+		const text = ["ink", "muted", "ok", "bad", "warn"];
+		const icons = ["faint", "ok-fill", "crossed", "accent", "unreviewed"];
+		for (const [bg, state] of [
+			["raised", "raised"],
+			["ok-wash", "finished"],
+		] as const) {
+			const strength = band(state);
+			for (const [hue, behind] of seen(bg, strength)) {
+				for (const t of text)
+					expect(
+						contrast(token(t), behind),
+						`${t} over ${hue} through the ${state} band`,
+					).toBeGreaterThanOrEqual(4.5);
+				for (const t of icons) {
+					// Unreviewed never shows on a finished header.
+					if (state === "finished" && t === "unreviewed") continue;
+					expect(
+						contrast(token(t), behind),
+						`${t} over ${hue} through the ${state} band`,
+					).toBeGreaterThanOrEqual(3);
+				}
+			}
+			// The splash still shows through: the paint differs from the bare
+			// header by a visible step (ΔE in OKLab, > 2 is noticeable).
+			const visible = Math.max(
+				...seen(bg, strength).map(([, behind]) => deltaE(behind, token(bg))),
+			);
+			expect(visible, `paint through the ${state} band`).toBeGreaterThan(2);
+		}
+	});
+
 	it("the focus ring shows at 3:1 on everything it can sit on", () => {
 		const behind = [
 			...SURFACES,

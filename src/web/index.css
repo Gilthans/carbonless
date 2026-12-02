@@ -350,24 +350,28 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 }
 
 /*
- * What must read over a paint splash (the file header, CAR-388): the
- * parent's own background (`--splash-bg`, raised or the finished wash) at
- * 74%, a little past the box, so the paint shows around the text, not
- * under it. A control's hover background still wins (a variant). The
- * element keeps its own corner radius.
+ * The band over a paint splash (the file header, CAR-388): one layer of
+ * the header's own colour (`--splash-bg`) across the whole header, above
+ * the paint and under the text, so the paint shows through it softened.
+ * Its strength (`--splash-band`) is set per header state; theme.test.ts
+ * holds every header text and icon at its contrast over the worst paint
+ * seen through it:
+ * - raised 78%: the unreviewed status ring (3:1) binds at 77%;
+ * - finished 88%: the deleted count (4.5:1) and the crossed-off icon
+ *   (3:1) on the green wash bind at 87%.
  */
-@utility splash-backing {
-	--backing: color-mix(
+:root {
+	--splash-band-raised: 78%;
+	--splash-band-finished: 88%;
+}
+
+@utility splash-band {
+	background-color: color-mix(
 		in srgb,
-		var(--splash-bg, var(--color-raised)) 74%,
+		var(--splash-bg, var(--color-raised))
+			var(--splash-band, var(--splash-band-raised)),
 		transparent
 	);
-	background-color: var(--backing);
-	box-shadow: 0 0 0 3px var(--backing);
-	/* A hovered control's own background, with no ring of the old one. */
-	&:is(button):hover {
-		box-shadow: none;
-	}
 }
 
 /*

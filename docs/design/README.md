@@ -859,6 +859,6 @@ earlier events" (the Load more button's style) sits above the rail.
 - **File header splash (CAR-388).** Each file header on Files changed has a
   paint splash flung in from the left, seeded by the file's path (same file,
   same splash) in three brand hues (`src/web/brand/splashShapes.ts`, `Splash.tsx`).
-  What must read (path, icons, counts, buttons, meter) sits on a
-  `splash-backing`: the header's own background (`--splash-bg`) at 74%. On a
-  phone the splash keeps to the path's row.
+  A band of the header's own colour (`splash-band`: `--splash-bg` at
+  `--splash-band`, 78% raised, 88% finished) covers the whole header over
+  the paint, so text keeps its contrast (theme.test.ts). On a phone the splash keeps to the path's row.

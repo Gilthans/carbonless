@@ -308,36 +308,47 @@ export const tapHeight = (el: Locator) =>
 	});
 
 /**
- * What in a file header the paint splash (CAR-388) could show under: every
- * text, icon or image over the splash's box must sit on a backing (a
- * `splash-backing`, or an ancestor with its own background), and the path
- * must stay on top even with the splash hit-testable. Empty when all is well.
+ * What in a file header the paint splash (CAR-388) could show under, or
+ * leave unsoftened: the band (the header's own colour, over the paint)
+ * must cover the whole header, and every text, icon or image in it must
+ * stay above both, hit-tested as if splash and band took the pointer.
+ * Empty when all is well.
  */
 export function splashOffenders(header: Locator) {
 	return header.evaluate((h) => {
 		const splash = h.querySelector<HTMLElement>("[data-testid=splash]");
-		if (!splash) return ["no splash"];
+		const band = h.querySelector<HTMLElement>("[data-testid=splash-band]");
+		if (!splash || !band) return ["no splash or band"];
 		const bad: string[] = [];
 		const name = (el: Element) =>
 			`${el.tagName.toLowerCase()} ${el.getAttribute("data-testid") ?? el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30)}`;
-		const box = splash.getBoundingClientRect();
-		const backed = (el: Element) => {
-			for (let e: Element | null = el; e && e !== h; e = e.parentElement) {
-				if (e.classList.contains("splash-backing")) return true;
-				const style = getComputedStyle(e);
-				if (style.backgroundImage !== "none") return true;
-				if (!/rgba?\(.*,\s*0\)$|transparent/.test(style.backgroundColor))
-					return true;
-			}
-			return false;
+		// Edge to edge, inside the header's border (and past a finished
+		// header's 3px green edge, at most).
+		const hr = h.getBoundingClientRect();
+		const br = band.getBoundingClientRect();
+		const style = getComputedStyle(h);
+		const inner = {
+			left: hr.left + Number.parseFloat(style.borderLeftWidth),
+			right: hr.right - Number.parseFloat(style.borderRightWidth),
+			top: hr.top + Number.parseFloat(style.borderTopWidth),
+			bottom: hr.bottom - Number.parseFloat(style.borderBottomWidth),
 		};
-		// Hit-tested as if the splash took the pointer, the middle of every
-		// text or icon over it must be that content, never the paint: the
-		// paint lies under it. And it must sit on a backing.
+		if (
+			br.left > inner.left + 3.5 ||
+			br.right < inner.right - 0.5 ||
+			br.top > inner.top + 0.5 ||
+			br.bottom < inner.bottom - 0.5
+		)
+			bad.push(
+				`band ${JSON.stringify(br.toJSON())} short of ${JSON.stringify(inner)}`,
+			);
+		const decoration = (el: Element | null) =>
+			!!el && (splash.contains(el) || band.contains(el));
 		splash.style.pointerEvents = "auto";
+		band.style.pointerEvents = "auto";
 		try {
 			for (const el of h.querySelectorAll("*")) {
-				if (splash.contains(el)) continue;
+				if (decoration(el)) continue;
 				const svg = el.closest("svg");
 				if (svg && svg !== el) continue;
 				const ownText = [...el.childNodes].some(
@@ -346,20 +357,15 @@ export function splashOffenders(header: Locator) {
 				if (!ownText && el.tagName !== "svg" && el.tagName !== "IMG") continue;
 				const r = el.getBoundingClientRect();
 				if (r.width === 0 || r.height === 0) continue;
-				const left = Math.max(r.left, box.left);
-				const right = Math.min(r.right, box.right);
-				const top = Math.max(r.top, box.top);
-				const bottom = Math.min(r.bottom, box.bottom);
-				if (left >= right || top >= bottom) continue;
-				if (!backed(el)) bad.push(`unbacked ${name(el)}`);
 				const hit = document.elementFromPoint(
-					(left + right) / 2,
-					(top + bottom) / 2,
+					r.left + r.width / 2,
+					r.top + r.height / 2,
 				);
-				if (hit && splash.contains(hit)) bad.push(`under paint ${name(el)}`);
+				if (decoration(hit)) bad.push(`under the paint: ${name(el)}`);
 			}
 		} finally {
 			splash.style.pointerEvents = "";
+			band.style.pointerEvents = "";
 		}
 		return bad;
 	});

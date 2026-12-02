@@ -101,6 +101,11 @@ describe("Splash", () => {
 		const root = container.firstElementChild as HTMLElement;
 		expect(root.getAttribute("aria-hidden")).toBe("true");
 		expect(root.className).toContain("pointer-events-none");
+		// The band over it: decoration too.
+		const band = container.querySelector("[data-testid=splash-band]");
+		expect(band?.getAttribute("aria-hidden")).toBe("true");
+		expect(band?.className).toContain("pointer-events-none");
+		expect(band?.className).toContain("splash-band");
 		const painted = [...container.querySelectorAll("path, circle")];
 		expect(painted.length).toBeGreaterThan(10);
 		const brand = BRAND_COLORS.map((c) => `var(--color-${c})`);

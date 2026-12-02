@@ -2446,7 +2446,7 @@ for (const c of labelCases) {
 	});
 }
 
-test("each file header has its own paint splash, behind backed text (CAR-388)", async ({
+test("each file header has its own paint splash, under a band across the header (CAR-388)", async ({
 	page,
 	pr,
 	startCrb,
@@ -2459,6 +2459,9 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 	const splash = core.locator("header").getByTestId("splash");
 	await expect(splash).toHaveAttribute("aria-hidden", "true");
 	await expect(splash).toHaveCSS("pointer-events", "none");
+	const band = core.locator("header").getByTestId("splash-band");
+	await expect(band).toHaveAttribute("aria-hidden", "true");
+	await expect(band).toHaveCSS("pointer-events", "none");
 	// Seeded by the path: another file's differs, and a reload draws it again.
 	const drawing = (path: string) =>
 		fileSection(page, path)
@@ -2471,8 +2474,8 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 	await expect(progress(page)).toBeVisible();
 	expect(await drawing("src/core.ts")).toBe(first);
 
-	// The paint lies under the text, never over it: everything over the
-	// splash is backed, and the path stays on top. It selects as text.
+	// The paint lies under the band and the text over both; the band spans
+	// the header. The path selects as text.
 	expect(await splashOffenders(core.locator("header"))).toEqual([]);
 	const path = core.getByTestId("file-path");
 	await path.locator("span").first().selectText();
@@ -2480,7 +2483,8 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 		"src/core.ts",
 	);
 
-	// Backings take the header's own background at 74%, finished or not.
+	// The band is the header's own colour, at 78% on a raised header and
+	// 88% on a finished one (index.css, theme.test.ts), across the header.
 	const backing = async (section: Locator) =>
 		section.evaluate((el) => {
 			// rgb(r g b / a), or color-mix's color(srgb r g b / a) in 0…1.
@@ -2490,15 +2494,17 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 				return n.map((v, i) => (unit && i < 3 ? Math.round(v * 255) : v));
 			};
 			const header = el.querySelector("header") as HTMLElement;
-			const path = el.querySelector("[data-testid=file-path]") as HTMLElement;
+			const band = header.querySelector(
+				"[data-testid=splash-band]",
+			) as HTMLElement;
 			return {
 				header: rgb(getComputedStyle(header).backgroundColor).slice(0, 3),
-				path: rgb(getComputedStyle(path).backgroundColor),
+				band: rgb(getComputedStyle(band).backgroundColor),
 			};
 		});
 	const open = await backing(core);
-	expect(open.path.slice(0, 3)).toEqual(open.header);
-	expect(open.path[3]).toBeCloseTo(0.74, 2);
+	expect(open.band.slice(0, 3)).toEqual(open.header);
+	expect(open.band[3]).toBeCloseTo(0.78, 2);
 	const renamed = fileSection(page, "docs/new.md");
 	await fileAction(renamed, "Cross off file");
 	await expect(fileProgress(renamed)).toContainText("crossed off");
@@ -2508,20 +2514,25 @@ test("each file header has its own paint splash, behind backed text (CAR-388)", 
 	);
 	const done = await backing(renamed);
 	expect(done.header).not.toEqual(open.header);
-	expect(done.path.slice(0, 3)).toEqual(done.header);
+	expect(done.band.slice(0, 3)).toEqual(done.header);
+	expect(done.band[3]).toBeCloseTo(0.88, 2);
 	await expect(renamed.locator("header").getByTestId("splash")).toBeVisible();
 	expect(await splashOffenders(renamed.locator("header"))).toEqual([]);
-	// The finished header's 3px green edge stays untinted: the paint
-	// starts past it.
-	const edge = await renamed.locator("header").evaluate((h) => {
-		const s = h.querySelector("[data-testid=splash]") as HTMLElement;
-		return (
-			s.getBoundingClientRect().left -
-			h.getBoundingClientRect().left -
-			h.clientLeft
+	// The finished header's 3px green edge stays untinted: paint and band
+	// start past it.
+	const edges = await renamed
+		.locator("header")
+		.evaluate((h) =>
+			["splash", "splash-band"].map(
+				(id) =>
+					(
+						h.querySelector(`[data-testid=${id}]`) as HTMLElement
+					).getBoundingClientRect().left -
+					h.getBoundingClientRect().left -
+					h.clientLeft,
+			),
 		);
-	});
-	expect(edge).toBeGreaterThanOrEqual(3);
+	for (const edge of edges) expect(edge).toBeGreaterThanOrEqual(3);
 
 	// An open file's header still sticks, splash and all.
 	const section = await expand(page, "src/core.ts");
