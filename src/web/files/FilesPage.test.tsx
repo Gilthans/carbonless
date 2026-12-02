@@ -35,6 +35,7 @@ import { LANDED_MS } from "./DiffBody";
 import { FilesPage, MISSING_HINT_MS } from "./FilesPage";
 import { findState } from "./find/findState";
 import { parseFilesSearch } from "./landing";
+import { threadFocus } from "./threadFocus";
 
 /** FileDiff's renders: the floating Files button's flips must not add any. */
 const fileDiffRenders = vi.hoisted(() => ({ count: 0 }));
@@ -987,6 +988,40 @@ describe("FilesPage", () => {
 				"Old line 2 is from another commit",
 			);
 			expect(document.querySelector("tr[data-landed]")).toBeNull();
+		});
+
+		it("a line-less link to a path not in the since view waits for its answer quietly: a thread's card isn't asked yet (CAR-382)", async () => {
+			const asked = vi.spyOn(threadFocus, "request");
+			const ps = (number: number, head: string, revision: string) => ({
+				number,
+				head: head.repeat(40),
+				mergeBase: "c".repeat(40),
+				revision,
+			});
+			renderPage(
+				{
+					"/api/session": () => ({
+						status: 200,
+						body: {
+							...session,
+							patchsets: [ps(1, "a", "p1"), ps(2, "b", "r1")],
+						},
+					}),
+					"/api/review": () => ({
+						status: 200,
+						body: { ...emptyReview, files: [oneFile] },
+					}),
+					"/api/files/0/hunks": () => ({ status: 200, body: hunks }),
+					// The since answer (which files are gone) is held.
+					"/api/rereview": () => new Promise<Response>(() => {}),
+				},
+				0,
+				"/files?path=elsewhere.txt&thread=PRRT_one",
+			);
+			await screen.findByRole("region", { name: "a.txt" });
+			await act(() => quietFor(30, "a landing that should wait"));
+			expect(asked).not.toHaveBeenCalled();
+			expect(screen.queryByTestId("landing-hint")).toBeNull();
 		});
 
 		it("says when the file isn't in the diff, for a while", async () => {

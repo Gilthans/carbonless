@@ -90,6 +90,7 @@ import {
 	type FilesSearch,
 	type Landing,
 	landingFile,
+	landingTarget,
 	parseFilesSearch,
 } from "./landing";
 import { NotInComparison } from "./NotInComparison";
@@ -1079,6 +1080,10 @@ export function FilesPage() {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per landing.
 	useEffect(() => {
 		if (!active || !data || !search.path) return;
+		// Waiting for the since answer (a gone file?): nothing yet, so a
+		// thread's or agent's card isn't asked for twice.
+		const target = landingTarget(data.files, gone, search, sinceWaiting);
+		if (target.wait) return;
 		threadFocus.cancel();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
@@ -1095,14 +1100,9 @@ export function FilesPage() {
 			// A review thread's link (the since view's NotHereNote): its card opens.
 			threadFocus.request({ id: search.thread });
 		}
-		const file = landingFile(data.files, search);
-		// A since view's gone file (Used in's row, CAR-382): it opens, at its
-		// top (its rows aren't numbered for a landing). Until the since
-		// answer says which files are gone, a path not in the diff waits.
-		const goneFile = file
-			? undefined
-			: gone.find((g) => g.path === search.path);
-		if (!file && !goneFile && sinceWaiting) return;
+		// A since view's gone file (Used in's line-less row, CAR-382) opens
+		// at its top (landingTarget).
+		const { file, gone: goneFile } = target;
 		landingSeq.current += 1;
 		setLanding({
 			...search,
