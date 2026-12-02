@@ -36,7 +36,11 @@ import { ghIdle } from "./gh";
 import { registerMcp } from "./mcp/routes";
 import { parseHead } from "./pinnedHead";
 import type { SessionRegistry } from "./registry";
-import { answerRereview, traceRereview } from "./rereview/engine";
+import {
+	answerRereview,
+	carryingEarlier,
+	traceRereview,
+} from "./rereview/engine";
 import { DeadMoveError, MoveCapError, ThreadPlacer } from "./rereview/threads";
 import { newEvent } from "./review/events";
 import { RefStore } from "./review/refStore";
@@ -50,6 +54,7 @@ vi.mock("./rereview/engine", async (original) => {
 	return {
 		...engine,
 		answerRereview: vi.fn(engine.answerRereview),
+		carryingEarlier: vi.fn(engine.carryingEarlier),
 		traceRereview: vi.fn(engine.traceRereview),
 	};
 });
@@ -2503,6 +2508,53 @@ describe("Session", () => {
 				shape: { code: "S1" },
 			});
 			expect(kinds(toPs2)).toEqual(kinds(answer));
+		});
+
+		it("a job's trace older than the marks (an earlier patch set marked since, by sync) answers pending, then carries as a fresh trace does (CAR-418)", async () => {
+			const s = await Session.open(pr.arg, process.cwd());
+			const ps1 = s.snapshot();
+			await s.setStates(ps1.revision, [
+				{ key: firstKey(s), state: "reviewed" },
+			]);
+			const h2 = pr.moveHead({ "later.txt": "later\n" });
+			await s.checkHead();
+			await settled(s, 1, { head: h2 });
+			const v2 = await s.viewHead(h2);
+			const later = v2.files.find((f) => f.path === "later.txt");
+			// PS2 starts with this mark; a.txt's first cluster carried from PS1.
+			await s.setStates(v2.revision, [
+				{ key: later?.clusters[0]?.key as string, state: "reviewed" },
+			]);
+			expect(s.info().patchset).toBe(2);
+			const h3 = pr.moveHead({ "more.txt": "more\n" });
+			await s.checkHead();
+			// The job's trace as taken before PS1's mark reached this machine:
+			// keyed and traced with no earlier patch set holding a human state.
+			vi.mocked(carryingEarlier).mockImplementationOnce(() => []);
+			const real = vi.mocked(traceRereview).getMockImplementation();
+			if (!real) throw new Error("traceRereview isn't wrapped");
+			vi.mocked(traceRereview).mockImplementationOnce(
+				async (repo, ps, earlier, ...rest) =>
+					real(
+						repo,
+						ps,
+						earlier.map((p) => ({ ...p, states: new Map() })),
+						...rest,
+					),
+			);
+			const answer = await settled(s, 2, { head: h3 });
+			expect(kinds(answer)).toEqual({
+				"a.txt": ["carried:1", "new"],
+				"new.txt": ["new"],
+				"later.txt": ["carried:2"],
+				"more.txt": ["new"],
+			});
+			// The viewed head's provisional carries agree.
+			const v3 = await s.viewHead(h3);
+			expect(v3.files[0]?.clusters[0]).toMatchObject({
+				state: "reviewed",
+				carried: { from: 1, rule: "exact" },
+			});
 		});
 
 		it("the since view's context comes from the interdiff (PS1 numbering on the old side); a file it doesn't touch is one whole-file gap", async () => {

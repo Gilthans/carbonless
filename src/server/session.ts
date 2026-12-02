@@ -296,23 +296,25 @@ interface Endpoints {
 	head: string;
 }
 
-/**
- * The engine's work for one comparison (`Session.rereview`), started on
- * the first ask and never waited for: the answer says `pending` until
- * `done`, and a failure is reported once and the job forgotten.
- */
 /** The progress and earlier patch sets a since answer reads (Session.#walkOf). */
 interface SinceWalk {
 	progress: ProgressState;
 	earlier: EarlierPatchset[];
 }
 
+/**
+ * The engine's work for one comparison (`Session.rereview`), started on
+ * the first ask and never waited for: the answer says `pending` until
+ * `done`, and a failure is reported once and the job forgotten.
+ */
 interface RereviewJob {
 	done: { target: Snapshot; traced: Traced } | null;
 	error: Error | null;
 	/** When it failed (Date.now()): its error is answered until PLACING_FAILURE_KEPT_MS later. */
 	failedAt?: number;
 	settled: Promise<void>;
+	/** A retrace for marks newer than `done`'s trace, written into it when it settles (CAR-418). */
+	refreshing?: Promise<Traced>;
 }
 
 /**
@@ -1032,10 +1034,13 @@ export class Session {
 		}
 		if (!job.done) return { pending: true };
 		const { target, traced } = job.done;
-		// Never waits on the engine: a stale trace answers with less carried.
-		const { answer } = await this.#answerFor(since, target, traced, {
-			wait: false,
+		// Never waits on the engine: a trace older than the marks is traced
+		// again into the job, and the answer is pending until then.
+		const answered = await this.#answerFor(since, target, traced, {
+			refresh: (fresh) => this.#refreshJob(job, fresh),
 		});
+		if (!answered) return { pending: true };
+		const { answer } = answered;
 		return { ...answer, threads: await this.#placedNow(target) };
 	}
 
@@ -1534,10 +1539,12 @@ export class Session {
 		if (!job?.done || job.done.target.revision !== snapshot.revision) {
 			return view;
 		}
-		const { answer } = await this.#answerFor(since, snapshot, job.done.traced, {
-			wait: false,
+		const answered = await this.#answerFor(since, snapshot, job.done.traced, {
+			refresh: (fresh) => this.#refreshJob(job, fresh),
 		});
-		return overlayCarries(view, answer);
+		// A trace older than the marks: no provisional carries until the
+		// job holds the new one.
+		return answered ? overlayCarries(view, answered.answer) : view;
 	}
 
 	/**
@@ -2178,27 +2185,63 @@ export class Session {
 	}
 
 	/**
+	 * A done job's trace replaced by `fresh` once it settles (a retrace for
+	 * marks newer than the job's trace, #answerFor); a failed one fails the
+	 * job, reported once. Each retrace is hooked once.
+	 */
+	#refreshJob(job: RereviewJob, fresh: Promise<Traced>): void {
+		if (job.refreshing === fresh) return;
+		job.refreshing = fresh;
+		const done = fresh.then(
+			(traced) => {
+				if (job.done) job.done = { target: job.done.target, traced };
+			},
+			(error: unknown) => {
+				job.error = error as Error;
+			},
+		);
+		job.settled = Promise.all([job.settled, done]).then(() => {});
+	}
+
+	/**
 	 * The answer and the start the traced result gives under the marks of
 	 * now, with the trace it used. A trace that didn't walk a patch set
 	 * holding a human state now (marks of a later moment, e.g. synced from
-	 * another machine) is traced again; with `wait: false` (a read that
-	 * never waits on the engine) the retrace starts in the background and
-	 * this answer stops carrying at that patch set (answerRereview), so it
-	 * shows less carried, never more.
+	 * another machine) is traced again: awaited, or with `refresh` (a read
+	 * that never waits on the engine) handed to it and no answer (null), so
+	 * the caller says pending rather than answer short.
 	 */
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
 		traced: Traced,
-		{ walk, wait = true }: { walk?: SinceWalk; wait?: boolean } = {},
-	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }> {
+		opts?: { walk?: SinceWalk },
+	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }>;
+	async #answerFor(
+		since: PatchsetRecord,
+		target: Snapshot,
+		traced: Traced,
+		opts: { walk?: SinceWalk; refresh: (fresh: Promise<Traced>) => void },
+	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null>;
+	async #answerFor(
+		since: PatchsetRecord,
+		target: Snapshot,
+		traced: Traced,
+		{
+			walk,
+			refresh,
+		}: { walk?: SinceWalk; refresh?: (fresh: Promise<Traced>) => void } = {},
+	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null> {
 		const { progress, earlier } = walk ?? (await this.#walkOf(since));
 		const walked = new Set(traced.earlier);
 		let current = traced;
 		if (!carryingEarlier(earlier).every((p) => walked.has(p.number))) {
 			const fresh = this.#traced(since, target, { progress, earlier });
-			if (wait) current = await fresh;
-			else fresh.catch(() => {});
+			if (!refresh) current = await fresh;
+			else {
+				refresh(fresh);
+				return null;
+			}
 		}
 		return {
 			...answerRereview(
