@@ -27,7 +27,7 @@ const status: AgentStatus = {
 let visibility: DocumentVisibilityState = "visible";
 const setVisibility = (v: DocumentVisibilityState) => {
 	visibility = v;
-	document.dispatchEvent(new Event("visibilitychange"));
+	document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
 };
 
 function Poll() {

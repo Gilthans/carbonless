@@ -136,12 +136,18 @@ frequency". While a tab is hidden, its polls (`refetchInterval`) skip
 their ticks (TanStack Query's default: a review route would reopen a closed
 review and may ask GitHub). Only the agent's light join route
 (`/agent/join`) is still read, once every `HIDDEN_POLL_MS` (20 min) of a
-hidden spell, never at the hide itself (`useHiddenTick`,
-`src/web/hiddenPoll.ts`). That keeps a spawned buddy alive (its page idle
-time is 30 min) and still puts ⏚ in the tab's title for a join request it
-catches, though most expire (10 min) before a tick reads them. Shown
-again, every poll that missed a tick reads at once, then goes on at its own
-rate (`installHiddenPolling`).
+hidden spell by the wall clock (checked every minute, no request, so a
+machine's sleep can't stretch it), never at the hide itself, and tried
+again twice, 15 s apart, when it fails (`useHiddenTick`, `hiddenRead`,
+`src/web/hiddenPoll.ts`). That keeps a spawned buddy alive: its page idle
+time (`AGENT_PAGE_IDLE_MS`, 30 min) must stay above the hidden read's
+latest moment, and a test ties the two. ⏚ in the tab's title follows the
+hidden read: a join request that comes or goes between two reads shows or
+clears only at the next (most expire, 10 min, before one), and at once
+when the tab is seen. Shown again, every poll that missed a tick reads at
+once, then goes on at its own rate (`installHiddenPolling`). On Home those
+are the reads its focus refetch already makes (same staleness), so a show
+costs no gh call it didn't before.
 
 ## Loading never looks empty
 

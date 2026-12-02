@@ -18,11 +18,23 @@ import type { Query, QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 /**
- * How often a hidden tab reads what it must still hear. Under the agent's
- * page idle time (30 min, host.ts PAGE_IDLE_MS): the hidden tab's join
- * poll is what keeps a spawned buddy alive.
+ * How often a hidden tab reads what it must still hear, by the wall clock.
+ * Well under the agent's page idle time (AGENT_PAGE_IDLE_MS, 30 min): the
+ * hidden tab's join poll is what keeps a spawned buddy alive
+ * (hiddenPoll.test.ts ties the two, with HIDDEN_CHECK_MS and the retries).
  */
 export const HIDDEN_POLL_MS = 20 * 60_000;
+
+/**
+ * How often a hidden tab checks the wall clock (no request): a timer
+ * doesn't count a machine's sleep, so a tick is due by `Date.now()`, never
+ * by a long timer.
+ */
+export const HIDDEN_CHECK_MS = 60_000;
+
+/** A hidden read that fails is tried again this many times, these apart. */
+export const HIDDEN_READ_RETRIES = 2;
+export const HIDDEN_RETRY_MS = 15_000;
 
 const hiddenNow = () =>
 	typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -31,6 +43,11 @@ const hiddenNow = () =>
 let ticks = 0;
 /** The current hidden spell's last tick; 0 while visible or before its first. */
 let spellTick = 0;
+/**
+ * When the hidden spell began, or its last tick: the next is due
+ * HIDDEN_POLL_MS after it (wall clock). Kept across a remount while hidden.
+ */
+let since: number | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 const listeners = new Set<() => void>();
 
@@ -38,21 +55,38 @@ const emit = () => {
 	for (const l of listeners) l();
 };
 
-function sync(): void {
-	if (hiddenNow() && listeners.size > 0) {
-		timer ??= setInterval(() => {
-			ticks++;
-			spellTick = ticks;
-			emit();
-		}, HIDDEN_POLL_MS);
-		return;
-	}
+function check(): void {
+	if (since === null || Date.now() - since < HIDDEN_POLL_MS) return;
+	since = Date.now();
+	ticks++;
+	spellTick = ticks;
+	emit();
+}
+
+function stopTimer(): void {
 	if (timer !== undefined) clearInterval(timer);
 	timer = undefined;
-	if (!hiddenNow() && spellTick !== 0) {
-		spellTick = 0;
-		emit();
+}
+
+function sync(): void {
+	if (!hiddenNow()) {
+		stopTimer();
+		since = null;
+		if (spellTick !== 0) {
+			spellTick = 0;
+			emit();
+		}
+		return;
 	}
+	if (listeners.size === 0) {
+		stopTimer();
+		return;
+	}
+	// A clock set back never pushes the tick out.
+	if (since === null || since > Date.now()) since = Date.now();
+	timer ??= setInterval(check, HIDDEN_CHECK_MS);
+	// A timer late by a sleep: due already.
+	check();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -63,6 +97,9 @@ function subscribe(listener: () => void): () => void {
 		listeners.delete(listener);
 		if (listeners.size === 0) {
 			document.removeEventListener("visibilitychange", sync);
+			// Nobody hears the tab come back: the next subscriber starts with
+			// no tick (and a spell start kept only while still hidden).
+			spellTick = 0;
 		}
 		sync();
 	};
@@ -70,9 +107,10 @@ function subscribe(listener: () => void): () => void {
 
 /**
  * The hidden spell's latest tick: 0 while the tab is visible and until
- * HIDDEN_POLL_MS of a hidden spell has passed, then a new number each
- * HIDDEN_POLL_MS (a fresh one every spell, so a query keyed on it never
- * finds an earlier spell's answer).
+ * HIDDEN_POLL_MS of a hidden spell has passed (by the wall clock, checked
+ * every HIDDEN_CHECK_MS), then a new number each HIDDEN_POLL_MS (a fresh
+ * one every spell, so a query keyed on it never finds an earlier spell's
+ * answer).
  */
 export function useHiddenTick(): number {
 	return useSyncExternalStore(
@@ -80,6 +118,22 @@ export function useHiddenTick(): number {
 		() => spellTick,
 		() => 0,
 	);
+}
+
+/**
+ * `read`, tried again up to HIDDEN_READ_RETRIES times HIDDEN_RETRY_MS apart
+ * when it fails: a hidden tab's read is its only one for HIDDEN_POLL_MS
+ * (TanStack's own retries wait for the tab to be seen).
+ */
+export async function hiddenRead<T>(read: () => Promise<T>): Promise<T> {
+	for (let tries = 0; ; tries++) {
+		try {
+			return await read();
+		} catch (error) {
+			if (tries >= HIDDEN_READ_RETRIES) throw error;
+			await new Promise((done) => setTimeout(done, HIDDEN_RETRY_MS));
+		}
+	}
 }
 
 /** The shortest tick `query` polls at while visible, if it polls. */

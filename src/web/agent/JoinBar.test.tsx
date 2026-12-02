@@ -37,7 +37,7 @@ const status = (more: Partial<AgentStatus> = {}): AgentStatus => ({
 let visibility: DocumentVisibilityState = "visible";
 const setVisibility = (v: DocumentVisibilityState) => {
 	visibility = v;
-	document.dispatchEvent(new Event("visibilitychange"));
+	document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
 };
 
 beforeEach(() => {
@@ -278,9 +278,13 @@ describe("the title prefix", () => {
 		expect(withJoinPrefix("T", false)).toBe("T");
 	});
 
-	/** The hidden tab's light poll answers `poll()`; the status is never read. */
+	/**
+	 * The hidden tab's light poll answers `poll()`; the status (read again
+	 * when the tab is seen) answers what `show` put in.
+	 */
 	const joinPoll = (poll: () => unknown) => {
 		const fetchMock = vi.fn(async (url: string) => {
+			if (url === "/api/agent") return new Response(JSON.stringify(status()));
 			if (url !== "/api/agent/join") throw new Error(`unexpected ${url}`);
 			return new Response(JSON.stringify(poll()));
 		});
@@ -295,7 +299,7 @@ describe("the title prefix", () => {
 		});
 
 	it("shows while a request waits and the tab is hidden; goes once the light poll says it was answered", async () => {
-		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
 		const request = status().joinRequest;
 		let answer: unknown = { joinRequest: request };
 		const fetchMock = joinPoll(() => answer);
@@ -306,21 +310,23 @@ describe("the title prefix", () => {
 		// Never read at the hide: the status just said.
 		expect(fetchMock).not.toHaveBeenCalled();
 		await tick();
-		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		const joins = () =>
+			fetchMock.mock.calls.filter(([url]) => url === "/api/agent/join").length;
+		await vi.waitFor(() => expect(joins()).toBe(1));
 		act(() => setVisibility("visible"));
 		expect(document.title).toBe("Fix it #7 · carbonless");
 		// Answered in another tab while this one is hidden.
 		answer = {};
 		act(() => setVisibility("hidden"));
 		await tick();
-		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await vi.waitFor(() => expect(joins()).toBe(2));
 		await vi.waitFor(() =>
 			expect(document.title).toBe("Fix it #7 · carbonless"),
 		);
 	});
 
 	it("shows when a request reaches a tab already hidden (the light poll, not the status)", async () => {
-		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
 		act(() => setVisibility("hidden"));
 		const fetchMock = joinPoll(() => ({ joinRequest: status().joinRequest }));
 		show(status({ joinRequest: undefined }));
