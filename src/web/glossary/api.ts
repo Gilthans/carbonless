@@ -145,8 +145,10 @@ function withEntry(
 }
 
 /**
- * Sets an entry the server answered into the query; `recompose`: its books
- * changed, so which entry wins a clash may have too (read again).
+ * Sets an entry the server answered into the query, then reads the
+ * composition again when it may have changed: `recompose` (its books
+ * changed), or a review that uses books (a rename, a synonym or a new
+ * term can start or end a clash, so change which entry wins).
  */
 function useSetEntry(recompose = false) {
 	const client = useQueryClient();
@@ -154,7 +156,13 @@ function useSetEntry(recompose = false) {
 		client.setQueryData<GlossaryAnswer>(GLOSSARY_KEY, (d) =>
 			withEntry(d, entry),
 		);
-		if (recompose) void recomposed(client);
+		const d = client.getQueryData<GlossaryAnswer>(GLOSSARY_KEY);
+		if (
+			recompose ||
+			(d?.books?.length ?? 0) > 0 ||
+			(d?.hidden?.length ?? 0) > 0
+		)
+			void recomposed(client);
 	};
 }
 
@@ -187,20 +195,18 @@ export function bookIds(books: readonly BookRef[]): string[] | undefined {
 
 /** Adds an entry, updates one by id, or brings a deleted one back (Undo). */
 export function useDefine() {
-	const client = useQueryClient();
 	const set = useSetEntry();
+	const recompose = useSetEntry(true);
 	return useMutation({
 		mutationFn: (input: DefineInput) =>
 			fetchJson<GlossaryEntry>(
 				path(),
 				json("POST", { ...input, clientId: newClientId() }),
 			),
-		onSuccess: (entry, input) => {
-			set(entry);
-			// Into books (Add with books, an Undo to its books): they may
-			// have been added to the review, and clashes may differ.
-			if (input.books || input.restore) void recomposed(client);
-		},
+		// Into books (Add with books, an Undo to its books): they may have
+		// been added to the review, and clashes may differ.
+		onSuccess: (entry, input) =>
+			(input.books || input.restore ? recompose : set)(entry),
 	});
 }
 

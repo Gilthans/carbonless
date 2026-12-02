@@ -6,11 +6,13 @@
  * rows while any repo is still on its way, never "No reviews" before the
  * answers (principle 8).
  */
+import { AlertIcon } from "@primer/octicons-react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HomeRow, RowReview } from "../../shared/home";
 import { boundReviewId } from "../api";
 import { homeQuery, repoQuery } from "../home/homeApi";
+import { Spinner } from "../Spinner";
 import {
 	PICK_ROW,
 	PICKER_SEARCH_AT,
@@ -67,10 +69,23 @@ export function ReviewPicker(props: {
 	const rows = reads.flatMap((r) => r.data?.rows ?? []);
 	const choices = reviewChoices(rows, boundReviewId());
 	const shown = choices.filter((c) => choiceMatches(c, query));
+	// A repo whose read failed: its reviews are unknown, not none.
+	const failed = reads.filter(
+		(r) => r.isError || (r.data?.error && r.data.rows.length === 0),
+	);
 	// A repo still reading, or the view itself: more may come.
 	const loading =
 		home.isPending ||
-		reads.some((r) => r.isPending || r.data?.complete === false);
+		reads.some(
+			(r) => r.isPending || (r.data?.complete === false && !r.data.error),
+		);
+	const error = home.isError || failed.length > 0;
+	const retrying =
+		(home.isError && home.isFetching) || failed.some((r) => r.isFetching);
+	const retry = () => {
+		if (home.isError) void home.refetch();
+		for (const r of failed) void r.refetch();
+	};
 	return (
 		<PickerShell
 			title={props.title}
@@ -106,9 +121,29 @@ export function ReviewPicker(props: {
 			)}
 			{loading ? (
 				<SkeletonRows label="Loading your reviews" rows={2} />
-			) : home.isError ? (
-				<p role="alert" className="px-2.5 text-sm text-bad">
-					Couldn't read your reviews
+			) : error ? (
+				<p
+					role="alert"
+					data-testid="review-picker-failed"
+					className="flex flex-wrap items-center gap-2 px-2.5 text-sm text-bad"
+				>
+					<AlertIcon size={14} aria-hidden />
+					{shown.length > 0
+						? "Couldn't read all your reviews"
+						: "Couldn't read your reviews"}
+					{retrying ? (
+						<span className="flex h-10 w-16 items-center justify-center">
+							<Spinner label="Reading your reviews" />
+						</span>
+					) : (
+						<button
+							type="button"
+							onClick={retry}
+							className="flex h-10 w-16 items-center justify-center rounded-md font-medium text-link hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							Retry
+						</button>
+					)}
 				</p>
 			) : (
 				shown.length === 0 && (

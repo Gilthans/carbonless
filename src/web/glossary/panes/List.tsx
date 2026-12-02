@@ -90,14 +90,17 @@ export function ListPane() {
 					.filter((e) => inBook(e, filter))
 					.sort(byTerm));
 	const shown = inView?.filter((e) => entryMatches(e, query));
-	const book =
-		filter === REVIEW_BOOK
-			? { ...THIS_REVIEW }
-			: books?.find((b) => b.id === filter);
+	const used = books?.find((b) => b.id === filter);
+	const book = filter === REVIEW_BOOK ? { ...THIS_REVIEW } : used;
+	// The filtered book couldn't be read: an error, never "0 terms" or an
+	// empty list (principle 8).
+	const failed = used?.state === "error";
 	return (
 		<div className="space-y-3">
 			<Strip books={books} pending={isPending} filter={gone ? null : filter} />
-			{book && inView && <BookHeader book={book} count={inView.length} />}
+			{book && inView && (
+				<BookHeader book={book} count={failed ? undefined : inView.length} />
+			)}
 			<div className="relative">
 				<SearchIcon
 					size={16}
@@ -117,6 +120,8 @@ export function ListPane() {
 				<SkeletonRows label="Loading the glossary" />
 			) : isError || !inView ? (
 				<ReadFailed />
+			) : failed && used ? (
+				<BookReadFailed name={used.name} />
 			) : inView.length === 0 ? (
 				<p data-testid="glossary-empty" className="text-sm text-muted">
 					No terms yet
@@ -188,13 +193,13 @@ function Strip(props: {
 	const add = useAddBook();
 	const create = useCreateBook();
 	const pick = (id: string | null) => setBookFilter(id);
-	const chip = (id: string | null, label: React.ReactNode, name: string) => (
+	// Named by their content: a book's name, and its left-out warning.
+	const chip = (id: string | null, label: React.ReactNode) => (
 		<button
 			type="button"
 			aria-pressed={props.filter === id}
 			data-testid="glossary-strip-book"
 			data-book={id ?? "all"}
-			aria-label={name}
 			onClick={() => pick(id)}
 			className={`${STRIP_CHIP} ${chipTone(props.filter === id)}`}
 		>
@@ -207,10 +212,10 @@ function Strip(props: {
 				aria-label="Books"
 				aria-busy={props.pending || undefined}
 				data-testid="glossary-strip"
-				className="flex gap-1.5 overflow-x-auto pb-0.5 max-sm:max-h-[5.375rem] max-sm:flex-wrap max-sm:overflow-y-auto"
+				className="flex gap-1.5 overflow-x-auto pb-0.5 max-sm:max-h-[5.5rem] max-sm:flex-wrap max-sm:overflow-y-auto"
 			>
-				{chip(null, "All", "All")}
-				{chip(REVIEW_BOOK, THIS_REVIEW.name, THIS_REVIEW.name)}
+				{chip(null, "All")}
+				{chip(REVIEW_BOOK, THIS_REVIEW.name)}
 				{props.pending ? (
 					<span
 						role="status"
@@ -227,12 +232,14 @@ function Strip(props: {
 								data-testid="glossary-strip-book"
 								data-book={book.id}
 								data-state="error"
-								className={`${STRIP_CHIP} border-bad pr-1 text-bad`}
+								role="group"
+								aria-label={`Couldn't read ${book.name}`}
+								className={`${STRIP_CHIP} border-bad pr-0 text-bad`}
 							>
 								<AlertIcon size={12} aria-hidden />
 								<span className="max-w-40 truncate">{book.name}</span>
 								{isFetching ? (
-									<span className="flex h-8 w-14 items-center justify-center">
+									<span className="flex h-10 w-14 items-center justify-center">
 										<Spinner label={`Reading ${book.name}`} />
 									</span>
 								) : (
@@ -246,7 +253,7 @@ function Strip(props: {
 												{...trigger}
 												aria-label={`Retry ${book.name}`}
 												onClick={refetch}
-												className="flex h-8 items-center rounded-full px-2 font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+												className="-my-px flex h-10 items-center rounded-full px-3 font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 											>
 												Retry
 											</button>
@@ -263,7 +270,6 @@ function Strip(props: {
 										<span className="max-w-40 truncate">{book.name}</span>
 										{book.dropped ? <Dropped dropped={book.dropped} /> : null}
 									</>,
-									book.name,
 								)}
 							</span>
 						),
@@ -274,8 +280,16 @@ function Strip(props: {
 					aria-haspopup="dialog"
 					aria-expanded={picking}
 					data-testid="glossary-add-book"
-					onClick={() => setPicking((p) => !p)}
-					className={`${STRIP_CHIP} border-dashed border-line-strong text-muted hover:bg-overlay hover:text-ink`}
+					// Until the review's books are known, the picker can't
+					// leave out the ones it already uses.
+					disabled={props.pending}
+					onClick={() => {
+						// A fresh open shows no old failure.
+						add.reset();
+						create.reset();
+						setPicking((p) => !p);
+					}}
+					className={`${STRIP_CHIP} border-dashed border-line-strong text-muted hover:bg-overlay hover:text-ink disabled:text-faint disabled:hover:bg-transparent`}
 				>
 					<PlusIcon size={12} aria-hidden />
 					Add book
@@ -303,6 +317,35 @@ function Strip(props: {
 	);
 }
 
+/** A filtered book that couldn't be read: why, and Retry (a spinner while it reads). */
+function BookReadFailed(props: { name: string }) {
+	const { refetch, isFetching } = useGlossary();
+	return (
+		<p
+			role="alert"
+			data-testid="glossary-book-failed"
+			aria-busy={isFetching || undefined}
+			className="flex flex-wrap items-center gap-2 text-sm text-bad"
+		>
+			<AlertIcon size={14} aria-hidden />
+			<span className="min-w-0 truncate">Couldn't read {props.name}</span>
+			{isFetching ? (
+				<span className="flex h-10 w-16 items-center justify-center">
+					<Spinner label={`Reading ${props.name}`} />
+				</span>
+			) : (
+				<button
+					type="button"
+					onClick={refetch}
+					className="flex h-10 w-16 items-center justify-center rounded-md font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					Retry
+				</button>
+			)}
+		</p>
+	);
+}
+
 /** A book past the review's limit: how many of its terms are left out. */
 function Dropped(props: { dropped: number }) {
 	const text = `${props.dropped} left out: ${BOOK_LIMITS.perReview.toLocaleString("en")} terms at most`;
@@ -322,7 +365,8 @@ function Dropped(props: { dropped: number }) {
 /** A filtered book's header: its name, its count, and (not for This review) its menu. */
 function BookHeader(props: {
 	book: { id: string; name: string };
-	count: number;
+	/** Unknown (the book's read failed): no count shown. */
+	count?: number;
 }) {
 	const { book } = props;
 	const [menu, setMenu] = useState<null | "menu" | "use">(null);
@@ -346,12 +390,14 @@ function BookHeader(props: {
 				>
 					{book.name}
 				</h3>
-				<span
-					data-testid="glossary-book-count"
-					className="shrink-0 text-xs text-muted tabular-nums"
-				>
-					{props.count === 1 ? "1 term" : `${props.count} terms`}
-				</span>
+				{props.count !== undefined && (
+					<span
+						data-testid="glossary-book-count"
+						className="shrink-0 text-xs text-muted tabular-nums"
+					>
+						{props.count === 1 ? "1 term" : `${props.count} terms`}
+					</span>
+				)}
 				<span className="ml-auto" />
 				{own && (
 					<Tooltip content="Book actions" describe={false}>

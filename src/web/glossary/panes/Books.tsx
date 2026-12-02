@@ -111,12 +111,24 @@ export function EntryBooks(props: { entry: GlossaryEntry }) {
 						onRemove={
 							book.id === REVIEW_BOOK
 								? undefined
-								: () => unfile.mutate({ id: entry.id, book: book.id })
+								: () => {
+										file.reset();
+										unfile.mutate({ id: entry.id, book: book.id });
+									}
 						}
 					/>
 				))}
 				<li>
-					<AddBookButton open={picking} onClick={() => setPicking((p) => !p)} />
+					<AddBookButton
+						open={picking}
+						onClick={() => {
+							// A fresh open shows no old failure.
+							file.reset();
+							unfile.reset();
+							create.reset();
+							setPicking((p) => !p);
+						}}
+					/>
 				</li>
 				{picking && (
 					<li className="contents">
@@ -176,7 +188,13 @@ export function DraftBooks(props: {
 				/>
 			))}
 			<li>
-				<AddBookButton open={picking} onClick={() => setPicking((p) => !p)} />
+				<AddBookButton
+					open={picking}
+					onClick={() => {
+						create.reset();
+						setPicking((p) => !p);
+					}}
+				/>
 			</li>
 			{picking && (
 				<li className="contents">
@@ -188,9 +206,9 @@ export function DraftBooks(props: {
 						error={create.error}
 						onClose={() => setPicking(false)}
 						onPick={add}
-						onCreate={(name) =>
-							create.mutate({ name, use: true }, { onSuccess: add })
-						}
+						// Created, not used: Add names it, and only then does the
+						// review use it (a cancelled Add leaves the review as it was).
+						onCreate={(name) => create.mutate({ name }, { onSuccess: add })}
 					/>
 				</li>
 			)}

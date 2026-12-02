@@ -110,12 +110,14 @@ const usedBooks = async (url: string) =>
 	(await call<{ books: UsedBook[] }>(api(url, "glossary"))).books;
 
 /**
- * A second PR on the test's repo, at the first one's head (`title`), in
- * Home's rows with the first: one book used by two reviews. The fake
- * GitHub serves one repo per test, so both PRs share it; books belong to
- * the reviewer, not a repo, so nothing here depends on that.
+ * A second PR (`title`) in a second repo, `<repo>-b`, at the first one's
+ * head, both in Home's rows: one book used by reviews of two repos. The
+ * fake gh routes every repo its scenario's `repos` names to this test,
+ * and clones each from the test's one git fixture, where the PR's head
+ * ref is added.
  */
-function secondPr(p: Pr, title: string): number {
+function secondPr(p: Pr, title: string): { repo: string; number: number } {
+	const repo = `${p.ownerRepo}-b`;
 	const n = p.number + 500;
 	execFileSync("git", ["update-ref", `refs/pull/${n}/head`, p.head()], {
 		cwd: p.repo.path,
@@ -128,7 +130,7 @@ function secondPr(p: Pr, title: string): number {
 			...first.view,
 			number: n,
 			title,
-			url: `https://github.com/${p.ownerRepo}/pull/${n}`,
+			url: `https://github.com/${repo}/pull/${n}`,
 		};
 		(s.prs as Record<number, unknown>)[n] = first;
 		s.repos = {
@@ -140,12 +142,14 @@ function secondPr(p: Pr, title: string): number {
 						title: "First PR",
 						author: "alice",
 					}),
-					homePr({ repo: p.ownerRepo, number: n, title, author: "alice" }),
 				],
+			},
+			[repo]: {
+				prs: [homePr({ repo, number: n, title, author: "alice" })],
 			},
 		};
 	});
-	return n;
+	return { repo, number: n };
 }
 
 const glossary = (page: Page) =>
@@ -277,9 +281,9 @@ test("a book is the same in two reviews: filed on A, added on B, edited on B, A 
 }) => {
 	await installClock(page);
 	const p = await pr(fixture);
-	const n2 = secondPr(p, "Second PR");
+	const second = secondPr(p, "Second PR");
 	const a = await startCrb();
-	const b = await startCrb(`${p.ownerRepo}#${n2}`);
+	const b = await startCrb(`${second.repo}#${second.number}`);
 	const roleMap = (
 		await define(a.url, {
 			term: "RoleMap",
@@ -355,6 +359,33 @@ test("a book is the same in two reviews: filed on A, added on B, edited on B, A 
 	await expect(card(page).getByTestId("glossary-card-definition")).toHaveText(
 		"Edited on B.",
 	);
+
+	// Deleted elsewhere (B's tab, the agent): A's open book view goes back
+	// to All on its next poll, the book and its term gone, no crash.
+	await press(
+		card(page).getByRole("button", { name: "Open in glossary" }),
+		isMobile,
+	);
+	await press(glossary(page).getByRole("button", { name: "Back" }), isMobile);
+	await press(stripBook(page, name), isMobile);
+	await expect(glossary(page).getByTestId("glossary-book-name")).toHaveText(
+		name,
+	);
+	const { books } = await call<{ books: MyBook[] }>(at(a.url, "/api/books"));
+	const id = books.find((x) => x.name === name)?.id;
+	expect(id).toBeTruthy();
+	await call(at(a.url, `/api/books/${id}`), { method: "DELETE" });
+	await nextStatusPoll(page);
+	await expect(stripBook(page, name)).toHaveCount(0);
+	await expect(glossary(page).getByTestId("glossary-book-header")).toHaveCount(
+		0,
+	);
+	await expect(
+		glossary(page).locator(
+			`[data-testid="glossary-row"][data-entry="${roleMap}"]`,
+		),
+	).toHaveCount(0);
+	await expect(row(section, LINE(2)).locator("[data-glossary]")).toHaveCount(0);
 });
 
 test("a clash: This review's entry wins; Also in expands the book's, and Open edits it there", async ({
@@ -449,9 +480,9 @@ test("a book's view: filter, rename, use in another review, remove, add back, de
 	// resolve (browser-trace.spec.ts's).
 	expectConsoleError(/ERR_NAME_NOT_RESOLVED/);
 	const p = await pr(fixture);
-	const n2 = secondPr(p, "Second PR");
+	const second = secondPr(p, "Second PR");
 	const a = await startCrb();
-	const b = await startCrb(`${p.ownerRepo}#${n2}`);
+	const b = await startCrb(`${second.repo}#${second.number}`);
 	const name = bookName("Kafka");
 	const renamed = bookName("Kafka streams");
 	const book = await createBook(a.url, name);
@@ -669,4 +700,34 @@ test("the since view: a book's terms underline and its strip works", async ({
 		"data-entry",
 		entity.id,
 	);
+});
+
+test("on a phone the strip wraps to two lines at most, then scrolls", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "the two-line cap is the phone's");
+	await pr(fixture);
+	const a = await startCrb();
+	for (let i = 0; i < 6; i++) await createBook(a.url, bookName(`Book ${i}`));
+	await openWorker(page, a.url);
+	await openList(page, isMobile);
+	const box = await strip(page).evaluate((el) => ({
+		client: el.clientHeight,
+		scroll: el.scrollHeight,
+		chip: (el.querySelector("button") as HTMLElement).offsetHeight,
+		max: Number.parseFloat(getComputedStyle(el).maxHeight),
+		gap: Number.parseFloat(getComputedStyle(el).rowGap),
+		pad: Number.parseFloat(getComputedStyle(el).paddingBottom),
+	}));
+	// Exactly two lines fit without scrolling (no 2px scroll).
+	expect(box.max).toBeGreaterThanOrEqual(2 * box.chip + box.gap + box.pad);
+	// Two 40px lines and the gap (and its 2px bottom padding): no more.
+	expect(box.chip).toBeGreaterThanOrEqual(40);
+	expect(box.client).toBeLessThanOrEqual(88);
+	expect(box.client).toBeGreaterThanOrEqual(2 * box.chip);
+	expect(box.scroll).toBeGreaterThan(box.client);
+	await expectNoPageOverflow(page);
 });

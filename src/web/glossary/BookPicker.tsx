@@ -108,6 +108,11 @@ export function PickerSearch(props: {
 			placeholder={props.label}
 			value={props.value}
 			onChange={(e) => props.onChange(e.target.value)}
+			// The picker may sit inside the Add and Edit panes' forms: Enter
+			// here never submits them.
+			onKeyDown={(e) => {
+				if (e.key === "Enter") e.preventDefault();
+			}}
 			className={`${FIELD} h-10`}
 		/>
 	);

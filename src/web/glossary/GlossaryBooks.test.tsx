@@ -776,3 +776,176 @@ describe("the card", () => {
 		expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
 	});
 });
+
+describe("fix round 1", () => {
+	it("Enter in the picker's search never submits the Add form around it", async () => {
+		routes["GET /api/books"] = () =>
+			json({
+				books: Array.from({ length: 9 }, (_, i) =>
+					mine({ id: `01jbk0000000000000000001${i}`, name: `Book ${i}` }),
+				),
+			});
+		act(() => openGlossary({ kind: "add", text: "Offset" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-add");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		const search = await screen.findByRole("searchbox", {
+			name: "Find a book",
+		});
+		await user.type(search, "Book 3{Enter}");
+		expect(screen.getByTestId("glossary-add")).toBeInTheDocument();
+		expect(writes.filter((w) => w.path === "/api/glossary")).toEqual([]);
+	});
+
+	it("a filtered book whose read fails shows the error with Retry, never 0 terms or No terms yet", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		const { client, user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		expect(screen.getByTestId("glossary-book-count")).toHaveTextContent(
+			"3 terms",
+		);
+		routes["GET /api/glossary"] = () =>
+			json({
+				entries: ENTRIES.filter((e) => !e.books.some((b) => b.id === KAFKA.id)),
+				books: [used(KAFKA, { state: "error", count: 0 }), used(BILLING)],
+				hidden: [],
+				revision: "r2",
+			});
+		await act(() => client.invalidateQueries({ queryKey: ["glossary"] }));
+		const failed = await screen.findByTestId("glossary-book-failed");
+		expect(failed).toHaveTextContent("Couldn't read Kafka");
+		expect(
+			within(failed).getByRole("button", { name: "Retry" }),
+		).toBeInTheDocument();
+		expect(screen.queryByTestId("glossary-empty")).toBeNull();
+		expect(screen.queryByTestId("glossary-book-count")).toBeNull();
+		// The strip's chip says the same.
+		expect(
+			within(strip()).getByRole("group", { name: "Couldn't read Kafka" }),
+		).toBeInTheDocument();
+	});
+
+	it("the review picker shows a failed repo read as an error with Retry, never No other reviews", async () => {
+		let repoReads = 0;
+		routes["GET /api/home"] = () =>
+			json({ startedRepos: ["acme/ingest"], refreshMinutes: 5 });
+		routes["GET /api/home/repos/acme/ingest"] = () => {
+			repoReads++;
+			return json({ error: "boom" }, 500);
+		};
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(
+			screen.getByRole("button", { name: "Use in another review…" }),
+		);
+		const failed = await screen.findByTestId("review-picker-failed");
+		expect(failed).toHaveTextContent("Couldn't read your reviews");
+		expect(screen.queryByTestId("review-picker-empty")).toBeNull();
+		const before = repoReads;
+		await user.click(within(failed).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(repoReads).toBeGreaterThan(before));
+	});
+
+	it("the page's own rename reads the composition again when the review uses books", async () => {
+		let reads = 0;
+		const base = routes["GET /api/glossary"] as () => Response;
+		routes["GET /api/glossary"] = () => {
+			reads++;
+			return base();
+		};
+		answer = () =>
+			json(entry(4, "Worker2", [REVIEW], { definition: "Renamed." }));
+		act(() => openGlossary({ kind: "edit", id: ID(4) }));
+		const { user } = show();
+		const term = await screen.findByRole("textbox", { name: "Term" });
+		expect(reads).toBe(1);
+		await user.clear(term);
+		await user.type(term, "Worker2");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		// Kafka's Worker may win now: the clash is read again, not guessed.
+		await waitFor(() => expect(reads).toBe(2));
+	});
+
+	it("a book left out past the limit says so in its chip's name", async () => {
+		routes["GET /api/glossary"] = () =>
+			json({
+				entries: ENTRIES,
+				books: [used(KAFKA, { count: 3, dropped: 4 }), used(BILLING)],
+				hidden: HIDDEN,
+				revision: "r1",
+			});
+		act(() => openGlossary({ kind: "list" }));
+		show();
+		await screen.findByTestId("glossary-list");
+		expect(
+			within(strip()).getByRole("button", { name: /^Kafka.*4 left out/ }),
+		).toBeInTheDocument();
+	});
+
+	it("+ Add book is off until the review's books are known; a reopened picker shows no old failure", async () => {
+		const held = heldJson();
+		routes["GET /api/glossary"] = () => held.response;
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		const addBook = await within(strip()).findByRole("button", {
+			name: "Add book",
+		});
+		expect(addBook).toBeDisabled();
+		held.release({
+			entries: ENTRIES,
+			books: BOOKS,
+			hidden: HIDDEN,
+			revision: "r1",
+		});
+		await waitFor(() => expect(addBook).toBeEnabled());
+		answer = () => json({ error: "No such book" }, 400);
+		await user.click(addBook);
+		await user.click(await screen.findByText("Postgres"));
+		expect(await screen.findByTestId("glossary-write-error")).toHaveTextContent(
+			"No such book",
+		);
+		await user.click(addBook);
+		expect(screen.queryByTestId("book-picker")).toBeNull();
+		await user.click(addBook);
+		await screen.findByText("Postgres");
+		expect(screen.queryByTestId("glossary-write-error")).toBeNull();
+	});
+
+	it("New book… in the Add pane creates the book without using it; Add names it", async () => {
+		answer = (method, path) =>
+			method === "POST" && path === "/api/books"
+				? json(mine({ id: "01jbk000000000000000000009", name: "Streams" }))
+				: json(
+						entry(9, "Offset", [
+							{ id: "01jbk000000000000000000009", name: "Streams" },
+						]),
+					);
+		act(() => openGlossary({ kind: "add", text: "Offset" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-add");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		await user.click(await screen.findByTestId("book-new"));
+		await user.type(
+			screen.getByRole("textbox", { name: "Book name" }),
+			"Streams{Enter}",
+		);
+		await waitFor(() =>
+			expect(chips()).toEqual(["01jbk000000000000000000009"]),
+		);
+		// Not used by the review yet: a cancelled Add leaves it as it was.
+		expect(writes).toEqual([
+			{ method: "POST", path: "/api/books", body: { name: "Streams" } },
+		]);
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		await waitFor(() =>
+			expect(writes.at(-1)).toMatchObject({
+				path: "/api/glossary",
+				body: { books: ["01jbk000000000000000000009"] },
+			}),
+		);
+	});
+});
