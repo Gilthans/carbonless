@@ -59,7 +59,9 @@ afterEach(() => {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
-	rmSync(dir, { recursive: true, force: true });
+	// The updater's log lines are written in the background (#log): one
+	// landing while the dir is removed makes rm see ENOTEMPTY; it tries again.
+	rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 /** A clock the IdleWatch reads: past QUIET_MS from the start. */
@@ -268,6 +270,14 @@ describe("auto-install (CAR-423)", () => {
 		await u.settled();
 		expect(await u.autoInstallIfIdle()).toBe(false);
 		expect(helpers).toEqual([]);
+		// Said in the update log (written in the background).
+		await expect
+			.poll(() =>
+				existsSync(join(dir, "update.log"))
+					? readFileSync(join(dir, "update.log"), "utf8")
+					: "",
+			)
+			.toContain("auto-install of 0.3.0 skipped");
 		u.stop();
 	});
 
