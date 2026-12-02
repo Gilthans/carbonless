@@ -1696,14 +1696,15 @@ unreachable, so a later prune can drop them.
   at low git priority under an activity of its own (the page renders from
   the unconverted ref meanwhile: the same marks either way); the
   session's close waits for it. It builds its snapshots from the pins on
-  its own, never through the session's shared ones: a page read of the
-  same patch set (the since view) never waits on a build started at
-  background priority, at the cost of building an earlier patch set
-  twice, once (only for a review that still holds old marks). An open of
-  a converted review reads only its events as the page does (cached by
-  tip): no history walk. A mark written while it converts makes its compare-and-swap fail:
-  it reads the new tip and converts again (5 tries, else left as it
-  was), so the mark is kept. Never in a view of the past or a pinned
+  its own, never through the session's shared ones, so a page read of
+  the same patch set (the since view) never waits on a build started at
+  background priority. The cost: an earlier patch set's snapshot may be
+  built twice, by the conversion and by the page, and only on the open
+  that converts a review still holding old marks. An open of a review
+  already converted reads only its events, as the page does (cached by
+  tip): no history walk. A mark written while it converts makes its
+  compare-and-swap fail: it reads the new tip and converts again (5
+  tries, else left as it was), so the mark is kept. Never in a view of the past or a pinned
   head (dev modes); a review whose PR is over is compaction's.
 - **Other clones of a converted ref.** Nothing pushes or fetches review
   refs yet (sync, CAR-12, is not built): each clone converts its own copy

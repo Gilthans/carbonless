@@ -400,17 +400,18 @@ function isLegacyLine(line: string): boolean {
 }
 
 /**
- * A progress ref's lines with its old-format marks converted (convertLegacy),
- * each patch set's snapshot built from its pins (else its record); null
- * when a snapshot can't be built or the conversion doesn't fold the same.
- */
-/**
  * A conversion's outcome: the converted lines; "mismatch" when it can't
  * fold the same (or a pin names another snapshot: lasting); "unavailable"
  * when a snapshot couldn't be built (maybe transient).
  */
 type ConvertOutcome = string[] | "mismatch" | "unavailable";
 
+/**
+ * A progress ref's lines with its old-format marks converted
+ * (convertLegacy), each patch set's snapshot from `source`, else built
+ * from its pins (else its record): "unavailable" when a snapshot can't be
+ * built, "mismatch" when the conversion doesn't fold the same.
+ */
 async function convertRef(
 	store: RefStore,
 	ref: string,
