@@ -15,7 +15,13 @@ export type RendererId = "text" | "binary" | "image" | "markdown";
 export type RendererFile = Pick<
 	FileSummary,
 	"path" | "binary" | "submodule" | "lfs" | "markdownBlocks" | "markdownSkipped"
->;
+> & {
+	/**
+	 * Shown from its lines only (the since view's gone file, CAR-269: no
+	 * image body): Image is never offered; Rendered still is, by its flag.
+	 */
+	linesOnly?: true;
+};
 
 export interface Renderer {
 	id: RendererId;
@@ -34,7 +40,7 @@ export interface Renderer {
 
 /** An image path crb can draw: not an LFS pointer or a submodule. */
 const drawable = (file: RendererFile) =>
-	isImagePath(file.path) && !file.lfs && !file.submodule;
+	isImagePath(file.path) && !file.lfs && !file.submodule && !file.linesOnly;
 
 /**
  * A Markdown file whose clusters the server cut at its blocks
@@ -82,6 +88,7 @@ export function rendererChoices(file: RendererFile): RendererId[] {
 	const plain: RendererId = file.binary ? "binary" : "text";
 	if (file.lfs || file.submodule) return [plain];
 	if (renderable(file)) return ["markdown", "text"];
+	if (file.linesOnly) return [plain];
 	if (isImagePath(file.path)) return ["image", plain];
 	// An unknown binary may be an image (the server checks its bytes).
 	return file.binary ? ["binary", "image"] : ["text"];

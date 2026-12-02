@@ -52,6 +52,16 @@ describe("rendererChoices", () => {
 		["an LFS pointer", f("big.png", { lfs: true }), ["text"]],
 		["a submodule", f("vendor/lib", { submodule: true }), ["text"]],
 		[
+			"a gone file's SVG (lines only, CAR-269)",
+			f("icon.svg", { linesOnly: true }),
+			["text"],
+		],
+		[
+			"a gone file's Markdown (lines only, CAR-269)",
+			f("a.md", { linesOnly: true, markdownBlocks: true }),
+			["markdown", "text"],
+		],
+		[
 			"a submodule at an image path",
 			f("vendor/logo.png", { submodule: true }),
 			["text"],
@@ -107,6 +117,12 @@ describe("resolveRenderer", () => {
 		expect(resolveRenderer(f("a.png", { binary: true }), "text")).toBe("image");
 		expect(resolveRenderer(f("a.ts"), "image")).toBe("text");
 		expect(resolveRenderer(f("a.ts"), "binary")).toBe("text");
+	});
+
+	it("a gone file's image path shows as text, whatever was picked (CAR-269)", () => {
+		const svg = f("icon.svg", { linesOnly: true });
+		expect(resolveRenderer(svg, undefined)).toBe("text");
+		expect(resolveRenderer(svg, "image")).toBe("text");
 	});
 
 	it("shows an LFS pointer as text, whatever was picked", () => {

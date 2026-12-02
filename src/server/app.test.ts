@@ -6,10 +6,16 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { request } from "node:http";
+import {
+	type ClientRequest,
+	get as httpGet,
+	type IncomingMessage,
+	request,
+} from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFakeAcp, writeAcpScenario } from "../../test/fake-acp/scenario";
@@ -43,13 +49,14 @@ import { agentConfigSaveCount, setServerMcp } from "./agent/host";
 import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
 import { clonePath } from "./clone";
-import { GitError } from "./git";
+import { GitError, gitChildren } from "./git";
 import type { HomeService } from "./home/homeService";
 import { SessionRegistry } from "./registry";
 import { ThreadPlacer } from "./rereview/threads";
 import { newEvent } from "./review/events";
 import { RefStore } from "./review/refStore";
-import { PLACING_FAILURE_KEPT_MS, Session } from "./session";
+import { PLACING_FAILURE_KEPT_MS, Session, STREAM_MIN_BYTES } from "./session";
+import { onSpawn } from "./spawnWatch";
 import { TEST_HOOK_HEADER } from "./testHooks";
 import { BOOT_ID, BUILD, VERSION_HEADER } from "./version";
 
@@ -4918,7 +4925,7 @@ describe("blob route", () => {
 	});
 
 	it("HEAD answers the headers without reading the bytes", async () => {
-		const read = vi.spyOn(Session.prototype, "blobBytes");
+		const read = vi.spyOn(Session.prototype, "blobStream");
 		try {
 			const head = await blob("pic.png", "side=new", { method: "HEAD" });
 			expect(head.statusCode).toBe(200);
@@ -4945,7 +4952,7 @@ describe("blob route", () => {
 
 	it("an error after the blob is found is never cached", async () => {
 		const read = vi
-			.spyOn(Session.prototype, "blobBytes")
+			.spyOn(Session.prototype, "blobStream")
 			.mockRejectedValue(new GitError("cat-file failed"));
 		try {
 			for (const query of ["side=new", "side=new&sniff=1"]) {
@@ -5117,5 +5124,212 @@ describe("blob route", () => {
 		} finally {
 			await keyed.close();
 		}
+	});
+});
+
+describe("blob route streams (CAR-189)", () => {
+	const SIZE = 4_000_000;
+	const sized = (n: number) =>
+		Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			Buffer.alloc(n - 8, 9),
+		]);
+	const big = sized(SIZE);
+	// Well past what the socket buffers (loopback autotunes to ~6 MB) can
+	// hold, so a git the client left can't finish by itself.
+	const HUGE = 24_000_000;
+	/** A git is gone: generous, for a loaded machine and Windows. */
+	const GONE_MS = 20_000;
+	/** The `cat-file blob` gits started while `fn` runs. */
+	const streamsDuring = async (fn: () => Promise<unknown>) => {
+		let n = 0;
+		const off = onSpawn((note) => {
+			if (note.args[0] === "cat-file" && note.args.includes("blob")) n++;
+		});
+		try {
+			await fn();
+		} finally {
+			off();
+		}
+		return n;
+	};
+	let pr: PrFixture;
+	let registry: SessionRegistry;
+	let app: FastifyInstance;
+	let url: string;
+	let urlOf: (path: string) => string;
+	let port: number;
+
+	beforeEach(async () => {
+		pr = createPrFixture({
+			pr: {
+				binary: {
+					"big.png": big,
+					"huge.png": sized(HUGE),
+					"small.png": sized(1000),
+					"at.png": sized(STREAM_MIN_BYTES),
+					"over.png": sized(STREAM_MIN_BYTES + 1),
+				},
+			},
+		});
+		registry = new SessionRegistry();
+		const { id } = await registry.open({ pr: pr.arg });
+		app = await buildApp(registry, { accessKey: null });
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const address = app.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		port = address.port;
+		const view: ReviewView = (
+			await app.inject({
+				url: `/api/r/${id}/review`,
+				headers: { host: `127.0.0.1:${port}` },
+			})
+		).json();
+		urlOf = (path) => {
+			const file = view.files.find((f) => f.path === path);
+			if (!file) throw new Error(`no ${path}`);
+			return `/api/r/${id}/files/${file.index}/blob?revision=${view.revision}&side=new`;
+		};
+		url = urlOf("big.png");
+	});
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await app.close();
+		await registry.closeAll();
+		await pr.cleanup();
+	});
+
+	/** A GET over a real socket, handing the response to `onResponse`. */
+	const get = (
+		onResponse: (res: IncomingMessage, req: ClientRequest) => void,
+		path = url,
+	) =>
+		new Promise<{ ended: boolean }>((resolve) => {
+			const req = httpGet({ host: "127.0.0.1", port, path }, (res) => {
+				let ended = false;
+				res.on("end", () => {
+					ended = true;
+				});
+				res.on("error", () => {});
+				res.on("close", () => resolve({ ended }));
+				onResponse(res, req);
+			});
+			req.on("error", () => resolve({ ended: false }));
+		});
+
+	it("sends every byte without ever building a buffer of the blob's size", async () => {
+		// The route's code path: any Buffer made or joined while the request
+		// runs is measured; none may come near the blob's size. (The client
+		// below counts bytes, never joins them.)
+		const made: number[] = [];
+		for (const fn of [
+			"concat",
+			"alloc",
+			"allocUnsafe",
+			"allocUnsafeSlow",
+		] as const) {
+			const original = Buffer[fn] as (...a: unknown[]) => Buffer;
+			vi.spyOn(Buffer, fn).mockImplementation(((...a: unknown[]) => {
+				const out = original.apply(Buffer, a);
+				made.push(out.length);
+				return out;
+			}) as never);
+		}
+		let received = 0;
+		let length = "";
+		const { ended } = await get((res) => {
+			length = String(res.headers["content-length"]);
+			res.on("data", (c: Buffer) => {
+				received += c.length;
+			});
+		});
+		expect(ended).toBe(true);
+		expect(received).toBe(SIZE);
+		expect(length).toBe(String(SIZE));
+		expect(Math.max(0, ...made)).toBeLessThan(SIZE / 8);
+	});
+
+	it("a read that fails part way aborts the response: never a clean 200", async () => {
+		let source: PassThrough | undefined;
+		vi.spyOn(Session.prototype, "blobStream").mockImplementation(async () => {
+			source = new PassThrough();
+			source.write(Buffer.alloc(1000, 1));
+			return { stream: source, head: Buffer.alloc(0) };
+		});
+		let received = 0;
+		const { ended } = await get((res) => {
+			res.on("data", (c: Buffer) => {
+				received += c.length;
+				// The failure comes once the client has the first bytes (a 200
+				// already sent): no timer.
+				source?.destroy(new GitError("cat-file failed"));
+			});
+		});
+		expect(ended).toBe(false);
+		expect(received).toBeLessThan(SIZE);
+	});
+
+	it("a client that hangs up stops the git that was blocked writing to it", async () => {
+		await get((res, req) => {
+			// Not reading: git fills the socket and pipes, far short of the end.
+			res.pause();
+			void vi
+				.waitFor(
+					() => {
+						expect(gitChildren().some((c) => c.includes("cat-file blob"))).toBe(
+							true,
+						);
+					},
+					{ timeout: GONE_MS },
+				)
+				.then(() => req.destroy());
+		}, urlOf("huge.png"));
+		await vi.waitFor(() => expect(gitChildren()).toEqual([]), {
+			timeout: GONE_MS,
+		});
+	});
+
+	it("streams from its own git past 1 MiB; up to it, the clone's shared reader", async () => {
+		for (const [path, streams] of [
+			["small.png", 0],
+			["at.png", 0],
+			["over.png", 1],
+		] as const) {
+			let received = 0;
+			const n = await streamsDuring(() =>
+				get((res) => {
+					res.on("data", (c: Buffer) => {
+						received += c.length;
+					});
+				}, urlOf(path)),
+			);
+			expect(n, path).toBe(streams);
+			expect(received, path).toBe(
+				{
+					"small.png": 1000,
+					"at.png": STREAM_MIN_BYTES,
+					"over.png": STREAM_MIN_BYTES + 1,
+				}[path],
+			);
+		}
+	});
+
+	it("a 304 and a HEAD open no stream", async () => {
+		const open = vi.spyOn(Session.prototype, "blobStream");
+		const first = await app.inject({
+			url,
+			method: "HEAD",
+			headers: { host: `127.0.0.1:${port}` },
+		});
+		expect(first.statusCode).toBe(200);
+		const again = await app.inject({
+			url,
+			headers: {
+				host: `127.0.0.1:${port}`,
+				"if-none-match": first.headers.etag as string,
+			},
+		});
+		expect(again.statusCode).toBe(304);
+		expect(open).not.toHaveBeenCalled();
 	});
 });

@@ -580,3 +580,75 @@ test("Text to Image deep in a long SVG: the toolbar goes back to where it was pi
 		)
 		.toBeLessThan(1.5);
 });
+
+test("the since view: in a .md file put back to base since (a gone file), switching mid-file keeps the line read (CAR-269)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const KEEP = "keep.txt";
+	const p = await pr({
+		base: { [DOC]: doc(false), [KEEP]: "k\n" },
+		files: [{ message: "edit", files: { [DOC]: doc(true), [KEEP]: "k1\n" } }],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of [DOC, KEEP]) {
+		const section = fileSection(page, path);
+		const expand = section.getByRole("button", { name: "Expand file" });
+		if (await expand.isVisible()) await expand.click();
+		await marksReady(page, section);
+		await section
+			.getByRole("button", { name: "Mark remaining reviewed" })
+			.click();
+		await expect(
+			section.getByRole("button", { name: "Unmark reviewed" }),
+		).toBeVisible();
+	}
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The push puts the document back to base: a gone file of the since view.
+	p.moveHead({ message: "undo", files: { [DOC]: doc(false), [KEEP]: "k2\n" } });
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const section = fileSection(page, DOC);
+	await expect(section).toHaveAttribute("data-gone-file", DOC, GIT_WAIT);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	const folds = section.getByTestId("md-fold");
+	for (let n = await folds.count(); n > 0; n = await folds.count()) {
+		await folds.first().click();
+		await expect(folds).toHaveCount(n - 1);
+	}
+	// Deep in Rendered: Text keeps the paragraph read where it was, and back;
+	// the bar pinned under the gone file's header, as on any file.
+	await switchKeepsPlace(
+		section,
+		renderedRow(section, "Para 50 stays"),
+		"Text",
+		textRow(section, "Para 50 stays"),
+		"text",
+	);
+	await switchKeepsPlace(
+		section,
+		textRow(section, "Para 71 stays"),
+		"Rendered",
+		renderedRow(section, "Para 71 stays"),
+		"markdown",
+	);
+});

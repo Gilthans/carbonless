@@ -2059,6 +2059,7 @@ export function FilesPage() {
 																sinceMarks={data.sinceMarks}
 																pieces={file.pieces}
 																readOnly={readOnly}
+																files={data.files}
 																expanded={open === keyOf(file.index)}
 																onExpandedChange={(expanded) =>
 																	toggleFile(file.index, expanded)
