@@ -289,3 +289,46 @@ describe("the answer with untraced unmarked patch sets is the answer of tracing 
 		});
 	}
 });
+
+describe("an answer never carries past an untraced earlier patch set with a human state (CAR-418, principle 2)", () => {
+	let h: RereviewHistory;
+	beforeAll(() => {
+		h = createRereviewHistory();
+	});
+	afterAll(() => h.cleanup());
+
+	it("an untick synced to PS2 after the trace (which skipped PS2, then unmarked) blocks PS1's mark: nothing carries from PS1", async () => {
+		// PS1 and PS2 on one head (a push of the same thing): one cluster key.
+		const ps1 = await buildSnapshot(h.path, h.b0, h.p2);
+		const ps2 = await buildSnapshot(h.path, h.b0, h.p2);
+		const ps3 = await buildSnapshot(h.path, h.b0, h.reworked);
+		const target = targetOf(await buildSnapshot(h.path, h.b0, h.reworkedBack));
+		const since = sinceOf(3, ps3, marked(ps3));
+		const atTrace = [
+			earlierOf(2, ps2, new Map()),
+			earlierOf(1, ps1, marked(ps1)),
+		];
+		const traced = await traceRereview(h.path, since, atTrace, target);
+		expect(traced.earlier).toEqual([1]);
+		// The untick on PS2 arrives later (synced from another machine).
+		const x = ps1.files
+			.flatMap((f) => f.clusters)
+			.find((c) => c.newStart === 30)?.key as string;
+		const now = [
+			earlierOf(2, ps2, new Map([[x, { state: "unreviewed" as const }]])),
+			earlierOf(1, ps1, marked(ps1)),
+		];
+		const { answer } = answerRereview(traced, since, now, target);
+		const carried = answer.files.flatMap((f) =>
+			f.clusters.filter((c) => c.kind === "carried"),
+		);
+		expect(carried.filter((c) => "from" in c && c.from === 1)).toEqual([]);
+		// The trace of the moment agrees: PS2's untick blocks PS1's mark.
+		const fresh = await traceRereview(h.path, since, now, target);
+		expect(
+			answerRereview(fresh, since, now, target)
+				.answer.files.flatMap((f) => f.clusters)
+				.filter((c) => c.kind === "carried" && c.from === 1),
+		).toEqual([]);
+	});
+});

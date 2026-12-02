@@ -542,10 +542,14 @@ state never), so the trace (`traceRereview`) diffs into the target only
 the earlier patch sets holding one (`carryingEarlier`), and an identical
 diff once: one with no human state costs no git, however many pushes the
 PR has. The cached trace is keyed by those patch sets (`<number>@<snapshot
-id>`, `ENGINE_VERSION` 14) and lists them (`earlier`); an answer whose
-marks name a patch set the trace didn't walk traces again, so a carry is
-never lost to a stale trace. The answer is the one tracing every patch
-set gives (`earlierDiffs.test.ts`).
+id>`, `ENGINE_VERSION` 14) and lists them (`earlier`). Marks can reach a
+patch set after its trace (synced from another machine): the answer
+(`answerRereview`) then walks back only to the first patch set holding a
+human state the trace didn't walk, so it carries less, never more (an
+untick there may block an older mark), and the session traces again
+(a read that never waits on the engine answers with the shorter walk
+meanwhile). The answer is the one tracing every patch set gives
+(`earlierDiffs.test.ts`).
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
 since CAR-373 folds with no diff. Old events are read through the patch
