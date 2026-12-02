@@ -1,6 +1,11 @@
-import { runGit } from "../git.js";
+import type { Snapshot } from "../../shared/types.js";
+import { Activity, runIn } from "../activity.js";
+import { buildSnapshot } from "../diff/snapshot.js";
+import { inBackground, runGit } from "../git.js";
 import { tracer } from "../trace.js";
-import { isSlug, newEvent, parseEventLines } from "./events.js";
+import { conversionPatchsets, convertLegacy, parseLine } from "./convert.js";
+import { type CrbEvent, isSlug, newEvent, parseEventLines } from "./events.js";
+import { isLegacyMark } from "./fold.js";
 import { RefConflictError, RefStore } from "./refStore.js";
 
 /*
@@ -106,10 +111,23 @@ async function compactNow(
 	const result: CompactResult = { compacted: [], skipped: [] };
 	try {
 		for (const { ref, tip, parents } of await eventRefs(store, reviewId)) {
-			if (parents === 0) continue;
+			const progress = ref.endsWith("/progress");
+			// A single commit has nothing to compact, unless it is a progress
+			// ref still holding old-format marks to convert (CAR-373).
+			if (parents === 0 && !progress) continue;
 			const author = EVENT_REF.exec(ref)?.[1] ?? actor;
+			const convert = progress
+				? (lines: string[]) => convertRef(store, ref, lines, author)
+				: undefined;
 			try {
-				const done = await compactRef(store, ref, tip, author, options);
+				const done = await compactRef(
+					store,
+					ref,
+					tip,
+					author,
+					options,
+					convert,
+				);
 				if (done) result.compacted.push(done);
 			} catch (error) {
 				result.skipped.push({
@@ -159,7 +177,13 @@ async function eventRefs(
 async function historyOf(
 	store: RefStore,
 	tip: string,
-): Promise<{ commits: number; lines: string[]; compactedRoot: boolean }> {
+): Promise<{
+	commits: number;
+	lines: string[];
+	compactedRoot: boolean;
+	/** The root's compaction found its old marks couldn't be converted. */
+	unconverted: boolean;
+}> {
 	const out = await runGit(store.repo, [
 		"--no-replace-objects",
 		"-c",
@@ -193,10 +217,15 @@ async function historyOf(
 			lines.push(text);
 		}
 	}
-	const compactedRoot = parseEventLines(records[0] ?? "").some(
+	const marker = parseEventLines(records[0] ?? "").find(
 		(e) => e.type === "compacted",
 	);
-	return { commits: records.length, lines, compactedRoot };
+	return {
+		commits: records.length,
+		lines,
+		compactedRoot: marker !== undefined,
+		unconverted: marker?.details?.unconverted === true,
+	};
 }
 
 async function compactRef(
@@ -205,19 +234,44 @@ async function compactRef(
 	firstTip: string,
 	author: string,
 	options: CompactOptions,
+	convert?: (lines: string[]) => Promise<ConvertOutcome>,
 ): Promise<CompactedRef | null> {
 	let tip: string | null = firstTip;
 	for (let attempt = 1; ; attempt++) {
-		const { commits, lines, compactedRoot } = await historyOf(store, tip);
-		// Already one commit (another compaction won the race): done.
-		if (commits <= 1) return null;
-		// Compacted before, and too little on top yet to be worth a copy.
+		const history = await historyOf(store, tip);
+		const { commits, compactedRoot } = history;
+		// Old-format marks become line marks when the result folds the same
+		// (convert.ts); else the lines stay as they are. A conversion that
+		// failed is recorded in the marker (one rewrite) and not tried again
+		// until the ref is compacted again anyway.
 		const after = options.recompactAfter ?? RECOMPACT_AFTER;
-		if (compactedRoot && commits - 1 < after) return null;
+		const tryConvert =
+			convert !== undefined &&
+			history.lines.some(isLegacyLine) &&
+			!(history.unconverted && (commits <= 1 || commits - 1 < after));
+		const outcome = tryConvert ? await convert(history.lines) : null;
+		const converted = Array.isArray(outcome) ? outcome : null;
+		// Only a conversion that can't fold the same is recorded; one whose
+		// snapshots couldn't be built (a transient git failure) is tried
+		// again by the next process.
+		const failed = outcome === "mismatch";
+		const lines = converted ?? history.lines;
+		// Already one commit (another compaction won the race): done.
+		if (commits <= 1 && !converted && !failed) return null;
+		// Compacted before, and too little on top yet to be worth a copy,
+		// unless it still holds old-format marks to convert (once).
+		if (compactedRoot && commits - 1 < after && !converted && !failed) {
+			return null;
+		}
 		const marker = newEvent(
 			"compacted",
 			author,
-			{ from: tip, commits },
+			{
+				from: tip,
+				commits,
+				// Read by compaction only (never by a fold): see historyOf.
+				...(failed ? { details: { unconverted: true } } : {}),
+			},
 			"auto",
 		);
 		const message = `crb: compacted ${commits} commits\n\n${[
@@ -241,6 +295,53 @@ async function compactRef(
 			if (!tip) return null;
 		}
 	}
+}
+
+/** An event line a crb before CAR-373 wrote: a mark by cluster key. */
+function isLegacyLine(line: string): boolean {
+	const event = parseLine(line);
+	return event !== null && isLegacyMark(event);
+}
+
+/**
+ * A progress ref's lines with its old-format marks converted (convertLegacy),
+ * each patch set's snapshot built from its pins (else its record); null
+ * when a snapshot can't be built or the conversion doesn't fold the same.
+ */
+/**
+ * A conversion's outcome: the converted lines; "mismatch" when it can't
+ * fold the same (or a pin names another snapshot: lasting); "unavailable"
+ * when a snapshot couldn't be built (maybe transient).
+ */
+type ConvertOutcome = string[] | "mismatch" | "unavailable";
+
+async function convertRef(
+	store: RefStore,
+	ref: string,
+	lines: string[],
+	author: string,
+): Promise<ConvertOutcome> {
+	const events = lines.map(parseLine).filter((e): e is CrbEvent => e !== null);
+	const reviewer = ref.slice(0, -"/progress".length);
+	const snapshots = new Map<string, Snapshot>();
+	try {
+		for (const record of conversionPatchsets(events)) {
+			const [head, base] = await Promise.all([
+				store.tip(`${reviewer}/patchsets/${record.number}`),
+				store.tip(`${reviewer}/patchsets/${record.number}-base`),
+			]);
+			const snapshot = await buildSnapshot(
+				store.repo,
+				base ?? record.mergeBase,
+				head ?? record.head,
+			);
+			if (snapshot.revision !== record.revision) return "mismatch";
+			snapshots.set(snapshot.revision, snapshot);
+		}
+	} catch {
+		return "unavailable";
+	}
+	return convertLegacy(lines, snapshots, author) ?? "mismatch";
 }
 
 type RunCompaction = (
@@ -273,7 +374,12 @@ export class Compactions {
 		this.#queue = this.#queue.then(async () => {
 			if (generation !== this.#generation) return;
 			try {
-				const result = await this.run(repoDir, reviewId, actor);
+				// Its gits queue behind every request's (CAR-368), in an
+				// Activity of its own: never shown as the Home request's that
+				// scheduled it.
+				const result = await inBackground(() =>
+					runIn(new Activity(), () => this.run(repoDir, reviewId, actor)),
+				);
 				for (const s of result.skipped) {
 					console.warn(`crb: not compacted: ${s.ref}: ${s.reason}`);
 				}

@@ -58,7 +58,7 @@ const PHASES: Record<string, (a: StepAttrs) => string> = {
 			: "Cloning the repo…",
 	"crb: fetch pr": () => "Fetching the PR",
 	"crb: snapshot": () => "Reading the diff",
-	"crb: split carries": () => "Carrying review marks",
+	"crb: progress": () => "Reading review marks",
 	"crb: fetch commits": () => "Fetching dropped commits",
 	"crb: home list": (a) =>
 		a.n ? `GitHub: PR list, page ${a.n}` : "GitHub: PR list",
@@ -125,7 +125,7 @@ export function stepLabel(name: string, attrs: StepAttrs = {}): string {
 	if (/^gh [a-z-]+(?: [a-z-]+)?$/.test(name)) {
 		return clip(`GitHub: ${name.slice(3)}`);
 	}
-	if (/^git [a-z-]+$/.test(name)) return name;
+	if (/^git [a-z-]+(?: \(queued\))?$/.test(name)) return name;
 	return "Working…";
 }
 

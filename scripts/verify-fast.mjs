@@ -68,10 +68,21 @@ const EXTENSION_SPECS = specs.filter((s) => s.startsWith("extension/"));
 // not untested; an entry with no specs, covered by unit tests alone. Files
 // outside src/, e2e/ and test/ (docs, scripts) run none.
 const E2E_MAP = [
+	// The telemetry mailbox's push, collection and CLI (CAR-323): they run
+	// only with the mailbox on, which no e2e does; unit tests cover them.
+	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
+	// crb serve: unmapped, so all specs.
+	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
 	// The agent's own skills in every agent box (CAR-251): its own spec.
 	[
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
-		["agent-skills"],
+		["agent-skills", "one-tap-questions"],
+	],
+	// The reviewer's one-tap questions (CAR-204): Settings, the chips in
+	// every Ask agent box, the latest skill list.
+	[
+		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
+		["one-tap-questions", "review-conversation"],
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],

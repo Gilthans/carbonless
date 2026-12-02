@@ -35,7 +35,7 @@ import { buildSnapshot } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
 import { buildReviewView } from "./coverage.js";
 import { newEvent, parseEventLines } from "./events.js";
-import { foldProgress, type ProgressState } from "./fold.js";
+import { clusterStates, foldProgress, type ProgressState } from "./fold.js";
 import { RefStore } from "./refStore.js";
 import {
 	findReviewById,
@@ -52,6 +52,22 @@ import {
 	subjectOf,
 	UnknownClusterError,
 } from "./reviews.js";
+
+/** Snapshots a test built beside `snap` and `otherSnap`, for statesOf. */
+const extraSnaps: Snapshot[] = [];
+
+/**
+ * The cluster states `progress` holds on `snapshot` (default: the latest
+ * patch set's, among the snapshots the tests built).
+ */
+function statesOf(progress: ProgressState, snapshot?: Snapshot) {
+	const target =
+		snapshot ??
+		[snap, otherSnap, ...extraSnaps].find(
+			(s) => s.revision === progress.patchset?.revision,
+		);
+	return target ? clusterStates(progress, target) : new Map();
+}
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -275,7 +291,7 @@ describe("recordStates", () => {
 			shape: null,
 		});
 		expect(progress.patchsets).toEqual([progress.patchset]);
-		expect(progress.states.get(k1)).toEqual({ state: "reviewed" });
+		expect(statesOf(progress).get(k1)).toEqual({ state: "reviewed" });
 	});
 
 	it("writes a call's changes as one commit with a readable summary", async () => {
@@ -333,7 +349,12 @@ describe("recordStates", () => {
 		expect((await runGit(repo, ["rev-parse", `${after}^`])).trim()).toBe(
 			before,
 		);
-		const states = foldProgress(await store.readEvents(progressRef())).states;
+		const states = statesOf(
+			foldProgress(
+				await store.readEvents(progressRef()),
+				new Map([[snap.revision, snap]]),
+			),
+		);
 		expect(states.get(k1)?.state).toBe("unreviewed");
 		expect(states.get(k2)?.state).toBe("unreviewed");
 		expect(
@@ -347,8 +368,8 @@ describe("recordStates", () => {
 			{ key: k1, state: "unreviewed" },
 			{ key: k2, state: "reviewed" },
 		]);
-		expect(progress.states.get(k1)?.state).toBe("unreviewed");
-		expect(progress.states.get(k2)?.state).toBe("reviewed");
+		expect(statesOf(progress).get(k1)?.state).toBe("unreviewed");
+		expect(statesOf(progress).get(k2)?.state).toBe("reviewed");
 		const events = await store.readEvents(progressRef());
 		expect(events.filter((e) => e.type === "patchset-started")).toHaveLength(1);
 	});
@@ -364,13 +385,13 @@ describe("recordStates", () => {
 			Date.now() + 60_000,
 		);
 		await store.appendEvent(progressRef(), "crb: future", future, "dan");
-		expect((await svc.getProgress(id, "dan")).states.get(k1)?.state).toBe(
+		expect(statesOf(await svc.getProgress(id, "dan")).get(k1)?.state).toBe(
 			"reviewed",
 		);
 		const progress = await svc.recordStates(id, "dan", snap, [
 			{ key: k1, state: "unreviewed" },
 		]);
-		expect(progress.states.get(k1)?.state).toBe("unreviewed");
+		expect(statesOf(progress).get(k1)?.state).toBe("unreviewed");
 		const events = await store.readEvents(progressRef());
 		expect(events.at(-1)?.ts).toBeGreaterThan(future.ts);
 	});
@@ -384,7 +405,7 @@ describe("recordStates", () => {
 			{ key: k1, state: "unreviewed" },
 		];
 		const progress = await svc.recordStates(id, "dan", snap, ch);
-		expect(progress.states.get(k1)?.state).toBe("unreviewed");
+		expect(statesOf(progress).get(k1)?.state).toBe("unreviewed");
 		const ts = (await store.readEvents(progressRef())).map((e) => e.ts);
 		expect(ts).toEqual([...ts].sort((a, b) => a - b));
 		expect(new Set(ts).size).toBe(ts.length);
@@ -423,24 +444,30 @@ describe("recordStates", () => {
 			return parseEventLines(message);
 		};
 
-		it("a piece writes one commit: the whole cluster unreviewed, then its lines; the view shows it partly marked", async () => {
+		it("a piece writes one commit of line marks: the cluster's lines, by real number; the view shows it partly marked", async () => {
 			const { c, path } = big();
 			const progress = await svc.recordStates(id, "dan", snap, [
 				{ key: c.key, state: "unreviewed", reviewedLines: [[1, 2]] },
 			]);
-			expect(progress.states.get(c.key)).toEqual({
+			expect(statesOf(progress).get(c.key)).toEqual({
 				state: "unreviewed",
 				lines: [[1, 2]],
 			});
+			// Its line 0 (the removed one) unreviewed, line 1 (the added) reviewed.
 			expect(await lastCommit()).toMatchObject([
-				{ type: "cluster-state", state: "unreviewed", cluster: c.key },
 				{
-					type: "lines-state",
+					type: "line-marks",
 					by: "human",
-					state: "reviewed",
-					cluster: c.key,
-					path,
-					lines: [[1, 2]],
+					patchset: snap.revision,
+					files: [
+						{
+							path,
+							marks: expect.arrayContaining([
+								{ state: "unreviewed", old: [[c.oldStart, c.oldStart + 1]] },
+								{ state: "reviewed", new: [[c.newStart, c.newStart + 1]] },
+							]),
+						},
+					],
 				},
 			]);
 			const subject = await runGit(repo, [
@@ -462,20 +489,20 @@ describe("recordStates", () => {
 			});
 		});
 
-		it("all lines reviewed, or all crossed off, is written as the whole mark", async () => {
+		it("all lines reviewed, or all crossed off, reads as the whole mark", async () => {
 			const { c } = big();
 			let progress = await svc.recordStates(id, "dan", snap, [
 				{ key: c.key, state: "unreviewed", reviewedLines: [[0, 2]] },
 			]);
-			expect(progress.states.get(c.key)).toEqual({ state: "reviewed" });
+			expect(statesOf(progress).get(c.key)).toEqual({ state: "reviewed" });
 			progress = await svc.recordStates(id, "dan", snap, [
 				{ key: c.key, state: "unreviewed", crossedLines: [[0, 2]] },
 			]);
-			expect(progress.states.get(c.key)).toEqual({ state: "crossed-off" });
+			expect(statesOf(progress).get(c.key)).toEqual({ state: "crossed-off" });
 			progress = await svc.recordStates(id, "dan", snap, [
 				{ key: c.key, state: "unreviewed", reviewedLines: [] },
 			]);
-			expect(progress.states.get(c.key)).toEqual({ state: "unreviewed" });
+			expect(statesOf(progress).get(c.key)).toEqual({ state: "unreviewed" });
 		});
 
 		it("a piece crossed off next to one reviewed: done, counted reviewed with its crossed line", async () => {
@@ -497,7 +524,7 @@ describe("recordStates", () => {
 			});
 		});
 
-		it("unticking a piece of a reviewed cluster leaves the rest; a reader that skips lines-state sees it unreviewed", async () => {
+		it("unticking a piece of a reviewed cluster leaves the rest; a reader that skips line-marks sees nothing marked", async () => {
 			const { c } = big();
 			await svc.recordStates(id, "dan", snap, [
 				{ key: c.key, state: "reviewed" },
@@ -506,16 +533,16 @@ describe("recordStates", () => {
 			const progress = await svc.recordStates(id, "dan", snap, [
 				{ key: c.key, state: "unreviewed", reviewedLines: rest },
 			]);
-			expect(progress.states.get(c.key)).toEqual({
+			expect(statesOf(progress).get(c.key)).toEqual({
 				state: "unreviewed",
 				lines: rest,
 			});
 			const older = foldProgress(
 				(await store.readEvents(progressRef())).filter(
-					(e) => e.type !== "lines-state",
+					(e) => e.type !== "line-marks",
 				),
 			);
-			expect(older.states.get(c.key)).toEqual({ state: "unreviewed" });
+			expect(statesOf(older).get(c.key)).toBeUndefined();
 		});
 
 		it("refuses, naming the cluster, lines past it, on a file-level cluster, with a reason, or with a state other than unreviewed; writes nothing", async () => {
@@ -582,7 +609,7 @@ describe("recordStates", () => {
 				start,
 			);
 			expect(progress.sinceMarks.get(otherSnap.revision)).toEqual([mark(1)]);
-			expect(progress.states.size).toBe(0);
+			expect(statesOf(progress).size).toBe(0);
 			expect(buildReviewView(otherSnap, progress).sinceMarks).toEqual([
 				mark(1),
 			]);
@@ -686,8 +713,8 @@ describe("recordStates", () => {
 			{ key: k1, state: "crossed-off" },
 			{ key: k2, state: "crossed-off", reason: "  " },
 		]);
-		expect(progress.states.get(k1)).toEqual({ state: "crossed-off" });
-		expect(progress.states.get(k2)).toEqual({ state: "crossed-off" });
+		expect(statesOf(progress).get(k1)).toEqual({ state: "crossed-off" });
+		expect(statesOf(progress).get(k2)).toEqual({ state: "crossed-off" });
 		const view = buildReviewView(snap, progress);
 		expect(view.progress.clusters.reviewed).toBe(0);
 		expect(view.progress.clusters.crossedOff).toBe(2);
@@ -704,7 +731,7 @@ describe("recordStates", () => {
 		await expect(
 			svc.recordStates(id, "dan", otherSnap, ch),
 		).rejects.toBeInstanceOf(StaleSnapshotError);
-		expect((await svc.getProgress(id, "dan")).states.has(k1)).toBe(false);
+		expect(statesOf(await svc.getProgress(id, "dan")).has(k1)).toBe(false);
 	});
 
 	it("two tabs starting patch set 1 at once on the same snapshot both keep their states", async () => {
@@ -714,8 +741,8 @@ describe("recordStates", () => {
 		]);
 		const progress = await svc.getProgress(id, "dan");
 		expect(progress.patchset?.number).toBe(1);
-		expect(progress.states.get(k1)?.state).toBe("reviewed");
-		expect(progress.states.get(k2)?.state).toBe("reviewed");
+		expect(statesOf(progress).get(k1)?.state).toBe("reviewed");
+		expect(statesOf(progress).get(k2)?.state).toBe("reviewed");
 	});
 
 	it("two tabs starting patch set 1 at once on different snapshots: one gets a stale error", async () => {
@@ -731,7 +758,7 @@ describe("recordStates", () => {
 		const progress = await svc.getProgress(id, "dan");
 		const winner = results[0]?.status === "fulfilled" ? snap : otherSnap;
 		expect(progress.patchset?.revision).toBe(winner.revision);
-		expect(progress.states.size).toBe(1);
+		expect(statesOf(progress).size).toBe(1);
 	});
 
 	it("rejects invalid reviewer slugs and review ids", async () => {
@@ -1054,9 +1081,9 @@ describe("patch set n+1", () => {
 			baseBranch: "main",
 			interdiff: "available",
 		});
-		expect(progress.states.get(k2)).toEqual({ state: "reviewed" });
-		expect(progress.states.has(k1)).toBe(false);
-		expect(progress.statesByRevision.get(snap.revision)?.get(k1)).toEqual({
+		expect(statesOf(progress).get(k2)).toEqual({ state: "reviewed" });
+		expect(statesOf(progress).has(k1)).toBe(false);
+		expect(statesOf(progress, snap).get(k1)).toEqual({
 			state: "reviewed",
 		});
 		expect(await tipOf(pinRef(2))).toBe(otherSnap.head);
@@ -1109,7 +1136,7 @@ describe("patch set n+1", () => {
 			),
 		).rejects.toBeInstanceOf(ReadOnlyPatchsetError);
 		const progress = await svc.getProgress(id, "dan");
-		expect(progress.statesByRevision.get(snap.revision)?.has(k2)).toBe(false);
+		expect(statesOf(progress, snap).has(k2)).toBe(false);
 	});
 
 	it("a mark whose compare-and-swap loses to another process starting a patch set is refused as read-only, not landed on the old one (CAR-229)", async () => {
@@ -1139,7 +1166,7 @@ describe("patch set n+1", () => {
 		expect(raced).toBe(true);
 		const progress = await svc.getProgress(id, "dan");
 		expect(progress.patchsets.map((p) => p.number)).toEqual([1, 2]);
-		expect(progress.statesByRevision.get(snap.revision)?.has(k2)).toBe(false);
+		expect(statesOf(progress, snap).has(k2)).toBe(false);
 		const events = await store.readEvents(progressRef());
 		expect(events.at(-1)?.type).toBe("patchset-started");
 	});
@@ -1168,17 +1195,15 @@ describe("patch set n+1", () => {
 		expect(raced).toBe(true);
 		const events = await store.readEvents(progressRef());
 		expect(events.slice(-2).map((e) => e.type)).toEqual([
-			"cluster-state",
-			"cluster-state",
+			"line-marks",
+			"line-marks",
 		]);
 		const [theirs, mine] = events.slice(-2) as [
 			(typeof events)[number],
 			(typeof events)[number],
 		];
 		expect(mine.ts).toBeGreaterThan(theirs.ts);
-		const states = (await svc.getProgress(id, "dan")).statesByRevision.get(
-			snap.revision,
-		);
+		const states = statesOf(await svc.getProgress(id, "dan"), snap);
 		expect(states?.get(k1)?.state).toBe("crossed-off");
 		expect(states?.get(k2)?.state).toBe("reviewed");
 	});
@@ -1245,11 +1270,11 @@ describe("patch set n+1", () => {
 				],
 			}),
 		);
-		expect(progress.states.get(k1)).toEqual({
+		expect(statesOf(progress).get(k1)).toEqual({
 			state: "reviewed",
 			carried: { from: 1, rule: "exact" },
 		});
-		expect(progress.states.get(k2)).toEqual({
+		expect(statesOf(progress).get(k2)).toEqual({
 			state: "crossed-off",
 			reason: "generated",
 			carried: { from: 1, rule: "rename" },
@@ -1259,20 +1284,15 @@ describe("patch set n+1", () => {
 		const lines = message.trim().split("\n").slice(2);
 		expect(lines.map((l) => JSON.parse(l).type)).toEqual([
 			"patchset-started",
-			"carried",
-			"carried",
+			"marks-carried",
 		]);
-		expect(lines.map((l) => JSON.parse(l).by)).toEqual([
-			"human",
-			"auto",
-			"auto",
-		]);
+		expect(lines.map((l) => JSON.parse(l).by)).toEqual(["human", "auto"]);
 		expect(JSON.parse(lines[1] as string).to).toBe(2);
 		// A human mark on PS2 then wins over the carry.
 		const after = await svc.recordStates(id, "dan", otherSnap, [
 			{ key: k1, state: "unreviewed" },
 		]);
-		expect(after.states.get(k1)).toEqual({ state: "unreviewed" });
+		expect(statesOf(after).get(k1)).toEqual({ state: "unreviewed" });
 	});
 
 	it("a carried entry whose source isn't a human state is written but never counts", async () => {
@@ -1292,7 +1312,7 @@ describe("patch set n+1", () => {
 				],
 			}),
 		);
-		expect(progress.states.has(k2)).toBe(false);
+		expect(statesOf(progress).has(k2)).toBe(false);
 		expect(
 			buildReviewView(otherSnap, progress).progress.clusters.reviewed,
 		).toBe(0);
@@ -1330,7 +1350,7 @@ describe("patch set n+1", () => {
 		]);
 		expect(a.patchsets.map((p) => p.number)).toEqual([1, 2]);
 		expect(b.patchsets.map((p) => p.number)).toEqual([1, 2]);
-		expect(b.states.get(k2)).toEqual({ state: "reviewed" });
+		expect(statesOf(b).get(k2)).toEqual({ state: "reviewed" });
 		const events = await store.readEvents(progressRef());
 		expect(events.filter((e) => e.type === "patchset-started")).toHaveLength(2);
 		expect(await tipOf(pinRef(2))).toBe(otherSnap.head);
@@ -1365,7 +1385,7 @@ describe("patch set n+1", () => {
 		expect(raced).toBe(true);
 		expect(progress.patchsets.map((p) => p.number)).toEqual([1, 2]);
 		const final = await svc.getProgress(id, "dan");
-		expect(final.statesByRevision.get(snap.revision)?.get(k2)).toEqual({
+		expect(statesOf(final, snap).get(k2)).toEqual({
 			state: "reviewed",
 		});
 		expect(final.patchset?.number).toBe(2);
@@ -1421,7 +1441,7 @@ describe("patch set n+1", () => {
 		).rejects.toBeInstanceOf(StaleSnapshotError);
 		const progress = await svc.getProgress(id, "dan");
 		expect(progress.patchsets.map((p) => p.number)).toEqual([1, 2]);
-		expect(progress.states.get(k1)).toEqual({ state: "unreviewed" });
+		expect(statesOf(progress).get(k1)).toEqual({ state: "unreviewed" });
 		expect(await store.tip(pinRef(3))).toBeNull();
 		// With the right since it lands as PS3.
 		const landed = await svc.ensurePatchset(
@@ -1456,7 +1476,7 @@ describe("patch set n+1", () => {
 		expect(first.patchset).toMatchObject({ number: 1, since: null });
 	});
 
-	it("writes a carried entry's fromKey only when it differs from key; the fold is the same", async () => {
+	it("writes the engine's carries as one marks-carried by line, the from* fields only when they differ; the fold carries them", async () => {
 		await svc.recordStates(id, "dan", snap, [
 			{ key: k1, state: "reviewed" },
 			{ key: k2, state: "crossed-off" },
@@ -1473,146 +1493,109 @@ describe("patch set n+1", () => {
 						rule: "exact",
 						states: [
 							{ key: k1, fromKey: k1, state: "reviewed" },
-							{ key: k1 === k2 ? k1 : k2, fromKey: k2, state: "crossed-off" },
+							{ key: k2, fromKey: k2, state: "crossed-off" },
 						],
 					},
 					{
 						type: "carried",
 						from: 1,
 						rule: "rename",
+						// No such cluster: carries nothing.
 						states: [{ key: "9".repeat(64), fromKey: k1, state: "reviewed" }],
 					},
 				],
 			}),
 		);
+		const events = await store.readEvents(progressRef());
+		expect(
+			events.filter((e) => e.type === "carried" || e.type === "lines-carried"),
+		).toEqual([]);
 		const tip = (await store.tip(progressRef())) as string;
 		const message = await runGit(repo, ["log", "-1", "--format=%B", tip]);
-		const [, exact, rename] = message
+		const [, carried] = message
 			.trim()
 			.split("\n")
 			.slice(2)
 			.map((l) => JSON.parse(l));
-		expect(exact.states).toEqual([
-			{ key: k1, state: "reviewed" },
-			{ key: k2, state: "crossed-off" },
-		]);
-		expect(rename.states).toEqual([
-			{ key: "9".repeat(64), fromKey: k1, state: "reviewed" },
-		]);
-		// Read back, every entry names its source; the fold sees no difference.
-		const [event] = (await store.readEvents(progressRef())).filter(
-			(e) => e.type === "carried",
-		);
-		expect(event?.type === "carried" && event.states).toEqual([
-			{ key: k1, fromKey: k1, state: "reviewed" },
-			{ key: k2, fromKey: k2, state: "crossed-off" },
-		]);
-		expect(progress.states.get(k1)).toEqual({
+		expect(carried.type).toBe("marks-carried");
+		expect(carried.files).toHaveLength(2);
+		for (const entry of carried.files) {
+			expect(entry).not.toHaveProperty("fromPath");
+			expect(entry).not.toHaveProperty("fromOld");
+			expect(entry).not.toHaveProperty("fromNew");
+		}
+		expect(statesOf(progress).get(k1)).toEqual({
 			state: "reviewed",
 			carried: { from: 1, rule: "exact" },
 		});
-		expect(progress.states.get(k2)).toEqual({
+		expect(statesOf(progress).get(k2)).toEqual({
 			state: "crossed-off",
 			carried: { from: 1, rule: "exact" },
 		});
-		expect(progress.states.get("9".repeat(64))).toEqual({
-			state: "reviewed",
-			carried: { from: 1, rule: "rename" },
-		});
 	});
 
-	it("storage: a start carrying 200 clusters is one small commit", async () => {
-		const hex = (i: number) =>
-			createHash("sha256").update(`cluster ${i}`).digest("hex");
-		const entries = (fromOffset: number) =>
-			Array.from({ length: 200 }, (_, i) => ({
-				key: hex(i),
-				fromKey: hex(fromOffset + i),
-				state: i % 3 === 0 ? ("crossed-off" as const) : ("reviewed" as const),
-			}));
-		const measure = async (
-			slug: string,
-			states: ReturnType<typeof entries>,
-		) => {
-			await svc.recordStates(id, slug, snap, [{ key: k1, state: "reviewed" }]);
-			await svc.ensurePatchset(
-				id,
-				slug,
-				otherSnap,
-				start({
-					carried: [{ type: "carried", from: 1, rule: "exact", states }],
-				}),
-			);
-			const tip = (await store.tip(progressRef(slug))) as string;
-			const raw = await runGit(repo, ["cat-file", "commit", tip]);
-			const size = Number((await runGit(repo, ["cat-file", "-s", tip])).trim());
-			const events = await store.readEvents(progressRef(slug));
-			const carried = events.filter((e) => e.type === "carried");
-			expect(carried).toHaveLength(1);
-			expect(carried[0]?.type === "carried" && carried[0].states).toHaveLength(
-				200,
-			);
-			return { size, packed: deflateSync(Buffer.from(raw, "utf8")).length };
+	it("storage: a start carrying 200 clusters, by line, is one small commit", async () => {
+		const sizeOf = async (oid: string) => {
+			const raw = await runGit(repo, ["cat-file", "commit", oid]);
+			return {
+				raw: Number((await runGit(repo, ["cat-file", "-s", oid])).trim()),
+				deflated: deflateSync(Buffer.from(raw, "utf8")).length,
+			};
 		};
-		// Every entry carried from the same key (the exact rule's usual case):
-		// fromKey is omitted. Measured for docs/review-data-storage.md.
-		const same = await measure("dan", entries(0));
-		console.log(
-			`carried commit, 200 entries, fromKey = key: ${same.size} bytes raw, ${same.packed} deflated`,
-		);
-		expect(same.size).toBeLessThan(20 * 1024);
-		expect(same.packed).toBeLessThan(10 * 1024);
-		// Every entry from another key (renames, moved context): two 64-hex
-		// keys and a state each, about 170 bytes.
-		const different = await measure("eve", entries(1000));
-		console.log(
-			`carried commit, 200 entries, fromKey ≠ key: ${different.size} bytes raw, ${different.packed} deflated`,
-		);
-		expect(different.size).toBeLessThan(40 * 1024);
-		expect(different.packed).toBeLessThan(20 * 1024);
-	});
-
-	it("storage: a start carrying lines into 200 clusters is one small commit (CAR-195)", async () => {
-		const hex = (i: number) =>
-			createHash("sha256").update(`cluster ${i}`).digest("hex");
-		// A grown cluster's usual carry: a few unchanged lines, from another
-		// key (a carried cluster would have kept its own), in two ranges.
-		const states = Array.from({ length: 200 }, (_, i) => ({
-			key: hex(i),
-			fromKey: hex(1000 + i),
-			state: i % 3 === 0 ? ("crossed-off" as const) : ("reviewed" as const),
-			lines: [
-				[1, 2],
-				[5, 9],
-			] as [number, number][],
-			fromLines: [
-				[2, 3],
-				[6, 10],
-			] as [number, number][],
-		}));
-		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
-		await svc.ensurePatchset(
-			id,
-			"dan",
-			otherSnap,
-			start({ linesCarried: { from: 1, states } }),
-		);
-		const tip = (await store.tip(progressRef("dan"))) as string;
-		const raw = await runGit(repo, ["cat-file", "commit", tip]);
-		const size = Number((await runGit(repo, ["cat-file", "-s", tip])).trim());
-		const packed = deflateSync(Buffer.from(raw, "utf8")).length;
-		const events = await store.readEvents(progressRef("dan"));
-		const carried = events.filter((e) => e.type === "lines-carried");
-		expect(carried).toHaveLength(1);
-		expect(
-			carried[0]?.type === "lines-carried" && carried[0].states,
-		).toHaveLength(200);
+		const path = (i: number) => `src/module-${i % 40}/file-${i % 40}.ts`;
+		// A cluster of 4 removed and 6 added lines, every 50 lines of a file.
+		const entry = (i: number, moved: number, renamed: boolean) => {
+			const at = 10 + Math.floor(i / 40) * 50;
+			return {
+				path: path(i),
+				...(renamed ? { fromPath: `old/${path(i)}` } : {}),
+				rule: renamed ? ("rename" as const) : ("exact" as const),
+				state: i % 3 === 0 ? ("crossed-off" as const) : ("reviewed" as const),
+				check: createHash("sha256")
+					.update(`lines ${i}`)
+					.digest("hex")
+					.slice(0, 16),
+				old: [[at + moved, at + moved + 4]] as [number, number][],
+				new: [[at + moved, at + moved + 6]] as [number, number][],
+				...(moved
+					? {
+							fromOld: [[at, at + 4]] as [number, number][],
+							fromNew: [[at, at + 6]] as [number, number][],
+						}
+					: {}),
+			};
+		};
+		const commitOf = (moved: number, renamed: boolean) =>
+			store.commit(
+				null,
+				"crb: started PS2, carried 200 clusters from PS1",
+				[
+					newEvent(
+						"marks-carried",
+						"dan",
+						{
+							from: 1,
+							to: 2,
+							files: Array.from({ length: 200 }, (_, i) =>
+								entry(i, moved, renamed),
+							),
+						},
+						"auto",
+					),
+				],
+				"dan",
+			);
+		const same = await sizeOf(await commitOf(0, false));
+		const moved = await sizeOf(await commitOf(7, false));
+		const renamed = await sizeOf(await commitOf(7, true));
 		// Measured for docs/review-data-storage.md.
 		console.log(
-			`lines-carried commit, 200 entries: ${size} bytes raw, ${packed} deflated`,
+			`marks-carried, 200 clusters: same lines ${same.raw} raw / ${same.deflated} deflated; moved ${moved.raw} / ${moved.deflated}; moved and renamed ${renamed.raw} / ${renamed.deflated}`,
 		);
-		expect(size).toBeLessThan(60 * 1024);
-		expect(packed).toBeLessThan(30 * 1024);
+		expect(same.raw).toBeLessThan(30 * 1024);
+		expect(same.deflated).toBeLessThan(10 * 1024);
+		expect(renamed.raw).toBeLessThan(50 * 1024);
+		expect(renamed.deflated).toBeLessThan(20 * 1024);
 	});
 
 	it("storage: marks per piece, one commit each and a heavy review's worth", async () => {
@@ -1753,7 +1736,131 @@ describe("patch set n+1", () => {
 	});
 });
 
-describe("carrySplits (CAR-156)", () => {
+describe("storage: line marks (CAR-373)", () => {
+	it("a piece's tick, a file's Mark remaining and a heavy review's worth", async () => {
+		const rev = snap.revision;
+		const path = (f: number) => `src/module-${f}/file-${f}.ts`;
+		const sizeOf = async (oid: string) => {
+			const raw = await runGit(repo, ["cat-file", "commit", oid]);
+			return {
+				raw: Number((await runGit(repo, ["cat-file", "-s", oid])).trim()),
+				deflated: deflateSync(Buffer.from(raw, "utf8")).length,
+			};
+		};
+		/** Cluster `c` of its file: 10 removed and 30 added lines, every 100 lines. */
+		const at = (c: number) => 10 + Math.floor(c / 200) * 100;
+		const marks = (
+			files: {
+				path: string;
+				marks: {
+					state: "reviewed" | "crossed-off" | "unreviewed";
+					old?: [number, number][];
+					new?: [number, number][];
+				}[];
+			}[],
+		) => newEvent("line-marks", "dan", { patchset: rev, files }, "human");
+		// One piece ticked: its 8 added lines.
+		const piece = await sizeOf(
+			await store.commit(
+				null,
+				"crb: marked 8 of 40 lines of 1 cluster in x",
+				[
+					marks([
+						{
+							path: path(0),
+							marks: [{ state: "reviewed", new: [[at(0), at(0) + 8]] }],
+						},
+					]),
+				],
+				"dan",
+			),
+		);
+		// Mark remaining on a file of 30 clusters: one entry, 30 ranges a side.
+		const ranges = (from: number, n: number) =>
+			Array.from({ length: 30 }, (_, i): [number, number] => [
+				from + i * 100,
+				from + i * 100 + n,
+			]);
+		const remaining = await sizeOf(
+			await store.commit(
+				null,
+				"crb: reviewed 30 clusters in x",
+				[
+					marks([
+						{
+							path: path(0),
+							marks: [
+								{ state: "reviewed", old: ranges(10, 10), new: ranges(10, 30) },
+							],
+						},
+					]),
+				],
+				"dan",
+			),
+		);
+		console.log(
+			`line-marks: piece commit ${piece.raw} raw / ${piece.deflated} deflated; Mark remaining on 30 clusters ${remaining.raw} / ${remaining.deflated}`,
+		);
+		expect(piece.raw).toBeLessThan(1024);
+		expect(remaining.raw).toBeLessThan(2048);
+		// Heavy, as the old test's: 200 files, 600 clusters, each in 5
+		// pieces ticked one at a time (4 piece writes, then the whole), and
+		// a since-only piece per file: as pushed, squashed into one commit.
+		const all = [];
+		for (let c = 0; c < 600; c++) {
+			const p = path(c % 200);
+			for (let k = 1; k <= 4; k++) {
+				all.push(
+					marks([
+						{
+							path: p,
+							marks: [{ state: "reviewed", new: [[at(c), at(c) + k * 8]] }],
+						},
+					]),
+				);
+			}
+			all.push(
+				marks([
+					{
+						path: p,
+						marks: [
+							{
+								state: "reviewed",
+								old: [[at(c), at(c) + 10]],
+								new: [[at(c), at(c) + 30]],
+							},
+						],
+					},
+				]),
+			);
+		}
+		for (let f = 0; f < 200; f++) {
+			all.push(
+				newEvent(
+					"since-lines-state",
+					"dan",
+					{
+						patchset: rev,
+						since: 1,
+						path: path(f),
+						reviewed: { old: [[120, 126]] as [number, number][], new: [] },
+						crossed: { old: [], new: [] },
+					},
+					"human",
+				),
+			);
+		}
+		const heavy = await sizeOf(
+			await store.commit(null, "crb: squashed", all, "dan"),
+		);
+		console.log(
+			`line-marks heavy review (${all.length} events, squashed): ${heavy.raw} bytes raw, ${heavy.deflated} deflated`,
+		);
+		expect(heavy.deflated).toBeLessThan(100 * 1024);
+	});
+});
+
+describe("old marks on hunks now cut (CAR-156)", () => {
 	const hex = (i: number) =>
 		createHash("sha256").update(`cluster ${i}`).digest("hex");
 	/**
@@ -1790,13 +1897,36 @@ describe("carrySplits (CAR-156)", () => {
 		return { whole, after, path: file.path };
 	}
 
-	it("writes the pieces' marks once, by the engine; later reads write nothing", async () => {
+	/** An old-format mark on `key` of `snap`, as a crb before CAR-373 wrote it. */
+	const oldMark = (
+		key: string,
+		state: "reviewed" | "crossed-off",
+		reason?: string,
+	) =>
+		store.appendEvent(
+			progressRef(),
+			"crb: old mark",
+			newEvent(
+				"cluster-state",
+				"dan",
+				{
+					patchset: snap.revision,
+					cluster: key,
+					path: "x",
+					state,
+					...(reason ? { reason } : {}),
+				},
+				"human",
+			),
+			"dan",
+		);
+
+	it("reads an old mark on a whole hunk on its pieces, writing nothing", async () => {
 		const { whole, after } = shapes();
-		await svc.recordStates(id, "dan", snap, [
-			{ key: whole.key, state: "crossed-off", reason: "vendored" },
-		]);
+		await svc.recordStates(id, "dan", snap, [{ key: k2, state: "reviewed" }]);
+		await oldMark(whole.key, "crossed-off", "vendored");
 		const tip = await store.tip(progressRef());
-		const progress = await svc.carrySplits(id, "dan", after);
+		const progress = await svc.getProgress(id, "dan", [after]);
 		const view = buildReviewView(after, progress);
 		const pieces = view.files
 			.flatMap((f) => f.clusters)
@@ -1804,63 +1934,15 @@ describe("carrySplits (CAR-156)", () => {
 		expect(pieces.map((c) => [c.state, c.reason])).toEqual(
 			Array(3).fill(["crossed-off", "vendored"]),
 		);
+		expect(await store.tip(progressRef())).toBe(tip);
 		const events = await store.readEvents(progressRef());
-		const split = events.filter((e) => e.type === "split-carried");
-		expect(split).toHaveLength(1);
-		expect(split[0]?.by).toBe("auto");
-		const moved = await store.tip(progressRef());
-		expect(moved).not.toBe(tip);
-		const log = await runGit(repo, [
-			"log",
-			"-1",
-			"--format=%s",
-			moved as string,
-		]);
-		expect(log.trim()).toBe("crb: carried marks onto 3 split clusters of PS1");
-		// Idempotent: nothing more on a second read, or a third.
-		await svc.carrySplits(id, "dan", after);
-		await svc.carrySplits(id, "dan", after);
-		expect(await store.tip(progressRef())).toBe(moved);
-		// A reader that predates split-carried skips it: it still sees the
-		// whole hunk's own mark, never more.
-		const old = foldProgress(events.filter((e) => e.type !== "split-carried"));
-		expect(buildReviewView(snap, old).progress).toEqual(
-			buildReviewView(snap, await svc.getProgress(id, "dan")).progress,
-		);
+		expect(events.filter((e) => e.type === "split-carried")).toHaveLength(0);
 	});
 
-	it("two opens at once write one carry: the one that loses the race reads again and finds nothing to write", async () => {
+	it("reads them on an earlier, read-only patch set too", async () => {
 		const { whole, after } = shapes();
-		await svc.recordStates(id, "dan", snap, [
-			{ key: whole.key, state: "reviewed" },
-		]);
-		await Promise.all([
-			svc.carrySplits(id, "dan", after),
-			svc.carrySplits(id, "dan", after),
-			svc.carrySplits(id, "dan", after),
-		]);
-		const events = await store.readEvents(progressRef());
-		expect(events.filter((e) => e.type === "split-carried")).toHaveLength(1);
-	});
-
-	it("writes nothing for a snapshot that is no patch set, or a hunk nobody marked", async () => {
-		const { after } = shapes();
-		await svc.carrySplits(id, "dan", after);
-		expect(await store.tip(progressRef())).toBeNull();
 		await svc.recordStates(id, "dan", snap, [{ key: k2, state: "reviewed" }]);
-		const tip = await store.tip(progressRef());
-		const { whole } = shapes();
-		if (whole.key !== k2) {
-			await svc.carrySplits(id, "dan", after);
-			expect(await store.tip(progressRef())).toBe(tip);
-		}
-	});
-
-	it("carries onto an earlier, read-only patch set too", async () => {
-		const { whole, after } = shapes();
-		await svc.recordStates(id, "dan", snap, [
-			{ key: whole.key, state: "reviewed" },
-		]);
+		await oldMark(whole.key, "reviewed");
 		await svc.ensurePatchset(id, "dan", otherSnap, {
 			since: 1,
 			shape: "S4a",
@@ -1868,7 +1950,7 @@ describe("carrySplits (CAR-156)", () => {
 			interdiff: "available",
 			carried: [],
 		});
-		const progress = await svc.carrySplits(id, "dan", after);
+		const progress = await svc.getProgress(id, "dan", [after]);
 		expect(
 			buildReviewView(after, progress)
 				.files.flatMap((f) => f.clusters)
@@ -1876,76 +1958,188 @@ describe("carrySplits (CAR-156)", () => {
 				.map((c) => c.state),
 		).toEqual(["reviewed", "reviewed", "reviewed"]);
 	});
+});
 
-	it("storage: a split carry is one small commit per patch set", async () => {
-		const sizeOf = async (oid: string) => {
-			const raw = await runGit(repo, ["cat-file", "commit", oid]);
-			return {
-				raw: Number((await runGit(repo, ["cat-file", "-s", oid])).trim()),
-				deflated: deflateSync(Buffer.from(raw, "utf8")).length,
-			};
-		};
-		// 200 hunks reviewed whole, each cut in three: 600 entries.
-		const whole = Array.from({ length: 200 }, (_, h) =>
-			Array.from({ length: 3 }, (_, p) => ({
-				key: hex(h * 3 + p),
-				fromKey: hex(10_000 + h),
-				state: "reviewed" as const,
-			})),
-		).flat();
-		const big = await sizeOf(
-			await store.commit(
-				null,
-				"crb: carried marks onto 600 split clusters of PS1",
-				[
-					newEvent(
-						"split-carried",
-						"dan",
-						{ patchset: snap.revision, states: whole },
-						"auto",
-					),
-				],
-				"dan",
-			),
-		);
-		// One hunk marked by lines: a partial entry.
-		const one = await sizeOf(
-			await store.commit(
-				null,
-				"crb: carried marks onto 1 split cluster of PS1",
-				[
-					newEvent(
-						"split-carried",
-						"dan",
-						{
+describe("compaction converts old marks to line marks (CAR-373)", () => {
+	const FIRST: PatchsetStart = {
+		since: null,
+		shape: null,
+		baseBranch: null,
+		interdiff: null,
+		carried: [],
+	};
+	/** PS1 on `snap` with k1 reviewed and part of k2 crossed off, as a crb before line marks wrote it. */
+	async function oldReview() {
+		await svc.ensurePatchset(id, "dan", snap, FIRST);
+		const c2 = snap.files
+			.flatMap((f) => f.clusters)
+			.find((c) => c.key === k2) as Cluster;
+		const events = [
+			newEvent("cluster-state", "dan", {
+				patchset: snap.revision,
+				cluster: k1,
+				path: "x",
+				state: "reviewed",
+			}),
+			newEvent("cluster-state", "dan", {
+				patchset: snap.revision,
+				cluster: k2,
+				path: "x",
+				state: "unreviewed",
+			}),
+			...(c2.lines > 0
+				? [
+						newEvent("lines-state", "dan", {
 							patchset: snap.revision,
-							states: [
-								{
-									key: hex(1),
-									fromKey: hex(2),
-									state: "reviewed",
-									from: [
-										[2, 3],
-										[8, 9],
-									],
-									lines: [
-										[0, 1],
-										[2, 3],
-									],
-								},
-							],
-						},
-						"auto",
-					),
-				],
-				"dan",
+							cluster: k2,
+							path: "x",
+							state: "crossed-off",
+							lines: [[0, 1]] as [number, number][],
+						}),
+					]
+				: []),
+		];
+		await store.appendEvents(progressRef(), "crb: old marks", events, "dan");
+	}
+	const view = async () =>
+		buildReviewView(snap, await svc.getProgress(id, "dan", [snap]));
+
+	it("rewrites the progress ref with no old mark left; every view the same", async () => {
+		await oldReview();
+		const before = await view();
+		const result = await svc.compact(id, "dan");
+		expect(result.skipped).toEqual([]);
+		const events = await store.readEvents(progressRef());
+		expect(
+			events.filter((e) =>
+				["cluster-state", "lines-state", "carried", "lines-carried"].includes(
+					e.type,
+				),
 			),
+		).toEqual([]);
+		expect(events.some((e) => e.type === "line-marks")).toBe(true);
+		expect(await view()).toEqual(before);
+		// Compacted again later: nothing left to convert, nothing rewritten.
+		const tip = await store.tip(progressRef());
+		await svc.compact(id, "dan");
+		expect(await store.tip(progressRef())).toBe(tip);
+	});
+
+	it("converts a ref an older crb compacted, once, though nothing sits on it", async () => {
+		await oldReview();
+		const before = await view();
+		// As an older crb compacted it: one root commit, old marks verbatim.
+		const all = await store.readEvents(progressRef());
+		const root = await store.commit(
+			null,
+			"crb: compacted 3 commits",
+			all,
+			"dan",
 		);
-		console.log(
-			`split carry, 600 entries: ${big.raw} bytes raw, ${big.deflated} deflated; one partial entry: ${one.raw} raw, ${one.deflated} deflated`,
+		await store.transaction([
+			{
+				ref: progressRef(),
+				newOid: root,
+				oldOid: await store.tip(progressRef()),
+			},
+		]);
+		await svc.compact(id, "dan");
+		const events = await store.readEvents(progressRef());
+		expect(events.some((e) => e.type === "cluster-state")).toBe(false);
+		expect(await view()).toEqual(before);
+	});
+
+	it("keeps the lines when a snapshot can't be built, and tries again next time (no marker)", async () => {
+		await oldReview();
+		// The pin and the record point at nothing a snapshot can be built from.
+		await runGit(repo, [
+			"update-ref",
+			"-d",
+			`refs/crb/reviews/${id}/reviewers/dan/patchsets/1`,
+		]);
+		const original = await store.readEvents(progressRef());
+		const forged = original.map((e) =>
+			e.type === "patchset-started" ? { ...e, head: "f".repeat(40) } : e,
 		);
-		expect(big.raw).toBeLessThan(120 * 1024);
-		expect(big.deflated).toBeLessThan(60 * 1024);
-		expect(one.raw).toBeLessThan(1024);
+		const root = await store.commit(null, "crb: forged", forged, "dan");
+		await store.transaction([
+			{
+				ref: progressRef(),
+				newOid: root,
+				oldOid: await store.tip(progressRef()),
+			},
+		]);
+		await svc.compact(id, "dan");
+		const events = await store.readEvents(progressRef());
+		expect(events.some((e) => e.type === "cluster-state")).toBe(true);
+		// Nothing recorded, nothing rewritten: maybe a transient failure.
+		expect(events.some((e) => e.type === "compacted")).toBe(false);
+		expect(await store.tip(progressRef())).toBe(root);
+	});
+
+	it("records a conversion that can't fold the same, and doesn't try it again", async () => {
+		await oldReview();
+		// PS1's pin names another snapshot (the same tree, another head).
+		await runGit(repo, [
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/dan/patchsets/1`,
+			rewrittenHead,
+		]);
+		await svc.compact(id, "dan");
+		const events = await store.readEvents(progressRef());
+		expect(events.some((e) => e.type === "cluster-state")).toBe(true);
+		const marker = events.find((e) => e.type === "compacted");
+		expect(marker?.details).toEqual({ unconverted: true });
+		const tip = await store.tip(progressRef());
+		await svc.compact(id, "dan");
+		expect(await store.tip(progressRef())).toBe(tip);
+	});
+});
+
+describe("reading old marks costs only what is asked (CAR-373)", () => {
+	const FIRST: PatchsetStart = {
+		since: null,
+		shape: null,
+		baseBranch: null,
+		interdiff: null,
+		carried: [],
+	};
+	const oldMark = (key: string) =>
+		store.appendEvent(
+			progressRef(),
+			"crb: old mark",
+			newEvent("cluster-state", "dan", {
+				patchset: snap.revision,
+				cluster: key,
+				path: "x",
+				state: "reviewed",
+			}),
+			"dan",
+		);
+
+	it("builds an earlier patch set's snapshot only for a view that reads it; an unchanged ref folds once", async () => {
+		await svc.ensurePatchset(id, "dan", snap, FIRST);
+		await oldMark(k1);
+		await svc.ensurePatchset(id, "dan", otherSnap, {
+			...FIRST,
+			since: 1,
+			shape: "S1",
+		});
+		const built: number[] = [];
+		const counting = new ReviewService(store, async (record) => {
+			built.push(record.number);
+			return record.number === 1 ? snap : otherSnap;
+		});
+		// The latest (PS2) holds no old mark and carries nothing: no build.
+		const latest = await counting.getProgress(id, "dan");
+		expect(built).toEqual([]);
+		expect(() => statesOf(latest, snap)).toThrow();
+		// Asked for PS1: built once, and the unchanged ref's fold is kept.
+		const ps1 = await counting.getProgress(id, "dan", [], [snap.revision]);
+		expect(built).toEqual([1]);
+		expect(statesOf(ps1, snap).get(k1)).toEqual({ state: "reviewed" });
+		expect(await counting.getProgress(id, "dan", [], [snap.revision])).toBe(
+			ps1,
+		);
 	});
 });

@@ -12,11 +12,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { AgentSkill } from "../../shared/agent";
+import { RelativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { modName } from "../shortcuts";
 import { agentSkillsQuery, agentStatusQuery, SkillsMovedError } from "./api";
+import { latestSkillsQuery } from "./questionsApi";
 import {
 	insertSkill,
+	latestPickerState,
 	matchSkills,
 	type PickerState,
 	pickerState,
@@ -88,10 +91,22 @@ function placeOf(box: HTMLElement): Place {
 const caretOf = (box: HTMLTextAreaElement | null, text: string) =>
 	box && box.value === text ? (box.selectionStart ?? text.length) : text.length;
 
+/** Whose latest list the picker shows, and when it arrived (Settings). */
+interface LatestFrom {
+	agent: string;
+	at: string;
+}
+
 export function useSkillPicker(opts: {
 	text: string;
 	setText(t: string): void;
 	box: RefObject<HTMLTextAreaElement | null>;
+	/**
+	 * "latest": the latest list crb has from any agent, in any review, not
+	 * the review's own agent's (Settings' one-tap entries, CAR-204); its
+	 * head names whose it is and when it came, and nothing is sent from it.
+	 */
+	source?: "agent" | "latest";
 }): {
 	onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean;
 	picker: ReactNode;
@@ -108,19 +123,33 @@ export function useSkillPicker(opts: {
 	// Read only once a message starts with `/` (the page's chip reads it
 	// anyway); the list itself only then too, by the revision the status names.
 	const slash = text.startsWith("/");
-	const statusRead = useQuery({ ...agentStatusQuery, enabled: slash });
+	const latestSource = opts.source === "latest";
+	const statusRead = useQuery({
+		...agentStatusQuery,
+		enabled: slash && !latestSource,
+	});
 	const status = statusRead.data;
 	const listed = status?.skills?.state === "listed" ? status.skills : null;
 	const listRead = useQuery({
 		...agentSkillsQuery(listed?.rev ?? ""),
-		enabled: slash && listed !== null && listed.count > 0,
+		enabled: slash && !latestSource && listed !== null && listed.count > 0,
 	});
-	const state = pickerState(status, {
-		statusError: statusRead.isError,
-		...(listRead.data ? { list: listRead.data } : {}),
-		listError:
-			listRead.isError && !(listRead.error instanceof SkillsMovedError),
+	const latestRead = useQuery({
+		...latestSkillsQuery,
+		enabled: slash && latestSource,
 	});
+	const latest = latestRead.data;
+	const state: PickerState = latestSource
+		? // A failed refetch keeps the list it already has.
+			latestPickerState(latestRead.isError && latest === undefined, latest)
+		: pickerState(status, {
+				statusError: statusRead.isError,
+				...(listRead.data ? { list: listRead.data } : {}),
+				listError:
+					listRead.isError && !(listRead.error instanceof SkillsMovedError),
+			});
+	const from: LatestFrom | undefined =
+		latestSource && latest ? { agent: latest.agent, at: latest.at } : undefined;
 	const [focused, setFocused] = useState(false);
 	const [, setCaretTick] = useState(0);
 	/** The text Esc closed the picker at: it opens again once the text changes. */
@@ -222,6 +251,8 @@ export function useSkillPicker(opts: {
 			optionId={optionId}
 			onChoose={choose}
 			onHover={setActive}
+			sends={!latestSource}
+			{...(from ? { from } : {})}
 		/>
 	) : null;
 	return {
@@ -263,6 +294,10 @@ function PickerList(props: {
 	optionId: string;
 	onChoose(skill: AgentSkill): void;
 	onHover(i: number): void;
+	/** The box sends (an Ask agent box): the "sends as typed" lines show. */
+	sends: boolean;
+	/** The latest list's agent and time (Settings): the picker's head. */
+	from?: LatestFrom;
 }) {
 	const { box, state, query, matches } = props;
 	const [place, setPlace] = useState<Place | null>(null);
@@ -306,11 +341,21 @@ function PickerList(props: {
 		: { visibility: "hidden", left: 0, top: 0 };
 	const typed = `/${query}`;
 	const send = `${modName()}+Enter`;
-	const asTyped = (line: string) => (
-		<p className="px-2.5 pb-1.5 text-xs text-faint">{line}</p>
-	);
+	const asTyped = (line: string) =>
+		props.sends ? (
+			<p className="px-2.5 pb-1.5 text-xs text-faint">{line}</p>
+		) : null;
 	let body: ReactNode;
-	if (state.kind === "loading") {
+	if (state.kind === "nolatest") {
+		body = (
+			<p
+				data-testid="skill-picker-nolatest"
+				className="flex min-h-10 items-center px-2.5 text-sm text-muted"
+			>
+				No skill list yet: connect an agent in a review
+			</p>
+		);
+	} else if (state.kind === "loading") {
 		body = (
 			<div aria-busy="true" data-testid="skill-picker-loading">
 				<div className="flex min-h-10 items-center gap-2 px-2.5 text-sm text-muted">
@@ -404,6 +449,16 @@ function PickerList(props: {
 			style={style}
 			className="fixed z-[900] overflow-y-auto rounded-xl border border-edge bg-overlay p-1.5 shadow-float"
 		>
+			{props.from && (
+				<p
+					data-testid="skill-picker-from"
+					className="flex min-h-6 min-w-0 items-center gap-1 px-2.5 text-xs text-faint"
+				>
+					<span className="min-w-0 truncate">{props.from.agent}</span>
+					<span aria-hidden>·</span>
+					<RelativeTime iso={props.from.at} className="shrink-0" />
+				</p>
+			)}
 			{body}
 		</div>,
 		document.body,

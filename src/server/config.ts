@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentConfig } from "../shared/agent.js";
+import {
+	checkQuestions,
+	QUESTION_LISTS,
+	type QuestionList,
+} from "../shared/quickQuestions.js";
 import { writeFileAtomic } from "./atomicFile.js";
 import { configDir } from "./paths.js";
 
@@ -36,7 +41,14 @@ export interface CrbConfig {
 	 * remote).
 	 */
 	telemetry?: TelemetryConfig;
+	/**
+	 * The one-tap questions the reviewer edited (CAR-204), per list; a list
+	 * that is absent is the defaults (src/shared/quickQuestions.ts).
+	 */
+	questions?: QuestionsConfig;
 }
+
+type QuestionsConfig = Partial<Record<QuestionList, string[]>>;
 
 export interface TelemetryConfig {
 	/** The git remote URL (a private repo of the reviewer's). */
@@ -233,6 +245,7 @@ function validate(raw: Json | null): ConfigRead {
 		}
 	}
 	const telemetry = validateTelemetry(raw?.telemetry, problems);
+	const questions = validateQuestions(raw?.questions, problems);
 	return {
 		config: {
 			serve,
@@ -241,6 +254,7 @@ function validate(raw: Json | null): ConfigRead {
 			agent,
 			updates,
 			...(telemetry ? { telemetry } : {}),
+			...(questions ? { questions } : {}),
 		},
 		problems,
 	};
@@ -279,6 +293,31 @@ function validateTelemetry(
 		}
 	}
 	return { mailbox: mailbox.trim(), device, every: minutes };
+}
+
+/**
+ * The questions section: each list that reads, trimmed; a bad one is left
+ * out (its defaults), with a problem. Unknown keys (a later crb's lists)
+ * are no problem.
+ */
+function validateQuestions(
+	raw: unknown,
+	problems: string[],
+): QuestionsConfig | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (!isObject(raw)) {
+		problems.push("questions must be an object; using the defaults");
+		return undefined;
+	}
+	const out: QuestionsConfig = {};
+	for (const list of QUESTION_LISTS) {
+		if (raw[list] === undefined) continue;
+		const checked = checkQuestions(raw[list]);
+		if ("error" in checked) {
+			problems.push(`questions.${list} ${checked.error}; using the defaults`);
+		} else out[list] = checked.questions;
+	}
+	return out;
 }
 
 /** The agent section: null when absent, null, or without a usable command. */
@@ -332,6 +371,46 @@ export async function readConfig(): Promise<ConfigRead> {
 	return read;
 }
 
+/**
+ * config.json exists but doesn't read (not JSON, not an object): a write
+ * that would replace it with the defaults is refused instead. The message
+ * is short (the page shows it).
+ */
+export class ConfigUnreadableError extends Error {}
+
+/**
+ * The questions section to write: the lists `next` has, and, like
+ * telemetry, a list (or a whole section) that doesn't read kept as
+ * written, so a hand edit is never wiped by an unrelated save; only its
+ * own save or Reset (`reset`) replaces it. A valid list `next` lacks is
+ * reset. The file's unknown lists are kept. Undefined: no section.
+ */
+function mergeQuestions(
+	raw: unknown,
+	before: QuestionsConfig | undefined,
+	next: QuestionsConfig | undefined,
+	reset: QuestionList | undefined,
+): unknown {
+	if (raw !== undefined && !isObject(raw) && !next) return raw;
+	const old = isObject(raw) ? raw : {};
+	const out: Json = {};
+	for (const [key, value] of Object.entries(old)) {
+		if (!(QUESTION_LISTS as readonly string[]).includes(key)) out[key] = value;
+	}
+	for (const list of QUESTION_LISTS) {
+		const set = next?.[list];
+		if (set) out[list] = set;
+		else if (
+			old[list] !== undefined &&
+			before?.[list] === undefined &&
+			reset !== list
+		) {
+			out[list] = old[list];
+		}
+	}
+	return raw === undefined && Object.keys(out).length === 0 ? undefined : out;
+}
+
 /** One update at a time in this process: each reads the last one's file. */
 let updates: Promise<unknown> = Promise.resolve();
 
@@ -344,11 +423,26 @@ let updates: Promise<unknown> = Promise.resolve();
  */
 export function updateConfig(
 	change: (c: CrbConfig) => CrbConfig,
-	/** `removeTelemetry`: drop the section even when it doesn't read (crb telemetry off). */
-	options: { removeTelemetry?: boolean } = {},
+	/**
+	 * `removeTelemetry`: drop the section even when it doesn't read (crb
+	 * telemetry off). `keepUnreadable`: refuse (ConfigUnreadableError) when
+	 * the file doesn't read, rather than write the defaults over it.
+	 * `resetQuestions`: drop that list even when it doesn't read (Reset).
+	 */
+	options: {
+		removeTelemetry?: boolean;
+		keepUnreadable?: boolean;
+		resetQuestions?: QuestionList;
+	} = {},
 ): Promise<CrbConfig> {
 	const run = updates.then(async () => {
-		const { raw } = await readRaw();
+		const { raw, problem } = await readRaw();
+		if (problem && options.keepUnreadable) {
+			// "config.json is not valid JSON (…); using the defaults": the gist.
+			throw new ConfigUnreadableError(
+				problem.replace(/ \(.*$/, "").replace(/; using the defaults$/, ""),
+			);
+		}
 		const before = validate(raw).config;
 		const next = change(before);
 		const checked = validate(next as unknown as Json);
@@ -367,7 +461,11 @@ export function updateConfig(
 			const i = unused.findIndex((u) => u.name === name);
 			return i < 0 ? {} : (unused.splice(i, 1)[0]?.v ?? {});
 		};
-		const { telemetry: oldTelemetry, ...rest } = raw ?? {};
+		const {
+			telemetry: oldTelemetry,
+			questions: oldQuestions,
+			...rest
+		} = raw ?? {};
 		// A section that doesn't read (hand-edited, a typo) stays as written
 		// through an unrelated update: it was off already, and a fix to it
 		// shouldn't be lost. Only turning a valid one off removes it.
@@ -378,6 +476,12 @@ export function updateConfig(
 			oldTelemetry !== undefined
 				? { telemetry: oldTelemetry }
 				: {};
+		const questions = mergeQuestions(
+			oldQuestions,
+			before.questions,
+			c.questions,
+			options.resetQuestions,
+		);
 		const out = {
 			...rest,
 			serve: { ...keep(raw?.serve), ...c.serve },
@@ -389,10 +493,25 @@ export function updateConfig(
 			...(c.telemetry
 				? { telemetry: { ...keep(raw?.telemetry), ...c.telemetry } }
 				: keptBad),
+			...(questions === undefined ? {} : { questions }),
 		};
 		await writeFileAtomic(configFile(), `${JSON.stringify(out, null, "\t")}\n`);
 		return c;
 	});
 	updates = run.catch(() => {});
 	return run;
+}
+
+/**
+ * Global settings' channel switch (CAR-376): config.json's
+ * `updates.channel`, the same setting as a hand edit; every other key
+ * (`updates.check`, unknown ones) kept. A file that doesn't read is left
+ * as written (ConfigUnreadableError), never replaced by the defaults.
+ */
+export async function saveUpdateChannel(
+	channel: "rc" | "latest",
+): Promise<void> {
+	await updateConfig((c) => ({ ...c, updates: { ...c.updates, channel } }), {
+		keepUnreadable: true,
+	});
 }

@@ -94,6 +94,36 @@ describe("newerOnRegistry", () => {
 		).toBe(null);
 	});
 
+	it("never a downgrade: an RC newer than latest, following latest, is offered nothing; `tagged` says what latest is (CAR-376)", async () => {
+		const r = await fakeRegistry({
+			tags: { latest: "0.2.0", rc: "0.3.0-rc.5" },
+		});
+		servers.push(r.server);
+		const answer = await checkRegistry("0.3.0-rc.3", {
+			registry: r.url,
+			channel: "latest",
+		});
+		expect(answer.newer).toBe(null);
+		expect(answer.tagged).toBe("0.2.0");
+		// On rc: the newest of rc and latest.
+		const rc = await checkRegistry("0.3.0-rc.3", {
+			registry: r.url,
+			channel: "rc",
+		});
+		expect(rc.newer).toBe("0.3.0-rc.5");
+		expect(rc.tagged).toBe("0.3.0-rc.5");
+		// A tag that isn't a version is never `tagged`.
+		const odd = await checkRegistry("0.2.0", {
+			registry: r.url,
+			channel: "latest",
+			fetch: async (url) =>
+				String(url).endsWith("dist-tags")
+					? new Response(JSON.stringify({ latest: "<b>x</b>" }))
+					: new Response("{}"),
+		});
+		expect(odd.tagged).toBe(null);
+	});
+
 	it("an answer past 64 KB is dropped as it streams (no content-length)", async () => {
 		let sent = 0;
 		const server = createServer((_req, res) => {
@@ -276,6 +306,7 @@ describe("checkRegistry: withdrawn and deprecated versions (CAR-212)", () => {
 			newer: null,
 			withdrawn: null,
 			deprecated: ["0.3.0"],
+			tagged: "0.3.0",
 		});
 		// Any deprecation, not only a withdrawal.
 		const other = await versionRegistry(
@@ -357,12 +388,22 @@ describe("checkRegistry: withdrawn and deprecated versions (CAR-212)", () => {
 		);
 		expect(
 			await checkRegistry("0.2.0", { registry: r.url, timeoutMs: 200 }),
-		).toEqual({ newer: null, withdrawn: undefined, deprecated: [] });
+		).toEqual({
+			newer: null,
+			withdrawn: undefined,
+			deprecated: [],
+			tagged: "0.3.0",
+		});
 		r.server.closeAllConnections();
 		const bad = await versionRegistry({ latest: "0.3.0" }, { "0.3.0": "hang" });
 		expect(
 			await checkRegistry("0.2.0", { registry: bad.url, timeoutMs: 200 }),
-		).toEqual({ newer: null, withdrawn: null, deprecated: [] });
+		).toEqual({
+			newer: null,
+			withdrawn: null,
+			deprecated: [],
+			tagged: "0.3.0",
+		});
 		bad.server.closeAllConnections();
 	});
 
@@ -381,7 +422,12 @@ describe("checkRegistry: withdrawn and deprecated versions (CAR-212)", () => {
 					? new Response(JSON.stringify({ latest: "0.3.0" }))
 					: new Response("not json"),
 		});
-		expect(odd).toEqual({ newer: null, withdrawn: undefined, deprecated: [] });
+		expect(odd).toEqual({
+			newer: null,
+			withdrawn: undefined,
+			deprecated: [],
+			tagged: "0.3.0",
+		});
 	});
 
 	it("`also` (an earlier offer): reported when deprecated now", async () => {
@@ -397,6 +443,7 @@ describe("checkRegistry: withdrawn and deprecated versions (CAR-212)", () => {
 			newer: null,
 			withdrawn: null,
 			deprecated: ["0.3.0"],
+			tagged: "0.2.0",
 		});
 		// One request per version, with npm's accept.
 		expect(r.asked.map((a) => a.url)).toEqual([
