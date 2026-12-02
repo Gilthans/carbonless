@@ -19,6 +19,7 @@ import { NOT_PHONE, useMedia } from "../useMedia";
 import { useGlossary } from "./api";
 import { openGlossary } from "./drawerStore";
 import { GlossaryText } from "./GlossaryText";
+import { UsedInCount } from "./usedIn/UsedIn";
 import { useGlossaryIndex } from "./useGlossaryIndex";
 
 /** How long the mouse rests on a term before its card opens (the spec's ~300 ms). */
@@ -268,6 +269,7 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 					{entry.term}
 				</span>
 				{entry.by === "ai" && <AgentMark />}
+				<UsedInCount id={entry.id} onOpen={() => open("entry")} />
 				<Tooltip content="Edit" describe={false}>
 					{(trigger) => (
 						<button

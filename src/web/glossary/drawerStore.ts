@@ -58,6 +58,13 @@ export function closeGlossary(): void {
 
 export const isGlossaryOpen = (): boolean => stack.length > 0;
 
+/** The pane shown, or null while closed (outside React). */
+export const shownGlossaryPane = (): GlossaryPane | null =>
+	stack.at(-1) ?? null;
+
+/** Called on every change of the panel's panes (outside React). */
+export const subscribeGlossary = (l: () => void): (() => void) => subscribe(l);
+
 const subscribe = (l: () => void) => {
 	listeners.add(l);
 	return () => {

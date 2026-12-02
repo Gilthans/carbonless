@@ -50,6 +50,7 @@ import {
 	type RereviewTo,
 	sessionQuery,
 } from "../api";
+import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
@@ -89,6 +90,7 @@ import {
 	type FilesSearch,
 	type Landing,
 	landingFile,
+	landingTarget,
 	parseFilesSearch,
 } from "./landing";
 import { NotInComparison } from "./NotInComparison";
@@ -1048,6 +1050,20 @@ export function FilesPage() {
 		});
 	};
 
+	// The since view's gone files (their reviewed work, gone since): shown
+	// after the tree's files, and searched there too.
+	const gone = useMemo(
+		() =>
+			sinceView.since !== null && sinceView.answer && data
+				? goneFiles(sinceView.answer, data)
+				: [],
+		[sinceView.since, sinceView.answer, data],
+	);
+	// The since view's answer, with its gone files, is still on its way.
+	const sinceWaiting =
+		sinceView.since !== null &&
+		sinceView.answer === null &&
+		sinceView.error === null;
 	// A thread's file:line link (landing.ts): open that file alone; its diff
 	// scrolls to the line and highlights it, or says the line isn't there.
 	// The params are dropped once read, so the same link works again.
@@ -1064,6 +1080,10 @@ export function FilesPage() {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per landing.
 	useEffect(() => {
 		if (!active || !data || !search.path) return;
+		// Waiting for the since answer (a gone file?): nothing yet, so a
+		// thread's or agent's card isn't asked for twice.
+		const target = landingTarget(data.files, gone, search, sinceWaiting);
+		if (target.wait) return;
 		threadFocus.cancel();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
@@ -1080,11 +1100,13 @@ export function FilesPage() {
 			// A review thread's link (the since view's NotHereNote): its card opens.
 			threadFocus.request({ id: search.thread });
 		}
-		const file = landingFile(data.files, search);
+		// A since view's gone file (Used in's line-less row, CAR-382) opens
+		// at its top (landingTarget).
+		const { file, gone: goneFile } = target;
 		landingSeq.current += 1;
 		setLanding({
 			...search,
-			index: file?.index ?? null,
+			index: file?.index ?? goneFile?.index ?? null,
 			seq: landingSeq.current,
 		});
 		void navigate({
@@ -1098,6 +1120,10 @@ export function FilesPage() {
 			replace: true,
 			resetScroll: false,
 		});
+		if (goneFile) {
+			openAlone(goneFile.index, false);
+			return;
+		}
 		if (!file) return;
 		setCurrent(file.index);
 		openInTree(file.index);
@@ -1112,6 +1138,8 @@ export function FilesPage() {
 		search.moved,
 		search.conversation,
 		search.message,
+		gone,
+		sinceWaiting,
 	]);
 
 	// "Not in this diff" is about the link just followed: it goes after a
@@ -1128,20 +1156,22 @@ export function FilesPage() {
 
 	// Find in PR: the bar, its search, and stepping through the hits. Typing
 	// only marks and counts; a step opens a closed file and scrolls.
-	// The since view's gone files (their reviewed work, gone since): shown
-	// after the tree's files, and searched there too.
-	const gone = useMemo(
-		() =>
-			sinceView.since !== null && sinceView.answer && data
-				? goneFiles(sinceView.answer, data)
-				: [],
-		[sinceView.since, sinceView.answer, data],
-	);
 	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
+	const goneViews = useMemo(() => gone.map(goneFileView), [gone]);
 	const findFiles = useMemo(
-		() => (gone.length > 0 ? [...files, ...gone.map(goneFileView)] : files),
-		[files, gone],
+		() => (goneViews.length > 0 ? [...files, ...goneViews] : files),
+		[files, goneViews],
 	);
+	// Used in (CAR-382) searches the comparison this page shows.
+	usePublishUsedInSource({
+		// Pending until the since view's answer says which files are gone
+		// (a failed answer: on without them, as the page shows none).
+		revision: sinceWaiting ? undefined : data?.revision,
+		files: data?.files,
+		gone: goneViews,
+		from: sinceView.since ?? undefined,
+		onStale: refetchReview,
+	});
 	const find = useFind({
 		revision: data?.revision,
 		files: findFiles,
