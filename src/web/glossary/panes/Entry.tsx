@@ -4,6 +4,7 @@ import { useMedia } from "../../useMedia";
 import { useGlossary } from "../api";
 import { closeGlossary, goGlossary } from "../drawerStore";
 import { GlossaryText } from "../GlossaryText";
+import { UsedInSection } from "../usedIn/UsedIn";
 import { useGlossaryIndex } from "../useGlossaryIndex";
 import { ReadFailed, SkeletonRows } from "./parts";
 
@@ -70,6 +71,7 @@ export function EntryPane(props: { id: string; already?: boolean }) {
 					}}
 				/>
 			</div>
+			<UsedInSection id={entry.id} />
 		</div>
 	);
 }

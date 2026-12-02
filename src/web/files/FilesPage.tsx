@@ -50,6 +50,7 @@ import {
 	type RereviewTo,
 	sessionQuery,
 } from "../api";
+import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
@@ -1142,6 +1143,13 @@ export function FilesPage() {
 		() => (gone.length > 0 ? [...files, ...gone.map(goneFileView)] : files),
 		[files, gone],
 	);
+	// Used in (CAR-382) searches the comparison this page shows.
+	usePublishUsedInSource({
+		revision: data?.revision,
+		files: data?.files,
+		from: sinceView.since ?? undefined,
+		onStale: refetchReview,
+	});
 	const find = useFind({
 		revision: data?.revision,
 		files: findFiles,
