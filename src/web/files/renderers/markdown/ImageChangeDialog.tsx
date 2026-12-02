@@ -1,6 +1,13 @@
 import { GitCompareIcon, XIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+	type CSSProperties,
+	useCallback,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { blobUrl } from "../../../api";
 import { SpinnerIcon } from "../../../Spinner";
 import { Tooltip, TooltipLayer } from "../../../Tooltip";
@@ -109,7 +116,14 @@ export function ImageChangeDialog(props: {
 						)}
 					</Tooltip>
 				</div>
-				<div className="min-h-0 flex-1 overflow-y-auto">
+				<div
+					data-testid="md-image-change-body"
+					// The image view's bar pins below the page's sticky bars
+					// (VIEW_BAR's offsets); here its scroll box is the dialog's
+					// own, so they're none: it sits at the top, over no picture.
+					style={NO_PAGE_BARS}
+					className="min-h-0 flex-1 overflow-y-auto"
+				>
 					<ViewBox
 						image={state}
 						top={
@@ -130,6 +144,13 @@ export function ImageChangeDialog(props: {
 		</dialog>
 	);
 }
+
+/** The page's sticky offsets (`--app-header`, `--files-bar`, `--file-head`), zeroed. */
+const NO_PAGE_BARS = {
+	"--app-header": "0px",
+	"--files-bar": "0px",
+	"--file-head": "0px",
+} as CSSProperties;
 
 /** Whether the image changed since patch set `from`: its interdiff's sides differ. */
 type SinceChange = "changed" | "unchanged";

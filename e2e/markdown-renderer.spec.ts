@@ -490,6 +490,16 @@ test("in-repo images show at the file's revision, changed or not, a skeleton whi
 		await expect(view).toHaveAttribute("data-image-state", "compare");
 		for (const side of await sidesOf(dialog)) expect(fromOf(side)).toBeNull();
 		expect(await noSideScroll()).toBe(true);
+		// The image toolbar sits at the top of the dialog's body, above the
+		// picture: never pinned below the page's own sticky bars, over it.
+		const body = await dialog.getByTestId("md-image-change-body").boundingBox();
+		const bar = await dialog.locator("[data-view-bar]").boundingBox();
+		const stage = await dialog.getByTestId("image-stage").boundingBox();
+		expect(body && bar && stage).toBeTruthy();
+		if (body && bar && stage) {
+			expect(Math.abs(bar.y - body.y)).toBeLessThanOrEqual(1);
+			expect(bar.y + bar.height).toBeLessThanOrEqual(stage.y + 1);
+		}
 		await tapSize(dialog.getByRole("button", { name: "Close" }));
 		if (since) {
 			// Changed since PS1 too: that change on request.
