@@ -475,6 +475,27 @@ describe("an entry's books", () => {
 		await waitFor(() => expect(chips()).toEqual(["review"]));
 	});
 
+	it("a book write refused while the books are unreadable shows the server's message", async () => {
+		answer = () =>
+			json(
+				{
+					error: "Your books can't be read right now",
+					code: "books-unavailable",
+				},
+				503,
+			);
+		act(() => openGlossary({ kind: "entry", id: ID(2) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		await user.click(await screen.findByText("Postgres"));
+		expect(await screen.findByTestId("glossary-write-error")).toHaveTextContent(
+			"Your books can't be read right now",
+		);
+		// The entry stays where it was.
+		expect(chips()).toEqual(["review"]);
+	});
+
 	it("Delete offers Undo that restores to the same books", async () => {
 		answer = (method) =>
 			method === "DELETE"
