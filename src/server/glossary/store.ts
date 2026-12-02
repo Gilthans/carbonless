@@ -343,9 +343,16 @@ export class GlossaryStore {
 	/** The ref's fold and tip ("" before the first write). */
 	async readFolded(): Promise<{ folded: Folded; tip: string }> {
 		const { tip, events } = await this.store.readEventsAt(this.#ref);
+		const at = tip ?? "";
+		// The poll (glossaryRev) reads it every few seconds: fold once per tip.
+		if (this.#folded?.tip === at) return this.#folded;
 		for (const e of events) this.#remember(e);
-		return { folded: fold(events), tip: tip ?? "" };
+		this.#folded = { folded: fold(events), tip: at };
+		return this.#folded;
 	}
+
+	/** The last readFolded, by tip (callers never change it). */
+	#folded: { folded: Folded; tip: string } | undefined;
 
 	/** The entry a human write with `clientId` wrote here, if this process has seen it. */
 	entryOfClientId(clientId: string): string | undefined {
@@ -725,10 +732,10 @@ export class GlossaryStore {
 }
 
 /** `collision` over one ref's entries (it reads only id, term and synonyms). */
-const collide = (
+export const collide = (
 	entries: readonly StoredEntry[],
 	input: { id?: string; term: string; synonyms: string[] },
 ): StoredEntry | null => collision(entries as readonly GlossaryEntry[], input);
 
-const claimed = (other: StoredEntry) =>
+export const claimed = (other: StoredEntry) =>
 	`already a term or synonym of "${other.term}"`;

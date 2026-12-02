@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture.js";
 import { BOOK_LIMITS } from "../../shared/glossary.js";
 import { booksRepoDir, cacheDir, stateDir } from "../paths.js";
+import { newEvent } from "../review/events.js";
+import { RefStore } from "../review/refStore.js";
 import { BookStore, bookRef, booksAt, UnknownBookError } from "./books.js";
 import { GlossaryLimitError } from "./store.js";
 
@@ -144,5 +146,65 @@ describe("BookStore", () => {
 		}).trim();
 		expect(remotes).toBe("");
 		expect((await store.read()).live.get(book.id)?.name).toBe("Private");
+	});
+
+	describe("fix round 1", () => {
+		it("names read from a ref are cleaned, and a name left empty isn't a book (S5)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const refs = new RefStore(join(dir, "books.git"));
+			// Another writer's events (a shared book, CAR-381), not cleaned.
+			await refs.appendEvents(
+				bookRef(kafka.id),
+				"crb: rename",
+				[newEvent("book-named", "eve", { name: "Ka\u202efka\nnew" })],
+				"eve",
+			);
+			const odd = "01k9e6m2q8x4v7c3n5b0h1j2tt";
+			await refs.appendEvents(
+				bookRef(odd),
+				"crb: book",
+				[newEvent("book-named", "eve", { name: "\u202e\u2066" })],
+				"eve",
+			);
+			const read = await books.read();
+			expect(read.live.get(kafka.id)?.name).toBe("Kafka new");
+			expect(read.all.has(odd)).toBe(false);
+		});
+
+		it("a ref under refs/crb/books/ that isn't a lowercase ULID is no book (S4)", async () => {
+			await books.create("Kafka", human, "dan");
+			const tip = git(
+				"rev-parse",
+				"refs/crb/books/".concat(
+					[...(await books.read()).live.keys()][0] as string,
+				),
+			);
+			for (const name of ["KAFKA", "x-y"])
+				git("update-ref", `refs/crb/books/${name}`, tip);
+			const read = await books.read();
+			expect(
+				[...read.all.keys()].every((id) => /^[0-9a-z]{26}$/.test(id)),
+			).toBe(true);
+			expect(read.all.size).toBe(1);
+		});
+
+		it("This review's names are refused (N2)", async () => {
+			for (const name of ["This review", " this REVIEW ", "review"])
+				await expect(books.create(name, human, "dan")).rejects.toThrow(
+					/This review's name/,
+				);
+		});
+
+		it("packs the repo's loose objects as writes pile up (S6)", async () => {
+			const kept = new BookStore(join(dir, "books.git"), {
+				maintainEvery: 2,
+				looseLimit: 2,
+			});
+			await kept.create("One", human, "dan");
+			await kept.create("Two", human, "dan");
+			const stats = git("count-objects", "-v");
+			expect(stats).toMatch(/^count: 0$/m);
+			expect(stats).toMatch(/^in-pack: [1-9]/m);
+		});
 	});
 });
