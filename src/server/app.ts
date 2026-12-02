@@ -306,6 +306,9 @@ const NO_PATCHSET = /^No patch set \d+$/;
 function traceRequests(app: FastifyInstance, traced: Tracer): void {
 	if (!traced.enabled) return;
 	const spans = new WeakMap<object, Span>();
+	// The server's own span, the parent of its first request's (CAR-420).
+	const serverSpan = traced.current();
+	let firstServed = false;
 	app.addHook("onRequest", (request, _reply, done) => {
 		// The page's own spans arriving (browserTrace.ts): a span each
 		// would only trace the tracing.
@@ -328,7 +331,23 @@ function traceRequests(app: FastifyInstance, traced: Tracer): void {
 		done();
 	});
 	app.addHook("onResponse", (request, reply, done) => {
-		spans.get(request)?.end({ status: reply.statusCode });
+		const span = spans.get(request);
+		span?.end({ status: reply.statusCode });
+		// From the process's start to its first answer: startup as a
+		// reviewer waits it out (CAR-420). One per server.
+		if (span && !firstServed) {
+			firstServed = true;
+			traced
+				.start(
+					"crb serve: first request",
+					{
+						request: `${request.method} ${request.routeOptions.url ?? "(no route)"}`,
+						status: reply.statusCode,
+					},
+					{ parent: serverSpan, startMs: performance.timeOrigin },
+				)
+				.end();
+		}
 		done();
 	});
 	app.addHook("onRequestAbort", (request, done) => {

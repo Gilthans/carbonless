@@ -79,6 +79,35 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   file), `CRB_TRACE_KEEP_DAYS` (14), `CRB_TRACE_MAX_MB` (1024 in all),
   raised to at least 1 MiB, 1 day and one file's size.
 
+### Startup (CAR-420)
+
+crb serve's start is traced step by step, from the process's start
+(`performance.timeOrigin`) on. `crb serve: listening` spans the whole start,
+its attributes saying whether Node's compile cache was found warm
+(`compile_cache.status`: `enabled`, `already_enabled`, `failed`, `disabled`;
+`compile_cache.entries`, the modules cached for this build and Node, 0 on a
+build's first start; `compile_cache.hit`), `node.version` and
+`os.platform`. Under it, a `startup: <step>` span per step, kept before the
+tracer exists (`src/server/startup.ts`) and written once it listens:
+
+| step | what |
+| --- | --- |
+| `node` | Node's own start and loading `src/cli.ts`'s imports |
+| `compile cache` | turning the compile cache on (and counting it) |
+| `mailbox tracing` | reading config for the mailbox's trace directory |
+| `load main` | loading `main.js` and its imports |
+| `tracer` | making the tracer, pruning old trace files |
+| `load server` | loading `serve.js` (Fastify and every route's module) |
+| `config`, `own log`, `access key`, `agent checkouts`, `services` | `startServer`'s steps before the app |
+| `app` | `buildApp`: hooks and routes registered |
+| `listen` | binding the port |
+| `server state` | the new key, `server.json` |
+| `mailbox timer`, `update check`, `cache upkeep`, `maintenance` | what starts after listening (its synchronous part) |
+
+`crb serve: first request` spans from the process's start to the first
+traced request's answer (`request`, `status`), once per server: what a
+reviewer opening crb right after a restart waits.
+
 `pnpm test-profile <the trace dir> [--since 1d] [--top N]` reads it as a
 server (a directory with crb serve's files and no `run.json`): the span
 count and time window, the slowest routes by p95 (n, total, p50, p95,
