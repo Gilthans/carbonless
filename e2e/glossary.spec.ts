@@ -423,6 +423,17 @@ async function selectAcross(
 	b: number,
 	to: number,
 ) {
+	// The highlighting replaces a line's text nodes when it arrives (late on
+	// a loaded machine), which would drop a selection made before it: both
+	// ends' lines show a colored token first (every line of ADDED has one).
+	for (const n of new Set([a, b])) {
+		await page
+			.locator(
+				`[data-path="${WORKER}"] tr[data-new-no="${n}"] > [data-code-cell][data-side="RIGHT"] [data-code] span[style]`,
+			)
+			.first()
+			.waitFor();
+	}
 	await page.evaluate(
 		({ path, a, from, b, to }) => {
 			const code = (n: number) =>
@@ -659,6 +670,9 @@ test("the Glossary action says why it can't run (several lines, viewing as someo
 	).toBeVisible();
 	await expect(book(page)).toHaveCount(0);
 	await page.keyboard.press("Escape");
+	// Another --viewer replaces the review's session: a request the open
+	// page still makes on its read (a placements refetch) would get 410 Gone.
+	await page.goto("about:blank");
 	const viewer = await startCrb(undefined, ["--viewer", "someone-else"]);
 	await openWorker(page, viewer.url);
 	await select(page, LINE(1), 13, 29);
