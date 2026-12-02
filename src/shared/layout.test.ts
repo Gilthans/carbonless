@@ -219,6 +219,23 @@ describe("fileLayout", () => {
 		]);
 	});
 
+	it("a merged cluster is named by its lowest removed line, whichever part shows first", () => {
+		// B has no removed line; joined to C, the cluster's lowest removed
+		// line is C's, though B's row shows first.
+		const { clusters, rows } = fixture([]);
+		const l = fileLayout(clusters, {
+			joins: [join(rows[3] as LayoutRow, rows[4] as LayoutRow)],
+		});
+		expect(l.clusters.map((c) => c.parts.map((p) => p.key))).toEqual([
+			["A"],
+			["B", "C"],
+		]);
+		expect(l.clusters.map((c) => c.id)).toEqual(["o1", "o40"]);
+		// Only added lines: the lowest added one.
+		const solo = cluster("S", 7, [], 9, ["x", "y"]);
+		expect(fileLayout([solo], null).clusters.map((c) => c.id)).toEqual(["n9"]);
+	});
+
 	it("parts carry the cluster's line indexes, and lines add up", () => {
 		const { clusters, rows } = fixture();
 		const l = fileLayout(clusters, { cuts: [cut(rows[1] as LayoutRow)] });

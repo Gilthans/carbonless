@@ -6,7 +6,7 @@ import fc from "fast-check";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { buildSnapshot } from "../server/diff/snapshot";
-import { type LayoutRow, orderedRows, rowKey } from "./displayOrder";
+import { gapBefore, type LayoutRow, orderedRows, rowKey } from "./displayOrder";
 import type { DiffRow } from "./hunkPairs";
 import { applyLayout, fileLayout } from "./layout";
 import { fromIndexes, size } from "./lineRanges";
@@ -291,6 +291,28 @@ function check(
 	expect(new Set(applied.valid.cuts.map((c) => rowKey(c.before))).size).toBe(
 		applied.valid.cuts.length,
 	);
+	// Stored entries land at their rows' positions in this order (spec: a
+	// cut follows its row wherever it is shown), whatever the pairing.
+	const index = new Map(o.rows.map((r, i) => [rowKey(r), i]));
+	const starts = new Set(applied.starts);
+	const cutIndexes = new Set<number>();
+	for (const c of applied.valid.cuts) {
+		const i = index.get(rowKey(c.before)) as number;
+		expect(i).toBeDefined();
+		cutIndexes.add(i);
+		if (!gapBefore(o, i)) expect(starts.has(i)).toBe(true);
+	}
+	for (const j of applied.valid.joins) {
+		const i = index.get(rowKey(j.before)) as number;
+		expect(i).toBeDefined();
+		expect(gapBefore(o, i)).toBe(true);
+		expect(starts.has(i)).toBe(false);
+	}
+	const customRuns = new Set([...cutIndexes].map((i) => o.run[i]));
+	for (const i of applied.starts) {
+		if (!gapBefore(o, i) && customRuns.has(o.run[i]))
+			expect(cutIndexes.has(i)).toBe(true);
+	}
 }
 
 describe("layout: every changed line in exactly one cluster", () => {

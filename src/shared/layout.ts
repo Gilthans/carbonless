@@ -43,7 +43,7 @@ export interface LayoutPart {
 	lines: LineRanges;
 }
 export interface LayoutCluster {
-	/** The first part's first removed line "o<n>", else its first added "n<n>". */
+	/** Its lowest removed line "o<n>", else its lowest added one "n<n>". */
 	id: string;
 	/** In run order. */
 	parts: LayoutPart[];
@@ -139,12 +139,19 @@ export function applyLayout(
 	};
 }
 
-/** A part's id: its first removed line, else its first added. */
-function partId(c: Cluster, lines: LineRanges): string {
-	const first = lines[0]?.[0] ?? 0;
-	return first < c.removed.length
-		? `o${c.oldStart + first}`
-		: `n${c.newStart + first - c.removed.length}`;
+/**
+ * A cluster's id: its lowest removed line, else its lowest added one. Read
+ * from all its rows, so a re-pairing that moves rows inside the cluster
+ * leaves it alone while no boundary moves.
+ */
+function clusterId(rows: readonly LayoutRow[]): string {
+	let old = Number.POSITIVE_INFINITY;
+	let young = Number.POSITIVE_INFINITY;
+	for (const [side, no] of rows) {
+		if (side === "o") old = Math.min(old, no);
+		else young = Math.min(young, no);
+	}
+	return old !== Number.POSITIVE_INFINITY ? `o${old}` : `n${young}`;
 }
 
 function build(
@@ -174,9 +181,8 @@ function build(
 			parts.push({ key: c.key, lines: fromIndexes(lines) });
 			if (!c.whitespaceOnly) ws = false;
 		}
-		const first = parts[0] as LayoutPart;
 		const lc: LayoutCluster = {
-			id: partId(clusters[o.piece[from] as number] as Cluster, first.lines),
+			id: clusterId(o.rows.slice(from, to)),
 			parts,
 			lines: to - from,
 		};
@@ -203,9 +209,11 @@ const sharesKey = (clusters: readonly Cluster[]): boolean => {
  * The layout clusters of a file's line clusters under a stored layout
  * (raw, untrusted). File-level clusters are left out: they stay their own
  * units. A file whose line clusters share a key gets the default layout.
- * Memoized per (clusters array, stored object); no stored layout (or one
- * that isn't an object) returns the default at once. `order`, a stand-in
- * for orderRun that tests pass, skips the memo.
+ * Memoized per (clusters array, stored object) by identity, so a stored
+ * layout must be treated as immutable: a change is a new object, never an
+ * edit in place (a mutated one would keep its old result). No stored
+ * layout (or one that isn't an object) returns the default at once.
+ * `order`, a stand-in for orderRun for tests only, skips the memo.
  */
 export function fileLayout(
 	clusters: readonly Cluster[],
