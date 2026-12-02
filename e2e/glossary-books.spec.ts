@@ -443,7 +443,11 @@ test("a book's view: filter, rename, use in another review, remove, add back, de
 	pr,
 	startCrb,
 	isMobile,
+	expectConsoleError,
 }) => {
+	// Home's rows (secondPr's) carry the fake avatars, whose host doesn't
+	// resolve (browser-trace.spec.ts's).
+	expectConsoleError(/ERR_NAME_NOT_RESOLVED/);
 	const p = await pr(fixture);
 	const n2 = secondPr(p, "Second PR");
 	const a = await startCrb();

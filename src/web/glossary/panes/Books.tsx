@@ -21,7 +21,7 @@ import { BookPicker } from "../BookPicker";
 import { WriteFailed } from "./parts";
 
 /** One book's chip, with its × when it can be taken out. */
-export function BookChip(props: {
+function BookChip(props: {
 	book: BookRef;
 	onRemove?: () => void;
 	disabled?: boolean;

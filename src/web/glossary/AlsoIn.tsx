@@ -14,7 +14,7 @@ import type { GlossaryIndex, HiddenEntry } from "../../shared/glossary";
 import { GlossaryText } from "./GlossaryText";
 
 /** Its books' names, " · " between: where a hidden entry lives. */
-export const bookNames = (entry: { books: { name: string }[] }): string =>
+const bookNames = (entry: { books: { name: string }[] }): string =>
 	entry.books.map((b) => b.name).join(" · ");
 
 export function AlsoIn(props: {

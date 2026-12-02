@@ -114,7 +114,7 @@ export function PickerSearch(props: {
 }
 
 /** A book name compared for uniqueness: trimmed, case and spacing ignored. */
-export const bookKey = (name: string): string =>
+const bookKey = (name: string): string =>
 	name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
 
 /** Why `name` can't name a new book among `books`, or null. */

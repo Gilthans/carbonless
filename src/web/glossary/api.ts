@@ -319,7 +319,7 @@ export function useRemoveBook() {
 }
 
 /** The reviewer's books: their own key, read apart from any review's glossary. */
-export const BOOKS_KEY = ["books"] as const;
+const BOOKS_KEY = ["books"] as const;
 
 /** `GET /api/books`, newest used first; `used` relative to this review. */
 export function useMyBooks(enabled = true) {
