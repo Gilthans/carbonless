@@ -77,7 +77,7 @@ The agent's tools gain books. The token stays per review, and nothing reaches ot
 - **`define`:** gains `books?`, a list of book ids or names. Without it, a new entry goes to This review and an existing one keeps its books. A named book the review doesn't use yet is added to the review, so the term stays visible. An unknown name is refused (`no-book`), never created implicitly.
 - **`books`:** lists your books (id, name, term count, whether this review uses it).
 - **`create_book { name }`:** creates a book and adds it to this review.
-- **`file { entry, book }`** and **`unfile { entry, book }`:** put an existing entry in a book, or take it out. As in the UI, unfiling from the last book moves it back to This review. `forget` deletes an entry from every book it's in (the reviewer can Undo).
+- **`file_entry { entry, book }`** and **`unfile_entry { entry, book }`** (named so beside the existing `file` tool): put an existing entry in a book, or take it out. As in the UI, unfiling from the last book moves it back to This review. `forget` deletes an entry from every book it's in (the reviewer can Undo).
 - **`use_book { book, review? }`:** adds a book to this review, or to another of your reviews by id (as `reviews` lists them). This is "share a book with another review".
 - **Agent instruction:** `GLOSSARY_INSTRUCTION` gains one short sentence: file terms that hold beyond this PR (a library's or a domain's) into a book the reviewer uses, and keep PR-specific ones in This review.
 - **Attribution:** agent writes carry `agent` as today. An entry stays `by: ai` until the reviewer edits it.
@@ -125,7 +125,7 @@ The agent's tools gain books. The token stays per review, and nothing reaches ot
 - Limits: per book, per review (2,000), book names and the book count. Each is refused on write and dropped on read.
 - Writing an edit to every book that holds the entry, including books this review doesn't use. Moving into a book, out of the last book back to This review, and Delete with Undo across several books.
 - Deleting a book, and its Undo.
-- MCP: `define` with `books`, `file` and `unfile`, `use_book` on another review, and the `no-book` refusal.
+- MCP: `define` with `books`, `file_entry` and `unfile_entry`, `use_book` on another review, and the `no-book` refusal.
 - Sanitizing book names wherever they reach the page and the MCP, with a test that fails without it.
 
 **Matcher CPU:** a scaling test with 2,000 entries (`test/cpu.ts`).

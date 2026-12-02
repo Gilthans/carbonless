@@ -109,7 +109,7 @@ Global routes:
 - `define` with `books?`;
 - `books`;
 - `create_book { name }`;
-- `file { entry, book }` and `unfile { entry, book }`;
+- `file_entry { entry, book }` and `unfile_entry { entry, book }`;
 - `use_book { book, review? }`.
 
 MCP error codes: `no-book`, plus the existing `glossary-limit`.
