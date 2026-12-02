@@ -73,6 +73,9 @@ const E2E_MAP = [
 	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
 	// crb serve: unmapped, so all specs.
 	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
+	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
+	// is installed on every page (main.tsx): unmapped, so all specs.
+	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
 	// The agent's own skills in every agent box (CAR-251): its own spec.
 	[
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,

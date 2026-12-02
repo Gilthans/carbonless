@@ -464,6 +464,12 @@ export const MAX_ACTIVITY_ENTRIES = 50;
 /** An activity list's JSON, in UTF-8 bytes. */
 export const MAX_ACTIVITY_BYTES = 4096;
 export const AGENT_POLL_MS = 5000;
+/**
+ * No review page request this long ends a spawned agent (host.ts). A
+ * hidden tab's join poll (HIDDEN_POLL_MS, src/web/hiddenPoll.ts) stays
+ * well under it: a test ties the two.
+ */
+export const AGENT_PAGE_IDLE_MS = 30 * 60_000;
 export const AGENT_TURN_MS = 30 * 60_000;
 
 /** Join through MCP: the timers (spec 2026-11-10, "Global constraints"). */
