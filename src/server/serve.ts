@@ -4,6 +4,7 @@ import { buildApp } from "./app.js";
 import { readConfig, saveUpdateChannel, updateConfig } from "./config.js";
 import { startCacheUpkeep } from "./diskCaches.js";
 import { configAccess, HomeService } from "./home/homeService.js";
+import { teamsFile, ViewerTeams } from "./home/teams.js";
 import { maintenanceOn, startMaintenance } from "./maintenance.js";
 import { SessionRegistry } from "./registry.js";
 import {
@@ -109,6 +110,8 @@ export async function startServer(opts: {
 			home: new HomeService({
 				config: configAccess(readConfig, updateConfig),
 				viewers,
+				// Kept across restarts: Home's first load after one doesn't wait.
+				teams: new ViewerTeams({ file: teamsFile() }),
 			}),
 			updater: updaterFor({
 				build: BUILD,
