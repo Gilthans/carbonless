@@ -241,3 +241,183 @@ export function fileLayout(
 	}
 	return hit;
 }
+
+export const MAX_LAYOUT_ENTRIES = 2000;
+export const MAX_LAYOUT_BY = 80;
+
+export type LayoutEdit =
+	| { op: "split"; from: LayoutRow; to: LayoutRow }
+	| { op: "merge"; ids: string[] }
+	| { op: "reset" };
+export type EditResult =
+	| { ok: true; layout: StoredLayout | null; changed: boolean }
+	| { ok: false; reason: string; ids?: string[] };
+
+const refuse = (reason: string, ids?: string[]): EditResult =>
+	ids ? { ok: false, reason, ids } : { ok: false, reason };
+
+/**
+ * A reviewer's or agent's edit as a new stored layout (spec "Writing a run's
+ * cuts"; CAR-240). Starts from the entries of `stored` that take effect (junk
+ * is dropped), writes `by` on what it adds, and undoes instead of stacking:
+ * joining at a stored cut removes the cut, splitting at a stored join
+ * removes the join, and a cut where a default boundary already is stores
+ * nothing. The first cut inside a run stores the run's whole set (marker on
+ * its first row, then every boundary showing), so it is the reviewer's from
+ * then on. Refuses, never truncates, past MAX_LAYOUT_ENTRIES or a `by`
+ * over MAX_LAYOUT_BY. `layout` is null when no entry is left; `changed` says
+ * whether the entries differ from the valid stored ones.
+ */
+export function editLayout(
+	o: OrderedRows,
+	clusters: readonly Cluster[],
+	stored: unknown,
+	edit: LayoutEdit,
+	by: string,
+): EditResult {
+	if (by.length > MAX_LAYOUT_BY) return refuse("by is too long");
+	if (sharesKey(clusters)) {
+		return refuse("This file's layout can't be edited");
+	}
+	const n = o.rows.length;
+	const before = applyLayout(o, stored).valid;
+	const sig = (l: StoredLayout | null): Set<string> =>
+		new Set([
+			...(l?.cuts ?? []).map((c) => `c${rowKey(c.before)}:${c.by}`),
+			...(l?.joins ?? []).map(
+				(j) => `j${rowKey(j.after)}:${rowKey(j.before)}:${j.by}`,
+			),
+		]);
+	if (edit.op === "reset") {
+		return { ok: true, layout: null, changed: sig(before).size > 0 };
+	}
+
+	const index = new Map<string, number>();
+	o.rows.forEach((r, i) => {
+		index.set(rowKey(r), i);
+	});
+	const cuts = new Map<string, LayoutCut>();
+	for (const c of before.cuts) cuts.set(rowKey(c.before), c);
+	const joins = new Map<string, LayoutJoin>();
+	for (const j of before.joins) joins.set(rowKey(j.before), j);
+
+	let cache: Set<number> | undefined;
+	const touch = () => {
+		cache = undefined;
+	};
+	// Entries in display order, whatever order they were written in.
+	const at = (k: string): number => index.get(k) as number;
+	const current = (): StoredLayout => ({
+		cuts: [...cuts.entries()]
+			.sort((a, b) => at(a[0]) - at(b[0]))
+			.map(([, c]) => c),
+		joins: [...joins.entries()]
+			.sort((a, b) => at(a[0]) - at(b[0]))
+			.map(([, j]) => j),
+	});
+	const boundary = (p: number): boolean => {
+		cache ??= new Set(applyLayout(o, current()).starts);
+		return cache.has(p);
+	};
+	const cutHere = (p: number) => {
+		const row = o.rows[p] as LayoutRow;
+		cuts.set(rowKey(row), { before: row, by });
+		touch();
+	};
+	const runFirst = (p: number): number => {
+		let s = p;
+		while (s > 0 && o.run[s - 1] === o.run[p]) s--;
+		return s;
+	};
+	const hasCutInRun = (p: number): boolean => {
+		for (const k of cuts.keys()) {
+			const i = index.get(k) as number;
+			if (o.run[i] === o.run[p]) return true;
+		}
+		return false;
+	};
+	const materialize = (p: number) => {
+		if (hasCutInRun(p)) return;
+		const s = runFirst(p);
+		const shown: number[] = [];
+		for (let i = s + 1; i < n && o.run[i] === o.run[p]; i++) {
+			if (boundary(i)) shown.push(i);
+		}
+		cutHere(s);
+		for (const i of shown) cutHere(i);
+	};
+	const ensure = (p: number) => {
+		if (gapBefore(o, p)) {
+			joins.delete(rowKey(o.rows[p] as LayoutRow));
+			touch();
+			return;
+		}
+		if (boundary(p)) return;
+		materialize(p);
+		cutHere(p);
+	};
+	const remove = (p: number) => {
+		const row = o.rows[p] as LayoutRow;
+		if (gapBefore(o, p)) {
+			if (!boundary(p)) return;
+			joins.set(rowKey(row), {
+				after: o.rows[p - 1] as LayoutRow,
+				before: row,
+				by,
+			});
+			touch();
+			return;
+		}
+		if (!boundary(p)) return;
+		materialize(p);
+		cuts.delete(rowKey(row));
+		touch();
+	};
+
+	if (edit.op === "split") {
+		const side = (r: LayoutRow) => (r[0] === "n" ? "RIGHT" : "LEFT");
+		const i = index.get(rowKey(edit.from));
+		const j = index.get(rowKey(edit.to));
+		for (const [r, x] of [
+			[edit.from, i],
+			[edit.to, j],
+		] as const) {
+			if (x === undefined) {
+				return refuse(`Not a changed line: ${side(r)} ${r[1]}`);
+			}
+		}
+		const a = i as number;
+		const b = j as number;
+		if (b < a) return refuse("to comes before from");
+		if (a > 0) ensure(a);
+		if (b + 1 < n) ensure(b + 1);
+		for (let p = a + 1; p <= b; p++) remove(p);
+	} else {
+		const { starts } = applyLayout(o, current());
+		const idOf = starts.map((s, k) =>
+			clusterId(o.rows.slice(s, starts[k + 1] ?? n)),
+		);
+		const want = new Set(edit.ids);
+		const unknown = [...want].filter((id) => !idOf.includes(id));
+		if (unknown.length) return refuse(`Unknown cluster: ${unknown.join(", ")}`);
+		if (want.size < 2) return refuse("Merge needs two or more clusters");
+		const picked = idOf.flatMap((id, k) => (want.has(id) ? [k] : []));
+		const lo = picked[0] as number;
+		const hi = picked[picked.length - 1] as number;
+		const missing = idOf.slice(lo, hi + 1).filter((id) => !want.has(id));
+		if (missing.length) {
+			return refuse(`Not adjacent: missing ${missing.join(", ")}`, missing);
+		}
+		for (let k = lo + 1; k <= hi; k++) remove(starts[k] as number);
+	}
+
+	const layout: StoredLayout = current();
+	if (layout.cuts.length + layout.joins.length > MAX_LAYOUT_ENTRIES) {
+		return refuse(`Too many layout entries (at most ${MAX_LAYOUT_ENTRIES})`);
+	}
+	const empty = layout.cuts.length + layout.joins.length === 0;
+	const now = sig(layout);
+	const old = sig(before);
+	const changed = now.size !== old.size || [...now].some((k) => !old.has(k));
+	return { ok: true, layout: empty ? null : layout, changed };
+}
