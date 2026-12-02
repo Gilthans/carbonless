@@ -13,6 +13,7 @@ import {
 import { hostname } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import { Activity, beginStep, phase, runIn, waitOn } from "./activity.js";
+import { readObject } from "./catFile.js";
 import { GhError } from "./errors.js";
 import { fetchAuthEnv, forgetFetchToken } from "./fetchAuth.js";
 import type { PrMeta } from "./gh.js";
@@ -361,9 +362,17 @@ export async function ensureClone(
 /**
  * Clones ensureClone has checked in this process (filled, gc.auto off):
  * later calls need neither the lock nor a git. ensureRepoInit drops a
- * path it makes anew (a clone removed meanwhile).
+ * path it makes anew (a clone removed meanwhile). Another crb process on
+ * the same cache that removes a clone and makes it anew init-only isn't
+ * seen until this one restarts: one `crb serve` per cache dir, so only by
+ * hand.
  */
 const checkedClones = new Set<string>();
+
+/** Forgets which clones were checked, as a new process would (tests). */
+export function forgetCheckedClones(): void {
+	checkedClones.clear();
+}
 
 /**
  * The clone of `owner/repo` if there is a filled one, checked as
@@ -500,11 +509,9 @@ const GH_CREDENTIALS = [
 
 /**
  * What every fetch from origin runs with (CAR-416): gh's login, as a
- * header when fetchAuth has its token (the helper otherwise); only the
- * project's branches as negotiation haves, never crb's `refs/crb/*`, which
- * GitHub doesn't have and which grow with the reviews (principle 3); and
- * no `maintenance run --auto` after it (a process for nothing: crb's
- * clones keep gc.auto=0 and have their own maintenance).
+ * header when fetchAuth has its token (the helper otherwise), and no
+ * `maintenance run --auto` after it (a process for nothing: crb's clones
+ * keep gc.auto=0 and have their own maintenance).
  */
 const FETCH_ORIGIN = [
 	...GH_CREDENTIALS,
@@ -513,29 +520,63 @@ const FETCH_ORIGIN = [
 	"fetch",
 	"--quiet",
 	"--no-tags",
-	"--negotiation-tip=refs/heads/*",
-	"--negotiation-tip=refs/remotes/*",
-	"origin",
 ];
 
 /**
+ * The negotiation haves of every fetch: the project's branches, never
+ * crb's `refs/crb/*` as a whole (GitHub has none of its own commits, and
+ * they grow with the reviews: principle 3). Each fetch adds the PR's own
+ * history (fetchOrigin's `tips`): without it GitHub would send a PR's
+ * every commit again after a small push to a branch that isn't in
+ * refs/heads (a fork's, one made after the clone).
+ */
+const BRANCH_TIPS = ["refs/heads/*", "refs/remotes/*"];
+
+/** At most this many of a clone's known PR heads go as tips of a commit fetch. */
+const COMMIT_FETCH_TIPS = 16;
+
+/**
  * `git fetch origin <refspecs…>` in the clone at `path` (FETCH_ORIGIN),
- * its exit code with its output. A failure while gh's token was handed
- * over as a header (revoked, another account) drops the token and runs
- * once more through the credential helper (only then: a missing ref
+ * negotiating with BRANCH_TIPS and `tips` (OIDs and globs: a PR's earlier
+ * heads), its exit code with its output. A failure while gh's token was
+ * handed over as a header (revoked, another account) drops the token and
+ * runs once more through the credential helper (only then: a missing ref
  * fails the same either way).
  */
 async function fetchOrigin(
 	path: string,
 	refspecs: string[],
-	opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+	opts: { signal?: AbortSignal; timeoutMs?: number; tips?: string[] } = {},
 ): Promise<GitResult> {
-	const run = (env: Record<string, string>) =>
-		runGitFull(path, [...FETCH_ORIGIN, ...refspecs], {
-			env: { GIT_TERMINAL_PROMPT: "0", ...env },
-			allowFailure: true,
-			...opts,
-		});
+	const { tips = [], ...runOpts } = opts;
+	// An OID tip the clone lacks is fatal to git: only commits it has (read
+	// through the clone's shared cat-file, no process of its own).
+	const usable = await Promise.all(
+		[...new Set(tips)].map(async (t) =>
+			!OID.test(t) ||
+			(await readObject(path, t).catch(() => null))?.type === "commit"
+				? t
+				: null,
+		),
+	);
+	const negotiation = [
+		...BRANCH_TIPS,
+		...usable.filter((t): t is string => t !== null),
+	].map((t) => `--negotiation-tip=${t}`);
+	const run = async (env: Record<string, string>) => {
+		const result = await runGitFull(
+			path,
+			[...FETCH_ORIGIN, ...negotiation, "origin", ...refspecs],
+			{
+				env: { GIT_TERMINAL_PROMPT: "0", ...env },
+				allowFailure: true,
+				...runOpts,
+			},
+		);
+		// A tip that matches nothing yet (no refs/remotes in a fresh clone,
+		// a review without patch sets) is only a warning: never the error.
+		return { ...result, stderr: result.stderr.replace(TIP_WARNING, "") };
+	};
 	const auth = await fetchAuthEnv(path);
 	const result = await run(auth);
 	if (
@@ -552,7 +593,55 @@ async function fetchOrigin(
 
 /** git's words for a login GitHub refused (the header's token). */
 const AUTH_FAILED =
-	/authentication failed|invalid username or token|could not read (username|password)|terminal prompts disabled|\b40[13]\b/i;
+	/Authentication failed for|Invalid username or token|could not read (Username|Password)|terminal prompts disabled|The requested URL returned error: 40[13]\b/i;
+
+/** git's warning for a negotiation tip that matches no ref. */
+const TIP_WARNING =
+	/^warning: ignoring --negotiation-tip=\S* because it does not match any refs\r?\n?/gm;
+
+/**
+ * The heads fetched for each PR of a clone (clone path → PR number →
+ * head), newest last: the next fetch of that PR, or of commits a
+ * force-push dropped, negotiates with them. At most KNOWN_HEADS per clone.
+ */
+const knownHeads = new Map<string, Map<number, string>>();
+const KNOWN_HEADS = 256;
+
+function noteHead(path: string, number: number, head: string): void {
+	let heads = knownHeads.get(path);
+	if (!heads) {
+		heads = new Map();
+		knownHeads.set(path, heads);
+	}
+	heads.delete(number);
+	heads.set(number, head);
+	if (heads.size > KNOWN_HEADS) {
+		const oldest = heads.keys().next().value;
+		if (oldest !== undefined) heads.delete(oldest);
+	}
+}
+
+/**
+ * The negotiation tips for PR `number`'s fetch: the head fetched for it
+ * last, and its review's patch set heads (every reviewer's: a glob over
+ * that one review's few pin refs, never over all reviews).
+ */
+function prTips(
+	path: string,
+	number: number,
+	review?: string | null,
+): string[] {
+	const tips: string[] = [];
+	const last = knownHeads.get(path)?.get(number);
+	if (last) tips.push(last);
+	if (review && REVIEW_ID.test(review)) {
+		tips.push(`refs/crb/reviews/${review}/reviewers/*/patchsets/*`);
+	}
+	return tips;
+}
+
+/** A review id as crb makes them (a lowercase ULID). */
+const REVIEW_ID = /^[0-9a-z]{1,64}$/;
 
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
@@ -576,18 +665,28 @@ export async function prefetchPr(
 	owner: string,
 	repo: string,
 	number: number,
-	signal?: AbortSignal,
-): Promise<(Prefetch & { path: string }) | null> {
+	options: {
+		signal?: AbortSignal;
+		/** The PR's review in the clone at `path`, if any (its patch sets negotiate). */
+		review?: (path: string) => Promise<string | null>;
+	} = {},
+): Promise<(Prefetch & { path: string; review: string | null }) | null> {
 	const path = await existingClone(owner, repo);
 	if (!path) return null;
-	const base = lastBase.get(`${path}#${number}`) ?? (await defaultBranch(path));
+	const [base, review] = await Promise.all([
+		lastBase.get(`${path}#${number}`) ?? defaultBranch(path),
+		options.review?.(path).catch(() => null) ?? null,
+	]);
 	if (!base || base.includes(":") || !(await refFormatOk(path, base))) {
 		return null;
 	}
-	const done = fetchPrRefs(path, base, number, signal);
+	const done = fetchPrRefs(path, base, number, {
+		signal: options.signal,
+		tips: prTips(path, number, review),
+	});
 	// Its failure is fetchPr's to see (it then fetches itself), or nobody's.
 	done.catch(() => {});
-	return { path, base, done };
+	return { path, base, done, review };
 }
 
 /** The base each PR was last fetched against, by `<clone path>#<number>`. */
@@ -639,9 +738,11 @@ export async function fetchPr(
 		pinned?: string;
 		/** prefetchPr's fetch into this clone. */
 		prefetched?: Prefetch;
+		/** The PR's review in this clone, if any: its patch sets negotiate. */
+		review?: string | null;
 	} = {},
 ): Promise<{ baseTip: string; head: string; mergeBase: string }> {
-	const { asOf, signal, pinned, prefetched } = options;
+	const { asOf, signal, pinned, prefetched, review } = options;
 	const base = meta.baseBranch;
 	const head = pinned ?? meta.headOid;
 	if (!OID.test(head)) {
@@ -662,14 +763,21 @@ export async function fetchPr(
 			() => true,
 			() => false,
 		));
-	if (!early) await fetchPrRefs(path, base, meta.number, signal);
+	const refs = () =>
+		fetchPrRefs(path, base, meta.number, {
+			signal,
+			tips: prTips(path, meta.number, review),
+		});
+	if (!early) await refs();
 	if (!(await present())) {
 		if (asOf || pinned) {
-			// By OID (one batch with other asks: ensureCommit). Never throws.
+			// By OID (one batch with other asks: ensureCommit, within its
+			// FETCH_COMMIT_TIMEOUT_MS). Never throws: a stop reads as one.
 			await ensureCommit(path, head, signal);
+			if (signal?.aborted) throw new GitError("git was stopped");
 		} else if (early) {
 			// The head moved after the early fetch started: once more.
-			await fetchPrRefs(path, base, meta.number, signal);
+			await refs();
 		}
 	}
 	if (!(await present())) {
@@ -692,6 +800,7 @@ export async function fetchPr(
 	if (!mergeBase) {
 		throw new GhError(`PR head ${head} shares no history with ${base}`);
 	}
+	noteHead(path, meta.number, head);
 	return { baseTip, head, mergeBase };
 }
 
@@ -709,7 +818,7 @@ function fetchPrRefs(
 	path: string,
 	base: string,
 	number: number,
-	signal?: AbortSignal,
+	{ signal, tips = [] }: { signal?: AbortSignal; tips?: string[] } = {},
 ): Promise<void> {
 	if (signal?.aborted) return Promise.reject(new GitError("git was stopped"));
 	let batcher = prBatchers.get(path);
@@ -721,8 +830,12 @@ function fetchPrRefs(
 		batcher = made;
 	}
 	lastBase.set(`${path}#${number}`, base);
-	return batcher.ask(base, number, signal);
+	return batcher.ask(base, number, tips, signal);
 }
+
+/** How many asks wait for the clone's next PR fetch (tests). */
+export const queuedPrAsks = (path: string): number =>
+	prBatchers.get(path)?.queued ?? 0;
 
 /** Each clone's PR fetch batcher, while it has asks. */
 const prBatchers = new Map<string, PrFetchBatcher>();
@@ -730,6 +843,8 @@ const prBatchers = new Map<string, PrFetchBatcher>();
 interface PrAsk {
 	base: string;
 	number: number;
+	/** Its negotiation tips (prTips). */
+	tips: string[];
 	answer: (error: Error | null) => void;
 }
 
@@ -750,7 +865,17 @@ class PrFetchBatcher {
 		private readonly idle: () => void,
 	) {}
 
-	ask(base: string, number: number, signal?: AbortSignal): Promise<void> {
+	/** Asks waiting for the next fetch. */
+	get queued(): number {
+		return this.#next?.asks.size ?? 0;
+	}
+
+	ask(
+		base: string,
+		number: number,
+		tips: string[],
+		signal?: AbortSignal,
+	): Promise<void> {
 		this.#next ??= { asks: new Set(), stop: new AbortController() };
 		const batch = this.#next;
 		const answered = new Promise<void>((resolve, reject) => {
@@ -758,6 +883,7 @@ class PrFetchBatcher {
 			const ask: PrAsk = {
 				base,
 				number,
+				tips,
 				answer: (error) => {
 					if (done) return;
 					done = true;
@@ -803,6 +929,10 @@ class PrFetchBatcher {
 	}
 }
 
+const askTips = (asks: Iterable<PrAsk>): string[] => [
+	...new Set([...asks].flatMap((a) => a.tips)),
+];
+
 const prRefspecs = (asks: Iterable<PrAsk>): string[] => {
 	const bases = new Set<string>();
 	const numbers = new Set<number>();
@@ -829,7 +959,10 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 		await withRepoLock(path, () =>
 			phase("crb: fetch pr", {}, async () => {
 				const all = [...batch.asks];
-				const result = await fetchOrigin(path, prRefspecs(all), { signal });
+				const result = await fetchOrigin(path, prRefspecs(all), {
+					signal,
+					tips: askTips(all),
+				});
 				if (result.code === 0) return answerAll(all, null);
 				// One ask's ref GitHub lacks (a deleted base branch) fails the
 				// whole fetch: each ask's own refs again, alone.
@@ -844,7 +977,10 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 				for (const asks of groups.values()) {
 					const live = asks.filter((a) => batch.asks.has(a));
 					if (live.length === 0) continue;
-					const alone = await fetchOrigin(path, prRefspecs(live), { signal });
+					const alone = await fetchOrigin(path, prRefspecs(live), {
+						signal,
+						tips: askTips(live),
+					});
 					answerAll(
 						live,
 						alone.code === 0 ? null : new GitError(alone.stderr.trim()),
@@ -1078,7 +1214,15 @@ async function fetchCommits(
 	const fetch = async (wanted: string[]) => {
 		const timeoutMs = deadline - Date.now();
 		if (timeoutMs <= 0 || signal.aborted) return null;
-		return fetchOrigin(path, wanted, { timeoutMs, signal });
+		return fetchOrigin(path, wanted, {
+			timeoutMs,
+			signal,
+			// The PR heads fetched lately: a dropped commit's history is
+			// mostly theirs.
+			tips: [...(knownHeads.get(path)?.values() ?? [])].slice(
+				-COMMIT_FETCH_TIPS,
+			),
+		});
 	};
 	// Within Windows' command line limit (32K characters).
 	for (let i = 0; i < oids.length; i += FETCH_OIDS_MAX) {

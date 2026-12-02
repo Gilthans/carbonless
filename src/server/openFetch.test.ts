@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +19,14 @@ import {
 	testGitEnv,
 } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
-import { clonePath, ensureClone, fetchPr, prefetchPr } from "./clone";
+import { closeCatFiles } from "./catFile";
+import {
+	clonePath,
+	ensureClone,
+	fetchPr,
+	prefetchPr,
+	queuedPrAsks,
+} from "./clone";
 import { fetchAuthEnv, forgetFetchToken, resetFetchAuth } from "./fetchAuth";
 import type { PrMeta } from "./gh";
 import { Session } from "./session";
@@ -24,7 +39,11 @@ import { Session } from "./session";
 
 // Every git call, and a gate a fetch waits at.
 const calls = vi.hoisted(() => ({
-	log: [] as { args: string[]; env?: Record<string, string> }[],
+	log: [] as {
+		args: string[];
+		env?: Record<string, string>;
+		signal?: AbortSignal;
+	}[],
 	gate: null as Promise<void> | null,
 	gated: null as (() => void) | null,
 	/** Fetches fail like this (without running) while it is set. */
@@ -37,8 +56,14 @@ vi.mock("./git", async (original) => {
 			f: F,
 		) =>
 		async (repo: string, args: string[], ...rest: never[]) => {
-			const opts = rest[0] as { env?: Record<string, string> } | undefined;
-			calls.log.push({ args, ...(opts?.env ? { env: opts.env } : {}) });
+			const opts = rest[0] as
+				| { env?: Record<string, string>; signal?: AbortSignal }
+				| undefined;
+			calls.log.push({
+				args,
+				...(opts?.env ? { env: opts.env } : {}),
+				...(opts?.signal ? { signal: opts.signal } : {}),
+			});
 			if (args.includes("fetch") && calls.gate) {
 				calls.gated?.();
 				await calls.gate;
@@ -83,6 +108,8 @@ const holdFetches = () => {
 	calls.gated = reached;
 	return {
 		waiting,
+		/** Lets the fetches held so far go; later ones wait at the next hold. */
+		open: () => open(),
 		release: () => {
 			calls.gate = null;
 			open();
@@ -143,8 +170,9 @@ describe("fetches of a clone", () => {
 		rmSync(clone, { recursive: true, force: true });
 		git(tmpdir(), "clone", "--quiet", "--bare", origin.path, clone);
 	});
-	afterEach(() => {
+	afterEach(async () => {
 		calls.gate = null;
+		await closeCatFiles();
 		rmSync(clone, { recursive: true, force: true });
 		origin.cleanup();
 	});
@@ -183,6 +211,9 @@ describe("fetches of a clone", () => {
 				.filter((l) => /> have [0-9a-f]{40}/.test(l)).length;
 		};
 		try {
+			// Fetched once already: both fetches below negotiate with its
+			// last head too.
+			await fetchPr(clone, meta(1, pushPr(1)));
 			seed(0, 25);
 			const few = await haves("few");
 			seed(25, 75);
@@ -203,7 +234,7 @@ describe("fetches of a clone", () => {
 			fetchPr(clone, meta(n, heads[n - 1] ?? "")),
 		);
 		// The others' asks are in before the first fetch ends.
-		await new Promise((r) => setImmediate(r));
+		await expect.poll(() => queuedPrAsks(clone)).toBe(3);
 		held.release();
 		const all = await Promise.all([first, ...rest]);
 		expect(all.map((f) => f.head)).toEqual(heads);
@@ -223,7 +254,7 @@ describe("fetches of a clone", () => {
 			() => null,
 			(error: Error) => error,
 		);
-		await new Promise((r) => setImmediate(r));
+		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
 		held.release();
 		await first;
 		await expect(good).resolves.toMatchObject({ head: heads[0] });
@@ -274,6 +305,163 @@ describe("fetches of a clone", () => {
 		});
 		expect(got.head).toBe(moved);
 		expect(fetches()).toHaveLength(2);
+	});
+
+	/** Bytes of the packs in the clone (every fetch keeps one: fetch.unpackLimit=1). */
+	const packBytes = () =>
+		readdirSync(join(clone, "objects", "pack"))
+			.filter((f) => f.endsWith(".pack"))
+			.reduce(
+				(n, f) => n + statSync(join(clone, "objects", "pack", f)).size,
+				0,
+			);
+
+	/**
+	 * A fork-like PR `pr`: `n` commits of 64 KB random files off main,
+	 * only under refs/pull/<pr>/head (no branch of it in the clone).
+	 */
+	const bigPr = (pr: number, n: number) => {
+		git(origin.path, "checkout", "--quiet", "--detach", "main");
+		for (let i = 0; i < n; i++) {
+			writeFileSync(join(origin.path, `big${pr}-${i}.bin`), randomBytes(65536));
+			git(origin.path, "add", "--all");
+			git(origin.path, "commit", "--quiet", "-m", `big ${i}`);
+		}
+		git(origin.path, "update-ref", `refs/pull/${pr}/head`, "HEAD");
+		git(origin.path, "checkout", "--quiet", "main");
+		return git(origin.path, "rev-parse", `refs/pull/${pr}/head`);
+	};
+
+	/** One small commit pushed onto PR `pr`. */
+	const smallPush = (pr: number) => {
+		git(origin.path, "checkout", "--quiet", "--detach", `refs/pull/${pr}/head`);
+		writeFileSync(join(origin.path, `small${pr}.txt`), "small\n");
+		git(origin.path, "add", "--all");
+		git(origin.path, "commit", "--quiet", "-m", "small");
+		git(origin.path, "update-ref", `refs/pull/${pr}/head`, "HEAD");
+		git(origin.path, "checkout", "--quiet", "main");
+		return git(origin.path, "rev-parse", `refs/pull/${pr}/head`);
+	};
+
+	it("a small push to a fork-like PR fetches the push, not the PR again", async () => {
+		git(clone, "config", "fetch.unpackLimit", "1");
+		const first = bigPr(5, 5);
+		await fetchPr(clone, meta(5, first));
+		const before = packBytes();
+		await fetchPr(clone, meta(5, smallPush(5)));
+		// The PR is 320 KB of random bytes; the push a few hundred.
+		expect(packBytes() - before).toBeLessThan(32 * 1024);
+	});
+
+	it("after a restart, the PR's review's patch set heads negotiate its fetch", async () => {
+		git(clone, "config", "fetch.unpackLimit", "1");
+		const first = bigPr(6, 5);
+		// What an earlier crb fetched and pinned as patch set 1.
+		git(clone, "fetch", "--quiet", "origin", "refs/pull/6/head");
+		git(
+			clone,
+			"update-ref",
+			"refs/crb/reviews/r6/reviewers/me/patchsets/1",
+			first,
+		);
+		const before = packBytes();
+		await fetchPr(clone, meta(6, smallPush(6)), { review: "r6" });
+		expect(packBytes() - before).toBeLessThan(32 * 1024);
+	});
+
+	it("one open stopping while it shares a running fetch: the others still get it", async () => {
+		const heads = [1, 2].map((n) => pushPr(n));
+		const h0 = holdFetches();
+		const first = fetchPr(clone, meta(9, pushPr(9)));
+		await h0.waiting;
+		const stop = new AbortController();
+		const a = fetchPr(clone, meta(1, heads[0] ?? ""), {
+			signal: stop.signal,
+		}).then(
+			() => null,
+			(error: Error) => error,
+		);
+		const b = fetchPr(clone, meta(2, heads[1] ?? ""));
+		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
+		const h1 = holdFetches();
+		h0.open();
+		await h1.waiting;
+		stop.abort();
+		expect((await a)?.message).toBe("git was stopped");
+		h1.release();
+		await first;
+		await expect(b).resolves.toMatchObject({ head: heads[1] });
+		expect(fetches()).toHaveLength(2);
+		expect(fetches()[1]?.signal?.aborted).toBe(false);
+	});
+
+	it("every open sharing a fetch stopping stops its git; the next fetch still runs", async () => {
+		const heads = [1, 2].map((n) => pushPr(n));
+		const h0 = holdFetches();
+		const first = fetchPr(clone, meta(9, pushPr(9)));
+		await h0.waiting;
+		const stop = new AbortController();
+		const asked = [1, 2].map((n) =>
+			fetchPr(clone, meta(n, heads[n - 1] ?? ""), {
+				signal: stop.signal,
+			}).then(
+				() => null,
+				(error: Error) => error,
+			),
+		);
+		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
+		const h1 = holdFetches();
+		h0.open();
+		await h1.waiting;
+		stop.abort();
+		for (const e of await Promise.all(asked)) {
+			expect(e?.message).toBe("git was stopped");
+		}
+		expect(fetches()[1]?.signal?.aborted).toBe(true);
+		h1.release();
+		await first;
+		await expect(
+			fetchPr(clone, meta(1, heads[0] ?? "")),
+		).resolves.toMatchObject({ head: heads[0] });
+	});
+
+	it("a stop during the per-PR retry ends that PR only", async () => {
+		const heads = [1, 2].map((n) => pushPr(n));
+		const h0 = holdFetches();
+		const first = fetchPr(clone, meta(9, pushPr(9)));
+		await h0.waiting;
+		const stop = new AbortController();
+		const a = fetchPr(clone, meta(1, heads[0] ?? ""), {
+			signal: stop.signal,
+		}).then(
+			() => null,
+			(error: Error) => error,
+		);
+		// PR 1's ask first: its own fetch is the first of the retry.
+		await expect.poll(() => queuedPrAsks(clone)).toBe(1);
+		const b = fetchPr(clone, meta(2, heads[1] ?? "", "gone")).then(
+			() => null,
+			(error: Error) => error,
+		);
+		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
+		// The shared fetch (it fails on the missing branch)…
+		const h1 = holdFetches();
+		h0.open();
+		await h1.waiting;
+		// …then PR 1's own, held.
+		const h2 = holdFetches();
+		h1.open();
+		await h2.waiting;
+		stop.abort();
+		expect((await a)?.message).toBe("git was stopped");
+		h2.release();
+		await first;
+		const error = await b;
+		expect(error?.message).toMatch(/gone/);
+		expect(error?.message).not.toMatch(/^warning/);
+		// The shared fetch, then each PR's own.
+		expect(fetches()).toHaveLength(4);
+		expect(fetches()[2]?.args).toContain("refs/pull/1/head");
 	});
 
 	it("no prefetch before the repo is cloned", async () => {
@@ -362,7 +550,9 @@ describe("gh's login for fetches", () => {
 				"https://github.com/acme/widget.git",
 			);
 			calls.failFetch = (env) =>
-				env?.GIT_CONFIG_COUNT ? "fatal: Authentication failed" : null;
+				env?.GIT_CONFIG_COUNT
+					? "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/acme/widget.git/'"
+					: null;
 			await fetchPr(clone, meta(1, head));
 			const runs = fetches();
 			expect(runs).toHaveLength(2);
@@ -371,6 +561,56 @@ describe("gh's login for fetches", () => {
 			calls.failFetch = null;
 			await fetchPr(clone, meta(1, head));
 			expect(tokenCalls()).toHaveLength(2);
+		} finally {
+			rmSync(clone, { recursive: true, force: true });
+			origin.cleanup();
+		}
+	});
+});
+
+describe("a fetch's failure that isn't the login's", () => {
+	let pr: PrFixture;
+	beforeEach(() => {
+		pr = createPrFixture();
+	});
+	afterEach(async () => {
+		await closeCatFiles();
+		await pr.cleanup();
+	});
+
+	it("a missing refs/pull/401/head keeps the token and isn't fetched again through the helper", async () => {
+		const origin = createGitFixture([
+			{ message: "c0", files: { "a.txt": "a\n" } },
+		]);
+		const clone = clonePath("acme", "widget");
+		try {
+			git(tmpdir(), "clone", "--quiet", "--bare", origin.path, clone);
+			git(
+				clone,
+				"remote",
+				"set-url",
+				"origin",
+				"https://github.com/acme/widget.git",
+			);
+			git(
+				clone,
+				"config",
+				`url.${origin.path}.insteadOf`,
+				"https://github.com/acme/widget.git",
+			);
+			const failed = await fetchPr(clone, meta(401, origin.shas[0] ?? "")).then(
+				() => null,
+				(error: Error) => error,
+			);
+			expect(failed?.message).toMatch(/refs\/pull\/401\/head/);
+			expect(fetches()).toHaveLength(1);
+			await fetchAuthEnv(clone);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => l.includes("auth token")),
+			).toHaveLength(1);
 		} finally {
 			rmSync(clone, { recursive: true, force: true });
 			origin.cleanup();

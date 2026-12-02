@@ -721,7 +721,12 @@ export class Session {
 		// The PR's refs are fetched beside GitHub's lookup, against a
 		// guessed base (CAR-416): fetchPr uses the fetch when the guess was
 		// right, and fetches again itself when it wasn't.
-		const early = prefetchPr(ref.owner, ref.repo, ref.number).catch(() => null);
+		// The PR's review negotiates with its patch set heads (CAR-416).
+		const findReview = (path: string) =>
+			new ReviewService(new RefStore(path)).findReview(ref);
+		const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+			review: findReview,
+		}).catch(() => null);
 		// Independent reads: at once (each gh call is a few hundred ms). The
 		// login is the server's (ViewerCache), read only when it has none.
 		let metaAt = 0;
@@ -754,12 +759,16 @@ export class Session {
 		]);
 		progress(`fetching PR #${meta.number}…`);
 		// Its phase (crb: fetch pr) is the shared fetch's, under the repo lock.
-		const prefetched = await early;
+		const earlyFetch = await early;
+		// Into this clone only (a renamed repo's gh answer names another).
+		const prefetched = earlyFetch?.path === repo ? earlyFetch : undefined;
 		const fetched = await fetchPr(repo, meta, {
 			asOf,
 			pinned: pinned ?? undefined,
-			// Into this clone only (a renamed repo's gh answer names another).
-			prefetched: prefetched?.path === repo ? prefetched : undefined,
+			prefetched,
+			review: prefetched
+				? prefetched.review
+				: await findReview(repo).catch(() => null),
 		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
@@ -3045,15 +3054,17 @@ export class Session {
 				// The PR's refs beside GitHub's lookup, against the base it had
 				// (CAR-416).
 				const ref = this.#ref();
-				const early = prefetchPr(ref.owner, ref.repo, ref.number, signal).catch(
-					() => null,
-				);
+				const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+					signal,
+					review: async () => this.reviewId,
+				}).catch(() => null);
 				const meta = await fetchPrMeta(ref, { signal });
 				const prefetched = await early;
 				const fetched = await fetchPr(this.repo, meta, {
 					signal,
 					pinned: this.pinned ?? undefined,
 					prefetched: prefetched?.path === this.repo ? prefetched : undefined,
+					review: this.reviewId,
 				});
 				this.#setMeta(seq, meta);
 				const progress = await this.#progress();
@@ -3145,9 +3156,10 @@ export class Session {
 		const key = Session.headKey(meta);
 		let pending = this.#fetchedHeads.get(key);
 		if (!pending) {
-			pending = fetchPr(this.repo, meta, { signal: this.#stop.signal }).then(
-				({ mergeBase }) => ({ mergeBase }),
-			);
+			pending = fetchPr(this.repo, meta, {
+				signal: this.#stop.signal,
+				review: this.reviewId,
+			}).then(({ mergeBase }) => ({ mergeBase }));
 			this.#fetchedHeads.set(key, pending);
 			pending.catch(() => this.#fetchedHeads.delete(key));
 		}
