@@ -1,6 +1,12 @@
 import { INVISIBLE } from "../../../code/invisibleChars";
 
 /**
+ * A changed image's change control (renderBlocks' `changeButton`, CAR-268)
+ * and what's in it: the view's chrome, not the content.
+ */
+export const CHANGE_CONTROL = "button.md-image-change[data-image-change]";
+
+/**
  * Text as a reader sees it rendered (CAR-167, no invisible change): every
  * blank (a space, a tab, a line end, a no-break or other unusual space) is
  * one space, runs of them collapsed as HTML does; what prints as nothing
@@ -57,6 +63,8 @@ export function looksOf(root: Node): string {
 			return;
 		}
 		const tag = n.nodeName.toLowerCase();
+		// A changed image's control (CAR-268) is the view's, not the content.
+		if (n.matches(CHANGE_CONTROL)) return;
 		if (tag === "img") {
 			out += `<img ${n.getAttribute("data-md-path") ?? n.getAttribute("src") ?? ""}>`;
 			return;

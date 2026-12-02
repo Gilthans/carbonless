@@ -164,6 +164,7 @@ import {
 	type ThreadWriteTarget,
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
+import { treePath } from "./treePath.js";
 import {
 	mapVerdict,
 	ruleOf,
@@ -1558,6 +1559,33 @@ export class Session {
 		});
 	}
 
+	/**
+	 * The blob at repo path `path` (the tree route's, CAR-268: an image a
+	 * rendered Markdown file embeds) in one of this review's own commits:
+	 * the head of the snapshot with this `revision`, or with `from`, patch
+	 * set `from`'s head (the since view's old side). Never a commit the
+	 * request names. Null when the path isn't a blob there (missing, a
+	 * tree, a submodule's gitlink). `<oid>:<path>` goes to cat-file's
+	 * stdin, both parts checked here; never argv. Never reads the bytes.
+	 */
+	async treeBlob(
+		revision: string,
+		path: string,
+		from?: number,
+	): Promise<{ oid: string; size: number } | null> {
+		const checked = treePath(path);
+		if (checked === null) throw new Error("Not a tree path");
+		let commit = this.#current(revision).head;
+		if (from !== undefined) {
+			const since = (await this.#progress()).patchsets.find(
+				(p) => p.number === from,
+			);
+			if (!since) throw new RangeError(`No patch set ${from}`);
+			commit = since.head;
+		}
+		return statBlob(this.repo, `${checkOid(commit)}:${checked}`);
+	}
+
 	async #interdiffBlobName(
 		from: number,
 		revision: string,
@@ -1683,6 +1711,7 @@ export class Session {
 							newLineCount,
 							wholeGap: true,
 							...(hunks.pieces ? { pieces: hunks.pieces } : {}),
+							...(hunks.oldPath ? { oldPath: hunks.oldPath } : {}),
 						}
 					: { ...hunks, newLineCount };
 			},

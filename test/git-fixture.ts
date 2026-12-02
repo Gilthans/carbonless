@@ -30,6 +30,8 @@ export interface FixtureCommit {
 	binary?: Record<string, Uint8Array>;
 	/** Path to commit SHA, recorded as a gitlink (mode 160000). */
 	submodule?: Record<string, string>;
+	/** Path to link target, recorded as a symlink (mode 120000; any OS). */
+	symlink?: Record<string, string>;
 	/** Author and committer date (ISO); now by default. */
 	date?: string;
 }
@@ -103,6 +105,19 @@ export function createGitFixture(commits: FixtureCommit[]): GitFixture {
 		git("add", "--all");
 		for (const [name, sha] of Object.entries(commit.submodule ?? {})) {
 			git("update-index", "--add", "--cacheinfo", `160000,${sha},${name}`);
+		}
+		for (const [name, target] of Object.entries(commit.symlink ?? {})) {
+			const oid = fixtureGit(["hash-object", "-w", "--stdin"], () =>
+				execFileSync("git", ["hash-object", "-w", "--stdin"], {
+					cwd: path,
+					input: target,
+					encoding: "utf8",
+					env: testGitEnv(),
+				}).trim(),
+			);
+			git("update-index", "--add", "--cacheinfo", `120000,${oid},${name}`);
+			// Not on disk: a later commit's `add --all` mustn't drop it.
+			git("update-index", "--skip-worktree", name);
 		}
 		const commitArgs = [
 			"commit",

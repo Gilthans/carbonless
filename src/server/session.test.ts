@@ -2736,6 +2736,8 @@ describe("Session", () => {
 				hunks: [],
 				newLineCount: 1,
 				wholeGap: true,
+				// Its path at PS1 (CAR-268: a moved Markdown file's old images).
+				oldPath: "new.txt",
 			});
 			expect(await s.interdiffContext(1, view.revision, renamed, 1, 1)).toEqual(
 				[{ kind: "context", oldNo: 1, newNo: 1, text: "new" }],
@@ -2955,6 +2957,64 @@ describe("Session", () => {
 				expect(await s.blob(view.revision, 0, "new", 1)).toMatchObject({
 					path: "a.txt",
 				});
+			});
+
+			it("since hunks (CAR-268): a file moved since the patch set carries its path there; one that didn't, none", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				const text = git(pr.repo.path, "show", `${ps1.head}:a.txt`);
+				const newHead = pr.moveHead({
+					"moved.txt": `${text}\n`,
+					"a.txt": null,
+					"new.txt": "new, again\n",
+				});
+				await s.checkHead();
+				const view = await s.viewHead(newHead);
+				const index = (path: string) =>
+					view.files.find((f) => f.path === path)?.index as number;
+				const moved = await s.interdiffHunks(
+					1,
+					view.revision,
+					index("moved.txt"),
+				);
+				expect(moved.oldPath).toBe("a.txt");
+				const kept = await s.interdiffHunks(1, view.revision, index("new.txt"));
+				expect(kept.oldPath).toBeUndefined();
+			});
+
+			it("treeBlob (CAR-268): the snapshot's head, or patch set `from`'s, never another commit; an unsafe path throws", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				const png = Buffer.from([
+					0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+				]);
+				const newHead = pr.moveHead({ "later.png": png, "a.txt": null });
+				await s.checkHead();
+				const view = await s.viewHead(newHead);
+				// At the head: the new image, and a.txt no more.
+				expect(await s.treeBlob(view.revision, "later.png")).toMatchObject({
+					size: png.length,
+				});
+				expect(await s.treeBlob(view.revision, "a.txt")).toBeNull();
+				// At patch set 1's head: a.txt, and no later.png yet.
+				expect(await s.treeBlob(view.revision, "later.png", 1)).toBeNull();
+				expect(await s.treeBlob(view.revision, "a.txt", 1)).toMatchObject({
+					oid: git(pr.repo.path, "rev-parse", `${ps1.head}:a.txt`),
+				});
+				await expect(s.treeBlob(view.revision, "a.txt", 2)).rejects.toThrow(
+					"No patch set 2",
+				);
+				for (const bad of ["../a.txt", "/a.txt", "./a.txt", "a.txt\n"]) {
+					await expect(s.treeBlob(view.revision, bad), bad).rejects.toThrow(
+						"Not a tree path",
+					);
+				}
 			});
 		});
 
