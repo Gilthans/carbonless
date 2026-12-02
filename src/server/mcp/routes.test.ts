@@ -173,10 +173,13 @@ describe("/mcp", () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
 			"attach",
+			"books",
+			"create_book",
 			"define",
 			"detach",
 			"diff",
 			"file",
+			"file_entry",
 			"forget",
 			"glossary",
 			"next",
@@ -187,6 +190,8 @@ describe("/mcp", () => {
 			"reviews",
 			"skills",
 			"threads",
+			"unfile_entry",
+			"use_book",
 		]);
 		for (const t of tools) expect(t.description).toEqual(expect.any(String));
 		// The attention set's field, on both tools that carry it (CAR-47).
@@ -1362,6 +1367,144 @@ describe("/mcp", () => {
 			}
 			const bad = await call(client, "forget", { token, id: "nope" });
 			expect(bad.value.error).toBe("unknown-entry");
+		});
+
+		it("books: create_book, define with books, file_entry, unfile_entry, use_book, no-book", async () => {
+			const client = await connect();
+			const { token, instructions } = await join(client);
+			expect(instructions).toContain("into a book the reviewer uses");
+			const ok = async (name: string, args: Record<string, unknown>) => {
+				const r = await call(client, name, { token, ...args });
+				expect(r.error, `${name}: ${JSON.stringify(r.value)}`).toBe(false);
+				return r.value;
+			};
+			// The name is cleaned: no bidi, kept as text.
+			const book = (await ok("create_book", {
+				name: "Kafka <b>\u202e",
+			})) as { id: string; name: string };
+			expect(book.name).toBe("Kafka <b>");
+			// Books are the user's (this file's state dir): find this one.
+			const listed = (await ok("books", {})).books as { id: string }[];
+			expect(listed.find((b) => b.id === book.id)).toEqual({
+				id: book.id,
+				name: "Kafka <b>",
+				count: 0,
+				used: true,
+			});
+			// define into the book by its name; the agent's entry.
+			const topic = (await ok("define", {
+				term: "Topic",
+				definition: "A log.",
+				books: ["kafka <B>"],
+			})) as Entry & { books: unknown };
+			expect(topic).toMatchObject({
+				by: "ai",
+				books: [{ id: book.id, name: "Kafka <b>" }],
+			});
+			const g = await ok("glossary", {});
+			expect(g.books).toEqual([
+				{ id: "review", name: "This review" },
+				{ id: book.id, name: "Kafka <b>", count: 1 },
+			]);
+			expect(g.also).toEqual([]);
+			// unfile from its last book: back to This review; file again by id.
+			expect(
+				await ok("unfile_entry", { entry: topic.id, book: book.id }),
+			).toMatchObject({ books: [{ id: "review", name: "This review" }] });
+			expect(
+				await ok("file_entry", { entry: topic.id, book: "Kafka <b>" }),
+			).toMatchObject({ books: [{ id: book.id }] });
+			// A clash: This review's Topic hides the book's.
+			const mine = (await ok("define", {
+				term: "topic",
+				definition: "Mine.",
+			})) as Entry;
+			expect((await ok("glossary", {})).also).toEqual([
+				{
+					entry: expect.objectContaining({ id: topic.id }),
+					book: { id: book.id, name: "Kafka <b>" },
+					behind: mine.id,
+				},
+			]);
+			// no-book: unknown names are never created.
+			for (const [name, args] of [
+				["define", { term: "Lag", definition: "", books: ["Nope"] }],
+				["file_entry", { entry: topic.id, book: "Nope" }],
+				["use_book", { book: "Nope" }],
+			] as const) {
+				const r = await call(client, name, { token, ...args });
+				expect(r, name).toMatchObject({
+					error: true,
+					value: { error: "no-book" },
+				});
+			}
+			// The page reads what the agent wrote.
+			const page = (await api("/glossary")).json();
+			expect(page.books.map((b: { id: string }) => b.id)).toEqual([book.id]);
+			expect(page.hidden.map((e: { id: string }) => e.id)).toEqual([topic.id]);
+		});
+
+		it("use_book adds a book to another of the reviewer's reviews", async () => {
+			const git = (...args: string[]) =>
+				execFileSync("git", args, {
+					cwd: pr.repo.path,
+					encoding: "utf8",
+					env: testGitEnv(),
+				}).trim();
+			const head13 = git(
+				"commit-tree",
+				`${pr.head()}^{tree}`,
+				"-p",
+				pr.head(),
+				"-m",
+				"PR 13",
+			);
+			git("update-ref", "refs/pull/13/head", head13);
+			pr.scenario({
+				prs: {
+					12: { view: prView({ headRefOid: pr.head(), baseRefName: "main" }) },
+					13: {
+						view: prView({
+							number: 13,
+							headRefOid: head13,
+							baseRefName: "main",
+						}),
+					},
+				},
+			});
+			const { id: id13 } = await registry.open({ pr: "acme/widget#13" });
+			const client = await connect();
+			const { token } = await join(client);
+			const made = await call(client, "create_book", {
+				token,
+				name: "Shared across PRs",
+			});
+			const book = made.value as { id: string };
+			const d = await call(client, "define", {
+				token,
+				term: "Partition",
+				definition: "A slice.",
+				books: [book.id],
+			});
+			expect(d.error, JSON.stringify(d.value)).toBe(false);
+			const used = await call(client, "use_book", {
+				token,
+				book: "shared across prs",
+				review: `http://${host}/r/${id13}`,
+			});
+			expect(used).toEqual({ error: false, value: { ok: true } });
+			const other = await app.inject({
+				method: "GET",
+				url: `/api/r/${id13}/glossary`,
+				headers: { host },
+			});
+			expect(other.json().entries).toEqual([d.value]);
+			const unknown = await call(client, "use_book", {
+				token,
+				book: book.id,
+				review: MISSING,
+			});
+			expect(unknown.value.error).toBe("unknown-review");
 		});
 
 		it("an --as-of review has no buddy to join: its glossary tools refuse every token", async () => {

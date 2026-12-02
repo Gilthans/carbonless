@@ -10,6 +10,7 @@ import {
 import { stampAfter } from "../agent/store.js";
 import {
 	type CrbEvent,
+	type GlossaryBookEvent,
 	type GlossaryEvent,
 	isLowerUlid,
 	isSlug,
@@ -62,6 +63,12 @@ export class UnknownGlossaryEntryError extends Error {
 	}
 }
 
+/**
+ * An entry as one ref holds it: GlossaryEntry without `books`, which only
+ * the review's composition (compose.ts) knows.
+ */
+export type StoredEntry = Omit<GlossaryEntry, "books">;
+
 export type GlossaryAuthor =
 	| { kind: "human" }
 	| { kind: "ai"; agent: AgentIdentity };
@@ -77,45 +84,81 @@ const clientIdOf = (e: CrbEvent): string | undefined => {
 	return typeof id === "string" ? id : undefined;
 };
 
-const byTerm = (a: GlossaryEntry, b: GlossaryEntry) =>
+export const byTerm = (a: StoredEntry, b: StoredEntry) =>
 	a.term.localeCompare(b.term, undefined, { sensitivity: "base" }) ||
 	(a.term < b.term ? -1 : a.term > b.term ? 1 : 0) ||
 	(a.id < b.id ? -1 : 1);
 
-interface Folded {
+/** An event's place in the fold's order: (ts, id). */
+export interface Stamp {
+	ts: number;
+	id: string;
+}
+
+/** Whether stamp `a` is after `b` in the fold's order. */
+export const laterStamp = (a: Stamp, b: Stamp): boolean =>
+	a.ts !== b.ts ? a.ts > b.ts : a.id > b.id;
+
+export interface Folded {
 	/** Live entries, by id. */
-	live: Map<string, GlossaryEntry>;
+	live: Map<string, StoredEntry>;
 	/** Every entry id a define ever named (live or deleted). */
 	known: Set<string>;
 	/** Deleted entries as they were when deleted (what a restore brings back). */
-	gone: Map<string, GlossaryEntry>;
+	gone: Map<string, StoredEntry>;
+	/** Each live entry's latest event kept (merging one entry across refs: the latest wins). */
+	stamps: Map<string, Stamp>;
+	/** Each live entry's latest define's agent, when by the agent (a copy into a book keeps it). */
+	agents: Map<string, AgentIdentity>;
+	/** The books the review's ref uses (CAR-377), in the order added (a re-add goes last). */
+	books: string[];
 }
 
 /** An entry's normalized names: its term and synonyms. */
-const namesOf = (e: { term: string; synonyms: readonly string[] }) =>
+export const namesOf = (e: { term: string; synonyms: readonly string[] }) =>
 	[e.term, ...e.synonyms].map(normalizeTerm).filter((n) => n !== "");
 
-function fold(events: readonly CrbEvent[]): Folded {
+export function fold(events: readonly CrbEvent[]): Folded {
 	const seen = new Set<string>();
+	const books: string[] = [];
 	const sorted = events
-		.filter(isGlossaryEvent)
+		.filter(
+			(e): e is GlossaryEvent | GlossaryBookEvent =>
+				isGlossaryEvent(e) ||
+				e.type === "glossary-book-added" ||
+				e.type === "glossary-book-removed",
+		)
 		.filter((e) => !seen.has(e.id) && seen.add(e.id))
 		.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-	const live = new Map<string, GlossaryEntry>();
+	const live = new Map<string, StoredEntry>();
 	const known = new Set<string>();
 	/** Each deleted entry as it was when deleted: a restore of that very content keeps its author. */
-	const gone = new Map<string, GlossaryEntry>();
+	const gone = new Map<string, StoredEntry>();
+	const stamps = new Map<string, Stamp>();
+	const agents = new Map<string, AgentIdentity>();
 	/** Each live entry's normalized names → its id: a collision is one lookup, not a pass over the entries. */
 	const claimed = new Map<string, string>();
 	const free = (names: readonly string[], id: string) =>
 		names.every((n) => (claimed.get(n) ?? id) === id);
-	const put = (entry: GlossaryEntry) => {
+	let at: Stamp = { ts: 0, id: "" };
+	const put = (entry: StoredEntry) => {
 		const old = live.get(entry.id);
 		if (old) for (const n of namesOf(old)) claimed.delete(n);
 		live.set(entry.id, entry);
+		stamps.set(entry.id, at);
 		for (const n of namesOf(entry)) claimed.set(n, entry.id);
 	};
 	for (const e of sorted) {
+		at = { ts: e.ts, id: e.id };
+		if (
+			e.type === "glossary-book-added" ||
+			e.type === "glossary-book-removed"
+		) {
+			const i = books.indexOf(e.book);
+			if (i >= 0) books.splice(i, 1);
+			if (e.type === "glossary-book-added") books.push(e.book);
+			continue;
+		}
 		const current = live.get(e.entry);
 		switch (e.type) {
 			case "glossary-defined": {
@@ -123,7 +166,7 @@ function fold(events: readonly CrbEvent[]): Folded {
 				// too); one of a live or unknown entry is dropped, as the
 				// store refuses it on write.
 				if (e.restore && (current || !known.has(e.entry))) break;
-				const next: GlossaryEntry = {
+				const next: StoredEntry = {
 					id: e.entry,
 					term: e.term,
 					synonyms: [...e.synonyms],
@@ -140,6 +183,8 @@ function fold(events: readonly CrbEvent[]): Folded {
 				const was = e.restore ? gone.get(e.entry) : undefined;
 				if (was && sameContent(was, next)) next.by = was.by;
 				put(next);
+				if (next.by === "ai" && e.agent) agents.set(e.entry, e.agent);
+				else agents.delete(e.entry);
 				known.add(e.entry);
 				gone.delete(e.entry);
 				break;
@@ -168,10 +213,11 @@ function fold(events: readonly CrbEvent[]): Folded {
 					gone.set(e.entry, current);
 				}
 				live.delete(e.entry);
+				stamps.delete(e.entry);
 				break;
 		}
 	}
-	return { live, known, gone };
+	return { live, known, gone, stamps, agents, books };
 }
 
 /**
@@ -182,7 +228,7 @@ function fold(events: readonly CrbEvent[]): Folded {
  * not live are dropped, and so is a define that would make a 501st live
  * entry or claim another live entry's name.
  */
-export function foldGlossary(events: readonly CrbEvent[]): GlossaryEntry[] {
+export function foldGlossary(events: readonly CrbEvent[]): StoredEntry[] {
 	return [...fold(events).live.values()].sort(byTerm);
 }
 
@@ -193,8 +239,8 @@ export function foldGlossary(events: readonly CrbEvent[]): GlossaryEntry[] {
  */
 const BIDI = /[\u202a-\u202e\u2066-\u2069]/g;
 
-/** One line, no control or bidi characters, trimmed: a term or synonym. */
-const cleanName = (text: string) =>
+/** One line, no control or bidi characters, trimmed: a term, a synonym or a book's name. */
+export const cleanName = (text: string) =>
 	text
 		.replace(BIDI, "")
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
@@ -225,9 +271,27 @@ function cleanSynonyms(term: string, synonyms: readonly string[]): string[] {
 	return out;
 }
 
+/**
+ * An entry's text as the writer stores it (names trimmed, control and
+ * bidi characters stripped, synonyms deduplicated); GlossaryLimitError
+ * over a limit.
+ */
+export function cleanEntry(input: {
+	term: string;
+	synonyms: readonly string[];
+	definition: string;
+}): { term: string; synonyms: string[]; definition: string } {
+	const term = cleanName(input.term);
+	const synonyms = cleanSynonyms(term, input.synonyms);
+	const definition = cleanDefinition(input.definition);
+	const problem = glossaryProblem({ term, synonyms, definition });
+	if (problem) throw new GlossaryLimitError(problem);
+	return { term, synonyms, definition };
+}
+
 /** Thrown out of a write's build: write nothing, answer `value`. */
 class Unchanged {
-	constructor(readonly value: GlossaryEntry | undefined) {}
+	constructor(readonly value: StoredEntry | undefined) {}
 }
 
 const nextUlid = monotonicFactory();
@@ -238,16 +302,28 @@ export class GlossaryStore {
 	readonly #clientIds = new Map<string, string>();
 	#writes: Promise<unknown> = Promise.resolve();
 
+	/**
+	 * A review's glossary ref (`reviewId`), or any glossary-format ref
+	 * (`{ ref }`: a book's, CAR-377) the caller has checked.
+	 */
 	constructor(
 		private readonly store: RefStore,
-		reviewId: string,
+		reviewId: string | { ref: string },
 		private readonly slug: string,
 	) {
+		if (!isSlug(slug)) throw new Error(`Invalid reviewer slug: ${slug}`);
+		if (typeof reviewId !== "string") {
+			this.#ref = reviewId.ref;
+			return;
+		}
 		// The id is a ref path segment: anything else could leave the review's refs.
 		if (!isLowerUlid(reviewId))
 			throw new Error(`Invalid review id: ${reviewId}`);
-		if (!isSlug(slug)) throw new Error(`Invalid reviewer slug: ${slug}`);
 		this.#ref = glossaryRef(reviewId, slug);
+	}
+
+	get ref(): string {
+		return this.#ref;
 	}
 
 	/**
@@ -256,12 +332,24 @@ export class GlossaryStore {
 	 * first write.
 	 */
 	async readWithRevision(): Promise<{
-		entries: GlossaryEntry[];
+		entries: StoredEntry[];
 		revision: string;
 	}> {
 		const { tip, events } = await this.store.readEventsAt(this.#ref);
 		for (const e of events) this.#remember(e);
 		return { entries: foldGlossary(events), revision: tip ?? "" };
+	}
+
+	/** The ref's fold and tip ("" before the first write). */
+	async readFolded(): Promise<{ folded: Folded; tip: string }> {
+		const { tip, events } = await this.store.readEventsAt(this.#ref);
+		for (const e of events) this.#remember(e);
+		return { folded: fold(events), tip: tip ?? "" };
+	}
+
+	/** The entry a human write with `clientId` wrote here, if this process has seen it. */
+	entryOfClientId(clientId: string): string | undefined {
+		return this.#clientIds.get(clientId);
 	}
 
 	/** The ref's tip, "" before the first write (the agent status's `glossaryRev`). */
@@ -291,7 +379,7 @@ export class GlossaryStore {
 			restore?: boolean;
 		},
 		by: GlossaryAuthor,
-	): Promise<GlossaryEntry> {
+	): Promise<StoredEntry> {
 		const term = cleanName(input.term);
 		const synonyms = cleanSynonyms(term, input.synonyms);
 		const definition = cleanDefinition(input.definition);
@@ -337,7 +425,7 @@ export class GlossaryStore {
 					`the glossary has ${live.size} entries; the limit is ${GLOSSARY_LIMITS.entries}`,
 				);
 			}
-			const other = collision([...live.values()], {
+			const other = collide([...live.values()], {
 				...(input.id ? { id: input.id } : {}),
 				term,
 				synonyms,
@@ -362,7 +450,107 @@ export class GlossaryStore {
 				stampAfter(events),
 			);
 			return { summary: "crb: glossary entry defined", event };
-		}) as Promise<GlossaryEntry>;
+		}) as Promise<StoredEntry>;
+	}
+
+	/**
+	 * Puts entry `entry` here as it is elsewhere (CAR-377: filed into a
+	 * book, moved back to This review, or an edit's fan-out to a ref that
+	 * lacks it): a define of its id, new to this ref or not, keeping its
+	 * author (the agent's entry stays the agent's: `agent` names it). Live
+	 * here with the same content and author writes nothing. Refuses
+	 * (GlossaryLimitError) a 501st entry or a name another entry here
+	 * claims.
+	 */
+	adopt(
+		entry: StoredEntry,
+		agent: AgentIdentity | undefined,
+		actor: GlossaryAuthor,
+		clientId?: string,
+	): Promise<StoredEntry> {
+		if (!isLowerUlid(entry.id))
+			return Promise.reject(new UnknownGlossaryEntryError(entry.id));
+		const problem = glossaryProblem(entry);
+		if (problem) return Promise.reject(new GlossaryLimitError(problem));
+		// The agent's text stays the agent's only with its identity.
+		const author: GlossaryAuthor =
+			entry.by === "ai"
+				? agent
+					? { kind: "ai", agent }
+					: actor.kind === "ai"
+						? actor
+						: { kind: "human" }
+				: { kind: "human" };
+		return this.#write((events) => {
+			const { live } = fold(events);
+			const current = live.get(entry.id);
+			if (actor.kind === "human" && this.#resent(clientId, entry.id))
+				return { unchanged: current };
+			if (current && sameContent(current, entry) && current.by === author.kind)
+				return { unchanged: current };
+			if (!current && live.size >= GLOSSARY_LIMITS.entries) {
+				throw new GlossaryLimitError(
+					`the glossary has ${live.size} entries; the limit is ${GLOSSARY_LIMITS.entries}`,
+				);
+			}
+			const other = collide([...live.values()], entry);
+			if (other) throw new GlossaryLimitError(claimed(other));
+			const event = newEvent(
+				"glossary-defined",
+				this.slug,
+				{
+					entry: entry.id,
+					term: entry.term,
+					synonyms: [...entry.synonyms],
+					definition: entry.definition,
+					...(author.kind === "ai"
+						? { agent: author.agent }
+						: clientId
+							? { details: { clientId } }
+							: {}),
+				},
+				author.kind,
+				stampAfter(events),
+			);
+			return { summary: "crb: glossary entry defined", event };
+		}) as Promise<StoredEntry>;
+	}
+
+	/** The review uses book `book` (CAR-377); one it uses writes nothing. */
+	async addBook(book: string, by: GlossaryAuthor): Promise<void> {
+		await this.#bookUse("glossary-book-added", book, by);
+	}
+
+	/** The review stops using book `book`; one it doesn't use writes nothing. */
+	async removeBook(book: string, by: GlossaryAuthor): Promise<void> {
+		await this.#bookUse("glossary-book-removed", book, by);
+	}
+
+	#bookUse(
+		type: "glossary-book-added" | "glossary-book-removed",
+		book: string,
+		by: GlossaryAuthor,
+	) {
+		if (!isLowerUlid(book)) throw new Error(`Invalid book id: ${book}`);
+		return this.#write((events) => {
+			const uses = fold(events).books.includes(book);
+			if (uses === (type === "glossary-book-added"))
+				return { unchanged: undefined };
+			const event = newEvent(
+				type,
+				this.slug,
+				{ book, ...(by.kind === "ai" ? { agent: by.agent } : {}) },
+				by.kind,
+				stampAfter(events),
+			);
+			return {
+				summary:
+					type === "glossary-book-added"
+						? "crb: glossary book added"
+						: "crb: glossary book removed",
+				event,
+			};
+		});
 	}
 
 	/** The reviewer adds a synonym to a live entry; one it already has writes nothing. */
@@ -370,7 +558,7 @@ export class GlossaryStore {
 		id: string,
 		synonym: string,
 		clientId?: string,
-	): Promise<GlossaryEntry> {
+	): Promise<StoredEntry> {
 		const s = cleanName(synonym);
 		const problem = glossaryProblem({ term: s, synonyms: [], definition: "" });
 		if (problem)
@@ -392,7 +580,7 @@ export class GlossaryStore {
 					`${current.synonyms.length + 1} synonyms; the limit is ${GLOSSARY_LIMITS.synonyms}`,
 				);
 			}
-			const other = collision([...fold(events).live.values()], {
+			const other = collide([...fold(events).live.values()], {
 				id,
 				term: s,
 				synonyms: [],
@@ -410,7 +598,7 @@ export class GlossaryStore {
 				stampAfter(events),
 			);
 			return { summary: "crb: glossary synonym added", event };
-		}) as Promise<GlossaryEntry>;
+		}) as Promise<StoredEntry>;
 	}
 
 	/** The reviewer removes a synonym (matched normalized); one the entry lacks writes nothing. */
@@ -418,7 +606,7 @@ export class GlossaryStore {
 		id: string,
 		synonym: string,
 		clientId?: string,
-	): Promise<GlossaryEntry> {
+	): Promise<StoredEntry> {
 		return this.#write((events) => {
 			const current = this.#live(events, id);
 			if (this.#resent(clientId, id)) return { unchanged: current };
@@ -437,7 +625,7 @@ export class GlossaryStore {
 				stampAfter(events),
 			);
 			return { summary: "crb: glossary synonym removed", event };
-		}) as Promise<GlossaryEntry>;
+		}) as Promise<StoredEntry>;
 	}
 
 	/**
@@ -463,7 +651,7 @@ export class GlossaryStore {
 	}
 
 	/** The live entry `id`; UnknownGlossaryEntryError if none. */
-	#live(events: readonly CrbEvent[], id: string): GlossaryEntry {
+	#live(events: readonly CrbEvent[], id: string): StoredEntry {
 		const found = isLowerUlid(id) ? fold(events).live.get(id) : undefined;
 		if (!found) throw new UnknownGlossaryEntryError(id);
 		return found;
@@ -504,11 +692,13 @@ export class GlossaryStore {
 		build: (
 			events: CrbEvent[],
 		) =>
-			| { summary: string; event: GlossaryEvent }
-			| { unchanged: GlossaryEntry | undefined },
-	): Promise<GlossaryEntry | undefined> {
+			| { summary: string; event: GlossaryEvent | GlossaryBookEvent }
+			| { unchanged: StoredEntry | undefined },
+	): Promise<StoredEntry | undefined> {
 		const run = async () => {
-			let built: { events: CrbEvent[]; event: GlossaryEvent } | undefined;
+			let built:
+				| { events: CrbEvent[]; event: GlossaryEvent | GlossaryBookEvent }
+				| undefined;
 			try {
 				await this.store.appendBuilt(this.#ref, this.slug, (events) => {
 					for (const e of events) this.#remember(e);
@@ -522,9 +712,11 @@ export class GlossaryStore {
 				throw error;
 			}
 			if (!built) throw new Error("appendBuilt landed nothing built");
-			this.#remember(built.event);
+			const { event } = built;
+			this.#remember(event);
+			if (!("entry" in event)) return undefined;
 			// Folded from what the landing try read plus what it wrote.
-			return fold([...built.events, built.event]).live.get(built.event.entry);
+			return fold([...built.events, event]).live.get(event.entry);
 		};
 		const next = this.#writes.then(run);
 		this.#writes = next.catch(() => {});
@@ -532,5 +724,11 @@ export class GlossaryStore {
 	}
 }
 
-const claimed = (other: GlossaryEntry) =>
+/** `collision` over one ref's entries (it reads only id, term and synonyms). */
+const collide = (
+	entries: readonly StoredEntry[],
+	input: { id?: string; term: string; synonyms: string[] },
+): StoredEntry | null => collision(entries as readonly GlossaryEntry[], input);
+
+const claimed = (other: StoredEntry) =>
 	`already a term or synonym of "${other.term}"`;

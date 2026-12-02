@@ -61,7 +61,7 @@ import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
 import { chooseEncoding, decodeLines } from "../diff/text.js";
 import type { PrMeta } from "../gh.js";
 import { GitError, runGitBuffer } from "../git.js";
-import type { GlossaryStore } from "../glossary/store.js";
+import type { ReviewGlossary } from "../glossary/compose.js";
 import { stripMarker } from "../marker.js";
 import {
 	type AgentAttentionHolder,
@@ -373,7 +373,7 @@ export interface SessionFacts {
 	/** A text file's lines at `commit:path` from crb's clone, as the page decodes them. */
 	fileLines?(commit: string, path: string): Promise<FileLinesRead>;
 	/** The reviewer's glossary: its revision rides on the status (`glossaryRev`). */
-	glossary?: GlossaryStore;
+	glossary?: ReviewGlossary;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -2772,7 +2772,7 @@ export interface ReviewAgentSource {
 	/** The reviewer's agent threads store, when the session holds one (one per review and reviewer). */
 	store?: AgentThreadStore;
 	/** The reviewer's glossary store (one per review and reviewer): the agent's MCP tools and `glossaryRev`. */
-	glossary?: GlossaryStore;
+	glossary?: ReviewGlossary;
 	repo: string;
 	reviewId: string;
 	viewer: string;

@@ -113,6 +113,10 @@ refs/crb/lookup/<source>/<key-hash>                               lookup: source
 refs/crb/inbox/<reviewer>                                         one per reviewer per repo: Home's annotations
 ```
 
+Glossary books (CAR-377) live outside every clone, in the user's private
+`$XDG_STATE_HOME/carbonless/books.git`: `refs/crb/books/<book-id>`, one per
+book ("Books").
+
 - **meta** holds review-level events: created, closed (parsed, not written:
   GitHub's state is the truth), compacted. Anyone may
   append. Merging two copies is a plain union.
@@ -979,7 +983,8 @@ patch set's read-only view reads and writes it (it is not review state).
   fetch are an allow-list that leaves it out ("Sync with the remote").
 - **Revision:** the ref's tip (`""` before the first write) rides on the
   polled agent status as `glossaryRev`, so the agent's writes reach an
-  open page without a push channel.
+  open page without a push channel. With books in use it is a digest of
+  this ref's tip and each used book's ("Books").
 - **Size**, measured 2026-11-29 (a scratch script driving `GlossaryStore`
   on a bare repo; this machine, loaded): 30 entries with a 300-character
   definition and two synonyms each (10 by the agent), then 10 redefines, 5
@@ -994,6 +999,96 @@ patch set's read-only view reads and writes it (it is not review state).
 
   It is read when a review opens and when it changes, and compacted with
   the rest of the review once its PR is over ("Compaction").
+
+## Books
+
+Glossary books (CAR-377, spec
+`docs/superpowers/specs/2026-12-01-glossary-books-design.md`): named sets
+of glossary entries that belong to the user, not to a repo, used (the same
+book, never a copy) by any review they add them to.
+
+```
+$XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the first book
+  refs/crb/books/<book-id>                one per book (lowercase ULID)
+```
+
+- **Where:** outside every clone, beside the server's state
+  (`booksRepoDir()`). This departs from GitDB 2 (one repository): books
+  belong to the user, across repos (`docs/gitdb-design-principles.md`).
+  Partial failure across the two repos is designed in (below). The repo
+  has no remote: never pushed, never fetched. Sharing a book (CAR-381) can
+  push one book's ref later.
+- **A book's ref** holds the glossary's own events (`glossary-defined`,
+  `glossary-synonym-added`, `glossary-synonym-removed`,
+  `glossary-deleted` = "out of this book"), in the same commit format,
+  plus:
+
+  | Type | By | Payload |
+  |---|---|---|
+  | `book-named` | human or ai | `name` (1–60 characters); the first creates the book, a later one renames it; ai: `agent` (required) |
+  | `book-deleted` | human or ai | none; the book is gone from every review until a `book-restored` |
+  | `book-restored` | human or ai | none: the Undo of a delete |
+
+  A ref with no `book-named` isn't a book. Names are cleaned like terms
+  (one line, control and bidi characters stripped) and compared
+  case-, width- and space-insensitively (`bookKey`). At most 100 live
+  books with unique names: refused on write (`glossary-limit`); on read a
+  later book (by id) whose name is taken, or a 101st, is dropped.
+- **A review's books:** the review's glossary ref gains
+  `glossary-book-added { book }` and `glossary-book-removed { book }`
+  (human or ai, ai with `agent`). The fold's list of used books, in the
+  order added (a re-add goes last), is the clash precedence.
+- **One entry, several refs:** an entry is in This review (the review's
+  own ref) or in one or more books, with the same entry id in each.
+  - **Writing** (`src/server/glossary/compose.ts`): an edit (define,
+    synonym, delete) is written to every ref holding the entry live, books
+    the review doesn't use and deleted books included; the entry → books
+    index is rebuilt from the book refs on each read (cached by tip),
+    never trusted over them. Filing writes the define to the book first,
+    then the delete out of This review; × on its last book writes the
+    define back to This review first, then the delete out of the book. A
+    failure in between shows the entry twice (the same id, merged), never
+    zero times. A copy keeps the entry's author (an agent's stays `ai`,
+    with its agent). A review's own ref is written only for its own
+    entries and its book list.
+  - **Reading:** a review reads its own ref, then one `for-each-ref` and
+    one `git log` (for books whose tip moved) on the books repo. Per ref
+    the fold is the glossary's; across refs an entry's content is the one
+    whose latest kept event is newest by (ts, id), so a partial fan-out
+    heals wherever both refs are read. An entry is in a book while that
+    book's ref has it live. A deleted or missing book is absent; one whose
+    history can't be read shows as failed (`state: "error"`) and adds no
+    entries.
+  - **Clashes:** two entries sharing a normalized term or synonym across
+    books: the one from the first source (This review, then books in the
+    order added) shows, and the other is listed as hidden behind it.
+  - **Cap:** a review shows at most 2,000 entries (shown and hidden).
+    Adding a book past it is refused, and so is a new entry; growth from
+    elsewhere leaves out the lowest-precedence entries, counted on their
+    book (`dropped`).
+- **Revision:** `glossaryRev` and GET glossary's `revision` are this
+  review's ref tip with no book in use, else a SHA-256 of it and each used
+  book's tip (tips read before contents, so a write in between moves the
+  next poll). An edit from another review reaches an open page on its
+  next poll.
+- **Size**, measured 2026-12-02 (a scratch script driving `ReviewGlossary`
+  and `BookStore` on bare repos; this machine, loaded): one book with 30
+  entries, a 300-character definition and two synonyms each (10 by the
+  agent), then 10 redefines, 5 synonyms added, 3 removed and 2 deletes:
+  51 commits in the book's ref, one in the review's.
+
+  | Measure | Value |
+  |---|---|
+  | Book ref: raw commit objects (sum of `git cat-file -s`) | 33 KiB |
+  | Book ref: loose size (`count-objects`, 4 KiB blocks) | 208 KiB |
+  | Book ref: packed size (`git gc`) | 10 KiB |
+  | Review ref's `glossary-book-added` commit | 305 bytes |
+  | Cold `ReviewGlossary.read()` (review ref + one book) | 22–25 ms wall |
+  | `revision()` (the poll) | 5 ms wall |
+
+  A book is the same size as a review's glossary of the same entries; a
+  review using books adds one small commit per add or remove. Nothing in
+  any clone grows with books.
 
 ## Thread moves
 

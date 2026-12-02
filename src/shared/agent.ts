@@ -551,7 +551,7 @@ export const REVIEW_TOOLS = [
  * spawned agent's intro: it exists, how to read it, when to write it.
  */
 export const GLOSSARY_INSTRUCTION =
-	"The reviewer keeps a personal glossary of this PR's terms. Read it with glossary; when asked to explain or organize the PR's terms, add or fix entries with define (short definitions; one entry per concept, its other spellings as synonyms) and remove wrong ones with forget. Definitions are Markdown; say where a term is defined as `path:line`.";
+	"The reviewer keeps a personal glossary of this PR's terms. Read it with glossary; when asked to explain or organize the PR's terms, add or fix entries with define (short definitions; one entry per concept, its other spellings as synonyms) and remove wrong ones with forget. Definitions are Markdown; say where a term is defined as `path:line`. File terms that hold beyond this PR (a library's, a domain's) into a book the reviewer uses (books, define with books, file_entry); keep PR-specific ones in This review.";
 
 /**
  * Opens a review-conversation question (`next`): generic instructions, no
