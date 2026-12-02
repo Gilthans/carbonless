@@ -39,10 +39,13 @@ import {
 	type VerdictRequest,
 	type WriteError,
 } from "../shared/types.js";
-import type {
-	ChannelRequest,
-	UpdateInfo,
-	UpdateRequest,
+import {
+	type AutoInstallRequest,
+	type BusyReport,
+	type ChannelRequest,
+	TAB_ID,
+	type UpdateInfo,
+	type UpdateRequest,
 } from "../shared/update.js";
 import {
 	isPublicIcon,
@@ -132,6 +135,7 @@ import {
 import { defaultLimits, registerTestHooks } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
+import { ignoredRequest } from "./update/idle.js";
 import {
 	NotesError,
 	type ParsedNotes,
@@ -214,6 +218,9 @@ const noUpdate = (): UpdateInfo => ({
 	// No updater: nothing is followed; the version's own, for the page.
 	channel: channelOf(BUILD.version),
 	channelOlder: null,
+	autoInstall: false,
+	autoWaiting: null,
+	installed: null,
 	install: null,
 	byHand: false,
 	byHandReason: null,
@@ -369,6 +376,37 @@ function trackActivity(app: FastifyInstance): void {
 	});
 }
 
+/**
+ * Feeds the updater's IdleWatch (CAR-423): every API request from its
+ * start to its response or abort, but the pages' update polls and the
+ * like (ignoredRequest), which never keep an auto-install waiting.
+ */
+function watchIdle(
+	app: FastifyInstance,
+	idle: { request: () => () => void },
+): void {
+	const ends = new WeakMap<object, () => void>();
+	app.addHook("onRequest", (request, _reply, done) => {
+		const url = request.url;
+		if (url.startsWith("/api/") && !ignoredRequest(url)) {
+			ends.set(request, idle.request());
+		}
+		done();
+	});
+	const end = (request: object) => {
+		ends.get(request)?.();
+		ends.delete(request);
+	};
+	app.addHook("onResponse", (request, _reply, done) => {
+		end(request);
+		done();
+	});
+	app.addHook("onRequestAbort", (request, done) => {
+		end(request);
+		done();
+	});
+}
+
 export async function buildApp(
 	registry: SessionRegistry,
 	options: AppOptions,
@@ -385,6 +423,7 @@ export async function buildApp(
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);
 	trackActivity(app);
+	if (options.updater) watchIdle(app, options.updater.idle);
 	// Lowered only by a test (/api/_test/limits).
 	const limits = defaultLimits();
 	// First hook, so even the access checks' 401/403 replies carry them.
@@ -593,6 +632,38 @@ export async function buildApp(
 		}
 		if (!options.updater) throw new UpdateRefusedError("Update checks are off");
 		return options.updater.switchChannel(body.channel);
+	});
+	// Global settings' Auto-install (CAR-423): saved to config.json,
+	// followed at once; its answer the fresh info.
+	app.post("/api/update/auto", async (request, reply) => {
+		reply.header("cache-control", "no-store");
+		const body = request.body as Partial<AutoInstallRequest> | undefined;
+		if (typeof body?.on !== "boolean") {
+			throw new BadRequestError("Expected { on: true | false }");
+		}
+		if (!options.updater) throw new UpdateRefusedError("Update checks are off");
+		return options.updater.setAutoInstall(body.on);
+	});
+	// A tab's "something typed and unsent here" (CAR-423): an auto-install
+	// waits while any tab says so.
+	app.post("/api/update/busy", async (request, reply) => {
+		const body = request.body as Partial<BusyReport> | undefined;
+		if (
+			typeof body?.tab !== "string" ||
+			!TAB_ID.test(body.tab) ||
+			typeof body.busy !== "boolean"
+		) {
+			throw new BadRequestError("Expected { tab, busy }");
+		}
+		options.updater?.idle.report(body.tab, body.busy);
+		return reply.status(204).send();
+	});
+	// What's new up to this crb, after an auto-install installed it.
+	app.get("/api/update/installed-notes", async (_request, reply) => {
+		reply.header("cache-control", "no-store");
+		if (!options.updater)
+			throw new UpdateRefusedError("Nothing auto-installed");
+		return options.updater.installedNotes();
 	});
 	// What's new up to the version on offer (the toast's and Global
 	// settings' modal): loaded when the update was found, kept per version.

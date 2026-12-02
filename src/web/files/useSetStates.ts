@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ReviewView, StateChange } from "../../shared/types";
+import { agentCommentsUnsent, subscribeKept } from "../agent/agentComments";
 import { useUnaskedQuestion } from "../agent/agentWrites";
 import {
 	CURRENT_REVIEW,
@@ -17,6 +18,7 @@ import {
 import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
 import { useThreadWrites } from "../threads/threadWrites";
+import { useTypedFields } from "../typedFields";
 import { useVerdictDraft, verdictDraftFor } from "../verdict/verdictDraft";
 import { noteOwnMark } from "./ownMark";
 import { overlayReview, StateSync, type SyncState } from "./stateSync";
@@ -222,5 +224,36 @@ export function useUnsaved(): boolean {
 		verdictUnsaved ||
 		question ||
 		(!durable && (drafts || busy))
+	);
+}
+
+/**
+ * Whether this page has anything typed and unsent (CAR-423: an
+ * auto-install waits while any tab says so): whatever leaving would lose
+ * (useUnsaved), and also what a reload would keep: reply, edit and
+ * new-thread drafts and their writes, the verdict's message, an edited
+ * suggested comment, and text typed into any other field (typedFields.ts).
+ */
+export function useTypedUnsent(): boolean {
+	const unsaved = useUnsaved();
+	const drafts = unsent(useDrafts());
+	const { busy } = useThreadWrites();
+	const verdict = useVerdictDraft();
+	const agentComments = useSyncExternalStore(
+		subscribeKept,
+		agentCommentsUnsent,
+		agentCommentsUnsent,
+	);
+	// Any other field's typed text (a glossary pane, a one-tap question,
+	// the agent setup): memory only, so it counts too.
+	const fields = useTypedFields();
+	return (
+		unsaved ||
+		fields ||
+		drafts ||
+		busy ||
+		verdict.text.trim() !== "" ||
+		verdict.sending !== undefined ||
+		agentComments
 	);
 }
