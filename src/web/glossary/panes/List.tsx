@@ -227,12 +227,11 @@ function Strip(props: {
 				) : (
 					props.books?.map((book) =>
 						book.state === "error" ? (
-							<span
+							<fieldset
 								key={book.id}
 								data-testid="glossary-strip-book"
 								data-book={book.id}
 								data-state="error"
-								role="group"
 								aria-label={`Couldn't read ${book.name}`}
 								className={`${STRIP_CHIP} border-bad pr-0 text-bad`}
 							>
@@ -260,7 +259,7 @@ function Strip(props: {
 										)}
 									</Tooltip>
 								)}
-							</span>
+							</fieldset>
 						) : (
 							<span key={book.id} className="flex shrink-0 items-center">
 								{chip(
