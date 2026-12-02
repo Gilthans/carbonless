@@ -16,6 +16,7 @@ import { isNewer } from "./semver";
 import type { HelperConfig } from "./updateHelper";
 import {
 	CHECK_EVERY_MS,
+	CHECK_FRESH_MS,
 	ChannelSaveError,
 	serveChecksOff,
 	UpdateRefusedError,
@@ -597,6 +598,96 @@ describe("Updater", () => {
 		expect(asked).toBe(2);
 		release(answer(null));
 		await c;
+	});
+
+	it("checkSoon (CAR-422): shares one under way, skips within the window after a soft one finished, checks again after it", async () => {
+		let at = Date.parse("2026-12-02T10:00:00Z");
+		let release: (v: RegistryAnswer) => void = () => {};
+		let asked = 0;
+		const { u } = updater({
+			now: () => new Date(at),
+			freshMs: 30_000,
+			check: () => {
+				asked++;
+				return new Promise((r) => {
+					release = r;
+				});
+			},
+		});
+		// The hourly (or Global settings') check doesn't start the window.
+		const first = u.checkNow();
+		release(answer("0.3.0"));
+		await first;
+		expect(asked).toBe(1);
+		at += 1_000;
+		const a = u.checkSoon();
+		const b = u.checkSoon();
+		const c = u.checkNow();
+		expect(asked).toBe(2);
+		release(answer("0.4.0"));
+		await Promise.all([a, b, c]);
+		expect(u.info().available).toBe("0.4.0");
+		// Within the window: the last answer stands, the registry isn't asked.
+		at += 29_999;
+		await u.checkSoon();
+		await u.checkSoon();
+		expect(asked).toBe(2);
+		// Global settings' Check for updates always asks.
+		const d = u.checkNow();
+		expect(asked).toBe(3);
+		release(answer("0.5.0"));
+		await d;
+		expect(u.info().available).toBe("0.5.0");
+		// A soft check joins one under way, even within the window.
+		const e = u.checkNow();
+		const f = u.checkSoon();
+		expect(asked).toBe(4);
+		release(answer(null));
+		await Promise.all([e, f]);
+		// The window counts from the last soft check's end.
+		at += 29_999;
+		await u.checkSoon();
+		expect(asked).toBe(4);
+		at += 1;
+		const g = u.checkSoon();
+		expect(asked).toBe(5);
+		release(answer(null));
+		await g;
+	});
+
+	it("checkSoon: a failed check counts too (npm isn't asked again at once)", async () => {
+		let at = 0;
+		let asked = 0;
+		const { u } = updater({
+			now: () => new Date(at),
+			check: async () => {
+				asked++;
+				throw new RegistryError("Registry unreachable");
+			},
+		});
+		await u.checkSoon();
+		at += CHECK_FRESH_MS - 1;
+		await u.checkSoon();
+		expect(asked).toBe(1);
+		at += 1;
+		await u.checkSoon();
+		expect(asked).toBe(2);
+	});
+
+	it("update installs only the version on offer: once the offer moved on, the older one is refused (CAR-422)", async () => {
+		let newer = "0.3.0";
+		const { u, helpers } = updater({ check: async () => answer(newer) });
+		await u.checkNow();
+		newer = "0.4.0";
+		await u.checkNow();
+		expect(u.info().available).toBe("0.4.0");
+		await expect(u.update("0.3.0")).rejects.toThrow(
+			"0.3.0 is not the update on offer",
+		);
+		expect(helpers).toEqual([]);
+		expect(u.info().state).toBe("idle");
+		await u.update("0.4.0");
+		expect(helpers.map((h) => h.version)).toEqual(["0.4.0"]);
 	});
 
 	it("checkNow leaves the hourly timer alone", async () => {
