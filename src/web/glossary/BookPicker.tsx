@@ -7,12 +7,12 @@
  */
 import { AlertIcon, BookIcon, PlusIcon } from "@primer/octicons-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { BOOK_LIMITS, type MyBook } from "../../shared/glossary";
+import { BOOK_LIMITS, type BookRef, type MyBook } from "../../shared/glossary";
 import { Sheet } from "../home/RowActions";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner } from "../Spinner";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { useMyBooks } from "./api";
+import { THIS_REVIEW, useMyBooks } from "./api";
 import {
 	Counted,
 	FIELD,
@@ -137,7 +137,9 @@ export function BookPicker(props: {
 	title: string;
 	/** Books not offered (already used, already holding the entry). */
 	exclude: ReadonlySet<string>;
-	onPick: (book: MyBook) => void;
+	/** This review offered first (the entry is in books: back, out of all of them). */
+	thisReview?: boolean;
+	onPick: (book: BookRef) => void;
 	/** "New book…": its name; the caller creates it. */
 	onCreate: (name: string) => void;
 	onClose: () => void;
@@ -186,6 +188,22 @@ export function BookPicker(props: {
 				</p>
 			) : (
 				<ul aria-label="Your books" className="space-y-0.5">
+					{props.thisReview && !wanted && (
+						<li>
+							<button
+								type="button"
+								data-testid="book-pick"
+								data-book={THIS_REVIEW.id}
+								disabled={props.busy}
+								onClick={() => props.onPick(THIS_REVIEW)}
+								className={`${PICK_ROW} w-full`}
+							>
+								<span className="min-w-0 flex-1 truncate">
+									{THIS_REVIEW.name}
+								</span>
+							</button>
+						</li>
+					)}
 					{shown?.map((book) => (
 						<li key={book.id} className="flex items-center gap-1">
 							<button

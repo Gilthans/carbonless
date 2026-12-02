@@ -15,7 +15,6 @@ import {
 	THIS_REVIEW,
 	useCreateBook,
 	useFileEntry,
-	useGlossary,
 	useUnfileEntry,
 } from "../api";
 import { BookPicker } from "../BookPicker";
@@ -94,21 +93,13 @@ function Row(props: { children: React.ReactNode }) {
 /** The entry's books, each change written at once. */
 export function EntryBooks(props: { entry: GlossaryEntry }) {
 	const { entry } = props;
-	const { books: used } = useGlossary();
 	const file = useFileEntry();
 	const unfile = useUnfileEntry();
 	const create = useCreateBook();
 	const [picking, setPicking] = useState(false);
 	const busy = file.isPending || unfile.isPending || create.isPending;
 	const put = (book: string) =>
-		file.mutate(
-			{
-				id: entry.id,
-				book,
-				use: !used?.some((b) => b.id === book),
-			},
-			{ onSuccess: () => setPicking(false) },
-		);
+		file.mutate({ id: entry.id, book }, { onSuccess: () => setPicking(false) });
 	return (
 		<>
 			<Row>
@@ -132,6 +123,8 @@ export function EntryBooks(props: { entry: GlossaryEntry }) {
 						<BookPicker
 							title="Put in a book"
 							exclude={new Set(entry.books.map((b) => b.id))}
+							// Back to This review: out of every book.
+							thisReview={!entry.books.some((b) => b.id === REVIEW_BOOK)}
 							busy={busy}
 							error={file.error ?? create.error}
 							onClose={() => setPicking(false)}
@@ -160,6 +153,11 @@ export function DraftBooks(props: {
 	const create = useCreateBook();
 	const [picking, setPicking] = useState(false);
 	const add = (book: BookRef) => {
+		if (book.id === REVIEW_BOOK) {
+			onChange([THIS_REVIEW]);
+			setPicking(false);
+			return;
+		}
 		const rest = books.filter((b) => b.id !== REVIEW_BOOK);
 		onChange([...rest, { id: book.id, name: book.name }]);
 		setPicking(false);
@@ -185,6 +183,7 @@ export function DraftBooks(props: {
 					<BookPicker
 						title="Put in a book"
 						exclude={new Set(books.map((b) => b.id))}
+						thisReview={!books.some((b) => b.id === REVIEW_BOOK)}
 						busy={create.isPending}
 						error={create.error}
 						onClose={() => setPicking(false)}

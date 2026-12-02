@@ -394,7 +394,7 @@ describe("an entry's books", () => {
 		).toBeNull();
 	});
 
-	it("+ Book puts the entry in a book; one the review doesn't use is added first", async () => {
+	it("+ Book puts the entry in a book (the server adds a book the review doesn't use)", async () => {
 		const POSTGRES = { id: "01jbk000000000000000000003", name: "Postgres" };
 		const filed = entry(2, "EnrichmentWorker", [POSTGRES]);
 		answer = (_method, path) => {
@@ -412,17 +412,62 @@ describe("an entry's books", () => {
 		const { user } = show();
 		await screen.findByTestId("glossary-entry");
 		await user.click(screen.getByRole("button", { name: "Book" }));
-		await user.click(await screen.findByText("Postgres"));
+		await screen.findByText("Postgres");
+		// This review isn't offered to an entry already there.
+		expect(
+			screen
+				.queryAllByTestId("book-pick")
+				.some((b) => b.dataset.book === "review"),
+		).toBe(false);
+		await user.click(screen.getByText("Postgres"));
 		await waitFor(() =>
-			expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual([
-				"POST /api/glossary/books",
-				`POST /api/glossary/${ID(2)}/books`,
+			expect(writes).toEqual([
+				{
+					method: "POST",
+					path: `/api/glossary/${ID(2)}/books`,
+					body: { book: "01jbk000000000000000000003" },
+				},
 			]),
 		);
-		expect(writes[1]?.body).toEqual({ book: "01jbk000000000000000000003" });
 		await waitFor(() =>
 			expect(chips()).toEqual(["01jbk000000000000000000003"]),
 		);
+	});
+
+	it("the book picker offers This review to an entry in books: back, out of all of them", async () => {
+		const back = entry(3, "RoleMap", [REVIEW]);
+		answer = (method, path) => {
+			if (method !== "POST" || path !== `/api/glossary/${ID(3)}/books`)
+				return json({}, 500);
+			routes["GET /api/glossary"] = () =>
+				json({
+					entries: ENTRIES.map((e) => (e.id === ID(3) ? back : e)),
+					books: BOOKS,
+					hidden: HIDDEN,
+					revision: "r2",
+				});
+			return json(back);
+		};
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		expect(chips()).toEqual([BILLING.id, KAFKA.id]);
+		await user.click(screen.getByRole("button", { name: "Book" }));
+		const pick = (await screen.findAllByTestId("book-pick")).find(
+			(b) => b.dataset.book === "review",
+		) as HTMLElement;
+		expect(pick).toHaveTextContent("This review");
+		await user.click(pick);
+		await waitFor(() =>
+			expect(writes).toEqual([
+				{
+					method: "POST",
+					path: `/api/glossary/${ID(3)}/books`,
+					body: { book: "review" },
+				},
+			]),
+		);
+		await waitFor(() => expect(chips()).toEqual(["review"]));
 	});
 
 	it("Delete offers Undo that restores to the same books", async () => {

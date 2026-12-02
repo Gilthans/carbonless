@@ -250,19 +250,19 @@ export function useDeleteEntry() {
 	});
 }
 
-/** Puts an entry in a book (out of This review, if it was there). */
+/**
+ * Puts an entry in a book (out of This review, if it was there; a book
+ * the review doesn't use yet is added to it); "review" moves it back to
+ * This review, out of every book.
+ */
 export function useFileEntry() {
 	const set = useSetEntry(true);
 	return useMutation({
-		mutationFn: async (v: { id: string; book: string; use?: boolean }) => {
-			// A book the review doesn't use yet: added first, so the entry
-			// stays in sight.
-			if (v.use) await postUseBook(path(), v.book);
-			return fetchJson<GlossaryEntry>(
+		mutationFn: (v: { id: string; book: string }) =>
+			fetchJson<GlossaryEntry>(
 				path(`/${encodeURIComponent(v.id)}/books`),
 				json("POST", { book: v.book }),
-			);
-		},
+			),
 		onSuccess: (entry) => set(entry),
 	});
 }
