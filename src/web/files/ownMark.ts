@@ -6,7 +6,7 @@
 let markedAt = Number.NEGATIVE_INFINITY;
 
 /** How long after the reviewer's mark a meter's change counts as its own, in ms. */
-export const OWN_MARK_WINDOW = 1000;
+const OWN_MARK_WINDOW = 1000;
 
 /** The reviewer marked something just now. */
 export function noteOwnMark(): void {
