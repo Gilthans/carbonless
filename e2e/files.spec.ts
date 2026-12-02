@@ -2622,3 +2622,90 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 	await expect(splashes).toHaveCount(2);
 	expect((await sides()).map((side) => side.html)).toEqual(drawn);
 });
+
+test("a finished file's splash dries to a green stain, bright again on undo (CAR-389)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const header = (path: string) => fileSection(page, path).locator("header");
+	const splash = (path: string) => header(path).getByTestId("splash");
+	// The fills its colour groups paint with.
+	const paints = (path: string) =>
+		splash(path)
+			.locator("g")
+			.evaluateAll((els) =>
+				els.map((el) => (el as SVGGElement).style.fill).sort(),
+			);
+	const brand = ["magenta", "orange", "yellow", "teal", "violet"].map(
+		(c) => `var(--color-${c})`,
+	);
+	const expectBright = async (path: string) => {
+		await expect(splash(path)).toHaveAttribute("data-variant", "bright");
+		await expect(splash(path)).toHaveCSS("mix-blend-mode", "color");
+		for (const paint of await paints(path)) expect(brand).toContain(paint);
+	};
+	const expectDried = async (path: string) => {
+		await expect(splash(path)).toHaveAttribute("data-variant", "dried");
+		// Multiplied, not tinted: darker pools on the wash (theme.test.ts).
+		await expect(splash(path)).toHaveCSS("mix-blend-mode", "multiply");
+		await expect(splash(path)).toHaveAttribute("aria-hidden", "true");
+		await expect(splash(path)).toHaveCSS("pointer-events", "none");
+		await expect(splash(path)).toBeVisible();
+		expect(await paints(path)).toEqual([
+			"var(--color-ok)",
+			"var(--color-ok-fill)",
+		]);
+	};
+	// The header's one band: its alpha, and what the page sets for a state.
+	const band = (path: string) =>
+		header(path).evaluate((h) => {
+			const bands = h.querySelectorAll("[data-testid=splash-band]");
+			const n =
+				getComputedStyle(bands[0] as Element).backgroundColor.match(
+					/[\d.]+/g,
+				) ?? [];
+			return { count: bands.length, alpha: Number(n[3]) };
+		});
+	const finishedBand = await page.evaluate(
+		() =>
+			Number.parseFloat(
+				getComputedStyle(document.documentElement).getPropertyValue(
+					"--splash-band-finished",
+				),
+			) / 100,
+	);
+	for (const p of ["src/core.ts", "src/util.ts", "docs/new.md"])
+		await expectBright(p);
+
+	// Reviewed: dried at once; the other files stay bright.
+	await fileAction(fileSection(page, "src/core.ts"), "Mark remaining reviewed");
+	await expect(header("src/core.ts")).toHaveAttribute("data-finished", "true");
+	await expectDried("src/core.ts");
+	await expectBright("src/util.ts");
+	// The same band as any finished header (the owner: the name stays
+	// readable); "dried" is the stain alone.
+	expect(await band("src/core.ts")).toEqual({
+		count: 1,
+		alpha: expect.closeTo(finishedBand, 2),
+	});
+	expect(await splashOffenders(header("src/core.ts"))).toEqual([]);
+
+	// Undo: bright again at once.
+	await resetFile(page, fileSection(page, "src/core.ts"), "Unmark reviewed");
+	await expect(header("src/core.ts")).not.toHaveAttribute("data-finished");
+	await expectBright("src/core.ts");
+
+	// Crossed off counts as finished: the same green stain, the same band.
+	const renamed = fileSection(page, "docs/new.md");
+	await fileAction(renamed, "Cross off file");
+	await expect(fileProgress(renamed)).toContainText("crossed off");
+	await expectDried("docs/new.md");
+	expect((await band("docs/new.md")).alpha).toBeCloseTo(finishedBand, 2);
+	await undoFileCrossOff(page, renamed);
+	await expectBright("docs/new.md");
+	await expectNoPageOverflow(page);
+});

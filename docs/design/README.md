@@ -877,3 +877,12 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
+- **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
+  off: the header's green wash) dries to a stain: the same seed's splash
+  without its flung lines, two drops in three, its blobs flattened into
+  pools, in `ok-fill` and `ok` only (green already means done there; a
+  violet stain would read as the brand violet of a bright splash). Its
+  header keeps the band every finished header has; the stain alone says
+  dried: multiplied (`mix-blend-multiply`) rather than tinted, so it
+  darkens the wash into damp pools (text only gains contrast,
+  `theme.test.ts`), where the wet paint's tint keeps the wash's lightness.

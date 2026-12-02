@@ -10,20 +10,29 @@ import { splashForPath } from "./splashShapes";
  * `--splash-band`), so the paint shows through softened and the text above
  * keeps its contrast.
  *
- * Memoised (its props are a key and a class), and the drawing is cached per
- * key: a page of 500 file headers never redraws or re-diffs them.
+ * `dried` (a finished file, CAR-389) draws the same splash settled into a
+ * green stain, multiplied at full strength: the ok greens darken the green
+ * wash into damp pools, so text over them only gains contrast. (A tint
+ * would be the wash's own hue at its own lightness: barely there, and a
+ * shade lighter for WCAG, which costs the buttons' outlines their 3:1.)
+ *
+ * Memoised (its props are a key, a flag and a class), and the drawing is
+ * cached per key and variant: a page of 500 file headers never redraws or
+ * re-diffs them.
  */
 /** How far left of 0 the edge blobs reach (centres −10…−2, radius ≤ 15). */
 const EDGE = 16;
 
 export const Splash = memo(function Splash({
 	seed,
+	dried = false,
 	className = "",
 	band = "inset-y-0 right-0 left-0",
 	mirror = false,
 	tint = false,
 }: {
 	seed: string;
+	dried?: boolean;
 	/** Placement and size in the parent (e.g. `inset-y-0 left-0 w-2/5`). */
 	className?: string;
 	/**
@@ -41,14 +50,19 @@ export const Splash = memo(function Splash({
 	 */
 	tint?: boolean;
 }) {
-	const splash = splashForPath(seed);
+	const splash = splashForPath(seed, dried);
 	return (
 		<>
 			<div
 				aria-hidden
 				data-testid="splash"
+				data-variant={dried ? "dried" : "bright"}
 				className={`pointer-events-none absolute -z-10 overflow-hidden select-none [mask-image:linear-gradient(90deg,black_45%,transparent)] ${
-					tint ? "mix-blend-color" : "opacity-[.42] mix-blend-screen"
+					dried
+						? "mix-blend-multiply"
+						: tint
+							? "mix-blend-color"
+							: "opacity-[.42] mix-blend-screen"
 				} ${mirror ? "-scale-x-100" : ""} ${className}`}
 			>
 				<svg

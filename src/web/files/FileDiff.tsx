@@ -1493,6 +1493,7 @@ export function FileDiff(props: {
 				<Splash
 					seed={file.path}
 					tint
+					dried={shown.done}
 					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
 					band="inset-y-0 right-0 left-[3px]"
 				/>

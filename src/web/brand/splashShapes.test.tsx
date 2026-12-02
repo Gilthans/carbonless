@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Splash } from "./Splash";
 import {
 	BRAND_COLORS,
+	DRIED_COLORS,
 	makeSplash,
 	splashForPath,
 	splashSeed,
@@ -93,6 +94,15 @@ describe("splashForPath", () => {
 		expect(splashForPath("src/cached.ts")).toBe(a);
 		expect(a).toEqual(makeSplash(splashSeed("src/cached.ts")));
 	});
+
+	it("keeps a path's splash and its dried stain apart (CAR-389)", () => {
+		const bright = splashForPath("src/both.ts");
+		const dried = splashForPath("src/both.ts", true);
+		expect(dried).not.toBe(bright);
+		expect(dried.dried).toBe(true);
+		expect(splashForPath("src/both.ts")).toBe(bright);
+		expect(splashForPath("src/both.ts", true)).toBe(dried);
+	});
 });
 
 describe("Splash", () => {
@@ -120,5 +130,64 @@ describe("Splash", () => {
 			// No raw colour attribute bypassing the tokens.
 			expect(el.getAttribute("fill") ?? "none").toBe("none");
 		}
+	});
+});
+
+describe("makeSplash, dried (CAR-389)", () => {
+	const dried = (p: string) => makeSplash(splashSeed(p), { dried: true });
+
+	it("paints only in the ok greens, for every path", () => {
+		for (let i = 0; i < 200; i++) {
+			const splash = dried(`file-${i}.ts`);
+			expect(splash.dried).toBe(true);
+			expect(splash.colors).toEqual(DRIED_COLORS);
+			for (const s of splash.shapes) expect(DRIED_COLORS).toContain(s.color);
+		}
+	});
+
+	it("stays seeded by the path: the same stain every time, another per path", () => {
+		for (const p of paths) expect(dried(p)).toEqual(dried(p));
+		const drawn = new Set(paths.map((p) => JSON.stringify(dried(p).shapes)));
+		expect(drawn.size).toBe(paths.length);
+	});
+
+	it("is the splash settled: no flung lines, fewer drops, at the splash's spots", () => {
+		for (const p of paths) {
+			const bright = makeSplash(splashSeed(p));
+			const stain = dried(p);
+			expect(stain.shapes.some((s) => s.kind === "stroke")).toBe(false);
+			const spots = (s: typeof bright) =>
+				s.shapes.filter((x) => x.kind === "drop").map((x) => `${x.cx},${x.cy}`);
+			// Every dried drop sits where one of the splash's drops was.
+			for (const spot of spots(stain)) expect(spots(bright)).toContain(spot);
+			// Two pools and two drops in three: 2 + 14 of the splash's 27.
+			expect(stain.shapes).toHaveLength(2 + 14);
+		}
+	});
+});
+
+describe("Splash, dried", () => {
+	it("paints only with green tokens, as hidden decoration", () => {
+		const { container } = render(<Splash seed="src/api/client.ts" dried />);
+		const root = container.firstElementChild as HTMLElement;
+		expect(root.dataset.variant).toBe("dried");
+		expect(root.getAttribute("aria-hidden")).toBe("true");
+		expect(root.className).toContain("pointer-events-none");
+		const painted = [...container.querySelectorAll("path, circle")];
+		expect(painted.length).toBeGreaterThan(10);
+		const greens = DRIED_COLORS.map((c) => `var(--color-${c})`);
+		for (const el of painted) {
+			const group = el.closest("g") as SVGGElement | null;
+			expect(greens).toContain(group?.style.fill);
+			expect((el as SVGElement).style.stroke).toBe("");
+			expect(el.getAttribute("fill") ?? "none").toBe("none");
+		}
+	});
+
+	it("is bright (brand hues) when not dried", () => {
+		const { container } = render(<Splash seed="src/api/client.ts" />);
+		expect((container.firstElementChild as HTMLElement).dataset.variant).toBe(
+			"bright",
+		);
 	});
 });

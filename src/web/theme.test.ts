@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DRIED_COLORS } from "./brand/splashShapes";
 import { SYNTAX, syntaxTheme } from "./files/syntaxTheme";
 
 /** The color tokens, read from index.css's @theme block. */
@@ -674,6 +675,47 @@ describe("color tokens", () => {
 					`${kind} on ${bg}`,
 				).toBeGreaterThanOrEqual(3);
 			}
+		}
+	});
+
+	it("a finished header's text reads over its dried stain, seen through its band (CAR-389)", () => {
+		// The dried stain (Splash.tsx): ok greens multiplied into the
+		// ok-wash at full strength; over it the band every finished header
+		// has (--splash-band-finished, no dried override).
+		const m = css.match(/--splash-band-finished:\s*(\d+)%/);
+		if (!m) throw new Error("no --splash-band-finished in index.css");
+		const band = Number(m[1]) / 100;
+		const wash = token("ok-wash");
+		for (const paint of DRIED_COLORS) {
+			const p = rgb(token(paint));
+			const stain = `#${rgb(wash)
+				.map((v, i) =>
+					Math.round((v * (p[i] ?? 0)) / 255)
+						.toString(16)
+						.padStart(2, "0"),
+				)
+				.join("")}`;
+			const behind = over(wash, band, stain);
+			// What can lie over it (as CAR-388's check): text at 4.5:1, icons
+			// and rings at 3:1 (unreviewed never shows on a finished header).
+			for (const t of ["ink", "muted", "ok", "bad", "warn"])
+				expect(
+					contrast(token(t), behind),
+					`${t} over the ${paint} stain`,
+				).toBeGreaterThanOrEqual(4.5);
+			for (const t of ["faint", "ok-fill", "crossed", "accent", "line-strong"])
+				expect(
+					contrast(token(t), behind),
+					`${t} over the ${paint} stain`,
+				).toBeGreaterThanOrEqual(3);
+			// It still shows: a visible step from the bare wash (ΔE > 2),
+			// and darker than it, unlike the wet paint's tint (the wash's
+			// own lightness): a stain, not paint.
+			expect(
+				deltaE(behind, wash),
+				`the ${paint} stain through the band`,
+			).toBeGreaterThan(2);
+			expect(luminance(behind)).toBeLessThan(luminance(wash));
 		}
 	});
 
