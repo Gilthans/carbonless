@@ -275,6 +275,7 @@ export function OpenBox(props: { className?: string }) {
 					<input
 						ref={input}
 						role="combobox"
+						data-unsent="ignore"
 						aria-label="Open a pull request"
 						aria-autocomplete="list"
 						aria-expanded={listOpen}

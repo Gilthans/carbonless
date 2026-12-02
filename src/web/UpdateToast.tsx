@@ -21,7 +21,11 @@ import { useTypedUnsent, useUnsaved } from "./files/useSetStates";
 import { SpinnerIcon } from "./Spinner";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
-import { typedFieldsDirty, watchTypedFields } from "./typedFields";
+import {
+	recheckTypedFields,
+	typedFieldsDirty,
+	watchTypedFields,
+} from "./typedFields";
 import { Command, IconButton } from "./UpdateCommand";
 import { WhatsNewModal } from "./WhatsNew";
 
@@ -104,6 +108,8 @@ const sendBusy = (busy: boolean) =>
 function BusyReporter() {
 	const busy = useTypedUnsent();
 	const said = useRef(false);
+	const busyNow = useRef(busy);
+	busyNow.current = busy;
 	useEffect(() => {
 		if (!busy) {
 			if (said.current) void sendBusy(false);
@@ -112,7 +118,15 @@ function BusyReporter() {
 		}
 		said.current = true;
 		void sendBusy(true);
-		const timer = window.setInterval(() => void sendBusy(true), BUSY_REPORT_MS);
+		// Each re-report looks at the fields again first: a pane that
+		// closed with no event after it stops counting (and "not busy" goes
+		// out from the render that follows).
+		const timer = window.setInterval(() => {
+			recheckTypedFields();
+			window.setTimeout(() => {
+				if (busyNow.current) void sendBusy(true);
+			}, 0);
+		}, BUSY_REPORT_MS);
 		return () => window.clearInterval(timer);
 	}, [busy]);
 	useEffect(

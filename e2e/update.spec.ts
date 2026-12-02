@@ -16,7 +16,6 @@ import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { FAKE_ACP_BIN, writeAcpScenario } from "../test/fake-acp/scenario";
-import { quietFor } from "../test/sleep";
 import { chip, reviewDrawer, spawnAgent } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight } from "./files-ui";
 import {
@@ -2022,7 +2021,6 @@ it("Auto-install waits while a tab has an unsent comment (kept in storage or not
 	await other.close();
 	// Another check while it waits: still nothing installed.
 	await fetch(`${url}/api/update/check`, { method: "POST" });
-	await quietFor(500, "an auto-install while a comment is unsent");
 	expect(await updateInfo(url)).toMatchObject({
 		state: "idle",
 		current: CURRENT,
@@ -2083,7 +2081,6 @@ it("a failed auto-install shows like a failed Update and isn't tried again for t
 		autoWaiting: "tried",
 	});
 	expect(after?.lastChecked).not.toBe(before);
-	await quietFor(500, "a second auto-install of the failed version");
 	expect(npmCalls(installed)).toBe(1);
 	expect((await updateInfo(url))?.state).toBe("idle");
 });
@@ -2133,7 +2130,6 @@ it("Auto-install waits while the review conversation's Ask agent box holds a que
 	await expect
 		.poll(async () => (await updateInfo(url))?.autoWaiting)
 		.toBe("unsent");
-	await quietFor(500, "an auto-install while a question is unasked");
 	expect(await updateInfo(url)).toMatchObject({
 		state: "idle",
 		current: CURRENT,

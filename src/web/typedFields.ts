@@ -6,7 +6,9 @@ import { useSyncExternalStore } from "react";
  * the verdict, the agent boxes). A text field (a textarea, or a text-like
  * input; never a search box) counts from the first input into it while it
  * is still in the page, holds text, and differs from what it held when it
- * was focused. A field whose pane closes (it leaves the page) or that is
+ * was focused (a field re-created from text kept elsewhere takes that text
+ * as its baseline: no such field today). A field whose pane closes (it
+ * leaves the page) or that is
  * cleared or put back stops counting. A saved field still open counts until
  * it closes: that only makes an auto-install wait, or a restart's reload
  * ask first, never lose anything.
@@ -16,16 +18,26 @@ type Field = HTMLInputElement | HTMLTextAreaElement;
 
 const TEXT_TYPES = new Set(["text", "email", "url", "tel", "number", ""]);
 
-/** A field whose typed text counts. */
+/** Roles of boxes that look things up rather than hold writing. */
+const LOOKUP_ROLES = new Set(["combobox", "searchbox"]);
+
+/**
+ * A field whose typed text counts: not one marked `data-unsent="ignore"`
+ * (itself or a container: a box that opens or finds something), nor a
+ * combobox or search box.
+ */
 function textField(target: EventTarget | null): Field | null {
-	if (target instanceof HTMLTextAreaElement) return target;
-	if (
-		target instanceof HTMLInputElement &&
-		TEXT_TYPES.has(target.getAttribute("type")?.toLowerCase() ?? "")
-	) {
-		return target;
-	}
-	return null;
+	const field =
+		target instanceof HTMLTextAreaElement
+			? target
+			: target instanceof HTMLInputElement &&
+					TEXT_TYPES.has(target.getAttribute("type")?.toLowerCase() ?? "")
+				? target
+				: null;
+	if (!field) return null;
+	if (field.closest('[data-unsent="ignore"]')) return null;
+	if (LOOKUP_ROLES.has(field.getAttribute("role") ?? "")) return null;
+	return field;
 }
 
 /** What each field held when it was first focused. */
@@ -100,6 +112,14 @@ function subscribe(listener: () => void): () => void {
 /** typedFieldsDirty, as a hook. */
 export function useTypedFields(): boolean {
 	return useSyncExternalStore(subscribe, typedFieldsDirty, () => false);
+}
+
+/**
+ * Looks again now: a field whose pane closed with no event after it (a
+ * save answered later; Safari fires no blur on removal) stops counting.
+ */
+export function recheckTypedFields(): void {
+	notify();
 }
 
 /** Forgets every field (tests). */

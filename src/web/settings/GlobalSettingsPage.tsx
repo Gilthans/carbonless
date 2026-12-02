@@ -139,6 +139,8 @@ function AutoInstallSwitch(props: {
 	busy: boolean;
 	/** What an auto-install on its way waits for (UpdateInfo.autoWaiting). */
 	waiting: UpdateInfo["autoWaiting"];
+	/** The version on offer (named when auto-install tried it already). */
+	available: string | null;
 	choose: (on: boolean) => void;
 }) {
 	const shown = props.pending ?? props.on;
@@ -204,6 +206,16 @@ function AutoInstallSwitch(props: {
 				(props.waiting === "unsent" || props.waiting === "busy") && (
 					<span data-testid="auto-install-waiting" className="text-warn">
 						· waits: {props.waiting === "unsent" ? "unsent text" : "crb busy"}
+					</span>
+				)}
+			{/* Why a version never comes by itself: it failed before. */}
+			{!props.why &&
+				props.on &&
+				props.waiting === "tried" &&
+				props.available && (
+					<span data-testid="auto-install-tried" className="text-muted">
+						· <span className="font-mono">v{props.available}</span> failed, not
+						retried
 					</span>
 				)}
 		</>
@@ -624,6 +636,7 @@ function VersionSection() {
 					why={autoWhy}
 					busy={updating}
 					waiting={data.autoWaiting}
+					available={data.available}
 					choose={(on) => auto.mutate(on)}
 				/>
 			</Row>

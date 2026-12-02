@@ -889,8 +889,9 @@ on one click (CAR-108), or by itself once idle when Auto-install is on
   - the last check confirmed it (a successful answer named it; never a
     deprecated or withdrawn version, never one older than or equal to the
     running one);
-  - npm still offers it: a check runs right before the install, so a
-    version withdrawn since the last hourly check is never installed;
+  - npm still offers it: a check runs right before the install (or the
+    one already under way is shared), so a version withdrawn since the
+    last hourly check is never installed;
   - crb is idle: no API request under way nor for a second (every
     request under `/api/update` counts as none, GET or POST: the pages'
     polls, Update, the switches, busy reports; so do `/api/version`,
@@ -902,11 +903,15 @@ on one click (CAR-108), or by itself once idle when Auto-install is on
     thread's, the review conversation's, a code span's), an edited
     suggested comment, or text typed into any other field (glossary, one-tap
     questions, agent setup: `src/web/typedFields.ts`, until cleared or
-    closed; search boxes aside), again every 30 s. A tab that stops
+    closed; lookup boxes aside: `type="search"`, `role="combobox"` or
+    `"searchbox"`, or `data-unsent="ignore"` on the field or a container),
+    again every 30 s, each time looking at the fields afresh (a pane that
+    closed with no event after it stops counting). A tab that stops
     reporting counts as busy for 3 minutes; past 200 busy tabs crb counts
     as busy rather than forget one. `/api/update`'s `autoWaiting` says
     what it waits for (`unsent`, `busy`, shown beside the switch), or
-    `tried` when that version was tried already;
+    `tried` when that version was tried already (shown as `· vX failed,
+    not retried`);
   - auto-install never tried that version before. `auto-install.json` in
     the state dir records `{ tried, from }` before the install starts, so a
     failure (shown like a failed Update) or a crash never loops, across

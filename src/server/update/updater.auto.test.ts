@@ -399,6 +399,27 @@ describe("auto-install (CAR-423)", () => {
 		u.stop();
 	});
 
+	it("the re-check right before installing fails: nothing installed, no record written (fix round 2)", async () => {
+		const { u, helpers, offers, idle, c } = updater();
+		const hold = idle.request();
+		await u.start();
+		await u.settled();
+		expect(u.info().available).toBe("0.3.0");
+		offers.fail = true;
+		hold();
+		c.t += QUIET_MS;
+		expect(await u.autoInstallIfIdle()).toBe(false);
+		// Still on offer (the toast's), but not confirmed by that check.
+		expect(u.info()).toMatchObject({
+			available: "0.3.0",
+			checkError: "offline",
+			state: "idle",
+		});
+		expect(helpers).toEqual([]);
+		expect(existsSync(join(dir, "auto-install.json"))).toBe(false);
+		u.stop();
+	});
+
 	it("crb turns busy while the record is written: the record goes back, the version is still tried later (S4)", async () => {
 		writeFileSync(
 			join(dir, "auto-install.json"),

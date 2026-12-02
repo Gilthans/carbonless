@@ -654,6 +654,30 @@ describe("GlobalSettingsPage", () => {
 			expect(auto()).not.toHaveAttribute("aria-disabled");
 		});
 
+		it("a version auto-install tried already (it failed): says so, so the reviewer sees why it never comes; nothing for unsent or busy", async () => {
+			let info: UpdateInfo = {
+				...INFO,
+				...OFFER,
+				autoInstall: true,
+				autoWaiting: "tried",
+			};
+			serve({ get: () => info });
+			const client = show();
+			await section();
+			expect(screen.getByTestId("auto-install-tried")).toHaveTextContent(
+				"· v0.3.0-rc.7 failed, not retried",
+			);
+			expect(screen.queryByTestId("auto-install-waiting")).toBeNull();
+			info = { ...info, autoWaiting: "unsent" };
+			await client.refetchQueries({ queryKey: ["update"] });
+			await waitFor(() =>
+				expect(screen.getByTestId("auto-install-waiting")).toHaveTextContent(
+					"· waits: unsent text",
+				),
+			);
+			expect(screen.queryByTestId("auto-install-tried")).toBeNull();
+		});
+
 		it("a failed save: says why, the switch unchanged", async () => {
 			serve({
 				get: () => INFO,

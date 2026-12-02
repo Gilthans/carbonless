@@ -85,4 +85,26 @@ describe("unsent text (CAR-423)", () => {
 		type(search, "needle");
 		expect(typedFieldsDirty()).toBe(false);
 	});
+
+	it('lookup boxes don\'t count: data-unsent="ignore" (on the field or a container), a combobox, a searchbox (fix round 2, SF2)', () => {
+		both();
+		const marked = document.createElement("input");
+		marked.dataset.unsent = "ignore";
+		const box = document.createElement("div");
+		box.dataset.unsent = "ignore";
+		const inside = document.createElement("input");
+		box.append(inside);
+		const combo = document.createElement("input");
+		combo.setAttribute("role", "combobox");
+		const searchbox = document.createElement("textarea");
+		searchbox.setAttribute("role", "searchbox");
+		const plain = document.createElement("input");
+		document.body.append(marked, box, combo, searchbox, plain);
+		for (const field of [marked, inside, combo, searchbox]) {
+			type(field, "#12");
+			expect(typedFieldsDirty()).toBe(false);
+		}
+		type(plain, "#12");
+		expect(typedFieldsDirty()).toBe(true);
+	});
 });

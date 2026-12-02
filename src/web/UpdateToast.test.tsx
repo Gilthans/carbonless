@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateInfo } from "../shared/update";
 import { ToastStack } from "./Toasts";
+import { resetTypedFields } from "./typedFields";
 import {
 	BACK_LIMIT_MS,
 	BACK_POLL_MS,
@@ -23,10 +24,17 @@ import {
 
 // Whether the page has unsaved work (useUnsavedGuard's condition).
 const page = vi.hoisted(() => ({ unsaved: false, typed: false }));
-vi.mock("./files/useSetStates", () => ({
-	useUnsaved: () => page.unsaved,
-	useTypedUnsent: () => page.typed,
-}));
+vi.mock("./files/useSetStates", async () => {
+	// The page's fields are the real net's (typedFields.ts).
+	const fields = await import("./typedFields");
+	return {
+		useUnsaved: () => page.unsaved,
+		useTypedUnsent: () => {
+			const typed = fields.useTypedFields();
+			return page.typed || typed;
+		},
+	};
+});
 
 // user-event stubs the Clipboard API; what reaches the clipboard is
 // copyText's (copyText.test.ts). Here: what each outcome shows.
@@ -170,6 +178,8 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	resetTypedFields();
+	document.body.innerHTML = "";
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -294,6 +304,34 @@ describe("UpdateToast", () => {
 			);
 			await vi.waitFor(() =>
 				expect(crb.busy.at(-1)).toEqual({ tab: first?.tab, busy: false }),
+			);
+			const n = crb.busy.length;
+			await act(() => vi.advanceTimersByTimeAsync(BUSY_REPORT_MS * 2));
+			expect(crb.busy).toHaveLength(n);
+		});
+
+		it("a typed field whose pane closes with no event after it: the next re-report looks again and says not busy (fix round 2, SF1)", async () => {
+			fakeTimers();
+			const crb = serve({ info: () => AUTO });
+			show();
+			await vi.waitFor(() =>
+				expect(client.getQueryData(["update"])).toBeTruthy(),
+			);
+			const area = document.createElement("textarea");
+			document.body.append(area);
+			act(() => {
+				area.focus();
+				area.value = "a definition";
+				area.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			await vi.waitFor(() =>
+				expect(crb.busy.at(-1)).toMatchObject({ busy: true }),
+			);
+			// Saved: the server's answer closes the pane; no event follows.
+			area.remove();
+			await act(() => vi.advanceTimersByTimeAsync(BUSY_REPORT_MS + 10));
+			await vi.waitFor(() =>
+				expect(crb.busy.at(-1)).toMatchObject({ busy: false }),
 			);
 			const n = crb.busy.length;
 			await act(() => vi.advanceTimersByTimeAsync(BUSY_REPORT_MS * 2));
