@@ -38,6 +38,7 @@ const glossary = (n: number): GlossaryIndex =>
 			{ length: n },
 			(_, i): GlossaryEntry => ({
 				id: `e${i}`,
+				books: [],
 				term: termOf(i),
 				synonyms: [`${termOf(i)}Alias`],
 				definition: "",

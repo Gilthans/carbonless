@@ -80,3 +80,28 @@ export function useGlossaryPane(): GlossaryPane | null {
 subscribeReviewDrawer(() => {
 	if (isReviewDrawerOpen()) closeGlossary();
 });
+
+/**
+ * The list's book filter (CAR-377): null for All, "review" for This
+ * review, or a book's id. For the page's life, like the panes.
+ */
+let bookFilter: string | null = null;
+const filterListeners = new Set<() => void>();
+
+export function setBookFilter(next: string | null): void {
+	if (next === bookFilter) return;
+	bookFilter = next;
+	for (const l of filterListeners) l();
+}
+
+const subscribeFilter = (l: () => void) => {
+	filterListeners.add(l);
+	return () => {
+		filterListeners.delete(l);
+	};
+};
+const getFilter = () => bookFilter;
+
+export function useBookFilter(): string | null {
+	return useSyncExternalStore(subscribeFilter, getFilter, getFilter);
+}

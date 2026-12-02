@@ -17,6 +17,7 @@ const entry = (
 	synonyms: string[] = [],
 	extra: Partial<GlossaryEntry> = {},
 ): GlossaryEntry => ({
+	books: [],
 	id: `e${next++}-${term}`,
 	term,
 	synonyms,
