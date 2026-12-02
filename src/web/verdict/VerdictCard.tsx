@@ -1,17 +1,14 @@
 import {
 	AlertIcon,
 	CheckCircleIcon,
-	CheckIcon,
 	ClockIcon,
-	CommentIcon,
-	FileDiffIcon,
-	type Icon,
 	InfoIcon,
 	SkipIcon,
 } from "@primer/octicons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+	type ComponentType,
 	type KeyboardEvent,
 	useEffect,
 	useId,
@@ -35,6 +32,11 @@ import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
 import { attentionKey, useAttention } from "../attention/attentionApi";
 import { NextLine, useNextLine } from "../attention/NextLine";
 import { FiligreeLabel } from "../brand/Filigree";
+import {
+	SmileSkullIcon,
+	SternSkullIcon,
+	TalkSkullIcon,
+} from "../brand/SkullIcon";
 import {
 	CommentPreview,
 	PreviewToggle,
@@ -86,52 +88,62 @@ function standingOpinion(
 	return state === "APPROVED" || state === "CHANGES_REQUESTED" ? state : null;
 }
 
+/** A verdict's icon: a calavera for each verdict, an octicon for dismissed. */
+// Decorative either way: SkullIcon always is, and so is an unlabelled octicon.
+type VerdictIcon = ComponentType<{ size?: number }>;
+
 const BUTTONS: {
 	event: VerdictEvent;
 	label: string;
 	short: string;
-	icon: Icon;
+	icon: VerdictIcon;
 	className: string;
 }[] = [
 	{
 		event: "APPROVE",
 		label: "Approve",
 		short: "Approve",
-		icon: CheckIcon,
+		icon: SmileSkullIcon,
 		className: "border-ok/60 bg-ok/10 text-ok hover:bg-ok/20",
 	},
 	{
 		event: "COMMENT",
 		label: "Comment",
 		short: "Comment",
-		icon: CommentIcon,
+		icon: TalkSkullIcon,
 		className: "border-line-strong bg-raised text-ink-soft hover:bg-overlay",
 	},
 	{
 		event: "REQUEST_CHANGES",
 		label: "Request changes",
 		short: "Changes",
-		icon: FileDiffIcon,
+		icon: SternSkullIcon,
 		className: "border-bad/60 bg-bad/10 text-bad hover:bg-bad/20",
 	},
 ];
 
 /** "You approved", as a verdict's state reads after the reviewer's name. */
-const YOUR: Record<ReviewVerdict, { text: string; icon: Icon; tone: string }> =
-	{
-		APPROVED: { text: "You approved", icon: CheckIcon, tone: "text-ok" },
-		CHANGES_REQUESTED: {
-			text: "You requested changes",
-			icon: FileDiffIcon,
-			tone: "text-bad",
-		},
-		COMMENTED: { text: "You commented", icon: CommentIcon, tone: "text-muted" },
-		DISMISSED: {
-			text: "Your review was dismissed",
-			icon: SkipIcon,
-			tone: "text-muted",
-		},
-	};
+const YOUR: Record<
+	ReviewVerdict,
+	{ text: string; icon: VerdictIcon; tone: string }
+> = {
+	APPROVED: { text: "You approved", icon: SmileSkullIcon, tone: "text-ok" },
+	CHANGES_REQUESTED: {
+		text: "You requested changes",
+		icon: SternSkullIcon,
+		tone: "text-bad",
+	},
+	COMMENTED: {
+		text: "You commented",
+		icon: TalkSkullIcon,
+		tone: "text-muted",
+	},
+	DISMISSED: {
+		text: "Your review was dismissed",
+		icon: SkipIcon,
+		tone: "text-muted",
+	},
+};
 
 const STATE_OF: Record<VerdictEvent, ReviewVerdict> = {
 	APPROVE: "APPROVED",
@@ -161,7 +173,7 @@ function CurrentVerdict(props: {
 				data-testid="your-verdict"
 				className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 			>
-				<shown.icon size={16} aria-hidden />
+				<shown.icon size={16} />
 				{shown.text} just now
 				<LabeledIcon icon={ClockIcon} label="Sending" className="text-warn" />
 			</p>
@@ -177,7 +189,7 @@ function CurrentVerdict(props: {
 				data-testid="your-verdict"
 				className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 			>
-				<shown.icon size={16} aria-hidden />
+				<shown.icon size={16} />
 				<span className="min-w-0">
 					{shown.text}{" "}
 					{href ? (
@@ -216,7 +228,7 @@ function CurrentVerdict(props: {
 			data-testid="your-verdict"
 			className={`flex flex-wrap items-center gap-x-1.5 text-sm ${shown.tone}`}
 		>
-			<shown.icon size={16} aria-hidden />
+			<shown.icon size={16} />
 			{shown.text}
 			<RelativeTime iso={mine.submittedAt} className="text-muted" />
 			{earlier && <span className="text-muted">· on an earlier push</span>}
@@ -858,7 +870,7 @@ export function VerdictCard(props: {
 									onClick={() => press(b.event)}
 									className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-lg border px-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 ${reapprove ? "col-span-3 min-h-11 flex-row gap-2 sm:col-auto" : ""} ${b.className} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
 								>
-									<b.icon size={16} aria-hidden />
+									<b.icon size={16} />
 									{reapprove ? (
 										<span>
 											Approve again on{" "}
