@@ -296,6 +296,11 @@ describe("the books strip", () => {
 			"Taken by Postgres",
 		);
 		await user.clear(name);
+		await user.type(name, "this review");
+		expect(screen.getByTestId("book-name-problem")).toHaveTextContent(
+			"This review's name",
+		);
+		await user.clear(name);
 		await user.type(name, "Billing v2{Enter}");
 		await waitFor(() =>
 			expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual([

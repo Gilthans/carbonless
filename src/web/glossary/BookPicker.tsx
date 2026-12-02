@@ -127,6 +127,9 @@ export function bookNameProblem(
 	if (n.length === 0) return null;
 	if (n.length > BOOK_LIMITS.name)
 		return `name is ${n.length} characters; the limit is ${BOOK_LIMITS.name}`;
+	// This review's own names (the server refuses them too).
+	if (["this review", "review"].includes(bookKey(n)))
+		return `${n} is This review's name`;
 	const taken = books.find(
 		(b) => b.id !== self && bookKey(b.name) === bookKey(n),
 	);
