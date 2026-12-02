@@ -7,7 +7,14 @@ import { useId } from "react";
  * The stroke and fill run from the label's violet at the outer end to the
  * brand magenta next to the label.
  */
-function Flourish({ mirror = false }: { mirror?: boolean }) {
+export function Flourish({
+	mirror = false,
+	size = "h-3 w-16 sm:h-[18px] sm:w-24",
+}: {
+	mirror?: boolean;
+	/** Tailwind width and height, 16:3 (the label's size by default). */
+	size?: string;
+}) {
 	// useId's characters aren't all safe inside url(#…).
 	const id = `flourish-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 	const paint = `url(#${id})`;
@@ -18,7 +25,7 @@ function Flourish({ mirror = false }: { mirror?: boolean }) {
 			data-testid="flourish"
 			viewBox="0 0 96 18"
 			fill="none"
-			className={`pointer-events-none h-3 w-16 min-w-0 shrink sm:h-[18px] sm:w-24 ${mirror ? "-scale-x-100" : ""}`}
+			className={`pointer-events-none min-w-0 shrink ${size} ${mirror ? "-scale-x-100" : ""}`}
 		>
 			<defs>
 				<linearGradient id={id} x1="1" x2="0">

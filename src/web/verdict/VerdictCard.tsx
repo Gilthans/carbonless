@@ -34,6 +34,7 @@ import type {
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
 import { attentionKey, useAttention } from "../attention/attentionApi";
 import { NextLine, useNextLine } from "../attention/NextLine";
+import { FiligreeLabel } from "../brand/Filigree";
 import {
 	CommentPreview,
 	PreviewToggle,
@@ -667,23 +668,35 @@ export function VerdictCard(props: {
 			}
 			className={`space-y-3 rounded-xl border border-line-strong bg-surface p-4 ${place === "files" ? "mx-auto mt-6 max-w-3xl" : ""}`}
 		>
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-				<h2 id={headingId} className="font-display text-base font-semibold">
-					{place === "tab" ? "Your verdict" : "Final verdict"}
+			{/* Overview's section header, over the card's padding: the title,
+			    then the reviewer's standing verdict under it as a subtitle. */}
+			<div className="-mx-4 -mt-4 rounded-t-xl border-b border-line bg-raised px-4 py-3">
+				<h2
+					id={headingId}
+					className="text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase"
+				>
+					<FiligreeLabel
+						label={place === "tab" ? "Your verdict" : "Final verdict"}
+					/>
 				</h2>
-				<CurrentVerdict facts={props.facts} overview={overview} />
-				{place === "files" && (
-					<Link
-						to="/r/$id/verdict"
-						params={{ id: reviewId }}
-						data-testid="verdict-blockers-link"
-						className="ml-auto flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-					>
-						{props.blockers === null || props.blockers === undefined
-							? "Blockers"
-							: `Blockers: ${props.blockers}`}
-					</Link>
-				)}
+				<div
+					data-testid="verdict-subtitle"
+					className="mt-1 flex flex-wrap items-center justify-center gap-x-3 empty:hidden"
+				>
+					<CurrentVerdict facts={props.facts} overview={overview} />
+					{place === "files" && (
+						<Link
+							to="/r/$id/verdict"
+							params={{ id: reviewId }}
+							data-testid="verdict-blockers-link"
+							className="flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							{props.blockers === null || props.blockers === undefined
+								? "Blockers"
+								: `Blockers: ${props.blockers}`}
+						</Link>
+					)}
+				</div>
 			</div>
 			{stale && !writes.verdict ? (
 				<SincePending />

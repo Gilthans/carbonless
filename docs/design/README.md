@@ -830,8 +830,10 @@ earlier events" (the Load more button's style) sits above the rail.
 
 ## Flair
 
-- **Filigree (CAR-390).** Overview's section labels (What it does, Who's on
-  it, Is it ready, Timeline, and their loading frames) sit between two
-  mirrored flourishes (`FiligreeLabel`, `src/web/brand/Filigree.tsx`):
-  swirls, petals and dots from `label` to `magenta`. Hidden from assistive
-  tech; they shrink on a phone so the label never wraps.
+- **Filigree (CAR-390).** Section labels sit between two mirrored
+  flourishes (`src/web/brand/Filigree.tsx`): swirls, petals and dots from
+  `label` to `magenta`. `FiligreeLabel` centres them on Overview's sections
+  (and their loading frames), Final Verdict's Blockers and Reviews, and the
+  verdict card, whose header is Overview's (the standing verdict a subtitle
+  under the title); Home's section labels take a smaller `Flourish` pair.
+  Hidden from assistive tech; they shrink on a phone so a label never wraps.

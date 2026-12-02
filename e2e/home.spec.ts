@@ -2646,3 +2646,49 @@ test("a view repo's chip shows only its PRs, kept on reload, back and forth; aga
 	await expect(apiRow).toHaveCount(0);
 	if (isMobile) await expectNoPageOverflow(page);
 });
+
+test("each section's label sits between two hidden flourishes, with no sideways scroll", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await setup(workdir, pr);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	for (const name of [
+		"Your turn",
+		"Mine",
+		"Reviewing",
+		"Up for grabs",
+		"Other open",
+		"Recently closed",
+	]) {
+		const heading = section(page, name).getByRole("heading", { level: 2 });
+		const flourishes = heading.getByTestId("flourish");
+		await expect(flourishes).toHaveCount(2);
+		for (const f of await flourishes.all()) {
+			await expect(f).toBeVisible();
+			await expect(f).toHaveAttribute("aria-hidden", "true");
+		}
+		// The name is the label and its count, nothing from the flourishes.
+		await expect(heading).toHaveAccessibleName(new RegExp(`^${name} \\d+$`));
+		// Left of the label, and after the count.
+		const label = heading.getByText(name, { exact: true });
+		const [l, t, r] = await Promise.all(
+			[flourishes.first(), label, flourishes.last()].map((x) =>
+				x.boundingBox(),
+			),
+		);
+		if (!l || !t || !r) throw new Error("not laid out");
+		expect(l.x + l.width).toBeLessThanOrEqual(t.x);
+		expect(t.x + t.width).toBeLessThanOrEqual(r.x);
+	}
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		),
+	).toBe(true);
+});

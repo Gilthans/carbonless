@@ -19,6 +19,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { FiligreeLabel } from "../brand/Filigree";
 import {
 	BotIcon,
 	LabeledIcon,
@@ -269,7 +270,7 @@ function Blockers(props: {
 						id={headingId}
 						className="border-b border-line bg-raised px-4 py-3 text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase"
 					>
-						{n > 0 ? `Blockers · ${n}` : "Blockers"}
+						<FiligreeLabel label={n > 0 ? `Blockers · ${n}` : "Blockers"} />
 					</h2>
 					{props.threads.error && (
 						<div className="px-4 pt-2">
@@ -324,12 +325,12 @@ export function Reviews({ facts }: { facts: VerdictFacts }) {
 			data-testid="verdict-reviews"
 			className="overflow-hidden rounded-xl border border-line bg-surface"
 		>
-			<div className="flex flex-wrap items-center gap-x-3 border-b border-line bg-raised px-4 py-1.5">
+			<div className="flex flex-wrap items-center justify-center gap-x-3 border-b border-line bg-raised px-4 py-1.5">
 				<h2
 					id={headingId}
 					className="py-1.5 text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase"
 				>
-					Reviews
+					<FiligreeLabel label="Reviews" />
 				</h2>
 				{approved > 0 && (
 					<LabeledIcon
