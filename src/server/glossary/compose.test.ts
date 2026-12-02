@@ -23,6 +23,7 @@ import {
 	GlossaryLimitError,
 	GlossaryStore,
 	type StoredEntry,
+	UnknownGlossaryEntryError,
 } from "./store.js";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
@@ -422,7 +423,9 @@ describe("ReviewGlossary", () => {
 					},
 					human,
 				),
-			).rejects.toThrow(/2001 entries; the limit is 2000/);
+				// An Undo adds no book to the review (so no cap applies): X never
+				// held Own, so there is nothing there to restore.
+			).rejects.toThrow(UnknownGlossaryEntryError);
 			// Nothing was written: X unused, Own still deleted, in no book.
 			expect(await a.usedBooks()).toEqual(made.slice(0, 3));
 			const read = await a.read();
@@ -562,6 +565,31 @@ describe("ReviewGlossary", () => {
 				BooksUnavailableError,
 			);
 			broken.mockRestore();
+		});
+
+		it("an Undo of a delete restores to the same books and adds none to the review (fix round 3)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const infra = await books.create("Infra", human, "dan");
+			const topic = await def(a, "Topic", { books: [kafka.id, infra.id] });
+			await a.removeBook(infra.id, human);
+			expect(await a.usedBooks()).toEqual([kafka.id]);
+			await a.delete(topic.id, human);
+			const back = await a.define(
+				{
+					id: topic.id,
+					term: topic.term,
+					synonyms: topic.synonyms,
+					definition: topic.definition,
+					restore: true,
+					books: [kafka.id, infra.id],
+				},
+				human,
+			);
+			expect(ids(back.books)).toEqual([kafka.id, infra.id]);
+			expect(await a.usedBooks()).toEqual([kafka.id]);
+			const read = await books.read();
+			for (const id of [kafka.id, infra.id])
+				expect(read.live.get(id)?.folded.live.has(topic.id)).toBe(true);
 		});
 
 		it("usedBooks is a copy (R5)", async () => {

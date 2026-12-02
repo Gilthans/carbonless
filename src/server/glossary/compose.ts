@@ -418,7 +418,8 @@ export class ReviewGlossary {
 	 * there (else to This review); an existing one ends up in exactly
 	 * those (else keeps its own); a book named here that the review doesn't
 	 * use is added to it (within its 2,000). With `restore`, the entry
-	 * comes back in `books` (This review without). An unknown book is
+	 * comes back in `books` (This review without), and no book is added
+	 * to the review. An unknown book is
 	 * UnknownBookError.
 	 */
 	async define(
@@ -444,8 +445,12 @@ export class ReviewGlossary {
 		if (input.restore) {
 			const ts = targets ?? [REVIEW_BOOK];
 			if (input.id === undefined) throw new UnknownGlossaryEntryError("");
-			this.#check(state, { ...cleanEntry(rest), id: input.id }, ts, use, true);
-			await this.#addUses(state, use, by);
+			// An Undo brings it back to the same books, and adds none to this
+			// review: it counts against the 2,000 only where it shows here.
+			const shows = ts.some(
+				(t) => t === REVIEW_BOOK || state.review.books.includes(t),
+			);
+			this.#check(state, { ...cleanEntry(rest), id: input.id }, ts, [], shows);
 			let back: StoredEntry | undefined;
 			for (const t of ts) back = await (await this.#store(t)).define(rest, by);
 			this.#wrote(ts);
