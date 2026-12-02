@@ -111,6 +111,11 @@ export interface Traced {
 	shape: Shape;
 	interdiff: Interdiff;
 	traced: TracedCluster[];
+	/**
+	 * The earlier patch sets traced, by number: those holding a human
+	 * state (carryingEarlier), the only ones the carry reads (CAR-418).
+	 */
+	earlier: number[];
 	lineKeys: {
 		/** By the virtual rebase's path, old line → since cluster key. */
 		old: Record<string, Record<number, string>>;
@@ -181,10 +186,34 @@ export interface Traced {
 export const rereviewKey = (
 	fromRevision: string,
 	toRevision: string,
-	/** The earlier patch sets' snapshot ids, latest first (their numbers are the review's own). */
+	/**
+	 * The earlier patch sets the trace walks (carryingEarlier), latest
+	 * first, each as `<number>@<snapshot id>`.
+	 */
 	earlierRevisions: readonly string[] = [],
 ) =>
 	`${fromRevision}:${toRevision}:${earlierRevisions.join("+")}:${REREVIEW_CACHE_VERSION}`;
+
+/**
+ * Whether a patch set's states hold a human one (a carried state is not):
+ * the only kind the carry's walk back reads (carryTraced), an untick too
+ * (it stops an older mark).
+ */
+function hasHumanState(states: ReadonlyMap<string, StateEntry>): boolean {
+	for (const s of states.values()) if (s.carried === undefined) return true;
+	return false;
+}
+
+/**
+ * The earlier patch sets the carry can take a state from: those holding a
+ * human one. The others' landings would change no answer, so the trace
+ * runs no git for them (CAR-418).
+ */
+export const carryingEarlier = <
+	T extends { states: ReadonlyMap<string, StateEntry> },
+>(
+	earlier: readonly T[],
+): T[] => earlier.filter((p) => hasHumanState(p.states));
 
 /** A mapper under which no line survives (the file is not on that side). */
 export const NONE: LineMapper = {
@@ -244,6 +273,26 @@ export async function diffMap(
 	return map;
 }
 
+/** `diffMap` once per (old, fresh, paths) within one trace: identical diffs run once (CAR-418). */
+type DiffMaps = (
+	old: string,
+	fresh: string,
+	paths: Set<string>,
+) => Promise<Map<string, DiffEntry>>;
+
+function diffMaps(repo: string): DiffMaps {
+	const runs = new Map<string, Promise<Map<string, DiffEntry>>>();
+	return (old, fresh, paths) => {
+		const key = [old, fresh, ...[...paths].sort()].join("\0");
+		let run = runs.get(key);
+		if (!run) {
+			run = diffMap(repo, old, fresh, paths);
+			runs.set(key, run);
+		}
+		return run;
+	};
+}
+
 /** The paths a snapshot's files have on either side. */
 function pathsOf(snapshot: Snapshot, into: Set<string>): void {
 	for (const f of snapshot.files) {
@@ -261,7 +310,7 @@ export const linesMapper = (clusters: readonly Cluster[]) =>
  * `ac` from the source base's file to the target base's.
  */
 async function mappersInto(
-	repo: string,
+	diff: DiffMaps,
 	source: { mergeBase: string; head: string; snapshot: Snapshot },
 	target: Snapshot,
 ): Promise<Map<string, FileMappers>> {
@@ -269,8 +318,8 @@ async function mappersInto(
 	pathsOf(target, paths);
 	pathsOf(source.snapshot, paths);
 	const [bd, ac] = await Promise.all([
-		diffMap(repo, source.head, target.head, paths),
-		diffMap(repo, source.mergeBase, target.base, paths),
+		diff(source.head, target.head, paths),
+		diff(source.mergeBase, target.base, paths),
 	]);
 	const result = new Map<string, FileMappers>();
 	for (const file of target.files) {
@@ -310,12 +359,15 @@ const sourceOf = (ps: {
  * where every cluster of the since patch set (and of the earlier ones)
  * lands in the target. Runs git (shape, interdiff, one diff per source
  * patch set for the heads and one for the bases, each limited to the
- * files involved); the rest is the pure tracer and carry.
+ * files involved, an identical one once); the rest is the pure tracer and
+ * carry. Of the earlier patch sets it traces only those holding a human
+ * state (carryingEarlier): the rest give the carry nothing, so their
+ * states matter only as that yes or no (CAR-418).
  */
 export async function traceRereview(
 	repo: string,
 	ps: Omit<SincePatchset, "states">,
-	earlier: Omit<EarlierPatchset, "states">[],
+	allEarlier: readonly EarlierPatchset[],
 	target: TargetSnapshot,
 	signal?: AbortSignal,
 ): Promise<Traced> {
@@ -338,14 +390,17 @@ export async function traceRereview(
 		baseLine: {},
 	};
 	// No carry across an unavailable interdiff: nothing is traced.
+	const earlier = carryingEarlier(allEarlier);
+	const tracedEarlier = earlier.map((p) => p.number);
 	if (interdiff.status !== "available") {
-		return { shape, interdiff, traced: [], lineKeys };
+		return { shape, interdiff, traced: [], earlier: tracedEarlier, lineKeys };
 	}
+	const diff = diffMaps(repo);
 	const conflicted = new Set(
 		interdiff.files.filter((f) => f.conflict).map((f) => f.path),
 	);
 	const [latest, ...older] = await Promise.all(
-		[ps, ...earlier].map((s) => mappersInto(repo, s, target)),
+		[ps, ...earlier].map((s) => mappersInto(diff, s, target)),
 	);
 	const targetFiles: TargetFile[] = [];
 	const conflictedSources = new Set<string>();
@@ -396,8 +451,8 @@ export async function traceRereview(
 	const [prime, rebaseDiff] = sinceBase
 		? [new Map<string, DiffEntry>(), null]
 		: await Promise.all([
-				diffMap(repo, ps.head, interdiff.virtualHead, primePaths),
-				diffMap(repo, target.base, interdiff.virtualHead, primePaths),
+				diff(ps.head, interdiff.virtualHead, primePaths),
+				diff(target.base, interdiff.virtualHead, primePaths),
 			]);
 	const primeByOld = new Map<string, { path: string; mapper: LineMapper }>();
 	for (const [path, entry] of prime) {
@@ -626,7 +681,7 @@ export async function traceRereview(
 			t.absorbed = true;
 		}
 	}
-	return { shape, interdiff, traced, lineKeys };
+	return { shape, interdiff, traced, earlier: tracedEarlier, lineKeys };
 }
 
 /**
