@@ -74,11 +74,8 @@ import { MarkedText } from "./find/MarkedText";
 import { displayPath } from "./find/pathMarks";
 import { KindChip } from "./KindChip";
 import type { Landing } from "./landing";
-import {
-	Meter,
-	WhitespaceLeftOut,
-	whitespaceLeftOutLabel,
-} from "./ProgressBar";
+import { PicadoMeter } from "./PicadoMeter";
+import { WhitespaceLeftOut, whitespaceLeftOutLabel } from "./ProgressBar";
 import {
 	rendererChoices,
 	rendererFileIn,
@@ -559,10 +556,10 @@ function FileProgress(props: {
 					{formatFileProgress(p, unit, { withUnit: true })}
 				</span>
 			</span>
-			<Meter
+			<PicadoMeter
 				counts={counts}
 				incomplete={p.clustersLeft > 0}
-				className="h-1.5"
+				size="file"
 			/>
 		</div>
 	);

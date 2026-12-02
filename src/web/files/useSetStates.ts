@@ -18,6 +18,7 @@ import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
 import { useThreadWrites } from "../threads/threadWrites";
 import { useVerdictDraft, verdictDraftFor } from "../verdict/verdictDraft";
+import { noteOwnMark } from "./ownMark";
 import { overlayReview, StateSync, type SyncState } from "./stateSync";
 
 export const STALE_MESSAGE = "The review moved to a new snapshot; reloaded.";
@@ -135,8 +136,11 @@ export const useSyncStale = () => useSyncPart(staleOf);
 export function useSetStates() {
 	const sync = stateSyncFor(useQueryClient());
 	return {
-		save: (revision: string, path: string, changes: StateChange[]) =>
-			sync.apply(revision, path, changes),
+		save: (revision: string, path: string, changes: StateChange[]) => {
+			// The reviewer's own action: meters may play their fill.
+			noteOwnMark();
+			return sync.apply(revision, path, changes);
+		},
 		retry: () => sync.retry(),
 	};
 }

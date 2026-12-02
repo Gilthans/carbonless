@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
-import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { meterWidths } from "./meterWidths";
+import { noteOwnMark } from "./ownMark";
 import {
 	type FlagKind,
 	flagCount,
 	flagScale,
 	PicadoMeter,
 	picadoFlags,
+	STAGGER_CAP,
+	STAGGER_STEP,
+	staggerDelays,
+	staggerPlan,
 } from "./PicadoMeter";
 
 const tally = (flags: FlagKind[]) => ({
@@ -161,5 +166,115 @@ describe("PicadoMeter", () => {
 			todo: 15,
 			crossed: 2,
 		});
+	});
+});
+
+describe("the fill's stagger", () => {
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	it("spaces flags a step apart, the first at once, capped for a big jump", () => {
+		expect(staggerDelays(0)).toEqual([]);
+		expect(staggerDelays(1)).toEqual([0]);
+		expect(staggerDelays(4)).toEqual([0, 50, 100, 150]);
+		expect(STAGGER_STEP).toBe(50);
+		const big = staggerDelays(40);
+		expect(big.at(-1)).toBeLessThanOrEqual(STAGGER_CAP);
+		expect(big[1]).toBeLessThan(STAGGER_STEP);
+	});
+
+	it("holds back only flags that become filled; the rest change at once", () => {
+		const t = "todo" as const;
+		const r = "reviewed" as const;
+		const c = "crossed-off" as const;
+		expect(staggerPlan([t, t, t, c], [r, r, t, c])).toEqual({
+			now: [t, t, t, c],
+			rising: [0, 1],
+		});
+		// Going back (unmarking) is instant.
+		expect(staggerPlan([r, r, t, t], [r, t, t, t])).toEqual({
+			now: [r, t, t, t],
+			rising: [],
+		});
+		// A different flag count (a resize): no stagger.
+		expect(staggerPlan([t, t, t], [r, t, t, t])).toEqual({
+			now: [r, t, t, t],
+			rising: [],
+		});
+	});
+
+	const kinds = (container: HTMLElement) =>
+		[...container.querySelectorAll("[data-flag]")].map((f) =>
+			f.getAttribute("data-flag"),
+		);
+	const reviewed = (container: HTMLElement) =>
+		kinds(container).filter((k) => k === "reviewed").length;
+
+	it("fills one by one after the reviewer's own mark", () => {
+		vi.useFakeTimers();
+		const { container, rerender } = render(
+			<PicadoMeter counts={{ total: 24, reviewed: 0, crossedOff: 0 }} />,
+		);
+		expect(reviewed(container)).toBe(0);
+		noteOwnMark();
+		rerender(
+			<PicadoMeter counts={{ total: 24, reviewed: 12, crossedOff: 0 }} />,
+		);
+		// 12 of the 24 flags fill: the first at once.
+		expect(reviewed(container)).toBe(1);
+		expect(container.querySelectorAll(".picado-pop")).toHaveLength(1);
+		act(() => vi.advanceTimersByTime(STAGGER_STEP * 3));
+		const midway = reviewed(container);
+		expect(midway).toBeGreaterThan(1);
+		expect(midway).toBeLessThan(12);
+		act(() => vi.advanceTimersByTime(STAGGER_CAP));
+		expect(reviewed(container)).toBe(12);
+	});
+
+	it("shows the state at once on load, without a mark, and with reduced motion", () => {
+		vi.useFakeTimers();
+		// Load: already 12 of 24.
+		const { container, rerender } = render(
+			<PicadoMeter counts={{ total: 24, reviewed: 12, crossedOff: 0 }} />,
+		);
+		expect(reviewed(container)).toBe(12);
+		// A change nobody here marked (a poll, another person's marks).
+		act(() => vi.advanceTimersByTime(5000));
+		rerender(
+			<PicadoMeter counts={{ total: 24, reviewed: 18, crossedOff: 0 }} />,
+		);
+		expect(reviewed(container)).toBe(18);
+		// Reduced motion: the reviewer's own mark, no stagger.
+		vi.stubGlobal("matchMedia", (q: string) => ({
+			matches: q.includes("reduce"),
+		}));
+		noteOwnMark();
+		rerender(
+			<PicadoMeter counts={{ total: 24, reviewed: 22, crossedOff: 0 }} />,
+		);
+		expect(reviewed(container)).toBe(22);
+		expect(container.querySelectorAll(".picado-pop")).toHaveLength(0);
+	});
+});
+
+describe("a file's meter", () => {
+	it("draws a few larger slices", () => {
+		expect(flagCount(192, undefined)).toBe(12);
+		const { container } = render(
+			<PicadoMeter
+				size="file"
+				counts={{ total: 20, reviewed: 5, crossedOff: 0 }}
+			/>,
+		);
+		expect(container.querySelector('[data-part="picado"]')).toHaveAttribute(
+			"data-size",
+			"file",
+		);
+		const flags = container.querySelectorAll("[data-flag]");
+		expect(flags.length).toBeLessThanOrEqual(8);
+		cleanup();
 	});
 });
