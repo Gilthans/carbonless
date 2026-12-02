@@ -1029,9 +1029,12 @@ $XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the
   | `book-deleted` | human or ai | none; the book is gone from every review until a `book-restored` |
   | `book-restored` | human or ai | none: the Undo of a delete |
 
-  A ref with no `book-named` isn't a book. Names are cleaned like terms
-  (one line, control and bidi characters stripped) and compared
-  case-, width- and space-insensitively (`bookKey`). At most 100 live
+  A ref with no `book-named` isn't a book, nor is one under
+  `refs/crb/books/` whose name isn't a lowercase ULID. Names are cleaned
+  like terms (one line, control and bidi characters stripped) on write and
+  again on read (a name left empty names nothing), and compared
+  case-, width- and space-insensitively (`bookKey`); "This review" and
+  "review" are refused (the MCP's names for This review). At most 100 live
   books with unique names: refused on write (`glossary-limit`); on read a
   later book (by id) whose name is taken, or a 101st, is dropped.
 - **A review's books:** the review's glossary ref gains
@@ -1044,15 +1047,34 @@ $XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the
     synonym, delete) is written to every ref holding the entry live, books
     the review doesn't use and deleted books included; the entry → books
     index is rebuilt from the book refs on each read (cached by tip),
-    never trusted over them. Filing writes the define to the book first,
-    then the delete out of This review; × on its last book writes the
-    define back to This review first, then the delete out of the book. A
-    failure in between shows the entry twice (the same id, merged), never
-    zero times. A copy keeps the entry's author (an agent's stays `ai`,
-    with its agent). A review's own ref is written only for its own
-    entries and its book list.
-  - **Reading:** a review reads its own ref, then one `for-each-ref` and
-    one `git log` (for books whose tip moved) on the books repo. Per ref
+    never trusted over them. Every write goes in this order:
+    1. check every target ref first (its 500 entries, no other entry's
+       name in it) and the 2,000 cap for the books it will add, so a
+       refusal writes nothing and only a transient failure can leave refs
+       apart;
+    2. add to the review the books the caller named (`books` of a define,
+       the book filed into), and never the entry's other books;
+    3. write the entry's new place;
+    4. delete it from its old place.
+    So filing writes the book first, then the delete out of This review;
+    × on its last book writes This review first, then the delete out of
+    the book. A failure in between shows the entry twice (the same id,
+    merged), never zero times. File and unfile leave a deleted book's
+    copy, so the book's Undo brings the entry back with it. A copy keeps
+    the entry's author (an agent's stays `ai`, with its agent). A review's
+    own ref is written only for its own entries and its book list. A book
+    whose read failed is not in the index: an edit then misses it, and
+    once it reads again a review using only it shows the older text until
+    the next edit.
+  - **Reading:** a review that uses no book reads only its own ref and
+    never touches the books repo. One that uses books reads its own ref,
+    then one `for-each-ref` over every book's ref and one `git log` (for
+    books whose tip moved) on the books repo. That is a departure from the
+    spec's "reads only the books it uses": an entry's chips name every
+    live book that holds it, which needs the index. The cost stays in the
+    user's books repo, never a clone's everyday git. A books repo that
+    can't be read leaves the review's own entries and shows each used
+    book as failed; writes that need the books refuse. Per ref
     the fold is the glossary's; across refs an entry's content is the one
     whose latest kept event is newest by (ts, id), so a partial fan-out
     heals wherever both refs are read. An entry is in a book while that
@@ -1063,14 +1085,21 @@ $XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the
     books: the one from the first source (This review, then books in the
     order added) shows, and the other is listed as hidden behind it.
   - **Cap:** a review shows at most 2,000 entries (shown and hidden).
-    Adding a book past it is refused, and so is a new entry; growth from
-    elsewhere leaves out the lowest-precedence entries, counted on their
-    book (`dropped`).
+    Adding a book past it is refused, whether by Add book, a define into
+    the book, a filing or an Undo, and so is a new entry. Growth from
+    elsewhere, or two adds at once (the check isn't compare-and-swap),
+    leaves out the lowest-precedence entries, counted on their book
+    (`dropped`).
 - **Revision:** `glossaryRev` and GET glossary's `revision` are this
   review's ref tip with no book in use, else a SHA-256 of it and each used
   book's tip (tips read before contents, so a write in between moves the
   next poll). An edit from another review reaches an open page on its
-  next poll.
+  next poll. A change to a book the review doesn't use (renamed, deleted,
+  or an entry filed into it elsewhere) doesn't move it, so a chip naming
+  that book can be stale until the next change that does.
+- **Upkeep:** no clone's maintenance reaches the books repo. Every 50
+  writes the server counts its loose objects and, past 1,000, packs them
+  (`git repack -d`, `git prune-packed`).
 - **Size**, measured 2026-12-02 (a scratch script driving `ReviewGlossary`
   and `BookStore` on bare repos; this machine, loaded): one book with 30
   entries, a 300-character definition and two synonyms each (10 by the

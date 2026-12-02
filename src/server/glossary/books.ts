@@ -67,7 +67,12 @@ export const bookKey = (name: string): string =>
 	name.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Why `name` (already cleaned) can't be a book's name, or null. */
+/** Names the pseudo-book This review answers to (MCP resolves them to it). */
+const RESERVED = new Set(["review", "this review"]);
+
 function bookNameProblem(name: string): string | null {
+	if (RESERVED.has(bookKey(name)))
+		return `"${name}" is This review's name; pick another`;
 	if (name.length === 0)
 		return `book name is empty; it must be 1–${BOOK_LIMITS.name} characters`;
 	if (name.length > BOOK_LIMITS.name)
@@ -96,8 +101,12 @@ function foldBook(
 		.sort(order)) {
 		lastTs = Math.max(lastTs, e.ts);
 		if (!isBookEvent(e)) continue;
-		if (e.type === "book-named") name = e.name;
-		else if (name !== null) deleted = e.type === "book-deleted";
+		if (e.type === "book-named") {
+			// Cleaned on read too: a ref another writer made (CAR-381's shared
+			// books) reaches the page and the MCP only as one clean line.
+			const clean = cleanName(e.name);
+			if (clean !== "") name = clean;
+		} else if (name !== null) deleted = e.type === "book-deleted";
 	}
 	return name === null ? null : { name, deleted, lastTs };
 }
@@ -123,8 +132,42 @@ export class BookStore {
 	/** Each book's name as last read: a book whose read fails still shows by name. */
 	readonly #names = new Map<string, string>();
 
-	constructor(dir: string) {
+	readonly #maintainEvery: number;
+	readonly #looseLimit: number;
+	#writesSinceCheck = 0;
+
+	/**
+	 * `maintainEvery` writes, the repo's loose objects are counted; past
+	 * `looseLimit` they are packed (`maintain`).
+	 */
+	constructor(
+		dir: string,
+		options: { maintainEvery?: number; looseLimit?: number } = {},
+	) {
 		this.#dir = dir;
+		this.#maintainEvery = options.maintainEvery ?? 50;
+		this.#looseLimit = options.looseLimit ?? 1000;
+	}
+
+	/**
+	 * A write to the repo landed (a book's or an entry's): every
+	 * `maintainEvery` of them, pack the loose objects once they pass
+	 * `looseLimit` (each write leaves a few: a commit, its message). No
+	 * clone's maintenance reaches this repo. Failures are ignored: the
+	 * write itself has landed, and the next check tries again.
+	 */
+	async written(): Promise<void> {
+		if (++this.#writesSinceCheck < this.#maintainEvery) return;
+		this.#writesSinceCheck = 0;
+		const refs = this.#refs;
+		if (!refs) return;
+		const out = await runGit(this.#dir, ["count-objects", "-v"], {
+			allowFailure: true,
+		});
+		const count = Number(/^count: (\d+)$/m.exec(out)?.[1] ?? 0);
+		if (count < this.#looseLimit) return;
+		await runGit(this.#dir, ["repack", "-d", "-q"], { allowFailure: true });
+		await runGit(this.#dir, ["prune-packed", "-q"], { allowFailure: true });
 	}
 
 	get dir(): string {
@@ -395,6 +438,7 @@ export class BookStore {
 					: newEvent(b.type, slug, { ...agent }, by.kind, stampAfter(events));
 			return { summary: `crb: ${b.type}`, events: [event] };
 		});
+		await this.written();
 	}
 
 	/** Book-level writes one at a time in this process: names and the count hold. */

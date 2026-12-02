@@ -433,6 +433,18 @@ describe("glossary routes", () => {
 			}
 		});
 
+		it("a book id that isn't a lowercase ULID is no-book on every route (S4)", async () => {
+			for (const res of [
+				await call("DELETE", "/glossary/books/..%2Fmeta"),
+				await call("DELETE", "/glossary/books/KAFKA"),
+				await call("POST", "/glossary/books", { book: "../meta" }),
+				await global("DELETE", "/..%2F..%2Fx"),
+			]) {
+				expect(res.statusCode, res.body).toBe(400);
+				expect(res.json()).toMatchObject({ code: "no-book" });
+			}
+		});
+
 		it("an edit from another review reaches this one's revision", async () => {
 			const kafka = await newBook(fresh("Kafka"), id);
 			const entry: GlossaryEntry = (await define({ books: [kafka.id] })).json();

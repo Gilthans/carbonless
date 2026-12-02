@@ -363,6 +363,167 @@ describe("ReviewGlossary", () => {
 		await def(b, "Topic", { id: topic.id, definition: "From B." });
 		expect(await a.revision()).not.toBe(rev);
 	});
+
+	describe("fix round 1", () => {
+		it("a plain edit, file and unfile add no book to the review but the one named (B1)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const infra = await books.create("Infra", human, "dan");
+			const ops = await books.create("Ops", human, "dan");
+			const topic = await def(a, "Topic", { books: [kafka.id, infra.id] });
+			await b.addBook(kafka.id, human);
+			// A plain edit from B (which uses Kafka only) reaches Infra, but B
+			// doesn't start using Infra.
+			await def(b, "Topic", { id: topic.id, definition: "From B." });
+			expect(await b.usedBooks()).toEqual([kafka.id]);
+			await b.addSynonym(topic.id, "subject", "s1");
+			expect(await b.usedBooks()).toEqual([kafka.id]);
+			// file adds only the book filed into; unfile adds nothing.
+			await b.file(topic.id, ops.id, human);
+			expect(await b.usedBooks()).toEqual([kafka.id, ops.id]);
+			await b.removeBook(ops.id, human);
+			await b.unfile(topic.id, ops.id, human);
+			expect(await b.usedBooks()).toEqual([kafka.id]);
+		});
+
+		it("adding a book through define, file or restore keeps the 2,000 cap (B2)", async () => {
+			const own = await def(a, "Own");
+			await def(a, "Own two");
+			const made: string[] = [];
+			// X (the last) has room for one more term of its own.
+			for (const [n, count] of [500, 500, 500, 499].entries()) {
+				const book = await books.create(`B${n}`, human, "dan");
+				made.push(book.id);
+				await fill(book.id, n, count);
+			}
+			for (const id of made.slice(0, 3)) await a.addBook(id, human);
+			const x = made[3] as string;
+			// 1,502 shown: X's 499 would make 2,001 (2,002 with a new entry).
+			await expect(def(a, "New", { books: [x] })).rejects.toThrow(
+				/2002 entries; the limit is 2000/,
+			);
+			await expect(a.file(own.id, x, human)).rejects.toThrow(
+				/2001 entries; the limit is 2000/,
+			);
+			await a.delete(own.id, human);
+			await expect(
+				a.define(
+					{
+						id: own.id,
+						term: own.term,
+						synonyms: own.synonyms,
+						definition: own.definition,
+						restore: true,
+						books: [x],
+					},
+					human,
+				),
+			).rejects.toThrow(/2001 entries; the limit is 2000/);
+			// Nothing was written: X unused, Own still deleted, in no book.
+			expect(await a.usedBooks()).toEqual(made.slice(0, 3));
+			const read = await a.read();
+			expect(read.entries.some((e) => e.id === own.id)).toBe(false);
+			const inX = (await books.read()).live.get(x);
+			expect(inX?.folded.known.has(own.id)).toBe(false);
+		});
+
+		it("a filing whose book add fails leaves the entry in This review (B3)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const mine = await def(a, "Topic");
+			const spy = vi
+				.spyOn(a.review, "addBook")
+				.mockRejectedValueOnce(new Error("git broke"));
+			await expect(a.file(mine.id, kafka.id, human)).rejects.toThrow(
+				"git broke",
+			);
+			spy.mockRestore();
+			expect((await a.read()).entries.map((e) => e.id)).toEqual([mine.id]);
+			expect(
+				(await a.review.readWithRevision()).entries.map((e) => e.id),
+			).toEqual([mine.id]);
+		});
+
+		it("an edit any holding book would refuse is refused before any write (S1)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const ops = await books.create("Ops", human, "dan");
+			const lag = await def(a, "Lag", { books: [kafka.id, ops.id] });
+			await def(a, "Delay", { books: [ops.id] });
+			const before = await books.tips([kafka.id, ops.id]);
+			await expect(a.addSynonym(lag.id, "Delay", "x1")).rejects.toThrow(
+				/already a term or synonym of "Delay"/,
+			);
+			await expect(
+				def(a, "Lag", { id: lag.id, synonyms: ["delay"] }),
+			).rejects.toThrow(GlossaryLimitError);
+			await expect(
+				def(a, "Delay", { id: lag.id, books: [kafka.id, ops.id] }),
+			).rejects.toThrow(GlossaryLimitError);
+			expect(await books.tips([kafka.id, ops.id])).toEqual(before);
+		});
+
+		it("file and unfile leave a deleted book's copy, so its Undo keeps the entry (S2)", async () => {
+			const kafka = await books.create("Kafka", human, "dan");
+			const infra = await books.create("Infra", human, "dan");
+			const ops = await books.create("Ops", human, "dan");
+			const topic = await def(a, "Topic", { books: [kafka.id, infra.id] });
+			await books.delete(infra.id, human, "dan");
+			await a.file(topic.id, ops.id, human);
+			await a.unfile(topic.id, kafka.id, human);
+			await books.restore(infra.id, human, "dan");
+			const read = await books.read();
+			expect(read.live.get(infra.id)?.folded.live.has(topic.id)).toBe(true);
+			expect(read.live.get(kafka.id)?.folded.live.has(topic.id)).toBe(false);
+		});
+
+		it("a review with no books never reads the books repo; a broken one fails only its books (S3)", async () => {
+			await def(a, "Own");
+			const read = vi.spyOn(books, "read");
+			const tips = vi.spyOn(books, "tips");
+			expect((await a.read()).entries.map((e) => e.term)).toEqual(["Own"]);
+			await a.revision();
+			expect(read).not.toHaveBeenCalled();
+			expect(tips).not.toHaveBeenCalled();
+			read.mockRestore();
+			tips.mockRestore();
+			const kafka = await books.create("Kafka", human, "dan");
+			await def(b, "Topic", { books: [kafka.id] });
+			await a.addBook(kafka.id, human);
+			const broken = vi
+				.spyOn(books, "read")
+				.mockRejectedValue(new Error("books.git unreadable"));
+			const out = await a.read();
+			expect(out.entries.map((e) => e.term)).toEqual(["Own"]);
+			expect(out.books).toEqual([
+				{ id: kafka.id, name: "Kafka", count: 0, state: "error" },
+			]);
+			// A write that needs the books is refused; This review's own new entry isn't.
+			await expect(def(a, "Lag", { books: [kafka.id] })).rejects.toThrow(
+				"books.git unreadable",
+			);
+			expect((await def(a, "Mine")).books).toEqual([THIS_REVIEW]);
+			broken.mockRestore();
+		});
+
+		it("book ids that aren't lowercase ULIDs never reach a ref name (S4)", async () => {
+			for (const bad of ["../x", "-x", "KAFKA", "01K9E6M2Q8X4V7C3N5B0H1J2T6"]) {
+				await expect(books.glossary(bad, "dan")).rejects.toThrow(
+					UnknownBookError,
+				);
+				await expect(a.removeBook(bad, human)).rejects.toThrow(
+					UnknownBookError,
+				);
+				await expect(a.review.addBook(bad, human)).rejects.toThrow(
+					/Invalid book id/,
+				);
+				await expect(a.addBook(bad, human)).rejects.toThrow(UnknownBookError);
+			}
+			const refs = execFileSync(
+				"git",
+				["for-each-ref", "--format=%(refname)"],
+				{ cwd: repo.path, encoding: "utf8", env: testGitEnv() },
+			).trim();
+			expect(refs).toBe("");
+		});
+	});
 });
 
 /** `count` entries in book `id`, in one commit. */

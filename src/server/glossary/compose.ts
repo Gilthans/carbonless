@@ -4,8 +4,10 @@ import type { AgentIdentity } from "../../shared/agent.js";
 import {
 	BOOK_LIMITS,
 	type BookRef,
+	GLOSSARY_LIMITS,
 	type GlossaryEntry,
 	type HiddenEntry,
+	normalizeTerm,
 	type UsedBook,
 } from "../../shared/glossary.js";
 import { isLowerUlid } from "../review/events.js";
@@ -17,7 +19,10 @@ import {
 } from "./books.js";
 import {
 	byTerm,
+	claimed,
 	cleanEntry,
+	cleanName,
+	collide,
 	type Folded,
 	type GlossaryAuthor,
 	GlossaryLimitError,
@@ -66,7 +71,15 @@ interface State {
 	composed: ComposedGlossary;
 	/** Entries in the composition (shown, hidden): the cap counts these. */
 	total: number;
+	/** The books repo couldn't be read: its books show failed, writes refuse. */
+	booksError?: Error;
 }
+
+const NO_BOOKS: BooksRead = {
+	all: new Map(),
+	live: new Map(),
+	holders: new Map(),
+};
 
 const nextUlid = monotonicFactory();
 
@@ -93,7 +106,7 @@ export class ReviewGlossary {
 
 	/** The composed glossary: GET /glossary's answer. */
 	async read(): Promise<ComposedGlossary> {
-		return (await this.#state()).composed;
+		return (await this.#state(false)).composed;
 	}
 
 	/**
@@ -103,23 +116,40 @@ export class ReviewGlossary {
 	 */
 	async revision(): Promise<string> {
 		const { folded, tip } = await this.review.readFolded();
+		if (folded.books.length === 0) return tip;
 		const tips = await this.bookStore.tips(folded.books);
 		return revisionOf(tip, folded.books, tips);
 	}
 
-	async #state(): Promise<State> {
+	/**
+	 * The refs read and merged. A review that uses no book never touches
+	 * the books repo to read (`forWrite`: a write needs the entry → books
+	 * index). A books repo that can't be read leaves the review's own
+	 * entries, and shows each used book as failed.
+	 */
+	async #state(forWrite: boolean): Promise<State> {
 		const first = await this.review.readFolded();
-		// Tips before contents: a write between them moves the next poll's
-		// revision, never hides itself behind this one.
-		const tips = await this.bookStore.tips(first.folded.books);
-		const books = await this.bookStore.read();
+		let tips = new Map<string, string>();
+		let books = NO_BOOKS;
+		let booksError: Error | undefined;
+		if (forWrite || first.folded.books.length > 0) {
+			try {
+				// Tips before contents: a write between them moves the next
+				// poll's revision, never hides itself behind this one.
+				tips = await this.bookStore.tips(first.folded.books);
+				books = await this.bookStore.read();
+			} catch (error) {
+				booksError = error instanceof Error ? error : new Error(String(error));
+				books = NO_BOOKS;
+			}
+		}
 		const { folded: review, tip } = first;
 		const sources: { id: string; folded: Folded }[] = [
 			{ id: REVIEW_BOOK, folded: review },
 		];
 		const used: UsedBook[] = [];
 		for (const id of review.books) {
-			const book = books.all.get(id);
+			const book = booksError ?? books.all.get(id);
 			if (book instanceof Error) {
 				used.push({
 					id,
@@ -205,6 +235,7 @@ export class ReviewGlossary {
 			books,
 			merged,
 			total,
+			...(booksError ? { booksError } : {}),
 			composed: {
 				entries: entries.sort(byTerm),
 				books: used,
@@ -275,13 +306,72 @@ export class ReviewGlossary {
 			: this.bookStore.glossary(target, this.slug);
 	}
 
-	/** The books among `targets` this review doesn't use yet, now used (in order). */
-	async #use(state: State, targets: readonly string[], by: GlossaryAuthor) {
+	/** Ref `target`'s fold as read: This review's, or a book's (undefined: unreadable). */
+	#folded(state: State, target: string): Folded | undefined {
+		if (target === REVIEW_BOOK) return state.review;
+		const book = state.books.all.get(target);
+		return book && !(book instanceof Error) ? book.folded : undefined;
+	}
+
+	/** A write that needs the books: refused when the books repo couldn't be read. */
+	#needBooks(state: State): void {
+		if (state.booksError) throw state.booksError;
+	}
+
+	/**
+	 * Before anything is written: every ref of `targets` takes the entry
+	 * (its 500 entries, no other entry's name there), and the books of
+	 * `use` the review doesn't use yet fit its 2,000 (with the entry when
+	 * `fresh`). So a refusal writes nothing, and only a transient failure
+	 * can leave the refs apart (which a read heals).
+	 */
+	#check(
+		state: State,
+		entry: { id: string; term: string; synonyms: string[] },
+		targets: readonly string[],
+		use: readonly string[],
+		fresh: boolean,
+	): void {
 		for (const t of targets) {
-			if (t === REVIEW_BOOK || state.review.books.includes(t)) continue;
-			if (!state.books.live.has(t)) continue;
-			await this.review.addBook(t, by);
+			const folded = this.#folded(state, t);
+			if (!folded) continue;
+			if (
+				!folded.live.has(entry.id) &&
+				folded.live.size >= GLOSSARY_LIMITS.entries
+			)
+				throw new GlossaryLimitError(
+					`the glossary has ${folded.live.size} entries; the limit is ${GLOSSARY_LIMITS.entries}`,
+				);
+			const other = collide([...folded.live.values()], entry);
+			if (other) throw new GlossaryLimitError(claimed(other));
 		}
+		const coming = new Set<string>();
+		if (fresh && !state.merged.has(entry.id)) coming.add(entry.id);
+		for (const b of this.#newUses(state, use)) {
+			for (const id of state.books.live.get(b)?.folded.live.keys() ?? [])
+				if (!state.merged.has(id)) coming.add(id);
+		}
+		if (coming.size > 0) this.#refuseOverCap(state, coming.size);
+	}
+
+	/** The live books of `use` this review doesn't use yet, in order. */
+	#newUses(state: State, use: readonly string[]): string[] {
+		return use.filter(
+			(b, i) =>
+				b !== REVIEW_BOOK &&
+				use.indexOf(b) === i &&
+				state.books.live.has(b) &&
+				!state.review.books.includes(b),
+		);
+	}
+
+	/**
+	 * The books the caller named (`use`), used by this review from now on:
+	 * before the entry is written there, so a failure after never leaves it
+	 * where this review can't see it. Never the entry's other books.
+	 */
+	async #addUses(state: State, use: readonly string[], by: GlossaryAuthor) {
+		for (const b of this.#newUses(state, use)) await this.review.addBook(b, by);
 	}
 
 	/** Entry `id` as the composition now shows it (hidden ones too). */
@@ -304,13 +394,19 @@ export class ReviewGlossary {
 			);
 	}
 
+	/** A write that touched the books repo landed: its upkeep (BookStore.written). */
+	async #wrote(targets: readonly string[]): Promise<void> {
+		if (targets.some((t) => t !== REVIEW_BOOK)) await this.bookStore.written();
+	}
+
 	/**
 	 * Adds an entry or sets one's content (`id`), as GlossaryStore.define,
 	 * across books. `books` (ids; "review" is This review): a new entry goes
 	 * there (else to This review); an existing one ends up in exactly
-	 * those (else keeps its own); a book the review doesn't use is added
-	 * to it. With `restore`, the entry comes back in `books` (This review
-	 * without). An unknown book is UnknownBookError.
+	 * those (else keeps its own); a book named here that the review doesn't
+	 * use is added to it (within its 2,000). With `restore`, the entry
+	 * comes back in `books` (This review without). An unknown book is
+	 * UnknownBookError.
 	 */
 	async define(
 		input: {
@@ -325,17 +421,22 @@ export class ReviewGlossary {
 		by: GlossaryAuthor,
 	): Promise<GlossaryEntry> {
 		const { books, ...rest } = input;
-		const state = await this.#state();
+		const state = await this.#state(true);
+		if (books) this.#needBooks(state);
 		const targets = books ? this.#targets(state, books) : undefined;
+		const use = targets ?? [];
 		const reviewOnly =
 			targets === undefined ||
 			(targets.length === 1 && targets[0] === REVIEW_BOOK);
 		if (input.restore) {
 			const ts = targets ?? [REVIEW_BOOK];
+			if (input.id === undefined) throw new UnknownGlossaryEntryError("");
+			this.#check(state, { ...cleanEntry(rest), id: input.id }, ts, use, true);
+			await this.#addUses(state, use, by);
 			let back: StoredEntry | undefined;
 			for (const t of ts) back = await (await this.#store(t)).define(rest, by);
-			await this.#use(state, ts, by);
-			if (!back) throw new UnknownGlossaryEntryError(input.id ?? "");
+			await this.#wrote(ts);
+			if (!back) throw new UnknownGlossaryEntryError(input.id);
 			return this.#entry(back.id, back);
 		}
 		if (input.id === undefined) {
@@ -343,14 +444,18 @@ export class ReviewGlossary {
 				input.clientId !== undefined
 					? await this.#resentId(targets ?? [REVIEW_BOOK], input.clientId)
 					: undefined;
-			if (resent === undefined) this.#refuseOverCap(state, 1);
 			if (reviewOnly && resent === undefined) {
+				this.#refuseOverCap(state, 1);
 				const e = await this.review.define(rest, by);
 				return this.#entry(e.id, e);
 			}
 			const id = resent ?? nextUlid().toLowerCase();
-			return this.#write(state, id, rest, targets ?? [REVIEW_BOOK], by, true);
+			return this.#write(state, id, rest, targets ?? [REVIEW_BOOK], by, {
+				fresh: resent === undefined,
+				use,
+			});
 		}
+		this.#needBooks(state);
 		const holders = this.#holders(state, input.id);
 		// Today's case: an entry only This review holds (or held), and no books asked.
 		const onlyReview =
@@ -371,7 +476,7 @@ export class ReviewGlossary {
 			if (knew.length === 0) throw new UnknownGlossaryEntryError(input.id);
 			ts = knew;
 		}
-		return this.#write(state, input.id, rest, ts, by, false);
+		return this.#write(state, input.id, rest, ts, by, { fresh: false, use });
 	}
 
 	/** The entry a human write with `clientId` already made in one of `targets`. */
@@ -388,8 +493,10 @@ export class ReviewGlossary {
 
 	/**
 	 * Writes entry `id`'s new content to every ref of `targets`, then takes
-	 * it out of every other ref holding it (a move shows twice on a failure
-	 * in between, never zero times), then uses the target books here.
+	 * it out of every other live ref holding it: checked first, the named
+	 * books (`use`) added to the review next, the new place written before
+	 * the old is deleted, so a failure in between shows it twice, never
+	 * zero times.
 	 */
 	async #write(
 		state: State,
@@ -402,20 +509,26 @@ export class ReviewGlossary {
 		},
 		targets: readonly string[],
 		by: GlossaryAuthor,
-		fresh: boolean,
+		{ fresh, use }: { fresh: boolean; use: readonly string[] },
 	): Promise<GlossaryEntry> {
 		if (!isLowerUlid(id)) throw new UnknownGlossaryEntryError(id);
 		const content = cleanEntry(input);
 		const entry: StoredEntry = { id, ...content, by: by.kind };
 		const agent = by.kind === "ai" ? by.agent : undefined;
+		this.#check(state, entry, targets, use, fresh);
+		await this.#addUses(state, use, by);
 		for (const t of targets)
 			await (await this.#store(t)).adopt(entry, agent, by, input.clientId);
 		if (!fresh) await this.#takeOut(state, id, targets, by);
-		await this.#use(state, targets, by);
+		await this.#wrote([...targets, ...this.#holders(state, id)]);
 		return this.#entry(id, entry);
 	}
 
-	/** Deletes entry `id` from every ref holding it but `keep`. */
+	/**
+	 * Deletes entry `id` from every ref holding it but `keep`: This review
+	 * and live books. A deleted book keeps its copy, so its Undo brings the
+	 * entry back with it.
+	 */
 	async #takeOut(
 		state: State,
 		id: string,
@@ -424,6 +537,7 @@ export class ReviewGlossary {
 	): Promise<void> {
 		for (const h of this.#holders(state, id)) {
 			if (keep.includes(h)) continue;
+			if (h !== REVIEW_BOOK && !state.books.live.has(h)) continue;
 			await (await this.#store(h)).delete(id, by);
 		}
 	}
@@ -434,13 +548,16 @@ export class ReviewGlossary {
 		id: string,
 		targets: readonly string[],
 		by: GlossaryAuthor,
+		use: readonly string[],
 	): Promise<GlossaryEntry> {
 		const current = this.#current(state, id);
 		if (!current) throw new UnknownGlossaryEntryError(id);
+		this.#check(state, current.entry, targets, use, false);
+		await this.#addUses(state, use, by);
 		for (const t of targets)
 			await (await this.#store(t)).adopt(current.entry, current.agent, by);
 		await this.#takeOut(state, id, targets, by);
-		await this.#use(state, targets, by);
+		await this.#wrote([...targets, ...this.#holders(state, id)]);
 		return this.#entry(id, current.entry);
 	}
 
@@ -450,7 +567,8 @@ export class ReviewGlossary {
 		book: string,
 		by: GlossaryAuthor,
 	): Promise<GlossaryEntry> {
-		const state = await this.#state();
+		const state = await this.#state(true);
+		this.#needBooks(state);
 		const [target] = this.#targets(state, [book]);
 		if (!this.#current(state, id)) throw new UnknownGlossaryEntryError(id);
 		const targets =
@@ -460,7 +578,7 @@ export class ReviewGlossary {
 						...this.#liveBooks(state, state.books.holders.get(id) ?? []),
 						target as string,
 					].filter((b, i, all) => all.indexOf(b) === i);
-		return this.#place(state, id, targets, by);
+		return this.#place(state, id, targets, by, [target as string]);
 	}
 
 	/** Takes entry `id` out of book `book`; out of its last book it goes back to This review. */
@@ -469,7 +587,8 @@ export class ReviewGlossary {
 		book: string,
 		by: GlossaryAuthor,
 	): Promise<GlossaryEntry> {
-		const state = await this.#state();
+		const state = await this.#state(true);
+		this.#needBooks(state);
 		const current = this.#current(state, id);
 		if (!current) throw new UnknownGlossaryEntryError(id);
 		const inBooks = this.#liveBooks(state, state.books.holders.get(id) ?? []);
@@ -477,16 +596,48 @@ export class ReviewGlossary {
 			book === REVIEW_BOOK ? state.review.live.has(id) : inBooks.includes(book);
 		if (!holds) return this.#entry(id, current.entry);
 		const left = inBooks.filter((b) => b !== book);
-		return this.#place(state, id, left.length > 0 ? left : [REVIEW_BOOK], by);
+		return this.#place(
+			state,
+			id,
+			left.length > 0 ? left : [REVIEW_BOOK],
+			by,
+			[],
+		);
 	}
 
-	/** Adds a synonym in every ref holding the entry. */
+	/**
+	 * Adds a synonym in every ref holding the entry; refused up front when
+	 * any of them would refuse it (20 synonyms, another entry's name there).
+	 */
 	async addSynonym(
 		id: string,
 		synonym: string,
 		clientId?: string,
 	): Promise<GlossaryEntry> {
-		return this.#fanOut(id, (store) => store.addSynonym(id, synonym, clientId));
+		return this.#fanOut(
+			id,
+			(store) => store.addSynonym(id, synonym, clientId),
+			(state, holders) => {
+				const s = cleanName(synonym);
+				const key = normalizeTerm(s);
+				for (const h of holders) {
+					const folded = this.#folded(state, h);
+					const current = folded?.live.get(id);
+					if (!folded || !current) continue;
+					if (namesOf(current).includes(key)) continue;
+					if (current.synonyms.length >= GLOSSARY_LIMITS.synonyms)
+						throw new GlossaryLimitError(
+							`${current.synonyms.length + 1} synonyms; the limit is ${GLOSSARY_LIMITS.synonyms}`,
+						);
+					const other = collide([...folded.live.values()], {
+						id,
+						term: s,
+						synonyms: [],
+					});
+					if (other) throw new GlossaryLimitError(claimed(other));
+				}
+			},
+		);
 	}
 
 	/** Removes a synonym in every ref holding the entry. */
@@ -503,12 +654,16 @@ export class ReviewGlossary {
 	async #fanOut(
 		id: string,
 		write: (store: GlossaryStore) => Promise<StoredEntry>,
+		check?: (state: State, holders: readonly string[]) => void,
 	): Promise<GlossaryEntry> {
-		const state = await this.#state();
+		const state = await this.#state(true);
+		this.#needBooks(state);
 		const holders = this.#holders(state, id);
 		if (holders.length === 0) throw new UnknownGlossaryEntryError(id);
+		check?.(state, holders);
 		let last: StoredEntry | undefined;
 		for (const h of holders) last = await write(await this.#store(h));
+		await this.#wrote(holders);
 		return this.#entry(id, last as StoredEntry);
 	}
 
@@ -519,7 +674,8 @@ export class ReviewGlossary {
 	 * already deleted writes nothing.
 	 */
 	async delete(id: string, by: GlossaryAuthor): Promise<void> {
-		const state = await this.#state();
+		const state = await this.#state(true);
+		this.#needBooks(state);
 		const holders = this.#holders(state, id);
 		if (holders.length === 0) {
 			if (
@@ -532,23 +688,22 @@ export class ReviewGlossary {
 			return;
 		}
 		for (const h of holders) await (await this.#store(h)).delete(id, by);
+		await this.#wrote(holders);
 	}
 
 	/**
 	 * The review uses book `book` from now on, last in precedence. Refused
 	 * (GlossaryLimitError) when its entries would take the review past
-	 * 2,000; an unknown book is UnknownBookError.
+	 * 2,000; an unknown book is UnknownBookError. The check isn't
+	 * compare-and-swap: two adds at once may pass 2,000 together, and the
+	 * read then leaves the extras out (counted as `dropped`).
 	 */
 	async addBook(book: string, by: GlossaryAuthor): Promise<void> {
-		const state = await this.#state();
-		const live = state.books.live.get(book);
-		if (!live) throw new UnknownBookError(book);
-		if (state.review.books.includes(book)) return;
-		let adding = 0;
-		for (const id of live.folded.live.keys())
-			if (!state.merged.has(id)) adding++;
-		this.#refuseOverCap(state, adding);
-		await this.review.addBook(book, by);
+		const state = await this.#state(true);
+		this.#needBooks(state);
+		if (!state.books.live.has(book)) throw new UnknownBookError(book);
+		this.#check(state, { id: "", term: "", synonyms: [] }, [], [book], false);
+		await this.#addUses(state, [book], by);
 	}
 
 	/** A new book named `name` (BookStore.create), used by this review. */
