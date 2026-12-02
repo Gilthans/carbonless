@@ -25,6 +25,7 @@ import { ghCallKinds, ghCallsOf } from "../../test/gh-log";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { quietFor } from "../../test/sleep";
+import { orderedRows } from "../shared/displayOrder";
 import { MAX_MOVES_PER_THREAD } from "../shared/rereview/moves";
 import type { Snapshot } from "../shared/types";
 import { agentsDir } from "./agent/checkout";
@@ -417,6 +418,29 @@ describe("Session", () => {
 			StaleSnapshotError,
 		);
 		expect(s.info().patchset).toBeNull();
+	});
+
+	it("editLayout returns the view with FileView.layout and the clusters count (CAR-240)", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		const before = await s.review();
+		const total = before.progress.clusters.total;
+		const file = s.snapshot().files.find((f) => f.path === "a.txt");
+		const first = file && orderedRows(file.clusters).rows[0];
+		if (!first) throw new Error("no a.txt row");
+		const view = await s.editLayout(
+			s.snapshot().revision,
+			"a.txt",
+			{ op: "split", from: first, to: first },
+			{ by: "human" },
+		);
+		expect(view.patchset).toBe(1);
+		const layout = view.files.find((f) => f.path === "a.txt")?.layout;
+		expect(layout?.cuts.length).toBeGreaterThan(0);
+		expect(view.progress.clusters.total).toBe(total + 1);
+		expect(view.progress.clusters.reviewed).toBe(0);
+		// Kept: the next read shows it too.
+		expect((await s.review()).progress.clusters.total).toBe(total + 1);
+		expect(s.info().patchset).toBe(1);
 	});
 
 	it("rejects a write against a base the session has moved off", async () => {

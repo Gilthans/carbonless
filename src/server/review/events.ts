@@ -800,12 +800,21 @@ export function newEvent<T extends CrbEventType>(
 }
 
 /** Throws unless the event follows the write rules and readers would keep it. */
-/** The longest `line-marks` or `marks-carried` event a writer writes (JSON bytes). */
+/**
+ * The longest `line-marks`, `marks-carried`, `cluster-layout` or
+ * `layout-carried` event a writer writes (JSON bytes).
+ */
 const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+const SIZE_CAPPED = new Set<CrbEvent["type"]>([
+	"line-marks",
+	"marks-carried",
+	"cluster-layout",
+	"layout-carried",
+]);
 
 export function validateForWrite(e: CrbEvent): void {
 	if (
-		(e.type === "line-marks" || e.type === "marks-carried") &&
+		SIZE_CAPPED.has(e.type) &&
 		Buffer.byteLength(JSON.stringify(e)) > MAX_EVENT_BYTES
 	) {
 		throw new Error(`Refusing to write a ${e.type} event over its size cap`);

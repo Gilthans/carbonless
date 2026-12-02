@@ -3,6 +3,7 @@ import type {
 	AgentView,
 	AgentViewTarget,
 } from "../shared/agent.js";
+import type { LayoutEdit } from "../shared/layout.js";
 import {
 	foldMoves,
 	liveMove,
@@ -135,6 +136,7 @@ import {
 } from "./review/fold.js";
 import { RefStore } from "./review/refStore.js";
 import {
+	type LayoutAuthor,
 	type PatchsetStart,
 	ReadOnlyPatchsetError,
 	ReviewService,
@@ -2966,6 +2968,57 @@ export class Session {
 			} catch (error) {
 				// Another crb started a patch set on another revision: move onto it
 				// so the reloaded review shows it.
+				if (error instanceof StaleSnapshotError) {
+					await this.#moveTo(await this.#progress(), {
+						mergeBase: snapshot.base,
+						head: snapshot.head,
+					});
+				}
+				throw error;
+			}
+		});
+	}
+
+	/**
+	 * Records an edit of file `path`'s cluster layout (CAR-240) made against
+	 * the snapshot with this `revision`, as setStates does marks: a snapshot
+	 * that is no patch set yet starts the next one (with the engine's
+	 * carries), an earlier patch set or a snapshot the session moved off is
+	 * refused (StaleSnapshotError). `author` is the reviewer, or an agent.
+	 */
+	editLayout(
+		revision: string,
+		path: string,
+		edit: LayoutEdit,
+		author: LayoutAuthor,
+	): Promise<ReviewView> {
+		return this.#exclusive(async () => {
+			const snapshot = this.#current(revision);
+			try {
+				const before = await this.#progress();
+				const known = before.patchsets.some(
+					(p) => p.revision === snapshot.revision,
+				);
+				const start = known
+					? undefined
+					: await this.#startFor(snapshot, before);
+				const progress = this.#noted(
+					await this.reviews.recordLayout(
+						this.reviewId,
+						this.viewer,
+						snapshot,
+						path,
+						edit,
+						author,
+						start,
+					),
+				);
+				if (!known) this.#adopt(snapshot, progress);
+				const view = buildReviewView(snapshot, progress);
+				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
+				return view;
+			} catch (error) {
+				// As setStates: another crb started a patch set elsewhere.
 				if (error instanceof StaleSnapshotError) {
 					await this.#moveTo(await this.#progress(), {
 						mergeBase: snapshot.base,

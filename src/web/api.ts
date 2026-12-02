@@ -1,4 +1,5 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
+import type { LayoutEdit } from "../shared/layout";
 import type {
 	MoveAnswer,
 	MoveRequest,
@@ -301,6 +302,14 @@ const fetchContext = (
  */
 export const postStates = (revision: string, changes: StateChange[]) =>
 	post<ReviewView>("/api/review/states", { revision, changes });
+
+/**
+ * Splits, merges or resets file `path`'s clusters (CAR-240) on the
+ * ReviewView.revision shown: 409 `stale` when the snapshot moved or is an
+ * earlier patch set, 400 with `reason` (and `ids`) when the edit doesn't fit.
+ */
+export const postLayout = (revision: string, path: string, edit: LayoutEdit) =>
+	post<ReviewView>("/api/review/layout", { revision, path, edit });
 
 /** Posts a reply to GitHub now (REST, never into a pending review). */
 export const postReply = (threadId: string, req: ReplyRequest) =>

@@ -416,6 +416,127 @@ describe("API", () => {
 		expect(view.progress.clusters.reviewed).toBe(0);
 	});
 
+	describe("POST /review/layout (CAR-240)", () => {
+		/** a.txt's two clusters: lines 2 and 26, each a removed and an added line. */
+		const aRows = async () => {
+			const view: ReviewView = await get("/api/review");
+			const a = view.files.find((f) => f.path === "a.txt");
+			if (!a) throw new Error("no a.txt");
+			return { view, a };
+		};
+
+		it("splits a cluster: the view has the layout and one more cluster; marks untouched", async () => {
+			const { view } = await aRows();
+			const total = view.progress.clusters.total;
+			const res = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "split", from: ["o", 2], to: ["o", 2] },
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			const after: ReviewView = res.json();
+			expect(after.patchset).toBe(1);
+			expect(after.files.find((f) => f.path === "a.txt")?.layout).toEqual({
+				cuts: expect.arrayContaining([{ before: ["n", 2], by: "h" }]),
+				joins: [],
+			});
+			expect(after.progress.clusters.total).toBe(total + 1);
+			expect(after.progress.clusters.reviewed).toBe(0);
+			expect((await get("/api/review")).progress.clusters.total).toBe(
+				total + 1,
+			);
+		});
+
+		it("400 refused naming ids, writing nothing", async () => {
+			const { view } = await aRows();
+			const res = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "merge", ids: ["o2", "o999"] },
+			});
+			expect(res.statusCode).toBe(400);
+			expect(res.json()).toMatchObject({
+				error: expect.stringContaining("o999"),
+				reason: expect.stringContaining("o999"),
+				ids: ["o999"],
+			});
+			const unknown = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "nope.txt",
+				edit: { op: "reset" },
+			});
+			expect(unknown.statusCode).toBe(400);
+			expect(unknown.json().reason).toBeTruthy();
+			// Nothing started.
+			expect((await get("/api/session")).patchset).toBeNull();
+		});
+
+		it("409 stale on a revision the session isn't on", async () => {
+			const res = await post("/api/review/layout", {
+				revision: "f".repeat(64),
+				path: "a.txt",
+				edit: { op: "reset" },
+			});
+			expect(res.statusCode).toBe(409);
+			expect(res.json()).toEqual({ error: "stale" });
+		});
+
+		const row = (r: unknown) => ({
+			revision: "x",
+			path: "a.txt",
+			edit: { op: "split", from: r, to: ["n", 2] },
+		});
+		it.each([
+			["no body", undefined],
+			["no revision", { path: "a.txt", edit: { op: "reset" } }],
+			["no path", { revision: "x", edit: { op: "reset" } }],
+			["path not a string", { revision: "x", path: 5, edit: { op: "reset" } }],
+			[
+				"path over 4096",
+				{ revision: "x", path: "p".repeat(4097), edit: { op: "reset" } },
+			],
+			["no edit", { revision: "x", path: "a.txt" }],
+			["unknown op", { revision: "x", path: "a.txt", edit: { op: "undo" } }],
+			["a row not an array", row("n2")],
+			["a row of three", row(["n", 2, 3])],
+			["a row's side", row(["x", 2])],
+			["a row's line a fraction", row(["n", 1.5])],
+			["a row's line a string", row(["n", "2"])],
+			["a row's line zero", row(["n", 0])],
+			[
+				"ids not an array",
+				{ revision: "x", path: "a.txt", edit: { op: "merge", ids: "o2" } },
+			],
+			[
+				"an id not a string",
+				{ revision: "x", path: "a.txt", edit: { op: "merge", ids: [2, 3] } },
+			],
+			[
+				"an id over 100",
+				{
+					revision: "x",
+					path: "a.txt",
+					edit: { op: "merge", ids: ["o2", "o".repeat(101)] },
+				},
+			],
+			[
+				"over 2000 ids",
+				{
+					revision: "x",
+					path: "a.txt",
+					edit: {
+						op: "merge",
+						ids: Array.from({ length: 2001 }, (_, i) => `n${i + 1}`),
+					},
+				},
+			],
+		])("400 on a bad body (%s)", async (_, body) => {
+			const res = await post("/api/review/layout", body);
+			expect(res.statusCode).toBe(400);
+			expect(res.json().error).toBeTruthy();
+		});
+	});
+
 	it("records part of a cluster reviewed: the cluster stays unreviewed with those lines", async () => {
 		const view: ReviewView = await get("/api/review");
 		const cluster = view.files
@@ -3415,6 +3536,26 @@ describe("API", () => {
 				(await inject(`/api/rereview?from=9&head=${newHead}`)).statusCode,
 			).toBe(404);
 			expect((await inject("/api/rereview?from=1&to=9")).statusCode).toBe(404);
+		});
+
+		it("POST /review/layout on the viewed head starts PS2; on PS1 is 409 stale (CAR-240)", async () => {
+			const { ps1, newHead } = await setup();
+			await answered(1, newHead);
+			const view: ReviewView = await get(`/api/review?head=${newHead}`);
+			const started = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "split", from: ["o", 2], to: ["o", 2] },
+			});
+			expect(started.statusCode, started.body).toBe(200);
+			expect((started.json() as ReviewView).patchset).toBe(2);
+			const stale = await post("/api/review/layout", {
+				revision: ps1.revision,
+				path: "a.txt",
+				edit: { op: "reset" },
+			});
+			expect(stale.statusCode).toBe(409);
+			expect(stale.json()).toEqual({ error: "stale" });
 		});
 
 		it("GET /review?head= views the head; ?patchset= an earlier one read-only; hunks?from= the since view; writes against PS1 are 409 stale", async () => {

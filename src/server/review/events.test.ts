@@ -224,6 +224,35 @@ describe("validateForWrite", () => {
 			),
 		).not.toThrow());
 
+	it("refuses a cluster-layout or layout-carried event over the size cap (CAR-240)", () => {
+		const huge = "p".repeat(5 * 1024 * 1024);
+		const cut = { before: ["n", 1] as const, by: "h" };
+		const layout = newEvent("cluster-layout", "dan", {
+			patchset: "r",
+			path: huge,
+			cuts: [cut],
+			joins: [],
+		});
+		expect(() => validateForWrite(layout)).toThrow(/size cap/);
+		const carried = newEvent(
+			"layout-carried",
+			"dan",
+			{ from: 1, to: 2, files: [{ path: huge, cuts: [cut], joins: [] }] },
+			"auto",
+		);
+		expect(() => validateForWrite(carried)).toThrow(/size cap/);
+		// The same events at a normal size are written.
+		expect(() =>
+			validateForWrite({ ...layout, path: "a.ts" } as CrbEvent),
+		).not.toThrow();
+		expect(() =>
+			validateForWrite({
+				...carried,
+				files: [{ path: "a.ts", cuts: [cut], joins: [] }],
+			} as CrbEvent),
+		).not.toThrow();
+	});
+
 	it("refuses events readers would drop", () => {
 		expect(() => validateForWrite({ ...ev, actor: "Dan Smith" })).toThrow();
 		expect(() =>
