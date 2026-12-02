@@ -33,8 +33,16 @@ async function confirm(connect: Page, origin: string): Promise<void> {
 	await connect.clock.fastForward(ARM_MS);
 	await expect(button).toBeEnabled();
 	const closed = connect.waitForEvent("close");
-	await button.click();
-	await closed;
+	// The page closes itself once the key is saved (connect.ts: setCrb,
+	// then win.close(), no timer), which can land while the click is
+	// still finishing. Only that "closed" error is tolerated, and only
+	// when the page did close; the wait for the close still holds.
+	await Promise.all([
+		closed,
+		button.click().catch((e: unknown) => {
+			if (!connect.isClosed() || !/has been closed/.test(String(e))) throw e;
+		}),
+	]);
 }
 
 test.describe("with a keyed crb", () => {
