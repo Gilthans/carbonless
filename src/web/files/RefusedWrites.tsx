@@ -13,6 +13,7 @@ import type {
 	ThreadsView,
 } from "../../shared/types";
 import { headerLine } from "../overview/parts";
+import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { type DraftStore, NEW_THREAD, useDrafts } from "../threads/drafts";
 import { newThreadError } from "../threads/NewThread";
@@ -401,14 +402,7 @@ function RefusedItem({
 										}}
 										className={`${ICON_BUTTON} aria-disabled:text-faint aria-disabled:hover:bg-transparent`}
 									>
-										<SyncIcon
-											aria-hidden
-											className={
-												f.retrying
-													? "animate-spin motion-reduce:animate-none"
-													: ""
-											}
-										/>
+										{f.retrying ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 									</button>
 								)}
 							</Tooltip>

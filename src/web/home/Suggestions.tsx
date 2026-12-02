@@ -1,4 +1,3 @@
-import { SyncIcon } from "@primer/octicons-react";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
@@ -7,6 +6,7 @@ import {
 	useEffect,
 	useState,
 } from "react";
+import { SpinnerIcon } from "../Spinner";
 
 /** A labelled group of a combobox's suggestions. */
 export interface SuggestionGroup<T> {
@@ -170,13 +170,7 @@ export function SuggestionList<T>(props: {
 								<span id={labelId} className="min-w-0 truncate">
 									{g.label}
 								</span>
-								{g.loading && (
-									<SyncIcon
-										size={12}
-										aria-hidden
-										className="shrink-0 animate-spin motion-reduce:animate-none"
-									/>
-								)}
+								{g.loading && <SpinnerIcon size={12} />}
 							</div>
 							{g.options.map((option) => {
 								index++;

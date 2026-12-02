@@ -320,7 +320,7 @@ export function AgentChip({
 				className={CHIP_BOX}
 			>
 				<span className={CHIP_FACE}>
-					<SpinnerIcon size={CHIP_ICON} className="text-muted" />
+					<SpinnerIcon size={CHIP_ICON} />
 				</span>
 			</span>
 		);
@@ -386,7 +386,7 @@ export function AgentChip({
 					>
 						{status.isPending ? (
 							<span data-testid="agent-chip-loading" className="flex">
-								<SpinnerIcon size={CHIP_ICON} className="text-muted" />
+								<SpinnerIcon size={CHIP_ICON} />
 							</span>
 						) : (
 							<span

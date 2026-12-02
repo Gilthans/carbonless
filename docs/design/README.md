@@ -849,3 +849,10 @@ earlier events" (the Load more button's style) sits above the rail.
   motion; unmarking is instant. A file header's meter uses the same flags,
   smaller (at most 8, a diamond cut, no holes); the tree's 40px meter
   stays a plain bar.
+- **Spinner and skeletons (CAR-406).** Every spinner (`SpinnerIcon`,
+  `src/web/Spinner.tsx`) is the logo's magnifier: its gradient ring
+  (magenta, orange, yellow, violet) spins on a `pressed` track, with three
+  paint drops (teal, magenta, yellow) from 14px up, over the logo's still
+  handle. Skeleton bars
+  sweep a faint magenta, yellow, teal band over the overlay grey
+  (`.skeleton-sweep`, `index.css`). Both hold still under reduced motion.
