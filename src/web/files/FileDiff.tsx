@@ -49,6 +49,7 @@ import {
 	useAgentPlacing,
 } from "../agent/placeable";
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
+import { FileBloom } from "../brand/Bloom";
 import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
 import { Spinner, SpinnerIcon } from "../Spinner";
@@ -794,6 +795,8 @@ export function FileDiff(props: {
 		expanded && !hunksPending,
 	);
 	const { save: saveStates } = useSetStates();
+	// The header's status icon: where a finish blooms (FileBloom).
+	const statusEl = useRef<HTMLSpanElement>(null);
 	const save = (changes: StateChange[]) =>
 		saveStates(revision, file.path, changes);
 	// The file as its state reads (status, finished, closing): with "Ignore
@@ -1548,9 +1551,15 @@ export function FileDiff(props: {
 							>
 								{expanded ? "▾" : "▸"}
 							</button>
-							<span className="flex shrink-0 @lg:order-2">
+							<span ref={statusEl} className="flex shrink-0 @lg:order-2">
 								<StatusIcon file={shown} hover={summaryTrigger} />
 							</span>
+							<FileBloom
+								done={shown.done}
+								path={file.path}
+								anchor={statusEl}
+								view={`${props.since ?? "full"}|${ignoreWs}`}
+							/>
 							<div className="ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
 								{!expanded && (agentMine.length > 0 || agentLoading) && (
 									<AgentBubble
@@ -2267,6 +2276,13 @@ export function GoneFile(props: {
 					text={props.path}
 					marks={props.pathFind}
 					kind="Reviewed work gone"
+				/>
+				{/* No status icon here: a finish blooms on its toggle. */}
+				<FileBloom
+					done={pieces.length > 0 && !left}
+					path={props.path}
+					anchor={toggleButton}
+					view={`${props.since}`}
 				/>
 				<span data-testid="since-chips" className="flex items-center gap-1">
 					{/* A count of zero shows no chip, never "0 gone" (CAR-319). */}
