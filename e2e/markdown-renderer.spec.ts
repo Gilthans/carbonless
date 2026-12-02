@@ -734,6 +734,109 @@ test("phone: side by side shows old and new rendered in two columns, the control
 	await shot(since, "md-sbs-phone-since");
 });
 
+// Over the 512 KiB cap (snapshot.ts MARKDOWN_CUT_MAX_BYTES): ~600 KiB.
+const HUGE = `${"A line of prose that fills the file.\n\n".repeat(16_000)}Tail.\n`;
+
+test("a .md over the size cap opens as Text with Rendered greyed out and saying why, in the full diff and the since view (CAR-365)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const HUGE_MD = "huge.md";
+	const p = await pr({
+		base: { [HUGE_MD]: HUGE, [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: {
+					[HUGE_MD]: HUGE.replace("Tail.", "Tail, changed."),
+					[NOTES]: "Notes, changed.\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = fileSection(page, HUGE_MD);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(section, "text");
+	const rendered = section
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(rendered).toHaveAttribute("aria-disabled", "true");
+	await expect(viewButton(section, "Text")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	// A press focuses it and shows the reason; it changes nothing. (The
+	// keyboard path: ViewSwitch.test.)
+	// force: Playwright won't click an aria-disabled button; a user can.
+	await rendered.click({ force: true });
+	await expect(page.locator("[role=tooltip]:visible")).toHaveText(
+		"Rendered: Too large to render",
+	);
+	await shownAs(section, "text");
+	// A small .md beside it is unaffected.
+	const small = fileSection(page, NOTES);
+	await small.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(small, "markdown");
+	await expect(
+		small.getByRole("button", { name: /Too large to render/ }),
+	).toHaveCount(0);
+
+	// The since view: the same.
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "rework",
+		files: { [HUGE_MD]: HUGE.replace("Tail.", "Tail, again.") },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	// Hold the since answer: the switch is already there (the full diff's
+	// reason stands in) and stays put when the answer arrives.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/api/r/*/rereview?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	const since = fileSection(page, HUGE_MD);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(since, "text");
+	const sinceRendered = since
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+	const before = await sinceRendered.boundingBox();
+	const answered = page.waitForResponse(
+		(r) => r.url().includes("/rereview?") && r.ok(),
+		GIT_WAIT,
+	);
+	holding = false;
+	for (const route of held.splice(0)) await route.continue();
+	await answered;
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	expect(await sinceRendered.boundingBox()).toEqual(before);
+	await expectNoPageOverflow(page);
+});
+
 test("the since view: one box per piece on its block; a tick in Rendered is the same piece's tick in Text", async ({
 	page,
 	pr,

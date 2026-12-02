@@ -14,7 +14,7 @@ export type RendererId = "text" | "binary" | "image" | "markdown";
 /** What a renderer reads of a file to claim it. */
 export type RendererFile = Pick<
 	FileSummary,
-	"path" | "binary" | "submodule" | "lfs" | "markdownBlocks"
+	"path" | "binary" | "submodule" | "lfs" | "markdownBlocks" | "markdownSkipped"
 > & {
 	/**
 	 * Shown from its lines only (the since view's gone file, CAR-269: no
@@ -126,9 +126,15 @@ export const rendererPicks = mapSetting<RendererId>("crb.files.renderer", [
  */
 export function rendererFileIn(
 	file: RendererFile,
-	since: { markdownBlocks?: true } | undefined,
+	since: { markdownBlocks?: true; markdownSkipped?: "size" } | undefined,
 ): RendererFile {
 	if (since === undefined) return file;
-	const { markdownBlocks: _, ...rest } = file;
-	return since.markdownBlocks ? { ...rest, markdownBlocks: true } : rest;
+	const { markdownBlocks: _, markdownSkipped: __, ...rest } = file;
+	return {
+		...rest,
+		...(since.markdownBlocks ? { markdownBlocks: true as const } : {}),
+		...(since.markdownSkipped
+			? { markdownSkipped: since.markdownSkipped }
+			: {}),
+	};
 }

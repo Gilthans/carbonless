@@ -141,6 +141,8 @@ export interface FileSummary {
 	sameBlob?: true;
 	/** The clusters are cut at Markdown blocks (CAR-167): the Rendered view is offered. */
 	markdownBlocks?: true;
+	/** A Markdown file not cut at blocks because it is over the size cap (CAR-365): the Rendered view is shown disabled, saying why. */
+	markdownSkipped?: MarkdownSkipped;
 	clusters: Cluster[];
 }
 
@@ -231,6 +233,9 @@ export interface DisplayHunk {
 	lines: DiffLine[];
 }
 
+/** Why a Markdown file has no Rendered view (CAR-365). */
+export type MarkdownSkipped = "size";
+
 export interface FileHunks {
 	hunks: DisplayHunk[];
 	newLineCount: number;
@@ -242,6 +247,8 @@ export interface FileHunks {
 	 * for the Rendered view), whether or not any run was actually cut.
 	 */
 	markdownBlocks?: true;
+	/** The since view's only: over the size cap (see FileSummary.markdownSkipped). */
+	markdownSkipped?: MarkdownSkipped;
 	/**
 	 * The since view's only: the interdiff doesn't change the file's
 	 * lines, so all `newLineCount` of them are one gap (gaps.ts).
@@ -1272,6 +1279,8 @@ export interface RereviewAnswer {
 		 * Rendered view), whether or not any of its runs was actually cut.
 		 */
 		markdownBlocks?: true;
+		/** Over the size cap in the since view (FileSummary.markdownSkipped). */
+		markdownSkipped?: MarkdownSkipped;
 	}[];
 	/** Files with a reworked or new cluster (or a conflict), and those clusters. */
 	toRead: {
