@@ -296,6 +296,22 @@ interface Endpoints {
 	head: string;
 }
 
+/**
+ * The cache key of the trace `since` → `target` under these earlier patch
+ * sets: keyed by those the trace walks, the ones holding a human state
+ * (CAR-418); one gaining one is another key.
+ */
+const traceKey = (
+	since: PatchsetRecord,
+	target: Snapshot,
+	earlier: readonly EarlierPatchset[],
+) =>
+	rereviewKey(
+		since.revision,
+		target.revision,
+		carryingEarlier(earlier).map((p) => `${p.number}@${p.revision}`),
+	);
+
 /** The progress and earlier patch sets a since answer reads (Session.#walkOf). */
 interface SinceWalk {
 	progress: ProgressState;
@@ -313,8 +329,8 @@ interface RereviewJob {
 	/** When it failed (Date.now()): its error is answered until PLACING_FAILURE_KEPT_MS later. */
 	failedAt?: number;
 	settled: Promise<void>;
-	/** A retrace for marks newer than `done`'s trace, written into it when it settles (CAR-418). */
-	refreshing?: Promise<Traced>;
+	/** The key of a retrace for marks newer than `done`'s trace, written into it when it settles (CAR-418). */
+	refreshing?: string;
 }
 
 /**
@@ -1037,7 +1053,7 @@ export class Session {
 		// Never waits on the engine: a trace older than the marks is traced
 		// again into the job, and the answer is pending until then.
 		const answered = await this.#answerFor(since, target, traced, {
-			refresh: (fresh) => this.#refreshJob(job, fresh),
+			refresh: (fresh, key) => this.#refreshJob(job, fresh, key),
 		});
 		if (!answered) return { pending: true };
 		const { answer } = answered;
@@ -1540,7 +1556,7 @@ export class Session {
 			return view;
 		}
 		const answered = await this.#answerFor(since, snapshot, job.done.traced, {
-			refresh: (fresh) => this.#refreshJob(job, fresh),
+			refresh: (fresh, key) => this.#refreshJob(job, fresh, key),
 		});
 		// A trace older than the marks: no provisional carries until the
 		// job holds the new one.
@@ -2149,11 +2165,7 @@ export class Session {
 		// Keyed by the earlier patch sets the trace walks: those with a
 		// human state (CAR-418); one gaining one is another key.
 		const pair = `${since.revision}:${target.revision}:`;
-		const key = rereviewKey(
-			since.revision,
-			target.revision,
-			carryingEarlier(earlier).map((p) => `${p.number}@${p.revision}`),
-		);
+		const key = traceKey(since, target, earlier);
 		let pending = this.#tracing.get(key);
 		if (!pending) {
 			// One trace per comparison held: a newer walk replaces the older.
@@ -2187,17 +2199,23 @@ export class Session {
 	/**
 	 * A done job's trace replaced by `fresh` once it settles (a retrace for
 	 * marks newer than the job's trace, #answerFor); a failed one fails the
-	 * job, reported once. Each retrace is hooked once.
+	 * job, reported once. Each retrace (by its trace key) is hooked once,
+	 * however often the page polls meanwhile.
 	 */
-	#refreshJob(job: RereviewJob, fresh: Promise<Traced>): void {
-		if (job.refreshing === fresh) return;
-		job.refreshing = fresh;
+	#refreshJob(job: RereviewJob, fresh: Promise<Traced>, key: string): void {
+		if (job.refreshing === key) return;
+		job.refreshing = key;
+		const settle = () => {
+			if (job.refreshing === key) job.refreshing = undefined;
+		};
 		const done = fresh.then(
 			(traced) => {
 				if (job.done) job.done = { target: job.done.target, traced };
+				settle();
 			},
 			(error: unknown) => {
 				job.error = error as Error;
+				settle();
 			},
 		);
 		job.settled = Promise.all([job.settled, done]).then(() => {});
@@ -2221,7 +2239,10 @@ export class Session {
 		since: PatchsetRecord,
 		target: Snapshot,
 		traced: Traced,
-		opts: { walk?: SinceWalk; refresh: (fresh: Promise<Traced>) => void },
+		opts: {
+			walk?: SinceWalk;
+			refresh: (fresh: Promise<Traced>, key: string) => void;
+		},
 	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null>;
 	async #answerFor(
 		since: PatchsetRecord,
@@ -2230,7 +2251,10 @@ export class Session {
 		{
 			walk,
 			refresh,
-		}: { walk?: SinceWalk; refresh?: (fresh: Promise<Traced>) => void } = {},
+		}: {
+			walk?: SinceWalk;
+			refresh?: (fresh: Promise<Traced>, key: string) => void;
+		} = {},
 	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null> {
 		const { progress, earlier } = walk ?? (await this.#walkOf(since));
 		const walked = new Set(traced.earlier);
@@ -2239,7 +2263,7 @@ export class Session {
 			const fresh = this.#traced(since, target, { progress, earlier });
 			if (!refresh) current = await fresh;
 			else {
-				refresh(fresh);
+				refresh(fresh, traceKey(since, target, earlier));
 				return null;
 			}
 		}
