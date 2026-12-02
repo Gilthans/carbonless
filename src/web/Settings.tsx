@@ -1,11 +1,17 @@
 import { GearIcon, ToolsIcon } from "@primer/octicons-react";
 import { Link, useRouter } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { VIEW_KEYS } from "./files/viewShortcuts";
+import { ScissorsIcon } from "./ScissorsIcon";
 import { Keys, useOpenShortcutsHelp } from "./shortcuts";
-import { Tooltip } from "./Tooltip";
+import { Tooltip, type TooltipTriggerProps } from "./Tooltip";
 import { NOT_PHONE, useMedia } from "./useMedia";
-import { ignoreWhitespace, showInvisibles, sideBySide } from "./viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	showInvisibles,
+	sideBySide,
+} from "./viewSettings";
 
 /**
  * One on/off setting: a switch row, the whole row its 40px+ target. `keys`
@@ -14,18 +20,23 @@ import { ignoreWhitespace, showInvisibles, sideBySide } from "./viewSettings";
 function SwitchRow(props: {
 	label: string;
 	keys?: string;
+	icon?: ReactNode;
+	/** Shown on hover and focus. */
+	tooltip?: string;
 	checked: boolean;
 	onChange: (next: boolean) => void;
 }) {
-	return (
+	const row = (trigger: Partial<TooltipTriggerProps>) => (
 		<button
 			type="button"
 			role="switch"
+			{...trigger}
 			aria-checked={props.checked}
 			onClick={() => props.onChange(!props.checked)}
 			className="flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-2 text-left text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 		>
 			<span className="flex min-w-0 items-center gap-2">
+				{props.icon}
 				{props.label}
 				{props.keys && (
 					<span aria-hidden>
@@ -48,6 +59,11 @@ function SwitchRow(props: {
 				/>
 			</span>
 		</button>
+	);
+	return props.tooltip ? (
+		<Tooltip content={props.tooltip}>{(trigger) => row(trigger)}</Tooltip>
+	) : (
+		row({})
 	);
 }
 
@@ -72,6 +88,7 @@ function SettingsList({ phone }: { phone: boolean }) {
 	const invisibles = showInvisibles.use();
 	const whitespace = ignoreWhitespace.use();
 	const split = sideBySide.use();
+	const adv = advanced.use();
 	return (
 		<div className="space-y-1">
 			<SwitchRow
@@ -91,6 +108,13 @@ function SettingsList({ phone }: { phone: boolean }) {
 				keys={phone ? undefined : VIEW_KEYS.sideBySide}
 				checked={split}
 				onChange={sideBySide.set}
+			/>
+			<SwitchRow
+				label="Advanced"
+				icon={<ScissorsIcon />}
+				tooltip="Split and merge clusters"
+				checked={adv}
+				onChange={advanced.set}
 			/>
 		</div>
 	);
