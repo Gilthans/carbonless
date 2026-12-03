@@ -124,11 +124,12 @@ export const Splash = memo(function Splash({
  * (rounded, bordered, the header's surface inside) that clips the paint,
  * with one band over both across it. Each splash keeps to at most 48% of
  * the frame, so the two never meet; on a phone, where the title wraps to
- * several lines, both keep to its first row-high strip, side by side.
+ * several lines, both keep to one row-high strip across the frame's
+ * middle, side by side.
  */
 export function TitleSplash({ seed }: { seed: string }) {
 	const side =
-		"top-0 h-12 w-[48%] sm:inset-y-0 sm:h-auto sm:w-[min(30%,320px)]";
+		"top-1/2 h-12 w-[48%] -translate-y-1/2 sm:inset-y-0 sm:h-auto sm:w-[min(30%,320px)] sm:translate-y-0";
 	return (
 		<div
 			aria-hidden

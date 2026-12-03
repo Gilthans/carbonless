@@ -2621,6 +2621,8 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 			const f = (el.parentElement as HTMLElement).getBoundingClientRect();
 			return {
 				height: r.height,
+				middle: r.top + r.height / 2,
+				frameMiddle: f.top + f.height / 2,
 				top: r.top,
 				left: r.left,
 				right: r.right,
@@ -2635,8 +2637,12 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 	for (const side of boxes)
 		expect(side.width).toBeLessThanOrEqual(side.frame * 0.48 + 0.5);
 	if (isMobile) {
-		// The title may wrap on a phone; both sides keep to one strip.
-		for (const side of boxes) expect(side.height).toBeLessThanOrEqual(48.5);
+		// The title may wrap on a phone; both sides keep to one strip,
+		// across the frame's middle (the owner: "vertically centralized").
+		for (const side of boxes) {
+			expect(side.height).toBeLessThanOrEqual(48.5);
+			expect(Math.abs(side.middle - side.frameMiddle)).toBeLessThanOrEqual(2);
+		}
 	}
 	// The title stays over the paint and the band; the band is the
 	// header's colour at 55%.
