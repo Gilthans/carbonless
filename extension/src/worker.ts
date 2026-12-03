@@ -8,7 +8,7 @@
 import { MSG, type UpdateOutcome } from "../../src/shared/extension";
 import { type Note, showBadge } from "./badge";
 import { clickTarget } from "./click";
-import { litImageData } from "./icons";
+import { litImageData } from "./iconDraw";
 import { MENU_ID, showMenu } from "./menu";
 import { PR_RULE_ID, prRules } from "./rules";
 import { getCrb, getUpdateState, setPrevious, setWaiting } from "./storage";

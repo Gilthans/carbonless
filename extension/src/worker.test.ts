@@ -3,7 +3,7 @@ import { PR_RULE_ID } from "./rules";
 import { fakeChrome } from "./testing/fakeChrome";
 
 const litImageData = vi.fn();
-vi.mock("./icons", () => ({ litImageData: () => litImageData() }));
+vi.mock("./iconDraw", () => ({ litImageData: () => litImageData() }));
 
 const image = { 16: "img16", 32: "img32" };
 let fake: ReturnType<typeof fakeChrome>;

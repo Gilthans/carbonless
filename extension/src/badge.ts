@@ -19,7 +19,10 @@ export const DEFAULT_TITLE = "Open in crb";
 /** What the menu's check shows on the badge while no update waits. */
 export type Note = "checking" | "up_to_date" | "throttled" | "error";
 
-const NOTES: Record<Note, { text: string; title: string; color: string }> = {
+export const NOTES: Record<
+	Note,
+	{ text: string; title: string; color: string }
+> = {
 	checking: { text: "…", title: "Checking for update…", color: BADGE_COLOR },
 	up_to_date: { text: "✓", title: "Up to date", color: OK_COLOR },
 	throttled: { text: "!", title: "Try again later", color: BADGE_COLOR },
