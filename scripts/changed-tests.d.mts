@@ -27,11 +27,26 @@ export interface ChangedTest {
 	skipsDesktop: boolean;
 }
 
+export interface PlannedTest {
+	/** "file › describe › title". */
+	name: string;
+	/** Matches this test's Playwright grep title alone. */
+	grep: string;
+	/** Why it runs where it does, when that's a guess. */
+	note?: string;
+}
+
 export interface FlakeRun {
 	projects: string[];
 	specs: string[];
 	grep: string;
-	tests: string[];
+	tests: PlannedTest[];
+}
+
+export interface RunCell {
+	passed: number;
+	runs: number;
+	skipped: number;
 }
 
 export function escapeRegex(s: string): string;
@@ -44,8 +59,14 @@ export function changedTests(opts: {
 	cwd?: string;
 	base: string;
 	env?: NodeJS.ProcessEnv;
+	onWarn?: (message: string) => void;
 }): ChangedTest[];
-export function planRuns(
-	tests: ChangedTest[],
-	opts?: { noPhone?: boolean },
-): FlakeRun[];
+export function planRuns(tests: ChangedTest[]): FlakeRun[];
+/** A run's planned tests against its Playwright JSON report. */
+export function checkRuns(
+	report: unknown,
+	run: FlakeRun,
+): {
+	rows: { name: string; note?: string; cells: Record<string, RunCell> }[];
+	missing: { name: string; project: string }[];
+};

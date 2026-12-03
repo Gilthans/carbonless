@@ -136,9 +136,13 @@ describe-level `test.skip`) or title changed. A changed helper, shared
 fixture or app code changes no test; run the specs it touches by hand
 when it matters. Each test runs on chromium and on the phone, unless it
 skips one (`test.skip(isMobile)`, `test.skip(!isMobile)`, also as a
-fixture function) or `CRB_NO_PHONE=1`. A template title (`` `marks
-${kind}` ``) greps with `.*` for the substitution, a non-literal title
-with `.*` for the whole: they may run a few neighbours too.
+fixture function); `CRB_NO_PHONE` is ignored, and a test that seems to
+skip both runs on both. A template title (`` `marks ${kind}` ``) greps
+with `.*` for the substitution, a non-literal title with `.*` for the
+whole: they may run a few neighbours too. A planned test that got no run
+on a planned project (its grep missed it) fails the check, by name. The
+queue counts spec files × runs, so a spec with many changed tests is a
+short run that holds its slot a while.
 
 ## Tracking
 

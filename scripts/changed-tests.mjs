@@ -94,6 +94,30 @@ function tokenize(src) {
 		}
 		return j + 1;
 	};
+	// Skips a regex literal from its `/`; returns the index after it.
+	const skipRegex = (at) => {
+		let j = at + 1;
+		let inClass = false;
+		while (j < n && src[j] !== "\n") {
+			if (src[j] === "\\") j++;
+			else if (src[j] === "[") inClass = true;
+			else if (src[j] === "]") inClass = false;
+			else if (src[j] === "/" && !inClass) break;
+			j++;
+		}
+		j++;
+		while (j < n && /[a-z]/.test(src[j])) j++;
+		return j;
+	};
+	// Whether a `/` after `before` (the code up to it) starts a regex: after
+	// an operator, an opening bracket or a keyword, not after a value.
+	const regexAfter = (before) => {
+		const t = before.trimEnd();
+		if (!t) return true;
+		const word = /[\w$]+$/.exec(t)?.[0];
+		if (word) return KEYWORDS_BEFORE_REGEX.has(word);
+		return !/[)\]}"'`]$/.test(t);
+	};
 	// Skips code up to its closing `}` (a template's substitution); returns
 	// the index of that `}`.
 	const skipCode = (at) => {
@@ -108,6 +132,8 @@ function tokenize(src) {
 			} else if (c === "/" && src[j + 1] === "*") {
 				const e = src.indexOf("*/", j + 2);
 				j = e < 0 ? n : e + 2;
+			} else if (c === "/" && regexAfter(src.slice(at, j))) {
+				j = skipRegex(j);
 			} else if (c === "{") {
 				depth++;
 				j++;
@@ -170,19 +196,9 @@ function tokenize(src) {
 			tokens.push({ t: "num", s: i, e: j });
 			i = j;
 		} else if (c === "/" && regexAllowed()) {
-			let j = i + 1;
-			let inClass = false;
-			while (j < n && src[j] !== "\n") {
-				if (src[j] === "\\") j++;
-				else if (src[j] === "[") inClass = true;
-				else if (src[j] === "]") inClass = false;
-				else if (src[j] === "/" && !inClass) break;
-				j++;
-			}
-			j++;
-			while (j < n && /[a-z]/.test(src[j])) j++;
-			tokens.push({ t: "re", s: i, e: j });
-			i = j;
+			const end = skipRegex(i);
+			tokens.push({ t: "re", s: i, e: end });
+			i = end;
 		} else {
 			const three = src.slice(i, i + 3);
 			const two = src.slice(i, i + 2);
@@ -249,8 +265,13 @@ export function scanSpec(src) {
 		return lo + 1;
 	};
 
-	// `test`, and every `const x = <test name>.extend...`.
+	// `test`, its import aliases (`import { test as base }`), and every
+	// `const x = <test name>.extend...`.
 	const names = new Set(["test"]);
+	for (let i = 0; i + 2 < tokens.length; i++) {
+		const [t, as, alias] = tokens.slice(i, i + 3);
+		if (t.v === "test" && as.v === "as" && alias.t === "id") names.add(alias.v);
+	}
 	for (let i = 0; i + 4 < tokens.length; i++) {
 		const [k, id, eq, base, dot, ext] = tokens.slice(i, i + 6);
 		if (
@@ -282,20 +303,29 @@ export function scanSpec(src) {
 		return { chain: chain.slice(1), open: j, close: close.get(j) };
 	};
 
-	// The first argument's tokens (to its top-level comma).
-	const firstArg = (call) => {
-		const out = [];
+	// The tokens of each argument (split at top-level commas).
+	const args = (call) => {
+		const out = [[]];
 		for (let k = call.open + 1; k < call.close; k++) {
 			const tok = tokens[k];
-			if (tok.v === ",") break;
-			out.push(tok);
+			if (tok.v === ",") {
+				out.push([]);
+				continue;
+			}
+			out.at(-1).push(tok);
 			if (close.has(k)) {
-				for (let m = k + 1; m <= close.get(k); m++) out.push(tokens[m]);
+				for (let m = k + 1; m <= close.get(k); m++) out.at(-1).push(tokens[m]);
 				k = close.get(k);
 			}
 		}
 		return out;
 	};
+	const firstArg = (call) => args(call)[0];
+	const isFunction = (arg) =>
+		!!arg &&
+		(arg.some((t) => t.v === "=>") ||
+			arg[0]?.v === "function" ||
+			arg[0]?.v === "async");
 	const titleOf = (arg) => {
 		if (arg.length === 1 && arg[0].t === "str") {
 			return {
@@ -338,16 +368,20 @@ export function scanSpec(src) {
 				start: lineOf(tokens[i].s),
 				end: lineOf(tokens[call.close].s),
 			};
-			const arg = firstArg(call);
-			const isFn =
-				arg.some((t) => t.v === "=>") ||
-				arg[0]?.v === "function" ||
-				arg[0]?.v === "async";
-			// A title that isn't a literal (a variable, a call) matches anything.
+			const all = args(call);
+			const arg = all[0];
+			// A title that isn't a literal (a variable, a call) matches
+			// anything: a describe's or a test's (`test(name, fn)`, also
+			// `test.fail/fixme/skip(name, fn)`, not `test.skip(cond, why)`).
 			const dynamic = { pattern: ".*", text: "<dynamic title>" };
 			let title = titleOf(arg);
-			if (!title && !isFn && arg.length) {
-				if (kind === "describe" || kind === undefined || kind === "only")
+			if (!title && !isFunction(arg) && arg.length) {
+				if (
+					kind === "describe" ||
+					kind === undefined ||
+					kind === "only" ||
+					(MODIFIERS.has(kind) && kind !== "slow" && isFunction(all[1]))
+				)
 					title = dynamic;
 			}
 			if (kind === "describe" && sub !== "configure") {
@@ -449,6 +483,10 @@ function touchedTests(scan, changes) {
 	return [...out].sort((a, b) => a - b);
 }
 
+/** `test("…"` and `test.only|fail|fixme|skip("…"`, not `x.test(`. */
+const LITERAL_TEST_CALL =
+	/(?<![\w$.])test(?:\.(?:only|fail|fixme|skip))?\(\s*["'`]/g;
+
 /** Which Playwright project dir a repo path's spec belongs to, if any. */
 function specDir(path) {
 	if (!path.endsWith(".spec.ts")) return null;
@@ -462,7 +500,12 @@ function specDir(path) {
  * Playwright grep title alone. Skipped tests (`test.skip("title")`) are
  * left out: they never run.
  */
-export function changedTests({ cwd = ".", base, env = process.env }) {
+export function changedTests({
+	cwd = ".",
+	base,
+	env = process.env,
+	onWarn = (m) => console.error(m),
+}) {
 	const git = (...a) =>
 		execFileSync("git", a, {
 			cwd,
@@ -493,7 +536,16 @@ export function changedTests({ cwd = ".", base, env = process.env }) {
 		const dir = specDir(file);
 		const abs = join(root, file);
 		if (!dir || !existsSync(abs)) continue;
-		const scan = scanSpec(readFileSync(abs, "utf8"));
+		const src = readFileSync(abs, "utf8");
+		const scan = scanSpec(src);
+		// A backstop for the scanner: fewer tests than a plain search for
+		// `test("…"` finds means it lost its way in the file.
+		const plain = src.match(LITERAL_TEST_CALL)?.length ?? 0;
+		if (scan.tests.length < plain) {
+			onWarn(
+				`flake-check: found ${scan.tests.length} of at least ${plain} tests in ${file}: some changed ones may be missing`,
+			);
+		}
 		const touched = untracked.has(file)
 			? scan.tests.map((_, i) => i)
 			: touchedTests(
@@ -519,31 +571,114 @@ export function changedTests({ cwd = ".", base, env = process.env }) {
 	return out;
 }
 
+/** A -g pattern's most length: argv strings stop at 128 KiB on Linux. */
+const MAX_GREP = 32 * 1024;
+
 /**
  * The flake-check runs for `tests`: one per set of projects, `{ projects,
- * specs, grep, tests }`, `grep` matching exactly those tests. A test runs
- * on chromium and the phone, minus the one it skips, minus the phone when
- * `noPhone`; the extension's on its own project.
+ * specs, grep, tests }` (tests as `{ name, grep }`), `grep` matching
+ * exactly those tests; a set whose grep would be too long for argv is
+ * split, by spec, then by test. A test runs on chromium and the phone,
+ * minus the one it skips (CRB_NO_PHONE doesn't count: the ready check
+ * runs the phone wherever a test does); one that seems to skip both runs
+ * on both (`note`). The extension's run on their own project.
  */
-export function planRuns(tests, { noPhone = false } = {}) {
+export function planRuns(tests) {
 	const groups = new Map();
 	for (const t of tests) {
 		let projects;
+		let note;
 		if (t.project) projects = [t.project];
-		else {
+		else if (t.skipsDesktop && t.skipsPhone) {
+			projects = ["chromium", "phone"];
+			note = "seems to skip both projects: runs on both";
+		} else {
 			projects = [];
 			if (!t.skipsDesktop) projects.push("chromium");
-			if (!t.skipsPhone && !noPhone) projects.push("phone");
+			if (!t.skipsPhone) projects.push("phone");
 		}
-		if (!projects.length) continue;
 		const key = projects.join(",");
 		if (!groups.has(key)) groups.set(key, []);
-		groups.get(key).push(t);
+		groups.get(key).push({ ...t, note });
 	}
-	return [...groups].map(([key, ts]) => ({
-		projects: key.split(","),
-		specs: [...new Set(ts.map((t) => t.file))],
-		grep: `(?:${ts.map((t) => t.grep).join("|")})`,
-		tests: ts.map((t) => `${t.file} › ${t.title}`),
-	}));
+	const runs = [];
+	const add = (projects, ts) =>
+		runs.push({
+			projects,
+			specs: [...new Set(ts.map((t) => t.file))],
+			grep: `(?:${ts.map((t) => t.grep).join("|")})`,
+			tests: ts.map((t) => ({
+				name: `${t.file} › ${t.title}`,
+				grep: t.grep,
+				...(t.note ? { note: t.note } : {}),
+			})),
+		});
+	const size = (ts) => ts.reduce((n, t) => n + t.grep.length + 1, 6);
+	for (const [key, ts] of groups) {
+		const projects = key.split(",");
+		if (size(ts) <= MAX_GREP) {
+			add(projects, ts);
+			continue;
+		}
+		for (const file of new Set(ts.map((t) => t.file))) {
+			let chunk = [];
+			for (const t of ts.filter((x) => x.file === file)) {
+				if (chunk.length && size([...chunk, t]) > MAX_GREP) {
+					add(projects, chunk);
+					chunk = [];
+				}
+				chunk.push(t);
+			}
+			if (chunk.length) add(projects, chunk);
+		}
+	}
+	return runs;
+}
+
+/**
+ * Each of `run`'s planned tests against a Playwright JSON report of that
+ * run: `{ rows, missing }`, rows as `{ name, note, cells }` with a cell per
+ * planned project, `{ passed, runs, skipped }` (a skipped run is not a
+ * run), and `missing` the `{ name, project }` the report has no run of at
+ * all: a title the grep didn't match, never a pass.
+ */
+export function checkRuns(report, run) {
+	const seen = [];
+	const walk = (suite, path) => {
+		const here = suite.title ? [...path, suite.title] : path;
+		for (const spec of suite.specs ?? []) {
+			const tags = (spec.tags ?? []).map((t) =>
+				t.startsWith("@") ? t : `@${t}`,
+			);
+			for (const t of spec.tests ?? []) {
+				seen.push({
+					title: ["", t.projectName, ...here, spec.title, ...tags].join(" "),
+					project: t.projectName,
+					status: t.status,
+				});
+			}
+		}
+		for (const s of suite.suites ?? []) walk(s, here);
+	};
+	for (const s of report?.suites ?? []) walk(s, []);
+	const rows = [];
+	const missing = [];
+	for (const test of run.tests) {
+		const re = new RegExp(test.grep, "i");
+		const cells = {};
+		for (const project of run.projects) {
+			const mine = seen.filter(
+				(x) => x.project === project && re.test(x.title),
+			);
+			if (!mine.length) missing.push({ name: test.name, project });
+			const skipped = mine.filter((x) => x.status === "skipped").length;
+			cells[project] = {
+				passed: mine.filter((x) => x.status === "expected").length,
+				runs: mine.length - skipped,
+				skipped,
+			};
+		}
+		rows.push({ name: test.name, note: test.note, cells });
+	}
+	return { rows, missing };
 }

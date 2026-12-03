@@ -17,17 +17,19 @@
 // --changed runs exactly the e2e tests added or changed since `base` (the
 // merge-base of it and HEAD; default $CRB_BASE, else the branch this one
 // forked from, as verify:fast), each by its title, on chromium and the
-// phone unless it skips one (or CRB_NO_PHONE=1), the extension's on their
-// project; then lists each test's passed runs per project. A test counts
-// as changed when a changed line falls inside it, or inside a hook or
-// setting of its describe (scripts/changed-tests.mjs); a changed helper or
-// shared fixture (e2e/fixtures.ts) changes no test. --list prints the
-// tests and runs nothing.
+// phone unless it skips one (CRB_NO_PHONE is ignored: the ready check runs
+// the phone wherever a test does), the extension's on their project; then
+// lists each test's passed runs per project, and fails when a planned test
+// got no run on a planned project. A test counts as changed when a changed
+// line falls inside it, or inside a hook or setting of its describe
+// (scripts/changed-tests.mjs); a changed helper or shared fixture
+// (e2e/fixtures.ts) changes no test. --list prints the tests and runs
+// nothing.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedTests, planRuns } from "./changed-tests.mjs";
+import { changedTests, checkRuns, planRuns } from "./changed-tests.mjs";
 import { parseFlakeArgs } from "./flake-check-args.mjs";
 import { defaultBase } from "./fork-point.mjs";
 
@@ -42,11 +44,15 @@ if ("error" in parsed) {
 }
 
 // --changed: the runs, planned before the turn in the queue (which counts
-// their spec files) and passed to the run inside it.
+// their spec files), in a file whose path goes to the run inside it
+// (CRB_FLAKE_PLAN). Only a run in its held slot takes a plan it is given.
 let plan = null;
+let planDir = null;
 if (parsed.changed !== undefined) {
-	if (process.env.CRB_FLAKE_PLAN) plan = JSON.parse(process.env.CRB_FLAKE_PLAN);
-	else {
+	if (process.env.CRB_QUEUE_HELD && process.env.CRB_FLAKE_PLAN) {
+		plan = JSON.parse(readFileSync(process.env.CRB_FLAKE_PLAN, "utf8"));
+	} else {
+		delete process.env.CRB_FLAKE_PLAN;
 		const base = defaultBase(parsed.changed);
 		let tests;
 		try {
@@ -55,17 +61,27 @@ if (parsed.changed !== undefined) {
 			console.error(`flake-check: can't diff against ${base}: ${e.message}`);
 			process.exit(2);
 		}
-		plan = planRuns(tests, { noPhone: process.env.CRB_NO_PHONE === "1" });
+		plan = planRuns(tests);
 		const count = plan.reduce((n, r) => n + r.tests.length, 0);
 		console.log(
 			`flake-check --changed ${base}: ${count} new or changed e2e test(s)`,
 		);
+		if (process.env.CRB_NO_PHONE === "1" && count) {
+			console.log(
+				"  (CRB_NO_PHONE=1 is ignored: the phone runs wherever a test does)",
+			);
+		}
 		for (const run of plan) {
 			console.log(`  ${run.projects.join(" + ")}:`);
-			for (const t of run.tests) console.log(`    ${t}`);
+			for (const t of run.tests) {
+				console.log(`    ${t.name}${t.note ? `  (${t.note})` : ""}`);
+			}
 		}
 		if (parsed.list || !count) process.exit(0);
-		process.env.CRB_FLAKE_PLAN = JSON.stringify(plan);
+		planDir = mkdtempSync(join(tmpdir(), "crb-flake-plan-"));
+		process.env.CRB_FLAKE_PLAN = join(planDir, "plan.json");
+		writeFileSync(process.env.CRB_FLAKE_PLAN, JSON.stringify(plan));
+		process.on("exit", () => rmSync(planDir, { recursive: true, force: true }));
 	}
 }
 
@@ -129,8 +145,9 @@ async function check() {
 	};
 
 	const results = [];
-	/** --changed: [test, { project: [passed, runs] }]. */
-	const counts = [];
+	/** --changed: each planned test's runs per project (checkRuns). */
+	const rows = [];
+	const missing = [];
 	if (units.length) {
 		const vitest = ["exec", "vitest", "run", ...units];
 		if (grep) vitest.push("-t", grep);
@@ -138,6 +155,8 @@ async function check() {
 			results.push([`unit run ${i}/${runs}`, await sh("pnpm", vitest)]);
 		}
 	}
+	// The ready check runs the phone wherever a test does.
+	if (plan) delete process.env.CRB_NO_PHONE;
 	for (const run of plan ?? []) {
 		// The JSON report (playwright.config.ts) gives each test's runs.
 		const dir = mkdtempSync(join(tmpdir(), "crb-flake-"));
@@ -152,11 +171,13 @@ async function check() {
 		];
 		const status = await sh("node", pw);
 		results.push([`e2e ×${runs} ${run.projects.join(" + ")}`, status]);
+		let report = null;
 		try {
-			counts.push(
-				...perTest(JSON.parse(readFileSync(process.env.CRB_TEST_JSON, "utf8"))),
-			);
+			report = JSON.parse(readFileSync(process.env.CRB_TEST_JSON, "utf8"));
 		} catch {}
+		const checked = checkRuns(report, run);
+		rows.push(...checked.rows);
+		missing.push(...checked.missing);
 		rmSync(dir, { recursive: true, force: true });
 	}
 	if (specs.length) {
@@ -176,38 +197,18 @@ async function check() {
 	for (const [what, status] of results) {
 		console.log(`  ${status === 0 ? "pass" : "FAIL"}  ${what}`);
 	}
-	if (counts.length) console.log("\npassed runs per test:");
-	for (const [test, byProject] of counts) {
-		const cells = Object.entries(byProject).map(
-			([p, [passed, all]]) => `${passed}/${all} ${p}`,
+	if (rows.length) console.log("\npassed runs per test:");
+	for (const { name, note, cells } of rows) {
+		const text = Object.entries(cells).map(
+			([p, c]) =>
+				`${c.passed}/${c.runs} ${p}${c.skipped ? ` (${c.skipped} skipped)` : ""}`,
 		);
-		console.log(`  ${cells.join("  ")}  ${test}`);
+		console.log(`  ${text.join("  ")}  ${name}${note ? `  (${note})` : ""}`);
 	}
+	// A planned test with no run is a miss, never a pass.
+	for (const { name, project } of missing) {
+		console.log(`  FAIL  planned test ran 0 times on ${project}: ${name}`);
+	}
+	if (missing.length) process.exit(1);
 	process.exit(results.length && results.every(([, s]) => s === 0) ? 0 : 1);
-}
-
-/**
- * Each test of a Playwright JSON report, as "file › describe › title" and
- * its passed and total runs per project (a skipped run counts in neither).
- */
-function perTest(report) {
-	const out = new Map();
-	const walk = (suite, path) => {
-		const here = suite.title ? [...path, suite.title] : path;
-		for (const spec of suite.specs ?? []) {
-			const name = [...here, spec.title].join(" › ");
-			if (!out.has(name)) out.set(name, {});
-			const byProject = out.get(name);
-			for (const t of spec.tests ?? []) {
-				if (t.status === "skipped") continue;
-				byProject[t.projectName] ??= [0, 0];
-				const cell = byProject[t.projectName];
-				cell[1]++;
-				if (t.status === "expected") cell[0]++;
-			}
-		}
-		for (const s of suite.suites ?? []) walk(s, here);
-	};
-	for (const s of report.suites ?? []) walk(s, []);
-	return [...out];
 }

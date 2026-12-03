@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createGitFixture,
 	GIT_TEST_TIMEOUTS,
@@ -12,6 +13,7 @@ import {
 	type ChangedTest,
 	changedLines,
 	changedTests,
+	checkRuns,
 	escapeRegex,
 	planRuns,
 	scanSpec,
@@ -100,6 +102,58 @@ describe("scanSpec", () => {
 			["c", false, false, false],
 			["d", false, false, true],
 			["off › e", false, false, true],
+		]);
+	});
+});
+
+describe("scanSpec, past what used to lose it", () => {
+	it("a regex with a quote, backtick or brace inside a title's substitution", () => {
+		const src = [
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a spec's source
+			'test(`a ${s.replace(/\'/g, "")} z`, async () => {});',
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a spec's source
+			"test(`q ${s.replace(/`/g, '')} z`, async () => {});",
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a spec's source
+			"test(`r ${s.replace(/}/g, '')} z`, async () => {});",
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a spec's source
+			"test(`n ${`in ${x / 2}`} z`, async () => {});",
+			'test("b", async () => {});',
+			'test("c", async () => {});',
+		].join("\n");
+		expect(scanSpec(src).tests.map((t) => t.titles)).toEqual([
+			["a .* z"],
+			["q .* z"],
+			["r .* z"],
+			["n .* z"],
+			["b"],
+			["c"],
+		]);
+	});
+
+	it("test.fail(name, fn) with a variable title is a test; test.skip(cond, why) isn't", () => {
+		const src = [
+			"test.fail(name, async () => {});",
+			"test.fixme(other, async () => {});",
+			"test.skip(cond, 'why');",
+			"test('t', async () => {});",
+		].join("\n");
+		expect(scanSpec(src).tests.map((t) => [t.titles, t.skipped])).toEqual([
+			[[".*"], false],
+			[[".*"], true],
+			[["t"], false],
+		]);
+	});
+
+	it("knows tests on an import alias of test and its extend", () => {
+		const src = [
+			'import { expect, test as base } from "./fixtures";',
+			"const t = base.extend({ x: 1 });",
+			"base('on the alias', async () => {});",
+			"t('on its extend', async () => {});",
+		].join("\n");
+		expect(scanSpec(src).tests.map((t) => t.title)).toEqual([
+			"on the alias",
+			"on its extend",
 		]);
 	});
 });
@@ -250,6 +304,54 @@ describe("changedTests", () => {
 		expect(changed()).toEqual(["e2e/x.spec.ts › D › a"]);
 	});
 
+	it("warns when the scanner finds fewer tests than a plain search", () => {
+		setup();
+		// A regex after `)` reads as a division here: its backtick swallows
+		// the rest of the file.
+		write(
+			"e2e/x.spec.ts",
+			`${spec({ ...base, a: "if (ok) /\\`/.test(s);" })}\ntest("after", async () => {});\n`,
+		);
+		const warnings: string[] = [];
+		changedTests({
+			cwd: repo?.path,
+			base: "base",
+			env: testGitEnv(),
+			onWarn: (m) => warnings.push(m),
+		});
+		expect(warnings).toEqual([
+			expect.stringMatching(
+				/found \d+ of at least 4 tests in e2e\/x\.spec\.ts/,
+			),
+		]);
+	});
+
+	it("flake-check --changed plans for itself outside a held slot, whatever CRB_FLAKE_PLAN says", () => {
+		setup();
+		write("e2e/x.spec.ts", spec({ ...base, b: "const y = 3;" }));
+		const out = execFileSync(
+			process.execPath,
+			[
+				join(import.meta.dirname, "flake-check.mjs"),
+				"--changed",
+				"base",
+				"--list",
+			],
+			{
+				cwd: repo?.path,
+				encoding: "utf8",
+				env: testGitEnv({
+					CRB_FLAKE_PLAN: join(repo?.path ?? "", "stale-plan.json"),
+					CRB_QUEUE_HELD: "",
+					CRB_NO_PHONE: "1",
+				}),
+			},
+		);
+		expect(out).toContain("1 new or changed e2e test(s)");
+		expect(out).toContain("CRB_NO_PHONE=1 is ignored");
+		expect(out).toContain("chromium + phone:\n    e2e/x.spec.ts › D › b");
+	});
+
 	it("each test's grep matches it alone", () => {
 		setup();
 		write("e2e/x.spec.ts", spec({ ...base, a: "2;", "c (x.y)": "3;" }));
@@ -301,11 +403,105 @@ describe("planRuns", () => {
 		expect(matches(both, " chromium x.spec.ts b")).toBe(false);
 	});
 
-	it("CRB_NO_PHONE: no phone runs; a phone-only test has none", () => {
-		const runs = planRuns([t("a"), t("c", { skipsDesktop: true })], {
-			noPhone: true,
-		});
-		expect(runs.map((r) => r.projects)).toEqual([["chromium"]]);
+	it("ignores CRB_NO_PHONE; a test that seems to skip both runs on both, noted", () => {
+		process.env.CRB_NO_PHONE = "1";
+		try {
+			const runs = planRuns([
+				t("a"),
+				t("c", { skipsDesktop: true }),
+				t("both", { skipsDesktop: true, skipsPhone: true }),
+			]);
+			expect(
+				runs.map((r) => [r.projects, r.tests.map((x) => x.note ?? "")]),
+			).toEqual([
+				[
+					["chromium", "phone"],
+					["", expect.stringContaining("skip both")],
+				],
+				[["phone"], [""]],
+			]);
+		} finally {
+			delete process.env.CRB_NO_PHONE;
+		}
+	});
+
+	it("splits a group whose grep would be too long for argv, by spec", () => {
+		const long = "x".repeat(1000);
+		const tests = Array.from({ length: 80 }, (_, i) =>
+			t(`${long} ${i}`, { file: `e2e/${i % 4}.spec.ts` }),
+		);
+		const runs = planRuns(tests);
+		expect(runs.length).toBeGreaterThan(1);
+		for (const r of runs) {
+			expect(r.grep.length).toBeLessThanOrEqual(32 * 1024);
+			expect(r.specs).toHaveLength(1);
+		}
+		expect(runs.flatMap((r) => r.tests).length).toBe(80);
+	});
+});
+
+describe("checkRuns", () => {
+	const grep = (file: string, title: string) =>
+		` ${escapeRegex(file)} ${escapeRegex(title)}(?: @\\S+)*$`;
+	const run = {
+		projects: ["chromium", "phone"],
+		specs: ["e2e/x.spec.ts"],
+		grep: "",
+		tests: [
+			{ name: "e2e/x.spec.ts › a", grep: grep("x.spec.ts", "a") },
+			{ name: "e2e/x.spec.ts › b", grep: grep("x.spec.ts", "b") },
+		],
+	};
+	const result = (projectName: string, status: string) => ({
+		projectName,
+		status,
+	});
+	const report = {
+		suites: [
+			{
+				title: "x.spec.ts",
+				specs: [
+					{
+						title: "a",
+						tests: [
+							result("chromium", "expected"),
+							result("chromium", "unexpected"),
+							result("phone", "skipped"),
+						],
+					},
+					// b: its grep missed it on the phone.
+					{ title: "b", tests: [result("chromium", "expected")] },
+				],
+			},
+		],
+	};
+
+	it("counts each planned test's runs per project, a skip apart", () => {
+		expect(checkRuns(report, run).rows).toEqual([
+			{
+				name: "e2e/x.spec.ts › a",
+				note: undefined,
+				cells: {
+					chromium: { passed: 1, runs: 2, skipped: 0 },
+					phone: { passed: 0, runs: 0, skipped: 1 },
+				},
+			},
+			{
+				name: "e2e/x.spec.ts › b",
+				note: undefined,
+				cells: {
+					chromium: { passed: 1, runs: 1, skipped: 0 },
+					phone: { passed: 0, runs: 0, skipped: 0 },
+				},
+			},
+		]);
+	});
+
+	it("names a planned test with no run on a planned project; no report misses all", () => {
+		expect(checkRuns(report, run).missing).toEqual([
+			{ name: "e2e/x.spec.ts › b", project: "phone" },
+		]);
+		expect(checkRuns(null, run).missing).toHaveLength(4);
 	});
 });
 
@@ -317,15 +513,25 @@ describe("the queue's count for --changed", () => {
 		"--changed",
 		"origin/master",
 	];
-	const plan = (...specCounts: number[]) =>
-		JSON.stringify(
-			specCounts.map((n) => ({
-				projects: ["chromium"],
-				specs: Array.from({ length: n }, (_, i) => `e2e/${i}.spec.ts`),
-				grep: "x",
-				tests: [],
-			})),
+	const dir = mkdtempSync(join(tmpdir(), "crb-plan-test-"));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	let n = 0;
+	/** A plan file with runs of these many specs; its path. */
+	const plan = (...specCounts: number[]) => {
+		const path = join(dir, `plan-${n++}.json`);
+		writeFileSync(
+			path,
+			JSON.stringify(
+				specCounts.map((k) => ({
+					projects: ["chromium"],
+					specs: Array.from({ length: k }, (_, i) => `e2e/${i}.spec.ts`),
+					grep: "x",
+					tests: [],
+				})),
+			),
 		);
+		return path;
+	};
 	const full = ([cmd, ...args]: string[], env: NodeJS.ProcessEnv) =>
 		isFullRun(cmd ?? "", args, { env });
 
@@ -346,5 +552,8 @@ describe("the queue's count for --changed", () => {
 
 	it("no plan to read: full", () => {
 		expect(full([...flake, "--runs", "1"], {})).toBe(true);
+		expect(
+			full([...flake, "--runs", "1"], { CRB_FLAKE_PLAN: join(dir, "none") }),
+		).toBe(true);
 	});
 });

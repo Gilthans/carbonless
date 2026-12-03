@@ -193,8 +193,8 @@ const MANY_FLAKE_RUNS = 10;
  * - Playwright with no spec and no --grep, or filters matching more than
  *   MANY_SPECS specs;
  * - flake-check with --load, or more than MANY_FLAKE_RUNS files × runs
- *   (with --changed, the spec files of each run it planned, in
- *   CRB_FLAKE_PLAN);
+ *   (with --changed, the spec files of each run it planned, in the file
+ *   CRB_FLAKE_PLAN names);
  * - but `-g`/`--grep`, `--last-failed` and `--only-changed` count as short
  *   whatever they may match: the worker budget bounds their load;
  * - anything else (`pnpm verify`'s sh -c, an unknown command), and any
@@ -345,10 +345,10 @@ function flakeFull(args, env) {
 	if ("error" in parsed) return true;
 	let files = parsed.units.length + parsed.specs.length;
 	if (parsed.changed !== undefined) {
-		// --changed: the runs flake-check planned before its turn, each a
-		// spec list (CRB_FLAKE_PLAN); none passed, we can't tell.
+		// --changed: the runs flake-check planned before its turn, in the
+		// file CRB_FLAKE_PLAN names; none to read, we can't tell.
 		try {
-			const plan = JSON.parse(env.CRB_FLAKE_PLAN ?? "");
+			const plan = JSON.parse(readFileSync(env.CRB_FLAKE_PLAN ?? "", "utf8"));
 			files = plan.reduce((n, run) => n + run.specs.length, 0);
 		} catch {
 			return true;

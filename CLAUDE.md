@@ -112,7 +112,8 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   things, breakpoints and `useMedia`/`isMobile` code, sticky or scrolling
   behaviour, touch targets, or anything in `e2e/mobile.spec.ts`'s ground.
   Otherwise set `CRB_NO_PHONE=1`, which drops the phone project from any
-  Playwright run (`verify:fast`, `test:e2e`, `flake-check`). When unsure,
+  Playwright run (`verify:fast`, `test:e2e`, `flake-check` but its
+  `--changed`). When unsure,
   include the phone.
 - Test queue (for a machine shared by several agents): when
   `~/.config/carbonless/queue.json` exists (`{"slots": 1, "shortSlots":
@@ -265,12 +266,13 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   agents, and the loops slow their runs too). `--changed [base]` (base as
   `verify:fast`'s) runs exactly the e2e tests added or changed since the
   merge-base, each by title, on chromium and the phone unless the test
-  skips one (or `CRB_NO_PHONE=1`), and prints each test's passed runs;
-  `--list` only lists them. A test counts as changed when a changed line is
-  inside it or a hook of its describe; a changed helper or shared fixture
-  changes none. Run it on every e2e test a PR adds or changes (below), on
-  every unit test you add or change that involves timing, concurrency, a
-  spinner or a gate, and on a test you saw fail once.
+  skips one (it ignores `CRB_NO_PHONE`), prints each test's passed runs and
+  fails when a planned test didn't run; `--list` only lists them. A test
+  counts as changed when a changed line is inside it or a hook of its
+  describe; a changed helper or shared fixture changes none. Before a PR is
+  ready: "How we work". Also run it on every unit test you add or change
+  that involves timing, concurrency, a spinner or a gate, and on a test you
+  saw fail once.
 - `pnpm ci-flakes [--since 7d] [--branch b] [--json]`: CI's flake rate
   (failed attempts whose every failure passed on its rerun, over all
   attempts) and the flaky tests behind it, from each test job's
@@ -490,9 +492,8 @@ branch (PRs only), and never create or move a `v*` tag.
     `src/shared/markdownEscape.ts`), argv, URLs or hrefs (`safeHref`) and git
     args (checked OIDs and refs, paths after `--`), with a test that fails
     without it.
-  - **Flake-check counts** for every new or changed e2e test (`pnpm
-    flake-check --changed origin/master --runs 10`), in the report and the
-    PR body.
+  - **Flake-check counts** for every new or changed e2e test, in the report
+    and the PR body (the ready step below).
 - The coordinator cherry-picks reviewed commits onto the feature branch (or has
   the agent rebase when they conflict), pushes the combined branch and lets
   CI run the full suite on its PR, (re)starts the branch's instance and sends
@@ -503,11 +504,12 @@ branch (PRs only), and never create or move a `v*` tag.
   passes `pnpm verify:fast` and its targeted specs (a draft while work is
   still under way: CI runs on PRs only, so this is how a branch gets the
   full suite): a title, and a body with what changed, what to QA (with
-  links), edge cases, and the attribution line. Before calling a PR ready,
-  the implementer runs `pnpm flake-check --changed origin/master --runs 10`
-  (every new or changed e2e test, 10 runs, phone included where it runs)
-  and gives the passed counts in the report and the PR body (the owner: "better
-  it fails there than later on an unrelated PR"). CI must be green before
+  links), edge cases, and the attribution line. **Ready step:** before
+  calling a PR ready, the implementer runs `pnpm flake-check --changed
+  origin/master --runs 10` (every new or changed e2e test, 10 runs, the
+  phone wherever the test runs on it) and gives the passed counts in the
+  report and the PR body (the owner: "better it fails there than later on
+  an unrelated PR"). CI must be green before
   asking the owner to merge. A CI failure is read from its logs and traces
   (`gh run view --log-failed`, the `test-traces-*` and `playwright-report-*`
   artifacts), fixed and pushed; a failure that looks unrelated is rerun once
