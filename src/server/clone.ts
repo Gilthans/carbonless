@@ -107,6 +107,20 @@ function deadHolder(content: string): boolean {
 	}
 }
 
+/** The pid of a lock's holder when it is a process alive on this host, else null. */
+function liveHolder(content: string): number | null {
+	const [host, pid] = content.trim().split(" ");
+	if (host !== hostname() || !pid || !/^\d+$/.test(pid)) return null;
+	try {
+		process.kill(Number(pid), 0);
+		return Number(pid);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM"
+			? Number(pid)
+			: null;
+	}
+}
+
 /**
  * Removes `lock` only if it still holds `content`. The lock is first renamed
  * aside, so two waiters that both judged the same lock stale can't remove a
@@ -199,8 +213,13 @@ export async function withRepoLock<T>(
 				// Refused at the deadline: said as such, not as a lock to
 				// delete (maintenance, which never waits, reads it as busy).
 				if (created !== false) throw created;
+				// A live crb on this host holds it (a PR fetch may run up to
+				// PR_FETCH_TIMEOUT_MS): busy, never a lock to delete.
+				const pid = content === undefined ? null : liveHolder(content);
 				throw new GitError(
-					`Timed out waiting for ${lock}. If no other crb is running, delete it.`,
+					pid !== null
+						? `Timed out waiting for ${lock}: crb (pid ${pid}) is still using the repo; try again`
+						: `Timed out waiting for ${lock}. If no other crb is running, delete it.`,
 				);
 			}
 			await sleep(100);

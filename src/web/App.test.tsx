@@ -764,12 +764,56 @@ describe("App", () => {
 		expect(calls("/api/session")).toBe(1);
 		failed = false;
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		// The error's slot stays, hidden, the title's frame laid over it:
+		// the header doesn't change height (principle 8).
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId("header-error")).getByTestId(
+					"header-loading",
+				),
+			).toHaveClass("absolute", "inset-0"),
+		);
+		const kept = screen.getByTestId("header-error").firstElementChild;
+		expect(kept).toHaveClass("invisible");
+		expect(kept).toHaveAttribute("aria-hidden", "true");
+		expect(kept).toHaveTextContent("GitHub didn't send the PR");
 		await expectLoadingThen({
 			loading: () => screen.queryByRole("status", { name: "Loading the PR" }),
 			empty: [
 				() => screen.queryByRole("alert"),
 				() => screen.queryByRole("button", { name: "Retry" }),
 			],
+			release: () => session.release(info),
+			result: () =>
+				screen.queryByRole("heading", { level: 1, name: "Add widget cache" }),
+		});
+		expect(calls("/api/session")).toBe(2);
+	});
+	it("a failed load isn't shown again on the next visit: Back, then the review again, asks anew (CAR-432)", async () => {
+		const session = heldJson();
+		let failed = true;
+		const { router } = renderApp({
+			"/api/session": {
+				get status() {
+					return failed ? 502 : 200;
+				},
+				get body() {
+					return failed ? { error: "GitHub stalled" } : session.response;
+				},
+			},
+		});
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"GitHub stalled",
+		);
+		await act(() => router.navigate({ to: "/" }));
+		await waitFor(() =>
+			expect(router.state.resolvedLocation?.pathname).toBe("/"),
+		);
+		failed = false;
+		await act(() => router.navigate({ to: "/r/$id", params: { id: ID } }));
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading the PR" }),
+			empty: [() => screen.queryByText("GitHub stalled")],
 			release: () => session.release(info),
 			result: () =>
 				screen.queryByRole("heading", { level: 1, name: "Add widget cache" }),

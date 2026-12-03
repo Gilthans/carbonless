@@ -522,7 +522,11 @@ function startGit(
 	// pipes to close.
 	let timedOut = false;
 	const stop = (message: string, byTimer = false) => {
+		// Once: a timer and an abort (or a settled git) never kill twice.
+		if (timedOut) return;
 		timedOut = true;
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
 		endStep();
 		span?.end({ exit: "killed" }, message);
 		let swept = Promise.resolve();

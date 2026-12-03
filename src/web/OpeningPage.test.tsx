@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectLoadingThen } from "../../test/loading";
 import { createAppRouter } from "./router";
 
 const ID = "01cccccccccccccccccccccccc";
@@ -201,6 +202,8 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 				await held;
 				return json(200, { id: ID });
 			}
+			// The review's page, once there: loading for as long as the test.
+			if (input === "/api/session") return new Promise<Response>(() => {});
 			return new Response("{}", { status: 404 });
 		});
 		vi.stubGlobal("fetch", fetch);
@@ -210,16 +213,16 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 		);
 		expect(screen.queryByTestId("opening-busy")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-		// Asked again: loading, not the old error.
-		await waitFor(() =>
-			expect(screen.getByTestId("opening-busy")).toHaveAttribute(
-				"aria-busy",
-				"true",
-			),
-		);
-		expect(screen.queryByRole("alert")).toBeNull();
-		expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-		release();
+		// Asked again: loading, not the old error; then the review's page.
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Opening the PR" }),
+			empty: [
+				() => screen.queryByRole("alert"),
+				() => screen.queryByRole("button", { name: "Retry" }),
+			],
+			release,
+			result: () => screen.queryByTestId("header-loading"),
+		});
 		await waitFor(() =>
 			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}`),
 		);

@@ -145,24 +145,44 @@ describe("a PR fetch GitHub never answers", () => {
 		origin.cleanup();
 	});
 
-	it("ends after PR_FETCH_TIMEOUT_MS: git's tree killed, the lock let go, a timeout error; the next fetch fetches again", async () => {
-		let settled = false;
-		const failed = fetchPr(clone, meta(1, head)).then(
-			() => null,
-			(error: Error) => error,
+	/** `promise`'s outcome as it settles: its error, or null. */
+	const watch = (promise: Promise<unknown>) => {
+		const state: { done: boolean; error: Error | null } = {
+			done: false,
+			error: null,
+		};
+		promise.then(
+			() => {
+				state.done = true;
+			},
+			(error: Error) => {
+				state.error = error;
+				state.done = true;
+			},
 		);
-		void failed.then(() => {
-			settled = true;
-		});
+		return state;
+	};
+
+	/**
+	 * Waits for `state` to settle on checks that move fake time too: on
+	 * Windows the kill's sweep polls on setTimeout (winTree.ts settleDead),
+	 * which a bare await would leave stopped. taskkill and the sweep's
+	 * PowerShell take seconds on a loaded runner: 20 s of looking.
+	 */
+	const settled = (state: { done: boolean }) =>
+		vi.waitFor(() => expect(state.done).toBe(true), { timeout: 20_000 });
+
+	it("ends after PR_FETCH_TIMEOUT_MS: git's tree killed, the lock let go, a timeout error; the next fetch fetches again", async () => {
+		const fetch = watch(fetchPr(clone, meta(1, head)));
 		await connected(1);
 		const [stall = 0] = stalls();
-		expect(settled).toBe(false);
+		expect(fetch.done).toBe(false);
 		expect(gitChildren().some((c) => c.includes(" fetch "))).toBe(true);
 
 		vi.advanceTimersByTime(PR_FETCH_TIMEOUT_MS);
-		const error = await failed;
-		expect(error).toBeInstanceOf(FetchTimeoutError);
-		expect(error?.message).toBe(
+		await settled(fetch);
+		expect(fetch.error).toBeInstanceOf(FetchTimeoutError);
+		expect(fetch.error?.message).toBe(
 			"GitHub didn't send the PR within 5 min; try again",
 		);
 		// Settled only once git had exited: none runs.
@@ -183,18 +203,48 @@ describe("a PR fetch GitHub never answers", () => {
 		expect(stalls()).toHaveLength(1);
 	});
 
+	it("counts from git's start: the time it waits for the repo lock isn't in it", async () => {
+		let release = () => {};
+		const held = withRepoLock(
+			clone,
+			() =>
+				new Promise<void>((r) => {
+					release = r;
+				}),
+		);
+		await vi.waitFor(() => expect(existsSync(`${clone}.lock`)).toBe(true));
+		const fetch = watch(fetchPr(clone, meta(1, head)));
+		// Past the limit while the fetch waits for the lock (whose own
+		// deadline is on the real clock): nothing ran, so nothing ends.
+		vi.advanceTimersByTime(PR_FETCH_TIMEOUT_MS + 1);
+		expect(stalls()).toHaveLength(0);
+		release();
+		await held;
+		await connected(1);
+		expect(fetch.done).toBe(false);
+		// Short of a full limit from git's start: still running, for as long
+		// as 2 s of looking. The margin covers what the checks move the
+		// clock (50 ms each: at most 10 s in connected(), 2 s here).
+		vi.advanceTimersByTime(PR_FETCH_TIMEOUT_MS - 15_000);
+		await expect(
+			vi.waitFor(() => expect(fetch.done).toBe(true), { timeout: 2000 }),
+		).rejects.toThrow();
+		expect(gitChildren().some((c) => c.includes(" fetch "))).toBe(true);
+		vi.advanceTimersByTime(15_000);
+		await settled(fetch);
+		expect(fetch.error).toBeInstanceOf(FetchTimeoutError);
+	});
+
 	it("a prefetch that timed out fails the open: no second fetch as long", async () => {
 		const early = await prefetchPr("acme", "widget", 1);
 		expect(early?.base).toBe("main");
-		const failed = fetchPr(clone, meta(1, head), {
-			prefetched: early ?? undefined,
-		}).then(
-			() => null,
-			(error: Error) => error,
+		const fetch = watch(
+			fetchPr(clone, meta(1, head), { prefetched: early ?? undefined }),
 		);
 		await connected(1);
 		vi.advanceTimersByTime(PR_FETCH_TIMEOUT_MS);
-		expect(await failed).toBeInstanceOf(FetchTimeoutError);
+		await settled(fetch);
+		expect(fetch.error).toBeInstanceOf(FetchTimeoutError);
 		expect(gitChildren()).toEqual([]);
 		expect(stalls()).toHaveLength(1);
 	});
