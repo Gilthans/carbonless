@@ -94,6 +94,7 @@ import {
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
+import { lazyCompilers } from "./lazyCompilers.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
@@ -412,6 +413,9 @@ export async function buildApp(
 		// preconnected sockets. Every write is already an atomic git commit,
 		// so there's nothing to drain.
 		forceCloseConnections: true,
+		// Its ajv and serializer compiler load only for a route with a
+		// schema, not before crb listens (lazyCompilers.ts, CAR-433).
+		schemaController: { compilersFactory: lazyCompilers() },
 	});
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);

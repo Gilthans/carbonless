@@ -134,7 +134,28 @@ describe("crb serve", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("starts without loading the agent SDK", async () => {
+	/** What no request needs (CAR-433): its URL's mark, by what it is. */
+	const DEFERRED: Record<string, string> = {
+		"agent SDK": "@agentclientprotocol",
+		"MCP SDK": "@modelcontextprotocol",
+		zod: "/node_modules/.pnpm/zod@",
+		ajv: "/node_modules/.pnpm/ajv@",
+		"fast-json-stringify's compiler": "/fast-json-stringify-compiler/",
+		"cross-spawn": "/node_modules/.pnpm/cross-spawn@",
+		"crb's MCP tools": "/src/server/mcp/server.ts",
+		"the telemetry mailbox": "/src/server/telemetry/mailbox.ts",
+		"cache upkeep": "/src/server/diskCaches.ts",
+		maintenance: "/src/server/maintenance.ts",
+		"crb <pr>'s client": "/src/client.ts",
+	};
+	const loadedOf = (log: string, mark: string) =>
+		readFileSync(log, "utf8")
+			.trim()
+			.split("\n")
+			.filter((line) => !line.startsWith("stderr: "))
+			.some((url) => url.includes(mark));
+
+	it("listens before loading what no page needs, then loads each on first use", async () => {
 		const log = join(dir, "modules.txt");
 		const server = spawn(
 			process.execPath,
@@ -156,6 +177,7 @@ describe("crb serve", () => {
 				env: {
 					...process.env,
 					CRB_MODULE_LOG: log,
+					CRB_MODULE_LOG_STDERR: "1",
 					XDG_STATE_HOME: join(dir, "state"),
 					XDG_CONFIG_HOME: join(dir, "config"),
 					XDG_CACHE_HOME: join(dir, "cache"),
@@ -177,27 +199,74 @@ describe("crb serve", () => {
 			void closed.then(() => done(null));
 		});
 		expect(listening, output).not.toBeNull();
-		// A route that needs nothing loaded lazily; the server answers.
-		const version = await fetch(`${listening}/api/version`);
-		expect(version.ok).toBe(true);
-		server.kill("SIGTERM");
-		const code = await closed;
-		expect(code, output).toBe(0);
 
-		const loaded = readFileSync(log, "utf8").trim().split("\n");
+		// What it loaded before it said it listens (the log has its stderr
+		// in order with its modules).
+		const lines = readFileSync(log, "utf8").trim().split("\n");
+		const said = lines.findIndex(
+			(line) =>
+				line.startsWith("stderr: ") && line.includes("carbonless listening on"),
+		);
+		expect(said, lines.slice(-5).join("\n")).toBeGreaterThan(0);
+		const before = lines.slice(0, said);
 		// The log works: it saw the server and Fastify.
-		expect(loaded.some((url) => url.endsWith("/src/server/app.ts"))).toBe(true);
-		expect(loaded.some((url) => url.includes("/node_modules/fastify/"))).toBe(
+		expect(before.some((url) => url.endsWith("/src/server/app.ts"))).toBe(true);
+		expect(before.some((url) => url.includes("/node_modules/fastify/"))).toBe(
 			true,
 		);
 		// The agent's own modules load (routes, the runner)...
-		expect(loaded.some((url) => url.endsWith("/src/server/agent/acp.ts"))).toBe(
+		expect(before.some((url) => url.endsWith("/src/server/agent/acp.ts"))).toBe(
 			true,
 		);
-		// ...but not the SDK under them.
-		expect(
-			loaded.filter((url) => url.includes("@agentclientprotocol")),
-		).toEqual([]);
+		// ...but nothing a page doesn't need.
+		for (const [what, mark] of Object.entries(DEFERRED)) {
+			expect(
+				before.filter((url) => url.includes(mark)),
+				what,
+			).toEqual([]);
+		}
+
+		// What starts after listening starts.
+		for (const what of [
+			"the telemetry mailbox",
+			"cache upkeep",
+			"maintenance",
+		]) {
+			await expect
+				.poll(() => loadedOf(log, DEFERRED[what] as string), {
+					timeout: 30_000,
+				})
+				.toBe(true);
+		}
+		// The first /mcp call loads the MCP SDK and answers.
+		const init = await fetch(`${listening}/mcp`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "initialize",
+				params: {
+					protocolVersion: "2025-06-18",
+					capabilities: {},
+					clientInfo: { name: "cli.test", version: "1" },
+				},
+			}),
+		});
+		const answer = (await init.json()) as {
+			result?: { serverInfo?: { name?: string } };
+		};
+		expect(init.status, JSON.stringify(answer)).toBe(200);
+		expect(answer.result?.serverInfo?.name).toBeTruthy();
+		expect(loadedOf(log, DEFERRED["MCP SDK"] as string)).toBe(true);
+		expect(loadedOf(log, DEFERRED["crb's MCP tools"] as string)).toBe(true);
+
+		server.kill("SIGTERM");
+		const code = await closed;
+		expect(code, output).toBe(0);
 	}, 60_000);
 });
 

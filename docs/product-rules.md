@@ -40,6 +40,10 @@ own spans (`browser.ui.header`, `browser.ui.threads_code`, Home's
 `browser.ui.repo_done`, ...) with the server's requests under them
 (`docs/test-profiling.md`, "Browser spans").
 The skeletons and spinners follow "Loading never looks empty" below.
+`crb serve` listens before loading anything the first page doesn't need
+(the MCP SDK, telemetry, maintenance: CAR-433), so the first page after an
+update's restart waits for as little as it can
+(`docs/test-profiling.md`, "Startup").
 
 Fewer GitHub calls never at the cost of the first paint (the owner,
 2026-11-13: "If you can merge queries in a way that keeps the faster
