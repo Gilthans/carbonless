@@ -168,6 +168,17 @@ refs/crb/inbox/<reviewer>                                         one per review
   `gc --auto` a fetch may trigger never prunes an unreferenced head, and the
   fetch is redone on every open anyway. crb packs the clone itself instead,
   without ever pruning: "Clone maintenance" below.
+  Every fetch from origin negotiates with the project's branches
+  (`--negotiation-tip=refs/heads/*`, `refs/remotes/*`) and the PR's own
+  history: the head this process fetched for it last, and its review's
+  `patchsets/*` pins (one review's few refs, never `refs/crb/*` as a whole).
+  crb's other commits, which GitHub never has, are not sent as haves, so a
+  fetch costs the same however many reviews the clone holds, and a small
+  push to a fork's PR fetches the push, not the PR again (CAR-416,
+  `openFetch.test.ts`; before, a fetch sent one have per review ref: 26
+  with 25 refs, 101 with 100). A fetch of commits by OID (a force-push's
+  dropped commits) negotiates with the PR heads fetched lately and the
+  patch sets of the reviews opened lately in that clone (16 of each).
 
 Ref name limits with the default loose-file ref storage (tested on Linux): about
 250 bytes per path component (git adds `.lock` to the filename while writing),
