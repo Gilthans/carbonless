@@ -5,7 +5,7 @@ import {
 	type HomeFixture,
 } from "../../../test/home-fixture";
 import type { TurnAnswer } from "../../shared/extension.js";
-import { ViewerCache } from "../viewerCache.js";
+import { VIEWER_TTL_MS, ViewerCache } from "../viewerCache.js";
 import {
 	type HomeConfig,
 	HomeService,
@@ -44,7 +44,10 @@ function service(repos: string[], minutes = 2, viewers?: ViewerCache) {
 		},
 		started: { list: async () => [] },
 		now: () => clock.now,
-		...(viewers && { viewers }),
+		...(viewers && {
+			viewers:
+				typeof viewers === "function" ? viewers(() => clock.now) : viewers,
+		}),
 	});
 	return { home, clock };
 }
@@ -279,6 +282,39 @@ describe("HomeService.turnCounts", () => {
 		await home.turnCounts();
 		await expect.poll(userReads, POLL).toBe(2);
 		expect(listReads()).toEqual([]);
+	});
+
+	it("follows an account switch within the viewer's TTL, never waiting on the read", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: turnPrs() } } });
+		let reads = 0;
+		let login = "Octo";
+		const { home, clock } = service(
+			["acme/api"],
+			2,
+			(now) =>
+				new ViewerCache({
+					now,
+					read: async () => {
+						reads++;
+						return { login, avatarUrl: "" };
+					},
+				}),
+		);
+		expect(await settled(home)).toMatchObject({ mine: 1, others: 2 });
+		expect(reads).toBe(1);
+		// Within the TTL: asking again costs no login read.
+		clock.now = T0 + VIEWER_TTL_MS - 1;
+		await home.turnCounts();
+		await home.turnCounts();
+		expect(reads).toBe(1);
+		// Past it, with another account: this answer is still the old
+		// login's, and the next one the new login's.
+		login = "nobody";
+		clock.now = T0 + VIEWER_TTL_MS + 1;
+		expect(await home.turnCounts()).toMatchObject({ mine: 1, others: 2 });
+		await expect.poll(async () => (await home.turnCounts()).mine, POLL).toBe(0);
+		expect(await home.turnCounts()).toMatchObject({ mine: 0, others: 0 });
+		expect(reads).toBe(2);
 	});
 
 	it("asOf is the oldest counted repo's read time", async () => {

@@ -1074,31 +1074,34 @@ export class HomeService {
 		const repos = viewReposOf(config);
 		this.#inView = new Set(repos);
 		const interval = Math.max(TURN_REFRESH_MS, config.refresh.minutes * 60_000);
+		// Never waits on gh for the login: asked in the background on every
+		// call (ViewerCache keeps its answer within its TTL, so no gh call
+		// until it expires or an account switch invalidates it), so a switch
+		// shows without Home open. A failure is retried no sooner than the
+		// refresh interval.
+		if (
+			!this.#turnViewerReading &&
+			this.#now() - this.#turnViewerFailedAt >= interval
+		) {
+			const generation = this.#generation;
+			this.#turnViewerReading = this.#ensureViewer()
+				.then(() => {
+					if (generation === this.#generation) {
+						this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
+					}
+				})
+				.catch(() => {
+					if (generation === this.#generation) {
+						this.#turnViewerFailedAt = this.#now();
+					}
+				})
+				.finally(() => {
+					this.#turnViewerReading = null;
+				});
+		}
 		const viewer = this.#viewer;
-		if (!viewer) {
-			// Never waits on gh for the login: read it in the background,
-			// retried no sooner than the refresh interval after a failure.
-			if (
-				!this.#turnViewerReading &&
-				this.#now() - this.#turnViewerFailedAt >= interval
-			) {
-				const generation = this.#generation;
-				this.#turnViewerReading = this.#ensureViewer()
-					.then(() => {
-						if (generation === this.#generation) {
-							this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
-						}
-					})
-					.catch(() => {
-						if (generation === this.#generation) {
-							this.#turnViewerFailedAt = this.#now();
-						}
-					})
-					.finally(() => {
-						this.#turnViewerReading = null;
-					});
-			}
-			const unreadable = this.#turnViewerFailedAt !== Number.NEGATIVE_INFINITY;
+		const unreadable = this.#turnViewerFailedAt !== Number.NEGATIVE_INFINITY;
+		if (!viewer || unreadable) {
 			return {
 				mine: 0,
 				others: 0,
