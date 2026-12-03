@@ -547,6 +547,22 @@ carried from one patch set by one cluster rule reads as a whole carry
 ("carried" chip, and it carries on whole); otherwise its carried lines
 show as line carries ("N carried").
 
+**Which earlier patch sets the carry walks** (CAR-418). The walk back reads
+only an earlier patch set's own marks (an untick included; a carried
+state never), so the trace (`traceRereview`) diffs into the target only
+the earlier patch sets holding one (`carryingEarlier`), and an identical
+diff once: one with no human state costs no git, however many pushes the
+PR has. The cached trace is keyed by those patch sets (`<number>@<snapshot
+id>`, `ENGINE_VERSION` 14) and lists them (`earlier`). Marks can reach a
+patch set after its trace (synced from another machine): the answer
+(`answerRereview`) then walks back only to the first patch set holding a
+human state the trace didn't walk, so it carries less, never more (an
+untick there may block an older mark), and the session traces again: a
+read that never waits on the engine (the since answer, the viewed head's
+provisional carries) says pending, or shows no carries, until the new
+trace replaces the job's. The answer is the one tracing every patch set gives
+(`earlierDiffs.test.ts`).
+
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
 since CAR-373 folds with no diff. Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
