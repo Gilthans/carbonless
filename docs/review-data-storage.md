@@ -1942,7 +1942,7 @@ file is one entry whatever its blocks (the old table below counted one
 100 KiB deflated, a piece's commit under 1 KiB, the carry under 50 KiB raw.
 
 **Cluster layouts** (CAR-240), measured 2026-12-03. A `cluster-layout`
-with 10 cuts is 577 bytes raw as a commit (Task 5's unit measurement). A
+event with 10 cuts is 577 bytes of JSON. A
 10-file review, built in a throwaway repo (10 files of 120 lines, each
 with a 60-line hunk changed) and driven through `ReviewService.recordLayout`
 (the same path as the page and MCP): each file's hunk split into three
@@ -1960,9 +1960,10 @@ stores it:
 | The latest layout of each of the 10 files only | 3,609 B | 463 B |
 | A start's commit with one `layout-carried` of those 10 files | 2,011 B | 352 B |
 
-So ten edited files cost about 0.5 to 5 KB depending on how many commits
-are kept, in line with the design's 2 to 3 KB per ten files before
-compression. Nothing is written for a file nobody edits, so cost grows with
+So ten edited files cost 0.5 to 5 KB depending on how many commits are
+kept. The raw size is above the design's estimate (2 to 3 KB, about 10 bytes
+a cut): an event is about 30 bytes a cut plus its ids and path. It is still
+small, under 1 KB deflated. Nothing is written for a file nobody edits, so cost grows with
 edits, never with PR size, and one `layout-carried` per patch set holds
 every file. The measuring test was a throwaway (not in the repo).
 
