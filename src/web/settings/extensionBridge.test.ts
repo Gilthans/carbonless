@@ -2,7 +2,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXTENSION_ID, MSG } from "../../shared/extension";
-import { askExtension, EXTENSION_ORIGIN } from "./extensionBridge";
+import {
+	askExtension,
+	EXTENSION_ORIGIN,
+	pokeExtension,
+} from "./extensionBridge";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -114,5 +118,47 @@ describe("askExtension", () => {
 		expect(frame()).toBeNull();
 		// A late reply changes nothing.
 		reply({ ns: MSG, type: "status", id: "t1", status: STATUS });
+	});
+});
+
+describe("pokeExtension", () => {
+	it("posts only ns, type and id, and removes the frame on the reply", async () => {
+		const poke = pokeExtension();
+		const f = frame();
+		const post = vi.spyOn(f?.contentWindow as Window, "postMessage");
+		f?.dispatchEvent(new Event("load"));
+		const sent = post.mock.calls[0]?.[0] as { id: string };
+		expect(Object.keys(sent).sort()).toEqual(["id", "ns", "type"]);
+		expect(sent).toMatchObject({ ns: MSG, type: "turn-changed" });
+		reply({ ns: MSG, type: "turn-changed", id: sent.id, ok: true });
+		await poke;
+		expect(frame()).toBeNull();
+	});
+
+	it("gives up quietly with no extension", async () => {
+		vi.useFakeTimers();
+		const poke = pokeExtension();
+		await vi.advanceTimersByTimeAsync(1500);
+		await expect(poke).resolves.toBeUndefined();
+		expect(frame()).toBeNull();
+	});
+
+	it("keeps one frame at a time and folds pokes made meanwhile into one more", async () => {
+		vi.useFakeTimers();
+		const first = pokeExtension();
+		const second = pokeExtension();
+		const third = pokeExtension();
+		await second;
+		await third;
+		expect(
+			document.querySelectorAll("iframe[data-crb-ext-bridge]"),
+		).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(
+			document.querySelectorAll("iframe[data-crb-ext-bridge]"),
+		).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1500);
+		await first;
+		expect(frame()).toBeNull();
 	});
 });
