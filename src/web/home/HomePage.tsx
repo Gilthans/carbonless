@@ -56,6 +56,11 @@ const failureOf = (q: RepoResult): string | null =>
 			? null
 			: (q.data?.error ?? null);
 
+/** A repo refreshing rows whose details are old: they show greyed (CAR-415). */
+const refreshingRows = (data: RepoHome | undefined) =>
+	refreshing(data) &&
+	(data?.rows.some((r) => r.stale === "refreshing") ?? false);
+
 /**
  * Where a view repo is: "saving" (added by a save the server hasn't
  * confirmed: nothing is read yet), "loading" (its first read is out, or
@@ -63,11 +68,6 @@ const failureOf = (q: RepoResult): string | null =>
  * "unread" (it failed and never had a good read: its rows are unknown),
  * "failed" (its last read failed, its rows kept) or "ready".
  */
-/** A repo refreshing rows whose details are old: they show greyed (CAR-415). */
-const refreshingRows = (data: RepoHome | undefined) =>
-	refreshing(data) &&
-	(data?.rows.some((r) => r.stale === "refreshing") ?? false);
-
 type RepoState = "saving" | "loading" | "unread" | "failed" | "ready";
 function stateOf(query: RepoResult, saved: boolean): RepoState {
 	const failed = failureOf(query) !== null;

@@ -23,7 +23,7 @@ import {
 	type HomeConfig,
 	HomeService,
 	KEEP_MS,
-	STALE_DETAILS_MS,
+	staleDetailsMs,
 } from "./homeService.js";
 import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
@@ -1528,11 +1528,13 @@ describe("a repo read before answers its saved rows at once (CAR-415)", () => {
 		const { home, clock } = service({ minutes: 2 });
 		const good = repoOf(await load(home), "acme/api") as RepoHome;
 		const numbers = (r: RepoHome) => r.rows.map((x) => x.number).sort();
-		fx.scenario({ rateLimited: true });
+		// Held: the plain ask's answer never races the failing read.
+		fx.scenario({ rateLimited: true, hold: ["home:acme/api"] });
 		clock.now += 2 * 60_000;
 		const at = await home.repo("acme", "api");
 		expect(at).toMatchObject({ refreshing: true, error: null, failures: 0 });
 		expect(numbers(at)).toEqual(numbers(good));
+		release(fx.path, "home:acme/api");
 		const failed = await home.repo("acme", "api", { wait: true });
 		expect(failed).toMatchObject({
 			refreshing: false,
@@ -1614,11 +1616,15 @@ describe("a repo read before answers its saved rows at once (CAR-415)", () => {
 });
 
 describe("rows whose saved details are old (CAR-415, option B)", () => {
-	it("old at STALE_DETAILS_MS, not a millisecond before; STALE_DETAILS_MS is past every PR's own max age", () => {
-		expect(detailsStale(T0 - STALE_DETAILS_MS, T0)).toBe(true);
-		expect(detailsStale(T0 - STALE_DETAILS_MS + 1, T0)).toBe(false);
-		expect(detailsStale(T0, T0)).toBe(false);
-		expect(STALE_DETAILS_MS).toBeGreaterThan(DETAILS_MAX_AGE_MS);
+	it("old at staleDetailsMs, not a millisecond before: the details max age plus the longer of 30 min and refresh.minutes", () => {
+		for (const minutes of [2, 60]) {
+			const at = staleDetailsMs(minutes);
+			expect(detailsStale(T0 - at, T0, minutes)).toBe(true);
+			expect(detailsStale(T0 - at + 1, T0, minutes)).toBe(false);
+			expect(detailsStale(T0, T0, minutes)).toBe(false);
+		}
+		expect(staleDetailsMs(2)).toBe(DETAILS_MAX_AGE_MS + 30 * 60_000);
+		expect(staleDetailsMs(60)).toBe(DETAILS_MAX_AGE_MS + 60 * 60_000);
 	});
 
 	const three = () =>
@@ -1630,7 +1636,24 @@ describe("rows whose saved details are old (CAR-415, option B)", () => {
 				updatedAt: iso(T0 - n * 60_000),
 			}),
 		);
-	/** PRs 1 and 3 read at T0, PR 2 an hour later; now past STALE_DETAILS_MS for 1 and 3 only. */
+	it("refresh.minutes = 60: a tab asking every refresh.minutes never sees a row greyed", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: three() } } });
+		const { home, clock } = service({ minutes: 60 });
+		await load(home);
+		// Just short of each hour: a PR whose max age is 2 h is due only at
+		// the ask after, 2 h 59 min after its read.
+		for (let hour = 1; hour <= 6; hour++) {
+			clock.now = T0 + hour * H - 60_000;
+			const at = await home.repo("acme", "api");
+			expect(
+				at.rows.filter((r) => r.stale !== undefined),
+				`at ${hour} h`,
+			).toEqual([]);
+			if (at.refreshing) await home.repo("acme", "api", { wait: true });
+		}
+	});
+
+	/** PRs 1 and 3 read at T0, PR 2 an hour later; now past staleDetailsMs for 1 and 3 only. */
 	async function aged() {
 		const f = createHomeFixture({ repos: { "acme/api": { prs: three() } } });
 		fx = f;
@@ -1639,7 +1662,7 @@ describe("rows whose saved details are old (CAR-415, option B)", () => {
 		clock.now = T0 + H;
 		bumpHomePr(f.path, "acme/api", 2, iso(clock.now - 1000), "bob");
 		await home.repo("acme", "api", { fresh: true });
-		clock.now = T0 + STALE_DETAILS_MS;
+		clock.now = T0 + staleDetailsMs(2);
 		return { f, home };
 	}
 	const staleOf = (r: RepoHome) =>
@@ -1663,9 +1686,11 @@ describe("rows whose saved details are old (CAR-415, option B)", () => {
 
 	it("a refresh that fails leaves the old rows unrefreshed (not greyed, not fresh)", async () => {
 		const { f, home } = await aged();
-		f.scenario({ rateLimited: true });
+		// Held: the plain ask's answer never races the failing read.
+		f.scenario({ rateLimited: true, hold: ["home:acme/api"] });
 		const at = await home.repo("acme", "api");
 		expect(staleOf(at)).toEqual({ 1: "refreshing", 2: null, 3: "refreshing" });
+		release(f.path, "home:acme/api");
 		const failed = await home.repo("acme", "api", { wait: true });
 		expect(failed).toMatchObject({
 			refreshing: false,

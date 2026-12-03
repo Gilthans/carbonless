@@ -1021,14 +1021,20 @@ every PR's details held them 14 s): the ask answers at once with the last
 whole list, `refreshing` while the read goes on in the background, and
 the page's next ask (`wait`) is answered as that read ends; Home's
 spinner turns meanwhile, the rows and counts stay whole. A row whose
-details were read over 2½ hours ago (`STALE_DETAILS_MS`: the details'
-max age plus the longest backoff, so rows a tab keeps current never get
-there; owner, 2026-12-03, option B) shows greyed and busy (`HomeRow.stale`
-"refreshing", `aria-busy`) while that read is out, its values still
-shown and counted, and its repo chip's icon turns into a spinner in
-place; the read landing shows it at full strength, and one that fails
-leaves it marked "Not refreshed" (a warning sign), never like a fresh
-row. Refresh and Retry (`fresh`) still answer once their read is done. A read lists the
+details are old shows greyed and busy while that read is out (owner,
+2026-12-03, option B; `HomeRow.stale` "refreshing", `aria-busy`): its
+content dimmed (never its actions or their popovers), its values still
+shown and counted, a small spinner laid over the row's start, and its
+repo chip's icon a spinner in place. Old means read longer ago than the
+details' max age plus the longer of 30 minutes and `refresh.minutes`
+(`staleDetailsMs`: 2½ hours by default). An open tab asks every
+`refresh.minutes`, at most 30 minutes apart, and each read re-reads every
+PR within its own max age, so rows a live tab keeps current never get
+there; only rows left unread for a while do (no tab open, a hidden tab,
+reads failing). The read landing shows the row at full strength; one
+that fails (or, rarely, misses it) leaves it marked "Not refreshed" (a
+warning sign), never like a fresh row. Its sub-rows stay at full
+strength: their coverage comes from the review refs. Refresh and Retry (`fresh`) still answer once their read is done. A read lists the
 repo's PRs and reads again the details only of PRs whose `updatedAt`
 moved, whose checks were running, or whose facts passed their own max
 age: 1½ to 2 hours, spread by PR number (`detailsMaxAge`), and a read

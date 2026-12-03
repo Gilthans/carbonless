@@ -83,17 +83,26 @@ const MAX_BACKOFF_MS = 30 * 60_000;
 /**
  * A row whose details were read longer ago than this is old (HomeRow.stale):
  * greyed while its repo's read is out, marked once one ended without it
- * (CAR-415, owner's option B). DETAILS_MAX_AGE_MS plus the longest backoff:
- * a repo read every period re-reads each PR within its own max age (at
- * most DETAILS_MAX_AGE_MS) and is asked again within a period or a
- * backoff, so rows a tab keeps current never cross it; only rows left
- * unread for a while (no tab open overnight, reads failing) do.
+ * (CAR-415, owner's option B). DETAILS_MAX_AGE_MS plus the longest gap
+ * between a live tab's asks: a read re-reads each PR within its own max
+ * age (at most DETAILS_MAX_AGE_MS), and an open tab asks every
+ * refresh.minutes, at most MAX_BACKOFF_MS apart (the page's repoInterval
+ * and the server's period both cap there); taking the larger of the two
+ * keeps it true whatever the config says. So rows a tab keeps current
+ * never cross it; only rows left unread for a while (no tab open
+ * overnight, a hidden tab, reads failing) do. 2 h 30 min at the default
+ * 2 minutes; 3 h at 60.
  */
-export const STALE_DETAILS_MS = DETAILS_MAX_AGE_MS + MAX_BACKOFF_MS;
+export function staleDetailsMs(refreshMinutes: number): number {
+	return DETAILS_MAX_AGE_MS + Math.max(MAX_BACKOFF_MS, refreshMinutes * 60_000);
+}
 
-/** Whether details read at `readAt` are old at `now` (STALE_DETAILS_MS, inclusive). */
-export const detailsStale = (readAt: number, now: number): boolean =>
-	now - readAt >= STALE_DETAILS_MS;
+/** Whether details read at `readAt` are old at `now` (staleDetailsMs, inclusive). */
+export const detailsStale = (
+	readAt: number,
+	now: number,
+	refreshMinutes: number,
+): boolean => now - readAt >= staleDetailsMs(refreshMinutes);
 /** A repo out of the view keeps its facts this long (re-added: incremental). */
 export const KEEP_MS = 3_600_000;
 /** The viewer's teams are read again this often. */
@@ -243,8 +252,11 @@ export class HomeService {
 	/** Notes `config`'s refresh period as the memo's lifetime; returns it. */
 	#noteTtl(config: { refresh: { minutes: number } }): number {
 		this.#memoTtl = Math.max(FRESH_MS, config.refresh.minutes * 60_000);
+		this.#refreshMinutes = config.refresh.minutes;
 		return this.#memoTtl;
 	}
+	/** refresh.minutes as of the last config read (#withAge's threshold). */
+	#refreshMinutes = 2;
 	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
 	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
 
@@ -646,7 +658,7 @@ export class HomeService {
 			// Never read in full and a read out: more rows are coming.
 			complete: !landing,
 			// Read before and a read out: these rows are whole, newer ones coming.
-			refreshing: state.reading !== null && !landing,
+			refreshing: this.#refreshing(state),
 			progress: state.progress,
 		};
 	}
@@ -710,21 +722,31 @@ export class HomeService {
 		} satisfies HomeView;
 	}
 
-	/** The row Home shows for `pr`, in its section; null when it shows none. */
+	/**
+	 * A read of a repo read before is out (RepoHome.refreshing): its rows
+	 * are whole, newer ones coming. A first read landing isn't one.
+	 */
+	#refreshing(state: RepoState): boolean {
+		return state.reading !== null && state.listedAt !== undefined;
+	}
+
 	/**
 	 * `row` with `stale` when its details are old (detailsStale): "refreshing"
-	 * while its repo's read is out (the page greys it), else "unrefreshed"
-	 * (the read that would have refreshed it failed, or missed it).
+	 * while its repo is (#refreshing: the page greys it), else "unrefreshed"
+	 * (the read that would have refreshed it failed, or, rarely, missed it).
 	 */
 	#withAge(row: HomeRow, state: RepoState, now: number): HomeRow {
 		const k = state.facts.get(row.number);
-		if (!k || !detailsStale(k.readAt, now)) return row;
+		if (!k || !detailsStale(k.readAt, now, this.#refreshMinutes)) return row;
+		// A first read landing (a retry): its chip spins, nothing to mark.
+		if (state.reading !== null && state.listedAt === undefined) return row;
 		return {
 			...row,
-			stale: state.reading !== null ? "refreshing" : "unrefreshed",
+			stale: this.#refreshing(state) ? "refreshing" : "unrefreshed",
 		};
 	}
 
+	/** The row Home shows for `pr`, in its section; null when it shows none. */
 	#row(
 		pr: PrFacts,
 		viewer: Person,

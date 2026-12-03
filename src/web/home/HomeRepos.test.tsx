@@ -357,9 +357,18 @@ describe("Home's repos", () => {
 		const fresh = await rowOf("API fresh");
 		expect(old).toHaveAttribute("aria-busy", "true");
 		expect(old).toHaveAttribute("data-stale", "refreshing");
-		expect(old.className).toMatch(/\bopacity-50\b/);
+		// Its content greyed, never the <li> (its popovers stay on top).
+		expect(old.className).not.toMatch(/opacity/);
+		const title = old.querySelector('[data-col="title"]') as HTMLElement;
+		expect(title.className).toMatch(/\bopacity-50\b/);
+		within(old).getByRole("status", { name: "Refreshing" });
 		expect(fresh).not.toHaveAttribute("aria-busy");
-		expect(fresh.className).not.toMatch(/opacity/);
+		expect(
+			(fresh.querySelector('[data-col="title"]') as HTMLElement).className,
+		).not.toMatch(/opacity/);
+		expect(
+			within(fresh).queryByRole("status", { name: "Refreshing" }),
+		).toBeNull();
 		within(chip("acme/api") as HTMLElement).getByRole("img", {
 			name: "Refreshing acme/api",
 		});
@@ -375,7 +384,12 @@ describe("Home's repos", () => {
 		);
 		const after = screen.getByText("API old").closest("li") as HTMLElement;
 		expect(after).not.toHaveAttribute("data-stale");
-		expect(after.className).not.toMatch(/opacity/);
+		expect(
+			(after.querySelector('[data-col="title"]') as HTMLElement).className,
+		).not.toMatch(/opacity/);
+		expect(
+			within(after).queryByRole("status", { name: "Refreshing" }),
+		).toBeNull();
 		expect(
 			within(chip("acme/api") as HTMLElement).queryByRole("img", {
 				name: "Refreshing acme/api",

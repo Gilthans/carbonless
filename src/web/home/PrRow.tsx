@@ -452,6 +452,10 @@ export function PrRow(props: {
 	// buttons), so it never reaches the age below; in columns, the row is.
 	const touch = !useMedia("(hover: hover)");
 	const refreshing = row.stale === "refreshing";
+	// Greyed: its content, never the <li> (an opacity there would make the
+	// row a stacking context, and its actions' popovers fall under later
+	// rows) nor the actions.
+	const dim = refreshing ? "opacity-50" : "";
 	return (
 		<>
 			<li
@@ -460,17 +464,27 @@ export function PrRow(props: {
 				data-repo={`${row.owner}/${row.repo}`}
 				data-stale={row.stale}
 				aria-busy={refreshing || undefined}
-				className={`group relative ${refreshing ? "opacity-50" : ""} flex min-h-11 flex-wrap any-pointer-coarse:min-h-12 items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-sm first:border-t-0 hover:bg-raised focus-within:bg-raised lg:flex-nowrap ${touch ? "lg:pr-12" : ""}`}
+				className={`group relative flex min-h-11 flex-wrap any-pointer-coarse:min-h-12 items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-sm first:border-t-0 hover:bg-raised focus-within:bg-raised lg:flex-nowrap ${touch ? "lg:pr-12" : ""}`}
 			>
+				{refreshing && (
+					// Laid over the row's start padding: showing it moves nothing,
+					// and it turns beside the row however far the page scrolled.
+					<Spinner
+						label="Refreshing"
+						size={10}
+						testId="row-refreshing"
+						className="absolute top-1/2 left-0.5 z-10 -translate-y-1/2"
+					/>
+				)}
 				<span
 					data-col="repo"
-					className={`order-2 max-w-[40%] min-w-0 truncate text-xs text-muted lg:order-none lg:max-w-none lg:text-sm ${COLUMNS.repo}`}
+					className={`order-2 max-w-[40%] min-w-0 truncate text-xs text-muted lg:order-none lg:max-w-none lg:text-sm ${COLUMNS.repo} ${dim}`}
 				>
 					{row.owner}/{row.repo}
 				</span>
 				<span
 					data-col="title"
-					className={`order-1 flex min-w-0 basis-full flex-col justify-center gap-0.5 lg:order-none lg:basis-auto ${COLUMNS.title} ${touch ? "max-lg:pr-8" : ""}`}
+					className={`order-1 flex min-w-0 basis-full flex-col justify-center gap-0.5 lg:order-none lg:basis-auto ${COLUMNS.title} ${touch ? "max-lg:pr-8" : ""} ${dim}`}
 				>
 					<span
 						className={`flex min-w-0 items-center gap-2 ${touch ? "" : "max-lg:min-h-8 max-lg:any-pointer-coarse:min-h-12"}`}
@@ -486,7 +500,8 @@ export function PrRow(props: {
 							<Sign
 								focusable
 								label="Not refreshed"
-								className="text-warn"
+								// A 40px target around the 12px icon, so a tap opens its tooltip.
+								className="text-warn after:absolute after:-inset-[14px] after:content-['']"
 								testId="row-unrefreshed"
 							>
 								<AlertIcon size={12} aria-hidden />
@@ -531,7 +546,7 @@ export function PrRow(props: {
 					data-testid="row-meta"
 					// Wraps while stacked: a started row's icons, turn, coverage and
 					// age are wider than 360px.
-					className="order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm"
+					className={`order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm ${dim}`}
 				>
 					<Cell col="status">
 						<StatusIcons row={row} section={section} viewer={viewer} />
@@ -555,6 +570,8 @@ export function PrRow(props: {
 				</span>
 				{props.actions}
 			</li>
+			{/* Sub-rows stay at full strength while the row is greyed: their
+			    coverage comes from the review refs, never old. */}
 			{subs.map((review) => (
 				<SubRow key={review.id} review={review} />
 			))}

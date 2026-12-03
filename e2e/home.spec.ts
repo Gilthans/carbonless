@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
-import { STALE_DETAILS_MS } from "../src/server/home/homeService";
+import { staleDetailsMs } from "../src/server/home/homeService";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
 import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
@@ -392,30 +392,69 @@ test("a row whose saved details are old shows greyed and busy while its repo ref
 	const fresh = row("Rate-limit gh polling per repo");
 	await expect(fresh).toBeVisible();
 	await expect(old).not.toHaveAttribute("data-stale");
-	// PR 1's details read a while ago (past STALE_DETAILS_MS), PR 2's just
-	// now; the repo's next ask reads it, and PR 1's details read is held.
-	expect(await crb.homeAge("acme/api", STALE_DETAILS_MS + 60_000, [1])).toBe(1);
+	// PR 1's details read a while ago (past staleDetailsMs at any
+	// refresh.minutes up to 60), PR 2's just now; the repo's next ask reads
+	// it, and PR 1's details read is held.
+	expect(await crb.homeAge("acme/api", staleDetailsMs(60) + 60_000, [1])).toBe(
+		1,
+	);
 	made.editScenario((s) => {
 		s.hold = ["homePr:1"];
 	});
 	await page.reload();
 	await expect(old).toHaveAttribute("data-stale", "refreshing");
 	await expect(old).toHaveAttribute("aria-busy", "true");
-	// Its values still show (they're real, just old), greyed.
-	await expect(old).toHaveCSS("opacity", "0.5");
+	// Its values still show (they're real, just old), greyed: its content,
+	// never the row itself (its actions' popovers stay on top).
+	await expect(old.locator('[data-col="title"]')).toHaveCSS("opacity", "0.5");
+	await expect(old).toHaveCSS("opacity", "1");
 	await expect(old.getByRole("link")).toBeVisible();
+	// Its own spinner, wherever the page is scrolled.
+	await expect(old.getByRole("status", { name: "Refreshing" })).toBeVisible();
+	await expect(fresh.getByRole("status", { name: "Refreshing" })).toHaveCount(
+		0,
+	);
 	const chip = page.getByTestId("view-repo").filter({ hasText: "acme/api" });
 	await expect(
 		chip.getByRole("img", { name: "Refreshing acme/api" }),
 	).toBeVisible();
 	await expect(fresh).not.toHaveAttribute("data-stale");
 	await expect(fresh).not.toHaveAttribute("aria-busy");
-	await expect(fresh).toHaveCSS("opacity", "1");
+	await expect(fresh.locator('[data-col="title"]')).toHaveCSS("opacity", "1");
 	await expectNoPageOverflow(page);
+	if (!isMobile) {
+		// A greyed row's Snooze opens over the rows below it, opaque.
+		const panel = await rowAction(page, old, "Snooze");
+		await expect(panel).toBeVisible();
+		const box = await panel.boundingBox();
+		const rowBox = await old.boundingBox();
+		if (!box || !rowBox) throw new Error("no boxes");
+		const below = rowBox.y + rowBox.height;
+		expect(box.y + box.height).toBeGreaterThan(below + 20);
+		const onTop = await panel.evaluate(
+			(el, { xs, ys }) =>
+				xs.every((x) =>
+					ys.every((y) => el.contains(document.elementFromPoint(x, y))),
+				),
+			{
+				xs: [box.x + 8, box.x + box.width / 2, box.x + box.width - 8],
+				ys: [
+					Math.max(box.y, below) + 8,
+					(Math.max(box.y, below) + box.y + box.height) / 2,
+					box.y + box.height - 8,
+				],
+			},
+		);
+		expect(onTop).toBe(true);
+		await expect(panel).toHaveCSS("opacity", "1");
+		await page.keyboard.press("Escape");
+		await expect(panel).toBeHidden();
+	}
 	release(made.scenarioPath, "homePr:1");
 	await expect(old).not.toHaveAttribute("data-stale");
 	await expect(old).not.toHaveAttribute("aria-busy");
-	await expect(old).toHaveCSS("opacity", "1");
+	await expect(old.locator('[data-col="title"]')).toHaveCSS("opacity", "1");
+	await expect(old.getByTestId("row-refreshing")).toHaveCount(0);
 	await expect(chip.getByTestId("repo-refreshing")).toHaveCount(0);
 });
 
