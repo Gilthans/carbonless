@@ -835,6 +835,20 @@ earlier events" (the Load more button's style) sits above the rail.
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
   the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
   is shared for other flair; it is always `aria-hidden`.
+- **Canvas pattern (CAR-400).** The body carries a 40px tile of two tiny
+  skulls (`ink-soft`, `canvas` eyes) and single dots (yellow, teal, magenta,
+  violet) on a 20px grid, at 12% (a third dimmer under 640px), scrolling with
+  the page. Not on Files changed (full diff and since view): the page sets
+  `data-plain-canvas` on `html` while it shows, and the canvas is plain
+  there. Page roots are transparent; everything that holds text or code
+  paints a solid background over it: cards, panels, sticky bars, drawers,
+  menus, tooltips. Home's view row and sections are panels like Overview's
+  (`surface`, `line` border, `rounded-xl`, a `raised` heading band). Text
+  that still sits right on the canvas (the footer, not-found and opening
+  text) gets a plain `bg-canvas` backing; a tone notice there uses
+  `canvas-tint-<tone>` (the tone at 10% over canvas, opaque) instead of
+  `bg-<tone>/10`, and `ErrorMessage` takes `onCanvas` for it.
+  `e2e/canvas.spec.ts` fails on visible text with no backing.
 - **Petal burst (CAR-404).** On the press that posts a reply, a new
   comment, a verdict or a Retry of one (click, tap or Ctrl+Enter), 26
   petals, dots and four-point stars in the five brand colours fly out of

@@ -122,8 +122,14 @@ export function Section(props: {
 	const key = (r: HomeRow) => `${r.owner}/${r.repo}#${r.number}`;
 	const compact = id === "turn" && loading && rows.length === 0;
 	return (
-		<section aria-labelledby={headingId} data-section={id}>
-			<div className="flex items-baseline gap-2 px-1 pb-1.5">
+		// A panel like Overview's regions (overview/parts Section): solid over
+		// the canvas pattern, its heading in a raised band (CAR-400).
+		<section
+			aria-labelledby={headingId}
+			data-section={id}
+			className="rounded-xl border border-line bg-surface"
+		>
+			<div className="flex flex-wrap items-baseline gap-x-2 rounded-t-xl border-b border-line bg-raised px-3 py-2">
 				<h2
 					id={headingId}
 					className="flex items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
@@ -162,30 +168,34 @@ export function Section(props: {
 				{HINTS[id] && <p className="text-xs text-faint">{HINTS[id]}</p>}
 			</div>
 			{rows.length === 0 && !loading && !missing && !waiting && (
-				<p
-					data-testid="section-none"
-					className="px-1 text-xs text-faint italic"
-				>
-					none
-				</p>
+				<div className="px-2 py-2">
+					<p
+						data-testid="section-none"
+						className="px-1 text-xs text-faint italic"
+					>
+						none
+					</p>
+				</div>
 			)}
 			{/* Your turn is first: still loading with no rows, it keeps the
 			    room "none" will take (a bar where it will be), so an empty
 			    answer moves nothing below it. Rows that come push down. */}
 			{compact && (
-				<div
-					data-testid="row-skeleton"
-					aria-hidden
-					className="relative px-1 text-xs italic"
-				>
-					<span className="invisible">none</span>
-					<div className="absolute inset-x-1 top-0.5">
-						<SkeletonBar className="w-16" />
+				<div className="px-2 py-2">
+					<div
+						data-testid="row-skeleton"
+						aria-hidden
+						className="relative px-1 text-xs italic"
+					>
+						<span className="invisible">none</span>
+						<div className="absolute inset-x-1 top-0.5">
+							<SkeletonBar className="w-16" />
+						</div>
 					</div>
 				</div>
 			)}
 			{(rows.length > 0 || (loading && !compact)) && (
-				<div className="rounded-xl border border-line bg-surface">
+				<div>
 					<ul>
 						{loading && rows.length === 0 && (
 							<>

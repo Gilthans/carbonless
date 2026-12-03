@@ -365,7 +365,7 @@ export function HomePage(
 	}, []);
 
 	return (
-		<div className="min-h-screen bg-canvas font-sans text-ink">
+		<div className="min-h-screen font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:flex-nowrap sm:px-6">
 					<Tooltip content="Home" describe={false}>
@@ -421,7 +421,7 @@ export function HomePage(
 				</div>
 			</header>
 			<main className="mx-auto max-w-6xl space-y-5 px-3 py-4 sm:px-6">
-				{home.isError && <ErrorMessage error={home.error} />}
+				{home.isError && <ErrorMessage error={home.error} onCanvas />}
 				{home.isPending &&
 					sections.map((s) => (
 						<Section key={s.id} section={s} viewer="" loading />
@@ -431,14 +431,15 @@ export function HomePage(
 						{data.configProblems.length > 0 && (
 							<ul
 								role="alert"
-								className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn"
+								className="rounded-md border border-warn/40 canvas-tint-warn px-3 py-2 text-sm text-warn"
 							>
 								{data.configProblems.map((p) => (
 									<li key={p}>{p}</li>
 								))}
 							</ul>
 						)}
-						<div className="flex flex-wrap items-center gap-2">
+						{/* The view and its repos: a panel like the sections. */}
+						<div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2">
 							<h1 className="font-display text-base font-bold">
 								{data.view.name}
 							</h1>

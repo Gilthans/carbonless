@@ -341,7 +341,7 @@ const E2E_MAP = [
 	[/^src\/server\/mcp\//, ["agent", "agent-join", "agent-reads"]],
 	[
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
-		["design", "mobile"],
+		["design", "mobile", "canvas"],
 	],
 	// The marigold bloom (CAR-401): where it hooks in (a file's status, the
 	// meter, the own-mark note) and its own spec.

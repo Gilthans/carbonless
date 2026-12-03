@@ -287,8 +287,8 @@ function OverviewContent({
 	return (
 		<div className="space-y-6">
 			{overview.isPending && <OverviewSkeleton />}
-			{overview.isError && <ErrorMessage error={overview.error} />}
-			{updateError && <ErrorMessage error={updateError} />}
+			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
+			{updateError && <ErrorMessage error={updateError} onCanvas />}
 			{overview.data && (
 				<>
 					<WhatItDoes pr={overview.data} threads={threads.view} />
@@ -415,7 +415,7 @@ function ReviewFilesButton() {
 				)}
 			</div>
 			{review.isPending && <Spinner label="Loading review progress" />}
-			{review.isError && <ErrorMessage error={review.error} />}
+			{review.isError && <ErrorMessage error={review.error} onCanvas />}
 		</div>
 	);
 }
