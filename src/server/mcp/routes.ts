@@ -9,6 +9,7 @@ import { ACP_ON_FILE } from "../agent/join.js";
 import { prSlug } from "../home/facts.js";
 import type { HomeService } from "../home/homeService.js";
 import { StartedReviews } from "../home/started.js";
+import { lazyLoad } from "../lazyLoad.js";
 import { type SessionRegistry, UnknownReviewError } from "../registry.js";
 import type { Session } from "../session.js";
 import { slugify } from "../slug.js";
@@ -45,34 +46,29 @@ export interface McpRouteDeps {
 	keepAliveMs?: number;
 }
 
-type McpModules = {
-	createMcpServer: typeof import("./server.js").createMcpServer;
-	StreamableHTTPServerTransport: typeof import("@modelcontextprotocol/sdk/server/streamableHttp.js").StreamableHTTPServerTransport;
-};
-let mcpModules: Promise<McpModules> | undefined;
-
 /**
  * The MCP SDK (with zod and ajv) and crb's tools on it, loaded on the first
  * /mcp request, not before crb serve listens: about 40% of the modules a
  * start loaded, and no page needs them (CAR-433). serve.ts warms it a
- * while after listening. A load that fails is tried again on the next call.
+ * while after listening.
  */
-export function loadMcp(): Promise<McpModules> {
-	mcpModules ??= Promise.all([
+export const loadMcp = lazyLoad(async () => {
+	const [server, http] = await Promise.all([
 		import("./server.js"),
 		import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
-	]).then(
-		([server, http]) => ({
-			createMcpServer: server.createMcpServer,
-			StreamableHTTPServerTransport: http.StreamableHTTPServerTransport,
-		}),
-		(error: unknown) => {
-			mcpModules = undefined;
-			throw error;
-		},
-	);
-	return mcpModules;
-}
+	]);
+	return {
+		createMcpServer: server.createMcpServer,
+		StreamableHTTPServerTransport: http.StreamableHTTPServerTransport,
+	};
+});
+
+/** JSON-RPC's answer to a request crb couldn't handle. */
+const INTERNAL_ERROR = {
+	jsonrpc: "2.0",
+	error: { code: -32603, message: "Internal server error" },
+	id: null,
+} as const;
 
 /** This server as the request reached it: a proxy's origin, the Host, else baseUrl. */
 function originOf(
@@ -111,7 +107,14 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			remote: request.ip,
 			...spawnHeader(request),
 		};
-		const { createMcpServer, StreamableHTTPServerTransport } = await loadMcp();
+		let mcp: Awaited<ReturnType<typeof loadMcp>>;
+		try {
+			mcp = await loadMcp();
+		} catch (error) {
+			console.error(error);
+			return reply.code(500).send(INTERNAL_ERROR);
+		}
+		const { createMcpServer, StreamableHTTPServerTransport } = mcp;
 		const server = createMcpServer(deps, ctx);
 		const transport = new StreamableHTTPServerTransport({
 			sessionIdGenerator: undefined,
@@ -130,13 +133,7 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			console.error(error);
 			if (!reply.raw.headersSent) {
 				reply.raw.writeHead(500, { "content-type": "application/json" });
-				reply.raw.end(
-					JSON.stringify({
-						jsonrpc: "2.0",
-						error: { code: -32603, message: "Internal server error" },
-						id: null,
-					}),
-				);
+				reply.raw.end(JSON.stringify(INTERNAL_ERROR));
 			}
 		}
 	});

@@ -19,29 +19,23 @@ import {
 	type AgentStop,
 } from "../../shared/agent.js";
 import { inheritedEnv } from "../git.js";
+import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
 import { killWindowsTree } from "../winTree.js";
 import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
-let sdk: Promise<Sdk> | undefined;
 /**
  * The ACP SDK, loaded on first use (an agent started or checked): it costs
  * ~140 ms of CPU, which every crb serve start would pay (CAR-105).
  */
-const loadSdk = (): Promise<Sdk> => {
-	sdk ??= import("@agentclientprotocol/sdk");
-	return sdk;
-};
+const loadSdk = lazyLoad(
+	(): Promise<Sdk> => import("@agentclientprotocol/sdk"),
+);
 
-type Spawn = typeof import("cross-spawn");
-let crossSpawn: Promise<Spawn> | undefined;
 /** cross-spawn (and which, isexe…), on an agent's first start too (CAR-433). */
-const loadSpawn = (): Promise<Spawn> => {
-	crossSpawn ??= import("cross-spawn").then((m) => m.default);
-	return crossSpawn;
-};
+const loadSpawn = lazyLoad(() => import("cross-spawn").then((m) => m.default));
 
 /** How long spawn + initialize + session/new may take. */
 const AGENT_START_MS = 60_000;

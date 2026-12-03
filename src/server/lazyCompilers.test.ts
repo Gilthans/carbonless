@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
-import { lazyCompilers } from "./lazyCompilers";
+import { HEADERS_SCHEMA_REFUSED, lazyCompilers } from "./lazyCompilers";
 
 /*
  * crb serve's Fastify builds its schema compilers on first use (CAR-433):
@@ -56,6 +56,32 @@ describe("lazyCompilers", () => {
 			expect(good.statusCode).toBe(200);
 			// Coerced from the query string; extra fields left out.
 			expect(good.json()).toEqual({ n: 3, k: 7 });
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("refuses a headers schema, which it would check against names Node never sends", async () => {
+		const app = Fastify({
+			logger: false,
+			schemaController: { compilersFactory: lazyCompilers() },
+		});
+		app.get(
+			"/spawn",
+			{
+				schema: {
+					headers: {
+						type: "object",
+						properties: {
+							"X-Crb-Spawn": { type: "string", pattern: "^[0-9a-f]+$" },
+						},
+					},
+				},
+			},
+			async () => ({ ok: true }),
+		);
+		try {
+			await expect(app.ready()).rejects.toThrow(HEADERS_SCHEMA_REFUSED);
 		} finally {
 			await app.close();
 		}

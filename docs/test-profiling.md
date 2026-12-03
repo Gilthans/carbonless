@@ -112,11 +112,16 @@ tracer exists (`src/server/startup.ts`) and written once it listens:
 What no page needs loads only after listening (CAR-433): the mailbox, cache
 upkeep and maintenance in the next turn of the loop; the MCP SDK (with zod
 and ajv) on the first `/mcp` call, or 10 s after listening
-(`MCP_WARM_MS`, `src/server/serve.ts`); the agent SDK and cross-spawn on
-an agent's first start; Fastify's ajv and fast-json-stringify only for a
-route with a schema (`src/server/lazyCompilers.ts`; crb has none). About
-half the modules a start loaded before (627 to 318 on Linux).
-`src/cli.test.ts` fails when one of them loads before crb says it listens.
+(`$CRB_MCP_WARM_MS`, `off` for none; `src/server/serve.ts`); the agent SDK
+and cross-spawn on an agent's first start; Fastify's ajv and
+fast-json-stringify only for a route with a schema
+(`src/server/lazyCompilers.ts`; crb has none, and a `headers` schema is
+refused). About half the modules a start loaded before (627 to 318 on
+Linux). Each background start runs on its own: one that fails is logged
+(`<step> failed to start: …`) and the rest still start. `close()` stops
+every one that started, and none starts after it.
+`src/serveStartup.test.ts` (Linux and CI's Windows job) fails when one of
+them loads before crb says it listens.
 
 `crb serve: first request` spans from the process's start to the first
 traced request's answer (`request`, `status`), once per server, whoever
