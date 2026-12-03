@@ -2565,6 +2565,7 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	await pr(fixture);
 	const s = await startCrb();
@@ -2604,6 +2605,38 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 	// Long, flung strips on a phone too, never tall narrow streaks.
 	expect(left?.wide).toBeGreaterThan(3);
 	expect(right?.wide).toBeGreaterThan(3);
+	// In a frame like a file header's (the owner, 2026-12-03: it stopped
+	// too abruptly): rounded and bordered, clipping the paint.
+	const frame = row.getByTestId("title-splash-frame");
+	await expect(frame).toHaveAttribute("aria-hidden", "true");
+	await expect(frame).toHaveCSS("overflow", "hidden");
+	await expect(frame).toHaveCSS("border-top-style", "solid");
+	await expect(frame).toHaveCSS("border-top-left-radius", "8px");
+	// Each side at most 48% of the frame: they sit on one row and never
+	// meet, a phone included (the owner: "always stay on the same line").
+	const boxes = await splashes.evaluateAll((els) =>
+		els.map((el) => {
+			const r = el.getBoundingClientRect();
+			const f = (el.parentElement as HTMLElement).getBoundingClientRect();
+			return {
+				height: r.height,
+				top: r.top,
+				left: r.left,
+				right: r.right,
+				width: r.width,
+				frame: f.width,
+			};
+		}),
+	);
+	const [l, r] = boxes;
+	expect(Math.abs((l?.top ?? 0) - (r?.top ?? 99))).toBeLessThanOrEqual(1);
+	expect(l?.right ?? 99).toBeLessThanOrEqual(r?.left ?? 0);
+	for (const side of boxes)
+		expect(side.width).toBeLessThanOrEqual(side.frame * 0.48 + 0.5);
+	if (isMobile) {
+		// The title may wrap on a phone; both sides keep to one strip.
+		for (const side of boxes) expect(side.height).toBeLessThanOrEqual(48.5);
+	}
 	// The title stays over the paint and the band; the band is the
 	// header's colour at 55%.
 	expect(await splashOffenders(row)).toEqual([]);

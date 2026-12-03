@@ -120,25 +120,28 @@ export const Splash = memo(function Splash({
 
 /**
  * The review title's splash: paint from the left and from the right (each
- * its own drawing from the review's key), one band over both across the
- * parent. On a phone, where the title wraps to several lines, each keeps
- * to a row-high strip (the left one at the top, the right one at the
- * bottom), so the paint keeps its long, flung shape.
+ * its own drawing from the review's key), in a frame like a file header's
+ * (rounded, bordered, the header's surface inside) that clips the paint,
+ * with one band over both across it. Each splash keeps to at most 48% of
+ * the frame, so the two never meet; on a phone, where the title wraps to
+ * several lines, both keep to its first row-high strip, side by side.
  */
 export function TitleSplash({ seed }: { seed: string }) {
+	const side =
+		"top-0 h-12 w-[48%] sm:inset-y-0 sm:h-auto sm:w-[min(30%,320px)]";
 	return (
-		<>
-			<Splash
-				seed={`${seed}:left`}
-				band={false}
-				className="-top-1 -left-2 h-12 w-[min(60%,260px)] sm:-inset-y-1 sm:h-auto sm:w-[min(30%,320px)]"
-			/>
+		<div
+			aria-hidden
+			data-testid="title-splash-frame"
+			className="pointer-events-none absolute -inset-x-2 -inset-y-1 -z-10 overflow-hidden rounded-lg border border-line bg-surface"
+		>
+			<Splash seed={`${seed}:left`} band={false} className={`left-0 ${side}`} />
 			<Splash
 				seed={`${seed}:right`}
 				mirror
-				band="-inset-x-2 -inset-y-1"
-				className="-right-2 -bottom-1 h-12 w-[min(60%,260px)] sm:-inset-y-1 sm:h-auto sm:w-[min(30%,320px)]"
+				band="inset-0"
+				className={`right-0 ${side}`}
 			/>
-		</>
+		</div>
 	);
 }
