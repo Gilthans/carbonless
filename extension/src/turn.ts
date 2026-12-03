@@ -20,7 +20,7 @@ export type TurnState =
 
 export type Fetched = TurnState | { kind: "pending" };
 
-export const TURN_TIMEOUT_MS = 10_000;
+const TURN_TIMEOUT_MS = 10_000;
 /** An answer older than this says how old it is in the title. */
 const STALE_MS = 3 * 60_000;
 

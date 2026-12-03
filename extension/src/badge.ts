@@ -9,8 +9,8 @@
 import { type TurnState, turnBadgeText, turnTitle } from "./turn";
 
 export const BADGE_COLOR = "#f5b625";
-export const OK_COLOR = "#4ad894";
-export const BAD_COLOR = "#ff6f8c";
+const OK_COLOR = "#4ad894";
+const BAD_COLOR = "#ff6f8c";
 /** Dark ink on the coloured badge (crb's `--color-surface`). */
 export const BADGE_TEXT_COLOR = "#12141f";
 /** The manifest's `action.default_title`. */
