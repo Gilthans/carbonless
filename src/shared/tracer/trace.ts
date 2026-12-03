@@ -47,8 +47,9 @@ import {
  * resembles as much is `rewritten`. 4: two look-alike lines swapped around
  * a kept line follow their text across (a crossing by less, `rewritten`).
  * 5: and further apart in their block (CAR-294). 6: a line edited in place
- * behind a block moved up in its own hunk stays: it no longer helps a
- * block elsewhere carry its neighbour away (CAR-431).
+ * behind a block moved up in its own hunk stays, as one edited in order
+ * does: it no longer helps a copy elsewhere carry its neighbour away, and
+ * a copy of the hunk's other lines can carry those (CAR-431).
  */
 export const TRACER_VERSION = 6;
 
@@ -200,6 +201,8 @@ type Region =
 			partner: Map<number, number>;
 			/** lineSimilarity of an old text to `adds[j]` (made when first needed). */
 			scorer?: (oldText: string, j: number) => number;
+			/** The new lines `partner` pairs (made when first needed). */
+			pairedNew?: Set<number>;
 	  }
 	| "unknown";
 
@@ -498,7 +501,8 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 			const h = diffs.bd.hunkRemovingOld(n);
 			if (!h) return false;
 			const p = localPartner(h, n, diffs);
-			if (p !== null && p !== "unknown") return p.line !== image;
+			if (p === "unknown") return false;
+			if (p !== null) return p.line !== image;
 			return editedOutOfOrder(h, n, image, diffs);
 		},
 	};
@@ -971,13 +975,21 @@ function localPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Local {
 }
 
 /**
- * Whether old line `line`, with no partner in its hunk's pairing, still has
- * an edited version there other than `image`: an added line of its own
- * hunk that no removed line pairs with, at least PAIR_MIN_SIMILARITY alike.
- * The pairing keeps order, so a block moved up past a line edited in place
- * leaves that line's partner behind it, unpaired (CAR-431). For moved.ts's
- * `stays` only: such a line didn't leave with a block found elsewhere. It
- * never places the line itself.
+ * Whether old line `line`, with no partner in its hunk's pairing (null, not
+ * "unknown"), still has an edited version there other than `image`: an
+ * added line of its own hunk, at least PAIR_MIN_SIMILARITY alike, that no
+ * removed line pairs with, neither in the hunk alone nor in its joined run
+ * (one paired there is another hunk's line). The pairing keeps order, so a
+ * block moved up past a line edited in place leaves that line's partner
+ * behind it, unpaired (CAR-431).
+ *
+ * For moved.ts's `stays` only; it never places `line` itself. Not one-way:
+ * a line that stays leaves a moved run (`carries`'s `gone`) without it, so
+ * fewer runs carry (the CAR-431 case: a copy no longer takes the deleted
+ * neighbour), but it also leaves the lines a pure deletion's run must carry
+ * (`needed`), so a copy of the hunk's other lines can carry them (as it
+ * does when the edit is in order). Either way the tracer's own answer
+ * follows: the move claimed or not, a partner nearby, a swap, the contest.
  */
 function editedOutOfOrder(
 	hunk: MapHunk,
@@ -985,14 +997,23 @@ function editedOutOfOrder(
 	image: number,
 	diffs: TraceDiffs,
 ): boolean {
-	const region = regionsOf(hunk, diffs)[0];
-	if (!region || region === "unknown") return false;
-	const k = region.oldLines.indexOf(line);
+	const regions = regionsOf(hunk, diffs);
+	const own = regions[0];
+	if (!own || own === "unknown") return false;
+	const k = own.oldLines.indexOf(line);
 	if (k === -1) return false;
-	const paired = new Set(region.partner.values());
-	for (let j = 0; j < region.adds.length; j++) {
-		if (paired.has(j) || region.newLines[j] === image) continue;
-		if (scoreIn(region, k, j) >= PAIR_MIN_SIMILARITY) return true;
+	const paired = (n: number) =>
+		regions.some((r) => {
+			if (r === "unknown") return false;
+			r.pairedNew ??= new Set(
+				[...r.partner.values()].map((j) => r.newLines[j] as number),
+			);
+			return r.pairedNew.has(n);
+		});
+	for (let j = 0; j < own.adds.length; j++) {
+		const n = own.newLines[j] as number;
+		if (n === image || paired(n)) continue;
+		if (scoreIn(own, k, j) >= PAIR_MIN_SIMILARITY) return true;
 	}
 	return false;
 }
