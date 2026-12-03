@@ -4097,37 +4097,151 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 		);
 
 	it("join only with Advanced on; same divider for default and custom boundaries", async () => {
-		// The default layout: no divider without the joins.
-		show(file(AB), abHunks);
-		await screen.findByText("added f");
-		expect(dividers()).toHaveLength(0);
-		expect(merges()).toHaveLength(0);
-		cleanup();
-		// A custom one: its divider, no button.
-		const custom: FileView = {
-			...file([A]),
-			layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+		// X (new 2) and Y (new 12, 13): two hunks, a gap between them.
+		const gapClusters = [
+			cluster("X", {
+				oldStart: 2,
+				oldCount: 0,
+				newStart: 2,
+				added: ["added a"],
+				lines: 1,
+			}),
+			cluster("Y", {
+				oldStart: 11,
+				oldCount: 0,
+				newStart: 12,
+				newCount: 2,
+				added: ["added b", "added c"],
+				lines: 2,
+			}),
+		];
+		const gapHunks: FileHunks = {
+			newLineCount: 30,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 2,
+					newStart: 1,
+					newCount: 3,
+					lines: [ctx(1, 1), add(2, "added a", "X"), ctx(2, 3)],
+				},
+				{
+					oldStart: 10,
+					oldCount: 2,
+					newStart: 11,
+					newCount: 4,
+					lines: [
+						ctx(10, 11),
+						add(12, "added b", "Y"),
+						add(13, "added c", "Y"),
+						ctx(11, 14),
+					],
+				},
+			],
 		};
-		show(custom, sixAdded);
-		await screen.findByText("added f");
-		expect(dividers()).toHaveLength(1);
-		expect(merges()).toHaveLength(0);
-		cleanup();
-		// With the joins, each boundary has the same divider and a join.
-		const merge = vi.fn();
-		show(file(AB), abHunks, { onMark: true, joins: { merge } });
-		await screen.findByText("added f");
-		expect(merges()).toHaveLength(1);
-		const byDefault = dividerHtml();
-		fireEvent.click(merges()[0] as HTMLElement);
-		expect(merge).toHaveBeenLastCalledWith(["n2", "n5"]);
-		cleanup();
-		show(custom, sixAdded, { onMark: true, joins: { merge } });
-		await screen.findByText("added f");
-		expect(merges()).toHaveLength(1);
-		expect(dividerHtml()).toEqual(byDefault);
-		fireEvent.click(merges()[0] as HTMLElement);
-		expect(merge).toHaveBeenLastCalledWith(["n2", "n5"]);
+		const pieceOf = (
+			hunk: number,
+			line: number,
+			key: string,
+			layout: string,
+			n: number,
+			count: number,
+		) => ({
+			hunk,
+			line,
+			key,
+			owns: [[0, count]] as [number, number][],
+			old: [],
+			new: [[n, n + count]] as [number, number][],
+			layout,
+		});
+		/**
+		 * Each shape's boundary drawn by the default layout and by a custom
+		 * one with the same boundaries: touching (A | B, a cut before new 5
+		 * in one cluster), across a gap (X | Y; a custom layout of a run's
+		 * first-row marker only, so it adds no boundary).
+		 */
+		const shapes = {
+			touching: {
+				default: file(AB),
+				custom: {
+					...file([A]),
+					layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+				} as FileView,
+				hunks: abHunks,
+				customHunks: sixAdded,
+				pieces: [
+					pieceOf(0, 1, "A", "n2", 2, 3),
+					pieceOf(0, 4, "B", "n5", 5, 3),
+				],
+				customPieces: [
+					pieceOf(0, 1, "A", "n2", 2, 3),
+					pieceOf(0, 4, "A", "n5", 5, 3),
+				],
+				ids: ["n2", "n5"],
+				last: "added f",
+			},
+			gap: {
+				default: file(gapClusters),
+				custom: {
+					...file(gapClusters),
+					layout: { cuts: [{ before: ["n", 12], by: "me" }], joins: [] },
+				} as FileView,
+				hunks: gapHunks,
+				customHunks: gapHunks,
+				pieces: [
+					pieceOf(0, 1, "X", "n2", 2, 1),
+					pieceOf(1, 1, "Y", "n12", 12, 2),
+				],
+				customPieces: [
+					pieceOf(0, 1, "X", "n2", 2, 1),
+					pieceOf(1, 1, "Y", "n12", 12, 2),
+				],
+				ids: ["n2", "n12"],
+				last: "added c",
+			},
+		};
+		for (const [name, shape] of Object.entries(shapes)) {
+			for (const since of [false, true]) {
+				for (const withJoins of [false, true]) {
+					const seen: Record<string, string[]> = {};
+					for (const by of ["default", "custom"] as const) {
+						const merge = vi.fn();
+						const pieces = by === "default" ? shape.pieces : shape.customPieces;
+						const hunks = by === "default" ? shape.hunks : shape.customHunks;
+						show(shape[by], since ? { ...hunks, pieces } : hunks, {
+							onMark: true,
+							...(withJoins ? { joins: { merge } } : {}),
+							...(since ? { from: 1 } : {}),
+						});
+						await screen.findByText(shape.last);
+						const where = `${name}, ${since ? "since" : "full"}, joins ${withJoins}, ${by}`;
+						// The custom one is drawn as a layout (its boxes' tbodies).
+						if (by === "custom" && !since) {
+							expect(
+								document.querySelector("[data-layout]"),
+								where,
+							).not.toBeNull();
+						}
+						// Touching: always one; across a gap: only with the joins.
+						expect(dividers(), where).toHaveLength(
+							name === "touching" || withJoins ? 1 : 0,
+						);
+						expect(merges(), where).toHaveLength(withJoins ? 1 : 0);
+						if (withJoins) {
+							fireEvent.click(merges()[0] as HTMLElement);
+							expect(merge, where).toHaveBeenCalledWith(shape.ids);
+						}
+						seen[by] = dividerHtml();
+						cleanup();
+					}
+					// A custom boundary looks exactly like a default one.
+					expect(seen.custom, `${name}, ${since}, ${withJoins}`).toEqual(
+						seen.default,
+					);
+				}
+			}
+		}
 	});
 
 	it("a join across a gap sits under the next hunk's header", async () => {

@@ -199,6 +199,31 @@ describe("useLayoutEdit (CAR-240)", () => {
 	});
 });
 
+describe("LayoutToast (CAR-240)", () => {
+	afterEach(() => {
+		cleanup();
+		dismissLayoutRefusal();
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("a reason with markup shows as text, never as elements", async () => {
+		const reason = '<img src=x onerror="alert(1)"><b>bold</b>';
+		const { client } = setup(
+			() =>
+				new Response(JSON.stringify({ error: reason, reason }), {
+					status: 400,
+				}),
+		);
+		show(client, SPLIT);
+		await act(async () => screen.getByText("go").click());
+		const toast = await screen.findByRole("alert");
+		expect(toast).toHaveTextContent(reason);
+		expect(toast.querySelector("img, b")).toBeNull();
+		expect(document.querySelector("img")).toBeNull();
+	});
+});
+
 describe("splitRows (CAR-240)", () => {
 	const f = fileOf([cluster("k1")]);
 

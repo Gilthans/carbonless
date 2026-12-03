@@ -2674,15 +2674,12 @@ export function DiffBody(props: {
 				onMark(layoutChanges(lv, action)),
 		};
 	}, [lineLayout, hunks.data, onMark]);
-	// The joins between layout clusters (the Advanced setting, CAR-240):
-	// their order, and per hunk the last one shown in the hunks above.
-	const joinsOn = props.joins !== undefined;
+	// The boundaries between layout clusters (CAR-240), default or custom
+	// alike: their order, and per hunk the last one shown in the hunks
+	// above (the dividers, and the Advanced setting's joins).
 	const order = useMemo(
-		() =>
-			joinsOn
-				? layoutOrder({ clusters: file.clusters, layout: file.layout })
-				: null,
-		[joinsOn, file.clusters, file.layout],
+		() => layoutOrder({ clusters: file.clusters, layout: file.layout }),
+		[file.clusters, file.layout],
 	);
 	const priorIds = useMemo(() => {
 		const list = hunks.data?.hunks;
@@ -3763,15 +3760,10 @@ export function DiffBody(props: {
 							}
 						: undefined
 				}
-				joins={
-					props.joins && order && priorIds
-						? {
-								...props.joins,
-								order,
-								prior: priorIds[index] ?? null,
-							}
-						: undefined
+				boundaries={
+					priorIds ? { order, prior: priorIds[index] ?? null } : undefined
 				}
+				joins={props.joins}
 			/>
 		</Fragment>
 	));
@@ -4623,10 +4615,12 @@ function HunkRows(props: {
 		mark: (lv: LayoutView, action: "toggle" | "crossOff") => void;
 	};
 	/**
-	 * The Advanced setting's joins (CAR-240): the file's layout order and
-	 * the layout cluster shown last above this hunk (`prior`).
+	 * The file's layout order and the layout cluster shown last above this
+	 * hunk (`prior`): where its dividers go (CAR-240).
 	 */
-	joins?: DiffJoins & { order: LayoutOrder; prior: string | null };
+	boundaries?: { order: LayoutOrder; prior: string | null };
+	/** The Advanced setting's joins (CAR-240): a join on a divider. */
+	joins?: DiffJoins;
 }) {
 	const { threads, hunk, ignoreWhitespace, shape, lead } = props;
 	const { view } = shape;
@@ -4727,18 +4721,21 @@ function HunkRows(props: {
 	// The colour of the last row of the run drawn so far, when nothing
 	// follows it (the seams, below); null at the hunk's top.
 	let above: string | null = null;
-	// The layout cluster of the run drawn so far (no seam inside one), and
-	// whether one was drawn in this hunk yet (a divider above the next).
+	// The layout cluster of the run drawn so far (no seam inside one).
 	let aboveLayout: string | null = null;
-	let layoutShown = (props.layout?.before.size ?? 0) > 0;
-	// The layout cluster drawn last (the joins): a divider between it and
-	// the next one offers to merge the two when they are adjacent.
+	// The layout cluster drawn last, and whether it touches the next run
+	// (no unchanged line between: this hunk, no context run since). A
+	// divider goes between two layout clusters that touch, whoever made
+	// the boundary; across a gap only with the joins (the Advanced
+	// setting), where it offers to merge two adjacent ones. So a custom
+	// boundary always looks like a default one (CAR-240 ruling).
 	const joins = props.joins;
-	let lastId = joins?.prior ?? null;
-	const adjacent = (a: string | null, b: string | undefined) => {
-		if (!joins || a === null || b === undefined || a === b) return false;
-		const ra = joins.order.rank.get(a);
-		const rb = joins.order.rank.get(b);
+	const order = props.boundaries?.order;
+	let lastId = props.boundaries?.prior ?? null;
+	let touching = false;
+	const adjacent = (a: string, b: string) => {
+		const ra = order?.rank.get(a);
+		const rb = order?.rank.get(b);
 		return ra !== undefined && rb === ra + 1;
 	};
 	const inside = props.layout?.inside;
@@ -4919,24 +4916,29 @@ function HunkRows(props: {
 				const sameLayout = lv !== undefined && lv.cluster.id === aboveLayout;
 				const seam = top !== null && top === above && !sameLayout;
 				aboveLayout = lv?.cluster.id ?? null;
-				// Above every layout cluster's first segment but the file's first.
-				// With the joins, also between two adjacent default clusters,
-				// or two pieces of the since view in adjacent layout clusters.
-				const runId = lv
-					? lv.cluster.id
-					: props.pieces
-						? piece?.layout
-						: run.key === undefined
-							? undefined
-							: joins?.order.idOfKey.get(run.key);
-				const join = adjacent(lastId, runId)
-					? ([lastId, runId] as [string, string])
-					: null;
-				const divider = lv
-					? run.first && layoutShown
-					: join !== null && (!props.pieces || piece !== undefined);
-				if (lv) layoutShown = true;
-				if (runId !== undefined) lastId = runId;
+				// Its layout cluster: its segment's (a custom layout), its since
+				// piece's, else its default cluster's.
+				const changed = run.lines.some((l) => l.kind !== "context");
+				const runId = !changed
+					? undefined
+					: lv
+						? lv.cluster.id
+						: props.pieces
+							? piece?.layout
+							: run.key === undefined
+								? undefined
+								: order?.idOfKey.get(run.key);
+				const boundary =
+					runId !== undefined && lastId !== null && runId !== lastId;
+				const divider = boundary && (touching || joins !== undefined);
+				const join =
+					boundary && joins && adjacent(lastId as string, runId)
+						? ([lastId, runId] as [string, string])
+						: null;
+				// A changed run no layout cluster names (a gone one): nothing
+				// to join across it.
+				lastId = changed ? (runId ?? null) : lastId;
+				touching = changed;
 				above =
 					collapsed ||
 					cluster?.state === "crossed-off" ||
