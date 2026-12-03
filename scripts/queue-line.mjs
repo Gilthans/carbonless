@@ -192,7 +192,9 @@ const MANY_FLAKE_RUNS = 10;
  *   than MANY_UNIT_FILES test files;
  * - Playwright with no spec and no --grep, or filters matching more than
  *   MANY_SPECS specs;
- * - flake-check with --load, or more than MANY_FLAKE_RUNS files × runs;
+ * - flake-check with --load, or more than MANY_FLAKE_RUNS files × runs
+ *   (with --changed, the spec files of each run it planned, in
+ *   CRB_FLAKE_PLAN);
  * - but `-g`/`--grep`, `--last-failed` and `--only-changed` count as short
  *   whatever they may match: the worker budget bounds their load;
  * - anything else (`pnpm verify`'s sh -c, an unknown command), and any
@@ -210,7 +212,7 @@ export function isFullRun(cmd, args, { env = process.env, cwd = "." } = {}) {
 	);
 	if (pw >= 0) return playwrightFull(argv.slice(pw + 1), cwd);
 	const flake = argv.findIndex((a) => base(a) === "flake-check.mjs");
-	if (flake >= 0) return flakeFull(argv.slice(flake + 1));
+	if (flake >= 0) return flakeFull(argv.slice(flake + 1), env);
 	return true;
 }
 
@@ -338,10 +340,20 @@ function playwrightFull(args, cwd) {
 	return picked(filters, specs, /\.spec\.ts$/) > MANY_SPECS;
 }
 
-function flakeFull(args) {
+function flakeFull(args, env) {
 	const parsed = parseFlakeArgs(args);
 	if ("error" in parsed) return true;
-	const files = parsed.units.length + parsed.specs.length;
+	let files = parsed.units.length + parsed.specs.length;
+	if (parsed.changed !== undefined) {
+		// --changed: the runs flake-check planned before its turn, each a
+		// spec list (CRB_FLAKE_PLAN); none passed, we can't tell.
+		try {
+			const plan = JSON.parse(env.CRB_FLAKE_PLAN ?? "");
+			files = plan.reduce((n, run) => n + run.specs.length, 0);
+		} catch {
+			return true;
+		}
+	}
 	return parsed.load > 0 || files * parsed.runs > MANY_FLAKE_RUNS;
 }
 

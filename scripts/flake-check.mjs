@@ -4,6 +4,7 @@
 //
 //   pnpm flake-check <test or spec files...> [--runs N] [--load L]
 //                    [-g <title>] [--project chromium|phone]
+//   pnpm flake-check --changed [base] [--runs N] [--load L] [--list]
 //
 // Unit files (*.test.ts[x]) run N times in fresh Vitest processes; e2e specs
 // (e2e/*.spec.ts) are built once and run with --repeat-each=N on both
@@ -12,17 +13,60 @@
 // loaded by other agents already, and loops slow their runs too). Defaults:
 // N=5. Waits its turn in the machine's test queue, if it has one
 // (scripts/queue.mjs). A signal stops the current run, the loops and the check.
+//
+// --changed runs exactly the e2e tests added or changed since `base` (the
+// merge-base of it and HEAD; default $CRB_BASE, else the branch this one
+// forked from, as verify:fast), each by its title, on chromium and the
+// phone unless it skips one (or CRB_NO_PHONE=1), the extension's on their
+// project; then lists each test's passed runs per project. A test counts
+// as changed when a changed line falls inside it, or inside a hook or
+// setting of its describe (scripts/changed-tests.mjs); a changed helper or
+// shared fixture (e2e/fixtures.ts) changes no test. --list prints the
+// tests and runs nothing.
 import { spawn } from "node:child_process";
-import { loadavg } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { loadavg, tmpdir } from "node:os";
+import { join } from "node:path";
+import { changedTests, planRuns } from "./changed-tests.mjs";
 import { parseFlakeArgs } from "./flake-check-args.mjs";
+import { defaultBase } from "./fork-point.mjs";
 
 const parsed = parseFlakeArgs(process.argv.slice(2));
 if ("error" in parsed) {
 	console.error(`flake-check: ${parsed.error}`);
 	console.error(
-		"usage: pnpm flake-check <x.test.ts | e2e/x.spec.ts ...> [--runs N] [--load L] [-g title] [--project name]",
+		"usage: pnpm flake-check <x.test.ts | e2e/x.spec.ts ...> [--runs N] [--load L] [-g title] [--project name]\n" +
+			"       pnpm flake-check --changed [base] [--runs N] [--load L] [--list]",
 	);
 	process.exit(2);
+}
+
+// --changed: the runs, planned before the turn in the queue (which counts
+// their spec files) and passed to the run inside it.
+let plan = null;
+if (parsed.changed !== undefined) {
+	if (process.env.CRB_FLAKE_PLAN) plan = JSON.parse(process.env.CRB_FLAKE_PLAN);
+	else {
+		const base = defaultBase(parsed.changed);
+		let tests;
+		try {
+			tests = changedTests({ base });
+		} catch (e) {
+			console.error(`flake-check: can't diff against ${base}: ${e.message}`);
+			process.exit(2);
+		}
+		plan = planRuns(tests, { noPhone: process.env.CRB_NO_PHONE === "1" });
+		const count = plan.reduce((n, r) => n + r.tests.length, 0);
+		console.log(
+			`flake-check --changed ${base}: ${count} new or changed e2e test(s)`,
+		);
+		for (const run of plan) {
+			console.log(`  ${run.projects.join(" + ")}:`);
+			for (const t of run.tests) console.log(`    ${t}`);
+		}
+		if (parsed.list || !count) process.exit(0);
+		process.env.CRB_FLAKE_PLAN = JSON.stringify(plan);
+	}
 }
 
 if (!process.env.CRB_QUEUE_HELD && !process.env.CRB_NO_QUEUE) {
@@ -85,12 +129,35 @@ async function check() {
 	};
 
 	const results = [];
+	/** --changed: [test, { project: [passed, runs] }]. */
+	const counts = [];
 	if (units.length) {
 		const vitest = ["exec", "vitest", "run", ...units];
 		if (grep) vitest.push("-t", grep);
 		for (let i = 1; i <= runs; i++) {
 			results.push([`unit run ${i}/${runs}`, await sh("pnpm", vitest)]);
 		}
+	}
+	for (const run of plan ?? []) {
+		// The JSON report (playwright.config.ts) gives each test's runs.
+		const dir = mkdtempSync(join(tmpdir(), "crb-flake-"));
+		process.env.CRB_TEST_JSON = join(dir, "report.json");
+		const pw = [
+			"scripts/e2e.mjs",
+			...run.specs,
+			`--repeat-each=${runs}`,
+			...run.projects.map((p) => `--project=${p}`),
+			"-g",
+			run.grep,
+		];
+		const status = await sh("node", pw);
+		results.push([`e2e ×${runs} ${run.projects.join(" + ")}`, status]);
+		try {
+			counts.push(
+				...perTest(JSON.parse(readFileSync(process.env.CRB_TEST_JSON, "utf8"))),
+			);
+		} catch {}
+		rmSync(dir, { recursive: true, force: true });
 	}
 	if (specs.length) {
 		// Builds, then runs on a dist no other build in this tree changes
@@ -109,5 +176,38 @@ async function check() {
 	for (const [what, status] of results) {
 		console.log(`  ${status === 0 ? "pass" : "FAIL"}  ${what}`);
 	}
+	if (counts.length) console.log("\npassed runs per test:");
+	for (const [test, byProject] of counts) {
+		const cells = Object.entries(byProject).map(
+			([p, [passed, all]]) => `${passed}/${all} ${p}`,
+		);
+		console.log(`  ${cells.join("  ")}  ${test}`);
+	}
 	process.exit(results.length && results.every(([, s]) => s === 0) ? 0 : 1);
+}
+
+/**
+ * Each test of a Playwright JSON report, as "file › describe › title" and
+ * its passed and total runs per project (a skipped run counts in neither).
+ */
+function perTest(report) {
+	const out = new Map();
+	const walk = (suite, path) => {
+		const here = suite.title ? [...path, suite.title] : path;
+		for (const spec of suite.specs ?? []) {
+			const name = [...here, spec.title].join(" › ");
+			if (!out.has(name)) out.set(name, {});
+			const byProject = out.get(name);
+			for (const t of spec.tests ?? []) {
+				if (t.status === "skipped") continue;
+				byProject[t.projectName] ??= [0, 0];
+				const cell = byProject[t.projectName];
+				cell[1]++;
+				if (t.status === "expected") cell[0]++;
+			}
+		}
+		for (const s of suite.suites ?? []) walk(s, here);
+	};
+	for (const s of report.suites ?? []) walk(s, []);
+	return [...out];
 }
