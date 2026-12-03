@@ -357,6 +357,8 @@ export interface GitResult {
 	code: number;
 	stdout: Buffer;
 	stderr: string;
+	/** With `allowFailure`: its `timeoutMs` ran out and it was killed. */
+	timedOut?: true;
 }
 
 /**
@@ -372,9 +374,14 @@ export function runGitFull(
 	opts: RunGitOptions = {},
 ): Promise<GitResult> {
 	return new Promise((resolve, reject) => {
-		const fail = (message: string) => {
+		const fail = (message: string, timedOut = false) => {
 			if (opts.allowFailure) {
-				resolve({ code: -1, stdout: Buffer.alloc(0), stderr: message });
+				resolve({
+					code: -1,
+					stdout: Buffer.alloc(0),
+					stderr: message,
+					...(timedOut ? { timedOut: true as const } : {}),
+				});
 			} else reject(new GitError(message));
 		};
 		if (opts.signal?.aborted) {
@@ -438,7 +445,7 @@ function startGit(
 	opts: RunGitOptions,
 	resolve: (result: GitResult) => void,
 	reject: (error: unknown) => void,
-	fail: (message: string) => void,
+	fail: (message: string, timedOut?: boolean) => void,
 	release: () => void,
 	queuedMs: number,
 ): void {
@@ -514,7 +521,7 @@ function startGit(
 	// A timeout or an abort settles at once, without waiting for the
 	// pipes to close.
 	let timedOut = false;
-	const stop = (message: string) => {
+	const stop = (message: string, byTimer = false) => {
 		timedOut = true;
 		endStep();
 		span?.end({ exit: "killed" }, message);
@@ -533,14 +540,14 @@ function startGit(
 							child.once("error", () => r());
 						})
 					: Promise.resolve();
-			void Promise.all([exited, swept]).then(() => fail(message));
-		} else fail(message);
+			void Promise.all([exited, swept]).then(() => fail(message, byTimer));
+		} else fail(message, byTimer);
 	};
 	const timer =
 		opts.timeoutMs === undefined
 			? undefined
 			: setTimeout(
-					() => stop(`git timed out after ${opts.timeoutMs} ms`),
+					() => stop(`git timed out after ${opts.timeoutMs} ms`, true),
 					opts.timeoutMs,
 				);
 	const onAbort = () => stop("git was stopped");

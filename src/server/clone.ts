@@ -546,7 +546,12 @@ const COMMIT_FETCH_TIPS = 16;
 async function fetchOrigin(
 	path: string,
 	refspecs: string[],
-	opts: { signal?: AbortSignal; timeoutMs?: number; tips?: string[] } = {},
+	opts: {
+		signal?: AbortSignal;
+		timeoutMs?: number;
+		waitForExit?: boolean;
+		tips?: string[];
+	} = {},
 ): Promise<GitResult> {
 	const { tips = [], ...runOpts } = opts;
 	// An OID tip the clone lacks is fatal to git: only commits it has (read
@@ -581,6 +586,7 @@ async function fetchOrigin(
 	const result = await run(auth);
 	if (
 		result.code === 0 ||
+		result.timedOut ||
 		!auth.GIT_CONFIG_COUNT ||
 		opts.signal?.aborted ||
 		!AUTH_FAILED.test(result.stderr)
@@ -802,7 +808,11 @@ export async function fetchPr(
 		prefetched?.base === base &&
 		(await prefetched.done.then(
 			() => true,
-			() => false,
+			(error) => {
+				// GitHub stalled on it: no second wait as long (CAR-432).
+				if (error instanceof FetchTimeoutError) throw error;
+				return false;
+			},
 		));
 	const refs = () =>
 		fetchPrRefs(path, base, meta.number, {
@@ -844,6 +854,32 @@ export async function fetchPr(
 	noteHead(path, meta.number, head);
 	return { baseTip, head, mergeBase };
 }
+
+/**
+ * How long one fetch of PRs' refs (a review's open, Refresh or head check)
+ * may run, counted from git's start (not from the repo lock's wait before
+ * it): then git and what it started are killed, the lock is let go, and
+ * each ask fails with a FetchTimeoutError (CAR-432; tests move a fake clock). The owner: "keep it
+ * long in case github is slow". Such a fetch takes about 2 s on a large
+ * real repo (2026-11-24), a first clone of one 27 s: 5 minutes is far past
+ * a slow GitHub or a big push, and still ends a stalled fetch, which would
+ * otherwise hold the review (and the clone's lock) until crb stops. A
+ * deadline rather than git's http.lowSpeedLimit/lowSpeedTime: those see
+ * only the HTTP transfer, not a stalled credential helper or ssh.
+ */
+export const PR_FETCH_TIMEOUT_MS = 5 * 60_000;
+
+/** A PR fetch that ran past PR_FETCH_TIMEOUT_MS: GitHub stalled. */
+export class FetchTimeoutError extends GhError {
+	constructor(ms: number) {
+		super(`GitHub didn't send the PR within ${formatMinutes(ms)}; try again`);
+	}
+}
+
+const formatMinutes = (ms: number) =>
+	ms >= 60_000 && ms % 60_000 === 0
+		? `${ms / 60_000} min`
+		: `${Math.round(ms / 100) / 10} s`;
 
 /**
  * Fetches `refs/heads/<base>` (to refs/remotes/origin/<base>) and
@@ -995,16 +1031,26 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 	const answerAll = (asks: Iterable<PrAsk>, error: Error | null) => {
 		for (const a of [...asks]) a.answer(error);
 	};
+	const timeoutMs = PR_FETCH_TIMEOUT_MS;
+	// Its own timeout each (from git's start); the lock is let go only once
+	// a killed git has exited, its tree too.
+	const timed = { signal, timeoutMs, waitForExit: true };
+	const failure = (result: GitResult) =>
+		result.timedOut
+			? new FetchTimeoutError(timeoutMs)
+			: new GitError(result.stderr.trim());
 	try {
 		// The phase under the lock: what a waiter on the lock shows too.
 		await withRepoLock(path, () =>
 			phase("crb: fetch pr", {}, async () => {
 				const all = [...batch.asks];
 				const result = await fetchOrigin(path, prRefspecs(all), {
-					signal,
+					...timed,
 					tips: askTips(all),
 				});
 				if (result.code === 0) return answerAll(all, null);
+				// A stalled GitHub: no fetch per ask after it, each as slow.
+				if (result.timedOut) return answerAll(all, failure(result));
 				// One ask's ref GitHub lacks (a deleted base branch) fails the
 				// whole fetch: each ask's own refs again, alone.
 				const groups = new Map<string, PrAsk[]>();
@@ -1012,20 +1058,16 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 					const key = prRefspecs([a]).join(" ");
 					groups.set(key, [...(groups.get(key) ?? []), a]);
 				}
-				if (groups.size === 1) {
-					return answerAll(all, new GitError(result.stderr.trim()));
-				}
+				if (groups.size === 1) return answerAll(all, failure(result));
 				for (const asks of groups.values()) {
 					const live = asks.filter((a) => batch.asks.has(a));
 					if (live.length === 0) continue;
 					const alone = await fetchOrigin(path, prRefspecs(live), {
-						signal,
+						...timed,
 						tips: askTips(live),
 					});
-					answerAll(
-						live,
-						alone.code === 0 ? null : new GitError(alone.stderr.trim()),
-					);
+					answerAll(live, alone.code === 0 ? null : failure(alone));
+					if (alone.timedOut) return answerAll(batch.asks, failure(alone));
 				}
 			}),
 		);

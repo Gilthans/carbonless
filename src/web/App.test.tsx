@@ -740,6 +740,39 @@ describe("App", () => {
 			"gh is not logged in",
 		);
 	});
+
+	it("a failed load says why with Retry; Retry is loading again, then the PR (CAR-432)", async () => {
+		const session = heldJson();
+		let failed = true;
+		renderApp({
+			"/api/session": {
+				get status() {
+					return failed ? 502 : 200;
+				},
+				get body() {
+					return failed
+						? { error: "GitHub didn't send the PR within 5 min; try again" }
+						: session.response;
+				},
+			},
+		});
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"GitHub didn't send the PR within 5 min; try again",
+		);
+		failed = false;
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading the PR" }),
+			empty: [
+				() => screen.queryByRole("alert"),
+				() => screen.queryByRole("button", { name: "Retry" }),
+			],
+			release: () => session.release(info),
+			result: () =>
+				screen.queryByRole("heading", { level: 1, name: "Add widget cache" }),
+		});
+		expect(calls("/api/session")).toBeGreaterThanOrEqual(2);
+	});
 });
 
 describe("OverviewPage", () => {

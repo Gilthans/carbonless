@@ -2,7 +2,13 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppRouter } from "./router";
@@ -176,6 +182,50 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 		const loading = await screen.findByTestId("opening");
 		expect(loading).toHaveTextContent("acme/widget");
 		expect(loading).toHaveTextContent("#7");
+	});
+
+	it("a failed open (GitHub never sent the PR) says why with Retry; Retry is loading again, then opens it (CAR-432)", async () => {
+		let answers = 0;
+		let release = () => {};
+		const held = new Promise<void>((done) => {
+			release = done;
+		});
+		const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+			if (input === "/api/reviews" && init?.method === "POST") {
+				answers++;
+				if (answers === 1) {
+					return json(502, {
+						error: "GitHub didn't send the PR within 5 min; try again",
+					});
+				}
+				await held;
+				return json(200, { id: ID });
+			}
+			return new Response("{}", { status: 404 });
+		});
+		vi.stubGlobal("fetch", fetch);
+		const router = renderAt("/pr/acme/widget/7");
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"GitHub didn't send the PR within 5 min; try again",
+		);
+		expect(screen.queryByTestId("opening-busy")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		// Asked again: loading, not the old error.
+		await waitFor(() =>
+			expect(screen.getByTestId("opening-busy")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			),
+		);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+		release();
+		await waitFor(() =>
+			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}`),
+		);
+		expect(
+			fetch.mock.calls.filter(([url]) => url === "/api/reviews"),
+		).toHaveLength(2);
 	});
 
 	it("a PR that can't be opened says why on the same page, and links Home", async () => {

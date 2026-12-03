@@ -47,7 +47,8 @@
 				"test/fake-gh/serve.mjs",
 				"test/fake-gh/trace.mjs",
 				"test/keep-alive.mjs",
-				"test/module-log.mjs"
+				"test/module-log.mjs",
+				"test/stall-remote.mjs"
 			],
 			"project": [
 				"src/**/*.{ts,tsx,mjs,css}",
