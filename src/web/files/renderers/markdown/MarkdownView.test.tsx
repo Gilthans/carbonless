@@ -795,6 +795,68 @@ describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
 		expectCoverage(await doc(), ["k1"]);
 	});
 
+	// Two edited paragraphs with an unchanged one between, joined into one.
+	const J_OLD = [
+		"# T",
+		"",
+		"Alpha old.",
+		"",
+		"Middle stays.",
+		"",
+		"Omega old.",
+	];
+	const J_NEW = [
+		"# T",
+		"",
+		"Alpha new.",
+		"",
+		"Middle stays.",
+		"",
+		"Omega new.",
+	];
+	const J_EDITS: Edit[] = [
+		{ key: "k1", old: [3, 4], new: [3, 4] },
+		{ key: "k2", old: [7, 8], new: [7, 8] },
+	];
+	const joined: StoredLayout = {
+		cuts: [],
+		joins: [{ after: ["n", 3], before: ["o", 7], by: "h" }],
+	};
+
+	for (const sideBySide of [false, true]) {
+		it(`a cluster joined across an unchanged block: one box, the block drawn unchanged (${sideBySide ? "side by side" : "unified"})`, async () => {
+			const onMark = vi.fn();
+			show(laidOut(docFixture(J_OLD, J_NEW, J_EDITS), joined), {
+				onMark,
+				sideBySide,
+			});
+			const root = await doc();
+			expectCoverage(root, ["layout:o3"]);
+			const middle = [
+				...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]'),
+			].filter((r) => r.textContent?.includes("Middle stays."));
+			expect(middle).toHaveLength(1);
+			const row = middle[0] as HTMLElement;
+			expect(row).toHaveAttribute("data-tone", "same");
+			expect(row.querySelector(".md-new")).toBeNull();
+			if (sideBySide) {
+				expect(
+					row.querySelector('[data-col="old"]:not(.md-gutter)')?.textContent,
+				).toContain("Middle stays.");
+				expect(
+					row.querySelector('[data-col="new"]:not(.md-gutter)')?.textContent,
+				).toContain("Middle stays.");
+			}
+			fireEvent.click(
+				boxOf(root, "layout:o3")?.querySelector("input") as HTMLInputElement,
+			);
+			expect(onMark).toHaveBeenCalledWith([
+				{ key: "k1", state: "reviewed" },
+				{ key: "k2", state: "reviewed" },
+			]);
+		});
+	}
+
 	/** Every changed line as `key:index`, as a tick would mark it. */
 	const linesOf = (fx: DocFixture) =>
 		fx.file.clusters.flatMap((c) =>

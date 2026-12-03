@@ -306,17 +306,23 @@ export function MarkdownView(props: {
 				for (const lv of layout) {
 					const c = lv.view;
 					if (ignoreWs && c.whitespaceOnly) continue;
-					units.push({
-						key: c.key,
-						...partLines(lv.parts),
-						control: {
-							cluster: c,
-							toggle: () => marks.current.onMark?.(layoutChanges(lv, "toggle")),
-							crossOff: () =>
-								marks.current.onMark?.(layoutChanges(lv, "crossOff")),
-							ws: c.whitespaceOnly === true,
-							carried: c.carried,
-						},
+					const control: UnitControl = {
+						cluster: c,
+						toggle: () => marks.current.onMark?.(layoutChanges(lv, "toggle")),
+						crossOff: () =>
+							marks.current.onMark?.(layoutChanges(lv, "crossOff")),
+						ws: c.whitespaceOnly === true,
+						carried: c.carried,
+					};
+					// Each part (a run of one git cluster's lines) on its own
+					// row, so the unchanged blocks between a join's runs draw
+					// as unchanged; the first holds the cluster's one box.
+					lv.parts.forEach((part, i) => {
+						units.push({
+							key: i === 0 ? c.key : `${c.key}~${i}`,
+							...partLines([part]),
+							control: i === 0 ? control : { ...control, boxElsewhere: true },
+						});
 					});
 				}
 			} else if (from === undefined) {
@@ -1392,6 +1398,8 @@ export function MarkdownView(props: {
 			const u = units.get(k);
 			return u ? [{ key: k, u }] : [];
 		});
+		// One box per unit: a layout cluster's later runs show none of their own.
+		const boxes = controls.filter(({ u }) => !u.boxElsewhere);
 		// A gone cluster's lines (the compared patch set's) are red until marked.
 		const gone = controls.some(
 			({ u }) => u.entry?.kind === "gone" && u.cluster.state === "unreviewed",
@@ -1500,11 +1508,11 @@ export function MarkdownView(props: {
 			// Base lines aren't the compared patch set's: all on the new side.
 			right = under(right, rows);
 		}
-		const chips = controls.flatMap(({ key, u }) => {
+		const chips = boxes.flatMap(({ key, u }) => {
 			const chip = unitChips(u, from);
 			return chip ? [<span key={key}>{chip}</span>] : [];
 		});
-		const notes = controls.filter(({ u }) => u.cluster.state === "crossed-off");
+		const notes = boxes.filter(({ u }) => u.cluster.state === "crossed-off");
 		return (
 			<div
 				key={`c${row.units.join(",")}`}
@@ -1521,7 +1529,7 @@ export function MarkdownView(props: {
 					onOld: row.tone === "removed",
 					gutter: (
 						<>
-							{controls.map(({ key, u }) => (
+							{boxes.map(({ key, u }) => (
 								<div
 									key={key}
 									data-testid="md-box"
@@ -1849,6 +1857,11 @@ interface UnitControl {
 	sinceOnly?: "reverted" | "removed" | "unreviewed";
 	/** An orphan run's lines (CAR-216/328), shown as source under its block. */
 	orphan?: { del: string[]; add: string[] };
+	/**
+	 * A later run of a layout cluster (CAR-240): its box, chips and note are
+	 * on its first run's row.
+	 */
+	boxElsewhere?: true;
 }
 
 /** A unit's chips, as the line view's kind row shows them. */
