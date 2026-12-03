@@ -12,8 +12,8 @@ import {
 	fetchPrDetails,
 	fetchRepoPrs,
 	fetchViewer,
+	fetchViewerOrgs,
 	fetchViewerRepos,
-	fetchViewerTeams,
 	type Known,
 	mapPrNode,
 	newCost,
@@ -814,16 +814,31 @@ describe("the viewer", () => {
 			login: "Octo",
 			avatarUrl: "https://avatars.example/Octo",
 		});
-		expect(await fetchViewerTeams("Octo")).toEqual([
-			"acme/backend",
-			"acme/infra",
-			"other/x",
-		]);
+		expect(await fetchViewerOrgs("Octo")).toEqual({
+			orgs: ["acme", "other"],
+			teams: ["acme/backend", "acme/infra", "other/x"],
+		});
 	});
 
-	it("teams unreadable (no read:org): null", async () => {
+	it("orgs and teams in one query, an org with none of the viewer's teams listed too", async () => {
+		fx = createHomeFixture({
+			viewerTeams: ["acme/backend"],
+			orgMembers: { beta: ["zoe"] },
+		});
+		const got = await fetchViewerOrgs("Octo");
+		expect(got.orgs.sort()).toEqual(["acme", "beta"]);
+		expect(got.teams).toEqual(["acme/backend"]);
+		expect(
+			fx
+				.ghLog()
+				.split("\n")
+				.filter((l) => /organizations/.test(l)),
+		).toHaveLength(1);
+	});
+
+	it("teams unreadable (no read:org): null, and no orgs", async () => {
 		fx = createHomeFixture({ viewerTeams: null });
-		expect(await fetchViewerTeams("Octo")).toBe(null);
+		expect(await fetchViewerOrgs("Octo")).toEqual({ orgs: [], teams: null });
 	});
 });
 

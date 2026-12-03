@@ -121,6 +121,20 @@ with a tooltip), never "0 / 0" and never a spinner, which would never
 stop; each read tries again (CAR-336). The MCP tool answers
 `progress: null`.
 
+The viewer's teams (which make a team's request "up for grabs") and orgs
+(whose members the waiting-on box suggests) come from one GitHub query,
+kept in `$XDG_CACHE_HOME/carbonless/home/teams.json` (CAR-417; the owner,
+2026-12-02: "cache the teams list and only refresh it every 30 mins,
+while still using the old value in the meantime"). A kept list answers at
+once, across restarts too; once 30 minutes old it is read again in the
+background (a failure keeps the old one and tries again a minute later).
+Only the first read, with nothing kept (another login's or GitHub host's,
+or a file that can't be read), is waited for; it runs alongside the PR
+list's query. Nothing Home reads from GitHub depends
+on the teams: each answer folds its rows with the list as it is then, so a
+changed list shows on the repo's next answer and an unchanged one costs
+nothing more.
+
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
 2026-11-24: "If the backend is cloning the repo, UI should show a message

@@ -26,7 +26,6 @@ import {
 	DETAILS_MAX_AGE_MS,
 	fetchPrDetails,
 	fetchRepoPrs,
-	fetchViewerTeams,
 	type Known,
 	newCost,
 	type PrId,
@@ -35,6 +34,7 @@ import {
 } from "./prFacts.js";
 import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
+import { ViewerTeams } from "./teams.js";
 
 /**
  * Home's state: GitHub's PR facts per view repo (a PR started elsewhere
@@ -82,8 +82,6 @@ export const FRESH_MS = 30_000;
 const MAX_BACKOFF_MS = 30 * 60_000;
 /** A repo out of the view keeps its facts this long (re-added: incremental). */
 export const KEEP_MS = 3_600_000;
-/** The viewer's teams are read again this often. */
-const TEAMS_MAX_AGE_MS = 30 * 60_000;
 const DEFAULT_VIEW = "My PRs";
 
 /** A request Home refuses for what it says (HTTP 400). */
@@ -185,6 +183,8 @@ export interface HomeServiceOptions {
 	viewers?: ViewerCache;
 	/** Compacts the started reviews of merged or closed PRs (CAR-13). */
 	compactions?: Compactions;
+	/** The viewer's orgs and teams; none: kept in memory only. */
+	teams?: ViewerTeams;
 }
 
 export class HomeService {
@@ -198,9 +198,8 @@ export class HomeService {
 
 	/** The viewer as last read (for answers that don't wait for a read). */
 	#viewer: Person | null = null;
-	#teams: string[] | null = null;
-	#teamsAt = Number.NEGATIVE_INFINITY;
-	#teamsReading: Promise<void> | null = null;
+	/** Kept across reads and restarts, refreshed in the background (CAR-417). */
+	readonly #teams: ViewerTeams;
 	readonly #repos = new Map<string, RepoState>();
 	/** The view's repos as last read from the config (knownPrs is sync). */
 	#inView = new Set<string>();
@@ -241,6 +240,7 @@ export class HomeService {
 		this.#compactions = options.compactions ?? new Compactions();
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
+		this.#teams = options.teams ?? new ViewerTeams({ now: this.#now });
 	}
 
 	async #ensureViewer(): Promise<Person> {
@@ -284,9 +284,7 @@ export class HomeService {
 		for (const state of this.#repos.values()) state.bump();
 		this.#viewer = null;
 		this.#viewers.forget();
-		this.#teams = null;
-		this.#teamsAt = Number.NEGATIVE_INFINITY;
-		this.#teamsReading = null;
+		this.#teams.reset();
 		this.#repos.clear();
 		this.#agentMemo.clear();
 		this.#agentReads.clear();
@@ -315,28 +313,28 @@ export class HomeService {
 		this.#onRefresh.push(listener);
 	}
 
-	/** The viewer's teams, read again after TEAMS_MAX_AGE_MS; one read at a time. */
-	async #ensureTeams(login: string, at: number): Promise<string | null> {
-		if (at - this.#teamsAt < TEAMS_MAX_AGE_MS) return null;
-		let failed: string | null = null;
-		const generation = this.#generation;
-		if (!this.#teamsReading) {
-			const reading: Promise<void> = fetchViewerTeams(login)
-				.then((teams) => {
-					if (generation !== this.#generation) return;
-					this.#teams = teams;
-					this.#teamsAt = at;
-				})
-				.finally(() => {
-					if (this.#teamsReading === reading) this.#teamsReading = null;
-				});
-			this.#teamsReading = reading;
+	/**
+	 * The viewer's teams: a kept list at once (read again in the background
+	 * once old), only a first read waited for. Why they can't be read, when
+	 * no list is kept.
+	 */
+	async #ensureTeams(login: string): Promise<string | null> {
+		try {
+			await this.#teams.get(login);
+			return null;
+		} catch (error) {
+			return `teams: ${refreshReason(error)}`;
 		}
-		const reading = this.#teamsReading;
-		await reading.catch((error) => {
-			failed = `teams: ${refreshReason(error)}`;
-		});
-		return failed;
+	}
+
+	/**
+	 * The viewer's orgs (the waiting-on suggestions read their members),
+	 * from the same kept read as their teams: one org query, not two. It
+	 * needs the viewer's login, as Home does.
+	 */
+	async viewerOrgs(): Promise<string[]> {
+		const viewer = await this.#ensureViewer();
+		return (await this.#teams.get(viewer.login)).orgs;
 	}
 
 	#state(name: string): RepoState {
@@ -451,7 +449,11 @@ export class HomeService {
 		Object.assign(state, progressGate());
 		try {
 			const viewer = await this.#ensureViewer();
-			const teamsError = await this.#ensureTeams(viewer.login, begun);
+			// Alongside the PR list (a kept list answers at once; only a
+			// first read takes a round trip): the teams are needed only to
+			// fold the rows, so a batch shows once they are in.
+			const teamsRead = this.#ensureTeams(viewer.login);
+			const teamsIn = teamsRead.then(() => {});
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
 				known,
@@ -467,13 +469,17 @@ export class HomeService {
 							state.facts,
 							begun,
 						);
-						state.progress++;
-						const { bump } = state;
-						Object.assign(state, progressGate());
-						bump();
+						void teamsIn.then(() => {
+							if (!live || generation !== this.#generation) return;
+							state.progress++;
+							const { bump } = state;
+							Object.assign(state, progressGate());
+							bump();
+						});
 					},
 				}),
 			});
+			const teamsError = await teamsRead;
 			state.facts = this.#keepNewer(
 				this.#known(prs, known, begun),
 				state.facts,
@@ -667,7 +673,13 @@ export class HomeService {
 		annotations: Annotations,
 		now: number,
 	): HomeRow | null {
-		const role = sectionOf(pr, viewer.login, this.#teams, started, now);
+		const role = sectionOf(
+			pr,
+			viewer.login,
+			this.#teams.teams(viewer.login),
+			started,
+			now,
+		);
 		if (!role) return null;
 		const attention = foldAttention(pr);
 		// Your turn: an open PR whose set holds the viewer, whatever their
@@ -950,7 +962,7 @@ export class HomeService {
 			sectionOf(
 				known.facts,
 				viewer.login,
-				this.#teams,
+				this.#teams.teams(viewer.login),
 				state.started,
 				this.#now(),
 			);

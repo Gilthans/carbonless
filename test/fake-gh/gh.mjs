@@ -1715,29 +1715,9 @@ async function call(io) {
 			if (/^query \{ viewer \{ login avatarUrl/.test(f.query ?? "")) {
 				print({ data: { viewer: { login: s.user.login, avatarUrl: s.user.avatarUrl ?? "" } } });
 			}
-			// Home's waiting-on suggestions: the viewer's orgs (those of
-			// `orgMembers` and `viewerTeams`), an org's members by page, and
-			// GitHub's user search over `githubUsers`.
-			if (/^query \{ viewer \{ organizations\(first: 100\) \{ nodes \{ login \} \}/.test(f.query ?? "")) {
-				if (s.viewerTeams === null) {
-					graphqlFail("viewer", [
-						{
-							type: "INSUFFICIENT_SCOPES",
-							message: "Your token has not been granted the required scopes to execute this query. The 'organizations' field requires one of the following scopes: ['read:org'].",
-						},
-					]);
-				}
-				const orgs = new Set([
-					...Object.keys(s.orgMembers ?? {}),
-					...(s.viewerTeams ?? []).map((t) => t.split("/")[0]),
-				]);
-				print({
-					data: {
-						viewer: { organizations: { nodes: [...orgs].map((login) => ({ login })) } },
-						rateLimit: { cost: 1, remaining: 4999, resetAt: "2030-01-01T00:00:00Z" },
-					},
-				});
-			}
+			// Home's waiting-on suggestions: an org's members by page (the
+			// orgs come with the viewer's teams, below), and GitHub's user
+			// search over `githubUsers`.
 			if (/organization\(login: \$org\) \{ membersWithRole\(/.test(f.query ?? "")) {
 				const named = (list) => (list ?? []).some((o) => o.toLowerCase() === String(f.org).toLowerCase());
 				// A failure a retry may fix: GitHub's rate limit (data null).
@@ -1807,7 +1787,10 @@ async function call(io) {
 					},
 				});
 			}
+			// The viewer's orgs (those of `orgMembers` and `viewerTeams`) and
+			// their teams in each (`viewerTeams`), held by `teams`.
 			if (/^query \{ viewer \{ organizations/.test(f.query ?? "")) {
+				await delay("teams");
 				if (s.viewerTeams === null) {
 					graphqlFail("viewer", [
 						{
@@ -1816,7 +1799,7 @@ async function call(io) {
 						},
 					]);
 				}
-				const orgs = new Map();
+				const orgs = new Map(Object.keys(s.orgMembers ?? {}).map((o) => [o, []]));
 				for (const t of s.viewerTeams ?? []) {
 					const [org, slug] = t.split("/");
 					orgs.set(org, [...(orgs.get(org) ?? []), { slug }]);
@@ -1828,6 +1811,7 @@ async function call(io) {
 								nodes: [...orgs].map(([login, teams]) => ({ login, teams: { nodes: teams } })),
 							},
 						},
+						rateLimit: { cost: 1, remaining: 4999, resetAt: "2030-01-01T00:00:00Z" },
 					},
 				});
 			}
