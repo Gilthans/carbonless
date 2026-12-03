@@ -70,7 +70,7 @@ function unescapeJs(raw) {
  * split them). Comments and regex literals are skipped; type syntax is just
  * more tokens. Each token keeps its offsets.
  */
-export function tokenize(src) {
+function tokenize(src) {
 	const tokens = [];
 	let i = 0;
 	const n = src.length;
@@ -436,7 +436,7 @@ export function changedLines(diff) {
 }
 
 /** The tests of `scan` that `changes` touch, by index. */
-export function touchedTests(scan, changes) {
+function touchedTests(scan, changes) {
 	const hits = (r) =>
 		[...changes.lines].some((l) => l >= r.start && l <= r.end) ||
 		changes.gaps.some((g) => g >= r.start && g + 1 <= r.end);

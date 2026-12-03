@@ -40,10 +40,6 @@ export function changedLines(diff: string): {
 	lines: Set<number>;
 	gaps: number[];
 };
-export function touchedTests(
-	scan: SpecScan,
-	changes: { lines: Set<number>; gaps: number[] },
-): number[];
 export function changedTests(opts: {
 	cwd?: string;
 	base: string;
