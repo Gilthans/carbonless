@@ -1006,7 +1006,51 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 					);
 				},
 			),
-			{ numRuns: 150 },
+			{
+				numRuns: 150,
+				// Not vacuous on any seed: a carry alone lays a.ts out, and a
+				// human layout of b.ts with a mark under it.
+				examples: [
+					[
+						[
+							[
+								newEvent(
+									"layout-carried",
+									"crb",
+									{
+										from: 1,
+										to: 2,
+										files: [
+											{
+												path: "a.ts",
+												cuts: [{ before: ["o", 3], by: "h" }],
+												joins: [],
+											},
+										],
+									},
+									"auto",
+								),
+							],
+						],
+					],
+					[
+						[
+							[layout(REV, "b.ts", [{ before: ["n", 6], by: "h" }])],
+							[
+								newEvent("line-marks", "dan", {
+									patchset: REV,
+									files: [
+										{
+											path: "b.ts",
+											marks: [{ state: "reviewed", new: [[5, 6]] }],
+										},
+									],
+								}),
+							],
+						],
+					],
+				],
+			},
 		);
 		// Not vacuous: some runs lay a file out, some by a carry alone.
 		expect(custom).toBeGreaterThan(0);
