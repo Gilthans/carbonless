@@ -61,7 +61,7 @@ test("Check for update: up to date, try again later, update failed, each from on
 	expect(await ext.run(() => chrome.action.getBadgeText({}), null)).toBe("");
 });
 
-test("a downloaded update waits: ↑ on the badge, ready in settings, and Update reloads into it", async ({
+test("a downloaded update waits: the update in the title, ready in settings, and Update reloads into it", async ({
 	page,
 	pr,
 	startCrb,
@@ -82,7 +82,7 @@ test("a downloaded update waits: ↑ on the badge, ready in settings, and Update
 				null,
 			),
 		)
-		.toEqual({ text: "↑", title: `Update ready: ${NEWER}` });
+		.toEqual({ text: "", title: `Update ready: ${NEWER} · Open in crb` });
 	expect((await ext.stored()).waiting).toBe(NEWER);
 
 	// Settings asks again when its tab regains focus.
