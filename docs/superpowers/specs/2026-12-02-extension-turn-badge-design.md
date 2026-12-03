@@ -181,7 +181,9 @@ Picked by the owner: **A**.
   - **ok, pending**: keep the last good answer if there is one; else
     "loading".
   - **401**: "reconnect" (the key changed).
-  - **404** (an older crb without the endpoint): "unsupported".
+  - **404** (a crb with the route but without Home): "unsupported". An
+    older crb answers with the host check's 403, which has no CORS and so
+    can't be read: it shows as "unreachable".
   - **network error, timeout, other status**: "unreachable".
 - Badge and title by state:
 
@@ -265,8 +267,8 @@ Picked by the owner: **A**.
   - extension: `Release note (extension, new): The icon counts the PRs waiting on you`.
 - The extension version bump (0.2.0) goes through `pnpm release
   extension` after this merges, on the owner's word, as usual.
-- Skew: an extension 0.2.0 against an older crb gets 404 → "unsupported"
-  (no badge, no error). A newer crb with the old extension: the endpoint
+- Skew: an extension 0.2.0 against an older crb is refused by its host
+  check (403, no CORS): "crb isn't reachable" (no badge, no error). A newer crb with the old extension: the endpoint
   is simply unused.
 
 ## Tests
@@ -309,3 +311,17 @@ Picked by the owner: **A**.
   mockup's look.
 - Grey `…` badge while loading, or title only.
 - Reduced motion handling.
+
+## As built (departures from the above)
+
+- **Older crb:** its host check's 403 carries no CORS, so the extension
+  can't read it and shows `crb isn't reachable`, not "unsupported".
+  "Unsupported" stays for a readable 404 (a crb without Home).
+- **CORS on 401 and 404:** crb adds the extension's CORS header to those
+  answers on this path too, so "reconnect" and "unsupported" can be read.
+- **The bloom** sits at (20, 24) and is drawn under the dot, as in the
+  approved mockup; the heart uses crb's token mix.
+- **Pending** shows the stored answer with its age in the title (the
+  `checked N min ago` part), not a bare loading state, once one exists.
+- **Test hooks:** `/api/_test/home-age` ages Home's data; the e2e build's
+  worker runs one poll through `__crbTestTurnTick`.

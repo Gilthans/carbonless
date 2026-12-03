@@ -239,7 +239,7 @@ let again = false;
  * it. Resolves when the badge is set (after a rise's bloom, when one plays).
  */
 function refreshTurn(): Promise<void> {
-	if (polling) {
+	if (polling !== null) {
 		again = true;
 		return polling;
 	}
