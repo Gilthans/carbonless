@@ -36,6 +36,7 @@ import { AgentSetupHost } from "./agent/setup/AgentSetup";
 import { SendViewHost } from "./agent/threadAgent";
 import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
+import { BrushStroke } from "./brand/BrushStroke";
 import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
@@ -74,10 +75,15 @@ import { NOT_PHONE, useMedia } from "./useMedia";
 // Tight on a phone (px-1.5, and no gap in the row): at 360px the compact row
 // holds the mark, three tabs, the title, Find in PR, Refresh and Settings.
 const tabClass =
-	"relative flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
-// The active tab's underline is the brand gradient, over the header's border.
-const activeTabClass =
-	"font-semibold text-ink after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:rounded-full after:brand-rule";
+	"group/tab relative isolate flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
+const activeTabClass = "font-semibold text-ink";
+// The active tab's underline: a brush stroke in the brand gradient, on the
+// header's border (CAR-408). Every tab holds one, shown only on the active
+// tab (the router's data-status), so switching tabs never moves anything.
+// Beneath the tab's own paint (isolate, -z-10), so the focus ring stays whole.
+const tabBrush = (
+	<BrushStroke className="absolute inset-x-0 -bottom-px -z-10 hidden h-3.5 w-full group-data-[status=active]/tab:block" />
+);
 // The compact pill's title and number: a 40px tap target (principle 5)
 // centred on the text, without growing the pill.
 const compactTapClass =
@@ -651,6 +657,7 @@ export function App() {
 										activeProps={{ className: activeTabClass }}
 									>
 										Overview
+										{tabBrush}
 									</Link>
 									{/* Short labels on a phone, where the full ones don't fit. */}
 									<Link
@@ -663,6 +670,7 @@ export function App() {
 									>
 										<span className="sm:hidden">Files</span>
 										<span className="hidden sm:inline">Files changed</span>
+										{tabBrush}
 									</Link>
 									<Link
 										to="/r/$id/verdict"
@@ -674,6 +682,7 @@ export function App() {
 									>
 										<span className="sm:hidden">Verdict</span>
 										<span className="hidden sm:inline">Final Verdict</span>
+										{tabBrush}
 									</Link>
 								</nav>
 							</div>

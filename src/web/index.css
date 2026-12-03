@@ -425,18 +425,6 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 	);
 }
 
-/* The brand gradient as a 2px rule (active tab, accents). */
-@utility brand-rule {
-	background-image: linear-gradient(
-		90deg,
-		var(--color-magenta),
-		var(--color-orange),
-		var(--color-yellow),
-		var(--color-teal),
-		var(--color-violet)
-	);
-}
-
 @utility cta {
 	background-image: linear-gradient(
 		120deg,
