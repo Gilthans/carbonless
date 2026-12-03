@@ -1020,8 +1020,15 @@ A refresh of a repo read before never holds its rows (CAR-415: re-reading
 every PR's details held them 14 s): the ask answers at once with the last
 whole list, `refreshing` while the read goes on in the background, and
 the page's next ask (`wait`) is answered as that read ends; Home's
-spinner turns meanwhile, the rows and counts stay whole. Refresh and
-Retry (`fresh`) still answer once their read is done. A read lists the
+spinner turns meanwhile, the rows and counts stay whole. A row whose
+details were read over 2½ hours ago (`STALE_DETAILS_MS`: the details'
+max age plus the longest backoff, so rows a tab keeps current never get
+there; owner, 2026-12-03, option B) shows greyed and busy (`HomeRow.stale`
+"refreshing", `aria-busy`) while that read is out, its values still
+shown and counted, and its repo chip's icon turns into a spinner in
+place; the read landing shows it at full strength, and one that fails
+leaves it marked "Not refreshed" (a warning sign), never like a fresh
+row. Refresh and Retry (`fresh`) still answer once their read is done. A read lists the
 repo's PRs and reads again the details only of PRs whose `updatedAt`
 moved, whose checks were running, or whose facts passed their own max
 age: 1½ to 2 hours, spread by PR number (`detailsMaxAge`), and a read
