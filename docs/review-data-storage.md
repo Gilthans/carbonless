@@ -328,6 +328,8 @@ Initial event types:
 | progress | `patchset-started` | patch set number, snapshot id (`revision`), merge base, head; optional, from re-review on: `since` (the patch set it follows, a smaller number), `shape` (`S1`, `S3`, `S4a`, `S4b`, `S4c`, `S5`, `S6`, `S7`), `baseBranch` (GitHub's base branch name then), `interdiff` (`available` or `unavailable`) |
 | progress | `line-marks` | snapshot id (`patchset`), `files`: a list of `{ path, marks }`, each mark `{ state, old?, new?, reason? }`: these lines of the file (real numbers; `old` the patch set's merge base, `new` its head; old-side line 0 the file-level change) take `state` (`reviewed`, `crossed-off`, or `unreviewed`), in order; see "Line marks" (CAR-373) |
 | progress | `marks-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, fromPath?, rule, state, check, old?, fromOld?, new?, fromNew? }`, each side's lines in `to` taking `state` (`reviewed` or `crossed-off`) from as many lines in `from`, paired in order; `rule` `exact`, `rename` or `lines`; `check` a 16-hex hash of the source lines' text; the `from*` fields written only when they differ; see "Line marks" |
+| progress | `cluster-layout` | snapshot id (`patchset`), file `path`, `cuts`: a list of `{ before: row, by }`, `joins`: a list of `{ after: row, before: row, by }` (a row is `["n" \| "o", line]`: an added line by its head line, a removed one by its base line; `by` `"h"` or an agent's name), or both `null` to reset the file to the default layout; `by: "human"` or `"ai"` (with `agent`), whoever made this edit; the whole layout of that file, the latest wins; see "Cluster layouts" (CAR-240) |
+| progress | `layout-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, cuts, joins }`, each file's layout as carried (already filtered, authors kept); `by: "auto"`, in the `patchset-started` commit; see "Cluster layouts" |
 | progress | `cluster-state` | **read only since CAR-373**, but for the one reset in "Line marks": snapshot id (`patchset`), cluster identity hash, file path, state (`unreviewed`, `reviewed`, `crossed-off`), optional reason for crossed off |
 | progress | `carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `rule` (`exact` or `rename`), `states`: a list of `{ key, fromKey, state }`, one per cluster carried under that rule, `state` being `reviewed` or `crossed-off`; `fromKey` is written only when it differs from `key` (absent means equal: the reader fills it in) |
 | progress | `lines-carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `states`: a list of `{ key, fromKey, state, lines, fromLines }`, `lines` of cluster `key` in `to` taking `state` (`reviewed` or `crossed-off`) from as many `fromLines` of cluster `fromKey` in `from`; see "Line carries" |
@@ -362,6 +364,9 @@ a reader drops what breaks them:
   `lines`, its state `reviewed` or `crossed-off`, a 16-hex `check`, and
   each side's lines as many as their source lines; at most 2,000 entries
   and 200,000 ranges an event. One bad entry drops the event.
+- `cluster-layout` must have `by: "human"` or `"ai"`, never `"auto"`, and an `ai` one names its `agent`. `cuts` and `joins` are both arrays or both `null` (a reset); at most 2,000 entries in all per file; every row is `[side, line]` with side `"n"` or `"o"` and a positive integer line; an entry's `by` is a string of at most 80 code points (a longer one is cut to it by the writer, not refused). A `state`, `lines` or `reviewed` field anywhere in the event or its entries drops the whole event: a layout can never hold a mark.
+- `layout-carried` must have `by: "auto"`, `from < to`, and is written only in the `patchset-started` commit. Its files follow the same entry rules; at most 20,000 entries in all per event (`MAX_LAYOUT_CARRIED_ENTRIES`), packed across events by `packLayoutCarries` like `marks-carried`. A mark field drops the event.
+- `validateForWrite` refuses a `cluster-layout` or `layout-carried` event over 4 MiB, like `line-marks` and `marks-carried`.
 - `cluster-state` must have `by: "human"`.
 - `carried` must have `by: "auto"`; every entry's keys are cluster keys (64
   hex characters, a repeat's `:2` suffix allowed; `fromKey` absent reads as
@@ -406,6 +411,14 @@ a reader drops what breaks them:
   none: never a reset half done (CAR-215). Starting a patch set is its own
   commit before the marks; read between the two, the patch set is there with
   nothing marked, which only looks less reviewed.
+- **A layout edit is one event.** A split, merge or reset of a file writes one
+  `cluster-layout` holding that file's whole new layout, in its own commit
+  (a start's commit first when the snapshot is no patch set yet). An edit
+  that changes nothing (a cut where a default boundary already is, a
+  reset of a default file) writes no event. An edit the diff doesn't fit
+  (a row that isn't a changed line, ids that aren't adjacent) is refused
+  (HTTP 400) before anything is written, so it starts no patch set either.
+  A layout edit never writes or changes a mark.
 - **Squash before push.** Every 5 minutes, and when the page closes or the
   server shuts down, the tool takes the events in local commits that aren't on
   the remote yet, writes them as **one** commit on top of the remote tip, moves
@@ -590,6 +603,83 @@ mark events as line marks (`convertLegacy`, `src/server/review/convert.ts`)
 when the result folds the same. Open reviews keep their old events until
 their PR is merged or closed, so the old reader stays (see "Compaction",
 "Dropping old events").
+
+## Cluster layouts
+
+CAR-240 (design: `docs/superpowers/specs/2026-11-22-cluster-layout-design.md`).
+A review's clusters are git's hunks cut at whitespace-only runs. A
+reviewer or an agent can split any cluster into several and merge a run of
+adjacent ones; that is stored as a **layout** per file and patch set, a
+layer over git's hunks. Marks stay on lines (see "Line marks"), so a layout
+holds no lines and no state: only boundaries before named rows. The
+invariant (every changed line of the comparison appears in exactly one
+cluster, unreviewed until a human marks it, whatever layout is stored)
+holds by construction, because lines always come from git and a layout
+only cuts their display order (`docs/product-rules.md`, "A layout can't
+hide a change").
+
+**Model.** A row is a changed line named by side and line number: `["n",
+42]` (added, head line 42) or `["o", 17]` (removed, base line 17). These
+never change for a patch set. In display order (the file's order, with
+removed lines where the current pairing shows them), changed rows with no
+unchanged line between them are a run and the unchanged lines between runs
+a gap. A **cut** (`before`) is a boundary just before a row. A **join**
+(`after`, `before`) names both rows around a gap and closes it, so the gap
+doesn't separate its two clusters. Clusters are cut at every gap unless a
+join closes it, and inside a run at its stored cuts when the layout holds
+any cut in that run; a run with no stored cut takes today's default split.
+A file with no stored layout is the default, and follows whatever the
+current algorithm is.
+
+**Reading.** Each entry is checked against the diff on read: one that
+doesn't parse, names a line out of range, or a line that isn't changed is
+dropped (two clusters join or separate, never fewer lines), and a join
+applies only while its two rows are adjacent changed rows with only a gap
+between them. A display order that doesn't hold each changed line exactly
+once is replaced by git's own.
+
+**Writing a run's cuts.** The first edit that cuts inside a run stores the
+run's whole set of cuts as shown at that moment (its default cuts
+included), so the run stays the reviewer's whatever the default does later.
+A cut on a run's first row adds no boundary: it is the run marker, so a run
+merged back into one cluster stays custom instead of reverting to the
+default split. Edits undo rather than stack: joining at a stored cut removes
+the cut, splitting at a stored join removes the join, and a cut where a
+default boundary already is stores nothing. A boundary never holds both.
+Each cut and join keeps who made it (`h` or the agent's name) as data;
+nothing on screen shows it.
+
+**Fold order.** The fold keeps each patch set's layout per file. The latest
+event for a (patch set, path) wins across both `cluster-layout` and
+`layout-carried`, by `(ts, id)`: a carry and a human edit with the same
+`ts` are ordered by their ULID ids. A reset (`cuts` and `joins` both `null`)
+deletes the file's layout. Neither event is ever read as a mark.
+
+**Carry.** When a patch set starts, each file's layout is carried in the
+same commit as `patchset-started`, as one `layout-carried` (packed across
+events past its cap), `by: "auto"`:
+
+- Only the latest patch set's layout carries, and only with an interdiff
+  (no interdiff: nothing is carried). A conflicted file carries.
+- Only entries that took effect on the source carry (invalid ones are
+  dropped first); nothing is invented.
+- A row maps through the interdiff's line maps by its own line: an added
+  row head to head, a removed row base to base (`"none"`, a file new in the
+  base, maps none). A row inside a changed region of the interdiff maps
+  nowhere.
+- A **cut** is kept when its row maps to a changed row of the new patch set
+  (a run's marker cut included, so a run whose real cuts all drop stays one
+  cluster). A dropped cut joins its two clusters.
+- A **join** is kept only when both its rows map and are still adjacent
+  changed rows with only a gap between them, so a join never grows over
+  lines nobody joined. Otherwise it is dropped and its clusters separate.
+- A file whose entries all drop goes back to the default layout; new hunks
+  are their own clusters. A head that isn't a patch set yet previews the
+  carried layout, so nothing reshapes when the first write lands.
+
+Cuts are robust and joins strict on purpose: a drifting cut only adds a
+boundary near where it was put (finer clusters); a drifting join would
+merge what nobody chose to.
 
 ## Marks on part of a cluster
 
@@ -1850,6 +1940,31 @@ longer grows with how a file is cut: "Mark all reviewed" on an added
 file is one entry whatever its blocks (the old table below counted one
 `cluster-state` per block). The test asserts the heavy review under
 100 KiB deflated, a piece's commit under 1 KiB, the carry under 50 KiB raw.
+
+**Cluster layouts** (CAR-240), measured 2026-12-03. A `cluster-layout`
+with 10 cuts is 577 bytes raw as a commit (Task 5's unit measurement). A
+10-file review, built in a throwaway repo (10 files of 120 lines, each
+with a 60-line hunk changed) and driven through `ReviewService.recordLayout`
+(the same path as the page and MCP): each file's hunk split into three
+(its first edit), then five of the files split once more, 15 events in all
+(3 or 5 cuts each; the first edit of a run also stores the run marker).
+`git cat-file` sizes of the commits, and zlib of the commit object, as git
+stores it:
+
+| What | raw | deflated |
+|---|---|---|
+| One `cluster-layout` commit (3 cuts) | 556 B | about 350 B |
+| The 15 layout events, as JSON lines | 5,269 B | 562 B |
+| The 15 layout commits, one each | 8,630 B | 5,232 B (each deflated alone) |
+| The same 15 events squashed into one commit (what is pushed) | 5,409 B | 645 B |
+| The latest layout of each of the 10 files only | 3,609 B | 463 B |
+| A start's commit with one `layout-carried` of those 10 files | 2,011 B | 352 B |
+
+So ten edited files cost about 0.5 to 5 KB depending on how many commits
+are kept, in line with the design's 2 to 3 KB per ten files before
+compression. Nothing is written for a file nobody edits, so cost grows with
+edits, never with PR size, and one `layout-carried` per patch set holds
+every file. The measuring test was a throwaway (not in the repo).
 
 **Everyday git** (ms, median of 5) on a 3,000-commit, 2,000-file repo, with the
 review refs on the remote and the clone using the default refspec:

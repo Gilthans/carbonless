@@ -153,6 +153,16 @@ into several, or several joined into one, reads as one group with a bracket
 in the gutter, and only the text that changed is marked (a pure split marks
 nothing; its lines are still changed and unreviewed).
 
+## Why does a review's cluster count differ from the hunk count?
+
+A cluster is a unit you tick, not a git hunk. By default each hunk is one
+cluster, cut at its whitespace-only runs, so a long hunk can be several. You
+(Settings → Advanced) or your agent can also split a cluster into parts or
+merge adjacent ones, and those splits carry to the next patch set where
+their lines still match. Counts, Home and the page all count these
+clusters. Line totals never change: marks are per line, and every changed
+line is in exactly one cluster, however they are cut.
+
 ## Why doesn't Find in PR find a line I know is in the file?
 
 Only what the diff can show is searched: file paths, changed lines and the
