@@ -759,6 +759,9 @@ describe("App", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent(
 			"GitHub didn't send the PR within 5 min; try again",
 		);
+		// The pages mounting meanwhile don't ask again: only Retry does.
+		await filesPageLoaded();
+		expect(calls("/api/session")).toBe(1);
 		failed = false;
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 		await expectLoadingThen({
@@ -771,7 +774,7 @@ describe("App", () => {
 			result: () =>
 				screen.queryByRole("heading", { level: 1, name: "Add widget cache" }),
 		});
-		expect(calls("/api/session")).toBeGreaterThanOrEqual(2);
+		expect(calls("/api/session")).toBe(2);
 	});
 });
 
