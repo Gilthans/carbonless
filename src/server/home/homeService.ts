@@ -200,6 +200,9 @@ export class HomeService {
 	readonly #compactions: Compactions;
 	readonly #inbox: InboxStore;
 	readonly #now: () => number;
+	/** turnCounts' background login read, and when the last one failed. */
+	#turnViewerReading: Promise<void> | null = null;
+	#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 	/** The gh login (the server's, shared with every review's open). */
 	readonly #viewers: ViewerCache;
 
@@ -290,6 +293,8 @@ export class HomeService {
 		// longer kept), not at that read's end.
 		for (const state of this.#repos.values()) state.bump();
 		this.#viewer = null;
+		this.#turnViewerReading = null;
+		this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 		this.#viewers.forget();
 		this.#teams.reset();
 		this.#repos.clear();
@@ -1068,15 +1073,39 @@ export class HomeService {
 		this.#noteTtl(config);
 		const repos = viewReposOf(config);
 		this.#inView = new Set(repos);
-		const { viewer, error } = await this.#viewerOrBlank();
-		if (error !== null) {
+		const interval = Math.max(TURN_REFRESH_MS, config.refresh.minutes * 60_000);
+		const viewer = this.#viewer;
+		if (!viewer) {
+			// Never waits on gh for the login: read it in the background,
+			// retried no sooner than the refresh interval after a failure.
+			if (
+				!this.#turnViewerReading &&
+				this.#now() - this.#turnViewerFailedAt >= interval
+			) {
+				const generation = this.#generation;
+				this.#turnViewerReading = this.#ensureViewer()
+					.then(() => {
+						if (generation === this.#generation) {
+							this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
+						}
+					})
+					.catch(() => {
+						if (generation === this.#generation) {
+							this.#turnViewerFailedAt = this.#now();
+						}
+					})
+					.finally(() => {
+						this.#turnViewerReading = null;
+					});
+			}
+			const unreadable = this.#turnViewerFailedAt !== Number.NEGATIVE_INFINITY;
 			return {
 				mine: 0,
 				others: 0,
-				pending: false,
+				pending: !unreadable,
 				asOf: null,
 				failed: 0,
-				gh: "unreadable",
+				gh: unreadable ? "unreadable" : "ok",
 			};
 		}
 		let mine = 0;
@@ -1098,7 +1127,6 @@ export class HomeService {
 				else others++;
 			}
 		}
-		const interval = Math.max(TURN_REFRESH_MS, config.refresh.minutes * 60_000);
 		for (const name of repos) {
 			const state = this.#state(name);
 			if (state.reading || this.#now() - state.checkedAt < interval) continue;
