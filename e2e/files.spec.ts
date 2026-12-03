@@ -2600,8 +2600,9 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 		);
 	const [left, right] = await sides();
 	expect(left?.html).not.toBe(right?.html);
-	expect(left?.left).toBeLessThanOrEqual(0);
-	expect(right?.right).toBeLessThanOrEqual(0);
+	// Against the frame's edges (inside its 1px border).
+	expect(left?.left).toBeLessThanOrEqual(1);
+	expect(right?.right).toBeLessThanOrEqual(1);
 	// Long, flung strips on a phone too, never tall narrow streaks.
 	expect(left?.wide).toBeGreaterThan(3);
 	expect(right?.wide).toBeGreaterThan(3);
