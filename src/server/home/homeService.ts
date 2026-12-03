@@ -90,12 +90,23 @@ const MAX_BACKOFF_MS = 30 * 60_000;
  * and the server's period both cap there); taking the larger of the two
  * keeps it true whatever the config says. So rows a tab keeps current
  * never cross it; only rows left unread for a while (no tab open
- * overnight, a hidden tab, reads failing) do. 2 h 30 min at the default
- * 2 minutes; 3 h at 60.
+ * overnight, a hidden tab, reads failing) do. Plus STALE_MARGIN_MS.
+ * 2 h 35 min at the default 2 minutes; 3 h 5 min at 60.
  */
 export function staleDetailsMs(refreshMinutes: number): number {
-	return DETAILS_MAX_AGE_MS + Math.max(MAX_BACKOFF_MS, refreshMinutes * 60_000);
+	return (
+		DETAILS_MAX_AGE_MS +
+		Math.max(MAX_BACKOFF_MS, refreshMinutes * 60_000) +
+		STALE_MARGIN_MS
+	);
 }
+/**
+ * staleDetailsMs' margin: a repo's period counts from a read's end, but a
+ * PR's readAt is its read's start, so the ask that re-reads a PR can come
+ * a read's duration (seconds; a slow one, minutes) past its max age plus
+ * the gap. Without it such a row would grey for that one read.
+ */
+const STALE_MARGIN_MS = 5 * 60_000;
 
 /** Whether details read at `readAt` are old at `now` (staleDetailsMs, inclusive). */
 export const detailsStale = (

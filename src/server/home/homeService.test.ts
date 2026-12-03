@@ -1616,15 +1616,16 @@ describe("a repo read before answers its saved rows at once (CAR-415)", () => {
 });
 
 describe("rows whose saved details are old (CAR-415, option B)", () => {
-	it("old at staleDetailsMs, not a millisecond before: the details max age plus the longer of 30 min and refresh.minutes", () => {
+	it("old at staleDetailsMs, not a millisecond before: the details max age plus the longer of 30 min and refresh.minutes, plus 5 min", () => {
 		for (const minutes of [2, 60]) {
 			const at = staleDetailsMs(minutes);
 			expect(detailsStale(T0 - at, T0, minutes)).toBe(true);
 			expect(detailsStale(T0 - at + 1, T0, minutes)).toBe(false);
 			expect(detailsStale(T0, T0, minutes)).toBe(false);
 		}
-		expect(staleDetailsMs(2)).toBe(DETAILS_MAX_AGE_MS + 30 * 60_000);
-		expect(staleDetailsMs(60)).toBe(DETAILS_MAX_AGE_MS + 60 * 60_000);
+		// Plus 5 min for a read's own duration (the period counts from its end).
+		expect(staleDetailsMs(2)).toBe(DETAILS_MAX_AGE_MS + 35 * 60_000);
+		expect(staleDetailsMs(60)).toBe(DETAILS_MAX_AGE_MS + 65 * 60_000);
 	});
 
 	const three = () =>

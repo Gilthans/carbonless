@@ -361,14 +361,12 @@ describe("Home's repos", () => {
 		expect(old.className).not.toMatch(/opacity/);
 		const title = old.querySelector('[data-col="title"]') as HTMLElement;
 		expect(title.className).toMatch(/\bopacity-50\b/);
-		within(old).getByRole("status", { name: "Refreshing" });
+		within(old).getByRole("img", { name: "Refreshing" });
 		expect(fresh).not.toHaveAttribute("aria-busy");
 		expect(
 			(fresh.querySelector('[data-col="title"]') as HTMLElement).className,
 		).not.toMatch(/opacity/);
-		expect(
-			within(fresh).queryByRole("status", { name: "Refreshing" }),
-		).toBeNull();
+		expect(within(fresh).queryByRole("img", { name: "Refreshing" })).toBeNull();
 		within(chip("acme/api") as HTMLElement).getByRole("img", {
 			name: "Refreshing acme/api",
 		});
@@ -387,9 +385,7 @@ describe("Home's repos", () => {
 		expect(
 			(after.querySelector('[data-col="title"]') as HTMLElement).className,
 		).not.toMatch(/opacity/);
-		expect(
-			within(after).queryByRole("status", { name: "Refreshing" }),
-		).toBeNull();
+		expect(within(after).queryByRole("img", { name: "Refreshing" })).toBeNull();
 		expect(
 			within(chip("acme/api") as HTMLElement).queryByRole("img", {
 				name: "Refreshing acme/api",

@@ -31,7 +31,7 @@ import type {
 import { HolderAvatars } from "../attention/HolderAvatars";
 import { Meter } from "../files/ProgressBar";
 import { fullDate, RelativeTime } from "../RelativeTime";
-import { Spinner } from "../Spinner";
+import { Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
@@ -456,6 +456,12 @@ export function PrRow(props: {
 	// row a stacking context, and its actions' popovers fall under later
 	// rows) nor the actions.
 	const dim = refreshing ? "opacity-50" : "";
+	// The dimmed meta is a stacking context above the title link's
+	// stretched overlay: its plain area lets clicks through to the link
+	// (the row opens), its signs (z-10) still take theirs.
+	const dimMeta = refreshing
+		? "opacity-50 pointer-events-none [&_.z-10]:pointer-events-auto"
+		: "";
 	return (
 		<>
 			<li
@@ -469,12 +475,15 @@ export function PrRow(props: {
 				{refreshing && (
 					// Laid over the row's start padding: showing it moves nothing,
 					// and it turns beside the row however far the page scrolled.
-					<Spinner
+					// A labelled sign (role img), not a Spinner's live region: the
+					// <li>'s aria-busy says it, once per row is enough.
+					<Sign
 						label="Refreshing"
-						size={10}
 						testId="row-refreshing"
-						className="absolute top-1/2 left-0.5 z-10 -translate-y-1/2"
-					/>
+						className="absolute! top-1/2 left-0.5 -translate-y-1/2"
+					>
+						<SpinnerIcon size={10} />
+					</Sign>
 				)}
 				<span
 					data-col="repo"
@@ -546,7 +555,7 @@ export function PrRow(props: {
 					data-testid="row-meta"
 					// Wraps while stacked: a started row's icons, turn, coverage and
 					// age are wider than 360px.
-					className={`order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm ${dim}`}
+					className={`order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm ${dimMeta}`}
 				>
 					<Cell col="status">
 						<StatusIcons row={row} section={section} viewer={viewer} />

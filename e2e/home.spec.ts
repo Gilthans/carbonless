@@ -410,10 +410,8 @@ test("a row whose saved details are old shows greyed and busy while its repo ref
 	await expect(old).toHaveCSS("opacity", "1");
 	await expect(old.getByRole("link")).toBeVisible();
 	// Its own spinner, wherever the page is scrolled.
-	await expect(old.getByRole("status", { name: "Refreshing" })).toBeVisible();
-	await expect(fresh.getByRole("status", { name: "Refreshing" })).toHaveCount(
-		0,
-	);
+	await expect(old.getByRole("img", { name: "Refreshing" })).toBeVisible();
+	await expect(fresh.getByRole("img", { name: "Refreshing" })).toHaveCount(0);
 	const chip = page.getByTestId("view-repo").filter({ hasText: "acme/api" });
 	await expect(
 		chip.getByRole("img", { name: "Refreshing acme/api" }),
@@ -422,10 +420,35 @@ test("a row whose saved details are old shows greyed and busy while its repo ref
 	await expect(fresh).not.toHaveAttribute("aria-busy");
 	await expect(fresh.locator('[data-col="title"]')).toHaveCSS("opacity", "1");
 	await expectNoPageOverflow(page);
+	// A plain spot of its meta (turn, coverage, age: most of the row on a
+	// phone) still opens the PR: the title link's stretched overlay takes
+	// it, only the meta's signs take their own.
+	const meta = old.getByTestId("row-meta");
+	await meta.scrollIntoViewIfNeeded();
+	const hits = await meta.evaluate((el) => {
+		const link = el.closest("li")?.querySelector("a");
+		const r = el.getBoundingClientRect();
+		const out = { link: 0, sign: 0, meta: 0 };
+		for (let i = 1; i < 10; i++) {
+			for (let j = 1; j < 4; j++) {
+				const hit = document.elementFromPoint(
+					r.left + (r.width * i) / 10,
+					r.top + (r.height * j) / 4,
+				);
+				if (hit && link?.contains(hit)) out.link++;
+				else if (hit?.closest(".z-10") && el.contains(hit)) out.sign++;
+				else out.meta++;
+			}
+		}
+		return out;
+	});
+	expect(hits.meta).toBe(0);
+	expect(hits.link).toBeGreaterThan(0);
 	if (!isMobile) {
 		// A greyed row's Snooze opens over the rows below it, opaque.
 		const panel = await rowAction(page, old, "Snooze");
 		await expect(panel).toBeVisible();
+		await panel.scrollIntoViewIfNeeded();
 		const box = await panel.boundingBox();
 		const rowBox = await old.boundingBox();
 		if (!box || !rowBox) throw new Error("no boxes");
