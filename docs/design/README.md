@@ -29,7 +29,7 @@ uses is checked for WCAG AA in `src/web/theme.test.ts`; add new pairs there.
 | `cluster-seam` (utility) | where a cluster starts right under another of the same colour (same state, same row kind; e.g. two blocks of an added file, both unreviewed): a 1px hairline at the top of its first row, `canvas` at 45% over the row's own colour, so each cell reads a shade darker of itself. A background image: no height, under the text and the marks' washes, not on the rail. Never between clusters of different colours (their colours already part them), nor where a kind row, a thread, a cross-off note or a collapsed whitespace row sits between (owner, 2026-11-24) |
 | `line-picked` (utility) | lines picked by their numbers in Files changed: the numbers in `ink` on `accent` at 35%, the row under a 10% accent wash; Escape clears |
 | `shade`, `shadow-*` | the one shadow color and the shadows built from it |
-| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`brand-rule`, `cta`), never meaning |
+| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`BrushStroke`, `cta`), never meaning |
 
 ## Color semantics
 
@@ -835,6 +835,13 @@ earlier events" (the Load more button's style) sits above the rail.
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
   the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
   is shared for other flair; it is always `aria-hidden`.
+- **Petal burst (CAR-404).** On the press that posts a reply, a new
+  comment, a verdict or a Retry of one (click, tap or Ctrl+Enter), 26
+  petals, dots and four-point stars in the five brand colours fly out of
+  the pressed control and fade (450 ms, `src/web/flair/`). On the press,
+  not on GitHub's answer; a write that then fails says so in its own
+  notice. None on load or a poll, none under reduced motion. A fixed
+  layer, `aria-hidden`, no pointer events.
 - **Papel picado meter** (CAR-402). The page's review meter on Files
   changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
   on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
@@ -886,3 +893,4 @@ earlier events" (the Load more button's style) sits above the rail.
   dried: multiplied (`mix-blend-multiply`) rather than tinted, so it
   darkens the wash into damp pools (text only gains contrast,
   `theme.test.ts`), where the wet paint's tint keeps the wash's lightness.
+- **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), a ~3px stroke in a 14px slot, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.

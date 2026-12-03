@@ -456,18 +456,6 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 	);
 }
 
-/* The brand gradient as a 2px rule (active tab, accents). */
-@utility brand-rule {
-	background-image: linear-gradient(
-		90deg,
-		var(--color-magenta),
-		var(--color-orange),
-		var(--color-yellow),
-		var(--color-teal),
-		var(--color-violet)
-	);
-}
-
 @utility cta {
 	background-image: linear-gradient(
 		120deg,
@@ -804,5 +792,45 @@ tr[data-drop-line] {
 @media (prefers-reduced-motion: reduce) {
 	.bloom {
 		display: none;
+	}
+}
+/*
+ * The petal burst (CAR-404, flair/PetalBursts.tsx): each shape flies out
+ * from the button to where it is drawn and fades; its streak fades. Its
+ * length is set inline from BURST_MS; once, on a write GitHub took; none
+ * under reduced motion.
+ */
+.petal-fly {
+	animation: petal-fly cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes petal-fly {
+	from {
+		transform: translate(var(--dx), var(--dy)) scale(0.3);
+		opacity: 1;
+	}
+	60% {
+		transform: none;
+		opacity: 1;
+	}
+	to {
+		transform: none;
+		opacity: 0;
+	}
+}
+.petal-streak {
+	animation: petal-streak ease-out both;
+}
+@keyframes petal-streak {
+	from {
+		opacity: 0.45;
+	}
+	to {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.petal-fly,
+	.petal-streak {
+		animation: none;
 	}
 }

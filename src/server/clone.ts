@@ -13,9 +13,12 @@ import {
 import { hostname } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import { Activity, beginStep, phase, runIn, waitOn } from "./activity.js";
+import { readObject } from "./catFile.js";
 import { GhError } from "./errors.js";
+import { fetchAuthEnv, forgetFetchToken } from "./fetchAuth.js";
 import type { PrMeta } from "./gh.js";
 import { runGh } from "./gh.js";
+import type { GitResult } from "./git.js";
 import { GitError, inheritedEnv, runGit, runGitFull } from "./git.js";
 import { cacheDir } from "./paths.js";
 
@@ -326,6 +329,9 @@ export async function ensureClone(
 	onClone: () => void = () => {},
 ): Promise<string> {
 	const path = clonePath(owner, repo);
+	// Checked already: no lock, so an open never waits behind another's
+	// fetch here (CAR-416).
+	if (checkedClones.has(path) && (await exists(path))) return path;
 	await withRepoLock(path, async () => {
 		if (await exists(path)) {
 			// Clones made before auto gc was turned off.
@@ -336,6 +342,7 @@ export async function ensureClone(
 					await fillInitOnly(owner, repo, path);
 				});
 			}
+			checkedClones.add(path);
 			return;
 		}
 		// Clone next to the target and rename on success, so a crash mid-clone
@@ -347,8 +354,43 @@ export async function ensureClone(
 				await rename(partial, path);
 			});
 		});
+		checkedClones.add(path);
 	});
 	return path;
+}
+
+/**
+ * Clones ensureClone has checked in this process (filled, gc.auto off):
+ * later calls need neither the lock nor a git. ensureRepoInit drops a
+ * path it makes anew (a clone removed meanwhile). Another crb process on
+ * the same cache that removes a clone and makes it anew init-only isn't
+ * seen until this one restarts: one `crb serve` per cache dir, so only by
+ * hand.
+ */
+const checkedClones = new Set<string>();
+
+/** Forgets which clones were checked, as a new process would (tests). */
+export function forgetCheckedClones(): void {
+	checkedClones.clear();
+}
+
+/**
+ * The clone of `owner/repo` if there is a filled one, checked as
+ * ensureClone does, else null: never clones or fills (prefetchPr).
+ */
+async function existingClone(
+	owner: string,
+	repo: string,
+): Promise<string | null> {
+	const path = clonePath(owner, repo);
+	if (!(await exists(path))) return null;
+	if (checkedClones.has(path)) return path;
+	return withRepoLock(path, async () => {
+		if (!(await exists(path)) || (await isInitOnly(path))) return null;
+		await disableAutoGc(path);
+		checkedClones.add(path);
+		return path;
+	});
 }
 
 /**
@@ -367,6 +409,7 @@ export async function ensureRepoInit(
 	if (await exists(path)) return path;
 	await withRepoLock(path, async () => {
 		if (await exists(path)) return;
+		checkedClones.delete(path);
 		const partial = `${path}.init`;
 		await rm(partial, { recursive: true, force: true });
 		try {
@@ -464,7 +507,246 @@ const GH_CREDENTIALS = [
 	"credential.helper=!gh auth git-credential",
 ];
 
+/**
+ * What every fetch from origin runs with (CAR-416): gh's login, as a
+ * header when fetchAuth has its token (the helper otherwise), and no
+ * `maintenance run --auto` after it (a process for nothing: crb's clones
+ * keep gc.auto=0 and have their own maintenance).
+ */
+const FETCH_ORIGIN = [
+	...GH_CREDENTIALS,
+	"-c",
+	"maintenance.auto=false",
+	"fetch",
+	"--quiet",
+	"--no-tags",
+];
+
+/**
+ * The negotiation haves of every fetch: the project's branches, never
+ * crb's `refs/crb/*` as a whole (GitHub has none of its own commits, and
+ * they grow with the reviews: principle 3). Each fetch adds the PR's own
+ * history (fetchOrigin's `tips`): without it GitHub would send a PR's
+ * every commit again after a small push to a branch that isn't in
+ * refs/heads (a fork's, one made after the clone).
+ */
+const BRANCH_TIPS = ["refs/heads/*", "refs/remotes/*"];
+
+/** At most this many of a clone's known PR heads go as tips of a commit fetch. */
+const COMMIT_FETCH_TIPS = 16;
+
+/**
+ * `git fetch origin <refspecs…>` in the clone at `path` (FETCH_ORIGIN),
+ * negotiating with BRANCH_TIPS and `tips` (OIDs and globs: a PR's earlier
+ * heads), its exit code with its output. A failure while gh's token was
+ * handed over as a header (revoked, another account) drops the token and
+ * runs once more through the credential helper (only then: a missing ref
+ * fails the same either way).
+ */
+async function fetchOrigin(
+	path: string,
+	refspecs: string[],
+	opts: { signal?: AbortSignal; timeoutMs?: number; tips?: string[] } = {},
+): Promise<GitResult> {
+	const { tips = [], ...runOpts } = opts;
+	// An OID tip the clone lacks is fatal to git: only commits it has (read
+	// through the clone's shared cat-file, no process of its own).
+	const usable = await Promise.all(
+		[...new Set(tips)].map(async (t) =>
+			!OID.test(t) ||
+			(await readObject(path, t).catch(() => null))?.type === "commit"
+				? t
+				: null,
+		),
+	);
+	const negotiation = [
+		...BRANCH_TIPS,
+		...usable.filter((t): t is string => t !== null),
+	].map((t) => `--negotiation-tip=${t}`);
+	const run = async (env: Record<string, string>) => {
+		const result = await runGitFull(
+			path,
+			[...FETCH_ORIGIN, ...negotiation, "origin", ...refspecs],
+			{
+				env: { GIT_TERMINAL_PROMPT: "0", ...env },
+				allowFailure: true,
+				...runOpts,
+			},
+		);
+		// A tip that matches nothing yet (no refs/remotes in a fresh clone,
+		// a review without patch sets) is only a warning: never the error.
+		return { ...result, stderr: result.stderr.replace(TIP_WARNING, "") };
+	};
+	const auth = await fetchAuthEnv(path);
+	const result = await run(auth);
+	if (
+		result.code === 0 ||
+		!auth.GIT_CONFIG_COUNT ||
+		opts.signal?.aborted ||
+		!AUTH_FAILED.test(result.stderr)
+	) {
+		return result;
+	}
+	forgetFetchToken(path);
+	return run({});
+}
+
+/** git's words for a login GitHub refused (the header's token). */
+const AUTH_FAILED =
+	/Authentication failed for|Invalid username or token|could not read (Username|Password)|terminal prompts disabled|The requested URL returned error: 40[13]\b/i;
+
+/** git's warning for a negotiation tip that matches no ref. */
+const TIP_WARNING =
+	/^warning: ignoring --negotiation-tip=\S* because it does not match any refs\r?\n?/gm;
+
+/**
+ * The heads fetched for each PR of a clone (clone path → PR number →
+ * head), newest last: the next fetch of that PR, or of commits a
+ * force-push dropped, negotiates with them. At most KNOWN_HEADS per clone.
+ */
+const knownHeads = new Map<string, Map<number, string>>();
+const KNOWN_HEADS = 256;
+
+function noteHead(path: string, number: number, head: string): void {
+	let heads = knownHeads.get(path);
+	if (!heads) {
+		heads = new Map();
+		knownHeads.set(path, heads);
+	}
+	heads.delete(number);
+	heads.set(number, head);
+	if (heads.size > KNOWN_HEADS) {
+		const oldest = heads.keys().next().value;
+		if (oldest !== undefined) heads.delete(oldest);
+	}
+}
+
+/**
+ * The negotiation tips for PR `number`'s fetch: the head fetched for it
+ * last, and its review's patch set heads (every reviewer's: a glob over
+ * that one review's few pin refs, never over all reviews).
+ */
+function prTips(
+	path: string,
+	number: number,
+	review?: string | null,
+): string[] {
+	const tips: string[] = [];
+	const last = knownHeads.get(path)?.get(number);
+	if (last) tips.push(last);
+	if (review && REVIEW_ID.test(review)) tips.push(patchsetTips(review));
+	return tips;
+}
+
+/** A review id as crb makes them (a lowercase ULID). */
+const REVIEW_ID = /^[0-9a-z]{1,64}$/;
+
+/** The glob over one review's patch set pins (heads and merge bases). */
+const patchsetTips = (review: string) =>
+	`refs/crb/reviews/${review}/reviewers/*/patchsets/*`;
+
+/**
+ * The reviews whose PRs were fetched lately in each clone (clone path →
+ * review ids, newest last, at most COMMIT_FETCH_TIPS): a commit fetch (a
+ * force-push's dropped commits, threads' code) negotiates with their patch
+ * sets, so after a restart it fetches what the old patch sets lack, not
+ * their history again.
+ */
+const knownReviews = new Map<string, string[]>();
+
+/** Notes that the clone at `path` serves `review` (fetchPr does). */
+export function noteReview(path: string, review: string): void {
+	if (!REVIEW_ID.test(review)) return;
+	const ids = (knownReviews.get(path) ?? []).filter((r) => r !== review);
+	ids.push(review);
+	knownReviews.set(path, ids.slice(-COMMIT_FETCH_TIPS));
+}
+
+/** Forgets the heads, reviews and bases fetched, as a new process would (tests). */
+export function forgetFetchHistory(): void {
+	knownHeads.clear();
+	knownReviews.clear();
+	lastBase.clear();
+}
+
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/** What fetchPr can be handed: the PR's refs fetched already, against `base`. */
+export interface Prefetch {
+	/** The base branch it fetched. */
+	base: string;
+	/** Resolves once fetched; rejects if the fetch failed. */
+	done: Promise<void>;
+}
+
+/**
+ * Fetches the PR's refs against a guessed base branch before GitHub has
+ * said what the PR's is (CAR-416): opening a review runs it beside `gh pr
+ * view`, and fetchPr skips its own fetch when the guess was right. Null
+ * when there is no clone to fetch into yet (a first open clones first).
+ * The guess: the base this process last fetched the PR against, else the
+ * clone's default branch.
+ */
+export async function prefetchPr(
+	owner: string,
+	repo: string,
+	number: number,
+	options: {
+		signal?: AbortSignal;
+		/** The PR's review in the clone at `path`, if any (its patch sets negotiate). */
+		review?: (path: string) => Promise<string | null>;
+	} = {},
+): Promise<(Prefetch & { path: string; review: string | null }) | null> {
+	const path = await existingClone(owner, repo);
+	if (!path) return null;
+	const [base, review] = await Promise.all([
+		lastBase.get(`${path}#${number}`) ?? defaultBranch(path),
+		options.review?.(path).catch(() => null) ?? null,
+	]);
+	if (!base || base.includes(":") || !(await refFormatOk(path, base))) {
+		return null;
+	}
+	const done = fetchPrRefs(path, base, number, {
+		signal: options.signal,
+		tips: prTips(path, number, review),
+	});
+	// Its failure is fetchPr's to see (it then fetches itself), or nobody's.
+	done.catch(() => {});
+	return { path, base, done, review };
+}
+
+/**
+ * The base each PR was last fetched against, by `<clone path>#<number>`,
+ * the newest last: at most LAST_BASES (the oldest goes first).
+ */
+const lastBase = new Map<string, string>();
+const LAST_BASES = 1024;
+
+function noteBase(path: string, number: number, base: string): void {
+	const key = `${path}#${number}`;
+	lastBase.delete(key);
+	lastBase.set(key, base);
+	if (lastBase.size > LAST_BASES) {
+		const oldest = lastBase.keys().next().value;
+		if (oldest !== undefined) lastBase.delete(oldest);
+	}
+}
+
+/** Each clone's default branch (its HEAD's), once read. */
+const defaults = new Map<string, string>();
+
+async function defaultBranch(path: string): Promise<string | null> {
+	const known = defaults.get(path);
+	if (known) return known;
+	const head = (
+		await runGit(path, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+			allowFailure: true,
+		})
+	).trim();
+	if (!head) return null;
+	defaults.set(path, head);
+	return head;
+}
 
 /**
  * Fetches the PR's base branch and head into the bare clone and returns the
@@ -478,6 +760,11 @@ const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
  * A `pinned` head (crb --head) takes the PR head's place against the base
  * branch's current tip; it is fetched by OID too when the clone lacks it (a
  * force-push dropped it from the PR).
+ *
+ * The refs' fetch is shared (fetchPrRefs): fetchPrs of one clone made
+ * while another's fetch runs share the next one, under one repo lock hold.
+ * A `prefetched` fetch against the same base stands in for it when it
+ * brought the head.
  */
 export async function fetchPr(
 	path: string,
@@ -489,9 +776,14 @@ export async function fetchPr(
 		signal?: AbortSignal;
 		/** The head pinned by crb --head, in place of the PR's. */
 		pinned?: string;
+		/** prefetchPr's fetch into this clone. */
+		prefetched?: Prefetch;
+		/** The PR's review in this clone, if any: its patch sets negotiate. */
+		review?: string | null;
 	} = {},
 ): Promise<{ baseTip: string; head: string; mergeBase: string }> {
-	const { asOf, signal, pinned } = options;
+	const { asOf, signal, pinned, prefetched, review } = options;
+	if (review) noteReview(path, review);
 	const base = meta.baseBranch;
 	const head = pinned ?? meta.headOid;
 	if (!OID.test(head)) {
@@ -501,59 +793,247 @@ export async function fetchPr(
 		throw new GhError(`gh returned an invalid base branch name: ${base}`);
 	}
 	const baseRef = `refs/remotes/origin/${base}`;
-	// The phase under the lock: what a waiter on the lock shows too.
-	return withRepoLock(path, () =>
-		phase("crb: fetch pr", {}, async () => {
-			// The head comes from refs/pull/<n>/head, never the head branch: it
-			// exists even when the branch or its fork has been deleted.
-			await runGit(
-				path,
-				[
-					...GH_CREDENTIALS,
-					"fetch",
-					"--quiet",
-					"--no-tags",
-					"origin",
-					`+refs/heads/${base}:${baseRef}`,
-					`refs/pull/${meta.number}/head`,
-				],
-				{ env: { GIT_TERMINAL_PROMPT: "0" }, signal },
+	const present = () =>
+		runGit(path, ["cat-file", "-e", `${head}^{commit}`]).then(
+			() => true,
+			() => false,
+		);
+	const early =
+		prefetched?.base === base &&
+		(await prefetched.done.then(
+			() => true,
+			() => false,
+		));
+	const refs = () =>
+		fetchPrRefs(path, base, meta.number, {
+			signal,
+			tips: prTips(path, meta.number, review),
+		});
+	if (!early) await refs();
+	if (!(await present())) {
+		if (asOf || pinned) {
+			// By OID (one batch with other asks: ensureCommit, within its
+			// FETCH_COMMIT_TIMEOUT_MS). Never throws: a stop reads as one.
+			await ensureCommit(path, head, signal);
+			if (signal?.aborted) throw new GitError("git was stopped");
+		} else if (early) {
+			// The head moved after the early fetch started: once more.
+			await refs();
+		}
+	}
+	if (!(await present())) {
+		throw new GhError(
+			pinned
+				? `Commit ${head} could not be fetched from GitHub`
+				: asOf
+					? `PR head ${head} as of ${asOf} could not be fetched from GitHub`
+					: `PR head ${head} is not on GitHub yet (the PR may have just been updated); try again`,
+		);
+	}
+	const baseTip = asOf
+		? await baseTipAt(path, baseRef, asOf)
+		: (await runGit(path, ["rev-parse", "--verify", baseRef])).trim();
+	const mergeBase = (
+		await runGit(path, ["merge-base", baseTip, head], {
+			allowFailure: true,
+		})
+	).trim();
+	if (!mergeBase) {
+		throw new GhError(`PR head ${head} shares no history with ${base}`);
+	}
+	noteHead(path, meta.number, head);
+	return { baseTip, head, mergeBase };
+}
+
+/**
+ * Fetches `refs/heads/<base>` (to refs/remotes/origin/<base>) and
+ * `refs/pull/<number>/head` into the clone, by a fetch that starts after
+ * this call: rejects with the fetch's failure, or when `signal` stops it.
+ *
+ * Asks are batched per clone (PrFetchBatcher), like ensureCommit's: those
+ * made together, or while a fetch runs, go in the next one, one `git
+ * fetch` for all their refs under one repo lock hold. N opens of one
+ * repo's PRs at once take two fetches in a row, not N.
+ */
+function fetchPrRefs(
+	path: string,
+	base: string,
+	number: number,
+	{ signal, tips = [] }: { signal?: AbortSignal; tips?: string[] } = {},
+): Promise<void> {
+	if (signal?.aborted) return Promise.reject(new GitError("git was stopped"));
+	let batcher = prBatchers.get(path);
+	if (!batcher) {
+		const made = new PrFetchBatcher(path, () => {
+			if (prBatchers.get(path) === made) prBatchers.delete(path);
+		});
+		prBatchers.set(path, made);
+		batcher = made;
+	}
+	noteBase(path, number, base);
+	return batcher.ask(base, number, tips, signal);
+}
+
+/** How many asks wait for the clone's next PR fetch (tests). */
+export const queuedPrAsks = (path: string): number =>
+	prBatchers.get(path)?.queued ?? 0;
+
+/** Each clone's PR fetch batcher, while it has asks. */
+const prBatchers = new Map<string, PrFetchBatcher>();
+
+interface PrAsk {
+	base: string;
+	number: number;
+	/** Its negotiation tips (prTips). */
+	tips: string[];
+	answer: (error: Error | null) => void;
+}
+
+interface PrBatch {
+	asks: Set<PrAsk>;
+	stop: AbortController;
+	activity?: Activity;
+}
+
+/** Answers `fetchPrRefs` asks for one clone, a fetch at a time. */
+class PrFetchBatcher {
+	#next: PrBatch | null = null;
+	#running: PrBatch | null = null;
+	#scheduled = false;
+
+	constructor(
+		private readonly path: string,
+		private readonly idle: () => void,
+	) {}
+
+	/** Asks waiting for the next fetch. */
+	get queued(): number {
+		return this.#next?.asks.size ?? 0;
+	}
+
+	ask(
+		base: string,
+		number: number,
+		tips: string[],
+		signal?: AbortSignal,
+	): Promise<void> {
+		this.#next ??= { asks: new Set(), stop: new AbortController() };
+		const batch = this.#next;
+		const answered = new Promise<void>((resolve, reject) => {
+			let done = false;
+			const ask: PrAsk = {
+				base,
+				number,
+				tips,
+				answer: (error) => {
+					if (done) return;
+					done = true;
+					signal?.removeEventListener("abort", onAbort);
+					if (error) reject(error);
+					else resolve();
+				},
+			};
+			const onAbort = () => {
+				batch.asks.delete(ask);
+				ask.answer(new GitError("git was stopped"));
+				// Nobody waits on it any more: stop its git.
+				if (batch.asks.size === 0 && batch === this.#running) {
+					batch.stop.abort();
+				}
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			batch.asks.add(ask);
+			this.#schedule();
+		});
+		return waitOn(answered, () => batch.activity ?? this.#running?.activity);
+	}
+
+	/** Runs the next batch once this turn's asks are in, after the running one. */
+	#schedule(): void {
+		if (this.#scheduled || this.#running) return;
+		this.#scheduled = true;
+		setImmediate(() => {
+			this.#scheduled = false;
+			const batch = this.#next;
+			this.#next = null;
+			if (!batch || batch.asks.size === 0) return this.idle();
+			this.#running = batch;
+			batch.activity = new Activity();
+			void runIn(batch.activity, () => answerPrBatch(this.path, batch)).finally(
+				() => {
+					this.#running = null;
+					if (this.#next) this.#schedule();
+					else this.idle();
+				},
 			);
-			const present = () =>
-				runGit(path, ["cat-file", "-e", `${head}^{commit}`]).then(
-					() => true,
-					() => false,
-				);
-			if ((asOf || pinned) && !(await present())) {
-				await runGit(
-					path,
-					[...GH_CREDENTIALS, "fetch", "--quiet", "--no-tags", "origin", head],
-					{ env: { GIT_TERMINAL_PROMPT: "0" }, allowFailure: true, signal },
-				);
-			}
-			if (!(await present())) {
-				throw new GhError(
-					pinned
-						? `Commit ${head} could not be fetched from GitHub`
-						: asOf
-							? `PR head ${head} as of ${asOf} could not be fetched from GitHub`
-							: `PR head ${head} is not on GitHub yet (the PR may have just been updated); try again`,
-				);
-			}
-			const baseTip = asOf
-				? await baseTipAt(path, baseRef, asOf)
-				: (await runGit(path, ["rev-parse", "--verify", baseRef])).trim();
-			const mergeBase = (
-				await runGit(path, ["merge-base", baseTip, head], {
-					allowFailure: true,
-				})
-			).trim();
-			if (!mergeBase) {
-				throw new GhError(`PR head ${head} shares no history with ${base}`);
-			}
-			return { baseTip, head, mergeBase };
-		}),
-	);
+		});
+	}
+}
+
+const askTips = (asks: Iterable<PrAsk>): string[] => [
+	...new Set([...asks].flatMap((a) => a.tips)),
+];
+
+const prRefspecs = (asks: Iterable<PrAsk>): string[] => {
+	const bases = new Set<string>();
+	const numbers = new Set<number>();
+	for (const a of asks) {
+		bases.add(a.base);
+		numbers.add(a.number);
+	}
+	return [
+		...[...bases].map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`),
+		// The head comes from refs/pull/<n>/head, never the head branch: it
+		// exists even when the branch or its fork has been deleted.
+		...[...numbers].map((n) => `refs/pull/${n}/head`),
+	];
+};
+
+/** Answers every ask of `batch`; never throws. */
+async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
+	const signal = batch.stop.signal;
+	const answerAll = (asks: Iterable<PrAsk>, error: Error | null) => {
+		for (const a of [...asks]) a.answer(error);
+	};
+	try {
+		// The phase under the lock: what a waiter on the lock shows too.
+		await withRepoLock(path, () =>
+			phase("crb: fetch pr", {}, async () => {
+				const all = [...batch.asks];
+				const result = await fetchOrigin(path, prRefspecs(all), {
+					signal,
+					tips: askTips(all),
+				});
+				if (result.code === 0) return answerAll(all, null);
+				// One ask's ref GitHub lacks (a deleted base branch) fails the
+				// whole fetch: each ask's own refs again, alone.
+				const groups = new Map<string, PrAsk[]>();
+				for (const a of all) {
+					const key = prRefspecs([a]).join(" ");
+					groups.set(key, [...(groups.get(key) ?? []), a]);
+				}
+				if (groups.size === 1) {
+					return answerAll(all, new GitError(result.stderr.trim()));
+				}
+				for (const asks of groups.values()) {
+					const live = asks.filter((a) => batch.asks.has(a));
+					if (live.length === 0) continue;
+					const alone = await fetchOrigin(path, prRefspecs(live), {
+						signal,
+						tips: askTips(live),
+					});
+					answerAll(
+						live,
+						alone.code === 0 ? null : new GitError(alone.stderr.trim()),
+					);
+				}
+			}),
+		);
+	} catch (error) {
+		answerAll(batch.asks, error as Error);
+	} finally {
+		answerAll(batch.asks, new GitError("git was stopped"));
+	}
 }
 
 /**
@@ -775,16 +1255,18 @@ async function fetchCommits(
 	const fetch = async (wanted: string[]) => {
 		const timeoutMs = deadline - Date.now();
 		if (timeoutMs <= 0 || signal.aborted) return null;
-		return runGitFull(
-			path,
-			[...GH_CREDENTIALS, "fetch", "--quiet", "--no-tags", "origin", ...wanted],
-			{
-				env: { GIT_TERMINAL_PROMPT: "0" },
-				allowFailure: true,
-				timeoutMs,
-				signal,
-			},
-		);
+		return fetchOrigin(path, wanted, {
+			timeoutMs,
+			signal,
+			// The PR heads fetched lately and their reviews' patch sets: a
+			// dropped commit's history is mostly theirs.
+			tips: [
+				...[...(knownHeads.get(path)?.values() ?? [])].slice(
+					-COMMIT_FETCH_TIPS,
+				),
+				...(knownReviews.get(path) ?? []).map(patchsetTips),
+			],
+		});
 	};
 	// Within Windows' command line limit (32K characters).
 	for (let i = 0; i < oids.length; i += FETCH_OIDS_MAX) {

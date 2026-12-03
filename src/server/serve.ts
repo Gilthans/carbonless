@@ -13,6 +13,7 @@ import {
 	rotateAccessKey,
 	writeServerState,
 } from "./serverState.js";
+import { startupStep } from "./startup.js";
 import { startOwnLog } from "./telemetry/ownLog.js";
 import { startMailboxTimer } from "./telemetry/schedule.js";
 import { TEST_HOOKS_ENV, testHookToken } from "./testHooks.js";
@@ -58,11 +59,14 @@ export async function startServer(opts: {
 	exit?: (code: number) => void;
 }): Promise<StartedServer> {
 	const log = opts.log ?? (() => {});
-	const { config, problems } = await readConfig();
+	// Each step is a span of the startup trace (startup.ts, CAR-420).
+	const { config, problems } = await startupStep("config", () => readConfig());
 	// While the mailbox is on, what crb serve writes to stderr also goes to
 	// serve-own.log, however it was started (telemetry/ownLog.ts).
 	let mailboxOn = config.telemetry !== undefined;
-	const stopOwnLog = startOwnLog({ enabled: () => mailboxOn });
+	const stopOwnLog = startupStep("own log", () =>
+		startOwnLog({ enabled: () => mailboxOn }),
+	);
 	for (const problem of problems) log(`config: ${problem}`);
 	const host = opts.host ?? config.serve.host;
 	const port = opts.port ?? config.serve.port;
@@ -77,10 +81,15 @@ export async function startServer(opts: {
 	// not change the key a running server checks.
 	const fresh = opts.newKey ? newKey() : null;
 	// A proxy reaches a loopback bind for anyone it serves: keyed too.
-	const key = loopback && !publicUrl ? null : (fresh ?? (await accessKey()));
+	const key =
+		loopback && !publicUrl
+			? null
+			: (fresh ?? (await startupStep("access key", () => accessKey())));
 
 	// Agent checkouts left by servers that stopped (none is open here yet).
-	await sweepStaleCheckouts(new Set()).catch(() => {});
+	await startupStep("agent checkouts", () =>
+		sweepStaleCheckouts(new Set()).catch(() => {}),
+	);
 	// Test-only routes, only with the harness's token (testHooks.ts).
 	const hooksEnv = process.env[TEST_HOOKS_ENV];
 	// Not passed on: no gh, git or agent this server runs may call them.
@@ -89,41 +98,47 @@ export async function startServer(opts: {
 	if (hooksEnv && !testHooks) {
 		log(`${TEST_HOOKS_ENV} is not a 32-hex token: test hooks off`);
 	}
-	// One gh login for the server: every open and Home read it from here.
-	const viewers = new ViewerCache();
-	const registry = new SessionRegistry({ viewers });
-	// Home reads GitHub only when its page asks (no timer to stop).
-	const home = new HomeService({
-		config: configAccess(readConfig, updateConfig),
-		viewers,
-	});
 	let url = "";
 	let actualPort = port;
-	const updater = updaterFor({
-		build: BUILD,
-		off: serveChecksOff({
-			canRestart: opts.exit !== undefined,
-			configCheck: config.updates.check,
+	const { registry, home, updater } = startupStep("services", () => {
+		// One gh login for the server: every open and Home read it from here.
+		const viewers = new ViewerCache();
+		return {
+			registry: new SessionRegistry({ viewers }),
+			// Home reads GitHub only when its page asks (no timer to stop).
+			home: new HomeService({
+				config: configAccess(readConfig, updateConfig),
+				viewers,
+			}),
+			updater: updaterFor({
+				build: BUILD,
+				off: serveChecksOff({
+					canRestart: opts.exit !== undefined,
+					configCheck: config.updates.check,
+				}),
+				...(config.updates.channel ? { channel: config.updates.channel } : {}),
+				// Global settings' switch: the same setting as a hand edit.
+				saveChannel: saveUpdateChannel,
+				exit: (code) => opts.exit?.(code),
+				port: () => actualPort,
+			}),
+		};
+	});
+	const app = await startupStep("app", () =>
+		buildApp(registry, {
+			updater,
+			home,
+			accessKey: key,
+			loopback,
+			...(publicUrl ? { publicUrl } : {}),
+			webRoot: opts.webRoot,
+			baseUrl: () => publicUrl ?? url,
+			progress: log,
+			testHooks,
 		}),
-		...(config.updates.channel ? { channel: config.updates.channel } : {}),
-		// Global settings' switch: the same setting as a hand edit.
-		saveChannel: saveUpdateChannel,
-		exit: (code) => opts.exit?.(code),
-		port: () => actualPort,
-	});
-	const app = await buildApp(registry, {
-		updater,
-		home,
-		accessKey: key,
-		loopback,
-		...(publicUrl ? { publicUrl } : {}),
-		webRoot: opts.webRoot,
-		baseUrl: () => publicUrl ?? url,
-		progress: log,
-		testHooks,
-	});
+	);
 	try {
-		await app.listen({ port, host });
+		await startupStep("listen", () => app.listen({ port, host }));
 	} catch (error) {
 		stopOwnLog();
 		await registry.closeAll();
@@ -132,44 +147,50 @@ export async function startServer(opts: {
 		}
 		throw error;
 	}
-	if (fresh) await rotateAccessKey(fresh);
 	const address = app.server.address();
 	actualPort = typeof address === "object" && address ? address.port : port;
 	setServerPort(actualPort);
 	setServerMcp(selfMcp(host, actualPort, key));
 	const urlHost = host.includes(":") ? `[${host}]` : host;
 	url = `http://${urlHost}:${actualPort}`;
-	await writeServerState({
-		url,
-		host,
-		port: actualPort,
-		pid: process.pid,
-		startedAt: new Date().toISOString(),
-		version: BUILD,
-		...(key ? { keyed: true } : {}),
-		...(publicUrl ? { publicUrl } : {}),
-		...(tracer().dir ? { traceDir: tracer().dir as string } : {}),
+	await startupStep("server state", async () => {
+		if (fresh) await rotateAccessKey(fresh);
+		await writeServerState({
+			url,
+			host,
+			port: actualPort,
+			pid: process.pid,
+			startedAt: new Date().toISOString(),
+			version: BUILD,
+			...(key ? { keyed: true } : {}),
+			...(publicUrl ? { publicUrl } : {}),
+			...(tracer().dir ? { traceDir: tracer().dir as string } : {}),
+		});
 	});
 
 	// The telemetry mailbox (docs/telemetry-mailbox.md): off unless config
 	// names one; read anew each minute, so turning it on needs no restart.
-	const mailbox = startMailboxTimer({
-		readConfig,
-		traceDir: () => tracer().dir,
-		log,
-		onState: (on) => {
-			mailboxOn = on;
-		},
-	});
+	const mailbox = startupStep("mailbox timer", () =>
+		startMailboxTimer({
+			readConfig,
+			traceDir: () => tracer().dir,
+			log,
+			onState: (on) => {
+				mailboxOn = on;
+			},
+		}),
+	);
 
 	// Asks npm in the background: never delays or fails a start.
-	void updater.start().catch(() => {});
+	startupStep("update check", () => {
+		void updater.start().catch(() => {});
+	});
 	// Keeps the derived disk caches bounded, off every request (CAR-338).
-	const stopUpkeep = startCacheUpkeep();
+	const stopUpkeep = startupStep("cache upkeep", () => startCacheUpkeep());
 	// Packs each clone once a day while it is idle (maintenance.ts). Not
 	// under the test harness: its gits would be a test's leftovers.
 	const maintenance = maintenanceOn(testHooks)
-		? startMaintenance({ log })
+		? startupStep("maintenance", () => startMaintenance({ log }))
 		: null;
 
 	let closed: Promise<void> | null = null;

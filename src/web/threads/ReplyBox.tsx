@@ -24,6 +24,7 @@ import {
 	PreviewToggle,
 	useWritePreview,
 } from "../CommentPreview";
+import { petalBurst } from "../flair/petalBurst";
 import type { Shortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { useClearOfNotices } from "./clearOfNotices";
@@ -83,6 +84,7 @@ export function ReplyBox(props: {
 	const [focused, setFocused] = useState(false);
 	const box = useRef<HTMLTextAreaElement>(null);
 	const row = useRef<HTMLDivElement>(null);
+	const sendButton = useRef<HTMLButtonElement | null>(null);
 	// A refused reply is back in the box: keep it above the notice.
 	const refused =
 		useThreadWrites()
@@ -129,6 +131,8 @@ export function ReplyBox(props: {
 		const now = writer.drafts.text(thread.id);
 		if (!now.trim()) return;
 		writer.reply(thread.id, now);
+		// From the send button, on the press (Ctrl+Enter too), not on GitHub's answer.
+		petalBurst(sendButton.current, "reply");
 	};
 	const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
 		write.onKeyDown(e);
@@ -213,6 +217,10 @@ export function ReplyBox(props: {
 					{(trigger) => (
 						<button
 							{...trigger}
+							ref={(el) => {
+								trigger.ref(el);
+								sendButton.current = el;
+							}}
 							type="button"
 							aria-label={sendLabel}
 							disabled={blank || off || unread || tooLong}

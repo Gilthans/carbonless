@@ -1276,4 +1276,78 @@ describe.skipIf(!hasFlock)("queue", () => {
 		expect(await exited(run.child)).toBe(1);
 		expect(readFileSync(ran, "utf8")).toBe("x\n");
 	});
+
+	/** queue.mjs running `command` to its end: status, stdout and stderr. */
+	const queueSync = (command: string[], env: NodeJS.ProcessEnv = {}) => {
+		const childEnv: NodeJS.ProcessEnv = {
+			...process.env,
+			HOME: home,
+			CRB_QUEUE_CORES: "8",
+			...env,
+		};
+		for (const k of [
+			"CRB_NO_QUEUE",
+			"CRB_QUEUE_HELD",
+			"CRB_QUEUE_SINCE",
+			"CRB_QUEUE_SLOTS",
+			"CRB_QUEUE_MY_TICKET",
+			"CRB_QUEUE_FULL",
+		])
+			if (!(k in env)) delete childEnv[k];
+		const r = spawnSync(process.execPath, [QUEUE, ...command], {
+			env: childEnv,
+			cwd: home,
+			encoding: "utf8",
+			timeout: 20_000,
+		});
+		return { status: r.status, out: r.stdout, err: r.stderr };
+	};
+
+	it("a flock that can't be started ends the run with a message, not a crash or a taken slot", {
+		timeout: 30_000,
+	}, () => {
+		// Answers the queue's `flock --version`, then is no longer executable:
+		// the spawn for the slot fails (EACCES), as a flock missing or caught
+		// mid-rewrite does. It is alone on PATH: the spawn's PATH search would
+		// pass a file it can't run and find the real flock.
+		const chmod = spawnSync("sh", ["-c", "command -v chmod"], {
+			encoding: "utf8",
+		}).stdout.trim();
+		const bin = join(home, "broken-bin");
+		writeScript(join(bin, "flock"), `#!/bin/sh\n${chmod} -x "$0"\n`);
+		const ran = join(home, "ran");
+		const r = queueSync(
+			[
+				process.execPath,
+				"-e",
+				`require("fs").writeFileSync(${JSON.stringify(ran)}, "")`,
+			],
+			{
+				PATH: bin,
+			},
+		);
+		expect(r.err).toMatch(/queue: can't start flock: .*EACCES/);
+		expect(r.err).not.toMatch(/Unhandled|at ChildProcess/);
+		expect(r.status).toBe(126);
+		expect(existsSync(ran)).toBe(false);
+		expect(tickets()).toEqual([]);
+	});
+
+	it("a command that can't be started ends the run with a message and 127, queued or not; the slot is free", {
+		timeout: 30_000,
+	}, () => {
+		const missing = ["crb-no-such-command", "x"];
+		const queued = queueSync(missing);
+		expect(queued.err).toMatch(
+			/queue: can't start crb-no-such-command: .*ENOENT/,
+		);
+		expect(queued.err).not.toMatch(/Unhandled|at ChildProcess/);
+		expect(queued.status).toBe(127);
+		expect(free()).toBe(true);
+		expect(tickets()).toEqual([]);
+
+		const unqueued = queueSync(missing, { CRB_NO_QUEUE: "1" });
+		expect(unqueued.err).toMatch(/queue: can't start crb-no-such-command/);
+		expect(unqueued.status).toBe(127);
+	});
 });
