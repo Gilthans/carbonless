@@ -201,7 +201,6 @@ describe("crb serve's startup trace", () => {
 			"startup: load main",
 			"startup: tracer",
 			"startup: load fastify",
-			"startup: load mcp sdk",
 			"startup: load server",
 			"startup: config",
 			"startup: agent checkouts",
@@ -209,31 +208,47 @@ describe("crb serve's startup trace", () => {
 			"startup: app",
 			"startup: listen",
 			"startup: server state",
+			"startup: update check",
+			"startup: mailbox timer",
+			"startup: cache upkeep",
+			"startup: maintenance",
 			"startup: flush compile cache",
 		]) {
 			expect(names, step).toContain(step);
 		}
+		// The MCP SDK loads on first use, not as a step (CAR-433).
+		expect(names).not.toContain("startup: load mcp sdk");
 		// Started by hand, not by the update helper: no spawn step.
 		expect(names).not.toContain("startup: spawn");
 		const flush = steps.find((s) => s.name === "startup: flush compile cache");
+		// Started once it listens (CAR-433), then the flush.
+		const after = new Set([
+			"startup: mailbox timer",
+			"startup: cache upkeep",
+			"startup: maintenance",
+			"startup: flush compile cache",
+		]);
 		for (const s of steps) {
 			expect(s.endNs, s.name).toBeGreaterThanOrEqual(s.startNs);
 			expect(s.startNs, s.name).toBeGreaterThanOrEqual(listening.startNs);
-			// The flush runs once it listens; every other step before.
-			if (s !== flush) {
+			if (after.has(s.name)) {
+				expect(s.startNs, s.name).toBeGreaterThanOrEqual(listening.endNs);
+			} else {
 				expect(s.endNs, s.name).toBeLessThanOrEqual(listening.endNs);
 			}
 		}
-		expect(flush?.startNs).toBeGreaterThanOrEqual(listening.endNs);
+		for (const name of after) {
+			if (name !== flush?.name) {
+				const s = steps.find((x) => x.name === name);
+				expect(flush?.startNs, name).toBeGreaterThanOrEqual(s?.endNs ?? 0n);
+			}
+		}
 		// In the order crb runs them.
 		const at = (n: string) =>
 			steps.find((s) => s.name === n)?.startNs ?? BigInt(-1);
 		expect(at("startup: node boot")).toBeLessThan(at("startup: entry imports"));
 		expect(at("startup: compile cache")).toBeLessThan(at("startup: load main"));
 		expect(at("startup: load fastify")).toBeLessThan(
-			at("startup: load mcp sdk"),
-		);
-		expect(at("startup: load mcp sdk")).toBeLessThan(
 			at("startup: load server"),
 		);
 		expect(at("startup: load server")).toBeLessThan(at("startup: app"));

@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { JOIN } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
@@ -19,7 +18,7 @@ import {
 	listJoinable,
 	NO_HOME_ATTENTION,
 } from "./reviews.js";
-import { createMcpServer, type McpRequestContext } from "./server.js";
+import type { McpRequestContext } from "./server.js";
 import { isSafeOrigin, parseSessionToken, REVIEW_ID } from "./watch.js";
 
 /**
@@ -44,6 +43,35 @@ export interface McpRouteDeps {
 	attention?(owner: string, repo: string, number: number): Promise<PrAttention>;
 	/** The watcher's keep-alive period (tests). */
 	keepAliveMs?: number;
+}
+
+type McpModules = {
+	createMcpServer: typeof import("./server.js").createMcpServer;
+	StreamableHTTPServerTransport: typeof import("@modelcontextprotocol/sdk/server/streamableHttp.js").StreamableHTTPServerTransport;
+};
+let mcpModules: Promise<McpModules> | undefined;
+
+/**
+ * The MCP SDK (with zod and ajv) and crb's tools on it, loaded on the first
+ * /mcp request, not before crb serve listens: about 40% of the modules a
+ * start loaded, and no page needs them (CAR-433). serve.ts warms it a
+ * while after listening. A load that fails is tried again on the next call.
+ */
+export function loadMcp(): Promise<McpModules> {
+	mcpModules ??= Promise.all([
+		import("./server.js"),
+		import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
+	]).then(
+		([server, http]) => ({
+			createMcpServer: server.createMcpServer,
+			StreamableHTTPServerTransport: http.StreamableHTTPServerTransport,
+		}),
+		(error: unknown) => {
+			mcpModules = undefined;
+			throw error;
+		},
+	);
+	return mcpModules;
 }
 
 /** This server as the request reached it: a proxy's origin, the Host, else baseUrl. */
@@ -83,6 +111,7 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			remote: request.ip,
 			...spawnHeader(request),
 		};
+		const { createMcpServer, StreamableHTTPServerTransport } = await loadMcp();
 		const server = createMcpServer(deps, ctx);
 		const transport = new StreamableHTTPServerTransport({
 			sessionIdGenerator: undefined,

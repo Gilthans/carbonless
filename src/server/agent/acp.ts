@@ -11,7 +11,6 @@ import type {
 	RequestPermissionResponse,
 	SessionUpdate,
 } from "@agentclientprotocol/sdk";
-import spawn from "cross-spawn";
 import {
 	AGENT_ENV_MASK,
 	type AgentCheck,
@@ -34,6 +33,14 @@ let sdk: Promise<Sdk> | undefined;
 const loadSdk = (): Promise<Sdk> => {
 	sdk ??= import("@agentclientprotocol/sdk");
 	return sdk;
+};
+
+type Spawn = typeof import("cross-spawn");
+let crossSpawn: Promise<Spawn> | undefined;
+/** cross-spawn (and which, isexe…), on an agent's first start too (CAR-433). */
+const loadSpawn = (): Promise<Spawn> => {
+	crossSpawn ??= import("cross-spawn").then((m) => m.default);
+	return crossSpawn;
 };
 
 /** How long spawn + initialize + session/new may take. */
@@ -482,7 +489,10 @@ async function start(
 	then: (s: Started) => Promise<void>,
 ): Promise<Started> {
 	checkCommand(opts.command, opts.args);
-	const { client, methods, ndJsonStream } = await loadSdk();
+	const [{ client, methods, ndJsonStream }, spawn] = await Promise.all([
+		loadSdk(),
+		loadSpawn(),
+	]);
 	// Stopped (the session closing, crb exiting) while the SDK loaded: no
 	// process to start, and none to kill.
 	if (opts.signal?.aborted)
