@@ -204,6 +204,7 @@ describe("registerHostCheck: the extension's cross-site exception", () => {
 		for (const [method, url, o] of cases) {
 			const res = await send(h, method as "GET" | "POST", url, o);
 			expect(res.statusCode, `${method} ${url} ${o}`).toBe(403);
+			expect(res.headers["access-control-allow-origin"]).toBeUndefined();
 		}
 	});
 });

@@ -238,11 +238,18 @@ describe("GET /api/extension/turn", () => {
 		}
 	});
 
-	it("401 without the key", async () => {
+	it("401 without the key is readable by the extension's origin only", async () => {
 		const a = await turnApp(fakeHome(async () => answer));
 		const res = await a.inject({ url: TURN_PATH, headers: { origin } });
 		expect(res.statusCode).toBe(401);
-		expect(res.headers["access-control-allow-origin"]).toBeUndefined();
+		expect(res.headers["access-control-allow-origin"]).toBe(origin);
+		expect(res.headers.vary).toBe("Origin");
+		const other = await a.inject({
+			url: TURN_PATH,
+			headers: { origin: "https://evil.example" },
+		});
+		expect(other.statusCode).toBe(401);
+		expect(other.headers["access-control-allow-origin"]).toBeUndefined();
 	});
 
 	it("500, not a hang, if counting ever throws", async () => {
@@ -255,6 +262,12 @@ describe("GET /api/extension/turn", () => {
 	});
 
 	it("404 when crb runs without Home", async () => {
-		expect((await get(await turnApp())).statusCode).toBe(404);
+		const a = await turnApp();
+		const res = await get(a, { origin });
+		expect(res.statusCode).toBe(404);
+		expect(res.headers["access-control-allow-origin"]).toBe(origin);
+		const other = await get(a, { origin: "https://evil.example" });
+		expect(other.statusCode).toBe(404);
+		expect(other.headers["access-control-allow-origin"]).toBeUndefined();
 	});
 });

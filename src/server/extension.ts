@@ -78,16 +78,28 @@ export function registerExtensionRoutes(
 	// The toolbar badge's count (CAR-413). The extension's service worker
 	// reads it with ?key=: CORS answers its origin only, and the host check's
 	// one cross-site exception (access.ts) is this path, for this origin.
+	// CORS is added in onSend, which also runs for replies an onRequest hook
+	// sent (the access key's 401, Fastify's 404 without Home): without it the
+	// browser blocks them, and the extension could not tell "reconnect" or
+	// "unsupported" from "unreachable". Exact raw path and origin only.
+	const extensionOrigin = `chrome-extension://${EXTENSION_ID}`;
+	app.addHook("onSend", async (request, reply) => {
+		if (
+			request.method !== "GET" ||
+			request.url.split("?")[0] !== TURN_PATH ||
+			request.headers.origin !== extensionOrigin
+		) {
+			return;
+		}
+		reply
+			.header("access-control-allow-origin", extensionOrigin)
+			.header("vary", "Origin")
+			.header("cache-control", "no-store");
+	});
 	const home = options.home;
 	if (home) {
-		app.get(TURN_PATH, async (request, reply) => {
+		app.get(TURN_PATH, async (_request, reply) => {
 			reply.header("cache-control", "no-store").header("vary", "Origin");
-			if (request.headers.origin === `chrome-extension://${EXTENSION_ID}`) {
-				reply.header(
-					"access-control-allow-origin",
-					`chrome-extension://${EXTENSION_ID}`,
-				);
-			}
 			try {
 				return await home.turnCounts();
 			} catch {
