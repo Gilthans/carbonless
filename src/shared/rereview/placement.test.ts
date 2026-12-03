@@ -2027,6 +2027,28 @@ describe("placeThread property (principle 2)", () => {
 					}
 				},
 			),
+			{
+				// Ranges whose stayed part crossed (CAR-431; seeds 254089949 and
+				// -686400043): its start came out below its end.
+				examples: [
+					[
+						["a := 1", "a := 1", "}", "a := 2", "a := 1", "a := 1"],
+						[
+							{ gap: 2, remove: 0, insert: ["a := 2"] },
+							{ gap: 1, remove: 1, insert: ["a := 1"] },
+							{ gap: 1, remove: 1, insert: ["a := 2", "return a"] },
+						],
+					],
+					[
+						["a := 2", "a := 1", "log(a, b)", "a := 1", "log(a, b)", "a := 1"],
+						[
+							{ gap: 0, remove: 1, insert: ["log(a, b)", "a := 1"] },
+							{ gap: 1, remove: 0, insert: [] },
+							{ gap: 0, remove: 2, insert: ["a := 1", "a := 2"] },
+						],
+					],
+				],
+			},
 		);
 	});
 });

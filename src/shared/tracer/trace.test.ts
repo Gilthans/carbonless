@@ -1268,6 +1268,41 @@ describe("tracePosition: look-alike lines swapped across a wider gap (CAR-294)",
 });
 
 describe("traceRange", () => {
+	it("a range split by a move, its part's lines crossed, collapses onto the part's last line (CAR-431)", () => {
+		// placeThread's property, seed 254089949: old 4 (`a := 2`) went to
+		// new 7 and old 6 to new 5 (moved), so the part that stayed, old 4
+		// and 5, runs from 7 back to 6.
+		const old = ["a := 1", "a := 1", "}", "a := 2", "a := 1", "a := 1"];
+		const now = [
+			"a := 1",
+			"a := 1",
+			"a := 2",
+			"}",
+			"a := 1",
+			"a := 1",
+			"a := 2",
+			"return a",
+		];
+		const d: TraceDiffs = {
+			ac: IDENTITY,
+			bd: createLineMapper([
+				{ oldStart: 2, oldCount: 0, newStart: 3, newCount: 1 },
+				{ oldStart: 4, oldCount: 1, newStart: 5, newCount: 1 },
+				{ oldStart: 6, oldCount: 1, newStart: 7, newCount: 2 },
+			]),
+			cd: IDENTITY,
+			oldLineText: (p) => old[p.line - 1] ?? null,
+			newLineText: (p) => now[p.line - 1] ?? null,
+			newLineCount: { LEFT: now.length, RIGHT: now.length },
+		};
+		const got = traceRange(R(4), R(6), d);
+		expect(got).toStrictEqual({
+			start: { kind: "placed", side: "RIGHT", line: 6, became: "context" },
+			end: { kind: "placed", side: "RIGHT", line: 6, became: "context" },
+			collapsed: true,
+		});
+	});
+
 	it("C4: a range whose tail was edited keeps its start placed and its end changed", () => {
 		// Old lines 7-8 became new lines 7-9.
 		const bd = createLineMapper([

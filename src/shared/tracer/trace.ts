@@ -49,7 +49,8 @@ import {
  * 5: and further apart in their block (CAR-294). 6: a line edited in place
  * behind a block moved up in its own hunk stays, as one edited in order
  * does: it no longer helps a copy elsewhere carry its neighbour away, and
- * a copy of the hunk's other lines can carry those (CAR-431).
+ * a copy of the hunk's other lines can carry those; a range split by a move
+ * whose part crossed collapses onto the part's last line (CAR-431).
  */
 export const TRACER_VERSION = 6;
 
@@ -1181,7 +1182,15 @@ function majority(
 			: stayed;
 	const a = part[0];
 	const b = part.at(-1);
-	return a && b ? [a, b] : null;
+	if (!a || !b) return null;
+	// Its lines crossed (a swap): the part collapses onto its last line, as
+	// a range whose end precedes its start does.
+	const crossed =
+		a.kind !== "unplaced" &&
+		b.kind !== "unplaced" &&
+		a.side === b.side &&
+		b.line < a.line;
+	return crossed ? [b, b] : [a, b];
 }
 
 /**
