@@ -1,7 +1,12 @@
 import type { Cluster, FileStatus } from "../../shared/types.js";
 import { buildAllClusters } from "../diff/clusters.js";
 import { type ChangedFile, listChangedFiles } from "../diff/files.js";
-import { cutsMarkdown, fileText, readBlobs } from "../diff/snapshot.js";
+import {
+	cutsMarkdown,
+	fileText,
+	markdownTooLarge,
+	readBlobs,
+} from "../diff/snapshot.js";
 import { checkOid, type Endpoints, type Shape } from "./shape.js";
 
 /**
@@ -28,6 +33,8 @@ export interface InterdiffFile {
 	 * sides text under the cap, as the full diff's: snapshot.ts cutsMarkdown).
 	 */
 	markdown?: true;
+	/** Over the size cap (snapshot.ts markdownTooLarge): Rendered is shown disabled. */
+	markdownSkipped?: "size";
 }
 
 export type Interdiff =
@@ -82,6 +89,9 @@ async function diffFiles(
 			noNewlineAtEnd: text?.noNewlineAtEnd ?? false,
 			...(text && cutsMarkdown(f, bytesOf(f.oldOid), bytesOf(f.newOid))
 				? { markdown: true as const }
+				: {}),
+			...(text && markdownTooLarge(f, bytesOf(f.oldOid), bytesOf(f.newOid))
+				? { markdownSkipped: "size" as const }
 				: {}),
 		};
 	});

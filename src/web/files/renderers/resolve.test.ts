@@ -16,6 +16,20 @@ const f = (path: string, over: Partial<RendererFile> = {}): RendererFile => ({
 	...over,
 });
 
+describe("a Markdown file over the size cap (CAR-365)", () => {
+	const big = f("a.md", { markdownSkipped: "size" });
+	it("is shown as Text whatever was picked", () => {
+		expect(rendererChoices(big)).toEqual(["text"]);
+		expect(resolveRenderer(big, undefined)).toBe("text");
+		expect(resolveRenderer(big, "markdown")).toBe("text");
+	});
+	it("in the since view the since answer's reason decides", () => {
+		const ok = f("a.md", { markdownBlocks: true });
+		expect(rendererFileIn(ok, { markdownSkipped: "size" })).toEqual(big);
+		expect(rendererFileIn(big, { markdownBlocks: true })).toEqual(ok);
+	});
+});
+
 describe("rendererChoices", () => {
 	it.each<[string, RendererFile, RendererId[]]>([
 		[
@@ -37,6 +51,16 @@ describe("rendererChoices", () => {
 		["an unknown text", f("src/a.ts"), ["text"]],
 		["an LFS pointer", f("big.png", { lfs: true }), ["text"]],
 		["a submodule", f("vendor/lib", { submodule: true }), ["text"]],
+		[
+			"a gone file's SVG (lines only, CAR-269)",
+			f("icon.svg", { linesOnly: true }),
+			["text"],
+		],
+		[
+			"a gone file's Markdown (lines only, CAR-269)",
+			f("a.md", { linesOnly: true, markdownBlocks: true }),
+			["markdown", "text"],
+		],
 		[
 			"a submodule at an image path",
 			f("vendor/logo.png", { submodule: true }),
@@ -93,6 +117,12 @@ describe("resolveRenderer", () => {
 		expect(resolveRenderer(f("a.png", { binary: true }), "text")).toBe("image");
 		expect(resolveRenderer(f("a.ts"), "image")).toBe("text");
 		expect(resolveRenderer(f("a.ts"), "binary")).toBe("text");
+	});
+
+	it("a gone file's image path shows as text, whatever was picked (CAR-269)", () => {
+		const svg = f("icon.svg", { linesOnly: true });
+		expect(resolveRenderer(svg, undefined)).toBe("text");
+		expect(resolveRenderer(svg, "image")).toBe("text");
 	});
 
 	it("shows an LFS pointer as text, whatever was picked", () => {

@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type {
 	AgentPlacementsAnswer,
 	AgentView,
@@ -87,7 +88,17 @@ import {
 	type PrRef,
 	resolvePrRef,
 } from "./gh.js";
-import { GitError, runGit } from "./git.js";
+import { GitError, runGit, spawnGitStream } from "./git.js";
+
+/**
+ * Blobs up to this many bytes are read whole through the clone's shared
+ * `cat-file --batch`; bigger ones stream from a git of their own. 1 MiB: the
+ * whole read is a single pipe-sized round trip with no process to start
+ * (Windows: ~90 ms), and a few of them held at once is ~a few MiB, nothing
+ * next to the hundreds of MB a big image costs.
+ */
+export const STREAM_MIN_BYTES = 1024 * 1024;
+
 import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
@@ -1516,11 +1527,35 @@ export class Session {
 	}
 
 	/**
-	 * A blob's bytes, by the oid `blob` gave: on their own, never through
-	 * the text blobs' cache (an image would push the text out of it).
+	 * A blob's bytes as a stream, by the oid `blob` gave. Past
+	 * STREAM_MIN_BYTES, from a `git cat-file` of its own: memory stays flat
+	 * however big the blob is. Smaller, from the clone's long-lived
+	 * `cat-file --batch` (a process per image would cost a Markdown file's
+	 * dozens of icons ~90 ms each on Windows, CAR-320). Resolves once git
+	 * has written `prefix` bytes (`head`: what arrived), so a failed read
+	 * rejects here, before any status is sent. A failure later destroys the
+	 * stream; destroying it kills git. `size` (what `blob` gave) is checked
+	 * against what git wrote.
 	 */
-	async blobBytes(oid: string): Promise<Buffer> {
-		return readBlob(this.repo, checkOid(oid));
+	async blobStream(
+		oid: string,
+		size: number,
+		prefix = 1,
+	): Promise<{ stream: Readable; head: Buffer }> {
+		if (size <= STREAM_MIN_BYTES) {
+			const bytes = await readBlob(this.repo, checkOid(oid));
+			if (bytes.length !== size) {
+				throw new GitError(`git gave ${bytes.length} bytes, expected ${size}`);
+			}
+			return {
+				stream: Readable.from([bytes], { objectMode: false }),
+				head: bytes.subarray(0, Math.max(prefix, 1)),
+			};
+		}
+		return spawnGitStream(this.repo, ["cat-file", "blob", checkOid(oid)], {
+			prefix,
+			expected: size,
+		});
 	}
 
 	async #interdiffBlobName(

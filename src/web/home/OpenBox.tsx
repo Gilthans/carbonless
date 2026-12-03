@@ -3,7 +3,6 @@ import {
 	GitPullRequestClosedIcon,
 	RepoIcon,
 	SearchIcon,
-	SyncIcon,
 } from "@primer/octicons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
@@ -16,6 +15,7 @@ import {
 } from "react";
 import type { SearchResult } from "../../shared/home";
 import { RelativeTime } from "../RelativeTime";
+import { SpinnerIcon } from "../Spinner";
 import { useShortcut, useShortcutHelp } from "../shortcuts";
 import { goTo, prPath, searchQuery } from "./homeApi";
 import { parseOpenInput } from "./openInput";
@@ -137,6 +137,10 @@ const keyOf = (o: Option | undefined): string | null =>
 				? `pr:${o.pr.owner}/${o.pr.repo}#${o.pr.number}`
 				: `open:${o.owner}/${o.repo}#${o.number}`;
 
+/** Where an option leads: a PR's review page; a repo only fills the box. */
+const hrefOf = (o: Option): string | undefined =>
+	o.kind === "repo" ? undefined : prPath(o.kind === "pr" ? o.pr : o);
+
 const STATE_ICON: Record<Pr["state"], ReactNode> = {
 	OPEN: null,
 	MERGED: (
@@ -239,7 +243,8 @@ export function OpenBox(props: { className?: string }) {
 			input.current?.focus();
 			return;
 		}
-		goTo(prPath(option.kind === "pr" ? option.pr : option));
+		const href = hrefOf(option);
+		if (href) goTo(href);
 	};
 
 	const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -306,11 +311,7 @@ export function OpenBox(props: { className?: string }) {
 					>
 						{pending && (
 							<>
-								<SyncIcon
-									size={12}
-									aria-hidden
-									className="animate-spin motion-reduce:animate-none"
-								/>
+								<SpinnerIcon size={12} />
 								<span className="sr-only">
 									{reposPending ? "Loading your repos" : "Searching GitHub"}
 								</span>
@@ -332,6 +333,7 @@ export function OpenBox(props: { className?: string }) {
 					groups={groups}
 					current={current}
 					onChoose={choose}
+					href={hrefOf}
 					onHover={keys.setActive}
 					error={error}
 					empty="No matches"

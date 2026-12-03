@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResult } from "../../shared/home";
@@ -141,6 +147,23 @@ describe("parseOpenInput", () => {
 		expect(parseOpenInput("  con ")).toEqual({ kind: "text", text: "con" });
 	});
 
+	it("a repo of only dots is no repo: . and .. never make a PR or a scope", () => {
+		for (const q of [
+			"acme/..#3",
+			"acme/.#3",
+			"github.com/acme/../pull/3",
+			"acme/.. 3",
+			"acme/.. words",
+		]) {
+			expect(parseOpenInput(q), q).toMatchObject({ kind: "text" });
+		}
+		expect(parseOpenInput("acme/.github#3")).toMatchObject({
+			kind: "pr",
+			repo: ".github",
+		});
+		expect(parseOpenInput("acme/a..b#3")).toMatchObject({ repo: "a..b" });
+	});
+
 	it("a bare number, with or without #, is a number; 0 or 10 digits stay text", () => {
 		for (const q of ["123", "#123", "  123 ", " #123"]) {
 			expect(parseOpenInput(q), q).toEqual({
@@ -249,6 +272,58 @@ describe("OpenBox", () => {
 		expect(options[1]).toHaveAttribute("aria-selected", "true");
 		await userEvent.click(options[3] as HTMLElement);
 		expect(goTo).toHaveBeenLastCalledWith("/pr/acme/api/4790");
+	});
+
+	it("a PR result is a link to its review: a plain click opens it here, a modified or middle click is the browser's", async () => {
+		setup(mixed);
+		await userEvent.type(box(), "con");
+		const list = await screen.findByRole("listbox");
+		const repo = within(
+			within(list).getByRole("group", { name: "Repos" }),
+		).getAllByRole("option")[0] as HTMLElement;
+		expect(repo.tagName).toBe("DIV");
+		expect(repo).not.toHaveAttribute("href");
+		const option = within(
+			within(list).getByRole("group", { name: "Pull requests" }),
+		).getAllByRole("option")[0] as HTMLElement;
+		expect(option.tagName).toBe("A");
+		expect(option).toHaveAttribute("href", "/pr/acme/api/4812");
+		expect(option).toHaveAttribute("tabindex", "-1");
+		// Navigation in jsdom is a no-op; only whether the page took it counts.
+		for (const init of [
+			{ ctrlKey: true },
+			{ metaKey: true },
+			{ shiftKey: true },
+			{ button: 1 },
+		]) {
+			expect(fireEvent.click(option, init), JSON.stringify(init)).toBe(true);
+			expect(goTo).not.toHaveBeenCalled();
+		}
+		expect(fireEvent.click(option)).toBe(false);
+		expect(goTo).toHaveBeenLastCalledWith("/pr/acme/api/4812");
+	});
+
+	it("a PR result's href encodes its owner and repo", async () => {
+		setup(() => ({
+			...emptySearch,
+			prs: [pr("acme/a?b#c", 1, "Odd name")],
+		}));
+		await userEvent.type(box(), "odd");
+		const option = within(
+			await screen.findByRole("group", { name: "Pull requests" }),
+		).getByRole("option");
+		expect(option).toHaveAttribute("href", "/pr/acme/a%3Fb%23c/1");
+	});
+
+	it("the Open result of a typed owner/repo#n is a link too", async () => {
+		setup(mixed);
+		await userEvent.type(box(), "other/thing#3");
+		const option = within(
+			await screen.findByRole("group", { name: "Open" }),
+		).getByRole("option");
+		expect(option).toHaveAttribute("href", "/pr/other/thing/3");
+		expect(fireEvent.click(option)).toBe(false);
+		expect(goTo).toHaveBeenLastCalledWith("/pr/other/thing/3");
 	});
 
 	it("spins while the first answer for what's typed is coming; an empty answer says no matches", async () => {

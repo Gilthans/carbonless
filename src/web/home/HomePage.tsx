@@ -22,6 +22,7 @@ import { Logo } from "../brand/Brand";
 import { useLoadingStep } from "../loadingStep";
 import { RelativeTime } from "../RelativeTime";
 import { Settings } from "../Settings";
+import { SpinnerIcon } from "../Spinner";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
@@ -34,8 +35,6 @@ import { useViewSave, ViewSaveNotices } from "./viewSave";
 
 const iconButton =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft transition-colors hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 motion-reduce:transition-none";
-
-const spin = "animate-spin motion-reduce:animate-none";
 
 type RepoResult = UseQueryResult<RepoHome>;
 
@@ -160,7 +159,7 @@ function RepoChip(props: {
 						testId="repo-loading"
 						focusable={step !== null}
 					>
-						<SyncIcon size={12} aria-hidden className={spin} />
+						<SpinnerIcon size={12} />
 					</Sign>
 				) : state === "saving" ? (
 					<Sign label={`Waiting for the save: ${name}`} className="text-faint">
@@ -203,11 +202,11 @@ function RepoChip(props: {
 							disabled={query.isFetching}
 							className={iconButton}
 						>
-							<SyncIcon
-								size={14}
-								aria-hidden
-								className={query.isFetching ? spin : ""}
-							/>
+							{query.isFetching ? (
+								<SpinnerIcon size={14} />
+							) : (
+								<SyncIcon size={14} aria-hidden />
+							)}
 						</button>
 					)}
 				</Tooltip>
@@ -396,10 +395,11 @@ export function HomePage(
 									disabled={refresh.isPending}
 									className={iconButton}
 								>
-									<SyncIcon
-										aria-hidden
-										className={refresh.isPending ? spin : ""}
-									/>
+									{refresh.isPending ? (
+										<SpinnerIcon />
+									) : (
+										<SyncIcon aria-hidden />
+									)}
 								</button>
 							)}
 						</Tooltip>
@@ -461,7 +461,7 @@ export function HomePage(
 											label={viewSave.saving ? "Saving…" : "Loading…"}
 											className="text-muted"
 										>
-											<SyncIcon size={14} aria-hidden className={spin} />
+											<SpinnerIcon size={14} />
 										</Sign>
 									</span>
 								)}

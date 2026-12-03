@@ -404,9 +404,28 @@ test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({
 	await box.press("Tab");
 	await expect(box).toHaveValue(`${OWNER_REPO} `);
 	await box.pressSequentially("cache widget");
-	await expect(
-		page.getByRole("option", { name: /Add widget cache/ }),
-	).toBeVisible();
+	const result = page.getByRole("option", { name: /Add widget cache/ });
+	await expect(result).toBeVisible();
+	// A real link: Ctrl/Cmd+click and middle-click open the review in a new
+	// tab, and Home stays where it was (CAR-414).
+	await expect(result).toHaveAttribute(
+		"href",
+		`/pr/${OWNER_REPO}/${PR_NUMBER}`,
+	);
+	const homeUrl = page.url();
+	for (const click of [
+		() => result.click({ modifiers: ["ControlOrMeta"] }),
+		() => result.click({ button: "middle" }),
+	]) {
+		const [tab] = await Promise.all([
+			page.context().waitForEvent("page"),
+			click(),
+		]);
+		await expect(tab).toHaveURL(new RegExp(`${reviewPath}$`));
+		await tab.close();
+		expect(page.url()).toBe(homeUrl);
+		await expect(result).toBeVisible();
+	}
 	await box.press("Enter");
 	await expect(page).toHaveURL(new RegExp(`${reviewPath}$`));
 });

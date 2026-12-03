@@ -1632,7 +1632,19 @@ describe("against a repository", {
 				expect(failed.warnings).toEqual([
 					expect.stringMatching(/Linear answered 503/),
 				]);
-				const hang: Linear = { query: () => new Promise(() => {}) };
+				// The timeout may fire while the range is still read from git:
+				// that read goes on behind it. Wait until it reaches Linear, so
+				// none of its git runs outlives this test's repo (CAR-364).
+				let reached!: () => void;
+				const atLinear = new Promise<void>((r) => {
+					reached = r;
+				});
+				const hang: Linear = {
+					query: () => {
+						reached();
+						return new Promise(() => {});
+					},
+				};
 				const slow = await rcNotes(
 					bodies,
 					{ linear: hang, tried: [] },
@@ -1642,6 +1654,7 @@ describe("against a repository", {
 				);
 				expect(slow.file).toBeNull();
 				expect(slow.warnings).toEqual([expect.stringMatching(/timed out/)]);
+				await atLinear;
 				// Not a release: a warning too.
 				const bad = await rcNotes(
 					bodies,
