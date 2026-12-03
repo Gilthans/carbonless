@@ -1485,14 +1485,15 @@ export function FileDiff(props: {
 						: "relative"
 				}`}
 			>
-				{/* Paint from the left, the same for a path every time (on a
-				    phone the top row only, the path's), under a band of the
-				    header's own colour across the whole header. Both start
+				{/* Paint from the left, the same for a path every time, as a
+				    tint under a band of the header's own colour across the
+				    whole header (on a phone, across all its rows). Both start
 				    past the finished header's 3px green edge, which is the
 				    header's own shadow and would sit under them. */}
 				<Splash
 					seed={file.path}
-					className="top-0 left-[3px] h-11 w-3/5 @lg:bottom-0 @lg:h-auto @lg:w-[min(40%,520px)]"
+					tint
+					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
 					band="inset-y-0 right-0 left-[3px]"
 				/>
 				{/*
@@ -2259,7 +2260,8 @@ export function GoneFile(props: {
 			>
 				<Splash
 					seed={props.path}
-					className="top-0 left-[3px] h-11 w-3/5 @lg:bottom-0 @lg:h-auto @lg:w-[min(40%,520px)]"
+					tint
+					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
 					band="inset-y-0 right-0 left-[3px]"
 				/>
 				<button

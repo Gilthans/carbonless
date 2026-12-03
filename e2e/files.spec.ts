@@ -2483,8 +2483,8 @@ test("each file header has its own paint splash, under a band across the header 
 		"src/core.ts",
 	);
 
-	// The band is the header's own colour, at 78% on a raised header and
-	// 88% on a finished one (index.css, theme.test.ts), across the header.
+	// The band is the header's own colour, at 35% on a raised header and
+	// 50% on a finished one (index.css, theme.test.ts), across the header.
 	const backing = async (section: Locator) =>
 		section.evaluate((el) => {
 			// rgb(r g b / a), or color-mix's color(srgb r g b / a) in 0…1.
@@ -2504,7 +2504,7 @@ test("each file header has its own paint splash, under a band across the header 
 		});
 	const open = await backing(core);
 	expect(open.band.slice(0, 3)).toEqual(open.header);
-	expect(open.band[3]).toBeCloseTo(0.78, 2);
+	expect(open.band[3]).toBeCloseTo(0.35, 2);
 	const renamed = fileSection(page, "docs/new.md");
 	await fileAction(renamed, "Cross off file");
 	await expect(fileProgress(renamed)).toContainText("crossed off");
@@ -2515,7 +2515,7 @@ test("each file header has its own paint splash, under a band across the header 
 	const done = await backing(renamed);
 	expect(done.header).not.toEqual(open.header);
 	expect(done.band.slice(0, 3)).toEqual(done.header);
-	expect(done.band[3]).toBeCloseTo(0.88, 2);
+	expect(done.band[3]).toBeCloseTo(0.5, 2);
 	await expect(renamed.locator("header").getByTestId("splash")).toBeVisible();
 	expect(await splashOffenders(renamed.locator("header"))).toEqual([]);
 	// The finished header's 3px green edge stays untinted: paint and band
@@ -2540,16 +2540,20 @@ test("each file header has its own paint splash, under a band across the header 
 	await expect(splash).toBeVisible();
 
 	if (isMobile) {
-		// Two rows on a phone: the paint stays on the path's row.
+		// Two rows on a phone: the paint spans both, large and clear (the
+		// owner, 2026-12-03: a one-row strip read too faint).
 		const box = await splash.boundingBox();
 		const head = await section.locator("header").boundingBox();
-		expect(box?.height).toBeLessThanOrEqual(44);
 		expect(head?.height).toBeGreaterThan(44);
+		expect(box?.height).toBeGreaterThan(44);
 	}
 	// Long, not short and fat (the owner on a phone, 2026-12-02): the box is
 	// well wider than tall, and the drawing keeps its own proportions.
 	const box = await splash.boundingBox();
 	expect(box?.width ?? 0).toBeGreaterThan(3 * (box?.height ?? 0));
+	// A tint at full strength: clearly there, the text's contrast kept.
+	await expect(splash).toHaveCSS("mix-blend-mode", "color");
+	await expect(splash).toHaveCSS("opacity", "1");
 	await expect(splash.locator("svg")).toHaveAttribute(
 		"preserveAspectRatio",
 		"xMinYMid slice",

@@ -725,10 +725,11 @@ describe("color tokens", () => {
 	});
 
 	it("a file header's and the review title's text keep their contrast over the paint splash, seen through the band (CAR-388)", () => {
-		// The splash (Splash.tsx): brand paint, screen-blended over the
-		// header at 42%; over it the band, the header's own colour at
-		// --splash-band. Worst case: text over the brightest paint of each
-		// hue, at full strength (left of the mask's fade).
+		// The splash (Splash.tsx): on file headers a tint (mix-blend-color
+		// at full strength: the paint's hue at the header's lightness), on
+		// the title brand paint screened at 42%; over it the band, the
+		// header's own colour at --splash-band. Worst case: text over the
+		// paint of each hue at full strength (left of the mask's fade).
 		const band = (name: string) => {
 			const m = css.match(new RegExp(`--splash-band-${name}:\\s*(\\d+)%`));
 			if (!m) throw new Error(`no --splash-band-${name} in index.css`);
@@ -745,21 +746,45 @@ describe("color tokens", () => {
 				)
 				.join("")}`;
 		};
+		// The `color` blend (W3C Compositing): SetLum(paint, Lum(backdrop)).
+		const tint = (paint: string, bg: string) => {
+			const lum = ([r, g, b]: number[]) =>
+				0.3 * (r ?? 0) + 0.59 * (g ?? 0) + 0.11 * (b ?? 0);
+			const p = rgb(paint).map((v) => v / 255);
+			const target = lum(rgb(bg).map((v) => v / 255));
+			let c = p.map((v) => v + target - lum(p));
+			const l = lum(c);
+			const lo = Math.min(...c);
+			const hi = Math.max(...c);
+			if (lo < 0) c = c.map((v) => l + ((v - l) * l) / (l - lo));
+			if (hi > 1) c = c.map((v) => l + ((v - l) * (1 - l)) / (hi - l));
+			return `#${c
+				.map((v) =>
+					Math.round(Math.min(1, Math.max(0, v)) * 255)
+						.toString(16)
+						.padStart(2, "0"),
+				)
+				.join("")}`;
+		};
 		const SPLASH_OPACITY = 0.42;
 		const seen = (bg: string, strength: number) =>
 			["magenta", "orange", "yellow", "teal", "violet"].map((hue) => {
-				const painted = over(
-					screen(token(hue), token(bg)),
-					SPLASH_OPACITY,
-					token(bg),
-				);
+				const painted = tint(token(hue), token(bg));
 				return [hue, over(token(bg), strength, painted)] as const;
 			});
-		// What can lie over the splash (the header's left part and the
-		// phone's path row): the toggle, status, change kind, path, LFS,
-		// counts and since chips. Text at 4.5:1, icons and rings at 3:1.
+		// What can lie over the splash (on a phone, all of the header):
+		// toggle, status, change kind, path, LFS, counts, since chips, the
+		// mark buttons and the meter. Text at 4.5:1, icons, rings and
+		// outlines at 3:1.
 		const text = ["ink", "muted", "ok", "bad", "warn"];
-		const icons = ["faint", "ok-fill", "crossed", "accent", "unreviewed"];
+		const icons = [
+			"faint",
+			"ok-fill",
+			"crossed",
+			"accent",
+			"unreviewed",
+			"line-strong",
+		];
 		for (const [bg, state] of [
 			["raised", "raised"],
 			["ok-wash", "finished"],

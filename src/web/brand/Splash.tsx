@@ -13,11 +13,15 @@ import { splashForPath } from "./splashShapes";
  * Memoised (its props are a key and a class), and the drawing is cached per
  * key: a page of 500 file headers never redraws or re-diffs them.
  */
+/** How far left of 0 the edge blobs reach (centres −10…−2, radius ≤ 15). */
+const EDGE = 16;
+
 export const Splash = memo(function Splash({
 	seed,
 	className = "",
 	band = "inset-y-0 right-0 left-0",
 	mirror = false,
+	tint = false,
 }: {
 	seed: string;
 	/** Placement and size in the parent (e.g. `inset-y-0 left-0 w-2/5`). */
@@ -29,6 +33,13 @@ export const Splash = memo(function Splash({
 	band?: string | false;
 	/** Flung in from the right edge instead (drawing and fade flipped). */
 	mirror?: boolean;
+	/**
+	 * Paint as a tint (`mix-blend-color`, full strength): the hue of the
+	 * paint at the parent's own lightness, so text over it keeps its
+	 * contrast while the paint stays strong (the file headers). Otherwise
+	 * screened at 42%: brighter, so it needs a stronger band (the title).
+	 */
+	tint?: boolean;
 }) {
 	const splash = splashForPath(seed);
 	return (
@@ -36,12 +47,14 @@ export const Splash = memo(function Splash({
 			<div
 				aria-hidden
 				data-testid="splash"
-				className={`pointer-events-none absolute -z-10 overflow-hidden opacity-[.42] mix-blend-screen select-none [mask-image:linear-gradient(90deg,black_45%,transparent)] ${
-					mirror ? "-scale-x-100" : ""
-				} ${className}`}
+				className={`pointer-events-none absolute -z-10 overflow-hidden select-none [mask-image:linear-gradient(90deg,black_45%,transparent)] ${
+					tint ? "mix-blend-color" : "opacity-[.42] mix-blend-screen"
+				} ${mirror ? "-scale-x-100" : ""} ${className}`}
 			>
 				<svg
-					viewBox={`0 0 ${splash.width} ${splash.height}`}
+					// From just left of the drawing's edge, so the two blobs where
+					// the paint hit show whole, not cut in half.
+					viewBox={`${-EDGE} 0 ${splash.width} ${splash.height}`}
 					// Its own proportions, scaled to fill the box and cropped past
 					// it (the fade's side): a narrow phone box shows the dense
 					// left end at full size, never a squeezed copy of the whole.
@@ -64,7 +77,8 @@ export const Splash = memo(function Splash({
 											key={i}
 											d={s.d}
 											fill="none"
-											strokeWidth={s.width}
+											// A tint is dark: its flung lines twice as bold to read.
+											strokeWidth={tint ? s.width * 2 : s.width}
 											strokeLinecap="round"
 											style={{ stroke: `var(--color-${color})` }}
 										/>

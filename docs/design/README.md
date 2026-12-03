@@ -859,9 +859,11 @@ earlier events" (the Load more button's style) sits above the rail.
 - **File header splash (CAR-388).** Each file header on Files changed has a
   paint splash flung in from the left, seeded by the file's path (same file,
   same splash) in three brand hues (`src/web/brand/splashShapes.ts`, `Splash.tsx`).
-  A band of the header's own colour (`splash-band`: `--splash-bg` at
-  `--splash-band`, 78% raised, 88% finished) covers the whole header over
-  the paint, so text keeps its contrast (theme.test.ts). On a phone the splash keeps to the path's row.
+  It paints as a tint (`mix-blend-color`: the paint's hue at the header's
+  lightness), so text keeps its contrast while the paint reads clearly,
+  under a band of the header's own colour (`splash-band`: `--splash-bg` at
+  `--splash-band`, 35% raised, 50% finished; theme.test.ts). On a phone it
+  spans the whole header.
   The review title gets one from each side (`TitleSplash`, seeded by the
   review) under a 55% band of the header's surface.
 - **Marigold bloom** (`src/web/brand/Bloom.tsx`, CAR-401). The reviewer's
