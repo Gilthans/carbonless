@@ -859,13 +859,14 @@ export async function fetchPr(
  * How long one fetch of PRs' refs (a review's open, Refresh or head check)
  * may run, counted from git's start (not from the repo lock's wait before
  * it): then git and what it started are killed, the lock is let go, and
- * each ask fails with a FetchTimeoutError (CAR-432; tests move a fake clock). The owner: "keep it
- * long in case github is slow". Such a fetch takes about 2 s on a large
- * real repo (2026-11-24), a first clone of one 27 s: 5 minutes is far past
- * a slow GitHub or a big push, and still ends a stalled fetch, which would
- * otherwise hold the review (and the clone's lock) until crb stops. A
- * deadline rather than git's http.lowSpeedLimit/lowSpeedTime: those see
- * only the HTTP transfer, not a stalled credential helper or ssh.
+ * each ask fails with a FetchTimeoutError (CAR-432; tests move a fake
+ * clock). The owner: "keep it long in case github is slow". Such a fetch
+ * takes about 2 s on a large real repo (2026-11-24), a first clone of one
+ * 27 s: 5 minutes is far past a slow GitHub or a big push, and still ends
+ * a stalled fetch, which would otherwise hold the review (and the clone's
+ * lock) until crb stops. A deadline rather than git's
+ * http.lowSpeedLimit/lowSpeedTime: those see only the HTTP transfer, not
+ * a stalled credential helper or ssh.
  */
 export const PR_FETCH_TIMEOUT_MS = 5 * 60_000;
 
@@ -1031,13 +1032,12 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 	const answerAll = (asks: Iterable<PrAsk>, error: Error | null) => {
 		for (const a of [...asks]) a.answer(error);
 	};
-	const timeoutMs = PR_FETCH_TIMEOUT_MS;
 	// Its own timeout each (from git's start); the lock is let go only once
 	// a killed git has exited, its tree too.
-	const timed = { signal, timeoutMs, waitForExit: true };
+	const timed = { signal, timeoutMs: PR_FETCH_TIMEOUT_MS, waitForExit: true };
 	const failure = (result: GitResult) =>
 		result.timedOut
-			? new FetchTimeoutError(timeoutMs)
+			? new FetchTimeoutError(PR_FETCH_TIMEOUT_MS)
 			: new GitError(result.stderr.trim());
 	try {
 		// The phase under the lock: what a waiter on the lock shows too.
