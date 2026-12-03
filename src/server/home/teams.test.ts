@@ -286,6 +286,8 @@ describe("ViewerTeams", () => {
 			await expect.poll(() => g.calls).toEqual(["octo"]);
 			g.answer(BACKEND);
 			expect(await got).toMatchObject(BACKEND);
+			// The fresh list is written after the answer: let it land before afterEach removes the dir.
+			await teams.flushed();
 		});
 
 		it("a date in the future reads as old", async () => {
