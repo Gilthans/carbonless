@@ -74,16 +74,16 @@ const total = (a: TurnAnswer) => a.mine + a.others;
 /**
  * The state after an answer, what to keep for the next one and whether the
  * bloom plays: only on a rise between two consecutive good answers. A
- * pending answer keeps the last good one on show (and `good` as it was),
- * else it is loading (after a non-good state it still shows the last answer, `good` staying false); any other non-good state leaves the badge empty and
- * the next good answer never pops.
+ * pending answer keeps the last answer on show, even after a non-good
+ * state (and `good` as it was, so the next good one never pops), else it
+ * is loading. Any other non-good state leaves the badge empty.
  */
 export function nextTurn(
 	prev: StoredTurn | null,
 	got: Fetched,
 ): { state: TurnState; store: StoredTurn | null; pop: boolean } {
 	if (got.kind === "pending") {
-		if (prev?.good)
+		if (prev)
 			return {
 				state: { kind: "ok", answer: prev.answer },
 				store: prev,
