@@ -8,6 +8,8 @@ import {
 	fromIndexes,
 	intersect,
 	type LineRanges,
+	normalize,
+	size,
 	subtract,
 	union,
 } from "./lineRanges";
@@ -370,6 +372,17 @@ describe("split and merge change no mark (property)", () => {
 					}
 					custom++;
 					expect(units.map((u) => u.key)).toEqual(lvs.map((l) => l.view.key));
+					// Each cluster's parts tile its lines: [0, lines), none twice.
+					for (const c of clusters) {
+						const parts = lvs.flatMap((lv) =>
+							lv.parts.filter((p) => p.whole.key === c.key),
+						);
+						const total = parts.reduce((n, p) => n + size(p.lines), 0);
+						expect(total).toBe(c.lines);
+						expect(normalize(parts.flatMap((p) => p.lines))).toEqual(
+							c.lines > 0 ? [[0, c.lines]] : [],
+						);
+					}
 					for (const lv of lvs) {
 						let offset = 0;
 						const vm = marksOf(lv.view);
