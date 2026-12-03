@@ -211,6 +211,15 @@ const E2E_MAP = [
 		/^src\/web\/(overview|threads)\/|^src\/server\/(overview|overviewRead|threadCode|timeline)\.ts$|^src\/web\/(GithubHtml|githubHtml|sanitizeGithubHtml)/,
 		["overview", "timeline", "mobile"],
 	],
+	// Avatar halos (CAR-407): the halo itself, and where it sits.
+	[
+		/^src\/web\/brand\/AvatarHalo\.tsx$|^e2e\/(avatar-halo\.spec|halo-ui)\.ts$/,
+		["avatar-halo", "home"],
+	],
+	[
+		/^src\/web\/threads\/people\.tsx$|^src\/web\/overview\/Timeline\.tsx$/,
+		["avatar-halo"],
+	],
 	[
 		/^src\/web\/threads\//,
 		["files-threads", "thread-people", "agent-comment", "agent-comment-github"],

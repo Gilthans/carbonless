@@ -2,12 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, use, useMemo, useState } from "react";
 import type { ReviewThread } from "../../shared/types";
 import { sessionQuery } from "../api";
+import { Haloed, haloSeed } from "../brand/AvatarHalo";
 import { safeHref } from "../ui";
 
 /**
  * Each person's tint, as whole Tailwind classes (so the build sees them):
  * their comments' wash and border, the fade at a clipped comment's foot,
- * and their avatar's fallback. Tokens in index.css (`person-N`).
+ * and their avatar's fallback. Tokens in index.css (`person-N`); the
+ * edge, lifted, also colours the avatar's halo (brand/AvatarHalo.tsx).
  */
 export const TINTS = [
 	{
@@ -156,7 +158,8 @@ export function tintSurface(tint: number): string {
 /**
  * A person's round avatar, beside their name (so it says nothing itself:
  * `alt=""`): GitHub's image, lazy, at a fixed size; with none, or one that
- * fails, their initial on their tint.
+ * fails, their initial on their tint. Ringed by a halo of dots in their
+ * tint's edge colour (decoration: brand/AvatarHalo.tsx).
  */
 export function Avatar(props: {
 	login: string;
@@ -171,28 +174,36 @@ export function Avatar(props: {
 	const box = size === 16 ? "h-4 w-4 text-[10px]" : "h-5 w-5 text-[11px]";
 	if (src && broken !== src) {
 		return (
-			<img
-				src={src}
-				alt=""
-				width={size}
-				height={size}
-				loading="lazy"
-				referrerPolicy="no-referrer"
-				data-testid="avatar"
-				onError={() => setBroken(src)}
-				className={`${box} shrink-0 rounded-full bg-overlay`}
-			/>
+			<Haloed
+				size={size}
+				tint={tint % TINTS.length}
+				seed={haloSeed(props.login)}
+			>
+				<img
+					src={src}
+					alt=""
+					width={size}
+					height={size}
+					loading="lazy"
+					referrerPolicy="no-referrer"
+					data-testid="avatar"
+					onError={() => setBroken(src)}
+					className={`${box} shrink-0 rounded-full bg-overlay`}
+				/>
+			</Haloed>
 		);
 	}
 	const initial = [...(props.login || "?")][0]?.toUpperCase() ?? "?";
 	return (
-		<span
-			aria-hidden
-			data-testid="avatar-fallback"
-			data-tint={tint}
-			// The initial is drawn, not text: names read and copy without it.
-			data-initial={initial}
-			className={`${box} inline-flex shrink-0 items-center justify-center rounded-full leading-none font-semibold text-ink before:content-[attr(data-initial)] ${TINTS[tint]?.fill ?? TINTS[0].fill}`}
-		/>
+		<Haloed size={size} tint={tint % TINTS.length} seed={haloSeed(props.login)}>
+			<span
+				aria-hidden
+				data-testid="avatar-fallback"
+				data-tint={tint}
+				// The initial is drawn, not text: names read and copy without it.
+				data-initial={initial}
+				className={`${box} inline-flex shrink-0 items-center justify-center rounded-full leading-none font-semibold text-ink before:content-[attr(data-initial)] ${TINTS[tint]?.fill ?? TINTS[0].fill}`}
+			/>
+		</Haloed>
 	);
 }

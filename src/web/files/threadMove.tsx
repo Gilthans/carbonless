@@ -2,7 +2,6 @@ import {
 	AlertIcon,
 	GrabberIcon,
 	PinIcon,
-	SparkleFillIcon,
 	UndoIcon,
 	XIcon,
 } from "@primer/octicons-react";
@@ -31,6 +30,7 @@ import {
 } from "../../shared/rereview/moves";
 import type { ThreadPlacement } from "../../shared/rereview/placement";
 import type { PlacementsAnswer, ThreadAnchorRef } from "../../shared/types";
+import { AgentFace } from "../agent/AgentFace";
 import { useAgentPlacing } from "../agent/placeable";
 import {
 	AGENT_PLACEMENTS_KEY,
@@ -684,9 +684,7 @@ export function MoveHandle(props: {
 }
 
 /** The sparkle an agent thread's ghost carries. */
-const AgentAvatar = () => (
-	<SparkleFillIcon size={14} aria-hidden className="shrink-0 text-agent-ink" />
-);
+const AgentAvatar = () => <AgentFace size={14} className="text-agent-ink" />;
 
 /** "PS3", or the head's short id. */
 const onLabel = (on: MovedInfo["on"]) =>

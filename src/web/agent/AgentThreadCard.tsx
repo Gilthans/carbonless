@@ -53,6 +53,7 @@ import {
 	useComposers,
 } from "../threads/newThreads";
 import { Avatar, tintSurface, usePerson } from "../threads/people";
+import { AgentFace } from "./AgentFace";
 import { AgentMarkdown } from "./AgentMarkdown";
 import {
 	type AgentWrite,
@@ -502,7 +503,7 @@ function AiMessage(props: {
 	return (
 		<div className="min-w-0 space-y-1">
 			<Who>
-				<SparkleFillIcon size={14} aria-hidden className="text-agent-ink" />
+				<AgentFace size={14} className="text-agent-ink" />
 				<span className="font-semibold text-ink-soft">
 					{message.agent?.name ?? props.name}
 				</span>
@@ -864,11 +865,7 @@ function AgentCard(props: AgentCardProps) {
 			>
 				<div className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 px-2.5 text-xs text-muted">
 					{props.handle && <span className="-ml-2 flex">{props.handle}</span>}
-					<SparkleFillIcon
-						size={14}
-						aria-hidden
-						className="shrink-0 text-agent-ink"
-					/>
+					<AgentFace size={14} className="text-agent-ink" />
 					<span className="shrink-0 font-semibold text-ink-soft">{name}</span>
 					<UnreadDot unread={thread.unread} />
 					<LabeledIcon
@@ -902,11 +899,7 @@ function AgentCard(props: AgentCardProps) {
 		>
 			<div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-band px-2.5 py-0.5 text-xs text-muted">
 				{props.handle && <span className="-ml-2 flex">{props.handle}</span>}
-				<SparkleFillIcon
-					size={14}
-					aria-hidden
-					className="shrink-0 text-agent-ink"
-				/>
+				<AgentFace size={14} className="text-agent-ink" />
 				<span className="font-semibold text-ink-soft">{name}</span>
 				{thread.openedBy === "ai" && (
 					<span data-testid="agent-opened-this" className="flex gap-1.5">
@@ -1105,7 +1098,7 @@ export function AgentMessageItems(props: {
 					className="flex min-h-10 min-w-0 flex-col justify-center gap-1"
 				>
 					<Who>
-						<SparkleFillIcon size={14} aria-hidden className="text-agent-ink" />
+						<AgentFace size={14} className="text-agent-ink" />
 						<span className="font-semibold text-ink-soft">{name}</span>
 						<Spinner label="Answering" size={12} />
 						{props.stop}

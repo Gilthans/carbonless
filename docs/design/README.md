@@ -867,3 +867,14 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
+- **Avatars as small flowers (CAR-407).** Every round avatar (threads,
+  timeline, Home rows and holders, the header's attention set) and the
+  agent's icon are a small flower: the face is its centre, and in each
+  corner of the square petals fan out from behind it (three; two at 16px
+  and under), in a brand colour going round the square (magenta, orange,
+  yellow, violet) from a per-person start; in threads each corner's
+  middle petal is the person's colour (`src/web/brand/AvatarHalo.tsx`).
+  The petals are clipped to between the face circle and the square, so
+  none ever covers a face and nothing leaves the square. Chips stay
+  plain; the viewer's own avatar has none (their accent ring fills its
+  corners).
