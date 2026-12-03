@@ -152,15 +152,7 @@ export interface Snapshot {
 	files: FileSummary[];
 }
 
-export type {
-	FileLayout,
-	LayoutCluster,
-	LayoutCut,
-	LayoutJoin,
-	LayoutPart,
-	LayoutRow,
-	StoredLayout,
-} from "./layout.js";
+export type { StoredLayout } from "./layout.js";
 
 export interface DiffLine {
 	kind: "context" | "add" | "del";

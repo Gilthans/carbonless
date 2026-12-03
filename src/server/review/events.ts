@@ -296,7 +296,7 @@ interface MarksCarriedEvent extends EventBase {
  * state: a layout cannot mark anything reviewed. `agent` is required when
  * `by` is "ai". Only `by: "human"` or `"ai"`.
  */
-export interface ClusterLayoutEvent extends EventBase {
+interface ClusterLayoutEvent extends EventBase {
 	type: "cluster-layout";
 	patchset: string;
 	path: string;

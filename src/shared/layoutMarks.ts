@@ -13,7 +13,7 @@ import type { Cluster, ClusterView, FileView, StateChange } from "./types.js";
  */
 
 /** A layout cluster's part: its whole cluster as marked, and its lines in it. */
-export interface LayoutPart {
+interface PartView {
 	whole: ClusterView;
 	lines: LineRanges;
 }
@@ -29,10 +29,10 @@ export interface LayoutPart {
 export interface LayoutView {
 	cluster: LayoutCluster;
 	view: ClusterView;
-	parts: LayoutPart[];
+	parts: PartView[];
 }
 
-export const LAYOUT_KEY_PREFIX = "layout:";
+const LAYOUT_KEY_PREFIX = "layout:";
 
 /** Cluster fields a layout depends on (all but marks). */
 const SHAPE: readonly (keyof Cluster)[] = [
@@ -142,7 +142,7 @@ function buildViews(
 	for (const c of clusters) if (c.kind === "lines") byKey.set(c.key, c);
 	const out: LayoutView[] = [];
 	for (const lc of layout.clusters) {
-		const parts: LayoutPart[] = [];
+		const parts: PartView[] = [];
 		for (const p of lc.parts) {
 			const whole = byKey.get(p.key);
 			if (whole && p.lines.length > 0) parts.push({ whole, lines: p.lines });
@@ -156,7 +156,7 @@ function buildViews(
 const indexes = (ranges: LineRanges): number[] =>
 	ranges.flatMap(([s, e]) => Array.from({ length: e - s }, (_, i) => s + i));
 
-function viewOf(lc: LayoutCluster, parts: LayoutPart[]): ClusterView {
+function viewOf(lc: LayoutCluster, parts: PartView[]): ClusterView {
 	const removed: string[] = [];
 	const added: string[] = [];
 	let oldStart: number | undefined;
@@ -182,7 +182,7 @@ function viewOf(lc: LayoutCluster, parts: LayoutPart[]): ClusterView {
 			at++;
 		}
 	}
-	const first = (parts[0] as LayoutPart).whole;
+	const first = (parts[0] as PartView).whole;
 	const shape: Cluster = {
 		key: `${LAYOUT_KEY_PREFIX}${lc.id}`,
 		kind: "lines",

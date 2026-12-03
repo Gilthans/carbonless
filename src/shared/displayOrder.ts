@@ -11,7 +11,7 @@ import type { Cluster, DiffLine } from "./types.js";
  * hunk (a pair reads together, orderRun), over the line clusters of a file.
  */
 
-export type RowSide = "o" | "n";
+type RowSide = "o" | "n";
 /** A changed line: its side and its number there (old or new). */
 export type LayoutRow = readonly [RowSide, number];
 /** "o17", "n42". */

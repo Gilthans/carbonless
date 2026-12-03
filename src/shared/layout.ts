@@ -43,7 +43,7 @@ export interface StoredLayout {
 	joins: LayoutJoin[];
 }
 /** A snapshot cluster's lines inside a layout cluster. */
-export interface LayoutPart {
+interface LayoutPart {
 	key: string;
 	/** Line indexes in the snapshot cluster (lineRanges.ts). */
 	lines: LineRanges;
