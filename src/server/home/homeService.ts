@@ -80,6 +80,20 @@ export function configAccess<C extends HomeConfig>(
 export const FRESH_MS = 30_000;
 /** A failing repo's cache period doubles per failure, up to this. */
 const MAX_BACKOFF_MS = 30 * 60_000;
+/**
+ * A row whose details were read longer ago than this is old (HomeRow.stale):
+ * greyed while its repo's read is out, marked once one ended without it
+ * (CAR-415, owner's option B). DETAILS_MAX_AGE_MS plus the longest backoff:
+ * a repo read every period re-reads each PR within its own max age (at
+ * most DETAILS_MAX_AGE_MS) and is asked again within a period or a
+ * backoff, so rows a tab keeps current never cross it; only rows left
+ * unread for a while (no tab open overnight, reads failing) do.
+ */
+export const STALE_DETAILS_MS = DETAILS_MAX_AGE_MS + MAX_BACKOFF_MS;
+
+/** Whether details read at `readAt` are old at `now` (STALE_DETAILS_MS, inclusive). */
+export const detailsStale = (readAt: number, now: number): boolean =>
+	now - readAt >= STALE_DETAILS_MS;
 /** A repo out of the view keeps its facts this long (re-added: incremental). */
 export const KEEP_MS = 3_600_000;
 /** The viewer's teams are read again this often. */
@@ -310,6 +324,26 @@ export class HomeService {
 		return [...this.#repos.keys()];
 	}
 
+	/**
+	 * The test hook's home-age: repo `name`'s facts as if read `ms` earlier
+	 * (only PRs `numbers`, if given), and its last read too, so its next
+	 * ask reads it (e2e of old rows, CAR-415). Answers how many it aged;
+	 * a repo it doesn't hold: 0.
+	 */
+	ageForTest(name: string, ms: number, numbers?: readonly number[]): number {
+		const state = this.#repos.get(name.toLowerCase());
+		if (!state) return 0;
+		state.checkedAt -= ms;
+		if (state.listedAt !== undefined) state.listedAt -= ms;
+		let aged = 0;
+		for (const [number, k] of state.facts) {
+			if (numbers && !numbers.includes(number)) continue;
+			state.facts.set(number, { ...k, readAt: k.readAt - ms });
+			aged++;
+		}
+		return aged;
+	}
+
 	/** Calls `listener` as each repo read begins (search warms its repo list). */
 	onRefresh(listener: () => void): void {
 		this.#onRefresh.push(listener);
@@ -425,9 +459,7 @@ export class HomeService {
 				}),
 			);
 			const reading = state.reading;
-			if (readBefore ? opts.fresh || !this.#servesSaved(state) : opts.whole) {
-				await join(reading);
-			}
+			if (readBefore ? opts.fresh : opts.whole) await join(reading);
 			// Read before: a `wait` ask answers as the read ends. Never read in
 			// full and seen as much or more (a page from before a restart,
 			// whose read was further along): wait for the next batch too,
@@ -449,17 +481,6 @@ export class HomeService {
 			}
 		}
 		return this.#repoView(name, state);
-	}
-
-	/**
-	 * Whether a repo read before answers its saved rows while its read is
-	 * out (CAR-415), rather than waiting for the read. Always, for now: an
-	 * age limit on what is served at once (e.g. `listedAt` older than some
-	 * bound after a long idle) goes here, and such an ask then waits as a
-	 * `fresh` one does.
-	 */
-	#servesSaved(_state: RepoState): boolean {
-		return true;
 	}
 
 	async #read(name: string, state: RepoState): Promise<void> {
@@ -609,7 +630,7 @@ export class HomeService {
 				inbox.get(facts.number) ?? {},
 				now,
 			);
-			if (row) rows.push(row);
+			if (row) rows.push(this.#withAge(row, state, now));
 		}
 		const refreshedAt = state.listedAt;
 		const landing = state.reading !== null && state.listedAt === undefined;
@@ -690,6 +711,20 @@ export class HomeService {
 	}
 
 	/** The row Home shows for `pr`, in its section; null when it shows none. */
+	/**
+	 * `row` with `stale` when its details are old (detailsStale): "refreshing"
+	 * while its repo's read is out (the page greys it), else "unrefreshed"
+	 * (the read that would have refreshed it failed, or missed it).
+	 */
+	#withAge(row: HomeRow, state: RepoState, now: number): HomeRow {
+		const k = state.facts.get(row.number);
+		if (!k || !detailsStale(k.readAt, now)) return row;
+		return {
+			...row,
+			stale: state.reading !== null ? "refreshing" : "unrefreshed",
+		};
+	}
+
 	#row(
 		pr: PrFacts,
 		viewer: Person,
@@ -1007,7 +1042,7 @@ export class HomeService {
 		);
 		if (!row)
 			throw new NotOnHomeError(`${owner}/${repo}#${number} is not on Home`);
-		return row;
+		return this.#withAge(row, state, this.#now());
 	}
 
 	/**

@@ -18,10 +18,12 @@ import { Compactions } from "../review/compact.js";
 import type { StartedReview } from "./facts.js";
 import {
 	configAccess,
+	detailsStale,
 	FRESH_MS,
 	type HomeConfig,
 	HomeService,
 	KEEP_MS,
+	STALE_DETAILS_MS,
 } from "./homeService.js";
 import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
@@ -1608,5 +1610,71 @@ describe("a repo read before answers its saved rows at once (CAR-415)", () => {
 		expect(r.rows.find((x) => x.number === 1)?.updatedAt).toBe(
 			iso(clock.now - 1000),
 		);
+	});
+});
+
+describe("rows whose saved details are old (CAR-415, option B)", () => {
+	it("old at STALE_DETAILS_MS, not a millisecond before; STALE_DETAILS_MS is past every PR's own max age", () => {
+		expect(detailsStale(T0 - STALE_DETAILS_MS, T0)).toBe(true);
+		expect(detailsStale(T0 - STALE_DETAILS_MS + 1, T0)).toBe(false);
+		expect(detailsStale(T0, T0)).toBe(false);
+		expect(STALE_DETAILS_MS).toBeGreaterThan(DETAILS_MAX_AGE_MS);
+	});
+
+	const three = () =>
+		[1, 2, 3].map((n) =>
+			homePr({
+				repo: "acme/api",
+				number: n,
+				author: "alice",
+				updatedAt: iso(T0 - n * 60_000),
+			}),
+		);
+	/** PRs 1 and 3 read at T0, PR 2 an hour later; now past STALE_DETAILS_MS for 1 and 3 only. */
+	async function aged() {
+		const f = createHomeFixture({ repos: { "acme/api": { prs: three() } } });
+		fx = f;
+		const { home, clock } = service();
+		await load(home);
+		clock.now = T0 + H;
+		bumpHomePr(f.path, "acme/api", 2, iso(clock.now - 1000), "bob");
+		await home.repo("acme", "api", { fresh: true });
+		clock.now = T0 + STALE_DETAILS_MS;
+		return { f, home };
+	}
+	const staleOf = (r: RepoHome) =>
+		Object.fromEntries(
+			[...r.rows]
+				.sort((a, b) => a.number - b.number)
+				.map((x) => [x.number, x.stale ?? null]),
+		);
+
+	it("while its repo's refresh is out: old rows say refreshing, a fresh one nothing; done, none", async () => {
+		const { f, home } = await aged();
+		f.scenario({ hold: ["home:acme/api"] });
+		const at = await home.repo("acme", "api");
+		expect(at.refreshing).toBe(true);
+		expect(staleOf(at)).toEqual({ 1: "refreshing", 2: null, 3: "refreshing" });
+		release(f.path, "home:acme/api");
+		const done = await home.repo("acme", "api", { wait: true });
+		expect(done.refreshing).toBe(false);
+		expect(staleOf(done)).toEqual({ 1: null, 2: null, 3: null });
+	});
+
+	it("a refresh that fails leaves the old rows unrefreshed (not greyed, not fresh)", async () => {
+		const { f, home } = await aged();
+		f.scenario({ rateLimited: true });
+		const at = await home.repo("acme", "api");
+		expect(staleOf(at)).toEqual({ 1: "refreshing", 2: null, 3: "refreshing" });
+		const failed = await home.repo("acme", "api", { wait: true });
+		expect(failed).toMatchObject({
+			refreshing: false,
+			error: expect.stringMatching(/rate limit/i),
+		});
+		expect(staleOf(failed)).toEqual({
+			1: "unrefreshed",
+			2: null,
+			3: "unrefreshed",
+		});
 	});
 });

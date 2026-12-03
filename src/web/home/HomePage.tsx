@@ -63,6 +63,11 @@ const failureOf = (q: RepoResult): string | null =>
  * "unread" (it failed and never had a good read: its rows are unknown),
  * "failed" (its last read failed, its rows kept) or "ready".
  */
+/** A repo refreshing rows whose details are old: they show greyed (CAR-415). */
+const refreshingRows = (data: RepoHome | undefined) =>
+	refreshing(data) &&
+	(data?.rows.some((r) => r.stale === "refreshing") ?? false);
+
 type RepoState = "saving" | "loading" | "unread" | "failed" | "ready";
 function stateOf(query: RepoResult, saved: boolean): RepoState {
 	const failed = failureOf(query) !== null;
@@ -164,6 +169,16 @@ function RepoChip(props: {
 						className={`text-faint ${step ? "after:absolute after:-inset-[14px] after:content-['']" : ""}`}
 						testId="repo-loading"
 						focusable={step !== null}
+					>
+						<SpinnerIcon size={12} />
+					</Sign>
+				) : refreshingRows(query.data) ? (
+					// Its old rows are greyed until this read lands (CAR-415):
+					// the spinner takes the repo icon's place.
+					<Sign
+						label={`Refreshing ${name}`}
+						className="text-faint"
+						testId="repo-refreshing"
 					>
 						<SpinnerIcon size={12} />
 					</Sign>

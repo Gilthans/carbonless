@@ -37,6 +37,9 @@ import { tracer } from "./trace.js";
  * POST /api/_test/placing `{ fail: "message" | null }`: every placement
  *   job fails with that GitError (CAR-271: a real failure on the server,
  *   not a faked answer); null, or a reset, lets them run.
+ * POST /api/_test/home-age `{ repo: "owner/name", ms, numbers? }`: Home's
+ *   facts of that repo as if read `ms` earlier (only PRs `numbers`, if
+ *   given), its next ask due (CAR-415's old rows). Answers `{ aged }`.
  */
 
 export const TEST_HOOKS_ENV = "CRB_TEST_HOOKS";
@@ -208,6 +211,36 @@ export async function registerTestHooks(
 				}
 				placingHooks.fail = fail;
 				return { fail };
+			},
+		);
+		scope.post<{ Body: unknown }>(
+			"/api/_test/home-age",
+			async (request, reply) => {
+				const body = (request.body ?? {}) as {
+					repo?: unknown;
+					ms?: unknown;
+					numbers?: unknown;
+				};
+				const { repo, ms, numbers } = body;
+				if (
+					typeof repo !== "string" ||
+					typeof ms !== "number" ||
+					!Number.isSafeInteger(ms) ||
+					ms < 0 ||
+					(numbers !== undefined &&
+						!(
+							Array.isArray(numbers) &&
+							numbers.every((n) => Number.isSafeInteger(n))
+						))
+				) {
+					return reply
+						.status(400)
+						.send({ error: "repo, ms (ms >= 0) and numbers? expected" });
+				}
+				const aged =
+					options.home?.ageForTest(repo, ms, numbers as number[] | undefined) ??
+					0;
+				return { aged };
 			},
 		);
 		scope.get("/api/_test/state", async (): Promise<TestState> => {

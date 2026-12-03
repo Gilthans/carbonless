@@ -41,6 +41,13 @@ export interface HomeRow {
 	owner: string;
 	repo: string;
 	number: number;
+	/**
+	 * Its details were read long ago (STALE_DETAILS_MS, CAR-415):
+	 * "refreshing" while its repo's read is out (shown greyed and busy),
+	 * "unrefreshed" once a read ended without it (a failure: marked).
+	 * Absent: fresh enough.
+	 */
+	stale?: "refreshing" | "unrefreshed";
 	/** The one section it belongs to (the page merges every repo's rows). */
 	section: SectionId;
 	title: string;

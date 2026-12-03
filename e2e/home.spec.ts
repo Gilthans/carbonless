@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
+import { STALE_DETAILS_MS } from "../src/server/home/homeService";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
 import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
@@ -372,6 +373,50 @@ test("a started review whose patch set's commits aren't readable shows as not co
 		"Coverage not counted: commits not in crb's clone",
 	);
 	await expectNoPageOverflow(page);
+});
+
+test("a row whose saved details are old shows greyed and busy while its repo refreshes, then at full strength (CAR-415)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const made = await setup(workdir, pr);
+	const crb = await startCrb();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await goHome(page, crb.url);
+	const row = (title: string) =>
+		page.getByTestId("home-row").filter({ hasText: title });
+	const old = row("Snooze PRs from the inbox");
+	const fresh = row("Rate-limit gh polling per repo");
+	await expect(fresh).toBeVisible();
+	await expect(old).not.toHaveAttribute("data-stale");
+	// PR 1's details read a while ago (past STALE_DETAILS_MS), PR 2's just
+	// now; the repo's next ask reads it, and PR 1's details read is held.
+	expect(await crb.homeAge("acme/api", STALE_DETAILS_MS + 60_000, [1])).toBe(1);
+	made.editScenario((s) => {
+		s.hold = ["homePr:1"];
+	});
+	await page.reload();
+	await expect(old).toHaveAttribute("data-stale", "refreshing");
+	await expect(old).toHaveAttribute("aria-busy", "true");
+	// Its values still show (they're real, just old), greyed.
+	await expect(old).toHaveCSS("opacity", "0.5");
+	await expect(old.getByRole("link")).toBeVisible();
+	const chip = page.getByTestId("view-repo").filter({ hasText: "acme/api" });
+	await expect(
+		chip.getByRole("img", { name: "Refreshing acme/api" }),
+	).toBeVisible();
+	await expect(fresh).not.toHaveAttribute("data-stale");
+	await expect(fresh).not.toHaveAttribute("aria-busy");
+	await expect(fresh).toHaveCSS("opacity", "1");
+	await expectNoPageOverflow(page);
+	release(made.scenarioPath, "homePr:1");
+	await expect(old).not.toHaveAttribute("data-stale");
+	await expect(old).not.toHaveAttribute("aria-busy");
+	await expect(old).toHaveCSS("opacity", "1");
+	await expect(chip.getByTestId("repo-refreshing")).toHaveCount(0);
 });
 
 test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({
