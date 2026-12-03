@@ -110,6 +110,8 @@ describe("tracing follows the mailbox", () => {
 				"server/paths.ts",
 				"server/telemetry/traceDir.ts",
 				"server/trace.ts",
+				// config.ts's one-tap question limits (CAR-204): data only.
+				"shared/quickQuestions.ts",
 			].sort(),
 		);
 		for (const f of seen) {

@@ -77,6 +77,7 @@ import { agentsDir } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import { joinRead, liveGithubThreads, resolveView } from "./githubJoin.js";
 import { JoinBroker, type WatchLease } from "./join.js";
+import { noteLatestSkills } from "./latestSkills.js";
 import {
 	type AnchorPatchset,
 	anchorFor,
@@ -2209,6 +2210,8 @@ export class AgentHost {
 		await this.#token(secret);
 		const list = skillList(raw);
 		this.join.setSkills(list);
+		// The Settings picker's list (CAR-204).
+		void noteLatestSkills(this.join.view().joined?.name ?? "agent", list);
 		return { ok: true, count: list.skills.length };
 	}
 

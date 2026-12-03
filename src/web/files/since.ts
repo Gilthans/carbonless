@@ -12,6 +12,7 @@ import { overlayCarries } from "../../shared/rereview/overlay";
 import type {
 	ClusterView,
 	FileView,
+	MarkdownSkipped,
 	Progress,
 	RereviewAnswer,
 	ReviewView,
@@ -62,6 +63,8 @@ export interface FileSince {
 	 * answer's flag): the Rendered view is offered in this comparison.
 	 */
 	markdownBlocks?: true;
+	/** Over the size cap in this comparison (CAR-365): Rendered shown disabled. */
+	markdownSkipped?: MarkdownSkipped;
 	/**
 	 * The file's units (sinceUnits) not marked yet, by kind: what its
 	 * header chips count, dropping as pieces are marked; `carried` counts
@@ -196,6 +199,9 @@ export function sinceByFile(
 			kinds: new Map(file.clusters.map((c) => [c.key, c])),
 			conflict: file.conflict,
 			...(file.markdownBlocks ? { markdownBlocks: true as const } : {}),
+			...(file.markdownSkipped
+				? { markdownSkipped: file.markdownSkipped }
+				: {}),
 			counts: {
 				reworked: 0,
 				new: 0,

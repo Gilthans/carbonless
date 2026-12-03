@@ -55,7 +55,7 @@ import {
 } from "./readingPlace";
 import { useReviewId } from "./reviewId";
 import { Settings } from "./Settings";
-import { SkeletonBar, Spinner } from "./Spinner";
+import { SkeletonBar, Spinner, SpinnerIcon } from "./Spinner";
 import { useShortcutHelp } from "./shortcuts";
 import { useStackTop } from "./stackTop";
 import {
@@ -752,14 +752,7 @@ export function App() {
 										disabled={refresh.isPending}
 										className="flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium text-ink-soft transition-colors hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 motion-reduce:transition-none"
 									>
-										<SyncIcon
-											aria-hidden
-											className={
-												refreshing
-													? "animate-spin motion-reduce:animate-none"
-													: ""
-											}
-										/>
+										{refreshing ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 										<span className="hidden sm:inline">
 											{refresh.isPending ? "Refreshing…" : "Refresh"}
 										</span>

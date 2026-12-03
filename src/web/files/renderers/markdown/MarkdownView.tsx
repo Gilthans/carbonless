@@ -200,6 +200,13 @@ export function MarkdownView(props: {
 	sinceMarks?: SinceMark[];
 	/** The review's files: a relative image loads only from one of them. */
 	files?: readonly ImageFile[];
+	/**
+	 * A since-view file the full diff doesn't have (GoneFile, CAR-256): its
+	 * head lines are never in GitHub's diff, so Comment on them is off
+	 * ("File no longer in the PR"), as in Text; the compared patch set's own
+	 * lines (`earlier`) still take one there.
+	 */
+	gone?: boolean;
 }) {
 	const { file, revision, from } = props;
 	const hunks = useQuery(hunksQuery(revision, file.index, from));
@@ -919,7 +926,10 @@ export function MarkdownView(props: {
 		return {
 			span,
 			noLine,
-			inDiff: hunkKeys.has(a) && hunkKeys.has(b),
+			inDiff:
+				props.gone && !span.earlier
+					? false
+					: hunkKeys.has(a) && hunkKeys.has(b),
 			sameAsBase: offKeys.has(a) || offKeys.has(b),
 			rows: r.rows,
 			text: r.text,
@@ -1120,6 +1130,7 @@ export function MarkdownView(props: {
 								file,
 								headUnsure: props.headSure === false,
 								readOnly: props.readOnly === true,
+								gone: props.gone,
 							})}
 						/>
 					);
@@ -1340,8 +1351,10 @@ export function MarkdownView(props: {
 							writes: overview.writes,
 							commentLeft: overview.commentLeft !== false,
 							file: { binary: file.binary, submodule: file.submodule },
-							// A cluster's changed lines: GitHub's diff's own.
-							inDiff: true,
+							// A cluster's changed lines: GitHub's diff's own, but
+							// for a gone file's head lines (CAR-256).
+							inDiff: !(props.gone && !github.span.earlier),
+							gone: props.gone,
 							headUnsure: props.headSure === false,
 							readOnly: props.readOnly === true,
 							rendered: true,

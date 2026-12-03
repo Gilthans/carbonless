@@ -19,6 +19,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
+import { defaultQuestions } from "../../../test/quickQuestions";
 import type { ReleaseNote } from "../../shared/releaseNotes";
 import type { UpdateInfo } from "../../shared/update";
 import type { OwnNotes } from "../../shared/whatsNew";
@@ -112,13 +113,14 @@ function serve(opts: {
 			}
 			if (url === "/api/update/notes") return opts.notes?.() ?? json(404, {});
 			if (url === "/api/version") throw new TypeError("Failed to fetch");
+			if (url === "/api/questions") return json(200, defaultQuestions());
 			return json(404, {});
 		}),
 	);
 	return calls;
 }
 
-function show() {
+function show(entries = ["/settings"]) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -138,8 +140,16 @@ function show() {
 				path: "/settings",
 				component: GlobalSettingsPage,
 			}),
+			createRoute({
+				getParentRoute: () => root,
+				path: "/r/$id/files",
+				component: () => <p data-testid="review-page">review</p>,
+			}),
 		]),
-		history: createMemoryHistory({ initialEntries: ["/settings"] }),
+		history: createMemoryHistory({
+			initialEntries: entries,
+			initialIndex: entries.length - 1,
+		}),
 	});
 	render(
 		<QueryClientProvider client={client}>
@@ -167,6 +177,31 @@ afterEach(() => {
 });
 
 describe("GlobalSettingsPage", () => {
+	it("a back arrow only when there is a page to go back to (CAR-204)", async () => {
+		serve({ get: () => INFO });
+		show();
+		await screen.findByTestId("version-current");
+		expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+		cleanup();
+		serve({ get: () => INFO });
+		show(["/r/R1/files", "/settings"]);
+		await screen.findByTestId("version-current");
+		await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+		expect(await screen.findByTestId("review-page")).toBeInTheDocument();
+	});
+
+	it("shows the one-tap questions below Version (CAR-204)", async () => {
+		serve({ get: () => INFO });
+		show();
+		expect(await screen.findByTestId("one-tap-span")).toBeInTheDocument();
+		const order = [...document.querySelectorAll("section[data-testid]")].map(
+			(e) => e.getAttribute("data-testid"),
+		);
+		expect(order.indexOf("settings-version")).toBeLessThan(
+			order.indexOf("settings-one-tap"),
+		);
+	});
+
 	it("loading: a spinner, never a version or 'never checked'", async () => {
 		const held = heldJson();
 		serve({ get: () => held.response });

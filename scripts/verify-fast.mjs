@@ -76,7 +76,13 @@ const E2E_MAP = [
 	// The agent's own skills in every agent box (CAR-251): its own spec.
 	[
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
-		["agent-skills"],
+		["agent-skills", "one-tap-questions"],
+	],
+	// The reviewer's one-tap questions (CAR-204): Settings, the chips in
+	// every Ask agent box, the latest skill list.
+	[
+		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
+		["one-tap-questions", "review-conversation"],
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
@@ -173,7 +179,7 @@ const E2E_MAP = [
 	],
 	// The patch set graph, the toast and the since view (the comparison).
 	[
-		/^src\/web\/files\/(PatchsetGraph|HeadToast|graphCards|comparison|FilesPage|FileDiff|DiffBody|FileTree|ProgressBar|useSetStates|landing)\.tsx?$|^src\/web\/(App|shortcuts)\.tsx$|^e2e\/pr-setup\.ts$/,
+		/^src\/web\/files\/(PatchsetGraph|HeadToast|graphCards|comparison|FilesPage|FileDiff|DiffBody|FileTree|ProgressBar|PicadoMeter|meterWidths|useSetStates|landing)\.tsx?$|^src\/web\/(App|shortcuts)\.tsx$|^e2e\/pr-setup\.ts$/,
 		["rereview"],
 	],
 	// The reviewer's agent: review buddy's span threads and the thread
@@ -337,6 +343,15 @@ const E2E_MAP = [
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
 		["design", "mobile"],
 	],
+	// The marigold bloom (CAR-401): where it hooks in (a file's status, the
+	// meter, the own-mark note) and its own spec.
+	[
+		/^src\/web\/brand\/(Bloom|bloomRules)\.tsx?$|^src\/web\/index\.css$|^src\/web\/files\/(FileDiff|ProgressBar|useSetStates)\.tsx?$|^e2e\/bloom\.spec\.ts$/,
+		["bloom"],
+	],
+	// The move on's smooth scroll (CAR-401): the bloom spec checks it; the
+	// move on itself is the files spec's.
+	[/^src\/web\/files\/smoothScroll\.ts$/, ["bloom", "files"]],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
 	[/^src\/server\/access\.ts$|^src\/web\/accessKey\.ts$/, ["cli", "keepalive"]],
 	// The server log's failure line (CAR-271): placements failing.

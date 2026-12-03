@@ -950,6 +950,93 @@ test("the page never waits for the threads: lists, then cards, fill in as they c
 	});
 });
 
+test("loading shows the branded ring and the paint sweep, hidden from assistive tech, still under reduced motion (CAR-406)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		threads: [
+			reviewThread({ path: "src/f.ts", line: 1 }, [
+				threadComment({
+					login: "rev1",
+					text: "Point",
+					diffHunk: "@@ -0,0 +1 @@\n+x",
+				}),
+			]),
+		],
+	});
+	p.editScenario((s) => {
+		s.hold = ["threads"];
+	});
+	const s = await startCrb();
+	const animations = (sel: string) =>
+		page.evaluate(
+			(sel) =>
+				[...document.querySelectorAll(sel)].map(
+					(el) => getComputedStyle(el).animationName,
+				),
+			sel,
+		);
+	await page.goto(s.url);
+	// The threads' skeleton: the brand sweep, hidden, moving.
+	const skeleton = page
+		.getByTestId("threads-loading")
+		.first()
+		.locator(".skeleton-sweep");
+	await expect(skeleton.first()).toBeVisible();
+	await expect(skeleton.first()).toHaveAttribute("aria-hidden", "true");
+	expect(new Set(await animations(".skeleton-sweep"))).toEqual(
+		new Set(["skeleton-sweep"]),
+	);
+	release(p.scenarioPath, "threads");
+	await expect(page.getByTestId("threads-loading")).toHaveCount(0);
+	// Refresh, its read held: the ring in the button, hidden, spinning.
+	p.editScenario((s) => {
+		s.hold = ["threads", "prView"];
+	});
+	const refresh = page.getByRole("button", { name: "Refresh" });
+	await refresh.click();
+	const busy = page.getByRole("button", { name: "Refreshing…" });
+	const spinner = busy.locator("[data-spinner]");
+	await expect(spinner).toBeVisible();
+	await expect(spinner).toHaveAttribute("aria-hidden", "true");
+	// 16px: the ring and its three drops of paint, over the handle.
+	const ring = spinner.locator("svg[data-spinner-ring]");
+	await expect(ring.locator("[data-spinner-drops] circle")).toHaveCount(3);
+	await expect(spinner.locator("svg[data-spinner-handle] line")).toHaveCount(1);
+	// The ring spins; the handle stays put.
+	expect(await animations("svg[data-spinner-ring]")).toContain("spin");
+	expect(new Set(await animations("svg[data-spinner-handle]"))).toEqual(
+		new Set(["none"]),
+	);
+	// Reduced motion: the ring holds still.
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	expect(new Set(await animations("svg[data-spinner-ring]"))).toEqual(
+		new Set(["none"]),
+	);
+	release(p.scenarioPath, "threads");
+	release(p.scenarioPath, "prView");
+	// Idle: the sync icon again, no ring.
+	await expect(refresh).toBeEnabled();
+	await expect(refresh.locator("svg.octicon-sync")).toBeVisible();
+	await expect(refresh.locator("[data-spinner]")).toHaveCount(0);
+	// A skeleton bar under reduced motion: still, still branded. (A reload
+	// reads the threads from crb's copy: no held skeleton to look at.)
+	await page.evaluate(() => {
+		const bar = document.createElement("div");
+		bar.className = "skeleton-sweep h-3 w-24 rounded bg-overlay";
+		bar.dataset.testid = "probe";
+		document.body.append(bar);
+	});
+	expect(await animations("[data-testid=probe]")).toEqual(["none"]);
+	expect(
+		await page
+			.getByTestId("probe")
+			.evaluate((el) => getComputedStyle(el).backgroundImage),
+	).toContain("gradient");
+});
+
 test("a thread's code still on its way says, once slow, what it waits on over its frame; never before (CAR-296)", async ({
 	page,
 	pr,

@@ -566,6 +566,73 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 	});
 });
 
+describe("a Markdown file only the compared patch set changed (CAR-269)", () => {
+	// PS1 adds gone.md and edits back.md; PS2 drops gone.md and puts
+	// back.md back to the base: neither is in PS2's diff, both are gone
+	// files of the since view, and Rendered is offered for each.
+	const baseBack = text(["# Back", "", "- one", "- two", "", "end"]);
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "back.md": baseBack, "keep.txt": "k\n" } },
+			{
+				message: "ps1",
+				files: {
+					"gone.md": text(["# Gone", "", "- a", "- b", "", "para"]),
+					"back.md": text(["# Back", "", "- one!", "- two", "", "end"]),
+					"keep.txt": "k1\n",
+				},
+			},
+			{
+				message: "ps2",
+				files: { "back.md": baseBack, "keep.txt": "k2\n" },
+				delete: ["gone.md"],
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	it("flags each gone .md file's since answer, its pieces cut at its blocks", async () => {
+		const since: SincePatchset = {
+			number: 1,
+			revision: a.revision,
+			mergeBase: a.base,
+			head: a.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: a,
+			states: new Map(),
+		};
+		const target = { ...b, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], target);
+		const { answer } = answerRereview(traced, since, [], target);
+		for (const path of ["gone.md", "back.md"]) {
+			expect(b.files.some((f) => f.path === path)).toBe(false);
+			const entry = answer.files.find((f) => f.path === path);
+			expect(entry?.markdownBlocks, path).toBe(true);
+			const hunks = interdiffFileHunks(
+				traced,
+				b,
+				answer,
+				entry?.index as number,
+			);
+			expect(hunks.markdownBlocks, path).toBe(true);
+			expect(entry?.pieces).toEqual(hunks.pieces);
+		}
+		// gone.md: one piece per block (heading, two items, paragraph).
+		const gone = answer.files.find((f) => f.path === "gone.md");
+		expect(gone?.pieces?.length).toBe(4);
+	});
+});
+
 describe("a Markdown since view whose patch sets the full diff cut differently (CAR-167)", () => {
 	// A list of three items; each patch set edits items one and two.
 	const list = (mark: string) => [

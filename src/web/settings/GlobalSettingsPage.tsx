@@ -1,5 +1,6 @@
 import {
 	AlertIcon,
+	ArrowLeftIcon,
 	CheckCircleIcon,
 	ChevronDownIcon,
 	CircleSlashIcon,
@@ -9,7 +10,7 @@ import {
 	SyncIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { ReleaseNote } from "../../shared/releaseNotes";
 import type {
@@ -44,6 +45,7 @@ import {
 	VersionLink,
 } from "../WhatsNew";
 import { ExtensionSection } from "./ExtensionSection";
+import { OneTapQuestionsSection } from "./OneTapQuestionsSection";
 import { BUTTON, Row, Section } from "./parts";
 
 /** Why crb never checks, in a few words. */
@@ -528,14 +530,7 @@ function VersionSection() {
 							aria-busy={check.isPending || undefined}
 							className={`${BUTTON} ml-auto`}
 						>
-							<SyncIcon
-								aria-hidden
-								className={
-									check.isPending
-										? "animate-spin motion-reduce:animate-none"
-										: ""
-								}
-							/>
+							{check.isPending ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 							Check for updates
 						</button>
 					</Row>
@@ -557,10 +552,29 @@ export function GlobalSettingsPage() {
 	useEffect(() => {
 		document.title = "Global settings · carbonless";
 	}, []);
+	// Back to the page it came from (a review's pen), when there is one.
+	const router = useRouter();
+	const canGoBack = useCanGoBack();
 	return (
 		<div className="min-h-screen bg-canvas font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-6">
+					{canGoBack && (
+						<Tooltip content="Back" describe={false}>
+							{(trigger) => (
+								<button
+									type="button"
+									{...trigger}
+									data-testid="settings-back"
+									aria-label="Back"
+									onClick={() => router.history.back()}
+									className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+								>
+									<ArrowLeftIcon size={20} aria-hidden />
+								</button>
+							)}
+						</Tooltip>
+					)}
 					<Tooltip content="Home" describe={false}>
 						{(trigger) => (
 							<Link
@@ -582,6 +596,7 @@ export function GlobalSettingsPage() {
 			<main className="mx-auto max-w-3xl space-y-4 px-4 pt-6 pb-[calc(1.5rem+var(--toast-clear,0px))] sm:px-6">
 				<ExtensionSection />
 				<VersionSection />
+				<OneTapQuestionsSection />
 			</main>
 		</div>
 	);
