@@ -483,23 +483,84 @@ describe("polling", () => {
 		expect(f).not.toHaveBeenCalled();
 	});
 
-	it("runs one fetch at a time: an alarm during one joins it", async () => {
-		let release: () => void = () => {};
+	/** Holds each fetch until released; gives `answers` in order. */
+	function holdFetches(...answers: object[]) {
+		const releases: (() => void)[] = [];
+		let i = 0;
 		const f = vi.fn(
-			() =>
+			(input: unknown) =>
 				new Promise<Response>((resolve) => {
-					release = () => resolve(new Response(JSON.stringify(answer(2))));
+					const a = answers[Math.min(i++, answers.length - 1)];
+					releases.push(() => resolve(new Response(JSON.stringify(a))));
+					void input;
 				}),
 		);
 		vi.stubGlobal("fetch", f);
+		return { f, release: (n = 0) => releases[n]?.() };
+	}
+
+	it("runs one fetch at a time; a poke during one adds exactly one more", async () => {
+		const { f, release } = holdFetches(answer(2), answer(3));
 		await loadWorker({ crb: CRB });
 		ring("crb-turn");
 		await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
-		ring("crb-turn");
+		for (let i = 0; i < 3; i++)
+			void fake.runtime.sendMessage({ ns: "crb-ext", type: "turn-changed" });
 		await tick(0);
 		expect(f).toHaveBeenCalledTimes(1);
-		release();
-		await vi.waitFor(() => expect(fake.badge.text).toBe("2"));
+		release(0);
+		await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+		release(1);
+		await vi.waitFor(() => expect(fake.badge.text).toBe("3"));
+		await tick(2000);
+		expect(f).toHaveBeenCalledTimes(2);
+	});
+
+	it("Disconnect while a fetch is out: its answer is dropped", async () => {
+		const { f, release } = holdFetches(answer(5));
+		await loadWorker({ crb: CRB });
+		ring("crb-turn");
+		await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+		delete fake.store.crb;
+		fake.storage.onChanged.fire({ crb: { oldValue: CRB } }, "local");
+		await tick(0);
+		release(0);
+		await tick(2000);
+		expect(fake.badge).toMatchObject({ text: "", title: "Open in crb" });
+		expect(fake.session.turn).toBeUndefined();
+		expect(fake.alarmInfos.has("crb-turn")).toBe(false);
+	});
+
+	it("Connect to another crb mid-poll: its answer shows, no pop against the old one", async () => {
+		const B = { origin: "https://b.example:4747", key: "B" };
+		const urls: string[] = [];
+		const gates: ((r: Response) => void)[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				(url: string) =>
+					new Promise<Response>((resolve) => {
+						urls.push(url);
+						gates.push(resolve);
+					}),
+			),
+		);
+		await loadWorker({ crb: CRB });
+		ring("crb-turn");
+		await vi.waitFor(() => expect(urls).toHaveLength(1));
+		fake.store.crb = B;
+		fake.storage.onChanged.fire({ crb: { newValue: B } }, "local");
+		await tick(0);
+		gates[0]?.(new Response(JSON.stringify(answer(1))));
+		await vi.waitFor(() => expect(urls).toHaveLength(2));
+		expect(urls[1]).toContain("https://b.example:4747/");
+		expect(fake.badge.text).not.toBe("1");
+		gates[1]?.(new Response(JSON.stringify(answer(7))));
+		await vi.waitFor(() => expect(fake.badge.text).toBe("7"));
+		await tick(2000);
+		expect(iconImageData.mock.calls.some(([, , bloom]) => bloom !== null)).toBe(
+			false,
+		);
 	});
 
 	it("unreachable: no badge, the title says so", async () => {
@@ -579,6 +640,21 @@ describe("the bloom", () => {
 });
 
 describe("the icon's dot and the PR rule", () => {
+	it("a fresh worker with the same state neither redraws nor re-registers", async () => {
+		await loadWorker();
+		fake.runtime.onStartup.fire();
+		await vi.waitFor(() => expect(ruleCalls()).toHaveLength(2));
+		await tick(0);
+		const { store, session } = fake;
+		await loadWorker(structuredClone(store));
+		Object.assign(fake.session, structuredClone(session));
+		fake.runtime.onStartup.fire();
+		await tick(0);
+		await tick(0);
+		expect(ruleCalls()).toEqual([]);
+		expect(fake.icons).toEqual([]);
+	});
+
 	beforeEach(fakeTimers);
 	it("draws the update dot on the default icon and re-registers the PR rule when it changes", async () => {
 		await loadWorker();

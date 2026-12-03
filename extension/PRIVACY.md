@@ -12,6 +12,8 @@ When you confirm **Connect**, the extension saves your crb's address and
 access key. It also saves the version of a downloaded update so it can show
 the ↑ badge. All of this stays in your browser (`chrome.storage.local`) and is
 removed when you remove the extension.
+The last count it read from your crb is kept in `chrome.storage.session`,
+which is cleared when the browser closes.
 
 ## What it reads
 

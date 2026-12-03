@@ -98,7 +98,10 @@ test.describe("with a keyed crb", () => {
 		for (const p of context.pages()) seen.push(p.url());
 		// (The extension's own poll of crb's turn count carries ?key=, by design.)
 		expect(
-			seen.filter((u) => u.includes(key) && !u.includes("/api/extension/turn")),
+			seen.filter(
+				(u) =>
+					u.includes(key) && !u.startsWith(`${origin}/api/extension/turn?key=`),
+			),
 		).toEqual([]);
 	});
 

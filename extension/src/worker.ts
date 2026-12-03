@@ -21,8 +21,11 @@ import { MENU_ID, showMenu } from "./menu";
 import { PR_RULE_ID, prRules } from "./rules";
 import {
 	getCrb,
+	getIconKeys,
 	getTurn,
 	getUpdateState,
+	type IconKeys,
+	setIconKeys,
 	setPrevious,
 	setTurn,
 	setWaiting,
@@ -42,9 +45,17 @@ function settle(call: (done: () => void) => void): Promise<void> {
 	);
 }
 
-/** The icon drawing last given to the toolbar, and to the PR rule (see paintIcon). */
-let drawnKey = "";
-let ruleKey = "";
+/**
+ * What was last drawn on the toolbar icon and given to the PR rule (see
+ * paintIcon). Kept in chrome.storage.session too, so a worker that wakes
+ * for the minute alarm doesn't redraw or re-register what is already
+ * there; only plain (no bloom) keys are kept, and a bloom clears them.
+ */
+let keys: IconKeys | null = null;
+const loadKeys = async (): Promise<IconKeys> => (keys ??= await getIconKeys());
+const saveKeys = async (): Promise<void> => {
+	if (!bloom && keys) await setIconKeys(keys);
+};
 
 /**
  * Replaces the highlight rule: removes it by its id, then adds it with the
@@ -62,7 +73,8 @@ async function registerRules(
 		const events = chrome.declarativeContent.onPageChanged;
 		await settle((done) => events.removeRules([PR_RULE_ID], done));
 		await settle((done) => events.addRules(rules, done));
-		ruleKey = key;
+		(await loadKeys()).rule = key;
+		await saveKeys();
 	} catch (error) {
 		console.error("crb: couldn't register the PR-page rule", error);
 	}
@@ -79,16 +91,18 @@ let bloom: { i: number; frame: BloomFrame } | null = null;
 async function paintIcon(dot: Dot): Promise<void> {
 	const key = JSON.stringify([dot, bloom?.i ?? null]);
 	const frame = bloom?.frame ?? null;
-	if (key !== drawnKey) {
+	const held = await loadKeys();
+	if (key !== held.drawn) {
 		try {
 			const imageData = await iconImageData("default", dot, frame);
 			await chrome.action.setIcon({ imageData });
-			drawnKey = key;
+			held.drawn = key;
+			await saveKeys();
 		} catch (error) {
 			console.error("crb: couldn't draw the icon", error);
 		}
 	}
-	if (key !== ruleKey) await registerRules(dot, frame, key);
+	if (key !== held.rule) await registerRules(dot, frame, key);
 }
 
 /** What a click on the icon does, for a tab. */
@@ -170,10 +184,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * as Chrome takes the registrations: a slow one just stretches the run),
  * the badge's number swapping at BLOOM_SWAP_AT, then the plain icon.
  */
-async function playBloom(to: TurnState): Promise<void> {
+async function playBloom(to: TurnState, gen: number): Promise<void> {
 	const frames = Math.round(BLOOM_MS / FRAME_MS);
+	// A worker stopped mid-bloom repaints plainly on its next wake.
+	keys = { drawn: "", rule: "" };
+	await setIconKeys(keys);
 	try {
-		for (let i = 0; i < frames; i++) {
+		for (let i = 0; i < frames && gen === generation; i++) {
 			const t = i / frames;
 			bloom = { i, frame: bloomFrame(t) };
 			const swap = t >= BLOOM_SWAP_AT && turn !== to;
@@ -183,12 +200,16 @@ async function playBloom(to: TurnState): Promise<void> {
 		}
 	} finally {
 		bloom = null;
-		turn = to;
+		if (gen === generation) turn = to;
 		await refreshUi();
 	}
 }
 
+/** Bumped when the connection changes: an answer for the old one is dropped. */
+let generation = 0;
+
 async function pollTurn(): Promise<void> {
+	const gen = generation;
 	const crb = await getCrb();
 	if (!crb) {
 		turn = { kind: "none" };
@@ -197,9 +218,11 @@ async function pollTurn(): Promise<void> {
 		return;
 	}
 	const got = await fetchTurn(crb);
+	if (gen !== generation) return;
 	const { state, store, pop } = nextTurn(await getTurn(), got);
+	if (gen !== generation) return;
 	await setTurn(store);
-	if (pop) await playBloom(state);
+	if (pop) await playBloom(state, gen);
 	else {
 		turn = state;
 		await refreshUi();
@@ -207,19 +230,31 @@ async function pollTurn(): Promise<void> {
 }
 
 let polling: Promise<void> | null = null;
+let again = false;
 /**
- * Fetches crb's count and shows it. One at a time: a call while one runs
- * (an alarm, a poke) joins it. Resolves when the badge is set (after a
- * rise's bloom, when one plays).
+ * Fetches crb's count and shows it. One at a time; a call while one runs
+ * (an alarm, a poke, a connection change) can't trust that fetch to be
+ * newer than what prompted it, so it asks for one more poll after the
+ * current ends (any number of calls collapse into one) and resolves with
+ * it. Resolves when the badge is set (after a rise's bloom, when one plays).
  */
 function refreshTurn(): Promise<void> {
-	polling ??= pollTurn()
-		.catch((error: unknown) => {
+	if (polling) {
+		again = true;
+		return polling;
+	}
+	polling = (async () => {
+		try {
+			do {
+				again = false;
+				await pollTurn();
+			} while (again);
+		} catch (error) {
 			console.error("crb: couldn't read your turn", error);
-		})
-		.finally(() => {
+		} finally {
 			polling = null;
-		});
+		}
+	})();
 	return polling;
 }
 
@@ -319,6 +354,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // Connect or disconnect: what was counted for another crb is dropped.
 chrome.storage.onChanged.addListener((changes, area) => {
 	if (area !== "local" || !("crb" in changes)) return;
+	generation++;
 	turn = null;
 	void setTurn(null).then(() => syncTurn());
 });

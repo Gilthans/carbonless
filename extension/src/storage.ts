@@ -90,3 +90,23 @@ export async function setTurn(turn: StoredTurn | null): Promise<void> {
 	if (turn) await chrome.storage.session.set({ turn });
 	else await chrome.storage.session.remove("turn");
 }
+
+/** What the toolbar icon and the PR rule were last drawn as (worker.ts paintIcon). */
+export interface IconKeys {
+	drawn: string;
+	rule: string;
+}
+
+/** The icon keys kept in `chrome.storage.session`; empty when none (a new browser session). */
+export async function getIconKeys(): Promise<IconKeys> {
+	const { iconKeys } = await chrome.storage.session.get("iconKeys");
+	const k = iconKeys as Partial<IconKeys> | undefined;
+	return {
+		drawn: typeof k?.drawn === "string" ? k.drawn : "",
+		rule: typeof k?.rule === "string" ? k.rule : "",
+	};
+}
+
+export async function setIconKeys(iconKeys: IconKeys): Promise<void> {
+	await chrome.storage.session.set({ iconKeys });
+}
