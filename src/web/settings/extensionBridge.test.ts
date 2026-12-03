@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXTENSION_ID, MSG } from "../../shared/extension";
 import {
 	askExtension,
 	EXTENSION_ORIGIN,
 	pokeExtension,
 } from "./extensionBridge";
+
+const fake = vi.hoisted(() => ({ kind: "chrome" as string }));
+vi.mock("./browserKind", () => ({ browserKind: () => fake.kind }));
+
+beforeEach(() => {
+	fake.kind = "chrome";
+});
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -122,6 +129,15 @@ describe("askExtension", () => {
 });
 
 describe("pokeExtension", () => {
+	it("mounts no frame outside Chrome (phone, Firefox, Safari)", async () => {
+		for (const kind of ["mobile", "other"]) {
+			fake.kind = kind;
+			const poke = pokeExtension();
+			expect(frame()).toBeNull();
+			await poke;
+		}
+	});
+
 	it("posts only ns, type and id, and removes the frame on the reply", async () => {
 		const poke = pokeExtension();
 		const f = frame();

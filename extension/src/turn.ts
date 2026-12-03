@@ -95,7 +95,12 @@ export function nextTurn(
 		return {
 			state: got,
 			store: { answer: got.answer, good: true },
-			pop: !!prev?.good && total(got.answer) > total(prev.answer),
+			// Not when a repo has just come back (fewer failed): its rows are
+			// not news.
+			pop:
+				!!prev?.good &&
+				total(got.answer) > total(prev.answer) &&
+				got.answer.failed >= prev.answer.failed,
 		};
 	return {
 		state: got,

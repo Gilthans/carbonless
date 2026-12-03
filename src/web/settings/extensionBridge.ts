@@ -4,6 +4,7 @@ import {
 	EXTENSION_ID,
 	MSG,
 } from "../../shared/extension";
+import { browserKind } from "./browserKind";
 
 /** The extension's pages' origin: every message to or from it is checked against it. */
 export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
@@ -76,6 +77,9 @@ let pokeAgain = false;
  * while one is out is folded into a single trailing poke.
  */
 export async function pokeExtension(): Promise<void> {
+	// Only Chrome can have the extension: elsewhere the frame would be an
+	// unknown-scheme URL (console errors, maybe a protocol prompt).
+	if (browserKind() !== "chrome") return;
 	if (pokeOut) {
 		pokeAgain = true;
 		return;

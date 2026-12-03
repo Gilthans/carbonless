@@ -198,6 +198,8 @@ test("snoozing on Home lowers it at once, no poll called", async ({
 	await dialog.getByRole("button", { name: /Tomorrow/ }).click();
 	await expect(turn.getByTestId("home-row")).toHaveCount(2);
 
+	// No installClock: the poke crosses the real extension bridge, so the wait
+	// is on the badge state with an expect (~1 s of debounce, 10 s expect).
 	// Home's poke (a second after its set of rows changed) makes the worker
 	// fetch: no tick here.
 	await expect

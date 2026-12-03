@@ -48,7 +48,11 @@ export const WEB_ACCESSIBLE = [
 ];
 
 /** The e2e build's hooks on the worker (src/updates.test-impl.ts). */
-export const TEST_HOOKS = ["__crbTestClick", "__crbTestUpdates"];
+export const TEST_HOOKS = [
+	"__crbTestClick",
+	"__crbTestUpdates",
+	"__crbTestTurnTick",
+];
 
 /** The ID Chrome derives from a manifest `key` (base64 DER public key). */
 export function extensionId(key) {

@@ -176,6 +176,18 @@ describe("nextTurn", () => {
 		expect(nextTurn(good({ mine: 2 }), got({ others: 3 })).pop).toBe(true);
 	});
 
+	it("doesn't pop when a repo has just come back (failed fell), pops when none did", () => {
+		expect(
+			nextTurn(
+				good({ mine: 1, others: 1, failed: 1 }),
+				got({ mine: 2, others: 2 }),
+			).pop,
+		).toBe(false);
+		expect(
+			nextTurn(good({ mine: 1, others: 1 }), got({ mine: 2, others: 1 })).pop,
+		).toBe(true);
+	});
+
 	it("never pops on the first good answer", () => {
 		expect(nextTurn(null, got({ mine: 3 })).pop).toBe(false);
 	});
