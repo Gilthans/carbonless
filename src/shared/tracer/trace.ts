@@ -991,6 +991,8 @@ function localPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Local {
  * (`needed`), so a copy of the hunk's other lines can carry them (as it
  * does when the edit is in order). Either way the tracer's own answer
  * follows: the move claimed or not, a partner nearby, a swap, the contest.
+ * The swap's `elsewhere()` reads a move through `gone` only, as
+ * claimedByMove does; its case isn't pinned by a test of its own.
  */
 function editedOutOfOrder(
 	hunk: MapHunk,
@@ -1184,7 +1186,8 @@ function majority(
 	const b = part.at(-1);
 	if (!a || !b) return null;
 	// Its lines crossed (a swap): the part collapses onto its last line, as
-	// a range whose end precedes its start does.
+	// a range whose end precedes its start does. (Both are placed: the
+	// `kind` checks only satisfy the type checker.)
 	const crossed =
 		a.kind !== "unplaced" &&
 		b.kind !== "unplaced" &&
@@ -1199,7 +1202,9 @@ function majority(
  * changed): a range maps to the span its surviving lines landed on. When
  * the traced end precedes the start on the same side, or the start landed
  * on the new side and the end on the old one, the range collapses: both
- * ends are the end line, marked changed.
+ * ends are the end line, marked changed. A range split by a move follows
+ * the part holding more of its lines (`majority`); when that part's lines
+ * crossed, it collapses onto the part's last line.
  */
 export function traceRange(
 	start: Position,
