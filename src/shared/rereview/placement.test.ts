@@ -2045,6 +2045,50 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 		fc.assert(fc.property(arb, check), { numRuns: 200 });
 	});
 
+	// CAR-431 (seed -701314806): a block moved up within its own hunk, past
+	// a statement edited in place there, leaves that statement's partner out
+	// of order (the pairing can't cross it). With its dropped neighbour, the
+	// two read as a block that left together for a copy of their function
+	// in new code; the edited version at home says the first one stayed.
+	it("a statement edited in place, out of order behind a block moved up in its hunk, stays (CAR-431)", () => {
+		const draw: MoveDraw = {
+			functions: [
+				[2, 3],
+				[-1, -1, -1, -1, 0, 2],
+				[2, -1, 1, -1, -1],
+				[-1, -1],
+				[1, 1, -1],
+				[-1, -1, -1, 4, 3],
+				[0, -1, -1, 2, -1, -1],
+				[4, 0, -1, -1, -1, -1],
+				[0, -1],
+				[3, 0, 1, -1],
+				[1, 2, -1, -1, -1],
+				[1, -1, -1, 4, -1],
+				[-1, -1, -1, 1, -1, -1],
+				[-1, 3, 1],
+			],
+			edits: [0],
+			sizes: [0, 0, 0],
+			dropNeighbour: [true, false, false],
+			deleted: [],
+			move: { fn: 1, at: 2, k: 2, to: 1 },
+			drop: null,
+			decoys: ["copy-function"],
+			slots: [0, 0, 0, 0],
+		};
+		check(draw);
+		for (const nudge of nudges) {
+			const saved = { ...TUNING };
+			Object.assign(TUNING, nudge);
+			try {
+				check(draw);
+			} finally {
+				Object.assign(TUNING, saved);
+			}
+		}
+	});
+
 	// A constant that only works at one value is a knife-edge: each
 	// neighbouring setting must hold too.
 	const nudges: Partial<typeof TUNING>[] = [

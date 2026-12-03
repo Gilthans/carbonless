@@ -158,7 +158,9 @@ export interface TextReaders {
 	newLineText?: (pos: Position) => string | null;
 	/**
 	 * Whether removed old line `oldLine` has a partner in place other than
-	 * new line `image` (trace.ts): it stayed, edited.
+	 * new line `image` (trace.ts): it stayed, edited. Its pairing's partner,
+	 * or an alike line its hunk added that nothing pairs with (an edit left
+	 * out of order by a block moved up past it, CAR-431).
 	 */
 	stays?: (oldLine: number, image: number) => boolean;
 }

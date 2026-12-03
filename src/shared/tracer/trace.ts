@@ -18,7 +18,12 @@
  * Pure: no git, no I/O, nothing from `src/server/`.
  */
 
-import { alignOrOver, lineSimilarity, similarityTo } from "../linePairing.js";
+import {
+	alignOrOver,
+	lineSimilarity,
+	PAIR_MIN_SIMILARITY,
+	similarityTo,
+} from "../linePairing.js";
 import { HAS_WORD, WORD_DIFF_MAX } from "../tokenize.js";
 import type { DiffSide } from "../types.js";
 import type { LineMapper, MapHunk } from "./lineMapper.js";
@@ -41,9 +46,11 @@ import {
  * elsewhere in the file (`moved`); a partner that a line elsewhere
  * resembles as much is `rewritten`. 4: two look-alike lines swapped around
  * a kept line follow their text across (a crossing by less, `rewritten`).
- * 5: and further apart in their block (CAR-294).
+ * 5: and further apart in their block (CAR-294). 6: a line edited in place
+ * behind a block moved up in its own hunk stays: it no longer helps a
+ * block elsewhere carry its neighbour away (CAR-431).
  */
-export const TRACER_VERSION = 5;
+export const TRACER_VERSION = 6;
 
 export interface Position {
 	side: DiffSide;
@@ -489,8 +496,10 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 		...diffs,
 		stays: (n: number, image: number) => {
 			const h = diffs.bd.hunkRemovingOld(n);
-			const p = h ? localPartner(h, n, diffs) : null;
-			return p !== null && p !== "unknown" && p.line !== image;
+			if (!h) return false;
+			const p = localPartner(h, n, diffs);
+			if (p !== null && p !== "unknown") return p.line !== image;
+			return editedOutOfOrder(h, n, image, diffs);
 		},
 	};
 	let local = localPartner(hunk, line, diffs);
@@ -959,6 +968,33 @@ function localPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Local {
 	// No likeness here, but a pairing that couldn't be made might have one.
 	if (regions.includes("unknown")) return "unknown";
 	return cutOff(hunk, line, diffs) ? "unknown" : null;
+}
+
+/**
+ * Whether old line `line`, with no partner in its hunk's pairing, still has
+ * an edited version there other than `image`: an added line of its own
+ * hunk that no removed line pairs with, at least PAIR_MIN_SIMILARITY alike.
+ * The pairing keeps order, so a block moved up past a line edited in place
+ * leaves that line's partner behind it, unpaired (CAR-431). For moved.ts's
+ * `stays` only: such a line didn't leave with a block found elsewhere. It
+ * never places the line itself.
+ */
+function editedOutOfOrder(
+	hunk: MapHunk,
+	line: number,
+	image: number,
+	diffs: TraceDiffs,
+): boolean {
+	const region = regionsOf(hunk, diffs)[0];
+	if (!region || region === "unknown") return false;
+	const k = region.oldLines.indexOf(line);
+	if (k === -1) return false;
+	const paired = new Set(region.partner.values());
+	for (let j = 0; j < region.adds.length; j++) {
+		if (paired.has(j) || region.newLines[j] === image) continue;
+		if (scoreIn(region, k, j) >= PAIR_MIN_SIMILARITY) return true;
+	}
+	return false;
 }
 
 /**
