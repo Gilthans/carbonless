@@ -77,3 +77,22 @@ export async function keyDigest(key: string): Promise<string> {
 	for (const b of bytes.subarray(0, 8)) hex += b.toString(16).padStart(2, "0");
 	return hex;
 }
+
+/** GET route the extension polls for the PRs waiting on the reviewer. @public */
+export const TURN_PATH = "/api/extension/turn";
+
+/**
+ * crb's answer at `TURN_PATH`: Home's "Your turn" rows (not snoozed), split
+ * by author. Always answers at once from what crb has: `pending` while a
+ * view repo has no first answer, `failed` repos left out of the counts, `asOf`
+ * the oldest counted read (ISO), `gh` "unreadable" when crb can't read GitHub.
+ * @public
+ */
+export interface TurnAnswer {
+	mine: number;
+	others: number;
+	pending: boolean;
+	asOf: string | null;
+	failed: number;
+	gh: "ok" | "unreadable";
+}
