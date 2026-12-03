@@ -58,7 +58,8 @@ function unescapeJs(raw) {
 			if (e[0] === "x" && e.length === 3)
 				return String.fromCharCode(Number.parseInt(e.slice(1), 16));
 			const map = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v" };
-			if (e === "\n" || e === "\r\n" || e === " " || e === " ") return "";
+			// A line continuation.
+			if (/^(?:\r?\n|\r|\u2028|\u2029)$/.test(e)) return "";
 			return map[e] ?? (e === "0" ? "\0" : e);
 		},
 	);
