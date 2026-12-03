@@ -37,12 +37,13 @@ describe("the manifest", () => {
 		expect(manifestFor(base, pkg, { store: true }).version).toBe(pkg.version);
 	});
 
-	it("asks for exactly the four permissions and no host access", () => {
+	it("asks for exactly the five permissions and no host access", () => {
 		expect(PERMISSIONS).toEqual([
 			"declarativeContent",
 			"activeTab",
 			"storage",
 			"contextMenus",
+			"alarms",
 		]);
 		const m = manifestFor(base, pkg, { store: true });
 		expect([...(m.permissions as string[])].sort()).toEqual(

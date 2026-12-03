@@ -1,6 +1,6 @@
 # carbonless Chrome extension: privacy policy
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-03_
 
 The carbonless extension opens the GitHub pull request you're on in crb, the
 carbonless review app you run yourself. It collects no data about you and
@@ -22,10 +22,17 @@ Chrome's own page matching, which tells the extension nothing.
 
 ## What it sends, and where
 
-Only to your crb, and only when you click: the extension opens a tab on your
-crb's address with your access key and, on a pull request, its owner, repo
-and number. crb pages you have open may ask the extension for its version and
-connection status, and may ask it to update.
+Only to your crb. When connected, about once a minute the extension asks your
+crb how many pull requests are waiting on you, sending its access key; the
+answer is the count on the icon. (crb, not the extension, talks to GitHub, at
+most every 10 minutes for it.) When you click, it opens a tab on your crb's
+address with your access key and, on a pull request, its owner, repo and
+number. crb pages you have open may ask the extension for its version and
+connection status, may tell it your counts changed, and may ask it to update.
+Nothing goes anywhere else.
+
+The `alarms` permission only wakes the extension once a minute for that
+question.
 
 No analytics, no tracking, no ads, no remote code, and no servers run by the
 developer. Chrome Web Store updates come through Chrome itself.

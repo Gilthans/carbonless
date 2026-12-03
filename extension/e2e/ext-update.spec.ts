@@ -82,7 +82,11 @@ test("a downloaded update waits: the update in the title, ready in settings, and
 				null,
 			),
 		)
-		.toEqual({ text: "", title: `Update ready: ${NEWER} · Open in crb` });
+		.toEqual({
+			text: "",
+			// (the turn count's own words may follow: loading, a count…)
+			title: expect.stringContaining(`Update ready: ${NEWER} · Open in crb`),
+		});
 	expect((await ext.stored()).waiting).toBe(NEWER);
 
 	// Settings asks again when its tab regains focus.

@@ -34,7 +34,9 @@ export type ConnectMsg =
 /** bridge.html (iframe) <-> crb settings. @public */
 export type BridgeRequest =
 	| { ns: "crb-ext"; type: "status"; id: string }
-	| { ns: "crb-ext"; type: "update"; id: string };
+	| { ns: "crb-ext"; type: "update"; id: string }
+	/** Home's counts changed: the extension fetches at once (no numbers ride). */
+	| { ns: "crb-ext"; type: "turn-changed"; id: string };
 
 /** What bridge.html reports to crb settings. @public */
 export interface ExtensionStatus {
@@ -63,7 +65,8 @@ export type UpdateOutcome =
 /** @public */
 export type BridgeReply =
 	| { ns: "crb-ext"; type: "status"; id: string; status: ExtensionStatus }
-	| { ns: "crb-ext"; type: "update"; id: string; outcome: UpdateOutcome };
+	| { ns: "crb-ext"; type: "update"; id: string; outcome: UpdateOutcome }
+	| { ns: "crb-ext"; type: "turn-changed"; id: string; ok: boolean };
 
 /**
  * The first 16 hex digits of sha256(key): lets settings tell whether the

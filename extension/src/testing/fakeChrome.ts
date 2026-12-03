@@ -69,6 +69,9 @@ export function fakeChrome(
 		/** The icons `action.setIcon` was given, in order. */
 		icons: [] as unknown[],
 		storage: {
+			onChanged: new FakeEvent<
+				[Record<string, chrome.storage.StorageChange>, string]
+			>(),
 			session: {
 				async get(keys?: string | string[] | null) {
 					const all = fake.session;
@@ -199,6 +202,10 @@ export function fakeChrome(
 			async create(name: string, info: chrome.alarms.AlarmCreateInfo) {
 				calls.push(["alarms.create", name, info]);
 				fake.alarmInfos.set(name, info);
+			},
+			async clear(name: string) {
+				calls.push(["alarms.clear", name]);
+				return fake.alarmInfos.delete(name);
 			},
 		},
 		contextMenus: {

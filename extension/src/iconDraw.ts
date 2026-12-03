@@ -162,7 +162,3 @@ export async function iconImageData(
 		"16": small.ctx.getImageData(0, 0, 16, 16),
 	};
 }
-
-/** The plain lit icon (no dot, no bloom) as SetIcon's `imageData`. */
-export const litImageData = (): Promise<Record<string, ImageData>> =>
-	iconImageData("lit", null, null);

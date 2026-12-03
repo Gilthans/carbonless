@@ -36,6 +36,7 @@ export const PERMISSIONS = [
 	"activeTab",
 	"storage",
 	"contextMenus",
+	"alarms",
 ];
 
 /**
