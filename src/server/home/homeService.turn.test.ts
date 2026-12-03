@@ -28,7 +28,11 @@ afterEach(async () => {
 	fx = undefined;
 });
 
-function service(repos: string[], minutes = 2, viewers?: ViewerCache) {
+function service(
+	repos: string[],
+	minutes = 2,
+	viewers?: ViewerCache | ((now: () => number) => ViewerCache),
+) {
 	const clock = { now: T0 };
 	let config: HomeConfig = {
 		views: [{ name: "My PRs", repos }],

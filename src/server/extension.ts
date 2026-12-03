@@ -7,12 +7,13 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { keyDigest } from "../shared/extension.js";
+import { EXTENSION_ID, keyDigest, TURN_PATH } from "../shared/extension.js";
 import {
 	compareReleaseVersions,
 	parseReleaseNotesFile,
 	type ReleaseNotesFile,
 } from "../shared/releaseNotes.js";
+import type { HomeService } from "./home/homeService.js";
 
 /** The header Connect's request carries (a custom one forces a CORS preflight). */
 const EXTENSION_HEADER = "x-crb-extension";
@@ -43,7 +44,12 @@ async function readExtensionNotes(path: string): Promise<ReleaseNotesFile[]> {
 
 export function registerExtensionRoutes(
 	app: FastifyInstance,
-	options: { accessKey: string | null; notesPath: string },
+	options: {
+		accessKey: string | null;
+		notesPath: string;
+		/** Absent: crb runs without Home, and the turn route doesn't exist (404). */
+		home?: HomeService;
+	},
 ): void {
 	// The key for the extension's connect page. Behind the access key like
 	// every route; the custom header makes any other site's request a
@@ -69,4 +75,24 @@ export function registerExtensionRoutes(
 	// every request is served from memory (no file read per request).
 	const notes = readExtensionNotes(options.notesPath);
 	app.get("/api/extension/notes", async () => notes);
+	// The toolbar badge's count (CAR-413). The extension's service worker
+	// reads it with ?key=: CORS answers its origin only, and the host check's
+	// one cross-site exception (access.ts) is this path, for this origin.
+	const home = options.home;
+	if (home) {
+		app.get(TURN_PATH, async (request, reply) => {
+			reply.header("cache-control", "no-store").header("vary", "Origin");
+			if (request.headers.origin === `chrome-extension://${EXTENSION_ID}`) {
+				reply.header(
+					"access-control-allow-origin",
+					`chrome-extension://${EXTENSION_ID}`,
+				);
+			}
+			try {
+				return await home.turnCounts();
+			} catch {
+				return reply.status(500).send({ error: "Could not count" });
+			}
+		});
+	}
 }

@@ -1,6 +1,13 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { KEY_COOKIE_MAX_AGE_S, registerAccessKey } from "./access";
+import { EXTENSION_ID, TURN_PATH } from "../shared/extension";
+import {
+	KEY_COOKIE_MAX_AGE_S,
+	registerAccessKey,
+	registerHostCheck,
+} from "./access";
+import { registerExtensionRoutes } from "./extension";
+import type { HomeService } from "./home/homeService";
 
 const apps: FastifyInstance[] = [];
 afterEach(async () => {
@@ -132,5 +139,71 @@ describe("registerAccessKey", () => {
 		expect((await a.inject({ url: "/api/x", cookies: onlyB })).statusCode).toBe(
 			401,
 		);
+	});
+});
+
+describe("registerHostCheck: the extension's cross-site exception", () => {
+	const origin = `chrome-extension://${EXTENSION_ID}`;
+	async function hostApp() {
+		const a = Fastify();
+		apps.push(a);
+		registerHostCheck(a, { loopback: true });
+		await registerAccessKey(a, "s3cret");
+		registerExtensionRoutes(a, {
+			accessKey: "s3cret",
+			notesPath: "/nonexistent",
+			home: {
+				turnCounts: async () => ({ mine: 1 }),
+			} as unknown as HomeService,
+		});
+		a.post(TURN_PATH, async () => ({ ok: true }));
+		a.get(`${TURN_PATH}/`, async () => ({ ok: true }));
+		await a.listen({ port: 0, host: "127.0.0.1" });
+		const address = a.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		return { a, host: `127.0.0.1:${address.port}` };
+	}
+	const send = (
+		{ a, host }: Awaited<ReturnType<typeof hostApp>>,
+		method: "GET" | "POST",
+		url: string,
+		originHeader: string,
+	) =>
+		a.inject({
+			method,
+			url,
+			headers: {
+				host,
+				origin: originHeader,
+				"sec-fetch-site": "cross-site",
+			},
+		});
+
+	it("lets the extension's GET of the turn path through", async () => {
+		const h = await hostApp();
+		const res = await send(h, "GET", `${TURN_PATH}?key=s3cret`, origin);
+		expect(res.statusCode).toBe(200);
+	});
+
+	it("still needs the key", async () => {
+		const h = await hostApp();
+		expect((await send(h, "GET", TURN_PATH, origin)).statusCode).toBe(401);
+	});
+
+	it("refuses everything else cross-site", async () => {
+		const h = await hostApp();
+		const key = "?key=s3cret";
+		const cases: [string, string, string][] = [
+			["GET", `${TURN_PATH}${key}`, `chrome-extension://${"a".repeat(32)}`],
+			["GET", `${TURN_PATH}${key}`, "https://evil.example"],
+			["POST", `${TURN_PATH}${key}`, origin],
+			["GET", `${TURN_PATH}/${key}`, origin],
+			["GET", `/api/extension/%74urn${key}`, origin],
+			["GET", `/api/extension/status${key}`, origin],
+		];
+		for (const [method, url, o] of cases) {
+			const res = await send(h, method as "GET" | "POST", url, o);
+			expect(res.statusCode, `${method} ${url} ${o}`).toBe(403);
+		}
 	});
 });
