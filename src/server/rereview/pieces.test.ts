@@ -610,6 +610,7 @@ describe("a Markdown file only the compared patch set changed (CAR-269)", () => 
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
