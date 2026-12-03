@@ -1027,7 +1027,8 @@ content dimmed (never its actions or their popovers), its values still
 shown and counted, a small spinner laid over the row's start, and its
 repo chip's icon a spinner in place. Old means read longer ago than the
 details' max age plus the longer of 30 minutes and `refresh.minutes`
-(`staleDetailsMs`: 2½ hours by default). An open tab asks every
+plus 5 minutes for a read's own duration (`staleDetailsMs`: 2 h 35 min
+by default). An open tab asks every
 `refresh.minutes`, at most 30 minutes apart, and each read re-reads every
 PR within its own max age, so rows a live tab keeps current never get
 there; only rows left unread for a while do (no tab open, a hidden tab,
