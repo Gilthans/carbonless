@@ -850,6 +850,19 @@ loses them their turn.
   reload while the answer is out) shows the write at once, never the
   state before it, and never waits on GitHub. A new thread isn't known
   before GitHub lists it: the page's resend after a reload brings it.
+- **A write answers after GitHub's write alone** (CAR-419). A reply or a
+  resolve is answered from GitHub's answer to the write, on the thread as
+  the kept reads have it; the re-read runs in the background and replaces
+  it when it lands (so the answer has no one else's comments newer than
+  the kept read; the re-read brings them). Until GitHub's GraphQL lists a
+  reply (two minutes at most), it is carried: onto reads started meanwhile
+  (a Refresh, an agent's read) and onto every later write's re-read of the
+  thread (a quick resolve, another reply), never twice. A re-read that
+  fails is logged once; the write stays shown. A thread whose comments no kept read has yet is
+  re-read first, as before. A new thread needs one read more (GitHub's
+  comment doesn't name its thread, and GraphQL's thread-making mutation
+  would join a pending review): the PR's newest threads, summary and
+  comments in the same answer.
 - **One thread, one write at a time.** Replies, resolving, edits and
   deletes on one thread run in the order asked, never at once.
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh

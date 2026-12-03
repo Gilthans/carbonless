@@ -2224,12 +2224,28 @@ async function call(io) {
 				const raw = all;
 				all = threadNodes(f.number, raw).filter((_, k) => !allRemoved(raw[k]) && !hiddenThread(raw[k]));
 				// Only the fields asked for: a summary has no comment text, and
-				// lists a thread's first page of comments (commentPageSize).
+				// lists a thread's first page of comments (commentPageSize);
+				// with the text (a new thread's read, findNewThread), each
+				// comment as a content read has it.
 				if (!f.query.includes("bodyHTML")) all = all.map(summarize);
+				else {
+					all = all.map((t) => ({
+						...summarize(t),
+						comments: {
+							totalCount: t.comments?.totalCount ?? commentTexts(t).length,
+							...commentPage(commentTexts(t), 0),
+						},
+					}));
+				}
 			}
 			const size = s.pageSize ?? 100;
+			// Review threads' `last: N` as GitHub serves it: the newest N.
+			const last =
+				conn === "reviewThreads" && fromEnd
+					? Number(String(f.query).match(/reviewThreads\(last: (\d+)\)/)?.[1] ?? size)
+					: size;
 			const start = fromEnd
-				? Math.max(0, all.length - size)
+				? Math.max(0, all.length - last)
 				: f.endCursor
 					? Number(f.endCursor.replace("cursor:", ""))
 					: 0;
