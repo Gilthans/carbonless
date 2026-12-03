@@ -220,6 +220,18 @@ describe("changedTests", () => {
 					"e2e/fixtures.ts": "export const test = 1;\n",
 					"e2e/x.spec.ts": spec(base),
 					"e2e/y.spec.ts": spec({ other: "1;" }),
+					"extension/e2e/ext.spec.ts": spec({ ext: "1;" }),
+					// The shape of the real config: specs named from the top
+					// testDir, a project with its own.
+					"playwright.config.ts": [
+						"export default defineConfig({",
+						'\ttestDir: "e2e",',
+						"\tprojects: [",
+						'\t\t{ name: "chromium" },',
+						'\t\t{ name: "extension", testDir: "extension/e2e" },',
+						"\t],",
+						"});",
+					].join("\n"),
 					"src/app.ts": "1\n",
 				},
 			},
@@ -352,6 +364,26 @@ describe("changedTests", () => {
 		expect(out).toContain("chromium + phone:\n    e2e/x.spec.ts › D › b");
 	});
 
+	it("an extension test: its project, named from the config's top testDir", () => {
+		setup();
+		write("extension/e2e/ext.spec.ts", spec({ ext: "2;" }));
+		const [t, ...rest] = changedTests({
+			cwd: repo?.path,
+			base: "base",
+			env: testGitEnv(),
+		});
+		expect(rest).toEqual([]);
+		expect(t).toMatchObject({
+			file: "extension/e2e/ext.spec.ts",
+			project: "extension",
+			title: "D › ext",
+		});
+		// Playwright's grep title for it (checked against --list).
+		const title = " extension ../extension/e2e/ext.spec.ts D ext";
+		expect(matches(t?.grep ?? "", title)).toBe(true);
+		expect(matches(t?.grep ?? "", " extension ext.spec.ts D ext")).toBe(false);
+	});
+
 	it("each test's grep matches it alone", () => {
 		setup();
 		write("e2e/x.spec.ts", spec({ ...base, a: "2;", "c (x.y)": "3;" }));
@@ -471,6 +503,12 @@ describe("checkRuns", () => {
 					},
 					// b: its grep missed it on the phone.
 					{ title: "b", tests: [result("chromium", "expected")] },
+					// A title ending in "@@": Playwright's tag "@@", "@" in JSON.
+					{
+						title: "c its @@",
+						tags: ["@"],
+						tests: [result("chromium", "expected")],
+					},
 				],
 			},
 		],
@@ -495,6 +533,15 @@ describe("checkRuns", () => {
 				},
 			},
 		]);
+	});
+
+	it("reads tags as the JSON report gives them, without their @", () => {
+		const c = {
+			...run,
+			projects: ["chromium"],
+			tests: [{ name: "c", grep: grep("x.spec.ts", "c its @@") }],
+		};
+		expect(checkRuns(report, c).missing).toEqual([]);
 	});
 
 	it("names a planned test with no run on a planned project; no report misses all", () => {

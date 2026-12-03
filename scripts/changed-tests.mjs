@@ -17,13 +17,28 @@
 // every test "changed".
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 
-/** Where Playwright's projects find their specs: testDir and project. */
-const SPEC_DIRS = [
-	{ dir: "extension/e2e/", project: "extension" },
-	{ dir: "e2e/", project: null },
-];
+/**
+ * Where Playwright finds the specs, read from playwright.config.ts at
+ * `root`: `{ rootDir, dirs }`, `rootDir` the config's top-level testDir
+ * (Playwright names every spec relative to it, a project's own testDir
+ * too: `../extension/e2e/x.spec.ts`) and `dirs` each spec dir with the
+ * project that alone runs it (null: crb's projects), longest first.
+ */
+function playwrightDirs(root) {
+	const config = readFileSync(join(root, "playwright.config.ts"), "utf8");
+	const top = /^\ttestDir:\s*["']([^"']+)["']/m.exec(config)?.[1];
+	if (!top) throw new Error("no top-level testDir in playwright.config.ts");
+	const dirs = [{ dir: `${top}/`, project: null }];
+	for (const m of config.matchAll(
+		/name:\s*["']([^"']+)["'],\s*testDir:\s*["']([^"']+)["']/g,
+	)) {
+		dirs.push({ dir: `${m[2]}/`, project: m[1] });
+	}
+	dirs.sort((a, b) => b.dir.length - a.dir.length);
+	return { rootDir: top, dirs };
+}
 
 const KEYWORDS_BEFORE_REGEX = new Set([
 	"return",
@@ -487,12 +502,6 @@ function touchedTests(scan, changes) {
 const LITERAL_TEST_CALL =
 	/(?<![\w$.])test(?:\.(?:only|fail|fixme|skip))?\(\s*["'`]/g;
 
-/** Which Playwright project dir a repo path's spec belongs to, if any. */
-function specDir(path) {
-	if (!path.endsWith(".spec.ts")) return null;
-	return SPEC_DIRS.find((d) => path.startsWith(d.dir)) ?? null;
-}
-
 /**
  * The e2e tests added or changed since the merge-base of `base` and HEAD,
  * in the working tree at `cwd`: `[{ file, project, title, grep,
@@ -515,6 +524,7 @@ export function changedTests({
 			maxBuffer: 256 * 1024 * 1024,
 		});
 	const root = git("rev-parse", "--show-toplevel").trim();
+	const { rootDir, dirs } = playwrightDirs(root);
 	const mergeBase = git("merge-base", base, "HEAD").trim();
 	const changed = git(
 		"diff",
@@ -533,14 +543,17 @@ export function changedTests({
 	);
 	const out = [];
 	for (const file of [...new Set([...changed, ...untracked])].sort()) {
-		const dir = specDir(file);
+		const dir = file.endsWith(".spec.ts")
+			? dirs.find((d) => file.startsWith(d.dir))
+			: undefined;
 		const abs = join(root, file);
 		if (!dir || !existsSync(abs)) continue;
 		const src = readFileSync(abs, "utf8");
 		const scan = scanSpec(src);
 		// A backstop for the scanner: fewer tests than a plain search for
 		// `test("…"` finds means it lost its way in the file.
-		const plain = src.match(LITERAL_TEST_CALL)?.length ?? 0;
+		const plain =
+			src.replace(/^\s*\/\/.*$/gm, "").match(LITERAL_TEST_CALL)?.length ?? 0;
 		if (scan.tests.length < plain) {
 			onWarn(
 				`flake-check: found ${scan.tests.length} of at least ${plain} tests in ${file}: some changed ones may be missing`,
@@ -552,9 +565,9 @@ export function changedTests({
 					scan,
 					changedLines(git("diff", "-U0", "--no-color", mergeBase, "--", file)),
 				);
-		// Playwright's grep title: " <project> <file from testDir> <describes>
-		// <title>", then any tags (each " @tag").
-		const rel = relative(dir.dir, file);
+		// Playwright's grep title: " <project> <file from the config's
+		// testDir> <describes> <title>", then any tags (each " @tag").
+		const rel = relative(rootDir, file).split(sep).join("/");
 		for (const i of touched) {
 			const t = scan.tests[i];
 			if (t.skipped) continue;
@@ -647,9 +660,8 @@ export function checkRuns(report, run) {
 	const walk = (suite, path) => {
 		const here = suite.title ? [...path, suite.title] : path;
 		for (const spec of suite.specs ?? []) {
-			const tags = (spec.tags ?? []).map((t) =>
-				t.startsWith("@") ? t : `@${t}`,
-			);
+			// The JSON report drops each tag's "@" ("@@" in a title reads "@").
+			const tags = (spec.tags ?? []).map((t) => `@${t}`);
 			for (const t of spec.tests ?? []) {
 				seen.push({
 					title: ["", t.projectName, ...here, spec.title, ...tags].join(" "),

@@ -112,7 +112,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   things, breakpoints and `useMedia`/`isMobile` code, sticky or scrolling
   behaviour, touch targets, or anything in `e2e/mobile.spec.ts`'s ground.
   Otherwise set `CRB_NO_PHONE=1`, which drops the phone project from any
-  Playwright run (`verify:fast`, `test:e2e`, `flake-check` but its
+  Playwright run (`verify:fast`, `test:e2e`, `flake-check`, except
   `--changed`). When unsure,
   include the phone.
 - Test queue (for a machine shared by several agents): when
