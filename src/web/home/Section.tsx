@@ -3,11 +3,11 @@ import {
 	ArrowRightIcon,
 	ChevronRightIcon,
 	ClockIcon,
-	SyncIcon,
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { HomeRow, HomeSection, SectionId } from "../../shared/home";
 import { SkeletonBar } from "../overview/parts";
+import { SpinnerIcon } from "../Spinner";
 import { PrRow, Sign } from "./PrRow";
 import { RowActions } from "./RowActions";
 
@@ -146,11 +146,7 @@ export function Section(props: {
 					    two-digit count: one replacing the other moves nothing. */}
 					{loading ? (
 						<Sign label="Loading" className="min-w-4 self-center text-faint">
-							<SyncIcon
-								size={12}
-								aria-hidden
-								className="animate-spin motion-reduce:animate-none"
-							/>
+							<SpinnerIcon size={12} />
 						</Sign>
 					) : (
 						<span className="inline-block min-w-4 font-semibold tracking-normal text-faint tabular-nums">

@@ -29,7 +29,7 @@ uses is checked for WCAG AA in `src/web/theme.test.ts`; add new pairs there.
 | `cluster-seam` (utility) | where a cluster starts right under another of the same colour (same state, same row kind; e.g. two blocks of an added file, both unreviewed): a 1px hairline at the top of its first row, `canvas` at 45% over the row's own colour, so each cell reads a shade darker of itself. A background image: no height, under the text and the marks' washes, not on the rail. Never between clusters of different colours (their colours already part them), nor where a kind row, a thread, a cross-off note or a collapsed whitespace row sits between (owner, 2026-11-24) |
 | `line-picked` (utility) | lines picked by their numbers in Files changed: the numbers in `ink` on `accent` at 35%, the row under a 10% accent wash; Escape clears |
 | `shade`, `shadow-*` | the one shadow color and the shadows built from it |
-| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`brand-rule`, `cta`), never meaning |
+| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`BrushStroke`, `cta`), never meaning |
 
 ## Color semantics
 
@@ -849,3 +849,43 @@ earlier events" (the Load more button's style) sits above the rail.
   `canvas-tint-<tone>` (the tone at 10% over canvas, opaque) instead of
   `bg-<tone>/10`, and `ErrorMessage` takes `onCanvas` for it.
   `e2e/canvas.spec.ts` fails on visible text with no backing.
+- **Petal burst (CAR-404).** On the press that posts a reply, a new
+  comment, a verdict or a Retry of one (click, tap or Ctrl+Enter), 26
+  petals, dots and four-point stars in the five brand colours fly out of
+  the pressed control and fade (450 ms, `src/web/flair/`). On the press,
+  not on GitHub's answer; a write that then fails says so in its own
+  notice. None on load or a poll, none under reduced motion. A fixed
+  layer, `aria-hidden`, no pointer events.
+- **Papel picado meter** (CAR-402). The page's review meter on Files
+  changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
+  on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
+  flag is a slice of the bar: green reviewed, grey to do, violet hatch
+  crossed off; brand colours only on the string. Green rounds to nearest
+  (a half down), and a nonzero share is at least one flag; one flag stays
+  to do while anything is left. Flag count follows the width (flags narrow
+  in a cramped meter). The loading skeleton keeps the meter's 20px slot.
+  After the reviewer's own mark, newly filled flags fill left to right
+  (50 ms apart, all started within 600 ms, each dropping from the string
+  in 140 ms); never on load, a poll or others' marks, nor with reduced
+  motion; unmarking is instant. A file header's meter uses the same flags,
+  smaller (at most 8, a diamond cut, no holes); the tree's 40px meter
+  stays a plain bar.
+- **Spinner and skeletons (CAR-406).** Every spinner (`SpinnerIcon`,
+  `src/web/Spinner.tsx`) is the logo's magnifier: its gradient ring
+  (magenta, orange, yellow, violet) spins on a `pressed` track, with three
+  paint drops (teal, magenta, yellow) from 14px up, over the logo's still
+  handle. Skeleton bars
+  sweep a faint magenta, yellow, teal band over the overlay grey
+  (`.skeleton-sweep`, `index.css`). Both hold still under reduced motion.
+- **Marigold bloom** (`src/web/brand/Bloom.tsx`, CAR-401). The reviewer's
+  own mark finishing a file opens a small marigold on its header's status
+  icon (a since view's gone file, which has none: on its toggle; 450 ms;
+  several at once stagger 80 ms); the mark that brings the
+  review to 100% opens a big one at the meter's end, petals scattering over
+  the page (1 s). Never on load, reload, poll, another tab's marks or a
+  view switch (since view, Ignore whitespace); a
+  fixed overlay (no layout, no pointer, `aria-hidden`), under every bar
+  (the review's over its own progress bar only); none with reduced
+  motion. The move on to the next file it plays with scrolls there in a
+  short ease-out (`src/web/files/smoothScroll.ts`).
+- **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), a ~3px stroke in a 14px slot, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.

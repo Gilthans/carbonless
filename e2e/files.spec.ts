@@ -11,6 +11,7 @@ import {
 	fileProgress,
 	fileSection,
 	marksReady,
+	meterFlags,
 	openFiles,
 	pickInTree,
 	progress,
@@ -19,7 +20,13 @@ import {
 	treeNumbers,
 	withTree,
 } from "./files-ui";
-import { expect, type PrOptions, reviewPage, test } from "./fixtures";
+import {
+	expect,
+	installClock,
+	type PrOptions,
+	reviewPage,
+	test,
+} from "./fixtures";
 
 const core = Array.from({ length: 78 }, (_, i) => `core ${i + 1}`);
 const util = Array.from({ length: 10 }, (_, i) => `util ${i + 1}`);
@@ -121,6 +128,166 @@ test("checking a cluster updates file and overall progress", async ({
 	await expect(
 		page.getByRole("radio", { name: "Clusters", exact: true }),
 	).toBeChecked();
+});
+
+test("the page meter is a row of flags that follows the counts", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute("aria-valuenow", "0");
+	const meter = bar.locator('[data-part="picado"]');
+	await expect(meter).toHaveAttribute("aria-hidden", "true");
+	// Nothing reviewed: every flag to do.
+	await expect
+		.poll(async () => new Set(await meterFlags(page)))
+		.toEqual(new Set(["todo"]));
+	expect((await meterFlags(page)).length).toBeGreaterThanOrEqual(3);
+	// The flags fit the meter's box (no page overflow, even on a phone).
+	const box = await meter.boundingBox();
+	const last = await meter.locator("[data-flag]").last().boundingBox();
+	expect(box && last).toBeTruthy();
+	if (box && last) {
+		expect(last.x + last.width).toBeLessThanOrEqual(box.x + box.width + 1);
+	}
+
+	const section = await expand(page, "src/core.ts");
+	await section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	// A quarter, rounded to nearest (a half down), at least one green; the
+	// rest to do. The count follows the meter's width, so the expected row
+	// is worked out from each read.
+	await expect
+		.poll(async () => {
+			const f = await meterFlags(page);
+			const green = Math.max(1, Math.ceil(f.length / 4 - 0.5));
+			return (
+				f.length >= 3 &&
+				f.every((kind, i) => kind === (i < green ? "reviewed" : "todo"))
+			);
+		})
+		.toBe(true);
+
+	// Crossing off the rest of the file: its cluster is a hatched flag at the end.
+	await fileAction(section, "Cross off file");
+	await expect(bar).toContainText("1 / 3 clusters reviewed");
+	await expect
+		.poll(async () => {
+			const f = await meterFlags(page);
+			return [f[0], f.includes("todo"), f.at(-1)];
+		})
+		.toEqual(["reviewed", true, "crossed-off"]);
+});
+
+/**
+ * Records, from the page's first script on, every number of green flags the
+ * page meter draws (each change once): a stagger shows as the steps between.
+ */
+const recordGreen = (page: Page) =>
+	page.addInitScript(() => {
+		const seen: number[] = [];
+		(window as unknown as { __green: number[] }).__green = seen;
+		new MutationObserver(() => {
+			const meter = document.querySelector(
+				'[aria-label="Review progress"] [data-part="picado"]',
+			);
+			if (!meter) return;
+			const n = meter.querySelectorAll('[data-flag="reviewed"]').length;
+			if (seen.at(-1) !== n) seen.push(n);
+		}).observe(document, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ["data-flag"],
+		});
+	});
+const greenSeen = (page: Page) =>
+	page.evaluate(() => (window as unknown as { __green: number[] }).__green);
+const greenNow = async (page: Page) =>
+	(await meterFlags(page)).filter((f) => f === "reviewed").length;
+
+test("the page meter fills flag by flag after a mark, the value at once", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute("aria-valuenow", "0");
+	const section = await expand(page, "src/core.ts");
+	const box = section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	await expect(box).toBeVisible();
+	const n = (await meterFlags(page)).length;
+	const green = Math.max(1, Math.ceil(n / 4 - 0.5));
+	// Only the test moves the page's clock from here.
+	await page.clock.pauseAt(Date.now() + 1_000);
+	await box.click();
+	// The value is there at once; the flags have only begun.
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	expect(await greenNow(page)).toBe(1);
+	// Midway (two steps): some filled, not all.
+	await page.clock.runFor(100);
+	await expect.poll(() => greenNow(page)).toBeGreaterThan(1);
+	if (green > 3) expect(await greenNow(page)).toBeLessThan(green);
+	// Within the cap: every one.
+	await page.clock.runFor(1_000);
+	await expect.poll(() => greenNow(page)).toBe(green);
+	await page.clock.resume();
+});
+
+test("the page meter shows its state at once on load and with reduced motion", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await recordGreen(page);
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	const section = await expand(page, "src/core.ts");
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	await boxes.first().click();
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const quarter = Math.max(
+		1,
+		Math.ceil((await meterFlags(page)).length / 4 - 0.5),
+	);
+	await expect.poll(() => greenNow(page)).toBe(quarter);
+
+	// Load: straight to the stored state, no steps on the way.
+	await page.reload();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "25");
+	await expect.poll(() => greenNow(page)).toBe(quarter);
+	expect(await greenSeen(page)).toEqual([quarter]);
+
+	// Reduced motion: the reviewer's own mark, still no steps.
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const expandAgain = section.getByRole("button", { name: "Expand file" });
+	if (await expandAgain.isVisible()) await expandAgain.click();
+	await boxes.last().click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "50");
+	const half = Math.max(
+		1,
+		Math.ceil((await meterFlags(page)).length / 2 - 0.5),
+	);
+	await expect.poll(() => greenNow(page)).toBe(half);
+	expect(await greenSeen(page)).toEqual([quarter, half]);
 });
 
 test("cross off a file without a reason", async ({ page, pr, startCrb }) => {

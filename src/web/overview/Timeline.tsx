@@ -157,7 +157,7 @@ function TimelineSkeleton() {
 			<li className="sr-only">Loading…</li>
 			{["w-1/2", "w-2/3", "w-2/5"].map((w) => (
 				<li key={w} aria-hidden className="flex items-center gap-3">
-					<div className="h-10 w-10 shrink-0 animate-pulse rounded-full bg-overlay motion-reduce:animate-none" />
+					<div className="skeleton-sweep h-10 w-10 shrink-0 rounded-full bg-overlay" />
 					<SkeletonBar className={w} />
 				</li>
 			))}

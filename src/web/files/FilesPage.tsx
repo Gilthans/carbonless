@@ -118,6 +118,7 @@ import {
 	unitsFinish,
 	unitsOf,
 } from "./since";
+import { scrollPageTo } from "./smoothScroll";
 import {
 	type PlacementInfo,
 	PlacementProvider,
@@ -924,11 +925,16 @@ export function FilesPage() {
 	 * Puts the file's header right below the app header and the sticky bar
 	 * (its border under the bar's).
 	 */
-	const scrollTo = (index: number) => {
+	/** Where the page scrolls to bring the file's header to the top. */
+	const topOf = (index: number): number | undefined => {
 		const section = document.getElementById(`file-${index}`);
-		if (!section) return;
+		if (!section) return undefined;
 		const top = section.getBoundingClientRect().top + window.scrollY;
-		window.scrollTo({ top: top - appHeader - barHeight + 1 });
+		return top - appHeader - barHeight + 1;
+	};
+	const scrollTo = (index: number) => {
+		const top = topOf(index);
+		if (top !== undefined) window.scrollTo({ top });
 	};
 	/**
 	 * Opens the file alone, as a pick does, without scrolling: the tree marks
@@ -944,15 +950,25 @@ export function FilesPage() {
 	 * Opens the file alone and brings its header to the top, once the other
 	 * files have closed; `focus`: its toggle takes the focus.
 	 */
-	const openAlone = (index: number, focus: boolean, shown?: () => void) => {
+	const openAlone = (
+		index: number,
+		focus: boolean,
+		shown?: () => unknown,
+		/** Scroll there smoothly (a move on), not at once (smoothScroll.ts). */
+		smooth = false,
+	) => {
 		openOnly(index);
-		requestAnimationFrame(() => {
+		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(index)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
-			scrollTo(index);
+			if (smooth) {
+				// The scroll and what follows (its rise) at once: one motion.
+				const at = window.scrollY;
+				void scrollPageTo(() => topOf(index) ?? at);
+			} else scrollTo(index);
 			shown?.();
 		});
 	};
@@ -980,7 +996,8 @@ export function FilesPage() {
 	/**
 	 * The reviewer's mark finished the open file: it closes and the next file
 	 * with something unreviewed (in the page's order, wrapping) opens at the
-	 * top, with the focus (the control used is gone), rising into place.
+	 * top, with the focus (the control used is gone), rising into place as
+	 * the page scrolls there smoothly (smoothScroll.ts).
 	 * With none left it closes and the verdict at the end rises into view.
 	 */
 	const finished = (index: number) => {
@@ -1049,12 +1066,18 @@ export function FilesPage() {
 		// place, risen (a long file can take a while to close).
 		const key = keyOf(next.index);
 		setMovedOn({ key, until: performance.now() + MOVE_ON_MAX_MS });
-		openAlone(next.index, true, async () => {
-			const section = sectionOf(next.index);
-			if (section) await arrive(section);
-			const until = performance.now() + UNDO_ARM_MS;
-			setMovedOn((m) => (m?.key === key ? { key, until } : m));
-		});
+		// The page scrolls there smoothly (smoothScroll.ts) as it rises.
+		openAlone(
+			next.index,
+			true,
+			async () => {
+				const section = sectionOf(next.index);
+				if (section) await arrive(section);
+				const until = performance.now() + UNDO_ARM_MS;
+				setMovedOn((m) => (m?.key === key ? { key, until } : m));
+			},
+			true,
+		);
 	};
 
 	// A thread's file:line link (landing.ts): open that file alone; its diff
@@ -1853,6 +1876,7 @@ export function FilesPage() {
 												whitespaceLeftOut={whitespaceLeftOut}
 												pending={progressPending}
 												instead={progressInstead}
+												view={`${since ?? "full"}|${readOnlyOf ?? "latest"}|${ignoreWs}`}
 												unit={unit}
 												onUnitChange={setUnit}
 												toRead={toRead}
@@ -2068,6 +2092,7 @@ export function FilesPage() {
 																sinceMarks={data.sinceMarks}
 																pieces={file.pieces}
 																readOnly={readOnly}
+																files={data.files}
 																expanded={open === keyOf(file.index)}
 																onExpandedChange={(expanded) =>
 																	toggleFile(file.index, expanded)

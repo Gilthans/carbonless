@@ -43,7 +43,13 @@ describe("viewOptions", () => {
 			false,
 			["markdown", "text"],
 		],
-		["a Markdown file over the cap", file("README.md"), true, []],
+		["a Markdown file with no reason", file("README.md"), true, []],
+		[
+			"a Markdown file over the size cap: Rendered (disabled), then Text",
+			file("README.md", { markdownSkipped: "size" }),
+			true,
+			["markdown", "text"],
+		],
 		["a .ts file", file("a.ts"), true, []],
 		["an unknown text file", file("notes.txt"), true, []],
 		["an LFS pointer", file("a.png", { lfs: true }), true, []],
@@ -89,6 +95,29 @@ describe("ViewSwitch", () => {
 		expect(onPick).toHaveBeenCalledWith(
 			expect.objectContaining({ renderer: "image", mode: "fade" }),
 		);
+	});
+
+	it("a disabled Rendered says why, stays focusable and picks nothing", async () => {
+		const onPick = vi.fn();
+		const options = viewOptions(
+			file("a.md", { markdownSkipped: "size" }),
+			false,
+		);
+		expect(options[0]?.disabled).toBe("Too large to render");
+		render(<ViewSwitch options={options} pressed="text" onPick={onPick} />);
+		const rendered = screen.getByRole("button", {
+			name: "Rendered: Too large to render",
+		});
+		expect(rendered).toHaveAttribute("aria-disabled", "true");
+		await userEvent.tab();
+		expect(rendered).toHaveFocus();
+		expect(
+			await screen.findByText("Rendered: Too large to render", {
+				selector: "[role=tooltip]",
+			}),
+		).toBeVisible();
+		await userEvent.click(rendered);
+		expect(onPick).not.toHaveBeenCalled();
 	});
 
 	it("renders nothing with no options", () => {
