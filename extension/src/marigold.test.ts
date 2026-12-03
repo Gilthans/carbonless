@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { BLOOM_MS, BLOOM_SWAP_AT, bloomFrame, MARIGOLD_HEX } from "./marigold";
+import {
+	BLOOM_CENTER,
+	BLOOM_MS,
+	BLOOM_SWAP_AT,
+	bloomFrame,
+	FLY,
+	MARIGOLD_HEX,
+} from "./marigold";
 
 describe("bloomFrame", () => {
 	it("runs 650 ms and swaps the number at 35%", () => {
@@ -33,13 +40,29 @@ describe("bloomFrame", () => {
 		expect(f.heart.fill).toBe(MARIGOLD_HEX["var(--bloom-heart)"]);
 	});
 
-	it("flies five loose petals out from the center, fading in and out", () => {
+	it("is centred at (20, 24), the mockup's spot by the badge", () => {
+		expect(BLOOM_CENTER).toEqual({ x: 20, y: 24 });
+	});
+
+	it("flies five loose petals in the mockup's fan, size and reach", () => {
 		expect(bloomFrame(0).flying.map((p) => [p.dx + 0, p.dy + 0])).toEqual(
 			Array(5).fill([0, 0]),
 		);
-		const mid = bloomFrame(0.5).flying;
-		expect(mid).toHaveLength(5);
-		expect(mid.every((p) => p.dy < 0)).toBe(true);
+		const end = bloomFrame(0.7).flying;
+		expect(end).toHaveLength(5);
+		expect(end[2]?.dx).toBeCloseTo(0);
+		expect(end[2]?.dy).toBeCloseTo(-FLY.reach * 0.7);
+		expect(end[4]?.dx).toBeCloseTo(
+			Math.cos(-Math.PI / 2 + 1.1) * FLY.reach * 0.7 * 1.3,
+		);
+		expect(end.every((p) => p.rx === 3.2 && p.ry === 1.6)).toBe(true);
+		expect(end.map((p) => p.fill)).toEqual([
+			"#f17d25",
+			"#f5b625",
+			"#ee1f91",
+			"#f49a25",
+			"#06c5c0",
+		]);
 		expect(bloomFrame(1).flying.every((p) => p.opacity === 0)).toBe(true);
 	});
 

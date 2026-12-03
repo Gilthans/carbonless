@@ -26,14 +26,10 @@ export type Ctx2D = Pick<
 	| "lineTo"
 	| "drawImage"
 	| "clearRect"
-	| "fillText"
 	| "fillStyle"
 	| "strokeStyle"
 	| "lineWidth"
 	| "globalAlpha"
-	| "font"
-	| "textAlign"
-	| "textBaseline"
 	| "imageSmoothingQuality"
 >;
 
@@ -59,22 +55,32 @@ function drawDot(ctx: Ctx2D, dot: NonNullable<Dot>): void {
 	ctx.arc(x, y, inner, 0, Math.PI * 2);
 	ctx.fill();
 	ctx.strokeStyle = BADGE_TEXT_COLOR;
-	if (dot.glyph === "↑") {
-		ctx.lineWidth = 1.8;
-		ctx.beginPath();
-		ctx.moveTo(x, y + 2.8);
-		ctx.lineTo(x, y - 2.6);
-		ctx.moveTo(x - 2.2, y - 0.4);
-		ctx.lineTo(x, y - 2.6);
-		ctx.lineTo(x + 2.2, y - 0.4);
-		ctx.stroke();
-		return;
-	}
 	ctx.fillStyle = BADGE_TEXT_COLOR;
-	ctx.font = "bold 9px sans-serif";
-	ctx.textAlign = "center";
-	ctx.textBaseline = "middle";
-	ctx.fillText(dot.glyph, x, y + 0.5);
+	ctx.lineWidth = 1.8;
+	const path = (...pts: [number, number][]) => {
+		ctx.beginPath();
+		pts.forEach(([px, py], i) => {
+			if (i) ctx.lineTo(x + px, y + py);
+			else ctx.moveTo(x + px, y + py);
+		});
+		ctx.stroke();
+	};
+	const dotAt = (px: number, py: number) => {
+		ctx.beginPath();
+		ctx.arc(x + px, y + py, 0.9, 0, Math.PI * 2);
+		ctx.fill();
+	};
+	if (dot.glyph === "↑") {
+		path([0, 2.8], [0, -2.6]);
+		path([-2.2, -0.4], [0, -2.6], [2.2, -0.4]);
+	} else if (dot.glyph === "✓") {
+		path([-2.4, 0.2], [-0.8, 1.9], [2.5, -1.9]);
+	} else if (dot.glyph === "!") {
+		path([0, -2.8], [0, 0.6]);
+		dotAt(0, 2.6);
+	} else {
+		for (const px of [-2.8, 0, 2.8]) dotAt(px, 0.8);
+	}
 }
 
 function drawBloom(ctx: Ctx2D, b: BloomFrame): void {
@@ -116,7 +122,7 @@ function drawBloom(ctx: Ctx2D, b: BloomFrame): void {
 	ctx.restore();
 }
 
-/** The icon on a 32×32 context: base, then the dot, then the bloom. */
+/** The icon on a 32×32 context: base, the bloom, then the dot on top. */
 export function drawIcon(
 	ctx: Ctx2D,
 	base: CanvasImageSource,
@@ -125,8 +131,8 @@ export function drawIcon(
 ): void {
 	ctx.clearRect(0, 0, S, S);
 	ctx.drawImage(base, 0, 0, S, S);
-	if (dot) drawDot(ctx, dot);
 	if (bloom) drawBloom(ctx, bloom);
+	if (dot) drawDot(ctx, dot);
 }
 
 function context(size: number): {

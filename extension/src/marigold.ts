@@ -4,11 +4,7 @@
  * resolved to hex since a canvas can't read them, as frames on the icon's
  * 32 px grid. Pure: iconDraw.ts paints a frame.
  */
-import {
-	type Flying,
-	marigoldPetals,
-	miniPetals,
-} from "../../src/web/brand/bloomRules";
+import { marigoldPetals } from "../../src/web/brand/bloomRules";
 
 /** The pop's length (ms). */
 export const BLOOM_MS = 650;
@@ -34,12 +30,19 @@ export const MARIGOLD_HEX: Record<string, string> = {
 const hexOf = (fill: string): string => MARIGOLD_HEX[fill] ?? "#f17d25";
 
 /** Where the bloom sits on the 32 grid: round where Chrome's badge is. */
-export const BLOOM_CENTER = { x: 24, y: 24 } as const;
+export const BLOOM_CENTER = { x: 20, y: 24 } as const;
 /** The full bloom's radius on the 32 grid. */
 const FULL_RADIUS = 18;
-/** The loose petals fly this fraction of crb's distance, at this fraction of its size. */
-const FLY_DISTANCE = 0.4;
-const FLY_SIZE = 0.45;
+/** The five loose petals' fills (the mockup's), fanned upward from the center. */
+const FLY_FILLS = [
+	"var(--color-orange)",
+	"var(--color-yellow)",
+	"var(--color-magenta)",
+	"var(--bloom-middle)",
+	"var(--color-teal)",
+];
+/** Their reach at the end (32 grid px), sideways stretch, and ellipse radii. */
+export const FLY = { reach: 22, stretch: 1.3, rx: 3.2, ry: 1.6 } as const;
 
 interface BloomPetal {
 	cx: number;
@@ -65,7 +68,6 @@ export interface BloomFrame {
 }
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
-const FLYING = miniPetals(1);
 
 /** The bloom `t` (0..1) into its run. */
 export function bloomFrame(t: number): BloomFrame {
@@ -81,16 +83,20 @@ export function bloomFrame(t: number): BloomFrame {
 		opacity: Math.max(0, Math.min(1, open * 1.4) * fade),
 		petals: marigoldPetals(r).map((p) => ({ ...p, fill: hexOf(p.fill) })),
 		heart: { r: r * 0.2, fill: hexOf("var(--bloom-heart)") },
-		flying: FLYING.map((f: Flying) => ({
-			cx: 0,
-			cy: 0,
-			dx: f.dx * FLY_DISTANCE * k,
-			dy: f.dy * FLY_DISTANCE * k,
-			rx: f.rx * FLY_SIZE,
-			ry: f.ry * FLY_SIZE,
-			rotate: f.rotate,
-			fill: hexOf(f.fill),
-			opacity: Math.max(0, flyOpacity),
-		})),
+		flying: FLY_FILLS.map((fill, i) => {
+			const a = -Math.PI / 2 + (i - 2) * 0.55;
+			const d = FLY.reach * k;
+			return {
+				cx: 0,
+				cy: 0,
+				dx: Math.cos(a) * d * FLY.stretch,
+				dy: Math.sin(a) * d,
+				rx: FLY.rx,
+				ry: FLY.ry,
+				rotate: (a * 180) / Math.PI,
+				fill: hexOf(fill),
+				opacity: Math.max(0, flyOpacity),
+			};
+		}),
 	};
 }

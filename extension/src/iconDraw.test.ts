@@ -55,13 +55,20 @@ describe("drawIcon", () => {
 		expect(names(log)).toContain("stroke");
 	});
 
-	it("writes a note's glyph as text in the dot", () => {
-		const { ctx, log } = fake();
-		drawIcon(ctx, "base" as never, { color: "#4ad894", glyph: "✓" }, null);
-		expect(log.find((c) => c[0] === "fillText")?.[1]).toBe("✓");
-	});
+	it.each(["↑", "…", "✓", "!"] as const)(
+		"draws the %s glyph with strokes or arcs, never text",
+		(glyph) => {
+			const { ctx, log } = fake();
+			drawIcon(ctx, "base" as never, { color: "#4ad894", glyph }, null);
+			const n = names(log);
+			expect(n).not.toContain("fillText");
+			expect(
+				n.includes("stroke") || n.filter((x) => x === "arc").length > 2,
+			).toBe(true);
+		},
+	);
 
-	it("draws the bloom last, at the bottom right", () => {
+	it("draws the dot last, over the bloom at the bottom right", () => {
 		const { ctx, log } = fake();
 		drawIcon(
 			ctx,
@@ -70,8 +77,8 @@ describe("drawIcon", () => {
 			bloomFrame(0.5),
 		);
 		const n = names(log);
-		expect(n.lastIndexOf("stroke")).toBeLessThan(n.indexOf("ellipse"));
-		expect(log).toContainEqual(["translate", 24, 24]);
+		expect(n.lastIndexOf("ellipse")).toBeLessThan(n.indexOf("stroke"));
+		expect(log).toContainEqual(["translate", 20, 24]);
 		expect(n.filter((x) => x === "ellipse")).toHaveLength(36 + 5);
 	});
 });
