@@ -26,6 +26,7 @@ import {
 } from "../../shared/whatsNew";
 import { fetchJson } from "../api";
 import { Logo } from "../brand/Brand";
+import { checkingTrigger, useOfferCheck } from "../offerCheck";
 import { RelativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -138,6 +139,8 @@ function CheckResult(props: {
 }) {
 	const { info, updating } = props;
 	const flow = useUpdateFlow();
+	// Pointing at the offer's buttons checks once more (CAR-422).
+	const offer = useOfferCheck();
 	if (props.checking) {
 		return (
 			<Row icon={<SpinnerIcon />} label="Checking" testId="update-result">
@@ -152,10 +155,18 @@ function CheckResult(props: {
 		<div
 			data-testid="update-result"
 			data-state={version ? "available" : failure ? "failed" : "current"}
+			aria-busy={(version && offer.checking) || undefined}
 		>
 			{version && (
 				<Row
-					icon={<DownloadIcon className="text-accent" />}
+					icon={
+						// Checking for a newer one: the spinner in the icon's place.
+						offer.checking ? (
+							<SpinnerIcon className="text-accent" />
+						) : (
+							<DownloadIcon className="text-accent" />
+						)
+					}
 					label="Update available"
 				>
 					<span className="font-mono font-semibold">v{version}</span>
@@ -165,7 +176,7 @@ function CheckResult(props: {
 							{(trigger) => (
 								<button
 									type="button"
-									{...trigger}
+									{...checkingTrigger(trigger, offer.check)}
 									onClick={flow.whatsNew}
 									className={`${BUTTON} ml-auto`}
 								>
@@ -186,7 +197,7 @@ function CheckResult(props: {
 								{(trigger) => (
 									<button
 										type="button"
-										{...trigger}
+										{...checkingTrigger(trigger, offer.check)}
 										onClick={() => void flow.update(version)}
 										className={BUTTON}
 									>

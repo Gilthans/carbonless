@@ -18,13 +18,21 @@ import {
 import type { UpdateInfo } from "../shared/update";
 import { ApiError, fetchJson } from "./api";
 import { useUnsaved } from "./files/useSetStates";
+import {
+	checkingTrigger,
+	checkOffer,
+	fetchUpdate,
+	OFFER_CHECK_KEY,
+	UPDATE_KEY,
+	useOfferCheck,
+} from "./offerCheck";
 import { SpinnerIcon } from "./Spinner";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
 import { Command, IconButton } from "./UpdateCommand";
 import { WhatsNewModal } from "./WhatsNew";
 
-export { Command };
+export { Command, fetchUpdate, UPDATE_KEY };
 
 /** How often the page asks whether an update is on offer, when none is. */
 const UPDATE_POLL_MS = 10 * 60_000;
@@ -42,11 +50,6 @@ export const BACK_POLL_MS = 1_000;
 export const BACK_LIMIT_MS = 5 * 60_000;
 
 const DISMISSED = "crb:update-dismissed";
-
-export const UPDATE_KEY = ["update"] as const;
-
-export const fetchUpdate = () =>
-	fetchJson<UpdateInfo>("/api/update", { cache: "no-store" });
 
 function readDismissed(): string | null {
 	try {
@@ -105,7 +108,13 @@ export function UpdateToast(props: { children?: ReactNode }) {
 	const [flowUpdate] = useState(
 		() => (version: string) => update.current(version),
 	);
-	const [whatsNew] = useState(() => () => setWhatsNewOpen(true));
+	const client = useQueryClient();
+	// Opening it checks once more (CAR-422): a tap (no hover) or a quick
+	// click still gets the newest version, replacing the shown one in place.
+	const [whatsNew] = useState(() => () => {
+		checkOffer(client);
+		setWhatsNewOpen(true);
+	});
 	// Updating (or back, waiting for a reload): no notes to read, and an
 	// ask made then never opens later by itself.
 	const busy = phase.kind === "updating" || phase.kind === "back";
@@ -147,6 +156,8 @@ function Toast(props: {
 	const [dismissed, setDismissed] = useState<string | null>(readDismissed);
 	const [failureDismissed, setFailureDismissed] = useState<string | null>(null);
 	const unsaved = useUnsaved();
+	// Pointing at the offer checks once more (CAR-422).
+	const offer = useOfferCheck();
 	const unsavedNow = useRef(unsaved);
 	unsavedNow.current = unsaved;
 	// crb runs `version` now: this page's code is the old one. Reloads at
@@ -292,8 +303,10 @@ function Toast(props: {
 			return;
 		}
 		setPhase({ kind: "updating", version, since: Date.now() });
-		// A poll still out must not land after the POST's answer, over it.
+		// A poll (or a soft check) still out must not land after the
+		// POST's answer, over it.
 		await client.cancelQueries({ queryKey: UPDATE_KEY });
+		await client.cancelQueries({ queryKey: OFFER_CHECK_KEY });
 		try {
 			const answer = await fetchJson<UpdateInfo>("/api/update", {
 				method: "POST",
@@ -302,6 +315,22 @@ function Toast(props: {
 			});
 			client.setQueryData(UPDATE_KEY, answer);
 		} catch (error) {
+			// Refused because the offer moved on since it was shown (a newer
+			// one found meanwhile, CAR-422): never that one silently; What's
+			// new shows it, for the reviewer to confirm.
+			if (error instanceof ApiError && error.status === 409) {
+				const now = await fetchUpdate().catch(() => null);
+				if (
+					now?.state === "idle" &&
+					now.available !== null &&
+					now.available !== version
+				) {
+					client.setQueryData(UPDATE_KEY, now);
+					setPhase({ kind: "idle" });
+					props.whatsNew();
+					return;
+				}
+			}
 			// Unreachable: it may be stopping already; the wait tells.
 			if (error instanceof ApiError && error.status !== 0) {
 				setPhase({
@@ -443,16 +472,22 @@ function Toast(props: {
 						{(trigger) => (
 							<button
 								type="button"
-								{...trigger}
+								{...checkingTrigger(trigger, offer.check)}
 								data-testid="update-open"
+								aria-busy={offer.checking || undefined}
 								onClick={props.whatsNew}
 								className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-line-strong bg-pressed px-3 text-left hover:border-accent hover:brightness-125 focus-visible:outline-2 focus-visible:outline-accent active:translate-y-px active:brightness-100 motion-reduce:active:translate-y-0"
 							>
-								<DownloadIcon
-									size={16}
-									aria-hidden
-									className="shrink-0 text-accent"
-								/>
+								{/* Checking for a newer one: the spinner in the icon's place. */}
+								{offer.checking ? (
+									<SpinnerIcon className="shrink-0 text-accent" />
+								) : (
+									<DownloadIcon
+										size={16}
+										aria-hidden
+										className="shrink-0 text-accent"
+									/>
+								)}
 								<span className="min-w-0 truncate">
 									<b className="font-semibold">Update available</b>{" "}
 									<span className="font-mono text-ink-soft">v{version}</span>
