@@ -124,6 +124,12 @@ const E2E_MAP = [
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
 	],
+	// The petal burst (CAR-404): its shapes and layer; where writes fire it
+	// (threadWrites, the send buttons) stay unmapped: every page.
+	[
+		/^src\/web\/flair\/petalBurst|^src\/web\/flair\/PetalBursts|^e2e\/petal-burst\.spec\.ts$/,
+		["petal-burst"],
+	],
 	// The glossary (CAR-335): its model and matcher, its store and its
 	// routes; the underlines, card and panel are its own spec's.
 	[

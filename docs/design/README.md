@@ -835,6 +835,13 @@ earlier events" (the Load more button's style) sits above the rail.
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
   the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
   is shared for other flair; it is always `aria-hidden`.
+- **Petal burst (CAR-404).** On the press that posts a reply, a new
+  comment, a verdict or a Retry of one (click, tap or Ctrl+Enter), 26
+  petals, dots and four-point stars in the five brand colours fly out of
+  the pressed control and fade (450 ms, `src/web/flair/`). On the press,
+  not on GitHub's answer; a write that then fails says so in its own
+  notice. None on load or a poll, none under reduced motion. A fixed
+  layer, `aria-hidden`, no pointer events.
 - **Papel picado meter** (CAR-402). The page's review meter on Files
   changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
   on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
