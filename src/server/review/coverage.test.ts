@@ -1,6 +1,9 @@
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { LayoutCut, LayoutJoin, LayoutRow } from "../../shared/layout.js";
+import { layoutViews, unitClusters } from "../../shared/layoutMarks.js";
+import { contains, type LineRanges, union } from "../../shared/lineRanges.js";
+import { marksOf } from "../../shared/pieces.js";
 import type {
 	Cluster,
 	ClusterState,
@@ -8,7 +11,7 @@ import type {
 	Snapshot,
 } from "../../shared/types.js";
 import { humanMarksOf, buildReviewView as realBuild } from "./coverage.js";
-import { type CrbEvent, newEvent } from "./events.js";
+import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
 import {
 	foldProgress,
 	marksFromStates,
@@ -814,5 +817,199 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 			),
 			{ numRuns: 50 },
 		);
+	});
+
+	it("with human marks, a forged or carried layout changes no line count and reads a unit reviewed only when all its lines are", () => {
+		// PS1 an earlier snapshot, PS2 the viewed one: a carry 1 → 2 lands on it.
+		const OLD_REV = "c".repeat(64);
+		const snap = snapOf(REV);
+		const row = fc.tuple(
+			fc.constantFrom("o" as const, "n" as const),
+			fc.oneof(
+				fc.integer({ min: 1, max: 60 }),
+				fc.integer({ min: -3, max: 1e9 }),
+			),
+		) as fc.Arbitrary<LayoutRow>;
+		const by = fc.constantFrom("h", "claude", "", "auto");
+		const cuts = fc.array(fc.record({ before: row, by }), { maxLength: 10 });
+		const joins = fc.array(fc.record({ after: row, before: row, by }), {
+			maxLength: 10,
+		});
+		const path = fc.constantFrom("a.ts", "b.ts", "c.ts", "");
+		const range = fc
+			.tuple(fc.integer({ min: 0, max: 55 }), fc.integer({ min: 1, max: 8 }))
+			.map(([s, n]): LineRanges => [[s, s + n]]);
+		const markEntry = fc.record(
+			{
+				state: fc.constantFrom(
+					"reviewed" as const,
+					"crossed-off" as const,
+					"unreviewed" as const,
+				),
+				old: range,
+				new: range,
+			},
+			{ requiredKeys: ["state"] },
+		);
+		const lineMarks = fc
+			.array(
+				fc.record({
+					path: fc.constantFrom("a.ts", "b.ts"),
+					marks: fc.array(markEntry, { minLength: 1, maxLength: 4 }),
+				}),
+				{ minLength: 1, maxLength: 3 },
+			)
+			.map((files) =>
+				newEvent("line-marks", "dan", {
+					patchset: REV,
+					files: files.map((f) => ({
+						path: f.path,
+						marks: f.marks.map((m) =>
+							m.state === "crossed-off" ? { ...m, reason: "r" } : m,
+						),
+					})),
+				}),
+			);
+		// Typed but hostile: any writer, any patch sets, rows no line is.
+		const carried = fc
+			.record({
+				// Mostly the engine's 1 → 2, so carries land; the rest hostile.
+				by: fc.oneof(
+					{ weight: 4, arbitrary: fc.constant("auto" as const) },
+					fc.constantFrom("human" as const, "ai" as const),
+				),
+				from: fc.oneof(
+					{ weight: 4, arbitrary: fc.constant(1) },
+					fc.constantFrom(2, 3, 0),
+				),
+				to: fc.oneof(
+					{ weight: 4, arbitrary: fc.constant(2) },
+					fc.constantFrom(1, 5),
+				),
+				files: fc.array(fc.record({ path, cuts, joins }), { maxLength: 4 }),
+			})
+			.map((c) =>
+				newEvent(
+					"layout-carried",
+					"crb",
+					{ from: c.from, to: c.to, files: c.files },
+					c.by,
+				),
+			);
+		// Untyped: what a forger could put in a commit, read as the store reads it.
+		const junk = fc.oneof(
+			fc.constant(null),
+			fc.integer(),
+			fc.string(),
+			fc.array(fc.anything(), { maxLength: 3 }),
+			fc.dictionary(fc.string(), fc.anything(), { maxKeys: 3 }),
+		);
+		const raw = fc
+			.record({
+				from: fc.oneof(fc.constantFrom(1, 2), junk),
+				to: fc.oneof(fc.constant(2), junk),
+				files: fc.oneof(
+					fc.array(
+						fc.record({
+							path: fc.oneof(path, junk),
+							cuts: fc.oneof(cuts, junk),
+							joins: fc.oneof(joins, junk),
+							state: fc.constantFrom(undefined, "reviewed"),
+							lines: fc.constantFrom(undefined, [[0, 9]]),
+						}),
+						{ maxLength: 3 },
+					),
+					junk,
+				),
+				reviewed: fc.constantFrom(undefined, true),
+			})
+			.map((r) =>
+				parseEventLines(
+					`crb\n${JSON.stringify({
+						...newEvent(
+							"layout-carried",
+							"crb",
+							{ from: 1, to: 2, files: [] },
+							"auto",
+						),
+						...r,
+					})}`,
+				),
+			);
+		const forged = fc.oneof(
+			carried.map((e) => [e as CrbEvent]),
+			raw,
+			fc
+				.record({ path, cuts, joins })
+				.map((f) => [layout(REV, f.path, f.cuts, f.joins) as CrbEvent]),
+		);
+		const isLayout = (e: CrbEvent) =>
+			e.type === "cluster-layout" || e.type === "layout-carried";
+		let custom = 0;
+		let carriedOnly = 0;
+		fc.assert(
+			fc.property(
+				fc.array(
+					fc.oneof(
+						lineMarks.map((e) => [e as CrbEvent]),
+						forged,
+					),
+					{ minLength: 1, maxLength: 8 },
+				),
+				(chunks) => {
+					const events: CrbEvent[] = [
+						started(1, OLD_REV),
+						started(2, REV),
+						...chunks.flat().map((e) => at(e)),
+					];
+					const view = realBuild(snap, foldProgress(events));
+					const plain = realBuild(
+						snap,
+						foldProgress(events.filter((e) => !isLayout(e))),
+					);
+					expect(view.progress.lines).toEqual(plain.progress.lines);
+					// A unit's lines: its layout parts, or its own lines.
+					let done = 0;
+					for (const f of view.files) {
+						const lvs = layoutViews(f);
+						if (lvs) custom++;
+						if (
+							lvs &&
+							!events.some(
+								(e) => e.type === "cluster-layout" && e.path === f.path,
+							)
+						)
+							carriedOnly++;
+						for (const u of unitClusters(f)) {
+							const parts = lvs?.find((lv) => lv.view.key === u.key)?.parts ?? [
+								{ whole: u, lines: [[0, u.lines]] as LineRanges },
+							];
+							const every = (pick: "reviewed" | "crossed" | "both") =>
+								parts.every((p) => {
+									const m = marksOf(p.whole);
+									const r =
+										pick === "both" ? union(m.reviewed, m.crossed) : m[pick];
+									return contains(r, p.lines);
+								});
+							const all = every("both");
+							// Reviewed or crossed off only when every line is marked;
+							// crossed off only when every line is crossed off.
+							if (u.state !== "unreviewed") expect(all).toBe(true);
+							if (u.state === "crossed-off")
+								expect(every("crossed")).toBe(true);
+							if (all) done++;
+						}
+					}
+					const { clusters } = view.progress;
+					expect(clusters.reviewed + clusters.crossedOff).toBeLessThanOrEqual(
+						done,
+					);
+				},
+			),
+			{ numRuns: 150 },
+		);
+		// Not vacuous: some runs lay a file out, some by a carry alone.
+		expect(custom).toBeGreaterThan(0);
+		expect(carriedOnly).toBeGreaterThan(0);
 	});
 });
