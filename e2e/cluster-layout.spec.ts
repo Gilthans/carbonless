@@ -125,10 +125,18 @@ const boxRows = (section: Locator) =>
 		return groups;
 	});
 
-/** Every changed row the section shows (unified or side by side), sorted. */
+/**
+ * Every changed row the section shows (unified or side by side), sorted:
+ * only rows a reviewer can see (rendered, not `display: none`, `hidden`,
+ * `visibility: hidden` or fully transparent, nor inside a collapsed box),
+ * so a row that is in the page but hidden counts as missing.
+ */
 const shownChanged = (section: Locator) =>
 	section.evaluate((el) =>
 		[...el.querySelectorAll('tr[data-testid="diff-line"]')]
+			.filter((tr) =>
+				tr.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+			)
 			.flatMap((tr) => {
 				const kind = tr.getAttribute("data-kind");
 				if (kind === "add") return [`n${tr.getAttribute("data-new-no")}`];
