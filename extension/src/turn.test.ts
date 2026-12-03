@@ -39,16 +39,16 @@ describe("fetchTurn", () => {
 	it("asks ?key= (encoded), with credentials omitted", async () => {
 		const s = stub(200);
 		await fetchTurn(crb, s.fn);
-		expect(s.calls[0].url).toBe(
+		expect(s.calls[0]?.url).toBe(
 			`http://crb.test:4747${TURN_PATH}?key=k%26y%3D1`,
 		);
-		expect(s.calls[0].init.credentials).toBe("omit");
+		expect(s.calls[0]?.init.credentials).toBe("omit");
 	});
 
 	it("leaves ?key out when there is no key", async () => {
 		const s = stub(200);
 		await fetchTurn({ ...crb, key: null }, s.fn);
-		expect(s.calls[0].url).toBe(`http://crb.test:4747${TURN_PATH}`);
+		expect(s.calls[0]?.url).toBe(`http://crb.test:4747${TURN_PATH}`);
 	});
 
 	it.each<[string, number, unknown, Fetched["kind"]]>([
