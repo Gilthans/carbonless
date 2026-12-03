@@ -26,7 +26,13 @@ import { SpinnerIcon } from "../Spinner";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
-import { homeQuery, incomplete, refetchRepo, repoQuery } from "./homeApi";
+import {
+	homeQuery,
+	incomplete,
+	refetchRepo,
+	refreshing,
+	repoQuery,
+} from "./homeApi";
 import { OpenBox } from "./OpenBox";
 import { ColumnHeader, Sign } from "./PrRow";
 import { Section } from "./Section";
@@ -49,6 +55,11 @@ const failureOf = (q: RepoResult): string | null =>
 		: incomplete(q.data)
 			? null
 			: (q.data?.error ?? null);
+
+/** A repo refreshing rows whose details are old: they show greyed (CAR-415). */
+const refreshingRows = (data: RepoHome | undefined) =>
+	refreshing(data) &&
+	(data?.rows.some((r) => r.stale === "refreshing") ?? false);
 
 /**
  * Where a view repo is: "saving" (added by a save the server hasn't
@@ -158,6 +169,16 @@ function RepoChip(props: {
 						className={`text-faint ${step ? "after:absolute after:-inset-[14px] after:content-['']" : ""}`}
 						testId="repo-loading"
 						focusable={step !== null}
+					>
+						<SpinnerIcon size={12} />
+					</Sign>
+				) : refreshingRows(query.data) ? (
+					// Its old rows are greyed until this read lands (CAR-415):
+					// the spinner takes the repo icon's place.
+					<Sign
+						label={`Refreshing ${name}`}
+						className="text-faint"
+						testId="repo-refreshing"
 					>
 						<SpinnerIcon size={12} />
 					</Sign>
@@ -325,13 +346,15 @@ export function HomePage(
 				home === "home" &&
 				(kind === "view" || (kind === "repo" && shownKeys.has(String(name)))),
 		}) > 0;
-	// A first read still landing is busy between its asks too: the spinner
-	// stays put until the repo is complete.
+	// A first read still landing, or a refresh the server is making, is
+	// busy between its asks too: the spinner stays put until it's done.
 	const busy =
 		fetching ||
 		viewSave.saving ||
 		refresh.isPending ||
-		repos.some(({ state }) => state === "loading");
+		repos.some(
+			({ state, query }) => state === "loading" || refreshing(query.data),
+		);
 	// Until every repo has answered once (a failure counts), sections show
 	// placeholders, never a count of rows still to come.
 	// A repo a save is still adding isn't read yet: its chip says so,
