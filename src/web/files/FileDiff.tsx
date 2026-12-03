@@ -1727,6 +1727,7 @@ export function FileDiff(props: {
 						readOnly={readOnly}
 						onToggle={toggle}
 						onCrossOff={crossOff}
+						onMark={mark}
 						threads={props.threads}
 						placement={filePlacement}
 						headSure={props.headSure}
