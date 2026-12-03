@@ -2516,10 +2516,11 @@ export function DiffBody(props: {
 	 */
 	onMark?: (changes: StateChange[]) => void;
 	/**
-	 * The Advanced setting's merge (CAR-240): a divider with a join button
-	 * between every two adjacent layout clusters, default or custom, in
-	 * the full diff and between the since view's pieces. Without it, only
-	 * a custom layout's dividers show, with no button.
+	 * The Advanced setting's merge (CAR-240), in the full diff and between
+	 * the since view's pieces. Two touching layout clusters, default or
+	 * custom, always get a divider; with this, it holds a join button. A
+	 * boundary across a gap (between hunks) gets a divider, with its join,
+	 * only with this.
 	 */
 	joins?: DiffJoins;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
