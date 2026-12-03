@@ -27,7 +27,7 @@ const STALE_MS = 3 * 60_000;
 const isCount = (n: unknown) =>
 	typeof n === "number" && Number.isInteger(n) && n >= 0;
 
-function isAnswer(v: unknown): v is TurnAnswer {
+export function isAnswer(v: unknown): v is TurnAnswer {
 	if (typeof v !== "object" || v === null) return false;
 	const a = v as Record<string, unknown>;
 	return (
@@ -75,7 +75,7 @@ const total = (a: TurnAnswer) => a.mine + a.others;
  * The state after an answer, what to keep for the next one and whether the
  * bloom plays: only on a rise between two consecutive good answers. A
  * pending answer keeps the last good one on show (and `good` as it was),
- * else it is loading; any other non-good state leaves the badge empty and
+ * else it is loading (after a non-good state it still shows the last answer, `good` staying false); any other non-good state leaves the badge empty and
  * the next good answer never pops.
  */
 export function nextTurn(

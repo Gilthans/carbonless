@@ -212,16 +212,20 @@ describe("nextTurn", () => {
 		});
 	});
 
-	it("pending without a good answer is loading, not an empty count", () => {
+	it("pending with no stored answer is loading, not an empty count", () => {
 		expect(nextTurn(null, { kind: "pending" })).toEqual({
 			state: { kind: "loading" },
 			store: null,
 			pop: false,
 		});
+	});
+
+	it("pending after a non-good state shows the stored answer, and the next higher good one doesn't pop", () => {
 		const stale: StoredTurn = { answer: answer({ mine: 4 }), good: false };
 		const s = nextTurn(stale, { kind: "pending" });
-		expect(s.state).toEqual({ kind: "loading" });
+		expect(s.state).toEqual({ kind: "ok", answer: stale.answer });
 		expect(s.store).toEqual(stale);
+		expect(nextTurn(s.store, got({ mine: 9 })).pop).toBe(false);
 	});
 
 	it("a pending answer between two good ones doesn't break a later rise", () => {

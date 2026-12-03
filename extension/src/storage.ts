@@ -1,4 +1,5 @@
 import type { TurnAnswer } from "../../src/shared/extension";
+import { isAnswer } from "./turn";
 
 /**
  * What the extension keeps in `chrome.storage.local` (the plan's "Shared
@@ -76,17 +77,7 @@ export interface StoredTurn {
 const isStoredTurn = (v: unknown): v is StoredTurn => {
 	if (typeof v !== "object" || v === null) return false;
 	const { answer, good } = v as Record<string, unknown>;
-	if (typeof good !== "boolean" || typeof answer !== "object" || !answer)
-		return false;
-	const a = answer as Record<string, unknown>;
-	return (
-		typeof a.mine === "number" &&
-		typeof a.others === "number" &&
-		typeof a.failed === "number" &&
-		typeof a.pending === "boolean" &&
-		(a.asOf === null || typeof a.asOf === "string") &&
-		(a.gh === "ok" || a.gh === "unreadable")
-	);
+	return typeof good === "boolean" && isAnswer(answer);
 };
 
 /** The kept turn answer, from `chrome.storage.session` (gone with the browser session). */
