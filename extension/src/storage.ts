@@ -1,3 +1,5 @@
+import type { TurnAnswer } from "../../src/shared/extension";
+
 /**
  * What the extension keeps in `chrome.storage.local` (the plan's "Shared
  * interfaces"): the connected crb, a downloaded update Chrome hasn't
@@ -62,4 +64,38 @@ export async function getCrb(): Promise<Crb | undefined> {
 /** Connects to `crb`, replacing any earlier connection. */
 export async function setCrb(crb: Crb): Promise<void> {
 	await chrome.storage.local.set({ crb: { origin: crb.origin, key: crb.key } });
+}
+
+/** The last answer the turn count kept, and whether the latest outcome was good. */
+export interface StoredTurn {
+	answer: TurnAnswer;
+	/** The last outcome was an ok answer (a pending one leaves it as it was). */
+	good: boolean;
+}
+
+const isStoredTurn = (v: unknown): v is StoredTurn => {
+	if (typeof v !== "object" || v === null) return false;
+	const { answer, good } = v as Record<string, unknown>;
+	if (typeof good !== "boolean" || typeof answer !== "object" || !answer)
+		return false;
+	const a = answer as Record<string, unknown>;
+	return (
+		typeof a.mine === "number" &&
+		typeof a.others === "number" &&
+		typeof a.failed === "number" &&
+		typeof a.pending === "boolean" &&
+		(a.asOf === null || typeof a.asOf === "string") &&
+		(a.gh === "ok" || a.gh === "unreadable")
+	);
+};
+
+/** The kept turn answer, from `chrome.storage.session` (gone with the browser session). */
+export async function getTurn(): Promise<StoredTurn | null> {
+	const { turn } = await chrome.storage.session.get("turn");
+	return isStoredTurn(turn) ? turn : null;
+}
+
+export async function setTurn(turn: StoredTurn | null): Promise<void> {
+	if (turn) await chrome.storage.session.set({ turn });
+	else await chrome.storage.session.remove("turn");
 }

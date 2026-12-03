@@ -154,14 +154,14 @@ describe("updates", () => {
 		expect(fake.store.previous).toBe("1.1.0");
 	});
 
-	it("an update Chrome holds back shows ↑, its title and Update now (X)", async () => {
+	it("an update Chrome holds back shows its title and Update now (X)", async () => {
 		await loadWorker();
 		fake.runtime.onUpdateAvailable.fire({ version: "1.3.0" });
 		await vi.waitFor(() => expect(menuTitle()).toBe("Update now (1.3.0)"));
 		expect(fake.store.waiting).toBe("1.3.0");
 		expect(fake.badge).toMatchObject({
-			text: "↑",
-			title: "Update ready: 1.3.0",
+			text: "",
+			title: "Update ready: 1.3.0 · Open in crb",
 		});
 	});
 
@@ -169,7 +169,7 @@ describe("updates", () => {
 		await loadWorker({ waiting: "1.3.0" });
 		fake.runtime.onStartup.fire();
 		await vi.waitFor(() => expect(menuTitle()).toBe("Update now (1.3.0)"));
-		expect(fake.badge.text).toBe("↑");
+		expect(fake.badge.title).toBe("Update ready: 1.3.0 · Open in crb");
 	});
 
 	it("on browser start drops a waiting version that is already installed", async () => {
@@ -278,11 +278,11 @@ describe("Check for update's feedback", () => {
 	}
 
 	it.each([
-		["no_update", "✓", "Up to date"],
-		["throttled", "!", "Try again later"],
-		[new Error("offline"), "!", "Update failed"],
+		["no_update", "", "Up to date"],
+		["throttled", "", "Try again later"],
+		[new Error("offline"), "", "Update failed"],
 	] as const)(
-		"shows … and Checking… while it runs, then %s as %s for a few seconds",
+		"shows … and Checking… while it runs, then %s (title %s) for a few seconds",
 		async (result, text, title) => {
 			fakeTimers();
 			await loadWorker();
@@ -292,7 +292,7 @@ describe("Check for update's feedback", () => {
 			clickMenu();
 			await tick(0);
 			expect(fake.badge).toMatchObject({
-				text: "…",
+				text: "",
 				title: "Checking for update…",
 			});
 			expect(menuTitle()).toBe("Checking…");
@@ -305,7 +305,7 @@ describe("Check for update's feedback", () => {
 		},
 	);
 
-	it("keeps ↑ when an update arrives during the check", async () => {
+	it("keeps the update title when an update arrives during the check", async () => {
 		fakeTimers();
 		await loadWorker();
 		fake.updateChecks.push("update_available");
@@ -314,30 +314,30 @@ describe("Check for update's feedback", () => {
 		fake.runtime.onUpdateAvailable.fire({ version: "1.3.0" });
 		await tick(5000);
 		expect(fake.badge).toMatchObject({
-			text: "↑",
-			title: "Update ready: 1.3.0",
+			text: "",
+			title: "Update ready: 1.3.0 · Open in crb",
 		});
 		expect(menuTitle()).toBe("Update now (1.3.0)");
 	});
 
-	it("keeps ↑ for Update now (reloading)", async () => {
+	it("keeps the update title for Update now (reloading)", async () => {
 		fakeTimers();
 		await loadWorker({ waiting: "1.3.0" });
 		fake.runtime.onStartup.fire();
 		await tick(0);
 		clickMenu();
 		await tick(0);
-		expect(fake.badge.text).toBe("↑");
+		expect(fake.badge.title).toBe("Update ready: 1.3.0 · Open in crb");
 		expect(menuTitle()).toBe("Update now (1.3.0)");
 	});
 
-	it("an update arriving with the stale startup sync still ends on ↑", async () => {
+	it("an update arriving with the stale startup sync still ends on the update title", async () => {
 		fakeTimers();
 		await loadWorker();
 		fake.runtime.onStartup.fire();
 		fake.runtime.onUpdateAvailable.fire({ version: "1.3.0" });
 		await tick(0);
-		expect(fake.badge.text).toBe("↑");
+		expect(fake.badge.title).toBe("Update ready: 1.3.0 · Open in crb");
 		expect(menuTitle()).toBe("Update now (1.3.0)");
 	});
 });

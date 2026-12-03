@@ -41,7 +41,10 @@ type OnMessage = (
 
 type UpdateCheck = "update_available" | "no_update" | "throttled" | Error;
 
-export function fakeChrome(initial: Record<string, unknown> = {}) {
+export function fakeChrome(
+	initial: Record<string, unknown> = {},
+	sessionInitial: Record<string, unknown> = {},
+) {
 	const store: Record<string, unknown> = structuredClone(initial);
 	const calls: [string, ...unknown[]][] = [];
 	const fake = {
@@ -59,7 +62,31 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
 		badge: { text: "", title: "", color: "", textColor: "" },
 		/** The context menu items as they stand, by id. */
 		menus: new Map<string, chrome.contextMenus.CreateProperties>(),
+		/** `chrome.storage.session`'s items, as `store` is `local`'s. */
+		session: structuredClone(sessionInitial) as Record<string, unknown>,
+		/** Alarms by name, as `alarms.create` set them. */
+		alarmInfos: new Map<string, chrome.alarms.AlarmCreateInfo>(),
+		/** The icons `action.setIcon` was given, in order. */
+		icons: [] as unknown[],
 		storage: {
+			session: {
+				async get(keys?: string | string[] | null) {
+					const all = fake.session;
+					if (keys == null) return structuredClone(all);
+					const out: Record<string, unknown> = {};
+					for (const k of typeof keys === "string" ? [keys] : keys) {
+						if (k in all) out[k] = structuredClone(all[k]);
+					}
+					return out;
+				},
+				async set(items: Record<string, unknown>) {
+					Object.assign(fake.session, structuredClone(items));
+				},
+				async remove(keys: string | string[]) {
+					for (const k of typeof keys === "string" ? [keys] : keys)
+						delete fake.session[k];
+				},
+			},
 			local: {
 				async get(keys?: string | string[] | null) {
 					if (keys == null) return structuredClone(store);
@@ -159,8 +186,19 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
 			async setBadgeTextColor({ color }: { color: string }) {
 				fake.badge.textColor = color;
 			},
+			async setIcon(details: unknown) {
+				calls.push(["setIcon", details]);
+				fake.icons.push(details);
+			},
 			async setTitle({ title }: { title: string }) {
 				fake.badge.title = title;
+			},
+		},
+		alarms: {
+			onAlarm: new FakeEvent<[chrome.alarms.Alarm]>(),
+			async create(name: string, info: chrome.alarms.AlarmCreateInfo) {
+				calls.push(["alarms.create", name, info]);
+				fake.alarmInfos.set(name, info);
 			},
 		},
 		contextMenus: {

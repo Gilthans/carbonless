@@ -12,6 +12,7 @@ import { litImageData } from "./icons";
 import { MENU_ID, showMenu } from "./menu";
 import { PR_RULE_ID, prRules } from "./rules";
 import { getCrb, getUpdateState, setPrevious, setWaiting } from "./storage";
+import type { TurnState } from "./turn";
 import { availableWaiters, runUpdate } from "./updateFlow";
 import { exposeForTests, updates } from "./updates";
 
@@ -61,6 +62,9 @@ function isNewer(a: string, b: string): boolean {
 	return false;
 }
 
+/** Until polling is wired (CAR-413 Task 5): no badge, the plain title. */
+const NO_TURN: TurnState = { kind: "none" };
+
 /** How long the menu check's outcome (✓ / !) stays on the badge. */
 const NOTE_MS = 4000;
 /** The menu check's note: `…` while it runs, then its outcome for NOTE_MS. */
@@ -84,7 +88,10 @@ function refreshUi(): Promise<void> {
 				waiting = null;
 				await setWaiting(null);
 			}
-			await Promise.all([showBadge(waiting, note), showMenu(waiting, note)]);
+			await Promise.all([
+				showBadge(NO_TURN, waiting, note),
+				showMenu(waiting, note),
+			]);
 		})
 		.catch((error: unknown) => {
 			console.error("crb: couldn't show the update state", error);
