@@ -133,6 +133,8 @@ describe("ProgressBar", () => {
 			const bar = screen.getByRole("progressbar", { name: "Review progress" });
 			expect(bar).toHaveAttribute("aria-busy", "true");
 			expect(bar).not.toHaveTextContent(/Nothing to read|Not counted/);
+			// Loading is never the empty answer's art either (principle 8).
+			expect(screen.queryByTestId("skull-glyph")).toBeNull();
 			cleanup();
 		}
 	});
@@ -153,6 +155,11 @@ describe("ProgressBar", () => {
 			const bar = screen.getByRole("progressbar", { name: "Review progress" });
 			expect(bar).toHaveTextContent(text);
 			expect(bar).not.toHaveTextContent(/\d/);
+			// The empty answer carries the skull glyph; a failure doesn't.
+			const glyph = screen.queryByTestId("skull-glyph");
+			if (instead === "empty") {
+				expect(glyph).toHaveAttribute("aria-hidden", "true");
+			} else expect(glyph).toBeNull();
 			expect(bar).not.toHaveAttribute("aria-valuenow");
 			cleanup();
 		}

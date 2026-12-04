@@ -1094,6 +1094,10 @@ describe("FileDiff", () => {
 		const empty = screen.getByRole("progressbar", { name: "File progress" });
 		expect(empty).toHaveTextContent("Nothing to read");
 		expect(empty).not.toHaveTextContent(/\d/);
+		expect(within(empty).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 		cleanup();
 		// The full diff: its one cluster.
 		setup(f, undefined, hunks, "clusters");
@@ -1537,8 +1541,11 @@ describe("FileDiff", () => {
 		const wrapper = cross.parentElement;
 		if (!wrapper) throw new Error("no wrapper");
 		await user.hover(wrapper);
-		expect(await screen.findByRole("tooltip")).toHaveTextContent(
-			"No clusters in this file",
+		const tip = await screen.findByRole("tooltip");
+		expect(tip.textContent).toBe("No clusters in this file");
+		expect(within(tip).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
 		);
 		expect(screen.queryByRole("button", { name: "Undo cross-off" })).toBeNull();
 	});

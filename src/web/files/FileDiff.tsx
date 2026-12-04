@@ -50,6 +50,7 @@ import {
 } from "../agent/placeable";
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import { FileBloom } from "../brand/Bloom";
+import { SkullGlyph } from "../brand/Calavera";
 import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
 import { Spinner, SpinnerIcon } from "../Spinner";
@@ -180,7 +181,7 @@ function onScreen(el: Element | null): boolean {
  */
 function HeaderIconButton(props: {
 	label: string;
-	tooltip: string;
+	tooltip: ReactNode;
 	icon: string;
 	tone: keyof typeof tones;
 	pressed?: boolean;
@@ -312,6 +313,16 @@ function HeaderIconButton(props: {
 				</span>
 			)}
 		</Tooltip>
+	);
+}
+
+/** A tooltip saying there is nothing to do, after the empty-state skull. */
+function emptyTip(text: string) {
+	return (
+		<>
+			<SkullGlyph className="mr-1" />
+			{text}
+		</>
 	);
 }
 
@@ -537,8 +548,9 @@ function FileProgress(props: {
 				data-state="empty"
 				// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 				tabIndex={0}
-				className="flex h-9 w-28 shrink-0 items-center justify-end rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
+				className="flex h-9 w-28 shrink-0 items-center justify-end gap-1 rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
 			>
+				<SkullGlyph />
 				Nothing to read
 			</div>
 		);
@@ -991,9 +1003,11 @@ export function FileDiff(props: {
 	const idle = left
 		? // The since view: only lines it doesn't show are left.
 			"The rest is in the full diff"
-		: file.clusters.length === 0 && onlyPieces.length === 0
-			? "No clusters in this file"
-			: "Nothing unreviewed";
+		: emptyTip(
+				file.clusters.length === 0 && onlyPieces.length === 0
+					? "No clusters in this file"
+					: "Nothing unreviewed",
+			);
 
 	// Every thread of the file on the viewed head, hunks or not: a closed
 	// file's header counts them all.
@@ -1900,7 +1914,7 @@ function FileMarkActions(props: {
 	review: { undo: boolean; none: boolean };
 	readOnly?: boolean;
 	/** The tooltip when there is nothing to do. */
-	idle: string;
+	idle: ReactNode;
 	ignoreClicksUntil?: number;
 	/** What the marks would mark is on its way (the since view's answer). */
 	pending?: boolean;
@@ -2303,7 +2317,7 @@ export function GoneFile(props: {
 							cross={{ undo: unCross !== null, none: !left && !unCross }}
 							review={{ undo: unReview !== null, none: !left && !unReview }}
 							readOnly={props.readOnly}
-							idle="Nothing unreviewed"
+							idle={emptyTip("Nothing unreviewed")}
 							ignoreClicksUntil={ignoreMarksUntil}
 							onMark={(state) => send(change(state))}
 							onReset={(kind) => send(kind === "reviewed" ? unReview : unCross)}

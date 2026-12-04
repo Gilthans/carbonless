@@ -6,6 +6,7 @@ import {
 } from "../../shared/lineRanges";
 import { marksOf as lineMarksOf } from "../../shared/pieces";
 import type { ClusterView, FileHunks } from "../../shared/types";
+import { SkullGlyph } from "../brand/Calavera";
 import { Spinner } from "../Spinner";
 import type { KindEntry } from "./since";
 
@@ -117,6 +118,7 @@ export function SinceNotes(props: {
 					data-testid="since-empty"
 					className="flex min-h-10 items-center gap-2 px-3 text-xs text-muted"
 				>
+					<SkullGlyph />
 					Nothing to read since PS{from} · {carried} carried
 				</p>
 			)}

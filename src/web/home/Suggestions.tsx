@@ -6,6 +6,7 @@ import {
 	useEffect,
 	useState,
 } from "react";
+import { Calavera } from "../brand/Calavera";
 import { SpinnerIcon } from "../Spinner";
 
 /** A labelled group of a combobox's suggestions. */
@@ -150,8 +151,9 @@ export function SuggestionList<T>(props: {
 				props.groups.every((g) => !g.loading && g.options.length === 0) && (
 					<p
 						data-testid="suggestions-empty"
-						className="px-2.5 py-1.5 text-sm text-muted"
+						className="flex items-center gap-3 px-2.5 py-1.5 text-sm text-muted"
 					>
+						<Calavera size={44} />
 						{props.empty}
 					</p>
 				)}

@@ -189,7 +189,11 @@ describe("What's new", () => {
 			1,
 		);
 		// A version whose tickets all said none.
-		expect(within(modal).getByText("No user-facing changes")).toBeTruthy();
+		const none = within(modal).getByText("No user-facing changes");
+		expect(within(none).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 	});
 
 	it("a long note: its summary, the details behind its chevron, which opens and closes them", async () => {
