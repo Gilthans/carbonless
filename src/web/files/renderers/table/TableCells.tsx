@@ -8,7 +8,7 @@ import {
 import type { DiffLine } from "../../../../shared/types";
 import { SkeletonBar } from "../../../Spinner";
 import { Tooltip } from "../../../Tooltip";
-import { type CsvTable, changedCells, type LineCells } from "./csv";
+import { type CsvTable, changedCells, type LineCells, MIN_WIDTH } from "./csv";
 
 /**
  * The Table view's state for DiffBody's rows (CAR-437): its document on
@@ -40,11 +40,13 @@ const CELL =
 
 /**
  * A changed cell: yellow, the other side's value on hover, focus or a tap.
- * On touch its hit area reaches 40px tall (principle 5) past the line's
- * 20px, a little wider too, over the rows around it.
+ * On touch it is 40px tall itself (principle 5), growing its row, so its
+ * target is its own: never over a neighbour row's cell (a pair's other
+ * line sits right under it). Every column is at least 40px wide
+ * (MIN_WIDTH).
  */
 const CHANGED =
-	"relative pointer-coarse:before:absolute pointer-coarse:before:-inset-x-1 pointer-coarse:before:-inset-y-2.5 bg-warn/20 shadow-[inset_0_0_0_1px_var(--color-warn)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
+	"pointer-coarse:min-h-10 pointer-coarse:py-2.5 bg-warn/20 shadow-[inset_0_0_0_1px_var(--color-warn)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
 /** While the document is read: the row's code is a skeleton in place. */
 export function PendingCells() {
@@ -93,13 +95,13 @@ export function LineCellsView(props: {
 					data-csv-col={c}
 					aria-hidden
 					className={CELL}
-					style={widthOf(table.widths[c] ?? 3)}
+					style={widthOf(table.widths[c] ?? MIN_WIDTH)}
 				/>
 			))}
 			{cells.cells.map((text, i) => {
 				const col = cells.col + i;
 				const other = changed?.get(col);
-				const style = widthOf(table.widths[col] ?? 3);
+				const style = widthOf(table.widths[col] ?? MIN_WIDTH);
 				const cont = i === 0 && cells.cont ? "" : undefined;
 				if (other === undefined)
 					return (
@@ -227,7 +229,7 @@ export function TableHeader(props: { table: CsvTable }) {
 							key={c}
 							data-csv-col={c}
 							className={CELL}
-							style={widthOf(table.widths[c] ?? 3)}
+							style={widthOf(table.widths[c] ?? MIN_WIDTH)}
 						>
 							{text}
 						</span>

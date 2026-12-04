@@ -3,22 +3,13 @@ import { useMemo } from "react";
 import { hunksQuery } from "../../../api";
 import { documentContextQuery } from "../markdown/MarkdownView";
 import { rebuildSides } from "../markdown/markdownDoc";
-import { buildTable, TABLE_MAX_BYTES, tableDelimiter } from "./csv";
+import { buildTable, overCap, tableDelimiter } from "./csv";
 import type { TableState } from "./TableCells";
 
 /** Why the Table view gave way to Text: said on its button. */
 const TABLE_UNREAD = "Couldn't read this file";
 const TABLE_UNPARSED = "Couldn't parse this file";
 const TABLE_TOO_LARGE = "Too large to render";
-
-/**
- * A side's size as the view has it, in characters with its line ends (a
- * byte or more each): the cap on what the view shows. The since view's
- * sides are its patch sets', whose sizes nothing sends ahead (the full
- * diff's `oldSize`/`newSize` decide the button before then).
- */
-const sizeOf = (lines: readonly string[]) =>
-	lines.reduce((n, line) => n + line.length + 1, 0);
 
 /**
  * The Table view's document (CAR-437): the file's hunks and its unchanged
@@ -52,10 +43,8 @@ export function useTableState(args: {
 		if (length > 0 && !doc.data) return undefined;
 		const sides = rebuildSides(hunks.data, doc.data ?? []);
 		if (!sides) return { failed: TABLE_UNREAD };
-		if (
-			sizeOf(sides.old) > TABLE_MAX_BYTES ||
-			sizeOf(sides.new) > TABLE_MAX_BYTES
-		)
+		// The sides as this view has them, in bytes (the since view's too).
+		if (overCap(sides.old) || overCap(sides.new))
 			return { failed: TABLE_TOO_LARGE };
 		const table = buildTable(sides, delimiter);
 		return table ? { table } : { failed: TABLE_UNPARSED };

@@ -104,9 +104,16 @@ test("a .csv opens as a table: changed cells yellow with the old value, removed 
 	await changed.focus();
 	await expect(page.locator("[role=tooltip]:visible")).toHaveText("Was: 1.00");
 	if (isMobile) {
-		// A finger's target: 40px however short the line.
-		expect(await tapHeight(changed)).toBeGreaterThanOrEqual(40);
-		expect(await tapWidth(changed)).toBeGreaterThanOrEqual(40);
+		// A finger's target, 40px, on both rows of the pair: each its own
+		// (the removed row's right above the added one's never takes it).
+		const removed = section
+			.locator('[data-testid="diff-line"][data-kind="del"][data-old-no="2"]')
+			.locator("[data-changed]");
+		await expect(removed).toHaveText("1.00");
+		for (const cell of [removed, changed]) {
+			expect(await tapHeight(cell)).toBeGreaterThanOrEqual(40);
+			expect(await tapWidth(cell)).toBeGreaterThanOrEqual(40);
+		}
 	}
 	// Row 9, removed: its cells on a red row.
 	const gone = section.locator(

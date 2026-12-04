@@ -4,6 +4,7 @@ import {
 	cellsOf,
 	changedCells,
 	type LineCells,
+	overCap,
 	parseSide,
 	showsChange,
 	tableDelimiter,
@@ -142,7 +143,7 @@ describe("buildTable", () => {
 			{ old: ["a,bbbbbb"], new: [`a,b,${"c".repeat(100)}`] },
 			",",
 		);
-		expect(t?.widths).toEqual([3, 6, 40]);
+		expect(t?.widths).toEqual([4, 6, 40]);
 	});
 });
 
@@ -164,6 +165,25 @@ describe("cellsOf", () => {
 			cellsOf(t, { kind: "add", newNo: 2, text: "other" }),
 		).toBeUndefined();
 		expect(cellsOf(t, { kind: "del", oldNo: 9, text: "old" })).toBeUndefined();
+	});
+});
+
+describe("overCap", () => {
+	it("counts UTF-8 bytes with line ends, not characters", () => {
+		// 3 characters, 9 bytes (+1 line end): 10 bytes.
+		expect(overCap(["€€€"], 10)).toBe(false);
+		expect(overCap(["€€€"], 9)).toBe(true);
+		// Characters alone (4) would pass a cap of 5.
+		expect(overCap(["ééé"], 5)).toBe(true);
+	});
+
+	it("caps a side at TABLE_MAX_BYTES by default", () => {
+		const line = "x".repeat(1023);
+		expect(overCap(Array.from({ length: 512 }, () => line))).toBe(false);
+		expect(overCap(Array.from({ length: 513 }, () => line))).toBe(true);
+		// Half the characters, each two bytes: over.
+		const wide = "é".repeat(600);
+		expect(overCap(Array.from({ length: 512 }, () => wide))).toBe(true);
 	});
 });
 

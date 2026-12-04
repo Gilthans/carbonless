@@ -116,8 +116,12 @@ export interface CsvTable {
 	widths: number[];
 }
 
-/** A column's width bounds, in characters. */
-const MIN_WIDTH = 3;
+/**
+ * A column's width bounds, in characters. At the diff's 12px monospace,
+ * 4 characters and the cell's padding are over 40px: a changed cell is a
+ * finger's target across too.
+ */
+export const MIN_WIDTH = 4;
 const MAX_WIDTH = 40;
 
 /** The first record of a side: its fields, a multi-line one joined by line breaks. */
@@ -216,4 +220,24 @@ export function changedCells(
  */
 export function showsChange(mine: LineCells, other: LineCells): boolean {
 	return mine.text === other.text || changedCells(mine, other).size > 0;
+}
+
+/**
+ * A side's size in bytes (UTF-8, with its line ends), as the view has it:
+ * the cap on what the view shows. The since view's sides are its patch
+ * sets', whose sizes nothing sends ahead (the full diff's `oldSize` and
+ * `newSize` decide the button before then). Stops counting once over
+ * `cap`.
+ */
+export function overCap(
+	lines: readonly string[],
+	cap = TABLE_MAX_BYTES,
+): boolean {
+	const encoder = new TextEncoder();
+	let bytes = 0;
+	for (const line of lines) {
+		bytes += encoder.encode(line).length + 1;
+		if (bytes > cap) return true;
+	}
+	return false;
 }
