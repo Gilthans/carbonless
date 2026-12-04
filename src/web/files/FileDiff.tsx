@@ -51,6 +51,7 @@ import {
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import { FileBloom } from "../brand/Bloom";
 import { SkullGlyph } from "../brand/Calavera";
+import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
@@ -1485,16 +1486,31 @@ export function FileDiff(props: {
 				// header must not let lines show through. Finished (every cluster
 				// reviewed or crossed off): an opaque green wash and a green left
 				// edge, so unreviewed files stand out while scrolling.
-				className={`@container border-b border-line px-1.5 ${
+				// The splash's band takes the header's background (--splash-bg) at
+				// the state's strength (--splash-band); sticky or relative, the
+				// header isolates so splash and band stay behind its content.
+				className={`@container isolate border-b border-line px-1.5 ${
 					shown.done
-						? "bg-ok-wash shadow-[inset_3px_0_0_var(--color-ok-fill)]"
-						: "bg-raised"
+						? "bg-ok-wash shadow-[inset_3px_0_0_var(--color-ok-fill)] [--splash-band:var(--splash-band-finished)] [--splash-bg:var(--color-ok-wash)]"
+						: "bg-raised [--splash-bg:var(--color-raised)]"
 				} ${
 					expanded
 						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
-						: ""
+						: "relative"
 				}`}
 			>
+				{/* Paint from the left, the same for a path every time, as a
+				    tint under a band of the header's own colour across the
+				    whole header (on a phone, across all its rows). Both start
+				    past the finished header's 3px green edge, which is the
+				    header's own shadow and would sit under them. */}
+				<Splash
+					seed={file.path}
+					tint
+					dried={shown.done}
+					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
+					band="inset-y-0 right-0 left-[3px]"
+				/>
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
 				 * their own row, everything else below it. Wide headers are one row, reordered
@@ -2248,14 +2264,21 @@ export function GoneFile(props: {
 			}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
+			{/* The full diff's header splash too (principle 9), same seed. */}
 			<header
 				ref={headerEl}
-				className={`@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 ${
+				className={`@container isolate flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 [--splash-bg:var(--color-raised)] ${
 					expanded
 						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
-						: ""
+						: "relative"
 				}`}
 			>
+				<Splash
+					seed={props.path}
+					tint
+					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
+					band="inset-y-0 right-0 left-[3px]"
+				/>
 				<button
 					ref={toggleButton}
 					type="button"

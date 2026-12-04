@@ -6,6 +6,7 @@ import {
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { HomeRow, HomeSection, SectionId } from "../../shared/home";
+import { Flourish, SMALL_FLOURISH } from "../brand/Filigree";
 import { SkeletonBar } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
 import { PrRow, Sign } from "./PrRow";
@@ -68,6 +69,9 @@ function SkeletonRow() {
 		</li>
 	);
 }
+
+/** Home's labels are smaller than Overview's: so are their flourishes. */
+const HOME_FLOURISH = `${SMALL_FLOURISH} self-center`;
 
 /**
  * One section: its visible rows (20, then a fold), and its hidden ones
@@ -132,8 +136,9 @@ export function Section(props: {
 			<div className="flex flex-wrap items-baseline gap-x-2 rounded-t-xl border-b border-line bg-raised px-3 py-2">
 				<h2
 					id={headingId}
-					className="flex items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
+					className="flex min-w-0 items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
 				>
+					<Flourish mirror size={HOME_FLOURISH} />
 					{id === "turn" && (
 						<ArrowRightIcon
 							size={12}
@@ -141,7 +146,7 @@ export function Section(props: {
 							className="self-center text-accent"
 						/>
 					)}
-					{SECTION_LABELS[id]}
+					<span className="whitespace-nowrap">{SECTION_LABELS[id]}</span>
 					{/* The spinner and the count share one place, as wide as a
 					    two-digit count: one replacing the other moves nothing. */}
 					{loading ? (
@@ -164,6 +169,7 @@ export function Section(props: {
 							<ClockIcon size={12} aria-hidden />
 						</Sign>
 					)}
+					<Flourish size={HOME_FLOURISH} />
 				</h2>
 				{HINTS[id] && <p className="text-xs text-faint">{HINTS[id]}</p>}
 			</div>
