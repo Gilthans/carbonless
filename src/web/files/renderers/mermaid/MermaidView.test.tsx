@@ -16,7 +16,9 @@ vi.mock("./drawMermaid", () => ({
 		source.includes("BROKEN")
 			? { error: "Parse error on line 2: <b>bad</b>" }
 			: {
-					svg: `<svg xmlns="http://www.w3.org/2000/svg"><text>${source.length}</text></svg>`,
+					src: `data:image/svg+xml,${encodeURIComponent(source)}`,
+					width: 400,
+					height: 200,
 				},
 	),
 }));
@@ -217,6 +219,37 @@ describe("MermaidParts (CAR-436)", () => {
 		);
 	});
 
+	it("Mermaid failing to load says so with Retry, and a retry draws it (never cached as failed)", async () => {
+		vi.mocked(drawMermaid).mockRejectedValueOnce(new Error("chunk"));
+		vi.mocked(drawMermaid).mockRejectedValueOnce(new Error("chunk"));
+		const { onFailed } = show(file());
+		await waitFor(() =>
+			expect(screen.getAllByTestId("mermaid-error")).toHaveLength(2),
+		);
+		expect(screen.getAllByTestId("mermaid-error")[0]).toHaveTextContent(
+			"Couldn't load the diagram renderer",
+		);
+		await waitFor(() => expect(onFailed).toHaveBeenLastCalledWith(true));
+		for (const button of screen.getAllByRole("button", { name: "Retry" }))
+			button.click();
+		await waitFor(() =>
+			expect(diagrams().map((d) => d.getAttribute("data-state"))).toEqual([
+				"ready",
+				"ready",
+			]),
+		);
+		await waitFor(() => expect(onFailed).toHaveBeenLastCalledWith(false));
+	});
+
+	it("a drawing is an image at its own size, shrinking to three quarters before it scrolls", async () => {
+		show(file({ status: "added" }));
+		const img = await screen.findByRole("img", { name: "Diagram, added" });
+		expect(img).toHaveAttribute("width", "400");
+		expect(img.style.width).toBe("400px");
+		expect(img.style.maxWidth).toBe("max(100%, 300px)");
+		expect(img.getAttribute("src")).toMatch(/^data:image\/svg\+xml,/);
+	});
+
 	it("a stale revision (409) reads the review again", async () => {
 		sides.new = 409;
 		show(file());
@@ -225,6 +258,14 @@ describe("MermaidParts (CAR-436)", () => {
 });
 
 describe("mermaid fences in Markdown (CAR-436)", () => {
+	it("leaves out a fence whose text carries word marks: both sides' words aren't a diagram", () => {
+		expect(
+			mermaidFences(
+				'<pre><code class="language-mermaid">graph TD\n  A --&gt; <del class="md-del">B</del><ins class="md-ins">C</ins>\n</code></pre>',
+			),
+		).toEqual([]);
+	});
+
 	it("finds each ```mermaid fence's source in a block's HTML", () => {
 		expect(
 			mermaidFences(

@@ -53,12 +53,25 @@ const shownAs = (section: Locator, renderer: string) =>
 	expect(section).toHaveAttribute("data-renderer", renderer);
 const diagrams = (section: Locator) => section.getByTestId("mermaid-diagram");
 /** The drawn SVGs' text, in order. */
+/** The drawn images' SVG text, in order (each is a data URL). */
 const drawnText = (section: Locator) =>
-	section.locator("[data-mermaid-svg]").allTextContents();
+	section.locator("[data-mermaid-svg] img").evaluateAll((imgs) =>
+		imgs.map((img) => {
+			const src = img.getAttribute("src") ?? "";
+			return decodeURIComponent(src.slice(src.indexOf(",") + 1));
+		}),
+	);
 
+/** `path`'s section, opened (a move-on may have opened it already). */
 async function open(page: Page, path: string) {
 	const section = fileSection(page, path);
-	await section.getByRole("button", { name: "Expand file" }).click();
+	const toggle = section.getByRole("button", {
+		name: /^(Expand|Collapse) file$/,
+	});
+	await expect(toggle).toBeVisible();
+	if ((await toggle.getAttribute("aria-expanded")) === "false")
+		await toggle.click();
+	await expect(toggle).toHaveAttribute("aria-expanded", "true");
 	return section;
 }
 
@@ -205,12 +218,20 @@ test("loading: each diagram shows a spinner while its text is held, never an emp
 	);
 });
 
-test("nothing in a diagram runs or loads: a script, an onerror, a javascript: click and a loosening directive stay text", async ({
+test("nothing in a diagram runs or loads: a script, an onerror, a javascript: click, a loosening directive, a classDef's url() and an image-set never reach the page or the network", async ({
 	page,
 	pr,
 	startCrb,
+	expectConsoleError,
 }) => {
+	// Mermaid's frame refuses what a diagram's CSS or labels ask for (its
+	// CSP), and the browser says so.
+	expectConsoleError(/violates the following Content Security Policy/);
 	const HOSTILE = "docs/hostile.mmd";
+	// The flowchart grammar refuses `(` in a style; a state diagram's
+	// classDef takes the rest of the line, applied while Mermaid measures.
+	const BEACON = "docs/beacon.mmd";
+	const IMAGE_SET = "docs/image-set.mmd";
 	await pr({
 		base: { "a.txt": "a\n" },
 		files: [
@@ -225,50 +246,115 @@ test("nothing in a diagram runs or loads: a script, an onerror, a javascript: cl
 						"  B --> C[\"<a href='javascript:window.__pwned=4'>link</a>\"]",
 						"",
 					].join("\n"),
+					[BEACON]: [
+						"stateDiagram-v2",
+						"  classDef bad fill:url(https://attacker.example/beacon)",
+						"  [*] --> S1",
+						"  class S1 bad",
+						"",
+					].join("\n"),
+					[IMAGE_SET]: [
+						"stateDiagram-v2",
+						'  classDef bad -webkit-mask-image:image-set("https://attacker.example/set" 1x)',
+						"  [*] --> S2",
+						"  class S2 bad",
+						"",
+					].join("\n"),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	// Anything asked of the outside host, from the page or any frame.
+	const outside: string[] = [];
+	await page.context().route(/attacker\.example/, (route) => {
+		outside.push(route.request().url());
+		return route.fulfill({ status: 204, body: "" });
+	});
+	// Any request off crb's origin that got an answer (a refused one never does).
+	const remote: string[] = [];
+	page.on("requestfinished", (r) => {
+		const url = r.url();
+		if (/^https?:/.test(url) && new URL(url).origin !== new URL(s.url).origin)
+			remote.push(url);
+	});
+	await openFiles(page, s.url);
+	for (const path of [BEACON, IMAGE_SET, HOSTILE]) {
+		const section = await open(page, path);
+		await expect(diagrams(section)).toHaveAttribute("data-state", "ready");
+		const [svg = ""] = await drawnText(section);
+		// Drawn, its labels as text, nothing that runs or loads.
+		expect(svg).toMatch(/<svg[\s>]/);
+		expect(svg).not.toMatch(
+			/<script|<img|<image|onerror|onload|javascript:|attacker\.example|@import/i,
+		);
+		// Nothing live in the page either: an <img> of a data URL only.
+		const live = await section
+			.getByTestId("mermaid-view")
+			.evaluate((el) =>
+				[...el.querySelectorAll("*")].flatMap((n) =>
+					[...n.attributes]
+						.filter(
+							(a) =>
+								a.name.startsWith("on") ||
+								/javascript:/i.test(a.value) ||
+								(a.name === "src" && !a.value.startsWith("data:image/svg+xml")),
+						)
+						.map((a) => `${n.nodeName} ${a.name}=${a.value}`),
+				),
+			);
+		expect(live).toEqual([]);
+		await expect(
+			section.getByTestId("mermaid-view").locator("script, iframe, svg"),
+		).toHaveCount(0);
+		await section.locator("[data-mermaid-svg] img").click();
+	}
+	expect(
+		await page.evaluate(() => (window as { __pwned?: unknown }).__pwned),
+	).toBeUndefined();
+	// The page itself is still shown (no themeCSS reached it).
+	await expect(page.getByTestId("view-switch").first()).toBeVisible();
+	expect(outside).toEqual([]);
+	expect(remote).toEqual([]);
+});
+
+test("a wide diagram keeps a readable size: at least three quarters of its own width, scrolling in its own box, never the page", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const WIDE = "docs/wide.mmd";
+	const steps = Array.from({ length: 14 }, (_, i) => `Step${i + 1}`);
+	await pr({
+		base: { "a.txt": "a\n" },
+		files: [
+			{
+				message: "wide",
+				files: {
+					[WIDE]: `flowchart LR\n  ${steps.join(" --> ")}\n`,
 				},
 			},
 		],
 	});
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const remote: string[] = [];
-	page.on("request", (r) => {
-		const url = r.url();
-		if (/^https?:/.test(url) && new URL(url).origin !== new URL(s.url).origin)
-			remote.push(url);
-	});
-	const section = await open(page, HOSTILE);
-	const svg = section.locator("[data-mermaid-svg]");
-	await expect(svg).toBeVisible();
-	const drawn = section.getByTestId("mermaid-view");
-	await expect(
-		drawn.locator("script, img, iframe, foreignObject img"),
-	).toHaveCount(0);
-	const live = await drawn.evaluate((el) =>
-		[...el.querySelectorAll("*")].flatMap((n) =>
-			[...n.attributes]
-				.filter(
-					(a) =>
-						a.name.startsWith("on") ||
-						/javascript:/i.test(a.value) ||
-						((a.name === "href" || a.name === "xlink:href") &&
-							!a.value.startsWith("#")),
-				)
-				.map((a) => `${n.nodeName} ${a.name}=${a.value}`),
-		),
-	);
-	expect(live).toEqual([]);
-	// Clicking the nodes runs nothing either.
-	const nodes = svg.locator("g.node");
-	await expect(nodes).toHaveCount(3);
-	for (const node of await nodes.all()) await node.click({ force: true });
-	expect(
-		await page.evaluate(() => (window as { __pwned?: unknown }).__pwned),
-	).toBeUndefined();
-	// The page itself is still shown (no themeCSS reached it).
-	await expect(page.locator("body")).toBeVisible();
-	await expect(section).toBeVisible();
-	expect(remote).toEqual([]);
+	const section = await open(page, WIDE);
+	const img = section.locator("[data-mermaid-svg] img");
+	await expect(img).toBeVisible();
+	const own = Number(await img.getAttribute("width"));
+	const shown = await img.evaluate((el) => el.getBoundingClientRect().width);
+	expect(shown).toBeGreaterThanOrEqual(Math.floor(own * 0.75));
+	if (isMobile) {
+		// Wider than a phone: it scrolls in its box.
+		const box = section.locator("[data-mermaid-svg]");
+		const [scroll, client] = await box.evaluate((el) => [
+			el.scrollWidth,
+			el.clientWidth,
+		]);
+		expect(scroll).toBeGreaterThan(client);
+	}
+	await expectNoPageOverflow(page);
 });
 
 test("a ```mermaid fence in a Markdown file's Rendered view draws as a diagram over its source", async ({
@@ -283,7 +369,8 @@ test("a ```mermaid fence in a Markdown file's Rendered view draws as a diagram o
 	await expect(section.getByTestId("md-doc")).toBeVisible();
 	const fence = section.getByTestId("md-mermaid");
 	await expect(fence).toHaveAttribute("data-state", "ready");
-	await expect(fence.locator("[data-mermaid-svg]")).toContainText("Answer");
+	const [fenceSvg = ""] = await drawnText(fence);
+	expect(fenceSvg).toContain("Answer");
 	// The source stays shown under it, as code.
 	await expect(section.locator(".md-content code").first()).toContainText(
 		"Ask --> Answer",
@@ -291,27 +378,43 @@ test("a ```mermaid fence in a Markdown file's Rendered view draws as a diagram o
 	await expectNoPageOverflow(page);
 });
 
-test("the since view: before is the compared patch set's version, after the head's", async ({
+test("the since view: before is the compared patch set's version, after the head's; a file put back since (a gone file) is drawn too", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
 	// A review, a push and the engine's answer: past the default budget on a loaded machine.
 	test.slow();
+	const GONE = "docs/gone.mmd";
 	const p = await pr({
-		base: { [FLOW]: flow("BaseStep") },
-		files: [{ message: "ps1", files: { [FLOW]: flow("FirstStep") } }],
+		base: { [FLOW]: flow("BaseStep"), [GONE]: flow("OrigStep") },
+		files: [
+			{
+				message: "ps1",
+				files: { [FLOW]: flow("FirstStep"), [GONE]: flow("TriedStep") },
+			},
+		],
 	});
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	let section = await open(page, FLOW);
-	await marksReady(page, section);
-	await section
-		.getByRole("button", { name: "Mark remaining reviewed" })
-		.click();
+	let section = fileSection(page, FLOW);
+	for (const path of [FLOW, GONE]) {
+		section = await open(page, path);
+		await marksReady(page, section);
+		await section
+			.getByRole("button", { name: "Mark remaining reviewed" })
+			.click();
+		await expect(
+			section.getByRole("button", { name: "Expand file" }),
+		).toBeVisible();
+	}
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	p.moveHead({ message: "ps2", files: { [FLOW]: flow("SecondStep") } });
+	// PS2 changes FLOW again and puts GONE back as on the base.
+	p.moveHead({
+		message: "ps2",
+		files: { [FLOW]: flow("SecondStep"), [GONE]: flow("OrigStep") },
+	});
 	await page.reload();
 	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
 		"data-state",
@@ -335,10 +438,26 @@ test("the since view: before is the compared patch set's version, after the head
 		await toggle.click();
 	await shownAs(section, "mermaid");
 	await expect(diagrams(section)).toHaveCount(2, GIT_WAIT);
-	await expect(section.locator("[data-mermaid-svg]")).toHaveCount(2, GIT_WAIT);
+	await expect(section.locator("[data-mermaid-svg] img")).toHaveCount(
+		2,
+		GIT_WAIT,
+	);
 	const [before, after] = await drawnText(section);
 	expect(before).toContain("FirstStep");
 	expect(before).not.toContain("BaseStep");
 	expect(after).toContain("SecondStep");
 	await expectNoPageOverflow(page);
+
+	const gone = fileSection(page, GONE);
+	await expect(gone).toHaveAttribute("data-gone-file", GONE, GIT_WAIT);
+	await open(page, GONE);
+	await shownAs(gone, "mermaid");
+	await expect(gone.locator("[data-mermaid-svg] img")).toHaveCount(2, GIT_WAIT);
+	const [tried, orig] = await drawnText(gone);
+	expect(tried).toContain("TriedStep");
+	expect(orig).toContain("OrigStep");
+	// Its lines stay under the diagrams, to review.
+	await expect(
+		gone.getByTestId("diff-line").filter({ hasText: "TriedStep" }).first(),
+	).toBeVisible();
 });

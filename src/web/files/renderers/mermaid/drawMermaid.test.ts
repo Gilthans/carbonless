@@ -1,6 +1,26 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { cleanCss, cleanSvg, themeConfig } from "./drawMermaid";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	cleanCss,
+	cleanSvg,
+	drawMermaid,
+	mermaidConfig,
+	SECURE,
+	svgImage,
+	themeConfig,
+} from "./drawMermaid";
+import type { FrameApi } from "./frameApi";
+import { mermaidFrame } from "./mermaidFrame";
+
+// The frame's Mermaid, faked: what the page does with what it answers.
+vi.mock("./mermaidFrame", () => ({ mermaidFrame: vi.fn() }));
+const frameAnswers = (render: FrameApi["render"]) =>
+	vi.mocked(mermaidFrame).mockResolvedValue({ render: vi.fn(render) });
+afterEach(() => vi.mocked(mermaidFrame).mockReset());
+
+/** An image's SVG text, from its data URL. */
+const svgOf = (src: string) =>
+	decodeURIComponent(src.slice(src.indexOf(",") + 1));
 
 /** A parsed copy of `svg`, to look into. */
 const parse = (svg: string) => {
@@ -68,6 +88,20 @@ describe("cleanCss", () => {
 			),
 		).toBe('  a{fill:url( "#g" );background:none}');
 	});
+
+	it.each([
+		["an image set with a bare string", 'mask:image-set("https://e.x/a" 1x)'],
+		["a prefixed image set", "mask:-webkit-image-set('https://e.x/a' 1x)"],
+		["image()", "background:image('https://e.x/a')"],
+		["src()", "background:src('https://e.x/a')"],
+		["an escaped url(", "background:\\75rl(https://e.x/a)"],
+		["an escaped paren", "background:url\\(https://e.x/a)"],
+		["an unclosed url(", "background:url(https://e.x/a"],
+		["an @import with no ;", "@import 'https://e.x/a.css'"],
+	])("%s can't name a fetch", (_, css) => {
+		const out = cleanCss(css);
+		expect(out).not.toMatch(/url\(|image-set\(|image\(|src\(|@import/i);
+	});
 });
 
 describe("themeConfig", () => {
@@ -100,5 +134,96 @@ describe("themeConfig", () => {
 		} finally {
 			root.removeAttribute("style");
 		}
+	});
+});
+
+describe("drawMermaid (CAR-436): the page's side of a draw", () => {
+	it("sets Mermaid up strict, labels as text, dagre, with crb's secure keys", async () => {
+		frameAnswers(async () => ({
+			svg: '<svg viewBox="0 0 10 10"><text>x</text></svg>',
+		}));
+		await drawMermaid("graph TD\n A-->B\n");
+		const render = (await mermaidFrame()).render as ReturnType<typeof vi.fn>;
+		const config = render.mock.calls[0]?.[2] as Record<string, unknown>;
+		expect(config).toMatchObject({
+			securityLevel: "strict",
+			htmlLabels: false,
+			layout: "dagre",
+			startOnLoad: false,
+		});
+		// A directive can't turn HTML labels or ELK back on, or the theme.
+		expect(config.secure).toEqual(SECURE);
+		for (const key of ["securityLevel", "htmlLabels", "layout", "theme"])
+			expect(SECURE).toContain(key);
+		// The author's own layout settings stay theirs (M1).
+		expect(SECURE).not.toContain("flowchart");
+		expect(mermaidConfig().secure).toBe(SECURE);
+	});
+
+	it("cleans what the frame answers before it becomes an image", async () => {
+		frameAnswers(async () => ({
+			svg: '<svg id="crb-mermaid-1" viewBox="0 0 120 40" style="max-width: 120px;" onload="x()"><style>.a{fill:url(https://evil.example/b)}</style><script>x()</script><a href="javascript:x()"><text>label</text></a></svg>',
+		}));
+		const drawn = await drawMermaid("graph TD\n A\n");
+		if (!("src" in drawn)) throw new Error("not drawn");
+		const svg = svgOf(drawn.src);
+		expect(svg).not.toMatch(/script|onload|javascript:|evil\.example/i);
+		expect(svg).toContain("label");
+		expect(drawn).toMatchObject({ width: 120, height: 40 });
+	});
+
+	it("Mermaid's message comes back as the error", async () => {
+		frameAnswers(async () => ({ error: "Parse error on line 2" }));
+		expect(await drawMermaid("graph TD\n -->\n")).toEqual({
+			error: "Parse error on line 2",
+		});
+	});
+
+	it("rejects when Mermaid can't be loaded, and the next draw tries again", async () => {
+		vi.mocked(mermaidFrame).mockRejectedValueOnce(new Error("chunk"));
+		await expect(drawMermaid("graph TD\n A\n")).rejects.toThrow("chunk");
+		frameAnswers(async () => ({ svg: '<svg viewBox="0 0 5 5"></svg>' }));
+		await expect(drawMermaid("graph TD\n A\n")).resolves.toMatchObject({
+			width: 5,
+		});
+	});
+
+	it("draws one at a time, each with an id of its own", async () => {
+		const ids: string[] = [];
+		let open = 0;
+		let most = 0;
+		frameAnswers(async (id) => {
+			open++;
+			most = Math.max(most, open);
+			ids.push(id);
+			await Promise.resolve();
+			open--;
+			return { svg: '<svg viewBox="0 0 5 5"></svg>' };
+		});
+		await Promise.all([drawMermaid("a"), drawMermaid("b"), drawMermaid("c")]);
+		expect(most).toBe(1);
+		expect(new Set(ids).size).toBe(3);
+	});
+});
+
+describe("svgImage", () => {
+	it("sizes the image by the viewBox, drops Mermaid's max-width, keeps it XML", () => {
+		const image = svgImage(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="-8 -8 316.5 99" style="max-width: 316.5px; background: red;"><g><text>a &amp; b</text></g></svg>',
+		);
+		expect(image).toMatchObject({ width: 317, height: 99 });
+		const svg = new DOMParser().parseFromString(
+			svgOf(image?.src ?? ""),
+			"image/svg+xml",
+		).documentElement;
+		expect(svg.localName).toBe("svg");
+		expect(svg.getAttribute("width")).toBe("317");
+		expect(svg.getAttribute("style")).not.toContain("max-width");
+		expect(svg.textContent).toBe("a & b");
+	});
+
+	it("nothing of an SVG: no image", () => {
+		expect(svgImage("")).toBeNull();
+		expect(svgImage("<p>x</p>")).toBeNull();
 	});
 });

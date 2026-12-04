@@ -46,7 +46,10 @@ function useSource(url: string | null, mayBeAbsent: boolean) {
 	});
 }
 
-/** `source` drawn (drawMermaid), once per text. */
+/**
+ * `source` drawn (drawMermaid), once per text. Mermaid failing to load
+ * (the query's error) isn't kept: a remount or a retry loads it again.
+ */
 function useDrawn(source: string | undefined) {
 	return useQuery({
 		queryKey: ["mermaid-drawn", source],
@@ -55,6 +58,19 @@ function useDrawn(source: string | undefined) {
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});
+}
+
+/** What a box shows: a drawing, Mermaid's message, or a load that can be retried. */
+type Shown = Drawn | { error: string; retry: () => void };
+
+/** A drawing's state as a box shows it: undefined while drawn. */
+function shownOf(drawn: ReturnType<typeof useDrawn>): Shown | undefined {
+	if (drawn.isError)
+		return {
+			error: "Couldn't load the diagram renderer",
+			retry: () => void drawn.refetch(),
+		};
+	return drawn.data;
 }
 
 /** Which version a diagram is: its tag and colour (before red, after green). */
@@ -75,7 +91,7 @@ const EDGE_TONE: Record<DiagramTone, string> = {
  * text. `tag`: its short name (before, after, added, deleted).
  */
 function DiagramBox(props: {
-	drawn: Drawn | undefined;
+	drawn: Shown | undefined;
 	tone?: DiagramTone;
 	tag?: string;
 	testId?: string;
@@ -112,19 +128,37 @@ function DiagramBox(props: {
 						size={16}
 						className="mt-0.5 shrink-0 text-warn"
 					/>
-					<pre className="m-0 min-w-0 overflow-x-auto whitespace-pre-wrap break-words font-mono text-ink-soft text-xs">
+					<pre className="m-0 min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-words font-mono text-ink-soft text-xs">
 						{drawn.error}
 					</pre>
+					{"retry" in drawn && (
+						<button
+							type="button"
+							onClick={drawn.retry}
+							className="min-h-10 shrink-0 rounded-md border border-line-strong px-3 text-ink text-sm hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							Retry
+						</button>
+					)}
 				</div>
 			) : (
-				<div
-					data-mermaid-svg=""
-					role="img"
-					aria-label={props.tag ? `Diagram ${props.tag}` : "Diagram"}
-					className="min-w-0 overflow-x-auto [&>svg]:mx-auto [&>svg]:block [&>svg]:h-auto [&>svg]:max-w-full"
-					// biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid's strict-mode SVG, sanitized by cleanSvg (drawMermaid.ts).
-					dangerouslySetInnerHTML={{ __html: drawn.svg }}
-				/>
+				// An image: an SVG there runs and loads nothing, and its ids
+				// stay its own. At its own size where it fits; narrower, down to
+				// three quarters of it (its text still readable), then it
+				// scrolls in its box, never the page.
+				<div data-mermaid-svg="" className="min-w-0 overflow-x-auto">
+					<img
+						src={drawn.src}
+						alt={props.tag ? `Diagram, ${props.tag}` : "Diagram"}
+						width={drawn.width}
+						height={drawn.height}
+						style={{
+							width: drawn.width,
+							maxWidth: `max(100%, ${Math.round(drawn.width * 0.75)}px)`,
+						}}
+						className="mx-auto block h-auto"
+					/>
+				</div>
 			)}
 		</figure>
 	);
@@ -134,14 +168,14 @@ function DiagramBox(props: {
 function sideDrawn(
 	source: ReturnType<typeof useSource>,
 	drawn: ReturnType<typeof useDrawn>,
-): Drawn | "missing" | "stale" | undefined {
+): Shown | "missing" | "stale" | undefined {
 	if (source.isError) return { error: "Couldn't read this version" };
 	const s = source.data;
 	if (s === undefined) return undefined;
 	if ("missing" in s) return "missing";
 	if ("stale" in s) return "stale";
 	if ("error" in s) return { error: s.error };
-	return drawn.data;
+	return shownOf(drawn);
 }
 
 export function MermaidParts(props: {
@@ -194,7 +228,7 @@ export function MermaidParts(props: {
 	}, [anyFailed, onFailed]);
 	useEffect(() => () => onFailed(false), [onFailed]);
 
-	const shown = (d: typeof before): Drawn | undefined =>
+	const shown = (d: typeof before): Shown | undefined =>
 		d === "missing" || d === "stale" ? undefined : d;
 	const two = before !== "missing" && after !== "missing";
 	const pending = before === undefined || after === undefined;
@@ -241,19 +275,22 @@ export function MermaidParts(props: {
 /**
  * The sources of a rendered Markdown block's ```mermaid fences (its
  * `code.language-mermaid`, as sanitized HTML: the text is the fence's).
+ * A fence whose text carries word marks (a changed fence nested in a list
+ * or a quote, rendered merged) holds both sides' words: not a diagram's
+ * source, so it isn't drawn; its code shows as before.
  */
 export function mermaidFences(html: string): string[] {
 	if (!html.includes("language-mermaid")) return [];
 	const t = document.createElement("template");
 	t.innerHTML = html;
-	return [...t.content.querySelectorAll("pre > code.language-mermaid")].map(
-		(code) => code.textContent ?? "",
-	);
+	return [...t.content.querySelectorAll("pre > code.language-mermaid")]
+		.filter((code) => code.querySelector("del, ins") === null)
+		.map((code) => code.textContent ?? "");
 }
 
 function FenceDiagram(props: { source: string }) {
 	const drawn = useDrawn(props.source);
-	return <DiagramBox drawn={drawn.data} testId="md-mermaid" />;
+	return <DiagramBox drawn={shownOf(drawn)} testId="md-mermaid" />;
 }
 
 /**
