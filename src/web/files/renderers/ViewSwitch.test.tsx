@@ -50,6 +50,18 @@ describe("viewOptions", () => {
 			true,
 			["markdown", "text"],
 		],
+		[
+			"a CSV: Table, then Text (CAR-437)",
+			file("a.csv"),
+			true,
+			["table", "text"],
+		],
+		[
+			"a CSV over the size cap: Table (disabled), then Text",
+			file("a.csv", { newSize: 600 * 1024 }),
+			true,
+			["table", "text"],
+		],
 		["a .ts file", file("a.ts"), true, []],
 		["an unknown text file", file("notes.txt"), true, []],
 		["an LFS pointer", file("a.png", { lfs: true }), true, []],
@@ -118,6 +130,15 @@ describe("ViewSwitch", () => {
 		).toBeVisible();
 		await userEvent.click(rendered);
 		expect(onPick).not.toHaveBeenCalled();
+	});
+
+	it("an oversized CSV's Table says why", () => {
+		const options = viewOptions(file("a.csv", { oldSize: 600 * 1024 }), false);
+		expect(options[0]).toMatchObject({
+			renderer: "table",
+			disabled: "Too large to render",
+		});
+		expect(options[1]?.disabled).toBeUndefined();
 	});
 
 	it("renders nothing with no options", () => {

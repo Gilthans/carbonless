@@ -1,0 +1,51 @@
+/*
+ * The Table view (CAR-437): DiffBody's rows, each line's code as cells.
+ * Unified, the line numbers (the table's row numbers) stay pinned at the
+ * diff's left while a wide table scrolls sideways, right of the cluster
+ * controls' column (whose controls float there themselves:
+ * stickyControls.ts), so nothing jumps when the scroll starts.
+ */
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"]
+	> td[data-testid="old"],
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"]
+	> td[data-testid="new"] {
+	position: sticky;
+	z-index: 2;
+}
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"]
+	> td[data-testid="old"] {
+	left: calc(0.25rem + var(--controls-w));
+}
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"]
+	> td[data-testid="new"] {
+	left: calc(0.25rem + var(--controls-w) + var(--num-w, 3rem));
+}
+/* An unchanged row's numbers have no tint of their own: the code's ground, so cells pass under them. */
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"][data-kind="context"]
+	> td[data-testid="old"],
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"][data-kind="context"]
+	> td[data-testid="new"] {
+	background-color: var(--color-code);
+}
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"][data-kind="ws"]
+	> td[data-testid="old"],
+table[data-csv="unified"]
+	> tbody
+	> tr[data-testid="diff-line"][data-kind="ws"]
+	> td[data-testid="new"] {
+	background-color: var(--color-band);
+}

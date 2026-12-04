@@ -145,6 +145,13 @@ import {
 } from "./linePicks";
 import { isOrphanLeft, leftNo, orphanBase, rowSelector } from "./orphanLeft";
 import { type Marker, pieceMark } from "./pieceMark";
+import { cellsOf } from "./renderers/table/csv";
+import {
+	LineCellsView,
+	PendingCells,
+	TableContext,
+	TablePartners,
+} from "./renderers/table/TableCells";
 import { type ResolveCollapse, useResolveCollapse } from "./resolveCollapse";
 import { stickyBottom } from "./scrollAnchor";
 import { type CodeSpan, describeSpan } from "./selectionActions";
@@ -1229,6 +1236,15 @@ function CodeCell(props: {
 	const { line, cell, bubble, lead, agentBubble } = props;
 	// Glossary terms (CAR-335): the page's matcher, run on this line.
 	const glossary = useLineGlossary(line.text);
+	// The Table view (CAR-437): the line's cells, when its side's parse has
+	// this very line; else its text, as Text shows it.
+	const tableState = useContext(TableContext);
+	const partners = useContext(TablePartners);
+	const table = tableState?.status === "ready" ? tableState.table : null;
+	const tableCells = table ? cellsOf(table, line) : undefined;
+	const partner =
+		table && line.kind !== "ws" ? partners.get(line as DiffLine) : undefined;
+	const partnerCells = table && partner ? cellsOf(table, partner) : undefined;
 	const bubbles =
 		(bubble ? 1 : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
@@ -1270,16 +1286,28 @@ function CodeCell(props: {
 			) : (
 				<Sign kind={line.kind} />
 			)}
-			<CodeLine
-				text={line.text}
-				lang={props.lang}
-				tabWidth={props.tabWidth}
-				newline={!line.noNewline}
-				marks={props.marks}
-				finds={props.finds}
-				words={props.words}
-				glossary={glossary}
-			/>
+			{tableState?.status === "pending" ? (
+				<PendingCells />
+			) : tableCells && tableState?.status === "ready" ? (
+				<LineCellsView
+					table={tableState.table}
+					cells={tableCells}
+					kind={line.kind}
+					partner={partnerCells}
+					wrap={cell !== undefined}
+				/>
+			) : (
+				<CodeLine
+					text={line.text}
+					lang={props.lang}
+					tabWidth={props.tabWidth}
+					newline={!line.noNewline}
+					marks={props.marks}
+					finds={props.finds}
+					words={props.words}
+					glossary={glossary}
+				/>
+			)}
 		</td>
 	);
 }
@@ -2549,6 +2577,8 @@ export function DiffBody(props: {
 	const ignoreWs = ignoreWhitespace.use();
 	const view: View = sideBySide.use() ? "side-by-side" : "unified";
 	const wide = useMedia(NOT_PHONE);
+	// The Table view (CAR-437): its row numbers pin while cells scroll.
+	const csvView = useContext(TableContext) ? view : undefined;
 	const shape = useMemo<Shape>(
 		() => ({ view, split: view === "side-by-side" && wide }),
 		[view, wide],
@@ -3792,6 +3822,7 @@ export function DiffBody(props: {
 						<table
 							ref={table}
 							data-view={view}
+							data-csv={csvView}
 							data-since={props.from !== undefined || undefined}
 							data-tight={tight || undefined}
 							onPointerDown={onPointerDown}
@@ -4530,6 +4561,15 @@ function HunkRows(props: {
 		[items, prose, marked],
 	);
 	const words = hunkMarks.marks;
+	// The Table view compares a pair's cells (CAR-437): the same pairs.
+	const partners = useMemo(() => {
+		const out = new Map<DiffLine, DiffLine>();
+		for (const [del, add] of items.pairs) {
+			out.set(del, add);
+			out.set(add, del);
+		}
+		return out;
+	}, [items]);
 	useEffect(() => {
 		if (hunkMarks.later.length === 0) return;
 		return requestMarks(hunkMarks.later, prose, () => setMarked((n) => n + 1));
@@ -4556,7 +4596,7 @@ function HunkRows(props: {
 	// follows it (the seams, below); null at the hunk's top.
 	let above: string | null = null;
 	return (
-		<>
+		<TablePartners.Provider value={partners}>
 			<tbody>
 				{/* Not code: a selection across hunks leaves the header out. */}
 				<tr
@@ -4848,7 +4888,7 @@ function HunkRows(props: {
 					</tbody>
 				);
 			})}
-		</>
+		</TablePartners.Provider>
 	);
 }
 
