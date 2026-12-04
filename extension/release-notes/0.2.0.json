@@ -1,0 +1,24 @@
+{
+	"version": "0.2.0",
+	"date": null,
+	"notes": [
+		{
+			"id": "CAR-413",
+			"kind": "new",
+			"prs": [367],
+			"text": "The icon counts the PRs waiting on you"
+		}
+	],
+	"none": [
+		{
+			"id": "CAR-412",
+			"prs": [341],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-426",
+			"prs": [354],
+			"why": "test fix"
+		}
+	]
+}
