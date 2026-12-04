@@ -38,9 +38,13 @@ const widthOf = (chars: number): CSSProperties => ({
 const CELL =
 	"inline-block shrink-0 border-line border-r px-2 align-top whitespace-pre-wrap [overflow-wrap:anywhere]";
 
-/** A changed cell: yellow, the other side's value on hover or focus. */
+/**
+ * A changed cell: yellow, the other side's value on hover, focus or a tap.
+ * On touch its hit area reaches 40px tall (principle 5) past the line's
+ * 20px, a little wider too, over the rows around it.
+ */
 const CHANGED =
-	"bg-warn/20 shadow-[inset_0_0_0_1px_var(--color-warn)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
+	"relative pointer-coarse:before:absolute pointer-coarse:before:-inset-x-1 pointer-coarse:before:-inset-y-2.5 bg-warn/20 shadow-[inset_0_0_0_1px_var(--color-warn)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
 /** While the document is read: the row's code is a skeleton in place. */
 export function PendingCells() {
@@ -151,6 +155,7 @@ export function TableHeader(props: { table: CsvTable }) {
 		const section = el?.closest("section");
 		if (!el || !section) return;
 		let frame = 0;
+		let watching = false;
 		const place = () => {
 			frame = 0;
 			const cells = section.querySelector<HTMLElement>("[data-csv-cells]");
@@ -172,19 +177,39 @@ export function TableHeader(props: { table: CsvTable }) {
 		const later = () => {
 			if (frame === 0) frame = requestAnimationFrame(place);
 		};
-		place();
-		document.addEventListener("scroll", later, true);
-		window.addEventListener("resize", later);
 		const sizes = new ResizeObserver(later);
-		sizes.observe(section);
 		// Rows arriving or leaving (a context fold opened) move the first one.
 		const rows = new MutationObserver(later);
-		rows.observe(section, { childList: true, subtree: true });
+		// Only while the file is on screen: many open tables cost nothing
+		// off it (each placement reads the layout).
+		const watch = (on: boolean) => {
+			if (on === watching) return;
+			watching = on;
+			if (on) {
+				document.addEventListener("scroll", later, true);
+				window.addEventListener("resize", later);
+				sizes.observe(section);
+				rows.observe(section, { childList: true, subtree: true });
+				later();
+			} else {
+				document.removeEventListener("scroll", later, true);
+				window.removeEventListener("resize", later);
+				sizes.disconnect();
+				rows.disconnect();
+			}
+		};
+		const seen =
+			typeof IntersectionObserver === "undefined"
+				? null
+				: new IntersectionObserver((entries) => {
+						watch(entries.some((e) => e.isIntersecting));
+					});
+		if (seen) seen.observe(section);
+		else watch(true);
+		place();
 		return () => {
-			document.removeEventListener("scroll", later, true);
-			window.removeEventListener("resize", later);
-			sizes.disconnect();
-			rows.disconnect();
+			seen?.disconnect();
+			watch(false);
 			if (frame !== 0) cancelAnimationFrame(frame);
 		};
 	}, []);

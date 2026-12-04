@@ -5,6 +5,8 @@ import {
 	marksReady,
 	openFiles,
 	progress,
+	tapHeight,
+	tapWidth,
 } from "./files-ui";
 import { expect, expectLoadingThen, test } from "./fixtures";
 
@@ -30,6 +32,8 @@ const ps1Rows = () => {
 	const r = [...BASE_ROWS];
 	r[0] = "1,item1,1.25,plain";
 	r[16] = '17,item17,1.00,"two\nlines"';
+	// Only its quoting changed: the same cells.
+	r[20] = '21,"item21",1.00,plain';
 	r.splice(8, 1);
 	r.push(`25,new,9.99,${XSS}`);
 	return r;
@@ -65,6 +69,7 @@ test("a .csv opens as a table: changed cells yellow with the old value, removed 
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	await pr(fixture);
 	const s = await startCrb();
@@ -98,6 +103,11 @@ test("a .csv opens as a table: changed cells yellow with the old value, removed 
 	);
 	await changed.focus();
 	await expect(page.locator("[role=tooltip]:visible")).toHaveText("Was: 1.00");
+	if (isMobile) {
+		// A finger's target: 40px however short the line.
+		expect(await tapHeight(changed)).toBeGreaterThanOrEqual(40);
+		expect(await tapWidth(changed)).toBeGreaterThanOrEqual(40);
+	}
 	// Row 9, removed: its cells on a red row.
 	const gone = section.locator(
 		'[data-testid="diff-line"][data-kind="del"][data-old-no="10"]',
@@ -112,6 +122,23 @@ test("a .csv opens as a table: changed cells yellow with the old value, removed 
 	const rest = line(section, "lines").locator('[data-csv-col="3"]');
 	await expect(rest).toHaveText("lines");
 	await expect(rest).toHaveAttribute("data-cont", "");
+	// Row 21's change is only its quotes: same cells, so both rows show
+	// their text, its word marks and all, never two identical rows.
+	for (const [kind, attr] of [
+		["add", "data-new-no"],
+		["del", "data-old-no"],
+	] as const) {
+		const row = section.locator(
+			`[data-testid="diff-line"][data-kind="${kind}"][${attr}="22"]`,
+		);
+		await expect(row.locator("[data-csv-raw]")).toHaveCount(1);
+		await expect(row.locator("[data-csv-cells]")).toHaveCount(0);
+	}
+	await expect(
+		section.locator(
+			'[data-testid="diff-line"][data-kind="add"][data-new-no="22"]',
+		),
+	).toContainText('21,"item21",1.00,plain');
 	// The added row's markup is its text.
 	const xss = line(section, "new").locator('[data-csv-col="3"]');
 	await expect(xss).toHaveText('<img src=x onerror="window.__xss=1">');

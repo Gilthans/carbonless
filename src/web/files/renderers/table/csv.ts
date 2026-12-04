@@ -48,8 +48,10 @@ export type SideCells = Map<number, LineCells>;
  * Parses one side's lines (line `n` at index `n - 1`). Quotes follow RFC
  * 4180 in a `.csv`: a field starting with `"` runs to the next lone `"`
  * (`""` is a quote), commas and line breaks inside it; a quote elsewhere
- * is text, as is anything after a closing quote. A `.tsv` has no quoting
- * (IANA's format): every character but a tab is text. A trailing `\r`
+ * is text, as is anything after a closing quote. A `.tsv` is quoted the same
+ * way (Excel's and Sheets' exports quote a field holding a tab or a
+ * line break). A UTF-8 BOM before the first line (Excel's "CSV UTF-8")
+ * is not text: a quote after it still opens a field. A trailing `\r`
  * (CRLF) is the line's end, not its text. Null when a quoted field never
  * closes: the file isn't one the table can show.
  */
@@ -58,12 +60,12 @@ export function parseSide(
 	delimiter: "," | "\t",
 ): SideCells | null {
 	const out: SideCells = new Map();
-	const quoting = delimiter === ",";
 	let inQuote = false;
 	let col = 0;
 	for (let i = 0; i < lines.length; i++) {
 		const text = lines[i] ?? "";
-		const body = text.endsWith("\r") ? text.slice(0, -1) : text;
+		const line = i === 0 && text.startsWith("\uFEFF") ? text.slice(1) : text;
+		const body = line.endsWith("\r") ? line.slice(0, -1) : line;
 		const start = col;
 		const cont = inQuote;
 		const cells: string[] = [];
@@ -88,7 +90,7 @@ export function parseSide(
 				fresh = true;
 				continue;
 			}
-			if (quoting && ch === '"' && fresh) {
+			if (ch === '"' && fresh) {
 				inQuote = true;
 				fresh = false;
 				continue;
@@ -203,4 +205,15 @@ export function changedCells(
 		if (theirs !== cell) out.set(col, theirs ?? "");
 	});
 	return out;
+}
+
+/**
+ * Whether a paired line shows its change as cells: some cell of it
+ * differs from its partner's. A change only in how cells are written
+ * (quotes added or dropped, `a"b` re-quoted as `"a""b"`) parses to the
+ * same cells: that row shows its text instead, with Text's word marks,
+ * so the change is never invisible (principle 2).
+ */
+export function showsChange(mine: LineCells, other: LineCells): boolean {
+	return mine.text === other.text || changedCells(mine, other).size > 0;
 }

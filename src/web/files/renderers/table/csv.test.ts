@@ -5,6 +5,7 @@ import {
 	changedCells,
 	type LineCells,
 	parseSide,
+	showsChange,
 	tableDelimiter,
 } from "./csv";
 
@@ -85,11 +86,32 @@ describe("parseSide", () => {
 		expect(parseSide(['a,"open', "b,c"], ",")).toBeNull();
 	});
 
-	it("splits a .tsv at tabs, quotes as text", () => {
-		expect(cellsAt(['a\t"b\tc', "1\t2"], "\t")).toEqual([
-			{ col: 0, cells: ["a", '"b', "c"], cont: false },
+	it("splits a .tsv at tabs, a quote mid-field as text", () => {
+		expect(cellsAt(['a\tb"c\td', "1\t2"], "\t")).toEqual([
+			{ col: 0, cells: ["a", 'b"c', "d"], cont: false },
 			{ col: 0, cells: ["1", "2"], cont: false },
 		]);
+	});
+
+	it("reads a .tsv's quoted fields as Excel and Sheets export them: a tab, a quote, a line break inside", () => {
+		expect(
+			cellsAt(['a\t"b\tc"\t"say ""hi"""', '1\t"two', 'lines"\t3'], "\t"),
+		).toEqual([
+			{ col: 0, cells: ["a", "b\tc", 'say "hi"'], cont: false },
+			{ col: 0, cells: ["1", "two"], cont: false },
+			{ col: 1, cells: ["lines", "3"], cont: true },
+		]);
+	});
+
+	it("takes a UTF-8 BOM before the first line as no text (Excel's CSV UTF-8)", () => {
+		expect(cellsAt(["\uFEFFid,name", "1,a"])[0]?.cells).toEqual(["id", "name"]);
+		expect(cellsAt(['\uFEFF"id, key","name"'])[0]?.cells).toEqual([
+			"id, key",
+			"name",
+		]);
+		// The row's own text keeps it: the line is still the diff's line.
+		const side = parseSide(["\uFEFFa,b"], ",");
+		expect(side?.get(1)?.text).toBe("\uFEFFa,b");
 	});
 
 	it("reads an empty line as one empty cell", () => {
@@ -142,6 +164,41 @@ describe("cellsOf", () => {
 			cellsOf(t, { kind: "add", newNo: 2, text: "other" }),
 		).toBeUndefined();
 		expect(cellsOf(t, { kind: "del", oldNo: 9, text: "old" })).toBeUndefined();
+	});
+});
+
+describe("showsChange", () => {
+	const pair = (oldText: string, newText: string) => {
+		const t = buildTable({ old: [oldText], new: [newText] }, ",");
+		const del = t && cellsOf(t, { kind: "del", oldNo: 1, text: oldText });
+		const add = t && cellsOf(t, { kind: "add", newNo: 1, text: newText });
+		if (!del || !add) throw new Error("no cells");
+		return { del, add };
+	};
+
+	it("a row whose cells changed shows them", () => {
+		const { del, add } = pair("1,a", "1,b");
+		expect(showsChange(add, del)).toBe(true);
+		expect(showsChange(del, add)).toBe(true);
+	});
+
+	it.each([
+		['5,"widget",1', "5,widget,1"],
+		['a"b,c', '"a""b",c'],
+		['"x"y,1', "xy,1"],
+	])(
+		"a change only in quoting (%s → %s) doesn't show in cells: the row shows its text",
+		(before, after) => {
+			const { del, add } = pair(before, after);
+			expect(showsChange(add, del)).toBe(false);
+			expect(showsChange(del, add)).toBe(false);
+		},
+	);
+
+	it("a row that lost a trailing cell shows its text (no cell of it differs)", () => {
+		const { del, add } = pair("1,2,3", "1,2");
+		expect(showsChange(add, del)).toBe(false);
+		expect(showsChange(del, add)).toBe(true);
 	});
 });
 

@@ -145,7 +145,7 @@ import {
 } from "./linePicks";
 import { isOrphanLeft, leftNo, orphanBase, rowSelector } from "./orphanLeft";
 import { type Marker, pieceMark } from "./pieceMark";
-import { cellsOf } from "./renderers/table/csv";
+import { cellsOf, showsChange } from "./renderers/table/csv";
 import {
 	LineCellsView,
 	PendingCells,
@@ -1241,10 +1241,16 @@ function CodeCell(props: {
 	const tableState = useContext(TableContext);
 	const partners = useContext(TablePartners);
 	const table = tableState?.status === "ready" ? tableState.table : null;
-	const tableCells = table ? cellsOf(table, line) : undefined;
 	const partner =
 		table && line.kind !== "ws" ? partners.get(line as DiffLine) : undefined;
 	const partnerCells = table && partner ? cellsOf(table, partner) : undefined;
+	const parsed = table ? cellsOf(table, line) : undefined;
+	// A paired row whose change doesn't show in its cells (only quoting
+	// changed) shows its text, with Text's word marks (showsChange).
+	const tableCells =
+		parsed && partnerCells && !showsChange(parsed, partnerCells)
+			? undefined
+			: parsed;
 	const bubbles =
 		(bubble ? 1 : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
@@ -1258,6 +1264,8 @@ function CodeCell(props: {
 			data-hunk={props.hunk}
 			data-order={props.order}
 			data-orphan={line.orphan || undefined}
+			// The Table view shows this row as text: only its quoting changed.
+			data-csv-raw={parsed && !tableCells ? "" : undefined}
 			data-kind={cell ? line.kind : undefined}
 			data-landed={cell?.landed || undefined}
 			data-commented={cell?.commented ? "" : undefined}
