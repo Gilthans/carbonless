@@ -1679,3 +1679,53 @@ describe("unread agent messages", () => {
 		expect(screen.queryByTestId("tree-agent-unread")).toBeNull();
 	});
 });
+
+describe("FileTree: a custom cluster layout (CAR-240)", () => {
+	afterEach(cleanup);
+
+	it("a split file's row and its folder count the same layout clusters", () => {
+		// Four added lines cut before new 3: two layout clusters of one.
+		const split: FileView = {
+			...file(0, "src/x/split.ts", ["unreviewed"]),
+			clusters: [
+				{
+					key: "0:0",
+					kind: "lines",
+					oldStart: 1,
+					oldCount: 0,
+					newStart: 1,
+					newCount: 4,
+					removed: [],
+					added: ["a", "b", "c", "d"],
+					lines: 4,
+					state: "unreviewed",
+				},
+			],
+			layout: { cuts: [{ before: ["n", 3], by: "me" }], joins: [] },
+		};
+		const plain = file(1, "src/x/plain.ts", ["unreviewed"]);
+		render(
+			<FileTree
+				files={[split, plain]}
+				unit="clusters"
+				current={null}
+				onSelect={() => {}}
+			/>,
+		);
+		const count = (row: HTMLElement) =>
+			within(row.querySelector('[data-testid="change-count"]') as HTMLElement)
+				.getAllByRole("img")
+				.map((g) => g.getAttribute("aria-label"))
+				.find((l) => l?.endsWith("cluster") || l?.endsWith("clusters"));
+		const row = (name: RegExp) => screen.getByRole("button", { name });
+		expect(count(row(/split\.ts/))).toBe("2 clusters");
+		expect(count(row(/plain\.ts/))).toBe("1 cluster");
+		// The folder sums its files' clusters as their rows count them.
+		const folder = document.querySelector(
+			'[data-folder-group="src/x"]',
+		) as HTMLElement;
+		const folderRow = within(folder).getAllByRole("button")[0] as HTMLElement;
+		expect(count(folderRow)).toBe("3 clusters");
+		expect(numbers(folderRow)).toBe("0 / 3 clusters · 2 files left");
+	});
+});

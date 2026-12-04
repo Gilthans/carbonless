@@ -20,7 +20,16 @@ import {
 	useState,
 } from "react";
 import type { SpanAgentThread } from "../../../../shared/agent";
-import { type LineRanges, size } from "../../../../shared/lineRanges";
+import {
+	type LayoutView,
+	layoutChanges,
+	layoutViews,
+} from "../../../../shared/layoutMarks";
+import {
+	type LineRanges,
+	normalize,
+	size,
+} from "../../../../shared/lineRanges";
 import type { SincePiece } from "../../../../shared/pieces";
 import type {
 	ClusterView,
@@ -29,6 +38,7 @@ import type {
 	FileView,
 	ReviewThread,
 	SinceMark,
+	StateChange,
 } from "../../../../shared/types";
 import { AgentBubble } from "../../../agent/AgentBubble";
 import { AgentComposer } from "../../../agent/AgentComposer";
@@ -114,6 +124,7 @@ import {
 	type LineAnchor,
 	lineAnchor,
 	orphanSource,
+	partLines,
 	rebuildSides,
 	type Tone,
 } from "./markdownDoc";
@@ -146,6 +157,12 @@ export function MarkdownView(props: {
 	/** A cluster's box; in the since view, one piece of it. */
 	onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
+	/**
+	 * Line marks to save at once: a layout cluster's box (CAR-240), as
+	 * DiffBody's. With it, the full diff boxes a custom layout's clusters,
+	 * one each; without it, each git cluster keeps its own box.
+	 */
+	onMark?: (changes: StateChange[]) => void;
 	/**
 	 * The review's threads, and where FileDiff placed this file's on its
 	 * lines (the hunks and the whole document): each shows under the block
@@ -227,12 +244,19 @@ export function MarkdownView(props: {
 		onToggle: props.onToggle,
 		onCrossOff: props.onCrossOff,
 		onSinceMark: props.onSinceMark,
+		onMark: props.onMark,
 	});
 	marks.current = {
 		onToggle: props.onToggle,
 		onCrossOff: props.onCrossOff,
 		onSinceMark: props.onSinceMark,
+		onMark: props.onMark,
 	};
+	// The full diff under a custom cluster layout (CAR-240): a box per
+	// layout cluster, as the line view draws it. Null under the default
+	// layout, or one that doesn't hold every line exactly once (fail-safe:
+	// the git clusters' boxes).
+	const layout = from === undefined && props.onMark ? tiledLayout(file) : null;
 	// The file's two sides, their blocks and HTML: from what was read alone,
 	// never again for a mark.
 	const base = useMemo(() => {
@@ -278,7 +302,30 @@ export function MarkdownView(props: {
 		try {
 			const clusters = new Map(file.clusters.map((c) => [c.key, c]));
 			const units: (DocUnit & { control: UnitControl })[] = [];
-			if (from === undefined) {
+			if (from === undefined && layout) {
+				for (const lv of layout) {
+					const c = lv.view;
+					if (ignoreWs && c.whitespaceOnly) continue;
+					const control: UnitControl = {
+						cluster: c,
+						toggle: () => marks.current.onMark?.(layoutChanges(lv, "toggle")),
+						crossOff: () =>
+							marks.current.onMark?.(layoutChanges(lv, "crossOff")),
+						ws: c.whitespaceOnly === true,
+						carried: c.carried,
+					};
+					// Each part (a run of one git cluster's lines) on its own
+					// row, so the unchanged blocks between a join's runs draw
+					// as unchanged; the first holds the cluster's one box.
+					lv.parts.forEach((part, i) => {
+						units.push({
+							key: i === 0 ? c.key : `${c.key}~${i}`,
+							...partLines([part]),
+							control: i === 0 ? control : { ...control, boxElsewhere: true },
+						});
+					});
+				}
+			} else if (from === undefined) {
 				for (const c of file.clusters) {
 					if (c.kind !== "lines") continue;
 					if (ignoreWs && c.whitespaceOnly) continue;
@@ -377,6 +424,7 @@ export function MarkdownView(props: {
 		base,
 		hunks.data,
 		file.clusters,
+		layout,
 		file.path,
 		from,
 		ignoreWs,
@@ -1350,6 +1398,8 @@ export function MarkdownView(props: {
 			const u = units.get(k);
 			return u ? [{ key: k, u }] : [];
 		});
+		// One box per unit: a layout cluster's later runs show none of their own.
+		const boxes = controls.filter(({ u }) => !u.boxElsewhere);
 		// A gone cluster's lines (the compared patch set's) are red until marked.
 		const gone = controls.some(
 			({ u }) => u.entry?.kind === "gone" && u.cluster.state === "unreviewed",
@@ -1458,11 +1508,11 @@ export function MarkdownView(props: {
 			// Base lines aren't the compared patch set's: all on the new side.
 			right = under(right, rows);
 		}
-		const chips = controls.flatMap(({ key, u }) => {
+		const chips = boxes.flatMap(({ key, u }) => {
 			const chip = unitChips(u, from);
 			return chip ? [<span key={key}>{chip}</span>] : [];
 		});
-		const notes = controls.filter(({ u }) => u.cluster.state === "crossed-off");
+		const notes = boxes.filter(({ u }) => u.cluster.state === "crossed-off");
 		return (
 			<div
 				key={`c${row.units.join(",")}`}
@@ -1479,7 +1529,7 @@ export function MarkdownView(props: {
 					onOld: row.tone === "removed",
 					gutter: (
 						<>
-							{controls.map(({ key, u }) => (
+							{boxes.map(({ key, u }) => (
 								<div
 									key={key}
 									data-testid="md-box"
@@ -1768,6 +1818,33 @@ function onDocClick(event: MouseEvent<HTMLDivElement>) {
 	loadRemoteImage(button, url);
 }
 
+/**
+ * The file's custom layout clusters, when they hold each of its line
+ * clusters' lines exactly once; else null (the git clusters' boxes).
+ */
+function tiledLayout(file: FileView): LayoutView[] | null {
+	const views = layoutViews(file);
+	if (!views) return null;
+	const seen = new Map<string, LineRanges[]>();
+	for (const lv of views) {
+		for (const p of lv.parts) {
+			const list = seen.get(p.whole.key) ?? [];
+			list.push(p.lines);
+			seen.set(p.whole.key, list);
+		}
+	}
+	for (const c of file.clusters) {
+		if (c.kind !== "lines") continue;
+		const list = seen.get(c.key) ?? [];
+		const total = list.reduce((n, r) => n + size(r), 0);
+		const all = normalize(list.flat());
+		const whole =
+			all.length === 1 && all[0]?.[0] === 0 && all[0][1] === c.lines;
+		if (total !== c.lines || !(whole || c.lines === 0)) return null;
+	}
+	return views;
+}
+
 /** A unit's box and what it says of itself. */
 interface UnitControl {
 	cluster: ClusterView;
@@ -1780,6 +1857,11 @@ interface UnitControl {
 	sinceOnly?: "reverted" | "removed" | "unreviewed";
 	/** An orphan run's lines (CAR-216/328), shown as source under its block. */
 	orphan?: { del: string[]; add: string[] };
+	/**
+	 * A later run of a layout cluster (CAR-240): its box, chips and note are
+	 * on its first run's row.
+	 */
+	boxElsewhere?: true;
 }
 
 /** A unit's chips, as the line view's kind row shows them. */

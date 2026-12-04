@@ -14,6 +14,7 @@ import {
 	createRereviewHistory,
 	type RereviewHistory,
 } from "../../../test/rereview-fixture";
+import type { StoredLayout } from "../../shared/layout";
 import type {
 	ClusterState,
 	RereviewAnswer,
@@ -71,11 +72,13 @@ const since = (
 	snapshot: Snapshot,
 	states: Map<string, StateEntry>,
 	sinceNumber: number | null = null,
+	layouts: ReadonlyMap<string, StoredLayout> = new Map(),
 ): SincePatchset => ({
 	...record(number, snapshot, sinceNumber),
 	baseBranch: "main",
 	snapshot,
 	states,
+	layouts,
 });
 const earlierOf = (
 	number: number,
@@ -178,6 +181,85 @@ describe("the engine", () => {
 				},
 			],
 		});
+	});
+
+	/** a.txt at PS1: two runs, each cut in two, and a join across the gap. */
+	const LAYOUT = {
+		cuts: [
+			{ before: ["o", 2] as const, by: "h" },
+			{ before: ["n", 2] as const, by: "h" },
+		],
+		joins: [
+			{ after: ["n", 2] as const, before: ["o", 30] as const, by: "claude" },
+		],
+	};
+
+	it("answerRereview carries the since patch set's layout into start.layoutCarried and answer.files[].layout", async () => {
+		const ps1 = await snap(h.b0, h.p2);
+		const r = await snap(h.b0, h.h3);
+		const target = targetOf(r);
+		const ps = since(1, ps1, marked(ps1), null, new Map([["a.txt", LAYOUT]]));
+		const traced = await traceRereview(h.path, ps, [], target);
+		expect(traced.layoutMaps["a.txt"]).toEqual({
+			fromPath: "a.txt",
+			head: [{ oldStart: 35, oldCount: 1, newStart: 35, newCount: 1 }],
+			base: null,
+		});
+		const { answer, start } = answerRereview(traced, ps, [], target);
+		expect(answer.files.find((f) => f.path === "a.txt")?.layout).toEqual(
+			LAYOUT,
+		);
+		expect(answer.files.find((f) => f.path === "new.txt")).not.toHaveProperty(
+			"layout",
+		);
+		expect(start.layoutCarried).toEqual({
+			from: 1,
+			files: [{ path: "a.txt", ...LAYOUT }],
+		});
+		// A stored entry that never took effect on PS1 carries nothing, even
+		// where its row is a changed line of the target.
+		const junk = since(
+			1,
+			ps1,
+			marked(ps1),
+			null,
+			new Map([
+				[
+					"a.txt",
+					{ cuts: [{ before: ["n", 35] as const, by: "h" }], joins: [] },
+				],
+			]),
+		);
+		const none = answerRereview(traced, junk, [], target);
+		expect(none.start).not.toHaveProperty("layoutCarried");
+		expect(none.answer.files.some((f) => f.layout)).toBe(false);
+	});
+
+	it("a layout never changes carried marks", async () => {
+		const ps1 = await snap(h.b0, h.reworked);
+		const r = await snap(h.b0, h.h3);
+		const target = targetOf(r);
+		const states = marked(ps1);
+		const plain = since(1, ps1, states);
+		const traced = await traceRereview(h.path, plain, [], target);
+		const without = answerRereview(traced, plain, [], target);
+		const withLayout = answerRereview(
+			traced,
+			since(1, ps1, states, null, new Map([["a.txt", LAYOUT]])),
+			[],
+			target,
+		);
+		const clustersOf = (a: RereviewAnswer) =>
+			a.files.map((f) => ({
+				path: f.path,
+				clusters: f.clusters,
+				pieces: f.pieces,
+			}));
+		expect(clustersOf(withLayout.answer)).toEqual(clustersOf(without.answer));
+		expect(withLayout.answer.toRead).toEqual(without.answer.toRead);
+		expect(withLayout.start.layoutCarried?.files).toHaveLength(1);
+		const { layoutCarried: _carried, ...marks } = withLayout.start;
+		expect(marks).toEqual(without.start);
 	});
 
 	it("a reworked cluster is reworked and counts; a crossed-off one carries crossed off", async () => {
@@ -1820,6 +1902,7 @@ describe("toRead.withoutWhitespaceOnly (CAR-247)", () => {
 				interdiff: { status: "unavailable", reason: "unrelated" },
 				traced: [],
 				lineKeys: { old: {}, new: {}, base: {}, baseLine: {} },
+				layoutMaps: {},
 			};
 			const { answer } = answerRereview(
 				traced,

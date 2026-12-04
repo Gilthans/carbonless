@@ -9,8 +9,10 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentThread, SpanAgentThread } from "../../../../shared/agent";
+import type { StoredLayout } from "../../../../shared/layout";
 import type { SincePiece } from "../../../../shared/pieces";
 import type {
 	ClusterView,
@@ -19,6 +21,7 @@ import type {
 	PrOverview,
 	ReviewThread,
 	SessionInfo,
+	StateChange,
 } from "../../../../shared/types";
 import {
 	openAgentComposer,
@@ -162,6 +165,8 @@ type ShowOpts = {
 	readOnly?: boolean;
 	onShowText?: () => void;
 	onToggle?: (c: ClusterView, piece?: unknown) => void;
+	/** A layout cluster's box (CAR-240): without it, the git clusters' boxes. */
+	onMark?: (changes: StateChange[]) => void;
 	onSinceMark?: (p: SincePiece, cross: boolean) => void;
 	sideBySide?: boolean;
 	/** The PR's review threads on the viewed head, placed as FileDiff places them. */
@@ -237,6 +242,7 @@ function show(fx: DocFixture, opts: ShowOpts = {}) {
 					readOnly={o.readOnly}
 					onToggle={o.onToggle ?? (() => {})}
 					onCrossOff={() => {}}
+					onMark={o.onMark}
 					view={<span>switch</span>}
 					onShowText={o.onShowText ?? (() => {})}
 					from={o.from}
@@ -732,6 +738,200 @@ describe("MarkdownView, full diff", () => {
 		release();
 		await doc();
 		expect(screen.queryByTestId("md-loading")).toBeNull();
+	});
+});
+
+describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
+	// README.md's one hunk: three added paragraphs, lines 3-7.
+	const R_OLD = ["# Readme", ""];
+	const R_NEW = [
+		"# Readme",
+		"",
+		"Alpha para.",
+		"",
+		"Beta para.",
+		"",
+		"Gamma para.",
+	];
+	const R_EDITS: Edit[] = [{ key: "k1", new: [3, 8] }];
+	const split: StoredLayout = {
+		cuts: [
+			{ before: ["n", 5], by: "h" },
+			{ before: ["n", 7], by: "h" },
+		],
+		joins: [],
+	};
+	const laidOut = (fx: DocFixture, layout: StoredLayout): DocFixture => ({
+		...fx,
+		file: { ...fx.file, layout },
+	});
+
+	it("a split hunk shows a box per layout cluster; ticking one marks only its lines", async () => {
+		const onMark = vi.fn();
+		const onToggle = vi.fn();
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), split), {
+			onMark,
+			onToggle,
+		});
+		const root = await doc();
+		expectCoverage(root, ["layout:n3", "layout:n5", "layout:n7"]);
+		expect(rowOf(root, "layout:n5")?.textContent).toContain("Beta para.");
+		fireEvent.click(
+			boxOf(root, "layout:n5")?.querySelector("input") as HTMLInputElement,
+		);
+		expect(onToggle).not.toHaveBeenCalled();
+		expect(onMark).toHaveBeenCalledWith([
+			{ key: "k1", state: "unreviewed", reviewedLines: [[2, 4]] },
+		]);
+	});
+
+	it("the default layout, or no onMark, keeps the git clusters' boxes", async () => {
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), split));
+		expectCoverage(await doc(), ["k1"]);
+		cleanup();
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), { cuts: [], joins: [] }), {
+			onMark: () => {},
+		});
+		expectCoverage(await doc(), ["k1"]);
+	});
+
+	// Two edited paragraphs with an unchanged one between, joined into one.
+	const J_OLD = [
+		"# T",
+		"",
+		"Alpha old.",
+		"",
+		"Middle stays.",
+		"",
+		"Omega old.",
+	];
+	const J_NEW = [
+		"# T",
+		"",
+		"Alpha new.",
+		"",
+		"Middle stays.",
+		"",
+		"Omega new.",
+	];
+	const J_EDITS: Edit[] = [
+		{ key: "k1", old: [3, 4], new: [3, 4] },
+		{ key: "k2", old: [7, 8], new: [7, 8] },
+	];
+	const joined: StoredLayout = {
+		cuts: [],
+		joins: [{ after: ["n", 3], before: ["o", 7], by: "h" }],
+	};
+
+	for (const sideBySide of [false, true]) {
+		it(`a cluster joined across an unchanged block: one box, the block drawn unchanged (${sideBySide ? "side by side" : "unified"})`, async () => {
+			const onMark = vi.fn();
+			show(laidOut(docFixture(J_OLD, J_NEW, J_EDITS), joined), {
+				onMark,
+				sideBySide,
+			});
+			const root = await doc();
+			expectCoverage(root, ["layout:o3"]);
+			const middle = [
+				...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]'),
+			].filter((r) => r.textContent?.includes("Middle stays."));
+			expect(middle).toHaveLength(1);
+			const row = middle[0] as HTMLElement;
+			expect(row).toHaveAttribute("data-tone", "same");
+			expect(row.querySelector(".md-new")).toBeNull();
+			if (sideBySide) {
+				expect(
+					row.querySelector('[data-col="old"]:not(.md-gutter)')?.textContent,
+				).toContain("Middle stays.");
+				expect(
+					row.querySelector('[data-col="new"]:not(.md-gutter)')?.textContent,
+				).toContain("Middle stays.");
+			}
+			fireEvent.click(
+				boxOf(root, "layout:o3")?.querySelector("input") as HTMLInputElement,
+			);
+			expect(onMark).toHaveBeenCalledWith([
+				{ key: "k1", state: "reviewed" },
+				{ key: "k2", state: "reviewed" },
+			]);
+		});
+	}
+
+	/** Every changed line as `key:index`, as a tick would mark it. */
+	const linesOf = (fx: DocFixture) =>
+		fx.file.clusters.flatMap((c) =>
+			Array.from({ length: c.lines }, (_, i) => `${c.key}:${i}`),
+		);
+	const marked = (c: ClusterView, ch: StateChange): string[] => {
+		if (ch.state === "reviewed")
+			return Array.from({ length: c.lines }, (_, i) => `${ch.key}:${i}`);
+		return (ch.reviewedLines ?? []).flatMap(([s, e]) =>
+			Array.from({ length: e - s }, (_, i) => `${ch.key}:${s + i}`),
+		);
+	};
+
+	it("property: under any stored layout, every changed line is in exactly one box", async () => {
+		const base = docFixture(OLD, NEW, EDITS);
+		const span = (side: "o" | "n", r?: [number, number]) =>
+			r
+				? Array.from({ length: r[1] - r[0] }, (_, i): ["o" | "n", number] => [
+						side,
+						r[0] + i,
+					])
+				: [];
+		const rows = EDITS.flatMap((e) => [
+			...span("o", e.old),
+			...span("n", e.new),
+		]);
+		// Named rows, and some no changed line is (a forged or stale layout).
+		const rowArb = fc.oneof(
+			fc.constantFrom(...rows),
+			fc.tuple(
+				fc.constantFrom("o" as const, "n" as const),
+				fc.integer({ min: -2, max: 40 }),
+			),
+		);
+		const layoutArb = fc.record({
+			cuts: fc.array(fc.record({ before: rowArb, by: fc.constant("h") }), {
+				maxLength: 8,
+			}),
+			joins: fc.array(
+				fc.oneof(
+					fc.integer({ min: 1, max: rows.length - 1 }).map((i) => ({
+						after: rows[i - 1] as ["o" | "n", number],
+						before: rows[i] as ["o" | "n", number],
+						by: "h",
+					})),
+					fc.record({ after: rowArb, before: rowArb, by: fc.constant("h") }),
+				),
+				{ maxLength: 6 },
+			),
+		});
+		const byKey = new Map(base.file.clusters.map((c) => [c.key, c]));
+		await fc.assert(
+			fc.asyncProperty(layoutArb, async (layout) => {
+				cleanup();
+				const ticks: string[] = [];
+				const onShowText = vi.fn();
+				show(laidOut(base, layout as StoredLayout), {
+					onShowText,
+					onToggle: (c) =>
+						ticks.push(...marked(c, { key: c.key, state: "reviewed" })),
+					onMark: (changes) => {
+						for (const ch of changes)
+							ticks.push(...marked(byKey.get(ch.key) as ClusterView, ch));
+					},
+				});
+				const root = await doc();
+				expect(onShowText).not.toHaveBeenCalled();
+				for (const box of root.querySelectorAll<HTMLInputElement>(
+					'[data-testid="md-box"] input[type="checkbox"]',
+				))
+					fireEvent.click(box);
+				expect([...ticks].sort()).toEqual([...linesOf(base)].sort());
+			}),
+			{ numRuns: 25 },
+		);
 	});
 });
 

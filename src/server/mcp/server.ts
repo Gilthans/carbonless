@@ -38,6 +38,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "../registry.js";
+import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { BUILD } from "../version.js";
 import type { JoinableReview } from "./reviews.js";
 import {
@@ -184,8 +185,25 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		if (error instanceof RefusedReviewError) {
 			return fail("refused", error.message);
 		}
+		if (error instanceof LayoutRefusedError) {
+			return fail("refused", layoutReason(error));
+		}
+		// A layout write on a patch set the reviewer moved off (or another
+		// crb started one elsewhere): nothing written.
+		if (error instanceof StaleSnapshotError) {
+			return fail("refused", error.message);
+		}
 		throw error;
 	}
+}
+
+/** A refused layout edit's reason, naming the cluster ids at fault (when it doesn't already). */
+function layoutReason(error: LayoutRefusedError): string {
+	const ids = error.ids ?? [];
+	const missing = ids.filter((id) => !error.reason.includes(id));
+	return missing.length > 0
+		? `${error.reason}: ${missing.join(", ")}`
+		: error.reason;
 }
 
 /** The review id in a review's link (`…/r/<id>…`) or a bare id. */
@@ -533,6 +551,75 @@ export function createMcpServer(
 			run(async () => {
 				const { host, secret } = await tokenHost(token);
 				return await host.sessionProgress(secret);
+			}),
+	);
+
+	// Cluster layouts (CAR-240): the agent splits, merges and resets on the
+	// reviewer's request; marks are never touched (principle 2).
+	const ROW = z
+		.object({ side: z.enum(["LEFT", "RIGHT"]), line: LINE })
+		.strict();
+	const PATH = z.string().min(1).max(4096);
+	const rowOf = (r: z.infer<typeof ROW>) =>
+		[r.side === "LEFT" ? "o" : "n", r.line] as const;
+	server.registerTool(
+		"clusters",
+		{
+			description:
+				"The review's clusters per changed file of its latest head: id, old and new line ranges (inclusive), changed lines, reviewed and crossed-off lines, and whether the file's layout is default or custom. Read-only.",
+			inputSchema: TOKEN,
+		},
+		({ token }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return { files: await host.sessionClusters(secret) };
+			}),
+	);
+	server.registerTool(
+		"split",
+		{
+			description:
+				"Only when the reviewer asks: make the changed lines from `from` to `to` (in the order the page shows them; LEFT old, RIGHT new) one cluster of `path`. Never marks anything. Returns the file's clusters.",
+			inputSchema: { ...TOKEN, path: PATH, from: ROW, to: ROW },
+		},
+		({ token, path, from, to }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, {
+					op: "split",
+					from: rowOf(from),
+					to: rowOf(to),
+				});
+			}),
+	);
+	server.registerTool(
+		"merge",
+		{
+			description:
+				"Only when the reviewer asks: merge two or more adjacent clusters of `path` (ids as clusters lists them) into one. Never marks anything. Returns the file's clusters.",
+			inputSchema: {
+				...TOKEN,
+				path: PATH,
+				ids: z.array(z.string().max(32)).min(2).max(2000),
+			},
+		},
+		({ token, path, ids }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, { op: "merge", ids });
+			}),
+	);
+	server.registerTool(
+		"reset",
+		{
+			description:
+				"Only when the reviewer asks: put `path`'s clusters back to the default layout. Never marks anything. Returns the file's clusters.",
+			inputSchema: { ...TOKEN, path: PATH },
+		},
+		({ token, path }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, { op: "reset" });
 			}),
 	);
 

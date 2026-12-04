@@ -458,6 +458,37 @@ Tests read the units the same way in jsdom and on a live page
 `expectEveryUnitMarkable` in `e2e/fixtures.ts`, `e2e/markable.spec.ts`);
 add every new kind of diff row to them.
 
+## A layout can't hide a change
+
+Clusters can be split and merged by hand or by an agent (CAR-240). The
+owner: "No matter what cluster splits the user or the AI makes, it's
+impossible for a changed line not to appear in the PR diff. If the AI
+mistakenly forgot to mark a cluster - it will still appear. Even if a
+malicious user tries to hide a change, I want it to be impossible."
+
+**Every changed line of the comparison appears in exactly one cluster,
+unreviewed until a human marks it, whatever layout is stored.**
+
+A stored layout holds only boundaries before named rows, never lines or a
+state; lines always come from git. A bad entry is dropped on its own (two
+clusters join or separate, never fewer lines), and marks stay per line:
+splitting, merging or carrying a layout never marks or unmarks anything, and
+a merged cluster of a reviewed and an unreviewed part shows partly
+reviewed. Tests that try to break it: the layout property test
+(`src/shared/layout.property.test.ts`), the markable property test, the
+forged-layout e2e and the MCP test that checks no mark changes.
+
+- **Advanced.** Split, merge and reset controls show only with Settings →
+  Advanced on (per browser, off by default). Layouts that already exist
+  (the reviewer's earlier ones, an agent's) show either way: they are
+  review data, and the invariant doesn't depend on the setting. An agent
+  splits and merges through MCP with no setting needed.
+- **Dividers look the same whoever made them.** A boundary made by hand or
+  by an agent looks exactly like a default one; authorship is data, never
+  shown. Dividers go by shape: clusters that touch always get one, and a
+  boundary across a gap gets one (with its join control) only with Advanced
+  on and the patch set writable.
+
 ## Verify against a real PR, not only fixtures
 
 Synthetic fixtures prove behaviour; a real PR proves the assumptions about the

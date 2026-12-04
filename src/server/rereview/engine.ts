@@ -1,3 +1,11 @@
+import { orderedRows, rowKey } from "../../shared/displayOrder.js";
+import {
+	applyLayout,
+	carryLayout,
+	fileLayout,
+	type LayoutMap,
+	type StoredLayout,
+} from "../../shared/layout.js";
 import {
 	all,
 	fromIndexes,
@@ -10,6 +18,7 @@ import { type MdBlock, markdownBlocks } from "../../shared/markdownBlocks.js";
 import {
 	clusterAt,
 	cutRunsAtBlocks,
+	cutRunsAtLayout,
 	fileLevelSides,
 	lineRuns,
 	type SincePiece,
@@ -90,6 +99,8 @@ export type SincePatchset = PatchsetRecord & {
 	baseBranch: string;
 	snapshot: Snapshot;
 	states: Map<string, StateEntry>;
+	/** Its stored cluster layouts (CAR-240), by path: what the start carries. */
+	layouts: ReadonlyMap<string, StoredLayout>;
 };
 
 /** An earlier patch set the carry may fall back on (P8). */
@@ -98,7 +109,63 @@ export type EarlierPatchset = PatchsetRecord & {
 	states: Map<string, StateEntry>;
 };
 
-export type TargetSnapshot = Snapshot & { baseBranch: string };
+export type TargetSnapshot = Snapshot & {
+	baseBranch: string;
+} & LaidOut;
+
+/**
+ * A viewed snapshot's own cluster layouts (CAR-240), by path, when it is a
+ * patch set already (an empty map: one with none); absent for a head that
+ * is no patch set yet, whose since view shows the layouts its start would
+ * carry (the answer's `layout`, as overlayCarries previews them).
+ */
+export interface LaidOut {
+	layouts?: ReadonlyMap<string, StoredLayout>;
+}
+
+/**
+ * The layout the since view's pieces of a file are cut at: the viewed
+ * snapshot's own when it is a patch set, else the one its start would
+ * carry (sinceFileHunks). Raw: fileLayout drops what doesn't fit.
+ */
+function sinceLayout(
+	target: LaidOut,
+	entry: { path: string; layout?: StoredLayout },
+): StoredLayout | undefined {
+	return target.layouts ? target.layouts.get(entry.path) : entry.layout;
+}
+
+/**
+ * Each changed row of the viewed snapshot's file ("o<base line>",
+ * "n<head line>", rowKey) to the id of its layout cluster under `stored`
+ * (fileLayout): what the since view's pieces are cut by.
+ */
+function layoutIds(
+	clusters: readonly Cluster[],
+	stored: StoredLayout | undefined,
+): Map<string, string> {
+	const out = new Map<string, string>();
+	const byKey = new Map(clusters.map((c) => [c.key, c]));
+	for (const lc of fileLayout(clusters, stored ?? null).clusters) {
+		for (const part of lc.parts) {
+			const c = byKey.get(part.key);
+			if (!c) continue;
+			for (const [from, to] of part.lines) {
+				for (let i = from; i < to; i++) {
+					out.set(
+						rowKey(
+							i < c.removed.length
+								? ["o", c.oldStart + i]
+								: ["n", c.newStart + i - c.removed.length],
+						),
+						lc.id,
+					);
+				}
+			}
+		}
+	}
+	return out;
+}
 
 /**
  * The engine's state-free work for one comparison, what the cache holds:
@@ -112,6 +179,12 @@ export interface Traced {
 	shape: Shape;
 	interdiff: Interdiff;
 	traced: TracedCluster[];
+	/**
+	 * By the target's path: how its rows map from the since patch set's
+	 * file, for carrying that file's cluster layout (CAR-240). Absent for a
+	 * file the since patch set's head doesn't have.
+	 */
+	layoutMaps: Record<string, LayoutMap>;
 	lineKeys: {
 		/** By the virtual rebase's path, old line → since cluster key. */
 		old: Record<string, Record<number, string>>;
@@ -265,7 +338,11 @@ async function mappersInto(
 	repo: string,
 	source: { mergeBase: string; head: string; snapshot: Snapshot },
 	target: Snapshot,
-): Promise<Map<string, FileMappers>> {
+): Promise<{
+	mappers: Map<string, FileMappers>;
+	/** The same maps as plain hunks, for the layout carry (Traced.layoutMaps). */
+	layoutMaps: Record<string, LayoutMap>;
+}> {
 	const paths = new Set<string>();
 	pathsOf(target, paths);
 	pathsOf(source.snapshot, paths);
@@ -274,11 +351,22 @@ async function mappersInto(
 		diffMap(repo, source.mergeBase, target.base, paths),
 	]);
 	const result = new Map<string, FileMappers>();
+	const layoutMaps: Record<string, LayoutMap> = {};
 	for (const file of target.files) {
 		const head = bd.get(file.path);
 		// Not in the source head: nothing of it could have been reviewed.
 		if (head?.status === "added") continue;
 		const base = ac.get(file.oldPath ?? file.path);
+		layoutMaps[file.path] = {
+			fromPath: head?.oldPath ?? file.path,
+			head: head ? head.hunks : null,
+			base:
+				base === undefined
+					? null
+					: base.status === "added"
+						? "none"
+						: base.hunks,
+		};
 		result.set(file.path, {
 			bd: head ? createLineMapper(head.hunks) : IDENTITY,
 			ac:
@@ -290,7 +378,7 @@ async function mappersInto(
 			...(head?.oldPath !== undefined ? { oldPath: head.oldPath } : {}),
 		});
 	}
-	return result;
+	return { mappers: result, layoutMaps };
 }
 
 const sourceOf = (ps: {
@@ -315,7 +403,7 @@ const sourceOf = (ps: {
  */
 export async function traceRereview(
 	repo: string,
-	ps: Omit<SincePatchset, "states">,
+	ps: Omit<SincePatchset, "states" | "layouts">,
 	earlier: Omit<EarlierPatchset, "states">[],
 	target: TargetSnapshot,
 	signal?: AbortSignal,
@@ -340,14 +428,16 @@ export async function traceRereview(
 	};
 	// No carry across an unavailable interdiff: nothing is traced.
 	if (interdiff.status !== "available") {
-		return { shape, interdiff, traced: [], lineKeys };
+		return { shape, interdiff, traced: [], lineKeys, layoutMaps: {} };
 	}
 	const conflicted = new Set(
 		interdiff.files.filter((f) => f.conflict).map((f) => f.path),
 	);
-	const [latest, ...older] = await Promise.all(
+	const [into, ...olderInto] = await Promise.all(
 		[ps, ...earlier].map((s) => mappersInto(repo, s, target)),
 	);
+	const latest = into?.mappers;
+	const older = olderInto.map((m) => m.mappers);
 	const targetFiles: TargetFile[] = [];
 	const conflictedSources = new Set<string>();
 	for (const file of target.files) {
@@ -627,7 +717,13 @@ export async function traceRereview(
 			t.absorbed = true;
 		}
 	}
-	return { shape, interdiff, traced, lineKeys };
+	return {
+		shape,
+		interdiff,
+		traced,
+		lineKeys,
+		layoutMaps: into?.layoutMaps ?? {},
+	};
 }
 
 /**
@@ -680,10 +776,27 @@ export function answerRereview(
 			{ key: g.fromKey, kind: "gone", from: g.from },
 		]);
 	}
+	// The since patch set's cluster layouts carried into the target's files
+	// (CAR-240, spec "Carry"): the entries that took effect there, mapped
+	// through the heads and the bases. Boundaries only, never a mark.
+	const layoutOf = new Map<string, StoredLayout>();
+	if (ps.layouts.size > 0) {
+		const sourceAt = new Map(ps.snapshot.files.map((f) => [f.path, f]));
+		for (const file of target.files) {
+			const map = traced.layoutMaps[file.path];
+			const stored = map && ps.layouts.get(map.fromPath);
+			const from = map && sourceAt.get(map.fromPath);
+			if (!map || !stored || !from) continue;
+			const { valid } = applyLayout(orderedRows(from.clusters), stored);
+			const carried = carryLayout(valid, map, orderedRows(file.clusters));
+			if (carried) layoutOf.set(file.path, carried);
+		}
+	}
 	const files: RereviewAnswer["files"] = target.files.map((file) => ({
 		index: file.index,
 		path: file.path,
 		conflict: conflicted.has(file.path),
+		...(layoutOf.has(file.path) ? { layout: layoutOf.get(file.path) } : {}),
 		clusters: [
 			...file.clusters.map(
 				(c): RereviewAnswer["files"][number]["clusters"][number] => {
@@ -914,6 +1027,14 @@ export function answerRereview(
 		...(linesCarried.length > 0
 			? { linesCarried: { from: ps.number, states: linesCarried } }
 			: {}),
+		...(layoutOf.size > 0
+			? {
+					layoutCarried: {
+						from: ps.number,
+						files: [...layoutOf].map(([path, l]) => ({ path, ...l })),
+					},
+				}
+			: {}),
 	};
 	return { answer, start, absorbed, sources };
 }
@@ -1089,7 +1210,7 @@ export function interdiffFileContext(
  */
 export function interdiffFileHunks(
 	traced: Traced,
-	target: Snapshot,
+	target: Snapshot & LaidOut,
 	answer: RereviewAnswer,
 	index: number,
 	sources?: ReadonlyMap<string, HumanMarks>,
@@ -1112,15 +1233,24 @@ export function interdiffFileHunks(
 			...(skipped ? { markdownSkipped: skipped } : {}),
 		};
 	};
+	const layout = sinceLayout(target, entry);
 	const plain = withFile(
-		sinceFileHunks(traced, entry, file, targetClusters, [], sources),
+		sinceFileHunks(traced, entry, file, targetClusters, [], sources, layout),
 	);
 	if (!withOrphans) return plain;
 	const orphans = orphanLines(entry, targetClusters, plain.pieces ?? []);
 	if (orphans.length === 0) return plain;
 	try {
 		return withFile(
-			sinceFileHunks(traced, entry, file, targetClusters, orphans, sources),
+			sinceFileHunks(
+				traced,
+				entry,
+				file,
+				targetClusters,
+				orphans,
+				sources,
+				layout,
+			),
 		);
 	} catch {
 		return plain;
@@ -1429,13 +1559,36 @@ function sinceFileHunks(
 	targetClusters: readonly Cluster[],
 	orphans: readonly Orphan[],
 	sources: ReadonlyMap<string, HumanMarks> | undefined,
+	layout: StoredLayout | undefined,
 ): FileHunks {
+	// The viewed snapshot's layout cluster of a line (CAR-240): an added
+	// line by its head line, a removed one by its base line (`baseOf`).
+	// Pieces are cut where it changes (cutRunsAtLayout); a line it doesn't
+	// name stays with its run (never hidden, never a piece by itself).
+	let ids: Map<string, string> | undefined;
+	const layoutBy =
+		(baseOf: (line: DiffLine) => number | undefined) =>
+		(line: DiffLine): string | undefined => {
+			ids ??= layoutIds(targetClusters, layout);
+			if (line.kind === "add" && line.newNo !== undefined) {
+				return ids.get(rowKey(["n", line.newNo]));
+			}
+			if (line.kind !== "del") return undefined;
+			const b = baseOf(line);
+			return b === undefined ? undefined : ids.get(rowKey(["o", b]));
+		};
 	if (!file) {
 		if (orphans.length === 0) return { hunks: [], newLineCount: 0 };
-		const hunks = orphanHunks(orphans);
-		const pieces = sincePieces(hunks, targetClusters, () => ({
-			baseNo: (line) => line.baseNo ?? undefined,
-		}));
+		const orphanBase = (line: DiffLine) => line.baseNo ?? undefined;
+		const layoutOf = layoutBy(orphanBase);
+		const hunks = cutRunsAtLayout(orphanHunks(orphans), layoutOf);
+		const pieces = sincePieces(
+			hunks,
+			targetClusters,
+			() => ({ baseNo: orphanBase }),
+			undefined,
+			layoutOf,
+		);
 		return { hunks, newLineCount: 0, pieces };
 	}
 	if (orphans.length === 0 && file.clusters.every((c) => c.kind !== "lines")) {
@@ -1624,13 +1777,20 @@ function sinceFileHunks(
 	// only regroups a run's lines, each side keeping its order, so the
 	// whitespace matching over `shown` is the one over `hunks`; and `shown`
 	// is what the view gets, so its `~` rows and the pieces agree.
+	// Then the viewed snapshot's cluster layout cuts them again (CAR-240):
+	// a run never crosses a layout cut, so no piece does; it only tags
+	// lines, never moves one.
 	placeOrphans(hunks, orphans);
-	const shown = file.markdown
-		? cutRunsAtBlocks(hunks, {
-				old: blocksOfSide(file.oldLines),
-				new: blocksOfSide(file.newLines),
-			})
-		: hunks;
+	const layoutOf = layoutBy(baseOf);
+	const shown = cutRunsAtLayout(
+		file.markdown
+			? cutRunsAtBlocks(hunks, {
+					old: blocksOfSide(file.oldLines),
+					new: blocksOfSide(file.newLines),
+				})
+			: hunks,
+		layoutOf,
+	);
 	// The keys are final here: the view matches these same arrays (its `~`
 	// rows), so the pieces' cut and its rows agree, the cap's per-run
 	// fallback included.
@@ -1639,6 +1799,7 @@ function sinceFileHunks(
 		targetClusters,
 		() => ({ baseNo: baseOf }),
 		sinceWhitespace(traced, entry.path, file, shown, sources, targetClusters),
+		layoutOf,
 	);
 	// A removed line's GitHub line on the head (LEFT, in the base): what a
 	// comment on it posts with, never its number here (CAR-217). A

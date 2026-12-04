@@ -1,5 +1,8 @@
+import { layoutViews } from "../../shared/layoutMarks";
+import { intersect, size } from "../../shared/lineRanges";
 import {
 	crossedCount,
+	marksOf,
 	reviewedCount,
 	type SinceUnit,
 	sinceUnits,
@@ -315,16 +318,42 @@ function toReadByFile(
 	const kinds = new Map(
 		answer.files.flatMap((f) => f.clusters.map((c) => [c.key, c.kind])),
 	);
+	const toRead = (c: ClusterView) => {
+		const kind = kinds.get(c.key);
+		return (kind === "reworked" || kind === "new") && c.state === "unreviewed";
+	};
+	const open = (c: ClusterView) => c.lines - reviewedCount(c) - crossedCount(c);
 	return view.files.map((whole) => {
 		const file = ignoreWhitespace ? withoutWhitespaceOnly(whole) : whole;
 		let count = 0;
-		for (const c of file.clusters) {
-			const kind = kinds.get(c.key);
-			if ((kind !== "reworked" && kind !== "new") || c.state !== "unreviewed") {
-				continue;
+		// Under a custom layout the full diff's boxes are its layout clusters
+		// (CAR-240): one to read while any of its parts' clusters is, its
+		// lines those parts' lines not marked yet.
+		const views = layoutViews(file);
+		if (views) {
+			for (const c of file.clusters) {
+				if (c.kind !== "lines" && toRead(c))
+					count += unit === "lines" ? open(c) : 1;
 			}
-			count +=
-				unit === "lines" ? c.lines - reviewedCount(c) - crossedCount(c) : 1;
+			for (const lv of views) {
+				const parts = lv.parts.filter((p) => toRead(p.whole));
+				if (parts.length === 0 || lv.view.state !== "unreviewed") continue;
+				if (unit !== "lines") {
+					count += 1;
+					continue;
+				}
+				for (const { whole: c, lines } of parts) {
+					const marks = marksOf(c);
+					count +=
+						size(lines) -
+						size(intersect(marks.reviewed, lines)) -
+						size(intersect(marks.crossed, lines));
+				}
+			}
+			return { index: whole.index, count };
+		}
+		for (const c of file.clusters) {
+			if (toRead(c)) count += unit === "lines" ? open(c) : 1;
 		}
 		return { index: whole.index, count };
 	});
@@ -416,7 +445,9 @@ export function unitsFile(
 		lines: u.lines,
 		state: u.state,
 	}));
-	return { ...file, clusters, ...fileFlags(clusters) };
+	// Units, not the snapshot's clusters: no layout reads them.
+	const { layout: _, ...rest } = file;
+	return { ...rest, clusters, ...fileFlags(clusters) };
 }
 
 /**

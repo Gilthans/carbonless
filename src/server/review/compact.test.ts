@@ -15,7 +15,10 @@ import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
 import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
-import { foldLegacy as foldProgress } from "./fold.js";
+import {
+	foldProgress as foldByLine,
+	foldLegacy as foldProgress,
+} from "./fold.js";
 import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import { listReviews, ReviewService } from "./reviews.js";
@@ -378,6 +381,72 @@ describe("compactReview", () => {
 		expect(await refStamp(repo)).not.toBe(stamp);
 		expect(await store.tip(dan)).toBe(to);
 		expect(await new RefStore(repo).tip(dan)).toBe(to);
+	});
+
+	it("compaction keeps layouts (CAR-240)", async () => {
+		const id = await seedReview(6);
+		const dan = progressRef(id, "dan");
+		const cut = (line: number) => ({
+			before: ["o", line] as ["o", number],
+			by: "h",
+		});
+		const layout = (
+			patchset: string,
+			path: string,
+			cuts: ReturnType<typeof cut>[] | null,
+		) =>
+			at(
+				newEvent("cluster-layout", "dan", {
+					patchset,
+					path,
+					cuts,
+					joins: cuts === null ? null : [],
+				}),
+			);
+		await store.appendEvent(
+			dan,
+			"L1",
+			layout(REV1, "src/a.ts", [cut(3)]),
+			"dan",
+		);
+		await store.appendEvent(
+			dan,
+			"L2",
+			layout(REV1, "src/b.ts", [cut(5)]),
+			"dan",
+		);
+		await store.appendEvent(dan, "L3", layout(REV1, "src/b.ts", null), "dan");
+		await store.appendEvent(
+			dan,
+			"L4",
+			at(
+				newEvent(
+					"layout-carried",
+					"dan",
+					{
+						from: 1,
+						to: 2,
+						files: [{ path: "src/a.ts", cuts: [cut(4)], joins: [] }],
+					},
+					"auto",
+				),
+			),
+			"dan",
+		);
+		await store.appendEvent(
+			dan,
+			"L5",
+			layout(REV2, "src/c.ts", [cut(9)]),
+			"dan",
+		);
+		const before = foldByLine(await new RefStore(repo).readEvents(dan));
+		expect(before.layouts.get(REV1)?.get("src/a.ts")?.cuts).toEqual([cut(3)]);
+		expect(before.layouts.get(REV2)?.size).toBe(2);
+		await compactReview(store, id, "dan");
+		expect(commitCount(dan)).toBe(1);
+		const after = foldByLine(await new RefStore(repo).readEvents(dan));
+		expect(after.layouts).toEqual(before.layouts);
+		expect(after).toEqual(before);
 	});
 
 	it("keeps a write that lands while it compacts (compare-and-swap, then again)", async () => {

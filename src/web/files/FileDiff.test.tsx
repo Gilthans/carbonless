@@ -37,10 +37,11 @@ import {
 	setShowInvisibles,
 } from "../code/Invisibles";
 import { openComposer, resetComposers } from "../threads/newThreads";
-import { ignoreWhitespace, sideBySide } from "../viewSettings";
+import { advanced, ignoreWhitespace, sideBySide } from "../viewSettings";
 import { contextRanges } from "./contextRanges";
 import type { DiffFind, DiffThreads } from "./DiffBody";
 import { FileDiff, UNDO_ARM_MS } from "./FileDiff";
+import { LayoutToast } from "./LayoutToast";
 import type { Landing } from "./landing";
 import { rendererPicks } from "./renderers";
 import { SyncNotices } from "./SyncNotices";
@@ -48,6 +49,7 @@ import { type FileSince, unitsFile } from "./since";
 import { threadFocus } from "./threadFocus";
 import type { Placements } from "./threadPlacement";
 import type { Unit } from "./unit";
+import { dismissLayoutRefusal } from "./useLayoutEdit";
 import { stateSyncFor, useReviewView } from "./useSetStates";
 import { viewBarOver } from "./viewBar";
 
@@ -188,6 +190,10 @@ type Extra = {
 	find?: DiffFind;
 	/** A thread link landing in the file. */
 	landing?: Landing;
+	/** An earlier patch set (read-only). */
+	readOnly?: boolean;
+	/** The diff shown is the viewed head's. */
+	headSure?: boolean;
 };
 
 function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
@@ -222,6 +228,8 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						sinceFailed={extra.sinceFailed}
 						find={extra.find}
 						landing={extra.landing}
+						readOnly={extra.readOnly}
+						headSure={extra.headSure}
 					/>
 				</AgentPlacingProvider>
 			)}
@@ -4174,5 +4182,159 @@ describe("FileDiff: review in the image view", () => {
 		await pick(user, "Image");
 		expect(shown()).toBe("image");
 		expect(rendererPicks.get(SVG)).toBe("image");
+	});
+});
+
+describe("FileDiff: the Advanced setting's cluster layout controls (CAR-240)", () => {
+	beforeEach(() => {
+		setShowInvisibles(false);
+	});
+	afterEach(() => {
+		advanced.set(false);
+		dismissLayoutRefusal();
+		localStorage.clear();
+		resetShowInvisibles();
+		contextRanges.reset();
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+
+	/** k1 (old 5 → new 5) cut before its added line: two layout clusters. */
+	const split = file([cluster("k1")], {
+		layout: { cuts: [{ before: ["n", 5], by: "human" }], joins: [] },
+	});
+	const reset = () => screen.queryByRole("button", { name: "Reset clusters" });
+	const boxes = () =>
+		screen.queryAllByRole("checkbox", { name: "Mark cluster reviewed" });
+
+	it("reset only for a custom layout with Advanced on", async () => {
+		const one = setup(split);
+		expect(reset()).toBeNull();
+		act(() => advanced.set(true));
+		expect(reset()).toBeInTheDocument();
+		// Its tooltip and touch target.
+		expect(reset()?.className).toContain("pointer-coarse:@lg:h-10");
+		one.rendered.unmount();
+		// The default layout: nothing to reset.
+		setup(file([cluster("k1")]));
+		expect(reset()).toBeNull();
+		cleanup();
+		// An earlier patch set, or a head whose diff isn't shown yet: none.
+		setup(split, undefined, undefined, "clusters", { readOnly: true });
+		expect(reset()).toBeNull();
+		cleanup();
+		setup(split, undefined, undefined, "clusters", { headSure: false });
+		expect(reset()).toBeNull();
+	});
+
+	it("reset sends reset; while held, its spinner and the old clusters, then the default ones", async () => {
+		advanced.set(true);
+		const held = heldJson();
+		const { posts, user } = setup(split, (url) =>
+			url.pathname === "/api/review/layout"
+				? held.response
+				: { status: 404, body: {} },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await screen.findByText(codeLine("new five"));
+		expect(boxes()).toHaveLength(2);
+		await user.click(reset() as HTMLElement);
+		expect(posts()).toEqual([
+			{
+				path: "/api/review/layout",
+				body: { revision: "r1", path: "src/a.ts", edit: { op: "reset" } },
+			},
+		]);
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByRole("status", { name: "Resetting clusters" }),
+			// Never an empty diff: the old clusters stay.
+			empty: [() => (boxes().length === 2 ? null : document.body)],
+			release: () => held.release(view(file([cluster("k1")]))),
+			result: () => (boxes().length === 1 ? (boxes()[0] as HTMLElement) : null),
+		});
+		expect(reset()).toBeNull();
+	});
+
+	it("a refused reset says why; nothing changes", async () => {
+		advanced.set(true);
+		const { user } = setup(split, (url) =>
+			url.pathname === "/api/review/layout"
+				? {
+						status: 400,
+						body: {
+							error: "nope",
+							reason: "This file's layout can't be edited",
+						},
+					}
+				: { status: 404, body: {} },
+		);
+		render(<LayoutToast />);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await screen.findByText(codeLine("new five"));
+		await user.click(reset() as HTMLElement);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"This file's layout can't be edited",
+		);
+		expect(boxes()).toHaveLength(2);
+		expect(reset()).not.toBeDisabled();
+		await user.click(screen.getByRole("button", { name: "Dismiss" }));
+		expect(screen.queryByTestId("layout-refused")).toBeNull();
+	});
+
+	it("join on a default divider merges the two clusters", async () => {
+		advanced.set(true);
+		// Two clusters of one hunk, touching: a default boundary.
+		const two = file([
+			cluster("k1"),
+			cluster("k2", {
+				oldStart: 6,
+				newStart: 6,
+				removed: ["old six"],
+				added: ["new six"],
+			}),
+		]);
+		const { posts, user } = setup(
+			two,
+			(url) =>
+				url.pathname === "/api/review/layout"
+					? { status: 200, body: view(two) }
+					: { status: 404, body: {} },
+			{
+				newLineCount: 50,
+				hunks: [
+					{
+						oldStart: 4,
+						oldCount: 4,
+						newStart: 4,
+						newCount: 4,
+						lines: [
+							ctx(4, 4),
+							{ kind: "del", oldNo: 5, text: "old five", clusterKey: "k1" },
+							{ kind: "add", newNo: 5, text: "new five", clusterKey: "k1" },
+							{ kind: "del", oldNo: 6, text: "old six", clusterKey: "k2" },
+							{ kind: "add", newNo: 6, text: "new six", clusterKey: "k2" },
+							ctx(7, 7),
+						],
+					},
+				],
+			},
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await screen.findByText(codeLine("new six"));
+		const join = screen.getByRole("button", { name: "Merge clusters" });
+		await user.click(join);
+		await waitFor(() =>
+			expect(posts()).toEqual([
+				{
+					path: "/api/review/layout",
+					body: {
+						revision: "r1",
+						path: "src/a.ts",
+						edit: { op: "merge", ids: ["o5", "o6"] },
+					},
+				},
+			]),
+		);
 	});
 });

@@ -18,6 +18,7 @@ import { MAX_DIFF_CHARS, MAX_FILE_BYTES } from "../agent/reads";
 import { buildApp } from "../app";
 import { SessionRegistry } from "../registry";
 import { ThreadPlacer } from "../rereview/threads";
+import { RefStore } from "../review/refStore";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -135,6 +136,15 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 				const r = await call(client, name, { token, ...args });
 				expect(r.error, `${name} ${JSON.stringify(args)}`).toBe(true);
 				return r.value as { error: string; message: string };
+			},
+			/** A call's error flag and text, whatever its shape (schema refusals are text). */
+			raw: async (name: string, args: Record<string, unknown>) => {
+				const r = await client.callTool({
+					name,
+					arguments: { token, ...args },
+				});
+				const [first] = r.content as { type: string; text: string }[];
+				return { error: r.isError === true, text: first?.text ?? "" };
 			},
 		};
 	};
@@ -822,6 +832,332 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 		expect(by("new.txt")).toMatchObject({
 			changed: false,
 			notReviewedThen: { LEFT: [], RIGHT: [[1, 1]] },
+		});
+	});
+
+	describe("cluster layouts (CAR-240): clusters, split, merge, reset", () => {
+		type Out = {
+			id: string;
+			old: Ranges;
+			new: Ranges;
+			lines: number;
+			reviewed: number;
+			crossedOff: number;
+		};
+		type FileOut = { path: string; layout: string; clusters: Out[] };
+		/** a.txt with line 2 and lines 10–13 changed: a cluster of eight lines to split. */
+		const longCluster = async () => {
+			const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+			lines[1] = "line 2 changed";
+			for (const i of [9, 10, 11, 12]) lines[i] = `line ${i + 1} new`;
+			const head = pr.moveHead({ "a.txt": `${lines.join("\n")}\n` });
+			await refresh();
+			return head;
+		};
+		const fileOf = (r: Record<string, unknown>, path = "a.txt") =>
+			(r.files as FileOut[]).find((f) => f.path === path) as FileOut;
+		/** The progress ref's events, as stored. */
+		const events = async () => {
+			const session = await registry.get(id);
+			const repo = (session as unknown as { repo: string }).repo;
+			const ref = execFileSync(
+				"git",
+				[
+					"for-each-ref",
+					"--format=%(refname)",
+					`refs/crb/reviews/${id}/reviewers/`,
+				],
+				{ cwd: repo, encoding: "utf8", env: testGitEnv() },
+			)
+				.split("\n")
+				.find((r) => r.endsWith("/progress"));
+			return ref ? new RefStore(repo).readEvents(ref) : [];
+		};
+		/** The events that store marks. */
+		const MARKS = [
+			"cluster-state",
+			"lines-state",
+			"line-marks",
+			"since-lines-state",
+		];
+		const marks = (p: Record<string, unknown>) =>
+			(p.files as Record<string, unknown>[]).map(
+				({ path, reviewed, unreviewed, crossedOff }) => ({
+					path,
+					reviewed,
+					unreviewed,
+					crossedOff,
+				}),
+			);
+
+		it("the agent is told of clusters, split, merge and reset; writes only on the reviewer's ask", async () => {
+			const client = await connect();
+			const { tools } = await client.listTools();
+			const byName = new Map(tools.map((t) => [t.name, t.description]));
+			for (const name of ["clusters", "split", "merge", "reset"]) {
+				expect(byName.has(name), name).toBe(true);
+			}
+			for (const name of ["split", "merge", "reset"]) {
+				expect(byName.get(name)).toMatch(/^Only when the reviewer asks: /);
+				expect(byName.get(name)).toContain("Never marks anything.");
+			}
+		});
+
+		it("split then merge: clusters change, no line's mark changes", async () => {
+			await longCluster();
+			const v = await view();
+			// The line 2 cluster reviewed, the long one not.
+			await mark(v, keyOf(v, "a.txt"));
+			const s = await joined();
+			const markEvents = (await events()).filter((e) =>
+				MARKS.includes(e.type as string),
+			).length;
+			expect(markEvents).toBeGreaterThan(0);
+			const before = await s.ok("progress");
+			const listed = fileOf(await s.ok("clusters"));
+			expect(listed.layout).toBe("default");
+			const long = listed.clusters.find((c) => c.lines === 8) as Out;
+			expect(long).toMatchObject({
+				old: [[10, 13]],
+				new: [[10, 13]],
+				reviewed: 0,
+				crossedOff: 0,
+			});
+			expect(listed.clusters.find((c) => c.lines === 2)).toMatchObject({
+				reviewed: 2,
+			});
+			const split = (await s.ok("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 11 },
+				to: { side: "RIGHT", line: 12 },
+			})) as unknown as FileOut;
+			expect(split.layout).toBe("custom");
+			expect(split.clusters.length).toBeGreaterThan(listed.clusters.length);
+			// Every changed line still in exactly one cluster.
+			expect(split.clusters.reduce((n, c) => n + c.lines, 0)).toBe(
+				listed.clusters.reduce((n, c) => n + c.lines, 0),
+			);
+			const middle = split.clusters.find((c) =>
+				c.new.some(([a, b]) => a <= 11 && 12 <= b),
+			) as Out;
+			expect(middle.new).toEqual([[11, 12]]);
+			const after = await s.ok("progress");
+			expect(marks(after)).toEqual(marks(before));
+			expect(after.lines).toEqual(before.lines);
+			const total = (p: Record<string, unknown>) =>
+				(p.clusters as { total: number }).total;
+			expect(total(after)).toBe(
+				total(before) + split.clusters.length - listed.clusters.length,
+			);
+			// Merge the long cluster's pieces back into one.
+			const ids = split.clusters
+				.filter((c) => c.reviewed === 0)
+				.map((c) => c.id);
+			const merged = (await s.ok("merge", {
+				path: "a.txt",
+				ids,
+			})) as unknown as FileOut;
+			expect(merged.clusters.map((c) => c.lines).sort()).toEqual(
+				listed.clusters.map((c) => c.lines).sort(),
+			);
+			const end = await s.ok("progress");
+			expect(marks(end)).toEqual(marks(before));
+			expect(total(end)).toBe(total(before));
+			// Reset: the default layout, still no mark moved.
+			const reset = (await s.ok("reset", {
+				path: "a.txt",
+			})) as unknown as FileOut;
+			expect(reset.layout).toBe("default");
+			expect(marks(await s.ok("progress"))).toEqual(marks(before));
+			// The edits wrote layouts only: no mark event.
+			const written = (await events()).map((e) => e.type as string);
+			expect(written.filter((t) => t === "cluster-layout")).toHaveLength(3);
+			expect(written.filter((t) => MARKS.includes(t))).toHaveLength(markEvents);
+		});
+
+		it("split refuses a row that isn't changed (refused, reason)", async () => {
+			await longCluster();
+			const s = await joined();
+			const r = await s.refused("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 5 },
+				to: { side: "RIGHT", line: 11 },
+			});
+			expect(r.error).toBe("refused");
+			expect(r.message).toContain("RIGHT 5");
+			const backwards = await s.refused("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 12 },
+				to: { side: "RIGHT", line: 11 },
+			});
+			expect(backwards).toMatchObject({ error: "refused" });
+			// Nothing written: no patch set started, no layout.
+			const types = (await events()).map((e) => e.type);
+			expect(types).not.toContain("cluster-layout");
+			expect(types).not.toContain("patchset-started");
+		});
+
+		it("merge refuses non-adjacent ids naming the missing", async () => {
+			await longCluster();
+			const s = await joined();
+			const split = (await s.ok("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 11 },
+				to: { side: "RIGHT", line: 12 },
+			})) as unknown as FileOut;
+			const long = split.clusters.filter((c) =>
+				[...c.old, ...c.new].some(([a]) => a >= 10),
+			);
+			expect(long.length).toBe(3);
+			const [first, middle, last] = long as [Out, Out, Out];
+			const r = await s.refused("merge", {
+				path: "a.txt",
+				ids: [first.id, last.id],
+			});
+			expect(r.error).toBe("refused");
+			expect(r.message).toContain(middle.id);
+			const unknown = await s.refused("merge", {
+				path: "a.txt",
+				ids: [first.id, "o999"],
+			});
+			expect(unknown).toMatchObject({ error: "refused" });
+			expect(unknown.message).toContain("o999");
+		});
+
+		it("untrusted input is refused cleanly: paths, rows, ids", async () => {
+			await longCluster();
+			const s = await joined();
+			const cases: Record<string, unknown>[] = [
+				{
+					name: "split",
+					path: "nope.txt",
+					from: { side: "RIGHT", line: 11 },
+					to: { side: "RIGHT", line: 11 },
+				},
+				{
+					name: "split",
+					path: "--output=x",
+					from: { side: "RIGHT", line: 11 },
+					to: { side: "RIGHT", line: 11 },
+				},
+				{
+					name: "split",
+					path: "a.txt",
+					from: { side: "UP", line: 11 },
+					to: { side: "RIGHT", line: 11 },
+				},
+				{
+					name: "split",
+					path: "a.txt",
+					from: { side: "RIGHT", line: 0 },
+					to: { side: "RIGHT", line: 11 },
+				},
+				{
+					name: "split",
+					path: "a.txt",
+					from: { side: "RIGHT", line: 1.5 },
+					to: { side: "RIGHT", line: 11 },
+				},
+				{
+					name: "split",
+					path: "a.txt",
+					from: { side: "RIGHT", line: 11, x: 1 },
+					to: { side: "RIGHT", line: 11 },
+				},
+				{ name: "merge", path: "a.txt", ids: ["o10"] },
+				{ name: "merge", path: "a.txt", ids: ["o10", "x".repeat(33)] },
+				{
+					name: "merge",
+					path: "a.txt",
+					ids: Array.from({ length: 2001 }, (_, i) => `n${i}`),
+				},
+				{ name: "reset", path: "" },
+				{ name: "reset", path: "nope.txt" },
+			];
+			for (const { name, ...args } of cases) {
+				const r = await s.raw(name as string, args);
+				expect(r.error, `${name} ${JSON.stringify(args).slice(0, 200)}`).toBe(
+					true,
+				);
+				expect(r.text).not.toBe("");
+			}
+			const types = (await events()).map((e) => e.type);
+			expect(types).not.toContain("cluster-layout");
+		});
+
+		it("an edit on an unstarted head starts its patch set", async () => {
+			await longCluster();
+			const s = await joined();
+			expect((await view()).patchset).toBeNull();
+			await s.ok("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 11 },
+				to: { side: "RIGHT", line: 12 },
+			});
+			const v = await view();
+			expect(v.patchset).toBe(1);
+			// Its layout shows on the page's review, no mark on any cluster.
+			expect(v.files.find((f) => f.path === "a.txt")?.layout).toBeTruthy();
+			expect(
+				v.files.flatMap((f) => f.clusters.map((c) => c.state)),
+			).not.toContain("reviewed");
+		});
+
+		it("written by ai with the agent", async () => {
+			await longCluster();
+			const s = await joined();
+			await s.ok("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 11 },
+				to: { side: "RIGHT", line: 12 },
+			});
+			const layout = (await events()).filter(
+				(e) => e.type === "cluster-layout",
+			);
+			expect(layout).toHaveLength(1);
+			expect(layout[0]).toMatchObject({
+				by: "ai",
+				agent: { name: "carbonless · main", via: "mcp" },
+			});
+			const cuts = (layout[0] as unknown as { cuts: { by: string }[] }).cuts;
+			expect(cuts.every((c) => c.by === "carbonless · main")).toBe(true);
+		});
+
+		it("no setting needed", async () => {
+			// The Advanced switch is the page's own (per browser): the server
+			// has none, and the tools answer without one.
+			await longCluster();
+			const s = await joined();
+			const r = await s.ok("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 11 },
+				to: { side: "RIGHT", line: 12 },
+			});
+			expect(r.layout).toBe("custom");
+		});
+
+		it("acts on the session's snapshot, the latest patch set, after a push (the head the page offers)", async () => {
+			await longCluster();
+			const s = await joined();
+			await s.ok("split", {
+				path: "a.txt",
+				from: { side: "RIGHT", line: 11 },
+				to: { side: "RIGHT", line: 12 },
+			});
+			const ps1 = fileOf(await s.ok("clusters"));
+			pr.moveHead({ "c.txt": "c\n" });
+			await refresh();
+			// The session stays on PS1 until the reviewer acts on the push:
+			// clusters and progress read it, and count its layout clusters.
+			expect((await view()).patchset).toBe(1);
+			expect(fileOf(await s.ok("clusters"))).toEqual(ps1);
+			const p = await s.ok("progress");
+			expect((p.clusters as { total: number }).total).toBe(
+				ps1.clusters.length + 1,
+			);
+			await s.ok("reset", { path: "a.txt" });
+			expect(fileOf(await s.ok("clusters")).layout).toBe("default");
+			expect((await view()).patchset).toBe(1);
 		});
 	});
 });

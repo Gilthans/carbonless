@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	type CrbEvent,
+	MAX_LAYOUT_CARRIED_ENTRIES,
 	newEvent,
+	packLayoutCarries,
 	parseEventLines,
 	serializeCommitMessage,
 	validateForWrite,
@@ -221,6 +223,35 @@ describe("validateForWrite", () => {
 				),
 			),
 		).not.toThrow());
+
+	it("refuses a cluster-layout or layout-carried event over the size cap (CAR-240)", () => {
+		const huge = "p".repeat(5 * 1024 * 1024);
+		const cut = { before: ["n", 1] as const, by: "h" };
+		const layout = newEvent("cluster-layout", "dan", {
+			patchset: "r",
+			path: huge,
+			cuts: [cut],
+			joins: [],
+		});
+		expect(() => validateForWrite(layout)).toThrow(/size cap/);
+		const carried = newEvent(
+			"layout-carried",
+			"dan",
+			{ from: 1, to: 2, files: [{ path: huge, cuts: [cut], joins: [] }] },
+			"auto",
+		);
+		expect(() => validateForWrite(carried)).toThrow(/size cap/);
+		// The same events at a normal size are written.
+		expect(() =>
+			validateForWrite({ ...layout, path: "a.ts" } as CrbEvent),
+		).not.toThrow();
+		expect(() =>
+			validateForWrite({
+				...carried,
+				files: [{ path: "a.ts", cuts: [cut], joins: [] }],
+			} as CrbEvent),
+		).not.toThrow();
+	});
 
 	it("refuses events readers would drop", () => {
 		expect(() => validateForWrite({ ...ev, actor: "Dan Smith" })).toThrow();
@@ -1227,5 +1258,124 @@ describe("glossary events", () => {
 
 	it("a human's define keeps no agent", () => {
 		expect(parseEventLines(msg([{ ...defined, agent }]))).toEqual([defined]);
+	});
+});
+
+describe("cluster-layout and layout-carried", () => {
+	const agent = { name: "claude", version: "1" };
+	const cuts = [{ before: ["n", 4] as ["n", number], by: "octo" }];
+	const joins = [
+		{
+			after: ["o", 2] as ["o", number],
+			before: ["n", 3] as ["n", number],
+			by: "octo",
+		},
+	];
+	const base = { patchset: "e".repeat(64), path: "src/a.ts" };
+	const human = newEvent("cluster-layout", "octo", { ...base, cuts, joins });
+	const ai = newEvent(
+		"cluster-layout",
+		"octo",
+		{ ...base, cuts, joins: [], agent },
+		"ai",
+	);
+	const reset = newEvent("cluster-layout", "octo", {
+		...base,
+		cuts: null,
+		joins: null,
+	});
+	const carried = newEvent(
+		"layout-carried",
+		"octo",
+		{ from: 1, to: 2, files: [{ path: "src/a.ts", cuts, joins }] },
+		"auto",
+	);
+
+	it("round-trips through write and read", () => {
+		const all = [human, ai, reset, carried];
+		for (const e of all) expect(() => validateForWrite(e)).not.toThrow();
+		expect(parseEventLines(serializeCommitMessage("x", all))).toEqual(all);
+	});
+
+	const bad = (e: unknown) => {
+		expect(parseEventLines(msg([e]))).toEqual([]);
+		expect(() => validateForWrite(e as CrbEvent)).toThrow();
+	};
+	const many = (n: number) =>
+		Array.from({ length: n }, (_, i) => ({ before: ["n", i + 1], by: "o" }));
+
+	it("drops and refuses what breaks the rules", () => {
+		bad({ ...human, by: "auto" });
+		bad({ ...ai, agent: undefined });
+		bad({ ...carried, by: "human" });
+		bad({ ...human, state: "reviewed" });
+		bad({ ...human, cuts: [{ ...cuts[0], state: "reviewed" }] });
+		bad({ ...human, lines: [1] });
+		bad({ ...carried, files: [{ path: "a", cuts, joins, reviewed: true }] });
+		bad({ ...human, cuts: many(2001), joins: [] });
+		bad({
+			...human,
+			cuts: many(1000),
+			joins: many(1001).map((c) => ({
+				after: ["o", 1],
+				before: c.before,
+				by: "o",
+			})),
+		});
+		for (const row of [["x", 1], ["n", 0], ["n", 1.5], ["n"]]) {
+			bad({ ...human, cuts: [{ before: row, by: "o" }] });
+		}
+		bad({ ...human, cuts: [{ before: ["n", 1], by: "x".repeat(81) }] });
+		bad({ ...human, cuts: [{ before: ["n", 1], by: "" }] });
+		bad({ ...human, cuts: null, joins });
+		bad({ ...carried, from: 2, to: 2 });
+		bad({ ...carried, files: [{ path: "a", cuts: null, joins: null }] });
+	});
+
+	it("keeps a by of 80 code points", () => {
+		const by = "\u{1F600}".repeat(80);
+		const e = newEvent("cluster-layout", "octo", {
+			...base,
+			cuts: [{ before: ["n", 1], by }],
+			joins: [],
+		});
+		expect(() => validateForWrite(e)).not.toThrow();
+		expect(parseEventLines(msg([e]))).toEqual([e]);
+	});
+
+	it("caps a layout-carried event's entries over all its files", () => {
+		const file = (path: string) => ({
+			path,
+			cuts: many(2000) as never,
+			joins: [],
+		});
+		const files = Array.from({ length: 11 }, (_, i) => file(`f${i}`));
+		bad({ ...carried, files });
+		const packed = packLayoutCarries(files);
+		expect(packed.flat()).toEqual(files);
+		for (const group of packed) {
+			expect(group.reduce((n, f) => n + f.cuts.length, 0)).toBeLessThanOrEqual(
+				MAX_LAYOUT_CARRIED_ENTRIES,
+			);
+			const e = { ...carried, files: group };
+			expect(() => validateForWrite(e)).not.toThrow();
+		}
+		expect(packed.length).toBe(2);
+	});
+
+	it("measured: a 10-cut event is under 600 bytes", () => {
+		const tenCuts = Array.from({ length: 10 }, (_, i) => ({
+			before: ["n", 100 + i] as ["n", number],
+			by: "octo",
+		}));
+		const e = newEvent("cluster-layout", "octo", {
+			patchset: "e".repeat(81),
+			path: "src/a/b.ts",
+			cuts: tenCuts,
+			joins: [],
+		});
+		const bytes = Buffer.byteLength(JSON.stringify(e));
+		console.log("cluster-layout 10 cuts bytes", bytes);
+		expect(bytes).toBeLessThan(600);
 	});
 });

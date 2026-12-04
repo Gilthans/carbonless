@@ -17,7 +17,13 @@ import {
 	type AgentThread,
 } from "../../shared/agent";
 import type { PrOverview } from "../../shared/types";
-import { ApiError, overviewQuery } from "../api";
+import {
+	ApiError,
+	overviewQuery,
+	REVIEW_KEY,
+	reviewQuery,
+	sessionQuery,
+} from "../api";
 import { ShortcutsProvider } from "../shortcuts";
 import {
 	AgentChip,
@@ -1061,6 +1067,72 @@ describe("the agent chip", () => {
 			queryKey: agentThreadsQuery.queryKey,
 			exact: true,
 		});
+	});
+
+	it("a new layoutRev invalidates the review query", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(agentStatusQuery.queryKey, status());
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify(status()))),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		const chip = screen.getByTestId("agent-chip");
+		const reviewRead = () =>
+			invalidate.mock.calls.filter(
+				([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(REVIEW_KEY),
+			).length;
+		// The routine poll, no edit yet: nothing.
+		await act(async () =>
+			client.setQueryData(agentStatusQuery.queryKey, status()),
+		);
+		expect(reviewRead()).toBe(0);
+		// The agent's first edit: the review, the answers and the since
+		// view's hunks are read again, the full diff's hunks kept.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ layoutRev: "1", since: "2026-11-07T10:01:00Z" }),
+			),
+		);
+		await waitFor(() => expect(reviewRead()).toBe(1));
+		expect(REVIEW_KEY).toEqual(reviewQuery().queryKey);
+		expect(invalidate).toHaveBeenCalledWith({ queryKey: ["rereview"] });
+		// An edit on an unstarted head starts its patch set: the session's
+		// patch-set list is read again too.
+		expect(invalidate).toHaveBeenCalledWith({
+			queryKey: sessionQuery.queryKey,
+		});
+		const hunks = invalidate.mock.calls.find(([f]) => f?.predicate)?.[0];
+		const q = (key: unknown[]) => ({ queryKey: key }) as never;
+		expect(hunks?.predicate?.(q(["hunks", "r1", 0, 1]))).toBe(true);
+		expect(hunks?.predicate?.(q(["hunks", "r1", 0, null]))).toBe(false);
+		// The same rev again: nothing more; a new one: again.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ layoutRev: "1", since: "2026-11-07T10:01:00Z" }),
+			),
+		);
+		expect(reviewRead()).toBe(1);
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ layoutRev: "2", since: "2026-11-07T10:01:00Z" }),
+			),
+		);
+		await waitFor(() => expect(reviewRead()).toBe(2));
+		expect(chip).toBeInTheDocument();
 	});
 
 	it("on a server showing elsewhere, reads the threads again when the stored threads move, though nothing else does (CAR-187)", async () => {

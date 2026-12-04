@@ -1,3 +1,4 @@
+import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
 import type { MovedInfo } from "./rereview/moves.js";
@@ -153,6 +154,8 @@ export interface Snapshot {
 	files: FileSummary[];
 }
 
+export type { StoredLayout } from "./layout.js";
+
 export interface DiffLine {
 	kind: "context" | "add" | "del";
 	oldNo?: number;
@@ -176,6 +179,13 @@ export interface DiffLine {
 	 * cluster side by side stay runs of their own (lineRuns).
 	 */
 	blockPiece?: number;
+	/**
+	 * The since view's layout cut only (CAR-240, pieces.ts cutRunsAtLayout):
+	 * the line's stretch among those its run of one cluster's lines was cut
+	 * into at the viewed snapshot's cluster layout, so each stretch is a run,
+	 * and a piece, of its own (lineRuns).
+	 */
+	layoutPiece?: number;
 	/**
 	 * The since view's removed lines with `baseNo` null only: the line's
 	 * number on the compared (earlier) patch set's head, an added line of
@@ -310,6 +320,11 @@ export interface FileView extends Omit<FileSummary, "clusters"> {
 	reviewed: boolean;
 	/** Every cluster is crossed off: the file counts as crossed off. */
 	crossedOff: boolean;
+	/**
+	 * The stored layout of this file in this patch set (raw; layout.ts
+	 * applies it).
+	 */
+	layout?: StoredLayout;
 }
 
 export interface Counts {
@@ -1244,6 +1259,11 @@ export interface RereviewAnswer {
 		index: number;
 		path: string;
 		conflict: boolean;
+		/**
+		 * The since patch set's cluster layout of this file as the start would
+		 * carry it (CAR-240): previewed on a head that is no patch set yet.
+		 */
+		layout?: StoredLayout;
 		clusters: {
 			key: string;
 			kind: ClusterKind;

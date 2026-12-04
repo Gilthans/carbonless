@@ -78,6 +78,7 @@ async function sinceView(commits: FixtureCommit[]) {
 			interdiff: null,
 			snapshot: ps1,
 			states: reviewedAll(ps1),
+			layouts: new Map(),
 		};
 		const t = { ...target, baseBranch: "main" };
 		const traced = await traceRereview(fx.path, ps, [], t);

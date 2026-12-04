@@ -13,9 +13,12 @@ import type { DiffSide, FileView } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
 import { rangeText } from "../code/Invisibles";
 import { dockedDrawer } from "../DrawerShell";
+import { ScissorsIcon } from "../ScissorsIcon";
+import { Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
+import { advanced } from "../viewSettings";
 import {
 	CODE_CELL,
 	type NoLine,
@@ -42,6 +45,7 @@ import {
 	useMoveMode,
 	useMoveWrites,
 } from "./threadMove";
+import { type SplitLine, splitRows, useLayoutEdit } from "./useLayoutEdit";
 
 /** What the bar acts on: a span, where it ends on screen, and its text. */
 export interface BarTarget {
@@ -69,6 +73,8 @@ export interface BarTarget {
 	selected?: string;
 	/** Selected in the Rendered view of a Markdown file (CAR-356). */
 	rendered?: boolean;
+	/** Its lines as shown (what Split cluster splits at); none in a rendered view. */
+	lines?: readonly SplitLine[];
 }
 
 const GAP = 6;
@@ -424,6 +430,7 @@ const ofPicks = (
 		anchor: pickAnchor(lastRow, picks.column ?? picks.focus.side),
 		after: true,
 		text: false,
+		lines: picks.lines,
 	};
 };
 
@@ -453,8 +460,15 @@ export function SelectionBar(props: {
 	 * until it is, a span's lines are the old head's, so line actions wait.
 	 */
 	headSure?: boolean;
-	/** An earlier patch set: Comment off (Ask agent stays). */
+	/** An earlier patch set: Comment off (Ask agent stays), no Split cluster. */
 	readOnly?: boolean;
+	/**
+	 * The review's revision the files are (ReviewView.revision): where
+	 * Split cluster sends its edit (CAR-240). No Split cluster without it.
+	 */
+	revision?: string;
+	/** The since view: a removed line is named by its base line (splitRows). */
+	since?: boolean;
 	/**
 	 * The since view: the compared patch set's head, where a span of lines
 	 * only it had goes (CAR-233).
@@ -698,6 +712,28 @@ export function SelectionBar(props: {
 					...(target.rendered ? { rendered: true } : {}),
 				}
 			: null;
+	// The Advanced setting's Split cluster (CAR-240): the picked rows
+	// become one cluster. Only where a layout can be edited (the latest
+	// patch set, its head's diff shown, a file with lines) and where the
+	// span holds a changed row of this snapshot.
+	const advancedOn = advanced.use();
+	const layout = useLayoutEdit(props.revision ?? "", target?.span.path ?? "");
+	const splitAt =
+		advancedOn &&
+		props.revision &&
+		!props.readOnly &&
+		props.headSure !== false &&
+		file &&
+		target?.lines &&
+		!props.gonePaths?.has(file.path) &&
+		file.clusters.some((c) => c.kind === "lines")
+			? splitRows(file, target.lines, props.since === true)
+			: null;
+	const splitting = layout.pending === "split";
+	const split = () => {
+		if (!splitAt || layout.pending !== null) return;
+		void layout.run({ op: "split", ...splitAt }).then(clear);
+	};
 	const run = (action: SelectionAction) => {
 		if (!target) return;
 		action.start(target.span, target.selected);
@@ -871,6 +907,28 @@ export function SelectionBar(props: {
 						</Tooltip>
 					);
 				})}
+			{splitAt && (
+				<Tooltip content="Split cluster" describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							data-action="split-cluster"
+							aria-label="Split cluster"
+							aria-busy={splitting || undefined}
+							disabled={layout.pending !== null}
+							onClick={split}
+							className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed"
+						>
+							{splitting ? (
+								<Spinner label="Splitting cluster" size={16} />
+							) : (
+								<ScissorsIcon />
+							)}
+						</button>
+					)}
+				</Tooltip>
+			)}
 		</div>
 	);
 }

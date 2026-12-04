@@ -1,14 +1,9 @@
 import { keptOnBothSides } from "../../shared/diffHunk";
-import {
-	type DiffRow,
-	type HunkItems,
-	hunkItems,
-	type LinePair,
-} from "../../shared/hunkPairs";
-import { lineRuns } from "../../shared/pieces";
+import { orderHunkRuns, runs } from "../../shared/hunkOrder";
+import type { DiffRow, HunkItems, LinePair } from "../../shared/hunkPairs";
+import type { Partners } from "../../shared/pairOrder";
 import type { DiffLine } from "../../shared/types";
 import { matchDisplayHunk, whitespaceKey } from "../../shared/whitespace";
-import { orderRun, type Partners, partnersOf } from "./pairOrder";
 
 /**
  * "Ignore whitespace" (Settings): the view matches a hunk's removed and
@@ -41,53 +36,7 @@ export const linesWhitespaceEqual = (del: DiffLine, add: DiffLine): boolean =>
 
 export type { DiffRow } from "../../shared/hunkPairs";
 
-/**
- * Splits a hunk into runs of context lines and runs of one cluster's
- * lines; a run of orphan lines (CAR-216) stays apart from its cluster's
- * other lines. `starts` (the since view's pieces' first lines, CAR-218): a
- * changed run is also cut before each line in it, keeping its key, so
- * every piece is a run of its own with its own controls. `shaped`: the
- * run it was cut from is its removed lines, then its added ones (what
- * pairRun pairs; a part of a run of another shape stays plain, as the
- * whole run would, so the rows follow the server's cut).
- */
-export function runs(
-	lines: DiffLine[],
-	starts?: ReadonlySet<DiffLine>,
-): { key?: string; orphan?: true; lines: DiffLine[]; shaped: boolean }[] {
-	const out: {
-		key?: string;
-		orphan?: true;
-		lines: DiffLine[];
-		shaped: boolean;
-	}[] = [];
-	// A changed run without a key stays apart from context (pieces.ts).
-	for (const { key, change, orphan, lines: all } of lineRuns(lines)) {
-		const firstAdd = all.findIndex((l) => l.kind === "add");
-		const shaped =
-			change &&
-			all.every((l, i) =>
-				firstAdd < 0 || i < firstAdd ? l.kind === "del" : l.kind === "add",
-			);
-		let part: DiffLine[] = [];
-		const flush = () => {
-			if (part.length === 0) return;
-			out.push({
-				...(key === undefined ? {} : { key }),
-				...(orphan ? { orphan } : {}),
-				lines: part,
-				shaped,
-			});
-			part = [];
-		};
-		for (const line of all) {
-			if (change && starts?.has(line)) flush();
-			part.push(line);
-		}
-		flush();
-	}
-	return out;
-}
+export { runs };
 
 /**
  * Each removed or added line of a hunk that has a whitespace-equal twin on
@@ -159,7 +108,7 @@ export function pairRun(
 }
 
 /** A hunk's run and the rows the view shows for it. */
-interface ViewRun {
+export interface ViewRun {
 	key?: string;
 	/** A run of orphan lines (DiffLine.orphan, CAR-216). */
 	orphan?: true;
@@ -226,20 +175,9 @@ export function hunkView(
 				: run.lines.map((line): DiffRow => ({ kind: "line", line })),
 	}));
 	const gitRows = git.flatMap((run) => run.rows);
-	// Groups only in the runs orderRun reorders (a cluster's): elsewhere
-	// their rows could sit apart.
-	const items = hunkItems(
-		git.map((run) => run.rows),
-		undefined,
-		(r) => git[r]?.key !== undefined,
-	);
-	const partners = partnersOf(items);
+	const { runs: ordered, items, partners } = orderHunkRuns(git);
 	const view: HunkView = {
-		runs: git.map((run) =>
-			run.key === undefined
-				? run
-				: { ...run, rows: orderRun(run.rows, partners) },
-		),
+		runs: ordered,
 		gitRows,
 		items,
 		pairs: items.pairs,
