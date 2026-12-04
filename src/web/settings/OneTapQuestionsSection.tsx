@@ -34,8 +34,10 @@ import {
 } from "../agent/questionsApi";
 import { SkillHint, useSkillPicker } from "../agent/SkillPicker";
 import { ApiError } from "../api";
+import { FiligreeLabel } from "../brand/Filigree";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { SECTION_HEADER } from "./parts";
 
 /**
  * Global settings' "One-tap questions" (CAR-204): the reviewer's lists of
@@ -98,9 +100,9 @@ export function OneTapQuestionsSection() {
 			<h2
 				id="settings-one-tap"
 				tabIndex={-1}
-				className="mb-1 text-xs font-semibold tracking-[0.18em] text-label uppercase focus-visible:outline-2 focus-visible:outline-accent"
+				className={`${SECTION_HEADER} focus-visible:outline-2 focus-visible:outline-accent`}
 			>
-				One-tap questions
+				<FiligreeLabel label="One-tap questions" />
 			</h2>
 			{data ? (
 				<div className="space-y-4 text-sm">

@@ -793,3 +793,37 @@ async function expectDisabledSayWhy(scope: Locator, only?: number) {
 }
 
 export { expect };
+
+/**
+ * A dialog title (or heading) with the filigree (CAR-390): its label
+ * between two hidden flourishes, the name the label alone and on one line,
+ * and, when `close` is given, the right flourish short of it.
+ */
+export async function expectFiligree(
+	heading: Locator,
+	name: string,
+	close?: Locator,
+): Promise<void> {
+	await expect(heading).toHaveAccessibleName(name);
+	const flourishes = heading.getByTestId("flourish");
+	await expect(flourishes).toHaveCount(2);
+	for (const f of await flourishes.all()) {
+		await expect(f).toBeVisible();
+		await expect(f).toHaveAttribute("aria-hidden", "true");
+	}
+	const label = heading.getByText(name, { exact: true });
+	expect(await label.evaluate((el) => el.getClientRects().length)).toBe(1);
+	const [l, t, r] = await Promise.all(
+		[flourishes.first(), label, flourishes.last()].map((x) => x.boundingBox()),
+	);
+	if (!l || !t || !r) throw new Error("the filigree isn't laid out");
+	expect(l.x + l.width).toBeLessThanOrEqual(t.x + 0.5);
+	expect(t.x + t.width).toBeLessThanOrEqual(r.x + 0.5);
+	if (close) {
+		const c = await close.boundingBox();
+		if (!c) throw new Error("no close button");
+		expect(r.x + r.width).toBeLessThanOrEqual(c.x + 0.5);
+		// The close button keeps its whole tap target.
+		expect(c.height).toBeGreaterThanOrEqual(40);
+	}
+}
