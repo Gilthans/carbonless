@@ -26,6 +26,7 @@ import {
 import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
+import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -250,6 +251,8 @@ const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
  */
 const SVG_CSP =
 	"default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
+/** A Mermaid file's text: plain text, never sniffed (nosniff) into HTML. */
+const MERMAID_TYPE = "text/plain; charset=utf-8";
 /** A blob is named by its oid: its bytes never change. */
 const IMMUTABLE = "private, max-age=31536000, immutable";
 
@@ -988,10 +991,14 @@ export async function buildApp(
 					if (!blob) {
 						return reply.status(404).send({ error: `No ${side} side` });
 					}
-					if (blob.size > limits.imageMaxBytes) {
+					// A Mermaid file's text, for the Rendered view to draw (CAR-436).
+					const diagram = isMermaidPath(blob.path);
+					if (
+						blob.size > (diagram ? MERMAID_MAX_BYTES : limits.imageMaxBytes)
+					) {
 						return reply.status(413).send({ error: "Too large to show" });
 					}
-					let type = imageTypeOf(blob.path);
+					let type = diagram ? MERMAID_TYPE : imageTypeOf(blob.path);
 					// Opened only when its first bytes are needed (the sniff here, the
 					// send below): the bytes stream from git, never held whole
 					// (CAR-189). A read that fails before its first byte rejects here,

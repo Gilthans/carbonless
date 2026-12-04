@@ -98,6 +98,7 @@ import {
 	documentContextQuery,
 	MarkdownView,
 } from "./renderers/markdown/MarkdownView";
+import { MermaidParts } from "./renderers/mermaid/MermaidView";
 import {
 	imageModesOf,
 	pressedView,
@@ -1652,6 +1653,19 @@ export function FileDiff(props: {
 						sinceMarks={props.sinceMarks}
 						files={props.files}
 					/>
+				) : renderer === "mermaid" ? (
+					<ViewBox
+						top={
+							<MermaidParts
+								file={file}
+								revision={revision}
+								from={props.since}
+								view={viewSwitch(false)}
+								onFailed={view.mermaid.onFailed}
+							/>
+						}
+						below={body()}
+					/>
 				) : linesHidden ? (
 					<ViewBox
 						image={imageState}
@@ -1781,6 +1795,9 @@ function useFileView(props: {
 	// Rendered fell back to Text by itself (it can't show this document
 	// whole): its button says so until another pick.
 	const [renderFailed, setRenderFailed] = useState(false);
+	// A Mermaid file's diagram couldn't be drawn (MermaidParts): Rendered
+	// stays shown, with Mermaid's message, and its button warns.
+	const [drawFailed, setDrawFailed] = useState(false);
 	const mode = imageMode.use();
 	const pickView = (option: ViewOption) => {
 		// Mid-file, what the reader is on stays where it is (CAR-317).
@@ -1808,7 +1825,9 @@ function useFileView(props: {
 			warn={
 				renderFailed && renderer === "text"
 					? { markdown: "Couldn't render this file" }
-					: undefined
+					: drawFailed && renderer === "mermaid"
+						? { mermaid: "Couldn't draw this diagram" }
+						: undefined
 			}
 		/>
 	);
@@ -1818,6 +1837,8 @@ function useFileView(props: {
 		renderer,
 		asText,
 		viewSwitch,
+		/** MermaidParts' report that a diagram couldn't be drawn. */
+		mermaid: { onFailed: setDrawFailed },
 		/** MarkdownView's ways back to Text, and its find step's state. */
 		markdown: {
 			onShowText: () => {
@@ -2312,6 +2333,19 @@ export function GoneFile(props: {
 						agentPlacement={agentPlacement}
 						headSure={props.headSure}
 						gone
+					/>
+				) : renderer === "mermaid" ? (
+					<ViewBox
+						top={
+							<MermaidParts
+								file={file}
+								revision={props.revision}
+								from={props.since}
+								view={viewSwitch(false)}
+								onFailed={view.mermaid.onFailed}
+							/>
+						}
+						below={body()}
 					/>
 				) : (
 					linesView(
