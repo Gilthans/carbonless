@@ -6,7 +6,9 @@
  *                      "no_update", "throttled", or "error" to reject)
  *   available(version) fires onUpdateAvailable
  *   reloads, checks    how many reload() and check() calls were made
- * and clicks the toolbar icon through `globalThis.__crbTestClick(tab)`.
+ * clicks the toolbar icon through `globalThis.__crbTestClick(tab)`, and
+ * runs one poll of crb's turn count through `globalThis.__crbTestTurnTick()`
+ * (resolves once the badge is set).
  * Neither exists in dist/ or dist-store/ (scripts/manifest.mjs checks).
  */
 
@@ -45,7 +47,11 @@ export const updates: Updates = {
 	},
 };
 
-export function exposeForTests({ click }: TestHooks): void {
-	(globalThis as { __crbTestClick?: TestHooks["click"] }).__crbTestClick =
-		click;
+export function exposeForTests({ click, turnTick }: TestHooks): void {
+	const g = globalThis as {
+		__crbTestClick?: TestHooks["click"];
+		__crbTestTurnTick?: TestHooks["turnTick"];
+	};
+	g.__crbTestClick = click;
+	g.__crbTestTurnTick = turnTick;
 }

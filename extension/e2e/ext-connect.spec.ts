@@ -96,7 +96,13 @@ test.describe("with a keyed crb", () => {
 		await expect(section.getByTestId("ext-connect")).toHaveCount(0);
 
 		for (const p of context.pages()) seen.push(p.url());
-		expect(seen.filter((u) => u.includes(key))).toEqual([]);
+		// (The extension's own poll of crb's turn count carries ?key=, by design.)
+		expect(
+			seen.filter(
+				(u) =>
+					u.includes(key) && !u.startsWith(`${origin}/api/extension/turn?key=`),
+			),
+		).toEqual([]);
 	});
 
 	test("crb restarted with a new key: Reconnect, never ✓, until it connects again (RF2)", async ({

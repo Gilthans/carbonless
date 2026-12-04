@@ -413,6 +413,28 @@ settings at the new one and click Connect again (the extension keeps one
 crb). Install links the Chrome Web Store listing; until the listing is
 public, that page says the item isn't found.
 
+## Why is the extension's badge missing?
+
+The badge counts the PRs waiting on you (your Home's Your turn rows, snoozed
+ones left out). No badge means zero, or one of these, which the icon's hover
+title names:
+
+- **Loading** (`loading your turn…`): crb hasn't read GitHub for every repo
+  in your view yet. The count shows once it has.
+- **Not reachable** (`crb isn't reachable`): crb isn't running, is at
+  another address than the extension connected from, or is an older crb
+  that doesn't know the badge (it refuses the extension's request). Start
+  or update crb.
+- **Reconnect** (`Reconnect in crb's settings`): crb's access key changed.
+  Open Global settings and click Connect again.
+- **Can't read GitHub** (`crb can't read GitHub`): crb's `gh` isn't logged
+  in or can't reach GitHub. Fix `gh auth status` and the count returns.
+
+With no Home tab open, crb refreshes the count from GitHub at most every 10
+minutes (or your Home refresh period, when longer), so a new review request
+can take that long to show. An open Home tab refreshes sooner, and tells the
+extension when your turn changes.
+
 ## Why isn't my glossary on another machine, or visible to other reviewers?
 
 A review's glossary is personal (CAR-335): it's kept in your own ref of
