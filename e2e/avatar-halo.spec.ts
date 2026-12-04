@@ -7,7 +7,7 @@ import { expect, type Pr, type PrOptions, test } from "./fixtures";
 import { expectHalos } from "./halo-ui";
 
 /**
- * Avatars as small flowers (CAR-407): in a thread's header and its
+ * A petal in each corner of an avatar (CAR-407): in a thread's header and its
  * comments, and in the timeline; decoration that moves nothing.
  */
 const TTL = lineOf("src/cache.ts", 3, "private ttlMs = 60_000");
@@ -58,23 +58,19 @@ test("avatars in threads and the timeline wear a halo that moves nothing", async
 				.getByTestId("thread-place")
 				.getByText(`src/cache.ts:${TTL}`, { exact: true }),
 		});
-	// The header's 16px avatar: two petals a corner.
+	// The header's 16px avatar: the logo's drop in each corner.
 	const head = ttl.getByTestId("thread-head");
 	await expect(head.getByTestId("avatar")).toBeVisible();
 	expect(await expectHalos(head)).toBe(1);
 	const mark = head.getByTestId("avatar-halo");
-	await expect(mark.locator("[data-mark=petal]")).toHaveCount(8);
-	// The comments' 20px avatars: three petals a corner, the middle ones in
-	// each person's colour.
+	await expect(mark.locator("[data-mark=petal]")).toHaveCount(4);
+	// The comments' 20px avatars: the same, a drop a corner.
 	await ttl.getByTestId("thread-more").click();
 	await expect(ttl.getByTestId("thread-comment")).toHaveCount(6);
 	const comments = ttl.getByTestId("thread-comment");
 	for (const c of await comments.all()) await expectHalos(c);
 	const full = comments.first().getByTestId("avatar-halo");
-	await expect(full.locator("[data-mark=petal]")).toHaveCount(12);
-	await expect(full.locator("[data-mark=petal][data-paint=lead]")).toHaveCount(
-		4,
-	);
+	await expect(full.locator("[data-mark=petal]")).toHaveCount(4);
 	// The timeline's actors, in brand colours alone.
 	const timeline = page.getByRole("region", { name: "Timeline" });
 	await timeline.scrollIntoViewIfNeeded();

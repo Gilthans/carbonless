@@ -908,17 +908,16 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
-- **Avatars as small flowers (CAR-407).** Every round avatar (threads,
-  timeline, Home rows and holders, the header's attention set) and the
-  agent's icon are a small flower: the face is its centre, and in each
-  corner of the square petals fan out from behind it (three; two at 16px
-  and under), in a brand colour going round the square (magenta, orange,
-  yellow, violet) from a per-person start; in threads each corner's
-  middle petal is the person's colour (`src/web/brand/AvatarHalo.tsx`).
-  The petals are clipped to between the face circle and the square, so
-  none ever covers a face and nothing leaves the square. Chips stay
-  plain; the viewer's own avatar has none (their accent ring fills its
-  corners).
+- **Avatar petals (CAR-407).** Every round avatar (threads, timeline,
+  Home rows and holders, the header's attention set) and the agent's
+  icon have one small petal in each corner of their square: the logo's
+  own paint drop (`LOGO_DROP`, the same path as `logo.svg`'s splashes;
+  `src/web/brand/AvatarHalo.tsx`), pointing out along the diagonal, its
+  round end tucked behind the face, its tip in the corner. Brand colours
+  going round the square (magenta, orange, yellow, violet) from a
+  per-person start. Clipped to outside the face, inside the square: none
+  covers a face, nothing moves. Chips stay plain; the viewer's own
+  avatar has none (their accent ring fills its corners).
 - **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
   off: the header's green wash) dries to a stain: the same seed's splash
   without its flung lines, two drops in three, its blobs flattened into

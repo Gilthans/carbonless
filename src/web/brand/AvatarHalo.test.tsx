@@ -1,71 +1,63 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Avatar as RowAvatar } from "../home/PrRow";
 import { Avatar } from "../threads/people";
-import { AvatarHalo, haloSeed, haloShape, personDot } from "./AvatarHalo";
+import { AvatarHalo, haloSeed, haloShape, LOGO_DROP } from "./AvatarHalo";
 
 afterEach(cleanup);
 
-/** A petal's half-extents on the x and y axes (its long axis along `angle` − 90°). */
-function extent(p: { rx: number; ry: number; angle: number }) {
-	const a = ((p.angle - 90) * Math.PI) / 180;
-	return {
-		hx: Math.hypot(p.ry * Math.cos(a), p.rx * Math.sin(a)),
-		hy: Math.hypot(p.ry * Math.sin(a), p.rx * Math.cos(a)),
-	};
-}
+describe("haloShape: one logo drop in each corner, pointing out", () => {
+	it("is the logo's own paint drop, path for path", () => {
+		const logo = readFileSync(resolve(import.meta.dirname, "logo.svg"), "utf8");
+		expect(logo).toContain(`d="${LOGO_DROP}"`);
+	});
 
-describe("haloShape: petals in each corner, the face their centre", () => {
 	for (const size of [14, 16, 18, 20, 32]) {
-		it(`${size}px: each petal wholly inside the square, reaching out past the face`, () => {
+		it(`${size}px: a drop a corner, inside the square, its tip out along the diagonal past the face`, () => {
 			const s = haloShape(size);
 			const r = size / 2;
-			for (const p of s.petals) {
-				const { hx, hy } = extent(p);
-				// Inside the square: nothing past the avatar's box.
-				expect(Math.abs(p.x) + hx).toBeLessThanOrEqual(r + 0.01);
-				expect(Math.abs(p.y) + hy).toBeLessThanOrEqual(r + 0.01);
-				// It shows: its far end is past the face (the clip hides the rest).
-				expect(Math.hypot(p.x, p.y) + p.ry * 0.9).toBeGreaterThan(s.face);
-			}
-			// The clip cuts out a circle at least the face's own.
-			expect(s.face).toBeGreaterThanOrEqual(r);
-			// One fan in each quadrant.
+			expect(s.drops).toHaveLength(4);
+			// One in each corner, on its diagonal.
 			const quads = new Set(
-				s.petals.map((p) => `${Math.sign(p.x)}${Math.sign(p.y)}`),
+				s.drops.map((d) => `${Math.sign(d.x)}${Math.sign(d.y)}`),
 			);
 			expect(quads.size).toBe(4);
+			for (const d of s.drops) {
+				expect(Math.abs(Math.abs(d.x) - Math.abs(d.y))).toBeLessThan(0.01);
+				// The tip is inside the square, past the face.
+				expect(Math.abs(d.x)).toBeLessThanOrEqual(r);
+				expect(Math.hypot(d.x, d.y)).toBeGreaterThan(s.face);
+			}
+			// Its round end: inside the square, its outer half past the face.
+			const c = s.belly.at * Math.SQRT1_2;
+			expect(c + s.belly.r).toBeLessThanOrEqual(r);
+			expect(s.belly.at + s.belly.r).toBeGreaterThan(s.face);
+			// The tip lies beyond the round end, along the diagonal.
+			expect(s.tip).toBeGreaterThan(s.belly.at);
+			// The clip cuts out a circle at least the face's own.
+			expect(s.face).toBeGreaterThanOrEqual(r);
 		});
 	}
 
-	it("three petals a corner; two at 16px and under", () => {
-		expect(haloShape(20).petals).toHaveLength(12);
-		expect(haloShape(18).petals).toHaveLength(12);
-		expect(haloShape(16).petals).toHaveLength(8);
-		expect(haloShape(14).petals).toHaveLength(8);
-	});
-
 	it("brand colours round the square, starting per person", () => {
-		const corner = (seed: number, q: string) =>
-			haloShape(20, {}, seed).petals.find(
-				(p) => !p.middle && `${Math.sign(p.x)}${Math.sign(p.y)}` === q,
-			)?.paint;
-		expect(
-			new Set(["1-1", "11", "-11", "-1-1"].map((q) => corner(0, q))),
-		).toEqual(new Set(["magenta", "orange", "yellow", "violet"]));
+		expect(new Set(haloShape(20).drops.map((d) => d.paint))).toEqual(
+			new Set(["magenta", "orange", "yellow", "violet"]),
+		);
 		expect(haloShape(18, {}, haloSeed("noa"))).toEqual(
 			haloShape(18, {}, haloSeed("Noa")),
 		);
-		const topRight = ["noa", "dan", "eve", "ido", "octo-cat"].map((l) =>
-			corner(haloSeed(l), "1-1"),
+		const topRight = ["noa", "dan", "eve", "ido", "octo-cat"].map(
+			(l) => haloShape(20, {}, haloSeed(l)).drops[0]?.paint,
 		);
 		expect(new Set(topRight).size).toBeGreaterThan(1);
 	});
 });
 
 describe("AvatarHalo", () => {
-	it("is hidden, takes no pointer, is the avatar's own box, and clips its petals to outside the face", () => {
+	it("is hidden, takes no pointer, is the avatar's own box, and clips its drops to outside the face", () => {
 		const { container } = render(<AvatarHalo size={20} />);
 		const svg = container.querySelector("svg");
 		expect(svg?.getAttribute("aria-hidden")).toBe("true");
@@ -74,28 +66,22 @@ describe("AvatarHalo", () => {
 		expect(svg?.getAttribute("viewBox")).toBe("-10 -10 20 20");
 		const group = svg?.querySelector("g[clip-path]");
 		expect(Number(group?.getAttribute("data-clip"))).toBeGreaterThanOrEqual(10);
-		// Every petal inside the clipped group.
-		expect(svg?.querySelectorAll("[data-mark]")).toHaveLength(12);
-		expect(group?.querySelectorAll("[data-mark]")).toHaveLength(12);
-		const fills = [...(svg?.querySelectorAll("[data-mark]") ?? [])].map((e) =>
-			e.getAttribute("class"),
-		);
+		// Four drops, all the logo's path, all inside the clipped group.
+		const marks = [...(svg?.querySelectorAll("[data-mark]") ?? [])];
+		expect(marks).toHaveLength(4);
+		expect(group?.querySelectorAll("[data-mark]")).toHaveLength(4);
+		for (const m of marks) expect(m.getAttribute("d")).toBe(LOGO_DROP);
 		// No state colour (ok, bad, warn, done, accent, agent).
-		expect(new Set(fills)).toEqual(
+		expect(new Set(marks.map((e) => e.getAttribute("class")))).toEqual(
 			new Set(["fill-magenta", "fill-orange", "fill-yellow", "fill-violet"]),
 		);
 	});
 
-	it("a thread's avatar: each corner's middle petal in its person's colour", () => {
+	it("a thread's avatar: a drop in each corner", () => {
 		render(<Avatar login="noa" url="" />);
-		const halo = screen.getByTestId("avatar-halo");
-		const tint = Number(screen.getByTestId("avatar-fallback").dataset.tint);
-		const lead = [...halo.querySelectorAll("[data-paint=lead]")];
-		expect(lead).toHaveLength(4);
-		for (const m of lead) {
-			expect((m as SVGElement).style.fill).toBe(personDot(tint));
-		}
-		expect(personDot(tint)).toContain(`--color-person-${tint + 1}-edge`);
+		expect(
+			screen.getByTestId("avatar-halo").querySelectorAll("[data-mark=petal]"),
+		).toHaveLength(4);
 	});
 
 	it("wraps the avatar in a box of its own size", () => {
@@ -105,14 +91,14 @@ describe("AvatarHalo", () => {
 		expect(box.style.height).toBe("16px");
 	});
 
-	it("Home's avatar: petals, or none where halo is false (chips)", () => {
+	it("Home's avatar: drops, or none where halo is false (chips)", () => {
 		render(<RowAvatar person={{ login: "noa", avatarUrl: "" }} halo={false} />);
 		expect(screen.queryByTestId("avatar-halo")).toBeNull();
 		cleanup();
 		render(<RowAvatar person={{ login: "noa", avatarUrl: "" }} />);
 		expect(
 			screen.getByTestId("avatar-halo").querySelectorAll("[data-mark=petal]"),
-		).toHaveLength(12);
+		).toHaveLength(4);
 	});
 
 	it("the viewer's own: nothing at all, never a mark inside the face", () => {

@@ -1,63 +1,67 @@
 import { type ReactNode, useId } from "react";
 
 /**
- * Flair (CAR-407): an avatar as a small flower. The face is the flower's
- * centre and stays a full circle; in each corner of its square, petals
- * fan out from behind the face into the corner: three (two at 16px and
- * under), in a brand colour going round the square (magenta, orange,
- * yellow, violet, as on the logo's ring) from a per-person start. Every
- * petal is clipped to the room between the face circle and the square,
- * so nothing ever paints over a face and nothing leaves the avatar's
- * box: nothing moves, nothing overflows. Decoration only: it never
- * stands for a state and takes no clicks.
+ * Flair (CAR-407): one small petal in each corner of an avatar's square,
+ * the logo's own paint drop (`logo.svg`'s splash path, LOGO_DROP). Each
+ * points out from the avatar along its corner's diagonal: its round end
+ * tucked against the face, its tip out in the corner, in the gap between
+ * the round avatar and its square box. Each is in a brand colour, going
+ * round the square (magenta, orange, yellow, violet) from a per-person
+ * start. The drops are clipped to outside the face, so none ever covers
+ * it, and sized so that none leaves the square: nothing moves, nothing
+ * overflows. Decoration only: it never stands for a state and takes no
+ * clicks.
  *
- * The owner, 2026-12-03: "maybe let's add only 2-3 petals to each corner,
- * so the avatar as a whole looks like a small flower".
+ * The owner, 2026-12-04: "Maybe let's add just a small petal like the one
+ * that appears on the logo, one in each corner?"
  */
+
+/**
+ * The logo's paint drop, exactly as `logo.svg` draws it (a test holds the
+ * two the same): its tip at the origin, its round end along +y, a circle
+ * of radius 6.4 centred at (0, 11.4).
+ */
+export const LOGO_DROP =
+	"M0 0C2.6 3.4 6.4 7.2 6.4 11.4A6.4 6.4 0 0 1-6.4 11.4C-6.4 7.2-2.6 3.4 0 0Z";
+/** The drop's round end: its centre along +y, and its radius. */
+const DROP_BELLY = { at: 11.4, r: 6.4 };
 
 /** Where a halo sits, beyond its avatar's size. */
 export interface HaloFit {
-	/** Two petals a corner, not three; default 16px and under. */
+	/** Reserved: the drop is the same at every size. */
 	simple?: boolean;
 }
 
 type Paint = "orange" | "yellow" | "magenta" | "violet";
 
-/**
- * The corners' petal colours, round the square as on the logo's ring,
- * each with the colour of its middle petal (the person's in threads).
- */
-const RING: [Paint, Paint][] = [
-	["magenta", "yellow"],
-	["orange", "magenta"],
-	["yellow", "orange"],
-	["violet", "magenta"],
-];
+/** The corners' colours, round the square as on the logo's ring. */
+const RING: Paint[] = ["magenta", "orange", "yellow", "violet"];
 
-interface Petal {
+interface Drop {
+	/** The tip, out in the corner. */
 	x: number;
 	y: number;
-	rx: number;
-	ry: number;
-	/** Degrees, the long axis's turn from vertical. */
+	/** Degrees: the drop's +y (tip to round end) turned to point at the face. */
 	angle: number;
+	scale: number;
 	paint: Paint;
-	/** The middle petal of its corner. */
-	middle: boolean;
 }
 
 interface HaloShape {
-	petals: Petal[];
-	/** The face's radius: petals show only outside it (the clip). */
+	drops: Drop[];
+	/** The face's radius: drops show only outside it (the clip). */
 	face: number;
-	/** The square's half side the petals stay inside. */
+	/** The square's half side the drops stay inside. */
 	edge: number;
+	/** Each drop's round end: its centre's distance along the diagonal, its radius. */
+	belly: { at: number; r: number };
+	/** Each drop's tip: its distance along the diagonal. */
+	tip: number;
 }
 
-const round = (n: number) => Math.round(n * 100) / 100;
-const rad = (deg: number) => (deg * Math.PI) / 180;
+const round = (n: number) => Math.round(n * 1000) / 1000;
 
-/** A login's small variation: where the colours start, how the fans lean. */
+/** A login's small variation: where the colours start round the square. */
 export function haloSeed(login: string): number {
 	let h = 0;
 	for (const ch of login.toLowerCase())
@@ -73,97 +77,59 @@ const CORNERS: [number, number][] = [
 	[-1, -1],
 ];
 
-/**
- * One corner's fan, in quadrant (sx, sy): petals rooted inside the face
- * on the diagonal (hidden there by the clip), each reaching out to, not
- * past, the square.
- */
-function fan(
-	sx: number,
-	sy: number,
-	r: number,
-	edge: number,
-	simple: boolean,
-	[side, middle]: [Paint, Paint],
-	lean: number,
-): Petal[] {
-	const diag = Math.atan2(sy, sx) * (180 / Math.PI);
-	const root = { x: sx * r * 0.62, y: sy * r * 0.62 };
-	const turns = simple ? [-24, 24] : [-34, 0, 34];
-	return turns.map((t) => {
-		const dir = rad(diag + t + lean);
-		const dx = Math.cos(dir);
-		const dy = Math.sin(dir);
-		// How far from the root along `dir` until a square edge.
-		const toX = dx === 0 ? Infinity : (Math.sign(dx) * edge - root.x) / dx;
-		const toY = dy === 0 ? Infinity : (Math.sign(dy) * edge - root.y) / dy;
-		const reach = Math.min(toX, toY);
-		const width = (t === 0 ? 0.15 : 0.12) * r;
-		// Shortened until the whole petal, not just its axis, is inside the
-		// square: its round end and sides bulge past the axis's tip.
-		let len = reach;
-		for (let i = 0; i < 40; i++) {
-			const cx = root.x + (dx * len) / 2;
-			const cy = root.y + (dy * len) / 2;
-			const hx = Math.hypot((dx * len) / 2, dy * width);
-			const hy = Math.hypot((dy * len) / 2, dx * width);
-			if (Math.abs(cx) + hx <= edge && Math.abs(cy) + hy <= edge) break;
-			len *= 0.97;
-		}
-		return {
-			x: round(root.x + (dx * len) / 2),
-			y: round(root.y + (dy * len) / 2),
-			rx: round(width),
-			ry: round(len / 2),
-			angle: round(diag + t + lean + 90),
-			paint: t === 0 ? middle : side,
-			middle: t === 0,
-		};
-	});
-}
-
 const shapes = new Map<string, HaloShape>();
 
 /**
- * The petals for an avatar `size` px wide. `seed` (haloSeed of the
- * login) turns where the colours start and leans the fans a little, so
- * people differ slightly and each always looks the same.
+ * The drops for an avatar `size` px wide: the round end tucked a little
+ * behind the face's rim (that bit hidden by the clip), the tip out along
+ * the diagonal, the drop as large as the corner allows.
  */
 export function haloShape(
 	size: number,
-	fit: HaloFit = {},
+	_fit: HaloFit = {},
 	seed = 0,
 ): HaloShape {
-	const simple = fit.simple ?? size <= 16;
-	const id = `${size}:${simple}:${seed}`;
+	const id = `${size}:${seed % RING.length}`;
 	const cached = shapes.get(id);
 	if (cached) return cached;
 	const r = size / 2;
 	// Inside the square by a hair (antialiasing included).
-	const edge = round(r - 0.25);
-	const lean = ((seed >> 2) % 3) * 4 - 4;
-	const petals = CORNERS.flatMap(([sx, sy], i) =>
-		fan(
-			sx,
-			sy,
-			r,
-			edge,
-			simple,
-			RING[(i + seed) % RING.length] as [Paint, Paint],
-			lean,
-		),
-	);
-	const shape = { petals, face: round(r + 0.3), edge };
+	const edge = r - 0.3;
+	// The round end's inner rim, tucked this far behind the face.
+	const tuck = 0.6;
+	// Along the diagonal the drop spans 6.4·s + 11.4·s (round end's radius,
+	// then on to the tip) from its inner rim at r − tuck; the tip may reach
+	// the corner, edge·√2.
+	const span = DROP_BELLY.r + DROP_BELLY.at;
+	let scale = (edge * Math.SQRT2 - (r - tuck)) / span;
+	// And the round end's sides stay inside both edges.
+	while (
+		(r - tuck + DROP_BELLY.r * scale) * Math.SQRT1_2 + DROP_BELLY.r * scale >
+		edge
+	)
+		scale *= 0.97;
+	const belly = r - tuck + DROP_BELLY.r * scale;
+	const tip = belly + DROP_BELLY.at * scale;
+	const drops = CORNERS.map(([sx, sy], i) => {
+		const diag = Math.atan2(sy, sx) * (180 / Math.PI);
+		return {
+			x: round(sx * tip * Math.SQRT1_2),
+			y: round(sy * tip * Math.SQRT1_2),
+			// The path's +y (90° in screen terms) turned to face the centre.
+			angle: round(diag + 90),
+			scale: round(scale),
+			paint: RING[(i + seed) % RING.length] as Paint,
+		};
+	});
+	const shape = {
+		drops,
+		face: round(r + 0.25),
+		edge: round(edge),
+		belly: { at: round(belly), r: round(DROP_BELLY.r * scale) },
+		tip: round(tip),
+	};
 	shapes.set(id, shape);
 	return shape;
-}
-
-/**
- * A person's colour: their tint's edge (index.css `person-N-edge`),
- * lifted toward ink, since the edge itself is too dark on the canvas.
- */
-export function personDot(tint: number): string {
-	return `color-mix(in oklab, var(--color-person-${tint + 1}-edge) 55%, var(--color-ink))`;
 }
 
 const PAINT: Record<Paint, string> = {
@@ -174,23 +140,18 @@ const PAINT: Record<Paint, string> = {
 };
 
 /**
- * The petals. A corner's middle petal takes the person's colour (`tint`,
- * their slot in the thread palette, people.tsx) where the UI gives them
- * one; the rest are brand colours, all opaque. The SVG is the avatar's
- * own box; its petals are clipped to outside the face (`data-clip` is
- * the clip's face radius, for tests).
+ * The four drops. The SVG is the avatar's own box; the drops are clipped
+ * to outside the face (`data-clip` is the clip's face radius, for tests).
  */
 export function AvatarHalo(props: {
 	size: number;
-	tint?: number;
 	seed?: number;
 	fit?: HaloFit;
 }) {
 	const clip = useId();
-	const { petals, face, edge } = haloShape(props.size, props.fit, props.seed);
+	const { drops, face, edge } = haloShape(props.size, props.fit, props.seed);
 	const c = props.size / 2;
-	const lead = props.tint === undefined ? undefined : personDot(props.tint);
-	// The square with the face cut out: petals show only in between.
+	// The square with the face cut out: drops show only in between.
 	const room = `M${-edge} ${-edge}H${edge}V${edge}H${-edge}Z M${face} 0A${face} ${face} 0 1 0 ${-face} 0A${face} ${face} 0 1 0 ${face} 0Z`;
 	return (
 		<svg
@@ -208,35 +169,27 @@ export function AvatarHalo(props: {
 				</clipPath>
 			</defs>
 			<g clipPath={`url(#${clip})`} data-clip={face}>
-				{petals.map((m) => {
-					const own = m.middle && lead;
-					return (
-						<ellipse
-							key={`${m.x},${m.y}`}
-							cx={m.x}
-							cy={m.y}
-							rx={m.rx}
-							ry={m.ry}
-							transform={`rotate(${m.angle} ${m.x} ${m.y})`}
-							data-mark="petal"
-							data-paint={own ? "lead" : m.paint}
-							style={own ? { fill: lead } : undefined}
-							className={own ? undefined : PAINT[m.paint]}
-						/>
-					);
-				})}
+				{drops.map((d) => (
+					<path
+						key={`${d.x},${d.y}`}
+						d={LOGO_DROP}
+						transform={`translate(${d.x} ${d.y}) rotate(${d.angle}) scale(${d.scale})`}
+						data-mark="petal"
+						data-paint={d.paint}
+						className={PAINT[d.paint]}
+					/>
+				))}
 			</g>
 		</svg>
 	);
 }
 
 /**
- * An avatar as a small flower: a box of the avatar's own size (so
- * nothing around it moves), the petals drawn in that box's corners.
+ * An avatar with a petal in each corner: a box of the avatar's own size
+ * (so nothing around it moves), the drops drawn in that box's corners.
  */
 export function Haloed(props: {
 	size: number;
-	tint?: number;
 	/** haloSeed of the person's login. */
 	seed?: number;
 	fit?: HaloFit;
@@ -252,12 +205,7 @@ export function Haloed(props: {
 			style={{ width: props.size, height: props.size }}
 		>
 			{props.children}
-			<AvatarHalo
-				size={props.size}
-				tint={props.tint}
-				seed={props.seed}
-				fit={props.fit}
-			/>
+			<AvatarHalo size={props.size} seed={props.seed} fit={props.fit} />
 		</span>
 	);
 }

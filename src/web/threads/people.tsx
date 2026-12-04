@@ -8,8 +8,7 @@ import { safeHref } from "../ui";
 /**
  * Each person's tint, as whole Tailwind classes (so the build sees them):
  * their comments' wash and border, the fade at a clipped comment's foot,
- * and their avatar's fallback. Tokens in index.css (`person-N`); the
- * edge, lifted, also colours the avatar's halo (brand/AvatarHalo.tsx).
+ * and their avatar's fallback. Tokens in index.css (`person-N`).
  */
 export const TINTS = [
 	{
@@ -158,8 +157,8 @@ export function tintSurface(tint: number): string {
 /**
  * A person's round avatar, beside their name (so it says nothing itself:
  * `alt=""`): GitHub's image, lazy, at a fixed size; with none, or one that
- * fails, their initial on their tint. Ringed by a halo of dots in their
- * tint's edge colour (decoration: brand/AvatarHalo.tsx).
+ * fails, their initial on their tint. A small petal, the logo's drop, in
+ * each corner of its square (decoration: brand/AvatarHalo.tsx).
  */
 export function Avatar(props: {
 	login: string;
@@ -174,11 +173,7 @@ export function Avatar(props: {
 	const box = size === 16 ? "h-4 w-4 text-[10px]" : "h-5 w-5 text-[11px]";
 	if (src && broken !== src) {
 		return (
-			<Haloed
-				size={size}
-				tint={tint % TINTS.length}
-				seed={haloSeed(props.login)}
-			>
+			<Haloed size={size} seed={haloSeed(props.login)}>
 				<img
 					src={src}
 					alt=""
@@ -195,7 +190,7 @@ export function Avatar(props: {
 	}
 	const initial = [...(props.login || "?")][0]?.toUpperCase() ?? "?";
 	return (
-		<Haloed size={size} tint={tint % TINTS.length} seed={haloSeed(props.login)}>
+		<Haloed size={size} seed={haloSeed(props.login)}>
 			<span
 				aria-hidden
 				data-testid="avatar-fallback"
