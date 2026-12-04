@@ -19,7 +19,7 @@ import {
 	test,
 } from "./agent-ui";
 import { expectNoPageOverflow } from "./files-ui";
-import { reviewPage } from "./fixtures";
+import { expectFiligree, reviewPage } from "./fixtures";
 import type { Pr } from "./pr-setup";
 
 // Its own crb serve: the setup writes the agent config.
@@ -85,6 +85,12 @@ test("a new review opens on Setup Review Agent", async ({
 	const d = setupDialog(page);
 	await expect(d).toBeVisible();
 	await expect(page.getByTestId("review-conversation")).toBeVisible();
+	await expectFiligree(
+		d.getByRole("heading", { level: 2 }),
+		"Setup Review Agent",
+		// The header's (the footer has one too).
+		d.getByRole("button", { name: "Close" }).first(),
+	);
 	await expect(d.getByRole("tab", { name: "Invite" })).toHaveAttribute(
 		"aria-selected",
 		"true",
@@ -136,6 +142,20 @@ test("Spawn shows the Review Agent status, Detach returns to setup", async ({
 	await expect(setupDialog(page)).toHaveCount(0);
 	const card = status.getByTestId("agent-status-card");
 	await expect(card).toContainText("Spawned · ACP");
+	await expectFiligree(
+		status.getByRole("heading", { level: 2 }),
+		"Review Agent",
+		// The header's (the footer has one too).
+		status.getByRole("button", { name: "Close" }).first(),
+	);
+	await expectFiligree(
+		status.getByRole("heading", { level: 3, name: "Status" }),
+		"Status",
+	);
+	await expectFiligree(
+		status.getByRole("heading", { level: 3, name: "Activity" }),
+		"Activity",
+	);
 	await expect(card).toContainText("Fake Agent 9.9.9");
 	await expect(status.getByTestId("agent-state")).toHaveText("Ready");
 	await expect(card).toContainText("claude-agent-acp");

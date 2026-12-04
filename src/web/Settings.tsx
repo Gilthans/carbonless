@@ -1,6 +1,7 @@
 import { GearIcon, ToolsIcon } from "@primer/octicons-react";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
+import { FiligreeLabel } from "./brand/Filigree";
 import { VIEW_KEYS } from "./files/viewShortcuts";
 import { Keys, useOpenShortcutsHelp } from "./shortcuts";
 import { Tooltip } from "./Tooltip";
@@ -266,9 +267,9 @@ export function Settings({ review = true }: { review?: boolean } = {}) {
 				<div className="flex items-center justify-between border-b border-line py-1 pr-1 pl-4">
 					<h2
 						id={titleId}
-						className="text-xs font-semibold tracking-[0.18em] text-label uppercase"
+						className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 					>
-						Settings
+						<FiligreeLabel label="Settings" />
 					</h2>
 					{phone && (
 						<button
