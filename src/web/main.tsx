@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { stripAccessKey } from "./accessKey";
 import { threadFocus } from "./files/threadFocus";
+import { PetalBursts } from "./flair/PetalBursts";
 import { persistHome, reloadedHome, renderAfter } from "./home/homePersist";
 import { installRequestIds } from "./loadingStep";
 import { newQueryClient } from "./queryClient";
@@ -33,6 +34,7 @@ void renderAfter(persistHome(queryClient, { restore: !reloadedHome() }), () => {
 		<StrictMode>
 			<QueryClientProvider client={queryClient}>
 				<RouterProvider router={router} />
+				<PetalBursts />
 			</QueryClientProvider>
 		</StrictMode>,
 	);

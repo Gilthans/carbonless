@@ -816,6 +816,15 @@ export function FilesPage() {
 			root.style.removeProperty("--page-sticky");
 		};
 	}, [pageSticky, active]);
+	// The code's page keeps the plain canvas: no skull pattern behind the
+	// diffs (the owner, 2026-12-02; index.css, CAR-400), full diff and since
+	// view alike. Given back when another page shows.
+	useLayoutEffect(() => {
+		if (!active) return;
+		const root = document.documentElement;
+		root.setAttribute("data-plain-canvas", "");
+		return () => root.removeAttribute("data-plain-canvas");
+	}, [active]);
 	// Switching the unit keeps the row being read where it is on screen,
 	// whatever the counts' new widths do to the sticky bar or headers above it.
 	const unitAnchor = useRef<ScrollAnchor | null>(null);

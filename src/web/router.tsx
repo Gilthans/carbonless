@@ -42,7 +42,7 @@ export function notFoundReason(doc: Document = document): string | null {
 export function NotFound({ reason }: { reason?: string | null }) {
 	const why = reason ?? notFoundReason();
 	return (
-		<div className="flex flex-col items-start gap-2 text-muted">
+		<div className="-m-2 flex w-fit flex-col items-start gap-2 rounded-md bg-canvas p-2 text-muted">
 			<p data-testid="not-found">{why ?? "No such page."}</p>
 			<Link
 				to="/"
@@ -95,7 +95,7 @@ function ReviewRoot() {
 	// No such review, or one its PR now refuses (merged, closed): say why.
 	if (error && [404, 409, 410].includes(error.status)) {
 		return (
-			<main className="mx-auto min-h-screen max-w-5xl bg-canvas px-4 py-6 font-sans sm:px-6">
+			<main className="mx-auto min-h-screen max-w-5xl px-4 py-6 font-sans sm:px-6">
 				<NotFound
 					reason={error.status === 404 ? "No such review." : error.message}
 				/>
@@ -108,7 +108,7 @@ function ReviewRoot() {
 const rootRoute = createRootRoute({
 	component: Root,
 	notFoundComponent: () => (
-		<main className="mx-auto min-h-screen max-w-5xl bg-canvas px-4 py-6 font-sans sm:px-6">
+		<main className="mx-auto min-h-screen max-w-5xl px-4 py-6 font-sans sm:px-6">
 			<NotFound />
 		</main>
 	),

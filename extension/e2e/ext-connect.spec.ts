@@ -5,7 +5,7 @@
  * key on the reviewer's click. Also what a hostile page can't do with it
  * (RF5), and a key crb changed since (RF2).
  */
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { installClock } from "../../e2e/fixtures";
 import { ARM_MS } from "../src/connect";
 import {
@@ -32,11 +32,19 @@ async function confirm(connect: Page, origin: string): Promise<void> {
 	const button = connect.getByRole("button", { name: "Connect" });
 	await connect.clock.fastForward(ARM_MS);
 	await expect(button).toBeEnabled();
+	await clickClosing(connect, button);
+}
+
+/**
+ * Clicks a connect page's button that closes the page, and waits for the
+ * close. The page closes itself in the click's own handler (connect.ts:
+ * Connect saves the key, then win.close(); Cancel posts, then
+ * win.close(); no timer), which can land while Playwright's click is
+ * still finishing. Only that "closed" error is tolerated, and only when
+ * the page did close; the wait for the close still holds.
+ */
+async function clickClosing(connect: Page, button: Locator): Promise<void> {
 	const closed = connect.waitForEvent("close");
-	// The page closes itself once the key is saved (connect.ts: setCrb,
-	// then win.close(), no timer), which can land while the click is
-	// still finishing. Only that "closed" error is tolerated, and only
-	// when the page did close; the wait for the close still holds.
 	await Promise.all([
 		closed,
 		button.click().catch((e: unknown) => {
@@ -88,7 +96,13 @@ test.describe("with a keyed crb", () => {
 		await expect(section.getByTestId("ext-connect")).toHaveCount(0);
 
 		for (const p of context.pages()) seen.push(p.url());
-		expect(seen.filter((u) => u.includes(key))).toEqual([]);
+		// (The extension's own poll of crb's turn count carries ?key=, by design.)
+		expect(
+			seen.filter(
+				(u) =>
+					u.includes(key) && !u.startsWith(`${origin}/api/extension/turn?key=`),
+			),
+		).toEqual([]);
 	});
 
 	test("crb restarted with a new key: Reconnect, never ✓, until it connects again (RF2)", async ({
@@ -211,9 +225,10 @@ test.describe("a hostile page (RF5)", () => {
 		).toBeEnabled();
 		expect((await ext.stored()).crb).toBeUndefined();
 		// Cancel says so to the opener and closes; still nothing saved.
-		const closed = connect.waitForEvent("close");
-		await connect.getByRole("button", { name: "Cancel" }).click();
-		await closed;
+		await clickClosing(
+			connect,
+			connect.getByRole("button", { name: "Cancel" }),
+		);
 		await expect
 			.poll(() =>
 				page.evaluate(() =>

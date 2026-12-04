@@ -652,6 +652,7 @@ export async function buildApp(
 	registerExtensionRoutes(app, {
 		accessKey: options.accessKey,
 		notesPath: options.extensionNotesPath ?? bundledExtensionNotes(),
+		home: options.home,
 	});
 	// Global settings' "Check for updates": a check now (sharing one under
 	// way), its answer the fresh info. The hourly timer keeps its times.

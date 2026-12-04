@@ -34,6 +34,7 @@ import {
 	describeSpan,
 } from "../files/selectionActions";
 import { useFocusCard } from "../files/threadFocus";
+import { petalBurst } from "../flair/petalBurst";
 import { LabeledIcon } from "../overview/parts";
 import { Tooltip } from "../Tooltip";
 import { safeHref } from "../ui";
@@ -140,6 +141,7 @@ export function NewThread(props: {
 	const viewer = useQuery({ ...sessionQuery, enabled: false }).data?.viewer;
 	const box = useRef<HTMLTextAreaElement>(null);
 	const card = useRef<HTMLElement>(null);
+	const postButton = useRef<HTMLButtonElement>(null);
 	// Refused: the text and its Comment button stay above the notice.
 	useClearOfNotices(card, failed !== null && !item.sending);
 	const blank = !item.text.trim();
@@ -187,6 +189,8 @@ export function NewThread(props: {
 	const post = () => {
 		const now = writer.drafts.newThread(clientId);
 		if (!now?.text.trim() || notHere !== true) return;
+		// On the press, from Comment, before the composer closes (CAR-404).
+		petalBurst(postButton.current, "comment");
 		writer.createThread(clientId);
 		closeComposer(clientId);
 		props.onPosted?.();
@@ -355,6 +359,7 @@ export function NewThread(props: {
 				</button>
 				<button
 					type="button"
+					ref={postButton}
 					data-testid="new-thread-post"
 					disabled={blank || notHere !== true}
 					onClick={post}

@@ -201,15 +201,24 @@ function MoreRow({ row }: { row: BlockerRow }) {
 
 const STATUS_STYLE: Record<GithubStatus["tone"], { box: string; icon: Icon }> =
 	{
-		ok: { box: "border-ok/40 bg-ok/10 text-ok", icon: CheckCircleIcon },
-		bad: { box: "border-bad/40 bg-bad/10 text-bad", icon: StopIcon },
-		warn: { box: "border-warn/40 bg-warn/10 text-warn", icon: DotFillIcon },
+		ok: { box: "border-ok/40 canvas-tint-ok text-ok", icon: CheckCircleIcon },
+		bad: { box: "border-bad/40 canvas-tint-bad text-bad", icon: StopIcon },
+		warn: {
+			box: "border-warn/40 canvas-tint-warn text-warn",
+			icon: DotFillIcon,
+		},
 		unknown: {
 			box: "border-line-strong bg-overlay text-ink-soft",
 			icon: QuestionIcon,
 		},
-		asof: { box: "border-warn/40 bg-warn/10 text-warn", icon: HistoryIcon },
-		done: { box: "border-done/40 bg-done/10 text-done", icon: GitMergeIcon },
+		asof: {
+			box: "border-warn/40 canvas-tint-warn text-warn",
+			icon: HistoryIcon,
+		},
+		done: {
+			box: "border-done/40 canvas-tint-done text-done",
+			icon: GitMergeIcon,
+		},
 	};
 
 /** GitHub's own verdict, first and prominent: why is the list under it. */
@@ -429,8 +438,8 @@ export function VerdictPage() {
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>
-			{overview.isError && <ErrorMessage error={overview.error} />}
-			{facts.isError && <ErrorMessage error={facts.error} />}
+			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
+			{facts.isError && <ErrorMessage error={facts.error} onCanvas />}
 			{(facts.isPending || overview.isPending) && !facts.isError && (
 				<div
 					data-testid="verdict-loading"

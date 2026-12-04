@@ -121,6 +121,20 @@ with a tooltip), never "0 / 0" and never a spinner, which would never
 stop; each read tries again (CAR-336). The MCP tool answers
 `progress: null`.
 
+The viewer's teams (which make a team's request "up for grabs") and orgs
+(whose members the waiting-on box suggests) come from one GitHub query,
+kept in `$XDG_CACHE_HOME/carbonless/home/teams.json` (CAR-417; the owner,
+2026-12-02: "cache the teams list and only refresh it every 30 mins,
+while still using the old value in the meantime"). A kept list answers at
+once, across restarts too; once 30 minutes old it is read again in the
+background (a failure keeps the old one and tries again a minute later).
+Only the first read, with nothing kept (another login's or GitHub host's,
+or a file that can't be read), is waited for; it runs alongside the PR
+list's query. Nothing Home reads from GitHub depends
+on the teams: each answer folds its rows with the list as it is then, so a
+changed list shows on the repo's next answer and an unchanged one costs
+nothing more.
+
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
 2026-11-24: "If the backend is cloning the repo, UI should show a message
@@ -850,6 +864,19 @@ loses them their turn.
   reload while the answer is out) shows the write at once, never the
   state before it, and never waits on GitHub. A new thread isn't known
   before GitHub lists it: the page's resend after a reload brings it.
+- **A write answers after GitHub's write alone** (CAR-419). A reply or a
+  resolve is answered from GitHub's answer to the write, on the thread as
+  the kept reads have it; the re-read runs in the background and replaces
+  it when it lands (so the answer has no one else's comments newer than
+  the kept read; the re-read brings them). Until GitHub's GraphQL lists a
+  reply (two minutes at most), it is carried: onto reads started meanwhile
+  (a Refresh, an agent's read) and onto every later write's re-read of the
+  thread (a quick resolve, another reply), never twice. A re-read that
+  fails is logged once; the write stays shown. A thread whose comments no kept read has yet is
+  re-read first, as before. A new thread needs one read more (GitHub's
+  comment doesn't name its thread, and GraphQL's thread-making mutation
+  would join a pending review): the PR's newest threads, summary and
+  comments in the same answer.
 - **One thread, one write at a time.** Replies, resolving, edits and
   deletes on one thread run in the order asked, never at once.
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getCrb, setCrb } from "./storage";
+import { getCrb, getTurn, setCrb, setTurn } from "./storage";
 import { fakeChrome } from "./testing/fakeChrome";
 
 afterEach(() => {
@@ -40,5 +40,34 @@ describe("getCrb / setCrb", () => {
 	])("treats %s as not connected", async (_, crb) => {
 		vi.stubGlobal("chrome", fakeChrome({ crb }));
 		expect(await getCrb()).toBeUndefined();
+	});
+});
+
+describe("the kept turn answer", () => {
+	it("round-trips through chrome.storage.session, null clears it", async () => {
+		vi.stubGlobal("chrome", fakeChrome());
+		expect(await getTurn()).toBeNull();
+		const turn = {
+			good: true,
+			answer: {
+				mine: 1,
+				others: 2,
+				pending: false,
+				asOf: null,
+				failed: 0,
+				gh: "ok" as const,
+			},
+		};
+		await setTurn(turn);
+		expect(await getTurn()).toEqual(turn);
+		await setTurn(null);
+		expect(await getTurn()).toBeNull();
+		vi.unstubAllGlobals();
+	});
+
+	it("reads what is stored badly as nothing", async () => {
+		vi.stubGlobal("chrome", fakeChrome({}, { turn: { good: true } }));
+		expect(await getTurn()).toBeNull();
+		vi.unstubAllGlobals();
 	});
 });

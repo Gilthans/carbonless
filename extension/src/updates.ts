@@ -23,6 +23,8 @@ export const updates: Updates = {
 /** What the worker hands the e2e build. */
 export interface TestHooks {
 	click: (tab: chrome.tabs.Tab) => Promise<void>;
+	/** One poll of crb's turn; resolves once the badge is set. */
+	turnTick: () => Promise<void>;
 }
 
 /** Exposes the worker's handlers to e2e: a no-op outside the test build. */
