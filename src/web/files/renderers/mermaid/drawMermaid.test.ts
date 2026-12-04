@@ -8,6 +8,7 @@ import {
 	SECURE,
 	svgImage,
 	themeConfig,
+	withoutElk,
 } from "./drawMermaid";
 import type { FrameApi } from "./frameApi";
 import { mermaidFrame } from "./mermaidFrame";
@@ -225,5 +226,24 @@ describe("svgImage", () => {
 	it("nothing of an SVG: no image", () => {
 		expect(svgImage("")).toBeNull();
 		expect(svgImage("<p>x</p>")).toBeNull();
+	});
+});
+
+describe("withoutElk: no ELK in crb, a flowchart-elk is drawn as a flowchart", () => {
+	it("reads the header as flowchart, after directives and blank lines", () => {
+		expect(withoutElk("flowchart-elk TD\n  A --> B\n")).toBe(
+			"flowchart TD\n  A --> B\n",
+		);
+		expect(withoutElk("%%{init: {}}%%\n\n  flowchart-elk LR\n  A\n")).toBe(
+			"%%{init: {}}%%\n\n  flowchart LR\n  A\n",
+		);
+		expect(withoutElk("graph TD\n  A --> B\n")).toBe("graph TD\n  A --> B\n");
+	});
+
+	it("is what the frame is asked to draw", async () => {
+		frameAnswers(async () => ({ svg: '<svg viewBox="0 0 5 5"></svg>' }));
+		await drawMermaid("flowchart-elk TD\n  A --> B\n");
+		const render = (await mermaidFrame()).render as ReturnType<typeof vi.fn>;
+		expect(render.mock.calls[0]?.[1]).toBe("flowchart TD\n  A --> B\n");
 	});
 });

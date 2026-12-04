@@ -132,7 +132,7 @@ export function drawMermaid(source: string): Promise<Drawn> {
 		const frame = await mermaidFrame();
 		const drawn = await frame.render(
 			`crb-mermaid-${++seq}`,
-			source,
+			withoutElk(source),
 			mermaidConfig(),
 		);
 		if ("error" in drawn) return { error: drawn.error };
@@ -140,6 +140,14 @@ export function drawMermaid(source: string): Promise<Drawn> {
 	});
 	queue = run.catch(() => {});
 	return run;
+}
+
+/**
+ * `source` with a `flowchart-elk` header read as `flowchart`: crb has no
+ * ELK (elkStub.ts), so such a diagram is laid out as any flowchart is.
+ */
+export function withoutElk(source: string): string {
+	return source.replace(/^(\s*)flowchart-elk\b/m, "$1flowchart");
 }
 
 /**
