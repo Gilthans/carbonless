@@ -56,8 +56,27 @@ export async function expectHalos(scope: Locator): Promise<number> {
 		const hits = (a: Box, b: Box) =>
 			Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > SLACK &&
 			Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > SLACK;
+		// A mark's true box on screen: its outline sampled and mapped through
+		// its transforms (a rotated shape's client box is its rotated
+		// bounding box's, wider than the shape).
+		const markBox = (el: Element): Box => {
+			if (!(el instanceof SVGGeometryElement)) return box(el);
+			const ctm = el.getScreenCTM();
+			const len = el.getTotalLength();
+			if (!ctm || !len) return box(el);
+			const xs: number[] = [];
+			const ys: number[] = [];
+			for (let i = 0; i <= 64; i++) {
+				const p = el.getPointAtLength((len * i) / 64).matrixTransform(ctm);
+				xs.push(p.x);
+				ys.push(p.y);
+			}
+			const x = Math.min(...xs);
+			const y = Math.min(...ys);
+			return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+		};
 		const marksOf = (w: Element) =>
-			[...w.querySelectorAll("[data-mark]")].map(box);
+			[...w.querySelectorAll("[data-mark]")].map(markBox);
 		// Every avatar in scope; the viewer's with its accent ring (3px).
 		const avatars = [
 			...root.querySelectorAll(
@@ -124,7 +143,7 @@ export async function expectHalos(scope: Locator): Promise<number> {
 			for (const el of w.querySelectorAll("[data-mark]")) {
 				const clip = el.closest("[data-clip]");
 				if (clip && Number(clip.getAttribute("data-clip")) >= r) continue;
-				const m = box(el);
+				const m = markBox(el);
 				const cx = a.x + r;
 				const cy = a.y + r;
 				const nx = Math.max(m.x, Math.min(cx, m.x + m.w));
