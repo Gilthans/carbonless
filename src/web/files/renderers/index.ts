@@ -6,10 +6,11 @@
  * never clusters, review states or coverage (principle 2).
  */
 import { isImagePath } from "../../../shared/imageTypes";
+import { isMermaidPath } from "../../../shared/mermaidPath";
 import type { FileSummary } from "../../../shared/types";
 import { mapSetting } from "../../viewSettings";
 
-export type RendererId = "text" | "binary" | "image" | "markdown";
+export type RendererId = "text" | "binary" | "image" | "markdown" | "mermaid";
 
 /** What a renderer reads of a file to claim it. */
 export type RendererFile = Pick<
@@ -50,6 +51,14 @@ const drawable = (file: RendererFile) =>
 const renderable = (file: RendererFile) =>
 	file.markdownBlocks === true && !file.binary && !file.lfs && !file.submodule;
 
+/**
+ * A Mermaid file whose sides are text (CAR-436): Rendered draws its
+ * diagrams over its lines. In the since view's gone file too: its sides
+ * are the blob route's, as any since file's.
+ */
+const diagram = (file: RendererFile) =>
+	isMermaidPath(file.path) && !file.binary && !file.lfs && !file.submodule;
+
 /** In claim order: the first that claims a file shows it. */
 export const RENDERERS: readonly Renderer[] = [
 	{
@@ -61,6 +70,12 @@ export const RENDERERS: readonly Renderer[] = [
 	{
 		id: "markdown",
 		claims: renderable,
+		units: "lines",
+		anchors: ["file", "lines"],
+	},
+	{
+		id: "mermaid",
+		claims: diagram,
 		units: "lines",
 		anchors: ["file", "lines"],
 	},
@@ -88,6 +103,7 @@ export function rendererChoices(file: RendererFile): RendererId[] {
 	const plain: RendererId = file.binary ? "binary" : "text";
 	if (file.lfs || file.submodule) return [plain];
 	if (renderable(file)) return ["markdown", "text"];
+	if (diagram(file)) return ["mermaid", "text"];
 	if (file.linesOnly) return [plain];
 	if (isImagePath(file.path)) return ["image", plain];
 	// An unknown binary may be an image (the server checks its bytes).
@@ -115,6 +131,7 @@ export const rendererPicks = mapSetting<RendererId>("crb.files.renderer", [
 	"binary",
 	"image",
 	"markdown",
+	"mermaid",
 ]);
 
 /**

@@ -35,6 +35,7 @@ import {
 	type AgentThread,
 } from "../shared/agent";
 import { IMAGE_MAX_BYTES } from "../shared/imageTypes";
+import { MERMAID_MAX_BYTES } from "../shared/mermaidPath";
 import { DEFAULT_QUESTIONS } from "../shared/quickQuestions";
 import type {
 	CommentsView,
@@ -4837,6 +4838,9 @@ describe("blob route", () => {
 		]);
 	const SVG =
 		'<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>\n';
+	const MMD_OLD = "graph TD\n  A --> B\n";
+	/** HTML in a label: served as text, never as markup. */
+	const MMD_NEW = 'graph TD\n  A --> C["<script>x()</script>"]\n';
 	let pr: PrFixture;
 	let registry: SessionRegistry;
 	let id: string;
@@ -4847,7 +4851,10 @@ describe("blob route", () => {
 
 	beforeEach(async () => {
 		pr = createPrFixture({
-			base: { binary: { "pic.png": png(1), "old.png": png(2, 42) } },
+			base: {
+				binary: { "pic.png": png(1), "old.png": png(2, 42) },
+				files: { "flow.mmd": MMD_OLD },
+			},
 			pr: {
 				rename: { "old.png": "moved.png" },
 				binary: {
@@ -4860,6 +4867,8 @@ describe("blob route", () => {
 					"logo.svg": SVG,
 					"svg.dat": SVG,
 					"page.dat": "<!DOCTYPE html><html><body>hi</body></html>\n",
+					"flow.mmd": MMD_NEW,
+					"big.mermaid": `graph TD\n${"%% x\n".repeat(MERMAID_MAX_BYTES / 4)}`,
 				},
 			},
 		});
@@ -5001,6 +5010,26 @@ describe("blob route", () => {
 		expect(res.headers["referrer-policy"]).toBe("no-referrer");
 		expect(res.headers["x-content-type-options"]).toBe("nosniff");
 		expect(res.body).toBe(SVG);
+	});
+
+	it("a Mermaid file's sides as plain text, nosniff, cached by oid; over its cap 413 (CAR-436)", async () => {
+		for (const [side, text] of [
+			["old", MMD_OLD],
+			["new", MMD_NEW],
+		] as const) {
+			const res = await blob("flow.mmd", `side=${side}`);
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.body).toBe(text);
+			expect(res.headers).toMatchObject({
+				"content-type": "text/plain; charset=utf-8",
+				"x-content-type-options": "nosniff",
+				"cache-control": "private, max-age=31536000, immutable",
+				"content-security-policy": "frame-ancestors 'none'",
+			});
+		}
+		const big = await blob("big.mermaid");
+		expect(big.statusCode).toBe(413);
+		expect(big.headers["cache-control"]).toBeUndefined();
 	});
 
 	it("unknown extension: 415 without sniff=1; with sniff=1 a PNG signature serves image/png; an SVG or HTML body is 415 even with sniff=1", async () => {

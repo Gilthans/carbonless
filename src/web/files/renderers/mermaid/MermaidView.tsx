@@ -1,0 +1,311 @@
+import { AlertIcon } from "@primer/octicons-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect } from "react";
+import type { FileView } from "../../../../shared/types";
+import { blobUrl } from "../../../api";
+import { SkeletonBar, Spinner } from "../../../Spinner";
+import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
+import { VIEW_BAR } from "../ViewSwitch";
+import { type Drawn, drawMermaid } from "./drawMermaid";
+
+/**
+ * A Mermaid file's Rendered view (CAR-436): its diagrams, before and after
+ * (side by side where there's room, stacked on a phone), over the file's
+ * own rows (FileDiff's ViewBox `below`: every changed line, its box and
+ * threads, as in Text). It only shows: never a review state, never a
+ * line hidden (principle 2). A side that can't be drawn says why in its
+ * place (Mermaid's message), and `onFailed` puts the warning on the
+ * Rendered button.
+ */
+
+/** One side's text, as the blob route answers it. */
+type Source =
+	| { text: string }
+	| { missing: true }
+	| { stale: true }
+	| { error: string };
+
+async function readSource(url: string, mayBeAbsent: boolean): Promise<Source> {
+	const response = await fetch(url);
+	if (response.ok) return { text: await response.text() };
+	if (response.status === 409) return { stale: true };
+	if (response.status === 404 && mayBeAbsent) return { missing: true };
+	if (response.status === 413) return { error: "Too large to draw" };
+	return { error: "Couldn't read this version" };
+}
+
+/** A side's text: null url, no such side. */
+function useSource(url: string | null, mayBeAbsent: boolean) {
+	return useQuery({
+		queryKey: ["mermaid-source", url, mayBeAbsent],
+		queryFn: () => readSource(url ?? "", mayBeAbsent),
+		enabled: url !== null,
+		// Named by the revision: its bytes never change.
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+	});
+}
+
+/**
+ * `source` drawn (drawMermaid), once per text. Mermaid failing to load
+ * (the query's error) isn't kept: a remount or a retry loads it again.
+ */
+function useDrawn(source: string | undefined) {
+	return useQuery({
+		queryKey: ["mermaid-drawn", source],
+		queryFn: () => drawMermaid(source ?? ""),
+		enabled: source !== undefined,
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+	});
+}
+
+/** What a box shows: a drawing, Mermaid's message, or a load that can be retried. */
+type Shown = Drawn | { error: string; retry: () => void };
+
+/** A drawing's state as a box shows it: undefined while drawn. */
+function shownOf(drawn: ReturnType<typeof useDrawn>): Shown | undefined {
+	if (drawn.isError)
+		return {
+			error: "Couldn't load the diagram renderer",
+			retry: () => void drawn.refetch(),
+		};
+	return drawn.data;
+}
+
+/** Which version a diagram is: its tag and colour (before red, after green). */
+type DiagramTone = "del" | "add";
+
+const TAG_TONE: Record<DiagramTone, string> = {
+	del: "text-del-ink",
+	add: "text-add-ink",
+};
+const EDGE_TONE: Record<DiagramTone, string> = {
+	del: "border-bad/55",
+	add: "border-ok/55",
+};
+
+/**
+ * One diagram in its box: a spinner and skeleton while its text is read
+ * or drawn (`drawn` undefined), then the SVG, or Mermaid's message as
+ * text. `tag`: its short name (before, after, added, deleted).
+ */
+function DiagramBox(props: {
+	drawn: Shown | undefined;
+	tone?: DiagramTone;
+	tag?: string;
+	testId?: string;
+}) {
+	const { drawn, tone } = props;
+	const failed = drawn !== undefined && "error" in drawn;
+	return (
+		<figure
+			data-testid={props.testId ?? "mermaid-diagram"}
+			data-state={drawn === undefined ? "loading" : failed ? "error" : "ready"}
+			aria-busy={drawn === undefined ? true : undefined}
+			className={`m-0 grid min-w-0 gap-1 rounded-md border bg-surface p-2 ${tone ? EDGE_TONE[tone] : "border-line"}`}
+		>
+			{props.tag && (
+				<figcaption
+					className={`font-mono text-xs ${tone ? TAG_TONE[tone] : "text-faint"}`}
+				>
+					{props.tag}
+				</figcaption>
+			)}
+			{drawn === undefined ? (
+				<div className="grid min-h-24 content-start gap-2 py-1">
+					<Spinner label="Drawing diagram" />
+					<SkeletonBar className="w-3/5" />
+					<SkeletonBar className="w-2/5" />
+				</div>
+			) : "error" in drawn ? (
+				<div
+					data-testid="mermaid-error"
+					className="flex min-w-0 items-start gap-2 text-sm"
+				>
+					<AlertIcon
+						aria-label="Can't draw"
+						size={16}
+						className="mt-0.5 shrink-0 text-warn"
+					/>
+					<pre className="m-0 min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-words font-mono text-ink-soft text-xs">
+						{drawn.error}
+					</pre>
+					{"retry" in drawn && (
+						<button
+							type="button"
+							onClick={drawn.retry}
+							className="min-h-10 shrink-0 rounded-md border border-line-strong px-3 text-ink text-sm hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							Retry
+						</button>
+					)}
+				</div>
+			) : (
+				// An image: an SVG there runs and loads nothing, and its ids
+				// stay its own. At its own size where it fits; narrower, down to
+				// three quarters of it (its text still readable), then it
+				// scrolls in its box, never the page.
+				<div data-mermaid-svg="" className="min-w-0 overflow-x-auto">
+					<img
+						src={drawn.src}
+						alt={props.tag ? `Diagram, ${props.tag}` : "Diagram"}
+						width={drawn.width}
+						height={drawn.height}
+						style={{
+							width: drawn.width,
+							maxWidth: `max(100%, ${Math.round(drawn.width * 0.75)}px)`,
+						}}
+						className="mx-auto block h-auto"
+					/>
+				</div>
+			)}
+		</figure>
+	);
+}
+
+/** A side's drawing: undefined while read or drawn. */
+function sideDrawn(
+	source: ReturnType<typeof useSource>,
+	drawn: ReturnType<typeof useDrawn>,
+): Shown | "missing" | "stale" | undefined {
+	if (source.isError) return { error: "Couldn't read this version" };
+	const s = source.data;
+	if (s === undefined) return undefined;
+	if ("missing" in s) return "missing";
+	if ("stale" in s) return "stale";
+	if ("error" in s) return { error: s.error };
+	return shownOf(drawn);
+}
+
+export function MermaidParts(props: {
+	file: FileView;
+	revision: string;
+	/** The since view's patch set: its interdiff's sides. */
+	from?: number;
+	/** The view switch, in the view bar. */
+	view?: ReactNode;
+	/** A side couldn't be drawn (or none could be read): the switch warns. */
+	onFailed: (failed: boolean) => void;
+}) {
+	const { file, revision, from, onFailed } = props;
+	const since = from !== undefined;
+	// The since view's old side is the interdiff's (the earlier patch set's
+	// version): it may exist for a file the PR added (a 404 says it doesn't).
+	const oldUrl =
+		since || file.status !== "added"
+			? blobUrl(revision, file.index, "old", from)
+			: null;
+	const newUrl =
+		file.status !== "deleted"
+			? blobUrl(revision, file.index, "new", from)
+			: null;
+	// Both sides the same blob (a rename or a mode change only): drawn once.
+	const once = !since && file.sameBlob === true;
+	const oldSource = useSource(once ? null : oldUrl, since);
+	const newSource = useSource(newUrl, since);
+	const text = (s: ReturnType<typeof useSource>) =>
+		s.data && "text" in s.data ? s.data.text : undefined;
+	const oldDrawn = useDrawn(text(oldSource));
+	const newDrawn = useDrawn(text(newSource));
+	const before =
+		once || oldUrl === null ? "missing" : sideDrawn(oldSource, oldDrawn);
+	const after = newUrl === null ? "missing" : sideDrawn(newSource, newDrawn);
+
+	const stale = before === "stale" || after === "stale";
+	const queryClient = useQueryClient();
+	useEffect(() => {
+		if (stale) reloadStale(queryClient);
+	}, [stale, queryClient]);
+
+	const failed = (d: typeof before) =>
+		typeof d === "object" && d !== null && "error" in d;
+	// Nothing to draw on either side (both gone) reads as a failure, never blank.
+	const none = before === "missing" && after === "missing";
+	const anyFailed = failed(before) || failed(after) || none;
+	useEffect(() => {
+		onFailed(anyFailed);
+	}, [anyFailed, onFailed]);
+	useEffect(() => () => onFailed(false), [onFailed]);
+
+	const shown = (d: typeof before): Shown | undefined =>
+		d === "missing" || d === "stale" ? undefined : d;
+	const two = before !== "missing" && after !== "missing";
+	const pending = before === undefined || after === undefined;
+	return (
+		<>
+			<div data-view-bar className={VIEW_BAR}>
+				{props.view}
+			</div>
+			<div
+				data-testid="mermaid-view"
+				aria-busy={pending ? true : undefined}
+				className="@container border-line border-b p-3"
+			>
+				{stale ? (
+					<p
+						role="status"
+						className="rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-ink text-sm"
+					>
+						{STALE_MESSAGE}
+					</p>
+				) : none ? (
+					<DiagramBox drawn={{ error: "Nothing to draw" }} />
+				) : two ? (
+					<div
+						data-testid="mermaid-pair"
+						className="grid min-w-0 grid-cols-1 gap-3 @lg:grid-cols-2"
+					>
+						<DiagramBox drawn={shown(before)} tone="del" tag="before" />
+						<DiagramBox drawn={shown(after)} tone="add" tag="after" />
+					</div>
+				) : after !== "missing" ? (
+					<DiagramBox
+						drawn={shown(after)}
+						{...(once ? {} : { tone: "add" as const, tag: "added" })}
+					/>
+				) : (
+					<DiagramBox drawn={shown(before)} tone="del" tag="deleted" />
+				)}
+			</div>
+		</>
+	);
+}
+
+/**
+ * The sources of a rendered Markdown block's ```mermaid fences (its
+ * `code.language-mermaid`, as sanitized HTML: the text is the fence's).
+ * A fence whose text carries word marks (a changed fence nested in a list
+ * or a quote, rendered merged) holds both sides' words: not a diagram's
+ * source, so it isn't drawn; its code shows as before.
+ */
+export function mermaidFences(html: string): string[] {
+	if (!html.includes("language-mermaid")) return [];
+	const t = document.createElement("template");
+	t.innerHTML = html;
+	return [...t.content.querySelectorAll("pre > code.language-mermaid")]
+		.filter((code) => code.querySelector("del, ins") === null)
+		.map((code) => code.textContent ?? "");
+}
+
+function FenceDiagram(props: { source: string }) {
+	const drawn = useDrawn(props.source);
+	return <DiagramBox drawn={shownOf(drawn)} testId="md-mermaid" />;
+}
+
+/**
+ * A Markdown block's ```mermaid fences drawn (CAR-436), over the block:
+ * outside its rendered text (`.md-content`), so selections, marks and the
+ * find read the fence's source as before, which stays shown under them.
+ */
+export function MermaidFences(props: { sources: readonly string[] }) {
+	if (props.sources.length === 0) return null;
+	return (
+		<div className="grid min-w-0 gap-2 py-1">
+			{props.sources.map((source, i) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: a block's fences in order; the same source may repeat.
+				<FenceDiagram key={i} source={source} />
+			))}
+		</div>
+	);
+}

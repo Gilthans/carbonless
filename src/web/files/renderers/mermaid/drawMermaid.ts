@@ -1,0 +1,265 @@
+import DOMPurify from "dompurify";
+import type { FrameConfig } from "./frameApi";
+import { mermaidFrame } from "./mermaidFrame";
+
+/**
+ * Mermaid diagrams drawn as pictures (CAR-436), for a .mmd file's Rendered
+ * view and a ```mermaid fence in a Markdown one. The source is the PR's:
+ * untrusted. Three walls, each enough on its own for what it guards:
+ *
+ * 1. Mermaid lays the diagram out in its frame (mermaidFrame.ts), whose
+ *    policy lets it load nothing: a diagram's CSS (a classDef's `url()`, an
+ *    `image-set`) can't make the reviewer's browser call anyone.
+ * 2. Mermaid runs strict, HTML labels off, with a config a diagram's
+ *    `%%{init}%%` can't loosen (`SECURE`); its SVG then goes through
+ *    `cleanSvg` (no script, handler, outside link, image or remote CSS).
+ * 3. The page shows it as an image (`svgImage`): an SVG in an `<img>` runs
+ *    nothing and loads nothing, and its ids can't meet the page's or
+ *    another diagram's.
+ *
+ * Mermaid's code loads with the frame, on the first diagram shown.
+ */
+
+/** A diagram as an image (its size in CSS px), or why it can't be drawn. */
+export type Drawn =
+	| { src: string; width: number; height: number }
+	| { error: string };
+
+/**
+ * Config keys a diagram's directives (`%%{init: …}%%`, front matter) can't
+ * set, beyond Mermaid's own (the first six). `htmlLabels` keeps labels
+ * text (Mermaid deletes a secure key at any depth, `flowchart.htmlLabels`
+ * too); `layout`, dagre (no ELK in crb: elkStub.ts). The theme keys keep
+ * the app's colours: a diagram drawn for a white page reads badly on crb's
+ * dark one. Everything else (a flowchart's curve, spacing) is the author's.
+ */
+export const SECURE = [
+	"secure",
+	"securityLevel",
+	"startOnLoad",
+	"maxTextSize",
+	"suppressErrorRendering",
+	"maxEdges",
+	"htmlLabels",
+	"layout",
+	"theme",
+	"themeVariables",
+	"darkMode",
+];
+
+/** The app's design token `--color-<name>` (index.css), or "". */
+function token(name: string): string {
+	return getComputedStyle(document.documentElement)
+		.getPropertyValue(`--color-${name}`)
+		.trim();
+}
+
+/**
+ * Mermaid's base theme in the app's colours (dark): its surfaces, ink and
+ * lines from the design tokens. Without them (no stylesheet), Mermaid's
+ * own dark theme.
+ */
+export function themeConfig(): {
+	theme: "base" | "dark";
+	themeVariables?: Record<string, string | boolean>;
+} {
+	const t = {
+		surface: token("surface"),
+		raised: token("raised"),
+		band: token("band"),
+		overlay: token("overlay"),
+		line: token("line-strong"),
+		ink: token("ink"),
+		muted: token("muted"),
+	};
+	if (!Object.values(t).every((v) => /^#[0-9a-f]{3,8}$/i.test(v))) {
+		return { theme: "dark" };
+	}
+	return {
+		theme: "base",
+		themeVariables: {
+			darkMode: true,
+			background: t.surface,
+			mainBkg: t.raised,
+			primaryColor: t.raised,
+			primaryTextColor: t.ink,
+			primaryBorderColor: t.line,
+			secondaryColor: t.overlay,
+			tertiaryColor: t.band,
+			nodeBorder: t.line,
+			clusterBkg: t.band,
+			clusterBorder: t.line,
+			lineColor: t.muted,
+			textColor: t.ink,
+			titleColor: t.ink,
+			edgeLabelBackground: t.surface,
+			noteBkgColor: t.overlay,
+			noteTextColor: t.ink,
+			noteBorderColor: t.line,
+			actorBkg: t.raised,
+			actorBorder: t.line,
+			actorTextColor: t.ink,
+			signalColor: t.muted,
+			signalTextColor: t.ink,
+		},
+	};
+}
+
+/** How crb sets Mermaid up (in its frame). */
+export function mermaidConfig(): FrameConfig {
+	return {
+		startOnLoad: false,
+		securityLevel: "strict",
+		htmlLabels: false,
+		suppressErrorRendering: true,
+		layout: "dagre",
+		secure: SECURE,
+		...themeConfig(),
+	};
+}
+
+/** One draw at a time: Mermaid's ids and scratch nodes are per draw. */
+let queue: Promise<unknown> = Promise.resolve();
+let seq = 0;
+
+/**
+ * `source` drawn: an image of its SVG (`cleanSvg`, `svgImage`), or
+ * Mermaid's message. Rejects only when Mermaid itself couldn't be loaded
+ * (the frame), so that a later try can load it.
+ */
+export function drawMermaid(source: string): Promise<Drawn> {
+	const run = queue.then(async (): Promise<Drawn> => {
+		const frame = await mermaidFrame();
+		const drawn = await frame.render(
+			`crb-mermaid-${++seq}`,
+			withoutElk(source),
+			mermaidConfig(),
+		);
+		if ("error" in drawn) return { error: drawn.error };
+		return svgImage(cleanSvg(drawn.svg)) ?? { error: "Nothing to draw" };
+	});
+	queue = run.catch(() => {});
+	return run;
+}
+
+/**
+ * `source` with a `flowchart-elk` header read as `flowchart`: crb has no
+ * ELK (elkStub.ts), so such a diagram is laid out as any flowchart is.
+ */
+export function withoutElk(source: string): string {
+	return source.replace(/^(\s*)flowchart-elk\b/m, "$1flowchart");
+}
+
+/**
+ * A cleaned SVG as an image: a data URL, sized by its viewBox (Mermaid
+ * gives it `width="100%"` and a `max-width`, which an image can't read).
+ * Null when nothing of an SVG is there.
+ */
+export function svgImage(
+	svg: string,
+): { src: string; width: number; height: number } | null {
+	if (!svg) return null;
+	const t = document.createElement("template");
+	t.innerHTML = svg;
+	const root = t.content.firstElementChild;
+	if (root?.localName !== "svg") return null;
+	const box = (root.getAttribute("viewBox") ?? "").split(/[\s,]+/).map(Number);
+	const [, , w = 0, h = 0] = box;
+	const width = Number.isFinite(w) && w > 0 ? Math.ceil(w) : 300;
+	const height = Number.isFinite(h) && h > 0 ? Math.ceil(h) : 150;
+	root.setAttribute("width", String(width));
+	root.setAttribute("height", String(height));
+	(root as SVGElement).style?.removeProperty("max-width");
+	// The serializer writes the SVG namespace itself.
+	const text = new XMLSerializer().serializeToString(root);
+	return {
+		src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`,
+		width,
+		height,
+	};
+}
+
+/** CSS escapes (`\75rl(`, `\(`): read as the characters they stand for. */
+const unescapeCss = (css: string) =>
+	css
+		.replace(/\\([0-9a-f]{1,6})[ \t\n\r\f]?/gi, (_, hex: string) => {
+			const code = Number.parseInt(hex, 16);
+			return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "�";
+		})
+		.replace(/\\(.)/gs, "$1");
+/** A CSS rule that loads something (`@import`, a font face). */
+const LOADING_RULE = /@(?:import|font-face)\b[^;{]*(?:;|\{[^}]*\}?)?/gi;
+/**
+ * A function that can name something to fetch: an image set, `image()`,
+ * `src()`, and a `url(` that isn't a reference into the SVG (`url(#id)`),
+ * with what it names (one level of nested parens; closed or not). Made
+ * `none`: the browser has nothing to fetch.
+ */
+const FETCHING =
+	/\b(?:(?:-webkit-)?image-set|image|src|url)\((?!\s*['"]?#)(?:[^()]|\([^()]*\))*\)?/gi;
+
+/** CSS with nothing that loads or reaches outside the SVG. */
+export function cleanCss(css: string): string {
+	return unescapeCss(css).replace(LOADING_RULE, "").replace(FETCHING, "none");
+}
+
+let purify: ReturnType<typeof DOMPurify> | undefined;
+
+function getPurify() {
+	if (purify) return purify;
+	const p = DOMPurify(window);
+	p.addHook("uponSanitizeAttribute", (_node, data) => {
+		const name = data.attrName.toLowerCase();
+		// Links go nowhere: only references into the SVG (a marker, a
+		// gradient) stay.
+		if (name === "href" || name === "xlink:href") {
+			if (!data.attrValue.trim().startsWith("#")) data.keepAttr = false;
+		}
+		if (name === "style") data.attrValue = cleanCss(data.attrValue);
+	});
+	p.addHook("afterSanitizeElements", (node) => {
+		if (node.nodeName.toLowerCase() === "style" && node.textContent) {
+			node.textContent = cleanCss(node.textContent);
+		}
+	});
+	purify = p;
+	return p;
+}
+
+/**
+ * Mermaid's SVG with nothing that runs or loads: no script, no event
+ * handler, no `javascript:` or other outside link, no image or remote
+ * `url()`, no `@import` (DOMPurify's SVG profile plus the hooks above).
+ * Labels in a `foreignObject` keep their HTML, as sanitized text. Empty
+ * when nothing of an SVG is left.
+ */
+export function cleanSvg(svg: string): string {
+	const out = getPurify().sanitize(svg, {
+		USE_PROFILES: { svg: true, svgFilters: true, html: true },
+		ADD_TAGS: ["foreignObject"],
+		FORBID_TAGS: [
+			"script",
+			"image",
+			"img",
+			"iframe",
+			"object",
+			"embed",
+			"audio",
+			"video",
+			"form",
+			"input",
+			"button",
+			"textarea",
+			"select",
+			"link",
+			"meta",
+			"base",
+			"animate",
+			"set",
+			"animateMotion",
+			"animateTransform",
+		],
+		FORBID_ATTR: ["srcset", "src", "action", "formaction"],
+	});
+	return /^\s*<svg[\s>]/i.test(out) ? out : "";
+}
