@@ -79,6 +79,42 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   file), `CRB_TRACE_KEEP_DAYS` (14), `CRB_TRACE_MAX_MB` (1024 in all),
   raised to at least 1 MiB, 1 day and one file's size.
 
+### Startup (CAR-420)
+
+crb serve's start is traced step by step, from the process's start
+(`performance.timeOrigin`) on. `crb serve: listening` spans the whole start,
+its attributes saying whether Node's compile cache was found warm
+(`compile_cache.status`: `enabled`, `already_enabled`, `failed`, `disabled`;
+`compile_cache.entries`, the modules cached for this build and Node, 0 on a
+build's first start; `compile_cache.hit`), `node.version` and
+`os.platform`. Under it, a `startup: <step>` span per step, kept before the
+tracer exists (`src/server/startup.ts`) and written once it listens:
+
+| step | what |
+| --- | --- |
+| `spawn` | from the update helper's spawn to Node's start (only after an update: `$CRB_SPAWNED_AT`) |
+| `node boot` | Node's own start (`performance.nodeTiming.bootstrapComplete`) |
+| `entry imports` | loading `src/cli.ts`'s static imports |
+| `compile cache` | turning the compile cache on (and counting it) |
+| `mailbox tracing` | reading config for the mailbox's trace directory |
+| `load main` | loading `main.js` and its imports |
+| `tracer` | making the tracer, pruning old trace files |
+| `load fastify` | loading Fastify |
+| `load mcp sdk` | loading the MCP SDK's server and zod (ajv under them) |
+| `load server` | loading `serve.js`: every other module of the server |
+| `config`, `own log`, `access key`, `agent checkouts`, `services` | `startServer`'s steps before the app |
+| `app` | `buildApp`: hooks and routes registered |
+| `listen` | binding the port |
+| `server state` | the new key, `server.json` |
+| `mailbox timer`, `update check`, `cache upkeep`, `maintenance` | what starts after listening (its synchronous part) |
+| `flush compile cache` | writing the compile cache, right after listening (`compile_cache.entries` after it); it blocks the loop, so it can delay the first request |
+
+`crb serve: first request` spans from the process's start to the first
+traced request's answer (`request`, `status`), once per server, whoever
+asked (`crb <pr>`'s handshake, a page polling through the restart).
+`waited_ms` is the idle time between listening and that request: a long
+one means nobody asked sooner, not a slow start.
+
 `pnpm test-profile <the trace dir> [--since 1d] [--top N]` reads it as a
 server (a directory with crb serve's files and no `run.json`): the span
 count and time window, the slowest routes by p95 (n, total, p50, p95,
@@ -120,7 +156,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
 | `crb: snapshot` | `Reading the diff` |
-| `crb: split carries` | `Carrying review marks` |
+| `crb: progress` | `Reading review marks` |
 | `crb: fetch commits` | `Fetching dropped commits` |
 | `crb: home list` | `GitHub: PR list, page <n>` |
 | `crb: home details` | `GitHub: PR details <n> of <m>` |
@@ -134,7 +170,11 @@ The `crb: …` phases are spans too while tracing, the calls under them
 nested. Since CAR-296, `crb: clone` spans only a first clone (it used to
 wrap every open's `ensureClone`, its lock and checks included: an open
 of a cloned repo now has no `crb: clone` span), and `crb: fetch pr` is
-fetchPr's own, under the repo lock, so a head check's fetch has one too.
+a PR fetch's own, under the repo lock, so a head check's fetch has one too.
+Since CAR-416 fetchPrs of one clone share fetches (those asked while one
+runs go in the next, together): one `crb: fetch pr` span may serve several
+opens, and an open's may start before `gh pr view` ends (fetched against a
+guessed base beside it).
 Compare runs from before that change by `git fetch` rather than by
 these spans.
 
@@ -263,6 +303,39 @@ with the background work it sets off (settled before the next step).
   `seed`, `test/started-seed.ts`: reviews written with `git fast-import`),
   and fails when a step's count differs: one review's page reads must not
   grow with the others (CAR-324).
+
+### Git processes at once (CAR-368)
+
+Starting fewer processes is half of it; the other half is how many run at
+once. On the owner's Windows device a git alone took ~100–150 ms, about
+the same up to ~5 at once, then each git's cost grew with the count while
+the throughput stayed flat; at the 40+ a Home load once started, each
+took seconds, the page's own gits included. So every `runGit` waits for
+one of a few slots (`src/server/gitSlots.ts`): 4 on Windows, the cores
+(8 to 32) elsewhere, where starting a process is cheap (on an 8-core
+Linux box the throughput peaked at 8 at once) and the limit only stops a
+burst. `$CRB_GIT_SLOTS` overrides it (2 at least, so a background git
+never holds a request's only slot). On CI's Windows runner throughput
+stopped growing at 4 at once while each git's cost kept growing.
+
+- Foreground (what a request waits on) starts before background:
+  maintenance (`lowPriority`), compaction and telemetry's scheduled push
+  (`inBackground`, which marks everything under it). Background takes at
+  most half the slots (at least one), so a repack never holds them all,
+  and once 16 foreground gits started while a background one waited and
+  could have started, it goes next: neither queue waits forever.
+- A timeout counts from git's start, not from the queue; an abort drops a
+  queued git. The wait shows as `git <cmd> (queued)` on its request
+  (`/api/activity`) and as `queuedMs` on its span; a git started by
+  another's exit runs in its own request's context.
+- No slot for a `cat-file --batch` reader (`spawnLongGit`), an `attached`
+  git or a network one (fetch, push, ls-remote, clone…): held for their
+  life, or a stalled remote's, they would deadlock or hold up the rest.
+- Tests: `src/server/gitSlots.test.ts` (the queues) and
+  `src/server/gitQueue.test.ts` (real gits, held by a node script), both
+  in CI's Windows job too.
+- `node scripts/spawn-cost.mjs` (CI's Windows job prints it) also
+  measures throughput and each git's cost at 1 to 16 gits at once.
 
 ## One server for many tests (CAR-106)
 

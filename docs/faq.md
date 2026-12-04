@@ -387,6 +387,14 @@ rebuildable ones a few minutes after it starts, then daily
   folder of clones can't be listed, or the cache holds no clone at all
   (moved or emptied), no note is deleted.
 
+Home's own caches are kept apart from that upkeep (`src/server/home/started.ts`):
+
+- `coverage/` (CAR-324) and `started/` (CAR-367): Home's counted coverage
+  and started-review summaries, one small file per clone and reviewer
+  (a few hundred bytes a review), so a restart reads only the reviews that
+  moved. A file not written for two weeks goes on the next write; a file
+  still in use is marked so hourly (`started/`) and never goes.
+
 Each running `crb serve` marks its own build's `compile-cache/` folder and
 its engine version's `rereview/` folder as used when it starts and every
 hour. Another build's or version's folder goes only after a week with no
@@ -405,6 +413,28 @@ settings at the new one and click Connect again (the extension keeps one
 crb). Install links the Chrome Web Store listing; until the listing is
 public, that page says the item isn't found.
 
+## Why is the extension's badge missing?
+
+The badge counts the PRs waiting on you (your Home's Your turn rows, snoozed
+ones left out). No badge means zero, or one of these, which the icon's hover
+title names:
+
+- **Loading** (`loading your turn…`): crb hasn't read GitHub for every repo
+  in your view yet. The count shows once it has.
+- **Not reachable** (`crb isn't reachable`): crb isn't running, is at
+  another address than the extension connected from, or is an older crb
+  that doesn't know the badge (it refuses the extension's request). Start
+  or update crb.
+- **Reconnect** (`Reconnect in crb's settings`): crb's access key changed.
+  Open Global settings and click Connect again.
+- **Can't read GitHub** (`crb can't read GitHub`): crb's `gh` isn't logged
+  in or can't reach GitHub. Fix `gh auth status` and the count returns.
+
+With no Home tab open, crb refreshes the count from GitHub at most every 10
+minutes (or your Home refresh period, when longer), so a new review request
+can take that long to show. An open Home tab refreshes sooner, and tells the
+extension when your turn changes.
+
 ## Why isn't my glossary on another machine, or visible to other reviewers?
 
 A review's glossary is personal (CAR-335): it's kept in your own ref of
@@ -412,6 +442,33 @@ carbonless's clone on the machine where you wrote it, and is never pushed.
 Another reviewer of the same PR has their own, and a crb on another machine
 starts with an empty one. Sharing a glossary is planned as an explicit
 action, not a default.
+
+## Where are my one-tap questions kept?
+
+In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
+(`~/.config/carbonless/config.json` by default), under `questions`: one
+list per place, each written only once you edit it on Global settings.
+
+```json
+{
+	"questions": {
+		"span": ["Explain this code please", "/explain-deep"],
+		"newPr": ["Please summarize the changes"],
+		"rereview": ["/rereview", "Please summarize what changed"]
+	}
+}
+```
+
+`span` is the Code selection list (Ask agent on a line, range, text or
+file), `newPr` the review conversation on a first review, `rereview` the
+review conversation from patch set 2 on. A list that is absent is crb's
+defaults (and follows later versions' defaults); Reset on Global settings
+removes it. Each question is 1 to 2000 characters, at most 12 a list,
+none twice. A list that breaks these is reported as a config problem and
+shows the defaults, and crb leaves your text as written until you fix or
+reset it. If `config.json` itself isn't valid JSON, Global settings never
+overwrites it: a save says so until you fix the file. The lists are shared by every repo and every browser that opens
+this crb; they aren't synced to other machines.
 
 ## Setting up an agent
 

@@ -6,8 +6,8 @@ import { clusterKeys } from "../diff/identity.js";
 import { cutClusters } from "../diff/snapshot.js";
 import { buildReviewView, humanMarksOf } from "./coverage.js";
 import { type CrbEvent, newEvent } from "./events.js";
-import { foldProgress } from "./fold.js";
-import { splitCarries, withSplitCarries } from "./splitCarry.js";
+import { foldLegacy, foldProgress } from "./fold.js";
+import { splitCarries } from "./splitCarry.js";
 
 const REV = "a".repeat(64);
 const REV2 = "b".repeat(64);
@@ -102,7 +102,7 @@ const lines = (
 
 /** The split carries for `events`, folded in as the store would write them. */
 function carry(events: CrbEvent[], snap = snapshot()) {
-	const before = foldProgress(events).statesByRevision.get(snap.revision);
+	const before = foldLegacy(events).statesByRevision.get(snap.revision);
 	const entries = splitCarries(snap, before ?? new Map());
 	const after = [
 		...events,
@@ -115,14 +115,14 @@ function carry(events: CrbEvent[], snap = snapshot()) {
 			),
 		),
 	];
-	const progress = foldProgress(after);
+	const progress = foldProgress(after, new Map([[snap.revision, snap]]));
 	return {
 		entries,
 		view: buildReviewView(snap, progress),
 		// What a second read would write.
 		again: splitCarries(
 			snap,
-			progress.statesByRevision.get(snap.revision) ?? new Map(),
+			foldLegacy(after).statesByRevision.get(snap.revision) ?? new Map(),
 		),
 	};
 }
@@ -355,7 +355,7 @@ describe("a hunk the engine line-carried (CAR-308)", () => {
 		]);
 		expect(again).toEqual([]);
 		// What the next push's carry reads as the reviewer's: nothing.
-		const progress = foldProgress([
+		const progress = foldLegacy([
 			...events(),
 			at(
 				newEvent(
@@ -373,10 +373,10 @@ describe("a hunk the engine line-carried (CAR-308)", () => {
 		expect(human.get(P1)).toMatchObject({ reviewed: [], crossed: [] });
 	});
 
-	it("withSplitCarries, as Home reads it, shows the same carried piece", () => {
+	it("the fold, reading in memory, shows the same carried piece", () => {
 		const view = buildReviewView(
 			snapshot(),
-			withSplitCarries(events(), snapshot(), "dan"),
+			foldProgress(events(), new Map([[REV, snapshot()]])),
 		);
 		expect(states(view)?.[0]).toEqual({
 			state: "reviewed",
@@ -385,19 +385,14 @@ describe("a hunk the engine line-carried (CAR-308)", () => {
 	});
 });
 
-describe("withSplitCarries", () => {
-	it("folds the carries in without writing, as carrySplits would", () => {
+describe("the fold's split carry in memory (CAR-373)", () => {
+	it("reads the hunk's marks on its pieces without writing", () => {
 		const events = [started(), mark(H, "reviewed"), mark(OTHER, "reviewed")];
 		const view = buildReviewView(
 			snapshot(),
-			withSplitCarries(events, snapshot(), "dan"),
+			foldProgress(events, new Map([[REV, snapshot()]])),
 		);
 		expect(states(view)).toEqual(Array(3).fill({ state: "reviewed" }));
-		// Nothing to carry: the fold as it is.
-		const plain = [started(), mark(OTHER, "reviewed")];
-		expect(withSplitCarries(plain, snapshot(), "dan")).toEqual(
-			foldProgress(plain),
-		);
 	});
 });
 

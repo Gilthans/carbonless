@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type {
 	AgentPlacementsAnswer,
 	AgentView,
@@ -59,7 +60,7 @@ import {
 	keepAfterComment,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
-import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
+import { ensureClone, ensureCommit, fetchPr, prefetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
@@ -73,6 +74,7 @@ import {
 	snapshotId,
 	statBlob,
 } from "./diff/snapshot.js";
+import { redact } from "./errorLog.js";
 import { WriteRefusedError } from "./errors.js";
 import {
 	fetchHeadAsOf,
@@ -87,7 +89,17 @@ import {
 	type PrRef,
 	resolvePrRef,
 } from "./gh.js";
-import { GitError, runGit } from "./git.js";
+import { GitError, runGit, spawnGitStream } from "./git.js";
+
+/**
+ * Blobs up to this many bytes are read whole through the clone's shared
+ * `cat-file --batch`; bigger ones stream from a git of their own. 1 MiB: the
+ * whole read is a single pipe-sized round trip with no process to start
+ * (Windows: ~90 ms), and a few of them held at once is ~a few MiB, nothing
+ * next to the hundreds of MB a big image costs.
+ */
+export const STREAM_MIN_BYTES = 1024 * 1024;
+
 import { GlossaryStore } from "./glossary/store.js";
 import {
 	type NewThreadTarget,
@@ -128,7 +140,11 @@ import {
 	waitingInput,
 } from "./rereview/threads.js";
 import { buildReviewView } from "./review/coverage.js";
-import type { PatchsetRecord, ProgressState } from "./review/fold.js";
+import {
+	clusterStates,
+	type PatchsetRecord,
+	type ProgressState,
+} from "./review/fold.js";
 import { RefStore } from "./review/refStore.js";
 import {
 	type PatchsetStart,
@@ -146,6 +162,7 @@ import {
 	type PostedRecord,
 	replyToThread,
 	setResolved,
+	type ThreadNodes,
 	type ThreadWriteTarget,
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
@@ -161,6 +178,14 @@ import {
 import { ViewerCache } from "./viewerCache.js";
 
 /** Reads kept for pages still showing them (see Session.threads). */
+/**
+ * How long a reply GitHub's GraphQL doesn't list yet is carried onto new
+ * reads and writes' re-reads (ThreadWriteTarget.carry): GraphQL's lag after
+ * a REST write is seconds; a reply deleted on GitHub meanwhile shows no
+ * longer than this.
+ */
+const CARRY_MS = 120_000;
+
 const KEPT_READS = 3;
 
 /**
@@ -211,9 +236,6 @@ interface VerdictReadState {
 export class UnknownReadError extends Error {}
 
 /** The session has closed (crb shutting down): HTTP 503. */
-/** Tries per session at a snapshot's split carry (#carrySplits). */
-const SPLIT_CARRY_TRIES = 2;
-
 export class SessionClosedError extends Error {}
 
 /**
@@ -349,10 +371,6 @@ export class Session {
 	 * current one's. Few per reviewer, so never evicted.
 	 */
 	readonly #snapshots = new Map<string, Snapshot>();
-	/** Snapshot ids whose split carries are written (#carrySplits). */
-	readonly #splitsCarried = new Set<string>();
-	/** Snapshot ids' split carry attempts so far, done or not (#carrySplits). */
-	readonly #splitsTried = new Map<string, number>();
 	/**
 	 * Each patch set's commits over its merge base (info().patchsets'
 	 * `commits`), by "<merge base> <head>": counted in the background on
@@ -390,6 +408,17 @@ export class Session {
 	#writeSeq = 0;
 	/** Each thread's writes, one at a time (#threadExclusive). */
 	readonly #threadWrites = new Map<string, Promise<void>>();
+	/** Writes' follow-up re-reads, off the request path (CAR-419). */
+	readonly #writeFollowUps = new Set<Promise<void>>();
+	/**
+	 * Replies GitHub's GraphQL may not list yet, by their node id
+	 * (ThreadWriteTarget.carry): reads started from now on and writes'
+	 * re-reads get them, until a re-read lists them or `until` (ms) passes.
+	 */
+	readonly #carried = new Map<
+		string,
+		{ id: string; edit: (nodes: ThreadNodes) => ThreadNodes; until: number }
+	>();
 	/**
 	 * Replies this session posted, by the client's id for each: a resend
 	 * (while the first attempt runs, or after a reload) finds it here.
@@ -448,6 +477,8 @@ export class Session {
 	) {
 		this.#meta = meta;
 		this.#snapshot = snapshot;
+		// The fold reads old-format marks through this session's snapshots.
+		reviews.setSnapshotSource((record) => this.#snapshotOf(record));
 		this.#patchset = progress.patchset?.number ?? null;
 		this.#patchsets = progress.patchsets;
 		this.#lastSeen = lastSeen;
@@ -643,6 +674,7 @@ export class Session {
 				...[...this.#retiredPlacing].map((j) => j.settled),
 				this.#queue,
 				this.#compaction,
+				this.writeFollowUps(),
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
@@ -708,6 +740,15 @@ export class Session {
 		// below as "not logged in" all the same (runGh), and that check was
 		// 0.7 s before anything else on a real open.
 		const ref = await resolvePrRef(arg, cwd);
+		// The PR's refs are fetched beside GitHub's lookup, against a
+		// guessed base (CAR-416): fetchPr uses the fetch when the guess was
+		// right, and fetches again itself when it wasn't.
+		// The PR's review negotiates with its patch set heads (CAR-416).
+		const findReview = (path: string) =>
+			new ReviewService(new RefStore(path)).findReview(ref);
+		const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+			review: findReview,
+		}).catch(() => null);
 		// Independent reads: at once (each gh call is a few hundred ms). The
 		// login is the server's (ViewerCache), read only when it has none.
 		let metaAt = 0;
@@ -739,10 +780,19 @@ export class Session {
 				: null,
 		]);
 		progress(`fetching PR #${meta.number}…`);
-		// Its phase (crb: fetch pr) is fetchPr's own, under the repo lock.
+		// Its phase (crb: fetch pr) is the shared fetch's, under the repo lock.
+		// The review's lookup (a ref read) beside the early fetch's end.
+		const [earlyFetch, ownReview] = await Promise.all([
+			early,
+			findReview(repo).catch(() => null),
+		]);
+		// Into this clone only (a renamed repo's gh answer names another).
+		const prefetched = earlyFetch?.path === repo ? earlyFetch : undefined;
 		const fetched = await fetchPr(repo, meta, {
 			asOf,
 			pinned: pinned ?? undefined,
+			prefetched,
+			review: prefetched?.review ?? ownReview,
 		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
@@ -758,7 +808,7 @@ export class Session {
 			? await reviews.findReview(meta, view)
 			: await reviews.findOrCreateReview(meta, viewer, view);
 		const state =
-			reviewId === null ? null : await reviews.getProgress(reviewId, viewer);
+			reviewId === null ? null : await reviews.getPatchsets(reviewId, viewer);
 		if (reviewId === null || state === null || (over && !state.patchset)) {
 			throw new Error(refusal(meta));
 		}
@@ -773,26 +823,12 @@ export class Session {
 			buildSnapshot(repo, mergeBase, head),
 		);
 		// Marks on whole hunks the snapshot now cuts at whitespace-only runs
-		// go onto the pieces, once (CAR-156); a failed write only leaves
-		// them unreviewed.
-		// Never in a view of the past or a pinned head (dev modes that don't
-		// otherwise write): their old marks just read unreviewed there.
-		let carried: boolean | null = null;
-		const progressNow =
-			state.patchset && !asOf && !pinned
-				? await step("crb: split carries", () =>
-						reviews.carrySplits(reviewId, viewer, snapshot),
-					).then(
-						(after) => {
-							carried = true;
-							return after;
-						},
-						() => {
-							carried = false;
-							return state;
-						},
-					)
-				: state;
+		// read on their pieces (CAR-156; fold.ts, in memory since CAR-373).
+		const progressNow = state.patchset
+			? await step("crb: progress", () =>
+					reviews.getProgress(reviewId, viewer, [snapshot]),
+				)
+			: state;
 		// The PR's head as fetched: the graph's head dot, with its commits
 		// over the patch set (none for a view that never moves on).
 		const headInfo =
@@ -826,10 +862,6 @@ export class Session {
 		// Merged or closed on GitHub (never as of a cutoff): its refs are
 		// compacted in the background, after the open's own writes.
 		if (over) session.#compact();
-		// The open's carry counts as the snapshot's (#carrySplits): done, or
-		// one try spent and one left for the next read.
-		if (carried === true) session.#splitsCarried.add(snapshot.revision);
-		else if (carried === false) session.#splitsTried.set(snapshot.revision, 1);
 		return session;
 	}
 
@@ -1483,7 +1515,7 @@ export class Session {
 	 */
 	async viewHead(oid: string): Promise<ReviewView> {
 		const snapshot = await this.#headSnapshot(oid);
-		const progress = await this.#progress();
+		const progress = await this.#progress([snapshot.revision]);
 		const view = buildReviewView(snapshot, progress);
 		const since = progress.patchset;
 		if (view.patchset !== null || !since) return view;
@@ -1535,11 +1567,35 @@ export class Session {
 	}
 
 	/**
-	 * A blob's bytes, by the oid `blob` gave: on their own, never through
-	 * the text blobs' cache (an image would push the text out of it).
+	 * A blob's bytes as a stream, by the oid `blob` gave. Past
+	 * STREAM_MIN_BYTES, from a `git cat-file` of its own: memory stays flat
+	 * however big the blob is. Smaller, from the clone's long-lived
+	 * `cat-file --batch` (a process per image would cost a Markdown file's
+	 * dozens of icons ~90 ms each on Windows, CAR-320). Resolves once git
+	 * has written `prefix` bytes (`head`: what arrived), so a failed read
+	 * rejects here, before any status is sent. A failure later destroys the
+	 * stream; destroying it kills git. `size` (what `blob` gave) is checked
+	 * against what git wrote.
 	 */
-	async blobBytes(oid: string): Promise<Buffer> {
-		return readBlob(this.repo, checkOid(oid));
+	async blobStream(
+		oid: string,
+		size: number,
+		prefix = 1,
+	): Promise<{ stream: Readable; head: Buffer }> {
+		if (size <= STREAM_MIN_BYTES) {
+			const bytes = await readBlob(this.repo, checkOid(oid));
+			if (bytes.length !== size) {
+				throw new GitError(`git gave ${bytes.length} bytes, expected ${size}`);
+			}
+			return {
+				stream: Readable.from([bytes], { objectMode: false }),
+				head: bytes.subarray(0, Math.max(prefix, 1)),
+			};
+		}
+		return spawnGitStream(this.repo, ["cat-file", "blob", checkOid(oid)], {
+			prefix,
+			expected: size,
+		});
 	}
 
 	async #interdiffBlobName(
@@ -1680,9 +1736,7 @@ export class Session {
 	 * `from`, the since view from patch set `from` ("last": the newest
 	 * patch set before the compared head, the page's defaultBase) to it, by
 	 * the same reads the page's hunks come from (loadFileHunks,
-	 * interdiffFileHunks, interdiffFileFacts). Like the page's reads of a
-	 * patch set, building its snapshot may carry the reviewer's own split
-	 * marks onto its pieces (#carrySplits); nothing else is written. An
+	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
 	 * AgentDiffRequestError for a request it can't serve as made.
 	 */
 	async agentDiff(c: {
@@ -2047,7 +2101,7 @@ export class Session {
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
-				const progress = await this.#progress();
+				const progress = await this.#progress("all");
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
@@ -2074,14 +2128,14 @@ export class Session {
 		target: Snapshot,
 		traced: Traced,
 	): Promise<ReturnType<typeof answerRereview>> {
-		// The patch sets' snapshots first: building one may carry split
-		// marks onto its pieces (#carrySplits), which the states must hold.
+		// The patch sets' snapshots first: the fold reads their old-format
+		// marks through them (fold.ts), kept for the walk back.
 		await Promise.all(
 			(await this.#progress()).patchsets
 				.filter((record) => record.number <= since.number)
 				.map((record) => this.#snapshotOf(record)),
 		);
-		const progress = await this.#progress();
+		const progress = await this.#progress("all");
 		return answerRereview(
 			traced,
 			await this.#sinceOf(since, progress),
@@ -2100,7 +2154,7 @@ export class Session {
 			// the current one (a retarget before it can't be told).
 			baseBranch: record.baseBranch ?? this.#snapshotBase,
 			snapshot: await this.#snapshotOf(record),
-			states: progress.statesByRevision.get(record.revision) ?? new Map(),
+			states: clusterStates(progress, await this.#snapshotOf(record)),
 		};
 	}
 
@@ -2116,7 +2170,7 @@ export class Session {
 			earlier.map(async (record) => ({
 				...record,
 				snapshot: await this.#snapshotOf(record),
-				states: progress.statesByRevision.get(record.revision) ?? new Map(),
+				states: clusterStates(progress, await this.#snapshotOf(record)),
 			})),
 		);
 	}
@@ -2639,6 +2693,55 @@ export class Session {
 		return this.#askCommentLeft(this.#snapshot).known ?? true;
 	}
 
+	/**
+	 * Once the follow-up re-reads of the writes answered so far (and of
+	 * those they start) have settled: the kept reads have GitHub's copy.
+	 */
+	async writeFollowUps(): Promise<void> {
+		while (this.#writeFollowUps.size > 0) {
+			await Promise.all([...this.#writeFollowUps]);
+		}
+	}
+
+	/** The carried replies still due (#carried), the expired ones dropped. */
+	#carriedNow(): [
+		string,
+		{ id: string; edit: (n: ThreadNodes) => ThreadNodes },
+	][] {
+		const now = Date.now();
+		for (const [nodeId, c] of this.#carried) {
+			if (c.until <= now) this.#carried.delete(nodeId);
+		}
+		return [...this.#carried];
+	}
+
+	/**
+	 * Runs a write's follow-up re-read (`work`) off the request path, in a
+	 * trace of its own (not the answered request's); a failure is logged
+	 * once, unless the session closing stopped it. close() waits for it.
+	 */
+	#followUp(work: () => Promise<unknown>): void {
+		if (this.closed) return;
+		const traced = tracer();
+		const span = traced.start("crb: thread write re-read", undefined, {
+			parent: null,
+		});
+		const run = traced.run(span, work).then(
+			() => span.end(),
+			(error: unknown) => {
+				const message = redact(
+					error instanceof Error ? error.message : String(error),
+				);
+				span.end(undefined, message);
+				if (!this.#stop.signal.aborted) {
+					console.warn(`crb: a thread write's re-read failed: ${message}`);
+				}
+			},
+		);
+		this.#writeFollowUps.add(run);
+		void run.then(() => this.#writeFollowUps.delete(run));
+	}
+
 	/** Runs thread writes one at a time per thread, in the order asked. */
 	#threadExclusive<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
 		const before = this.#threadWrites.get(threadId) ?? Promise.resolve();
@@ -2713,6 +2816,23 @@ export class Session {
 				for (const read of this.#reads) {
 					read.applyKnown(id, edit, seq, startedAt);
 				}
+			},
+			signal: this.#stop.signal,
+			background: (work) => this.#followUp(work),
+			carry: (id, nodeId, edit) => {
+				if (this.closed) return;
+				this.#carried.set(nodeId, {
+					id,
+					edit,
+					until: Date.now() + CARRY_MS,
+				});
+			},
+			carried: (id) =>
+				this.#carriedNow()
+					.filter(([, c]) => c.id === id)
+					.map(([nodeId, c]) => ({ nodeId, edit: c.edit })),
+			uncarry: (nodeId) => {
+				this.#carried.delete(nodeId);
 			},
 		};
 	}
@@ -2821,6 +2941,10 @@ export class Session {
 				};
 			},
 		});
+		// A reply GitHub's GraphQL may not list yet stays on it (carry).
+		for (const [, { id, edit }] of this.#carriedNow()) {
+			read.applyKnown(id, edit, ++this.#writeSeq, read.started);
+		}
 		// Until it has settled, whether kept or not (close() stops it).
 		this.#live.add(read);
 		void read.settled.then(() => this.#live.delete(read));
@@ -2847,9 +2971,10 @@ export class Session {
 
 	async review(): Promise<ReviewView> {
 		const snapshot = this.#snapshot;
-		// A carry the open couldn't write gets its second try here.
-		await this.#carrySplits(snapshot);
-		const view = buildReviewView(snapshot, await this.#progress());
+		const view = buildReviewView(
+			snapshot,
+			await this.#progress([snapshot.revision]),
+		);
 		if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 		return view;
 	}
@@ -2870,7 +2995,10 @@ export class Session {
 			);
 			if (!record) throw new RangeError(`No patch set ${target.patchset}`);
 			const snapshot = await this.#snapshotOf(record);
-			const view = buildReviewView(snapshot, progress);
+			const view = buildReviewView(
+				snapshot,
+				await this.#progress([snapshot.revision]),
+			);
 			return { base: snapshot.base, head: snapshot.head, view };
 		}
 		if (target) {
@@ -2882,7 +3010,10 @@ export class Session {
 			return { base: snapshot.base, head: snapshot.head, view };
 		}
 		const snapshot = this.#snapshot;
-		const view = buildReviewView(snapshot, await this.#progress());
+		const view = buildReviewView(
+			snapshot,
+			await this.#progress([snapshot.revision]),
+		);
 		return { base: snapshot.base, head: snapshot.head, view };
 	}
 
@@ -2898,9 +3029,8 @@ export class Session {
 			(p) => p.number === patchset,
 		);
 		if (!record) throw new RangeError(`No patch set ${patchset}`);
-		// The snapshot first: building it may carry split marks (#carrySplits).
 		const snapshot = await this.#snapshotOf(record);
-		return buildReviewView(snapshot, await this.#progress());
+		return buildReviewView(snapshot, await this.#progress([snapshot.revision]));
 	}
 
 	/** The patch set's snapshot: the current one, a kept one, or rebuilt. */
@@ -2909,51 +3039,16 @@ export class Session {
 			this.#snapshot.revision === record.revision
 				? this.#snapshot
 				: this.#snapshots.get(record.revision);
-		if (built) {
-			// One whose carry failed gets its second try (#carrySplits).
-			await this.#carrySplits(built);
-			return built;
-		}
-		const pins = await this.reviews.patchsetPins(
+		if (built) return built;
+		const snapshot = await this.reviews.patchsetSnapshot(
 			this.reviewId,
 			this.viewer,
-			record.number,
-		);
-		const snapshot = await buildSnapshot(
-			this.repo,
-			pins.base ?? record.mergeBase,
-			pins.head ?? record.head,
+			record,
 		);
 		// Keyed by what was built: a pin that doesn't match the record gives
 		// another snapshot id, and the record's states never apply to it.
 		this.#snapshots.set(snapshot.revision, snapshot);
-		await this.#carrySplits(snapshot);
 		return snapshot;
-	}
-
-	/**
-	 * Carries marks on whole hunks of a patch set's snapshot onto the
-	 * pieces it now cuts them into (ReviewService.carrySplits, CAR-156),
-	 * once per snapshot per session; writes nothing when there is nothing
-	 * to carry. A failure leaves the pieces unreviewed (principle 2) and is
-	 * tried once more, on the next read of that snapshot (review, reviewAt,
-	 * a comparison); after two failures the session leaves it (a new open
-	 * tries again). Never in an as-of or pinned view.
-	 */
-	async #carrySplits(snapshot: Snapshot): Promise<void> {
-		if (this.#splitsCarried.has(snapshot.revision)) return;
-		if (this.options.asOf || this.pinned) return;
-		const tries = this.#splitsTried.get(snapshot.revision) ?? 0;
-		if (tries >= SPLIT_CARRY_TRIES) return;
-		this.#splitsTried.set(snapshot.revision, tries + 1);
-		try {
-			this.#noted(
-				await this.reviews.carrySplits(this.reviewId, this.viewer, snapshot),
-			);
-			this.#splitsCarried.add(snapshot.revision);
-		} catch {
-			// Unreviewed, never more reviewed: the next build tries again.
-		}
 	}
 
 	/** Display hunks of a file of the snapshot with this `revision`. */
@@ -3050,10 +3145,20 @@ export class Session {
 			this.#exclusive(async () => {
 				const seq = ++this.#metaSeq;
 				const signal = this.#stop.signal;
-				const meta = await fetchPrMeta(this.#ref(), { signal });
+				// The PR's refs beside GitHub's lookup, against the base it had
+				// (CAR-416).
+				const ref = this.#ref();
+				const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+					signal,
+					review: async () => this.reviewId,
+				}).catch(() => null);
+				const meta = await fetchPrMeta(ref, { signal });
+				const prefetched = await early;
 				const fetched = await fetchPr(this.repo, meta, {
 					signal,
 					pinned: this.pinned ?? undefined,
+					prefetched: prefetched?.path === this.repo ? prefetched : undefined,
+					review: this.reviewId,
 				});
 				this.#setMeta(seq, meta);
 				const progress = await this.#progress();
@@ -3145,9 +3250,10 @@ export class Session {
 		const key = Session.headKey(meta);
 		let pending = this.#fetchedHeads.get(key);
 		if (!pending) {
-			pending = fetchPr(this.repo, meta, { signal: this.#stop.signal }).then(
-				({ mergeBase }) => ({ mergeBase }),
-			);
+			pending = fetchPr(this.repo, meta, {
+				signal: this.#stop.signal,
+				review: this.reviewId,
+			}).then(({ mergeBase }) => ({ mergeBase }));
 			this.#fetchedHeads.set(key, pending);
 			pending.catch(() => this.#fetchedHeads.delete(key));
 		}
@@ -3197,9 +3303,14 @@ export class Session {
 		return { owner, repo, number };
 	}
 
-	async #progress(): Promise<ProgressState> {
+	/**
+	 * The reviewer's progress. `need`: the patch sets whose marks will be
+	 * read (snapshot ids, or "all"; default the latest): old-format marks
+	 * are read, building snapshots, only for those (fold.ts).
+	 */
+	async #progress(need?: string[] | "all"): Promise<ProgressState> {
 		return this.#noted(
-			await this.reviews.getProgress(this.reviewId, this.viewer),
+			await this.reviews.getProgress(this.reviewId, this.viewer, [], need),
 		);
 	}
 
@@ -3224,7 +3335,6 @@ export class Session {
 				(await buildSnapshot(this.repo, mergeBase, head));
 			this.#snapshotBase =
 				progress.patchset?.baseBranch ?? this.#meta.baseBranch;
-			if (progress.patchset) await this.#carrySplits(this.#snapshot);
 		}
 		this.#patchset = progress.patchset?.number ?? null;
 	}

@@ -1,5 +1,5 @@
 import { withdrawnReason } from "../../shared/update.js";
-import { channelOf, isNewer } from "./semver.js";
+import { channelOf, isNewer, parseVersion } from "./semver.js";
 
 /** carbonless's package on npm. */
 export const PACKAGE = "carbonless-review";
@@ -58,6 +58,13 @@ export interface RegistryAnswer {
 	withdrawn: string | null | undefined;
 	/** The versions asked about (candidates, `also`) that npm says are deprecated. */
 	deprecated: string[];
+	/**
+	 * The newest version the followed tags name (on `rc`, `rc` or `latest`),
+	 * newer than the running one or not; null: none that is a version.
+	 * (CAR-376: an RC newer than `latest` is never downgraded; the page
+	 * says `latest` is older.)
+	 */
+	tagged?: string | null;
 }
 
 /** The largest version manifest read (it carries the last ten notes). */
@@ -174,6 +181,17 @@ export async function checkRegistry(
 	// rc also takes latest when it is newer (a fix released without
 	// moving rc): the reviewer stays on rc, and misses nothing.
 	const tagged = channel === "rc" ? [t.rc, t.latest] : [t.latest];
+	const versions = tagged.filter(
+		(v): v is string =>
+			typeof v === "string" &&
+			v.length <= MAX_VERSION &&
+			parseVersion(v) !== null,
+	);
+	const newestTagged =
+		versions.reduce<string | null>(
+			(best, v) => (best === null || isNewer(v, best) ? v : best),
+			null,
+		) ?? null;
 	const candidates = [
 		...new Set(
 			tagged.filter(
@@ -209,7 +227,7 @@ export async function checkRegistry(
 		candidates.find(
 			(v) => answerOf.get(v)?.kind === "found" && !deprecated.includes(v),
 		) ?? null;
-	return { newer, withdrawn, deprecated };
+	return { newer, withdrawn, deprecated, tagged: newestTagged };
 }
 
 /** checkRegistry's offer, null on any failure: a check that never shows an error. */

@@ -3,10 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { keyDigest } from "../shared/extension";
+import {
+	EXTENSION_ID,
+	keyDigest,
+	TURN_PATH,
+	type TurnAnswer,
+} from "../shared/extension";
 import type { ReleaseNotesFile } from "../shared/releaseNotes";
 import { registerAccessKey } from "./access";
 import { registerExtensionRoutes } from "./extension";
+import type { HomeService } from "./home/homeService";
 
 const apps: FastifyInstance[] = [];
 let dir: string;
@@ -179,5 +185,89 @@ describe("GET /api/extension/notes", () => {
 		expect((again.json() as ReleaseNotesFile[]).map((f) => f.version)).toEqual([
 			"0.1.0",
 		]);
+	});
+});
+
+describe("GET /api/extension/turn", () => {
+	const answer: TurnAnswer = {
+		mine: 2,
+		others: 1,
+		pending: false,
+		asOf: "2026-12-03T10:00:00.000Z",
+		failed: 0,
+		gh: "ok",
+	};
+	const fakeHome = (turnCounts: () => Promise<TurnAnswer>) =>
+		({ turnCounts }) as unknown as HomeService;
+	async function turnApp(home?: HomeService) {
+		const a = Fastify();
+		apps.push(a);
+		await registerAccessKey(a, "s3cret");
+		registerExtensionRoutes(a, {
+			accessKey: "s3cret",
+			notesPath: join(dir, "none.json"),
+			home,
+		});
+		await a.ready();
+		return a;
+	}
+	const origin = `chrome-extension://${EXTENSION_ID}`;
+	const get = (a: FastifyInstance, headers: Record<string, string> = {}) =>
+		a.inject({ url: `${TURN_PATH}?key=s3cret`, headers });
+
+	it("answers the counts with no-store and Vary: Origin", async () => {
+		const a = await turnApp(fakeHome(async () => answer));
+		const res = await get(a);
+		expect(res.statusCode).toBe(200);
+		expect(res.json()).toEqual(answer);
+		expect(res.headers["cache-control"]).toBe("no-store");
+		expect(res.headers.vary).toBe("Origin");
+	});
+
+	it("Access-Control-Allow-Origin is the extension's origin only", async () => {
+		const a = await turnApp(fakeHome(async () => answer));
+		const ok = await get(a, { origin });
+		expect(ok.headers["access-control-allow-origin"]).toBe(origin);
+		for (const other of [
+			"https://evil.example",
+			`chrome-extension://${"a".repeat(32)}`,
+		]) {
+			const res = await get(a, { origin: other });
+			expect(res.headers["access-control-allow-origin"]).toBeUndefined();
+			expect(res.headers.vary).toBe("Origin");
+		}
+	});
+
+	it("401 without the key is readable by the extension's origin only", async () => {
+		const a = await turnApp(fakeHome(async () => answer));
+		const res = await a.inject({ url: TURN_PATH, headers: { origin } });
+		expect(res.statusCode).toBe(401);
+		expect(res.headers["access-control-allow-origin"]).toBe(origin);
+		expect(res.headers.vary).toBe("Origin");
+		const other = await a.inject({
+			url: TURN_PATH,
+			headers: { origin: "https://evil.example" },
+		});
+		expect(other.statusCode).toBe(401);
+		expect(other.headers["access-control-allow-origin"]).toBeUndefined();
+	});
+
+	it("500, not a hang, if counting ever throws", async () => {
+		const a = await turnApp(
+			fakeHome(async () => {
+				throw new Error("boom");
+			}),
+		);
+		expect((await get(a)).statusCode).toBe(500);
+	});
+
+	it("404 when crb runs without Home", async () => {
+		const a = await turnApp();
+		const res = await get(a, { origin });
+		expect(res.statusCode).toBe(404);
+		expect(res.headers["access-control-allow-origin"]).toBe(origin);
+		const other = await get(a, { origin: "https://evil.example" });
+		expect(other.statusCode).toBe(404);
+		expect(other.headers["access-control-allow-origin"]).toBeUndefined();
 	});
 });

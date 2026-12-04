@@ -32,6 +32,7 @@ import {
 	ensureClone,
 	ensureRepoInit,
 	fetchPr,
+	forgetCheckedClones,
 	isCloning,
 	withRepoLock,
 } from "./clone";
@@ -447,6 +448,8 @@ describe("private clone", () => {
 	it("turns off auto gc in clones made before it was", async () => {
 		const path = await ensureClone("acme", "widget");
 		git(path, "config", "--unset", "gc.auto");
+		// A crb started after: this one already checked the clone (CAR-416).
+		forgetCheckedClones();
 		await ensureClone("acme", "widget");
 		expect(git(path, "config", "--get", "gc.auto")).toBe("0");
 	});

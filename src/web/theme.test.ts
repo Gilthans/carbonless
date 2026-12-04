@@ -1216,3 +1216,56 @@ describe("sticky stack", () => {
 		expect(rule?.[2]).toMatch(/scroll-padding-top:\s*0;/);
 	});
 });
+
+describe("canvas pattern (CAR-400)", () => {
+	const body = css.match(/\tbody \{([\s\S]*?)\n\t\}/)?.[1] ?? "";
+	const tile = body.match(/url\("data:image\/svg\+xml,([^"]*)"\)/)?.[1] ?? "";
+	const opacity = Number(tile.match(/opacity='([\d.]+)'/)?.[1]);
+
+	it("draws only in token colours: ink-soft skulls, canvas eyes, brand dots", () => {
+		const used = new Set(
+			[...tile.matchAll(/%23([0-9a-f]{6})/gi)].map((m) => `#${m[1]}`),
+		);
+		// By value: yellow and warn share one (the dot is the brand's).
+		const allowed = [
+			"canvas",
+			"ink-soft",
+			"magenta",
+			"teal",
+			"violet",
+			"yellow",
+		];
+		expect([...used].sort()).toEqual(
+			[...new Set(allowed.map((t) => token(t).toLowerCase()))].sort(),
+		);
+	});
+
+	it("stays a texture: at most 14%, and the faintest text keeps 4.5:1 over its brightest mark", () => {
+		expect(opacity).toBeGreaterThan(0);
+		expect(opacity).toBeLessThanOrEqual(0.14);
+		const brightest = over(token("ink-soft"), opacity, token("canvas"));
+		expect(contrast(token("faint"), brightest)).toBeGreaterThanOrEqual(4.5);
+		// Phones: the canvas dims it by a third again.
+		expect(body).toMatch(
+			/@media \(width < 40rem\)\s*\{\s*--canvas-dim: color-mix\(in srgb, var\(--color-canvas\) 35%, transparent\);/,
+		);
+	});
+
+	it("canvas-tint is the tone at 10% over canvas: the colour the notices' contrast test checks", () => {
+		const rule =
+			css.match(/@utility canvas-tint-\* \{([\s\S]*?)\n\}/)?.[1] ?? "";
+		const flat = rule.replace(/\s+/g, " ");
+		expect(flat).toContain(
+			"color-mix( in srgb, --value(--color-*) 10%, var(--color-canvas) )",
+		);
+		// The modifier's strength (canvas-tint-accent/15) over canvas too.
+		expect(flat).toContain(
+			"color-mix( in srgb, --value(--color-*) calc(--modifier(integer) * 1%), var(--color-canvas) )",
+		);
+	});
+
+	it("scrolls with the page (no fixed attachment, which repaints on scroll)", () => {
+		expect(body).not.toMatch(/background-attachment/);
+		expect(body).toMatch(/background-size:\s*100% 100%,\s*40px 40px;/);
+	});
+});

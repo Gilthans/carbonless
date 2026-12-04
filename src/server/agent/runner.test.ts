@@ -31,6 +31,7 @@ import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
+import { AcpAgent } from "./acp.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import {
@@ -39,6 +40,7 @@ import {
 	missingCommitsNotice,
 } from "./host.js";
 import { JoinBroker } from "./join.js";
+import { forgetLatestSkills, readLatestSkills } from "./latestSkills.js";
 import {
 	AgentRunner,
 	holdLine,
@@ -74,6 +76,29 @@ vi.mock("./checkout.js", async (importOriginal) => {
 				return real.createCheckout(...args);
 			},
 		),
+	};
+});
+
+// The tree's sweep is winTree.test's and acp.test's (CAR-359): here a
+// Windows stop is a plain taskkill /t, its sweep already done, unless a
+// test asks for the real tree kill (`winTree.real`).
+const winTree = vi.hoisted(() => ({ real: false }));
+vi.mock("../winTree.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../winTree.js")>();
+	const { spawnSync } = await import("node:child_process");
+	return {
+		...actual,
+		killWindowsTree: (...args: Parameters<typeof actual.killWindowsTree>) => {
+			if (winTree.real) return actual.killWindowsTree(...args);
+			const [child] = args;
+			if (child.pid === undefined || child.exitCode !== null)
+				return { killed: true, swept: Promise.resolve() };
+			const r = spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+				stdio: "ignore",
+				windowsHide: true,
+			});
+			return { killed: !r.error, swept: Promise.resolve() };
+		},
 	};
 });
 
@@ -952,6 +977,62 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		expect(spawns()).toHaveLength(3);
 	});
 
+	it("a poke from before a crash doesn't respawn: the question it was for is the one that failed, the status stays error (CAR-362, CAR-355)", async () => {
+		scenario({ crashOnPrompt: true });
+		const t = await ask("one?", 1);
+		// Two pokes for the one question (the page's poll and the ask, or an
+		// ask while the agent starts): the second lands while the first's
+		// round runs, so it is still pending when that round's turn crashes.
+		makeRunner().poke();
+		runner.asked();
+		await answered(1);
+		expect((await threads())[0]?.messages[1]).toMatchObject({
+			stop: "error",
+			error: expect.stringContaining("exited with code 70"),
+			replyTo: t.messages[0]?.id,
+		});
+		await runner.settled();
+		expect(spawns()).toHaveLength(1);
+		const s = await runner.status();
+		expect(s.state).toBe("error");
+		expect(s.error).toContain("exited with code 70");
+		// A human asking after the crash: one more try, as before.
+		scenario({ answers: [{ text: "fine now" }] });
+		await ask("two?", 2);
+		await answered(2);
+		expect(spawns()).toHaveLength(2);
+	});
+
+	it("a crash with another question asked meanwhile: one respawn answers it, the crashed one keeps its error (CAR-362 review)", async () => {
+		// The first process reads its scenario (crash) and waits at the
+		// handshake; whatever spawns after reads the one written below.
+		scenario({ crashOnPrompt: true, hold: ["initialize"] });
+		const t1 = await ask("one?", 1);
+		makeRunner().poke();
+		await wait(() => expect(spawns()).toHaveLength(1));
+		// Asked while the first agent is starting: its poke is pending when
+		// that agent's turn crashes on the first question.
+		await store.open({
+			anchor: anchor(2),
+			text: "two?",
+			by: "human",
+			clientId: "c2",
+		});
+		runner.asked();
+		// Releases the handshake; a respawn answers.
+		scenario({ answers: [{ text: "two done" }] });
+		await answered(2);
+		await runner.settled();
+		const [one, two] = await threads();
+		expect(one?.id).toBe(t1.id);
+		expect(one?.messages[1]).toMatchObject({
+			stop: "error",
+			error: expect.stringContaining("exited with code 70"),
+		});
+		expect(two?.messages[1]).toMatchObject({ by: "ai", text: "two done" });
+		expect(spawns()).toHaveLength(2);
+	});
+
 	it("a failed turn's error echoing an env value is stored and shown masked (CAR-59)", async () => {
 		const secret = "sk-ant-api03-leaked-token";
 		config = {
@@ -1142,6 +1223,7 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 
 describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 	it("status lists the spawned agent's skills", async () => {
+		await resetLatestSkills();
 		scenario({ commands: [{ name: "rereview", description: "d" }] });
 		makeRunner().poke();
 		const s = await runnerUntil((s) => s.skills?.state === "listed");
@@ -1156,6 +1238,13 @@ describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 			rev: (s.skills as { rev: string }).rev,
 			skills: [{ name: "rereview", description: "d" }],
 		});
+		// Settings' picker keeps it, named by the agent (CAR-204).
+		await vi.waitFor(async () =>
+			expect(await readLatestSkills()).toMatchObject({
+				agent: expect.any(String),
+				skills: [{ name: "rereview", description: "d" }],
+			}),
+		);
 	});
 
 	it("pending until the kickoff ends, then unreported without a list", async () => {
@@ -1528,6 +1617,89 @@ describe("AgentRunner: lifecycle", () => {
 		await runner.settled();
 		expect(() => process.kill(secondPid, 0)).toThrow();
 	});
+
+	it("a stopped tree's Windows sweep (CAR-359): a config change respawns without waiting for it; Detach removes the checkout and releases the claim only after it", async () => {
+		// Every sweep this runner's agents report is held until released.
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reported = 0;
+		const realSpawn = AcpAgent.spawn.bind(AcpAgent);
+		const spawnSpy = vi
+			.spyOn(AcpAgent, "spawn")
+			.mockImplementation((opts, ms) =>
+				realSpawn(
+					{
+						...opts,
+						onSweep: (swept) => {
+							reported++;
+							opts.onSweep?.(swept.then(() => held));
+						},
+					},
+					ms,
+				),
+			);
+		try {
+			makeRunner().poke();
+			const h = host as AgentHost;
+			await until((s) => s.state === "ready" && s.via === "acp");
+			await wait(() => expect(mcpCalls("attach")).toHaveLength(1));
+			await runner.settled();
+			config = { agent: { ...AGENT, args: ["--again"] }, problems: [] };
+			await until((s) => s.via === "acp" && spawns().length === 2);
+			await wait(() => expect(mcpCalls("attach")).toHaveLength(2));
+			// The first agent's sweep is still held: the respawn didn't wait.
+			expect(reported).toBeGreaterThan(0);
+			const before = reported;
+			let detached = false;
+			const detaching = h.detach().then(() => {
+				detached = true;
+			});
+			// The second agent stopped: its sweep is held too.
+			await wait(() => expect(reported).toBeGreaterThan(before));
+			expect(detached).toBe(false);
+			expect(exists(tree())).toBe(true);
+			expect(exists(join(dir(), "claim.json"))).toBe(true);
+			release();
+			await detaching;
+			expect(exists(tree())).toBe(false);
+			expect(exists(join(dir(), "claim.json"))).toBe(false);
+		} finally {
+			release();
+			spawnSpy.mockRestore();
+		}
+	});
+
+	it.runIf(process.platform === "win32")(
+		"Detach on Windows, end to end (CAR-359): the agent's own processes are gone, then its checkout and claim",
+		async () => {
+			winTree.real = true;
+			try {
+				scenario({ child: true });
+				makeRunner().poke();
+				const h = host as AgentHost;
+				await until((s) => s.state === "ready" && s.via === "acp");
+				const child = acpLog(logPath).find((e) => e.method === "child")
+					?.params as { pid: number };
+				const alive = (pid: number) => {
+					try {
+						process.kill(pid, 0);
+						return true;
+					} catch {
+						return false;
+					}
+				};
+				expect(alive(child.pid)).toBe(true);
+				await h.detach();
+				await wait(() => expect(alive(child.pid)).toBe(false));
+				expect(exists(tree())).toBe(false);
+				expect(exists(join(dir(), "claim.json"))).toBe(false);
+			} finally {
+				winTree.real = false;
+			}
+		},
+	);
 
 	it("a config change during a question cancels it; the new agent answers the thread", async () => {
 		scenario({ hold: ["prompt"], answers: [{ text: "second agent" }] });
@@ -2068,3 +2240,17 @@ describe("AgentRunner: the waiting count", () => {
 		expect((await r.status()).waiting).toBe(0);
 	});
 });
+
+/** No latest skill list in memory or on disk (CAR-204). */
+async function resetLatestSkills() {
+	forgetLatestSkills();
+	const { rm } = await import("node:fs/promises");
+	await rm(
+		join(
+			process.env.XDG_STATE_HOME as string,
+			"carbonless",
+			"latest-skills.json",
+		),
+		{ force: true },
+	);
+}

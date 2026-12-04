@@ -15,6 +15,7 @@ import {
 import { clonePath } from "../src/server/clone";
 import { buildSnapshot } from "../src/server/diff/snapshot";
 import { computeRereview } from "../src/server/rereview/engine";
+import { clusterStates } from "../src/server/review/fold";
 import { RefStore } from "../src/server/review/refStore";
 import { ReviewService } from "../src/server/review/reviews";
 import { Session } from "../src/server/session";
@@ -1014,7 +1015,7 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 				...record,
 				baseBranch: "main",
 				snapshot: ps1,
-				states: progress.statesByRevision.get(ps1.revision) ?? new Map(),
+				states: clusterStates(progress, ps1),
 			},
 			[],
 			{

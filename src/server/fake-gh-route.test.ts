@@ -49,6 +49,11 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		["auth", "status", "--active", "--hostname", "github.com"],
 		"none",
 	],
+	[
+		"auth token of a host (fetchAuth.ts)",
+		["auth", "token", "--hostname", "github.com"],
+		"none",
+	],
 	["api user", ["api", "user"], "none"],
 	[
 		"repo view (the cwd's remote)",

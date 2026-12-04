@@ -405,3 +405,8 @@ isn't set up and tags nothing.
 - How e2e serves the stand-in GitHub page and drives the update module.
 - Whether `pnpm release extension` reuses `scripts/release.ts`'s notes
   code or wraps it.
+- **Turn badge (CAR-413):** the toolbar badge, title and drawn icon are
+  specified and built in
+  `docs/superpowers/specs/2026-12-02-extension-turn-badge-design.md`
+  (see its "As built"); the `alarms` permission and the PR-page icon
+  drawing there supersede the badge's use for update notes above.

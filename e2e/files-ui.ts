@@ -31,6 +31,12 @@ export async function marksStored(page: Page) {
 export const progress = (page: Page) =>
 	page.getByRole("progressbar", { name: "Review progress" });
 
+/** The page meter's flags, left to right: "reviewed", "todo" or "crossed-off". */
+export const meterFlags = (page: Page) =>
+	progress(page)
+		.locator("[data-flag]")
+		.evaluateAll((flags) => flags.map((f) => f.getAttribute("data-flag")));
+
 export type UnitName = "Lines" | "Clusters" | "Files";
 
 /** Opens the Files page and counts in `unit`. */

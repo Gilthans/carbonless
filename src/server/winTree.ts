@@ -203,7 +203,7 @@ export function runBounded(
 		}
 		const timer = setTimeout(() => {
 			log(
-				`crb: the sweep for a killed git's processes was cut short after ${options.timeoutMs} ms`,
+				`crb: the sweep for a killed process tree was cut short after ${options.timeoutMs} ms`,
 			);
 			proc.kill();
 			resolve();
