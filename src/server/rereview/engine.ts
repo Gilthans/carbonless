@@ -38,7 +38,6 @@ import type {
 	Cluster,
 	ClusterView,
 	DiffLine,
-	DisplayHunk,
 	FileHunks,
 	FileStatus,
 	RereviewAnswer,
@@ -60,7 +59,7 @@ import {
 import { detectShape, type Shape } from "./shape.js";
 
 /** Bumped when the engine's cached, state-free result could change for the same inputs. */
-const ENGINE_VERSION = 14;
+const ENGINE_VERSION = 16;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -773,8 +772,9 @@ export function answerRereview(
 	// read is every unit, as nothing of the target is marked yet.
 	// The line carries (CAR-195): a reworked or new cluster's lines no
 	// piece shows take the mark their counterparts held on the since patch
-	// set (by hand), one to one. The rest of those lines are pieces of
-	// their own (CAR-216, orphanLines), found once the carries are.
+	// set (by hand), one to one. The rest of those lines are unchanged
+	// since and were left unmarked there: the since view shows only what
+	// changed since (CAR-444), so only the full diff has them to read.
 	const linesCarried: LinesCarriedEntry[] = [];
 	const sources = humanMarksOf(ps.snapshot, ps.states);
 	if (interdiff.status === "available") {
@@ -789,8 +789,9 @@ export function answerRereview(
 				pieces = [],
 				markdownBlocks: cut,
 				markdownSkipped: skipped,
-			} = interdiffFileHunks(traced, target, answer, f.index, sources, false);
+			} = interdiffFileHunks(traced, target, answer, f.index, sources);
 			if (pieces.length > 0) f.pieces = pieces;
+			if (fileLevelSince(traced, answer, f.index)) f.fileLevelSince = true;
 			if (cut) f.markdownBlocks = true;
 			if (skipped) f.markdownSkipped = skipped;
 			const carries = sinceLineCarries(
@@ -816,19 +817,6 @@ export function answerRereview(
 					...(crossedLines.length > 0 ? { crossed: crossedLines } : {}),
 				};
 				linesCarried.push(...mine);
-			}
-			// The pieces the since view shows (its hunks', so the two agree).
-			const own = targetAt.get(f.index);
-			const clusters = own?.path === f.path ? own.clusters : [];
-			if (orphanLines(f, clusters, pieces).length > 0) {
-				const shown = interdiffFileHunks(
-					traced,
-					target,
-					answer,
-					f.index,
-					sources,
-				);
-				if (shown.pieces?.length) f.pieces = shown.pieces;
 			}
 		}
 		// The target as the carries leave it: a carried cluster holds its
@@ -882,7 +870,11 @@ export function answerRereview(
 		for (const f of files) {
 			for (const c of f.clusters) {
 				if (c.kind !== "reworked" && c.kind !== "new") continue;
-				if (unitsOfCluster.get(`${f.index}:${c.key}`)) c.whitespaceOnly = true;
+				const id = `${f.index}:${c.key}`;
+				// No unit: nothing of it changed since (left unreviewed at the
+				// compared patch set): the full diff's alone (CAR-444).
+				if (!unitsOfCluster.has(id)) c.unchangedSince = true;
+				else if (unitsOfCluster.get(id)) c.whitespaceOnly = true;
 			}
 		}
 	} else {
@@ -1080,12 +1072,10 @@ export function interdiffFileContext(
  * patch set held a mark there, or was a base line it left alone
  * (sinceWhitespace). Without it no piece is (they all count).
  *
- * The orphans (CAR-216, orphanLines): a reworked or new cluster's lines
- * no piece shows and nothing carried a mark into are shown too, at their
- * place, as the change they are, each run of them a piece of its own;
- * `withOrphans` false leaves them out (the carries are found without
- * them). Should placing them fail, they are left out (fail closed: those
- * lines stay to read, in the full diff).
+ * Only what changed since the compared patch set (CAR-444): a line of a
+ * reworked or new cluster unchanged since has no row of its own, even one
+ * left unmarked there (the full diff has it to read, principle 2); a file
+ * the interdiff doesn't touch shows nothing.
  */
 export function interdiffFileHunks(
 	traced: Traced,
@@ -1093,38 +1083,18 @@ export function interdiffFileHunks(
 	answer: RereviewAnswer,
 	index: number,
 	sources?: ReadonlyMap<string, HumanMarks>,
-	withOrphans = true,
 ): FileHunks {
 	const { entry, file } = interdiffFileAt(traced, answer, index);
-	const targetFile = target.files.find((f) => f.path === entry.path);
-	const targetClusters = targetFile?.clusters ?? [];
-	// A file the interdiff doesn't touch (its rows only orphans, CAR-216)
-	// is Markdown as the viewed snapshot's is: both its since-view sides are
-	// that snapshot's head, and an orphan run is never cut (CAR-328: else
-	// the since view offered no Rendered view of it).
-	const markdown = !file && targetFile?.markdownBlocks === true;
-	const skipped = !file ? targetFile?.markdownSkipped : undefined;
-	const withFile = (hunks: FileHunks) => {
-		const out = withFileLevel(hunks, traced, target, answer, entry, file);
-		return {
-			...out,
-			...(markdown ? { markdownBlocks: true as const } : {}),
-			...(skipped ? { markdownSkipped: skipped } : {}),
-		};
-	};
-	const plain = withFile(
-		sinceFileHunks(traced, entry, file, targetClusters, [], sources),
+	const targetClusters =
+		target.files.find((f) => f.path === entry.path)?.clusters ?? [];
+	return withFileLevel(
+		sinceFileHunks(traced, entry, file, targetClusters, sources),
+		traced,
+		target,
+		answer,
+		entry,
+		file,
 	);
-	if (!withOrphans) return plain;
-	const orphans = orphanLines(entry, targetClusters, plain.pieces ?? []);
-	if (orphans.length === 0) return plain;
-	try {
-		return withFile(
-			sinceFileHunks(traced, entry, file, targetClusters, orphans, sources),
-		);
-	} catch {
-		return plain;
-	}
 }
 
 /**
@@ -1220,6 +1190,25 @@ function withFileLevel(
 }
 
 /**
+ * Whether the interdiff changes the file at file level (a mode, a binary
+ * file, a submodule pointer, a rename since): its file-level cluster is
+ * then something to read in the since view, whoever shows it (a piece, or
+ * the snapshot's own file-level row). Unchanged since, it is the full
+ * diff's alone (CAR-444). A rename counts here (withoutRename is only
+ * withFileLevel's, for a piece's label).
+ */
+function fileLevelSince(
+	traced: Traced,
+	answer: RereviewAnswer,
+	index: number,
+): boolean {
+	if (traced.interdiff.status !== "available") return false;
+	const { file } = interdiffFileAt(traced, answer, index);
+	const level = file?.clusters.find((c) => c.kind === "file");
+	return Boolean(file && level?.label);
+}
+
+/**
  * A file-level label (fileLevelCluster's) without its "Renamed from …"
  * part, the next part capitalised as the first; "" when that was all.
  */
@@ -1231,214 +1220,16 @@ function withoutRename(label: string, file: InterdiffFile): string {
 	return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
-/** A line of the since view no piece shows and nothing carried (CAR-216): where it goes, as a row. */
-export interface Orphan {
-	/** The new line it sits after (an added one's is the line above it). */
-	place: number;
-	line: DiffLine;
-}
-
-/**
- * The orphans of a file (CAR-216): each line of a reworked or new
- * cluster of the viewed snapshot that no piece owns (`pieces`, without
- * orphans) and that the engine carried no mark into (the answer's
- * `lines`, sinceLineCarries): unchanged since the compared patch set, but
- * no change reviewed there. Its text and place come from the cluster,
- * never from matching text. In file order, a place's removed lines
- * before its added ones.
- */
-function orphanLines(
-	entry: RereviewAnswer["files"][number],
-	targetClusters: readonly Cluster[],
-	pieces: readonly SincePiece[],
-): Orphan[] {
-	const owned = new Map<string, LineRanges>();
-	for (const p of pieces) {
-		if (p.key === undefined || !p.owns) continue;
-		owned.set(p.key, union(owned.get(p.key) ?? [], p.owns));
-	}
-	const kinds = new Map(entry.clusters.map((c) => [c.key, c]));
-	const out: Orphan[] = [];
-	for (const c of targetClusters) {
-		const kind = kinds.get(c.key);
-		if (c.kind !== "lines" || c.lines === 0) continue;
-		if (kind?.kind !== "reworked" && kind?.kind !== "new") continue;
-		const carried = union(
-			kind.lines?.reviewed ?? [],
-			kind.lines?.crossed ?? [],
-		);
-		const rest = subtract(
-			subtract(all(c.lines), owned.get(c.key) ?? []),
-			carried,
-		);
-		const removed = c.removed.length;
-		// Where the cluster's removed lines sit: after its new line above.
-		const above = c.newCount === 0 ? c.newStart : c.newStart - 1;
-		for (const [start, end] of rest) {
-			for (let i = start; i < end; i++) {
-				if (i < removed) {
-					const line: DiffLine = {
-						kind: "del",
-						text: c.removed[i] as string,
-						clusterKey: c.key,
-						baseNo: c.oldStart + i,
-						orphan: true,
-					};
-					if (c.noNewlineOld && i === removed - 1) line.noNewline = true;
-					out.push({ place: above, line });
-				} else {
-					const newNo = c.newStart + i - removed;
-					const line: DiffLine = {
-						kind: "add",
-						newNo,
-						text: c.added[i - removed] as string,
-						clusterKey: c.key,
-						orphan: true,
-					};
-					if (c.noNewlineNew && i === c.lines - 1) line.noNewline = true;
-					out.push({ place: newNo - 1, line });
-				}
-			}
-		}
-	}
-	return out.sort(
-		(a, b) =>
-			a.place - b.place ||
-			(a.line.kind === b.line.kind ? 0 : a.line.kind === "del" ? -1 : 1),
-	);
-}
-
-/**
- * Hunks of nothing but orphans (a file the interdiff doesn't touch): a
- * hunk per run of them, no context (the gaps load it). The old side is
- * the new head's: an added orphan's old line is its new one, unchanged
- * since (CAR-332: the old side keeps it, keptOnBothSides), so a hunk's
- * old span is its added orphans' new lines; a removed one has no line
- * there (empty, at its place).
- */
-function orphanHunks(orphans: readonly Orphan[]): DisplayHunk[] {
-	const hunks: DisplayHunk[] = [];
-	// The new line the last hunk ends after.
-	let end = -1;
-	for (const { place, line } of orphans) {
-		let hunk = hunks.at(-1);
-		if (!hunk || place !== end) {
-			hunk = {
-				oldStart: place,
-				oldCount: 0,
-				newStart: place,
-				newCount: 0,
-				lines: [],
-			};
-			hunks.push(hunk);
-		}
-		hunk.lines.push(line);
-		if (line.kind === "add") {
-			if (hunk.newCount === 0) {
-				hunk.newStart = line.newNo as number;
-				hunk.oldStart = line.newNo as number;
-			}
-			line.oldNo = line.newNo as number;
-			hunk.newCount++;
-			hunk.oldCount++;
-			end = line.newNo as number;
-		} else end = place;
-	}
-	return hunks;
-}
-
-/**
- * Places the orphans (in file order, orphanLines) in hunks that hold
- * their places (with the lines around them: sinceFileHunks's anchors):
- * an added one stands for the context row at its new number, a removed
- * one goes in before the first row below its place. One pass over the
- * rows and one over the orphans (a file of thousands is common: a whole
- * file never reviewed). Throws when a place isn't there (the caller falls
- * back to none: fail closed).
- *
- * The hunks' spans stay as they are: an added orphan's new line is the
- * row it stands for, and it keeps that row's old line (the interdiff's
- * context, CAR-332: shown on the old side as the unchanged line it is);
- * a removed orphan is no line of the since view's old side (it has a
- * base number, no old one), so it counts in neither.
- */
-export function placeOrphans(
-	hunks: DisplayHunk[],
-	orphans: readonly Orphan[],
-): void {
-	// Each new line's row: its hunk and its index there.
-	const rowOf = new Map<number, { hunk: number; index: number }>();
-	hunks.forEach((hunk, h) => {
-		hunk.lines.forEach((line, index) => {
-			if (line.newNo !== undefined) rowOf.set(line.newNo, { hunk: h, index });
-		});
-	});
-	// The removed ones to insert, by hunk, before the row at an index.
-	const inserts = new Map<number, Map<number, DiffLine[]>>();
-	for (const { place, line } of orphans) {
-		if (line.kind === "add") {
-			const at = rowOf.get(line.newNo as number);
-			const row = at && hunks[at.hunk]?.lines[at.index];
-			if (!at || row?.kind !== "context") {
-				throw new Error(`No unchanged row for line ${line.newNo}`);
-			}
-			if (row.noNewline) line.noNewline = true;
-			else delete line.noNewline;
-			// The old side keeps the row's line (CAR-332): the since view's
-			// old side is the compared patch set's file, line for line, and
-			// the row aligns as the unchanged line it is (keptOnBothSides).
-			if (row.oldNo !== undefined) line.oldNo = row.oldNo;
-			(hunks[at.hunk] as DisplayHunk).lines[at.index] = line;
-			continue;
-		}
-		// The hunk with the line above (the first line's, at the top).
-		const above = rowOf.get(place === 0 ? 1 : place);
-		if (!above) throw new Error(`No place after line ${place}`);
-		const below = rowOf.get(place + 1);
-		const index =
-			below && below.hunk === above.hunk
-				? below.index
-				: (hunks[above.hunk] as DisplayHunk).lines.length;
-		const ofHunk = inserts.get(above.hunk) ?? new Map<number, DiffLine[]>();
-		inserts.set(above.hunk, ofHunk);
-		const list = ofHunk.get(index) ?? [];
-		list.push(line);
-		ofHunk.set(index, list);
-	}
-	for (const [h, ofHunk] of inserts) {
-		const hunk = hunks[h] as DisplayHunk;
-		const lines: DiffLine[] = [];
-		// A loop, not a spread: thousands of them can sit at one place.
-		const add = (index: number) => {
-			for (const line of ofHunk.get(index) ?? []) lines.push(line);
-		};
-		hunk.lines.forEach((line, index) => {
-			add(index);
-			lines.push(line);
-		});
-		add(hunk.lines.length);
-		hunk.lines = lines;
-	}
-}
-
-/** interdiffFileHunks's hunks and pieces, with these orphans placed. */
+/** interdiffFileHunks's hunks and pieces. */
 function sinceFileHunks(
 	traced: Traced,
 	entry: RereviewAnswer["files"][number],
 	file: InterdiffFile | null,
 	targetClusters: readonly Cluster[],
-	orphans: readonly Orphan[],
 	sources: ReadonlyMap<string, HumanMarks> | undefined,
 ): FileHunks {
-	if (!file) {
-		if (orphans.length === 0) return { hunks: [], newLineCount: 0 };
-		const hunks = orphanHunks(orphans);
-		const pieces = sincePieces(hunks, targetClusters, () => ({
-			baseNo: (line) => line.baseNo ?? undefined,
-		}));
-		return { hunks, newLineCount: 0, pieces };
-	}
-	if (orphans.length === 0 && file.clusters.every((c) => c.kind !== "lines")) {
+	if (!file) return { hunks: [], newLineCount: 0 };
+	if (file.clusters.every((c) => c.kind !== "lines")) {
 		// No line changed since (a file-level change alone, CAR-297): still
 		// Rendered for a Markdown file, its row above the document (CAR-318).
 		return {
@@ -1470,29 +1261,10 @@ function sinceFileHunks(
 	const clusters: Cluster[] = file.clusters
 		.filter((c) => c.kind === "lines")
 		.map((c, i) => ({ ...c, key: `${TEMP}${i}` }));
-	// Each orphan's place in a hunk, with the lines around it: an empty
-	// cluster there (it shows no line; its context does).
-	const interdiff = createLineMapper(clusters);
-	const anchors = [...new Set(orphans.map((o) => o.place))].map(
-		(p): Cluster => ({
-			key: TEMP,
-			kind: "lines",
-			// An unchanged line's old number; else past any cluster at the
-			// same new line (one adding that line sorts first: it holds it).
-			oldStart:
-				p === 0 ? 0 : (interdiff.newToOld(p) ?? Number.MAX_SAFE_INTEGER),
-			oldCount: 0,
-			newStart: p,
-			newCount: 0,
-			removed: [],
-			added: [],
-			lines: 0,
-		}),
-	);
 	const built = buildDisplayHunks(
 		file.oldLines,
 		file.newLines,
-		[...clusters, ...anchors],
+		clusters,
 		3,
 		file.noNewlineAtEnd,
 	);
@@ -1531,8 +1303,8 @@ function sinceFileHunks(
 	// tracer names it the base move's (`baseMoved`), the compared patch
 	// set didn't add it, and no row the old base places claims that base
 	// line (that placement wins). pieceRanges's text guard still applies:
-	// anything else leaves it unplaced, and the cluster's line an orphan
-	// row of its own (principle 2: shown twice, never hidden). A
+	// anything else leaves it unplaced, and the cluster's line unmarked,
+	// to read in the full diff (principle 2: never marked by a guess). A
 	// conflicted file has neither map (its old side is the base).
 	const left = file.conflict
 		? undefined
@@ -1551,9 +1323,6 @@ function sinceFileHunks(
 		const l = left[n];
 		return l === undefined || claimed.has(l) ? undefined : l;
 	};
-	// An orphan's is its cluster's (it has no old number here).
-	const baseOf = (line: DiffLine): number | undefined =>
-		line.orphan ? (line.baseNo ?? undefined) : placedOrLeft(line);
 	/** The target cluster that removes a removed base line (by its place in the new base). */
 	const removedBy = (line: DiffLine): string | undefined => {
 		const b = baseNo(line);
@@ -1617,14 +1386,12 @@ function sinceFileHunks(
 	// a line the patch set added. A line no piece shows is unchanged since
 	// the compared patch set: it takes its mark there, if any, as a carry
 	// (sinceLineCarries), never through a piece.
-	// The orphans are placed first (CAR-216). A Markdown file's runs are
-	// then cut at its blocks (CAR-167), each side's blocks from the since
-	// view's own lines (no other read); an orphan run is left whole. The
+	// A Markdown file's runs are cut at its blocks (CAR-167), each side's
+	// blocks from the since view's own lines (no other read). The
 	// whitespace cut (CAR-218) then cuts those runs again. The block cut
 	// only regroups a run's lines, each side keeping its order, so the
 	// whitespace matching over `shown` is the one over `hunks`; and `shown`
 	// is what the view gets, so its `~` rows and the pieces agree.
-	placeOrphans(hunks, orphans);
 	const shown = file.markdown
 		? cutRunsAtBlocks(hunks, {
 				old: blocksOfSide(file.oldLines),
@@ -1637,7 +1404,7 @@ function sinceFileHunks(
 	const pieces = sincePieces(
 		shown,
 		targetClusters,
-		() => ({ baseNo: baseOf }),
+		() => ({ baseNo: placedOrLeft }),
 		sinceWhitespace(traced, entry.path, file, shown, sources, targetClusters),
 	);
 	// A removed line's GitHub line on the head (LEFT, in the base): what a

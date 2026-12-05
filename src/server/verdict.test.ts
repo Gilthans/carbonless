@@ -1079,6 +1079,23 @@ describe("sinceTarget and sinceOf (VerdictFacts.since)", () => {
 		});
 	});
 
+	it("counts only what the since view shows: a cluster unchanged since, left unreviewed then, is none of it (CAR-444)", () => {
+		const a = answer(["reworked", "new", "new"]);
+		const clusters = a.files[0]?.clusters ?? [];
+		for (const i of [0, 2]) {
+			const c = clusters[i];
+			if (c) c.unchangedSince = true;
+		}
+		expect(sinceOf(target, a).changes).toMatchObject({
+			reworked: 0,
+			new: 1,
+			gone: 0,
+		});
+		expect(sinceOf(target, a).changes).not.toHaveProperty(
+			"withoutWhitespaceOnly",
+		);
+	});
+
 	it("sends the counts without whitespace-only clusters beside them, from the engine's judgement (CAR-266)", () => {
 		const a = answer(["reworked", "new", "new", "gone"]);
 		const clusters = a.files[0]?.clusters ?? [];

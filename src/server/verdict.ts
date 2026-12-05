@@ -348,7 +348,9 @@ export function sinceOf(
 	const counted = { reworked: 0, new: 0 };
 	for (const file of answer.files) {
 		for (const c of file.clusters) {
-			if (c.kind === "carried") continue;
+			// What the since view shows only (CAR-444): never a cluster
+			// unchanged since, left unreviewed then (the full diff's).
+			if (c.kind === "carried" || c.unchangedSince) continue;
 			count[c.kind] += 1;
 			if (c.kind !== "gone" && !c.whitespaceOnly) counted[c.kind] += 1;
 		}

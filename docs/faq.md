@@ -222,6 +222,16 @@ stays unticked. Viewing the head carries provisionally; the first mark,
 new thread or verdict there stores the carries with the new patch set.
 `docs/product-rules.md`, "Marks carry only exact changes".
 
+## Why doesn't the since view show lines I left unreviewed?
+
+The since view (base on a patch set) shows only what the author changed
+since that patch set. A line left unreviewed there and untouched since
+isn't a change between the two, so it has no row there, and a file the
+author didn't touch since shows nothing. Those lines are still to read:
+move the base to the branch (the full diff) to see everything that is
+left. `docs/product-rules.md`, "The since view shows only what changed
+since".
+
 ## Why is a thread under "Not in this comparison"?
 
 Its file isn't in the diff being shown at all: the file was deleted, or
