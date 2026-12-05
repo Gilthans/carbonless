@@ -796,7 +796,7 @@ left unreviewed or unticked) is the full diff's to count, never the
 since view's (CAR-444: the since view shows and counts only what changed
 since); the full diff counts every unmarked line (principle 2). A
 file-level cluster is a unit only when the interdiff changes the file at
-file level (the answer's `fileLevelSince`); one left unreviewed and
+file level, a rename since included (the answer's `fileLevelSince`); one left unreviewed and
 untouched since has no row there either. A reworked or new cluster with
 no unit is `unchangedSince` in the answer: the verdict's since line
 leaves it out too (`ENGINE_VERSION` 16). The full diff of a newer head

@@ -510,7 +510,6 @@ test("a file left unreviewed at PS1 and untouched since: a muted dot in the sinc
 	).toBeVisible();
 	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
 	const utilS = fileSection(page, "src/util.ts");
-	const coreS = fileSection(page, "src/core.ts");
 	const utilRow = (tree: Locator) =>
 		tree.getByRole("button", { name: /util\.ts/ });
 	// The since view: nothing of util.ts to read here, but never "carried".
@@ -542,6 +541,44 @@ test("a file left unreviewed at PS1 and untouched since: a muted dot in the sinc
 		);
 	});
 	await expectNoPageOverflow(page);
+});
+
+test("the since view's move-on skips a file left unreviewed at PS1 and untouched since: finishing the last file with something to read raises the verdict (CAR-444)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: core.ts reviewed whole; util.ts left unread.
+	const first = await expand(page, "src/core.ts");
+	const ps1 = boxes(first);
+	const n = await ps1.count();
+	for (let i = 0; i < n; i++) await ps1.nth(i).click();
+	await expect(
+		first.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead(reworkCore);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	const coreS = fileSection(page, "src/core.ts");
+	const utilS = fileSection(page, "src/util.ts");
+	await coreS.getByRole("button", { name: "Expand file" }).click();
+	await marksReady(page, coreS);
+	await expect(boxes(coreS)).toHaveCount(1);
+	// core.ts's one piece: the since view has nothing left, util.ts
+	// included (the full diff's): the verdict rises, util.ts stays shut.
+	await boxes(coreS).first().click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(page.getByTestId("verdict-card-files")).toBeInViewport(GIT_WAIT);
+	await expect(
+		utilS.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(utilS.getByTestId("diff-line")).toHaveCount(0);
 });
 
 test("nothing changed since PS1 but a file left unreviewed there: Nothing to read since PS1 is muted, never a done; green once the full diff has nothing left (CAR-444)", async ({

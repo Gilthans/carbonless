@@ -338,6 +338,29 @@ describe("file-level changes between patch sets (CAR-297)", () => {
 		expect(v.answer.toRead.files).toBe(1);
 	});
 
+	it("a file PS1 edited, all reviewed, that PS2 only renames: its rename is the since view's to read, never unchanged since (CAR-444)", async () => {
+		const v = await sinceView([
+			{
+				message: "base",
+				files: { "a.txt": "a\n", "x.sh": "echo 1\necho 2\n" },
+			},
+			{ message: "ps1", files: { "x.sh": "echo 1\necho 3\n" } },
+			{ message: "ps2", files: {}, rename: { "x.sh": "x2.sh" } },
+		]);
+		const f = v.answer.files.find((x) => x.path === "x2.sh");
+		expect(f?.fileLevelSince).toBe(true);
+		const level = v.target.files
+			.find((x) => x.path === "x2.sh")
+			?.clusters.find((c) => c.kind === "file");
+		expect(level?.label).toMatch(/^Renamed from x\.sh/);
+		expect(f?.clusters.find((c) => c.key === level?.key)?.unchangedSince).toBe(
+			undefined,
+		);
+		expect(brief(v.units()).filter((u) => u.startsWith("x2.sh"))).toEqual([
+			expect.stringMatching(/^x2\.sh (new|reworked) unreviewed 0$/),
+		]);
+	});
+
 	it("a binary file PS1 added and PS2 drops is gone and to read", async () => {
 		const v = await sinceView([
 			{ message: "base", files: { "a.txt": "a\n" } },

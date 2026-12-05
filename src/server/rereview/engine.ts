@@ -1191,10 +1191,11 @@ function withFileLevel(
 
 /**
  * Whether the interdiff changes the file at file level (a mode, a binary
- * file, a submodule pointer; a rename since is the rename carry's, not
- * this): its file-level cluster is then something to read in the since
- * view, whoever shows it (a piece, or the snapshot's own file-level row).
- * Unchanged since, it is the full diff's alone (CAR-444).
+ * file, a submodule pointer, a rename since): its file-level cluster is
+ * then something to read in the since view, whoever shows it (a piece, or
+ * the snapshot's own file-level row). Unchanged since, it is the full
+ * diff's alone (CAR-444). A rename counts here (withoutRename is only
+ * withFileLevel's, for a piece's label).
  */
 function fileLevelSince(
 	traced: Traced,
@@ -1204,7 +1205,7 @@ function fileLevelSince(
 	if (traced.interdiff.status !== "available") return false;
 	const { file } = interdiffFileAt(traced, answer, index);
 	const level = file?.clusters.find((c) => c.kind === "file");
-	return Boolean(file && level?.label && withoutRename(level.label, file));
+	return Boolean(file && level?.label);
 }
 
 /**

@@ -1013,8 +1013,10 @@ export function FilesPage() {
 			// The since view's files the engine answered: left while a unit
 			// the bar counts is unmarked (countedUnits: with "Ignore
 			// whitespace" on, a file of nothing else is skipped, as the full
-			// diff skips one, CAR-218).
-			sinceAnswer && unitIndexes.has(f.index)
+			// diff skips one, CAR-218). One with no unit has nothing left
+			// here, even with lines left unreviewed at the compared patch
+			// set (the full diff's, CAR-444).
+			sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
 				? sinceCounted.units.some(
 						(u) => u.index === f.index && u.state === "unreviewed",
 					)
