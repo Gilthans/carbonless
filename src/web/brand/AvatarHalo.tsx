@@ -111,7 +111,7 @@ function place(
  * and pointing along `deg` keeps its tip and its round end inside the
  * square's edges.
  */
-function fit(
+function fitScale(
 	root: { x: number; y: number },
 	deg: number,
 	edge: number,
@@ -158,10 +158,10 @@ export function haloShape(
 	const root = { x: inner * Math.SQRT1_2, y: -inner * Math.SQRT1_2 };
 	const rim = r + 0.2;
 	const sideRoot = { x: rim * Math.SQRT1_2, y: -rim * Math.SQRT1_2 };
-	const main = fit(root, -45, edge, 1);
+	const main = fitScale(root, -45, edge, 1);
 	const side = Math.min(
-		fit(sideRoot, -45 - FAN, edge, main * SIDE),
-		fit(sideRoot, -45 + FAN, edge, main * SIDE),
+		fitScale(sideRoot, -45 - FAN, edge, main * SIDE),
+		fitScale(sideRoot, -45 + FAN, edge, main * SIDE),
 	);
 	const drops = CORNERS.flatMap(([sx, sy], i) => {
 		const diag = Math.atan2(sy, sx) * (180 / Math.PI);
