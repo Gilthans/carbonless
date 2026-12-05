@@ -1,19 +1,22 @@
 import { type ReactNode, useId } from "react";
 
 /**
- * Flair (CAR-407): one small petal in each corner of an avatar's square,
- * the logo's own paint drop (`logo.svg`'s splash path, LOGO_DROP). Each
- * points out from the avatar along its corner's diagonal: its round end
- * tucked against the face, its tip out in the corner, in the gap between
- * the round avatar and its square box. Each is in a brand colour, going
- * round the square (magenta, orange, yellow, violet) from a per-person
- * start. The drops are clipped to outside the face, so none ever covers
+ * Flair (CAR-407): a small spray of petals in each corner of an avatar's
+ * square, the logo's own paint drop (`logo.svg`'s splash path, LOGO_DROP):
+ * one along the corner's diagonal and a smaller one either side, fanned
+ * out a little. Each points out from the avatar: its round end tucked
+ * against the face, its tip out in the corner, in the gap between the
+ * round avatar and its square box. A corner's three share a brand colour,
+ * going round the square (magenta, orange, yellow, violet) from a
+ * per-person start. The drops are clipped to outside the face, so none ever covers
  * it, and sized so that none leaves the square: nothing moves, nothing
  * overflows. Decoration only: it never stands for a state and takes no
  * clicks.
  *
  * The owner, 2026-12-04: "Maybe let's add just a small petal like the one
- * that appears on the logo, one in each corner?"
+ * that appears on the logo, one in each corner?"; 2026-12-05: "Can we try
+ * adding two smaller petals on either side of each petal, with the same
+ * color?"
  */
 
 /**
@@ -45,6 +48,8 @@ interface Drop {
 	angle: number;
 	scale: number;
 	paint: Paint;
+	/** One of the two smaller drops either side of the corner's main one. */
+	side: boolean;
 }
 
 interface HaloShape {
@@ -53,9 +58,9 @@ interface HaloShape {
 	face: number;
 	/** The square's half side the drops stay inside. */
 	edge: number;
-	/** Each drop's round end: its centre's distance along the diagonal, its radius. */
+	/** The main drop's round end: its centre's distance along the diagonal, its radius. */
 	belly: { at: number; r: number };
-	/** Each drop's tip: its distance along the diagonal. */
+	/** The main drop's tip: its distance along the diagonal. */
 	tip: number;
 }
 
@@ -79,10 +84,60 @@ const CORNERS: [number, number][] = [
 
 const shapes = new Map<string, HaloShape>();
 
+/** The side drops' size against the main one's, before fitting. */
+const SIDE = 0.65;
+/** How far the side drops fan out from the diagonal, in degrees. */
+const FAN = 28;
+
+/** A drop's tip and round end, rooted at `root` and pointing along `deg`. */
+function place(
+	root: { x: number; y: number },
+	deg: number,
+	scale: number,
+): { tip: { x: number; y: number }; belly: { x: number; y: number } } {
+	const rad = (deg * Math.PI) / 180;
+	const along = (d: number) => ({
+		x: root.x + Math.cos(rad) * d,
+		y: root.y + Math.sin(rad) * d,
+	});
+	return {
+		belly: along(DROP_BELLY.r * scale),
+		tip: along((DROP_BELLY.r + DROP_BELLY.at) * scale),
+	};
+}
+
 /**
- * The drops for an avatar `size` px wide: the round end tucked a little
- * behind the face's rim (that bit hidden by the clip), the tip out along
- * the diagonal, the drop as large as the corner allows.
+ * The largest scale (at most `limit`) at which a drop rooted at `root`
+ * and pointing along `deg` keeps its tip and its round end inside the
+ * square's edges.
+ */
+function fit(
+	root: { x: number; y: number },
+	deg: number,
+	edge: number,
+	limit: number,
+): number {
+	const fits = (s: number) => {
+		const { tip, belly } = place(root, deg, s);
+		const br = DROP_BELLY.r * s;
+		return (
+			Math.abs(tip.x) <= edge &&
+			Math.abs(tip.y) <= edge &&
+			Math.abs(belly.x) + br <= edge &&
+			Math.abs(belly.y) + br <= edge
+		);
+	};
+	let s = limit;
+	while (s > 0.01 && !fits(s)) s *= 0.97;
+	return s;
+}
+
+/**
+ * The drops for an avatar `size` px wide, three to a corner: the main one
+ * along the diagonal and a smaller one either side, fanned out, all in
+ * the corner's colour. Each has its round end tucked a little behind the
+ * face's rim (that bit hidden by the clip) and its tip out in the corner,
+ * as large as the corner allows.
  */
 export function haloShape(
 	size: number,
@@ -96,37 +151,48 @@ export function haloShape(
 	// Inside the square by a hair (antialiasing included).
 	const edge = r - 0.3;
 	// The round end's inner rim, tucked this far behind the face.
-	const tuck = 0.6;
-	// Along the diagonal the drop spans 6.4·s + 11.4·s (round end's radius,
-	// then on to the tip) from its inner rim at r − tuck; the tip may reach
-	// the corner, edge·√2.
-	const span = DROP_BELLY.r + DROP_BELLY.at;
-	let scale = (edge * Math.SQRT2 - (r - tuck)) / span;
-	// And the round end's sides stay inside both edges.
-	while (
-		(r - tuck + DROP_BELLY.r * scale) * Math.SQRT1_2 + DROP_BELLY.r * scale >
-		edge
-	)
-		scale *= 0.97;
-	const belly = r - tuck + DROP_BELLY.r * scale;
-	const tip = belly + DROP_BELLY.at * scale;
-	const drops = CORNERS.map(([sx, sy], i) => {
+	const inner = r - 0.6;
+	// The main drop springs from just behind the face's rim, on the
+	// diagonal; the side ones from the rim itself (smaller, they'd hide
+	// behind the face otherwise), fanned either way.
+	const root = { x: inner * Math.SQRT1_2, y: -inner * Math.SQRT1_2 };
+	const rim = r + 0.2;
+	const sideRoot = { x: rim * Math.SQRT1_2, y: -rim * Math.SQRT1_2 };
+	const main = fit(root, -45, edge, 1);
+	const side = Math.min(
+		fit(sideRoot, -45 - FAN, edge, main * SIDE),
+		fit(sideRoot, -45 + FAN, edge, main * SIDE),
+	);
+	const drops = CORNERS.flatMap(([sx, sy], i) => {
 		const diag = Math.atan2(sy, sx) * (180 / Math.PI);
-		return {
-			x: round(sx * tip * Math.SQRT1_2),
-			y: round(sy * tip * Math.SQRT1_2),
-			// The path's +y (90° in screen terms) turned to face the centre.
-			angle: round(diag + 90),
-			scale: round(scale),
-			paint: RING[(i + seed) % RING.length] as Paint,
+		const paint = RING[(i + seed) % RING.length] as Paint;
+		const mirror = (p: { x: number; y: number }) => ({
+			x: sx * p.x,
+			y: -sy * p.y,
+		});
+		const drop = (turn: number, scale: number): Drop => {
+			const deg = diag + turn;
+			const { tip } = place(mirror(turn ? sideRoot : root), deg, scale);
+			return {
+				x: round(tip.x),
+				y: round(tip.y),
+				// The path's +y (90° in screen terms) turned to face the root.
+				angle: round(deg + 90),
+				scale: round(scale),
+				paint,
+				side: turn !== 0,
+			};
 		};
+		// The side ones first: the main drop overlaps them, on top.
+		return [drop(-FAN, side), drop(FAN, side), drop(0, main)];
 	});
+	const belly = inner + DROP_BELLY.r * main;
 	const shape = {
 		drops,
 		face: round(r + 0.25),
 		edge: round(edge),
-		belly: { at: round(belly), r: round(DROP_BELLY.r * scale) },
-		tip: round(tip),
+		belly: { at: round(belly), r: round(DROP_BELLY.r * main) },
+		tip: round(belly + DROP_BELLY.at * main),
 	};
 	shapes.set(id, shape);
 	return shape;
@@ -175,8 +241,13 @@ export function AvatarHalo(props: {
 						d={LOGO_DROP}
 						transform={`translate(${d.x} ${d.y}) rotate(${d.angle}) scale(${d.scale})`}
 						data-mark="petal"
+						data-side={d.side || undefined}
 						data-paint={d.paint}
-						className={PAINT[d.paint]}
+						// A hairline in the canvas colour parts each drop from the
+						// one it overlaps (the main one, drawn last, over its sides).
+						strokeWidth={0.6}
+						vectorEffect="non-scaling-stroke"
+						className={`${PAINT[d.paint]} stroke-canvas`}
 					/>
 				))}
 			</g>

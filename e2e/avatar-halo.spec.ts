@@ -58,19 +58,19 @@ test("avatars in threads and the timeline wear a halo that moves nothing", async
 				.getByTestId("thread-place")
 				.getByText(`src/cache.ts:${TTL}`, { exact: true }),
 		});
-	// The header's 16px avatar: the logo's drop in each corner.
+	// The header's 16px avatar: three of the logo's drops in each corner.
 	const head = ttl.getByTestId("thread-head");
 	await expect(head.getByTestId("avatar")).toBeVisible();
 	expect(await expectHalos(head)).toBe(1);
 	const mark = head.getByTestId("avatar-halo");
-	await expect(mark.locator("[data-mark=petal]")).toHaveCount(4);
-	// The comments' 20px avatars: the same, a drop a corner.
+	await expect(mark.locator("[data-mark=petal]")).toHaveCount(12);
+	// The comments' 20px avatars: the same, three a corner.
 	await ttl.getByTestId("thread-more").click();
 	await expect(ttl.getByTestId("thread-comment")).toHaveCount(6);
 	const comments = ttl.getByTestId("thread-comment");
 	for (const c of await comments.all()) await expectHalos(c);
 	const full = comments.first().getByTestId("avatar-halo");
-	await expect(full.locator("[data-mark=petal]")).toHaveCount(4);
+	await expect(full.locator("[data-mark=petal]")).toHaveCount(12);
 	// The timeline's actors, in brand colours alone.
 	const timeline = page.getByRole("region", { name: "Timeline" });
 	await timeline.scrollIntoViewIfNeeded();

@@ -15,13 +15,13 @@ describe("AgentFace (CAR-407)", () => {
 		const frame = screen.getByTestId("avatar-halo");
 		expect(frame.getAttribute("aria-hidden")).toBe("true");
 		expect(frame.getAttribute("class")).toContain("pointer-events-none");
-		expect(frame.querySelectorAll("[data-mark=petal]")).toHaveLength(4);
+		expect(frame.querySelectorAll("[data-mark=petal]")).toHaveLength(12);
 	});
 
 	it("the chip's face: a petal in each corner of its 32px square", () => {
 		render(<AgentChipHalo size={32} />);
 		const frame = screen.getByTestId("avatar-halo");
 		expect(frame.getAttribute("width")).toBe("32");
-		expect(frame.querySelectorAll("[data-mark=petal]")).toHaveLength(4);
+		expect(frame.querySelectorAll("[data-mark=petal]")).toHaveLength(12);
 	});
 });
