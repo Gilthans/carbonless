@@ -2410,6 +2410,12 @@ const oldKeyOf = (line?: DiffLine) => line?.oldNo ?? "";
 export function DiffBody(props: {
 	file: FileView;
 	revision: string;
+	/**
+	 * The since view: the file's file-level clusters didn't change since
+	 * the compared patch set, so they have no row here (CAR-444: the full
+	 * diff's alone, even left unreviewed).
+	 */
+	fileLevelHidden?: boolean;
 	/** A cluster's checkbox; in the since view, one piece of it (`piece`, pieces.ts). */
 	onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
@@ -2550,7 +2556,9 @@ export function DiffBody(props: {
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
-	const fileClusters = file.clusters.filter((c) => c.kind === "file");
+	const fileClusters = props.fileLevelHidden
+		? []
+		: file.clusters.filter((c) => c.kind === "file");
 	// The since view's file-level pieces (a mode or binary put back since,
 	// CAR-297): the hunks' own; with the lines hidden in Image view, which
 	// reads no hunks, the answer's (the same pieces, CAR-343).
@@ -3758,7 +3766,11 @@ export function DiffBody(props: {
 					{props.from !== undefined && hunks.data && !props.linesElsewhere && (
 						<SinceNotes
 							from={props.from}
-							clusters={file.clusters}
+							clusters={
+								props.fileLevelHidden
+									? file.clusters.filter((c) => c.kind !== "file")
+									: file.clusters
+							}
 							kinds={props.kinds}
 							hunks={hunks.data}
 							linesHidden={linesHidden}

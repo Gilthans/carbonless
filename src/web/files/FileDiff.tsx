@@ -942,10 +942,20 @@ export function FileDiff(props: {
 	// nothing is line-carried: whole marks, as in the full diff.
 	const wholeMarks =
 		since === undefined || props.sinceInterdiff === "unavailable";
+	// A file-level cluster (no lines) shows as its own row; in the since
+	// view only when its change is new since (CAR-444), and then it is
+	// marked whole with the rest.
+	const levelSince =
+		!wholeMarks && props.sinceInfo?.fileLevelSince === true
+			? unreviewed.filter((c) => c.kind === "file")
+			: [];
 	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => [
 		...(wholeMarks
 			? unreviewed.map((c) => ({ key: c.key, state }))
-			: sinceMarkRest(unreviewed, props.sincePieces ?? [], state)),
+			: [
+					...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
+					...levelSince.map((c) => ({ key: c.key, state })),
+				]),
 		...sinceChange(state),
 	];
 	// The since view's answer on its way: what the header would mark isn't
@@ -1424,6 +1434,11 @@ export function FileDiff(props: {
 			lead={lead}
 			file={file}
 			revision={revision}
+			fileLevelHidden={
+				!wholeMarks &&
+				props.sinceInfo !== undefined &&
+				!props.sinceInfo.fileLevelSince
+			}
 			onToggle={toggle}
 			onCrossOff={crossOff}
 			landing={props.landing}

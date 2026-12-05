@@ -794,9 +794,15 @@ piece, marked as the folded marks say, and a file-level cluster no piece
 owns. The rest of a line cluster no piece owns (lines unchanged since,
 left unreviewed or unticked) is the full diff's to count, never the
 since view's (CAR-444: the since view shows and counts only what changed
-since); the full diff counts every unmarked line (principle 2). Without
-an interdiff the view shows whole clusters, and the rest of each counts
-there as a unit of its own. A since view
+since); the full diff counts every unmarked line (principle 2). A
+file-level cluster is a unit only when the interdiff changes the file at
+file level (the answer's `fileLevelSince`); one left unreviewed and
+untouched since has no row there either. A reworked or new cluster with
+no unit is `unchangedSince` in the answer: the verdict's since line
+leaves it out too (`ENGINE_VERSION` 16). The full diff of a newer head
+keeps its own per-file state (its dots and "needs eyes" count every
+rest). Without an interdiff the view shows whole clusters, and the rest
+of each counts there as a unit of its own. A since view
 with no units says "Nothing to read", and one the engine failed "Not
 counted": never the full diff's numbers. The progress bar
 (units, their shown lines, files with any), "to read", the file header

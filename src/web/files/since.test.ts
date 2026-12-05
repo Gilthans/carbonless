@@ -665,6 +665,40 @@ describe("the connector of the comparison open in the full diff counts as its ba
 });
 
 describe("eyesOf", () => {
+	it("an untouched file left unreviewed at PS1: unchanged since in the since view, never carried; read in the full diff (CAR-444)", () => {
+		const untouched = view([
+			file(0, "core.ts", [cluster("u", "unreviewed", false, 3)]),
+		]);
+		const ans = answer(
+			[
+				{
+					index: 0,
+					path: "core.ts",
+					conflict: false,
+					clusters: [{ key: "u", kind: "new", unchangedSince: true }],
+				},
+			],
+			{ files: 0, clusters: 0 },
+			"available",
+		);
+		const f = untouched.files[0] as FileView;
+		// The since view: nothing of it to read, not done either.
+		const since = sinceByFile(ans, untouched);
+		expect(since.get(0)?.left).toEqual({ units: 0, lines: 0 });
+		expect(eyesOf(f, since.get(0))).toBe("unchanged");
+		// The full diff viewing the same head: its own state, to read.
+		const full = sinceByFile(ans, untouched, false, true);
+		expect(full.get(0)?.left).toEqual({ units: 1, lines: 3 });
+		expect(eyesOf(f, full.get(0))).toBe("read");
+		// Reviewed in the full diff: done, carried (nothing left anywhere).
+		const done = view([
+			file(0, "core.ts", [cluster("u", "reviewed", false, 3)]),
+		]);
+		expect(
+			eyesOf(done.files[0] as FileView, sinceByFile(ans, done).get(0)),
+		).toBe("carried");
+	});
+
 	it("read for anything to look at, carried when every mark carried, null without an answer", () => {
 		const since = sinceByFile(a, v);
 		expect(eyesOf(v.files[0] as FileView, since.get(0))).toBe("read");

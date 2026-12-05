@@ -49,10 +49,11 @@ export function SinceNotes(props: {
 	const toRead =
 		props.linesHidden === true &&
 		clusters.some((c) => {
-			const kind = props.kinds?.get(c.key)?.kind;
+			const entry = props.kinds?.get(c.key);
 			return (
 				c.state === "unreviewed" &&
-				(kind === "reworked" || kind === "new" || !c.carried)
+				(entry?.kind === "reworked" || entry?.kind === "new") &&
+				!entry.unchangedSince
 			);
 		});
 	return bare && !toRead ? (

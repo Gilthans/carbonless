@@ -779,10 +779,11 @@ export function viewOfLines(
 /**
  * One unit of the since view, what its counts count (owner, 2026-11-08:
  * "all the counts should be related to the interdiff, not the base diff"):
- * a piece (its shown lines), or the rest of a reworked or new cluster no
- * piece owns (lines unchanged since a line not reviewed then, or a cluster
- * the interdiff doesn't show at all): that rest is only in the full diff,
- * and stays to read until marked there.
+ * a piece (its shown lines), or a file-level cluster whose change is new
+ * since the compared patch set. With every rest counted (`rests: "all"`:
+ * no interdiff, or the full diff's per-file state), also the rest of a
+ * cluster no piece owns. A rest unchanged since is never the since view's
+ * (CAR-444): only the full diff shows and counts it.
  */
 export interface SinceUnit {
 	/** The file's index in the answer. */
@@ -795,8 +796,8 @@ export interface SinceUnit {
 	/** Its lines not marked yet (all of an unmarked piece's). */
 	open: number;
 	/**
-	 * The rest of a cluster no piece owns: without an interdiff (the view
-	 * shows whole clusters), or a file-level cluster's (no lines).
+	 * The rest of a cluster no piece owns: with every rest counted, or a
+	 * file-level cluster's whose change is new since (no lines).
 	 */
 	rest?: true;
 	/**
@@ -822,6 +823,8 @@ export interface UnitFile {
 		lines?: { reviewed?: LineRanges; crossed?: LineRanges };
 	}[];
 	pieces?: SincePiece[];
+	/** The interdiff changes the file at file level (RereviewAnswer's). */
+	fileLevelSince?: true;
 }
 
 /**
@@ -830,20 +833,21 @@ export interface UnitFile {
  * states (none for a file only the interdiff has); `marks` the patch set's
  * marks on pieces that own no line of it.
  *
- * With an interdiff (`interdiff`, the answer's), the since view shows only
- * what changed between the two patch sets (CAR-444), and counts only that:
- * its pieces, and a file-level cluster (no lines, shown as the file's
- * change). A line cluster's lines no piece shows (unchanged since, left
- * unreviewed or unticked) are the full diff's to count, never this
- * view's. Without one the view shows whole clusters: what no piece owns
- * is a unit too.
+ * `rests: "shown"` (the since view with an interdiff): it shows only what
+ * changed between the two patch sets (CAR-444), and counts only that: its
+ * pieces, and a file-level cluster whose file the interdiff changes at
+ * file level (`fileLevelSince`). A rest unchanged since (left unreviewed
+ * or unticked, lines or file level) is the full diff's to count, never
+ * this view's. `rests: "all"` (no interdiff: the view shows whole
+ * clusters; or the full diff's per-file state): what no piece owns is a
+ * unit too.
  */
 export function sinceUnits(
 	files: readonly UnitFile[],
 	since: number,
 	clustersOf: (index: number) => readonly ClusterView[],
 	marks: readonly SinceMark[] | undefined,
-	interdiff: "available" | "unavailable" = "available",
+	rests: "shown" | "all" = "shown",
 ): SinceUnit[] {
 	const out: SinceUnit[] = [];
 	for (const file of files) {
@@ -893,11 +897,13 @@ export function sinceUnits(
 		}
 		// What no piece owns of a cluster: one unit, for a reworked or new
 		// one, and for any other whose mark is not the engine's carry (the
-		// reviewer unticked or re-marked it). With an interdiff, only a
-		// file-level one: the rest of a line cluster is unchanged since, the
+		// reviewer unticked or re-marked it). Shown rests only: a file-level
+		// one whose change is new since; the rest is unchanged since, the
 		// full diff's to count (CAR-444).
 		for (const c of clusters.values()) {
-			if (interdiff === "available" && c.lines > 0) continue;
+			if (rests === "shown" && (c.lines > 0 || !file.fileLevelSince)) {
+				continue;
+			}
 			const engine = kinds.get(c.key);
 			const kind =
 				engine === "reworked" || engine === "new"

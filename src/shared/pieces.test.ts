@@ -1113,7 +1113,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 		}
 	});
 
-	it("a file-level cluster no piece owns is one unit, unreviewed until marked (principle 2)", () => {
+	it("a file-level cluster whose change is new since is one unit, unreviewed until marked; one unchanged since is none (CAR-444)", () => {
 		// A binary or mode change: no lines, so nothing of it is ever "rest".
 		const fileLevel: Cluster = {
 			key: "f".repeat(64),
@@ -1127,25 +1127,38 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			added: [],
 			lines: 0,
 		};
-		const units = (kind: string, state: ClusterView["state"]) =>
+		const units = (
+			kind: string,
+			state: ClusterView["state"],
+			since: boolean,
+			rests: "shown" | "all" = "shown",
+		) =>
 			sinceUnits(
 				[
 					{
 						index: 0,
 						path: "a.bin",
 						clusters: [{ key: fileLevel.key, kind }],
+						...(since ? { fileLevelSince: true as const } : {}),
 					},
 				],
 				1,
 				() => [{ ...fileLevel, state }],
 				undefined,
+				rests,
 			).map(({ kind, state, lines, open }) => ({ kind, state, lines, open }));
 		for (const kind of ["new", "reworked"]) {
-			expect(units(kind, "unreviewed")).toEqual([
+			expect(units(kind, "unreviewed", true)).toEqual([
 				{ kind, state: "unreviewed", lines: 0, open: 0 },
 			]);
-			expect(units(kind, "reviewed")).toEqual([
+			expect(units(kind, "reviewed", true)).toEqual([
 				{ kind, state: "reviewed", lines: 0, open: 0 },
+			]);
+			// Left unreviewed at PS1, untouched since: nothing of the since view's.
+			expect(units(kind, "unreviewed", false)).toEqual([]);
+			// The full diff's per-file state counts it (principle 2).
+			expect(units(kind, "unreviewed", false, "all")).toEqual([
+				{ kind, state: "unreviewed", lines: 0, open: 0 },
 			]);
 		}
 	});
@@ -1185,13 +1198,9 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 		).toEqual([]);
 		// Without an interdiff the view shows whole clusters: the rest counts.
 		expect(
-			sinceUnits(
-				files([piece]),
-				1,
-				() => [view({})],
-				undefined,
-				"unavailable",
-			).map(({ rest, lines }) => ({ rest, lines })),
+			sinceUnits(files([piece]), 1, () => [view({})], undefined, "all").map(
+				({ rest, lines }) => ({ rest, lines }),
+			),
 		).toEqual([
 			{ rest: undefined, lines: 2 },
 			{ rest: true, lines: 10 },
@@ -1220,7 +1229,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			1,
 			() => [view({ reviewedLines: [[2, 12]] })],
 			undefined,
-			"unavailable",
+			"all",
 		);
 		expect(units.map(({ rest, state }) => [rest === true, state])).toEqual([
 			[false, "unreviewed"],
@@ -1241,7 +1250,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			1,
 			() => [view({ reviewedLines: [[0, 5]], crossedLines: [[5, 6]] })],
 			undefined,
-			"unavailable",
+			"all",
 		);
 		expect(
 			units.map(({ state, lines, open }) => ({ state, lines, open })),
@@ -1258,7 +1267,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			1,
 			() => [view({ state: "reviewed" })],
 			undefined,
-			"unavailable",
+			"all",
 		);
 		expect(done.map(({ state, open }) => ({ state, open }))).toEqual([
 			{ state: "reviewed", open: 0 },
@@ -1296,7 +1305,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 				1,
 				() => [{ ...ws, state: "unreviewed" }],
 				undefined,
-				"unavailable",
+				"all",
 			).map((u) => [u.rest === true, u.whitespaceOnly === true]);
 		// A real change since, in a cluster whitespace-only against the base: counts.
 		expect(units([piece, free])).toEqual([

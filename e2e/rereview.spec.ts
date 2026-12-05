@@ -484,6 +484,113 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	expect(reviewRefs(s, p)).toBe(refs);
 });
 
+test("a file left unreviewed at PS1 and untouched since: a muted dot in the since view, hidden by needs eyes; in the full diff of the same head it needs eyes (CAR-444)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: core.ts reviewed whole; util.ts left unread.
+	const first = await expand(page, "src/core.ts");
+	const ps1 = boxes(first);
+	const n = await ps1.count();
+	for (let i = 0; i < n; i++) await ps1.nth(i).click();
+	await expect(
+		first.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead(reworkCore);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	const utilS = fileSection(page, "src/util.ts");
+	const coreS = fileSection(page, "src/core.ts");
+	const utilRow = (tree: Locator) =>
+		tree.getByRole("button", { name: /util\.ts/ });
+	// The since view: nothing of util.ts to read here, but never "carried".
+	await withTree(page, async (tree) => {
+		await expect(utilRow(tree).getByTestId("tree-eyes")).toHaveAttribute(
+			"data-eyes",
+			"unchanged",
+		);
+		await expect(utilRow(tree)).toHaveAccessibleName(/unchanged since PS1/);
+		await expect(utilRow(tree)).not.toHaveAccessibleName(/carried/);
+		await page.getByTestId("needs-eyes").click();
+		await expect(utilRow(tree)).toHaveCount(0);
+	});
+	await expect(utilS).toHaveCount(0);
+	// The full diff of the same head: util.ts is to read, needs eyes keeps it.
+	await page.keyboard.press("Control+Shift+[");
+	await expect(
+		node(page, "branch").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(utilS).toBeVisible(GIT_WAIT);
+	await withTree(page, async (tree) => {
+		await expect(page.getByTestId("needs-eyes")).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		await expect(utilRow(tree).getByTestId("tree-eyes")).toHaveAttribute(
+			"data-eyes",
+			"read",
+		);
+	});
+	await expectNoPageOverflow(page);
+});
+
+test("nothing changed since PS1 but a file left unreviewed there: Nothing to read since PS1 is muted, never a done; green once the full diff has nothing left (CAR-444)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: core.ts reviewed whole; util.ts left unread.
+	const first = await expand(page, "src/core.ts");
+	const ps1 = boxes(first);
+	const n = await ps1.count();
+	for (let i = 0; i < n; i++) await ps1.nth(i).click();
+	await expect(
+		first.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// A push that changes nothing (a new commit, the same tree).
+	p.moveHead({ message: "nothing", files: {} });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const empty = page.getByTestId("since-empty-all");
+	await expect(empty).toBeVisible(GIT_WAIT);
+	await expect(empty).toHaveAttribute("data-tone", "muted");
+	await withTree(page, async (tree) => {
+		await expect(
+			tree.getByRole("button", { name: /util\.ts/ }).getByTestId("tree-eyes"),
+		).toHaveAttribute("data-eyes", "unchanged");
+	});
+	await expectNoPageOverflow(page);
+	// util.ts reviewed in the full diff: back in the since view it is a done.
+	await page.keyboard.press("Control+Shift+[");
+	const utilS = fileSection(page, "src/util.ts");
+	await utilS.getByRole("button", { name: "Expand file" }).click();
+	await boxes(utilS).first().click();
+	await expect(
+		utilS.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await page.keyboard.press("Control+Shift+]");
+	await expect(empty).toHaveAttribute("data-tone", "ok", GIT_WAIT);
+});
+
 test("the tree's dots say which files need eyes; the needs-eyes filter hides fully carried files, never a cluster; an untick in the full diff stays the full diff's (CAR-444)", async ({
 	page,
 	pr,

@@ -299,9 +299,15 @@ submodule pointer or a rename reverted since) too, with its label and a box of i
 own (CAR-297); a thread that can't be placed is listed under its
 file or under "Not in this comparison" until it is resolved; a failure
 says so where the answer would be. "Nothing to read" and "nothing to
-re-read" show only when the engine's answer says so: an identical diff
-with no reworked, new or gone cluster. Approving again on an identical
-diff posts a review only on the reviewer's press.
+re-read" show only when the engine's answer says so: the since view's
+"Nothing to read since PS*n*" when nothing changed since PS*n* (no since
+unit left: no reworked, new or gone change between the two); it is
+green only when the full diff has nothing unreviewed either, else muted,
+never a "done", and a file untouched since but left unreviewed gets a
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+full diff's "nothing to read" is an identical diff with no reworked, new
+or gone cluster. Approving again on an identical diff posts a review only
+on the reviewer's press.
 
 A carried thread sits where it is placed now, but shows the code it was
 written on (owner, 2026-11-14): a rewritten line's card has its own

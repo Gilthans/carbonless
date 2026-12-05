@@ -59,7 +59,7 @@ import {
 import { detectShape, type Shape } from "./shape.js";
 
 /** Bumped when the engine's cached, state-free result could change for the same inputs. */
-const ENGINE_VERSION = 15;
+const ENGINE_VERSION = 16;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -791,6 +791,7 @@ export function answerRereview(
 				markdownSkipped: skipped,
 			} = interdiffFileHunks(traced, target, answer, f.index, sources);
 			if (pieces.length > 0) f.pieces = pieces;
+			if (fileLevelSince(traced, answer, f.index)) f.fileLevelSince = true;
 			if (cut) f.markdownBlocks = true;
 			if (skipped) f.markdownSkipped = skipped;
 			const carries = sinceLineCarries(
@@ -869,7 +870,11 @@ export function answerRereview(
 		for (const f of files) {
 			for (const c of f.clusters) {
 				if (c.kind !== "reworked" && c.kind !== "new") continue;
-				if (unitsOfCluster.get(`${f.index}:${c.key}`)) c.whitespaceOnly = true;
+				const id = `${f.index}:${c.key}`;
+				// No unit: nothing of it changed since (left unreviewed at the
+				// compared patch set): the full diff's alone (CAR-444).
+				if (!unitsOfCluster.has(id)) c.unchangedSince = true;
+				else if (unitsOfCluster.get(id)) c.whitespaceOnly = true;
 			}
 		}
 	} else {
@@ -1182,6 +1187,24 @@ function withFileLevel(
 		file: label,
 	};
 	return { ...hunks, pieces: [piece, ...(hunks.pieces ?? [])] };
+}
+
+/**
+ * Whether the interdiff changes the file at file level (a mode, a binary
+ * file, a submodule pointer; a rename since is the rename carry's, not
+ * this): its file-level cluster is then something to read in the since
+ * view, whoever shows it (a piece, or the snapshot's own file-level row).
+ * Unchanged since, it is the full diff's alone (CAR-444).
+ */
+function fileLevelSince(
+	traced: Traced,
+	answer: RereviewAnswer,
+	index: number,
+): boolean {
+	if (traced.interdiff.status !== "available") return false;
+	const { file } = interdiffFileAt(traced, answer, index);
+	const level = file?.clusters.find((c) => c.kind === "file");
+	return Boolean(file && level?.label && withoutRename(level.label, file));
 }
 
 /**

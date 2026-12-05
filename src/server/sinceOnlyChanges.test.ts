@@ -302,6 +302,8 @@ describe("lines unchanged since PS1 but unreviewed there show only in the full d
 		expect(since.pieces ?? []).toEqual([]);
 		const entry = answer.files.find((f) => f.path === DOC);
 		expect(entry?.pieces ?? []).toEqual([]);
+		// Its clusters are none of the since view's, nor its verdict line's.
+		expect(entry?.clusters.every((c) => c.unchangedSince)).toBe(true);
 		expect(
 			sinceUnits(
 				answer.files,

@@ -60,7 +60,10 @@ const ps1All: FixtureCommit = {
  * reads it: the engine's answer, its units under `marks` with the target's
  * clusters unmarked (but what the engine carried), and each file's hunks.
  */
-async function sinceView(commits: FixtureCommit[]) {
+async function sinceView(
+	commits: FixtureCommit[],
+	reviewed: (path: string) => boolean = () => true,
+) {
 	const fx = createGitFixture(commits);
 	try {
 		const [b0, p1, p2] = fx.shas as [string, string, string];
@@ -77,7 +80,7 @@ async function sinceView(commits: FixtureCommit[]) {
 			baseBranch: "main",
 			interdiff: null,
 			snapshot: ps1,
-			states: reviewedAll(ps1),
+			states: reviewedAll(ps1, reviewed),
 		};
 		const t = { ...target, baseBranch: "main" };
 		const traced = await traceRereview(fx.path, ps, [], t);
@@ -99,11 +102,16 @@ async function sinceView(commits: FixtureCommit[]) {
 	}
 }
 
-const reviewedAll = (s: Snapshot) =>
+const reviewedAll = (
+	s: Snapshot,
+	reviewed: (path: string) => boolean = () => true,
+) =>
 	new Map<string, StateEntry>(
-		s.files.flatMap((f) =>
-			f.clusters.map((c) => [c.key, { state: "reviewed" as const }]),
-		),
+		s.files
+			.filter((f) => reviewed(f.path))
+			.flatMap((f) =>
+				f.clusters.map((c) => [c.key, { state: "reviewed" as const }]),
+			),
 	);
 
 /** The target's clusters, carried ones with the engine's mark, the rest unreviewed. */
@@ -295,6 +303,39 @@ describe("file-level changes between patch sets (CAR-297)", () => {
 		for (const path of ["bin.dat", "lib"]) {
 			expect(v.hunks(path).pieces ?? []).toEqual([]);
 		}
+	});
+
+	it("a binary and a submodule PS1 changed, left unreviewed, untouched since: nothing of the since view's, the full diff's alone (CAR-444)", async () => {
+		const v = await sinceView(
+			[
+				base,
+				{
+					message: "ps1",
+					files: { "a.txt": "a\nb\n" },
+					binary: { "bin.dat": bytes(2) },
+					submodule: { lib: SUB_B },
+				},
+				// The fixture's `git add --all` drops a gitlink not named again.
+				{
+					message: "ps2",
+					files: { "a.txt": "a\nc\n" },
+					submodule: { lib: SUB_B },
+				},
+			],
+			(path) => path === "a.txt",
+		);
+		for (const path of ["bin.dat", "lib"]) {
+			const f = v.answer.files.find((x) => x.path === path);
+			expect(f?.fileLevelSince, path).toBeUndefined();
+			expect(
+				f?.clusters.every((c) => c.unchangedSince),
+				path,
+			).toBe(true);
+			expect(v.hunks(path).pieces ?? [], path).toEqual([]);
+		}
+		expect(brief(v.units()).filter((u) => !u.startsWith("a.txt"))).toEqual([]);
+		// Only a.txt's edit is to read here.
+		expect(v.answer.toRead.files).toBe(1);
 	});
 
 	it("a binary file PS1 added and PS2 drops is gone and to read", async () => {

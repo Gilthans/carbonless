@@ -1253,6 +1253,13 @@ export interface RereviewAnswer {
 			 * line counts by it (src/server/verdict.ts sinceOf).
 			 */
 			whitespaceOnly?: true;
+			/**
+			 * reworked and new: nothing of it changed since `from` (no since
+			 * unit: left unreviewed there, or unticked); the since view
+			 * neither shows nor counts it, nor does the verdict's since line,
+			 * only the full diff (CAR-444).
+			 */
+			unchangedSince?: true;
 		}[];
 		/**
 		 * The file's since-view pieces (pieces.ts SincePiece), what the since
@@ -1268,6 +1275,13 @@ export interface RereviewAnswer {
 		markdownBlocks?: true;
 		/** Over the size cap in the since view (FileSummary.markdownSkipped). */
 		markdownSkipped?: MarkdownSkipped;
+		/**
+		 * The interdiff changes the file at file level (a mode, a binary
+		 * file, a submodule pointer): its file-level cluster is the since
+		 * view's to read (sinceUnits); without, one left unreviewed at the
+		 * compared patch set is the full diff's alone (CAR-444).
+		 */
+		fileLevelSince?: true;
 	}[];
 	/** Files with a reworked or new cluster (or a conflict), and those clusters. */
 	toRead: {
