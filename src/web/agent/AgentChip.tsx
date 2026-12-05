@@ -11,6 +11,7 @@ import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { AgentChipHalo } from "./AgentFace";
 import { agentStatusQuery, agentThreadsQuery, useAgentOn } from "./api";
 import {
 	closeReviewDrawer,
@@ -244,6 +245,8 @@ const CHIP_FACE_PRESSED = CHIP_FACE.replace(
 	"border-agent-edge bg-agent",
 );
 const CHIP_ICON = 18;
+/** CHIP_FACE's side (h-8). */
+const CHIP_FACE_PX = 32;
 
 /**
  * Whether the header keeps a place for the chip: from the first paint
@@ -396,6 +399,8 @@ export function AgentChip({
 								<SparkleFillIcon size={CHIP_ICON} aria-hidden />
 							</span>
 						)}
+						{/* Decoration on the top-right; the badges below paint over it. */}
+						<AgentChipHalo size={CHIP_FACE_PX} />
 						{count > 0 ? (
 							<span
 								aria-hidden

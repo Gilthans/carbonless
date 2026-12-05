@@ -10,6 +10,7 @@ import {
 	SparkleFillIcon,
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef } from "react";
+import { AgentFace } from "../agent/AgentFace";
 import { RelativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip, TooltipPath } from "../Tooltip";
@@ -35,12 +36,7 @@ function Speaker({ last }: { last: LastSpeaker }) {
 		return <Avatar login={last.login} url={last.avatarUrl} size={16} />;
 	}
 	return last.by === "ai" ? (
-		<SparkleFillIcon
-			size={16}
-			aria-hidden
-			data-speaker="ai"
-			className="shrink-0 text-agent-ink"
-		/>
+		<AgentFace size={16} speaker className="text-agent-ink" />
 	) : (
 		<PersonIcon
 			size={16}

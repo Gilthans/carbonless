@@ -11,6 +11,25 @@ afterEach(() => {
 });
 
 describe("HolderAvatars", () => {
+	it("halos (CAR-407): petals on the others, nothing on the viewer (their accent ring)", () => {
+		render(
+			<HolderAvatars
+				holders={[holder("noa"), holder("Dan"), holder("eve")]}
+				people={{}}
+				viewer="dan"
+			/>,
+		);
+		const box = screen.getByTestId("holders");
+		const haloOf = (login: string) =>
+			within(box)
+				.getByTestId(`avatar-${login}`)
+				.closest("[data-testid=haloed]")
+				?.querySelector("[data-testid=avatar-halo]");
+		expect(haloOf("Dan")).toBeUndefined();
+		expect(haloOf("noa")).toBeTruthy();
+		expect(haloOf("eve")).toBeTruthy();
+	});
+
 	it("viewer first and ringed, +N past three, tooltip with reason and time", async () => {
 		render(
 			<HolderAvatars
