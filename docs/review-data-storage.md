@@ -540,8 +540,15 @@ after checking every carried run against the target snapshot's text at
 its lines (`verifiedMarks`): lines that read otherwise, or that are no
 changed lines, count as unmarked, so a translation bug can never mark
 lines of other content (principle 2). The fold itself stays diff-free. The fold sets a target line only when its source line
-holds, at that moment, the reviewer's **own** mark in that state (never a
-carried one: principle 2, one carry never feeds another); a `lines` entry
+holds, at that moment, a mark in that state, the reviewer's own or one
+carried into it (CAR-443: marks carry hop by hop, through any number of
+patch sets; before, one carry never fed another, and a line carried into
+PS2 was lost at PS3). Principle 2 still holds hop by hop: the engine
+names only lines its content-checked states hold (`statesOf`,
+`verifiedMarks`: a carry whose lines read otherwise never seeds another),
+an earlier patch set is read-only once a later one starts, each hop has
+its own content check, and an untick at a patch set carries nothing (no
+older mark comes back); a `lines` entry
 only from the patch set the target follows. A cluster whose every line was
 carried from one patch set by one cluster rule reads as a whole carry
 ("carried" chip, and it carries on whole); otherwise its carried lines
@@ -679,14 +686,16 @@ crossed off, with no tick: as a carried cluster does, line by line
 - **One to one.** Each earlier line stands for at most one line of the file
   (itself or one twin, whichever is asked first).
 
-The earlier marks are read through the coverage join, by hand only
-(`humanMarksOf`: a mark still the engine's, a cluster's or lines', carries
-no further, as with `carried`). A hand mark of part of the cluster (a
+The earlier marks are read through the coverage join as the full view
+shows them (`effectiveMarksOf`): the reviewer's own and those carried into
+that patch set, a cluster's or lines', so a mark carries on hop by hop
+through any number of patch sets (CAR-443; before, a carried mark carried
+no further and lines carried into PS2 read unreviewed at PS3). A hand mark of part of the cluster (a
 since piece's tick) writes the cluster's whole set of marks, carried lines
 included, but **doesn't adopt** them (CAR-333): the fold keeps a carried
 line carried while the new marks hold it the way it was carried (see
 `lines-state` below), so ticking other lines leaves the "N carried" chip
-and the carry stops at this patch set. Only a line the reviewer changes
+(the carried lines carry on to the next push all the same). Only a line the reviewer changes
 (unticks, crosses off, or ticks again after unticking) becomes their own
 mark. A bulk mark marks only what the view shows (the owner,
 2026-11-29: "Never mark something that wasn't visible to the
@@ -695,9 +704,8 @@ cluster's box and the file's "Mark remaining" write a whole
 `cluster-state` and confirm them as the reviewer's; in the since view,
 which hides them, "Mark remaining" marks only its pieces' lines
 (`sinceMarkRest`), so the carried lines stay carried. Their own lines beside the carried
-ones carry on to a later patch set like any hand mark (`humanMarksOf`
-and the fold's guard read a mixed cluster line by line, `marks −
-linesCarried`). A line with no counterpart, or one whose
+ones carry on to a later patch set with them (`effectiveMarksOf` and the
+fold's guard read a mixed cluster line by line). A line with no counterpart, or one whose
 counterpart wasn't marked, gets nothing (principle 2): an **orphan**
 (CAR-216, `orphanLines`). The since view shows it at its place as the
 change it is (an added line at its new number, a removed base line with

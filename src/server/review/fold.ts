@@ -588,9 +588,11 @@ function legacyTarget(
  *    closed).
  * 2. Then, in (ts, id) order: a human `line-marks` sets its lines; a
  *    `marks-carried` sets each target line only when its source line
- *    holds, at that moment, the reviewer's own mark in that state (never
- *    a carried one: principle 2), a line carry (`lines`) only from the
- *    patch set P follows; an old `cluster-state` or `lines-state` on P
+ *    holds, at that moment, a mark in that state (the reviewer's own or
+ *    one carried into it: CAR-443, carries go on hop by hop; the engine
+ *    names only lines whose carry passed its content check, and each hop
+ *    has its own), a line carry (`lines`) only from the patch set P
+ *    follows; an old `cluster-state` or `lines-state` on P
  *    after its cut (an older crb writing after the upgrade, or the reset
  *    in front of a write, reviews.ts) sets the lines of its cluster
  *    (by key, or the hunk its pieces were cut from); old carries after
@@ -777,10 +779,10 @@ export function foldProgress(
 							(side === "old" ? entry.fromOld : entry.fromNew) ?? lines;
 						for (const { at, from: start, length } of align(lines, fromLines)) {
 							for (const seg of sf[side].within([[start, start + length]])) {
-								// Only the reviewer's own mark, as it is, carries.
-								if (seg.mark.carried || seg.mark.state !== entry.state) {
-									continue;
-								}
+								// The source line's mark as it stands, own or carried
+								// into it (CAR-443: a mark carries hop by hop), only in
+								// the entry's state: an untick there carries nothing.
+								if (seg.mark.state !== entry.state) continue;
 								tf[side].assign(
 									[[at + seg.start - start, at + seg.end - start]],
 									{

@@ -246,7 +246,7 @@ describe("marks-carried", () => {
 		});
 	});
 
-	it("never carries a carried line further, nor a line carry from a patch set the target doesn't follow", () => {
+	it("carries a carried line further, hop by hop (CAR-443)", () => {
 		const ps3 = snap("3".repeat(64), ps2.files);
 		const lookup = new Map([...both, [ps3.revision, ps3]]);
 		const same = {
@@ -265,6 +265,61 @@ describe("marks-carried", () => {
 			carry([exact]),
 			started(3, ps3.revision),
 			carry([same], 2, 3),
+		];
+		expect(states(events, ps3, lookup).get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 2, rule: "exact" },
+		});
+	});
+
+	it("never carries a line unticked at the patch set carried from, though carried into it", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			// The reviewer unticks one carried line at PS2.
+			lineMarks(REV2, [{ state: "unreviewed", new: [[15, 16]] }]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		expect(states(events, ps3, lookup).get(key(1))).toEqual({
+			state: "unreviewed",
+			lines: [
+				[0, 2],
+				[3, 5],
+			],
+			linesCarried: {
+				from: 2,
+				lines: [
+					[0, 2],
+					[3, 5],
+				],
+			},
+		});
+	});
+
+	it("never takes a line carry from a patch set the target doesn't follow", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			started(3, ps3.revision),
 			carry([{ ...exact, rule: "lines" }], 1, 3),
 		];
 		expect(states(events, ps3, lookup).has(key(1))).toBe(false);

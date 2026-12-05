@@ -5,7 +5,7 @@ import type {
 	FileSummary,
 	Snapshot,
 } from "../../shared/types.js";
-import { humanMarksOf, buildReviewView as realBuild } from "./coverage.js";
+import { effectiveMarksOf, buildReviewView as realBuild } from "./coverage.js";
 import {
 	marksFromStates,
 	type PatchsetRecord,
@@ -483,12 +483,17 @@ describe("buildReviewView", () => {
 	});
 });
 
-describe("humanMarksOf (CAR-195)", () => {
-	it("reads a hand mark's lines, never a carried mark's", () => {
+describe("effectiveMarksOf (CAR-195, CAR-443)", () => {
+	it("reads a hand mark's lines and a carried mark's alike: carries go on hop by hop", () => {
 		const snap = snapshot([
-			file(0, "a.ts", [cluster("k1", 3), cluster("k2", 3), cluster("k3", 3)]),
+			file(0, "a.ts", [
+				cluster("k1", 3),
+				cluster("k2", 3),
+				cluster("k3", 3),
+				cluster("k4", 3),
+			]),
 		]);
-		const marks = humanMarksOf(
+		const marks = effectiveMarksOf(
 			snap,
 			new Map<string, StateEntry>([
 				["k1", { state: "unreviewed", lines: [[0, 1]], crossed: [[2, 3]] }],
@@ -501,19 +506,28 @@ describe("humanMarksOf (CAR-195)", () => {
 					},
 				],
 				["k3", { state: "reviewed", carried: { from: 1, rule: "exact" } }],
+				[
+					"k4",
+					{
+						state: "crossed-off",
+						reason: "x",
+						carried: { from: 1, rule: "exact" },
+					},
+				],
 			]),
 		);
 		expect(marks.get("k1")).toMatchObject({
 			reviewed: [[0, 1]],
 			crossed: [[2, 3]],
 		});
-		expect(marks.get("k2")).toMatchObject({ reviewed: [], crossed: [] });
-		expect(marks.get("k3")).toMatchObject({ reviewed: [], crossed: [] });
+		expect(marks.get("k2")).toMatchObject({ reviewed: [[0, 1]], crossed: [] });
+		expect(marks.get("k3")).toMatchObject({ reviewed: [[0, 3]], crossed: [] });
+		expect(marks.get("k4")).toMatchObject({ reviewed: [], crossed: [[0, 3]] });
 	});
 
-	it("beside a line carry, the reviewer's own lines are theirs (CAR-333)", () => {
-		const snap = snapshot([file(0, "a.ts", [cluster("k1", 5)])]);
-		const marks = humanMarksOf(
+	it("beside a line carry, own and carried lines both count; an unmarked line none (CAR-333)", () => {
+		const snap = snapshot([file(0, "a.ts", [cluster("k1", 6)])]);
+		const marks = effectiveMarksOf(
 			snap,
 			new Map<string, StateEntry>([
 				[
@@ -528,9 +542,24 @@ describe("humanMarksOf (CAR-195)", () => {
 			]),
 		);
 		expect(marks.get("k1")).toMatchObject({
-			reviewed: [[2, 4]],
+			reviewed: [[0, 4]],
 			crossed: [[4, 5]],
 		});
+	});
+
+	it("an unreviewed state, carried or not, gives nothing", () => {
+		const snap = snapshot([
+			file(0, "a.ts", [cluster("k1", 3), cluster("k2", 3)]),
+		]);
+		const marks = effectiveMarksOf(
+			snap,
+			new Map<string, StateEntry>([
+				["k1", { state: "unreviewed" }],
+				["k2", { state: "unreviewed", carried: { from: 1, rule: "exact" } }],
+			]),
+		);
+		expect(marks.get("k1")).toMatchObject({ reviewed: [], crossed: [] });
+		expect(marks.get("k2")).toMatchObject({ reviewed: [], crossed: [] });
 	});
 
 	it("a cluster marked by lines with carried ones shows reviewed, its carry kept (CAR-333)", () => {
@@ -558,7 +587,7 @@ describe("humanMarksOf (CAR-195)", () => {
 			file(0, "a.ts", [cluster("dup", 2), cluster("k1", 2)]),
 			file(1, "b.ts", [cluster("dup", 2)]),
 		]);
-		const marks = humanMarksOf(
+		const marks = effectiveMarksOf(
 			snap,
 			new Map<string, StateEntry>([
 				["dup", { state: "reviewed" }],
