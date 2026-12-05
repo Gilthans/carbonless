@@ -313,6 +313,88 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		expect(openUnits(answer, after)).toEqual([]);
 	});
 
+	it("rebased onto a moved base, an unchanged file and a changed one, both unreviewed at PS2: each left side is PS2's file, line for line (CAR-374)", async () => {
+		const TAX = "src/shop/tax.py";
+		const TAX2 = file(
+			"RATE = 0.17",
+			"",
+			"def tax(amount: float) -> float:",
+			"    return amount * RATE",
+			"",
+			"def gross(amount: float) -> float:",
+			"    return amount + tax(amount)",
+		);
+		const TAX3 = file(
+			"RATE = 0.18",
+			"",
+			"def tax(amount: float) -> float:",
+			"    return amount * RATE",
+			"",
+			"def gross(amount: float) -> float:",
+			"    return amount + tax(amount)",
+		);
+		pr.moveHead({ [PATH]: PS2, [TAX]: TAX2 });
+		const s = await Session.open(pr.arg, process.cwd());
+		await review(s, await s.review(), "a.txt");
+		const ps2 = pr.moveHead({ "new.txt": "new.txt changed at PS2\n" });
+		await s.checkHead();
+		await review(s, await s.viewHead(ps2), "new.txt");
+		const moved = commitOn(pr.mergeBase, {
+			"docs/notes.txt": "main moved on\n",
+		});
+		pr.moveMain(moved);
+		const prFiles = repoGit("diff", "--name-only", pr.mergeBase, ps2)
+			.split("\n")
+			.filter(Boolean);
+		const ps3 = commitOn(moved, {
+			...Object.fromEntries(
+				prFiles.map((f) => [f, `${repoGit("show", `${ps2}:${f}`)}\n`]),
+			),
+			[TAX]: TAX3,
+		});
+		repoGit("update-ref", "refs/pull/12/head", ps3);
+		pr.scenario({
+			prs: { 12: { view: prView({ headRefOid: ps3, baseRefName: "main" }) } },
+		});
+		await s.checkHead();
+		const answer = await settled(s, 2, ps3);
+		expect(answer.interdiff).toBe("available");
+		const view = await s.viewHead(ps3);
+		for (const [path, ps2Text] of [
+			[PATH, PS2],
+			[TAX, TAX2],
+		] as const) {
+			const ps2Lines = ps2Text.split("\n").slice(0, -1);
+			const since = await s.interdiffHunks(
+				2,
+				view.revision,
+				fileOf(view, path).index,
+			);
+			// Every left row, across the file's hunks: PS2's line at its number.
+			const left = since.hunks
+				.flatMap((h) => h.lines)
+				.filter(
+					(l): l is DiffLine & { oldNo: number } => l.oldNo !== undefined,
+				);
+			for (const l of left) expect(l.text).toBe(ps2Lines[l.oldNo - 1]);
+			for (const hunk of since.hunks) {
+				const own = hunk.lines.filter((l) => l.oldNo !== undefined);
+				expect(own.map((l) => l.oldNo)).toEqual(
+					Array.from({ length: hunk.oldCount }, (_, i) => hunk.oldStart + i),
+				);
+				// No line of PS2's file is drawn as a one-sided addition.
+				expect(
+					hunk.lines.filter(
+						(l) =>
+							l.kind === "add" &&
+							l.oldNo === undefined &&
+							ps2Lines[(l.newNo as number) - 1] === l.text,
+					),
+				).toEqual([]);
+			}
+		}
+	});
+
 	it("counts stay whole: ticking every box finishes the file", async () => {
 		const { s, view, since, answer } = await since2();
 		// The rows not reviewed in PS2 are still pieces of their own.
