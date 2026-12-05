@@ -364,8 +364,9 @@ test("View lands on the since view: the reworked and new clusters with their chi
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	// The chips count what is left to read: the marked reworked one is not;
-	// the carried cluster unticked above is (principle 2), with util.ts's new one.
-	await expect(toRead(page)).toHaveText(/2 to read/);
+	// the carried cluster unticked above, unchanged since PS1, is the full
+	// diff's to read (CAR-444): only util.ts's new one.
+	await expect(toRead(page)).toHaveText(/1 to read/);
 	await expect(chips(coreS).filter({ hasText: "reworked" })).toHaveCount(0);
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(1);
@@ -439,10 +440,11 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await expect(
 		goneBlock.getByTestId("kind-chip").filter({ hasText: "reverted" }),
 	).toBeVisible();
-	// The since view counts its pieces: the reworked one (never reviewed)
-	// and the gone one, both to read.
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
-	await expect(toRead(page)).toHaveText(/2 to read/);
+	// The since view counts its pieces: the gone one, to read. core.ts's
+	// reworked cluster, never reviewed in PS2 and unchanged since, is the
+	// full diff's (CAR-444).
+	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(toRead(page)).toHaveText(/1 to read/);
 	expect(reviewRefs(s, p)).toBe(refs);
 	await expectNoPageOverflow(page);
 
@@ -3387,9 +3389,11 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	await expect(boxes(full)).not.toHaveAttribute("aria-checked", "mixed");
 	await expect(blankRow(full)).not.toHaveAttribute("data-reviewed");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The since view: its pieces to read again; the blank, unchanged since
+	// PS1, is the full diff's alone (CAR-444).
 	await toSince(page);
-	await expect(toRead(page)).toHaveText(/3 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("1 / 4 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText("1 / 3 clusters reviewed");
 });
 
 test("ticking the shown pieces of a grown cluster keeps the blank's carry: the full diff still says 1 carried, done or not (CAR-333)", async ({
