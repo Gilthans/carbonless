@@ -458,98 +458,6 @@ describe("the since view's pieces", () => {
 		]);
 	});
 
-	it("orphan lines (CAR-216) are a piece of their own: never merged with their cluster's shown lines, owning exactly theirs, unchipped", () => {
-		const orphan = (line: DiffLine): DiffLine => ({
-			...line,
-			clusterKey: cluster.key,
-			orphan: true,
-		});
-		const lines = [
-			ctx(1, 19),
-			// Base line 10, removed: no number here, its base number instead.
-			orphan({ kind: "del", text: "old a", baseNo: 10 }),
-			keyed(add(20), cluster.key),
-			orphan(add(21)),
-			orphan(add(22)),
-			keyed(add(23), cluster.key),
-			ctx(2, 30),
-		];
-		expect(
-			lineRuns(lines).map((r) => [r.change, r.orphan, r.lines.length]),
-		).toEqual([
-			[false, undefined, 1],
-			[true, true, 1],
-			[true, undefined, 1],
-			[true, true, 2],
-			[true, undefined, 1],
-			[false, undefined, 1],
-		]);
-		const pieces = sincePieces([{ newStart: 19, lines }], [cluster], () => ({
-			baseNo: (line) => (line.orphan ? (line.baseNo ?? undefined) : undefined),
-		}));
-		expect(pieces).toEqual([
-			{
-				hunk: 0,
-				line: 1,
-				key: cluster.key,
-				orphan: true,
-				owns: [[0, 1]],
-				old: [],
-				new: [],
-			},
-			{
-				hunk: 0,
-				line: 2,
-				key: cluster.key,
-				owns: [[2, 3]],
-				old: [],
-				new: [[20, 21]],
-			},
-			{
-				hunk: 0,
-				line: 3,
-				key: cluster.key,
-				orphan: true,
-				owns: [[3, 5]],
-				old: [],
-				new: [[21, 23]],
-			},
-			{
-				hunk: 0,
-				line: 5,
-				key: cluster.key,
-				owns: [[5, 6]],
-				old: [],
-				new: [[23, 24]],
-			},
-		]);
-		// The since view's units count an orphan's own lines (a removed one
-		// has no number here).
-		const units = sinceUnits(
-			[
-				{
-					index: 0,
-					path: "a.ts",
-					clusters: [{ key: cluster.key, kind: "new" }],
-					pieces,
-				},
-			],
-			1,
-			() => [view()],
-			undefined,
-		);
-		expect(units.filter((u) => !u.rest).map((u) => u.lines)).toEqual([
-			1, 1, 2, 1,
-		]);
-		// An orphan run with none of its cluster's lines is no piece.
-		expect(
-			sincePieces(
-				[{ newStart: 1, lines: [ctx(1, 1), orphan(add(40))] }],
-				[cluster],
-			),
-		).toEqual([]);
-	});
-
 	it("finds the cluster at a removal's place", () => {
 		expect(clusterAt([cluster], 19)?.key).toBe(cluster.key); // before line 20
 		expect(clusterAt([cluster], 29)?.key).toBe(cluster.key);
@@ -1242,7 +1150,55 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 		}
 	});
 
-	it("the rest of a cluster is reviewed once its own lines are, whatever its pieces' state", () => {
+	it("with an interdiff, the since view counts only its pieces: the rest of a line cluster is no unit, marked or not (CAR-444)", () => {
+		const piece = {
+			hunk: 0,
+			line: 0,
+			key: cluster.key,
+			owns: [[0, 2]] as [number, number][],
+			old: [[10, 12]] as [number, number][],
+			new: [],
+		};
+		const files = (pieces: (typeof piece)[]) => [
+			{
+				index: 0,
+				path: "a.ts",
+				clusters: [{ key: cluster.key, kind: "reworked" }],
+				pieces,
+			},
+		];
+		const units = sinceUnits(files([piece]), 1, () => [view({})], undefined);
+		expect(
+			units.map(({ rest, lines, open }) => ({ rest, lines, open })),
+		).toEqual([{ rest: undefined, lines: 2, open: 2 }]);
+		// No piece at all (unchanged since): nothing to count here.
+		expect(sinceUnits(files([]), 1, () => [view({})], undefined)).toEqual([]);
+		// An untick in the full diff of a carried cluster unchanged since: the
+		// full diff counts it; the since view shows nothing of it.
+		expect(
+			sinceUnits(
+				[{ index: 0, path: "a.ts", clusters: [] }],
+				1,
+				() => [view({})],
+				undefined,
+			),
+		).toEqual([]);
+		// Without an interdiff the view shows whole clusters: the rest counts.
+		expect(
+			sinceUnits(
+				files([piece]),
+				1,
+				() => [view({})],
+				undefined,
+				"unavailable",
+			).map(({ rest, lines }) => ({ rest, lines })),
+		).toEqual([
+			{ rest: undefined, lines: 2 },
+			{ rest: true, lines: 10 },
+		]);
+	});
+
+	it("without an interdiff, the rest of a cluster is reviewed once its own lines are, whatever its pieces' state", () => {
 		// A piece owns lines 0–1 (unmarked); lines 2–11, the rest, reviewed.
 		const piece = {
 			hunk: 0,
@@ -1264,6 +1220,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			1,
 			() => [view({ reviewedLines: [[2, 12]] })],
 			undefined,
+			"unavailable",
 		);
 		expect(units.map(({ rest, state }) => [rest === true, state])).toEqual([
 			[false, "unreviewed"],
@@ -1271,7 +1228,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 		]);
 	});
 
-	it("the rest of a cluster counts only its unmarked lines open", () => {
+	it("without an interdiff, the rest of a cluster counts only its unmarked lines open", () => {
 		// Lines 0–4 reviewed, 5 crossed off, 6–11 unmarked: six open.
 		const units = sinceUnits(
 			[
@@ -1284,6 +1241,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			1,
 			() => [view({ reviewedLines: [[0, 5]], crossedLines: [[5, 6]] })],
 			undefined,
+			"unavailable",
 		);
 		expect(
 			units.map(({ state, lines, open }) => ({ state, lines, open })),
@@ -1300,13 +1258,14 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 			1,
 			() => [view({ state: "reviewed" })],
 			undefined,
+			"unavailable",
 		);
 		expect(done.map(({ state, open }) => ({ state, open }))).toEqual([
 			{ state: "reviewed", open: 0 },
 		]);
 	});
 
-	it("a piece's unit takes the piece's flag, the rest of a cluster its cluster's", () => {
+	it("a piece's unit takes the piece's flag, the rest of a cluster (without an interdiff) its cluster's", () => {
 		const ws: Cluster = { ...cluster, whitespaceOnly: true };
 		const piece = {
 			hunk: 0,
@@ -1337,6 +1296,7 @@ describe("the since view's pieces cut at whitespace runs (CAR-218)", () => {
 				1,
 				() => [{ ...ws, state: "unreviewed" }],
 				undefined,
+				"unavailable",
 			).map((u) => [u.rest === true, u.whitespaceOnly === true]);
 		// A real change since, in a cluster whitespace-only against the base: counts.
 		expect(units([piece, free])).toEqual([

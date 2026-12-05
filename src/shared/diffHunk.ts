@@ -61,24 +61,6 @@ export function numberOn(line: HunkLine, side: DiffSide): number | null {
 }
 
 /**
- * A since-view row "not reviewed in PSn" (DiffLine.orphan, CAR-216) that
- * stands for a line unchanged since that patch set: an added orphan with
- * the old number of the unchanged row it took the place of (CAR-332). It
- * is one line on both sides: the old side keeps it, and it aligns as an
- * unchanged line (a stretch of changes ends at it); only its new side
- * reads as the change still to review.
- */
-export const keptOnBothSides = (line: {
-	kind: "context" | "del" | "add";
-	orphan?: true;
-	oldNo?: number | null;
-}): boolean =>
-	line.kind === "add" &&
-	line.orphan === true &&
-	line.oldNo !== undefined &&
-	line.oldNo !== null;
-
-/**
  * A hunk's lines in git's (and GitHub's) order: each run of changed lines
  * between context lines lists its removed lines, then its added ones. The
  * Files page's hunks hold each cluster's lines together (a git hunk cut at
@@ -86,20 +68,13 @@ export const keptOnBothSides = (line: {
  * which within such a run is another order; a range comment's ends, and a
  * draft's surrounding lines, go by this one.
  */
-export function inGitOrder<
-	L extends {
-		kind: "context" | "del" | "add";
-		orphan?: true;
-		oldNo?: number | null;
-	},
->(lines: readonly L[]): L[] {
+export function inGitOrder<L extends { kind: "context" | "del" | "add" }>(
+	lines: readonly L[],
+): L[] {
 	const out: L[] = [];
 	let added: L[] = [];
 	for (const line of lines) {
-		if (keptOnBothSides(line)) {
-			out.push(...added, line);
-			added = [];
-		} else if (line.kind === "add") added.push(line);
+		if (line.kind === "add") added.push(line);
 		else if (line.kind === "del") out.push(line);
 		else {
 			out.push(...added, line);

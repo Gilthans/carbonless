@@ -1,6 +1,5 @@
 import { inGitOrder } from "../../shared/diffHunk";
 import type { DiffLine, DisplayHunk } from "../../shared/types";
-import { leftNo } from "../files/orphanLeft";
 import type { SpanRange } from "./spanMarks";
 
 /**
@@ -25,7 +24,7 @@ function isLineTexts(v: unknown): v is LineTexts {
 }
 
 const numberOn = (l: DiffLine, side: SpanRange["startSide"]) =>
-	side === "RIGHT" ? l.newNo : leftNo(l);
+	side === "RIGHT" ? l.newNo : l.oldNo;
 
 /**
  * The span's lines and their context in the hunks shown, or null when an

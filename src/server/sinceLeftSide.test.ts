@@ -16,20 +16,20 @@ import {
 	toggleChange,
 } from "../shared/pieces";
 import type { DiffLine, RereviewAnswer, ReviewView } from "../shared/types";
-import { analyse, hunkText, orphanRanges } from "./agent/reads";
+import { analyse, hunkText } from "./agent/reads";
 import { Session } from "./session";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
 /*
- * CAR-332 / CAR-331: the since view's old side is the compared patch
- * set's file, line for line. A file PS2 left unreviewed (every line of it
- * "not reviewed in PS2") whose PS3 renames its class (two one-line edits)
- * and rewrites the methods below: the lines unchanged since PS2 are
- * context on both sides, so they anchor the alignment, and the two
- * renamed lines pair as git pairs them. They still read as not reviewed
- * in PS2 (principle 2).
+ * CAR-332 / CAR-331 / CAR-444: the since view's old side is the compared
+ * patch set's file, line for line, and it shows only what changed since.
+ * A file PS2 left unreviewed whose PS3 renames its class (two one-line
+ * edits) and rewrites the methods below: the lines unchanged since PS2
+ * are context on both sides (or in the gaps), so they anchor the
+ * alignment, and the two renamed lines pair as git pairs them. Those
+ * lines are still to read in the full diff (principle 2), never here.
  */
 const file = (...body: string[]) => `${body.join("\n")}\n`;
 const PATH = "src/shop/billing.py";
@@ -99,7 +99,7 @@ const PS3 = file(
 	"        return len(matched)",
 );
 
-describe("the since view's old side is the compared patch set's file (CAR-332)", () => {
+describe("the since view's old side is the compared patch set's file, and it shows only what changed since (CAR-332, CAR-444)", () => {
 	let pr: PrFixture;
 	beforeEach(() => {
 		pr = createPrFixture();
@@ -146,7 +146,7 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		expect(answer.interdiff).toBe("available");
 		const view = await s.viewHead(ps3);
 		const since = await s.interdiffHunks(2, view.revision, fileOf(view).index);
-		return { s, view, since, answer };
+		return { s, view, since, answer, ps2, ps3 };
 	}
 
 	const oldLines = PS2.split("\n").slice(0, -1);
@@ -154,8 +154,8 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 	const oldNo = (text: string) => oldLines.indexOf(text) + 1;
 	const newNo = (text: string) => newLines.indexOf(text) + 1;
 
-	it("every hunk's old side is PS2's lines, in order, none missing; the unchanged ones stay not reviewed in PS2 on the right", async () => {
-		const { since } = await since2();
+	it("every hunk's old side is PS2's lines, in order, none missing; its changed rows are git's diff of PS2 and PS3, nothing else", async () => {
+		const { since, ps2, ps3 } = await since2();
 		expect(since.hunks.length).toBeGreaterThan(0);
 		for (const hunk of since.hunks) {
 			const left = hunk.lines.filter(
@@ -169,22 +169,17 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 				left.map((l) => oldLines[l.oldNo - 1]),
 			);
 		}
-		// The decorator, unchanged since PS2 and never reviewed there: on
-		// both sides, still an orphan row (not reviewed in PS2) on the right.
+		expect(changedOf(since.hunks)).toEqual(gitChanged(ps2, ps3, PATH));
+		// The decorator, unchanged since PS2 and never reviewed there: an
+		// unchanged row, on both sides.
 		const deco = since.hunks
 			.flatMap((h) => h.lines)
 			.find((l) => l.text === "@dataclasses.dataclass(frozen=True)");
 		expect(deco).toMatchObject({
-			kind: "add",
-			orphan: true,
+			kind: "context",
 			oldNo: oldNo("@dataclasses.dataclass(frozen=True)"),
 			newNo: newNo("@dataclasses.dataclass(frozen=True)"),
 		});
-		const deco12 = newNo("@dataclasses.dataclass(frozen=True)");
-		const notReviewed = orphanRanges(since.hunks);
-		expect(
-			notReviewed?.RIGHT.some(([a, b]) => a <= deco12 && deco12 <= b),
-		).toBe(true);
 	});
 
 	it("the renamed lines pair as git pairs them, the unchanged lines between them context (CAR-331)", async () => {
@@ -217,33 +212,37 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		);
 	});
 
-	/** Every hunk's old side is PS2's lines in order; no one-sided added row (CAR-332, CAR-374). */
-	const expectPs2OnTheLeft = (
-		hunks: { lines: DiffLine[]; oldStart: number; oldCount: number }[],
-	) => {
-		expect(hunks.length).toBeGreaterThan(0);
-		for (const hunk of hunks) {
-			const left = hunk.lines.filter(
-				(l): l is DiffLine & { oldNo: number } => l.oldNo !== undefined,
-			);
-			expect(left.map((l) => l.oldNo)).toEqual(
-				Array.from({ length: hunk.oldCount }, (_, i) => hunk.oldStart + i),
-			);
-			expect(left.map((l) => l.text)).toEqual(
-				left.map((l) => oldLines[l.oldNo - 1]),
-			);
-			expect(
-				hunk.lines.filter((l) => l.kind === "add" && l.oldNo === undefined),
-			).toEqual([]);
-		}
-	};
-
 	const repoGit = (...args: string[]) =>
 		execFileSync("git", args, {
 			cwd: pr.repo.path,
 			encoding: "utf8",
 			env: testGitEnv(),
 		}).trim();
+	/** git's diff of two commits' file, as changed lines: `-old` and `+new` numbers. */
+	const gitChanged = (from: string, to: string, path: string) => {
+		const out: string[] = [];
+		const diff = repoGit("diff", "-U0", from, to, "--", path);
+		for (const m of diff.matchAll(
+			/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm,
+		)) {
+			const [o, oc = "1", n, nc = "1"] = m.slice(1);
+			for (let i = 0; i < Number(oc); i++) out.push(`-${Number(o) + i}`);
+			for (let i = 0; i < Number(nc); i++) out.push(`+${Number(n) + i}`);
+		}
+		return out.sort();
+	};
+	/** The since view's changed rows, as gitChanged names them. */
+	const changedOf = (hunks: readonly { lines: DiffLine[] }[]) =>
+		hunks
+			.flatMap((h) => h.lines)
+			.flatMap((l) =>
+				l.kind === "del"
+					? [`-${l.oldNo}`]
+					: l.kind === "add"
+						? [`+${l.newNo}`]
+						: [],
+			)
+			.sort();
 	/** A commit on `parent` with these files (a worktree of the GitHub-side repo). */
 	const commitOn = (parent: string, files: Record<string, string>) => {
 		const dir = mkdtempSync(join(tmpdir(), "crb-since-left-"));
@@ -266,54 +265,7 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		return sha;
 	};
 
-	it("rebased onto a moved base, a file byte-identical since PS2 and unreviewed there: PS2's file on the left, no one-sided rows (CAR-374)", async () => {
-		pr.moveHead({ [PATH]: PS2 });
-		const s = await Session.open(pr.arg, process.cwd());
-		await review(s, await s.review(), "a.txt");
-		const ps2 = pr.moveHead({ "new.txt": "new.txt changed at PS2\n" });
-		await s.checkHead();
-		await review(s, await s.viewHead(ps2), "new.txt");
-		// Main moves on elsewhere; PS3 is PS2 rebased onto it: every PR
-		// file as PS2 has it, the billing file byte for byte.
-		const moved = commitOn(pr.mergeBase, {
-			"docs/notes.txt": "main moved on\n",
-		});
-		pr.moveMain(moved);
-		const prFiles = repoGit("diff", "--name-only", pr.mergeBase, ps2)
-			.split("\n")
-			.filter(Boolean);
-		const ps3 = commitOn(
-			moved,
-			Object.fromEntries(
-				prFiles.map((f) => [f, `${repoGit("show", `${ps2}:${f}`)}\n`]),
-			),
-		);
-		expect(repoGit("rev-parse", `${ps3}:${PATH}`)).toBe(
-			repoGit("rev-parse", `${ps2}:${PATH}`),
-		);
-		repoGit("update-ref", "refs/pull/12/head", ps3);
-		pr.scenario({
-			prs: { 12: { view: prView({ headRefOid: ps3, baseRefName: "main" }) } },
-		});
-		await s.checkHead();
-		const answer = await settled(s, 2, ps3);
-		expect(answer.interdiff).toBe("available");
-		const view = await s.viewHead(ps3);
-		const since = await s.interdiffHunks(2, view.revision, fileOf(view).index);
-		expectPs2OnTheLeft(since.hunks);
-		// The agent's diff text (what the buddy's diff tool reads): every
-		// line unchanged, none a one-sided addition.
-		const text = since.hunks.map(hunkText).join("\n").split("\n");
-		expect(text.filter((l) => /^[+-]/.test(l))).toEqual([]);
-		// Still not reviewed in PS2, on the right (principle 2).
-		expect(since.hunks.flatMap((h) => h.lines).some((l) => l.orphan)).toBe(
-			true,
-		);
-		const after = await tickEveryPiece(s, view, since.pieces ?? []);
-		expect(openUnits(answer, after)).toEqual([]);
-	});
-
-	it("rebased onto a moved base, an unchanged file and a changed one, both unreviewed at PS2: each left side is PS2's file, line for line (CAR-374)", async () => {
+	it("rebased onto a moved base, an unchanged file and a changed one, both unreviewed at PS2: the unchanged one shows nothing, the changed one's left side is PS2's file, aligned, line for line (CAR-374, CAR-444)", async () => {
 		const TAX = "src/shop/tax.py";
 		const TAX2 = file(
 			"RATE = 0.17",
@@ -360,49 +312,57 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		const answer = await settled(s, 2, ps3);
 		expect(answer.interdiff).toBe("available");
 		const view = await s.viewHead(ps3);
-		for (const [path, ps2Text] of [
-			[PATH, PS2],
-			[TAX, TAX2],
-		] as const) {
-			const ps2Lines = ps2Text.split("\n").slice(0, -1);
-			const since = await s.interdiffHunks(
-				2,
-				view.revision,
-				fileOf(view, path).index,
+		expect(repoGit("rev-parse", `${ps3}:${PATH}`)).toBe(
+			repoGit("rev-parse", `${ps2}:${PATH}`),
+		);
+		// The file byte-identical since PS2: nothing to show, nothing to count.
+		const same = await s.interdiffHunks(
+			2,
+			view.revision,
+			fileOf(view, PATH).index,
+		);
+		expect(same.hunks).toEqual([]);
+		expect(same.pieces ?? []).toEqual([]);
+		expect(openUnits(answer, view, PATH)).toEqual([]);
+		// The changed file: PS2's lines on the left, every hunk's old span
+		// whole, and only git's change of PS2 and PS3 (RATE) changed.
+		const ps2Lines = TAX2.split("\n").slice(0, -1);
+		const since = await s.interdiffHunks(
+			2,
+			view.revision,
+			fileOf(view, TAX).index,
+		);
+		expect(since.hunks.length).toBeGreaterThan(0);
+		for (const hunk of since.hunks) {
+			const left = hunk.lines.filter(
+				(l): l is DiffLine & { oldNo: number } => l.oldNo !== undefined,
 			);
-			// Every left row, across the file's hunks: PS2's line at its number.
-			const left = since.hunks
-				.flatMap((h) => h.lines)
-				.filter(
-					(l): l is DiffLine & { oldNo: number } => l.oldNo !== undefined,
-				);
+			expect(left.map((l) => l.oldNo)).toEqual(
+				Array.from({ length: hunk.oldCount }, (_, i) => hunk.oldStart + i),
+			);
 			for (const l of left) expect(l.text).toBe(ps2Lines[l.oldNo - 1]);
-			for (const hunk of since.hunks) {
-				const own = hunk.lines.filter((l) => l.oldNo !== undefined);
-				expect(own.map((l) => l.oldNo)).toEqual(
-					Array.from({ length: hunk.oldCount }, (_, i) => hunk.oldStart + i),
-				);
-				// No line of PS2's file is drawn as a one-sided addition.
-				expect(
-					hunk.lines.filter(
-						(l) =>
-							l.kind === "add" &&
-							l.oldNo === undefined &&
-							ps2Lines[(l.newNo as number) - 1] === l.text,
-					),
-				).toEqual([]);
-			}
+		}
+		expect(changedOf(since.hunks)).toEqual(["+1", "-1"]);
+		expect(gitChanged(ps2, ps3, TAX)).toEqual(["+1", "-1"]);
+		// Both files are still to read in the full diff (principle 2).
+		for (const path of [PATH, TAX]) {
+			expect(
+				fileOf(view, path).clusters.some((c) => c.state === "unreviewed"),
+			).toBe(true);
 		}
 	});
 
-	it("counts stay whole: ticking every box finishes the file", async () => {
+	it("the since view counts only its rows: ticking every box finishes it there, and the full diff still has the lines left unreviewed at PS2", async () => {
 		const { s, view, since, answer } = await since2();
-		// The rows not reviewed in PS2 are still pieces of their own.
-		expect((since.pieces ?? []).some((p) => p.orphan)).toBe(true);
+		expect(openUnits(answer, view).length).toBeGreaterThan(0);
 		const after = await tickEveryPiece(s, view, since.pieces ?? []);
 		expect(openUnits(answer, after)).toEqual([]);
-		expect(fileOf(after).clusters.every((c) => c.state === "reviewed")).toBe(
+		// Lines unchanged since PS2 were never reviewed: still to read there.
+		expect(fileOf(after).clusters.some((c) => c.state === "unreviewed")).toBe(
 			true,
+		);
+		expect(after.progress.lines.reviewed).toBeLessThan(
+			after.progress.lines.total,
 		);
 	});
 
@@ -433,11 +393,11 @@ describe("the since view's old side is the compared patch set's file (CAR-332)",
 		return view;
 	}
 
-	const openUnits = (answer: RereviewAnswer, view: ReviewView) =>
+	const openUnits = (answer: RereviewAnswer, view: ReviewView, path = PATH) =>
 		sinceUnits(
 			answer.files,
 			2,
 			(i) => view.files.find((f) => f.index === i)?.clusters ?? [],
 			view.sinceMarks,
-		).filter((u) => u.path === PATH && u.open > 0);
+		).filter((u) => u.path === path && u.open > 0);
 });

@@ -989,8 +989,9 @@ export function FileDiff(props: {
 		.filter(Boolean)
 		.join(" · ");
 	const idle = left
-		? // The since view: only lines it doesn't show are left.
-			"The rest is in the full diff"
+		? // The since view: nothing it shows is left (what is, unchanged
+			// since, is the full diff's alone: CAR-444).
+			`Nothing to read since PS${since}`
 		: file.clusters.length === 0 && onlyPieces.length === 0
 			? "No clusters in this file"
 			: "Nothing unreviewed";

@@ -89,6 +89,7 @@ export function unitsOf(answer: RereviewAnswer, view: ReviewView): SinceUnit[] {
 		answer.from,
 		(index) => viewFiles.get(index)?.clusters ?? [],
 		view.sinceMarks,
+		answer.interdiff,
 	);
 }
 
@@ -268,8 +269,7 @@ export function goneFileView(file: { index: number; path: string }): FileView {
 
 /**
  * How much is still to read in the unit: the since view's units not
- * marked yet (pieces, and the rest of a reworked or new cluster only the
- * full diff shows). Files: those with any. `units` are the bar's own
+ * marked yet (its pieces: what changed since, CAR-444). Files: those with any. `units` are the bar's own
  * (countedUnits): with "Ignore whitespace" on, a file of nothing else
  * counts nowhere on the bar, its "to read" included, though its row and
  * header keep their counts (sinceByFile).

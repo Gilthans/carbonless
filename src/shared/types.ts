@@ -197,19 +197,6 @@ export interface DiffLine {
 	 */
 	psMoved?: true;
 	/**
-	 * The since view's only (CAR-216): a changed line of the viewed
-	 * snapshot (against the base) that the interdiff leaves unchanged,
-	 * that nothing carried a mark into: unchanged since the compared patch
-	 * set, but no change reviewed there (git aligned the base's lines
-	 * another way). Shown as the change it is, an added line at its new
-	 * number, a removed one with its base number (`baseNo`, no `oldNo`),
-	 * in a piece of its own (SincePiece.orphan). An added one keeps the
-	 * old number of the unchanged row it stands for, when it has one
-	 * (CAR-332, keptOnBothSides): the since view's old side is still that
-	 * patch set's line, and the row aligns as the unchanged line it is.
-	 */
-	orphan?: true;
-	/**
 	 * The since view's added and context lines only (CAR-293): GitHub's
 	 * diff (the head's merge base → the head) hasn't this line (its
 	 * `newNo`): the since view shows it, but it reads as the base, so

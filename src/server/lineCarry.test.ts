@@ -273,13 +273,14 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			crossedLines: undefined,
 			linesCarried: undefined,
 		});
-		// The blank is to read again in the since view (principle 2).
-		expect(openUnits(answer, none).filter((u) => u.rest === true)).toEqual([
-			expect.objectContaining({ lines: 1, open: 1 }),
-		]);
+		// The blank is to read again in the full diff (principle 2); the
+		// since view shows only what changed since PS1, which it didn't
+		// (CAR-444).
+		expect(grown(none).state).toBe("unreviewed");
+		expect(openUnits(answer, none).filter((u) => u.rest === true)).toEqual([]);
 	});
 
-	it("a line not marked in PS1 doesn't carry: the since view gives it a box of its own (CAR-216)", async () => {
+	it("a line not marked in PS1 doesn't carry: the since view shows nothing of it, the full diff has it to read (CAR-444)", async () => {
 		// PS1 marks only another file: nothing of the cluster was reviewed.
 		const { s, view, since, answer } = await toPs2(
 			(v) =>
@@ -292,13 +293,11 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		);
 		expect(grown(view).linesCarried).toBeUndefined();
 		const pieces = since.pieces ?? [];
-		const orphan = pieces.find((p) => p.orphan);
-		expect(orphan).toMatchObject({ key: grown(view).key, owns: [[1, 2]] });
-		const after = await tickEveryPiece(
-			s,
-			view,
-			pieces.filter((p) => p !== orphan),
-		);
+		// No piece owns the blank (line 1): it is unchanged since PS1.
+		for (const p of pieces) {
+			if (p.key === grown(view).key) expect(p.owns).not.toContainEqual([1, 2]);
+		}
+		const after = await tickEveryPiece(s, view, pieces);
 		expect(grown(after)).toMatchObject({
 			state: "unreviewed",
 			reviewedLines: [
@@ -306,17 +305,12 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 				[2, 4],
 			],
 		});
-		// The since view doesn't read done: the blank's own box is to read.
-		expect(openUnits(answer, after)).toEqual([
-			expect.objectContaining({ lines: 1, open: 1 }),
-		]);
-		expect(openUnits(answer, after)[0]?.rest).toBeUndefined();
-		// Its box marks it.
+		// The since view reads done; the full diff still has the blank.
+		expect(openUnits(answer, after)).toEqual([]);
 		const done = await s.setStates(after.revision, [
-			toggleChange(grown(after), orphan?.owns ?? []),
+			{ key: grown(after).key, state: "reviewed" },
 		]);
 		expect(grown(done).state).toBe("reviewed");
-		expect(openUnits(answer, done)).toEqual([]);
 	});
 
 	/** PS1's one cluster: comment (0), set (1), blank (2), marked line by line. */
@@ -435,7 +429,7 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			});
 		});
 
-		it("the next push carries the lines the reviewer ticked, never the blank: the since view gives it a box", async () => {
+		it("the next push carries the lines the reviewer ticked, never the blank: the full diff has it to read", async () => {
 			const { s, view, since, ps2 } = await carriedPs2();
 			const done = await tickEveryPiece(s, view, since.pieces ?? []);
 			expect(grown(done).state).toBe("reviewed");
@@ -457,11 +451,12 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 					],
 				},
 			});
-			// The since view (PS3 since PS2) shows the blank as a piece of its own.
+			// The since view (PS3 since PS2) shows nothing of the blank,
+			// unchanged since (CAR-444): only the full diff has it to read.
 			const blank = (ps3.since.pieces ?? []).filter(
 				(p) => p.key === grown(ps3.view).key && p.owns,
 			);
-			expect(blank.map((p) => p.owns)).toEqual([[[1, 2]]]);
+			expect(blank).toEqual([]);
 		});
 
 		it("the whole-cluster box confirms the blank as the reviewer's: the next push carries the cluster whole", async () => {
