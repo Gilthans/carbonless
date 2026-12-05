@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { bestCpuRatio } from "../../../test/cpu.js";
 import type { Cluster, Snapshot } from "../../shared/types.js";
 import { type CrbEvent, newEvent } from "./events.js";
-import { clusterStates, foldProgress, legacyPatchsets } from "./fold.js";
-import { contentHash } from "./lineMarks.js";
+import { clusterStates, foldProgress } from "./fold.js";
+import { CarryVerdicts, contentHash } from "./lineMarks.js";
 
 /**
  * The fold by line (CAR-373) costs in proportion to the marks: a file of
@@ -208,29 +208,43 @@ function chain(n: number): {
 }
 
 /**
- * The fold as Home and the session read a chain: the latest patch set
- * needed (its closure walked, every source's carried lines checked on its
- * snapshot), and the snapshots that takes.
+ * A recount as Home and the session make it once a chain was counted: the
+ * latest patch set needed (its closure walked), only its snapshot given,
+ * every source's carried lines checked through the kept verdicts.
  */
 const chainFoldOf =
-	({ snapshot, events, snapshots }: ReturnType<typeof chain>) =>
+	({ snapshot, events }: ReturnType<typeof chain>, verdicts: CarryVerdicts) =>
 	() => {
 		const need = [snapshot.revision];
-		const wanted = legacyPatchsets(events, need);
-		const lookup = new Map(
-			wanted.map((p) => [p.revision, snapshots.get(p.revision) as Snapshot]),
-		);
-		lookup.set(snapshot.revision, snapshot);
-		clusterStates(foldProgress(events, lookup, need), snapshot);
+		const lookup = new Map([[snapshot.revision, snapshot]]);
+		const progress = foldProgress(events, lookup, need, verdicts);
+		if (progress.unchecked.size > 0) throw new Error("a source unchecked");
+		clusterStates(progress, snapshot);
 	};
+
+/** Verdicts as a first count leaves them: every source judged on its snapshot. */
+const warmed = (c: ReturnType<typeof chain>): CarryVerdicts => {
+	const verdicts = new CarryVerdicts();
+	foldProgress(c.events, c.snapshots, [c.snapshot.revision], verdicts);
+	return verdicts;
+};
 
 describe("foldProgress CPU across patch sets (CAR-443)", () => {
 	it("a mark carried on through every patch set costs the same per patch set", () => {
 		const whole = chain(400);
 		const quarter = chain(100);
 		// Not vacuous: the last patch set holds lines carried from far back.
+		const wholeVerdicts = warmed(whole);
+		const quarterVerdicts = warmed(quarter);
+		// Not vacuous: a recount with only the latest snapshot and the kept
+		// verdicts holds lines carried from far back.
 		const last = clusterStates(
-			foldProgress(whole.events, whole.snapshots),
+			foldProgress(
+				whole.events,
+				new Map([[whole.snapshot.revision, whole.snapshot]]),
+				[whole.snapshot.revision],
+				wholeVerdicts,
+			),
 			whole.snapshot,
 		);
 		const entry = [...last.values()][0];
@@ -238,8 +252,8 @@ describe("foldProgress CPU across patch sets (CAR-443)", () => {
 		expect(
 			(entry?.lines ?? []).reduce((n, [a, b]) => n + b - a, 0),
 		).toBeGreaterThan(10);
-		const { ratio } = bestCpuRatio(chainFoldOf(whole), () => {
-			for (let k = 0; k < 4; k++) chainFoldOf(quarter)();
+		const { ratio } = bestCpuRatio(chainFoldOf(whole, wholeVerdicts), () => {
+			for (let k = 0; k < 4; k++) chainFoldOf(quarter, quarterVerdicts)();
 		});
 		expect(ratio).toBeLessThan(2);
 	});

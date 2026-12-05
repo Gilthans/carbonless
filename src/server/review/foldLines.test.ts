@@ -16,7 +16,7 @@ import {
 	foldProgress,
 	legacyPatchsets,
 } from "./fold.js";
-import { contentHash, textOf } from "./lineMarks.js";
+import { CarryVerdicts, contentHash, textOf } from "./lineMarks.js";
 
 /*
  * The fold by line (CAR-373): new-format events, old ones read through
@@ -323,14 +323,25 @@ describe("marks-carried", () => {
 			[REV1, ps1],
 			[ps3.revision, ps3],
 		]);
+		const lookupAll = new Map([...both, [ps3.revision, ps3]]);
 		expect(states(events, ps3, noPs2).get(key(1))).toEqual({
 			state: "unreviewed",
 			lines: [[4, 5]],
 			linesCarried: { from: 2, lines: [[4, 5]] },
 		});
-		expect(
-			legacyPatchsets(events, [ps3.revision]).map((p) => p.number),
-		).toEqual([2]);
+		// PS2 is named unchecked: a caller builds it and folds again.
+		expect([...foldProgress(events, noPs2, [ps3.revision]).unchecked]).toEqual([
+			REV2,
+		]);
+		// Its verdicts, judged once on its snapshot, stand in for it after.
+		const verdicts = new CarryVerdicts();
+		foldProgress(events, lookupAll, [ps3.revision], verdicts);
+		const again = foldProgress(events, noPs2, [ps3.revision], verdicts);
+		expect(again.unchecked.size).toBe(0);
+		expect(clusterStates(again, ps3).get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 2, rule: "exact" },
+		});
 	});
 
 	it("never carries a line unticked at the patch set carried from, though carried into it", () => {

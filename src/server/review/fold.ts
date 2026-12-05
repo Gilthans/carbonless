@@ -20,6 +20,9 @@ import {
 } from "./events.js";
 import {
 	type CarryCheck,
+	type CarryVerdicts,
+	checkedMarks,
+	checkerOf,
 	clusterLines,
 	type FileMarks,
 	fileMarksOf,
@@ -28,10 +31,8 @@ import {
 	type PatchsetMarks,
 	realOf,
 	SIDES,
-	SideMarks,
 	type SideRanges,
 	statesOf,
-	verifiedMarks,
 } from "./lineMarks.js";
 import { splitCarries } from "./splitCarry.js";
 
@@ -522,6 +523,13 @@ export interface ProgressState {
 	 * needed): their marks are incomplete, and clusterStates refuses them.
 	 */
 	unresolved: ReadonlySet<string>;
+	/**
+	 * Patch sets (snapshot ids) a chained carry read carried lines of with
+	 * neither their snapshot nor a kept verdict (CAR-443): those lines
+	 * didn't carry on (fail closed). Fold again with their snapshots for
+	 * the whole answer (`withCarrySources`).
+	 */
+	unchecked: ReadonlySet<string>;
 	/** Each patch set's marks on since-only pieces (`since-lines-state`), by its snapshot id. */
 	sinceMarks: Map<string, SinceMark[]>;
 	/**
@@ -533,29 +541,22 @@ export interface ProgressState {
 
 /**
  * The patch sets whose snapshot foldProgress needs to read `events`: those
- * holding old-format marks (by cluster key), and those a `marks-carried`
- * reads that hold carries of their own (a carried source line carries on
- * only once its own content check passes on that snapshot: CAR-443). None
- * for a review written since CAR-373 whose carries are one hop each.
+ * holding old-format marks (by cluster key). None for a review written
+ * since CAR-373 only. (A chained carry's source is checked on its snapshot
+ * too, but only when no verdict is kept: ProgressState.unchecked.)
  */
 export function legacyPatchsets(
 	events: CrbEvent[],
 	/** Only those a fold that needs these patch sets reads (foldProgress `need`). */
 	need?: Iterable<string>,
 ): PatchsetRecord[] {
-	const legacy = events.some(isLegacyMark);
-	const chained = carriedSources(events);
-	if (!legacy && chained.size === 0) return [];
+	if (!events.some(isLegacyMark)) return [];
 	const { patchsets } = foldLegacy(events.filter((e) => !isLegacyMark(e)));
 	const wanted = new Set<string>();
 	const byNumber = new Map(patchsets.map((p) => [p.number, p.revision]));
 	for (const e of events) {
 		const target = legacyTarget(e, byNumber);
 		if (target) wanted.add(target);
-	}
-	for (const n of chained) {
-		const revision = byNumber.get(n);
-		if (revision) wanted.add(revision);
 	}
 	const closure =
 		need === undefined
@@ -564,33 +565,6 @@ export function legacyPatchsets(
 	return patchsets.filter(
 		(p) => wanted.has(p.revision) && (!closure || closure.has(p.revision)),
 	);
-}
-
-/** A side's marks without the lines the engine carried into it. */
-function ownOnly(side: SideMarks): SideMarks {
-	if (!side.segs.some((seg) => seg.mark.carried)) return side;
-	const out = new SideMarks();
-	out.segs = side.segs.filter((seg) => !seg.mark.carried);
-	return out;
-}
-
-/**
- * The patch sets (by number) a `marks-carried` comes from that something
- * was carried into: their carried lines carry on only through a check on
- * their snapshot.
- */
-function carriedSources(events: CrbEvent[]): Set<number> {
-	const into = new Set<number>();
-	const from = new Set<number>();
-	for (const e of events) {
-		if (e.type === "marks-carried") {
-			into.add(e.to);
-			from.add(e.from);
-		} else if (e.type === "carried" || e.type === "lines-carried") {
-			into.add(e.to);
-		}
-	}
-	return new Set([...from].filter((n) => into.has(n)));
 }
 
 /** The snapshot id an old-format mark event writes to. */
@@ -648,8 +622,15 @@ export function foldProgress(
 	 * absent.
 	 */
 	need?: Iterable<string>,
+	/**
+	 * Content-check verdicts kept across folds (CAR-443): a chained carry's
+	 * source is checked through them when its snapshot isn't given, and
+	 * every check judged on a given snapshot is kept in them.
+	 */
+	verdicts?: CarryVerdicts,
 ): ProgressState {
 	const ordered = orderEvents(events);
+	const unchecked = new Set<string>();
 	const read = foldLegacy(ordered.filter((e) => !isLegacyMark(e)));
 	const { patchsets } = read;
 	const byNumber = new Map(patchsets.map((p) => [p.number, p]));
@@ -788,9 +769,10 @@ export function foldProgress(
 				const target = marks.get(to.revision);
 				if (!source || !target) break;
 				// A carried source line carries on only once its own carry
-				// passes its content check on the source's snapshot (as the
-				// source's view reads it: statesOf); no snapshot, no carried
-				// source line (fail closed, principle 2).
+				// passes its content check on the source's text (as the
+				// source's view reads it: statesOf), judged on its snapshot or
+				// read from a kept verdict; neither: not carried (fail closed,
+				// principle 2), and the source is named `unchecked`.
 				const sourceSnapshot = lookup(from);
 				const checked = new Map<string, FileMarks>();
 				const sourceOf = (path: string): FileMarks | undefined => {
@@ -798,12 +780,22 @@ export function foldProgress(
 					if (!raw) return undefined;
 					let out = checked.get(path);
 					if (!out) {
-						const clusters = sourceSnapshot?.files.find(
-							(f) => f.path === path,
-						)?.clusters;
-						out = clusters
-							? verifiedMarks(clusters, raw)
-							: { old: ownOnly(raw.old), new: ownOnly(raw.new) };
+						const file = sourceSnapshot?.files.find((f) => f.path === path);
+						const judge = file
+							? checkerOf(file.clusters)
+							: sourceSnapshot
+								? () => false
+								: undefined;
+						out = checkedMarks(raw, (check) => {
+							if (judge) {
+								const ok = judge(check);
+								verdicts?.set(from.revision, path, check, ok);
+								return ok;
+							}
+							const kept = verdicts?.get(from.revision, path, check);
+							if (kept === undefined) unchecked.add(from.revision);
+							return kept === true;
+						});
 						checked.set(path, out);
 					}
 					return out;
@@ -896,9 +888,48 @@ export function foldProgress(
 		patchset: read.patchset,
 		marks,
 		unresolved,
+		unchecked,
 		sinceMarks: read.sinceMarks,
 		placed: read.placed,
 	};
+}
+
+/**
+ * foldProgress with the chained carries' sources checked (CAR-443): folds
+ * with `snapshots` and the kept `verdicts`, then, only when a source had
+ * neither (`unchecked`), builds those sources' snapshots (`build`; one
+ * that fails stays unchecked: its carried lines don't carry on) and folds
+ * again, keeping their verdicts. A source is built once per verdict
+ * cache: its text never changes. Returns the fold and the snapshots it
+ * had (the given ones and those built).
+ */
+export async function foldChecked(
+	events: CrbEvent[],
+	snapshots: ReadonlyMap<string, Snapshot>,
+	need: Iterable<string> | undefined,
+	verdicts: CarryVerdicts,
+	build: (record: PatchsetRecord) => Promise<Snapshot | undefined>,
+): Promise<{ progress: ProgressState; snapshots: Map<string, Snapshot> }> {
+	const wanted = need === undefined ? undefined : [...need];
+	const out = new Map(snapshots);
+	const tried = new Set<string>();
+	// A source checked may let more lines carry on, so a later source holds
+	// carried lines it didn't before: again until none is new (at most once
+	// per patch set; with the verdicts kept, one fold).
+	for (;;) {
+		const progress = foldProgress(events, out, wanted, verdicts);
+		const records = progress.patchsets.filter(
+			(p) => progress.unchecked.has(p.revision) && !tried.has(p.revision),
+		);
+		if (records.length === 0) return { progress, snapshots: out };
+		for (const record of records) tried.add(record.revision);
+		const built = await Promise.all(
+			records.map((record) => build(record).catch(() => undefined)),
+		);
+		for (const snapshot of built) {
+			if (snapshot) out.set(snapshot.revision, snapshot);
+		}
+	}
 }
 
 /**

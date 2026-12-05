@@ -549,10 +549,15 @@ check passes on the source patch set's snapshot (`verifiedMarks`, as
 `statesOf` reads that patch set), so a carry whose lines read otherwise
 never seeds another; with no source snapshot the fold carries on only the
 source's own marks (fail closed). This is the one place the fold reads a
-diff for a review written since CAR-373: `legacyPatchsets` names, beside
-the patch sets holding old marks, those a `marks-carried` comes from that
-hold carries of their own (a chain of two hops or more), and the readers
-build their snapshots as they do for old marks. An earlier patch set is
+diff for a review written since CAR-373, and only once per patch set: a
+check's verdict on a patch set's text never changes, so the readers keep
+the verdicts (`CarryVerdicts`, by patch set, file and check: a few dozen
+bytes each) and a fold reads them instead of the snapshot. A fold that
+met a carried source line with neither names that patch set `unchecked`;
+`foldChecked` builds those snapshots and folds again. A session's review
+service and Home each keep a verdict cache while they live, so an earlier
+patch set's snapshot is built at most once for it per cache, however
+many recounts the marks cause (Home's snapshot LRU keeps only a few). An earlier patch set is
 read-only once a later one starts, each hop has its own content check,
 and an untick at a patch set carries nothing from it; a `lines` entry
 only from the patch set the target follows. A cluster whose every line was
@@ -561,7 +566,7 @@ carried from one patch set by one cluster rule reads as a whole carry
 show as line carries ("N carried").
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
-since CAR-373 folds with no diff, unless its carries chain (above). Old events are read through the patch
+since CAR-373 folds with no diff, but for a chained carry's source with no kept verdict (above). Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
 viewed, and those its `marks-carried` come from, on and on;
 `legacyPatchsets` names them), built lazily from the pins (the session's
