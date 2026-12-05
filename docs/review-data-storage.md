@@ -539,23 +539,29 @@ source lines' text (`contentHash`); a cluster's state is derived only
 after checking every carried run against the target snapshot's text at
 its lines (`verifiedMarks`): lines that read otherwise, or that are no
 changed lines, count as unmarked, so a translation bug can never mark
-lines of other content (principle 2). The fold itself stays diff-free. The fold sets a target line only when its source line
+lines of other content (principle 2). The fold sets a target line only when its source line
 holds, at that moment, a mark in that state, the reviewer's own or one
 carried into it (CAR-443: marks carry hop by hop, through any number of
 patch sets; before, one carry never fed another, and a line carried into
-PS2 was lost at PS3). Principle 2 still holds hop by hop: the engine
-names only lines its content-checked states hold (`statesOf`,
-`verifiedMarks`: a carry whose lines read otherwise never seeds another),
-an earlier patch set is read-only once a later one starts, each hop has
-its own content check, and an untick at a patch set carries nothing (no
-older mark comes back); a `lines` entry
+PS2 was lost at PS3). Principle 2 holds hop by hop, in the engine and in
+the fold alike: a carried source line counts only after its own content
+check passes on the source patch set's snapshot (`verifiedMarks`, as
+`statesOf` reads that patch set), so a carry whose lines read otherwise
+never seeds another; with no source snapshot the fold carries on only the
+source's own marks (fail closed). This is the one place the fold reads a
+diff for a review written since CAR-373: `legacyPatchsets` names, beside
+the patch sets holding old marks, those a `marks-carried` comes from that
+hold carries of their own (a chain of two hops or more), and the readers
+build their snapshots as they do for old marks. An earlier patch set is
+read-only once a later one starts, each hop has its own content check,
+and an untick at a patch set carries nothing from it; a `lines` entry
 only from the patch set the target follows. A cluster whose every line was
 carried from one patch set by one cluster rule reads as a whole carry
 ("carried" chip, and it carries on whole); otherwise its carried lines
 show as line carries ("N carried").
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
-since CAR-373 folds with no diff. Old events are read through the patch
+since CAR-373 folds with no diff, unless its carries chain (above). Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
 viewed, and those its `marks-carried` come from, on and on;
 `legacyPatchsets` names them), built lazily from the pins (the session's

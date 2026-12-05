@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bestCpuRatio } from "../../../test/cpu.js";
 import type { Cluster, Snapshot } from "../../shared/types.js";
 import { type CrbEvent, newEvent } from "./events.js";
-import { clusterStates, foldProgress } from "./fold.js";
+import { clusterStates, foldProgress, legacyPatchsets } from "./fold.js";
 import { contentHash } from "./lineMarks.js";
 
 /**
@@ -107,7 +107,11 @@ describe("foldProgress CPU (CAR-373)", () => {
  * reviewer ticking one more line and unticking another, so every patch
  * set's marks mix own and carried lines.
  */
-function chain(n: number): { snapshot: Snapshot; events: CrbEvent[] } {
+function chain(n: number): {
+	snapshot: Snapshot;
+	events: CrbEvent[];
+	snapshots: Map<string, Snapshot>;
+} {
 	const LINES = 40;
 	const cluster: Cluster = {
 		key: "c".repeat(64),
@@ -194,22 +198,48 @@ function chain(n: number): { snapshot: Snapshot; events: CrbEvent[] } {
 		events.push(mark(k, "reviewed", 10 + (k % LINES)));
 		events.push(mark(k, "unreviewed", 10 + ((k * 7) % LINES)));
 	}
-	return { snapshot: snapshot(n), events };
+	const snapshots = new Map(
+		Array.from({ length: n }, (_, i) => {
+			const s = snapshot(i + 1);
+			return [s.revision, s] as const;
+		}),
+	);
+	return { snapshot: snapshot(n), events, snapshots };
 }
+
+/**
+ * The fold as Home and the session read a chain: the latest patch set
+ * needed (its closure walked, every source's carried lines checked on its
+ * snapshot), and the snapshots that takes.
+ */
+const chainFoldOf =
+	({ snapshot, events, snapshots }: ReturnType<typeof chain>) =>
+	() => {
+		const need = [snapshot.revision];
+		const wanted = legacyPatchsets(events, need);
+		const lookup = new Map(
+			wanted.map((p) => [p.revision, snapshots.get(p.revision) as Snapshot]),
+		);
+		lookup.set(snapshot.revision, snapshot);
+		clusterStates(foldProgress(events, lookup, need), snapshot);
+	};
 
 describe("foldProgress CPU across patch sets (CAR-443)", () => {
 	it("a mark carried on through every patch set costs the same per patch set", () => {
 		const whole = chain(400);
 		const quarter = chain(100);
 		// Not vacuous: the last patch set holds lines carried from far back.
-		const last = clusterStates(foldProgress(whole.events), whole.snapshot);
+		const last = clusterStates(
+			foldProgress(whole.events, whole.snapshots),
+			whole.snapshot,
+		);
 		const entry = [...last.values()][0];
 		expect(entry?.linesCarried?.from).toBe(399);
 		expect(
 			(entry?.lines ?? []).reduce((n, [a, b]) => n + b - a, 0),
 		).toBeGreaterThan(10);
-		const { ratio } = bestCpuRatio(foldOf(whole), () => {
-			for (let k = 0; k < 4; k++) foldOf(quarter)();
+		const { ratio } = bestCpuRatio(chainFoldOf(whole), () => {
+			for (let k = 0; k < 4; k++) chainFoldOf(quarter)();
 		});
 		expect(ratio).toBeLessThan(2);
 	});

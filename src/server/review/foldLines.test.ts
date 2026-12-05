@@ -272,6 +272,67 @@ describe("marks-carried", () => {
 		});
 	});
 
+	it("never carries on a line whose carry into the source failed its content check", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			// A bad carry into PS2: its lines read otherwise than its check says.
+			carry([{ ...exact, check: contentHash(["k"], ["k"]) }]),
+			started(3, ps3.revision),
+			// A valid-looking carry on to PS3 (PS2's text is PS3's).
+			carry([same], 2, 3),
+		];
+		expect(states(events, ps2, lookup).has(key(1))).toBe(false);
+		expect(states(events, ps3, lookup).has(key(1))).toBe(false);
+	});
+
+	it("without the source's snapshot, carries on none of its carried lines (fail closed)", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			// One own line at PS2 beside the carried ones.
+			lineMarks(REV2, [{ state: "reviewed", new: [[17, 18]] }]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		const noPs2 = new Map([
+			[REV1, ps1],
+			[ps3.revision, ps3],
+		]);
+		expect(states(events, ps3, noPs2).get(key(1))).toEqual({
+			state: "unreviewed",
+			lines: [[4, 5]],
+			linesCarried: { from: 2, lines: [[4, 5]] },
+		});
+		expect(
+			legacyPatchsets(events, [ps3.revision]).map((p) => p.number),
+		).toEqual([2]);
+	});
+
 	it("never carries a line unticked at the patch set carried from, though carried into it", () => {
 		const ps3 = snap("3".repeat(64), ps2.files);
 		const lookup = new Map([...both, [ps3.revision, ps3]]);

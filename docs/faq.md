@@ -219,7 +219,9 @@ split or grown, a conflict resolved) is `reworked` or `new` and
 unreviewed. What a patch set shows reviewed, own or carried into it,
 carries on to the next push the same way, through any number of pushes;
 unticking a carried cluster or line is the reviewer's own word: it stays
-unticked, and nothing older comes back. Viewing the head carries provisionally; the first mark,
+unticked while the line stays as it was when unticked (a cluster the
+author later puts back exactly as an earlier patch set had it can carry
+that patch set's mark again). Viewing the head carries provisionally; the first mark,
 new thread or verdict there stores the carries with the new patch set.
 `docs/product-rules.md`, "Marks carry only exact changes".
 

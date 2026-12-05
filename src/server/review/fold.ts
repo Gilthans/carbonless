@@ -21,14 +21,17 @@ import {
 import {
 	type CarryCheck,
 	clusterLines,
+	type FileMarks,
 	fileMarksOf,
 	type LineMark,
 	marksOfEntry,
 	type PatchsetMarks,
 	realOf,
 	SIDES,
+	SideMarks,
 	type SideRanges,
 	statesOf,
+	verifiedMarks,
 } from "./lineMarks.js";
 import { splitCarries } from "./splitCarry.js";
 
@@ -530,21 +533,29 @@ export interface ProgressState {
 
 /**
  * The patch sets whose snapshot foldProgress needs to read `events`: those
- * holding old-format marks (by cluster key). None for a review written
- * since CAR-373 only: its fold needs no diff.
+ * holding old-format marks (by cluster key), and those a `marks-carried`
+ * reads that hold carries of their own (a carried source line carries on
+ * only once its own content check passes on that snapshot: CAR-443). None
+ * for a review written since CAR-373 whose carries are one hop each.
  */
 export function legacyPatchsets(
 	events: CrbEvent[],
 	/** Only those a fold that needs these patch sets reads (foldProgress `need`). */
 	need?: Iterable<string>,
 ): PatchsetRecord[] {
-	if (!events.some(isLegacyMark)) return [];
+	const legacy = events.some(isLegacyMark);
+	const chained = carriedSources(events);
+	if (!legacy && chained.size === 0) return [];
 	const { patchsets } = foldLegacy(events.filter((e) => !isLegacyMark(e)));
 	const wanted = new Set<string>();
 	const byNumber = new Map(patchsets.map((p) => [p.number, p.revision]));
 	for (const e of events) {
 		const target = legacyTarget(e, byNumber);
 		if (target) wanted.add(target);
+	}
+	for (const n of chained) {
+		const revision = byNumber.get(n);
+		if (revision) wanted.add(revision);
 	}
 	const closure =
 		need === undefined
@@ -553,6 +564,33 @@ export function legacyPatchsets(
 	return patchsets.filter(
 		(p) => wanted.has(p.revision) && (!closure || closure.has(p.revision)),
 	);
+}
+
+/** A side's marks without the lines the engine carried into it. */
+function ownOnly(side: SideMarks): SideMarks {
+	if (!side.segs.some((seg) => seg.mark.carried)) return side;
+	const out = new SideMarks();
+	out.segs = side.segs.filter((seg) => !seg.mark.carried);
+	return out;
+}
+
+/**
+ * The patch sets (by number) a `marks-carried` comes from that something
+ * was carried into: their carried lines carry on only through a check on
+ * their snapshot.
+ */
+function carriedSources(events: CrbEvent[]): Set<number> {
+	const into = new Set<number>();
+	const from = new Set<number>();
+	for (const e of events) {
+		if (e.type === "marks-carried") {
+			into.add(e.to);
+			from.add(e.from);
+		} else if (e.type === "carried" || e.type === "lines-carried") {
+			into.add(e.to);
+		}
+	}
+	return new Set([...from].filter((n) => into.has(n)));
 }
 
 /** The snapshot id an old-format mark event writes to. */
@@ -749,6 +787,27 @@ export function foldProgress(
 				const source = marks.get(from.revision);
 				const target = marks.get(to.revision);
 				if (!source || !target) break;
+				// A carried source line carries on only once its own carry
+				// passes its content check on the source's snapshot (as the
+				// source's view reads it: statesOf); no snapshot, no carried
+				// source line (fail closed, principle 2).
+				const sourceSnapshot = lookup(from);
+				const checked = new Map<string, FileMarks>();
+				const sourceOf = (path: string): FileMarks | undefined => {
+					const raw = source.get(path);
+					if (!raw) return undefined;
+					let out = checked.get(path);
+					if (!out) {
+						const clusters = sourceSnapshot?.files.find(
+							(f) => f.path === path,
+						)?.clusters;
+						out = clusters
+							? verifiedMarks(clusters, raw)
+							: { old: ownOnly(raw.old), new: ownOnly(raw.new) };
+						checked.set(path, out);
+					}
+					return out;
+				};
 				for (const entry of e.files) {
 					// Lines are unchanged since the patch set the target follows,
 					// and only that one (a cluster's carry may walk further back).
@@ -763,7 +822,7 @@ export function foldProgress(
 									[],
 							),
 					);
-					const sf = paired && source.get(entry.fromPath ?? entry.path);
+					const sf = paired && sourceOf(entry.fromPath ?? entry.path);
 					if (!sf) continue;
 					const tf = fileMarksOf(target, entry.path);
 					// What the target lines must read for the carry to count
@@ -851,17 +910,26 @@ function closureOf(
 	need: Set<string>,
 	revisions: ReadonlyMap<number, string>,
 ): Set<string> {
+	// The carries' sources by target, then a walk from `need`: one pass
+	// over the events and one visit per patch set, however long the chain
+	// (CAR-443: chained carries make long chains common).
+	const sourcesOf = new Map<string, string[]>();
+	for (const e of ordered) {
+		if (e.type !== "marks-carried") continue;
+		const to = revisions.get(e.to);
+		const from = revisions.get(e.from);
+		if (!to || !from) continue;
+		const list = sourcesOf.get(to);
+		if (list) list.push(from);
+		else sourcesOf.set(to, [from]);
+	}
 	const out = new Set(need);
-	for (let grew = true; grew; ) {
-		grew = false;
-		for (const e of ordered) {
-			if (e.type !== "marks-carried") continue;
-			const to = revisions.get(e.to);
-			const from = revisions.get(e.from);
-			if (to && from && out.has(to) && !out.has(from)) {
-				out.add(from);
-				grew = true;
-			}
+	const queue = [...out];
+	for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+		for (const from of sourcesOf.get(next) ?? []) {
+			if (out.has(from)) continue;
+			out.add(from);
+			queue.push(from);
 		}
 	}
 	return out;
