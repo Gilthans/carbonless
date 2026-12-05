@@ -903,6 +903,9 @@ test("the since view of Markdown shows only what changed since PS1: nothing PS1 
 	pr,
 	startCrb,
 }) => {
+	// A review, a push and the engine's answer, two files: past the default
+	// budget on a loaded machine.
+	test.slow();
 	const OTHER = "docs/other.md";
 	const p = await pr({
 		base: {
