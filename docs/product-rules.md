@@ -244,9 +244,12 @@ one click (a tap) with it open.
 
 After a push, a reviewer's mark moves to the new patch set only when the
 cluster it was on traces into the new head with the same removed and added
-lines, byte for byte (through a rebase, a merged-in base or a rename), and
-only a mark the reviewer made by hand: never one carried before by itself,
-never across a cluster the reviewer unticked. Everything else the author
+lines, byte for byte (through a rebase, a merged-in base or a rename),
+never across a cluster or line the reviewer unticked. A mark carried into
+a patch set counts there as the reviewer's own does, so it carries on to
+the next one under the same rules, hop by hop, through any number of
+patch sets (CAR-443; owner, 2026-12-05: "change marks don't carry over
+from more than 1 patchset ago" was a major bug). Everything else the author
 touched is reworked or new, and unreviewed. A carry is stored as a
 `carried` event when the reviewer first acts on the new patch set, and a
 carried event that doesn't check out (an unknown patch set, a source that

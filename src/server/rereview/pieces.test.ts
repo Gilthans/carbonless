@@ -12,7 +12,7 @@ import type { DiffLine, FileHunks, Snapshot } from "../../shared/types";
 import { matchDisplayHunk, SPLIT_CELLS } from "../../shared/whitespace";
 import { hunkView } from "../../web/files/whitespace";
 import { buildSnapshot, MARKDOWN_CUT_MAX_BYTES } from "../diff/snapshot";
-import { humanMarksOf } from "../review/coverage";
+import { effectiveMarksOf } from "../review/coverage";
 import type { StateEntry } from "../review/fold";
 import {
 	answerRereview,
@@ -872,7 +872,7 @@ describe("since pieces judged on the interdiff (CAR-218)", () => {
 			b,
 			answer,
 			0,
-			humanMarksOf(a, states),
+			effectiveMarksOf(a, states),
 		);
 		const linesOf = (p: SincePiece) => {
 			const out: DiffLine[] = [];

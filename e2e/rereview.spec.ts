@@ -5006,3 +5006,112 @@ test("a file back to the base's version since PS1 (gone from the full diff): its
 	await expect(again.getByTestId("not-here")).toHaveCount(0);
 	await expectNoPageOverflow(page);
 });
+
+/*
+ * CAR-443: marks carry through any number of patch sets. PS1 changes a
+ * block of core.ts, reviewed whole; PS2 edits two of its lines, and the
+ * reviewer ticks just those in the since view (the rest carried from
+ * PS1); PS3 leaves core.ts alone. At PS3 the block is reviewed, lines
+ * carried into PS2 included.
+ */
+const hopBlock = (at: Record<number, string>) =>
+	edit(
+		core,
+		Object.fromEntries(
+			Array.from({ length: 8 }, (_, i) => [
+				i + 5,
+				at[i + 5] ?? `core ${i + 5} changed`,
+			]),
+		),
+	);
+const hopFixture: PrOptions = {
+	base: { "src/core.ts": text(core) },
+	files: [{ message: "PS1", files: { "src/core.ts": hopBlock({}) } }],
+};
+const hopPs2 = {
+	message: "PS2",
+	files: {
+		"src/core.ts": hopBlock({ 6: "core 6 reworked", 10: "core 10 reworked" }),
+	},
+};
+const hopPs3 = { message: "PS3", files: { "src/other.ts": "other\n" } };
+
+test("marks carried into PS2 carry on to PS3: the block PS1 reviewed and PS2 edited in two ticked lines is reviewed at PS3 (CAR-443)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(hopFixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: the block, reviewed whole.
+	const coreS = await expand(page, "src/core.ts");
+	await expect(boxes(coreS)).toHaveCount(1);
+	await boxes(coreS).first().click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+
+	// PS2: the since view shows the two edited lines; ticking them starts PS2.
+	p.moveHead(hopPs2);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
+	await coreS.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(coreS)).toHaveCount(2, GIT_WAIT);
+	await boxes(coreS).nth(0).click();
+	await expect(boxes(coreS).nth(0)).toBeChecked();
+	await boxes(coreS).nth(1).click();
+	// Finished: it closes.
+	await expect(
+		coreS.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(
+		node(page, "ps2").getByRole("button", { name: "comparison target" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The full diff of PS2: the block reviewed, own and carried lines.
+	await toFullDiff(page);
+	await coreS.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(coreS).first()).toBeChecked();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+
+	// PS3 leaves core.ts alone: viewing its head, the block is reviewed.
+	p.moveHead(hopPs3);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	// Since PS2 only other.ts is to read: nothing of core.ts.
+	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	// The full diff: the base moves left twice, PS2 → PS1 → the branch.
+	await expect(
+		node(page, "ps2").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await page.keyboard.press("Control+Shift+[");
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await toFullDiff(page);
+	const block = fileSection(page, "src/core.ts");
+	await block.getByRole("button", { name: "Expand file" }).click();
+	await expect(boxes(block).first()).toBeChecked(GIT_WAIT);
+	await expect(boxes(block).first()).not.toHaveAttribute(
+		"aria-checked",
+		"mixed",
+	);
+	const row = (t: string) =>
+		block.getByTestId("diff-line").filter({ hasText: new RegExp(`^.*${t}$`) });
+	// A line carried from PS1 into PS2, and one the reviewer ticked at PS2.
+	await expect(row("core 5 changed")).toHaveAttribute("data-reviewed", "true");
+	await expect(row("core 6 reworked")).toHaveAttribute("data-reviewed", "true");
+
+	// Marking other.ts starts PS3: the block stays reviewed, after a reload too.
+	const other = await expand(page, "src/other.ts");
+	await boxes(other).first().click();
+	await expect(
+		node(page, "ps3").getByRole("button", { name: "comparison target" }),
+	).toBeVisible();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await page.reload();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+});
