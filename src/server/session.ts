@@ -937,7 +937,7 @@ export class Session {
 			marker: meta.preset,
 			owner: meta.owner,
 			repo: meta.repo,
-			headRepo: meta.headRepo,
+			headRepo: meta.headRepoGone ? null : meta.headRepo,
 			open: !over,
 			ownView: !asOf && !pinned && !options.review && !viewingOther,
 		});
@@ -1184,6 +1184,29 @@ export class Session {
 		);
 	}
 
+	/**
+	 * The preset's marker read again with the PR (Refresh): one added, or
+	 * a repo allowed, since the open counts now (never an earlier review's).
+	 */
+	async #rereadPreset(meta: PrMeta): Promise<void> {
+		if (this.options.review || this.#resetAway) return;
+		const on = await presetApplies({
+			marker: meta.preset,
+			owner: meta.owner,
+			repo: meta.repo,
+			headRepo: meta.headRepoGone ? null : meta.headRepo,
+			open: meta.state === "OPEN",
+			ownView: !this.options.asOf && !this.pinned && this.writes() === "on",
+		});
+		this.#presetMarker = on && meta.preset ? meta.preset : null;
+		const facts = await presetFacts(
+			this.#presetContext(),
+			this.#presetMarker,
+		).catch(() => this.#preset);
+		// The facts' own `changed` and `updated` come again from the tags.
+		this.#preset = facts;
+	}
+
 	#presetContext() {
 		return {
 			repo: this.repo,
@@ -1234,6 +1257,11 @@ export class Session {
 	 */
 	resetToPreset(): Promise<{ id: string }> {
 		return this.#exclusive(async () => {
+			// Another tab's Reset got here first: go where it went.
+			if (this.#resetAway) {
+				const current = await this.reviews.findReview(this.#meta);
+				return { id: current ?? this.reviewId };
+			}
 			const marker = this.#presetMarker;
 			if (!marker || !("name" in marker) || this.writes() !== "on") {
 				throw new WriteRefusedError("This review has no preset", "preset");
@@ -2991,7 +3019,8 @@ export class Session {
 	 */
 	writes(): PrOverview["writes"] {
 		if (this.options.asOf) return "as-of";
-		if (this.options.review) return "old-review";
+		// An earlier review, or this one once a Reset moved the PR on.
+		if (this.options.review || this.#resetAway) return "old-review";
 		const { viewer } = this.options;
 		if (viewer !== undefined && slugify(viewer) !== this.viewer)
 			return "viewer";
@@ -4029,6 +4058,7 @@ export class Session {
 				await this.#moveTo(progress, fetched);
 				this.#fetched(meta, fetched.mergeBase);
 				this.#head = await this.#headInfo(meta, fetched.mergeBase);
+				await this.#rereadPreset(meta);
 				this.#checkPresetUpdated();
 				return this.info();
 			}),

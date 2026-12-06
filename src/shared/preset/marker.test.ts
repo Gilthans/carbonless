@@ -40,3 +40,12 @@ describe("presetAllowed", () => {
 		expect(presetAllowed("acme", "widget2", ["acme/widget"])).toBe(false);
 	});
 });
+
+describe("the marker's bound (S10)", () => {
+	it("a marker over 200 characters is no marker; a body of unclosed ones reads fast as none", () => {
+		expect(
+			parsePresetMarker(`<!-- crb-preset: crb-preset/a${" ".repeat(200)} -->`),
+		).toBeNull();
+		expect(parsePresetMarker("<!--crb-preset:".repeat(4000))).toBeNull();
+	});
+});

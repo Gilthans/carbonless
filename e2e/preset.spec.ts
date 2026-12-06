@@ -212,12 +212,13 @@ test("PS3 against the base and since PS1: the preset's marks carried in, the lin
 		"3 / 4 lines reviewed",
 		GIT_WAIT,
 	);
-	// Since PS1: the two lines new since PS1 (gamma and delta), each a
-	// piece of its own to read in that comparison.
+	// Since PS1: gamma and delta, adjacent lines new since PS1, are one
+	// piece there; a piece counts reviewed only whole and delta is open
+	// (the page's own counting: a reviewer walking by hand gets the same).
 	await page.goto(reviewPage(s.url, "files", "?ps=3&from=1"));
 	await chooseUnit(page, "Lines");
 	await expect(reviewedSummary(page)).toContainText(
-		"/ 2 lines reviewed",
+		"0 / 2 lines reviewed",
 		GIT_WAIT,
 	);
 });
@@ -313,17 +314,20 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 	await (await firstClusterBox(page)).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	const views = ["?ps=2&from=1", "?ps=2&from=branch", "?ps=1&from=branch"];
-	const summaries = async (url: string) => {
-		const out: string[] = [];
-		for (const v of views) {
-			await page.goto(reviewPage(url, "files", v));
-			await chooseUnit(page, "Lines");
-			await expect(reviewedSummary(page)).toBeVisible(GIT_WAIT);
-			out.push((await reviewedSummary(page).textContent()) ?? "");
-		}
-		return out;
+	const open = async (url: string, v: string) => {
+		await page.goto(reviewPage(url, "files", v));
+		await chooseUnit(page, "Lines");
+		// Settled: the since view's answer in, no spinner where counts go.
+		await expect(reviewedSummary(page)).toBeVisible(GIT_WAIT);
+		await expect(page.getByRole("status", { name: /Computing/ })).toHaveCount(
+			0,
+		);
 	};
-	const byHand = await summaries(s.url);
+	const byHand: string[] = [];
+	for (const v of views) {
+		await open(s.url, v);
+		byHand.push((await reviewedSummary(page).textContent()) ?? "");
+	}
 	// The same case as a preset, applied by Reset into a new review.
 	const heads = [first, p.head()];
 	writePresetBranch(
@@ -337,9 +341,11 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 		),
 		[...heads, p.mergeBase],
 	);
-	await sharedCrb.reset();
+	// The repo allowed now; Refresh reads the marker again, and the
+	// review the walk started offers the preset.
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	await page.goto(s.url);
+	await page.getByRole("button", { name: "Refresh" }).click();
 	const banner = page.getByTestId("preset-banner");
 	await expect(banner).toContainText("Preset available", GIT_WAIT);
 	const before = page.url();
@@ -350,5 +356,9 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 		.click();
 	await expect(page).not.toHaveURL(before, GIT_WAIT);
 	await expect(banner).toContainText("Pre-made marks", GIT_WAIT);
-	expect(await summaries(page.url())).toEqual(byHand);
+	const presetUrl = page.url();
+	for (const [i, v] of views.entries()) {
+		await open(presetUrl, v);
+		await expect(reviewedSummary(page)).toHaveText(byHand[i] as string);
+	}
 });

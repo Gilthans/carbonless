@@ -530,4 +530,71 @@ describe("a preset on open (CAR-334)", () => {
 			expect(await norm(id)).toEqual(await norm(again.id));
 		});
 	});
+
+	describe("fix round 2", () => {
+		it("R1: a failure before patch set 3's start leaves PS1 and PS2 whole: 2 of 3", async () => {
+			const third = pr.moveHead({ "more.txt": "more\n" });
+			withBody(MARKER);
+			const file = good();
+			file.patchsets.push({ head: third, base: pr.mergeBase, marks: [] });
+			presetBranch(file, [...heads, third, pr.mergeBase]);
+			applyTestHooks.failAt = 3;
+			try {
+				const s = await Session.open(pr.arg, process.cwd());
+				expect(s.info().preset).toMatchObject({
+					state: "applied",
+					patchsets: { applied: 2, of: 3 },
+				});
+			} finally {
+				applyTestHooks.failAt = null;
+			}
+		});
+
+		it("R2: a deleted fork's PR never counts", async () => {
+			expect(
+				await presetApplies({
+					marker: { name: "crb-preset/demo" },
+					owner: "acme",
+					repo: "widget",
+					headRepo: null,
+					open: true,
+					ownView: true,
+				}),
+			).toBe(false);
+		});
+
+		it("R4: once reset away, the session writes nothing to GitHub either", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.writes()).toBe("on");
+			await s.resetToPreset();
+			expect(s.writes()).toBe("old-review");
+		});
+
+		it("R5: a PR with no marker and no tags reads no reviewer list", async () => {
+			withBody("plain");
+			const spawns = countSpawns();
+			try {
+				const s = await Session.open(pr.arg, process.cwd());
+				expect(s.info().preset).toBeUndefined();
+			} finally {
+				spawns.stop();
+			}
+			expect(
+				spawns.calls.filter((c) => c.includes("reviewers/*/progress")),
+			).toEqual([]);
+		});
+
+		it("Refresh reads the marker again: one added after the open counts", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			withBody("plain");
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.info().preset).toBeUndefined();
+			withBody(MARKER);
+			expect((await s.refresh()).preset).toMatchObject({
+				state: "available",
+				actions: true,
+			});
+		});
+	});
 });

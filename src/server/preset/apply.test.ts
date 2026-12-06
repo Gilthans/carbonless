@@ -294,4 +294,55 @@ describe("applyPreset", () => {
 			`preset storage: ${a.refs.length} refs; progress events ${a.bytes} bytes tagged, ${b.bytes} bytes untagged (${events.length} events)`,
 		);
 	});
+
+	it("S12: a since review-remaining marks a file-level change new since, as the page does", async () => {
+		const mode = createGitFixture([
+			{ message: "base", files: { "a.txt": t("x") } },
+			{ message: "PS1", files: { "a.txt": t("x", "alpha") } },
+			{
+				message: "PS2",
+				files: { "a.txt": t("x", "alpha", "beta") },
+				chmod: { "a.txt": "755" },
+			},
+		]);
+		try {
+			await runGit(repo, [
+				"fetch",
+				"--quiet",
+				mode.path,
+				"main:refs/heads/mode",
+			]);
+			const [b0, h1, h2] = mode.shas as [string, string, string];
+			const c = await ctx();
+			const r = await applyPreset(c, {
+				ok: true,
+				name: "crb-preset/mode",
+				commit: COMMIT,
+				preset: {
+					v: 1,
+					patchsets: [
+						{ head: h1, base: b0, marks: [{ do: "review-remaining" }] },
+						{
+							head: h2,
+							base: b0,
+							marks: [{ do: "review-remaining", since: 1, file: "a.txt" }],
+						},
+					],
+				},
+			});
+			expect(r).toMatchObject({ applied: 2, stopped: null, dropped: [] });
+			const snap = await buildSnapshot(repo, b0, h2);
+			const view = buildReviewView(
+				snap,
+				await svc.getProgress(c.reviewId, "dan", [snap]),
+			);
+			const level = view.files
+				.find((f) => f.path === "a.txt")
+				?.clusters.filter((cl) => cl.kind === "file");
+			expect(level?.length).toBeGreaterThan(0);
+			for (const cl of level ?? []) expect(cl.state).toBe("reviewed");
+		} finally {
+			mode.cleanup();
+		}
+	});
 });

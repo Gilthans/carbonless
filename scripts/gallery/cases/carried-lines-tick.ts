@@ -28,7 +28,7 @@ export default defineCase({
 	title:
 		"carried-lines-tick: ticking other lines keeps a line carry the engine's",
 	readme:
-		"A cluster PS2 grew around a blank PS1 reviewed (**1 carried**): ticking the since view's pieces keeps the blank the engine's carry, mixed or done, so in PS3 your three ticked lines carry and the blank stays the engine's carry (since CAR-443 it carries on too: 4 of 4); the whole-cluster box instead confirms it as yours (CAR-333).",
+		"A cluster PS2 grew around a blank PS1 reviewed (**1 carried**): ticking the since view's pieces keeps the blank the engine's carry, mixed or done (it still reads **1 carried**); the whole-cluster box instead confirms it as yours and the chip goes (CAR-333). In PS3 all four lines carry either way (CAR-443).",
 	base: { message: "carried-lines-tick: Kinds", files: { [KINDS]: kinds() } },
 	patchsets: [
 		{
@@ -96,7 +96,7 @@ export default defineCase({
 
 PS2's diff takes the *other* blank as the added one, so the cluster grows around a blank that is unchanged since PS1. A PS1 mark on it carries by line (a **line carry**, CAR-195), tagged **1 carried**.
 
-The bug: ticking any other line of the cluster (a since-view piece) turned the carried blank into your own mark. The badge went away, ticking the last piece wrote a whole "reviewed", and on the next push the blank carried again, though a line carry never carries further.
+The bug: ticking any other line of the cluster (a since-view piece) turned the carried blank into your own mark. The badge went away, ticking the last piece wrote a whole "reviewed", and on the next push the blank carried as yours.
 
 Built with \`pnpm gallery-case carried-lines-tick\` (carbonless, \`scripts/gallery/cases/carried-lines-tick.ts\`) as a preset: whoever opens this PR in crb gets its patch sets with steps 1, 3 and 4 made (the banner says so), so it opens on step 5. **Reset to preset** puts it back. \`--upto 2\` builds it with only PS1 marked, to walk steps 2 to 4 by hand.
 
@@ -106,8 +106,8 @@ What to look at:
 2. PS2 (\`{ps2}\`), since PS1: three pieces (\`Extra\`, the old comment and set, the new comment and set). 1 of 4 lines reviewed: the blank.
 3. Tick the \`Extra\` piece. Switch the comparison base to the base branch (full diff): the cluster is mixed and still reads **1 carried**.
 4. Back to since PS1, tick the other two pieces. The file closes, done. In the full diff the cluster is reviewed and still reads **1 carried**.
-5. PS3 (head), in the full diff: \`Kinds.cs\` shows 4 of 4 lines reviewed. Your three ticked lines carried, and since CAR-443 (marks carry through any number of patch sets) the blank's engine carry carries on too.
-6. Control: start over and, in step 4, use the cluster's own box in the full diff instead (or tick the blank yourself after unticking it). That confirms the blank as yours, and in PS3 the whole cluster carries.
+5. PS3 (head), in the full diff: \`Kinds.cs\` shows 4 of 4 lines reviewed, all **4 carried** from PS2: your three ticked lines and, since CAR-443 (marks carry through any number of patch sets), the engine's carry of the blank too.
+6. Control: start over and, in step 4, use the cluster's own box in the full diff instead (or tick the blank yourself after unticking it). That confirms the blank as yours: in PS2 the cluster no longer reads **1 carried**. PS3 then reads as in step 5.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 `,

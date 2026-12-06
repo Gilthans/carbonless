@@ -39,6 +39,19 @@ test("carried-lines-tick as a preset opens on PS3 with step 5's outcome (gallery
 	// blank too (marks carry through any number of patch sets since
 	// CAR-443): 4 of 4.
 	await expect(fileSection(page, KINDS)).toContainText("4 / 4", GIT_WAIT);
+	// All four lines carried from PS2: the three ticks and the blank's
+	// engine carry (CAR-443).
+	await fileSection(page, KINDS)
+		.getByRole("button", { name: "Expand file" })
+		.click();
+	await expect(fileSection(page, KINDS)).toContainText("4 carried", GIT_WAIT);
+	// PS2 after the preset's three ticks (step 4): the blank still the
+	// engine's, "1 carried".
+	await openFiles(page, reviewPage(s.url, "", "?ps=2&from=branch"), "Lines");
+	await fileSection(page, KINDS)
+		.getByRole("button", { name: "Expand file" })
+		.click();
+	await expect(fileSection(page, KINDS)).toContainText("1 carried", GIT_WAIT);
 });
 
 test("carried-lines-tick --upto 2: PS2 opens with only PS1 marked", async ({

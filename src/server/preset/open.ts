@@ -28,14 +28,16 @@ export async function presetApplies(input: {
 	marker: PresetMarker | undefined;
 	owner: string;
 	repo: string;
-	/** The head branch's owner/repo. */
-	headRepo?: string;
+	/** The head branch's owner/repo; null: its repository is gone (a deleted fork). */
+	headRepo?: string | null;
 	open: boolean;
 	ownView: boolean;
 }): Promise<boolean> {
 	if (!input.marker || !input.open || !input.ownView) return false;
 	// A fork's head lives under another owner (GitHub forks into another
 	// account only): its body is the fork author's, never the repo's.
+	// A deleted fork: whose it was can't be told, so it never counts.
+	if (input.headRepo === null) return false;
 	const headOwner = input.headRepo?.split("/")[0];
 	if (
 		headOwner !== undefined &&
@@ -118,7 +120,11 @@ export async function notePresetResult(
 	if (result.applied === 0) return;
 	await writePresetNote(reviewId, viewer, {
 		dropped: result.dropped,
-		...(result.stopped === "failed" ? { failedAt: result.applied } : {}),
+		// Only a failure inside a patch set's marks leaves it in part: one
+		// before a start leaves every started patch set whole.
+		...(result.stopped === "failed" && result.failedInMarks
+			? { failedAt: result.applied }
+			: {}),
 	}).catch(() => {});
 }
 
@@ -133,12 +139,16 @@ export async function presetFacts(
 	marker: PresetMarker | null,
 	actions = marker !== null,
 ): Promise<PresetInfo | null> {
-	const [events, note, reviewers] = await Promise.all([
-		ctx.reviews.progressEvents(ctx.reviewId, ctx.viewer),
+	const tags = presetTags(
+		await ctx.reviews.progressEvents(ctx.reviewId, ctx.viewer),
+		ctx.viewer,
+	);
+	// Nothing to telegraph: no more reads (every PR's open passes here).
+	if (tags.tag === null && !marker) return null;
+	const [note, reviewers] = await Promise.all([
 		readPresetNote(ctx.reviewId, ctx.viewer).catch(() => null),
 		ctx.reviews.reviewersWithProgress(ctx.reviewId).catch(() => []),
 	]);
-	const tags = presetTags(events, ctx.viewer);
 	const otherReviewers = reviewers.some((r) => r !== ctx.viewer);
 	if (tags.tag === null) {
 		if (!marker) return null;

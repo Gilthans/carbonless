@@ -44,6 +44,8 @@ export interface PrMeta {
 	 * isn't kept.
 	 */
 	preset?: PresetMarker;
+	/** The head repository is gone (a deleted fork): headRepo is the base's stand-in. */
+	headRepoGone?: true;
 }
 
 const NOT_INSTALLED =
@@ -475,10 +477,11 @@ export async function fetchPrMeta(
 	const headOwner = rec(v.headRepositoryOwner).login;
 	const headName = rec(v.headRepository).name;
 	// A deleted fork has no head repository; the PR head still lives in the base repo.
-	const headRepo =
-		typeof headOwner === "string" && typeof headName === "string"
-			? `${headOwner}/${headName}`
-			: `${ref.owner}/${ref.repo}`;
+	const headKnown =
+		typeof headOwner === "string" && typeof headName === "string";
+	const headRepo = headKnown
+		? `${headOwner}/${headName}`
+		: `${ref.owner}/${ref.repo}`;
 	// The PR's own URL carries GitHub's canonical owner/repo spelling (and
 	// follows renames); use it so every spelling maps to one cache dir and key.
 	const url = typeof v.url === "string" ? v.url : "";
@@ -504,6 +507,7 @@ export async function fetchPrMeta(
 		headOid: headRefOid,
 		state: v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN",
 		...(preset ? { preset } : {}),
+		...(headKnown ? {} : { headRepoGone: true as const }),
 	};
 }
 

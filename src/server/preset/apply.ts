@@ -64,6 +64,11 @@ export interface ApplyResult {
 	stopped: null | "started" | "failed";
 	/** With "failed" before any write: why (the banner's reason). */
 	error?: string;
+	/**
+	 * With "failed": a failure while marking patch set `applied` (its start
+	 * written, its marks in part), rather than before a start.
+	 */
+	failedInMarks?: true;
 }
 
 /** One apply per review at a time in this process (two tabs). */
@@ -185,6 +190,7 @@ async function apply(
 	};
 
 	let applied = 0;
+	let marking = false;
 	try {
 		for (const [i, ps] of list.entries()) {
 			const n = i + 1;
@@ -224,11 +230,16 @@ async function apply(
 				return result(applied, "started");
 			}
 			applied = n;
+			marking = true;
 			await markPatchset(n, snapshot, ps.marks);
+			marking = false;
 		}
 	} catch (error) {
 		console.warn(`crb: preset ${loaded.name}: ${(error as Error).message}`);
-		return result(applied, "failed");
+		return {
+			...result(applied, "failed"),
+			...(marking ? { failedInMarks: true as const } : {}),
+		};
 	}
 	return result(applied, null);
 

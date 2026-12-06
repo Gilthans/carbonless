@@ -246,3 +246,49 @@ test("the longest banner on a phone: a long name, dropped marks, changed and Res
 		'no changed line "nope" in a.txt',
 	);
 });
+
+test("the review a Reset replaced: its marks locked, a link to the current review", async ({
+	page,
+	context,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	// Tab A on Files, with a mark of its own.
+	await openFiles(page, s.url, "Lines");
+	await (await firstClusterBox(page)).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// Tab B resets.
+	const other = await context.newPage();
+	await other.goto(s.url);
+	await other
+		.getByTestId("preset-banner")
+		.getByRole("button", { name: "Reset to preset" })
+		.click();
+	const before = other.url();
+	await other
+		.getByTestId("preset-reset-confirm")
+		.getByRole("button", { name: "Reset" })
+		.click();
+	await expect(other).not.toHaveURL(before, GIT_WAIT);
+	const current = /\/r\/([0-9a-z]{26})/.exec(other.url())?.[1] as string;
+	await other.close();
+	// Tab A, reloaded: the earlier review, read-only, pointing on.
+	await page.reload();
+	await expect(page.getByTestId("read-only-note")).toContainText(
+		"Earlier review · read-only",
+		GIT_WAIT,
+	);
+	await expect(await firstClusterBox(page)).toBeDisabled();
+	const link = page
+		.getByTestId("read-only-note")
+		.getByRole("link", { name: "Current review" });
+	await expect(link).toHaveAttribute(
+		"href",
+		new RegExp(`^/r/${current}/files`),
+	);
+	expect(await link.getAttribute("href")).not.toMatch(/[?&](ps|from)=/);
+});

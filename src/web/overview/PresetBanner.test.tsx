@@ -165,9 +165,13 @@ describe("PresetBanner", () => {
 		expect(
 			screen.getByRole("status", { name: "Applying preset…" }),
 		).toBeTruthy();
-		// The content stays under the overlay (nothing moves); its actions hidden.
+		// The content stays under the opaque overlay (nothing moves), hidden
+		// from assistive tech: no Reset to reach.
 		expect(banner().textContent).toContain("Pre-made marks");
-		expect(reset()?.closest(".invisible")).not.toBeNull();
+		const content = screen.getByTestId("preset-banner-content");
+		expect(content.getAttribute("aria-hidden")).toBe("true");
+		expect(content.textContent).toContain("Pre-made marks");
+		expect(reset()).toBeNull();
 	});
 
 	it("W1: without actions (a closed PR, an earlier review) it telegraphs only; an earlier review links the current one", () => {

@@ -148,126 +148,141 @@ export function PresetBanner(): ReactNode {
 		>
 			{busy && (
 				// Laid over the banner: its height kept, nothing below moves.
-				<span
-					className={`absolute inset-0 z-10 flex items-center rounded-lg px-3 ${error ? "bg-warn/10" : "bg-accent/10"} backdrop-blur-sm`}
-				>
-					<Spinner label="Applying preset…">
-						<span className="text-sm text-ink">Applying preset…</span>
-					</Spinner>
+				<span className="absolute inset-0 z-10 rounded-lg bg-surface">
+					<span
+						className={`flex h-full items-center rounded-lg px-3 ${error ? "bg-warn/10" : "bg-accent/10"}`}
+					>
+						<Spinner label="Applying preset…">
+							<span className="text-sm text-ink">Applying preset…</span>
+						</Spinner>
+					</span>
 				</span>
 			)}
-			<LabeledIcon
-				icon={Icon}
-				label={PRESET_ICON_LABEL}
-				className={error ? "text-warn" : "text-accent"}
-			/>
-			{error ? (
-				<span className="text-sm font-semibold text-ink">
-					Preset couldn't load
-					{p.error ? (
-						<span className="font-normal text-muted">: {p.error}</span>
-					) : null}
-				</span>
-			) : (
-				<>
+			{/* Covered while busy: hidden from assistive tech too. */}
+			<div
+				className="contents"
+				data-testid="preset-banner-content"
+				aria-hidden={busy ? true : undefined}
+			>
+				<LabeledIcon
+					icon={Icon}
+					label={PRESET_ICON_LABEL}
+					className={error ? "text-warn" : "text-accent"}
+				/>
+				{error ? (
 					<span className="text-sm font-semibold text-ink">
-						{p.state === "available" ? "Preset available" : "Pre-made marks"}
+						Preset couldn't load
+						{p.error ? (
+							<span className="font-normal text-muted">: {p.error}</span>
+						) : null}
 					</span>
-					<Chip
-						tip={
-							p.commit ? (
-								<>
-									{p.commit}
-									{p.appliedAt !== null && (
-										<>
-											{" · "}
-											<RelativeTime iso={new Date(p.appliedAt).toISOString()} />
-										</>
-									)}
-								</>
-							) : (
-								p.name
-							)
-						}
-					>
-						{p.name}
-					</Chip>
-					{p.state === "applied" && p.changed && (
-						<span className="text-sm text-muted">· changed</span>
-					)}
-					{p.state === "applied" && p.updated === true && (
-						<span className="text-sm text-muted">· preset updated</span>
-					)}
-					{p.replacedBy && (
-						<>
-							<span className="text-sm text-muted">· replaced</span>
-							<a
-								href={`/r/${p.replacedBy}${window.location.search}`}
-								className="inline-flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-							>
-								Current review
-							</a>
-						</>
-					)}
-					{dropped > 0 && (
+				) : (
+					<>
+						<span className="text-sm font-semibold text-ink">
+							{p.state === "available" ? "Preset available" : "Pre-made marks"}
+						</span>
 						<Chip
-							warn
-							testId="preset-dropped"
 							tip={
-								<ul>
-									{p.dropped.map((d) => (
-										<li key={`${d.patchset} ${d.file} ${d.line} ${d.why}`}>
-											PS{d.patchset}
-											{d.file ? ` ${d.file}` : ""}
-											{d.line ? `: ${d.line}` : ""} ({d.why})
-										</li>
-									))}
-								</ul>
+								p.commit ? (
+									<>
+										{p.commit}
+										{p.appliedAt !== null && (
+											<>
+												{" · "}
+												<RelativeTime
+													iso={new Date(p.appliedAt).toISOString()}
+												/>
+											</>
+										)}
+									</>
+								) : (
+									p.name
+								)
 							}
 						>
-							{dropped === 1
-								? "1 mark didn't apply"
-								: `${dropped} marks didn't apply`}
+							{p.name}
 						</Chip>
-					)}
-					{partial && (
-						<Chip warn tip="The preset applied in part">
-							PS{partial.applied} of {partial.of}
-						</Chip>
-					)}
-				</>
-			)}
-			{failure && (
-				<Chip warn tip={failure.message}>
-					{failure.message}
-				</Chip>
-			)}
-			<span className={`ml-auto flex items-center ${busy ? "invisible" : ""}`}>
-				{error && actions ? (
-					<button
-						type="button"
-						onClick={() => retry.mutate()}
-						className={`${button} border-warn/60 text-ink hover:bg-warn/15`}
-					>
-						<SyncIcon size={16} aria-hidden />
-						Try again
-					</button>
-				) : resettable ? (
-					<button
-						ref={resetButton}
-						type="button"
-						onClick={() => setAsking(true)}
-						className={`${button} border-accent/60 text-ink hover:bg-accent/15`}
-					>
-						<UndoIcon size={16} aria-hidden />
-						Reset to preset
-					</button>
-				) : checking ? (
-					<span className="flex min-h-10 items-center px-3">
-						<Spinner label="Checking the preset" />
-					</span>
-				) : null}
-			</span>
+						{p.state === "applied" && p.changed && (
+							<span className="text-sm text-muted">· changed</span>
+						)}
+						{p.state === "applied" && p.updated === true && (
+							<span className="text-sm text-muted">· preset updated</span>
+						)}
+						{p.replacedBy && (
+							<>
+								<span className="text-sm text-muted">· replaced</span>
+								<a
+									href={`/r/${p.replacedBy}${window.location.search}`}
+									className="inline-flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+								>
+									Current review
+								</a>
+							</>
+						)}
+						{dropped > 0 && (
+							<Chip
+								warn
+								testId="preset-dropped"
+								tip={
+									<ul>
+										{p.dropped.map((d) => (
+											<li key={`${d.patchset} ${d.file} ${d.line} ${d.why}`}>
+												PS{d.patchset}
+												{d.file ? ` ${d.file}` : ""}
+												{d.line ? `: ${d.line}` : ""} ({d.why})
+											</li>
+										))}
+									</ul>
+								}
+							>
+								{dropped === 1
+									? "1 mark didn't apply"
+									: `${dropped} marks didn't apply`}
+							</Chip>
+						)}
+						{partial && (
+							<Chip warn tip="The preset applied in part">
+								PS{partial.applied} of {partial.of}
+							</Chip>
+						)}
+					</>
+				)}
+				{failure && (
+					<Chip warn tip={failure.message}>
+						{failure.message}
+					</Chip>
+				)}
+				<span
+					// Reset's slot holds its 40 px whenever the banner can act, so
+					// the checking spinner coming and going moves nothing.
+					className={`ml-auto flex items-center ${actions ? "min-h-10 min-w-10" : ""} ${busy ? "invisible" : ""}`}
+				>
+					{error && actions ? (
+						<button
+							type="button"
+							onClick={() => retry.mutate()}
+							className={`${button} border-warn/60 text-ink hover:bg-warn/15`}
+						>
+							<SyncIcon size={16} aria-hidden />
+							Try again
+						</button>
+					) : resettable ? (
+						<button
+							ref={resetButton}
+							type="button"
+							onClick={() => setAsking(true)}
+							className={`${button} border-accent/60 text-ink hover:bg-accent/15`}
+						>
+							<UndoIcon size={16} aria-hidden />
+							Reset to preset
+						</button>
+					) : checking ? (
+						<span className="flex min-h-10 items-center px-3">
+							<Spinner label="Checking the preset" />
+						</span>
+					) : null}
+				</span>
+			</div>
 			{asking && (
 				<ConfirmPopover
 					anchor={resetButton}

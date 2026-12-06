@@ -812,6 +812,19 @@ function FilesAddress(props: {
 	return null;
 }
 
+/**
+ * The current review's Files page, from an earlier review's (CAR-334): the
+ * URL's other params kept (the access key), never its comparison, which
+ * names patch sets of the earlier review.
+ */
+export function currentReviewHref(id: string): string {
+	const params = new URLSearchParams(window.location.search);
+	params.delete("ps");
+	params.delete("from");
+	const search = params.toString();
+	return `/r/${id}/files${search ? `?${search}` : ""}`;
+}
+
 export function FilesPage() {
 	/**
 	 * A move on's smooth scroll still under way (smoothScroll.ts): any newer
@@ -2348,7 +2361,9 @@ export function FilesPage() {
 															</span>
 															{earlierReview.current && (
 																<a
-																	href={`/r/${earlierReview.current}/files${window.location.search}`}
+																	href={currentReviewHref(
+																		earlierReview.current,
+																	)}
 																	className="inline-flex min-h-10 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 																>
 																	Current review

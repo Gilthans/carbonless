@@ -14,7 +14,7 @@ import {
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
 import splitLineCarry from "./cases/split-line-carry";
-import { checkPreset, presetFile, presetMarker } from "./preset";
+import { checkPreset, presetFile, presetMarker, withMarker } from "./preset";
 
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
@@ -70,6 +70,24 @@ describe("presetFile", () => {
 
 	it("has the marker the PR body carries", () => {
 		expect(presetMarker(three)).toBe("<!-- crb-preset: crb-preset/three -->");
+	});
+});
+
+describe("withMarker", () => {
+	const m = "<!-- crb-preset: crb-preset/three -->";
+	it("puts the marker first when the body has none", () => {
+		expect(withMarker("Body.", m)).toBe(`${m}\n\nBody.`);
+	});
+	it("keeps a body whose marker is already this one", () => {
+		const body = `${m}\n\nBody.`;
+		expect(withMarker(body, m)).toBe(body);
+	});
+	it("replaces the first marker only (the one crb reads)", () => {
+		const body =
+			"x <!-- crb-preset: crb-preset/old --> y <!-- crb-preset: crb-preset/two -->";
+		expect(withMarker(body, m)).toBe(
+			`x ${m} y <!-- crb-preset: crb-preset/two -->`,
+		);
 	});
 });
 

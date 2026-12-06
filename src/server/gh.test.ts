@@ -348,6 +348,8 @@ describe("runGh with a fake gh", () => {
 		expect(JSON.stringify(meta)).not.toContain("hi");
 		setEnv({ FAKE_VIEW: JSON.stringify(view) });
 		expect((await fetchPrMeta(ref)).preset).toBeUndefined();
+		// The view has no head repository: a deleted fork's PR (CAR-334 R2).
+		expect((await fetchPrMeta(ref)).headRepoGone).toBe(true);
 		expect(log()).toContain("body");
 	});
 
