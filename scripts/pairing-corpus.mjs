@@ -130,6 +130,7 @@ function write(path, text) {
 async function fetchPr(lang, repo, number) {
 	const pr = await gh(`repos/${repo}/pulls/${number}`);
 	if (!pr?.merged_at || pr.changed_files > 40) return false;
+	if (withPs1 && pr.commits < 2) return false;
 	const files = await gh(`repos/${repo}/pulls/${number}/files?per_page=100`);
 	if (!files) return false;
 	const picked = files
