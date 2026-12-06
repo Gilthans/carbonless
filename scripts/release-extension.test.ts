@@ -11,10 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PERMISSIONS } from "../extension/scripts/manifest.mjs";
 import { GIT_TEST_TIMEOUTS } from "../test/git-fixture";
 import {
 	EXTENSION_CHANGELOG_TITLE,
 	EXTENSION_NOTES_DIR,
+	EXTENSION_PERMISSIONS,
 	extensionManifestProblems,
 	extensionPlan,
 	extensionRange,
@@ -632,6 +634,7 @@ describe("extension releases (CAR-370)", {
 				"activeTab",
 				"declarativeContent",
 				"contextMenus",
+				"alarms",
 			],
 		};
 		expect(extensionManifestProblems(JSON.stringify(ok), "0.2.0")).toEqual([]);
@@ -651,10 +654,14 @@ describe("extension releases (CAR-370)", {
 			"manifest_version isn't 3",
 			"version is 0.1.0, not 0.2.0",
 			"it has a key (the store refuses one)",
-			'permissions are ["activeTab","contextMenus","declarativeContent","storage","tabs"], not exactly activeTab, contextMenus, declarativeContent, storage',
+			'permissions are ["activeTab","alarms","contextMenus","declarativeContent","storage","tabs"], not exactly activeTab, alarms, contextMenus, declarativeContent, storage',
 			"it has host_permissions",
 		]);
 		expect(extensionManifestProblems("{", "0.2.0")[0]).toMatch(/isn't JSON/);
+	});
+
+	it("ci:extension-zip allows exactly the permissions the extension's build asks for", () => {
+		expect([...EXTENSION_PERMISSIONS]).toEqual([...PERMISSIONS].sort());
 	});
 
 	it("bumps extension/package.json's version, keeping its formatting", () => {
