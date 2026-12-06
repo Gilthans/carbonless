@@ -105,7 +105,10 @@ const AROUND = 4;
 
 function pre(text: string, other: string, sbs: boolean): string {
 	const lines = text.split("\n");
-	const changed = changedLines(other.split("\n"), lines);
+	// A piece's or cluster's number shifts with the cut before it: not a change.
+	const plain = (t: string) =>
+		t.split("\n").map((l) => l.replace(/(piece|cluster) \d+/g, "$1"));
+	const changed = changedLines(plain(other), plain(text));
 	// Headings (hunks, runs, files) stay: they say where a row is.
 	const near = (i: number) => {
 		for (let k = i - AROUND; k <= i + AROUND; k++)
