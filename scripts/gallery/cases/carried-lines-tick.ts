@@ -3,8 +3,9 @@ import { defineCase, text } from "../case";
 /**
  * CAR-333 (gallery #79): ticking the since view's pieces of a cluster PS2
  * grew around a blank PS1 reviewed keeps the blank the engine's line carry.
- * The run marks PS1 (Mark remaining reviewed) and PS2's three pieces, so PS3
- * opens on the outcome; `--upto 2` stops on PS2 for the walk by hand.
+ * The preset marks PS1 (Mark remaining reviewed) and PS2's three pieces in
+ * the since view, so PS3 opens on the outcome; `--upto 2` stops on PS2 for
+ * the walk by hand.
  */
 const kinds = (...body: string[]) =>
 	text(
@@ -51,23 +52,31 @@ export default defineCase({
 					'    private static readonly HashSet<string> Plain = new(["a", "b", Extra]);',
 				),
 			},
-			// The since view's three pieces, one at a time, as steps 3 and 4.
+			// The since view's three pieces against PS1, one at a time, as
+			// steps 3 and 4 tick them.
 			marks: [
 				{
 					do: "tick",
+					since: 1,
 					file: KINDS,
-					lines: ['private const string Extra = "c";'],
+					lines: ['+ private const string Extra = "c";'],
 				},
 				{
 					do: "tick",
-					file: KINDS,
-					lines: ["// The plain kinds and the extra one, any case."],
-				},
-				{
-					do: "tick",
+					since: 1,
 					file: KINDS,
 					lines: [
-						'private static readonly HashSet<string> Plain = new(["a", "b", Extra]);',
+						"- // The plain kinds, any case.",
+						'- private static readonly HashSet<string> Plain = new(["a", "b"]);',
+					],
+				},
+				{
+					do: "tick",
+					since: 1,
+					file: KINDS,
+					lines: [
+						"+ // The plain kinds and the extra one, any case.",
+						'+ private static readonly HashSet<string> Plain = new(["a", "b", Extra]);',
 					],
 				},
 			],
@@ -89,7 +98,7 @@ PS2's diff takes the *other* blank as the added one, so the cluster grows around
 
 The bug: ticking any other line of the cluster (a since-view piece) turned the carried blank into your own mark. The badge went away, ticking the last piece wrote a whole "reviewed", and on the next push the blank carried again, though a line carry never carries further.
 
-Built with \`pnpm gallery-case carried-lines-tick\` (carbonless, \`scripts/gallery/cases/carried-lines-tick.ts\`): it pushes each patch set in turn and makes steps 1, 3 and 4 through crb, so the review it prints opens on step 5. \`--upto 2\` stops on PS2 with only PS1 marked, to walk steps 2 to 4 by hand.
+Built with \`pnpm gallery-case carried-lines-tick\` (carbonless, \`scripts/gallery/cases/carried-lines-tick.ts\`) as a preset: whoever opens this PR in crb gets its patch sets with steps 1, 3 and 4 made (the banner says so), so it opens on step 5. **Reset to preset** puts it back. \`--upto 2\` builds it with only PS1 marked, to walk steps 2 to 4 by hand.
 
 What to look at:
 

@@ -243,18 +243,3 @@ export function resolveMark(view: ReviewView, mark: Mark): Resolved {
 		}
 	}
 }
-
-/** A short line for the log: what a mark does. */
-export function describeMark(mark: Mark): string {
-	switch (mark.do) {
-		case "review-remaining":
-		case "cross-remaining":
-			return `${mark.do} ${mark.file ?? "(every file)"}`;
-		case "review":
-		case "cross-off":
-		case "unreview":
-			return `${mark.do} ${mark.file}: the cluster of "${mark.cluster}"`;
-		default:
-			return `${mark.do} ${mark.file}: ${mark.lines.map((l) => `"${l}"`).join(", ")}`;
-	}
-}

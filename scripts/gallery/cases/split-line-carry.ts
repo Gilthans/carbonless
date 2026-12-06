@@ -101,7 +101,7 @@ Against the base, PS2's change is one git hunk that carbonless cuts into three p
 
 The bug: when a later snapshot of the same patch set cut such a hunk into pieces (a crb upgrade that adds or moves a cut, CAR-156/CAR-235), the line-carried lines landed on the piece as if you had ticked them yourself. No carried badge, and the next push carried them on again, which a line carry never does. That path needs a snapshot built by an older crb, so this PR shows what you should see instead. The re-cut path itself is covered by unit tests in carbonless (\`fold.test.ts\`, \`splitCarry.test.ts\`).
 
-Built with \`pnpm gallery-case split-line-carry\` (carbonless, \`scripts/gallery/cases/split-line-carry.ts\`): it pushes each patch set in turn and makes steps 1 and 3 through crb, so the review it prints opens on step 4. \`--upto 2\` stops on PS2 with only PS1 reviewed, to walk from step 2 by hand.
+Built with \`pnpm gallery-case split-line-carry\` (carbonless, \`scripts/gallery/cases/split-line-carry.ts\`)) as a preset: whoever opens this PR in crb gets its patch sets with steps 1 and 3 made (the banner says so), so it opens on step 4. **Reset to preset** puts it back. \`--upto 2\` builds it with only PS1 reviewed, to walk from step 2 by hand.
 
 What to look at:
 
