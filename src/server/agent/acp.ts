@@ -11,7 +11,6 @@ import type {
 	RequestPermissionResponse,
 	SessionUpdate,
 } from "@agentclientprotocol/sdk";
-import spawn from "cross-spawn";
 import {
 	AGENT_ENV_MASK,
 	type AgentCheck,
@@ -20,21 +19,23 @@ import {
 	type AgentStop,
 } from "../../shared/agent.js";
 import { inheritedEnv } from "../git.js";
+import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
 import { killWindowsTree } from "../winTree.js";
 import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
-let sdk: Promise<Sdk> | undefined;
 /**
  * The ACP SDK, loaded on first use (an agent started or checked): it costs
  * ~140 ms of CPU, which every crb serve start would pay (CAR-105).
  */
-const loadSdk = (): Promise<Sdk> => {
-	sdk ??= import("@agentclientprotocol/sdk");
-	return sdk;
-};
+const loadSdk = lazyLoad(
+	(): Promise<Sdk> => import("@agentclientprotocol/sdk"),
+);
+
+/** cross-spawn (and which, isexe…), on an agent's first start too (CAR-433). */
+const loadSpawn = lazyLoad(() => import("cross-spawn").then((m) => m.default));
 
 /** How long spawn + initialize + session/new may take. */
 const AGENT_START_MS = 60_000;
@@ -482,7 +483,10 @@ async function start(
 	then: (s: Started) => Promise<void>,
 ): Promise<Started> {
 	checkCommand(opts.command, opts.args);
-	const { client, methods, ndJsonStream } = await loadSdk();
+	const [{ client, methods, ndJsonStream }, spawn] = await Promise.all([
+		loadSdk(),
+		loadSpawn(),
+	]);
 	// Stopped (the session closing, crb exiting) while the SDK loaded: no
 	// process to start, and none to kill.
 	if (opts.signal?.aborted)

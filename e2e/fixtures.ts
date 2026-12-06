@@ -87,6 +87,12 @@ export interface Crb {
 	 * next ask due. Answers how many it aged. Rejects on a shared server.
 	 */
 	homeAge(repo: string, ms: number, numbers?: number[]): Promise<number>;
+	/**
+	 * The test's own crb serve's POST /api/_test/turn-age: all of Home's
+	 * data `ms` older, so the next turn read starts a refresh (CAR-413).
+	 * Rejects on a shared server.
+	 */
+	turnAge(ms: number): Promise<void>;
 }
 
 /**
@@ -362,7 +368,7 @@ export const test = base.extend<
 					() =>
 						startServe(workdir, serve, {
 							...crbEnv(workdir),
-							// Its test hooks (Crb.homeAge), on this token only.
+							// Its test hooks (Crb.homeAge, turnAge), on this token only.
 							[TEST_HOOKS_ENV]: ownHooks,
 							...(browserTrace && {
 								CRB_TRACE_DIR: join(workdir, "trace"),
@@ -467,7 +473,26 @@ export const test = base.extend<
 					if (!res.ok) throw new Error(`home-age answered ${res.status}`);
 					return ((await res.json()) as { aged: number }).aged;
 				};
-				return { url, output, stop, cloneOf, homeAge };
+				const turnAge = async (ms: number): Promise<void> => {
+					if (onShared) {
+						throw new Error(
+							'turnAge needs the test\'s own crb serve: test.use({ crbServer: "own" })',
+						);
+					}
+					const res = await fetch(
+						`${new URL(server.url).origin}/api/_test/turn-age`,
+						{
+							method: "POST",
+							headers: {
+								[TEST_HOOK_HEADER]: ownHooks,
+								"content-type": "application/json",
+							},
+							body: JSON.stringify({ ms }),
+						},
+					);
+					if (!res.ok) throw new Error(`turn-age answered ${res.status}`);
+				};
+				return { url, output, stop, cloneOf, homeAge, turnAge };
 			}),
 		);
 		// Pages would keep polling the stopped server and log connection errors

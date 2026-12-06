@@ -16,7 +16,10 @@ import type { UpdateNotes } from "../shared/whatsNew";
 import { ToastStack } from "./Toasts";
 import { UpdateToast } from "./UpdateToast";
 
-vi.mock("./files/useSetStates", () => ({ useUnsaved: () => false }));
+vi.mock("./files/useSetStates", () => ({
+	useUnsaved: () => false,
+	useTypedUnsent: () => false,
+}));
 
 const OFFER: UpdateInfo = {
 	current: "0.3.0",
@@ -29,6 +32,9 @@ const OFFER: UpdateInfo = {
 	commit: "c".repeat(40),
 	channel: "latest",
 	channelOlder: null,
+	autoInstall: false,
+	autoWaiting: null,
+	installed: null,
 	install: "npm",
 	byHand: false,
 	byHandReason: null,

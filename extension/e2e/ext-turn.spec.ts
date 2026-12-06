@@ -28,15 +28,6 @@ const now = Date.now();
 const iso = (minutesAgo: number) =>
 	new Date(now - minutesAgo * 60_000).toISOString();
 
-/** The test hooks' token, for the crb serve these tests start (testHooks.ts). */
-const HOOKS = "0123456789abcdef0123456789abcdef";
-test.beforeEach(() => {
-	process.env.CRB_TEST_HOOKS = HOOKS;
-});
-test.afterEach(() => {
-	delete process.env.CRB_TEST_HOOKS;
-});
-
 // The fake avatars' host doesn't resolve (and the harness blocks the
 // network): serve each a plain disc.
 test.beforeEach(async ({ context }) => {
@@ -47,19 +38,6 @@ test.beforeEach(async ({ context }) => {
 		}),
 	);
 });
-
-/** Makes Home's data `ms` older, so the next count read starts a refresh. */
-async function ageHome(origin: string, ms: number): Promise<void> {
-	const res = await fetch(`${origin}/api/_test/home-age`, {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			"x-crb-test-hook": HOOKS,
-		},
-		body: JSON.stringify({ ms }),
-	});
-	expect(res.status).toBe(200);
-}
 
 /** A PR whose review is asked of the viewer. */
 const requested = (number: number, title: string, author = "alice") =>
@@ -213,7 +191,7 @@ test("a new review request raises it on the next poll, and the icon blooms", asy
 	startCrb,
 	ext,
 }) => {
-	const { made, origin } = await connected(workdir, pr, startCrb, ext);
+	const { made, crb } = await connected(workdir, pr, startCrb, ext);
 	await expectShown(ext, THREE);
 
 	// What the worker draws on the toolbar icon from here, frame by frame.
@@ -237,7 +215,7 @@ test("a new review request raises it on the next poll, and the icon blooms", asy
 	});
 	// Home's data is older than the extension's refresh period: the next
 	// read starts Home's own refresh in the background, the one after sees it.
-	await ageHome(origin, 600_000);
+	await crb.turnAge(600_000);
 	await expectShown(ext, {
 		text: "4",
 		title: "Your turn: 1 of yours, 3 to review",

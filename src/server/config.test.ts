@@ -13,6 +13,7 @@ import {
 	ConfigUnreadableError,
 	DEFAULT_CONFIG,
 	readConfig,
+	saveUpdateAutoInstall,
 	saveUpdateChannel,
 	updateConfig,
 } from "./config";
@@ -277,6 +278,47 @@ describe("config", () => {
 			await expect(saving).rejects.toThrow(new RegExp(`^${why}$`));
 			expect(readFileSync(file(), "utf8")).toBe(text);
 		}
+	});
+
+	it("updates.autoInstall: off unless true; a bad value is a problem, off (CAR-423)", async () => {
+		write(JSON.stringify({ updates: { autoInstall: true } }));
+		expect((await readConfig()).config.updates).toEqual({
+			check: true,
+			autoInstall: true,
+		});
+		write(JSON.stringify({ updates: { autoInstall: "yes" } }));
+		expect(await readConfig()).toMatchObject({
+			config: { updates: { check: true } },
+			problems: ["updates.autoInstall must be true or false; using false"],
+		});
+		expect((await readConfig()).config.updates.autoInstall).toBeUndefined();
+	});
+
+	it("saveUpdateAutoInstall writes updates.autoInstall only, every other key kept; never over a config.json that doesn't read (CAR-423)", async () => {
+		write(
+			JSON.stringify({
+				extra: 1,
+				updates: { check: true, channel: "rc", other: 1 },
+			}),
+		);
+		await saveUpdateAutoInstall(true);
+		expect(onDisk()).toMatchObject({
+			extra: 1,
+			updates: { check: true, channel: "rc", other: 1, autoInstall: true },
+		});
+		await saveUpdateAutoInstall(false);
+		expect(onDisk().updates).toEqual({
+			check: true,
+			channel: "rc",
+			other: 1,
+			autoInstall: false,
+		});
+		const text = '{ "updates": { "check": false, }';
+		write(text);
+		await expect(saveUpdateAutoInstall(true)).rejects.toBeInstanceOf(
+			ConfigUnreadableError,
+		);
+		expect(readFileSync(file(), "utf8")).toBe(text);
 	});
 
 	it("updateConfig over garbage rewrites a valid file, unknown keys of the good parts kept", async () => {

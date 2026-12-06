@@ -10,7 +10,9 @@ import {
 	RouterProvider,
 } from "@tanstack/react-router";
 import {
+	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -28,7 +30,10 @@ import { UpdateToast } from "../UpdateToast";
 import { GlobalSettingsPage } from "./GlobalSettingsPage";
 
 const page = vi.hoisted(() => ({ unsaved: false }));
-vi.mock("../files/useSetStates", () => ({ useUnsaved: () => page.unsaved }));
+vi.mock("../files/useSetStates", () => ({
+	useUnsaved: () => page.unsaved,
+	useTypedUnsent: () => page.unsaved,
+}));
 
 const SHA = "282f365a".padEnd(40, "0");
 const INFO: UpdateInfo = {
@@ -43,6 +48,9 @@ const INFO: UpdateInfo = {
 	boot: "boot-1",
 	channel: "rc",
 	channelOlder: null,
+	autoInstall: false,
+	autoWaiting: null,
+	installed: null,
 	install: "pnpm",
 	byHand: false,
 	byHandReason: null,
@@ -77,6 +85,8 @@ function serve(opts: {
 	notes?: () => Response;
 	/** POST /api/update/channel, with the body sent (default: 409). */
 	channel?: (body: unknown) => Response | Promise<Response>;
+	/** POST /api/update/auto, with the body sent (default: 409). */
+	auto?: (body: unknown) => Response | Promise<Response>;
 }) {
 	const calls: string[] = [];
 	vi.stubGlobal(
@@ -88,6 +98,12 @@ function serve(opts: {
 				const body = JSON.parse(String(init?.body ?? "null"));
 				return opts.channel?.(body) ?? json(409, { error: "no" });
 			}
+			if (url === "/api/update/auto" && method === "POST") {
+				const body = JSON.parse(String(init?.body ?? "null"));
+				return opts.auto?.(body) ?? json(409, { error: "no" });
+			}
+			if (url === "/api/update/busy")
+				return new Response(null, { status: 204 });
 			if (url === "/api/update/check" && method === "POST") {
 				return opts.check?.() ?? json(409, { error: "no" });
 			}
@@ -318,6 +334,71 @@ describe("GlobalSettingsPage", () => {
 			}),
 		).toBeInTheDocument();
 		expect(calls.filter((c) => c === "POST /api/update")).toHaveLength(1);
+	});
+
+	it("pointing at the offer's What's new or Update checks once more; a newer version replaces it in place, the row never turning to Checking (CAR-422)", async () => {
+		let now: UpdateInfo = { ...INFO, ...OFFER };
+		let release: () => void = () => {};
+		const calls = serve({
+			get: () => now,
+			check: () =>
+				new Promise<Response>((r) => {
+					release = () => {
+						now = {
+							...now,
+							available: "0.3.0-rc.8",
+							command: "npm install -g carbonless-review@0.3.0-rc.8",
+						};
+						r(json(200, now));
+					};
+				}),
+		});
+		show();
+		const r = await screen.findByTestId("update-result");
+		expect(r).toHaveTextContent("v0.3.0-rc.7available");
+		const checks = () =>
+			calls.filter((c) => c === "POST /api/update/check").length;
+		fireEvent.mouseEnter(within(r).getByRole("button", { name: "What's new" }));
+		await waitFor(() => expect(checks()).toBe(1));
+		// The shown offer stays while it checks, a spinner in its icon's place.
+		await waitFor(() =>
+			expect(screen.getByTestId("update-result")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			),
+		);
+		const icon = within(screen.getByTestId("update-result")).getByRole("img", {
+			name: "Update available",
+		});
+		expect(icon.querySelector(".animate-spin")).not.toBeNull();
+		expect(screen.getByTestId("update-result")).toHaveAttribute(
+			"data-state",
+			"available",
+		);
+		expect(screen.getByTestId("update-result")).toHaveTextContent(
+			"v0.3.0-rc.7available",
+		);
+		act(() => release());
+		await waitFor(() =>
+			expect(screen.getByTestId("update-result")).toHaveTextContent(
+				"v0.3.0-rc.8available",
+			),
+		);
+		expect(screen.getByTestId("update-result")).not.toHaveAttribute(
+			"aria-busy",
+		);
+		expect(
+			within(screen.getByTestId("update-result"))
+				.getByRole("img", { name: "Update available" })
+				.querySelector(".animate-spin"),
+		).toBeNull();
+		fireEvent.focus(
+			within(screen.getByTestId("update-result")).getByRole("button", {
+				name: "Update",
+			}),
+		);
+		await waitFor(() => expect(checks()).toBe(2));
+		act(() => release());
 	});
 
 	it("unsaved work: the page's Update asks first, as the toast's does", async () => {
@@ -598,6 +679,108 @@ describe("GlobalSettingsPage", () => {
 			await section();
 			expect(group().getByRole("button", { name: "latest" })).toBeDisabled();
 		});
+	});
+
+	describe("Auto-install (CAR-423)", () => {
+		const auto = () => screen.getByRole("switch", { name: "Auto-install" });
+
+		it("off by default; on saves with a spinner in place, then crb's answer", async () => {
+			const held = heldJson();
+			const sent: unknown[] = [];
+			serve({
+				get: () => INFO,
+				auto: (body) => {
+					sent.push(body);
+					return held.response;
+				},
+			});
+			show();
+			await section();
+			expect(auto()).toHaveAttribute("aria-checked", "false");
+			expect(screen.queryByTestId("auto-install-why")).toBeNull();
+			await userEvent.click(auto());
+			expect(sent).toEqual([{ on: true }]);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("status", { name: "Saving Auto-install" }),
+				).toBeInTheDocument(),
+			);
+			expect(auto()).toHaveAttribute("aria-busy", "true");
+			expect(auto()).toHaveAttribute("aria-disabled", "true");
+			expect(screen.getByTestId("settings-version")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			);
+			held.release({ ...INFO, autoInstall: true });
+			await waitFor(() =>
+				expect(
+					screen.queryByRole("status", { name: "Saving Auto-install" }),
+				).toBeNull(),
+			);
+			expect(auto()).toHaveAttribute("aria-checked", "true");
+			expect(auto()).not.toHaveAttribute("aria-disabled");
+		});
+
+		it("a version auto-install tried already (it failed): says so, so the reviewer sees why it never comes; nothing for unsent or busy", async () => {
+			let info: UpdateInfo = {
+				...INFO,
+				...OFFER,
+				autoInstall: true,
+				autoWaiting: "tried",
+			};
+			serve({ get: () => info });
+			const client = show();
+			await section();
+			expect(screen.getByTestId("auto-install-tried")).toHaveTextContent(
+				"· v0.3.0-rc.7 failed, not retried",
+			);
+			expect(screen.queryByTestId("auto-install-waiting")).toBeNull();
+			info = { ...info, autoWaiting: "unsent" };
+			await client.refetchQueries({ queryKey: ["update"] });
+			await waitFor(() =>
+				expect(screen.getByTestId("auto-install-waiting")).toHaveTextContent(
+					"· waits: unsent text",
+				),
+			);
+			expect(screen.queryByTestId("auto-install-tried")).toBeNull();
+		});
+
+		it("a failed save: says why, the switch unchanged", async () => {
+			serve({
+				get: () => INFO,
+				auto: () => json(500, { error: "config.json not saved: EACCES" }),
+			});
+			show();
+			await section();
+			await userEvent.click(auto());
+			expect(
+				await screen.findByTestId("auto-install-failed"),
+			).toHaveTextContent("Not saved: config.json not saved: EACCES");
+			expect(auto()).toHaveAttribute("aria-checked", "false");
+		});
+
+		for (const [name, over, why] of [
+			["checks off", { checksOff: "env" }, "updates off"],
+			[
+				"updates by hand",
+				{ byHand: true, byHandReason: "not-writable" },
+				"updates by hand",
+			],
+		] as const) {
+			it(`off where one-click Update isn't possible (${name}): disabled, with why`, async () => {
+				const calls = serve({
+					get: () => ({ ...INFO, ...(over as Partial<UpdateInfo>) }),
+				});
+				show();
+				await section();
+				expect(auto()).toHaveAttribute("aria-disabled", "true");
+				expect(screen.getByTestId("auto-install-why")).toHaveTextContent(
+					`· ${why}`,
+				);
+				await userEvent.click(auto());
+				expect(calls).not.toContain("POST /api/update/auto");
+			});
+		}
 	});
 
 	it("a failed check never hides the update on offer: both show", async () => {
