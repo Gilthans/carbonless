@@ -2104,6 +2104,9 @@ test("an open popover is on top of the rows after it", async ({
 	isMobile,
 }) => {
 	test.skip(isMobile, "popovers are desktop's; touch uses the sheet");
+	// Tall enough for the whole popover (elementFromPoint sees only the
+	// viewport) under the filter row (CAR-453).
+	await page.setViewportSize({ width: 1280, height: 900 });
 	await setup(workdir, pr, { widgetInView: true });
 	const crb = await startReview(page, startCrb);
 	await goHome(page, crb.url);
