@@ -1,9 +1,4 @@
-import {
-	HistoryIcon,
-	InfoIcon,
-	PaperclipIcon,
-	SyncIcon,
-} from "@primer/octicons-react";
+import { HistoryIcon, InfoIcon, SyncIcon } from "@primer/octicons-react";
 import {
 	useIsFetching,
 	useMutation,
@@ -677,21 +672,19 @@ export function App() {
 										<span className="hidden sm:inline">Files changed</span>
 										{tabBrush}
 									</Link>
-									{/* An icon on a phone: the row has no room for a fourth word. */}
+									{/*
+									 * Not on a phone: the 360px row has no room for a fourth tab
+									 * (the Overview links to it there, ReviewFilesButton).
+									 */}
 									<Link
 										to="/r/$id/artifacts"
 										params={{ id }}
 										aria-label="Review artifacts"
 										activeOptions={{ includeSearch: false }}
-										className={`${tabClass} min-w-10 justify-center`}
+										className={`${tabClass} max-sm:hidden`}
 										activeProps={{ className: activeTabClass }}
 									>
-										<PaperclipIcon
-											size={16}
-											aria-hidden
-											className="sm:hidden"
-										/>
-										<span className="hidden sm:inline">Artifacts</span>
+										Artifacts
 										{tabBrush}
 									</Link>
 									<Link

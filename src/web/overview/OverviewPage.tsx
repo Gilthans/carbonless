@@ -15,6 +15,7 @@ import {
 	HistoryIcon,
 	HubotIcon,
 	type Icon,
+	PaperclipIcon,
 	PencilIcon,
 	PeopleIcon,
 	QuestionIcon,
@@ -413,6 +414,20 @@ function ReviewFilesButton() {
 				{(counted?.leftOut ?? 0) > 0 && (
 					<WhitespaceLeftOut count={counted?.leftOut ?? 0} />
 				)}
+				{/* A phone's way to the artifacts: the header's row has no room for their tab. */}
+				<Tooltip content="Review artifacts" describe={false}>
+					{(trigger) => (
+						<Link
+							{...trigger}
+							to="/r/$id/artifacts"
+							params={{ id }}
+							aria-label="Review artifacts"
+							className="flex h-10 w-10 items-center justify-center rounded-lg text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent sm:hidden"
+						>
+							<PaperclipIcon size={16} aria-hidden />
+						</Link>
+					)}
+				</Tooltip>
 			</div>
 			{review.isPending && <Spinner label="Loading review progress" />}
 			{review.isError && <ErrorMessage error={review.error} onCanvas />}
