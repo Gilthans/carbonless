@@ -20,7 +20,7 @@ export const MERGE_ARM_MS = 5_000;
 
 /**
  * A confirm this soon after the arm is ignored (a double click, a bounce,
- * a held key), as are a double click's second click and a key's repeats.
+ * a held key), as are a held key's repeats.
  */
 export const MERGE_CONFIRM_MIN_MS = 500;
 
@@ -31,27 +31,25 @@ export const MERGE_CONFIRM_MIN_MS = 500;
  */
 export const MERGE_CLICK_GUARD_MS = 1_000;
 
+const FULL_OID = /^[0-9a-f]{40}$/;
+
 /**
- * The head the page shows, which a merge must expect: the head viewed on
- * Files changed (`?head=`, a SHA or a prefix of 7 or more) when it is
- * GitHub's head, else the session's snapshot head (the patch set's once
- * started, or the pinned head). Never GitHub's head just because it was
- * read: that is code the reviewer may not have seen.
+ * The head the page shows, which a merge must expect: the head Files
+ * changed shows (`viewed`: from its own parsed comparison, on that page
+ * only, once its diff has loaded) when it is exactly GitHub's head (a full
+ * lowercase SHA: no prefix, no case folding), else the session's snapshot
+ * head (the patch set's once started, or the pinned head). Never GitHub's
+ * head just because it was read: that is code the reviewer may not have
+ * seen.
  */
 export function shownHeadFor(
 	snapshotHead: string,
-	viewed: unknown,
+	viewed: string | null,
 	gitHubHead: string,
 ): string {
-	if (
-		typeof viewed === "string" &&
-		viewed.length >= 7 &&
-		gitHubHead !== "" &&
-		gitHubHead.startsWith(viewed.toLowerCase())
-	) {
-		return gitHubHead;
-	}
-	return snapshotHead;
+	return viewed !== null && FULL_OID.test(viewed) && viewed === gitHubHead
+		? gitHubHead
+		: snapshotHead;
 }
 
 /** A commit title and message (merge and squash only). */

@@ -267,12 +267,41 @@ test("the head the page shows: a newer head on GitHub offers View, not Merge", a
 	await expect(page.getByTestId("merge-view-head")).toBeVisible();
 	await expect(mergeButton(page)).toHaveCount(0);
 	expect(mutations(p)).toBe(0);
-	// Viewing the new head offers Merge on it.
+	// A `?head=` the page doesn't show counts for nothing: on the Overview,
+	// on the Final Verdict, a prefix or capitals on Files changed.
+	const b = p.head();
+	for (const [tab, head] of [
+		["", b],
+		["verdict", b],
+		["files", b.slice(0, 7)],
+		["files", b.toUpperCase()],
+	] as const) {
+		await page.goto(reviewPage(s.url, tab, `?head=${head}`));
+		await expect(page.getByTestId("merge-view-head")).toBeVisible();
+		await expect(mergeButton(page)).toHaveCount(0);
+	}
+	expect(mutations(p)).toBe(0);
+	// Viewing the new head offers Merge on it, once its diff has loaded.
+	await page.goto(s.url);
+	let showDiff = () => {};
+	const diffHeld = new Promise<void>((resolve) => {
+		showDiff = resolve;
+	});
+	await page.route(
+		(url) => /\/review$/.test(url.pathname) && url.searchParams.has("head"),
+		async (route) => {
+			await diffHeld;
+			await route.continue();
+		},
+	);
 	await page.getByTestId("merge-view-head").click();
-	await expect(page).toHaveURL(new RegExp(`head=${p.head()}`));
+	await expect(page).toHaveURL(new RegExp(`head=${b}`));
+	await expect(page.getByTestId("merge-view-head")).toBeVisible();
+	await expect(mergeButton(page)).toHaveCount(0);
+	showDiff();
 	await confirmMerge(page);
-	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([p.head()]);
-	expect(p.head()).not.toBe(seen);
+	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([b]);
+	expect(b).not.toBe(seen);
 });
 
 test("the first click reads GitHub again: a PR no longer ready, or a moved head, doesn't arm", async ({
@@ -308,40 +337,46 @@ test("the first click reads GitHub again: a PR no longer ready, or a moved head,
 	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([p.head()]);
 });
 
-test("armed, the button keeps its place and width (360px too), and its tooltip says so", async ({
-	page,
-	pr,
-	startCrb,
-	isMobile,
-}) => {
-	await pr(ready());
-	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
-	const s = await startCrb();
-	await installClock(page);
-	await page.goto(s.url);
-	const before = await mergeButton(page).boundingBox();
-	const barBefore = await bar(page).boundingBox();
-	await mergeButton(page).click();
-	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
-	const armed = await mergeButton(page).boundingBox();
-	const barArmed = await bar(page).boundingBox();
-	expect(armed).toEqual(before);
-	expect(barArmed?.height).toBe(barBefore?.height);
-	expect(
-		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
-		),
-	).toBe(true);
-	if (!isMobile) {
-		// The pointer leaves and comes back: the tooltip opens on hover.
-		await page.mouse.move(0, 0);
-		await mergeButton(page).hover();
-		// Its tooltip is aria-hidden (the name says the same): by its text.
-		await expect(
-			page.locator('[role="tooltip"]', { hasText: "Click again to merge" }),
-		).toBeVisible();
-	}
-});
+for (const queue of [false, true]) {
+	test(`armed, the ${queue ? "Merge when ready" : "Merge"} button keeps its place and width (360px too), and its tooltip says so`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		await pr(
+			ready(queue ? { scenario: { mergeRepo: { mergeQueue: true } } } : {}),
+		);
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const s = await startCrb();
+		await installClock(page);
+		await page.goto(s.url);
+		const before = await mergeButton(page).boundingBox();
+		const barBefore = await bar(page).boundingBox();
+		await mergeButton(page).click();
+		await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+		const armed = await mergeButton(page).boundingBox();
+		const barArmed = await bar(page).boundingBox();
+		expect(armed).toEqual(before);
+		expect(barArmed?.height).toBe(barBefore?.height);
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= window.innerWidth,
+			),
+		).toBe(true);
+		if (!isMobile) {
+			// The pointer leaves and comes back: the tooltip opens on hover.
+			await page.mouse.move(0, 0);
+			await mergeButton(page).hover();
+			// Its tooltip is aria-hidden (the name says the same): by its text.
+			await expect(
+				page.locator('[role="tooltip"]', {
+					hasText: "Click again to merge",
+				}),
+			).toBeVisible();
+		}
+	});
+}
 
 test("the method menu shows only with more than one method, and is remembered per repo", async ({
 	page,

@@ -157,16 +157,18 @@ describe("shownHeadFor: the head a merge expects", () => {
 	const A = "a".repeat(40);
 	const B = "b".repeat(40);
 	it("is the snapshot's head, never GitHub's just because it was read", () => {
-		expect(shownHeadFor(A, undefined, B)).toBe(A);
-		expect(shownHeadFor(A, undefined, A)).toBe(A);
+		expect(shownHeadFor(A, null, B)).toBe(A);
+		expect(shownHeadFor(A, null, A)).toBe(A);
 	});
-	it("is GitHub's head when the page views it (a full SHA or a prefix of 7+)", () => {
+	it("is GitHub's head only when Files shows exactly it", () => {
 		expect(shownHeadFor(A, B, B)).toBe(B);
-		expect(shownHeadFor(A, B.slice(0, 7), B)).toBe(B);
-		// Too short to name it, or another head: the snapshot's.
-		expect(shownHeadFor(A, B.slice(0, 6), B)).toBe(A);
+		// A prefix, another case or another head never names it.
+		expect(shownHeadFor(A, B.slice(0, 7), B)).toBe(A);
+		expect(shownHeadFor(A, B.slice(0, 39), B)).toBe(A);
+		const upper = "B".repeat(40);
+		expect(shownHeadFor(A, upper, B)).toBe(A);
+		expect(shownHeadFor(A, upper, upper)).toBe(A);
 		expect(shownHeadFor(A, "c".repeat(40), B)).toBe(A);
-		expect(shownHeadFor(A, 7, B)).toBe(A);
 	});
 });
 

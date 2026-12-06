@@ -25,6 +25,7 @@ import {
 	type MergeRequest,
 	shownHeadFor,
 } from "../../shared/merge";
+import type { SessionInfo } from "../../shared/types";
 import {
 	ApiError,
 	fetchMergeFacts,
@@ -32,8 +33,15 @@ import {
 	postMerge,
 	postMergePrefs,
 	refreshReview,
+	reviewQuery,
 	sessionQuery,
 } from "../api";
+import {
+	parseComparison,
+	reviewTargetOf,
+	type Viewing,
+} from "../files/comparison";
+import { parseFilesSearch } from "../files/landing";
 import { useReviewId } from "../reviewId";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -50,10 +58,11 @@ const ICON_BUTTON =
  * clicks: the first arms it (Confirm merge) for MERGE_ARM_MS, the second
  * merges; Escape, a click elsewhere or the window lapsing disarms it. The
  * first click reads GitHub again and arms only if it still offers this on
- * this head; a confirm sooner than MERGE_CONFIRM_MIN_MS after the arm, a
- * double click's second click or a held key's repeat is ignored. The merge
- * goes on the head the page shows (shownHeadFor): when GitHub's head is
- * another, the bar says the head moved (View, Refresh) and offers no Merge.
+ * this head (a failed check says so, unarmed); a confirm sooner than
+ * MERGE_CONFIRM_MIN_MS after the arm, or a held key's repeat, is ignored.
+ * The merge goes on the head the page shows (shownHeadFor): when GitHub's
+ * head is another, the bar says the head moved (View, Refresh) and offers
+ * no Merge.
  * The
  * method menu (only with more than one allowed) and the commit message box
  * (merge and squash) are the reviewer's choices, remembered per repo. A
@@ -64,12 +73,30 @@ const ICON_BUTTON =
 export function MergeBar() {
 	const facts = useQuery(mergeQuery).data;
 	const session = useQuery(sessionQuery).data;
-	// A head viewed on Files changed (`?head=`, a SHA or its prefix).
-	const viewed = useRouterState({
-		select: (s) => (s.location.search as Record<string, unknown>).head,
+	// Files changed may show another head than the session's (`?head=`):
+	// only on that page, as it parses its own address.
+	const onFiles = useRouterState({
+		select: (s) => FILES_PATH.test(s.location.pathname),
+	});
+	const search = useRouterState({
+		select: (s) => s.location.search as Record<string, unknown>,
+	});
+	const viewing =
+		onFiles && session
+			? parseComparison(parseFilesSearch(search), session).viewing
+			: null;
+	const viewed = session ? headOf(viewing, session) : null;
+	// Shown only once its diff is on the page (its review read answered).
+	const diff = useQuery({
+		...reviewQuery(reviewTargetOf(viewing, session)),
+		enabled: false,
 	});
 	if (!facts?.offer || !session) return null;
-	const shownHead = shownHeadFor(session.snapshotHead, viewed, facts.headOid);
+	const shownHead = shownHeadFor(
+		session.snapshotHead,
+		viewed && diff.isSuccess ? viewed : null,
+		facts.headOid,
+	);
 	// A new head or offer starts the bar afresh (no arm or draft carried over).
 	return (
 		<Bar
@@ -77,6 +104,18 @@ export function MergeBar() {
 			facts={facts}
 			shownHead={shownHead}
 		/>
+	);
+}
+
+/** Files changed's address (`/r/<id>/files`). */
+const FILES_PATH = /^\/r\/[^/]+\/files\/?$/;
+
+/** The commit a Files changed comparison target shows. */
+function headOf(viewing: Viewing | null, session: SessionInfo): string | null {
+	if (!viewing) return null;
+	if (viewing.kind === "head") return viewing.oid;
+	return (
+		session.patchsets.find((p) => p.number === viewing.number)?.head ?? null
 	);
 }
 
@@ -99,12 +138,15 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	/** When this bar appeared: its one-click buttons ignore clicks this soon. */
 	const shownAt = useRef(Date.now());
 	const alive = useRef(true);
-	useEffect(
-		() => () => {
+	useEffect(() => {
+		// Set here too: StrictMode runs the cleanup, then this, on one instance.
+		alive.current = true;
+		return () => {
 			alive.current = false;
-		},
-		[],
-	);
+		};
+	}, []);
+	/** The first click's check of GitHub failed: said in place, not armed. */
+	const [checkError, setCheckError] = useState<string | null>(null);
 	const button = useRef<HTMLButtonElement | null>(null);
 	const write = useMutation({
 		mutationFn: postMerge,
@@ -160,34 +202,37 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	/** Arms after reading GitHub again: only if it still offers this, on the head shown. */
 	const arm = async () => {
 		write.reset();
+		setCheckError(null);
 		setChecking(true);
+		// Its own read, started now: never one a focus or poll began before.
+		await queryClient.cancelQueries({ queryKey: mergeQuery.queryKey });
 		let now: MergeFacts | null = null;
 		try {
-			now = await queryClient.fetchQuery({
-				queryKey: mergeQuery.queryKey,
-				queryFn: () => fetchMergeFacts(true),
-				staleTime: 0,
-			});
+			now = await fetchMergeFacts(true);
 		} catch {
 			now = null;
 		}
-		// Changed: the bar is anew (its key), or gone.
 		if (!alive.current) return;
 		setChecking(false);
-		if (now?.offer !== facts.offer || now.headOid !== shownHead) return;
+		// Couldn't tell: the bar stays as it was, saying so.
+		if (!now || now.error) {
+			setCheckError("Couldn't check GitHub");
+			return;
+		}
+		// Changed: the bar is anew (its key), or gone.
+		queryClient.setQueryData(mergeQuery.queryKey, now);
+		if (now.offer !== facts.offer || now.headOid !== shownHead) return;
 		armedAt.current = Date.now();
 		setArmed(true);
 	};
-	const press = (e: React.MouseEvent) => {
+	const press = () => {
 		if (busy) return;
 		if (!armed) {
 			void arm();
 			return;
 		}
-		// A double click's second click, or a confirm too soon after the arm.
-		if (e.detail > 1 || Date.now() - armedAt.current < MERGE_CONFIRM_MIN_MS) {
-			return;
-		}
+		// A confirm too soon after the arm (a double click, a bounce).
+		if (Date.now() - armedAt.current < MERGE_CONFIRM_MIN_MS) return;
 		if (facts.offer === "enqueue") {
 			send({ action: "enqueue", headOid: shownHead });
 		} else if (shown) {
@@ -200,7 +245,8 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 		}
 	};
 
-	const error = write.error ?? refresh.error;
+	const error =
+		write.error ?? refresh.error ?? (checkError ? new Error(checkError) : null);
 	const stale =
 		write.error instanceof ApiError && write.error.write?.code === "stale";
 	const errorRow = error && (
@@ -492,7 +538,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 								}}
 								// Its width is kept armed or not: no wrap, no jump (S3).
 								className={`${BUTTON} ${
-									queue ? "min-w-[10.5rem]" : "min-w-[7rem] sm:min-w-[10rem]"
+									queue ? "min-w-[11rem]" : "min-w-[7rem] sm:min-w-[10rem]"
 								} ${
 									armed
 										? "bg-warn text-canvas ring-2 ring-warn ring-offset-2 ring-offset-surface"

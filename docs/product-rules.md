@@ -580,21 +580,25 @@ head branch (`deleteRef`), each on one press of its button
   check's pace), never as of a cutoff or as `--viewer` someone else; a
   failed read shows nothing. Pages of the review asking at once share
   one GitHub read; once the PR is closed, or merged with nothing
-  left to delete, the page stops asking. It is PR-level, so the since view has it too.
+  left to delete, the page stops asking (a reopened PR shows again on
+  Refresh or a reload). It is PR-level, so the since view has it too.
   On every page of the review, pinned at the top under a join request
   (bars push, never cover).
 - **Two clicks merge.** The first click reads GitHub again and arms the
   button (yellow, "Confirm merge") for 5 s only if it still offers the
   merge on the head the page shows; otherwise the bar changes to what GitHub
-  says now. The second click merges, but not within 500 ms of the arm, not
-  as a double click's second click and not from a held key's repeats.
+  says now (a check that fails says "Couldn't check GitHub", unarmed).
+  The second click merges, but not within 500 ms of the arm and not from
+  a held key's repeats.
   Escape, a click elsewhere or the window lapsing disarms it. A one-click
   button that appears where Merge was (Delete branch, Remove from queue)
   ignores clicks for its first second.
 - **On the head the page shows.** The merge's `expectedHeadOid` is the
   page's head: the snapshot's (the patch set's once started, a pinned
-  head), or the head viewed on Files changed (`?head=`) when it is
-  GitHub's. Never GitHub's head just because a read saw it: when GitHub's
+  head), or, on Files changed only, the head its comparison shows once
+  its diff has loaded, when that is exactly GitHub's (a full SHA; a
+  `?head=` on another page, a prefix or another case counts for
+  nothing). Never GitHub's head just because a read saw it: when GitHub's
   head is another, the bar says "Head moved" with View (that head on
   Files changed) and Refresh, and offers no Merge. GitHub refuses a head
   that moved after the read ("Head branch was modified"), shown as "The
