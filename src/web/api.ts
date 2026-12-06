@@ -381,6 +381,10 @@ export const sessionQuery = queryOptions({
 	queryKey: ["session"],
 	queryFn: fetchSession,
 	staleTime: Number.POSITIVE_INFINITY,
+	// A failed load stays failed, with its Retry (App), until the reviewer
+	// retries: each page that mounts (a lazy one, late) would otherwise ask
+	// again, the header flickering between the error and loading (CAR-432).
+	retryOnMount: false,
 });
 
 /** The snapshot's count's key: by base and head, as the server counts it. */

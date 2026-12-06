@@ -266,6 +266,16 @@ with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
+## Why did opening or refreshing a PR fail with "GitHub didn't send the PR within 5 min"?
+
+crb fetches the PR's head and base branch from GitHub when a review opens,
+on Refresh, and when it checks for a new head. That fetch usually takes a
+few seconds; one that runs 5 minutes is stopped (git and what it started),
+so a stalled GitHub never holds the review, or the repo's other reviews,
+until crb restarts. Nothing is lost: Retry (or Refresh) fetches again. The
+limit counts from when git starts, not while it waits for another fetch of
+the same repo to finish.
+
 ## Why does crb show an update command instead of an Update button?
 
 crb updates itself on one click only when it knows how it was installed,
