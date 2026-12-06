@@ -1217,6 +1217,66 @@ it("Global settings: switching the channel (CAR-376): rc → latest drops the RC
 	await expectNoPageOverflow(page);
 });
 
+/**
+ * What's new's header (CAR-452): the title between its flourishes and no
+ * side icon, the version range whole on its own line under it, both
+ * centred between the spinner's slot and Close.
+ */
+async function expectWhatsNewHeader(page: Page, text: string) {
+	const m = modal(page);
+	const heading = m.getByRole("heading", { name: "What's new" });
+	const close = m.getByRole("button", { name: "Close" });
+	await expectFiligree(heading, "What's new", close);
+	const range = m.getByTestId("whats-new-range");
+	await expect(range).toHaveText(text);
+	// Whole on one line: its text's own box (scrollWidth rounds a cut of
+	// under a pixel away) in one rect, within the range's box.
+	expect(
+		await range.evaluate((el) => {
+			const r = document.createRange();
+			r.selectNodeContents(el);
+			const lines = new Set(
+				[...r.getClientRects()].map((rect) => Math.round(rect.top)),
+			);
+			return (
+				lines.size === 1 &&
+				r.getBoundingClientRect().width <=
+					el.getBoundingClientRect().width + 0.01
+			);
+		}),
+	).toBe(true);
+	const [h, rg, slot, c] = await Promise.all(
+		[heading, range, m.getByTestId("whats-new-spinner-slot"), close].map((l) =>
+			l.boundingBox(),
+		),
+	);
+	if (!h || !rg || !slot || !c) throw new Error("the header isn't laid out");
+	// Below the title, not beside it.
+	expect(rg.y).toBeGreaterThanOrEqual(h.y + h.height - 0.5);
+	// Both centred on the header, between the spinner's slot and Close.
+	const mid = (b: { x: number; width: number }) => b.x + b.width / 2;
+	const centre = (slot.x + c.x + c.width) / 2;
+	expect(Math.abs(mid(h) - centre)).toBeLessThanOrEqual(1);
+	expect(Math.abs(mid(rg) - centre)).toBeLessThanOrEqual(1);
+	expect(rg.x).toBeGreaterThanOrEqual(slot.x + slot.width - 0.5);
+	expect(rg.x + rg.width).toBeLessThanOrEqual(c.x + 0.5);
+	// No side icon: the header's only pictures are the flourishes, the
+	// spinner (in its slot) and Close's ✕.
+	expect(
+		await m
+			.getByTestId("whats-new-header")
+			.evaluate(
+				(el) =>
+					[...el.querySelectorAll("svg")].filter(
+						(svg) =>
+							svg.dataset.testid !== "flourish" &&
+							!svg.closest("button") &&
+							!svg.closest('[data-testid="whats-new-spinner-slot"]'),
+					).length,
+			),
+	).toBe(0);
+}
+
 /** The boxes of the modal's header controls (a spinner showing must move none). */
 const headerBoxes = async (page: Page) => {
 	const m = modal(page);
@@ -1246,26 +1306,8 @@ it("What's new while the registry holds the notes: skeleton and spinner in place
 	const m = await openWhatsNew(page);
 	// Focus on the title: no button's tooltip pops over the notes.
 	await expect(m.getByRole("heading", { name: "What's new" })).toBeFocused();
-	// The title between flourishes, its version range still beside it.
-	await expectFiligree(
-		m.getByRole("heading", { name: "What's new" }),
-		"What's new",
-		m.getByRole("button", { name: "Close" }),
-	);
-	// The range stays whole: the flourishes give way first.
-	const range = m.getByTestId("whats-new-range");
-	await expect(range).toBeVisible();
-	// Its text's own width (scrollWidth rounds a cut of under a pixel away).
-	expect(
-		await range.evaluate((el) => {
-			const text = document.createRange();
-			text.selectNodeContents(el);
-			return (
-				text.getBoundingClientRect().width <=
-				el.getBoundingClientRect().width + 0.01
-			);
-		}),
-	).toBe(true);
+	// The title between flourishes, its version range on its own line below.
+	await expectWhatsNewHeader(page, `v${CURRENT} → v${NEWER}`);
 	await expect(
 		page.locator('[role="tooltip"]:not([hidden])', { hasText: "Close" }),
 	).toHaveCount(0);
@@ -1282,8 +1324,7 @@ it("What's new while the registry holds the notes: skeleton and spinner in place
 		m.getByRole("button", { name: `Update to v${NEWER}` }),
 	).toBeEnabled();
 	await expect(m.getByTestId("whats-new-range")).toHaveText(
-		isMobile ? `→ v${NEWER}` : `v${CURRENT} → v${NEWER}`,
-		{ useInnerText: true },
+		`v${CURRENT} → v${NEWER}`,
 	);
 	await expectNoPageOverflow(page);
 	await shot(page, "whats-new-loading", isMobile);
@@ -1438,10 +1479,7 @@ it("What's new on rc: only what the running RC didn't have, under the offered RC
 	await page.goto(`${url}/`);
 	const m = await openWhatsNew(page);
 	await expect(m).toHaveAttribute("data-state", "loaded");
-	await expect(m.getByTestId("whats-new-range")).toHaveText(
-		isMobile ? `→ v${RC}` : `rc.3 → v${RC}`,
-		{ useInnerText: true },
-	);
+	await expectWhatsNewHeader(page, `rc.3 → v${RC}`);
 	await expect(m.getByTestId("notes-version")).toHaveCount(1);
 	await expect(m.getByTestId("notes-version")).toHaveAttribute(
 		"data-version",
@@ -2199,9 +2237,7 @@ it("Auto-install (CAR-423): on, a newer version installs by itself once crb is i
 	await expect(modal(page)).toHaveAttribute("open", "");
 	await expect(modal(page)).toHaveAttribute("data-mode", "installed");
 	await expectNewerNotes(page);
-	await expect(modal(page).getByTestId("whats-new-range")).toContainText(
-		`v${CURRENT}`,
-	);
+	await expectWhatsNewHeader(page, `v${CURRENT} → v${NEWER}`);
 	await expect(modal(page).getByTestId("whats-new-footer")).toHaveCount(0);
 	await expectNoPageOverflow(page);
 	await modal(page).getByRole("button", { name: "Close" }).click();
