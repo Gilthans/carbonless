@@ -17,7 +17,7 @@ export const PRESET_LIMITS = {
 /** A mark of a preset: in the full diff, or with `since` in that since view. */
 export type PresetMark = Mark & { since?: number };
 
-export interface PresetPatchset {
+interface PresetPatchset {
 	/** The patch set's head commit. */
 	head: string;
 	/** The base branch's tip when this patch set was pushed. */

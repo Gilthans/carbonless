@@ -25,7 +25,7 @@ export function parsePresetMarker(
 }
 
 /** The owner's playground repos: presets apply there without any config. */
-export const BUILT_IN_PRESET_REPOS: readonly string[] = Object.freeze([
+const BUILT_IN_PRESET_REPOS: readonly string[] = Object.freeze([
 	"gilthans/carbonless-gallery",
 	"gilthans/carbonless-scratch",
 ]);

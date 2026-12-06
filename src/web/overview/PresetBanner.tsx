@@ -30,7 +30,7 @@ import { LabeledIcon } from "./parts";
 export const PRESET_ICON_LABEL = "Patch sets and marks from the PR's preset";
 
 /** Whether the banner offers Reset to preset. */
-export const presetResettable = (p: PresetInfo): boolean =>
+const presetResettable = (p: PresetInfo): boolean =>
 	p.state === "available" ||
 	(p.state === "applied" &&
 		(p.changed ||

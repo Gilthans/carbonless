@@ -13,8 +13,6 @@ import {
 	pathProblem,
 } from "../../src/shared/preset/marks.js";
 
-export { type Mark, markProblems, pathProblem };
-
 /** Files a commit writes: path to content, `null` to delete it. */
 export type Files = Record<string, string | null>;
 

@@ -4,15 +4,7 @@ import {
 	PencilIcon,
 	TrashIcon,
 } from "@primer/octicons-react";
-import {
-	type KeyboardEvent,
-	type RefObject,
-	useEffect,
-	useId,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import {
 	MAX_REPLY,
 	type ReviewThread,
