@@ -2917,8 +2917,27 @@ export class Session {
 	 * (as of a cutoff, as --viewer someone else); a failed read offers
 	 * nothing either, with why (never an HTTP failure: the banner is extra).
 	 */
-	async mergeFacts(): Promise<MergeFacts> {
-		if (this.closed) throw new SessionClosedError("The session is closed");
+	mergeFacts(fresh = false): Promise<MergeFacts> {
+		if (this.closed) {
+			return Promise.reject(new SessionClosedError("The session is closed"));
+		}
+		// Shared by every page of the review asking at once (tabs, a focus,
+		// a poll): one GitHub read while one is out. `fresh` never joins
+		// one that started before (the first click's check, after a write).
+		const out = this.#mergeRead;
+		if (out && !fresh) return out;
+		const read = this.#readMergeFacts();
+		this.#mergeRead = read;
+		const done = () => {
+			if (this.#mergeRead === read) this.#mergeRead = null;
+		};
+		void read.then(done, done);
+		return read;
+	}
+
+	#mergeRead: Promise<MergeFacts> | null = null;
+
+	async #readMergeFacts(): Promise<MergeFacts> {
 		if (this.writes() !== "on") return noMerge();
 		const ref = this.#ref();
 		try {
@@ -2968,7 +2987,7 @@ export class Session {
 			if (this.writes() !== "on") {
 				throw new WriteRefusedError("This view doesn't write", "writes-off");
 			}
-			const before = await this.mergeFacts();
+			const before = await this.mergeFacts(true);
 			const ids = this.#mergeIds;
 			if (before.error || !ids?.pr) {
 				throw new GhError(before.error ?? "GitHub couldn't be read");
@@ -3009,7 +3028,7 @@ export class Session {
 			}
 			// What GitHub says now: merged, queued, or the branch gone.
 			this.#verdictRead = null;
-			return this.mergeFacts();
+			return this.mergeFacts(true);
 		});
 	}
 

@@ -18,6 +18,42 @@ export const METHOD_LABELS: Record<MergeMethod, string> = {
 /** How long the armed Merge button waits for its confirming click. */
 export const MERGE_ARM_MS = 5_000;
 
+/**
+ * A confirm this soon after the arm is ignored (a double click, a bounce,
+ * a held key), as are a double click's second click and a key's repeats.
+ */
+export const MERGE_CONFIRM_MIN_MS = 500;
+
+/**
+ * The banner's one-click buttons (Delete branch, Remove from queue) ignore
+ * clicks this soon after they appear, where the clicks that merged or
+ * queued may still land.
+ */
+export const MERGE_CLICK_GUARD_MS = 1_000;
+
+/**
+ * The head the page shows, which a merge must expect: the head viewed on
+ * Files changed (`?head=`, a SHA or a prefix of 7 or more) when it is
+ * GitHub's head, else the session's snapshot head (the patch set's once
+ * started, or the pinned head). Never GitHub's head just because it was
+ * read: that is code the reviewer may not have seen.
+ */
+export function shownHeadFor(
+	snapshotHead: string,
+	viewed: unknown,
+	gitHubHead: string,
+): string {
+	if (
+		typeof viewed === "string" &&
+		viewed.length >= 7 &&
+		gitHubHead !== "" &&
+		gitHubHead.startsWith(viewed.toLowerCase())
+	) {
+		return gitHubHead;
+	}
+	return snapshotHead;
+}
+
 /** A commit title and message (merge and squash only). */
 export interface MergeMessage {
 	title: string;
@@ -63,6 +99,11 @@ export interface MergeFacts {
 	queue: { position: number | null; state: string } | null;
 	/** The head branch's name ("delete-branch"). */
 	branch: string | null;
+	/**
+	 * Nothing can change any more (closed, or merged with no branch left
+	 * to delete): the page stops asking.
+	 */
+	final: boolean;
 	/** Why GitHub couldn't be read (no banner then). */
 	error?: string;
 }

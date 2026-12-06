@@ -39,6 +39,7 @@ export function noMerge(error?: string): MergeFacts {
 		messages: {},
 		queue: null,
 		branch: null,
+		final: false,
 		...(error ? { error } : {}),
 	};
 }
@@ -99,8 +100,9 @@ export function mergeFactsOf(
 			headRef.id !== "";
 		return deletable
 			? { ...base, offer: "delete-branch", branch: str(headRef.name) }
-			: base;
+			: { ...base, final: true };
 	}
+	if (state === "CLOSED") return { ...base, final: true };
 	if (state !== "OPEN" || pr.isDraft !== false) return base;
 	if (!CAN_MERGE.has(str(repo.viewerPermission))) return base;
 	if (pr.isInMergeQueue === true) {

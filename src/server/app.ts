@@ -1385,7 +1385,10 @@ export async function buildApp(
 			});
 			// The merge banner (CAR-454): what GitHub would let the viewer do
 			// now, one write on their click, and their choices on this repo.
-			review.get("/merge", (request) => sessionOf(request).mergeFacts());
+			// `fresh=1`: a new read (the first click's check), never a shared one.
+			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
+				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			);
 			review.post("/merge", (request) => {
 				const problem = mergeRequestProblem(request.body);
 				if (problem) throw new WriteRefusedError(problem, "invalid");

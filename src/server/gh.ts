@@ -2813,9 +2813,13 @@ export async function fetchMergeRead(
 	});
 }
 
-/** GitHub's refusal of a merge because the head isn't the one expected. */
-const HEAD_MOVED =
-	/head (branch|ref|sha|commit)?.*(was modified|has been modified|changed|moved|out of date|does not match|doesn't match)|expected head/i;
+/**
+ * GitHub's refusal of a merge whose expectedHeadOid isn't the PR's head
+ * ("Head branch was modified. Review and try the merge again.",
+ * carbonless-scratch 2026-12-06). Only that: any other refusal shows
+ * GitHub's own words.
+ */
+const HEAD_MOVED = /\bhead branch was modified\b/i;
 
 /** A merge write's refusals: a moved head is "stale" (refresh), others as writeRefusal. */
 const mergeRefusal = (a: WriteAnswer): WriteRefusedError | null =>

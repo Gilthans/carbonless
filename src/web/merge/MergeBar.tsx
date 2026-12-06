@@ -1,30 +1,40 @@
 import {
+	AlertIcon,
+	EyeIcon,
 	GitBranchIcon,
 	GitMergeIcon,
 	GitMergeQueueIcon,
 	PencilIcon,
 	SyncIcon,
 	TrashIcon,
+	XIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
 	MAX_MERGE_BODY,
 	MAX_MERGE_TITLE,
 	MERGE_ARM_MS,
+	MERGE_CLICK_GUARD_MS,
+	MERGE_CONFIRM_MIN_MS,
 	METHOD_LABELS,
 	type MergeFacts,
 	type MergeMessage,
 	type MergeMethod,
 	type MergeRequest,
+	shownHeadFor,
 } from "../../shared/merge";
 import {
 	ApiError,
+	fetchMergeFacts,
 	mergeQuery,
 	postMerge,
 	postMergePrefs,
 	refreshReview,
+	sessionQuery,
 } from "../api";
+import { useReviewId } from "../reviewId";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 
@@ -39,6 +49,12 @@ const ICON_BUTTON =
  * viewer merge the PR, or add it to its merge queue, now. Merge takes two
  * clicks: the first arms it (Confirm merge) for MERGE_ARM_MS, the second
  * merges; Escape, a click elsewhere or the window lapsing disarms it. The
+ * first click reads GitHub again and arms only if it still offers this on
+ * this head; a confirm sooner than MERGE_CONFIRM_MIN_MS after the arm, a
+ * double click's second click or a held key's repeat is ignored. The merge
+ * goes on the head the page shows (shownHeadFor): when GitHub's head is
+ * another, the bar says the head moved (View, Refresh) and offers no Merge.
+ * The
  * method menu (only with more than one allowed) and the commit message box
  * (merge and squash) are the reviewer's choices, remembered per repo. A
  * queued PR shows its queue position and Remove from queue; a merged one
@@ -47,13 +63,27 @@ const ICON_BUTTON =
  */
 export function MergeBar() {
 	const facts = useQuery(mergeQuery).data;
-	if (!facts?.offer) return null;
+	const session = useQuery(sessionQuery).data;
+	// A head viewed on Files changed (`?head=`, a SHA or its prefix).
+	const viewed = useRouterState({
+		select: (s) => (s.location.search as Record<string, unknown>).head,
+	});
+	if (!facts?.offer || !session) return null;
+	const shownHead = shownHeadFor(session.snapshotHead, viewed, facts.headOid);
 	// A new head or offer starts the bar afresh (no arm or draft carried over).
-	return <Bar key={`${facts.offer} ${facts.headOid}`} facts={facts} />;
+	return (
+		<Bar
+			key={`${facts.offer} ${facts.headOid} ${shownHead}`}
+			facts={facts}
+			shownHead={shownHead}
+		/>
+	);
 }
 
-function Bar({ facts }: { facts: MergeFacts }) {
+function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const queryClient = useQueryClient();
+	const navigate = useNavigate();
+	const id = useReviewId();
 	const [method, setMethod] = useState<MergeMethod | null>(facts.method);
 	const shown =
 		method && facts.methods.includes(method) ? method : facts.method;
@@ -62,7 +92,20 @@ function Bar({ facts }: { facts: MergeFacts }) {
 		Partial<Record<MergeMethod, MergeMessage>>
 	>({});
 	const [armed, setArmed] = useState(false);
-	const button = useRef<HTMLButtonElement>(null);
+	/** The first click's read of GitHub is out (S2). */
+	const [checking, setChecking] = useState(false);
+	/** When the arm began (the page's clock): a confirm too soon is ignored. */
+	const armedAt = useRef(0);
+	/** When this bar appeared: its one-click buttons ignore clicks this soon. */
+	const shownAt = useRef(Date.now());
+	const alive = useRef(true);
+	useEffect(
+		() => () => {
+			alive.current = false;
+		},
+		[],
+	);
+	const button = useRef<HTMLButtonElement | null>(null);
 	const write = useMutation({
 		mutationFn: postMerge,
 		onSuccess: async (after, req) => {
@@ -72,6 +115,9 @@ function Bar({ facts }: { facts: MergeFacts }) {
 				await refreshReview(queryClient).catch(() => {});
 			}
 		},
+		// A write that may have landed (no answer): read GitHub again.
+		onError: () =>
+			void queryClient.invalidateQueries({ queryKey: mergeQuery.queryKey }),
 	});
 	const refresh = useMutation({
 		mutationFn: async () => {
@@ -98,7 +144,9 @@ function Bar({ facts }: { facts: MergeFacts }) {
 		};
 	}, [armed]);
 
-	const busy = write.isPending || refresh.isPending;
+	const busy = write.isPending || refresh.isPending || checking;
+	/** A one-click button's click right after the bar appeared: ignored (S1). */
+	const tooSoon = () => Date.now() - shownAt.current < MERGE_CLICK_GUARD_MS;
 	const canEdit = shown === "MERGE" || shown === "SQUASH";
 	const message: MergeMessage | undefined = shown
 		? (drafts[shown] ?? facts.messages[shown])
@@ -109,19 +157,43 @@ function Bar({ facts }: { facts: MergeFacts }) {
 		setArmed(false);
 		write.mutate(req);
 	};
-	const press = () => {
+	/** Arms after reading GitHub again: only if it still offers this, on the head shown. */
+	const arm = async () => {
+		write.reset();
+		setChecking(true);
+		let now: MergeFacts | null = null;
+		try {
+			now = await queryClient.fetchQuery({
+				queryKey: mergeQuery.queryKey,
+				queryFn: () => fetchMergeFacts(true),
+				staleTime: 0,
+			});
+		} catch {
+			now = null;
+		}
+		// Changed: the bar is anew (its key), or gone.
+		if (!alive.current) return;
+		setChecking(false);
+		if (now?.offer !== facts.offer || now.headOid !== shownHead) return;
+		armedAt.current = Date.now();
+		setArmed(true);
+	};
+	const press = (e: React.MouseEvent) => {
 		if (busy) return;
 		if (!armed) {
-			write.reset();
-			setArmed(true);
+			void arm();
+			return;
+		}
+		// A double click's second click, or a confirm too soon after the arm.
+		if (e.detail > 1 || Date.now() - armedAt.current < MERGE_CONFIRM_MIN_MS) {
 			return;
 		}
 		if (facts.offer === "enqueue") {
-			send({ action: "enqueue", headOid: facts.headOid });
+			send({ action: "enqueue", headOid: shownHead });
 		} else if (shown) {
 			send({
 				action: "merge",
-				headOid: facts.headOid,
+				headOid: shownHead,
 				method: shown,
 				...(canEdit && editOpen && message ? { message } : {}),
 			});
@@ -195,7 +267,9 @@ function Bar({ facts }: { facts: MergeFacts }) {
 								{...trigger}
 								data-testid="merge-delete-branch"
 								disabled={busy}
-								onClick={() => send({ action: "delete-branch" })}
+								onClick={() => {
+									if (!tooSoon()) send({ action: "delete-branch" });
+								}}
 								className={`${BUTTON} border border-line-strong text-ink-soft hover:bg-overlay hover:text-ink`}
 							>
 								{write.isPending ? (
@@ -243,14 +317,80 @@ function Bar({ facts }: { facts: MergeFacts }) {
 						type="button"
 						data-testid="merge-dequeue"
 						disabled={busy}
-						onClick={() => send({ action: "dequeue" })}
+						onClick={() => {
+							if (!tooSoon()) send({ action: "dequeue" });
+						}}
 						className={`${BUTTON} border border-line-strong text-ink-soft hover:bg-overlay hover:text-ink`}
 					>
-						{write.isPending && (
+						{write.isPending ? (
 							<Spinner label="Removing from the queue" size={16} />
+						) : (
+							<XIcon size={16} aria-hidden />
 						)}
 						<span>Remove from queue</span>
 					</button>
+				</div>
+				{errorRow}
+			</section>
+		);
+	}
+
+	if (facts.headOid !== shownHead) {
+		// GitHub's head isn't the one the page shows: no Merge on it (B1).
+		return (
+			<section
+				aria-label="Head moved"
+				aria-busy={busy || undefined}
+				data-testid="merge-bar"
+				data-moved=""
+				className="border-b border-line bg-surface"
+			>
+				<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1 sm:px-6">
+					<BarIcon label="Head moved" className="text-warn">
+						<AlertIcon size={16} aria-hidden />
+					</BarIcon>
+					<span className="min-w-0 flex-1 truncate text-sm text-muted">
+						Head moved
+					</span>
+					<Tooltip content="View the new head" describe={false}>
+						{(trigger) => (
+							<button
+								type="button"
+								{...trigger}
+								data-testid="merge-view-head"
+								onClick={() =>
+									void navigate({
+										to: "/r/$id/files",
+										params: { id },
+										search: { head: facts.headOid },
+									})
+								}
+								className={`${BUTTON} border border-line-strong text-ink-soft hover:bg-overlay hover:text-ink`}
+							>
+								<EyeIcon size={16} aria-hidden />
+								<span>View</span>
+							</button>
+						)}
+					</Tooltip>
+					<Tooltip content="Refresh" describe={false}>
+						{(trigger) => (
+							<button
+								type="button"
+								{...trigger}
+								aria-label="Refresh"
+								data-testid="merge-refresh-head"
+								disabled={busy}
+								onClick={() => refresh.mutate()}
+								className={ICON_BUTTON}
+							>
+								{refresh.isPending ? (
+									<Spinner label="Refreshing" size={16} />
+								) : (
+									<SyncIcon aria-hidden />
+								)}
+							</button>
+						)}
+					</Tooltip>
 				</div>
 				{errorRow}
 			</section>
@@ -267,7 +407,7 @@ function Bar({ facts }: { facts: MergeFacts }) {
 			data-testid="merge-bar"
 			className="border-b border-ok bg-ok-wash"
 		>
-			<div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 sm:px-6">
+			<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1 sm:px-6">
 				<BarIcon label="Ready to merge" className="text-ok">
 					<GitMergeIcon size={16} aria-hidden />
 				</BarIcon>
@@ -275,7 +415,7 @@ function Bar({ facts }: { facts: MergeFacts }) {
 				<span className="hidden min-w-0 flex-1 truncate text-sm font-semibold text-ok sm:block">
 					Ready to merge
 				</span>
-				<span className="ml-auto flex items-center gap-1">
+				<span className="ml-auto flex min-w-0 items-center gap-1">
 					{!queue && facts.methods.length > 1 && shown && (
 						<select
 							aria-label="Merge method"
@@ -288,7 +428,7 @@ function Bar({ facts }: { facts: MergeFacts }) {
 								setArmed(false);
 								remember({ method: next });
 							}}
-							className="h-10 rounded-md border border-line-strong bg-surface px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-accent"
+							className="h-10 min-w-0 max-w-[8rem] shrink rounded-md border border-line-strong bg-surface px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-accent sm:max-w-none"
 						>
 							{facts.methods.map((m) => (
 								<option key={m} value={m}>
@@ -334,12 +474,26 @@ function Bar({ facts }: { facts: MergeFacts }) {
 							<button
 								type="button"
 								{...trigger}
-								ref={button}
+								ref={(el) => {
+									button.current = el;
+									trigger.ref(el);
+								}}
+								aria-label={armed ? confirm : action}
 								data-testid="merge-button"
 								data-armed={armed || undefined}
 								disabled={busy}
 								onClick={press}
+								onKeyDown={(e) => {
+									trigger.onKeyDown(e);
+									// A held key's repeats never confirm.
+									if ((e.key === "Enter" || e.key === " ") && e.repeat) {
+										e.preventDefault();
+									}
+								}}
+								// Its width is kept armed or not: no wrap, no jump (S3).
 								className={`${BUTTON} ${
+									queue ? "min-w-[10.5rem]" : "min-w-[7rem] sm:min-w-[10rem]"
+								} ${
 									armed
 										? "bg-warn text-canvas ring-2 ring-warn ring-offset-2 ring-offset-surface"
 										: "bg-ok-fill text-canvas hover:brightness-110"
@@ -347,13 +501,25 @@ function Bar({ facts }: { facts: MergeFacts }) {
 							>
 								{write.isPending ? (
 									<Spinner label="Merging" size={16} />
+								) : checking ? (
+									<Spinner label="Checking" size={16} />
 								) : queue ? (
 									<GitMergeQueueIcon size={16} aria-hidden />
 								) : (
 									<GitMergeIcon size={16} aria-hidden />
 								)}
 								<span className="whitespace-nowrap">
-									{armed ? confirm : action}
+									{armed ? (
+										queue ? (
+											confirm
+										) : (
+											<>
+												Confirm<span className="hidden sm:inline"> merge</span>
+											</>
+										)
+									) : (
+										action
+									)}
 								</span>
 							</button>
 						)}

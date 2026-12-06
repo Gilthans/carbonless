@@ -287,7 +287,8 @@ export interface Scenario {
 	 * allowed, MERGE the viewer's default, WRITE permission, branches kept
 	 * on merge, no merge queue. The PR's own facts come from its `view`:
 	 * `state`, `isDraft`, `mergeable`, `mergeStateStatus` (default
-	 * BLOCKED here: no banner; UNKNOWN is GitHub still computing), `headRefName`, and the fake's own
+	 * BLOCKED, for this read and the verdict's: no banner; UNKNOWN is GitHub
+	 * still computing), `headRefName`, and the fake's own
 	 * `isInMergeQueue`, `queuePosition` (default 1) and `headDeleted`.
 	 */
 	mergeRepo?: {
@@ -308,7 +309,10 @@ export interface Scenario {
 	 * whose `head` isn't the view's head is refused as GitHub does
 	 * ("Head branch was modified"), and one on a PR GitHub wouldn't merge
 	 * (not MERGEABLE, or a merge state other than CLEAN, HAS_HOOKS or
-	 * UNSTABLE) with "Pull Request is not mergeable".
+	 * UNSTABLE) with "Pull Request is not mergeable". For an enqueue that
+	 * rule mirrors crb's own conservative one, not a verified GitHub
+	 * behaviour (GitHub may enqueue a PR it reports BLOCKED, or one whose
+	 * checks are pending: unchecked against a real merge queue).
 	 */
 	mergeWrites?: {
 		op: "merge" | "enqueue" | "dequeue" | "deleteRef";
@@ -324,7 +328,7 @@ export interface Scenario {
 			/**
 			 * `gh pr view --json` object; only the requested fields are printed.
 			 * The Final Verdict's GraphQL read takes its `state`,
-			 * `mergeStateStatus` (default UNKNOWN), `reviewDecision` (default
+			 * `mergeStateStatus` (default BLOCKED), `reviewDecision` (default
 			 * null), `reviewRequests` (each with `asCodeOwner`, default false)
 			 * and `statusCheckRollup` (each with `required`, GitHub's
 			 * isRequired, default false) from here too.

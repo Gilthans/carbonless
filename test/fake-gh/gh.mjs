@@ -33,6 +33,13 @@ class FakeGhExit extends Error {
  * resolves false when gh was killed instead), and optionally `killed()`,
  * true once the caller killed gh.
  */
+/**
+ * A PR's mergeStateStatus when its view gives none, for every read (the
+ * Final Verdict's and the merge banner's): BLOCKED, so no merge banner
+ * shows and nothing re-reads as if GitHub were still computing.
+ */
+const DEFAULT_MERGE_STATE = "BLOCKED";
+
 export async function fakeGh(io) {
 	try {
 		await call(io);
@@ -1691,8 +1698,7 @@ async function call(io) {
 								state,
 								isDraft: v.isDraft ?? false,
 								mergeable: v.mergeable ?? "UNKNOWN",
-								// BLOCKED unless given: no banner, and no "computing" re-reads.
-								mergeStateStatus: v.mergeStateStatus ?? "BLOCKED",
+								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_MERGE_STATE,
 								headRefOid: v.headRefOid,
 								isMergeQueueEnabled: r.mergeQueue === true,
 								isInMergeQueue: v.isInMergeQueue === true,
@@ -1795,7 +1801,7 @@ async function call(io) {
 						repository: {
 							pullRequest: {
 								state: v.state ?? "OPEN",
-								mergeStateStatus: v.mergeStateStatus ?? "UNKNOWN",
+								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_MERGE_STATE,
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
 								baseRefName: v.baseRefName ?? "main",

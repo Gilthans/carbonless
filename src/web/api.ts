@@ -1098,12 +1098,18 @@ const MERGE_COMPUTING_TRIES = 6;
  * (on load, every 5 minutes and on focus) and again on Refresh; a few
  * times more, briefly, while GitHub is still working out mergeability.
  */
+/** The merge banner's facts; `fresh`: a new GitHub read, not the server's shared one. */
+export const fetchMergeFacts = (fresh = false) =>
+	request<MergeFacts>(fresh ? "/api/merge?fresh=1" : "/api/merge");
+
 export const mergeQuery = queryOptions({
 	queryKey: ["merge"],
-	queryFn: () => request<MergeFacts>("/api/merge"),
+	queryFn: () => fetchMergeFacts(),
 	staleTime: 30_000,
-	refetchOnWindowFocus: true,
+	// Closed, or merged with nothing left to do: nothing can change.
+	refetchOnWindowFocus: (query) => !query.state.data?.final,
 	refetchInterval: (query) => {
+		if (query.state.data?.final) return false;
 		// Answers in a row that said "computing" (a settled one starts over).
 		if (!query.state.data?.computing) computingAnswers = 0;
 		else if (query.state.dataUpdatedAt !== computingAt) {
@@ -1116,6 +1122,7 @@ export const mergeQuery = queryOptions({
 			: 300_000;
 	},
 });
+// Module state: a page shows one review for its life (bindReview).
 let computingAnswers = 0;
 let computingAt = 0;
 

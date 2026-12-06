@@ -578,16 +578,31 @@ head branch (`deleteRef`), each on one press of its button
   (`mergeable` UNKNOWN) the page asks again every 5 s, six times at most.
   It is read on load, on Refresh, every 5 minutes and on focus (the head
   check's pace), never as of a cutoff or as `--viewer` someone else; a
-  failed read shows nothing. It is PR-level, so the since view has it too.
+  failed read shows nothing. Pages of the review asking at once share
+  one GitHub read; once the PR is closed, or merged with nothing
+  left to delete, the page stops asking. It is PR-level, so the since view has it too.
   On every page of the review, pinned at the top under a join request
   (bars push, never cover).
-- **Two clicks merge.** The first arms the button (yellow, "Confirm
-  merge") for 5 s; the second merges. Escape, a click elsewhere or the
-  window lapsing disarms it. The merge carries the head the page shows as
-  `expectedHeadOid`: a head that moved since is GitHub's refusal, shown as
-  "The head moved" with a Refresh. Any refusal shows GitHub's message in
-  red; nothing is retried on its own. While a write is out, the button
-  shows the spinner in place of its icon and the bar is `aria-busy`.
+- **Two clicks merge.** The first click reads GitHub again and arms the
+  button (yellow, "Confirm merge") for 5 s only if it still offers the
+  merge on the head the page shows; otherwise the bar changes to what GitHub
+  says now. The second click merges, but not within 500 ms of the arm, not
+  as a double click's second click and not from a held key's repeats.
+  Escape, a click elsewhere or the window lapsing disarms it. A one-click
+  button that appears where Merge was (Delete branch, Remove from queue)
+  ignores clicks for its first second.
+- **On the head the page shows.** The merge's `expectedHeadOid` is the
+  page's head: the snapshot's (the patch set's once started, a pinned
+  head), or the head viewed on Files changed (`?head=`) when it is
+  GitHub's. Never GitHub's head just because a read saw it: when GitHub's
+  head is another, the bar says "Head moved" with View (that head on
+  Files changed) and Refresh, and offers no Merge. GitHub refuses a head
+  that moved after the read ("Head branch was modified"), shown as "The
+  head moved" with a Refresh; any other refusal shows GitHub's message in
+  red; nothing is retried on its own; a write that may have landed reads
+  GitHub again. While a write is out, the button shows the spinner in
+  place of its icon and the bar is `aria-busy`. The button keeps its width
+  armed or not.
 - **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
   `rebaseMergeAllowed`): a menu only with more than one. The first default
   is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the
@@ -602,8 +617,10 @@ head branch (`deleteRef`), each on one press of its button
   into the query.
 - **Merge queue:** a base that requires one shows "Merge when ready"
   (`enqueuePullRequest`, the same two clicks, no method menu: the queue
-  picks it). A queued PR's banner shows its position and state, and Remove
-  from queue (one click).
+  picks it), so far only when the merge state is ready as above: whether
+  GitHub reports a ready PR on a queue base as BLOCKED is unchecked
+  against a real merge queue. A queued PR's banner shows its position and
+  state, and Remove from queue (one click).
 - **After a merge** the review reads the PR again (as Refresh): it shows as
   merged. With `deleteBranchOnMerge` off and GitHub letting the viewer
   delete the head branch (`viewerCanDeleteHeadRef`), a Delete branch bar

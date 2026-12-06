@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prView, type Scenario } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
-import { mergePrefsProblem, mergeRequestProblem } from "../shared/merge";
+import {
+	mergePrefsProblem,
+	mergeRequestProblem,
+	shownHeadFor,
+} from "../shared/merge";
 import { WriteRefusedError } from "./errors";
 import { mergeWriteArgs } from "./gh";
 import { mergeFactsOf, readMergePrefs, saveMergePrefs } from "./merge";
@@ -134,6 +138,35 @@ describe("mergeFactsOf: when the banner shows, from GitHub's facts", () => {
 			MERGE: { title: "Merge pull request #1 from feature", body: "The title" },
 			SQUASH: { title: "The title (#1)", body: "* one\n* two" },
 		});
+	});
+});
+
+describe("mergeFactsOf: final facts stop the page asking", () => {
+	it("is final once closed, or merged with no branch to delete", () => {
+		expect(mergeFactsOf(read(), {}).final).toBe(false);
+		expect(mergeFactsOf(read({ state: "CLOSED" }), {}).final).toBe(true);
+		expect(mergeFactsOf(read({ state: "MERGED" }), {}).final).toBe(true);
+		expect(
+			mergeFactsOf(read({ state: "MERGED", viewerCanDeleteHeadRef: true }), {})
+				.final,
+		).toBe(false);
+	});
+});
+
+describe("shownHeadFor: the head a merge expects", () => {
+	const A = "a".repeat(40);
+	const B = "b".repeat(40);
+	it("is the snapshot's head, never GitHub's just because it was read", () => {
+		expect(shownHeadFor(A, undefined, B)).toBe(A);
+		expect(shownHeadFor(A, undefined, A)).toBe(A);
+	});
+	it("is GitHub's head when the page views it (a full SHA or a prefix of 7+)", () => {
+		expect(shownHeadFor(A, B, B)).toBe(B);
+		expect(shownHeadFor(A, B.slice(0, 7), B)).toBe(B);
+		// Too short to name it, or another head: the snapshot's.
+		expect(shownHeadFor(A, B.slice(0, 6), B)).toBe(A);
+		expect(shownHeadFor(A, "c".repeat(40), B)).toBe(A);
+		expect(shownHeadFor(A, 7, B)).toBe(A);
 	});
 });
 
@@ -382,6 +415,34 @@ describe("merging through the session (fake gh)", () => {
 				.split("\n")
 				.filter((l) => l.includes("mutation PrMerge")),
 		).toHaveLength(1);
+	});
+
+	it("shares one GitHub read between pages asking at once; a fresh ask, or a later one, reads anew", async () => {
+		const reads = () => (pr.ghLog().match(/query PrMergeFacts/g) ?? []).length;
+		const before = reads();
+		await Promise.all([
+			session.mergeFacts(),
+			session.mergeFacts(),
+			session.mergeFacts(),
+		]);
+		expect(reads() - before).toBe(1);
+		await Promise.all([session.mergeFacts(), session.mergeFacts(true)]);
+		expect(reads() - before).toBe(3);
+	});
+
+	it("shows GitHub's own words for a refusal that only mentions a head", async () => {
+		pr.scenario({
+			...stored(),
+			failNext: {
+				op: "merge",
+				graphql: { message: "Head ref changed protection settings" },
+			},
+		});
+		const err = await session
+			.merge({ action: "merge", headOid: pr.head(), method: "MERGE" })
+			.catch((e: unknown) => e);
+		expect((err as WriteRefusedError).code).toBe("invalid");
+		expect((err as Error).message).toBe("Head ref changed protection settings");
 	});
 
 	it("enqueues and dequeues on a base with a merge queue", async () => {
