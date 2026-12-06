@@ -16,13 +16,14 @@ import {
 	exitCodeOf,
 	main,
 	markText,
+	pieceReads,
 	renderFile,
 	replayCorpus,
 	report,
 	type Stats,
 	tally,
 } from "./score-diff";
-import { changedLines, htmlReport } from "./score-diff-html";
+import { changedHunks, changedLines, htmlReport } from "./score-diff-html";
 
 // Real git: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -193,13 +194,13 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			── piece 2, since only, removed, whitespace only, folded ──
 			~-   4    ✓│ ⇥⇥f();
 			~-   5    ✓│ ⇥⇥h();
-			── piece 3, of cluster 1 ──
+			── piece 3, of cluster 1, owns 2 ──
 			+        3 │ ⇥if (a) {
 			+        4 │ ⇥⇥if (b) {
-			── piece 4, of cluster 1, whitespace only, folded ──
+			── piece 4, of cluster 1, owns 2, whitespace only, folded ──
 			~+       5 │ ⇥⇥⇥f();
 			~+       6 │ ⇥⇥⇥h();
-			── piece 5, of cluster 1 ──
+			── piece 5, of cluster 1, owns 1 ──
 			+        7 │ ⇥⇥}
 			     6   8 │ ⇥}
 			     7   9 │ ⇥done();
@@ -212,7 +213,7 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			"@@ -1,8 +1,10 @@
 			     1   1 │ export function run(a: boolean, b: boolean) {
 			     2   2 │ ⇥start();
-			── piece 1, of cluster 1 ──
+			── piece 1, of cluster 1, owns 5 ──
 			-    3     │ ⇥if (a⟦ && b⟧) {  ⇄+3
 			+        3 │ ⇥if (a) {  ⇄-3
 			+        4 │ ⇥⇥if (b) {
@@ -233,14 +234,14 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			-    2    ✓│ const MAX = ⟦10⟧;  ⇄+2 apart
 			── piece 2, since only, removed, whitespace only ──
 			-    3    ✓│   ⇄+3 apart
-			── piece 3, of cluster 1 ──
+			── piece 3, of cluster 1, owns 1 ──
 			-    4    ✓│ // ⟦old⟧ note  ⇄+4 apart
 			-    5    ✓│ const ⟦A⟧ = new ⟦Map⟧([  ⇄+5 apart
 			-    6    ✓│ ⇥⟦[⟧1,⟦ "one"],⟧  ⇄+6 apart
 			+        2 │ const MAX = ⟦50⟧;  ⇄-2 apart
-			── piece 4, of cluster 1, whitespace only ──
+			── piece 4, of cluster 1, owns 1, whitespace only ──
 			+        3 │ ⟦⇥⟧  ⇄-3 apart
-			── piece 5, of cluster 1 ──
+			── piece 5, of cluster 1, owns 3 ──
 			+        4 │ // ⟦new⟧ note  ⇄-4 apart
 			+        5 │ const ⟦B⟧ = new ⟦Set⟧([  ⇄-5 apart
 			+        6 │ ⇥1,  ⇄-6 apart
@@ -253,13 +254,13 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			   2 -✓const MAX = ⟦10⟧;         │   ⇄+2 apart
 			── piece 2, since only, removed, whitespace only ──
 			   3 -✓                          │   ⇄+3 apart
-			── piece 3, of cluster 1 ──
+			── piece 3, of cluster 1, owns 1 ──
 			   4 -✓// ⟦old⟧ note             │    2 + const MAX = ⟦50⟧;  ⇄+4 apart  ⇄-2 apart
 			   5 -✓const ⟦A⟧ = new ⟦Map⟧([   │   ⇄+5 apart
 			   6 -✓⇥⟦[⟧1,⟦ "one"],⟧          │   ⇄+6 apart
-			── piece 4, of cluster 1, whitespace only ──
+			── piece 4, of cluster 1, owns 1, whitespace only ──
 			                                 │    3 + ⟦⇥⟧  ⇄-3 apart
-			── piece 5, of cluster 1 ──
+			── piece 5, of cluster 1, owns 3 ──
 			                                 │    4 + // ⟦new⟧ note  ⇄-4 apart
 			                                 │    5 + const ⟦B⟧ = new ⟦Set⟧([  ⇄-5 apart
 			                                 │    6 + ⇥1,  ⇄-6 apart
@@ -374,6 +375,7 @@ describe("score-diff: the comparison", () => {
 		groups: 0,
 		marked: 0,
 		lost: 0,
+		readMarked: 0,
 	});
 	const caseRun = (id: string, text: string, oks: boolean[]): CaseRun => ({
 		id,
@@ -584,5 +586,96 @@ describe("score-diff: principle 2, a line not drawn exactly once", () => {
 		);
 		expect(printed.split("\n").at(-1)).toMatch(/; 2 lost line\(s\)$/);
 		expect(exitCodeOf(run)).toBe(1);
+	});
+});
+
+describe("score-diff: a since piece's state", () => {
+	it("reads its cluster's carried marks over the lines it owns, and a since-only piece unreviewed", () => {
+		const cluster = {
+			key: "k",
+			kind: "lines" as const,
+			oldStart: 1,
+			oldCount: 1,
+			newStart: 1,
+			newCount: 2,
+			removed: ["a"],
+			added: ["b", "c"],
+			lines: 3,
+			state: "unreviewed" as const,
+			reviewedLines: [[0, 2]] as [number, number][],
+		};
+		const file = {
+			path: "a.ts",
+			hunks: [],
+			pieces: null,
+			wsOnly: new Set<string>(),
+			marked: new Set<DiffLine>(),
+			prose: false,
+			clusters: new Map([["k", cluster]]),
+		};
+		const piece = (owns: [number, number][] | null) => ({
+			hunk: 0,
+			line: 0,
+			key: "k",
+			owns,
+			old: [],
+			new: [],
+		});
+		expect(pieceReads(file, piece([[0, 2]]))).toBe("reviewed");
+		expect(pieceReads(file, piece([[0, 3]]))).toBe("unreviewed");
+		expect(pieceReads(file, piece(null))).toBe("unreviewed");
+	});
+});
+
+describe("score-diff: the page's hunks", () => {
+	it("leaves out the hunks before and after share, saying how many", () => {
+		const h = (n: number, body: string) => `@@ -${n},1 +${n},1 @@\n${body}`;
+		const before = [h(1, "a"), h(5, "b"), h(9, "c"), h(12, "d")].join("\n");
+		const after = [h(1, "a"), h(5, "B"), h(9, "c"), h(12, "d")].join("\n");
+		expect(changedHunks(before, after)).toEqual([
+			["… 1 unchanged hunk(s)", h(5, "b"), "… 2 unchanged hunk(s)"].join("\n"),
+			["… 1 unchanged hunk(s)", h(5, "B"), "… 2 unchanged hunk(s)"].join("\n"),
+		]);
+		// Hunks that don't line up: all of it.
+		expect(changedHunks(before, h(1, "a"))).toEqual([before, h(1, "a")]);
+	});
+});
+
+describe("score-diff: a base line put back", () => {
+	it("gets its piece's heading though no cluster keys it", async () => {
+		const add: DiffLine = { kind: "add", newNo: 4, text: "restored" };
+		const hunk = {
+			oldStart: 3,
+			oldCount: 0,
+			newStart: 4,
+			newCount: 1,
+			lines: [add],
+		};
+		const piece = {
+			hunk: 0,
+			line: 0,
+			owns: null,
+			old: [],
+			new: [[4, 5]] as [number, number][],
+			kind: "reverted" as const,
+		};
+		const file = {
+			path: "a.ts",
+			hunks: [hunk],
+			pieces: new Map([[add, piece]]),
+			wsOnly: new Set<string>(),
+			marked: new Set<DiffLine>(),
+			prose: false,
+		};
+		const view = {
+			diff: "since",
+			ignoreWhitespace: false,
+			layout: "unified",
+		} as const;
+		const { text } = await renderFile(file, view);
+		expect(text.split("\n").slice(0, 2)).toEqual([
+			"@@ -3,0 +4,1 @@",
+			"── piece 1, since only, reverted ──",
+		]);
 	});
 });
