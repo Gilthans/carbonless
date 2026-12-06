@@ -350,6 +350,37 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 }
 
 /*
+ * The band over a paint splash (the file header, CAR-388): one layer of
+ * the header's own colour (`--splash-bg`) across the whole header, above
+ * the paint and under the text, so the paint shows through it softened.
+ * Its strength (`--splash-band`) is set per header state; theme.test.ts
+ * holds every text and icon at its contrast over the worst paint seen
+ * through it:
+ * - raised 35%, finished 50%: file headers paint a tint (the paint's
+ *   hue at the header's own lightness, Splash `tint`), which keeps the
+ *   contrast of everything on raised on its own; on the green wash the
+ *   buttons' line-strong outlines (3:1, a phone's splash spans them) pass
+ *   from 45%. The band is the owner's semi-transparent layer over the
+ *   text, light enough that the paint reads clearly.
+ * - title 55%: the PR title's splash is screened (brighter); its muted
+ *   #number (4.5:1) binds at 51%.
+ */
+:root {
+	--splash-band-raised: 35%;
+	--splash-band-finished: 50%;
+	--splash-band-title: 55%;
+}
+
+@utility splash-band {
+	background-color: color-mix(
+		in srgb,
+		var(--splash-bg, var(--color-raised))
+			var(--splash-band, var(--splash-band-raised)),
+		transparent
+	);
+}
+
+/*
  * Lines picked by their numbers (Files changed): the numbers at 35% accent
  * in `ink` (stronger than thread-mark's 20%: a pick is the thing in hand),
  * every cell under a 10% accent wash. theme.test.ts checks the numbers.
@@ -425,18 +456,6 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 	);
 }
 
-/* The brand gradient as a 2px rule (active tab, accents). */
-@utility brand-rule {
-	background-image: linear-gradient(
-		90deg,
-		var(--color-magenta),
-		var(--color-orange),
-		var(--color-yellow),
-		var(--color-teal),
-		var(--color-violet)
-	);
-}
-
 @utility cta {
 	background-image: linear-gradient(
 		120deg,
@@ -446,6 +465,27 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 	box-shadow:
 		0 0 0 1px color-mix(in srgb, var(--color-ink) 8%, transparent) inset,
 		0 6px 24px -6px color-mix(in srgb, var(--color-magenta) 45%, transparent);
+}
+
+/*
+ * A notice's tone wash where it sits right on the page canvas (an error, a
+ * status line): the tone at 10% over canvas, as `bg-tone/10` would read
+ * there, but opaque, so the canvas pattern (body, CAR-400) never shows
+ * through its text. `canvas-tint-tone/15` for another strength (a pressed
+ * chip's 15%). Inside a card, `bg-tone/10` is still fine. theme.test.ts
+ * checks the text on `over(tone, 0.1, canvas)`, which this is.
+ */
+@utility canvas-tint-* {
+	background-color: color-mix(
+		in srgb,
+		--value(--color-*) 10%,
+		var(--color-canvas)
+	);
+	background-color: color-mix(
+		in srgb,
+		--value(--color-*) calc(--modifier(integer) * 1%),
+		var(--color-canvas)
+	);
 }
 
 @layer base {
@@ -458,10 +498,42 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 		-moz-osx-font-smoothing: grayscale;
 	}
 
+	/*
+	 * The page canvas's texture (CAR-400): a 40px tile of two tiny skulls
+	 * and single dots on a 20px grid, at 12% inside the tile itself (a data
+	 * URI can't read the tokens: its colours are ink-soft, canvas, yellow,
+	 * teal, magenta and violet, and theme.test.ts checks each is a token).
+	 * On the body, behind every page, whose roots stay transparent; every
+	 * card, panel, sticky bar, tree, drawer, menu and the code paint their
+	 * own solid background over it (canvas.spec.ts). It scrolls with the
+	 * page: `background-attachment: fixed` repaints on every scroll and iOS
+	 * ignores it. Narrow screens dim it by a third (canvas over the tile):
+	 * the same density reads stronger on a small screen held close.
+	 */
 	body {
+		--canvas-dim: transparent;
 		background-color: var(--color-canvas);
+		background-image:
+			linear-gradient(var(--canvas-dim), var(--canvas-dim)),
+			url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><g opacity='.12' fill='%230b0d16'><g id='s' transform='translate(10 10)'><path d='M0-4.2C-2.6-4.2-4-2.4-4-.4c0 1.3.6 2.2 1.4 2.7v1.3c0 .4.3.6.6.6h4c.3 0 .6-.2.6-.6V2.3C3.4 1.8 4 .9 4-.4 4-2.4 2.6-4.2 0-4.2Z' fill='%23d0cde2'/><circle cx='-1.5' cy='-.3' r='1'/><circle cx='1.5' cy='-.3' r='1'/><path d='m0 .9.5.9h-1z'/></g><use href='%23s' x='20' y='20'/><circle cx='30' cy='10' r='1.4' fill='%23f5b625'/><circle cx='10' cy='30' r='1.4' fill='%2306c5c0'/><circle cx='20' cy='20' r='1' fill='%23ee1f91'/><g fill='%23733bf6'><circle r='1'/><circle cx='40' r='1'/><circle cy='40' r='1'/><circle cx='40' cy='40' r='1'/></g></g></svg>");
+		/* The dim is one layer over the whole body, the tile repeats. */
+		background-size:
+			100% 100%,
+			40px 40px;
 		font-size: 15px;
 		line-height: 1.6;
+		@media (width < 40rem) {
+			--canvas-dim: color-mix(in srgb, var(--color-canvas) 35%, transparent);
+		}
+	}
+
+	/*
+	 * Files changed keeps the plain canvas (the owner, 2026-12-02: "the
+	 * background shouldn't be used in the Files changed view"): the page sets
+	 * this while it shows (FilesPage).
+	 */
+	html[data-plain-canvas] body {
+		background-image: none;
 	}
 
 	::selection {
@@ -573,6 +645,32 @@ html[data-resizing] * {
 }
 
 /*
+ * A papel picado flag filling after the reviewer's mark (PicadoMeter): it
+ * drops from its string, one after another. With reduced motion there is
+ * no stagger and no drop.
+ */
+@keyframes picado-drop {
+	from {
+		opacity: 0.35;
+		transform: scaleY(0.3);
+	}
+	to {
+		opacity: 1;
+		transform: scaleY(1);
+	}
+}
+.picado-pop {
+	transform-box: fill-box;
+	transform-origin: top;
+	animation: picado-drop 140ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+	.picado-pop {
+		animation: none;
+	}
+}
+
+/*
  * Comment on an agent conversation's card: the card's frame (the agent's
  * edge) becomes the GitHub thread's in place (NewThread drawn in the
  * card). Colour only, nothing moves; with reduced motion it just is.
@@ -632,6 +730,160 @@ tr[data-drop-line] {
 }
 @media (prefers-reduced-motion: reduce) {
 	[data-thread][data-move-landed] {
+		animation: none;
+	}
+}
+
+/*
+ * A skeleton bar's sweep (SkeletonBar, src/web/Spinner.tsx): a faint band
+ * of the brand's magenta, yellow and teal crossing the overlay grey, left
+ * to right, on a loop while the text is on its way. Decoration only. With
+ * reduced motion the band stays still, mid-bar.
+ */
+@keyframes skeleton-sweep {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: 0% 0;
+	}
+}
+.skeleton-sweep {
+	background-image: linear-gradient(
+		100deg,
+		var(--color-overlay) 0%,
+		var(--color-overlay) 30%,
+		color-mix(in srgb, var(--color-magenta) 30%, var(--color-overlay)) 42%,
+		color-mix(in srgb, var(--color-yellow) 30%, var(--color-overlay)) 50%,
+		color-mix(in srgb, var(--color-teal) 26%, var(--color-overlay)) 58%,
+		var(--color-overlay) 70%,
+		var(--color-overlay) 100%
+	);
+	/* The bar shows under 30% of the image: the plain ends, before and after
+	 * the band, so it enters and leaves cleanly at each loop. */
+	background-size: 350% 100%;
+	animation: skeleton-sweep 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+	.skeleton-sweep {
+		animation: none;
+		background-position: 50% 0;
+	}
+}
+/*
+ * The marigold bloom (brand/Bloom.tsx): a file the reviewer's mark just
+ * finished, or the review reaching 100%. Brand colours only, mixed for the
+ * middle ring and the heart. It plays once and is gone; with reduced
+ * motion it never mounts (and is hidden here too).
+ */
+.bloom {
+	--bloom-middle: color-mix(in oklab, var(--color-orange), var(--color-yellow));
+	--bloom-heart: color-mix(
+		in oklab,
+		var(--color-orange) 60%,
+		var(--color-violet)
+	);
+}
+.bloom-open,
+.bloom-fly,
+.bloom-glow {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation-timing-function: ease-out;
+	animation-fill-mode: both;
+}
+.bloom-open {
+	animation-name: bloom-open;
+}
+.bloom-fly {
+	animation-name: bloom-fly;
+}
+.bloom-glow {
+	animation-name: bloom-glow;
+}
+@keyframes bloom-open {
+	0% {
+		opacity: 0;
+		transform: scale(0.2) rotate(-50deg);
+	}
+	35% {
+		opacity: 1;
+		transform: scale(1.08) rotate(0deg);
+	}
+	70% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	100% {
+		opacity: 0;
+		transform: scale(1);
+	}
+}
+@keyframes bloom-fly {
+	0% {
+		opacity: 0;
+		transform: translate(0, 0) scale(0.3);
+	}
+	20%,
+	70% {
+		opacity: var(--o, 1);
+	}
+	100% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy)) scale(1);
+	}
+}
+@keyframes bloom-glow {
+	0%,
+	100% {
+		opacity: 0;
+	}
+	30% {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.bloom {
+		display: none;
+	}
+}
+/*
+ * The petal burst (CAR-404, flair/PetalBursts.tsx): each shape flies out
+ * from the button to where it is drawn and fades; its streak fades. Its
+ * length is set inline from BURST_MS; once, on a write GitHub took; none
+ * under reduced motion.
+ */
+.petal-fly {
+	animation: petal-fly cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes petal-fly {
+	from {
+		transform: translate(var(--dx), var(--dy)) scale(0.3);
+		opacity: 1;
+	}
+	60% {
+		transform: none;
+		opacity: 1;
+	}
+	to {
+		transform: none;
+		opacity: 0;
+	}
+}
+.petal-streak {
+	animation: petal-streak ease-out both;
+}
+@keyframes petal-streak {
+	from {
+		opacity: 0.45;
+	}
+	to {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.petal-fly,
+	.petal-streak {
 		animation: none;
 	}
 }

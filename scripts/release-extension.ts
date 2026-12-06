@@ -58,9 +58,10 @@ export const EXTENSION_CHANGELOG_TITLE =
 	"# Changelog: carbonless Chrome extension";
 /** Where crb and the extension share the extension's ID (Task 1 of CAR-370). */
 const EXTENSION_ID_FILE = "src/shared/extension.ts";
-/** The manifest's permissions, exactly (docs/superpowers/specs/2026-11-30-chrome-extension-design.md). */
-const EXTENSION_PERMISSIONS = [
+/** The manifest's permissions, exactly, sorted (docs/superpowers/specs/2026-11-30-chrome-extension-design.md; `alarms`: CAR-413). */
+export const EXTENSION_PERMISSIONS = [
 	"activeTab",
+	"alarms",
 	"contextMenus",
 	"declarativeContent",
 	"storage",

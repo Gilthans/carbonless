@@ -31,6 +31,8 @@ export interface Scenario {
 	nameWithOwner?: string;
 	/** Every `gh` call fails as if no account were logged in. */
 	loggedOut?: boolean;
+	/** What `gh auth token` prints (default `gho_fakeToken0`). */
+	authToken?: string;
 	/** `gh repo clone` fails with this as git's last stderr line. */
 	cloneError?: string;
 	/** `gh pr view` answers only after this many milliseconds. */
@@ -613,11 +615,13 @@ export function threadComment(c: {
  * dismissal, `home` Home's PR list and details queries (a refresh),
  * `home:<owner/repo>` (lowercased) those of that one repo only,
  * `homePr:<number>` a details query that reads that PR (one batch), `clone`
- * a `gh repo clone` (crb's first clone of a repo).
+ * a `gh repo clone` (crb's first clone of a repo), `teams` the viewer's
+ * orgs and teams (Home's teams list, the waiting-on suggestions' orgs).
  */
 export type HoldOp =
 	| "home"
 	| "clone"
+	| "teams"
 	| `home:${string}`
 	| `homePr:${number}`
 	| "prView"

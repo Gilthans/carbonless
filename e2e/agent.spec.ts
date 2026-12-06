@@ -24,7 +24,12 @@ import {
 	statusDialog,
 	test,
 } from "./agent-ui";
-import { expectNoPageOverflow, fileSection, marksReady } from "./files-ui";
+import {
+	expectNoPageOverflow,
+	fileSection,
+	marksReady,
+	marksStored,
+} from "./files-ui";
 import { installClock, OWNER_REPO, reviewPage } from "./fixtures";
 
 // Its own crb serve: the agent config, its fake ACP env and checkouts.
@@ -1679,6 +1684,8 @@ test("on a patch set and in the since view: traced from PS1 into the head (a rew
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
+	// PS1 stored before the push and the reload read it.
+	await marksStored(page);
 	// Two lines on top, and the asked line (now 5) reworked.
 	const head = p.moveHead({
 		message: "rework",

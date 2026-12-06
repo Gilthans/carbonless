@@ -264,7 +264,7 @@ describe("fetchOrgMembers", () => {
 			orgMembersForbiddenMembers: ["halflocked"],
 			orgMembersFlaky: ["beta"],
 		});
-		const r = await fetchOrgMembers();
+		const r = await fetchOrgMembers(["acme", "locked", "halflocked", "beta"]);
 		expect(r.people.map((p) => p.login)).toEqual(["ann"]);
 		expect(r.skipped.sort()).toEqual(["halflocked", "locked"]);
 		expect(r.failed).toEqual(["beta"]);
@@ -275,6 +275,6 @@ describe("fetchOrgMembers", () => {
 			orgMembers: { beta: ["z"] },
 			orgMembersFlaky: ["beta"],
 		});
-		await expect(fetchOrgMembers()).rejects.toThrow(/rate limit/);
+		await expect(fetchOrgMembers(["beta"])).rejects.toThrow(/rate limit/);
 	});
 });

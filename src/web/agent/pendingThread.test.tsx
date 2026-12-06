@@ -58,6 +58,7 @@ import {
 } from "./pendingThread";
 import { AgentHandle } from "./ThreadAgentButton";
 import {
+	resetAgentDrafts,
 	setAgentDraft,
 	ThreadAgentContext,
 	useThreadAgent,
@@ -135,6 +136,8 @@ afterEach(() => {
 	resetHeldComposers();
 	resetAgentWrites();
 	resetRepliesTyped();
+	// Every agent box's text counts as unsaved (CAR-423): none carries over.
+	resetAgentDrafts();
 	threadFocus.reset();
 	resetLanding();
 	document.body.innerHTML = "";

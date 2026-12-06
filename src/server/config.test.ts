@@ -13,6 +13,7 @@ import {
 	ConfigUnreadableError,
 	DEFAULT_CONFIG,
 	readConfig,
+	saveUpdateAutoInstall,
 	saveUpdateChannel,
 	updateConfig,
 } from "./config";
@@ -279,6 +280,47 @@ describe("config", () => {
 		}
 	});
 
+	it("updates.autoInstall: off unless true; a bad value is a problem, off (CAR-423)", async () => {
+		write(JSON.stringify({ updates: { autoInstall: true } }));
+		expect((await readConfig()).config.updates).toEqual({
+			check: true,
+			autoInstall: true,
+		});
+		write(JSON.stringify({ updates: { autoInstall: "yes" } }));
+		expect(await readConfig()).toMatchObject({
+			config: { updates: { check: true } },
+			problems: ["updates.autoInstall must be true or false; using false"],
+		});
+		expect((await readConfig()).config.updates.autoInstall).toBeUndefined();
+	});
+
+	it("saveUpdateAutoInstall writes updates.autoInstall only, every other key kept; never over a config.json that doesn't read (CAR-423)", async () => {
+		write(
+			JSON.stringify({
+				extra: 1,
+				updates: { check: true, channel: "rc", other: 1 },
+			}),
+		);
+		await saveUpdateAutoInstall(true);
+		expect(onDisk()).toMatchObject({
+			extra: 1,
+			updates: { check: true, channel: "rc", other: 1, autoInstall: true },
+		});
+		await saveUpdateAutoInstall(false);
+		expect(onDisk().updates).toEqual({
+			check: true,
+			channel: "rc",
+			other: 1,
+			autoInstall: false,
+		});
+		const text = '{ "updates": { "check": false, }';
+		write(text);
+		await expect(saveUpdateAutoInstall(true)).rejects.toBeInstanceOf(
+			ConfigUnreadableError,
+		);
+		expect(readFileSync(file(), "utf8")).toBe(text);
+	});
+
 	it("updateConfig over garbage rewrites a valid file, unknown keys of the good parts kept", async () => {
 		write(
 			JSON.stringify({ extra: 1, serve: "nope", views: [{ repos: ["x"] }] }),
@@ -522,6 +564,116 @@ describe("config", () => {
 			await updateConfig(({ telemetry: _t, ...c }) => c);
 			expect(onDisk().telemetry).toBeUndefined();
 			expect((await readConfig()).config.telemetry).toBeUndefined();
+		});
+	});
+	describe("questions (CAR-204)", () => {
+		it("is absent (the defaults) unless the file has a list", async () => {
+			expect((await readConfig()).config.questions).toBeUndefined();
+			write(
+				JSON.stringify({
+					questions: { rereview: [" /rereview ", "Line one\nline two"] },
+				}),
+			);
+			expect(await readConfig()).toMatchObject({
+				config: {
+					questions: { rereview: ["/rereview", "Line one\nline two"] },
+				},
+				problems: [],
+			});
+			// An empty list is a list.
+			write(JSON.stringify({ questions: { span: [] } }));
+			expect((await readConfig()).config.questions).toEqual({ span: [] });
+		});
+
+		it("a bad list is the defaults, with a problem; the good ones stay", async () => {
+			const long = "x".repeat(2001);
+			for (const bad of [
+				"yes",
+				[1],
+				[""],
+				["  "],
+				[long],
+				["a", " a"],
+				Array.from({ length: 13 }, (_, i) => `q${i}`),
+			]) {
+				write(JSON.stringify({ questions: { span: bad, newPr: ["ok"] } }));
+				const read = await readConfig();
+				expect(read.config.questions).toEqual({ newPr: ["ok"] });
+				expect(read.problems).toEqual([
+					expect.stringMatching(/^questions\.span/),
+				]);
+			}
+			// 2000 characters, counted as code points, is fine.
+			write(JSON.stringify({ questions: { span: ["😀".repeat(2000)] } }));
+			expect((await readConfig()).problems).toEqual([]);
+			write(JSON.stringify({ questions: ["a"] }));
+			const read = await readConfig();
+			expect(read.config.questions).toBeUndefined();
+			expect(read.problems).toEqual([expect.stringMatching(/questions/)]);
+			// Unknown lists are no problem (a later crb's).
+			write(JSON.stringify({ questions: { later: [1] } }));
+			expect((await readConfig()).problems).toEqual([]);
+		});
+
+		it("updateConfig writes one list and keeps the file's other keys", async () => {
+			write(
+				JSON.stringify({
+					refresh: { minutes: 7 },
+					mine: true,
+					questions: { newPr: ["kept"], later: ["x"] },
+				}),
+			);
+			await updateConfig((c) => ({
+				...c,
+				questions: { ...c.questions, span: ["/rereview", "Two\nlines"] },
+			}));
+			expect(onDisk()).toMatchObject({
+				refresh: { minutes: 7 },
+				mine: true,
+				questions: {
+					newPr: ["kept"],
+					later: ["x"],
+					span: ["/rereview", "Two\nlines"],
+				},
+			});
+			// Reset: the list is gone, back to the defaults.
+			await updateConfig(({ questions, ...c }) => {
+				const { span: _s, ...rest } = questions ?? {};
+				return { ...c, questions: rest };
+			});
+			expect(onDisk().questions).toEqual({ newPr: ["kept"], later: ["x"] });
+		});
+
+		it("updateConfig refuses a bad list", async () => {
+			await expect(
+				updateConfig((c) => ({ ...c, questions: { span: ["a", "a"] } })),
+			).rejects.toThrow(/questions\.span/);
+		});
+
+		it("a bad list stays as written through other updates, until reset", async () => {
+			const typo = ["a", "a"];
+			write(JSON.stringify({ questions: { span: typo } }));
+			await updateConfig((c) => ({ ...c, refresh: { minutes: 5 } }));
+			expect(onDisk().questions).toEqual({ span: typo });
+			await updateConfig((c) => ({
+				...c,
+				questions: { ...c.questions, newPr: ["x"] },
+			}));
+			expect(onDisk().questions).toEqual({ span: typo, newPr: ["x"] });
+			// A save of that list replaces it…
+			await updateConfig((c) => ({
+				...c,
+				questions: { ...c.questions, span: ["b"] },
+			}));
+			expect(onDisk().questions).toEqual({ span: ["b"], newPr: ["x"] });
+			// …and a reset removes a bad one too.
+			write(JSON.stringify({ questions: { span: typo, newPr: ["x"] } }));
+			await updateConfig((c) => c, { resetQuestions: "span" });
+			expect(onDisk().questions).toEqual({ newPr: ["x"] });
+			// A whole section that doesn't read stays too.
+			write(JSON.stringify({ questions: "oops" }));
+			await updateConfig((c) => ({ ...c, refresh: { minutes: 6 } }));
+			expect(onDisk().questions).toBe("oops");
 		});
 	});
 });

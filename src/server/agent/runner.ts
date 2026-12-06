@@ -30,6 +30,7 @@ import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
 import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
+import { noteLatestSkills } from "./latestSkills.js";
 import { decidePermission } from "./policy.js";
 import type {
 	CommentRole,
@@ -1078,6 +1079,11 @@ export class AgentRunner {
 				onUpdate: (u) => this.#onUpdate(u),
 				onCommands: (c) => {
 					proc.skills = skillList(c);
+					// The Settings picker's list (CAR-204), named by the agent:
+					// a list before its handshake answered waits for its name.
+					if (this.#identity) {
+						void noteLatestSkills(this.#identity.name, proc.skills);
+					}
 				},
 				onPermission: (req) => this.#onPermission(req),
 				onExit: (code, signal) => this.#onExit(proc, code, signal),
@@ -1121,6 +1127,7 @@ export class AgentRunner {
 			fallback,
 		);
 		this.#identity = { name: who.name, version: who.harness ?? "" };
+		if (proc.skills) void noteLatestSkills(who.name, proc.skills);
 		// Pressing Spawn is the approval: a request already approved.
 		const { request } = this.#deps.join.admit(who, secret, fallback);
 		this.#request = request;

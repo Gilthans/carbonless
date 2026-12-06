@@ -1,7 +1,10 @@
-import { type ReactNode, type Ref, useId } from "react";
+import { type ReactNode, type Ref, useId, useRef } from "react";
 import type { Counts, Progress } from "../../shared/types";
+import { ReviewBloom } from "../brand/Bloom";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { meterWidths } from "./meterWidths";
+import { PicadoMeter } from "./PicadoMeter";
 import {
 	clustersLeft,
 	nothingLeft,
@@ -15,53 +18,23 @@ import {
 /** Crossed off: violet stripes (the `hatch` utility, index.css). */
 const HATCH = "hatch";
 
-/** The gap a meter keeps open while anything is unreviewed, in percent. */
-const OPEN_GAP = 6;
-
-/**
- * The most of a meter crossed off may take, in percent, so the rest has room
- * to show progress toward done.
- */
-const CROSSED_CAP = 20;
-
-/**
- * Reviewed fills from the left; crossed off is hatched at the right end, at
- * most `CROSSED_CAP` of the bar. The rest shows reviewed out of what isn't
- * crossed off, so it agrees with the percentage; below the cap that is just
- * reviewed ÷ total. With everything crossed off the bar is all hatch.
- * `incomplete`: something is still unreviewed even if the counts look full
- * (a rename weighs nothing in lines), so the meter is never shown full: both
- * segments shrink by the same factor to leave the gap, so neither vanishes
- * while its count is above zero (7 reviewed next to 395 crossed off is a
- * sliver of green, not none).
- */
+/** The meter `meterWidths` describes, as two segments over a grey track. */
 export function Meter({
+	ref,
 	counts,
 	incomplete = false,
 	className = "",
 }: {
+	ref?: Ref<HTMLSpanElement>;
 	counts: Counts;
 	incomplete?: boolean;
 	className?: string;
 }) {
-	const { total, crossedOff } = counts;
-	const left = total - crossedOff;
-	let crossed =
-		total === 0
-			? 0
-			: left <= 0
-				? 100
-				: Math.min((crossedOff / total) * 100, CROSSED_CAP);
-	let reviewed = left <= 0 ? 0 : (counts.reviewed / left) * (100 - crossed);
-	if (incomplete && reviewed + crossed > 100 - OPEN_GAP) {
-		const scale = (100 - OPEN_GAP) / (reviewed + crossed);
-		reviewed *= scale;
-		crossed *= scale;
-	}
-	const widths = { reviewed, crossed };
+	const widths = meterWidths(counts, incomplete);
 	// Spans, so a meter can sit inside a button (a tree row).
 	return (
 		<span
+			ref={ref}
 			aria-hidden
 			className={`relative block overflow-hidden rounded-full bg-overlay ${className}`}
 		>
@@ -178,6 +151,11 @@ export function ProgressBar(props: {
 	 * leave out. A quiet `~` after the counts says so while any are.
 	 */
 	whitespaceLeftOut?: number;
+	/**
+	 * What the counts are of (the since view, Ignore whitespace): switching
+	 * it never blooms the review (ReviewBloom).
+	 */
+	view?: string;
 }) {
 	const { progress, unit } = props;
 	const toRead =
@@ -202,6 +180,14 @@ export function ProgressBar(props: {
 		counts.total - counts.reviewed - counts.crossedOff === 0 &&
 		left > 0;
 	const note = `${left} ${left === 1 ? "cluster" : "clusters"} without changed lines left`;
+	// Nothing left unreviewed, counted (not pending, not another state):
+	// the reviewer's own mark getting here blooms (ReviewBloom).
+	const complete =
+		!props.pending &&
+		props.instead === undefined &&
+		progress.clusters.total > 0 &&
+		left === 0;
+	const meter = useRef<HTMLSpanElement>(null);
 	return (
 		<div
 			ref={props.ref}
@@ -219,12 +205,19 @@ export function ProgressBar(props: {
 						aria-label="Review progress"
 						aria-busy="true"
 						aria-valuetext="Counting the comparison"
-						className="flex min-w-0 flex-1 basis-0 items-center gap-x-3"
+						// Laid out as the counted bar is (the % line, the meter's 20px
+						// slot under it on a phone), so nothing moves when counts land.
+						className="flex min-w-0 flex-1 basis-0 flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap"
 					>
-						<span className="flex w-11 shrink-0 justify-end">
+						<span className="flex h-6 w-11 shrink-0 items-center justify-end">
 							<Spinner label="Counting the comparison" size={14} />
 						</span>
-						<SkeletonBar className="h-2.5 min-w-8 flex-1" />
+						<div
+							data-testid="meter-skeleton"
+							className="order-last flex h-5 w-full items-center sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
+						>
+							<SkeletonBar className="h-2.5 w-full" />
+						</div>
 						{toRead !== null && (
 							<span
 								data-testid="to-read"
@@ -285,10 +278,11 @@ export function ProgressBar(props: {
 								{value}%
 							</span>
 						)}
-						<Meter
+						<PicadoMeter
+							ref={meter}
 							counts={counts}
 							incomplete={left > 0}
-							className="order-last h-2.5 w-full sm:order-none sm:w-auto sm:min-w-8 sm:flex-1"
+							className="order-last w-full sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
 						/>
 						<span className="min-w-0 text-sm text-muted tabular-nums">
 							{empty ? (
@@ -323,6 +317,7 @@ export function ProgressBar(props: {
 			</div>
 			{hiddenLeft && <p className="mt-1 text-xs text-warn">{note}</p>}
 			{props.note}
+			<ReviewBloom complete={complete} anchor={meter} view={props.view} />
 		</div>
 	);
 }

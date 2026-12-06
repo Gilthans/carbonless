@@ -208,7 +208,10 @@ affects how words are marked, never coverage.
 
 Files over a size cap the builder sets (measured; at least plannotator's
 300 KiB) skip the block cut and keep today's clusters; the rendered view is
-then not offered for them.
+then not offered for them: the view switch still shows Rendered, greyed
+out, its tooltip and accessible name saying "Too large to render" (CAR-365;
+the server sends `markdownSkipped: "size"`, in the since view too). A symlink
+or an LFS pointer is not a Markdown document and says nothing.
 
 ### The Rendered view (web)
 
@@ -293,6 +296,15 @@ line (`lines-reviewed`), so cutting a piece needs no carry.
   at full strength and folds like the full diff's. A file-level piece (CAR-297: a mode change
   reverted since) has no block: its row and box show above the document,
   as the file's other rows do, and Rendered stays (CAR-318).
+- **A file only the compared patch set changed** (its changes reverted or
+  dropped since, so the viewed snapshot doesn't list it: a gone file,
+  `GoneFile`) is offered Rendered and Text the same way, by the since
+  answer's flag for it, its pieces' since-only boxes on their blocks, the
+  review's images loading, and a switch keeping the place read (its header
+  sticks as any file's), its threads under their blocks (one on a line
+  only the compared patch set had, CAR-256, under that removed block).
+  Image is never offered there: it has no image body (`linesOnly`,
+  CAR-269).
 - **Comments, threads, find:** as in the full diff; a comment on a removed
   line posts on its base line, as the since line view does (CAR-217).
 
@@ -303,11 +315,43 @@ since view too.
 
 `marked` renders to HTML; DOMPurify sanitizes it with an allow-list
 (no `script`, `style`, `iframe`, event handlers; `safeHref` on every link).
-Images: a relative image loads only when it is one of the review's
-changed image files (the blob route at the same revision, by the file's
-index, CAR-38's `blobUrl`); any other relative image shows as a still
-placeholder (its icon, alt and path, "Not in this PR"; loading any image
-of the repo is CAR-268). Remote images are not loaded by default (a
+Images: a relative image with an image extension shows at the file's
+revision, whether or not the PR changed it (CAR-268). One of the review's
+changed image files loads through the blob route at the same revision, by
+the file's index (CAR-38's `blobUrl`); any other through the tree route
+(below), by its repo path: the new side at the head, the full diff's old
+side too (a file the PR didn't change is the same at the merge base), the
+since view's old side at the compared patch set's head (not the
+interdiff's virtual rebase: for an image only the base changed between
+patch sets, a changed block's old image is that patch set's; its text
+lines stay to read, so nothing hides). An old side's srcs resolve
+against where that side's Markdown file was: the full diff's against its
+base path, the since view's against its path at the compared patch set
+(the since hunks' `oldPath`, the interdiff's rename). The full diff's old
+side also finds a renamed image by its old path; the since view's looks
+images up by the head's paths, and one renamed after the patch set loads
+by its old name at that patch set's head. While an
+image loads it is a skeleton in its own place (busy), never a blank. A
+relative image it can't load (above the repo root, not an image extension, a side its
+file lacks, an LFS pointer, a submodule) shows as a still placeholder (its
+icon, alt and path, "Not loaded"). A changed image has a change control
+beside it (an icon button, "Show this image's change"): by default the
+image shows at the revision, never its change; the control opens the
+image view's own parts for that file in a dialog (before and after on one
+stage with the slider or fade, side by side when the diff is; an added or
+deleted one alone). It opens on the PR's change, base to head, in both
+views. In the since view, when the image also changed since the compared
+patch set, "Since PS n" offers the interdiff's sides as a second choice;
+when it didn't (its interdiff sides are the same blob, read from the blob
+route's ETags), there is no second choice ("Unchanged since PS n"), so
+two identical pictures never show as a change. When that check can't
+tell (a network error, a side over the size cap, no ETag), "Since PS n"
+is offered: a choice that may show the same picture twice beats one
+hidden that had a change to show. One control per image: a
+merged block's removed and added copies of the same file share the added
+one's, and an image that fails to load loses its control. The owner
+(2026-11-30): "it should also include an option to load a specific image
+change in this PR, though it shouldn't do it be default". Remote images are not loaded by default (a
 placeholder showing the URL, click to load, http(s) only) because loading
 them would tell a third party the review is open. A placeholder shows the
 image's alt text before its path or URL. A removed image (a removed word
@@ -319,6 +363,33 @@ compared patch set) becomes a still placeholder ("Not at this patch set"),
 never a broken image. Only an old-side image in the since view says "Not
 at this patch set"; any other that fails, a remote one clicked to load
 included, says "Not loaded" (CAR-318). Raw HTML blocks show as source.
+
+**The tree route** (`GET|HEAD /api/r/<id>/tree/blob?revision=&path=[&from=]`,
+CAR-268) is the one route that reads a repo path from the request, so it
+keeps to these rules (`src/server/treePath.ts`, `Session.treeBlob`, each
+tested by a refusal that fails without it):
+
+- the path is a plain relative path: no leading `/`, no `.`, `..` or empty
+  segment, no backslash, no control character, at most 4096 characters,
+  else 400 before git is asked;
+- its extension is an image type (the fixed table, no sniffing), else 415
+  before git is asked;
+- the commit is never the request's: the head of the snapshot `revision`
+  names (409 when stale), or with `from=<n>`, patch set n's head (404 when
+  there's none); a `rev`, `commit` or `oid` beside it changes nothing;
+- `<oid>:<path>` is built from the checked oid and the checked path and
+  goes to `git cat-file`'s stdin, never argv; only a blob of that tree is
+  served (a missing path, a directory, a submodule's gitlink: 404). Git
+  reads the commit's tree, never the disk, and never follows a symlink: a
+  file symlink serves its link text (in the repo or out of it), a path
+  through a directory symlink is no entry (404);
+- a `%2e`-encoded climb is decoded before the check (400); a `:` in the
+  path is part of the path, never another commit; the access key applies
+  (401 without it);
+- the blob route's answer: the size cap (413), a strong ETag and an
+  immutable cache on a 200 or 304 only, nosniff, and an SVG's sandbox CSP.
+
+The blob route still never reads a path from the request.
 
 **No invisible change.** Sanitizing drops source the rendering never
 shows: an HTML comment (a known prompt-injection channel in README and

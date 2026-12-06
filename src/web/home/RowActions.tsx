@@ -12,6 +12,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { type PrAttention, sameLogin } from "../../shared/attention";
 import type { AnnotationOp, HomeRow } from "../../shared/home";
 import { PassTo } from "../attention/PassTo";
+import { FiligreeLabel } from "../brand/Filigree";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
 import { useMedia } from "../useMedia";
@@ -497,9 +498,9 @@ export function Sheet(props: {
 			<div className="flex items-center justify-between border-b border-line py-1 pr-1 pl-4">
 				<h2
 					id={titleId}
-					className="text-xs font-semibold tracking-[0.18em] text-label uppercase"
+					className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 				>
-					{props.title}
+					<FiligreeLabel label={props.title} />
 				</h2>
 				<button
 					type="button"

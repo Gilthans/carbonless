@@ -175,6 +175,46 @@ test("reply from an Overview card: shown at once, still there after a reload", a
 	expect(storedReplies(p, "Kept on purpose")).toBe(1);
 });
 
+test("a reply is answered while GitHub's read-back of the thread is held (CAR-419)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await setup(pr);
+	const s = await startCrb();
+	await page.goto(s.url);
+	const c = card(page, "new.txt");
+	const box = await openReply(c);
+	// The page's comments are in: from here only the write's re-read reads them.
+	await expect(c).toContainText("Why new?");
+	const reads =
+		/node\(id: \$id\) \{\s*\.\.\. on PullRequestReviewThread|nodes\(ids: \[/g;
+	const rereads = () => (p.ghLog().match(reads) ?? []).length;
+	const before = rereads();
+	p.editScenario((x) => {
+		x.hold = ["thread", "threadContent"];
+	});
+	await box.fill("No wait");
+	await box.press("Control+Enter");
+	// GitHub's answer to the post is the page's: posted, no longer sending.
+	await expect(
+		c.getByTestId("thread-comment").filter({ hasText: "No wait" }),
+	).toHaveCount(1);
+	await expect(c.getByTestId("thread-comment-sending")).toHaveCount(0);
+	await expect(c.getByRole("img", { name: "2 comments" })).toBeVisible();
+	// The read-back is out, held, all the while.
+	await expect.poll(rereads).toBeGreaterThan(before);
+	release(p.scenarioPath, "thread");
+	release(p.scenarioPath, "threadContent");
+	await page.reload();
+	const again = card(page, "new.txt");
+	await again.getByRole("button", { name: "Show more, 1 reply" }).click();
+	await expect(
+		again.getByTestId("thread-comment").filter({ hasText: "No wait" }),
+	).toHaveCount(1);
+	expect(storedReplies(p, "No wait")).toBe(1);
+});
+
 test("a short card's toggle says Reply; on a phone the closed box, Resolve and the agent handle share a line", async ({
 	page,
 	pr,

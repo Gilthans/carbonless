@@ -11,6 +11,7 @@ import {
 import { GhError, UnresolvedError, WriteRefusedError } from "./errors.js";
 import {
 	fetchReviewComments,
+	findNewThread,
 	findThreadOf,
 	type PostedComment,
 	PR_COMMITS_LISTED,
@@ -27,6 +28,7 @@ import {
 	gone,
 	LIST_WAITS_MS,
 	lists,
+	type Reread,
 	rereadUntil,
 	type ThreadNodes,
 	type ThreadWriteTarget,
@@ -417,9 +419,11 @@ async function findStarted(
 
 /**
  * The new thread as GitHub's GraphQL lists it: found by its first
- * comment among the newest threads (after each of LIST_WAITS_MS while
- * GitHub lags; then among all of them), read like a write's re-read,
- * added to the kept reads and mapped as the overview read maps it.
+ * comment among the newest threads, with its summary and content in the
+ * same read (findNewThread, CAR-419; again after each of LIST_WAITS_MS
+ * while GitHub lags). Not there (another thread started since, a long
+ * one): found among all of them, then read like a write's re-read. Added
+ * to the kept reads and mapped as the overview read maps it.
  */
 async function answer(
 	target: NewThreadTarget,
@@ -427,10 +431,22 @@ async function answer(
 	record: StartedRecord,
 ): Promise<NewThreadAnswer> {
 	let threadId = record.threadId ?? null;
+	let read: Reread | null = null;
 	for (let i = 0; !threadId; i++) {
-		threadId = await findThreadOf(target.ref, record.nodeId);
+		const seq = target.nextSeq();
+		const startedAt = Date.now();
+		const found = await findNewThread(target.ref, record.nodeId);
+		if (found) {
+			threadId = found.id;
+			read = {
+				nodes: { summary: found.summary, content: found.content },
+				seq,
+				startedAt,
+			};
+			break;
+		}
 		const wait = LIST_WAITS_MS[i];
-		if (threadId || wait === undefined) break;
+		if (wait === undefined) break;
 		await writeWaits.sleep(wait);
 	}
 	threadId ??= await findThreadOf(target.ref, record.nodeId, true);
@@ -442,7 +458,9 @@ async function answer(
 	record.threadId = threadId;
 	target.rememberStarted(clientId, record);
 	const id = threadId;
-	const read = await rereadUntil(target, id, (n) => lists(n, record.nodeId));
+	if (!read?.nodes || !lists(read.nodes, record.nodeId)) {
+		read = await rereadUntil(target, id, (n) => lists(n, record.nodeId));
+	}
 	if (!read.nodes || !lists(read.nodes, record.nodeId)) {
 		throw gone("Posted, but the thread is gone from GitHub");
 	}

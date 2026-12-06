@@ -30,6 +30,7 @@ import {
 import { MarkedText } from "./find/MarkedText";
 import { type Folds, useFolds } from "./folderFold";
 import { Meter } from "./ProgressBar";
+import type { Eyes } from "./since";
 import {
 	ChangeCount,
 	type Changes,
@@ -155,15 +156,26 @@ function MarkDot({ mark, legend }: { mark: Mark; legend?: boolean }) {
 	);
 }
 
-/** What the comparison's dot says of a file. */
-const EYES = { read: "needs eyes", carried: "carried" } as const;
+/**
+ * What the comparison's dot says of a file. "unchanged": nothing of the
+ * since view's to read, but not done either (left unreviewed at the
+ * compared patch set, untouched since: the full diff's, CAR-444).
+ */
+const eyesText = (eyes: Eyes, from?: number) =>
+	eyes === "read"
+		? "needs eyes"
+		: eyes === "carried"
+			? "carried"
+			: `unchanged since ${from === undefined ? "the compared patch set" : `PS${from}`}`;
 
-/** The comparison's dot: yellow needs eyes, green every mark carried. */
-function EyesDot({ eyes }: { eyes: "read" | "carried" }) {
+/** The comparison's dot: yellow needs eyes, green every mark carried, muted unchanged since. */
+function EyesDot({ eyes }: { eyes: Eyes }) {
 	return (
 		<span
 			aria-hidden
-			className={`h-2 w-2 rounded-full ${eyes === "read" ? "bg-warn" : "bg-ok"}`}
+			className={`h-2 w-2 rounded-full ${
+				eyes === "read" ? "bg-warn" : eyes === "carried" ? "bg-ok" : "bg-muted"
+			}`}
 		/>
 	);
 }
@@ -347,8 +359,10 @@ function FileItem(props: {
 	mark: Mark;
 	onSelect: (index: number) => void;
 	threads: ReviewThread[];
-	/** In a comparison: anything to read in it (yellow), or every mark carried (green). */
-	eyes: "read" | "carried" | null;
+	/** In a comparison: anything to read in it (yellow), every mark carried (green), or unchanged since (muted). */
+	eyes: Eyes | null;
+	/** The compared patch set, for the dot's name. */
+	eyesFrom?: number;
 	find?: TreeFind;
 	/** The reviewer's agent threads in the file: a second, agent-tinted dot. */
 	agentThreads?: AgentThread[];
@@ -420,7 +434,7 @@ function FileItem(props: {
 							)}
 							{eyes && (
 								<TipLine kind="eyes" icon={<EyesDot eyes={eyes} />}>
-									{capital(EYES[eyes])}
+									{capital(eyesText(eyes, props.eyesFrom))}
 								</TipLine>
 							)}
 							{asked && (
@@ -524,7 +538,11 @@ function FileItem(props: {
 						<span data-testid="tree-numbers" className="sr-only">
 							{numbers}
 						</span>
-						{eyes && <span className="sr-only">, {EYES[eyes]}</span>}
+						{eyes && (
+							<span className="sr-only">
+								, {eyesText(eyes, props.eyesFrom)}
+							</span>
+						)}
 						{mark && <span className="sr-only">, {markText(mark, false)}</span>}
 						<TreeMeter counts={p.counts} incomplete={p.clustersLeft > 0} />
 					</button>
@@ -549,7 +567,8 @@ interface Level {
 	/** The threads are still on their way: no folder says none wait. */
 	threadsLoading: boolean;
 	folds: Folds;
-	eyesOf: (file: FileView) => "read" | "carried" | null;
+	eyesOf: (file: FileView) => Eyes | null;
+	eyesFrom?: number;
 	find?: TreeFind;
 }
 
@@ -810,6 +829,7 @@ function Children(props: Level & { nodes: Node[] }) {
 						onSelect={props.onSelect}
 						threads={props.threadsOf(node.file)}
 						eyes={props.eyesOf(node.file)}
+						eyesFrom={props.eyesFrom}
 						find={props.find}
 						agentThreads={props.agentThreadsOf(node.file)}
 						agentUnread={props.agentUnreadOf(node.file)}
@@ -995,9 +1015,11 @@ export function FileTree(props: {
 	 */
 	revealSeq?: number;
 	/** In a comparison the engine answered: each file's dot (since.ts eyesOf). */
-	eyesOf?: (file: FileView) => "read" | "carried" | null;
+	eyesOf?: (file: FileView) => Eyes | null;
+	/** The compared patch set, for the dots' names. */
+	eyesFrom?: number;
 	/**
-	 * The "needs eyes" filter (hides fully carried files, never clusters):
+	 * The "needs eyes" filter (hides files with nothing to read here, never clusters):
 	 * its state and its toggle, shown only in such a comparison.
 	 */
 	filter?: { on: boolean; onChange: (on: boolean) => void };
@@ -1046,7 +1068,7 @@ export function FileTree(props: {
 			className="flex flex-1 items-center justify-end gap-1 pt-1"
 		>
 			{filter && (
-				<Tooltip content="Needs eyes: hide files whose every mark carried over">
+				<Tooltip content="Needs eyes: hide files with nothing to read here">
 					{(trigger) => (
 						<button
 							type="button"
@@ -1112,6 +1134,7 @@ export function FileTree(props: {
 				threadsLoading={props.threadsLoading === true}
 				folds={folds}
 				eyesOf={props.eyesOf ?? NO_EYES}
+				eyesFrom={props.eyesFrom}
 				find={props.find}
 			/>
 		</nav>

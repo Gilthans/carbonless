@@ -29,7 +29,7 @@ import {
 	startedBy,
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
-import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
+import { inGitOrder } from "../../shared/diffHunk.js";
 import {
 	all,
 	type LineRanges,
@@ -75,6 +75,7 @@ import { agentsDir } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import { joinRead, liveGithubThreads, resolveView } from "./githubJoin.js";
 import { JoinBroker, type WatchLease } from "./join.js";
+import { noteLatestSkills } from "./latestSkills.js";
 import {
 	type AnchorPatchset,
 	anchorFor,
@@ -111,7 +112,6 @@ import {
 	MAX_DIFF_CHARS,
 	MAX_FILE_BYTES,
 	MIN_FILE_BUDGET,
-	orphanRanges,
 	signsOf,
 } from "./reads.js";
 import {
@@ -1936,15 +1936,12 @@ export class AgentHost {
 			}
 			// A file that didn't fit whole spends the budget: no more reads.
 			if (!args.path && part.nextHunk !== undefined) left = 0;
-			// Lines left unreviewed at that patch set (CAR-216), as the page shows them.
-			const notReviewed = since ? orphanRanges(part.given, part.shown) : null;
 			out.push({
 				...meta,
 				...(since && f.changed !== undefined ? { changed: f.changed } : {}),
 				diff: part.text,
 				hunks: hunks.hunks.length,
 				...analyse(part.given, part.shown),
-				...(notReviewed ? { notReviewedThen: notReviewed } : {}),
 				...(part.nextHunk !== undefined ? { nextHunk: part.nextHunk } : {}),
 			});
 		}
@@ -2131,6 +2128,8 @@ export class AgentHost {
 		await this.#token(secret);
 		const list = skillList(raw);
 		this.join.setSkills(list);
+		// The Settings picker's list (CAR-204).
+		void noteLatestSkills(this.join.view().joined?.name ?? "agent", list);
 		return { ok: true, count: list.skills.length };
 	}
 
@@ -3221,13 +3220,9 @@ export async function anchorHunk(
 		lines.find((l) => numberOf(l, side) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
-	// A row not reviewed then but unchanged since (CAR-332) is on both sides.
 	const count = (side: "LEFT" | "RIGHT") =>
-		lines.filter((l) =>
-			side === "LEFT"
-				? l.kind !== "add" || keptOnBothSides(l)
-				: l.kind !== "del",
-		).length;
+		lines.filter((l) => (side === "LEFT" ? l.kind !== "add" : l.kind !== "del"))
+			.length;
 	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
 	const signs = signsOf(lines);
 	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");

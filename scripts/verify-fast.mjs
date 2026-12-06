@@ -9,6 +9,7 @@
 // this one forked from most recently (fewest commits since the merge-base).
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { defaultBase } from "./fork-point.mjs";
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
@@ -17,28 +18,7 @@ const passthrough = args.filter((a) => a.startsWith("--") && a !== "--dry-run");
 const git = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();
 const lines = (s) => s.split("\n").filter(Boolean);
 
-const base =
-	args.find((a) => !a.startsWith("--")) ?? process.env.CRB_BASE ?? forkPoint();
-
-/** The local branch with the fewest commits between its merge-base and HEAD. */
-function forkPoint() {
-	const current = git("rev-parse", "--abbrev-ref", "HEAD");
-	let best = { ref: "HEAD", ahead: Number.POSITIVE_INFINITY };
-	for (const ref of lines(
-		git("for-each-ref", "--format=%(refname:short)", "refs/heads"),
-	)) {
-		if (ref === current) continue;
-		let mb;
-		try {
-			mb = git("merge-base", "HEAD", ref);
-		} catch {
-			continue;
-		}
-		const ahead = Number(git("rev-list", "--count", `${mb}..HEAD`));
-		if (ahead < best.ahead) best = { ref, ahead };
-	}
-	return best.ref;
-}
+const base = defaultBase(args.find((a) => !a.startsWith("--")));
 
 // Committed since base, staged, unstaged and untracked.
 const changed = [
@@ -76,10 +56,18 @@ const E2E_MAP = [
 	// The agent's own skills in every agent box (CAR-251): its own spec.
 	[
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
-		["agent-skills"],
+		["agent-skills", "one-tap-questions"],
+	],
+	// The reviewer's one-tap questions (CAR-204): Settings, the chips in
+	// every Ask agent box, the latest skill list.
+	[
+		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
+		["one-tap-questions", "review-conversation"],
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// The tree route's path check (CAR-268): the Rendered view's images.
+	[/^src\/server\/treePath\.ts$/, ["markdown-renderer"]],
 	// Selecting text in the Rendered view (CAR-356).
 	[
 		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
@@ -117,6 +105,12 @@ const E2E_MAP = [
 	[
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
+	],
+	// The petal burst (CAR-404): its shapes and layer; where writes fire it
+	// (threadWrites, the send buttons) stay unmapped: every page.
+	[
+		/^src\/web\/flair\/petalBurst|^src\/web\/flair\/PetalBursts|^e2e\/petal-burst\.spec\.ts$/,
+		["petal-burst"],
 	],
 	// The glossary (CAR-335): its model and matcher, its store and its
 	// routes; the underlines, card and panel are its own spec's.
@@ -167,7 +161,7 @@ const E2E_MAP = [
 	],
 	// The patch set graph, the toast and the since view (the comparison).
 	[
-		/^src\/web\/files\/(PatchsetGraph|HeadToast|graphCards|comparison|FilesPage|FileDiff|DiffBody|FileTree|ProgressBar|useSetStates|landing)\.tsx?$|^src\/web\/(App|shortcuts)\.tsx$|^e2e\/pr-setup\.ts$/,
+		/^src\/web\/files\/(PatchsetGraph|HeadToast|graphCards|comparison|FilesPage|FileDiff|DiffBody|FileTree|ProgressBar|PicadoMeter|meterWidths|useSetStates|landing)\.tsx?$|^src\/web\/(App|shortcuts)\.tsx$|^e2e\/pr-setup\.ts$/,
 		["rereview"],
 	],
 	// The reviewer's agent: review buddy's span threads and the thread
@@ -329,8 +323,17 @@ const E2E_MAP = [
 	[/^src\/server\/mcp\//, ["agent", "agent-join", "agent-reads"]],
 	[
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
-		["design", "mobile"],
+		["design", "mobile", "canvas"],
 	],
+	// The marigold bloom (CAR-401): where it hooks in (a file's status, the
+	// meter, the own-mark note) and its own spec.
+	[
+		/^src\/web\/brand\/(Bloom|bloomRules)\.tsx?$|^src\/web\/index\.css$|^src\/web\/files\/(FileDiff|ProgressBar|useSetStates)\.tsx?$|^e2e\/bloom\.spec\.ts$/,
+		["bloom"],
+	],
+	// The move on's smooth scroll (CAR-401): the bloom spec checks it; the
+	// move on itself is the files spec's.
+	[/^src\/web\/files\/smoothScroll\.ts$/, ["bloom", "files"]],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
 	[/^src\/server\/access\.ts$|^src\/web\/accessKey\.ts$/, ["cli", "keepalive"]],
 	// The server log's failure line (CAR-271): placements failing.

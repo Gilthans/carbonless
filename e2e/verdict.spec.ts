@@ -291,6 +291,51 @@ test("approve with no message: You approved, and the Overview's reviewer list sh
 	).toBeVisible();
 });
 
+test("each verdict choice shows its calavera in the choice's colour, hidden from assistive tech; You approved shows the smiling one", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await setup(pr);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	const card = tabCard(page);
+	for (const [name, kind] of [
+		["Approve", "smile"],
+		["Comment", "talk"],
+		["Request changes", "stern"],
+	] as const) {
+		// The accessible name is the word alone, as before.
+		const button = verdictButton(card, name);
+		await expect(button).toBeVisible();
+		const skull = button.locator("svg");
+		await expect(skull).toHaveCount(1);
+		await expect(skull).toHaveAttribute("data-skull", kind);
+		await expect(skull).toHaveAttribute("aria-hidden", "true");
+		await expect(skull).toBeVisible();
+		// Painted in the choice's meaning colour: the outline's stroke and an
+		// eye's fill are the button's own text colour (not just an inherited
+		// `color` that a raw fill would ignore).
+		const [text, outline, eye] = await button.evaluate((b) => [
+			getComputedStyle(b).color,
+			getComputedStyle(b.querySelector("svg > path") as Element).stroke,
+			getComputedStyle(b.querySelector('svg circle[cx="8.8"]') as Element).fill,
+		]);
+		expect(outline).toBe(text);
+		expect(eye).toBe(text);
+		// In the 16px slot the octicon had.
+		const box = await skull.boundingBox();
+		expect(Math.round(box?.width ?? 0)).toBe(16);
+	}
+	await verdictButton(card, "Approve").click();
+	const yours = card.getByTestId("your-verdict");
+	await expect(yours).toContainText("You approved");
+	await expect(yours.locator('svg[data-skull="smile"]')).toHaveAttribute(
+		"aria-hidden",
+		"true",
+	);
+});
+
 test("comment with a message; request changes with the box off opens and focuses it first", async ({
 	page,
 	pr,
@@ -794,4 +839,70 @@ test("the Reviews section lists each reviewer: yours first, approvals and change
 	);
 	expect(overflow).toBeLessThanOrEqual(0);
 	await shot(page, "verdict-reviews", isMobile);
+});
+
+test("the verdict page's headings sit between hidden flourishes; the card's standing verdict is a subtitle under its title", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const p = await setup(pr);
+	const head = p.repo.shas.at(-1) ?? "";
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviews = [
+			{
+				author: { login: "Octo_Cat", __typename: "User" },
+				state: "COMMENTED",
+				submittedAt: "2026-01-02T10:00:00Z",
+				body: "",
+				commit: { oid: head },
+			},
+		];
+	});
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	const card = tabCard(page);
+	await expect(card.getByTestId("your-verdict")).toContainText("You commented");
+	const verdictPage = page.getByTestId("verdict-page");
+	for (const name of [/^Blockers/, "Reviews", "Your verdict"]) {
+		const heading = verdictPage.getByRole("heading", { level: 2, name });
+		await expect(heading).toBeVisible();
+		const flourishes = heading.getByTestId("flourish");
+		await expect(flourishes).toHaveCount(2);
+		for (const f of await flourishes.all()) {
+			await expect(f).toHaveAttribute("aria-hidden", "true");
+		}
+		// Hidden: the heading's name is its text alone.
+		expect(await heading.evaluate((el) => el.textContent)).toMatch(
+			/^(Blockers( · \d+)?|Reviews|Your verdict)$/,
+		);
+	}
+	await expect(
+		verdictPage.getByRole("heading", { level: 2, name: "Your verdict" }),
+	).toHaveAccessibleName("Your verdict");
+	// The standing verdict: under the title, in the card's header, centred.
+	const title = card.getByRole("heading", { name: "Your verdict" });
+	const subtitle = card.getByTestId("verdict-subtitle");
+	await expect(subtitle).toContainText("You commented");
+	const [t, sub, c] = await Promise.all([
+		title.boundingBox(),
+		card.getByTestId("your-verdict").boundingBox(),
+		card.boundingBox(),
+	]);
+	if (!t || !sub || !c) throw new Error("not laid out");
+	expect(sub.y).toBeGreaterThanOrEqual(t.y + t.height - 1);
+	expect(Math.abs(sub.x + sub.width / 2 - (c.x + c.width / 2))).toBeLessThan(4);
+	// Above the message box and the buttons.
+	const include = await card.getByTestId("verdict-include").boundingBox();
+	if (!include) throw new Error("not laid out");
+	expect(sub.y + sub.height).toBeLessThanOrEqual(include.y);
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		),
+	).toBe(true);
 });

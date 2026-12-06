@@ -31,12 +31,15 @@ const fetchHome = () => request<HomeView>("/api/home");
 export interface RepoAsk {
 	seen?: number;
 	whole?: boolean;
+	/** The server is refreshing the whole list shown: answer once it's done. */
+	wait?: boolean;
 }
 
 /** The ask for a repo whose shown answer is `shown` (none: a first ask). */
 export function askOf(shown: RepoHome | undefined): RepoAsk {
 	if (!shown) return {};
 	if (incomplete(shown)) return { seen: shown.progress ?? 0 };
+	if (refreshing(shown)) return { whole: true, wait: true };
 	// Rows never read whole (a first read that failed): partial is better.
 	return neverRead(shown) ? {} : { whole: true };
 }
@@ -53,6 +56,7 @@ const fetchRepo = (
 		...(fresh ? { fresh: "1" } : {}),
 		...(ask.seen === undefined ? {} : { seen: String(ask.seen) }),
 		...(ask.whole ? { whole: "1" } : {}),
+		...(ask.wait ? { wait: "1" } : {}),
 	}).toString();
 	return request<RepoHome>(
 		`/api/home/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${query ? `?${query}` : ""}`,
@@ -81,6 +85,10 @@ async function readRepo(
 /** A repo whose first read is still landing: more rows are coming. */
 export const incomplete = (data: RepoHome | undefined) =>
 	data?.complete === false;
+
+/** A repo read before whose refresh is out: its rows are whole, newer ones coming (CAR-415). */
+export const refreshing = (data: RepoHome | undefined) =>
+	data?.refreshing === true && !incomplete(data);
 
 /**
  * While a repo's first read lands, it is asked again this soon: the
@@ -169,14 +177,17 @@ export const repoQuery = (name: string, minutes: number) =>
 /**
  * When a repo's query asks again: refresh.minutes (backing off, repoInterval)
  * once its answer is whole; at once for the next batch while a first read
- * lands, but PROGRESS_ERROR_MS after a failed ask (never a tight loop
+ * lands, or for a refresh's end while one is out (the server holds the
+ * ask), but PROGRESS_ERROR_MS after a failed ask (never a tight loop
  * against a server that's down or refusing).
  */
 export function repoRefetchInterval(
 	minutes: number,
 	state: { status: string; data: RepoHome | undefined },
 ): number {
-	if (!incomplete(state.data)) return repoInterval(minutes, state.data);
+	if (!incomplete(state.data) && !refreshing(state.data)) {
+		return repoInterval(minutes, state.data);
+	}
 	return state.status === "error" ? PROGRESS_ERROR_MS : PROGRESS_POLL_MS;
 }
 
