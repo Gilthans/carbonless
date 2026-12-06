@@ -151,7 +151,7 @@ test("one click arms and doesn't merge; the arm lapses; two clicks merge", async
 	await expect(page.getByTestId("merge-delete-branch")).toBeVisible();
 	await expect(page.getByTestId("merge-branch")).toHaveText("feature/cache");
 	await expect(mergeButton(page)).toHaveCount(0);
-	await expect(page.getByText("Merged", { exact: true })).toBeVisible();
+	await expect(page.getByText("Merged", { exact: true }).first()).toBeVisible();
 	await page.getByTestId("merge-delete-branch").click();
 	await expect(bar(page)).toHaveCount(0);
 	expect(writes(p).map((w) => w.op)).toEqual(["merge", "deleteRef"]);

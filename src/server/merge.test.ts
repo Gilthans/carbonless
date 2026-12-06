@@ -403,9 +403,9 @@ describe("merging through the session (fake gh)", () => {
 		]);
 	});
 
-	it("offers and writes nothing as of a cutoff", async () => {
+	it("offers and writes nothing viewing as someone else (no write is theirs)", async () => {
 		const past = await Session.open(pr.arg, process.cwd(), () => {}, {
-			asOf: new Date().toISOString(),
+			viewer: "someone-else",
 		});
 		expect((await past.mergeFacts()).offer).toBeNull();
 		await expect(
