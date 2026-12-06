@@ -38,6 +38,7 @@
 				"scripts/pairing-compare.mjs",
 				"scripts/pairing-corpus.mjs",
 				"scripts/pairing-fixtures.mjs",
+				"scripts/score-diff-sweep.ts",
 				// Loaded by pairing-compare.mjs through tsx at run time (`import(url)`).
 				"scripts/pairing-compare-lib.ts",
 				// Spawned by path: the fake agent, the fake gh's server and CLI, test helpers.

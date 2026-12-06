@@ -19,7 +19,7 @@ summary), every expectation's result and a summary that keeps tracked
 failures apart from regressions:
 
 ```
-9 case(s): expectations 50 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing
+9 case(s): expectations 54 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing
 ```
 
 `--out` writes `score-diff.json` (every case's renderings, counts and

@@ -9,7 +9,7 @@
  */
 import type { Change, Stats, Verdict } from "./score-diff.js";
 
-export const esc = (s: string): string =>
+const esc = (s: string): string =>
 	s
 		.replaceAll("&", "&amp;")
 		.replaceAll("<", "&lt;")
