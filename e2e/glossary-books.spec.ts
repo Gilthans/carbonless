@@ -1,8 +1,14 @@
 import { execFileSync } from "node:child_process";
 import type { Locator, Page } from "@playwright/test";
 import { AGENT_POLL_MS } from "../src/shared/agent";
-import type { GlossaryEntry, MyBook, UsedBook } from "../src/shared/glossary";
+import {
+	BOOK_LIMITS,
+	type GlossaryEntry,
+	type MyBook,
+	type UsedBook,
+} from "../src/shared/glossary";
 import { homePr } from "../test/fake-gh/scenario";
+import { installAlpha, unbacked } from "./canvas-backing";
 import {
 	expectNoPageOverflow,
 	fileSection,
@@ -733,58 +739,6 @@ test("on a phone the strip wraps to two lines at most, then scrolls", async ({
 	await expectNoPageOverflow(page);
 });
 
-/**
- * Visible text inside `root` with no opaque backing between it and
- * `root`, and `root` itself unpainted: the canvas pattern (CAR-400) would
- * show through (canvas.spec.ts's check, kept to the picker).
- */
-const unbackedWithin = (root: Locator) =>
-	root.evaluate((top) => {
-		const alpha = (c: string) => {
-			if (c === "transparent") return 0;
-			const rgb = c.match(/^rgba?\(([^)]+)\)/);
-			if (rgb?.[1]) {
-				const p = rgb[1].split(/[\s,/]+/).filter(Boolean);
-				return p.length > 3 ? Number(p[3]) : 1;
-			}
-			const color = c.match(/^color\([^/)]*(?:\/\s*([\d.]+))?\)/);
-			if (color) return color[1] === undefined ? 1 : Number(color[1]);
-			return 0;
-		};
-		const solid = (el: Element) => {
-			for (let e: Element | null = el; e; e = e.parentElement)
-				if (Number(getComputedStyle(e).opacity) < 0.99) return false;
-			return true;
-		};
-		const backed = (el: Element) => {
-			const s = getComputedStyle(el);
-			const painted =
-				s.backgroundImage.includes("gradient") ||
-				alpha(s.backgroundColor) >= 0.99;
-			return painted && solid(el);
-		};
-		const out: string[] = [];
-		if (!backed(top)) out.push("the picker itself");
-		for (const el of top.querySelectorAll("*")) {
-			if (el.closest("[aria-hidden=true], .sr-only")) continue;
-			const own =
-				[...el.childNodes].some(
-					(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
-				) || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
-			if (!own) continue;
-			const r = el.getBoundingClientRect();
-			if (!r.width || !r.height) continue;
-			if (!el.checkVisibility({ visibilityProperty: true })) continue;
-			let a: Element | null = el;
-			while (a && a !== top && !backed(a)) a = a.parentElement;
-			if (!a || !backed(a))
-				out.push(
-					`${el.tagName.toLowerCase()}: ${el.textContent?.trim().slice(0, 40)}`,
-				);
-		}
-		return out;
-	});
-
 test("flair: the book header, the Books row and the pickers' titles are filigreed; the pickers paint over the canvas", async ({
 	page,
 	pr,
@@ -794,6 +748,7 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 }) => {
 	// The review picker reads Home's rows, whose fake avatars don't resolve.
 	expectConsoleError(/ERR_NAME_NOT_RESOLVED/);
+	await installAlpha(page);
 	await pr(fixture);
 	const a = await startCrb();
 	const name = bookName("Kafka");
@@ -854,7 +809,7 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 		"Add a book",
 		isMobile ? closeOf(adding) : undefined,
 	);
-	expect(await unbackedWithin(adding)).toEqual([]);
+	expect(await unbacked(page, adding)).toEqual([]);
 	await close(adding);
 
 	// The book's menu: titled with its name.
@@ -865,7 +820,7 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 		name,
 		isMobile ? closeOf(menu) : undefined,
 	);
-	expect(await unbackedWithin(menu)).toEqual([]);
+	expect(await unbacked(page, menu)).toEqual([]);
 	// The review picker, from the menu.
 	await press(
 		page.getByRole("button", { name: "Use in another review…" }),
@@ -882,7 +837,7 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 		title,
 		isMobile ? closeOf(reviews) : undefined,
 	);
-	expect(await unbackedWithin(reviews)).toEqual([]);
+	expect(await unbacked(page, reviews)).toEqual([]);
 	if (isMobile) await expectNoPageOverflow(page);
 	await close(reviews);
 
@@ -894,4 +849,58 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 	);
 	const books = g.getByRole("region", { name: "Books" });
 	await expectFiligree(books.getByRole("heading", { name: "Books" }), "Books");
+});
+
+test("a book name at the limit truncates in the review picker's title, clear of Close, the page not overflowing", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+	expectConsoleError,
+}) => {
+	// The review picker reads Home's rows, whose fake avatars don't resolve.
+	expectConsoleError(/ERR_NAME_NOT_RESOLVED/);
+	await pr(fixture);
+	const a = await startCrb();
+	// BOOK_LIMITS.name characters, this test's own (books are the server user's).
+	const name = `${bookName("Kafka")} consumer groups, offsets and rebalances`
+		.padEnd(BOOK_LIMITS.name, "s")
+		.slice(0, BOOK_LIMITS.name);
+	expect(name).toHaveLength(BOOK_LIMITS.name);
+	await createBook(a.url, name);
+	await openWorker(page, a.url);
+	await openList(page, isMobile);
+	const g = glossary(page);
+	await press(stripBook(page, name), isMobile);
+	await press(g.getByRole("button", { name: "Book actions" }), isMobile);
+	await press(
+		page.getByRole("button", { name: "Use in another review…" }),
+		isMobile,
+	);
+	const title = `Use ${name} in…`;
+	const dialog = page.getByRole("dialog", { name: title });
+	const heading = dialog.getByRole("heading", { name: title });
+	await expect(heading).toHaveAccessibleName(title);
+	const label = heading.getByText(title, { exact: true });
+	// The flourishes may shrink to nothing here: bounds, not visibility.
+	const [h, l, d] = await Promise.all(
+		[heading, label, dialog].map((x) => x.boundingBox()),
+	);
+	if (!h || !l || !d) throw new Error("the title isn't laid out");
+	// One line, cut short: the label holds more than it shows.
+	expect(await label.evaluate((el) => el.getClientRects().length)).toBe(1);
+	expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+		true,
+	);
+	// The heading and its label end inside the picker, short of Close.
+	expect(l.x + l.width).toBeLessThanOrEqual(h.x + h.width + 0.5);
+	expect(h.x + h.width).toBeLessThanOrEqual(d.x + d.width + 0.5);
+	if (isMobile) {
+		const close = dialog.getByRole("button", { name: "Close", exact: true });
+		const c = await close.boundingBox();
+		if (!c) throw new Error("no Close");
+		expect(h.x + h.width).toBeLessThanOrEqual(c.x + 0.5);
+		expect(l.x + l.width).toBeLessThanOrEqual(c.x + 0.5);
+	}
+	await expectNoPageOverflow(page);
 });

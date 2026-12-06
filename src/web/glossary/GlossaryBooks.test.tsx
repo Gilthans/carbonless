@@ -714,6 +714,20 @@ describe("book names are text", () => {
 		expect(screen.getByTestId("glossary-book-name")).toHaveTextContent(
 			ODD.name,
 		);
+		// The book menu's and the review picker's filigreed titles.
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		const menu = screen.getByRole("dialog", { name: ODD.name });
+		expect(within(menu).getByRole("heading")).toHaveTextContent(ODD.name);
+		expect(document.querySelector("img")).toBeNull();
+		await user.click(
+			screen.getByRole("button", { name: "Use in another review…" }),
+		);
+		const title = `Use ${ODD.name} in…`;
+		const picker = screen.getByRole("dialog", { name: title });
+		expect(within(picker).getByRole("heading")).toHaveTextContent(title);
+		expect(document.querySelector("img")).toBeNull();
+		await user.keyboard("{Escape}");
+		expect(screen.queryByRole("dialog", { name: title })).toBeNull();
 		await user.click(screen.getByTestId("glossary-row"));
 		expect(await screen.findByTestId("glossary-book-chip")).toHaveTextContent(
 			ODD.name,
