@@ -357,20 +357,24 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(
 		node(page, "ps2").getByRole("button", { name: "comparison target" }),
 	).toBeVisible();
-	// The since view and the full diff share one state: PS1 → PS2 shows
-	// the reworked cluster marked, as it was in the full diff.
+	// The since view: the reworked cluster's piece also shows PS1's line
+	// it replaced ("core 5 changed"), which the full diff never showed, so
+	// the full diff's tick doesn't review it (principle 2, CAR-429): still
+	// to read here, with util.ts's new one. The carried cluster unticked
+	// above, unchanged since PS1, is the full diff's to read (CAR-444).
 	await page.keyboard.press("Control+Shift+]");
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	// The chips count what is left to read: the marked reworked one is not;
-	// the carried cluster unticked above, unchanged since PS1, is the full
-	// diff's to read (CAR-444): only util.ts's new one.
-	await expect(toRead(page)).toHaveText(/1 to read/);
-	await expect(chips(coreS).filter({ hasText: "reworked" })).toHaveCount(0);
+	await expect(toRead(page)).toHaveText(/2 to read/);
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(1);
-	await expect(boxes(coreS)).toBeChecked();
+	await expect(boxes(coreS)).not.toBeChecked();
+	// Its box here marks both: only util.ts's new one is left.
+	await boxes(coreS).click();
+	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(chips(coreS).filter({ hasText: "reworked" })).toHaveCount(0);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 });
 
 test("a gone cluster is a red block with its chip, markable on its own (reverted) and to read until marked; an old patch set opens read-only with its marks", async ({
