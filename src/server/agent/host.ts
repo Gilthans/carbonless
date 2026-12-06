@@ -471,7 +471,7 @@ export interface SessionProgressFile {
  * since view's bar counts them, and what is still to read there by kind
  * (units: a piece of what changed since, or a cluster's rest).
  */
-export interface SessionSinceFile {
+interface SessionSinceFile {
 	path: string;
 	lines: Counts;
 	/** Unmarked: their lines, and how many units of each kind. */
