@@ -753,9 +753,11 @@ function runHeading(
 	ordinal: (key: string) => number,
 	pieceNo: (p: SincePiece) => number,
 ): string | null {
-	if (run.key === undefined) return null;
 	const first = run.lines[0];
 	const piece = file.pieces && first ? file.pieces.get(first) : undefined;
+	// A context run has none; a since-only piece of lines no cluster keys
+	// (a base line put back) does.
+	if (run.key === undefined && !piece) return null;
 	const parts: string[] = [];
 	let wsOnly: boolean;
 	if (file.pieces) {
@@ -763,17 +765,18 @@ function runHeading(
 			parts.push(`piece ${pieceNo(piece)}`);
 			parts.push(
 				piece.owns
-					? `of cluster ${ordinal(piece.key ?? run.key)}, owns ${size(piece.owns)}`
+					? `of cluster ${ordinal(piece.key ?? run.key ?? "")}, owns ${size(piece.owns)}`
 					: "since only",
 			);
 			if (piece.kind) parts.push(piece.kind);
 			const state = pieceReads(file, piece);
 			if (state !== "unreviewed") parts.push(`reads ${state}`);
-		} else parts.push(`cluster ${ordinal(run.key)} (no piece)`);
+		} else parts.push(`cluster ${ordinal(run.key ?? "")} (no piece)`);
 		wsOnly = piece?.whitespaceOnly === true;
 	} else {
-		parts.push(`cluster ${ordinal(run.key)}`);
-		wsOnly = file.wsOnly.has(run.key);
+		const key = run.key ?? "";
+		parts.push(`cluster ${ordinal(key)}`);
+		wsOnly = file.wsOnly.has(key);
 	}
 	if (wsOnly)
 		parts.push(
