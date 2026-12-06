@@ -519,7 +519,7 @@ export function placeCells(
  * other (`"x"` → `x`, `a"b` → `"a""b"`), a BOM or a CRLF line end that
  * came or went. Cells are values; these change only how they're written.
  */
-export function formatChanged(
+function formatChanged(
 	table: CsvTable,
 	del: LineCells,
 	add: LineCells,
