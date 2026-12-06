@@ -1,4 +1,3 @@
-import { keptOnBothSides } from "../../shared/diffHunk";
 import {
 	type DiffRow,
 	type HunkItems,
@@ -43,8 +42,7 @@ export type { DiffRow } from "../../shared/hunkPairs";
 
 /**
  * Splits a hunk into runs of context lines and runs of one cluster's
- * lines; a run of orphan lines (CAR-216) stays apart from its cluster's
- * other lines. `starts` (the since view's pieces' first lines, CAR-218): a
+ * lines. `starts` (the since view's pieces' first lines, CAR-218): a
  * changed run is also cut before each line in it, keeping its key, so
  * every piece is a run of its own with its own controls. `shaped`: the
  * run it was cut from is its removed lines, then its added ones (what
@@ -54,15 +52,10 @@ export type { DiffRow } from "../../shared/hunkPairs";
 export function runs(
 	lines: DiffLine[],
 	starts?: ReadonlySet<DiffLine>,
-): { key?: string; orphan?: true; lines: DiffLine[]; shaped: boolean }[] {
-	const out: {
-		key?: string;
-		orphan?: true;
-		lines: DiffLine[];
-		shaped: boolean;
-	}[] = [];
+): { key?: string; lines: DiffLine[]; shaped: boolean }[] {
+	const out: { key?: string; lines: DiffLine[]; shaped: boolean }[] = [];
 	// A changed run without a key stays apart from context (pieces.ts).
-	for (const { key, change, orphan, lines: all } of lineRuns(lines)) {
+	for (const { key, change, lines: all } of lineRuns(lines)) {
 		const firstAdd = all.findIndex((l) => l.kind === "add");
 		const shaped =
 			change &&
@@ -74,7 +67,6 @@ export function runs(
 			if (part.length === 0) return;
 			out.push({
 				...(key === undefined ? {} : { key }),
-				...(orphan ? { orphan } : {}),
 				lines: part,
 				shaped,
 			});
@@ -128,12 +120,8 @@ export function pairRun(
 	const rows: DiffRow[] = [];
 	let d = 0;
 	let a = 0;
-	// A row not reviewed then but unchanged since (CAR-332) stays a line
-	// of its own: a `~` row would leave its old side out. Its twin keeps
-	// its `~` (one-sided, the twin is a row of its own): the view's `~`
-	// rows are the pieces' whitespace cut (CAR-218, CAR-340).
 	const one = (line: DiffLine): DiffRow =>
-		!twins.has(line) || keptOnBothSides(line)
+		!twins.has(line)
 			? { kind: "line", line }
 			: line.kind === "del"
 				? { kind: "ws", del: line }
@@ -146,9 +134,7 @@ export function pairRun(
 		const del = dels[i] as DiffLine;
 		const j = addAt.get(twins.get(del) as DiffLine);
 		// Twins come in order; one already passed (never, but never twice).
-		if (j === undefined || j < a || keptOnBothSides(adds[j] as DiffLine)) {
-			continue;
-		}
+		if (j === undefined || j < a) continue;
 		upTo(i, j);
 		rows.push({ kind: "ws", del, add: adds[j] as DiffLine });
 		d = i + 1;
@@ -161,8 +147,6 @@ export function pairRun(
 /** A hunk's run and the rows the view shows for it. */
 interface ViewRun {
 	key?: string;
-	/** A run of orphan lines (DiffLine.orphan, CAR-216). */
-	orphan?: true;
 	lines: DiffLine[];
 	rows: DiffRow[];
 }

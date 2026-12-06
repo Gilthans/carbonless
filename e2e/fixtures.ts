@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -8,6 +9,7 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
+import { TEST_HOOK_HEADER, TEST_HOOKS_ENV } from "../src/server/testHooks";
 import { traceparent, tracer } from "../src/server/trace";
 import type { GitFixture } from "../test/git-fixture";
 import {
@@ -79,6 +81,12 @@ export interface Crb {
 	 * reads the review's refs reads them there.
 	 */
 	cloneOf(ownerRepo: string): string;
+	/**
+	 * The test's own crb serve's POST /api/_test/home-age: Home's facts of
+	 * `repo` as if read `ms` earlier (only PRs `numbers`, if given), its
+	 * next ask due. Answers how many it aged. Rejects on a shared server.
+	 */
+	homeAge(repo: string, ms: number, numbers?: number[]): Promise<number>;
 }
 
 /**
@@ -341,6 +349,8 @@ export const test = base.extend<
 		// Before the server's first gh call: its calls for this test's repo
 		// go to this test's scenario.
 		if (crbServer === "shared") sharedCrb.begin(shared);
+		// The test hooks' token of the test's own crb serves.
+		const ownHooks = randomBytes(16).toString("hex");
 		const own = async (serve: string[]) => {
 			const live =
 				current &&
@@ -350,17 +360,15 @@ export const test = base.extend<
 				current = await base.step(
 					"setup: crb serve",
 					() =>
-						startServe(
-							workdir,
-							serve,
-							browserTrace
-								? {
-										...crbEnv(workdir),
-										CRB_TRACE_DIR: join(workdir, "trace"),
-										CRB_TRACE_BROWSER: "1",
-									}
-								: undefined,
-						),
+						startServe(workdir, serve, {
+							...crbEnv(workdir),
+							// Its test hooks (Crb.homeAge), on this token only.
+							[TEST_HOOKS_ENV]: ownHooks,
+							...(browserTrace && {
+								CRB_TRACE_DIR: join(workdir, "trace"),
+								CRB_TRACE_BROWSER: "1",
+							}),
+						}),
 					{ box: true },
 				);
 				currentFlags = serve.join(" ");
@@ -435,7 +443,31 @@ export const test = base.extend<
 						`${repo}.git`,
 					);
 				};
-				return { url, output, stop, cloneOf };
+				const homeAge = async (
+					repo: string,
+					ms: number,
+					numbers?: number[],
+				): Promise<number> => {
+					if (onShared) {
+						throw new Error(
+							'homeAge needs the test\'s own crb serve: test.use({ crbServer: "own" })',
+						);
+					}
+					const res = await fetch(
+						`${new URL(server.url).origin}/api/_test/home-age`,
+						{
+							method: "POST",
+							headers: {
+								[TEST_HOOK_HEADER]: ownHooks,
+								"content-type": "application/json",
+							},
+							body: JSON.stringify({ repo, ms, numbers }),
+						},
+					);
+					if (!res.ok) throw new Error(`home-age answered ${res.status}`);
+					return ((await res.json()) as { aged: number }).aged;
+				};
+				return { url, output, stop, cloneOf, homeAge };
 			}),
 		);
 		// Pages would keep polling the stopped server and log connection errors

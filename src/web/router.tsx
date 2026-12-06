@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	createBrowserHistory,
 	createMemoryHistory,
@@ -92,6 +92,19 @@ function ReviewRoot() {
 		if (!bound) window.location.assign(window.location.href);
 	}, [bound]);
 	const session = useQuery({ ...sessionQuery, enabled: bound });
+	const queryClient = useQueryClient();
+	// A failed load isn't kept for the next visit (sessionQuery doesn't
+	// retry on mount): Back to the review, then to it again, asks anew
+	// rather than showing the old error (CAR-432).
+	useEffect(
+		() => () => {
+			const { queryKey } = sessionQuery;
+			if (queryClient.getQueryState(queryKey)?.status === "error") {
+				queryClient.removeQueries({ queryKey, exact: true });
+			}
+		},
+		[queryClient],
+	);
 	if (!bound) return null;
 	const error = session.error instanceof ApiError ? session.error : null;
 	// No such review, or one its PR now refuses (merged, closed): say why.

@@ -41,13 +41,9 @@ export function groupSpans(
 	return out;
 }
 
-/**
- * A line's number on its own side: a removed line of the since view
- * without an old number (an orphan, CAR-216) by its base number; none when
- * it has neither.
- */
+/** A line's number on its own side; none when it has none. */
 const numberOf = (line: DiffLine): number | undefined =>
-	(line.kind === "del" ? (line.oldNo ?? line.baseNo) : line.newNo) ?? undefined;
+	(line.kind === "del" ? line.oldNo : line.newNo) ?? undefined;
 
 /**
  * "Line 12 split into 12–16" | "Lines 7–9 joined into 7". A line without a

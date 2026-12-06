@@ -1,10 +1,12 @@
 // pnpm flake-check's arguments (scripts/flake-check.mjs).
 
 /**
- * Reads `<files…> [--runs N] [--load L] [-g title] [--project name]`, each
- * option as `--x=v` or `--x v`. Returns `{ error }` for anything it can't
- * use: an unknown option, a count that isn't a whole number in range, no
- * test files.
+ * Reads `<files…> [--runs N] [--load L] [-g title] [--project name]`, or
+ * `--changed [base] [--runs N] [--load L] [--list]`, each option as `--x=v`
+ * or `--x v`. Returns `{ error }` for anything it can't use: an unknown
+ * option, a count that isn't a whole number in range, no test files, files
+ * or -g/--project with --changed. `changed` is the base given ("" for the
+ * default), or undefined without --changed.
  */
 export function parseFlakeArgs(argv) {
 	const out = {
@@ -16,6 +18,8 @@ export function parseFlakeArgs(argv) {
 		projects: [],
 		units: [],
 		specs: [],
+		changed: undefined,
+		list: false,
 	};
 	const count = (name, value, min) => {
 		const n = /^\d+$/.test(value ?? "") ? Number(value) : Number.NaN;
@@ -33,6 +37,17 @@ export function parseFlakeArgs(argv) {
 		let error = null;
 		if (flag === "--runs") error = count("runs", value(), 1);
 		else if (flag === "--load") error = count("load", value(), 0);
+		else if (flag === "--changed") {
+			if (eq > 0) out.changed = arg.slice(eq + 1);
+			else {
+				const next = argv[i + 1];
+				const isBase =
+					next !== undefined &&
+					!next.startsWith("-") &&
+					!/\.(test\.tsx?|spec\.ts)$/.test(next);
+				out.changed = isBase ? argv[++i] : "";
+			}
+		} else if (flag === "--list") out.list = true;
 		else if (flag === "-g" || flag === "--grep") {
 			out.grep = value();
 			if (!out.grep) error = `${flag} needs a title`;
@@ -46,6 +61,14 @@ export function parseFlakeArgs(argv) {
 		else error = `not a unit test or e2e spec file: ${arg}`;
 		if (error) return { error };
 	}
+	if (out.changed !== undefined) {
+		if (out.units.length || out.specs.length || out.grep || out.projects.length)
+			return {
+				error: "--changed picks the tests itself: no files, -g or --project",
+			};
+		return out;
+	}
+	if (out.list) return { error: "--list goes with --changed" };
 	if (!out.units.length && !out.specs.length) return { error: "no test files" };
 	return out;
 }

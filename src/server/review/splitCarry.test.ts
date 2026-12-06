@@ -4,7 +4,7 @@ import type { Cluster, Snapshot } from "../../shared/types.js";
 import { parseU0Patch, WHOLE_SALT } from "../diff/clusters.js";
 import { clusterKeys } from "../diff/identity.js";
 import { cutClusters } from "../diff/snapshot.js";
-import { buildReviewView, humanMarksOf } from "./coverage.js";
+import { buildReviewView, effectiveMarksOf } from "./coverage.js";
 import { type CrbEvent, newEvent } from "./events.js";
 import { foldLegacy, foldProgress } from "./fold.js";
 import { splitCarries } from "./splitCarry.js";
@@ -334,7 +334,7 @@ describe("a hunk the engine line-carried (CAR-308)", () => {
 		),
 	];
 
-	it("carries onto the piece as the engine's, never as the reviewer's own, and only once", () => {
+	it("carries onto the piece as the engine's, never as the reviewer's own, and only once; the next push reads it as marked (CAR-443)", () => {
 		const { entries, view, again } = carry(events());
 		expect(entries).toEqual([
 			{
@@ -354,7 +354,8 @@ describe("a hunk the engine line-carried (CAR-308)", () => {
 			{ state: "unreviewed" },
 		]);
 		expect(again).toEqual([]);
-		// What the next push's carry reads as the reviewer's: nothing.
+		// What the next push's carry reads: the carried lines, as the full
+		// view shows them (they carry on, hop by hop: CAR-443).
 		const progress = foldLegacy([
 			...events(),
 			at(
@@ -366,11 +367,11 @@ describe("a hunk the engine line-carried (CAR-308)", () => {
 				),
 			),
 		]);
-		const human = humanMarksOf(
+		const marks = effectiveMarksOf(
 			snapshot(),
 			progress.statesByRevision.get(REV) ?? new Map(),
 		);
-		expect(human.get(P1)).toMatchObject({ reviewed: [], crossed: [] });
+		expect(marks.get(P1)).toMatchObject({ reviewed: [[0, 4]], crossed: [] });
 	});
 
 	it("the fold, reading in memory, shows the same carried piece", () => {
