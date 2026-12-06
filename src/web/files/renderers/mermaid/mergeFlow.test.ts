@@ -34,7 +34,7 @@ async function merge(before: string, after: string) {
 /** A merged node by its label (marks and Mermaid's entity forms read plainly). */
 const plain = (text: string) =>
 	text
-		.replace(/[⁡-⁤]/g, "")
+		.replace(/[\u2061-\u2064]/g, "")
 		.replace(/ﬂ°°(\d+)¶ß/g, (_, n: string) => String.fromCharCode(Number(n)))
 		.replace(/ﬂ°quot¶ß/g, '"');
 const byLabel = (g: FlowGraph, label: string) =>

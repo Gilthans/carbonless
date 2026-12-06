@@ -31,12 +31,12 @@ export type Merged = { source: string } | { fallback: string };
  * coloured spans once the SVG is drawn.
  */
 export const MARK = {
-	delOpen: "⁡",
-	delClose: "⁢",
-	insOpen: "⁣",
-	insClose: "⁤",
+	delOpen: "\u2061",
+	delClose: "\u2062",
+	insOpen: "\u2063",
+	insClose: "\u2064",
 } as const;
-const MARKS = /[⁠-⁤]/g;
+const MARKS = /[\u2060-\u2064]/g;
 
 /**
  * A label as a quoted Mermaid string: `"` and `#` as Mermaid's entities
