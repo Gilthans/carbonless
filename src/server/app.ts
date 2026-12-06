@@ -1627,6 +1627,14 @@ export async function buildApp(
 				},
 			);
 			review.post("/refresh", (request) => sessionOf(request).refresh());
+			// The preset banner's Try again (CAR-334).
+			review.post("/preset/retry", (request) =>
+				sessionOf(request).retryPreset(),
+			);
+			// Reset to preset (CAR-334): a new review; the page goes to its id.
+			review.post("/preset/reset", (request) =>
+				registry.resetToPreset(sessionOf(request).id),
+			);
 			review.get("/head", (request) =>
 				sessionOf(request).checkHead({ reuseOpen: true }),
 			);
@@ -1854,7 +1862,7 @@ function parseOpenBody(body: unknown): OpenRequest {
 	if (typeof body !== "object" || body === null) {
 		throw fail("Expected a JSON body");
 	}
-	const { pr, head, asOf, viewer } = body as Record<string, unknown>;
+	const { pr, head, asOf, viewer, review } = body as Record<string, unknown>;
 	if (typeof pr !== "string") throw fail("pr is required");
 	const parsePr = () => {
 		try {
@@ -1887,6 +1895,15 @@ function parseOpenBody(body: unknown): OpenRequest {
 		if (!VIEWER.test(v)) throw fail(`Invalid --viewer: ${v}`);
 		req.viewer = v;
 	}
+	const r = optional("review", review);
+	if (r !== undefined) {
+		if (!/^[0-9a-hjkmnp-tv-z]{26}$/.test(r))
+			throw fail(`Invalid --review: ${r}`);
+		if (req.head || req.asOf) {
+			throw fail("--review can't be combined with --head or --as-of");
+		}
+		req.review = r;
+	}
 	return req;
 }
 
@@ -1899,6 +1916,8 @@ const WRITE_STATUS: Record<WriteError["code"], number> = {
 	"pending-review": 409,
 	changed: 409,
 	stale: 409,
+	preset: 409,
+	"read-only": 409,
 };
 
 const isThreadWrite = (method: string, url: string) =>

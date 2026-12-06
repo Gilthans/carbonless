@@ -77,7 +77,12 @@ const E2E_MAP = [
 	// and the e2e helper building them against the fake gh.
 	[
 		/^scripts\/gallery(\/|-case\.ts$)|^e2e\/preset-case\.(spec\.)?ts$/,
-		["preset-case"],
+		["preset-case", "preset", "preset-banner"],
+	],
+	// PR presets (CAR-334): the marker, the file, the apply and the banner.
+	[
+		/^src\/(shared|server)\/preset\/|^src\/web\/overview\/PresetBanner\.tsx$|^src\/web\/files\/PresetStamp\.tsx$|^e2e\/preset(-banner)?\.spec\.ts$/,
+		["preset", "preset-banner", "preset-case"],
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],

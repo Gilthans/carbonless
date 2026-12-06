@@ -7,11 +7,9 @@ import {
 	fillBody,
 	flatten,
 	playgroundRepo,
-	privateCrbProblem,
 	pushArgs,
 	pushPlan,
 	readmeRow,
-	reviewLinkProblem,
 	text,
 	upsertReadmeRow,
 } from "./case";
@@ -274,81 +272,6 @@ describe("the README row", () => {
 		expect(readmeRow("x", 3, "y")).toBe("| x | #3 | y |");
 		// A backslash is escaped too, so `\|` can't unescape the pipe.
 		expect(readmeRow("x", 3, "a\\|b")).toBe("| x | #3 | a\\\\\\|b |");
-	});
-});
-
-describe("never the owner's crb", () => {
-	const wt = "/w/.worktrees/x/.crb-dev";
-	const env = {
-		XDG_STATE_HOME: `${wt}/state`,
-		XDG_CONFIG_HOME: `${wt}/config`,
-	};
-	const config = (port: unknown) => JSON.stringify({ serve: { port } });
-
-	it("passes a worktree's .envrc with a port of its own (0: any free one)", () => {
-		expect(privateCrbProblem(env, config(0))).toBeNull();
-		expect(privateCrbProblem(env, config(4760))).toBeNull();
-	});
-
-	it("refuses a state dir that isn't private: crb would find the owner's server.json", () => {
-		expect(
-			privateCrbProblem({ XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }, config(0)),
-		).toMatch(/XDG_STATE_HOME isn't a worktree's/);
-		expect(
-			privateCrbProblem(
-				{ ...env, XDG_STATE_HOME: "/home/u/.local/state" },
-				config(0),
-			),
-		).toMatch(/XDG_STATE_HOME/);
-	});
-
-	it("refuses relative XDG dirs: crb ignores them and finds the owner's server.json", () => {
-		expect(
-			privateCrbProblem(
-				{ ...env, XDG_STATE_HOME: "x/.crb-dev/state" },
-				config(0),
-			),
-		).toMatch(/XDG_STATE_HOME/);
-		expect(
-			privateCrbProblem(
-				{ ...env, XDG_CONFIG_HOME: ".crb-dev/config" },
-				config(0),
-			),
-		).toMatch(/XDG_CONFIG_HOME/);
-	});
-
-	it("refuses a config dir that isn't private", () => {
-		expect(
-			privateCrbProblem({ XDG_STATE_HOME: env.XDG_STATE_HOME }, config(0)),
-		).toMatch(/XDG_CONFIG_HOME isn't a worktree's/);
-	});
-
-	it("refuses a config without a port of its own: crb would use 4747", () => {
-		expect(privateCrbProblem(env, null)).toMatch(/config is missing/);
-		expect(privateCrbProblem(env, "{}")).toMatch(/no serve.port/);
-		expect(privateCrbProblem(env, config("4760"))).toMatch(/no serve.port/);
-		expect(privateCrbProblem(env, "{nope")).toMatch(/isn't JSON/);
-		expect(privateCrbProblem(env, config(4747))).toMatch(/the owner's/);
-		// crb's config check puts 4747 in place of a port past 65535.
-		expect(privateCrbProblem(env, config(65536))).toMatch(/no serve.port/);
-		expect(privateCrbProblem(env, config(65535))).toBeNull();
-	});
-
-	it("refuses a review link on the owner's port", () => {
-		expect(reviewLinkProblem("http://h:43481/r/abc?key=k")).toBeNull();
-		expect(reviewLinkProblem("http://h:4747/r/abc?key=k")).toMatch(
-			/owner's crb/,
-		);
-		expect(reviewLinkProblem("https://h.ts.net:4747/r/abc")).toMatch(
-			/owner's crb/,
-		);
-		for (const bad of [
-			"crb: not running",
-			"ftp://h:1/r/x",
-			"http://h:1/review",
-		]) {
-			expect(reviewLinkProblem(bad)).toMatch(/not a review link/);
-		}
 	});
 });
 

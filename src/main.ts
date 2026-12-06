@@ -81,6 +81,8 @@ async function main(): Promise<void> {
 			// moment, with another login as "you".
 			"as-of": { type: "string" },
 			viewer: { type: "string" },
+			// Hidden (CAR-334): an earlier review of the PR, read-only.
+			review: { type: "string" },
 		},
 	});
 
@@ -133,6 +135,7 @@ async function main(): Promise<void> {
 		head: values.head,
 		asOf: values["as-of"],
 		viewer,
+		...(values.review !== undefined ? { review: values.review } : {}),
 		open: values.open,
 	});
 }

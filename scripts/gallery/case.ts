@@ -6,17 +6,14 @@
  * `scripts/gallery-case.ts` runs a plan on GitHub; `e2e/preset-case.ts` runs
  * it against the fake gh.
  */
-import { isAbsolute } from "node:path";
+import type { PresetMark } from "../../src/shared/preset/file.js";
 import {
-	describeMark,
 	type Mark,
 	markProblems,
 	pathProblem,
-	resolveMark,
 } from "../../src/shared/preset/marks.js";
-import type { ReviewView, StateChange } from "../../src/shared/types.js";
 
-export { describeMark, type Mark, markProblems, pathProblem };
+export { type Mark, markProblems, pathProblem };
 
 /** Files a commit writes: path to content, `null` to delete it. */
 export type Files = Record<string, string | null>;
@@ -43,7 +40,11 @@ interface PatchSet {
 	/** With `rebase` only: the commit the base branch moves on by first. */
 	base?: { message: string; files: Files };
 	/** Made in order once GitHub reports this push as the PR's head. */
-	marks?: Mark[];
+	/**
+	 * Made in order on this patch set: in the full diff, or with `since: k`
+	 * in its since view against PS k (src/shared/preset/sinceMarks.ts).
+	 */
+	marks?: PresetMark[];
 }
 
 export interface CaseDef {
@@ -169,7 +170,7 @@ export interface PlannedPush {
 	/** A force-push: the new head doesn't descend from the previous one. */
 	rewrite: boolean;
 	/** The marks to make on this head (none on the last one of an --upto). */
-	marks: Mark[];
+	marks: PresetMark[];
 }
 
 const HOUR = 3_600_000;
@@ -263,18 +264,6 @@ export function fillBody(body: string, heads: readonly string[]): string {
 	});
 }
 
-// ---- marks as crb's state changes -----------------------------------------
-
-/**
- * The state changes that make `mark` on `view`; throws when the mark would
- * be dropped (a case must apply whole).
- */
-export function markChanges(view: ReviewView, mark: Mark): StateChange[] {
-	const r = resolveMark(view, mark);
-	if ("dropped" in r) throw new Error(r.dropped);
-	return r.changes;
-}
-
 // ---- where a case may be written ------------------------------------------
 
 /**
@@ -346,83 +335,7 @@ export function upsertReadmeRow(
 	return lines.join("\n");
 }
 
-// ---- never the owner's crb, never another repo ----------------------------
-
-/** The owner's crb serve (CLAUDE.md, "Versions and instances"). */
-const OWNER_PORT = 4747;
-
-const PRIVATE = (dir: string) =>
-	new RegExp(`[\\\\/]\\.crb-dev[\\\\/]${dir}[\\\\/]?$`);
-
-/**
- * Why crb, run with `env`, might reach the owner's server, or null when
- * it can't: the worktree's .envrc sets both its state dir (where `crb`
- * finds its server) and its config dir, and that config (`configText`,
- * null when missing) names a port of its own. Without a port crb would
- * start, or find, one on 4747.
- */
-export function privateCrbProblem(
-	env: Record<string, string | undefined>,
-	configText: string | null,
-): string | null {
-	const envrc =
-		"run it in a worktree's private crb environment: `source .envrc` first (CLAUDE.md, Branch instance)";
-	// crb ignores a relative XDG dir (src/server/paths.ts): the default's
-	// server.json is the owner's.
-	const state = env.XDG_STATE_HOME ?? "";
-	const config = env.XDG_CONFIG_HOME ?? "";
-	if (!isAbsolute(state) || !PRIVATE("state").test(state)) {
-		return `XDG_STATE_HOME isn't a worktree's .crb-dev/state: ${envrc}`;
-	}
-	if (!isAbsolute(config) || !PRIVATE("config").test(config)) {
-		return `XDG_CONFIG_HOME isn't a worktree's .crb-dev/config: ${envrc}`;
-	}
-	if (configText === null) {
-		return "the worktree's crb config is missing: run scripts/crb-private-env.mjs";
-	}
-	let port: unknown;
-	try {
-		port = (JSON.parse(configText) as { serve?: { port?: unknown } }).serve
-			?.port;
-	} catch {
-		return "the worktree's crb config isn't JSON";
-	}
-	// crb's config check puts 4747 in place of a port past 65535.
-	if (
-		typeof port !== "number" ||
-		!Number.isInteger(port) ||
-		port < 0 ||
-		port > 65535
-	) {
-		return "the worktree's crb config names no serve.port: crb would use the owner's 4747";
-	}
-	if (port === OWNER_PORT) {
-		return `the worktree's crb config sets port ${OWNER_PORT}, the owner's`;
-	}
-	return null;
-}
-
-/** Why a review link `crb <pr>` printed is no private one, or null. */
-export function reviewLinkProblem(link: string): string | null {
-	let url: URL;
-	try {
-		url = new URL(link);
-	} catch {
-		return `not a review link: ${link}`;
-	}
-	if (
-		(url.protocol !== "http:" && url.protocol !== "https:") ||
-		!/\/r\/[^/]+\/?$/.test(url.pathname)
-	) {
-		return `not a review link: ${link}`;
-	}
-	const port =
-		url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port);
-	if (port === OWNER_PORT) {
-		return `the review is on port ${OWNER_PORT}, the owner's crb: refusing to mark there`;
-	}
-	return null;
-}
+// ---- never another repo ---------------------------------------------------
 
 /** Variables that point git somewhere else than the directory it is given. */
 const GIT_LOCATION = /^GIT_/;

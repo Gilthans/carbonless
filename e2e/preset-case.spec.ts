@@ -1,52 +1,63 @@
 import type { Page } from "@playwright/test";
 import carriedLinesTick from "../scripts/gallery/cases/carried-lines-tick";
-import { fileSection, openFiles, progress } from "./files-ui";
+import { fileSection, openFiles } from "./files-ui";
 import { expect, test } from "./fixtures";
-import { buildCase } from "./preset-case";
+import { allowPresets, buildPresetCase } from "./preset-case";
 
 /*
- * Preset cases (CAR-334): the gallery's case description, built against the
- * fake gh with its marks made through crb's API, walks as the gallery PR
- * does.
+ * Preset cases (CAR-334): the gallery's case description, built as a preset
+ * against the fake gh, opens as the gallery PR does: on its last patch set
+ * with the case's marks made.
  */
 
 const GIT_WAIT = { timeout: 30_000 };
 const KINDS = "src/Kinds.cs";
-const boxes = (page: Page) =>
-	fileSection(page, KINDS).getByRole("checkbox", {
-		name: "Mark cluster reviewed",
-	});
+const dot = (page: Page, id: string) => page.getByTestId(`ps-dot-${id}`);
 
-test("carried-lines-tick --upto 2: PS1 marked through crb, PS2 opens since PS1 with three pieces and the blank carried (gallery #79, CAR-333)", async ({
+test("carried-lines-tick as a preset opens on PS3 with step 5's outcome (gallery #79, CAR-333)", async ({
 	page,
 	pr,
 	startCrb,
+	sharedCrb,
 }) => {
-	const { s, review, heads } = await buildCase(
+	const { p, heads } = await buildPresetCase(carriedLinesTick, { pr });
+	expect(heads).toHaveLength(3);
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expect(page.getByTestId("preset-banner")).toContainText(
+		"Pre-made marks",
+		GIT_WAIT,
+	);
+	// No mark of the preset failed to apply.
+	await expect(page.getByTestId("preset-banner")).not.toContainText(
+		"didn't apply",
+	);
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "ps3")).toBeVisible(GIT_WAIT);
+	// Step 5: in the full diff, Kinds.cs's cluster has 3 of its 4 lines
+	// reviewed: the three ticked lines carried, the blank (a line carry in
+	// PS2, never carried further) to read.
+	await expect(fileSection(page, KINDS)).toContainText("3 / 4", GIT_WAIT);
+});
+
+test("carried-lines-tick --upto 2: PS2 opens with only PS1 marked", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p, heads } = await buildPresetCase(
 		carriedLinesTick,
-		{ pr, startCrb },
-		2,
+		{ pr },
+		{ upto: 2 },
 	);
 	expect(heads).toHaveLength(2);
-	// Step 1 made: PS1 is the reviewer's, its cluster reviewed.
-	const { patchsets } = await review.session();
-	expect(patchsets.map((ps) => ps.head)).toEqual([heads[0]]);
-	await openFiles(page, s.url);
-	await page
-		.getByTestId("head-toast")
-		.getByRole("button", { name: "View" })
-		.click();
-	// Step 2: three pieces to read; the blank, unchanged since PS1, carried.
-	await expect(page.getByTestId("to-read")).toHaveText(/3 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 3 clusters reviewed");
-	await fileSection(page, KINDS)
-		.getByRole("button", { name: "Expand file" })
-		.click();
-	await expect(boxes(page)).toHaveCount(3, GIT_WAIT);
-	// The full diff's cluster as the API has it: 1 of 4 lines, by line carry.
-	await review.waitCarries(heads[1] as string);
-	const view = await review.viewHead(heads[1] as string);
-	const cluster = view.files.find((f) => f.path === KINDS)?.clusters[0];
-	expect(cluster?.lines).toBe(4);
-	expect(cluster?.linesCarried).toEqual({ from: 1, lines: [[1, 2]] });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "ps2")).toBeVisible(GIT_WAIT);
+	await expect(dot(page, "ps3")).toHaveCount(0);
+	// The blank, carried by line from PS1: 1 of 4.
+	await expect(fileSection(page, KINDS)).toContainText("1 / 4", GIT_WAIT);
 });

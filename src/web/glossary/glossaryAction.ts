@@ -22,6 +22,8 @@ export function glossaryAvailable(
 	ctx: Pick<SelectionContext, "writes" | "text" | "readOnly" | "rendered">,
 ): true | string {
 	if (ctx.writes === "as-of") return "Glossary is off as of a cutoff";
+	if (ctx.writes === "old-review")
+		return "Glossary is off in an earlier review";
 	if (ctx.writes === "viewer") {
 		return "Glossary is off when viewing as someone else";
 	}

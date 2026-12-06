@@ -324,6 +324,7 @@ describe("the client", () => {
 				{ pr: pr.arg, head: "reviewed", asOf: "2026-01-03T00:00:00Z" },
 				/can't be combined/,
 			],
+			[{ pr: pr.arg, review: "../01hz" }, /Invalid --review/],
 		] as const) {
 			await expect(
 				runClient({ cwd: process.cwd(), ...req }, { spawnServer }),

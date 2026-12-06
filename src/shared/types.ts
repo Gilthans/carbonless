@@ -1,6 +1,7 @@
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
+import type { DroppedMark } from "./preset/file.js";
 import type { MovedInfo } from "./rereview/moves.js";
 import type { ThreadPlacement } from "./rereview/placement.js";
 
@@ -512,7 +513,7 @@ export interface PrOverview {
 	 * "on", or why this session can't write to GitHub: an as-of view, or
 	 * `--viewer` someone other than the gh login.
 	 */
-	writes: "on" | "as-of" | "viewer";
+	writes: "on" | "as-of" | "viewer" | "old-review";
 	/**
 	 * Whether a new comment may go on LEFT lines: false when GitHub's merge
 	 * base for the snapshot's head (compare of the PR's base commit and it)
@@ -804,7 +805,9 @@ export interface WriteError {
 		| "gone"
 		| "invalid"
 		| "changed"
-		| "stale";
+		| "stale"
+		| "preset"
+		| "read-only";
 	url?: string;
 	/** "changed" (an edit, 409): the comment as GitHub has it now. */
 	current?: ThreadComment;
@@ -1358,7 +1361,34 @@ export interface PlacementsAnswer {
 	complete?: boolean;
 }
 
+/**
+ * A PR preset's state for the reviewer (CAR-334): the Overview banner's
+ * facts. `applied`: the review holds the preset's tagged writes;
+ * `available`: it was started without them; `error`: it couldn't load.
+ */
+export interface PresetInfo {
+	/** The case: the preset branch's name without `crb-preset/`. */
+	name: string;
+	state: "applied" | "available" | "error";
+	/** The applied preset commit's short OID. */
+	commit: string | null;
+	/** When the preset was applied (ms). */
+	appliedAt: number | null;
+	patchsets: { applied: number; of: number } | null;
+	/** The reviewer changed something since the preset applied. */
+	changed: boolean;
+	/** The preset branch moved on; null while that is checked. */
+	updated: boolean | null;
+	dropped: DroppedMark[];
+	/** Why it couldn't load (`error`). */
+	error: string | null;
+	/** Another reviewer of this crb has progress on the review. */
+	otherReviewers: boolean;
+}
+
 export interface SessionInfo {
+	/** The PR's preset (CAR-334); null: none, or not on an allowed repo. */
+	preset?: PresetInfo | null;
 	pr: {
 		owner: string;
 		repo: string;

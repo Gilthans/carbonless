@@ -1,12 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { type CaseDef, type Files, pushPlan } from "../scripts/gallery/case";
-import { CrbReview } from "../scripts/gallery/crb-api";
-import type { FixtureCommit } from "../test/git-fixture";
-import type { Crb, Pr, PrOptions } from "./fixtures";
+import { presetFile, presetMarker } from "../scripts/gallery/preset";
+import type { PresetFile } from "../src/shared/preset/file";
+import { type FixtureCommit, testGitEnv } from "../test/git-fixture";
+import type { Pr, PrOptions } from "./fixtures";
+import type { SharedServer } from "./shared-server";
 
 /*
  * A preset case (scripts/gallery/case.ts, CAR-334) built against the fake
  * gh, as `pnpm gallery-case` builds it on GitHub: the same description,
- * the same pushes in turn, and its marks made through crb's API.
+ * the same commits, the preset branch and the marker.
  */
 
 /** A commit of the fixture: `files`' texts written, its nulls deleted. */
@@ -20,29 +23,75 @@ function fixtureCommit(message: string, files: Files): FixtureCommit {
 	return { message, files: write, ...(del.length > 0 ? { delete: del } : {}) };
 }
 
-export interface BuiltCase {
+// ---- presets (CAR-334) -----------------------------------------------------
+
+const presetGit = (cwd: string, args: string[], input?: string) =>
+	execFileSync("git", args, {
+		cwd,
+		encoding: "utf8",
+		env: testGitEnv(),
+		...(input === undefined ? {} : { input }),
+	}).trim();
+
+/**
+ * Writes preset branch `crb-preset/<name>` in the fake GitHub repo: one
+ * commit holding `content` as crb-preset.json, its parents `pinned` (each
+ * once). Returns the commit.
+ */
+export function writePresetBranch(
+	p: Pr,
+	name: string,
+	content: string,
+	pinned: readonly string[],
+): string {
+	const dir = p.repo.path;
+	const blob = presetGit(dir, ["hash-object", "-w", "--stdin"], content);
+	const tree = presetGit(
+		dir,
+		["mktree"],
+		`100644 blob ${blob}\tcrb-preset.json\n`,
+	);
+	const commit = presetGit(dir, [
+		"-c",
+		"user.name=preset",
+		"-c",
+		"user.email=preset@example.com",
+		"commit-tree",
+		tree,
+		...[...new Set(pinned)].flatMap((o) => ["-p", o]),
+		"-m",
+		`preset ${name}`,
+	]);
+	presetGit(dir, ["update-ref", `refs/heads/crb-preset/${name}`, commit]);
+	return commit;
+}
+
+export interface BuiltPreset {
 	p: Pr;
-	s: Crb;
-	review: CrbReview;
 	/** Each patch set's head, in order. */
 	heads: string[];
+	presetCommit: string;
 }
 
 /**
- * Builds `def` through patch set `upto` (all by default; marks as
- * pushPlan says): the PR on PS1, crb opened on it, then each push in turn
- * with its marks. A base that moves (a rebase) is GitHub's only: the
- * fixture's base is fixed.
+ * Builds `def` as a preset PR on the fake GitHub, as `pnpm gallery-case`
+ * builds it: the pushes' commits (final branch states), the preset branch
+ * pinning every head and base, and the marker in the PR's body. Nothing of
+ * crb runs: the first open applies it. `marker` replaces the body's
+ * marker; `file` rewrites the preset file (a broken one).
  */
-export async function buildCase(
+export async function buildPresetCase(
 	def: CaseDef,
-	fixtures: {
-		pr: (o: PrOptions) => Promise<Pr>;
-		startCrb: () => Promise<Crb>;
-	},
-	upto?: number,
-): Promise<BuiltCase> {
-	const plan = pushPlan(def, upto);
+	fixtures: { pr: (o: PrOptions) => Promise<Pr> },
+	opts: {
+		upto?: number;
+		marker?: string;
+		file?: (f: PresetFile) => unknown;
+		/** The heads the preset commit pins (default: all of them). */
+		pin?: (heads: string[], base: string) => string[];
+	} = {},
+): Promise<BuiltPreset> {
+	const plan = pushPlan(def, opts.upto);
 	const [first, ...rest] = plan;
 	if (!first) throw new Error("a case has a patch set");
 	const base: Record<string, string> = {};
@@ -52,13 +101,11 @@ export async function buildCase(
 	const p = await fixtures.pr({
 		base,
 		files: first.head.map((c) => fixtureCommit(c.message, c.files)),
+		overview: {
+			body: `${opts.marker ?? presetMarker(def)}\n\n${def.title}`,
+		},
 	});
-	const s = await fixtures.startCrb();
-	const review = new CrbReview(s.url);
 	const heads = [p.head()];
-	const fast = { intervalMs: 100, tries: 300 };
-	await review.waitHead(p.head(), fast);
-	if (first.marks.length > 0) await review.mark(p.head(), first.marks, fast);
 	for (const push of rest) {
 		if (push.baseMoved) {
 			throw new Error(
@@ -75,8 +122,24 @@ export async function buildCase(
 			p.moveHead(fixtureCommit(last.message, last.files));
 		}
 		heads.push(p.head());
-		await review.waitHead(p.head(), fast);
-		if (push.marks.length > 0) await review.mark(p.head(), push.marks, fast);
 	}
-	return { p, s, review, heads };
+	const file = presetFile(
+		def,
+		heads.map((head) => ({ head, base: p.mergeBase })),
+		opts.upto,
+	);
+	const content = JSON.stringify(opts.file ? opts.file(file) : file);
+	const pinned = opts.pin
+		? opts.pin(heads, p.mergeBase)
+		: [...heads, p.mergeBase];
+	const presetCommit = writePresetBranch(p, def.name, content, pinned);
+	return { p, heads, presetCommit };
 }
+
+/** The test's repos as ones a preset marker counts on (the server's test hook). */
+export const allowPresets = (shared: SharedServer, repos: string[]) =>
+	shared.preset({ repos });
+
+/** Holds (true) or releases (false) every preset load of the server. */
+export const holdPreset = (shared: SharedServer, hold: boolean) =>
+	shared.preset({ hold });

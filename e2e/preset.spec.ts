@@ -1,0 +1,155 @@
+import type { Page } from "@playwright/test";
+import { defineCase, text } from "../scripts/gallery/case";
+import { openFiles, progress } from "./files-ui";
+import { expect, expectLoadingThen, test } from "./fixtures";
+import { allowPresets, buildPresetCase, holdPreset } from "./preset-case";
+
+/*
+ * PR presets (CAR-334): a PR whose body names a preset opens, for a
+ * reviewer with no patch set, on the preset's patch sets and marks.
+ */
+
+const GIT_WAIT = { timeout: 30_000 };
+
+/** Three appends to one file: PS1 marked whole, PS2's new line ticked since PS1. */
+const probe = defineCase({
+	name: "probe",
+	title: "probe: three appends",
+	body: "A probe.",
+	readme: "A probe.",
+	base: { message: "base", files: { "a.txt": text("x") } },
+	patchsets: [
+		{
+			message: "PS1",
+			files: { "a.txt": text("x", "alpha", "beta") },
+			marks: [{ do: "review-remaining" }],
+		},
+		{
+			message: "PS2",
+			files: { "a.txt": text("x", "alpha", "beta", "gamma") },
+			marks: [{ do: "tick", since: 1, file: "a.txt", lines: ["gamma"] }],
+		},
+		{
+			message: "PS3",
+			files: { "a.txt": text("x", "alpha", "beta", "gamma", "delta") },
+		},
+	],
+});
+
+const dot = (page: Page, id: string) => page.getByTestId(`ps-dot-${id}`);
+
+test("a fresh reviewer opens on the preset's patch sets and marks", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	for (const id of ["ps1", "ps2", "ps3"]) {
+		await expect(dot(page, id)).toBeVisible(GIT_WAIT);
+	}
+	await expect(dot(page, "head")).toHaveCount(0);
+	// PS3 opens with the preset's marks carried in, not from nothing.
+	await expect(progress(page)).not.toContainText(/^0 \//);
+});
+
+test("a changed mark sticks across reloads and nothing applies again", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	const box = page
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	await expect(box).toBeVisible(GIT_WAIT);
+	const before = await progress(page).textContent();
+	await box.click();
+	await expect(progress(page)).not.toHaveText(before ?? "");
+	const after = await progress(page).textContent();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	await page.reload();
+	await expect(progress(page)).toHaveText(after ?? "", GIT_WAIT);
+	await expect(dot(page, "ps4")).toHaveCount(0);
+	await expect(dot(page, "ps3")).toBeVisible();
+});
+
+test("a repo off the list ignores the marker", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await buildPresetCase(probe, { pr });
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "snapshot")).toBeVisible(GIT_WAIT);
+	await expect(dot(page, "ps1")).toHaveCount(0);
+});
+
+test("a broken preset opens as a plain PR", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	// PS2's head isn't pinned: the preset is refused whole.
+	const { p } = await buildPresetCase(
+		probe,
+		{ pr },
+		{
+			pin: (heads, base) => [heads[0] as string, base],
+		},
+	);
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "snapshot")).toBeVisible(GIT_WAIT);
+	await expect(dot(page, "ps1")).toHaveCount(0);
+});
+
+test("the PR's head past the preset's last: applied, the head dot newer", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	p.moveHead({ message: "later", files: { "b.txt": "later\n" } });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "ps3")).toBeVisible(GIT_WAIT);
+	await expect(dot(page, "head")).toBeVisible();
+});
+
+test("applying shows its loading state, never an empty review", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	await holdPreset(sharedCrb, true);
+	// crb <pr> opens the review; its answer waits on the held preset.
+	const opened = startCrb();
+	const served = await sharedCrb.start();
+	await page.goto(new URL(`/pr/${p.ownerRepo}/${p.number}`, served.url).href);
+	await expectLoadingThen({
+		loading: page.getByText("Applying preset"),
+		empty: [progress(page), page.getByText(/^0 \//)],
+		release: () => holdPreset(sharedCrb, false),
+		result: page.getByText("Add widget cache"),
+		timeout: 30_000,
+	});
+	const s = await opened;
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "ps3")).toBeVisible(GIT_WAIT);
+});

@@ -1,20 +1,22 @@
 /*
- * pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step]
+ * pnpm gallery-case <case> [--repo gallery|scratch] [--upto N]
  *                          [--new-pr|--reuse-pr] [--keep-body] [--readme]
  *                          [--dry-run]
  *
  * Builds a preset case (scripts/gallery/cases/<case>.ts, CAR-334) on the
- * gallery or the scratch repo: `base/<case>` and `case/<case>`, the PR, and
- * each patch set pushed in turn with the reviewer's marks made through this
- * worktree's crb (its .envrc: never the owner's 4747). See
+ * gallery or the scratch repo: `base/<case>` and `case/<case>` at their
+ * final commits, the preset branch `crb-preset/<case>` (one commit pinning
+ * every patch set's head and base), and the PR with the preset's marker in
+ * its body. No crb runs: whoever opens the PR gets the patch sets and
+ * marks. Every mark is checked against the built commits first. See
  * scripts/gallery/README.md, "Preset cases".
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
+import { PRESET_FILE } from "../src/shared/preset/file.js";
 import {
 	assertPlayground,
 	type CaseDef,
@@ -24,25 +26,21 @@ import {
 	type PlannedCommit,
 	type PlannedPush,
 	playgroundRepo,
-	privateCrbProblem,
 	pushArgs,
 	pushPlan,
 	pushUrl,
 	readmeRow,
-	reviewLinkProblem,
 	upsertReadmeRow,
 } from "./gallery/case.js";
-import { CrbReview } from "./gallery/crb-api.js";
+import { checkPreset, presetFile, presetMarker } from "./gallery/preset.js";
 
-const ROOT = resolve(import.meta.dirname, "..");
-const CLI = join(ROOT, "dist", "cli.js");
 /** A crb or gh call that takes longer is stuck. */
 const CALL_TIMEOUT_MS = 120_000;
 
 const log = (line: string) => process.stderr.write(`gallery-case: ${line}\n`);
 
 const USAGE =
-	"usage: pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--step] [--new-pr|--reuse-pr] [--keep-body] [--readme] [--dry-run]";
+	"usage: pnpm gallery-case <case> [--repo gallery|scratch] [--upto N] [--new-pr|--reuse-pr] [--keep-body] [--readme] [--dry-run]";
 
 async function loadCase(name: string): Promise<CaseDef> {
 	if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(USAGE);
@@ -60,19 +58,6 @@ async function loadCase(name: string): Promise<CaseDef> {
 }
 
 /**
- * Refuses unless crb runs in this worktree's private environment (its
- * .envrc), whose server is never the owner's (privateCrbProblem).
- */
-function checkPrivateCrb() {
-	const xdg = process.env.XDG_CONFIG_HOME ?? "";
-	const config = join(xdg, "carbonless", "config.json");
-	const text = xdg && existsSync(config) ? readFileSync(config, "utf8") : null;
-	const problem = privateCrbProblem(process.env, text);
-	if (problem) throw new Error(problem);
-	if (!existsSync(CLI)) throw new Error(`no ${CLI}: run pnpm build first`);
-}
-
-/**
  * The case's work clone of `repo` and what is done in it. Every git call
  * names the clone's git dir and runs without the caller's GIT_* variables,
  * and every push goes to the playground's URL, never a remote's name.
@@ -80,13 +65,13 @@ function checkPrivateCrb() {
 class Clone {
 	readonly dir: string;
 	readonly #repo: string;
-	readonly #gitDir: string;
+	readonly gitDir: string;
 	readonly #index: string;
 
 	constructor(repo: string) {
 		this.#repo = assertPlayground(repo);
 		this.dir = mkdtempSync(join(tmpdir(), "crb-gallery-case-"));
-		this.#gitDir = join(this.dir, "repo.git");
+		this.gitDir = join(this.dir, "repo.git");
 		this.#index = join(this.dir, "case-index");
 		log(`cloning ${repo}`);
 		execFileSync(
@@ -97,7 +82,7 @@ class Clone {
 				"--bare",
 				"--filter=blob:none",
 				pushUrl(repo),
-				this.#gitDir,
+				this.gitDir,
 			],
 			{
 				cwd: this.dir,
@@ -108,7 +93,7 @@ class Clone {
 	}
 
 	git(args: string[], env: Record<string, string> = {}, input?: string) {
-		return execFileSync("git", [`--git-dir=${this.#gitDir}`, ...args], {
+		return execFileSync("git", [`--git-dir=${this.gitDir}`, ...args], {
 			cwd: this.dir,
 			encoding: "utf8",
 			env: cleanGitEnv(process.env, env),
@@ -168,11 +153,38 @@ class Clone {
 
 	/** Pushes `refs` (branch to SHA) to the playground's URL, all or none. */
 	push(refs: Record<string, string>, force = true) {
-		execFileSync("git", pushArgs(this.#gitDir, this.#repo, refs, force), {
+		execFileSync("git", pushArgs(this.gitDir, this.#repo, refs, force), {
 			cwd: this.dir,
 			stdio: ["ignore", "inherit", "inherit"],
 			env: cleanGitEnv(process.env),
 		});
+	}
+
+	/** The preset commit: crb-preset.json alone, every named commit a parent. */
+	presetCommit(content: string, pinned: readonly string[]): string {
+		const blob = this.git(["hash-object", "-w", "--stdin"], {}, content);
+		const tree = this.git(
+			["mktree"],
+			{},
+			`100644 blob ${blob}\t${PRESET_FILE}\n`,
+		);
+		return this.git(
+			[
+				"-c",
+				"commit.gpgsign=false",
+				"commit-tree",
+				tree,
+				...pinned.flatMap((o) => ["-p", o]),
+				"-m",
+				"crb preset",
+			],
+			{
+				GIT_AUTHOR_NAME: "Gallery Author",
+				GIT_AUTHOR_EMAIL: "gallery@example.com",
+				GIT_COMMITTER_NAME: "Gallery Author",
+				GIT_COMMITTER_EMAIL: "gallery@example.com",
+			},
+		);
 	}
 
 	cleanup() {
@@ -215,27 +227,6 @@ function openPrs(
 	return (JSON.parse(out) as { number: number }[]).map((p) => p.number);
 }
 
-/** `crb <repo>#<pr>` against this worktree's server: the review. */
-function crbOpen(repo: string, pr: number): CrbReview {
-	const out = execFileSync("node", [CLI, `${repo}#${pr}`], {
-		encoding: "utf8",
-		timeout: CALL_TIMEOUT_MS,
-		// crb runs git too: never in the caller's repo.
-		env: cleanGitEnv(process.env),
-	}).trim();
-	const link = out.split("\n").at(-1) ?? out;
-	const problem = reviewLinkProblem(link);
-	if (problem) throw new Error(problem);
-	log(`review: ${link}`);
-	return new CrbReview(link, (l) => log(`  ${l}`));
-}
-
-async function pause(question: string) {
-	const rl = createInterface({ input: process.stdin, output: process.stderr });
-	await rl.question(question);
-	rl.close();
-}
-
 /** The heads of every patch set (deterministic commits), and the plan's. */
 function materialize(clone: Clone, root: string, plan: PlannedPush[]) {
 	return plan.map((p) => {
@@ -250,7 +241,6 @@ async function main() {
 		options: {
 			repo: { type: "string" },
 			upto: { type: "string" },
-			step: { type: "boolean" },
 			"new-pr": { type: "boolean" },
 			"reuse-pr": { type: "boolean" },
 			"keep-body": { type: "boolean" },
@@ -265,18 +255,15 @@ async function main() {
 	const upto = values.upto === undefined ? undefined : Number(values.upto);
 	const plan = pushPlan(def, upto);
 	const all = pushPlan(def);
-	if (values.step && !process.stdin.isTTY) {
-		throw new Error("--step waits for Enter: run it in a terminal");
-	}
-	if (!values["dry-run"]) checkPrivateCrb();
 
 	const clone = new Clone(repo);
 	try {
 		const root = clone.root();
-		const shas = materialize(clone, root, all);
+		const shas = materialize(clone, root, all).slice(0, plan.length);
 		const heads = shas.map((s) => s.head);
-		// The heads pushed only: a later patch set's SHA isn't on GitHub.
-		const body = fillBody(def.body, heads.slice(0, plan.length));
+		const last = shas.at(-1) as { base: string; head: string };
+		const file = presetFile(def, shas, upto);
+		const body = `${presetMarker(def)}\n\n${fillBody(def.body, heads)}`;
 		for (const p of plan) {
 			const s = shas[p.patchset - 1] as { base: string; head: string };
 			const how = p.rewrite ? "force-push" : "push";
@@ -284,10 +271,26 @@ async function main() {
 				`PS${p.patchset}: ${how} ${s.head.slice(0, 7)}${p.baseMoved ? `, base moves to ${s.base.slice(0, 7)}` : ""}; ${p.marks.length} mark(s)`,
 			);
 		}
+		log(
+			`branches: base/${def.name} ${last.base.slice(0, 7)}, case/${def.name} ${last.head.slice(0, 7)}, crb-preset/${def.name}`,
+		);
+		log(`marker: ${presetMarker(def)}`);
 		if (values["dry-run"]) return;
+		// Every mark must apply to the commits as built: a published case
+		// applies whole.
+		log("checking the preset's marks");
+		const dropped = await checkPreset(clone.gitDir, file, "main");
+		if (dropped.length > 0) {
+			throw new Error(
+				`${dropped.length} mark(s) wouldn't apply:\n  ${dropped.map((d) => `PS${d.patchset} ${d.file ?? ""}: ${d.line ?? ""} (${d.why})`).join("\n  ")}`,
+			);
+		}
+		const presetCommit = clone.presetCommit(JSON.stringify(file, null, "\t"), [
+			...new Set(shas.flatMap((s) => [s.head, s.base])),
+		]);
 
 		let pr = openPrs(repo, "head", `case/${def.name}`)[0] ?? null;
-		// Every push moves base/<case> too: another PR on it would move with it.
+		// base/<case> moves too: another PR on it would move with it.
 		const others = openPrs(repo, "base", `base/${def.name}`).filter(
 			(n) => n !== pr,
 		);
@@ -307,60 +310,36 @@ async function main() {
 			ghWrite(repo, ["pr", "close", String(pr)]);
 			pr = null;
 		}
-		let review: CrbReview | null = null;
-		if (pr !== null) {
-			// The same PR: its review in this crb must not have patch sets
-			// already, or the walk would continue an older one.
-			review = crbOpen(repo, pr);
-			const { patchsets } = await review.session();
-			if (patchsets.length > 0) {
-				throw new Error(
-					`this crb already has ${patchsets.length} patch set(s) of #${pr}: --new-pr opens a fresh PR`,
-				);
+		clone.push({
+			[`base/${def.name}`]: last.base,
+			[`case/${def.name}`]: last.head,
+			[`crb-preset/${def.name}`]: presetCommit,
+		});
+		log(`pushed (preset ${presetCommit.slice(0, 7)})`);
+		if (pr === null) {
+			const url = ghWrite(
+				repo,
+				[
+					"pr",
+					"create",
+					"-B",
+					`base/${def.name}`,
+					"-H",
+					`case/${def.name}`,
+					"--title",
+					def.title,
+					"--body-file",
+					"-",
+				],
+				body,
+			);
+			const number = Number(url.split("/").at(-1));
+			if (!Number.isInteger(number) || number <= 0) {
+				throw new Error(`gh pr create answered ${url}, not a PR's URL`);
 			}
-		}
-		for (const p of plan) {
-			const s = shas[p.patchset - 1] as { base: string; head: string };
-			clone.push({
-				[`base/${def.name}`]: s.base,
-				[`case/${def.name}`]: s.head,
-			});
-			log(`PS${p.patchset} pushed (${s.head.slice(0, 7)})`);
-			if (pr === null) {
-				const url = ghWrite(
-					repo,
-					[
-						"pr",
-						"create",
-						"-B",
-						`base/${def.name}`,
-						"-H",
-						`case/${def.name}`,
-						"--title",
-						def.title,
-						"--body-file",
-						"-",
-					],
-					body,
-				);
-				const number = Number(url.split("/").at(-1));
-				if (!Number.isInteger(number) || number <= 0) {
-					throw new Error(`gh pr create answered ${url}, not a PR's URL`);
-				}
-				pr = number;
-				log(`PR: ${url}`);
-			}
-			review ??= crbOpen(repo, pr);
-			await review.waitHead(s.head);
-			if (p.marks.length > 0) await review.mark(s.head, p.marks);
-			if (values.step && p !== plan.at(-1)) {
-				await pause(
-					`PS${p.patchset} is up: look at ${review.url}, then Enter to push PS${p.patchset + 1} `,
-				);
-			}
-		}
-		if (pr === null || review === null) return;
-		if (!values["keep-body"]) {
+			pr = number;
+			log(`PR: ${url}`);
+		} else if (!values["keep-body"]) {
 			ghWrite(
 				repo,
 				["pr", "edit", String(pr), "--title", def.title, "--body-file", "-"],
@@ -382,7 +361,7 @@ async function main() {
 				log("README row updated on main");
 			}
 		}
-		log(`done: PR #${pr}, review ${review.url}`);
+		log(`done: PR #${pr}`);
 		log(`README row: ${row}`);
 	} finally {
 		clone.cleanup();
