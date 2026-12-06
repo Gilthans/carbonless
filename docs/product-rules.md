@@ -307,7 +307,14 @@ re-read" show only when the engine's answer says so: the since view's
 unit left: no reworked, new or gone change between the two); it is
 green only when the full diff has nothing unreviewed either, else muted,
 never a "done", and a file untouched since but left unreviewed gets a
-muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444); a
+file that did change since, once all of that is marked, a muted "read
+since PS*n*" dot, never "unchanged since" (CAR-445). A tick that
+finishes a file in the since view closes it and moves on however fast
+the ticks come: while the comparison moves to the patch set the first
+tick started, the answer of the same two snapshots counts, and a tick
+made with no answer in at all is judged once it lands, never by the full
+diff's clusters (CAR-445). The
 full diff's "nothing to read" is an identical diff with no reworked, new
 or gone cluster. Approving again on an identical diff posts a review only
 on the reviewer's press.

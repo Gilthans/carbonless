@@ -699,6 +699,50 @@ describe("eyesOf", () => {
 		).toBe("carried");
 	});
 
+	it("a file changed since PS1, its since pieces all marked, lines left unread at PS1: read since, never unchanged since (CAR-445)", () => {
+		// "n" changed since PS1 (its piece, line 1); "u" was left unread at
+		// PS1 and is untouched since: the full diff's alone.
+		const ans = answer(
+			[
+				{
+					index: 0,
+					path: "README.md",
+					conflict: false,
+					clusters: [
+						{ key: "n", kind: "new" },
+						{ key: "u", kind: "new", unchangedSince: true },
+					],
+					pieces: [
+						{
+							hunk: 0,
+							line: 0,
+							key: "n",
+							owns: [[1, 2]],
+							old: [],
+							new: [[3, 4]],
+						},
+					],
+				},
+			],
+			{ files: 1, clusters: 1 },
+			"available",
+		);
+		const at = (n: FileView["clusters"][number]) =>
+			view([file(0, "README.md", [n, cluster("u", "unreviewed", false, 3)])]);
+		const open = at(cluster("n", "unreviewed", false, 1));
+		expect(
+			eyesOf(open.files[0] as FileView, sinceByFile(ans, open).get(0)),
+		).toBe("read");
+		// The reviewer marks n's piece: nothing left here, the file changed.
+		const marked = at({
+			...cluster("n", "unreviewed", false, 1),
+			reviewedLines: [[1, 2]],
+		});
+		const since = sinceByFile(ans, marked).get(0);
+		expect(since?.left).toEqual({ units: 0, lines: 0 });
+		expect(eyesOf(marked.files[0] as FileView, since)).toBe("readSince");
+	});
+
 	it("read for anything to look at, carried when every mark carried, null without an answer", () => {
 		const since = sinceByFile(a, v);
 		expect(eyesOf(v.files[0] as FileView, since.get(0))).toBe("read");

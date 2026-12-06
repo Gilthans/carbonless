@@ -878,6 +878,15 @@ export function FilesPage() {
 		key: string;
 		until: number;
 	} | null>(null);
+	/**
+	 * A mark made in the since view while the engine's answer was on its
+	 * way (none to judge by, not even a held one): whether it finished the
+	 * open file is judged once the answer is in (CAR-445).
+	 */
+	const [awaitingFinish, setAwaitingFinish] = useState<{
+		key: string;
+		index: number;
+	} | null>(null);
 	/** The header to keep where it was on screen as files open and close. */
 	const anchor = useRef<{ index: number; top: number } | null>(null);
 	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
@@ -888,6 +897,8 @@ export function FilesPage() {
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
+		// Nor does a mark made before it close anything later.
+		setAwaitingFinish(null);
 		// Where the reader sees the header, stuck or not.
 		const header = headerOf(index);
 		anchor.current = header
@@ -1685,7 +1696,16 @@ export function FilesPage() {
 		sinceAnswer && data
 			? (changes: readonly StateChange[]) =>
 					unitsFinish(sinceAnswer, data, index, path, changes, ignoreWs)
-			: undefined;
+			: since !== null && sinceView.pending && data
+				? // No answer yet (a patch set's start switching the comparison
+					// before any answer of its snapshot is in): never judged by
+					// the full diff's clusters, which the since view doesn't
+					// show; judged once the answer lands (awaitingFinish).
+					() => {
+						setAwaitingFinish({ key: keyOf(index), index });
+						return false;
+					}
+				: undefined;
 	// The files the since view's units cover (the engine answered them).
 	const unitIndexes = useMemo(
 		() => new Set(units.map((u) => u.index)),
@@ -1749,6 +1769,26 @@ export function FilesPage() {
 		}
 		return out;
 	}, [units, ignoreWs]);
+	// A mark made while the answer was on its way: once it is in, the open
+	// file closes and the page moves on if that left none of its units
+	// unmarked, as the mark itself would have (only a finished file closes).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: finished is this render's.
+	useEffect(() => {
+		if (!awaitingFinish || sinceView.pending) return;
+		const { key, index } = awaitingFinish;
+		setAwaitingFinish(null);
+		if (!sinceAnswer || open !== key) return;
+		if (!sinceAnswer.files.some((f) => f.index === index)) return;
+		const left = unitsByFile.get(index)?.units ?? [];
+		if (left.length === 0 || left.some((u) => u.state === "unreviewed")) {
+			return;
+		}
+		// The clicked control is gone; keep focus in the header.
+		headerOf(index)
+			?.querySelector<HTMLElement>("button[aria-expanded]")
+			?.focus({ preventScroll: true });
+		finished(index);
+	}, [awaitingFinish, sinceView.pending, sinceAnswer, open, unitsByFile]);
 	const progressPending = since !== null && sinceView.pending;
 	// The connector of the comparison on screen counts what is left here,
 	// as this view's bar does: the since view its units, the full diff

@@ -134,6 +134,35 @@ describe("useSince: a snapshot answered under another name (CAR-208)", () => {
 		expect(hook.result.current.pending).toBe(true);
 	});
 
+	it("the head's answer landing only after the comparison moved to PS2 is held all the same (CAR-445)", async () => {
+		// The head's answer was still pending when the first mark started
+		// PS2; the session named PS2 before the head's read answered.
+		const s = (revisions: string[]) =>
+			({
+				patchsets: revisions.map((revision, i) => ({
+					number: i + 1,
+					revision,
+					head: i === revisions.length - 1 ? OID : "e".repeat(40),
+				})),
+			}) as unknown as SessionInfo;
+		const hook = render({ comparison: comparison(HEAD), session: s(["r1"]) });
+		expect(hook.result.current.answer).toBeNull();
+		hook.rerender({ comparison: comparison(PS2), session: s(["r1", "r2"]) });
+		expect(hook.result.current.pending).toBe(true);
+		// The head's read answers now, under the key the page left.
+		const head = answer("r2");
+		client.setQueryData(rereviewQuery(1, { head: OID }).queryKey, head);
+		// Shown as the cache notifies, with no render of the page's own.
+		await vi.waitFor(() => expect(hook.result.current.answer).toBe(head));
+		expect(hook.result.current.pending).toBe(false);
+		// Another snapshot's answer for that head never fits.
+		const other = render({
+			comparison: comparison(PS2),
+			session: s(["r1", "rB"]),
+		});
+		expect(other.result.current.answer).toBeNull();
+	});
+
 	it("a failed read of the new name shows as failed, never the held answer", async () => {
 		client.setQueryData(rereviewQuery(1, { head: OID }).queryKey, answer("r2"));
 		vi.mocked(globalThis.fetch).mockImplementation(async () =>

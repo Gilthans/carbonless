@@ -87,6 +87,12 @@ export interface FileSince {
 	};
 	/** Its units not marked yet: how many, and their lines. */
 	left: { units: number; lines: number };
+	/**
+	 * It has units at all, marked or not: it changed in this comparison,
+	 * so with nothing left it was read here, never "unchanged since"
+	 * (eyesOf, CAR-445).
+	 */
+	changed?: true;
 }
 
 /**
@@ -253,7 +259,9 @@ export function sinceByFile(
 	);
 	for (const u of counted) {
 		const info = out.get(u.index);
-		if (!info || u.state !== "unreviewed") continue;
+		if (!info) continue;
+		info.changed = true;
+		if (u.state !== "unreviewed") continue;
 		info.counts[u.kind]++;
 		info.left.units++;
 		info.left.lines += u.open;
@@ -470,7 +478,7 @@ export function liveToRead(
 }
 
 /** The tree's dot for a file in a comparison (eyesOf). */
-export type Eyes = "read" | "carried" | "unchanged";
+export type Eyes = "read" | "carried" | "unchanged" | "readSince";
 
 /**
  * The tree's dot for a file in a comparison the engine has answered:
@@ -478,8 +486,11 @@ export type Eyes = "read" | "carried" | "unchanged";
  * `since` was counted with: the since view's own, or the full diff's
  * every rest; or a conflict); "unchanged" when nothing of the since view
  * is left but the full diff still has unreviewed lines (unchanged since
- * the compared patch set, never reviewed there: not carried, CAR-444);
- * "carried" when nothing is left anywhere; null without an answer for it.
+ * the compared patch set, never reviewed there: not carried, CAR-444),
+ * or "readSince" when the file did change here and the reviewer marked
+ * all of that (CAR-445: a changed file is never "unchanged since");
+ * "carried" when
+ * nothing is left anywhere; null without an answer for it.
  */
 export function eyesOf(
 	_file: FileView,
@@ -489,7 +500,10 @@ export function eyesOf(
 	if (since.conflict || since.left.units > 0) {
 		return "read";
 	}
-	return since.unreviewed === true ? "unchanged" : "carried";
+	if (since.unreviewed !== true) return "carried";
+	return since.changed === true || since.fileLevelSince === true
+		? "readSince"
+		: "unchanged";
 }
 
 /**

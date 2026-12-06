@@ -82,21 +82,37 @@ export function useSince(
 	// chips it holds never go and come back, so the rows under the
 	// reviewer's pointer never move. Another snapshot never fits.
 	const last = useRef<RereviewAnswer | null>(null);
-	const viewedRevision =
+	const viewedPatchset =
 		viewing?.kind === "patchset"
-			? session?.patchsets.find((p) => p.number === viewing.number)?.revision
+			? session?.patchsets.find((p) => p.number === viewing.number)
 			: undefined;
-	const held = last.current;
-	const answer =
-		served ??
-		(asked &&
-		error === null &&
+	const viewedRevision = viewedPatchset?.revision;
+	// The head's own answer, read from the cache without asking (CAR-445):
+	// the session can name the patch set before the head's read answers
+	// (a fast second mark lands in that switch), and that answer then
+	// arrives under the key the page left. Watching it keeps it in reach
+	// whenever it lands, not only if it was shown before the switch.
+	const headRead = useQuery({
+		...rereviewQuery(from ?? 1, { head: viewedPatchset?.head ?? "" }),
+		enabled: false,
+	});
+	const headAnswer =
+		viewedPatchset?.head !== undefined &&
+		headRead.data &&
+		!("pending" in headRead.data)
+			? headRead.data
+			: null;
+	const fits = (held: RereviewAnswer | null): held is RereviewAnswer =>
 		held !== null &&
 		held.from === from &&
 		viewedRevision !== undefined &&
-		held.toRevision === viewedRevision
-			? held
-			: null);
+		held.toRevision === viewedRevision;
+	const held = fits(last.current)
+		? last.current
+		: fits(headAnswer)
+			? headAnswer
+			: null;
+	const answer = served ?? (asked && error === null ? held : null);
 	useEffect(() => {
 		if (answer) last.current = answer;
 	}, [answer]);
