@@ -53,6 +53,9 @@ export async function checkPreset(
 	baseBranch: string,
 ): Promise<DroppedMark[]> {
 	const dir = mkdtempSync(join(tmpdir(), "crb-preset-check-"));
+	// crb's git children don't hold a CLI's process open between reads
+	// (they are a server's); this does, until the check ends.
+	const alive = setInterval(() => {}, 60_000);
 	try {
 		const scratch = join(dir, "check.git");
 		execFileSync(
@@ -93,7 +96,9 @@ export async function checkPreset(
 		}
 		return result.dropped;
 	} finally {
+		// Its cat-file processes end too (they don't keep a CLI alive).
 		await closeCatFiles();
 		rmSync(dir, { recursive: true, force: true });
+		clearInterval(alive);
 	}
 }
