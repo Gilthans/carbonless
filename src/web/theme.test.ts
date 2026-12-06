@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DRIED_COLORS } from "./brand/splashShapes";
 import { SYNTAX, syntaxTheme } from "./files/syntaxTheme";
 
 /** The color tokens, read from index.css's @theme block. */
@@ -677,6 +678,47 @@ describe("color tokens", () => {
 		}
 	});
 
+	it("a finished header's text reads over its dried stain, seen through its band (CAR-389)", () => {
+		// The dried stain (Splash.tsx): ok greens multiplied into the
+		// ok-wash at full strength; over it the band every finished header
+		// has (--splash-band-finished, no dried override).
+		const m = css.match(/--splash-band-finished:\s*(\d+)%/);
+		if (!m) throw new Error("no --splash-band-finished in index.css");
+		const band = Number(m[1]) / 100;
+		const wash = token("ok-wash");
+		for (const paint of DRIED_COLORS) {
+			const p = rgb(token(paint));
+			const stain = `#${rgb(wash)
+				.map((v, i) =>
+					Math.round((v * (p[i] ?? 0)) / 255)
+						.toString(16)
+						.padStart(2, "0"),
+				)
+				.join("")}`;
+			const behind = over(wash, band, stain);
+			// What can lie over it (as CAR-388's check): text at 4.5:1, icons
+			// and rings at 3:1 (unreviewed never shows on a finished header).
+			for (const t of ["ink", "muted", "ok", "bad", "warn"])
+				expect(
+					contrast(token(t), behind),
+					`${t} over the ${paint} stain`,
+				).toBeGreaterThanOrEqual(4.5);
+			for (const t of ["faint", "ok-fill", "crossed", "accent", "line-strong"])
+				expect(
+					contrast(token(t), behind),
+					`${t} over the ${paint} stain`,
+				).toBeGreaterThanOrEqual(3);
+			// It still shows: a visible step from the bare wash (ΔE > 2),
+			// and darker than it, unlike the wet paint's tint (the wash's
+			// own lightness): a stain, not paint.
+			expect(
+				deltaE(behind, wash),
+				`the ${paint} stain through the band`,
+			).toBeGreaterThan(2);
+			expect(luminance(behind)).toBeLessThan(luminance(wash));
+		}
+	});
+
 	it("a finished file's header and tree row keep their text and icons readable", () => {
 		// FileDiff: the opaque ok-wash header (it sticks over the diff), and
 		// the tree's finished row: ok/8 over the sidebar and the sheet.
@@ -721,6 +763,123 @@ describe("color tokens", () => {
 				contrast(token("done"), over(token("crossed"), 0.2, bg)),
 				`done badge on ${name}`,
 			).toBeGreaterThanOrEqual(4.5);
+		}
+	});
+
+	it("a file header's and the review title's text keep their contrast over the paint splash, seen through the band (CAR-388)", () => {
+		// The splash (Splash.tsx): on file headers a tint (mix-blend-color
+		// at full strength: the paint's hue at the header's lightness), on
+		// the title brand paint screened at 42%; over it the band, the
+		// header's own colour at --splash-band. Worst case: text over the
+		// paint of each hue at full strength (left of the mask's fade).
+		const band = (name: string) => {
+			const m = css.match(new RegExp(`--splash-band-${name}:\\s*(\\d+)%`));
+			if (!m) throw new Error(`no --splash-band-${name} in index.css`);
+			return Number(m[1]) / 100;
+		};
+		const screen = (paint: string, bg: string) => {
+			const p = rgb(paint);
+			const b = rgb(bg);
+			return `#${p
+				.map((v, i) =>
+					Math.round(255 - ((255 - v) * (255 - (b[i] ?? 0))) / 255)
+						.toString(16)
+						.padStart(2, "0"),
+				)
+				.join("")}`;
+		};
+		// The `color` blend (W3C Compositing): SetLum(paint, Lum(backdrop)).
+		const tint = (paint: string, bg: string) => {
+			const lum = ([r, g, b]: number[]) =>
+				0.3 * (r ?? 0) + 0.59 * (g ?? 0) + 0.11 * (b ?? 0);
+			const p = rgb(paint).map((v) => v / 255);
+			const target = lum(rgb(bg).map((v) => v / 255));
+			let c = p.map((v) => v + target - lum(p));
+			const l = lum(c);
+			const lo = Math.min(...c);
+			const hi = Math.max(...c);
+			if (lo < 0) c = c.map((v) => l + ((v - l) * l) / (l - lo));
+			if (hi > 1) c = c.map((v) => l + ((v - l) * (1 - l)) / (hi - l));
+			return `#${c
+				.map((v) =>
+					Math.round(Math.min(1, Math.max(0, v)) * 255)
+						.toString(16)
+						.padStart(2, "0"),
+				)
+				.join("")}`;
+		};
+		const SPLASH_OPACITY = 0.42;
+		const seen = (bg: string, strength: number) =>
+			["magenta", "orange", "yellow", "teal", "violet"].map((hue) => {
+				const painted = tint(token(hue), token(bg));
+				return [hue, over(token(bg), strength, painted)] as const;
+			});
+		// What can lie over the splash (on a phone, all of the header):
+		// toggle, status, change kind, path, LFS, counts, since chips, the
+		// mark buttons and the meter. Text at 4.5:1, icons, rings and
+		// outlines at 3:1.
+		const text = ["ink", "muted", "ok", "bad", "warn"];
+		const icons = [
+			"faint",
+			"ok-fill",
+			"crossed",
+			"accent",
+			"unreviewed",
+			"line-strong",
+		];
+		for (const [bg, state] of [
+			["raised", "raised"],
+			["ok-wash", "finished"],
+		] as const) {
+			const strength = band(state);
+			for (const [hue, behind] of seen(bg, strength)) {
+				for (const t of text)
+					expect(
+						contrast(token(t), behind),
+						`${t} over ${hue} through the ${state} band`,
+					).toBeGreaterThanOrEqual(4.5);
+				for (const t of icons) {
+					// Unreviewed never shows on a finished header.
+					if (state === "finished" && t === "unreviewed") continue;
+					expect(
+						contrast(token(t), behind),
+						`${t} over ${hue} through the ${state} band`,
+					).toBeGreaterThanOrEqual(3);
+				}
+			}
+			// The splash still shows through: the paint differs from the bare
+			// header by a visible step (ΔE in OKLab, > 2 is noticeable).
+			const visible = Math.max(
+				...seen(bg, strength).map(([, behind]) => deltaE(behind, token(bg))),
+			);
+			expect(visible, `paint through the ${state} band`).toBeGreaterThan(2);
+		}
+		// The review title (App.tsx, TitleSplash): paint from both sides on
+		// the page header's surface, a little violet from its glow at worst.
+		const title = band("title");
+		for (const bg of ["surface", "glow"] as const) {
+			const under =
+				bg === "glow"
+					? over(token("violet"), 0.13, token("surface"))
+					: token("surface");
+			for (const hue of ["magenta", "orange", "yellow", "teal", "violet"]) {
+				const painted = over(screen(token(hue), under), SPLASH_OPACITY, under);
+				const behind = over(token("surface"), title, painted);
+				// The title, its #number (muted, a link on hover).
+				for (const t of ["ink", "muted", "link"])
+					expect(
+						contrast(token(t), behind),
+						`${t} over ${hue} through the title band (${bg})`,
+					).toBeGreaterThanOrEqual(4.5);
+				expect(
+					contrast(token("accent"), behind),
+					`focus ring over ${hue} through the title band`,
+				).toBeGreaterThanOrEqual(3);
+				expect(
+					deltaE(behind, under),
+					`${hue} paint through the title band`,
+				).toBeGreaterThan(2);
+			}
 		}
 	});
 
@@ -1214,5 +1373,58 @@ describe("sticky stack", () => {
 		const rule = css.match(/html:has\(([^)]*)\)\s*\{([^}]*)\}/);
 		expect(rule?.[1]?.trim()).toBe("[data-find-box]:focus");
 		expect(rule?.[2]).toMatch(/scroll-padding-top:\s*0;/);
+	});
+});
+
+describe("canvas pattern (CAR-400)", () => {
+	const body = css.match(/\tbody \{([\s\S]*?)\n\t\}/)?.[1] ?? "";
+	const tile = body.match(/url\("data:image\/svg\+xml,([^"]*)"\)/)?.[1] ?? "";
+	const opacity = Number(tile.match(/opacity='([\d.]+)'/)?.[1]);
+
+	it("draws only in token colours: ink-soft skulls, canvas eyes, brand dots", () => {
+		const used = new Set(
+			[...tile.matchAll(/%23([0-9a-f]{6})/gi)].map((m) => `#${m[1]}`),
+		);
+		// By value: yellow and warn share one (the dot is the brand's).
+		const allowed = [
+			"canvas",
+			"ink-soft",
+			"magenta",
+			"teal",
+			"violet",
+			"yellow",
+		];
+		expect([...used].sort()).toEqual(
+			[...new Set(allowed.map((t) => token(t).toLowerCase()))].sort(),
+		);
+	});
+
+	it("stays a texture: at most 14%, and the faintest text keeps 4.5:1 over its brightest mark", () => {
+		expect(opacity).toBeGreaterThan(0);
+		expect(opacity).toBeLessThanOrEqual(0.14);
+		const brightest = over(token("ink-soft"), opacity, token("canvas"));
+		expect(contrast(token("faint"), brightest)).toBeGreaterThanOrEqual(4.5);
+		// Phones: the canvas dims it by a third again.
+		expect(body).toMatch(
+			/@media \(width < 40rem\)\s*\{\s*--canvas-dim: color-mix\(in srgb, var\(--color-canvas\) 35%, transparent\);/,
+		);
+	});
+
+	it("canvas-tint is the tone at 10% over canvas: the colour the notices' contrast test checks", () => {
+		const rule =
+			css.match(/@utility canvas-tint-\* \{([\s\S]*?)\n\}/)?.[1] ?? "";
+		const flat = rule.replace(/\s+/g, " ");
+		expect(flat).toContain(
+			"color-mix( in srgb, --value(--color-*) 10%, var(--color-canvas) )",
+		);
+		// The modifier's strength (canvas-tint-accent/15) over canvas too.
+		expect(flat).toContain(
+			"color-mix( in srgb, --value(--color-*) calc(--modifier(integer) * 1%), var(--color-canvas) )",
+		);
+	});
+
+	it("scrolls with the page (no fixed attachment, which repaints on scroll)", () => {
+		expect(body).not.toMatch(/background-attachment/);
+		expect(body).toMatch(/background-size:\s*100% 100%,\s*40px 40px;/);
 	});
 });

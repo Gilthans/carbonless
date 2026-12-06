@@ -60,7 +60,7 @@ import {
 	keepAfterComment,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
-import { ensureClone, ensureCommit, fetchPr } from "./clone.js";
+import { ensureClone, ensureCommit, fetchPr, prefetchPr } from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
@@ -74,6 +74,7 @@ import {
 	snapshotId,
 	statBlob,
 } from "./diff/snapshot.js";
+import { redact } from "./errorLog.js";
 import { WriteRefusedError } from "./errors.js";
 import {
 	fetchHeadAsOf,
@@ -161,6 +162,7 @@ import {
 	type PostedRecord,
 	replyToThread,
 	setResolved,
+	type ThreadNodes,
 	type ThreadWriteTarget,
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
@@ -177,6 +179,14 @@ import {
 import { ViewerCache } from "./viewerCache.js";
 
 /** Reads kept for pages still showing them (see Session.threads). */
+/**
+ * How long a reply GitHub's GraphQL doesn't list yet is carried onto new
+ * reads and writes' re-reads (ThreadWriteTarget.carry): GraphQL's lag after
+ * a REST write is seconds; a reply deleted on GitHub meanwhile shows no
+ * longer than this.
+ */
+const CARRY_MS = 120_000;
+
 const KEPT_READS = 3;
 
 /**
@@ -399,6 +409,17 @@ export class Session {
 	#writeSeq = 0;
 	/** Each thread's writes, one at a time (#threadExclusive). */
 	readonly #threadWrites = new Map<string, Promise<void>>();
+	/** Writes' follow-up re-reads, off the request path (CAR-419). */
+	readonly #writeFollowUps = new Set<Promise<void>>();
+	/**
+	 * Replies GitHub's GraphQL may not list yet, by their node id
+	 * (ThreadWriteTarget.carry): reads started from now on and writes'
+	 * re-reads get them, until a re-read lists them or `until` (ms) passes.
+	 */
+	readonly #carried = new Map<
+		string,
+		{ id: string; edit: (nodes: ThreadNodes) => ThreadNodes; until: number }
+	>();
 	/**
 	 * Replies this session posted, by the client's id for each: a resend
 	 * (while the first attempt runs, or after a reload) finds it here.
@@ -654,6 +675,7 @@ export class Session {
 				...[...this.#retiredPlacing].map((j) => j.settled),
 				this.#queue,
 				this.#compaction,
+				this.writeFollowUps(),
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
@@ -719,6 +741,15 @@ export class Session {
 		// below as "not logged in" all the same (runGh), and that check was
 		// 0.7 s before anything else on a real open.
 		const ref = await resolvePrRef(arg, cwd);
+		// The PR's refs are fetched beside GitHub's lookup, against a
+		// guessed base (CAR-416): fetchPr uses the fetch when the guess was
+		// right, and fetches again itself when it wasn't.
+		// The PR's review negotiates with its patch set heads (CAR-416).
+		const findReview = (path: string) =>
+			new ReviewService(new RefStore(path)).findReview(ref);
+		const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+			review: findReview,
+		}).catch(() => null);
 		// Independent reads: at once (each gh call is a few hundred ms). The
 		// login is the server's (ViewerCache), read only when it has none.
 		let metaAt = 0;
@@ -750,10 +781,19 @@ export class Session {
 				: null,
 		]);
 		progress(`fetching PR #${meta.number}…`);
-		// Its phase (crb: fetch pr) is fetchPr's own, under the repo lock.
+		// Its phase (crb: fetch pr) is the shared fetch's, under the repo lock.
+		// The review's lookup (a ref read) beside the early fetch's end.
+		const [earlyFetch, ownReview] = await Promise.all([
+			early,
+			findReview(repo).catch(() => null),
+		]);
+		// Into this clone only (a renamed repo's gh answer names another).
+		const prefetched = earlyFetch?.path === repo ? earlyFetch : undefined;
 		const fetched = await fetchPr(repo, meta, {
 			asOf,
 			pinned: pinned ?? undefined,
+			prefetched,
+			review: prefetched?.review ?? ownReview,
 		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
@@ -1676,21 +1716,11 @@ export class Session {
 					index,
 					sources,
 				);
-				if (hunks.hunks.length > 0 && hunks.newLineCount > 0) return hunks;
+				if (hunks.hunks.length > 0) return hunks;
 				// A file the interdiff doesn't change (or only renames): its
-				// lines are one gap, so they and the threads on them can be opened.
+				// lines are one gap, so they and the threads on them can be
+				// opened; nothing of it is a change since (CAR-444).
 				const context = interdiffFileContext(traced, answer, index, 1, 1);
-				if (hunks.hunks.length > 0) {
-					// Lines no piece shows of a file the interdiff doesn't touch
-					// (CAR-216): their hunks, the rest gaps around them.
-					return context === "untouched"
-						? {
-								...hunks,
-								newLineCount: (await loadNewText(this.repo, snapshot, index))
-									.newLines.length,
-							}
-						: hunks;
-				}
 				if (context === "none") return hunks;
 				// A gone file no interdiff file is at (a rename PS1 made, undone
 				// since: CAR-297): no lines of its own, only its pieces.
@@ -1847,9 +1877,8 @@ export class Session {
 					// Not known to the answer: listed as changed, never as unchanged.
 					return { index, path, changed: true };
 				}
-				// What the page's since view shows of it: its changes since, and
-				// the lines left unreviewed then that nothing carries (CAR-216's
-				// orphans). Listed whenever it shows something.
+				// What the page's since view shows of it: its changes since
+				// (CAR-444). Listed whenever it shows something.
 				let shown = false;
 				try {
 					shown = interdiff.changed(index).hunks.length > 0;
@@ -2682,6 +2711,55 @@ export class Session {
 		return this.#askCommentLeft(this.#snapshot).known ?? true;
 	}
 
+	/**
+	 * Once the follow-up re-reads of the writes answered so far (and of
+	 * those they start) have settled: the kept reads have GitHub's copy.
+	 */
+	async writeFollowUps(): Promise<void> {
+		while (this.#writeFollowUps.size > 0) {
+			await Promise.all([...this.#writeFollowUps]);
+		}
+	}
+
+	/** The carried replies still due (#carried), the expired ones dropped. */
+	#carriedNow(): [
+		string,
+		{ id: string; edit: (n: ThreadNodes) => ThreadNodes },
+	][] {
+		const now = Date.now();
+		for (const [nodeId, c] of this.#carried) {
+			if (c.until <= now) this.#carried.delete(nodeId);
+		}
+		return [...this.#carried];
+	}
+
+	/**
+	 * Runs a write's follow-up re-read (`work`) off the request path, in a
+	 * trace of its own (not the answered request's); a failure is logged
+	 * once, unless the session closing stopped it. close() waits for it.
+	 */
+	#followUp(work: () => Promise<unknown>): void {
+		if (this.closed) return;
+		const traced = tracer();
+		const span = traced.start("crb: thread write re-read", undefined, {
+			parent: null,
+		});
+		const run = traced.run(span, work).then(
+			() => span.end(),
+			(error: unknown) => {
+				const message = redact(
+					error instanceof Error ? error.message : String(error),
+				);
+				span.end(undefined, message);
+				if (!this.#stop.signal.aborted) {
+					console.warn(`crb: a thread write's re-read failed: ${message}`);
+				}
+			},
+		);
+		this.#writeFollowUps.add(run);
+		void run.then(() => this.#writeFollowUps.delete(run));
+	}
+
 	/** Runs thread writes one at a time per thread, in the order asked. */
 	#threadExclusive<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
 		const before = this.#threadWrites.get(threadId) ?? Promise.resolve();
@@ -2756,6 +2834,23 @@ export class Session {
 				for (const read of this.#reads) {
 					read.applyKnown(id, edit, seq, startedAt);
 				}
+			},
+			signal: this.#stop.signal,
+			background: (work) => this.#followUp(work),
+			carry: (id, nodeId, edit) => {
+				if (this.closed) return;
+				this.#carried.set(nodeId, {
+					id,
+					edit,
+					until: Date.now() + CARRY_MS,
+				});
+			},
+			carried: (id) =>
+				this.#carriedNow()
+					.filter(([, c]) => c.id === id)
+					.map(([nodeId, c]) => ({ nodeId, edit: c.edit })),
+			uncarry: (nodeId) => {
+				this.#carried.delete(nodeId);
 			},
 		};
 	}
@@ -2864,6 +2959,10 @@ export class Session {
 				};
 			},
 		});
+		// A reply GitHub's GraphQL may not list yet stays on it (carry).
+		for (const [, { id, edit }] of this.#carriedNow()) {
+			read.applyKnown(id, edit, ++this.#writeSeq, read.started);
+		}
 		// Until it has settled, whether kept or not (close() stops it).
 		this.#live.add(read);
 		void read.settled.then(() => this.#live.delete(read));
@@ -3064,10 +3163,20 @@ export class Session {
 			this.#exclusive(async () => {
 				const seq = ++this.#metaSeq;
 				const signal = this.#stop.signal;
-				const meta = await fetchPrMeta(this.#ref(), { signal });
+				// The PR's refs beside GitHub's lookup, against the base it had
+				// (CAR-416).
+				const ref = this.#ref();
+				const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+					signal,
+					review: async () => this.reviewId,
+				}).catch(() => null);
+				const meta = await fetchPrMeta(ref, { signal });
+				const prefetched = await early;
 				const fetched = await fetchPr(this.repo, meta, {
 					signal,
 					pinned: this.pinned ?? undefined,
+					prefetched: prefetched?.path === this.repo ? prefetched : undefined,
+					review: this.reviewId,
 				});
 				this.#setMeta(seq, meta);
 				const progress = await this.#progress();
@@ -3159,9 +3268,10 @@ export class Session {
 		const key = Session.headKey(meta);
 		let pending = this.#fetchedHeads.get(key);
 		if (!pending) {
-			pending = fetchPr(this.repo, meta, { signal: this.#stop.signal }).then(
-				({ mergeBase }) => ({ mergeBase }),
-			);
+			pending = fetchPr(this.repo, meta, {
+				signal: this.#stop.signal,
+				review: this.reviewId,
+			}).then(({ mergeBase }) => ({ mergeBase }));
 			this.#fetchedHeads.set(key, pending);
 			pending.catch(() => this.#fetchedHeads.delete(key));
 		}

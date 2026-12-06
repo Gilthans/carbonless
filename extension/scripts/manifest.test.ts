@@ -37,12 +37,13 @@ describe("the manifest", () => {
 		expect(manifestFor(base, pkg, { store: true }).version).toBe(pkg.version);
 	});
 
-	it("asks for exactly the four permissions and no host access", () => {
+	it("asks for exactly the five permissions and no host access", () => {
 		expect(PERMISSIONS).toEqual([
 			"declarativeContent",
 			"activeTab",
 			"storage",
 			"contextMenus",
+			"alarms",
 		]);
 		const m = manifestFor(base, pkg, { store: true });
 		expect([...(m.permissions as string[])].sort()).toEqual(
@@ -326,16 +327,17 @@ describe("writeOutputs / checkOutputs", () => {
 		]);
 	});
 
-	it("checks the e2e build has both test hooks on its worker", () => {
+	it("checks the e2e build has its test hooks on its worker", () => {
 		mkdirSync(join(root, "dist-test"));
 		writeFileSync(join(root, "dist-test", "worker.js"), "// worker");
 		expect(testBuildProblems(root)).toEqual([
 			"dist-test/worker.js lacks __crbTestClick",
 			"dist-test/worker.js lacks __crbTestUpdates",
+			"dist-test/worker.js lacks __crbTestTurnTick",
 		]);
 		writeFileSync(
 			join(root, "dist-test", "worker.js"),
-			"g.__crbTestUpdates=h;g.__crbTestClick=c",
+			"g.__crbTestUpdates=h;g.__crbTestClick=c;g.__crbTestTurnTick=t",
 		);
 		expect(testBuildProblems(root)).toEqual([]);
 	});

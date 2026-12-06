@@ -198,7 +198,10 @@ export interface PrView {
  * `^<head>`. Each such view gets a review of its own and never touches the
  * PR's real one. (`^` never occurs in an ISO time, `@` never in an OID.)
  */
-export const prKey = (pr: ReviewPr, view: PrView = {}) =>
+export const prKey = (
+	pr: Pick<ReviewPr, "owner" | "repo" | "number">,
+	view: PrView = {},
+) =>
 	`${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}${view.asOf ? `@${view.asOf}` : ""}${view.head ? `^${view.head}` : ""}`;
 const lookupRef = (key: string) =>
 	`refs/crb/lookup/github-pr/${createHash("sha256").update(key).digest("hex")}`;
@@ -362,7 +365,10 @@ export class ReviewService {
 	}
 
 	/** The review of this PR (or of `view` of it), or null if nobody started one. */
-	findReview(pr: ReviewPr, view: PrView = {}): Promise<string | null> {
+	findReview(
+		pr: Pick<ReviewPr, "owner" | "repo" | "number">,
+		view: PrView = {},
+	): Promise<string | null> {
 		return this.#readLookup(lookupRef(prKey(pr, view)));
 	}
 

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { FiligreeLabel } from "../brand/Filigree";
 import { Tooltip } from "../Tooltip";
 
 /** A Global settings button: 40px, outlined. */
@@ -34,6 +35,13 @@ export function Row(props: {
 	);
 }
 
+/**
+ * A section's heading bar, as Overview's, over the section's `px-4 py-3`
+ * padding: raised, ruled off, its label centred between flourishes.
+ */
+export const SECTION_HEADER =
+	"-mx-4 -mt-3 mb-2 rounded-t-lg border-b border-line bg-raised px-4 py-2.5 text-xs font-semibold tracking-[0.18em] text-label uppercase";
+
 /** A section of the page: its heading, then its rows. */
 export function Section(props: {
 	title: string;
@@ -51,11 +59,9 @@ export function Section(props: {
 			data-testid={`settings-${name}`}
 			className="rounded-lg border border-line bg-surface px-4 py-3"
 		>
-			<h2
-				id={id}
-				className="mb-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
-			>
-				{props.title}
+			{/* Overview's section header, over the section's padding. */}
+			<h2 id={id} className={SECTION_HEADER}>
+				<FiligreeLabel label={props.title} />
 			</h2>
 			<div className="space-y-1 text-sm">{props.children}</div>
 		</section>

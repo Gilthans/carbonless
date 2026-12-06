@@ -357,9 +357,12 @@ describe("ProgressBar", () => {
 			"aria-valuetext",
 			"99%, 4 / 4 lines reviewed, 1 cluster without changed lines left",
 		);
-		// The meter keeps a gap open: it never looks full.
-		const reviewed = bar.querySelector<HTMLElement>('[data-part="reviewed"]');
-		expect(Number.parseFloat(reviewed?.style.width ?? "100")).toBeLessThan(100);
+		// The meter keeps a flag open: it never looks full.
+		const flags = [...bar.querySelectorAll("[data-flag]")].map((f) =>
+			f.getAttribute("data-flag"),
+		);
+		expect(flags).toContain("reviewed");
+		expect(flags.at(-1)).toBe("todo");
 		expect(
 			screen.getByText("1 cluster without changed lines left"),
 		).toBeInTheDocument();

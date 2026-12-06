@@ -56,6 +56,15 @@ first head check answers from the open's read when it is under 10 s old
 Commits the threads sit on that the clone lacks (a force-push dropped them)
 come in one `git fetch` for the whole read, not one per commit (CAR-289: five
 such commits took 10.7 s one by one on a real PR).
+Opening a review fetches the PR's refs beside `gh pr view`, against the base
+it guesses (the one it fetched the PR against last, else the default branch),
+and fetches again only when GitHub names another base or a newer head
+(CAR-416). Opens of one repo's PRs at once share fetches: those asked while
+one runs go together in the next, so N opens take two fetches in a row, not
+N behind the repo lock. Fetches get gh's token once (`gh auth token`, kept 10
+minutes) as a header for the remote's host, rather than through the
+credential helper, which cost a 401 round trip and two gh processes per
+fetch of a private repo (~1 s on Linux).
 
 Count processes, not just time: starting a `git` or `gh` costs ~90 ms on
 Windows (more under load) against a few ms on Linux, so a page that runs 50
@@ -111,6 +120,20 @@ not readable in the clone) shows a muted "?" ("Coverage not counted",
 with a tooltip), never "0 / 0" and never a spinner, which would never
 stop; each read tries again (CAR-336). The MCP tool answers
 `progress: null`.
+
+The viewer's teams (which make a team's request "up for grabs") and orgs
+(whose members the waiting-on box suggests) come from one GitHub query,
+kept in `$XDG_CACHE_HOME/carbonless/home/teams.json` (CAR-417; the owner,
+2026-12-02: "cache the teams list and only refresh it every 30 mins,
+while still using the old value in the meantime"). A kept list answers at
+once, across restarts too; once 30 minutes old it is read again in the
+background (a failure keeps the old one and tries again a minute later).
+Only the first read, with nothing kept (another login's or GitHub host's,
+or a file that can't be read), is waited for; it runs alongside the PR
+list's query. Nothing Home reads from GitHub depends
+on the teams: each answer folds its rows with the list as it is then, so a
+changed list shows on the repo's next answer and an unchanged one costs
+nothing more.
 
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
@@ -249,6 +272,22 @@ comment here"), and the server refuses it before calling GitHub
 (`DiffLine.offGithub`, CAR-293). A GitHub refusal of lines that check
 out says the PR moved on, with refresh.
 
+## The since view shows only what changed since
+
+A comparison of two patch sets (PS*n* → PS*m* or → the PR's head) shows
+only what changed between them (owner, 2026-12-05: "it should only show
+diffs between ps2 and ps1"; the reviewer: "I shouldn't see any other
+diffs in this view"). A line unchanged since PS*n* has no row of its own
+there, even one left unreviewed at PS*n*, and a file the author didn't
+touch since shows nothing ("Nothing to read since PS*n*"). Such lines
+are the full diff's (base → head): that is where everything still
+unreviewed is found, and the since view surfaces them in no form (no
+row, banner, toggle, collapsed section or count). Its counts, the
+header's box and "Mark remaining", the file's finish and the "to read"
+count only the rows it shows (`sinceUnits`, CAR-444). The agent's `diff`
+read of a since view is the page's: the same files and rows, no
+leftover lines named.
+
 ## Re-review never hides a change
 
 The since view, the "needs eyes" filter, carried marks, thread placement
@@ -260,9 +299,15 @@ submodule pointer or a rename reverted since) too, with its label and a box of i
 own (CAR-297); a thread that can't be placed is listed under its
 file or under "Not in this comparison" until it is resolved; a failure
 says so where the answer would be. "Nothing to read" and "nothing to
-re-read" show only when the engine's answer says so: an identical diff
-with no reworked, new or gone cluster. Approving again on an identical
-diff posts a review only on the reviewer's press.
+re-read" show only when the engine's answer says so: the since view's
+"Nothing to read since PS*n*" when nothing changed since PS*n* (no since
+unit left: no reworked, new or gone change between the two); it is
+green only when the full diff has nothing unreviewed either, else muted,
+never a "done", and a file untouched since but left unreviewed gets a
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+full diff's "nothing to read" is an identical diff with no reworked, new
+or gone cluster. Approving again on an identical diff posts a review only
+on the reviewer's press.
 
 A carried thread sits where it is placed now, but shows the code it was
 written on (owner, 2026-11-14): a rewritten line's card has its own
@@ -841,6 +886,19 @@ loses them their turn.
   reload while the answer is out) shows the write at once, never the
   state before it, and never waits on GitHub. A new thread isn't known
   before GitHub lists it: the page's resend after a reload brings it.
+- **A write answers after GitHub's write alone** (CAR-419). A reply or a
+  resolve is answered from GitHub's answer to the write, on the thread as
+  the kept reads have it; the re-read runs in the background and replaces
+  it when it lands (so the answer has no one else's comments newer than
+  the kept read; the re-read brings them). Until GitHub's GraphQL lists a
+  reply (two minutes at most), it is carried: onto reads started meanwhile
+  (a Refresh, an agent's read) and onto every later write's re-read of the
+  thread (a quick resolve, another reply), never twice. A re-read that
+  fails is logged once; the write stays shown. A thread whose comments no kept read has yet is
+  re-read first, as before. A new thread needs one read more (GitHub's
+  comment doesn't name its thread, and GraphQL's thread-making mutation
+  would join a pending review): the PR's newest threads, summary and
+  comments in the same answer.
 - **One thread, one write at a time.** Replies, resolving, edits and
   deletes on one thread run in the order asked, never at once.
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh
@@ -960,7 +1018,8 @@ snapshot: the full diff leaves it out, read or not; CAR-319). A line
 nobody read there that is a real change against the base (added, or
 edited, by that patch set) and that this patch set only re-indented is
 still unread. The rest of a cluster
-that no piece shows keeps its cluster's flag. A piece collapses by its
+that no piece shows is the full diff's to count, not the since view's
+(CAR-444). A piece collapses by its
 own flag, not its cluster's: a real edit since, in a cluster
 whitespace-only against the base, stays open. A file is
 nothing else when all its since units are whitespace-only (not its
@@ -1234,10 +1293,9 @@ question would be on someone else's behalf, or about a past moment.
   since). An unchanged file in the since view can still hold lines to
   read (`progress` says). The since view lists every file the
   page's since view shows: one its engine says the author changed (never
-  decided from the hunks' count), and one with lines left unreviewed at
-  that patch set that nothing carries (CAR-216's "not reviewed in PSn"
-  pieces), each file saying `changed` and those lines as
-  `notReviewedThen`, so the agent never presents them as new code. crb
+  decided from the hunks' count), each saying `changed`; lines left
+  unreviewed at that patch set are no part of it, as on the page
+  (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is

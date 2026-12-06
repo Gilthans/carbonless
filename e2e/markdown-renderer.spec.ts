@@ -946,6 +946,109 @@ test("phone: side by side shows old and new rendered in two columns, the control
 	await shot(since, "md-sbs-phone-since");
 });
 
+// Over the 512 KiB cap (snapshot.ts MARKDOWN_CUT_MAX_BYTES): ~600 KiB.
+const HUGE = `${"A line of prose that fills the file.\n\n".repeat(16_000)}Tail.\n`;
+
+test("a .md over the size cap opens as Text with Rendered greyed out and saying why, in the full diff and the since view (CAR-365)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const HUGE_MD = "huge.md";
+	const p = await pr({
+		base: { [HUGE_MD]: HUGE, [NOTES]: "Notes.\n" },
+		files: [
+			{
+				message: "docs",
+				files: {
+					[HUGE_MD]: HUGE.replace("Tail.", "Tail, changed."),
+					[NOTES]: "Notes, changed.\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = fileSection(page, HUGE_MD);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(section, "text");
+	const rendered = section
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(rendered).toHaveAttribute("aria-disabled", "true");
+	await expect(viewButton(section, "Text")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	// A press focuses it and shows the reason; it changes nothing. (The
+	// keyboard path: ViewSwitch.test.)
+	// force: Playwright won't click an aria-disabled button; a user can.
+	await rendered.click({ force: true });
+	await expect(page.locator("[role=tooltip]:visible")).toHaveText(
+		"Rendered: Too large to render",
+	);
+	await shownAs(section, "text");
+	// A small .md beside it is unaffected.
+	const small = fileSection(page, NOTES);
+	await small.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(small, "markdown");
+	await expect(
+		small.getByRole("button", { name: /Too large to render/ }),
+	).toHaveCount(0);
+
+	// The since view: the same.
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "rework",
+		files: { [HUGE_MD]: HUGE.replace("Tail.", "Tail, again.") },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	// Hold the since answer: the switch is already there (the full diff's
+	// reason stands in) and stays put when the answer arrives.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/api/r/*/rereview?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	const since = fileSection(page, HUGE_MD);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await shownAs(since, "text");
+	const sinceRendered = since
+		.getByRole("group", { name: "View" })
+		.getByRole("button", { name: "Rendered: Too large to render" });
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+	const before = await sinceRendered.boundingBox();
+	const answered = page.waitForResponse(
+		(r) => r.url().includes("/rereview?") && r.ok(),
+		GIT_WAIT,
+	);
+	holding = false;
+	for (const route of held.splice(0)) await route.continue();
+	await answered;
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(sinceRendered).toHaveAttribute("aria-disabled", "true");
+	expect(await sinceRendered.boundingBox()).toEqual(before);
+	await expectNoPageOverflow(page);
+});
+
 test("the since view: one box per piece on its block; a tick in Rendered is the same piece's tick in Text", async ({
 	page,
 	pr,
@@ -1007,11 +1110,14 @@ test("the since view: one box per piece on its block; a tick in Rendered is the 
 	await expectNoPageOverflow(page);
 });
 
-test('the since view renders "not reviewed in PS1" rows: on their blocks, as source, every box there and ticking them all finishes the file (CAR-328)', async ({
+test("the since view of Markdown shows only what changed since PS1: nothing PS1 left unread, in a changed file or an untouched one (CAR-444)", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
+	// A review, a push and the engine's answer, two files: past the default
+	// budget on a loaded machine.
+	test.slow();
 	const OTHER = "docs/other.md";
 	const p = await pr({
 		base: {
@@ -1052,31 +1158,16 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 			.getByTestId("ps-node-ps1")
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	// README: changed since PS1 and orphan rows (never read in PS1).
+	// README: only what changed since PS1, nothing PS1 left unread.
 	const section = fileSection(page, README);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	await shownAs(section, "markdown");
-	// Orphan lines show as source on their block, chipped: the "Gone"
-	// section (base lines only) on the item above it, "- two".
-	const orphanLine = (text: string) =>
-		section.getByTestId("md-block").filter({
-			has: page
-				.getByTestId("md-orphan")
-				.getByTestId("md-hidden-line")
-				.filter({ hasText: text }),
-		});
-	const goneRow = orphanLine("Gone text.");
-	await expect(goneRow).toHaveCount(1);
-	await expect(goneRow.getByRole("listitem")).toHaveText("two");
-	await expect(goneRow.locator('[data-kind="unreviewed"]').first()).toHaveText(
-		"not reviewed in PS1",
-	);
-	// The base's intro line, which PS1 replaced: on the intro.
-	await expect(orphanLine("Intro old words here.")).toContainText(
-		"Intro newer words here.",
-	);
-	// Every box of Text is in Rendered: nothing dropped.
+	await expect(section.getByTestId("md-box").first()).toBeVisible();
+	await expect(
+		section.getByTestId("md-hidden-line").filter({ hasText: "Gone text." }),
+	).toHaveCount(0);
+	// Every box of Rendered is in Text, and the other way round.
 	const rendered = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
 	});
@@ -1088,8 +1179,7 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 	).toHaveCount(n);
 	await viewButton(section, "Rendered").click();
 	await expect(section.getByTestId("md-doc")).toBeVisible();
-	await shot(section, "markdown-since-orphans");
-	// Ticking every box in Rendered finishes the file.
+	// Ticking every box in Rendered finishes the file here.
 	await marksReady(page, section);
 	const unticked = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
@@ -1102,35 +1192,19 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible(GIT_WAIT);
-	// other.md: unchanged since PS1, its rows all orphans: Rendered too.
+	// other.md: untouched since PS1, never read there: nothing here.
 	const other = fileSection(page, OTHER);
-	// Finishing README may have opened it (the move-on).
-	const otherDoc = other.getByTestId("md-doc");
 	const expandOther = other.getByRole("button", { name: "Expand file" });
-	await expect(otherDoc.or(expandOther)).toBeVisible(GIT_WAIT);
+	const empty = other.getByTestId("since-empty");
+	await expect(empty.or(expandOther)).toBeVisible(GIT_WAIT);
 	if (await expandOther.isVisible()) await expandOther.click();
-	await expect(otherDoc).toBeVisible(GIT_WAIT);
-	await shownAs(other, "markdown");
-	const otherRow = (text: string) =>
-		other.getByTestId("md-block").filter({
-			has: page
-				.getByTestId("md-orphan")
-				.getByTestId("md-hidden-line")
-				.filter({ hasText: text }),
-		});
-	// The top removal on the first block; the mid-file one on the block
-	// it followed; the added paragraph on its own.
-	await expect(otherRow("Top line.").getByRole("heading")).toHaveText("Other");
-	await expect(otherRow("Gone para.")).toContainText("Mid para.");
-	await expect(otherRow("Added in PS1.")).toHaveCount(1);
-	// Every box of Text is in Rendered.
-	const otherBoxes = other.getByRole("checkbox", {
-		name: "Mark cluster reviewed",
-	});
-	const m = await otherBoxes.count();
-	await viewButton(other, "Text").click();
-	await shownAs(other, "text");
-	await expect(otherBoxes).toHaveCount(m);
+	await expect(empty).toHaveText(
+		"Nothing to read since PS1 · 0 carried",
+		GIT_WAIT,
+	);
+	await expect(
+		other.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(0);
 	await expectNoPageOverflow(page);
 });
 

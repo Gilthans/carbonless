@@ -222,6 +222,16 @@ stays unticked. Viewing the head carries provisionally; the first mark,
 new thread or verdict there stores the carries with the new patch set.
 `docs/product-rules.md`, "Marks carry only exact changes".
 
+## Why doesn't the since view show lines I left unreviewed?
+
+The since view (base on a patch set) shows only what the author changed
+since that patch set. A line left unreviewed there and untouched since
+isn't a change between the two, so it has no row there, and a file the
+author didn't touch since shows nothing. Those lines are still to read:
+move the base to the branch (the full diff) to see everything that is
+left. `docs/product-rules.md`, "The since view shows only what changed
+since".
+
 ## Why is a thread under "Not in this comparison"?
 
 Its file isn't in the diff being shown at all: the file was deleted, or
@@ -412,6 +422,28 @@ address it connected from. After changing crb's address, open Global
 settings at the new one and click Connect again (the extension keeps one
 crb). Install links the Chrome Web Store listing; until the listing is
 public, that page says the item isn't found.
+
+## Why is the extension's badge missing?
+
+The badge counts the PRs waiting on you (your Home's Your turn rows, snoozed
+ones left out). No badge means zero, or one of these, which the icon's hover
+title names:
+
+- **Loading** (`loading your turn…`): crb hasn't read GitHub for every repo
+  in your view yet. The count shows once it has.
+- **Not reachable** (`crb isn't reachable`): crb isn't running, is at
+  another address than the extension connected from, or is an older crb
+  that doesn't know the badge (it refuses the extension's request). Start
+  or update crb.
+- **Reconnect** (`Reconnect in crb's settings`): crb's access key changed.
+  Open Global settings and click Connect again.
+- **Can't read GitHub** (`crb can't read GitHub`): crb's `gh` isn't logged
+  in or can't reach GitHub. Fix `gh auth status` and the count returns.
+
+With no Home tab open, crb refreshes the count from GitHub at most every 10
+minutes (or your Home refresh period, when longer), so a new review request
+can take that long to show. An open Home tab refreshes sooner, and tells the
+extension when your turn changes.
 
 ## Why isn't my glossary on another machine, or visible to other reviewers?
 

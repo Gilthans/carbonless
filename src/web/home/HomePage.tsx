@@ -15,13 +15,15 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RepoHome } from "../../shared/home";
 import { composeSections } from "../../shared/homeSections";
 import { Logo } from "../brand/Brand";
 import { useLoadingStep } from "../loadingStep";
 import { RelativeTime } from "../RelativeTime";
 import { Settings } from "../Settings";
+import { SpinnerIcon } from "../Spinner";
+import { pokeExtension } from "../settings/extensionBridge";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
@@ -34,8 +36,6 @@ import { useViewSave, ViewSaveNotices } from "./viewSave";
 
 const iconButton =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft transition-colors hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 motion-reduce:transition-none";
-
-const spin = "animate-spin motion-reduce:animate-none";
 
 type RepoResult = UseQueryResult<RepoHome>;
 
@@ -160,7 +160,7 @@ function RepoChip(props: {
 						testId="repo-loading"
 						focusable={step !== null}
 					>
-						<SyncIcon size={12} aria-hidden className={spin} />
+						<SpinnerIcon size={12} />
 					</Sign>
 				) : state === "saving" ? (
 					<Sign label={`Waiting for the save: ${name}`} className="text-faint">
@@ -203,11 +203,11 @@ function RepoChip(props: {
 							disabled={query.isFetching}
 							className={iconButton}
 						>
-							<SyncIcon
-								size={14}
-								aria-hidden
-								className={query.isFetching ? spin : ""}
-							/>
+							{query.isFetching ? (
+								<SpinnerIcon size={14} />
+							) : (
+								<SyncIcon size={14} aria-hidden />
+							)}
 						</button>
 					)}
 				</Tooltip>
@@ -364,9 +364,34 @@ export function HomePage(
 	useEffect(() => {
 		document.title = "carbonless";
 	}, []);
+	// The extension's badge counts your-turn PRs across the whole view (not
+	// the repo filter's subset): tell it when that set changes, once every
+	// repo has answered (no partial set), debounced. The first complete set
+	// may poke once; the extension ignores a non-rise.
+	const turnKey = repos.some(
+		({ state }) => state === "loading" || state === "saving",
+	)
+		? null
+		: repos
+				.flatMap(({ query }) => query.data?.rows ?? [])
+				.filter((r) => r.section === "turn" && r.hidden === null)
+				.map((r) => `${r.owner}/${r.repo}#${r.number}`.toLowerCase())
+				.sort()
+				.join(",");
+	const pokedKey = useRef<string | null>(null);
+	useEffect(() => {
+		if (home.isPending || turnKey === null || turnKey === pokedKey.current) {
+			return;
+		}
+		const timer = setTimeout(() => {
+			pokedKey.current = turnKey;
+			void pokeExtension();
+		}, 1000);
+		return () => clearTimeout(timer);
+	}, [home.isPending, turnKey]);
 
 	return (
-		<div className="min-h-screen bg-canvas font-sans text-ink">
+		<div className="min-h-screen font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:flex-nowrap sm:px-6">
 					<Tooltip content="Home" describe={false}>
@@ -396,10 +421,11 @@ export function HomePage(
 									disabled={refresh.isPending}
 									className={iconButton}
 								>
-									<SyncIcon
-										aria-hidden
-										className={refresh.isPending ? spin : ""}
-									/>
+									{refresh.isPending ? (
+										<SpinnerIcon />
+									) : (
+										<SyncIcon aria-hidden />
+									)}
 								</button>
 							)}
 						</Tooltip>
@@ -421,7 +447,7 @@ export function HomePage(
 				</div>
 			</header>
 			<main className="mx-auto max-w-6xl space-y-5 px-3 py-4 sm:px-6">
-				{home.isError && <ErrorMessage error={home.error} />}
+				{home.isError && <ErrorMessage error={home.error} onCanvas />}
 				{home.isPending &&
 					sections.map((s) => (
 						<Section key={s.id} section={s} viewer="" loading />
@@ -431,14 +457,15 @@ export function HomePage(
 						{data.configProblems.length > 0 && (
 							<ul
 								role="alert"
-								className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn"
+								className="rounded-md border border-warn/40 canvas-tint-warn px-3 py-2 text-sm text-warn"
 							>
 								{data.configProblems.map((p) => (
 									<li key={p}>{p}</li>
 								))}
 							</ul>
 						)}
-						<div className="flex flex-wrap items-center gap-2">
+						{/* The view and its repos: a panel like the sections. */}
+						<div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2">
 							<h1 className="font-display text-base font-bold">
 								{data.view.name}
 							</h1>
@@ -461,7 +488,7 @@ export function HomePage(
 											label={viewSave.saving ? "Saving…" : "Loading…"}
 											className="text-muted"
 										>
-											<SyncIcon size={14} aria-hidden className={spin} />
+											<SpinnerIcon size={14} />
 										</Sign>
 									</span>
 								)}

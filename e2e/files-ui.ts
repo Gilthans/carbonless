@@ -31,6 +31,12 @@ export async function marksStored(page: Page) {
 export const progress = (page: Page) =>
 	page.getByRole("progressbar", { name: "Review progress" });
 
+/** The page meter's flags, left to right: "reviewed", "todo" or "crossed-off". */
+export const meterFlags = (page: Page) =>
+	progress(page)
+		.locator("[data-flag]")
+		.evaluateAll((flags) => flags.map((f) => f.getAttribute("data-flag")));
+
 export type UnitName = "Lines" | "Clusters" | "Files";
 
 /** Opens the Files page and counts in `unit`. */
@@ -300,3 +306,71 @@ export const tapHeight = (el: Locator) =>
 		// Both ends hit: the run is one longer than their distance.
 		return bottom - top + 1;
 	});
+
+/**
+ * What in a file header the paint splash (CAR-388) could show under, or
+ * leave unsoftened: the band (the header's own colour, over the paint)
+ * must cover the whole header, and every text, icon or image in it must
+ * stay above both, hit-tested as if splash and band took the pointer.
+ * Empty when all is well.
+ */
+export function splashOffenders(header: Locator) {
+	return header.evaluate((h) => {
+		const splash = h.querySelector<HTMLElement>("[data-testid=splash]");
+		const band = h.querySelector<HTMLElement>("[data-testid=splash-band]");
+		if (!splash || !band) return ["no splash or band"];
+		const bad: string[] = [];
+		const name = (el: Element) =>
+			`${el.tagName.toLowerCase()} ${el.getAttribute("data-testid") ?? el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30)}`;
+		// Edge to edge, inside the header's border (and past a finished
+		// header's 3px green edge, at most).
+		const hr = h.getBoundingClientRect();
+		const br = band.getBoundingClientRect();
+		const style = getComputedStyle(h);
+		const inner = {
+			left: hr.left + Number.parseFloat(style.borderLeftWidth),
+			right: hr.right - Number.parseFloat(style.borderRightWidth),
+			top: hr.top + Number.parseFloat(style.borderTopWidth),
+			bottom: hr.bottom - Number.parseFloat(style.borderBottomWidth),
+		};
+		if (
+			br.left > inner.left + 3.5 ||
+			br.right < inner.right - 0.5 ||
+			br.top > inner.top + 0.5 ||
+			br.bottom < inner.bottom - 0.5
+		)
+			bad.push(
+				`band ${JSON.stringify(br.toJSON())} short of ${JSON.stringify(inner)}`,
+			);
+		// Every splash (the title has two) and the band.
+		const layers = [
+			...h.querySelectorAll<HTMLElement>(
+				"[data-testid=splash], [data-testid=splash-band]",
+			),
+		];
+		const decoration = (el: Element | null) =>
+			!!el && layers.some((layer) => layer.contains(el));
+		for (const layer of layers) layer.style.pointerEvents = "auto";
+		try {
+			for (const el of h.querySelectorAll("*")) {
+				if (decoration(el)) continue;
+				const svg = el.closest("svg");
+				if (svg && svg !== el) continue;
+				const ownText = [...el.childNodes].some(
+					(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
+				);
+				if (!ownText && el.tagName !== "svg" && el.tagName !== "IMG") continue;
+				const r = el.getBoundingClientRect();
+				if (r.width === 0 || r.height === 0) continue;
+				const hit = document.elementFromPoint(
+					r.left + r.width / 2,
+					r.top + r.height / 2,
+				);
+				if (decoration(hit)) bad.push(`under the paint: ${name(el)}`);
+			}
+		} finally {
+			for (const layer of layers) layer.style.pointerEvents = "";
+		}
+		return bad;
+	});
+}

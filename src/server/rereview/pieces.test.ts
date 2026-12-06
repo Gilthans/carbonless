@@ -349,17 +349,9 @@ describe("identical text: a shown removed line is placed in the base by position
 		const stale = { ...traced, lineKeys: keys };
 		const merged = b.files[0]?.clusters.find((c) => c.removed.length === 3);
 		const pieces = interdiffFileHunks(stale, b, answer, 0).pieces ?? [];
-		const own = pieces.filter(
-			(p) => p.key === merged?.key && p.owns && !p.orphan,
-		);
+		const own = pieces.filter((p) => p.key === merged?.key && p.owns);
+		// Those lines stay to read in the full diff (principle 2).
 		expect(own).toEqual([]);
-		// Those lines are orphans then (CAR-216): boxes of their own, by the
-		// cluster's own base numbers, so still markable.
-		expect(
-			pieces
-				.filter((p) => p.key === merged?.key && p.orphan)
-				.flatMap((p) => p.owns ?? []),
-		).not.toEqual([]);
 	});
 
 	it("PS1's removal crossed off carries as crossed off; reviewed, as reviewed", async () => {
@@ -481,8 +473,7 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 				if (
 					l.kind === "context" ||
 					l.clusterKey !== first?.clusterKey ||
-					l.blockPiece !== first?.blockPiece ||
-					(l.orphan === true) !== (first?.orphan === true)
+					l.blockPiece !== first?.blockPiece
 				) {
 					break;
 				}
@@ -502,11 +493,10 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 		// "- two" sits by "- two!", the second item's cluster's (the full
 		// diff cut it), not cut off the first item's on its own.
 		// "- three" and its blank line: unreviewed on PS1 and unchanged
-		// since, an orphan run of their own (CAR-216).
+		// since, no piece here (CAR-444: the full diff's to read).
 		expect(shown).toEqual([
 			["-- one", "+- one!"],
 			["-- two", "+- two!"],
-			["+- three", "+"],
 		]);
 		const [one, two] = hunks.pieces ?? [];
 		expect(two?.key).not.toBe(one?.key);
@@ -550,10 +540,7 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 		const { entry, hunks, shown } = await sinceOf("list.txt");
 		expect(entry?.markdownBlocks).toBeUndefined();
 		expect(hunks.markdownBlocks).toBeUndefined();
-		expect(shown).toEqual([
-			["-- one", "-- two", "+- one!", "+- two!"],
-			["+- three", "+"],
-		]);
+		expect(shown).toEqual([["-- one", "-- two", "+- one!", "+- two!"]]);
 	});
 });
 
@@ -710,41 +697,15 @@ describe("a Markdown since view whose patch sets the full diff cut differently (
 		return { entry: answer.files[index], hunks };
 	}
 
-	/**
-	 * Every changed line, on both sides, is in exactly one piece; returns how
-	 * many. Orphan lines (CAR-216: nothing reviewed on PS1, unchanged since)
-	 * are counted apart: their pieces own them by cluster, with no numbers
-	 * here, so each orphan line is held by the one orphan piece that starts
-	 * its run (CAR-318).
-	 */
+	/** Every changed line, on both sides, is in exactly one piece; returns how many. */
 	const coveredOnce = (hunks: Awaited<ReturnType<typeof sinceOf>>["hunks"]) => {
-		const orphanPieces = (hunks.pieces ?? []).filter((p) => p.orphan);
-		const orphanRuns: string[] = [];
-		hunks.hunks.forEach((h, hunk) => {
-			let at = 0;
-			for (const run of lineRuns(h.lines)) {
-				if (run.orphan) {
-					expect(run.lines.every((l) => l.orphan)).toBe(true);
-					const holders = orphanPieces.filter(
-						(p) => p.hunk === hunk && p.line === at,
-					);
-					expect(holders, `orphan run at ${hunk}:${at}`).toHaveLength(1);
-					orphanRuns.push(`${hunk}:${at}`);
-				}
-				at += run.lines.length;
-			}
-		});
-		// No orphan piece holds anything but its own run.
-		expect(orphanPieces.map((p) => `${p.hunk}:${p.line}`).sort()).toEqual(
-			[...orphanRuns].sort(),
-		);
-		const pieces = (hunks.pieces ?? []).filter((p) => !p.orphan);
+		const pieces = hunks.pieces ?? [];
 		const inRanges = (ranges: [number, number][], n: number) =>
 			ranges.some(([f, t]) => f <= n && n < t);
 		let changed = 0;
 		for (const hunk of hunks.hunks) {
 			for (const l of hunk.lines) {
-				if (l.kind === "context" || l.orphan) continue;
+				if (l.kind === "context") continue;
 				changed++;
 				const holders = pieces.filter((p) =>
 					l.kind === "del"
@@ -764,7 +725,7 @@ describe("a Markdown since view whose patch sets the full diff cut differently (
 	const runsOf = (hunks: Awaited<ReturnType<typeof sinceOf>>["hunks"]) =>
 		hunks.hunks.flatMap((h) =>
 			lineRuns(h.lines)
-				.filter((run) => run.change && !run.orphan)
+				.filter((run) => run.change)
 				.map((run) =>
 					run.lines.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
 				),
@@ -921,9 +882,7 @@ describe("since pieces judged on the interdiff (CAR-218)", () => {
 	it("an unread re-indent still counts", async () => {
 		const { pieces } = await since(null);
 		expect(pieces.length).toBeGreaterThan(0);
-		// PS1's own unread changes are orphan pieces (CAR-216), whitespace-
-		// only as their cluster is against the base: not the re-indent.
-		expect(pieces.filter((p) => p.whitespaceOnly && !p.orphan)).toEqual([]);
+		expect(pieces.filter((p) => p.whitespaceOnly)).toEqual([]);
 	});
 
 	it("a real edit since counts though its cluster is whitespace-only against the base", async () => {
@@ -981,17 +940,12 @@ function expectAgree(hunks: FileHunks, cut: boolean, label: string) {
 		wsRows += tilde.size;
 		const covered = new Set<number>();
 		for (const p of mine) {
-			// An orphan piece (CAR-216) owns exactly its lines; its removed
-			// ones have no number here.
-			const n = p.orphan && p.owns ? size(p.owns) : size(p.old) + size(p.new);
+			const n = size(p.old) + size(p.new);
 			const lines = hk.lines.slice(p.line, p.line + n);
 			for (let k = p.line; k < p.line + n; k++) {
 				expect(covered.has(k)).toBe(false);
 				covered.add(k);
 			}
-			// Not on the interdiff: never cut at whitespace runs, and
-			// whitespace-only as its cluster is (against the base).
-			if (p.orphan) continue;
 			const rows = lines.map((l) => tilde.has(l));
 			if (cut) {
 				expect(new Set(rows).size, `${label} ${h}:${p.line}`).toBe(1);
@@ -1124,8 +1078,7 @@ describe("since pieces and the view's `~` rows agree (CAR-218)", () => {
 						),
 					);
 					for (const p of hunks.pieces ?? []) {
-						// An orphan's flag is its cluster's (CAR-216), not a twin's.
-						if (!p.whitespaceOnly || p.orphan) continue;
+						if (!p.whitespaceOnly) continue;
 						const all = hunks.hunks[p.hunk]?.lines ?? [];
 						const twins = matchDisplayHunk(all);
 						const n = size(p.old) + size(p.new);
@@ -1212,9 +1165,6 @@ describe("a Markdown file's since view: the block cut, then the whitespace cut (
 			expect(hunks.markdownBlocks, f.path).toBe(true);
 			flagged += expectAgree(hunks, cut, f.path).flagged;
 			for (const p of hunks.pieces ?? []) {
-				// An orphan run (CAR-216) isn't block cut here: its lines are
-				// one cluster's, which the full diff cut at the blocks.
-				if (p.orphan) continue;
 				const lines = (hunks.hunks[p.hunk]?.lines ?? []).slice(
 					p.line,
 					p.line + size(p.old) + size(p.new),
@@ -1493,17 +1443,14 @@ describe("a base line PS1 left alone, only re-indented since (CAR-218)", () => {
 	});
 	afterAll(() => r.cleanup());
 
-	// The re-indents' pieces: PS1's own unread change (a.ts's `old();`)
-	// is an orphan piece (CAR-216), checked on its own.
+	// The re-indents' pieces.
 	const shape = (hunks: FileHunks) =>
-		(hunks.pieces ?? [])
-			.filter((p) => !p.orphan)
-			.map((p) => [
-				hunks.hunks[p.hunk]?.lines
-					.slice(p.line, p.line + size(p.old) + size(p.new))
-					.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
-				p.whitespaceOnly === true,
-			]);
+		(hunks.pieces ?? []).map((p) => [
+			hunks.hunks[p.hunk]?.lines
+				.slice(p.line, p.line + size(p.old) + size(p.new))
+				.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
+			p.whitespaceOnly === true,
+		]);
 	const at = (path: string) => b.files.findIndex((f) => f.path === path);
 
 	it("nothing marked in PS1: the re-indent is whitespace-only, as in the full diff", async () => {
@@ -1511,12 +1458,8 @@ describe("a base line PS1 left alone, only re-indented since (CAR-218)", () => {
 		expect(shape(view.hunks(at("a.ts")))).toEqual([
 			[["-load();", "+  load();"], true],
 		]);
-		// PS1's change, never reviewed: an orphan piece of its own, counted.
-		const orphans = (view.hunks(at("a.ts")).pieces ?? []).filter(
-			(p) => p.orphan,
-		);
-		expect(orphans).toHaveLength(1);
-		expect(orphans[0]?.whitespaceOnly).toBeUndefined();
+		// PS1's change, never reviewed, unchanged since: no piece here
+		// (CAR-444: the full diff's to read).
 		expectAgree(view.hunks(at("a.ts")), true, "a.ts");
 		// A file PS1 never touched: the same.
 		expect(shape(view.hunks(at("b.ts")))).toEqual([
@@ -1547,7 +1490,7 @@ describe("a base line PS1 left alone, only re-indented since (CAR-218)", () => {
 			);
 			expect(hunks.pieces?.length, path).toBeGreaterThan(0);
 			expect(
-				hunks.pieces?.filter((p) => p.whitespaceOnly && !p.orphan),
+				hunks.pieces?.filter((p) => p.whitespaceOnly),
 				path,
 			).toEqual([]);
 		}
@@ -1626,7 +1569,6 @@ describe("a line PS1 only re-indented, unmarked, re-indented again since (CAR-31
 			hunks.hunks[p.hunk]?.lines
 				.slice(p.line, p.line + size(p.old) + size(p.new))
 				.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`),
-			p.orphan === true,
 			p.whitespaceOnly === true,
 		]);
 
@@ -1635,15 +1577,11 @@ describe("a line PS1 only re-indented, unmarked, re-indented again since (CAR-31
 		expect(cluster?.kind === "lines" && cluster.whitespaceOnly).toBe(true);
 		const view = await sinceView(r.path, a, b, new Map());
 		const hunks = view.hunks(at("notes.txt"));
-		// The re-indent since PS1, and the orphan piece of PS1's own
-		// re-indent of the base (CAR-216, whitespace only as its cluster
-		// is): all left out.
+		// The re-indent since PS1: left out.
 		const shown = shape(hunks);
-		expect(shown.filter(([, orphan]) => !orphan)).toEqual([
-			[["-  count", "-  total"], false, true],
-			[["+   count", "+   total"], false, true],
+		expect(shown).toEqual([
+			[["-  count", "-  total", "+   count", "+   total"], true],
 		]);
-		expect(shown.every(([, , ws]) => ws)).toBe(true);
 		expectAgree(hunks, true, "notes.txt");
 		// The answer's pieces are the page's.
 		expect(
@@ -1664,11 +1602,9 @@ describe("a line PS1 only re-indented, unmarked, re-indented again since (CAR-31
 	});
 });
 
-describe("a removal whose whitespace twin an orphan row also shows (CAR-340)", () => {
+describe("a removal re-indented since an unmarked PS1 re-indent pairs with its whitespace twin (CAR-340)", () => {
 	// A card's markup, re-indented by two in PS1 (unmarked) and again in
-	// PS2: whitespace only against the base. The since view shows PS1's
-	// re-indent as orphan rows among the interdiff's (CAR-216); the base's
-	// `<Title />`, removed by an orphan row, is whitespace-equal to PS2's.
+	// PS2: whitespace only against the base.
 	// card-gone.tsx: the same, but PS2 also drops `<Title />` (a real
 	// change against the base): PS1's `<Title />` has no twin there.
 	const markup = [
@@ -1714,45 +1650,35 @@ describe("a removal whose whitespace twin an orphan row also shows (CAR-340)", (
 	afterAll(() => r.cleanup());
 
 	const at = (path: string) => b.files.findIndex((f) => f.path === path);
-	/** Each piece's lines (an orphan one's own rows), and its flags. */
+	/** Each piece's lines, and its flag. */
 	const shape = (hunks: FileHunks) =>
-		(hunks.pieces ?? []).map((p) => {
-			const n = p.orphan && p.owns ? size(p.owns) : size(p.old) + size(p.new);
-			return [
-				hunks.hunks[p.hunk]?.lines
-					.slice(p.line, p.line + n)
-					.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text.trim()}`),
-				p.orphan === true,
-				p.whitespaceOnly === true,
-			];
-		});
+		(hunks.pieces ?? []).map((p) => [
+			hunks.hunks[p.hunk]?.lines
+				.slice(p.line, p.line + size(p.old) + size(p.new))
+				.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text.trim()}`),
+			p.whitespaceOnly === true,
+		]);
 
 	it("pairs with its twin on the interdiff, so nothing is left to read with the switch on", async () => {
 		const view = await sinceView(r.path, a, b, new Map());
 		const hunks = view.hunks(at("card.tsx"));
 		const shown = shape(hunks);
 		// PS1's `<Title />` removal reads with PS2's `<Title />`.
-		const title = shown.find(
-			([lines, orphan]) =>
-				!orphan && (lines as string[]).includes("-<Title />"),
+		const title = shown.find(([lines]) =>
+			(lines as string[]).includes("-<Title />"),
 		);
-		expect(title).toEqual([
-			["-<Title />", "+<div>", "+<Title />", "+</div>", "+<Body />"],
-			false,
-			true,
-		]);
-		expect(shown.every(([, , ws]) => ws)).toBe(true);
+		expect(title?.[1]).toBe(true);
+		expect(shown.every(([, ws]) => ws)).toBe(true);
 		expectAgree(hunks, true, "card.tsx");
 	});
 
 	it("fails closed: with no twin on the interdiff, the removal still counts", async () => {
 		const view = await sinceView(r.path, a, b, new Map());
 		const hunks = view.hunks(at("card-gone.tsx"));
-		const title = shape(hunks).find(
-			([lines, orphan]) =>
-				!orphan && (lines as string[]).includes("-<Title />"),
+		const title = shape(hunks).find(([lines]) =>
+			(lines as string[]).includes("-<Title />"),
 		);
-		expect(title?.[2]).toBe(false);
+		expect(title?.[1]).toBe(false);
 		expectAgree(hunks, true, "card-gone.tsx");
 	});
 });

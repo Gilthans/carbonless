@@ -141,6 +141,8 @@ export interface FileSummary {
 	sameBlob?: true;
 	/** The clusters are cut at Markdown blocks (CAR-167): the Rendered view is offered. */
 	markdownBlocks?: true;
+	/** A Markdown file not cut at blocks because it is over the size cap (CAR-365): the Rendered view is shown disabled, saying why. */
+	markdownSkipped?: MarkdownSkipped;
 	clusters: Cluster[];
 }
 
@@ -195,19 +197,6 @@ export interface DiffLine {
 	 */
 	psMoved?: true;
 	/**
-	 * The since view's only (CAR-216): a changed line of the viewed
-	 * snapshot (against the base) that the interdiff leaves unchanged,
-	 * that nothing carried a mark into: unchanged since the compared patch
-	 * set, but no change reviewed there (git aligned the base's lines
-	 * another way). Shown as the change it is, an added line at its new
-	 * number, a removed one with its base number (`baseNo`, no `oldNo`),
-	 * in a piece of its own (SincePiece.orphan). An added one keeps the
-	 * old number of the unchanged row it stands for, when it has one
-	 * (CAR-332, keptOnBothSides): the since view's old side is still that
-	 * patch set's line, and the row aligns as the unchanged line it is.
-	 */
-	orphan?: true;
-	/**
 	 * The since view's added and context lines only (CAR-293): GitHub's
 	 * diff (the head's merge base → the head) hasn't this line (its
 	 * `newNo`): the since view shows it, but it reads as the base, so
@@ -231,6 +220,9 @@ export interface DisplayHunk {
 	lines: DiffLine[];
 }
 
+/** Why a Markdown file has no Rendered view (CAR-365). */
+export type MarkdownSkipped = "size";
+
 export interface FileHunks {
 	hunks: DisplayHunk[];
 	newLineCount: number;
@@ -242,6 +234,8 @@ export interface FileHunks {
 	 * for the Rendered view), whether or not any run was actually cut.
 	 */
 	markdownBlocks?: true;
+	/** The since view's only: over the size cap (see FileSummary.markdownSkipped). */
+	markdownSkipped?: MarkdownSkipped;
 	/**
 	 * The since view's only: the file's path at the compared patch set when
 	 * it moved since (the interdiff's rename), so its old side reads what
@@ -1266,6 +1260,13 @@ export interface RereviewAnswer {
 			 * line counts by it (src/server/verdict.ts sinceOf).
 			 */
 			whitespaceOnly?: true;
+			/**
+			 * reworked and new: nothing of it changed since `from` (no since
+			 * unit: left unreviewed there, or unticked); the since view
+			 * neither shows nor counts it, nor does the verdict's since line,
+			 * only the full diff (CAR-444).
+			 */
+			unchangedSince?: true;
 		}[];
 		/**
 		 * The file's since-view pieces (pieces.ts SincePiece), what the since
@@ -1279,6 +1280,15 @@ export interface RereviewAnswer {
 		 * Rendered view), whether or not any of its runs was actually cut.
 		 */
 		markdownBlocks?: true;
+		/** Over the size cap in the since view (FileSummary.markdownSkipped). */
+		markdownSkipped?: MarkdownSkipped;
+		/**
+		 * The interdiff changes the file at file level (a mode, a binary
+		 * file, a submodule pointer): its file-level cluster is the since
+		 * view's to read (sinceUnits); without, one left unreviewed at the
+		 * compared patch set is the full diff's alone (CAR-444).
+		 */
+		fileLevelSince?: true;
 	}[];
 	/** Files with a reworked or new cluster (or a conflict), and those clusters. */
 	toRead: {
