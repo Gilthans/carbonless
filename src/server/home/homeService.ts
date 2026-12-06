@@ -1,4 +1,5 @@
 import type { PrAttention } from "../../shared/attention.js";
+import type { TurnAnswer } from "../../shared/extension.js";
 import type {
 	AnnotationOp,
 	Annotations,
@@ -26,7 +27,6 @@ import {
 	DETAILS_MAX_AGE_MS,
 	fetchPrDetails,
 	fetchRepoPrs,
-	fetchViewerTeams,
 	type Known,
 	newCost,
 	type PrId,
@@ -35,6 +35,7 @@ import {
 } from "./prFacts.js";
 import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
+import { ViewerTeams } from "./teams.js";
 
 /**
  * Home's state: GitHub's PR facts per view repo (a PR started elsewhere
@@ -78,12 +79,50 @@ export function configAccess<C extends HomeConfig>(
  * a repo costs one read per period. `fresh` (Refresh, Retry) always reads.
  */
 export const FRESH_MS = 30_000;
+
+/**
+ * The extension's badge reads (turnCounts) start Home's refresh when its
+ * data is this old; refresh.minutes raises it when longer (CAR-413).
+ */
+export const TURN_REFRESH_MS = 600_000;
 /** A failing repo's cache period doubles per failure, up to this. */
 const MAX_BACKOFF_MS = 30 * 60_000;
+/**
+ * A row whose details were read longer ago than this is old (HomeRow.stale):
+ * greyed while its repo's read is out, marked once one ended without it
+ * (CAR-415, owner's option B). DETAILS_MAX_AGE_MS plus the longest gap
+ * between a live tab's asks: a read re-reads each PR within its own max
+ * age (at most DETAILS_MAX_AGE_MS), and an open tab asks every
+ * refresh.minutes, at most MAX_BACKOFF_MS apart (the page's repoInterval
+ * and the server's period both cap there); taking the larger of the two
+ * keeps it true whatever the config says. So rows a tab keeps current
+ * never cross it; only rows left unread for a while (no tab open
+ * overnight, a hidden tab, reads failing) do. Plus STALE_MARGIN_MS.
+ * 2 h 35 min at the default 2 minutes; 3 h 5 min at 60.
+ */
+export function staleDetailsMs(refreshMinutes: number): number {
+	return (
+		DETAILS_MAX_AGE_MS +
+		Math.max(MAX_BACKOFF_MS, refreshMinutes * 60_000) +
+		STALE_MARGIN_MS
+	);
+}
+/**
+ * staleDetailsMs' margin: a repo's period counts from a read's end, but a
+ * PR's readAt is its read's start, so the ask that re-reads a PR can come
+ * a read's duration (seconds; a slow one, minutes) past its max age plus
+ * the gap. Without it such a row would grey for that one read.
+ */
+const STALE_MARGIN_MS = 5 * 60_000;
+
+/** Whether details read at `readAt` are old at `now` (staleDetailsMs, inclusive). */
+export const detailsStale = (
+	readAt: number,
+	now: number,
+	refreshMinutes: number,
+): boolean => now - readAt >= staleDetailsMs(refreshMinutes);
 /** A repo out of the view keeps its facts this long (re-added: incremental). */
 export const KEEP_MS = 3_600_000;
-/** The viewer's teams are read again this often. */
-const TEAMS_MAX_AGE_MS = 30 * 60_000;
 const DEFAULT_VIEW = "My PRs";
 
 /** A request Home refuses for what it says (HTTP 400). */
@@ -185,6 +224,8 @@ export interface HomeServiceOptions {
 	viewers?: ViewerCache;
 	/** Compacts the started reviews of merged or closed PRs (CAR-13). */
 	compactions?: Compactions;
+	/** The viewer's orgs and teams; none: kept in memory only. */
+	teams?: ViewerTeams;
 }
 
 export class HomeService {
@@ -193,14 +234,16 @@ export class HomeService {
 	readonly #compactions: Compactions;
 	readonly #inbox: InboxStore;
 	readonly #now: () => number;
+	/** turnCounts' background login read, and when the last one failed. */
+	#turnViewerReading: Promise<void> | null = null;
+	#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 	/** The gh login (the server's, shared with every review's open). */
 	readonly #viewers: ViewerCache;
 
 	/** The viewer as last read (for answers that don't wait for a read). */
 	#viewer: Person | null = null;
-	#teams: string[] | null = null;
-	#teamsAt = Number.NEGATIVE_INFINITY;
-	#teamsReading: Promise<void> | null = null;
+	/** Kept across reads and restarts, refreshed in the background (CAR-417). */
+	readonly #teams: ViewerTeams;
 	readonly #repos = new Map<string, RepoState>();
 	/** The view's repos as last read from the config (knownPrs is sync). */
 	#inView = new Set<string>();
@@ -229,8 +272,11 @@ export class HomeService {
 	/** Notes `config`'s refresh period as the memo's lifetime; returns it. */
 	#noteTtl(config: { refresh: { minutes: number } }): number {
 		this.#memoTtl = Math.max(FRESH_MS, config.refresh.minutes * 60_000);
+		this.#refreshMinutes = config.refresh.minutes;
 		return this.#memoTtl;
 	}
+	/** refresh.minutes as of the last config read (#withAge's threshold). */
+	#refreshMinutes = 2;
 	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
 	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
 
@@ -241,6 +287,7 @@ export class HomeService {
 		this.#compactions = options.compactions ?? new Compactions();
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
+		this.#teams = options.teams ?? new ViewerTeams({ now: this.#now });
 	}
 
 	async #ensureViewer(): Promise<Person> {
@@ -283,10 +330,10 @@ export class HomeService {
 		// longer kept), not at that read's end.
 		for (const state of this.#repos.values()) state.bump();
 		this.#viewer = null;
+		this.#turnViewerReading = null;
+		this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 		this.#viewers.forget();
-		this.#teams = null;
-		this.#teamsAt = Number.NEGATIVE_INFINITY;
-		this.#teamsReading = null;
+		this.#teams.reset();
 		this.#repos.clear();
 		this.#agentMemo.clear();
 		this.#agentReads.clear();
@@ -310,33 +357,53 @@ export class HomeService {
 		return [...this.#repos.keys()];
 	}
 
+	/**
+	 * The test hook's home-age: repo `name`'s facts as if read `ms` earlier
+	 * (only PRs `numbers`, if given), and its last read too, so its next
+	 * ask reads it (e2e of old rows, CAR-415). Answers how many it aged;
+	 * a repo it doesn't hold: 0.
+	 */
+	ageForTest(name: string, ms: number, numbers?: readonly number[]): number {
+		const state = this.#repos.get(name.toLowerCase());
+		if (!state) return 0;
+		state.checkedAt -= ms;
+		if (state.listedAt !== undefined) state.listedAt -= ms;
+		let aged = 0;
+		for (const [number, k] of state.facts) {
+			if (numbers && !numbers.includes(number)) continue;
+			state.facts.set(number, { ...k, readAt: k.readAt - ms });
+			aged++;
+		}
+		return aged;
+	}
+
 	/** Calls `listener` as each repo read begins (search warms its repo list). */
 	onRefresh(listener: () => void): void {
 		this.#onRefresh.push(listener);
 	}
 
-	/** The viewer's teams, read again after TEAMS_MAX_AGE_MS; one read at a time. */
-	async #ensureTeams(login: string, at: number): Promise<string | null> {
-		if (at - this.#teamsAt < TEAMS_MAX_AGE_MS) return null;
-		let failed: string | null = null;
-		const generation = this.#generation;
-		if (!this.#teamsReading) {
-			const reading: Promise<void> = fetchViewerTeams(login)
-				.then((teams) => {
-					if (generation !== this.#generation) return;
-					this.#teams = teams;
-					this.#teamsAt = at;
-				})
-				.finally(() => {
-					if (this.#teamsReading === reading) this.#teamsReading = null;
-				});
-			this.#teamsReading = reading;
+	/**
+	 * The viewer's teams: a kept list at once (read again in the background
+	 * once old), only a first read waited for. Why they can't be read, when
+	 * no list is kept.
+	 */
+	async #ensureTeams(login: string): Promise<string | null> {
+		try {
+			await this.#teams.get(login);
+			return null;
+		} catch (error) {
+			return `teams: ${refreshReason(error)}`;
 		}
-		const reading = this.#teamsReading;
-		await reading.catch((error) => {
-			failed = `teams: ${refreshReason(error)}`;
-		});
-		return failed;
+	}
+
+	/**
+	 * The viewer's orgs (the waiting-on suggestions read their members),
+	 * from the same kept read as their teams: one org query, not two. It
+	 * needs the viewer's login, as Home does.
+	 */
+	async viewerOrgs(): Promise<string[]> {
+		const viewer = await this.#ensureViewer();
+		return (await this.#teams.get(viewer.login)).orgs;
 	}
 
 	#state(name: string): RepoState {
@@ -371,15 +438,26 @@ export class HomeService {
 	 * 2026-11-24: "as soon as anything is loaded we show it"): at its next
 	 * batch of facts after the `seen` one (RepoHome.progress; none: the
 	 * first), or its end, or PROGRESS_WAIT_MS on, `complete` false until
-	 * the read ends. A repo read before keeps its rows and answers once the
-	 * read is done, as a whole; so does an ask that says it holds a whole
-	 * list (`whole`: the page already shows every row, from before a
-	 * restart or an eviction): it never trades them for a partial one.
+	 * the read ends. An ask that says it holds a whole list (`whole`: the
+	 * page already shows every row, from before a restart or an eviction)
+	 * of a repo never read in full answers once the read is done: it never
+	 * trades them for a partial one.
+	 *
+	 * A repo read before answers its saved rows at once while its read goes
+	 * on in the background (CAR-415: a refresh that re-read every PR held
+	 * Home's rows for 14 s), `refreshing` true; an ask with `wait` answers
+	 * once that read is done (or PROGRESS_WAIT_MS on, the page then asks
+	 * again), `fresh` (Refresh, Retry) once its own read is.
 	 */
 	async repo(
 		owner: string,
 		repo: string,
-		opts: { fresh?: boolean; seen?: number; whole?: boolean } = {},
+		opts: {
+			fresh?: boolean;
+			seen?: number;
+			whole?: boolean;
+			wait?: boolean;
+		} = {},
 	): Promise<RepoHome> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const { config } = await this.#config.read();
@@ -403,7 +481,10 @@ export class HomeService {
 			opts.fresh ||
 			this.#now() - state.checkedAt >= period
 		) {
+			const readBefore = state.listedAt !== undefined;
 			// Shared: every ask waiting on it shows its step (activity.ts).
+			// Only gh runs in it (no git, so no git slot to yield: CAR-368's
+			// inBackground would do nothing), and a Refresh may join it.
 			state.reading ??= shared(() =>
 				this.#read(name, state).finally(() => {
 					state.reading = null;
@@ -411,11 +492,12 @@ export class HomeService {
 				}),
 			);
 			const reading = state.reading;
-			if (state.listedAt !== undefined || opts.whole) await join(reading);
-			// Seen as much or more (a page from before a restart, whose read
-			// was further along): wait for the next batch too, never an
-			// answer with fewer rows at once.
-			else if (state.progress <= (opts.seen ?? 0)) {
+			if (readBefore ? opts.fresh : opts.whole) await join(reading);
+			// Read before: a `wait` ask answers as the read ends. Never read in
+			// full and seen as much or more (a page from before a restart,
+			// whose read was further along): wait for the next batch too,
+			// never an answer with fewer rows at once.
+			else if (readBefore ? opts.wait : state.progress <= (opts.seen ?? 0)) {
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				await waitOn(
 					Promise.race([
@@ -451,7 +533,11 @@ export class HomeService {
 		Object.assign(state, progressGate());
 		try {
 			const viewer = await this.#ensureViewer();
-			const teamsError = await this.#ensureTeams(viewer.login, begun);
+			// Alongside the PR list (a kept list answers at once; only a
+			// first read takes a round trip): the teams are needed only to
+			// fold the rows, so a batch shows once they are in.
+			const teamsRead = this.#ensureTeams(viewer.login);
+			const teamsIn = teamsRead.then(() => {});
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
 				known,
@@ -467,13 +553,17 @@ export class HomeService {
 							state.facts,
 							begun,
 						);
-						state.progress++;
-						const { bump } = state;
-						Object.assign(state, progressGate());
-						bump();
+						void teamsIn.then(() => {
+							if (!live || generation !== this.#generation) return;
+							state.progress++;
+							const { bump } = state;
+							Object.assign(state, progressGate());
+							bump();
+						});
 					},
 				}),
 			});
+			const teamsError = await teamsRead;
 			state.facts = this.#keepNewer(
 				this.#known(prs, known, begun),
 				state.facts,
@@ -581,7 +671,7 @@ export class HomeService {
 				inbox.get(facts.number) ?? {},
 				now,
 			);
-			if (row) rows.push(row);
+			if (row) rows.push(this.#withAge(row, state, now));
 		}
 		const refreshedAt = state.listedAt;
 		const landing = state.reading !== null && state.listedAt === undefined;
@@ -596,6 +686,8 @@ export class HomeService {
 			failures: state.failures,
 			// Never read in full and a read out: more rows are coming.
 			complete: !landing,
+			// Read before and a read out: these rows are whole, newer ones coming.
+			refreshing: this.#refreshing(state),
 			progress: state.progress,
 		};
 	}
@@ -659,6 +751,30 @@ export class HomeService {
 		} satisfies HomeView;
 	}
 
+	/**
+	 * A read of a repo read before is out (RepoHome.refreshing): its rows
+	 * are whole, newer ones coming. A first read landing isn't one.
+	 */
+	#refreshing(state: RepoState): boolean {
+		return state.reading !== null && state.listedAt !== undefined;
+	}
+
+	/**
+	 * `row` with `stale` when its details are old (detailsStale): "refreshing"
+	 * while its repo is (#refreshing: the page greys it), else "unrefreshed"
+	 * (the read that would have refreshed it failed, or, rarely, missed it).
+	 */
+	#withAge(row: HomeRow, state: RepoState, now: number): HomeRow {
+		const k = state.facts.get(row.number);
+		if (!k || !detailsStale(k.readAt, now, this.#refreshMinutes)) return row;
+		// A first read landing (a retry): its chip spins, nothing to mark.
+		if (state.reading !== null && state.listedAt === undefined) return row;
+		return {
+			...row,
+			stale: this.#refreshing(state) ? "refreshing" : "unrefreshed",
+		};
+	}
+
 	/** The row Home shows for `pr`, in its section; null when it shows none. */
 	#row(
 		pr: PrFacts,
@@ -667,7 +783,13 @@ export class HomeService {
 		annotations: Annotations,
 		now: number,
 	): HomeRow | null {
-		const role = sectionOf(pr, viewer.login, this.#teams, started, now);
+		const role = sectionOf(
+			pr,
+			viewer.login,
+			this.#teams.teams(viewer.login),
+			started,
+			now,
+		);
 		if (!role) return null;
 		const attention = foldAttention(pr);
 		// Your turn: an open PR whose set holds the viewer, whatever their
@@ -950,7 +1072,7 @@ export class HomeService {
 			sectionOf(
 				known.facts,
 				viewer.login,
-				this.#teams,
+				this.#teams.teams(viewer.login),
 				state.started,
 				this.#now(),
 			);
@@ -977,7 +1099,7 @@ export class HomeService {
 		);
 		if (!row)
 			throw new NotOnHomeError(`${owner}/${repo}#${number} is not on Home`);
-		return row;
+		return this.#withAge(row, state, this.#now());
 	}
 
 	/**
@@ -1035,6 +1157,102 @@ export class HomeService {
 		const repos = viewReposOf((await this.#config.read()).config);
 		this.#inView = new Set(repos);
 		return repos;
+	}
+
+	/**
+	 * The PRs waiting on the viewer, for the extension's badge: Home's Your
+	 * turn rows that aren't snoozed, from what Home holds. Never waits on
+	 * GitHub: when the data is TURN_REFRESH_MS old (or absent) it starts
+	 * Home's own repo reads in the background (shared, with Home's backoff)
+	 * and the next call sees them.
+	 */
+	async turnCounts(): Promise<TurnAnswer> {
+		const { config } = await this.#config.read();
+		this.#noteTtl(config);
+		const repos = viewReposOf(config);
+		this.#inView = new Set(repos);
+		const interval = Math.max(TURN_REFRESH_MS, config.refresh.minutes * 60_000);
+		// Never waits on gh for the login: asked in the background on every
+		// call (ViewerCache keeps its answer within its TTL, so no gh call
+		// until it expires or an account switch invalidates it), so a switch
+		// shows without Home open. A failure is retried no sooner than the
+		// refresh interval.
+		if (
+			!this.#turnViewerReading &&
+			this.#now() - this.#turnViewerFailedAt >= interval
+		) {
+			const generation = this.#generation;
+			this.#turnViewerReading = this.#ensureViewer()
+				.then(() => {
+					if (generation === this.#generation) {
+						this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
+					}
+				})
+				.catch(() => {
+					if (generation === this.#generation) {
+						this.#turnViewerFailedAt = this.#now();
+					}
+				})
+				.finally(() => {
+					this.#turnViewerReading = null;
+				});
+		}
+		const viewer = this.#viewer;
+		const unreadable = this.#turnViewerFailedAt !== Number.NEGATIVE_INFINITY;
+		if (!viewer || unreadable) {
+			return {
+				mine: 0,
+				others: 0,
+				pending: !unreadable,
+				asOf: null,
+				failed: 0,
+				gh: unreadable ? "unreadable" : "ok",
+			};
+		}
+		let mine = 0;
+		let others = 0;
+		let failed = 0;
+		let pending = false;
+		let oldest: number | undefined;
+		for (const name of repos) {
+			const state = this.#state(name);
+			if (state.listedAt === undefined) {
+				if (state.error !== null && state.reading === null) failed++;
+				else pending = true;
+				continue;
+			}
+			oldest = Math.min(oldest ?? state.listedAt, state.listedAt);
+			for (const row of (await this.#repoView(name, state)).rows) {
+				if (row.section !== "turn" || row.hidden !== null) continue;
+				if (sameLogin(row.author.login, viewer.login)) mine++;
+				else others++;
+			}
+		}
+		for (const name of repos) {
+			const state = this.#state(name);
+			if (state.reading || this.#now() - state.checkedAt < interval) continue;
+			const [owner = "", repo = ""] = name.split("/");
+			void this.repo(owner, repo).catch(() => {});
+		}
+		return {
+			mine,
+			others,
+			pending,
+			asOf: oldest === undefined ? null : new Date(oldest).toISOString(),
+			failed,
+			gh: "ok",
+		};
+	}
+
+	/**
+	 * Test hook only (testHooks): makes every repo's data `ms` older, so the
+	 * next turnCounts starts a refresh without waiting.
+	 */
+	ageForTests(ms: number): void {
+		for (const state of this.#repos.values()) {
+			state.checkedAt -= ms;
+			if (state.listedAt !== undefined) state.listedAt -= ms;
+		}
 	}
 
 	/** The viewer's login, "" while it can't be read. */

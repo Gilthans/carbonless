@@ -317,7 +317,7 @@ describe("ShortcutsProvider", () => {
 		press("?", { shiftKey: true });
 		expect(helpOpen()).toBe(true);
 		expect(
-			screen.getByText("Keyboard shortcuts", { selector: "h2" }),
+			screen.getByRole("heading", { level: 2, name: "Keyboard shortcuts" }),
 		).toBeVisible();
 		press("?", { shiftKey: true });
 		expect(helpOpen()).toBe(false);

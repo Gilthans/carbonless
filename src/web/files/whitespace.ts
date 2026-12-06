@@ -1,4 +1,3 @@
-import { keptOnBothSides } from "../../shared/diffHunk";
 import { orderHunkRuns, runs } from "../../shared/hunkOrder";
 import type { DiffRow, HunkItems, LinePair } from "../../shared/hunkPairs";
 import type { Partners } from "../../shared/pairOrder";
@@ -77,12 +76,8 @@ export function pairRun(
 	const rows: DiffRow[] = [];
 	let d = 0;
 	let a = 0;
-	// A row not reviewed then but unchanged since (CAR-332) stays a line
-	// of its own: a `~` row would leave its old side out. Its twin keeps
-	// its `~` (one-sided, the twin is a row of its own): the view's `~`
-	// rows are the pieces' whitespace cut (CAR-218, CAR-340).
 	const one = (line: DiffLine): DiffRow =>
-		!twins.has(line) || keptOnBothSides(line)
+		!twins.has(line)
 			? { kind: "line", line }
 			: line.kind === "del"
 				? { kind: "ws", del: line }
@@ -95,9 +90,7 @@ export function pairRun(
 		const del = dels[i] as DiffLine;
 		const j = addAt.get(twins.get(del) as DiffLine);
 		// Twins come in order; one already passed (never, but never twice).
-		if (j === undefined || j < a || keptOnBothSides(adds[j] as DiffLine)) {
-			continue;
-		}
+		if (j === undefined || j < a) continue;
 		upTo(i, j);
 		rows.push({ kind: "ws", del, add: adds[j] as DiffLine });
 		d = i + 1;
@@ -110,8 +103,6 @@ export function pairRun(
 /** A hunk's run and the rows the view shows for it. */
 export interface ViewRun {
 	key?: string;
-	/** A run of orphan lines (DiffLine.orphan, CAR-216). */
-	orphan?: true;
 	lines: DiffLine[];
 	rows: DiffRow[];
 }

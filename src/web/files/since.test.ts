@@ -73,9 +73,16 @@ const view = (files: FileView[]): ReviewView => ({
 	progress: { clusters: counts, lines: counts, files: { ...counts, done: 0 } },
 });
 
+/**
+ * An engine answer. Most of these tests model whole clusters, no pieces:
+ * as without an interdiff (the view then shows whole clusters, and counts
+ * each). The pieces' tests pass "available" (CAR-444: only what the
+ * pieces show counts).
+ */
 const answer = (
 	files: RereviewAnswer["files"],
 	toRead = { files: 1, clusters: 2 },
+	interdiff: RereviewAnswer["interdiff"] = "unavailable",
 ): RereviewAnswer => ({
 	from: 1,
 	toHead: "h",
@@ -88,7 +95,7 @@ const answer = (
 		virtualRebase: "ok",
 		virtualHead: null,
 	},
-	interdiff: "available",
+	interdiff,
 	files,
 	toRead,
 	threads: [],
@@ -479,7 +486,8 @@ describe("counts follow the since view (its pieces)", () => {
 				pieces: [...pieces, piece(20, [[0, 1]], [[30, 31]], { key: "n" })],
 			},
 		],
-		{ files: 1, clusters: 6 },
+		{ files: 1, clusters: 5 },
+		"available",
 	);
 	const at = (k = ten(), marks?: SinceMark[]) =>
 		({
@@ -492,11 +500,12 @@ describe("counts follow the since view (its pieces)", () => {
 			...(marks ? { sinceMarks: marks } : {}),
 		}) as ReviewView;
 
-	it("progress counts units: pieces, and the rest only the full diff shows", () => {
+	it("progress counts units: the pieces alone, never the rest only the full diff shows (CAR-444)", () => {
 		const fresh = sinceProgress(unitsOf(ans, at()));
-		// 4 pieces of the file + n's piece + n's rest (2 lines no piece owns).
-		expect(fresh.clusters).toEqual({ total: 6, reviewed: 0, crossedOff: 0 });
-		expect(fresh.lines.total).toBe(1 + 2 + 1 + 3 + 1 + 2);
+		// 4 pieces of the file + n's piece; n's 2 lines no piece owns are
+		// the full diff's.
+		expect(fresh.clusters).toEqual({ total: 5, reviewed: 0, crossedOff: 0 });
+		expect(fresh.lines.total).toBe(1 + 2 + 1 + 3 + 1);
 		expect(fresh.files).toEqual({
 			total: 1,
 			reviewed: 0,
@@ -536,7 +545,7 @@ describe("counts follow the since view (its pieces)", () => {
 		expect(sinceProgress(unitsOf(ans, reverted)).clusters.reviewed).toBe(1);
 	});
 
-	it("the rest of a cluster no piece owns stays to read until the full diff marks it", () => {
+	it("the rest of a cluster no piece owns is never counted here: its piece ticked, nothing of it is left in the since view (CAR-444)", () => {
 		const nPiece = at(ten(), undefined);
 		nPiece.files[0]?.clusters.splice(1, 1, {
 			...cluster("n", "unreviewed", false, 3),
@@ -544,13 +553,10 @@ describe("counts follow the since view (its pieces)", () => {
 			reviewedLines: [[0, 1]],
 		});
 		const after = sinceProgress(unitsOf(ans, nPiece));
-		expect(after.clusters.reviewed).toBe(1);
-		const all = at(ten(), undefined);
-		all.files[0]?.clusters.splice(1, 1, {
-			...cluster("n", "reviewed", false, 3),
-			newCount: 3,
-		});
-		expect(sinceProgress(unitsOf(ans, all)).clusters.reviewed).toBe(2);
+		expect(after.clusters).toEqual({ total: 5, reviewed: 1, crossedOff: 0 });
+		expect(
+			unitsOf(ans, nPiece).filter((u) => u.cluster === "n" && u.rest),
+		).toEqual([]);
 	});
 
 	it("the full diff's to-read counts the snapshot's clusters", () => {
@@ -698,6 +704,40 @@ describe("the connector of the comparison open in the full diff counts as its ba
 });
 
 describe("eyesOf", () => {
+	it("an untouched file left unreviewed at PS1: unchanged since in the since view, never carried; read in the full diff (CAR-444)", () => {
+		const untouched = view([
+			file(0, "core.ts", [cluster("u", "unreviewed", false, 3)]),
+		]);
+		const ans = answer(
+			[
+				{
+					index: 0,
+					path: "core.ts",
+					conflict: false,
+					clusters: [{ key: "u", kind: "new", unchangedSince: true }],
+				},
+			],
+			{ files: 0, clusters: 0 },
+			"available",
+		);
+		const f = untouched.files[0] as FileView;
+		// The since view: nothing of it to read, not done either.
+		const since = sinceByFile(ans, untouched);
+		expect(since.get(0)?.left).toEqual({ units: 0, lines: 0 });
+		expect(eyesOf(f, since.get(0))).toBe("unchanged");
+		// The full diff viewing the same head: its own state, to read.
+		const full = sinceByFile(ans, untouched, false, true);
+		expect(full.get(0)?.left).toEqual({ units: 1, lines: 3 });
+		expect(eyesOf(f, full.get(0))).toBe("read");
+		// Reviewed in the full diff: done, carried (nothing left anywhere).
+		const done = view([
+			file(0, "core.ts", [cluster("u", "reviewed", false, 3)]),
+		]);
+		expect(
+			eyesOf(done.files[0] as FileView, sinceByFile(ans, done).get(0)),
+		).toBe("carried");
+	});
+
 	it("read for anything to look at, carried when every mark carried, null without an answer", () => {
 		const since = sinceByFile(a, v);
 		expect(eyesOf(v.files[0] as FileView, since.get(0))).toBe("read");
@@ -933,7 +973,7 @@ describe("shownView", () => {
 	});
 });
 
-describe("an unticked carried cluster in the since view (principle 2)", () => {
+describe("an unticked carried cluster in the since view (principle 2, CAR-444)", () => {
 	const carriedAnswer = answer(
 		[
 			{
@@ -954,7 +994,7 @@ describe("an unticked carried cluster in the since view (principle 2)", () => {
 		{ files: 0, clusters: 0 },
 	);
 
-	it("a carried mark is not counted; once the reviewer unticks it, it is to read, and its file needs eyes", () => {
+	it("a carried mark is not counted; unticked in the full diff, it is the full diff's to read: without an interdiff (whole clusters) the since view counts it, with one it shows and counts only what changed since", () => {
 		const carried = view([
 			file(0, "core.ts", [cluster("c", "reviewed", true, 4)]),
 		]);
@@ -988,7 +1028,13 @@ describe("an unticked carried cluster in the since view (principle 2)", () => {
 			total: 1,
 			reviewed: 1,
 			crossedOff: 0,
-		});
+		}); // With an interdiff: unchanged since, so nothing of it here (the
+		// full diff counts it).
+		const withInterdiff = { ...carriedAnswer, interdiff: "available" as const };
+		expect(toReadCount(unitsOf(withInterdiff, unticked), "clusters")).toBe(0);
+		expect(sinceProgress(unitsOf(withInterdiff, unticked)).clusters.total).toBe(
+			0,
+		);
 	});
 });
 

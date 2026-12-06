@@ -712,9 +712,7 @@ describe("FileDiff", () => {
 				expect(b).toHaveAttribute("aria-busy", "true");
 				expect(b).toHaveAccessibleDescription("Loading the comparison");
 				// Never the empty state while it waits.
-				expect(b).not.toHaveAccessibleDescription(
-					"The rest is in the full diff",
-				);
+				expect(b).not.toHaveAccessibleDescription("Nothing to read since PS1");
 			}
 			update({
 				sincePending: false,
@@ -732,7 +730,7 @@ describe("FileDiff", () => {
 			);
 		});
 
-		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and say where the rest is (CAR-333)", async () => {
+		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {
 			const f = file([cluster("k3")]);
 			setup(f, () => ({ status: 200, body: view(f) }), hunks, "clusters", {
 				since: 1,
@@ -742,7 +740,7 @@ describe("FileDiff", () => {
 			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
 				const b = screen.getByRole("button", { name });
 				expect(b).toBeDisabled();
-				expect(b).toHaveAccessibleDescription("The rest is in the full diff");
+				expect(b).toHaveAccessibleDescription("Nothing to read since PS1");
 			}
 		});
 

@@ -196,7 +196,7 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 	/**
 	 * PS1 on the PR's first head, PS2 on a second one that adds b.txt;
 	 * `all`: every change reviewed in both (else one cluster of a.txt in
-	 * PS1 and b.txt in PS2: the rest is left unreviewed, CAR-216's orphans).
+	 * PS1 and b.txt in PS2: the rest is left unreviewed, unchanged since PS1).
 	 */
 	const twoPatchsets = async (all = true) => {
 		const h1 = pr.head();
@@ -792,7 +792,7 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 		});
 	});
 
-	it("since view: lines left unreviewed at the earlier patch set show as the page shows them, marked notReviewedThen and changed: false, never as new code", async () => {
+	it("since view: only what changed between the patch sets, as the page shows it; lines left unreviewed at the earlier one are no part of it (CAR-444)", async () => {
 		// PS1: only a.txt's first change reviewed; line 26 and new.txt not.
 		await twoPatchsets(false);
 		const s = await joined();
@@ -801,7 +801,7 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 				path: string;
 				changed?: boolean;
 				diff: string;
-				notReviewedThen?: { LEFT: Ranges; RIGHT: Ranges };
+				notReviewedThen?: unknown;
 			}[];
 			unchanged?: number;
 		};
@@ -815,24 +815,13 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			expect(res.statusCode, res.body).toBe(200);
 			if ((res.json() as FileHunks).hunks.length > 0) pageShows.push(f.path);
 		}
-		expect(pageShows).toEqual(["a.txt", "b.txt", "new.txt"]);
+		expect(pageShows).toEqual(["b.txt"]);
 		expect(d.files.map((f) => f.path)).toEqual(pageShows);
-		expect(d.unchanged).toBeUndefined();
-		const by = (p: string) => d.files.find((f) => f.path === p);
-		expect(by("b.txt")).toMatchObject({ changed: true });
-		expect(by("b.txt")?.notReviewedThen).toBeUndefined();
-		expect(by("a.txt")).toMatchObject({
-			changed: false,
-			notReviewedThen: { LEFT: [[26, 26]], RIGHT: [[26, 26]] },
-		});
-		// An unreviewed base edit reads as the one edit it is (CAR-332): its
-		// new line stays `+` below the base line, never ` ` (which would
-		// read as the author removing `line 26` since PS1).
-		expect(by("a.txt")?.diff).toContain("-line 26\n+line 26 changed");
-		expect(by("new.txt")).toMatchObject({
-			changed: false,
-			notReviewedThen: { LEFT: [], RIGHT: [[1, 1]] },
-		});
+		// a.txt and new.txt didn't change since PS1: nothing to show.
+		expect(d.unchanged).toBe(2);
+		for (const f of d.files) expect(f).not.toHaveProperty("notReviewedThen");
+		expect(d.files[0]).toMatchObject({ changed: true });
+		expect(d.files[0]?.diff).toContain("+b");
 	});
 
 	describe("cluster layouts (CAR-240): clusters, split, merge, reset", () => {

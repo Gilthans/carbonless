@@ -9,6 +9,7 @@
 // this one forked from most recently (fewest commits since the merge-base).
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { defaultBase } from "./fork-point.mjs";
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
@@ -17,28 +18,7 @@ const passthrough = args.filter((a) => a.startsWith("--") && a !== "--dry-run");
 const git = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();
 const lines = (s) => s.split("\n").filter(Boolean);
 
-const base =
-	args.find((a) => !a.startsWith("--")) ?? process.env.CRB_BASE ?? forkPoint();
-
-/** The local branch with the fewest commits between its merge-base and HEAD. */
-function forkPoint() {
-	const current = git("rev-parse", "--abbrev-ref", "HEAD");
-	let best = { ref: "HEAD", ahead: Number.POSITIVE_INFINITY };
-	for (const ref of lines(
-		git("for-each-ref", "--format=%(refname:short)", "refs/heads"),
-	)) {
-		if (ref === current) continue;
-		let mb;
-		try {
-			mb = git("merge-base", "HEAD", ref);
-		} catch {
-			continue;
-		}
-		const ahead = Number(git("rev-list", "--count", `${mb}..HEAD`));
-		if (ahead < best.ahead) best = { ref, ahead };
-	}
-	return best.ref;
-}
+const base = defaultBase(args.find((a) => !a.startsWith("--")));
 
 // Committed since base, staged, unstaged and untracked.
 const changed = [
@@ -86,6 +66,8 @@ const E2E_MAP = [
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
+	// The tree route's path check (CAR-268): the Rendered view's images.
+	[/^src\/server\/treePath\.ts$/, ["markdown-renderer"]],
 	// Selecting text in the Rendered view (CAR-356).
 	[
 		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
@@ -129,6 +111,12 @@ const E2E_MAP = [
 	[
 		/^src\/shared\/(linePairing|tokenize|hunkPairs)\.ts$/,
 		["linePairing", "inlineDiff", "rereview", "agent"],
+	],
+	// The petal burst (CAR-404): its shapes and layer; where writes fire it
+	// (threadWrites, the send buttons) stay unmapped: every page.
+	[
+		/^src\/web\/flair\/petalBurst|^src\/web\/flair\/PetalBursts|^e2e\/petal-burst\.spec\.ts$/,
+		["petal-burst"],
 	],
 	// The glossary (CAR-335): its model and matcher, its store and its
 	// routes; the underlines, card and panel are its own spec's.
@@ -341,7 +329,7 @@ const E2E_MAP = [
 	[/^src\/server\/mcp\//, ["agent", "agent-join", "agent-reads"]],
 	[
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
-		["design", "mobile"],
+		["design", "mobile", "canvas"],
 	],
 	// The marigold bloom (CAR-401): where it hooks in (a file's status, the
 	// meter, the own-mark note) and its own spec.

@@ -79,6 +79,56 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   file), `CRB_TRACE_KEEP_DAYS` (14), `CRB_TRACE_MAX_MB` (1024 in all),
   raised to at least 1 MiB, 1 day and one file's size.
 
+### Startup (CAR-420)
+
+crb serve's start is traced step by step, from the process's start
+(`performance.timeOrigin`) on. `crb serve: listening` spans the whole start,
+its attributes saying whether Node's compile cache was found warm
+(`compile_cache.status`: `enabled`, `already_enabled`, `failed`, `disabled`;
+`compile_cache.entries`, the modules cached for this build and Node, 0 on a
+build's first start; `compile_cache.hit`), `node.version` and
+`os.platform`. Under it, a `startup: <step>` span per step, kept before the
+tracer exists (`src/server/startup.ts`) and written once it listens:
+
+| step | what |
+| --- | --- |
+| `spawn` | from the update helper's spawn to Node's start (only after an update: `$CRB_SPAWNED_AT`) |
+| `node boot` | Node's own start (`performance.nodeTiming.bootstrapComplete`) |
+| `entry imports` | loading `src/cli.ts`'s static imports |
+| `compile cache` | turning the compile cache on (and counting it) |
+| `mailbox tracing` | reading config for the mailbox's trace directory |
+| `load main` | loading `main.js` and its imports |
+| `tracer` | making the tracer, pruning old trace files |
+| `load fastify` | loading Fastify |
+| `load server` | loading `serve.js`: the rest of the server a page needs |
+| `config`, `own log`, `access key`, `agent checkouts`, `services` | `startServer`'s steps before the app |
+| `app` | `buildApp`: hooks and routes registered |
+| `listen` | binding the port |
+| `server state` | the new key, `server.json` |
+| `update check` | starting the update check (it asks npm in the background) |
+| `mailbox timer`, `cache upkeep`, `maintenance` | after listening: loading each module and starting it (CAR-433) |
+| `flush compile cache` | writing the compile cache, once those started (`compile_cache.entries` after it); it blocks the loop, so it can delay the first request |
+
+What no page needs loads only after listening (CAR-433): the mailbox, cache
+upkeep and maintenance in the next turn of the loop; the MCP SDK (with zod
+and ajv) on the first `/mcp` call, or 10 s after listening
+(`$CRB_MCP_WARM_MS`, `off` for none; `src/server/serve.ts`); the agent SDK
+and cross-spawn on an agent's first start; Fastify's ajv and
+fast-json-stringify only for a route with a schema
+(`src/server/lazyCompilers.ts`; crb has none, and a `headers` schema is
+refused). About half the modules a start loaded before (627 to 318 on
+Linux). Each background start runs on its own: one that fails is logged
+(`<step> failed to start: …`) and the rest still start. `close()` stops
+every one that started, and none starts after it.
+`src/serveStartup.test.ts` (Linux and CI's Windows job) fails when one of
+them loads before crb says it listens.
+
+`crb serve: first request` spans from the process's start to the first
+traced request's answer (`request`, `status`), once per server, whoever
+asked (`crb <pr>`'s handshake, a page polling through the restart).
+`waited_ms` is the idle time between listening and that request: a long
+one means nobody asked sooner, not a slow start.
+
 `pnpm test-profile <the trace dir> [--since 1d] [--top N]` reads it as a
 server (a directory with crb serve's files and no `run.json`): the span
 count and time window, the slowest routes by p95 (n, total, p50, p95,
@@ -134,7 +184,11 @@ The `crb: …` phases are spans too while tracing, the calls under them
 nested. Since CAR-296, `crb: clone` spans only a first clone (it used to
 wrap every open's `ensureClone`, its lock and checks included: an open
 of a cloned repo now has no `crb: clone` span), and `crb: fetch pr` is
-fetchPr's own, under the repo lock, so a head check's fetch has one too.
+a PR fetch's own, under the repo lock, so a head check's fetch has one too.
+Since CAR-416 fetchPrs of one clone share fetches (those asked while one
+runs go in the next, together): one `crb: fetch pr` span may serve several
+opens, and an open's may start before `gh pr view` ends (fetched against a
+guessed base beside it).
 Compare runs from before that change by `git fetch` rather than by
 these spans.
 

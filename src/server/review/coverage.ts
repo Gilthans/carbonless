@@ -114,51 +114,38 @@ function withLinesCarried(
 		: view;
 }
 
-/** A cluster of a patch set and the lines the reviewer marked on it, by hand. */
-export interface HumanMarks {
+/** A cluster of a patch set and the lines it counts as marked there. */
+export interface EffectiveMarks {
 	cluster: Cluster;
 	reviewed: LineRanges;
 	crossed: LineRanges;
 }
 
 /**
- * The lines the reviewer marked reviewed and crossed off by hand on each
- * cluster of a patch set (its snapshot and folded states), by cluster
- * key, under the coverage join's rules (clusters sharing a key: none). A
- * mark the engine carried (a cluster's, or lines') is no one's here: only
- * a human mark carries on (principle 2, as the `carried` guard). Beside
- * a line carry, the lines the reviewer marked are theirs (CAR-333). What
- * a later since view's line carry reads (CAR-195).
+ * The lines each cluster of a patch set counts as reviewed and crossed
+ * off (its snapshot and folded, content-checked states), by cluster key,
+ * under the coverage join's rules (clusters sharing a key: none): the
+ * reviewer's own marks and the marks carried into it (a cluster's or
+ * lines'), as its full view shows them. What a later since view's line
+ * carry reads (CAR-195), so a mark carries on through any number of
+ * patch sets, hop by hop under the same rules (CAR-443). A line the
+ * reviewer unticked there holds nothing: no older mark comes back. A
+ * carry whose lines read otherwise was dropped by the content check
+ * before this (statesOf, verifiedMarks), so it never seeds another.
  */
-export function humanMarksOf(
+export function effectiveMarksOf(
 	snapshot: Snapshot,
 	states: ReadonlyMap<string, StateEntry>,
-): Map<string, HumanMarks> {
-	const out = new Map<string, HumanMarks>();
+): Map<string, EffectiveMarks> {
+	const out = new Map<string, EffectiveMarks>();
 	const twice = new Set<string>();
 	for (const file of snapshot.files) {
 		for (const c of file.clusters) {
 			if (out.has(c.key)) twice.add(c.key);
-			const stored = states.get(c.key);
-			const human = stored && !stored.carried ? ownOf(stored) : undefined;
-			const { reviewed, crossed } = marksOf(clusterView(c, human));
+			const { reviewed, crossed } = marksOf(clusterView(c, states.get(c.key)));
 			out.set(c.key, { cluster: c, reviewed, crossed });
 		}
 	}
 	for (const key of twice) out.delete(key);
 	return out;
-}
-
-/** A stored state without the lines the engine carried into it (CAR-333). */
-function ownOf(stored: StateEntry): StateEntry {
-	const carry = stored.linesCarried;
-	if (!carry) return stored;
-	const { linesCarried: _, lines, crossed, ...rest } = stored;
-	const own = subtract(lines ?? [], carry.lines);
-	const ownCrossed = subtract(crossed ?? [], carry.lines);
-	return {
-		...rest,
-		...(own.length > 0 ? { lines: own } : {}),
-		...(ownCrossed.length > 0 ? { crossed: ownCrossed } : {}),
-	};
 }

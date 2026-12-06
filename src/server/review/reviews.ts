@@ -39,12 +39,14 @@ import {
 	type ShapeCode,
 } from "./events.js";
 import {
+	foldChecked,
 	foldLegacy,
 	foldProgress,
 	legacyPatchsets,
 	type PatchsetRecord,
 	type ProgressState,
 } from "./fold.js";
+import { CarryVerdicts } from "./lineMarks.js";
 import { carriesOf, lineCarriesOf, lineWrite } from "./lineWrite.js";
 import { pruneOlderThan, STAMP_MAX_AGE_MS } from "./refStamp.js";
 import { RefConflictError, RefStore } from "./refStore.js";
@@ -253,7 +255,10 @@ export interface PrView {
  * `^<head>`. Each such view gets a review of its own and never touches the
  * PR's real one. (`^` never occurs in an ISO time, `@` never in an OID.)
  */
-export const prKey = (pr: ReviewPr, view: PrView = {}) =>
+export const prKey = (
+	pr: Pick<ReviewPr, "owner" | "repo" | "number">,
+	view: PrView = {},
+) =>
 	`${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}${view.asOf ? `@${view.asOf}` : ""}${view.head ? `^${view.head}` : ""}`;
 const lookupRef = (key: string) =>
 	`refs/crb/lookup/github-pr/${createHash("sha256").update(key).digest("hex")}`;
@@ -287,6 +292,11 @@ export class ReviewService {
 	readonly #folds = new Map<string, ProgressState>();
 	/** Snapshots the default source built, by snapshot id. */
 	readonly #built = new Map<string, Promise<Snapshot>>();
+	/**
+	 * Chained carries' content-check verdicts (CAR-443): an earlier patch
+	 * set's snapshot is built once for them, never again for a fold.
+	 */
+	readonly #verdicts = new CarryVerdicts();
 
 	constructor(
 		private readonly store: RefStore,
@@ -349,9 +359,11 @@ export class ReviewService {
 
 	/**
 	 * The snapshots folding `events` for `need` takes (legacyPatchsets),
-	 * besides `known`: one that can't be built is left out (its old marks
-	 * read unreviewed: fail closed). Built only when asked for: a review
-	 * written since CAR-373 needs none.
+	 * besides `known`, and those a chained carry's source needs while no
+	 * verdict of its checks is kept (foldChecked, CAR-443): one that can't
+	 * be built is left out (its old marks read unreviewed, its carried
+	 * lines carry no further: fail closed). Built only when asked for: a
+	 * review written since CAR-373 needs none beyond those.
 	 */
 	async #snapshotsFor(
 		reviewId: string,
@@ -373,7 +385,14 @@ export class ReviewService {
 					}
 				}),
 		);
-		return out;
+		const { snapshots } = await foldChecked(
+			events,
+			out,
+			need,
+			this.#verdicts,
+			(record) => this.#source(record, reviewId, slug),
+		);
+		return snapshots;
 	}
 
 	/**
@@ -403,10 +422,14 @@ export class ReviewService {
 			known,
 			need,
 		);
-		const folded = foldProgress(events, snapshots, need);
+		const folded = foldProgress(events, snapshots, need, this.#verdicts);
 		// Kept only when every snapshot it needed was there: one that failed
 		// to build is tried again on the next read.
-		if (tip !== null && wanted.every((r) => snapshots.has(r.revision))) {
+		if (
+			tip !== null &&
+			folded.unchecked.size === 0 &&
+			wanted.every((r) => snapshots.has(r.revision))
+		) {
 			if (this.#folds.size >= MAX_FOLDS) {
 				const oldest = this.#folds.keys().next().value;
 				if (oldest !== undefined) this.#folds.delete(oldest);
@@ -417,7 +440,10 @@ export class ReviewService {
 	}
 
 	/** The review of this PR (or of `view` of it), or null if nobody started one. */
-	findReview(pr: ReviewPr, view: PrView = {}): Promise<string | null> {
+	findReview(
+		pr: Pick<ReviewPr, "owner" | "repo" | "number">,
+		view: PrView = {},
+	): Promise<string | null> {
 		return this.#readLookup(lookupRef(prKey(pr, view)));
 	}
 
@@ -747,7 +773,12 @@ export class ReviewService {
 		// take writes and the stamps must follow the new tip's events. A mark
 		// never lands silently on a patch set that became read-only (CAR-229).
 		await this.store.appendBuilt(ref, slug, (current) => {
-			const folded = foldProgress(current, lookup, [snapshot.revision]);
+			const folded = foldProgress(
+				current,
+				lookup,
+				[snapshot.revision],
+				this.#verdicts,
+			);
 			checkWritable(folded, snapshot);
 			const stamp = stamper(current);
 			// Every change of the call in one commit: a reader (a reload, another

@@ -65,6 +65,14 @@ export interface FileSince {
 	markdownBlocks?: true;
 	/** Over the size cap in this comparison (CAR-365): Rendered shown disabled. */
 	markdownSkipped?: MarkdownSkipped;
+	/** The interdiff changes it at file level: its file-level cluster is to read here (CAR-444). */
+	fileLevelSince?: true;
+	/**
+	 * The full diff still has unreviewed clusters in it (with "Ignore
+	 * whitespace" on, not counting whitespace-only ones): with no unit
+	 * left, the file is unchanged since, never "carried" (eyesOf, CAR-444).
+	 */
+	unreviewed?: boolean;
 	/**
 	 * The file's units (sinceUnits) not marked yet, by kind: what its
 	 * header chips count, dropping as pieces are marked; `carried` counts
@@ -84,14 +92,25 @@ export interface FileSince {
 	left: { units: number; lines: number };
 }
 
-/** The since view's units under the view's marks (sinceUnits). */
-export function unitsOf(answer: RereviewAnswer, view: ReviewView): SinceUnit[] {
+/**
+ * The since view's units under the view's marks (sinceUnits): only what
+ * it shows (CAR-444), or, `full` (the full diff's per-file state: its
+ * dots and "needs eyes"), every rest too, as the full diff shows every
+ * unreviewed line (principle 2). Without an interdiff the since view shows
+ * whole clusters: every rest.
+ */
+export function unitsOf(
+	answer: RereviewAnswer,
+	view: ReviewView,
+	full = false,
+): SinceUnit[] {
 	const viewFiles = new Map(view.files.map((f) => [f.index, f]));
 	return sinceUnits(
 		answer.files,
 		answer.from,
 		(index) => viewFiles.get(index)?.clusters ?? [],
 		view.sinceMarks,
+		full || answer.interdiff !== "available" ? "all" : "shown",
 	);
 }
 
@@ -185,12 +204,15 @@ export function unitsFinish(
 /**
  * What the engine says, by file index, over the view's files and marks.
  * With "Ignore whitespace" on, a file's counts leave its whitespace-only
- * units out (countedFileUnits).
+ * units out (countedFileUnits). `full`: for the full diff (the base on
+ * the branch, a newer head viewed), whose dots and "needs eyes" count
+ * every unreviewed line, never only the since view's (unitsOf).
  */
 export function sinceByFile(
 	answer: RereviewAnswer,
 	view: ReviewView,
 	ignoreWhitespace = false,
+	full = false,
 ): Map<number, FileSince> {
 	const out = new Map<number, FileSince>();
 	const viewFiles = new Map(view.files.map((f) => [f.index, f]));
@@ -202,6 +224,13 @@ export function sinceByFile(
 			...(file.markdownSkipped
 				? { markdownSkipped: file.markdownSkipped }
 				: {}),
+			...(file.fileLevelSince ? { fileLevelSince: true as const } : {}),
+			unreviewed: (() => {
+				const whole = viewFiles.get(file.index);
+				if (!whole) return false;
+				const f = ignoreWhitespace ? withoutWhitespaceOnly(whole) : whole;
+				return f.clusters.some((c) => c.state === "unreviewed");
+			})(),
 			counts: {
 				reworked: 0,
 				new: 0,
@@ -217,7 +246,7 @@ export function sinceByFile(
 		});
 	}
 	const byIndex = new Map<number, SinceUnit[]>();
-	for (const u of unitsOf(answer, view)) {
+	for (const u of unitsOf(answer, view, full)) {
 		const list = byIndex.get(u.index);
 		if (list) list.push(u);
 		else byIndex.set(u.index, [u]);
@@ -271,8 +300,7 @@ export function goneFileView(file: { index: number; path: string }): FileView {
 
 /**
  * How much is still to read in the unit: the since view's units not
- * marked yet (pieces, and the rest of a reworked or new cluster only the
- * full diff shows). Files: those with any. `units` are the bar's own
+ * marked yet (its pieces: what changed since, CAR-444). Files: those with any. `units` are the bar's own
  * (countedUnits): with "Ignore whitespace" on, a file of nothing else
  * counts nowhere on the bar, its "to read" included, though its row and
  * header keep their counts (sinceByFile).
@@ -472,21 +500,27 @@ export function liveToRead(
 	return { files: files.size, clusters, gone };
 }
 
+/** The tree's dot for a file in a comparison (eyesOf). */
+export type Eyes = "read" | "carried" | "unchanged";
+
 /**
  * The tree's dot for a file in a comparison the engine has answered:
- * "read" when anything in it needs eyes (a unit not marked: sinceUnits
- * leaves no unmarked line out; or a conflict), "carried" when every mark carried over; null
- * without an answer for it.
+ * "read" when anything in it needs eyes (a unit not marked, by the units
+ * `since` was counted with: the since view's own, or the full diff's
+ * every rest; or a conflict); "unchanged" when nothing of the since view
+ * is left but the full diff still has unreviewed lines (unchanged since
+ * the compared patch set, never reviewed there: not carried, CAR-444);
+ * "carried" when nothing is left anywhere; null without an answer for it.
  */
 export function eyesOf(
 	_file: FileView,
 	since: FileSince | undefined,
-): "read" | "carried" | null {
+): Eyes | null {
 	if (!since) return null;
 	if (since.conflict || since.left.units > 0) {
 		return "read";
 	}
-	return "carried";
+	return since.unreviewed === true ? "unchanged" : "carried";
 }
 
 /**

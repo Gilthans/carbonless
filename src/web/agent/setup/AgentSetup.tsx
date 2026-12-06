@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { FiligreeLabel, TITLE_FLOURISH } from "../../brand/Filigree";
 import { Spinner } from "../../Spinner";
 import { Tooltip, TooltipLayer } from "../../Tooltip";
 import { NOT_PHONE, useMedia } from "../../useMedia";
@@ -143,9 +144,9 @@ function AgentSetup(props: {
 					<SparkleFillIcon size={20} aria-hidden className="text-agent-ink" />
 					<h2
 						id={titleId}
-						className="text-xl font-bold tracking-[-0.01em] text-ink"
+						className="min-w-0 flex-1 text-xl font-bold tracking-[-0.01em] text-ink"
 					>
-						{title}
+						<FiligreeLabel label={title} size={TITLE_FLOURISH} />
 					</h2>
 					<Tooltip content="Close" describe={false}>
 						{(trigger) => (

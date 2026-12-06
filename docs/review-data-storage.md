@@ -168,6 +168,17 @@ refs/crb/inbox/<reviewer>                                         one per review
   `gc --auto` a fetch may trigger never prunes an unreferenced head, and the
   fetch is redone on every open anyway. crb packs the clone itself instead,
   without ever pruning: "Clone maintenance" below.
+  Every fetch from origin negotiates with the project's branches
+  (`--negotiation-tip=refs/heads/*`, `refs/remotes/*`) and the PR's own
+  history: the head this process fetched for it last, and its review's
+  `patchsets/*` pins (one review's few refs, never `refs/crb/*` as a whole).
+  crb's other commits, which GitHub never has, are not sent as haves, so a
+  fetch costs the same however many reviews the clone holds, and a small
+  push to a fork's PR fetches the push, not the PR again (CAR-416,
+  `openFetch.test.ts`; before, a fetch sent one have per review ref: 26
+  with 25 refs, 101 with 100). A fetch of commits by OID (a force-push's
+  dropped commits) negotiates with the PR heads fetched lately and the
+  patch sets of the reviews opened lately in that clone (16 of each).
 
 Ref name limits with the default loose-file ref storage (tested on Linux): about
 250 bytes per path component (git adds `.lock` to the filename while writing),
@@ -541,16 +552,34 @@ source lines' text (`contentHash`); a cluster's state is derived only
 after checking every carried run against the target snapshot's text at
 its lines (`verifiedMarks`): lines that read otherwise, or that are no
 changed lines, count as unmarked, so a translation bug can never mark
-lines of other content (principle 2). The fold itself stays diff-free. The fold sets a target line only when its source line
-holds, at that moment, the reviewer's **own** mark in that state (never a
-carried one: principle 2, one carry never feeds another); a `lines` entry
+lines of other content (principle 2). The fold sets a target line only when its source line
+holds, at that moment, a mark in that state, the reviewer's own or one
+carried into it (CAR-443: marks carry hop by hop, through any number of
+patch sets; before, one carry never fed another, and a line carried into
+PS2 was lost at PS3). Principle 2 holds hop by hop, in the engine and in
+the fold alike: a carried source line counts only after its own content
+check passes on the source patch set's snapshot (`verifiedMarks`, as
+`statesOf` reads that patch set), so a carry whose lines read otherwise
+never seeds another; with no source snapshot the fold carries on only the
+source's own marks (fail closed). This is the one place the fold reads a
+diff for a review written since CAR-373, and only once per patch set: a
+check's verdict on a patch set's text never changes, so the readers keep
+the verdicts (`CarryVerdicts`, by patch set, file and check: a few dozen
+bytes each) and a fold reads them instead of the snapshot. A fold that
+met a carried source line with neither names that patch set `unchecked`;
+`foldChecked` builds those snapshots and folds again. A session's review
+service and Home each keep a verdict cache while they live, so an earlier
+patch set's snapshot is built at most once for it per cache, however
+many recounts the marks cause (Home's snapshot LRU keeps only a few). An earlier patch set is
+read-only once a later one starts, each hop has its own content check,
+and an untick at a patch set carries nothing from it; a `lines` entry
 only from the patch set the target follows. A cluster whose every line was
 carried from one patch set by one cluster rule reads as a whole carry
 ("carried" chip, and it carries on whole); otherwise its carried lines
 show as line carries ("N carried").
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
-since CAR-373 folds with no diff. Old events are read through the patch
+since CAR-373 folds with no diff, but for a chained carry's source with no kept verdict (above). Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
 viewed, and those its `marks-carried` come from, on and on;
 `legacyPatchsets` names them), built lazily from the pins (the session's
@@ -719,7 +748,7 @@ engine computes it for the since view's hunks, `interdiffFileHunks`):
   patch set's own, in a file whose head file pairs with it), the earlier
   patch set didn't add it, no row `baseLine` places claims that base
   line, and with the same text guard (CAR-277; otherwise the cluster's
-  line is also an orphan row, shown twice). Never by text alone: a twin elsewhere (a blank line, a `}`)
+  line stays unmarked, to read in the full diff). Never by text alone: a twin elsewhere (a blank line, a `}`)
   is another line. A line the earlier patch set added, or one that can't
   be mapped, is none of the cluster's.
 - A cluster line no piece shows is unchanged since the earlier patch set.
@@ -758,14 +787,16 @@ crossed off, with no tick: as a carried cluster does, line by line
 - **One to one.** Each earlier line stands for at most one line of the file
   (itself or one twin, whichever is asked first).
 
-The earlier marks are read through the coverage join, by hand only
-(`humanMarksOf`: a mark still the engine's, a cluster's or lines', carries
-no further, as with `carried`). A hand mark of part of the cluster (a
+The earlier marks are read through the coverage join as the full view
+shows them (`effectiveMarksOf`): the reviewer's own and those carried into
+that patch set, a cluster's or lines', so a mark carries on hop by hop
+through any number of patch sets (CAR-443; before, a carried mark carried
+no further and lines carried into PS2 read unreviewed at PS3). A hand mark of part of the cluster (a
 since piece's tick) writes the cluster's whole set of marks, carried lines
 included, but **doesn't adopt** them (CAR-333): the fold keeps a carried
 line carried while the new marks hold it the way it was carried (see
 `lines-state` below), so ticking other lines leaves the "N carried" chip
-and the carry stops at this patch set. Only a line the reviewer changes
+(the carried lines carry on to the next push all the same). Only a line the reviewer changes
 (unticks, crosses off, or ticks again after unticking) becomes their own
 mark. A bulk mark marks only what the view shows (the owner,
 2026-11-29: "Never mark something that wasn't visible to the
@@ -774,23 +805,16 @@ cluster's box and the file's "Mark remaining" write a whole
 `cluster-state` and confirm them as the reviewer's; in the since view,
 which hides them, "Mark remaining" marks only its pieces' lines
 (`sinceMarkRest`), so the carried lines stay carried. Their own lines beside the carried
-ones carry on to a later patch set like any hand mark (`humanMarksOf`
-and the fold's guard read a mixed cluster line by line, `marks −
-linesCarried`). A line with no counterpart, or one whose
-counterpart wasn't marked, gets nothing (principle 2): an **orphan**
-(CAR-216, `orphanLines`). The since view shows it at its place as the
-change it is (an added line at its new number, a removed base line with
-its base number), each run of them a piece of its own chipped "not
-reviewed in PS*n*". An added one unchanged since keeps its old number
-too (CAR-332, `keptOnBothSides`): the since view's old side stays that
-patch set's file, line for line, and the row aligns as the unchanged
-line it is (a stretch of changes ends at it), only its new side drawn as
-the change still to read. Its box marks exactly those lines with the same
-`lines-state` as any piece (nothing new is stored). Typically git aligned
-the base's identical lines another way in each patch set's diff (a blank
-that was context becomes an added one). Computed on read from the
-target's clusters, after the carries; should placing one fail, it stays
-the cluster's "rest", to read until marked in the full diff.
+ones carry on to a later patch set with them (`effectiveMarksOf` and the
+fold's guard read a mixed cluster line by line). A line with no counterpart, or one whose
+counterpart wasn't marked, gets nothing (principle 2): it stays
+unmarked, to read in the full diff. The since view shows only what
+changed since the earlier patch set (CAR-444), so such a line has no row
+there and its counts leave it out (`sinceUnits` counts a line cluster's
+pieces only); its old side is that patch set's file, line for line.
+Typically git aligned the base's identical lines another way in each
+patch set's diff (a blank that was context becomes an added one), or the
+reviewer left the line unreviewed there.
 Stored as one `lines-carried` event in the start's commit, beside
 `carried`; the viewed head shows the same carries before that
 (`overlayCarries`, from the engine's answer: each reworked or new
@@ -875,11 +899,19 @@ ever holds it. The format is unchanged: a crb from before CAR-297 neither shows 
 **Counts follow the view** (owner, 2026-11-08: "all the counts should be
 related to the interdiff, not the base diff"). In the since view every
 count is over its **units** (`sinceUnits`, `src/shared/pieces.ts`): each
-piece, and the rest of a cluster no piece owns (only the full diff shows
-it: lines unchanged since a line not reviewed then, or a cluster the
-interdiff doesn't show) for a reworked or new cluster and for any whose
-mark is not the engine's carry (one the reviewer unticked), marked as the
-folded marks say: no unmarked line is left out (principle 2). A since view
+piece, marked as the folded marks say, and a file-level cluster no piece
+owns. The rest of a line cluster no piece owns (lines unchanged since,
+left unreviewed or unticked) is the full diff's to count, never the
+since view's (CAR-444: the since view shows and counts only what changed
+since); the full diff counts every unmarked line (principle 2). A
+file-level cluster is a unit only when the interdiff changes the file at
+file level, a rename since included (the answer's `fileLevelSince`); one left unreviewed and
+untouched since has no row there either. A reworked or new cluster with
+no unit is `unchangedSince` in the answer: the verdict's since line
+leaves it out too (`ENGINE_VERSION` 16). The full diff of a newer head
+keeps its own per-file state (its dots and "needs eyes" count every
+rest). Without an interdiff the view shows whole clusters, and the rest
+of each counts there as a unit of its own. A since view
 with no units says "Nothing to read", and one the engine failed "Not
 counted": never the full diff's numbers. The progress bar
 (units, their shown lines, files with any), "to read", the file header
@@ -1455,8 +1487,7 @@ pieces are marked by line, so neither moves a mark; the cached since
 answer is recomputed (`ENGINE_VERSION` 8: CAR-235 took 7, and the
 block cut changes the pieces either way). An added Markdown file is cut
 both ways: its block pieces are then cut at blank lines (below), each
-piece pointing at the git hunk's key as the block pieces do; the since
-view's orphan runs (CAR-216) are left whole by the block cut.
+piece pointing at the git hunk's key as the block pieces do.
 
 **Added files cut at blank lines.** Since CAR-235 (2026-11-24; owner:
 "each cluster should end when reaching a line of only whitespace") a file

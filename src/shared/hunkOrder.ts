@@ -5,8 +5,7 @@ import type { DiffLine } from "./types.js";
 
 /**
  * Splits a hunk into runs of context lines and runs of one cluster's
- * lines; a run of orphan lines (CAR-216) stays apart from its cluster's
- * other lines. `starts` (the since view's pieces' first lines, CAR-218): a
+ * lines. `starts` (the since view's pieces' first lines, CAR-218): a
  * changed run is also cut before each line in it, keeping its key, so
  * every piece is a run of its own with its own controls. `shaped`: the
  * run it was cut from is its removed lines, then its added ones (what
@@ -16,15 +15,10 @@ import type { DiffLine } from "./types.js";
 export function runs(
 	lines: DiffLine[],
 	starts?: ReadonlySet<DiffLine>,
-): { key?: string; orphan?: true; lines: DiffLine[]; shaped: boolean }[] {
-	const out: {
-		key?: string;
-		orphan?: true;
-		lines: DiffLine[];
-		shaped: boolean;
-	}[] = [];
+): { key?: string; lines: DiffLine[]; shaped: boolean }[] {
+	const out: { key?: string; lines: DiffLine[]; shaped: boolean }[] = [];
 	// A changed run without a key stays apart from context (pieces.ts).
-	for (const { key, change, orphan, lines: all } of lineRuns(lines)) {
+	for (const { key, change, lines: all } of lineRuns(lines)) {
 		const firstAdd = all.findIndex((l) => l.kind === "add");
 		const shaped =
 			change &&
@@ -36,7 +30,6 @@ export function runs(
 			if (part.length === 0) return;
 			out.push({
 				...(key === undefined ? {} : { key }),
-				...(orphan ? { orphan } : {}),
 				lines: part,
 				shaped,
 			});

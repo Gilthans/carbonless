@@ -14,7 +14,7 @@ import {
 } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -3715,7 +3715,9 @@ describe("API", () => {
 				toHead: newHead,
 				shape: { code: "S1", commits: 1 },
 				interdiff: "available",
-				toRead: { files: 3, clusters: 3 },
+				// later.txt's line, new since PS1; a.txt's and new.txt's lines
+				// left unreviewed at PS1 are the full diff's (CAR-444).
+				toRead: { files: 1, clusters: 1 },
 			});
 			for (const bad of [
 				`from=0&head=${newHead}`,
@@ -3828,16 +3830,9 @@ describe("API", () => {
 				0,
 				later.index,
 			]);
-			// Its line-26 cluster, never reviewed on PS1, is the only thing
-			// shown: its lines, a box of their own (CAR-216).
-			expect(
-				sinceBatch.files[0].hunks.hunks
-					.flatMap((h: { lines: DiffLine[] }) => h.lines)
-					.map((l: DiffLine) => [l.kind, l.text, l.orphan]),
-			).toEqual([
-				["del", "line 26", true],
-				["add", "line 26 changed", true],
-			]);
+			// Untouched since PS1: nothing shown, its line-26 cluster (never
+			// reviewed on PS1) included (CAR-444).
+			expect(sinceBatch.files[0].hunks.hunks).toEqual([]);
 			expect(sinceBatch.files[1].hunks).toEqual(since);
 			const fullBatch = await batch("");
 			expect(fullBatch.files[0].hunks).toEqual(
@@ -5267,9 +5262,17 @@ describe("blob route", () => {
 	});
 
 	it("the path is never read from the request", async () => {
-		const res = await blob("pic.png", "side=new&path=../a.txt&oid=x");
-		expect(res.statusCode).toBe(200);
-		expect(res.rawPayload.equals(png(3))).toBe(true);
+		// The blob route reads its file by index: a path, a commit or an oid
+		// beside it change nothing (the tree route is the one that reads a
+		// path, CAR-268, below).
+		for (const query of [
+			"side=new&path=../a.txt&oid=x",
+			"side=new&path=docs/still.png&commit=HEAD",
+		]) {
+			const res = await blob("pic.png", query);
+			expect(res.statusCode, query).toBe(200);
+			expect(res.rawPayload.equals(png(3)), query).toBe(true);
+		}
 	});
 
 	it("with an access key, the route answers 401 without the cookie", async () => {
@@ -5286,6 +5289,302 @@ describe("blob route", () => {
 		} finally {
 			await keyed.close();
 		}
+	});
+});
+
+describe("tree route (CAR-268)", () => {
+	const TOKEN = "0123456789abcdef0123456789abcdef";
+	/** An image outside every repo, a symlink's target: never served. */
+	let OUTSIDE = "";
+	const png = (n: number) =>
+		Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, n]),
+			Buffer.alloc(200, n),
+		]);
+	const SVG =
+		'<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>\n';
+	let pr: PrFixture;
+	let registry: SessionRegistry;
+	let id: string;
+	let app: FastifyInstance;
+	let host: string;
+	let revision: string;
+
+	beforeEach(async () => {
+		OUTSIDE = join(mkdtempSync(join(tmpdir(), "crb-tree-outside-")), "t.png");
+		writeFileSync(OUTSIDE, png(9));
+		pr = createPrFixture({
+			base: {
+				binary: {
+					"docs/still.png": png(1),
+					"gone.png": png(2),
+					"dir.png/inner.png": png(3),
+					"pic.png": png(4),
+				},
+				files: { "docs/still.svg": SVG, "docs/notes.txt": "notes\n" },
+				submodule: { "mod.png": "1".repeat(40) },
+				// Symlinks are tree entries, never followed (CAR-268 review).
+				symlink: {
+					"docs/alias.png": "still.png",
+					"docs/outside.png": OUTSIDE,
+					linkdir: "docs",
+					up: "..",
+				},
+			},
+			pr: {
+				delete: ["gone.png"],
+				binary: { "pic.png": png(5) },
+				files: { "README.md": "![](docs/still.png)\n" },
+			},
+		});
+		registry = new SessionRegistry();
+		({ id } = await registry.open({ pr: pr.arg }));
+		app = await buildApp(registry, { accessKey: null, testHooks: TOKEN });
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const address = app.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		host = `127.0.0.1:${address.port}`;
+		revision = ((await inject("/review")).json() as ReviewView).revision;
+	});
+	afterEach(async () => {
+		await app.close();
+		await registry.closeAll();
+		await pr.cleanup();
+		rmSync(dirname(OUTSIDE), { recursive: true, force: true });
+	});
+
+	const inject = (
+		url: string,
+		extra: { method?: "GET" | "HEAD"; headers?: Record<string, string> } = {},
+	) =>
+		app.inject({
+			method: extra.method ?? "GET",
+			url: `/api/r/${id}${url}`,
+			headers: { host, ...extra.headers },
+		});
+	/** The tree route for `path` (encoded), `query` added as is. */
+	const tree = (path: string | null, query = "", extra = {}) =>
+		inject(
+			`/tree/blob?revision=${revision}${
+				path === null ? "" : `&path=${encodeURIComponent(path)}`
+			}${query}`,
+			extra,
+		);
+	const oid = (rev: string) =>
+		execFileSync("git", ["rev-parse", rev], {
+			cwd: pr.repo.path,
+			encoding: "utf8",
+		}).trim();
+
+	it("serves an image the PR didn't change, at the head, with the blob route's headers", async () => {
+		const res = await tree("docs/still.png");
+		expect(res.statusCode, res.body).toBe(200);
+		expect(res.rawPayload.equals(png(1))).toBe(true);
+		expect(res.headers).toMatchObject({
+			"content-type": "image/png",
+			"x-content-type-options": "nosniff",
+			etag: `"${oid(`${pr.head()}:docs/still.png`)}"`,
+			"cache-control": "private, max-age=31536000, immutable",
+			"content-security-policy": "frame-ancestors 'none'",
+			"x-frame-options": "DENY",
+			"referrer-policy": "no-referrer",
+		});
+		// A changed one too: its head side.
+		const changed = await tree("pic.png");
+		expect(changed.rawPayload.equals(png(5))).toBe(true);
+		const again = await tree("docs/still.png", "", {
+			headers: { "if-none-match": res.headers.etag as string },
+		});
+		expect(again.statusCode).toBe(304);
+	});
+
+	it("HEAD answers the headers without reading the bytes", async () => {
+		const read = vi.spyOn(Session.prototype, "blobStream");
+		try {
+			const head = await tree("docs/still.png", "", { method: "HEAD" });
+			expect(head.statusCode).toBe(200);
+			expect(head.headers["content-length"]).toBe(String(png(1).length));
+			expect(head.body).toBe("");
+			expect(read).not.toHaveBeenCalled();
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	it("an SVG gets the sandbox CSP", async () => {
+		const res = await tree("docs/still.svg");
+		expect(res.statusCode, res.body).toBe(200);
+		expect(res.headers["content-type"]).toBe("image/svg+xml");
+		expect(res.headers["content-security-policy"]).toBe(
+			"default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'",
+		);
+		expect(res.body).toBe(SVG);
+	});
+
+	it("refuses a path that is absolute, climbs, has an alias segment, a backslash or a control character, before reading git", async () => {
+		const stat = vi.spyOn(Session.prototype, "treeBlob");
+		try {
+			for (const path of [
+				null,
+				"",
+				"/docs/still.png",
+				"../docs/still.png",
+				"docs/../docs/still.png",
+				"./docs/still.png",
+				"docs/./still.png",
+				"docs//still.png",
+				"docs/still.png/",
+				"docs\\still.png",
+				"docs/still.png\n",
+				"docs/\0still.png",
+				"docs/\u007fstill.png",
+				`${"a/".repeat(2048)}x.png`,
+			]) {
+				const res = await tree(path);
+				expect(res.statusCode, JSON.stringify(path)).toBe(400);
+				expect(res.headers["cache-control"]).toBeUndefined();
+				expect(res.headers["x-content-type-options"]).toBe("nosniff");
+			}
+			// path given twice: an array, not a string.
+			const twice = await inject(
+				`/tree/blob?revision=${revision}&path=pic.png&path=docs/still.png`,
+			);
+			expect(twice.statusCode).toBe(400);
+			expect(stat).not.toHaveBeenCalled();
+		} finally {
+			stat.mockRestore();
+		}
+	});
+
+	it("refuses a path that isn't an image type (415), before reading git", async () => {
+		const stat = vi.spyOn(Session.prototype, "treeBlob");
+		try {
+			for (const path of ["docs/notes.txt", "README.md", "docs/still"]) {
+				const res = await tree(path);
+				expect(res.statusCode, path).toBe(415);
+			}
+			expect(stat).not.toHaveBeenCalled();
+		} finally {
+			stat.mockRestore();
+		}
+	});
+
+	it("serves only a blob of the head's tree: a missing path, a directory, a gitlink, a file only the base has are 404", async () => {
+		for (const path of [
+			"docs/missing.png",
+			"dir.png",
+			"mod.png",
+			"gone.png",
+			// Read from cat-file's stdin, never argv: an option is a name.
+			"--batch-all-objects.png",
+		]) {
+			const res = await tree(path);
+			expect(res.statusCode, path).toBe(404);
+			expect(res.headers["cache-control"], path).toBeUndefined();
+			expect(res.headers.etag, path).toBeUndefined();
+		}
+		// The directory's own file is served.
+		expect((await tree("dir.png/inner.png")).statusCode).toBe(200);
+	});
+
+	it("a file symlink is never followed: it serves its link text, in the repo or out of it", async () => {
+		// In the repo: still.png's bytes would be png(1).
+		const alias = await tree("docs/alias.png");
+		expect(alias.statusCode, alias.body).toBe(200);
+		expect(alias.rawPayload.toString("utf8")).toBe("still.png");
+		// Outside the repo, by an absolute path: its text, never its bytes.
+		const outside = await tree("docs/outside.png");
+		expect(outside.statusCode, outside.body).toBe(200);
+		expect(outside.rawPayload.toString("utf8")).toBe(OUTSIDE);
+	});
+
+	it("a directory symlink is never followed: a path through it is no entry (404)", async () => {
+		// Followed, linkdir/still.png would be docs/still.png's png(1).
+		for (const path of ["linkdir/still.png", "up/docs/still.png"]) {
+			const res = await tree(path);
+			expect(res.statusCode, path).toBe(404);
+		}
+	});
+
+	it("a percent-encoded climb is decoded before the check; a ':' in the path is part of the path, never another commit", async () => {
+		const stat = vi.spyOn(Session.prototype, "treeBlob");
+		try {
+			for (const raw of [
+				"%2e%2e%2fpic.png",
+				"docs%2F%2E%2E%2Fpic.png",
+				"%2Fpic.png",
+			]) {
+				const res = await inject(`/tree/blob?revision=${revision}&path=${raw}`);
+				expect(res.statusCode, raw).toBe(400);
+			}
+			expect(stat).not.toHaveBeenCalled();
+		} finally {
+			stat.mockRestore();
+		}
+		// The base's pic.png is png(4): `<base>:pic.png` as a path is a
+		// missing name in the head's tree, never the base's file.
+		for (const path of [`${pr.mergeBase}:pic.png`, "a:b.png", ":pic.png"]) {
+			const res = await tree(path);
+			expect(res.statusCode, path).toBe(404);
+		}
+	});
+
+	it("with an access key, the route answers 401 without the cookie", async () => {
+		const keyed = await buildApp(registry, { accessKey: "k3y" });
+		try {
+			const url = `/api/r/${id}/tree/blob?revision=${revision}&path=docs/still.png`;
+			const refused = await keyed.inject({ url });
+			expect(refused.statusCode).toBe(401);
+			expect(refused.headers["x-content-type-options"]).toBe("nosniff");
+			const res = await keyed.inject({ url, cookies: { crb_key: "k3y" } });
+			expect(res.statusCode).toBe(200);
+			expect(res.rawPayload.equals(png(1))).toBe(true);
+		} finally {
+			await keyed.close();
+		}
+	});
+
+	it("never reads a commit the request names: only the snapshot's head, or a patch set's", async () => {
+		// The base's pic.png is png(4): a rev, commit or oid beside the path
+		// change nothing.
+		for (const query of [
+			`&rev=${pr.mergeBase}`,
+			`&commit=${pr.mergeBase}`,
+			`&oid=${pr.mergeBase}`,
+			`&side=old`,
+		]) {
+			const res = await tree("pic.png", query);
+			expect(res.statusCode, query).toBe(200);
+			expect(res.rawPayload.equals(png(5)), query).toBe(true);
+		}
+		const gone = await tree("gone.png", `&commit=${pr.mergeBase}`);
+		expect(gone.statusCode).toBe(404);
+		// The revision names a snapshot, not a commit.
+		const byCommit = await inject(
+			`/tree/blob?revision=${pr.mergeBase}&path=gone.png`,
+		);
+		expect(byCommit.statusCode).toBe(409);
+		expect((await inject("/tree/blob?path=pic.png")).statusCode).toBe(400);
+		// `from` is a patch set number: none yet; a commit is refused.
+		expect((await tree("pic.png", "&from=1")).statusCode).toBe(404);
+		for (const from of ["x", "0", pr.mergeBase]) {
+			expect((await tree("pic.png", `&from=${from}`)).statusCode, from).toBe(
+				400,
+			);
+		}
+	});
+
+	it("over IMAGE_MAX_BYTES is 413", async () => {
+		const set = await app.inject({
+			method: "POST",
+			url: "/api/_test/limits",
+			headers: { host, [TEST_HOOK_HEADER]: TOKEN },
+			payload: { imageMaxBytes: png(1).length - 1 },
+		});
+		expect(set.statusCode, set.body).toBe(200);
+		const res = await tree("docs/still.png");
+		expect(res.statusCode).toBe(413);
+		expect(res.headers["cache-control"]).toBeUndefined();
 	});
 });
 

@@ -7,7 +7,11 @@ interface Hooks {
 	reloads: number;
 	checks: number;
 }
-const g = globalThis as { __crbTestUpdates?: Hooks; __crbTestClick?: unknown };
+const g = globalThis as {
+	__crbTestUpdates?: Hooks;
+	__crbTestClick?: unknown;
+	__crbTestTurnTick?: unknown;
+};
 
 beforeEach(() => {
 	vi.resetModules();
@@ -15,6 +19,7 @@ beforeEach(() => {
 afterEach(() => {
 	delete g.__crbTestUpdates;
 	delete g.__crbTestClick;
+	delete g.__crbTestTurnTick;
 });
 
 describe("updates.test-impl (the e2e build's Updates)", () => {
@@ -48,16 +53,19 @@ describe("updates.test-impl (the e2e build's Updates)", () => {
 	it("exposes the click handler as __crbTestClick", async () => {
 		const { exposeForTests } = await import("./updates.test-impl");
 		const click = vi.fn();
-		exposeForTests({ click });
+		const turnTick = vi.fn();
+		exposeForTests({ click, turnTick });
 		expect(g.__crbTestClick).toBe(click);
+		expect(g.__crbTestTurnTick).toBe(turnTick);
 	});
 });
 
 describe("updates (the real build's)", () => {
 	it("exposes nothing", async () => {
 		const { exposeForTests } = await import("./updates");
-		exposeForTests({ click: vi.fn() });
+		exposeForTests({ click: vi.fn(), turnTick: vi.fn() });
 		expect("__crbTestClick" in globalThis).toBe(false);
 		expect("__crbTestUpdates" in globalThis).toBe(false);
+		expect("__crbTestTurnTick" in globalThis).toBe(false);
 	});
 });

@@ -10,7 +10,13 @@ import { buildSnapshot } from "../diff/snapshot.js";
 import { cacheDir } from "../paths.js";
 import { buildReviewView } from "../review/coverage.js";
 import { type CrbEvent, isActivity } from "../review/events.js";
-import { foldProgress, legacyPatchsets } from "../review/fold.js";
+import {
+	foldChecked,
+	foldProgress,
+	legacyPatchsets,
+	type PatchsetRecord,
+} from "../review/fold.js";
+import { CarryVerdicts } from "../review/lineMarks.js";
 import { refStamp } from "../review/refStamp.js";
 import { RefStore } from "../review/refStore.js";
 import { reviewCreated } from "../review/reviews.js";
@@ -297,6 +303,12 @@ export class StartedReviews {
 	readonly #stores = new Map<string, RefStore>();
 	readonly #snapshots = new Map<string, Promise<Snapshot>>();
 	/**
+	 * Chained carries' content-check verdicts, by patch set (CAR-443): an
+	 * earlier patch set never changes, so its snapshot is built once for
+	 * them per server, not on every recount (the snapshot LRU is small).
+	 */
+	#verdicts = new CarryVerdicts();
+	/**
 	 * By clone, then review id. Holds only reviews whose refs the clone's
 	 * last scan listed, so it is bounded by the started reviews that exist.
 	 */
@@ -339,6 +351,7 @@ export class StartedReviews {
 	reset(): void {
 		this.#stores.clear();
 		this.#snapshots.clear();
+		this.#verdicts = new CarryVerdicts();
 		this.#memos.clear();
 		this.#listings.clear();
 		this.#disk.clear();
@@ -773,25 +786,49 @@ export class StartedReviews {
 		// costing the review its coverage.
 		const known = new Map([[snapshot.revision, snapshot]]);
 		const need = [patchset.revision];
+		const earlier = async (record: PatchsetRecord) => {
+			const pins = await this.#pins(repo, slug, reviewId, record.number);
+			return this.#snapshot(
+				repo,
+				pins.base ?? record.mergeBase,
+				pins.head ?? record.head,
+			);
+		};
 		await Promise.all(
 			legacyPatchsets(events, need)
 				.filter((record) => record.revision !== patchset.revision)
 				.map(async (record) => {
 					try {
-						const pins = await this.#pins(repo, slug, reviewId, record.number);
-						const built = await this.#snapshot(
-							repo,
-							pins.base ?? record.mergeBase,
-							pins.head ?? record.head,
-						);
+						const built = await earlier(record);
 						known.set(built.revision, built);
 					} catch {
 						// Fail closed: its old marks read unreviewed.
 					}
 				}),
 		);
+		// A chained carry's source is built only while no verdict of its
+		// checks is kept (CAR-443), past the snapshot LRU: it is read once,
+		// for its verdicts, and must not push out the latest patch set's
+		// snapshot that every recount reads. One that can't be built
+		// carries no further (fail closed).
+		const { progress } = await foldChecked(
+			events,
+			known,
+			need,
+			this.#verdicts,
+			async (record) => {
+				const pins = await this.#pins(repo, slug, reviewId, record.number);
+				return this.#limited(() =>
+					this.#build(
+						repo,
+						pins.base ?? record.mergeBase,
+						pins.head ?? record.head,
+					),
+				);
+			},
+		);
 		return {
-			coverage: coverageOf(snapshot, foldProgress(events, known, need)),
+			coverage: coverageOf(snapshot, progress),
 			head: patchset.head,
 		};
 	}

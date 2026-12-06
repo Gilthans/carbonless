@@ -28,7 +28,6 @@ import {
 	spanOfRange,
 } from "./codeSpan";
 import { getPicks, type Picks, setPicks, usePicks } from "./linePicks";
-import { rowSelector } from "./orphanLeft";
 import { renderedSpanOf } from "./renderedSpans";
 import {
 	type CodeSpan,
@@ -397,7 +396,7 @@ const ofPicks = (
 	const rowOf = (line: number, side: string) =>
 		document
 			.querySelector(
-				`[data-path="${CSS.escape(picks.path)}"] ${rowSelector(side === "LEFT", line)} > [${CODE_CELL}][data-side="${side}"]`,
+				`[data-path="${CSS.escape(picks.path)}"] tr[data-${side === "LEFT" ? "old" : "new"}-no="${line}"] > [${CODE_CELL}][data-side="${side}"]`,
 			)
 			?.closest("tr") ?? null;
 	const firstRow = rowOf(head.line, head.side);

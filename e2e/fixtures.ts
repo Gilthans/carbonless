@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -8,6 +9,7 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
+import { TEST_HOOK_HEADER, TEST_HOOKS_ENV } from "../src/server/testHooks";
 import { traceparent, tracer } from "../src/server/trace";
 import type { GitFixture } from "../test/git-fixture";
 import {
@@ -79,6 +81,18 @@ export interface Crb {
 	 * reads the review's refs reads them there.
 	 */
 	cloneOf(ownerRepo: string): string;
+	/**
+	 * The test's own crb serve's POST /api/_test/home-age: Home's facts of
+	 * `repo` as if read `ms` earlier (only PRs `numbers`, if given), its
+	 * next ask due. Answers how many it aged. Rejects on a shared server.
+	 */
+	homeAge(repo: string, ms: number, numbers?: number[]): Promise<number>;
+	/**
+	 * The test's own crb serve's POST /api/_test/turn-age: all of Home's
+	 * data `ms` older, so the next turn read starts a refresh (CAR-413).
+	 * Rejects on a shared server.
+	 */
+	turnAge(ms: number): Promise<void>;
 }
 
 /**
@@ -341,6 +355,8 @@ export const test = base.extend<
 		// Before the server's first gh call: its calls for this test's repo
 		// go to this test's scenario.
 		if (crbServer === "shared") sharedCrb.begin(shared);
+		// The test hooks' token of the test's own crb serves.
+		const ownHooks = randomBytes(16).toString("hex");
 		const own = async (serve: string[]) => {
 			const live =
 				current &&
@@ -350,17 +366,15 @@ export const test = base.extend<
 				current = await base.step(
 					"setup: crb serve",
 					() =>
-						startServe(
-							workdir,
-							serve,
-							browserTrace
-								? {
-										...crbEnv(workdir),
-										CRB_TRACE_DIR: join(workdir, "trace"),
-										CRB_TRACE_BROWSER: "1",
-									}
-								: undefined,
-						),
+						startServe(workdir, serve, {
+							...crbEnv(workdir),
+							// Its test hooks (Crb.homeAge, turnAge), on this token only.
+							[TEST_HOOKS_ENV]: ownHooks,
+							...(browserTrace && {
+								CRB_TRACE_DIR: join(workdir, "trace"),
+								CRB_TRACE_BROWSER: "1",
+							}),
+						}),
 					{ box: true },
 				);
 				currentFlags = serve.join(" ");
@@ -435,7 +449,50 @@ export const test = base.extend<
 						`${repo}.git`,
 					);
 				};
-				return { url, output, stop, cloneOf };
+				const homeAge = async (
+					repo: string,
+					ms: number,
+					numbers?: number[],
+				): Promise<number> => {
+					if (onShared) {
+						throw new Error(
+							'homeAge needs the test\'s own crb serve: test.use({ crbServer: "own" })',
+						);
+					}
+					const res = await fetch(
+						`${new URL(server.url).origin}/api/_test/home-age`,
+						{
+							method: "POST",
+							headers: {
+								[TEST_HOOK_HEADER]: ownHooks,
+								"content-type": "application/json",
+							},
+							body: JSON.stringify({ repo, ms, numbers }),
+						},
+					);
+					if (!res.ok) throw new Error(`home-age answered ${res.status}`);
+					return ((await res.json()) as { aged: number }).aged;
+				};
+				const turnAge = async (ms: number): Promise<void> => {
+					if (onShared) {
+						throw new Error(
+							'turnAge needs the test\'s own crb serve: test.use({ crbServer: "own" })',
+						);
+					}
+					const res = await fetch(
+						`${new URL(server.url).origin}/api/_test/turn-age`,
+						{
+							method: "POST",
+							headers: {
+								[TEST_HOOK_HEADER]: ownHooks,
+								"content-type": "application/json",
+							},
+							body: JSON.stringify({ ms }),
+						},
+					);
+					if (!res.ok) throw new Error(`turn-age answered ${res.status}`);
+				};
+				return { url, output, stop, cloneOf, homeAge, turnAge };
 			}),
 		);
 		// Pages would keep polling the stopped server and log connection errors
@@ -793,3 +850,37 @@ async function expectDisabledSayWhy(scope: Locator, only?: number) {
 }
 
 export { expect };
+
+/**
+ * A dialog title (or heading) with the filigree (CAR-390): its label
+ * between two hidden flourishes, the name the label alone and on one line,
+ * and, when `close` is given, the right flourish short of it.
+ */
+export async function expectFiligree(
+	heading: Locator,
+	name: string,
+	close?: Locator,
+): Promise<void> {
+	await expect(heading).toHaveAccessibleName(name);
+	const flourishes = heading.getByTestId("flourish");
+	await expect(flourishes).toHaveCount(2);
+	for (const f of await flourishes.all()) {
+		await expect(f).toBeVisible();
+		await expect(f).toHaveAttribute("aria-hidden", "true");
+	}
+	const label = heading.getByText(name, { exact: true });
+	expect(await label.evaluate((el) => el.getClientRects().length)).toBe(1);
+	const [l, t, r] = await Promise.all(
+		[flourishes.first(), label, flourishes.last()].map((x) => x.boundingBox()),
+	);
+	if (!l || !t || !r) throw new Error("the filigree isn't laid out");
+	expect(l.x + l.width).toBeLessThanOrEqual(t.x + 0.5);
+	expect(t.x + t.width).toBeLessThanOrEqual(r.x + 0.5);
+	if (close) {
+		const c = await close.boundingBox();
+		if (!c) throw new Error("no close button");
+		expect(r.x + r.width).toBeLessThanOrEqual(c.x + 0.5);
+		// The close button keeps its whole tap target.
+		expect(c.height).toBeGreaterThanOrEqual(40);
+	}
+}

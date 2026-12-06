@@ -163,7 +163,8 @@ at:
   cluster;
 - a unit that is the rest of a cluster no piece shows (only the full diff
   has those lines) keeps its cluster's flag, as today, because those lines
-  are read against the base;
+  are read against the base (since CAR-444 there is no such unit with an
+  interdiff: the since view counts only what it shows);
 - with "Ignore whitespace" on, the since bar, file headers, chips and
   move-on leave whitespace-only units out, as CAR-184 already does for
   them; a file is "nothing but whitespace" in the since view when all its

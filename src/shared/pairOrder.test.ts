@@ -477,8 +477,8 @@ describe("principle 2 end to end: hunkView's rows, unified and side by side", ()
 				for (const ws of [false, true]) {
 					const v = hunkView(lines, ws);
 					// The same runs, keys and lines as without groups.
-					expect(v.runs.map((r) => [r.key, r.orphan, r.lines])).toEqual(
-						runs(lines).map((r) => [r.key, r.orphan, r.lines]),
+					expect(v.runs.map((r) => [r.key, r.lines])).toEqual(
+						runs(lines).map((r) => [r.key, r.lines]),
 					);
 					groups += v.items.groups.length;
 					// Unified: the rows' lines, every one once.

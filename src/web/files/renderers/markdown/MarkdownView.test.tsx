@@ -331,6 +331,20 @@ const rowByKey = (root: HTMLElement, key: string) =>
 const keyOfUnit = (root: HTMLElement, unit: string) =>
 	rowOf(root, unit)?.getAttribute("data-row");
 
+/** The blob route's sides an image dialog shows: file, side and `from`, sorted. */
+const sidesOf = (dialog: HTMLElement) =>
+	[...dialog.querySelectorAll("img")]
+		.map((i) => {
+			const url = new URL(i.getAttribute("src") ?? "", "http://test");
+			return {
+				index: /\/files\/(\d+)\/blob$/.exec(url.pathname)?.[1],
+				side: url.searchParams.get("side") ?? undefined,
+				from: url.searchParams.get("from") ?? undefined,
+			};
+		})
+		.sort((a, b) => String(a.side).localeCompare(String(b.side)));
+const params = (src: string | null | undefined) =>
+	Object.fromEntries(new URL(src ?? "", "http://test").searchParams);
 const doc = async () => {
 	await screen.findByTestId("md-doc");
 	return screen.getByTestId("md-doc");
@@ -1047,8 +1061,6 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 		"The export dialog is new in this release.",
 	];
 	const imgEdit: Edit[] = [{ key: "img", old: [3, 4], new: [3, 4] }];
-	const params = (src: string | null | undefined) =>
-		Object.fromEntries(new URL(src ?? "", "http://test").searchParams);
 
 	it.each([
 		["full diff", undefined],
@@ -1191,7 +1203,7 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 		["full diff", false],
 		["since view", true],
 	])(
-		"%s: an alt-only change of an image not in the PR shows each side's alt",
+		"%s: an alt-only change of an image the PR didn't change: each side's alt, each loaded at its revision by path (CAR-268)",
 		async (_, since) => {
 			show(
 				docFixture(ROLD, RNEW, [{ key: "map", old: [3, 4], new: [3, 4] }], {
@@ -1202,23 +1214,217 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 			);
 			const root = await doc();
 			const row = rowOf(root, since ? "p:0:0" : "map");
-			const old = row?.querySelector(".md-local-image");
-			const stills = [...(row?.querySelectorAll(".md-local-image") ?? [])];
-			expect(stills).toHaveLength(2);
-			const [was, now] = stills;
+			expect(row?.querySelector(".md-local-image")).toBeNull();
+			const imgs = [...(row?.querySelectorAll("img") ?? [])];
+			expect(imgs).toHaveLength(2);
+			const [was, now] = imgs;
 			expect(was?.closest("del.md-del, .md-old")).not.toBeNull();
 			expect(now?.closest("del.md-del, .md-old")).toBeNull();
-			expect(was?.querySelector(".md-image-alt")).toHaveTextContent(
-				"Route map of the three ports",
-			);
-			expect(now?.querySelector(".md-image-alt")).toHaveTextContent(
+			expect(was).toHaveAttribute("alt", "Route map of the three ports");
+			expect(now).toHaveAttribute(
+				"alt",
 				"Route map: Strandkaien, Nordnes and Askøy",
 			);
-			expect(old?.querySelector(".md-image-path")).toHaveTextContent(
-				"img/route-map.png",
+			for (const img of imgs) {
+				expect(img.getAttribute("src")).toMatch(/\/tree\/blob\?/);
+				expect(params(img.getAttribute("src")).path).toBe(
+					"md/img/route-map.png",
+				);
+				// Not one of the PR's changed images: no change control.
+				expect(
+					img.nextElementSibling?.matches("button.md-image-change"),
+				).not.toBe(true);
+			}
+			// The since view's old side is the compared patch set's.
+			expect(params(was?.getAttribute("src")).from).toBe(
+				since ? "1" : undefined,
 			);
+			expect(params(now?.getAttribute("src")).from).toBeUndefined();
 		},
 	);
+
+	it.each([
+		["full diff", undefined],
+		["since view", 1],
+	])(
+		"%s: a changed image shows at its revision; its control opens its change in this PR, closed by ✕ (CAR-268)",
+		async (_, from) => {
+			const files = FILES.map((f) => ({ ...f, status: "modified" as const }));
+			show(
+				docFixture(IOLD, INEW, imgEdit, {
+					path: "md/images.md",
+					since: from !== undefined,
+				}),
+				{ files, ...(from === undefined ? {} : { from }) },
+			);
+			const root = await doc();
+			const row = rowOf(root, from === undefined ? "img" : "p:0:0");
+			const added = row?.querySelector("ins.md-ins img");
+			// By default the image itself, at its revision: no compare.
+			expect(added?.getAttribute("src")).toContain("/files/1/blob");
+			expect(screen.queryByTestId("md-image-change")).toBeNull();
+			const control = added?.nextElementSibling as HTMLElement;
+			expect(control).toHaveAccessibleName("Show this image's change");
+			fireEvent.click(control);
+			const dialog = await screen.findByTestId("md-image-change");
+			expect(
+				within(dialog).getByRole("heading", { name: "md/img/departures.png" }),
+			).toBeInTheDocument();
+			// The PR's change, base to head, in both views: never the
+			// interdiff's unless asked (the owner, 2026-11-30).
+			expect(sidesOf(dialog)).toEqual([
+				{ index: "1", side: "new", from: undefined },
+				{ index: "1", side: "old", from: undefined },
+			]);
+			fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+			expect(screen.queryByTestId("md-image-change")).toBeNull();
+		},
+	);
+});
+
+describe("MarkdownView: a Markdown file moved since the compared patch set (CAR-268)", () => {
+	it("since view: a removed image resolves against the file's path at PS1, read at PS1's head", async () => {
+		const fx = docFixture(
+			["Intro.", "", "![Map](img/map.png)", "", "End."],
+			["Intro.", "", "Gone.", "", "End."],
+			[{ key: "m", old: [3, 4], new: [3, 4] }],
+			{ path: "guide/README.md", since: true },
+		);
+		// The interdiff's rename: docs/README.md at PS1.
+		fx.hunks = { ...fx.hunks, oldPath: "docs/README.md" };
+		show(fx, { from: 1, files: [] });
+		const root = await doc();
+		const img = root.querySelector('img[alt="Map"]');
+		expect(img).not.toBeNull();
+		const src = new URL(img?.getAttribute("src") ?? "", "http://test");
+		expect(src.pathname).toMatch(/\/tree\/blob$/);
+		expect(src.searchParams.get("path")).toBe("docs/img/map.png");
+		expect(src.searchParams.get("from")).toBe("1");
+	});
+});
+
+describe("MarkdownView: a changed image's change in the since view (CAR-268)", () => {
+	const image = (index: number, path: string) => ({
+		index,
+		path: `md/${path}`,
+		status: "modified" as const,
+		binary: true,
+		submodule: false,
+	});
+	const FILES: ImageFile[] = [image(1, "img/departures.png")];
+	const LINES = ["Intro.", "", "![Departures](img/departures.png)", ""];
+	const NEWL = ["Intro, again.", "", "![Departures](img/departures.png)", ""];
+	/**
+	 * The interdiff's sides answered with these ETags (null: 404), each
+	 * HEAD held until `release` when `hold`; anything else as `serve`.
+	 */
+	const blobHeads = (
+		etags: { old: string | null; new: string | null },
+		hold = false,
+	) => {
+		const inner = globalThis.fetch;
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		if (!hold) release();
+		const heads: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input), "http://test");
+				if (init?.method === "HEAD" && url.pathname.endsWith("/blob")) {
+					heads.push(String(input));
+					await held;
+					const etag =
+						url.searchParams.get("side") === "old" ? etags.old : etags.new;
+					return etag === null
+						? new Response(null, { status: 404 })
+						: new Response(null, { headers: { etag: `"${etag}"` } });
+				}
+				return inner(input, init);
+			}),
+		);
+		return { heads, release: () => release() };
+	};
+	/** Opens the dialog, the HEADs answered with `etags` (blobHeads). */
+	const open = async (
+		etags: { old: string | null; new: string | null },
+		hold = false,
+	) => {
+		show(
+			docFixture(LINES, NEWL, [{ key: "t", old: [1, 2], new: [1, 2] }], {
+				path: "md/images.md",
+				since: true,
+			}),
+			{ files: FILES, from: 1 },
+		);
+		const root = await doc();
+		// After show: its own fetch stub answers everything else.
+		const probe = blobHeads(etags, hold);
+		const control = root.querySelector<HTMLElement>("button.md-image-change");
+		expect(control).not.toBeNull();
+		fireEvent.click(control as HTMLElement);
+		return { probe, dialog: await screen.findByTestId("md-image-change") };
+	};
+
+	it("changed since PS1 too: This PR first, then Since PS1 offers the interdiff's sides", async () => {
+		const { probe, dialog } = await open({ old: "a", new: "b" });
+		expect(sidesOf(dialog).every((s) => s.from === undefined)).toBe(true);
+		const scope = within(dialog).getByTestId("md-image-scope");
+		expect(
+			within(scope).getByRole("button", { name: "This PR" }),
+		).toHaveAttribute("aria-pressed", "true");
+		const since = await within(scope).findByRole("button", {
+			name: "Since PS1",
+		});
+		// The probe compared the interdiff's two sides, by HEAD.
+		expect(probe.heads.map((u) => params(u).side).sort()).toEqual([
+			"new",
+			"old",
+		]);
+		expect(probe.heads.every((u) => params(u).from === "1")).toBe(true);
+		fireEvent.click(since);
+		expect(since).toHaveAttribute("aria-pressed", "true");
+		await waitFor(() =>
+			expect(sidesOf(dialog).every((s) => s.from === "1")).toBe(true),
+		);
+		fireEvent.click(within(scope).getByRole("button", { name: "This PR" }));
+		await waitFor(() =>
+			expect(sidesOf(dialog).every((s) => s.from === undefined)).toBe(true),
+		);
+	});
+
+	it("unchanged since PS1: no second choice, never two identical pictures; a spinner in its slot until the answer", async () => {
+		const { probe, dialog } = await open({ old: "same", new: "same" }, true);
+		const scope = within(dialog).getByTestId("md-image-scope");
+		// Pending: a busy spinner in the slot, no choice and no "unchanged" yet.
+		const pending = await within(scope).findByTestId("md-image-since-pending");
+		expect(pending).toHaveAttribute("aria-busy", "true");
+		expect(
+			within(scope).queryByRole("button", { name: "Since PS1" }),
+		).toBeNull();
+		expect(within(scope).queryByTestId("md-image-since-unchanged")).toBeNull();
+		probe.release();
+		const unchanged = await within(scope).findByTestId(
+			"md-image-since-unchanged",
+		);
+		expect(unchanged).toHaveAccessibleName("Unchanged since PS1");
+		expect(
+			within(scope).queryByRole("button", { name: "Since PS1" }),
+		).toBeNull();
+		expect(within(scope).queryByTestId("md-image-since-pending")).toBeNull();
+		// The PR's change stays on show.
+		expect(sidesOf(dialog).every((s) => s.from === undefined)).toBe(true);
+	});
+
+	it("added since PS1 (no old side at the patch set): the choice is offered", async () => {
+		const { dialog } = await open({ old: null, new: "b" });
+		await within(within(dialog).getByTestId("md-image-scope")).findByRole(
+			"button",
+			{ name: "Since PS1" },
+		);
+	});
 });
 
 describe("MarkdownView, since view", () => {
@@ -1292,7 +1498,7 @@ describe("MarkdownView, since view", () => {
 		);
 	});
 
-	it('clusters to read that only the full diff shows: said as in the line view, never "Nothing to read"', async () => {
+	it("a cluster left unreviewed on PS1, unchanged since, is never named here: nothing to read since PS1, as in the line view (CAR-444)", async () => {
 		const fx = docFixture(NEW, NEW, [], { since: true });
 		const unshown: ClusterView = {
 			key: "u1",
@@ -1320,10 +1526,10 @@ describe("MarkdownView, since view", () => {
 			},
 		);
 		await doc();
-		expect(screen.getByTestId("since-unshown")).toHaveTextContent(
-			"1 to read · only in the full diff",
+		expect(screen.getByTestId("since-empty")).toHaveTextContent(
+			"Nothing to read since PS1",
 		);
-		expect(screen.queryByTestId("since-empty")).toBeNull();
+		expect(screen.queryByText(/only in the full diff/)).toBeNull();
 	});
 
 	it("a file-level piece (a mode reverted since, CAR-297) leaves the document Rendered, its pieces boxed, never Nothing to read (CAR-318)", async () => {
@@ -1359,378 +1565,6 @@ describe("MarkdownView, since view", () => {
 		await doc();
 		expect(screen.queryByTestId("since-empty")).toBeNull();
 		expect(onShowText).not.toHaveBeenCalled();
-	});
-
-	describe('"not reviewed in PS1" rows (CAR-216 orphans, CAR-328)', () => {
-		// The head; the compared patch set's side is the same but for line 8.
-		const HEAD_MD = [
-			"# Title", // 1
-			"",
-			"New para one.", // 3: an orphan, "Old para one." in the base
-			"",
-			"- item a", // 5
-			"- item b", // 6: "- item gone" was under it in the base (orphan)
-			"",
-			"Last para.", // 8: "Final para." at PS1 (the interdiff's change)
-		];
-		const OLD_MD = [...HEAD_MD.slice(0, 7), "Final para."];
-		const ctx = (n: number): DiffLine => ({
-			kind: "context",
-			oldNo: n,
-			newNo: n,
-			text: HEAD_MD[n - 1] as string,
-		});
-		const cluster = (
-			key: string,
-			o: Partial<ClusterView> & Pick<ClusterView, "removed" | "added">,
-		): ClusterView => ({
-			key,
-			kind: "lines",
-			oldStart: 0,
-			oldCount: o.removed.length,
-			newStart: 0,
-			newCount: o.added.length,
-			lines: o.removed.length + o.added.length,
-			state: "unreviewed",
-			...o,
-		});
-		/** As the server sends them: placeOrphans' rows, sincePieces' pieces. */
-		const orphanFixture = (): DocFixture => {
-			const hunk = {
-				oldStart: 1,
-				oldCount: 8,
-				newStart: 1,
-				newCount: 8,
-				lines: [
-					ctx(1),
-					ctx(2),
-					// An orphan pair: the removed line has its base number only.
-					{
-						kind: "del",
-						text: "Old para one.",
-						clusterKey: "k1",
-						baseNo: 3,
-						orphan: true,
-					},
-					{
-						kind: "add",
-						newNo: 3,
-						text: "New para one.",
-						clusterKey: "k1",
-						orphan: true,
-					},
-					ctx(4),
-					ctx(5),
-					ctx(6),
-					// A removal only: no number on either side here.
-					{
-						kind: "del",
-						text: "- item gone",
-						clusterKey: "k3",
-						baseNo: 7,
-						orphan: true,
-					},
-					ctx(7),
-					{
-						kind: "del",
-						oldNo: 8,
-						text: "Final para.",
-						clusterKey: "k2",
-						baseNo: 9,
-					},
-					{ kind: "add", newNo: 8, text: "Last para.", clusterKey: "k2" },
-				] as DiffLine[],
-			};
-			const pieces: SincePiece[] = [
-				{
-					hunk: 0,
-					line: 2,
-					key: "k1",
-					orphan: true,
-					owns: [[0, 2]],
-					old: [],
-					new: [[3, 4]],
-				},
-				{
-					hunk: 0,
-					line: 7,
-					key: "k3",
-					orphan: true,
-					owns: [[0, 1]],
-					old: [],
-					new: [],
-				},
-				{
-					hunk: 0,
-					line: 9,
-					key: "k2",
-					owns: [[0, 2]],
-					old: [[8, 9]],
-					new: [[8, 9]],
-				},
-			];
-			const fx = docFixture(OLD_MD, HEAD_MD, [], { since: true });
-			return {
-				file: {
-					...fx.file,
-					clusters: [
-						cluster("k1", {
-							oldStart: 3,
-							newStart: 3,
-							removed: ["Old para one."],
-							added: ["New para one."],
-						}),
-						cluster("k3", {
-							oldStart: 7,
-							newStart: 6,
-							removed: ["- item gone"],
-							added: [],
-						}),
-						cluster("k2", {
-							oldStart: 9,
-							newStart: 8,
-							removed: ["Old final."],
-							added: ["Last para."],
-						}),
-					],
-				},
-				hunks: {
-					hunks: [hunk],
-					newLineCount: HEAD_MD.length,
-					pieces,
-					markdownBlocks: true,
-				},
-				// The context route: the interdiff's unchanged lines, all of them.
-				context: [1, 2, 3, 4, 5, 6, 7].map(ctx),
-			};
-		};
-		const kinds = new Map<string, KindEntry>(
-			["k1", "k2", "k3"].map((k) => [
-				k,
-				{ key: k, kind: "reworked", from: 1 } as KindEntry,
-			]),
-		);
-
-		it("render: each orphan run on its block with its box, its lines as source under it; nothing dropped", async () => {
-			const onShowText = vi.fn();
-			const onToggle = vi.fn();
-			const fx = orphanFixture();
-			show(fx, { from: 1, kinds, onShowText, onToggle, sideBySide: true });
-			const root = await doc();
-			expect(onShowText).not.toHaveBeenCalled();
-			expectCoverage(root, ["p:0:2", "p:0:7", "p:0:9"]);
-			// The orphan pair: on the paragraph at line 3 (block 1).
-			const para = rowOf(root, "p:0:2") as HTMLElement;
-			expect(para).toHaveAttribute("data-block", "1");
-			expect(para.querySelector('[data-kind="unreviewed"]')).toHaveTextContent(
-				"not reviewed in PS1",
-			);
-			const lines = (row: HTMLElement) =>
-				[
-					...row.querySelectorAll<HTMLElement>(
-						'[data-testid="md-orphan"] [data-testid="md-hidden-line"]',
-					),
-				].map((l) => `${l.dataset.kind}:${l.textContent?.slice(1)}`);
-			expect(lines(para)).toEqual(["del:Old para one.", "add:New para one."]);
-			// The removal only: on the item above it ("- item b", block 3).
-			const list = rowOf(root, "p:0:7") as HTMLElement;
-			expect(list).toHaveAttribute("data-block", "3");
-			expect(lines(list)).toEqual(["del:- item gone"]);
-			// The interdiff's own change: as before, no orphan rows.
-			const last = rowOf(root, "p:0:9") as HTMLElement;
-			expect(last.querySelector('[data-testid="md-orphan"]')).toBeNull();
-			// Its box ticks its piece of the cluster.
-			await userEvent.click(
-				boxOf(root, "p:0:7")?.querySelector("input") as HTMLInputElement,
-			);
-			expect(onToggle).toHaveBeenCalledWith(fx.file.clusters[1], [[0, 1]]);
-		});
-
-		it("a removal-only orphan with no new line to sit by fails closed to Text", async () => {
-			const onShowText = vi.fn();
-			const fx = orphanFixture();
-			// Its row gone from the hunks: no place for it.
-			const pieces = (fx.hunks.pieces ?? []).map((p) =>
-				p.key === "k3" ? { ...p, hunk: 5 } : p,
-			);
-			show(
-				{ ...fx, hunks: { ...fx.hunks, pieces } },
-				{ from: 1, kinds, onShowText },
-			);
-			await waitFor(() => expect(onShowText).toHaveBeenCalled());
-		});
-
-		/**
-		 * A file the interdiff doesn't touch (fix round 1): its rows are
-		 * orphans only, in engine.ts orphanHunks' hunks (no context; a
-		 * removal-only hunk's newStart is the line above it, 0 at the top).
-		 */
-		const UNTOUCHED = [
-			"# Other", // 1
-			"",
-			"Para one.", // 3
-			"",
-			"## Keep", // 5
-			"",
-			"End.", // 7
-		];
-		const IMG = "<img src=x onerror=alert(1)>";
-		const SCRIPT = "<script>alert(1)</script>";
-		const orphanDel = (key: string, text: string): DiffLine => ({
-			kind: "del",
-			text,
-			clusterKey: key,
-			baseNo: 1,
-			orphan: true,
-		});
-		const untouchedFixture = (): DocFixture => {
-			const fx = docFixture(UNTOUCHED, UNTOUCHED, [], { since: true });
-			const hunk = (newStart: number, newCount: number, lines: DiffLine[]) => ({
-				oldStart: newStart,
-				oldCount: 0,
-				newStart,
-				newCount,
-				lines,
-			});
-			return {
-				file: {
-					...fx.file,
-					clusters: [
-						// A removal at the very top of the file.
-						cluster("k0", { removed: ["Top line."], added: [] }),
-						// A replaced line and, under it, a removal: two runs, one block.
-						cluster("k2", {
-							oldStart: 4,
-							newStart: 3,
-							removed: ["Para 1."],
-							added: ["Para one."],
-						}),
-						cluster("k1", {
-							oldStart: 5,
-							newStart: 3,
-							removed: ["Para 1b."],
-							added: [],
-						}),
-						// A removal mid-file, after "## Keep" (markup as text).
-						cluster("k3", {
-							oldStart: 8,
-							newStart: 5,
-							removed: [IMG, SCRIPT],
-							added: [],
-						}),
-					],
-				},
-				hunks: {
-					hunks: [
-						hunk(0, 0, [orphanDel("k0", "Top line.")]),
-						hunk(3, 1, [
-							orphanDel("k2", "Para 1."),
-							{
-								kind: "add",
-								newNo: 3,
-								text: "Para one.",
-								clusterKey: "k2",
-								orphan: true,
-							},
-							orphanDel("k1", "Para 1b."),
-						]),
-						hunk(5, 0, [orphanDel("k3", IMG), orphanDel("k3", SCRIPT)]),
-					],
-					newLineCount: UNTOUCHED.length,
-					pieces: [
-						{
-							hunk: 0,
-							line: 0,
-							key: "k0",
-							orphan: true,
-							owns: [[0, 1]],
-							old: [],
-							new: [],
-						},
-						{
-							hunk: 1,
-							line: 0,
-							key: "k2",
-							orphan: true,
-							owns: [[0, 2]],
-							old: [],
-							new: [[3, 4]],
-						},
-						{
-							hunk: 1,
-							line: 2,
-							key: "k1",
-							orphan: true,
-							owns: [[0, 1]],
-							old: [],
-							new: [],
-						},
-						{
-							hunk: 2,
-							line: 0,
-							key: "k3",
-							orphan: true,
-							owns: [[0, 2]],
-							old: [],
-							new: [],
-						},
-					],
-					markdownBlocks: true,
-				},
-				// The context route of an untouched file: every line, old = new.
-				context: UNTOUCHED.map((text, i) => ({
-					kind: "context",
-					oldNo: i + 1,
-					newNo: i + 1,
-					text,
-				})),
-			};
-		};
-
-		it("an untouched file's removals: the top one on the first block, a mid-file one on the block it follows; runs of one block each in order; markup as text (fix round 1)", async () => {
-			const onShowText = vi.fn();
-			show(untouchedFixture(), {
-				from: 1,
-				kinds,
-				onShowText,
-				sideBySide: true,
-			});
-			const root = await doc();
-			expect(onShowText).not.toHaveBeenCalled();
-			expectCoverage(root, ["p:0:0", "p:1:0", "p:1:2", "p:2:0"]);
-			expect(rowOf(root, "p:0:0")).toHaveAttribute("data-block", "0");
-			// After "## Keep" (block 2), not on the blank line above it.
-			const keep = rowOf(root, "p:2:0") as HTMLElement;
-			expect(keep).toHaveAttribute("data-block", "2");
-			// Two runs on "Para one.": each its own rows, in order.
-			const para = rowOf(root, "p:1:0") as HTMLElement;
-			expect(rowOf(root, "p:1:2")).toBe(para);
-			expect(para).toHaveAttribute("data-block", "1");
-			const runs = [
-				...para.querySelectorAll<HTMLElement>('[data-testid="md-orphan"]'),
-			].map((run) =>
-				[
-					...run.querySelectorAll<HTMLElement>(
-						'[data-testid="md-hidden-line"]',
-					),
-				].map((l) => `${l.dataset.kind}:${l.textContent?.slice(1)}`),
-			);
-			expect(runs).toEqual([
-				["del:Para 1.", "add:Para one."],
-				["del:Para 1b."],
-			]);
-			// Markup in a source row is text, never an element.
-			const source = keep.querySelector('[data-testid="md-orphan"]');
-			expect(source?.querySelector("img, script")).toBeNull();
-			expect(
-				[
-					...(source?.querySelectorAll<HTMLElement>(
-						'[data-testid="md-hidden-line"]',
-					) ?? []),
-				].map((l) => l.textContent?.slice(1)),
-			).toEqual([IMG, SCRIPT]);
-			expect(document.querySelector('img[src="x"]')).toBeNull();
-		});
 	});
 
 	it("a file left alone since, the since answer still on its way: a spinner, never Nothing to read (CAR-343)", async () => {

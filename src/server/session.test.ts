@@ -2405,7 +2405,9 @@ describe("Session", () => {
 				toHead: newHead,
 				shape: { code: "S1", commits: 1 },
 				interdiff: "available",
-				toRead: { files: 3, clusters: 3 },
+				// later.txt's line, new since PS1; a.txt's and new.txt's lines
+				// left unreviewed at PS1 are the full diff's (CAR-444).
+				toRead: { files: 1, clusters: 1 },
 				threads: [],
 			});
 			expect(kinds(answer)).toEqual({
@@ -2464,51 +2466,13 @@ describe("Session", () => {
 					},
 				],
 			});
-			// a.txt is untouched since PS1, but its line-26 cluster was never
-			// reviewed there: its lines alone, a box of their own (CAR-216),
-			// the rest of the file gaps around them.
-			const lineKey = view.files[0]?.clusters[1]?.key;
+			// a.txt is untouched since PS1: one whole-file gap, though its
+			// line-26 cluster was never reviewed there (CAR-444: the full
+			// diff's to read).
 			expect(await s.interdiffHunks(1, view.revision, 0)).toEqual({
-				hunks: [
-					{
-						// The old side is the new one (the file is unchanged
-						// since PS1): line 26 is on both (CAR-332).
-						oldStart: 26,
-						oldCount: 1,
-						newStart: 26,
-						newCount: 1,
-						lines: [
-							{
-								kind: "del",
-								text: "line 26",
-								clusterKey: lineKey,
-								baseNo: 26,
-								orphan: true,
-							},
-							{
-								kind: "add",
-								oldNo: 26,
-								newNo: 26,
-								text: "line 26 changed",
-								clusterKey: lineKey,
-								orphan: true,
-							},
-						],
-					},
-				],
+				hunks: [],
 				newLineCount: 30,
-				pieces: [
-					{
-						hunk: 0,
-						line: 0,
-						key: lineKey,
-						orphan: true,
-						owns: [[0, 2]],
-						old: [],
-						new: [[26, 27]],
-						layout: "o26",
-					},
-				],
+				wholeGap: true,
 			});
 
 			// The first mark starts PS2, carrying PS1's mark.
@@ -2680,7 +2644,7 @@ describe("Session", () => {
 		const sinceAfter = async (push: () => string) => {
 			const s = await Session.open(pr.arg, process.cwd());
 			const ps1 = s.snapshot();
-			// All of it: a cluster left unreviewed would be shown (CAR-216).
+			// All of it.
 			await s.setStates(
 				ps1.revision,
 				ps1.files.flatMap((f) =>
@@ -2763,6 +2727,8 @@ describe("Session", () => {
 				hunks: [],
 				newLineCount: 1,
 				wholeGap: true,
+				// Its path at PS1 (CAR-268: a moved Markdown file's old images).
+				oldPath: "new.txt",
 			});
 			expect(await s.interdiffContext(1, view.revision, renamed, 1, 1)).toEqual(
 				[{ kind: "context", oldNo: 1, newNo: 1, text: "new" }],
@@ -2983,6 +2949,64 @@ describe("Session", () => {
 					path: "a.txt",
 				});
 			});
+
+			it("since hunks (CAR-268): a file moved since the patch set carries its path there; one that didn't, none", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				const text = git(pr.repo.path, "show", `${ps1.head}:a.txt`);
+				const newHead = pr.moveHead({
+					"moved.txt": `${text}\n`,
+					"a.txt": null,
+					"new.txt": "new, again\n",
+				});
+				await s.checkHead();
+				const view = await s.viewHead(newHead);
+				const index = (path: string) =>
+					view.files.find((f) => f.path === path)?.index as number;
+				const moved = await s.interdiffHunks(
+					1,
+					view.revision,
+					index("moved.txt"),
+				);
+				expect(moved.oldPath).toBe("a.txt");
+				const kept = await s.interdiffHunks(1, view.revision, index("new.txt"));
+				expect(kept.oldPath).toBeUndefined();
+			});
+
+			it("treeBlob (CAR-268): the snapshot's head, or patch set `from`'s, never another commit; an unsafe path throws", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				const png = Buffer.from([
+					0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+				]);
+				const newHead = pr.moveHead({ "later.png": png, "a.txt": null });
+				await s.checkHead();
+				const view = await s.viewHead(newHead);
+				// At the head: the new image, and a.txt no more.
+				expect(await s.treeBlob(view.revision, "later.png")).toMatchObject({
+					size: png.length,
+				});
+				expect(await s.treeBlob(view.revision, "a.txt")).toBeNull();
+				// At patch set 1's head: a.txt, and no later.png yet.
+				expect(await s.treeBlob(view.revision, "later.png", 1)).toBeNull();
+				expect(await s.treeBlob(view.revision, "a.txt", 1)).toMatchObject({
+					oid: git(pr.repo.path, "rev-parse", `${ps1.head}:a.txt`),
+				});
+				await expect(s.treeBlob(view.revision, "a.txt", 2)).rejects.toThrow(
+					"No patch set 2",
+				);
+				for (const bad of ["../a.txt", "/a.txt", "./a.txt", "a.txt\n"]) {
+					await expect(s.treeBlob(view.revision, bad), bad).rejects.toThrow(
+						"Not a tree path",
+					);
+				}
+			});
 		});
 
 		it("a new thread and a verdict start a patch set; a reply, a resolve and an unresolve never do", async () => {
@@ -3163,8 +3187,10 @@ describe("Session", () => {
 			expect(s.info().head).toMatchObject({ mergeBase: first });
 			const answer = await settled(s, 1, { head: h2 });
 			// PS1's first commit is in the base now: only later.txt is the PR's.
+			// It is unchanged since PS1 (never marked there): the full diff's
+			// to read, nothing of the since view's (CAR-444).
 			expect(kinds(answer)).toEqual({ "later.txt": ["new"] });
-			expect(answer.toRead).toEqual({ files: 1, clusters: 1 });
+			expect(answer.toRead).toEqual({ files: 0, clusters: 0 });
 			const viewed = await s.viewHead(h2);
 			expect(viewed.revision).toBe(answer.toRevision);
 			expect(viewed.revision).not.toBe(ps1.revision);

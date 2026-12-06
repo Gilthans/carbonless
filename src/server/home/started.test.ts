@@ -551,6 +551,76 @@ describe("StartedReviews", () => {
 		expect(after?.coverage?.done).toBeGreaterThan(0);
 	});
 
+	it.each([2, 8])(
+		"a chain of %i patch sets carrying marks on: each earlier patch set built at most once, a recount after a mark builds nothing (CAR-443)",
+		async (n) => {
+			const repo = await ensureClone("acme", "widget");
+			const id = await reviews.findOrCreateReview(PR, "octo");
+			const original = snap.files.flatMap((f) => f.clusters);
+			await reviews.recordStates(
+				id,
+				"octo",
+				snap,
+				original.map((c) => ({ key: c.key, state: "reviewed" as const })),
+			);
+			let latest = snap;
+			for (let k = 2; k <= n; k++) {
+				const newHead = fx.moveHead({ [`push${k}.txt`]: `push ${k}\n` });
+				const { mergeBase, head } = await fetchPr(repo, {
+					...PR,
+					title: "t",
+					headOid: newHead,
+					state: "OPEN",
+				});
+				latest = await buildSnapshot(repo, mergeBase, head);
+				// The PR's own clusters, unchanged, carried on from the last one.
+				await reviews.ensurePatchset(id, "octo", latest, {
+					since: k - 1,
+					shape: "S1",
+					baseBranch: "main",
+					interdiff: "available",
+					carried: [
+						{
+							type: "carried",
+							from: k - 1,
+							rule: "exact",
+							states: original.map((c) => ({
+								key: c.key,
+								state: "reviewed" as const,
+							})),
+						},
+					],
+				});
+			}
+			const total = original.reduce((sum, c) => sum + c.lines, 0);
+			const s = scanner();
+			const [first] = await s.list("octo");
+			// Not vacuous: the PR's clusters count, carried through every hop.
+			expect(first?.coverage?.done).toBe(total);
+			// The latest patch set, and each earlier one at most once.
+			expect(builds).toBeLessThanOrEqual(n);
+			const counted = builds;
+			// Marks move the tip: each recount builds nothing again.
+			const added = latest.files.flatMap((f) => f.clusters);
+			const originalKeys = new Set(original.map((c) => c.key));
+			for (const c of added
+				.filter((c) => !originalKeys.has(c.key))
+				.slice(0, 2)) {
+				await reviews.recordStates(id, "octo", latest, [
+					{ key: c.key, state: "reviewed" },
+				]);
+				const [row] = await s.list("octo");
+				expect(row?.coverage?.done).toBeGreaterThan(total);
+			}
+			await reviews.recordStates(id, "octo", latest, [
+				{ key: original[0]?.key as string, state: "reviewed" },
+			]);
+			const [last] = await s.list("octo");
+			expect(last?.coverage?.done).toBeGreaterThanOrEqual(total);
+			expect(builds).toBe(counted);
+		},
+	);
+
 	it("a broken clone or review is skipped, not the whole scan", async () => {
 		const id = await reviews.findOrCreateReview(PR, "octo");
 		await reviews.recordStates(id, "octo", snap, [

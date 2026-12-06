@@ -17,7 +17,7 @@ import {
 	foldProgress,
 	legacyPatchsets,
 } from "./fold.js";
-import { contentHash, textOf } from "./lineMarks.js";
+import { CarryVerdicts, contentHash, textOf } from "./lineMarks.js";
 
 /*
  * The fold by line (CAR-373): new-format events, old ones read through
@@ -247,7 +247,7 @@ describe("marks-carried", () => {
 		});
 	});
 
-	it("never carries a carried line further, nor a line carry from a patch set the target doesn't follow", () => {
+	it("carries a carried line further, hop by hop (CAR-443)", () => {
 		const ps3 = snap("3".repeat(64), ps2.files);
 		const lookup = new Map([...both, [ps3.revision, ps3]]);
 		const same = {
@@ -266,6 +266,195 @@ describe("marks-carried", () => {
 			carry([exact]),
 			started(3, ps3.revision),
 			carry([same], 2, 3),
+		];
+		expect(states(events, ps3, lookup).get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 2, rule: "exact" },
+		});
+	});
+
+	it("never carries on a line whose carry into the source failed its content check", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			// A bad carry into PS2: its lines read otherwise than its check says.
+			carry([{ ...exact, check: contentHash(["k"], ["k"]) }]),
+			started(3, ps3.revision),
+			// A valid-looking carry on to PS3 (PS2's text is PS3's).
+			carry([same], 2, 3),
+		];
+		expect(states(events, ps2, lookup).has(key(1))).toBe(false);
+		expect(states(events, ps3, lookup).has(key(1))).toBe(false);
+	});
+
+	it("one verdict cache shared by two reviews of the same commits with other marks: each folds its own marks, never the other's (CAR-443)", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const all = new Map([...both, [ps3.revision, ps3]]);
+		const onlyLatest = new Map([[ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		// Review A: PS1 reviewed whole, carried to PS2, then to PS3.
+		const a = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		// Review B, the same snapshots: the line unticked at PS2.
+		const b = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			lineMarks(REV2, [{ state: "unreviewed", new: [[15, 16]] }]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		// Review C, the same snapshots: nothing marked at PS1.
+		const c = [
+			started(1, REV1),
+			started(2, REV2),
+			carry([exact]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		const verdicts = new CarryVerdicts();
+		const need = [ps3.revision];
+		// A judges PS2's checks on its snapshot; B and C read them kept.
+		const stateA = clusterStates(foldProgress(a, all, need, verdicts), ps3);
+		const foldB = foldProgress(b, onlyLatest, need, verdicts);
+		const foldC = foldProgress(c, onlyLatest, need, verdicts);
+		expect(foldB.unchecked.size).toBe(0);
+		expect(stateA.get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 2, rule: "exact" },
+		});
+		// B: as folded with every snapshot and no shared cache.
+		expect(clusterStates(foldB, ps3).get(key(1))).toEqual(
+			clusterStates(foldProgress(b, all, need), ps3).get(key(1)),
+		);
+		expect(clusterStates(foldB, ps3).get(key(1))?.state).toBe("unreviewed");
+		// C: nothing to carry, whatever A's verdicts say.
+		expect(clusterStates(foldC, ps3).has(key(1))).toBe(false);
+	});
+
+	it("without the source's snapshot, carries on none of its carried lines (fail closed)", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			// One own line at PS2 beside the carried ones.
+			lineMarks(REV2, [{ state: "reviewed", new: [[17, 18]] }]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		const noPs2 = new Map([
+			[REV1, ps1],
+			[ps3.revision, ps3],
+		]);
+		const lookupAll = new Map([...both, [ps3.revision, ps3]]);
+		expect(states(events, ps3, noPs2).get(key(1))).toEqual({
+			state: "unreviewed",
+			lines: [[4, 5]],
+			linesCarried: { from: 2, lines: [[4, 5]] },
+		});
+		// PS2 is named unchecked: a caller builds it and folds again.
+		expect([...foldProgress(events, noPs2, [ps3.revision]).unchecked]).toEqual([
+			REV2,
+		]);
+		// Its verdicts, judged once on its snapshot, stand in for it after.
+		const verdicts = new CarryVerdicts();
+		foldProgress(events, lookupAll, [ps3.revision], verdicts);
+		const again = foldProgress(events, noPs2, [ps3.revision], verdicts);
+		expect(again.unchecked.size).toBe(0);
+		expect(clusterStates(again, ps3).get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 2, rule: "exact" },
+		});
+	});
+
+	it("never carries a line unticked at the patch set carried from, though carried into it", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			// The reviewer unticks one carried line at PS2.
+			lineMarks(REV2, [{ state: "unreviewed", new: [[15, 16]] }]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		expect(states(events, ps3, lookup).get(key(1))).toEqual({
+			state: "unreviewed",
+			lines: [
+				[0, 2],
+				[3, 5],
+			],
+			linesCarried: {
+				from: 2,
+				lines: [
+					[0, 2],
+					[3, 5],
+				],
+			},
+		});
+	});
+
+	it("never takes a line carry from a patch set the target doesn't follow", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const lookup = new Map([...both, [ps3.revision, ps3]]);
+		const events = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			started(3, ps3.revision),
 			carry([{ ...exact, rule: "lines" }], 1, 3),
 		];
 		expect(states(events, ps3, lookup).has(key(1))).toBe(false);

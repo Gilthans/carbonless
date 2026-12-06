@@ -272,6 +272,59 @@
 	margin: 3px 4px 3px 3px;
 }
 
+/*
+ * An image still loading: a skeleton where it will show, pulsing as the
+ * shared SkeletonBar does (principle 8), never a blank. Its own box, so
+ * the picture takes its place when it comes.
+ */
+.md-content img.md-img-pending {
+	min-width: 64px;
+	min-height: 40px;
+	border-radius: 6px;
+	background-color: var(--color-overlay);
+	animation: md-img-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes md-img-pulse {
+	50% {
+		opacity: 0.5;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.md-content img.md-img-pending {
+		animation: none;
+	}
+}
+
+/*
+ * A changed image's change control (CAR-268): a 40px icon button after
+ * the picture, at its bottom edge.
+ */
+.md-content button.md-image-change {
+	display: inline-flex;
+	width: 40px;
+	height: 40px;
+	margin-left: 2px;
+	align-items: center;
+	justify-content: center;
+	vertical-align: bottom;
+	border: 1px solid var(--color-line-strong);
+	border-radius: 6px;
+	color: var(--color-accent);
+	background-color: var(--color-band);
+	cursor: pointer;
+}
+
+.md-content button.md-image-change:hover {
+	background-color: var(--color-overlay);
+}
+
+.md-content button.md-image-change:focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 1px;
+}
+
 .md-content button.md-remote-image:hover {
 	color: var(--color-ink);
 }

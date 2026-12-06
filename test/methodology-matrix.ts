@@ -857,7 +857,7 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		await expectTold();
 	});
 
-	it("the since view: ticking every box finishes the review, whatever the methodology (CAR-216)", async () => {
+	it("the since view: ticking every box finishes its count, whatever the methodology (CAR-216, CAR-444)", async () => {
 		const s = await open();
 		const ps1 = s.snapshot();
 		await s.setStates(
@@ -876,28 +876,9 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		}
 		let view = await s.viewHead(repo.heads.updated);
 		for (const f of answer.files) {
-			const { hunks, pieces = [] } = await s.interdiffHunks(
-				1,
-				view.revision,
-				f.index,
-			);
+			const { pieces = [] } = await s.interdiffHunks(1, view.revision, f.index);
 			// The engine's answer and the page's hunks agree on the pieces.
 			expect(pieces).toEqual(f.pieces ?? []);
-			// No removed line shows twice: a shown row and an orphan of the
-			// same cluster, base line and text (CAR-277). A guard rail: no
-			// update here edits a line the base changed, so this never
-			// reaches the githubLeft fallback (engine.test.ts covers that
-			// per method: rebase, merge-base-in, squash).
-			const removed = hunks
-				.flatMap((h) => h.lines)
-				.filter((l) => l.kind === "del" && l.clusterKey !== undefined);
-			const rowOf = (l: (typeof removed)[number]) =>
-				`${l.clusterKey}:${l.baseNo}:${l.text}`;
-			const shown = new Set(removed.filter((l) => !l.orphan).map(rowOf));
-			expect(
-				removed.filter((l) => l.orphan && shown.has(rowOf(l))).map(rowOf),
-				f.path,
-			).toEqual([]);
 			const clusterOf = (key: string | undefined) =>
 				view.files
 					.find((v) => v.index === f.index)
@@ -922,7 +903,9 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 				]);
 			}
 		}
-		// Every unit the since view counts is marked, and so is the review.
+		// Every unit the since view counts is marked. A line git aligns
+		// another way since PS1 (unchanged, so no row of the since view)
+		// stays to read in the full diff (CAR-444, principle 2).
 		const left = sinceUnits(
 			answer.files,
 			1,
@@ -930,7 +913,6 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 			view.sinceMarks,
 		).filter((u) => u.open > 0);
 		expect(left).toEqual([]);
-		expect(view.progress.lines.reviewed).toBe(view.progress.lines.total);
 	});
 
 	it("a cut carries to the next patch set", async () => {

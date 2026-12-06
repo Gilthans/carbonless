@@ -21,7 +21,11 @@ import {
 } from "./events.js";
 import {
 	type CarryCheck,
+	type CarryVerdicts,
+	checkedMarks,
+	checkerOf,
 	clusterLines,
+	type FileMarks,
 	fileMarksOf,
 	type LineMark,
 	marksOfEntry,
@@ -520,6 +524,13 @@ export interface ProgressState {
 	 * needed): their marks are incomplete, and clusterStates refuses them.
 	 */
 	unresolved: ReadonlySet<string>;
+	/**
+	 * Patch sets (snapshot ids) a chained carry read carried lines of with
+	 * neither their snapshot nor a kept verdict (CAR-443): those lines
+	 * didn't carry on (fail closed). Fold again with their snapshots for
+	 * the whole answer (`withCarrySources`).
+	 */
+	unchecked: ReadonlySet<string>;
 	/** Each patch set's marks on since-only pieces (`since-lines-state`), by its snapshot id. */
 	sinceMarks: Map<string, SinceMark[]>;
 	/**
@@ -538,7 +549,8 @@ export interface ProgressState {
 /**
  * The patch sets whose snapshot foldProgress needs to read `events`: those
  * holding old-format marks (by cluster key). None for a review written
- * since CAR-373 only: its fold needs no diff.
+ * since CAR-373 only. (A chained carry's source is checked on its snapshot
+ * too, but only when no verdict is kept: ProgressState.unchecked.)
  */
 export function legacyPatchsets(
 	events: CrbEvent[],
@@ -595,9 +607,11 @@ function legacyTarget(
  *    closed).
  * 2. Then, in (ts, id) order: a human `line-marks` sets its lines; a
  *    `marks-carried` sets each target line only when its source line
- *    holds, at that moment, the reviewer's own mark in that state (never
- *    a carried one: principle 2), a line carry (`lines`) only from the
- *    patch set P follows; an old `cluster-state` or `lines-state` on P
+ *    holds, at that moment, a mark in that state (the reviewer's own or
+ *    one carried into it: CAR-443, carries go on hop by hop; the engine
+ *    names only lines whose carry passed its content check, and each hop
+ *    has its own), a line carry (`lines`) only from the patch set P
+ *    follows; an old `cluster-state` or `lines-state` on P
  *    after its cut (an older crb writing after the upgrade, or the reset
  *    in front of a write, reviews.ts) sets the lines of its cluster
  *    (by key, or the hunk its pieces were cut from); old carries after
@@ -615,8 +629,15 @@ export function foldProgress(
 	 * absent.
 	 */
 	need?: Iterable<string>,
+	/**
+	 * Content-check verdicts kept across folds (CAR-443): a chained carry's
+	 * source is checked through them when its snapshot isn't given, and
+	 * every check judged on a given snapshot is kept in them.
+	 */
+	verdicts?: CarryVerdicts,
 ): ProgressState {
 	const ordered = orderEvents(events);
+	const unchecked = new Set<string>();
 	const read = foldLegacy(ordered.filter((e) => !isLegacyMark(e)));
 	const { patchsets } = read;
 	const byNumber = new Map(patchsets.map((p) => [p.number, p]));
@@ -795,6 +816,38 @@ export function foldProgress(
 				const source = marks.get(from.revision);
 				const target = marks.get(to.revision);
 				if (!source || !target) break;
+				// A carried source line carries on only once its own carry
+				// passes its content check on the source's text (as the
+				// source's view reads it: statesOf), judged on its snapshot or
+				// read from a kept verdict; neither: not carried (fail closed,
+				// principle 2), and the source is named `unchecked`.
+				const sourceSnapshot = lookup(from);
+				const checked = new Map<string, FileMarks>();
+				const sourceOf = (path: string): FileMarks | undefined => {
+					const raw = source.get(path);
+					if (!raw) return undefined;
+					let out = checked.get(path);
+					if (!out) {
+						const file = sourceSnapshot?.files.find((f) => f.path === path);
+						const judge = file
+							? checkerOf(file.clusters)
+							: sourceSnapshot
+								? () => false
+								: undefined;
+						out = checkedMarks(raw, (check) => {
+							if (judge) {
+								const ok = judge(check);
+								verdicts?.set(from.revision, path, check, ok);
+								return ok;
+							}
+							const kept = verdicts?.get(from.revision, path, check);
+							if (kept === undefined) unchecked.add(from.revision);
+							return kept === true;
+						});
+						checked.set(path, out);
+					}
+					return out;
+				};
 				for (const entry of e.files) {
 					// Lines are unchanged since the patch set the target follows,
 					// and only that one (a cluster's carry may walk further back).
@@ -809,7 +862,7 @@ export function foldProgress(
 									[],
 							),
 					);
-					const sf = paired && source.get(entry.fromPath ?? entry.path);
+					const sf = paired && sourceOf(entry.fromPath ?? entry.path);
 					if (!sf) continue;
 					const tf = fileMarksOf(target, entry.path);
 					// What the target lines must read for the carry to count
@@ -825,10 +878,10 @@ export function foldProgress(
 							(side === "old" ? entry.fromOld : entry.fromNew) ?? lines;
 						for (const { at, from: start, length } of align(lines, fromLines)) {
 							for (const seg of sf[side].within([[start, start + length]])) {
-								// Only the reviewer's own mark, as it is, carries.
-								if (seg.mark.carried || seg.mark.state !== entry.state) {
-									continue;
-								}
+								// The source line's mark as it stands, own or carried
+								// into it (CAR-443: a mark carries hop by hop), only in
+								// the entry's state: an untick there carries nothing.
+								if (seg.mark.state !== entry.state) continue;
 								tf[side].assign(
 									[[at + seg.start - start, at + seg.end - start]],
 									{
@@ -883,10 +936,49 @@ export function foldProgress(
 		patchset: read.patchset,
 		marks,
 		unresolved,
+		unchecked,
 		sinceMarks: read.sinceMarks,
 		placed: read.placed,
 		layouts,
 	};
+}
+
+/**
+ * foldProgress with the chained carries' sources checked (CAR-443): folds
+ * with `snapshots` and the kept `verdicts`, then, only when a source had
+ * neither (`unchecked`), builds those sources' snapshots (`build`; one
+ * that fails stays unchecked: its carried lines don't carry on) and folds
+ * again, keeping their verdicts. A source is built once per verdict
+ * cache: its text never changes. Returns the fold and the snapshots it
+ * had (the given ones and those built).
+ */
+export async function foldChecked(
+	events: CrbEvent[],
+	snapshots: ReadonlyMap<string, Snapshot>,
+	need: Iterable<string> | undefined,
+	verdicts: CarryVerdicts,
+	build: (record: PatchsetRecord) => Promise<Snapshot | undefined>,
+): Promise<{ progress: ProgressState; snapshots: Map<string, Snapshot> }> {
+	const wanted = need === undefined ? undefined : [...need];
+	const out = new Map(snapshots);
+	const tried = new Set<string>();
+	// A source checked may let more lines carry on, so a later source holds
+	// carried lines it didn't before: again until none is new (at most once
+	// per patch set; with the verdicts kept, one fold).
+	for (;;) {
+		const progress = foldProgress(events, out, wanted, verdicts);
+		const records = progress.patchsets.filter(
+			(p) => progress.unchecked.has(p.revision) && !tried.has(p.revision),
+		);
+		if (records.length === 0) return { progress, snapshots: out };
+		for (const record of records) tried.add(record.revision);
+		const built = await Promise.all(
+			records.map((record) => build(record).catch(() => undefined)),
+		);
+		for (const snapshot of built) {
+			if (snapshot) out.set(snapshot.revision, snapshot);
+		}
+	}
 }
 
 /**
@@ -898,17 +990,26 @@ function closureOf(
 	need: Set<string>,
 	revisions: ReadonlyMap<number, string>,
 ): Set<string> {
+	// The carries' sources by target, then a walk from `need`: one pass
+	// over the events and one visit per patch set, however long the chain
+	// (CAR-443: chained carries make long chains common).
+	const sourcesOf = new Map<string, string[]>();
+	for (const e of ordered) {
+		if (e.type !== "marks-carried") continue;
+		const to = revisions.get(e.to);
+		const from = revisions.get(e.from);
+		if (!to || !from) continue;
+		const list = sourcesOf.get(to);
+		if (list) list.push(from);
+		else sourcesOf.set(to, [from]);
+	}
 	const out = new Set(need);
-	for (let grew = true; grew; ) {
-		grew = false;
-		for (const e of ordered) {
-			if (e.type !== "marks-carried") continue;
-			const to = revisions.get(e.to);
-			const from = revisions.get(e.from);
-			if (to && from && out.has(to) && !out.has(from)) {
-				out.add(from);
-				grew = true;
-			}
+	const queue = [...out];
+	for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+		for (const from of sourcesOf.get(next) ?? []) {
+			if (out.has(from)) continue;
+			out.add(from);
+			queue.push(from);
 		}
 	}
 	return out;
