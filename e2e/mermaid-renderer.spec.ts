@@ -428,6 +428,7 @@ test("the since view: before is the compared patch set's version, after the head
 	page,
 	pr,
 	startCrb,
+	expectConsoleError,
 }) => {
 	// A review, a push and the engine's answer: past the default budget on a loaded machine.
 	test.slow();
@@ -536,7 +537,9 @@ test("the since view: before is the compared patch set's version, after the head
 		gone.getByTestId("diff-line").filter({ hasText: "TriedStep" }).first(),
 	).toBeVisible();
 
-	// Added since PS1: no earlier version to merge with.
+	// Added since PS1: no earlier version to merge with (its old side's
+	// read answers 404, which the browser logs).
+	expectConsoleError(/the server responded with a status of 404/);
 	const late = await open(page, LATE);
 	await shownAs(late, "mermaid");
 	await expect(diagrams(late)).toHaveCount(1, GIT_WAIT);
