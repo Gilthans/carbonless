@@ -27,6 +27,7 @@ import { pokeExtension } from "../settings/extensionBridge";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
+import { HomeToolbar } from "./HomeToolbar";
 import {
 	homeQuery,
 	incomplete,
@@ -34,6 +35,20 @@ import {
 	refreshing,
 	repoQuery,
 } from "./homeApi";
+import {
+	filtering,
+	filterRows,
+	type HomeFilters,
+	NO_FILTERS,
+} from "./homeFilter";
+import {
+	type HomeSort,
+	loadSort,
+	nextSort,
+	type SortKey,
+	saveSort,
+	sortRows,
+} from "./homeSort";
 import { OpenBox } from "./OpenBox";
 import { ColumnHeader, Sign } from "./PrRow";
 import { Section } from "./Section";
@@ -291,6 +306,13 @@ export function HomePage(
 	const setRepo =
 		props.onRepo ?? ((repo: string | undefined) => setOwnRepo(repo));
 	const home = useQuery(homeQuery);
+	const [sort, setSort] = useState<HomeSort>(loadSort);
+	const onSort = (key: SortKey) => {
+		const next = nextSort(sort, key);
+		setSort(next);
+		saveSort(next);
+	};
+	const [filters, setFilters] = useState<HomeFilters>(NO_FILTERS);
 	const [editing, setEditing] = useState(false);
 	const openHelp = useOpenShortcutsHelp();
 	const viewSave = useViewSave();
@@ -381,9 +403,16 @@ export function HomePage(
 		adding.length > 0
 			? `Waiting for the save: ${adding.map(({ name }) => name).join(", ")}`
 			: undefined;
-	const sections = composeSections(
-		shown.flatMap(({ query }) => query.data?.rows ?? []),
-	);
+	const shownRows = shown.flatMap(({ query }) => query.data?.rows ?? []);
+	const composed = composeSections(shownRows);
+	// One sort for every section, kept for the next visit; filters only
+	// for this one (CAR-453).
+	const viewer = data?.viewer.login ?? "";
+	const sections = composed.map((s) => ({
+		...s,
+		rows: filterRows(sortRows(s.rows, sort, viewer), filters),
+	}));
+	const filtered = filtering(filters);
 	useEffect(() => {
 		document.title = "carbonless";
 	}, []);
@@ -556,12 +585,23 @@ export function HomePage(
 								</Tooltip>
 							)}
 						</div>
-						{sections.some((s) => s.rows.length > 0) && (
+						{data.view.repos.length > 0 && (
+							<HomeToolbar
+								filters={filters}
+								onFilters={setFilters}
+								sort={sort}
+								onSort={onSort}
+								viewer={data.viewer.login}
+								rows={shownRows}
+								loading={loading}
+							/>
+						)}
+						{composed.some((s) => s.rows.length > 0) && (
 							// One for the page, sticky: the columns are the same in
 							// every section.
-							<ColumnHeader />
+							<ColumnHeader sort={sort} onSort={onSort} />
 						)}
-						{sections.map((s) => (
+						{sections.map((s, i) => (
 							<Section
 								key={s.id}
 								section={s}
@@ -569,6 +609,12 @@ export function HomePage(
 								loading={loading && data.view.repos.length > 0}
 								missing={missing}
 								waiting={waiting}
+								filteredOut={
+									filtered &&
+									s.rows.length === 0 &&
+									(composed[i]?.rows.length ?? 0) > 0
+								}
+								sortKey={sort.key}
 							/>
 						))}
 						<ViewSettings

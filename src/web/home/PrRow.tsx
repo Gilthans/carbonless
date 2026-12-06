@@ -1,19 +1,20 @@
 import {
 	AlertIcon,
+	ArrowDownIcon,
+	ArrowUpIcon,
 	BellIcon,
+	CalendarIcon,
 	CheckCircleIcon,
 	CheckIcon,
 	ClockIcon,
 	CommentIcon,
 	DotFillIcon,
-	EyeIcon,
 	FileDiffIcon,
 	GitCommitIcon,
 	GitMergeIcon,
 	GitPullRequestClosedIcon,
 	LinkExternalIcon,
 	NoteIcon,
-	PersonIcon,
 	PinIcon,
 	QuestionIcon,
 	XCircleIcon,
@@ -37,6 +38,7 @@ import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
 import { useMedia } from "../useMedia";
 import { leaveHome, prPath } from "./homeApi";
+import { ariaSort, type HomeSort, type SortKey } from "./homeSort";
 
 /** An icon (or a few) that means something: a tooltip and an accessible name. */
 export function Sign(props: {
@@ -103,17 +105,8 @@ export function Avatar(props: { person: Person; me?: boolean; size?: number }) {
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** Checks, review decision, open threads and author, each only when it applies. */
-function StatusIcons(props: {
-	row: HomeRow;
-	section: SectionId;
-	viewer: string;
-}) {
-	const { row, section } = props;
-	// The viewer's own PR (Mine, or theirs in Your turn) leaves the author out.
-	const mine =
-		section === "mine" ||
-		(section === "turn" && same(row.author.login, props.viewer));
+/** Checks, review decision and open threads, each only when it applies. */
+function StatusIcons({ row }: { row: HomeRow }) {
 	return (
 		// Many signs wrap inside the Status column rather than spill.
 		<span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -161,11 +154,6 @@ function StatusIcons(props: {
 					{row.unresolvedThreads}
 				</Sign>
 			)}
-			{!mine && (
-				<Sign label={`Author: ${row.author.login}`}>
-					<Avatar person={row.author} />
-				</Sign>
-			)}
 		</span>
 	);
 }
@@ -201,16 +189,62 @@ function HoldersCell({ row, viewer }: { row: HomeRow; viewer: string }) {
 	return <HolderAvatars holders={holders} people={people} viewer={viewer} />;
 }
 
-/** In Your turn: the viewer's role on the PR, as an icon. */
-function RoleIcon({ row, viewer }: { row: HomeRow; viewer: string }) {
-	return same(row.author.login, viewer) ? (
-		<Sign focusable label="Your PR" className="text-muted" testId="row-role">
-			<PersonIcon size={14} aria-hidden />
+/**
+ * Who opened the PR, before its title in every section (CAR-453); the
+ * viewer's own avatar ringed. Focusable, so a tap shows who (a 40px
+ * target on touch).
+ */
+function AuthorSign({ row, viewer }: { row: HomeRow; viewer: string }) {
+	return (
+		<Sign
+			focusable
+			label={`Authored by ${row.author.login}`}
+			testId="row-author"
+			className="any-pointer-coarse:after:absolute any-pointer-coarse:after:-inset-[11px] any-pointer-coarse:after:content-['']"
+		>
+			<Avatar person={row.author} me={same(row.author.login, viewer)} />
 		</Sign>
-	) : (
-		<Sign focusable label="Reviewing" className="text-muted" testId="row-role">
-			<EyeIcon size={14} aria-hidden />
-		</Sign>
+	);
+}
+
+/**
+ * When the PR was opened. An answer saved before rows carried it spins
+ * until the next read (principle 8, as the turn's slot does); a date
+ * GitHub didn't give is a muted "?", never an empty cell. Below lg (no
+ * column header) it shows only while Home sorts by it, behind an icon
+ * that tells it from the age.
+ */
+function CreatedCell({ row, stacked }: { row: HomeRow; stacked: boolean }) {
+	const iso = row.createdAt as string | undefined;
+	if (iso === undefined) {
+		return (
+			<span aria-busy="true" className="flex">
+				<Spinner
+					label="Loading created date"
+					size={14}
+					testId="created-loading"
+				/>
+			</span>
+		);
+	}
+	const known = Number.isFinite(Date.parse(iso));
+	return (
+		<span className="flex items-center gap-1">
+			{stacked && (
+				<Sign label="Created" className="text-faint lg:hidden">
+					<CalendarIcon size={12} aria-hidden />
+				</Sign>
+			)}
+			{known ? (
+				<span className="relative z-10 shrink-0 whitespace-nowrap">
+					<RelativeTime iso={iso} />
+				</span>
+			) : (
+				<Sign focusable label="Created date unknown" className="text-muted">
+					<QuestionIcon size={14} aria-hidden />
+				</Sign>
+			)}
+		</span>
 	);
 }
 
@@ -371,6 +405,7 @@ const COLUMNS = {
 	status: "lg:w-32 lg:shrink-0",
 	turn: "lg:w-36 lg:shrink-0",
 	coverage: "lg:w-36 lg:shrink-0",
+	created: "lg:w-28 lg:shrink-0 lg:justify-end",
 	updated: "lg:w-28 lg:shrink-0 lg:justify-end",
 } as const;
 type Column = keyof typeof COLUMNS;
@@ -381,31 +416,89 @@ const COLUMN_TITLES: Record<Column, string> = {
 	status: "Status",
 	turn: "Turn",
 	coverage: "Reviewed",
+	created: "Created",
 	updated: "Updated",
 };
+
+/** Each column sorts by its own key (homeSort.ts). */
+const SORTS: Record<Column, SortKey> = {
+	repo: "repo",
+	title: "title",
+	status: "status",
+	turn: "turn",
+	coverage: "coverage",
+	created: "created",
+	updated: "updated",
+};
+
+/** The columns, as the phone's Sort menu offers them. */
+export const SORT_COLUMNS = (Object.keys(COLUMNS) as Column[]).map((c) => ({
+	key: SORTS[c],
+	title: COLUMN_TITLES[c],
+}));
+
+/** The sorted column's arrow: which way its rows run. */
+export function SortArrow({ sort }: { sort: HomeSort }) {
+	return ariaSort(sort) === "ascending" ? (
+		<ArrowUpIcon size={12} aria-hidden className="shrink-0" />
+	) : (
+		<ArrowDownIcon size={12} aria-hidden className="shrink-0" />
+	);
+}
 
 /**
  * The names of the rows' columns, over the page's lists: from lg up only,
  * where the rows are columns (a phone's stacked rows have nothing to line
  * up with). Its padding is a row's plus the list's border. Sticky, so it
- * names the columns of whichever section is in view.
+ * names the columns of whichever section is in view. Each name sorts
+ * every section by its column; again, the other way (CAR-453).
  */
-export function ColumnHeader() {
+export function ColumnHeader(props: {
+	sort: HomeSort;
+	onSort: (key: SortKey) => void;
+}) {
 	// The rows' room for the touch "⋯" (PrRow).
 	const touch = !useMedia("(hover: hover)");
 	return (
+		// A table of one header row (each name's aria-sort needs one), laid
+		// out as the rows are: flex, not a <table>.
+		// biome-ignore lint/a11y/useSemanticElements: flex columns shared with the rows.
 		<div
 			data-testid="home-columns"
-			aria-hidden
+			role="table"
+			aria-label="Columns"
 			// Sticks at the top (under the Withdrawn banner: --top-bar): whichever
 			// section is in view, its columns are named.
-			className={`sticky top-[var(--top-bar,0px)] z-30 hidden items-center gap-x-3 border-b border-line bg-canvas px-[calc(0.75rem+1px)] py-1.5 text-xs font-bold tracking-[0.12em] text-faint uppercase lg:flex ${touch ? "pr-[calc(3rem+1px)]" : ""}`}
+			className={`sticky top-[var(--top-bar,0px)] z-30 hidden border-b border-line bg-canvas px-[calc(0.75rem+1px)] py-1.5 text-xs font-bold tracking-[0.12em] text-faint uppercase lg:block ${touch ? "pr-[calc(3rem+1px)]" : ""}`}
 		>
-			{(Object.keys(COLUMNS) as Column[]).map((c) => (
-				<span key={c} data-col={c} className={`flex ${COLUMNS[c]}`}>
-					{COLUMN_TITLES[c]}
-				</span>
-			))}
+			{/* biome-ignore lint/a11y/useSemanticElements: see above. */}
+			{/* biome-ignore lint/a11y/useFocusableInteractive: its buttons take focus. */}
+			<div role="row" className="flex items-center gap-x-3">
+				{(Object.keys(COLUMNS) as Column[]).map((c) => {
+					const sorted = props.sort.key === SORTS[c];
+					return (
+						// biome-ignore lint/a11y/useSemanticElements: see above.
+						// biome-ignore lint/a11y/useFocusableInteractive: its button takes focus.
+						<span
+							key={c}
+							role="columnheader"
+							data-col={c}
+							aria-sort={sorted ? ariaSort(props.sort) : undefined}
+							className={`flex ${COLUMNS[c]}`}
+						>
+							<button
+								type="button"
+								aria-label={`Sort by ${COLUMN_TITLES[c]}`}
+								onClick={() => props.onSort(SORTS[c])}
+								className={`flex min-w-0 items-center gap-1 rounded-sm font-bold tracking-[0.12em] uppercase hover:text-ink focus-visible:outline-2 focus-visible:outline-accent any-pointer-coarse:min-h-10 ${sorted ? "text-ink-soft" : ""}`}
+							>
+								{COLUMN_TITLES[c]}
+								{sorted && <SortArrow sort={props.sort} />}
+							</button>
+						</span>
+					);
+				})}
+			</div>
 		</div>
 	);
 }
@@ -440,8 +533,11 @@ export function PrRow(props: {
 	section: SectionId;
 	viewer: string;
 	actions?: ReactNode;
+	/** Home's sort column: sorted by Created, a stacked row shows it too. */
+	sortKey?: SortKey;
 }) {
-	const { row, section, viewer } = props;
+	const { row, viewer } = props;
+	const createdShown = props.sortKey === "created";
 	const hidden = row.hidden !== null;
 	const single = row.reviews.length === 1 ? row.reviews[0] : undefined;
 	const subs = row.reviews.length > 1 ? byLastActed(row.reviews) : [];
@@ -498,7 +594,7 @@ export function PrRow(props: {
 					<span
 						className={`flex min-w-0 items-center gap-2 ${touch ? "" : "max-lg:min-h-8 max-lg:any-pointer-coarse:min-h-12"}`}
 					>
-						{section === "turn" && <RoleIcon row={row} viewer={viewer} />}
+						<AuthorSign row={row} viewer={viewer} />
 						<TitleLink row={row} />
 						{row.draft && (
 							<span className="shrink-0 rounded-full bg-overlay px-1.5 text-xs font-semibold text-muted">
@@ -558,7 +654,7 @@ export function PrRow(props: {
 					className={`order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm ${dimMeta}`}
 				>
 					<Cell col="status">
-						<StatusIcons row={row} section={section} viewer={viewer} />
+						<StatusIcons row={row} />
 					</Cell>
 					<Cell col="turn">
 						{hidden ? (
@@ -570,6 +666,9 @@ export function PrRow(props: {
 					<Cell col="coverage" className="gap-1.5">
 						{single?.headMoved && <HeadMoved />}
 						{single && <CoverageCell coverage={single.coverage} />}
+					</Cell>
+					<Cell col="created" className={createdShown ? "" : "max-lg:hidden"}>
+						<CreatedCell row={row} stacked={createdShown} />
 					</Cell>
 					<Cell col="updated">
 						<span className="relative z-10 shrink-0 whitespace-nowrap">
@@ -617,6 +716,8 @@ function SubRow({ review }: { review: RowReview }) {
 					{review.headMoved && <HeadMoved />}
 					<CoverageCell coverage={review.coverage} />
 				</Cell>
+				{/* The PR row's Created: a review has none. */}
+				<Cell col="created" />
 				<Cell col="updated">
 					<span className="relative z-10 whitespace-nowrap">
 						<RelativeTime iso={review.lastActedAt} />

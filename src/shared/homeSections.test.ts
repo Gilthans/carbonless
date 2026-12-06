@@ -24,6 +24,7 @@ function row(
 		state: section === "closed" ? "MERGED" : "OPEN",
 		closedAt: null,
 		updatedAt: iso(NOW - minutesAgo * 60_000),
+		createdAt: iso(NOW - (minutesAgo + 600) * 60_000),
 		checks: null,
 		decision: null,
 		unresolvedThreads: 0,
