@@ -292,6 +292,89 @@ export class RefStore {
 	}
 
 	/**
+	 * commit() whose tree holds files: the parent's tree plus `files` (path →
+	 * bytes, paths relative with `/` separators, each blob written here), so
+	 * earlier files stay reachable and an unchanged blob is stored once. Only
+	 * the artifacts ref carries files (CAR-438); every other ref's commits
+	 * have the empty tree.
+	 */
+	async commitWithTree(
+		parent: string | null,
+		summary: string,
+		events: CrbEvent[],
+		author: string,
+		files: ReadonlyMap<string, Uint8Array>,
+	): Promise<string> {
+		for (const e of events) validateForWrite(e);
+		const entries = new Map<string, { mode: string; oid: string }>();
+		if (parent) {
+			checkOid(parent);
+			const listing = await runGit(this.repo, [
+				"ls-tree",
+				"-r",
+				"-z",
+				"--full-tree",
+				parent,
+			]);
+			for (const rec of listing.split("\0")) {
+				const m = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(rec);
+				if (m?.[1] && m[2] && m[3])
+					entries.set(m[3], { mode: m[1], oid: m[2] });
+			}
+		}
+		for (const [path, bytes] of files) {
+			const out = await runGit(this.repo, ["hash-object", "-w", "--stdin"], {
+				input: Buffer.from(bytes),
+			});
+			entries.set(path, { mode: "100644", oid: out.trim() });
+		}
+		const tree = await this.#writeTree(entries);
+		return this.commitMessage(
+			parent,
+			serializeCommitMessage(summary, events),
+			author,
+			tree,
+		);
+	}
+
+	/** Writes the nested trees for these files (path → blob) and returns the root's OID. */
+	async #writeTree(
+		entries: ReadonlyMap<string, { mode: string; oid: string }>,
+	): Promise<string> {
+		interface Dir {
+			files: Map<string, { mode: string; oid: string }>;
+			dirs: Map<string, Dir>;
+		}
+		const root: Dir = { files: new Map(), dirs: new Map() };
+		for (const [path, entry] of entries) {
+			const parts = path.split("/");
+			const name = parts.pop() as string;
+			let dir = root;
+			for (const part of parts) {
+				let next = dir.dirs.get(part);
+				if (!next) {
+					next = { files: new Map(), dirs: new Map() };
+					dir.dirs.set(part, next);
+				}
+				dir = next;
+			}
+			dir.files.set(name, entry);
+		}
+		const write = async (dir: Dir): Promise<string> => {
+			const lines: string[] = [];
+			for (const [name, e] of dir.files)
+				lines.push(`${e.mode} blob ${e.oid}\t${name}\0`);
+			for (const [name, sub] of dir.dirs)
+				lines.push(`040000 tree ${await write(sub)}\t${name}\0`);
+			const out = await runGit(this.repo, ["mktree", "-z"], {
+				input: lines.join(""),
+			});
+			return out.trim();
+		};
+		return write(root);
+	}
+
+	/**
 	 * Writes a crb commit with this exact message (not moving any ref):
 	 * compaction's, which carries event lines over verbatim, some perhaps of
 	 * types this version can't read (so it can't check them, and must keep
@@ -301,9 +384,11 @@ export class RefStore {
 		parent: string | null,
 		message: string,
 		author: string,
+		/** The commit's tree (default: the empty tree). */
+		treeOid?: string,
 	): Promise<string> {
 		if (!isSlug(author)) throw new Error(`Invalid author slug: ${author}`);
-		const tree = await this.emptyTree();
+		const tree = treeOid ?? (await this.emptyTree());
 		const out = await runGit(
 			this.repo,
 			[
@@ -369,7 +454,12 @@ export class RefStore {
 	appendBuilt(
 		ref: string,
 		author: string,
-		build: (existing: CrbEvent[]) => { summary: string; events: CrbEvent[] },
+		build: (existing: CrbEvent[]) => {
+			summary: string;
+			events: CrbEvent[];
+			/** Files for the commit's tree (commitWithTree). */
+			files?: ReadonlyMap<string, Uint8Array>;
+		},
 	): Promise<string> {
 		return this.#append(ref, author, async () => {
 			const { tip, events } = await this.readEventsAt(ref);
@@ -384,6 +474,7 @@ export class RefStore {
 			tip: string | null;
 			summary: string;
 			events: CrbEvent[];
+			files?: ReadonlyMap<string, Uint8Array>;
 		}>,
 	): Promise<string> {
 		checkRef(ref);
@@ -394,8 +485,10 @@ export class RefStore {
 		for (;;) {
 			attempt++;
 			const started = now();
-			const { tip, summary, events } = await prepare();
-			const oid = await this.commit(tip, summary, events, author);
+			const { tip, summary, events, files } = await prepare();
+			const oid = files
+				? await this.commitWithTree(tip, summary, events, author, files)
+				: await this.commit(tip, summary, events, author);
 			try {
 				await this.transaction([{ ref, newOid: oid, oldOid: tip }]);
 				return oid;

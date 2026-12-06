@@ -13,6 +13,11 @@ import {
 	MAX_AGENT_ERROR,
 	MAX_AGENT_TEXT,
 } from "../../shared/agent.js";
+import {
+	ARTIFACT_LIMITS,
+	isArtifactMediaType,
+	isArtifactPath,
+} from "../../shared/artifacts.js";
 import { GLOSSARY_LIMITS, glossaryProblem } from "../../shared/glossary.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import {
@@ -527,6 +532,38 @@ export type GlossaryEvent = (
 	| GlossaryDeletedEvent
 ) & { by: "human" | "ai" };
 
+/**
+ * A file attached to the review (CAR-438), in
+ * `refs/crb/reviews/<id>/reviewers/<reviewer>/artifacts`. The event's id is
+ * the version's id; its bytes are the blob at `<id>/<path>` in the commit's
+ * tree. Never automatic.
+ */
+interface ArtifactAttachedEvent extends EventBase {
+	type: "artifact-attached";
+	/** The PR commit the file is pinned to. */
+	commit: string;
+	side: "base" | "head";
+	path: string;
+	/** The file's blob OID. */
+	blob: string;
+	mediaType: string;
+	size: number;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+}
+
+/** Hides a version (its event stays in history). */
+interface ArtifactRemovedEvent extends EventBase {
+	type: "artifact-removed";
+	/** The id of the `artifact-attached` event. */
+	version: string;
+	agent?: AgentIdentity;
+}
+
+export type ArtifactEvent = (ArtifactAttachedEvent | ArtifactRemovedEvent) & {
+	by: "human" | "ai";
+};
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -545,7 +582,8 @@ export type CrbEvent =
 	| CompactedEvent
 	| InboxEvent
 	| AgentEvent
-	| GlossaryEvent;
+	| GlossaryEvent
+	| ArtifactEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -1318,6 +1356,11 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			return base.by === "auto"
 				? null
 				: parseGlossaryEvent(raw, { ...base, by: base.by });
+		case "artifact-attached":
+		case "artifact-removed":
+			return base.by === "auto"
+				? null
+				: parseArtifactEvent(raw, { ...base, by: base.by });
 		default:
 			return null;
 	}
@@ -1800,6 +1843,49 @@ function parseAgentEvent(
 		default:
 			return null;
 	}
+}
+
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** An artifact event, or null (a path, type or size the store refuses on write is dropped here too). */
+function parseArtifactEvent(
+	raw: Obj,
+	base: Omit<ArtifactEvent, "type" | "commit" | "version">,
+): ArtifactEvent | null {
+	const extras = parseExtras(raw);
+	if (!extras) return null;
+	if (base.by === "ai" && !extras.agent) return null;
+	const agent = base.by === "ai" && extras.agent ? { agent: extras.agent } : {};
+	if (raw.type === "artifact-removed") {
+		const { version } = raw;
+		if (typeof version !== "string" || !LOWER_ULID.test(version)) return null;
+		return { ...base, type: "artifact-removed", version, ...agent };
+	}
+	const { commit, side, path, blob, mediaType, size } = raw;
+	if (typeof commit !== "string" || !OID.test(commit)) return null;
+	if (side !== "base" && side !== "head") return null;
+	if (!isArtifactPath(path)) return null;
+	if (typeof blob !== "string" || !OID.test(blob)) return null;
+	if (typeof mediaType !== "string" || !isArtifactMediaType(mediaType))
+		return null;
+	if (
+		typeof size !== "number" ||
+		!Number.isInteger(size) ||
+		size < 0 ||
+		size > ARTIFACT_LIMITS.fileBytes
+	)
+		return null;
+	return {
+		...base,
+		type: "artifact-attached",
+		commit,
+		side,
+		path,
+		blob,
+		mediaType,
+		size,
+		...agent,
+	};
 }
 
 /**

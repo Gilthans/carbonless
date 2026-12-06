@@ -16,7 +16,7 @@ export class GitError extends Error {}
 
 export interface RunGitOptions {
 	env?: Record<string, string>;
-	input?: string;
+	input?: string | Uint8Array;
 	/** Return "" instead of throwing when git exits non-zero. */
 	allowFailure?: boolean;
 	/** Kill git after this long; that counts as a failure. */
