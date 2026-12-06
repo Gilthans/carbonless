@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
-import { openFiles, progress } from "./files-ui";
-import { expect, expectLoadingThen, test } from "./fixtures";
+import { chooseUnit, openFiles, progress } from "./files-ui";
+import { expect, expectLoadingThen, reviewPage, test } from "./fixtures";
 import { allowPresets, buildPresetCase, holdPreset } from "./preset-case";
 
 /*
@@ -152,4 +152,25 @@ test("applying shows its loading state, never an empty review", async ({
 	const s = await opened;
 	await openFiles(page, s.url, "Lines");
 	await expect(dot(page, "ps3")).toBeVisible(GIT_WAIT);
+});
+
+test("the since view of a preset patch set shows its since marks, and the stamp", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	// PS2 since PS1: gamma, the one line new since, ticked by the preset.
+	await page.goto(reviewPage(s.url, "files", "?ps=2&from=1"));
+	await expect(progress(page)).toBeVisible(GIT_WAIT);
+	await chooseUnit(page, "Lines");
+	await expect(page.getByTestId("preset-stamp")).toBeVisible();
+	await expect(progress(page)).toContainText("1 / 1 lines", GIT_WAIT);
+	// PS3 since PS2: delta is new since and the preset left it to read.
+	await page.goto(reviewPage(s.url, "files", "?ps=3&from=2"));
+	await chooseUnit(page, "Lines");
+	await expect(progress(page)).toContainText("0 / 1 lines", GIT_WAIT);
 });
