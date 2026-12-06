@@ -1,15 +1,25 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { hunkView } from "../web/files/whitespace";
-import { size } from "./lineRanges";
+import { contains, fromIndexes, type LineRanges, size } from "./lineRanges";
 import {
 	cutSinceHunks,
 	lineRuns,
+	type SincePiece,
 	type SinceWhitespace,
+	sincePieceChanges,
+	sincePieceState,
 	sincePieces,
 	sinceUnits,
+	viewOfLines,
 } from "./pieces";
-import type { Cluster, DiffLine } from "./types";
+import type {
+	Cluster,
+	ClusterView,
+	DiffLine,
+	SinceMark,
+	StateChange,
+} from "./types";
 import { matchDisplayHunk, whitespaceLines } from "./whitespace";
 
 /*
@@ -21,6 +31,13 @@ import { matchDisplayHunk, whitespaceLines } from "./whitespace";
  * nothing marked.
  */
 
+/**
+ * A cluster of the viewed snapshot whose added lines are new lines 1–100
+ * (every added line the tests build is one of its lines, by number), and
+ * no removed line: a shown removed line is never its own (no placement),
+ * so it is a piece's `rest`.
+ */
+const LINES = 100;
 const cluster = (key: string): Cluster =>
 	({
 		key,
@@ -28,10 +45,10 @@ const cluster = (key: string): Cluster =>
 		oldStart: 1,
 		oldCount: 0,
 		newStart: 1,
-		newCount: 0,
+		newCount: LINES,
 		removed: [],
-		added: [],
-		lines: 0,
+		added: Array.from({ length: LINES }, (_, i) => `line ${i + 1}`),
+		lines: LINES,
 	}) as unknown as Cluster;
 
 /** Owning keys `a` and `b` (clusters of the viewed snapshot); `g`, a gone cluster's. */
@@ -223,6 +240,112 @@ describe("the since view's cut (cutSinceHunks)", () => {
 					expect(units.reduce((n, u) => n + u.lines, 0)).toBe(
 						out.filter((l) => l.kind !== "context").length,
 					);
+					// Random marks (the clusters' lines, the since mark's): a
+					// piece reads reviewed only when a mark holds every line it
+					// shows (principle 2, CAR-429 B1); ticking one marks them all,
+					// unticking unmarks them all.
+					const pick = (n: number) =>
+						fromIndexes(
+							Array.from({ length: n }, (_, i) => i).filter(() => rand(3) > 0),
+						);
+					const views = new Map<string, ClusterView>(
+						CLUSTERS.map((c) => [
+							c.key,
+							rand(4) === 0
+								? { ...c, state: "reviewed" }
+								: (viewOfLines(c, pick(LINES), []) as ClusterView),
+						]),
+					);
+					const newNos = out.flatMap((l) => (l.newNo ? [l.newNo] : []));
+					const oldNos = out.flatMap((l) => (l.oldNo ? [l.oldNo] : []));
+					let mark: SinceMark = {
+						since: 1,
+						path: "a.ts",
+						reviewed: {
+							old: fromIndexes(oldNos.filter(() => rand(2) === 0)),
+							new: fromIndexes(newNos.filter(() => rand(2) === 0)),
+						},
+						crossed: { old: [], new: [] },
+					};
+					const linesOf = (p: SincePiece) =>
+						out.slice(p.line, p.line + size(p.old) + size(p.new));
+					const has = (r: LineRanges, n: number) => contains(r, [[n, n + 1]]);
+					/** Whether a mark the reviewer made holds the line, as part of piece `p`. */
+					const held = (p: SincePiece, l: DiffLine) => {
+						const c = p.key === undefined ? undefined : views.get(p.key);
+						if (l.kind === "add" && p.owns && c) {
+							const i = (l.newNo as number) - 1;
+							const r =
+								c.state === "reviewed" ? [[0, LINES]] : (c.reviewedLines ?? []);
+							if (has(p.owns, i) && has(r as LineRanges, i)) return true;
+						}
+						return l.kind === "del"
+							? has(mark.reviewed.old, l.oldNo as number)
+							: has(mark.reviewed.new, l.newNo as number);
+					};
+					const stateOf = (p: SincePiece) =>
+						sincePieceState(
+							p.key === undefined ? undefined : views.get(p.key),
+							p,
+							[mark],
+							1,
+							"a.ts",
+						);
+					for (const p of pieces) {
+						if (stateOf(p) !== "reviewed") continue;
+						for (const l of linesOf(p)) expect(held(p, l)).toBe(true);
+					}
+					const apply = (changes: StateChange[]) => {
+						for (const c of changes) {
+							if (c.sinceMark) {
+								mark = c.sinceMark;
+								continue;
+							}
+							const v = views.get(c.key) as ClusterView;
+							views.set(
+								c.key,
+								c.reviewedLines === undefined && c.crossedLines === undefined
+									? {
+											...v,
+											state: c.state,
+											reviewedLines: undefined,
+											crossedLines: undefined,
+										}
+									: (viewOfLines(
+											v,
+											c.reviewedLines ?? [],
+											c.crossedLines ?? [],
+										) as ClusterView),
+							);
+						}
+					};
+					const owned = pieces.filter(
+						(p) => p.owns && p.key !== undefined && views.has(p.key),
+					);
+					const p = owned[rand(Math.max(1, owned.length))];
+					if (p) {
+						const changes = () =>
+							sincePieceChanges(
+								views.get(p.key as string) as ClusterView,
+								p,
+								[mark],
+								1,
+								"a.ts",
+							);
+						if (stateOf(p) !== "unreviewed") apply(changes());
+						expect(stateOf(p)).toBe("unreviewed");
+						apply(changes());
+						expect(stateOf(p)).toBe("reviewed");
+						for (const l of linesOf(p)) expect(held(p, l)).toBe(true);
+						apply(changes());
+						expect(stateOf(p)).toBe("unreviewed");
+						for (const l of linesOf(p)) {
+							if (!p.rest) continue;
+							if (l.kind === "del") {
+								expect(has(mark.reviewed.old, l.oldNo as number)).toBe(false);
+							}
+						}
+					}
 					// A twin pair inside a region whose keys fit: one piece.
 					const twins = matchDisplayHunk(lines);
 					for (const region of input) {

@@ -683,12 +683,21 @@ piece is never part `~` rows, part real changes; otherwise whole. Each
 piece's lines are laid out removed then added, so a removed line and the
 added line it pairs with (its twin, a similarity pair, a split or joined
 line) are drawn, paired and marked as one piece. A piece's added lines
-are all one cluster's of the snapshot, and it takes that key: a removed
-line keyed otherwise (a gone cluster's, or one keyed only by where it
-sits, such as a line the earlier patch set added) reads with the
-cluster's lines that replaced it and is marked with them,
-as a removal keyed to its interdiff cluster's first addition always was
-(it owns none of the cluster's lines). An added line never joins another
+are all one cluster's of the snapshot, and it takes that key; a removed
+line that is none of that cluster's own lines (a gone cluster's, or one
+keyed only by where it sits that no base line places, such as a line
+the earlier patch set added) may join it. Such lines are the piece's
+**rest** (`SincePiece.rest`): they are marked on the file's since mark
+(`since-lines-state`), as a since-only piece's are, and the piece reads
+reviewed (or crossed off) only when the cluster's lines it owns are and
+the since mark holds its rest too (`sincePieceState`); its box writes
+both as one (`sincePieceChanges`), and the header's actions and "Mark
+remaining" mark the rests with the since-only pieces. So a mark made
+where those lines don't show (the full diff's box) never reviews them
+(principle 2). On master a removal keyed to its interdiff cluster's first
+addition rode on that cluster's marks alone; it is a rest now too, so a
+piece holding one that was ticked before reads unreviewed once (fails
+safe; one tick marks it again). An added line never joins another
 cluster's piece (a base line put back stays a piece of its own, to read
 until marked), and where two clusters meet the part is cut where the key
 changes, as before. Each side keeps its order, so the view's whitespace matching is
@@ -696,8 +705,8 @@ the same before and after the cut; a hunk over the whitespace cap is
 matched per git hunk and is not regrouped. Before, the cut followed the
 line order (every removed line, then every added one) and split each pair
 (`ENGINE_VERSION` 17 recomputes cached answers). Marks are by line, so
-none is lost: a piece reads marked when every line it owns (or, for a
-since-only piece, every line it shows) is.
+none is deleted: a piece reads marked when every line it owns is and its
+rest is on the since mark (a since-only piece: every line it shows).
 
 **Line carries** (CAR-195). When the next patch set starts, each line of
 a reworked or new cluster that no piece of the since view shows takes the

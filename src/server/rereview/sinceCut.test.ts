@@ -5,7 +5,20 @@ import {
 	type GitFixture,
 } from "../../../test/git-fixture";
 import { size } from "../../shared/lineRanges";
-import type { DiffLine, FileHunks, Snapshot } from "../../shared/types";
+import {
+	sincePieceChanges,
+	sincePieceState,
+	sinceUnits,
+	viewOfLines,
+} from "../../shared/pieces";
+import type {
+	ClusterView,
+	DiffLine,
+	FileHunks,
+	SinceMark,
+	Snapshot,
+	StateChange,
+} from "../../shared/types";
 import { layoutRows } from "../../web/files/sideBySide";
 import { hunkView } from "../../web/files/whitespace";
 import { buildSnapshot } from "../diff/snapshot";
@@ -253,6 +266,72 @@ for (const [name, c] of Object.entries(cases)) {
 				expectTogether(hk, c.off);
 			});
 		}
+
+		it("PS1 marked: a removal that reads with its cluster's lines is marked with them only where it shows (principle 2, CAR-429 B1)", async () => {
+			const hunks = await sinceHunks(r.path, a, b, true);
+			const k = b.files[0]?.clusters[0];
+			if (!k) throw new Error("no cluster");
+			// The piece that shows PS1's removed lines with the cluster's own.
+			const mixed = (hunks.pieces ?? []).filter((p) => p.owns && p.rest);
+			expect(mixed.length).toBeGreaterThan(0);
+			const units = (view: ClusterView, marks: SinceMark[]) =>
+				sinceUnits(
+					[
+						{
+							index: 0,
+							path: "a.ts",
+							clusters: [{ key: k.key, kind: "reworked" }],
+							pieces: hunks.pieces ?? [],
+						},
+					],
+					1,
+					() => [view],
+					marks,
+				);
+			// The cluster ticked in the full diff, where PS1's lines don't show:
+			// the pieces showing them stay to read.
+			const ticked: ClusterView = { ...k, state: "reviewed" };
+			for (const p of mixed) {
+				expect(sincePieceState(ticked, p, [], 1, "a.ts")).toBe("unreviewed");
+			}
+			expect(
+				units(ticked, []).filter((u) => u.state === "unreviewed").length,
+			).toBeGreaterThanOrEqual(mixed.length);
+			// Half ticked before the cut changed (master: the added lines' box
+			// ticked, the removals' own box not): still to read.
+			const owned = mixed.flatMap((p) => p.owns ?? []);
+			const half = viewOfLines(k, owned, []) as ClusterView;
+			for (const p of mixed) {
+				expect(sincePieceState(half, p, [], 1, "a.ts")).toBe("unreviewed");
+			}
+			// Ticked in the since view: its lines and the removals, both; then
+			// unticked: both again.
+			let view: ClusterView = { ...k, state: "unreviewed" };
+			let marks: SinceMark[] = [];
+			const apply = (changes: StateChange[]) => {
+				for (const c of changes) {
+					if (c.sinceMark) marks = [c.sinceMark];
+					else
+						view =
+							c.reviewedLines === undefined && c.crossedLines === undefined
+								? { ...k, state: c.state }
+								: (viewOfLines(
+										k,
+										c.reviewedLines ?? [],
+										c.crossedLines ?? [],
+									) as ClusterView);
+				}
+			};
+			const [p] = mixed;
+			if (!p) throw new Error("no piece");
+			apply(sincePieceChanges(view, p, marks, 1, "a.ts"));
+			expect(sincePieceState(view, p, marks, 1, "a.ts")).toBe("reviewed");
+			expect(marks[0]?.reviewed.old).toEqual(p.rest?.old);
+			apply(sincePieceChanges(view, p, marks, 1, "a.ts"));
+			expect(sincePieceState(view, p, marks, 1, "a.ts")).toBe("unreviewed");
+			expect(marks[0]?.reviewed.old).toEqual([]);
+			expect(view.reviewedLines ?? []).toEqual([]);
+		});
 
 		it("PS1 marked: the re-indent read there is whitespace-only, the edits count", async () => {
 			const hunks = await sinceHunks(r.path, a, b, true);

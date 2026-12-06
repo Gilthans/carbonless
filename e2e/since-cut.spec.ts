@@ -116,14 +116,14 @@ const boxes = (section: Locator) =>
 
 /**
  * "Ignore whitespace" on collapses a whitespace-only piece (the re-indent
- * read at PS1) into one row: open it, to see its `~` rows.
+ * read at PS1) into one row: open it, to see its `~` rows. Called right
+ * after the switch goes on, when the row is new and collapsed.
  */
 async function openWhitespace(section: Locator) {
 	const collapsed = section.getByTestId("ws-cluster");
 	await expect(collapsed).toHaveCount(1);
-	if ((await collapsed.getAttribute("data-expanded")) !== "true") {
-		await collapsed.getByRole("button", { name: /^Whitespace only/ }).click();
-	}
+	await expect(collapsed).not.toHaveAttribute("data-expanded");
+	await collapsed.getByRole("button", { name: /^Whitespace only/ }).click();
 	await expect(collapsed).toHaveAttribute("data-expanded", "true");
 }
 

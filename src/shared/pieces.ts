@@ -85,12 +85,15 @@ export interface PieceFacts {
  * (the first for those before any), a removed one the first piece; any
  * other stays with no piece, so ticking every piece can't review it
  * (principle 2: it is only for the full diff). A piece that shows none of
- * the cluster's lines owns nothing (null).
+ * the cluster's lines owns nothing (null). `owned`, when given, collects
+ * each shown line that is the cluster's line its piece owns (the rest of a
+ * piece's lines are SincePiece.rest).
  */
 export function pieceRanges(
 	cluster: Cluster,
 	pieces: readonly (readonly DiffLine[])[],
 	facts: PieceFacts = {},
+	owned?: Set<DiffLine>,
 ): (LineRanges | null)[] {
 	if (cluster.kind !== "lines" || cluster.lines === 0) {
 		return pieces.map(() => null);
@@ -113,7 +116,10 @@ export function pieceRanges(
 				// The text is a guard: a line at that place reads the same.
 				if (at !== undefined && removed[at] === line.text) i = at;
 			}
-			if (i !== undefined && owner[i] === undefined) owner[i] = p;
+			if (i !== undefined && owner[i] === undefined) {
+				owner[i] = p;
+				owned?.add(line);
+			}
 		}
 	});
 	const shown = new Set(owner.filter((p) => p !== undefined));
@@ -452,6 +458,18 @@ export interface SincePiece {
 	new: LineRanges;
 	kind?: "reverted" | "removed";
 	/**
+	 * Of a piece that owns lines of its cluster (`owns`), the lines it shows
+	 * that are none of them (a removed line the compared patch set added, a
+	 * gone cluster's, one the cluster's own lines don't place: CAR-429), as
+	 * the since view's sides. They are marked on the file's since mark, as a
+	 * since-only piece is: the piece reads reviewed (or crossed off) only
+	 * when its owned lines are and the since mark holds these too
+	 * (sincePieceState), so a mark made where these lines don't show (the
+	 * full diff) never reviews them (principle 2). Unset when there are
+	 * none.
+	 */
+	rest?: { old: LineRanges; new: LineRanges };
+	/**
 	 * A re-indent since the compared patch set that the reviewer already
 	 * read there (CAR-218): every line is whitespace-only on the interdiff
 	 * (its display hunk's one matching, `whitespaceLines`) and held a human
@@ -557,13 +575,26 @@ export function sincePieces(
 	});
 	for (const [key, list] of ofKey) {
 		const cluster = byKey.get(key) as Cluster;
+		const owned = new Set<DiffLine>();
 		const ranges = pieceRanges(
 			cluster,
 			list.map((x) => x.lines),
 			facts(cluster),
+			owned,
 		);
 		list.forEach((x, i) => {
 			x.piece.owns = ranges[i] ?? null;
+			if (!x.piece.owns) return;
+			const other = x.lines.filter((l) => !owned.has(l));
+			if (other.length === 0) return;
+			x.piece.rest = {
+				old: fromIndexes(
+					other.flatMap((l) => (l.kind === "del" && l.oldNo ? [l.oldNo] : [])),
+				),
+				new: fromIndexes(
+					other.flatMap((l) => (l.kind === "add" && l.newNo ? [l.newNo] : [])),
+				),
+			};
 		});
 	}
 	// A cluster's own piece is chipped only when it shows nothing but
@@ -909,6 +940,114 @@ export function sinceToggleChange(
 }
 
 /**
+ * A piece's state (CAR-429): one that owns lines of its cluster reads as
+ * those lines (pieceState), and, when it also shows lines none of the
+ * cluster's (`rest`), only as far as the file's since mark holds those
+ * too: reviewed when both are reviewed, crossed off when both are, else
+ * unreviewed (principle 2: a mark the reviewer made where those lines
+ * don't show, the full diff, never reviews them). A piece that owns none
+ * is the since mark's alone (sinceOnlyState).
+ */
+export function sincePieceState(
+	cluster: ClusterView | undefined,
+	piece: Pick<SincePiece, "owns" | "rest" | "old" | "new">,
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+): ClusterState {
+	if (!piece.owns || !cluster) {
+		return sinceOnlyState(marks, since, path, piece);
+	}
+	const own = pieceState(cluster, piece.owns);
+	if (!piece.rest || own === "unreviewed") return own;
+	return sinceOnlyState(marks, since, path, piece.rest) === own
+		? own
+		: "unreviewed";
+}
+
+/**
+ * The changes that tick (`cross`: cross off) a piece of a cluster that
+ * also shows lines none of the cluster's (`rest`), or undo its mark, as
+ * one: its owned lines on the cluster, the rest on the file's since mark,
+ * both to the one state the piece goes to (sincePieceState): reviewed (or
+ * crossed off) from anything else, else unreviewed. Without a rest, the
+ * cluster's change alone (toggleChange, crossOffChange).
+ */
+export function sincePieceChanges(
+	cluster: ClusterView,
+	piece: Pick<SincePiece, "owns" | "rest" | "old" | "new">,
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+	cross = false,
+): StateChange[] {
+	const owns = piece.owns ?? [];
+	if (!piece.rest) {
+		return [
+			cross ? crossOffChange(cluster, owns) : toggleChange(cluster, owns),
+		];
+	}
+	const now = sincePieceState(cluster, piece, marks, since, path);
+	const target: ClusterState = cross
+		? now === "crossed-off"
+			? "unreviewed"
+			: "crossed-off"
+		: now === "unreviewed"
+			? "reviewed"
+			: "unreviewed";
+	const { reviewed, crossed } = marksOf(cluster);
+	const clusterChange =
+		target === "reviewed"
+			? changeFor(cluster, union(reviewed, owns), subtract(crossed, owns))
+			: target === "crossed-off"
+				? changeFor(cluster, subtract(reviewed, owns), union(crossed, owns))
+				: changeFor(cluster, subtract(reviewed, owns), subtract(crossed, owns));
+	const mark = markOf(marks, since, path);
+	const r = mark?.reviewed ?? NONE;
+	const x = mark?.crossed ?? NONE;
+	const rest = piece.rest;
+	const next: SinceMark = {
+		since,
+		path,
+		reviewed: target === "reviewed" ? plus(r, rest) : minus(r, rest),
+		crossed: target === "crossed-off" ? plus(x, rest) : minus(x, rest),
+	};
+	return [
+		clusterChange,
+		{ key: sinceMarkKey(since, path), state: target, sinceMark: next },
+	];
+}
+
+/**
+ * The changes a since-view piece's box makes that `onSinceMark` carries:
+ * a piece of a cluster (`clusters`) that also shows lines none of its own
+ * marks both as one (sincePieceChanges); one that owns no line of a
+ * cluster, its lines on the since mark (sinceToggleChange). FileDiff's,
+ * and the markable harness's, so they can't drift.
+ */
+export function sinceMarkChanges(
+	clusters: readonly ClusterView[],
+	piece: SincePiece,
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+	cross: boolean,
+): StateChange[] {
+	const whole =
+		piece.owns && piece.key !== undefined
+			? clusters.find((c) => c.key === piece.key)
+			: undefined;
+	return whole
+		? sincePieceChanges(whole, piece, marks, since, path, cross)
+		: [sinceToggleChange(marks, since, path, piece, cross)];
+}
+
+/** The since-mark sides of every piece's `rest` (sinceFileChange marks them with the file). */
+export const pieceRests = (
+	pieces: readonly Pick<SincePiece, "owns" | "rest">[],
+): Sides[] => pieces.flatMap((p) => (p.owns && p.rest ? [p.rest] : []));
+
+/**
  * A file's since-only pieces: those that own no line of a cluster of the
  * viewed snapshot (`keys`), marked by the file's since mark (sinceUnits
  * counts them the same way). A gone file has no clusters: all of them.
@@ -1097,7 +1236,7 @@ export function sinceUnits(
 			if (p.owns && cluster && p.key !== undefined) {
 				owned.set(p.key, union(owned.get(p.key) ?? [], p.owns));
 				const kind = kinds.get(p.key) === "new" ? "new" : "reworked";
-				const state = pieceState(cluster, p.owns);
+				const state = sincePieceState(cluster, p, marks, since, file.path);
 				const open = state === "unreviewed" ? lines : 0;
 				out.push({
 					...base,

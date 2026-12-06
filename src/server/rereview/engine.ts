@@ -1344,11 +1344,13 @@ function sinceFileHunks(
 				b < c.oldStart + c.oldCount,
 		)?.key;
 	};
-	// Removed lines keyed by where they sit, not as a line of that cluster
-	// (its group's or its interdiff cluster's first addition, the cluster
-	// at its place): none of the cluster's own lines (pieceRanges places
-	// them, or not), so the cut may let them read with the cluster that
-	// replaced them (cutSinceHunks). By old number: the Markdown cut copies.
+	// Removed lines keyed by where they sit (its group's or its interdiff
+	// cluster's first addition, the cluster at its place) that no base line
+	// places (placedOrLeft: a line the compared patch set added, or one the
+	// maps can't place), so none of any cluster's own lines: the cut may let
+	// them read with the cluster that replaced them (cutSinceHunks). A line
+	// placed in the base may be its cluster's own: it keeps its key. By old
+	// number: the Markdown cut copies.
 	const placedBy = new Set<number>();
 	for (const hunk of hunks) {
 		// The first added line's key of each interdiff cluster, for its
@@ -1380,7 +1382,9 @@ function sinceFileHunks(
 				own !== undefined || line.kind === "add" || file.conflict
 					? undefined
 					: (groupAdd.get(groupOf(line)) ?? firstAdd.get(temp));
-			if (near !== undefined) placedBy.add(line.oldNo as number);
+			if (near !== undefined && placedOrLeft(line) === undefined) {
+				placedBy.add(line.oldNo as number);
+			}
 			const key = own ?? near;
 			if (key === undefined) delete line.clusterKey;
 			else line.clusterKey = key;
@@ -1396,7 +1400,9 @@ function sinceFileHunks(
 					const at = clusterAt(targetClusters, before);
 					if (at) {
 						line.clusterKey = at.key;
-						placedBy.add(line.oldNo as number);
+						if (placedOrLeft(line) === undefined) {
+							placedBy.add(line.oldNo as number);
+						}
 					}
 				}
 			}
