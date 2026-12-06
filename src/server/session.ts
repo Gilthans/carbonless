@@ -1688,21 +1688,11 @@ export class Session {
 					index,
 					sources,
 				);
-				if (hunks.hunks.length > 0 && hunks.newLineCount > 0) return hunks;
+				if (hunks.hunks.length > 0) return hunks;
 				// A file the interdiff doesn't change (or only renames): its
-				// lines are one gap, so they and the threads on them can be opened.
+				// lines are one gap, so they and the threads on them can be
+				// opened; nothing of it is a change since (CAR-444).
 				const context = interdiffFileContext(traced, answer, index, 1, 1);
-				if (hunks.hunks.length > 0) {
-					// Lines no piece shows of a file the interdiff doesn't touch
-					// (CAR-216): their hunks, the rest gaps around them.
-					return context === "untouched"
-						? {
-								...hunks,
-								newLineCount: (await loadNewText(this.repo, snapshot, index))
-									.newLines.length,
-							}
-						: hunks;
-				}
 				if (context === "none") return hunks;
 				// A gone file no interdiff file is at (a rename PS1 made, undone
 				// since: CAR-297): no lines of its own, only its pieces.
@@ -1858,9 +1848,8 @@ export class Session {
 					// Not known to the answer: listed as changed, never as unchanged.
 					return { index, path, changed: true };
 				}
-				// What the page's since view shows of it: its changes since, and
-				// the lines left unreviewed then that nothing carries (CAR-216's
-				// orphans). Listed whenever it shows something.
+				// What the page's since view shows of it: its changes since
+				// (CAR-444). Listed whenever it shows something.
 				let shown = false;
 				try {
 					shown = interdiff.changed(index).hunks.length > 0;

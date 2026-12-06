@@ -279,7 +279,9 @@ describe("resolving from an Overview card", () => {
 		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 		renderOverview({}, [thread("a"), thread("b")]);
 		const humans = await screen.findByRole("region", { name: "Human reviews" });
-		const open = within(humans).getByRole("list", {
+		// The region shows before its threads are read (a skeleton list):
+		// wait for the threads, never race their read.
+		const open = await within(humans).findByRole("list", {
 			name: "Unresolved threads",
 		});
 		const [card] = within(open).getAllByTestId("thread");

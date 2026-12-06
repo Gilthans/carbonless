@@ -200,3 +200,51 @@ describe("bridge.html: update", () => {
 		expect(replies()[1]?.[0].outcome).toBe("error");
 	});
 });
+
+describe("bridge.html: turn-changed", () => {
+	const poke = (id = "t1", extra: object = {}) => ({
+		ns: MSG,
+		type: "turn-changed",
+		id,
+		...extra,
+	});
+	beforeEach(() => load({ crb: { origin: CRB, key: "K" } }));
+
+	it("relays it from the connected crb, with no numbers, and replies ok", async () => {
+		const seen: unknown[] = [];
+		fake.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+			seen.push(msg);
+			sendResponse(true);
+			return true;
+		});
+		const { win, receive, replies } = framed();
+		mountBridge(win);
+		receive(poke("p", { mine: 99, others: 7 }), CRB);
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+		expect(seen).toEqual([{ ns: MSG, type: "turn-changed" }]);
+		expect(replies()[0]).toEqual([
+			{ ns: MSG, type: "turn-changed", id: "p", ok: true },
+			CRB,
+		]);
+	});
+
+	it("refuses another origin without waking the worker", async () => {
+		const { win, receive, replies } = framed();
+		mountBridge(win);
+		receive(poke("x"), EVIL);
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+		expect(replies()[0]).toEqual([
+			{ ns: MSG, type: "turn-changed", id: "x", ok: false },
+			EVIL,
+		]);
+		expect(fake.calls.filter(([n]) => n === "runtime.sendMessage")).toEqual([]);
+	});
+
+	it("replies ok false when the worker doesn't answer", async () => {
+		const { win, receive, replies } = framed();
+		mountBridge(win);
+		receive(poke("n"), CRB);
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+		expect(replies()[0]?.[0].ok).toBe(false);
+	});
+});

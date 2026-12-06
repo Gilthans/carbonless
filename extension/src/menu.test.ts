@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	BAD_COLOR,
 	BADGE_COLOR,
+	BADGE_TEXT_COLOR,
 	badgeFor,
 	DEFAULT_TITLE,
-	OK_COLOR,
 	showBadge,
 } from "./badge";
 import { MENU_ID, menuTitle, showMenu } from "./menu";
@@ -56,37 +55,62 @@ describe("the right-click item", () => {
 });
 
 describe("the badge", () => {
-	it("is ↑ with Update ready: X while a version waits, whatever the note", () => {
-		const up = { text: "↑", title: "Update ready: 1.3.0", color: BADGE_COLOR };
-		expect(badgeFor("1.3.0")).toEqual(up);
-		expect(badgeFor("1.3.0", "checking")).toEqual(up);
-		expect(badgeFor("1.3.0", "error")).toEqual(up);
-		expect(badgeFor(null)).toEqual({
+	const none = { kind: "none" } as const;
+	const NOW = Date.parse("2026-12-03T10:00:00Z");
+
+	it("prefixes Update ready: X to the turn's title while a version waits", () => {
+		expect(badgeFor(none, "1.3.0", null, NOW)).toEqual({
+			text: "",
+			title: "Update ready: 1.3.0 · Open in crb",
+		});
+		expect(badgeFor(none, null, null, NOW)).toEqual({
 			text: "",
 			title: DEFAULT_TITLE,
-			color: BADGE_COLOR,
+		});
+	});
+
+	it("shows the turn's count as the text, whatever waits or the note", () => {
+		const turn = {
+			kind: "ok",
+			answer: {
+				mine: 2,
+				others: 5,
+				pending: false,
+				asOf: new Date(NOW).toISOString(),
+				failed: 0,
+				gh: "ok",
+			},
+		} as const;
+		expect(badgeFor(turn, "1.3.0", "checking", NOW)).toEqual({
+			text: "7",
+			title: "Update ready: 1.3.0 · Checking for update…",
+		});
+		expect(badgeFor(turn, null, null, NOW)).toEqual({
+			text: "7",
+			title: "Your turn: 2 of yours, 5 to review",
 		});
 	});
 
 	it.each([
-		["checking", "…", "Checking for update…", BADGE_COLOR],
-		["up_to_date", "✓", "Up to date", OK_COLOR],
-		["throttled", "!", "Try again later", BADGE_COLOR],
-		["error", "!", "Update failed", BAD_COLOR],
-	] as const)("shows the %s note as %s, %s", (note, text, title, color) => {
-		expect(badgeFor(null, note)).toEqual({ text, title, color });
+		["checking", "Checking for update…"],
+		["up_to_date", "Up to date"],
+		["throttled", "Try again later"],
+		["error", "Update failed"],
+	] as const)("titles the %s note %s, with no badge text", (note, title) => {
+		expect(badgeFor(none, null, note, NOW)).toEqual({ text: "", title });
 	});
 
-	it("is set in its colour and cleared on install", async () => {
-		await showBadge("1.3.0");
+	it("is set in crb's colours and cleared on install", async () => {
+		await showBadge(none, "1.3.0");
 		expect(fake.badge).toMatchObject({
-			text: "↑",
-			title: "Update ready: 1.3.0",
+			text: "",
+			title: "Update ready: 1.3.0 · Open in crb",
 			color: BADGE_COLOR,
+			textColor: BADGE_TEXT_COLOR,
 		});
-		await showBadge(null, "up_to_date");
-		expect(fake.badge).toMatchObject({ text: "✓", color: OK_COLOR });
-		await showBadge(null);
+		await showBadge(none, null, "up_to_date");
+		expect(fake.badge).toMatchObject({ text: "", title: "Up to date" });
+		await showBadge(none, null);
 		expect(fake.badge).toMatchObject({ text: "", title: "Open in crb" });
 	});
 });

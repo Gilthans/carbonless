@@ -4,7 +4,13 @@
 	"description": "Open the GitHub PR you're on in crb, your own carbonless review.",
 	"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArk78dYcCNvtO+7Pf5Z5l2qqgHgg5R5YlMThrL/If/NUaVwGYjZ6mDUlzaVb0/hbmWC/Ti+qVE4kA6HnIuHVLtCqZ1mTIxmzLrOjcPY/70KIU4rX6x93gwFLxjZFzRr1qfTzNV1tCDyKQKAPTI4ZABBQJTbbyDF6YtUI3GDvMs1UgSxwZjEydapiFII3h347kDb9ij1ZVS+gucobHrg1KkrU7gABN+JxFD4tALjW7SL8y3XTOvxfscvFmtEA/oCm5e+l4QHLmjeGdBJ7BSRI/kg9jT3L9qYxdRbLfQVj2oQKgmKXnpo+brOqlRlS4Sghn0GL6WJs/nPcM7SShwyM0gwIDAQAB",
 	"minimum_chrome_version": "116",
-	"permissions": ["declarativeContent", "activeTab", "storage", "contextMenus"],
+	"permissions": [
+		"declarativeContent",
+		"activeTab",
+		"storage",
+		"contextMenus",
+		"alarms"
+	],
 	"background": { "service_worker": "worker.js", "type": "module" },
 	"action": {
 		"default_title": "Open in crb",

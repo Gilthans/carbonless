@@ -15,7 +15,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RepoHome } from "../../shared/home";
 import { composeSections } from "../../shared/homeSections";
 import { Logo } from "../brand/Brand";
@@ -23,6 +23,7 @@ import { useLoadingStep } from "../loadingStep";
 import { RelativeTime } from "../RelativeTime";
 import { Settings } from "../Settings";
 import { SpinnerIcon } from "../Spinner";
+import { pokeExtension } from "../settings/extensionBridge";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
@@ -363,6 +364,31 @@ export function HomePage(
 	useEffect(() => {
 		document.title = "carbonless";
 	}, []);
+	// The extension's badge counts your-turn PRs across the whole view (not
+	// the repo filter's subset): tell it when that set changes, once every
+	// repo has answered (no partial set), debounced. The first complete set
+	// may poke once; the extension ignores a non-rise.
+	const turnKey = repos.some(
+		({ state }) => state === "loading" || state === "saving",
+	)
+		? null
+		: repos
+				.flatMap(({ query }) => query.data?.rows ?? [])
+				.filter((r) => r.section === "turn" && r.hidden === null)
+				.map((r) => `${r.owner}/${r.repo}#${r.number}`.toLowerCase())
+				.sort()
+				.join(",");
+	const pokedKey = useRef<string | null>(null);
+	useEffect(() => {
+		if (home.isPending || turnKey === null || turnKey === pokedKey.current) {
+			return;
+		}
+		const timer = setTimeout(() => {
+			pokedKey.current = turnKey;
+			void pokeExtension();
+		}, 1000);
+		return () => clearTimeout(timer);
+	}, [home.isPending, turnKey]);
 
 	return (
 		<div className="min-h-screen font-sans text-ink">

@@ -1,4 +1,5 @@
 import type { PrAttention } from "../../shared/attention.js";
+import type { TurnAnswer } from "../../shared/extension.js";
 import type {
 	AnnotationOp,
 	Annotations,
@@ -78,6 +79,12 @@ export function configAccess<C extends HomeConfig>(
  * a repo costs one read per period. `fresh` (Refresh, Retry) always reads.
  */
 export const FRESH_MS = 30_000;
+
+/**
+ * The extension's badge reads (turnCounts) start Home's refresh when its
+ * data is this old; refresh.minutes raises it when longer (CAR-413).
+ */
+export const TURN_REFRESH_MS = 600_000;
 /** A failing repo's cache period doubles per failure, up to this. */
 const MAX_BACKOFF_MS = 30 * 60_000;
 /** A repo out of the view keeps its facts this long (re-added: incremental). */
@@ -193,6 +200,9 @@ export class HomeService {
 	readonly #compactions: Compactions;
 	readonly #inbox: InboxStore;
 	readonly #now: () => number;
+	/** turnCounts' background login read, and when the last one failed. */
+	#turnViewerReading: Promise<void> | null = null;
+	#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 	/** The gh login (the server's, shared with every review's open). */
 	readonly #viewers: ViewerCache;
 
@@ -283,6 +293,8 @@ export class HomeService {
 		// longer kept), not at that read's end.
 		for (const state of this.#repos.values()) state.bump();
 		this.#viewer = null;
+		this.#turnViewerReading = null;
+		this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 		this.#viewers.forget();
 		this.#teams.reset();
 		this.#repos.clear();
@@ -1047,6 +1059,102 @@ export class HomeService {
 		const repos = viewReposOf((await this.#config.read()).config);
 		this.#inView = new Set(repos);
 		return repos;
+	}
+
+	/**
+	 * The PRs waiting on the viewer, for the extension's badge: Home's Your
+	 * turn rows that aren't snoozed, from what Home holds. Never waits on
+	 * GitHub: when the data is TURN_REFRESH_MS old (or absent) it starts
+	 * Home's own repo reads in the background (shared, with Home's backoff)
+	 * and the next call sees them.
+	 */
+	async turnCounts(): Promise<TurnAnswer> {
+		const { config } = await this.#config.read();
+		this.#noteTtl(config);
+		const repos = viewReposOf(config);
+		this.#inView = new Set(repos);
+		const interval = Math.max(TURN_REFRESH_MS, config.refresh.minutes * 60_000);
+		// Never waits on gh for the login: asked in the background on every
+		// call (ViewerCache keeps its answer within its TTL, so no gh call
+		// until it expires or an account switch invalidates it), so a switch
+		// shows without Home open. A failure is retried no sooner than the
+		// refresh interval.
+		if (
+			!this.#turnViewerReading &&
+			this.#now() - this.#turnViewerFailedAt >= interval
+		) {
+			const generation = this.#generation;
+			this.#turnViewerReading = this.#ensureViewer()
+				.then(() => {
+					if (generation === this.#generation) {
+						this.#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
+					}
+				})
+				.catch(() => {
+					if (generation === this.#generation) {
+						this.#turnViewerFailedAt = this.#now();
+					}
+				})
+				.finally(() => {
+					this.#turnViewerReading = null;
+				});
+		}
+		const viewer = this.#viewer;
+		const unreadable = this.#turnViewerFailedAt !== Number.NEGATIVE_INFINITY;
+		if (!viewer || unreadable) {
+			return {
+				mine: 0,
+				others: 0,
+				pending: !unreadable,
+				asOf: null,
+				failed: 0,
+				gh: unreadable ? "unreadable" : "ok",
+			};
+		}
+		let mine = 0;
+		let others = 0;
+		let failed = 0;
+		let pending = false;
+		let oldest: number | undefined;
+		for (const name of repos) {
+			const state = this.#state(name);
+			if (state.listedAt === undefined) {
+				if (state.error !== null && state.reading === null) failed++;
+				else pending = true;
+				continue;
+			}
+			oldest = Math.min(oldest ?? state.listedAt, state.listedAt);
+			for (const row of (await this.#repoView(name, state)).rows) {
+				if (row.section !== "turn" || row.hidden !== null) continue;
+				if (sameLogin(row.author.login, viewer.login)) mine++;
+				else others++;
+			}
+		}
+		for (const name of repos) {
+			const state = this.#state(name);
+			if (state.reading || this.#now() - state.checkedAt < interval) continue;
+			const [owner = "", repo = ""] = name.split("/");
+			void this.repo(owner, repo).catch(() => {});
+		}
+		return {
+			mine,
+			others,
+			pending,
+			asOf: oldest === undefined ? null : new Date(oldest).toISOString(),
+			failed,
+			gh: "ok",
+		};
+	}
+
+	/**
+	 * Test hook only (testHooks): makes every repo's data `ms` older, so the
+	 * next turnCounts starts a refresh without waiting.
+	 */
+	ageForTests(ms: number): void {
+		for (const state of this.#repos.values()) {
+			state.checkedAt -= ms;
+			if (state.listedAt !== undefined) state.listedAt -= ms;
+		}
 	}
 
 	/** The viewer's login, "" while it can't be read. */
