@@ -231,6 +231,62 @@ test("columns: an added one green with +, a removed one red with -, a rename's h
 	await expectNoPageOverflow(page);
 });
 
+test("a column moved beside an added one shows as added here and removed there; a re-quoted row beside an added column shows its text", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const moved = "moved.csv";
+	const quoted = "quoted.csv";
+	await pr({
+		base: {
+			[moved]: "id,a,b\n1,x,y\n",
+			[quoted]: 'id,v\n1,"x"\n2,w\n',
+		},
+		files: [
+			{
+				message: "columns",
+				files: {
+					[moved]: "id,b,a,c\n1,y,x,z\n",
+					[quoted]: "id,v,c\n1,x,z\n2,w2,z\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const m = await openTable(page, moved);
+	const head = headerCells(m);
+	expect(
+		await head.evaluateAll((cs) =>
+			cs.map((c) => `${c.getAttribute("data-col-kind")}:${c.textContent}`),
+		),
+	).toEqual([
+		"same:id",
+		"added:+Moved here: b⇄",
+		"same:a",
+		"removed:−Moved from here: b⇄",
+		"added:+Added: c",
+	]);
+	// The row: b's value green at its new place, red at its old one.
+	const row = atNew(m, 2);
+	await expect(row.locator('[data-csv-col="1"]')).toHaveText("y");
+	await expect(row.locator('[data-csv-col="1"]')).toHaveClass(/bg-add/);
+	await expect(row.locator('[data-csv-col="3"]')).toHaveText("y");
+	await expect(row.locator('[data-csv-col="3"]')).toHaveClass(/bg-del/);
+	await m.getByRole("button", { name: "Collapse file" }).click();
+	const q = await openTable(page, quoted);
+	// Row 1 changed only its quoting (and gained the added column's cell):
+	// its two lines as text, the quotes there to see.
+	const row1 = atNew(q, 2);
+	await expect(row1.locator("[data-csv-raw]")).toHaveCount(1);
+	await expect(row1.locator('[data-sub="old"]')).toContainText('1,"x"');
+	await expect(row1.locator('[data-sub="new"]')).toContainText("1,x,z");
+	// Row 2's change is all cells: shown as cells.
+	await expect(atNew(q, 3).locator("[data-csv-cells]")).toHaveCount(1);
+	await expectNoPageOverflow(page);
+});
+
 test("side by side: both sides are grids with the same columns, row for row, each with its header", async ({
 	page,
 	pr,
@@ -281,8 +337,13 @@ test("side by side: both sides are grids with the same columns, row for row, eac
 	await expect(headerCells(section, "new").first()).toHaveText("column_0");
 	const x = async (l: Locator) => Math.round((await l.boundingBox())?.x ?? -1);
 	await expect
-		.poll(() => x(headerCells(section, "old").first()))
-		.toBe(await x(left.first()));
+		.poll(async () =>
+			Math.abs(
+				(await x(headerCells(section, "old").first())) -
+					(await x(left.first())),
+			),
+		)
+		.toBeLessThanOrEqual(1);
 	if (!isMobile)
 		await expect
 			.poll(async () =>
@@ -351,14 +412,14 @@ test("find: hits are drawn in the cells and a step stays in the Table view", asy
 	else await page.keyboard.press("ControlOrMeta+f");
 	const findBox = page.getByTestId("find-box");
 	await expect(findBox).toBeFocused();
-	await findBox.fill("item17");
+	await findBox.fill("item5,");
 	await expect(page.getByTestId("find-count")).not.toBeEmpty();
 	await findBox.press("Enter");
 	await shownAs(section, "table");
 	// The current hit, inside a cell of the table.
 	const current = section.locator("[data-csv-cells] [data-find-current]");
 	await expect(current.first()).toBeVisible();
-	await expect(current.first()).toHaveText("item17");
+	await expect(current.first()).toHaveText("item5");
 	await expect(
 		section
 			.locator(

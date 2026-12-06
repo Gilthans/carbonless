@@ -194,6 +194,19 @@ describe("TableHeader", () => {
 		expect(cells[4]).toHaveClass("bg-add");
 	});
 
+	it("draws header names as text, never markup (a plain and a renamed one)", () => {
+		const evil = "<img src=x onerror=alert(1)>";
+		const t = tableOf(["id,<b>old</b>", "1,2"], [`id,${evil}`, "1,2"]);
+		const { container } = render(
+			<section>
+				<TableHeader table={t} sideBySide={false} />
+			</section>,
+		);
+		expect(container.querySelector("img, b")).toBeNull();
+		expect(container.textContent).toContain(evil);
+		expect(container.textContent).toContain("<b>old</b>");
+	});
+
 	it("side by side: one header per side, each with its own names", () => {
 		const t = tableOf(["id,price", "1,2"], ["id,cost", "1,2"]);
 		const { container } = render(

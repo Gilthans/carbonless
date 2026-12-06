@@ -6,7 +6,6 @@ import {
 	useLayoutEffect,
 	useRef,
 } from "react";
-import type { DiffLine } from "../../../../shared/types";
 import { CodeLine, type FindMark, type Mark } from "../../../code/Invisibles";
 import { SkeletonBar } from "../../../Spinner";
 import { WORD_DIFF_MAX, wordMarks } from "../../wordDiff";
@@ -352,8 +351,21 @@ function HeaderCell(props: {
 				>
 					{added ? "+" : "−"}
 				</span>
-				<span className="sr-only">{added ? "Added: " : "Removed: "}</span>
+				<span className="sr-only">
+					{col.moved
+						? added
+							? "Moved here: "
+							: "Moved from here: "
+						: added
+							? "Added: "
+							: "Removed: "}
+				</span>
 				{name(added ? col.newName : col.oldName)}
+				{col.moved && (
+					<span aria-hidden data-moved="" className="ml-1 text-muted">
+						⇄
+					</span>
+				)}
 			</>
 		);
 	} else {

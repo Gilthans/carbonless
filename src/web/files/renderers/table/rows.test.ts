@@ -20,6 +20,17 @@ const ctx = (oldNo: number, newNo: number, text: string): DiffLine => ({
 	newNo,
 	text,
 });
+/** The hunk's pairs as the view has them: i-th removed with i-th added. */
+const placePairs = (dels: DiffLine[], adds: DiffLine[]) => {
+	const out = new Map<DiffLine, [DiffLine, DiffLine]>();
+	dels.forEach((d, i) => {
+		const a = adds[i];
+		if (!a) return;
+		out.set(d, [d, a]);
+		out.set(a, [d, a]);
+	});
+	return out;
+};
 const rows = (lines: DiffLine[]): DiffRow[] =>
 	lines.map((line) => ({ kind: "line", line }));
 /** Each row as `old text | new text`. */
@@ -46,7 +57,11 @@ describe("keyedRows", () => {
 	];
 
 	it("pairs a removed and an added line by their record's key, never by place", () => {
-		expect(shown(keyedRows(rows(lines), table))).toEqual([
+		// The view's own pairs are by place (band with the new accent, the
+		// old accent with pending): the key wins, and what's left isn't
+		// compared with another record.
+		const partners = placePairs(lines.slice(2, 4), lines.slice(4));
+		expect(shown(keyedRows(rows(lines), table, partners))).toEqual([
 			"= token,light",
 			"= canvas,#fff",
 			"band,#eee | ",
@@ -66,7 +81,7 @@ describe("keyedRows", () => {
 		expect(new Set(seen)).toEqual(new Set(lines));
 	});
 
-	it("pairs lines with no key (a record's second line) by place", () => {
+	it("pairs a record's later lines when its first line is the same unchanged line", () => {
 		const t = buildTable(
 			{ old: ["id,note", '1,"a', 'b"'], new: ["id,note", '1,"a', 'c"'] },
 			",",
@@ -79,21 +94,162 @@ describe("keyedRows", () => {
 		).toEqual(['= 1,"a', 'b" | c"']);
 	});
 
-	it("leaves a key both sides repeat unpaired, each line its own row", () => {
+	it("a key that changed falls back to the view's pairing: Apple,3 → Apples,3 is one row", () => {
+		const t = buildTable(
+			{ old: ["fruit,qty", "Apple,3"], new: ["fruit,qty", "Apples,3"] },
+			",",
+		);
+		if (!t) throw new Error("no table");
+		const d = del(2, "Apple,3");
+		const a = add(2, "Apples,3");
+		expect(shown(keyedRows(rows([d, a]), t, placePairs([d], [a])))).toEqual([
+			"Apple,3 | Apples,3",
+		]);
+	});
+
+	it("a key both sides repeat falls back to the view's pairing", () => {
 		const t = buildTable(
 			{ old: ["k,v", "x,1", "x,2"], new: ["k,v", "x,3", "x,4"] },
 			",",
 		);
 		if (!t) throw new Error("no table");
-		const out = keyedRows(
-			rows([del(2, "x,1"), del(3, "x,2"), add(2, "x,3"), add(3, "x,4")]),
-			t,
+		const ds = [del(2, "x,1"), del(3, "x,2")];
+		const as = [add(2, "x,3"), add(3, "x,4")];
+		expect(
+			shown(keyedRows(rows([...ds, ...as]), t, placePairs(ds, as))),
+		).toEqual(["x,1 | x,3", "x,2 | x,4"]);
+	});
+
+	it("takes the view's similarity pairs for what the key left; without them, nothing pairs", () => {
+		const t = buildTable(
+			{ old: ["k,v", "a,one", "b,two"], new: ["k,v", "B,two!", "A,one!"] },
+			",",
 		);
-		expect(shown(out)).toEqual(["x,1 | ", "x,2 | ", " | x,3", " | x,4"]);
+		if (!t) throw new Error("no table");
+		const d1 = del(2, "a,one");
+		const d2 = del(3, "b,two");
+		const a1 = add(2, "B,two!");
+		const a2 = add(3, "A,one!");
+		const partners = new Map([
+			[d1, [d1, a2] as [DiffLine, DiffLine]],
+			[a2, [d1, a2] as [DiffLine, DiffLine]],
+			[d2, [d2, a1] as [DiffLine, DiffLine]],
+			[a1, [d2, a1] as [DiffLine, DiffLine]],
+		]);
+		expect(shown(keyedRows(rows([d1, d2, a1, a2]), t, partners))).toEqual([
+			"a,one | A,one!",
+			"b,two | B,two!",
+		]);
+		expect(shown(keyedRows(rows([d1, d2, a1, a2]), t))).toEqual([
+			"a,one | ",
+			"b,two | ",
+			" | B,two!",
+			" | A,one!",
+		]);
+	});
+
+	it("a record's later line pairs only with its partner record's: never across records", () => {
+		const t = buildTable(
+			{ old: ["id,note", '2,"x', 'y"'], new: ["id,note", '3,"p', 'q"'] },
+			",",
+		);
+		if (!t) throw new Error("no table");
+		// 2 and 3: different keys, paired as the view pairs them; their
+		// second lines go with them.
+		const ds = [del(2, '2,"x'), del(3, 'y"')];
+		const as = [add(2, '3,"p'), add(3, 'q"')];
+		expect(
+			shown(keyedRows(rows([...ds, ...as]), t, placePairs(ds, as))),
+		).toEqual(['2,"x | 3,"p', 'y" | q"']);
+		// With their first lines paired elsewhere (by key), the later lines
+		// stay apart: never a note compared with another record's.
+		const u = buildTable(
+			{
+				old: ["id,note", '2,"x', 'y"', "3,k"],
+				new: ["id,note", "2,z", '3,"p', 'q"'],
+			},
+			",",
+		);
+		if (!u) throw new Error("no table");
+		const uds = [del(2, '2,"x'), del(3, 'y"'), del(4, "3,k")];
+		const uas = [add(2, "2,z"), add(3, '3,"p'), add(4, 'q"')];
+		const got = shown(
+			keyedRows(rows([...uds, ...uas]), u, placePairs(uds, uas)),
+		);
+		expect(got).toContain('2,"x | 2,z');
+		expect(got).toContain('3,k | 3,"p');
+		expect(got).toContain('y" | ');
+		expect(got).toContain(' | q"');
 	});
 
 	it("lays out no run with whitespace-only rows (side by side's own way)", () => {
 		const d = del(3, OLD[2] as string);
 		expect(keyedRows([{ kind: "ws", del: d }], table)).toBeNull();
+	});
+});
+
+describe("keyedRows: every line on exactly one row (principle 2), over generated runs", () => {
+	// A small seeded generator: duplicate, empty and changed keys, records
+	// over two lines, reordered and empty runs.
+	let seed = 7;
+	const rand = (n: number) => {
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		return seed % n;
+	};
+	const record = (): string[] => {
+		const key = ["a", "b", "a", "", "c", "d"][rand(6)] as string;
+		const value = ["1", "2", "x y", "z"][rand(4)] as string;
+		return rand(4) === 0
+			? [`${key},"${value}`, `more${rand(9)}"`]
+			: [`${key},${value}`];
+	};
+
+	it.each(Array.from({ length: 200 }, (_, i) => i))("run %i", (i) => {
+		const oldRecs = Array.from({ length: rand(5) }, record);
+		const newRecs = Array.from({ length: rand(5) }, record);
+		const oldLines = ["k,v", ...oldRecs.flat()];
+		const newLines = ["k,v", ...newRecs.flat()];
+		const t = buildTable({ old: oldLines, new: newLines }, ",");
+		if (!t) throw new Error("no table");
+		// One run: the header as context, every other line removed or added.
+		const lines: DiffLine[] = [
+			ctx(1, 1, "k,v"),
+			...oldLines.slice(1).map((text, i) => del(i + 2, text)),
+			...newLines.slice(1).map((text, i) => add(i + 2, text)),
+		];
+		// Half the runs with the view's pairs by place (they overlap the key's).
+		const out =
+			keyedRows(
+				rows(lines),
+				t,
+				i % 2
+					? placePairs(
+							lines.filter((l) => l.kind === "del"),
+							lines.filter((l) => l.kind === "add"),
+						)
+					: undefined,
+			) ?? [];
+		const seen: DiffLine[] = [];
+		for (const r of out) {
+			if (r.kind === "context") seen.push(r.line);
+			else {
+				if (r.del) {
+					expect(r.del.kind).toBe("del");
+					seen.push(r.del);
+				}
+				if (r.add) {
+					expect(r.add.kind).toBe("add");
+					seen.push(r.add);
+				}
+				expect(r.del ?? r.add).toBeDefined();
+			}
+		}
+		expect(seen).toHaveLength(lines.length);
+		expect(new Set(seen).size).toBe(lines.length);
+		// Removed lines keep their order.
+		const dels = seen.filter((l) => l.kind === "del");
+		expect(dels.map((l) => l.oldNo)).toEqual(
+			[...dels].map((l) => l.oldNo).sort((a, b) => (a ?? 0) - (b ?? 0)),
+		);
 	});
 });

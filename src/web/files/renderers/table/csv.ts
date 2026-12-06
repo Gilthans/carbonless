@@ -33,6 +33,8 @@ export const TABLE_MAX_BYTES = 512 * 1024;
 export interface CellSpan {
 	/** The line index of the cell's first character. */
 	at: number;
+	/** The cell is (or continues) a quoted field. */
+	quoted?: true;
 	/** Each character's line index, when they don't run on from `at` (quotes, `""`). */
 	map?: number[];
 }
@@ -85,7 +87,8 @@ export function parseSide(
 		const cells: string[] = [];
 		const spans: CellSpan[] = [];
 		let buf = "";
-		let span: CellSpan = { at: shift };
+		// A line inside a quoted field starts with that field's rest.
+		let span: CellSpan = inQuote ? { at: shift, quoted: true } : { at: shift };
 		// A character of the cell at line index `j`.
 		const put = (ch: string, j: number) => {
 			if (!span.map && j !== span.at + buf.length) {
@@ -119,7 +122,7 @@ export function parseSide(
 			if (ch === '"' && fresh) {
 				inQuote = true;
 				fresh = false;
-				span = { at: j + 1 };
+				span = { at: j + 1, quoted: true };
 				continue;
 			}
 			fresh = false;
@@ -145,11 +148,39 @@ export interface Column {
 	new?: number;
 	oldName?: string;
 	newName?: string;
+	/** Removed here and added at another place: the column moved. */
+	moved?: true;
+}
+
+/**
+ * The pairs `[new, old]` (in new order) a longest run with old indexes
+ * rising keeps: the columns that stayed in order. The others moved.
+ */
+function keptInOrder(pairs: [number, number][]): Set<number> {
+	const tails: number[] = [];
+	const prev: number[] = [];
+	pairs.forEach(([, i], k) => {
+		let lo = 0;
+		let hi = tails.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if ((pairs[tails[mid] as number] as [number, number])[1] < i)
+				lo = mid + 1;
+			else hi = mid;
+		}
+		prev[k] = lo > 0 ? (tails[lo - 1] as number) : -1;
+		tails[lo] = k;
+	});
+	const kept = new Set<number>();
+	for (let k = tails[tails.length - 1] ?? -1; k >= 0; k = prev[k] as number)
+		kept.add((pairs[k] as [number, number])[0]);
+	return kept;
 }
 
 /**
  * The columns of both sides, matched (CAR-437): by header name first
- * (wherever it moved), then an unmatched pair after the same matched
+ * (a column that moved among the others is removed where it was and
+ * added where it is), then an unmatched pair after the same matched
  * column (or both first) by position, when `alike` says their values
  * mostly agree: a rename; what's left was added or removed. Columns past a header (ragged rows) have no name and match
  * by position. In the new side's order, a removed column before the
@@ -172,6 +203,20 @@ export function matchColumns(
 		const i = oldNames.findIndex((n, k) => n === name && !toNew.has(k));
 		if (i >= 0) pair(i, j);
 	});
+	// A column moved among the others (its name matched out of order):
+	// removed where it was and added where it is, so the move shows on
+	// every row and in the header; never a rename.
+	const moved = new Set<number>();
+	const kept = keptInOrder(
+		[...toOld.entries()].sort(([a], [b]) => a - b).map(([j, i]) => [j, i]),
+	);
+	for (const [j, i] of [...toOld.entries()]) {
+		if (kept.has(j)) continue;
+		toOld.delete(j);
+		toNew.delete(i);
+		moved.add(j);
+		moved.add(-1 - i);
+	}
 	// The matched column before each unmatched one, on its own side: the
 	// old index of that pair (-1 at the start).
 	const anchorOld = (i: number) => {
@@ -187,13 +232,13 @@ export function matchColumns(
 	};
 	const freeOld = new Map<number, number[]>();
 	oldNames.forEach((_, i) => {
-		if (toNew.has(i)) return;
+		if (toNew.has(i) || moved.has(-1 - i)) return;
 		const a = anchorOld(i);
 		freeOld.set(a, [...(freeOld.get(a) ?? []), i]);
 	});
 	const renamed = new Set<number>();
 	newNames.forEach((_, j) => {
-		if (toOld.has(j)) return;
+		if (toOld.has(j) || moved.has(j)) return;
 		const free = freeOld.get(anchorNew(j)) ?? [];
 		const k = free.findIndex((i) => alike(i, j));
 		if (k < 0) return;
@@ -210,6 +255,7 @@ export function matchColumns(
 				kind: "removed",
 				old: nextOld,
 				...(oldNames[nextOld] ? { oldName: oldNames[nextOld] } : {}),
+				...(moved.has(-1 - nextOld) ? { moved: true as const } : {}),
 			});
 		}
 	};
@@ -227,7 +273,12 @@ export function matchColumns(
 				}
 			}
 			removedUpTo(next);
-			out.push({ kind: "added", new: j, ...(name ? { newName: name } : {}) });
+			out.push({
+				kind: "added",
+				new: j,
+				...(name ? { newName: name } : {}),
+				...(moved.has(j) ? { moved: true as const } : {}),
+			});
 			return;
 		}
 		removedUpTo(i);
@@ -464,12 +515,37 @@ export function placeCells(
 }
 
 /**
- * Whether a removed and an added line paired on one row show their
- * change as cells: a cell of a column both have differs, or a column was
- * added or removed. A change only in how cells are written (quotes added
- * or dropped, `a"b` re-quoted as `"a""b"`) parses to the same cells: that
- * row shows its two lines' text instead, with Text's word marks, so the
- * change is never invisible (principle 2).
+ * What a pair's cells can't show: a cell quoted on one side and not the
+ * other (`"x"` → `x`, `a"b` → `"a""b"`), a BOM or a CRLF line end that
+ * came or went. Cells are values; these change only how they're written.
+ */
+export function formatChanged(
+	table: CsvTable,
+	del: LineCells,
+	add: LineCells,
+): boolean {
+	const bom = (l: LineCells) => l.text.startsWith("\uFEFF");
+	const cr = (l: LineCells) => l.text.endsWith("\r");
+	if (bom(del) !== bom(add) || cr(del) !== cr(add)) return true;
+	const before = placeCells(table, "old", del);
+	const after = placeCells(table, "new", add);
+	return table.columns.some((_, u) => {
+		const o = before[u];
+		const n = after[u];
+		return (
+			o !== undefined && n !== undefined && !o.span.quoted !== !n.span.quoted
+		);
+	});
+}
+
+/**
+ * Whether a removed and an added line paired on one row show all of
+ * their change as cells: what the column match explains (a column added,
+ * removed or moved, each shown on every row and in the header) and cells
+ * that differ. Anything else the two lines differ in (formatChanged: the
+ * quoting, a BOM, a line end), or a pair whose cells come out the same,
+ * shows the two lines' text instead, with Text's word marks, so no part
+ * of a change is invisible (principle 2).
  */
 export function pairShowsChange(
 	table: CsvTable,
@@ -477,6 +553,7 @@ export function pairShowsChange(
 	add: LineCells,
 ): boolean {
 	if (del.text === add.text) return true;
+	if (formatChanged(table, del, add)) return false;
 	const before = placeCells(table, "old", del);
 	const after = placeCells(table, "new", add);
 	return table.columns.some((c, u) => {

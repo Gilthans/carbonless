@@ -88,7 +88,7 @@ import {
 import { DEFAULT_TAB_WIDTH } from "../code/invisibleChars";
 import { useLineGlossary } from "../glossary/useGlossaryIndex";
 import { useLongPress } from "../longPress";
-import { Spinner, SpinnerIcon } from "../Spinner";
+import { SkeletonBar, Spinner, SpinnerIcon } from "../Spinner";
 import {
 	clickPointer,
 	isTap,
@@ -2052,7 +2052,11 @@ function PairRow(
 						right={right}
 						state={tableState}
 						reviewed={reviewed}
-						bubbles={[bubblesOf("LEFT", left), bubblesOf("RIGHT", right)]}
+						// A context line's threads once (its right cell's), as BubbleRow does.
+						bubbles={[
+							row.kind === "context" ? {} : bubblesOf("LEFT", left),
+							bubblesOf("RIGHT", right),
+						]}
 						leadCount={lead?.count}
 						picker={picker}
 					/>
@@ -2673,6 +2677,8 @@ export function agentCommentOn(
 }
 
 /** `linesHidden`: no lines, settled at once (never a spinner or "nothing"). */
+const NO_GROUPS: ReadonlyMap<DiffLine, GroupSpan> = new Map();
+
 const HIDDEN_HUNKS: HunksRead = {
 	data: { hunks: [], newLineCount: 0 },
 	isSuccess: true,
@@ -4724,7 +4730,7 @@ function HunkRows(props: {
 			// (keyedRows), never by place alone.
 			side:
 				view === "side-by-side" || pairRows
-					? ((keyTable && keyedRows(run.rows, keyTable)) ??
+					? ((keyTable && keyedRows(run.rows, keyTable, shown.partners)) ??
 						layoutRows(run.rows, shown.partners))
 					: null,
 		}));
@@ -4733,7 +4739,9 @@ function HunkRows(props: {
 			items: shown.items,
 			// Each split or joined line's place in its group as shown (its
 			// bracket piece) and the group's label (CAR-130).
-			groups: groupSpans(shown.items, view),
+			// The Table view lays rows out by record (keyedRows), not by
+			// git's split/joined groups: no group brackets there.
+			groups: pairRows ? NO_GROUPS : groupSpans(shown.items, view),
 		};
 	}, [hunk, ignoreWhitespace, view, sincePieces, pairRows, keyTable]);
 	// A prose file keeps a leader (`*`, `#`) in a group's marks: a new
@@ -4799,272 +4807,303 @@ function HunkRows(props: {
 				</tr>
 				{lead?.row(columns)}
 			</tbody>
-			{hunkRuns.map((run) => {
-				const first = run.lines[0];
-				const runKey = `${run.key ?? ""}:${oldKeyOf(first)}:${first?.newNo}`;
-				const whole =
-					run.key === undefined ? undefined : props.clusters.get(run.key);
-				// The since view: every piece is marked as a cluster of its own,
-				// one that owns no line of this snapshot on its own lines.
-				const piece =
-					props.pieces && first ? props.pieces.get(first) : undefined;
-				const marked = piece ? props.markOf?.(piece) : undefined;
-				const marker = marked?.marker;
-				const cluster: ClusterView | undefined = props.pieces
-					? marked?.cluster
-					: whole;
-				const entry =
-					run.key === undefined ? undefined : props.kinds?.get(run.key);
-				// Its chip: reverted or removed (a piece of its own, or a cluster's
-				// piece of removals only).
-				const sinceOnly = piece?.kind;
-				// A cluster the review doesn't list still shows as unreviewed.
-				const state = cluster
-					? cluster.state
-					: run.key === undefined
-						? undefined
-						: "unreviewed";
-				// A gone cluster's lines (the compared patch set's): red until marked.
-				const gone = entry?.kind === "gone" && state === "unreviewed";
-				// Marked one piece at a time (full diff): each line its own state.
-				const lineState = (line: DiffLine | undefined) =>
-					cluster &&
-					!props.pieces &&
-					line &&
-					(cluster.reviewedLines || cluster.crossedLines)
-						? lineReviewedState(cluster, line)
-						: state;
-				const kinds = {
-					// A piece of its own isn't its neighbour's: only gone says where it came from.
-					entry:
-						piece?.owns === null && entry?.kind !== "gone" ? undefined : entry,
-					carried: cluster?.carried,
-					// The carried lines are the full diff's to show: the since
-					// view never shows them.
-					linesCarried: props.pieces ? undefined : cluster?.linesCarried,
-					sinceOnly,
-				};
-				const kindRow = (
-					<KindRow
-						columns={columns}
-						state={state}
-						gone={gone}
-						{...kinds}
-						from={props.from}
-					/>
-				);
-				const { rows } = run;
-				const rowProps = {
-					shape,
-					lang: props.lang,
-					tabWidth: props.tabWidth,
-					state,
-					gone,
-					landed: props.landed,
-					threads,
-					hunk: props.hunkId,
-					orderOf,
-					picker: props.picker,
-					composers: props.composers,
-					find: props.find,
-					agent: props.agent,
-					words,
-					hidden,
-					pendingWords: hunkMarks.pending,
-					failedWords: hunkMarks.failed,
-					groups,
-				};
-				/** Whether anything renders under a line's row (RowTail, BubbleRow, NoNewlineRow): its threads, the agent's, composers, no newline. */
-				const tailed = (line?: RowLine) => {
-					if (!line) return false;
-					if (line.noNewline) return true;
-					const keys = rowKeys(line);
-					return keys.some(
-						(k) =>
-							threads?.placement.end.has(k) ||
-							props.agent?.placement.end.has(k) ||
-							(props.agent?.composersAt([k]).length ?? 0) > 0 ||
-							(props.composers?.at([k]).length ?? 0) > 0,
-					);
-				};
-				const rowTails = run.side
-					? run.side.map((r) =>
-							r.kind === "context"
-								? tailed(r.line)
-								: tailed(r.del) || tailed(r.add),
-						)
-					: rows.map((r) => tailed(rowLine(r)));
-				// The seam (CAR-235): this run's first row right under the last
-				// row of the run above, both the same colour (state and row
-				// kind), with nothing between (a kind row, a thread, a cross-off
-				// note, a collapsed whitespace cluster): a hairline says where
-				// one cluster ends and the next starts.
-				const collapsed = Boolean(
-					state && ignoreWhitespace && cluster?.whitespaceOnly,
-				);
-				const tones = run.side
-					? run.side.map((r) =>
-							r.kind === "context"
-								? null
-								: toneOf(
-										pairState(r, lineState, state),
-										`${r.del ? r.del.kind : ""}/${r.add ? r.add.kind : ""}`,
-										gone,
+			{tableState?.status === "pending" ? (
+				// The table's document on its way: one skeleton over the hunk,
+				// never rows that re-pair once it's parsed (keyedRows).
+				<tbody>
+					<tr data-testid="table-pending-rows">
+						<td colSpan={columns} className="px-2 py-1">
+							<div
+								role="status"
+								aria-label="Loading table"
+								aria-busy="true"
+								data-testid="table-pending"
+								className="flex flex-col gap-2 py-1"
+							>
+								{Array.from(
+									{ length: Math.min(6, Math.max(1, hunk.lines.length)) },
+									(_, i) => (
+										<SkeletonBar
+											// biome-ignore lint/suspicious/noArrayIndexKey: placeholder bars.
+											key={i}
+											className="w-3/4 max-w-96"
+										/>
 									),
-						)
-					: rows.map((r) =>
-							toneOf(rowState(r, lineState, state), rowLine(r).kind, gone),
+								)}
+							</div>
+						</td>
+					</tr>
+				</tbody>
+			) : null}
+			{tableState?.status !== "pending" &&
+				hunkRuns.map((run) => {
+					const first = run.lines[0];
+					const runKey = `${run.key ?? ""}:${oldKeyOf(first)}:${first?.newNo}`;
+					const whole =
+						run.key === undefined ? undefined : props.clusters.get(run.key);
+					// The since view: every piece is marked as a cluster of its own,
+					// one that owns no line of this snapshot on its own lines.
+					const piece =
+						props.pieces && first ? props.pieces.get(first) : undefined;
+					const marked = piece ? props.markOf?.(piece) : undefined;
+					const marker = marked?.marker;
+					const cluster: ClusterView | undefined = props.pieces
+						? marked?.cluster
+						: whole;
+					const entry =
+						run.key === undefined ? undefined : props.kinds?.get(run.key);
+					// Its chip: reverted or removed (a piece of its own, or a cluster's
+					// piece of removals only).
+					const sinceOnly = piece?.kind;
+					// A cluster the review doesn't list still shows as unreviewed.
+					const state = cluster
+						? cluster.state
+						: run.key === undefined
+							? undefined
+							: "unreviewed";
+					// A gone cluster's lines (the compared patch set's): red until marked.
+					const gone = entry?.kind === "gone" && state === "unreviewed";
+					// Marked one piece at a time (full diff): each line its own state.
+					const lineState = (line: DiffLine | undefined) =>
+						cluster &&
+						!props.pieces &&
+						line &&
+						(cluster.reviewedLines || cluster.crossedLines)
+							? lineReviewedState(cluster, line)
+							: state;
+					const kinds = {
+						// A piece of its own isn't its neighbour's: only gone says where it came from.
+						entry:
+							piece?.owns === null && entry?.kind !== "gone"
+								? undefined
+								: entry,
+						carried: cluster?.carried,
+						// The carried lines are the full diff's to show: the since
+						// view never shows them.
+						linesCarried: props.pieces ? undefined : cluster?.linesCarried,
+						sinceOnly,
+					};
+					const kindRow = (
+						<KindRow
+							columns={columns}
+							state={state}
+							gone={gone}
+							{...kinds}
+							from={props.from}
+						/>
+					);
+					const { rows } = run;
+					const rowProps = {
+						shape,
+						lang: props.lang,
+						tabWidth: props.tabWidth,
+						state,
+						gone,
+						landed: props.landed,
+						threads,
+						hunk: props.hunkId,
+						orderOf,
+						picker: props.picker,
+						composers: props.composers,
+						find: props.find,
+						agent: props.agent,
+						words,
+						hidden,
+						pendingWords: hunkMarks.pending,
+						failedWords: hunkMarks.failed,
+						groups,
+					};
+					/** Whether anything renders under a line's row (RowTail, BubbleRow, NoNewlineRow): its threads, the agent's, composers, no newline. */
+					const tailed = (line?: RowLine) => {
+						if (!line) return false;
+						if (line.noNewline) return true;
+						const keys = rowKeys(line);
+						return keys.some(
+							(k) =>
+								threads?.placement.end.has(k) ||
+								props.agent?.placement.end.has(k) ||
+								(props.agent?.composersAt([k]).length ?? 0) > 0 ||
+								(props.composers?.at([k]).length ?? 0) > 0,
 						);
-				const top =
-					collapsed || kindRowShows(kinds) ? null : (tones[0] ?? null);
-				const seam = top !== null && top === above;
-				above =
-					collapsed ||
-					cluster?.state === "crossed-off" ||
-					rowTails.at(-1) === true
-						? null
-						: (tones.at(-1) ?? null);
-				const stack = props.stackOf(
-					runKey,
-					() =>
-						rowTails.length >= STACK_ROWS &&
-						!rowTails.slice(0, STACK_ROWS - 1).some(Boolean),
-				);
-				/** The run's rows, the cluster's controls on the first when given. */
-				const runRows = (controls?: ReactNode) => (
-					// Rows without controls here (a whitespace cluster's, under its
-					// own row) don't stack.
-					<StackControls.Provider value={controls ? stack : false}>
-						{lineRows(controls)}
-					</StackControls.Provider>
-				);
-				const lineRows = (controls?: ReactNode) =>
-					run.side
-						? run.side.map((r, i) => {
-								const old =
-									r.kind === "context" ? r.line.oldNo : oldKeyOf(r.del);
-								const nu = r.kind === "context" ? r.line.newNo : r.add?.newNo;
-								return (
-									<PairRow
-										key={`${r.kind}${old ?? ""}:${nu ?? ""}`}
-										row={r}
-										checkbox={i === 0 ? controls : undefined}
-										{...rowProps}
-										seam={i === 0 && seam}
-										state={pairState(r, lineState, state)}
-									/>
-								);
-							})
-						: rows.map((r, i) => {
-								const line = rowLine(r);
-								// GitHub's place of the line the code cell stands for.
-								const shown = r.kind === "line" ? r.line : (r.add ?? r.del);
-								return (
-									<LineRow
-										key={`${line.kind}${line.kind === "ws" ? (line.oldNo ?? "") : oldKeyOf(line)}:${line.newNo ?? ""}`}
-										line={line}
-										order={shown ? orderOf(shown) : undefined}
-										checkbox={i === 0 ? controls : undefined}
-										{...rowProps}
-										seam={i === 0 && seam}
-										state={rowState(r, lineState, state)}
-									/>
-								);
-							});
-				if (gone) {
+					};
+					const rowTails = run.side
+						? run.side.map((r) =>
+								r.kind === "context"
+									? tailed(r.line)
+									: tailed(r.del) || tailed(r.add),
+							)
+						: rows.map((r) => tailed(rowLine(r)));
+					// The seam (CAR-235): this run's first row right under the last
+					// row of the run above, both the same colour (state and row
+					// kind), with nothing between (a kind row, a thread, a cross-off
+					// note, a collapsed whitespace cluster): a hairline says where
+					// one cluster ends and the next starts.
+					const collapsed = Boolean(
+						state && ignoreWhitespace && cluster?.whitespaceOnly,
+					);
+					const tones = run.side
+						? run.side.map((r) =>
+								r.kind === "context"
+									? null
+									: toneOf(
+											pairState(r, lineState, state),
+											`${r.del ? r.del.kind : ""}/${r.add ? r.add.kind : ""}`,
+											gone,
+										),
+							)
+						: rows.map((r) =>
+								toneOf(rowState(r, lineState, state), rowLine(r).kind, gone),
+							);
+					const top =
+						collapsed || kindRowShows(kinds) ? null : (tones[0] ?? null);
+					const seam = top !== null && top === above;
+					above =
+						collapsed ||
+						cluster?.state === "crossed-off" ||
+						rowTails.at(-1) === true
+							? null
+							: (tones.at(-1) ?? null);
+					const stack = props.stackOf(
+						runKey,
+						() =>
+							rowTails.length >= STACK_ROWS &&
+							!rowTails.slice(0, STACK_ROWS - 1).some(Boolean),
+					);
+					/** The run's rows, the cluster's controls on the first when given. */
+					const runRows = (controls?: ReactNode) => (
+						// Rows without controls here (a whitespace cluster's, under its
+						// own row) don't stack.
+						<StackControls.Provider value={controls ? stack : false}>
+							{lineRows(controls)}
+						</StackControls.Provider>
+					);
+					const lineRows = (controls?: ReactNode) =>
+						run.side
+							? run.side.map((r, i) => {
+									const old =
+										r.kind === "context" ? r.line.oldNo : oldKeyOf(r.del);
+									const nu = r.kind === "context" ? r.line.newNo : r.add?.newNo;
+									return (
+										<PairRow
+											key={`${r.kind}${old ?? ""}:${nu ?? ""}`}
+											row={r}
+											checkbox={i === 0 ? controls : undefined}
+											{...rowProps}
+											seam={i === 0 && seam}
+											state={pairState(r, lineState, state)}
+										/>
+									);
+								})
+							: rows.map((r, i) => {
+									const line = rowLine(r);
+									// GitHub's place of the line the code cell stands for.
+									const shown = r.kind === "line" ? r.line : (r.add ?? r.del);
+									return (
+										<LineRow
+											key={`${line.kind}${line.kind === "ws" ? (line.oldNo ?? "") : oldKeyOf(line)}:${line.newNo ?? ""}`}
+											line={line}
+											order={shown ? orderOf(shown) : undefined}
+											checkbox={i === 0 ? controls : undefined}
+											{...rowProps}
+											seam={i === 0 && seam}
+											state={rowState(r, lineState, state)}
+										/>
+									);
+								});
+					if (gone) {
+						return (
+							<tbody key={runKey} className="group" data-gone="">
+								{kindRow}
+								{runRows(cluster ? props.checkbox(cluster, marker) : undefined)}
+							</tbody>
+						);
+					}
+					// Whitespace only: the server's flag (a git hunk's whitespace-only
+					// run is a cluster of its own, CAR-156), the clusters progress
+					// leaves out with the switch on; in the since view the piece's
+					// (markOf: judged on the interdiff, CAR-218), as its counts are. A change cluster whose lines'
+					// twins sit elsewhere (a context line, another hunk) shows its `~`
+					// rows open: it still counts.
+					if (state && ignoreWhitespace && cluster?.whitespaceOnly) {
+						// A bubble, a pick, a landed-on line or the find's current hit
+						// (once a step showed it: typing never changes the layout)
+						// must never be hidden by the setting: the cluster stays open
+						// while it has one. (Keys are pick keys too: side by side,
+						// either side's cell picks.)
+						const pinned = rows.some((r) => {
+							const line = rowLine(r);
+							const keys = rowKeys(line);
+							return (
+								keys.some(
+									(k) =>
+										threads?.placement.covered.has(k) ||
+										threads?.placement.end.has(k) ||
+										props.agent?.placement.end.has(k) ||
+										(props.agent?.composersAt([k]).length ?? 0) > 0 ||
+										props.picker?.keys.has(k),
+								) ||
+								landedPhase(props.landed, line) !== undefined ||
+								landingOn(props.landingLine, line) ||
+								(props.find?.shown === true &&
+									landingOn(props.find.current, line))
+							);
+						});
+						return (
+							<WhitespaceCluster
+								key={runKey}
+								state={state}
+								lines={cluster?.lines ?? run.lines.length}
+								pinned={pinned}
+								columns={columns}
+								controls={cluster ? props.checkbox(cluster, marker) : undefined}
+								note={
+									cluster && (
+										<>
+											{(entry?.kind === "reworked" ||
+												entry?.kind === "new" ||
+												cluster.carried) && (
+												<KindChip
+													kind={
+														cluster.carried &&
+														entry?.kind !== "reworked" &&
+														entry?.kind !== "new"
+															? "carried"
+															: (entry?.kind as "reworked" | "new")
+													}
+													from={cluster.carried?.from ?? entry?.from}
+													rule={cluster.carried?.rule}
+												/>
+											)}
+											<CrossedOffNote
+												cluster={cluster}
+												id={props.noteId(cluster)}
+											/>
+										</>
+									)
+								}
+							>
+								{runRows()}
+							</WhitespaceCluster>
+						);
+					}
 					return (
-						<tbody key={runKey} className="group" data-gone="">
+						<tbody key={runKey} className={state ? "group" : undefined}>
 							{kindRow}
 							{runRows(cluster ? props.checkbox(cluster, marker) : undefined)}
-						</tbody>
-					);
-				}
-				// Whitespace only: the server's flag (a git hunk's whitespace-only
-				// run is a cluster of its own, CAR-156), the clusters progress
-				// leaves out with the switch on; in the since view the piece's
-				// (markOf: judged on the interdiff, CAR-218), as its counts are. A change cluster whose lines'
-				// twins sit elsewhere (a context line, another hunk) shows its `~`
-				// rows open: it still counts.
-				if (state && ignoreWhitespace && cluster?.whitespaceOnly) {
-					// A bubble, a pick, a landed-on line or the find's current hit
-					// (once a step showed it: typing never changes the layout)
-					// must never be hidden by the setting: the cluster stays open
-					// while it has one. (Keys are pick keys too: side by side,
-					// either side's cell picks.)
-					const pinned = rows.some((r) => {
-						const line = rowLine(r);
-						const keys = rowKeys(line);
-						return (
-							keys.some(
-								(k) =>
-									threads?.placement.covered.has(k) ||
-									threads?.placement.end.has(k) ||
-									props.agent?.placement.end.has(k) ||
-									(props.agent?.composersAt([k]).length ?? 0) > 0 ||
-									props.picker?.keys.has(k),
-							) ||
-							landedPhase(props.landed, line) !== undefined ||
-							landingOn(props.landingLine, line) ||
-							(props.find?.shown === true &&
-								landingOn(props.find.current, line))
-						);
-					});
-					return (
-						<WhitespaceCluster
-							key={runKey}
-							state={state}
-							lines={cluster?.lines ?? run.lines.length}
-							pinned={pinned}
-							columns={columns}
-							controls={cluster ? props.checkbox(cluster, marker) : undefined}
-							note={
-								cluster && (
-									<>
-										{(entry?.kind === "reworked" ||
-											entry?.kind === "new" ||
-											cluster.carried) && (
-											<KindChip
-												kind={
-													cluster.carried &&
-													entry?.kind !== "reworked" &&
-													entry?.kind !== "new"
-														? "carried"
-														: (entry?.kind as "reworked" | "new")
-												}
-												from={cluster.carried?.from ?? entry?.from}
-												rule={cluster.carried?.rule}
-											/>
-										)}
+							{cluster?.state === "crossed-off" && (
+								<tr>
+									<Rail state={cluster.state} />
+									<td colSpan={columns - 1} className="px-2 text-xs">
 										<CrossedOffNote
 											cluster={cluster}
 											id={props.noteId(cluster)}
 										/>
-									</>
-								)
-							}
-						>
-							{runRows()}
-						</WhitespaceCluster>
+									</td>
+								</tr>
+							)}
+						</tbody>
 					);
-				}
-				return (
-					<tbody key={runKey} className={state ? "group" : undefined}>
-						{kindRow}
-						{runRows(cluster ? props.checkbox(cluster, marker) : undefined)}
-						{cluster?.state === "crossed-off" && (
-							<tr>
-								<Rail state={cluster.state} />
-								<td colSpan={columns - 1} className="px-2 text-xs">
-									<CrossedOffNote
-										cluster={cluster}
-										id={props.noteId(cluster)}
-									/>
-								</td>
-							</tr>
-						)}
-					</tbody>
-				);
-			})}
+				})}
 		</>
 	);
 }

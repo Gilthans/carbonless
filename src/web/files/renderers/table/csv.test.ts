@@ -199,8 +199,52 @@ describe("matchColumns", () => {
 		]);
 	});
 
-	it("follows a column moved by name, never a rename", () => {
-		expect(kinds(["a", "b", "c"], ["c", "a", "b"])).toEqual(["c", "a", "b"]);
+	it("shows a column moved among the others as removed where it was and added where it is, never a rename", () => {
+		expect(kinds(["a", "b", "c"], ["c", "a", "b"])).toEqual([
+			"+c",
+			"a",
+			"b",
+			"-c",
+		]);
+		const cols = matchColumns(["a", "b", "c"], ["c", "a", "b"]);
+		expect(cols.filter((c) => c.moved).map((c) => c.kind)).toEqual([
+			"added",
+			"removed",
+		]);
+	});
+
+	it("id,a,b → id,b,a,c: the swap shows (one column moved) besides the added column", () => {
+		// One of the two moved (the other kept its order): b, here.
+		expect(kinds(["id", "a", "b"], ["id", "b", "a", "c"])).toEqual([
+			"id",
+			"+b",
+			"a",
+			"-b",
+			"+c",
+		]);
+		const t = buildTable(
+			{ old: ["id,a,b", "1,x,y"], new: ["id,b,a,c", "1,y,x,z"] },
+			",",
+		);
+		const del = t?.old.get(2);
+		const add = t?.new.get(2);
+		if (!t || !del || !add) throw new Error("no table");
+		// The row shows the moved column twice: its old place red, its new one green.
+		expect(placeCells(t, "old", del).map((c) => c?.text)).toEqual([
+			"1",
+			undefined,
+			"x",
+			"y",
+			undefined,
+		]);
+		expect(placeCells(t, "new", add).map((c) => c?.text)).toEqual([
+			"1",
+			"y",
+			"x",
+			undefined,
+			"z",
+		]);
+		expect(pairShowsChange(t, del, add)).toBe(true);
 	});
 
 	it("an added and a removed column at different places stay added and removed", () => {
@@ -376,6 +420,30 @@ describe("pairShowsChange", () => {
 		expect(pair(["id,name", "1,a"], ["id,name,mail", "1,a,m"])).toBe(true);
 		expect(pair(["id,gone,name", "1,g,a"], ["id,name", "1,a"])).toBe(true);
 	});
+
+	it.each([
+		['id,v\n1,"x"', "id,v,c\n1,x,z"],
+		["\uFEFFid,v\n1,x", "id,v,c\n1,x,z"],
+		["id,v\r\n1,x\r", "id,v,c\r\n1,x,z"],
+	])(
+		"a quoting, BOM or line-end change beside an added column still shows: the row as text (%j)",
+		(before, after) => {
+			const o = before.split("\n");
+			const n = after.split("\n");
+			const t = buildTable({ old: o, new: n }, ",");
+			const del = t?.old.get(o.length);
+			const add = t?.new.get(n.length);
+			if (!t || !del || !add) throw new Error("no table");
+			expect(t.columns.map((c) => c.kind)).toEqual(["same", "same", "added"]);
+			if (before.startsWith("\uFEFF")) {
+				// The BOM is on line 1: the header line's pair goes to text.
+				const h0 = t.old.get(1);
+				const h1 = t.new.get(1);
+				if (!h0 || !h1) throw new Error("no header");
+				expect(pairShowsChange(t, h0, h1)).toBe(false);
+			} else expect(pairShowsChange(t, del, add)).toBe(false);
+		},
+	);
 
 	it("a row that lost a trailing cell shows as cells (its old cell, red)", () => {
 		expect(pair(["a,b,c", "1,2,3"], ["a,b,c", "1,2"])).toBe(true);
