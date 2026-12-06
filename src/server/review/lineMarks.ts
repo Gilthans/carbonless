@@ -136,9 +136,16 @@ export function verifiedMarks(
 	clusters: readonly Cluster[],
 	file: FileMarks,
 ): FileMarks {
+	return checkedMarks(file, checkerOf(clusters));
+}
+
+/** A content check's verdict on `clusters` (a file's), each check judged once. */
+export function checkerOf(
+	clusters: readonly Cluster[],
+): (check: CarryCheck) => boolean {
 	let text: ReturnType<typeof fileText> | undefined;
 	const verdicts = new Map<CarryCheck, boolean>();
-	const ok = (check: CarryCheck): boolean => {
+	return (check) => {
 		let verdict = verdicts.get(check);
 		if (verdict === undefined) {
 			text ??= fileText(clusters);
@@ -152,6 +159,59 @@ export function verifiedMarks(
 		}
 		return verdict;
 	};
+}
+
+/** The key a check's verdict is kept under, with its file's path. */
+const verdictKey = (path: string, check: CarryCheck): string =>
+	JSON.stringify([path, check.hash, check.old, check.new]);
+
+/**
+ * Content-check verdicts by patch set (snapshot id), file and check
+ * (CAR-443). A patch set's text never changes, so a verdict, once judged
+ * on its snapshot, holds for good: a later fold reads it without building
+ * that snapshot again. A few dozen bytes each; the oldest patch set's are
+ * dropped past `maxPatchsets` (then judged again from a snapshot).
+ */
+export class CarryVerdicts {
+	readonly #by = new Map<string, Map<string, boolean>>();
+	readonly #max: number;
+
+	constructor(maxPatchsets = 4096) {
+		this.#max = maxPatchsets;
+	}
+
+	get(revision: string, path: string, check: CarryCheck): boolean | undefined {
+		return this.#by.get(revision)?.get(verdictKey(path, check));
+	}
+
+	set(revision: string, path: string, check: CarryCheck, ok: boolean): void {
+		let of = this.#by.get(revision);
+		if (!of) {
+			if (this.#by.size >= this.#max) {
+				const oldest = this.#by.keys().next().value;
+				if (oldest !== undefined) this.#by.delete(oldest);
+			}
+			of = new Map();
+			this.#by.set(revision, of);
+		}
+		of.set(verdictKey(path, check), ok);
+	}
+
+	/** Patch sets holding verdicts (for tests). */
+	get size(): number {
+		return this.#by.size;
+	}
+}
+
+/**
+ * `file`'s marks with every carried line whose check `ok` refuses left
+ * unmarked (a carried line with no check, an old-format carry read by
+ * key, stays).
+ */
+export function checkedMarks(
+	file: FileMarks,
+	ok: (check: CarryCheck) => boolean,
+): FileMarks {
 	const filter = (side: SideMarks): SideMarks => {
 		if (!side.segs.some((seg) => seg.mark.carried?.check)) return side;
 		const out = new SideMarks();

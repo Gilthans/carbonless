@@ -237,6 +237,13 @@ export interface FileHunks {
 	/** The since view's only: over the size cap (see FileSummary.markdownSkipped). */
 	markdownSkipped?: MarkdownSkipped;
 	/**
+	 * The since view's only: the file's path at the compared patch set when
+	 * it moved since (the interdiff's rename), so its old side reads what
+	 * that patch set's file named (a Markdown file's relative images,
+	 * CAR-268).
+	 */
+	oldPath?: string;
+	/**
 	 * The since view's only: the interdiff doesn't change the file's
 	 * lines, so all `newLineCount` of them are one gap (gaps.ts).
 	 */

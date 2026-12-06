@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { MermaidFences, mermaidFences } from "../mermaid/MermaidView";
 import { useGlossedHtml } from "./glossaryMarks";
+import { settleLoaded } from "./renderBlocks";
 
 /**
  * `f` called once for any number of calls in one task (a commit's layout
@@ -45,6 +46,8 @@ export const MdContent = memo(function MdContent(props: {
 		for (const d of el.current?.querySelectorAll("details") ?? []) {
 			d.open = true;
 		}
+		// Its images drawn anew from the cache: no skeleton left on them.
+		if (el.current) settleLoaded(el.current);
 		if (el.current?.querySelector("table")) onRedrawn();
 	}, [html, onRedrawn]);
 	const content = (
