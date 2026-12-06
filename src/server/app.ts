@@ -42,6 +42,7 @@ import {
 } from "../shared/types.js";
 import type {
 	ChannelRequest,
+	CheckRequest,
 	UpdateInfo,
 	UpdateRequest,
 } from "../shared/update.js";
@@ -733,13 +734,18 @@ export async function buildApp(
 	});
 	// Global settings' "Check for updates": a check now (sharing one under
 	// way), its answer the fresh info. The hourly timer keeps its times.
-	app.post("/api/update/check", async (_request, reply) => {
+	// `soft` (hovering or opening the offer, CAR-422): none when one
+	// finished moments ago, for every tab.
+	app.post("/api/update/check", async (request, reply) => {
 		reply.header("cache-control", "no-store");
+		const body = request.body as Partial<CheckRequest> | undefined | null;
 		const info = options.updater?.info();
 		if (!options.updater || !info || info.checksOff) {
 			throw new UpdateRefusedError("Update checks are off");
 		}
-		await options.updater.checkNow();
+		await (body?.soft === true
+			? options.updater.checkSoon()
+			: options.updater.checkNow());
 		return options.updater.info();
 	});
 	// The page strips ?key= from its address, so a home-screen install would
