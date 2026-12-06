@@ -41,6 +41,13 @@ export interface HomeRow {
 	owner: string;
 	repo: string;
 	number: number;
+	/**
+	 * Its details were read long ago (STALE_DETAILS_MS, CAR-415):
+	 * "refreshing" while its repo's read is out (shown greyed and busy),
+	 * "unrefreshed" once a read ended without it (a failure: marked).
+	 * Absent: fresh enough.
+	 */
+	stale?: "refreshing" | "unrefreshed";
 	/** The one section it belongs to (the page merges every repo's rows). */
 	section: SectionId;
 	title: string;
@@ -104,6 +111,13 @@ export interface RepoHome {
 	complete?: boolean;
 	/** Batches of the first read in so far: the page's next ask sends it as `seen`. */
 	progress?: number;
+	/**
+	 * True while a read of a repo read before is out: `rows` are the last
+	 * whole list, newer ones are coming (CAR-415). The page asks again at
+	 * once with `wait`, and the server answers as that read ends. Absent
+	 * (an older answer): false.
+	 */
+	refreshing?: boolean;
 }
 export type AnnotationOp =
 	| { op: "snooze"; until: string; wakeOnActivity: boolean }
