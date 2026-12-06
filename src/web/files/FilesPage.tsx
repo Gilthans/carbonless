@@ -48,7 +48,6 @@ import {
 	overviewQuery,
 	placementsQuery,
 	type RereviewTo,
-	readGone,
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
@@ -65,6 +64,7 @@ import { usePrefetchComments } from "../threads/useThreadComments";
 import { useThreads } from "../threads/useThreads";
 import { ErrorMessage } from "../ui";
 import { useMedia, WIDE } from "../useMedia";
+import { useShownError } from "../useReadGone";
 import { FilesVerdict } from "../verdict/FilesVerdict";
 import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
 import {
@@ -406,8 +406,9 @@ function useDiffThreads(
 	});
 	const served = asked && placed.data ? placed.data : null;
 	// A read gone (410) reads the overview again and the placements follow
-	// the new read: still on their way, never failed (CAR-446).
-	const placedError = readGone(placed.error) ? null : placed.error;
+	// the new read: still on their way, failed only if that re-read fails
+	// (CAR-446).
+	const placedError = useShownError(placed.error, readId);
 	// A failure stays until an answer lands: a Retry (whose refetch clears
 	// the query's error, then may poll a pending job) keeps the list, with a
 	// spinner in its slot, rather than dropping it for a plain pending state.

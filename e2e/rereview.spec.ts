@@ -2258,18 +2258,33 @@ test("a read gone while the placements are asked reads the overview again and pl
 	startCrb,
 	expectConsoleError,
 }) => {
+	// A review, a push, then two crb starts: past the default under load.
 	test.setTimeout(120_000);
 	expectConsoleError(/410/);
 	await threadsPushed(page, pr, startCrb);
-	// The head's placements held: the read they are asked on goes meanwhile.
-	let release = () => {};
-	const held = new Promise<void>((r) => {
-		release = r;
+	// The placements held: the first read's while it goes, then the new
+	// read's, to see what shows while they are on their way.
+	let releaseGone = () => {};
+	const goneHeld = new Promise<void>((r) => {
+		releaseGone = r;
 	});
+	let releaseNew = () => {};
+	const newHeld = new Promise<void>((r) => {
+		releaseNew = r;
+	});
+	let firstRead: string | null = null;
 	let asked = 0;
+	let newAsked = 0;
 	await page.route("**/api/r/*/placements?*", async (route) => {
+		const read = new URL(route.request().url()).searchParams.get("read");
+		firstRead ??= read;
 		asked++;
-		await held;
+		if (read === firstRead) {
+			await goneHeld;
+		} else {
+			newAsked++;
+			await newHeld;
+		}
 		await route.continue();
 	});
 	await toast(page).getByRole("button", { name: "View" }).click();
@@ -2287,11 +2302,17 @@ test("a read gone while the placements are asked reads the overview again and pl
 	const gone = page.waitForResponse(
 		(r) => r.url().includes("/placements?") && r.status() === 410,
 	);
-	release();
+	releaseGone();
 	await gone;
-	await expect(
-		unplacedRows(coreS).filter({ hasText: "Is core 30 needed?" }),
-	).toBeVisible(GIT_WAIT);
+	// The overview read again: the new read's placements are asked.
+	await expect.poll(() => newAsked, GIT_WAIT).toBeGreaterThan(0);
+	await expectLoadingThen({
+		loading: page.getByRole("status", { name: "Placing threads" }).first(),
+		empty: [page.getByTestId("placements-failed")],
+		release: releaseNew,
+		result: unplacedRows(coreS).filter({ hasText: "Is core 30 needed?" }),
+		...GIT_WAIT,
+	});
 	await expect(page.getByTestId("placements-failed")).toHaveCount(0);
 });
 

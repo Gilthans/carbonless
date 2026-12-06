@@ -90,6 +90,8 @@ let writeCalls: { path: string; body: unknown }[];
 /** Each thread write's HTTP method, in order. */
 let writeMethods: string[];
 let requests: number;
+/** The overview's answer (a read gone reads it again). */
+let overviewAnswer: () => Promise<Response>;
 
 const json = (body: unknown, status = 200) =>
 	new Response(JSON.stringify(body), { status });
@@ -112,6 +114,7 @@ beforeEach(() => {
 	writeCalls = [];
 	writeMethods = [];
 	writeAnswer = async () => json({ error: "not here" }, 404);
+	overviewAnswer = () => new Promise(() => {});
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: string, init?: RequestInit) => {
@@ -122,6 +125,7 @@ beforeEach(() => {
 				writeMethods.push(init?.method ?? "GET");
 				return writeAnswer(url.pathname, body);
 			}
+			if (url.pathname === "/api/overview") return overviewAnswer();
 			if (url.pathname !== "/api/comments") {
 				return json({ error: "not here" }, 404);
 			}
@@ -140,12 +144,19 @@ afterEach(() => {
 
 function renderWith(
 	node: ReactNode,
-	opts: { writes?: PrOverview["writes"] } = {},
+	opts: {
+		writes?: PrOverview["writes"];
+		/** Only the overview's read (r1), no writes. */
+		overview?: boolean;
+	} = {},
 ) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
 	clients.push(client);
+	if (opts.overview) {
+		client.setQueryData(["overview"], { readId: "r1" } as PrOverview);
+	}
 	if (opts.writes) {
 		client.setQueryData(["overview"], {
 			readId: "r1",
@@ -322,13 +333,35 @@ describe("Conversation", () => {
 describe("Conversation across reads", () => {
 	it("a read gone (410) spins until the new read comes, with no dead Retry", async () => {
 		answer = async () => json({ error: "read gone" }, 410);
-		renderWith(<Conversation readId="r1" thread={thread()} />);
+		renderWith(<Conversation readId="r1" thread={thread()} />, {
+			overview: true,
+		});
 		await waitFor(() => expect(requests).toBeGreaterThan(0));
 		await quietFor(30, "a dead Retry in place of the spinner");
 		expect(
 			screen.getByRole("status", { name: "Loading comments" }),
 		).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+	});
+
+	it("a read gone whose overview can't be read again shows the error, not a spinner forever (CAR-446)", async () => {
+		answer = async () => json({ error: "read gone" }, 410);
+		let overviewAsked = 0;
+		overviewAnswer = async () => {
+			overviewAsked++;
+			return json({ error: "boom" }, 500);
+		};
+		renderWith(<Conversation readId="r1" thread={thread()} />, {
+			overview: true,
+		});
+		expect(await screen.findByTestId("comments-error")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("status", { name: "Loading comments" }),
+		).toBeNull();
+		expect(overviewAsked).toBe(1);
+		// Retry asks the overview again (through the gone read's 410).
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(overviewAsked).toBe(2));
 	});
 
 	it("the spinner names itself in a tooltip", async () => {

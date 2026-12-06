@@ -41,12 +41,7 @@ import type {
 import { CentredWithHandle } from "../agent/ThreadAgentButton";
 import { AgentCover } from "../agent/ThreadAgentPanel";
 import { ThreadAgentContext, useThreadAgent } from "../agent/threadAgent";
-import {
-	placementsQuery,
-	type RereviewTo,
-	readGone,
-	sessionQuery,
-} from "../api";
+import { placementsQuery, type RereviewTo, sessionQuery } from "../api";
 import { useMessageCopy } from "../messageCopy";
 import { Badge, BotIcon, Chip, SkeletonBar } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
@@ -65,6 +60,7 @@ import {
 } from "../threads/Conversation";
 import { MoreToggle, useReplyCount } from "../threads/MoreToggle";
 import { Avatar, usePerson } from "../threads/people";
+import { useShownError } from "../useReadGone";
 import { FullDiffLink } from "./FullDiffLink";
 import { type ThreadFocus, useFocusCard } from "./threadFocus";
 import {
@@ -1119,8 +1115,9 @@ export function useSessionPlacements(
 	const key = asked ? JSON.stringify([readId, to]) : "";
 	const [held, setHeld] = useState<{ key: string; error: Error } | null>(null);
 	// A read gone (410) reads the overview again and the placements follow
-	// the new read: still on their way, never failed (CAR-446).
-	const failure = readGone(query.error) ? null : query.error;
+	// the new read: still on their way, failed only if that re-read fails
+	// (CAR-446).
+	const failure = useShownError(query.error, readId);
 	useEffect(() => {
 		if (failure) setHeld({ key, error: failure });
 		else if (answer) setHeld(null);

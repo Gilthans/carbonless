@@ -8,11 +8,12 @@ import {
 	standingSuggestion,
 	useThreadAgentContext,
 } from "../agent/threadAgent";
-import { readGone, sessionQuery } from "../api";
+import { sessionQuery } from "../api";
 import { useMessageCopy } from "../messageCopy";
 import { BotIcon, LabeledIcon, plural } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner } from "../Spinner";
+import { useShownError } from "../useReadGone";
 import { CommentBody } from "./CommentBody";
 import {
 	CommentActions,
@@ -221,8 +222,10 @@ export function ThreadComments(props: {
 	const lost = useLostEdits(thread.id, query.data?.comments);
 	// A read gone (410, a Refresh or a restart): the overview is read again
 	// and the comments follow the new read, so it is still loading; a Retry
-	// under the gone read could only fail.
-	if (query.isPending || readGone(query.error)) {
+	// under the gone read could only fail. Unless that re-read fails: then
+	// the error and its Retry (which asks the overview again).
+	const shownError = useShownError(query.error, props.readId);
+	if (query.isPending || (query.isError && shownError === null)) {
 		return (
 			<Spinner
 				label="Loading comments"
