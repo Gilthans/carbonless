@@ -28,6 +28,12 @@ import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import {
+	type MergePrefs,
+	type MergeRequest,
+	mergePrefsProblem,
+	mergeRequestProblem,
+} from "../shared/merge.js";
+import {
 	type ClusterState,
 	COMMENTS_BATCH,
 	type EditRequest,
@@ -1377,6 +1383,24 @@ export async function buildApp(
 					options.home,
 				);
 			});
+			// The merge banner (CAR-454): what GitHub would let the viewer do
+			// now, one write on their click, and their choices on this repo.
+			review.get("/merge", (request) => sessionOf(request).mergeFacts());
+			review.post("/merge", (request) => {
+				const problem = mergeRequestProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				return sessionOf(request).merge(request.body as MergeRequest);
+			});
+			review.post("/merge/prefs", async (request, reply) => {
+				const problem = mergePrefsProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				const { method, edit } = request.body as MergePrefs;
+				await sessionOf(request).setMergePrefs({
+					...(method ? { method } : {}),
+					...(edit === undefined ? {} : { edit }),
+				});
+				return reply.status(204).send();
+			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
 			// their private ref only, never GitHub.
@@ -1850,7 +1874,7 @@ const isThreadWrite = (method: string, url: string) =>
 	/^\/api\/threads\/[^/?]+\/(replies|resolved|comments\/[^/?]+)(\?|$)/.test(
 		url,
 	) ||
-	(method === "POST" && /^\/api\/(threads|verdict)(\?|$)/.test(url));
+	(method === "POST" && /^\/api\/(threads|verdict|merge)(\?|$)/.test(url));
 
 /** Why a conversation didn't move onto its new thread, in a few words. */
 function linkProblemOf(error: unknown): string {

@@ -67,6 +67,12 @@ const E2E_MAP = [
 		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
 		["one-tap-questions", "review-conversation"],
 	],
+	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
+	// the session, gh.ts and the fake gh stay unmapped: every page.
+	[
+		/^src\/(shared|server)\/merge(\.test)?\.ts$|^src\/web\/merge\/|^e2e\/merge\.spec\.ts$/,
+		["merge"],
+	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// The tree route's path check (CAR-268): the Rendered view's images.

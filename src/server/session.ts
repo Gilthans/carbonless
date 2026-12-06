@@ -93,14 +93,18 @@ import { WriteRefusedError } from "./errors.js";
 import {
 	fetchHeadAsOf,
 	fetchMergeBase,
+	fetchMergeRead,
 	fetchPinnedHead,
 	fetchPrCommits,
 	fetchPrMeta,
 	fetchRuleReads,
 	fetchVerdict,
 	fetchVerdictAsOf,
+	GhError,
+	mergeWriteArgs,
 	type PrMeta,
 	type PrRef,
+	postMergeWrite,
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
@@ -114,7 +118,14 @@ import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
  */
 export const STREAM_MIN_BYTES = 1024 * 1024;
 
+import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
+import {
+	mergeFactsOf,
+	noMerge,
+	readMergePrefs,
+	saveMergePrefs,
+} from "./merge.js";
 import {
 	type NewThreadTarget,
 	type StartedRecord,
@@ -239,6 +250,8 @@ const UNFETCHABLE_MS = 5 * 60_000;
 const NEW_THREADS = "new-threads";
 /** The write queue verdicts share (one PR's: one at a time). */
 const VERDICTS = "verdicts";
+/** The merge banner's writes, one at a time (CAR-454). */
+const MERGES = "merges";
 
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
@@ -2894,6 +2907,109 @@ export class Session {
 				},
 				req,
 			);
+		});
+	}
+
+	/**
+	 * What the merge banner offers now (merge.ts mergeFactsOf), from a new
+	 * GitHub read each time it is asked (the page asks on load, on Refresh
+	 * and with the head check). Nothing where this session doesn't write
+	 * (as of a cutoff, as --viewer someone else); a failed read offers
+	 * nothing either, with why (never an HTTP failure: the banner is extra).
+	 */
+	async mergeFacts(): Promise<MergeFacts> {
+		if (this.closed) throw new SessionClosedError("The session is closed");
+		if (this.writes() !== "on") return noMerge();
+		const ref = this.#ref();
+		try {
+			const [repository, prefs] = await Promise.all([
+				fetchMergeRead(ref, { signal: this.#stop.signal }),
+				readMergePrefs(this.viewer, ref.owner, ref.repo),
+			]);
+			const pr = repository.pullRequest as Record<string, unknown>;
+			const headRef = pr.headRef as Record<string, unknown> | null;
+			this.#mergeIds = {
+				pr: typeof pr.id === "string" ? pr.id : "",
+				headRef: headRef && typeof headRef.id === "string" ? headRef.id : null,
+			};
+			return mergeFactsOf(repository, prefs);
+		} catch (error) {
+			if (error instanceof SessionClosedError) throw error;
+			return noMerge(
+				error instanceof Error && error.message
+					? error.message
+					: "GitHub couldn't be read",
+			);
+		}
+	}
+
+	/** The PR's node id and its head branch's, from the last merge read. */
+	#mergeIds: { pr: string; headRef: string | null } | null = null;
+
+	/** Remembers the viewer's merge choices on this repo (merge.ts). */
+	async setMergePrefs(prefs: MergePrefs): Promise<void> {
+		if (this.writes() !== "on") {
+			throw new WriteRefusedError("This view doesn't write", "writes-off");
+		}
+		const { owner, repo } = this.#ref();
+		await saveMergePrefs(this.viewer, owner, repo, prefs);
+	}
+
+	/**
+	 * One merge write on the reviewer's click (CAR-454): merge (with the
+	 * head the page shows as GitHub's expectedHeadOid, so it never merges
+	 * a head they haven't seen), add to or remove from the merge queue, or
+	 * delete the merged head branch. Ids come from a fresh merge read,
+	 * never from the page. Nothing is retried. Answers the facts after it.
+	 */
+	merge(req: MergeRequest): Promise<MergeFacts> {
+		return this.#threadExclusive(MERGES, async () => {
+			if (this.closed) throw new SessionClosedError("The session is closed");
+			if (this.writes() !== "on") {
+				throw new WriteRefusedError("This view doesn't write", "writes-off");
+			}
+			const before = await this.mergeFacts();
+			const ids = this.#mergeIds;
+			if (before.error || !ids?.pr) {
+				throw new GhError(before.error ?? "GitHub couldn't be read");
+			}
+			const { owner, repo } = this.#ref();
+			switch (req.action) {
+				case "merge":
+					await postMergeWrite(
+						mergeWriteArgs.merge(ids.pr, req.headOid, req.method, req.message),
+						"the merge",
+					);
+					await saveMergePrefs(this.viewer, owner, repo, {
+						method: req.method,
+						edit: req.message !== undefined,
+					}).catch(() => {});
+					break;
+				case "enqueue":
+					await postMergeWrite(
+						mergeWriteArgs.enqueue(ids.pr, req.headOid),
+						"adding the PR to the merge queue",
+					);
+					break;
+				case "dequeue":
+					await postMergeWrite(
+						mergeWriteArgs.dequeue(ids.pr),
+						"removing the PR from the merge queue",
+					);
+					break;
+				case "delete-branch":
+					if (before.offer !== "delete-branch" || !ids.headRef) {
+						throw new WriteRefusedError("The branch can't be deleted", "gone");
+					}
+					await postMergeWrite(
+						mergeWriteArgs.deleteRef(ids.headRef),
+						"deleting the branch",
+					);
+					break;
+			}
+			// What GitHub says now: merged, queued, or the branch gone.
+			this.#verdictRead = null;
+			return this.mergeFacts();
 		});
 	}
 

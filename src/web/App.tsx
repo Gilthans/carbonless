@@ -15,13 +15,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+	afterRefresh,
 	headQuery,
-	invalidateAgentThreads,
+	mergeQuery,
 	overviewQuery,
 	postRefresh,
-	REVIEW_KEY,
 	sessionQuery,
-	verdictQuery,
 } from "./api";
 import "./agent";
 import { AgentChip, CHIP_COLUMN, useAgentChipPlace } from "./agent/AgentChip";
@@ -48,6 +47,7 @@ import {
 	useGlossaryDrawerPush,
 } from "./glossary/GlossaryDrawer";
 import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
+import { MergeBar } from "./merge/MergeBar";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -390,6 +390,8 @@ export function App() {
 	// Writes into the session cache (so only once the session has loaded, or
 	// its answer could overwrite ours); a failed check leaves the last answer.
 	useQuery({ ...headQuery, enabled: session.isSuccess });
+	// What the merge banner offers, read once the review is open (CAR-454).
+	useQuery({ ...mergeQuery, enabled: session.isSuccess });
 	const refresh = useMutation({
 		mutationFn: postRefresh,
 		// A Refresh supersedes a re-read under way: it reads GitHub anew.
@@ -397,16 +399,8 @@ export function App() {
 			queryClient.cancelQueries({ queryKey: ["overview-revalidate"] }),
 		onSuccess: (info) => {
 			queryClient.setQueryData(sessionQuery.queryKey, info);
-			// A thread deleted on GitHub shows its conversation as a span.
-			// Not waited for: placements can take a while (a push being
-			// traced), and Refresh is done once the PR is read again.
-			void invalidateAgentThreads(queryClient);
-			return Promise.all([
-				queryClient.invalidateQueries({ queryKey: overviewQuery.queryKey }),
-				queryClient.invalidateQueries({ queryKey: REVIEW_KEY }),
-				// Read only once the tab has shown (refetched only if so).
-				queryClient.invalidateQueries({ queryKey: verdictQuery.queryKey }),
-			]);
+			// Refresh is done once the PR is read again (afterRefresh).
+			return afterRefresh(queryClient);
 		},
 	});
 	// The overview page bringing an old read up to date reads the PR from
@@ -427,6 +421,9 @@ export function App() {
 	// Move mode's bar (CAR-139), under the find bar's.
 	const [moveSlot, setMoveSlot] = useState<HTMLDivElement | null>(null);
 	const moveBar = useHeight(() => moveSlot, moveSlot);
+	// The merge banner (CAR-454), under the join request.
+	const [mergeSlot, setMergeSlot] = useState<HTMLDivElement | null>(null);
+	const mergeBar = useHeight(() => mergeSlot, mergeSlot);
 	// The Withdrawn banner (CAR-212), above everything: Root's, placed here.
 	const [topSlot, setTopSlot] = useState<HTMLDivElement | null>(null);
 	useLayoutEffect(() => {
@@ -434,7 +431,7 @@ export function App() {
 		return () => bannerSlot.set(null);
 	}, [topSlot]);
 	const banner = useHeight(() => topSlot, topSlot);
-	const above = banner + joinBar + (swapped ? findBar : 0) + moveBar;
+	const above = banner + joinBar + mergeBar + (swapped ? findBar : 0) + moveBar;
 	const id = useReviewId();
 	const navigate = useNavigate();
 	/** The toast's View: the Files page with the comparison target on the head. */
@@ -520,6 +517,7 @@ export function App() {
 						<div ref={setTopSlot} data-banner-slot />
 						{/* Like the chip, none without a PR: nothing to join. */}
 						<div ref={setJoinSlot}>{pr && <JoinBar />}</div>
+						<div ref={setMergeSlot}>{pr && <MergeBar />}</div>
 						<div ref={setSlot} data-find-slot />
 						<div ref={setMoveSlot} data-move-slot />
 					</div>

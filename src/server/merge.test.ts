@@ -1,0 +1,416 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prView, type Scenario } from "../../test/fake-gh/scenario";
+import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
+import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
+import { mergePrefsProblem, mergeRequestProblem } from "../shared/merge";
+import { WriteRefusedError } from "./errors";
+import { mergeWriteArgs } from "./gh";
+import { mergeFactsOf, readMergePrefs, saveMergePrefs } from "./merge";
+import { Session } from "./session";
+
+const HEAD = "a".repeat(40);
+
+/** GitHub's merge read (the repository node) of a PR ready to merge, with `pr` over it. */
+function read(
+	pr: Record<string, unknown> = {},
+	repo: Record<string, unknown> = {},
+) {
+	return {
+		mergeCommitAllowed: true,
+		squashMergeAllowed: true,
+		rebaseMergeAllowed: true,
+		viewerDefaultMergeMethod: "MERGE",
+		viewerPermission: "WRITE",
+		deleteBranchOnMerge: false,
+		...repo,
+		pullRequest: {
+			id: "PR_1",
+			state: "OPEN",
+			isDraft: false,
+			mergeable: "MERGEABLE",
+			mergeStateStatus: "CLEAN",
+			headRefOid: HEAD,
+			isMergeQueueEnabled: false,
+			isInMergeQueue: false,
+			mergeQueueEntry: null,
+			viewerCanDeleteHeadRef: false,
+			headRef: { id: "REF_1", name: "feature" },
+			mergeHeadline: "Merge pull request #1 from feature",
+			mergeBody: "The title",
+			squashHeadline: "The title (#1)",
+			squashBody: "* one\n* two",
+			...pr,
+		},
+	};
+}
+
+describe("mergeFactsOf: when the banner shows, from GitHub's facts", () => {
+	it.each([
+		["CLEAN", "merge"],
+		["HAS_HOOKS", "merge"],
+		["UNSTABLE", "merge"],
+		["BLOCKED", null],
+		["BEHIND", null],
+		["DIRTY", null],
+		["DRAFT", null],
+		["UNKNOWN", null],
+	])("mergeStateStatus %s → %s", (status, offer) => {
+		expect(mergeFactsOf(read({ mergeStateStatus: status }), {}).offer).toBe(
+			offer,
+		);
+	});
+
+	it("offers nothing on a draft, a closed PR, a conflict or without permission", () => {
+		expect(mergeFactsOf(read({ isDraft: true }), {}).offer).toBeNull();
+		expect(mergeFactsOf(read({ state: "CLOSED" }), {}).offer).toBeNull();
+		expect(mergeFactsOf(read({ mergeable: "CONFLICTING" }), {}).offer).toBe(
+			null,
+		);
+		for (const p of ["READ", "TRIAGE", null]) {
+			expect(
+				mergeFactsOf(read({}, { viewerPermission: p }), {}).offer,
+				String(p),
+			).toBeNull();
+		}
+		for (const p of ["WRITE", "MAINTAIN", "ADMIN"]) {
+			expect(mergeFactsOf(read({}, { viewerPermission: p }), {}).offer).toBe(
+				"merge",
+			);
+		}
+	});
+
+	it("says GitHub is still computing while mergeable is UNKNOWN, offering nothing", () => {
+		const f = mergeFactsOf(read({ mergeable: "UNKNOWN" }), {});
+		expect(f).toMatchObject({ offer: null, computing: true });
+	});
+
+	it("a merged PR offers nothing, or Delete branch while the viewer may delete it", () => {
+		expect(mergeFactsOf(read({ state: "MERGED" }), {}).offer).toBeNull();
+		expect(
+			mergeFactsOf(read({ state: "MERGED", viewerCanDeleteHeadRef: true }), {}),
+		).toMatchObject({ offer: "delete-branch", branch: "feature" });
+		// Deleted already (deleteBranchOnMerge, or by hand): no ref.
+		expect(
+			mergeFactsOf(
+				read({ state: "MERGED", viewerCanDeleteHeadRef: true, headRef: null }),
+				{},
+			).offer,
+		).toBeNull();
+	});
+
+	it("a base with a merge queue: Merge when ready, no method menu", () => {
+		const f = mergeFactsOf(read({ isMergeQueueEnabled: true }), {
+			method: "SQUASH",
+		});
+		expect(f).toMatchObject({ offer: "enqueue", methods: [], method: null });
+		// Not ready yet: nothing to enqueue.
+		expect(
+			mergeFactsOf(
+				read({ isMergeQueueEnabled: true, mergeStateStatus: "BLOCKED" }),
+				{},
+			).offer,
+		).toBeNull();
+	});
+
+	it("a queued PR shows its queue state, whatever its merge state", () => {
+		const f = mergeFactsOf(
+			read({
+				isMergeQueueEnabled: true,
+				isInMergeQueue: true,
+				mergeStateStatus: "BLOCKED",
+				mergeQueueEntry: { position: 3, state: "AWAITING_CHECKS" },
+			}),
+			{},
+		);
+		expect(f).toMatchObject({
+			offer: "queued",
+			queue: { position: 3, state: "AWAITING_CHECKS" },
+		});
+	});
+
+	it("keeps GitHub's own commit title and message for a merge and a squash", () => {
+		expect(mergeFactsOf(read(), {}).messages).toEqual({
+			MERGE: { title: "Merge pull request #1 from feature", body: "The title" },
+			SQUASH: { title: "The title (#1)", body: "* one\n* two" },
+		});
+	});
+});
+
+describe("mergeFactsOf: the method shown first", () => {
+	it("is GitHub's default for the viewer at first", () => {
+		expect(
+			mergeFactsOf(read({}, { viewerDefaultMergeMethod: "SQUASH" }), {}).method,
+		).toBe("SQUASH");
+	});
+
+	it("is the remembered one while the repo allows it", () => {
+		expect(mergeFactsOf(read(), { method: "REBASE" }).method).toBe("REBASE");
+		expect(
+			mergeFactsOf(
+				read(
+					{},
+					{ rebaseMergeAllowed: false, viewerDefaultMergeMethod: "SQUASH" },
+				),
+				{ method: "REBASE" },
+			).method,
+		).toBe("SQUASH");
+	});
+
+	it("falls back to the first allowed when GitHub's default isn't allowed", () => {
+		const f = mergeFactsOf(
+			read(
+				{},
+				{
+					mergeCommitAllowed: false,
+					viewerDefaultMergeMethod: "MERGE",
+				},
+			),
+			{},
+		);
+		expect(f.methods).toEqual(["SQUASH", "REBASE"]);
+		expect(f.method).toBe("SQUASH");
+	});
+
+	it("offers nothing when the repo allows no method", () => {
+		expect(
+			mergeFactsOf(
+				read(
+					{},
+					{
+						mergeCommitAllowed: false,
+						squashMergeAllowed: false,
+						rebaseMergeAllowed: false,
+					},
+				),
+				{},
+			).offer,
+		).toBeNull();
+	});
+
+	it("carries the remembered edit choice", () => {
+		expect(mergeFactsOf(read(), {}).edit).toBe(false);
+		expect(mergeFactsOf(read(), { edit: true }).edit).toBe(true);
+	});
+});
+
+describe("merge preferences", () => {
+	it("are kept per login and repo, merging what is given", async () => {
+		await saveMergePrefs("me", "acme", "widget-prefs", { method: "SQUASH" });
+		await saveMergePrefs("me", "acme", "widget-prefs", { edit: true });
+		await saveMergePrefs("me", "acme", "other-prefs", { method: "REBASE" });
+		expect(await readMergePrefs("me", "Acme", "Widget-Prefs")).toEqual({
+			method: "SQUASH",
+			edit: true,
+		});
+		expect(await readMergePrefs("someone", "acme", "widget-prefs")).toEqual({});
+		expect(await readMergePrefs("me", "acme", "other-prefs")).toEqual({
+			method: "REBASE",
+		});
+	});
+});
+
+describe("merge requests", () => {
+	it("checks a request's shape", () => {
+		expect(
+			mergeRequestProblem({ action: "merge", headOid: HEAD, method: "SQUASH" }),
+		).toBeNull();
+		expect(
+			mergeRequestProblem({
+				action: "merge",
+				headOid: "main",
+				method: "SQUASH",
+			}),
+		).toMatch(/headOid/);
+		expect(
+			mergeRequestProblem({ action: "merge", headOid: HEAD, method: "FAST" }),
+		).toMatch(/method/);
+		expect(
+			mergeRequestProblem({
+				action: "merge",
+				headOid: HEAD,
+				method: "REBASE",
+				message: { title: "t", body: "" },
+			}),
+		).toMatch(/rebase/i);
+		expect(
+			mergeRequestProblem({
+				action: "merge",
+				headOid: HEAD,
+				method: "MERGE",
+				message: { title: "  ", body: "" },
+			}),
+		).toMatch(/empty/);
+		expect(mergeRequestProblem({ action: "dequeue" })).toBeNull();
+		expect(mergeRequestProblem({ action: "close" })).toMatch(/action/);
+		expect(mergePrefsProblem({ method: "SQUASH", edit: true })).toBeNull();
+		expect(mergePrefsProblem({ edit: "yes" })).toMatch(/edit/);
+	});
+
+	it("sends the title and message as GraphQL variables, never in the query", () => {
+		const title =
+			'"} ) { x } mutation Evil { deleteRef(input: {refId: "R"}) { a } } #';
+		const body = "@/etc/passwd\nline two\n$(rm -rf /)";
+		const args = mergeWriteArgs.merge("PR_1", HEAD, "SQUASH", { title, body });
+		const query = args[3] ?? "";
+		expect(query.startsWith("query=")).toBe(true);
+		expect(query).not.toContain("Evil");
+		expect(query).not.toContain("passwd");
+		// Raw string fields (-f: never a file read like -F's @), one argv each.
+		expect(args.slice(4)).toEqual([
+			"-f",
+			"id=PR_1",
+			"-f",
+			`head=${HEAD}`,
+			"-f",
+			"method=SQUASH",
+			"-f",
+			`title=${title}`,
+			"-f",
+			`body=${body}`,
+		]);
+		expect(query).toContain("expectedHeadOid: $head");
+		expect(query).toContain("commitHeadline: $title");
+		// Without a message: GitHub's own.
+		expect(mergeWriteArgs.merge("PR_1", HEAD, "MERGE").join(" ")).not.toMatch(
+			/commitHeadline|title=/,
+		);
+	});
+});
+
+// Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
+describe("merging through the session (fake gh)", () => {
+	vi.setConfig(GIT_TEST_TIMEOUTS);
+	let pr: PrFixture;
+	let session: Session;
+	const ready = (over: Partial<Scenario> = {}, view = {}) =>
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						title: "Cache widgets",
+						headRefName: "feature/cache",
+						mergeable: "MERGEABLE",
+						mergeStateStatus: "CLEAN",
+						...view,
+					}),
+				},
+			},
+			...over,
+		});
+	const stored = () =>
+		JSON.parse(readFileSync(process.env.CRB_FAKE_GH ?? "", "utf8")) as Scenario;
+
+	beforeEach(async () => {
+		pr = createPrFixture();
+		ready();
+		session = await Session.open(pr.arg, process.cwd());
+	});
+	afterEach(async () => {
+		await pr.cleanup();
+	});
+
+	it("merges with the expected head, the method and the reviewer's message, then reads merged", async () => {
+		const title = 'Ship it "now" `x` $(id)';
+		const facts = await session.mergeFacts();
+		expect(facts).toMatchObject({ offer: "merge", headOid: pr.head() });
+		const after = await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "SQUASH",
+			message: { title, body: "line 1\n\nline=2" },
+		});
+		expect(stored().mergeWrites).toEqual([
+			{
+				op: "merge",
+				number: 12,
+				method: "SQUASH",
+				head: pr.head(),
+				title,
+				body: "line 1\n\nline=2",
+			},
+		]);
+		// GitHub has it merged, the branch kept: Delete branch.
+		expect(after).toMatchObject({
+			offer: "delete-branch",
+			branch: "feature/cache",
+		});
+		// The method and the open box are remembered for the repo.
+		expect(await session.mergeFacts()).toMatchObject({
+			method: "SQUASH",
+			edit: true,
+		});
+		await session.merge({ action: "delete-branch" });
+		expect(stored().mergeWrites?.map((w) => w.op)).toEqual([
+			"merge",
+			"deleteRef",
+		]);
+		expect((await session.mergeFacts()).offer).toBeNull();
+	});
+
+	it("refuses a head the reviewer hasn't seen as stale, writing nothing", async () => {
+		const seen = pr.head();
+		pr.moveHead({ "b.txt": "b\n" });
+		ready();
+		const err = await session
+			.merge({ action: "merge", headOid: seen, method: "MERGE" })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(WriteRefusedError);
+		expect((err as WriteRefusedError).code).toBe("stale");
+		expect(stored().mergeWrites ?? []).toEqual([]);
+		expect(stored().prs[12]?.view.state).toBe("OPEN");
+	});
+
+	it("passes GitHub's refusal on, as is, and retries nothing", async () => {
+		ready({}, { mergeStateStatus: "CLEAN" });
+		pr.scenario({
+			...stored(),
+			failNext: {
+				op: "merge",
+				graphql: { message: "Repository rule violations found" },
+			},
+		});
+		const err = await session
+			.merge({ action: "merge", headOid: pr.head(), method: "MERGE" })
+			.catch((e: unknown) => e);
+		expect((err as Error).message).toBe("Repository rule violations found");
+		expect(
+			pr
+				.ghLog()
+				.split("\n")
+				.filter((l) => l.includes("mutation PrMerge")),
+		).toHaveLength(1);
+	});
+
+	it("enqueues and dequeues on a base with a merge queue", async () => {
+		ready({ mergeRepo: { mergeQueue: true } }, { queuePosition: 2 });
+		expect((await session.mergeFacts()).offer).toBe("enqueue");
+		const queued = await session.merge({
+			action: "enqueue",
+			headOid: pr.head(),
+		});
+		expect(queued).toMatchObject({
+			offer: "queued",
+			queue: { position: 2, state: "QUEUED" },
+		});
+		const out = await session.merge({ action: "dequeue" });
+		expect(out.offer).toBe("enqueue");
+		expect(stored().mergeWrites?.map((w) => w.op)).toEqual([
+			"enqueue",
+			"dequeue",
+		]);
+	});
+
+	it("offers and writes nothing as of a cutoff", async () => {
+		const past = await Session.open(pr.arg, process.cwd(), () => {}, {
+			asOf: new Date().toISOString(),
+		});
+		expect((await past.mergeFacts()).offer).toBeNull();
+		await expect(
+			past.merge({ action: "merge", headOid: pr.head(), method: "MERGE" }),
+		).rejects.toMatchObject({ code: "writes-off" });
+		expect(pr.ghLog()).not.toMatch(/PrMerge/);
+	});
+});

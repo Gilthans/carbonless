@@ -1662,6 +1662,117 @@ async function call(io) {
 				}
 				print({ data: { repository } });
 			}
+			// The merge banner (CAR-454): its read (gh.ts MERGE_FACTS_QUERY),
+			// from `mergeRepo` and the PR's view, held as `mergeFacts`; and its
+			// writes by the PR's node id (`PR_fake_<n>`, its head branch
+			// `REF_fake_<n>`), held as `merge`, logged in `mergeWrites`.
+			if (/^query PrMergeFacts\(/.test(f.query ?? "")) {
+				const pr = pr0();
+				if (!pr) notFound(f.number);
+				await delay("mergeFacts", 0);
+				const v = pr.view ?? {};
+				const r = s.mergeRepo ?? {};
+				const n = Number(f.number);
+				const title = v.title ?? "";
+				const head = v.headRefName ?? "feature";
+				const state = v.state ?? "OPEN";
+				const deleteOnMerge = r.deleteBranchOnMerge === true;
+				print({
+					data: {
+						repository: {
+							mergeCommitAllowed: r.mergeCommitAllowed ?? true,
+							squashMergeAllowed: r.squashMergeAllowed ?? true,
+							rebaseMergeAllowed: r.rebaseMergeAllowed ?? true,
+							viewerDefaultMergeMethod: r.viewerDefaultMergeMethod ?? "MERGE",
+							viewerPermission: r.viewerPermission ?? "WRITE",
+							deleteBranchOnMerge: deleteOnMerge,
+							pullRequest: {
+								id: `PR_fake_${n}`,
+								state,
+								isDraft: v.isDraft ?? false,
+								mergeable: v.mergeable ?? "UNKNOWN",
+								// BLOCKED unless given: no banner, and no "computing" re-reads.
+								mergeStateStatus: v.mergeStateStatus ?? "BLOCKED",
+								headRefOid: v.headRefOid,
+								isMergeQueueEnabled: r.mergeQueue === true,
+								isInMergeQueue: v.isInMergeQueue === true,
+								mergeQueueEntry: v.isInMergeQueue
+									? { position: v.queuePosition ?? 1, state: "QUEUED" }
+									: null,
+								viewerCanDeleteHeadRef:
+									state === "MERGED" && !v.headDeleted && (r.viewerPermission ?? "WRITE") !== "READ",
+								headRef: v.headDeleted ? null : { id: `REF_fake_${n}`, name: head },
+								mergeHeadline: `Merge pull request #${n} from ${head}`,
+								mergeBody: title,
+								squashHeadline: `${title} (#${n})`,
+								squashBody: "",
+							},
+						},
+					},
+				});
+			}
+			const mergeOp = /^mutation (PrMerge|PrEnqueue|PrDequeue|PrDeleteBranch)\(/.exec(f.query ?? "")?.[1];
+			if (mergeOp) {
+				const field = {
+					PrMerge: "mergePullRequest",
+					PrEnqueue: "enqueuePullRequest",
+					PrDequeue: "dequeuePullRequest",
+					PrDeleteBranch: "deleteRef",
+				}[mergeOp];
+				const gqlFail = (type, message) => graphqlFail(field, [{ type, message }]);
+				const id = mergeOp === "PrDeleteBranch" ? f.ref : f.id;
+				const n = /^(?:PR|REF)_fake_(\d+)$/.exec(id ?? "")?.[1];
+				const pr = n === undefined ? undefined : s.prs[n];
+				if (!pr) gqlFail("NOT_FOUND", `Could not resolve to a node with the global id of '${id}'`);
+				await delay("merge", 0);
+				const failing = failNextFor("merge");
+				if (failing) failAs(failing, field);
+				const v = pr.view;
+				const r = s.mergeRepo ?? {};
+				const log = (w) => {
+					s.mergeWrites = [...(s.mergeWrites ?? []), { number: Number(n), ...w }];
+				};
+				const ready = () =>
+					v.mergeable === "MERGEABLE" && ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(v.mergeStateStatus);
+				if (mergeOp === "PrMerge" || mergeOp === "PrEnqueue") {
+					if (f.head !== v.headRefOid) {
+						gqlFail("UNPROCESSABLE", "Head branch was modified. Review and try the merge again.");
+					}
+					if ((v.state ?? "OPEN") !== "OPEN" || !ready()) gqlFail("UNPROCESSABLE", "Pull Request is not mergeable");
+				}
+				if (mergeOp === "PrMerge") {
+					if (r.mergeQueue) gqlFail("UNPROCESSABLE", "Changes must be made through the merge queue");
+					log({
+						op: "merge",
+						method: f.method,
+						head: f.head,
+						...(f.title === undefined ? {} : { title: f.title, body: f.body }),
+					});
+					v.state = "MERGED";
+					if (r.deleteBranchOnMerge) v.headDeleted = true;
+					save();
+					print({ data: { [field]: { pullRequest: { state: "MERGED" } } } });
+				}
+				if (mergeOp === "PrEnqueue") {
+					if (!r.mergeQueue) gqlFail("UNPROCESSABLE", "Merge queue is not enabled for this branch");
+					log({ op: "enqueue", head: f.head });
+					v.isInMergeQueue = true;
+					save();
+					print({ data: { [field]: { mergeQueueEntry: { position: v.queuePosition ?? 1, state: "QUEUED" } } } });
+				}
+				if (mergeOp === "PrDequeue") {
+					if (!v.isInMergeQueue) gqlFail("UNPROCESSABLE", "Pull request is not in the merge queue");
+					log({ op: "dequeue" });
+					v.isInMergeQueue = false;
+					save();
+					print({ data: { [field]: { mergeQueueEntry: { id: `MQE_${n}` } } } });
+				}
+				if (v.state !== "MERGED" || v.headDeleted) gqlFail("UNPROCESSABLE", "Reference cannot be deleted");
+				log({ op: "deleteRef" });
+				v.headDeleted = true;
+				save();
+				print({ data: { [field]: { clientMutationId: null } } });
+			}
 			// The Final Verdict's read (gh.ts VERDICT_QUERY): the PR's merge
 			// state, review decision, requested reviewers, first page of
 			// reviews and the head's checks with isRequired.

@@ -95,7 +95,8 @@ export interface Scenario {
 			| "dismiss"
 			| "reviews"
 			| "requested_reviewers"
-			| "pull";
+			| "pull"
+			| "merge";
 		status?: number;
 		afterWrite?: boolean;
 		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
@@ -280,6 +281,43 @@ export interface Scenario {
 		/** Answers this late. */
 		delayMs?: number;
 	};
+	/**
+	 * The repo's merge settings and the viewer's standing on it, for the
+	 * merge banner's read (gh.ts MERGE_FACTS_QUERY). Absent: every method
+	 * allowed, MERGE the viewer's default, WRITE permission, branches kept
+	 * on merge, no merge queue. The PR's own facts come from its `view`:
+	 * `state`, `isDraft`, `mergeable`, `mergeStateStatus` (default
+	 * BLOCKED here: no banner; UNKNOWN is GitHub still computing), `headRefName`, and the fake's own
+	 * `isInMergeQueue`, `queuePosition` (default 1) and `headDeleted`.
+	 */
+	mergeRepo?: {
+		mergeCommitAllowed?: boolean;
+		squashMergeAllowed?: boolean;
+		rebaseMergeAllowed?: boolean;
+		viewerDefaultMergeMethod?: "MERGE" | "SQUASH" | "REBASE";
+		viewerPermission?: string;
+		deleteBranchOnMerge?: boolean;
+		/** The base branch requires a merge queue. */
+		mergeQueue?: boolean;
+	};
+	/**
+	 * Every merge write the fake took (written by the fake, for tests), in
+	 * order: a merge sets the view's state MERGED (and `headDeleted` with
+	 * deleteBranchOnMerge); an enqueue puts it in the queue; a dequeue
+	 * takes it out; a branch delete sets `headDeleted`. A merge or enqueue
+	 * whose `head` isn't the view's head is refused as GitHub does
+	 * ("Head branch was modified"), and one on a PR GitHub wouldn't merge
+	 * (not MERGEABLE, or a merge state other than CLEAN, HAS_HOOKS or
+	 * UNSTABLE) with "Pull Request is not mergeable".
+	 */
+	mergeWrites?: {
+		op: "merge" | "enqueue" | "dequeue" | "deleteRef";
+		number: number;
+		method?: string;
+		head?: string;
+		title?: string;
+		body?: string;
+	}[];
 	prs: Record<
 		string,
 		{
@@ -640,7 +678,11 @@ export type HoldOp =
 	| "dismiss"
 	| "requested_reviewers"
 	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
-	| "pull";
+	| "pull"
+	/** The merge banner's read (gh.ts MERGE_FACTS_QUERY). */
+	| "mergeFacts"
+	/** A merge write: merge, enqueue, dequeue or a branch delete. */
+	| "merge";
 
 /** Lets the held calls of kind `op` go (the scenario file at `path`, its writes kept). */
 export function release(path: string, op: HoldOp): void {
