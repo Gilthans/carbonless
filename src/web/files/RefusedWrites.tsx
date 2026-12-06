@@ -12,7 +12,9 @@ import type {
 	ThreadComments,
 	ThreadsView,
 } from "../../shared/types";
+import { petalBurst } from "../flair/petalBurst";
 import { headerLine } from "../overview/parts";
+import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { type DraftStore, NEW_THREAD, useDrafts } from "../threads/drafts";
 import { newThreadError } from "../threads/NewThread";
@@ -119,6 +121,13 @@ function reasonOf(drafts: DraftStore, f: RefusedWrite): string {
 	}
 	return f.error.message;
 }
+
+/** The Retries that post a comment or a verdict: they throw the petal burst (CAR-404). */
+const BURSTS: ReadonlySet<string> = new Set([
+	"Reply",
+	"New comment",
+	"Verdict",
+]);
 
 const ICON_BUTTON =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint disabled:hover:bg-transparent";
@@ -396,19 +405,17 @@ function RefusedItem({
 										disabled={f.retrying}
 										// Focusable still, so its tip says why.
 										aria-disabled={nothing || undefined}
-										onClick={() => {
-											if (!nothing) writer.retry(f.threadId, f.key);
+										onClick={(e) => {
+											if (nothing) return;
+											// Only a reply, a new comment or a verdict bursts.
+											if (BURSTS.has(f.action)) {
+												petalBurst(e.currentTarget, "retry");
+											}
+											writer.retry(f.threadId, f.key);
 										}}
 										className={`${ICON_BUTTON} aria-disabled:text-faint aria-disabled:hover:bg-transparent`}
 									>
-										<SyncIcon
-											aria-hidden
-											className={
-												f.retrying
-													? "animate-spin motion-reduce:animate-none"
-													: ""
-											}
-										/>
+										{f.retrying ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 									</button>
 								)}
 							</Tooltip>

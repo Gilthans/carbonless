@@ -116,13 +116,32 @@ async function reapGroup(pgid) {
 	} catch {}
 }
 
-/** Runs `c` to its end: its exit status, or 128 + the signal that ended it. */
+/** A command not found, as a shell says it; any other failure to start it. */
+const NOT_FOUND = 127;
+const CANT_RUN = 126;
+
+/**
+ * Runs `c` to its end: its exit status, or 128 + the signal that ended it.
+ * One that can't be started (missing, not executable) says so and comes
+ * back as 127 or 126: never an unhandled crash, never 0 or TAKEN, so a
+ * broken `flock` never reads as a finished command or a taken slot.
+ */
 function run(c, a, { group = false, env = process.env } = {}) {
 	return new Promise((done) => {
 		const child = spawn(c, a, { stdio: "inherit", env, detached: group });
-		current = { child, group, caught: null };
+		const me = { child, group, caught: null };
+		current = me;
+		child.on("error", (err) => {
+			// Only a failed spawn ends the run here: it never got a pid.
+			if (child.pid !== undefined) return;
+			if (current === me) current = null;
+			console.error(`queue: can't start ${c}: ${err.message}`);
+			done(err.code === "ENOENT" ? NOT_FOUND : CANT_RUN);
+		});
 		child.on("exit", async (status, signal) => {
-			const { caught } = current;
+			// A failed spawn already ended the run (and may still emit this).
+			if (child.pid === undefined) return;
+			const { caught } = me;
 			// A member that outlives the signal passed on (it ignores it) gets
 			// SIGKILL. `current` stays meanwhile: another signal goes on to it.
 			if (group && caught) await reapGroup(child.pid);

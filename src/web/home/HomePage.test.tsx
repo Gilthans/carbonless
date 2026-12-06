@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HomeRow } from "../../shared/home";
 import { newQueryClient } from "../queryClient";
+import { pokeExtension } from "../settings/extensionBridge";
 import { HomePage } from "./HomePage";
 import { HOME_STORAGE_KEY, persistHome } from "./homePersist";
 import { Section } from "./Section";
@@ -31,7 +32,13 @@ import {
 	view,
 } from "./testing";
 
+vi.mock("../settings/extensionBridge", () => ({
+	pokeExtension: vi.fn(async () => {}),
+}));
+
 afterEach(() => {
+	vi.useRealTimers();
+	vi.mocked(pokeExtension).mockClear();
 	cleanup();
 	vi.unstubAllGlobals();
 	for (const stop of stops.splice(0)) stop();
@@ -1031,5 +1038,92 @@ describe("Your turn while loading", () => {
 			"italic",
 		);
 		expect(within(region).queryByTestId("row-skeleton")).toBeNull();
+	});
+});
+
+describe("HomePage tells the extension when your turn changes", () => {
+	const ANNOTATE = "POST /api/home/prs/acme/api/7/annotations";
+	const turnRow = (number: number, repo = "api") =>
+		row({ number, repo, title: `PR ${number}` });
+	const settle = async (ms = 1000) => {
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	};
+
+	it("pokes once, 1 s after every repo answered, and not again for the same set", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		fakeApi(view({ turn: [turnRow(1), turnRow(2, "console")] }));
+		renderWithQuery(<HomePage />);
+		await screen.findByText("PR 2");
+		expect(pokeExtension).not.toHaveBeenCalled();
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+		await settle(5000);
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not poke while a repo is still loading, then pokes with the full set", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const gate = held();
+		fakeApi(view({ turn: [turnRow(1), turnRow(2, "console")] }), {
+			"GET /api/home/repos/acme/console": async () => {
+				await gate.gate;
+				return repoAnswer(
+					view({ turn: [turnRow(1), turnRow(2, "console")] }),
+					"acme/console",
+				);
+			},
+		});
+		renderWithQuery(<HomePage />);
+		await screen.findByText("PR 1");
+		await settle(5000);
+		expect(pokeExtension).not.toHaveBeenCalled();
+		gate.release();
+		await screen.findByText("PR 2");
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+	});
+
+	it("counts every repo of the view, not the repo filter's subset", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		fakeApi(view({ turn: [turnRow(1), turnRow(2, "console")] }));
+		renderWithQuery(<HomePage repo="acme/api" onRepo={() => {}} />);
+		await screen.findByText("PR 1");
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+	});
+
+	it("pokes again when a snooze takes a row out of your turn", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const r = row({
+			number: 7,
+			title: "Seven",
+			attention: attention([holder("dan")]),
+			people: { dan: person("dan") },
+		});
+		fakeApi(view({ turn: [r] }), {
+			[ANNOTATE]: () => ({
+				...r,
+				hidden: "snoozed",
+				annotations: {
+					snooze: { until: ago(-60), wakeOnActivity: true, at: ago(0) },
+				},
+			}),
+		});
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Seven");
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+		await userEvent.click(screen.getByRole("button", { name: "Snooze" }));
+		await userEvent.click(
+			within(screen.getByRole("dialog", { name: "Snooze" })).getByRole(
+				"button",
+				{ name: /Tomorrow/ },
+			),
+		);
+		await waitFor(() => expect(screen.queryByText("Seven")).toBeNull());
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(2);
 	});
 });

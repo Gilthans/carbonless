@@ -34,7 +34,9 @@ export type ConnectMsg =
 /** bridge.html (iframe) <-> crb settings. @public */
 export type BridgeRequest =
 	| { ns: "crb-ext"; type: "status"; id: string }
-	| { ns: "crb-ext"; type: "update"; id: string };
+	| { ns: "crb-ext"; type: "update"; id: string }
+	/** Home's counts changed: the extension fetches at once (no numbers ride). */
+	| { ns: "crb-ext"; type: "turn-changed"; id: string };
 
 /** What bridge.html reports to crb settings. @public */
 export interface ExtensionStatus {
@@ -63,7 +65,8 @@ export type UpdateOutcome =
 /** @public */
 export type BridgeReply =
 	| { ns: "crb-ext"; type: "status"; id: string; status: ExtensionStatus }
-	| { ns: "crb-ext"; type: "update"; id: string; outcome: UpdateOutcome };
+	| { ns: "crb-ext"; type: "update"; id: string; outcome: UpdateOutcome }
+	| { ns: "crb-ext"; type: "turn-changed"; id: string; ok: boolean };
 
 /**
  * The first 16 hex digits of sha256(key): lets settings tell whether the
@@ -76,4 +79,23 @@ export async function keyDigest(key: string): Promise<string> {
 	let hex = "";
 	for (const b of bytes.subarray(0, 8)) hex += b.toString(16).padStart(2, "0");
 	return hex;
+}
+
+/** GET route the extension polls for the PRs waiting on the reviewer. @public */
+export const TURN_PATH = "/api/extension/turn";
+
+/**
+ * crb's answer at `TURN_PATH`: Home's "Your turn" rows (not snoozed), split
+ * by author. Always answers at once from what crb has: `pending` while a
+ * view repo has no first answer, `failed` repos left out of the counts, `asOf`
+ * the oldest counted read (ISO), `gh` "unreadable" when crb can't read GitHub.
+ * @public
+ */
+export interface TurnAnswer {
+	mine: number;
+	others: number;
+	pending: boolean;
+	asOf: string | null;
+	failed: number;
+	gh: "ok" | "unreadable";
 }

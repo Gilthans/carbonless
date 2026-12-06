@@ -1,4 +1,4 @@
-import { expect, reviewPage, test } from "./fixtures";
+import { expect, expectFiligree, reviewPage, test } from "./fixtures";
 
 test("Settings sits in the app bar, compact header included, and switches hidden characters", async ({
 	page,
@@ -34,6 +34,11 @@ test("Settings sits in the app bar, compact header included, and switches hidden
 	await gear.click();
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	await expect(dialog).toBeVisible();
+	await expectFiligree(
+		dialog.getByRole("heading", { level: 2 }),
+		"Settings",
+		isMobile ? dialog.getByRole("button", { name: "Close" }) : undefined,
+	);
 	const toggle = dialog.getByRole("switch", { name: "Show hidden characters" });
 	await expect(toggle).toHaveAttribute("aria-checked", "true");
 	expect((await toggle.boundingBox())?.height).toBeGreaterThanOrEqual(40);
@@ -151,4 +156,39 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await expect(whitespace).toHaveAttribute("aria-checked", "false");
 	await side.click();
 	await expect(side).toHaveAttribute("aria-checked", "false");
+});
+
+test("Global settings: each section's heading bar has its label between two hidden flourishes", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await pr();
+	const s = await startCrb();
+	const u = new URL(s.url);
+	u.pathname = "/settings";
+	await page.goto(u.href);
+	const headings = page.getByRole("heading", { level: 2 });
+	await expect(headings.first()).toBeVisible();
+	expect(await headings.count()).toBeGreaterThanOrEqual(2);
+	for (const heading of await headings.all()) {
+		const flourishes = heading.getByTestId("flourish");
+		await expect(flourishes).toHaveCount(2);
+		for (const f of await flourishes.all()) {
+			await expect(f).toBeVisible();
+			await expect(f).toHaveAttribute("aria-hidden", "true");
+		}
+		// The name is the label alone, on one line.
+		const label = (await heading.textContent()) ?? "";
+		await expect(heading).toHaveAccessibleName(label);
+		const text = heading.getByText(label, { exact: true });
+		expect(await text.evaluate((el) => el.getClientRects().length)).toBe(1);
+	}
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		),
+	).toBe(true);
 });

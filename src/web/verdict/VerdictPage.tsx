@@ -19,6 +19,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { FiligreeLabel } from "../brand/Filigree";
 import {
 	BotIcon,
 	LabeledIcon,
@@ -201,15 +202,24 @@ function MoreRow({ row }: { row: BlockerRow }) {
 
 const STATUS_STYLE: Record<GithubStatus["tone"], { box: string; icon: Icon }> =
 	{
-		ok: { box: "border-ok/40 bg-ok/10 text-ok", icon: CheckCircleIcon },
-		bad: { box: "border-bad/40 bg-bad/10 text-bad", icon: StopIcon },
-		warn: { box: "border-warn/40 bg-warn/10 text-warn", icon: DotFillIcon },
+		ok: { box: "border-ok/40 canvas-tint-ok text-ok", icon: CheckCircleIcon },
+		bad: { box: "border-bad/40 canvas-tint-bad text-bad", icon: StopIcon },
+		warn: {
+			box: "border-warn/40 canvas-tint-warn text-warn",
+			icon: DotFillIcon,
+		},
 		unknown: {
 			box: "border-line-strong bg-overlay text-ink-soft",
 			icon: QuestionIcon,
 		},
-		asof: { box: "border-warn/40 bg-warn/10 text-warn", icon: HistoryIcon },
-		done: { box: "border-done/40 bg-done/10 text-done", icon: GitMergeIcon },
+		asof: {
+			box: "border-warn/40 canvas-tint-warn text-warn",
+			icon: HistoryIcon,
+		},
+		done: {
+			box: "border-done/40 canvas-tint-done text-done",
+			icon: GitMergeIcon,
+		},
 	};
 
 /** GitHub's own verdict, first and prominent: why is the list under it. */
@@ -269,7 +279,7 @@ function Blockers(props: {
 						id={headingId}
 						className="border-b border-line bg-raised px-4 py-3 text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase"
 					>
-						{n > 0 ? `Blockers · ${n}` : "Blockers"}
+						<FiligreeLabel label={n > 0 ? `Blockers · ${n}` : "Blockers"} />
 					</h2>
 					{props.threads.error && (
 						<div className="px-4 pt-2">
@@ -324,12 +334,12 @@ export function Reviews({ facts }: { facts: VerdictFacts }) {
 			data-testid="verdict-reviews"
 			className="overflow-hidden rounded-xl border border-line bg-surface"
 		>
-			<div className="flex flex-wrap items-center gap-x-3 border-b border-line bg-raised px-4 py-1.5">
+			<div className="flex flex-wrap items-center justify-center gap-x-3 border-b border-line bg-raised px-4 py-1.5">
 				<h2
 					id={headingId}
 					className="py-1.5 text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase"
 				>
-					Reviews
+					<FiligreeLabel label="Reviews" />
 				</h2>
 				{approved > 0 && (
 					<LabeledIcon
@@ -429,8 +439,8 @@ export function VerdictPage() {
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>
-			{overview.isError && <ErrorMessage error={overview.error} />}
-			{facts.isError && <ErrorMessage error={facts.error} />}
+			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
+			{facts.isError && <ErrorMessage error={facts.error} onCanvas />}
 			{(facts.isPending || overview.isPending) && !facts.isError && (
 				<div
 					data-testid="verdict-loading"

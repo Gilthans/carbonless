@@ -12,6 +12,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { FiligreeLabel, SMALL_FLOURISH } from "./brand/Filigree";
 import { usePageActive } from "./pageActive";
 import { Tooltip, TooltipLayer } from "./Tooltip";
 
@@ -466,12 +467,14 @@ function ShortcutsHelp(props: {
 			}}
 			className="m-auto max-h-[85dvh] w-[min(30rem,calc(100vw-2rem))] max-w-none overflow-hidden rounded-lg border border-edge bg-surface p-0 text-ink shadow-float backdrop:bg-canvas/70 backdrop:backdrop-blur-[2px] open:flex open:flex-col"
 		>
-			<div className="flex shrink-0 items-center justify-between border-b border-line py-1 pr-1 pl-4">
+			<div className="flex shrink-0 items-center border-b border-line bg-raised p-1">
+				{/* As wide as Close: the title stays centred, clear of it. */}
+				<span aria-hidden className="w-10 shrink-0" />
 				<h2
 					id={titleId}
-					className="text-xs font-semibold tracking-[0.18em] text-label uppercase"
+					className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 				>
-					Keyboard shortcuts
+					<FiligreeLabel label="Keyboard shortcuts" />
 				</h2>
 				<TooltipLayer.Provider value={layer}>
 					<Tooltip content="Close" describe={false}>
@@ -496,7 +499,9 @@ function ShortcutsHelp(props: {
 			<div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-3 pb-4">
 				{groups.map(({ group, entries }) => (
 					<section key={group} aria-label={group}>
-						<h3 className="mb-1 text-xs font-semibold text-muted">{group}</h3>
+						<h3 className="mb-1 text-xs font-semibold text-muted">
+							<FiligreeLabel label={group} size={SMALL_FLOURISH} />
+						</h3>
 						<ul>
 							{entries.map((e) => (
 								<li

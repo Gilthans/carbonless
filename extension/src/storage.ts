@@ -1,3 +1,6 @@
+import type { TurnAnswer } from "../../src/shared/extension";
+import { isAnswer } from "./turn";
+
 /**
  * What the extension keeps in `chrome.storage.local` (the plan's "Shared
  * interfaces"): the connected crb, a downloaded update Chrome hasn't
@@ -62,4 +65,48 @@ export async function getCrb(): Promise<Crb | undefined> {
 /** Connects to `crb`, replacing any earlier connection. */
 export async function setCrb(crb: Crb): Promise<void> {
 	await chrome.storage.local.set({ crb: { origin: crb.origin, key: crb.key } });
+}
+
+/** The last answer the turn count kept, and whether the latest outcome was good. */
+export interface StoredTurn {
+	answer: TurnAnswer;
+	/** The last outcome was an ok answer (a pending one leaves it as it was). */
+	good: boolean;
+}
+
+const isStoredTurn = (v: unknown): v is StoredTurn => {
+	if (typeof v !== "object" || v === null) return false;
+	const { answer, good } = v as Record<string, unknown>;
+	return typeof good === "boolean" && isAnswer(answer);
+};
+
+/** The kept turn answer, from `chrome.storage.session` (gone with the browser session). */
+export async function getTurn(): Promise<StoredTurn | null> {
+	const { turn } = await chrome.storage.session.get("turn");
+	return isStoredTurn(turn) ? turn : null;
+}
+
+export async function setTurn(turn: StoredTurn | null): Promise<void> {
+	if (turn) await chrome.storage.session.set({ turn });
+	else await chrome.storage.session.remove("turn");
+}
+
+/** What the toolbar icon and the PR rule were last drawn as (worker.ts paintIcon). */
+export interface IconKeys {
+	drawn: string;
+	rule: string;
+}
+
+/** The icon keys kept in `chrome.storage.session`; empty when none (a new browser session). */
+export async function getIconKeys(): Promise<IconKeys> {
+	const { iconKeys } = await chrome.storage.session.get("iconKeys");
+	const k = iconKeys as Partial<IconKeys> | undefined;
+	return {
+		drawn: typeof k?.drawn === "string" ? k.drawn : "",
+		rule: typeof k?.rule === "string" ? k.rule : "",
+	};
+}
+
+export async function setIconKeys(iconKeys: IconKeys): Promise<void> {
+	await chrome.storage.session.set({ iconKeys });
 }

@@ -66,6 +66,7 @@ import {
 	revalidateOverviewQuery,
 	sessionQuery,
 } from "../api";
+import { FiligreeLabel } from "../brand/Filigree";
 import { type FilesSearch, threadTarget } from "../files/landing";
 import { WhitespaceLeftOut } from "../files/ProgressBar";
 import {
@@ -287,8 +288,8 @@ function OverviewContent({
 	return (
 		<div className="space-y-6">
 			{overview.isPending && <OverviewSkeleton />}
-			{overview.isError && <ErrorMessage error={overview.error} />}
-			{updateError && <ErrorMessage error={updateError} />}
+			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
+			{updateError && <ErrorMessage error={updateError} onCanvas />}
 			{overview.data && (
 				<>
 					<WhatItDoes pr={overview.data} threads={threads.view} />
@@ -353,7 +354,7 @@ function OverviewFrames({ bar }: { bar: (width: string) => ReactNode }) {
 						className="rounded-xl border border-line bg-surface"
 					>
 						<div className="rounded-t-xl border-b border-line bg-raised px-4 py-3 text-center text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase">
-							{label}
+							<FiligreeLabel label={label} />
 						</div>
 						<div className="space-y-2.5 px-4 py-4">
 							{bar("w-2/3")}
@@ -415,7 +416,7 @@ function ReviewFilesButton() {
 				)}
 			</div>
 			{review.isPending && <Spinner label="Loading review progress" />}
-			{review.isError && <ErrorMessage error={review.error} />}
+			{review.isError && <ErrorMessage error={review.error} onCanvas />}
 		</div>
 	);
 }

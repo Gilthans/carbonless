@@ -178,7 +178,7 @@ const helperDirs = () =>
 const CLI = (
 	record: string,
 ) => `import { realpathSync, renameSync, writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(`${record}.tmp`)}, JSON.stringify({ cli: realpathSync(process.argv[1]), args: process.argv.slice(2), cwd: realpathSync(process.cwd()), mark: process.env.CRB_HELPER_MARK }));
+writeFileSync(${JSON.stringify(`${record}.tmp`)}, JSON.stringify({ cli: realpathSync(process.argv[1]), args: process.argv.slice(2), cwd: realpathSync(process.cwd()), mark: process.env.CRB_HELPER_MARK, spawnedAt: process.env.CRB_SPAWNED_AT }));
 renameSync(${JSON.stringify(`${record}.tmp`)}, ${JSON.stringify(record)});
 console.error("carbonless listening on http://127.0.0.1:4747/?key=SECRET");
 `;
@@ -288,6 +288,8 @@ describe("update helper", () => {
 			args: ["serve", "--port", "4747"],
 			cwd: realpathSync(dir),
 			mark: "same env",
+			// When it spawned crb, for crb's startup trace (CAR-420).
+			spawnedAt: expect.stringMatching(/^\d{13}$/),
 		});
 		await until(
 			() => readFileSync(join(dir, "serve.log"), "utf8").includes("listening"),

@@ -17,7 +17,7 @@ import { StepText, useLoadingStep } from "./loadingStep";
 import { NotFound, notFoundReason } from "./router";
 import { Spinner } from "./Spinner";
 import { Tooltip } from "./Tooltip";
-import { ErrorMessage } from "./ui";
+import { ErrorWithRetry } from "./ui";
 
 /**
  * The PR's title as Home last read it: the server's `crb-pr-title` meta on
@@ -74,7 +74,8 @@ export function OpeningPage() {
 	});
 	// While it waits: whether crb is cloning the repo for the first time
 	// (the server's answer, by repo: CAR-291), which can take long.
-	const waiting = refused === null && open.isPending;
+	// A Retry (open.isFetching again) is loading, never the old error.
+	const waiting = refused === null && (open.isPending || open.isFetching);
 	const clone = useQuery({
 		queryKey: ["cloning", owner.toLowerCase(), repo.toLowerCase()],
 		queryFn: ({ signal }) =>
@@ -96,14 +97,14 @@ export function OpeningPage() {
 		if (id) void navigate({ to: "/r/$id", params: { id }, replace: true });
 	}, [id, navigate]);
 	const title = prTitleMeta();
-	const error = open.error;
+	const error = open.isFetching ? null : open.error;
 	const why =
 		refused ??
 		(error instanceof ApiError && REFUSED.includes(error.status)
 			? error.message
 			: null);
 	return (
-		<div className="min-h-screen bg-canvas font-sans text-ink">
+		<div className="min-h-screen font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto max-w-5xl px-4 pt-3 pb-3 sm:px-6 sm:pt-4">
 					<div
@@ -144,10 +145,20 @@ export function OpeningPage() {
 				{why !== null ? (
 					<NotFound reason={why} />
 				) : error ? (
-					<ErrorMessage error={error} />
+					// Failed, apart from loading (a fetch GitHub never answered,
+					// CAR-432): Retry opens it again.
+					<ErrorWithRetry
+						error={error}
+						onRetry={() => void open.refetch()}
+						onCanvas
+					/>
 				) : (
 					<>
-						<div data-testid="opening-busy" aria-busy={waiting}>
+						<div
+							data-testid="opening-busy"
+							aria-busy={waiting}
+							className="-mx-1 w-fit rounded-md bg-canvas px-1"
+						>
 							<Spinner label="Opening the PR" className="text-sm">
 								Opening…
 							</Spinner>
@@ -162,7 +173,7 @@ export function OpeningPage() {
 						<p
 							aria-live="polite"
 							data-testid="first-clone"
-							className="mt-2 text-sm break-words text-muted"
+							className="-mx-1 mt-2 w-fit rounded-md bg-canvas px-1 text-sm break-words text-muted"
 						>
 							{cloning ? (
 								firstCloneMessage(`${owner}/${repo}`)

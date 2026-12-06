@@ -275,7 +275,9 @@ export interface MarksCarriedEntry {
  * The engine's carry of line marks from patch set `from` into `to`, in
  * the start's commit (CAR-373; replaces `carried` and `lines-carried`).
  * Only `by: "auto"`. The fold carries a line only when its source line
- * holds a human mark in that state at that moment (fold.ts).
+ * holds a mark in that state at that moment: the reviewer's own, or one
+ * carried into it whose content check passes on the source's snapshot
+ * (CAR-443, fold.ts).
  */
 interface MarksCarriedEvent extends EventBase {
 	type: "marks-carried";

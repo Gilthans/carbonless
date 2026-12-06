@@ -31,6 +31,7 @@ import type {
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
 import { attentionKey, useAttention } from "../attention/attentionApi";
 import { NextLine, useNextLine } from "../attention/NextLine";
+import { FiligreeLabel } from "../brand/Filigree";
 import {
 	SmileSkullIcon,
 	SternSkullIcon,
@@ -43,6 +44,7 @@ import {
 } from "../CommentPreview";
 import { Meter, WhitespaceLeftOut } from "../files/ProgressBar";
 import { useReviewView } from "../files/useSetStates";
+import { petalBurst } from "../flair/petalBurst";
 import { repoKey } from "../home/homeApi";
 import { LabeledIcon } from "../overview/parts";
 import { WriteWarnings } from "../overview/WriteWarnings";
@@ -620,13 +622,16 @@ export function VerdictCard(props: {
 		!off && !stale && !since,
 	);
 	const early = () => performance.now() < (props.ignoreClicksUntil ?? 0);
-	const press = (event: VerdictEvent) => {
+	const press = (event: VerdictEvent, button: Element) => {
 		if (early() || reasonOf(event)) return;
 		const text = store.text();
+		// The burst plays on the press that sends it (CAR-404), not on GitHub's answer.
+		const sent = () => petalBurst(button, `verdict-${event}`);
 		if (event === "APPROVE") {
 			const body = checked && text.trim() ? text : undefined;
-			if (writer.submitVerdict(event, body, commit, nextOf()) && body) {
-				setChecked(false);
+			if (writer.submitVerdict(event, body, commit, nextOf())) {
+				sent();
+				if (body) setChecked(false);
 			}
 			return;
 		}
@@ -637,6 +642,7 @@ export function VerdictCard(props: {
 			return;
 		}
 		if (writer.submitVerdict(event, text, commit, nextOf())) {
+			sent();
 			setChecked(false);
 		}
 	};
@@ -679,23 +685,35 @@ export function VerdictCard(props: {
 			}
 			className={`space-y-3 rounded-xl border border-line-strong bg-surface p-4 ${place === "files" ? "mx-auto mt-6 max-w-3xl" : ""}`}
 		>
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-				<h2 id={headingId} className="font-display text-base font-semibold">
-					{place === "tab" ? "Your verdict" : "Final verdict"}
+			{/* Overview's section header, over the card's padding: the title,
+			    then the reviewer's standing verdict under it as a subtitle. */}
+			<div className="-mx-4 -mt-4 rounded-t-xl border-b border-line bg-raised px-4 py-3">
+				<h2
+					id={headingId}
+					className="text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase"
+				>
+					<FiligreeLabel
+						label={place === "tab" ? "Your verdict" : "Final verdict"}
+					/>
 				</h2>
-				<CurrentVerdict facts={props.facts} overview={overview} />
-				{place === "files" && (
-					<Link
-						to="/r/$id/verdict"
-						params={{ id: reviewId }}
-						data-testid="verdict-blockers-link"
-						className="ml-auto flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-					>
-						{props.blockers === null || props.blockers === undefined
-							? "Blockers"
-							: `Blockers: ${props.blockers}`}
-					</Link>
-				)}
+				<div
+					data-testid="verdict-subtitle"
+					className="mt-1 flex flex-wrap items-center justify-center gap-x-3 empty:hidden"
+				>
+					<CurrentVerdict facts={props.facts} overview={overview} />
+					{place === "files" && (
+						<Link
+							to="/r/$id/verdict"
+							params={{ id: reviewId }}
+							data-testid="verdict-blockers-link"
+							className="flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							{props.blockers === null || props.blockers === undefined
+								? "Blockers"
+								: `Blockers: ${props.blockers}`}
+						</Link>
+					)}
+				</div>
 			</div>
 			{stale && !writes.verdict ? (
 				<SincePending />
@@ -854,7 +872,7 @@ export function VerdictCard(props: {
 									aria-label={label}
 									// Focusable still, so its tip says why.
 									aria-disabled={reason ? true : undefined}
-									onClick={() => press(b.event)}
+									onClick={(e) => press(b.event, e.currentTarget)}
 									className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-lg border px-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-11 sm:flex-row sm:gap-2 sm:px-4 ${reapprove ? "col-span-3 min-h-11 flex-row gap-2 sm:col-auto" : ""} ${b.className} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
 								>
 									<b.icon size={16} />
