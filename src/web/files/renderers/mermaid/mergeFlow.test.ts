@@ -573,3 +573,102 @@ describe("labels are read as plain text first: Mermaid's entities decoded", () =
 		expect(plain(m.graph.nodes[0]?.text ?? "")).toBe("one\ntwo +three");
 	});
 });
+
+describe("marks are structural: crb lists the labels it marked", () => {
+	it("each changed label is a target by crb's id, with the text it must draw", async () => {
+		const merged = mergeFlow(
+			await flow(
+				"flowchart TD\n  subgraph S[Shop]\n    A[Card pay]\n  end\n  A -->|via card| B[Done]\n",
+			),
+			await flow(
+				"flowchart TD\n  subgraph S[Store]\n    A[Wallet pay]\n  end\n  A -->|via wallet| B[Done]\n",
+			),
+			COLOURS,
+		);
+		if (!("source" in merged)) throw new Error(merged.fallback);
+		expect(merged.marks.map((m) => [m.el, m.id])).toEqual([
+			["subgraph", "s0"],
+			["node", "n0"],
+			["edge", "e0"],
+		]);
+		expect(merged.marks[1]?.text).toBe(
+			`${MARK.delOpen}Card${MARK.delClose} ${MARK.insOpen}+Wallet${MARK.insClose} pay`,
+		);
+		// The edge carries crb's id, where markWords finds its label.
+		expect(merged.source).toMatch(/^\s+n0 e0@-->\|/m);
+		// An unchanged label is no target.
+		expect(merged.marks.some((m) => m.text.includes("Done"))).toBe(false);
+	});
+
+	// A hostile label in an unchanged node, in every encoding: it either
+	// falls back (decoded to the marks' characters) or is no target.
+	it.each([
+		["raw", "\u2061struck\u2062 \u2063+fake\u2064 ok"],
+		["decimal", "#8289;struck#8290; ok"],
+		["hex", "#x2061;struck#x2062; ok"],
+		["named", "#ApplyFunction;struck#it; ok"],
+		["Mermaid's placeholders typed", "ﬂ°°x2061¶ßstruckﬂ°°x2062¶ß ok"],
+	])(
+		"an unchanged label holding the marks (%s) never becomes a mark",
+		async (_, hostile) => {
+			const src = (changed: string) =>
+				`flowchart TD\n  H["${hostile}"] --> C[${changed}]\n`;
+			const merged = mergeFlow(
+				await flow(src("old")),
+				await flow(src("new")),
+				COLOURS,
+			);
+			if ("fallback" in merged) {
+				expect(merged.fallback).toBe(
+					"A label holds the characters crb marks changes with",
+				);
+				return;
+			}
+			// Only C's label is marked; H's is written so it can't draw a mark.
+			expect(merged.marks.map((m) => m.text)).toEqual([
+				`${MARK.delOpen}old${MARK.delClose} ${MARK.insOpen}+new${MARK.insClose}`,
+			]);
+			const h =
+				merged.source.split("\n").find((l) => l.includes("struck")) ?? "";
+			expect(h).not.toMatch(/[\u2060-\u2064ﬂ°¶ß]/);
+			expect(h).toContain("#64258;");
+			const read = await flow(merged.source);
+			expect(mergedAsWritten(read, merged.shape)).toBe(true);
+		},
+	);
+});
+
+describe("escaping Mermaid's own quirks", () => {
+	it("an escaped <br> stays the text it is; a real one stays a break", async () => {
+		const m = await merge(
+			'flowchart TD\n  A["e #lt;br#gt; f<br>g"]\n',
+			'flowchart TD\n  A["e #lt;br#gt; f<br>h"]\n',
+		);
+		expect(plain(m.graph.nodes[0]?.text ?? "")).toBe("e <br> f\ng +h");
+	});
+
+	it("a label with style:# draws as the PR's own diagram does: crb's escaping cuts nothing more", async () => {
+		const src = (b: string) =>
+			`flowchart TD\n  A["style:#35;x #quot;q#quot;"] --> B[${b}]\n`;
+		const original = await flow(src("old"));
+		const m = await merge(src("old"), src("new"));
+		// Mermaid itself drops the line's last ";" from the PR's source; the
+		// merged source draws the same text, no entity of crb's cut.
+		expect(m.graph.nodes[0]?.text).toBe(original.nodes[0]?.text);
+		expect(m.source).toContain("#115;tyle");
+	});
+});
+
+describe("a subgraph's style is compared too (it sits on a vertex of the same id)", () => {
+	it.each([
+		["alone", ""],
+		["with an edge to it", "  B --> S\n"],
+	])("a style-only change falls back (%s)", async (_, extra) => {
+		const src = (fill: string) =>
+			`flowchart TD\n  subgraph S[Shop]\n    A\n  end\n${extra}  style S fill:${fill}\n`;
+		expect(await declines(src("#f00"), src("#0f0"))).toBe(
+			"A subgraph's style or settings changed",
+		);
+		expect(await declines(src("#f00"), src("#f00"))).toBe("merged");
+	});
+});

@@ -33,8 +33,19 @@ export interface MergedShape {
 	edges: number;
 }
 
+/**
+ * A label crb marked, and the text it must draw (its marks in place): the
+ * only labels `markWords` colours. `id` is crb's: a node (`n0`), a
+ * subgraph (`s0`) or an edge (`e0`, its explicit edge id).
+ */
+export interface MarkTarget {
+	el: "node" | "subgraph" | "edge";
+	id: string;
+	text: string;
+}
+
 export type Merged =
-	| { source: string; shape: MergedShape }
+	| { source: string; shape: MergedShape; marks: MarkTarget[] }
 	| { fallback: string };
 
 /** The class names the merged source defines (crb's own). */
@@ -70,16 +81,28 @@ export function quoted(text: string, markdown = false): string {
 
 /** `quoted`'s escaping, marks kept (they're crb's). */
 function escaped(text: string): string {
-	return text
-		.replace(/#/g, "#35;")
-		.replace(/"/g, "#quot;")
-		.replace(/%/g, "#37;")
-		.replace(/\\/g, "#92;")
-		.replace(/`/g, "#96;")
-		.replace(/&/g, "#amp;")
-		.replace(/</g, "#lt;")
-		.replace(/>/g, "#gt;")
-		.replace(/\r\n?|\n/g, "<br>");
+	return (
+		text
+			.replace(/#/g, "#35;")
+			.replace(/"/g, "#quot;")
+			.replace(/%/g, "#37;")
+			.replace(/\\/g, "#92;")
+			.replace(/`/g, "#96;")
+			.replace(/&/g, "#amp;")
+			.replace(/</g, "#lt;")
+			.replace(/>/g, "#gt;")
+			// Mermaid's own entity placeholder characters (its decodeEntities
+			// reads them anywhere in the drawn text): never the PR's raw.
+			.replace(/\uFB02/g, "#64258;")
+			.replace(/\u00B0/g, "#176;")
+			.replace(/\u00B6/g, "#182;")
+			.replace(/\u00DF/g, "#223;")
+			// Mermaid drops a `;` from a line with `style…:…#…;` or
+			// `classDef…:…#…;` in it, which would cut an entity crb wrote.
+			.replace(/style/g, "#115;tyle")
+			.replace(/classDef/g, "#99;lassDef")
+			.replace(/\r\n?|\n/g, "<br>")
+	);
 }
 
 /**
@@ -88,7 +111,11 @@ function escaped(text: string): string {
  * with an edit script of its own: the rows' `wordMarks` gives each side's
  * changed ranges, and a label needs old and new interleaved in one line.
  */
-function diffLabel(before: string, after: string, markdown: boolean): string {
+function diffLabel(
+	before: string,
+	after: string,
+	markdown: boolean,
+): { quoted: string; marked: string } {
 	const a = tokenize(before.replace(MARKS, ""));
 	const b = tokenize(after.replace(MARKS, ""));
 	const ops = diffTokens(a, b);
@@ -127,7 +154,8 @@ function diffLabel(before: string, after: string, markdown: boolean): string {
 			if (o.token.trim()) last = o.op;
 		}
 	}
-	return markedQuoted(out.join(""), markdown);
+	const marked = out.join("");
+	return { quoted: markedQuoted(marked, markdown), marked };
 }
 
 /** A marked label quoted: escaped as `quoted` is, its marks kept. */
@@ -373,16 +401,6 @@ export function mergeFlow(
 		`classDef crbAdd ${addStyle}`,
 		`classDef crbChg stroke:${colours.changed},stroke-width:2px`,
 	);
-	const classes: string[] = [];
-	const label = (
-		o: { text: string; labelType: string } | undefined,
-		n: { text: string; labelType: string } | undefined,
-	) => {
-		const shown = n ?? o;
-		const markdown = shown?.labelType === "markdown";
-		if (o && n && o.text !== n.text) return diffLabel(o.text, n.text, markdown);
-		return quoted(shown?.text ?? "", markdown);
-	};
 	/** Only whitespace told the two labels apart: no word to mark. */
 	const blankOnly = (a?: string, b?: string) =>
 		a !== undefined &&
@@ -390,6 +408,23 @@ export function mergeFlow(
 		a !== b &&
 		a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
 
+	const classes: string[] = [];
+	const marks: MarkTarget[] = [];
+	/** A label quoted; a changed one marked, and noted as `el`/`id`'s mark. */
+	const label = (
+		o: { text: string; labelType: string } | undefined,
+		n: { text: string; labelType: string } | undefined,
+		target: Omit<MarkTarget, "text">,
+	) => {
+		const shown = n ?? o;
+		const markdown = shown?.labelType === "markdown";
+		if (o && n && o.text !== n.text && !blankOnly(o.text, n.text)) {
+			const d = diffLabel(o.text, n.text, markdown);
+			marks.push({ ...target, text: d.marked });
+			return d.quoted;
+		}
+		return quoted(shown?.text ?? "", markdown);
+	};
 	// Nodes, each in its subgraph (nested), in the after's order, then the removed.
 	const children = new Map<string | undefined, string[]>();
 	for (const id of [...subIds.keys(), ...ids.keys()]) {
@@ -412,6 +447,7 @@ export function mergeFlow(
 						? label(
 								{ text: gb.title, labelType: gb.labelType },
 								{ text: ga.title, labelType: ga.labelType },
+								{ el: "subgraph", id: sub },
 							)
 						: quoted(g?.title ?? "", g?.labelType === "markdown");
 				lines.push(`${pad}subgraph ${sub}[${title}]`);
@@ -432,7 +468,11 @@ export function mergeFlow(
 			const n = na.get(id);
 			const node = n ?? o;
 			if (!own || !node) continue;
-			const line = nodeSource(own, node.shape, label(o, n));
+			const line = nodeSource(
+				own,
+				node.shape,
+				label(o, n, { el: "node", id: own }),
+			);
 			if (line === null) return `A shape crb can't redraw (${node.shape})`;
 			lines.push(pad + line);
 			if (!n) classes.push(`class ${own} crbDel`);
@@ -471,7 +511,8 @@ export function mergeFlow(
 		const shaft = arrow(e);
 		if (!a || !b) return "An edge to something the diagram doesn't define";
 		if (!shaft) return `An edge crb can't redraw (${e.stroke} ${e.type})`;
-		lines.push(`  ${a} ${shaft}${text ? `|${text}|` : ""} ${b}`);
+		// crb's own edge id (`e0`): where markWords finds its label.
+		lines.push(`  ${a} e${index}@${shaft}${text ? `|${text}|` : ""} ${b}`);
 		const stroke =
 			mark === "del"
 				? `stroke:${colours.delStroke},stroke-width:2px,stroke-dasharray:5 4`
@@ -498,7 +539,7 @@ export function mergeFlow(
 					eb.text === ea.text
 						? edgeLabel(ea)
 						: eb.text || ea.text
-							? label(eb, ea)
+							? label(eb, ea, { el: "edge", id: `e${index}` })
 							: null;
 				declinedEdge = edgeLine(
 					ea,
@@ -516,6 +557,7 @@ export function mergeFlow(
 	lines.push(...classes, ...linkStyles);
 	return {
 		source: `${lines.join("\n")}\n`,
+		marks,
 		shape: {
 			nodes: [...ids.values()],
 			subgraphs: [...subIds.values()],

@@ -222,7 +222,7 @@ describe("svgImage", () => {
 		);
 		expect(image).toMatchObject({ width: 317, height: 99 });
 		const svg = new DOMParser().parseFromString(
-			svgOf(image?.src ?? ""),
+			svgOf(image && image !== "misplaced" ? image.src : ""),
 			"image/svg+xml",
 		).documentElement;
 		expect(svg.localName).toBe("svg");
@@ -256,34 +256,97 @@ describe("withoutElk: no ELK in crb, a flowchart-elk is drawn as a flowchart", (
 	});
 });
 
-describe("markWords: an inline diff's marked words, coloured", () => {
-	it("struck red for removed, green for added, marks gone, the rest as it was", () => {
+describe("markWords: only the labels crb marked are coloured", () => {
+	const D = MARK.delOpen;
+	const d = MARK.delClose;
+	const I = MARK.insOpen;
+	const i = MARK.insClose;
+	/** A drawn SVG as Mermaid lays one out: a node, a cluster, an edge label. */
+	const drawn = (node: string, other: string, edge = "", cluster = "") => {
 		const t = document.createElement("template");
-		t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>${MARK.delOpen}Card${MARK.delClose}</tspan> <tspan>${MARK.insOpen}+Wallet${MARK.insClose}</tspan> <tspan>pay</tspan></text></svg>`;
-		const root = t.content.firstElementChild as Element;
+		t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"><g class="cluster" id="crb-mermaid-1-s0"><g class="cluster-label"><text><tspan>${cluster}</tspan></text></g></g><g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="e0"><text><tspan>${edge}</tspan></text></g></g></g><g class="nodes"><g class="node default" id="crb-mermaid-1-flowchart-n0-0"><text>${node}</text></g><g class="node default" id="crb-mermaid-1-flowchart-n1-1"><text><tspan>${other}</tspan></text></g></g></svg>`;
+		return t.content.firstElementChild as Element;
+	};
+	const marks = (root: Element) =>
+		[...root.querySelectorAll("[data-mark]")].map((m) => [
+			m.getAttribute("data-mark"),
+			m.textContent,
+		]);
+
+	it("a marked node: struck red, + green, the rest as it was", () => {
+		const root = drawn(
+			`<tspan>${D}Card${d}</tspan> <tspan>${I}+Wallet${i}</tspan> <tspan>pay</tspan>`,
+			"other",
+		);
 		const colours = diffColours();
-		markWords(root, colours);
+		expect(
+			markWords(root, colours, [
+				{ el: "node", id: "n0", text: `${D}Card${d} ${I}+Wallet${i} pay` },
+			]),
+		).toBe(true);
+		expect(marks(root)).toEqual([
+			["del", "Card"],
+			["ins", "+Wallet"],
+		]);
 		const del = root.querySelector('[data-mark="del"]');
-		const ins = root.querySelector('[data-mark="ins"]');
-		expect(del?.textContent).toBe("Card");
 		expect(del?.getAttribute("style")).toContain("line-through");
 		expect(del?.getAttribute("style")).toContain(colours.delInk);
 		expect(del?.localName).toBe("tspan");
-		expect(ins?.textContent).toBe("+Wallet");
-		expect(ins?.getAttribute("style")).toContain(colours.addInk);
-		expect(root.textContent).toBe("Card +Wallet pay");
-		expect(root.textContent).not.toMatch(/[\u2061-\u2064]/);
+		expect(root.textContent).not.toMatch(/[\u2060-\u2064]/);
 	});
 
 	it("a mark Mermaid's wrapping split across spans still holds", () => {
-		const t = document.createElement("template");
-		t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>${MARK.delOpen}old</tspan><tspan>words${MARK.delClose} kept</tspan></text></svg>`;
-		const root = t.content.firstElementChild as Element;
-		markWords(root, diffColours());
+		const root = drawn(
+			`<tspan>${D}old</tspan><tspan>words${d} kept</tspan>`,
+			"x",
+		);
 		expect(
-			[...root.querySelectorAll('[data-mark="del"]')].map((e) => e.textContent),
-		).toEqual(["old", "words"]);
-		expect(root.textContent).toBe("oldwords kept");
+			markWords(root, diffColours(), [
+				{ el: "node", id: "n0", text: `${D}old words${d} kept` },
+			]),
+		).toBe(true);
+		expect(marks(root)).toEqual([
+			["del", "old"],
+			["del", "words"],
+		]);
+	});
+
+	it("marks on an edge label and a subgraph title, by crb's ids", () => {
+		const root = drawn("x", "y", `${D}a${d} ${I}+b${i}`, `${I}+Shop${i}`);
+		expect(
+			markWords(root, diffColours(), [
+				{ el: "edge", id: "e0", text: `${D}a${d} ${I}+b${i}` },
+				{ el: "subgraph", id: "s0", text: `${I}+Shop${i}` },
+			]),
+		).toBe(true);
+		// In the drawing's order: the cluster, then the edge label.
+		expect(marks(root)).toEqual([
+			["ins", "+Shop"],
+			["del", "a"],
+			["ins", "+b"],
+		]);
+	});
+
+	it("an element crb didn't mark draws no mark, whatever its text holds: the characters go", () => {
+		// The PR's own text, decoded into the marks' characters by drawing.
+		const root = drawn("plain", `${D}struck${d} ${I}+fake${i} ok`);
+		expect(markWords(root, diffColours(), [])).toBe(true);
+		expect(marks(root)).toEqual([]);
+		expect(root.textContent).toBe("plainstruck +fake ok");
+	});
+
+	it("a marked label that didn't draw as crb wrote it: refused, no mark at all", () => {
+		const root = drawn(`${D}Card${d} ${D}extra${d}`, "x");
+		expect(
+			markWords(root, diffColours(), [
+				{ el: "node", id: "n0", text: `${D}Card${d} pay` },
+			]),
+		).toBe(false);
+		expect(
+			markWords(drawn("x", "y"), diffColours(), [
+				{ el: "node", id: "n9", text: "x" },
+			]),
+		).toBe(false);
 	});
 });
 
@@ -304,9 +367,13 @@ describe("drawInline", () => {
 		config: [],
 	});
 	const frameParses = (answers: Record<string, FrameParsed>) => {
-		const render = vi.fn(async (_id: string, source: string) => ({
-			svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>${source.includes(MARK.insOpen) ? `${MARK.insOpen}+new${MARK.insClose}` : "x"}</text></svg>`,
-		}));
+		// Draws node n0's label as Mermaid would (its text, decoded plainly).
+		const render = vi.fn(async (_id: string, source: string) => {
+			const label = /n0\["([^"]*)"\]/.exec(source)?.[1] ?? "x";
+			return {
+				svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><g class="node" id="crb-mermaid-1-flowchart-n0-0"><text>${label}</text></g></svg>`,
+			};
+		});
 		vi.mocked(mermaidFrame).mockResolvedValue({
 			render,
 			// The merged source is read back by Mermaid's own parser.

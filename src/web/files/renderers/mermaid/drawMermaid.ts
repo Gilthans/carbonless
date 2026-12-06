@@ -3,6 +3,7 @@ import type { FlowGraph, FrameConfig, FrameParsed } from "./frameApi";
 import {
 	type DiffColours,
 	MARK,
+	type MarkTarget,
 	MERGE_CLASSES,
 	type MergedShape,
 	mergeFlow,
@@ -140,12 +141,10 @@ function queued<T>(task: () => Promise<T>): Promise<T> {
  * `source` drawn: an image of its SVG (`cleanSvg`, `svgImage`), or
  * Mermaid's message. Rejects only when Mermaid itself couldn't be loaded
  * (the frame), so that a later try can load it. `marks`: the source is
- * crb's inline diff (mergeFlow.ts), whose marked words get their colours.
+ * crb's inline diff (mergeFlow.ts): the labels it marked get their
+ * colours (markWords), or the drawing is refused (`MARKS_MISPLACED`).
  */
-export function drawMermaid(
-	source: string,
-	marks?: DiffColours,
-): Promise<Drawn> {
+export function drawMermaid(source: string, marks?: Marks): Promise<Drawn> {
 	return queued(async (): Promise<Drawn> => {
 		const frame = await mermaidFrame();
 		const drawn = await frame.render(
@@ -154,9 +153,22 @@ export function drawMermaid(
 			mermaidConfig(),
 		);
 		if ("error" in drawn) return { error: drawn.error };
-		return svgImage(cleanSvg(drawn.svg), marks) ?? { error: "Nothing to draw" };
+		const clean = cleanSvg(drawn.svg);
+		if (!clean) return { error: "Nothing to draw" };
+		const image = svgImage(clean, marks);
+		if (image === "misplaced") return { error: MARKS_MISPLACED };
+		return image ?? { error: "Nothing to draw" };
 	});
 }
+
+/** An inline diff's marks: their colours, and the labels crb marked. */
+export interface Marks {
+	colours: DiffColours;
+	targets: readonly MarkTarget[];
+}
+
+/** A drawing whose marked labels didn't come out as crb wrote them. */
+const MARKS_MISPLACED = "The changes couldn't be marked on the drawing";
 
 /** `source` as Mermaid's parser reads it (in its frame); see FrameParsed. */
 function parseMermaid(source: string): Promise<FrameParsed> {
@@ -198,9 +210,17 @@ export async function drawInline(
 	const read = await parseMermaid(merged.source);
 	if (!("flow" in read) || !mergedAsWritten(read.flow, merged.shape))
 		return { fallback: "The merged diagram isn't what crb wrote" };
-	const drawn = await drawMermaid(merged.source, colours);
+	const drawn = await drawMermaid(merged.source, {
+		colours,
+		targets: merged.marks,
+	});
 	if ("error" in drawn)
-		return { fallback: "The merged diagram couldn't be drawn" };
+		return {
+			fallback:
+				drawn.error === MARKS_MISPLACED
+					? MARKS_MISPLACED
+					: "The merged diagram couldn't be drawn",
+		};
 	return drawn;
 }
 
@@ -255,68 +275,120 @@ export function diffColours(): DiffColours {
 	};
 }
 
+/** A label's letters, digits and marks: what must match, wrapping aside. */
+const essence = (text: string) =>
+	text.replace(/[^\p{L}\p{N}\u2061-\u2064+]/gu, "");
+
+/** The drawn element of a label crb marked, by crb's own id. */
+function targetOf(root: Element, t: MarkTarget): Element | null {
+	if (t.el === "edge")
+		return (
+			[...root.querySelectorAll("g.label[data-id]")].find(
+				(g) => g.getAttribute("data-id") === t.id,
+			) ?? null
+		);
+	if (t.el === "subgraph")
+		return (
+			[...root.querySelectorAll("g.cluster")]
+				.find((g) => g.id.endsWith(`-${t.id}`))
+				?.querySelector(".cluster-label") ?? null
+		);
+	return (
+		[...root.querySelectorAll("g.node")].find((g) =>
+			new RegExp(`-flowchart-${t.id}-\\d+$`).test(g.id),
+		) ?? null
+	);
+}
+
+const MARK_CHARS = /[\u2060-\u2064]/g;
+
 /**
  * The marked words of an inline diff's labels (`MARK`) as coloured
- * spans: removed struck and red, added green. Walks the text in order, so
- * a mark that Mermaid's line wrapping split across spans still holds;
- * the marks themselves go.
+ * spans: removed struck and red, added green. Only the labels crb marked
+ * (`targets`, found by crb's own ids) are coloured, and only when their
+ * drawn text is the one crb wrote (letters, digits and marks: wrapping
+ * aside); everywhere else a mark's character is removed, so no text of
+ * the PR's can draw a mark, whatever its encoding. False when a target
+ * is missing or drew other text: then no marks are drawn at all.
+ * Within a target, a mark that Mermaid's wrapping split across spans
+ * still holds.
  */
-export function markWords(root: Element, colours: DiffColours): void {
+export function markWords(
+	root: Element,
+	colours: DiffColours,
+	targets: readonly MarkTarget[],
+): boolean {
+	const found: Element[] = [];
+	for (const t of targets) {
+		const el = targetOf(root, t);
+		if (!el || essence(el.textContent ?? "") !== essence(t.text)) return false;
+		found.push(el);
+	}
 	const doc = root.ownerDocument;
-	const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-	const texts: Text[] = [];
-	for (let n = walker.nextNode(); n; n = walker.nextNode())
-		texts.push(n as Text);
-	let mode: "del" | "ins" | null = null;
 	const SVG = "http://www.w3.org/2000/svg";
-	for (const node of texts) {
-		const value = node.data;
-		if (!/[\u2061-\u2064]/.test(value) && mode === null) continue;
-		const parts: { text: string; mode: typeof mode }[] = [];
-		let current = "";
-		for (const c of value) {
-			const next =
-				c === MARK.delOpen
-					? "del"
-					: c === MARK.insOpen
-						? "ins"
-						: c === MARK.delClose || c === MARK.insClose
-							? null
-							: undefined;
-			if (next === undefined) {
-				current += c;
-				continue;
+	const textsIn = (el: Element) => {
+		const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+		const out: Text[] = [];
+		for (let n = walker.nextNode(); n; n = walker.nextNode())
+			out.push(n as Text);
+		return out;
+	};
+	// Outside crb's targets: no mark characters at all.
+	for (const node of textsIn(root))
+		if (!found.some((el) => el.contains(node)))
+			node.data = node.data.replace(MARK_CHARS, "");
+	for (const el of found) {
+		let mode: "del" | "ins" | null = null;
+		for (const node of textsIn(el)) {
+			const value = node.data;
+			if (!/[\u2061-\u2064]/.test(value) && mode === null) continue;
+			const parts: { text: string; mode: typeof mode }[] = [];
+			let current = "";
+			for (const c of value) {
+				const next =
+					c === MARK.delOpen
+						? "del"
+						: c === MARK.insOpen
+							? "ins"
+							: c === MARK.delClose || c === MARK.insClose
+								? null
+								: undefined;
+				if (next === undefined) {
+					if (c !== "\u2060") current += c;
+					continue;
+				}
+				if (current) parts.push({ text: current, mode });
+				current = "";
+				mode = next;
 			}
 			if (current) parts.push({ text: current, mode });
-			current = "";
-			mode = next;
-		}
-		if (current) parts.push({ text: current, mode });
-		const parent = node.parentNode;
-		if (!parent) continue;
-		// In HTML (a label in a foreignObject) a span; in SVG text a tspan.
-		const html = (parent as Element).namespaceURI !== SVG;
-		for (const part of parts) {
-			if (part.mode === null) {
-				parent.insertBefore(doc.createTextNode(part.text), node);
-				continue;
+			const parent = node.parentNode;
+			if (!parent) continue;
+			// In HTML (a label in a foreignObject) a span; in SVG text a tspan.
+			const html = (parent as Element).namespaceURI !== SVG;
+			for (const part of parts) {
+				if (part.mode === null) {
+					parent.insertBefore(doc.createTextNode(part.text), node);
+					continue;
+				}
+				const span = html
+					? doc.createElement("span")
+					: doc.createElementNS(SVG, "tspan");
+				const colour = part.mode === "del" ? colours.delInk : colours.addInk;
+				span.setAttribute(
+					"style",
+					`fill:${colour};color:${colour}${part.mode === "del" ? ";text-decoration:line-through" : ";font-weight:bold"}`,
+				);
+				if (!html && part.mode === "del")
+					span.setAttribute("text-decoration", "line-through");
+				span.setAttribute("data-mark", part.mode);
+				span.textContent = part.text;
+				parent.insertBefore(span, node);
 			}
-			const span = html
-				? doc.createElement("span")
-				: doc.createElementNS(SVG, "tspan");
-			const colour = part.mode === "del" ? colours.delInk : colours.addInk;
-			span.setAttribute(
-				"style",
-				`fill:${colour};color:${colour}${part.mode === "del" ? ";text-decoration:line-through" : ";font-weight:bold"}`,
-			);
-			if (!html && part.mode === "del")
-				span.setAttribute("text-decoration", "line-through");
-			span.setAttribute("data-mark", part.mode);
-			span.textContent = part.text;
-			parent.insertBefore(span, node);
+			parent.removeChild(node);
 		}
-		parent.removeChild(node);
 	}
+	return true;
 }
 
 /**
@@ -334,8 +406,8 @@ export function withoutElk(source: string): string {
  */
 export function svgImage(
 	svg: string,
-	marks?: DiffColours,
-): { src: string; width: number; height: number } | null {
+	marks?: Marks,
+): { src: string; width: number; height: number } | "misplaced" | null {
 	if (!svg) return null;
 	const t = document.createElement("template");
 	t.innerHTML = svg;
@@ -348,7 +420,8 @@ export function svgImage(
 	root.setAttribute("width", String(width));
 	root.setAttribute("height", String(height));
 	(root as SVGElement).style?.removeProperty("max-width");
-	if (marks) markWords(root, marks);
+	if (marks && !markWords(root, marks.colours, marks.targets))
+		return "misplaced";
 	// The serializer writes the SVG namespace itself.
 	const text = new XMLSerializer().serializeToString(root);
 	return {

@@ -94,7 +94,9 @@ function named(name: string): string | null {
  * text, then writes it out escaped again (mergeFlow's `quoted`).
  */
 export function labelText(value: unknown): string {
+	// A break first: an escaped `#lt;br#gt;` stays the text it is.
 	return str(value)
+		.replace(/<br\s*\/?>/gi, "\n")
 		.replace(/\uFB02\u00B0\u00B0\+?(\d+)\u00B6\u00DF/g, (_, n: string) =>
 			codePoint(Number(n)),
 		)
@@ -102,8 +104,7 @@ export function labelText(value: unknown): string {
 			/^x[0-9a-f]+$/i.test(name)
 				? codePoint(Number.parseInt(name.slice(1), 16))
 				: (named(name) ?? `&${name};`),
-		)
-		.replace(/<br\s*\/?>/gi, "\n");
+		);
 }
 
 /**
@@ -162,6 +163,7 @@ export async function parse(
 			tooltips?: Map<string, unknown>;
 		};
 		const classes = db.getClasses();
+		const vertices = db.getVertices();
 		const flow: FlowGraph = {
 			direction: str(db.getDirection()),
 			nodes: [...db.getVertices().values()].map((v) => ({
@@ -203,7 +205,11 @@ export async function parse(
 				members: Array.isArray(g.nodes) ? g.nodes.map(str) : [],
 				dir: str(g.dir),
 				labelType: labelTypeOf(g.labelType),
-				fp: fingerprint(g, ["id", "title", "nodes", "dir", "labelType"]),
+				// A `style S …` lands on a vertex S, not the subgraph: folded in.
+				fp: fingerprint(g, ["id", "title", "nodes", "dir", "labelType"], {
+					vertexStyles: vertices.get(str(g.id))?.styles,
+					vertexClasses: vertices.get(str(g.id))?.classes,
+				}),
 			})),
 			classDefs: fingerprint(Object.fromEntries(classes), []),
 			classNames: [...classes.keys()],

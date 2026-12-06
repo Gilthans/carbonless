@@ -648,3 +648,57 @@ test("Inline marks what changed: a removed node and edge red, an added node and 
 	await expect(seq.getByTestId("mermaid-inline")).toHaveCount(0);
 	await expectNoPageOverflow(page);
 });
+
+test("a label of the PR's never draws crb's marks: only the label crb changed is struck and +, whatever the PR's text encodes", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Mermaid's own placeholders typed raw (they decode as the drawing is
+	// made): merged and drawn, the hostile node unmarked.
+	const TYPED = "docs/typed.mmd";
+	// The marks as entities: decoded first, so Inline falls back.
+	const ENTITIES = "docs/entities.mmd";
+	const typed =
+		"\ufb02\u00b0\u00b0x2061\u00b6\u00dfstruck\ufb02\u00b0\u00b0x2062\u00b6\u00df \ufb02\u00b0\u00b0x2063\u00b6\u00df+fake\ufb02\u00b0\u00b0x2064\u00b6\u00df";
+	const src = (label: string, changed: string) =>
+		`flowchart TD\n  H["${label}"] --> C[${changed}]\n`;
+	await pr({
+		base: {
+			[TYPED]: src(typed, "old"),
+			[ENTITIES]: src("#8289;struck#8290; #x2063;+fake#x2064;", "old"),
+		},
+		files: [
+			{
+				message: "change C",
+				files: {
+					[TYPED]: src(typed, "new"),
+					[ENTITIES]: src("#8289;struck#8290; #x2063;+fake#x2064;", "new"),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await open(page, TYPED);
+	await expect(section.getByTestId("mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
+	);
+	const [svg = ""] = await drawnText(section);
+	const marked = await page.evaluate((text) => {
+		const d = new DOMParser().parseFromString(text, "image/svg+xml");
+		return [...d.querySelectorAll("[data-mark]")].map((m) => m.textContent);
+	}, svg);
+	expect(marked).toEqual(["old", "+new"]);
+	expect(svg).not.toMatch(/[\u2060-\u2064]/);
+
+	const entities = await open(page, ENTITIES);
+	await expect(diagrams(entities)).toHaveCount(2);
+	await expect(
+		viewButton(entities, "Inline").getByTestId("view-warn"),
+	).toHaveText(
+		"Shown side by side: A label holds the characters crb marks changes with",
+	);
+	await expect(entities.getByTestId("mermaid-inline")).toHaveCount(0);
+});
