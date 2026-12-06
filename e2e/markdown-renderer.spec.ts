@@ -898,11 +898,14 @@ test("the since view: one box per piece on its block; a tick in Rendered is the 
 	await expectNoPageOverflow(page);
 });
 
-test('the since view renders "not reviewed in PS1" rows: on their blocks, as source, every box there and ticking them all finishes the file (CAR-328)', async ({
+test("the since view of Markdown shows only what changed since PS1: nothing PS1 left unread, in a changed file or an untouched one (CAR-444)", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
+	// A review, a push and the engine's answer, two files: past the default
+	// budget on a loaded machine.
+	test.slow();
 	const OTHER = "docs/other.md";
 	const p = await pr({
 		base: {
@@ -943,31 +946,16 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 			.getByTestId("ps-node-ps1")
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	// README: changed since PS1 and orphan rows (never read in PS1).
+	// README: only what changed since PS1, nothing PS1 left unread.
 	const section = fileSection(page, README);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	await shownAs(section, "markdown");
-	// Orphan lines show as source on their block, chipped: the "Gone"
-	// section (base lines only) on the item above it, "- two".
-	const orphanLine = (text: string) =>
-		section.getByTestId("md-block").filter({
-			has: page
-				.getByTestId("md-orphan")
-				.getByTestId("md-hidden-line")
-				.filter({ hasText: text }),
-		});
-	const goneRow = orphanLine("Gone text.");
-	await expect(goneRow).toHaveCount(1);
-	await expect(goneRow.getByRole("listitem")).toHaveText("two");
-	await expect(goneRow.locator('[data-kind="unreviewed"]').first()).toHaveText(
-		"not reviewed in PS1",
-	);
-	// The base's intro line, which PS1 replaced: on the intro.
-	await expect(orphanLine("Intro old words here.")).toContainText(
-		"Intro newer words here.",
-	);
-	// Every box of Text is in Rendered: nothing dropped.
+	await expect(section.getByTestId("md-box").first()).toBeVisible();
+	await expect(
+		section.getByTestId("md-hidden-line").filter({ hasText: "Gone text." }),
+	).toHaveCount(0);
+	// Every box of Rendered is in Text, and the other way round.
 	const rendered = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
 	});
@@ -979,8 +967,7 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 	).toHaveCount(n);
 	await viewButton(section, "Rendered").click();
 	await expect(section.getByTestId("md-doc")).toBeVisible();
-	await shot(section, "markdown-since-orphans");
-	// Ticking every box in Rendered finishes the file.
+	// Ticking every box in Rendered finishes the file here.
 	await marksReady(page, section);
 	const unticked = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
@@ -993,35 +980,19 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible(GIT_WAIT);
-	// other.md: unchanged since PS1, its rows all orphans: Rendered too.
+	// other.md: untouched since PS1, never read there: nothing here.
 	const other = fileSection(page, OTHER);
-	// Finishing README may have opened it (the move-on).
-	const otherDoc = other.getByTestId("md-doc");
 	const expandOther = other.getByRole("button", { name: "Expand file" });
-	await expect(otherDoc.or(expandOther)).toBeVisible(GIT_WAIT);
+	const empty = other.getByTestId("since-empty");
+	await expect(empty.or(expandOther)).toBeVisible(GIT_WAIT);
 	if (await expandOther.isVisible()) await expandOther.click();
-	await expect(otherDoc).toBeVisible(GIT_WAIT);
-	await shownAs(other, "markdown");
-	const otherRow = (text: string) =>
-		other.getByTestId("md-block").filter({
-			has: page
-				.getByTestId("md-orphan")
-				.getByTestId("md-hidden-line")
-				.filter({ hasText: text }),
-		});
-	// The top removal on the first block; the mid-file one on the block
-	// it followed; the added paragraph on its own.
-	await expect(otherRow("Top line.").getByRole("heading")).toHaveText("Other");
-	await expect(otherRow("Gone para.")).toContainText("Mid para.");
-	await expect(otherRow("Added in PS1.")).toHaveCount(1);
-	// Every box of Text is in Rendered.
-	const otherBoxes = other.getByRole("checkbox", {
-		name: "Mark cluster reviewed",
-	});
-	const m = await otherBoxes.count();
-	await viewButton(other, "Text").click();
-	await shownAs(other, "text");
-	await expect(otherBoxes).toHaveCount(m);
+	await expect(empty).toHaveText(
+		"Nothing to read since PS1 · 0 carried",
+		GIT_WAIT,
+	);
+	await expect(
+		other.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(0);
 	await expectNoPageOverflow(page);
 });
 

@@ -1,4 +1,3 @@
-import { keptOnBothSides } from "../../shared/diffHunk";
 import type { DiffLine } from "../../shared/types";
 import { type Partners, spansOf } from "./pairOrder";
 import type { DiffRow } from "./whitespace";
@@ -11,12 +10,7 @@ import type { DiffRow } from "./whitespace";
  * Nothing here changes clusters, keys, counts or review state.
  */
 
-/**
- * One row of the side-by-side table: a context line on both sides (or a
- * since-view row not reviewed then but unchanged since, keptOnBothSides:
- * its old side drawn as the unchanged line, its new side as the change
- * still to read), or a pair with at least one side.
- */
+/** One row of the side-by-side table: a context line on both sides, or a pair with at least one side. */
 export type SideRow =
 	| { kind: "context"; line: DiffLine }
 	| { kind: "pair"; del?: DiffLine; add?: DiffLine; ws: boolean };
@@ -67,11 +61,6 @@ export function layoutRows(rows: DiffRow[], partners?: Partners): SideRow[] {
 		if (row.kind === "ws") {
 			flush();
 			out.push(pair(row.del, row.add, true));
-		} else if (keptOnBothSides(row.line)) {
-			// Not reviewed then, unchanged since (CAR-332): one line on both
-			// sides, a row of its own as a context line is.
-			flush();
-			out.push({ kind: "context", line: row.line });
 		} else if (row.line.kind === "del") {
 			dels.push(row.line);
 		} else if (row.line.kind === "add") {
@@ -113,9 +102,7 @@ export function sides(rows: DiffRow[]): {
 			if (row.del) left.push(row.del);
 			if (row.add) right.push(row.add);
 		} else {
-			if (row.line.kind !== "add" || keptOnBothSides(row.line)) {
-				left.push(row.line);
-			}
+			if (row.line.kind !== "add") left.push(row.line);
 			if (row.line.kind !== "del") right.push(row.line);
 		}
 	}

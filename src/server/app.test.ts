@@ -3573,7 +3573,9 @@ describe("API", () => {
 				toHead: newHead,
 				shape: { code: "S1", commits: 1 },
 				interdiff: "available",
-				toRead: { files: 3, clusters: 3 },
+				// later.txt's line, new since PS1; a.txt's and new.txt's lines
+				// left unreviewed at PS1 are the full diff's (CAR-444).
+				toRead: { files: 1, clusters: 1 },
 			});
 			for (const bad of [
 				`from=0&head=${newHead}`,
@@ -3666,16 +3668,9 @@ describe("API", () => {
 				0,
 				later.index,
 			]);
-			// Its line-26 cluster, never reviewed on PS1, is the only thing
-			// shown: its lines, a box of their own (CAR-216).
-			expect(
-				sinceBatch.files[0].hunks.hunks
-					.flatMap((h: { lines: DiffLine[] }) => h.lines)
-					.map((l: DiffLine) => [l.kind, l.text, l.orphan]),
-			).toEqual([
-				["del", "line 26", true],
-				["add", "line 26 changed", true],
-			]);
+			// Untouched since PS1: nothing shown, its line-26 cluster (never
+			// reviewed on PS1) included (CAR-444).
+			expect(sinceBatch.files[0].hunks.hunks).toEqual([]);
 			expect(sinceBatch.files[1].hunks).toEqual(since);
 			const fullBatch = await batch("");
 			expect(fullBatch.files[0].hunks).toEqual(

@@ -584,16 +584,15 @@ describe("the engine", () => {
 				(hk) =>
 					hk.lines
 						.filter((l) => l.kind === "del")
-						.map((l) => [l.text, l.baseNo, l.orphan === true]),
+						.map((l) => [l.text, l.baseNo]),
 			);
 			// B2's numbers (three lines down), never B1's: "line 20" is B2's 23.
 			// "thirty on master" is B2's 33, though PS1 never had that text.
 			// The old base can't place that shown row (baseLine), GitHub's
-			// LEFT line can: the shown row owns its line, no orphan twin
-			// (CAR-277).
+			// LEFT line can: the shown row owns its line (CAR-277).
 			expect(removed).toEqual([
-				["line 20", 23, false],
-				["thirty on master", 33, false],
+				["line 20", 23],
+				["thirty on master", 33],
 			]);
 		} finally {
 			fx.cleanup();
@@ -1469,13 +1468,12 @@ async function baseChangedLine(method: "rebase" | "merge-base-in" | "squash") {
 describe.each(["merge-base-in", "squash"] as const)(
 	"a line the base move changed, PS2 by %s (CAR-277)",
 	(method) => {
-		it("shows once: no orphan twin, one unit each", async () => {
+		it("shows once, one unit each", async () => {
 			const { traced, answer, r, cleanup } = await baseChangedLine(method);
 			try {
 				const rows = interdiffFileHunks(traced, r, answer, 0).hunks.flatMap(
 					(h) => h.lines,
 				);
-				expect(rows.filter((l) => l.orphan)).toEqual([]);
 				expect(
 					rows.filter((l) => l.kind !== "context").map((l) => l.text),
 				).toEqual([
@@ -1517,18 +1515,18 @@ describe("a line the base move changed, shown removed in the since view (CAR-277
 			rows: shown.hunks.flatMap((h) =>
 				h.lines
 					.filter((l) => l.kind === "del" && l.clusterKey === key)
-					.map((l) => (l.orphan ? "orphan" : "shown")),
+					.map(() => "shown"),
 			),
 			pieces: (shown.pieces ?? [])
 				.filter((p) => p.key === key)
-				.map((p) => [p.orphan === true, p.owns]),
+				.map((p) => p.owns),
 		};
 	};
 	/** The shown row's old-side number (the interdiff's). */
 	const shownOldNo = () => {
 		const row = interdiffFileHunks(traced, r, answer, 0)
 			.hunks.flatMap((h) => h.lines)
-			.find((l) => l.kind === "del" && !l.orphan);
+			.find((l) => l.kind === "del");
 		return row?.oldNo as number;
 	};
 	/** `traced` with one line's map entries replaced. */
@@ -1540,19 +1538,17 @@ describe("a line the base move changed, shown removed in the since view (CAR-277
 		return { ...traced, lineKeys: keys };
 	};
 
-	it("shows once: the shown row owns the line, no orphan twin", () => {
+	it("shows once: the shown row owns the line", () => {
 		// The premise: the old base can't place it, GitHub's LEFT line can.
 		const oldNo = shownOldNo();
 		expect(traced.lineKeys.baseLine?.["a.txt"]?.[oldNo]).toBeUndefined();
 		expect(traced.lineKeys.githubLeft?.["a.txt"]?.[oldNo]).toBe(30);
 		// The tracer names it (and the edited line 35's) as the base move's.
 		expect(traced.lineKeys.baseMoved?.["a.txt"]).toEqual([oldNo, oldNo + 5]);
-		expect(view()).toEqual({ rows: ["shown"], pieces: [[false, [[0, 1]]]] });
-		// The edited line 35 too: no orphan row anywhere in the file.
+		expect(view()).toEqual({ rows: ["shown"], pieces: [[[0, 1]]] });
 		const rows = interdiffFileHunks(traced, r, answer, 0).hunks.flatMap(
 			(h) => h.lines,
 		);
-		expect(rows.filter((l) => l.orphan)).toEqual([]);
 		expect(rows.filter((l) => l.kind !== "context").map((l) => l.text)).toEqual(
 			["thirty on master", "thirty-five on master", "thirty-five, PR"],
 		);
@@ -1560,42 +1556,36 @@ describe("a line the base move changed, shown removed in the since view (CAR-277
 		expect(answer.toRead).toEqual({ files: 1, clusters: 2 });
 	});
 
-	it("the text differs at that place: both rows stay", () => {
+	it("the text differs at that place: the shown row owns nothing (the full diff has the line to read)", () => {
 		const head = structuredClone(r);
 		const c = head.files[0]?.clusters.find((c) => c.key === thirty().key);
 		if (!c) throw new Error("no cluster");
 		c.removed = ["thirty elsewhere"];
-		expect(view(traced, head).rows).toEqual(["shown", "orphan"]);
+		expect(view(traced, head)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
-	it("the fallback places it elsewhere: both rows stay", () => {
+	it("the fallback places it elsewhere: the shown row owns nothing (the full diff has the line to read)", () => {
 		// Outside the cluster here. A same-text line elsewhere in the same
 		// cluster would be accepted, by design: the text guard is the check,
-		// and the cluster's true line then shows as an orphan (over-count).
+		// and the cluster's true line then stays to read in the full diff.
 		const t = tampered((keys, oldNo) => {
 			(keys.githubLeft?.["a.txt"] as Record<number, number>)[oldNo] = 29;
 		});
-		expect(view(t)).toEqual({
-			rows: ["shown", "orphan"],
-			pieces: [
-				[false, null],
-				[true, [[0, 1]]],
-			],
-		});
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
-	it("no fallback (no LEFT line for it): both rows stay", () => {
+	it("no fallback (no LEFT line for it): the shown row owns nothing (the full diff has the line to read)", () => {
 		const t = tampered((keys, oldNo) => {
 			delete keys.githubLeft?.["a.txt"]?.[oldNo];
 		});
-		expect(view(t).rows).toEqual(["shown", "orphan"]);
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
-	it("a line the compared patch set added never takes the fallback: both rows stay", () => {
+	it("a line the compared patch set added never takes the fallback: the shown row owns nothing (the full diff has the line to read)", () => {
 		const t = tampered((keys, oldNo) => {
 			keys.old["a.txt"] = { ...keys.old["a.txt"], [oldNo]: "ps1-cluster" };
 		});
-		expect(view(t).rows).toEqual(["shown", "orphan"]);
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
 	it("a base line the old base already places for another row: the fallback never takes it, both rows stay", () => {
@@ -1605,29 +1595,29 @@ describe("a line the base move changed, shown removed in the since view (CAR-277
 		const t = tampered((keys) => {
 			(keys.baseLine?.["a.txt"] as Record<number, number>)[1] = 30;
 		});
-		expect(view(t).rows).toEqual(["shown", "orphan"]);
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
-	it("an empty placement map (no head file pairs with the patch set's) turns no fallback on: both rows stay", () => {
+	it("an empty placement map (no head file pairs with the patch set's) turns no fallback on: the shown row owns nothing (the full diff has the line to read)", () => {
 		const t = tampered((keys) => {
 			(keys.baseLine as Record<string, Record<number, number>>)["a.txt"] = {};
 			delete keys.baseMoved?.["a.txt"];
 		});
-		expect(view(t).rows).toEqual(["shown", "orphan"]);
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
-	it("a line the tracer doesn't name as the base move's (an older cache entry) takes no fallback: both rows stay", () => {
+	it("a line the tracer doesn't name as the base move's (an older cache entry) takes no fallback: the shown row owns nothing (the full diff has the line to read)", () => {
 		const t = tampered((keys) => {
 			delete keys.baseMoved;
 		});
-		expect(view(t).rows).toEqual(["shown", "orphan"]);
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 
-	it("a file with no placement map at all fails closed: both rows stay", () => {
+	it("a file with no placement map at all fails closed: the shown row owns nothing (the full diff has the line to read)", () => {
 		const t = tampered((keys) => {
 			delete keys.baseLine?.["a.txt"];
 		});
-		expect(view(t).rows).toEqual(["shown", "orphan"]);
+		expect(view(t)).toEqual({ rows: ["shown"], pieces: [null] });
 	});
 });
 
@@ -1895,13 +1885,13 @@ describe("toRead.withoutWhitespaceOnly (CAR-247)", () => {
 			// Nothing marked at PS1: a.ts's re-indent is whitespace-only (it
 			// left the line alone); c.ts's re-indent of a line PS1 changed
 			// and nobody read is a change to read.
-			// c.ts's re-indent is two units (the line PS1 had, the line now),
-			// and PS1's removal of the base's `c 3`, never read there, an
-			// orphan piece of its own (CAR-216): a real change, counted.
+			// c.ts's re-indent is one unit (the line PS1 had, the line now).
+			// PS1's removal of the base's `c 3`, never read there, is
+			// unchanged since: the full diff's to count (CAR-444).
 			expect(answer.toRead).toEqual({
 				files: 2,
-				clusters: 4,
-				withoutWhitespaceOnly: { files: 1, clusters: 3 },
+				clusters: 2,
+				withoutWhitespaceOnly: { files: 1, clusters: 1 },
 			});
 			// The same judgement per cluster, for the verdict's since line
 			// (CAR-266): a.ts's re-indent is whitespace-only, c.ts's is not.

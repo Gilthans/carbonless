@@ -2381,7 +2381,9 @@ describe("Session", () => {
 				toHead: newHead,
 				shape: { code: "S1", commits: 1 },
 				interdiff: "available",
-				toRead: { files: 3, clusters: 3 },
+				// later.txt's line, new since PS1; a.txt's and new.txt's lines
+				// left unreviewed at PS1 are the full diff's (CAR-444).
+				toRead: { files: 1, clusters: 1 },
 				threads: [],
 			});
 			expect(kinds(answer)).toEqual({
@@ -2438,50 +2440,13 @@ describe("Session", () => {
 					},
 				],
 			});
-			// a.txt is untouched since PS1, but its line-26 cluster was never
-			// reviewed there: its lines alone, a box of their own (CAR-216),
-			// the rest of the file gaps around them.
-			const lineKey = view.files[0]?.clusters[1]?.key;
+			// a.txt is untouched since PS1: one whole-file gap, though its
+			// line-26 cluster was never reviewed there (CAR-444: the full
+			// diff's to read).
 			expect(await s.interdiffHunks(1, view.revision, 0)).toEqual({
-				hunks: [
-					{
-						// The old side is the new one (the file is unchanged
-						// since PS1): line 26 is on both (CAR-332).
-						oldStart: 26,
-						oldCount: 1,
-						newStart: 26,
-						newCount: 1,
-						lines: [
-							{
-								kind: "del",
-								text: "line 26",
-								clusterKey: lineKey,
-								baseNo: 26,
-								orphan: true,
-							},
-							{
-								kind: "add",
-								oldNo: 26,
-								newNo: 26,
-								text: "line 26 changed",
-								clusterKey: lineKey,
-								orphan: true,
-							},
-						],
-					},
-				],
+				hunks: [],
 				newLineCount: 30,
-				pieces: [
-					{
-						hunk: 0,
-						line: 0,
-						key: lineKey,
-						orphan: true,
-						owns: [[0, 2]],
-						old: [],
-						new: [[26, 27]],
-					},
-				],
+				wholeGap: true,
 			});
 
 			// The first mark starts PS2, carrying PS1's mark.
@@ -2653,7 +2618,7 @@ describe("Session", () => {
 		const sinceAfter = async (push: () => string) => {
 			const s = await Session.open(pr.arg, process.cwd());
 			const ps1 = s.snapshot();
-			// All of it: a cluster left unreviewed would be shown (CAR-216).
+			// All of it.
 			await s.setStates(
 				ps1.revision,
 				ps1.files.flatMap((f) =>
@@ -3136,8 +3101,10 @@ describe("Session", () => {
 			expect(s.info().head).toMatchObject({ mergeBase: first });
 			const answer = await settled(s, 1, { head: h2 });
 			// PS1's first commit is in the base now: only later.txt is the PR's.
+			// It is unchanged since PS1 (never marked there): the full diff's
+			// to read, nothing of the since view's (CAR-444).
 			expect(kinds(answer)).toEqual({ "later.txt": ["new"] });
-			expect(answer.toRead).toEqual({ files: 1, clusters: 1 });
+			expect(answer.toRead).toEqual({ files: 0, clusters: 0 });
 			const viewed = await s.viewHead(h2);
 			expect(viewed.revision).toBe(answer.toRevision);
 			expect(viewed.revision).not.toBe(ps1.revision);

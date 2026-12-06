@@ -110,8 +110,12 @@ export function useSince(
 	// "Ignore whitespace" on: each file's counts without its whitespace-only units.
 	const ignoreWs = ignoreWhitespace.use();
 	const byFile = useMemo(
-		() => (answer && shown ? sinceByFile(answer, shown, ignoreWs) : null),
-		[answer, shown, ignoreWs],
+		() =>
+			answer && shown
+				? // The full diff (a newer head viewed): its own per-file state.
+					sinceByFile(answer, shown, ignoreWs, since === null)
+				: null,
+		[answer, shown, ignoreWs, since],
 	);
 	return { since, from, asked, answer, pending, error, shown, byFile };
 }
