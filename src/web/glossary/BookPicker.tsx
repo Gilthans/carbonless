@@ -24,7 +24,7 @@ import {
 } from "./panes/parts";
 
 /** Past this many choices a picker shows a search field. */
-export const PICKER_SEARCH_AT = 8;
+const PICKER_SEARCH_AT = 8;
 
 /**
  * A picker's frame: a popover under its trigger (the caller's `relative`
@@ -99,7 +99,7 @@ export const PICK_ROW =
 	"flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-left text-sm text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
 
 /** A picker's search field. */
-export function PickerSearch(props: {
+function PickerSearch(props: {
 	label: string;
 	value: string;
 	onChange: (v: string) => void;

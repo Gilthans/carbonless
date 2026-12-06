@@ -51,7 +51,7 @@ export function Marked({ text, words }: { text: string; words: string[] }) {
 	);
 }
 
-export function searchGroups(
+function searchGroups(
 	q: string,
 	data: SearchResult | undefined,
 	options: { prsOnly?: boolean } = {},
@@ -112,7 +112,7 @@ export function searchGroups(
 }
 
 /** An option's identity across answers. */
-export const optionKey = (o: SearchOption | undefined): string | null =>
+const optionKey = (o: SearchOption | undefined): string | null =>
 	!o
 		? null
 		: o.kind === "repo"
