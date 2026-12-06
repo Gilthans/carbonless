@@ -10,7 +10,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { Profiler, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { suggestionHtml } from "../../../test/fake-gh/scenario";
 import { quietFor } from "../../../test/sleep";
@@ -25,7 +25,7 @@ import type {
 import { showCommentsOf } from "../api";
 import { SyncNotices } from "../files/SyncNotices";
 import { PageActive } from "../pageActive";
-import { Conversation } from "./Conversation";
+import { ThreadComments as CommentsOf, Conversation } from "./Conversation";
 import { PeopleProvider } from "./people";
 import { ResolveButton } from "./ResolveButton";
 import { ThreadStatus } from "./ThreadStatus";
@@ -362,6 +362,27 @@ describe("Conversation across reads", () => {
 		// Retry asks the overview again (through the gone read's 410).
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 		await waitFor(() => expect(overviewAsked).toBe(2));
+	});
+
+	it("an overview fetch re-renders no comments while their read is kept (CAR-446)", async () => {
+		serve({ T1: three });
+		overviewAnswer = async () => json({ readId: "r1" }, 200);
+		let commits = 0;
+		renderWith(
+			<Profiler id="comments" onRender={() => commits++}>
+				<CommentsOf readId="r1" thread={thread()} />
+			</Profiler>,
+			{ overview: true },
+		);
+		await screen.findAllByTestId("thread-comment");
+		await quietFor(30, "the comments settling");
+		const before = commits;
+		const client = clients.at(-1) as QueryClient;
+		await act(async () => {
+			await client.refetchQueries({ queryKey: ["overview"] });
+			await quietFor(30, "a re-render after the fetch");
+		});
+		expect(commits).toBe(before);
 	});
 
 	it("the spinner names itself in a tooltip", async () => {

@@ -60,7 +60,7 @@ import {
 } from "../threads/Conversation";
 import { MoreToggle, useReplyCount } from "../threads/MoreToggle";
 import { Avatar, usePerson } from "../threads/people";
-import { useShownError } from "../useReadGone";
+import { useShownError } from "../useShownError";
 import { FullDiffLink } from "./FullDiffLink";
 import { type ThreadFocus, useFocusCard } from "./threadFocus";
 import {

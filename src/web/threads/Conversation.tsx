@@ -13,7 +13,7 @@ import { useMessageCopy } from "../messageCopy";
 import { BotIcon, LabeledIcon, plural } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner } from "../Spinner";
-import { useShownError } from "../useReadGone";
+import { useShownError } from "../useShownError";
 import { CommentBody } from "./CommentBody";
 import {
 	CommentActions,

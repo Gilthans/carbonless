@@ -13,11 +13,14 @@ export function useShownError(
 	error: Error | null,
 	readId: string | undefined,
 ): Error | null {
+	const gone = readGone(error);
+	// Only a gone read follows the overview: any other moment (a fetch after
+	// every thread write, a Refresh) re-renders nothing here.
 	const overview = useQuery({
 		...overviewQuery,
-		notifyOnChangeProps: ["data", "error", "isFetching"],
+		notifyOnChangeProps: gone ? ["data", "error", "isFetching"] : [],
 	});
-	if (!readGone(error)) return error;
+	if (!gone) return error;
 	if (overview.isFetching) return null;
 	if (overview.data && overview.data.readId !== readId) return null;
 	return overview.error ?? error;
