@@ -18,7 +18,12 @@
  * Pure: no git, no I/O, nothing from `src/server/`.
  */
 
-import { alignOrOver, lineSimilarity, similarityTo } from "../linePairing.js";
+import {
+	alignOrOver,
+	lineSimilarity,
+	PAIR_MIN_SIMILARITY,
+	similarityTo,
+} from "../linePairing.js";
 import { HAS_WORD, WORD_DIFF_MAX } from "../tokenize.js";
 import type { DiffSide } from "../types.js";
 import type { LineMapper, MapHunk } from "./lineMapper.js";
@@ -41,9 +46,13 @@ import {
  * elsewhere in the file (`moved`); a partner that a line elsewhere
  * resembles as much is `rewritten`. 4: two look-alike lines swapped around
  * a kept line follow their text across (a crossing by less, `rewritten`).
- * 5: and further apart in their block (CAR-294).
+ * 5: and further apart in their block (CAR-294). 6: a line edited in place
+ * behind a block moved up in its own hunk stays, as one edited in order
+ * does: it no longer helps a copy elsewhere carry its neighbour away, and
+ * a copy of the hunk's other lines can carry those; a range split by a move
+ * whose part crossed collapses onto the part's last line (CAR-431).
  */
-export const TRACER_VERSION = 5;
+export const TRACER_VERSION = 6;
 
 export interface Position {
 	side: DiffSide;
@@ -193,6 +202,8 @@ type Region =
 			partner: Map<number, number>;
 			/** lineSimilarity of an old text to `adds[j]` (made when first needed). */
 			scorer?: (oldText: string, j: number) => number;
+			/** The new lines `partner` pairs (made when first needed). */
+			pairedNew?: Set<number>;
 	  }
 	| "unknown";
 
@@ -489,8 +500,11 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 		...diffs,
 		stays: (n: number, image: number) => {
 			const h = diffs.bd.hunkRemovingOld(n);
-			const p = h ? localPartner(h, n, diffs) : null;
-			return p !== null && p !== "unknown" && p.line !== image;
+			if (!h) return false;
+			const p = localPartner(h, n, diffs);
+			if (p === "unknown") return false;
+			if (p !== null) return p.line !== image;
+			return editedOutOfOrder(h, n, image, diffs);
 		},
 	};
 	let local = localPartner(hunk, line, diffs);
@@ -962,6 +976,52 @@ function localPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Local {
 }
 
 /**
+ * Whether old line `line`, with no partner in its hunk's pairing (null, not
+ * "unknown"), still has an edited version there other than `image`: an
+ * added line of its own hunk, at least PAIR_MIN_SIMILARITY alike, that no
+ * removed line pairs with, neither in the hunk alone nor in its joined run
+ * (one paired there is another hunk's line). The pairing keeps order, so a
+ * block moved up past a line edited in place leaves that line's partner
+ * behind it, unpaired (CAR-431).
+ *
+ * For moved.ts's `stays` only; it never places `line` itself. Not one-way:
+ * a line that stays leaves a moved run (`carries`'s `gone`) without it, so
+ * fewer runs carry (the CAR-431 case: a copy no longer takes the deleted
+ * neighbour), but it also leaves the lines a pure deletion's run must carry
+ * (`needed`), so a copy of the hunk's other lines can carry them (as it
+ * does when the edit is in order). Either way the tracer's own answer
+ * follows: the move claimed or not, a partner nearby, a swap, the contest.
+ * The swap's `elsewhere()` reads a move through `gone` only, as
+ * claimedByMove does; its case isn't pinned by a test of its own.
+ */
+function editedOutOfOrder(
+	hunk: MapHunk,
+	line: number,
+	image: number,
+	diffs: TraceDiffs,
+): boolean {
+	const regions = regionsOf(hunk, diffs);
+	const own = regions[0];
+	if (!own || own === "unknown") return false;
+	const k = own.oldLines.indexOf(line);
+	if (k === -1) return false;
+	const paired = (n: number) =>
+		regions.some((r) => {
+			if (r === "unknown") return false;
+			r.pairedNew ??= new Set(
+				[...r.partner.values()].map((j) => r.newLines[j] as number),
+			);
+			return r.pairedNew.has(n);
+		});
+	for (let j = 0; j < own.adds.length; j++) {
+		const n = own.newLines[j] as number;
+		if (n === image || paired(n)) continue;
+		if (scoreIn(own, k, j) >= PAIR_MIN_SIMILARITY) return true;
+	}
+	return false;
+}
+
+/**
  * Whether `line`, finding nothing alike, may have gone past a boundary its
  * hunk's run was cut at (Run.blocked), into code added there: then not
  * "deleted" but can't tell, when its text says something on its own
@@ -1124,7 +1184,16 @@ function majority(
 			: stayed;
 	const a = part[0];
 	const b = part.at(-1);
-	return a && b ? [a, b] : null;
+	if (!a || !b) return null;
+	// Its lines crossed (a swap): the part collapses onto its last line, as
+	// a range whose end precedes its start does. (Both are placed: the
+	// `kind` checks only satisfy the type checker.)
+	const crossed =
+		a.kind !== "unplaced" &&
+		b.kind !== "unplaced" &&
+		a.side === b.side &&
+		b.line < a.line;
+	return crossed ? [b, b] : [a, b];
 }
 
 /**
@@ -1133,7 +1202,9 @@ function majority(
  * changed): a range maps to the span its surviving lines landed on. When
  * the traced end precedes the start on the same side, or the start landed
  * on the new side and the end on the old one, the range collapses: both
- * ends are the end line, marked changed.
+ * ends are the end line, marked changed. A range split by a move follows
+ * the part holding more of its lines (`majority`); when that part's lines
+ * crossed, it collapses onto the part's last line.
  */
 export function traceRange(
 	start: Position,

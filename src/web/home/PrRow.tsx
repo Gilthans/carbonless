@@ -1,4 +1,5 @@
 import {
+	AlertIcon,
 	BellIcon,
 	CheckCircleIcon,
 	CheckIcon,
@@ -31,7 +32,7 @@ import { HolderAvatars } from "../attention/HolderAvatars";
 import { Haloed, type HaloFit, haloSeed } from "../brand/AvatarHalo";
 import { Meter } from "../files/ProgressBar";
 import { fullDate, RelativeTime } from "../RelativeTime";
-import { Spinner } from "../Spinner";
+import { Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
@@ -448,7 +449,10 @@ function Cell(props: {
  * One PR: repo, number and title, pills, status icons, turn, coverage and
  * age, in columns from lg up; stacked below (title; repo and the rest). A
  * hidden row is dimmed and carries its reason; its Wake up is among the
- * actions, which float over the row's end.
+ * actions, which float over the row's end. A row whose details are old
+ * (HomeRow.stale, CAR-415) is greyed and busy while its repo's read is
+ * out (its repo chip spins), and marked "Not refreshed" if it ended
+ * without it; its values still show (they're real, just old).
  */
 export function PrRow(props: {
 	row: HomeRow;
@@ -466,23 +470,49 @@ export function PrRow(props: {
 	// line is as tall as the bar (taller for a coarse pointer's 40px
 	// buttons), so it never reaches the age below; in columns, the row is.
 	const touch = !useMedia("(hover: hover)");
+	const refreshing = row.stale === "refreshing";
+	// Greyed: its content, never the <li> (an opacity there would make the
+	// row a stacking context, and its actions' popovers fall under later
+	// rows) nor the actions.
+	const dim = refreshing ? "opacity-50" : "";
+	// The dimmed meta is a stacking context above the title link's
+	// stretched overlay: its plain area lets clicks through to the link
+	// (the row opens), its signs (z-10) still take theirs.
+	const dimMeta = refreshing
+		? "opacity-50 pointer-events-none [&_.z-10]:pointer-events-auto"
+		: "";
 	return (
 		<>
 			<li
 				data-testid={hidden ? "home-row-hidden" : "home-row"}
 				// Its repo, for the page's spans (src/web/trace/milestones.ts).
 				data-repo={`${row.owner}/${row.repo}`}
+				data-stale={row.stale}
+				aria-busy={refreshing || undefined}
 				className={`group relative flex min-h-11 flex-wrap any-pointer-coarse:min-h-12 items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-sm first:border-t-0 hover:bg-raised focus-within:bg-raised lg:flex-nowrap ${touch ? "lg:pr-12" : ""}`}
 			>
+				{refreshing && (
+					// Laid over the row's start padding: showing it moves nothing,
+					// and it turns beside the row however far the page scrolled.
+					// A labelled sign (role img), not a Spinner's live region: the
+					// <li>'s aria-busy says it, once per row is enough.
+					<Sign
+						label="Refreshing"
+						testId="row-refreshing"
+						className="absolute! top-1/2 left-0.5 -translate-y-1/2"
+					>
+						<SpinnerIcon size={10} />
+					</Sign>
+				)}
 				<span
 					data-col="repo"
-					className={`order-2 max-w-[40%] min-w-0 truncate text-xs text-muted lg:order-none lg:max-w-none lg:text-sm ${COLUMNS.repo}`}
+					className={`order-2 max-w-[40%] min-w-0 truncate text-xs text-muted lg:order-none lg:max-w-none lg:text-sm ${COLUMNS.repo} ${dim}`}
 				>
 					{row.owner}/{row.repo}
 				</span>
 				<span
 					data-col="title"
-					className={`order-1 flex min-w-0 basis-full flex-col justify-center gap-0.5 lg:order-none lg:basis-auto ${COLUMNS.title} ${touch ? "max-lg:pr-8" : ""}`}
+					className={`order-1 flex min-w-0 basis-full flex-col justify-center gap-0.5 lg:order-none lg:basis-auto ${COLUMNS.title} ${touch ? "max-lg:pr-8" : ""} ${dim}`}
 				>
 					<span
 						className={`flex min-w-0 items-center gap-2 ${touch ? "" : "max-lg:min-h-8 max-lg:any-pointer-coarse:min-h-12"}`}
@@ -493,6 +523,17 @@ export function PrRow(props: {
 							<span className="shrink-0 rounded-full bg-overlay px-1.5 text-xs font-semibold text-muted">
 								Draft
 							</span>
+						)}
+						{row.stale === "unrefreshed" && (
+							<Sign
+								focusable
+								label="Not refreshed"
+								// A 40px target around the 12px icon, so a tap opens its tooltip.
+								className="text-warn after:absolute after:-inset-[14px] after:content-['']"
+								testId="row-unrefreshed"
+							>
+								<AlertIcon size={12} aria-hidden />
+							</Sign>
 						)}
 						{row.woke && (
 							<Sign
@@ -533,7 +574,7 @@ export function PrRow(props: {
 					data-testid="row-meta"
 					// Wraps while stacked: a started row's icons, turn, coverage and
 					// age are wider than 360px.
-					className="order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm"
+					className={`order-3 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted lg:order-none lg:flex-none lg:flex-nowrap lg:justify-start lg:text-sm ${dimMeta}`}
 				>
 					<Cell col="status">
 						<StatusIcons row={row} section={section} viewer={viewer} />
@@ -557,6 +598,8 @@ export function PrRow(props: {
 				</span>
 				{props.actions}
 			</li>
+			{/* Sub-rows stay at full strength while the row is greyed: their
+			    coverage comes from the review refs, never old. */}
 			{subs.map((review) => (
 				<SubRow key={review.id} review={review} />
 			))}

@@ -244,9 +244,12 @@ one click (a tap) with it open.
 
 After a push, a reviewer's mark moves to the new patch set only when the
 cluster it was on traces into the new head with the same removed and added
-lines, byte for byte (through a rebase, a merged-in base or a rename), and
-only a mark the reviewer made by hand: never one carried before by itself,
-never across a cluster the reviewer unticked. Everything else the author
+lines, byte for byte (through a rebase, a merged-in base or a rename),
+never across a cluster or line the reviewer unticked. A mark carried into
+a patch set counts there as the reviewer's own does, so it carries on to
+the next one under the same rules, hop by hop, through any number of
+patch sets (CAR-443; owner, 2026-12-05: "change marks don't carry over
+from more than 1 patchset ago" was a major bug). Everything else the author
 touched is reworked or new, and unreviewed. A carry is stored as a
 `carried` event when the reviewer first acts on the new patch set, and a
 carried event that doesn't check out (an unknown patch set, a source that
@@ -272,6 +275,22 @@ comment here"), and the server refuses it before calling GitHub
 (`DiffLine.offGithub`, CAR-293). A GitHub refusal of lines that check
 out says the PR moved on, with refresh.
 
+## The since view shows only what changed since
+
+A comparison of two patch sets (PS*n* → PS*m* or → the PR's head) shows
+only what changed between them (owner, 2026-12-05: "it should only show
+diffs between ps2 and ps1"; the reviewer: "I shouldn't see any other
+diffs in this view"). A line unchanged since PS*n* has no row of its own
+there, even one left unreviewed at PS*n*, and a file the author didn't
+touch since shows nothing ("Nothing to read since PS*n*"). Such lines
+are the full diff's (base → head): that is where everything still
+unreviewed is found, and the since view surfaces them in no form (no
+row, banner, toggle, collapsed section or count). Its counts, the
+header's box and "Mark remaining", the file's finish and the "to read"
+count only the rows it shows (`sinceUnits`, CAR-444). The agent's `diff`
+read of a since view is the page's: the same files and rows, no
+leftover lines named.
+
 ## Re-review never hides a change
 
 The since view, the "needs eyes" filter, carried marks, thread placement
@@ -283,9 +302,15 @@ submodule pointer or a rename reverted since) too, with its label and a box of i
 own (CAR-297); a thread that can't be placed is listed under its
 file or under "Not in this comparison" until it is resolved; a failure
 says so where the answer would be. "Nothing to read" and "nothing to
-re-read" show only when the engine's answer says so: an identical diff
-with no reworked, new or gone cluster. Approving again on an identical
-diff posts a review only on the reviewer's press.
+re-read" show only when the engine's answer says so: the since view's
+"Nothing to read since PS*n*" when nothing changed since PS*n* (no since
+unit left: no reworked, new or gone change between the two); it is
+green only when the full diff has nothing unreviewed either, else muted,
+never a "done", and a file untouched since but left unreviewed gets a
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+full diff's "nothing to read" is an identical diff with no reworked, new
+or gone cluster. Approving again on an identical diff posts a review only
+on the reviewer's press.
 
 A carried thread sits where it is placed now, but shows the code it was
 written on (owner, 2026-11-14): a rewritten line's card has its own
@@ -996,7 +1021,8 @@ snapshot: the full diff leaves it out, read or not; CAR-319). A line
 nobody read there that is a real change against the base (added, or
 edited, by that patch set) and that this patch set only re-indented is
 still unread. The rest of a cluster
-that no piece shows keeps its cluster's flag. A piece collapses by its
+that no piece shows is the full diff's to count, not the since view's
+(CAR-444). A piece collapses by its
 own flag, not its cluster's: a real edit since, in a cluster
 whitespace-only against the base, stays open. A file is
 nothing else when all its since units are whitespace-only (not its
@@ -1049,9 +1075,35 @@ and land below the ones shown. Until the last batch the repo's chip spins
 and Home counts nothing (the same spinners, placeholders and no "none" as
 above). A read that fails mid-way keeps the rows so far and says why; the
 spinner stops; a retry spins again (never the last read's alert) as its
-rows land. A refresh of a repo read before keeps its rows whole until it
-is done (`RepoHome.complete`, `progress`; the page's next ask sends
-`seen` and the server answers at the next batch). A page that already
+rows land (`RepoHome.complete`, `progress`; the page's next ask sends
+`seen` and the server answers at the next batch).
+
+A refresh of a repo read before never holds its rows (CAR-415: re-reading
+every PR's details held them 14 s): the ask answers at once with the last
+whole list, `refreshing` while the read goes on in the background, and
+the page's next ask (`wait`) is answered as that read ends; Home's
+spinner turns meanwhile, the rows and counts stay whole. A row whose
+details are old shows greyed and busy while that read is out (owner,
+2026-12-03, option B; `HomeRow.stale` "refreshing", `aria-busy`): its
+content dimmed (never its actions or their popovers), its values still
+shown and counted, a small spinner laid over the row's start, and its
+repo chip's icon a spinner in place. Old means read longer ago than the
+details' max age plus the longer of 30 minutes and `refresh.minutes`
+plus 5 minutes for a read's own duration (`staleDetailsMs`: 2 h 35 min
+by default). An open tab asks every
+`refresh.minutes`, at most 30 minutes apart, and each read re-reads every
+PR within its own max age, so rows a live tab keeps current never get
+there; only rows left unread for a while do (no tab open, a hidden tab,
+reads failing). The read landing shows the row at full strength; one
+that fails (or, rarely, misses it) leaves it marked "Not refreshed" (a
+warning sign), never like a fresh row. Its sub-rows stay at full
+strength: their coverage comes from the review refs. Refresh and Retry (`fresh`) still answer once their read is done. A read lists the
+repo's PRs and reads again the details only of PRs whose `updatedAt`
+moved, whose checks were running, or whose facts passed their own max
+age: 1½ to 2 hours, spread by PR number (`detailsMaxAge`), and a read
+that re-reads a PR for its age fills its last batch with the PRs nearest
+theirs, so a repo's PRs expire a batch at a time, never all at one read (a
+read of moved PRs alone fills nothing). A page that already
 shows a whole list (the server restarted, or forgot the repo) asks with
 `whole` and gets only a whole answer: a list never shrinks to a batch;
 if that read fails, the list stays with the failure on it.
@@ -1270,10 +1322,9 @@ question would be on someone else's behalf, or about a past moment.
   since). An unchanged file in the since view can still hold lines to
   read (`progress` says). The since view lists every file the
   page's since view shows: one its engine says the author changed (never
-  decided from the hunks' count), and one with lines left unreviewed at
-  that patch set that nothing carries (CAR-216's "not reviewed in PSn"
-  pieces), each file saying `changed` and those lines as
-  `notReviewedThen`, so the agent never presents them as new code. crb
+  decided from the hunks' count), each saying `changed`; lines left
+  unreviewed at that patch set are no part of it, as on the page
+  (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is

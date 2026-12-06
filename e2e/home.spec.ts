@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
+import { staleDetailsMs } from "../src/server/home/homeService";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
 import { refsChanged } from "../src/server/review/refStamp";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
@@ -374,6 +375,112 @@ test("a started review whose patch set's commits aren't readable shows as not co
 		"Coverage not counted: commits not in crb's clone",
 	);
 	await expectNoPageOverflow(page);
+});
+
+test("a row whose saved details are old shows greyed and busy while its repo refreshes, then at full strength (CAR-415)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const made = await setup(workdir, pr);
+	const crb = await startCrb();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await goHome(page, crb.url);
+	const row = (title: string) =>
+		page.getByTestId("home-row").filter({ hasText: title });
+	const old = row("Snooze PRs from the inbox");
+	const fresh = row("Rate-limit gh polling per repo");
+	await expect(fresh).toBeVisible();
+	await expect(old).not.toHaveAttribute("data-stale");
+	// PR 1's details read a while ago (past staleDetailsMs at any
+	// refresh.minutes up to 60), PR 2's just now; the repo's next ask reads
+	// it, and PR 1's details read is held.
+	expect(await crb.homeAge("acme/api", staleDetailsMs(60) + 60_000, [1])).toBe(
+		1,
+	);
+	made.editScenario((s) => {
+		s.hold = ["homePr:1"];
+	});
+	await page.reload();
+	await expect(old).toHaveAttribute("data-stale", "refreshing");
+	await expect(old).toHaveAttribute("aria-busy", "true");
+	// Its values still show (they're real, just old), greyed: its content,
+	// never the row itself (its actions' popovers stay on top).
+	await expect(old.locator('[data-col="title"]')).toHaveCSS("opacity", "0.5");
+	await expect(old).toHaveCSS("opacity", "1");
+	await expect(old.getByRole("link")).toBeVisible();
+	// Its own spinner, wherever the page is scrolled.
+	await expect(old.getByRole("img", { name: "Refreshing" })).toBeVisible();
+	await expect(fresh.getByRole("img", { name: "Refreshing" })).toHaveCount(0);
+	const chip = page.getByTestId("view-repo").filter({ hasText: "acme/api" });
+	await expect(
+		chip.getByRole("img", { name: "Refreshing acme/api" }),
+	).toBeVisible();
+	await expect(fresh).not.toHaveAttribute("data-stale");
+	await expect(fresh).not.toHaveAttribute("aria-busy");
+	await expect(fresh.locator('[data-col="title"]')).toHaveCSS("opacity", "1");
+	await expectNoPageOverflow(page);
+	// A plain spot of its meta (turn, coverage, age: most of the row on a
+	// phone) still opens the PR: the title link's stretched overlay takes
+	// it, only the meta's signs take their own.
+	const meta = old.getByTestId("row-meta");
+	await meta.scrollIntoViewIfNeeded();
+	const hits = await meta.evaluate((el) => {
+		const link = el.closest("li")?.querySelector("a");
+		const r = el.getBoundingClientRect();
+		const out = { link: 0, sign: 0, meta: 0 };
+		for (let i = 1; i < 10; i++) {
+			for (let j = 1; j < 4; j++) {
+				const hit = document.elementFromPoint(
+					r.left + (r.width * i) / 10,
+					r.top + (r.height * j) / 4,
+				);
+				if (hit && link?.contains(hit)) out.link++;
+				else if (hit?.closest(".z-10") && el.contains(hit)) out.sign++;
+				else out.meta++;
+			}
+		}
+		return out;
+	});
+	expect(hits.meta).toBe(0);
+	expect(hits.link).toBeGreaterThan(0);
+	if (!isMobile) {
+		// A greyed row's Snooze opens over the rows below it, opaque.
+		const panel = await rowAction(page, old, "Snooze");
+		await expect(panel).toBeVisible();
+		await panel.scrollIntoViewIfNeeded();
+		const box = await panel.boundingBox();
+		const rowBox = await old.boundingBox();
+		if (!box || !rowBox) throw new Error("no boxes");
+		const below = rowBox.y + rowBox.height;
+		expect(box.y + box.height).toBeGreaterThan(below + 20);
+		const onTop = await panel.evaluate(
+			(el, { xs, ys }) =>
+				xs.every((x) =>
+					ys.every((y) => el.contains(document.elementFromPoint(x, y))),
+				),
+			{
+				xs: [box.x + 8, box.x + box.width / 2, box.x + box.width - 8],
+				ys: [
+					Math.max(box.y, below) + 8,
+					(Math.max(box.y, below) + box.y + box.height) / 2,
+					box.y + box.height - 8,
+				],
+			},
+		);
+		expect(onTop).toBe(true);
+		await expect(panel).toHaveCSS("opacity", "1");
+		await page.keyboard.press("Escape");
+		await expect(panel).toBeHidden();
+	}
+	release(made.scenarioPath, "homePr:1");
+	await expect(old).not.toHaveAttribute("data-stale");
+	await expect(old).not.toHaveAttribute("aria-busy");
+	await expect(old.locator('[data-col="title"]')).toHaveCSS("opacity", "1");
+	await expect(old.getByTestId("row-refreshing")).toHaveCount(0);
+	await expect(chip.getByTestId("repo-refreshing")).toHaveCount(0);
 });
 
 test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({

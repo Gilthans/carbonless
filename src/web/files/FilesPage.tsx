@@ -726,7 +726,7 @@ export function FilesPage() {
 		if (!data) return [];
 		const ordered = treeOrder(data.files);
 		if (!eyesOnly || !byFile) return ordered;
-		return ordered.filter((f) => eyesOf(f, byFile.get(f.index)) !== "carried");
+		return ordered.filter((f) => eyesOf(f, byFile.get(f.index)) === "read");
 	}, [data, eyesOnly, byFile]);
 	const stale = useSyncStale();
 	// False while another page shows (kept mounted, hidden): measuring and
@@ -1013,8 +1013,10 @@ export function FilesPage() {
 			// The since view's files the engine answered: left while a unit
 			// the bar counts is unmarked (countedUnits: with "Ignore
 			// whitespace" on, a file of nothing else is skipped, as the full
-			// diff skips one, CAR-218).
-			sinceAnswer && unitIndexes.has(f.index)
+			// diff skips one, CAR-218). One with no unit has nothing left
+			// here, even with lines left unreviewed at the compared patch
+			// set (the full diff's, CAR-444).
+			sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
 				? sinceCounted.units.some(
 						(u) => u.index === f.index && u.state === "unreviewed",
 					)
@@ -1606,6 +1608,7 @@ export function FilesPage() {
 			revealSeq={reveal}
 			opened={openedIndex}
 			eyesOf={byFile ? (f) => eyesOf(f, byFile.get(f.index)) : undefined}
+			eyesFrom={sinceView.from ?? undefined}
 			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
 			find={findMarks ? find.tree : undefined}
 			tabs={{
@@ -1766,6 +1769,12 @@ export function FilesPage() {
 						}
 					: undefined
 			: undefined;
+	// The full diff has nothing unreviewed left (the since view's "nothing
+	// to read" is then a done, else only "nothing changed here").
+	const fullDone =
+		data?.files.every((f) =>
+			f.clusters.every((c) => c.state !== "unreviewed"),
+		) ?? false;
 	const emptySince =
 		since !== null &&
 		sinceView.answer &&
@@ -1981,7 +1990,15 @@ export function FilesPage() {
 											{emptySince && (
 												<p
 													data-testid="since-empty-all"
-													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-ok/30 bg-ok/10 px-3 text-sm text-ink"
+													// Green only when the full diff has nothing left
+													// either: lines left unreviewed at PS n and untouched
+													// since are no "done" (CAR-444), muted, never named.
+													data-tone={fullDone ? "ok" : "muted"}
+													className={`mt-3 flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm text-ink ${
+														fullDone
+															? "border-ok/30 bg-ok/10"
+															: "border-line bg-overlay"
+													}`}
 												>
 													{emptySince}
 													{(whitespaceLeftOut ?? 0) > 0 && (
