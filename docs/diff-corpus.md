@@ -1,0 +1,166 @@
+# Diff corpora (`pnpm score-diff`)
+
+A corpus is a set of diffs, each a commit range (and, for the since view, an
+earlier patch set and its marks) with what a reviewer expects to see.
+`pnpm score-diff` draws every case the page's way and checks it, so a change
+to the diff (line diff, pairing, the since view's cut, word marks) is
+measured on every reported bad diff before it ships (CAR-450), as
+`pnpm score-carry` measures thread carry-over
+([thread-carry-corpus.md](thread-carry-corpus.md)).
+
+```
+pnpm score-diff <corpus.json> [--repo <dir>] [--out <dir>]
+  [--compare <previous score-diff.json>] [--html <file>]
+  [--labels <labels.json>] [--only <id prefix>] [--quiet]
+```
+
+It prints each case's rows as text (`--quiet`: only failures and the
+summary), every expectation's result and a summary that keeps tracked
+failures apart from regressions:
+
+```
+9 case(s): expectations 50 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing
+```
+
+`--out` writes `score-diff.json` (every case's renderings, counts and
+results); `--compare` takes an earlier one and lists every case whose rows
+changed, with both renderings, judged by its expectations: `improved` (some
+now pass, none now fail), `worse` (the reverse), `unclear` (both, or none
+changed) or `unlabelled` (no expectations: a human's call). `--html` writes
+that comparison as a static page (before and after side by side, the rows
+that changed outlined, the counts that moved), the way the impact of a diff
+change is shown to the owner; `--labels` (`{ "<case id>": { "verdict":
+"worse", "why": "…" } }`) puts a human's verdicts on it. Exit 0 when it ran
+(failing expectations included), 2 when it couldn't.
+
+## How a case is drawn
+
+Nothing is re-implemented: the replay calls the page's own path.
+
+- Full diff: `buildSnapshot` of the merge base and the head, then
+  `loadFileHunks` (the server's display hunks).
+- Since view: both snapshots, the earlier one's marks as review states,
+  `traceRereview` and `answerRereview` (the rereview engine), then
+  `interdiffFileHunks` with the answer's marks (the since view's hunks and
+  pieces).
+- Then, per hunk, `hunkLayout` (`src/web/files/hunkLayout.ts`, what
+  DiffBody's HunkRows draws: the pieces as `starts`, `hunkView`'s runs,
+  pairs and groups, `layoutRows` side by side, `groupSpans`) and
+  `hunkWords` (every word mark, waited for).
+
+To compare two builds, run each build's `score-diff` (two worktrees, the
+tool's commit on both) with `--out`, then the second with `--compare` the
+first's file.
+
+## Format
+
+```json
+{
+	"version": 1,
+	"repo": "repo.git",
+	"base": "base",
+	"cases": [
+		{
+			"id": "car-442/marked",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "all",
+			"paths": ["car442/limits.ts"],
+			"views": { "diff": ["since"], "ignoreWhitespace": [true, false] },
+			"expect": [
+				{ "pair": [2, 2], "tags": ["known-bad:CAR-442"] },
+				{ "words": { "new": 2, "text": "50" }, "views": { "ignoreWhitespace": false } }
+			],
+			"tags": ["since-cut"]
+		}
+	]
+}
+```
+
+- `repo`: the repository, relative to the corpus file (`--repo` overrides
+  it, relative to the working directory). A bare clone is enough.
+- `base`: the base branch's revision (the corpus's, or the case's own). A
+  snapshot's base is the merge base of its head and `base`.
+- `head`: the head (the full diff's, and the since view's later patch set).
+- `earlier`: the earlier patch set's head, for the since view.
+- `marks`: the earlier patch set's marks: `"none"` (default), `"all"`
+  (every cluster reviewed) or `{ "lines": { "<path>": [[from, to]] } }`
+  (its added lines, new-side numbers, inclusive).
+- `paths`: the files to draw (default: every file the head changes).
+- `views`: each list's values, every combination: `diff` (`full`,
+  `since`), `ignoreWhitespace` (`true`, `false`), `layout` (`unified`,
+  `side-by-side`). Default: all of them (the since view only with
+  `earlier`).
+- `expect`: one of
+  - `pair: [old, new]`: the two lines pair (a word-mark pair, a two-sided
+    `~` row, or one group) and are drawn together: in one run, and side by
+    side on one row (a group: in one run);
+  - `noPair: [old, new]`: they don't pair;
+  - `tilde: [old, new]`: they are one two-sided `~` row (Ignore whitespace
+    on);
+  - `words: { "old" | "new": line, "text": "…" }`: the line's word marks
+    cover the text (its first occurrence).
+
+  Line numbers: a removed line's on the old side (the base in the full
+  diff, the earlier patch set in the since view), an added line's on the
+  head. Each may name its `path` (needed when the case has several), the
+  `views` it applies to (`{ "diff": "since", "ignoreWhitespace": true }`,
+  default every view of the case), `tags` and a `note`. A
+  `known-bad:CAR-NNN` tag (the expectation's or the case's) says a ticket
+  tracks the failure: it counts as known-bad, not as a regression, and
+  "known-bad now passing" says when to drop the tag.
+- `tags`, `note`: labels and a line of context.
+
+A malformed corpus is refused before anything runs, each problem named
+(exit 2).
+
+## The rendering
+
+```
+── piece 2, since only, removed, whitespace only, folded ──
+~-   4    ✓│ ⇥⇥f();
+── piece 3, of cluster 1 ──
+-    3     │ ⇥if (a⟦ && b⟧) {  ⇄+3
++        3 │ ⇥if (a) {  ⇄-3
+```
+
+A hunk header, then each run: a context run plain, a cluster's (full diff)
+or piece's (since view) under a `──` heading (the cluster or piece by
+order, a since-only piece, reverted or removed, whitespace only, and
+`folded` when Ignore whitespace folds it). Unified rows: `-`, `+`, ` `, `~`
+a two-sided whitespace-only row, `~-`/`~+` a one-sided one; the old and
+new numbers; `✓` a removed line that held a mark at the earlier patch set;
+⟦…⟧ word marks; ⇥ a tab; `⇄±N` a line's partner (`apart` when drawn in
+another run); `{Line 2 split into 2–3}` a group. Side by side: one row of
+the table per line, old `│` new. The counts (`pairs`, `apart`, one- and
+two-sided `~` rows, groups, marked lines) are the comparison's hints, and
+`lost` (a changed line not drawn exactly once) must always be 0.
+
+## The seed corpus
+
+`test/fixtures/score-diff/corpus.json` holds synthetic versions of every
+bad-diff ticket so far, on a throwaway repo (`seed.ts` beside it, built by
+`scripts/score-diff.test.ts`; `tsx test/fixtures/score-diff/seed.ts <dir>`
+builds it for a run by hand): CAR-429 and CAR-442 (the since view's cut,
+with and without PS1 marks), CAR-220 (a block moved out of an if-branch),
+CAR-221 (a line kept whole, its added text wrapped), CAR-88's Clear/Touch
+and a re-indent histogram would split, and CAR-130's split as a guard. The
+expectations say the right result; those the tickets track are
+`known-bad`, and the test asserts they fail as tracked.
+
+## A sweep of public PRs
+
+```
+node scripts/pairing-corpus.mjs <dir> --ps1 [--per-language N] [--files N]
+tsx scripts/score-diff-sweep.ts <dir> [--out <dir>/score-diff]
+pnpm score-diff <dir>/score-diff/corpus.json --quiet --out <run>
+```
+
+The first fetches recent merged PRs of popular public repos (`gh api`, GET
+only), each picked file at the merge base, the PR's middle commit (`--ps1`:
+the earlier patch set) and its head. The second builds a repository (one
+base → ps1 → head history per PR) and a corpus with, per file, a full-diff
+case and two since-view cases (ps1 → head with every ps1 cluster marked,
+and with none). It has no expectations: its comparisons are unlabelled, for
+a human. The data is other people's code: it stays outside this
+repository, as do corpora from real reviews.

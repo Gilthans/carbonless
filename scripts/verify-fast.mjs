@@ -278,6 +278,13 @@ const E2E_MAP = [
 	[/^src\/server\/review\//, ["files", "persistence"]],
 	// score-carry.test.ts's example corpus.
 	[/^test\/fixtures\/score-carry\//, []],
+	// score-diff.test.ts's seed corpus (CAR-450).
+	[/^test\/fixtures\/score-diff\//, []],
+	// HunkRows' runs and pairs, pure (DiffBody's, CAR-450).
+	[
+		/^src\/web\/files\/hunkLayout\.ts$/,
+		["markable", "inlineDiff", "linePairing", "split-lines"],
+	],
 	// Unit-test data (wordBlocks.fixture.test.ts); inlineDiff.spec.ts reads
 	// a few of its cases.
 	[/^test\/fixtures\/inline-diff\//, ["inlineDiff"]],
