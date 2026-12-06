@@ -1088,8 +1088,9 @@ describe("the book menu asks before Remove and Delete", () => {
 		expect(
 			screen.getByRole("button", { name: "Delete? Click again" }),
 		).toBeInTheDocument();
+		// One Escape closes the menu, and with it the question.
 		await user.keyboard("{Escape}");
-		await user.keyboard("{Escape}");
+		expect(screen.queryByTestId("glossary-book-menu")).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Book actions" }));
 		expect(
 			screen.getByRole("button", { name: "Delete book" }),
@@ -1127,7 +1128,7 @@ describe("Use in another review: search", () => {
 		repo: string;
 		number: number;
 	}) {
-		routes["GET /api/home"] = () =>
+		routes["GET /api/home"] ??= () =>
 			json({ startedRepos: [], refreshMinutes: 5 });
 		act(() => openGlossary({ kind: "list" }));
 		const { client, user } = show();
@@ -1141,7 +1142,7 @@ describe("Use in another review: search", () => {
 		await user.click(
 			screen.getByRole("button", { name: "Use in another review…" }),
 		);
-		return user;
+		return Object.assign(user, { client });
 	}
 
 	it("searching shows a skeleton, never No matching PRs, then PRs only, never repos", async () => {
@@ -1153,7 +1154,7 @@ describe("Use in another review: search", () => {
 			"retry",
 		);
 		await expectLoadingThen({
-			loading: () => screen.queryByRole("status", { name: "Searching GitHub" }),
+			loading: () => screen.queryByRole("status", { name: "Searching" }),
 			empty: [
 				() => screen.queryByText(/no matching prs/i),
 				() => screen.queryByTestId("review-picker-empty"),
@@ -1236,5 +1237,60 @@ describe("Use in another review: search", () => {
 		await waitFor(() =>
 			expect(screen.getByText(/no matching prs/i)).toBeInTheDocument(),
 		);
+	});
+
+	it("closing the picker while the review opens adds nothing", async () => {
+		routes["GET /api/home/search"] = () =>
+			json(result([searchPr(500, "Second PR")]));
+		const opening = heldJson();
+		answer = (method, path) =>
+			method === "POST" && path === "/api/reviews"
+				? (opening.response as unknown as Response)
+				: json(null, 204);
+		const user = await openPicker();
+		const box = screen.getByRole("combobox", { name: "Find a PR" });
+		await user.type(box, "second");
+		await screen.findByRole("option");
+		await user.type(box, "{Enter}");
+		await waitFor(() =>
+			expect(screen.getByTestId("review-picker-status")).toHaveTextContent(
+				"Opening the review",
+			),
+		);
+		await user.keyboard("{Escape}");
+		expect(screen.queryByTestId("review-picker")).toBeNull();
+		opening.release({ id: "rv-new", url: "" });
+		// Settled: the open's answer is in (its callbacks ran), and nothing
+		// followed it.
+		await waitFor(() =>
+			expect(
+				user.client
+					.getMutationCache()
+					.getAll()
+					.map((m) => m.state.status),
+			).toContain("success"),
+		);
+		expect(writes.filter((w) => w.path.endsWith("/glossary/books"))).toEqual(
+			[],
+		);
+	});
+
+	it("with nothing typed, no review of this review's PR is offered", async () => {
+		routes["GET /api/home"] = () =>
+			json({ startedRepos: ["acme/ingest"], refreshMinutes: 5 });
+		const pinned = homeRow(412, "OPEN", "This PR", "rv-pinned");
+		routes["GET /api/home/repos/acme/ingest"] = () =>
+			json({
+				repo: "acme/ingest",
+				rows: [pinned, homeRow(88, "OPEN", "Prorate upgrades", "rv-88")],
+				refreshedAt: new Date().toISOString(),
+				error: null,
+				complete: true,
+			});
+		await openPicker({ owner: "acme", repo: "ingest", number: 412 });
+		await screen.findByText("Prorate upgrades");
+		expect(
+			screen.getAllByTestId("review-pick").map((b) => b.dataset.review),
+		).toEqual(["rv-88"]);
 	});
 });

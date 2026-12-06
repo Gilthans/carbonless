@@ -461,8 +461,11 @@ function BookHeader(props: {
 	);
 }
 
-const MENU_ITEM =
-	"flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
+const MENU_ITEM_BASE =
+	"flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
+const MENU_ITEM = `${MENU_ITEM_BASE} text-ink hover:bg-pressed`;
+/** An armed item: the warning tone, hovered or not. */
+const MENU_ITEM_ARMED = `${MENU_ITEM_BASE} ${ARMED_TONE} hover:bg-warn/25`;
 
 /** What an armed item asks, for its second click. */
 const CONFIRM = {
@@ -474,7 +477,7 @@ const CONFIRM = {
  * A book's menu. Remove from this review and Delete book ask first: the
  * first click arms the item (its question as its name, said aloud too),
  * a second click does it; it disarms after a while, on leaving the item,
- * on another item, on Escape, or as the menu closes (`useConfirmArm`).
+ * on another item, or as the menu closes (Escape too: `useConfirmArm`).
  */
 function BookMenu(props: {
 	book: { id: string; name: string };
@@ -507,13 +510,6 @@ function BookMenu(props: {
 				},
 				onBlur: () => {
 					if (armed) arm.disarm();
-				},
-				onKeyDown: (e: React.KeyboardEvent) => {
-					if (e.key === "Escape" && armed) {
-						// The question only: the menu stays.
-						e.stopPropagation();
-						arm.disarm();
-					}
 				},
 			},
 		};
@@ -565,7 +561,7 @@ function BookMenu(props: {
 				type="button"
 				disabled={remove.isPending}
 				{...removeItem.props}
-				className={`${MENU_ITEM} ${removeItem.armed ? ARMED_TONE : ""}`}
+				className={removeItem.armed ? MENU_ITEM_ARMED : MENU_ITEM}
 			>
 				{removeItem.text}
 			</button>
@@ -573,7 +569,11 @@ function BookMenu(props: {
 				type="button"
 				disabled={del.isPending}
 				{...deleteItem.props}
-				className={`${MENU_ITEM} ${deleteItem.armed ? ARMED_TONE : "text-bad"}`}
+				className={
+					deleteItem.armed
+						? MENU_ITEM_ARMED
+						: `${MENU_ITEM_BASE} text-bad hover:bg-pressed`
+				}
 			>
 				<TrashIcon size={14} aria-hidden />
 				{deleteItem.text}

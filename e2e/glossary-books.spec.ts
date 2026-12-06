@@ -637,7 +637,7 @@ test("Use in another review: a search finds a PR by title, starts its review and
 		.getByRole("option")
 		.filter({ hasText: `#${second.number}` });
 	await expectLoadingThen({
-		loading: picker.getByRole("status", { name: "Searching GitHub" }),
+		loading: picker.getByRole("status", { name: "Searching" }),
 		empty: [
 			picker.getByText(/no matching prs/i),
 			picker.getByTestId("review-picker-empty"),

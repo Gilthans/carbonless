@@ -40,15 +40,22 @@ export interface ReviewChoice {
 	row: HomeRow;
 }
 
-/** Open PRs first, then newest activity; one choice per started review. */
+/**
+ * Open PRs first, then newest activity; one choice per started review.
+ * Never review `exclude`, nor any review of PR `excludePr` (this review's:
+ * its other reviews, e.g. one pinned to a head, are the same PR).
+ */
 export function reviewChoices(
 	rows: readonly HomeRow[],
 	exclude: string | null,
+	excludePr?: Pr,
 ): ReviewChoice[] {
 	const out: ReviewChoice[] = [];
-	for (const row of rows)
+	for (const row of rows) {
+		if (excludePr && samePr(row, excludePr)) continue;
 		for (const review of row.reviews)
 			if (review.id !== exclude) out.push({ review, row });
+	}
 	const open = (c: ReviewChoice) => (c.row.state === "OPEN" ? 0 : 1);
 	return out.sort(
 		(a, b) =>
@@ -97,13 +104,15 @@ export function ReviewPicker(props: {
 			if (id === boundReviewId()) throw new ApiError(409, "That's this review");
 			return id;
 		},
-		onSuccess: (id) => props.onPick(id),
 	});
 	const busy = !!props.busy || open.isPending;
 	const choose = (option: SearchOption | undefined) => {
 		if (!option || busy) return;
-		if (option.kind === "pr") open.mutate(option.pr);
-		else if (option.kind === "open") open.mutate(option);
+		// The call's own onSuccess: it never fires once the picker is gone
+		// (closed while the review opened), so a cancel adds nothing.
+		if (option.kind === "repo") return;
+		const pr = option.kind === "pr" ? option.pr : option;
+		open.mutate(pr, { onSuccess: props.onPick });
 	};
 	const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
 		if (keys.onKeyDown(e)) return;
@@ -159,7 +168,7 @@ export function ReviewPicker(props: {
 									? "Opening the review"
 									: busy
 										? "Adding the book"
-										: "Searching GitHub"}
+										: "Searching"}
 							</span>
 						</>
 					) : null}
@@ -192,10 +201,10 @@ export function ReviewPicker(props: {
 						render={(option) => <PrOption option={option} words={words} />}
 					/>
 				) : (
-					<SkeletonRows label="Searching GitHub" rows={2} />
+					<SkeletonRows label="Searching" rows={2} />
 				)
 			) : (
-				<StartedReviews busy={busy} onPick={props.onPick} />
+				<StartedReviews busy={busy} self={self} onPick={props.onPick} />
 			)}
 			{props.children}
 		</PickerShell>
@@ -230,9 +239,10 @@ function PrOption(props: { option: SearchOption; words: string[] }) {
 	);
 }
 
-/** The reviewer's started reviews, open PRs first; this one left out. */
+/** The reviewer's started reviews, open PRs first; this review's PR left out. */
 function StartedReviews(props: {
 	busy: boolean;
+	self: Pr | undefined;
 	onPick: (review: string) => void;
 }) {
 	const home = useQuery(homeQuery);
@@ -242,7 +252,7 @@ function StartedReviews(props: {
 		queries: repos.map((name) => repoQuery(name, minutes)),
 	});
 	const rows = reads.flatMap((r) => r.data?.rows ?? []);
-	const shown = reviewChoices(rows, boundReviewId());
+	const shown = reviewChoices(rows, boundReviewId(), props.self);
 	// A repo whose read failed: its reviews are unknown, not none.
 	const failed = reads.filter(
 		(r) => r.isError || (r.data?.error && r.data.rows.length === 0),
