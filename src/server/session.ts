@@ -57,6 +57,7 @@ import {
 	type AgentDiff,
 	AgentDiffRequestError,
 	type AgentProgressRead,
+	type AgentProgressRequest,
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import {
@@ -1940,33 +1941,52 @@ export class Session {
 	}
 
 	/**
-	 * The reviewer's coverage of the comparison `diff` would read for the
-	 * same from/to (#agentComparison), for the agent's `progress`
-	 * (CAR-451): the full view as the page's /review?patchset= or ?head=
-	 * serves it (coverage), or the since view as the page counts it: the
-	 * engine's answer (#interdiffOf, the /rereview one), its carries laid
-	 * over a head that is no patch set yet (shownView), its units
-	 * (unitsOf) and its bar (sinceProgress). Nothing is written.
+	 * The reviewer's coverage of a comparison, for the agent's `progress`
+	 * (CAR-451): the one `diff` would read for the same from/to
+	 * (#agentComparison), or a question's own view (`view`: its target,
+	 * and the patch set its since view compares from, if any). The full
+	 * view as the page serves it (coverage: /review, ?patchset=, ?head=
+	 * with the engine's carries), or the since view as the page counts
+	 * it: the engine's answer (#interdiffOf, the /rereview one), its
+	 * carries laid over a head that is no patch set yet (shownView), its
+	 * units (unitsOf) and its bar (sinceProgress). Nothing is written.
 	 */
-	async agentProgress(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentProgressRead> {
-		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
-		const { view } = await this.coverage(
-			target === this.#snapshot
-				? undefined
-				: to !== null
-					? { patchset: to }
-					: { head: checkOid(target.head) },
-		);
-		if (since === null) {
-			return { base: target.base, head: target.head, from: null, to, view };
+	async agentProgress(c: AgentProgressRequest): Promise<AgentProgressRead> {
+		let at: AgentViewTarget | undefined;
+		let to: number | null;
+		let since: PatchsetRecord | null;
+		let nothingPushed: PatchsetRecord | undefined;
+		if ("view" in c) {
+			const { patchsets } = await this.#progress();
+			const bad = (message: string) => new AgentDiffRequestError(message);
+			const recordOf = (n: number) => {
+				const r = patchsets.find((p) => p.number === n);
+				if (!r) throw bad(`No patch set ${n}`);
+				return r;
+			};
+			at = c.view.target;
+			to =
+				"patchset" in at
+					? recordOf(at.patchset).number
+					: (patchsets.find((p) => p.head === (at as { head: string }).head)
+							?.number ?? null);
+			since = c.view.since === null ? null : recordOf(c.view.since);
+		} else {
+			const read = await this.#agentComparison(c);
+			({ to, since, nothingPushed } = read);
+			at =
+				read.target === this.#snapshot
+					? undefined
+					: to !== null
+						? { patchset: to }
+						: { head: checkOid(read.target.head) };
 		}
+		const { base, head, view } = await this.coverage(at);
+		if (since === null) return { base, head, from: null, to, view };
 		if (nothingPushed) {
 			return {
-				base: target.head,
-				head: target.head,
+				base: head,
+				head,
 				from: nothingPushed.number,
 				to: nothingPushed.number,
 				nothingPushed: nothingPushed.number,
@@ -1978,12 +1998,20 @@ export class Session {
 				},
 			};
 		}
-		const { answer } = await this.#interdiffOf(since.number, target.revision);
+		if (
+			since.revision === view.revision ||
+			(to !== null && since.number >= to)
+		) {
+			throw new AgentDiffRequestError(
+				`Patch set ${since.number} isn't before the compared head`,
+			);
+		}
+		const { answer } = await this.#interdiffOf(since.number, view.revision);
 		const shown = view.patchset === null ? overlayCarries(view, answer) : view;
 		const units = unitsOf(answer, shown);
 		return {
 			base: since.head,
-			head: target.head,
+			head,
 			from: since.number,
 			to,
 			view: shown,
@@ -3089,7 +3117,8 @@ export class Session {
 	/**
 	 * The coverage the page shows for a comparison, with its merge base and
 	 * head (the agent's `progress`): patch set `target.patchset` as reviewAt
-	 * reads it, head `target.head` as viewHead does, else the review as
+	 * reads it, head `target.head` as the page shows it (viewHead's view
+	 * with the newest patch set's carries, waited for), else the review as
 	 * review() does. It writes nothing: no patch set starts.
 	 */
 	async coverage(
@@ -3109,10 +3138,27 @@ export class Session {
 			return { base: snapshot.base, head: snapshot.head, view };
 		}
 		if (target) {
+			// As the page shows a viewed head: its view with the engine's
+			// carries from the reviewer's newest patch set laid over
+			// (useSince's overlay, shownView), computed now rather than only
+			// once the page has asked for them (viewHead), so the numbers are
+			// the page's whenever they are read (CAR-451).
 			const snapshot = await this.#headSnapshot(target.head);
-			const view = await this.viewHead(target.head);
-			if (view.revision !== snapshot.revision) {
-				throw new Error("The head's comparison moved while it was read");
+			const progress = await this.#progress([snapshot.revision]);
+			let view = buildReviewView(snapshot, progress);
+			const latest = [...(await this.#progress()).patchsets]
+				.sort((a, b) => a.number - b.number)
+				.at(-1);
+			if (
+				view.patchset === null &&
+				latest &&
+				latest.revision !== snapshot.revision
+			) {
+				const { answer } = await this.#interdiffOf(
+					latest.number,
+					snapshot.revision,
+				);
+				view = overlayCarries(view, answer);
 			}
 			return { base: snapshot.base, head: snapshot.head, view };
 		}

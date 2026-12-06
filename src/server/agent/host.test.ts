@@ -1212,8 +1212,11 @@ describe("AgentHost with a session joined through MCP", () => {
 				});
 				/** The session's agentProgress, as asked: PS1 and PS2, marks in both. */
 				let asked: unknown[];
+				/** What the stub says of the since view's interdiff. */
+				let interdiff: "available" | "unavailable";
 				const twoPatchsets = async () => {
 					asked = [];
+					interdiff = "available";
 					coverage = async (target) => {
 						asked.push({ coverage: target });
 						return {
@@ -1223,8 +1226,21 @@ describe("AgentHost with a session joined through MCP", () => {
 						};
 					};
 					sessionExtra = {
-						progress: async (c) => {
-							asked.push(c);
+						progress: async (asking) => {
+							asked.push(asking);
+							// A question's view, as from/to.
+							const c =
+								"view" in asking
+									? {
+											...(asking.view.since !== null
+												? { from: asking.view.since }
+												: {}),
+											to:
+												"patchset" in asking.view.target
+													? asking.view.target.patchset
+													: ("head" as const),
+										}
+									: asking;
 							if (c.to === 9 || c.from === 9) {
 								throw new AgentDiffRequestError("No patch set 9");
 							}
@@ -1234,6 +1250,11 @@ describe("AgentHost with a session joined through MCP", () => {
 									cluster({ key: "y", newStart: 30, oldStart: 30 }),
 								]),
 								patchset: 2,
+								progress: {
+									clusters: { total: 2, reviewed: 0, crossedOff: 1 },
+									lines: { total: 6, reviewed: 0, crossedOff: 3 },
+									files: { total: 1, reviewed: 0, crossedOff: 0, done: 0 },
+								},
 							} as ReviewView;
 							if (c.from === undefined) {
 								return {
@@ -1268,7 +1289,7 @@ describe("AgentHost with a session joined through MCP", () => {
 								since: {
 									units,
 									progress: sinceProgress(units),
-									interdiff: "available",
+									interdiff,
 								},
 							};
 						},
@@ -1301,6 +1322,55 @@ describe("AgentHost with a session joined through MCP", () => {
 					expect(asked).toEqual([{ coverage: { patchset: 1 } }]);
 				});
 
+				it("no args, holding a question asked in the since view: that since view, labelled so", async () => {
+					await twoPatchsets();
+					hostPatchsets = [
+						...PATCHSETS,
+						{
+							number: 2,
+							head: E,
+							mergeBase: C,
+							startedAt: "2026-11-02T00:00:00Z",
+						},
+					];
+					const token = await approve();
+					await host.open({
+						clientId: "c1",
+						text: "What's left since PS1?",
+						review: true,
+						view: { target: { patchset: 2 }, from: { patchset: 1 } },
+					});
+					expect(await host.sessionNext(token)).toBeTruthy();
+					const p = await host.sessionProgress(token);
+					expect(asked).toEqual([
+						{ view: { target: { patchset: 2 }, since: 1 } },
+					]);
+					expect(p.comparison).toEqual({
+						kind: "since",
+						base: D,
+						head: E,
+						from: 1,
+						patchset: 2,
+						source: "message",
+					});
+					expect(p.lines).toEqual({ total: 7, reviewed: 2, crossedOff: 1 });
+				});
+
+				it("a since view crb couldn't build as an interdiff says so", async () => {
+					await twoPatchsets();
+					interdiff = "unavailable";
+					const token = await approve();
+					const p = await host.sessionProgress(token, { from: 1, to: 2 });
+					expect(p).toMatchObject({
+						comparison: { kind: "since" },
+						interdiff: "unavailable",
+					});
+					interdiff = "available";
+					expect(
+						await host.sessionProgress(token, { from: 1, to: 2 }),
+					).not.toHaveProperty("interdiff");
+				});
+
 				it("to: 2 reads PS2's full view, whatever question is held", async () => {
 					await twoPatchsets();
 					const token = await holdingPs1();
@@ -1317,8 +1387,8 @@ describe("AgentHost with a session joined through MCP", () => {
 					const [f] = p.files as SessionProgressFile[];
 					expect(f?.crossedOff.RIGHT).toEqual([[2, 3]]);
 					expect(f?.unreviewed.RIGHT).toEqual([[30, 31]]);
-					// The page's counts for PS2.
-					expect(p.lines).toEqual({ total: 3, reviewed: 0, crossedOff: 0 });
+					// The served PS2 view's own counts, passed through.
+					expect(p.lines).toEqual({ total: 6, reviewed: 0, crossedOff: 3 });
 				});
 
 				it("from: 1, to: 2 reads the since view as its bar counts it", async () => {

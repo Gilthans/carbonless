@@ -103,6 +103,7 @@ import {
 	type AgentDiff,
 	AgentDiffRequestError,
 	type AgentProgressRead,
+	type AgentProgressRequest,
 	type AtHead,
 	analyse,
 	atHead,
@@ -370,10 +371,7 @@ export interface SessionFacts {
 		to?: number | "head";
 	}): Promise<AgentDiff>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
-	progress?(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentProgressRead>;
+	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's (Session.agentPatchsets). */
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** A text file's lines at `commit:path` from crb's clone, as the page decodes them. */
@@ -481,34 +479,48 @@ interface SessionSinceFile {
 	};
 }
 
-/** What `progress` answers: the comparison and its coverage. */
-export interface SessionProgress {
-	comparison: {
-		/** The full diff against the merge base, or the since view from patch set `from`. */
-		kind: "full" | "since";
-		/** The full view's merge base (LEFT lines' numbering), or the since view's earlier patch set's head. */
-		base: string;
-		head: string;
-		/** The since view's earlier patch set; null for the full view. */
-		from: number | null;
-		/** The compared head's patch set; null for a head that is none yet. */
-		patchset: number | null;
-		/**
-		 * `request`: the from/to asked for; else the view of the question
-		 * held, or of the reviewer's latest message in the review
-		 * conversation (`message`), or the review's default.
-		 */
-		source: "request" | "message" | "default";
-	};
-	/** The full view: lines by range. The since view: counts per file (SessionSinceFile). */
-	files: SessionProgressFile[] | SessionSinceFile[];
-	/** The page's line counts for this comparison (the since view's bar in the since view). */
-	lines: Counts;
-	/** Nothing pushed since the reviewer's last pass (this patch set): nothing to count. */
-	nothingPushed?: number;
-	/** The since view couldn't be built as an interdiff: it counts whole clusters, as the page does then. */
-	interdiff?: "unavailable";
+/** The comparison a `progress` answer describes. */
+interface ProgressComparison<K extends "full" | "since"> {
+	/** The full diff against the merge base, or the since view from patch set `from`. */
+	kind: K;
+	/** The full view's merge base (LEFT lines' numbering), or the since view's earlier patch set's head. */
+	base: string;
+	head: string;
+	/** The since view's earlier patch set; null for the full view. */
+	from: number | null;
+	/** The compared head's patch set; null for a head that is none yet. */
+	patchset: number | null;
+	/**
+	 * `request`: the from/to asked for; else the view of the question
+	 * held, or of the reviewer's latest message in the review
+	 * conversation (`message`), or the review's default.
+	 */
+	source: "request" | "message" | "default";
 }
+
+/** What `progress` answers: the comparison and its coverage, by its kind. */
+export type SessionProgress =
+	| {
+			comparison: ProgressComparison<"full">;
+			/** Lines by range. */
+			files: SessionProgressFile[];
+			/** The page's line counts for this comparison. */
+			lines: Counts;
+	  }
+	| {
+			comparison: ProgressComparison<"since">;
+			/** Counts per file, as the since view's bar counts them. */
+			files: SessionSinceFile[];
+			/** The since view's bar. */
+			lines: Counts;
+			/**
+			 * Nothing pushed since the reviewer's last patch set (this one):
+			 * no since view to count, not "nothing left to review".
+			 */
+			nothingPushed?: number;
+			/** The since view couldn't be built as an interdiff: it counts whole clusters, as the page does then. */
+			interdiff?: "unavailable";
+	  };
 
 /** A request the agent host refuses as made (the app answers 400). */
 export class AgentRequestError extends Error {}
@@ -1844,11 +1856,19 @@ export class AgentHost {
 				`The reviewer's progress can't be read now (${why}): say so, don't guess it`,
 			);
 		if (args.from !== undefined || args.to !== undefined) {
-			return this.#requestedProgress(args, fail);
+			return this.#requestedProgress(args, fail, "request");
 		}
-		const { coverage } = this.#facts();
-		if (!coverage) throw fail("this review has no coverage");
+		const { coverage, progress } = this.#facts();
 		const view = await this.#comparisonView();
+		// A question asked in the since view: that since view (principle 9).
+		if (view && "patchset" in view.from && progress) {
+			return this.#requestedProgress(
+				{ view: { target: view.target, since: view.from.patchset } },
+				fail,
+				"message",
+			);
+		}
+		if (!coverage) throw fail("this review has no coverage");
 		let read: SessionCoverage;
 		try {
 			read = await coverage(view?.target);
@@ -1873,10 +1893,11 @@ export class AgentHost {
 		};
 	}
 
-	/** `progress` with from/to: the session's agentProgress, mapped. */
+	/** `progress` read by the session's agentProgress (from/to, or a question's since view), mapped. */
 	async #requestedProgress(
-		args: { from?: number | "last"; to?: number | "head" },
+		args: AgentProgressRequest,
 		fail: (why: string) => CoverageError,
+		source: "request" | "message",
 	): Promise<SessionProgress> {
 		const { progress } = this.#facts();
 		if (!progress) throw fail("this review has no comparisons for agents");
@@ -1898,19 +1919,19 @@ export class AgentHost {
 			head: read.head,
 			from: read.from,
 			patchset: read.to,
-			source: "request" as const,
+			source,
 		};
 		if (!read.since) {
 			const { total, reviewed, crossedOff } = read.view.progress.lines;
 			return {
-				comparison: { kind: "full", ...comparison },
+				comparison: { kind: "full" as const, ...comparison },
 				files: read.view.files.map(progressFile),
 				lines: { total, reviewed, crossedOff },
 			};
 		}
 		const { total, reviewed, crossedOff } = read.since.progress.lines;
 		return {
-			comparison: { kind: "since", ...comparison },
+			comparison: { kind: "since" as const, ...comparison },
 			files: sinceFiles(read.since.units),
 			lines: { total, reviewed, crossedOff },
 			...(read.nothingPushed !== undefined
@@ -2660,14 +2681,6 @@ async function withMissingCommits(
 }
 
 /**
- * A file's coverage by line for `progress`: its clusters' reviewed,
- * crossed-off and unreviewed lines on each side (pieces.ts marksOf, as
- * the page counts them). Fails closed: a state it doesn't know is
- * unreviewed whatever lines it names, marks are cut to the cluster's
- * lines, and a line both reviewed and crossed off counts crossed off.
- * Paths and labels are sanitised.
- */
-/**
  * The since view's units by file for `progress` (CAR-451): each file's
  * lines as sinceProgress counts them, and its unmarked units by kind. A
  * unit in a state it doesn't know counts as unreviewed (fails closed).
@@ -2696,6 +2709,14 @@ function sinceFiles(units: readonly SinceUnit[]): SessionSinceFile[] {
 	return [...byIndex.entries()].sort(([a], [b]) => a - b).map(([, f]) => f);
 }
 
+/**
+ * A file's coverage by line for `progress`: its clusters' reviewed,
+ * crossed-off and unreviewed lines on each side (pieces.ts marksOf, as
+ * the page counts them). Fails closed: a state it doesn't know is
+ * unreviewed whatever lines it names, marks are cut to the cluster's
+ * lines, and a line both reviewed and crossed off counts crossed off.
+ * Paths and labels are sanitised.
+ */
 function progressFile(f: FileView): SessionProgressFile {
 	const s = sanitizeThirdParty;
 	const half = () => ({ LEFT: [] as LineRanges, RIGHT: [] as LineRanges });
@@ -2947,10 +2968,7 @@ export interface ReviewAgentSource {
 		to?: number | "head";
 	}): Promise<AgentDiff>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
-	progress?(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentProgressRead>;
+	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's. */
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** One review thread, null when GitHub doesn't list it; a deleted one says so (`unavailable`). */

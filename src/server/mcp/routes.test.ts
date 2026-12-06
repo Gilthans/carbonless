@@ -28,6 +28,7 @@ import {
 } from "../../shared/agent";
 import { sinceProgress, unitsOf } from "../../shared/rereview/sinceProgress";
 import type { RereviewAnswer, ReviewView } from "../../shared/types";
+import { shownView } from "../../web/files/since";
 import { buildApp } from "../app";
 import { type HomeConfig, HomeService } from "../home/homeService";
 import { SessionRegistry } from "../registry";
@@ -1141,11 +1142,15 @@ describe("/mcp", () => {
 				expect(r.error, JSON.stringify(r.value)).toBe(false);
 				return r.value as unknown as SinceProgress;
 			};
-			/** The engine's answer the page's since view reads (/rereview), once computed. */
-			const rereview = (from: number, to: number) =>
+			/** The engine's answer the page's since view reads (/rereview), once computed: to a patch set or a head. */
+			const rereview = (from: number, to: number | string) =>
 				vi.waitFor(
 					async () => {
-						const res = await api(`/rereview?from=${from}&to=${to}`);
+						const res = await api(
+							typeof to === "number"
+								? `/rereview?from=${from}&to=${to}`
+								: `/rereview?from=${from}&head=${to}`,
+						);
 						expect(res.statusCode, res.body).toBe(200);
 						const answer = res.json() as RereviewAnswer | { pending: true };
 						if ("pending" in answer) throw new Error("still computing");
@@ -1251,6 +1256,74 @@ describe("/mcp", () => {
 				});
 				expect(last.lines).toEqual(p.lines);
 				expect(await refs()).toBe(stored);
+			});
+
+			it("to: head past the newest patch set counts the engine's carried marks as the page does, read before the page ever asked", async () => {
+				const { h1 } = await twoPatchsets();
+				// A push past PS2 that leaves b.txt and c.txt alone.
+				const h3 = pr.moveHead({ "d.txt": "d\n" });
+				const refreshed = await api("/refresh", "POST");
+				expect(refreshed.statusCode, refreshed.body).toBe(200);
+				const client = await connect();
+				const a = await join(client);
+				const stored = await refs();
+				const full = await progressWith(client, a.token, { to: "head" });
+				expect(full.comparison).toEqual({
+					kind: "full",
+					base: pr.mergeBase,
+					head: h3,
+					from: null,
+					patchset: null,
+					source: "request",
+				});
+				// The page on that head: /review?head= with the engine's carries
+				// from the newest patch set laid over (useSince, shownView).
+				const fromPs2 = await rereview(2, h3);
+				const page = shownView(await view(`?head=${h3}`), fromPs2, new Map());
+				expect(full.lines).toEqual(page.progress.lines);
+				// b.txt's mark and c.txt's cross-off carried to h3.
+				expect(full.lines.reviewed).toBeGreaterThan(0);
+				expect(full.lines.crossedOff).toBe(1);
+				// The since view from PS1 to that head, as its bar counts it.
+				const since = await progressWith(client, a.token, {
+					from: 1,
+					to: "head",
+				});
+				expect(since.comparison).toEqual({
+					kind: "since",
+					base: h1,
+					head: h3,
+					from: 1,
+					patchset: null,
+					source: "request",
+				});
+				const fromPs1 = await rereview(1, h3);
+				const shown = shownView(await view(`?head=${h3}`), fromPs1, new Map());
+				expect(since.lines).toEqual(
+					sinceProgress(unitsOf(fromPs1, shown)).lines,
+				);
+				expect(since.files.map((f) => f.path)).toContain("d.txt");
+				// Read-only: no patch set started on h3.
+				expect(await refs()).toBe(stored);
+				expect((await view(`?head=${h3}`)).patchset).toBeNull();
+			});
+
+			it("from last to head with nothing pushed since the last patch set says nothingPushed, never an empty since view", async () => {
+				await twoPatchsets();
+				const client = await connect();
+				const a = await join(client);
+				const r = await call(client, "progress", {
+					token: a.token,
+					from: "last",
+					to: "head",
+				});
+				expect(r.error, JSON.stringify(r.value)).toBe(false);
+				expect(r.value).toMatchObject({
+					comparison: { kind: "since", from: 2, patchset: 2 },
+					nothingPushed: 2,
+					files: [],
+					lines: { total: 0, reviewed: 0, crossedOff: 0 },
+				});
 			});
 
 			it("a joined session with no question reads the PR's head with to: head", async () => {

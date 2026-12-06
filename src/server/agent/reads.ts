@@ -1,3 +1,4 @@
+import type { AgentViewTarget } from "../../shared/agent.js";
 import { inGitOrder } from "../../shared/diffHunk.js";
 import { hunkPairs } from "../../shared/hunkPairs.js";
 import type { SinceUnit } from "../../shared/pieces.js";
@@ -54,6 +55,15 @@ export interface AgentDiff {
 	/** A file's display hunks, as the page gets them (the since view's: none when unchanged since). */
 	hunks(index: number): Promise<FileHunks>;
 }
+
+/**
+ * What `progress` asks the session for (Session.agentProgress, CAR-451):
+ * from/to as `diff` takes them, or a question's own view (its target and
+ * the patch set its since view compares from, null for the full view).
+ */
+export type AgentProgressRequest =
+	| { from?: number | "last"; to?: number | "head" }
+	| { view: { target: AgentViewTarget; since: number | null } };
 
 /**
  * A comparison's coverage as the agent's `progress` reads it with from/to

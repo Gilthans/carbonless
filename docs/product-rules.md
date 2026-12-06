@@ -1331,15 +1331,19 @@ question would be on someone else's behalf, or about a past moment.
   (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
   `progress` takes the same `from`/`to` (CAR-451; one resolution, never
-  a second): without them it reads the comparison of the question held
-  (else the reviewer's latest review-conversation message, else the
-  review's default); with them, any patch set's full view, the PR's
-  head, or the since view, whatever question is held or none, for a
-  joined and a spawned agent alike. Its numbers are the page's own for
-  that comparison (the full view's coverage; the since view's units and
-  bar, `unitsOf` and `sinceProgress`, shared with the page), and every
-  answer names its comparison (kind, commits, patch sets). An unknown
-  patch set is refused, never answered as an empty comparison.
+  a second): without them it reads the comparison of the question held,
+  its since view when it was asked in one (else the reviewer's latest
+  review-conversation message, else the review's default); with them,
+  any patch set's full view, the PR's head, or the since view, whatever
+  question is held or none, for a joined and a spawned agent alike. Its
+  numbers are the page's own for that comparison (the full view's
+  coverage, a head past the newest patch set with the engine's carries
+  waited for, never only once the page has asked; the since view's units
+  and bar, `unitsOf` and `sinceProgress`, shared with the page), and
+  every answer names its comparison (kind, commits, patch sets).
+  `nothingPushed` means nothing was pushed since the last patch set, never
+  that nothing is left to review. An unknown patch set is refused, never
+  answered as an empty comparison.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is
   an error, never an empty diff. `file` reads only commits `review`
