@@ -597,8 +597,9 @@ export function sincePieces(
  *
  * Keys: a piece's added lines are all one cluster's of the viewed snapshot
  * (`clusters`), and its removed lines that cluster's or no cluster's of
- * it (a gone cluster's, one the compared patch set added, unkeyed); a
- * piece with no added line has one key. Its lines all take its key, and a
+ * it (a gone cluster's, unkeyed, or keyed only by where it sits:
+ * `placed`, the engine's fallback to the addition beside it); a piece
+ * with no added line has one key. Its lines all take its key, and a
  * `blockPiece` of their own, so `lineRuns` gives each piece as one run. A
  * removed line keyed otherwise is then marked with the cluster that
  * replaced it, as a removed line keyed to its interdiff cluster's first
@@ -621,6 +622,7 @@ export function cutSinceHunks<H extends { lines: readonly DiffLine[] }>(
 	hunks: readonly H[],
 	clusters: readonly Pick<Cluster, "key" | "kind">[],
 	ws?: SinceWhitespace,
+	placed: (line: DiffLine) => boolean = () => false,
 ): { hunks: H[]; ws?: SinceWhitespace } {
 	const owning = new Set(
 		clusters.filter((c) => c.kind === "lines").map((c) => c.key),
@@ -639,7 +641,7 @@ export function cutSinceHunks<H extends { lines: readonly DiffLine[] }>(
 		const lines: DiffLine[] = [];
 		for (const region of regionsOf(hunk.lines)) {
 			const parts = region.change
-				? cutRegion(region.lines, owning, twins)
+				? cutRegion(region.lines, owning, twins, placed)
 				: null;
 			if (!parts) {
 				lines.push(...region.lines);
@@ -711,6 +713,7 @@ function cutRegion(
 	region: readonly DiffLine[],
 	owning: ReadonlySet<string>,
 	twins: ReadonlyMap<DiffLine, DiffLine> | undefined,
+	placed: (line: DiffLine) => boolean,
 ): DiffLine[][] | null {
 	const dels = region.filter((l) => l.kind === "del");
 	const adds = region.filter((l) => l.kind === "add");
@@ -732,7 +735,7 @@ function cutRegion(
 			...adds.slice(p.addedFrom, p.addedTo),
 		];
 		if (part.length === 0) continue;
-		if (fits(part, owning)) parts.push(part);
+		if (fits(part, owning, placed)) parts.push(part);
 		else parts.push(...byKey(part));
 	}
 	return parts;
@@ -746,6 +749,7 @@ function cutRegion(
 function fits(
 	lines: readonly DiffLine[],
 	owning: ReadonlySet<string>,
+	placed: (line: DiffLine) => boolean,
 ): boolean {
 	const adds = lines.filter((l) => l.kind === "add");
 	if (adds.length === 0)
@@ -756,7 +760,7 @@ function fits(
 		(l) =>
 			l.clusterKey === key ||
 			(l.kind === "del" &&
-				(l.clusterKey === undefined || !owning.has(l.clusterKey))),
+				(l.clusterKey === undefined || !owning.has(l.clusterKey) || placed(l))),
 	);
 }
 

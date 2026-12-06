@@ -1344,6 +1344,12 @@ function sinceFileHunks(
 				b < c.oldStart + c.oldCount,
 		)?.key;
 	};
+	// Removed lines keyed by where they sit, not as a line of that cluster
+	// (its group's or its interdiff cluster's first addition, the cluster
+	// at its place): none of the cluster's own lines (pieceRanges places
+	// them, or not), so the cut may let them read with the cluster that
+	// replaced them (cutSinceHunks). By old number: the Markdown cut copies.
+	const placedBy = new Set<number>();
 	for (const hunk of hunks) {
 		// The first added line's key of each interdiff cluster, for its
 		// removed lines; in a Markdown file, of each of its block groups
@@ -1364,15 +1370,18 @@ function sinceFileHunks(
 		for (const line of hunk.lines) {
 			if (!line.clusterKey?.startsWith(TEMP)) continue;
 			const temp = line.clusterKey;
-			const key =
+			const own =
 				line.kind === "add"
 					? addKey(line)
 					: file.conflict
 						? byOld.get(line.oldNo as number)
-						: (gone(goneOld[line.oldNo as number]) ??
-							removedBy(line) ??
-							groupAdd.get(groupOf(line)) ??
-							firstAdd.get(temp));
+						: (gone(goneOld[line.oldNo as number]) ?? removedBy(line));
+			const near =
+				own !== undefined || line.kind === "add" || file.conflict
+					? undefined
+					: (groupAdd.get(groupOf(line)) ?? firstAdd.get(temp));
+			if (near !== undefined) placedBy.add(line.oldNo as number);
+			const key = own ?? near;
 			if (key === undefined) delete line.clusterKey;
 			else line.clusterKey = key;
 		}
@@ -1385,7 +1394,10 @@ function sinceFileHunks(
 				if (line.newNo !== undefined) before = line.newNo;
 				else if (line.kind === "del" && line.clusterKey === undefined) {
 					const at = clusterAt(targetClusters, before);
-					if (at) line.clusterKey = at.key;
+					if (at) {
+						line.clusterKey = at.key;
+						placedBy.add(line.oldNo as number);
+					}
 				}
 			}
 		}
@@ -1418,6 +1430,7 @@ function sinceFileHunks(
 		shown,
 		targetClusters,
 		sinceWhitespace(traced, entry.path, file, shown, sources, targetClusters),
+		(line) => line.kind === "del" && placedBy.has(line.oldNo as number),
 	);
 	const sinceHunks = cut.hunks;
 	const pieces = sincePieces(

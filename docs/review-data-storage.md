@@ -684,8 +684,9 @@ piece's lines are laid out removed then added, so a removed line and the
 added line it pairs with (its twin, a similarity pair, a split or joined
 line) are drawn, paired and marked as one piece. A piece's added lines
 are all one cluster's of the snapshot, and it takes that key: a removed
-line keyed otherwise (a gone cluster's, one the earlier patch set added)
-reads with the cluster's lines that replaced it and is marked with them,
+line keyed otherwise (a gone cluster's, or one keyed only by where it
+sits, such as a line the earlier patch set added) reads with the
+cluster's lines that replaced it and is marked with them,
 as a removal keyed to its interdiff cluster's first addition always was
 (it owns none of the cluster's lines). An added line never joins another
 cluster's piece (a base line put back stays a piece of its own, to read

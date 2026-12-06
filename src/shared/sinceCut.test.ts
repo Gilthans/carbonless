@@ -295,6 +295,27 @@ describe("the since view's cut (cutSinceHunks)", () => {
 		).toEqual(["a", "a"]);
 	});
 
+	it("a removed line keyed only by where it sits (placed) reads with the cluster that replaced it; one of another cluster's own lines doesn't", () => {
+		const { lines } = build([
+			{ dels: ["x = 1;"], adds: ["x = 2;"], keys: ["a", "b"] },
+		]);
+		const del = lines.find((l) => l.kind === "del") as DiffLine;
+		const placed = cutSinceHunks(
+			[{ newStart: 1, lines }],
+			CLUSTERS,
+			undefined,
+			(l) => l === del,
+		);
+		expect(sincePieces(placed.hunks, CLUSTERS).map((p) => p.key)).toEqual([
+			"b",
+		]);
+		const own = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS);
+		expect(sincePieces(own.hunks, CLUSTERS).map((p) => p.key)).toEqual([
+			"a",
+			"b",
+		]);
+	});
+
 	it("two viewed clusters' lines stay apart, cut where the key changes, as before", () => {
 		const { lines } = build([
 			{ dels: ["x = 1;"], adds: ["x = 2;"], keys: ["a", "b"] },
