@@ -323,5 +323,5 @@ Picked by the owner: **A**.
   approved mockup; the heart uses crb's token mix.
 - **Pending** shows the stored answer with its age in the title (the
   `checked N min ago` part), not a bare loading state, once one exists.
-- **Test hooks:** `/api/_test/home-age` ages Home's data; the e2e build's
+- **Test hooks:** `/api/_test/turn-age` ages Home's data; the e2e build's
   worker runs one poll through `__crbTestTurnTick`.
