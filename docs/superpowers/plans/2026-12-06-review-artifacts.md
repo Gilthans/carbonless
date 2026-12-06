@@ -129,3 +129,12 @@
 ## Self-review
 
 Spec coverage: attach/anyone/versions (1, 5, 7), pins (2), carry (3), own progress and marks carry (4), tab and "no threads yet" (6), agent and upload (6, 7), never merged (constraints, 5), size and sanitization (1, 5), storage doc and measurement (7). Not planned by spec: CAR-439, CAR-440. Known open item: Task 4's storage decision, to be settled in its spike.
+
+### Task 8: Since view for artifacts (added after Task 4's review; spec goal 5, principle 9)
+
+**Files:** Modify `src/server/artifacts/snapshot.ts`, `src/server/artifacts/marks.ts` (accept a since mark), `src/server/session.ts`, `src/server/app.ts` (`GET /artifacts?since=<patchset>`), `src/web/artifacts/ArtifactsPage.tsx`; tests alongside, `e2e/artifacts.spec.ts`.
+
+**Interfaces:** Consumes Tasks 3-6. Produces the since view of the tab: per path, the old head's shown version against the new head's, marks stored and carried like Task 4's, with the same "Possibly outdated" badge and unplaced group.
+
+- [ ] Write failing tests: since view diffs old-head artifacts against new-head artifacts; a path unchanged between them reads as unchanged; marks in the since view are kept apart from the full view's (as Files' `since-lines-state`); the tab's since toggle shows the same controls as Files.
+- [ ] Implement, run the tests green, `pnpm lint`, `pnpm typecheck`; commit.
