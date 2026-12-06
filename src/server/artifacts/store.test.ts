@@ -11,6 +11,7 @@ import { RefStore } from "../review/refStore.js";
 import {
 	ArtifactLimitError,
 	ArtifactStore,
+	artifactPinRef,
 	artifactsRef,
 	UnknownArtifactVersionError,
 } from "./store.js";
@@ -68,6 +69,27 @@ describe("ArtifactStore", () => {
 		expect(await store.read()).toEqual([v]);
 		// The bytes live in the tip's tree at <id>/<path>.
 		expect(git("show", `${ref}:${v.id}/notes/a.md`)).toBe("# notes");
+	});
+
+	it("attach pins the commit; a ref-less commit survives gc after the branch is force-pushed away", async () => {
+		// A PR commit only a branch holds.
+		const pr = await refs.commit(null, "pr head", [], "carol");
+		git("update-ref", "refs/heads/feature", pr);
+		const v = await store.attach({ ...text("a.md"), commit: pr });
+		const pin = artifactPinRef(REVIEW, "dan", pr);
+		expect(pin).toBe(
+			`refs/crb/reviews/${REVIEW}/reviewers/dan/artifact-pins/${pr}`,
+		);
+		expect(git("rev-parse", pin)).toBe(pr);
+		// A second attach to the same commit keeps the pin and works.
+		await store.attach({ ...text("b.md"), commit: pr });
+		expect(git("rev-parse", pin)).toBe(pr);
+		// Force-push away: the branch no longer holds it.
+		git("update-ref", "-d", "refs/heads/feature");
+		git("reflog", "expire", "--expire=now", "--all");
+		git("gc", "--prune=now", "-q");
+		expect(git("cat-file", "-t", pr)).toBe("commit");
+		expect((await store.read()).map((x) => x.id)).toContain(v.id);
 	});
 
 	it("re-attach adds a version, keeps the old", async () => {

@@ -459,6 +459,8 @@ export class RefStore {
 			events: CrbEvent[];
 			/** Files for the commit's tree (commitWithTree). */
 			files?: ReadonlyMap<string, Uint8Array>;
+			/** Refs to point at commits in the same transaction (a pin already there is left). */
+			pins?: ReadonlyMap<string, string>;
 		},
 	): Promise<string> {
 		return this.#append(ref, author, async () => {
@@ -475,6 +477,7 @@ export class RefStore {
 			summary: string;
 			events: CrbEvent[];
 			files?: ReadonlyMap<string, Uint8Array>;
+			pins?: ReadonlyMap<string, string>;
 		}>,
 	): Promise<string> {
 		checkRef(ref);
@@ -485,12 +488,19 @@ export class RefStore {
 		for (;;) {
 			attempt++;
 			const started = now();
-			const { tip, summary, events, files } = await prepare();
+			const { tip, summary, events, files, pins } = await prepare();
 			const oid = files
 				? await this.commitWithTree(tip, summary, events, author, files)
 				: await this.commit(tip, summary, events, author);
 			try {
-				await this.transaction([{ ref, newOid: oid, oldOid: tip }]);
+				const updates: RefUpdate[] = [{ ref, newOid: oid, oldOid: tip }];
+				for (const [pin, target] of pins ?? []) {
+					// Already pinned (a second file on the same commit): leave it.
+					if ((await this.tip(pin)) === null) {
+						updates.push({ ref: pin, newOid: target, oldOid: null });
+					}
+				}
+				await this.transaction(updates);
 				return oid;
 			} catch (error) {
 				if (!(error instanceof RefConflictError)) throw error;

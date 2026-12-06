@@ -27,6 +27,17 @@ import type { RefStore } from "../review/refStore.js";
 export const artifactsRef = (reviewId: string, slug: string): string =>
 	`refs/crb/reviews/${reviewId}/reviewers/${slug}/artifacts`;
 
+/**
+ * Pins `commit` (a PR commit an artifact is attached to) so it outlives a
+ * force-push and gc, as a patch set's pins do (storage doc, "Ref layout").
+ */
+export const artifactPinRef = (
+	reviewId: string,
+	slug: string,
+	commit: string,
+): string =>
+	`refs/crb/reviews/${reviewId}/reviewers/${slug}/artifact-pins/${commit}`;
+
 /** A path, type, size or commit the store refuses (the app answers 400). */
 export class ArtifactLimitError extends Error {}
 
@@ -144,6 +155,7 @@ class Unchanged {}
 
 export class ArtifactStore {
 	readonly #ref: string;
+	readonly #reviewId: string;
 	#writes: Promise<unknown> = Promise.resolve();
 
 	constructor(
@@ -155,6 +167,7 @@ export class ArtifactStore {
 		if (!isLowerUlid(reviewId))
 			throw new Error(`Invalid review id: ${reviewId}`);
 		if (!isSlug(slug)) throw new Error(`Invalid reviewer slug: ${slug}`);
+		this.#reviewId = reviewId;
 		this.#ref = artifactsRef(reviewId, slug);
 	}
 
@@ -237,6 +250,10 @@ export class ArtifactStore {
 				summary: "crb: artifact attached",
 				events: [event],
 				files: new Map([[`${event.id}/${path}`, content]]),
+				// Written with the attach: the commit stays reachable.
+				pins: new Map([
+					[artifactPinRef(this.#reviewId, this.slug, commit), commit],
+				]),
 				result: event,
 			};
 		}).then((event) => ({
@@ -299,6 +316,7 @@ export class ArtifactStore {
 			summary: string;
 			events: CrbEvent[];
 			files?: ReadonlyMap<string, Uint8Array>;
+			pins?: ReadonlyMap<string, string>;
 			result: T;
 		},
 	): Promise<T> {

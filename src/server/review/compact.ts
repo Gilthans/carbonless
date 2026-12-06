@@ -21,9 +21,9 @@ import { RefConflictError, RefStore } from "./refStore.js";
  * marks, carries, placements, agent threads) gives the same answer.
  */
 
-/** The refs holding events: meta, and each reviewer's progress, agent threads and glossary. Never a patch set's pins. */
+/** The refs holding events: meta, and each reviewer's progress, agent threads, glossary and artifacts. Never a patch set's or an artifact's pins. */
 const EVENT_REF =
-	/^refs\/crb\/reviews\/[0-9a-hjkmnp-tv-z]{26}\/(?:meta|reviewers\/([a-z0-9-]{1,64})\/(?:progress|agent\/threads|glossary))$/;
+	/^refs\/crb\/reviews\/[0-9a-hjkmnp-tv-z]{26}\/(?:meta|reviewers\/([a-z0-9-]{1,64})\/(?:progress|agent\/threads|glossary|artifacts))$/;
 const REVIEW_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 /** Tries per ref: each lost compare-and-swap race reads the new tip and builds again. */
@@ -280,7 +280,12 @@ async function compactRef(
 		]
 			.map((l) => `${l}\n`)
 			.join("")}`;
-		const oid = await store.commitMessage(null, message, author);
+		// The artifacts ref's commits carry a tree (every version's blobs):
+		// the root keeps the tip's. Every other ref's is empty.
+		const tree = ref.endsWith("/artifacts")
+			? (await runGit(store.repo, ["rev-parse", `${tip}^{tree}`])).trim()
+			: undefined;
+		const oid = await store.commitMessage(null, message, author, tree);
 		await options.beforeSwap?.(ref);
 		try {
 			await store.transaction([{ ref, newOid: oid, oldOid: tip }]);
