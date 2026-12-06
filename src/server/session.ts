@@ -55,6 +55,17 @@ import { isSafePath } from "./agent/prompt.js";
 import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import {
+	type ArtifactsState,
+	type ArtifactsView,
+	artifactsState,
+	artifactWrite,
+	foldArtifactMarks,
+	withCarries,
+} from "./artifacts/marks.js";
+import { resolveArtifacts } from "./artifacts/resolve.js";
+import { type ArtifactIo, gitArtifactIo } from "./artifacts/snapshot.js";
+import { ArtifactStore, type ArtifactVersion } from "./artifacts/store.js";
+import {
 	type HandoffDeps,
 	type KeepDeps,
 	keepAfterComment,
@@ -140,6 +151,7 @@ import {
 	waitingInput,
 } from "./rereview/threads.js";
 import { buildReviewView } from "./review/coverage.js";
+import { isSlug } from "./review/events.js";
 import {
 	clusterStates,
 	type PatchsetRecord,
@@ -3120,6 +3132,86 @@ export class Session {
 				throw error;
 			}
 		});
+	}
+
+	/**
+	 * The Review Artifacts tab (CAR-438): every attacher's versions resolved
+	 * on the current snapshot (the carry rule, resolve.ts), as a synthetic
+	 * snapshot with the viewer's own marks and their carries (marks.ts).
+	 * Its progress is artifact lines only, never the Files numbers.
+	 */
+	async artifacts(): Promise<ArtifactsView> {
+		return (await this.#artifactsState()).view;
+	}
+
+	/**
+	 * Records the viewer's marks on artifact lines, against the tab with
+	 * this `revision` (ArtifactsView.revision): a tab showing other
+	 * versions gets a StaleSnapshotError. No patch set starts.
+	 */
+	setArtifactStates(
+		revision: string,
+		changes: StateChange[],
+	): Promise<ArtifactsView> {
+		return this.#exclusive(async () => {
+			const state = await this.#artifactsState();
+			if (state.view.revision !== revision) {
+				throw new StaleSnapshotError("The artifacts changed; reload them");
+			}
+			if (changes.length === 0) return state.view;
+			// Refused before anything is written (every bad change named).
+			artifactWrite(state.snapshot, state.marks, changes);
+			await this.reviews.recordArtifactMarks(
+				this.reviewId,
+				this.viewer,
+				(current) =>
+					artifactWrite(
+						state.snapshot,
+						// The ref's own marks now, with the carries just read.
+						withCarries(foldArtifactMarks(current).marks, state.marks),
+						changes,
+					),
+			);
+			return (await this.#artifactsState()).view;
+		});
+	}
+
+	#artifactIo: ArtifactIo | null = null;
+
+	async #artifactsState(): Promise<ArtifactsState> {
+		const [versions, patchsets, events] = await Promise.all([
+			this.#artifactVersions(),
+			this.reviews.getPatchsets(this.reviewId, this.viewer),
+			this.reviews.progressEvents(this.reviewId, this.viewer),
+		]);
+		const snapshot = this.#snapshot;
+		const current = { base: snapshot.base, head: snapshot.head };
+		const earlier = patchsets.patchsets
+			.filter((p) => p.revision !== snapshot.revision)
+			.map((p) => ({ base: p.mergeBase, head: p.head }));
+		this.#artifactIo ??= gitArtifactIo(this.repo);
+		return artifactsState({
+			resolved: resolveArtifacts(versions, earlier, current),
+			versions,
+			at: current,
+			events,
+			io: this.#artifactIo,
+		});
+	}
+
+	/** Every attacher's live versions of this review (one ref each). */
+	async #artifactVersions(): Promise<ArtifactVersion[]> {
+		const refs = new RefStore(this.repo);
+		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;
+		const tips = await refs.tips([prefix]);
+		const slugs = [...tips.keys()].flatMap((ref) => {
+			const m = /^([^/]+)\/artifacts$/.exec(ref.slice(prefix.length));
+			return ref.startsWith(prefix) && m?.[1] && isSlug(m[1]) ? [m[1]] : [];
+		});
+		const all = await Promise.all(
+			slugs.map((slug) => new ArtifactStore(refs, this.reviewId, slug).read()),
+		);
+		return all.flat();
 	}
 
 	/**
