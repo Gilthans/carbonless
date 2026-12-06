@@ -1,5 +1,7 @@
 import {
 	AlertFillIcon,
+	ColumnsIcon,
+	DiffIcon,
 	FileBinaryIcon,
 	FileCodeIcon,
 	FileIcon,
@@ -15,13 +17,18 @@ import { Tooltip } from "../../Tooltip";
 import type { CompareMode } from "./image/ImageCompare";
 import { type RendererFile, type RendererId, rendererChoices } from "./index";
 
-/** One way to see a file: a renderer, and for Image its compare mode. */
-export type ViewId = CompareMode | RendererId;
+/** A Mermaid file's two versions: one merged diagram, or side by side (CAR-436). */
+export type DiagramMode = "inline" | "split";
+
+/** One way to see a file: a renderer, and for Image or Mermaid its mode. */
+export type ViewId = CompareMode | DiagramMode | RendererId;
 
 export interface ViewOption {
 	id: ViewId;
 	renderer: RendererId;
 	mode?: CompareMode;
+	/** Mermaid's: merged or side by side. */
+	diagramMode?: DiagramMode;
 	label: string;
 	icon: Icon;
 	/** Why it can't be picked: the button stays (greyed, focusable) and says why. */
@@ -63,6 +70,23 @@ const DIAGRAM: ViewOption = {
 	label: "Rendered",
 	icon: WorkflowIcon,
 };
+/** A modified Mermaid file's Rendered, as its two modes (CAR-436). */
+const DIAGRAM_MODES: ViewOption[] = [
+	{
+		id: "inline",
+		renderer: "mermaid",
+		diagramMode: "inline",
+		label: "Inline",
+		icon: DiffIcon,
+	},
+	{
+		id: "split",
+		renderer: "mermaid",
+		diagramMode: "split",
+		label: "Side by side",
+		icon: ColumnsIcon,
+	},
+];
 const OTHERS: Record<"text" | "binary", ViewOption> = {
 	text: { id: "text", renderer: "text", label: "Text", icon: FileCodeIcon },
 	binary: {
@@ -80,7 +104,11 @@ const OTHERS: Record<"text" | "binary", ViewOption> = {
  * `rendererChoices` offers it.
  * None for a file with one renderer: it gets no switch at all.
  */
-export function viewOptions(file: RendererFile, modes: boolean): ViewOption[] {
+export function viewOptions(
+	file: RendererFile,
+	modes: boolean,
+	diagramModes = false,
+): ViewOption[] {
 	const choices = rendererChoices(file);
 	// Over the size cap: Rendered shown disabled beside Text (CAR-365).
 	if (file.markdownSkipped && choices.length < 2 && !file.binary)
@@ -89,7 +117,8 @@ export function viewOptions(file: RendererFile, modes: boolean): ViewOption[] {
 	const out: ViewOption[] = [];
 	if (choices.includes("image")) out.push(...(modes ? IMAGE_MODES : [IMAGE]));
 	if (choices.includes("markdown")) out.push(RENDERED);
-	if (choices.includes("mermaid")) out.push(DIAGRAM);
+	if (choices.includes("mermaid"))
+		out.push(...(diagramModes ? DIAGRAM_MODES : [DIAGRAM]));
 	for (const id of ["text", "binary"] as const)
 		if (choices.includes(id)) out.push(OTHERS[id]);
 	return out;
@@ -109,6 +138,21 @@ export function imageModesOf(
 		file.status !== "deleted" &&
 		!file.sameBlob &&
 		!sideBySide
+	);
+}
+
+/**
+ * Whether a Mermaid file's Rendered offers Inline and Side by side: two
+ * versions to compare, from the file's facts (the since view always asks
+ * for both sides), so the switch keeps its shape while they load.
+ */
+export function diagramModesOf(
+	file: Pick<FileSummary, "status" | "sameBlob">,
+	since: boolean,
+): boolean {
+	return (
+		since ||
+		(file.status !== "added" && file.status !== "deleted" && !file.sameBlob)
 	);
 }
 

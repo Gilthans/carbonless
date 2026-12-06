@@ -5,8 +5,8 @@ import type { FileView } from "../../../../shared/types";
 import { blobUrl } from "../../../api";
 import { SkeletonBar, Spinner } from "../../../Spinner";
 import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
-import { VIEW_BAR } from "../ViewSwitch";
-import { type Drawn, drawMermaid } from "./drawMermaid";
+import { type DiagramMode, VIEW_BAR } from "../ViewSwitch";
+import { type Drawn, drawInline, drawMermaid } from "./drawMermaid";
 
 /**
  * A Mermaid file's Rendered view (CAR-436): its diagrams, before and after
@@ -50,11 +50,22 @@ function useSource(url: string | null, mayBeAbsent: boolean) {
  * `source` drawn (drawMermaid), once per text. Mermaid failing to load
  * (the query's error) isn't kept: a remount or a retry loads it again.
  */
-function useDrawn(source: string | undefined) {
+function useDrawn(source: string | undefined, enabled = true) {
 	return useQuery({
 		queryKey: ["mermaid-drawn", source],
 		queryFn: () => drawMermaid(source ?? ""),
-		enabled: source !== undefined,
+		enabled: enabled && source !== undefined,
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+	});
+}
+
+/** Two versions merged into one diagram (drawInline), once per pair. */
+function useInline(before: string | undefined, after: string | undefined) {
+	return useQuery({
+		queryKey: ["mermaid-inline", before, after],
+		queryFn: () => drawInline(before ?? "", after ?? ""),
+		enabled: before !== undefined && after !== undefined,
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});
@@ -94,6 +105,8 @@ function DiagramBox(props: {
 	drawn: Shown | undefined;
 	tone?: DiagramTone;
 	tag?: string;
+	/** The image's name, when the tag doesn't say it. */
+	alt?: string;
 	testId?: string;
 }) {
 	const { drawn, tone } = props;
@@ -149,7 +162,7 @@ function DiagramBox(props: {
 				<div data-mermaid-svg="" className="min-w-0 overflow-x-auto">
 					<img
 						src={drawn.src}
-						alt={props.tag ? `Diagram, ${props.tag}` : "Diagram"}
+						alt={props.alt ?? (props.tag ? `Diagram, ${props.tag}` : "Diagram")}
 						width={drawn.width}
 						height={drawn.height}
 						style={{
@@ -187,8 +200,14 @@ export function MermaidParts(props: {
 	view?: ReactNode;
 	/** A side couldn't be drawn (or none could be read): the switch warns. */
 	onFailed: (failed: boolean) => void;
+	/** Two versions shown as one merged diagram, or side by side (CAR-436). */
+	mode?: DiagramMode;
+	/** Inline is wanted: merged when it can be (`mode` says what shows). */
+	inline?: boolean;
+	/** Why Inline shows the two sides instead (undefined: it doesn't). */
+	onInlineFallback?: (reason: string | undefined) => void;
 }) {
-	const { file, revision, from, onFailed } = props;
+	const { file, revision, from, onFailed, onInlineFallback } = props;
 	const since = from !== undefined;
 	// The since view's old side is the interdiff's (the earlier patch set's
 	// version): it may exist for a file the PR added (a 404 says it doesn't).
@@ -206,8 +225,26 @@ export function MermaidParts(props: {
 	const newSource = useSource(newUrl, since);
 	const text = (s: ReturnType<typeof useSource>) =>
 		s.data && "text" in s.data ? s.data.text : undefined;
-	const oldDrawn = useDrawn(text(oldSource));
-	const newDrawn = useDrawn(text(newSource));
+	// Inline: one diagram of both versions, when both are there to merge.
+	const inlineWanted =
+		props.inline === true && !once && oldUrl !== null && newUrl !== null;
+	const inline = useInline(
+		inlineWanted ? text(oldSource) : undefined,
+		inlineWanted ? text(newSource) : undefined,
+	);
+	const inlineResult = inline.data;
+	const fallback =
+		inlineResult && "fallback" in inlineResult
+			? inlineResult.fallback
+			: undefined;
+	useEffect(() => {
+		onInlineFallback?.(fallback);
+	}, [fallback, onInlineFallback]);
+	useEffect(() => () => onInlineFallback?.(undefined), [onInlineFallback]);
+	// Side by side's drawings: only when they show (or might: no inline).
+	const sidesShown = props.mode !== "inline" || !inlineWanted;
+	const oldDrawn = useDrawn(text(oldSource), sidesShown);
+	const newDrawn = useDrawn(text(newSource), sidesShown);
 	const before =
 		once || oldUrl === null ? "missing" : sideDrawn(oldSource, oldDrawn);
 	const after = newUrl === null ? "missing" : sideDrawn(newSource, newDrawn);
@@ -222,7 +259,25 @@ export function MermaidParts(props: {
 		typeof d === "object" && d !== null && "error" in d;
 	// Nothing to draw on either side (both gone) reads as a failure, never blank.
 	const none = before === "missing" && after === "missing";
-	const anyFailed = failed(before) || failed(after) || none;
+	// The merged diagram, when it shows: read, merged and drawn, or why not.
+	const showInline = !sidesShown && fallback === undefined;
+	const merged: Shown | "stale" | undefined = !showInline
+		? undefined
+		: oldSource.isError || newSource.isError
+			? { error: "Couldn't read this version" }
+			: before === "stale" || after === "stale"
+				? "stale"
+				: inline.isError
+					? {
+							error: "Couldn't load the diagram renderer",
+							retry: () => void inline.refetch(),
+						}
+					: inlineResult && !("fallback" in inlineResult)
+						? inlineResult
+						: undefined;
+	const anyFailed = showInline
+		? failed(merged)
+		: failed(before) || failed(after) || none;
 	useEffect(() => {
 		onFailed(anyFailed);
 	}, [anyFailed, onFailed]);
@@ -231,7 +286,12 @@ export function MermaidParts(props: {
 	const shown = (d: typeof before): Shown | undefined =>
 		d === "missing" || d === "stale" ? undefined : d;
 	const two = before !== "missing" && after !== "missing";
-	const pending = before === undefined || after === undefined;
+	// Inline: a side that turned out missing (since: no such version) shows
+	// alone, as side by side would.
+	const inlineShown = showInline && two;
+	const pending = inlineShown
+		? merged === undefined
+		: before === undefined || after === undefined;
 	return (
 		<>
 			<div data-view-bar className={VIEW_BAR}>
@@ -251,6 +311,12 @@ export function MermaidParts(props: {
 					</p>
 				) : none ? (
 					<DiagramBox drawn={{ error: "Nothing to draw" }} />
+				) : inlineShown ? (
+					<DiagramBox
+						drawn={merged === "stale" ? undefined : merged}
+						alt="Diagram, its changes marked"
+						testId="mermaid-inline"
+					/>
 				) : two ? (
 					<div
 						data-testid="mermaid-pair"

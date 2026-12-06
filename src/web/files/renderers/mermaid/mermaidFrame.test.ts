@@ -53,7 +53,7 @@ describe("mermaidFrame (CAR-436): a failed load is never kept", () => {
 		vi.stubGlobal("fetch", fetchMock);
 		const mermaidFrame = await fresh();
 		await expect(mermaidFrame()).rejects.toThrow("502");
-		const api: FrameApi = { render: vi.fn() };
+		const api: FrameApi = { render: vi.fn(), parse: vi.fn() };
 		const opened = nextFrame(api);
 		await expect(mermaidFrame()).resolves.toBe(api);
 		await opened;
@@ -74,7 +74,7 @@ describe("mermaidFrame (CAR-436): a failed load is never kept", () => {
 		const broken = await failing;
 		expect(broken.getAttribute("srcdoc")).toContain("diagrams");
 		expect(broken.isConnected).toBe(false);
-		const api: FrameApi = { render: vi.fn() };
+		const api: FrameApi = { render: vi.fn(), parse: vi.fn() };
 		const opened = nextFrame(api);
 		await expect(mermaidFrame()).resolves.toBe(api);
 		const frame = await opened;

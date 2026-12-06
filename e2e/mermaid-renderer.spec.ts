@@ -45,14 +45,16 @@ const fixture = {
 
 const GIT_WAIT = { timeout: 30_000 };
 
-const viewButton = (section: Locator, name: "Rendered" | "Text") =>
+const viewButton = (
+	section: Locator,
+	name: "Rendered" | "Text" | "Inline" | "Side by side",
+) =>
 	section
 		.getByRole("group", { name: "View" })
 		.getByRole("button", { name, exact: true });
 const shownAs = (section: Locator, renderer: string) =>
 	expect(section).toHaveAttribute("data-renderer", renderer);
 const diagrams = (section: Locator) => section.getByTestId("mermaid-diagram");
-/** The drawn SVGs' text, in order. */
 /** The drawn images' SVG text, in order (each is a data URL). */
 const drawnText = (section: Locator) =>
 	section.locator("[data-mermaid-svg] img").evaluateAll((imgs) =>
@@ -61,6 +63,17 @@ const drawnText = (section: Locator) =>
 			return decodeURIComponent(src.slice(src.indexOf(",") + 1));
 		}),
 	);
+
+/** A drawn inline diff's node labels, by their mark class (crbDel, crbAdd). */
+const nodesBy = (page: Page, svg: string) =>
+	page.evaluate((text) => {
+		const d = new DOMParser().parseFromString(text, "image/svg+xml");
+		const out: Record<string, string[]> = { crbDel: [], crbAdd: [] };
+		for (const n of d.querySelectorAll("g.node"))
+			for (const c of ["crbDel", "crbAdd"])
+				if (n.classList.contains(c)) out[c]?.push(n.textContent?.trim() ?? "");
+		return out;
+	}, svg);
 
 /** `path`'s section, opened (a move-on may have opened it already). */
 async function open(page: Page, path: string) {
@@ -75,7 +88,7 @@ async function open(page: Page, path: string) {
 	return section;
 }
 
-test("a modified .mmd opens Rendered: before and after over the file's rows (side by side, stacked on a phone); an added one shows one diagram; a tick there is Text's", async ({
+test("a modified .mmd opens Inline, its changes marked; Side by side shows before and after over the file's rows (stacked on a phone), kept for that file across a reload; an added one shows one diagram; a tick there is Text's", async ({
 	page,
 	pr,
 	startCrb,
@@ -84,9 +97,26 @@ test("a modified .mmd opens Rendered: before and after over the file's rows (sid
 	await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const section = await open(page, FLOW);
+	let section = await open(page, FLOW);
 	await shownAs(section, "mermaid");
-	await expect(viewButton(section, "Rendered")).toHaveAttribute(
+	await expect(viewButton(section, "Inline")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	const inline = section.getByTestId("mermaid-inline");
+	await expect(inline).toHaveAttribute("data-state", "ready");
+	await expect(diagrams(section)).toHaveCount(0);
+	const [merged = ""] = await drawnText(section);
+	// The old step's node red, the new one's green, the rest as it was.
+	expect(await nodesBy(page, merged)).toMatchObject({
+		crbDel: expect.arrayContaining(["BaseStep", "Done"]),
+		crbAdd: expect.arrayContaining(["NewStep", "End"]),
+	});
+	expect(merged).toContain("Review");
+	await expectNoPageOverflow(page);
+
+	await viewButton(section, "Side by side").click();
+	await expect(viewButton(section, "Side by side")).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
@@ -142,8 +172,17 @@ test("a modified .mmd opens Rendered: before and after over the file's rows (sid
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }).first(),
 	).toBeChecked();
-	await viewButton(section, "Rendered").click();
+	await viewButton(section, "Side by side").click();
 	await shownAs(section, "mermaid");
+	await expect(diagrams(section)).toHaveCount(2);
+	// Side by side is this file's from now on: a reload keeps it.
+	await page.reload();
+	section = await open(page, FLOW);
+	await expect(viewButton(section, "Side by side")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(diagrams(section)).toHaveCount(2);
 
 	const added = await open(page, ADDED);
 	await shownAs(added, "mermaid");
@@ -154,7 +193,7 @@ test("a modified .mmd opens Rendered: before and after over the file's rows (sid
 	await expectNoPageOverflow(page);
 });
 
-test("a diagram that can't be parsed shows Mermaid's message in its place and a warning on Rendered; the other side still draws", async ({
+test("a diagram that can't be parsed: Inline falls back to side by side and says why; that side shows Mermaid's message with a warning, the other still draws", async ({
 	page,
 	pr,
 	startCrb,
@@ -171,9 +210,16 @@ test("a diagram that can't be parsed shows Mermaid's message in its place and a 
 		"ready",
 	);
 	await expect(diagrams(section).last()).toHaveAttribute("data-state", "error");
+	await expect(viewButton(section, "Side by side")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
 	await expect(
-		viewButton(section, "Rendered").getByTestId("view-warn"),
+		viewButton(section, "Side by side").getByTestId("view-warn"),
 	).toBeAttached();
+	await expect(
+		viewButton(section, "Inline").getByTestId("view-warn"),
+	).toHaveText("Shown side by side: The new version doesn't parse");
 	// Its lines stay to review.
 	await expect(
 		section.getByTestId("diff-line").filter({ hasText: "nope" }).first(),
@@ -437,6 +483,19 @@ test("the since view: before is the compared patch set's version, after the head
 	if ((await toggle.getAttribute("aria-expanded")) === "false")
 		await toggle.click();
 	await shownAs(section, "mermaid");
+	// Inline: PS1's step struck, the head's +, nothing of the base's.
+	await expect(section.getByTestId("mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
+		GIT_WAIT,
+	);
+	const [merged = ""] = await drawnText(section);
+	expect(await nodesBy(page, merged)).toMatchObject({
+		crbDel: ["FirstStep"],
+		crbAdd: ["SecondStep"],
+	});
+	expect(merged).not.toContain("BaseStep");
+	await viewButton(section, "Side by side").click();
 	await expect(diagrams(section)).toHaveCount(2, GIT_WAIT);
 	await expect(section.locator("[data-mermaid-svg] img")).toHaveCount(
 		2,
@@ -452,6 +511,17 @@ test("the since view: before is the compared patch set's version, after the head
 	await expect(gone).toHaveAttribute("data-gone-file", GONE, GIT_WAIT);
 	await open(page, GONE);
 	await shownAs(gone, "mermaid");
+	await expect(gone.getByTestId("mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
+		GIT_WAIT,
+	);
+	const [goneMerged = ""] = await drawnText(gone);
+	expect(await nodesBy(page, goneMerged)).toMatchObject({
+		crbDel: ["TriedStep"],
+		crbAdd: ["OrigStep"],
+	});
+	await viewButton(gone, "Side by side").click();
 	await expect(gone.locator("[data-mermaid-svg] img")).toHaveCount(2, GIT_WAIT);
 	const [tried, orig] = await drawnText(gone);
 	expect(tried).toContain("TriedStep");
@@ -460,4 +530,100 @@ test("the since view: before is the compared patch set's version, after the head
 	await expect(
 		gone.getByTestId("diff-line").filter({ hasText: "TriedStep" }).first(),
 	).toBeVisible();
+});
+
+test("Inline marks what changed: a removed node and edge red, an added node and edge green, a reconnected edge both, a whole label struck and +; a sequence diagram falls back to side by side, saying why", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const CHECKOUT = "docs/checkout.mmd";
+	const SEQ = "docs/pay.mmd";
+	await pr({
+		base: {
+			[CHECKOUT]:
+				"flowchart TD\n  Cart[Cart] --> SignIn[Sign in]\n  SignIn --> Pay[Card payment]\n  Pay --> Done([Order placed])\n",
+			[SEQ]: "sequenceDiagram\n  Shop->>Bank: Charge\n",
+		},
+		files: [
+			{
+				message: "guest checkout",
+				files: {
+					[CHECKOUT]:
+						"flowchart TD\n  Cart[Cart] --> Guest[Guest checkout]\n  Guest --> Pay[Wallet payment]\n  Cart --> Pay\n  Pay --> Done([Order placed])\n",
+					[SEQ]:
+						"sequenceDiagram\n  Shop->>Bank: Charge\n  Bank-->>Shop: Approved\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await open(page, CHECKOUT);
+	const inline = section.getByTestId("mermaid-inline");
+	await expect(inline).toHaveAttribute("data-state", "ready");
+	const [svg = ""] = await drawnText(section);
+	const doc = await page.evaluate((text) => {
+		const d = new DOMParser().parseFromString(text, "image/svg+xml");
+		const label = (n: Element) => n.textContent?.trim() ?? "";
+		const nodes = [...d.querySelectorAll("g.node")];
+		return {
+			removed: nodes.filter((n) => n.matches(".crbDel")).map(label),
+			added: nodes.filter((n) => n.matches(".crbAdd")).map(label),
+			marks: [...d.querySelectorAll("[data-mark]")].map((m) => [
+				m.getAttribute("data-mark"),
+				m.textContent,
+			]),
+			edges: d.querySelectorAll("path.flowchart-link").length,
+			// Each edge's stroke as styled: the inline diff's red or green.
+			strokes: [...d.querySelectorAll("path.flowchart-link")].map(
+				(p) =>
+					/stroke:\s*(#[0-9a-f]+)/i.exec(p.getAttribute("style") ?? "")?.[1] ??
+					"",
+			),
+		};
+	}, svg);
+	expect(doc.removed).toEqual(["Sign in"]);
+	expect(doc.added).toEqual(["Guest checkout"]);
+	expect(doc.marks).toEqual(
+		expect.arrayContaining([
+			["del", "Card"],
+			["ins", "+Wallet"],
+		]),
+	);
+	// Cart→Sign in, Sign in→Pay removed; Cart→Guest, Guest→Pay, Cart→Pay added; Pay→Done kept.
+	expect(doc.edges).toBe(6);
+	const red = await page.evaluate(() =>
+		getComputedStyle(document.documentElement)
+			.getPropertyValue("--color-bad")
+			.trim(),
+	);
+	const green = await page.evaluate(() =>
+		getComputedStyle(document.documentElement)
+			.getPropertyValue("--color-ok")
+			.trim(),
+	);
+	expect(doc.strokes.filter((c) => c === red)).toHaveLength(2);
+	expect(doc.strokes.filter((c) => c === green)).toHaveLength(3);
+	await expectNoPageOverflow(page);
+	if (isMobile) {
+		for (const button of await section
+			.getByRole("group", { name: "View" })
+			.getByRole("button")
+			.all())
+			expect(await tapHeight(button)).toBeGreaterThanOrEqual(40);
+	}
+
+	const seq = await open(page, SEQ);
+	await expect(diagrams(seq)).toHaveCount(2);
+	await expect(viewButton(seq, "Side by side")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(viewButton(seq, "Inline").getByTestId("view-warn")).toHaveText(
+		"Shown side by side: Inline is for flowcharts (this is a sequence)",
+	);
+	await expect(seq.getByTestId("mermaid-inline")).toHaveCount(0);
+	await expectNoPageOverflow(page);
 });

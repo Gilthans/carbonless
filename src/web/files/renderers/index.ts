@@ -125,6 +125,15 @@ export function resolveRenderer(
 	);
 }
 
+/**
+ * A Mermaid file's mode, path → inline or split (this viewer, local
+ * storage; CAR-436): Inline unless Side by side was picked for it.
+ */
+export const diagramModePicks = mapSetting<"inline" | "split">(
+	"crb.files.diagramMode",
+	["inline", "split"],
+);
+
 /** The reviewer's picks, path → renderer id (this viewer, local storage). */
 export const rendererPicks = mapSetting<RendererId>("crb.files.renderer", [
 	"text",

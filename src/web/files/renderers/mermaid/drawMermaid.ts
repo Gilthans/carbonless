@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
-import type { FrameConfig } from "./frameApi";
+import type { FrameConfig, FrameParsed } from "./frameApi";
+import { type DiffColours, MARK, mergeFlow } from "./mergeFlow";
 import { mermaidFrame } from "./mermaidFrame";
 
 /**
@@ -118,17 +119,28 @@ export function mermaidConfig(): FrameConfig {
 	};
 }
 
-/** One draw at a time: Mermaid's ids and scratch nodes are per draw. */
+/** One draw at a time: Mermaid's ids, scratch nodes and db are per draw. */
 let queue: Promise<unknown> = Promise.resolve();
 let seq = 0;
+
+/** `task` in the queue, after what's in it; a failure doesn't stop the next. */
+function queued<T>(task: () => Promise<T>): Promise<T> {
+	const run = queue.then(task);
+	queue = run.catch(() => {});
+	return run;
+}
 
 /**
  * `source` drawn: an image of its SVG (`cleanSvg`, `svgImage`), or
  * Mermaid's message. Rejects only when Mermaid itself couldn't be loaded
- * (the frame), so that a later try can load it.
+ * (the frame), so that a later try can load it. `marks`: the source is
+ * crb's inline diff (mergeFlow.ts), whose marked words get their colours.
  */
-export function drawMermaid(source: string): Promise<Drawn> {
-	const run = queue.then(async (): Promise<Drawn> => {
+export function drawMermaid(
+	source: string,
+	marks?: DiffColours,
+): Promise<Drawn> {
+	return queued(async (): Promise<Drawn> => {
 		const frame = await mermaidFrame();
 		const drawn = await frame.render(
 			`crb-mermaid-${++seq}`,
@@ -136,10 +148,136 @@ export function drawMermaid(source: string): Promise<Drawn> {
 			mermaidConfig(),
 		);
 		if ("error" in drawn) return { error: drawn.error };
-		return svgImage(cleanSvg(drawn.svg)) ?? { error: "Nothing to draw" };
+		return svgImage(cleanSvg(drawn.svg), marks) ?? { error: "Nothing to draw" };
 	});
-	queue = run.catch(() => {});
-	return run;
+}
+
+/** `source` as Mermaid's parser reads it (in its frame); see FrameParsed. */
+function parseMermaid(source: string): Promise<FrameParsed> {
+	return queued(async () => {
+		const frame = await mermaidFrame();
+		// A copy made here: the answer's objects are the frame's.
+		return JSON.parse(
+			JSON.stringify(await frame.parse(withoutElk(source), mermaidConfig())),
+		) as FrameParsed;
+	});
+}
+
+/** The inline diff drawn, or why the two sides show instead. */
+export type InlineDrawn = Drawn | { fallback: string };
+
+/**
+ * `before` and `after` as one diagram (mergeFlow.ts), drawn as any
+ * diagram is (the frame, cleanSvg, an image), its marked words coloured.
+ * Falls back (with the reason) for a side Mermaid can't parse, a type
+ * other than a flowchart, or what the merge declines.
+ */
+export async function drawInline(
+	before: string,
+	after: string,
+): Promise<InlineDrawn> {
+	const [a, b] = await Promise.all([parseMermaid(before), parseMermaid(after)]);
+	if ("error" in a) return { fallback: "The old version doesn't parse" };
+	if ("error" in b) return { fallback: "The new version doesn't parse" };
+	if ("other" in a || "other" in b) {
+		const type = "other" in b ? b.other : "other" in a ? a.other : "";
+		return {
+			fallback: `Inline is for flowcharts${type ? ` (this is ${typeName(type)})` : ""}`,
+		};
+	}
+	const colours = diffColours();
+	const merged = mergeFlow(a.flow, b.flow, colours);
+	if ("fallback" in merged) return merged;
+	const drawn = await drawMermaid(merged.source, colours);
+	if ("error" in drawn)
+		return { fallback: "The merged diagram couldn't be drawn" };
+	return drawn;
+}
+
+/** A diagram type as Mermaid names it, readably (`sequence`, `state`). */
+const typeName = (type: string) =>
+	`a ${
+		type
+			.replace(/(Diagram)?(-v\d+)?$/i, "")
+			.replace(/[^a-z0-9 ]/gi, " ")
+			.trim() || "diagram"
+	}`;
+
+/** The inline diff's colours, from the design tokens. */
+export function diffColours(): DiffColours {
+	return {
+		delFill: token("del") || "#2d1221",
+		delStroke: token("bad") || "#ff6f8c",
+		delInk: token("del-ink") || "#ff94aa",
+		addFill: token("add") || "#0f2b22",
+		addStroke: token("ok") || "#4ad894",
+		addInk: token("add-ink") || "#74e8ac",
+		changed: token("warn") || "#f5b625",
+	};
+}
+
+/**
+ * The marked words of an inline diff's labels (`MARK`) as coloured
+ * spans: removed struck and red, added green. Walks the text in order, so
+ * a mark that Mermaid's line wrapping split across spans still holds;
+ * the marks themselves go.
+ */
+export function markWords(root: Element, colours: DiffColours): void {
+	const doc = root.ownerDocument;
+	const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	const texts: Text[] = [];
+	for (let n = walker.nextNode(); n; n = walker.nextNode())
+		texts.push(n as Text);
+	let mode: "del" | "ins" | null = null;
+	const SVG = "http://www.w3.org/2000/svg";
+	for (const node of texts) {
+		const value = node.data;
+		if (!/[\u2061-\u2064]/.test(value) && mode === null) continue;
+		const parts: { text: string; mode: typeof mode }[] = [];
+		let current = "";
+		for (const c of value) {
+			const next =
+				c === MARK.delOpen
+					? "del"
+					: c === MARK.insOpen
+						? "ins"
+						: c === MARK.delClose || c === MARK.insClose
+							? null
+							: undefined;
+			if (next === undefined) {
+				current += c;
+				continue;
+			}
+			if (current) parts.push({ text: current, mode });
+			current = "";
+			mode = next;
+		}
+		if (current) parts.push({ text: current, mode });
+		const parent = node.parentNode;
+		if (!parent) continue;
+		// In HTML (a label in a foreignObject) a span; in SVG text a tspan.
+		const html = (parent as Element).namespaceURI !== SVG;
+		for (const part of parts) {
+			if (part.mode === null) {
+				parent.insertBefore(doc.createTextNode(part.text), node);
+				continue;
+			}
+			const span = html
+				? doc.createElement("span")
+				: doc.createElementNS(SVG, "tspan");
+			const colour = part.mode === "del" ? colours.delInk : colours.addInk;
+			span.setAttribute(
+				"style",
+				`fill:${colour};color:${colour}${part.mode === "del" ? ";text-decoration:line-through" : ";font-weight:bold"}`,
+			);
+			if (!html && part.mode === "del")
+				span.setAttribute("text-decoration", "line-through");
+			span.setAttribute("data-mark", part.mode);
+			span.textContent = part.text;
+			parent.insertBefore(span, node);
+		}
+		parent.removeChild(node);
+	}
 }
 
 /**
@@ -157,6 +295,7 @@ export function withoutElk(source: string): string {
  */
 export function svgImage(
 	svg: string,
+	marks?: DiffColours,
 ): { src: string; width: number; height: number } | null {
 	if (!svg) return null;
 	const t = document.createElement("template");
@@ -170,6 +309,7 @@ export function svgImage(
 	root.setAttribute("width", String(width));
 	root.setAttribute("height", String(height));
 	(root as SVGElement).style?.removeProperty("max-width");
+	if (marks) markWords(root, marks);
 	// The serializer writes the SVG namespace itself.
 	const text = new XMLSerializer().serializeToString(root);
 	return {

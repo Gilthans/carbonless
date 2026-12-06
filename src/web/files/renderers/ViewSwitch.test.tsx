@@ -3,7 +3,12 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RendererFile } from "./index";
-import { pressedView, ViewSwitch, viewOptions } from "./ViewSwitch";
+import {
+	diagramModesOf,
+	pressedView,
+	ViewSwitch,
+	viewOptions,
+} from "./ViewSwitch";
 
 const file = (
 	path: string,
@@ -63,6 +68,37 @@ describe("viewOptions", () => {
 		expect(pressedView("image", "fade", false)).toBe("image");
 		expect(pressedView("text", "slider", true)).toBe("text");
 		expect(pressedView("binary", "slider", true)).toBe("binary");
+	});
+});
+
+describe("a Mermaid file's modes (CAR-436)", () => {
+	it("two versions: Inline and Side by side, then Text; one version: Rendered", () => {
+		const mmd = file("a.mmd");
+		expect(viewOptions(mmd, false, true).map((o) => [o.id, o.label])).toEqual([
+			["inline", "Inline"],
+			["split", "Side by side"],
+			["text", "Text"],
+		]);
+		expect(viewOptions(mmd, false).map((o) => o.id)).toEqual([
+			"mermaid",
+			"text",
+		]);
+		expect(
+			viewOptions(mmd, false, true).every(
+				(o) => o.renderer !== "mermaid" || o.diagramMode === o.id,
+			),
+		).toBe(true);
+	});
+
+	it("modes from the file's facts: two versions, or the since view", () => {
+		expect(diagramModesOf({ status: "modified" }, false)).toBe(true);
+		expect(diagramModesOf({ status: "added" }, false)).toBe(false);
+		expect(diagramModesOf({ status: "deleted" }, false)).toBe(false);
+		expect(diagramModesOf({ status: "renamed", sameBlob: true }, false)).toBe(
+			false,
+		);
+		// The since view asks for both sides whatever the full diff says.
+		expect(diagramModesOf({ status: "added" }, true)).toBe(true);
 	});
 });
 

@@ -3,20 +3,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	cleanCss,
 	cleanSvg,
+	diffColours,
+	drawInline,
 	drawMermaid,
+	markWords,
 	mermaidConfig,
 	SECURE,
 	svgImage,
 	themeConfig,
 	withoutElk,
 } from "./drawMermaid";
-import type { FrameApi } from "./frameApi";
+import type { FlowGraph, FrameApi, FrameParsed } from "./frameApi";
+import { MARK } from "./mergeFlow";
 import { mermaidFrame } from "./mermaidFrame";
 
 // The frame's Mermaid, faked: what the page does with what it answers.
 vi.mock("./mermaidFrame", () => ({ mermaidFrame: vi.fn() }));
 const frameAnswers = (render: FrameApi["render"]) =>
-	vi.mocked(mermaidFrame).mockResolvedValue({ render: vi.fn(render) });
+	vi
+		.mocked(mermaidFrame)
+		.mockResolvedValue({ render: vi.fn(render), parse: vi.fn() });
 afterEach(() => vi.mocked(mermaidFrame).mockReset());
 
 /** An image's SVG text, from its data URL. */
@@ -245,5 +251,88 @@ describe("withoutElk: no ELK in crb, a flowchart-elk is drawn as a flowchart", (
 		await drawMermaid("flowchart-elk TD\n  A --> B\n");
 		const render = (await mermaidFrame()).render as ReturnType<typeof vi.fn>;
 		expect(render.mock.calls[0]?.[1]).toBe("flowchart TD\n  A --> B\n");
+	});
+});
+
+describe("markWords: an inline diff's marked words, coloured", () => {
+	it("struck red for removed, green for added, marks gone, the rest as it was", () => {
+		const t = document.createElement("template");
+		t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>${MARK.delOpen}Card${MARK.delClose}</tspan> <tspan>${MARK.insOpen}+Wallet${MARK.insClose}</tspan> <tspan>pay</tspan></text></svg>`;
+		const root = t.content.firstElementChild as Element;
+		const colours = diffColours();
+		markWords(root, colours);
+		const del = root.querySelector('[data-mark="del"]');
+		const ins = root.querySelector('[data-mark="ins"]');
+		expect(del?.textContent).toBe("Card");
+		expect(del?.getAttribute("style")).toContain("line-through");
+		expect(del?.getAttribute("style")).toContain(colours.delInk);
+		expect(del?.localName).toBe("tspan");
+		expect(ins?.textContent).toBe("+Wallet");
+		expect(ins?.getAttribute("style")).toContain(colours.addInk);
+		expect(root.textContent).toBe("Card +Wallet pay");
+		expect(root.textContent).not.toMatch(/[\u2061-\u2064]/);
+	});
+
+	it("a mark Mermaid's wrapping split across spans still holds", () => {
+		const t = document.createElement("template");
+		t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>${MARK.delOpen}old</tspan><tspan>words${MARK.delClose} kept</tspan></text></svg>`;
+		const root = t.content.firstElementChild as Element;
+		markWords(root, diffColours());
+		expect(
+			[...root.querySelectorAll('[data-mark="del"]')].map((e) => e.textContent),
+		).toEqual(["old", "words"]);
+		expect(root.textContent).toBe("oldwords kept");
+	});
+});
+
+describe("drawInline", () => {
+	const graph = (labels: string[]): FlowGraph => ({
+		direction: "TD",
+		nodes: labels.map((text, i) => ({ id: `N${i}`, text, shape: "square" })),
+		edges: [],
+		subgraphs: [],
+	});
+	const frameParses = (answers: Record<string, FrameParsed>) => {
+		const render = vi.fn(async (_id: string, source: string) => ({
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>${source.includes(MARK.insOpen) ? `${MARK.insOpen}+new${MARK.insClose}` : "x"}</text></svg>`,
+		}));
+		vi.mocked(mermaidFrame).mockResolvedValue({
+			render,
+			parse: vi.fn(async (source: string) => answers[source] ?? { error: "?" }),
+		});
+		return render;
+	};
+
+	it("merges two flowcharts and draws the merge, its words coloured", async () => {
+		const render = frameParses({
+			old: { flow: graph(["old"]) },
+			new: { flow: graph(["new"]) },
+		});
+		const drawn = await drawInline("old", "new");
+		if (!("src" in drawn)) throw new Error(JSON.stringify(drawn));
+		expect(render.mock.calls[0]?.[1]).toMatch(/^flowchart TD\n/);
+		expect(svgOf(drawn.src)).toContain('data-mark="ins"');
+	});
+
+	it.each<[string, Record<string, FrameParsed>, string]>([
+		[
+			"another type",
+			{ old: { other: "sequence" }, new: { other: "sequence" } },
+			"Inline is for flowcharts (this is a sequence)",
+		],
+		[
+			"the old side doesn't parse",
+			{ old: { error: "bad" }, new: { flow: graph(["a"]) } },
+			"The old version doesn't parse",
+		],
+		[
+			"the new side doesn't parse",
+			{ old: { flow: graph(["a"]) }, new: { error: "bad" } },
+			"The new version doesn't parse",
+		],
+	])("falls back: %s", async (_, answers, reason) => {
+		const render = frameParses(answers);
+		expect(await drawInline("old", "new")).toEqual({ fallback: reason });
+		expect(render).not.toHaveBeenCalled();
 	});
 });

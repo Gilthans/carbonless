@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen } from "../../../../../test/loading";
 import type { FileView } from "../../../../shared/types";
 import { newQueryClient } from "../../../queryClient";
 import { reloadStale } from "../../useSetStates";
 import { MdContent } from "../markdown/MdContent";
-import { drawMermaid } from "./drawMermaid";
+import { drawInline, drawMermaid } from "./drawMermaid";
 import { MermaidParts, mermaidFences } from "./MermaidView";
 
 // Mermaid can't lay out in jsdom: its drawing is the test's.
@@ -18,6 +19,15 @@ vi.mock("./drawMermaid", () => ({
 			: {
 					src: `data:image/svg+xml,${encodeURIComponent(source)}`,
 					width: 400,
+					height: 200,
+				},
+	),
+	drawInline: vi.fn(async (before: string, after: string) =>
+		after.includes("sequenceDiagram")
+			? { fallback: "Inline is for flowcharts (this is a sequence)" }
+			: {
+					src: `data:image/svg+xml,${encodeURIComponent(`${before}|${after}`)}`,
+					width: 500,
 					height: 200,
 				},
 	),
@@ -63,24 +73,39 @@ afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
 	vi.mocked(drawMermaid).mockClear();
+	vi.mocked(drawInline).mockClear();
 	vi.mocked(reloadStale).mockClear();
 });
 
-function show(f: FileView, opts: { from?: number } = {}) {
+function show(f: FileView, opts: { from?: number; inline?: boolean } = {}) {
 	const onFailed = vi.fn();
+	const onInlineFallback = vi.fn();
 	const client = newQueryClient();
-	render(
-		<QueryClientProvider client={client}>
+	/** FileDiff's part: a fallback shows the two sides (useFileView). */
+	function Parts() {
+		const [fallback, setFallback] = useState<string>();
+		return (
 			<MermaidParts
 				file={f}
 				revision="r1"
 				{...(opts.from === undefined ? {} : { from: opts.from })}
 				view={<span data-testid="switch" />}
 				onFailed={onFailed}
+				inline={opts.inline === true}
+				mode={opts.inline && !fallback ? "inline" : "split"}
+				onInlineFallback={(reason) => {
+					onInlineFallback(reason);
+					setFallback(reason);
+				}}
 			/>
+		);
+	}
+	render(
+		<QueryClientProvider client={client}>
+			<Parts />
 		</QueryClientProvider>,
 	);
-	return { onFailed };
+	return { onFailed, onInlineFallback };
 }
 
 const diagrams = () => screen.queryAllByTestId("mermaid-diagram");
@@ -248,6 +273,63 @@ describe("MermaidParts (CAR-436)", () => {
 		expect(img.style.width).toBe("400px");
 		expect(img.style.maxWidth).toBe("max(100%, 300px)");
 		expect(img.getAttribute("src")).toMatch(/^data:image\/svg\+xml,/);
+	});
+
+	it("Inline: one diagram of both versions, the sides never drawn on their own", async () => {
+		const { onInlineFallback } = show(file(), { inline: true });
+		const merged = await screen.findByRole("img", {
+			name: "Diagram, its changes marked",
+		});
+		expect(decodeURIComponent(merged.getAttribute("src") ?? "")).toContain(
+			`${sides.old}|${sides.new}`,
+		);
+		expect(diagrams()).toHaveLength(0);
+		expect(drawMermaid).not.toHaveBeenCalled();
+		expect(onInlineFallback).not.toHaveBeenLastCalledWith(expect.any(String));
+	});
+
+	it("Inline it can't merge: side by side, and the reason goes to the switch", async () => {
+		sides.new = "sequenceDiagram\n A->>B: hi\n";
+		const { onInlineFallback } = show(file(), { inline: true });
+		await waitFor(() =>
+			expect(onInlineFallback).toHaveBeenLastCalledWith(
+				"Inline is for flowcharts (this is a sequence)",
+			),
+		);
+		await waitFor(() =>
+			expect(diagrams().map((d) => d.getAttribute("data-state"))).toEqual([
+				"ready",
+				"ready",
+			]),
+		);
+		expect(screen.queryByTestId("mermaid-inline")).toBeNull();
+	});
+
+	it("Inline: a spinner while both versions are read and merged, never an empty box", async () => {
+		let release: () => void = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		vi.mocked(drawInline).mockImplementationOnce(async () => {
+			await held;
+			return { src: "data:image/svg+xml,x", width: 10, height: 10 };
+		});
+		show(file(), { inline: true });
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Drawing diagram" }),
+			empty: [() => screen.queryByTestId("mermaid-error")],
+			release,
+			result: () =>
+				screen.queryByRole("img", { name: "Diagram, its changes marked" }),
+		});
+	});
+
+	it("an added file has nothing to merge: one diagram, even with Inline wanted", async () => {
+		show(file({ status: "added" }), { inline: true });
+		await waitFor(() =>
+			expect(diagrams()[0]).toHaveAttribute("data-state", "ready"),
+		);
+		expect(drawInline).not.toHaveBeenCalled();
 	});
 
 	it("a stale revision (409) reads the review again", async () => {
