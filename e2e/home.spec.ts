@@ -2951,7 +2951,8 @@ test("quick filters narrow every section and combine: My PRs, PRs by…, Draft, 
 	await goHome(page, crb.url);
 	await expect.poll(() => rowNumbers(page, "Up for grabs")).toHaveLength(3);
 	const filters = page.getByRole("toolbar", { name: "Filters" });
-	const chip = (name: string) => filters.getByRole("button", { name });
+	const chip = (name: string) =>
+		filters.getByRole("button", { name, exact: true });
 	const none = (name: string) =>
 		section(page, name).getByTestId("section-filtered-none");
 	await chip("My PRs").click();
@@ -3055,7 +3056,9 @@ test("at 360px: the filters wrap with no sideways scroll, the Sort chip sorts, 4
 			"Draft",
 			"Sort by Created, ascending",
 		]) {
-			const box = await filters.getByRole("button", { name }).boundingBox();
+			const box = await filters
+				.getByRole("button", { name, exact: true })
+				.boundingBox();
 			expect(box?.height ?? 0, name).toBeGreaterThanOrEqual(40);
 		}
 	}
