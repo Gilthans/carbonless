@@ -55,6 +55,8 @@ export interface LineCells {
 	spans: CellSpan[];
 	/** It starts inside a quoted field (the rest of a field a line above opened). */
 	cont: boolean;
+	/** It ends inside a quoted field (the field runs on to the next line). */
+	open?: true;
 }
 
 /** One side of the file parsed: line `n`'s cells at `n`. */
@@ -132,7 +134,14 @@ export function parseSide(
 		spans.push(span);
 		// A record ends with its line unless a quoted field runs on.
 		if (!inQuote) col = 0;
-		out.set(i + 1, { text, col: start, cells, spans, cont });
+		out.set(i + 1, {
+			text,
+			col: start,
+			cells,
+			spans,
+			cont,
+			...(inQuote ? { open: true as const } : {}),
+		});
 	}
 	return inQuote ? null : out;
 }
@@ -297,6 +306,8 @@ export function matchColumns(
 
 /** The whole table: both sides' cells, their columns matched, and the widths. */
 export interface CsvTable {
+	/** The file's delimiter: what a value needs quotes for. */
+	delimiter: "," | "\t";
 	old: SideCells;
 	new: SideCells;
 	/** The table's columns, in the order shown (matchColumns). */
@@ -455,7 +466,7 @@ export function buildTable(
 		widen(u, c.oldName);
 		widen(u, c.newName);
 	});
-	return { old, new: nu, columns, oldAt, newAt, widths };
+	return { delimiter, old, new: nu, columns, oldAt, newAt, widths };
 }
 
 /**
@@ -493,15 +504,23 @@ export function cellsOf(
 	return undefined;
 }
 
+/** A line's cell at a column: its text, where it is in the line, and how it's held. */
+export interface PlacedCell {
+	text: string;
+	span: CellSpan;
+	cont: boolean;
+	/** A piece of a field that runs over several lines. */
+	multiline: boolean;
+}
+
 /** A line's cell at each shown column (undefined: none there), with its span. */
 export function placeCells(
 	table: CsvTable,
 	side: "old" | "new",
 	line: LineCells,
-): ({ text: string; span: CellSpan; cont: boolean } | undefined)[] {
+): (PlacedCell | undefined)[] {
 	const at = side === "old" ? table.oldAt : table.newAt;
-	const out: ({ text: string; span: CellSpan; cont: boolean } | undefined)[] =
-		table.columns.map(() => undefined);
+	const out: (PlacedCell | undefined)[] = table.columns.map(() => undefined);
 	line.cells.forEach((text, i) => {
 		const u = at[line.col + i];
 		if (u === undefined) return;
@@ -509,6 +528,10 @@ export function placeCells(
 			text,
 			span: line.spans[i] ?? { at: 0 },
 			cont: i === 0 && line.cont,
+			// A piece of a field over several lines: quoted however it reads.
+			multiline:
+				(i === 0 && line.cont) ||
+				(i === line.cells.length - 1 && line.open === true),
 		};
 	});
 	return out;
@@ -516,8 +539,10 @@ export function placeCells(
 
 /**
  * What a pair's cells can't show: a cell quoted on one side and not the
- * other (`"x"` → `x`, `a"b` → `"a""b"`), a BOM or a CRLF line end that
- * came or went. Cells are values; these change only how they're written.
+ * other where neither value needs quotes (`"x"` → `x`), a BOM or a CRLF
+ * line end that came or went. Cells are values; these change only how
+ * they're written. A value that gained or lost a delimiter, a quote or a
+ * line break needs its quotes changed: its cell shows that edit.
  */
 function formatChanged(
 	table: CsvTable,
@@ -529,11 +554,19 @@ function formatChanged(
 	if (bom(del) !== bom(add) || cr(del) !== cr(add)) return true;
 	const before = placeCells(table, "old", del);
 	const after = placeCells(table, "new", add);
+	const needs = (c: PlacedCell) =>
+		c.multiline || c.text.includes(table.delimiter) || /["\r\n]/.test(c.text);
+	// Quotes a value needs on one side (a comma, a quote, a line break
+	// came or went) are part of its edit, which its cell shows.
 	return table.columns.some((_, u) => {
 		const o = before[u];
 		const n = after[u];
 		return (
-			o !== undefined && n !== undefined && !o.span.quoted !== !n.span.quoted
+			o !== undefined &&
+			n !== undefined &&
+			!o.span.quoted !== !n.span.quoted &&
+			!needs(o) &&
+			!needs(n)
 		);
 	});
 }
@@ -561,11 +594,24 @@ export function pairShowsChange(
 		const n = after[u];
 		if (c.kind === "added") return n !== undefined;
 		if (c.kind === "removed") return o !== undefined;
-		return (
-			(o?.text ?? "") !== (n?.text ?? "") ||
-			(o === undefined) !== (n === undefined)
-		);
+		return cellChanged(o, n);
 	});
+}
+
+/**
+ * Whether a column's cell differs between a pair's two lines: its value,
+ * whether it's there at all, or whether it runs on to another line (a
+ * line break came or went: the rest is the next row's).
+ */
+export function cellChanged(
+	o: PlacedCell | undefined,
+	n: PlacedCell | undefined,
+): boolean {
+	return (
+		(o?.text ?? "") !== (n?.text ?? "") ||
+		(o === undefined) !== (n === undefined) ||
+		(o?.multiline ?? false) !== (n?.multiline ?? false)
+	);
 }
 
 /** A line's find hits (line indexes) as a cell's (its own indexes). */

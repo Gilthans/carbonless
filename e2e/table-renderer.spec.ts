@@ -263,11 +263,18 @@ test("a column moved beside an added one shows as added here and removed there; 
 		),
 	).toEqual([
 		"same:id",
-		"added:+Moved here: b⇄",
+		"added:+Added: b⇄",
 		"same:a",
-		"removed:−Moved from here: b⇄",
+		"removed:−Removed: b⇄",
 		"added:+Added: c",
 	]);
+	// The move mark: named, and its tooltip on focus.
+	const mark = head.nth(1).getByRole("img", { name: "Moved here" });
+	await expect(
+		head.nth(3).getByRole("img", { name: "Moved from here" }),
+	).toBeAttached();
+	await mark.focus();
+	await expect(page.locator("[role=tooltip]:visible")).toHaveText("Moved here");
 	// The row: b's value green at its new place, red at its old one.
 	const row = atNew(m, 2);
 	await expect(row.locator('[data-csv-col="1"]')).toHaveText("y");

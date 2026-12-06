@@ -107,6 +107,37 @@ describe("keyedRows", () => {
 		]);
 	});
 
+	it("a record replaced by another (keys and other cells differ) is a removed row and an added row, not one", () => {
+		const t = buildTable(
+			{
+				old: ["sku,product,price", "A1,Lamp,24.00", "A2,Notebook,3.50"],
+				new: ["sku,product,price", "A1,Lamp,24.00", "A9,Stapler,9.90"],
+			},
+			",",
+		);
+		if (!t) throw new Error("no table");
+		const d = del(3, "A2,Notebook,3.50");
+		const a = add(3, "A9,Stapler,9.90");
+		expect(shown(keyedRows(rows([d, a]), t, placePairs([d], [a])))).toEqual([
+			"A2,Notebook,3.50 | ",
+			" | A9,Stapler,9.90",
+		]);
+		// A renamed sku with the rest kept is one record edited.
+		const u = buildTable(
+			{
+				old: ["sku,product,price", "A2,Notebook,3.50"],
+				new: ["sku,product,price", "B2,Notebook,3.50"],
+			},
+			",",
+		);
+		if (!u) throw new Error("no table");
+		const d2 = del(2, "A2,Notebook,3.50");
+		const a2 = add(2, "B2,Notebook,3.50");
+		expect(shown(keyedRows(rows([d2, a2]), u, placePairs([d2], [a2])))).toEqual(
+			["A2,Notebook,3.50 | B2,Notebook,3.50"],
+		);
+	});
+
 	it("a key both sides repeat falls back to the view's pairing", () => {
 		const t = buildTable(
 			{ old: ["k,v", "x,1", "x,2"], new: ["k,v", "x,3", "x,4"] },
@@ -122,14 +153,18 @@ describe("keyedRows", () => {
 
 	it("takes the view's similarity pairs for what the key left; without them, nothing pairs", () => {
 		const t = buildTable(
-			{ old: ["k,v", "a,one", "b,two"], new: ["k,v", "B,two!", "A,one!"] },
+			// Other cells mostly agree (`w`): the same records, keys renamed.
+			{
+				old: ["k,v,w", "a,one,1", "b,two,2"],
+				new: ["k,v,w", "B,two!,2", "A,one!,1"],
+			},
 			",",
 		);
 		if (!t) throw new Error("no table");
-		const d1 = del(2, "a,one");
-		const d2 = del(3, "b,two");
-		const a1 = add(2, "B,two!");
-		const a2 = add(3, "A,one!");
+		const d1 = del(2, "a,one,1");
+		const d2 = del(3, "b,two,2");
+		const a1 = add(2, "B,two!,2");
+		const a2 = add(3, "A,one!,1");
 		const partners = new Map([
 			[d1, [d1, a2] as [DiffLine, DiffLine]],
 			[a2, [d1, a2] as [DiffLine, DiffLine]],
@@ -137,14 +172,14 @@ describe("keyedRows", () => {
 			[a1, [d2, a1] as [DiffLine, DiffLine]],
 		]);
 		expect(shown(keyedRows(rows([d1, d2, a1, a2]), t, partners))).toEqual([
-			"a,one | A,one!",
-			"b,two | B,two!",
+			"a,one,1 | A,one!,1",
+			"b,two,2 | B,two!,2",
 		]);
 		expect(shown(keyedRows(rows([d1, d2, a1, a2]), t))).toEqual([
-			"a,one | ",
-			"b,two | ",
-			" | B,two!",
-			" | A,one!",
+			"a,one,1 | ",
+			"b,two,2 | ",
+			" | B,two!,2",
+			" | A,one!,1",
 		]);
 	});
 
@@ -154,13 +189,24 @@ describe("keyedRows", () => {
 			",",
 		);
 		if (!t) throw new Error("no table");
-		// 2 and 3: different keys, paired as the view pairs them; their
-		// second lines go with them.
+		// 2 and 3: different keys and notes: different records, never
+		// paired, and their second lines stay apart with them.
 		const ds = [del(2, '2,"x'), del(3, 'y"')];
 		const as = [add(2, '3,"p'), add(3, 'q"')];
 		expect(
 			shown(keyedRows(rows([...ds, ...as]), t, placePairs(ds, as))),
-		).toEqual(['2,"x | 3,"p', 'y" | q"']);
+		).toEqual(['2,"x | ', 'y" | ', ' | 3,"p', ' | q"']);
+		// The same note, its id changed: one record; its second line follows.
+		const v = buildTable(
+			{ old: ["id,note", '2,"x', 'y"'], new: ["id,note", '3,"x', 'z"'] },
+			",",
+		);
+		if (!v) throw new Error("no table");
+		const vds = [del(2, '2,"x'), del(3, 'y"')];
+		const vas = [add(2, '3,"x'), add(3, 'z"')];
+		expect(
+			shown(keyedRows(rows([...vds, ...vas]), v, placePairs(vds, vas))),
+		).toEqual(['2,"x | 3,"x', 'y" | z"']);
 		// With their first lines paired elsewhere (by key), the later lines
 		// stay apart: never a note compared with another record's.
 		const u = buildTable(

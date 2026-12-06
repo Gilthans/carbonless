@@ -4785,6 +4785,12 @@ function HunkRows(props: {
 		[showHidden, hunkRuns, words, items, props.tabWidth],
 	);
 	const columns = columnsOf(view);
+	// The Table view's rows while its document is read (laid out as side
+	// by side lays them out): the skeleton's height.
+	const pendingRows = hunkRuns.reduce(
+		(n, run) => n + (run.side?.length ?? run.rows.length),
+		0,
+	);
 	// Unified, the file bubble is centred on rows that aren't code (FileBubbleSlot).
 	const centred = view === "unified";
 	// The colour of the last row of the run drawn so far, when nothing
@@ -4818,16 +4824,19 @@ function HunkRows(props: {
 				// never rows that re-pair once it's parsed (keyedRows).
 				<tbody>
 					<tr data-testid="table-pending-rows">
-						<td colSpan={columns} className="px-2 py-1">
+						<td colSpan={columns} className="px-2 py-0">
 							<div
 								role="status"
 								aria-label="Loading table"
 								aria-busy="true"
 								data-testid="table-pending"
+								// As tall as the rows it stands for (a line each), so the
+								// rows arriving move nothing below (principle 8).
+								style={{ minHeight: `${pendingRows * 1.25}rem` }}
 								className="flex flex-col gap-2 py-1"
 							>
 								{Array.from(
-									{ length: Math.min(6, Math.max(1, hunk.lines.length)) },
+									{ length: Math.min(6, Math.max(1, pendingRows)) },
 									(_, i) => (
 										<SkeletonBar
 											// biome-ignore lint/suspicious/noArrayIndexKey: placeholder bars.

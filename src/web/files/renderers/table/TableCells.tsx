@@ -8,14 +8,16 @@ import {
 } from "react";
 import { CodeLine, type FindMark, type Mark } from "../../../code/Invisibles";
 import { SkeletonBar } from "../../../Spinner";
+import { Tooltip } from "../../../Tooltip";
 import { WORD_DIFF_MAX, wordMarks } from "../../wordDiff";
 import {
-	type CellSpan,
 	type Column,
 	type CsvTable,
+	cellChanged,
 	cellFinds,
 	type LineCells,
 	MIN_WIDTH,
+	type PlacedCell,
 	placeCells,
 } from "./csv";
 
@@ -67,7 +69,7 @@ export function PendingCells() {
 	);
 }
 
-type Cell = { text: string; span: CellSpan; cont: boolean } | undefined;
+type Cell = PlacedCell | undefined;
 
 /** Text's token marks between two values (none past the word diff's cap). */
 function tokenMarks(before: string, after: string) {
@@ -243,6 +245,7 @@ export function PairCellsView(props: {
 		const n = after[u]?.text ?? "";
 		return o === n ? null : tokenMarks(o, n);
 	});
+	const changed = table.columns.map((_, u) => cellChanged(before[u], after[u]));
 	return (
 		<span
 			data-csv-cells=""
@@ -272,7 +275,7 @@ export function PairCellsView(props: {
 				if (col.kind === "added") return one(n, props.newFinds);
 				if (col.kind === "removed") return one(o, props.oldFinds);
 				const m = marks[u];
-				if (!m && (o === undefined) === (n === undefined))
+				if (!changed[u])
 					// The same on both lines: either line's hits on it.
 					return one(n, props.newFinds, { cell: o, finds: props.oldFinds });
 				return (
@@ -360,20 +363,28 @@ function HeaderCell(props: {
 				>
 					{added ? "+" : "−"}
 				</span>
-				<span className="sr-only">
-					{col.moved
-						? added
-							? "Moved here: "
-							: "Moved from here: "
-						: added
-							? "Added: "
-							: "Removed: "}
-				</span>
+				<span className="sr-only">{added ? "Added: " : "Removed: "}</span>
 				{name(added ? col.newName : col.oldName)}
 				{col.moved && (
-					<span aria-hidden data-moved="" className="ml-1 text-muted">
-						⇄
-					</span>
+					<Tooltip
+						content={added ? "Moved here" : "Moved from here"}
+						describe={false}
+					>
+						{(trigger) => (
+							<span
+								{...trigger}
+								role="img"
+								aria-label={added ? "Moved here" : "Moved from here"}
+								// Focusable: its tooltip opens on focus too.
+								// biome-ignore lint/a11y/noNoninteractiveTabindex: an icon's tooltip, as elsewhere.
+								tabIndex={0}
+								data-moved=""
+								className="ml-1 text-muted focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								⇄
+							</span>
+						)}
+					</Tooltip>
 				)}
 			</>
 		);

@@ -28,6 +28,32 @@ function parsed(table: CsvTable, line: DiffLine, side: "old" | "new") {
 }
 
 /**
+ * Whether a removed and an added line whose keys differ are still one
+ * record edited: at least half of the other cells of the columns both
+ * sides have agree (none to compare: yes).
+ */
+function sameRecord(
+	table: CsvTable,
+	del: DiffLine,
+	add: DiffLine,
+	key: { old: number; new: number } | null,
+): boolean {
+	const o = parsed(table, del, "old");
+	const n = parsed(table, add, "new");
+	if (!o || !n) return true;
+	let same = 0;
+	let total = 0;
+	for (const c of table.columns) {
+		if (c.old === undefined || c.new === undefined) continue;
+		if (key && c.old === key.old) continue;
+		total++;
+		if ((o.cells[c.old - o.col] ?? "") === (n.cells[c.new - n.col] ?? ""))
+			same++;
+	}
+	return total === 0 || same * 2 >= total;
+}
+
+/**
  * A cluster run's rows for the Table view (CAR-437). A removed and an
  * added line share a row when they are the same record:
  * - first by the record's key (its value in the first column both sides
@@ -130,15 +156,26 @@ export function keyedRows(
 		// What the key left (a key that changed or repeats, or no key
 		// column): the view's own pairs (the hunk's: by place where the
 		// counts match, else by similarity), when neither line is taken.
+		// Two records whose (single) keys differ pair only when most of
+		// their other cells agree: `Apple,3` → `Apples,3` is one record
+		// edited, `A2,Notebook` → `A9,Stapler` one replaced by another.
 		const freeAdd = new Set(addHeads.filter((x) => !partner.has(x)));
 		for (const x of delHeads) {
 			if (partner.has(x)) continue;
 			const p = partners?.get(x);
 			const y = Array.isArray(p) && p[0] === x ? p[1] : undefined;
-			if (y && freeAdd.has(y)) {
-				join(x, y);
-				freeAdd.delete(y);
-			}
+			if (!y || !freeAdd.has(y)) continue;
+			const kx = keyOf(x, "old");
+			const ky = keyOf(y, "new");
+			const keyed =
+				kx !== undefined &&
+				ky !== undefined &&
+				kx !== ky &&
+				dn.get(kx) === 1 &&
+				an.get(ky) === 1;
+			if (keyed && !sameRecord(table, x, y, key)) continue;
+			join(x, y);
+			freeAdd.delete(y);
 		}
 		// A record's later lines: with the same later line of its partner's
 		// record (or of the same unchanged line above).

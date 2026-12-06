@@ -445,6 +445,37 @@ describe("pairShowsChange", () => {
 		},
 	);
 
+	it.each([
+		["h,v\n1,Needs a darker ring", 'h,v\n1,"Needs a lighter, thicker ring"'],
+		['h,v\n1,"a, b"', "h,v\n1,a"],
+		["h,v\n1,x", 'h,v\n1,"x\ny"'],
+		["h,v\n1,say", 'h,v\n1,"say ""hi"""'],
+	])(
+		"quotes a value's edit needs (a delimiter, a quote, a line break came or went) keep the in-cell diff (%j → %j)",
+		(before, after) => {
+			const o = before.split("\n");
+			const n = after.split("\n");
+			const t = buildTable({ old: o, new: n }, ",");
+			const del = t?.old.get(2);
+			const add = t?.new.get(2);
+			if (!t || !del || !add) throw new Error("no table");
+			expect(pairShowsChange(t, del, add)).toBe(true);
+		},
+	);
+
+	it("a .tsv's needed quotes are about tabs, not commas", () => {
+		const t = buildTable(
+			{ old: ["h\tv", "1\tx"], new: ["h\tv", '1\t"x, y"'] },
+			"\t",
+		);
+		const del = t?.old.get(2);
+		const add = t?.new.get(2);
+		if (!t || !del || !add) throw new Error("no table");
+		// No tab in the value: those quotes weren't needed, and the value
+		// changed too; the row still shows (here as text: formatting).
+		expect(pairShowsChange(t, del, add)).toBe(false);
+	});
+
 	it("a row that lost a trailing cell shows as cells (its old cell, red)", () => {
 		expect(pair(["a,b,c", "1,2,3"], ["a,b,c", "1,2"])).toBe(true);
 	});
