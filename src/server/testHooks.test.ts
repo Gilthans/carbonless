@@ -94,8 +94,9 @@ describe("test hooks", () => {
 		expect((await call("POST", "/api/_test/reset")).statusCode).toBe(404);
 		expect((await call("GET", "/api/_test/state")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/limits")).statusCode).toBe(404);
-		expect((await call("POST", "/api/_test/home-age")).statusCode).toBe(404);
+		expect((await call("POST", "/api/_test/turn-age")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/placing")).statusCode).toBe(404);
+		expect((await call("POST", "/api/_test/home-age")).statusCode).toBe(404);
 		expect(registry.openIds()).toHaveLength(1);
 	});
 
@@ -107,8 +108,9 @@ describe("test hooks", () => {
 				["POST", "/api/_test/reset"],
 				["GET", "/api/_test/state"],
 				["POST", "/api/_test/limits"],
-				["POST", "/api/_test/home-age"],
+				["POST", "/api/_test/turn-age"],
 				["POST", "/api/_test/placing"],
+				["POST", "/api/_test/home-age"],
 			] as const) {
 				const res = await call(method, url, token);
 				expect(res.statusCode, `${method} ${url} ${token}`).toBe(403);
@@ -140,6 +142,29 @@ describe("test hooks", () => {
 		} finally {
 			placingHooks.fail = null;
 		}
+	});
+
+	it("POST /home-age refuses a malformed body (400); a repo Home doesn't hold ages nothing", async () => {
+		await serve(TOKEN);
+		const age = (body: unknown) =>
+			(app as FastifyInstance).inject({
+				method: "POST",
+				url: "/api/_test/home-age",
+				headers: { host, [TEST_HOOK_HEADER]: TOKEN },
+				payload: body as object,
+			});
+		for (const bad of [
+			{},
+			{ repo: "acme/api" },
+			{ repo: "acme/api", ms: -1 },
+			{ repo: "acme/api", ms: 1.5 },
+			{ repo: "acme/api", ms: 1, numbers: ["1"] },
+		]) {
+			expect((await age(bad)).statusCode, JSON.stringify(bad)).toBe(400);
+		}
+		const res = await age({ repo: "acme/api", ms: 1000 });
+		expect(res.statusCode).toBe(200);
+		expect(res.json()).toEqual({ aged: 0 });
 	});
 
 	it("sits behind the host check", async () => {

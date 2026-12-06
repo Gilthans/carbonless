@@ -202,6 +202,45 @@ describe("/api/update", () => {
 		).toMatchObject({ checksOff: "config" });
 	});
 
+	it("a soft check (hovering the offer, CAR-422) answers a check that just finished; a plain one always asks", async () => {
+		let asked = 0;
+		let newer = "0.3.0";
+		const updater = new Updater({
+			build: { version: "0.2.0", commit: "a".repeat(40) },
+			enabled: true,
+			install: null,
+			check: async () => {
+				asked++;
+				return { newer, withdrawn: null, deprecated: [] };
+			},
+			service: async () => null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		const a = await app(updater);
+		const soft = () =>
+			a.inject({
+				method: "POST",
+				url: "/api/update/check",
+				headers: { host },
+				payload: { soft: true },
+			});
+		expect((await soft()).json()).toMatchObject({ available: "0.3.0" });
+		expect(asked).toBe(1);
+		newer = "0.4.0";
+		const again = await soft();
+		expect(again.statusCode).toBe(200);
+		expect(again.json()).toMatchObject({ available: "0.3.0" });
+		expect(asked).toBe(1);
+		const plain = await a.inject({
+			method: "POST",
+			url: "/api/update/check",
+			headers: { host },
+		});
+		expect(plain.json()).toMatchObject({ available: "0.4.0" });
+		expect(asked).toBe(2);
+	});
+
 	it("channel switch (CAR-376): saves, follows at once, answers the fresh info; bad bodies 400, checks off 409, a failed save 500 with why, another site 403", async () => {
 		const saved: string[] = [];
 		const channels: string[] = [];

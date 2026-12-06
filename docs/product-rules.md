@@ -1075,9 +1075,35 @@ and land below the ones shown. Until the last batch the repo's chip spins
 and Home counts nothing (the same spinners, placeholders and no "none" as
 above). A read that fails mid-way keeps the rows so far and says why; the
 spinner stops; a retry spins again (never the last read's alert) as its
-rows land. A refresh of a repo read before keeps its rows whole until it
-is done (`RepoHome.complete`, `progress`; the page's next ask sends
-`seen` and the server answers at the next batch). A page that already
+rows land (`RepoHome.complete`, `progress`; the page's next ask sends
+`seen` and the server answers at the next batch).
+
+A refresh of a repo read before never holds its rows (CAR-415: re-reading
+every PR's details held them 14 s): the ask answers at once with the last
+whole list, `refreshing` while the read goes on in the background, and
+the page's next ask (`wait`) is answered as that read ends; Home's
+spinner turns meanwhile, the rows and counts stay whole. A row whose
+details are old shows greyed and busy while that read is out (owner,
+2026-12-03, option B; `HomeRow.stale` "refreshing", `aria-busy`): its
+content dimmed (never its actions or their popovers), its values still
+shown and counted, a small spinner laid over the row's start, and its
+repo chip's icon a spinner in place. Old means read longer ago than the
+details' max age plus the longer of 30 minutes and `refresh.minutes`
+plus 5 minutes for a read's own duration (`staleDetailsMs`: 2 h 35 min
+by default). An open tab asks every
+`refresh.minutes`, at most 30 minutes apart, and each read re-reads every
+PR within its own max age, so rows a live tab keeps current never get
+there; only rows left unread for a while do (no tab open, a hidden tab,
+reads failing). The read landing shows the row at full strength; one
+that fails (or, rarely, misses it) leaves it marked "Not refreshed" (a
+warning sign), never like a fresh row. Its sub-rows stay at full
+strength: their coverage comes from the review refs. Refresh and Retry (`fresh`) still answer once their read is done. A read lists the
+repo's PRs and reads again the details only of PRs whose `updatedAt`
+moved, whose checks were running, or whose facts passed their own max
+age: 1½ to 2 hours, spread by PR number (`detailsMaxAge`), and a read
+that re-reads a PR for its age fills its last batch with the PRs nearest
+theirs, so a repo's PRs expire a batch at a time, never all at one read (a
+read of moved PRs alone fills nothing). A page that already
 shows a whole list (the server restarted, or forgot the repo) asks with
 `whole` and gets only a whole answer: a list never shrinks to a batch;
 if that read fails, the list stays with the failure on it.

@@ -124,6 +124,26 @@ how often, last seen, the job, a link to the last run. The `e2e` job only
 sums up the shards: its failure counts on its own only when it failed in
 another step than "A shard failed".
 
+## Before a PR is ready
+
+Every e2e test a PR adds or changes passes `pnpm flake-check --changed
+origin/master --runs 10` first (CAR-434), and the report and PR body give
+its passed counts, so a flaky new test fails on its own PR rather than
+later on an unrelated one. `--changed` finds the tests from the diff
+(`scripts/changed-tests.mjs`): a test whose lines changed, or whose
+describe's hooks or settings (`test.beforeEach`, `test.use`, a
+describe-level `test.skip`) or title changed. A changed helper, shared
+fixture or app code changes no test; run the specs it touches by hand
+when it matters. Each test runs on chromium and on the phone, unless it
+skips one (`test.skip(isMobile)`, `test.skip(!isMobile)`, also as a
+fixture function); `CRB_NO_PHONE` is ignored, and a test that seems to
+skip both runs on both. A template title (`` `marks ${kind}` ``) greps
+with `.*` for the substitution, a non-literal title with `.*` for the
+whole: they may run a few neighbours too. A planned test that got no run
+on a planned project (its grep missed it) fails the check, by name. The
+queue counts spec files × runs, so a spec with many changed tests is a
+short run that holds its slot a while.
+
 ## Tracking
 
 The `Flake report` workflow (`.github/workflows/flake-report.yml`) runs
