@@ -401,12 +401,16 @@ export function mergeFlow(
 		`classDef crbAdd ${addStyle}`,
 		`classDef crbChg stroke:${colours.changed},stroke-width:2px`,
 	);
-	/** Only whitespace told the two labels apart: no word to mark. */
+	/**
+	 * The two labels differ only where no letter or digit changed (spaces,
+	 * punctuation, a markdown string's `**` or `*`): no word to strike or
+	 * `+`, so the element gets the changed outline instead.
+	 */
 	const blankOnly = (a?: string, b?: string) =>
 		a !== undefined &&
 		b !== undefined &&
 		a !== b &&
-		a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+		a.replace(/[^\p{L}\p{N}]/gu, "") === b.replace(/[^\p{L}\p{N}]/gu, "");
 
 	const classes: string[] = [];
 	const marks: MarkTarget[] = [];

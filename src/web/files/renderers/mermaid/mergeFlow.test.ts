@@ -672,3 +672,26 @@ describe("a subgraph's style is compared too (it sits on a vertex of the same id
 		expect(await declines(src("#f00"), src("#f00"))).toBe("merged");
 	});
 });
+
+describe("a label whose change holds no letter or digit gets the changed outline", () => {
+	it.each([
+		["a markdown string's formatting", 'A["`**pay**`"]', 'A["`*pay*`"]'],
+		["punctuation", 'A["Pay (card)"]', 'A["Pay [card]"]'],
+		["spaces", "A[Card  pay]", "A[Card pay]"],
+	])("%s: outlined, no word marked", async (_, before, after) => {
+		const m = await merge(
+			`flowchart TD\n  ${before} --> B[x]\n`,
+			`flowchart TD\n  ${after} --> B[x]\n`,
+		);
+		expect(m.source).toMatch(/^class n0 crbChg$/m);
+		expect(m.source).not.toMatch(/[\u2061-\u2064]/);
+	});
+
+	it("an edge label changed only in its formatting is outlined too", async () => {
+		const m = await merge(
+			'flowchart TD\n  A -->|"`**via**`"| B\n',
+			'flowchart TD\n  A -->|"`*via*`"| B\n',
+		);
+		expect(m.source).toMatch(/^linkStyle 0 stroke:#f5b625/m);
+	});
+});
