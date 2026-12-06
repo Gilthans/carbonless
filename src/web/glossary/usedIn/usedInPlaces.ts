@@ -41,6 +41,11 @@ export interface UsedInPlace {
 	line: number;
 	/** The number the row shows. */
 	shown: number;
+	/**
+	 * The line's kind on the diff on screen (the full diff's, or the since
+	 * view's interdiff): its row takes that row's tone.
+	 */
+	kind: DiffLine["kind"];
 	/** Where its link goes; null when no landing reaches its row. */
 	target: PlaceTarget | null;
 	text: string;
@@ -79,6 +84,17 @@ function placeOf(
 	if (ps !== undefined)
 		return { shown, target: { side: "RIGHT", line: ps, earlier: true } };
 	return { shown, target: null };
+}
+
+/**
+ * A line's kind as the view shows it: a hunk's line its own; expanded
+ * context is context; without hunks, the full diff's clusters' removed
+ * (LEFT) and added (RIGHT) lines.
+ */
+function kindOf(l: SourceLine, hunks: boolean): DiffLine["kind"] {
+	if (l.source) return l.source.kind;
+	if (hunks) return "context";
+	return l.side === "LEFT" ? "del" : "add";
 }
 
 /** Places a file shows before its "+N more". */
@@ -129,13 +145,8 @@ export function usedInPlaces(
 	for (const file of files) {
 		if (file.binary || file.submodule) continue;
 		const places: UsedInPlace[] = [];
-		for (const l of fileLines(
-			file,
-			hunksOf(file),
-			contextOf(file),
-			true,
-			!since,
-		)) {
+		const hunks = hunksOf(file);
+		for (const l of fileLines(file, hunks, contextOf(file), true, !since)) {
 			let marks: { from: number; to: number }[] | undefined;
 			for (const m of matches(l.text)) {
 				if (m.entry !== entry) continue;
@@ -147,6 +158,7 @@ export function usedInPlaces(
 					side: l.side,
 					line: l.line,
 					...placeOf(l, since),
+					kind: kindOf(l, hunks !== undefined),
 					text: l.text,
 					marks,
 				});
