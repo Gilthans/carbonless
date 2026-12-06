@@ -146,17 +146,66 @@ function errors(ch: Change): string {
 	return one("before", ch.errorBefore) + one("after", ch.errorAfter);
 }
 
+/** A rendering's hunks: each from its `@@` line (a file's `===` line too). */
+function hunksOf(text: string): string[] {
+	const out: string[] = [];
+	for (const line of text.split("\n")) {
+		if (out.length === 0 || line.startsWith("@@ ") || line.startsWith("=== "))
+			out.push(line);
+		else out[out.length - 1] += `\n${line}`;
+	}
+	return out;
+}
+
+/**
+ * Before and after with the hunks both have alike left out (a line says
+ * how many), so a page of a large file shows only what changed. Hunks
+ * pair by position when both have as many, else nothing is left out.
+ */
+export function changedHunks(
+	before: string,
+	after: string,
+): [before: string, after: string] {
+	const b = hunksOf(before);
+	const a = hunksOf(after);
+	if (b.length !== a.length) return [before, after];
+	const keep: [string[], string[]] = [[], []];
+	let same = 0;
+	const flush = () => {
+		if (same === 0) return;
+		const note = `… ${same} unchanged hunk(s)`;
+		keep[0].push(note);
+		keep[1].push(note);
+		same = 0;
+	};
+	b.forEach((h, i) => {
+		const other = a[i] as string;
+		// A file's heading stays: it says whose hunks follow.
+		if (h === other && !h.startsWith("=== ")) {
+			same++;
+			return;
+		}
+		flush();
+		keep[0].push(h);
+		keep[1].push(other);
+	});
+	flush();
+	return [keep[0].join("\n"), keep[1].join("\n")];
+}
+
 function caseHtml(ch: Change, open = true): string {
 	const views = ch.views
-		.map(
-			(v) => `<section class="view">
+		.map((v) => {
+			const [before, after] = changedHunks(v.before, v.after);
+			const sbs = v.view.endsWith("sbs");
+			return `<section class="view">
 <h4>${esc(v.view)}</h4>
 <div class="pair">
-<div><div class="side">Before</div>${pre(v.before, v.after, v.view.endsWith("sbs"))}</div>
-<div><div class="side">After</div>${pre(v.after, v.before, v.view.endsWith("sbs"))}</div>
+<div><div class="side">Before</div>${pre(before, after, sbs)}</div>
+<div><div class="side">After</div>${pre(after, before, sbs)}</div>
 </div>
-</section>`,
-		)
+</section>`;
+		})
 		.join("\n");
 	const tags = ch.tags.length
 		? ` <span class="tags">${ch.tags.map(esc).join(" · ")}</span>`
@@ -176,9 +225,9 @@ export function htmlReport(
 		title?: string;
 		intro?: string;
 		/**
-		 * Cases shown first in their group and open; with any, the others
-		 * of an improved, unclear or unlabelled group start collapsed (every
-		 * worse case stays open).
+		 * Cases shown first in their group and open; with any, the other
+		 * improved cases start collapsed (worse, unclear and unlabelled
+		 * ones stay open).
 		 */
 		featured?: ReadonlySet<string>;
 		/** Extra counts for the header (e.g. lost lines). */
@@ -210,7 +259,7 @@ export function htmlReport(
 		const body = list.length
 			? list
 					.map((c) =>
-						caseHtml(c, !featured || v === "worse" || featured.has(c.id)),
+						caseHtml(c, !featured || v !== "improved" || featured.has(c.id)),
 					)
 					.join("\n")
 			: `<p class="none">None found (${options.compared} compared).</p>`;
