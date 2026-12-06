@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildTable,
+	cellFinds,
 	cellsOf,
-	changedCells,
-	type LineCells,
+	matchColumns,
 	overCap,
+	pairShowsChange,
 	parseSide,
-	showsChange,
+	placeCells,
+	rawAt,
 	tableDelimiter,
 } from "./csv";
 
@@ -120,17 +122,151 @@ describe("parseSide", () => {
 	});
 });
 
-describe("buildTable", () => {
-	it("takes the header from the new side's first record, multi-line joined", () => {
-		const t = buildTable({ old: ["a,b"], new: ['a,"b', 'c",d', "1,2,3"] }, ",");
-		expect(t?.header).toEqual(["a", "b\nc", "d"]);
+describe("parseSide's spans: where each cell's characters are in the line", () => {
+	const spansOf = (line: string) => {
+		const side = parseSide([line], ",");
+		const l = side?.get(1);
+		if (!l) throw new Error("no line");
+		return l.cells.map((cell, i) =>
+			[...cell].map((_, v) => line[rawAt(l.spans[i] ?? { at: 0 }, v)]).join(""),
+		);
+	};
+
+	it.each([
+		"a,bb,ccc",
+		'"x, y",z',
+		'"say ""hi""",2',
+		'"x"y,1',
+		"\uFEFFid,name",
+		'\uFEFF"id, key",name',
+	])("%s: every value character maps to that character", (line) => {
+		const side = parseSide([line], ",");
+		expect(spansOf(line)).toEqual(side?.get(1)?.cells);
 	});
 
-	it("takes the old side's header when the new side is empty (a deleted file)", () => {
-		expect(buildTable({ old: ["x,y", "1,2"], new: [] }, ",")?.header).toEqual([
-			"x",
-			"y",
+	it("turns a line's find hit into the cell's own characters", () => {
+		const line = 'a,"say ""hi"" now",b';
+		const l = parseSide([line], ",")?.get(1);
+		if (!l) throw new Error("no line");
+		const from = line.indexOf("hi");
+		const hits = cellFinds(l.spans[1] ?? { at: 0 }, (l.cells[1] ?? "").length, [
+			{ from, to: from + 2, current: true },
 		]);
+		expect(hits).toEqual([{ from: 5, to: 7, current: true }]);
+		expect(l.cells[1]?.slice(5, 7)).toBe("hi");
+		// A hit in another cell isn't this one's.
+		expect(
+			cellFinds(l.spans[0] ?? { at: 0 }, 1, [
+				{ from, to: from + 2, current: false },
+			]),
+		).toEqual([]);
+	});
+});
+
+describe("matchColumns", () => {
+	const kinds = (old: string[], fresh: string[]) =>
+		matchColumns(old, fresh).map((c) =>
+			c.kind === "renamed"
+				? `${c.oldName}>${c.newName}`
+				: c.kind === "added"
+					? `+${c.newName}`
+					: c.kind === "removed"
+						? `-${c.oldName}`
+						: c.newName,
+		);
+
+	it("matches by name, an added column where it is", () => {
+		expect(kinds(["id", "name"], ["id", "email", "name"])).toEqual([
+			"id",
+			"+email",
+			"name",
+		]);
+	});
+
+	it("keeps a removed column where it was", () => {
+		expect(kinds(["id", "email", "name"], ["id", "name"])).toEqual([
+			"id",
+			"-email",
+			"name",
+		]);
+	});
+
+	it("takes a changed header in the same place as a rename", () => {
+		expect(kinds(["id", "price", "note"], ["id", "cost", "note"])).toEqual([
+			"id",
+			"price>cost",
+			"note",
+		]);
+	});
+
+	it("follows a column moved by name, never a rename", () => {
+		expect(kinds(["a", "b", "c"], ["c", "a", "b"])).toEqual(["c", "a", "b"]);
+	});
+
+	it("an added and a removed column at different places stay added and removed", () => {
+		expect(kinds(["id", "old", "name"], ["id", "name", "new"])).toEqual([
+			"id",
+			"-old",
+			"name",
+			"+new",
+		]);
+	});
+
+	it("a column swapped for another at the same place (values unlike) is removed and added, not renamed", () => {
+		const t = buildTable(
+			{
+				old: ["id,legacy", "1,L1", "2,L2"],
+				new: ["id,owner", "1,core", "2,qa"],
+			},
+			",",
+		);
+		expect(t?.columns.map((c) => c.kind)).toEqual(["same", "removed", "added"]);
+		const r = buildTable(
+			{ old: ["id,dept", "1,a", "2,b"], new: ["id,department", "1,a", "2,b"] },
+			",",
+		);
+		expect(r?.columns.map((c) => c.kind)).toEqual(["same", "renamed"]);
+	});
+
+	it("compares a rename's values record by record by the id column, not by place (a removed row between)", () => {
+		const t = buildTable(
+			{
+				old: ["token,usage", "canvas,Page", "band,Bands", "line,Lines"],
+				new: ["token,purpose", "canvas,Page", "line,Lines", "new,Fresh"],
+			},
+			",",
+		);
+		expect(t?.columns.map((c) => c.kind)).toEqual(["same", "renamed"]);
+	});
+
+	it("matches columns past the header by position", () => {
+		const cols = matchColumns(["a", undefined], ["a", undefined]);
+		expect(cols.map((c) => c.kind)).toEqual(["same", "same"]);
+	});
+});
+
+describe("buildTable", () => {
+	it("matches the sides' columns from their headers (multi-line joined)", () => {
+		const t = buildTable(
+			{ old: ['a,"b', 'c"', "1,2"], new: ['a,"b', 'c",d', "1,2,3"] },
+			",",
+		);
+		expect(t?.columns.map((c) => [c.kind, c.newName])).toEqual([
+			["same", "a"],
+			["same", "b\nc"],
+			["added", "d"],
+		]);
+	});
+
+	it("an added or deleted file has its one side's columns", () => {
+		expect(
+			buildTable({ old: ["x,y", "1,2"], new: [] }, ",")?.columns.map(
+				(c) => c.kind,
+			),
+		).toEqual(["same", "same"]);
+		expect(
+			buildTable({ old: [], new: ["x,y"] }, ",")?.columns.map((c) => c.newName),
+		).toEqual(["x", "y"]);
 	});
 
 	it("is null when either side doesn't parse", () => {
@@ -138,33 +274,58 @@ describe("buildTable", () => {
 		expect(buildTable({ old: ["a"], new: ['"open'] }, ",")).toBeNull();
 	});
 
-	it("sizes each column to its widest cell on either side, bounded", () => {
+	it("sizes each column to its widest cell on either side, with room for a sign, bounded", () => {
 		const t = buildTable(
 			{ old: ["a,bbbbbb"], new: [`a,b,${"c".repeat(100)}`] },
 			",",
 		);
-		expect(t?.widths).toEqual([4, 6, 40]);
+		expect(t?.widths).toEqual([4, 8, 40]);
 	});
 });
 
-describe("cellsOf", () => {
-	const t = buildTable({ old: ["h", "old"], new: ["h", "new"] }, ",");
+describe("cellsOf and placeCells", () => {
+	const t = buildTable({ old: ["id,old", "1,x"], new: ["id,new", "1,y"] }, ",");
 	if (!t) throw new Error("no table");
 
 	it("reads an added line on the new side, a removed one on the old", () => {
-		expect(cellsOf(t, { kind: "add", newNo: 2, text: "new" })?.cells).toEqual([
+		expect(cellsOf(t, { kind: "add", newNo: 2, text: "1,y" })?.side).toBe(
 			"new",
-		]);
-		expect(cellsOf(t, { kind: "del", oldNo: 2, text: "old" })?.cells).toEqual([
+		);
+		expect(cellsOf(t, { kind: "del", oldNo: 2, text: "1,x" })?.side).toBe(
 			"old",
-		]);
+		);
 	});
 
 	it("never gives a row another line's cells: undefined when the text differs", () => {
 		expect(
 			cellsOf(t, { kind: "add", newNo: 2, text: "other" }),
 		).toBeUndefined();
-		expect(cellsOf(t, { kind: "del", oldNo: 9, text: "old" })).toBeUndefined();
+		expect(cellsOf(t, { kind: "del", oldNo: 9, text: "1,x" })).toBeUndefined();
+		// Nor an added line from the old side, whatever is preferred.
+		expect(
+			cellsOf(t, { kind: "add", oldNo: 2, text: "1,x" }, "old"),
+		).toBeUndefined();
+	});
+
+	it("places a line's cells at the table's columns", () => {
+		const r = buildTable(
+			{ old: ["id,gone,name", "1,g,a"], new: ["id,name", "1,a"] },
+			",",
+		);
+		if (!r) throw new Error("no table");
+		const del = r.old.get(2);
+		const add = r.new.get(2);
+		if (!del || !add) throw new Error("no lines");
+		expect(placeCells(r, "old", del).map((c) => c?.text)).toEqual([
+			"1",
+			"g",
+			"a",
+		]);
+		expect(placeCells(r, "new", add).map((c) => c?.text)).toEqual([
+			"1",
+			undefined,
+			"a",
+		]);
 	});
 });
 
@@ -187,19 +348,17 @@ describe("overCap", () => {
 	});
 });
 
-describe("showsChange", () => {
-	const pair = (oldText: string, newText: string) => {
-		const t = buildTable({ old: [oldText], new: [newText] }, ",");
-		const del = t && cellsOf(t, { kind: "del", oldNo: 1, text: oldText });
-		const add = t && cellsOf(t, { kind: "add", newNo: 1, text: newText });
-		if (!del || !add) throw new Error("no cells");
-		return { del, add };
+describe("pairShowsChange", () => {
+	const pair = (oldLines: string[], newLines: string[]) => {
+		const t = buildTable({ old: oldLines, new: newLines }, ",");
+		const del = t?.old.get(oldLines.length);
+		const add = t?.new.get(newLines.length);
+		if (!t || !del || !add) throw new Error("no cells");
+		return pairShowsChange(t, del, add);
 	};
 
 	it("a row whose cells changed shows them", () => {
-		const { del, add } = pair("1,a", "1,b");
-		expect(showsChange(add, del)).toBe(true);
-		expect(showsChange(del, add)).toBe(true);
+		expect(pair(["h,v", "1,a"], ["h,v", "1,b"])).toBe(true);
 	});
 
 	it.each([
@@ -209,42 +368,16 @@ describe("showsChange", () => {
 	])(
 		"a change only in quoting (%s → %s) doesn't show in cells: the row shows its text",
 		(before, after) => {
-			const { del, add } = pair(before, after);
-			expect(showsChange(add, del)).toBe(false);
-			expect(showsChange(del, add)).toBe(false);
+			expect(pair(["a,b,c", before], ["a,b,c", after])).toBe(false);
 		},
 	);
 
-	it("a row that lost a trailing cell shows its text (no cell of it differs)", () => {
-		const { del, add } = pair("1,2,3", "1,2");
-		expect(showsChange(add, del)).toBe(false);
-		expect(showsChange(del, add)).toBe(true);
-	});
-});
-
-describe("changedCells", () => {
-	const line = (col: number, cells: string[]): LineCells => ({
-		text: "",
-		col,
-		cells,
-		cont: false,
+	it("a row whose only change is an added or removed column's cell shows as cells", () => {
+		expect(pair(["id,name", "1,a"], ["id,name,mail", "1,a,m"])).toBe(true);
+		expect(pair(["id,gone,name", "1,g,a"], ["id,name", "1,a"])).toBe(true);
 	});
 
-	it("lists the columns that differ, with the partner's text", () => {
-		expect([
-			...changedCells(line(0, ["1", "b", "3"]), line(0, ["1", "a", "3"])),
-		]).toEqual([[1, "a"]]);
-	});
-
-	it("counts a cell the partner lacks as changed from empty", () => {
-		expect([...changedCells(line(0, ["1", "2"]), line(0, ["1"]))]).toEqual([
-			[1, ""],
-		]);
-	});
-
-	it("lines up a continuation line's columns", () => {
-		expect([
-			...changedCells(line(1, ["x", "2"]), line(0, ["1", "x", "3"])),
-		]).toEqual([[2, "3"]]);
+	it("a row that lost a trailing cell shows as cells (its old cell, red)", () => {
+		expect(pair(["a,b,c", "1,2,3"], ["a,b,c", "1,2"])).toBe(true);
 	});
 });

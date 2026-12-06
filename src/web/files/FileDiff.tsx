@@ -1721,7 +1721,10 @@ export function FileDiff(props: {
 							<>
 								{viewSwitch(imageModes)}
 								{table.state?.status === "ready" && (
-									<TableHeader table={table.state.table} />
+									<TableHeader
+										table={table.state.table}
+										sideBySide={sideBySideOn}
+									/>
 								)}
 							</>
 						),
@@ -1823,13 +1826,13 @@ function useFileView(props: {
 	// hit its rendered text doesn't show (a link's URL); a thread link
 	// still lands on its exact line in Text, as does a document Rendered
 	// can't show whole.
-	// The Table view (CAR-437) shows every line as Text's rows do: a thread
-	// link lands there; a find's step (its hits are in the text) shows Text.
+	// The Table view (CAR-437) shows every line as Text's rows do, a find's
+	// hits drawn in its cells: a find's step and a thread link land there.
 	const asText = useLineTargetText(
-		(resolved === "image" || resolved === "markdown" || resolved === "table") &&
+		(resolved === "image" || resolved === "markdown") &&
 			rendererChoices(file).includes("text"),
 		resolved === "markdown" ? undefined : props.find,
-		resolved === "table" ? undefined : props.landing,
+		props.landing,
 	);
 	// Table gave way to Text by itself (the file can't be read or parsed
 	// whole): Text, and the Table button says why, for this file's mount.
@@ -2420,7 +2423,10 @@ export function GoneFile(props: {
 							<>
 								{viewSwitch(false)}
 								{table.state?.status === "ready" && (
-									<TableHeader table={table.state.table} />
+									<TableHeader
+										table={table.state.table}
+										sideBySide={sideBySideOn}
+									/>
 								)}
 							</>
 						),

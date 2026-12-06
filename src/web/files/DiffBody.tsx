@@ -144,12 +144,14 @@ import {
 	usePicks,
 } from "./linePicks";
 import { type Marker, pieceMark } from "./pieceMark";
-import { cellsOf, showsChange } from "./renderers/table/csv";
+import { cellsOf, pairShowsChange } from "./renderers/table/csv";
+import { keyedRows } from "./renderers/table/rows";
 import {
 	LineCellsView,
+	PairCellsView,
 	PendingCells,
 	TableContext,
-	TablePartners,
+	type TableState,
 } from "./renderers/table/TableCells";
 import { type ResolveCollapse, useResolveCollapse } from "./resolveCollapse";
 import { stickyBottom } from "./scrollAnchor";
@@ -1181,6 +1183,8 @@ function CodeCell(props: {
 	finds?: readonly FindMark[];
 	/** Its piece of a group's bracket (GroupBracket.tsx), in its left padding. */
 	bracket?: { at: BracketAt; label: string };
+	/** Side by side, the Table view: the line on the row's other side (CAR-437). */
+	tablePartner?: DiffLine;
 	/** Side by side only: the cell's own paint, kind, landing, mark, pick and find. */
 	cell?: {
 		paint: string;
@@ -1195,19 +1199,35 @@ function CodeCell(props: {
 	const glossary = useLineGlossary(line.text);
 	// The Table view (CAR-437): the line's cells, when its side's parse has
 	// this very line; else its text, as Text shows it.
+	// Side by side, each side's grid: the left one the old side's columns.
 	const tableState = useContext(TableContext);
-	const partners = useContext(TablePartners);
 	const table = tableState?.status === "ready" ? tableState.table : null;
+	const own = props.side === "LEFT" ? "old" : "new";
+	const parsed = table ? cellsOf(table, line, own) : undefined;
 	const partner =
-		table && line.kind !== "ws" ? partners.get(line as DiffLine) : undefined;
-	const partnerCells = table && partner ? cellsOf(table, partner) : undefined;
-	const parsed = table ? cellsOf(table, line) : undefined;
-	// A paired row whose change doesn't show in its cells (only quoting
-	// changed) shows its text, with Text's word marks (showsChange).
-	const tableCells =
-		parsed && partnerCells && !showsChange(parsed, partnerCells)
-			? undefined
-			: parsed;
+		table && props.tablePartner
+			? cellsOf(table, props.tablePartner, own === "old" ? "new" : "old")
+			: undefined;
+	const before =
+		table &&
+		parsed?.side === "new" &&
+		line.kind === "context" &&
+		line.oldNo !== undefined
+			? table.old.get(line.oldNo)
+			: undefined;
+	// A pair whose cells are the same (only its quoting changed) shows its
+	// text, with Text's word marks (pairShowsChange).
+	const quotingOnly =
+		table !== null &&
+		parsed !== undefined &&
+		partner !== undefined &&
+		parsed.side !== partner.side &&
+		!pairShowsChange(
+			table,
+			parsed.side === "old" ? parsed.cells : partner.cells,
+			parsed.side === "old" ? partner.cells : parsed.cells,
+		);
+	const tableCells = quotingOnly ? undefined : parsed;
 	const bubbles =
 		(bubble ? 1 : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
@@ -1215,7 +1235,10 @@ function CodeCell(props: {
 	return (
 		<td
 			data-testid="code"
-			{...{ [CODE_CELL]: "" }}
+			// Cells aren't the line's characters: no text span is mapped from them.
+			{...(tableCells || tableState?.status === "pending"
+				? {}
+				: { [CODE_CELL]: "" })}
 			data-side={props.side}
 			data-len={line.text.length}
 			data-hunk={props.hunk}
@@ -1229,7 +1252,8 @@ function CodeCell(props: {
 			data-find-current={cell?.current || undefined}
 			aria-busy={props.words?.pending || undefined}
 			// Top-aligned next to its number, however tall the other side makes the row.
-			className={`${cell ? "align-top whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre"} ${bubblePad(bubbles)} ${cell?.paint ?? ""} ${props.bracket ? "relative" : ""}`}
+			// Side by side, a grid keeps its row: never wrapped under its sign.
+			className={`${cell ? (tableCells ? "align-top whitespace-pre" : "align-top whitespace-pre-wrap [overflow-wrap:anywhere]") : "whitespace-pre"} ${bubblePad(bubbles)} ${cell?.paint ?? ""} ${props.bracket ? "relative" : ""}`}
 		>
 			{props.bracket && (
 				<BracketPiece at={props.bracket.at} label={props.bracket.label} />
@@ -1255,10 +1279,12 @@ function CodeCell(props: {
 			) : tableCells && tableState?.status === "ready" ? (
 				<LineCellsView
 					table={tableState.table}
-					cells={tableCells}
-					kind={line.kind}
-					partner={partnerCells}
-					wrap={cell !== undefined}
+					side={tableCells.side}
+					cells={tableCells.cells}
+					partner={partner?.cells}
+					contextOld={before?.text === line.text ? before : undefined}
+					finds={props.finds}
+					reviewed={props.words?.tone.endsWith("done")}
 				/>
 			) : (
 				<CodeLine
@@ -1903,7 +1929,11 @@ function PairRow(
 				: undefined,
 		};
 	};
-	const own = !shape.split;
+	// The unified Table view (CAR-437): the pair on one row, each column
+	// once, a changed cell holding its old and new value (PairCellsView).
+	const tableState = useContext(TableContext);
+	const merged = tableState !== null && shape.view === "unified";
+	const own = !shape.split && !merged;
 	// A split or joined line's group (CAR-130): each side's line's place
 	// in it; the bracket runs down the run's side.
 	const sourceOf = (side: DiffSide) =>
@@ -1956,6 +1986,13 @@ function PairRow(
 					}
 					lang={props.lang}
 					tabWidth={props.tabWidth}
+					tablePartner={
+						row.kind === "pair"
+							? side === "LEFT"
+								? row.add
+								: row.del
+							: undefined
+					}
 					hunk={props.hunk}
 					order={cell.order}
 					marks={cell.marks}
@@ -1984,7 +2021,15 @@ function PairRow(
 		<>
 			<tr
 				data-testid="diff-line"
-				data-kind={row.kind}
+				data-kind={
+					merged && row.kind === "pair"
+						? row.del && row.add
+							? "pair"
+							: row.del
+								? "del"
+								: "add"
+						: row.kind
+				}
 				data-reviewed={reviewed || undefined}
 				data-old-no={left?.line.oldNo}
 				data-new-no={right?.line.newNo}
@@ -2000,8 +2045,23 @@ function PairRow(
 			>
 				<Rail state={state} gone={props.gone} />
 				<ControlsCell>{props.checkbox}</ControlsCell>
-				{cells("LEFT", left)}
-				{cells("RIGHT", right)}
+				{merged ? (
+					<MergedCells
+						row={row}
+						left={left}
+						right={right}
+						state={tableState}
+						reviewed={reviewed}
+						bubbles={[bubblesOf("LEFT", left), bubblesOf("RIGHT", right)]}
+						leadCount={lead?.count}
+						picker={picker}
+					/>
+				) : (
+					<>
+						{cells("LEFT", left)}
+						{cells("RIGHT", right)}
+					</>
+				)}
 			</tr>
 			<GroupThrough.Provider value={through}>
 				{own && (
@@ -2050,6 +2110,191 @@ function PairRow(
 					state={state}
 				/>
 			</GroupThrough.Provider>
+		</>
+	);
+}
+
+/**
+ * The unified Table view's row (CAR-437): both numbers, then one code cell
+ * holding the row's cells. A removed and an added line paired on it show
+ * each column once (PairCellsView); a lone removed or added line its own
+ * cells, the row red or green with its `-`/`+`; an unchanged line its
+ * cells, a removed column's from its old line. A line the parse doesn't
+ * have as it is (or a pair whose cells are the same: only its quoting
+ * changed) shows its text, as Text does, with Text's word marks: never a
+ * changed line that looks unchanged (principle 2).
+ */
+function MergedCells(props: {
+	row: SideRow;
+	left?: Cell;
+	right?: Cell;
+	state: TableState | null;
+	reviewed: boolean;
+	bubbles: [Bubbles, Bubbles];
+	leadCount?: number;
+	picker?: Picker;
+}) {
+	const { row, left, right, reviewed, picker } = props;
+	const one = row.kind === "context" ? row.line : undefined;
+	const kind: RowLine["kind"] =
+		row.kind === "context"
+			? "context"
+			: left && right
+				? "context"
+				: left
+					? "del"
+					: "add";
+	const lineKind = one
+		? "context"
+		: left && !right
+			? "del"
+			: right && !left
+				? "add"
+				: "pair";
+	const bg =
+		lineKind === "del" || lineKind === "add"
+			? (reviewed ? REVIEWED_ROW_BG : ROW_BG)[lineKind]
+			: "";
+	const numberBg = (line?: RowLine) =>
+		line
+			? (reviewed ? REVIEWED_NUMBER_BG : NUMBER_BG)[
+					line.kind === "ws" ? "ws" : line.kind
+				]
+			: "";
+	const mark = `${
+		left?.landed === "on" ||
+		right?.landed === "on" ||
+		left?.current ||
+		right?.current
+			? "mark-tint-cell"
+			: left?.commented || right?.commented
+				? "thread-mark-cell"
+				: ""
+	} ${left?.pick.picked || right?.pick.picked ? "line-picked-cell" : ""}`;
+	const [lb, rb] = props.bubbles;
+	const parts = [rb.lead, lb.bubble, rb.bubble, lb.agent, rb.agent].filter(
+		Boolean,
+	);
+	const count = parts.length + (rb.lead ? (props.leadCount ?? 1) - 1 : 0);
+	const table = props.state?.status === "ready" ? props.state.table : null;
+	const found = (line?: RowLine) =>
+		table && line ? cellsOf(table, line) : undefined;
+	const raw = (cell: Cell | undefined, side: "old" | "new") =>
+		cell ? (
+			<span data-sub={side} className="block">
+				<CodeLine
+					text={cell.line.text}
+					lang={null}
+					newline={!cell.line.noNewline}
+					finds={cell.finds}
+					words={cell.words}
+				/>
+			</span>
+		) : null;
+	let content: ReactNode;
+	let asText = false;
+	if (props.state?.status === "pending") content = <PendingCells />;
+	else if (!table) content = raw(right ?? left, right ? "new" : "old");
+	else if (one) {
+		const c = found(one);
+		const before =
+			one.oldNo === undefined ? undefined : table.old.get(one.oldNo);
+		if (c)
+			content = (
+				<LineCellsView
+					table={table}
+					side={c.side}
+					cells={c.cells}
+					contextOld={
+						c.side === "new" && before?.text === one.text ? before : undefined
+					}
+					finds={right?.finds}
+					reviewed={reviewed}
+				/>
+			);
+		else {
+			asText = true;
+			content = raw(right ?? left, "new");
+		}
+	} else if (left && right) {
+		const o = found(left.line);
+		const n = found(right.line);
+		if (
+			o?.side === "old" &&
+			n?.side === "new" &&
+			pairShowsChange(table, o.cells, n.cells)
+		)
+			content = (
+				<PairCellsView
+					table={table}
+					del={o.cells}
+					add={n.cells}
+					oldFinds={left.finds}
+					newFinds={right.finds}
+					reviewed={reviewed}
+				/>
+			);
+		else {
+			asText = true;
+			content = (
+				<>
+					{raw(left, "old")}
+					{raw(right, "new")}
+				</>
+			);
+		}
+	} else {
+		const cell = (left ?? right) as Cell;
+		const c = found(cell.line);
+		if (c)
+			content = (
+				<LineCellsView
+					table={table}
+					side={c.side}
+					cells={c.cells}
+					finds={cell.finds}
+					reviewed={reviewed}
+				/>
+			);
+		else {
+			asText = true;
+			content = raw(cell, left ? "old" : "new");
+		}
+	}
+	return (
+		<>
+			<NumberCell
+				side="LEFT"
+				n={left?.line.oldNo ?? one?.oldNo}
+				className={`${numberBg(left?.line ?? one)} ${mark}`}
+				picker={picker}
+				pick={left?.pick}
+			/>
+			<NumberCell
+				side="RIGHT"
+				n={right?.line.newNo ?? one?.newNo}
+				className={`${numberBg(right?.line ?? one)} ${mark}`}
+				picker={picker}
+				pick={right?.pick}
+			/>
+			<td
+				data-testid="code"
+				data-side={right ? "RIGHT" : "LEFT"}
+				data-csv-raw={asText && table ? "" : undefined}
+				className={`whitespace-pre ${bubblePad(count)} ${bg} ${mark}`}
+			>
+				{count > 0 && (
+					<BubbleSlot>
+						{rb.lead}
+						{lb.bubble}
+						{rb.bubble}
+						{lb.agent}
+						{rb.agent}
+					</BubbleSlot>
+				)}
+				<Sign kind={kind} />
+				{content}
+			</td>
 		</>
 	);
 }
@@ -3758,7 +4003,9 @@ export function DiffBody(props: {
 								} as CSSProperties
 							}
 							className={`group/diff ${TABLE_VARS} border-collapse bg-code font-mono text-xs leading-5 text-code-ink ${
-								view === "side-by-side" ? "w-full table-fixed" : "min-w-full"
+								view === "side-by-side" && !csvView
+									? "w-full table-fixed"
+									: "min-w-full"
 							}`}
 						>
 							{view === "side-by-side" && (
@@ -4462,6 +4709,9 @@ function HunkRows(props: {
 	// The since view: each piece is a run of its own (its first line starts
 	// one), so every piece has its controls (CAR-218).
 	const sincePieces = props.pieces;
+	const tableState = useContext(TableContext);
+	const pairRows = tableState !== null;
+	const keyTable = tableState?.status === "ready" ? tableState.table : null;
 	const { hunkRuns, items, groups } = useMemo(() => {
 		const starts = sincePieces
 			? new Set(hunk.lines.filter((l) => sincePieces.has(l)))
@@ -4469,8 +4719,14 @@ function HunkRows(props: {
 		const shown = hunkView(hunk.lines, ignoreWhitespace, starts);
 		const runs = shown.runs.map((run) => ({
 			...run,
+			// The unified Table view lays a pair on one row, as side by side does.
+			// Parsed, a record's removed and added line share a row by its key
+			// (keyedRows), never by place alone.
 			side:
-				view === "side-by-side" ? layoutRows(run.rows, shown.partners) : null,
+				view === "side-by-side" || pairRows
+					? ((keyTable && keyedRows(run.rows, keyTable)) ??
+						layoutRows(run.rows, shown.partners))
+					: null,
 		}));
 		return {
 			hunkRuns: runs,
@@ -4479,7 +4735,7 @@ function HunkRows(props: {
 			// bracket piece) and the group's label (CAR-130).
 			groups: groupSpans(shown.items, view),
 		};
-	}, [hunk, ignoreWhitespace, view, sincePieces]);
+	}, [hunk, ignoreWhitespace, view, sincePieces, pairRows, keyTable]);
 	// A prose file keeps a leader (`*`, `#`) in a group's marks: a new
 	// item (proseFile). The file's path never changes under a hunk.
 	const prose = props.prose;
@@ -4495,15 +4751,6 @@ function HunkRows(props: {
 		[items, prose, marked],
 	);
 	const words = hunkMarks.marks;
-	// The Table view compares a pair's cells (CAR-437): the same pairs.
-	const partners = useMemo(() => {
-		const out = new Map<DiffLine, DiffLine>();
-		for (const [del, add] of items.pairs) {
-			out.set(del, add);
-			out.set(add, del);
-		}
-		return out;
-	}, [items]);
 	useEffect(() => {
 		if (hunkMarks.later.length === 0) return;
 		return requestMarks(hunkMarks.later, prose, () => setMarked((n) => n + 1));
@@ -4530,7 +4777,7 @@ function HunkRows(props: {
 	// follows it (the seams, below); null at the hunk's top.
 	let above: string | null = null;
 	return (
-		<TablePartners.Provider value={partners}>
+		<>
 			<tbody>
 				{/* Not code: a selection across hunks leaves the header out. */}
 				<tr
@@ -4818,7 +5065,7 @@ function HunkRows(props: {
 					</tbody>
 				);
 			})}
-		</TablePartners.Provider>
+		</>
 	);
 }
 

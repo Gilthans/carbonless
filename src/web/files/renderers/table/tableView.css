@@ -28,24 +28,10 @@ table[data-csv="unified"]
 	> td[data-testid="new"] {
 	left: calc(0.25rem + var(--controls-w) + var(--num-w, 3rem));
 }
-/* An unchanged row's numbers have no tint of their own: the code's ground, so cells pass under them. */
+/* A number without a tint of its own (an unchanged row's): the code's ground, so cells pass under it. */
 table[data-csv="unified"]
 	> tbody
-	> tr[data-testid="diff-line"][data-kind="context"]
-	> td[data-testid="old"],
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"][data-kind="context"]
-	> td[data-testid="new"] {
+	> tr[data-testid="diff-line"]
+	> td:is([data-testid="old"], [data-testid="new"]):not([class*="bg-"]) {
 	background-color: var(--color-code);
-}
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"][data-kind="ws"]
-	> td[data-testid="old"],
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"][data-kind="ws"]
-	> td[data-testid="new"] {
-	background-color: var(--color-band);
 }

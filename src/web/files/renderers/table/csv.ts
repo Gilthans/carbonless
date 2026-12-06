@@ -29,6 +29,18 @@ export function tableDelimiter(path: string): "," | "\t" | null {
  */
 export const TABLE_MAX_BYTES = 512 * 1024;
 
+/** Where a cell's characters are in its line's text (find hits land on them). */
+export interface CellSpan {
+	/** The line index of the cell's first character. */
+	at: number;
+	/** Each character's line index, when they don't run on from `at` (quotes, `""`). */
+	map?: number[];
+}
+
+/** The line index of a cell's `v`-th character. */
+export const rawAt = (span: CellSpan, v: number) =>
+	span.map ? (span.map[v] ?? -1) : span.at + v;
+
 /** One line's cells: its pieces of the record it is in. */
 export interface LineCells {
 	/** The line as the diff has it: the row shows cells only for this text. */
@@ -37,6 +49,8 @@ export interface LineCells {
 	col: number;
 	/** Its cells' text, quotes taken off (a continued field's piece on this line). */
 	cells: string[];
+	/** Each cell's characters in `text`. */
+	spans: CellSpan[];
 	/** It starts inside a quoted field (the rest of a field a line above opened). */
 	cont: boolean;
 }
@@ -46,14 +60,14 @@ export type SideCells = Map<number, LineCells>;
 
 /**
  * Parses one side's lines (line `n` at index `n - 1`). Quotes follow RFC
- * 4180 in a `.csv`: a field starting with `"` runs to the next lone `"`
- * (`""` is a quote), commas and line breaks inside it; a quote elsewhere
- * is text, as is anything after a closing quote. A `.tsv` is quoted the same
- * way (Excel's and Sheets' exports quote a field holding a tab or a
- * line break). A UTF-8 BOM before the first line (Excel's "CSV UTF-8")
- * is not text: a quote after it still opens a field. A trailing `\r`
- * (CRLF) is the line's end, not its text. Null when a quoted field never
- * closes: the file isn't one the table can show.
+ * 4180: a field starting with `"` runs to the next lone `"` (`""` is a
+ * quote), delimiters and line breaks inside it; a quote elsewhere is text,
+ * as is anything after a closing quote. A `.tsv` is quoted the same way
+ * (Excel's and Sheets' exports quote a field holding a tab or a line
+ * break). A UTF-8 BOM before the first line (Excel's "CSV UTF-8") is not
+ * text: a quote after it still opens a field. A trailing `\r` (CRLF) is
+ * the line's end, not its text. Null when a quoted field never closes:
+ * the file isn't one the table can show.
  */
 export function parseSide(
 	lines: readonly string[],
@@ -64,28 +78,40 @@ export function parseSide(
 	let col = 0;
 	for (let i = 0; i < lines.length; i++) {
 		const text = lines[i] ?? "";
-		const line = i === 0 && text.startsWith("\uFEFF") ? text.slice(1) : text;
-		const body = line.endsWith("\r") ? line.slice(0, -1) : line;
+		const shift = i === 0 && text.startsWith("\uFEFF") ? 1 : 0;
+		const end = text.endsWith("\r") ? text.length - 1 : text.length;
 		const start = col;
 		const cont = inQuote;
 		const cells: string[] = [];
+		const spans: CellSpan[] = [];
 		let buf = "";
+		let span: CellSpan = { at: shift };
+		// A character of the cell at line index `j`.
+		const put = (ch: string, j: number) => {
+			if (!span.map && j !== span.at + buf.length) {
+				span.map = Array.from({ length: buf.length }, (_, k) => span.at + k);
+			}
+			span.map?.push(j);
+			buf += ch;
+		};
 		// At a field's first character (a quote there opens a quoted field).
 		let fresh = !inQuote;
-		for (let j = 0; j < body.length; j++) {
-			const ch = body[j] as string;
+		for (let j = shift; j < end; j++) {
+			const ch = text[j] as string;
 			if (inQuote) {
 				if (ch === '"') {
-					if (body[j + 1] === '"') {
-						buf += '"';
+					if (text[j + 1] === '"' && j + 1 < end) {
+						put('"', j);
 						j++;
 					} else inQuote = false;
-				} else buf += ch;
+				} else put(ch, j);
 				continue;
 			}
 			if (ch === delimiter) {
 				cells.push(buf);
+				spans.push(span);
 				buf = "";
+				span = { at: j + 1 };
 				col++;
 				fresh = true;
 				continue;
@@ -93,36 +119,152 @@ export function parseSide(
 			if (ch === '"' && fresh) {
 				inQuote = true;
 				fresh = false;
+				span = { at: j + 1 };
 				continue;
 			}
 			fresh = false;
-			buf += ch;
+			put(ch, j);
 		}
 		cells.push(buf);
+		spans.push(span);
 		// A record ends with its line unless a quoted field runs on.
 		if (!inQuote) col = 0;
-		out.set(i + 1, { text, col: start, cells, cont });
+		out.set(i + 1, { text, col: start, cells, spans, cont });
 	}
 	return inQuote ? null : out;
 }
 
-/** The whole table: both sides' cells, its header and its columns' widths. */
+/**
+ * A column of the table as both sides have it: in both (`same`, or
+ * `renamed` when its header changed), only the new side's (`added`) or
+ * only the old side's (`removed`). `old`/`new` are its index on each side.
+ */
+export interface Column {
+	kind: "same" | "renamed" | "added" | "removed";
+	old?: number;
+	new?: number;
+	oldName?: string;
+	newName?: string;
+}
+
+/**
+ * The columns of both sides, matched (CAR-437): by header name first
+ * (wherever it moved), then an unmatched pair after the same matched
+ * column (or both first) by position, when `alike` says their values
+ * mostly agree: a rename; what's left was added or removed. Columns past a header (ragged rows) have no name and match
+ * by position. In the new side's order, a removed column before the
+ * first column that followed it on the old side.
+ */
+export function matchColumns(
+	oldNames: readonly (string | undefined)[],
+	newNames: readonly (string | undefined)[],
+	alike: (i: number, j: number) => boolean = () => true,
+): Column[] {
+	const toOld = new Map<number, number>();
+	const toNew = new Map<number, number>();
+	const pair = (i: number, j: number) => {
+		toOld.set(j, i);
+		toNew.set(i, j);
+	};
+	// By name.
+	newNames.forEach((name, j) => {
+		if (!name) return;
+		const i = oldNames.findIndex((n, k) => n === name && !toNew.has(k));
+		if (i >= 0) pair(i, j);
+	});
+	// The matched column before each unmatched one, on its own side: the
+	// old index of that pair (-1 at the start).
+	const anchorOld = (i: number) => {
+		for (let k = i - 1; k >= 0; k--) if (toNew.has(k)) return k;
+		return -1;
+	};
+	const anchorNew = (j: number) => {
+		for (let k = j - 1; k >= 0; k--) {
+			const i = toOld.get(k);
+			if (i !== undefined) return i;
+		}
+		return -1;
+	};
+	const freeOld = new Map<number, number[]>();
+	oldNames.forEach((_, i) => {
+		if (toNew.has(i)) return;
+		const a = anchorOld(i);
+		freeOld.set(a, [...(freeOld.get(a) ?? []), i]);
+	});
+	const renamed = new Set<number>();
+	newNames.forEach((_, j) => {
+		if (toOld.has(j)) return;
+		const free = freeOld.get(anchorNew(j)) ?? [];
+		const k = free.findIndex((i) => alike(i, j));
+		if (k < 0) return;
+		const [i] = free.splice(k, 1) as [number];
+		pair(i, j);
+		if ((oldNames[i] ?? "") !== (newNames[j] ?? "")) renamed.add(j);
+	});
+	const out: Column[] = [];
+	let nextOld = 0;
+	const removedUpTo = (limit: number) => {
+		for (; nextOld < limit; nextOld++) {
+			if (toNew.has(nextOld)) continue;
+			out.push({
+				kind: "removed",
+				old: nextOld,
+				...(oldNames[nextOld] ? { oldName: oldNames[nextOld] } : {}),
+			});
+		}
+	};
+	newNames.forEach((name, j) => {
+		const i = toOld.get(j);
+		if (i === undefined) {
+			// Removed columns before the next kept one come first: a column
+			// swapped for another reads removed, then added, in its place.
+			let next = oldNames.length;
+			for (let k = j + 1; k < newNames.length; k++) {
+				const o = toOld.get(k);
+				if (o !== undefined) {
+					next = o;
+					break;
+				}
+			}
+			removedUpTo(next);
+			out.push({ kind: "added", new: j, ...(name ? { newName: name } : {}) });
+			return;
+		}
+		removedUpTo(i);
+		if (nextOld === i) nextOld++;
+		out.push({
+			kind: renamed.has(j) ? "renamed" : "same",
+			old: i,
+			new: j,
+			...(oldNames[i] ? { oldName: oldNames[i] } : {}),
+			...(name ? { newName: name } : {}),
+		});
+	});
+	removedUpTo(oldNames.length);
+	return out;
+}
+
+/** The whole table: both sides' cells, their columns matched, and the widths. */
 export interface CsvTable {
 	old: SideCells;
 	new: SideCells;
-	/** The first record's fields (the new side's, else the old one's). */
-	header: string[];
-	/** Each column's width, in characters (a cell wider wraps). */
+	/** The table's columns, in the order shown (matchColumns). */
+	columns: Column[];
+	/** Each side's column index → its place in `columns`. */
+	oldAt: number[];
+	newAt: number[];
+	/** Each shown column's width, in characters (a cell wider wraps). */
 	widths: number[];
 }
 
 /**
- * A column's width bounds, in characters. At the diff's 12px monospace,
- * 4 characters and the cell's padding are over 40px: a changed cell is a
- * finger's target across too.
+ * A column's width bounds, in characters, with the room a changed cell's
+ * `-`/`+` takes. At the diff's 12px monospace, 4 characters and the
+ * cell's padding are over 40px: a cell is a finger's target across too.
  */
 export const MIN_WIDTH = 4;
 const MAX_WIDTH = 40;
+const SIGN_ROOM = 2;
 
 /** The first record of a side: its fields, a multi-line one joined by line breaks. */
 function firstRecord(side: SideCells): string[] {
@@ -138,9 +280,71 @@ function firstRecord(side: SideCells): string[] {
 	return Array.from(fields, (f) => f ?? "");
 }
 
+/** How many columns a side's widest line reaches. */
+function columnCount(side: SideCells): number {
+	let n = 0;
+	for (const line of side.values())
+		n = Math.max(n, line.col + line.cells.length);
+	return n;
+}
+
+/** A side's column names: its header, then none for columns past it. */
+function namesOf(side: SideCells): (string | undefined)[] {
+	const header = side.size > 0 ? firstRecord(side) : [];
+	return Array.from(
+		{ length: Math.max(columnCount(side), header.length) },
+		(_, i) =>
+			header[i] === undefined || header[i] === "" ? undefined : header[i],
+	);
+}
+
+/** Each side's data records' first lines, in order (the header's left out). */
+const recordsOf = (side: SideCells) =>
+	[...side.entries()]
+		.filter(([n, l]) => n > 1 && l.col === 0 && !l.cont)
+		.map(([, l]) => l.cells);
+
+/**
+ * Whether column `i` (old) and `j` (new) hold mostly the same values: at
+ * least half the records both sides have agree there (a rename keeps its
+ * values; a column swapped for another doesn't). A record is the same
+ * record on both sides by its value in the first column both headers
+ * name (an id), else by its place. With no records to compare, yes.
+ */
+function alikeColumns(
+	old: SideCells,
+	nu: SideCells,
+	oldNames: readonly (string | undefined)[],
+	newNames: readonly (string | undefined)[],
+) {
+	const a = recordsOf(old);
+	const b = recordsOf(nu);
+	const ko = oldNames.findIndex((n) => n !== undefined && newNames.includes(n));
+	const kn = ko < 0 ? -1 : newNames.indexOf(oldNames[ko]);
+	let pairs: [string[], string[]][];
+	if (ko >= 0 && kn >= 0) {
+		const byKey = new Map<string, string[]>();
+		for (const r of b) {
+			const k = r[kn];
+			if (k !== undefined && !byKey.has(k)) byKey.set(k, r);
+		}
+		pairs = a.flatMap((r) => {
+			const other = byKey.get(r[ko] ?? "");
+			return other ? [[r, other] as [string[], string[]]] : [];
+		});
+	} else pairs = a.slice(0, b.length).map((r, k) => [r, b[k] ?? []]);
+	return (i: number, j: number) => {
+		if (pairs.length === 0) return true;
+		let same = 0;
+		for (const [x, y] of pairs) if ((x[i] ?? "") === (y[j] ?? "")) same++;
+		return same * 2 >= pairs.length;
+	};
+}
+
 /**
  * Both sides' lines (old, new: a missing side empty) as a table, or null
- * when either side doesn't parse (the view then shows Text).
+ * when either side doesn't parse (the view then shows Text). An added or
+ * deleted file has one side's columns, all `same`.
  */
 export function buildTable(
 	sides: { old: readonly string[]; new: readonly string[] },
@@ -149,77 +353,165 @@ export function buildTable(
 	const old = parseSide(sides.old, delimiter);
 	const nu = parseSide(sides.new, delimiter);
 	if (!old || !nu) return null;
-	const header = firstRecord(nu.size > 0 ? nu : old);
-	const widths: number[] = [];
-	const widen = (col: number, text: string) => {
+	const oldNames = namesOf(old);
+	const newNames = namesOf(nu);
+	const columns =
+		old.size === 0
+			? newNames.map(
+					(n, j): Column => ({
+						kind: "same",
+						new: j,
+						...(n ? { newName: n } : {}),
+					}),
+				)
+			: nu.size === 0
+				? oldNames.map(
+						(n, i): Column => ({
+							kind: "same",
+							old: i,
+							...(n ? { oldName: n } : {}),
+						}),
+					)
+				: matchColumns(
+						oldNames,
+						newNames,
+						alikeColumns(old, nu, oldNames, newNames),
+					);
+	const oldAt: number[] = [];
+	const newAt: number[] = [];
+	columns.forEach((c, u) => {
+		if (c.old !== undefined) oldAt[c.old] = u;
+		if (c.new !== undefined) newAt[c.new] = u;
+	});
+	const widths = columns.map(() => MIN_WIDTH);
+	const widen = (u: number | undefined, text: string | undefined) => {
+		if (u === undefined || text === undefined) return;
 		const longest = Math.max(...text.split("\n").map((t) => t.length));
-		widths[col] = Math.min(
+		widths[u] = Math.min(
 			MAX_WIDTH,
-			Math.max(widths[col] ?? MIN_WIDTH, longest),
+			Math.max(widths[u] ?? MIN_WIDTH, longest + SIGN_ROOM),
 		);
 	};
-	for (const side of [old, nu])
+	for (const [side, at] of [
+		[old, oldAt],
+		[nu, newAt],
+	] as const)
 		for (const line of side.values())
 			line.cells.forEach((cell, i) => {
-				widen(line.col + i, cell);
+				widen(at[line.col + i], cell);
 			});
-	header.forEach((h, i) => {
-		widen(i, h);
+	columns.forEach((c, u) => {
+		widen(u, c.oldName);
+		widen(u, c.newName);
 	});
-	return {
-		old,
-		new: nu,
-		header,
-		widths: Array.from(widths, (w) => w ?? MIN_WIDTH),
-	};
+	return { old, new: nu, columns, oldAt, newAt, widths };
 }
 
 /**
  * A row's line as cells: its side's parse of that line, looked up by the
  * line's number on the side whose text it is (an added or context line on
  * the new side, a removed one on the old). Only when the text is the
- * line's own (never another line's cells for this row): else undefined,
+ * line's own (never another line's cells for this row; an added line is
+ * never read from the old side nor a removed one from the new): else undefined,
  * and the row shows its text as Text does.
  */
 export function cellsOf(
 	table: CsvTable,
 	line: { kind: string; oldNo?: number; newNo?: number; text: string },
-): LineCells | undefined {
+	/** The side to read a line both have (a context line) from first. */
+	prefer?: "old" | "new",
+): { side: "old" | "new"; cells: LineCells } | undefined {
 	const fresh =
 		line.newNo === undefined ? undefined : table.new.get(line.newNo);
 	const old = line.oldNo === undefined ? undefined : table.old.get(line.oldNo);
-	const order = line.kind === "del" ? [old, fresh] : [fresh, old];
-	return order.find((c) => c !== undefined && c.text === line.text);
+	const order =
+		(prefer ?? (line.kind === "del" ? "old" : "new")) === "old"
+			? ([
+					["old", old],
+					["new", fresh],
+				] as const)
+			: ([
+					["new", fresh],
+					["old", old],
+				] as const);
+	for (const [side, c] of order) {
+		if (line.kind === "add" && side === "old") continue;
+		if (line.kind === "del" && side === "new") continue;
+		if (c !== undefined && c.text === line.text) return { side, cells: c };
+	}
+	return undefined;
 }
 
-/**
- * The columns of `mine` whose text differs from its partner's (`other`:
- * the line it pairs with, as the word marks pair them), each with the
- * partner's text there ("" where the partner has no such cell).
- */
-export function changedCells(
-	mine: LineCells,
-	other: LineCells,
-): Map<number, string> {
-	const out = new Map<number, string>();
-	mine.cells.forEach((cell, i) => {
-		const col = mine.col + i;
-		const j = col - other.col;
-		const theirs = j >= 0 && j < other.cells.length ? other.cells[j] : "";
-		if (theirs !== cell) out.set(col, theirs ?? "");
+/** A line's cell at each shown column (undefined: none there), with its span. */
+export function placeCells(
+	table: CsvTable,
+	side: "old" | "new",
+	line: LineCells,
+): ({ text: string; span: CellSpan; cont: boolean } | undefined)[] {
+	const at = side === "old" ? table.oldAt : table.newAt;
+	const out: ({ text: string; span: CellSpan; cont: boolean } | undefined)[] =
+		table.columns.map(() => undefined);
+	line.cells.forEach((text, i) => {
+		const u = at[line.col + i];
+		if (u === undefined) return;
+		out[u] = {
+			text,
+			span: line.spans[i] ?? { at: 0 },
+			cont: i === 0 && line.cont,
+		};
 	});
 	return out;
 }
 
 /**
- * Whether a paired line shows its change as cells: some cell of it
- * differs from its partner's. A change only in how cells are written
- * (quotes added or dropped, `a"b` re-quoted as `"a""b"`) parses to the
- * same cells: that row shows its text instead, with Text's word marks,
- * so the change is never invisible (principle 2).
+ * Whether a removed and an added line paired on one row show their
+ * change as cells: a cell of a column both have differs, or a column was
+ * added or removed. A change only in how cells are written (quotes added
+ * or dropped, `a"b` re-quoted as `"a""b"`) parses to the same cells: that
+ * row shows its two lines' text instead, with Text's word marks, so the
+ * change is never invisible (principle 2).
  */
-export function showsChange(mine: LineCells, other: LineCells): boolean {
-	return mine.text === other.text || changedCells(mine, other).size > 0;
+export function pairShowsChange(
+	table: CsvTable,
+	del: LineCells,
+	add: LineCells,
+): boolean {
+	if (del.text === add.text) return true;
+	const before = placeCells(table, "old", del);
+	const after = placeCells(table, "new", add);
+	return table.columns.some((c, u) => {
+		const o = before[u];
+		const n = after[u];
+		if (c.kind === "added") return n !== undefined;
+		if (c.kind === "removed") return o !== undefined;
+		return (
+			(o?.text ?? "") !== (n?.text ?? "") ||
+			(o === undefined) !== (n === undefined)
+		);
+	});
+}
+
+/** A line's find hits (line indexes) as a cell's (its own indexes). */
+export function cellFinds<T extends { from: number; to: number }>(
+	span: CellSpan,
+	length: number,
+	finds: readonly T[] | undefined,
+): T[] {
+	if (!finds || finds.length === 0) return [];
+	const out: T[] = [];
+	for (const f of finds) {
+		let from = -1;
+		let to = -1;
+		for (let v = 0; v < length; v++) {
+			const r = rawAt(span, v);
+			if (r >= f.from && r < f.to) {
+				if (from < 0) from = v;
+				to = v + 1;
+			}
+		}
+		if (from >= 0) out.push({ ...f, from, to });
+	}
+	return out;
 }
 
 /**

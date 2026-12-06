@@ -1,21 +1,25 @@
-import type { Locator, Route } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import {
 	expectNoPageOverflow,
 	fileSection,
 	marksReady,
 	openFiles,
 	progress,
-	tapHeight,
-	tapWidth,
+	sideBySide,
 } from "./files-ui";
 import { expect, expectLoadingThen, test } from "./fixtures";
 
 /*
  * The Table view (CAR-437): a .csv or .tsv opens as a table of cells over
  * Text's own rows: its clusters, boxes and threads are Text's, so a tick
- * in one is the tick in the other. Changed cells are yellow and say the
- * other side's value; cells are text, never markup; a file that can't be
- * parsed, or is too large, stays in Text with Table saying why.
+ * in one is the tick in the other. Unified, a removed and an added line
+ * share a row: a changed cell holds a red `-` line with the old value and
+ * a green `+` line with the new one, the changed tokens marked; an added
+ * or removed row is all green or red; a column added, removed or renamed
+ * says so in the header. Side by side, both sides are grids with the same
+ * columns. A find's hits are drawn in the cells. Cells are text, never
+ * markup; a file that can't be parsed, or is too large, stays in Text
+ * with Table saying why.
  */
 
 const CSV = "data/items.csv";
@@ -27,10 +31,14 @@ const rows = (n: number) =>
 const BASE_ROWS = rows(24);
 const BASE = `id,name,price,note\n${BASE_ROWS.join("\n")}\n`;
 
-/** Row 1's price changed, row 9 gone, row 17's note now two lines, a row added at the end. */
+/**
+ * Row 1's price changed, row 5's note one token changed, row 9 gone, row
+ * 17's note now two lines, row 21 only re-quoted, a row added at the end.
+ */
 const ps1Rows = () => {
 	const r = [...BASE_ROWS];
 	r[0] = "1,item1,1.25,plain";
+	r[4] = "5,item5,1.00,plain and simple";
 	r[16] = '17,item17,1.00,"two\nlines"';
 	// Only its quoting changed: the same cells.
 	r[20] = '21,"item21",1.00,plain';
@@ -41,7 +49,9 @@ const ps1Rows = () => {
 const PS1 = `id,name,price,note\n${ps1Rows().join("\n")}\n`;
 
 const fixture = {
-	base: { [CSV]: BASE },
+	base: {
+		[CSV]: BASE.replace("5,item5,1.00,plain", "5,item5,1.00,plain but simple"),
+	},
 	files: [{ message: "items", files: { [CSV]: PS1 } }],
 };
 
@@ -53,8 +63,11 @@ const viewButton = (section: Locator, name: string) =>
 		.getByRole("button", { name, exact: true });
 const shownAs = (section: Locator, renderer: string) =>
 	expect(section).toHaveAttribute("data-renderer", renderer);
-const line = (section: Locator, text: string) =>
-	section.getByTestId("diff-line").filter({ hasText: text });
+/** A row by its new line number (an added row, or a pair's). */
+const atNew = (section: Locator, n: number) =>
+	section.locator(`[data-testid="diff-line"][data-new-no="${n}"]`);
+const atOld = (section: Locator, n: number) =>
+	section.locator(`[data-testid="diff-line"][data-old-no="${n}"]`);
 /** The box of the cluster holding a row with `text` (Table and Text alike). */
 const box = (section: Locator, text: string) =>
 	section
@@ -64,61 +77,66 @@ const box = (section: Locator, text: string) =>
 			has: section.page().getByTestId("diff-line").filter({ hasText: text }),
 		})
 		.getByRole("checkbox", { name: "Mark cluster reviewed" });
+/** The pinned header's cells (each side's, side by side). */
+const headerCells = (section: Locator, side = "pair") =>
+	section
+		.getByTestId("table-header")
+		.locator(`[data-header-side="${side}"] [data-csv-col]`);
 
-test("a .csv opens as a table: changed cells yellow with the old value, removed and added rows, markup as text; a tick there is Text's tick", async ({
+async function openTable(page: Page, path = CSV) {
+	const section = fileSection(page, path);
+	const expand = section.getByRole("button", { name: "Expand file" });
+	if (await expand.isVisible()) await expand.click();
+	await shownAs(section, "table");
+	await expect(section.locator("[data-csv-cells]").first()).toBeVisible(
+		GIT_WAIT,
+	);
+	return section;
+}
+
+test("a .csv opens as a table: a changed cell holds its - old and + new value with the changed tokens marked, added and removed rows all green and red, markup as text; a tick there is Text's tick", async ({
 	page,
 	pr,
 	startCrb,
-	isMobile,
 }) => {
 	await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const section = fileSection(page, CSV);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
-	await shownAs(section, "table");
+	const section = await openTable(page);
 	await expect(viewButton(section, "Table")).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
 	// The header row, pinned over the rows.
-	const header = section.getByTestId("table-header");
-	await expect(header).toBeVisible();
-	await expect(header.locator("[data-csv-col]")).toHaveText([
+	await expect(headerCells(section)).toHaveText([
 		"id",
 		"name",
 		"price",
 		"note",
 	]);
-	// Row 1: its price cell changed, saying the old value on focus.
-	const added = section.locator(
-		'[data-testid="diff-line"][data-kind="add"][data-new-no="2"]',
-	);
-	const changed = added.locator("[data-changed]");
-	await expect(changed).toHaveText("1.25");
-	await expect(added.locator('[data-csv-col="1"]')).toHaveText("item1");
-	await expect(added.locator('[data-csv-col="1"]')).not.toHaveAttribute(
+	// Row 1: one row for its removed and added line; its price cell holds both.
+	const row1 = atNew(section, 2);
+	await expect(row1).toHaveAttribute("data-kind", "pair");
+	await expect(row1).toHaveAttribute("data-old-no", "2");
+	const price = row1.locator('[data-csv-col="2"]');
+	await expect(price).toHaveAttribute("data-changed", "");
+	await expect(price.locator('[data-sub="old"]')).toContainText("1.00");
+	await expect(price.locator('[data-sub="new"]')).toContainText("1.25");
+	await expect(price.locator('[data-sub="old"]')).toHaveClass(/bg-del/);
+	await expect(price.locator('[data-sub="new"]')).toHaveClass(/bg-add/);
+	// Its other cells once, unchanged.
+	await expect(row1.locator('[data-csv-col="1"]')).toHaveText("item1");
+	await expect(row1.locator('[data-csv-col="1"]')).not.toHaveAttribute(
 		"data-changed",
 	);
-	await changed.focus();
-	await expect(page.locator("[role=tooltip]:visible")).toHaveText("Was: 1.00");
-	if (isMobile) {
-		// A finger's target, 40px, on both rows of the pair: each its own
-		// (the removed row's right above the added one's never takes it).
-		const removed = section
-			.locator('[data-testid="diff-line"][data-kind="del"][data-old-no="2"]')
-			.locator("[data-changed]");
-		await expect(removed).toHaveText("1.00");
-		for (const cell of [removed, changed]) {
-			expect(await tapHeight(cell)).toBeGreaterThanOrEqual(40);
-			expect(await tapWidth(cell)).toBeGreaterThanOrEqual(40);
-		}
-	}
-	// Row 9, removed: its cells on a red row.
-	const gone = section.locator(
-		'[data-testid="diff-line"][data-kind="del"][data-old-no="10"]',
-	);
+	// Row 5: one token of a longer value changed: only it is marked.
+	const note5 = atNew(section, 6).locator('[data-csv-col="3"]');
+	await expect(note5.locator('[data-sub="old"] [data-word]')).toHaveText("but");
+	await expect(note5.locator('[data-sub="new"] [data-word]')).toHaveText("and");
+	// Row 9, removed: a red row with its `-`, its cells.
+	const gone = atOld(section, 10);
+	await expect(gone).toHaveAttribute("data-kind", "del");
+	await expect(gone.locator('[data-testid="code"]')).toHaveClass(/bg-del/);
 	await expect(gone.locator("[data-csv-col]")).toHaveText([
 		"9",
 		"item9",
@@ -126,29 +144,27 @@ test("a .csv opens as a table: changed cells yellow with the old value, removed 
 		"plain",
 	]);
 	// Row 17's note, two lines: the second line is the note's rest, in its column.
-	const rest = line(section, "lines").locator('[data-csv-col="3"]');
+	const rest = atNew(section, 18).locator('[data-csv-col="3"]');
 	await expect(rest).toHaveText("lines");
 	await expect(rest).toHaveAttribute("data-cont", "");
-	// Row 21's change is only its quotes: same cells, so both rows show
-	// their text, its word marks and all, never two identical rows.
-	for (const [kind, attr] of [
-		["add", "data-new-no"],
-		["del", "data-old-no"],
-	] as const) {
-		const row = section.locator(
-			`[data-testid="diff-line"][data-kind="${kind}"][${attr}="22"]`,
-		);
-		await expect(row.locator("[data-csv-raw]")).toHaveCount(1);
-		await expect(row.locator("[data-csv-cells]")).toHaveCount(0);
-	}
-	await expect(
-		section.locator(
-			'[data-testid="diff-line"][data-kind="add"][data-new-no="22"]',
-		),
-	).toContainText('21,"item21",1.00,plain');
-	// The added row's markup is its text.
-	const xss = line(section, "new").locator('[data-csv-col="3"]');
-	await expect(xss).toHaveText('<img src=x onerror="window.__xss=1">');
+	// Row 21's change is only its quotes: same cells, so the row shows its
+	// two lines' text, its word marks and all, never an unchanged row.
+	const quoted = atNew(section, 22);
+	await expect(quoted.locator("[data-csv-raw]")).toHaveCount(1);
+	await expect(quoted.locator("[data-csv-cells]")).toHaveCount(0);
+	await expect(quoted.locator('[data-sub="new"]')).toContainText(
+		'21,"item21",1.00,plain',
+	);
+	await expect(quoted.locator('[data-sub="old"]')).toContainText(
+		"21,item21,1.00,plain",
+	);
+	// The added row: green, its markup as text.
+	const added = atNew(section, 26);
+	await expect(added).toHaveAttribute("data-kind", "add");
+	await expect(added.locator('[data-testid="code"]')).toHaveClass(/bg-add/);
+	await expect(added.locator('[data-csv-col="3"]')).toHaveText(
+		'<img src=x onerror="window.__xss=1">',
+	);
 	await expect(section.locator("img[src=x]")).toHaveCount(0);
 	expect(await page.evaluate(() => "__xss" in window)).toBe(false);
 	// A tick in the table is the cluster's tick in Text.
@@ -165,6 +181,119 @@ test("a .csv opens as a table: changed cells yellow with the old value, removed 
 	await shownAs(section, "table");
 	await expect(box(section, "1.25")).toBeChecked();
 	await expectNoPageOverflow(page);
+});
+
+test("columns: an added one green with +, a removed one red with -, a rename's header holds its - old and + new name; a row changed only by them reads unchanged elsewhere", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const path = "cols.csv";
+	await pr({
+		base: { [path]: "id,price,gone,name\n1,2,x,a\n2,3,y,b\n" },
+		files: [
+			{
+				message: "columns",
+				files: { [path]: "id,cost,name,mail\n1,2,a,m1\n2,4,b,m2\n" },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page, path);
+	const head = headerCells(section);
+	await expect(head).toHaveCount(5);
+	expect(
+		await head.evaluateAll((cs) =>
+			cs.map((c) => c.getAttribute("data-col-kind")),
+		),
+	).toEqual(["same", "renamed", "removed", "same", "added"]);
+	await expect(head.nth(1).locator('[data-sub="old"]')).toContainText("price");
+	await expect(head.nth(1).locator('[data-sub="new"]')).toContainText("cost");
+	await expect(head.nth(2)).toContainText("gone");
+	await expect(head.nth(2)).toHaveClass(/bg-del/);
+	await expect(head.nth(4)).toContainText("mail");
+	await expect(head.nth(4)).toHaveClass(/bg-add/);
+	// Row 1: only the columns changed: its kept cells unchanged, the removed
+	// column's old value red, the added one's new value green.
+	const row1 = atNew(section, 2);
+	await expect(row1.locator("[data-changed]")).toHaveCount(0);
+	await expect(row1.locator('[data-csv-col="2"]')).toHaveText("x");
+	await expect(row1.locator('[data-csv-col="2"]')).toHaveClass(/bg-del/);
+	await expect(row1.locator('[data-csv-col="4"]')).toHaveText("m1");
+	await expect(row1.locator('[data-csv-col="4"]')).toHaveClass(/bg-add/);
+	// Row 2: its renamed column's value changed too: that cell only.
+	const row2 = atNew(section, 3);
+	await expect(row2.locator("[data-changed]")).toHaveCount(1);
+	await expect(
+		row2.locator('[data-csv-col="1"] [data-sub="new"]'),
+	).toContainText("4");
+	await expectNoPageOverflow(page);
+});
+
+test("side by side: both sides are grids with the same columns, row for row, each with its header", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const cols = Array.from({ length: 8 }, (_, i) => `column_${i}`);
+	// The same record (its id kept), its other cells changed.
+	const wide = (v: string, id = "r1") =>
+		cols.map((c, i) => (i === 0 ? id : `${c}_${v}`)).join(",");
+	await pr({
+		base: { [CSV]: `${cols.join(",")}\n${wide("a")}\n${wide("k", "r2")}\n` },
+		files: [
+			{
+				message: "wide",
+				files: {
+					[CSV]: `${cols.join(",")}\n${wide("b")}\n${wide("k", "r2")}\n`,
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sideBySide(page, true);
+	const section = await openTable(page);
+	const row = atNew(section, 2);
+	const left = row.locator('[data-csv-side="old"] [data-csv-col]');
+	const right = row.locator('[data-csv-side="new"] [data-csv-col]');
+	await expect(left).toHaveCount(8);
+	await expect(right).toHaveCount(8);
+	await expect(left.nth(1)).toHaveText("column_1_a");
+	await expect(right.nth(1)).toHaveText("column_1_b");
+	await expect(right.nth(1)).toHaveAttribute("data-changed", "");
+	// The same widths on both sides, and the same height: one grid row.
+	const widths = (cells: Locator) =>
+		cells.evaluateAll((cs) =>
+			cs.map((c) => Math.round(c.getBoundingClientRect().width)),
+		);
+	expect(await widths(left)).toEqual(await widths(right));
+	const tops = await row
+		.locator("[data-csv-cells]")
+		.evaluateAll((cs) =>
+			cs.map((c) => Math.round(c.getBoundingClientRect().top)),
+		);
+	expect(new Set(tops).size).toBe(1);
+	// Each side's header names its own columns, over its own cells.
+	await expect(headerCells(section, "old")).toHaveCount(8);
+	await expect(headerCells(section, "new").first()).toHaveText("column_0");
+	const x = async (l: Locator) => Math.round((await l.boundingBox())?.x ?? -1);
+	await expect
+		.poll(() => x(headerCells(section, "old").first()))
+		.toBe(await x(left.first()));
+	if (!isMobile)
+		await expect
+			.poll(async () =>
+				Math.abs(
+					(await x(headerCells(section, "new").first())) -
+						(await x(right.first())),
+				),
+			)
+			.toBeLessThanOrEqual(1);
+	await expectNoPageOverflow(page);
+	await sideBySide(page, false);
 });
 
 test("a wide table scrolls in its own box, the header following it, never the page", async ({
@@ -185,17 +314,13 @@ test("a wide table scrolls in its own box, the header following it, never the pa
 	});
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const section = fileSection(page, CSV);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
-	await shownAs(section, "table");
-	const header = section.getByTestId("table-header");
-	const cell = line(section, "column_13_b").locator('[data-csv-col="13"]');
+	const section = await openTable(page);
+	const cell = atNew(section, 2).locator('[data-csv-col="13"]');
 	await expect(cell).toBeAttached();
 	await expectNoPageOverflow(page);
 	// Scrolled sideways to the last column: the header's column over it.
 	await cell.scrollIntoViewIfNeeded();
-	const headCell = header.locator('[data-csv-col="13"]');
+	const headCell = headerCells(section).nth(13);
 	await expect
 		.poll(async () => {
 			const a = await cell.boundingBox();
@@ -206,9 +331,41 @@ test("a wide table scrolls in its own box, the header following it, never the pa
 	await expect(headCell).toBeInViewport();
 	// The row numbers stay in view.
 	await expect(
-		line(section, "column_13_b").locator('td[data-testid="new"]'),
+		atNew(section, 2).locator('td[data-testid="new"]'),
 	).toBeInViewport();
 	await expectNoPageOverflow(page);
+});
+
+test("find: hits are drawn in the cells and a step stays in the Table view", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	if (isMobile)
+		await page.getByRole("button", { name: "Find in PR", exact: true }).click();
+	else await page.keyboard.press("ControlOrMeta+f");
+	const findBox = page.getByTestId("find-box");
+	await expect(findBox).toBeFocused();
+	await findBox.fill("item17");
+	await expect(page.getByTestId("find-count")).not.toBeEmpty();
+	await findBox.press("Enter");
+	await shownAs(section, "table");
+	// The current hit, inside a cell of the table.
+	const current = section.locator("[data-csv-cells] [data-find-current]");
+	await expect(current.first()).toBeVisible();
+	await expect(current.first()).toHaveText("item17");
+	await expect(
+		section
+			.locator(
+				"[data-csv-cells] [data-find-mark], [data-csv-cells] [data-find-current]",
+			)
+			.first(),
+	).toBeVisible();
 });
 
 test("loading the table shows a skeleton on each row, never empty cells", async ({
@@ -301,10 +458,7 @@ test("the since view: the same table over the changes since the earlier patch se
 	const p = await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const section = fileSection(page, CSV);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
-	await shownAs(section, "table");
+	const section = await openTable(page);
 	await marksReady(page, section);
 	await section
 		.getByRole("button", { name: "Mark remaining reviewed" })
@@ -336,17 +490,20 @@ test("the since view: the same table over the changes since the earlier patch se
 			.getByTestId("ps-node-ps1")
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	const since = fileSection(page, CSV);
-	const sinceExpand = since.getByRole("button", { name: "Expand file" });
-	if (await sinceExpand.isVisible()) await sinceExpand.click();
-	await shownAs(since, "table");
-	const changed = since.locator(
-		'[data-testid="diff-line"][data-kind="add"] [data-changed]',
+	// The since view opens its files closed (the markdown spec's way).
+	await fileSection(page, CSV)
+		.getByRole("button", { name: "Expand file" })
+		.click();
+	const since = await openTable(page);
+	const changed = since.locator("[data-changed]");
+	await expect(changed).toHaveCount(2, GIT_WAIT);
+	await expect(changed.first().locator('[data-sub="old"]')).toContainText(
+		"1.25",
 	);
-	await expect(changed).toHaveText(["1.50", "2.00"], GIT_WAIT);
-	await changed.first().focus();
-	await expect(page.locator("[role=tooltip]:visible")).toHaveText("Was: 1.25");
-	await expect(since.getByTestId("table-header")).toBeVisible();
+	await expect(changed.first().locator('[data-sub="new"]')).toContainText(
+		"1.50",
+	);
+	await expect(headerCells(since)).toHaveText(["id", "name", "price", "note"]);
 	await marksReady(page, since);
 	await box(since, "1.50").click();
 	await expect(box(since, "1.50")).toBeChecked();
