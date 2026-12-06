@@ -2252,6 +2252,49 @@ test("when the placements fail every thread stays listed with the error and a re
 	await expect(failed).toHaveCount(0);
 });
 
+test("a read gone while the placements are asked reads the overview again and places the threads, never failed (CAR-446)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	test.setTimeout(120_000);
+	expectConsoleError(/410/);
+	await threadsPushed(page, pr, startCrb);
+	// The head's placements held: the read they are asked on goes meanwhile.
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let asked = 0;
+	await page.route("**/api/r/*/placements?*", async (route) => {
+		asked++;
+		await held;
+		await route.continue();
+	});
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await baseOn(page, "branch", "[");
+	await expect.poll(() => asked, GIT_WAIT).toBeGreaterThan(0);
+	// Its lines read before the session goes (a revision the next one
+	// doesn't know answers 409).
+	const coreS = fileSection(page, "src/core.ts");
+	await coreS.getByRole("button", { name: "Expand file" }).click();
+	await expect(coreS.getByTestId("diff-line").first()).toBeVisible(GIT_WAIT);
+	// Another --viewer replaces the review's session, and the reviewer's own
+	// again: every read the page was served is gone (410).
+	await startCrb(undefined, ["--viewer", "someone-else"]);
+	await startCrb();
+	const gone = page.waitForResponse(
+		(r) => r.url().includes("/placements?") && r.status() === 410,
+	);
+	release();
+	await gone;
+	await expect(
+		unplacedRows(coreS).filter({ hasText: "Is core 30 needed?" }),
+	).toBeVisible(GIT_WAIT);
+	await expect(page.getByTestId("placements-failed")).toHaveCount(0);
+});
+
 /** The PR's reviews as the fake gh keeps them (a verdict appends one). */
 const storedReviews = (p: Pr) =>
 	(

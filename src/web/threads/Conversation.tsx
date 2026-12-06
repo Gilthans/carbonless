@@ -8,7 +8,7 @@ import {
 	standingSuggestion,
 	useThreadAgentContext,
 } from "../agent/threadAgent";
-import { ApiError, sessionQuery } from "../api";
+import { readGone, sessionQuery } from "../api";
 import { useMessageCopy } from "../messageCopy";
 import { BotIcon, LabeledIcon, plural } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
@@ -222,9 +222,7 @@ export function ThreadComments(props: {
 	// A read gone (410, a Refresh or a restart): the overview is read again
 	// and the comments follow the new read, so it is still loading; a Retry
 	// under the gone read could only fail.
-	const readGone =
-		query.error instanceof ApiError && query.error.status === 410;
-	if (query.isPending || readGone) {
+	if (query.isPending || readGone(query.error)) {
 		return (
 			<Spinner
 				label="Loading comments"
