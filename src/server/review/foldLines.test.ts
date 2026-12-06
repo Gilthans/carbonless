@@ -298,6 +298,68 @@ describe("marks-carried", () => {
 		expect(states(events, ps3, lookup).has(key(1))).toBe(false);
 	});
 
+	it("one verdict cache shared by two reviews of the same commits with other marks: each folds its own marks, never the other's (CAR-443)", () => {
+		const ps3 = snap("3".repeat(64), ps2.files);
+		const all = new Map([...both, [ps3.revision, ps3]]);
+		const onlyLatest = new Map([[ps3.revision, ps3]]);
+		const same = {
+			...exact,
+			old: [[15, 17]],
+			fromOld: [[15, 17]],
+			new: [[15, 18]],
+			fromNew: [[15, 18]],
+		};
+		// Review A: PS1 reviewed whole, carried to PS2, then to PS3.
+		const a = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		// Review B, the same snapshots: the line unticked at PS2.
+		const b = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 12]], new: [[10, 13]] },
+			]),
+			started(2, REV2),
+			carry([exact]),
+			lineMarks(REV2, [{ state: "unreviewed", new: [[15, 16]] }]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		// Review C, the same snapshots: nothing marked at PS1.
+		const c = [
+			started(1, REV1),
+			started(2, REV2),
+			carry([exact]),
+			started(3, ps3.revision),
+			carry([same], 2, 3),
+		];
+		const verdicts = new CarryVerdicts();
+		const need = [ps3.revision];
+		// A judges PS2's checks on its snapshot; B and C read them kept.
+		const stateA = clusterStates(foldProgress(a, all, need, verdicts), ps3);
+		const foldB = foldProgress(b, onlyLatest, need, verdicts);
+		const foldC = foldProgress(c, onlyLatest, need, verdicts);
+		expect(foldB.unchecked.size).toBe(0);
+		expect(stateA.get(key(1))).toEqual({
+			state: "reviewed",
+			carried: { from: 2, rule: "exact" },
+		});
+		// B: as folded with every snapshot and no shared cache.
+		expect(clusterStates(foldB, ps3).get(key(1))).toEqual(
+			clusterStates(foldProgress(b, all, need), ps3).get(key(1)),
+		);
+		expect(clusterStates(foldB, ps3).get(key(1))?.state).toBe("unreviewed");
+		// C: nothing to carry, whatever A's verdicts say.
+		expect(clusterStates(foldC, ps3).has(key(1))).toBe(false);
+	});
+
 	it("without the source's snapshot, carries on none of its carried lines (fail closed)", () => {
 		const ps3 = snap("3".repeat(64), ps2.files);
 		const same = {
