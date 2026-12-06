@@ -22,6 +22,7 @@ import {
 	type ThreadPlacement,
 	validAnchor,
 } from "../shared/rereview/placement.js";
+import { sinceProgress, unitsOf } from "../shared/rereview/sinceProgress.js";
 import type {
 	CommentsView,
 	DeleteAnswer,
@@ -52,7 +53,11 @@ import type {
 import { join, phase, shared, waitOn, workOf } from "./activity.js";
 import { type AgentHost, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
-import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
+import {
+	type AgentDiff,
+	AgentDiffRequestError,
+	type AgentProgressRead,
+} from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import {
 	type HandoffDeps,
@@ -558,6 +563,7 @@ export class Session {
 			placedAtHead: (readId, current) =>
 				this.agentPlacedAtHead(readId, current),
 			diff: (c) => this.agentDiff(c),
+			progress: (c) => this.agentProgress(c),
 			reviewPatchsets: () => this.agentPatchsets(),
 			thread: async (id, maxAgeMs) => {
 				const { read, threads } = await this.#agentGithub(maxAgeMs);
@@ -1749,19 +1755,25 @@ export class Session {
 	}
 
 	/**
-	 * A comparison for the agent's `diff` read (CAR-182): the full diff of
-	 * the review's snapshot (`to` omitted), of patch set `to`, or of the
-	 * PR's head (`to: "head"`, the page's head dot: #headSnapshot), or, with
-	 * `from`, the since view from patch set `from` ("last": the newest
-	 * patch set before the compared head, the page's defaultBase) to it, by
-	 * the same reads the page's hunks come from (loadFileHunks,
-	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
-	 * AgentDiffRequestError for a request it can't serve as made.
+	 * The comparison a `diff` or `progress` read names (CAR-182, CAR-451):
+	 * the review's snapshot (`to` omitted), patch set `to`, or the PR's
+	 * head (`to: "head"`, the page's head dot: #headSnapshot, only when the
+	 * PR moved past the review's head); with `from`, the patch set the
+	 * since view compares from ("last": the newest patch set before the
+	 * compared head, the page's defaultBase). `nothingPushed`: "since my
+	 * last pass" with nothing pushed since it. An AgentDiffRequestError for
+	 * a request it can't serve as made (an unknown patch set, a `from` not
+	 * before the head). Nothing is written.
 	 */
-	async agentDiff(c: {
+	async #agentComparison(c: {
 		from?: number | "last";
 		to?: number | "head";
-	}): Promise<AgentDiff> {
+	}): Promise<{
+		target: Snapshot;
+		to: number | null;
+		since: PatchsetRecord | null;
+		nothingPushed?: PatchsetRecord;
+	}> {
 		const progress = await this.#progress();
 		const bad = (message: string) => new AgentDiffRequestError(message);
 		const recordOf = (n: number) => {
@@ -1773,6 +1785,8 @@ export class Session {
 		// the review's own snapshot, as the page shows no head dot then.
 		const headMoved =
 			!this.options.asOf && this.#meta.headOid !== this.#snapshot.head;
+		// A `from` that is none of the reviewer's is refused before any read.
+		if (typeof c.from === "number") recordOf(c.from);
 		const target =
 			c.to === "head"
 				? headMoved
@@ -1786,11 +1800,61 @@ export class Session {
 				? c.to
 				: (progress.patchsets.find((p) => p.revision === target.revision)
 						?.number ?? null);
+		if (c.from === undefined) return { target, to, since: null };
+		const newest = [...progress.patchsets].sort(
+			(a, b) => b.number - a.number,
+		)[0];
+		// "Since my last pass" with nothing pushed: say so, never the pass itself.
+		if (
+			c.from === "last" &&
+			c.to === "head" &&
+			newest &&
+			newest.revision === target.revision
+		) {
+			return { target, to, since: newest, nothingPushed: newest };
+		}
+		let since: PatchsetRecord;
+		if (c.from === "last") {
+			const before = [...progress.patchsets]
+				.sort((a, b) => a.number - b.number)
+				.filter(
+					(p) =>
+						p.revision !== target.revision && (to === null || p.number < to),
+				)
+				.at(-1);
+			if (!before) {
+				throw bad(
+					"The reviewer has no pass before this head: there is only the full diff (call without from)",
+				);
+			}
+			since = before;
+		} else since = recordOf(c.from);
+		if (
+			(to !== null && since.number >= to) ||
+			since.revision === target.revision
+		) {
+			throw bad(`Patch set ${since.number} isn't before the compared head`);
+		}
+		return { target, to, since };
+	}
+
+	/**
+	 * A comparison for the agent's `diff` read (CAR-182): the full diff of
+	 * the comparison #agentComparison names, or its since view, by the
+	 * same reads the page's hunks come from (loadFileHunks,
+	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
+	 * AgentDiffRequestError for a request it can't serve as made.
+	 */
+	async agentDiff(c: {
+		from?: number | "last";
+		to?: number | "head";
+	}): Promise<AgentDiff> {
+		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
 		const fileLabels = (f: Snapshot["files"][number]) =>
 			f.clusters
 				.filter((x) => x.kind === "file" && x.label)
 				.map((x) => x.label as string);
-		if (c.from === undefined) {
+		if (since === null) {
 			return {
 				base: target.base,
 				head: target.head,
@@ -1810,49 +1874,18 @@ export class Session {
 				hunks: (index) => loadFileHunks(this.repo, target, index),
 			};
 		}
-		const newest = [...progress.patchsets].sort(
-			(a, b) => b.number - a.number,
-		)[0];
-		// "Since my last pass" with nothing pushed: say so, never the pass itself.
-		if (
-			c.from === "last" &&
-			c.to === "head" &&
-			newest &&
-			newest.revision === target.revision
-		) {
+		if (nothingPushed) {
 			return {
 				base: target.head,
 				head: target.head,
-				from: newest.number,
-				to: newest.number,
-				nothingPushed: newest.number,
+				from: nothingPushed.number,
+				to: nothingPushed.number,
+				nothingPushed: nothingPushed.number,
 				files: [],
 				hunks: async () => {
 					throw new Error("nothing pushed: no hunks");
 				},
 			};
-		}
-		let since: PatchsetRecord;
-		if (c.from === "last") {
-			const before = [...progress.patchsets]
-				.sort((a, b) => a.number - b.number)
-				.filter(
-					(p) =>
-						p.revision !== target.revision && (to === null || p.number < to),
-				)
-				.at(-1);
-			if (!before) {
-				throw bad(
-					"The reviewer has no pass before this head: there is only the full diff (call diff without from)",
-				);
-			}
-			since = before;
-		} else since = recordOf(c.from);
-		if (
-			(to !== null && since.number >= to) ||
-			since.revision === target.revision
-		) {
-			throw bad(`Patch set ${since.number} isn't before the compared head`);
 		}
 		const interdiff = await this.#interdiffOf(since.number, target.revision);
 		const indexes = new Set([
@@ -1903,6 +1936,62 @@ export class Session {
 			interdiff: interdiff.answer.interdiff,
 			files,
 			hunks: async (index) => interdiff.changed(index),
+		};
+	}
+
+	/**
+	 * The reviewer's coverage of the comparison `diff` would read for the
+	 * same from/to (#agentComparison), for the agent's `progress`
+	 * (CAR-451): the full view as the page's /review?patchset= or ?head=
+	 * serves it (coverage), or the since view as the page counts it: the
+	 * engine's answer (#interdiffOf, the /rereview one), its carries laid
+	 * over a head that is no patch set yet (shownView), its units
+	 * (unitsOf) and its bar (sinceProgress). Nothing is written.
+	 */
+	async agentProgress(c: {
+		from?: number | "last";
+		to?: number | "head";
+	}): Promise<AgentProgressRead> {
+		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
+		const { view } = await this.coverage(
+			target === this.#snapshot
+				? undefined
+				: to !== null
+					? { patchset: to }
+					: { head: checkOid(target.head) },
+		);
+		if (since === null) {
+			return { base: target.base, head: target.head, from: null, to, view };
+		}
+		if (nothingPushed) {
+			return {
+				base: target.head,
+				head: target.head,
+				from: nothingPushed.number,
+				to: nothingPushed.number,
+				nothingPushed: nothingPushed.number,
+				view,
+				since: {
+					units: [],
+					progress: sinceProgress([]),
+					interdiff: "available",
+				},
+			};
+		}
+		const { answer } = await this.#interdiffOf(since.number, target.revision);
+		const shown = view.patchset === null ? overlayCarries(view, answer) : view;
+		const units = unitsOf(answer, shown);
+		return {
+			base: since.head,
+			head: target.head,
+			from: since.number,
+			to,
+			view: shown,
+			since: {
+				units,
+				progress: sinceProgress(units),
+				interdiff: answer.interdiff,
+			},
 		};
 	}
 
