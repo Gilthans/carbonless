@@ -892,6 +892,20 @@ on one click (CAR-108; never automatically). Code: `src/server/update`,
   `/api/update` every 10 minutes, every 5 seconds while an update is on
   offer, so every open tab sees an update another one started. Toasts share
   one stack, which sits above the save notices on a phone.
+- **Pointing at the offer checks again** (CAR-422): hovering or focusing
+  the toast's "Update available" (or Global settings' What's new and
+  Update), and opening What's new (a tap has no hover), send a soft check
+  (`POST /api/update/check` with `{ "soft": true }`): crb skips it when a
+  soft check finished in the last 30 s (`CHECK_FRESH_MS`, shared by every
+  tab; the hourly and Check for updates checks don't start that window)
+  and shares one under way; none while an update runs, and a check that
+  lands then never changes the offer. A newer version replaces the shown
+  one in place (the spinner in the toast's and Global settings' icon, in
+  What's new's spinner slot; the older notes stay until the newer arrive,
+  What's new's Update waiting for them). Update installs only the version
+  on screen: crb refuses any other (409), and the page then opens What's
+  new on the newer offer to confirm. Tests widen the window with
+  `CRB_UPDATE_FRESH_MS` (test only).
 - **By hand.** When crb can't update itself, `/api/update` says why
   (`byHandReason`: `no-install`, `not-writable`, or `service` with
   `byHandManager`, e.g. `systemd (crb.service)` or `PID 1`), and the toast
