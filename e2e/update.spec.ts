@@ -166,13 +166,21 @@ interface Registry {
 	deprecated: Record<string, string>;
 	/** The check's per-version requests so far. */
 	checked: string[];
+	/** dist-tags requests so far: one per check. */
+	tagsAsked: number;
+	/** Holds every dist-tags answer (the check) until `releaseTags()` or `release()`. */
+	holdTags: () => void;
+	releaseTags: () => void;
 }
 
 /** A registry answering `tags` and `manifests` (the test may change them as it goes). */
 async function fakeRegistry(tags: Record<string, string>): Promise<Registry> {
 	let gate: Promise<void> | null = null;
 	let open: () => void = () => {};
+	let tagsGate: Promise<void> | null = null;
+	let openTags: () => void = () => {};
 	const reg = {
+		tagsAsked: 0,
 		manifests: {} as Record<string, unknown>,
 		failWith: null as { status: number } | null,
 		asked: [] as string[],
@@ -181,9 +189,13 @@ async function fakeRegistry(tags: Record<string, string>): Promise<Registry> {
 	};
 	const server = createServer((req, res) => {
 		if (req.url === "/-/package/carbonless-review/dist-tags") {
-			res
-				.writeHead(200, { "content-type": "application/json" })
-				.end(JSON.stringify(tags));
+			reg.tagsAsked++;
+			void (async () => {
+				if (tagsGate !== null) await tagsGate;
+				res
+					.writeHead(200, { "content-type": "application/json" })
+					.end(JSON.stringify(tags));
+			})();
 			return;
 		}
 		const m = /^\/carbonless-review\/([^/]+)$/.exec(req.url ?? "");
@@ -228,9 +240,20 @@ async function fakeRegistry(tags: Record<string, string>): Promise<Registry> {
 				open = r;
 			});
 		},
+		holdTags: () => {
+			tagsGate ??= new Promise<void>((r) => {
+				openTags = r;
+			});
+		},
+		releaseTags: () => {
+			tagsGate = null;
+			openTags();
+		},
 		release: () => {
 			gate = null;
 			open();
+			tagsGate = null;
+			openTags();
 		},
 	});
 }
@@ -1886,4 +1909,192 @@ it("Withdrawn without a fix: nothing until crb's check answers, then the banner 
 	await expectNoPageOverflow(page);
 	await shot(page, "withdrawn-fix-coming", isMobile);
 	await page.unroute("**/api/update");
+});
+
+/** A newer version than NEWER, out while NEWER is on offer (CAR-422). */
+const NEWEST = "0.4.0";
+const NEWEST_NOTES = [
+	{
+		version: NEWEST,
+		date: "2026-12-02",
+		notes: [
+			note("CAR-422", 400, "The update offer refreshes when you point at it."),
+		],
+		none: [],
+	},
+	...NEWER_NOTES,
+];
+
+/** NEWEST is out: the registry's tags name it, with its notes. */
+function publishNewest(installed: {
+	tags: Record<string, string>;
+	registry: Registry;
+}) {
+	installed.registry.manifests[NEWEST] = { crbReleaseNotes: NEWEST_NOTES };
+	installed.tags.latest = NEWEST;
+	installed.tags.rc = NEWEST;
+}
+
+/** The soft checks' answers (hover, focus, What's new), counted. */
+function softChecks(page: Page): { count: () => number } {
+	let n = 0;
+	page.on("response", (r) => {
+		if (
+			new URL(r.url()).pathname === "/api/update/check" &&
+			r.request().method() === "POST"
+		) {
+			n++;
+		}
+	});
+	return { count: () => n };
+}
+
+it("hovering the offer checks again (CAR-422): a newer version replaces it in place; hovering again asks npm no more; What's new and its Update are that version's", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+	expectConsoleError,
+}) => {
+	test.skip(isMobile, "no hover on a phone: the tap's test");
+	await pr();
+	// The soft checks' window (30 s) far wider: the hovers below count on
+	// being inside it, however slow the runner.
+	const { url } = await installed.start([], {
+		CRB_UPDATE_FRESH_MS: String(60 * 60_000),
+	});
+	await page.goto(`${url}/`);
+	await expect(toast(page)).toContainText(`v${NEWER}`);
+	await page.evaluate(() => {
+		(window as unknown as { beforeUpdate: boolean }).beforeUpdate = true;
+	});
+	// crb's start check is done: the offer is NEWER. Then NEWEST lands.
+	const asked = installed.registry.tagsAsked;
+	publishNewest(installed);
+	const answers = softChecks(page);
+	const open = toast(page).getByTestId("update-open");
+	await open.hover();
+	await expect(toast(page)).toContainText(`v${NEWEST}`);
+	await expect(open).toHaveAccessibleName(`Update available v${NEWEST}`);
+	expect(installed.registry.tagsAsked).toBe(asked + 1);
+	// Hovering again and again, and opening What's new: each asks crb,
+	// which answers from the check just done (every tab shares it).
+	for (let i = 0; i < 3; i++) {
+		await page.mouse.move(0, 0);
+		const before = answers.count();
+		await open.hover();
+		await expect.poll(answers.count).toBe(before + 1);
+	}
+	const before = answers.count();
+	const restarted = expectConsoleError(CRB_DOWN);
+	const m = await openWhatsNew(page);
+	await expect.poll(answers.count).toBe(before + 1);
+	expect(installed.registry.tagsAsked).toBe(asked + 1);
+	await expect(m).toHaveAttribute("data-state", "loaded");
+	await expect(m.getByTestId("whats-new-range")).toContainText(`→ v${NEWEST}`);
+	expect(
+		await m
+			.getByTestId("notes-version")
+			.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.version)),
+	).toEqual([NEWEST, NEWER, "0.2.1"]);
+	await m.getByRole("button", { name: `Update to v${NEWEST}` }).click();
+	await expect(toast(page)).toContainText(`Updating to v${NEWEST}`);
+	// Installed, restarted, reloaded: the grace, npm and a start on a
+	// loaded machine, well past the default wait (as the update's test).
+	await expect
+		.poll(
+			() =>
+				page
+					.evaluate(
+						() =>
+							(window as unknown as { beforeUpdate?: boolean }).beforeUpdate ??
+							false,
+					)
+					.catch(() => true),
+			{ timeout: 90_000 },
+		)
+		.toBe(false);
+	restarted();
+	expect(readFileSync(installed.npmLog, "utf8").trim().split("\n")).toEqual([
+		JSON.stringify([
+			"install",
+			"-g",
+			"--prefix",
+			join(workdir, "npm-prefix"),
+			`carbonless-review@${NEWEST}`,
+		]),
+	]);
+});
+
+it("opening What's new checks again (a tap has no hover, CAR-422): the shown version stays under a spinner, then the newer one and its notes replace it", async ({
+	page,
+	pr,
+	installed,
+	isMobile,
+}) => {
+	await pr();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 740 });
+	const { url } = await installed.start();
+	await page.goto(`${url}/`);
+	await expect(toast(page)).toContainText(`v${NEWER}`);
+	publishNewest(installed);
+	installed.registry.holdTags();
+	const asked = installed.registry.tagsAsked;
+	const open = toast(page).getByTestId("update-open");
+	if (isMobile) await open.tap();
+	else await open.click();
+	const m = modal(page);
+	await expect(m).toHaveAttribute("open", "");
+	// Checking (npm held): NEWER, its notes and its Update stay, with the
+	// spinner in its kept slot; nothing empties.
+	await expect.poll(() => installed.registry.tagsAsked).toBe(asked + 1);
+	await expect(
+		m.getByRole("status", { name: "Checking for updates" }),
+	).toBeVisible();
+	await expect(m.getByTestId("whats-new-body")).toHaveAttribute(
+		"aria-busy",
+		"true",
+	);
+	await expect(m.getByTestId("whats-new-range")).toContainText(`→ v${NEWER}`);
+	await expect(m.getByTestId("notes-version").first()).toHaveAttribute(
+		"data-version",
+		NEWER,
+	);
+	await expect(
+		m.getByRole("button", { name: `Update to v${NEWER}` }),
+	).toBeVisible();
+	const header = await m.getByTestId("whats-new-range").boundingBox();
+	// NEWEST found, its notes held: NEWER's stay under the spinner, and
+	// its Update waits for them.
+	installed.registry.hold();
+	installed.registry.releaseTags();
+	await expect(m.getByTestId("whats-new-range")).toContainText(`→ v${NEWEST}`);
+	await expect(m).toHaveAttribute("data-state", "loading");
+	await expect(m.getByTestId("notes-version").first()).toHaveAttribute(
+		"data-version",
+		NEWER,
+	);
+	await expect(
+		m.getByRole("button", { name: `Update to v${NEWEST}` }),
+	).toBeDisabled();
+	installed.registry.release();
+	await expect(m).toHaveAttribute("data-state", "loaded");
+	await expect(m.getByTestId("notes-version").first()).toHaveAttribute(
+		"data-version",
+		NEWEST,
+	);
+	await expect(
+		m.getByRole("button", { name: `Update to v${NEWEST}` }),
+	).toBeEnabled();
+	await expect(m.getByTestId("whats-new-body")).not.toHaveAttribute(
+		"aria-busy",
+	);
+	// In place: the header didn't move.
+	expect((await m.getByTestId("whats-new-range").boundingBox())?.y).toBe(
+		header?.y,
+	);
+	await expect(toast(page)).toContainText(`v${NEWEST}`);
+	expect(installed.registry.tagsAsked).toBe(asked + 1);
+	await expectNoPageOverflow(page);
 });
