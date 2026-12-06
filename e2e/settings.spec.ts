@@ -135,7 +135,9 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	const switches = dialog.getByRole("switch");
 	await expect(switches).toHaveCount(4);
 	await expect(switches.nth(2)).toHaveAccessibleName("Side by side");
-	await expect(switches.nth(3)).toHaveAccessibleName("Advanced");
+	await expect(switches.nth(3)).toHaveAccessibleName(
+		"Enable Advanced Features",
+	);
 	expect((await switches.nth(3).boundingBox())?.height).toBeGreaterThanOrEqual(
 		40,
 	);
@@ -157,7 +159,7 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await expect(side).toHaveAttribute("aria-checked", "false");
 });
 
-test("The Advanced tooltip shows above the Settings popover or sheet", async ({
+test("The Enable Advanced Features tooltip shows above the Settings popover or sheet", async ({
 	page,
 	pr,
 	startCrb,
@@ -172,8 +174,12 @@ test("The Advanced tooltip shows above the Settings popover or sheet", async ({
 		.getByRole("button", { name: "Settings" })
 		.click();
 	const dialog = page.getByRole("dialog", { name: "Settings" });
-	await dialog.getByRole("switch", { name: "Advanced" }).focus();
-	const tip = page.getByRole("tooltip", { name: "Split and merge clusters" });
+	await dialog
+		.getByRole("switch", { name: "Enable Advanced Features" })
+		.focus();
+	const tip = page.getByRole("tooltip", {
+		name: "This enables features you usually won't use, and clutter the UX, but instead delegate to your AI, e.g. splitting clusters manually",
+	});
 	await expect(tip).toBeVisible();
 	// The top layer would paint a body-level tooltip under the dialog.
 	const onTop = await tip.evaluate((el) => {

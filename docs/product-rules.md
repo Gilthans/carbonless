@@ -455,16 +455,18 @@ reviewed. Tests that try to break it: the layout property test
 (`src/shared/layout.property.test.ts`), the markable property test, the
 forged-layout e2e and the MCP test that checks no mark changes.
 
-- **Advanced.** Split, merge and reset controls show only with Settings →
-  Advanced on (per browser, off by default). Layouts that already exist
-  (the reviewer's earlier ones, an agent's) show either way: they are
-  review data, and the invariant doesn't depend on the setting. An agent
-  splits and merges through MCP with no setting needed.
-- **Dividers look the same whoever made them.** A boundary made by hand or
-  by an agent looks exactly like a default one; authorship is data, never
-  shown. Dividers go by shape: clusters that touch always get one, and a
-  boundary across a gap gets one (with its join control) only with Advanced
-  on and the patch set writable.
+- **Enable Advanced Features.** The selection bar's scissors (Split
+  cluster) and the header's reset show only with Settings → Enable
+  Advanced Features on (per browser, off by default). The scissors also
+  merge: picking across two clusters makes the picked part one (owner,
+  2026-12-06); there is no join button. Layouts that already exist (the
+  reviewer's earlier ones, an agent's) show either way: they are review
+  data, and the invariant doesn't depend on the setting. An agent splits
+  and merges through MCP with no setting needed.
+- **A custom boundary looks like a default one.** A boundary made by hand
+  or by an agent draws exactly as the default boundary between two
+  clusters (each its own box and rail, the seam where two touch), with no
+  divider or control of its own; authorship is data, never shown.
 
 ## Verify against a real PR, not only fixtures
 

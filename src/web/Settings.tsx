@@ -110,9 +110,9 @@ function SettingsList({ phone }: { phone: boolean }) {
 				onChange={sideBySide.set}
 			/>
 			<SwitchRow
-				label="Advanced"
+				label="Enable Advanced Features"
 				icon={<ScissorsIcon />}
-				tooltip="Split and merge clusters"
+				tooltip="This enables features you usually won't use, and clutter the UX, but instead delegate to your AI, e.g. splitting clusters manually"
 				checked={adv}
 				onChange={advanced.set}
 			/>

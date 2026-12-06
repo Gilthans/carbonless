@@ -116,6 +116,18 @@ describe("editLayout", () => {
 		expect(applyLayout(o, l).starts).toEqual([0, 3, 4, 6]);
 	});
 
+	it("split picked across two clusters with unchanged lines between makes them one (the reviewer's merge, owner 2026-12-06)", () => {
+		const { clusters, o, rows } = fixture();
+		// B (rows 3–4) and C (rows 5–6): two default runs, a gap between.
+		expect(ids(clusters, null)).toHaveLength(3);
+		const l = layoutOf(
+			editLayout(o, clusters, null, split(rows[3], rows[6]), "h"),
+		);
+		const after = fileLayout(clusters, l).clusters;
+		expect(after).toHaveLength(2);
+		expect(after[1]?.parts.map((p) => p.key)).toEqual(["B", "C"]);
+	});
+
 	it("merge at a stored cut removes the cut, the marker stays", () => {
 		const { clusters, o, rows } = fixture();
 		const l1 = layoutOf(

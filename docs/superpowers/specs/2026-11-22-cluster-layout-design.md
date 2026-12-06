@@ -371,9 +371,12 @@ grows with edits, not with PR size.
 
 ### Advanced setting
 
-A new **Advanced** switch in Settings (icon + short label, tooltip "Split
-and merge clusters"), stored like the other view settings (per browser,
-`viewSettings`). My call: per-device, like every other switch there.
+A new **Enable Advanced Features** switch in Settings (icon + label,
+tooltip "This enables features you usually won't use, and clutter the UX,
+but instead delegate to your AI, e.g. splitting clusters manually"; owner,
+2026-12-06), stored like the other view settings (per browser,
+`viewSettings`, key `crb.diff.advanced`). My call: per-device, like every
+other switch there.
 
 Off (the default): no split, merge or reset controls. Custom layouts
 (the reviewer's earlier ones, an agent's) still show: they are review
@@ -393,23 +396,24 @@ before                                after "Split cluster" on 14–16
 ☐ ┃ 12 - old line                       ☐ ┃ 12 - old line
   ┃ 12 + new line                         ┃ 12 + new line
   ┃ 13 + new line                         ┃ 13 + new line
-  ┃ 14 + picked ─┐                    ─ ─ ┼ ─ ─ ─ ─ ─ ─ ─ ⧉ (join)
-  ┃ 15 + picked  │ [✂ Split] [💬]     ☐ ┃ 14 + picked
-  ┃ 16 + picked ─┘                        ┃ 15 + picked
-  ┃ 17 + new line                         ┃ 16 + picked
-                                      ─ ─ ┼ ─ ─ ─ ─ ─ ─ ─ ⧉
-                                      ☐ ┃ 17 + new line
+  ┃ 14 + picked ─┐                    ☐ ┃ 14 + picked   (seam above)
+  ┃ 15 + picked  │ [✂ Split] [💬]       ┃ 15 + picked
+  ┃ 16 + picked ─┘                        ┃ 16 + picked
+  ┃ 17 + new line                     ☐ ┃ 17 + new line (seam above)
 ```
 
 ### Merging and resetting
 
-Between two adjacent clusters (touching, or with unchanged lines between),
-a **join** button on the divider merges them (Advanced on). Two touching
-clusters show a thin divider so each box is clearly its own; a merged
-cluster spanning a gap keeps the gap's context rows (and their "⋯ N lines"
-fold) inside its bar.
+Merging is the same scissors: pick lines across both clusters (touching,
+or with unchanged lines between, even across hunks) and press "Split
+cluster"; the picked part becomes one cluster, so the boundaries inside it
+go (owner, 2026-12-06: "The "Merge clusters" button is unnecessary. If I
+want to merge, I'll mark both clusters and click the scissors button").
+There is no join button on the page; the MCP `merge` tool and the
+server's `merge` op stay, for agents. A merged cluster spanning a gap
+keeps the gap's context rows (and their "⋯ N lines" fold) inside its bar.
 
-Splitting where a join is removes the join, and joining where a cut is
+Splitting where a join is removes the join, and splitting across a cut
 removes the cut (Model, "Undo, not stacking").
 
 In the file header, a **reset** button (Advanced on, custom layout only)
@@ -417,13 +421,18 @@ returns the file to the default layout. Resetting writes `cuts: null`; no
 mark changes. (Owner, 2026-11-29: first "Reset is unnecessary", then "Let's
 keep the reset file option (on advanced)".)
 
-Dividers look the same whoever made them (Model, "Authorship").
+No divider of its own: a boundary the reviewer or an agent made draws
+exactly as a default boundary does, each cluster its own box and rail,
+with the seam (CAR-235) where two same-coloured clusters touch and nothing
+more (owner, 2026-12-06: "The manually split clusters should look the same
+as the split clusters that naturally occur in a new file. I don't think
+we need custom UI for it"). The same in the since view and in rendered
+Markdown (Model, "Authorship").
 
 ### Phone
 
-Lines are picked by tapping numbers (as today); the bar's scissors and the
-divider's join button are 40 px targets. The divider spans the code
-container's width and doesn't widen the page.
+Lines are picked by tapping numbers (as today); the bar's scissors are a
+40 px target. A split adds no row and doesn't widen the page.
 
 ```
 ┌──────────────────────────┐

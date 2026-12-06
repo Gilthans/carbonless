@@ -75,7 +75,6 @@ import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
 	type DiffFind,
-	type DiffJoins,
 	type DiffThreads,
 	type FileLead,
 	READ_ONLY_TIP,
@@ -723,7 +722,8 @@ export function FileDiff(props: {
 	files?: readonly ImageFile[];
 }) {
 	const { file, revision, readOnly } = props;
-	// The Advanced setting's split, merge and reset (CAR-240): on the
+	// The Advanced setting's reset (CAR-240; its split is the selection
+	// bar's, which also merges what it spans): on the
 	// latest patch set's diff once it is the viewed head's, for a file with
 	// lines.
 	const advancedOn = advanced.use();
@@ -1435,14 +1435,6 @@ export function FileDiff(props: {
 
 	// Today's body (text, binary), or with its lines hidden (an image, a
 	// rendered Markdown file).
-	const joins: DiffJoins | undefined = layoutEditable
-		? {
-				merge: (ids) => void layoutEdit.run({ op: "merge", ids }),
-				sending:
-					layoutEdit.sending?.op === "merge" ? layoutEdit.sending.ids : null,
-				busy: layoutEdit.pending !== null,
-			}
-		: undefined;
 	const body = (linesHidden?: true) => (
 		<DiffBody
 			lead={lead}
@@ -1451,7 +1443,6 @@ export function FileDiff(props: {
 			onToggle={toggle}
 			onCrossOff={crossOff}
 			onMark={mark}
-			joins={linesHidden ? undefined : joins}
 			landing={props.landing}
 			threads={props.threads}
 			headSure={props.headSure}

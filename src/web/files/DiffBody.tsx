@@ -29,10 +29,8 @@ import {
 import type { SpanAgentThread } from "../../shared/agent";
 import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk";
 import {
-	type LayoutOrder,
 	type LayoutView,
 	layoutChanges,
-	layoutOrder,
 	layoutViews,
 } from "../../shared/layoutMarks";
 import { has, type LineRanges, size } from "../../shared/lineRanges";
@@ -123,7 +121,6 @@ import {
 	READ_ONLY_TIP,
 	UNTICK_TO_CROSS,
 } from "./ClusterControls";
-import { ClusterDivider } from "./ClusterDivider";
 import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
 import { contextRanges, rangesKeyOf } from "./contextRanges";
 import { FullDiffLink, type FullDiffTarget } from "./FullDiffLink";
@@ -2515,14 +2512,6 @@ export function DiffBody(props: {
 	 * stored layout isn't drawn (each git cluster keeps its own box).
 	 */
 	onMark?: (changes: StateChange[]) => void;
-	/**
-	 * The Advanced setting's merge (CAR-240), in the full diff and between
-	 * the since view's pieces. Two touching layout clusters, default or
-	 * custom, always get a divider; with this, it holds a join button. A
-	 * boundary across a gap (between hunks) gets a divider, with its join,
-	 * only with this.
-	 */
-	joins?: DiffJoins;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
 	/** The since view: a piece that owns no line of this snapshot ticked (or `cross`ed off). */
 	onSinceMark?: (piece: SincePiece, cross: boolean) => void;
@@ -2675,37 +2664,6 @@ export function DiffBody(props: {
 				onMark(layoutChanges(lv, action)),
 		};
 	}, [lineLayout, hunks.data, onMark]);
-	// The boundaries between layout clusters (CAR-240), default or custom
-	// alike: their order, and per hunk the last one shown in the hunks
-	// above (the dividers, and the Advanced setting's joins).
-	const order = useMemo(
-		() => layoutOrder({ clusters: file.clusters, layout: file.layout }),
-		[file.clusters, file.layout],
-	);
-	const priorIds = useMemo(() => {
-		const list = hunks.data?.hunks;
-		if (!order || !list) return null;
-		const idOf = (line: DiffLine): string | undefined =>
-			pieces
-				? pieces.get(line)?.layout
-				: line.kind === "context" || line.clusterKey === undefined
-					? undefined
-					: lineLayout
-						? lineLayout(line)?.cluster.id
-						: order.idOfKey.get(line.clusterKey);
-		let last: string | null = null;
-		return list.map((hunk) => {
-			const prior = last;
-			for (const line of hunk.lines) {
-				const id = idOf(line);
-				if (id === undefined) continue;
-				const r = order.rank.get(id);
-				if (r === undefined) continue;
-				if (last === null || r > (order.rank.get(last) ?? -1)) last = id;
-			}
-			return prior;
-		});
-	}, [order, hunks.data, pieces, lineLayout]);
 	const idBase = useId();
 	const noteIds = new Map(
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
@@ -3761,10 +3719,6 @@ export function DiffBody(props: {
 							}
 						: undefined
 				}
-				boundaries={
-					priorIds ? { order, prior: priorIds[index] ?? null } : undefined
-				}
-				joins={props.joins}
 			/>
 		</Fragment>
 	));
@@ -4551,21 +4505,6 @@ function LandingHint({ hint }: { hint: Hint }) {
 	);
 }
 
-/** The Advanced setting's merge between two layout clusters (DiffBody `joins`). */
-export interface DiffJoins {
-	/** Merges the two layout clusters (their ids, top one first). */
-	merge: (ids: [string, string]) => void;
-	/** The ids of the merge on its way: its divider spins. */
-	sending?: readonly string[] | null;
-	/** A layout edit is on its way: every join waits for it. */
-	busy?: boolean;
-}
-
-const sameIds = (
-	a: readonly string[] | null | undefined,
-	b: readonly string[],
-): boolean => a?.length === b.length && a.every((x, i) => x === b[i]);
-
 /** A hunk's header and lines: context runs, and each cluster's run with its rail. */
 function HunkRows(props: {
 	hunk: DisplayHunk;
@@ -4615,13 +4554,6 @@ function HunkRows(props: {
 		above?: ClusterView["state"];
 		mark: (lv: LayoutView, action: "toggle" | "crossOff") => void;
 	};
-	/**
-	 * The file's layout order and the layout cluster shown last above this
-	 * hunk (`prior`): where its dividers go (CAR-240).
-	 */
-	boundaries?: { order: LayoutOrder; prior: string | null };
-	/** The Advanced setting's joins (CAR-240): a join on a divider. */
-	joins?: DiffJoins;
 }) {
 	const { threads, hunk, ignoreWhitespace, shape, lead } = props;
 	const { view } = shape;
@@ -4724,21 +4656,6 @@ function HunkRows(props: {
 	let above: string | null = null;
 	// The layout cluster of the run drawn so far (no seam inside one).
 	let aboveLayout: string | null = null;
-	// The layout cluster drawn last, and whether it touches the next run
-	// (no unchanged line between: this hunk, no context run since). A
-	// divider goes between two layout clusters that touch, whoever made
-	// the boundary; across a gap only with the joins (the Advanced
-	// setting), where it offers to merge two adjacent ones. So a custom
-	// boundary always looks like a default one (CAR-240 ruling).
-	const joins = props.joins;
-	const order = props.boundaries?.order;
-	let lastId = props.boundaries?.prior ?? null;
-	let touching = false;
-	const adjacent = (a: string, b: string) => {
-		const ra = order?.rank.get(a);
-		const rb = order?.rank.get(b);
-		return ra !== undefined && rb === ra + 1;
-	};
 	const inside = props.layout?.inside;
 	const railOf = (line: DiffLine) =>
 		line.kind === "context" ? inside?.get(line)?.view.state : undefined;
@@ -4917,29 +4834,6 @@ function HunkRows(props: {
 				const sameLayout = lv !== undefined && lv.cluster.id === aboveLayout;
 				const seam = top !== null && top === above && !sameLayout;
 				aboveLayout = lv?.cluster.id ?? null;
-				// Its layout cluster: its segment's (a custom layout), its since
-				// piece's, else its default cluster's.
-				const changed = run.lines.some((l) => l.kind !== "context");
-				const runId = !changed
-					? undefined
-					: lv
-						? lv.cluster.id
-						: props.pieces
-							? piece?.layout
-							: run.key === undefined
-								? undefined
-								: order?.idOfKey.get(run.key);
-				const boundary =
-					runId !== undefined && lastId !== null && runId !== lastId;
-				const divider = boundary && (touching || joins !== undefined);
-				const join =
-					boundary && joins && adjacent(lastId as string, runId)
-						? ([lastId, runId] as [string, string])
-						: null;
-				// A changed run no layout cluster names (a gone one): nothing
-				// to join across it.
-				lastId = changed ? (runId ?? null) : lastId;
-				touching = changed;
 				above =
 					collapsed ||
 					cluster?.state === "crossed-off" ||
@@ -4997,25 +4891,6 @@ function HunkRows(props: {
 							});
 				const controls =
 					cluster && heads ? props.checkbox(cluster, marker) : undefined;
-				// A layout cluster's first segment starts below a divider.
-				const withDivider = (body: ReactNode) =>
-					divider ? (
-						<Fragment key={runKey}>
-							<ClusterDivider
-								columns={columns}
-								{...(join && joins
-									? {
-											join: () => joins.merge(join),
-											pending: sameIds(joins.sending, join),
-											disabled: joins.busy,
-										}
-									: {})}
-							/>
-							{body}
-						</Fragment>
-					) : (
-						body
-					);
 				if (gone) {
 					return (
 						<tbody key={runKey} className="group" data-gone="">
@@ -5054,7 +4929,7 @@ function HunkRows(props: {
 								landingOn(props.find.current, line))
 						);
 					});
-					return withDivider(
+					return (
 						<WhitespaceCluster
 							key={runKey}
 							state={state}
@@ -5093,10 +4968,10 @@ function HunkRows(props: {
 							}
 						>
 							{runRows()}
-						</WhitespaceCluster>,
+						</WhitespaceCluster>
 					);
 				}
-				return withDivider(
+				return (
 					<tbody
 						key={runKey}
 						className={state ? "group" : undefined}
@@ -5115,7 +4990,7 @@ function HunkRows(props: {
 								</td>
 							</tr>
 						)}
-					</tbody>,
+					</tbody>
 				);
 			})}
 		</>

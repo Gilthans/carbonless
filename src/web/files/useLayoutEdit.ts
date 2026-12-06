@@ -14,7 +14,8 @@ import { reloadStale } from "./useSetStates";
 
 /**
  * The reviewer's cluster layout edits (CAR-240, behind the Advanced
- * setting): split at the picked lines, merge two clusters, reset a file.
+ * setting): split at the picked lines (which also merges the clusters
+ * they span), reset a file.
  * An edit changes no mark (spec "Marks"): until the answer comes the old
  * clusters stay on screen, the button that sent it spins, and the answer's
  * review replaces them.
@@ -77,8 +78,6 @@ export function useLayoutEdit(
 ): {
 	run(edit: LayoutEdit): Promise<void>;
 	pending: LayoutEdit["op"] | null;
-	/** The edit on its way (which divider spins), null when none. */
-	sending: LayoutEdit | null;
 } {
 	const client = useQueryClient();
 	const [sending, setSending] = useState<LayoutEdit | null>(null);
@@ -112,7 +111,7 @@ export function useLayoutEdit(
 		},
 		[client, revision, path],
 	);
-	return { run, pending: sending?.op ?? null, sending };
+	return { run, pending: sending?.op ?? null };
 }
 
 /** A picked line: its side and number, and in the since view its base line. */

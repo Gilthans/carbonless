@@ -20,7 +20,7 @@ import { installClock, type Pr, placedBox } from "./fixtures";
 
 /*
  * Split and merge review clusters (CAR-240), end to end: the Advanced
- * setting's split, join and reset; a layout shown with Advanced off; the
+ * setting's split (which merges what it spans) and reset; a layout shown with Advanced off; the
  * agent's split over MCP; a layout carried to the next push; the since
  * view; the phone. And the invariant (the owner, 2026-11-22): "no matter
  * what cluster splits the user or the AI makes, it's impossible for a
@@ -63,7 +63,6 @@ const fixture = {
 		},
 	],
 };
-const FILE_LINES = 12;
 const ALL_LINES = 14;
 
 /**
@@ -85,11 +84,6 @@ const boxes = (section: Locator) =>
 const bar = (page: Page) => page.getByTestId("selection-bar");
 const splitButton = (page: Page) =>
 	bar(page).getByRole("button", { name: "Split cluster" });
-const joinButtons = (section: Locator) =>
-	section.getByRole("button", { name: "Merge clusters" });
-/** The divider right above the cluster whose first row is `side` `n`. */
-const dividerAbove = (section: Locator, side: "LEFT" | "RIGHT", n: number) =>
-	bodyOf(section, side, n).locator("xpath=preceding-sibling::tbody[1]");
 
 /**
  * Each cluster box's changed rows, top down (`n14` added on new line 14,
@@ -190,7 +184,7 @@ async function expand(page: Page, path: string): Promise<Locator> {
 /** Opens Files changed counting lines, Advanced as asked, and expands FILE. */
 async function open(page: Page, url: string, advancedOn = true) {
 	await openFiles(page, url, "Lines");
-	if (advancedOn) await setSwitch(page, "Advanced", true);
+	if (advancedOn) await setSwitch(page, "Enable Advanced Features", true);
 	return expand(page, FILE);
 }
 
@@ -284,7 +278,7 @@ test("Advanced on: pick lines 14–16, Split cluster → three boxes; ticking th
 	await expectNoPageOverflow(page);
 });
 
-test("join on a divider merges; joining where the split was removes the cut (one box again)", async ({
+test("Split cluster across boundaries merges: picked across a cut, then across the unchanged lines between hunks (owner, 2026-12-06)", async ({
 	page,
 	pr,
 	startCrb,
@@ -294,37 +288,43 @@ test("join on a divider merges; joining where the split was removes the cut (one
 	const s = await startCrb();
 	const section = await open(page, s.url);
 	await split14to16(page, section, isMobile);
-	// Two touching dividers in the block, one across the gap below it.
-	await expect(joinButtons(section)).toHaveCount(3);
-	// Joining at the cut above 14 removes it.
-	await dividerAbove(section, "RIGHT", 14)
-		.getByRole("button", { name: "Merge clusters" })
-		.click();
+	// No join button anywhere: merging is picking across and the scissors.
+	await expect(
+		section.getByRole("button", { name: "Merge clusters" }),
+	).toHaveCount(0);
+	// Picked across the cut above 14: one cluster again there.
+	await pick(section, "RIGHT", 11, 16, isMobile);
+	await splitButton(page).click();
 	await expect(boxes(section)).toHaveCount(3);
 	expect(await boxRows(section)).toEqual([
 		range("n", 11, 16),
 		range("n", 17, 20),
 		["o30", "n40"],
 	]);
-	// …and at the cut above 17: the block is one box again.
-	await dividerAbove(section, "RIGHT", 17)
-		.getByRole("button", { name: "Merge clusters" })
-		.click();
+	// Picked from 17 down to the change below, across the unchanged lines
+	// between the hunks: one cluster across the gap.
+	if (isMobile) {
+		await row(section, "RIGHT", 17).getByTestId("new").first().tap();
+		await row(section, "RIGHT", 40).getByTestId("new").first().tap();
+	} else {
+		await row(section, "RIGHT", 17).getByTestId("new").first().click();
+		await row(section, "RIGHT", 40)
+			.getByTestId("new")
+			.first()
+			.click({ modifiers: ["Shift"] });
+	}
+	await expect(row(section, "RIGHT", 17)).toHaveAttribute("data-picked");
+	await expect(row(section, "RIGHT", 40)).toHaveAttribute("data-picked");
+	await splitButton(page).click();
 	await expect(boxes(section)).toHaveCount(2);
-	expect(await boxRows(section)).toEqual([range("n", 11, 20), ["o30", "n40"]]);
-	// Joining across the gap merges the block with the change below it.
-	await dividerAbove(section, "LEFT", 30)
-		.getByRole("button", { name: "Merge clusters" })
-		.click();
-	await expect(boxes(section)).toHaveCount(1);
 	expect(await boxRows(section)).toEqual([
-		[...range("n", 11, 20), "o30", "n40"],
+		range("n", 11, 16),
+		[...range("n", 17, 20), "o30", "n40"],
 	]);
-	await expect(joinButtons(section)).toHaveCount(0);
-	// One tick reviews it all; nothing was marked by the joins.
+	// One tick reviews the joined one; nothing was marked by the edits.
 	await linesProgress(page, 0);
-	await tick(section, "RIGHT", 11);
-	await linesProgress(page, FILE_LINES);
+	await tick(section, "RIGHT", 17);
+	await linesProgress(page, 6);
 });
 
 test("reset in the header returns to the default layout; marks stay", async ({
@@ -358,7 +358,7 @@ test("reset in the header returns to the default layout; marks stay", async ({
 	await expect(boxes(section).first()).not.toBeChecked();
 });
 
-test("Advanced off: no scissors, join or reset, but a stored custom layout still shows", async ({
+test("Advanced off: no scissors or reset, but a stored custom layout still shows", async ({
 	page,
 	pr,
 	startCrb,
@@ -368,7 +368,7 @@ test("Advanced off: no scissors, join or reset, but a stored custom layout still
 	const s = await startCrb();
 	const section = await open(page, s.url);
 	await split14to16(page, section, isMobile);
-	await setSwitch(page, "Advanced", false);
+	await setSwitch(page, "Enable Advanced Features", false);
 	await expect(boxes(section)).toHaveCount(4);
 	expect(await boxRows(section)).toEqual([
 		range("n", 11, 13),
@@ -376,9 +376,6 @@ test("Advanced off: no scissors, join or reset, but a stored custom layout still
 		range("n", 17, 20),
 		["o30", "n40"],
 	]);
-	// The touching clusters' dividers stay (no join on them); the gap's goes.
-	await expect(section.getByTestId("cluster-divider")).toHaveCount(2);
-	await expect(joinButtons(section)).toHaveCount(0);
 	await expect(
 		section.getByRole("button", { name: "Reset clusters", exact: true }),
 	).toHaveCount(0);
@@ -393,7 +390,6 @@ test("Advanced off: no scissors, join or reset, but a stored custom layout still
 	await expect(progress(page)).toBeVisible();
 	const again = await expand(page, FILE);
 	await expect(boxes(again)).toHaveCount(4);
-	await expect(joinButtons(again)).toHaveCount(0);
 });
 
 test("side by side: a range picked on the old numbers alone splits at those removed lines", async ({
@@ -422,7 +418,7 @@ test("side by side: a range picked on the old numbers alone splits at those remo
 	});
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
-	await setSwitch(page, "Advanced", true);
+	await setSwitch(page, "Enable Advanced Features", true);
 	await sideBySide(page, true);
 	const section = await expand(page, FILE);
 	await expect(boxes(section)).toHaveCount(1);
@@ -743,7 +739,7 @@ test("since view: a piece crossing a cut shows as two boxes", async ({
 			.locator('[data-testid="since-chips"] [data-testid="kind-chip"]')
 			.first(),
 	).toBeVisible(GIT_WAIT);
-	await setSwitch(page, "Advanced", true);
+	await setSwitch(page, "Enable Advanced Features", true);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("diff-line").first()).toBeVisible();
 	await expect(boxes(section)).toHaveCount(1);
@@ -767,7 +763,7 @@ test("since view: a piece crossing a cut shows as two boxes", async ({
 	}
 });
 
-test("phone: scissors and join are 40px targets; the divider doesn't widen the page", async ({
+test("phone: the scissors are a 40px target; a split doesn't widen the page", async ({
 	page,
 	pr,
 	startCrb,
@@ -788,21 +784,12 @@ test("phone: scissors and join are 40px targets; the divider doesn't widen the p
 	expect(await tapHeight(scissors)).toBeGreaterThanOrEqual(40);
 	await scissors.tap();
 	await expect(boxes(section)).toHaveCount(4);
-	const join = joinButtons(section).first();
-	await join.scrollIntoViewIfNeeded();
-	const jb = await join.boundingBox();
-	expect(jb?.width ?? 0).toBeGreaterThanOrEqual(40);
-	expect(jb?.height ?? 0).toBeGreaterThanOrEqual(40);
 	expect(
 		await page.evaluate(
 			() => document.documentElement.scrollWidth <= window.innerWidth,
 		),
 	).toBe(true);
 	await expectNoPageOverflow(page);
-	// The divider spans the code container, no wider.
-	const divider = section.getByTestId("cluster-divider").first();
-	const db = await divider.boundingBox();
-	expect((db?.x ?? 0) + (db?.width ?? 0)).toBeLessThanOrEqual(360);
 });
 
 /** The review's /mcp endpoint, with its access key when it has one. */
