@@ -141,7 +141,10 @@ describe("PresetBanner", () => {
 			"Other reviewers here start over too.",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-		expect(fetchMock).not.toHaveBeenCalled();
+		// Only reads (the facts on mount): no reset was asked.
+		expect(
+			fetchMock.mock.calls.filter(([url]) => String(url).includes("/preset/")),
+		).toEqual([]);
 		cleanup();
 		show({ ...applied, changed: true, otherReviewers: true });
 		await user.click(reset() as HTMLElement);
