@@ -1,3 +1,4 @@
+import { flushCompileCache } from "node:module";
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
@@ -7,10 +8,9 @@ import {
 	saveUpdateChannel,
 	updateConfig,
 } from "./config.js";
-import { startCacheUpkeep } from "./diskCaches.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { teamsFile, ViewerTeams } from "./home/teams.js";
-import { maintenanceOn, startMaintenance } from "./maintenance.js";
+import { loadMcp } from "./mcp/routes.js";
 import { SessionRegistry } from "./registry.js";
 import {
 	accessKey,
@@ -21,7 +21,6 @@ import {
 } from "./serverState.js";
 import { startupStep } from "./startup.js";
 import { startOwnLog } from "./telemetry/ownLog.js";
-import { startMailboxTimer } from "./telemetry/schedule.js";
 import { TEST_HOOKS_ENV, testHookToken } from "./testHooks.js";
 import { tracer } from "./trace.js";
 import { serveChecksOff, updaterFor } from "./update/updater.js";
@@ -29,6 +28,35 @@ import { BUILD } from "./version.js";
 import { ViewerCache } from "./viewerCache.js";
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+
+/**
+ * How long after listening the MCP SDK loads (CAR-433): late enough that
+ * the first page after a start (an update's restart) has the CPU, early
+ * enough that an agent's first call rarely waits for it.
+ * `$CRB_MCP_WARM_MS` sets another (`off`: none, so a test sees the first
+ * /mcp call load it).
+ */
+const MCP_WARM_MS = 10_000;
+
+/** The warm-up's delay from `$CRB_MCP_WARM_MS`; null: off. */
+export function mcpWarmMs(value: string | undefined): number | null {
+	if (value === undefined || value === "") return MCP_WARM_MS;
+	if (value === "off") return null;
+	return /^\d+$/.test(value) ? Number(value) : MCP_WARM_MS;
+}
+
+/** Stops what a background start started. */
+type Stop = () => Promise<void> | void;
+
+/**
+ * Something crb serve starts once it listens (CAR-433): `load` imports it
+ * (a startup step of `name`), and the function it returns starts it,
+ * giving its stop, or null when it doesn't run here.
+ */
+export interface BackgroundStart {
+	name: string;
+	load: () => Promise<() => Stop | null>;
+}
 
 export interface StartedServer {
 	/** Where it listens: `http://<host>:<port>`, no key. */
@@ -40,6 +68,11 @@ export interface StartedServer {
 	key: string | null;
 	/** Where people open it, when a proxy serves it (`serve.publicUrl`). */
 	publicUrl: string | null;
+	/**
+	 * Settles once what starts after listening (the mailbox, cache upkeep,
+	 * maintenance) has started; never rejects.
+	 */
+	background: Promise<void>;
 	/** Closes every review and the listener, and removes server.json. */
 	close(): Promise<void>;
 }
@@ -63,6 +96,10 @@ export async function startServer(opts: {
 	 * restart; omitted, the server offers no updates.
 	 */
 	exit?: (code: number) => void;
+	/** What starts once it listens; default the mailbox, cache upkeep, maintenance (tests). */
+	background?: BackgroundStart[];
+	/** The MCP SDK's warm-up (tests); default loadMcp after `$CRB_MCP_WARM_MS`. */
+	mcpWarmUp?: { afterMs: number | null; load: () => Promise<unknown> };
 }): Promise<StartedServer> {
 	const log = opts.log ?? (() => {});
 	// Each step is a span of the startup trace (startup.ts, CAR-420).
@@ -183,43 +220,90 @@ export async function startServer(opts: {
 		});
 	});
 
-	// The telemetry mailbox (docs/telemetry-mailbox.md): off unless config
-	// names one; read anew each minute, so turning it on needs no restart.
-	const mailbox = startupStep("mailbox timer", () =>
-		startMailboxTimer({
-			readConfig,
-			traceDir: () => tracer().dir,
-			log,
-			onState: (on) => {
-				mailboxOn = on;
-			},
-		}),
-	);
-
 	// Asks npm in the background: never delays or fails a start.
 	startupStep("update check", () => {
 		void updater.start().catch(() => {});
 	});
-	// Keeps the derived disk caches bounded, off every request (CAR-338).
-	const stopUpkeep = startupStep("cache upkeep", () => startCacheUpkeep());
-	// Packs each clone once a day while it is idle (maintenance.ts). Not
-	// under the test harness: its gits would be a test's leftovers.
-	const maintenance = maintenanceOn(testHooks)
-		? startupStep("maintenance", () => startMaintenance({ log }))
-		: null;
+
+	// What no request needs loads once it listens, off the first page's
+	// way (CAR-433): each is a module tree a start would otherwise load
+	// before listening. From the next turn of the loop (crb serve says it
+	// listens first: main.ts), one after another, each on its own: one
+	// that fails is logged and the rest still start. close() waits for the
+	// one under way, then stops every one that started; none starts after.
+	let stopping = false;
+	const stops: Stop[] = [];
+	const starts =
+		opts.background ??
+		defaultBackground({
+			log,
+			testHooks,
+			mailboxOn: (on) => {
+				mailboxOn = on;
+			},
+		});
+	const background = (async () => {
+		await new Promise((next) => setImmediate(next));
+		for (const { name, load } of starts) {
+			if (stopping) return;
+			try {
+				await startupStep(name, async () => {
+					const begin = await load();
+					if (stopping) return;
+					const stop = begin();
+					if (stop) stops.push(stop);
+				});
+			} catch (error) {
+				log(`${name} failed to start: ${(error as Error).message}`);
+			}
+		}
+	})();
+	// The MCP SDK, for an agent's first /mcp call: once the first page had
+	// the CPU to itself (mcp/routes.ts's loadMcp). Its compiled code is
+	// kept for the next start's warm-up, as main.ts keeps the start's.
+	const warmUp = opts.mcpWarmUp ?? {
+		afterMs: mcpWarmMs(process.env.CRB_MCP_WARM_MS),
+		load: loadMcp,
+	};
+	const warmMcp =
+		warmUp.afterMs === null
+			? null
+			: setTimeout(() => {
+					if (stopping) return;
+					warmUp.load().then(
+						() => {
+							try {
+								flushCompileCache();
+							} catch {
+								// Only the next warm-up is slower.
+							}
+						},
+						(error: unknown) =>
+							log(`mcp warm-up failed: ${(error as Error).message}`),
+					);
+				}, warmUp.afterMs);
+	warmMcp?.unref();
 
 	let closed: Promise<void> | null = null;
 	return {
 		url,
 		key,
 		publicUrl,
+		background,
 		close: () => {
 			closed ??= (async () => {
+				stopping = true;
+				if (warmMcp) clearTimeout(warmMcp);
 				updater.stop();
-				await mailbox.stop();
+				await background;
+				for (const stop of stops.splice(0).reverse()) {
+					try {
+						await stop();
+					} catch (error) {
+						log(`stopping failed: ${(error as Error).message}`);
+					}
+				}
 				stopOwnLog();
-				await stopUpkeep();
-				await maintenance?.stop();
 				await removeServerState();
 				await app.close();
 				// Their background reads of GitHub and the clones stop with them.
@@ -242,4 +326,55 @@ export function selfMcp(
 	const wildcard = host === "0.0.0.0" || host === "::" || host === "";
 	const h = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
 	return { url: `http://${h}:${port}/mcp`, key };
+}
+
+/** crb serve's background starts (CAR-433): the mailbox, cache upkeep, maintenance. */
+function defaultBackground(o: {
+	log: (message: string) => void;
+	testHooks: string | null;
+	mailboxOn: (on: boolean) => void;
+}): BackgroundStart[] {
+	return [
+		{
+			// The telemetry mailbox (docs/telemetry-mailbox.md): off unless
+			// config names one; read anew each minute, so turning it on needs
+			// no restart.
+			name: "mailbox timer",
+			load: async () => {
+				const { startMailboxTimer } = await import("./telemetry/schedule.js");
+				return () => {
+					const timer = startMailboxTimer({
+						readConfig,
+						traceDir: () => tracer().dir,
+						log: o.log,
+						onState: o.mailboxOn,
+					});
+					return () => timer.stop();
+				};
+			},
+		},
+		{
+			// Keeps the derived disk caches bounded, off every request (CAR-338).
+			name: "cache upkeep",
+			load: async () => {
+				const { startCacheUpkeep } = await import("./diskCaches.js");
+				return () => startCacheUpkeep();
+			},
+		},
+		{
+			// Packs each clone once a day while it is idle (maintenance.ts).
+			// Not under the test harness: its gits would be a test's leftovers.
+			name: "maintenance",
+			load: async () => {
+				const { maintenanceOn, startMaintenance } = await import(
+					"./maintenance.js"
+				);
+				return () => {
+					if (!maintenanceOn(o.testHooks)) return null;
+					const m = startMaintenance({ log: o.log });
+					return () => m.stop();
+				};
+			},
+		},
+	];
 }

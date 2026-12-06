@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startServer } from "./serve";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { quietFor } from "../../test/sleep";
+import { type BackgroundStart, mcpWarmMs, startServer } from "./serve";
 import { accessKey, readLiveServerState } from "./serverState";
 import { BUILD } from "./version";
 
@@ -135,6 +136,149 @@ describe("startServer", () => {
 		const s = await startServer({});
 		closers.push(s.close);
 		expect(s.url).toBe(`http://127.0.0.1:${port}`);
+	});
+
+	/*
+	 * What starts once it listens (CAR-433): each from the next turn of the
+	 * loop, on its own; close() lets none start after it and stops every
+	 * one that started. Fakes record what ran.
+	 */
+	describe("background starts", () => {
+		interface Fake {
+			start: BackgroundStart;
+			loads: number;
+			starts: number;
+			stops: number;
+		}
+		const fake = (
+			name: string,
+			how: {
+				load?: () => Promise<void>;
+				start?: () => void;
+			} = {},
+		): Fake => {
+			const f: Fake = {
+				loads: 0,
+				starts: 0,
+				stops: 0,
+				start: {
+					name,
+					load: async () => {
+						f.loads++;
+						await how.load?.();
+						return () => {
+							f.starts++;
+							how.start?.();
+							return () => {
+								f.stops++;
+							};
+						};
+					},
+				},
+			};
+			return f;
+		};
+		const noWarmUp = { afterMs: null, load: async () => {} };
+
+		it("closed before the next turn of the loop: none starts, nor the MCP warm-up", async () => {
+			const a = fake("a");
+			const b = fake("b");
+			const warm = vi.fn(async () => {});
+			const s = await start({
+				background: [a.start, b.start],
+				mcpWarmUp: { afterMs: 0, load: warm },
+			});
+			await s.close();
+			await s.background;
+			await quietFor(100, "a background start or the warm-up after close");
+			expect([a.loads, b.loads, a.starts, b.starts]).toEqual([0, 0, 0, 0]);
+			expect(warm).not.toHaveBeenCalled();
+		});
+
+		it("closed while one loads: what started stops, the one loading and the rest never start", async () => {
+			let release: () => void = () => {};
+			const held = new Promise<void>((done) => {
+				release = done;
+			});
+			const a = fake("a");
+			const b = fake("b", { load: () => held });
+			const c = fake("c");
+			const s = await start({
+				background: [a.start, b.start, c.start],
+				mcpWarmUp: noWarmUp,
+			});
+			await expect.poll(() => b.loads).toBe(1);
+			const closing = s.close();
+			release();
+			await closing;
+			expect([a.starts, a.stops]).toEqual([1, 1]);
+			expect(b.starts).toBe(0);
+			expect(c.loads).toBe(0);
+		});
+
+		it("closed once they started: each stops once", async () => {
+			const a = fake("a");
+			const b = fake("b");
+			const s = await start({
+				background: [a.start, b.start],
+				mcpWarmUp: noWarmUp,
+			});
+			await s.background;
+			expect([a.starts, b.starts]).toEqual([1, 1]);
+			await s.close();
+			await s.close();
+			expect([a.stops, b.stops]).toEqual([1, 1]);
+		});
+
+		it("one that fails is logged; the others still start and stop", async () => {
+			const logs: string[] = [];
+			const a = fake("a", {
+				load: async () => {
+					throw new Error("no module");
+				},
+			});
+			const b = fake("b", {
+				start: () => {
+					throw new Error("no timer");
+				},
+			});
+			const c = fake("c");
+			const s = await start({
+				background: [a.start, b.start, c.start],
+				mcpWarmUp: noWarmUp,
+				log: (m) => logs.push(m),
+			});
+			await s.background;
+			expect(logs).toContain("a failed to start: no module");
+			expect(logs).toContain("b failed to start: no timer");
+			expect(c.starts).toBe(1);
+			await s.close();
+			expect(c.stops).toBe(1);
+		});
+
+		it("logs a failed MCP warm-up", async () => {
+			const logs: string[] = [];
+			await start({
+				background: [],
+				mcpWarmUp: {
+					afterMs: 0,
+					load: async () => {
+						throw new Error("SDK missing");
+					},
+				},
+				log: (m) => logs.push(m),
+			});
+			await expect
+				.poll(() => logs)
+				.toContain("mcp warm-up failed: SDK missing");
+		});
+
+		it("takes the warm-up's delay from the environment", () => {
+			expect(mcpWarmMs(undefined)).toBe(10_000);
+			expect(mcpWarmMs("off")).toBeNull();
+			expect(mcpWarmMs("250")).toBe(250);
+			expect(mcpWarmMs("soon")).toBe(10_000);
+		});
 	});
 });
 
