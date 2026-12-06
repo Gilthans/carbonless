@@ -1881,7 +1881,13 @@ export class AgentHost {
 		const files = args.path
 			? c.files.filter((f) => f.path === args.path || s(f.path) === args.path)
 			: c.files;
-		if (args.path !== undefined && files.length === 0) {
+		// Nothing pushed since the newest patch set: that's the answer, with
+		// or without a path (no file is in a comparison of nothing, CAR-442).
+		if (
+			args.path !== undefined &&
+			files.length === 0 &&
+			c.nothingPushed === undefined
+		) {
 			throw new BadReadError(
 				"path isn't a file of this comparison: call diff without path for its files",
 			);
