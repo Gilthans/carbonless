@@ -167,14 +167,15 @@ export function UsedInSection(props: { id: string }) {
 	const [folds, setFolds] = useState<Folds>(() => closedFolds(props.id));
 	const shownFolds = folds.id === props.id ? folds : closedFolds(props.id);
 	if (shownFolds !== folds) setFolds(shownFolds);
-	const isOpen = (index: number) =>
-		shownFolds.all !== shownFolds.flipped.has(index);
+	// By path, never index: after a refresh an index can be another file.
+	const isOpen = (path: string) =>
+		shownFolds.all !== shownFolds.flipped.has(path);
 	const allOpen =
-		used.files.length > 0 && used.files.every((f) => isOpen(f.index));
-	const toggle = (index: number) =>
+		used.files.length > 0 && used.files.every((f) => isOpen(f.path));
+	const toggle = (path: string) =>
 		setFolds((f) => {
 			const flipped = new Set(f.flipped);
-			if (!flipped.delete(index)) flipped.add(index);
+			if (!flipped.delete(path)) flipped.add(path);
 			return { ...f, flipped };
 		});
 	let status: ReactNode;
@@ -260,12 +261,14 @@ export function UsedInSection(props: { id: string }) {
 			)}
 			{used.files.map((f) => (
 				<FilePlaces
-					key={f.index}
+					// Per entry and path: a file's "+N more" never carries over to
+					// another entry's list, or to another file at its index.
+					key={`${props.id}\0${f.path}`}
 					file={f}
 					done={used.done}
 					from={used.from}
-					open={isOpen(f.index)}
-					onToggle={() => toggle(f.index)}
+					open={isOpen(f.path)}
+					onToggle={() => toggle(f.path)}
 				/>
 			))}
 			{busy && (
@@ -282,7 +285,8 @@ export function UsedInSection(props: { id: string }) {
 interface Folds {
 	id: string;
 	all: boolean;
-	flipped: ReadonlySet<number>;
+	/** The flipped files' paths. */
+	flipped: ReadonlySet<string>;
 }
 const closedFolds = (id: string): Folds => ({
 	id,
@@ -337,6 +341,12 @@ function FilePlaces(props: {
 			<button
 				type="button"
 				data-testid="used-in-file-toggle"
+				// The count reads as places ("a.ts 2 places"), not a bare number.
+				aria-label={
+					props.done
+						? `${file.path} ${file.places.length} ${file.places.length === 1 ? "place" : "places"}`
+						: file.path
+				}
 				aria-expanded={props.open}
 				aria-controls={props.open ? list : undefined}
 				onClick={props.onToggle}

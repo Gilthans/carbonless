@@ -254,6 +254,7 @@ test("files come closed; Open all and Close all; a row takes its line's tone (ad
 	await expect(toggles.nth(0).getByTestId("used-in-file-count")).toHaveText(
 		"2",
 	);
+	await expect(toggles.nth(0)).toHaveAccessibleName(`${OTHER} 2 places`);
 	// Tap targets, and nothing overflows the phone.
 	expect(await tapHeight(toggles.nth(0))).toBeGreaterThanOrEqual(40);
 	expect(await tapHeight(openAllButton(page))).toBeGreaterThanOrEqual(40);
@@ -476,6 +477,12 @@ test("the since view's removed rows: a base line and a line only the compared pa
 		),
 	);
 	expect(rows).toEqual(["LEFT:3", "LEFT:25", `RIGHT:${late}`]);
+	// The since view's tones: its removed rows red, its added one green.
+	expect(
+		await places(page).evaluateAll((els) =>
+			els.map((e) => e.getAttribute("data-kind")),
+		),
+	).toEqual(["del", "del", "add"]);
 	for (const old of [25, 3]) {
 		await openUsedIn();
 		await tap(

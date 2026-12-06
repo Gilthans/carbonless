@@ -204,6 +204,7 @@ describe("UsedInSection", () => {
 		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
 		for (const path of ["a.ts", "b.ts"]) {
 			expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
+			expect(toggleOf(path)).toHaveAccessibleName(`${path} 1 place`);
 			expect(toggleOf(path)).toHaveTextContent(`${path}1`);
 			expect(rowsIn(path)).toHaveLength(0);
 		}
@@ -284,6 +285,94 @@ describe("UsedInSection", () => {
 		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
 		expect(toggleOf("a.ts")).toHaveAttribute("aria-expanded", "false");
 		expect(rowsIn("a.ts")).toHaveLength(0);
+	});
+
+	it("a file's count reads as places", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts")]), section());
+		await (await gh.next()).answer({
+			0: {
+				newLineCount: 2,
+				hunks: [
+					{
+						oldStart: 1,
+						oldCount: 0,
+						newStart: 1,
+						newCount: 2,
+						lines: [
+							{ kind: "add", newNo: 1, text: "an Entity" },
+							{ kind: "add", newNo: 2, text: "the Entity" },
+						],
+					},
+				],
+			},
+		});
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		expect(toggleOf("a.ts")).toHaveAccessibleName("a.ts 2 places");
+	});
+
+	it("another entry's file at the same place never comes expanded past +N more", async () => {
+		const other: GlossaryEntry = {
+			...ENTITY,
+			id: "01jgl000000000000000000009",
+			term: "Thing",
+		};
+		const many = (n: number): FileHunks => ({
+			newLineCount: n,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 0,
+					newStart: 1,
+					newCount: n,
+					lines: Array.from({ length: n }, (_, i) => ({
+						kind: "add" as const,
+						newNo: i + 1,
+						text: `an Entity and a Thing ${i}`,
+					})),
+				},
+			],
+		});
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")], {
+			entries: [ENTITY, other],
+		});
+		const view = show(client, section());
+		await (await gh.next()).answer({ 0: many(7) });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		openFile("a.ts");
+		fireEvent.click(screen.getByTestId("used-in-more"));
+		expect(rowsIn("a.ts")).toHaveLength(7);
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<UsedInSection id={other.id} />
+			</QueryClientProvider>,
+		);
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		openFile("a.ts");
+		expect(rowsIn("a.ts")).toHaveLength(5);
+		expect(screen.getByTestId("used-in-more")).toHaveTextContent("+2 more");
+	});
+
+	it("after a refresh, another file at an open file's index comes closed", async () => {
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")]);
+		show(client, section());
+		await (await gh.next()).answer({ 0: "an Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		openFile("a.ts");
+		expect(rowsIn("a.ts")).toHaveLength(1);
+		// A new head: index 0 is now another file.
+		act(() => {
+			client.setQueryData(reviewQuery().queryKey, {
+				revision: "r2",
+				files: [file(0, "c.ts")],
+			} as unknown as ReviewView);
+		});
+		await (await gh.next(2)).answer({ 0: "the Entity" });
+		await vi.waitFor(() => expect(fileBox("c.ts")).toBeTruthy());
+		expect(toggleOf("c.ts")).toHaveAttribute("aria-expanded", "false");
+		expect(rowsIn("c.ts")).toHaveLength(0);
 	});
 
 	it("each row says its line's kind: added, removed, context", async () => {
