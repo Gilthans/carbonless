@@ -7,7 +7,9 @@
 ## What the reviewer sees
 
 - **Entry pane:** below the definition, a **Used in** section: "7 places · 3 files", then the places grouped by file in the file tree's order.
-  - Each place is one row: the line number, a one-line snippet of the line with the match highlighted, and a red `−` mark for a removed line.
+  - Each file is a collapsible group, **closed by default** (owner QA, 2026-12-06): its header is a band (chevron, file icon, the path in semibold, its place count) set apart from the indented rows under it. A new entry opens with every file closed; the state is the pane's own (not kept).
+  - Under the heading, one icon button: **Open all**, or **Close all** once every file is open (the file tree's fold icons). Open all also opens files still to come while the search runs.
+  - Each place is one row: the line number, a one-line snippet of the line with the match highlighted, and the row in its line's tone on the PR: an added line on the diff's added (green) tint with `+`, a removed line on the removed (red) tint with `−`, context neutral. In the since view, the tone is the interdiff's (as its rows show there).
   - A match on a synonym shows the synonym, like any other match. The places are exactly the underlined ones: the same matcher, with longest match first.
   - A file with more than 5 places shows the first 5 and "+N more", which opens the rest.
 - **Card:** the card's header gets a small count, "7 uses", which opens the entry in the panel at Used in. There is no count while it is unknown.
@@ -26,7 +28,7 @@
 
 - Never a stale or partial list read as complete: a revision change restarts the search, and the counts in the card and the section come only from a finished search.
 - Cost: searching every diff line for one entry must stay proportional to the review's lines. A CPU-ratio test checks that a review 4x as large takes about 4x as long (`test/cpu.ts`).
-- Mobile: rows are at least 40px tall, the snippet is truncated to one line, and nothing overflows at 360px.
+- Mobile: rows, file headers and Open all are at least 40px tall, the snippet is truncated to one line, and nothing overflows at 360px.
 
 ## Tests
 

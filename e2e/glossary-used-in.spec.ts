@@ -96,6 +96,17 @@ const glossary = (page: Page) =>
 		.or(page.getByRole("dialog", { name: "Glossary" }));
 const usedIn = (page: Page) => glossary(page).getByTestId("glossary-used-in");
 const places = (page: Page) => usedIn(page).getByTestId("used-in-row");
+const openAllButton = (page: Page) =>
+	usedIn(page).getByTestId("used-in-open-all");
+
+/** Opens every file of Used in (they come closed), unless all are open. */
+async function openAll(page: Page, isMobile: boolean) {
+	const button = openAllButton(page);
+	await expect(button).toBeVisible(GIT_WAIT);
+	if ((await button.getAttribute("aria-label")) === "Open all")
+		await tap(button, isMobile);
+	await expect(button).toHaveAccessibleName("Close all");
+}
 
 /** The file's section with its lines shown: opened when it came collapsed. */
 async function expanded(section: Locator, wait = {}) {
@@ -173,6 +184,7 @@ test("the card counts the uses and opens Used in: both sides, a synonym on a con
 		.getByTestId("used-in-file")
 		.evaluateAll((els) => els.map((e) => e.getAttribute("data-path")));
 	expect(paths).toEqual([OTHER, WORKER]);
+	await openAll(page, isMobile);
 	const rows = await places(page).evaluateAll((els) =>
 		els.map(
 			(e) =>
@@ -202,6 +214,87 @@ test("the card counts the uses and opens Used in: both sides, a synonym on a con
 	await expect(target).toBeInViewport();
 	if (isMobile) await expect(glossary(page)).toHaveCount(0);
 	else await expect(glossary(page)).toBeVisible();
+});
+
+/** The background a token paints, as the browser computes it. */
+const tokenBg = (page: Page, token: string) =>
+	page.evaluate((t) => {
+		const probe = document.createElement("div");
+		probe.style.background = `var(${t})`;
+		document.body.append(probe);
+		const bg = getComputedStyle(probe).backgroundColor;
+		probe.remove();
+		return bg;
+	}, token);
+
+test("files come closed; Open all and Close all; a row takes its line's tone (added green, removed red, context neutral)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await define(s.url, ROLEMAP);
+	await openFiles(page, s.url);
+	const worker = await expanded(fileSection(page, WORKER));
+	await openCard(page, worker, LINE(1), isMobile);
+	await tap(card(page).getByTestId("glossary-card-uses"), isMobile);
+	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
+		"3 places · 2 files",
+	);
+	const files = usedIn(page).getByTestId("used-in-file");
+	const toggles = usedIn(page).getByTestId("used-in-file-toggle");
+	await expect(files).toHaveCount(2);
+	// Closed: the headers, each with its count, and no rows.
+	await expect(places(page)).toHaveCount(0);
+	for (const t of await toggles.all())
+		await expect(t).toHaveAttribute("aria-expanded", "false");
+	await expect(toggles.nth(0)).toContainText(OTHER);
+	await expect(toggles.nth(0).getByTestId("used-in-file-count")).toHaveText(
+		"2",
+	);
+	await expect(toggles.nth(0)).toHaveAccessibleName(`${OTHER} 2 places`);
+	// Tap targets, and nothing overflows the phone.
+	expect(await tapHeight(toggles.nth(0))).toBeGreaterThanOrEqual(40);
+	expect(await tapHeight(openAllButton(page))).toBeGreaterThanOrEqual(40);
+	if (isMobile) await expectNoPageOverflow(page);
+	// One file opens by itself.
+	await tap(toggles.nth(0), isMobile);
+	await expect(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
+	await expect(files.nth(0).getByTestId("used-in-row")).toHaveCount(2);
+	await expect(files.nth(1).getByTestId("used-in-row")).toHaveCount(0);
+	await expect(openAllButton(page)).toHaveAccessibleName("Open all");
+	// Open all: every file, and the button turns to Close all.
+	await tap(openAllButton(page), isMobile);
+	await expect(places(page)).toHaveCount(3);
+	await expect(openAllButton(page)).toHaveAccessibleName("Close all");
+	if (isMobile) await expectNoPageOverflow(page);
+
+	// Each row in its line's tone on the PR (no pointer over them).
+	if (!isMobile) await page.mouse.move(0, 0);
+	const tones = {
+		context: "--color-code",
+		del: "--color-del",
+		add: "--color-add",
+	};
+	const byKind = await places(page).evaluateAll((els) =>
+		els.map((e) => ({
+			kind: e.getAttribute("data-kind") ?? "",
+			bg: getComputedStyle(e).backgroundColor,
+		})),
+	);
+	expect(byKind.map((r) => r.kind)).toEqual(["context", "del", "add"]);
+	for (const r of byKind)
+		expect(r.bg).toBe(await tokenBg(page, tones[r.kind as keyof typeof tones]));
+	await expect(places(page).nth(1)).toHaveClass(/\bbg-del\b/);
+	await expect(places(page).nth(2)).toHaveClass(/\bbg-add\b/);
+	expect(byKind[1]?.bg).not.toBe(byKind[2]?.bg);
+
+	// Close all: every file closed again.
+	await tap(openAllButton(page), isMobile);
+	await expect(places(page)).toHaveCount(0);
+	await expect(openAllButton(page)).toHaveAccessibleName("Open all");
 });
 
 test("the since view lists the since view's lines only", async ({
@@ -255,6 +348,7 @@ test("the since view lists the since view's lines only", async ({
 		"1 place · 1 file",
 		GIT_WAIT,
 	);
+	await openAll(page, isMobile);
 	await expect(places(page)).toHaveCount(1);
 	await expect(places(page)).toHaveAttribute("data-line", String(stopLine));
 	// A row keeps the since comparison.
@@ -366,12 +460,14 @@ test("the since view's removed rows: a base line and a line only the compared pa
 	const head = new URL(page.url()).searchParams.get("head");
 	const late = MAP_PS2.length;
 	const openUsedIn = async () => {
-		if (await usedIn(page).isVisible()) return;
-		const since = await expanded(fileSection(page, MAP), GIT_WAIT);
-		await openCard(page, since, late, isMobile);
-		const uses = card(page).getByTestId("glossary-card-uses");
-		await expect(uses).toHaveText("3 uses", GIT_WAIT);
-		await tap(uses, isMobile);
+		if (!(await usedIn(page).isVisible())) {
+			const since = await expanded(fileSection(page, MAP), GIT_WAIT);
+			await openCard(page, since, late, isMobile);
+			const uses = card(page).getByTestId("glossary-card-uses");
+			await expect(uses).toHaveText("3 uses", GIT_WAIT);
+			await tap(uses, isMobile);
+		}
+		await openAll(page, isMobile);
 	};
 	await openUsedIn();
 	// Shown as the since view numbers its rows: the compared patch set's.
@@ -381,6 +477,12 @@ test("the since view's removed rows: a base line and a line only the compared pa
 		),
 	);
 	expect(rows).toEqual(["LEFT:3", "LEFT:25", `RIGHT:${late}`]);
+	// The since view's tones: its removed rows red, its added one green.
+	expect(
+		await places(page).evaluateAll((els) =>
+			els.map((e) => e.getAttribute("data-kind")),
+		),
+	).toEqual(["del", "del", "add"]);
 	for (const old of [25, 3]) {
 		await openUsedIn();
 		await tap(
@@ -420,9 +522,11 @@ test("a row's link keeps an odd path whole and opens that file", async ({
 	const worker = await expanded(fileSection(page, WORKER));
 	await openCard(page, worker, LINE(1), isMobile);
 	await tap(card(page).getByTestId("glossary-card-uses"), isMobile);
-	const row = usedIn(page)
-		.locator(`[data-testid="used-in-file"][data-path="${ODD}"]`)
-		.getByTestId("used-in-row");
+	const oddFile = usedIn(page).locator(
+		`[data-testid="used-in-file"][data-path="${ODD}"]`,
+	);
+	await tap(oddFile.getByTestId("used-in-file-toggle"), isMobile);
+	const row = oddFile.getByTestId("used-in-row");
 	const href = await row.getAttribute("href");
 	const search = new URL(href ?? "", page.url()).searchParams;
 	expect(search.get("path")).toBe(ODD);
@@ -505,6 +609,7 @@ test("the since view's gone file is listed, and its row opens that file", async 
 		`[data-testid="used-in-file"][data-path="${GONE}"]`,
 	);
 	await expect(goneFile).toHaveAttribute("data-gone", "true");
+	await tap(goneFile.getByTestId("used-in-file-toggle"), isMobile);
 	const row = goneFile.getByTestId("used-in-row");
 	const href = new URL((await row.getAttribute("href")) ?? "", page.url());
 	expect(href.searchParams.get("path")).toBe(GONE);

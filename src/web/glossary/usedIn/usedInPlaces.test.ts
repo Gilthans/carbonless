@@ -271,6 +271,71 @@ describe("usedInPlaces", () => {
 		});
 	});
 
+	it("each place carries its line's kind on the diff: added, removed, context (hunks, expanded context, the full diff's clusters)", () => {
+		const kinds = (found: UsedInFile[]) =>
+			found.flatMap((f) =>
+				f.places.map((p) => `${p.side}:${p.line} ${p.kind}`),
+			);
+		const hunks = new Map([
+			[
+				0,
+				hunksOf(
+					[
+						ctx(3, 3, "an Entity around"),
+						del(4, "old Entity"),
+						add(4, "new Entity"),
+					],
+					3,
+				),
+			],
+		]);
+		// Expanded context below the hunk: context too.
+		const context = new Map([[0, [ctx(20, 20, "far Entity")]]]);
+		expect(kinds(search([file(0)], hunks, "entity", { context }))).toEqual([
+			"RIGHT:3 context",
+			"LEFT:4 del",
+			"RIGHT:4 add",
+			"RIGHT:20 context",
+		]);
+		// Before the hunks arrive: the full diff's clusters' lines.
+		const c: ClusterView = {
+			key: "k",
+			kind: "lines",
+			oldStart: 7,
+			oldCount: 1,
+			newStart: 7,
+			newCount: 1,
+			removed: ["was Entity"],
+			added: ["is Entity"],
+			lines: 2,
+			state: "unreviewed",
+		};
+		expect(
+			kinds(search([file(0, { clusters: [c] })], new Map(), "entity")),
+		).toEqual(["LEFT:7 del", "RIGHT:7 add"]);
+	});
+
+	it("the since view: a place's kind is the interdiff's (its added and removed rows), its context context", () => {
+		const since = new Map([
+			[
+				0,
+				hunksOf(
+					[
+						ctx(6, 6, "kept Entity"),
+						{ kind: "del", oldNo: 7, baseNo: null, text: "was an Entity" },
+						add(7, "now an Entity"),
+					],
+					6,
+				),
+			],
+		]);
+		expect(
+			search([file(0)], since, "entity", { since: true })[0]?.places.map(
+				(p) => p.kind,
+			),
+		).toEqual(["context", "del", "add"]);
+	});
+
 	it("the since view's gone files are searched and marked gone", () => {
 		const hunks = new Map([[5, hunksOf([del(2, "old Entity")], 2)]]);
 		const found = search([file(5)], hunks, "entity", {
@@ -346,6 +411,7 @@ describe("shownPlaces", () => {
 			side: "RIGHT" as const,
 			line: i + 1,
 			shown: i + 1,
+			kind: "add" as const,
 			target: { side: "RIGHT" as const, line: i + 1 },
 			text: "Entity",
 			marks: [{ from: 0, to: 6 }],

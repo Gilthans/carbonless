@@ -81,8 +81,11 @@ interface Asked {
 	revision: string;
 	indexes: number[];
 	from: string | null;
-	/** Answers with each file's line (`lines`), or with `status`. */
-	answer: (lines: Record<number, string>, status?: number) => Promise<void>;
+	/** Answers with each file's line or hunks (`lines`), or with `status`. */
+	answer: (
+		lines: Record<number, string | FileHunks>,
+		status?: number,
+	) => Promise<void>;
 }
 
 /** The hunks batches asked, each held until answered. */
@@ -106,7 +109,10 @@ function stubHunks() {
 											JSON.stringify({
 												files: indexes.map((index) => ({
 													index,
-													hunks: hunks(lines[index] ?? ""),
+													hunks: ((l) =>
+														typeof l === "object" ? l : hunks(l ?? ""))(
+														lines[index],
+													),
 												})),
 											}),
 										)
@@ -152,6 +158,19 @@ function show(client: QueryClient, ui: ReactNode) {
 }
 
 const section = () => <UsedInSection id={ENTITY.id} />;
+
+/** A file's group in Used in. */
+const fileBox = (path: string) =>
+	screen
+		.getAllByTestId("used-in-file")
+		.find((f) => f.getAttribute("data-path") === path) as HTMLElement;
+const toggleOf = (path: string) =>
+	fileBox(path).querySelector(
+		'[data-testid="used-in-file-toggle"]',
+	) as HTMLElement;
+const openFile = (path: string) => fireEvent.click(toggleOf(path));
+const rowsIn = (path: string) =>
+	fileBox(path).querySelectorAll('[data-testid="used-in-row"]');
 const count = () => <UsedInCount id={ENTITY.id} onOpen={() => {}} />;
 
 describe("UsedInSection", () => {
@@ -173,9 +192,228 @@ describe("UsedInSection", () => {
 		);
 		expect(box).not.toHaveAttribute("aria-busy");
 		expect(screen.queryByTestId("used-in-searching")).toBeNull();
+		openFile("a.ts");
 		expect(screen.getByTestId("used-in-row")).toHaveTextContent(
-			"1const e = new Entity()",
+			"1+addedconst e = new Entity()",
 		);
+	});
+
+	it("files start closed: a header with its path and count, no rows; opening one shows its rows, closing hides them", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts"), file(1, "b.ts")]), section());
+		await (await gh.next()).answer({ 0: "an Entity", 1: "the Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		for (const path of ["a.ts", "b.ts"]) {
+			expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
+			expect(toggleOf(path)).toHaveAccessibleName(`${path} 1 place`);
+			expect(toggleOf(path)).toHaveTextContent(`${path}1`);
+			expect(rowsIn(path)).toHaveLength(0);
+		}
+		expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
+			"2 places · 2 files",
+		);
+		openFile("a.ts");
+		expect(toggleOf("a.ts")).toHaveAttribute("aria-expanded", "true");
+		expect(rowsIn("a.ts")).toHaveLength(1);
+		expect(rowsIn("b.ts")).toHaveLength(0);
+		// The open file's toggle names its list.
+		const list = toggleOf("a.ts").getAttribute("aria-controls");
+		expect(list && document.getElementById(list)).toContainElement(
+			rowsIn("a.ts")[0] as HTMLElement,
+		);
+		openFile("a.ts");
+		expect(toggleOf("a.ts")).toHaveAttribute("aria-expanded", "false");
+		expect(rowsIn("a.ts")).toHaveLength(0);
+	});
+
+	it("Open all opens every file and turns to Close all; Close all closes them; one file closed again: Open all", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts"), file(1, "b.ts")]), section());
+		await (await gh.next()).answer({ 0: "an Entity", 1: "the Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		fireEvent.click(screen.getByRole("button", { name: "Open all" }));
+		expect(rowsIn("a.ts")).toHaveLength(1);
+		expect(rowsIn("b.ts")).toHaveLength(1);
+		const close = screen.getByRole("button", { name: "Close all" });
+		expect(close).toBe(screen.getByTestId("used-in-open-all"));
+		fireEvent.click(close);
+		expect(rowsIn("a.ts")).toHaveLength(0);
+		expect(rowsIn("b.ts")).toHaveLength(0);
+		// Each open by hand: all open, so Close all.
+		openFile("a.ts");
+		expect(screen.getByTestId("used-in-open-all")).toHaveAccessibleName(
+			"Open all",
+		);
+		openFile("b.ts");
+		expect(screen.getByTestId("used-in-open-all")).toHaveAccessibleName(
+			"Close all",
+		);
+		openFile("b.ts");
+		expect(screen.getByTestId("used-in-open-all")).toHaveAccessibleName(
+			"Open all",
+		);
+	});
+
+	it("no files with places: no Open all", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts")]), section());
+		expect(screen.queryByTestId("used-in-open-all")).toBeNull();
+		await (await gh.next()).answer({ 0: "nothing" });
+		await screen.findByTestId("used-in-none");
+		expect(screen.queryByTestId("used-in-open-all")).toBeNull();
+	});
+
+	it("another entry's pane starts with every file closed", async () => {
+		const other: GlossaryEntry = {
+			...ENTITY,
+			id: "01jgl000000000000000000009",
+			term: "Thing",
+		};
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")], {
+			entries: [ENTITY, other],
+		});
+		const view = show(client, section());
+		await (await gh.next()).answer({ 0: "an Entity and a Thing" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		fireEvent.click(screen.getByRole("button", { name: "Open all" }));
+		expect(rowsIn("a.ts")).toHaveLength(1);
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<UsedInSection id={other.id} />
+			</QueryClientProvider>,
+		);
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		expect(toggleOf("a.ts")).toHaveAttribute("aria-expanded", "false");
+		expect(rowsIn("a.ts")).toHaveLength(0);
+	});
+
+	it("a file's count reads as places", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts")]), section());
+		await (await gh.next()).answer({
+			0: {
+				newLineCount: 2,
+				hunks: [
+					{
+						oldStart: 1,
+						oldCount: 0,
+						newStart: 1,
+						newCount: 2,
+						lines: [
+							{ kind: "add", newNo: 1, text: "an Entity" },
+							{ kind: "add", newNo: 2, text: "the Entity" },
+						],
+					},
+				],
+			},
+		});
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		expect(toggleOf("a.ts")).toHaveAccessibleName("a.ts 2 places");
+	});
+
+	it("another entry's file at the same place never comes expanded past +N more", async () => {
+		const other: GlossaryEntry = {
+			...ENTITY,
+			id: "01jgl000000000000000000009",
+			term: "Thing",
+		};
+		const many = (n: number): FileHunks => ({
+			newLineCount: n,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 0,
+					newStart: 1,
+					newCount: n,
+					lines: Array.from({ length: n }, (_, i) => ({
+						kind: "add" as const,
+						newNo: i + 1,
+						text: `an Entity and a Thing ${i}`,
+					})),
+				},
+			],
+		});
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")], {
+			entries: [ENTITY, other],
+		});
+		const view = show(client, section());
+		await (await gh.next()).answer({ 0: many(7) });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		openFile("a.ts");
+		fireEvent.click(screen.getByTestId("used-in-more"));
+		expect(rowsIn("a.ts")).toHaveLength(7);
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<UsedInSection id={other.id} />
+			</QueryClientProvider>,
+		);
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		openFile("a.ts");
+		expect(rowsIn("a.ts")).toHaveLength(5);
+		expect(screen.getByTestId("used-in-more")).toHaveTextContent("+2 more");
+	});
+
+	it("after a refresh, another file at an open file's index comes closed", async () => {
+		const gh = stubHunks();
+		const client = clientWith([file(0, "a.ts")]);
+		show(client, section());
+		await (await gh.next()).answer({ 0: "an Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		openFile("a.ts");
+		expect(rowsIn("a.ts")).toHaveLength(1);
+		// A new head: index 0 is now another file.
+		act(() => {
+			client.setQueryData(reviewQuery().queryKey, {
+				revision: "r2",
+				files: [file(0, "c.ts")],
+			} as unknown as ReviewView);
+		});
+		await (await gh.next(2)).answer({ 0: "the Entity" });
+		await vi.waitFor(() => expect(fileBox("c.ts")).toBeTruthy());
+		expect(toggleOf("c.ts")).toHaveAttribute("aria-expanded", "false");
+		expect(rowsIn("c.ts")).toHaveLength(0);
+	});
+
+	it("each row says its line's kind: added, removed, context", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts")]), section());
+		await (await gh.next()).answer({
+			0: {
+				newLineCount: 3,
+				hunks: [
+					{
+						oldStart: 1,
+						oldCount: 2,
+						newStart: 1,
+						newCount: 2,
+						lines: [
+							{ kind: "context", oldNo: 1, newNo: 1, text: "kept Entity" },
+							{ kind: "del", oldNo: 2, text: "old Entity" },
+							{ kind: "add", newNo: 2, text: "new Entity" },
+						],
+					},
+				],
+			},
+		});
+		await vi.waitFor(() =>
+			expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
+				"3 places",
+			),
+		);
+		openFile("a.ts");
+		const rows = [...rowsIn("a.ts")] as HTMLElement[];
+		expect(rows.map((r) => r.getAttribute("data-kind"))).toEqual([
+			"context",
+			"del",
+			"add",
+		]);
+		expect(rows[0]).toHaveClass("bg-code");
+		expect(rows[1]).toHaveClass("bg-del");
+		expect(rows[2]).toHaveClass("bg-add");
+		expect(rows[1]).toHaveTextContent("removed");
+		expect(rows[2]).toHaveTextContent("added");
 	});
 
 	it("the heading is Used in between two hidden flourishes, while loading and once answered", async () => {
@@ -217,7 +455,8 @@ describe("UsedInSection", () => {
 		const gh = stubHunks();
 		show(clientWith([file(0, '<img src=x onerror="alert(1)">.ts')]), section());
 		await (await gh.next()).answer({ 0: '<b onclick="x">Entity</b>' });
-		await vi.waitFor(() => screen.getByTestId("used-in-row"));
+		await vi.waitFor(() => screen.getByTestId("used-in-file-toggle"));
+		fireEvent.click(screen.getByTestId("used-in-file-toggle"));
 		expect(document.querySelector("img")).toBeNull();
 		expect(document.querySelector("b")).toBeNull();
 		expect(screen.getByTestId("used-in-row")).toHaveTextContent(

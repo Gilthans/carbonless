@@ -3,7 +3,14 @@
  * the entry pane's list of the lines where its term is used, and the
  * card's "N uses" that opens it.
  */
-import { AlertIcon } from "@primer/octicons-react";
+import {
+	AlertIcon,
+	ChevronDownIcon,
+	ChevronRightIcon,
+	FileIcon,
+	FoldIcon,
+	UnfoldIcon,
+} from "@primer/octicons-react";
 import {
 	type MouseEvent,
 	type ReactNode,
@@ -154,6 +161,23 @@ export function UsedInSection(props: { id: string }) {
 			el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 	});
 	const count = usedInCount(used.files);
+	// Which files are open (QA round 1): all closed for a new entry; Open
+	// all / Close all set every file, a file's own header flips it. Open
+	// all also opens the files still to come.
+	const [folds, setFolds] = useState<Folds>(() => closedFolds(props.id));
+	const shownFolds = folds.id === props.id ? folds : closedFolds(props.id);
+	if (shownFolds !== folds) setFolds(shownFolds);
+	// By path, never index: after a refresh an index can be another file.
+	const isOpen = (path: string) =>
+		shownFolds.all !== shownFolds.flipped.has(path);
+	const allOpen =
+		used.files.length > 0 && used.files.every((f) => isOpen(f.path));
+	const toggle = (path: string) =>
+		setFolds((f) => {
+			const flipped = new Set(f.flipped);
+			if (!flipped.delete(path)) flipped.add(path);
+			return { ...f, flipped };
+		});
 	let status: ReactNode;
 	if (used.error) {
 		status = (
@@ -207,7 +231,17 @@ export function UsedInSection(props: { id: string }) {
 				    The same heading frames the loading state: nothing moves. */}
 				<FiligreeLabel label="Used in" size={SMALL_FLOURISH} />
 			</h3>
-			{status}
+			<div className="flex min-h-10 items-center gap-2">
+				<div className="min-w-0 flex-1">{status}</div>
+				{used.files.length > 0 && (
+					<OpenAll
+						allOpen={allOpen}
+						onClick={() =>
+							setFolds({ id: props.id, all: !allOpen, flipped: new Set() })
+						}
+					/>
+				)}
+			</div>
 			{used.done && used.failed > 0 && (
 				<p
 					role="alert"
@@ -226,7 +260,16 @@ export function UsedInSection(props: { id: string }) {
 				</p>
 			)}
 			{used.files.map((f) => (
-				<FilePlaces key={f.index} file={f} done={used.done} from={used.from} />
+				<FilePlaces
+					// Per entry and path: a file's "+N more" never carries over to
+					// another entry's list, or to another file at its index.
+					key={`${props.id}\0${f.path}`}
+					file={f}
+					done={used.done}
+					from={used.from}
+					open={isOpen(f.path)}
+					onToggle={() => toggle(f.path)}
+				/>
 			))}
 			{busy && (
 				<div aria-hidden className="grid gap-2 py-1">
@@ -238,50 +281,138 @@ export function UsedInSection(props: { id: string }) {
 	);
 }
 
+/** Which files are open: `all` (Open all) but the `flipped` ones. */
+interface Folds {
+	id: string;
+	all: boolean;
+	/** The flipped files' paths. */
+	flipped: ReadonlySet<string>;
+}
+const closedFolds = (id: string): Folds => ({
+	id,
+	all: false,
+	flipped: new Set(),
+});
+
+/** One button under the heading: Open all, or Close all once every file is open. */
+function OpenAll(props: { allOpen: boolean; onClick: () => void }) {
+	const label = props.allOpen ? "Close all" : "Open all";
+	const Icon = props.allOpen ? FoldIcon : UnfoldIcon;
+	return (
+		<Tooltip content={label}>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					aria-label={label}
+					data-testid="used-in-open-all"
+					onClick={props.onClick}
+					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none"
+				>
+					<Icon size={16} aria-hidden />
+				</button>
+			)}
+		</Tooltip>
+	);
+}
+
 function FilePlaces(props: {
 	file: UsedInFile;
 	done: boolean;
 	from: number | undefined;
+	open: boolean;
+	onToggle: () => void;
 }) {
 	const { file } = props;
 	const [expanded, setExpanded] = useState(false);
 	const { shown, more } = shownPlaces(file, expanded);
+	const list = useId();
+	const Chevron = props.open ? ChevronDownIcon : ChevronRightIcon;
 	return (
 		<div
 			data-testid="used-in-file"
 			data-path={file.path}
 			data-gone={file.gone || undefined}
-			className="grid gap-1"
+			data-open={props.open || undefined}
+			className="grid overflow-hidden rounded-md border border-line"
 		>
-			<div className="flex min-w-0 items-center gap-1.5 pt-1 font-mono text-xs font-semibold text-ink-soft">
-				<span className="min-w-0 truncate">{file.path}</span>
+			{/* The file's header band: set apart from its rows (a band, an
+			    icon, the path in semibold, a border under it when open). */}
+			<button
+				type="button"
+				data-testid="used-in-file-toggle"
+				// The count reads as places ("a.ts 2 places"), not a bare number.
+				aria-label={
+					props.done
+						? `${file.path} ${file.places.length} ${file.places.length === 1 ? "place" : "places"}`
+						: file.path
+				}
+				aria-expanded={props.open}
+				aria-controls={props.open ? list : undefined}
+				onClick={props.onToggle}
+				className={`flex min-h-10 min-w-0 items-center gap-1.5 bg-band px-2 text-left text-xs text-ink-soft hover:bg-overlay focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${props.open ? "border-b border-line" : ""}`}
+			>
+				<Chevron size={14} aria-hidden className="shrink-0 text-muted" />
+				<FileIcon size={14} aria-hidden className="shrink-0 text-muted" />
+				<span className="min-w-0 truncate font-mono font-semibold">
+					{file.path}
+				</span>
 				{props.done && (
-					<span className="ml-auto shrink-0 font-sans font-normal text-faint">
+					<span
+						data-testid="used-in-file-count"
+						className="ml-auto shrink-0 pl-1 text-faint tabular-nums"
+					>
 						{file.places.length}
 					</span>
 				)}
-			</div>
-			{shown.map((p) => (
-				<PlaceRow
-					key={`${p.side}:${p.line}`}
-					file={file}
-					place={p}
-					from={props.from}
-				/>
-			))}
-			{more > 0 && (
-				<button
-					type="button"
-					data-testid="used-in-more"
-					onClick={() => setExpanded(true)}
-					className="flex h-10 w-fit items-center rounded-md px-2 text-xs text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-				>
-					+{more} more
-				</button>
+			</button>
+			{props.open && (
+				<div id={list} className="grid gap-px py-1 pr-1 pl-5">
+					{shown.map((p) => (
+						<PlaceRow
+							key={`${p.side}:${p.line}`}
+							file={file}
+							place={p}
+							from={props.from}
+						/>
+					))}
+					{more > 0 && (
+						<button
+							type="button"
+							data-testid="used-in-more"
+							onClick={() => setExpanded(true)}
+							className="flex h-10 w-fit items-center rounded-md px-2 text-xs text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							+{more} more
+						</button>
+					)}
+				</div>
 			)}
 		</div>
 	);
 }
+
+/** A row's tone: its line's on the diff (DiffBody's ROW_BG and SIGN_COLOR). */
+const KIND_BG: Record<UsedInPlace["kind"], string> = {
+	add: "bg-add",
+	del: "bg-del",
+	context: "bg-code",
+};
+const KIND_SIGN: Record<UsedInPlace["kind"], string> = {
+	add: "+",
+	del: "−",
+	context: "",
+};
+const KIND_INK: Record<UsedInPlace["kind"], string> = {
+	add: "text-add-ink",
+	del: "text-del-ink",
+	context: "text-faint",
+};
+const KIND_NAME: Record<UsedInPlace["kind"], string> = {
+	add: "added",
+	del: "removed",
+	context: "",
+};
 
 const ROW =
 	"flex min-h-10 min-w-0 items-center gap-2 rounded-md px-2 font-mono text-xs text-code-ink";
@@ -294,7 +425,6 @@ function PlaceRow(props: {
 	const { file, place } = props;
 	const links = useCodeLinkRouter();
 	const beside = useMedia(DRAWER_PUSH);
-	const removed = place.side === "LEFT";
 	// The since view's compared patch set's head: a line only it had lands
 	// as a moved line on it (earlierRow).
 	const comparedHead =
@@ -321,12 +451,14 @@ function PlaceRow(props: {
 			</span>
 			<span
 				aria-hidden
-				data-testid={removed ? "used-in-removed" : undefined}
-				className="w-2.5 shrink-0 text-del-ink"
+				data-testid={place.kind === "del" ? "used-in-removed" : undefined}
+				className={`w-2.5 shrink-0 ${KIND_INK[place.kind]}`}
 			>
-				{removed ? "−" : ""}
+				{KIND_SIGN[place.kind]}
 			</span>
-			{removed && <span className="sr-only">removed</span>}
+			{KIND_NAME[place.kind] && (
+				<span className="sr-only">{KIND_NAME[place.kind]}</span>
+			)}
 			<span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
 				{marked(snippet.text, snippet.marks)}
 			</span>
@@ -336,10 +468,11 @@ function PlaceRow(props: {
 		"data-testid": "used-in-row",
 		"data-side": place.side,
 		"data-line": place.shown,
+		"data-kind": place.kind,
 	};
 	if (!href)
 		return (
-			<div {...data} className={`${ROW} ${removed ? "bg-del" : "bg-code"}`}>
+			<div {...data} className={`${ROW} ${KIND_BG[place.kind]}`}>
 				{body}
 			</div>
 		);
@@ -348,7 +481,7 @@ function PlaceRow(props: {
 			{...data}
 			href={href}
 			onClick={click}
-			className={`${ROW} hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${removed ? "bg-del" : "bg-code"}`}
+			className={`${ROW} hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${KIND_BG[place.kind]}`}
 		>
 			{body}
 		</a>
