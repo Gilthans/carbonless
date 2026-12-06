@@ -14,20 +14,35 @@ import type { PresetInfo } from "../../shared/types.js";
 import { phase } from "../activity.js";
 import { readConfig } from "../config.js";
 import type { ReviewService } from "../review/reviews.js";
-import { applyPreset } from "./apply.js";
+import { type ApplyResult, applyPreset } from "./apply.js";
 import { type LoadedPreset, loadPreset, presetReposExtra } from "./fetch.js";
 import { readPresetNote, writePresetNote } from "./note.js";
 import { presetTags } from "./status.js";
 
-/** Whether an open of this PR looks at its marker at all. */
+/**
+ * Whether an open of this PR acts on its marker: the PR is open, the view
+ * is the PR's own review with writes on, the repo is allowed and the head
+ * isn't a fork's (a fork's PR can't name the owner's preset).
+ */
 export async function presetApplies(input: {
 	marker: PresetMarker | undefined;
 	owner: string;
 	repo: string;
+	/** The head branch's owner/repo. */
+	headRepo?: string;
 	open: boolean;
 	ownView: boolean;
 }): Promise<boolean> {
 	if (!input.marker || !input.open || !input.ownView) return false;
+	// A fork's head lives under another owner (GitHub forks into another
+	// account only): its body is the fork author's, never the repo's.
+	const headOwner = input.headRepo?.split("/")[0];
+	if (
+		headOwner !== undefined &&
+		headOwner.toLowerCase() !== input.owner.toLowerCase()
+	) {
+		return false;
+	}
 	const { config } = await readConfig();
 	return presetAllowed(input.owner, input.repo, presetReposExtra(config));
 }
@@ -55,6 +70,8 @@ const errorInfo = (name: string, error: string): PresetInfo => ({
 	dropped: [],
 	error,
 	otherReviewers: false,
+	actions: true,
+	replacedBy: null,
 });
 
 /**
@@ -81,11 +98,7 @@ export async function applyOnOpen(
 		);
 		if (!loaded.ok) return errorInfo(name, loaded.error);
 		const result = await applyPreset(ctx, loaded);
-		if (result.applied > 0) {
-			await writePresetNote(ctx.reviewId, ctx.viewer, {
-				dropped: result.dropped,
-			}).catch(() => {});
-		}
+		await notePresetResult(ctx.reviewId, ctx.viewer, result);
 		if (result.stopped === "failed" && result.applied === 0) {
 			return errorInfo(name, result.error ?? "couldn't apply");
 		}
@@ -93,13 +106,33 @@ export async function applyOnOpen(
 	});
 }
 
-/** The banner's facts from the reviewer's tags (`updated` left unknown). */
+/**
+ * Notes what a written apply couldn't do: its dropped marks, and the
+ * patch set a failure stopped in (its marks only part written).
+ */
+export async function notePresetResult(
+	reviewId: string,
+	viewer: string,
+	result: ApplyResult,
+): Promise<void> {
+	if (result.applied === 0) return;
+	await writePresetNote(reviewId, viewer, {
+		dropped: result.dropped,
+		...(result.stopped === "failed" ? { failedAt: result.applied } : {}),
+	}).catch(() => {});
+}
+
+/**
+ * The banner's facts from the reviewer's tags (`updated` left unknown);
+ * with no tag, from the marker ("available"), or null when there is
+ * neither: the tags telegraph a preset whatever the marker, the PR's state
+ * or the config say now (principle 2's approved departure rests on it).
+ */
 export async function presetFacts(
 	ctx: Pick<PresetContext, "reviews" | "reviewId" | "viewer">,
-	marker: PresetMarker,
-): Promise<PresetInfo> {
-	if (!("name" in marker)) return errorInfo("", "invalid preset name");
-	const name = caseOf(marker);
+	marker: PresetMarker | null,
+	actions = marker !== null,
+): Promise<PresetInfo | null> {
 	const [events, note, reviewers] = await Promise.all([
 		ctx.reviews.progressEvents(ctx.reviewId, ctx.viewer),
 		readPresetNote(ctx.reviewId, ctx.viewer).catch(() => null),
@@ -108,24 +141,36 @@ export async function presetFacts(
 	const tags = presetTags(events, ctx.viewer);
 	const otherReviewers = reviewers.some((r) => r !== ctx.viewer);
 	if (tags.tag === null) {
+		if (!marker) return null;
+		if (!("name" in marker)) return errorInfo("", "invalid preset name");
 		return {
-			...errorInfo(name, ""),
+			...errorInfo(caseOf(marker), ""),
 			state: "available",
 			error: null,
 			updated: false,
 			otherReviewers,
+			actions,
 		};
 	}
+	const at = tags.tag.lastIndexOf("@");
+	// A failure while marking patch set n: only n-1 applied whole.
+	const failedAt = note?.failedAt;
+	const applied =
+		failedAt !== undefined
+			? Math.min(tags.applied, failedAt - 1)
+			: tags.applied;
 	return {
-		name,
+		name: tags.tag.slice(0, at),
 		state: "applied",
-		commit: tags.tag.slice(tags.tag.lastIndexOf("@") + 1),
+		commit: tags.tag.slice(at + 1),
 		appliedAt: tags.appliedAt,
-		patchsets: { applied: tags.applied, of: tags.of },
+		patchsets: { applied, of: tags.of },
 		changed: tags.changed,
-		updated: null,
+		updated: actions ? null : false,
 		dropped: note?.dropped ?? [],
 		error: null,
 		otherReviewers,
+		actions,
+		replacedBy: null,
 	};
 }

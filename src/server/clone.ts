@@ -1391,6 +1391,9 @@ async function refFormatOk(path: string, base: string): Promise<boolean> {
 
 // ---- preset branches (CAR-334) ---------------------------------------------
 
+/** A preset branch's ls-remote ends within this: the banner's check never spins on. */
+const LS_REMOTE_TIMEOUT_MS = 15_000;
+
 /**
  * The tip of `branch` on origin, or null when origin has no such branch:
  * one `git ls-remote` with gh's login. Only a preset branch's name
@@ -1410,7 +1413,7 @@ export async function lsRemoteBranch(
 		{
 			env: { GIT_TERMINAL_PROMPT: "0", ...(await fetchAuthEnv(path)) },
 			allowFailure: true,
-			timeoutMs: FETCH_COMMIT_TIMEOUT_MS,
+			timeoutMs: LS_REMOTE_TIMEOUT_MS,
 			...(signal ? { signal } : {}),
 		},
 	);

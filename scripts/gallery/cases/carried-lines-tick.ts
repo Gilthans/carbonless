@@ -28,7 +28,7 @@ export default defineCase({
 	title:
 		"carried-lines-tick: ticking other lines keeps a line carry the engine's",
 	readme:
-		"A cluster PS2 grew around a blank PS1 reviewed (**1 carried**): ticking the since view's pieces keeps the blank the engine's carry, mixed or done, so in PS3 your three ticked lines carry and the blank is to read (\"not reviewed in PS2\"); the whole-cluster box instead confirms it as yours (CAR-333).",
+		"A cluster PS2 grew around a blank PS1 reviewed (**1 carried**): ticking the since view's pieces keeps the blank the engine's carry, mixed or done, so in PS3 your three ticked lines carry and the blank stays the engine's carry (since CAR-443 it carries on too: 4 of 4); the whole-cluster box instead confirms it as yours (CAR-333).",
 	base: { message: "carried-lines-tick: Kinds", files: { [KINDS]: kinds() } },
 	patchsets: [
 		{
@@ -106,7 +106,7 @@ What to look at:
 2. PS2 (\`{ps2}\`), since PS1: three pieces (\`Extra\`, the old comment and set, the new comment and set). 1 of 4 lines reviewed: the blank.
 3. Tick the \`Extra\` piece. Switch the comparison base to the base branch (full diff): the cluster is mixed and still reads **1 carried**.
 4. Back to since PS1, tick the other two pieces. The file closes, done. In the full diff the cluster is reviewed and still reads **1 carried**.
-5. PS3 (head), since PS2: \`Kinds.cs\` shows 3 of 4 lines reviewed. Your three ticked lines carried, and the only piece is the blank, chipped **not reviewed in PS2**. You never read it in PS2, the engine did.
+5. PS3 (head), in the full diff: \`Kinds.cs\` shows 4 of 4 lines reviewed. Your three ticked lines carried, and since CAR-443 (marks carry through any number of patch sets) the blank's engine carry carries on too.
 6. Control: start over and, in step 4, use the cluster's own box in the full diff instead (or tick the blank yourself after unticking it). That confirms the blank as yours, and in PS3 the whole cluster carries.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

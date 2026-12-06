@@ -898,7 +898,10 @@ export function FilesPage() {
 		comparison.viewing.number < latest
 			? comparison.viewing.number
 			: null;
-	const readOnly = readOnlyOf !== null;
+	// An earlier review of the PR (CAR-334: one a Reset to preset
+	// replaced): every mark locked, as an earlier patch set's.
+	const earlierReview = session?.earlierReview ?? null;
+	const readOnly = readOnlyOf !== null || earlierReview !== null;
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
@@ -2335,37 +2338,56 @@ export function FilesPage() {
 												onUnitChange={setUnit}
 												toRead={toRead}
 												note={
-													readOnlyOf !== null && (
+													earlierReview !== null ? (
 														<p
 															data-testid="read-only-note"
 															className="mt-1 flex min-h-8 flex-wrap items-center gap-2 text-xs"
 														>
-															<Tooltip content="An earlier patch set, exactly as you reviewed it: marks are locked, replies still send">
-																{(trigger) => (
-																	<span
-																		{...trigger}
-																		// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-																		tabIndex={0}
-																		className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint focus-visible:outline-2 focus-visible:outline-accent"
-																	>
-																		PS{readOnlyOf} · as reviewed · read-only
-																	</span>
-																)}
-															</Tooltip>
-															<button
-																type="button"
-																onClick={() =>
-																	latest !== null &&
-																	pickedComparison.setViewing({
-																		kind: "patchset",
-																		number: latest,
-																	})
-																}
-																className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-															>
-																Back to PS{latest}
-															</button>
+															<span className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint">
+																Earlier review · read-only
+															</span>
+															{earlierReview.current && (
+																<a
+																	href={`/r/${earlierReview.current}/files${window.location.search}`}
+																	className="inline-flex min-h-10 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+																>
+																	Current review
+																</a>
+															)}
 														</p>
+													) : (
+														readOnlyOf !== null && (
+															<p
+																data-testid="read-only-note"
+																className="mt-1 flex min-h-8 flex-wrap items-center gap-2 text-xs"
+															>
+																<Tooltip content="An earlier patch set, exactly as you reviewed it: marks are locked, replies still send">
+																	{(trigger) => (
+																		<span
+																			{...trigger}
+																			// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+																			tabIndex={0}
+																			className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint focus-visible:outline-2 focus-visible:outline-accent"
+																		>
+																			PS{readOnlyOf} · as reviewed · read-only
+																		</span>
+																	)}
+																</Tooltip>
+																<button
+																	type="button"
+																	onClick={() =>
+																		latest !== null &&
+																		pickedComparison.setViewing({
+																			kind: "patchset",
+																			number: latest,
+																		})
+																	}
+																	className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+																>
+																	Back to PS{latest}
+																</button>
+															</p>
+														)
 													)
 												}
 											>

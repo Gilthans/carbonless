@@ -28,7 +28,7 @@ const str = (v: unknown, max: number): string | null =>
 
 async function readAll(
 	reviewId: string,
-): Promise<Record<string, { dropped: DroppedMark[] }>> {
+): Promise<Record<string, { dropped: DroppedMark[]; failedAt?: number }>> {
 	try {
 		const v = JSON.parse(await readFile(notePath(reviewId), "utf8"));
 		return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
@@ -41,7 +41,7 @@ async function readAll(
 export async function readPresetNote(
 	reviewId: string,
 	slug: string,
-): Promise<{ dropped: DroppedMark[] } | null> {
+): Promise<{ dropped: DroppedMark[]; failedAt?: number } | null> {
 	notePath(reviewId); // A bad review id throws before any read.
 	const all = await readAll(reviewId);
 	const own = Object.hasOwn(all, slug) ? all[slug] : undefined;
@@ -59,17 +59,26 @@ export async function readPresetNote(
 			why,
 		});
 	}
-	return { dropped };
+	const failedAt = own.failedAt;
+	return {
+		dropped,
+		...(Number.isSafeInteger(failedAt) && (failedAt as number) > 0
+			? { failedAt: failedAt as number }
+			: {}),
+	};
 }
 
 /** Records the reviewer's dropped marks (replacing theirs; others' kept). */
 export async function writePresetNote(
 	reviewId: string,
 	slug: string,
-	note: { dropped: DroppedMark[] },
+	note: { dropped: DroppedMark[]; failedAt?: number },
 ): Promise<void> {
 	const path = notePath(reviewId);
 	const all = await readAll(reviewId);
-	all[slug] = { dropped: note.dropped.slice(0, NOTE_MAX) };
+	all[slug] = {
+		dropped: note.dropped.slice(0, NOTE_MAX),
+		...(note.failedAt !== undefined ? { failedAt: note.failedAt } : {}),
+	};
 	await writeFileAtomic(path, `${JSON.stringify(all)}\n`);
 }

@@ -16,7 +16,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { PRESET_FILE } from "../src/shared/preset/file.js";
+import { PRESET_FILE, parsePresetFile } from "../src/shared/preset/file.js";
 import {
 	assertPlayground,
 	type CaseDef,
@@ -32,7 +32,12 @@ import {
 	readmeRow,
 	upsertReadmeRow,
 } from "./gallery/case.js";
-import { checkPreset, presetFile, presetMarker } from "./gallery/preset.js";
+import {
+	checkPreset,
+	presetFile,
+	presetMarker,
+	withMarker,
+} from "./gallery/preset.js";
 
 /** A crb or gh call that takes longer is stuck. */
 const CALL_TIMEOUT_MS = 120_000;
@@ -275,17 +280,23 @@ async function main() {
 			`branches: base/${def.name} ${last.base.slice(0, 7)}, case/${def.name} ${last.head.slice(0, 7)}, crb-preset/${def.name}`,
 		);
 		log(`marker: ${presetMarker(def)}`);
-		if (values["dry-run"]) return;
+		// The bytes crb will read, checked as crb checks them (limits too).
+		const content = JSON.stringify(file, null, "\t");
+		const parsed = parsePresetFile(new TextEncoder().encode(content));
+		if ("error" in parsed) {
+			throw new Error(`crb would refuse the preset: ${parsed.error}`);
+		}
 		// Every mark must apply to the commits as built: a published case
-		// applies whole.
+		// applies whole. A dry run checks it too (it writes nothing remote).
 		log("checking the preset's marks");
-		const dropped = await checkPreset(clone.gitDir, file, "main");
+		const dropped = await checkPreset(clone.gitDir, parsed.preset, "main");
 		if (dropped.length > 0) {
 			throw new Error(
 				`${dropped.length} mark(s) wouldn't apply:\n  ${dropped.map((d) => `PS${d.patchset} ${d.file ?? ""}: ${d.line ?? ""} (${d.why})`).join("\n  ")}`,
 			);
 		}
-		const presetCommit = clone.presetCommit(JSON.stringify(file, null, "\t"), [
+		if (values["dry-run"]) return;
+		const presetCommit = clone.presetCommit(content, [
 			...new Set(shas.flatMap((s) => [s.head, s.base])),
 		]);
 
@@ -345,6 +356,19 @@ async function main() {
 				["pr", "edit", String(pr), "--title", def.title, "--body-file", "-"],
 				body,
 			);
+		} else {
+			// The body kept, but never without its marker: else no one gets
+			// the preset.
+			const kept = execFileSync(
+				"gh",
+				["pr", "view", String(pr), "-R", repo, "--json", "body", "-q", ".body"],
+				{ encoding: "utf8", timeout: CALL_TIMEOUT_MS },
+			);
+			const next = withMarker(kept, presetMarker(def));
+			if (next !== kept) {
+				ghWrite(repo, ["pr", "edit", String(pr), "--body-file", "-"], next);
+				log("the kept body gets the preset's marker");
+			}
 		}
 		const row = readmeRow(def.name, pr, def.readme);
 		if (values.readme) {

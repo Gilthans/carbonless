@@ -1384,11 +1384,24 @@ export interface PresetInfo {
 	error: string | null;
 	/** Another reviewer of this crb has progress on the review. */
 	otherReviewers: boolean;
+	/**
+	 * Whether this review can act on the preset (Reset, Try again): the
+	 * marker counts and writes are on. Without, the banner only telegraphs
+	 * (a closed PR, a removed marker, an earlier review).
+	 */
+	actions: boolean;
+	/** An earlier review: the current review of the PR, which replaced it. */
+	replacedBy: string | null;
 }
 
 export interface SessionInfo {
 	/** The PR's preset (CAR-334); null: none, or not on an allowed repo. */
 	preset?: PresetInfo | null;
+	/**
+	 * An earlier review of the PR (`--review`, or one a Reset to preset
+	 * replaced), read-only; `current`: the PR's review now, if another.
+	 */
+	earlierReview?: { current: string | null };
 	pr: {
 		owner: string;
 		repo: string;

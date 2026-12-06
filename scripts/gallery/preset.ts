@@ -19,6 +19,20 @@ export const presetMarker = (def: CaseDef): string =>
 	`<!-- crb-preset: crb-preset/${def.name} -->`;
 
 /**
+ * `body` with `marker` as its preset marker: an existing marker (the
+ * first, which crb reads) replaced, else the marker put first.
+ */
+export function withMarker(body: string, marker: string): string {
+	const at = /<!--\s*crb-preset:[^>]{0,200}-->/.exec(body);
+	if (at) {
+		return at[0] === marker
+			? body
+			: body.slice(0, at.index) + marker + body.slice(at.index + at[0].length);
+	}
+	return `${marker}\n\n${body}`;
+}
+
+/**
  * The preset of `def` as built: `built[i]` is patch set i+1's head and the
  * base branch's tip when it was pushed. `upto`: patch sets 1…N, PS N's
  * marks left out (as pushPlan leaves them for the walk by hand).

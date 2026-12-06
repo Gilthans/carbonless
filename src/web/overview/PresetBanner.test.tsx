@@ -18,6 +18,8 @@ const applied: PresetInfo = {
 	dropped: [],
 	error: null,
 	otherReviewers: false,
+	actions: true,
+	replacedBy: null,
 };
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -153,7 +155,7 @@ describe("PresetBanner", () => {
 		);
 	});
 
-	it("applying: the banner busy with its spinner, no Reset", async () => {
+	it("applying: the banner busy with its spinner laid over it (its height kept), no Reset", async () => {
 		const user = userEvent.setup();
 		fetchMock.mockImplementation(() => new Promise(() => {}));
 		show({ ...applied, changed: true });
@@ -163,10 +165,51 @@ describe("PresetBanner", () => {
 		expect(
 			screen.getByRole("status", { name: "Applying preset…" }),
 		).toBeTruthy();
+		// The content stays under the overlay (nothing moves); its actions hidden.
+		expect(banner().textContent).toContain("Pre-made marks");
+		expect(reset()?.closest(".invisible")).not.toBeNull();
+	});
+
+	it("W1: without actions (a closed PR, an earlier review) it telegraphs only; an earlier review links the current one", () => {
+		show({
+			...applied,
+			changed: true,
+			actions: false,
+			replacedBy: "01hz0000000000000000000000",
+		});
+		expect(banner().textContent).toContain("Pre-made marks");
+		expect(banner().textContent).toContain("· replaced");
+		expect(reset()).toBeNull();
+		expect(
+			screen.getByRole("link", { name: "Current review" }).getAttribute("href"),
+		).toBe("/r/01hz0000000000000000000000");
+		cleanup();
+		show({ ...applied, state: "error", actions: false, error: "x" });
+		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+	});
+
+	it("W2: while its facts are read again, Reset's slot spins: never 'unchanged' before the answer", () => {
+		fetchMock.mockImplementation(() => new Promise(() => {}));
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		client.setQueryData(sessionQuery.queryKey, {
+			viewer: "dan",
+			patchsets: [],
+			preset: applied,
+		} as unknown as SessionInfo);
+		render(
+			<QueryClientProvider client={client}>
+				<PresetBanner />
+			</QueryClientProvider>,
+		);
+		expect(
+			screen.getByRole("status", { name: "Checking the preset" }),
+		).toBeTruthy();
 		expect(reset()).toBeNull();
 	});
 
-	it("renders a hostile name and dropped line as text", () => {
+	it("renders a hostile name and dropped line as text", async () => {
 		show({
 			...applied,
 			name: "<img src=x onerror=alert(1)>",
@@ -174,6 +217,9 @@ describe("PresetBanner", () => {
 				{ patchset: 1, file: "<img src=y>", line: "<img src=z>", why: "x" },
 			],
 		});
+		// The dropped list opened (focus), its file and line as text too.
+		await userEvent.setup().click(screen.getByTestId("preset-dropped"));
+		expect(document.body.textContent).toContain("<img src=y>: <img src=z>");
 		expect(document.querySelector("img")).toBeNull();
 		expect(banner().textContent).toContain("<img src=x onerror=alert(1)>");
 	});

@@ -1,6 +1,13 @@
 import type { Page } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
-import { chooseUnit, openFiles, progress } from "./files-ui";
+import { presetFile, presetMarker } from "../scripts/gallery/preset";
+import {
+	chooseUnit,
+	fileAction,
+	fileSection,
+	openFiles,
+	progress,
+} from "./files-ui";
 import { expect, expectLoadingThen, reviewPage, test } from "./fixtures";
 import {
 	allowPresets,
@@ -8,6 +15,7 @@ import {
 	firstClusterBox,
 	holdPreset,
 	reviewedSummary,
+	writePresetBranch,
 } from "./preset-case";
 
 /*
@@ -186,4 +194,161 @@ test("the since view of a preset patch set shows its since marks, and the stamp"
 		"0 / 1 line reviewed",
 		GIT_WAIT,
 	);
+});
+
+test("PS3 against the base and since PS1: the preset's marks carried in, the lines new since PS1 counted", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files", "?ps=3&from=branch"));
+	await chooseUnit(page, "Lines");
+	// The full diff: alpha, beta and gamma carried in, delta to read.
+	await expect(reviewedSummary(page)).toContainText(
+		"3 / 4 lines reviewed",
+		GIT_WAIT,
+	);
+	// Since PS1: the two lines new since PS1 (gamma and delta), each a
+	// piece of its own to read in that comparison.
+	await page.goto(reviewPage(s.url, "files", "?ps=3&from=1"));
+	await chooseUnit(page, "Lines");
+	await expect(reviewedSummary(page)).toContainText(
+		"/ 2 lines reviewed",
+		GIT_WAIT,
+	);
+});
+
+/** PS1 ticks alpha only; PS2's since review-remaining marks what the since view shows. */
+const hidden = defineCase({
+	name: "hidden",
+	title: "hidden: a since review-remaining",
+	body: "A probe.",
+	readme: "A probe.",
+	base: { message: "base", files: { "a.txt": text("x") } },
+	patchsets: [
+		{
+			message: "PS1",
+			files: { "a.txt": text("x", "alpha", "beta") },
+			marks: [{ do: "tick", file: "a.txt", lines: ["alpha"] }],
+		},
+		{
+			message: "PS2",
+			files: { "a.txt": text("x", "alpha", "beta", "gamma") },
+			marks: [{ do: "review-remaining", since: 1, file: "a.txt" }],
+		},
+	],
+});
+
+test("a since review-remaining leaves a line the since view hides as the engine left it", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(hidden, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	// The full diff: alpha (carried from PS1) and gamma (the since view's
+	// line) reviewed; beta, unchanged since PS1 and unread there, isn't.
+	await page.goto(reviewPage(s.url, "files", "?ps=2&from=branch"));
+	await chooseUnit(page, "Lines");
+	await expect(reviewedSummary(page)).toContainText(
+		"2 / 3 lines reviewed",
+		GIT_WAIT,
+	);
+});
+
+/** Two patch sets: PS1 marked whole, PS2's new line ticked since PS1. */
+const twin = defineCase({
+	name: "twin",
+	title: "twin: two appends",
+	body: "A probe.",
+	readme: "A probe.",
+	base: { message: "base", files: { "a.txt": text("x") } },
+	patchsets: [
+		{
+			message: "PS1",
+			files: { "a.txt": text("x", "alpha", "beta") },
+			marks: [{ do: "review-remaining", file: "a.txt" }],
+		},
+		{
+			message: "PS2",
+			files: { "a.txt": text("x", "alpha", "beta", "gamma") },
+			marks: [{ do: "tick", since: 1, file: "a.txt", lines: ["gamma"] }],
+		},
+	],
+});
+
+test("the preset gives what a reviewer walking the case by hand gets", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	// The walk by hand, on the page: PS1 marked, a push, PS2's new line
+	// ticked in the since view.
+	const p = await pr({
+		base: { "a.txt": text("x") },
+		files: [{ message: "PS1", files: { "a.txt": text("x", "alpha", "beta") } }],
+		overview: { body: `${presetMarker(twin)}\n\ntwin` },
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await fileAction(fileSection(page, "a.txt"), "Mark remaining reviewed");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const first = p.head();
+	p.moveHead({
+		message: "PS2",
+		files: { "a.txt": text("x", "alpha", "beta", "gamma") },
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await (await firstClusterBox(page)).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const views = ["?ps=2&from=1", "?ps=2&from=branch", "?ps=1&from=branch"];
+	const summaries = async (url: string) => {
+		const out: string[] = [];
+		for (const v of views) {
+			await page.goto(reviewPage(url, "files", v));
+			await chooseUnit(page, "Lines");
+			await expect(reviewedSummary(page)).toBeVisible(GIT_WAIT);
+			out.push((await reviewedSummary(page).textContent()) ?? "");
+		}
+		return out;
+	};
+	const byHand = await summaries(s.url);
+	// The same case as a preset, applied by Reset into a new review.
+	const heads = [first, p.head()];
+	writePresetBranch(
+		p,
+		twin.name,
+		JSON.stringify(
+			presetFile(
+				twin,
+				heads.map((head) => ({ head, base: p.mergeBase })),
+			),
+		),
+		[...heads, p.mergeBase],
+	);
+	await sharedCrb.reset();
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	await page.goto(s.url);
+	const banner = page.getByTestId("preset-banner");
+	await expect(banner).toContainText("Preset available", GIT_WAIT);
+	const before = page.url();
+	await banner.getByRole("button", { name: "Reset to preset" }).click();
+	await page
+		.getByTestId("preset-reset-confirm")
+		.getByRole("button", { name: "Reset" })
+		.click();
+	await expect(page).not.toHaveURL(before, GIT_WAIT);
+	await expect(banner).toContainText("Pre-made marks", GIT_WAIT);
+	expect(await summaries(page.url())).toEqual(byHand);
 });

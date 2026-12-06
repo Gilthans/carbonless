@@ -1141,6 +1141,15 @@ export class ReviewService {
 		]);
 	}
 
+	/** Review `id` as its meta records it, or null when this clone has none. */
+	async storedReview(id: string): Promise<StoredReview | null> {
+		checkReviewId(id);
+		return storedReview(
+			id,
+			await this.store.readEvents(`${reviewRef(id)}/meta`).catch(() => []),
+		);
+	}
+
 	/** Whether review `id` exists in this clone (its meta ref). */
 	async hasReview(id: string): Promise<boolean> {
 		checkReviewId(id);
@@ -1226,9 +1235,11 @@ export class ReviewService {
 		checkReviewId(id);
 		const tips = await this.store.tips([reviewRef(id)]);
 		if (tips.size === 0) return;
-		await runGit(this.store.repo, ["update-ref", "--stdin"], {
-			input: [...tips].map(([ref, oid]) => `delete ${ref} ${oid}\n`).join(""),
-		});
+		// Through the store: its stamp tells Home's listing the refs moved.
+		const zero = "0".repeat([...tips.values()][0]?.length ?? 40);
+		await this.store.transaction(
+			[...tips].map(([ref, oid]) => ({ ref, newOid: zero, oldOid: oid })),
+		);
 	}
 
 	async #readLookup(ref: string): Promise<string | null> {

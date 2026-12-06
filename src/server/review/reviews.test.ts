@@ -43,6 +43,7 @@ import { convertProgress } from "./compact.js";
 import { buildReviewView } from "./coverage.js";
 import { newEvent, parseEventLines } from "./events.js";
 import { clusterStates, foldProgress, type ProgressState } from "./fold.js";
+import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import {
 	findReviewById,
@@ -401,8 +402,11 @@ describe("Reset to preset's storage (CAR-334)", () => {
 		expect(await svc.findReview(pr)).toBe(a);
 		expect(await svc.moveLookup(pr, id, b)).toEqual({ winner: a });
 		expect(await svc.findReview(pr)).toBe(a);
+		const stamp = await refStamp(repo);
 		await svc.dropReview(b);
 		expect(await refsOf(b)).toBe("");
+		// Stamped: Home's listing sees the refs moved (S6).
+		expect(await refStamp(repo)).not.toBe(stamp);
 		expect(await svc.hasReview(b)).toBe(false);
 		expect(await svc.hasReview(a)).toBe(true);
 	});

@@ -11,7 +11,7 @@ export const PRESET_NAME = /^crb-preset\/[a-z0-9][a-z0-9-]{0,62}$/;
 export type PresetMarker = { name: string } | { invalid: true };
 
 /** One HTML comment `<!-- crb-preset: … -->`, the first in the body. */
-const MARKER = /<!--\s*crb-preset:([\s\S]*?)-->/;
+const MARKER = /<!--\s*crb-preset:([^>]{0,200})-->/;
 
 /** The body's first marker: its name, or invalid; null without one. */
 export function parsePresetMarker(

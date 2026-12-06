@@ -119,8 +119,12 @@ import {
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
 import { applyPreset } from "./preset/apply.js";
 import { loadPreset } from "./preset/fetch.js";
-import { writePresetNote } from "./preset/note.js";
-import { applyOnOpen, presetApplies, presetFacts } from "./preset/open.js";
+import {
+	applyOnOpen,
+	notePresetResult,
+	presetApplies,
+	presetFacts,
+} from "./preset/open.js";
 import { presetTag } from "./preset/status.js";
 
 /**
@@ -190,6 +194,7 @@ import { RefStore } from "./review/refStore.js";
 import {
 	type LayoutAuthor,
 	type PatchsetStart,
+	prKey,
 	ReadOnlyPatchsetError,
 	ReviewService,
 	StaleSnapshotError,
@@ -908,7 +913,7 @@ export class Session {
 		const view = { asOf, head: pinned ?? undefined };
 		// An earlier review a Reset to preset left behind (CAR-334): read-only.
 		const reviewId = options.review
-			? (await reviews.hasReview(options.review))
+			? (await reviews.storedReview(options.review))?.key === prKey(meta)
 				? options.review
 				: null
 			: over
@@ -924,12 +929,17 @@ export class Session {
 			throw new Error(refusal(meta));
 		}
 		// The PR's preset (CAR-334): a reviewer with no patch set opens on it.
+		// Never from a view that doesn't write (as of, pinned, an earlier
+		// review, --viewer someone else).
+		const viewingOther =
+			options.viewer !== undefined && slugify(options.viewer) !== viewer;
 		const presetOn = await presetApplies({
 			marker: meta.preset,
 			owner: meta.owner,
 			repo: meta.repo,
+			headRepo: meta.headRepo,
 			open: !over,
-			ownView: !asOf && !pinned && !options.review,
+			ownView: !asOf && !pinned && !options.review && !viewingOther,
 		});
 		const presetCtx = {
 			repo,
@@ -990,12 +1000,22 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
-		if (presetOn && meta.preset) {
-			session.#presetMarker = meta.preset;
-			session.#preset =
-				presetError ?? (await presetFacts(presetCtx, meta.preset));
-			session.#checkPresetUpdated();
+		// The banner's facts: from the tags whenever the review holds any,
+		// whatever the marker, the PR's state or the config say now.
+		session.#presetMarker = presetOn && meta.preset ? meta.preset : null;
+		session.#preset =
+			presetError ??
+			(await presetFacts(presetCtx, session.#presetMarker).catch(() => null));
+		if (options.review) {
+			const current = await reviews.findReview(meta).catch(() => null);
+			session.#currentReview = current && current !== reviewId ? current : null;
+			if (session.#preset) {
+				session.#preset.actions = false;
+				session.#preset.updated = false;
+				session.#preset.replacedBy = session.#currentReview;
+			}
 		}
+		session.#checkPresetUpdated();
 		// Merged or closed on GitHub (never as of a cutoff): its refs are
 		// compacted in the background, after the open's own writes.
 		if (over) session.#compact();
@@ -1109,6 +1129,9 @@ export class Session {
 				: {}),
 			lastSeen: this.#lastSeen,
 			head: this.#head,
+			...(this.options.review
+				? { earlierReview: { current: this.#currentReview } }
+				: {}),
 			...(this.#preset
 				? {
 						preset: {
@@ -1124,6 +1147,10 @@ export class Session {
 
 	/** The PR's preset marker when it counts here (CAR-334). */
 	#presetMarker: PresetMarker | null = null;
+	/** An earlier review's: the PR's review now (CAR-334). */
+	#currentReview: string | null = null;
+	/** A Reset to preset moved the PR to another review: writes refused. */
+	#resetAway = false;
 	/** The banner's facts (CAR-334); null without a preset. */
 	#preset: PresetInfo | null = null;
 
@@ -1134,7 +1161,13 @@ export class Session {
 	#checkPresetUpdated(): void {
 		const p = this.#preset;
 		const m = this.#presetMarker;
-		if (p?.state !== "applied" || !p.commit || !m || !("name" in m)) {
+		if (
+			p?.state !== "applied" ||
+			!p.actions ||
+			!p.commit ||
+			!m ||
+			!("name" in m)
+		) {
 			return;
 		}
 		const commit = p.commit;
@@ -1170,7 +1203,9 @@ export class Session {
 	retryPreset(): Promise<SessionInfo> {
 		return this.#exclusive(async () => {
 			const marker = this.#presetMarker;
-			if (!marker) return this.info();
+			if (!marker || this.writes() !== "on") {
+				throw new WriteRefusedError("This review can't load its preset", "preset");
+			}
 			const error = await applyOnOpen(this.#presetContext(), marker);
 			const progress = await this.#progress();
 			if (progress.patchset) {
@@ -1197,7 +1232,7 @@ export class Session {
 	resetToPreset(): Promise<{ id: string }> {
 		return this.#exclusive(async () => {
 			const marker = this.#presetMarker;
-			if (!marker || !("name" in marker) || this.options.review) {
+			if (!marker || !("name" in marker) || this.writes() !== "on") {
 				throw new WriteRefusedError("This review has no preset", "preset");
 			}
 			const current = await this.reviews.findReview(this.#meta);
@@ -1218,11 +1253,15 @@ export class Session {
 				{ ...this.#presetContext(), reviewId: id },
 				loaded,
 			);
-			if (result.applied > 0) {
-				await writePresetNote(id, this.viewer, {
-					dropped: result.dropped,
-				}).catch(() => {});
+			// Nothing written: the new review goes, the lookup stays.
+			if (result.stopped === "failed" && result.applied === 0) {
+				await this.reviews.dropReview(id).catch(() => {});
+				throw new WriteRefusedError(
+					result.error ?? "the preset couldn't apply",
+					"preset",
+				);
 			}
+			await notePresetResult(id, this.viewer, result);
 			await copySeen(this.reviewId, id).catch(() => {});
 			const moved = await this.reviews.moveLookup(
 				this.#meta,
@@ -1233,6 +1272,8 @@ export class Session {
 				await this.reviews.dropReview(id).catch(() => {});
 				return { id: moved.winner ?? this.reviewId };
 			}
+			// A save queued behind the reset would land in this old review.
+			this.#resetAway = true;
 			return { id };
 		});
 	}
@@ -3882,7 +3923,7 @@ export class Session {
 			start: PatchsetStart | undefined,
 		) => Promise<ProgressState>,
 	): Promise<ReviewView> {
-		if (this.options.review) {
+		if (this.options.review || this.#resetAway) {
 			return Promise.reject(
 				new WriteRefusedError(
 					"An earlier review of this PR is read-only",
@@ -3891,6 +3932,12 @@ export class Session {
 			);
 		}
 		return this.#exclusive(async () => {
+			if (this.#resetAway) {
+				throw new WriteRefusedError(
+					"This review was reset to its preset; reload",
+					"read-only",
+				);
+			}
 			const snapshot = this.#current(revision);
 			let known = false;
 			try {

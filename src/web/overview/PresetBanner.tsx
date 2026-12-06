@@ -46,21 +46,33 @@ export const presetWarns = (p: PresetInfo): boolean =>
 const button =
 	"flex min-h-10 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
 
-function Chip(props: { tip: ReactNode; children: ReactNode; warn?: boolean }) {
+function Chip(props: {
+	tip: ReactNode;
+	children: ReactNode;
+	warn?: boolean;
+	testId?: string;
+}) {
 	return (
 		<Tooltip content={props.tip}>
 			{(trigger) => (
+				// A 40 px tap target around the chip: its tooltip is the only
+				// way to read what it says (principle 5).
 				<span
 					{...trigger}
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 					tabIndex={0}
-					className={`rounded px-1.5 py-0.5 text-xs ${
-						props.warn
-							? "bg-warn/15 font-medium text-warn"
-							: "bg-overlay font-mono text-ink"
-					}`}
+					data-testid={props.testId}
+					className="inline-flex min-h-10 min-w-0 cursor-help items-center rounded focus-visible:outline-2 focus-visible:outline-accent"
 				>
-					{props.children}
+					<span
+						className={`min-w-0 rounded px-1.5 py-0.5 text-xs break-all ${
+							props.warn
+								? "bg-warn/15 font-medium text-warn"
+								: "bg-overlay font-mono text-ink"
+						}`}
+					>
+						{props.children}
+					</span>
 				</span>
 			)}
 		</Tooltip>
@@ -112,22 +124,15 @@ export function PresetBanner(): ReactNode {
 	const frame = error
 		? "border-warn/50 bg-warn/10"
 		: "border-accent/40 bg-accent/10";
-	if (busy) {
-		return (
-			<section
-				aria-label="Preset"
-				aria-busy="true"
-				data-testid="preset-banner"
-				className={`flex min-h-12 flex-wrap items-center gap-2 rounded-lg border px-3 py-1 ${frame}`}
-			>
-				<Spinner label="Applying preset…">
-					<span className="text-sm text-ink">Applying preset…</span>
-				</Spinner>
-			</section>
-		);
-	}
-	const resettable = presetResettable(p);
-	const checking = !resettable && p.state === "applied" && p.updated === null;
+	const actions = p.actions !== false;
+	const resettable = actions && presetResettable(p);
+	// The rebuilt check, or the facts read again (a mark made on Files
+	// since): Reset's slot spins until the answer, never reads unchanged.
+	const checking =
+		actions &&
+		!resettable &&
+		p.state === "applied" &&
+		(p.updated === null || fresh.isFetching);
 	const Icon = error ? BookmarkSlashIcon : BookmarkIcon;
 	const dropped = p.dropped.length;
 	const partial =
@@ -137,9 +142,20 @@ export function PresetBanner(): ReactNode {
 	return (
 		<section
 			aria-label="Preset"
+			aria-busy={busy ? "true" : undefined}
 			data-testid="preset-banner"
-			className={`flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-1 ${frame}`}
+			className={`relative flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-1 ${frame}`}
 		>
+			{busy && (
+				// Laid over the banner: its height kept, nothing below moves.
+				<span
+					className={`absolute inset-0 z-10 flex items-center rounded-lg px-3 ${error ? "bg-warn/10" : "bg-accent/10"} backdrop-blur-sm`}
+				>
+					<Spinner label="Applying preset…">
+						<span className="text-sm text-ink">Applying preset…</span>
+					</Spinner>
+				</span>
+			)}
 			<LabeledIcon
 				icon={Icon}
 				label={PRESET_ICON_LABEL}
@@ -182,9 +198,21 @@ export function PresetBanner(): ReactNode {
 					{p.state === "applied" && p.updated === true && (
 						<span className="text-sm text-muted">· preset updated</span>
 					)}
+					{p.replacedBy && (
+						<>
+							<span className="text-sm text-muted">· replaced</span>
+							<a
+								href={`/r/${p.replacedBy}${window.location.search}`}
+								className="inline-flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								Current review
+							</a>
+						</>
+					)}
 					{dropped > 0 && (
 						<Chip
 							warn
+							testId="preset-dropped"
 							tip={
 								<ul>
 									{p.dropped.map((d) => (
@@ -214,8 +242,8 @@ export function PresetBanner(): ReactNode {
 					{failure.message}
 				</Chip>
 			)}
-			<span className="ml-auto flex items-center">
-				{error ? (
+			<span className={`ml-auto flex items-center ${busy ? "invisible" : ""}`}>
+				{error && actions ? (
 					<button
 						type="button"
 						onClick={() => retry.mutate()}

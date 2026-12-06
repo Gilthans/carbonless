@@ -7,7 +7,7 @@ import {
 	progress,
 	tapHeight,
 } from "./files-ui";
-import { expect, expectLoadingThen, test } from "./fixtures";
+import { expect, test } from "./fixtures";
 import {
 	allowPresets,
 	buildPresetCase,
@@ -81,7 +81,9 @@ test("the banner shows on a preset review; a tick makes it changed; Reset brings
 	await resetButton(page).click();
 	const confirm = page.getByTestId("preset-reset-confirm");
 	await expect(confirm).toContainText("GitHub comments and verdicts stay.");
+	const before = page.url();
 	await confirm.getByRole("button", { name: "Reset" }).click();
+	await expect(page).not.toHaveURL(before, GIT_WAIT);
 	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
 	await expect(banner(page)).not.toContainText("changed");
 	await openFiles(page, page.url(), "Lines");
@@ -169,16 +171,19 @@ test("Reset while the preset loads: the banner busy, never an empty review", asy
 		.getByTestId("preset-reset-confirm")
 		.getByRole("button", { name: "Reset" })
 		.click();
-	await expectLoadingThen({
-		loading: banner(page).getByRole("status", { name: "Applying preset…" }),
-		empty: [
-			banner(page).getByText("Pre-made marks"),
-			banner(page).getByText(/^0/),
-		],
-		release: () => holdPreset(sharedCrb, false),
-		result: banner(page).getByText("Pre-made marks"),
-		timeout: 30_000,
+	// Loading: the spinner laid over the banner, its content kept (never an
+	// empty banner, nothing moves); released, the new review loads.
+	const loading = banner(page).getByRole("status", {
+		name: "Applying preset…",
 	});
+	await expect(loading).toBeVisible();
+	await expect(banner(page)).toHaveAttribute("aria-busy", "true");
+	await expect(banner(page)).toContainText("Pre-made marks");
+	const before = page.url();
+	await holdPreset(sharedCrb, false);
+	await expect(page).not.toHaveURL(before, GIT_WAIT);
+	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+	await expect(loading).toHaveCount(0);
 	await expect(banner(page)).not.toContainText("changed");
 });
 
@@ -201,4 +206,43 @@ test("on a phone the banner wraps with no page overflow; its actions are 40 px t
 	await expect(resetButton(page)).toBeVisible(GIT_WAIT);
 	await expectNoPageOverflow(page);
 	expect(await tapHeight(resetButton(page))).toBeGreaterThanOrEqual(40);
+});
+
+test("the longest banner on a phone: a long name, dropped marks, changed and Reset; no page overflow; the dropped list opens on tap", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const long = { ...probe, name: "x".repeat(63) };
+	const { p } = await buildPresetCase(
+		long,
+		{ pr },
+		{
+			file: (f) => {
+				f.patchsets[1]?.marks.push(
+					{ do: "tick", file: "a.txt", lines: ["nope"] },
+					{ do: "tick", since: 1, file: "a.txt", lines: ["nope either"] },
+				);
+				return f;
+			},
+		},
+	);
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await (await firstClusterBox(page)).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	await page.getByTestId("preset-stamp").click();
+	await expect(banner(page)).toContainText("· changed", GIT_WAIT);
+	const chip = banner(page).getByTestId("preset-dropped");
+	await expect(chip).toContainText("2 marks didn't apply");
+	await expect(resetButton(page)).toBeVisible();
+	await expectNoPageOverflow(page);
+	expect(await tapHeight(chip)).toBeGreaterThanOrEqual(40);
+	expect(await tapHeight(resetButton(page))).toBeGreaterThanOrEqual(40);
+	await chip.click();
+	await expect(page.getByRole("tooltip")).toContainText(
+		'no changed line "nope" in a.txt',
+	);
 });

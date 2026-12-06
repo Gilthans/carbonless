@@ -72,9 +72,11 @@ const running = new Map<string, Promise<unknown>>();
 /** Test-only: a failure injected before patch set `n`'s start. */
 export const applyTestHooks: {
 	failAt: number | null;
+	/** A failure injected while marking patch set `n` (after its start). */
+	failMarksAt: number | null;
 	/** Writes without the tag: the same case walked by hand, for measuring. */
 	untagged: boolean;
-} = { failAt: null, untagged: false };
+} = { failAt: null, failMarksAt: null, untagged: false };
 
 const OID = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -236,6 +238,7 @@ async function apply(
 		snapshot: Snapshot,
 		marks: readonly PresetMark[],
 	): Promise<void> {
+		if (applyTestHooks.failMarksAt === n) throw new Error("injected failure");
 		const sinceViews = new Map<
 			number,
 			{ interdiff: "available" | "unavailable"; files: SinceFile[] }
@@ -251,14 +254,21 @@ async function apply(
 					...snapshot.files.map((f) => f.index),
 					...answer.files.map((f) => f.index),
 				]);
-				const files: SinceFile[] = [...indexes].map((index) => ({
-					path:
-						snapshot.files.find((f) => f.index === index)?.path ??
-						answer.files.find((f) => f.index === index)?.path ??
-						"",
-					hunks: interdiffFileHunks(traced, snapshot, answer, index, sources),
-					clusters: [],
-				}));
+				const files: SinceFile[] = [];
+				for (const index of indexes) {
+					const of = answer.files.find((f) => f.index === index);
+					const path =
+						snapshot.files.find((f) => f.index === index)?.path ?? of?.path;
+					// A file with no path is no file a mark can name.
+					if (!path) continue;
+					files.push({
+						path,
+						hunks: interdiffFileHunks(traced, snapshot, answer, index, sources),
+						clusters: [],
+						// A file-level change new since: marked with the rest, as the page does.
+						...(of?.fileLevelSince ? { fileLevelSince: true } : {}),
+					});
+				}
 				v = { interdiff: answer.interdiff, files };
 				sinceViews.set(k, v);
 			}

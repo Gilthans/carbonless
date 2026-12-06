@@ -7,10 +7,16 @@ import { prView } from "../../../test/fake-gh/scenario.js";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture.js";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
 import { countSpawns } from "../../../test/spawn-count.js";
+import { resolveMark } from "../../shared/preset/marks.js";
+import { resolveSinceMark } from "../../shared/preset/sinceMarks.js";
 import { closeCatFiles } from "../catFile.js";
 import { clonePath } from "../clone.js";
 import { runGit } from "../git.js";
+import { SessionRegistry } from "../registry.js";
+import { RefStore } from "../review/refStore.js";
+import { ReviewService } from "../review/reviews.js";
 import { Session } from "../session.js";
+import { applyTestHooks } from "./apply.js";
 import { presetTestHooks } from "./fetch.js";
 import { presetApplies } from "./open.js";
 
@@ -68,12 +74,12 @@ const good = () => ({
 	],
 });
 
-const withBody = (body: string, state = "OPEN") =>
+const withBody = (body: string, state = "OPEN", head = pr.head()) =>
 	pr.scenario({
 		prs: {
 			12: {
 				view: prView({
-					headRefOid: pr.head(),
+					headRefOid: head,
 					baseRefName: "main",
 					body,
 					state,
@@ -307,6 +313,221 @@ describe("a preset on open (CAR-334)", () => {
 			await expect(
 				old.setStates(old.snapshot().revision, [{ key, state: "reviewed" }]),
 			).rejects.toThrow("read-only");
+		});
+	});
+
+	describe("fix round 1", () => {
+		const keyOf = (s: Session, path: string) =>
+			s.snapshot().files.find((f) => f.path === path)?.clusters[0]
+				?.key as string;
+
+		it("S1: a review holding a preset's tags keeps its banner once the PR is closed or the marker is gone", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			await Session.open(pr.arg, process.cwd());
+			await Session.closeAll();
+			withBody("A case, no marker now.");
+			const plain = await Session.open(pr.arg, process.cwd());
+			expect(plain.info().preset).toMatchObject({
+				state: "applied",
+				name: "demo",
+				actions: false,
+			});
+			await Session.closeAll();
+			withBody(MARKER, "CLOSED");
+			const closed = await Session.open(pr.arg, process.cwd());
+			expect(closed.info().preset).toMatchObject({
+				state: "applied",
+				actions: false,
+			});
+			await expect(closed.resetToPreset()).rejects.toThrow();
+		});
+
+		it("S1/W1: the review a Reset replaced keeps its banner, names the current review, refuses marks", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const s = await Session.open(pr.arg, process.cwd());
+			const oldId = s.id;
+			const { id } = await s.resetToPreset();
+			await Session.closeAll();
+			const old = await Session.open(pr.arg, process.cwd(), () => {}, {
+				review: oldId,
+			});
+			expect(old.info().preset).toMatchObject({
+				state: "applied",
+				actions: false,
+				replacedBy: id,
+			});
+			expect(old.info().earlierReview).toEqual({ current: id });
+		});
+
+		it("S2: a Reset whose apply writes nothing leaves the lookup and drops its review", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const s = await Session.open(pr.arg, process.cwd());
+			applyTestHooks.failAt = 1;
+			try {
+				await expect(s.resetToPreset()).rejects.toThrow();
+			} finally {
+				applyTestHooks.failAt = null;
+			}
+			const metas = (
+				await runGit(clonePath("acme", "widget"), [
+					"for-each-ref",
+					"--format=%(refname)",
+					"refs/crb/reviews/*/meta",
+				])
+			)
+				.trim()
+				.split("\n");
+			expect(metas).toHaveLength(1);
+			await Session.closeAll();
+			expect((await Session.open(pr.arg, process.cwd())).id).toBe(s.id);
+		});
+
+		it("S5: a failure while marking the last patch set reads as applied in part", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			applyTestHooks.failMarksAt = 2;
+			try {
+				const s = await Session.open(pr.arg, process.cwd());
+				expect(s.info().preset).toMatchObject({
+					state: "applied",
+					patchsets: { applied: 1, of: 2 },
+				});
+			} finally {
+				applyTestHooks.failMarksAt = null;
+			}
+		});
+
+		it("S7: viewing as someone else never applies, resets or retries", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const s = await Session.open(pr.arg, process.cwd(), () => {}, {
+				viewer: "someone-else",
+			});
+			expect(s.info().patchsets).toEqual([]);
+			await expect(s.resetToPreset()).rejects.toThrow();
+			await expect(s.retryPreset()).rejects.toThrow();
+		});
+
+		it("S8: --review of another PR's review is refused", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			await Session.open(pr.arg, process.cwd());
+			const reviews = new ReviewService(
+				new RefStore(clonePath("acme", "widget")),
+			);
+			const other = await reviews.findOrCreateReview(
+				{
+					owner: "acme",
+					repo: "widget",
+					number: 99,
+					url: "https://github.com/acme/widget/pull/99",
+					baseBranch: "main",
+					headBranch: "x",
+					headRepo: "acme/widget",
+				},
+				"octo-cat",
+			);
+			await Session.closeAll();
+			await expect(
+				Session.open(pr.arg, process.cwd(), () => {}, { review: other }),
+			).rejects.toThrow();
+		});
+
+		it("S9: a mark sent to a session after its Reset is refused, never written to the old review", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const s = await Session.open(pr.arg, process.cwd());
+			const tip = await progressTip(s);
+			await s.resetToPreset();
+			await expect(
+				s.setStates(s.snapshot().revision, [
+					{ key: keyOf(s, "a.txt"), state: "reviewed" },
+				]),
+			).rejects.toThrow("read-only");
+			expect(await progressTip(s)).toBe(tip);
+		});
+
+		it("S15: a fork's PR never counts (its head repo isn't the base repo)", async () => {
+			const marker = { name: "crb-preset/demo" };
+			expect(
+				await presetApplies({
+					marker,
+					owner: "acme",
+					repo: "widget",
+					headRepo: "fork/widget",
+					open: true,
+					ownView: true,
+				}),
+			).toBe(false);
+		});
+
+		it("S4: the registry closes the old session on Reset; the old id opens read-only, through a chain of resets", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const registry = new SessionRegistry();
+			try {
+				const { id: first } = await registry.open({ pr: pr.arg });
+				const { id: second } = await registry.resetToPreset(first);
+				const { id: third } = await registry.resetToPreset(second);
+				expect(new Set([first, second, third]).size).toBe(3);
+				expect((await registry.get(third)).writes()).toBe("on");
+				const old = await registry.get(first);
+				expect(old.id).toBe(first);
+				expect(old.writes()).toBe("old-review");
+				expect(old.info().earlierReview).toEqual({ current: third });
+			} finally {
+				await registry.closeAll();
+			}
+		});
+
+		it("S14: the preset writes what a reviewer walking the case through the page's path writes", async () => {
+			// The walk: PS1 on the first head, a since tick on the second.
+			presetTestHooks.repos = [];
+			withBody(MARKER, "OPEN", heads[0]);
+			const s = await Session.open(pr.arg, process.cwd());
+			const view1 = await s.review();
+			const r1 = resolveMark(view1, {
+				do: "review-remaining",
+				file: "new.txt",
+			});
+			if (!("changes" in r1)) throw new Error(r1.dropped);
+			await s.setStates(view1.revision, r1.changes);
+			withBody(MARKER, "OPEN", heads[1]);
+			await s.refresh();
+			const view2 = await s.viewHead(heads[1]);
+			const index = s.info().patchsets.length;
+			expect(index).toBe(1);
+			const later = view2.files.find((f) => f.path === "later.txt");
+			const hunks = await s.interdiffHunks(
+				1,
+				view2.revision,
+				later?.index as number,
+			);
+			const r2 = resolveSinceMark(
+				{ path: "later.txt", hunks, clusters: later?.clusters ?? [] },
+				{ do: "tick", since: 1, file: "later.txt", lines: ["later"] },
+				view2.sinceMarks,
+				"available",
+			);
+			if (!("changes" in r2)) throw new Error(r2.dropped);
+			await s.setStates(view2.revision, r2.changes);
+			// The preset of the same case, applied by Reset into a new review.
+			const file = good();
+			file.patchsets[1] = {
+				head: heads[1],
+				base: pr.mergeBase,
+				marks: [
+					{ do: "tick", since: 1, file: "later.txt", lines: ["later"] },
+				] as never,
+			};
+			presetBranch(file, [...heads, pr.mergeBase]);
+			presetTestHooks.repos = ["acme/widget"];
+			await Session.closeAll();
+			const again = await Session.open(pr.arg, process.cwd());
+			const { id } = await again.resetToPreset();
+			const reviews = new ReviewService(
+				new RefStore(clonePath("acme", "widget")),
+			);
+			const norm = async (rid: string) =>
+				(await reviews.progressEvents(rid, "octo-cat")).map(
+					({ id: _id, ts: _ts, details: _d, ...rest }) => rest,
+				);
+			expect(await norm(id)).toEqual(await norm(again.id));
 		});
 	});
 });
