@@ -2,7 +2,6 @@ import { flushCompileCache, getCompileCacheDir } from "node:module";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { runClient } from "./client.js";
 import { compileCacheEntries } from "./server/compileCache.js";
 import { killDetachedGits } from "./server/git.js";
 import { watchOwner } from "./server/owner.js";
@@ -126,6 +125,8 @@ async function main(): Promise<void> {
 	) {
 		throw new Error(`Invalid --viewer: ${viewer}`);
 	}
+	// Only crb <pr> needs it: crb serve never loads it.
+	const { runClient } = await import("./client.js");
 	await runClient({
 		pr: first,
 		cwd: process.cwd(),
@@ -163,16 +164,12 @@ async function serve(values: {
 	}
 	// Loaded here, not at the top: crb <pr> is only a client, and the server
 	// (Fastify and all under it) costs it ~0.4 s of CPU to load.
-	// The biggest packages first, each a step, so the trace says what the
-	// load costs by part (CAR-420); serve.js then finds them loaded.
+	// The biggest package first, a step of its own, so the trace says what
+	// the load costs by part (CAR-420); serve.js then finds it loaded. The
+	// MCP SDK (with zod and ajv) loads only once crb listens (CAR-433:
+	// mcp/routes.ts's loadMcp), as do the mailbox, cache upkeep and
+	// maintenance (serve.ts).
 	await startupStep("load fastify", () => import("fastify"));
-	await startupStep("load mcp sdk", () =>
-		Promise.all([
-			import("@modelcontextprotocol/sdk/server/mcp.js"),
-			import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
-			import("zod"),
-		]),
-	);
 	const { startServer } = await startupStep(
 		"load server",
 		() => import("./server/serve.js"),
@@ -238,7 +235,10 @@ async function serve(values: {
 	// exit cleanly (killed, a crash): what it compiled to start, now.
 	// It blocks the loop (a build's first start writes every module's
 	// entry), often before the first request: a span of its own (CAR-420).
-	setImmediate(() => {
+	// Once what starts after listening has (serve.ts, CAR-433): its steps
+	// go under listening too, its modules into the cache.
+	void server.background.then(() => {
+		recordStartup(traced, listening.context);
 		const span = traced.start("startup: flush compile cache", undefined, {
 			parent: listening.context,
 		});
