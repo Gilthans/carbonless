@@ -1356,6 +1356,74 @@ describe("AgentHost with a session joined through MCP", () => {
 					expect(p.lines).toEqual({ total: 7, reviewed: 2, crossedOff: 1 });
 				});
 
+				it("a stored question's view the session can't serve: an unavailable read for a no-args call, never invalid", async () => {
+					await twoPatchsets();
+					sessionExtra = {
+						progress: async (asking) => {
+							throw new AgentDiffRequestError(
+								"view" in asking ? "No patch set 7" : "No patch set 9",
+							);
+						},
+					};
+					await rebuild();
+					hostPatchsets = [
+						...PATCHSETS,
+						{
+							number: 2,
+							head: E,
+							mergeBase: C,
+							startedAt: "2026-11-02T00:00:00Z",
+						},
+					];
+					const token = await approve();
+					await host.open({
+						clientId: "c1",
+						text: "What's left since PS1?",
+						review: true,
+						view: { target: { patchset: 2 }, from: { patchset: 1 } },
+					});
+					expect(await host.sessionNext(token)).toBeTruthy();
+					const error = await host.sessionProgress(token).catch((e) => e);
+					expect(error).toBeInstanceOf(CoverageError);
+					expect(error.message).toMatch(/can't be read now \(No patch set 7\)/);
+					// The agent's own request stays its fault.
+					await expect(
+						host.sessionProgress(token, { to: 9 }),
+					).rejects.toBeInstanceOf(BadReadError);
+				});
+
+				it("a head whose carries couldn't be computed is flagged, asked or by default", async () => {
+					await twoPatchsets();
+					coverage = async () => ({
+						base: C,
+						head: E,
+						view: { ...viewOf([cluster({})]), patchset: null } as ReviewView,
+						carries: "unavailable",
+					});
+					sessionExtra = {
+						progress: async () => ({
+							base: C,
+							head: E,
+							from: null,
+							to: null,
+							view: { ...viewOf([cluster({})]), patchset: null } as ReviewView,
+							carries: "unavailable",
+						}),
+					};
+					await rebuild();
+					const token = await approve();
+					expect(await host.sessionProgress(token)).toMatchObject({
+						comparison: { kind: "full", source: "default" },
+						carries: "unavailable",
+					});
+					expect(
+						await host.sessionProgress(token, { to: "head" }),
+					).toMatchObject({
+						comparison: { kind: "full", source: "request" },
+						carries: "unavailable",
+					});
+				});
+
 				it("a since view crb couldn't build as an interdiff says so", async () => {
 					await twoPatchsets();
 					interdiff = "unavailable";

@@ -596,7 +596,7 @@ export class Session {
 				}
 				return out;
 			},
-			coverage: (target) => this.coverage(target),
+			coverage: (target, opts) => this.coverage(target, opts),
 			githubThread: async (id, view) => {
 				const { read, threads } = await this.#agentGithub();
 				const thread = threads.find((t) => t.id === id);
@@ -1981,8 +1981,17 @@ export class Session {
 						? { patchset: to }
 						: { head: checkOid(read.target.head) };
 		}
-		const { base, head, view } = await this.coverage(at);
-		if (since === null) return { base, head, from: null, to, view };
+		const { base, head, view, carries } = await this.coverage(at);
+		if (since === null) {
+			return {
+				base,
+				head,
+				from: null,
+				to,
+				view,
+				...(carries ? { carries } : {}),
+			};
+		}
 		if (nothingPushed) {
 			return {
 				base: head,
@@ -3118,12 +3127,20 @@ export class Session {
 	 * The coverage the page shows for a comparison, with its merge base and
 	 * head (the agent's `progress`): patch set `target.patchset` as reviewAt
 	 * reads it, head `target.head` as the page shows it (viewHead's view
-	 * with the newest patch set's carries, waited for), else the review as
-	 * review() does. It writes nothing: no patch set starts.
+	 * with the newest patch set's carries, waited for; without them,
+	 * flagged `carries: "unavailable"`, when the engine fails), else the
+	 * review as review() does. `carries: false`: never the engine (a
+	 * caller that needs only the commits, like `open`'s pin). It writes nothing: no patch set starts.
 	 */
 	async coverage(
 		target?: AgentViewTarget,
-	): Promise<{ base: string; head: string; view: ReviewView }> {
+		opts: { carries?: boolean } = {},
+	): Promise<{
+		base: string;
+		head: string;
+		view: ReviewView;
+		carries?: "unavailable";
+	}> {
 		if (target && "patchset" in target) {
 			const progress = await this.#progress();
 			const record = progress.patchsets.find(
@@ -3150,14 +3167,27 @@ export class Session {
 				.sort((a, b) => a.number - b.number)
 				.at(-1);
 			if (
+				opts.carries !== false &&
 				view.patchset === null &&
 				latest &&
 				latest.revision !== snapshot.revision
 			) {
-				const { answer } = await this.#interdiffOf(
-					latest.number,
-					snapshot.revision,
-				);
+				let answer: RereviewAnswer;
+				try {
+					({ answer } = await this.#interdiffOf(
+						latest.number,
+						snapshot.revision,
+					));
+				} catch {
+					// The engine failed: the view without carries, as the page
+					// shows it then (shownView with no answer), flagged.
+					return {
+						base: snapshot.base,
+						head: snapshot.head,
+						view,
+						carries: "unavailable",
+					};
+				}
 				view = overlayCarries(view, answer);
 			}
 			return { base: snapshot.base, head: snapshot.head, view };

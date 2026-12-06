@@ -85,6 +85,8 @@ export interface AgentProgressRead {
 	};
 	/** As AgentDiff's: nothing pushed since the reviewer's last pass (this patch set). */
 	nothingPushed?: number;
+	/** The full view of a head past the newest patch set whose engine failed: no carried marks laid over. */
+	carries?: "unavailable";
 }
 
 /** A `diff` request the agent made that can't be served as made (the tool's `invalid`). */

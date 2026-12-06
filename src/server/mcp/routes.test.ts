@@ -38,6 +38,29 @@ import { reviewIdOf } from "./server";
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
+/**
+ * The re-review engine as a test sets it (CAR-451): `hold` keeps every
+ * trace waiting until released; `fail` makes every answer throw.
+ */
+const engineGate = vi.hoisted(() => ({
+	hold: null as Promise<void> | null,
+	fail: false,
+}));
+vi.mock("../rereview/engine", async (original) => {
+	const engine = await original<typeof import("../rereview/engine")>();
+	return {
+		...engine,
+		traceRereview: async (...args: Parameters<typeof engine.traceRereview>) => {
+			if (engineGate.hold) await engineGate.hold;
+			return engine.traceRereview(...args);
+		},
+		answerRereview: (...args: Parameters<typeof engine.answerRereview>) => {
+			if (engineGate.fail) throw new Error("the engine is down");
+			return engine.answerRereview(...args);
+		},
+	};
+});
+
 type Tool = { error: boolean; value: Record<string, unknown> };
 
 describe("/mcp", () => {
@@ -68,6 +91,8 @@ describe("/mcp", () => {
 		await start();
 	});
 	afterEach(async () => {
+		engineGate.fail = false;
+		engineGate.hold = null;
 		await Promise.all(clients.map((c) => c.close().catch(() => {})));
 		await app.close();
 		await registry.closeAll();
@@ -1306,6 +1331,111 @@ describe("/mcp", () => {
 				// Read-only: no patch set started on h3.
 				expect(await refs()).toBe(stored);
 				expect((await view(`?head=${h3}`)).patchset).toBeNull();
+			});
+
+			it("open's line pin on a head question never waits for the engine: the question's head and merge base while it is held", async () => {
+				await twoPatchsets();
+				let release = () => {};
+				engineGate.hold = new Promise<void>((r) => {
+					release = r;
+				});
+				try {
+					const h3 = pr.moveHead({ "d.txt": "d\n" });
+					const refreshed = await api("/refresh", "POST");
+					expect(refreshed.statusCode, refreshed.body).toBe(200);
+					const asked = await askReview({
+						view: { target: { head: h3 }, from: { branch: true } },
+					});
+					const client = await connect();
+					const a = await join(client);
+					const q = (await call(client, "next", { token: a.token })).value as {
+						thread: string;
+					};
+					expect(q.thread).toBe(asked.id);
+					// A RIGHT line on the question's head, a LEFT one at its merge base.
+					for (const code of [
+						{ path: "b.txt", line: 1 },
+						{ path: "a.txt", line: 2, side: "LEFT" },
+					]) {
+						const opened = await call(client, "open", {
+							token: a.token,
+							text: "This line.",
+							code,
+						});
+						expect(opened.error, JSON.stringify(opened.value)).toBe(false);
+						const t = (await threads()).find(
+							(x) => x.id === opened.value.thread,
+						);
+						expect(t?.anchor).toMatchObject({ commit: h3, line: code.line });
+					}
+				} finally {
+					release();
+				}
+			});
+
+			it("the engine failing: a head's progress is its view without carries, flagged, as the page shows it; the since view fails", async () => {
+				await twoPatchsets();
+				const h3 = pr.moveHead({ "d.txt": "d\n" });
+				const refreshed = await api("/refresh", "POST");
+				expect(refreshed.statusCode, refreshed.body).toBe(200);
+				await askReview({
+					view: { target: { head: h3 }, from: { branch: true } },
+				});
+				const client = await connect();
+				const a = await join(client);
+				engineGate.fail = true;
+				// The page then: /review?head= with no answer laid over.
+				const page = await view(`?head=${h3}`);
+				for (const args of [{ to: "head" }, {}]) {
+					const r = await call(client, "progress", { token: a.token, ...args });
+					expect(r.error, JSON.stringify(r.value)).toBe(false);
+					expect(r.value, JSON.stringify(args)).toMatchObject({
+						comparison: { kind: "full", head: h3 },
+						carries: "unavailable",
+						lines: page.progress.lines,
+					});
+				}
+				// No since view without the engine: an error, never "invalid".
+				const since = await call(client, "progress", {
+					token: a.token,
+					from: 1,
+					to: "head",
+				});
+				expect(since).toMatchObject({ error: true });
+				expect(since.value.error).not.toBe("invalid");
+				// Back up: the carries, and no flag.
+				engineGate.fail = false;
+				const r = await call(client, "progress", {
+					token: a.token,
+					to: "head",
+				});
+				expect(r.error, JSON.stringify(r.value)).toBe(false);
+				expect(r.value).not.toHaveProperty("carries");
+				expect((r.value.lines as Progress["lines"]).reviewed).toBeGreaterThan(
+					0,
+				);
+			});
+
+			it("no args, holding a question asked in the since view: the same as from/to on the real session", async () => {
+				await twoPatchsets();
+				const asked = await askReview({
+					view: { target: { patchset: 2 }, from: { patchset: 1 } },
+				});
+				const client = await connect();
+				const a = await join(client);
+				const q = (await call(client, "next", { token: a.token })).value as {
+					thread: string;
+				};
+				expect(q.thread).toBe(asked.id);
+				const held = await progressWith(client, a.token, {});
+				const asking = await progressWith(client, a.token, { from: 1, to: 2 });
+				expect(held.comparison).toEqual({
+					...asking.comparison,
+					source: "message",
+				});
+				expect(held.comparison.kind).toBe("since");
+				expect(held.files).toEqual(asking.files);
+				expect(held.lines).toEqual(asking.lines);
 			});
 
 			it("from last to head with nothing pushed since the last patch set says nothingPushed, never an empty since view", async () => {

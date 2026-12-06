@@ -364,7 +364,10 @@ export interface SessionFacts {
 	facts: RunnerFacts;
 	viewer?: string;
 	/** The coverage the page shows for `target` (none: the review's default comparison). */
-	coverage?(target?: AgentViewTarget): Promise<SessionCoverage>;
+	coverage?(
+		target?: AgentViewTarget,
+		opts?: { carries?: boolean },
+	): Promise<SessionCoverage>;
 	/** A comparison's files and hunks for `diff` (Session.agentDiff). */
 	diff?(c: {
 		from?: number | "last";
@@ -441,6 +444,8 @@ interface SessionCoverage {
 	base: string;
 	head: string;
 	view: ReviewView;
+	/** A head past the newest patch set whose engine failed: the view without its carries. */
+	carries?: "unavailable";
 }
 
 /** The reviewer's progress couldn't be read (code unavailable): never an empty or all-reviewed answer. */
@@ -506,6 +511,12 @@ export type SessionProgress =
 			files: SessionProgressFile[];
 			/** The page's line counts for this comparison. */
 			lines: Counts;
+			/**
+			 * A head past the newest patch set whose carried marks crb
+			 * couldn't compute: counted without them, as the page shows it
+			 * then (so fewer lines read as reviewed).
+			 */
+			carries?: "unavailable";
 	  }
 	| {
 			comparison: ProgressComparison<"since">;
@@ -1732,7 +1743,8 @@ export class AgentHost {
 		if (reviewQuestion && coverage) {
 			const view = await this.#comparisonView();
 			pinned = await Promise.resolve()
-				.then(() => coverage(view?.target))
+				// Only the commits: never the engine's carries (CAR-451).
+				.then(() => coverage(view?.target, { carries: false }))
 				.then(
 					(c) =>
 						OID.test(c.head) && OID.test(c.base)
@@ -1890,6 +1902,7 @@ export class AgentHost {
 			},
 			files: read.view.files.map(progressFile),
 			lines: { total, reviewed, crossedOff },
+			...(read.carries ? { carries: read.carries } : {}),
 		};
 	}
 
@@ -1905,8 +1918,9 @@ export class AgentHost {
 		try {
 			read = await progress(args);
 		} catch (error) {
-			// Only the request's own faults are the agent's: the rest is ours.
-			if (error instanceof AgentDiffRequestError) {
+			// Only the request's own faults are the agent's: a stored
+			// question's view it can't serve is ours (a no-args call).
+			if (error instanceof AgentDiffRequestError && source === "request") {
 				throw new BadReadError(sanitizeThirdParty(error.message));
 			}
 			throw fail(sanitizeThirdParty(oneError(error)));
@@ -1927,6 +1941,7 @@ export class AgentHost {
 				comparison: { kind: "full" as const, ...comparison },
 				files: read.view.files.map(progressFile),
 				lines: { total, reviewed, crossedOff },
+				...(read.carries ? { carries: read.carries } : {}),
 			};
 		}
 		const { total, reviewed, crossedOff } = read.since.progress.lines;
@@ -3003,7 +3018,10 @@ export interface ReviewAgentSource {
 		maxAgeMs?: number,
 	): Promise<Map<string, { author: string; body: string }[]>>;
 	/** The coverage the page shows for a comparison (`progress`). */
-	coverage?(target?: AgentViewTarget): Promise<SessionCoverage>;
+	coverage?(
+		target?: AgentViewTarget,
+		opts?: { carries?: boolean },
+	): Promise<SessionCoverage>;
 }
 
 /** What the session reads of one GitHub thread for a thread turn. */
