@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
+import type { Locator, Page } from "@playwright/test";
 import { type CaseDef, type Files, pushPlan } from "../scripts/gallery/case";
 import { presetFile, presetMarker } from "../scripts/gallery/preset";
 import type { PresetFile } from "../src/shared/preset/file";
 import { type FixtureCommit, testGitEnv } from "../test/git-fixture";
-import type { Pr, PrOptions } from "./fixtures";
+import { expect, type Pr, type PrOptions } from "./fixtures";
 import type { SharedServer } from "./shared-server";
 
 /*
@@ -143,3 +144,22 @@ export const allowPresets = (shared: SharedServer, repos: string[]) =>
 /** Holds (true) or releases (false) every preset load of the server. */
 export const holdPreset = (shared: SharedServer, hold: boolean) =>
 	shared.preset({ hold });
+
+/** The page's "N / M <unit> reviewed" summary beside the meter. */
+export const reviewedSummary = (page: Page) =>
+	page.getByText(/\d+ \/ \d+ (lines?|clusters?|files?) reviewed/).first();
+
+/**
+ * The first cluster's box of the Files page, its file expanded first when
+ * the page shows it collapsed (a file the preset finished).
+ */
+export async function firstClusterBox(page: Page): Promise<Locator> {
+	const box = page
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	const expand = page.getByRole("button", { name: "Expand file" }).first();
+	await expect(box.or(expand)).toBeVisible({ timeout: 30_000 });
+	if (!(await box.isVisible())) await expand.click();
+	await expect(box).toBeVisible();
+	return box;
+}

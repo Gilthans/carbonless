@@ -2,7 +2,13 @@ import type { Page } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
 import { chooseUnit, openFiles, progress } from "./files-ui";
 import { expect, expectLoadingThen, reviewPage, test } from "./fixtures";
-import { allowPresets, buildPresetCase, holdPreset } from "./preset-case";
+import {
+	allowPresets,
+	buildPresetCase,
+	firstClusterBox,
+	holdPreset,
+	reviewedSummary,
+} from "./preset-case";
 
 /*
  * PR presets (CAR-334): a PR whose body names a preset opens, for a
@@ -52,8 +58,12 @@ test("a fresh reviewer opens on the preset's patch sets and marks", async ({
 		await expect(dot(page, id)).toBeVisible(GIT_WAIT);
 	}
 	await expect(dot(page, "head")).toHaveCount(0);
-	// PS3 opens with the preset's marks carried in, not from nothing.
-	await expect(progress(page)).not.toContainText(/^0 \//);
+	// PS3 opens since PS2 with the preset's marks carried in: only delta,
+	// new since PS2 and unmarked, is left to read.
+	await expect(reviewedSummary(page)).toContainText(
+		"0 / 1 line reviewed · 1 to read",
+		GIT_WAIT,
+	);
 });
 
 test("a changed mark sticks across reloads and nothing applies again", async ({
@@ -66,17 +76,14 @@ test("a changed mark sticks across reloads and nothing applies again", async ({
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
-	const box = page
-		.getByRole("checkbox", { name: "Mark cluster reviewed" })
-		.first();
-	await expect(box).toBeVisible(GIT_WAIT);
-	const before = await progress(page).textContent();
+	const box = await firstClusterBox(page);
+	const before = await reviewedSummary(page).textContent();
 	await box.click();
-	await expect(progress(page)).not.toHaveText(before ?? "");
-	const after = await progress(page).textContent();
+	await expect(reviewedSummary(page)).not.toHaveText(before ?? "");
+	const after = await reviewedSummary(page).textContent();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	await page.reload();
-	await expect(progress(page)).toHaveText(after ?? "", GIT_WAIT);
+	await expect(reviewedSummary(page)).toHaveText(after ?? "", GIT_WAIT);
 	await expect(dot(page, "ps4")).toHaveCount(0);
 	await expect(dot(page, "ps3")).toBeVisible();
 });
@@ -168,9 +175,15 @@ test("the since view of a preset patch set shows its since marks, and the stamp"
 	await expect(progress(page)).toBeVisible(GIT_WAIT);
 	await chooseUnit(page, "Lines");
 	await expect(page.getByTestId("preset-stamp")).toBeVisible();
-	await expect(progress(page)).toContainText("1 / 1 lines", GIT_WAIT);
+	await expect(reviewedSummary(page)).toContainText(
+		"1 / 1 line reviewed",
+		GIT_WAIT,
+	);
 	// PS3 since PS2: delta is new since and the preset left it to read.
 	await page.goto(reviewPage(s.url, "files", "?ps=3&from=2"));
 	await chooseUnit(page, "Lines");
-	await expect(progress(page)).toContainText("0 / 1 lines", GIT_WAIT);
+	await expect(reviewedSummary(page)).toContainText(
+		"0 / 1 line reviewed",
+		GIT_WAIT,
+	);
 });

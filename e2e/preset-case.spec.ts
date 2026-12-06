@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import carriedLinesTick from "../scripts/gallery/cases/carried-lines-tick";
 import { fileSection, openFiles } from "./files-ui";
-import { expect, test } from "./fixtures";
+import { expect, reviewPage, test } from "./fixtures";
 import { allowPresets, buildPresetCase } from "./preset-case";
 
 /*
@@ -33,12 +33,12 @@ test("carried-lines-tick as a preset opens on PS3 with step 5's outcome (gallery
 	await expect(page.getByTestId("preset-banner")).not.toContainText(
 		"didn't apply",
 	);
-	await openFiles(page, s.url, "Lines");
+	await openFiles(page, reviewPage(s.url, "", "?from=branch"), "Lines");
 	await expect(dot(page, "ps3")).toBeVisible(GIT_WAIT);
-	// Step 5: in the full diff, Kinds.cs's cluster has 3 of its 4 lines
-	// reviewed: the three ticked lines carried, the blank (a line carry in
-	// PS2, never carried further) to read.
-	await expect(fileSection(page, KINDS)).toContainText("3 / 4", GIT_WAIT);
+	// Step 5, in the full diff: the three ticked lines carried, and the
+	// blank too (marks carry through any number of patch sets since
+	// CAR-443): 4 of 4.
+	await expect(fileSection(page, KINDS)).toContainText("4 / 4", GIT_WAIT);
 });
 
 test("carried-lines-tick --upto 2: PS2 opens with only PS1 marked", async ({

@@ -11,7 +11,9 @@ import { expect, expectLoadingThen, test } from "./fixtures";
 import {
 	allowPresets,
 	buildPresetCase,
+	firstClusterBox,
 	holdPreset,
+	reviewedSummary,
 	writePresetBranch,
 } from "./preset-case";
 
@@ -67,14 +69,12 @@ test("the banner shows on a preset review; a tick makes it changed; Reset brings
 	await expect(resetButton(page)).toHaveCount(0);
 	// The stamp beside the graph leads back here.
 	await openFiles(page, s.url, "Lines");
-	const first = await progress(page).textContent();
 	const stamp = page.getByTestId("preset-stamp");
 	await expect(stamp).toBeVisible();
-	const box = page
-		.getByRole("checkbox", { name: "Mark cluster reviewed" })
-		.first();
+	const box = await firstClusterBox(page);
+	const first = await reviewedSummary(page).textContent();
 	await box.click();
-	await expect(progress(page)).not.toHaveText(first ?? "");
+	await expect(reviewedSummary(page)).not.toHaveText(first ?? "");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	await stamp.click();
 	await expect(banner(page)).toContainText("· changed", GIT_WAIT);
@@ -85,7 +85,8 @@ test("the banner shows on a preset review; a tick makes it changed; Reset brings
 	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
 	await expect(banner(page)).not.toContainText("changed");
 	await openFiles(page, page.url(), "Lines");
-	await expect(progress(page)).toHaveText(first ?? "", GIT_WAIT);
+	await firstClusterBox(page);
+	await expect(reviewedSummary(page)).toHaveText(first ?? "", GIT_WAIT);
 	await expect(page.getByTestId("ps-dot-ps2")).toBeVisible();
 	await expect(page.getByTestId("ps-dot-ps3")).toHaveCount(0);
 });
@@ -158,10 +159,7 @@ test("Reset while the preset loads: the banner busy, never an empty review", asy
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
-	await page
-		.getByRole("checkbox", { name: "Mark cluster reviewed" })
-		.first()
-		.click();
+	await (await firstClusterBox(page)).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	await page.getByTestId("preset-stamp").click();
 	await expect(resetButton(page)).toBeVisible(GIT_WAIT);
@@ -194,10 +192,7 @@ test("on a phone the banner wraps with no page overflow; its actions are 40 px t
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
-	await page
-		.getByRole("checkbox", { name: "Mark cluster reviewed" })
-		.first()
-		.click();
+	await (await firstClusterBox(page)).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	expect(
 		await tapHeight(page.getByTestId("preset-stamp")),
