@@ -14,6 +14,15 @@ export interface ArtifactRow {
 	after: Shown | null;
 }
 
+export interface ResolvedArtifacts {
+	rows: ArtifactRow[];
+	/**
+	 * Versions attached to a commit that is neither the current one nor an
+	 * earlier head/base of their side: never shown, but never lost. Newest first.
+	 */
+	unplaced: ArtifactVersion[];
+}
+
 interface Snapshot {
 	base: string;
 	head: string;
@@ -26,13 +35,13 @@ const newestFirst = (a: ArtifactVersion, b: ArtifactVersion) =>
  * The carry rule: per side and path, the newest version attached to the exact
  * commit, else the newest attached to a commit this review saw as an earlier
  * head (or base), flagged outdated. Never git ancestry; pure, never drops a
- * version (all stay in `versions`).
+ * version (all stay in `versions` or `unplaced`).
  */
 export function resolveArtifacts(
 	versions: ArtifactVersion[],
 	earlier: Snapshot[],
 	current: Snapshot,
-): ArtifactRow[] {
+): ResolvedArtifacts {
 	const patchsets = {
 		base: new Map<string, number>(),
 		head: new Map<string, number>(),
@@ -75,5 +84,10 @@ export function resolveArtifacts(
 		const after = shown("head", path);
 		if (before || after) rows.push({ path, before, after });
 	}
-	return rows;
+	const unplaced = versions
+		.filter(
+			(v) => v.commit !== current[v.side] && !patchsets[v.side].has(v.commit),
+		)
+		.sort(newestFirst);
+	return { rows, unplaced };
 }
