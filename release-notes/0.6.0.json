@@ -1,0 +1,442 @@
+{
+	"version": "0.6.0",
+	"date": "2026-12-06",
+	"notes": [
+		{
+			"id": "CAR-130",
+			"kind": "new",
+			"prs": [273],
+			"text": "A line split into several, or several joined into one, now reads as one group with a bracket, marking only the text that changed."
+		},
+		{
+			"id": "CAR-47",
+			"kind": "new",
+			"prs": [297],
+			"text": "Home's Your turn shows the PRs waiting on you, and every PR shows who holds its turn. Hand a PR on from the verdict card's Next line or with Pass to…, which replaces Waiting on."
+		},
+		{
+			"id": "CAR-335",
+			"kind": "new",
+			"prs": [302],
+			"text": "A personal glossary per review. Select a word and press the book icon to define it; terms are underlined in the diff, and your agent can add them too."
+		},
+		{
+			"id": "CAR-204",
+			"kind": "new",
+			"prs": [319],
+			"text": "Edit the one-tap questions. On Global settings, or with the pen next to the questions; a question can be a skill, like /rereview."
+		},
+		{
+			"id": "CAR-376",
+			"kind": "new",
+			"prs": [323],
+			"text": "Switch between latest and rc from Global settings"
+		},
+		{
+			"id": "CAR-370",
+			"kind": "new",
+			"prs": [325],
+			"text": "Connect the Chrome extension from Global settings."
+		},
+		{
+			"id": "CAR-423",
+			"kind": "new",
+			"prs": [355],
+			"text": "Auto-install updates (Global settings, off by default)"
+		},
+		{
+			"id": "CAR-413",
+			"kind": "new",
+			"prs": [367],
+			"text": "The browser extension's icon counts the PRs waiting on you"
+		},
+		{
+			"id": "CAR-256",
+			"kind": "improved",
+			"prs": [204],
+			"text": "In the since view, a file that's no longer part of the PR now takes Ask agent and comments on its lines (a line only the earlier patch set had is commented on that patch set's commit; its other lines say \"File no longer in the PR\"), and shows the threads and agent conversations written on those lines."
+		},
+		{
+			"id": "CAR-95",
+			"kind": "improved",
+			"prs": [213],
+			"text": "A comment on code that moved elsewhere in its file now follows it and says \"moved since\"; a comment whose line has a look-alike elsewhere is listed as rewritten instead of guessing."
+		},
+		{
+			"id": "CAR-325",
+			"kind": "improved",
+			"prs": [272],
+			"text": "Reviews stay fast as fetches and review data pile up: crb packs its clones of your repositories in the background once a day while they're idle."
+		},
+		{
+			"id": "CAR-345",
+			"kind": "improved",
+			"prs": [294],
+			"text": "The image toolbar stays pinned under the file header over the whole file, including the file-level rows and threads under the picture."
+		},
+		{
+			"id": "CAR-350",
+			"kind": "improved",
+			"prs": [301],
+			"text": "Shorter release notes. Each note shows a one-line summary, with details on expand."
+		},
+		{
+			"id": "CAR-354",
+			"kind": "improved",
+			"prs": [306],
+			"text": "A split line that also gains an argument now groups through its closing line."
+		},
+		{
+			"id": "CAR-269",
+			"kind": "improved",
+			"prs": [311],
+			"text": "Since view: a Markdown file that only the earlier push changed opens Rendered too."
+		},
+		{
+			"id": "CAR-189",
+			"kind": "improved",
+			"prs": [312],
+			"text": "Large images load without the server holding them whole in memory."
+		},
+		{
+			"id": "CAR-268",
+			"kind": "improved",
+			"prs": [314],
+			"text": "Rendered Markdown shows every image in the repo, not only changed ones. Details: a changed image has a button that shows its before and after."
+		},
+		{
+			"id": "CAR-365",
+			"kind": "improved",
+			"prs": [315],
+			"text": "A Markdown file too large to render now shows Rendered greyed out with \"Too large to render\" instead of no switch at all."
+		},
+		{
+			"id": "CAR-368",
+			"kind": "improved",
+			"prs": [316],
+			"text": "Faster pages on Windows when crb has lots of git work to do."
+		},
+		{
+			"id": "CAR-357",
+			"kind": "improved",
+			"prs": [318],
+			"text": "Glossary definitions show Markdown, and file paths link to the file"
+		},
+		{
+			"id": "CAR-356",
+			"kind": "improved",
+			"prs": [320],
+			"text": "Select text in Rendered Markdown to comment, ask the agent or add a glossary term"
+		},
+		{
+			"id": "CAR-367",
+			"kind": "improved",
+			"prs": [321],
+			"text": "Home opens faster after crb restarts or updates: reviews you haven't touched since are no longer read again."
+		},
+		{
+			"id": "CAR-373",
+			"kind": "improved",
+			"prs": [322],
+			"text": "Marks stay on their lines when a change is regrouped."
+		},
+		{
+			"id": "CAR-390",
+			"kind": "improved",
+			"prs": [329],
+			"text": "Sugar-skull flair around the page. Paint splashes on file headers that dry when a file is done, a papel picado progress meter, marigold blooms when a file or the review is finished, calavera verdicts, filigree on section headings, a painted spinner, petal bursts and other small touches."
+		},
+		{
+			"id": "CAR-419",
+			"kind": "improved",
+			"prs": [346],
+			"text": "Replies and resolves land faster."
+		},
+		{
+			"id": "CAR-415",
+			"kind": "improved",
+			"prs": [347],
+			"text": "Home shows its rows at once, greying old ones while they refresh."
+		},
+		{
+			"id": "CAR-416",
+			"kind": "improved",
+			"prs": [348],
+			"text": "Reviews open faster."
+		},
+		{
+			"id": "CAR-417",
+			"kind": "improved",
+			"prs": [351],
+			"text": "Home loads without waiting on your GitHub teams."
+		},
+		{
+			"id": "CAR-422",
+			"kind": "improved",
+			"prs": [352],
+			"text": "The update offer refreshes when you point at it"
+		},
+		{
+			"id": "CAR-444",
+			"kind": "improved",
+			"prs": [373],
+			"text": "The since view shows only what changed between patch sets"
+		},
+		{
+			"id": "#201",
+			"kind": "fixed",
+			"prs": [201],
+			"text": "Updated dompurify to 3.4.17, which closes security advisories GHSA-c6gr-qvv4-5v3f, GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr"
+		},
+		{
+			"id": "CAR-225",
+			"kind": "fixed",
+			"prs": [213],
+			"text": "A comment inside a large block that was only re-indented now follows its line instead of showing as rewritten."
+		},
+		{
+			"id": "CAR-279",
+			"kind": "fixed",
+			"prs": [221],
+			"text": "Threads follow look-alike lines that swap places"
+		},
+		{
+			"id": "CAR-294",
+			"kind": "fixed",
+			"prs": [258],
+			"text": "Threads follow look-alike lines swapped further apart"
+		},
+		{
+			"id": "CAR-333",
+			"kind": "fixed",
+			"prs": [281],
+			"text": "Ticking part of a cluster keeps its carried lines carried."
+		},
+		{
+			"id": "CAR-344",
+			"kind": "fixed",
+			"prs": [286],
+			"text": "Numbered lists in rendered Markdown now count up like on GitHub."
+		},
+		{
+			"id": "CAR-343",
+			"kind": "fixed",
+			"prs": [291],
+			"text": "Since view: an SVG shown as Image whose mode was put back since now shows that change's row and box under the picture, instead of only the picture while the bar says \"1 to read\"."
+		},
+		{
+			"id": "CAR-332",
+			"kind": "fixed",
+			"prs": [293],
+			"text": "Since view: the left side shows the earlier patch set's whole file again."
+		},
+		{
+			"id": "CAR-346",
+			"kind": "fixed",
+			"prs": [295],
+			"text": "Agent error messages never show a secret."
+		},
+		{
+			"id": "CAR-349",
+			"kind": "fixed",
+			"prs": [300],
+			"text": "On Windows, a git that crb stops (maintenance giving way to an open, a timeout) no longer leaves a stray process running and holding the clone."
+		},
+		{
+			"id": "CAR-352",
+			"kind": "fixed",
+			"prs": [304],
+			"text": "On Windows, opening a review no longer fails with a permission error when crb has just finished with the same repo."
+		},
+		{
+			"id": "CAR-353",
+			"kind": "fixed",
+			"prs": [305],
+			"text": "On Windows, clone maintenance now runs at idle CPU priority, so it gives way to other work on the machine."
+		},
+		{
+			"id": "CAR-359",
+			"kind": "fixed",
+			"prs": [307],
+			"text": "Windows: closing an agent no longer leaves its processes running"
+		},
+		{
+			"id": "CAR-362",
+			"kind": "fixed",
+			"prs": [313],
+			"text": "A crashed agent's chip stays red; agent conversations stay at the newest answer."
+		},
+		{
+			"id": "CAR-366",
+			"kind": "fixed",
+			"prs": [317],
+			"text": "Telemetry no longer reports another machine taking over the device's mailbox branch after crb was stopped mid-push and the next pushes failed offline."
+		},
+		{
+			"id": "CAR-414",
+			"kind": "fixed",
+			"prs": [344],
+			"text": "PR search results on Home open in a new tab with middle-click or Ctrl+click."
+		},
+		{
+			"id": "CAR-432",
+			"kind": "fixed",
+			"prs": [362],
+			"text": "A stalled GitHub fetch no longer hangs a review. After 5 minutes it says so, with Retry."
+		},
+		{
+			"id": "CAR-431",
+			"kind": "fixed",
+			"prs": [364],
+			"text": "A carried-over thread no longer lands on a copy of its code after a nearby block moved."
+		},
+		{
+			"id": "CAR-443",
+			"kind": "fixed",
+			"prs": [372],
+			"text": "Marks carry through more than one push"
+		}
+	],
+	"none": [
+		{
+			"id": "CAR-331",
+			"prs": [293],
+			"why": "fixed with CAR-332"
+		},
+		{
+			"id": "CAR-348",
+			"prs": [299],
+			"why": "contributor docs"
+		},
+		{
+			"id": "CAR-351",
+			"prs": [303],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-361",
+			"prs": [308, 339],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-360",
+			"prs": [309],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-363",
+			"prs": [310],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-355",
+			"prs": [313],
+			"why": "same fix as CAR-362"
+		},
+		{
+			"id": "CAR-385",
+			"prs": [324],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-408",
+			"prs": [328],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-388",
+			"prs": [330],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-389",
+			"prs": [330],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-406",
+			"prs": [331],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-404",
+			"prs": [333],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-401",
+			"prs": [335],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-403",
+			"prs": [337],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-402",
+			"prs": [338],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-412",
+			"prs": [341],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-400",
+			"prs": [342],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-364",
+			"prs": [343],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-420",
+			"prs": [350],
+			"why": "traces only; nothing a reviewer sees changes"
+		},
+		{
+			"id": "CAR-424",
+			"prs": [353],
+			"why": "tooling"
+		},
+		{
+			"id": "CAR-426",
+			"prs": [354],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-427",
+			"prs": [356],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-428",
+			"prs": [358],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-434",
+			"prs": [365],
+			"why": "tooling"
+		},
+		{
+			"id": "CAR-435",
+			"prs": [366],
+			"why": "a comment in a workflow"
+		},
+		{
+			"id": "CAR-441",
+			"prs": [370],
+			"why": "release tooling"
+		},
+		{
+			"id": "CAR-448",
+			"prs": [376],
+			"why": "test hooks only"
+		}
+	]
+}
