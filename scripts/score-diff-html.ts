@@ -100,11 +100,32 @@ export function changedLines(a: string[], b: string[]): Set<number> {
 	return out;
 }
 
+/** Rows kept around a changed row; a longer stretch of unchanged rows folds to one line. */
+const AROUND = 4;
+
 function pre(text: string, other: string, sbs: boolean): string {
 	const lines = text.split("\n");
 	const changed = changedLines(other.split("\n"), lines);
-	const body = lines
-		.map((line, i) => {
+	// Headings (hunks, runs, files) stay: they say where a row is.
+	const near = (i: number) => {
+		for (let k = i - AROUND; k <= i + AROUND; k++)
+			if (changed.has(k)) return true;
+		return /^(@@ |── |=== )/.test(lines[i] as string);
+	};
+	const shown: (string | number)[] = [];
+	lines.forEach((_, i) => {
+		if (near(i)) shown.push(i);
+		else if (typeof shown[shown.length - 1] === "string") {
+			const n = Number((shown.pop() as string).slice(1)) + 1;
+			shown.push(`#${n}`);
+		} else shown.push("#1");
+	});
+	const body = shown
+		.map((at) => {
+			if (typeof at === "string")
+				return `<span class="row r">⋯ ${at.slice(1)} unchanged row(s)</span>`;
+			const i = at;
+			const line = lines[i] as string;
 			const ch = changed.has(i) ? " c" : "";
 			if (sbs && line.includes(" │ ")) {
 				const at = line.indexOf(" │ ");
