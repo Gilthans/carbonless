@@ -526,7 +526,7 @@ function shapes(texts: readonly string[]) {
  * goes on with it (an operator, a comma, an opening bracket, a `\`). Not
  * `.` or `?`, which end sentences in comments.
  */
-const ENDS_OPEN = /[([{,=+\-|&\\]\s*$/u;
+export const ENDS_OPEN = /[([{,=+\-|&\\]\s*$/u;
 
 /**
  * Per kind (`()`, `[]`, `{}`), prefix sums of each line's opening minus

@@ -68,6 +68,16 @@ export type Channel = "rc" | "latest";
 export const CHECK_EVERY_MS = 60 * 60_000;
 
 /**
+ * How long a finished soft check (checkSoon: hovering or opening the
+ * offer, CAR-422) answers the next ones instead of asking the registry
+ * again: every tab's hovers share it, so pointing at the offer again and
+ * again never floods npm. The hourly and Global settings' checks don't
+ * start it: a hover right after one asks once more, which costs one
+ * request, and keeps the window measurable from the page.
+ */
+export const CHECK_FRESH_MS = 30_000;
+
+/**
  * How long crb keeps answering "restarting" before it stops: every open
  * page polls /api/update more often than this while an update is on offer
  * (UPDATE_WATCH_MS), so each shows the update and waits to reload.
@@ -150,6 +160,8 @@ export interface UpdaterOptions {
 	/** Reads the remembered channel's file (default: fs; tests hold it). */
 	readChannelFile?: (file: string) => Promise<string>;
 	checkEveryMs?: number;
+	/** CHECK_FRESH_MS, other in tests. */
+	freshMs?: number;
 	service?: () => Promise<Service | null>;
 	/** Stops the server and exits with `code` (crb serve's shutdown). */
 	exit: (code: number) => void;
@@ -232,6 +244,8 @@ export class Updater {
 	#service: Service | null = null;
 	#timer: NodeJS.Timeout | null = null;
 	#checking: Promise<void> | null = null;
+	/** When the last soft check finished (the clock's ms), for checkSoon. */
+	#softDone: number | null = null;
 	#channel: Channel;
 	/** The channel chosen (config.json, or the page since): over the remembered one. */
 	#chosen: Channel | null;
@@ -594,9 +608,13 @@ export class Updater {
 					newer !== null && newer.length <= 64 && isNewer(newer, current)
 						? newer
 						: null;
-				// Auto-install takes only what this answer named (CAR-423).
-				this.#confirmed = answer ? valid : null;
-				if (valid !== null) this.#available = valid;
+				// Never while an update is under way: the version being
+				// installed stays the one every page shows and waits for.
+				const idle = this.#state === "idle" && !this.#starting;
+				// Auto-install takes only what this answer named and was
+				// applied as the offer (CAR-423).
+				this.#confirmed = answer && valid !== null && idle ? valid : null;
+				if (valid !== null && idle) this.#available = valid;
 				else if (
 					answer &&
 					this.#replaceOffer &&
@@ -621,6 +639,29 @@ export class Updater {
 			void this.autoInstallIfIdle();
 		})();
 		return this.#checking;
+	}
+
+	/**
+	 * A soft check (the offer's hover and What's new, CAR-422): none when
+	 * one finished within CHECK_FRESH_MS (its answer stands), else one (a
+	 * check under way is shared). Repeated, they ask the registry once per
+	 * window. Never rejects.
+	 */
+	checkSoon(): Promise<void> {
+		// An update under way: nothing to offer meanwhile.
+		if (this.#starting || this.#state !== "idle") return Promise.resolve();
+		const done = this.#softDone;
+		const fresh = this.#o.freshMs ?? CHECK_FRESH_MS;
+		if (
+			this.#checking === null &&
+			done !== null &&
+			this.#now().getTime() - done < fresh
+		) {
+			return Promise.resolve();
+		}
+		return (this.#checking ?? this.checkNow()).finally(() => {
+			this.#softDone = this.#now().getTime();
+		});
 	}
 
 	/** Resolves once the check under way (if any) is done; starts none. */
@@ -1010,6 +1051,18 @@ export const serveChecksOff = (opts: {
 	!opts.canRestart ? "unavailable" : opts.configCheck ? null : "config";
 
 /**
+ * Test only: `$CRB_UPDATE_FRESH_MS`, a positive whole number of ms, over
+ * CHECK_FRESH_MS (an e2e test widens the window so a slow runner can't
+ * outlast it). Unset or anything else: null, the real window.
+ */
+export function freshMsFrom(env: NodeJS.ProcessEnv): number | null {
+	const raw = env.CRB_UPDATE_FRESH_MS?.trim();
+	if (!raw || !/^\d{1,10}$/.test(raw)) return null;
+	const ms = Number(raw);
+	return ms > 0 ? ms : null;
+}
+
+/**
  * The updater of this crb: on when it is a build npm served
  * (isFromNpm) and neither `$CRB_NO_UPDATE_CHECK` nor config.json's
  * `updates.check: false` turns it off (`off`: "config", or "unavailable"
@@ -1037,11 +1090,13 @@ export function updaterFor(opts: {
 				? null
 				: "local-build");
 	const enabled = off === null;
+	const freshMs = freshMsFrom(env);
 	return new Updater({
 		build: opts.build,
 		enabled,
 		...(off ? { off } : {}),
 		install: enabled ? detectInstall(root) : null,
+		...(freshMs !== null ? { freshMs } : {}),
 		...(opts.channel ? { channel: opts.channel } : {}),
 		...(opts.saveChannel ? { saveChannel: opts.saveChannel } : {}),
 		...(opts.autoInstall ? { autoInstall: true } : {}),

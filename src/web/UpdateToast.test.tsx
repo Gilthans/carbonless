@@ -107,9 +107,12 @@ function serve(opts: {
 	post?: () => Response;
 	/** Holds a GET /api/update's answer (read at its start) until it settles. */
 	hold?: () => Promise<void> | undefined;
+	/** POST /api/update/check's answer (default: 404). */
+	check?: () => Response | Promise<Response>;
 }) {
 	const posts: unknown[] = [];
 	const busy: unknown[] = [];
+	const checks: unknown[] = [];
 	const asked = { version: 0, update: 0 };
 	vi.stubGlobal(
 		"fetch",
@@ -137,6 +140,10 @@ function serve(opts: {
 					dropped: 0,
 				});
 			}
+			if (url === "/api/update/check" && init?.method === "POST") {
+				checks.push(init.body ? JSON.parse(String(init.body)) : null);
+				return (await opts.check?.()) ?? json(404, {});
+			}
 			if (url === "/api/update" && init?.method === "POST") {
 				posts.push(JSON.parse(String(init.body)));
 				return (
@@ -162,7 +169,7 @@ function serve(opts: {
 			return json(404, {});
 		}),
 	);
-	return { posts, asked, busy };
+	return { posts, asked, busy, checks };
 }
 
 let reload: ReturnType<typeof vi.fn>;
@@ -858,6 +865,84 @@ describe("UpdateToast", () => {
 			);
 		});
 	}
+
+	it("hovering or focusing the offer checks once more (soft); a newer version replaces the shown one in place, never emptied (CAR-422)", async () => {
+		let info = OFFER;
+		let open: () => void = () => {};
+		const NEWEST = { ...OFFER, available: "0.4.0" };
+		const { checks } = serve({
+			info: () => info,
+			check: () =>
+				new Promise<Response>((r) => {
+					open = () => {
+						info = NEWEST;
+						r(json(200, NEWEST));
+					};
+				}),
+		});
+		show();
+		const t = await toast();
+		const button = within(t).getByTestId("update-open");
+		fireEvent.mouseEnter(button);
+		await waitFor(() => expect(checks).toEqual([{ soft: true }]));
+		// Checking: a spinner in the icon's place, the shown version stays.
+		await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+		expect(t.textContent).toContain("v0.3.0");
+		// A focus while one is out asks no second one.
+		fireEvent.focus(button);
+		expect(checks).toHaveLength(1);
+		act(() => open());
+		await waitFor(() => expect(t.textContent).toContain("v0.4.0"));
+		expect(button.hasAttribute("aria-busy")).toBe(false);
+		// Focus (a keyboard) checks too, once the last one is done.
+		fireEvent.blur(button);
+		fireEvent.focus(button);
+		await waitFor(() => expect(checks).toHaveLength(2));
+		act(() => open());
+	});
+
+	it("opening What's new checks too (a tap has no hover): it shows the newer version, and its Update installs that one (CAR-422)", async () => {
+		let info = OFFER;
+		const NEWEST = { ...OFFER, available: "0.4.0" };
+		const { checks, posts } = serve({
+			info: () => info,
+			check: () => {
+				info = NEWEST;
+				return json(200, NEWEST);
+			},
+		});
+		show();
+		await toast();
+		fireEvent.click(screen.getByTestId("update-open"));
+		await waitFor(() => expect(checks.length).toBeGreaterThan(0));
+		expect(checks.every((c) => JSON.stringify(c) === '{"soft":true}')).toBe(
+			true,
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Update to v0.4.0" }),
+		);
+		await waitFor(() => expect(posts).toEqual([{ version: "0.4.0" }]));
+	});
+
+	it("Update refused because the offer moved on since it was shown: What's new shows the newer one to confirm, nothing else installs (CAR-422)", async () => {
+		let info = OFFER;
+		const { posts } = serve({
+			info: () => info,
+			post: () => {
+				info = { ...OFFER, available: "0.4.0" };
+				return json(409, { error: "0.3.0 is not the update on offer" });
+			},
+		});
+		show();
+		await toast();
+		await clickUpdate("0.3.0");
+		// Asked again, not failed: the newer one, its own Update.
+		await screen.findByRole("button", { name: "Update to v0.4.0" });
+		expect(screen.getByTestId("whats-new").hasAttribute("open")).toBe(true);
+		expect((await toast()).dataset.state).toBe("available");
+		expect((await toast()).textContent).toContain("v0.4.0");
+		expect(posts).toEqual([{ version: "0.3.0" }]);
+	});
 
 	it("a refused Update: the failure, with the server's reason", async () => {
 		serve({

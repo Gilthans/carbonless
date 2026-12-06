@@ -7,7 +7,10 @@
  *           connected crb;
  *   update  only from the connected crb's origin, relayed to the worker
  *           (which owns the update listener); anything else is refused
- *           without waking it.
+ *           without waking it;
+ *   turn-changed  the same, to make the worker fetch the turn count at
+ *           once. It carries no numbers (extra fields are dropped), so a
+ *           page can't put a count on the badge.
  * Note: while this frame is open the extension isn't idle, so Chrome holds
  * back installing a downloaded update; crb removes the frame after each
  * reply.
@@ -35,7 +38,11 @@ const OUTCOMES: readonly UpdateOutcome[] = [
 function parseRequest(data: unknown): BridgeRequest | null {
 	if (typeof data !== "object" || data === null) return null;
 	const { ns, type, id } = data as Record<string, unknown>;
-	if (ns !== MSG || (type !== "status" && type !== "update")) return null;
+	if (
+		ns !== MSG ||
+		(type !== "status" && type !== "update" && type !== "turn-changed")
+	)
+		return null;
 	if (typeof id !== "string" || id.length === 0 || id.length > 200) return null;
 	return { ns: MSG, type, id };
 }
@@ -69,13 +76,48 @@ async function update(origin: string): Promise<UpdateOutcome> {
 	}
 }
 
+/** Asks the worker to fetch the turn count; ok when it took the poke. */
+async function turnChanged(origin: string): Promise<boolean> {
+	const crb = await getCrb();
+	if (crb?.origin !== origin) return false;
+	try {
+		const ok: unknown = await chrome.runtime.sendMessage({
+			ns: MSG,
+			type: "turn-changed",
+		});
+		return ok === true;
+	} catch {
+		return false;
+	}
+}
+
 async function answer(
 	req: BridgeRequest,
 	origin: string,
 ): Promise<BridgeReply> {
-	return req.type === "status"
-		? { ns: MSG, type: "status", id: req.id, status: await status(origin) }
-		: { ns: MSG, type: "update", id: req.id, outcome: await update(origin) };
+	switch (req.type) {
+		case "status":
+			return {
+				ns: MSG,
+				type: "status",
+				id: req.id,
+				status: await status(origin),
+			};
+		case "update":
+			return {
+				ns: MSG,
+				type: "update",
+				id: req.id,
+				outcome: await update(origin),
+			};
+		case "turn-changed":
+			return {
+				ns: MSG,
+				type: "turn-changed",
+				id: req.id,
+				ok: await turnChanged(origin),
+			};
+	}
 }
 
 /** Starts answering the embedding page; nothing when not in a frame. */

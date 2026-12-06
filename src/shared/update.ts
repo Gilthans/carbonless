@@ -107,6 +107,15 @@ export interface UpdateRequest {
 	version: string;
 }
 
+/**
+ * `POST /api/update/check`'s body (optional): `soft` skips the check when
+ * one finished moments ago (hovering or opening the offer, CAR-422); none:
+ * always checks (Global settings' Check for updates).
+ */
+export interface CheckRequest {
+	soft?: boolean;
+}
+
 /** `POST /api/update/channel`'s body: the channel to follow from now on. */
 export interface ChannelRequest {
 	channel: "rc" | "latest";

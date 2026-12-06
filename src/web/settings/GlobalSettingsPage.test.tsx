@@ -10,7 +10,9 @@ import {
 	RouterProvider,
 } from "@tanstack/react-router";
 import {
+	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -332,6 +334,71 @@ describe("GlobalSettingsPage", () => {
 			}),
 		).toBeInTheDocument();
 		expect(calls.filter((c) => c === "POST /api/update")).toHaveLength(1);
+	});
+
+	it("pointing at the offer's What's new or Update checks once more; a newer version replaces it in place, the row never turning to Checking (CAR-422)", async () => {
+		let now: UpdateInfo = { ...INFO, ...OFFER };
+		let release: () => void = () => {};
+		const calls = serve({
+			get: () => now,
+			check: () =>
+				new Promise<Response>((r) => {
+					release = () => {
+						now = {
+							...now,
+							available: "0.3.0-rc.8",
+							command: "npm install -g carbonless-review@0.3.0-rc.8",
+						};
+						r(json(200, now));
+					};
+				}),
+		});
+		show();
+		const r = await screen.findByTestId("update-result");
+		expect(r).toHaveTextContent("v0.3.0-rc.7available");
+		const checks = () =>
+			calls.filter((c) => c === "POST /api/update/check").length;
+		fireEvent.mouseEnter(within(r).getByRole("button", { name: "What's new" }));
+		await waitFor(() => expect(checks()).toBe(1));
+		// The shown offer stays while it checks, a spinner in its icon's place.
+		await waitFor(() =>
+			expect(screen.getByTestId("update-result")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			),
+		);
+		const icon = within(screen.getByTestId("update-result")).getByRole("img", {
+			name: "Update available",
+		});
+		expect(icon.querySelector(".animate-spin")).not.toBeNull();
+		expect(screen.getByTestId("update-result")).toHaveAttribute(
+			"data-state",
+			"available",
+		);
+		expect(screen.getByTestId("update-result")).toHaveTextContent(
+			"v0.3.0-rc.7available",
+		);
+		act(() => release());
+		await waitFor(() =>
+			expect(screen.getByTestId("update-result")).toHaveTextContent(
+				"v0.3.0-rc.8available",
+			),
+		);
+		expect(screen.getByTestId("update-result")).not.toHaveAttribute(
+			"aria-busy",
+		);
+		expect(
+			within(screen.getByTestId("update-result"))
+				.getByRole("img", { name: "Update available" })
+				.querySelector(".animate-spin"),
+		).toBeNull();
+		fireEvent.focus(
+			within(screen.getByTestId("update-result")).getByRole("button", {
+				name: "Update",
+			}),
+		);
+		await waitFor(() => expect(checks()).toBe(2));
+		act(() => release());
 	});
 
 	it("unsaved work: the page's Update asks first, as the toast's does", async () => {

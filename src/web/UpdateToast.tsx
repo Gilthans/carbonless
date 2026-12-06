@@ -18,6 +18,14 @@ import {
 import type { BusyReport, UpdateInfo } from "../shared/update";
 import { ApiError, fetchJson } from "./api";
 import { useTypedUnsent, useUnsaved } from "./files/useSetStates";
+import {
+	checkingTrigger,
+	checkOffer,
+	fetchUpdate,
+	OFFER_CHECK_KEY,
+	UPDATE_KEY,
+	useOfferCheck,
+} from "./offerCheck";
 import { SpinnerIcon } from "./Spinner";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
@@ -29,7 +37,7 @@ import {
 import { Command, IconButton } from "./UpdateCommand";
 import { WhatsNewModal } from "./WhatsNew";
 
-export { Command };
+export { Command, fetchUpdate, UPDATE_KEY };
 
 /** How often the page asks whether an update is on offer, when none is. */
 const UPDATE_POLL_MS = 10 * 60_000;
@@ -57,7 +65,8 @@ const DISMISSED = "crb:update-dismissed";
 const INSTALLED_SEEN = "crb:update-installed-seen";
 
 /**
- * How often a tab with something typed and unsent says so again (the server forgets a tab's "busy" after BUSY_TTL_MS,
+ * How often a tab with something typed and unsent says so again (the
+ * server forgets a tab's "busy" after BUSY_TTL_MS,
  * src/server/update/idle.ts).
  */
 export const BUSY_REPORT_MS = 30_000;
@@ -70,11 +79,6 @@ const TAB = (() => {
 		return `tab-${Math.random().toString(36).slice(2)}`;
 	}
 })();
-
-export const UPDATE_KEY = ["update"] as const;
-
-export const fetchUpdate = () =>
-	fetchJson<UpdateInfo>("/api/update", { cache: "no-store" });
 
 function readDismissed(key = DISMISSED): string | null {
 	try {
@@ -181,7 +185,14 @@ export function UpdateToast(props: { children?: ReactNode }) {
 	const [flowUpdate] = useState(
 		() => (version: string) => update.current(version),
 	);
-	const [whatsNew] = useState(() => () => setWhatsNewOpen("offer"));
+	const client = useQueryClient();
+	// Opening it checks once more (CAR-422): a tap (no hover) or a quick
+	// click still gets the newest version, replacing the shown one in place.
+	const [whatsNew] = useState(() => () => {
+		checkOffer(client);
+		setWhatsNewOpen("offer");
+	});
+	// What an auto-install installed (CAR-423): its notes, nothing to check.
 	const [whatsNewInstalled] = useState(
 		() => () => setWhatsNewOpen("installed"),
 	);
@@ -196,9 +207,13 @@ export function UpdateToast(props: { children?: ReactNode }) {
 		queryFn: fetchUpdate,
 		enabled: false,
 	});
+	const data = info.data;
 	return (
 		<FlowContext.Provider value={{ phase, update: flowUpdate, whatsNew }}>
 			{props.children}
+			{/* Wherever auto-install could be on (not only while it is: a tab
+			    must have said so before another tab turns it on). */}
+			{data && data.checksOff === null && !data.byHand && <BusyReporter />}
 			<Toast
 				phase={phase}
 				setPhase={setPhase}
@@ -209,7 +224,7 @@ export function UpdateToast(props: { children?: ReactNode }) {
 			<WhatsNewModal
 				open={whatsNewOpen !== false && !busy}
 				onClose={() => setWhatsNewOpen(false)}
-				info={info.data}
+				info={data}
 				onUpdate={(version) => void flowUpdate(version)}
 				installed={whatsNewOpen === "installed"}
 			/>
@@ -226,12 +241,16 @@ function Toast(props: {
 }) {
 	const { phase, setPhase } = props;
 	const client = useQueryClient();
-	const [dismissed, setDismissed] = useState<string | null>(readDismissed);
+	const [dismissed, setDismissed] = useState<string | null>(() =>
+		readDismissed(),
+	);
 	const [installedSeen, setInstalledSeen] = useState<string | null>(() =>
 		readDismissed(INSTALLED_SEEN),
 	);
 	const [failureDismissed, setFailureDismissed] = useState<string | null>(null);
 	const unsaved = useUnsaved();
+	// Pointing at the offer checks once more (CAR-422).
+	const offer = useOfferCheck();
 	const unsavedNow = useRef(unsaved);
 	unsavedNow.current = unsaved;
 	// crb runs `version` now: this page's code is the old one. Reloads at
@@ -395,8 +414,10 @@ function Toast(props: {
 			return;
 		}
 		setPhase({ kind: "updating", version, since: Date.now() });
-		// A poll still out must not land after the POST's answer, over it.
+		// A poll (or a soft check) still out must not land after the
+		// POST's answer, over it.
 		await client.cancelQueries({ queryKey: UPDATE_KEY });
+		await client.cancelQueries({ queryKey: OFFER_CHECK_KEY });
 		try {
 			const answer = await fetchJson<UpdateInfo>("/api/update", {
 				method: "POST",
@@ -405,6 +426,22 @@ function Toast(props: {
 			});
 			client.setQueryData(UPDATE_KEY, answer);
 		} catch (error) {
+			// Refused because the offer moved on since it was shown (a newer
+			// one found meanwhile, CAR-422): never that one silently; What's
+			// new shows it, for the reviewer to confirm.
+			if (error instanceof ApiError && error.status === 409) {
+				const now = await fetchUpdate().catch(() => null);
+				if (
+					now?.state === "idle" &&
+					now.available !== null &&
+					now.available !== version
+				) {
+					client.setQueryData(UPDATE_KEY, now);
+					setPhase({ kind: "idle" });
+					props.whatsNew();
+					return;
+				}
+			}
 			// Unreachable: it may be stopping already; the wait tells.
 			if (error instanceof ApiError && error.status !== 0) {
 				setPhase({
@@ -418,211 +455,156 @@ function Toast(props: {
 	};
 	props.updateRef.current = update;
 
-	// Wherever auto-install could be on (not only while it is: a tab must
-	// have said so before another tab turns it on).
-	const reporter =
-		data && data.checksOff === null && !data.byHand ? <BusyReporter /> : null;
-	const card = (() => {
-		if (phase.kind === "updating") {
-			return (
-				<ToastSlot>
-					<div
-						role="status"
-						data-testid="update-toast"
-						data-state="updating"
-						className={`${CARD} min-h-12 justify-center`}
-					>
-						<span className="flex items-center gap-2 py-2 pr-2">
-							<SpinnerIcon className="shrink-0 text-accent" />
-							<span className="min-w-0 truncate">
-								Updating to <b className="font-semibold">v{phase.version}</b>…
-							</span>
-						</span>
-					</div>
-				</ToastSlot>
-			);
-		}
-
-		if (phase.kind === "back") {
-			return (
-				<ToastSlot>
-					<div
-						role="status"
-						data-testid="update-toast"
-						data-state="back"
-						className={`${CARD} min-h-12 justify-center`}
-					>
-						<div className="flex items-center gap-2">
-							<CheckCircleIcon
-								size={16}
-								aria-hidden
-								className="shrink-0 text-ok"
-							/>
-							<span className="min-w-0 flex-1 truncate">
-								Updated to <b className="font-semibold">v{phase.version}</b>
-							</span>
-							<Tooltip content="Load the new version" describe={false}>
-								{(trigger) => (
-									<button
-										type="button"
-										{...trigger}
-										onClick={() => window.location.reload()}
-										className={TEXT_BUTTON}
-									>
-										Reload
-									</button>
-								)}
-							</Tooltip>
-						</div>
-					</div>
-				</ToastSlot>
-			);
-		}
-
-		const failure =
-			phase.kind === "failed"
-				? phase
-				: data?.failed && data.failed.version !== failureDismissed
-					? data.failed
-					: null;
-		if (failure) {
-			return (
-				<ToastSlot>
-					<div
-						role="alert"
-						data-testid="update-toast"
-						data-state="failed"
-						className={`${CARD} gap-1 pb-2`}
-					>
-						<div className="flex items-center gap-2">
-							<AlertIcon size={16} aria-hidden className="shrink-0 text-bad" />
-							<span className="min-w-0 flex-1 truncate font-semibold">
-								Update to v{failure.version} failed
-							</span>
-							{data?.oneClick && data.available === failure.version && (
-								<Tooltip content="Try again" describe={false}>
-									{(trigger) => (
-										<button
-											type="button"
-											{...trigger}
-											onClick={() => void update(failure.version)}
-											className={TEXT_BUTTON}
-										>
-											Retry
-										</button>
-									)}
-								</Tooltip>
-							)}
-							<IconButton
-								label="Dismiss"
-								onClick={() => dismissFailure(failure.version)}
-							>
-								<XIcon size={16} aria-hidden />
-							</IconButton>
-						</div>
-						<pre
-							data-testid="update-output"
-							className="max-h-32 overflow-auto rounded bg-code px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all text-code-ink mr-2"
-						>
-							{failure.tail}
-						</pre>
-						{failure.command && <Command command={failure.command} />}
-					</div>
-				</ToastSlot>
-			);
-		}
-
-		// Auto-installed (CAR-423): what it installed, until opened or dismissed.
-		const installed = data?.installed;
-		if (installed && installed.version !== installedSeen) {
-			const seen = () => {
-				writeDismissed(installed.version, INSTALLED_SEEN);
-				setInstalledSeen(installed.version);
-			};
-			return (
-				<ToastSlot>
-					<div
-						role="status"
-						data-testid="update-toast"
-						data-state="installed"
-						className={`${CARD} min-h-12 justify-center`}
-					>
-						<div className="flex items-center gap-1">
-							<Tooltip
-								content={`What's new in v${installed.version}`}
-								describe={false}
-							>
-								{(trigger) => (
-									<button
-										type="button"
-										{...trigger}
-										data-testid="update-open"
-										onClick={() => {
-											seen();
-											props.whatsNewInstalled();
-										}}
-										className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-3 text-left hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent"
-									>
-										<CheckCircleIcon
-											size={16}
-											aria-hidden
-											className="shrink-0 text-ok"
-										/>
-										<span className="min-w-0 truncate">
-											<b className="font-semibold">Updated</b>{" "}
-											<span className="font-mono text-ink-soft">
-												v{installed.version}
-											</span>
-										</span>
-										<ChevronRightIcon
-											size={16}
-											aria-hidden
-											className="ml-auto shrink-0 text-muted"
-										/>
-									</button>
-								)}
-							</Tooltip>
-							<IconButton label="Dismiss" onClick={seen}>
-								<XIcon size={16} aria-hidden />
-							</IconButton>
-						</div>
-					</div>
-				</ToastSlot>
-			);
-		}
-
-		// Running a withdrawn version: the Withdrawn banner offers it (one offer).
-		if (!data?.available || data.available === dismissed || data.withdrawn) {
-			return null;
-		}
-		const version = data.available;
+	if (phase.kind === "updating") {
 		return (
 			<ToastSlot>
 				<div
 					role="status"
 					data-testid="update-toast"
-					data-state="available"
+					data-state="updating"
+					className={`${CARD} min-h-12 justify-center`}
+				>
+					<span className="flex items-center gap-2 py-2 pr-2">
+						<SpinnerIcon />
+						<span className="min-w-0 truncate">
+							Updating to <b className="font-semibold">v{phase.version}</b>…
+						</span>
+					</span>
+				</div>
+			</ToastSlot>
+		);
+	}
+
+	if (phase.kind === "back") {
+		return (
+			<ToastSlot>
+				<div
+					role="status"
+					data-testid="update-toast"
+					data-state="back"
+					className={`${CARD} min-h-12 justify-center`}
+				>
+					<div className="flex items-center gap-2">
+						<CheckCircleIcon
+							size={16}
+							aria-hidden
+							className="shrink-0 text-ok"
+						/>
+						<span className="min-w-0 flex-1 truncate">
+							Updated to <b className="font-semibold">v{phase.version}</b>
+						</span>
+						<Tooltip content="Load the new version" describe={false}>
+							{(trigger) => (
+								<button
+									type="button"
+									{...trigger}
+									onClick={() => window.location.reload()}
+									className={TEXT_BUTTON}
+								>
+									Reload
+								</button>
+							)}
+						</Tooltip>
+					</div>
+				</div>
+			</ToastSlot>
+		);
+	}
+
+	const failure =
+		phase.kind === "failed"
+			? phase
+			: data?.failed && data.failed.version !== failureDismissed
+				? data.failed
+				: null;
+	if (failure) {
+		return (
+			<ToastSlot>
+				<div
+					role="alert"
+					data-testid="update-toast"
+					data-state="failed"
+					className={`${CARD} gap-1 pb-2`}
+				>
+					<div className="flex items-center gap-2">
+						<AlertIcon size={16} aria-hidden className="shrink-0 text-bad" />
+						<span className="min-w-0 flex-1 truncate font-semibold">
+							Update to v{failure.version} failed
+						</span>
+						{data?.oneClick && data.available === failure.version && (
+							<Tooltip content="Try again" describe={false}>
+								{(trigger) => (
+									<button
+										type="button"
+										{...trigger}
+										onClick={() => void update(failure.version)}
+										className={TEXT_BUTTON}
+									>
+										Retry
+									</button>
+								)}
+							</Tooltip>
+						)}
+						<IconButton
+							label="Dismiss"
+							onClick={() => dismissFailure(failure.version)}
+						>
+							<XIcon size={16} aria-hidden />
+						</IconButton>
+					</div>
+					<pre
+						data-testid="update-output"
+						className="max-h-32 overflow-auto rounded bg-code px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all text-code-ink mr-2"
+					>
+						{failure.tail}
+					</pre>
+					{failure.command && <Command command={failure.command} />}
+				</div>
+			</ToastSlot>
+		);
+	}
+
+	// Auto-installed (CAR-423): what it installed, until opened or dismissed.
+	const installed = data?.installed;
+	if (installed && installed.version !== installedSeen) {
+		const seen = () => {
+			writeDismissed(installed.version, INSTALLED_SEEN);
+			setInstalledSeen(installed.version);
+		};
+		return (
+			<ToastSlot>
+				<div
+					role="status"
+					data-testid="update-toast"
+					data-state="installed"
 					className={`${CARD} min-h-12 justify-center`}
 				>
 					<div className="flex items-center gap-1">
-						{/* The whole offer is the one button: it opens What's new. */}
-						<Tooltip content={`What's new in v${version}`} describe={false}>
+						<Tooltip
+							content={`What's new in v${installed.version}`}
+							describe={false}
+						>
 							{(trigger) => (
 								<button
 									type="button"
 									{...trigger}
 									data-testid="update-open"
-									onClick={props.whatsNew}
-									className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-line-strong bg-pressed px-3 text-left hover:border-accent hover:brightness-125 focus-visible:outline-2 focus-visible:outline-accent active:translate-y-px active:brightness-100 motion-reduce:active:translate-y-0"
+									onClick={() => {
+										seen();
+										props.whatsNewInstalled();
+									}}
+									className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-3 text-left hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent"
 								>
-									<DownloadIcon
+									<CheckCircleIcon
 										size={16}
 										aria-hidden
-										className="shrink-0 text-accent"
+										className="shrink-0 text-ok"
 									/>
 									<span className="min-w-0 truncate">
-										<b className="font-semibold">Update available</b>{" "}
-										<span className="font-mono text-ink-soft">v{version}</span>
+										<b className="font-semibold">Updated</b>{" "}
+										<span className="font-mono text-ink-soft">
+											v{installed.version}
+										</span>
 									</span>
 									<ChevronRightIcon
 										size={16}
@@ -632,18 +614,67 @@ function Toast(props: {
 								</button>
 							)}
 						</Tooltip>
-						<IconButton label="Dismiss" onClick={() => dismiss(version)}>
+						<IconButton label="Dismiss" onClick={seen}>
 							<XIcon size={16} aria-hidden />
 						</IconButton>
 					</div>
 				</div>
 			</ToastSlot>
 		);
-	})();
+	}
+
+	// Running a withdrawn version: the Withdrawn banner offers it (one offer).
+	if (!data?.available || data.available === dismissed || data.withdrawn) {
+		return null;
+	}
+	const version = data.available;
 	return (
-		<>
-			{reporter}
-			{card}
-		</>
+		<ToastSlot>
+			<div
+				role="status"
+				data-testid="update-toast"
+				data-state="available"
+				className={`${CARD} min-h-12 justify-center`}
+			>
+				<div className="flex items-center gap-1">
+					{/* The whole offer is the one button: it opens What's new. */}
+					<Tooltip content={`What's new in v${version}`} describe={false}>
+						{(trigger) => (
+							<button
+								type="button"
+								{...checkingTrigger(trigger, offer.check)}
+								data-testid="update-open"
+								aria-busy={offer.checking || undefined}
+								onClick={props.whatsNew}
+								className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-line-strong bg-pressed px-3 text-left hover:border-accent hover:brightness-125 focus-visible:outline-2 focus-visible:outline-accent active:translate-y-px active:brightness-100 motion-reduce:active:translate-y-0"
+							>
+								{/* Checking for a newer one: the spinner in the icon's place. */}
+								{offer.checking ? (
+									<SpinnerIcon className="shrink-0 text-accent" />
+								) : (
+									<DownloadIcon
+										size={16}
+										aria-hidden
+										className="shrink-0 text-accent"
+									/>
+								)}
+								<span className="min-w-0 truncate">
+									<b className="font-semibold">Update available</b>{" "}
+									<span className="font-mono text-ink-soft">v{version}</span>
+								</span>
+								<ChevronRightIcon
+									size={16}
+									aria-hidden
+									className="ml-auto shrink-0 text-muted"
+								/>
+							</button>
+						)}
+					</Tooltip>
+					<IconButton label="Dismiss" onClick={() => dismiss(version)}>
+						<XIcon size={16} aria-hidden />
+					</IconButton>
+				</div>
+			</div>
+		</ToastSlot>
 	);
 }

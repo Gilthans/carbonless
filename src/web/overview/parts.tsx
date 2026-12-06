@@ -15,6 +15,7 @@ import {
 import type { ReactNode } from "react";
 import { numberOn } from "../../shared/diffHunk";
 import type { PrOverview, ReviewThread } from "../../shared/types";
+import { FiligreeLabel } from "../brand/Filigree";
 import { Tooltip } from "../Tooltip";
 import { safeHref } from "../ui";
 
@@ -28,7 +29,7 @@ export function Section(props: { label: string; children: ReactNode }) {
 			className="rounded-xl border border-line bg-surface"
 		>
 			<h2 className="rounded-t-xl border-b border-line bg-raised px-4 py-3 text-center text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase">
-				{props.label}
+				<FiligreeLabel label={props.label} />
 			</h2>
 			<div className="space-y-4 px-4 py-3">{props.children}</div>
 		</section>

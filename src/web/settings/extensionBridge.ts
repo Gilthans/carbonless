@@ -4,6 +4,7 @@ import {
 	EXTENSION_ID,
 	MSG,
 } from "../../shared/extension";
+import { browserKind } from "./browserKind";
 
 /** The extension's pages' origin: every message to or from it is checked against it. */
 export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
@@ -60,4 +61,42 @@ export function askExtension(
 		});
 		document.body.append(frame);
 	});
+}
+
+/** A poke waits this long for the extension: none installed never answers. */
+const POKE_TIMEOUT_MS = 1500;
+
+let pokeSeq = 0;
+let pokeOut = false;
+let pokeAgain = false;
+
+/**
+ * Tells the extension that Home's turn set changed, so its badge fetches
+ * now instead of at its next poll. Quiet with no extension (a short
+ * timeout, no throw, nothing logged). One frame at a time: a poke made
+ * while one is out is folded into a single trailing poke.
+ */
+export async function pokeExtension(): Promise<void> {
+	// Only Chrome can have the extension: elsewhere the frame would be an
+	// unknown-scheme URL (console errors, maybe a protocol prompt).
+	if (browserKind() !== "chrome") return;
+	if (pokeOut) {
+		pokeAgain = true;
+		return;
+	}
+	pokeOut = true;
+	try {
+		await askExtension(
+			{ ns: MSG, type: "turn-changed", id: `poke-${++pokeSeq}` },
+			{ timeoutMs: POKE_TIMEOUT_MS },
+		);
+	} catch {
+		// A poke is best effort.
+	} finally {
+		pokeOut = false;
+	}
+	if (pokeAgain) {
+		pokeAgain = false;
+		await pokeExtension();
+	}
 }

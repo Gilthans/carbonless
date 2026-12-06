@@ -73,6 +73,19 @@ const MAX_PAGES = 100;
  * checks finishing or re-running don't touch a PR's updatedAt.
  */
 export const DETAILS_MAX_AGE_MS = 2 * 3_600_000;
+/** How much of DETAILS_MAX_AGE_MS a PR's own max age may fall short by. */
+const DETAILS_SPREAD = 0.25;
+/**
+ * PR `number`'s own max age in a repo read: from 3/4 of DETAILS_MAX_AGE_MS
+ * to all of it, spread by the number (a multiplicative hash), so a repo's
+ * facts read together expire over half an hour, a batch a read, never all
+ * at once (CAR-415). Their next reads stay spread: each restarts its own
+ * clock.
+ */
+export function detailsMaxAge(number: number): number {
+	const spread = (Math.imul(number, 0x9e3779b1) >>> 0) / 2 ** 32;
+	return DETAILS_MAX_AGE_MS * (1 - spread * DETAILS_SPREAD);
+}
 /** Clock skew allowed between GitHub's updatedAt and ours when listing since a moment. */
 const LIST_MARGIN_MS = 5 * 60_000;
 /** What a refresh of one repo cost, from GraphQL's `rateLimit`. */
@@ -685,7 +698,7 @@ export interface Known {
  * Every open PR of `owner/repo` plus every one merged or closed at or after
  * `closedSince`, reusing `known` facts (by number) when the PR's updatedAt
  * is unchanged, its checks weren't running and they're younger than
- * DETAILS_MAX_AGE_MS. `listedSince` (ms): `known` holds every PR updated
+ * their detailsMaxAge. `listedSince` (ms): `known` holds every PR updated
  * before it, so the open list stops there (LIST_MARGIN_MS earlier); known
  * open PRs it didn't reach are kept, or read again once too old. A PR
  * closing moves its updatedAt, so the closed list (always complete) still
@@ -732,16 +745,22 @@ export async function fetchRepoPrs(
 	const fresh = (k: Known | undefined): k is Known =>
 		k !== undefined &&
 		k.facts.checks !== "running" &&
-		now - k.readAt < DETAILS_MAX_AGE_MS;
-	const kept: PrFacts[] = [];
+		now - k.readAt < detailsMaxAge(k.facts.number);
+	let kept: PrFacts[] = [];
 	const stale: (PrId & { updatedAt: string })[] = [];
 	const seen = new Set<number>();
+	// Some PR is read again only for its age (unchanged, checks done).
+	let aged = false;
+	const old = (k: Known) => k.facts.checks !== "running" && !fresh(k);
 	for (const { number, updatedAt } of listed) {
 		if (seen.has(number)) continue;
 		seen.add(number);
 		const k = known.get(number);
 		if (fresh(k) && k.facts.updatedAt === updatedAt) kept.push(k.facts);
-		else stale.push({ owner, repo, number, updatedAt });
+		else {
+			if (k && k.facts.updatedAt === updatedAt && old(k)) aged = true;
+			stale.push({ owner, repo, number, updatedAt });
+		}
 	}
 	// Known open PRs the list didn't reach (it stopped at known history) or
 	// skipped (a PR updated between two pages' reads moves to a page already
@@ -750,7 +769,39 @@ export async function fetchRepoPrs(
 	for (const [number, k] of known) {
 		if (seen.has(number) || k.facts.state !== "OPEN") continue;
 		if (fresh(k)) kept.push(k.facts);
-		else stale.push({ owner, repo, number, updatedAt: k.facts.updatedAt });
+		else {
+			if (old(k)) aged = true;
+			stale.push({ owner, repo, number, updatedAt: k.facts.updatedAt });
+		}
+	}
+	// A PR read again for its age: the last batch takes the kept PRs nearest
+	// their own max age (past the spread's start), so PRs expire a batch at
+	// a time, never a query for a PR or two each read (CAR-415). Read
+	// together, they're due together again. Only then: a read of PRs that
+	// moved alone (a busy repo, most reads) tops up nothing, or each would
+	// read the ripe ones early, about a fifth more PR nodes a day.
+	const room =
+		aged && stale.length % DETAILS_BATCH
+			? DETAILS_BATCH - (stale.length % DETAILS_BATCH)
+			: 0;
+	if (room > 0) {
+		const ripe = (f: PrFacts) => {
+			const k = known.get(f.number);
+			return k ? (now - k.readAt) / detailsMaxAge(f.number) : 0;
+		};
+		const near = kept
+			.map((f) => ({ f, ripe: ripe(f) }))
+			.filter(({ ripe }) => ripe >= 1 - DETAILS_SPREAD)
+			.sort((a, b) => b.ripe - a.ripe || a.f.number - b.f.number)
+			.slice(0, room)
+			.map(({ f }) => f);
+		if (near.length > 0) {
+			const topped = new Set(near);
+			kept = kept.filter((f) => !topped.has(f));
+			for (const f of near) {
+				stale.push({ owner, repo, number: f.number, updatedAt: f.updatedAt });
+			}
+		}
 	}
 	// Newest first, open and closed together: the rows a reviewer most
 	// likely wants land first (owner, 2026-11-24), and each batch's rows
@@ -802,41 +853,52 @@ export async function fetchViewer(signal?: AbortSignal): Promise<Person> {
 	return viewer;
 }
 
+/** The viewer's orgs (their logins) and teams (`org/slug`). */
+export interface ViewerOrgs {
+	orgs: string[];
+	teams: string[] | null;
+}
+
 /**
- * The viewer's teams as `org/slug`; null when they can't be read (a token
- * without `read:org`): a team's review request then isn't counted as the
- * viewer's.
+ * The viewer's orgs and teams in one query (CAR-417: Home's teams and the waiting-on
+ * suggestions' orgs were two). Without `read:org` GitHub refuses the orgs:
+ * none, and teams null (a team's review request then isn't counted as the
+ * viewer's). An org GitHub won't show (SAML SSO the token isn't authorized
+ * for) comes back null in partial data: left out, the others kept.
  */
-export async function fetchViewerTeams(
+export async function fetchViewerOrgs(
 	login: string,
 	signal?: AbortSignal,
-): Promise<string[] | null> {
-	if (!OWNER.test(login)) return null;
+): Promise<ViewerOrgs> {
+	if (!OWNER.test(login)) return { orgs: [], teams: null };
 	try {
 		const data = await graphql(
 			[
 				"-f",
-				`query=query { viewer { organizations(first: 100) { nodes { login teams(first: 100, userLogins: [${JSON.stringify(login)}]) { nodes { slug } } } } } }`,
+				`query=query { viewer { organizations(first: 100) { nodes { login teams(first: 100, userLogins: [${JSON.stringify(login)}]) { nodes { slug } } } } } rateLimit { cost remaining resetAt } }`,
 			],
-			"your teams",
+			"your organizations and teams",
 			newCost(),
 			signal,
+			(out) => hasData(out) && rec(rec(JSON.parse(out)).data).viewer != null,
 		);
+		const orgs: string[] = [];
 		const teams: string[] = [];
 		for (const org of list(rec(data.viewer).organizations)) {
 			const name = str(rec(org).login);
-			if (!name) continue;
+			if (!name || !OWNER.test(name)) continue;
+			orgs.push(name);
 			for (const t of list(rec(org).teams)) {
 				const slug = str(rec(t).slug);
 				if (slug) teams.push(`${name}/${slug}`);
 			}
 		}
-		return teams;
+		return { orgs, teams };
 	} catch (error) {
 		// Only a missing scope means "unknown"; other failures keep what
 		// the caller knew.
 		if (error instanceof GhError && /scope|read:org/i.test(error.message)) {
-			return null;
+			return { orgs: [], teams: null };
 		}
 		throw error;
 	}
@@ -885,23 +947,21 @@ export async function fetchViewerRepos(
 	return { names, truncated: cursor !== null };
 }
 
-const ORGS_QUERY =
-	"query { viewer { organizations(first: 100) { nodes { login } } } rateLimit { cost remaining resetAt } }";
 const MEMBERS_QUERY = `query($org: String!, $cursor: String) { organization(login: $org) { membersWithRole(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { login avatarUrl } } } rateLimit { cost remaining resetAt } }`;
 /** At most this many pages (100 each) of one org's members. */
 const ORG_MEMBERS_MAX_PAGES = 10;
 
 /**
- * The members of the viewer's orgs (one query for the orgs, one per page
- * of 100 members, each 1 point). Without `read:org` GitHub refuses the
- * orgs: none. An org GitHub refuses (SAML SSO the token isn't authorized
- * for, forbidden: no org, or no members, in its partial answer) is
- * answered and named in `skipped`; one that fails as a retry may fix (no
- * answer: offline, a 5xx, a rate limit) is named in `failed`, the rest
- * kept. Only when every org failed that way does it throw. `truncated`
- * when an org stopped at the page cap.
+ * The members of `orgs` (the viewer's, fetchViewerOrgs), one query per
+ * page of 100 members, each 1 point. An org GitHub refuses (SAML SSO the
+ * token isn't authorized for, forbidden: no org, or no members, in its
+ * partial answer) is answered and named in `skipped`; one that fails as a
+ * retry may fix (no answer: offline, a 5xx, a rate limit) is named in
+ * `failed`, the rest kept. Only when every org failed that way does it
+ * throw. `truncated` when an org stopped at the page cap.
  */
 export async function fetchOrgMembers(
+	orgs: readonly string[],
 	options: { maxPages?: number; signal?: AbortSignal } = {},
 ): Promise<{
 	people: Person[];
@@ -910,25 +970,6 @@ export async function fetchOrgMembers(
 	failed: string[];
 }> {
 	const { maxPages = ORG_MEMBERS_MAX_PAGES, signal } = options;
-	let orgs: string[];
-	try {
-		// An org GitHub won't show comes back null in partial data: left out.
-		const data = await graphql(
-			["-f", `query=${ORGS_QUERY}`],
-			"your organizations",
-			newCost(),
-			signal,
-			(out) => hasData(out) && rec(rec(JSON.parse(out)).data).viewer != null,
-		);
-		orgs = list(rec(data.viewer).organizations)
-			.map((o) => str(rec(o).login))
-			.filter((o): o is string => o !== null && OWNER.test(o));
-	} catch (error) {
-		if (error instanceof GhError && /scope|read:org/i.test(error.message)) {
-			return { people: [], truncated: false, skipped: [], failed: [] };
-		}
-		throw error;
-	}
 	const people = new Map<string, Person>();
 	let truncated = false;
 	const skipped: string[] = [];

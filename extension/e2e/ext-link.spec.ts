@@ -122,30 +122,34 @@ test.describe("Chrome's own matching (RF3)", () => {
 		// differs from the last URL (a same-document jump runs no rules,
 		// and would keep the last page's marks).
 		//
-		// The two rules' scripts come in no fixed order: Chrome applies a
-		// load's matching rules in its own order, so "seen" may run before
-		// "lit" (CI: seen, not yet lit, on /pull/12/). So a page that should
-		// light waits for "lit" itself; a page that shouldn't waits for
-		// "seen" (Chrome evaluated this load), then lets the page's queue
-		// run (a later "lit" would land there), then finds no "lit".
+		// The two rules' scripts come in no fixed order, and a load may get
+		// one without the other: Chrome applies a load's matching rules in
+		// its own order, so "seen" may run before "lit" (CI: seen, not yet
+		// lit, on /pull/12/), and a load can run "lit" and never "seen"
+		// (CI: lit, no seen for 10 s, on /pull/12/). So a page that should
+		// light loads until one load has both marks; a page that shouldn't
+		// waits for "seen" (Chrome evaluated this load), then lets the
+		// page's queue run (a later "lit" would land there), then finds no
+		// "lit".
 		const tab = await context.newPage();
 		const html = tab.locator("html");
-		const load = async (url: string, mark: string) =>
-			expect(async () => {
-				await tab.goto("about:blank");
-				await tab.goto(url);
-				await expect(html).toHaveAttribute(attr(mark), "1", {
-					timeout: 1_000,
-				});
-				// Bounded: a URL whose loads never get the mark fails here,
-				// naming it, rather than as the whole test's timeout.
-			}, `no ${mark} on ${url}`).toPass({ timeout: 20_000 });
-		const expectLit = async (url: string) => {
-			await load(url, PROBE_LIT);
-			await expect(html, url).toHaveAttribute(attr(PROBE_SEEN), "1");
-		};
+		const load = async (url: string, marks: string[]) =>
+			expect(
+				async () => {
+					await tab.goto("about:blank");
+					await tab.goto(url);
+					for (const mark of marks)
+						await expect(html).toHaveAttribute(attr(mark), "1", {
+							timeout: 1_000,
+						});
+					// Bounded: a URL whose loads never get the marks fails here,
+					// naming it, rather than as the whole test's timeout.
+				},
+				`no ${marks.join(" + ")} on ${url}`,
+			).toPass({ timeout: 20_000 });
+		const expectLit = (url: string) => load(url, [PROBE_LIT, PROBE_SEEN]);
 		const expectUnlit = async (url: string) => {
-			await load(url, PROBE_SEEN);
+			await load(url, [PROBE_SEEN]);
 			// Tasks already queued in the page run before these timers do.
 			for (let i = 0; i < 5; i++)
 				await tab.evaluate(() => new Promise((r) => setTimeout(r, 0)));

@@ -91,10 +91,16 @@ export async function registerHomeRoutes(
 		// A repo's rows (in the view, or picked in its settings: any repo);
 		// `fresh=1` reads GitHub now (Refresh, Retry, a save after a failed pick);
 		// `seen=N`: a first read's answer after its Nth batch (RepoHome.progress);
-		// `whole=1`: the page shows a whole list, so only a whole one answers.
+		// `whole=1`: the page shows a whole list, so only a whole one answers;
+		// `wait=1`: a refresh is out (RepoHome.refreshing), answer once it's done.
 		scope.get<{
 			Params: { owner: string; repo: string };
-			Querystring: { fresh?: unknown; seen?: unknown; whole?: unknown };
+			Querystring: {
+				fresh?: unknown;
+				seen?: unknown;
+				whole?: unknown;
+				wait?: unknown;
+			};
 		}>("/api/home/repos/:owner/:repo", (request) => {
 			const { owner, repo } = request.params;
 			if (!validOwnerRepo(owner, repo)) {
@@ -110,6 +116,7 @@ export async function registerHomeRoutes(
 			return home.repo(owner, repo, {
 				fresh: request.query.fresh === "1",
 				whole: request.query.whole === "1",
+				wait: request.query.wait === "1",
 				...(seen === undefined ? {} : { seen: Number(seen) }),
 			});
 		});

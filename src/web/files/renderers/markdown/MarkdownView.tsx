@@ -95,9 +95,11 @@ import {
 } from "../../threadPlacement";
 import { wordMarks } from "../../wordDiff";
 import { VIEW_BAR } from "../ViewSwitch";
+import { ImageChangeDialog } from "./ImageChangeDialog";
 import {
 	failedImageWhy,
 	type ImageFile,
+	imageChange,
 	imageResolver,
 	remoteImageUrl,
 } from "./images";
@@ -113,20 +115,23 @@ import {
 	hiddenChange,
 	type LineAnchor,
 	lineAnchor,
-	orphanSource,
 	rebuildSides,
 	type Tone,
 } from "./markdownDoc";
 import {
+	IMAGE_CHANGE_ATTR,
+	imageSettled,
 	loadRemoteImage,
 	type PairHtml,
 	renderBlocks,
 	renderPair,
+	settleLoaded,
 	sideBlocks,
 	stillImage,
 } from "./renderBlocks";
 import { renderedRange } from "./renderedSelection";
 import { alignTables, syncTableScroll } from "./tableAlign";
+import { CHANGE_CONTROL } from "./visibleText";
 
 /**
  * The Rendered view of a Markdown file (CAR-167, spec "The Rendered
@@ -213,10 +218,14 @@ export function MarkdownView(props: {
 		(props.files ?? []).map((f) => [
 			f.index,
 			f.path,
+			f.oldPath ?? null,
 			f.status,
 			f.binary,
 			f.lfs ?? false,
 			f.submodule,
+			f.oldSize ?? null,
+			f.newSize ?? null,
+			f.sameBlob ?? false,
 		]),
 	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the list.
@@ -242,8 +251,19 @@ export function MarkdownView(props: {
 			if (!sides) return "failed" as const;
 			const oldBlocks = blocksOf(sides.old);
 			const newBlocks = blocksOf(sides.new);
+			// The old side's own path when the file moved: the base's in the
+			// full diff, the compared patch set's in the since view.
+			const mdOldPath = from === undefined ? file.oldPath : hunks.data.oldPath;
+			const where = (s: "old" | "new") => ({
+				mdPath: file.path,
+				...(mdOldPath === undefined ? {} : { mdOldPath }),
+				files,
+				side: s,
+				...(from === undefined ? {} : { from }),
+			});
 			const side = (s: "old" | "new") =>
-				imageResolver({ mdPath: file.path, files, revision, side: s, from });
+				imageResolver({ ...where(s), revision });
+			const change = (s: "old" | "new") => imageChange(where(s));
 			const oldSide = sideBlocks(sides.old, oldBlocks);
 			const newSide = sideBlocks(sides.new, newBlocks);
 			const pairs = new Map<string, PairHtml | null>();
@@ -251,8 +271,14 @@ export function MarkdownView(props: {
 				sides,
 				oldBlocks,
 				newBlocks,
-				oldHtml: renderBlocks(sides.old, oldBlocks, { image: side("old") }),
-				newHtml: renderBlocks(sides.new, newBlocks, { image: side("new") }),
+				oldHtml: renderBlocks(sides.old, oldBlocks, {
+					image: side("old"),
+					imageChange: change("old"),
+				}),
+				newHtml: renderBlocks(sides.new, newBlocks, {
+					image: side("new"),
+					imageChange: change("new"),
+				}),
 				pair: (o: number, n: number): PairHtml | null => {
 					const key = `${o}:${n}`;
 					if (!pairs.has(key)) {
@@ -261,6 +287,8 @@ export function MarkdownView(props: {
 							renderPair(oldSide, o, newSide, n, {
 								image: side("new"),
 								oldImage: side("old"),
+								imageChange: change("new"),
+								oldImageChange: change("old"),
 							}),
 						);
 					}
@@ -270,7 +298,16 @@ export function MarkdownView(props: {
 		} catch {
 			return "failed" as const;
 		}
-	}, [hunks.data, context.data, count, file.path, files, revision, from]);
+	}, [
+		hunks.data,
+		context.data,
+		count,
+		file.path,
+		file.oldPath,
+		files,
+		revision,
+		from,
+	]);
 	// The units on it (the clusters or the since pieces, with their marks)
 	// and where each sits: again on each mark, cheaply.
 	const model = useMemo(() => {
@@ -312,16 +349,6 @@ export function MarkdownView(props: {
 						onSinceMark: (p, cross) => marks.current.onSinceMark?.(p, cross),
 					});
 					if (!mark) continue;
-					// An orphan run's lines (CAR-328): base lines have no number
-					// here, so it sits by its rows; none found shows Text.
-					const source = piece.orphan
-						? orphanSource(
-								hunks.data?.hunks ?? [],
-								piece,
-								piece.key === undefined ? undefined : clusters.get(piece.key),
-							)
-						: undefined;
-					if (source === null) return "failed" as const;
 					const entry = piece.key ? props.kinds?.get(piece.key) : undefined;
 					const control: UnitControl = {
 						cluster: mark.cluster,
@@ -330,21 +357,15 @@ export function MarkdownView(props: {
 						ws: mark.cluster.whitespaceOnly === true,
 						// A piece of its own isn't its neighbour's: only gone says
 						// where it came from.
-						// An orphan run (CAR-216) says only that it wasn't reviewed.
-						entry:
-							!piece.orphan && (mark.whole || entry?.kind === "gone")
-								? entry
-								: undefined,
+						entry: mark.whole || entry?.kind === "gone" ? entry : undefined,
 						carried: mark.whole?.carried,
-						sinceOnly: piece.orphan ? "unreviewed" : piece.kind,
-						...(source ? { orphan: { del: source.del, add: source.add } } : {}),
+						sinceOnly: piece.kind,
 					};
 					if (ignoreWs && control.ws) continue;
 					units.push({
 						key: `p:${piece.hunk}:${piece.line}`,
 						old: piece.old,
 						new: piece.new,
-						...(source?.place === undefined ? {} : { place: source.place }),
 						control,
 					});
 				}
@@ -466,13 +487,28 @@ export function MarkdownView(props: {
 		const onError = (e: Event) => {
 			const img = e.target;
 			if (img instanceof HTMLImageElement) {
+				imageSettled(img);
 				stillImage(img, failedImageWhy(img.getAttribute("src") ?? "", from));
 			}
 		};
+		// A loaded image's skeleton goes (principle 8: a loading image is a
+		// skeleton in its place, never a blank); one already in, at once.
+		const onLoad = (e: Event) => {
+			if (e.target instanceof HTMLImageElement) imageSettled(e.target);
+		};
+		settleLoaded(el);
 		el.addEventListener("error", onError, true);
-		return () => el.removeEventListener("error", onError, true);
+		el.addEventListener("load", onLoad, true);
+		return () => {
+			el.removeEventListener("error", onError, true);
+			el.removeEventListener("load", onLoad, true);
+		};
 	}, [ready, from]);
 	const idBase = useId();
+	// The changed image whose change shows (its file's index), CAR-268.
+	const [changeOf, setChangeOf] = useState<number | null>(null);
+	const changeFile =
+		changeOf === null ? undefined : files.find((f) => f.index === changeOf);
 
 	// Where each line shows: the row of the block holding it (a folded
 	// block's fold while it is closed), by a key the rows carry.
@@ -1389,12 +1425,8 @@ export function MarkdownView(props: {
 		// A change the rendering doesn't show (an HTML comment, a dropped
 		// attribute, a blank line, old rendering as new): its changed lines
 		// as source under the block, each side in its column (principle 2).
-		// Not an orphan run's: its lines show as source below, all of them.
 		const hid = hiddenChange({
-			row: {
-				...row,
-				units: row.units.filter((k) => !units.get(k)?.orphan),
-			},
+			row,
 			oldHtml,
 			newHtml,
 			units: model.lines,
@@ -1425,38 +1457,6 @@ export function MarkdownView(props: {
 			unified = under(unified, rows(true, true));
 			if (dels.length > 0) left = under(left, rows(true, false));
 			if (adds.length > 0) right = under(right, rows(false, true));
-		}
-		// Orphan runs (CAR-216/328): changed against the base, unchanged since
-		// the compared patch set, so the rendering shows no change of theirs;
-		// their lines as source, as the line view shows them (principle 2).
-		// Each run on its own, in order: its removed lines, then its added.
-		const orphans = controls.flatMap(({ key, u }) =>
-			u.orphan ? [{ key, ...u.orphan }] : [],
-		);
-		if (orphans.length > 0) {
-			const label = `Not reviewed in PS${from}`;
-			const rows = (
-				<>
-					{orphans.map((o) => (
-						<HiddenChange
-							key={o.key}
-							del={o.del}
-							add={o.add}
-							label={label}
-							testId="md-orphan"
-						/>
-					))}
-				</>
-			);
-			const under = (cell: ReactNode, more: ReactNode) => (
-				<>
-					{cell}
-					{more}
-				</>
-			);
-			unified = under(unified, rows);
-			// Base lines aren't the compared patch set's: all on the new side.
-			right = under(right, rows);
 		}
 		const chips = controls.flatMap(({ key, u }) => {
 			const chip = unitChips(u, from);
@@ -1602,13 +1602,17 @@ export function MarkdownView(props: {
 		<>
 			{bar}
 			{props.head}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates the remote-image placeholders' and summaries' clicks. */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates the remote-image placeholders', the image change controls' and summaries' clicks. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the placeholders are buttons, keyboard included. */}
 			<div
 				ref={docRef}
 				data-testid="md-doc"
 				data-changed={changed || undefined}
-				onClick={onDocClick}
+				onClick={(e) => {
+					const index = imageChangeOf(e);
+					if (index === null) onDocClick(e);
+					else setChangeOf(index);
+				}}
 				className="md-doc bg-surface py-2"
 			>
 				{hasExtra(TOP) && (
@@ -1627,8 +1631,7 @@ export function MarkdownView(props: {
 				)}
 			</div>
 			{from !== undefined && hunks.data && (
-				// As the line view says them (SinceNotes): to read only in the
-				// full diff, or nothing to read since.
+				// As the line view says it (SinceNotes): nothing to read since.
 				<SinceNotes
 					from={from}
 					clusters={file.clusters}
@@ -1640,8 +1643,28 @@ export function MarkdownView(props: {
 					answer={props.sinceAnswer}
 				/>
 			)}
+			{changeFile && (
+				<ImageChangeDialog
+					file={changeFile}
+					revision={revision}
+					{...(from === undefined ? {} : { from })}
+					sideBySide={props.sideBySide}
+					onClose={() => setChangeOf(null)}
+				/>
+			)}
 		</>
 	);
+}
+
+/**
+ * A click on a changed image's change control (renderBlocks'
+ * `changeButton`, CAR-268): its file's index, else null.
+ */
+function imageChangeOf(event: MouseEvent<HTMLDivElement>): number | null {
+	const button = (event.target as Element).closest(CHANGE_CONTROL);
+	if (!button || !event.currentTarget.contains(button)) return null;
+	const raw = button.getAttribute(IMAGE_CHANGE_ATTR) ?? "";
+	return /^\d+$/.test(raw) ? Number(raw) : null;
 }
 
 /**
@@ -1654,13 +1677,9 @@ export function MarkdownView(props: {
 function HiddenChange(props: {
 	del: readonly string[];
 	add: readonly string[];
-	/** Its icon's name: why the lines show as source. */
-	label?: string;
-	testId?: string;
 	delWords?: readonly (readonly Mark[])[];
 	addWords?: readonly (readonly Mark[])[];
 }) {
-	const label = props.label ?? "Not visible when rendered";
 	const row = (
 		kind: "del" | "add",
 		text: string,
@@ -1690,17 +1709,17 @@ function HiddenChange(props: {
 	);
 	return (
 		<div
-			data-testid={props.testId ?? "md-hidden"}
+			data-testid="md-hidden"
 			className="mt-1 flex min-w-0 items-start gap-2"
 		>
-			<Tooltip content={label} describe={false} lazy>
+			<Tooltip content="Not visible when rendered" describe={false} lazy>
 				{(trigger) => (
 					// Focusable without a tab stop, so a tap shows the name.
 					<span
 						{...trigger}
 						tabIndex={-1}
 						role="img"
-						aria-label={label}
+						aria-label="Not visible when rendered"
 						data-testid="md-hidden-icon"
 						className="mt-0.5 shrink-0 text-warn"
 					>
@@ -1777,9 +1796,7 @@ interface UnitControl {
 	entry?: KindEntry;
 	carried?: ClusterView["carried"];
 	linesCarried?: ClusterView["linesCarried"];
-	sinceOnly?: "reverted" | "removed" | "unreviewed";
-	/** An orphan run's lines (CAR-216/328), shown as source under its block. */
-	orphan?: { del: string[]; add: string[] };
+	sinceOnly?: "reverted" | "removed";
 }
 
 /** A unit's chips, as the line view's kind row shows them. */

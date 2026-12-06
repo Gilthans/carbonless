@@ -11,6 +11,7 @@ import {
 } from "./hunkPairs";
 import {
 	ALIGN_WORD_OPS,
+	ENDS_OPEN,
 	GROUP_MAX_LINES,
 	HUNK_ALIGN_WORD_OPS,
 	lineSimilarity,
@@ -142,6 +143,26 @@ describe("hunkItems", () => {
 		expect(texts(items.pairs)).toEqual([["a b c", "a b c"]]);
 	});
 
+	it("a line holding none of the one line, inside its split, stays in the group (CI counterexample, CAR-427)", () => {
+		// fast-check's counterexample (seed 1825082407): the run's middle
+		// line is empty, but the line before ends open (`,`), as a new
+		// argument's would (CAR-354).
+		const one = del(",b,");
+		const lines = ["( ", " ,", ",", "", ",", ",c),(a", ""].map(add);
+		const items = hunkItems([rows(one, ...lines)], 12_000_000);
+		expect(items.groups).toEqual([{ one, run: lines.slice(2, 5) }]);
+		expect(items.pairs).toEqual([]);
+	});
+
+	/** Per bracket kind, opened minus closed over `texts`. */
+	const net = (texts: readonly string[]) =>
+		["()", "[]", "{}"].map(([o, c]) => {
+			let n = 0;
+			for (const t of texts)
+				for (const ch of t) n += ch === o ? 1 : ch === c ? -1 : 0;
+			return n;
+		});
+
 	// Random hunks: rows of a small vocabulary, context and whitespace-only
 	// rows between, cut into view runs at random.
 	const vocab = fc.constantFrom("a", "b", "c", "(", ")", ",", " ");
@@ -209,12 +230,30 @@ describe("hunkItems", () => {
 						expect(r?.kind === "line" && r.line).toBe(l);
 						expect(l.kind).toBe(g.one.kind === "del" ? "add" : "del");
 					});
-					// Every run line shares a token with the one line.
+					// The run's first and last lines share a token with the one
+					// line. A line between may share none (CAR-354: a new
+					// argument in a split) only inside the run: the line before
+					// ends open, or a bracket the run's lines before it opened is
+					// still open, and it closes none the run didn't open. At most
+					// as many of those as lines sharing one.
 					const own = new Set(tokenize(g.one.text));
-					for (const l of g.run)
-						expect(tokenize(l.text).some((t) => t.trim() && own.has(t))).toBe(
-							true,
-						);
+					const shares = g.run.map((l) =>
+						tokenize(l.text).some((t) => t.trim() && own.has(t)),
+					);
+					expect(shares[0]).toBe(true);
+					expect(shares[shares.length - 1]).toBe(true);
+					const none = shares.filter((x) => !x).length;
+					expect(none).toBeLessThanOrEqual(shares.length - none);
+					shares.forEach((x, k) => {
+						if (x) return;
+						const before = g.run.slice(0, k).map((l) => l.text);
+						const through = [...before, g.run[k]?.text ?? ""];
+						expect(net(through).some((n) => n < 0)).toBe(false);
+						expect(
+							ENDS_OPEN.test(before[k - 1] ?? "") ||
+								net(before).some((n) => n > 0),
+						).toBe(true);
+					});
 				}
 				const want = hunkPairs(flat, b).filter(
 					([d, a]) => !grouped.has(d) && !grouped.has(a),

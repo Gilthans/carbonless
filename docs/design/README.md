@@ -29,7 +29,7 @@ uses is checked for WCAG AA in `src/web/theme.test.ts`; add new pairs there.
 | `cluster-seam` (utility) | where a cluster starts right under another of the same colour (same state, same row kind; e.g. two blocks of an added file, both unreviewed): a 1px hairline at the top of its first row, `canvas` at 45% over the row's own colour, so each cell reads a shade darker of itself. A background image: no height, under the text and the marks' washes, not on the rail. Never between clusters of different colours (their colours already part them), nor where a kind row, a thread, a cross-off note or a collapsed whitespace row sits between (owner, 2026-11-24) |
 | `line-picked` (utility) | lines picked by their numbers in Files changed: the numbers in `ink` on `accent` at 35%, the row under a 10% accent wash; Escape clears |
 | `shade`, `shadow-*` | the one shadow color and the shadows built from it |
-| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`brand-rule`, `cta`), never meaning |
+| `magenta` `orange` `yellow` `teal` `violet` | brand: logo, gradients (`BrushStroke`, `cta`), never meaning |
 
 ## Color semantics
 
@@ -830,8 +830,91 @@ earlier events" (the Load more button's style) sits above the rail.
 
 ## Flair
 
+- **Filigree (CAR-390).** Section labels sit between two mirrored
+  flourishes (`src/web/brand/Filigree.tsx`): swirls, petals and dots from
+  `label` to `magenta`. `FiligreeLabel` centres them on Overview's sections
+  (and their loading frames), Final Verdict's Blockers and Reviews, and the
+  verdict card, whose header is Overview's (the standing verdict a subtitle
+  under the title), Global settings' sections (Overview's heading bar,
+  `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
+  clear of Close, and its groups, small); Home's section labels take a
+  smaller `Flourish` pair.
+  Hidden from assistive tech; they shrink on a phone so a label never wraps.
 - **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
   Request changes, and "You approved / commented / requested changes", show a
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
   the 16px slot an octicon had. `SkullIcon` (`kind`: smile, talk, stern)
   is shared for other flair; it is always `aria-hidden`.
+- **Canvas pattern (CAR-400).** The body carries a 40px tile of two tiny
+  skulls (`ink-soft`, `canvas` eyes) and single dots (yellow, teal, magenta,
+  violet) on a 20px grid, at 12% (a third dimmer under 640px), scrolling with
+  the page. Not on Files changed (full diff and since view): the page sets
+  `data-plain-canvas` on `html` while it shows, and the canvas is plain
+  there. Page roots are transparent; everything that holds text or code
+  paints a solid background over it: cards, panels, sticky bars, drawers,
+  menus, tooltips. Home's view row and sections are panels like Overview's
+  (`surface`, `line` border, `rounded-xl`, a `raised` heading band). Text
+  that still sits right on the canvas (the footer, not-found and opening
+  text) gets a plain `bg-canvas` backing; a tone notice there uses
+  `canvas-tint-<tone>` (the tone at 10% over canvas, opaque) instead of
+  `bg-<tone>/10`, and `ErrorMessage` takes `onCanvas` for it.
+  `e2e/canvas.spec.ts` fails on visible text with no backing.
+- **Petal burst (CAR-404).** On the press that posts a reply, a new
+  comment, a verdict or a Retry of one (click, tap or Ctrl+Enter), 26
+  petals, dots and four-point stars in the five brand colours fly out of
+  the pressed control and fade (450 ms, `src/web/flair/`). On the press,
+  not on GitHub's answer; a write that then fails says so in its own
+  notice. None on load or a poll, none under reduced motion. A fixed
+  layer, `aria-hidden`, no pointer events.
+- **Papel picado meter** (CAR-402). The page's review meter on Files
+  changed is a row of small cut-paper flags (zigzag hem, a cut diamond)
+  on a thin brand-gradient string (`src/web/files/PicadoMeter.tsx`). Each
+  flag is a slice of the bar: green reviewed, grey to do, violet hatch
+  crossed off; brand colours only on the string. Green rounds to nearest
+  (a half down), and a nonzero share is at least one flag; one flag stays
+  to do while anything is left. Flag count follows the width (flags narrow
+  in a cramped meter). The loading skeleton keeps the meter's 20px slot.
+  After the reviewer's own mark, newly filled flags fill left to right
+  (50 ms apart, all started within 600 ms, each dropping from the string
+  in 140 ms); never on load, a poll or others' marks, nor with reduced
+  motion; unmarking is instant. A file header's meter uses the same flags,
+  smaller (at most 8, a diamond cut, no holes); the tree's 40px meter
+  stays a plain bar.
+- **Spinner and skeletons (CAR-406).** Every spinner (`SpinnerIcon`,
+  `src/web/Spinner.tsx`) is the logo's magnifier: its gradient ring
+  (magenta, orange, yellow, violet) spins on a `pressed` track, with three
+  paint drops (teal, magenta, yellow) from 14px up, over the logo's still
+  handle. Skeleton bars
+  sweep a faint magenta, yellow, teal band over the overlay grey
+  (`.skeleton-sweep`, `index.css`). Both hold still under reduced motion.
+- **File header splash (CAR-388).** Each file header on Files changed has a
+  paint splash flung in from the left, seeded by the file's path (same file,
+  same splash) in three brand hues (`src/web/brand/splashShapes.ts`, `Splash.tsx`).
+  It paints as a tint (`mix-blend-color`: the paint's hue at the header's
+  lightness), so text keeps its contrast while the paint reads clearly,
+  under a band of the header's own colour (`splash-band`: `--splash-bg` at
+  `--splash-band`, 35% raised, 50% finished; theme.test.ts). On a phone it
+  spans the whole header.
+  The review title gets one from each side (`TitleSplash`, seeded by the
+  review) under a 55% band of the header's surface.
+- **Marigold bloom** (`src/web/brand/Bloom.tsx`, CAR-401). The reviewer's
+  own mark finishing a file opens a small marigold on its header's status
+  icon (a since view's gone file, which has none: on its toggle; 450 ms;
+  several at once stagger 80 ms); the mark that brings the
+  review to 100% opens a big one at the meter's end, petals scattering over
+  the page (1 s). Never on load, reload, poll, another tab's marks or a
+  view switch (since view, Ignore whitespace); a
+  fixed overlay (no layout, no pointer, `aria-hidden`), under every bar
+  (the review's over its own progress bar only); none with reduced
+  motion. The move on to the next file it plays with scrolls there in a
+  short ease-out (`src/web/files/smoothScroll.ts`).
+- **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
+  off: the header's green wash) dries to a stain: the same seed's splash
+  without its flung lines, two drops in three, its blobs flattened into
+  pools, in `ok-fill` and `ok` only (green already means done there; a
+  violet stain would read as the brand violet of a bright splash). Its
+  header keeps the band every finished header has; the stain alone says
+  dried: multiplied (`mix-blend-multiply`) rather than tinted, so it
+  darkens the wash into damp pools (text only gains contrast,
+  `theme.test.ts`), where the wet paint's tint keeps the wash's lightness.
+- **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), a ~3px stroke in a 14px slot, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.
