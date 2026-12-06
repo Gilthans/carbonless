@@ -1204,7 +1204,10 @@ export class Session {
 		return this.#exclusive(async () => {
 			const marker = this.#presetMarker;
 			if (!marker || this.writes() !== "on") {
-				throw new WriteRefusedError("This review can't load its preset", "preset");
+				throw new WriteRefusedError(
+					"This review can't load its preset",
+					"preset",
+				);
 			}
 			const error = await applyOnOpen(this.#presetContext(), marker);
 			const progress = await this.#progress();
