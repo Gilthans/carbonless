@@ -715,16 +715,16 @@ export function WhatsNewModal(props: {
 						>
 							<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
 						</h2>
-						{info && version && (
-							<span
-								data-testid="whats-new-range"
-								// Its own line under the title: whole while it fits the
-								// modal, wrapping (never cut) past that.
-								className="max-w-full text-center font-mono text-[13px] text-muted [overflow-wrap:anywhere]"
-							>
-								{versionRange(from, version)}
-							</span>
-						)}
+						{/* Its own line under the title: whole while it fits the
+						    modal, wrapping (never cut) past that. Its line's height
+						    is kept even without a version (the dialog shows only
+						    once there is one), so the range never moves the header. */}
+						<span
+							data-testid="whats-new-range"
+							className="min-h-[18px] max-w-full text-center font-mono text-[13px] leading-[18px] text-muted [overflow-wrap:anywhere]"
+						>
+							{info && version ? versionRange(from, version) : null}
+						</span>
 					</div>
 					<Tooltip content="Close" describe={false}>
 						{(trigger) => (

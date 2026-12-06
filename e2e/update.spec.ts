@@ -2130,6 +2130,9 @@ it("opening What's new checks again (a tap has no hover, CAR-422): the shown ver
 	await expect(m.getByTestId("whats-new-body")).not.toHaveAttribute(
 		"aria-busy",
 	);
+	// The header as ever (CAR-452): the range under the title, from the
+	// running version to the newest.
+	await expectWhatsNewHeader(page, `v${CURRENT} → v${NEWEST}`);
 	// In place: the header didn't move.
 	expect((await m.getByTestId("whats-new-range").boundingBox())?.y).toBe(
 		header?.y,
