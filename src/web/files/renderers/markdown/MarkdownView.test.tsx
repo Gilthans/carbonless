@@ -795,6 +795,32 @@ describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
 		expectCoverage(await doc(), ["k1"]);
 	});
 
+	it("a custom boundary renders as a default one (owner, 2026-12-06)", async () => {
+		// The same three paragraphs: three git clusters, against one cut twice.
+		// Ids aside, and the unit each box and row names (a key, not drawn).
+		const markup = async () =>
+			(await doc()).outerHTML.replace(
+				/ (id|aria-describedby|aria-labelledby|data-unit|data-units)="[^"]*"/g,
+				"",
+			);
+		show(
+			docFixture(R_OLD, R_NEW, [
+				{ key: "k1", new: [3, 5] },
+				{ key: "k2", new: [5, 7] },
+				{ key: "k3", new: [7, 8] },
+			]),
+			{ onMark: () => {} },
+		);
+		const byDefault = await markup();
+		cleanup();
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), split), {
+			onMark: () => {},
+		});
+		const root = await doc();
+		expectCoverage(root, ["layout:n3", "layout:n5", "layout:n7"]);
+		expect(await markup()).toEqual(byDefault);
+	});
+
 	// Two edited paragraphs with an unchanged one between, joined into one.
 	const J_OLD = [
 		"# T",
