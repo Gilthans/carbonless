@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ArtifactFile, ArtifactVersion } from "../../shared/artifacts.js";
 import type { MapHunk } from "../../shared/tracer/lineMapper.js";
 import type { Cluster, FileSummary, Snapshot } from "../../shared/types.js";
 import { readBlob } from "../catFile.js";
@@ -7,8 +8,7 @@ import { DIFF_ARGS } from "../diff/files.js";
 import { clusterKeys } from "../diff/identity.js";
 import { fileText } from "../diff/snapshot.js";
 import { runGitBuffer } from "../git.js";
-import type { ArtifactRow, ResolvedArtifacts } from "./resolve.js";
-import type { ArtifactVersion } from "./store.js";
+import type { ResolvedArtifacts } from "./resolve.js";
 
 /*
  * The Review Artifacts tab as a synthetic snapshot (CAR-438): one file per
@@ -80,26 +80,6 @@ async function blobHunks(
 			newCount,
 		}),
 	);
-}
-
-/** One file of the synthetic snapshot, beside `snapshot.files[index]`. */
-export interface ArtifactFile {
-	index: number;
-	/** Its key in the marks: `snapshot.files[index].path` (pairKey). */
-	key: string;
-	/** The attached path. */
-	path: string;
-	before: ArtifactVersion | null;
-	after: ArtifactVersion | null;
-	/** The row it shows (carry badges, version picker); null when unplaced. */
-	row: ArtifactRow | null;
-	/** A version on a commit the review never saw, against nothing. */
-	unplaced: boolean;
-	/**
-	 * A side's bytes couldn't be read: its one cluster stands for the
-	 * whole file and can't be marked (principle 2: never reads reviewed).
-	 */
-	unreadable: boolean;
 }
 
 export interface ArtifactSnapshot {

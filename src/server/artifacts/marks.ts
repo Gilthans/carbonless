@@ -1,3 +1,9 @@
+import type {
+	ArtifactFile,
+	ArtifactFileView,
+	ArtifactsView,
+	ArtifactVersion,
+} from "../../shared/artifacts.js";
 import {
 	intersect,
 	type LineRanges,
@@ -14,8 +20,6 @@ import type {
 	Cluster,
 	ClusterState,
 	FileSummary,
-	FileView,
-	Progress,
 	StateChange,
 } from "../../shared/types.js";
 import { clusterView } from "../review/coverage.js";
@@ -44,14 +48,12 @@ import {
 import type { ResolvedArtifacts } from "./resolve.js";
 import {
 	ARTIFACT_MARKS,
-	type ArtifactFile,
 	type ArtifactIo,
 	type ArtifactSnapshot,
 	artifactFile,
 	artifactSnapshot,
 	parsePairKey,
 } from "./snapshot.js";
-import type { ArtifactVersion } from "./store.js";
 
 /*
  * The reviewer's marks on artifact lines (CAR-438), and their progress,
@@ -354,22 +356,6 @@ function clusterLinesOf(file: FileSummary): Record<Side, LineRanges> {
 	return { old: normalize(out.old), new: normalize(out.new) };
 }
 
-/** One file of the tab: the coverage join's view, and what it shows. */
-interface ArtifactFileView extends FileView {
-	artifact: ArtifactFile & {
-		/** The pair (its path) the newest carry into it came from. */
-		carriedFrom: string | null;
-	};
-}
-
-/** The tab's files and progress: artifact lines only, never the Files'. */
-export interface ArtifactsView {
-	/** The tab's snapshot id: a write names it (a stale tab is refused). */
-	revision: string;
-	files: ArtifactFileView[];
-	progress: Progress;
-}
-
 /**
  * The coverage join on the tab's snapshot (coverage.ts buildReviewView's
  * rules): a cluster with no mark is unreviewed, marks on paths or lines
@@ -378,7 +364,8 @@ export interface ArtifactsView {
 function artifactsView(
 	art: ArtifactSnapshot,
 	marks: PatchsetMarks,
-	carriedFrom: ReadonlyMap<string, string> = new Map(),
+	carriedFrom: ReadonlyMap<string, string>,
+	unplaced: ArtifactVersion[],
 ): ArtifactsView {
 	const states = statesOf(art.snapshot, marks);
 	const keyCount = new Map<string, number>();
@@ -409,6 +396,7 @@ function artifactsView(
 		revision: art.snapshot.revision,
 		files,
 		progress: reviewProgress(files),
+		unplaced,
 	};
 }
 
@@ -542,5 +530,9 @@ export async function artifactsState(input: {
 		input.versions,
 		input.io,
 	);
-	return { snapshot, marks, view: artifactsView(snapshot, marks, carriedFrom) };
+	return {
+		snapshot,
+		marks,
+		view: artifactsView(snapshot, marks, carriedFrom, input.resolved.unplaced),
+	};
 }

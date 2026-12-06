@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type ArtifactRow, resolveArtifacts } from "./resolve.js";
-import type { ArtifactVersion } from "./store.js";
+import type { ArtifactRow, ArtifactVersion } from "../../shared/artifacts.js";
+import { resolveArtifacts } from "./resolve.js";
 
 let n = 0;
 function v(

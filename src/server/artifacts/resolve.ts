@@ -1,18 +1,8 @@
-import type { ArtifactVersion } from "./store.js";
-
-export interface Shown {
-	version: ArtifactVersion;
-	/** Set when carried from an earlier commit of this review. */
-	outdated: { fromCommit: string; patchset: number } | null;
-	/** Every version of this path and side, newest first (version picker). */
-	versions: ArtifactVersion[];
-}
-
-export interface ArtifactRow {
-	path: string;
-	before: Shown | null;
-	after: Shown | null;
-}
+import type {
+	ArtifactRow,
+	ArtifactShown,
+	ArtifactVersion,
+} from "../../shared/artifacts.js";
 
 export interface ResolvedArtifacts {
 	rows: ArtifactRow[];
@@ -61,7 +51,7 @@ export function resolveArtifacts(
 		else groups.set(key, [v]);
 	}
 
-	const shown = (side: "base" | "head", path: string): Shown | null => {
+	const shown = (side: "base" | "head", path: string): ArtifactShown | null => {
 		const all = [...(groups.get(`${side}\0${path}`) ?? [])].sort(newestFirst);
 		const exact = all.find((v) => v.commit === current[side]);
 		if (exact) return { version: exact, outdated: null, versions: all };

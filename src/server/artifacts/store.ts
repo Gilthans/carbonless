@@ -1,6 +1,7 @@
 import type { AgentIdentity } from "../../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
+	type ArtifactVersion,
 	isArtifactMediaType,
 	isArtifactPath,
 } from "../../shared/artifacts.js";
@@ -56,25 +57,6 @@ export type ArtifactAuthor =
 const human: ArtifactAuthor = { kind: "human" };
 const agentOf = (by: ArtifactAuthor) =>
 	by.kind === "ai" ? { agent: by.agent } : {};
-
-export interface ArtifactVersion {
-	/** Lowercase ULID: the attach event's id. */
-	id: string;
-	/** Who attached it: the reviewer ("human") or their agent ("ai"). */
-	attacher: string;
-	/** The PR commit it is pinned to. */
-	commit: string;
-	side: "base" | "head";
-	path: string;
-	/** The file's blob OID. */
-	blob: string;
-	mediaType: string;
-	size: number;
-	/** ISO time of the attach. */
-	at: string;
-	/** Whether it has been shared (sync isn't built: always false). */
-	shared: boolean;
-}
 
 type Attached = Extract<ArtifactEvent, { type: "artifact-attached" }>;
 

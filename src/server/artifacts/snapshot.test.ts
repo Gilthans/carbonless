@@ -3,6 +3,7 @@ import {
 	createBareRepo,
 	GIT_TEST_TIMEOUTS,
 } from "../../../test/git-fixture.js";
+import type { ArtifactVersion } from "../../shared/artifacts.js";
 import type { Cluster, Snapshot } from "../../shared/types.js";
 import { closeCatFiles } from "../catFile.js";
 import { snapshotId } from "../diff/snapshot.js";
@@ -22,7 +23,7 @@ import {
 } from "./marks.js";
 import { resolveArtifacts } from "./resolve.js";
 import { type ArtifactIo, gitArtifactIo, pairKey } from "./snapshot.js";
-import { ArtifactStore, type ArtifactVersion } from "./store.js";
+import { ArtifactStore } from "./store.js";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);

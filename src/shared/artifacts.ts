@@ -1,4 +1,5 @@
-import { IMAGE_TYPES } from "./imageTypes.js";
+import { IMAGE_TYPES, imageTypeOf, sniffRaster } from "./imageTypes.js";
+import type { FileView, Progress } from "./types.js";
 
 /**
  * Review artifacts (CAR-438, docs/superpowers/specs/2026-12-04-review-artifacts-design.md):
@@ -34,6 +35,51 @@ const ARTIFACT_MEDIA_TYPES: ReadonlySet<string> = new Set([
 export const isArtifactMediaType = (type: string): boolean =>
 	ARTIFACT_MEDIA_TYPES.has(type);
 
+const TEXT_EXTENSIONS: Readonly<Record<string, string>> = {
+	md: "text/markdown",
+	markdown: "text/markdown",
+	txt: "text/plain",
+	log: "text/plain",
+	json: "application/json",
+	csv: "text/csv",
+};
+
+/**
+ * The media type an upload of `path` gets: from its extension alone (never
+ * the client's say-so), null for one outside the allow-list.
+ */
+export function artifactMediaTypeOf(path: string): string | null {
+	const image = imageTypeOf(path);
+	if (image) return image;
+	const name = path.slice(path.lastIndexOf("/") + 1);
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0) return null;
+	const ext = name.slice(dot + 1).toLowerCase();
+	return Object.hasOwn(TEXT_EXTENSIONS, ext)
+		? (TEXT_EXTENSIONS[ext] ?? null)
+		: null;
+}
+
+/**
+ * Whether `bytes` are what `mediaType` says: a raster image by its
+ * signature, AVIF by its `ftyp` box, SVG and the text types as text (no NUL).
+ */
+export function artifactContentMatches(
+	mediaType: string,
+	bytes: Uint8Array,
+): boolean {
+	const isText = () => !bytes.subarray(0, 8192).includes(0);
+	if (mediaType === "image/svg+xml") return isText();
+	if (mediaType === "image/avif") {
+		const box = new TextDecoder("latin1").decode(bytes.subarray(4, 12));
+		return box === "ftypavif" || box === "ftypavis";
+	}
+	if (mediaType.startsWith("image/")) {
+		return sniffRaster(bytes.subarray(0, 16)) === mediaType;
+	}
+	return isText();
+}
+
 /** Control characters, and the bidi embeddings, overrides and isolates (Trojan Source). */
 const FORBIDDEN =
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point
@@ -59,4 +105,89 @@ export function isArtifactPath(path: unknown): path is string {
 				s.toLowerCase() !== ".git" &&
 				s.length <= ARTIFACT_LIMITS.segmentLength,
 		);
+}
+
+/** One attached version of a file (the store folds these from its events). */
+export interface ArtifactVersion {
+	/** Lowercase ULID: the attach event's id. */
+	id: string;
+	/** Who attached it: the reviewer ("human") or their agent ("ai"). */
+	attacher: string;
+	/** The PR commit it is pinned to. */
+	commit: string;
+	side: "base" | "head";
+	path: string;
+	/** The file's blob OID. */
+	blob: string;
+	mediaType: string;
+	size: number;
+	/** ISO time of the attach. */
+	at: string;
+	/** Whether it has been shared (sync isn't built: always false). */
+	shared: boolean;
+}
+
+export interface ArtifactShown {
+	version: ArtifactVersion;
+	/** Set when carried from an earlier commit of this review. */
+	outdated: { fromCommit: string; patchset: number } | null;
+	/** Every version of this path and side, newest first (version picker). */
+	versions: ArtifactVersion[];
+}
+
+export interface ArtifactRow {
+	path: string;
+	before: ArtifactShown | null;
+	after: ArtifactShown | null;
+}
+
+/** One file of the synthetic snapshot, beside `snapshot.files[index]`. */
+export interface ArtifactFile {
+	index: number;
+	/** Its key in the marks: `snapshot.files[index].path` (pairKey). */
+	key: string;
+	/** The attached path. */
+	path: string;
+	before: ArtifactVersion | null;
+	after: ArtifactVersion | null;
+	/** The row it shows (carry badges, version picker); null when unplaced. */
+	row: ArtifactRow | null;
+	/** A version on a commit the review never saw, against nothing. */
+	unplaced: boolean;
+	/**
+	 * A side's bytes couldn't be read: its one cluster stands for the
+	 * whole file and can't be marked (principle 2: never reads reviewed).
+	 */
+	unreadable: boolean;
+}
+
+/** One file of the tab: the coverage join's view, and what it shows. */
+export interface ArtifactFileView extends FileView {
+	artifact: ArtifactFile & {
+		/** The pair (its path) the newest carry into it came from. */
+		carriedFrom: string | null;
+	};
+}
+
+/** The tab's files and progress: artifact lines only, never the Files'. */
+export interface ArtifactsView {
+	/** The tab's snapshot id: a write names it (a stale tab is refused). */
+	revision: string;
+	files: ArtifactFileView[];
+	progress: Progress;
+	/**
+	 * Versions on a commit the review never saw as a base or head: markable
+	 * and counted (one file each), listed here so none is ever lost.
+	 */
+	unplaced: ArtifactVersion[];
+}
+
+/** GET /artifacts: the tab, who it attaches as, and whether it can write. */
+export interface ArtifactsResponse extends ArtifactsView {
+	/** The reviewer an upload attaches as (the viewer's slug). */
+	attacher: string;
+	/** Sync isn't built: nothing is shared yet. */
+	shared: false;
+	/** False as of a cutoff or as someone else: upload and marks are refused. */
+	writable: boolean;
 }

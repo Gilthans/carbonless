@@ -4,6 +4,10 @@ import type {
 	AgentView,
 	AgentViewTarget,
 } from "../shared/agent.js";
+import type {
+	ArtifactsResponse,
+	ArtifactVersion,
+} from "../shared/artifacts.js";
 import {
 	foldMoves,
 	liveMove,
@@ -56,7 +60,6 @@ import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import {
 	type ArtifactsState,
-	type ArtifactsView,
 	artifactsState,
 	artifactWrite,
 	foldArtifactMarks,
@@ -64,7 +67,7 @@ import {
 } from "./artifacts/marks.js";
 import { resolveArtifacts } from "./artifacts/resolve.js";
 import { type ArtifactIo, gitArtifactIo } from "./artifacts/snapshot.js";
-import { ArtifactStore, type ArtifactVersion } from "./artifacts/store.js";
+import { ArtifactStore } from "./artifacts/store.js";
 import {
 	type HandoffDeps,
 	type KeepDeps,
@@ -369,6 +372,15 @@ export function refusal(
  * reviewer's patch set once they started one, else the PR's head; it only
  * moves on an explicit refresh, and never off a started patch set.
  */
+/** A session that writes no artifacts: as of a cutoff, or as someone else (HTTP 404 no-artifacts). */
+export class NoArtifactsError extends Error {
+	constructor() {
+		super(
+			"No artifacts here: this review is as of a past moment or as someone else",
+		);
+	}
+}
+
 export class Session {
 	#meta: PrMeta;
 	#snapshot: Snapshot;
@@ -512,8 +524,21 @@ export class Session {
 			this.writes() === "on"
 				? new GlossaryStore(new RefStore(repo), reviewId, viewer)
 				: null;
+		// The reviewer's artifacts (CAR-438), attached by them or their agent:
+		// none where there is no glossary either.
+		this.#artifactStore =
+			this.writes() === "on"
+				? new ArtifactStore(new RefStore(repo), reviewId, viewer)
+				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+	}
+
+	/** The reviewer's artifacts ref's store; none as of a cutoff or as --viewer someone else. */
+	readonly #artifactStore: ArtifactStore | null;
+
+	get artifactStore(): ArtifactStore | null {
+		return this.#artifactStore;
 	}
 
 	/** The reviewer's glossary ref's store; none as of a cutoff or as --viewer someone else. */
@@ -3140,25 +3165,37 @@ export class Session {
 	 * snapshot with the viewer's own marks and their carries (marks.ts).
 	 * Its progress is artifact lines only, never the Files numbers.
 	 */
-	async artifacts(): Promise<ArtifactsView> {
-		return (await this.#artifactsState()).view;
+	async artifacts(): Promise<ArtifactsResponse> {
+		return this.#artifactsResponse((await this.#artifactsState()).view);
+	}
+
+	#artifactsResponse(view: ArtifactsState["view"]): ArtifactsResponse {
+		return {
+			...view,
+			attacher: this.viewer,
+			shared: false,
+			writable: this.#artifactStore !== null,
+		};
 	}
 
 	/**
 	 * Records the viewer's marks on artifact lines, against the tab with
 	 * this `revision` (ArtifactsView.revision): a tab showing other
-	 * versions gets a StaleSnapshotError. No patch set starts.
+	 * versions gets a StaleSnapshotError. No patch set starts. Only the
+	 * viewer's own session writes (never as of a cutoff or as someone
+	 * else): the marks are stored as the human's.
 	 */
 	setArtifactStates(
 		revision: string,
 		changes: StateChange[],
-	): Promise<ArtifactsView> {
+	): Promise<ArtifactsResponse> {
+		if (!this.#artifactStore) return Promise.reject(new NoArtifactsError());
 		return this.#exclusive(async () => {
 			const state = await this.#artifactsState();
 			if (state.view.revision !== revision) {
 				throw new StaleSnapshotError("The artifacts changed; reload them");
 			}
-			if (changes.length === 0) return state.view;
+			if (changes.length === 0) return this.#artifactsResponse(state.view);
 			// Refused before anything is written (every bad change named).
 			artifactWrite(state.snapshot, state.marks, changes);
 			await this.reviews.recordArtifactMarks(
@@ -3172,8 +3209,48 @@ export class Session {
 						changes,
 					),
 			);
-			return (await this.#artifactsState()).view;
+			return this.#artifactsResponse((await this.#artifactsState()).view);
 		});
+	}
+
+	/**
+	 * Attaches a file as the viewer (never as another reviewer): the commit
+	 * defaults to the snapshot's head or base. NoArtifactsError where the
+	 * session doesn't write.
+	 */
+	async attachArtifact(input: {
+		side: "base" | "head";
+		path: string;
+		commit?: string;
+		content: Uint8Array;
+		mediaType: string;
+	}): Promise<ArtifactVersion> {
+		if (!this.#artifactStore) throw new NoArtifactsError();
+		const { commit, side, ...rest } = input;
+		return this.#artifactStore.attach({
+			...rest,
+			side,
+			commit: commit ?? this.#snapshot[side],
+		});
+	}
+
+	/**
+	 * The bytes of artifact file `index` of the tab (`ArtifactsView.files`),
+	 * one side of its pair, or, with `version`, one of that side's own
+	 * versions (the picker); never a version of another path or side.
+	 * Null where there is none (a missing side, an unknown version).
+	 */
+	async artifactBlob(
+		index: number,
+		side: "before" | "after",
+		version?: string,
+	): Promise<ArtifactVersion | null> {
+		const { view } = await this.#artifactsState();
+		const file = view.files[index]?.artifact;
+		if (!file) return null;
+		if (version === undefined) return file[side];
+		const shown = file.row?.[side];
+		return shown?.versions.find((v) => v.id === version) ?? null;
 	}
 
 	#artifactIo: ArtifactIo | null = null;
@@ -3186,9 +3263,12 @@ export class Session {
 		]);
 		const snapshot = this.#snapshot;
 		const current = { base: snapshot.base, head: snapshot.head };
-		const earlier = patchsets.patchsets
-			.filter((p) => p.revision !== snapshot.revision)
-			.map((p) => ({ base: p.mergeBase, head: p.head }));
+		const earlier = [
+			...patchsets.patchsets
+				.filter((p) => p.revision !== snapshot.revision)
+				.map((p) => ({ base: p.mergeBase, head: p.head })),
+			...(await this.#otherReviewersPatchsets()),
+		];
 		this.#artifactIo ??= gitArtifactIo(this.repo);
 		return artifactsState({
 			resolved: resolveArtifacts(versions, earlier, current),
@@ -3197,6 +3277,33 @@ export class Session {
 			events,
 			io: this.#artifactIo,
 		});
+	}
+
+	/**
+	 * The patch sets every other reviewer pinned (their `patchsets/<n>` and
+	 * `-base` refs), so an artifact attached by one reviewer on an earlier
+	 * head still reads "possibly outdated" for a reviewer who has not
+	 * started: it is carried by what this review saw, not by who saw it.
+	 */
+	async #otherReviewersPatchsets(): Promise<{ base: string; head: string }[]> {
+		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;
+		const tips = await new RefStore(this.repo).tips([`${prefix}*/patchsets/*`]);
+		const pairs = new Map<string, { base?: string; head?: string }>();
+		for (const [ref, oid] of tips) {
+			const m = /^([^/]+)\/patchsets\/(\d+)(-base)?$/.exec(
+				ref.slice(prefix.length),
+			);
+			if (!ref.startsWith(prefix) || !m?.[1] || !m[2] || !isSlug(m[1]))
+				continue;
+			if (m[1] === this.viewer) continue;
+			const key = `${m[1]}/${Number(m[2])}`;
+			const pair = pairs.get(key) ?? {};
+			pair[m[3] ? "base" : "head"] = oid;
+			pairs.set(key, pair);
+		}
+		return [...pairs.values()].flatMap((p) =>
+			p.base && p.head ? [{ base: p.base, head: p.head }] : [],
+		);
 	}
 
 	/** Every attacher's live versions of this review (one ref each). */
