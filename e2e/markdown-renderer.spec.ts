@@ -978,7 +978,10 @@ async function sinceOnNewHead(
 	const p = await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const notes = await openRendered(page, NOTES);
+	// A first open, on a loaded machine: the review and the notes' sides.
+	const notes = fileSection(page, NOTES);
+	await notes.getByRole("button", { name: "Expand file" }).click();
+	await expect(notes.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	await marksReady(page, notes);
 	await notes.getByRole("button", { name: "Mark remaining reviewed" }).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
@@ -1262,7 +1265,10 @@ test("the full diff: a second tick while PS2's start switches the comparison clo
 	const p = await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const notes = await openRendered(page, NOTES);
+	// A first open, on a loaded machine: the review and the notes' sides.
+	const notes = fileSection(page, NOTES);
+	await notes.getByRole("button", { name: "Expand file" }).click();
+	await expect(notes.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	await marksReady(page, notes);
 	await notes.getByRole("button", { name: "Mark remaining reviewed" }).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
