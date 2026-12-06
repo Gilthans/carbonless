@@ -10,6 +10,7 @@ import {
 import { ApiError, HUNKS_KEPT_MS, hunksQuery } from "../../api";
 import { newQueryClient } from "../../queryClient";
 import {
+	acquirePrefetcher,
 	HUNKS_IN_FLIGHT,
 	HunksPrefetcher,
 	prefetchOrder,
@@ -263,5 +264,72 @@ describe("HunksPrefetcher", () => {
 		p.retry();
 		expect(onChange).not.toHaveBeenCalled();
 		expect(p.snapshot().failed).toEqual([1]);
+	});
+});
+
+describe("acquirePrefetcher (one per comparison, shared: CAR-382)", () => {
+	const acquire = (revision = "r", from?: number) =>
+		acquirePrefetcher(client, revision, from, async () => false, fetchBatch);
+
+	it("two holders share one prefetcher: a file is asked once", async () => {
+		const a = acquire();
+		const b = acquire();
+		expect(b.p).toBe(a.p);
+		a.p.queue([1, 2]);
+		b.p.queue([2, 3]);
+		await flushAll();
+		expect(calls.flatMap((c) => c.indexes).sort()).toEqual([1, 2, 3]);
+		// Another comparison has its own.
+		expect(acquire("r", 1).p).not.toBe(a.p);
+		expect(acquire("r2").p).not.toBe(a.p);
+	});
+
+	it("a release and an acquire in the same turn keep it (a card handing over to the panel)", async () => {
+		const a = acquire();
+		a.p.queue([1]);
+		a.release();
+		const b = acquire();
+		await flushAll();
+		expect(b.p).toBe(a.p);
+		calls[0]?.resolve({ files: [{ index: 1, hunks: hunks("1") }] });
+		await flushAll();
+		expect(b.p.snapshot().pending).toBe(0);
+		expect(fetchBatch).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops after the last release; the next acquire makes a new one", async () => {
+		const a = acquire();
+		const b = acquire();
+		a.p.queue(nums(0, HUNKS_BATCH * (HUNKS_IN_FLIGHT + 1)));
+		a.release();
+		await flushAll();
+		// One holder left: still going.
+		expect(a.p.snapshot().pending).toBeGreaterThan(0);
+		b.release();
+		await flushAll();
+		// Stopped: its queue dropped.
+		expect(a.p.snapshot().pending).toBe(0);
+		const c = acquire();
+		expect(c.p).not.toBe(a.p);
+		// A release twice counts once.
+		c.release();
+		c.release();
+		const d = acquire();
+		expect(d.p).toBe(c.p);
+	});
+});
+
+describe("queue first", () => {
+	it("puts the given files before those queued, moving ones already queued up", async () => {
+		const p = prefetcher();
+		// Fill the requests out, so the rest wait in the queue.
+		p.queue(nums(0, HUNKS_BATCH * HUNKS_IN_FLIGHT));
+		p.queue([100, 101, 102]);
+		p.queue([102, 103], { first: true });
+		await flushAll();
+		calls[0]?.resolve({ files: [] });
+		calls[1]?.resolve({ files: [] });
+		await flushAll();
+		expect(calls[2]?.indexes).toEqual([102, 103, 100, 101]);
 	});
 });

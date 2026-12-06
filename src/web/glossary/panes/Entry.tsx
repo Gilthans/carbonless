@@ -5,6 +5,7 @@ import { AlsoIn } from "../AlsoIn";
 import { findEntry, useGlossary } from "../api";
 import { closeGlossary, goGlossary } from "../drawerStore";
 import { GlossaryText } from "../GlossaryText";
+import { UsedInSection } from "../usedIn/UsedIn";
 import { useGlossaryIndex } from "../useGlossaryIndex";
 import { EntryBooks } from "./Books";
 import { ReadFailed, SkeletonRows } from "./parts";
@@ -81,6 +82,7 @@ export function EntryPane(props: { id: string; already?: boolean }) {
 				onLink={(id) => goGlossary({ kind: "entry", id })}
 				onOpen={(id) => goGlossary({ kind: "entry", id })}
 			/>
+			<UsedInSection id={entry.id} />
 		</div>
 	);
 }

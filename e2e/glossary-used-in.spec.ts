@@ -1,0 +1,517 @@
+import type { Locator, Page, Route } from "@playwright/test";
+import type { GlossaryEntry } from "../src/shared/glossary";
+import { expect, test } from "./agent-ui";
+import {
+	expectNoPageOverflow,
+	fileSection,
+	marksReady,
+	openFiles,
+	progress,
+	tapHeight,
+} from "./files-ui";
+import { expectLoadingThen, type PrOptions } from "./fixtures";
+
+/*
+ * Used in (CAR-382,
+ * docs/superpowers/specs/2026-11-30-glossary-used-in-design.md): an
+ * entry lists the lines of the comparison on screen where its term is
+ * used, and the card says how many.
+ */
+
+const WORKER = "src/enrich/worker.ts";
+const OTHER = "src/enrich/other.ts";
+const BASE = ["export const version = 1;", ""];
+const FILLER = Array.from({ length: 12 }, (_, i) => `  // step ${i}`);
+const ADDED = [
+	"export class Worker {",
+	"  constructor(private roles: RoleMap) {}",
+	...FILLER,
+	"}",
+];
+/** New line numbers of ADDED's lines. */
+const LINE = (i: number) => BASE.length + 1 + i;
+/** OTHER's lines: line 5 mentions the synonym (context), line 6 is removed. */
+const OTHER_BASE = Array.from({ length: 10 }, (_, i) =>
+	i === 4
+		? "// keeps the roster"
+		: i === 5
+			? "const m = RoleMap.from(cfg);"
+			: `const a${i} = ${i};`,
+);
+const OTHER_HEAD = OTHER_BASE.map((l, i) =>
+	i === 5 ? "const m = new Thing(cfg);" : l,
+);
+const text = (lines: string[]) => `${lines.join("\n")}\n`;
+const fixture: PrOptions = {
+	base: { [WORKER]: text(BASE), [OTHER]: text(OTHER_BASE) },
+	files: [
+		{
+			message: "Worker and roles",
+			files: {
+				[WORKER]: text([...BASE, ...ADDED]),
+				[OTHER]: text(OTHER_HEAD),
+			},
+		},
+	],
+};
+const ROLEMAP = {
+	term: "RoleMap",
+	synonyms: ["roster"],
+	definition: "Tenant → Role lookup.",
+};
+
+/** `/api/r/<id>/<path>` of the review at `url`, with its key. */
+function api(url: string, path: string): string {
+	const u = new URL(url);
+	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1];
+	if (!id) throw new Error(`Not a review link: ${url}`);
+	const key = u.searchParams.get("key");
+	return `${u.origin}/api/r/${id}/${path}${key ? `?${new URLSearchParams({ key })}` : ""}`;
+}
+
+async function define(
+	url: string,
+	seed: Omit<GlossaryEntry, "id" | "by" | "books">,
+): Promise<GlossaryEntry> {
+	const res = await fetch(api(url, "glossary"), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			...seed,
+			clientId: `e2e-${Math.random().toString(36).slice(2)}`,
+		}),
+	});
+	if (!res.ok)
+		throw new Error(`define answered ${res.status}: ${await res.text()}`);
+	return (await res.json()) as GlossaryEntry;
+}
+
+/** The since view's engine and a new head's read run git (glossary.spec.ts). */
+const GIT_WAIT = { timeout: 30_000 };
+
+const card = (page: Page) => page.getByTestId("glossary-card");
+const glossary = (page: Page) =>
+	page
+		.getByRole("complementary", { name: "Glossary" })
+		.or(page.getByRole("dialog", { name: "Glossary" }));
+const usedIn = (page: Page) => glossary(page).getByTestId("glossary-used-in");
+const places = (page: Page) => usedIn(page).getByTestId("used-in-row");
+
+/** The file's section with its lines shown: opened when it came collapsed. */
+async function expanded(section: Locator, wait = {}) {
+	const expand = section.getByRole("button", { name: "Expand file" });
+	const line = section.getByTestId("diff-line").first();
+	await expect(expand.or(line).first()).toBeVisible(wait);
+	if (await expand.isVisible()) await expand.click();
+	await expect(line).toBeVisible(wait);
+	return section;
+}
+
+const newRow = (section: Locator, n: number) =>
+	section.locator(`tr[data-testid="diff-line"][data-new-no="${n}"]`);
+const oldRow = (section: Locator, n: number) =>
+	section.locator(`tr[data-testid="diff-line"][data-old-no="${n}"]`);
+
+/** Opens RoleMap's card from its underline on worker line `n`. */
+async function openCard(
+	page: Page,
+	section: Locator,
+	n: number,
+	isMobile: boolean,
+) {
+	const term = newRow(section, n)
+		.locator('[data-code-cell][data-side="RIGHT"] [data-glossary]')
+		.filter({ hasText: "RoleMap" })
+		.first();
+	await expect(term).toBeVisible(GIT_WAIT);
+	if (isMobile) await term.tap();
+	else await term.click();
+	await expect(card(page)).toBeVisible();
+}
+
+const tap = async (target: Locator, isMobile: boolean) => {
+	if (isMobile) await target.tap();
+	else await target.click();
+};
+
+test("the card counts the uses and opens Used in: both sides, a synonym on a context line once; a row opens its line", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await define(s.url, ROLEMAP);
+	await openFiles(page, s.url);
+	const worker = await expanded(fileSection(page, WORKER));
+	await openCard(page, worker, LINE(1), isMobile);
+	const uses = card(page).getByTestId("glossary-card-uses");
+	await expect(uses).toHaveText("3 uses");
+	await tap(uses, isMobile);
+	await expect(card(page)).toHaveCount(0);
+	await expect(usedIn(page)).toBeInViewport();
+	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
+		"3 places · 2 files",
+	);
+	// The heading's filigree (CAR-390): two flourishes, hidden from the name,
+	// and the label on one line, a phone's too.
+	const heading = usedIn(page).getByRole("heading", { name: "Used in" });
+	await expect(heading.getByTestId("flourish")).toHaveCount(2);
+	for (const f of await heading.getByTestId("flourish").all())
+		await expect(f).toBeVisible();
+	const label = heading.getByText("Used in", { exact: true });
+	const lines = await label.evaluate((el) => {
+		const r = el.getBoundingClientRect();
+		return Math.round(
+			r.height / Number.parseFloat(getComputedStyle(el).lineHeight),
+		);
+	});
+	expect(lines).toBe(1);
+	// The tree's order: other.ts, then worker.ts.
+	const paths = await usedIn(page)
+		.getByTestId("used-in-file")
+		.evaluateAll((els) => els.map((e) => e.getAttribute("data-path")));
+	expect(paths).toEqual([OTHER, WORKER]);
+	const rows = await places(page).evaluateAll((els) =>
+		els.map(
+			(e) =>
+				`${e.getAttribute("data-side")}:${e.getAttribute("data-line")} ${e.querySelector("mark")?.textContent}`,
+		),
+	);
+	expect(rows).toEqual([
+		"RIGHT:5 roster",
+		"LEFT:6 RoleMap",
+		`RIGHT:${LINE(1)} RoleMap`,
+	]);
+	await expect(places(page).nth(1).getByTestId("used-in-removed")).toHaveText(
+		"−",
+	);
+	await expect(places(page).nth(0).getByTestId("used-in-removed")).toHaveCount(
+		0,
+	);
+	// Rows are tap targets; nothing overflows the phone.
+	for (const row of await places(page).all())
+		expect(await tapHeight(row)).toBeGreaterThanOrEqual(40);
+	if (isMobile) await expectNoPageOverflow(page);
+
+	// The removed line opens on its side; a phone's panel gives way.
+	await tap(places(page).nth(1), isMobile);
+	const target = oldRow(fileSection(page, OTHER), 6);
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(target).toBeInViewport();
+	if (isMobile) await expect(glossary(page)).toHaveCount(0);
+	else await expect(glossary(page)).toBeVisible();
+});
+
+test("the since view lists the since view's lines only", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of [WORKER, OTHER]) {
+		const section = await expanded(fileSection(page, path));
+		await marksReady(page, section);
+		const boxes = section.getByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		const n = await boxes.count();
+		for (let i = 0; i < n; i++) await boxes.nth(i).click();
+	}
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// The new line sits far below the constructor: not even its context.
+	const stop = "  stop(m: RoleMap) {}";
+	p.moveHead({
+		message: "stop",
+		files: {
+			[WORKER]: text([...BASE, ...ADDED.slice(0, -1), stop, "}"]),
+		},
+	});
+	await define(s.url, ROLEMAP);
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const stopLine = LINE(ADDED.length - 1);
+	const since = await expanded(fileSection(page, WORKER), GIT_WAIT);
+	await openCard(page, since, stopLine, isMobile);
+	await expect(card(page).getByTestId("glossary-card-uses")).toHaveText(
+		"1 use",
+	);
+	await tap(card(page).getByTestId("glossary-card-uses"), isMobile);
+	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
+		"1 place · 1 file",
+		GIT_WAIT,
+	);
+	await expect(places(page)).toHaveCount(1);
+	await expect(places(page)).toHaveAttribute("data-line", String(stopLine));
+	// A row keeps the since comparison.
+	const head = new URL(page.url()).searchParams.get("head");
+	await tap(places(page), isMobile);
+	const target = newRow(fileSection(page, WORKER), stopLine);
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(page).toHaveURL(new RegExp(`head=${head}`));
+});
+
+test("while files' hunks load, Used in says Searching… and never Not in this diff; the card shows no count", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await define(s.url, ROLEMAP);
+	await openFiles(page, s.url);
+	const worker = await expanded(fileSection(page, WORKER));
+	await expect(
+		newRow(worker, LINE(1)).locator("[data-glossary]").first(),
+	).toBeVisible();
+	// From here every hunks request waits: OTHER's context line (the
+	// synonym) can only come from its hunks.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/api/r/*/files/**hunks?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await openCard(page, worker, LINE(1), isMobile);
+	// Not known yet: a spinner in the count's slot, no count (never 0).
+	await expect(
+		card(page).getByTestId("glossary-card-uses-loading"),
+	).toBeVisible();
+	await expect(card(page).getByTestId("glossary-card-uses")).toHaveCount(0);
+	await card(page).getByRole("button", { name: "Open in glossary" }).click();
+	await expectLoadingThen({
+		loading: usedIn(page).getByTestId("used-in-searching"),
+		empty: [
+			usedIn(page).getByTestId("used-in-none"),
+			usedIn(page).getByTestId("used-in-summary"),
+		],
+		release: async () => {
+			await expect(usedIn(page)).toHaveAttribute("aria-busy", "true");
+			holding = false;
+			for (const r of held.splice(0)) await r.continue();
+		},
+		result: usedIn(page).getByTestId("used-in-summary"),
+	});
+	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
+		"3 places · 2 files",
+	);
+});
+
+const MAP = "src/enrich/map.ts";
+const MAP_BASE = Array.from({ length: 20 }, (_, i) =>
+	i === 14 ? "const keep = RoleMap.empty();" : `const b${i + 1} = ${i + 1};`,
+);
+/** PS1: ten lines on top (line 3 mentions RoleMap), then the base (keep at 25). */
+const MAP_PS1 = [
+	...Array.from({ length: 10 }, (_, i) =>
+		i === 2 ? "const early = RoleMap.of(1);" : `// p${i + 1}`,
+	),
+	...MAP_BASE,
+];
+/** PS2: early and keep removed, late added at the end (line 29). */
+const MAP_PS2 = [
+	...MAP_PS1.filter(
+		(l) => !l.startsWith("const early") && !l.startsWith("const keep"),
+	),
+	"const late = RoleMap.of(2);",
+];
+
+test("the since view's removed rows: a base line and a line only the compared patch set had each land on their row", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr({
+		base: { [MAP]: text(MAP_BASE) },
+		files: [{ message: "ps1", files: { [MAP]: text(MAP_PS1) } }],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const first = await expanded(fileSection(page, MAP));
+	await marksReady(page, first);
+	const boxes = first.getByRole("checkbox", { name: "Mark cluster reviewed" });
+	const n = await boxes.count();
+	for (let i = 0; i < n; i++) await boxes.nth(i).click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	p.moveHead({ message: "ps2", files: { [MAP]: text(MAP_PS2) } });
+	await define(s.url, ROLEMAP);
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const head = new URL(page.url()).searchParams.get("head");
+	const late = MAP_PS2.length;
+	const openUsedIn = async () => {
+		if (await usedIn(page).isVisible()) return;
+		const since = await expanded(fileSection(page, MAP), GIT_WAIT);
+		await openCard(page, since, late, isMobile);
+		const uses = card(page).getByTestId("glossary-card-uses");
+		await expect(uses).toHaveText("3 uses", GIT_WAIT);
+		await tap(uses, isMobile);
+	};
+	await openUsedIn();
+	// Shown as the since view numbers its rows: the compared patch set's.
+	const rows = await places(page).evaluateAll((els) =>
+		els.map(
+			(e) => `${e.getAttribute("data-side")}:${e.getAttribute("data-line")}`,
+		),
+	);
+	expect(rows).toEqual(["LEFT:3", "LEFT:25", `RIGHT:${late}`]);
+	for (const old of [25, 3]) {
+		await openUsedIn();
+		await tap(
+			places(page).and(page.locator(`[data-side="LEFT"][data-line="${old}"]`)),
+			isMobile,
+		);
+		const target = oldRow(fileSection(page, MAP), old);
+		await expect(target).toHaveAttribute("data-landed");
+		await expect(target).toBeInViewport();
+		await expect(page).toHaveURL(new RegExp(`head=${head}`));
+	}
+});
+
+const ODD = "src/odd&line=9#x.ts";
+
+test("a row's link keeps an odd path whole and opens that file", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr({
+		base: { [WORKER]: text(BASE), [ODD]: text(["const a = 1;"]) },
+		files: [
+			{
+				message: "odd",
+				files: {
+					[WORKER]: text([...BASE, ...ADDED]),
+					[ODD]: text(["const a = 1;", "const m = new RoleMap();"]),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await define(s.url, ROLEMAP);
+	await openFiles(page, s.url);
+	const worker = await expanded(fileSection(page, WORKER));
+	await openCard(page, worker, LINE(1), isMobile);
+	await tap(card(page).getByTestId("glossary-card-uses"), isMobile);
+	const row = usedIn(page)
+		.locator(`[data-testid="used-in-file"][data-path="${ODD}"]`)
+		.getByTestId("used-in-row");
+	const href = await row.getAttribute("href");
+	const search = new URL(href ?? "", page.url()).searchParams;
+	expect(search.get("path")).toBe(ODD);
+	expect(search.get("line")).toBe("2");
+	expect(search.get("side")).toBe("RIGHT");
+	await tap(row, isMobile);
+	const target = newRow(fileSection(page, ODD), 2);
+	await expect(target).toHaveAttribute("data-landed");
+	await expect(target).toBeInViewport();
+});
+
+const GONE = "src/enrich/gone.ts";
+const GONE_BASE = Array.from({ length: 6 }, (_, i) => `const g${i} = ${i};`);
+/** PS1 changes line 3 to use RoleMap; PS2 puts the base back: a gone file. */
+const GONE_PS1 = GONE_BASE.map((l, i) =>
+	i === 2 ? "const g2 = RoleMap.of(2);" : l,
+);
+
+test("the since view's gone file is listed, and its row opens that file", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr({
+		base: { [WORKER]: text(BASE), [GONE]: text(GONE_BASE) },
+		files: [
+			{
+				message: "ps1",
+				files: {
+					[WORKER]: text([...BASE, ...ADDED]),
+					[GONE]: text(GONE_PS1),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of [WORKER, GONE]) {
+		const section = await expanded(fileSection(page, path));
+		await marksReady(page, section);
+		const boxes = section.getByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		const n = await boxes.count();
+		for (let i = 0; i < n; i++) await boxes.nth(i).click();
+	}
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const stop = "  stop(m: RoleMap) {}";
+	p.moveHead({
+		message: "ps2",
+		files: {
+			[WORKER]: text([...BASE, ...ADDED.slice(0, -1), stop, "}"]),
+			[GONE]: text(GONE_BASE),
+		},
+	});
+	await define(s.url, ROLEMAP);
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	const stopLine = LINE(ADDED.length - 1);
+	const since = await expanded(fileSection(page, WORKER), GIT_WAIT);
+	await openCard(page, since, stopLine, isMobile);
+	const uses = card(page).getByTestId("glossary-card-uses");
+	await expect(uses).toHaveText("2 uses", GIT_WAIT);
+	await tap(uses, isMobile);
+	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
+		"2 places · 2 files",
+	);
+	const goneFile = usedIn(page).locator(
+		`[data-testid="used-in-file"][data-path="${GONE}"]`,
+	);
+	await expect(goneFile).toHaveAttribute("data-gone", "true");
+	const row = goneFile.getByTestId("used-in-row");
+	const href = new URL((await row.getAttribute("href")) ?? "", page.url());
+	expect(href.searchParams.get("path")).toBe(GONE);
+	expect(href.searchParams.get("line")).toBeNull();
+	await tap(row, isMobile);
+	const section = fileSection(page, GONE);
+	await expect(section.getByTestId("diff-line").first()).toBeVisible();
+	await expect(section).toBeInViewport();
+	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
+});

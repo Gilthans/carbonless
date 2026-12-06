@@ -837,8 +837,9 @@ earlier events" (the Load more button's style) sits above the rail.
   verdict card, whose header is Overview's (the standing verdict a subtitle
   under the title), Global settings' sections (Overview's heading bar,
   `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
-  clear of Close, and its groups, small); Home's section labels take a
-  smaller `Flourish` pair. The glossary's books (CAR-377): the book
+  clear of Close, and its groups, small) and the glossary entry's Used in
+  (small, `SMALL_FLOURISH`, its loading frame too); Home's section labels
+  take a smaller `Flourish` pair. The glossary's books (CAR-377): the book
   pickers' and the book menu's titles (`SMALL_FLOURISH` in the popover,
   the phone sheet's own size), and, as a small left-aligned pair like
   Home's, a filtered book's header (its name and count) and an entry's
