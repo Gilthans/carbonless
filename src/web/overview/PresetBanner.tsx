@@ -79,11 +79,13 @@ export function PresetBanner(): ReactNode {
 	const sessionAt = session.dataUpdatedAt;
 	const seenAt = useRef(sessionAt);
 	const refetch = fresh.refetch;
+	const hasPreset = Boolean(session.data?.preset);
 	useEffect(() => {
 		if (seenAt.current === sessionAt) return;
 		seenAt.current = sessionAt;
-		void refetch();
-	}, [sessionAt, refetch]);
+		// Only a review with a preset asks (refetch ignores `enabled`).
+		if (hasPreset) void refetch();
+	}, [sessionAt, refetch, hasPreset]);
 	const [asking, setAsking] = useState(false);
 	const resetButton = useRef<HTMLButtonElement>(null);
 	const reset = useMutation({
