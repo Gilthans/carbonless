@@ -31,14 +31,6 @@ export type TableState =
 
 export const TableContext = createContext<TableState | null>(null);
 
-/**
- * A hunk's line pairs, both ways (the word marks' pairs: hunkWords): side
- * by side, a changed row's cells are compared with its partner's.
- */
-export const TablePartners = createContext<ReadonlyMap<DiffLine, DiffLine>>(
-	new Map(),
-);
-
 /** A column's box: its width in characters, its padding and its edge. */
 const widthOf = (chars: number): CSSProperties => ({
 	width: `calc(${chars}ch + 1rem + 1px)`,
