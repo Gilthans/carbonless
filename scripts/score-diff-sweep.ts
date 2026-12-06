@@ -3,8 +3,8 @@
  * with `--ps1` for since views) into a diff corpus for `pnpm score-diff`
  * (CAR-450): a repository with one short history per PR (base → ps1 → head,
  * tagged `<lang>/<pr>/base`, `/ps1`, `/head`) and a corpus.json with, per
- * file, a full-diff case and, when the PR has a middle commit, two
- * since-view cases (ps1 → head, every ps1 cluster marked, and none). No
+ * file, a full-diff case and, when the PR has a middle commit and the
+ * file changed since it, two since-view cases (ps1 → head, every ps1 cluster marked, and none). No
  * expectations: a comparison of two builds leaves them to a human.
  *
  *   tsx scripts/score-diff-sweep.ts <corpus dir> [--out <dir>]
@@ -151,7 +151,8 @@ export function buildSweep(corpusDir: string, out: string): DiffCorpus {
 				tags,
 			};
 			cases.push({ id: `${at}/full`, ...common, views: { diff: ["full"] } });
-			if (!p) continue;
+			// No since view where nothing changed since ps1.
+			if (!p || ps1.get(path)?.equals(head.get(path) as Buffer)) continue;
 			for (const marks of ["all", "none"] as const) {
 				cases.push({
 					id: `${at}/since-${marks}`,

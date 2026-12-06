@@ -160,7 +160,7 @@ The first fetches recent merged PRs of popular public repos (`gh api`, GET
 only), each picked file at the merge base, the PR's middle commit (`--ps1`:
 the earlier patch set) and its head. The second builds a repository (one
 base → ps1 → head history per PR) and a corpus with, per file, a full-diff
-case and two since-view cases (ps1 → head with every ps1 cluster marked,
+case and, when it changed since ps1, two since-view cases (ps1 → head with every ps1 cluster marked,
 and with none). It has no expectations: its comparisons are unlabelled, for
 a human. The data is other people's code: it stays outside this
 repository, as do corpora from real reviews.
