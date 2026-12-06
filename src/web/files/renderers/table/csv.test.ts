@@ -463,6 +463,17 @@ describe("pairShowsChange", () => {
 		},
 	);
 
+	it("a re-quote whose value didn't change is formatting even beside another cell's change: the row as text", () => {
+		const t = buildTable(
+			{ old: ["h,v,w", '1,say "hi",a'], new: ["h,v,w", '1,"say ""hi""",b'] },
+			",",
+		);
+		const del = t?.old.get(2);
+		const add = t?.new.get(2);
+		if (!t || !del || !add) throw new Error("no table");
+		expect(pairShowsChange(t, del, add)).toBe(false);
+	});
+
 	it("a .tsv's needed quotes are about tabs, not commas", () => {
 		const t = buildTable(
 			{ old: ["h\tv", "1\tx"], new: ["h\tv", '1\t"x, y"'] },

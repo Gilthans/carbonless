@@ -111,6 +111,38 @@ describe("PairCellsView", () => {
 		expect(got[1]).toMatchObject({ old: null, new: null, text: "apple" });
 	});
 
+	it("a line break added at a value's end is a marked ↵ on the + line; removed, on the - line", () => {
+		const t = tableOf(["id,note", "1,x"], ["id,note", '1,"x', 'y"']);
+		const { container } = render(
+			<PairCellsView
+				table={t}
+				del={line(t, "old", 2)}
+				add={line(t, "new", 2)}
+			/>,
+		);
+		const cell = container.querySelector('[data-csv-col="1"]');
+		expect(cell).toHaveAttribute("data-changed");
+		expect(
+			cell?.querySelector('[data-sub="new"] [data-line-break="new"]'),
+		).not.toBeNull();
+		expect(
+			cell?.querySelector('[data-sub="old"] [data-line-break]'),
+		).toBeNull();
+		expect(screen.getByText("line break added")).toBeInTheDocument();
+		cleanup();
+		const r = tableOf(["id,note", '1,"x', 'y"'], ["id,note", "1,x"]);
+		const { container: c2 } = render(
+			<PairCellsView
+				table={r}
+				del={line(r, "old", 2)}
+				add={line(r, "new", 2)}
+			/>,
+		);
+		expect(
+			c2.querySelector('[data-sub="old"] [data-line-break="old"]'),
+		).not.toBeNull();
+	});
+
 	it("a row whose only change is an added column: its other cells unchanged", () => {
 		const t = tableOf(["id,name", "1,a"], ["id,name,mail", "1,a,m"]);
 		const { container } = render(

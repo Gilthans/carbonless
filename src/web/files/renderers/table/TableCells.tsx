@@ -295,6 +295,7 @@ export function PairCellsView(props: {
 								tone={reviewed ? "del-done" : "del"}
 								finds={props.oldFinds}
 							/>
+							{opens(o) && !opens(n) && <LineBreak side="old" />}
 						</SubLine>
 						<SubLine side="new" reviewed={reviewed}>
 							<Value
@@ -303,10 +304,34 @@ export function PairCellsView(props: {
 								tone={reviewed ? "add-done" : "add"}
 								finds={props.newFinds}
 							/>
+							{opens(n) && !opens(o) && <LineBreak side="new" />}
 						</SubLine>
 					</span>
 				);
 			})}
+		</span>
+	);
+}
+
+/** Whether a cell's value goes on past its line's end (a line break in it). */
+const opens = (cell: Cell) => cell?.multiline === true && !cell.cont;
+
+/**
+ * A line break that came (`new`) or went (`old`) at a value's end: a
+ * marked ↵ in the line, as a changed token is, named for screen readers.
+ */
+function LineBreak(props: { side: "old" | "new" }) {
+	const added = props.side === "new";
+	return (
+		<span
+			data-word=""
+			data-line-break={props.side}
+			className={`ml-0.5 rounded-sm ${added ? "bg-add-word text-add-ink" : "bg-del-word text-del-ink"}`}
+		>
+			<span aria-hidden>↵</span>
+			<span className="sr-only">
+				{added ? "line break added" : "line break removed"}
+			</span>
 		</span>
 	);
 }

@@ -542,7 +542,9 @@ export function placeCells(
  * other where neither value needs quotes (`"x"` → `x`), a BOM or a CRLF
  * line end that came or went. Cells are values; these change only how
  * they're written. A value that gained or lost a delimiter, a quote or a
- * line break needs its quotes changed: its cell shows that edit.
+ * line break needs its quotes changed: its cell shows that edit. Quotes
+ * that changed on a cell whose value didn't are formatting, whatever
+ * else on the line changed.
  */
 function formatChanged(
 	table: CsvTable,
@@ -565,8 +567,9 @@ function formatChanged(
 			o !== undefined &&
 			n !== undefined &&
 			!o.span.quoted !== !n.span.quoted &&
-			!needs(o) &&
-			!needs(n)
+			// Needed quotes excuse a quoting change only beside the edit
+			// that needs them (the cell's own change); else it's formatting.
+			((!needs(o) && !needs(n)) || !cellChanged(o, n))
 		);
 	});
 }
