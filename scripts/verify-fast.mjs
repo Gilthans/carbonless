@@ -136,6 +136,9 @@ const E2E_MAP = [
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
 		["glossary"],
 	],
+	// Review artifacts (CAR-438): the store, the carry rule, the tab's
+	// synthetic snapshot and its marks; its spec (until it exists, none).
+	[/^src\/server\/artifacts\/|^e2e\/artifacts\.spec\.ts$/, ["artifacts"]],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],
