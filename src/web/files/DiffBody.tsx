@@ -128,10 +128,11 @@ import {
 	useGroupThrough,
 } from "./GroupBracket";
 import { EXPAND_STEP, fileGaps, type Gap, gapState } from "./gaps";
-import { type GroupSpan, groupSpans } from "./groupSpans";
+import type { GroupSpan } from "./groupSpans";
 import { Labelled, labelReserve } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
+import { hunkLayout, piecesByFirstLine } from "./hunkLayout";
 import { KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
 import {
@@ -147,7 +148,7 @@ import { type Marker, pieceMark } from "./pieceMark";
 import { type ResolveCollapse, useResolveCollapse } from "./resolveCollapse";
 import { stickyBottom } from "./scrollAnchor";
 import { type CodeSpan, describeSpan } from "./selectionActions";
-import { layoutRows, type SideRow } from "./sideBySide";
+import type { SideRow } from "./sideBySide";
 import type { KindEntry } from "./since";
 import { SinceNotes } from "./sinceNotes";
 import { StackControls, useStickyControls } from "./stickyControls";
@@ -177,7 +178,7 @@ import {
 	sinceLeft,
 } from "./threadPlacement";
 import { VIEW_KEYS } from "./viewShortcuts";
-import { type DiffRow, hunkView } from "./whitespace";
+import type { DiffRow } from "./whitespace";
 import { hunkWords, requestMarks } from "./wordWork";
 
 /** Review threads to show in a file's diff (FilesPage), and the read they come from. */
@@ -2528,13 +2529,7 @@ export function DiffBody(props: {
 	// the engine's), marked on its own, by the run's first line.
 	const pieces = useMemo(() => {
 		if (props.from === undefined || !hunks.data?.pieces) return null;
-		const { hunks: list, pieces: all } = hunks.data;
-		const out = new Map<DiffLine, SincePiece>();
-		for (const piece of all) {
-			const first = list[piece.hunk]?.lines[piece.line];
-			if (first) out.set(first, piece);
-		}
-		return out;
+		return piecesByFirstLine(hunks.data.hunks, hunks.data.pieces);
 	}, [props.from, hunks.data]);
 	/** A piece as a cluster of its own, and what its controls do. */
 	const markOf = (
@@ -4422,25 +4417,16 @@ function HunkRows(props: {
 	// gets its marks only: neither row moves.
 	// The since view: each piece is a run of its own (its first line starts
 	// one), so every piece has its controls (CAR-218).
+	// (hunkLayout.ts: pure, so the diff corpus replays the same rows.)
 	const sincePieces = props.pieces;
-	const { hunkRuns, items, groups } = useMemo(() => {
-		const starts = sincePieces
-			? new Set(hunk.lines.filter((l) => sincePieces.has(l)))
-			: undefined;
-		const shown = hunkView(hunk.lines, ignoreWhitespace, starts);
-		const runs = shown.runs.map((run) => ({
-			...run,
-			side:
-				view === "side-by-side" ? layoutRows(run.rows, shown.partners) : null,
-		}));
-		return {
-			hunkRuns: runs,
-			items: shown.items,
-			// Each split or joined line's place in its group as shown (its
-			// bracket piece) and the group's label (CAR-130).
-			groups: groupSpans(shown.items, view),
-		};
-	}, [hunk, ignoreWhitespace, view, sincePieces]);
+	const {
+		runs: hunkRuns,
+		items,
+		groups,
+	} = useMemo(
+		() => hunkLayout(hunk.lines, ignoreWhitespace, view, sincePieces),
+		[hunk, ignoreWhitespace, view, sincePieces],
+	);
 	// A prose file keeps a leader (`*`, `#`) in a group's marks: a new
 	// item (proseFile). The file's path never changes under a hunk.
 	const prose = props.prose;
