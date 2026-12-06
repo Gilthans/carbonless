@@ -910,16 +910,19 @@ earlier events" (the Load more button's style) sits above the rail.
   short ease-out (`src/web/files/smoothScroll.ts`).
 - **Avatar petals (CAR-407).** Every round avatar (threads, timeline,
   Home rows and holders, the header's attention set) and the agent's
-  icon have a small spray of petals in each corner of their square: the
-  logo's own paint drop (`LOGO_DROP`, the same path as `logo.svg`'s
-  splashes; `src/web/brand/AvatarHalo.tsx`) pointing out along the
-  diagonal, round end tucked behind the face, tip in the corner, and a
-  smaller drop (about 60%) fanned either side of it from the rim, a
-  canvas hairline parting each from the main one. A corner's three share
-  a brand colour, going round the square (magenta, orange, yellow,
-  violet) from a per-person start. Clipped to outside the face, inside
-  the square: none covers a face, nothing moves. Chips stay plain; the
-  viewer's own avatar has none (their accent ring fills its corners).
+  icon and chip have a small spray of petals in each corner of their
+  square: the logo's own paint drop (`LOGO_DROP`, the same path as
+  `logo.svg`'s splashes; `src/web/brand/AvatarHalo.tsx`) pointing out
+  along the diagonal, round end tucked behind the face, tip in the
+  corner, and a smaller one (about 65%) springing from the rim either
+  side of it, splayed so its tip stands clear of the main drop; a canvas
+  hairline parts each from the one it overlaps. A corner's three share a
+  brand colour, going round the square (magenta, orange, yellow, violet)
+  from a per-person start. Clipped to outside the face, inside the
+  square: none covers a face, nothing moves. The viewer's own (their
+  accent "you" ring fills their corners): the same petals outside the
+  ring, reaching up to its width past the box (ink only). Chips stay
+  plain.
 - **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
   off: the header's green wash) dries to a stain: the same seed's splash
   without its flung lines, two drops in three, its blobs flattened into

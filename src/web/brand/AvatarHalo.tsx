@@ -31,8 +31,12 @@ const DROP_BELLY = { at: 11.4, r: 6.4 };
 
 /** Where a halo sits, beyond its avatar's size. */
 export interface HaloFit {
-	/** Reserved: the drop is the same at every size. */
-	simple?: boolean;
+	/**
+	 * A ring this many px wide round the avatar (the viewer's accent "you"
+	 * ring): the petals start outside it and reach out to a square round
+	 * it, past the avatar's own box (ink only, no layout).
+	 */
+	ring?: number;
 }
 
 type Paint = "orange" | "yellow" | "magenta" | "violet";
@@ -85,9 +89,16 @@ const CORNERS: [number, number][] = [
 const shapes = new Map<string, HaloShape>();
 
 /** The side drops' size against the main one's, before fitting. */
-const SIDE = 0.65;
-/** How far the side drops fan out from the diagonal, in degrees. */
-const FAN = 28;
+const SIDE = 0.7;
+/**
+ * The side drops spring from the rim just off the diagonal (SPREAD
+ * degrees) and splay out (SPLAY more), so their tips stand clear of the
+ * main drop's sides instead of hiding under it.
+ */
+const SPREAD = 4;
+const SPLAY = 26;
+/** The main drop's share of the room it has, leaving the side ones theirs. */
+const MAIN_SHARE = 0.7;
 
 /** A drop's tip and round end, rooted at `root` and pointing along `deg`. */
 function place(
@@ -134,62 +145,82 @@ function fitScale(
 
 /**
  * The drops for an avatar `size` px wide, three to a corner: the main one
- * along the diagonal and a smaller one either side, fanned out, all in
- * the corner's colour. Each has its round end tucked a little behind the
- * face's rim (that bit hidden by the clip) and its tip out in the corner,
- * as large as the corner allows.
+ * along the diagonal and a smaller one either side of it, all in the
+ * corner's colour, each pointing out with its round end against the face
+ * (the main one tucked a little behind it, that bit hidden by the clip)
+ * and its tip out in the corner, as large as the corner allows. With a
+ * `fit.ring`, they start outside the ring instead.
  */
 export function haloShape(
 	size: number,
-	_fit: HaloFit = {},
+	fit: HaloFit = {},
 	seed = 0,
 ): HaloShape {
-	const id = `${size}:${seed % RING.length}`;
+	const ring = fit.ring ?? 0;
+	const id = `${size}:${ring}:${seed % RING.length}`;
 	const cached = shapes.get(id);
 	if (cached) return cached;
 	const r = size / 2;
-	// Inside the square by a hair (antialiasing included).
-	const edge = r - 0.3;
-	// The round end's inner rim, tucked this far behind the face.
-	const inner = r - 0.6;
-	// The main drop springs from just behind the face's rim, on the
-	// diagonal; the side ones from the rim itself (smaller, they'd hide
-	// behind the face otherwise), fanned either way.
-	const root = { x: inner * Math.SQRT1_2, y: -inner * Math.SQRT1_2 };
-	const rim = r + 0.2;
-	const sideRoot = { x: rim * Math.SQRT1_2, y: -rim * Math.SQRT1_2 };
-	const main = fitScale(root, -45, edge, 1);
+	// The face (and any ring round it) the drops keep clear of, and the
+	// square they stay inside: the avatar's own, by a hair; round a ring,
+	// the square just round it.
+	const clear = ring ? r + ring + 0.3 : r;
+	const edge = ring ? clear : r - 0.3;
+	const inner = ring ? clear : r - 0.6;
+	const rim = clear + 0.2;
+	const toward = (deg: number, d: number) => ({
+		x: Math.cos((deg * Math.PI) / 180) * d,
+		y: Math.sin((deg * Math.PI) / 180) * d,
+	});
+	// In the top-right corner (−45°), mirrored to the others.
+	const root = toward(-45, inner);
+	const main = fitScale(root, -45, edge, 1) * MAIN_SHARE;
+	const sideRoot = (turn: number) => toward(-45 + turn, rim);
 	const side = Math.min(
-		fitScale(sideRoot, -45 - FAN, edge, main * SIDE),
-		fitScale(sideRoot, -45 + FAN, edge, main * SIDE),
+		fitScale(sideRoot(-SPREAD), -45 - SPREAD - SPLAY, edge, main * SIDE),
+		fitScale(sideRoot(SPREAD), -45 + SPREAD + SPLAY, edge, main * SIDE),
 	);
 	const drops = CORNERS.flatMap(([sx, sy], i) => {
-		const diag = Math.atan2(sy, sx) * (180 / Math.PI);
 		const paint = RING[(i + seed) % RING.length] as Paint;
 		const mirror = (p: { x: number; y: number }) => ({
 			x: sx * p.x,
 			y: -sy * p.y,
 		});
-		const drop = (turn: number, scale: number): Drop => {
-			const deg = diag + turn;
-			const { tip } = place(mirror(turn ? sideRoot : root), deg, scale);
+		// A direction in the top-right corner, mirrored into this one.
+		const into = (deg: number) => {
+			const p = mirror(toward(deg, 1));
+			return (Math.atan2(p.y, p.x) * 180) / Math.PI;
+		};
+		const drop = (
+			from: { x: number; y: number },
+			deg: number,
+			scale: number,
+			isSide: boolean,
+		): Drop => {
+			const at = mirror(from);
+			const dir = into(deg);
+			const { tip } = place(at, dir, scale);
 			return {
 				x: round(tip.x),
 				y: round(tip.y),
 				// The path's +y (90° in screen terms) turned to face the root.
-				angle: round(deg + 90),
+				angle: round(dir + 90),
 				scale: round(scale),
 				paint,
-				side: turn !== 0,
+				side: isSide,
 			};
 		};
-		// The side ones first: the main drop overlaps them, on top.
-		return [drop(-FAN, side), drop(FAN, side), drop(0, main)];
+		// The side ones first: the main drop is drawn over where they meet.
+		return [
+			drop(sideRoot(-SPREAD), -45 - SPREAD - SPLAY, side, true),
+			drop(sideRoot(SPREAD), -45 + SPREAD + SPLAY, side, true),
+			drop(root, -45, main, false),
+		];
 	});
 	const belly = inner + DROP_BELLY.r * main;
 	const shape = {
 		drops,
-		face: round(r + 0.25),
+		face: round(clear + 0.25),
 		edge: round(edge),
 		belly: { at: round(belly), r: round(DROP_BELLY.r * main) },
 		tip: round(belly + DROP_BELLY.at * main),
@@ -217,6 +248,7 @@ export function AvatarHalo(props: {
 	const clip = useId();
 	const { drops, face, edge } = haloShape(props.size, props.fit, props.seed);
 	const c = props.size / 2;
+	const ring = (props.fit?.ring ?? 0) > 0;
 	// The square with the face cut out: drops show only in between.
 	const room = `M${-edge} ${-edge}H${edge}V${edge}H${-edge}Z M${face} 0A${face} ${face} 0 1 0 ${-face} 0A${face} ${face} 0 1 0 ${face} 0Z`;
 	return (
@@ -227,6 +259,8 @@ export function AvatarHalo(props: {
 			width={props.size}
 			height={props.size}
 			viewBox={`${-c} ${-c} ${props.size} ${props.size}`}
+			// Round a ring the drops reach past the avatar's box: ink only.
+			overflow={ring ? "visible" : undefined}
 			className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
 		>
 			<defs>

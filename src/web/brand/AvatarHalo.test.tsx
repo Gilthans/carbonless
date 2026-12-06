@@ -37,7 +37,7 @@ describe("haloShape: three logo drops in each corner, pointing out", () => {
 				expect(mine).toHaveLength(2);
 				for (const d of mine) {
 					expect(d.paint).toBe(m.paint);
-					expect(d.scale).toBeLessThan(m.scale * 0.7);
+					expect(d.scale).toBeLessThanOrEqual(m.scale * 0.7 + 0.002);
 					expect(d.scale).toBeGreaterThan(m.scale * 0.45);
 					expect(Math.hypot(d.x, d.y)).toBeGreaterThan(s.face);
 				}
@@ -56,6 +56,33 @@ describe("haloShape: three logo drops in each corner, pointing out", () => {
 			expect(s.face).toBeGreaterThanOrEqual(r);
 		});
 	}
+
+	it("the side drops stand beside the main one, not under it", () => {
+		for (const size of [16, 18, 20, 32]) {
+			const s = haloShape(size);
+			const main = s.drops.find((d) => !d.side && d.x > 0 && d.y < 0);
+			const sides = s.drops.filter((d) => d.side && d.x > 0 && d.y < 0);
+			if (!main) throw new Error("no main drop");
+			// Each side tip's distance from the diagonal (the main drop's
+			// axis) is more than the main drop's widest half (its round end).
+			for (const d of sides) {
+				const off = Math.abs(d.x + d.y) / Math.SQRT2;
+				expect(off).toBeGreaterThan(s.belly.r + 0.2);
+			}
+		}
+	});
+
+	it("round a ring (the viewer's): outside the ring, the same three a corner", () => {
+		const s = haloShape(18, { ring: 3 });
+		expect(s.drops).toHaveLength(12);
+		expect(s.face).toBeGreaterThanOrEqual(9 + 3);
+		for (const d of s.drops) {
+			expect(Math.hypot(d.x, d.y)).toBeGreaterThan(s.face);
+			// Within the square round the ring.
+			expect(Math.abs(d.x)).toBeLessThanOrEqual(9 + 3.5);
+			expect(Math.abs(d.y)).toBeLessThanOrEqual(9 + 3.5);
+		}
+	});
 
 	it("brand colours round the square, starting per person", () => {
 		expect(new Set(haloShape(20).drops.map((d) => d.paint))).toEqual(
@@ -120,8 +147,14 @@ describe("AvatarHalo", () => {
 		).toHaveLength(12);
 	});
 
-	it("the viewer's own: nothing at all, never a mark inside the face", () => {
-		render(<RowAvatar person={{ login: "me", avatarUrl: "" }} me />);
-		expect(screen.queryByTestId("avatar-halo")).toBeNull();
+	it("the viewer's own: three petals a corner, outside their accent ring", () => {
+		render(<RowAvatar person={{ login: "me", avatarUrl: "" }} me size={18} />);
+		const own = screen.getByTestId("avatar-halo");
+		expect(own.querySelectorAll("[data-mark=petal]")).toHaveLength(12);
+		// Clipped to outside the ring (3px past the rim), drawn past the box.
+		expect(
+			Number(own.querySelector("g[clip-path]")?.getAttribute("data-clip")),
+		).toBeGreaterThanOrEqual(9 + 3);
+		expect(own.getAttribute("overflow")).toBe("visible");
 	});
 });

@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 describe("HolderAvatars", () => {
-	it("halos (CAR-407): petals on the others, nothing on the viewer (their accent ring)", () => {
+	it("halos (CAR-407): petals on every holder, the viewer's outside their accent ring", () => {
 		render(
 			<HolderAvatars
 				holders={[holder("noa"), holder("Dan"), holder("eve")]}
@@ -25,7 +25,8 @@ describe("HolderAvatars", () => {
 				.getByTestId(`avatar-${login}`)
 				.closest("[data-testid=haloed]")
 				?.querySelector("[data-testid=avatar-halo]");
-		expect(haloOf("Dan")).toBeUndefined();
+		// The viewer's too, outside their accent ring.
+		expect(haloOf("Dan")).toBeTruthy();
 		expect(haloOf("noa")).toBeTruthy();
 		expect(haloOf("eve")).toBeTruthy();
 	});

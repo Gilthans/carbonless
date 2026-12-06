@@ -123,7 +123,9 @@ export async function expectHalos(scope: Locator): Promise<number> {
 		// The drawing's reach past its avatar, and what it touches: the
 		// text on its line, another avatar (the viewer's with its ring),
 		// another halo.
-		const reach: number[] = [];
+		// Each halo's reach past its avatar's box, and how far it may go: the
+		// viewer's petals sit outside their 3px accent ring, past the box.
+		const reach: { by: number; may: number }[] = [];
 		const overlaps: string[] = [];
 		for (const w of wraps) {
 			const a = box(w);
@@ -132,23 +134,32 @@ export async function expectHalos(scope: Locator): Promise<number> {
 			const top = Math.min(...marks.map((m) => m.y));
 			const right = Math.max(...marks.map((m) => m.x + m.w));
 			const bottom = Math.max(...marks.map((m) => m.y + m.h));
-			reach.push(
-				Math.max(a.x - left, a.y - top, right - a.x - a.w, bottom - a.y - a.h),
-			);
 			const own = w.firstElementChild as Element;
+			const me = own.hasAttribute("data-me");
+			reach.push({
+				by: Math.max(
+					a.x - left,
+					a.y - top,
+					right - a.x - a.w,
+					bottom - a.y - a.h,
+				),
+				may: me ? 3.5 : 0.5,
+			});
 			// Never on the face: every mark is clipped to outside a circle at
 			// least the avatar's own, or lies wholly outside it (its box's
 			// nearest point past the rim).
 			const r = a.w / 2;
 			for (const el of w.querySelectorAll("[data-mark]")) {
 				const clip = el.closest("[data-clip]");
-				if (clip && Number(clip.getAttribute("data-clip")) >= r) continue;
+				// The viewer's: outside their accent ring (3px past the rim) too.
+				const keep = me ? r + 3 : r;
+				if (clip && Number(clip.getAttribute("data-clip")) >= keep) continue;
 				const m = markBox(el);
 				const cx = a.x + r;
 				const cy = a.y + r;
 				const nx = Math.max(m.x, Math.min(cx, m.x + m.w));
 				const ny = Math.max(m.y, Math.min(cy, m.y + m.h));
-				if (Math.hypot(nx - cx, ny - cy) < r - 0.5)
+				if (Math.hypot(nx - cx, ny - cy) < keep - 0.5)
 					overlaps.push(
 						`a mark on the face (${own.getAttribute("data-testid")})`,
 					);
@@ -194,7 +205,8 @@ export async function expectHalos(scope: Locator): Promise<number> {
 	});
 	expect(result.shifted, "the halo moves nothing").toEqual([]);
 	expect(result.overlaps, "the halo covers no neighbour").toEqual([]);
-	// The frame stays in the avatar's square (half a pixel for a stroke).
-	for (const r of result.reach) expect(r).toBeLessThan(0.5);
+	// The petals stay in the avatar's square (half a pixel for a stroke);
+	// the viewer's, outside their ring, within the ring's width past it.
+	for (const r of result.reach) expect(r.by).toBeLessThan(r.may);
 	return result.count;
 }

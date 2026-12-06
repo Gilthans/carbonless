@@ -1777,8 +1777,8 @@ test("a row's avatars wear a halo that moves nothing and covers no neighbour", a
 	await expect(row.getByTestId("holders")).toBeVisible();
 	// A stack: three frames, none touching another or a neighbour.
 	expect(await expectHalos(row.getByTestId("holders"))).toBe(3);
-	// The viewer first, ringed in accent, with nothing on (nor in) their
-	// face; bob's petals, right after, in his own square, clear of that ring.
+	// The viewer first, ringed in accent, their petals outside that ring;
+	// bob's, right after, in his own square, clear of it.
 	const mine = rowOf(section(page, "Your turn"), "Retry flaky uploads");
 	const holders = mine.getByTestId("holders");
 	await expect(holders.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
@@ -1786,7 +1786,7 @@ test("a row's avatars wear a halo that moves nothing and covers no neighbour", a
 		"true",
 	);
 	await expect(holders.getByTestId("avatar-bob")).toBeVisible();
-	await expect(holders.getByTestId("avatar-halo")).toHaveCount(1);
+	await expect(holders.getByTestId("avatar-halo")).toHaveCount(2);
 	// Nothing on the viewer's ring (expectHalos inflates their avatar by
 	// it), nor on the author's avatar on the same row.
 	await expectHalos(mine);
@@ -1818,8 +1818,8 @@ test("Pass to… from the review header", async ({
 			name: new RegExp(`${VIEWER}: review requested by alice`),
 		}),
 	).toBeVisible();
-	// The attention set (CAR-407): petals on the others, never a mark on a
-	// face (the viewer's own has none: their accent ring).
+	// The attention set (CAR-407): petals on every holder, never a mark on
+	// a face (the viewer's outside their accent ring).
 	await expect(holders.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
 		"data-me",
 		"true",

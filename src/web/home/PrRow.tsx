@@ -73,9 +73,8 @@ export function Sign(props: {
 
 /**
  * A person's avatar; their initials on their tint while it loads or fails.
- * A small flower (brand-coloured petals in its square's corners, CAR-407),
- * but for the viewer's own (their accent ring fills those corners) and
- * where `halo` is false (chips).
+ * Petals in its square's corners (the logo's drop, CAR-407); the viewer's
+ * own outside their accent ring; none where `halo` is false (chips).
  */
 export function Avatar(props: {
 	person: Person;
@@ -88,13 +87,13 @@ export function Avatar(props: {
 	const size = props.size ?? 18;
 	const src = safeHref(avatarUrl);
 	return (
-		// None on the viewer's own: their accent "you" ring fills the corners
-		// the petals would take (CAR-407; never inside the face).
+		// The viewer's own: the petals start outside their accent "you" ring
+		// (ring-2 ring-offset-1: 3px past the rim), never on it or the face.
 		<Haloed
 			size={size}
 			seed={haloSeed(login)}
-			off={props.me || props.halo === false}
-			fit={props.halo || undefined}
+			off={props.halo === false}
+			fit={props.me ? { ring: 3 } : props.halo || undefined}
 		>
 			<span
 				data-testid={`avatar-${login}`}
