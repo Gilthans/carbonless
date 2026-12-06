@@ -3249,8 +3249,9 @@ export class Session {
 		const file = view.files[index]?.artifact;
 		if (!file) return null;
 		if (version === undefined) return file[side];
-		const shown = file.row?.[side];
-		return shown?.versions.find((v) => v.id === version) ?? null;
+		// An unplaced file has no row: its one version is its own.
+		if (!file.row) return file[side]?.id === version ? file[side] : null;
+		return file.row[side]?.versions.find((v) => v.id === version) ?? null;
 	}
 
 	#artifactIo: ArtifactIo | null = null;
@@ -3266,7 +3267,7 @@ export class Session {
 		const earlier = [
 			...patchsets.patchsets
 				.filter((p) => p.revision !== snapshot.revision)
-				.map((p) => ({ base: p.mergeBase, head: p.head })),
+				.map((p) => ({ base: p.mergeBase, head: p.head, patchset: p.number })),
 			...(await this.#otherReviewersPatchsets()),
 		];
 		this.#artifactIo ??= gitArtifactIo(this.repo);
@@ -3285,7 +3286,9 @@ export class Session {
 	 * head still reads "possibly outdated" for a reviewer who has not
 	 * started: it is carried by what this review saw, not by who saw it.
 	 */
-	async #otherReviewersPatchsets(): Promise<{ base: string; head: string }[]> {
+	async #otherReviewersPatchsets(): Promise<
+		{ base: string; head: string; patchset: null }[]
+	> {
 		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;
 		const tips = await new RefStore(this.repo).tips([`${prefix}*/patchsets/*`]);
 		const pairs = new Map<string, { base?: string; head?: string }>();
@@ -3302,7 +3305,7 @@ export class Session {
 			pairs.set(key, pair);
 		}
 		return [...pairs.values()].flatMap((p) =>
-			p.base && p.head ? [{ base: p.base, head: p.head }] : [],
+			p.base && p.head ? [{ base: p.base, head: p.head, patchset: null }] : [],
 		);
 	}
 

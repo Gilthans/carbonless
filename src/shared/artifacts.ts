@@ -129,8 +129,12 @@ export interface ArtifactVersion {
 
 export interface ArtifactShown {
 	version: ArtifactVersion;
-	/** Set when carried from an earlier commit of this review. */
-	outdated: { fromCommit: string; patchset: number } | null;
+	/**
+	 * Set when carried from an earlier commit of this review; `patchset` is
+	 * the viewer's own patch set number, null when only another reviewer
+	 * pinned that commit.
+	 */
+	outdated: { fromCommit: string; patchset: number | null } | null;
 	/** Every version of this path and side, newest first (version picker). */
 	versions: ArtifactVersion[];
 }

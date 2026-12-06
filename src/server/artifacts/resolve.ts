@@ -16,6 +16,11 @@ export interface ResolvedArtifacts {
 interface Snapshot {
 	base: string;
 	head: string;
+	/**
+	 * The viewer's own patch set number; null for one another reviewer
+	 * pinned (nobody's number to show). Absent: its position, 1-based.
+	 */
+	patchset?: number | null;
 }
 
 const newestFirst = (a: ArtifactVersion, b: ArtifactVersion) =>
@@ -33,13 +38,14 @@ export function resolveArtifacts(
 	current: Snapshot,
 ): ResolvedArtifacts {
 	const patchsets = {
-		base: new Map<string, number>(),
-		head: new Map<string, number>(),
+		base: new Map<string, number | null>(),
+		head: new Map<string, number | null>(),
 	};
 	earlier.forEach((s, i) => {
 		for (const side of ["base", "head"] as const) {
 			const c = s[side];
-			if (!patchsets[side].has(c)) patchsets[side].set(c, i + 1);
+			if (!patchsets[side].has(c))
+				patchsets[side].set(c, s.patchset === undefined ? i + 1 : s.patchset);
 		}
 	});
 
@@ -61,7 +67,7 @@ export function resolveArtifacts(
 			version: carried,
 			outdated: {
 				fromCommit: carried.commit,
-				patchset: patchsets[side].get(carried.commit) as number,
+				patchset: patchsets[side].get(carried.commit) ?? null,
 			},
 			versions: all,
 		};

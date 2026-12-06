@@ -190,8 +190,10 @@ describe("artifact routes", () => {
 		expect(refreshed.json()).toMatchObject({ snapshotHead: h2 });
 		const view = await list();
 		expect(view.unplaced).toEqual([]);
-		expect(view.files[0]?.artifact.row?.after?.outdated).toMatchObject({
+		// Dana's commit, nobody's number here: no patch set to show.
+		expect(view.files[0]?.artifact.row?.after?.outdated).toEqual({
 			fromCommit: h1,
+			patchset: null,
 		});
 	});
 
@@ -349,6 +351,34 @@ describe("artifact routes", () => {
 				.statusCode,
 		).toBe(404);
 		expect(j).toBeGreaterThanOrEqual(0);
+	});
+
+	it("an unplaced version's blob is served by its version id", async () => {
+		const other = await new ArtifactStore(
+			new RefStore(
+				((await registry.get(id)) as unknown as { repo: string }).repo,
+			),
+			id,
+			"dana",
+		).attach({
+			commit: pr.mergeBase,
+			side: "head",
+			path: "lost.txt",
+			content: new TextEncoder().encode("lost\n"),
+			mediaType: "text/plain",
+		});
+		const view = await list();
+		const i = view.files.findIndex((f) => f.artifact.unplaced);
+		expect(i).toBeGreaterThanOrEqual(0);
+		const res = await get(
+			`/artifacts/${i}/blob?side=after&version=${other.id}`,
+		);
+		expect(res.statusCode, res.body).toBe(200);
+		expect(res.body).toBe("lost\n");
+		expect(
+			(await get(`/artifacts/${i}/blob?side=after&version=${"0".repeat(26)}`))
+				.statusCode,
+		).toBe(404);
 	});
 
 	it("blob of a non-allow-listed media type is 415", async () => {
