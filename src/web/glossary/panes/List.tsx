@@ -13,6 +13,7 @@ import {
 	normalizeTerm,
 	type UsedBook,
 } from "../../../shared/glossary";
+import { Flourish, SMALL_FLOURISH } from "../../brand/Filigree";
 import { SkeletonBar, Spinner } from "../../Spinner";
 import { Tooltip } from "../../Tooltip";
 import {
@@ -361,6 +362,12 @@ function Dropped(props: { dropped: number }) {
 	);
 }
 
+/**
+ * A flourish beside the book's name: it shrinks away before the name
+ * truncates (a far larger share of the shrink than the name's).
+ */
+const GIVE_WAY = "flex min-w-0 shrink-[99]";
+
 /** A filtered book's header: its name, its count, and (not for This review) its menu. */
 function BookHeader(props: {
 	book: { id: string; name: string };
@@ -380,6 +387,10 @@ function BookHeader(props: {
 	return (
 		<div data-testid="glossary-book-header" className="space-y-1">
 			<div className="relative flex min-h-10 items-center gap-1.5">
+				{/* Between flourishes like Home's section labels (CAR-390). */}
+				<span className={GIVE_WAY}>
+					<Flourish mirror size={SMALL_FLOURISH} />
+				</span>
 				{own && (
 					<BookIcon size={16} aria-hidden className="shrink-0 text-muted" />
 				)}
@@ -397,6 +408,9 @@ function BookHeader(props: {
 						{props.count === 1 ? "1 term" : `${props.count} terms`}
 					</span>
 				)}
+				<span className={GIVE_WAY}>
+					<Flourish size={SMALL_FLOURISH} />
+				</span>
 				<span className="ml-auto" />
 				{own && (
 					<Tooltip content="Book actions" describe={false}>

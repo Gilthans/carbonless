@@ -3,11 +3,13 @@
  * book" and an entry's "+ Book". A popover on desktop, a bottom sheet on a
  * phone (PickerShell, shared with ReviewPicker). Newest used first, a
  * search field past 8 books, and "New book…" last. Skeleton rows while the
- * books load, never "No books" before the answer (principle 8).
+ * books load, never "No books" before the answer (principle 8). Its title
+ * is filigreed (CAR-390) and it paints over the canvas (CAR-400).
  */
 import { AlertIcon, BookIcon, PlusIcon } from "@primer/octicons-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { BOOK_LIMITS, type BookRef, type MyBook } from "../../shared/glossary";
+import { FiligreeLabel, SMALL_FLOURISH } from "../brand/Filigree";
 import { Sheet } from "../home/RowActions";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner } from "../Spinner";
@@ -81,11 +83,12 @@ export function PickerShell(props: {
 			data-mode="popover"
 			className="absolute top-full left-0 z-40 mt-1 max-h-[min(60vh,24rem)] w-72 max-w-[calc(100vw-2rem)] space-y-1 overflow-y-auto rounded-lg border border-edge bg-overlay p-1.5 text-ink shadow-float"
 		>
+			{/* Filigreed like a dialog's groups (CAR-390); the sheet's title is too. */}
 			<h3
 				id={titleId}
-				className="px-2.5 pt-1 pb-0.5 text-xs font-bold tracking-[0.12em] text-faint uppercase"
+				className="px-1 pt-1 pb-0.5 text-xs font-semibold tracking-[0.12em] text-label uppercase"
 			>
-				{props.title}
+				<FiligreeLabel label={props.title} size={SMALL_FLOURISH} truncate />
 			</h3>
 			{props.children}
 		</div>

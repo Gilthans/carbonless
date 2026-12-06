@@ -13,6 +13,7 @@ import {
 } from "./files-ui";
 import {
 	expect,
+	expectFiligree,
 	expectLoadingThen,
 	installClock,
 	type PrOptions,
@@ -730,4 +731,167 @@ test("on a phone the strip wraps to two lines at most, then scrolls", async ({
 	expect(box.client).toBeGreaterThanOrEqual(2 * box.chip);
 	expect(box.scroll).toBeGreaterThan(box.client);
 	await expectNoPageOverflow(page);
+});
+
+/**
+ * Visible text inside `root` with no opaque backing between it and
+ * `root`, and `root` itself unpainted: the canvas pattern (CAR-400) would
+ * show through (canvas.spec.ts's check, kept to the picker).
+ */
+const unbackedWithin = (root: Locator) =>
+	root.evaluate((top) => {
+		const alpha = (c: string) => {
+			if (c === "transparent") return 0;
+			const rgb = c.match(/^rgba?\(([^)]+)\)/);
+			if (rgb?.[1]) {
+				const p = rgb[1].split(/[\s,/]+/).filter(Boolean);
+				return p.length > 3 ? Number(p[3]) : 1;
+			}
+			const color = c.match(/^color\([^/)]*(?:\/\s*([\d.]+))?\)/);
+			if (color) return color[1] === undefined ? 1 : Number(color[1]);
+			return 0;
+		};
+		const solid = (el: Element) => {
+			for (let e: Element | null = el; e; e = e.parentElement)
+				if (Number(getComputedStyle(e).opacity) < 0.99) return false;
+			return true;
+		};
+		const backed = (el: Element) => {
+			const s = getComputedStyle(el);
+			const painted =
+				s.backgroundImage.includes("gradient") ||
+				alpha(s.backgroundColor) >= 0.99;
+			return painted && solid(el);
+		};
+		const out: string[] = [];
+		if (!backed(top)) out.push("the picker itself");
+		for (const el of top.querySelectorAll("*")) {
+			if (el.closest("[aria-hidden=true], .sr-only")) continue;
+			const own =
+				[...el.childNodes].some(
+					(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
+				) || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+			if (!own) continue;
+			const r = el.getBoundingClientRect();
+			if (!r.width || !r.height) continue;
+			if (!el.checkVisibility({ visibilityProperty: true })) continue;
+			let a: Element | null = el;
+			while (a && a !== top && !backed(a)) a = a.parentElement;
+			if (!a || !backed(a))
+				out.push(
+					`${el.tagName.toLowerCase()}: ${el.textContent?.trim().slice(0, 40)}`,
+				);
+		}
+		return out;
+	});
+
+test("flair: the book header, the Books row and the pickers' titles are filigreed; the pickers paint over the canvas", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+	expectConsoleError,
+}) => {
+	// The review picker reads Home's rows, whose fake avatars don't resolve.
+	expectConsoleError(/ERR_NAME_NOT_RESOLVED/);
+	await pr(fixture);
+	const a = await startCrb();
+	const name = bookName("Kafka");
+	const book = await createBook(a.url, name);
+	await define(a.url, {
+		term: "Offset",
+		definition: "A position.",
+		books: [book.id],
+	});
+	await openWorker(page, a.url);
+	await openList(page, isMobile);
+	const g = glossary(page);
+	await press(stripBook(page, name), isMobile);
+	// The book's header: its name and count between two hidden
+	// flourishes; the heading's name is the book's alone.
+	const header = g.getByTestId("glossary-book-header");
+	const heading = header.getByRole("heading", { level: 3 });
+	await expect(heading).toHaveAccessibleName(name);
+	await expect(header.getByTestId("glossary-book-count")).toHaveText("1 term");
+	const flourishes = header.getByTestId("flourish");
+	await expect(flourishes).toHaveCount(2);
+	for (const f of await flourishes.all()) {
+		await expect(f).toBeVisible();
+		await expect(f).toHaveAttribute("aria-hidden", "true");
+	}
+	const [l, n, c, r] = await Promise.all(
+		[
+			flourishes.first(),
+			heading,
+			header.getByTestId("glossary-book-count"),
+			flourishes.last(),
+		].map((x) => x.boundingBox()),
+	);
+	if (!l || !n || !c || !r) throw new Error("the header isn't laid out");
+	expect(l.x + l.width).toBeLessThanOrEqual(n.x + 0.5);
+	expect(c.x + c.width).toBeLessThanOrEqual(r.x + 0.5);
+	// One line: the name and its flourishes share a row.
+	expect(Math.abs(l.y + l.height / 2 - (n.y + n.height / 2))).toBeLessThan(4);
+	if (isMobile) await expectNoPageOverflow(page);
+
+	// The book picker: a popover on desktop, a sheet on a phone; its title
+	// filigreed, everything in it on its own backing.
+	const closeOf = (dialog: Locator) =>
+		dialog.getByRole("button", { name: "Close", exact: true });
+	const close = async (dialog: Locator) => {
+		if (isMobile) await closeOf(dialog).tap();
+		else await page.keyboard.press("Escape");
+		await expect(dialog).toHaveCount(0);
+	};
+	await press(strip(page).getByRole("button", { name: "Add book" }), isMobile);
+	const adding = page.getByRole("dialog", { name: "Add a book" });
+	await expect(adding.getByTestId("book-new")).toBeVisible();
+	await expect(
+		page.getByRole("status", { name: "Loading your books" }),
+	).toHaveCount(0);
+	await expectFiligree(
+		adding.getByRole("heading", { name: "Add a book" }),
+		"Add a book",
+		isMobile ? closeOf(adding) : undefined,
+	);
+	expect(await unbackedWithin(adding)).toEqual([]);
+	await close(adding);
+
+	// The book's menu: titled with its name.
+	await press(g.getByRole("button", { name: "Book actions" }), isMobile);
+	const menu = page.getByRole("dialog", { name, exact: true });
+	await expectFiligree(
+		menu.getByRole("heading", { name, exact: true }),
+		name,
+		isMobile ? closeOf(menu) : undefined,
+	);
+	expect(await unbackedWithin(menu)).toEqual([]);
+	// The review picker, from the menu.
+	await press(
+		page.getByRole("button", { name: "Use in another review…" }),
+		isMobile,
+	);
+	const title = `Use ${name} in…`;
+	const reviews = page.getByRole("dialog", { name: title });
+	await expect(reviews).toBeVisible();
+	await expect(
+		page.getByRole("status", { name: "Loading your reviews" }),
+	).toHaveCount(0);
+	await expectFiligree(
+		reviews.getByRole("heading", { name: title }),
+		title,
+		isMobile ? closeOf(reviews) : undefined,
+	);
+	expect(await unbackedWithin(reviews)).toEqual([]);
+	if (isMobile) await expectNoPageOverflow(page);
+	await close(reviews);
+
+	// An entry's Books row: its label between flourishes too.
+	await press(stripBook(page, "All"), isMobile);
+	await press(
+		g.getByTestId("glossary-row").filter({ hasText: "Offset" }),
+		isMobile,
+	);
+	const books = g.getByRole("region", { name: "Books" });
+	await expectFiligree(books.getByRole("heading", { name: "Books" }), "Books");
 });

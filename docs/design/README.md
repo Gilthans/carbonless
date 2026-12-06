@@ -838,7 +838,13 @@ earlier events" (the Load more button's style) sits above the rail.
   under the title), Global settings' sections (Overview's heading bar,
   `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
   clear of Close, and its groups, small); Home's section labels take a
-  smaller `Flourish` pair.
+  smaller `Flourish` pair. The glossary's books (CAR-377): the book
+  pickers' and the book menu's titles (`SMALL_FLOURISH` in the popover,
+  the phone sheet's own size), and, as a small left-aligned pair like
+  Home's, a filtered book's header (its name and count) and an entry's
+  Books label. A title of the reader's own text (a book's name) takes
+  `FiligreeLabel`'s `truncate`: the flourishes give way, then the name
+  truncates.
   Hidden from assistive tech; they shrink on a phone so a label never wraps.
 - **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
   Request changes, and "You approved / commented / requested changes", show a

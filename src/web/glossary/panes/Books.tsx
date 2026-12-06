@@ -9,6 +9,7 @@
 import { BookIcon, PlusIcon, XIcon } from "@primer/octicons-react";
 import { useState } from "react";
 import type { BookRef, GlossaryEntry } from "../../../shared/glossary";
+import { Flourish, SMALL_FLOURISH } from "../../brand/Filigree";
 import { Tooltip } from "../../Tooltip";
 import {
 	REVIEW_BOOK,
@@ -77,7 +78,12 @@ function AddBookButton(props: { onClick: () => void; open: boolean }) {
 function Row(props: { children: React.ReactNode }) {
 	return (
 		<section aria-label="Books" className="space-y-1.5">
-			<h3 className="text-xs text-muted">Books</h3>
+			{/* Between flourishes like Home's section labels (CAR-390). */}
+			<h3 className="flex items-center gap-2 text-xs text-muted">
+				<Flourish mirror size={SMALL_FLOURISH} />
+				<span className="whitespace-nowrap">Books</span>
+				<Flourish size={SMALL_FLOURISH} />
+			</h3>
 			<div className="relative">
 				<ul
 					data-testid="glossary-books"
