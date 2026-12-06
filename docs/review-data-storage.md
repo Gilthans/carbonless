@@ -539,16 +539,34 @@ source lines' text (`contentHash`); a cluster's state is derived only
 after checking every carried run against the target snapshot's text at
 its lines (`verifiedMarks`): lines that read otherwise, or that are no
 changed lines, count as unmarked, so a translation bug can never mark
-lines of other content (principle 2). The fold itself stays diff-free. The fold sets a target line only when its source line
-holds, at that moment, the reviewer's **own** mark in that state (never a
-carried one: principle 2, one carry never feeds another); a `lines` entry
+lines of other content (principle 2). The fold sets a target line only when its source line
+holds, at that moment, a mark in that state, the reviewer's own or one
+carried into it (CAR-443: marks carry hop by hop, through any number of
+patch sets; before, one carry never fed another, and a line carried into
+PS2 was lost at PS3). Principle 2 holds hop by hop, in the engine and in
+the fold alike: a carried source line counts only after its own content
+check passes on the source patch set's snapshot (`verifiedMarks`, as
+`statesOf` reads that patch set), so a carry whose lines read otherwise
+never seeds another; with no source snapshot the fold carries on only the
+source's own marks (fail closed). This is the one place the fold reads a
+diff for a review written since CAR-373, and only once per patch set: a
+check's verdict on a patch set's text never changes, so the readers keep
+the verdicts (`CarryVerdicts`, by patch set, file and check: a few dozen
+bytes each) and a fold reads them instead of the snapshot. A fold that
+met a carried source line with neither names that patch set `unchecked`;
+`foldChecked` builds those snapshots and folds again. A session's review
+service and Home each keep a verdict cache while they live, so an earlier
+patch set's snapshot is built at most once for it per cache, however
+many recounts the marks cause (Home's snapshot LRU keeps only a few). An earlier patch set is
+read-only once a later one starts, each hop has its own content check,
+and an untick at a patch set carries nothing from it; a `lines` entry
 only from the patch set the target follows. A cluster whose every line was
 carried from one patch set by one cluster rule reads as a whole carry
 ("carried" chip, and it carries on whole); otherwise its carried lines
 show as line carries ("N carried").
 
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
-since CAR-373 folds with no diff. Old events are read through the patch
+since CAR-373 folds with no diff, but for a chained carry's source with no kept verdict (above). Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
 viewed, and those its `marks-carried` come from, on and on;
 `legacyPatchsets` names them), built lazily from the pins (the session's
@@ -679,14 +697,16 @@ crossed off, with no tick: as a carried cluster does, line by line
 - **One to one.** Each earlier line stands for at most one line of the file
   (itself or one twin, whichever is asked first).
 
-The earlier marks are read through the coverage join, by hand only
-(`humanMarksOf`: a mark still the engine's, a cluster's or lines', carries
-no further, as with `carried`). A hand mark of part of the cluster (a
+The earlier marks are read through the coverage join as the full view
+shows them (`effectiveMarksOf`): the reviewer's own and those carried into
+that patch set, a cluster's or lines', so a mark carries on hop by hop
+through any number of patch sets (CAR-443; before, a carried mark carried
+no further and lines carried into PS2 read unreviewed at PS3). A hand mark of part of the cluster (a
 since piece's tick) writes the cluster's whole set of marks, carried lines
 included, but **doesn't adopt** them (CAR-333): the fold keeps a carried
 line carried while the new marks hold it the way it was carried (see
 `lines-state` below), so ticking other lines leaves the "N carried" chip
-and the carry stops at this patch set. Only a line the reviewer changes
+(the carried lines carry on to the next push all the same). Only a line the reviewer changes
 (unticks, crosses off, or ticks again after unticking) becomes their own
 mark. A bulk mark marks only what the view shows (the owner,
 2026-11-29: "Never mark something that wasn't visible to the
@@ -695,9 +715,8 @@ cluster's box and the file's "Mark remaining" write a whole
 `cluster-state` and confirm them as the reviewer's; in the since view,
 which hides them, "Mark remaining" marks only its pieces' lines
 (`sinceMarkRest`), so the carried lines stay carried. Their own lines beside the carried
-ones carry on to a later patch set like any hand mark (`humanMarksOf`
-and the fold's guard read a mixed cluster line by line, `marks −
-linesCarried`). A line with no counterpart, or one whose
+ones carry on to a later patch set with them (`effectiveMarksOf` and the
+fold's guard read a mixed cluster line by line). A line with no counterpart, or one whose
 counterpart wasn't marked, gets nothing (principle 2): it stays
 unmarked, to read in the full diff. The since view shows only what
 changed since the earlier patch set (CAR-444), so such a line has no row

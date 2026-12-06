@@ -976,6 +976,19 @@ test("the since view of Markdown shows only what changed since PS1: nothing PS1 
 	for (let left = n; left > 0; left--) {
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(left - 1);
+		// The first tick starts PS2 on the viewed head: the page moves the
+		// comparison to it (another read of the same snapshots). The next
+		// tick waits for that, as a reviewer's would: one landing in the
+		// switch is judged against the comparison being left, and its file
+		// doesn't close (the marks stand either way).
+		if (left === n) {
+			await expect(
+				page
+					.getByTestId("ps-node-ps2")
+					.getByRole("button", { name: "comparison target" }),
+			).toBeVisible(GIT_WAIT);
+			await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+		}
 	}
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),

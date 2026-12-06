@@ -429,30 +429,21 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			});
 		});
 
-		it("the next push carries the lines the reviewer ticked, never the blank: the full diff has it to read", async () => {
+		it("the next push carries the lines the reviewer ticked and the blank carried into PS2 (CAR-443): nothing of it to read", async () => {
 			const { s, view, since, ps2 } = await carriedPs2();
 			const done = await tickEveryPiece(s, view, since.pieces ?? []);
 			expect(grown(done).state).toBe("reviewed");
 			const ps3 = await toPs3(s, ps2);
-			// The cluster is no whole carry: its ticked lines carry, the blank is to read.
+			// The cluster is no whole carry (its lines came two ways), but
+			// every line of it carries: PS2's own ticks and its carried blank.
 			expect(grown(ps3.view).carried).toBeUndefined();
 			expect(marksOfGrown(ps3.view)).toEqual({
-				state: "unreviewed",
-				reviewedLines: [
-					[0, 1],
-					[2, 4],
-				],
+				state: "reviewed",
+				reviewedLines: undefined,
 				crossedLines: undefined,
-				linesCarried: {
-					from: 2,
-					lines: [
-						[0, 1],
-						[2, 4],
-					],
-				},
+				linesCarried: { from: 2, lines: [[0, 4]] },
 			});
-			// The since view (PS3 since PS2) shows nothing of the blank,
-			// unchanged since (CAR-444): only the full diff has it to read.
+			// The since view (PS3 since PS2) has no box for it: the blank carried (CAR-443).
 			const blank = (ps3.since.pieces ?? []).filter(
 				(p) => p.key === grown(ps3.view).key && p.owns,
 			);
@@ -506,6 +497,198 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			expect(grown(ps3.view)).toMatchObject({
 				state: "reviewed",
 				carried: { from: 2 },
+			});
+		});
+	});
+
+	describe("carries through any number of patch sets (CAR-443)", () => {
+		/**
+		 * Pushes a commit on `parent` with `files`, waits for the engine's
+		 * answer since patch set `since` and views the new head (not yet a
+		 * patch set: the engine's provisional carries laid over it).
+		 */
+		async function pushNext(
+			s: Session,
+			parent: string,
+			since: number,
+			files: Record<string, string>,
+		) {
+			const head = push(commitOn(parent, files));
+			await s.checkHead();
+			const answer = await settled(s, head, since);
+			expect(answer.interdiff).toBe("available");
+			const view = await s.viewHead(head);
+			const pieces =
+				(await s.interdiffHunks(since, view.revision, fileOf(view).index))
+					.pieces ?? [];
+			return { head, view, answer, pieces };
+		}
+		/** Starts the viewed head's patch set: a mark on `path`'s clusters. */
+		const startOn = (s: Session, view: ReviewView, path: string) =>
+			s.setStates(
+				view.revision,
+				fileOf(view, path).clusters.map((c) => ({
+					key: c.key,
+					state: "reviewed" as const,
+				})),
+			);
+		/** The grown cluster's lines still to read in `view`. */
+		const unread = (view: ReviewView): [number, number][] => {
+			const c = grown(view);
+			if (c.state === "reviewed") return [];
+			const marked = [...(c.reviewedLines ?? []), ...(c.crossedLines ?? [])]
+				.slice()
+				.sort((a, b) => a[0] - b[0]);
+			const out: [number, number][] = [];
+			let at = 0;
+			for (const [a, b] of marked) {
+				if (a > at) out.push([at, a]);
+				at = Math.max(at, b);
+			}
+			if (at < c.lines) out.push([at, c.lines]);
+			return out;
+		};
+		/** The since view's boxes on the grown cluster (lines unchanged since, left to read). */
+		const boxes = (view: ReviewView, pieces: readonly SincePiece[]) =>
+			pieces.filter((p) => p.key === grown(view).key && p.owns);
+
+		/**
+		 * PS1 reviewed whole; PS2 changes two lines of it and the reviewer
+		 * ticks only what the since view shows: the blank stays PS1's carry.
+		 */
+		async function reviewedPs2(
+			pick: (pieces: SincePiece[]) => SincePiece[] = (p) => p,
+		) {
+			const { s, view, since, answer } = await toPs2(wholeFile);
+			expect(grown(view).linesCarried).toEqual({ from: 1, lines: [[1, 2]] });
+			// As tickEveryPiece, on the pieces picked.
+			let ticked = view;
+			const pieces = pick(since.pieces ?? []);
+			const key = grown(view).key;
+			for (const p of pieces.filter((p) => p.key === key && p.owns)) {
+				ticked = await s.setStates(ticked.revision, [
+					toggleChange(grown(ticked), p.owns ?? []),
+				]);
+			}
+			const keys = new Set(fileOf(ticked).clusters.map((c) => c.key));
+			for (const p of sinceOnlyPieces(pieces, keys)) {
+				ticked = await s.setStates(ticked.revision, [
+					sinceToggleChange(ticked.sinceMarks, 1, PATH, p),
+				]);
+			}
+			return { s, ps2: answer.toHead, view: ticked };
+		}
+
+		it("three patch sets: the whole cluster counts as reviewed at the next head, in its progress and once it is a patch set", async () => {
+			const { s, ps2, view } = await reviewedPs2();
+			expect(grown(view).state).toBe("reviewed");
+			const ps3 = await pushNext(s, ps2, 2, { "third.txt": "third\n" });
+			// The head, before it is a patch set (its progress).
+			expect(unread(ps3.view)).toEqual([]);
+			expect(fileOf(ps3.view).clusters.map((c) => c.state)).toEqual(
+				fileOf(ps3.view).clusters.map(() => "reviewed"),
+			);
+			// The since view: nothing of it left unreviewed at PS2.
+			expect(boxes(ps3.view, ps3.pieces)).toEqual([]);
+			// PS3 started: the full view, and a fresh open, read the same.
+			const started = await startOn(s, ps3.view, "third.txt");
+			expect(started.patchset).toBe(3);
+			expect(unread(started)).toEqual([]);
+			expect(
+				fileOf(started).clusters.every((c) => c.state === "reviewed"),
+			).toBe(true);
+			expect(started.progress.clusters.reviewed).toBe(
+				started.progress.clusters.total,
+			);
+			const again = await Session.open(pr.arg, process.cwd());
+			expect(unread(await again.review())).toEqual([]);
+		});
+
+		it("four patch sets: the lines carried into PS2 still count at PS4", async () => {
+			const { s, ps2 } = await reviewedPs2();
+			const ps3 = await pushNext(s, ps2, 2, { "third.txt": "third\n" });
+			const at3 = await startOn(s, ps3.view, "third.txt");
+			expect(unread(at3)).toEqual([]);
+			const ps4 = await pushNext(s, ps3.head, 3, { "fourth.txt": "fourth\n" });
+			expect(unread(ps4.view)).toEqual([]);
+			expect(boxes(ps4.view, ps4.pieces)).toEqual([]);
+			const at4 = await startOn(s, ps4.view, "fourth.txt");
+			expect(at4.patchset).toBe(4);
+			expect(unread(at4)).toEqual([]);
+			expect(at4.progress.clusters.reviewed).toBe(at4.progress.clusters.total);
+		});
+
+		it("a line PS2 changed and the reviewer didn't tick stays to read at PS3", async () => {
+			let skipped: SincePiece | undefined;
+			const { s, ps2, view } = await reviewedPs2((pieces) => {
+				const owned = pieces.filter((p) => p.owns && p.key !== undefined);
+				skipped = owned[0];
+				return pieces.filter((p) => p !== skipped);
+			});
+			expect(skipped?.owns).toEqual([[0, 1]]);
+			expect(unread(view)).toEqual([[0, 1]]);
+			const ps3 = await pushNext(s, ps2, 2, { "third.txt": "third\n" });
+			expect(unread(ps3.view)).toEqual([[0, 1]]);
+			const started = await startOn(s, ps3.view, "third.txt");
+			expect(unread(started)).toEqual([[0, 1]]);
+		});
+
+		it("a carried line the reviewer unticked at PS2 doesn't come back from PS1", async () => {
+			const { s, ps2, view } = await reviewedPs2();
+			const blank: [number, number][] = [[1, 2]];
+			const unticked = await s.setStates(view.revision, [
+				toggleChange(grown(view), blank),
+			]);
+			expect(unread(unticked)).toEqual(blank);
+			const ps3 = await pushNext(s, ps2, 2, { "third.txt": "third\n" });
+			expect(unread(ps3.view)).toEqual(blank);
+			const started = await startOn(s, ps3.view, "third.txt");
+			expect(unread(started)).toEqual(blank);
+			// Nor at PS4, with PS1 two patch sets further back.
+			const ps4 = await pushNext(s, ps3.head, 3, { "fourth.txt": "fourth\n" });
+			expect(unread(ps4.view)).toEqual(blank);
+		});
+
+		it("carries across a rebase between PS2 and PS3 (a new merge base)", async () => {
+			const { s, ps2 } = await reviewedPs2();
+			const later = (text: string) =>
+				text.replace('kind == "a"', 'kind == "b"');
+			const base = repoGit("rev-parse", `${ps2}~2`);
+			const moved = commitOn(base, { [PATH]: later(BASE) });
+			pr.moveMain(moved);
+			const ps3 = await pushNext(s, moved, 2, {
+				[PATH]: later(PS2),
+				"third.txt": "third\n",
+			});
+			expect(ps3.answer.shape.code).not.toBe("S1");
+			expect(grown(ps3.view).added).toEqual(PS2_ADDED);
+			expect(unread(ps3.view)).toEqual([]);
+			const started = await startOn(s, ps3.view, "third.txt");
+			expect(unread(started)).toEqual([]);
+		});
+
+		it("a cluster PS2 carried whole from PS1 and PS3 reworks: its unchanged lines carry from PS2", async () => {
+			// PS1: the original cluster, reviewed whole (and another file).
+			const base = commitOn(pr.mergeBase, { [PATH]: BASE });
+			pr.moveMain(base);
+			const ps1 = push(commitOn(base, { [PATH]: PS1, "other.txt": "other\n" }));
+			const s = await Session.open(pr.arg, process.cwd());
+			const first = await s.review();
+			await s.setStates(first.revision, wholeFile(first));
+			// PS2 changes only the other file: the cluster carries whole.
+			const two = await pushNext(s, ps1, 1, { "other.txt": "other, again\n" });
+			const at2 = await startOn(s, two.view, "other.txt");
+			expect(at2.patchset).toBe(2);
+			const original = fileOf(at2).clusters[0] as ClusterView;
+			expect(original).toMatchObject({
+				state: "reviewed",
+				carried: { from: 1 },
+			});
+			// PS3 grows it: the blank, unchanged since PS2, carries from PS2.
+			const three = await pushNext(s, two.head, 2, { [PATH]: PS2 });
+			expect(grown(three.view).linesCarried).toEqual({
+				from: 2,
+				lines: [[1, 2]],
 			});
 		});
 	});

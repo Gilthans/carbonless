@@ -485,7 +485,8 @@ export const fileLevelSides = (): { old: LineRanges; new: LineRanges } => ({
  * What sincePieces needs to cut whitespace-only runs (CAR-218): the
  * interdiff's whitespace-only lines (`whitespaceLines` of each display
  * hunk, the matching the view's `~` rows read), and whether a line held a
- * human mark at the compared patch set (its counterpart there, traced).
+ * mark at the compared patch set, the reviewer's own or one carried into
+ * it (its counterpart there, traced).
  */
 export interface SinceWhitespace {
 	lines: ReadonlySet<DiffLine>;

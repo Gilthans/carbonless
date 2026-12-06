@@ -47,7 +47,7 @@ import { matchDisplayHunk, whitespaceLines } from "../../shared/whitespace.js";
 import { buildAllClusters } from "../diff/clusters.js";
 import { listChangedFiles } from "../diff/files.js";
 import { buildDisplayHunks, contextLines, inDiffHunks } from "../diff/hunks.js";
-import { type HumanMarks, humanMarksOf } from "../review/coverage.js";
+import { type EffectiveMarks, effectiveMarksOf } from "../review/coverage.js";
 import type { LinesCarriedEntry } from "../review/events.js";
 import type { PatchsetRecord, StateEntry } from "../review/fold.js";
 import type { PatchsetStart } from "../review/reviews.js";
@@ -645,10 +645,10 @@ export function answerRereview(
 	start: PatchsetStart;
 	absorbed: CarryResult["absorbed"];
 	/**
-	 * The since patch set's human marks the answer's pieces were judged by
-	 * (humanMarksOf): the page's hunks take the same (Session.#interdiffOf).
+	 * The since patch set's marks (its own and those carried into it) the answer's pieces were judged by
+	 * (effectiveMarksOf): the page's hunks take the same (Session.#interdiffOf).
 	 */
-	sources: ReadonlyMap<string, HumanMarks>;
+	sources: ReadonlyMap<string, EffectiveMarks>;
 } {
 	const { shape, interdiff } = traced;
 	const { carried, reworked, gone, absorbed } = carryTraced(
@@ -776,7 +776,7 @@ export function answerRereview(
 	// since and were left unmarked there: the since view shows only what
 	// changed since (CAR-444), so only the full diff has them to read.
 	const linesCarried: LinesCarriedEntry[] = [];
-	const sources = humanMarksOf(ps.snapshot, ps.states);
+	const sources = effectiveMarksOf(ps.snapshot, ps.states);
 	if (interdiff.status === "available") {
 		// By index once (the first, as a scan finds): a scan per file is
 		// quadratic in the files.
@@ -1066,7 +1066,7 @@ export function interdiffFileContext(
  * file the interdiff doesn't touch has no hunks (the caller makes it one
  * whole-file gap, Session.interdiffHunks).
  *
- * `sources`: the compared patch set's human marks (humanMarksOf), for the
+ * `sources`: the compared patch set's marks (effectiveMarksOf), for the
  * pieces' whitespace flag (CAR-218): a piece is whitespace-only when its
  * lines are on the interdiff and each one's counterpart at the compared
  * patch set held a mark there, or was a base line it left alone
@@ -1082,7 +1082,7 @@ export function interdiffFileHunks(
 	target: Snapshot,
 	answer: RereviewAnswer,
 	index: number,
-	sources?: ReadonlyMap<string, HumanMarks>,
+	sources?: ReadonlyMap<string, EffectiveMarks>,
 ): FileHunks {
 	const { entry, file } = interdiffFileAt(traced, answer, index);
 	const targetClusters =
@@ -1226,7 +1226,7 @@ function sinceFileHunks(
 	entry: RereviewAnswer["files"][number],
 	file: InterdiffFile | null,
 	targetClusters: readonly Cluster[],
-	sources: ReadonlyMap<string, HumanMarks> | undefined,
+	sources: ReadonlyMap<string, EffectiveMarks> | undefined,
 ): FileHunks {
 	if (!file) return { hunks: [], newLineCount: 0 };
 	if (file.clusters.every((c) => c.kind !== "lines")) {
@@ -1470,8 +1470,8 @@ function sinceFileHunks(
  * display hunk's `whitespaceLines` that the view draws as `~` rows;
  * `marked(line)`, the line's counterpart
  * on the interdiff's old side (the compared patch set's head, rebased)
- * left nothing to read there: it held a human mark (`sources`,
- * humanMarksOf), traced as the line carries trace lines (sinceLineSources
+ * left nothing to read there: it held a mark (`sources`,
+ * effectiveMarksOf), traced as the line carries trace lines (sinceLineSources
  * over `lineKeys.old`), or it is a base line that patch set left alone
  * (no cluster added it, nor one of its slider twins, and `lineKeys.baseLine`
  * places it in the new base), as the full diff leaves the same re-indent
@@ -1497,7 +1497,7 @@ function sinceWhitespace(
 	path: string,
 	file: InterdiffFile,
 	hunks: readonly { lines: readonly DiffLine[] }[],
-	sources: ReadonlyMap<string, HumanMarks> | undefined,
+	sources: ReadonlyMap<string, EffectiveMarks> | undefined,
 	targetClusters: readonly Cluster[],
 ): { lines: ReadonlySet<DiffLine>; marked: (line: DiffLine) => boolean } {
 	const lines = new Set<DiffLine>();
@@ -1740,8 +1740,9 @@ export function sinceLineSources(
  * The line carries into one file of the target (CAR-195): each line of a
  * reworked or new cluster that no piece of the since view owns (so
  * unchanged since the compared patch set), whose counterpart there
- * (sinceLineSources) the reviewer marked by hand (`sources`, humanMarksOf)
- * reviewed or crossed off, takes that mark: one entry per (cluster,
+ * (sinceLineSources) counted as reviewed or crossed off there (`sources`,
+ * effectiveMarksOf: the reviewer's own marks and those carried into it,
+ * CAR-443), takes that mark: one entry per (cluster,
  * cluster it came from, state). A line with no counterpart, or one not
  * marked then, gets nothing (principle 2: it stays to read). A conflicted
  * file carries nothing.
@@ -1752,7 +1753,7 @@ function sinceLineCarries(
 	answer: RereviewAnswer,
 	index: number,
 	pieces: readonly SincePiece[],
-	sources: ReadonlyMap<string, HumanMarks>,
+	sources: ReadonlyMap<string, EffectiveMarks>,
 ): LinesCarriedEntry[] {
 	if (traced.interdiff.status !== "available") return [];
 	const { entry, file } = interdiffFileAt(traced, answer, index);

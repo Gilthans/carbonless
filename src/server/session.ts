@@ -1667,8 +1667,8 @@ export class Session {
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
 		const traced = await this.#traced(since, snapshot);
-		// `sources`: the patch set's human marks the answer judged its pieces'
-		// whitespace by; the page's pieces take the same, so they agree.
+		// `sources`: the patch set's marks (own and carried in) the answer
+		// judged its pieces' whitespace by; the page's pieces take the same, so they agree.
 		const { answer, sources } = await this.#answerFor(since, snapshot, traced);
 		const known = new Set([
 			...snapshot.files.map((f) => f.index),
