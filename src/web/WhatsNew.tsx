@@ -47,6 +47,9 @@ import { NOT_PHONE, useMedia } from "./useMedia";
 
 /** The notes of the version on offer (`/api/update/notes`), by version. */
 const notesKey = (version: string) => ["update", "notes", version] as const;
+/** The notes up to the auto-installed version (`/api/update/installed-notes`). */
+const installedKey = (version: string) =>
+	["update", "installed-notes", version] as const;
 
 const KIND: Record<NoteKind, { label: string; Icon: typeof PlusCircleIcon }> = {
 	new: { label: "New", Icon: PlusCircleIcon },
@@ -427,17 +430,32 @@ export function WhatsNewModal(props: {
 	onClose: () => void;
 	info: UpdateInfo | undefined;
 	onUpdate: (version: string) => void;
+	/**
+	 * What an auto-install installed (CAR-423): from the version it left
+	 * to the running one, no Update; else the update on offer.
+	 */
+	installed?: boolean;
 }) {
 	const { open, onClose, info } = props;
-	const version = info?.available ?? null;
+	const installed = props.installed === true;
+	const version =
+		(installed ? info?.installed?.version : info?.available) ?? null;
+	const from = (installed ? info?.installed?.from : info?.current) ?? "";
+	const keyOf = installed ? installedKey : notesKey;
 	const wide = useMedia(NOT_PHONE);
 	const client = useQueryClient();
 	// Opening it checked once more (CAR-422): a newer version found
 	// replaces the shown one in place, its notes after.
 	const offer = useOfferCheck();
 	const notes = useQuery({
-		queryKey: notesKey(version ?? ""),
+		queryKey: keyOf(version ?? ""),
 		queryFn: async () => {
+			// After an auto-install: the notes up to the running version.
+			if (installed) {
+				return fetchJson<UpdateNotes>("/api/update/installed-notes", {
+					cache: "no-store",
+				});
+			}
 			const answer = await fetchJson<UpdateNotes>("/api/update/notes", {
 				cache: "no-store",
 			});
@@ -465,12 +483,15 @@ export function WhatsNewModal(props: {
 	// shows: the answer goes into it, a failure is read again through it.
 	const retry = useMutation({
 		mutationFn: () =>
-			fetchJson<UpdateNotes>("/api/update/notes", {
-				method: "POST",
-				cache: "no-store",
-			}),
-		onSuccess: (answer) =>
-			client.setQueryData(notesKey(answer.available), answer),
+			installed
+				? fetchJson<UpdateNotes>("/api/update/installed-notes", {
+						cache: "no-store",
+					})
+				: fetchJson<UpdateNotes>("/api/update/notes", {
+						method: "POST",
+						cache: "no-store",
+					}),
+		onSuccess: (answer) => client.setQueryData(keyOf(answer.available), answer),
 		onError: () => void notes.refetch(),
 	});
 	const dialog = useRef<HTMLDialogElement | null>(null);
@@ -626,6 +647,7 @@ export function WhatsNewModal(props: {
 			ref={setDialog}
 			aria-labelledby={titleId}
 			data-testid="whats-new"
+			data-mode={installed ? "installed" : "offer"}
 			data-state={
 				!shown
 					? undefined
@@ -684,7 +706,7 @@ export function WhatsNewModal(props: {
 							className="min-w-0 shrink-0 truncate font-mono text-[13px] text-muted"
 						>
 							<span className="max-[400px]:hidden">
-								{range(info.current, version)}{" "}
+								{range(from, version)}{" "}
 							</span>
 							→ v{version}
 						</span>
@@ -726,6 +748,7 @@ export function WhatsNewModal(props: {
 					{body}
 				</div>
 				{shown &&
+					!installed &&
 					info &&
 					version &&
 					(info.oneClick || info.command || byHandWhy(info)) && (

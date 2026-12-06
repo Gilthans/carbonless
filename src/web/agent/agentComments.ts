@@ -466,6 +466,19 @@ function setKept(clientId: string, kept: Kept): void {
 	for (const l of listeners) l();
 }
 
+/**
+ * A suggested comment's box this page shows (read) was edited and not
+ * posted, or a press of one is on its way: something typed and unsent
+ * (CAR-423's auto-install waits for it).
+ */
+export function agentCommentsUnsent(): boolean {
+	for (const kept of memory.values()) {
+		if (kept.posted) continue;
+		if (kept.text !== undefined || kept.sending !== undefined) return true;
+	}
+	return false;
+}
+
 /** The box's text now edited to `text` (kept while it differs from the agent's). */
 export function setDraft(clientId: string, text: string, agent: string): void {
 	const { text: _, ...rest } = keptOf(clientId);

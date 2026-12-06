@@ -310,6 +310,7 @@ function RepoInput(props: {
 			>
 				<input
 					role="combobox"
+					data-unsent="ignore"
 					aria-label="Add a repo"
 					aria-autocomplete="list"
 					aria-expanded={listOpen}

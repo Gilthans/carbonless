@@ -130,7 +130,7 @@ jobs:
         timeout-minutes: 2
         run: node scripts/spawn-cost.mjs 30
       - id: tests
-        run: pnpm exec vitest run src/server/atomicFile.test.ts src/server/agent/acp.test.ts src/server/agent/runner.test.ts src/server/update/updateHelper.test.ts src/server/update/install.test.ts src/server/catFile.test.ts src/server/gitStream.test.ts src/server/gitFiles.test.ts src/server/telemetry/mailbox.test.ts src/server/telemetry/cli.test.ts src/server/maintenance.test.ts src/server/winTree.test.ts src/server/gitSlots.test.ts src/server/gitQueue.test.ts src/server/compileCache.test.ts src/startupTrace.test.ts src/server/prFetchTimeout.test.ts
+        run: pnpm exec vitest run src/server/atomicFile.test.ts src/server/agent/acp.test.ts src/server/agent/runner.test.ts src/server/update/updateHelper.test.ts src/server/update/install.test.ts src/server/catFile.test.ts src/server/gitStream.test.ts src/server/gitFiles.test.ts src/server/telemetry/mailbox.test.ts src/server/telemetry/cli.test.ts src/server/maintenance.test.ts src/server/winTree.test.ts src/server/gitSlots.test.ts src/server/gitQueue.test.ts src/server/compileCache.test.ts src/startupTrace.test.ts src/server/prFetchTimeout.test.ts src/serveStartup.test.ts
         env:
           CRB_TEST_JSON: ${{ runner.temp }}/test-outcomes/report.json
       # As in checks (docs/ci-flakes.md): labels failures, never passes the job.
