@@ -272,6 +272,22 @@ comment here"), and the server refuses it before calling GitHub
 (`DiffLine.offGithub`, CAR-293). A GitHub refusal of lines that check
 out says the PR moved on, with refresh.
 
+## The since view shows only what changed since
+
+A comparison of two patch sets (PS*n* → PS*m* or → the PR's head) shows
+only what changed between them (owner, 2026-12-05: "it should only show
+diffs between ps2 and ps1"; the reviewer: "I shouldn't see any other
+diffs in this view"). A line unchanged since PS*n* has no row of its own
+there, even one left unreviewed at PS*n*, and a file the author didn't
+touch since shows nothing ("Nothing to read since PS*n*"). Such lines
+are the full diff's (base → head): that is where everything still
+unreviewed is found, and the since view surfaces them in no form (no
+row, banner, toggle, collapsed section or count). Its counts, the
+header's box and "Mark remaining", the file's finish and the "to read"
+count only the rows it shows (`sinceUnits`, CAR-444). The agent's `diff`
+read of a since view is the page's: the same files and rows, no
+leftover lines named.
+
 ## Re-review never hides a change
 
 The since view, the "needs eyes" filter, carried marks, thread placement
@@ -283,9 +299,15 @@ submodule pointer or a rename reverted since) too, with its label and a box of i
 own (CAR-297); a thread that can't be placed is listed under its
 file or under "Not in this comparison" until it is resolved; a failure
 says so where the answer would be. "Nothing to read" and "nothing to
-re-read" show only when the engine's answer says so: an identical diff
-with no reworked, new or gone cluster. Approving again on an identical
-diff posts a review only on the reviewer's press.
+re-read" show only when the engine's answer says so: the since view's
+"Nothing to read since PS*n*" when nothing changed since PS*n* (no since
+unit left: no reworked, new or gone change between the two); it is
+green only when the full diff has nothing unreviewed either, else muted,
+never a "done", and a file untouched since but left unreviewed gets a
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+full diff's "nothing to read" is an identical diff with no reworked, new
+or gone cluster. Approving again on an identical diff posts a review only
+on the reviewer's press.
 
 A carried thread sits where it is placed now, but shows the code it was
 written on (owner, 2026-11-14): a rewritten line's card has its own
@@ -996,7 +1018,8 @@ snapshot: the full diff leaves it out, read or not; CAR-319). A line
 nobody read there that is a real change against the base (added, or
 edited, by that patch set) and that this patch set only re-indented is
 still unread. The rest of a cluster
-that no piece shows keeps its cluster's flag. A piece collapses by its
+that no piece shows is the full diff's to count, not the since view's
+(CAR-444). A piece collapses by its
 own flag, not its cluster's: a real edit since, in a cluster
 whitespace-only against the base, stays open. A file is
 nothing else when all its since units are whitespace-only (not its
@@ -1270,10 +1293,9 @@ question would be on someone else's behalf, or about a past moment.
   since). An unchanged file in the since view can still hold lines to
   read (`progress` says). The since view lists every file the
   page's since view shows: one its engine says the author changed (never
-  decided from the hunks' count), and one with lines left unreviewed at
-  that patch set that nothing carries (CAR-216's "not reviewed in PSn"
-  pieces), each file saying `changed` and those lines as
-  `notReviewedThen`, so the agent never presents them as new code. crb
+  decided from the hunks' count), each saying `changed`; lines left
+  unreviewed at that patch set are no part of it, as on the page
+  (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is

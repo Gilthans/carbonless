@@ -1,4 +1,3 @@
-import { keptOnBothSides } from "../../shared/diffHunk";
 import type { HunkItems, LineGroup, LinePair } from "../../shared/hunkPairs";
 import type { DiffLine } from "../../shared/types";
 import type { DiffRow } from "./whitespace";
@@ -78,16 +77,8 @@ export function spansOf(
 	return out;
 }
 
-/**
- * A removed or added row that may move within its stretch. A since-view
- * row not reviewed then but unchanged since (keptOnBothSides, CAR-332) is
- * an unchanged line, as in hunkItems' stretches and layoutRows: it stays
- * at its index and ends the stretch, whatever its marks-only pairs.
- */
 const isPlain = (row: DiffRow): row is DiffRow & { kind: "line" } =>
-	row.kind === "line" &&
-	row.line.kind !== "context" &&
-	!keptOnBothSides(row.line);
+	row.kind === "line" && row.line.kind !== "context";
 
 /**
  * One stretch of plain removed and added lines (the server lays it out as

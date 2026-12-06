@@ -27,7 +27,7 @@ import {
 	useState,
 } from "react";
 import type { SpanAgentThread } from "../../shared/agent";
-import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk";
+import { inGitOrder } from "../../shared/diffHunk";
 import { has, type LineRanges, size } from "../../shared/lineRanges";
 import {
 	lineIndex,
@@ -143,7 +143,6 @@ import {
 	setPicks,
 	usePicks,
 } from "./linePicks";
-import { isOrphanLeft, leftNo, orphanBase, rowSelector } from "./orphanLeft";
 import { type Marker, pieceMark } from "./pieceMark";
 import { cellsOf, showsChange } from "./renderers/table/csv";
 import {
@@ -472,8 +471,6 @@ interface WsLine {
 	psNo?: number;
 	/** Its removed line's, in the since view (DiffLine.psMoved). */
 	psMoved?: true;
-	/** Its removed line's, in the since view (DiffLine.orphan, CAR-276). */
-	orphan?: true;
 	/** Its added line's, in the since view (DiffLine.offGithub). */
 	offGithub?: true;
 }
@@ -493,7 +490,6 @@ const rowLine = (row: DiffRow): RowLine => {
 		...(row.del?.baseNo === undefined ? {} : { baseNo: row.del.baseNo }),
 		...(row.del?.psNo === undefined ? {} : { psNo: row.del.psNo }),
 		...(row.del?.psMoved ? { psMoved: true as const } : {}),
-		...(row.del?.orphan ? { orphan: true as const } : {}),
 		...(row.add?.offGithub ? { offGithub: true as const } : {}),
 	};
 };
@@ -510,7 +506,6 @@ const sideLine = (line: DiffLine, ws: boolean): RowLine =>
 				...(line.baseNo === undefined ? {} : { baseNo: line.baseNo }),
 				...(line.psNo === undefined ? {} : { psNo: line.psNo }),
 				...(line.psMoved ? { psMoved: true as const } : {}),
-				...(line.orphan ? { orphan: true as const } : {}),
 				...(line.offGithub ? { offGithub: true as const } : {}),
 			}
 		: line;
@@ -526,18 +521,6 @@ const baseAttr = (baseNo: number | null | undefined) =>
 /** A number cell's pick button. */
 const NUMBER_BUTTON =
 	"block w-full cursor-pointer text-right hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
-
-/** A number button with no number to show (a since-view orphan removed row's). */
-const NO_NUMBER = "\u00a0";
-
-/**
- * Where a row's old side is, as its bubble names it: its old number, or a
- * since-view orphan removed row's base line (it has no old number there).
- */
-const oldWhere = (line: RowLine) =>
-	line.oldNo === undefined && typeof line.baseNo === "number"
-		? `on base line ${line.baseNo}`
-		: `on old line ${line.oldNo}`;
 
 /** Which side(s) a whitespace-only row shows (tests). */
 const wsSide = (line: WsLine) =>
@@ -799,7 +782,7 @@ export function codeCellOf(line: RowLine): {
 } {
 	// A context line is one line, always RIGHT (the spec's cells contract).
 	if (line.kind === "del" || line.newNo === undefined) {
-		return { side: "LEFT", line: leftNo(line) as number };
+		return { side: "LEFT", line: line.oldNo as number };
 	}
 	return { side: "RIGHT", line: line.newNo };
 }
@@ -848,12 +831,6 @@ interface NumberPick {
 	label: string;
 	button: boolean;
 	picked: boolean;
-	/**
-	 * A since-view removed orphan row's (CAR-276): its button shows no
-	 * number (the old side is the compared patch set's, which hasn't the
-	 * line) and is named by its base line.
-	 */
-	orphan?: boolean;
 }
 
 /** The pick a number makes for code cell `code`: its key, its name, whether it is picked. */
@@ -863,15 +840,11 @@ const pickOf = (
 	picker: Picker | undefined,
 ): NumberPick => {
 	const key = pickKey(code);
-	const orphan = code.side === "LEFT" && isOrphanLeft(code.line);
 	return {
 		key,
-		label: orphan
-			? `Base line ${orphanBase(code.line)}`
-			: `${code.side === "LEFT" ? "Old line" : "Line"} ${code.line}`,
+		label: `${code.side === "LEFT" ? "Old line" : "Line"} ${code.line}`,
 		button,
 		picked: picker?.keys.has(key) ?? false,
-		...(orphan ? { orphan } : {}),
 	};
 };
 
@@ -1160,23 +1133,7 @@ function NumberCell(props: {
 			onClick={picker?.onClick}
 			className={`${NUMBER_W} ${NUMBER_PAD} text-right align-top select-none ${props.className} ${picker ? "cursor-pointer" : ""}`}
 		>
-			{picks && n !== undefined
-				? button(n, group)
-				: picks && pick?.orphan
-					? // No number to show: its name says which line it picks (CAR-276).
-						button(
-							NO_NUMBER,
-							group ? (
-								<>
-									{pick.label}
-									<br />
-									{group}
-								</>
-							) : (
-								pick.label
-							),
-						)
-					: n}
+			{picks && n !== undefined ? button(n, group) : n}
 			{group &&
 				(picks ? (
 					// The button's description: read with it, once (hidden, a
@@ -1263,7 +1220,6 @@ function CodeCell(props: {
 			data-len={line.text.length}
 			data-hunk={props.hunk}
 			data-order={props.order}
-			data-orphan={line.orphan || undefined}
 			// The Table view shows this row as text: only its quoting changed.
 			data-csv-raw={parsed && !tableCells ? "" : undefined}
 			data-kind={cell ? line.kind : undefined}
@@ -1633,7 +1589,7 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 		(line.kind === "ws" &&
 			ending.length > 0 &&
 			ending.every((t) => t.anchor?.side === "LEFT"));
-	const where = onOld ? oldWhere(line) : `on line ${line.newNo}`;
+	const where = onOld ? `on old line ${line.oldNo}` : `on line ${line.newNo}`;
 	// The commented range: the accent stripe and tinted numbers (thread-mark),
 	// unlike a landed line's tint and rail; not while it is landed on.
 	const mark = commented && landed !== "on" ? "thread-mark" : "";
@@ -1666,7 +1622,6 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 				data-base-no={baseAttr(line.baseNo)}
 				data-ps-no={line.psNo}
 				data-ps-moved={line.psMoved || undefined}
-				data-orphan={line.orphan || undefined}
 				data-off-github={line.offGithub || undefined}
 				data-landed={landed === "on" || undefined}
 				data-commented={commented ? "" : undefined}
@@ -1880,21 +1835,6 @@ function PairRow(
 			shared: shared(openLeft),
 			agentKeys: [],
 		};
-		// Not reviewed then, unchanged since (CAR-332): the old side is the
-		// unchanged line, drawn as context; the new side reads as the change.
-		if (keptOnBothSides(line)) {
-			left = {
-				...left,
-				line: {
-					kind: "context",
-					oldNo: line.oldNo,
-					newNo: line.newNo,
-					text: line.text,
-					...(line.noNewline ? { noNewline: true } : {}),
-				},
-				words: undefined,
-			};
-		}
 	} else {
 		if (row.del) {
 			const line = sideLine(row.del, row.ws);
@@ -1902,7 +1842,7 @@ function PairRow(
 				line,
 				row.del,
 				threads ? rowKeys(line) : [],
-				oldWhere(line),
+				`on old line ${line.oldNo}`,
 			);
 		}
 		if (row.add) {
@@ -2051,7 +1991,6 @@ function PairRow(
 				data-base-no={baseAttr(left?.line.baseNo)}
 				data-ps-no={left?.line.psNo}
 				data-ps-moved={left?.line.psMoved || undefined}
-				data-orphan={left?.line.orphan || right?.line.orphan || undefined}
 				data-off-github={right?.line.offGithub || undefined}
 				data-landed={phase === "on" || undefined}
 				data-commented={commented ? "" : undefined}
@@ -2208,11 +2147,8 @@ function KindRow(props: {
 	carried?: ClusterView["carried"];
 	/** Lines whose mark the engine carried (CAR-195): a chip of their own. */
 	linesCarried?: ClusterView["linesCarried"];
-	/**
-	 * A piece that owns no line of this snapshot: reverted, or removed; or
-	 * a run of orphan lines (CAR-216): unreviewed.
-	 */
-	sinceOnly?: "reverted" | "removed" | "unreviewed";
+	/** A piece that owns no line of this snapshot: reverted, or removed. */
+	sinceOnly?: "reverted" | "removed";
 	from?: number;
 }) {
 	const kind = kindOf(props.entry, props.carried);
@@ -2503,17 +2439,19 @@ const HIDDEN_HUNKS: HunksRead = {
 const hunkHeader = (h: DisplayHunk) =>
 	`@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@`;
 
-/**
- * A row's old side in its React key: an orphan removed line (CAR-216) has
- * no old number in the since view, its base number instead.
- */
-const oldKeyOf = (line?: DiffLine) =>
-	line?.oldNo ?? (line?.orphan ? `b${line.baseNo}` : "");
+/** A row's old side in its React key. */
+const oldKeyOf = (line?: DiffLine) => line?.oldNo ?? "";
 
 /** The expanded file: file-level clusters, then hunks with loadable context between them. */
 export function DiffBody(props: {
 	file: FileView;
 	revision: string;
+	/**
+	 * The since view: the file's file-level clusters didn't change since
+	 * the compared patch set, so they have no row here (CAR-444: the full
+	 * diff's alone, even left unreviewed).
+	 */
+	fileLevelHidden?: boolean;
 	/** A cluster's checkbox; in the since view, one piece of it (`piece`, pieces.ts). */
 	onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
@@ -2656,7 +2594,9 @@ export function DiffBody(props: {
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
-	const fileClusters = file.clusters.filter((c) => c.kind === "file");
+	const fileClusters = props.fileLevelHidden
+		? []
+		: file.clusters.filter((c) => c.kind === "file");
 	// The since view's file-level pieces (a mode or binary put back since,
 	// CAR-297): the hunks' own; with the lines hidden in Image view, which
 	// reads no hunks, the answer's (the same pieces, CAR-343).
@@ -3001,29 +2941,7 @@ export function DiffBody(props: {
 			side: span.side,
 			line: span.line,
 		});
-		if (!rows) return describeSpan(span);
-		const orphan = (side: DiffSide, n: number) =>
-			side === "LEFT" && isOrphanLeft(n);
-		if (
-			!orphan(rows.startSide, rows.startLine) &&
-			!orphan(rows.side, rows.line)
-		) {
-			return describeSpan({ ...span, ...rows });
-		}
-		// An orphan removed row has no number of this view's: its base
-		// line names it, as its button does (CAR-276).
-		const word = (side: DiffSide, n: number) =>
-			side === "RIGHT" ? "new" : orphan(side, n) ? "base" : "old";
-		const no = (side: DiffSide, n: number) =>
-			orphan(side, n) ? orphanBase(n) : n;
-		const from = no(rows.startSide, rows.startLine);
-		const to = no(rows.side, rows.line);
-		const [a, b] = [
-			word(rows.startSide, rows.startLine),
-			word(rows.side, rows.line),
-		];
-		if (a !== b) return `${a} ${from} – ${b} ${to}`;
-		return from === to ? `line ${to}, ${b}` : `lines ${from}–${to}, ${b}`;
+		return describeSpan(rows ? { ...span, ...rows } : span);
 	};
 	/** A span's first and last line's text, on the rows it is on here (kept with a draft). */
 	const spanLineTexts = (span: CodeSpan): LineTexts | undefined =>
@@ -3883,14 +3801,18 @@ export function DiffBody(props: {
 					)}
 					{/* Lines hidden (an image): the view says nothing of lines; the
 					    header's counts and action still hold every unit. Lines
-					    shown elsewhere (Markdown's Rendered view): it says both. */}
+					    shown elsewhere (Markdown's Rendered view): it says it. */}
 					{props.from !== undefined && hunks.data && !props.linesElsewhere && (
 						<SinceNotes
 							from={props.from}
-							clusters={file.clusters}
+							clusters={
+								props.fileLevelHidden
+									? file.clusters.filter((c) => c.kind !== "file")
+									: file.clusters
+							}
 							kinds={props.kinds}
 							hunks={hunks.data}
-							unshown={!linesHidden}
+							linesHidden={linesHidden}
 							fileLevel={filePieces.length}
 							answer={props.sinceAnswer}
 						/>
@@ -4247,7 +4169,7 @@ export interface Landed {
 }
 
 const landedPhase = (landed: Landed | null, line: RowLine) =>
-	landed && (landed.old ? leftNo(line) : line.newNo) === landed.line
+	landed && (landed.old ? line.oldNo : line.newNo) === landed.line
 		? landed.phase
 		: undefined;
 
@@ -4258,7 +4180,7 @@ interface LineRef {
 }
 
 const landingOn = (target: LineRef | null, line: RowLine) =>
-	target !== null && (target.old ? leftNo(line) : line.newNo) === target.line;
+	target !== null && (target.old ? line.oldNo : line.newNo) === target.line;
 
 /**
  * Why a landing found no line: the text and its tooltip; `full`, the
@@ -4305,7 +4227,9 @@ function useFindStep(
 		if (!el || !ready || seq === 0 || done.current === seq) return;
 		done.current = seq;
 		if (line === undefined) return;
-		const row = el.querySelector(rowSelector(Boolean(old), line));
+		const row = el.querySelector(
+			`tr[data-${old ? "old" : "new"}-no="${line}"]`,
+		);
 		if (row) scrollUnderStack(el, row, 60);
 	}, [root, seq, ready, old, line]);
 }
@@ -4362,7 +4286,9 @@ function useLanding(
 				: landing.moved
 					? earlierRow(landing, earlyNow.current)
 					: landingRow(side, landing.line, leftNow.current);
-		const row = at && el.querySelector(rowSelector(at.old, at.line));
+		const row =
+			at &&
+			el.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
 		if (!row || !at) {
 			// A line no row of the since view shows: the full diff may.
 			const since = leftNow.current !== undefined;
@@ -4643,10 +4569,8 @@ function HunkRows(props: {
 				const entry =
 					run.key === undefined ? undefined : props.kinds?.get(run.key);
 				// Its chip: reverted or removed (a piece of its own, or a cluster's
-				// piece of removals only); a run of orphan lines (CAR-216): not
-				// reviewed in the compared patch set.
-				const sinceOnly: "reverted" | "removed" | "unreviewed" | undefined =
-					run.orphan ? "unreviewed" : piece?.kind;
+				// piece of removals only).
+				const sinceOnly = piece?.kind;
 				// A cluster the review doesn't list still shows as unreviewed.
 				const state = cluster
 					? cluster.state
@@ -4666,9 +4590,7 @@ function HunkRows(props: {
 				const kinds = {
 					// A piece of its own isn't its neighbour's: only gone says where it came from.
 					entry:
-						(piece?.owns === null && entry?.kind !== "gone") || run.orphan
-							? undefined
-							: entry,
+						piece?.owns === null && entry?.kind !== "gone" ? undefined : entry,
 					carried: cluster?.carried,
 					// The carried lines are the full diff's to show: the since
 					// view never shows them.
