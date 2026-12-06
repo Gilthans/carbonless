@@ -314,7 +314,11 @@ finishes a file in the since view closes it and moves on however fast
 the ticks come: while the comparison moves to the patch set the first
 tick started, the answer of the same two snapshots counts, and a tick
 made with no answer in at all is judged once it lands, never by the full
-diff's clusters (CAR-445). The
+diff's clusters: the file closes then only if that tick finished it
+(something of it left before, nothing after; an untick or a reset never
+waits), it is still the open file, nothing else was opened or closed
+since, and its save is stored (a failed save keeps it open) (CAR-445).
+The
 full diff's "nothing to read" is an identical diff with no reworked, new
 or gone cluster. Approving again on an identical diff posts a review only
 on the reviewer's press.

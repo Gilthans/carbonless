@@ -204,6 +204,54 @@ export function unitsFinish(
 	return !left(overlayReview(view, pending));
 }
 
+const rangesSize = (r: readonly (readonly [number, number])[] = []) =>
+	r.reduce((n, [a, b]) => n + (b - a), 0);
+
+/**
+ * Whether `changes` only add marks to the view (ticks, cross-offs), never
+ * take any away (an untick, a reset): a deferred move-on judges only
+ * those (CAR-445). A cluster counts its marked lines, a since mark its
+ * marked lines on both sides.
+ */
+export function marksMore(
+	view: ReviewView,
+	changes: readonly StateChange[],
+): boolean {
+	const clusters = new Map(
+		view.files.flatMap((f) => f.clusters.map((c) => [c.key, c] as const)),
+	);
+	return changes.every((change) => {
+		if (change.sinceMark) {
+			const m = change.sinceMark;
+			const was = view.sinceMarks?.find(
+				(s) => s.since === m.since && s.path === m.path,
+			);
+			const size = (x: typeof m | undefined) =>
+				x
+					? rangesSize(x.reviewed.old) +
+						rangesSize(x.reviewed.new) +
+						rangesSize(x.crossed.old) +
+						rangesSize(x.crossed.new)
+					: 0;
+			return size(m) > size(was);
+		}
+		const c = clusters.get(change.key);
+		if (!c) return false;
+		const marked = (
+			state: ClusterView["state"],
+			reviewed?: readonly (readonly [number, number])[],
+			crossed?: readonly (readonly [number, number])[],
+		) =>
+			state === "unreviewed"
+				? rangesSize(reviewed) + rangesSize(crossed)
+				: c.lines;
+		return (
+			marked(change.state, change.reviewedLines, change.crossedLines) >
+			marked(c.state, c.reviewedLines, c.crossedLines)
+		);
+	});
+}
+
 /**
  * What the engine says, by file index, over the view's files and marks.
  * With "Ignore whitespace" on, a file's counts leave its whitespace-only
@@ -260,6 +308,11 @@ export function sinceByFile(
 	for (const u of counted) {
 		const info = out.get(u.index);
 		if (!info) continue;
+		// Counted units, as the header counts them: with "Ignore whitespace"
+		// on, whitespace-only units next to other changes are left out, but
+		// a file changed here by whitespace alone keeps them all
+		// (countedFileUnits), so it is still `changed`: "read since" once
+		// marked, never "unchanged since".
 		info.changed = true;
 		if (u.state !== "unreviewed") continue;
 		info.counts[u.kind]++;
@@ -501,6 +554,9 @@ export function eyesOf(
 		return "read";
 	}
 	if (since.unreviewed !== true) return "carried";
+	// `changed` counts as the header does (countedFileUnits): with "Ignore
+	// whitespace" on, a file whose only change since is whitespace still
+	// counts as changed, so it never reads "unchanged since".
 	return since.changed === true || since.fileLevelSince === true
 		? "readSince"
 		: "unchanged";

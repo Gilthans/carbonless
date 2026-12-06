@@ -16,6 +16,7 @@ import {
 	fullDiffToRead,
 	goneFiles,
 	liveToRead,
+	marksMore,
 	nothingSince,
 	shownView,
 	sinceByFile,
@@ -661,6 +662,71 @@ describe("the connector of the comparison open in the full diff counts as its ba
 			fullDiffToRead(conflicted, marked, sinceByFile(conflicted, marked), true)
 				.files,
 		).toBe(1);
+	});
+});
+
+describe("marksMore (CAR-445)", () => {
+	const at = view([
+		file(0, "a.md", [
+			{ ...cluster("p", "unreviewed", false, 4), reviewedLines: [[0, 2]] },
+			cluster("r", "reviewed"),
+		]),
+	]);
+	it("a tick or a cross-off adds marks", () => {
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "unreviewed", reviewedLines: [[0, 3]] },
+			]),
+		).toBe(true);
+		expect(marksMore(at, [{ key: "p", state: "reviewed" }])).toBe(true);
+		expect(
+			marksMore(at, [
+				{
+					key: "p",
+					state: "unreviewed",
+					reviewedLines: [[0, 2]],
+					crossedLines: [[3, 4]],
+				},
+			]),
+		).toBe(true);
+	});
+	it("an untick, a reset or a change of nothing never does", () => {
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "unreviewed", reviewedLines: [[0, 1]] },
+			]),
+		).toBe(false);
+		expect(marksMore(at, [{ key: "r", state: "unreviewed" }])).toBe(false);
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "unreviewed", reviewedLines: [[0, 2]] },
+			]),
+		).toBe(false);
+		// One untick among ticks: not only adding.
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "reviewed" },
+				{ key: "r", state: "unreviewed" },
+			]),
+		).toBe(false);
+		// A key the view doesn't have: never judged as a tick.
+		expect(marksMore(at, [{ key: "x", state: "reviewed" }])).toBe(false);
+	});
+	it("a since mark counts its lines on both sides", () => {
+		const mark = (n: number) => ({
+			since: 1,
+			path: "a.md",
+			reviewed: { old: [[0, n]] as [number, number][], new: [] },
+			crossed: { old: [], new: [] },
+		});
+		const withMark = { ...at, sinceMarks: [mark(1)] };
+		const change = (n: number) => ({
+			key: "m",
+			state: "reviewed" as const,
+			sinceMark: mark(n),
+		});
+		expect(marksMore(withMark, [change(2)])).toBe(true);
+		expect(marksMore(withMark, [change(0)])).toBe(false);
 	});
 });
 

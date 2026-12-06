@@ -91,7 +91,10 @@ export function useSince(
 	// the session can name the patch set before the head's read answers
 	// (a fast second mark lands in that switch), and that answer then
 	// arrives under the key the page left. Watching it keeps it in reach
-	// whenever it lands, not only if it was shown before the switch.
+	// whenever it lands, not only if it was shown before the switch. It may
+	// predate the latest marks: the answer is the engine's (keyed by the two
+	// snapshots), the marks are the view's, laid over it as for any answer,
+	// and PS2's own answer replaces it once served.
 	const headRead = useQuery({
 		...rereviewQuery(from ?? 1, { head: viewedPatchset?.head ?? "" }),
 		enabled: false,

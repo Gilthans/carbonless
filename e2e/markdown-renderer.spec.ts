@@ -10,6 +10,7 @@ import {
 	sideBySide,
 	tapHeight,
 	tapWidth,
+	withTree,
 } from "./files-ui";
 import {
 	expect,
@@ -953,10 +954,14 @@ test("phone: side by side shows old and new rendered in two columns, the control
 });
 
 /** README's tree row's text (its name, counts and the comparison's dot). */
-const treeRow = (page: Page, path: string) =>
-	page.getByRole("navigation", { name: "Files" }).getByRole("button", {
-		name: new RegExp(`\\b${path.replace(".", "\\.")}\\b`),
-	});
+/**
+ * Checks README's tree row (its name, counts and the comparison's dot):
+ * in the sidebar, or in the Files sheet on a phone (withTree).
+ */
+const readmeRow = (page: Page, check: (row: Locator) => Promise<void>) =>
+	withTree(page, (tree) =>
+		check(tree.getByRole("button", { name: /\bREADME\.md\b/ })),
+	);
 
 /**
  * PS1 reviews only the notes; a push changes README twice more. The since
@@ -1062,8 +1067,7 @@ for (const view of ["Rendered", "Text"] as const) {
 			"true",
 			GIT_WAIT,
 		);
-		const row = treeRow(page, README);
-		await expect(row).toContainText("needs eyes");
+		await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(0);
 		// It closes with PS2's read still held.
@@ -1071,14 +1075,16 @@ for (const view of ["Rendered", "Text"] as const) {
 			section.getByRole("button", { name: "Expand file" }),
 		).toBeVisible();
 		// README changed since PS1: read here, never "unchanged since".
-		await expect(row).toContainText("read since PS1");
-		await expect(row).not.toContainText("unchanged since");
+		await readmeRow(page, async (row) => {
+			await expect(row).toContainText("read since PS1");
+			await expect(row).not.toContainText("unchanged since");
+		});
 		for (const r of ps2.splice(0)) await r.fallback();
 		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 		await expect(
 			section.getByRole("button", { name: "Expand file" }),
 		).toBeVisible();
-		await expect(row).toContainText("read since PS1");
+		await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
 		await expect(progress(page)).toContainText("0 to read");
 	});
 
@@ -1106,17 +1112,220 @@ for (const view of ["Rendered", "Text"] as const) {
 		await expect(
 			section.getByRole("button", { name: "Collapse file" }),
 		).toBeVisible();
-		const row = treeRow(page, README);
-		await expect(row).not.toContainText("since PS1");
-		await expect(row).not.toContainText("needs eyes");
+		await readmeRow(page, async (row) => {
+			await expect(row).toBeVisible();
+			await expect(row).not.toContainText("since PS1");
+			await expect(row).not.toContainText("needs eyes");
+		});
 		for (const r of ps2.splice(0)) await r.fallback();
 		await expect(
 			section.getByRole("button", { name: "Expand file" }),
 		).toBeVisible(GIT_WAIT);
-		await expect(row).toContainText("read since PS1");
+		await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
 		await expect(progress(page)).toContainText("0 to read");
 	});
 }
+
+// Principle 2 for a tick judged once the answer lands (CAR-445): only a
+// mark that finished the file closes it, only while that file is the one
+// open, and only once its save is stored.
+test("ticks made before the new head's answer: one of two, or a tick undone, leave the file open once it lands (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const { section, unticked, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+	);
+	const ticked = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+		checked: true,
+	});
+	// One of two: the first tick starts PS2 (its read held).
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	// The second ticked, then undone, all before the answer.
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	await ticked.last().click();
+	await expect(unticked).toHaveCount(1);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	// Open, one unit left, needs eyes.
+	await expect(
+		section.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(unticked).toHaveCount(1);
+	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
+	await expect(progress(page)).toContainText("1 to read");
+});
+
+test("a finishing tick before the new head's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const { section, unticked, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+	);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The reviewer opens the notes: README closes, the notes stay open.
+	const notes = fileSection(page, NOTES);
+	await notes.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		notes.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
+	// The answer moved nothing: the notes are still the open file.
+	await expect(
+		notes.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+});
+
+test("a finishing tick before the new head's answer whose save fails: the file stays open once it lands (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	test.slow();
+	const { section, unticked, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+	);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The next write fails for good (not a transient error).
+	expectConsoleError(/status of 400/);
+	await page.route("**/api/r/*/review/states", (route) =>
+		route.fulfill({
+			status: 400,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "disk full" }),
+		}),
+	);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	const failed = page.getByRole("alert").filter({ hasText: "disk full" });
+	await expect(failed).toBeVisible(GIT_WAIT);
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	// Unsaved: the file stays open, the failure in view.
+	await expect(
+		section.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(failed).toContainText(README);
+});
+
+test("the full diff: a second tick while PS2's start switches the comparison closes the finished file (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const notes = await openRendered(page, NOTES);
+	await marksReady(page, notes);
+	await notes.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "rework", files: { [README]: PS2 } });
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	// The comparison base onto the branch: the full diff of the head.
+	const branchBase = page
+		.getByTestId("ps-node-branch")
+		.getByRole("button", { name: "comparison base" });
+	await expect(async () => {
+		if ((await branchBase.count()) === 0) {
+			await page.keyboard.press("Control+Shift+[");
+		}
+		await expect(branchBase).toBeVisible({ timeout: 1000 });
+	}).toPass();
+	const section = fileSection(page, README);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await marksReady(page, section);
+	const unticked = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+		checked: false,
+	});
+	const n = await unticked.count();
+	expect(n).toBeGreaterThan(1);
+	// Once the first tick starts PS2, the page moves to it and reads PS2's
+	// review again: that read is held, so every other tick lands in the
+	// switch.
+	let armed = false;
+	const held: Route[] = [];
+	await page.route(/\/api\/r\/[^/]+\/review$/, async (route) => {
+		if (armed && route.request().method() === "GET") held.push(route);
+		else await route.fallback();
+	});
+	armed = true;
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(n - 1);
+	await expect(page).toHaveURL(/[?&]ps=2/, GIT_WAIT);
+	await expect.poll(() => held.length, GIT_WAIT).toBeGreaterThan(0);
+	for (let left = n - 1; left > 0; left--) {
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(left - 1);
+	}
+	// Closed with the switch's read still held.
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	armed = false;
+	for (const r of held.splice(0)) await r.fallback();
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+});
 
 // Over the 512 KiB cap (snapshot.ts MARKDOWN_CUT_MAX_BYTES): ~600 KiB.
 const HUGE = `${"A line of prose that fills the file.\n\n".repeat(16_000)}Tail.\n`;
