@@ -7,12 +7,14 @@ import {
 	drawInline,
 	drawMermaid,
 	markWords,
+	mergedAsWritten,
 	mermaidConfig,
 	SECURE,
 	svgImage,
 	themeConfig,
 	withoutElk,
 } from "./drawMermaid";
+import { parse as realParse } from "./frame";
 import type { FlowGraph, FrameApi, FrameParsed } from "./frameApi";
 import { MARK } from "./mergeFlow";
 import { mermaidFrame } from "./mermaidFrame";
@@ -288,9 +290,18 @@ describe("markWords: an inline diff's marked words, coloured", () => {
 describe("drawInline", () => {
 	const graph = (labels: string[]): FlowGraph => ({
 		direction: "TD",
-		nodes: labels.map((text, i) => ({ id: `N${i}`, text, shape: "square" })),
+		nodes: labels.map((text, i) => ({
+			id: `N${i}`,
+			text,
+			shape: "square",
+			labelType: "text",
+			fp: "",
+		})),
 		edges: [],
 		subgraphs: [],
+		classDefs: "",
+		classNames: [],
+		config: [],
 	});
 	const frameParses = (answers: Record<string, FrameParsed>) => {
 		const render = vi.fn(async (_id: string, source: string) => ({
@@ -298,7 +309,11 @@ describe("drawInline", () => {
 		}));
 		vi.mocked(mermaidFrame).mockResolvedValue({
 			render,
-			parse: vi.fn(async (source: string) => answers[source] ?? { error: "?" }),
+			// The merged source is read back by Mermaid's own parser.
+			parse: vi.fn(
+				async (source: string, config: Record<string, unknown>) =>
+					answers[source] ?? realParse(source, config),
+			),
 		});
 		return render;
 	};
@@ -333,6 +348,105 @@ describe("drawInline", () => {
 	])("falls back: %s", async (_, answers, reason) => {
 		const render = frameParses(answers);
 		expect(await drawInline("old", "new")).toEqual({ fallback: reason });
+		expect(render).not.toHaveBeenCalled();
+	});
+});
+
+describe("mergedAsWritten: the merged source read back is only crb's", () => {
+	const read = (over: Partial<FlowGraph> = {}): FlowGraph => ({
+		direction: "TD",
+		nodes: [
+			{ id: "n0", text: "a", shape: "square", labelType: "text", fp: "" },
+			{ id: "n1", text: "b", shape: "square", labelType: "text", fp: "" },
+		],
+		edges: [
+			{
+				start: "n0",
+				end: "n1",
+				text: "",
+				type: "arrow_point",
+				stroke: "normal",
+				length: 1,
+				labelType: "text",
+				fp: "",
+			},
+		],
+		subgraphs: [],
+		classDefs: "",
+		classNames: ["crbDel", "crbAdd", "crbChg"],
+		config: [],
+		...over,
+	});
+	const shape = { nodes: ["n0", "n1"], subgraphs: [], edges: 1 };
+	it("as written: yes", () => {
+		expect(mergedAsWritten(read(), shape)).toBe(true);
+	});
+	it.each<[string, Partial<FlowGraph>]>([
+		["a directive's config", { config: ["themeCSS"] }],
+		[
+			"a node crb didn't write",
+			{
+				nodes: [
+					...read().nodes,
+					{ id: "Evil", text: "x", shape: "square", labelType: "text", fp: "" },
+				],
+			},
+		],
+		["an edge crb didn't write", { edges: [...read().edges, ...read().edges] }],
+		[
+			"a subgraph crb didn't write",
+			{
+				subgraphs: [
+					{
+						id: "x",
+						title: "",
+						members: [],
+						dir: "",
+						labelType: "text",
+						fp: "",
+					},
+				],
+			},
+		],
+		["a class crb didn't define", { classNames: ["crbDel", "evil"] }],
+	])("%s: no", (_, over) => {
+		expect(mergedAsWritten(read(over), shape)).toBe(false);
+	});
+});
+
+describe("drawInline's guard", () => {
+	it("a merge that doesn't read back as written falls back, undrawn", async () => {
+		const flowOf = (labels: string[]): FlowGraph => ({
+			direction: "TD",
+			nodes: labels.map((text, i) => ({
+				id: `N${i}`,
+				text,
+				shape: "square",
+				labelType: "text",
+				fp: "",
+			})),
+			edges: [],
+			subgraphs: [],
+			classDefs: "",
+			classNames: [],
+			config: [],
+		});
+		const render = vi.fn();
+		vi.mocked(mermaidFrame).mockResolvedValue({
+			render,
+			parse: vi.fn(
+				async (source: string): Promise<FrameParsed> =>
+					source === "old"
+						? { flow: flowOf(["a"]) }
+						: source === "new"
+							? { flow: flowOf(["b"]) }
+							: // What came back has a directive in it.
+								{ flow: { ...flowOf(["x"]), config: ["themeCSS"] } },
+			),
+		});
+		expect(await drawInline("old", "new")).toEqual({
+			fallback: "The merged diagram isn't what crb wrote",
+		});
 		expect(render).not.toHaveBeenCalled();
 	});
 });

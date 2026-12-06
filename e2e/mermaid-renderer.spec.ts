@@ -424,7 +424,7 @@ test("a ```mermaid fence in a Markdown file's Rendered view draws as a diagram o
 	await expectNoPageOverflow(page);
 });
 
-test("the since view: before is the compared patch set's version, after the head's; a file put back since (a gone file) is drawn too", async ({
+test("the since view: before is the compared patch set's version, after the head's; a file put back since (a gone file) is drawn too; one added since shows alone and says why, never a spinner forever", async ({
 	page,
 	pr,
 	startCrb,
@@ -456,10 +456,15 @@ test("the since view: before is the compared patch set's version, after the head
 	}
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	// PS2 changes FLOW again and puts GONE back as on the base.
+	// PS2 changes FLOW again, puts GONE back as on the base, adds LATE.
+	const LATE = "docs/late.mmd";
 	p.moveHead({
 		message: "ps2",
-		files: { [FLOW]: flow("SecondStep"), [GONE]: flow("OrigStep") },
+		files: {
+			[FLOW]: flow("SecondStep"),
+			[GONE]: flow("OrigStep"),
+			[LATE]: flow("LateStep"),
+		},
 	});
 	await page.reload();
 	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
@@ -530,6 +535,19 @@ test("the since view: before is the compared patch set's version, after the head
 	await expect(
 		gone.getByTestId("diff-line").filter({ hasText: "TriedStep" }).first(),
 	).toBeVisible();
+
+	// Added since PS1: no earlier version to merge with.
+	const late = await open(page, LATE);
+	await shownAs(late, "mermaid");
+	await expect(diagrams(late)).toHaveCount(1, GIT_WAIT);
+	await expect(diagrams(late)).toHaveAttribute("data-state", "ready");
+	expect((await drawnText(late)).join(" ")).toContain("LateStep");
+	await expect(viewButton(late, "Inline").getByTestId("view-warn")).toHaveText(
+		"Shown side by side: The old version isn't there",
+	);
+	await expect(
+		late.getByRole("status", { name: "Drawing diagram" }),
+	).toHaveCount(0);
 });
 
 test("Inline marks what changed: a removed node and edge red, an added node and edge green, a reconnected edge both, a whole label struck and +; a sequence diagram falls back to side by side, saying why", async ({

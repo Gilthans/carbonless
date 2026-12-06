@@ -13,7 +13,18 @@ export type FrameDrawn = { svg: string } | { error: string };
  */
 export interface FlowGraph {
 	direction: string;
-	nodes: { id: string; text: string; shape: string }[];
+	/**
+	 * `fp`: a fingerprint of what the merge doesn't draw (styles, classes,
+	 * links, tooltips, `@{}` data beyond shape and label): two that differ
+	 * are a change the merge can't show (mergeFlow falls back).
+	 */
+	nodes: {
+		id: string;
+		text: string;
+		shape: string;
+		labelType: string;
+		fp: string;
+	}[];
 	edges: {
 		start: string;
 		end: string;
@@ -21,9 +32,24 @@ export interface FlowGraph {
 		type: string;
 		stroke: string;
 		length: number;
+		labelType: string;
+		fp: string;
 	}[];
 	/** Innermost first, as Mermaid closes them; members are node or subgraph ids. */
-	subgraphs: { id: string; title: string; members: string[]; dir: string }[];
+	subgraphs: {
+		id: string;
+		title: string;
+		members: string[];
+		dir: string;
+		labelType: string;
+		fp: string;
+	}[];
+	/** The diagram's class definitions, as a fingerprint. */
+	classDefs: string;
+	/** Their names (the merged check: only crb's). */
+	classNames: string[];
+	/** The config its directives or front matter set (keys). */
+	config: string[];
 }
 
 /** A source parsed: a flowchart, another type (named), or Mermaid's message. */

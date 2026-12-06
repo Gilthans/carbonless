@@ -324,6 +324,41 @@ describe("MermaidParts (CAR-436)", () => {
 		});
 	});
 
+	it("Inline in the since view of a diagram added after the patch set (old side 404): one diagram, the reason to the switch, never a spinner forever", async () => {
+		sides.old = null;
+		const { onInlineFallback } = show(file({ status: "added" }), {
+			from: 1,
+			inline: true,
+		});
+		await waitFor(() =>
+			expect(diagrams()[0]).toHaveAttribute("data-state", "ready"),
+		);
+		expect(diagrams()).toHaveLength(1);
+		expect(onInlineFallback).toHaveBeenCalledWith(
+			"The old version isn't there",
+		);
+		expect(drawInline).not.toHaveBeenCalled();
+	});
+
+	it("Inline with a side the blob route refuses (413): Too large to draw in its place, the reason to the switch", async () => {
+		sides.old = 413;
+		const { onInlineFallback, onFailed } = show(file(), { inline: true });
+		await waitFor(() =>
+			expect(screen.getByTestId("mermaid-error")).toHaveTextContent(
+				"Too large to draw",
+			),
+		);
+		expect(onInlineFallback).toHaveBeenCalledWith(
+			"The old version: Too large to draw",
+		);
+		await waitFor(() => expect(onFailed).toHaveBeenLastCalledWith(true));
+		// The other side still draws.
+		await waitFor(() =>
+			expect(diagrams()[1]).toHaveAttribute("data-state", "ready"),
+		);
+		expect(drawInline).not.toHaveBeenCalled();
+	});
+
 	it("an added file has nothing to merge: one diagram, even with Inline wanted", async () => {
 		show(file({ status: "added" }), { inline: true });
 		await waitFor(() =>

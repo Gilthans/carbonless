@@ -1,6 +1,12 @@
 import DOMPurify from "dompurify";
-import type { FrameConfig, FrameParsed } from "./frameApi";
-import { type DiffColours, MARK, mergeFlow } from "./mergeFlow";
+import type { FlowGraph, FrameConfig, FrameParsed } from "./frameApi";
+import {
+	type DiffColours,
+	MARK,
+	MERGE_CLASSES,
+	type MergedShape,
+	mergeFlow,
+} from "./mergeFlow";
 import { mermaidFrame } from "./mermaidFrame";
 
 /**
@@ -188,10 +194,40 @@ export async function drawInline(
 	const colours = diffColours();
 	const merged = mergeFlow(a.flow, b.flow, colours);
 	if ("fallback" in merged) return merged;
+	// Read back as Mermaid will draw it: exactly what crb wrote, or not at all.
+	const read = await parseMermaid(merged.source);
+	if (!("flow" in read) || !mergedAsWritten(read.flow, merged.shape))
+		return { fallback: "The merged diagram isn't what crb wrote" };
 	const drawn = await drawMermaid(merged.source, colours);
 	if ("error" in drawn)
 		return { fallback: "The merged diagram couldn't be drawn" };
 	return drawn;
+}
+
+/**
+ * Whether the merged source, read back by Mermaid's parser, is only what
+ * crb wrote (`shape`): no config from a directive, its nodes, subgraphs
+ * and edges and nothing more, no class but crb's.
+ */
+export function mergedAsWritten(read: FlowGraph, shape: MergedShape): boolean {
+	const same = (a: readonly string[], b: readonly string[]) =>
+		a.length === b.length &&
+		[...a].sort().join("\n") === [...b].sort().join("\n");
+	return (
+		read.config.length === 0 &&
+		same(
+			read.nodes.map((n) => n.id),
+			shape.nodes,
+		) &&
+		same(
+			read.subgraphs.map((g) => g.id),
+			shape.subgraphs,
+		) &&
+		read.edges.length === shape.edges &&
+		read.classNames.every((c) =>
+			(MERGE_CLASSES as readonly string[]).includes(c),
+		)
+	);
 }
 
 /** A diagram type as Mermaid names it, readably (`sequence`, `state`). */

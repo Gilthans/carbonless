@@ -1,3 +1,4 @@
+import { tokenize } from "../../../../shared/tokenize";
 import type { FlowGraph } from "./frameApi";
 
 /**
@@ -6,9 +7,12 @@ import type { FlowGraph } from "./frameApi";
  * with its old words struck and its new ones `+`. Built from what
  * Mermaid's parser read of each side (FlowGraph), never from the text:
  * every id in the source is crb's own (`n0`, `s0`), every label quoted
- * and escaped (`quoted`), so nothing of the PR's can break out of it.
- * What it can't draw faithfully it declines, with the reason, and the
- * view shows the two sides instead.
+ * and escaped (`quoted`), so nothing of the PR's can break out of it;
+ * drawInline then reads the merged source back and refuses anything it
+ * didn't write (`MergedShape`). A change it can't draw (styling, a link,
+ * a subgraph's direction, a label's format) it declines, with the
+ * reason, and the view shows the two sides instead: the drawing never
+ * claims unchanged what changed.
  */
 
 /** The colours the marks use (design tokens, as hex). */
@@ -22,7 +26,19 @@ export interface DiffColours {
 	changed: string;
 }
 
-export type Merged = { source: string } | { fallback: string };
+/** What the merged source defines: drawInline checks it read back as this. */
+export interface MergedShape {
+	nodes: string[];
+	subgraphs: string[];
+	edges: number;
+}
+
+export type Merged =
+	| { source: string; shape: MergedShape }
+	| { fallback: string };
+
+/** The class names the merged source defines (crb's own). */
+export const MERGE_CLASSES = ["crbDel", "crbAdd", "crbChg"] as const;
 
 /**
  * Marks around a word in a label (zero-width, never in a PR's labels:
@@ -39,13 +55,17 @@ export const MARK = {
 const MARKS = /[\u2060-\u2064]/g;
 
 /**
- * A label as a quoted Mermaid string: `"` and `#` as Mermaid's entities
- * (`#quot;`, `#35;`), a line break as a space, the marks' characters
- * gone. Nothing in it can end the string, so the label can't add a node,
- * an edge, a style or a directive.
+ * A label as a quoted Mermaid string. Whatever Mermaid or a `@{}` node's
+ * YAML would read as something else is written as Mermaid's entity
+ * (decoded only in the drawn text, after directives are read): `#`, `"`,
+ * `%` (a directive's `%%`), `\` (a YAML escape), a backtick (a markdown
+ * string); a line break as a space; the marks' characters gone. Nothing
+ * in it can end the string, start a directive or fake crb's marks.
+ * `markdown`: the author's markdown string, kept one (backticks around).
  */
-export function quoted(text: string): string {
-	return `"${escaped(text.replace(MARKS, ""))}"`;
+export function quoted(text: string, markdown = false): string {
+	const inner = escaped(text.replace(MARKS, ""));
+	return markdown ? `"\`${inner}\`"` : `"${inner}"`;
 }
 
 /** `quoted`'s escaping, marks kept (they're crb's). */
@@ -53,41 +73,71 @@ function escaped(text: string): string {
 	return text
 		.replace(/[\r\n]+/g, " ")
 		.replace(/#/g, "#35;")
-		.replace(/"/g, "#quot;");
+		.replace(/"/g, "#quot;")
+		.replace(/%/g, "#37;")
+		.replace(/\\/g, "#92;")
+		.replace(/`/g, "#96;");
 }
 
-/** A label with its old and new words marked (`MARK`), as a quoted string. */
-function diffLabel(before: string, after: string): string {
-	const a = words(before.replace(MARKS, ""));
-	const b = words(after.replace(MARKS, ""));
-	const ops = diffWords(a, b);
-	// Little in common: the whole old label struck, then the new one.
-	const kept = ops.filter((o) => o.op === "=").length;
+/**
+ * A label with its old and new words marked (`MARK`), as a quoted string:
+ * GitHub's word tokens (src/shared/tokenize.ts, as the rows' word marks),
+ * with an edit script of its own: the rows' `wordMarks` gives each side's
+ * changed ranges, and a label needs old and new interleaved in one line.
+ */
+function diffLabel(before: string, after: string, markdown: boolean): string {
+	const a = tokenize(before.replace(MARKS, ""));
+	const b = tokenize(after.replace(MARKS, ""));
+	const ops = diffTokens(a, b);
+	const words = (t: readonly string[]) => t.filter((w) => w.trim()).length;
+	const kept = ops.filter((o) => o.op === "=" && o.token.trim()).length;
 	const out: string[] = [];
-	if (kept * 2 < Math.max(a.length, b.length)) {
-		for (const w of a) out.push(MARK.delOpen + w + MARK.delClose);
-		for (const [i, w] of b.entries())
-			out.push(`${MARK.insOpen}${i === 0 ? "+" : ""}${w}${MARK.insClose}`);
+	const wrap = (open: string, close: string, token: string) =>
+		token.trim() ? open + token + close : token;
+	// Little in common: the whole old label struck, then the new one.
+	if (kept * 2 < Math.max(words(a), words(b))) {
+		for (const t of a) out.push(wrap(MARK.delOpen, MARK.delClose, t));
+		out.push(" ");
+		let first = true;
+		for (const t of b) {
+			out.push(
+				wrap(MARK.insOpen, MARK.insClose, first && t.trim() ? `+${t}` : t),
+			);
+			if (t.trim()) first = false;
+		}
 	} else {
 		let inRun = false;
+		let last: "=" | "-" | "+" = "=";
 		for (const o of ops) {
-			if (o.op === "=") out.push(o.word);
-			else if (o.op === "-") out.push(MARK.delOpen + o.word + MARK.delClose);
-			else
-				out.push(`${MARK.insOpen}${inRun ? "" : "+"}${o.word}${MARK.insClose}`);
-			inRun = o.op === "+";
+			if (o.op === "=") {
+				out.push(o.token);
+				if (o.token.trim()) inRun = false;
+			} else if (o.op === "-") {
+				out.push(wrap(MARK.delOpen, MARK.delClose, o.token));
+			} else {
+				// A space between a struck run and the new one: two words, not one.
+				if (last === "-" && o.token.trim()) out.push(" ");
+				const plus = !inRun && o.token.trim() ? "+" : "";
+				out.push(wrap(MARK.insOpen, MARK.insClose, plus + o.token));
+				if (o.token.trim()) inRun = true;
+			}
+			if (o.token.trim()) last = o.op;
 		}
 	}
-	return `"${escaped(out.join(" "))}"`;
+	return markedQuoted(out.join(""), markdown);
 }
 
-const words = (text: string) => text.split(/\s+/).filter((w) => w !== "");
+/** A marked label quoted: escaped as `quoted` is, its marks kept. */
+function markedQuoted(text: string, markdown: boolean): string {
+	const inner = escaped(text);
+	return markdown ? `"\`${inner}\`"` : `"${inner}"`;
+}
 
-/** Word-level LCS: what the two labels share, in order. */
-function diffWords(
+/** Token-level LCS: what the two labels share, in order. */
+function diffTokens(
 	a: readonly string[],
 	b: readonly string[],
-): { op: "=" | "-" | "+"; word: string }[] {
+): { op: "=" | "-" | "+"; token: string }[] {
 	const n = a.length;
 	const m = b.length;
 	// lcs[i * (m + 1) + j]: the longest run shared by a[i..] and b[j..].
@@ -99,24 +149,24 @@ function diffWords(
 				a[i] === b[j]
 					? at(i + 1, j + 1) + 1
 					: Math.max(at(i + 1, j), at(i, j + 1));
-	const out: { op: "=" | "-" | "+"; word: string }[] = [];
+	const out: { op: "=" | "-" | "+"; token: string }[] = [];
 	let i = 0;
 	let j = 0;
 	while (i < n || j < m) {
-		const wa = a[i];
-		const wb = b[j];
-		if (wa !== undefined && wa === wb) {
-			out.push({ op: "=", word: wa });
+		const ta = a[i];
+		const tb = b[j];
+		if (ta !== undefined && ta === tb) {
+			out.push({ op: "=", token: ta });
 			i++;
 			j++;
 		} else if (
-			wa !== undefined &&
-			(wb === undefined || at(i + 1, j) >= at(i, j + 1))
+			ta !== undefined &&
+			(tb === undefined || at(i + 1, j) >= at(i, j + 1))
 		) {
-			out.push({ op: "-", word: wa });
+			out.push({ op: "-", token: ta });
 			i++;
-		} else if (wb !== undefined) {
-			out.push({ op: "+", word: wb });
+		} else if (tb !== undefined) {
+			out.push({ op: "+", token: tb });
 			j++;
 		}
 	}
@@ -181,16 +231,41 @@ function arrow(e: Edge): string | null {
 	return null;
 }
 
-const sameEdge = (a: Edge, b: Edge) =>
+const sameKind = (a: Edge, b: Edge) =>
 	a.type === b.type && a.stroke === b.stroke && a.length === b.length;
+
+/**
+ * The edges between the same two ends, paired: first those that match
+ * whole (kind and label), so a reorder isn't a change; then the rest in
+ * order. Unpaired: removed (before) or added (after).
+ */
+function pairEdges(
+	before: readonly Edge[],
+	after: readonly Edge[],
+): { before?: Edge; after?: Edge }[] {
+	const leftA = [...after];
+	const out: { before?: Edge; after?: Edge }[] = [];
+	const unpaired: Edge[] = [];
+	for (const eb of before) {
+		const k = leftA.findIndex(
+			(ea) => sameKind(eb, ea) && eb.text === ea.text && eb.fp === ea.fp,
+		);
+		if (k >= 0) out.push({ before: eb, after: leftA.splice(k, 1)[0] });
+		else unpaired.push(eb);
+	}
+	for (const [i, eb] of unpaired.entries())
+		out.push({ before: eb, after: leftA[i] });
+	for (const ea of leftA.slice(unpaired.length)) out.push({ after: ea });
+	return out;
+}
 
 /** A hex colour from the tokens, or a style can't be written. */
 const HEX = /^#[0-9a-f]{3,8}$/i;
+const DIRECTION = /^(TB|TD|BT|LR|RL)$/;
 
 /**
  * `before` and `after` merged into one flowchart's source, or why not.
- * Declined: another direction, a node or subgraph moved to another
- * subgraph, an edge or shape Mermaid's syntax can't say as written.
+ * Declined: what the merged drawing couldn't show (see the module's doc).
  */
 export function mergeFlow(
 	before: FlowGraph,
@@ -202,24 +277,44 @@ export function mergeFlow(
 	const dirOf = (g: FlowGraph) => g.direction || "TB";
 	if (dirOf(before) !== dirOf(after))
 		return { fallback: "The diagram's direction changed" };
-	if (!/^(TB|TD|BT|LR|RL)$/.test(dirOf(after)))
+	if (!DIRECTION.test(dirOf(after)))
 		return { fallback: "A direction crb can't redraw" };
+	if (before.classDefs !== after.classDefs)
+		return { fallback: "A class definition changed" };
+
+	const nb = new Map(before.nodes.map((n) => [n.id, n]));
+	const na = new Map(after.nodes.map((n) => [n.id, n]));
+	const sb = new Map(before.subgraphs.map((g) => [g.id, g]));
+	const sa = new Map(after.subgraphs.map((g) => [g.id, g]));
+	for (const id of [...nb.keys(), ...na.keys()])
+		if (sb.has(id) || sa.has(id))
+			return { fallback: "A node became a subgraph, or a subgraph a node" };
+	// What changed that the drawing doesn't carry: shown side by side.
+	for (const [id, n] of na) {
+		const o = nb.get(id);
+		if (!o) continue;
+		if (o.labelType !== n.labelType)
+			return { fallback: "A label's format changed" };
+		if (o.fp !== n.fp)
+			return { fallback: "A node's style, class or link changed" };
+	}
+	for (const [id, g] of sa) {
+		const o = sb.get(id);
+		if (!o) continue;
+		if (o.dir !== g.dir) return { fallback: "A subgraph's direction changed" };
+		if (o.labelType !== g.labelType)
+			return { fallback: "A label's format changed" };
+		if (o.fp !== g.fp)
+			return { fallback: "A subgraph's style or settings changed" };
+	}
 
 	// crb's own ids: node and subgraph ids are never the PR's text.
 	const ids = new Map<string, string>();
 	const subIds = new Map<string, string>();
-	const before_ = {
-		nodes: new Map(before.nodes.map((n) => [n.id, n])),
-		subs: new Map(before.subgraphs.map((g) => [g.id, g])),
-	};
-	const after_ = {
-		nodes: new Map(after.nodes.map((n) => [n.id, n])),
-		subs: new Map(after.subgraphs.map((g) => [g.id, g])),
-	};
 	for (const g of [...after.subgraphs, ...before.subgraphs])
 		if (!subIds.has(g.id)) subIds.set(g.id, `s${subIds.size}`);
 	for (const n of [...after.nodes, ...before.nodes])
-		if (!ids.has(n.id) && !subIds.has(n.id)) ids.set(n.id, `n${ids.size}`);
+		if (!ids.has(n.id)) ids.set(n.id, `n${ids.size}`);
 
 	// Where each node and subgraph sits, in each version.
 	const parentIn = (g: FlowGraph) => {
@@ -232,8 +327,8 @@ export function mergeFlow(
 	const pa = parentIn(after);
 	const parent = new Map<string, string | undefined>();
 	for (const id of [...ids.keys(), ...subIds.keys()]) {
-		const inBefore = before_.nodes.has(id) || before_.subs.has(id);
-		const inAfter = after_.nodes.has(id) || after_.subs.has(id);
+		const inBefore = nb.has(id) || sb.has(id);
+		const inAfter = na.has(id) || sa.has(id);
 		if (inBefore && inAfter && pb.get(id) !== pa.get(id))
 			return { fallback: "A node moved to another subgraph" };
 		parent.set(id, inAfter ? pa.get(id) : pb.get(id));
@@ -242,12 +337,39 @@ export function mergeFlow(
 	const lines: string[] = [`flowchart ${dirOf(after)}`];
 	const style = (fill: string, stroke: string, ink: string, dashed: boolean) =>
 		`fill:${fill},stroke:${stroke},color:${ink}${dashed ? ",stroke-dasharray:5 4" : ""}`;
+	const delStyle = style(
+		colours.delFill,
+		colours.delStroke,
+		colours.delInk,
+		true,
+	);
+	const addStyle = style(
+		colours.addFill,
+		colours.addStroke,
+		colours.addInk,
+		false,
+	);
 	lines.push(
-		`classDef crbDel ${style(colours.delFill, colours.delStroke, colours.delInk, true)}`,
-		`classDef crbAdd ${style(colours.addFill, colours.addStroke, colours.addInk, false)}`,
+		`classDef crbDel ${delStyle}`,
+		`classDef crbAdd ${addStyle}`,
 		`classDef crbChg stroke:${colours.changed},stroke-width:2px`,
 	);
 	const classes: string[] = [];
+	const label = (
+		o: { text: string; labelType: string } | undefined,
+		n: { text: string; labelType: string } | undefined,
+	) => {
+		const shown = n ?? o;
+		const markdown = shown?.labelType === "markdown";
+		if (o && n && o.text !== n.text) return diffLabel(o.text, n.text, markdown);
+		return quoted(shown?.text ?? "", markdown);
+	};
+	/** Only whitespace told the two labels apart: no word to mark. */
+	const blankOnly = (a?: string, b?: string) =>
+		a !== undefined &&
+		b !== undefined &&
+		a !== b &&
+		a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
 
 	// Nodes, each in its subgraph (nested), in the after's order, then the removed.
 	const children = new Map<string | undefined, string[]>();
@@ -263,111 +385,122 @@ export function mergeFlow(
 			const pad = "  ".repeat(depth);
 			const sub = subIds.get(id);
 			if (sub) {
-				const gb = before_.subs.get(id);
-				const ga = after_.subs.get(id);
+				const gb = sb.get(id);
+				const ga = sa.get(id);
+				const g = ga ?? gb;
 				const title =
 					gb && ga
-						? gb.title === ga.title
-							? quoted(ga.title)
-							: diffLabel(gb.title, ga.title)
-						: quoted((ga ?? gb)?.title ?? "");
+						? label(
+								{ text: gb.title, labelType: gb.labelType },
+								{ text: ga.title, labelType: ga.labelType },
+							)
+						: quoted(g?.title ?? "", g?.labelType === "markdown");
 				lines.push(`${pad}subgraph ${sub}[${title}]`);
-				const dir = (ga ?? gb)?.dir ?? "";
-				if (/^(TB|TD|BT|LR|RL)$/.test(dir))
-					lines.push(`${pad}  direction ${dir}`);
+				if (g && DIRECTION.test(g.dir))
+					lines.push(`${pad}  direction ${g.dir}`);
 				const inner = emit(id, depth + 1);
 				if (inner) return inner;
 				lines.push(`${pad}end`);
-				if (!ga)
-					lines.push(
-						`style ${sub} ${style(colours.delFill, colours.delStroke, colours.delInk, true)}`,
-					);
-				else if (!gb)
-					lines.push(
-						`style ${sub} ${style(colours.addFill, colours.addStroke, colours.addInk, false)}`,
-					);
+				// `class`, not `style`: a style line would define a node of its own.
+				if (!ga) classes.push(`class ${sub} crbDel`);
+				else if (!gb) classes.push(`class ${sub} crbAdd`);
+				else if (blankOnly(gb.title, ga.title))
+					classes.push(`class ${sub} crbChg`);
 				continue;
 			}
 			const own = ids.get(id);
-			if (!own) continue;
-			const nb = before_.nodes.get(id);
-			const na = after_.nodes.get(id);
-			const node = na ?? nb;
-			if (!node) continue;
-			const label =
-				nb && na && nb.text !== na.text
-					? diffLabel(nb.text, na.text)
-					: quoted(node.text);
-			const line = nodeSource(own, node.shape, label);
+			const o = nb.get(id);
+			const n = na.get(id);
+			const node = n ?? o;
+			if (!own || !node) continue;
+			const line = nodeSource(own, node.shape, label(o, n));
 			if (line === null) return `A shape crb can't redraw (${node.shape})`;
 			lines.push(pad + line);
-			if (!na) classes.push(`class ${own} crbDel`);
-			else if (!nb) classes.push(`class ${own} crbAdd`);
-			else if (nb.shape !== na.shape) classes.push(`class ${own} crbChg`);
+			if (!n) classes.push(`class ${own} crbDel`);
+			else if (!o) classes.push(`class ${own} crbAdd`);
+			else if (o.shape !== n.shape || blankOnly(o.text, n.text))
+				classes.push(`class ${own} crbChg`);
 		}
 		return null;
 	};
 	const declined = emit(undefined, 1);
 	if (declined) return { fallback: declined };
 
-	// Edges: paired by their two ends, in order; one that changed its kind
+	// Edges: paired by their two ends (pairEdges); one that changed its kind
 	// shows twice (the old struck red, the new green).
 	const endpoint = (id: string) => ids.get(id) ?? subIds.get(id);
 	const key = (e: Edge) => `${e.start}\u0000${e.end}`;
 	const groups = new Map<string, { before: Edge[]; after: Edge[] }>();
-	for (const e of before.edges) {
-		const g = groups.get(key(e)) ?? { before: [], after: [] };
-		g.before.push(e);
-		groups.set(key(e), g);
-	}
-	for (const e of after.edges) {
-		const g = groups.get(key(e)) ?? { before: [], after: [] };
-		g.after.push(e);
-		groups.set(key(e), g);
-	}
+	for (const [side, list] of [
+		["before", before.edges],
+		["after", after.edges],
+	] as const)
+		for (const e of list) {
+			const g = groups.get(key(e)) ?? { before: [], after: [] };
+			g[side].push(e);
+			groups.set(key(e), g);
+		}
 	let index = 0;
 	const linkStyles: string[] = [];
-	const edgeLine = (e: Edge, label: string | null, mark?: "del" | "add") => {
+	const edgeLine = (
+		e: Edge,
+		text: string | null,
+		mark?: "del" | "add" | "chg",
+	): string | null => {
 		const a = endpoint(e.start);
 		const b = endpoint(e.end);
 		const shaft = arrow(e);
 		if (!a || !b) return "An edge to something the diagram doesn't define";
 		if (!shaft) return `An edge crb can't redraw (${e.stroke} ${e.type})`;
-		lines.push(`  ${a} ${shaft}${label ? `|${label}|` : ""} ${b}`);
-		if (mark === "del")
-			linkStyles.push(
-				`linkStyle ${index} stroke:${colours.delStroke},stroke-width:2px,stroke-dasharray:5 4`,
-			);
-		if (mark === "add")
-			linkStyles.push(
-				`linkStyle ${index} stroke:${colours.addStroke},stroke-width:2px`,
-			);
+		lines.push(`  ${a} ${shaft}${text ? `|${text}|` : ""} ${b}`);
+		const stroke =
+			mark === "del"
+				? `stroke:${colours.delStroke},stroke-width:2px,stroke-dasharray:5 4`
+				: mark === "add"
+					? `stroke:${colours.addStroke},stroke-width:2px`
+					: mark === "chg"
+						? `stroke:${colours.changed},stroke-width:2px`
+						: null;
+		if (stroke) linkStyles.push(`linkStyle ${index} ${stroke}`);
 		index++;
 		return null;
 	};
-	const labelOf = (e: Edge) => (e.text ? quoted(e.text) : null);
+	const edgeLabel = (e: Edge) =>
+		e.text ? quoted(e.text, e.labelType === "markdown") : null;
 	for (const g of groups.values()) {
-		const pairs = Math.min(g.before.length, g.after.length);
-		for (let i = 0; i < Math.max(g.before.length, g.after.length); i++) {
-			const eb = g.before[i];
-			const ea = g.after[i];
+		for (const { before: eb, after: ea } of pairEdges(g.before, g.after)) {
 			let declinedEdge: string | null = null;
-			if (i < pairs && eb && ea && sameEdge(eb, ea)) {
-				const label =
+			if (eb && ea && sameKind(eb, ea)) {
+				if (eb.fp !== ea.fp)
+					return { fallback: "An edge's style or settings changed" };
+				if (eb.labelType !== ea.labelType && (eb.text || ea.text))
+					return { fallback: "A label's format changed" };
+				const text =
 					eb.text === ea.text
-						? labelOf(ea)
+						? edgeLabel(ea)
 						: eb.text || ea.text
-							? diffLabel(eb.text, ea.text)
+							? label(eb, ea)
 							: null;
-				declinedEdge = edgeLine(ea, label);
+				declinedEdge = edgeLine(
+					ea,
+					text,
+					blankOnly(eb.text, ea.text) ? "chg" : undefined,
+				);
 			} else {
-				if (eb) declinedEdge = edgeLine(eb, labelOf(eb), "del");
+				if (eb) declinedEdge = edgeLine(eb, edgeLabel(eb), "del");
 				if (!declinedEdge && ea)
-					declinedEdge = edgeLine(ea, labelOf(ea), "add");
+					declinedEdge = edgeLine(ea, edgeLabel(ea), "add");
 			}
 			if (declinedEdge) return { fallback: declinedEdge };
 		}
 	}
 	lines.push(...classes, ...linkStyles);
-	return { source: `${lines.join("\n")}\n` };
+	return {
+		source: `${lines.join("\n")}\n`,
+		shape: {
+			nodes: [...ids.values()],
+			subgraphs: [...subIds.values()],
+			edges: index,
+		},
+	};
 }

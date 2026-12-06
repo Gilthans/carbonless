@@ -233,16 +233,31 @@ export function MermaidParts(props: {
 		inlineWanted ? text(newSource) : undefined,
 	);
 	const inlineResult = inline.data;
+	// A side that answered without its text (no such version, too large,
+	// unreadable) can't be merged: the sides show, and the switch says why.
+	const why = (s: ReturnType<typeof useSource>, name: string) =>
+		s.isError
+			? `Couldn't read the ${name}`
+			: s.data && "missing" in s.data
+				? `The ${name} isn't there`
+				: s.data && "error" in s.data
+					? `The ${name}: ${s.data.error}`
+					: undefined;
+	const blocked = inlineWanted
+		? (why(oldSource, "old version") ?? why(newSource, "new version"))
+		: undefined;
 	const fallback =
-		inlineResult && "fallback" in inlineResult
+		blocked ??
+		(inlineResult && "fallback" in inlineResult
 			? inlineResult.fallback
-			: undefined;
+			: undefined);
 	useEffect(() => {
 		onInlineFallback?.(fallback);
 	}, [fallback, onInlineFallback]);
 	useEffect(() => () => onInlineFallback?.(undefined), [onInlineFallback]);
 	// Side by side's drawings: only when they show (or might: no inline).
-	const sidesShown = props.mode !== "inline" || !inlineWanted;
+	const sidesShown =
+		props.mode !== "inline" || !inlineWanted || blocked !== undefined;
 	const oldDrawn = useDrawn(text(oldSource), sidesShown);
 	const newDrawn = useDrawn(text(newSource), sidesShown);
 	const before =

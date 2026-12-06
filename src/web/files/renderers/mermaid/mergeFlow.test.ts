@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { mergedAsWritten } from "./drawMermaid";
 import { parse } from "./frame";
 import type { FlowGraph } from "./frameApi";
 import { type DiffColours, MARK, mergeFlow, quoted } from "./mergeFlow";
@@ -28,12 +29,26 @@ const COLOURS: DiffColours = {
 async function merge(before: string, after: string) {
 	const merged = mergeFlow(await flow(before), await flow(after), COLOURS);
 	if (!("source" in merged)) throw new Error(merged.fallback);
-	return { source: merged.source, graph: await flow(merged.source) };
+	const graph = await flow(merged.source);
+	// Read back, it is exactly what crb wrote (drawInline's guard).
+	expect(mergedAsWritten(graph, merged.shape)).toBe(true);
+	return { source: merged.source, graph };
 }
+
+/** Why the merge declines `before` → `after` ("merged" when it doesn't). */
+async function declines(before: string, after: string) {
+	const merged = mergeFlow(await flow(before), await flow(after), COLOURS);
+	return "fallback" in merged ? merged.fallback : "merged";
+}
+
+/** Mermaid's entity forms read plainly (nothing else changed). */
+const entities = (text: string) =>
+	text.replace(/ﬂ°°(\d+)¶ß/g, (_, n: string) => String.fromCharCode(Number(n)));
 
 /** A merged node by its label (marks and Mermaid's entity forms read plainly). */
 const plain = (text: string) =>
 	text
+		.replace(/^`|`$/g, "")
 		.replace(/[\u2061-\u2064]/g, "")
 		.replace(/ﬂ°°(\d+)¶ß/g, (_, n: string) => String.fromCharCode(Number(n)))
 		.replace(/ﬂ°quot¶ß/g, '"');
@@ -98,9 +113,9 @@ describe("mergeFlow (CAR-436): two flowcharts as one, its changes marked", () =>
 		);
 		const edges = m.graph.edges.map((e) => `${e.start}>${e.end}`);
 		const styled = linkStyles(m.source);
-		const ab = edges.findIndex((e) => e === `${idOf(m, "A")}>${idOf(m, "B")}`);
-		const bc = edges.findIndex((e) => e === `${idOf(m, "B")}>${idOf(m, "C")}`);
-		const ac = edges.findIndex((e) => e === `${idOf(m, "A")}>${idOf(m, "C")}`);
+		const ab = edges.indexOf(`${idOf(m, "A")}>${idOf(m, "B")}`);
+		const bc = edges.indexOf(`${idOf(m, "B")}>${idOf(m, "C")}`);
+		const ac = edges.indexOf(`${idOf(m, "A")}>${idOf(m, "C")}`);
 		expect(styled[ab]).toContain(COLOURS.delStroke);
 		expect(styled[bc]).toContain(COLOURS.addStroke);
 		expect(styled[ac]).toBeUndefined();
@@ -190,9 +205,7 @@ describe("mergeFlow (CAR-436): two flowcharts as one, its changes marked", () =>
 			]),
 		);
 		const legacy = m.graph.subgraphs.find((g) => plain(g.title) === "Legacy");
-		expect(m.source).toMatch(
-			new RegExp(`^style ${legacy?.id} fill:${COLOURS.delFill}`, "m"),
-		);
+		expect(m.source).toMatch(new RegExp(`^class ${legacy?.id} crbDel$`, "m"));
 	});
 
 	it("declines what it can't draw faithfully, saying why", async () => {
@@ -231,6 +244,8 @@ describe("labels can't break out of the generated source", () => {
 
 	it("quoted: one string, its quotes and # as entities", () => {
 		expect(quoted('say "hi" #1')).toBe('"say #quot;hi#quot; #35;1"');
+		expect(quoted("100% \\ `x`")).toBe('"100#37; #92; #96;x#96;"');
+		expect(quoted("bold", true)).toBe('"`bold`"');
 		expect(quoted(`a${MARK.delOpen}b`)).toBe('"ab"');
 		expect(quoted("two\nlines")).toBe('"two lines"');
 	});
@@ -238,7 +253,13 @@ describe("labels can't break out of the generated source", () => {
 	it("each hostile label stays one node's label, before and after, changed or not", async () => {
 		const graph = (labels: string[]): FlowGraph => ({
 			direction: "TD",
-			nodes: labels.map((text, i) => ({ id: `N${i}`, text, shape: "square" })),
+			nodes: labels.map((text, i) => ({
+				id: `N${i}`,
+				text,
+				shape: "square",
+				labelType: "text",
+				fp: "",
+			})),
 			edges: labels.slice(1).map((_, i) => ({
 				start: `N${i}`,
 				end: `N${i + 1}`,
@@ -246,10 +267,22 @@ describe("labels can't break out of the generated source", () => {
 				type: "arrow_point",
 				stroke: "normal",
 				length: 1,
+				labelType: "text",
+				fp: "",
 			})),
 			subgraphs: [
-				{ id: "G", title: HOSTILE[0] ?? "", members: ["N0"], dir: "" },
+				{
+					id: "G",
+					title: HOSTILE[0] ?? "",
+					members: ["N0"],
+					dir: "",
+					labelType: "text",
+					fp: "",
+				},
 			],
+			classDefs: "",
+			classNames: [],
+			config: [],
 		});
 		const before = graph(HOSTILE);
 		const after = graph([...HOSTILE.slice(1), "new"]);
@@ -294,3 +327,171 @@ function linkStyles(source: string): Record<number, string> {
 		out[Number(i)] = style ?? "";
 	return out;
 }
+
+describe("a `@{}` node's label is read as YAML: its escapes can't reach the merged source", () => {
+	const PERCENT = String.raw`\x25\x25{init: {'themeCSS': '.crbDel rect{fill:none !important}', 'fontFamily':'serif'}}\x25\x25`;
+	it.each([
+		["an %%{init}%% written as YAML escapes", PERCENT],
+		[
+			"crb's marks written as YAML escapes",
+			String.raw`\u2061fake\u2062 \u2063+real\u2064`,
+		],
+		["the marks themselves", "\u2061fake\u2062"],
+		["a plain %%", "100%% sure"],
+		["backslashes", String.raw`a \\ b \\`],
+	])("%s", async (_, text) => {
+		const node = (label: string) =>
+			`flowchart TD\n  A@{ shape: rect, label: "${label}" } --> B[y]\n`;
+		const m = await merge(`${node(text)}  B --> C[old]\n`, node(text));
+		// No config from a directive; the label still one label, no marks of its own.
+		const read = m.graph;
+		expect(read.config).toEqual([]);
+		const a = read.nodes.find((n) => n.shape === "rect");
+		expect(a?.text ?? "").not.toMatch(/[\u2061-\u2064]/);
+		expect(m.source).not.toMatch(/%%|\\/);
+		expect(m.source).not.toMatch(/[\u2061-\u2064]/);
+		// And Mermaid's parser reads no directive in it.
+		const { default: mermaid } = await import("mermaid");
+		const parsed = await mermaid.parse(m.source);
+		expect(parsed && typeof parsed === "object" ? parsed.config : {}).toEqual(
+			{},
+		);
+	});
+
+	it("a label changed between two hostile texts is marked, still escaped", async () => {
+		const node = (label: string) =>
+			`flowchart TD\n  A@{ shape: rect, label: "${label}" }\n`;
+		const m = await merge(
+			node(String.raw`\x25\x25 old`),
+			node(String.raw`\x25\x25 new`),
+		);
+		expect(m.graph.config).toEqual([]);
+		expect(m.source).not.toContain("%%");
+		expect(plain(m.graph.nodes[0]?.text ?? "")).toBe("%% old +new");
+	});
+
+	it("a backtick label stays plain text; a markdown string stays markdown", async () => {
+		const src = 'flowchart TD\n  A[`c`] --> B["`**bold**`"]\n';
+		const original = await flow(src);
+		const m = await merge(src, src);
+		expect(m.graph.nodes.map((n) => n.labelType)).toEqual(
+			original.nodes.map((n) => n.labelType),
+		);
+		// The backticks of a plain label stay text, shown as written.
+		expect(entities(m.graph.nodes[0]?.text ?? "")).toBe("`c`");
+		expect(original.nodes[0]?.text).toBe("`c`");
+		expect(plain(m.graph.nodes[1]?.text ?? "")).toBe("**bold**");
+	});
+});
+
+describe("a change the inline drawing can't carry falls back, never drawn as unchanged", () => {
+	const BASE =
+		"flowchart TD\n  A[Pay] --> B[Done]\n  subgraph S[Shop]\n    direction LR\n    C[Cart]\n  end\n";
+	it.each([
+		[
+			"a style",
+			`${BASE}  style A fill:#f00\n`,
+			`${BASE}  style A fill:#0f0\n`,
+			"A node's style, class or link changed",
+		],
+		[
+			"a class",
+			`${BASE}  classDef k fill:#f00\n  class A k\n`,
+			`${BASE}  classDef k fill:#f00\n  class B k\n`,
+			"A node's style, class or link changed",
+		],
+		[
+			"a class definition",
+			`${BASE}  classDef k fill:#f00\n  class A k\n`,
+			`${BASE}  classDef k fill:#0f0\n  class A k\n`,
+			"A class definition changed",
+		],
+		[
+			"a link style",
+			`${BASE}  linkStyle 0 stroke:#f00\n`,
+			`${BASE}  linkStyle 0 stroke:#0f0\n`,
+			"An edge's style or settings changed",
+		],
+		[
+			"a click",
+			`${BASE}  click A href "https://a.example"\n`,
+			`${BASE}  click A href "https://b.example"\n`,
+			"A node's style, class or link changed",
+		],
+		[
+			"a subgraph's direction",
+			BASE,
+			BASE.replace("direction LR", "direction TB"),
+			"A subgraph's direction changed",
+		],
+		[
+			"a label's format",
+			BASE,
+			BASE.replace("A[Pay]", 'A["`Pay`"]'),
+			"A label's format changed",
+		],
+		[
+			"an edge's animation",
+			"flowchart TD\n  A e1@--> B\n",
+			"flowchart TD\n  A e1@--> B\n  e1@{ animate: true }\n",
+			"An edge's style or settings changed",
+		],
+		[
+			"a node that became a subgraph",
+			"flowchart TD\n  subgraph X[Box]\n    A\n  end\n",
+			"flowchart TD\n  X[Plain] --> A\n",
+			"A node became a subgraph, or a subgraph a node",
+		],
+	])("%s", async (_, before, after, reason) => {
+		expect(await declines(before, after)).toBe(reason);
+	});
+
+	it("the same styling on both sides merges", async () => {
+		const src = `${BASE}  style A fill:#f00\n  click B href "https://a.example"\n`;
+		expect(await declines(src, src.replace("[Done]", "[Shipped]"))).toBe(
+			"merged",
+		);
+	});
+
+	it("a label changed only in its spaces: the node marked changed, no word struck", async () => {
+		const m = await merge(
+			"flowchart TD\n  A[Card  payment]\n",
+			"flowchart TD\n  A[Card payment]\n",
+		);
+		expect(m.source).toMatch(/^class n0 crbChg$/m);
+	});
+});
+
+describe("edges between the same two nodes", () => {
+	it("reordered: paired by their labels, nothing marked", async () => {
+		const m = await merge(
+			"flowchart TD\n  A -->|x| B\n  A -->|y| B\n",
+			"flowchart TD\n  A -->|y| B\n  A -->|x| B\n",
+		);
+		expect(m.source).not.toMatch(/^linkStyle /m);
+		expect(m.graph.edges.map((e) => plain(e.text)).sort()).toEqual(["x", "y"]);
+	});
+
+	it("the first of two removed: that one red with its own label, the other unmarked", async () => {
+		const m = await merge(
+			"flowchart TD\n  A -->|x| B\n  A -->|y| B\n",
+			"flowchart TD\n  A -->|y| B\n",
+		);
+		const styled = linkStyles(m.source);
+		const labels = m.graph.edges.map((e) => plain(e.text));
+		expect(styled[labels.indexOf("x")]).toContain(COLOURS.delStroke);
+		expect(styled[labels.indexOf("y")]).toBeUndefined();
+	});
+});
+
+describe("labels diff by GitHub's word tokens", () => {
+	it("punctuation is its own token: only the changed word is marked", async () => {
+		const m = await merge(
+			'flowchart TD\n  A["Pay (card)"]\n',
+			'flowchart TD\n  A["Pay (wallet)"]\n',
+		);
+		expect(m.graph.nodes[0]?.text).toBe(
+			`Pay (${MARK.delOpen}card${MARK.delClose} ${MARK.insOpen}+wallet${MARK.insClose})`,
+		);
+	});
+});
