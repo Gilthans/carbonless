@@ -50,7 +50,7 @@ test.beforeEach(async ({ context }) => {
 
 /** Makes Home's data `ms` older, so the next count read starts a refresh. */
 async function ageHome(origin: string, ms: number): Promise<void> {
-	const res = await fetch(`${origin}/api/_test/home-age`, {
+	const res = await fetch(`${origin}/api/_test/turn-age`, {
 		method: "POST",
 		headers: {
 			"content-type": "application/json",
