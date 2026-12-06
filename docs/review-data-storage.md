@@ -658,7 +658,7 @@ engine computes it for the since view's hunks, `interdiffFileHunks`):
   patch set's own, in a file whose head file pairs with it), the earlier
   patch set didn't add it, no row `baseLine` places claims that base
   line, and with the same text guard (CAR-277; otherwise the cluster's
-  line is also an orphan row, shown twice). Never by text alone: a twin elsewhere (a blank line, a `}`)
+  line stays unmarked, to read in the full diff). Never by text alone: a twin elsewhere (a blank line, a `}`)
   is another line. A line the earlier patch set added, or one that can't
   be mapped, is none of the cluster's.
 - A cluster line no piece shows is unchanged since the earlier patch set.
@@ -717,20 +717,14 @@ which hides them, "Mark remaining" marks only its pieces' lines
 (`sinceMarkRest`), so the carried lines stay carried. Their own lines beside the carried
 ones carry on to a later patch set with them (`effectiveMarksOf` and the
 fold's guard read a mixed cluster line by line). A line with no counterpart, or one whose
-counterpart wasn't marked, gets nothing (principle 2): an **orphan**
-(CAR-216, `orphanLines`). The since view shows it at its place as the
-change it is (an added line at its new number, a removed base line with
-its base number), each run of them a piece of its own chipped "not
-reviewed in PS*n*". An added one unchanged since keeps its old number
-too (CAR-332, `keptOnBothSides`): the since view's old side stays that
-patch set's file, line for line, and the row aligns as the unchanged
-line it is (a stretch of changes ends at it), only its new side drawn as
-the change still to read. Its box marks exactly those lines with the same
-`lines-state` as any piece (nothing new is stored). Typically git aligned
-the base's identical lines another way in each patch set's diff (a blank
-that was context becomes an added one). Computed on read from the
-target's clusters, after the carries; should placing one fail, it stays
-the cluster's "rest", to read until marked in the full diff.
+counterpart wasn't marked, gets nothing (principle 2): it stays
+unmarked, to read in the full diff. The since view shows only what
+changed since the earlier patch set (CAR-444), so such a line has no row
+there and its counts leave it out (`sinceUnits` counts a line cluster's
+pieces only); its old side is that patch set's file, line for line.
+Typically git aligned the base's identical lines another way in each
+patch set's diff (a blank that was context becomes an added one), or the
+reviewer left the line unreviewed there.
 Stored as one `lines-carried` event in the start's commit, beside
 `carried`; the viewed head shows the same carries before that
 (`overlayCarries`, from the engine's answer: each reworked or new
@@ -815,11 +809,19 @@ ever holds it. The format is unchanged: a crb from before CAR-297 neither shows 
 **Counts follow the view** (owner, 2026-11-08: "all the counts should be
 related to the interdiff, not the base diff"). In the since view every
 count is over its **units** (`sinceUnits`, `src/shared/pieces.ts`): each
-piece, and the rest of a cluster no piece owns (only the full diff shows
-it: lines unchanged since a line not reviewed then, or a cluster the
-interdiff doesn't show) for a reworked or new cluster and for any whose
-mark is not the engine's carry (one the reviewer unticked), marked as the
-folded marks say: no unmarked line is left out (principle 2). A since view
+piece, marked as the folded marks say, and a file-level cluster no piece
+owns. The rest of a line cluster no piece owns (lines unchanged since,
+left unreviewed or unticked) is the full diff's to count, never the
+since view's (CAR-444: the since view shows and counts only what changed
+since); the full diff counts every unmarked line (principle 2). A
+file-level cluster is a unit only when the interdiff changes the file at
+file level, a rename since included (the answer's `fileLevelSince`); one left unreviewed and
+untouched since has no row there either. A reworked or new cluster with
+no unit is `unchangedSince` in the answer: the verdict's since line
+leaves it out too (`ENGINE_VERSION` 16). The full diff of a newer head
+keeps its own per-file state (its dots and "needs eyes" count every
+rest). Without an interdiff the view shows whole clusters, and the rest
+of each counts there as a unit of its own. A since view
 with no units says "Nothing to read", and one the engine failed "Not
 counted": never the full diff's numbers. The progress bar
 (units, their shown lines, files with any), "to read", the file header
@@ -1395,8 +1397,7 @@ pieces are marked by line, so neither moves a mark; the cached since
 answer is recomputed (`ENGINE_VERSION` 8: CAR-235 took 7, and the
 block cut changes the pieces either way). An added Markdown file is cut
 both ways: its block pieces are then cut at blank lines (below), each
-piece pointing at the git hunk's key as the block pieces do; the since
-view's orphan runs (CAR-216) are left whole by the block cut.
+piece pointing at the git hunk's key as the block pieces do.
 
 **Added files cut at blank lines.** Since CAR-235 (2026-11-24; owner:
 "each cluster should end when reaching a line of only whitespace") a file

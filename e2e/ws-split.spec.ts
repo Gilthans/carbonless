@@ -965,16 +965,15 @@ test("the since view: a re-indent of markup nobody marked in PS1, whitespace onl
 	await sinceReindent(page, pr, startCrb, { base: 2, ps1: 4, ps2: 6 }, [NOTE]);
 	const bar = progress(page);
 	// The card's lines no interdiff piece shows (PS1's re-indent, never
-	// read) are two orphan pieces of their own (CAR-216), placed among the
-	// interdiff's rows.
-	await expect(bar).toContainText("0 / 6 clusters reviewed");
+	// read, unchanged since) are the full diff's to read, not this view's
+	// (CAR-444).
+	await expect(bar).toContainText("0 / 4 clusters reviewed");
 	await ignoreWhitespace(page, true);
 	// On: the card is whitespace only against the base (depth 2 to 6), so
 	// the full diff has nothing to read there, and neither does the since
-	// view: its re-indent pieces, read in PS1 or not, and the orphans are
-	// left out (the card's one cluster: the `~` says one). PS1's
-	// `<Title />` pairs with PS2's on the interdiff, though an orphan row
-	// (the base's) shows that twin too (CAR-340). Only the note counts.
+	// view: its re-indent pieces, read in PS1 or not, are left out (the
+	// card's one cluster: the `~` says one). PS1's `<Title />` pairs with
+	// PS2's on the interdiff (CAR-340). Only the note counts.
 	await expect(bar).toContainText("0 / 1 cluster reviewed");
 	await expect(
 		page
@@ -990,9 +989,9 @@ test("the since view: a re-indent of markup nobody marked in PS1, whitespace onl
 	await expect(
 		cardSection.locator('[data-testid="diff-line"][data-kind="add"]'),
 	).toHaveCount(0);
-	// Off: everything counts.
+	// Off: everything the since view shows counts.
 	await ignoreWhitespace(page, false);
-	await expect(bar).toContainText("0 / 6 clusters reviewed");
+	await expect(bar).toContainText("0 / 4 clusters reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });
 

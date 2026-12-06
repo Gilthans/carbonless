@@ -89,22 +89,13 @@ export const MIXED_COMMITS =
 /** Why nothing can start on a span with a line whose GitHub line isn't known. */
 export const NO_GITHUB_LINE = "Can't place this line on GitHub's diff";
 
-/** The reason for a span's line with no GitHub line (SelectionContext.noLine). */
 /** Why nothing can start on an earlier patch set's line whose file was renamed since. */
 export const RENAMED_SINCE = "Renamed since the earlier patch set";
 
 /** Why nothing can start on an earlier patch set's lines that aren't one run there. */
 const SPLIT_EARLIER = "Not one range on the earlier patch set";
 
-/**
- * Why nothing can start on a since-view orphan removed line (CAR-216)
- * with lines outside its run (CAR-276).
- */
-const ORPHAN_MIXED = "Mixes lines not reviewed earlier with others";
-
-/** Why nothing can start on orphan removed lines whose base lines aren't one run. */
-const ORPHAN_SPLIT = "Not one range of base lines";
-
+/** The reason for a span's line with no GitHub line (SelectionContext.noLine). */
 export const noLineReason = (why: NoLine) =>
 	why === "earlier"
 		? EARLIER_ONLY
@@ -114,11 +105,7 @@ export const noLineReason = (why: NoLine) =>
 				? RENAMED_SINCE
 				: why === "split"
 					? SPLIT_EARLIER
-					: why === "orphan"
-						? ORPHAN_MIXED
-						: why === "orphan-split"
-							? ORPHAN_SPLIT
-							: NO_GITHUB_LINE;
+					: NO_GITHUB_LINE;
 
 /** Why Comment is off on a gone file's head lines (CAR-256): GitHub refuses the path. */
 export const FILE_NOT_IN_PR = "File no longer in the PR";
