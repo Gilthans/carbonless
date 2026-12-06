@@ -150,6 +150,7 @@ import {
 	LineCellsView,
 	PairCellsView,
 	PendingCells,
+	SubLine,
 	TableContext,
 	type TableState,
 } from "./renderers/table/TableCells";
@@ -2183,18 +2184,18 @@ function MergedCells(props: {
 	const table = props.state?.status === "ready" ? props.state.table : null;
 	const found = (line?: RowLine) =>
 		table && line ? cellsOf(table, line) : undefined;
+	// A line as Text draws it (its word marks, its find hits).
+	const line = (cell: Cell) => (
+		<CodeLine
+			text={cell.line.text}
+			lang={null}
+			newline={!cell.line.noNewline}
+			finds={cell.finds}
+			words={cell.words}
+		/>
+	);
 	const raw = (cell: Cell | undefined, side: "old" | "new") =>
-		cell ? (
-			<span data-sub={side} className="block">
-				<CodeLine
-					text={cell.line.text}
-					lang={null}
-					newline={!cell.line.noNewline}
-					finds={cell.finds}
-					words={cell.words}
-				/>
-			</span>
-		) : null;
+		cell ? <span data-sub={side}>{line(cell)}</span> : null;
 	let content: ReactNode;
 	let asText = false;
 	if (props.state?.status === "pending") content = <PendingCells />;
@@ -2240,11 +2241,16 @@ function MergedCells(props: {
 			);
 		else {
 			asText = true;
+			// The pair's two lines, a red `-` and a green `+`, beside the sign.
 			content = (
-				<>
-					{raw(left, "old")}
-					{raw(right, "new")}
-				</>
+				<span className="inline-block align-top">
+					<SubLine side="old" reviewed={reviewed}>
+						{line(left)}
+					</SubLine>
+					<SubLine side="new" reviewed={reviewed}>
+						{line(right)}
+					</SubLine>
+				</span>
 			);
 		}
 	} else {

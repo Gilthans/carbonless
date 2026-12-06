@@ -107,7 +107,7 @@ function Value(props: {
 }
 
 /** One of a changed cell's two lines: `-` the old value, or `+` the new one. */
-function SubLine(props: {
+export function SubLine(props: {
 	side: "old" | "new";
 	children: ReactNode;
 	reviewed?: boolean;
@@ -165,7 +165,12 @@ export function LineCellsView(props: {
 		: null;
 	const tone = side === "old" ? "del" : "add";
 	return (
-		<span data-csv-cells="" data-csv-side={side} className="inline-flex">
+		<span
+			data-csv-cells=""
+			data-csv-side={side}
+			// Top-aligned beside the row's sign, whatever its first cell holds.
+			className="inline-flex align-top"
+		>
 			{table.columns.map((col, u) => {
 				const has =
 					side === "old" ? col.old !== undefined : col.new !== undefined;
@@ -239,7 +244,11 @@ export function PairCellsView(props: {
 		return o === n ? null : tokenMarks(o, n);
 	});
 	return (
-		<span data-csv-cells="" data-csv-side="pair" className="inline-flex">
+		<span
+			data-csv-cells=""
+			data-csv-side="pair"
+			className="inline-flex align-top"
+		>
 			{table.columns.map((col, u) => {
 				const o = before[u];
 				const n = after[u];
