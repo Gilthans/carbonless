@@ -290,6 +290,11 @@ function latestRevision(events: CrbEvent[]): [string] | undefined {
 	return latest ? [latest.revision] : undefined;
 }
 
+/** A write's extras: `details` on every event it writes (informational). */
+export interface WriteOpts {
+	details?: Record<string, unknown>;
+}
+
 export class ReviewService {
 	#source: SnapshotSource;
 	/** Folds by ref tip and need (#fold). */
@@ -342,6 +347,13 @@ export class ReviewService {
 			undefined,
 			[],
 		);
+	}
+
+	/** The reviewer's progress events, as stored (CAR-334: the preset's tags). */
+	async progressEvents(reviewId: string, slug: string): Promise<CrbEvent[]> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		return this.store.readEvents(progressRef(reviewId, slug));
 	}
 
 	#build(record: PatchsetRecord, reviewId: string, slug: string) {
@@ -590,6 +602,7 @@ export class ReviewService {
 		slug: string,
 		snapshot: Snapshot,
 		start: PatchsetStart,
+		opts: WriteOpts = {},
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
@@ -627,6 +640,7 @@ export class ReviewService {
 					tip,
 					latest ?? 0,
 					stamper(existing),
+					opts.details,
 				);
 				return this.getProgress(reviewId, slug, [snapshot]);
 			} catch (error) {
@@ -650,6 +664,7 @@ export class ReviewService {
 		snapshot: Snapshot,
 		changes: StateChange[],
 		start?: PatchsetStart,
+		opts: WriteOpts = {},
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
@@ -773,7 +788,7 @@ export class ReviewService {
 			const how = start ?? (progress.patchset ? null : FIRST_START);
 			if (!how) checkWritable(progress, snapshot);
 			else {
-				await this.ensurePatchset(reviewId, slug, snapshot, how);
+				await this.ensurePatchset(reviewId, slug, snapshot, how, opts);
 				const events = await this.store.readEvents(ref);
 				progress = foldProgress(events, undefined, []);
 				lookup = await this.#snapshotsFor(
@@ -821,6 +836,7 @@ export class ReviewService {
 					},
 					"human",
 					stamp(),
+					opts.details,
 				),
 			);
 			for (const chunk of packLineMarks(files)) {
@@ -831,6 +847,7 @@ export class ReviewService {
 						{ patchset: snapshot.revision, files: chunk },
 						"human",
 						stamp(),
+						opts.details,
 					),
 				);
 			}
@@ -860,6 +877,7 @@ export class ReviewService {
 						},
 						"human",
 						stamp(),
+						opts.details,
 					),
 				);
 				parts.push({
@@ -1017,6 +1035,7 @@ export class ReviewService {
 		/** The latest patch set's number (0: none). */
 		latest: number,
 		stamp: () => number,
+		details?: Record<string, unknown>,
 	): Promise<void> {
 		const ref = progressRef(reviewId, slug);
 		const number = latest + 1;
@@ -1036,6 +1055,7 @@ export class ReviewService {
 			},
 			"human",
 			stamp(),
+			details,
 		);
 		// The engine's carries, by cluster key, as lines (CAR-373): one
 		// marks-carried event per patch set they come from.
@@ -1061,6 +1081,7 @@ export class ReviewService {
 					{ from, to: number, files: chunk },
 					"auto",
 					stamp(),
+					details,
 				),
 			);
 		});

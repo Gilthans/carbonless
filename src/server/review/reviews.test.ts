@@ -281,6 +281,65 @@ describe("findOrCreateReview", () => {
 	});
 });
 
+describe("a preset's tag (CAR-334)", () => {
+	const tag = { preset: "x@1234567" };
+
+	it("is on every event a tagged write writes, and the fold is the same without it", async () => {
+		await svc.recordStates(
+			id,
+			"dan",
+			snap,
+			[
+				{ key: k1, state: "reviewed" },
+				{ key: k2, state: "unreviewed", reviewedLines: [[0, 1]] },
+			],
+			undefined,
+			{ details: tag },
+		);
+		const events = await svc.progressEvents(id, "dan");
+		expect(events.map((e) => e.type)).toEqual([
+			"patchset-started",
+			"line-marks",
+		]);
+		for (const e of events) {
+			expect(e.details).toEqual(tag);
+			expect(e.by).toBe("human");
+		}
+		const tagged = await svc.getProgress(id, "dan");
+		const id2 = await svc.findOrCreateReview({ ...pr, number: 43 }, "dan");
+		await svc.recordStates(id2, "dan", snap, [
+			{ key: k1, state: "reviewed" },
+			{ key: k2, state: "unreviewed", reviewedLines: [[0, 1]] },
+		]);
+		const plain = await svc.getProgress(id2, "dan");
+		expect(buildReviewView(snap, tagged).files).toEqual(
+			buildReviewView(snap, plain).files,
+		);
+		expect((await svc.progressEvents(id2, "dan"))[0]?.details).toBeUndefined();
+	});
+
+	it("tags a patch set start and its carries", async () => {
+		await svc.ensurePatchset(
+			id,
+			"dan",
+			snap,
+			{
+				since: null,
+				shape: null,
+				baseBranch: null,
+				interdiff: null,
+				carried: [],
+			},
+			{ details: { ...tag, presetPatchsets: 2 } },
+		);
+		const [start] = await svc.progressEvents(id, "dan");
+		expect(start).toMatchObject({
+			type: "patchset-started",
+			details: { preset: "x@1234567", presetPatchsets: 2 },
+		});
+	});
+});
+
 describe("recordStates", () => {
 	it("first state starts patch set 1 and pins its head", async () => {
 		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);

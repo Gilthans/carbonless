@@ -1,0 +1,71 @@
+/*
+ * PR presets (CAR-334): what a reviewer's progress events say about the
+ * preset: the `details.preset` tags its writes carry, and whether the
+ * reviewer changed anything since (the banner's facts). Read from events,
+ * not coverage: any untagged mark event counts as a change, even one that
+ * restores the same state (a needless Reset is harmless; a missed change
+ * isn't).
+ */
+import type { CrbEvent } from "../review/events.js";
+
+/** A preset's tag: `<case>@<preset commit, 7 hex>`. */
+export const presetTag = (name: string, commit: string) =>
+	`${name.slice("crb-preset/".length)}@${commit.slice(0, 7)}`;
+
+export interface PresetTags {
+	/** The newest tagged patch set start's tag; null: none. */
+	tag: string | null;
+	/** That start's `presetPatchsets`: the preset's count. */
+	of: number;
+	/** Tagged patch set starts. */
+	applied: number;
+	/** When the first tagged event was written (ms); null: none. */
+	appliedAt: number | null;
+	/** The reviewer marked, or started a patch set, without the preset. */
+	changed: boolean;
+	/** Any patch set at all. */
+	started: boolean;
+}
+
+const MARKS = new Set([
+	"line-marks",
+	"since-lines-state",
+	"cluster-state",
+	"lines-state",
+]);
+
+const tagOf = (e: CrbEvent): string | null => {
+	const t = e.details?.preset;
+	return typeof t === "string" ? t : null;
+};
+
+/** The preset facts of `slug`'s progress `events`. */
+export function presetTags(
+	events: readonly CrbEvent[],
+	slug: string,
+): PresetTags {
+	const out: PresetTags = {
+		tag: null,
+		of: 0,
+		applied: 0,
+		appliedAt: null,
+		changed: false,
+		started: false,
+	};
+	for (const e of events) {
+		const tag = tagOf(e);
+		if (tag !== null && out.appliedAt === null) out.appliedAt = e.ts;
+		if (e.type === "patchset-started") {
+			out.started = true;
+			if (tag !== null) {
+				out.tag = tag;
+				out.applied += 1;
+				const of = e.details?.presetPatchsets;
+				out.of = typeof of === "number" ? of : out.applied;
+			} else if (out.tag !== null) out.changed = true;
+		} else if (MARKS.has(e.type) && tag === null && e.actor === slug) {
+			out.changed = true;
+		}
+	}
+	return out;
+}
