@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { bindReview, blobUrl } from "../../../api";
+import { bindReview, blobUrl, treeBlobUrl } from "../../../api";
 import { failedImageWhy } from "./images";
 
 // A file of its own: binding a review is once per page (module state).
@@ -12,6 +12,13 @@ describe("failedImageWhy on a page bound to a review (CAR-318)", () => {
 		expect(failedImageWhy(old, 1)).toBe("Not at this patch set");
 		expect(failedImageWhy(blobUrl("r1", 2, "new", 1), 1)).toBe("Not loaded");
 		expect(failedImageWhy(old, undefined)).toBe("Not loaded");
+		// The tree route's (CAR-268): its old side is the one with `from`.
+		const tree = treeBlobUrl("r1", "img/a.png", 1);
+		expect(tree).toMatch(/^\/api\/r\/[^/]+\/tree\/blob\?/);
+		expect(failedImageWhy(tree, 1)).toBe("Not at this patch set");
+		expect(failedImageWhy(treeBlobUrl("r1", "img/a.png"), 1)).toBe(
+			"Not loaded",
+		);
 		// Not our route, whatever its query says.
 		expect(failedImageWhy("https://example.com/x.png?side=old", 1)).toBe(
 			"Not loaded",

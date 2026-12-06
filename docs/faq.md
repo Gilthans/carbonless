@@ -216,9 +216,12 @@ byte for byte what was reviewed. Such a cluster shows green with a
 `carried` chip, and it stays out of the since view, which shows only
 what the author changed since. Anything else (a line edited, a cluster
 split or grown, a conflict resolved) is `reworked` or `new` and
-unreviewed. Only the reviewer's own marks carry, never a carried one by
-itself, and unticking a carried cluster is the reviewer's own word: it
-stays unticked. Viewing the head carries provisionally; the first mark,
+unreviewed. What a patch set shows reviewed, own or carried into it,
+carries on to the next push the same way, through any number of pushes;
+unticking a carried cluster or line is the reviewer's own word: it stays
+unticked while the line stays as it was when unticked (a cluster the
+author later puts back exactly as an earlier patch set had it can carry
+that patch set's mark again). Viewing the head carries provisionally; the first mark,
 new thread or verdict there stores the carries with the new patch set.
 `docs/product-rules.md`, "Marks carry only exact changes".
 
@@ -262,6 +265,16 @@ block moved elsewhere in its file, or whose line clearly swapped places
 with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
+
+## Why did opening or refreshing a PR fail with "GitHub didn't send the PR within 5 min"?
+
+crb fetches the PR's head and base branch from GitHub when a review opens,
+on Refresh, and when it checks for a new head. That fetch usually takes a
+few seconds; one that runs 5 minutes is stopped (git and what it started),
+so a stalled GitHub never holds the review, or the repo's other reviews,
+until crb restarts. Nothing is lost: Retry (or Refresh) fetches again. The
+limit counts from when git starts, not while it waits for another fetch of
+the same repo to finish.
 
 ## Why does crb show an update command instead of an Update button?
 
