@@ -23,6 +23,13 @@ import {
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
+import {
+	ARTIFACT_LIMITS,
+	artifactContentMatches,
+	artifactMediaTypeOf,
+	isArtifactMediaType,
+	isArtifactPath,
+} from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
@@ -72,6 +79,11 @@ import {
 	UnknownAgentThreadError,
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
+import { MultipartError, parseMultipart } from "./artifacts/multipart.js";
+import {
+	ArtifactLimitError,
+	UnknownArtifactVersionError,
+} from "./artifacts/store.js";
 import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
@@ -125,6 +137,7 @@ import {
 	StaleSnapshotError,
 } from "./review/reviews.js";
 import {
+	NoArtifactsError,
 	type Session,
 	SessionClosedError,
 	UnknownReadError,
@@ -241,6 +254,16 @@ const sessionOf = (request: FastifyRequest): Session => {
 	if (!session) throw new Error("No review for this request");
 	return session;
 };
+
+/** A multipart body's framing and text fields, on top of its one file. */
+const MULTIPART_SLACK = 64 * 1024;
+
+/** An error answered with `status` (Fastify's own 4xx path). */
+const httpError = (status: number, message: string): Error =>
+	Object.assign(new Error(message), { statusCode: status });
+
+const isLowerUlidString = (v: unknown): v is string =>
+	typeof v === "string" && isLowerUlid(v);
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -413,6 +436,16 @@ export async function buildApp(
 		// so there's nothing to drain.
 		forceCloseConnections: true,
 	});
+	// The artifact upload's body, whole (its route's bodyLimit stops it as
+	// it streams in); parsed by parseMultipart, which trusts nothing in it.
+	app.addContentTypeParser(
+		"multipart/form-data",
+		{
+			parseAs: "buffer",
+			bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK,
+		},
+		(_request, body, done) => done(null, body),
+	);
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);
 	trackActivity(app);
@@ -503,6 +536,20 @@ export async function buildApp(
 			return reply
 				.status(404)
 				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof NoArtifactsError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-artifacts" });
+		}
+		if (
+			error instanceof ArtifactLimitError ||
+			error instanceof MultipartError
+		) {
+			return send(400, error.message);
+		}
+		if (error instanceof UnknownArtifactVersionError) {
+			return send(404, error.message);
 		}
 		if (error instanceof GlossaryLimitError) {
 			return reply
@@ -1394,6 +1441,121 @@ export async function buildApp(
 			review.post("/agent/detach", async (request) => {
 				await agentOf(request).detach();
 				return { ok: true };
+			});
+			// The review artifacts tab (CAR-438): the viewer's own marks and
+			// uploads. An error is an error (never `files: []`); as of a cutoff or
+			// as someone else the tab reads (`writable: false`) and refuses writes.
+			review.get("/artifacts", (request) => sessionOf(request).artifacts());
+			review.post("/artifacts/states", (request) => {
+				const { revision, changes } = parseStatesBody(request.body);
+				return sessionOf(request).setArtifactStates(revision, changes);
+			});
+			review.post(
+				"/artifacts",
+				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },
+				async (request) => {
+					const session = sessionOf(request);
+					// Before anything the client sent is looked at.
+					if (!session.artifactStore) throw new NoArtifactsError();
+					const body = request.body;
+					if (!Buffer.isBuffer(body)) {
+						throw new BadRequestError("multipart/form-data expected");
+					}
+					const { fields, file } = parseMultipart(
+						request.headers["content-type"] ?? "",
+						body,
+					);
+					const side = fields.get("side");
+					if (side !== "base" && side !== "head") {
+						throw new BadRequestError("side must be base or head");
+					}
+					const path = fields.get("path");
+					if (!isArtifactPath(path)) {
+						throw new BadRequestError(`Unsafe artifact path: ${path}`);
+					}
+					if (!file) throw new BadRequestError("file is required");
+					if (file.content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+						throw httpError(413, "Too large");
+					}
+					// From the path's extension, then checked against the bytes.
+					const mediaType = artifactMediaTypeOf(path);
+					if (
+						!mediaType ||
+						!isArtifactMediaType(mediaType) ||
+						!artifactContentMatches(mediaType, file.content)
+					) {
+						throw httpError(415, "Not a file type artifacts take");
+					}
+					const commit = fields.get("commit");
+					return session.attachArtifact({
+						side,
+						path,
+						...(commit ? { commit } : {}),
+						content: file.content,
+						mediaType,
+					});
+				},
+			);
+			// One side of a tab file's bytes (`side=before|after`), or one of
+			// that side's own versions (`version=<id>`: immutable then; without
+			// it the URL's bytes change with the next upload, so it revalidates).
+			review.route<{
+				Params: { index: string };
+				Querystring: { side?: unknown; version?: unknown };
+			}>({
+				method: ["GET", "HEAD"],
+				url: "/artifacts/:index/blob",
+				handler: async (request, reply) => {
+					const index = fileIndex(request.params.index);
+					const { side, version } = request.query;
+					if (side !== "before" && side !== "after") {
+						throw new BadRequestError("side must be before or after");
+					}
+					if (version !== undefined && !isLowerUlidString(version)) {
+						throw new BadRequestError("version must be a version id");
+					}
+					const session = sessionOf(request);
+					const found = await session.artifactBlob(index, side, version);
+					if (!found) {
+						return reply.status(404).send({ error: `No ${side} side` });
+					}
+					// Re-checked on every read: the allow-list, not the event, decides.
+					if (!isArtifactMediaType(found.mediaType)) {
+						return reply
+							.status(415)
+							.send({ error: "Not a file type artifacts take" });
+					}
+					if (found.size > ARTIFACT_LIMITS.fileBytes) {
+						return reply.status(413).send({ error: "Too large to show" });
+					}
+					const image = found.mediaType.startsWith("image/");
+					const etag = `"${found.blob}-${found.mediaType.replace(/\W/g, "")}"`;
+					const headers = {
+						etag,
+						"cache-control":
+							version === undefined ? "private, no-cache" : IMMUTABLE,
+						// Images as themselves; everything else as inert text.
+						"content-type": image
+							? found.mediaType
+							: "text/plain; charset=utf-8",
+						"x-content-type-options": "nosniff",
+						...(found.mediaType === "image/svg+xml"
+							? { "content-security-policy": SVG_CSP }
+							: {}),
+					};
+					if (etagMatches(request.headers["if-none-match"], etag)) {
+						return reply.status(304).headers(headers).send();
+					}
+					if (request.method === "HEAD") {
+						return reply
+							.headers({ ...headers, "content-length": found.size })
+							.send();
+					}
+					const opened = await session.blobStream(found.blob, found.size);
+					return reply
+						.headers({ ...headers, "content-length": found.size })
+						.send(opened.stream);
+				},
 			});
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			review.get("/glossary", (request) =>

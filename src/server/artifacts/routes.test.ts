@@ -1,0 +1,455 @@
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prView } from "../../../test/fake-gh/scenario.js";
+import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
+import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
+import {
+	ARTIFACT_LIMITS,
+	type ArtifactsResponse,
+	type ArtifactVersion,
+} from "../../shared/artifacts.js";
+import type { ReviewView } from "../../shared/types.js";
+import { buildApp } from "../app.js";
+import { runGit } from "../git.js";
+import { SessionRegistry } from "../registry.js";
+import { RefStore } from "../review/refStore.js";
+import { ArtifactStore } from "./store.js";
+
+// Real git processes: see GIT_TEST_TIMEOUTS.
+vi.setConfig(GIT_TEST_TIMEOUTS);
+
+const SVG =
+	'<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>';
+const PNG = Buffer.concat([
+	Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+	Buffer.from("pixels"),
+]);
+
+interface Part {
+	fields?: Record<string, string>;
+	file?: { name: string; content: Buffer | string; type?: string };
+}
+
+/** A multipart body as a browser's FormData sends it. */
+function form({ fields = {}, file }: Part) {
+	const boundary = "----crbtest1234";
+	const parts: Buffer[] = [];
+	for (const [name, value] of Object.entries(fields)) {
+		parts.push(
+			Buffer.from(
+				`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+			),
+		);
+	}
+	if (file) {
+		parts.push(
+			Buffer.from(
+				`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: ${file.type ?? "application/octet-stream"}\r\n\r\n`,
+			),
+			Buffer.from(file.content),
+			Buffer.from("\r\n"),
+		);
+	}
+	parts.push(Buffer.from(`--${boundary}--\r\n`));
+	return {
+		payload: Buffer.concat(parts),
+		"content-type": `multipart/form-data; boundary=${boundary}`,
+	};
+}
+
+describe("artifact routes", () => {
+	let pr: PrFixture;
+	let registry: SessionRegistry;
+	let id: string;
+	let app: FastifyInstance;
+	let host: string;
+
+	beforeEach(async () => {
+		pr = createPrFixture();
+		registry = new SessionRegistry();
+		({ id } = await registry.open({ pr: pr.arg }));
+		app = await buildApp(registry, { accessKey: null });
+		// The loopback Host check needs the real listening port.
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const address = app.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		host = `127.0.0.1:${address.port}`;
+	});
+	afterEach(async () => {
+		await app.close();
+		await registry.closeAll();
+		await pr.cleanup();
+	});
+
+	const get = (path: string, of = id) =>
+		app.inject({
+			method: "GET",
+			url: `/api/r/${of}${path}`,
+			headers: { host },
+		});
+	const post = (path: string, payload: unknown, of = id) =>
+		app.inject({
+			method: "POST",
+			url: `/api/r/${of}${path}`,
+			headers: { host },
+			payload: payload as object,
+		});
+	const upload = (part: Part, of = id) => {
+		const { payload, "content-type": type } = form(part);
+		return app.inject({
+			method: "POST",
+			url: `/api/r/${of}/artifacts`,
+			headers: { host, "content-type": type },
+			payload,
+		});
+	};
+	const attach = async (
+		path: string,
+		content: Buffer | string,
+		side = "head",
+		extra: Record<string, string> = {},
+	): Promise<ArtifactVersion> => {
+		const res = await upload({
+			fields: { side, path, ...extra },
+			file: { name: path, content },
+		});
+		expect(res.statusCode, res.body).toBe(200);
+		return res.json();
+	};
+	const list = async (of = id): Promise<ArtifactsResponse> => {
+		const res = await get("/artifacts", of);
+		expect(res.statusCode, res.body).toBe(200);
+		return res.json();
+	};
+	/** Starts the reviewer's patch set on `head` (a Files mark), as the page does. */
+	const startPatchset = async (head?: string) => {
+		const view: ReviewView = (
+			await get(head ? `/review?head=${head}` : "/review")
+		).json();
+		const key = view.files[0]?.clusters[0]?.key ?? "";
+		const res = await post("/review/states", {
+			revision: view.revision,
+			changes: [{ key, state: "reviewed" }],
+		});
+		expect(res.statusCode, res.body).toBe(200);
+	};
+
+	it("lists rows with a carry badge after a push", async () => {
+		await startPatchset();
+		const h1 = pr.head();
+		const version = await attach("report.txt", "a\nb\n");
+		expect(version).toMatchObject({
+			commit: h1,
+			side: "head",
+			mediaType: "text/plain",
+		});
+		const before = await list();
+		expect(before).toMatchObject({
+			shared: false,
+			writable: true,
+			unplaced: [],
+		});
+		expect(before.files).toHaveLength(1);
+		expect(before.files[0]?.artifact.row?.after).toMatchObject({
+			outdated: null,
+		});
+
+		const h2 = pr.moveHead({ "later.txt": "later\n" });
+		await startPatchset(h2);
+		const after = await list();
+		const row = after.files[0]?.artifact.row?.after;
+		expect(row?.version.id).toBe(version.id);
+		expect(row?.outdated).toMatchObject({ fromCommit: h1, patchset: 1 });
+		// Progress counts the (unreviewed) artifact line, never the Files'.
+		expect(after.progress.lines.total).toBeGreaterThan(0);
+		expect(after.progress.lines.reviewed).toBe(0);
+	});
+
+	it("a reviewer who has not started still sees 'possibly outdated', not unplaced", async () => {
+		// Dana attached on the PR's first head and started her patch set 1 there
+		// (her refs in the review's clone); the viewer has no patch set at all.
+		const h1 = pr.head();
+		const repo = ((await registry.get(id)) as unknown as { repo: string }).repo;
+		await new ArtifactStore(new RefStore(repo), id, "dana").attach({
+			commit: h1,
+			side: "head",
+			path: "report.txt",
+			content: new TextEncoder().encode("a\nb\n"),
+			mediaType: "text/plain",
+		});
+		const reviewer = `refs/crb/reviews/${id}/reviewers/dana`;
+		await runGit(repo, ["update-ref", `${reviewer}/patchsets/1`, h1]);
+		await runGit(repo, [
+			"update-ref",
+			`${reviewer}/patchsets/1-base`,
+			pr.mergeBase,
+		]);
+		const h2 = pr.moveHead({ "later.txt": "later\n" });
+		// No patch set: a refresh moves the viewer onto the new head.
+		const refreshed = await post("/refresh", {});
+		expect(refreshed.json()).toMatchObject({ snapshotHead: h2 });
+		const view = await list();
+		expect(view.unplaced).toEqual([]);
+		expect(view.files[0]?.artifact.row?.after?.outdated).toMatchObject({
+			fromCommit: h1,
+		});
+	});
+
+	it("upload attaches as the viewer", async () => {
+		const version = await attach("notes/report.md", "# Hi\n");
+		const view = await list();
+		expect(version.attacher).toBe("human");
+		// In the viewer's own artifacts ref, never another reviewer's.
+		const session = await registry.get(id);
+		const repo = (session as unknown as { repo: string }).repo;
+		const stored = await new ArtifactStore(
+			new RefStore(repo),
+			id,
+			view.attacher,
+		).read();
+		expect(stored.map((s) => s.id)).toEqual([version.id]);
+		expect(version.mediaType).toBe("text/markdown");
+		// Defaults to the snapshot's head.
+		expect(version.commit).toBe(pr.head());
+		// And a named commit: the base side, on the merge base.
+		const onBase = await attach("old.txt", "x\n", "base", {
+			commit: pr.mergeBase,
+		});
+		expect(onBase).toMatchObject({ side: "base", commit: pr.mergeBase });
+		const defaultBase = await attach("old2.txt", "x\n", "base");
+		expect(defaultBase.commit).toBe(pr.mergeBase);
+	});
+
+	it("takes the media type from an allow-list by extension, never the client's", async () => {
+		const html = await upload({
+			fields: { side: "head", path: "page.html" },
+			file: {
+				name: "page.html",
+				content: "<script>1</script>",
+				type: "text/plain",
+			},
+		});
+		expect(html.statusCode).toBe(415);
+		const noExt = await upload({
+			fields: { side: "head", path: "README" },
+			file: { name: "README", content: "x", type: "text/plain" },
+		});
+		expect(noExt.statusCode).toBe(415);
+		// A client that says image/png about text: refused by the signature.
+		const fake = await upload({
+			fields: { side: "head", path: "a.png" },
+			file: { name: "a.png", content: "not a png", type: "image/png" },
+		});
+		expect(fake.statusCode).toBe(415);
+		const bin = await upload({
+			fields: { side: "head", path: "a.txt" },
+			file: { name: "a.txt", content: Buffer.from([0x61, 0, 0x62]) },
+		});
+		expect(bin.statusCode).toBe(415);
+		expect((await list()).files).toEqual([]);
+	});
+
+	it("rejects an unsafe path with 400 and an oversize file with 413", async () => {
+		for (const path of [
+			"../x",
+			"/etc/x",
+			"a/../b",
+			"a\\b",
+			"-x",
+			".git/config",
+		]) {
+			const res = await upload({
+				fields: { side: "head", path },
+				file: { name: "x", content: "x" },
+			});
+			expect(res.statusCode, `${path}: ${res.body}`).toBe(400);
+		}
+		const badSide = await upload({
+			fields: { side: "both", path: "a.txt" },
+			file: { name: "a.txt", content: "x" },
+		});
+		expect(badSide.statusCode).toBe(400);
+		const noFile = await upload({ fields: { side: "head", path: "a.txt" } });
+		expect(noFile.statusCode).toBe(400);
+		const unknownCommit = await upload({
+			fields: { side: "head", path: "a.txt", commit: "0".repeat(40) },
+			file: { name: "a.txt", content: "x" },
+		});
+		expect(unknownCommit.statusCode).toBe(400);
+		const big = await upload({
+			fields: { side: "head", path: "big.txt" },
+			file: {
+				name: "big.txt",
+				content: "a".repeat(ARTIFACT_LIMITS.fileBytes + 1),
+			},
+		});
+		expect(big.statusCode).toBe(413);
+		expect((await list()).files).toEqual([]);
+	});
+
+	it("serves an SVG with SVG_CSP and an image as itself, text as text/plain", async () => {
+		await attach("pic.svg", SVG);
+		await attach("shot.png", PNG);
+		await attach("report.md", "<b>bold</b>\n");
+		const files = (await list()).files;
+		const at = (path: string) =>
+			files.findIndex((f) => f.artifact.path === path);
+
+		const svg = await get(
+			`/artifacts/${at("pic.svg")}/blob?side=after&version=${files[at("pic.svg")]?.artifact.after?.id}`,
+		);
+		expect(svg.statusCode, svg.body).toBe(200);
+		expect(svg.headers["content-type"]).toBe("image/svg+xml");
+		expect(svg.headers["content-security-policy"]).toMatch(/sandbox/);
+		expect(svg.headers["content-security-policy"]).toMatch(
+			/default-src 'none'/,
+		);
+		expect(svg.headers["cache-control"]).toBe(
+			"private, max-age=31536000, immutable",
+		);
+		expect(svg.headers["x-content-type-options"]).toBe("nosniff");
+		expect(svg.body).toBe(SVG);
+
+		const png = await get(`/artifacts/${at("shot.png")}/blob?side=after`);
+		expect(png.headers["content-type"]).toBe("image/png");
+		expect(png.headers["content-security-policy"]).not.toMatch(/sandbox/);
+		expect(png.rawPayload.equals(PNG)).toBe(true);
+
+		const md = await get(`/artifacts/${at("report.md")}/blob?side=after`);
+		expect(md.headers["content-type"]).toBe("text/plain; charset=utf-8");
+		expect(md.headers["x-content-type-options"]).toBe("nosniff");
+		expect(md.body).toBe("<b>bold</b>\n");
+
+		// No such side or file, a bad query.
+		expect(
+			(await get(`/artifacts/${at("pic.svg")}/blob?side=before`)).statusCode,
+		).toBe(404);
+		expect((await get("/artifacts/99/blob?side=after")).statusCode).toBe(404);
+		expect((await get("/artifacts/0/blob?side=left")).statusCode).toBe(400);
+		expect((await get("/artifacts/x/blob?side=after")).statusCode).toBe(400);
+	});
+
+	it("serves another version of the same file by id, and no other path's", async () => {
+		const v1 = await attach("report.txt", "one\n");
+		await attach("other.txt", "two\n");
+		const v2 = await attach("report.txt", "three\n");
+		const files = (await list()).files;
+		const i = files.findIndex((f) => f.artifact.path === "report.txt");
+		const j = files.findIndex((f) => f.artifact.path === "other.txt");
+		expect((await get(`/artifacts/${i}/blob?side=after`)).body).toBe("three\n");
+		expect(
+			(await get(`/artifacts/${i}/blob?side=after&version=${v1.id}`)).body,
+		).toBe("one\n");
+		expect(
+			(await get(`/artifacts/${i}/blob?side=after&version=${v2.id}`)).body,
+		).toBe("three\n");
+		const other = await attach("other.txt", "z\n");
+		expect(
+			(await get(`/artifacts/${i}/blob?side=after&version=${other.id}`))
+				.statusCode,
+		).toBe(404);
+		expect(j).toBeGreaterThanOrEqual(0);
+	});
+
+	it("blob of a non-allow-listed media type is 415", async () => {
+		// The event parser never lets one in; if one got here (an allow-list
+		// that shrank, a bug), its bytes are still never sent as a page.
+		const v = await attach("evil.txt", "<script>1</script>");
+		const session = await registry.get(id);
+		if (!session) throw new Error("no session");
+		const spy = vi
+			.spyOn(session, "artifactBlob")
+			.mockResolvedValue({ ...v, mediaType: "text/html" });
+		const res = await get("/artifacts/0/blob?side=after");
+		expect(res.statusCode).toBe(415);
+		expect(res.body).not.toContain("<script>");
+		spy.mockRestore();
+		expect((await get("/artifacts/0/blob?side=after")).statusCode).toBe(200);
+	});
+
+	it("marks lines as the viewer, a stale revision is 409", async () => {
+		await attach("report.txt", "a\nb\n");
+		const view = await list();
+		const key = view.files[0]?.clusters[0]?.key ?? "";
+		const stale = await post("/artifacts/states", {
+			revision: "nope",
+			changes: [{ key, state: "reviewed" }],
+		});
+		expect(stale.statusCode).toBe(409);
+		const res = await post("/artifacts/states", {
+			revision: view.revision,
+			changes: [{ key, state: "reviewed" }],
+		});
+		expect(res.statusCode, res.body).toBe(200);
+		const marked: ArtifactsResponse = res.json();
+		expect(marked.progress.lines.reviewed).toBeGreaterThan(0);
+		expect((await list()).progress.lines.reviewed).toBeGreaterThan(0);
+		const unknown = await post("/artifacts/states", {
+			revision: marked.revision,
+			changes: [{ key: "nothing", state: "reviewed" }],
+		});
+		expect(unknown.statusCode).toBe(400);
+	});
+
+	it("as-of and non-viewer sessions cannot write (404 no-artifacts)", async () => {
+		await attach("report.txt", "a\n");
+		const mine = await list();
+		// An as-of review finds the head by the PR's commits.
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+					graphql: {
+						commits: [
+							{
+								commit: {
+									oid: pr.head(),
+									committedDate: "2026-01-01T00:00:00Z",
+								},
+							},
+						],
+					},
+				},
+			},
+		});
+		for (const req of [
+			{ pr: pr.arg, viewer: "someone-else" },
+			{ pr: pr.arg, asOf: "2099-01-01T00:00:00Z" },
+		]) {
+			const other = await registry.open(req);
+			const up = await upload(
+				{
+					fields: { side: "head", path: "x.txt" },
+					file: { name: "x.txt", content: "x" },
+				},
+				other.id,
+			);
+			expect(up.statusCode, up.body).toBe(404);
+			expect(up.json()).toMatchObject({ code: "no-artifacts" });
+			const states = await post(
+				"/artifacts/states",
+				{ revision: mine.revision, changes: [] },
+				other.id,
+			);
+			expect(states.statusCode).toBe(404);
+			expect(states.json()).toMatchObject({ code: "no-artifacts" });
+			// Reading stays: and says it can't write.
+			const read = await list(other.id);
+			expect(read.writable).toBe(false);
+		}
+	});
+
+	it("an error is an error, never an empty list", async () => {
+		const session = await registry.get(id);
+		if (!session) throw new Error("no session");
+		const spy = vi
+			.spyOn(session, "artifacts")
+			.mockRejectedValue(new Error("git failed"));
+		const res = await get("/artifacts");
+		expect(res.statusCode).toBe(500);
+		expect(res.json()).not.toHaveProperty("files");
+		spy.mockRestore();
+		// An answer of nothing is an answer: the empty list, with its 0 lines.
+		expect(await list()).toMatchObject({ files: [], unplaced: [] });
+	});
+});
