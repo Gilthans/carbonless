@@ -1087,14 +1087,22 @@ export function interdiffFileHunks(
 	const { entry, file } = interdiffFileAt(traced, answer, index);
 	const targetClusters =
 		target.files.find((f) => f.path === entry.path)?.clusters ?? [];
-	return withFileLevel(
-		sinceFileHunks(traced, entry, file, targetClusters, sources),
-		traced,
-		target,
-		answer,
-		entry,
-		file,
-	);
+	// Its path at the compared patch set, when it moved since (CAR-268).
+	const moved =
+		file?.oldPath !== undefined && file.oldPath !== file.path
+			? { oldPath: file.oldPath }
+			: {};
+	return {
+		...withFileLevel(
+			sinceFileHunks(traced, entry, file, targetClusters, sources),
+			traced,
+			target,
+			answer,
+			entry,
+			file,
+		),
+		...moved,
+	};
 }
 
 /**

@@ -75,7 +75,11 @@ export function ViewBox(props: {
 }
 
 interface ImageProps {
-	file: FileView;
+	/** What the view reads of the file (a rendered Markdown file's changed image too, CAR-268). */
+	file: Pick<
+		FileView,
+		"index" | "path" | "status" | "sameBlob" | "oldSize" | "newSize"
+	>;
 	revision: string;
 	/** The since view's patch set: its interdiff's sides. */
 	from?: number;
