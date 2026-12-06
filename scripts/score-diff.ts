@@ -40,7 +40,7 @@ import {
 import type { StateEntry } from "../src/server/review/fold.js";
 import { all, type LineRanges, size } from "../src/shared/lineRanges.js";
 import type { SincePiece } from "../src/shared/pieces.js";
-import { lineIndex, pieceState } from "../src/shared/pieces.js";
+import { lineIndex } from "../src/shared/pieces.js";
 import { proseFile } from "../src/shared/proseFile.js";
 import { overlayCarries } from "../src/shared/rereview/overlay.js";
 import type {
@@ -58,6 +58,7 @@ import {
 	hunkLayout,
 	piecesByFirstLine,
 } from "../src/web/files/hunkLayout.js";
+import { pieceMark } from "../src/web/files/pieceMark.js";
 import type { SideRow } from "../src/web/files/sideBySide.js";
 import type { DiffRow } from "../src/web/files/whitespace.js";
 import { hunkWords, requestMarks } from "../src/web/files/wordWork.js";
@@ -745,16 +746,25 @@ export function carriedClusters(
 
 /**
  * The state a piece's controls show before anything is ticked at the
- * head: its cluster's carried marks over the lines it owns (pieceState);
- * a since-only piece starts unreviewed (no since mark yet).
+ * head, by the page's own code (pieceMark, no since mark yet): its
+ * cluster's carried marks over the lines it owns, and whatever else the
+ * build's rule asks (e.g. a piece's `rest` on the since mark); a
+ * since-only piece starts unreviewed. A piece whose cluster the view
+ * doesn't list reads unreviewed, as the page shows it.
  */
 export function pieceReads(
 	file: DrawnFile,
 	piece: SincePiece,
 ): "reviewed" | "crossed-off" | "unreviewed" {
-	const cluster =
-		piece.owns && piece.key ? file.clusters?.get(piece.key) : undefined;
-	return cluster && piece.owns ? pieceState(cluster, piece.owns) : "unreviewed";
+	const shown = pieceMark(piece, {
+		clusters: file.clusters ?? new Map(),
+		since: 1,
+		path: file.path,
+		sinceMarks: [],
+		onToggle: () => {},
+		onCrossOff: () => {},
+	});
+	return shown?.cluster.state ?? "unreviewed";
 }
 
 function runHeading(
@@ -779,6 +789,11 @@ function runHeading(
 					? `of cluster ${ordinal(piece.key ?? run.key ?? "")}, owns ${size(piece.owns)}`
 					: "since only",
 			);
+			// A build whose pieces carry lines none of the cluster's, marked
+			// on the since mark with it (CAR-429's `rest`): how many.
+			const rest = (piece as { rest?: { old: LineRanges; new: LineRanges } })
+				.rest;
+			if (rest) parts.push(`rest ${size(rest.old) + size(rest.new)}`);
 			if (piece.kind) parts.push(piece.kind);
 			const state = pieceReads(file, piece);
 			if (state !== "unreviewed") parts.push(`reads ${state}`);

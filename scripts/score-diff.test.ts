@@ -950,3 +950,53 @@ function zeroStats() {
 		readMarked: 0,
 	};
 }
+
+describe("score-diff: a piece's rest", () => {
+	it("says how many lines a piece shows beyond its cluster's, on a build whose pieces carry a rest", async () => {
+		const del: DiffLine = {
+			kind: "del",
+			oldNo: 3,
+			text: "old",
+			clusterKey: "k",
+		};
+		const add: DiffLine = {
+			kind: "add",
+			newNo: 3,
+			text: "new",
+			clusterKey: "k",
+		};
+		const hunk = {
+			oldStart: 3,
+			oldCount: 1,
+			newStart: 3,
+			newCount: 1,
+			lines: [del, add],
+		};
+		const piece = {
+			hunk: 0,
+			line: 0,
+			key: "k",
+			owns: [[0, 1]] as [number, number][],
+			old: [[3, 4]] as [number, number][],
+			new: [[3, 4]] as [number, number][],
+			rest: { old: [[3, 4]] as [number, number][], new: [] },
+		};
+		const file = {
+			path: "a.ts",
+			hunks: [hunk],
+			pieces: new Map([[del, piece]]),
+			wsOnly: new Set<string>(),
+			marked: new Set<DiffLine>(),
+			prose: false,
+		};
+		const view = {
+			diff: "since",
+			ignoreWhitespace: false,
+			layout: "unified",
+		} as const;
+		const { text } = await renderFile(file, view);
+		expect(text.split("\n")[1]).toBe(
+			"── piece 1, of cluster 1, owns 1, rest 1 ──",
+		);
+	});
+});

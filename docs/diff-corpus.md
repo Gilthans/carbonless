@@ -148,10 +148,13 @@ view's answer's (a file the head put back is only the latter's). Otherwise
 a hunk header, then each run: a context run plain, a cluster's (full diff)
 or piece's (since view) under a `──` heading (the cluster or piece by
 order; a since-only piece, or `owns N` (how many of its cluster's lines
-the piece owns: its tick marks those); reverted or removed; `reads
-reviewed` / `reads crossed-off` when its cluster's marks carried from the
-earlier patch set, laid over by the page's own code (`overlayCarries`),
-cover every line it owns, so its controls start ticked; whitespace only,
+the piece owns: its tick marks those); `rest N` on a build whose pieces
+also show lines none of their cluster's, marked with them on the since
+mark (CAR-429); reverted or removed; `reads
+reviewed` / `reads crossed-off` when its controls start ticked, as the
+page's own `pieceMark` judges it before any tick (its cluster's marks
+carried from the earlier patch set, laid over by `overlayCarries`; no since
+mark yet); nothing when it starts unreviewed; whitespace only,
 and `folded` when Ignore whitespace folds it). A since-only piece of lines
 no cluster keys (a base line the head put back) gets its heading too. Unified rows: `-`, `+`, ` `, `~`
 a two-sided whitespace-only row, `~-`/`~+` a one-sided one; the old and
