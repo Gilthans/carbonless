@@ -6,7 +6,7 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture.js";
 import { ARTIFACT_LIMITS } from "../../shared/artifacts.js";
-import { newEvent } from "../review/events.js";
+import { newEvent, serializeCommitMessage } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
 import {
 	ArtifactLimitError,
@@ -148,7 +148,7 @@ describe("ArtifactStore", () => {
 		expect(await refs.tip(ref)).toBeNull();
 	});
 
-	it("read ignores an event whose blob is missing or oversize", async () => {
+	it("read ignores an event whose blob is missing", async () => {
 		const good = await store.attach(text("good.md", "ok"));
 		const forge = async (over: Record<string, unknown>) => {
 			const e = newEvent("artifact-attached", "dan", {
@@ -167,10 +167,8 @@ describe("ArtifactStore", () => {
 				files: new Map(),
 			}));
 		};
-		// Missing: a real blob of the repo, but not in the tree at <id>/<path>.
+		// A real blob of the repo, but not in the tree at <id>/<path>.
 		await forge({});
-		// Oversize: a size over the limit in the event.
-		await forge({ size: ARTIFACT_LIMITS.fileBytes + 1 }).catch(() => {});
 		expect((await store.read()).map((v) => v.id)).toEqual([good.id]);
 	});
 
@@ -232,5 +230,131 @@ describe("ArtifactStore", () => {
 				content: bytes("x"),
 			}),
 		).rejects.toBeInstanceOf(ArtifactLimitError);
+	});
+
+	describe("write validation (RefStore.commit)", () => {
+		const attached = (
+			over: Record<string, unknown>,
+			by: "human" | "ai" | "auto" = "human",
+		) =>
+			newEvent(
+				"artifact-attached",
+				"dan",
+				{
+					commit,
+					side: "head",
+					path: "a.md",
+					blob: "b".repeat(40),
+					mediaType: "text/markdown",
+					size: 1,
+					...over,
+				},
+				by,
+			);
+		it.each([
+			["a path with ..", { path: "../x" }],
+			["a path over the length limit", { path: "x".repeat(5000) }],
+			["a bidi path", { path: "a\u202eb" }],
+			["a media type outside the allow-list", { mediaType: "text/html" }],
+			[
+				"a size over the per-file limit",
+				{ size: ARTIFACT_LIMITS.fileBytes + 1 },
+			],
+			["a negative size", { size: -1 }],
+		])("refuses %s", async (_name, over) => {
+			await expect(
+				refs.commit(null, "x", [attached(over)], "dan"),
+			).rejects.toThrow(/invalid artifact-attached/);
+		});
+		it("refuses by auto, and ai without an agent", async () => {
+			await expect(
+				refs.commit(null, "x", [attached({}, "auto")], "dan"),
+			).rejects.toThrow(/artifact-attached/);
+			await expect(
+				refs.commit(null, "x", [attached({}, "ai")], "dan"),
+			).rejects.toThrow(/artifact-attached/);
+			const removed = newEvent(
+				"artifact-removed",
+				"dan",
+				{ version: "01k9e6m2q8x4v7c3n5b0h1j2zz" },
+				"auto",
+			);
+			await expect(refs.commit(null, "x", [removed], "dan")).rejects.toThrow(
+				/artifact-removed/,
+			);
+		});
+		it("accepts a valid event", async () => {
+			await expect(
+				refs.commit(null, "x", [attached({})], "dan"),
+			).resolves.toMatch(/^[0-9a-f]{40}$/);
+		});
+	});
+
+	describe("read ignores an event written past validation", () => {
+		const gitIn = (input: Uint8Array | string, ...args: string[]) =>
+			execFileSync("git", args, {
+				cwd: repo,
+				encoding: "utf8",
+				input: Buffer.from(input),
+				env: testGitEnv(),
+			}).trim();
+		/** An attach commit built by hand (no validateForWrite), tree holding `content` at `<id>/<name>`. */
+		const raw = async (
+			over: Record<string, unknown>,
+			content: Uint8Array,
+			treeName = "forged.md",
+		) => {
+			const e = newEvent("artifact-attached", "dan", {
+				commit,
+				side: "head",
+				path: "forged.md",
+				blob: "",
+				mediaType: "text/markdown",
+				size: content.byteLength,
+				...over,
+			});
+			const blob = gitIn(content, "hash-object", "-w", "--stdin");
+			const event = { ...e, blob: (over.blob as string) ?? blob };
+			const dir = gitIn(`100644 blob ${blob}\t${treeName}\0`, "mktree", "-z");
+			const root = gitIn(`040000 tree ${dir}\t${e.id}\0`, "mktree", "-z");
+			const oid = await refs.commitMessage(
+				await refs.tip(ref),
+				serializeCommitMessage("raw", [event as never]),
+				"dan",
+				root,
+			);
+			await refs.transaction([
+				{ ref, newOid: oid, oldOid: await refs.tip(ref) },
+			]);
+			return e.id;
+		};
+		it("keeps a well-formed hand-built event (control)", async () => {
+			const id = await raw({}, bytes("ok"));
+			expect((await store.read()).map((v) => v.id)).toEqual([id]);
+		});
+		it.each([
+			["a bidi path", { path: "a\u202eb.md" }, "a\u202eb.md"],
+			[
+				"a path over the length limit",
+				{ path: `${"x".repeat(300)}.md` },
+				`${"x".repeat(300)}.md`,
+			],
+			[
+				"a media type outside the allow-list",
+				{ mediaType: "text/html" },
+				"forged.md",
+			],
+		])("%s", async (_name, over, treeName) => {
+			await raw(over, bytes("ok"), treeName);
+			expect(await store.read()).toEqual([]);
+		});
+		it("an oversize file", async () => {
+			await raw({}, new Uint8Array(ARTIFACT_LIMITS.fileBytes + 1));
+			expect(await store.read()).toEqual([]);
+		});
+		it("a path with ..", async () => {
+			await raw({ path: "../x" }, bytes("ok"));
+			expect(await store.read()).toEqual([]);
+		});
 	});
 });
