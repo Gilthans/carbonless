@@ -154,6 +154,20 @@ test("the card counts the uses and opens Used in: both sides, a synonym on a con
 	await expect(usedIn(page).getByTestId("used-in-summary")).toHaveText(
 		"3 places · 2 files",
 	);
+	// The heading's filigree (CAR-390): two flourishes, hidden from the name,
+	// and the label on one line, a phone's too.
+	const heading = usedIn(page).getByRole("heading", { name: "Used in" });
+	await expect(heading.getByTestId("flourish")).toHaveCount(2);
+	for (const f of await heading.getByTestId("flourish").all())
+		await expect(f).toBeVisible();
+	const label = heading.getByText("Used in", { exact: true });
+	const lines = await label.evaluate((el) => {
+		const r = el.getBoundingClientRect();
+		return Math.round(
+			r.height / Number.parseFloat(getComputedStyle(el).lineHeight),
+		);
+	});
+	expect(lines).toBe(1);
 	// The tree's order: other.ts, then worker.ts.
 	const paths = await usedIn(page)
 		.getByTestId("used-in-file")

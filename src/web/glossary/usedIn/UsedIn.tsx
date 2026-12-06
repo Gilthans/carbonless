@@ -14,6 +14,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { useCodeLinkRouter } from "../../agent/useCodeLinkRouter";
+import { FiligreeLabel, SMALL_FLOURISH } from "../../brand/Filigree";
 import { DRAWER_PUSH } from "../../DrawerShell";
 import { SkeletonBar, Spinner } from "../../Spinner";
 import { Tooltip } from "../../Tooltip";
@@ -201,7 +202,10 @@ export function UsedInSection(props: { id: string }) {
 				id={heading}
 				className="text-xs font-semibold tracking-wider text-label uppercase"
 			>
-				Used in
+				{/* Filigree (CAR-390): small, as the panel is narrow; the
+				    flourishes are hidden, so the heading's name stays "Used in".
+				    The same heading frames the loading state: nothing moves. */}
+				<FiligreeLabel label="Used in" size={SMALL_FLOURISH} />
 			</h3>
 			{status}
 			{used.done && used.failed > 0 && (

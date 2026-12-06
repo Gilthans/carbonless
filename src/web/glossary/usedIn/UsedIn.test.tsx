@@ -177,6 +177,29 @@ describe("UsedInSection", () => {
 		);
 	});
 
+	it("the heading is Used in between two hidden flourishes, while loading and once answered", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "a.ts")]), section());
+		const heading = () => screen.getByRole("heading", { name: "Used in" });
+		const flourishes = () =>
+			heading().querySelectorAll('[data-testid="flourish"]');
+		// The loading frame carries the same heading: nothing moves on the answer.
+		expect(screen.getByTestId("glossary-used-in")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+		expect(flourishes()).toHaveLength(2);
+		for (const f of flourishes())
+			expect(f).toHaveAttribute("aria-hidden", "true");
+		expect(screen.getByTestId("glossary-used-in")).toHaveAccessibleName(
+			"Used in",
+		);
+		await (await gh.next()).answer({ 0: "const e = new Entity()" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		expect(flourishes()).toHaveLength(2);
+		expect(heading()).toHaveTextContent(/^Used in$/);
+	});
+
 	it("once every file is searched with none: Not in this diff", async () => {
 		const gh = stubHunks();
 		show(clientWith([file(0, "a.ts")]), section());
