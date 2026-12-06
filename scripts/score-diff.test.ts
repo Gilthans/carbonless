@@ -2,11 +2,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { DiffLine } from "../src/shared/types";
+import type { Cluster, DiffLine, RereviewAnswer } from "../src/shared/types";
 import { createSeedRepo } from "../test/fixtures/score-diff/seed";
 import { GIT_TEST_TIMEOUTS, type GitFixture } from "../test/git-fixture";
 import {
 	type CaseRun,
+	carriedClusters,
 	comparedCount,
 	compareRuns,
 	corpusProblems,
@@ -17,13 +18,20 @@ import {
 	main,
 	markText,
 	pieceReads,
+	Replayer,
 	renderFile,
 	replayCorpus,
 	report,
 	type Stats,
 	tally,
 } from "./score-diff";
-import { changedHunks, changedLines, htmlReport } from "./score-diff-html";
+import {
+	AROUND,
+	changedHunks,
+	changedLines,
+	foldPair,
+	htmlReport,
+} from "./score-diff-html";
 
 // Real git: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -141,6 +149,21 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 		for (const c of run.cases) {
 			for (const s of Object.values(c.stats)) expect(s.lost).toBe(0);
 		}
+	});
+
+	it("carries PS1's marks into the kept lines the page's way, and the edited line's piece still reads unreviewed", async () => {
+		const c = seed.cases.find((k) => k.id === "tool/carried");
+		if (!c) throw new Error("no tool/carried");
+		const [file] = await new Replayer(repo.path, seed.base).files(c, "since");
+		const [cluster] = [...(file?.clusters?.values() ?? [])];
+		// L1 and L2 (unchanged since PS1, reviewed there) carry as reviewed.
+		expect(cluster?.reviewedLines).toEqual([[0, 2]]);
+		expect(cluster?.linesCarried).toEqual({ from: 1, lines: [[0, 2]] });
+		expect(view("tool/carried", "since/nows/uni")).toContain(
+			"── piece 1, of cluster 1, owns 1 ──",
+		);
+		const stats = run.cases.find((k) => k.id === "tool/carried")?.stats;
+		expect(stats?.["since/nows/uni"]?.readMarked).toBe(0);
 	});
 
 	it("counts a pair drawn apart once, side by side as unified (CAR-442's pairs sit in two runs)", () => {
@@ -330,6 +353,17 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			const previous = join(out, "previous.json");
 			writeFileSync(previous, JSON.stringify(earlier));
 			const html = join(out, "report.html");
+			const labels = join(out, "labels.json");
+			writeFileSync(
+				labels,
+				JSON.stringify({
+					"car-442/marked": {
+						verdict: "improved",
+						why: "a human's call",
+						featured: true,
+					},
+				}),
+			);
 			log.mockClear();
 			expect(
 				await main([
@@ -340,6 +374,8 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 					previous,
 					"--html",
 					html,
+					"--labels",
+					labels,
 					"--quiet",
 				]),
 			).toBe(0);
@@ -357,6 +393,12 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			expect(page).toContain("<title>Diff corpus comparison</title>");
 			expect(page).toContain("car-442/marked");
 			expect(page).toContain("const MAX = <mark>50</mark>;");
+			// --labels: the human's verdict, featured (open), and the run's lost lines.
+			expect(page).toContain(
+				'<details class="case improved" open>\n<summary><span class="dot" aria-hidden="true"></span><code>car-442/marked</code>',
+			);
+			expect(page).toContain("a human&#39;s call");
+			expect(page).toContain("<b>0</b><span>lost lines</span>");
 		} finally {
 			log.mockRestore();
 			rmSync(out, { recursive: true, force: true });
@@ -679,3 +721,232 @@ describe("score-diff: a base line put back", () => {
 		]);
 	});
 });
+
+describe("score-diff: carried marks, as the page lays them over (overlayCarries)", () => {
+	const cluster: Cluster = {
+		key: "k",
+		kind: "lines",
+		oldStart: 1,
+		oldCount: 0,
+		newStart: 1,
+		newCount: 3,
+		removed: [],
+		added: ["a", "b", "c"],
+		lines: 3,
+	};
+	const answer = (
+		entry: RereviewAnswer["files"][number]["clusters"][number],
+	): RereviewAnswer =>
+		({
+			from: 1,
+			files: [{ index: 0, path: "a.ts", conflict: false, clusters: [entry] }],
+		}) as unknown as RereviewAnswer;
+	const piece = {
+		hunk: 0,
+		line: 0,
+		key: "k",
+		owns: [[0, 3]] as [number, number][],
+		old: [],
+		new: [],
+	};
+	const file = (clusters: Map<string, unknown>) => ({
+		path: "a.ts",
+		hunks: [],
+		pieces: null,
+		wsOnly: new Set<string>(),
+		marked: new Set<DiffLine>(),
+		prose: false,
+		clusters: clusters as never,
+	});
+
+	it("reads carried lines that fit the cluster, and fails closed on lines past it", () => {
+		const fits = carriedClusters(
+			[cluster],
+			answer({ key: "k", kind: "new", lines: { reviewed: [[0, 3]] } }),
+		);
+		// Every line carried: the cluster reads reviewed, the carry kept.
+		expect(fits.get("k")).toMatchObject({
+			state: "reviewed",
+			linesCarried: { from: 1, lines: [[0, 3]] },
+		});
+		expect(pieceReads(file(fits), piece)).toBe("reviewed");
+		const some = carriedClusters(
+			[cluster],
+			answer({ key: "k", kind: "new", lines: { reviewed: [[0, 2]] } }),
+		);
+		expect(some.get("k")?.reviewedLines).toEqual([[0, 2]]);
+		expect(pieceReads(file(some), piece)).toBe("unreviewed");
+		expect(pieceReads(file(some), { ...piece, owns: [[0, 2]] })).toBe(
+			"reviewed",
+		);
+		const past = carriedClusters(
+			[cluster],
+			answer({ key: "k", kind: "new", lines: { reviewed: [[0, 10]] } }),
+		);
+		expect(past.get("k")?.state).toBe("unreviewed");
+		expect(past.get("k")?.reviewedLines).toBeUndefined();
+		expect(pieceReads(file(past), piece)).toBe("unreviewed");
+	});
+
+	it("takes a carried state only with its source and rule", () => {
+		const whole = carriedClusters(
+			[cluster],
+			answer({
+				key: "k",
+				kind: "carried",
+				from: 1,
+				state: "reviewed",
+				rule: "exact",
+			}),
+		);
+		expect(whole.get("k")?.state).toBe("reviewed");
+		const bare = carriedClusters(
+			[cluster],
+			answer({ key: "k", kind: "carried", state: "reviewed" }),
+		);
+		expect(bare.get("k")?.state).toBe("unreviewed");
+	});
+});
+
+describe("score-diff: the page's folding", () => {
+	const rows = (n: number, tag = "") =>
+		Array.from(
+			{ length: n },
+			(_, i) => `     ${i + 1}  ${i + 1} │ line ${i + 1}${tag}`,
+		);
+	const text = (r: readonly unknown[]) =>
+		r.map((x) =>
+			"fold" in (x as object)
+				? `⋯${(x as { fold: number }).fold}`
+				: (x as { line: string }).line,
+		);
+
+	it("folds a long stretch both share, keeping AROUND rows each side of a change and every heading", () => {
+		const base = ["@@ -1,30 +1,30 @@", ...rows(30)];
+		const after = [...base];
+		after[16] = "+       16 │ changed";
+		const [b, a] = foldPair(base.join("\n"), after.join("\n"));
+		expect(text(b)[0]).toBe("@@ -1,30 +1,30 @@");
+		expect(text(b)[1]).toBe(`⋯${15 - AROUND}`);
+		expect(text(a).at(-1)).toBe(`⋯${14 - AROUND}`);
+		expect(
+			a
+				.filter((r) => "line" in r && r.changed)
+				.map((r) => (r as { line: string }).line),
+		).toEqual(["+       16 │ changed"]);
+		const page = htmlReport(
+			[
+				{
+					id: "x",
+					verdict: "unclear",
+					why: "",
+					tags: [],
+					views: [
+						{
+							view: "full/nows/uni",
+							before: base.join("\n"),
+							after: after.join("\n"),
+						},
+					],
+					statsBefore: zeroStats(),
+					statsAfter: zeroStats(),
+				},
+			],
+			{ compared: 1 },
+		);
+		expect(page).toContain(`⋯ ${15 - AROUND} unchanged row(s)`);
+	});
+
+	it("never folds a single row, a heading or a left-out hunks note", () => {
+		const shared = rows(AROUND + 1);
+		const before = [
+			"… 3 unchanged hunk(s)",
+			"── piece 1 ──",
+			...shared,
+			"-  99     │ gone",
+		].join("\n");
+		const after = ["… 3 unchanged hunk(s)", "── piece 1 ──", ...shared].join(
+			"\n",
+		);
+		const [b, a] = foldPair(before, after);
+		expect(text(b).slice(0, 2)).toEqual([
+			"… 3 unchanged hunk(s)",
+			"── piece 1 ──",
+		]);
+		// The first shared row is AROUND + 1 from the change: one row alone stays a row.
+		expect(text(a)[2]).toBe(shared[0]);
+		expect(a.some((r) => "fold" in r)).toBe(false);
+	});
+
+	it("folds a spot only where both sides are unchanged", () => {
+		const before = [...rows(20)].join("\n");
+		const after = [...rows(10), "+       99 │ new", ...rows(20).slice(10)].join(
+			"\n",
+		);
+		const [b, a] = foldPair(before, after);
+		// Before keeps the rows around the spot where after has its new row.
+		expect(text(b)).toContain(rows(20)[9]);
+		expect(text(b)).toContain(rows(20)[10]);
+		expect(b.length).toBe(a.length - 1);
+	});
+
+	it("ignores a renumbered piece on a heading, not on a code row", () => {
+		const [, h] = foldPair(
+			"── piece 3, of cluster 2 ──",
+			"── piece 4, of cluster 5 ──",
+		);
+		expect(h).toEqual([
+			{ line: "── piece 4, of cluster 5 ──", changed: false },
+		]);
+		const [, c] = foldPair("+        1 │ piece 3", "+        1 │ piece 4");
+		expect(c).toEqual([{ line: "+        1 │ piece 4", changed: true }]);
+	});
+});
+
+describe("score-diff: featured cases and extra counts", () => {
+	const ch = (id: string) => ({
+		id,
+		verdict: "improved" as const,
+		why: "",
+		tags: [],
+		views: [],
+		statsBefore: zeroStats(),
+		statsAfter: zeroStats(),
+	});
+	it("puts featured cases first and open, the other improved ones collapsed, and shows extra counts", () => {
+		const page = htmlReport([ch("plain"), ch("star")], {
+			compared: 2,
+			featured: new Set(["star"]),
+			counts: [["lost lines", 0]],
+		});
+		expect(page.indexOf("<code>star</code>")).toBeLessThan(
+			page.indexOf("<code>plain</code>"),
+		);
+		expect(page).toMatch(
+			/<details class="case improved" open>\n<summary><span class="dot" aria-hidden="true"><\/span><code>star/,
+		);
+		expect(page).toMatch(
+			/<details class="case improved">\n<summary><span class="dot" aria-hidden="true"><\/span><code>plain/,
+		);
+		expect(page).toContain("<b>0</b><span>lost lines</span>");
+		// None featured: every case open.
+		expect(
+			htmlReport([ch("plain")], { compared: 1, featured: new Set() }),
+		).toContain('<details class="case improved" open>');
+	});
+});
+
+function zeroStats() {
+	return {
+		rows: 0,
+		runs: 0,
+		pairs: 0,
+		apart: 0,
+		tildeTwo: 0,
+		tildeOne: 0,
+		groups: 0,
+		marked: 0,
+		lost: 0,
+		readMarked: 0,
+	};
+}

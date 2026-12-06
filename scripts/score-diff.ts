@@ -42,10 +42,14 @@ import { all, type LineRanges, size } from "../src/shared/lineRanges.js";
 import type { SincePiece } from "../src/shared/pieces.js";
 import { lineIndex, pieceState } from "../src/shared/pieces.js";
 import { proseFile } from "../src/shared/proseFile.js";
+import { overlayCarries } from "../src/shared/rereview/overlay.js";
 import type {
+	Cluster,
 	ClusterView,
 	DiffLine,
 	DisplayHunk,
+	RereviewAnswer,
+	ReviewView,
 	Snapshot,
 } from "../src/shared/types.js";
 import type { GroupSpan } from "../src/web/files/groupSpans.js";
@@ -603,26 +607,10 @@ export class Replayer {
 						marked.add(l);
 				}
 			}
-			const clusters = new Map<string, ClusterView>();
-			for (const k of target.files.find((f) => f.path === path)?.clusters ??
-				[]) {
-				const a = entry.clusters.find((x) => x.key === k.key);
-				clusters.set(
-					k.key,
-					a?.state
-						? { ...k, state: a.state }
-						: a?.lines
-							? {
-									...k,
-									state: "unreviewed",
-									...(a.lines.reviewed
-										? { reviewedLines: a.lines.reviewed }
-										: {}),
-									...(a.lines.crossed ? { crossedLines: a.lines.crossed } : {}),
-								}
-							: { ...k, state: "unreviewed" },
-				);
-			}
+			const clusters = carriedClusters(
+				target.files.find((f) => f.path === path)?.clusters ?? [],
+				answer,
+			);
 			return {
 				...empty,
 				hunks: got.hunks,
@@ -732,6 +720,29 @@ const ownNo = (l: DiffLine) => (l.kind === "del" ? l.oldNo : l.newNo);
 const ref = (l: DiffLine) => `${sign(l)}${ownNo(l) ?? "?"}`;
 
 /** The run's heading: its cluster or piece, and the whitespace-only fold. */
+/**
+ * The head's clusters as the page shows them in the since view before
+ * any tick: unreviewed, under the answer's carries laid over them by the
+ * page's own code (overlayCarries: a carried cluster's state, a reworked
+ * or new one's line carries, fail closed on anything malformed).
+ */
+export function carriedClusters(
+	clusters: readonly Cluster[],
+	answer: RereviewAnswer,
+): Map<string, ClusterView> {
+	const view = {
+		files: [
+			{
+				clusters: clusters.map(
+					(c): ClusterView => ({ ...c, state: "unreviewed" }),
+				),
+			},
+		],
+	} as unknown as ReviewView;
+	const laid = overlayCarries(view, answer).files[0]?.clusters ?? [];
+	return new Map(laid.map((c) => [c.key, c]));
+}
+
 /**
  * The state a piece's controls show before anything is ticked at the
  * head: its cluster's carried marks over the lines it owns (pieceState);
@@ -1379,8 +1390,15 @@ export function report(
 	return out.join("\n");
 }
 
-/** Human labels for a comparison's cases (`--labels`): id → verdict and why. */
-export type Labels = Record<string, { verdict: Verdict; why?: string }>;
+/**
+ * Human labels for a comparison's cases (`--labels`): id → verdict, why,
+ * and `featured` (shown first and open in the page; with any, the other
+ * improved cases start collapsed).
+ */
+export type Labels = Record<
+	string,
+	{ verdict: Verdict; why?: string; featured?: boolean }
+>;
 
 const USAGE =
 	"Usage: pnpm score-diff <corpus.json> [--repo <dir>] [--out <dir>] [--compare <previous score-diff.json>] [--html <file>] [--labels <labels.json>] [--only <id prefix>] [--quiet]";
@@ -1464,7 +1482,15 @@ export async function main(argv: string[]): Promise<number> {
 		});
 		writeFileSync(
 			values.html,
-			htmlReport(changes, { compared: comparedCount(run, previous) }),
+			htmlReport(changes, {
+				compared: comparedCount(run, previous),
+				featured: new Set(
+					Object.entries(labels)
+						.filter(([, l]) => l.featured)
+						.map(([id]) => id),
+				),
+				counts: [["lost lines", lostLines(run)]],
+			}),
 		);
 	}
 	return exitCodeOf(run);

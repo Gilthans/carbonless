@@ -62,17 +62,27 @@ function cellClass(cell: string): string {
 	return m[1] === "-" ? "d" : m[1] === "+" ? "a" : "w";
 }
 
-/** The lines of `b` not in a longest common subsequence with `a`. */
-export function changedLines(a: string[], b: string[]): Set<number> {
-	const out = new Set<number>();
-	if (a.length * b.length > 4_000_000) {
-		b.forEach((_, i) => {
-			if (a[i] !== b[i]) out.add(i);
-		});
-		return out;
-	}
+/** One step of an alignment of two renderings: a row both have, or one side's only. */
+type Step = { a: number; b: number } | { a: number } | { b: number };
+
+/**
+ * A longest-common-subsequence alignment of `a` and `b`, in order. Over
+ * 4M cells, row by row (positions compared).
+ */
+function align(a: readonly string[], b: readonly string[]): Step[] {
+	const out: Step[] = [];
 	const n = a.length;
 	const m = b.length;
+	if (n * m > 4_000_000) {
+		for (let k = 0; k < Math.max(n, m); k++) {
+			if (k < n && k < m && a[k] === b[k]) out.push({ a: k, b: k });
+			else {
+				if (k < n) out.push({ a: k });
+				if (k < m) out.push({ b: k });
+			}
+		}
+		return out;
+	}
 	// dp[i][j]: the LCS of a[i..] and b[j..], flat.
 	const dp = new Uint32Array((n + 1) * (m + 1));
 	const at = (i: number, j: number) => dp[i * (m + 1) + j] ?? 0;
@@ -86,50 +96,97 @@ export function changedLines(a: string[], b: string[]): Set<number> {
 	}
 	let i = 0;
 	let j = 0;
-	while (j < m) {
-		if (i < n && a[i] === b[j]) {
-			i++;
-			j++;
-		} else if (i < n && at(i + 1, j) >= at(i, j + 1)) {
-			i++;
-		} else {
-			out.add(j);
-			j++;
-		}
+	while (i < n || j < m) {
+		if (i < n && j < m && a[i] === b[j]) out.push({ a: i++, b: j++ });
+		else if (i < n && (j >= m || at(i + 1, j) >= at(i, j + 1)))
+			out.push({ a: i++ });
+		else out.push({ b: j++ });
 	}
 	return out;
 }
 
-/** Rows kept around a changed row; a longer stretch of unchanged rows folds to one line. */
-const AROUND = 4;
+/** The lines of `b` not in a longest common subsequence with `a`. */
+export function changedLines(a: string[], b: string[]): Set<number> {
+	const out = new Set<number>();
+	for (const s of align(a, b)) if (!("a" in s) && "b" in s) out.add(s.b);
+	return out;
+}
 
-function pre(text: string, other: string, sbs: boolean): string {
-	const lines = text.split("\n");
-	// A piece's or cluster's number shifts with the cut before it: not a change.
-	const plain = (t: string) =>
-		t.split("\n").map((l) => l.replace(/(piece|cluster) \d+/g, "$1"));
-	const changed = changedLines(plain(other), plain(text));
-	// Headings (hunks, runs, files) stay: they say where a row is.
-	const near = (i: number) => {
-		for (let k = i - AROUND; k <= i + AROUND; k++)
-			if (changed.has(k)) return true;
-		return /^(@@ |── |=== )/.test(lines[i] as string);
+/** Rows kept around a changed row; a longer stretch both sides share folds to one line. */
+export const AROUND = 4;
+
+/** A heading row (a hunk, a run, a file, a left-out hunks note): never folded. */
+const HEADING = /^(@@ |── |=== |… \d+ unchanged hunk)/;
+
+/**
+ * A piece's or cluster's number on a run's heading shifts with the cut
+ * before it: not a change. Code rows compare as they are.
+ */
+const masked = (line: string) =>
+	line.startsWith("── ") ? line.replace(/(piece|cluster) \d+/g, "$1") : line;
+
+/** A side's row as shown: a line (changed or not) or a fold of `n` rows both sides share. */
+export type ShownRow = { line: string; changed: boolean } | { fold: number };
+
+/**
+ * Before and after as shown: aligned (headings' numbers masked), every row
+ * only one side has marked changed, and each stretch of rows both share
+ * that is more than AROUND rows from a change folded, on both sides at
+ * once (a row only one side has never lets the other fold its spot), but
+ * never a heading and never a single row.
+ */
+export function foldPair(
+	before: string,
+	after: string,
+): [before: ShownRow[], after: ShownRow[]] {
+	const bl = before.split("\n");
+	const al = after.split("\n");
+	const steps = align(bl.map(masked), al.map(masked));
+	const isChange = steps.map((s) => !("a" in s && "b" in s));
+	const near = (k: number) => {
+		for (let d = k - AROUND; d <= k + AROUND; d++) if (isChange[d]) return true;
+		return false;
 	};
-	const shown: (string | number)[] = [];
-	lines.forEach((_, i) => {
-		if (near(i)) shown.push(i);
-		else if (typeof shown[shown.length - 1] === "string") {
-			const n = Number((shown.pop() as string).slice(1)) + 1;
-			shown.push(`#${n}`);
-		} else shown.push("#1");
+	const out: [ShownRow[], ShownRow[]] = [[], []];
+	let fold: { a: number; b: number }[] = [];
+	const flush = () => {
+		if (fold.length === 1) {
+			const [s] = fold as [{ a: number; b: number }];
+			out[0].push({ line: bl[s.a] as string, changed: false });
+			out[1].push({ line: al[s.b] as string, changed: false });
+		} else if (fold.length > 1) {
+			out[0].push({ fold: fold.length });
+			out[1].push({ fold: fold.length });
+		}
+		fold = [];
+	};
+	steps.forEach((s, k) => {
+		if ("a" in s && "b" in s) {
+			const line = bl[s.a] as string;
+			if (!near(k) && !HEADING.test(line)) {
+				fold.push(s);
+				return;
+			}
+			flush();
+			out[0].push({ line, changed: false });
+			out[1].push({ line: al[s.b] as string, changed: false });
+			return;
+		}
+		flush();
+		if ("a" in s) out[0].push({ line: bl[s.a] as string, changed: true });
+		else out[1].push({ line: al[s.b] as string, changed: true });
 	});
-	const body = shown
-		.map((at) => {
-			if (typeof at === "string")
-				return `<span class="row r">⋯ ${at.slice(1)} unchanged row(s)</span>`;
-			const i = at;
-			const line = lines[i] as string;
-			const ch = changed.has(i) ? " c" : "";
+	flush();
+	return out;
+}
+
+function pre(rows: readonly ShownRow[], sbs: boolean): string {
+	const body = rows
+		.map((row) => {
+			if ("fold" in row)
+				return `<span class="row r">⋯ ${row.fold} unchanged row(s)</span>`;
+			const { line } = row;
+			const ch = row.changed ? " c" : "";
 			if (sbs && line.includes(" │ ")) {
 				const at = line.indexOf(" │ ");
 				const left = line.slice(0, at);
@@ -220,13 +277,13 @@ export function changedHunks(
 function caseHtml(ch: Change, open = true): string {
 	const views = ch.views
 		.map((v) => {
-			const [before, after] = changedHunks(v.before, v.after);
+			const [before, after] = foldPair(...changedHunks(v.before, v.after));
 			const sbs = v.view.endsWith("sbs");
 			return `<section class="view">
 <h4>${esc(v.view)}</h4>
 <div class="pair">
-<div><div class="side">Before</div>${pre(before, after, sbs)}</div>
-<div><div class="side">After</div>${pre(after, before, sbs)}</div>
+<div><div class="side">Before</div>${pre(before, sbs)}</div>
+<div><div class="side">After</div>${pre(after, sbs)}</div>
 </div>
 </section>`;
 		})
@@ -272,7 +329,7 @@ export function htmlReport(
 		)
 		.join("");
 	const groups = ORDER.map((v) => {
-		const featured = options.featured;
+		const featured = options.featured?.size ? options.featured : undefined;
 		const list = changes
 			.filter((c) => c.verdict === v)
 			.sort(

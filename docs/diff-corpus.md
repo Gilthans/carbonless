@@ -19,7 +19,7 @@ summary), every expectation's result and a summary that keeps tracked
 failures apart from regressions:
 
 ```
-11 case(s): expectations 54 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing; 0 lost line(s)
+12 case(s): expectations 56 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing; 0 lost line(s)
 ```
 
 `--out` writes `score-diff.json` (every case's renderings, counts and
@@ -30,10 +30,21 @@ renderings. A case that now fails to replay, or loses more lines, is
 its expectations judge it: `improved` (some now pass, none now fail),
 `worse` (the reverse), `unclear` (both, or none changed) or `unlabelled`
 (no expectations: a human's call). `--html` writes
-that comparison as a static page (before and after side by side, the rows
-that changed outlined, the counts that moved), the way the impact of a diff
-change is shown to the owner; `--labels` (`{ "<case id>": { "verdict":
-"worse", "why": "…" } }`) puts a human's verdicts on it. Exit 0 when it ran
+that comparison as a static page, the way the impact of a diff change is
+shown to the owner: the counts (compared, changed, each verdict, and the
+run's lost lines), then each case grouped by verdict (worse first), its
+why, the counts that moved, and per changed view its before and after side
+by side. To keep a large file's page small, a hunk both renderings have
+alike is left out (`… N unchanged hunk(s)`); the rest are aligned row by
+row (a piece's or cluster's number on a `──` heading is ignored there: it
+shifts with the cut before it), the rows only one side has are outlined,
+and a stretch of rows both share that is more than 4 rows from a change
+folds to `⋯ N unchanged row(s)` on both sides at once (never a heading or
+a hunks note, never a single row). `--labels` (`{ "<case id>": {
+"verdict": "worse", "why": "…", "featured": true } }`) puts a human's
+verdicts on it; featured cases come first and open, and with any, the
+other improved cases start collapsed (worse, unclear and unlabelled stay
+open). Exit 0 when it ran
 (failing expectations included); 1 when a changed line wasn't drawn exactly
 once (`lost`, principle 2: each such case and view is printed, even with
 `--quiet`); 2 when it couldn't run.
@@ -136,15 +147,22 @@ without `paths` draws the page's list: the head's files and the since
 view's answer's (a file the head put back is only the latter's). Otherwise
 a hunk header, then each run: a context run plain, a cluster's (full diff)
 or piece's (since view) under a `──` heading (the cluster or piece by
-order, a since-only piece, reverted or removed, whitespace only, and
-`folded` when Ignore whitespace folds it). Unified rows: `-`, `+`, ` `, `~`
+order; a since-only piece, or `owns N` (how many of its cluster's lines
+the piece owns: its tick marks those); reverted or removed; `reads
+reviewed` / `reads crossed-off` when its cluster's marks carried from the
+earlier patch set, laid over by the page's own code (`overlayCarries`),
+cover every line it owns, so its controls start ticked; whitespace only,
+and `folded` when Ignore whitespace folds it). A since-only piece of lines
+no cluster keys (a base line the head put back) gets its heading too. Unified rows: `-`, `+`, ` `, `~`
 a two-sided whitespace-only row, `~-`/`~+` a one-sided one; the old and
 new numbers; `✓` a removed line that held a mark at the earlier patch set;
 ⟦…⟧ word marks; ⇥ a tab; `⇄±N` a line's partner (`apart` when drawn in
 another run); `{Line 2 split into 2–3}` a group. Side by side: one row of
 the table per line, old `│` new. The counts (`pairs`, `apart`, one- and
-two-sided `~` rows, groups, marked lines) are the comparison's hints, and
-`lost` (a changed line not drawn exactly once) must always be 0.
+two-sided `~` rows, groups, marked lines, and `readMarked`: changed lines
+in a piece that reads reviewed or crossed off before any tick) are the
+comparison's hints, and `lost` (a changed line not drawn exactly once)
+must always be 0.
 
 ## The seed corpus
 
@@ -154,7 +172,9 @@ bad-diff ticket so far, on a throwaway repo (`seed.ts` beside it, built by
 builds it for a run by hand): CAR-429 and CAR-442 (the since view's cut,
 with and without PS1 marks), CAR-220 (a block moved out of an if-branch),
 CAR-221 (a line kept whole, its added text wrapped), CAR-88's Clear/Touch
-and a re-indent histogram would split, and CAR-130's split as a guard. The
+and a re-indent histogram would split, CAR-130's split as a guard, and
+the tool's own cases (a binary file, a file the head put back, marks
+carried into kept lines). The
 expectations say the right result; those the tickets track are
 `known-bad`, and the test asserts they fail as tracked.
 

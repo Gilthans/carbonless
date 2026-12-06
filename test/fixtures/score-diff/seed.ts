@@ -242,6 +242,24 @@ const reverted = {
 	ps1: text(['export const MODE = "safe";']),
 };
 
+// Lines PS1 added and PS2 kept carry their PS1 marks (CAR-195); the line
+// PS2 edited is the since view's piece.
+const carry = {
+	base: text(["export const A = 1;"]),
+	ps1: text([
+		"export const A = 1;",
+		"export const L1 = 1;",
+		"export const L2 = 2;",
+		"export const L3 = 3;",
+	]),
+	ps2: text([
+		"export const A = 1;",
+		"export const L1 = 1;",
+		"export const L2 = 2;",
+		"export const L3 = 33;",
+	]),
+};
+
 // A binary file the full diff lists without lines.
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
 const PNG2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 4, 5, 6]);
@@ -259,6 +277,7 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car88/handler.ts": reindent.base,
 			"car130/wrap.py": wrap.base,
 			"revert/mode.ts": reverted.base,
+			"carry/list.ts": carry.base,
 		},
 		binary: { "bin/logo.png": PNG },
 	},
@@ -268,6 +287,7 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car429/run.ts": car429.ps1,
 			"car442/limits.ts": car442.ps1,
 			"revert/mode.ts": reverted.ps1,
+			"carry/list.ts": carry.ps1,
 		},
 	},
 	{
@@ -281,6 +301,7 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car88/handler.ts": reindent.ps2,
 			"car130/wrap.py": wrap.ps2,
 			"revert/mode.ts": reverted.base,
+			"carry/list.ts": carry.ps2,
 		},
 		binary: { "bin/logo.png": PNG2 },
 	},

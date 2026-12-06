@@ -177,6 +177,21 @@
 			"tags": ["tool"]
 		},
 		{
+			"id": "tool/carried",
+			"note": "PS1 marked: the kept lines carry their marks; the edited line's piece owns them too, so it reads unreviewed.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "all",
+			"paths": ["carry/list.ts"],
+			"views": {
+				"diff": ["since"],
+				"ignoreWhitespace": [false],
+				"layout": ["unified"]
+			},
+			"tags": ["tool"],
+			"expect": [{ "pair": [4, 4] }, { "words": { "new": 4, "text": "33" } }]
+		},
+		{
 			"id": "tool/reverted",
 			"note": "No paths: the since view lists a file PS2 put back too (the answer's files).",
 			"earlier": "ps1",
