@@ -8,18 +8,15 @@
  */
 import { isAbsolute } from "node:path";
 import {
-	type LineRanges,
-	normalize,
-	subtract,
-	union,
-} from "../../src/shared/lineRanges.js";
-import { changeFor, marksOf } from "../../src/shared/pieces.js";
-import type {
-	ClusterView,
-	FileView,
-	ReviewView,
-	StateChange,
-} from "../../src/shared/types.js";
+	describeMark,
+	type Mark,
+	markProblems,
+	pathProblem,
+	resolveMark,
+} from "../../src/shared/preset/marks.js";
+import type { ReviewView, StateChange } from "../../src/shared/types.js";
+
+export { describeMark, type Mark, markProblems, pathProblem };
 
 /** Files a commit writes: path to content, `null` to delete it. */
 export type Files = Record<string, string | null>;
@@ -35,31 +32,6 @@ export type Files = Record<string, string | null>;
  *   base changed the same file the branch's version wins (no conflicts).
  */
 type Push = "append" | "amend" | "squash" | "rebase";
-
-/**
- * A mark the reviewer makes on a patch set, through crb's API, in the full
- * diff (the base branch as comparison base). Lines and clusters are named
- * by a line's text (trimmed); prefix it with `+ ` or `- ` to pick the side.
- * A name that matches no line, or more than one, fails the run.
- */
-export type Mark =
-	/** The file header's "Mark remaining reviewed" (every file without `file`). */
-	| { do: "review-remaining"; file?: string }
-	/** The file header's cross-off of every unreviewed cluster. */
-	| { do: "cross-remaining"; file?: string; reason?: string }
-	/** A cluster's own box or ⊘: the cluster holding line `cluster`. */
-	| {
-			do: "review" | "cross-off" | "unreview";
-			file: string;
-			cluster: string;
-			reason?: string;
-	  }
-	/**
-	 * Some lines of their clusters, as a since-view piece's box does:
-	 * ticked (reviewed), crossed off, or back to unreviewed; the clusters'
-	 * other lines keep their marks.
-	 */
-	| { do: "tick" | "cross" | "untick"; file: string; lines: string[] };
 
 interface PatchSet {
 	/** The commit message of this patch set's commit. */
@@ -104,31 +76,6 @@ export const defineCase = (def: CaseDef): CaseDef => def;
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PUSHES: readonly Push[] = ["append", "amend", "squash", "rebase"];
-const MARKS = [
-	"review-remaining",
-	"cross-remaining",
-	"review",
-	"cross-off",
-	"unreview",
-	"tick",
-	"cross",
-	"untick",
-];
-
-/** Why `path` can't be a file of a case, or null when it can. */
-function pathProblem(path: string): string | null {
-	if (path === "" || path.startsWith("/") || path.includes("\\")) {
-		return "must be a relative path with forward slashes";
-	}
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: what it refuses
-	if (/[\x00-\x1f\x7f]/.test(path)) return "must not have control characters";
-	const parts = path.split("/");
-	if (parts.some((p) => p === "" || p === "." || p === "..")) {
-		return "must not have empty, . or .. parts";
-	}
-	if (parts[0] === ".git") return "must not be under .git";
-	return null;
-}
 
 function filesProblems(where: string, files: unknown): string[] {
 	if (typeof files !== "object" || files === null || Array.isArray(files)) {
@@ -140,39 +87,6 @@ function filesProblems(where: string, files: unknown): string[] {
 		if (p) out.push(`${where}: "${path}" ${p}`);
 		if (content !== null && typeof content !== "string") {
 			out.push(`${where}: "${path}" must be text or null`);
-		}
-	}
-	return out;
-}
-
-function markProblems(where: string, mark: unknown): string[] {
-	if (typeof mark !== "object" || mark === null) {
-		return [`${where}: a mark must be an object`];
-	}
-	const m = mark as Record<string, unknown>;
-	if (typeof m.do !== "string" || !MARKS.includes(m.do)) {
-		return [`${where}: unknown mark "${String(m.do)}"`];
-	}
-	const out: string[] = [];
-	const remaining = m.do === "review-remaining" || m.do === "cross-remaining";
-	if (!remaining && typeof m.file !== "string") {
-		out.push(`${where}: ${m.do} needs a file`);
-	}
-	if (m.file !== undefined && typeof m.file !== "string") {
-		out.push(`${where}: file must be a path`);
-	}
-	if (["review", "cross-off", "unreview"].includes(m.do)) {
-		if (typeof m.cluster !== "string") {
-			out.push(`${where}: ${m.do} needs a cluster (a line's text)`);
-		}
-	}
-	if (["tick", "cross", "untick"].includes(m.do)) {
-		if (
-			!Array.isArray(m.lines) ||
-			m.lines.length === 0 ||
-			m.lines.some((l) => typeof l !== "string")
-		) {
-			out.push(`${where}: ${m.do} needs lines (their text)`);
 		}
 	}
 	return out;
@@ -351,136 +265,14 @@ export function fillBody(body: string, heads: readonly string[]): string {
 
 // ---- marks as crb's state changes -----------------------------------------
 
-/** A line named in a mark, found: its cluster and its index there. */
-interface FoundLine {
-	cluster: ClusterView;
-	index: number;
-}
-
-function fileOf(view: ReviewView, path: string): FileView {
-	const file = view.files.find((f) => f.path === path);
-	if (!file) {
-		const paths = view.files.map((f) => f.path).join(", ");
-		throw new Error(`no file ${path} in the review (it has: ${paths})`);
-	}
-	return file;
-}
-
 /**
- * The one line of `file` named `name` (its text, trimmed; `+ ` or `- `
- * first for that side only). Throws when none or several match.
- */
-export function findLine(file: FileView, name: string): FoundLine {
-	const side = /^([+-]) /.exec(name)?.[1];
-	const want = (side ? name.slice(2) : name).trim();
-	const found: FoundLine[] = [];
-	for (const cluster of file.clusters) {
-		if (cluster.kind !== "lines") continue;
-		if (side !== "+") {
-			cluster.removed.forEach((l, i) => {
-				if (l.trim() === want) found.push({ cluster, index: i });
-			});
-		}
-		if (side !== "-") {
-			cluster.added.forEach((l, i) => {
-				if (l.trim() === want) {
-					found.push({ cluster, index: cluster.removed.length + i });
-				}
-			});
-		}
-	}
-	if (found.length === 1) return found[0] as FoundLine;
-	const what = `"${name}" in ${file.path}`;
-	if (found.length === 0) throw new Error(`no changed line ${what}`);
-	throw new Error(
-		`${found.length} changed lines match ${what}: prefix "+ " or "- ", or name another line`,
-	);
-}
-
-/**
- * The state changes that make `mark` on `view`, as the page would send
- * them (FileDiff's file actions, pieces.ts for parts of clusters). Empty
- * when there is nothing to change (e.g. nothing left unreviewed).
+ * The state changes that make `mark` on `view`; throws when the mark would
+ * be dropped (a case must apply whole).
  */
 export function markChanges(view: ReviewView, mark: Mark): StateChange[] {
-	switch (mark.do) {
-		case "review-remaining":
-		case "cross-remaining": {
-			const files = mark.file ? [fileOf(view, mark.file)] : view.files;
-			const state = mark.do === "review-remaining" ? "reviewed" : "crossed-off";
-			const reason =
-				mark.do === "cross-remaining" && mark.reason
-					? { reason: mark.reason }
-					: {};
-			return files.flatMap((f) =>
-				f.clusters
-					.filter((c) => c.state === "unreviewed")
-					.map((c) => ({ key: c.key, state, ...reason })),
-			);
-		}
-		case "review":
-		case "cross-off":
-		case "unreview": {
-			const { cluster } = findLine(fileOf(view, mark.file), mark.cluster);
-			const state =
-				mark.do === "review"
-					? "reviewed"
-					: mark.do === "cross-off"
-						? "crossed-off"
-						: "unreviewed";
-			return [
-				{
-					key: cluster.key,
-					state,
-					...(mark.do === "cross-off" && mark.reason
-						? { reason: mark.reason }
-						: {}),
-				},
-			];
-		}
-		case "tick":
-		case "cross":
-		case "untick": {
-			const file = fileOf(view, mark.file);
-			const byCluster = new Map<string, { c: ClusterView; at: number[] }>();
-			for (const name of mark.lines) {
-				const { cluster, index } = findLine(file, name);
-				const entry = byCluster.get(cluster.key) ?? { c: cluster, at: [] };
-				entry.at.push(index);
-				byCluster.set(cluster.key, entry);
-			}
-			return [...byCluster.values()].map(({ c, at }) => {
-				const piece: LineRanges = normalize(at.map((i) => [i, i + 1]));
-				const { reviewed, crossed } = marksOf(c);
-				if (mark.do === "tick") {
-					return changeFor(c, union(reviewed, piece), subtract(crossed, piece));
-				}
-				if (mark.do === "cross") {
-					return changeFor(c, subtract(reviewed, piece), union(crossed, piece));
-				}
-				return changeFor(
-					c,
-					subtract(reviewed, piece),
-					subtract(crossed, piece),
-				);
-			});
-		}
-	}
-}
-
-/** A short line for the log: what a mark does. */
-export function describeMark(mark: Mark): string {
-	switch (mark.do) {
-		case "review-remaining":
-		case "cross-remaining":
-			return `${mark.do} ${mark.file ?? "(every file)"}`;
-		case "review":
-		case "cross-off":
-		case "unreview":
-			return `${mark.do} ${mark.file}: the cluster of "${mark.cluster}"`;
-		default:
-			return `${mark.do} ${mark.file}: ${mark.lines.map((l) => `"${l}"`).join(", ")}`;
-	}
+	const r = resolveMark(view, mark);
+	if ("dropped" in r) throw new Error(r.dropped);
+	return r.changes;
 }
 
 // ---- where a case may be written ------------------------------------------

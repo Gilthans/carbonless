@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { ClusterView, FileView, ReviewView } from "../../src/shared/types";
 import {
 	assertPlayground,
 	type CaseDef,
 	caseProblems,
 	cleanGitEnv,
 	fillBody,
-	findLine,
 	flatten,
-	markChanges,
 	playgroundRepo,
 	privateCrbProblem,
 	pushArgs,
@@ -224,141 +221,6 @@ describe("fillBody", () => {
 			"PS1 is aaaaaaa, PS2 is bbbbbbb.",
 		);
 		expect(fillBody("{ps9} stays", ["a".repeat(40)])).toBe("{ps9} stays");
-	});
-});
-
-// ---- marks -----------------------------------------------------------------
-
-const cluster = (
-	key: string,
-	removed: string[],
-	added: string[],
-	over: Partial<ClusterView> = {},
-): ClusterView => ({
-	key,
-	kind: "lines",
-	oldStart: 1,
-	oldCount: removed.length,
-	newStart: 1,
-	newCount: added.length,
-	removed,
-	added,
-	lines: removed.length + added.length,
-	state: "unreviewed",
-	...over,
-});
-
-const file = (path: string, clusters: ClusterView[]): FileView =>
-	({
-		index: 0,
-		path,
-		status: "modified",
-		binary: false,
-		submodule: false,
-		additions: 0,
-		deletions: 0,
-		clusters,
-		done: false,
-		reviewed: false,
-		crossedOff: false,
-	}) as FileView;
-
-const view = (files: FileView[]): ReviewView =>
-	({
-		revision: "rev",
-		patchset: null,
-		files,
-		progress: {} as ReviewView["progress"],
-	}) as ReviewView;
-
-describe("findLine", () => {
-	const f = file("a.ts", [
-		cluster("c1", ["  old();"], ["  fresh();", "  keep();"]),
-		cluster("c2", ["  dup();"], ["\tdup();"]),
-	]);
-
-	it("finds a line by its trimmed text, removed lines first", () => {
-		expect(findLine(f, "fresh();")).toMatchObject({ index: 1 });
-		expect(findLine(f, "old();")).toMatchObject({ index: 0 });
-		expect(findLine(f, "keep();").cluster.key).toBe("c1");
-	});
-
-	it("takes a side, and refuses a name that matches none or several", () => {
-		expect(findLine(f, "+ dup();")).toMatchObject({ index: 1 });
-		expect(findLine(f, "- dup();")).toMatchObject({ index: 0 });
-		expect(() => findLine(f, "dup();")).toThrow(
-			'2 changed lines match "dup();" in a.ts',
-		);
-		expect(() => findLine(f, "nope")).toThrow('no changed line "nope"');
-	});
-});
-
-describe("markChanges", () => {
-	const v = view([
-		file("a.ts", [
-			cluster("c1", ["old"], ["new", "more"]),
-			cluster("c2", [], ["done"], { state: "reviewed" }),
-			cluster("c3", [], ["half", "other"], { reviewedLines: [[0, 1]] }),
-		]),
-		file("b.ts", [cluster("d1", [], ["b"])]),
-	]);
-
-	it("marks the remaining clusters of a file, or of every file", () => {
-		expect(markChanges(v, { do: "review-remaining", file: "a.ts" })).toEqual([
-			{ key: "c1", state: "reviewed" },
-			{ key: "c3", state: "reviewed" },
-		]);
-		expect(
-			markChanges(v, { do: "cross-remaining", reason: "generated" }).map(
-				(c) => [c.key, c.state, c.reason],
-			),
-		).toEqual([
-			["c1", "crossed-off", "generated"],
-			["c3", "crossed-off", "generated"],
-			["d1", "crossed-off", "generated"],
-		]);
-	});
-
-	it("marks a whole cluster named by one of its lines", () => {
-		expect(
-			markChanges(v, { do: "review", file: "a.ts", cluster: "more" }),
-		).toEqual([{ key: "c1", state: "reviewed" }]);
-		expect(
-			markChanges(v, {
-				do: "cross-off",
-				file: "a.ts",
-				cluster: "old",
-				reason: "moved",
-			}),
-		).toEqual([{ key: "c1", state: "crossed-off", reason: "moved" }]);
-		expect(
-			markChanges(v, { do: "unreview", file: "a.ts", cluster: "done" }),
-		).toEqual([{ key: "c2", state: "unreviewed" }]);
-	});
-
-	it("ticks lines as a piece's box does, keeping the cluster's other marks", () => {
-		expect(
-			markChanges(v, { do: "tick", file: "a.ts", lines: ["new"] }),
-		).toEqual([{ key: "c1", state: "unreviewed", reviewedLines: [[1, 2]] }]);
-		// The last unread line of a partly reviewed cluster: reviewed whole.
-		expect(
-			markChanges(v, { do: "tick", file: "a.ts", lines: ["other"] }),
-		).toEqual([{ key: "c3", state: "reviewed" }]);
-		expect(
-			markChanges(v, { do: "untick", file: "a.ts", lines: ["half"] }),
-		).toEqual([{ key: "c3", state: "unreviewed" }]);
-		expect(
-			markChanges(v, { do: "cross", file: "a.ts", lines: ["half", "old"] }),
-		).toEqual([
-			{ key: "c3", state: "unreviewed", crossedLines: [[0, 1]] },
-			{ key: "c1", state: "unreviewed", crossedLines: [[0, 1]] },
-		]);
-	});
-
-	it("refuses a file the review doesn't have", () => {
-		expect(() =>
-			markChanges(v, { do: "review-remaining", file: "nope.ts" }),
-		).toThrow("no file nope.ts in the review (it has: a.ts, b.ts)");
 	});
 });
 
