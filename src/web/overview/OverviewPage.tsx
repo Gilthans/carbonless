@@ -129,6 +129,7 @@ import { useThreads } from "../threads/useThreads";
 import { ErrorMessage, safeHref } from "../ui";
 import { ignoreWhitespace } from "../viewSettings";
 import { createImageRefresher } from "./imageRefresh";
+import { PresetBanner } from "./PresetBanner";
 import {
 	Badge,
 	BotIcon,
@@ -299,6 +300,8 @@ function OverviewContent({
 	]);
 	return (
 		<div className="space-y-6">
+			{/* The PR's preset (CAR-334): first, above everything. */}
+			<PresetBanner />
 			{overview.isPending && <OverviewSkeleton />}
 			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
 			{updateError && <ErrorMessage error={updateError} onCanvas />}

@@ -1,0 +1,209 @@
+import type { Page } from "@playwright/test";
+import { defineCase, text } from "../scripts/gallery/case";
+import { presetFile } from "../scripts/gallery/preset";
+import {
+	expectNoPageOverflow,
+	openFiles,
+	progress,
+	tapHeight,
+} from "./files-ui";
+import { expect, expectLoadingThen, test } from "./fixtures";
+import {
+	allowPresets,
+	buildPresetCase,
+	holdPreset,
+	writePresetBranch,
+} from "./preset-case";
+
+/*
+ * PR presets (CAR-334): the Overview's banner telegraphs pre-made marks
+ * and offers Reset to preset; the Files page's stamp says so beside the
+ * graph. Layout: both projects.
+ */
+
+const GIT_WAIT = { timeout: 30_000 };
+
+const probe = defineCase({
+	name: "banner",
+	title: "banner: two appends",
+	body: "A probe.",
+	readme: "A probe.",
+	base: { message: "base", files: { "a.txt": text("x") } },
+	patchsets: [
+		{
+			message: "PS1",
+			files: { "a.txt": text("x", "alpha", "beta") },
+			marks: [{ do: "review-remaining" }],
+		},
+		{
+			message: "PS2",
+			files: { "a.txt": text("x", "alpha", "beta", "gamma") },
+			marks: [{ do: "tick", since: 1, file: "a.txt", lines: ["gamma"] }],
+		},
+	],
+});
+
+const banner = (page: Page) => page.getByTestId("preset-banner");
+const resetButton = (page: Page) =>
+	banner(page).getByRole("button", { name: "Reset to preset" });
+
+async function open(page: Page, url: string) {
+	await page.goto(url);
+	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+}
+
+test("the banner shows on a preset review; a tick makes it changed; Reset brings back the first open", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await open(page, s.url);
+	await expect(banner(page)).toContainText("banner");
+	await expect(banner(page)).not.toContainText("changed");
+	await expect(resetButton(page)).toHaveCount(0);
+	// The stamp beside the graph leads back here.
+	await openFiles(page, s.url, "Lines");
+	const first = await progress(page).textContent();
+	const stamp = page.getByTestId("preset-stamp");
+	await expect(stamp).toBeVisible();
+	const box = page
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	await box.click();
+	await expect(progress(page)).not.toHaveText(first ?? "");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	await stamp.click();
+	await expect(banner(page)).toContainText("· changed", GIT_WAIT);
+	await resetButton(page).click();
+	const confirm = page.getByTestId("preset-reset-confirm");
+	await expect(confirm).toContainText("GitHub comments and verdicts stay.");
+	await confirm.getByRole("button", { name: "Reset" }).click();
+	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+	await expect(banner(page)).not.toContainText("changed");
+	await openFiles(page, page.url(), "Lines");
+	await expect(progress(page)).toHaveText(first ?? "", GIT_WAIT);
+	await expect(page.getByTestId("ps-dot-ps2")).toBeVisible();
+	await expect(page.getByTestId("ps-dot-ps3")).toHaveCount(0);
+});
+
+test("Reset shows once the preset is rebuilt", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p, heads } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await open(page, s.url);
+	await expect(resetButton(page)).toHaveCount(0);
+	// The same case, rebuilt without PS2's tick: a new preset commit.
+	const file = presetFile(
+		probe,
+		heads.map((head) => ({ head, base: p.mergeBase })),
+	);
+	(file.patchsets[1] as { marks: unknown[] }).marks = [];
+	writePresetBranch(p, probe.name, JSON.stringify(file), [
+		...heads,
+		p.mergeBase,
+	]);
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect(banner(page)).toContainText("· preset updated", GIT_WAIT);
+	await expect(resetButton(page)).toBeVisible();
+});
+
+test("a broken preset says why and offers Try again, which applies once fixed", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p, heads } = await buildPresetCase(
+		probe,
+		{ pr },
+		{
+			pin: (h, base) => [h[0] as string, base],
+		},
+	);
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expect(banner(page)).toContainText("Preset couldn't load", GIT_WAIT);
+	await expect(banner(page)).toContainText(
+		`commit ${(heads[1] as string).slice(0, 7)} not found`,
+	);
+	const file = presetFile(
+		probe,
+		heads.map((head) => ({ head, base: p.mergeBase })),
+	);
+	writePresetBranch(p, probe.name, JSON.stringify(file), [
+		...heads,
+		p.mergeBase,
+	]);
+	await banner(page).getByRole("button", { name: "Try again" }).click();
+	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+});
+
+test("Reset while the preset loads: the banner busy, never an empty review", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await page
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	await page.getByTestId("preset-stamp").click();
+	await expect(resetButton(page)).toBeVisible(GIT_WAIT);
+	await holdPreset(sharedCrb, true);
+	await resetButton(page).click();
+	await page
+		.getByTestId("preset-reset-confirm")
+		.getByRole("button", { name: "Reset" })
+		.click();
+	await expectLoadingThen({
+		loading: banner(page).getByRole("status", { name: "Applying preset…" }),
+		empty: [
+			banner(page).getByText("Pre-made marks"),
+			banner(page).getByText(/^0/),
+		],
+		release: () => holdPreset(sharedCrb, false),
+		result: banner(page).getByText("Pre-made marks"),
+		timeout: 30_000,
+	});
+	await expect(banner(page)).not.toContainText("changed");
+});
+
+test("on a phone the banner wraps with no page overflow; its actions are 40 px tall", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await page
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	expect(
+		await tapHeight(page.getByTestId("preset-stamp")),
+	).toBeGreaterThanOrEqual(40);
+	await page.getByTestId("preset-stamp").click();
+	await expect(resetButton(page)).toBeVisible(GIT_WAIT);
+	await expectNoPageOverflow(page);
+	expect(await tapHeight(resetButton(page))).toBeGreaterThanOrEqual(40);
+});

@@ -1,0 +1,273 @@
+import {
+	BookmarkIcon,
+	BookmarkSlashIcon,
+	SyncIcon,
+	UndoIcon,
+} from "@primer/octicons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { PresetInfo } from "../../shared/types";
+import {
+	postPresetReset,
+	postPresetRetry,
+	presetQuery,
+	sessionQuery,
+} from "../api";
+import { ConfirmPopover } from "../ConfirmPopover";
+import { RelativeTime } from "../RelativeTime";
+import { Spinner } from "../Spinner";
+import { Tooltip } from "../Tooltip";
+import { LabeledIcon } from "./parts";
+
+/*
+ * PR presets (CAR-334): the Overview's banner on a review whose PR carries
+ * a preset. It telegraphs that its patch sets and marks were pre-made (not
+ * dismissable: principle 2's approved departure holds only with it), says
+ * what didn't apply, and offers Reset to preset when the review differs
+ * from the preset, or Try again when it couldn't load.
+ */
+
+export const PRESET_ICON_LABEL = "Patch sets and marks from the PR's preset";
+
+/** Whether the banner offers Reset to preset. */
+export const presetResettable = (p: PresetInfo): boolean =>
+	p.state === "available" ||
+	(p.state === "applied" &&
+		(p.changed ||
+			p.updated === true ||
+			(p.patchsets !== null && p.patchsets.applied < p.patchsets.of)));
+
+/** Whether the banner shows a warning (the stamp by the graph turns warn too). */
+export const presetWarns = (p: PresetInfo): boolean =>
+	p.state === "error" ||
+	p.dropped.length > 0 ||
+	(p.patchsets !== null && p.patchsets.applied < p.patchsets.of);
+
+const button =
+	"flex min-h-10 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
+
+function Chip(props: { tip: ReactNode; children: ReactNode; warn?: boolean }) {
+	return (
+		<Tooltip content={props.tip}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					className={`rounded px-1.5 py-0.5 text-xs ${
+						props.warn
+							? "bg-warn/15 font-medium text-warn"
+							: "bg-overlay font-mono text-ink"
+					}`}
+				>
+					{props.children}
+				</span>
+			)}
+		</Tooltip>
+	);
+}
+
+export function PresetBanner(): ReactNode {
+	const session = useQuery(sessionQuery);
+	const fresh = useQuery({
+		...presetQuery,
+		enabled: Boolean(session.data?.preset),
+	});
+	const client = useQueryClient();
+	// A newer session (Refresh, the head check) may say more (a rebuilt
+	// preset): its facts read again, never on the first mount.
+	const sessionAt = session.dataUpdatedAt;
+	const seenAt = useRef(sessionAt);
+	const refetch = fresh.refetch;
+	useEffect(() => {
+		if (seenAt.current === sessionAt) return;
+		seenAt.current = sessionAt;
+		void refetch();
+	}, [sessionAt, refetch]);
+	const [asking, setAsking] = useState(false);
+	const resetButton = useRef<HTMLButtonElement>(null);
+	const reset = useMutation({
+		mutationFn: postPresetReset,
+		onSuccess: ({ id }) => {
+			// A new review: the page loads it afresh.
+			window.location.assign(`/r/${id}${window.location.search}`);
+		},
+	});
+	const retry = useMutation({
+		mutationFn: postPresetRetry,
+		onSuccess: (info) => {
+			client.setQueryData(sessionQuery.queryKey, info);
+			client.setQueryData(presetQuery.queryKey, info.preset ?? null);
+			void client.invalidateQueries();
+		},
+	});
+	if (session.isPending || !session.data?.preset) return null;
+	const p: PresetInfo =
+		(fresh.data === undefined ? null : fresh.data) ?? session.data.preset;
+	const busy = reset.isPending || reset.isSuccess || retry.isPending;
+	const error = p.state === "error";
+	const failure = (reset.error ?? retry.error) as Error | null;
+	const frame = error
+		? "border-warn/50 bg-warn/10"
+		: "border-accent/40 bg-accent/10";
+	if (busy) {
+		return (
+			<section
+				aria-label="Preset"
+				aria-busy="true"
+				data-testid="preset-banner"
+				className={`flex min-h-12 flex-wrap items-center gap-2 rounded-lg border px-3 py-1 ${frame}`}
+			>
+				<Spinner label="Applying preset…">
+					<span className="text-sm text-ink">Applying preset…</span>
+				</Spinner>
+			</section>
+		);
+	}
+	const resettable = presetResettable(p);
+	const checking = !resettable && p.state === "applied" && p.updated === null;
+	const Icon = error ? BookmarkSlashIcon : BookmarkIcon;
+	const dropped = p.dropped.length;
+	const partial =
+		p.patchsets !== null && p.patchsets.applied < p.patchsets.of
+			? p.patchsets
+			: null;
+	return (
+		<section
+			aria-label="Preset"
+			data-testid="preset-banner"
+			className={`flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-1 ${frame}`}
+		>
+			<LabeledIcon
+				icon={Icon}
+				label={PRESET_ICON_LABEL}
+				className={error ? "text-warn" : "text-accent"}
+			/>
+			{error ? (
+				<span className="text-sm font-semibold text-ink">
+					Preset couldn't load
+					{p.error ? (
+						<span className="font-normal text-muted">: {p.error}</span>
+					) : null}
+				</span>
+			) : (
+				<>
+					<span className="text-sm font-semibold text-ink">
+						{p.state === "available" ? "Preset available" : "Pre-made marks"}
+					</span>
+					<Chip
+						tip={
+							p.commit ? (
+								<>
+									{p.commit}
+									{p.appliedAt !== null && (
+										<>
+											{" · "}
+											<RelativeTime iso={new Date(p.appliedAt).toISOString()} />
+										</>
+									)}
+								</>
+							) : (
+								p.name
+							)
+						}
+					>
+						{p.name}
+					</Chip>
+					{p.state === "applied" && p.changed && (
+						<span className="text-sm text-muted">· changed</span>
+					)}
+					{p.state === "applied" && p.updated === true && (
+						<span className="text-sm text-muted">· preset updated</span>
+					)}
+					{dropped > 0 && (
+						<Chip
+							warn
+							tip={
+								<ul>
+									{p.dropped.map((d) => (
+										<li key={`${d.patchset} ${d.file} ${d.line} ${d.why}`}>
+											PS{d.patchset}
+											{d.file ? ` ${d.file}` : ""}
+											{d.line ? `: ${d.line}` : ""} ({d.why})
+										</li>
+									))}
+								</ul>
+							}
+						>
+							{dropped === 1
+								? "1 mark didn't apply"
+								: `${dropped} marks didn't apply`}
+						</Chip>
+					)}
+					{partial && (
+						<Chip warn tip="The preset applied in part">
+							PS{partial.applied} of {partial.of}
+						</Chip>
+					)}
+				</>
+			)}
+			{failure && (
+				<Chip warn tip={failure.message}>
+					{failure.message}
+				</Chip>
+			)}
+			<span className="ml-auto flex items-center">
+				{error ? (
+					<button
+						type="button"
+						onClick={() => retry.mutate()}
+						className={`${button} border-warn/60 text-ink hover:bg-warn/15`}
+					>
+						<SyncIcon size={16} aria-hidden />
+						Try again
+					</button>
+				) : resettable ? (
+					<button
+						ref={resetButton}
+						type="button"
+						onClick={() => setAsking(true)}
+						className={`${button} border-accent/60 text-ink hover:bg-accent/15`}
+					>
+						<UndoIcon size={16} aria-hidden />
+						Reset to preset
+					</button>
+				) : checking ? (
+					<span className="flex min-h-10 items-center px-3">
+						<Spinner label="Checking the preset" />
+					</span>
+				) : null}
+			</span>
+			{asking && (
+				<ConfirmPopover
+					anchor={resetButton}
+					title="Reset to preset?"
+					testId="preset-reset-confirm"
+					note={
+						<>
+							<p>
+								Your marks and patch sets go back to the preset's. GitHub
+								comments and verdicts stay.
+							</p>
+							{p.otherReviewers && <p>Other reviewers here start over too.</p>}
+						</>
+					}
+					confirm={{
+						label: "Reset",
+						icon: UndoIcon,
+						tone: "accent",
+						testId: "preset-reset-yes",
+					}}
+					onCancel={() => {
+						setAsking(false);
+						resetButton.current?.focus({ preventScroll: true });
+					}}
+					onConfirm={() => {
+						setAsking(false);
+						reset.mutate();
+					}}
+				/>
+			)}
+		</section>
+	);
+}

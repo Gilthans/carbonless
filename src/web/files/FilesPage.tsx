@@ -112,6 +112,7 @@ import {
 import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
 import { PatchsetGraph } from "./PatchsetGraph";
+import { PresetStamp } from "./PresetStamp";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
 import {
@@ -2273,13 +2274,26 @@ export function FilesPage() {
 								>
 									<h2 className="sr-only">Files changed</h2>
 									{/* The graph needs the session alone: it never waits for the diff. */}
-									{session && (
-										<PatchsetGraph
-											session={session}
-											comparison={pickedComparison}
-											live={live}
-										/>
-									)}
+									{session &&
+										(session.preset ? (
+											// A preset's stamp beside the graph (CAR-334).
+											<div className="flex items-start gap-1">
+												<div className="min-w-0 flex-1">
+													<PatchsetGraph
+														session={session}
+														comparison={pickedComparison}
+														live={live}
+													/>
+												</div>
+												<PresetStamp session={session} />
+											</div>
+										) : (
+											<PatchsetGraph
+												session={session}
+												comparison={pickedComparison}
+												live={live}
+											/>
+										))}
 									{(review.isPending || (served && !servedRaw)) && (
 										<FilesSkeleton />
 									)}

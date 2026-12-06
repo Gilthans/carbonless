@@ -1,0 +1,176 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PresetInfo, SessionInfo } from "../../shared/types";
+import { presetQuery, sessionQuery } from "../api";
+import { PRESET_ICON_LABEL, PresetBanner } from "./PresetBanner";
+
+const applied: PresetInfo = {
+	name: "carried-lines-tick",
+	state: "applied",
+	commit: "1a2b3c4",
+	appliedAt: Date.parse("2026-12-01T10:00:00Z"),
+	patchsets: { applied: 3, of: 3 },
+	changed: false,
+	updated: false,
+	dropped: [],
+	error: null,
+	otherReviewers: false,
+};
+
+let fetchMock: ReturnType<typeof vi.fn>;
+beforeEach(() => {
+	fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+	vi.stubGlobal("fetch", fetchMock);
+});
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
+
+function show(preset: PresetInfo | null) {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false, enabled: false } },
+	});
+	client.setQueryData(sessionQuery.queryKey, {
+		viewer: "dan",
+		patchsets: [],
+		...(preset ? { preset } : {}),
+	} as unknown as SessionInfo);
+	client.setQueryData(presetQuery.queryKey, preset);
+	return render(
+		<QueryClientProvider client={client}>
+			<PresetBanner />
+		</QueryClientProvider>,
+	);
+}
+
+const banner = () => screen.getByTestId("preset-banner");
+const reset = () => screen.queryByRole("button", { name: "Reset to preset" });
+
+describe("PresetBanner", () => {
+	it("renders nothing without a preset", () => {
+		show(null);
+		expect(screen.queryByTestId("preset-banner")).toBeNull();
+	});
+
+	it("applied, unchanged: the stamp, Pre-made marks and the name; no Reset", () => {
+		show(applied);
+		expect(
+			within(banner()).getByRole("img", { name: PRESET_ICON_LABEL }),
+		).toBeTruthy();
+		expect(banner().textContent).toContain("Pre-made marks");
+		expect(banner().textContent).toContain("carried-lines-tick");
+		expect(banner().textContent).not.toContain("changed");
+		expect(reset()).toBeNull();
+	});
+
+	it("changed: · changed and Reset", () => {
+		show({ ...applied, changed: true });
+		expect(banner().textContent).toContain("· changed");
+		expect(reset()).not.toBeNull();
+	});
+
+	it("dropped marks: a warning chip that lists them", () => {
+		show({
+			...applied,
+			dropped: [
+				{ patchset: 2, file: "a.ts", line: "x()", why: "no changed line" },
+				{ patchset: 3, file: "b.ts", line: null, why: "no file b.ts" },
+			],
+		});
+		expect(banner().textContent).toContain("2 marks didn't apply");
+		show({
+			...applied,
+			dropped: [{ patchset: 2, file: "a.ts", line: "x()", why: "gone" }],
+		});
+		expect(screen.getByText("1 mark didn't apply")).toBeTruthy();
+	});
+
+	it("applied in part: PS2 of 4 and Reset", () => {
+		show({ ...applied, patchsets: { applied: 2, of: 4 } });
+		expect(banner().textContent).toContain("PS2 of 4");
+		expect(reset()).not.toBeNull();
+	});
+
+	it("rebuilt: · preset updated and Reset", () => {
+		show({ ...applied, updated: true });
+		expect(banner().textContent).toContain("· preset updated");
+		expect(reset()).not.toBeNull();
+	});
+
+	it("while the rebuilt check runs: a spinner in Reset's slot, never 'unchanged' alone", () => {
+		show({ ...applied, updated: null });
+		expect(
+			screen.getByRole("status", { name: "Checking the preset" }),
+		).toBeTruthy();
+		expect(reset()).toBeNull();
+	});
+
+	it("couldn't load: the reason and Try again", () => {
+		show({
+			...applied,
+			state: "error",
+			commit: null,
+			patchsets: null,
+			error: "commit 1a2b3c4 not found",
+		});
+		expect(banner().textContent).toContain("Preset couldn't load");
+		expect(banner().textContent).toContain("commit 1a2b3c4 not found");
+		expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+		expect(reset()).toBeNull();
+	});
+
+	it("started without it: Preset available and Reset", () => {
+		show({ ...applied, state: "available", commit: null, patchsets: null });
+		expect(banner().textContent).toContain("Preset available");
+		expect(reset()).not.toBeNull();
+	});
+
+	it("Cancel sends nothing; the confirm names other reviewers only when there are", async () => {
+		const user = userEvent.setup();
+		show({ ...applied, changed: true });
+		await user.click(reset() as HTMLElement);
+		const dialog = screen.getByTestId("preset-reset-confirm");
+		expect(dialog.textContent).toContain(
+			"Your marks and patch sets go back to the preset's. GitHub comments and verdicts stay.",
+		);
+		expect(dialog.textContent).not.toContain(
+			"Other reviewers here start over too.",
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		expect(fetchMock).not.toHaveBeenCalled();
+		cleanup();
+		show({ ...applied, changed: true, otherReviewers: true });
+		await user.click(reset() as HTMLElement);
+		expect(screen.getByTestId("preset-reset-confirm").textContent).toContain(
+			"Other reviewers here start over too.",
+		);
+	});
+
+	it("applying: the banner busy with its spinner, no Reset", async () => {
+		const user = userEvent.setup();
+		fetchMock.mockImplementation(() => new Promise(() => {}));
+		show({ ...applied, changed: true });
+		await user.click(reset() as HTMLElement);
+		await user.click(screen.getByTestId("preset-reset-yes"));
+		expect(banner().getAttribute("aria-busy")).toBe("true");
+		expect(
+			screen.getByRole("status", { name: "Applying preset…" }),
+		).toBeTruthy();
+		expect(reset()).toBeNull();
+	});
+
+	it("renders a hostile name and dropped line as text", () => {
+		show({
+			...applied,
+			name: "<img src=x onerror=alert(1)>",
+			dropped: [
+				{ patchset: 1, file: "<img src=y>", line: "<img src=z>", why: "x" },
+			],
+		});
+		expect(document.querySelector("img")).toBeNull();
+		expect(banner().textContent).toContain("<img src=x onerror=alert(1)>");
+	});
+});
