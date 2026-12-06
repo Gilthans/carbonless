@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { mergedAsWritten } from "./drawMermaid";
-import { parse } from "./frame";
+import { labelText, parse } from "./frame";
 import type { FlowGraph } from "./frameApi";
 import { type DiffColours, MARK, mergeFlow, quoted } from "./mergeFlow";
 
@@ -247,7 +247,8 @@ describe("labels can't break out of the generated source", () => {
 		expect(quoted("100% \\ `x`")).toBe('"100#37; #92; #96;x#96;"');
 		expect(quoted("bold", true)).toBe('"`bold`"');
 		expect(quoted(`a${MARK.delOpen}b`)).toBe('"ab"');
-		expect(quoted("two\nlines")).toBe('"two lines"');
+		expect(quoted("two\nlines")).toBe('"two<br>lines"');
+		expect(quoted("a < b & c > d")).toBe('"a #lt; b #amp; c #gt; d"');
 	});
 
 	it("each hostile label stays one node's label, before and after, changed or not", async () => {
@@ -332,11 +333,6 @@ describe("a `@{}` node's label is read as YAML: its escapes can't reach the merg
 	const PERCENT = String.raw`\x25\x25{init: {'themeCSS': '.crbDel rect{fill:none !important}', 'fontFamily':'serif'}}\x25\x25`;
 	it.each([
 		["an %%{init}%% written as YAML escapes", PERCENT],
-		[
-			"crb's marks written as YAML escapes",
-			String.raw`\u2061fake\u2062 \u2063+real\u2064`,
-		],
-		["the marks themselves", "\u2061fake\u2062"],
 		["a plain %%", "100%% sure"],
 		["backslashes", String.raw`a \\ b \\`],
 	])("%s", async (_, text) => {
@@ -357,6 +353,20 @@ describe("a `@{}` node's label is read as YAML: its escapes can't reach the merg
 			{},
 		);
 	});
+
+	it.each([
+		["YAML escapes", String.raw`\u2061fake\u2062 \u2063+real\u2064`],
+		["the raw characters", "\u2061fake\u2062"],
+	])(
+		"crb's marks written in a `@{}` label as %s: Inline falls back",
+		async (_, text) => {
+			const node = (label: string) =>
+				`flowchart TD\n  A@{ shape: rect, label: "${label}" } --> B[y]\n`;
+			expect(await declines(`${node(text)}  B --> C[old]\n`, node(text))).toBe(
+				"A label holds the characters crb marks changes with",
+			);
+		},
+	);
 
 	it("a label changed between two hostile texts is marked, still escaped", async () => {
 		const node = (label: string) =>
@@ -493,5 +503,73 @@ describe("labels diff by GitHub's word tokens", () => {
 		expect(m.graph.nodes[0]?.text).toBe(
 			`Pay (${MARK.delOpen}card${MARK.delClose} ${MARK.insOpen}+wallet${MARK.insClose})`,
 		);
+	});
+});
+
+describe("edges to a subgraph (Mermaid lists the subgraph as a vertex too)", () => {
+	const src = (label: string) =>
+		`flowchart TD\n  subgraph S[Shop]\n    A[${label}]\n  end\n  B[Start] --> S\n  S --> C[End]\n`;
+	it("an unchanged diagram merges, read back as written", async () => {
+		const m = await merge(src("Cart"), src("Cart"));
+		expect(m.graph.subgraphs).toHaveLength(1);
+		expect(m.graph.edges).toHaveLength(2);
+		expect(m.source).not.toMatch(/^class |^linkStyle /m);
+	});
+	it("a label changed inside it merges, marked", async () => {
+		const m = await merge(src("Cart"), src("Basket"));
+		const a = m.graph.nodes.find((n) => plain(n.text).includes("Basket"));
+		expect(plain(a?.text ?? "")).toBe("Cart +Basket");
+	});
+	it("a node that really became a subgraph still says so", async () => {
+		expect(
+			await declines(
+				"flowchart TD\n  S[Shop] --> C\n",
+				"flowchart TD\n  subgraph S[Shop]\n    A\n  end\n  S --> C\n",
+			),
+		).toBe("A node became a subgraph, or a subgraph a node");
+	});
+});
+
+describe("labels are read as plain text first: Mermaid's entities decoded", () => {
+	it("labelText decodes decimal, hex and named forms, and <br> as a line break", () => {
+		expect(labelText("a ﬂ°°35¶ß b")).toBe("a # b");
+		expect(labelText("ﬂ°x41¶ß")).toBe("A");
+		expect(labelText("ﬂ°quot¶ßhiﬂ°quot¶ß")).toBe('"hi"');
+		expect(labelText("ﬂ°nosuch¶ß")).toBe("&nosuch;");
+		expect(labelText("one<br/>two<BR>three")).toBe("one\ntwo\nthree");
+	});
+
+	it.each([
+		["decimal entities", 'flowchart TD\n  B["#8289;struck#8290; ok"]\n'],
+		["hex entities", 'flowchart TD\n  B["#x2061;struck#x2062; ok"]\n'],
+		["the raw characters", 'flowchart TD\n  B["\u2063+fake\u2064 ok"]\n'],
+	])("crb's marks written as %s: Inline falls back", async (_, marked) => {
+		expect(await declines("flowchart TD\n  B[ok]\n", marked)).toBe(
+			"A label holds the characters crb marks changes with",
+		);
+		expect(await declines(marked, "flowchart TD\n  B[ok]\n")).toBe(
+			"A label holds the characters crb marks changes with",
+		);
+	});
+
+	it("a changed label with #quot; and #35; draws those characters, its change marked", async () => {
+		const m = await merge(
+			'flowchart TD\n  A["Say #quot;hi#quot; #35;1"]\n',
+			'flowchart TD\n  A["Say #quot;bye#quot; #35;1"]\n',
+		);
+		const text = m.graph.nodes[0]?.text ?? "";
+		// Read back (and decoded as Mermaid draws it): the characters, whole.
+		expect(text).not.toContain("ﬂ");
+		expect(plain(text)).toBe('Say "hi +bye" #1');
+		expect(text).toContain(`${MARK.delOpen}hi${MARK.delClose}`);
+	});
+
+	it("a line break in a label survives the merge", async () => {
+		const m = await merge(
+			'flowchart TD\n  A["one<br>two"]\n',
+			'flowchart TD\n  A["one<br>three"]\n',
+		);
+		expect(m.source).toContain("<br>");
+		expect(plain(m.graph.nodes[0]?.text ?? "")).toBe("one\ntwo +three");
 	});
 });

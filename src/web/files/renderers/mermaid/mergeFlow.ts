@@ -71,12 +71,15 @@ export function quoted(text: string, markdown = false): string {
 /** `quoted`'s escaping, marks kept (they're crb's). */
 function escaped(text: string): string {
 	return text
-		.replace(/[\r\n]+/g, " ")
 		.replace(/#/g, "#35;")
 		.replace(/"/g, "#quot;")
 		.replace(/%/g, "#37;")
 		.replace(/\\/g, "#92;")
-		.replace(/`/g, "#96;");
+		.replace(/`/g, "#96;")
+		.replace(/&/g, "#amp;")
+		.replace(/</g, "#lt;")
+		.replace(/>/g, "#gt;")
+		.replace(/\r\n?|\n/g, "<br>");
 }
 
 /**
@@ -282,12 +285,28 @@ export function mergeFlow(
 	if (before.classDefs !== after.classDefs)
 		return { fallback: "A class definition changed" };
 
-	const nb = new Map(before.nodes.map((n) => [n.id, n]));
-	const na = new Map(after.nodes.map((n) => [n.id, n]));
+	// The marks' characters in a label (in any form: the parse decoded
+	// Mermaid's entities): it could pass for crb's marks.
+	const labels = (g: FlowGraph) => [
+		...g.nodes.map((n) => n.text),
+		...g.edges.map((e) => e.text),
+		...g.subgraphs.map((s) => s.title),
+	];
+	if (
+		[...labels(before), ...labels(after)].some((t) => /[\u2060-\u2064]/.test(t))
+	)
+		return { fallback: "A label holds the characters crb marks changes with" };
 	const sb = new Map(before.subgraphs.map((g) => [g.id, g]));
 	const sa = new Map(after.subgraphs.map((g) => [g.id, g]));
-	for (const id of [...nb.keys(), ...na.keys()])
-		if (sb.has(id) || sa.has(id))
+	// Mermaid lists a subgraph an edge points at as a vertex too: not a node.
+	const nb = new Map(
+		before.nodes.filter((n) => !sb.has(n.id)).map((n) => [n.id, n]),
+	);
+	const na = new Map(
+		after.nodes.filter((n) => !sa.has(n.id)).map((n) => [n.id, n]),
+	);
+	for (const id of new Set([...nb.keys(), ...na.keys()]))
+		if ((nb.has(id) && sa.has(id)) || (na.has(id) && sb.has(id)))
 			return { fallback: "A node became a subgraph, or a subgraph a node" };
 	// What changed that the drawing doesn't carry: shown side by side.
 	for (const [id, n] of na) {
@@ -313,8 +332,8 @@ export function mergeFlow(
 	const subIds = new Map<string, string>();
 	for (const g of [...after.subgraphs, ...before.subgraphs])
 		if (!subIds.has(g.id)) subIds.set(g.id, `s${subIds.size}`);
-	for (const n of [...after.nodes, ...before.nodes])
-		if (!ids.has(n.id)) ids.set(n.id, `n${ids.size}`);
+	for (const id of [...na.keys(), ...nb.keys()])
+		if (!ids.has(id)) ids.set(id, `n${ids.size}`);
 
 	// Where each node and subgraph sits, in each version.
 	const parentIn = (g: FlowGraph) => {

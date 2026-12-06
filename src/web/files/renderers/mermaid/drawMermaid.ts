@@ -215,8 +215,11 @@ export function mergedAsWritten(read: FlowGraph, shape: MergedShape): boolean {
 		[...a].sort().join("\n") === [...b].sort().join("\n");
 	return (
 		read.config.length === 0 &&
+		// A subgraph an edge points at is listed as a vertex too.
 		same(
-			read.nodes.map((n) => n.id),
+			read.nodes
+				.map((n) => n.id)
+				.filter((id) => !read.subgraphs.some((g) => g.id === id)),
 			shape.nodes,
 		) &&
 		same(

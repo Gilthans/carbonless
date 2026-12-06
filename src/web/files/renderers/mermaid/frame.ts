@@ -70,6 +70,42 @@ const labelTypeOf = (value: unknown) =>
 /** The db's text for a field: a string, or "". */
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 
+/** A code point as text; one out of range as the replacement character. */
+const codePoint = (n: number) =>
+	Number.isInteger(n) && n >= 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff)
+		? String.fromCodePoint(n)
+		: "\ufffd";
+
+let scratch: HTMLTextAreaElement | undefined;
+
+/** A named HTML entity's text (`quot` → `"`), or null when it names none. */
+function named(name: string): string | null {
+	scratch ??= document.createElement("textarea");
+	scratch.innerHTML = `&${name};`;
+	const value = scratch.value;
+	return value === `&${name};` ? null : value;
+}
+
+/**
+ * A label as plain text (CAR-436): Mermaid's entity forms, which its
+ * parser keeps as placeholders (`#35;` → `ﬂ°°35¶ß`, `#quot;` →
+ * `ﬂ°quot¶ß`), decimal, hex or named, read as the characters they stand
+ * for, and a `<br>` as a line break. The merge diffs and checks this
+ * text, then writes it out escaped again (mergeFlow's `quoted`).
+ */
+export function labelText(value: unknown): string {
+	return str(value)
+		.replace(/\uFB02\u00B0\u00B0\+?(\d+)\u00B6\u00DF/g, (_, n: string) =>
+			codePoint(Number(n)),
+		)
+		.replace(/\uFB02\u00B0(\w+)\u00B6\u00DF/g, (_, name: string) =>
+			/^x[0-9a-f]+$/i.test(name)
+				? codePoint(Number.parseInt(name.slice(1), 16))
+				: (named(name) ?? `&${name};`),
+		)
+		.replace(/<br\s*\/?>/gi, "\n");
+}
+
 /**
  * A fingerprint of `record` without `drawn` (what the merge draws, or
  * what differs by order alone): its other fields, sorted, as JSON.
@@ -130,7 +166,7 @@ export async function parse(
 			direction: str(db.getDirection()),
 			nodes: [...db.getVertices().values()].map((v) => ({
 				id: str(v.id),
-				text: str(v.text),
+				text: labelText(v.text),
 				shape: str(v.type),
 				labelType: labelTypeOf(v.labelType),
 				fp: fingerprint(
@@ -144,7 +180,7 @@ export async function parse(
 			edges: db.getEdges().map((e) => ({
 				start: str(e.start),
 				end: str(e.end),
-				text: str(e.text),
+				text: labelText(e.text),
 				type: str(e.type),
 				stroke: str(e.stroke),
 				length: typeof e.length === "number" ? e.length : 1,
@@ -163,7 +199,7 @@ export async function parse(
 			})),
 			subgraphs: db.getSubGraphs().map((g) => ({
 				id: str(g.id),
-				title: str(g.title),
+				title: labelText(g.title),
 				members: Array.isArray(g.nodes) ? g.nodes.map(str) : [],
 				dir: str(g.dir),
 				labelType: labelTypeOf(g.labelType),
