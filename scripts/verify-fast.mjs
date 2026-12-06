@@ -9,6 +9,7 @@
 // this one forked from most recently (fewest commits since the merge-base).
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { defaultBase } from "./fork-point.mjs";
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
@@ -17,28 +18,7 @@ const passthrough = args.filter((a) => a.startsWith("--") && a !== "--dry-run");
 const git = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();
 const lines = (s) => s.split("\n").filter(Boolean);
 
-const base =
-	args.find((a) => !a.startsWith("--")) ?? process.env.CRB_BASE ?? forkPoint();
-
-/** The local branch with the fewest commits between its merge-base and HEAD. */
-function forkPoint() {
-	const current = git("rev-parse", "--abbrev-ref", "HEAD");
-	let best = { ref: "HEAD", ahead: Number.POSITIVE_INFINITY };
-	for (const ref of lines(
-		git("for-each-ref", "--format=%(refname:short)", "refs/heads"),
-	)) {
-		if (ref === current) continue;
-		let mb;
-		try {
-			mb = git("merge-base", "HEAD", ref);
-		} catch {
-			continue;
-		}
-		const ahead = Number(git("rev-list", "--count", `${mb}..HEAD`));
-		if (ahead < best.ahead) best = { ref, ahead };
-	}
-	return best.ref;
-}
+const base = defaultBase(args.find((a) => !a.startsWith("--")));
 
 // Committed since base, staged, unstaged and untracked.
 const changed = [

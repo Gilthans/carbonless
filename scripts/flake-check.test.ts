@@ -23,6 +23,8 @@ describe("parseFlakeArgs", () => {
 			projects: ["chromium"],
 			units: ["src/a.test.tsx"],
 			specs: ["e2e/b.spec.ts"],
+			changed: undefined,
+			list: false,
 		};
 		expect(
 			parse(
@@ -48,6 +50,27 @@ describe("parseFlakeArgs", () => {
 				"e2e/b.spec.ts",
 			),
 		).toEqual(both);
+	});
+
+	it("--changed takes an optional base, and no files, -g or --project", () => {
+		expect(parse("--changed")).toMatchObject({ changed: "", runs: 5 });
+		expect(parse("--changed", "--runs", "10")).toMatchObject({
+			changed: "",
+			runs: 10,
+		});
+		expect(parse("--changed", "origin/master", "--list")).toMatchObject({
+			changed: "origin/master",
+			list: true,
+		});
+		expect(parse("--changed=HEAD~2")).toMatchObject({ changed: "HEAD~2" });
+		for (const bad of [
+			["--changed", "e2e/a.spec.ts"],
+			["--changed", "-g", "x"],
+			["--changed", "--project=phone"],
+			["e2e/a.spec.ts", "--list"],
+		]) {
+			expect(parseFlakeArgs(bad), bad.join(" ")).toHaveProperty("error");
+		}
 	});
 
 	it("refuses what it can't use rather than check nothing", () => {
