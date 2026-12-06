@@ -19,7 +19,7 @@ import { useUnsavedGuard } from "./files/useSetStates";
 import { HomeRoute, parseHomeSearch } from "./home/HomePage";
 import { OpeningPage, parseOpeningSearch } from "./OpeningPage";
 import { parseOverviewSearch } from "./overview/threadLink";
-import { FilesPage, OverviewPage, VerdictPage } from "./pages";
+import { ArtifactsPage, FilesPage, OverviewPage, VerdictPage } from "./pages";
 import { parseSearch, stringifySearch } from "./search";
 import { GlobalSettingsPage } from "./settings/GlobalSettingsPage";
 import { ShortcutsProvider } from "./shortcuts";
@@ -180,6 +180,17 @@ const filesRoute = createRoute({
 	pendingMinMs: 0,
 });
 
+// The Review Artifacts tab (CAR-438).
+const artifactsRoute = createRoute({
+	getParentRoute: () => reviewRoute,
+	path: "/artifacts",
+	loader: () => ArtifactsPage.preload?.(),
+	component: keptPage,
+	pendingComponent: keptPage,
+	pendingMs: 0,
+	pendingMinMs: 0,
+});
+
 const verdictRoute = createRoute({
 	getParentRoute: () => reviewRoute,
 	path: "/verdict",
@@ -194,7 +205,12 @@ const routeTree = rootRoute.addChildren([
 	homeRoute,
 	settingsRoute,
 	openingRoute,
-	reviewRoute.addChildren([overviewRoute, filesRoute, verdictRoute]),
+	reviewRoute.addChildren([
+		overviewRoute,
+		filesRoute,
+		artifactsRoute,
+		verdictRoute,
+	]),
 ]);
 
 /** The app's router; `initialPath` uses in-memory history (tests). */
