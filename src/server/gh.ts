@@ -1,4 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import {
+	type PresetMarker,
+	parsePresetMarker,
+} from "../shared/preset/marker.js";
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
@@ -35,6 +39,11 @@ export interface PrMeta {
 	headRepo: string;
 	headOid: string;
 	state: "OPEN" | "CLOSED" | "MERGED";
+	/**
+	 * The body's preset marker (CAR-334), when it has one; the body itself
+	 * isn't kept.
+	 */
+	preset?: PresetMarker;
 }
 
 const NOT_INSTALLED =
@@ -451,7 +460,7 @@ export async function fetchPrMeta(
 	const v = rec(
 		await prView(
 			ref,
-			"number,title,url,state,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
+			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
 			read,
 		),
 	);
@@ -479,6 +488,7 @@ export async function fetchPrMeta(
 	if (!validOwnerRepo(owner, repo)) {
 		throw new GhError("gh returned an unexpected response for the PR");
 	}
+	const preset = parsePresetMarker(typeof v.body === "string" ? v.body : null);
 	return {
 		owner,
 		repo,
@@ -493,6 +503,7 @@ export async function fetchPrMeta(
 		headRepo,
 		headOid: headRefOid,
 		state: v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN",
+		...(preset ? { preset } : {}),
 	};
 }
 
