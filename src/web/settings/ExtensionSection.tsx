@@ -31,6 +31,7 @@ import {
 	type ReleaseNotesFile,
 } from "../../shared/releaseNotes";
 import { fetchJson } from "../api";
+import { SkullGlyph } from "../brand/Calavera";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { NoteRow } from "../WhatsNew";
@@ -203,7 +204,8 @@ function ExtensionNotes(props: { from: string; to: string; empty?: string }) {
 	);
 	if (list.length === 0) {
 		return props.empty ? (
-			<p className="flex min-h-10 items-center pl-6 text-muted">
+			<p className="flex min-h-10 items-center gap-1.5 pl-6 text-muted">
+				<SkullGlyph />
 				{props.empty}
 			</p>
 		) : null;
