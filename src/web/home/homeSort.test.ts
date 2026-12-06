@@ -126,6 +126,13 @@ describe("sortRows", () => {
 			row({ number: 5, author: person("dan"), attention: attention([]) }),
 		];
 		expect(sorted(rows, asc("turn"))).toEqual([5, 2, 3, 1, 4]);
+		// Reversed: the rest flips (Dan's own two tie: the newer number
+		// first); no turn (closed, or its set still loading) stays last.
+		const loading = row({ number: 6 }) as Partial<HomeRow>;
+		delete loading.attention;
+		expect(sorted([...rows, loading as HomeRow], desc("turn"))).toEqual([
+			1, 3, 5, 2, 6, 4,
+		]);
 	});
 });
 

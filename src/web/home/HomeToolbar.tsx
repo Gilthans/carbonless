@@ -75,19 +75,20 @@ export function HomeToolbar(props: {
 			document.removeEventListener("keydown", onKey);
 		};
 	}, [open]);
-	const mine = isAuthor(filters, viewer) && viewer !== "";
-	const other = filters.author !== null && !mine ? filters.author : null;
+	const mine = viewer !== "" && isAuthor(filters, viewer);
+	const other = filters.author && !mine ? filters.author : null;
 	const setAuthor = (author: string | null) =>
-		onFilters({ ...filters, author });
+		onFilters({ ...filters, author: author || null });
 	const setDraft = (draft: HomeFilters["draft"]) =>
 		onFilters({ ...filters, draft: filters.draft === draft ? null : draft });
 	const sortTitle =
 		SORT_COLUMNS.find((c) => c.key === props.sort.key)?.title ?? "";
 	const direction = ariaSort(props.sort);
 	return (
+		// biome-ignore lint/a11y/useSemanticElements: a flex row that wraps; a fieldset's min-content width would not.
 		<div
 			ref={bar}
-			role="toolbar"
+			role="group"
 			aria-label="Filters"
 			data-testid="home-filters"
 			className="relative flex flex-wrap items-center gap-2 px-1"
@@ -95,6 +96,8 @@ export function HomeToolbar(props: {
 			<Toggle
 				pressed={mine}
 				onClick={() => setAuthor(mine ? null : viewer)}
+				// No login read (viewerError): nobody's PRs are "mine".
+				disabled={viewer === ""}
 				icon={<PersonIcon size={12} aria-hidden />}
 			>
 				My PRs
@@ -145,11 +148,10 @@ export function HomeToolbar(props: {
 			>
 				Draft
 			</Toggle>
-			{/* Below lg: the column header's sort, as a menu. */}
+			{/* Below lg: the column header's sort, as a list of the columns. */}
 			<button
 				ref={sortButton}
 				type="button"
-				aria-haspopup="menu"
 				aria-expanded={open === "sort"}
 				aria-label={`Sort by ${sortTitle}, ${direction}`}
 				onClick={() => setOpen(open === "sort" ? null : "sort")}
@@ -176,8 +178,9 @@ export function HomeToolbar(props: {
 				/>
 			)}
 			{open === "sort" && (
+				// biome-ignore lint/a11y/useSemanticElements: a popover list, as the bar above.
 				<div
-					role="menu"
+					role="group"
 					aria-label="Sort by"
 					className={`${panelClass} right-0 w-56 lg:hidden`}
 				>
@@ -187,8 +190,7 @@ export function HomeToolbar(props: {
 							<button
 								key={c.key}
 								type="button"
-								role="menuitemradio"
-								aria-checked={active}
+								aria-pressed={active}
 								onClick={() => {
 									props.onSort(c.key);
 									setOpen(null);
@@ -210,6 +212,7 @@ export function HomeToolbar(props: {
 function Toggle(props: {
 	pressed: boolean;
 	onClick: () => void;
+	disabled?: boolean;
 	icon: ReactNode;
 	children: ReactNode;
 }) {
@@ -218,7 +221,8 @@ function Toggle(props: {
 			type="button"
 			aria-pressed={props.pressed}
 			onClick={props.onClick}
-			className={chipClass(props.pressed)}
+			disabled={props.disabled}
+			className={`${chipClass(props.pressed)} disabled:opacity-50`}
 		>
 			{props.icon}
 			{props.children}

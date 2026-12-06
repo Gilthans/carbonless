@@ -140,6 +140,9 @@ function compareBy(
 		case "turn": {
 			const [ga, la] = turnOf(a, viewer);
 			const [gb, lb] = turnOf(b, viewer);
+			// No turn (closed, or its set still loading) stays last either
+			// way: a row never jumps to the top while its set loads.
+			if (ga === 2 || gb === 2) return (ga === 2 ? 1 : 0) - (gb === 2 ? 1 : 0);
 			return dir * (ga - gb || text(la, lb));
 		}
 	}

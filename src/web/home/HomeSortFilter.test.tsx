@@ -11,6 +11,7 @@ import {
 	held,
 	person,
 	renderWithQuery,
+	repoAnswer,
 	row,
 	shownTooltip,
 	view,
@@ -180,16 +181,16 @@ describe("sorting", () => {
 		expect(numbers("Mine")).toEqual([2, 3, 1]);
 	});
 
-	it("the Sort menu (below lg) offers the same columns; the sorted one again reverses", async () => {
+	it("the Sort list (below lg) offers the same columns; the sorted one again reverses", async () => {
 		await renderHome();
 		const sortButton = screen.getByRole("button", {
 			name: "Sort by Updated, descending",
 		});
 		await userEvent.click(sortButton);
-		const menu = screen.getByRole("menu", { name: "Sort by" });
+		const menu = screen.getByRole("group", { name: "Sort by" });
 		expect(
 			within(menu)
-				.getAllByRole("menuitemradio")
+				.getAllByRole("button")
 				.map((i) => i.textContent),
 		).toEqual([
 			"Repo",
@@ -201,15 +202,17 @@ describe("sorting", () => {
 			"Updated",
 		]);
 		await userEvent.click(
-			within(menu).getByRole("menuitemradio", { name: "Created" }),
+			within(menu).getByRole("button", { name: "Created" }),
 		);
 		expect(numbers("Mine")).toEqual([2, 1, 3]);
-		expect(screen.queryByRole("menu")).toBeNull();
+		expect(screen.queryByRole("group", { name: "Sort by" })).toBeNull();
 		await userEvent.click(
 			screen.getByRole("button", { name: "Sort by Created, descending" }),
 		);
-		const again = screen.getByRole("menuitemradio", { name: "Created" });
-		expect(again).toHaveAttribute("aria-checked", "true");
+		const again = within(
+			screen.getByRole("group", { name: "Sort by" }),
+		).getByRole("button", { name: "Created" });
+		expect(again).toHaveAttribute("aria-pressed", "true");
 		await userEvent.click(again);
 		expect(numbers("Mine")).toEqual([3, 1, 2]);
 		expect(
@@ -374,5 +377,164 @@ describe("quick filters", () => {
 		expect(
 			within(section("Mine")).getByRole("button", { name: "1 snoozed" }),
 		).toBeInTheDocument();
+	});
+});
+
+describe("sorting: every section, hidden rows and the fold (fix round 1)", () => {
+	it("sorts every section, not just one", async () => {
+		fakeApi(
+			view({
+				mine: [
+					row({ number: 1, title: "b mine", author: person("dan") }),
+					row({ number: 2, title: "a mine", author: person("dan") }),
+				],
+				other: [
+					row({ number: 3, title: "z other", updatedAt: ago(1) }),
+					row({ number: 4, title: "c other", updatedAt: ago(2) }),
+				],
+			}),
+		);
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(numbers("Other open")).toEqual([3, 4]));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Sort by Pull request" }),
+		);
+		expect(numbers("Mine")).toEqual([2, 1]);
+		expect(numbers("Other open")).toEqual([4, 3]);
+	});
+
+	it("the 20-row fold comes after the sort; hidden rows keep the sort's order behind their footer", async () => {
+		// 21 rows: #1 opened 1 hour ago … #21 opened 21 hours ago, the
+		// newest activity on the newest opened (so Updated order is 1..21).
+		const many = Array.from({ length: 21 }, (_, i) =>
+			row({
+				number: i + 1,
+				createdAt: ago(60 * (i + 1)),
+				updatedAt: ago(i + 1),
+			}),
+		);
+		const snooze = {
+			snooze: { until: ago(-600), wakeOnActivity: false, at: ago(5) },
+		};
+		const hidden = [
+			row({
+				number: 31,
+				createdAt: ago(10),
+				updatedAt: ago(100),
+				hidden: "snoozed",
+				annotations: snooze,
+			}),
+			row({
+				number: 32,
+				createdAt: ago(60 * 99),
+				updatedAt: ago(50),
+				hidden: "snoozed",
+				annotations: snooze,
+			}),
+		];
+		fakeApi(view({ mine: [...many, ...hidden] }));
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(numbers("Mine")).toHaveLength(20));
+		expect(numbers("Mine")[0]).toBe(1);
+		const created = screen.getByRole("button", { name: "Sort by Created" });
+		await userEvent.click(created);
+		await userEvent.click(created);
+		// Oldest opened first: the first 20 are #21…#2; #1 (newest) is folded.
+		expect(numbers("Mine")).toEqual(
+			Array.from({ length: 20 }, (_, i) => 21 - i),
+		);
+		const mine = within(section("Mine"));
+		await userEvent.click(mine.getByRole("button", { name: "show 1 more" }));
+		expect(numbers("Mine").at(-1)).toBe(1);
+		await userEvent.click(mine.getByRole("button", { name: "2 snoozed" }));
+		const hiddenOrder = mine.getAllByTestId("home-row-hidden").map((r) =>
+			Number(
+				within(r)
+					.getByRole("link")
+					.textContent?.match(/^#(\d+)/)?.[1],
+			),
+		);
+		// By Created, oldest first (not their Updated order, 32 then 31… nor
+		// 31 then 32 by chance: #32 was opened long before #31).
+		expect(hiddenOrder).toEqual([32, 31]);
+		await userEvent.click(created);
+		expect(
+			mine.getAllByTestId("home-row-hidden").map((r) =>
+				Number(
+					within(r)
+						.getByRole("link")
+						.textContent?.match(/^#(\d+)/)?.[1],
+				),
+			),
+		).toEqual([31, 32]);
+	});
+});
+
+describe("quick filters: edge cases (fix round 1)", () => {
+	it("with no viewer login (logged out), My PRs is off and can't hide every row", async () => {
+		fakeApi(
+			view(
+				{ mine: rows() },
+				{ viewer: { login: "", avatarUrl: "" }, viewerError: "logged out" },
+			),
+		);
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(numbers("Mine")).toHaveLength(3));
+		const mine = screen.getByRole("button", { name: "My PRs" });
+		expect(mine).toBeDisabled();
+		await userEvent.click(mine);
+		expect(numbers("Mine")).toHaveLength(3);
+		expect(screen.queryByTestId("section-filtered-none")).toBeNull();
+	});
+
+	it("while a save still adds a repo, the author list spins, never says none", async () => {
+		const put = held();
+		const read = held();
+		const api = fakeApi(view({}), {
+			"GET /api/home/repos/acme/web": async () => {
+				await read.gate;
+				return repoAnswer(api.state.home, "acme/web");
+			},
+			"PUT /api/home/view": async (call) => {
+				await put.gate;
+				return {
+					...api.state.home,
+					view: {
+						name: "My PRs",
+						repos: (call.body as { repos: string[] }).repos,
+					},
+				};
+			},
+		});
+		renderWithQuery(<HomePage />);
+		await waitFor(() => within(section("Mine")).getByTestId("section-none"));
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Edit repos" }),
+		);
+		const dialog = screen.getByRole("dialog", { name: "My PRs" });
+		await userEvent.type(
+			within(dialog).getByRole("combobox", { name: "Add a repo" }),
+			"acme/web{Enter}",
+		);
+		await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(
+				screen
+					.getAllByTestId("view-repo")
+					.find((c) => c.textContent === "acme/web"),
+			).toHaveAttribute("data-state", "saving"),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "PRs by…" }));
+		const picker = screen.getByRole("dialog", { name: "PRs by" });
+		expect(within(picker).getByTestId("authors-loading")).toBeInTheDocument();
+		expect(within(picker).queryByTestId("authors-none")).toBeNull();
+		put.release();
+		read.release();
+		await waitFor(() =>
+			expect(within(picker).queryByTestId("authors-loading")).toBeNull(),
+		);
+		expect(within(picker).getByTestId("authors-none")).toHaveTextContent(
+			"No authors",
+		);
 	});
 });

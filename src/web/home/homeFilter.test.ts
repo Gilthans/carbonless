@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authorsOf, filterRows, NO_FILTERS } from "./homeFilter";
+import { authorsOf, filtering, filterRows, NO_FILTERS } from "./homeFilter";
 import { person, row } from "./testing";
 
 const rows = [
@@ -13,6 +13,11 @@ const nums = (list: { number: number }[]) => list.map((r) => r.number);
 describe("filterRows", () => {
 	it("no filter keeps every row, in order", () => {
 		expect(nums(filterRows(rows, NO_FILTERS))).toEqual([1, 2, 3, 4]);
+	});
+	it('an author of "" (no viewer login read) is no filter, never one that hides every row', () => {
+		const none = { author: "", draft: null };
+		expect(nums(filterRows(rows, none))).toEqual([1, 2, 3, 4]);
+		expect(filtering(none)).toBe(false);
 	});
 	it("by author, any case; drafts or non-drafts; combined", () => {
 		expect(nums(filterRows(rows, { author: "ALICE", draft: null }))).toEqual([

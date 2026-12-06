@@ -593,7 +593,9 @@ export function HomePage(
 								onSort={onSort}
 								viewer={data.viewer.login}
 								rows={shownRows}
-								loading={loading}
+								// Rows of a repo a save is still adding are coming
+								// too: the author list never says none meanwhile.
+								loading={loading || adding.length > 0}
 							/>
 						)}
 						{composed.some((s) => s.rows.length > 0) && (

@@ -2953,7 +2953,7 @@ test("quick filters narrow every section and combine: My PRs, PRs by…, Draft, 
 	const crb = await startCrb();
 	await goHome(page, crb.url);
 	await expect.poll(() => rowNumbers(page, "Up for grabs")).toHaveLength(3);
-	const filters = page.getByRole("toolbar", { name: "Filters" });
+	const filters = page.getByRole("group", { name: "Filters" });
 	const chip = (name: string) =>
 		filters.getByRole("button", { name, exact: true });
 	const none = (name: string) =>
@@ -3009,14 +3009,14 @@ test("at 360px: the filters wrap with no sideways scroll, the Sort chip sorts, 4
 	await setupSorting(workdir, pr);
 	const crb = await startCrb();
 	await goHome(page, crb.url);
-	const filters = page.getByRole("toolbar", { name: "Filters" });
+	const filters = page.getByRole("group", { name: "Filters" });
 	const sortChip = filters.getByRole("button", {
 		name: "Sort by Updated, descending",
 	});
 	await expect(sortChip).toBeVisible();
 	await sortChip.click();
-	const menu = page.getByRole("menu", { name: "Sort by" });
-	await menu.getByRole("menuitemradio", { name: "Created" }).click();
+	const menu = page.getByRole("group", { name: "Sort by" });
+	await menu.getByRole("button", { name: "Created" }).click();
 	await expect(menu).toBeHidden();
 	await expect
 		.poll(() => rowNumbers(page, "Up for grabs"))
@@ -3030,7 +3030,7 @@ test("at 360px: the filters wrap with no sideways scroll, the Sort chip sorts, 4
 	await filters
 		.getByRole("button", { name: "Sort by Created, descending" })
 		.click();
-	await menu.getByRole("menuitemradio", { name: "Created" }).click();
+	await menu.getByRole("button", { name: "Created" }).click();
 	await expect
 		.poll(() => rowNumbers(page, "Up for grabs"))
 		.toEqual([11, 12, 3]);

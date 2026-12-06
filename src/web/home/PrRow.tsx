@@ -231,7 +231,7 @@ function CreatedCell({ row, stacked }: { row: HomeRow; stacked: boolean }) {
 	return (
 		<span className="flex items-center gap-1">
 			{stacked && (
-				<Sign label="Created" className="text-faint lg:hidden">
+				<Sign focusable label="Created" className="text-faint lg:hidden">
 					<CalendarIcon size={12} aria-hidden />
 				</Sign>
 			)}
