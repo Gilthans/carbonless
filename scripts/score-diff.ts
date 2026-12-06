@@ -38,11 +38,16 @@ import {
 	traceRereview,
 } from "../src/server/rereview/engine.js";
 import type { StateEntry } from "../src/server/review/fold.js";
-import { all, type LineRanges } from "../src/shared/lineRanges.js";
+import { all, type LineRanges, size } from "../src/shared/lineRanges.js";
 import type { SincePiece } from "../src/shared/pieces.js";
-import { lineIndex } from "../src/shared/pieces.js";
+import { lineIndex, pieceState } from "../src/shared/pieces.js";
 import { proseFile } from "../src/shared/proseFile.js";
-import type { DiffLine, DisplayHunk, Snapshot } from "../src/shared/types.js";
+import type {
+	ClusterView,
+	DiffLine,
+	DisplayHunk,
+	Snapshot,
+} from "../src/shared/types.js";
 import type { GroupSpan } from "../src/web/files/groupSpans.js";
 import {
 	type HunkLayout,
@@ -347,6 +352,12 @@ export interface DrawnFile {
 	/** Why the file has no rows (not in this comparison, no change since). */
 	none?: string;
 	prose: boolean;
+	/**
+	 * The since view: the head's clusters under the marks the answer
+	 * carried into them (whole or by line), what each piece's state reads
+	 * from (pieceState over its own lines), as the page's controls show it.
+	 */
+	clusters?: ReadonlyMap<string, ClusterView>;
 }
 
 /** A hunk drawn: its layout and word marks. */
@@ -592,11 +603,32 @@ export class Replayer {
 						marked.add(l);
 				}
 			}
+			const clusters = new Map<string, ClusterView>();
+			for (const k of target.files.find((f) => f.path === path)?.clusters ??
+				[]) {
+				const a = entry.clusters.find((x) => x.key === k.key);
+				clusters.set(
+					k.key,
+					a?.state
+						? { ...k, state: a.state }
+						: a?.lines
+							? {
+									...k,
+									state: "unreviewed",
+									...(a.lines.reviewed
+										? { reviewedLines: a.lines.reviewed }
+										: {}),
+									...(a.lines.crossed ? { crossedLines: a.lines.crossed } : {}),
+								}
+							: { ...k, state: "unreviewed" },
+				);
+			}
 			return {
 				...empty,
 				hunks: got.hunks,
 				pieces: piecesByFirstLine(got.hunks, got.pieces ?? []),
 				marked,
+				clusters,
 			};
 		});
 	}
@@ -621,6 +653,8 @@ export interface Stats {
 	marked: number;
 	/** Changed lines not drawn exactly once (principle 2: must be 0). */
 	lost: number;
+	/** Since view: changed lines in a piece that reads reviewed or crossed off before any tick. */
+	readMarked: number;
 }
 
 const zero = (): Stats => ({
@@ -633,6 +667,7 @@ const zero = (): Stats => ({
 	groups: 0,
 	marked: 0,
 	lost: 0,
+	readMarked: 0,
 });
 
 export const addStats = (a: Stats, b: Stats): Stats => {
@@ -697,6 +732,20 @@ const ownNo = (l: DiffLine) => (l.kind === "del" ? l.oldNo : l.newNo);
 const ref = (l: DiffLine) => `${sign(l)}${ownNo(l) ?? "?"}`;
 
 /** The run's heading: its cluster or piece, and the whitespace-only fold. */
+/**
+ * The state a piece's controls show before anything is ticked at the
+ * head: its cluster's carried marks over the lines it owns (pieceState);
+ * a since-only piece starts unreviewed (no since mark yet).
+ */
+export function pieceReads(
+	file: DrawnFile,
+	piece: SincePiece,
+): "reviewed" | "crossed-off" | "unreviewed" {
+	const cluster =
+		piece.owns && piece.key ? file.clusters?.get(piece.key) : undefined;
+	return cluster && piece.owns ? pieceState(cluster, piece.owns) : "unreviewed";
+}
+
 function runHeading(
 	file: DrawnFile,
 	run: HunkLayout["runs"][number],
@@ -714,10 +763,12 @@ function runHeading(
 			parts.push(`piece ${pieceNo(piece)}`);
 			parts.push(
 				piece.owns
-					? `of cluster ${ordinal(piece.key ?? run.key)}`
+					? `of cluster ${ordinal(piece.key ?? run.key)}, owns ${size(piece.owns)}`
 					: "since only",
 			);
 			if (piece.kind) parts.push(piece.kind);
+			const state = pieceReads(file, piece);
+			if (state !== "unreviewed") parts.push(`reads ${state}`);
 		} else parts.push(`cluster ${ordinal(run.key)} (no piece)`);
 		wsOnly = piece?.whitespaceOnly === true;
 	} else {
@@ -820,6 +871,12 @@ export async function renderFile(
 		);
 		for (const run of d.layout.runs) {
 			stats.runs += run.key === undefined ? 0 : 1;
+			const runPiece =
+				file.pieces && run.lines[0] ? file.pieces.get(run.lines[0]) : undefined;
+			if (runPiece && pieceReads(file, runPiece) !== "unreviewed")
+				stats.readMarked += run.lines.filter(
+					(l) => l.kind !== "context",
+				).length;
 			const heading = runHeading(
 				file,
 				run,

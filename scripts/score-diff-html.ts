@@ -127,6 +127,7 @@ const STAT_NAMES: [keyof Stats, string][] = [
 	["marked", "marked lines"],
 	["runs", "runs"],
 	["lost", "lost lines"],
+	["readMarked", "lines reading marked"],
 ];
 
 function statDeltas(a: Stats, b: Stats): string {
@@ -145,7 +146,7 @@ function errors(ch: Change): string {
 	return one("before", ch.errorBefore) + one("after", ch.errorAfter);
 }
 
-function caseHtml(ch: Change): string {
+function caseHtml(ch: Change, open = true): string {
 	const views = ch.views
 		.map(
 			(v) => `<section class="view">
@@ -160,7 +161,7 @@ function caseHtml(ch: Change): string {
 	const tags = ch.tags.length
 		? ` <span class="tags">${ch.tags.map(esc).join(" · ")}</span>`
 		: "";
-	return `<details class="case ${ch.verdict}" open>
+	return `<details class="case ${ch.verdict}"${open ? " open" : ""}>
 <summary><span class="dot" aria-hidden="true"></span><code>${esc(ch.id)}</code>${tags}</summary>
 ${ch.why ? `<p class="why">${esc(ch.why)}</p>` : ""}${ch.note ? `<p class="note">${esc(ch.note)}</p>` : ""}${errors(ch)}${statDeltas(ch.statsBefore, ch.statsAfter)}
 ${views}
@@ -170,7 +171,19 @@ ${views}
 /** The page. `compared`: how many cases both runs had. */
 export function htmlReport(
 	changes: readonly Change[],
-	options: { compared: number; title?: string; intro?: string },
+	options: {
+		compared: number;
+		title?: string;
+		intro?: string;
+		/**
+		 * Cases shown first in their group and open; with any, the others
+		 * of an improved, unclear or unlabelled group start collapsed (every
+		 * worse case stays open).
+		 */
+		featured?: ReadonlySet<string>;
+		/** Extra counts for the header (e.g. lost lines). */
+		counts?: [string, number][];
+	},
 ): string {
 	const title = options.title ?? "Diff corpus comparison";
 	const count = (v: Verdict) => changes.filter((c) => c.verdict === v).length;
@@ -178,6 +191,7 @@ export function htmlReport(
 		["compared", options.compared],
 		["changed", changes.length],
 		...ORDER.map((v) => [TITLES[v].toLowerCase(), count(v)] as const),
+		...(options.counts ?? []),
 	]
 		.map(
 			([k, n]) =>
@@ -185,9 +199,20 @@ export function htmlReport(
 		)
 		.join("");
 	const groups = ORDER.map((v) => {
-		const list = changes.filter((c) => c.verdict === v);
+		const featured = options.featured;
+		const list = changes
+			.filter((c) => c.verdict === v)
+			.sort(
+				(a, b) =>
+					Number(featured?.has(b.id) ?? false) -
+					Number(featured?.has(a.id) ?? false),
+			);
 		const body = list.length
-			? list.map(caseHtml).join("\n")
+			? list
+					.map((c) =>
+						caseHtml(c, !featured || v === "worse" || featured.has(c.id)),
+					)
+					.join("\n")
 			: `<p class="none">None found (${options.compared} compared).</p>`;
 		if (!list.length && v !== "worse" && v !== "improved") return "";
 		return `<h2 class="${v}"><span class="dot" aria-hidden="true"></span>${TITLES[v]} <small>${list.length}</small></h2>\n${body}`;
