@@ -33,6 +33,7 @@ import type {
 } from "../../shared/types";
 import { unreachable } from "../../shared/unreachable";
 import { sessionQuery, timelineQuery } from "../api";
+import { SkullGlyph } from "../brand/Calavera";
 import { Haloed, haloSeed } from "../brand/AvatarHalo";
 import { type FilesSearch, threadTarget } from "../files/landing";
 import { RelativeTime } from "../RelativeTime";
@@ -106,7 +107,10 @@ export function Timeline({
 				</p>
 			))}
 			{timeline.data && events.length === 0 && (
-				<p className="text-sm text-faint">No activity</p>
+				<p className="text-sm text-faint">
+					<SkullGlyph className="mr-1.5" />
+					No activity
+				</p>
 			)}
 			{hidden > 0 && (
 				<div className="flex justify-center">

@@ -28,6 +28,7 @@ import {
 } from "../../shared/whatsNew";
 import { fetchJson } from "../api";
 import { Logo } from "../brand/Brand";
+import { SkullGlyph } from "../brand/Calavera";
 import { checkingTrigger, useOfferCheck } from "../offerCheck";
 import { RelativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner, SpinnerIcon } from "../Spinner";
@@ -376,7 +377,8 @@ function OlderVersion(props: { section: NotesSection }) {
 					))}
 				</ul>
 			) : (
-				<p className="flex min-h-10 items-center text-muted">
+				<p className="flex min-h-10 items-center gap-1.5 text-muted">
+					<SkullGlyph />
 					No user-facing changes
 				</p>
 			)}
@@ -440,7 +442,8 @@ function RunningNotes() {
 				</ul>
 			) : (
 				running.uncovered.length === 0 && (
-					<p className="flex min-h-10 items-center text-muted">
+					<p className="flex min-h-10 items-center gap-1.5 text-muted">
+						<SkullGlyph />
 						No user-facing changes
 					</p>
 				)
