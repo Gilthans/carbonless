@@ -33,8 +33,8 @@ import type {
 } from "../../shared/types";
 import { unreachable } from "../../shared/unreachable";
 import { sessionQuery, timelineQuery } from "../api";
-import { SkullGlyph } from "../brand/Calavera";
 import { Haloed, haloSeed } from "../brand/AvatarHalo";
+import { SkullGlyph } from "../brand/Calavera";
 import { type FilesSearch, threadTarget } from "../files/landing";
 import { RelativeTime } from "../RelativeTime";
 import { useReviewId } from "../reviewId";
