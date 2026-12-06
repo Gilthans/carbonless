@@ -14,6 +14,7 @@ import {
 	isSpanThread,
 	type SpanAgentThread,
 } from "../../../shared/agent";
+import { FiligreeLabel, SMALL_FLOURISH } from "../../brand/Filigree";
 import { RelativeTime } from "../../RelativeTime";
 import { useReviewId } from "../../reviewId";
 import { SkeletonBar, SpinnerIcon } from "../../Spinner";
@@ -166,7 +167,7 @@ export function StatusView(props: { status: AgentStatus; onClose(): void }) {
 			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto border-t border-line px-4 pt-3.5 pb-5 sm:px-5">
 				<section aria-labelledby="agent-status-heading" className="space-y-2.5">
 					<h3 id="agent-status-heading" className={SECTION}>
-						Status
+						<FiligreeLabel label="Status" size={SMALL_FLOURISH} />
 					</h3>
 					<div
 						data-testid="agent-status-card"
@@ -341,9 +342,9 @@ function Activity(props: { status: AgentStatus; onClose(): void }) {
 	});
 	return (
 		<section aria-labelledby="agent-activity-heading" className="space-y-2.5">
-			<div className="flex items-center gap-2">
+			<div className="flex items-center justify-center gap-2">
 				<h3 id="agent-activity-heading" className={SECTION}>
-					Activity
+					<FiligreeLabel label="Activity" size={SMALL_FLOURISH} />
 				</h3>
 				<span
 					data-testid="agent-waiting-count"
@@ -359,7 +360,7 @@ function Activity(props: { status: AgentStatus; onClose(): void }) {
 				{answering ? (
 					<div className="flex min-w-0 flex-col gap-1">
 						<div className="flex min-w-0 items-start gap-2.5 text-sm text-ink">
-							<SpinnerIcon size={16} className="mt-0.5 text-agent-ink" />
+							<SpinnerIcon size={16} className="mt-0.5" />
 							<span className="min-w-0 break-words">
 								Responding to{" "}
 								{thread && isSpanThread(thread) ? (

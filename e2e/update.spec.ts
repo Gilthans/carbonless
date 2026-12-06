@@ -18,6 +18,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expectNoPageOverflow, tapHeight } from "./files-ui";
 import {
 	expect,
+	expectFiligree,
 	OWNER_REPO,
 	PR_NUMBER,
 	reviewPage,
@@ -1243,6 +1244,26 @@ it("What's new while the registry holds the notes: skeleton and spinner in place
 	const m = await openWhatsNew(page);
 	// Focus on the title: no button's tooltip pops over the notes.
 	await expect(m.getByRole("heading", { name: "What's new" })).toBeFocused();
+	// The title between flourishes, its version range still beside it.
+	await expectFiligree(
+		m.getByRole("heading", { name: "What's new" }),
+		"What's new",
+		m.getByRole("button", { name: "Close" }),
+	);
+	// The range stays whole: the flourishes give way first.
+	const range = m.getByTestId("whats-new-range");
+	await expect(range).toBeVisible();
+	// Its text's own width (scrollWidth rounds a cut of under a pixel away).
+	expect(
+		await range.evaluate((el) => {
+			const text = document.createRange();
+			text.selectNodeContents(el);
+			return (
+				text.getBoundingClientRect().width <=
+				el.getBoundingClientRect().width + 0.01
+			);
+		}),
+	).toBe(true);
 	await expect(
 		page.locator('[role="tooltip"]:not([hidden])', { hasText: "Close" }),
 	).toHaveCount(0);

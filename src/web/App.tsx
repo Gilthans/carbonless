@@ -36,6 +36,8 @@ import { AgentSetupHost } from "./agent/setup/AgentSetup";
 import { SendViewHost } from "./agent/threadAgent";
 import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
+import { BrushStroke } from "./brand/BrushStroke";
+import { TitleSplash } from "./brand/Splash";
 import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
@@ -55,7 +57,7 @@ import {
 } from "./readingPlace";
 import { useReviewId } from "./reviewId";
 import { Settings } from "./Settings";
-import { SkeletonBar, Spinner } from "./Spinner";
+import { SkeletonBar, Spinner, SpinnerIcon } from "./Spinner";
 import { useShortcutHelp } from "./shortcuts";
 import { useStackTop } from "./stackTop";
 import {
@@ -68,16 +70,21 @@ import {
 import { Tooltip } from "./Tooltip";
 import { EDITOR_KEYS } from "./threads/ReplyBox";
 import { useThreadWritesSetup } from "./threads/threadWrites";
-import { ErrorMessage, safeHref } from "./ui";
+import { ErrorMessage, ErrorWithRetry, safeHref } from "./ui";
 import { NOT_PHONE, useMedia } from "./useMedia";
 
 // Tight on a phone (px-1.5, and no gap in the row): at 360px the compact row
 // holds the mark, three tabs, the title, Find in PR, Refresh and Settings.
 const tabClass =
-	"relative flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
-// The active tab's underline is the brand gradient, over the header's border.
-const activeTabClass =
-	"font-semibold text-ink after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:rounded-full after:brand-rule";
+	"group/tab relative isolate flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
+const activeTabClass = "font-semibold text-ink";
+// The active tab's underline: a brush stroke in the brand gradient, on the
+// header's border (CAR-408). Every tab holds one, shown only on the active
+// tab (the router's data-status), so switching tabs never moves anything.
+// Beneath the tab's own paint (isolate, -z-10), so the focus ring stays whole.
+const tabBrush = (
+	<BrushStroke className="absolute inset-x-0 -bottom-px -z-10 hidden h-3.5 w-full group-data-[status=active]/tab:block" />
+);
 // The compact pill's title and number: a 40px tap target (principle 5)
 // centred on the text, without growing the pill.
 const compactTapClass =
@@ -352,6 +359,23 @@ function useFindSwap(
 	return { swapped, yielded: phone && swapped };
 }
 
+/** The title's frame while the PR loads, where it will show (principle 8). */
+function HeaderLoading(props: { className?: string }) {
+	return (
+		<div
+			aria-busy="true"
+			data-testid="header-loading"
+			className={`flex min-h-11 items-center gap-2 sm:min-h-12 sm:gap-3 ${props.className ?? ""}`}
+		>
+			<Spinner label="Loading the PR" size={20} />
+			<div className="min-w-0 flex-1 space-y-2.5">
+				<SkeletonBar className="w-2/3 max-w-sm" />
+				<SkeletonBar className="w-1/3 max-w-40" />
+			</div>
+		</div>
+	);
+}
+
 /**
  * Layout: PR header, tabs and the current page. The header is sticky: it
  * scrolls until only its last row (tabs, Refresh) is left, which stays at the
@@ -421,6 +445,17 @@ export function App() {
 			search: { head: oid },
 		});
 	const pr = session.data?.pr;
+	// The last failed load, kept while Retry asks again (a retried query
+	// is pending, its error gone): the header keeps its slot.
+	const [failed, setFailed] = useState<Error | null>(null);
+	useEffect(() => {
+		if (session.error) setFailed(session.error);
+		else if (session.isSuccess) setFailed(null);
+	}, [session.error, session.isSuccess]);
+	const shownError =
+		pr && session.isFetching
+			? null
+			: (session.error ?? (session.isPending ? failed : null));
 	// Pass to… writes as the reviewer: only where the overview says writes
 	// are on (never as of a cutoff or viewing as someone else). Read here
 	// too, so any tab knows (shared with the pages that read it).
@@ -469,7 +504,7 @@ export function App() {
 				<div
 					data-testid="app-root"
 					style={drawerPush ? { paddingRight: DRAWER_WIDTH } : undefined}
-					className="min-h-screen bg-canvas font-sans text-ink"
+					className="min-h-screen font-sans text-ink"
 				>
 					{/*
 					 * The top of the page, pinned: the Withdrawn banner, a session's join request, then
@@ -502,23 +537,39 @@ export function App() {
 						}`}
 					>
 						<div className="mx-auto max-w-5xl px-4 pt-3 pb-2 sm:px-6 sm:pt-4">
-							{session.isPending && (
-								// The title's frame, where it will show (principle 8).
+							{session.isPending && !failed && <HeaderLoading />}
+							{shownError && (
+								// A failed load, with Retry (CAR-432). Its slot stays
+								// while Retry loads, the title's frame laid over it, so
+								// the header never changes height (principle 8).
 								<div
-									aria-busy="true"
-									data-testid="header-loading"
-									className="flex min-h-11 items-center gap-2 sm:min-h-12 sm:gap-3"
+									data-testid="header-error"
+									className="relative flex min-h-11 items-center sm:min-h-12"
 								>
-									<Spinner label="Loading the PR" size={20} />
-									<div className="min-w-0 flex-1 space-y-2.5">
-										<SkeletonBar className="w-2/3 max-w-sm" />
-										<SkeletonBar className="w-1/3 max-w-40" />
+									<div
+										className={session.isFetching ? "invisible" : undefined}
+										aria-hidden={session.isFetching || undefined}
+										inert={session.isFetching}
+									>
+										<ErrorWithRetry
+											error={shownError}
+											onRetry={() => void session.refetch()}
+										/>
 									</div>
+									{session.isFetching && (
+										<HeaderLoading className="absolute inset-0" />
+									)}
 								</div>
 							)}
-							{session.isError && <ErrorMessage error={session.error} />}
 							{pr && (
-								<div className="flex items-center gap-2 sm:gap-3">
+								<div
+									data-testid="header-title-row"
+									className="relative isolate flex items-center gap-2 rounded-lg [--splash-band:var(--splash-band-title)] [--splash-bg:var(--color-surface)] sm:gap-3"
+								>
+									{/* Paint flung in from both sides, the same for a PR
+									    every time, under a band of the header's colour
+									    across the title row (CAR-388); on a phone a strip each, top left and bottom right. */}
+									<TitleSplash seed={`${pr.owner}/${pr.repo}#${pr.number}`} />
 									<Tooltip content="Home" describe={false}>
 										{(trigger) => (
 											<Link
@@ -651,6 +702,7 @@ export function App() {
 										activeProps={{ className: activeTabClass }}
 									>
 										Overview
+										{tabBrush}
 									</Link>
 									{/* Short labels on a phone, where the full ones don't fit. */}
 									<Link
@@ -663,6 +715,7 @@ export function App() {
 									>
 										<span className="sm:hidden">Files</span>
 										<span className="hidden sm:inline">Files changed</span>
+										{tabBrush}
 									</Link>
 									<Link
 										to="/r/$id/verdict"
@@ -674,6 +727,7 @@ export function App() {
 									>
 										<span className="sm:hidden">Verdict</span>
 										<span className="hidden sm:inline">Final Verdict</span>
+										{tabBrush}
 									</Link>
 								</nav>
 							</div>
@@ -752,14 +806,7 @@ export function App() {
 										disabled={refresh.isPending}
 										className="flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium text-ink-soft transition-colors hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 motion-reduce:transition-none"
 									>
-										<SyncIcon
-											aria-hidden
-											className={
-												refreshing
-													? "animate-spin motion-reduce:animate-none"
-													: ""
-											}
-										/>
+										{refreshing ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 										<span className="hidden sm:inline">
 											{refresh.isPending ? "Refreshing…" : "Refresh"}
 										</span>
@@ -796,14 +843,17 @@ export function App() {
 						{/* Only what isn't a kept page: not found. */}
 						<Outlet />
 					</main>
-					{/* Bottom padding keeps it clear of the floating Files button. */}
+					{/* Bottom padding keeps it clear of the floating Files button;
+					 * a plain canvas pill keeps the line off the canvas pattern. */}
 					<footer
 						data-testid="app-footer"
-						className="mx-auto flex max-w-5xl items-center justify-center gap-1.5 px-4 pt-2 pb-24 text-xs text-muted sm:pb-10"
+						className="mx-auto flex max-w-5xl items-center justify-center px-4 pt-2 pb-24 text-xs text-muted sm:pb-10"
 					>
-						<span>Diff by</span>
-						<Mark className="h-4 w-4" />
-						<Wordmark className="text-sm" />
+						<span className="flex items-center gap-1.5 rounded-full bg-canvas px-3 py-1">
+							<span>Diff by</span>
+							<Mark className="h-4 w-4" />
+							<Wordmark className="text-sm" />
+						</span>
 					</footer>
 					<SyncNotices />
 					{pr && <JoinToast />}

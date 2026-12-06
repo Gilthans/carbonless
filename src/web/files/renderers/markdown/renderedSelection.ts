@@ -73,8 +73,6 @@ function sideOf(row: Element, text: Node): DiffSide {
 	const el = elementOf(text);
 	const hidden = el?.closest('[data-testid="md-hidden-line"]');
 	if (hidden) {
-		// An orphan run's lines (md-orphan) are the head's.
-		if (!hidden.closest('[data-testid="md-hidden"]')) return "RIGHT";
 		return hidden.getAttribute("data-kind") === "del" ? "LEFT" : "RIGHT";
 	}
 	const col = colOf(text);

@@ -18,7 +18,7 @@ vi.mock("./prFacts.js", async (original) => ({
 	...(await original<typeof import("./prFacts.js")>()),
 	fetchRepoPrs: vi.fn(),
 	fetchPrDetails: vi.fn(),
-	fetchViewerTeams: vi.fn(async () => []),
+	fetchViewerOrgs: vi.fn(async () => ({ orgs: [], teams: [] })),
 }));
 
 const T0 = Date.parse("2026-11-24T12:00:00Z");

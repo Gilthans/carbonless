@@ -11,15 +11,23 @@ import {
 	fileProgress,
 	fileSection,
 	marksReady,
+	meterFlags,
 	openFiles,
 	pickInTree,
 	progress,
 	resetFile,
 	sideBySide,
+	splashOffenders,
 	treeNumbers,
 	withTree,
 } from "./files-ui";
-import { expect, type PrOptions, reviewPage, test } from "./fixtures";
+import {
+	expect,
+	installClock,
+	type PrOptions,
+	reviewPage,
+	test,
+} from "./fixtures";
 
 const core = Array.from({ length: 78 }, (_, i) => `core ${i + 1}`);
 const util = Array.from({ length: 10 }, (_, i) => `util ${i + 1}`);
@@ -121,6 +129,166 @@ test("checking a cluster updates file and overall progress", async ({
 	await expect(
 		page.getByRole("radio", { name: "Clusters", exact: true }),
 	).toBeChecked();
+});
+
+test("the page meter is a row of flags that follows the counts", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute("aria-valuenow", "0");
+	const meter = bar.locator('[data-part="picado"]');
+	await expect(meter).toHaveAttribute("aria-hidden", "true");
+	// Nothing reviewed: every flag to do.
+	await expect
+		.poll(async () => new Set(await meterFlags(page)))
+		.toEqual(new Set(["todo"]));
+	expect((await meterFlags(page)).length).toBeGreaterThanOrEqual(3);
+	// The flags fit the meter's box (no page overflow, even on a phone).
+	const box = await meter.boundingBox();
+	const last = await meter.locator("[data-flag]").last().boundingBox();
+	expect(box && last).toBeTruthy();
+	if (box && last) {
+		expect(last.x + last.width).toBeLessThanOrEqual(box.x + box.width + 1);
+	}
+
+	const section = await expand(page, "src/core.ts");
+	await section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	// A quarter, rounded to nearest (a half down), at least one green; the
+	// rest to do. The count follows the meter's width, so the expected row
+	// is worked out from each read.
+	await expect
+		.poll(async () => {
+			const f = await meterFlags(page);
+			const green = Math.max(1, Math.ceil(f.length / 4 - 0.5));
+			return (
+				f.length >= 3 &&
+				f.every((kind, i) => kind === (i < green ? "reviewed" : "todo"))
+			);
+		})
+		.toBe(true);
+
+	// Crossing off the rest of the file: its cluster is a hatched flag at the end.
+	await fileAction(section, "Cross off file");
+	await expect(bar).toContainText("1 / 3 clusters reviewed");
+	await expect
+		.poll(async () => {
+			const f = await meterFlags(page);
+			return [f[0], f.includes("todo"), f.at(-1)];
+		})
+		.toEqual(["reviewed", true, "crossed-off"]);
+});
+
+/**
+ * Records, from the page's first script on, every number of green flags the
+ * page meter draws (each change once): a stagger shows as the steps between.
+ */
+const recordGreen = (page: Page) =>
+	page.addInitScript(() => {
+		const seen: number[] = [];
+		(window as unknown as { __green: number[] }).__green = seen;
+		new MutationObserver(() => {
+			const meter = document.querySelector(
+				'[aria-label="Review progress"] [data-part="picado"]',
+			);
+			if (!meter) return;
+			const n = meter.querySelectorAll('[data-flag="reviewed"]').length;
+			if (seen.at(-1) !== n) seen.push(n);
+		}).observe(document, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ["data-flag"],
+		});
+	});
+const greenSeen = (page: Page) =>
+	page.evaluate(() => (window as unknown as { __green: number[] }).__green);
+const greenNow = async (page: Page) =>
+	(await meterFlags(page)).filter((f) => f === "reviewed").length;
+
+test("the page meter fills flag by flag after a mark, the value at once", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute("aria-valuenow", "0");
+	const section = await expand(page, "src/core.ts");
+	const box = section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	await expect(box).toBeVisible();
+	const n = (await meterFlags(page)).length;
+	const green = Math.max(1, Math.ceil(n / 4 - 0.5));
+	// Only the test moves the page's clock from here.
+	await page.clock.pauseAt(Date.now() + 1_000);
+	await box.click();
+	// The value is there at once; the flags have only begun.
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	expect(await greenNow(page)).toBe(1);
+	// Midway (two steps): some filled, not all.
+	await page.clock.runFor(100);
+	await expect.poll(() => greenNow(page)).toBeGreaterThan(1);
+	if (green > 3) expect(await greenNow(page)).toBeLessThan(green);
+	// Within the cap: every one.
+	await page.clock.runFor(1_000);
+	await expect.poll(() => greenNow(page)).toBe(green);
+	await page.clock.resume();
+});
+
+test("the page meter shows its state at once on load and with reduced motion", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await recordGreen(page);
+	await openFiles(page, s.url);
+	const bar = progress(page);
+	const section = await expand(page, "src/core.ts");
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	await boxes.first().click();
+	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	const quarter = Math.max(
+		1,
+		Math.ceil((await meterFlags(page)).length / 4 - 0.5),
+	);
+	await expect.poll(() => greenNow(page)).toBe(quarter);
+
+	// Load: straight to the stored state, no steps on the way.
+	await page.reload();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "25");
+	await expect.poll(() => greenNow(page)).toBe(quarter);
+	expect(await greenSeen(page)).toEqual([quarter]);
+
+	// Reduced motion: the reviewer's own mark, still no steps.
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const expandAgain = section.getByRole("button", { name: "Expand file" });
+	if (await expandAgain.isVisible()) await expandAgain.click();
+	await boxes.last().click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "50");
+	const half = Math.max(
+		1,
+		Math.ceil((await meterFlags(page)).length / 2 - 0.5),
+	);
+	await expect.poll(() => greenNow(page)).toBe(half);
+	expect(await greenSeen(page)).toEqual([quarter, half]);
 });
 
 test("cross off a file without a reason", async ({ page, pr, startCrb }) => {
@@ -2277,3 +2445,307 @@ for (const c of labelCases) {
 		}
 	});
 }
+
+test("each file header has its own paint splash, under a band across the header (CAR-388)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const core = fileSection(page, "src/core.ts");
+	const splash = core.locator("header").getByTestId("splash");
+	await expect(splash).toHaveAttribute("aria-hidden", "true");
+	await expect(splash).toHaveCSS("pointer-events", "none");
+	const band = core.locator("header").getByTestId("splash-band");
+	await expect(band).toHaveAttribute("aria-hidden", "true");
+	await expect(band).toHaveCSS("pointer-events", "none");
+	// Seeded by the path: another file's differs, and a reload draws it again.
+	const drawing = (path: string) =>
+		fileSection(page, path)
+			.locator("header")
+			.getByTestId("splash")
+			.evaluate((el) => el.innerHTML);
+	const first = await drawing("src/core.ts");
+	expect(first).not.toBe(await drawing("src/util.ts"));
+	await page.reload();
+	await expect(progress(page)).toBeVisible();
+	expect(await drawing("src/core.ts")).toBe(first);
+
+	// The paint lies under the band and the text over both; the band spans
+	// the header. The path selects as text.
+	expect(await splashOffenders(core.locator("header"))).toEqual([]);
+	const path = core.getByTestId("file-path");
+	await path.locator("span").first().selectText();
+	expect(await page.evaluate(() => String(window.getSelection()))).toContain(
+		"src/core.ts",
+	);
+
+	// The band is the header's own colour, at 35% on a raised header and
+	// 50% on a finished one (index.css, theme.test.ts), across the header.
+	const backing = async (section: Locator) =>
+		section.evaluate((el) => {
+			// rgb(r g b / a), or color-mix's color(srgb r g b / a) in 0…1.
+			const rgb = (c: string) => {
+				const n = c.match(/[\d.]+/g)?.map(Number) ?? [];
+				const unit = c.startsWith("color(");
+				return n.map((v, i) => (unit && i < 3 ? Math.round(v * 255) : v));
+			};
+			const header = el.querySelector("header") as HTMLElement;
+			const band = header.querySelector(
+				"[data-testid=splash-band]",
+			) as HTMLElement;
+			return {
+				header: rgb(getComputedStyle(header).backgroundColor).slice(0, 3),
+				band: rgb(getComputedStyle(band).backgroundColor),
+			};
+		});
+	const open = await backing(core);
+	expect(open.band.slice(0, 3)).toEqual(open.header);
+	expect(open.band[3]).toBeCloseTo(0.35, 2);
+	const renamed = fileSection(page, "docs/new.md");
+	await fileAction(renamed, "Cross off file");
+	await expect(fileProgress(renamed)).toContainText("crossed off");
+	await expect(renamed.locator("header")).toHaveAttribute(
+		"data-finished",
+		"true",
+	);
+	const done = await backing(renamed);
+	expect(done.header).not.toEqual(open.header);
+	expect(done.band.slice(0, 3)).toEqual(done.header);
+	expect(done.band[3]).toBeCloseTo(0.5, 2);
+	await expect(renamed.locator("header").getByTestId("splash")).toBeVisible();
+	expect(await splashOffenders(renamed.locator("header"))).toEqual([]);
+	// The finished header's 3px green edge stays untinted: paint and band
+	// start past it.
+	const edges = await renamed
+		.locator("header")
+		.evaluate((h) =>
+			["splash", "splash-band"].map(
+				(id) =>
+					(
+						h.querySelector(`[data-testid=${id}]`) as HTMLElement
+					).getBoundingClientRect().left -
+					h.getBoundingClientRect().left -
+					h.clientLeft,
+			),
+		);
+	for (const edge of edges) expect(edge).toBeGreaterThanOrEqual(3);
+
+	// An open file's header still sticks, splash and all.
+	const section = await expand(page, "src/core.ts");
+	await expect(section.locator("header")).toHaveCSS("position", "sticky");
+	await expect(splash).toBeVisible();
+
+	if (isMobile) {
+		// Two rows on a phone: the paint spans both, large and clear (the
+		// owner, 2026-12-03: a one-row strip read too faint).
+		const box = await splash.boundingBox();
+		const head = await section.locator("header").boundingBox();
+		expect(head?.height).toBeGreaterThan(44);
+		expect(box?.height).toBeGreaterThan(44);
+	}
+	// Long, not short and fat (the owner on a phone, 2026-12-02): the box is
+	// well wider than tall, and the drawing keeps its own proportions.
+	const box = await splash.boundingBox();
+	expect(box?.width ?? 0).toBeGreaterThan(3 * (box?.height ?? 0));
+	// A tint at full strength: clearly there, the text's contrast kept.
+	await expect(splash).toHaveCSS("mix-blend-mode", "color");
+	await expect(splash).toHaveCSS("opacity", "1");
+	await expect(splash.locator("svg")).toHaveAttribute(
+		"preserveAspectRatio",
+		"xMinYMid slice",
+	);
+	await expectNoPageOverflow(page);
+});
+
+test("the review title has a splash from both sides, under a band (CAR-388)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const row = page.getByTestId("header-title-row");
+	const splashes = row.getByTestId("splash");
+	await expect(splashes).toHaveCount(2);
+	await expect(row.getByTestId("splash-band")).toHaveCount(1);
+	for (const layer of [
+		splashes.first(),
+		splashes.last(),
+		row.getByTestId("splash-band"),
+	]) {
+		await expect(layer).toHaveAttribute("aria-hidden", "true");
+		await expect(layer).toHaveCSS("pointer-events", "none");
+	}
+	// One from each side, each its own drawing.
+	const sides = () =>
+		splashes.evaluateAll((els) =>
+			els.map((el) => {
+				const r = el.getBoundingClientRect();
+				const parent = (
+					el.parentElement as HTMLElement
+				).getBoundingClientRect();
+				return {
+					html: el.innerHTML,
+					left: r.left - parent.left,
+					right: parent.right - r.right,
+					wide: r.width / r.height,
+				};
+			}),
+		);
+	const [left, right] = await sides();
+	expect(left?.html).not.toBe(right?.html);
+	// Against the frame's edges (inside its 1px border).
+	expect(left?.left).toBeLessThanOrEqual(1);
+	expect(right?.right).toBeLessThanOrEqual(1);
+	// Long, flung strips on a phone too, never tall narrow streaks.
+	expect(left?.wide).toBeGreaterThan(3);
+	expect(right?.wide).toBeGreaterThan(3);
+	// In a frame like a file header's (the owner, 2026-12-03: it stopped
+	// too abruptly): rounded and bordered, clipping the paint.
+	const frame = row.getByTestId("title-splash-frame");
+	await expect(frame).toHaveAttribute("aria-hidden", "true");
+	await expect(frame).toHaveCSS("overflow", "hidden");
+	await expect(frame).toHaveCSS("border-top-style", "solid");
+	await expect(frame).toHaveCSS("border-top-left-radius", "8px");
+	// Each side at most 48% of the frame: they sit on one row and never
+	// meet, a phone included (the owner: "always stay on the same line").
+	const boxes = await splashes.evaluateAll((els) =>
+		els.map((el) => {
+			const r = el.getBoundingClientRect();
+			const f = (el.parentElement as HTMLElement).getBoundingClientRect();
+			return {
+				height: r.height,
+				middle: r.top + r.height / 2,
+				frameMiddle: f.top + f.height / 2,
+				top: r.top,
+				left: r.left,
+				right: r.right,
+				width: r.width,
+				frame: f.width,
+			};
+		}),
+	);
+	const [l, r] = boxes;
+	expect(Math.abs((l?.top ?? 0) - (r?.top ?? 99))).toBeLessThanOrEqual(1);
+	expect(l?.right ?? 99).toBeLessThanOrEqual(r?.left ?? 0);
+	for (const side of boxes)
+		expect(side.width).toBeLessThanOrEqual(side.frame * 0.48 + 0.5);
+	if (isMobile) {
+		// The title may wrap on a phone; both sides keep to one strip,
+		// across the frame's middle (the owner: "vertically centralized").
+		for (const side of boxes) {
+			expect(side.height).toBeLessThanOrEqual(48.5);
+			expect(Math.abs(side.middle - side.frameMiddle)).toBeLessThanOrEqual(2);
+		}
+	}
+	// The title stays over the paint and the band; the band is the
+	// header's colour at 55%.
+	expect(await splashOffenders(row)).toEqual([]);
+	const alpha = await row.getByTestId("splash-band").evaluate((el) => {
+		const n = getComputedStyle(el).backgroundColor.match(/[\d.]+/g) ?? [];
+		return Number(n[3]);
+	});
+	expect(alpha).toBeCloseTo(0.55, 2);
+	await expectNoPageOverflow(page);
+	// Seeded by the review: the same on another tab and after a reload.
+	const drawn = (await sides()).map((side) => side.html);
+	await page.getByRole("link", { name: "Overview" }).click();
+	await expect(splashes).toHaveCount(2);
+	expect((await sides()).map((side) => side.html)).toEqual(drawn);
+	await page.reload();
+	await expect(splashes).toHaveCount(2);
+	expect((await sides()).map((side) => side.html)).toEqual(drawn);
+});
+
+test("a finished file's splash dries to a green stain, bright again on undo (CAR-389)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const header = (path: string) => fileSection(page, path).locator("header");
+	const splash = (path: string) => header(path).getByTestId("splash");
+	// The fills its colour groups paint with.
+	const paints = (path: string) =>
+		splash(path)
+			.locator("g")
+			.evaluateAll((els) =>
+				els.map((el) => (el as SVGGElement).style.fill).sort(),
+			);
+	const brand = ["magenta", "orange", "yellow", "teal", "violet"].map(
+		(c) => `var(--color-${c})`,
+	);
+	const expectBright = async (path: string) => {
+		await expect(splash(path)).toHaveAttribute("data-variant", "bright");
+		await expect(splash(path)).toHaveCSS("mix-blend-mode", "color");
+		for (const paint of await paints(path)) expect(brand).toContain(paint);
+	};
+	const expectDried = async (path: string) => {
+		await expect(splash(path)).toHaveAttribute("data-variant", "dried");
+		// Multiplied, not tinted: darker pools on the wash (theme.test.ts).
+		await expect(splash(path)).toHaveCSS("mix-blend-mode", "multiply");
+		await expect(splash(path)).toHaveAttribute("aria-hidden", "true");
+		await expect(splash(path)).toHaveCSS("pointer-events", "none");
+		await expect(splash(path)).toBeVisible();
+		expect(await paints(path)).toEqual([
+			"var(--color-ok)",
+			"var(--color-ok-fill)",
+		]);
+	};
+	// The header's one band: its alpha, and what the page sets for a state.
+	const band = (path: string) =>
+		header(path).evaluate((h) => {
+			const bands = h.querySelectorAll("[data-testid=splash-band]");
+			const n =
+				getComputedStyle(bands[0] as Element).backgroundColor.match(
+					/[\d.]+/g,
+				) ?? [];
+			return { count: bands.length, alpha: Number(n[3]) };
+		});
+	const finishedBand = await page.evaluate(
+		() =>
+			Number.parseFloat(
+				getComputedStyle(document.documentElement).getPropertyValue(
+					"--splash-band-finished",
+				),
+			) / 100,
+	);
+	for (const p of ["src/core.ts", "src/util.ts", "docs/new.md"])
+		await expectBright(p);
+
+	// Reviewed: dried at once; the other files stay bright.
+	await fileAction(fileSection(page, "src/core.ts"), "Mark remaining reviewed");
+	await expect(header("src/core.ts")).toHaveAttribute("data-finished", "true");
+	await expectDried("src/core.ts");
+	await expectBright("src/util.ts");
+	// The same band as any finished header (the owner: the name stays
+	// readable); "dried" is the stain alone.
+	expect(await band("src/core.ts")).toEqual({
+		count: 1,
+		alpha: expect.closeTo(finishedBand, 2),
+	});
+	expect(await splashOffenders(header("src/core.ts"))).toEqual([]);
+
+	// Undo: bright again at once.
+	await resetFile(page, fileSection(page, "src/core.ts"), "Unmark reviewed");
+	await expect(header("src/core.ts")).not.toHaveAttribute("data-finished");
+	await expectBright("src/core.ts");
+
+	// Crossed off counts as finished: the same green stain, the same band.
+	const renamed = fileSection(page, "docs/new.md");
+	await fileAction(renamed, "Cross off file");
+	await expect(fileProgress(renamed)).toContainText("crossed off");
+	await expectDried("docs/new.md");
+	expect((await band("docs/new.md")).alpha).toBeCloseTo(finishedBand, 2);
+	await undoFileCrossOff(page, renamed);
+	await expectBright("docs/new.md");
+	await expectNoPageOverflow(page);
+});

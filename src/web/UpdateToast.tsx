@@ -354,7 +354,7 @@ function Toast(props: {
 					className={`${CARD} min-h-12 justify-center`}
 				>
 					<span className="flex items-center gap-2 py-2 pr-2">
-						<SpinnerIcon className="shrink-0 text-accent" />
+						<SpinnerIcon />
 						<span className="min-w-0 truncate">
 							Updating to <b className="font-semibold">v{phase.version}</b>…
 						</span>

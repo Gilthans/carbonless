@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { EXTENSION_ID, TURN_PATH } from "../shared/extension.js";
 
 /**
  * Cookies ignore ports, so every crb instance on a host would share one
@@ -142,11 +143,27 @@ export function registerHostCheck(
 			site !== undefined &&
 			site !== "none" &&
 			site !== "same-origin" &&
-			!clickedFromAnotherSite(request)
+			!clickedFromAnotherSite(request) &&
+			!isExtensionTurnRead(request)
 		) {
 			return reply.code(403).send(forbidden);
 		}
 	});
+}
+
+/**
+ * The one cross-site exception (CAR-413, spec "The cross-site exception"):
+ * the Chrome extension's service worker reads the turn count with a GET
+ * whose Origin is the extension's. Exact raw path (no decoded or trailing
+ * spelling matches), exact method, exact origin; the loopback Host check
+ * and the access key still apply.
+ */
+function isExtensionTurnRead(request: FastifyRequest): boolean {
+	return (
+		request.method === "GET" &&
+		request.url.split("?")[0] === TURN_PATH &&
+		request.headers.origin === `chrome-extension://${EXTENSION_ID}`
+	);
 }
 
 /**

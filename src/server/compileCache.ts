@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { constants } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,4 +37,33 @@ export function compileCacheName(
 		// From source.
 	}
 	return "crb-dev";
+}
+
+/**
+ * How many modules this Node has in the compile cache `dir` (Node keeps
+ * them in a `<node version>-<arch>-<hash>…` folder per Node): 0 on a
+ * build's first start, when every module compiles anew (CAR-420's
+ * startup trace). Never throws: a missing folder is 0.
+ */
+export function compileCacheEntries(dir: string): number {
+	let count = 0;
+	try {
+		const prefix = `${process.version}-${process.arch}-`;
+		for (const e of readdirSync(dir, { withFileTypes: true })) {
+			if (e.isDirectory() && e.name.startsWith(prefix)) {
+				count += readdirSync(join(dir, e.name)).length;
+			}
+		}
+	} catch {
+		// None yet.
+	}
+	return count;
+}
+
+/** module.constants.compileCacheStatus's name for `status`. */
+export function compileCacheStatusName(status: number): string {
+	for (const [name, value] of Object.entries(constants.compileCacheStatus)) {
+		if (value === status) return name.toLowerCase();
+	}
+	return String(status);
 }

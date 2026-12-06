@@ -17,9 +17,20 @@
 # posted in Linear after a run turns it green on a rerun: `pnpm release
 # note` reruns the open PRs' checks, merge-ok reruns a red one, and editing
 # the description runs it again (`edited`).
+#
+# SECURITY: pull_request_target runs with the base repository's trust (its
+# secrets, this environment's key) on any PR, a fork's included. GitHub
+# blocks the event on public repositories by default; a repository Actions
+# policy allows it for this file only (Settings > Actions, "Allow
+# pull_request_target for release-note.yml only"; CAR-435). So this
+# workflow must never check out, install, build or run the PR's code (no
+# `ref: ${{ github.event.pull_request.head.sha }}`, no PR files executed
+# or loaded as config): treat everything from the PR as data. Renaming
+# this file needs that policy updated too.
 name: Release note
 
 on:
+  # Allowed for this workflow only, by a repository policy: see SECURITY above.
   pull_request_target:
     types: [opened, synchronize, reopened, edited]
     branches: [master]

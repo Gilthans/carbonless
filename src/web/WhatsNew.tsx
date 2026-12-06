@@ -36,6 +36,7 @@ import {
 	type UpdateNotes,
 } from "../shared/whatsNew";
 import { fetchJson } from "./api";
+import { FiligreeLabel, TITLE_FLOURISH } from "./brand/Filigree";
 import { fetchUpdate, UPDATE_KEY, useOfferCheck } from "./offerCheck";
 import { RelativeTime, useNow } from "./RelativeTime";
 import { SkeletonBar, Spinner } from "./Spinner";
@@ -671,14 +672,16 @@ export function WhatsNewModal(props: {
 							el?.setAttribute("autofocus", "");
 						}}
 						tabIndex={-1}
-						className="shrink-0 text-xl font-bold text-ink outline-none"
+						className="min-w-0 text-xl font-bold text-ink outline-none"
 					>
-						What's new
+						<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
 					</h2>
 					{info && version && (
 						<span
 							data-testid="whats-new-range"
-							className="min-w-0 truncate font-mono text-[13px] text-muted"
+							// Whole: the title's flourishes give way instead (it fits
+							// beside the title from 360px up).
+							className="min-w-0 shrink-0 truncate font-mono text-[13px] text-muted"
 						>
 							<span className="max-[400px]:hidden">
 								{range(info.current, version)}{" "}

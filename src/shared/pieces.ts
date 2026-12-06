@@ -324,37 +324,27 @@ export function fitRanges(
  * A hunk's lines in runs: context runs, and runs of changed lines with one
  * cluster key (or none) and one `blockPiece` (cutRunsAtBlocks). A changed
  * run is never merged into context, so an unkeyed removal shows, and is
- * marked, as a piece of its own; nor are orphan lines (DiffLine.orphan,
- * CAR-216) merged with other changed lines of their cluster: a run of them
- * is a piece of its own.
+ * marked, as a piece of its own.
  */
 export function lineRuns(
 	lines: readonly DiffLine[],
-): { key?: string; change: boolean; orphan?: true; lines: DiffLine[] }[] {
-	const out: {
-		key?: string;
-		change: boolean;
-		orphan?: true;
-		lines: DiffLine[];
-	}[] = [];
+): { key?: string; change: boolean; lines: DiffLine[] }[] {
+	const out: { key?: string; change: boolean; lines: DiffLine[] }[] = [];
 	for (const line of lines) {
 		const change = line.kind !== "context";
 		const key = change ? line.clusterKey : undefined;
-		const orphan = change && line.orphan === true;
 		const last = out.at(-1);
 		if (
 			last &&
 			last.change === change &&
 			last.key === key &&
-			last.lines[0]?.blockPiece === line.blockPiece &&
-			(last.orphan === true) === orphan
+			last.lines[0]?.blockPiece === line.blockPiece
 		) {
 			last.lines.push(line);
 		} else {
 			out.push({
 				...(key === undefined ? {} : { key }),
 				change,
-				...(orphan ? { orphan: true as const } : {}),
 				lines: [line],
 			});
 		}
@@ -392,9 +382,7 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
 			if (l.blockPiece !== undefined) next = Math.max(next, l.blockPiece + 1);
 		}
 		const lines = lineRuns(hunk.lines).flatMap((run) => {
-			// An orphan run (CAR-216) is a piece of its own already, and its
-			// removed lines have no old number here to find their block by.
-			if (!run.change || run.orphan) return run.lines;
+			if (!run.change) return run.lines;
 			const removed = run.lines.filter((l) => l.kind === "del");
 			const added = run.lines.filter((l) => l.kind === "add");
 			const sorted = run.lines.every((l, i) =>
@@ -468,16 +456,9 @@ export interface SincePiece {
 	 * (its display hunk's one matching, `whitespaceLines`) and held a human
 	 * mark at the compared patch set (`SinceWhitespace.marked`). "Ignore
 	 * whitespace" on leaves it out of the counts. Any doubt leaves it unset
-	 * (principle 2: it counts). An orphan piece (CAR-216) isn't on the
-	 * interdiff: its cluster's (Cluster.whitespaceOnly, against the base).
+	 * (principle 2: it counts).
 	 */
 	whitespaceOnly?: true;
-	/**
-	 * A run of orphan lines (DiffLine.orphan, CAR-216): changed lines of
-	 * its cluster unchanged since the compared patch set but no change
-	 * reviewed there, nothing carried; it owns exactly them.
-	 */
-	orphan?: true;
 	/**
 	 * A file-level change of the interdiff (a mode, a binary file, a
 	 * submodule pointer: its label, as the full diff labels it) that no
@@ -504,7 +485,8 @@ export const fileLevelSides = (): { old: LineRanges; new: LineRanges } => ({
  * What sincePieces needs to cut whitespace-only runs (CAR-218): the
  * interdiff's whitespace-only lines (`whitespaceLines` of each display
  * hunk, the matching the view's `~` rows read), and whether a line held a
- * human mark at the compared patch set (its counterpart there, traced).
+ * mark at the compared patch set, the reviewer's own or one carried into
+ * it (its counterpart there, traced).
  */
 export interface SinceWhitespace {
 	lines: ReadonlySet<DiffLine>;
@@ -539,7 +521,6 @@ export function sincePieces(
 					hunk: h,
 					line: at,
 					...(run.key === undefined ? {} : { key: run.key }),
-					...(run.orphan ? { orphan: true as const } : {}),
 					owns: null,
 					old: fromIndexes(
 						run.lines.flatMap((l) =>
@@ -552,14 +533,7 @@ export function sincePieces(
 						),
 					),
 				};
-				// An orphan run (CAR-216) isn't on the interdiff: it is read
-				// against the base, so it is whitespace-only as its cluster is.
-				const cluster = run.key === undefined ? undefined : byKey.get(run.key);
-				if (
-					run.orphan
-						? cluster?.kind === "lines" && cluster.whitespaceOnly === true
-						: ws && run.lines.every((l) => ws.lines.has(l) && ws.marked(l))
-				) {
+				if (ws && run.lines.every((l) => ws.lines.has(l) && ws.marked(l))) {
 					piece.whitespaceOnly = true;
 				}
 				out.push(piece);
@@ -592,23 +566,19 @@ export function sincePieces(
 		});
 	}
 	// A cluster's own piece is chipped only when it shows nothing but
-	// removals (the author took lines out there): "removed"; an orphan
-	// piece by a chip of its own.
+	// removals (the author took lines out there): "removed".
 	for (const piece of out) {
 		if (!piece.owns) continue;
-		if (piece.new.length === 0 && !piece.orphan) piece.kind = "removed";
+		if (piece.new.length === 0) piece.kind = "removed";
 		else delete piece.kind;
 	}
-	// An orphan piece that owns none of its cluster's lines would mark
-	// nothing: none (its lines stay to read, in the full diff).
-	return out.filter((piece) => !piece.orphan || piece.owns);
+	return out;
 }
 
 /**
  * Changed runs cut where membership in `ws.lines` changes (each piece all
- * whitespace-only lines, or none); context runs, orphan runs (CAR-216:
- * whitespace-only as their cluster is) and, without `ws`, every run as it
- * is.
+ * whitespace-only lines, or none); context runs and, without `ws`, every
+ * run as it is.
  */
 function wsRuns(
 	runs: ReturnType<typeof lineRuns>,
@@ -617,7 +587,7 @@ function wsRuns(
 	if (!ws) return runs;
 	const out: ReturnType<typeof lineRuns> = [];
 	for (const run of runs) {
-		if (!run.change || run.orphan) {
+		if (!run.change) {
 			out.push(run);
 			continue;
 		}
@@ -810,10 +780,11 @@ export function viewOfLines(
 /**
  * One unit of the since view, what its counts count (owner, 2026-11-08:
  * "all the counts should be related to the interdiff, not the base diff"):
- * a piece (its shown lines), or the rest of a reworked or new cluster no
- * piece owns (lines unchanged since a line not reviewed then, or a cluster
- * the interdiff doesn't show at all): that rest is only in the full diff,
- * and stays to read until marked there.
+ * a piece (its shown lines), or a file-level cluster whose change is new
+ * since the compared patch set. With every rest counted (`rests: "all"`:
+ * no interdiff, or the full diff's per-file state), also the rest of a
+ * cluster no piece owns. A rest unchanged since is never the since view's
+ * (CAR-444): only the full diff shows and counts it.
  */
 export interface SinceUnit {
 	/** The file's index in the answer. */
@@ -825,7 +796,10 @@ export interface SinceUnit {
 	state: ClusterState;
 	/** Its lines not marked yet (all of an unmarked piece's). */
 	open: number;
-	/** The rest of a cluster no piece owns: only the full diff shows those lines. */
+	/**
+	 * The rest of a cluster no piece owns: with every rest counted, or a
+	 * file-level cluster's whose change is new since (no lines).
+	 */
 	rest?: true;
 	/**
 	 * "Ignore whitespace" on leaves it out of the counts
@@ -850,6 +824,8 @@ export interface UnitFile {
 		lines?: { reviewed?: LineRanges; crossed?: LineRanges };
 	}[];
 	pieces?: SincePiece[];
+	/** The interdiff changes the file at file level (RereviewAnswer's). */
+	fileLevelSince?: true;
 }
 
 /**
@@ -857,12 +833,22 @@ export interface UnitFile {
  * `clustersOf` gives a file's clusters of the viewed snapshot with their
  * states (none for a file only the interdiff has); `marks` the patch set's
  * marks on pieces that own no line of it.
+ *
+ * `rests: "shown"` (the since view with an interdiff): it shows only what
+ * changed between the two patch sets (CAR-444), and counts only that: its
+ * pieces, and a file-level cluster whose file the interdiff changes at
+ * file level (`fileLevelSince`). A rest unchanged since (left unreviewed
+ * or unticked, lines or file level) is the full diff's to count, never
+ * this view's. `rests: "all"` (no interdiff: the view shows whole
+ * clusters; or the full diff's per-file state): what no piece owns is a
+ * unit too.
  */
 export function sinceUnits(
 	files: readonly UnitFile[],
 	since: number,
 	clustersOf: (index: number) => readonly ClusterView[],
 	marks: readonly SinceMark[] | undefined,
+	rests: "shown" | "all" = "shown",
 ): SinceUnit[] {
 	const out: SinceUnit[] = [];
 	for (const file of files) {
@@ -877,14 +863,8 @@ export function sinceUnits(
 		const owned = new Map<string, LineRanges>();
 		const base = { index: file.index, path: file.path };
 		for (const p of file.pieces ?? []) {
-			// An orphan's removed lines have no number here: its own lines.
 			// A file-level piece has none (its line 0 is the change itself).
-			const lines =
-				p.file !== undefined
-					? 0
-					: p.orphan && p.owns
-						? size(p.owns)
-						: size(p.old) + size(p.new);
+			const lines = p.file !== undefined ? 0 : size(p.old) + size(p.new);
 			const cluster = p.key === undefined ? undefined : clusters.get(p.key);
 			if (p.owns && cluster && p.key !== undefined) {
 				owned.set(p.key, union(owned.get(p.key) ?? [], p.owns));
@@ -918,9 +898,13 @@ export function sinceUnits(
 		}
 		// What no piece owns of a cluster: one unit, for a reworked or new
 		// one, and for any other whose mark is not the engine's carry (the
-		// reviewer unticked or re-marked it): principle 2, nothing unmarked
-		// is left out of the count.
+		// reviewer unticked or re-marked it). Shown rests only: a file-level
+		// one whose change is new since; the rest is unchanged since, the
+		// full diff's to count (CAR-444).
 		for (const c of clusters.values()) {
+			if (rests === "shown" && (c.lines > 0 || !file.fileLevelSince)) {
+				continue;
+			}
 			const engine = kinds.get(c.key);
 			const kind =
 				engine === "reworked" || engine === "new"

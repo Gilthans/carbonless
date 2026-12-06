@@ -226,6 +226,25 @@ export const blobUrl = (
 		})}`,
 	);
 
+/**
+ * The bytes at repo path `path` (the tree route, CAR-268), for an image a
+ * rendered Markdown file embeds that the PR didn't change: at the head of
+ * the snapshot with this `revision`, or with `from`, patch set `from`'s
+ * head (the since view's old side). The server checks the path.
+ */
+export const treeBlobUrl = (
+	revision: string,
+	path: string,
+	from?: number,
+): string =>
+	reviewApiPath(
+		`/api/tree/blob?${new URLSearchParams({
+			revision,
+			path,
+			...(from === undefined ? {} : { from: String(from) }),
+		})}`,
+	);
+
 /** The engine's answer for patch set `from` to a patch set or a head (RereviewAnswer). */
 const fetchRereview = (from: number, to: RereviewTo) =>
 	request<RereviewAnswer | { pending: true }>(
@@ -362,6 +381,10 @@ export const sessionQuery = queryOptions({
 	queryKey: ["session"],
 	queryFn: fetchSession,
 	staleTime: Number.POSITIVE_INFINITY,
+	// A failed load stays failed, with its Retry (App), until the reviewer
+	// retries: each page that mounts (a lazy one, late) would otherwise ask
+	// again, the header flickering between the error and loading (CAR-432).
+	retryOnMount: false,
 });
 
 /** The snapshot's count's key: by base and head, as the server counts it. */

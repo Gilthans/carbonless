@@ -88,7 +88,7 @@ function Bar(props: { info: UpdateInfo; reason: string }) {
 						className={UPDATE_BUTTON}
 					>
 						{busy ? (
-							<SpinnerIcon className="shrink-0" />
+							<SpinnerIcon />
 						) : (
 							<DownloadIcon size={16} aria-hidden className="shrink-0" />
 						)}
@@ -109,7 +109,7 @@ function Bar(props: { info: UpdateInfo; reason: string }) {
 				data-testid="withdrawn-fix-coming"
 				className="flex min-h-10 shrink-0 items-center gap-1.5 text-muted"
 			>
-				<SpinnerIcon className="shrink-0" />
+				<SpinnerIcon />
 				Fix coming
 			</span>
 		);

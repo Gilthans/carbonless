@@ -21,6 +21,7 @@ import {
 import {
 	expectNoPageOverflow,
 	marksReady,
+	marksStored,
 	openFiles,
 	progress,
 } from "./files-ui";
@@ -762,6 +763,8 @@ test("one-tap questions (CAR-203): a first review's fill the box; PS1 the new PR
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
+	// PS1 stored before the push and the reload read it.
+	await marksStored(page);
 	p.moveHead({
 		message: "more",
 		files: { [CALC]: "export const total = 0;\n" },

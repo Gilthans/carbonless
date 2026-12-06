@@ -370,7 +370,9 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 			const out = openServeLog(r.log);
 			const child = spawn(r.execPath, args, {
 				cwd: r.cwd,
-				env: r.env,
+				// When it was spawned: crb's startup trace shows the wait
+				// before Node starts (src/server/startup.ts, CAR-420).
+				env: { ...r.env, CRB_SPAWNED_AT: String(Date.now()) },
 				detached: true,
 				stdio: ["ignore", out, out],
 				windowsHide: true,

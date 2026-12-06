@@ -541,14 +541,7 @@ function VersionSection() {
 							aria-busy={check.isPending || undefined}
 							className={`${BUTTON} ml-auto`}
 						>
-							<SyncIcon
-								aria-hidden
-								className={
-									check.isPending
-										? "animate-spin motion-reduce:animate-none"
-										: ""
-								}
-							/>
+							{check.isPending ? <SpinnerIcon /> : <SyncIcon aria-hidden />}
 							Check for updates
 						</button>
 					</Row>
@@ -574,7 +567,7 @@ export function GlobalSettingsPage() {
 	const router = useRouter();
 	const canGoBack = useCanGoBack();
 	return (
-		<div className="min-h-screen bg-canvas font-sans text-ink">
+		<div className="min-h-screen font-sans text-ink">
 			<header className="border-b border-line bg-surface header-glow">
 				<div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-6">
 					{canGoBack && (

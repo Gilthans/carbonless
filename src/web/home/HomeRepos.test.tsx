@@ -262,6 +262,167 @@ describe("Home's repos", () => {
 		expect(screen.queryAllByTestId("row-skeleton")).toHaveLength(0);
 	});
 
+	it("a repo the server is refreshing: its saved rows show at once with the spinner and counts; the held refresh's rows replace them (CAR-415)", async () => {
+		const refresh = held();
+		const old = [1, 2].map((n) =>
+			row({
+				number: n,
+				title: `API ${n}`,
+				updatedAt: `2026-10-0${5 - n}T00:00:00Z`,
+			}),
+		);
+		const fresh = [
+			row({
+				number: 1,
+				title: "API 1 renamed",
+				updatedAt: "2026-10-06T00:00:00Z",
+			}),
+			...old.slice(1),
+		];
+		const answer = (rows: typeof old, refreshing: boolean) => ({
+			repo: "acme/api",
+			rows,
+			refreshedAt: "2026-10-05T00:00:00Z",
+			error: null,
+			failures: 0,
+			complete: true,
+			refreshing,
+			progress: 0,
+		});
+		const api = fakeApi(
+			view({}, { view: { name: "My PRs", repos: ["acme/api"] } }),
+			{
+				"GET /api/home/repos/acme/api": async ({ url }) => {
+					if (!url.includes("wait=1")) return answer(old, true);
+					await refresh.gate;
+					return answer(fresh, false);
+				},
+			},
+		);
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(titles("Mine")).toEqual(["API 1", "API 2"]));
+		// Saved rows are whole: counted, the chip ready, the spinner by the
+		// view's name turning while the refresh is out.
+		expect(chip("acme/api")).toHaveAttribute("data-state", "ready");
+		expect(within(section("Mine")).getByRole("heading")).toHaveTextContent(
+			/Mine\s*2/,
+		);
+		await waitFor(() =>
+			expect(repoGets(api.calls, "acme/api").map((c) => c.url)).toContain(
+				"/api/home/repos/acme/api?whole=1&wait=1",
+			),
+		);
+		expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
+		expect(titles("Mine")).toEqual(["API 1", "API 2"]);
+		refresh.release();
+		await waitFor(() =>
+			expect(titles("Mine")).toEqual(["API 1 renamed", "API 2"]),
+		);
+		await waitFor(() =>
+			expect(screen.queryByRole("status", { name: "Loading" })).toBeNull(),
+		);
+	});
+
+	it("old rows show greyed and busy while their repo refreshes, the chip spinning; a fresh row shows as ever; refreshed, full strength (CAR-415)", async () => {
+		const refresh = held();
+		const rows = (stale: boolean) => [
+			row({
+				number: 1,
+				title: "API old",
+				...(stale ? { stale: "refreshing" as const } : {}),
+			}),
+			row({ number: 2, title: "API fresh" }),
+		];
+		const answer = (refreshing: boolean) => ({
+			repo: "acme/api",
+			rows: rows(refreshing),
+			refreshedAt: "2026-10-05T00:00:00Z",
+			error: null,
+			failures: 0,
+			complete: true,
+			refreshing,
+			progress: 0,
+		});
+		fakeApi(view({}, { view: { name: "My PRs", repos: ["acme/api"] } }), {
+			"GET /api/home/repos/acme/api": async ({ url }) => {
+				if (!url.includes("wait=1")) return answer(true);
+				await refresh.gate;
+				return answer(false);
+			},
+		});
+		renderWithQuery(<HomePage />);
+		const rowOf = async (title: string) =>
+			(await screen.findByText(title)).closest("li") as HTMLElement;
+		const old = await rowOf("API old");
+		const fresh = await rowOf("API fresh");
+		expect(old).toHaveAttribute("aria-busy", "true");
+		expect(old).toHaveAttribute("data-stale", "refreshing");
+		// Its content greyed, never the <li> (its popovers stay on top).
+		expect(old.className).not.toMatch(/opacity/);
+		const title = old.querySelector('[data-col="title"]') as HTMLElement;
+		expect(title.className).toMatch(/\bopacity-50\b/);
+		within(old).getByRole("img", { name: "Refreshing" });
+		expect(fresh).not.toHaveAttribute("aria-busy");
+		expect(
+			(fresh.querySelector('[data-col="title"]') as HTMLElement).className,
+		).not.toMatch(/opacity/);
+		expect(within(fresh).queryByRole("img", { name: "Refreshing" })).toBeNull();
+		within(chip("acme/api") as HTMLElement).getByRole("img", {
+			name: "Refreshing acme/api",
+		});
+		// Counted as they are: the saved values are real.
+		expect(within(section("Mine")).getByRole("heading")).toHaveTextContent(
+			/Mine\s*2/,
+		);
+		refresh.release();
+		await waitFor(() =>
+			expect(screen.getByText("API old").closest("li")).not.toHaveAttribute(
+				"aria-busy",
+			),
+		);
+		const after = screen.getByText("API old").closest("li") as HTMLElement;
+		expect(after).not.toHaveAttribute("data-stale");
+		expect(
+			(after.querySelector('[data-col="title"]') as HTMLElement).className,
+		).not.toMatch(/opacity/);
+		expect(within(after).queryByRole("img", { name: "Refreshing" })).toBeNull();
+		expect(
+			within(chip("acme/api") as HTMLElement).queryByRole("img", {
+				name: "Refreshing acme/api",
+			}),
+		).toBeNull();
+	});
+
+	it("an old row its refresh didn't reach (it failed) is marked Not refreshed: not greyed, not like a fresh one (CAR-415)", async () => {
+		fakeApi(
+			view(
+				{
+					mine: [
+						row({ number: 1, title: "API old", stale: "unrefreshed" }),
+						row({ number: 2, title: "API fresh" }),
+					],
+				},
+				{
+					view: { name: "My PRs", repos: ["acme/api"] },
+					repos: {
+						"acme/api": { error: "Rate limited by GitHub", failures: 1 },
+					},
+				},
+			),
+		);
+		renderWithQuery(<HomePage />);
+		const old = (await screen.findByText("API old")).closest(
+			"li",
+		) as HTMLElement;
+		within(old).getByRole("img", { name: "Not refreshed" });
+		expect(old).not.toHaveAttribute("aria-busy");
+		expect(old.className).not.toMatch(/opacity/);
+		const fresh = screen.getByText("API fresh").closest("li") as HTMLElement;
+		expect(
+			within(fresh).queryByRole("img", { name: "Not refreshed" }),
+		).toBeNull();
+	});
+
 	it("a whole list stays whole: Refresh on a cold server asks for a whole answer, never shrinks to a batch (CAR-290 fix round 1)", async () => {
 		const all = [1, 2, 3].map((n) =>
 			row({
