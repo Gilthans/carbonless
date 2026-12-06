@@ -8,7 +8,7 @@ import { compareRows } from "../../shared/homeSections";
  * in localStorage (owner, 2026-12-06: "Sorting order should be remembered
  * in local storage").
  */
-export const SORT_KEYS = [
+const SORT_KEYS = [
 	"repo",
 	"title",
 	"status",
