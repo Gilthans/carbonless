@@ -34,7 +34,7 @@ import { tracer } from "./trace.js";
  * POST /api/_test/limits `{ imageMaxBytes: n | null }`: lowers the blob
  *   route's size cap (so a test needs no 50 MB fixture); null, or a reset,
  *   puts the default back. Answers the limits now in force.
- * POST /api/_test/home-age `{ ms: n }`: ages Home's data by n ms
+ * POST /api/_test/turn-age `{ ms: n }`: ages Home's data by n ms
  *   (HomeService.ageForTests), so a test needs no wait for the extension's
  *   turn refresh. 404 when crb runs without Home.
  * POST /api/_test/placing `{ fail: "message" | null }`: every placement
@@ -182,7 +182,7 @@ export async function registerTestHooks(
 			};
 		});
 		scope.post<{ Body: unknown }>(
-			"/api/_test/home-age",
+			"/api/_test/turn-age",
 			async (request, reply) => {
 				const ms = (request.body as { ms?: unknown } | null)?.ms;
 				if (!options.home) return reply.status(404).send({ error: "No Home" });

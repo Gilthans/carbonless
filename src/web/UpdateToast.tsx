@@ -15,16 +15,29 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { UpdateInfo } from "../shared/update";
+import type { BusyReport, UpdateInfo } from "../shared/update";
 import { ApiError, fetchJson } from "./api";
-import { useUnsaved } from "./files/useSetStates";
+import { useTypedUnsent, useUnsaved } from "./files/useSetStates";
+import {
+	checkingTrigger,
+	checkOffer,
+	fetchUpdate,
+	OFFER_CHECK_KEY,
+	UPDATE_KEY,
+	useOfferCheck,
+} from "./offerCheck";
 import { SpinnerIcon } from "./Spinner";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
+import {
+	recheckTypedFields,
+	typedFieldsDirty,
+	watchTypedFields,
+} from "./typedFields";
 import { Command, IconButton } from "./UpdateCommand";
 import { WhatsNewModal } from "./WhatsNew";
 
-export { Command };
+export { Command, fetchUpdate, UPDATE_KEY };
 
 /** How often the page asks whether an update is on offer, when none is. */
 const UPDATE_POLL_MS = 10 * 60_000;
@@ -34,6 +47,12 @@ const UPDATE_POLL_MS = 10 * 60_000;
  * RESTART_GRACE_MS before it stops).
  */
 const UPDATE_WATCH_MS = 5_000;
+/**
+ * How often, while auto-install is on and nothing is on offer (CAR-423):
+ * crb may install a version this page hasn't seen offered, and the page
+ * must see it came back on another version.
+ */
+const UPDATE_AUTO_POLL_MS = 15_000;
 /** How often, while crb hasn't finished its first check (it just started). */
 const UPDATE_FIRST_CHECK_MS = 3_000;
 /** How often an updating page asks whether crb is back. */
@@ -42,26 +61,85 @@ export const BACK_POLL_MS = 1_000;
 export const BACK_LIMIT_MS = 5 * 60_000;
 
 const DISMISSED = "crb:update-dismissed";
+/** The auto-installed version whose toast was opened or dismissed. */
+const INSTALLED_SEEN = "crb:update-installed-seen";
 
-export const UPDATE_KEY = ["update"] as const;
+/**
+ * How often a tab with something typed and unsent says so again (the
+ * server forgets a tab's "busy" after BUSY_TTL_MS,
+ * src/server/update/idle.ts).
+ */
+export const BUSY_REPORT_MS = 30_000;
 
-export const fetchUpdate = () =>
-	fetchJson<UpdateInfo>("/api/update", { cache: "no-store" });
-
-function readDismissed(): string | null {
+/** This page's id in its busy reports. */
+const TAB = (() => {
 	try {
-		return globalThis.localStorage?.getItem(DISMISSED) ?? null;
+		return globalThis.crypto.randomUUID();
+	} catch {
+		return `tab-${Math.random().toString(36).slice(2)}`;
+	}
+})();
+
+function readDismissed(key = DISMISSED): string | null {
+	try {
+		return globalThis.localStorage?.getItem(key) ?? null;
 	} catch {
 		return null;
 	}
 }
 
-function writeDismissed(version: string): void {
+function writeDismissed(version: string, key = DISMISSED): void {
 	try {
-		globalThis.localStorage?.setItem(DISMISSED, version);
+		globalThis.localStorage?.setItem(key, version);
 	} catch {
 		// Dismissed for this page only.
 	}
+}
+
+const sendBusy = (busy: boolean) =>
+	fetchJson<null>("/api/update/busy", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ tab: TAB, busy } satisfies BusyReport),
+	}).catch(() => null);
+
+/**
+ * Where auto-install can be on (CAR-423): tells crb whether this page has
+ * anything typed and unsent (useTypedUnsent), again every BUSY_REPORT_MS
+ * while it has, so an auto-install waits for it. Says "not busy" once it
+ * clears (or updates turn out to be by hand).
+ */
+function BusyReporter() {
+	const busy = useTypedUnsent();
+	const said = useRef(false);
+	const busyNow = useRef(busy);
+	busyNow.current = busy;
+	useEffect(() => {
+		if (!busy) {
+			if (said.current) void sendBusy(false);
+			said.current = false;
+			return;
+		}
+		said.current = true;
+		void sendBusy(true);
+		// Each re-report looks at the fields again first: a pane that
+		// closed with no event after it stops counting (and "not busy" goes
+		// out from the render that follows).
+		const timer = window.setInterval(() => {
+			recheckTypedFields();
+			window.setTimeout(() => {
+				if (busyNow.current) void sendBusy(true);
+			}, 0);
+		}, BUSY_REPORT_MS);
+		return () => window.clearInterval(timer);
+	}, [busy]);
+	useEffect(
+		() => () => {
+			if (said.current) void sendBusy(false);
+		},
+		[],
+	);
+	return null;
 }
 
 type Phase =
@@ -84,6 +162,8 @@ export interface UpdateFlow {
 	whatsNew: () => void;
 }
 
+type WhatsNewOpen = false | "offer" | "installed";
+
 const FlowContext = createContext<UpdateFlow | null>(null);
 
 /** The update flow of the page's UpdateToast (null outside one). */
@@ -99,13 +179,23 @@ export const useUpdateFlow = (): UpdateFlow | null => useContext(FlowContext);
  */
 export function UpdateToast(props: { children?: ReactNode }) {
 	const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-	const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+	const [whatsNewOpen, setWhatsNewOpen] = useState<WhatsNewOpen>(false);
 	const update = useRef<UpdateFlow["update"]>(async () => {});
 	// One stable function for the pages: the latest Update behind it.
 	const [flowUpdate] = useState(
 		() => (version: string) => update.current(version),
 	);
-	const [whatsNew] = useState(() => () => setWhatsNewOpen(true));
+	const client = useQueryClient();
+	// Opening it checks once more (CAR-422): a tap (no hover) or a quick
+	// click still gets the newest version, replacing the shown one in place.
+	const [whatsNew] = useState(() => () => {
+		checkOffer(client);
+		setWhatsNewOpen("offer");
+	});
+	// What an auto-install installed (CAR-423): its notes, nothing to check.
+	const [whatsNewInstalled] = useState(
+		() => () => setWhatsNewOpen("installed"),
+	);
 	// Updating (or back, waiting for a reload): no notes to read, and an
 	// ask made then never opens later by itself.
 	const busy = phase.kind === "updating" || phase.kind === "back";
@@ -117,20 +207,26 @@ export function UpdateToast(props: { children?: ReactNode }) {
 		queryFn: fetchUpdate,
 		enabled: false,
 	});
+	const data = info.data;
 	return (
 		<FlowContext.Provider value={{ phase, update: flowUpdate, whatsNew }}>
 			{props.children}
+			{/* Wherever auto-install could be on (not only while it is: a tab
+			    must have said so before another tab turns it on). */}
+			{data && data.checksOff === null && !data.byHand && <BusyReporter />}
 			<Toast
 				phase={phase}
 				setPhase={setPhase}
 				updateRef={update}
 				whatsNew={whatsNew}
+				whatsNewInstalled={whatsNewInstalled}
 			/>
 			<WhatsNewModal
-				open={whatsNewOpen && !busy}
+				open={whatsNewOpen !== false && !busy}
 				onClose={() => setWhatsNewOpen(false)}
-				info={info.data}
+				info={data}
 				onUpdate={(version) => void flowUpdate(version)}
+				installed={whatsNewOpen === "installed"}
 			/>
 		</FlowContext.Provider>
 	);
@@ -141,22 +237,34 @@ function Toast(props: {
 	setPhase: (phase: Phase) => void;
 	updateRef: { current: UpdateFlow["update"] };
 	whatsNew: () => void;
+	whatsNewInstalled: () => void;
 }) {
 	const { phase, setPhase } = props;
 	const client = useQueryClient();
-	const [dismissed, setDismissed] = useState<string | null>(readDismissed);
+	const [dismissed, setDismissed] = useState<string | null>(() =>
+		readDismissed(),
+	);
+	const [installedSeen, setInstalledSeen] = useState<string | null>(() =>
+		readDismissed(INSTALLED_SEEN),
+	);
 	const [failureDismissed, setFailureDismissed] = useState<string | null>(null);
 	const unsaved = useUnsaved();
+	// Pointing at the offer checks once more (CAR-422).
+	const offer = useOfferCheck();
 	const unsavedNow = useRef(unsaved);
 	unsavedNow.current = unsaved;
 	// crb runs `version` now: this page's code is the old one. Reloads at
 	// once with nothing unsaved; else offers Reload, and leaving asks as
 	// always (an ask the reviewer answered at Update covered only what was
 	// unsaved then, and another tab's Update asked nothing here).
+	// Typed text no store keeps (typedFields.ts) asks too: a restart the
+	// reviewer didn't start (an auto-install) never reloads it away.
+	useEffect(() => watchTypedFields(), []);
 	const back = useCallback(
 		(version: string) => {
-			if (unsavedNow.current) setPhase({ kind: "back", version });
-			else window.location.reload();
+			if (unsavedNow.current || typedFieldsDirty()) {
+				setPhase({ kind: "back", version });
+			} else window.location.reload();
 		},
 		[setPhase],
 	);
@@ -176,7 +284,9 @@ function Toast(props: {
 							q.state.data.checksOff === null &&
 							q.state.data.lastChecked === null
 						? UPDATE_FIRST_CHECK_MS
-						: UPDATE_POLL_MS,
+						: q.state.data?.autoInstall
+							? UPDATE_AUTO_POLL_MS
+							: UPDATE_POLL_MS,
 	});
 	const data = info.data;
 
@@ -195,14 +305,26 @@ function Toast(props: {
 	// crb now runs the version that was on offer (another tab's update this
 	// page didn't see start): this page's code is the old one, reload.
 	const offered = useRef<string | null>(null);
+	// The version crb ran when this page last looked.
+	const running = useRef<string | null>(null);
 	useEffect(() => {
 		if (!data) return;
 		if (offered.current !== null && data.current === offered.current) {
 			offered.current = null;
+			running.current = data.current;
 			back(data.current);
 			return;
 		}
 		if (data.available) offered.current = data.available;
+	}, [data, back]);
+	// crb came back on another version this page never saw offered (an
+	// auto-install, CAR-423, between two polls): the same as above.
+	useEffect(() => {
+		if (!data) return;
+		if (running.current !== null && data.current !== running.current) {
+			back(data.current);
+		}
+		running.current = data.current;
 	}, [data, back]);
 
 	// Updating: wait for crb to answer with the new version, then reload.
@@ -292,8 +414,10 @@ function Toast(props: {
 			return;
 		}
 		setPhase({ kind: "updating", version, since: Date.now() });
-		// A poll still out must not land after the POST's answer, over it.
+		// A poll (or a soft check) still out must not land after the
+		// POST's answer, over it.
 		await client.cancelQueries({ queryKey: UPDATE_KEY });
+		await client.cancelQueries({ queryKey: OFFER_CHECK_KEY });
 		try {
 			const answer = await fetchJson<UpdateInfo>("/api/update", {
 				method: "POST",
@@ -302,6 +426,22 @@ function Toast(props: {
 			});
 			client.setQueryData(UPDATE_KEY, answer);
 		} catch (error) {
+			// Refused because the offer moved on since it was shown (a newer
+			// one found meanwhile, CAR-422): never that one silently; What's
+			// new shows it, for the reviewer to confirm.
+			if (error instanceof ApiError && error.status === 409) {
+				const now = await fetchUpdate().catch(() => null);
+				if (
+					now?.state === "idle" &&
+					now.available !== null &&
+					now.available !== version
+				) {
+					client.setQueryData(UPDATE_KEY, now);
+					setPhase({ kind: "idle" });
+					props.whatsNew();
+					return;
+				}
+			}
 			// Unreachable: it may be stopping already; the wait tells.
 			if (error instanceof ApiError && error.status !== 0) {
 				setPhase({
@@ -424,6 +564,65 @@ function Toast(props: {
 		);
 	}
 
+	// Auto-installed (CAR-423): what it installed, until opened or dismissed.
+	const installed = data?.installed;
+	if (installed && installed.version !== installedSeen) {
+		const seen = () => {
+			writeDismissed(installed.version, INSTALLED_SEEN);
+			setInstalledSeen(installed.version);
+		};
+		return (
+			<ToastSlot>
+				<div
+					role="status"
+					data-testid="update-toast"
+					data-state="installed"
+					className={`${CARD} min-h-12 justify-center`}
+				>
+					<div className="flex items-center gap-1">
+						<Tooltip
+							content={`What's new in v${installed.version}`}
+							describe={false}
+						>
+							{(trigger) => (
+								<button
+									type="button"
+									{...trigger}
+									data-testid="update-open"
+									onClick={() => {
+										seen();
+										props.whatsNewInstalled();
+									}}
+									className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-3 text-left hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent"
+								>
+									<CheckCircleIcon
+										size={16}
+										aria-hidden
+										className="shrink-0 text-ok"
+									/>
+									<span className="min-w-0 truncate">
+										<b className="font-semibold">Updated</b>{" "}
+										<span className="font-mono text-ink-soft">
+											v{installed.version}
+										</span>
+									</span>
+									<ChevronRightIcon
+										size={16}
+										aria-hidden
+										className="ml-auto shrink-0 text-muted"
+									/>
+								</button>
+							)}
+						</Tooltip>
+						<IconButton label="Dismiss" onClick={seen}>
+							<XIcon size={16} aria-hidden />
+						</IconButton>
+					</div>
+				</div>
+			</ToastSlot>
+		);
+	}
+
 	// Running a withdrawn version: the Withdrawn banner offers it (one offer).
 	if (!data?.available || data.available === dismissed || data.withdrawn) {
 		return null;
@@ -443,16 +642,22 @@ function Toast(props: {
 						{(trigger) => (
 							<button
 								type="button"
-								{...trigger}
+								{...checkingTrigger(trigger, offer.check)}
 								data-testid="update-open"
+								aria-busy={offer.checking || undefined}
 								onClick={props.whatsNew}
 								className="-ml-2 flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-line-strong bg-pressed px-3 text-left hover:border-accent hover:brightness-125 focus-visible:outline-2 focus-visible:outline-accent active:translate-y-px active:brightness-100 motion-reduce:active:translate-y-0"
 							>
-								<DownloadIcon
-									size={16}
-									aria-hidden
-									className="shrink-0 text-accent"
-								/>
+								{/* Checking for a newer one: the spinner in the icon's place. */}
+								{offer.checking ? (
+									<SpinnerIcon className="shrink-0 text-accent" />
+								) : (
+									<DownloadIcon
+										size={16}
+										aria-hidden
+										className="shrink-0 text-accent"
+									/>
+								)}
 								<span className="min-w-0 truncate">
 									<b className="font-semibold">Update available</b>{" "}
 									<span className="font-mono text-ink-soft">v{version}</span>
