@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, resolve, sep } from "node:path";
+import { PRESET_NAME } from "../shared/preset/marker.js";
 import { Activity, beginStep, phase, runIn, waitOn } from "./activity.js";
 import { readObject } from "./catFile.js";
 import { GhError } from "./errors.js";
@@ -1386,4 +1387,69 @@ async function refFormatOk(path: string, base: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+// ---- preset branches (CAR-334) ---------------------------------------------
+
+/**
+ * The tip of `branch` on origin, or null when origin has no such branch:
+ * one `git ls-remote` with gh's login. Only a preset branch's name
+ * (PRESET_NAME) is ever asked; any other is refused without running git.
+ * Throws when git fails.
+ */
+export async function lsRemoteBranch(
+	path: string,
+	branch: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	if (!PRESET_NAME.test(branch)) throw new Error("not a preset branch");
+	const ref = `refs/heads/${branch}`;
+	const result = await runGitFull(
+		path,
+		[...GH_CREDENTIALS, "ls-remote", "origin", ref],
+		{
+			env: { GIT_TERMINAL_PROMPT: "0", ...(await fetchAuthEnv(path)) },
+			allowFailure: true,
+			timeoutMs: FETCH_COMMIT_TIMEOUT_MS,
+			...(signal ? { signal } : {}),
+		},
+	);
+	if (result.code !== 0 || result.timedOut) {
+		throw new GitError(
+			`git ls-remote failed: ${result.stderr.trim().split("\n")[0] ?? ""}`,
+		);
+	}
+	for (const line of result.stdout.toString("utf8").split(/\r?\n/)) {
+		const [oid, name] = line.split("\t");
+		if (name === ref && oid && OID.test(oid)) return oid;
+	}
+	return null;
+}
+
+/**
+ * Fetches preset branch `branch` into the clone by its tip's OID (no local
+ * ref: what it names stays reachable from the commit fetched) and gives
+ * that OID; null when origin has no such branch. The fetch runs under the
+ * clone's lock, within FETCH_COMMIT_TIMEOUT_MS. Throws when git fails.
+ */
+export async function fetchBranchOid(
+	path: string,
+	branch: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const tip = await lsRemoteBranch(path, branch, signal);
+	if (tip === null) return null;
+	if ((await missingCommits(path, [tip], signal)).length === 0) return tip;
+	await withRepoLock(path, async () => {
+		const result = await fetchOrigin(path, [tip], {
+			timeoutMs: FETCH_COMMIT_TIMEOUT_MS,
+			...(signal ? { signal } : {}),
+		});
+		if (result.code !== 0 || result.timedOut) {
+			throw new GitError(
+				`git fetch failed: ${result.stderr.trim().split("\n")[0] ?? ""}`,
+			);
+		}
+	});
+	return tip;
 }

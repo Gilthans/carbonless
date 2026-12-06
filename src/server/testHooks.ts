@@ -9,6 +9,7 @@ import { clearSnapshotCaches } from "./diff/snapshot.js";
 import { ghRunning } from "./gh.js";
 import { gitChildren } from "./git.js";
 import type { HomeService } from "./home/homeService.js";
+import { presetTestHooks } from "./preset/fetch.js";
 import type { SessionRegistry } from "./registry.js";
 import { placingHooks } from "./session.js";
 import { tracer } from "./trace.js";
@@ -48,6 +49,19 @@ import { tracer } from "./trace.js";
 export const TEST_HOOKS_ENV = "CRB_TEST_HOOKS";
 export const TEST_HOOK_HEADER = "x-crb-test-hook";
 const TOKEN = /^[0-9a-f]{32}$/;
+
+/** Lets every held preset load go on. */
+function releasePresetHold(): void {
+	presetTestHooks.release?.();
+	presetTestHooks.hold = null;
+	presetTestHooks.release = null;
+}
+
+/** The preset hooks as in a fresh process. */
+function resetPresetHooks(): void {
+	presetTestHooks.repos = [];
+	releasePresetHold();
+}
 
 /** How long a reset waits for gh and git to end before answering with what's left. */
 const RESET_SETTLE_MS = 5000;
@@ -160,6 +174,7 @@ export async function registerTestHooks(
 			clearSnapshotCaches();
 			resetLimits();
 			placingHooks.fail = null;
+			resetPresetHooks();
 			const left = await settle(deadline);
 			// Again: a read that was past an await when they were cleared
 			// (Home's config read, a blob's cat-file) may have written since.
@@ -213,6 +228,35 @@ export async function registerTestHooks(
 						.send({ error: "imageMaxBytes must be a byte count or null" });
 				}
 				return { ...limits };
+			},
+		);
+		scope.post<{ Body: unknown }>(
+			"/api/_test/preset",
+			async (request, reply) => {
+				const body = (request.body ?? {}) as {
+					repos?: unknown;
+					hold?: unknown;
+				};
+				const { repos, hold } = body;
+				if (
+					(repos !== undefined &&
+						(!Array.isArray(repos) ||
+							!repos.every((r) => typeof r === "string"))) ||
+					(hold !== undefined && typeof hold !== "boolean")
+				) {
+					return reply
+						.status(400)
+						.send({ error: "repos must be strings, hold a boolean" });
+				}
+				if (repos !== undefined) {
+					presetTestHooks.repos = repos.map((r: string) => r.toLowerCase());
+				}
+				if (hold === true && !presetTestHooks.hold) {
+					presetTestHooks.hold = new Promise<void>((resolve) => {
+						presetTestHooks.release = resolve;
+					});
+				} else if (hold === false) releasePresetHold();
+				return { repos: presetTestHooks.repos, held: !!presetTestHooks.hold };
 			},
 		);
 		scope.post<{ Body: unknown }>(
