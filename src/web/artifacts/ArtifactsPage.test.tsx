@@ -1,0 +1,444 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	act,
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { inRouter } from "../../../test/in-router";
+import type { ArtifactsResponse } from "../../shared/artifacts";
+import { ArtifactsPage } from "./ArtifactsPage";
+import {
+	BASE,
+	cluster,
+	file,
+	HEAD,
+	OLD_HEAD,
+	progress,
+	response,
+	shown,
+	version,
+} from "./fixture";
+
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+	localStorage.clear();
+});
+
+const json = (body: unknown, status = 200) =>
+	new Response(JSON.stringify(body), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
+
+interface Served {
+	calls: { url: string; init?: RequestInit }[];
+	release: (body: ArtifactsResponse) => void;
+}
+
+/**
+ * Serves `/api/artifacts` (held until `release` when `held`), the blobs
+ * from `blobs` by version id, and records every call.
+ */
+function serve(
+	answer: ArtifactsResponse | "held",
+	more: {
+		blobs?: Record<string, string>;
+		post?: (url: string, init: RequestInit) => Response;
+	} = {},
+): Served {
+	const calls: Served["calls"] = [];
+	let release: (body: ArtifactsResponse) => void = () => {};
+	const held = new Promise<ArtifactsResponse>((resolve) => {
+		release = resolve;
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: string, init?: RequestInit) => {
+			const url = String(input);
+			calls.push({ url, init });
+			if (init?.method === "POST") {
+				return more.post?.(url, init) ?? json({ error: "no" }, 500);
+			}
+			if (url.startsWith("/api/artifacts/") && url.includes("/blob")) {
+				const v = new URL(url, "http://x").searchParams.get("version") ?? "";
+				const text = more.blobs?.[v];
+				return text === undefined
+					? json({ error: "No such version" }, 404)
+					: new Response(text);
+			}
+			if (url === "/api/artifacts") {
+				return json(answer === "held" ? await held : answer);
+			}
+			return json({ error: `unexpected ${url}` }, 500);
+		}),
+	);
+	return { calls, release };
+}
+
+function renderPage() {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={client}>
+			{inRouter(() => (
+				<ArtifactsPage />
+			))}
+		</QueryClientProvider>,
+	);
+	return client;
+}
+
+const v1 = version("01base000000000000000000001", {
+	side: "base",
+	commit: BASE,
+});
+const v2 = version("01head000000000000000000002", {
+	at: "2026-12-02T10:00:00Z",
+});
+const v3 = version("01head000000000000000000003", {
+	at: "2026-11-30T10:00:00Z",
+	commit: OLD_HEAD,
+});
+
+/** One Markdown report, before and after, with an older head version. */
+function reportAnswer(more: Partial<ArtifactsResponse> = {}) {
+	return response({
+		files: [
+			file(0, "perf/report.md", shown(v1), shown(v2, { versions: [v2, v3] }), [
+				cluster("k1"),
+			]),
+		],
+		progress: progress({ total: 3, reviewed: 1 }),
+		...more,
+	});
+}
+
+describe("ArtifactsPage", () => {
+	it('shows a skeleton and no "0 artifacts" while loading', async () => {
+		const served = serve("held");
+		renderPage();
+		const page = await screen.findByTestId("artifacts-page");
+		expect(page.getAttribute("aria-busy")).toBe("true");
+		expect(
+			screen.getByRole("status", { name: "Loading artifacts" }),
+		).toBeTruthy();
+		// The bar spins where its counts go, never 0.
+		expect(
+			screen
+				.getByRole("progressbar", { name: "Review progress" })
+				.getAttribute("aria-busy"),
+		).toBe("true");
+		expect(page.textContent).not.toMatch(/\b0\b|no artifacts/i);
+		await act(async () => served.release(reportAnswer()));
+		expect(await screen.findByText("perf/report.md")).toBeTruthy();
+		expect(page.getAttribute("aria-busy")).toBeNull();
+	});
+
+	it("shows the empty state only once the answer says empty", async () => {
+		serve(response());
+		renderPage();
+		expect(await screen.findByText("No artifacts yet")).toBeTruthy();
+	});
+
+	it("shows an error distinct from empty", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => json({ error: "Could not read artifacts" }, 500)),
+		);
+		renderPage();
+		expect((await screen.findByRole("alert")).textContent).toContain(
+			"Could not read artifacts",
+		);
+		expect(screen.queryByText("No artifacts yet")).toBeNull();
+	});
+
+	it("renders before | after per path", async () => {
+		serve(reportAnswer());
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		expect(within(row).getByText("perf/report.md")).toBeTruthy();
+		const before = within(row).getByTestId("artifact-before");
+		const after = within(row).getByTestId("artifact-after");
+		expect(before.textContent).toContain(BASE.slice(0, 7));
+		expect(after.textContent).toContain(HEAD.slice(0, 7));
+		// The shown pair's lines, removed and added.
+		expect(within(row).getByText("p95: 120ms")).toBeTruthy();
+		expect(within(row).getByText("p99: 140ms")).toBeTruthy();
+	});
+
+	it("shows an image's two sides by version id", async () => {
+		const b = version("01img0000000000000000000001", {
+			side: "base",
+			commit: BASE,
+			path: "shot.png",
+			mediaType: "image/png",
+		});
+		const a = version("01img0000000000000000000002", {
+			path: "shot.png",
+			mediaType: "image/png",
+		});
+		serve(
+			response({
+				files: [
+					file(0, "shot.png", shown(b), shown(a), [
+						cluster("img", {
+							kind: "file",
+							label: "Binary file changed",
+							oldStart: 0,
+							oldCount: 0,
+							newStart: 0,
+							newCount: 0,
+							removed: [],
+							added: [],
+							lines: 0,
+						}),
+					]),
+				],
+			}),
+		);
+		renderPage();
+		const before = await screen.findByAltText("Before");
+		const after = screen.getByAltText("After");
+		expect(before.getAttribute("src")).toBe(
+			`/api/artifacts/0/blob?side=before&version=${b.id}`,
+		);
+		expect(after.getAttribute("src")).toBe(
+			`/api/artifacts/0/blob?side=after&version=${a.id}`,
+		);
+	});
+
+	it("reads a one-sided path as added", async () => {
+		serve(
+			response({
+				files: [file(0, "notes.txt", null, shown(v2), [cluster("k")])],
+			}),
+		);
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		expect(within(row).getByLabelText("Added")).toBeTruthy();
+	});
+
+	it('shows "Possibly outdated" with the origin patch set', async () => {
+		serve(
+			reportAnswer({
+				files: [
+					file(
+						0,
+						"perf/report.md",
+						shown(v1),
+						shown(v3, { outdated: { fromCommit: OLD_HEAD, patchset: 2 } }),
+						[cluster("k1")],
+					),
+				],
+			}),
+		);
+		renderPage();
+		const badge = await screen.findByTestId("artifact-outdated");
+		expect(badge.textContent).toContain("Possibly outdated");
+		expect(badge.textContent).toContain("PS 2");
+		expect(badge.textContent).toContain("abc1234");
+	});
+
+	it("shows the origin commit alone when no patch set number is known", async () => {
+		serve(
+			reportAnswer({
+				files: [
+					file(
+						0,
+						"perf/report.md",
+						shown(v1),
+						shown(v3, {
+							outdated: { fromCommit: OLD_HEAD, patchset: null },
+						}),
+						[cluster("k1")],
+					),
+				],
+			}),
+		);
+		renderPage();
+		const badge = await screen.findByTestId("artifact-outdated");
+		expect(badge.textContent).toContain("Possibly outdated");
+		expect(badge.textContent).toContain("abc1234");
+		expect(badge.textContent).not.toMatch(/PS|null/);
+	});
+
+	it("version picker diffs any two versions", async () => {
+		const served = serve(reportAnswer(), {
+			blobs: {
+				[v2.id]: "p95: 80ms\np99: 140ms\n",
+				[v3.id]: "p95: 95ms\np99: 140ms\n",
+			},
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		// Two head versions against each other: what changed between them.
+		await user.selectOptions(within(row).getByLabelText("From"), v3.id);
+		await user.selectOptions(within(row).getByLabelText("To"), v2.id);
+		const compare = await within(row).findByTestId("artifact-compare");
+		expect(await within(compare).findByText("p95: 95ms")).toBeTruthy();
+		expect(within(compare).getByText("p95: 80ms")).toBeTruthy();
+		const urls = served.calls.map((c) => c.url);
+		expect(urls).toContain(`/api/artifacts/0/blob?side=after&version=${v3.id}`);
+		expect(urls).toContain(`/api/artifacts/0/blob?side=after&version=${v2.id}`);
+		// Back to the shown pair: its markable lines again.
+		await user.click(within(row).getByRole("button", { name: "Shown pair" }));
+		expect(within(row).queryByTestId("artifact-compare")).toBeNull();
+		expect(
+			within(row).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toBeTruthy();
+	});
+
+	it('shows "no threads yet"', async () => {
+		serve(reportAnswer());
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		expect(within(row).getByLabelText("No threads yet")).toBeTruthy();
+	});
+
+	it('says "no since view yet" where the since view would be', async () => {
+		serve(reportAnswer());
+		renderPage();
+		expect(await screen.findByLabelText("No since view yet")).toBeTruthy();
+	});
+
+	it("progress bar counts artifact lines only", async () => {
+		const served = serve(reportAnswer());
+		renderPage();
+		await screen.findByTestId("artifact-row");
+		const bar = screen.getByRole("progressbar", { name: "Review progress" });
+		expect(bar.getAttribute("aria-valuetext")).toContain(
+			"1 / 3 lines reviewed",
+		);
+		// Never the Files tab's numbers: the review isn't even asked.
+		expect(served.calls.some((c) => c.url.startsWith("/api/review"))).toBe(
+			false,
+		);
+	});
+
+	it('unshared versions read "not shared"', async () => {
+		serve(reportAnswer());
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		expect(
+			within(within(row).getByTestId("artifact-after")).getByLabelText(
+				"Not shared",
+			),
+		).toBeTruthy();
+		const options = within(within(row).getByLabelText("To")).getAllByRole(
+			"option",
+		);
+		expect(
+			options.filter((o) => o.textContent?.includes("not shared")).length,
+		).toBeGreaterThan(0);
+	});
+
+	it('lists versions on commits the review never saw under "Other commits"', async () => {
+		const stray = version("01stray00000000000000000009", {
+			commit: "f00dfeed".padEnd(40, "0"),
+			attacher: "ai",
+		});
+		serve(
+			reportAnswer({
+				files: [
+					file(0, "perf/report.md", shown(v1), shown(v2), [cluster("k1")]),
+					file(1, "perf/report.md", null, null, [cluster("k9")], {
+						after: stray,
+						key: `-..${stray.id}/perf/report.md`,
+						row: null,
+						unplaced: true,
+					}),
+				],
+				unplaced: [stray],
+			}),
+		);
+		renderPage();
+		const group = await screen.findByRole("region", { name: "Other commits" });
+		expect(group.textContent).toContain("f00dfee");
+		expect(within(group).getByLabelText("Attached by an agent")).toBeTruthy();
+		// Markable like any other artifact line.
+		expect(
+			within(group).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toBeTruthy();
+	});
+
+	it("marks a cluster through the artifacts route, never the review's", async () => {
+		const marked = reportAnswer({
+			progress: progress({ total: 3, reviewed: 3 }),
+		});
+		const firstFile = marked.files[0];
+		if (firstFile) {
+			marked.files[0] = {
+				...firstFile,
+				clusters: [cluster("k1", { state: "reviewed" })],
+			};
+		}
+		const served = serve(reportAnswer(), {
+			post: () => json(marked),
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const box = await screen.findByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		await user.click(box);
+		await waitFor(() =>
+			expect(
+				(
+					screen.getByRole("checkbox", {
+						name: "Mark cluster reviewed",
+					}) as HTMLInputElement
+				).checked,
+			).toBe(true),
+		);
+		const post = served.calls.find((c) => c.init?.method === "POST");
+		expect(post?.url).toBe("/api/artifacts/states");
+		expect(JSON.parse(String(post?.init?.body))).toEqual({
+			revision: "rev1",
+			changes: [{ key: "k1", state: "reviewed" }],
+		});
+	});
+
+	it("reads, and offers no upload or marks, when not writable", async () => {
+		serve(reportAnswer({ writable: false }));
+		renderPage();
+		await screen.findByTestId("artifact-row");
+		expect(screen.queryByRole("button", { name: "Attach a file" })).toBeNull();
+		expect(
+			(
+				screen.getByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				}) as HTMLInputElement
+			).disabled,
+		).toBe(true);
+	});
+
+	it("shows an attached path as text, never as HTML", async () => {
+		const path = '<img src=x onerror="alert(1)">.md';
+		serve(
+			response({
+				files: [
+					file(
+						0,
+						path,
+						null,
+						shown(version("01x0000000000000000000000x", { path })),
+						[cluster("k")],
+					),
+				],
+			}),
+		);
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		expect(within(row).getByText(path)).toBeTruthy();
+		expect(row.querySelector("img[onerror]")).toBeNull();
+	});
+});

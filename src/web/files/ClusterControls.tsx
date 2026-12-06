@@ -18,6 +18,8 @@ export function ClusterControls(props: {
 	onCrossOff: (cluster: ClusterView) => void;
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
+	/** Why the marks are locked, when not an earlier patch set's (READ_ONLY_TIP). */
+	readOnlyTip?: string;
 }) {
 	const crossedOff = props.cluster.state === "crossed-off";
 	// Marked one piece at a time, not all of it: a dash; a click reviews
@@ -25,6 +27,7 @@ export function ClusterControls(props: {
 	const partly = partlyMarked(props.cluster);
 	const reviewed = props.cluster.state === "reviewed";
 	const readOnly = props.readOnly === true;
+	const readOnlyTip = props.readOnlyTip ?? READ_ONLY_TIP;
 	// On touch each control gets its own 40×40 target, out of the row's
 	// height (it reaches into the rows around it, above them at z 6), so a
 	// mis-tap can't reach the other one: stacked in a 40px column where the
@@ -70,7 +73,7 @@ export function ClusterControls(props: {
 				className={`relative z-[5] flex w-fit items-center gap-1 rounded-md data-[stuck=end]:z-[6] data-[stuck=fixed]:z-[6] pointer-coarse:z-[6] pointer-coarse:gap-0 ${stack ? "pointer-coarse:absolute pointer-coarse:top-0 pointer-coarse:left-0 pointer-coarse:flex-col" : ""} data-[stuck]:bg-raised data-[stuck]:shadow-control data-[stuck]:ring-1 data-[stuck]:ring-line-strong`}
 			>
 				{readOnly ? (
-					<Tooltip content={READ_ONLY_TIP} describe={false} lazy>
+					<Tooltip content={readOnlyTip} describe={false} lazy>
 						{(trigger) => box(trigger)}
 					</Tooltip>
 				) : partly ? (
@@ -83,7 +86,7 @@ export function ClusterControls(props: {
 				<Tooltip
 					content={
 						readOnly
-							? READ_ONLY_TIP
+							? readOnlyTip
 							: crossedOff
 								? "Undo cross-off"
 								: reviewed

@@ -1,4 +1,5 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
+import type { ArtifactsResponse, ArtifactVersion } from "../shared/artifacts";
 import type {
 	MoveAnswer,
 	MoveRequest,
@@ -1046,3 +1047,48 @@ export const contextQuery = (
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
 	});
+
+/** The Review Artifacts tab's answer (CAR-438): its own files and progress. */
+export const ARTIFACTS_KEY = ["artifacts"] as const;
+
+export const artifactsQuery = queryOptions({
+	queryKey: [...ARTIFACTS_KEY],
+	queryFn: () => request<ArtifactsResponse>("/api/artifacts"),
+});
+
+/**
+ * Marks on the tab's lines; `revision` is ArtifactsResponse.revision (409
+ * `stale` once other versions show).
+ */
+export const postArtifactStates = (revision: string, changes: StateChange[]) =>
+	post<ArtifactsResponse>("/api/artifacts/states", { revision, changes });
+
+/** Attaches `file` at `path` on the base or head side (multipart). */
+export const postArtifact = (req: {
+	side: "base" | "head";
+	path: string;
+	file: Blob;
+}) => {
+	const form = new FormData();
+	form.set("side", req.side);
+	form.set("path", req.path);
+	form.set("file", req.file, req.path.slice(req.path.lastIndexOf("/") + 1));
+	return request<ArtifactVersion>("/api/artifacts", {
+		method: "POST",
+		body: form,
+	});
+};
+
+/**
+ * One version's bytes, through tab file `index`: `side` is where the
+ * version sits in that file (a row's before or after, an unplaced file's
+ * after). Always by version id, so the URL never changes what it serves.
+ */
+export const artifactBlobUrl = (
+	index: number,
+	side: "before" | "after",
+	version: string,
+) =>
+	reviewApiPath(
+		`/api/artifacts/${index}/blob?${new URLSearchParams({ side, version })}`,
+	);
