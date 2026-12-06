@@ -52,6 +52,7 @@ import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import { FileBloom } from "../brand/Bloom";
 import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
+import { ARMED_TONE, UNDO_ARM_MS } from "../confirmArm";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
 import { Tooltip, TooltipPath, type TooltipTriggerProps } from "../Tooltip";
@@ -152,15 +153,6 @@ const tones = {
 			"border-ok-fill bg-ok-fill/35 text-ink group-[:enabled:hover]:bg-ok-fill/50",
 	},
 };
-/** Asking "remove all …?": pending the second click. */
-const ARMED_TONE = "border-warn bg-warn/20 text-warn";
-
-/**
- * How long a file action ignores clicks after it changes under the pointer
- * (another action swapped in, or its question just showed): a double
- * click's second click was meant for what was there before.
- */
-export const UNDO_ARM_MS = 500;
 
 /** Whether any of `el` lies within the viewport. */
 function onScreen(el: Element | null): boolean {

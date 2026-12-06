@@ -123,6 +123,12 @@ const E2E_MAP = [
 		/^src\/web\/glossary\/(?!.*\.test\.tsx?$)|^e2e\/glossary-books\.spec\.ts$/,
 		["glossary", "glossary-books"],
 	],
+	// Confirm on second click (Files changed's resets, the book menu's
+	// Remove and Delete): the specs that press an armed item.
+	[
+		/^src\/web\/confirmArm\.ts$/,
+		["files", "rereview", "bloom", "mobile", "glossary-books"],
+	],
 	// Used in (CAR-382): an entry's places, its section and the card's count.
 	[
 		/^src\/web\/glossary\/usedIn\/|^e2e\/glossary-used-in\.spec\.ts$/,

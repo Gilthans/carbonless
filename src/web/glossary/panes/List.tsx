@@ -14,6 +14,7 @@ import {
 	type UsedBook,
 } from "../../../shared/glossary";
 import { Flourish, SMALL_FLOURISH } from "../../brand/Filigree";
+import { ARMED_TONE, useConfirmArm } from "../../confirmArm";
 import { SkeletonBar, Spinner } from "../../Spinner";
 import { Tooltip } from "../../Tooltip";
 import {
@@ -377,13 +378,9 @@ function BookHeader(props: {
 	const { book } = props;
 	const [menu, setMenu] = useState<null | "menu" | "use">(null);
 	const [renaming, setRenaming] = useState(false);
-	const remove = useRemoveBook();
-	const del = useDeleteBook();
 	const use = useBookInReview();
 	const own = book.id !== REVIEW_BOOK;
 	if (renaming) return <Rename book={book} onDone={() => setRenaming(false)} />;
-	const item =
-		"flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
 	return (
 		<div data-testid="glossary-book-header" className="space-y-1">
 			<div className="relative flex min-h-10 items-center gap-1.5">
@@ -431,62 +428,15 @@ function BookHeader(props: {
 				)}
 				{menu === "menu" && (
 					<div className="absolute top-full right-0 w-72">
-						<PickerShell
-							title={book.name}
+						<BookMenu
+							book={book}
 							onClose={() => setMenu(null)}
-							testId="glossary-book-menu"
-						>
-							<button
-								type="button"
-								className={item}
-								onClick={() => {
-									setMenu(null);
-									setRenaming(true);
-								}}
-							>
-								Rename
-							</button>
-							<button
-								type="button"
-								className={item}
-								onClick={() => setMenu("use")}
-							>
-								Use in another review…
-							</button>
-							<button
-								type="button"
-								className={item}
-								disabled={remove.isPending}
-								onClick={() =>
-									remove.mutate(book.id, {
-										onSuccess: () => {
-											setMenu(null);
-											setBookFilter(null);
-										},
-									})
-								}
-							>
-								Remove from this review
-							</button>
-							<button
-								type="button"
-								className={`${item} text-bad`}
-								disabled={del.isPending}
-								onClick={() =>
-									del.mutate(book.id, {
-										onSuccess: () => {
-											setMenu(null);
-											setBookFilter(null);
-											offerBookUndo({ id: book.id, name: book.name });
-										},
-									})
-								}
-							>
-								<TrashIcon size={14} aria-hidden />
-								Delete book
-							</button>
-							<WriteFailed error={remove.error ?? del.error} />
-						</PickerShell>
+							onRename={() => {
+								setMenu(null);
+								setRenaming(true);
+							}}
+							onUse={() => setMenu("use")}
+						/>
 					</div>
 				)}
 				{menu === "use" && (
@@ -508,6 +458,132 @@ function BookHeader(props: {
 				)}
 			</div>
 		</div>
+	);
+}
+
+const MENU_ITEM =
+	"flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
+
+/** What an armed item asks, for its second click. */
+const CONFIRM = {
+	remove: "Remove? Click again",
+	delete: "Delete? Click again",
+} as const;
+
+/**
+ * A book's menu. Remove from this review and Delete book ask first: the
+ * first click arms the item (its question as its name, said aloud too),
+ * a second click does it; it disarms after a while, on leaving the item,
+ * on another item, on Escape, or as the menu closes (`useConfirmArm`).
+ */
+function BookMenu(props: {
+	book: { id: string; name: string };
+	onClose: () => void;
+	onRename: () => void;
+	onUse: () => void;
+}) {
+	const { book } = props;
+	const remove = useRemoveBook();
+	const del = useDeleteBook();
+	const arm = useConfirmArm<keyof typeof CONFIRM>();
+	/** An item that asks first: its text is its question while armed. */
+	const confirmable = (
+		key: keyof typeof CONFIRM,
+		idle: string,
+		act: () => void,
+	) => {
+		const armed = arm.armed === key;
+		return {
+			armed,
+			text: armed ? CONFIRM[key] : idle,
+			props: {
+				"data-armed": armed || undefined,
+				"data-clicks-from":
+					armed && arm.clicksFrom !== undefined
+						? Math.ceil(arm.clicksFrom)
+						: undefined,
+				onClick: () => {
+					if (arm.press(key)) act();
+				},
+				onBlur: () => {
+					if (armed) arm.disarm();
+				},
+				onKeyDown: (e: React.KeyboardEvent) => {
+					if (e.key === "Escape" && armed) {
+						// The question only: the menu stays.
+						e.stopPropagation();
+						arm.disarm();
+					}
+				},
+			},
+		};
+	};
+	const removeItem = confirmable("remove", "Remove from this review", () =>
+		remove.mutate(book.id, {
+			onSuccess: () => {
+				props.onClose();
+				setBookFilter(null);
+			},
+		}),
+	);
+	const deleteItem = confirmable("delete", "Delete book", () =>
+		del.mutate(book.id, {
+			onSuccess: () => {
+				props.onClose();
+				setBookFilter(null);
+				offerBookUndo({ id: book.id, name: book.name });
+			},
+		}),
+	);
+	return (
+		<PickerShell
+			title={book.name}
+			onClose={props.onClose}
+			testId="glossary-book-menu"
+		>
+			<button
+				type="button"
+				className={MENU_ITEM}
+				onClick={() => {
+					arm.disarm();
+					props.onRename();
+				}}
+			>
+				Rename
+			</button>
+			<button
+				type="button"
+				className={MENU_ITEM}
+				onClick={() => {
+					arm.disarm();
+					props.onUse();
+				}}
+			>
+				Use in another review…
+			</button>
+			<button
+				type="button"
+				disabled={remove.isPending}
+				{...removeItem.props}
+				className={`${MENU_ITEM} ${removeItem.armed ? ARMED_TONE : ""}`}
+			>
+				{removeItem.text}
+			</button>
+			<button
+				type="button"
+				disabled={del.isPending}
+				{...deleteItem.props}
+				className={`${MENU_ITEM} ${deleteItem.armed ? ARMED_TONE : "text-bad"}`}
+			>
+				<TrashIcon size={14} aria-hidden />
+				{deleteItem.text}
+			</button>
+			{/* The question, said aloud as it arms. */}
+			<span role="status" className="sr-only">
+				{arm.armed ? CONFIRM[arm.armed] : ""}
+			</span>
+			<WriteFailed error={remove.error ?? del.error} />
+		</PickerShell>
 	);
 }
 

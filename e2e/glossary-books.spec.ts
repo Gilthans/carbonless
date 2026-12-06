@@ -10,6 +10,7 @@ import {
 import { homePr } from "../test/fake-gh/scenario";
 import { installAlpha, unbacked } from "./canvas-backing";
 import {
+	clicksReady,
 	expectNoPageOverflow,
 	fileSection,
 	marksReady,
@@ -179,6 +180,24 @@ const term = (section: Locator, n: number, text: string) =>
 /** A tap on a phone, a click elsewhere. */
 const press = (l: Locator, isMobile: boolean) =>
 	isMobile ? l.tap() : l.click();
+
+/**
+ * A book menu item that asks first was just pressed: it's armed (its
+ * question its name), `meanwhile` checks nothing happened yet, then the
+ * second press (once it takes it: clicksReady) does it.
+ */
+async function confirmArmed(
+	page: Page,
+	question: string,
+	isMobile: boolean,
+	meanwhile: () => Promise<void>,
+) {
+	const armed = page.getByRole("button", { name: question });
+	await expect(armed).toHaveAttribute("data-armed", "true");
+	await meanwhile();
+	await clicksReady(page, armed);
+	await press(armed, isMobile);
+}
 
 /** The file's section with its lines shown (opened when it came collapsed). */
 async function expanded(section: Locator, wait = {}) {
@@ -541,8 +560,13 @@ test("a book's view: filter, rename, use in another review, remove, add back, de
 	);
 	await expect(reviews).toHaveCount(0);
 	expect((await usedBooks(b.url)).map((u) => u.id)).toEqual([book.id]);
-	// Remove from this review: its terms go, nothing is deleted.
+	// Remove from this review: the first click only asks; the second
+	// removes its terms, nothing is deleted.
 	await menu("Remove from this review");
+	await confirmArmed(page, "Remove? Click again", isMobile, async () => {
+		await expect(stripBook(page, renamed)).toBeVisible();
+		await expect(g.getByTestId("glossary-row")).toHaveCount(2);
+	});
 	await expect(stripBook(page, renamed)).toHaveCount(0);
 	await expect(g.getByTestId("glossary-book-header")).toHaveCount(0);
 	await expect(g.getByTestId("glossary-row")).toHaveCount(1);
@@ -555,6 +579,10 @@ test("a book's view: filter, rename, use in another review, remove, add back, de
 	// Delete, then Undo.
 	await press(stripBook(page, renamed), isMobile);
 	await menu("Delete book");
+	await confirmArmed(page, "Delete? Click again", isMobile, async () => {
+		await expect(stripBook(page, renamed)).toBeVisible();
+		await expect(page.getByTestId("glossary-undo-toast")).toHaveCount(0);
+	});
 	const toast = page.getByTestId("glossary-undo-toast");
 	await expect(toast).toContainText(`Deleted ${renamed}`);
 	await expect(stripBook(page, renamed)).toHaveCount(0);
@@ -562,6 +590,84 @@ test("a book's view: filter, rename, use in another review, remove, add back, de
 	await press(toast.getByRole("button", { name: "Undo" }), isMobile);
 	await expect(stripBook(page, renamed)).toBeVisible();
 	await expect(g.getByTestId("glossary-row")).toHaveCount(3);
+});
+
+test("Use in another review: a search finds a PR by title, starts its review and adds the book", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const second = secondPr(p, "Second PR");
+	const a = await startCrb();
+	const name = bookName("Kafka");
+	const book = await createBook(a.url, name);
+	await define(a.url, {
+		term: "Offset",
+		definition: "A position.",
+		books: [book.id],
+	});
+	await openWorker(page, a.url);
+	await openList(page, isMobile);
+	const g = glossary(page);
+	await press(stripBook(page, name), isMobile);
+	await press(g.getByRole("button", { name: "Book actions" }), isMobile);
+	await press(
+		page.getByRole("button", { name: "Use in another review…" }),
+		isMobile,
+	);
+	const picker = page.getByTestId("review-picker");
+	// The search's answer held: a skeleton, never No matching PRs.
+	const SEARCH = /\/api\/home\/search\?/;
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	const state = { asked: 0, passed: 0 };
+	await page.route(SEARCH, async (route) => {
+		state.asked++;
+		await held;
+		await route.continue();
+		state.passed++;
+	});
+	const box = picker.getByRole("combobox", { name: "Find a PR" });
+	await box.fill(`${second.repo} second`);
+	const found = picker
+		.getByRole("option")
+		.filter({ hasText: `#${second.number}` });
+	await expectLoadingThen({
+		loading: picker.getByRole("status", { name: "Searching GitHub" }),
+		empty: [
+			picker.getByText(/no matching prs/i),
+			picker.getByTestId("review-picker-empty"),
+		],
+		release: async () => {
+			release();
+			await expect.poll(() => state.passed).toBe(state.asked);
+			await page.unroute(SEARCH);
+		},
+		result: found,
+	});
+	await expect(found).toContainText("Second PR");
+	// PRs only: no Repos group.
+	await expect(picker.getByRole("group", { name: "Repos" })).toHaveCount(0);
+	if (isMobile) {
+		expect(await tapHeight(found)).toBeGreaterThanOrEqual(40);
+		expect(await tapHeight(box)).toBeGreaterThanOrEqual(40);
+		await expectNoPageOverflow(page);
+	}
+	await press(found, isMobile);
+	await expect(picker).toHaveCount(0, GIT_WAIT);
+	// The PR's review, opened as Home opens it: the book is in it.
+	const opened = await call<{ id: string; url: string }>(
+		at(a.url, "/api/reviews"),
+		{
+			method: "POST",
+			body: JSON.stringify({ pr: `${second.repo}#${second.number}` }),
+		},
+	);
+	expect((await usedBooks(opened.url)).map((u) => u.id)).toEqual([book.id]);
 });
 
 test("loading: the strip and the book picker show skeletons, never only This review or no books", async ({

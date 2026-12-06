@@ -1,42 +1,20 @@
-import {
-	GitMergeIcon,
-	GitPullRequestClosedIcon,
-	RepoIcon,
-	SearchIcon,
-} from "@primer/octicons-react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import {
-	type KeyboardEvent,
-	type ReactNode,
-	useId,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
-import type { SearchResult } from "../../shared/home";
+import { RepoIcon, SearchIcon } from "@primer/octicons-react";
+import { type KeyboardEvent, useId, useRef, useState } from "react";
 import { RelativeTime } from "../RelativeTime";
 import { SpinnerIcon } from "../Spinner";
 import { useShortcut, useShortcutHelp } from "../shortcuts";
-import { goTo, prPath, searchQuery } from "./homeApi";
-import { parseOpenInput } from "./openInput";
-import { Avatar, Sign } from "./PrRow";
+import { goTo, prPath } from "./homeApi";
+import { Avatar } from "./PrRow";
 import {
-	DEBOUNCE_MS,
-	type SuggestionGroup,
-	SuggestionList,
-	stillComing,
-	useDebounced,
-	useSuggestionKeys,
-} from "./Suggestions";
+	Marked,
+	type SearchOption,
+	STATE_ICON,
+	useKeepHighlight,
+	usePrSearch,
+} from "./prSearch";
+import { SuggestionList, useSuggestionKeys } from "./Suggestions";
 
-type Pr = SearchResult["prs"][number];
-type Option =
-	| { kind: "repo"; repo: SearchResult["repos"][number] }
-	// `numbered`: a bare number's row, its repo up front (the group says the number).
-	| { kind: "pr"; pr: Pr; numbered?: boolean }
-	| { kind: "open"; owner: string; repo: string; number: number };
-
-type Group = SuggestionGroup<Option>;
+type Option = SearchOption;
 
 const HELP = [
 	{ keys: "Escape", label: "Close the list", group: "Home" as const },
@@ -46,114 +24,9 @@ const HELP = [
 	{ keys: "Tab", label: "Complete a repo", group: "Home" as const },
 ];
 
-/** The title with the typed words bolded (in any order, any case). */
-function Marked({ text, words }: { text: string; words: string[] }) {
-	const ws = words.filter(Boolean).map((w) => w.toLowerCase());
-	if (ws.length === 0) return <>{text}</>;
-	const escaped = ws.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-	const parts = text.split(new RegExp(`(${escaped.join("|")})`, "gi"));
-	return (
-		<>
-			{parts.map((p, i) =>
-				ws.includes(p.toLowerCase()) ? (
-					// biome-ignore lint/suspicious/noArrayIndexKey: a fixed split.
-					<mark key={i} className="bg-transparent font-semibold text-link">
-						{p}
-					</mark>
-				) : (
-					p
-				),
-			)}
-		</>
-	);
-}
-
-function groupsOf(
-	q: string,
-	data: SearchResult | undefined,
-): { groups: Group[]; words: string[] } {
-	const parsed = parseOpenInput(q);
-	if (parsed.kind === "pr") {
-		return {
-			groups: [{ label: "Open", options: [{ ...parsed, kind: "open" }] }],
-			words: [],
-		};
-	}
-	if (!data || !q.trim()) return { groups: [], words: [] };
-	// A bare number shows only its own answer: an older text's (kept while
-	// the new one comes) could open another number's PR on Enter.
-	const numbered =
-		parsed.kind === "number" && data.numbered?.number === parsed.number
-			? data.numbered
-			: undefined;
-	if (parsed.kind === "number" && !numbered) return { groups: [], words: [] };
-	const words = (parsed.kind === "scoped" ? parsed.words : parsed.text).split(
-		/\s+/,
-	);
-	const prs: Option[] = data.prs.map((pr) => ({ kind: "pr", pr }));
-	if (data.scope) {
-		const rest = parsed.kind === "scoped" ? parsed.words : "";
-		return {
-			groups: [
-				{
-					label: `${data.scope} · ${rest ? `"${rest}"` : "latest activity"}`,
-					options: prs,
-					loading: data.pending && !data.error,
-				},
-			],
-			words,
-		};
-	}
-	const groups: Group[] = [];
-	const numberPending = !!numbered?.pending && !data.error;
-	if (numbered && (numbered.prs.length > 0 || numberPending)) {
-		groups.push({
-			label: `#${numbered.number}`,
-			options: numbered.prs.map((pr) => ({ kind: "pr", pr, numbered: true })),
-			loading: numberPending,
-		});
-	}
-	if (data.repos.length > 0 || data.reposPending) {
-		groups.push({
-			label: "Repos",
-			options: data.repos.map((repo) => ({ kind: "repo", repo })),
-			loading: data.reposPending,
-		});
-	}
-	// Title matches wait for the number's PRs: Enter never takes one while
-	// the PR typed may still come, and none moves when it does.
-	if (prs.length > 0 && !numberPending)
-		groups.push({ label: "Pull requests", options: prs });
-	return { groups, words };
-}
-
-/** An option's identity across answers. */
-const keyOf = (o: Option | undefined): string | null =>
-	!o
-		? null
-		: o.kind === "repo"
-			? `repo:${o.repo.name}`
-			: o.kind === "pr"
-				? `pr:${o.pr.owner}/${o.pr.repo}#${o.pr.number}`
-				: `open:${o.owner}/${o.repo}#${o.number}`;
-
 /** Where an option leads: a PR's review page; a repo only fills the box. */
 const hrefOf = (o: Option): string | undefined =>
 	o.kind === "repo" ? undefined : prPath(o.kind === "pr" ? o.pr : o);
-
-const STATE_ICON: Record<Pr["state"], ReactNode> = {
-	OPEN: null,
-	MERGED: (
-		<Sign label="Merged" className="text-done">
-			<GitMergeIcon size={12} aria-hidden />
-		</Sign>
-	),
-	CLOSED: (
-		<Sign label="Closed" className="text-bad">
-			<GitPullRequestClosedIcon size={12} aria-hidden />
-		</Sign>
-	),
-};
 
 /**
  * Open any PR from one box: a pasted URL or `owner/repo#n` opens at once;
@@ -168,13 +41,6 @@ export function OpenBox(props: { className?: string }) {
 	const input = useRef<HTMLInputElement>(null);
 	const listId = useId();
 	const optionId = useId();
-	const parsed = parseOpenInput(q);
-	const debounced = useDebounced(q, DEBOUNCE_MS);
-	const search = useQuery({
-		...searchQuery(debounced),
-		enabled: parsed.kind !== "pr" && debounced.trim() !== "",
-		placeholderData: keepPreviousData,
-	});
 	useShortcut({
 		keys: "/",
 		label: "Open a pull request",
@@ -186,17 +52,10 @@ export function OpenBox(props: { className?: string }) {
 	});
 	useShortcutHelp(HELP);
 
-	const { groups, words } = groupsOf(q, search.data);
-	const options = groups.flatMap((g) => g.options);
-	// A failed GitHub search: said in the list, and nothing is pending.
-	const error = parsed.kind !== "pr" ? search.data?.error : undefined;
-	const coming =
-		parsed.kind !== "pr" && stillComing(q.trim(), debounced.trim(), search);
-	const pending =
-		parsed.kind !== "pr" && (coming || (!!search.data?.pending && !error));
-	const reposPending = pending && !!search.data?.reposPending;
-	// Nothing found, and nothing still coming: the list says so.
-	const none = !pending && !error && !!search.data && options.length === 0;
+	const search = usePrSearch(q);
+	const { parsed, groups, words, options, error, coming, pending, none } =
+		search;
+	const reposPending = search.reposPending;
 	// While the first answer for what's typed is coming, the box's own
 	// spinner says so; the list opens with something to show.
 	const listOpen =
@@ -210,29 +69,7 @@ export function OpenBox(props: { className?: string }) {
 		onClose: () => setOpen(false),
 	});
 	const current = keys.current;
-	// Rows that come in for the same text (a pending group filling in above)
-	// keep the highlight on its option, never on whatever moved under it.
-	// Before paint, so Enter never sees the moved index.
-	const sig = options.map(keyOf).join("\n");
-	const seen = useRef<{ q: string; sig: string; key: string | null }>({
-		q: "",
-		sig: "",
-		key: null,
-	});
-	useLayoutEffect(() => {
-		const before = seen.current;
-		if (before.q === q && before.sig !== sig && before.key !== null) {
-			const i = options.findIndex((o) => keyOf(o) === before.key);
-			if (i >= 0 && i !== current) {
-				seen.current = { q, sig, key: before.key };
-				keys.setActive(i);
-				return;
-			}
-		}
-		// An older text's answer (still shown) gives no key: the new text's
-		// answer starts at its own first option.
-		seen.current = { q, sig, key: coming ? null : keyOf(options[current]) };
-	});
+	useKeepHighlight(q, search, keys);
 
 	const choose = (option: Option | undefined) => {
 		if (!option) return;

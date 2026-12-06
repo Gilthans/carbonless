@@ -20,13 +20,19 @@ import type {
 	MyBook,
 	UsedBook,
 } from "../../shared/glossary";
-import type { HomeRow, HomeView, RepoHome } from "../../shared/home";
-import type { PrOverview } from "../../shared/types";
-import { overviewQuery } from "../api";
+import type {
+	HomeRow,
+	HomeView,
+	RepoHome,
+	SearchResult,
+} from "../../shared/home";
+import type { PrOverview, SessionInfo } from "../../shared/types";
+import { overviewQuery, sessionQuery } from "../api";
+import { CONFIRM_MS, UNDO_ARM_MS } from "../confirmArm";
 import { closeGlossary, openGlossary, setBookFilter } from "./drawerStore";
 import { GlossaryCardHost } from "./GlossaryCard";
 import { GlossaryDrawer } from "./GlossaryDrawer";
-import { choiceMatches, reviewChoices } from "./ReviewPicker";
+import { reviewChoices } from "./ReviewPicker";
 
 const ID = (n: number) => `01jgl${String(n).padStart(21, "0")}`;
 const REVIEW: BookRef = { id: "review", name: "This review" };
@@ -151,6 +157,27 @@ const stripBooks = () =>
 		.map((b) => b.textContent);
 const rows = () =>
 	screen.getAllByTestId("glossary-row").map((r) => r.dataset.entry);
+/**
+ * Clicks a book menu item that asks first, then (once it takes its second
+ * click: UNDO_ARM_MS after arming) the armed item.
+ */
+async function confirmItem(
+	user: ReturnType<typeof userEvent.setup>,
+	name: string,
+	question: string,
+) {
+	await user.click(screen.getByRole("button", { name }));
+	const armed = screen.getByRole("button", { name: question });
+	const now = vi
+		.spyOn(performance, "now")
+		.mockReturnValue(Number(armed.dataset.clicksFrom) + 1);
+	try {
+		await user.click(armed);
+	} finally {
+		now.mockRestore();
+	}
+}
+
 const chips = () =>
 	screen.getAllByTestId("glossary-book-chip").map((c) => c.dataset.book);
 
@@ -338,9 +365,7 @@ describe("the books strip", () => {
 			expect(screen.queryByTestId("glossary-book-rename")).toBeNull(),
 		);
 		await user.click(screen.getByRole("button", { name: "Book actions" }));
-		await user.click(
-			screen.getByRole("button", { name: "Remove from this review" }),
-		);
+		await confirmItem(user, "Remove from this review", "Remove? Click again");
 		await waitFor(() =>
 			expect(writes).toContainEqual({
 				method: "DELETE",
@@ -354,7 +379,7 @@ describe("the books strip", () => {
 		);
 		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
 		await user.click(screen.getByRole("button", { name: "Book actions" }));
-		await user.click(screen.getByRole("button", { name: "Delete book" }));
+		await confirmItem(user, "Delete book", "Delete? Click again");
 		const toast = await screen.findByTestId("glossary-undo-toast");
 		expect(toast).toHaveTextContent("Deleted Kafka");
 		await user.click(within(toast).getByRole("button", { name: "Undo" }));
@@ -650,21 +675,14 @@ describe("pickers", () => {
 		);
 	});
 
-	it("filters reviews by repo, number and title", () => {
+	it("the started reviews leave this review out", () => {
 		const rows = [
 			homeRow(412, "OPEN", "Retry failed enrichments", "a"),
 			homeRow(88, "OPEN", "Prorate upgrades", "b"),
 		];
-		const choices = reviewChoices(rows, "b");
-		expect(choices.map((c) => c.review.id)).toEqual(["a"]);
-		const all = reviewChoices(rows, null);
-		expect(all.filter((c) => choiceMatches(c, "#88")).length).toBe(1);
-		expect(
-			all.filter((c) => choiceMatches(c, "acme/ingest retry")).length,
-		).toBe(1);
+		expect(reviewChoices(rows, "b").map((c) => c.review.id)).toEqual(["a"]);
 	});
 });
-
 function homeRow(
 	number: number,
 	state: HomeRow["state"],
@@ -960,6 +978,263 @@ describe("fix round 1", () => {
 				path: "/api/glossary",
 				body: { books: ["01jbk000000000000000000009"] },
 			}),
+		);
+	});
+});
+
+describe("the entry pane's order", () => {
+	it("Books comes before Used in, after the definition", async () => {
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		show();
+		const entry = await screen.findByTestId("glossary-entry");
+		const definition = within(entry).getByTestId("glossary-definition");
+		const books = within(entry).getByRole("region", { name: "Books" });
+		const usedIn = within(entry).getByTestId("glossary-used-in");
+		const follows = (a: Node, b: Node) =>
+			!!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+		expect(follows(definition, books)).toBe(true);
+		expect(follows(books, usedIn)).toBe(true);
+	});
+});
+
+describe("the book menu asks before Remove and Delete", () => {
+	async function openMenu() {
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		answer = (method) => json(null, method === "DELETE" ? 204 : 500);
+		return user;
+	}
+	const deletes = () => writes.filter((w) => w.method === "DELETE");
+
+	for (const [item, question, path] of [
+		[
+			"Remove from this review",
+			"Remove? Click again",
+			`/api/glossary/books/${KAFKA.id}`,
+		],
+		["Delete book", "Delete? Click again", `/api/books/${KAFKA.id}`],
+	] as const) {
+		it(`${item}: the first click arms, a second click does it`, async () => {
+			await openMenu();
+			vi.useFakeTimers({
+				toFake: ["setTimeout", "clearTimeout", "performance"],
+			});
+			fireEvent.click(screen.getByRole("button", { name: item }));
+			const armed = screen.getByRole("button", { name: question });
+			expect(armed).toHaveAttribute("data-armed", "true");
+			expect(armed.className).toContain("text-warn");
+			// Said aloud.
+			expect(
+				within(screen.getByTestId("glossary-book-menu")).getByRole("status"),
+			).toHaveTextContent(question);
+			expect(deletes()).toEqual([]);
+			// A double click's second click is ignored.
+			fireEvent.click(armed);
+			expect(deletes()).toEqual([]);
+			act(() => vi.advanceTimersByTime(UNDO_ARM_MS + 1));
+			fireEvent.click(armed);
+			vi.useRealTimers();
+			await waitFor(() =>
+				expect(deletes()).toEqual([
+					{ method: "DELETE", path, body: undefined },
+				]),
+			);
+			if (item === "Delete book")
+				expect(
+					await screen.findByTestId("glossary-undo-toast"),
+				).toHaveTextContent("Deleted Kafka");
+		});
+
+		it(`${item}: disarms after a while, on another item, on leaving it`, async () => {
+			await openMenu();
+			vi.useFakeTimers({
+				toFake: ["setTimeout", "clearTimeout", "performance"],
+			});
+			fireEvent.click(screen.getByRole("button", { name: item }));
+			expect(
+				screen.getByRole("button", { name: question }),
+			).toBeInTheDocument();
+			// The timeout.
+			act(() => vi.advanceTimersByTime(CONFIRM_MS + 1));
+			expect(screen.queryByRole("button", { name: question })).toBeNull();
+			const idle = screen.getByRole("button", { name: item });
+			expect(idle).not.toHaveAttribute("data-armed");
+			// A click there now arms again, it doesn't act.
+			fireEvent.click(idle);
+			expect(deletes()).toEqual([]);
+			// Another item disarms it (and arms that one).
+			const other =
+				item === "Delete book" ? "Remove from this review" : "Delete book";
+			fireEvent.click(screen.getByRole("button", { name: other }));
+			expect(screen.queryByRole("button", { name: question })).toBeNull();
+			expect(screen.getByRole("button", { name: item })).not.toHaveAttribute(
+				"data-armed",
+			);
+			// Leaving it (blur) disarms.
+			act(() => vi.advanceTimersByTime(CONFIRM_MS + 1));
+			fireEvent.click(screen.getByRole("button", { name: item }));
+			fireEvent.blur(screen.getByRole("button", { name: question }));
+			expect(screen.queryByRole("button", { name: question })).toBeNull();
+			expect(deletes()).toEqual([]);
+		});
+	}
+
+	it("closing the menu forgets the question", async () => {
+		const user = await openMenu();
+		await user.click(screen.getByRole("button", { name: "Delete book" }));
+		expect(
+			screen.getByRole("button", { name: "Delete? Click again" }),
+		).toBeInTheDocument();
+		await user.keyboard("{Escape}");
+		await user.keyboard("{Escape}");
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		expect(
+			screen.getByRole("button", { name: "Delete book" }),
+		).not.toHaveAttribute("data-armed");
+		expect(deletes()).toEqual([]);
+	});
+});
+
+describe("Use in another review: search", () => {
+	const searchPr = (
+		number: number,
+		title: string,
+		repo = "ingest",
+	): SearchResult["prs"][number] =>
+		({
+			owner: "acme",
+			repo,
+			number,
+			title,
+			author: { login: "alice", name: null, avatarUrl: null },
+			state: "OPEN",
+			updatedAt: new Date().toISOString(),
+			hidden: null,
+		}) as unknown as SearchResult["prs"][number];
+	const result = (prs: SearchResult["prs"]): SearchResult => ({
+		repos: [{ name: "acme/ingest", inView: true, openCount: 2 }],
+		prs,
+		scope: null,
+		pending: false,
+		reposPending: false,
+	});
+
+	async function openPicker(session?: {
+		owner: string;
+		repo: string;
+		number: number;
+	}) {
+		routes["GET /api/home"] = () =>
+			json({ startedRepos: [], refreshMinutes: 5 });
+		act(() => openGlossary({ kind: "list" }));
+		const { client, user } = show();
+		if (session)
+			client.setQueryData(sessionQuery.queryKey, {
+				pr: { ...session, title: "This one", url: "" },
+			} as SessionInfo);
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(
+			screen.getByRole("button", { name: "Use in another review…" }),
+		);
+		return user;
+	}
+
+	it("searching shows a skeleton, never No matching PRs, then PRs only, never repos", async () => {
+		const held = heldJson();
+		routes["GET /api/home/search"] = () => held.response;
+		const user = await openPicker();
+		await user.type(
+			screen.getByRole("combobox", { name: "Find a PR" }),
+			"retry",
+		);
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Searching GitHub" }),
+			empty: [
+				() => screen.queryByText(/no matching prs/i),
+				() => screen.queryByTestId("review-picker-empty"),
+			],
+			release: () =>
+				held.release(
+					result([
+						searchPr(412, "Retry failed enrichments"),
+						searchPr(9, "<img src=x onerror=alert(1)> retry"),
+					]),
+				),
+			result: () => screen.queryAllByRole("option")[0] ?? null,
+		});
+		const options = screen.getAllByRole("option");
+		expect(options).toHaveLength(2);
+		expect(options[0]).toHaveTextContent("acme/ingest #412");
+		// The typed word highlighted.
+		expect(within(options[0] as HTMLElement).getByText("Retry").tagName).toBe(
+			"MARK",
+		);
+		// No Repos group, no repo row.
+		expect(screen.queryByRole("group", { name: "Repos" })).toBeNull();
+		expect(
+			screen
+				.getAllByRole("group")
+				.map((g) => g.getAttribute("aria-labelledby")),
+		).toHaveLength(1);
+		// A title is text, never markup.
+		expect(options[1]).toHaveTextContent("<img src=x onerror=alert(1)>");
+		expect(document.querySelector("img")).toBeNull();
+	});
+
+	it("picking a PR with no review starts its review, then adds the book", async () => {
+		routes["GET /api/home/search"] = () =>
+			json(result([searchPr(500, "Second PR")]));
+		answer = (method, path) =>
+			method === "POST" && path === "/api/reviews"
+				? json({ id: "rv-new", url: "" })
+				: method === "POST" && path === "/api/r/rv-new/glossary/books"
+					? json(null, 204)
+					: json({}, 500);
+		const user = await openPicker();
+		const box = screen.getByRole("combobox", { name: "Find a PR" });
+		await user.type(box, "second");
+		await screen.findByRole("option");
+		// Keyboard: the first option is highlighted, Enter takes it.
+		await user.type(box, "{Enter}");
+		await waitFor(() =>
+			expect(
+				writes.filter((w) => w.method === "POST").map((w) => [w.path, w.body]),
+			).toEqual([
+				["/api/reviews", { pr: "acme/ingest#500" }],
+				["/api/r/rv-new/glossary/books", { book: KAFKA.id }],
+			]),
+		);
+		await waitFor(() =>
+			expect(screen.queryByTestId("review-picker")).toBeNull(),
+		);
+	});
+
+	it("this review's PR is never offered", async () => {
+		routes["GET /api/home/search"] = () =>
+			json(result([searchPr(412, "Retry this"), searchPr(413, "Retry that")]));
+		const user = await openPicker({
+			owner: "acme",
+			repo: "ingest",
+			number: 412,
+		});
+		await user.type(
+			screen.getByRole("combobox", { name: "Find a PR" }),
+			"retry",
+		);
+		await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+		expect(screen.getAllByRole("option")).toHaveLength(1);
+		expect(screen.getByRole("option")).toHaveTextContent("#413");
+		// Nor as a pasted link.
+		const box = screen.getByRole("combobox", { name: "Find a PR" });
+		await user.clear(box);
+		await user.type(box, "acme/ingest#412");
+		await waitFor(() =>
+			expect(screen.getByText(/no matching prs/i)).toBeInTheDocument(),
 		);
 	});
 });

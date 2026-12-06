@@ -149,7 +149,7 @@ export const fileActionButton = (section: Locator, name: string) =>
 /**
  * Waits until a file action takes clicks: right after it swaps in, after a
  * move-on, or right after it asked, it ignores them a moment (UNDO_ARM_MS,
- * FileDiff.tsx; its `data-clicks-from` says until when, and may move).
+ * confirmArm.ts; its `data-clicks-from` says until when, and may move).
  */
 export async function clicksReady(page: Page, button: Locator) {
 	await readyBy(page, button, "data-clicks-from");

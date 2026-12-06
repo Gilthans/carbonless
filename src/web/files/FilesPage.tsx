@@ -51,6 +51,7 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { UNDO_ARM_MS } from "../confirmArm";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
@@ -75,7 +76,7 @@ import {
 	type Viewing,
 } from "./comparison";
 import type { DiffThreads } from "./DiffBody";
-import { FileDiff, GoneFile, UNDO_ARM_MS } from "./FileDiff";
+import { FileDiff, GoneFile } from "./FileDiff";
 import { FilesFab } from "./FilesFab";
 import { FileTree, type SidebarTab } from "./FileTree";
 import { fileLeft, nextFile } from "./fileFinish";

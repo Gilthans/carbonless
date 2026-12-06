@@ -1,25 +1,39 @@
 /**
- * "Use in another review…" (CAR-377): the reviewer's started reviews, from
- * Home's own queries (the view's started repos, each repo's rows), open
- * PRs first, from every repo, with a search over repo, number and title.
- * Picking one adds the book to that review; nothing is copied. Skeleton
- * rows while any repo is still on its way, never "No reviews" before the
- * answers (principle 8).
+ * "Use in another review…" (CAR-377): with nothing typed, the reviewer's
+ * started reviews, from Home's own queries (the view's started repos, each
+ * repo's rows), open PRs first, from every repo; skeleton rows while any
+ * repo is still on its way, never "No reviews" before the answers
+ * (principle 8). Typing searches GitHub's PRs as Home's open box does
+ * (prSearch.tsx: titles, `owner/repo words`, `#123`, `owner/repo#n`, PR
+ * URLs), PRs only, never repos, and never this review's PR. Picking a
+ * started review adds the book to it; picking a PR opens its review the
+ * way Home's open does (POST /api/reviews: found, or started), then adds
+ * the book. Nothing is copied.
  */
-import { AlertIcon } from "@primer/octicons-react";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { AlertIcon, SearchIcon } from "@primer/octicons-react";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { type KeyboardEvent, useId, useState } from "react";
 import type { HomeRow, RowReview } from "../../shared/home";
-import { boundReviewId } from "../api";
+import { ApiError, boundReviewId, fetchJson, sessionQuery } from "../api";
 import { homeQuery, repoQuery } from "../home/homeApi";
-import { Spinner } from "../Spinner";
 import {
-	PICK_ROW,
-	PICKER_SEARCH_AT,
-	PickerSearch,
-	PickerShell,
-} from "./BookPicker";
+	Marked,
+	type SearchOption,
+	STATE_ICON,
+	useKeepHighlight,
+	usePrSearch,
+} from "../home/prSearch";
+import { SuggestionList, useSuggestionKeys } from "../home/Suggestions";
+import { Spinner, SpinnerIcon } from "../Spinner";
+import { PICK_ROW, PickerShell } from "./BookPicker";
 import { SkeletonRows } from "./panes/parts";
+
+type Pr = { owner: string; repo: string; number: number };
+
+const samePr = (a: Pr, b: Pr) =>
+	a.number === b.number &&
+	a.owner.toLowerCase() === b.owner.toLowerCase() &&
+	a.repo.toLowerCase() === b.repo.toLowerCase();
 
 export interface ReviewChoice {
 	review: RowReview;
@@ -43,15 +57,6 @@ export function reviewChoices(
 	);
 }
 
-/** Whether `query` (lowercased words) is in the choice's repo, number or title. */
-export function choiceMatches(c: ReviewChoice, query: string): boolean {
-	const q = query.trim().toLowerCase();
-	if (!q) return true;
-	const text =
-		`${c.row.owner}/${c.row.repo} #${c.row.number} ${c.row.title}`.toLowerCase();
-	return q.split(/\s+/).every((w) => text.includes(w));
-}
-
 export function ReviewPicker(props: {
 	title: string;
 	onPick: (review: string) => void;
@@ -59,16 +64,185 @@ export function ReviewPicker(props: {
 	busy?: boolean;
 	children?: React.ReactNode;
 }) {
+	const [q, setQ] = useState("");
+	const listId = useId();
+	const optionId = useId();
+	// This review's PR: never offered (its own review is this one).
+	const self = useQuery({ ...sessionQuery, enabled: false }).data?.pr;
+	const search = usePrSearch(q, {
+		prsOnly: true,
+		drop: (pr) => !!self && samePr(pr, self),
+	});
+	const searching = q.trim() !== "";
+	const { groups, words, options, error, coming, pending, none } = search;
+	// An answer to show (an older text's too, while the new one comes), or
+	// the empty one; while the first answer is coming, skeletons.
+	const listShown =
+		searching &&
+		(options.length > 0 || (!coming && (groups.length > 0 || !!error || none)));
+	const keys = useSuggestionKeys({
+		count: options.length,
+		listOpen: false,
+		onOpen: () => {},
+		onClose: () => {},
+	});
+	useKeepHighlight(q, search, keys);
+	const open = useMutation({
+		mutationFn: async (pr: Pr) => {
+			const { id } = await fetchJson<{ id: string }>("/api/reviews", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ pr: `${pr.owner}/${pr.repo}#${pr.number}` }),
+			});
+			if (id === boundReviewId()) throw new ApiError(409, "That's this review");
+			return id;
+		},
+		onSuccess: (id) => props.onPick(id),
+	});
+	const busy = !!props.busy || open.isPending;
+	const choose = (option: SearchOption | undefined) => {
+		if (!option || busy) return;
+		if (option.kind === "pr") open.mutate(option.pr);
+		else if (option.kind === "open") open.mutate(option);
+	};
+	const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+		if (keys.onKeyDown(e)) return;
+		if (e.key === "Enter") {
+			// The picker may sit inside a form: Enter never submits it.
+			e.preventDefault();
+			if (listShown) choose(options[keys.current]);
+		}
+	};
+	return (
+		<PickerShell
+			title={props.title}
+			onClose={props.onClose}
+			testId="review-picker"
+		>
+			<search className="flex items-center rounded-md border border-line-strong bg-raised focus-within:border-accent focus-within:outline-2 focus-within:outline-accent">
+				<SearchIcon aria-hidden className="ml-2.5 shrink-0 text-faint" />
+				<input
+					role="combobox"
+					aria-label="Find a PR"
+					aria-autocomplete="list"
+					aria-expanded={listShown}
+					aria-controls={listId}
+					aria-activedescendant={
+						listShown && options.length > 0
+							? `${optionId}-${keys.current}`
+							: undefined
+					}
+					placeholder="PR title, #123, URL..."
+					value={q}
+					onChange={(e) => {
+						setQ(e.target.value);
+						keys.reset();
+						open.reset();
+					}}
+					onKeyDown={onKeyDown}
+					autoComplete="off"
+					spellCheck={false}
+					className="h-10 min-w-0 flex-1 bg-transparent px-2 text-sm text-ink outline-none placeholder:text-faint"
+				/>
+				{/* Always mounted, so a screen reader hears it start; as wide
+				    as its spinner, so the input never narrows when it spins. */}
+				<span
+					role="status"
+					data-testid="review-picker-status"
+					className="mr-2.5 flex w-3 shrink-0 items-center text-faint"
+				>
+					{busy || (searching && pending) ? (
+						<>
+							<SpinnerIcon size={12} />
+							<span className="sr-only">
+								{open.isPending
+									? "Opening the review"
+									: busy
+										? "Adding the book"
+										: "Searching GitHub"}
+							</span>
+						</>
+					) : null}
+				</span>
+			</search>
+			{open.error && (
+				<p
+					role="alert"
+					data-testid="review-picker-open-failed"
+					className="flex items-start gap-1.5 px-2.5 text-sm text-bad"
+				>
+					<AlertIcon size={14} aria-hidden className="mt-0.5 shrink-0" />
+					{open.error instanceof ApiError
+						? open.error.message
+						: "Couldn't open the review"}
+				</p>
+			)}
+			{searching ? (
+				listShown ? (
+					<SuggestionList
+						bare
+						listId={listId}
+						optionId={optionId}
+						groups={groups}
+						current={keys.current}
+						onChoose={choose}
+						onHover={keys.setActive}
+						error={error}
+						empty="No matching PRs"
+						render={(option) => <PrOption option={option} words={words} />}
+					/>
+				) : (
+					<SkeletonRows label="Searching GitHub" rows={2} />
+				)
+			) : (
+				<StartedReviews busy={busy} onPick={props.onPick} />
+			)}
+			{props.children}
+		</PickerShell>
+	);
+}
+
+/** A found PR: its repo and number over its title (the typed words bold). Text only. */
+function PrOption(props: { option: SearchOption; words: string[] }) {
+	const { option } = props;
+	if (option.kind === "repo") return null;
+	if (option.kind === "open") {
+		return (
+			<span data-testid="pr-pick" className="min-w-0 flex-1 truncate">
+				{option.owner}/{option.repo}
+				<span className="text-muted">#{option.number}</span>
+			</span>
+		);
+	}
+	const { pr } = option;
+	return (
+		<>
+			<span data-testid="pr-pick" className="min-w-0 flex-1 py-1">
+				<span className="block truncate text-xs text-muted">
+					{pr.owner}/{pr.repo} #{pr.number}
+				</span>
+				<span className="block truncate">
+					<Marked text={pr.title} words={props.words} />
+				</span>
+			</span>
+			{STATE_ICON[pr.state]}
+		</>
+	);
+}
+
+/** The reviewer's started reviews, open PRs first; this one left out. */
+function StartedReviews(props: {
+	busy: boolean;
+	onPick: (review: string) => void;
+}) {
 	const home = useQuery(homeQuery);
 	const repos = home.data?.startedRepos ?? [];
 	const minutes = home.data?.refreshMinutes ?? 5;
 	const reads = useQueries({
 		queries: repos.map((name) => repoQuery(name, minutes)),
 	});
-	const [query, setQuery] = useState("");
 	const rows = reads.flatMap((r) => r.data?.rows ?? []);
-	const choices = reviewChoices(rows, boundReviewId());
-	const shown = choices.filter((c) => choiceMatches(c, query));
+	const shown = reviewChoices(rows, boundReviewId());
 	// A repo whose read failed: its reviews are unknown, not none.
 	const failed = reads.filter(
 		(r) => r.isError || (r.data?.error && r.data.rows.length === 0),
@@ -87,14 +261,7 @@ export function ReviewPicker(props: {
 		for (const r of failed) void r.refetch();
 	};
 	return (
-		<PickerShell
-			title={props.title}
-			onClose={props.onClose}
-			testId="review-picker"
-		>
-			{choices.length > PICKER_SEARCH_AT && (
-				<PickerSearch label="Find a review" value={query} onChange={setQuery} />
-			)}
+		<>
 			{shown.length > 0 && (
 				<ul aria-label="Your reviews" className="space-y-0.5">
 					{shown.map((c) => (
@@ -151,11 +318,10 @@ export function ReviewPicker(props: {
 						data-testid="review-picker-empty"
 						className="px-2.5 py-2 text-sm text-muted"
 					>
-						{choices.length === 0 ? "No other reviews" : "No match"}
+						No other reviews
 					</p>
 				)
 			)}
-			{props.children}
-		</PickerShell>
+		</>
 	);
 }
