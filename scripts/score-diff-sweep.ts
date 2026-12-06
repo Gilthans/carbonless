@@ -124,6 +124,7 @@ export function buildSweep(corpusDir: string, out: string): DiffCorpus {
 		const base = new Map<string, Buffer>();
 		const head = new Map<string, Buffer>();
 		const ps1 = new Map<string, Buffer>();
+		const withPs1 = new Set<string>();
 		for (const f of meta.files) {
 			const old = read("base", f.previous ?? f.path);
 			const neu = read("head", f.path);
@@ -131,12 +132,20 @@ export function buildSweep(corpusDir: string, out: string): DiffCorpus {
 			base.set(f.previous ?? f.path, old);
 			head.set(f.path, neu);
 			const mid = meta.ps1 ? read("ps1", f.path) : undefined;
-			if (mid) ps1.set(f.path, mid);
+			if (mid) {
+				ps1.set(f.path, mid);
+				withPs1.add(f.path);
+			}
 		}
 		if (head.size === 0) continue;
 		const b = commit(repo, base, `${slug} base`);
-		const hasPs1 = meta.ps1 !== undefined && ps1.size === head.size;
-		const p = hasPs1 ? commit(repo, ps1, `${slug} ps1`, b) : undefined;
+		// A file not read at ps1 keeps its base there (and gets no since case).
+		for (const [path, bytes] of base) {
+			const now = meta.files.find((f) => (f.previous ?? f.path) === path)?.path;
+			if (now !== undefined && !ps1.has(now)) ps1.set(path, bytes);
+		}
+		const p =
+			withPs1.size > 0 ? commit(repo, ps1, `${slug} ps1`, b) : undefined;
 		const h = commit(repo, head, `${slug} head`, p ?? b);
 		git(repo, ["tag", `${slug}/base`, b]);
 		git(repo, ["tag", `${slug}/head`, h]);
@@ -152,7 +161,12 @@ export function buildSweep(corpusDir: string, out: string): DiffCorpus {
 			};
 			cases.push({ id: `${at}/full`, ...common, views: { diff: ["full"] } });
 			// No since view where nothing changed since ps1.
-			if (!p || ps1.get(path)?.equals(head.get(path) as Buffer)) continue;
+			if (
+				!p ||
+				!withPs1.has(path) ||
+				ps1.get(path)?.equals(head.get(path) as Buffer)
+			)
+				continue;
 			for (const marks of ["all", "none"] as const) {
 				cases.push({
 					id: `${at}/since-${marks}`,

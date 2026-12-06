@@ -236,6 +236,16 @@ const wrap = {
 	]),
 };
 
+// A file PS1 changed and PS2 put back: only the since view's answer has it.
+const reverted = {
+	base: text(['export const MODE = "fast";']),
+	ps1: text(['export const MODE = "safe";']),
+};
+
+// A binary file the full diff lists without lines.
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
+const PNG2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 4, 5, 6]);
+
 /** base → ps1 → ps2, tagged so. */
 export const SEED_COMMITS: FixtureCommit[] = [
 	{
@@ -248,11 +258,17 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car88/cache.go": clearTouch.base,
 			"car88/handler.ts": reindent.base,
 			"car130/wrap.py": wrap.base,
+			"revert/mode.ts": reverted.base,
 		},
+		binary: { "bin/logo.png": PNG },
 	},
 	{
 		message: "ps1",
-		files: { "car429/run.ts": car429.ps1, "car442/limits.ts": car442.ps1 },
+		files: {
+			"car429/run.ts": car429.ps1,
+			"car442/limits.ts": car442.ps1,
+			"revert/mode.ts": reverted.ps1,
+		},
 	},
 	{
 		message: "ps2",
@@ -264,7 +280,9 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car88/cache.go": clearTouch.ps2,
 			"car88/handler.ts": reindent.ps2,
 			"car130/wrap.py": wrap.ps2,
+			"revert/mode.ts": reverted.base,
 		},
+		binary: { "bin/logo.png": PNG2 },
 	},
 ];
 

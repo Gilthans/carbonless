@@ -19,19 +19,24 @@ summary), every expectation's result and a summary that keeps tracked
 failures apart from regressions:
 
 ```
-9 case(s): expectations 54 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing
+11 case(s): expectations 54 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing; 0 lost line(s)
 ```
 
 `--out` writes `score-diff.json` (every case's renderings, counts and
 results); `--compare` takes an earlier one and lists every case whose rows
-changed, with both renderings, judged by its expectations: `improved` (some
-now pass, none now fail), `worse` (the reverse), `unclear` (both, or none
-changed) or `unlabelled` (no expectations: a human's call). `--html` writes
+changed (or whose replay error or lost lines changed), with both
+renderings. A case that now fails to replay, or loses more lines, is
+`worse` (one that replays again, or loses fewer, `improved`); otherwise
+its expectations judge it: `improved` (some now pass, none now fail),
+`worse` (the reverse), `unclear` (both, or none changed) or `unlabelled`
+(no expectations: a human's call). `--html` writes
 that comparison as a static page (before and after side by side, the rows
 that changed outlined, the counts that moved), the way the impact of a diff
 change is shown to the owner; `--labels` (`{ "<case id>": { "verdict":
 "worse", "why": "…" } }`) puts a human's verdicts on it. Exit 0 when it ran
-(failing expectations included), 2 when it couldn't.
+(failing expectations included); 1 when a changed line wasn't drawn exactly
+once (`lost`, principle 2: each such case and view is printed, even with
+`--quiet`); 2 when it couldn't run.
 
 ## How a case is drawn
 
@@ -96,8 +101,9 @@ first's file.
     `~` row, or one group) and are drawn together: in one run, and side by
     side on one row (a group: in one run);
   - `noPair: [old, new]`: they don't pair;
-  - `tilde: [old, new]`: they are one two-sided `~` row (Ignore whitespace
-    on);
+  - `tilde: [old, new]`: they are one two-sided `~` row. Only in views
+    with Ignore whitespace on: its `views` must say `"ignoreWhitespace":
+    true` (or the case draws only those), else the corpus is refused;
   - `words: { "old" | "new": line, "text": "…" }`: the line's word marks
     cover the text (its first occurrence).
 
@@ -124,7 +130,11 @@ A malformed corpus is refused before anything runs, each problem named
 +        3 │ ⇥if (a) {  ⇄-3
 ```
 
-A hunk header, then each run: a context run plain, a cluster's (full diff)
+A file without rows says why: `(binary)`, `(submodule)`, `(not in this
+comparison)`, `(no change since)` or `(file level: …)`. A since case
+without `paths` draws the page's list: the head's files and the since
+view's answer's (a file the head put back is only the latter's). Otherwise
+a hunk header, then each run: a context run plain, a cluster's (full diff)
 or piece's (since view) under a `──` heading (the cluster or piece by
 order, a since-only piece, reverted or removed, whitespace only, and
 `folded` when Ignore whitespace folds it). Unified rows: `-`, `+`, ` `, `~`

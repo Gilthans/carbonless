@@ -2,16 +2,21 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { DiffLine } from "../src/shared/types";
 import { createSeedRepo } from "../test/fixtures/score-diff/seed";
 import { GIT_TEST_TIMEOUTS, type GitFixture } from "../test/git-fixture";
 import {
 	type CaseRun,
+	comparedCount,
 	compareRuns,
 	corpusProblems,
 	type DiffCorpus,
 	type DiffRun,
+	type DrawnHunk,
+	exitCodeOf,
 	main,
 	markText,
+	renderFile,
 	replayCorpus,
 	report,
 	type Stats,
@@ -63,6 +68,12 @@ describe("score-diff: the format", () => {
 							{ pair: [1, 2], tilde: [1, 2], path: "a.ts" },
 							{ words: { old: 1, new: 2, text: "x" }, path: "a.ts" },
 							{ pair: [1, 2], path: "a.ts", views: { layout: "split" } },
+							{ tilde: [1, 2], path: "a.ts" },
+							{
+								tilde: [1, 2],
+								path: "a.ts",
+								views: { ignoreWhitespace: true },
+							},
 						],
 						views: { ignoreWhitespace: ["yes"] },
 						tags: [1],
@@ -80,6 +91,7 @@ describe("score-diff: the format", () => {
 			"cases[4] (x): expect[2]: needs exactly one of pair, noPair, tilde, words",
 			"cases[4] (x): expect[3]: words: one of old or new, a line number",
 			"cases[4] (x): expect[4]: views: layout: unified or side-by-side",
+			'cases[4] (x): expect[5]: tilde: only in views with Ignore whitespace on (views: { "ignoreWhitespace": true })',
 			"cases[4] (x): tags must be strings",
 		]);
 	});
@@ -130,6 +142,19 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 		}
 	});
 
+	it("counts a pair drawn apart once, side by side as unified (CAR-442's pairs sit in two runs)", () => {
+		const stats = run.cases.find((c) => c.id === "car-442/marked")?.stats;
+		expect(stats?.["since/nows/uni"]?.apart).toBe(5);
+		expect(stats?.["since/nows/sbs"]?.apart).toBe(5);
+	});
+
+	it("draws a binary file as (binary), and lists a file PS2 put back in a since view without paths", () => {
+		expect(view("tool/binary", "full/nows/uni")).toBe("(binary)");
+		const since = view("tool/reverted", "since/nows/uni") ?? "";
+		expect(since).toContain("=== revert/mode.ts ===");
+		expect(since).toMatch(/-\s+1 .*│ export const MODE = "⟦safe⟧";/);
+	});
+
 	it("passes every expectation but the known-bad ones, which fail as their tickets track", () => {
 		const knownBad = run.cases.flatMap((c) =>
 			c.checks.filter((k) => k.knownBad).map((k) => [c.id, k.knownBad, k.ok]),
@@ -153,8 +178,9 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			knownBadPassing: 0,
 		});
 		expect(report(run, { quiet: true }).split("\n").at(-1)).toBe(
-			`${run.cases.length} case(s): expectations ${t.pass} pass, 0 fail, ${knownBad.length} known-bad (tracked), 0 known-bad now passing`,
+			`${run.cases.length} case(s): expectations ${t.pass} pass, 0 fail, ${knownBad.length} known-bad (tracked), 0 known-bad now passing; 0 lost line(s)`,
 		);
+		expect(exitCodeOf(run)).toBe(0);
 	});
 
 	it("draws one-sided ~ rows, pieces and their folds (CAR-429, PS1 marked)", () => {
@@ -397,6 +423,45 @@ describe("score-diff: the comparison", () => {
 		]);
 	});
 
+	it("judges a case that now fails to replay worse, one that replays again improved, and shows the error", () => {
+		const broken = { ...caseRun("e", "a", [true]), error: "boom <x>" };
+		const ok = caseRun("e", "a", [true]);
+		const [worse] = compareRuns(runOf(broken), runOf(ok));
+		expect(worse).toMatchObject({
+			verdict: "worse",
+			why: "now fails to replay: boom <x>",
+			errorAfter: "boom <x>",
+		});
+		expect(compareRuns(runOf(ok), runOf(broken))[0]).toMatchObject({
+			verdict: "improved",
+			errorBefore: "boom <x>",
+		});
+		const page = htmlReport(worse ? [worse] : [], { compared: 1 });
+		expect(page).toContain("<b>Error after:</b> <code>boom &lt;x&gt;</code>");
+		expect(
+			report(runOf(broken), { previous: runOf(ok), quiet: true }),
+		).toContain("--- error after: boom <x>");
+	});
+
+	it("judges a case that loses a line worse, whatever its expectations", () => {
+		const lossy = caseRun("l", "b", [false, true]);
+		(lossy.stats["full/nows/uni"] as Stats).lost = 1;
+		const [change] = compareRuns(
+			runOf(lossy),
+			runOf(caseRun("l", "a", [false, false])),
+		);
+		expect(change).toMatchObject({ verdict: "worse", why: "lost lines 0→1" });
+	});
+
+	it("counts the cases both runs had as compared", () => {
+		expect(
+			comparedCount(
+				runOf(caseRun("a", "x", []), caseRun("new", "x", [])),
+				runOf(caseRun("a", "x", []), caseRun("gone", "x", [])),
+			),
+		).toBe(1);
+	});
+
 	it("escapes the corpus's text in the page and lists none found when nothing is worse", () => {
 		const page = htmlReport(
 			[
@@ -433,5 +498,91 @@ describe("score-diff: the comparison", () => {
 		expect([...changedLines(["a", "b", "c"], ["a", "x", "c", "d"])]).toEqual([
 			1, 3,
 		]);
+	});
+});
+
+describe("score-diff: principle 2, a line not drawn exactly once", () => {
+	it("counts a dropped and a doubled line as lost, says so even quietly, and fails the run", async () => {
+		const del: DiffLine = {
+			kind: "del",
+			oldNo: 1,
+			text: "old",
+			clusterKey: "k",
+		};
+		const add: DiffLine = {
+			kind: "add",
+			newNo: 1,
+			text: "new",
+			clusterKey: "k",
+		};
+		const add2: DiffLine = {
+			kind: "add",
+			newNo: 2,
+			text: "more",
+			clusterKey: "k",
+		};
+		const hunk = {
+			oldStart: 1,
+			oldCount: 1,
+			newStart: 1,
+			newCount: 2,
+			lines: [del, add, add2],
+		};
+		// A broken layout: the removed line is gone, an added one drawn twice.
+		const drawn: DrawnHunk[] = [
+			{
+				hunk,
+				layout: {
+					runs: [
+						{
+							key: "k",
+							lines: hunk.lines,
+							rows: [
+								{ kind: "line", line: add },
+								{ kind: "line", line: add },
+								{ kind: "line", line: add2 },
+							],
+							side: null,
+						},
+					],
+					items: { pairs: [], groups: [] },
+					groups: new Map(),
+				},
+				words: new Map(),
+			},
+		];
+		const file = {
+			path: "a.ts",
+			hunks: [hunk],
+			pieces: null,
+			wsOnly: new Set<string>(),
+			marked: new Set<DiffLine>(),
+			prose: false,
+		};
+		const view = {
+			diff: "full",
+			ignoreWhitespace: false,
+			layout: "unified",
+		} as const;
+		const { stats } = await renderFile(file, view, drawn);
+		expect(stats.lost).toBe(2);
+		const run: DiffRun = {
+			version: 1,
+			cases: [
+				{
+					id: "broken",
+					tags: [],
+					views: { "full/nows/uni": "" },
+					stats: { "full/nows/uni": stats },
+					checks: [],
+				},
+			],
+		};
+		const printed = report(run, { quiet: true });
+		expect(printed).toContain(
+			"broken full/nows/uni: LOST 2 line(s) not drawn exactly once",
+		);
+		expect(printed.split("\n").at(-1)).toMatch(/; 2 lost line\(s\)$/);
+		expect(exitCodeOf(run)).toBe(1);
 	});
 });

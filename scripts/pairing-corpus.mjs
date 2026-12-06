@@ -184,12 +184,12 @@ async function fetchPr(lang, repo, number) {
 				(oldPath !== f.filename
 					? await gh(`repos/${repo}/contents/${oldPath}?ref=${ps1}`, true)
 					: null);
+			// Unreadable there: the file keeps its full diff, no since view.
 			if (
-				midText == null ||
-				Buffer.byteLength(midText) > MAX_BYTES ||
-				midText.includes("\0")
+				midText != null &&
+				(Buffer.byteLength(midText) > MAX_BYTES || midText.includes("\0"))
 			)
-				continue;
+				midText = null;
 		}
 		write(join(out, "base", oldPath), oldText);
 		write(join(out, "head", f.filename), newText);

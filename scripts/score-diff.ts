@@ -20,7 +20,8 @@
  * pass or fail, and a summary; `--compare` adds every case whose rows
  * changed since an earlier run's `--out` file, with both renderings, and
  * `--html` writes that comparison as a static page. Exit 0 when it ran
- * (failing expectations included), 2 when it couldn't.
+ * (failing expectations included), 1 when a changed line wasn't drawn
+ * exactly once (principle 2), 2 when it couldn't.
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -235,6 +236,17 @@ function expectationProblem(raw: unknown, c: Partial<DiffCase>): string | null {
 		const p = filterProblem(e.views);
 		if (p) return `views: ${p}`;
 	}
+	// A `~` row exists only with Ignore whitespace on: in other views a
+	// tilde expectation could only fail.
+	if (
+		kind === "tilde" &&
+		(e.views as ViewFilter | undefined)?.ignoreWhitespace !== true &&
+		!(
+			c.views?.ignoreWhitespace?.length === 1 &&
+			c.views.ignoreWhitespace[0] === true
+		)
+	)
+		return 'tilde: only in views with Ignore whitespace on (views: { "ignoreWhitespace": true })';
 	if (e.tags !== undefined && !isTexts(e.tags)) return "tags: strings";
 	if (e.note !== undefined && typeof e.note !== "string")
 		return "note: a string";
@@ -338,7 +350,7 @@ export interface DrawnFile {
 }
 
 /** A hunk drawn: its layout and word marks. */
-interface DrawnHunk {
+export interface DrawnHunk {
 	hunk: DisplayHunk;
 	layout: HunkLayout;
 	words: Map<DiffLine, readonly (readonly [number, number])[]>;
@@ -487,8 +499,9 @@ export class Replayer {
 	async files(c: DiffCase, diff: DiffKind): Promise<DrawnFile[]> {
 		const to = this.#ends(c, c.head);
 		const target = await this.snapshot(to.base, to.head);
-		const paths = c.paths ?? target.files.map((f) => f.path);
+		const ownPaths = c.paths ?? target.files.map((f) => f.path);
 		if (diff === "full") {
+			const paths = ownPaths;
 			return Promise.all(
 				paths.map(async (path): Promise<DrawnFile> => {
 					const index = target.files.findIndex((f) => f.path === path);
@@ -502,6 +515,8 @@ export class Replayer {
 						prose: proseFile(path),
 					};
 					if (!file) return { ...empty, none: "not in this comparison" };
+					if (file.binary) return { ...empty, none: "binary" };
+					if (file.submodule) return { ...empty, none: "submodule" };
 					const { hunks } = await loadFileHunks(this.repo, target, index, {
 						headings: false,
 					});
@@ -543,6 +558,11 @@ export class Replayer {
 		const t = await traced;
 		const { answer, sources } = answerRereview(t, since, [], goal);
 		const markedAt = markedLines(s1, states);
+		// Default: the page's list, the target's files and the answer's (a
+		// file the head reverted since is only the answer's).
+		const paths = c.paths ?? [
+			...new Set([...ownPaths, ...answer.files.map((f) => f.path)]),
+		];
 		return paths.map((path): DrawnFile => {
 			const entry = answer.files.find((f) => f.path === path);
 			const empty = {
@@ -555,7 +575,15 @@ export class Replayer {
 			};
 			if (!entry) return { ...empty, none: "not in this comparison" };
 			const got = interdiffFileHunks(t, target, answer, entry.index, sources);
-			if (got.hunks.length === 0) return { ...empty, none: "no change since" };
+			if (got.hunks.length === 0) {
+				const level = (got.pieces ?? []).flatMap((p) => p.file ?? []);
+				return {
+					...empty,
+					none: level.length
+						? `file level: ${level.join(", ")}`
+						: "no change since",
+				};
+			}
 			const was = markedAt.get(path) ?? new Set<number>();
 			const marked = new Set<DiffLine>();
 			for (const h of got.hunks) {
@@ -714,6 +742,8 @@ function runHeading(
 export async function renderFile(
 	file: DrawnFile,
 	view: View,
+	/** The hunks as drawn (default drawHunks'): a test's stand-in. */
+	drawn?: DrawnHunk[],
 ): Promise<{ text: string; stats: Stats }> {
 	const stats = zero();
 	if (file.none) return { text: `(${file.none})`, stats };
@@ -736,7 +766,7 @@ export async function renderFile(
 		}
 		return n;
 	};
-	for (const d of await drawHunks(file, view)) {
+	for (const d of drawn ?? (await drawHunks(file, view))) {
 		const h = d.hunk;
 		out.push(`@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@`);
 		const links = linksOf(d);
@@ -812,12 +842,17 @@ export async function renderFile(
 						if (r.del && r.add) stats.tildeTwo++;
 						else stats.tildeOne++;
 					} else {
-						// A pair split over two rows counts as apart too.
-						for (const l of [r.del, r.add]) {
-							const p = l && links.partner.get(l);
-							if (l?.kind === "del" && p && r.add !== p && !links.group.has(l))
-								stats.apart++;
-						}
+						// A pair split over two rows of one run counts as apart
+						// too (one in two runs is counted already).
+						const p = r.del && links.partner.get(r.del);
+						if (
+							r.del &&
+							p &&
+							r.add !== p &&
+							!links.group.has(r.del) &&
+							links.runOf.get(p) === links.runOf.get(r.del)
+						)
+							stats.apart++;
 					}
 					const left = cell(r.del, r.ws);
 					const right = cell(r.add, r.ws);
@@ -1099,6 +1134,9 @@ export interface Change {
 	views: { view: string; before: string; after: string }[];
 	statsBefore: Stats;
 	statsAfter: Stats;
+	/** Why the case couldn't be replayed, in each run. */
+	errorBefore?: string;
+	errorAfter?: string;
 }
 
 const sumStats = (r: Record<string, Stats>) =>
@@ -1118,7 +1156,16 @@ export function compareRuns(run: DiffRun, previous: DiffRun): Change[] {
 				before: b.views[v] as string,
 				after: c.views[v] as string,
 			}));
-		if (views.length === 0 && (b.error ?? "") === (c.error ?? "")) continue;
+		const statsBefore = sumStats(b.stats);
+		const statsAfter = sumStats(c.stats);
+		const errorBefore = b.error;
+		const errorAfter = c.error;
+		if (
+			views.length === 0 &&
+			(errorBefore ?? "") === (errorAfter ?? "") &&
+			statsBefore.lost === statsAfter.lost
+		)
+			continue;
 		const was = new Map(b.checks.map((k) => [`${k.index} ${k.view}`, k.ok]));
 		const fixed: string[] = [];
 		const broke: string[] = [];
@@ -1127,16 +1174,33 @@ export function compareRuns(run: DiffRun, previous: DiffRun): Change[] {
 			if (old === false && k.ok) fixed.push(`#${k.index} ${k.view}`);
 			if (old === true && !k.ok) broke.push(`#${k.index} ${k.view}`);
 		}
-		const verdict: Verdict =
-			c.checks.length === 0
+		// A case that now fails to replay, or that draws a line not once
+		// (principle 2), is worse whatever its expectations say.
+		const hard: [Verdict, string] | null =
+			errorAfter !== undefined && errorBefore === undefined
+				? ["worse", `now fails to replay: ${errorAfter}`]
+				: errorBefore !== undefined && errorAfter === undefined
+					? ["improved", "replays again"]
+					: statsAfter.lost > statsBefore.lost
+						? ["worse", `lost lines ${statsBefore.lost}→${statsAfter.lost}`]
+						: statsAfter.lost < statsBefore.lost
+							? [
+									"improved",
+									`lost lines ${statsBefore.lost}→${statsAfter.lost}`,
+								]
+							: null;
+		const verdict: Verdict = hard
+			? hard[0]
+			: c.checks.length === 0
 				? "unlabelled"
 				: fixed.length > 0 && broke.length === 0
 					? "improved"
 					: broke.length > 0 && fixed.length === 0
 						? "worse"
 						: "unclear";
-		const why =
-			verdict === "unlabelled"
+		const why = hard
+			? hard[1]
+			: verdict === "unlabelled"
 				? ""
 				: [
 						fixed.length ? `now passes ${fixed.join(", ")}` : "",
@@ -1152,8 +1216,10 @@ export function compareRuns(run: DiffRun, previous: DiffRun): Change[] {
 			tags: c.tags,
 			...(c.note ? { note: c.note } : {}),
 			views,
-			statsBefore: sumStats(b.stats),
-			statsAfter: sumStats(c.stats),
+			statsBefore,
+			statsAfter,
+			...(errorBefore !== undefined ? { errorBefore } : {}),
+			...(errorAfter !== undefined ? { errorAfter } : {}),
 		});
 	}
 	return out;
@@ -1173,6 +1239,19 @@ export function tally(run: DiffRun) {
 	}
 	return { pass, fail, knownBad, knownBadPassing };
 }
+
+/** Changed lines not drawn exactly once, over every case and view (must be 0). */
+export const lostLines = (run: DiffRun): number =>
+	run.cases.reduce(
+		(n, c) => n + Object.values(c.stats).reduce((m, s) => m + s.lost, 0),
+		0,
+	);
+
+/** How many cases both runs had. */
+export const comparedCount = (run: DiffRun, previous: DiffRun): number => {
+	const ids = new Set(previous.cases.map((c) => c.id));
+	return run.cases.filter((c) => ids.has(c.id)).length;
+};
 
 /** The printed report. */
 export function report(
@@ -1201,20 +1280,32 @@ export function report(
 				`  ${c.id} #${k.index} ${k.kind} ${k.view}: ${state} (${k.detail})${k.note ? ` ${k.note}` : ""}`,
 			);
 		}
+		// Principle 2: always said, quiet or not.
+		for (const [v, s] of Object.entries(c.stats)) {
+			if (s.lost > 0)
+				out.push(
+					`  ${c.id} ${v}: LOST ${s.lost} line(s) not drawn exactly once`,
+				);
+		}
 	}
 	const t = tally(run);
 	const errors = run.cases.filter((c) => c.error).length;
+	const lost = lostLines(run);
 	out.push(
-		`${run.cases.length} case(s)${errors ? `, ${errors} error(s)` : ""}: expectations ${t.pass} pass, ${t.fail} fail, ${t.knownBad} known-bad (tracked), ${t.knownBadPassing} known-bad now passing`,
+		`${run.cases.length} case(s)${errors ? `, ${errors} error(s)` : ""}: expectations ${t.pass} pass, ${t.fail} fail, ${t.knownBad} known-bad (tracked), ${t.knownBadPassing} known-bad now passing; ${lost} lost line(s)`,
 	);
 	if (options.previous) {
 		const changes = compareRuns(run, options.previous);
 		const by = (v: Verdict) => changes.filter((c) => c.verdict === v).length;
 		out.push(
-			`compared: ${run.cases.length} case(s), ${changes.length} changed (improved ${by("improved")}, worse ${by("worse")}, unclear ${by("unclear")}, unlabelled ${by("unlabelled")})`,
+			`compared: ${comparedCount(run, options.previous)} case(s), ${changes.length} changed (improved ${by("improved")}, worse ${by("worse")}, unclear ${by("unclear")}, unlabelled ${by("unlabelled")})`,
 		);
 		for (const ch of changes) {
 			out.push(`== ${ch.id}: ${ch.verdict}${ch.why ? ` (${ch.why})` : ""}`);
+			if (ch.errorBefore !== undefined)
+				out.push(`--- error before: ${ch.errorBefore}`);
+			if (ch.errorAfter !== undefined)
+				out.push(`--- error after: ${ch.errorAfter}`);
 			for (const v of ch.views) {
 				out.push(
 					`--- ${v.view} before`,
@@ -1234,7 +1325,10 @@ export type Labels = Record<string, { verdict: Verdict; why?: string }>;
 const USAGE =
 	"Usage: pnpm score-diff <corpus.json> [--repo <dir>] [--out <dir>] [--compare <previous score-diff.json>] [--html <file>] [--labels <labels.json>] [--only <id prefix>] [--quiet]";
 
-/** The CLI: 0 when it ran, 2 when it couldn't. */
+/**
+ * The CLI: 0 when it ran, 1 when it ran and some changed line wasn't drawn
+ * exactly once (principle 2), 2 when it couldn't run.
+ */
 export async function main(argv: string[]): Promise<number> {
 	let parsedArgs: ReturnType<typeof parseCli>;
 	try {
@@ -1310,11 +1404,15 @@ export async function main(argv: string[]): Promise<number> {
 		});
 		writeFileSync(
 			values.html,
-			htmlReport(changes, { compared: run.cases.length }),
+			htmlReport(changes, { compared: comparedCount(run, previous) }),
 		);
 	}
-	return 0;
+	return exitCodeOf(run);
 }
+
+/** A run's exit: 1 when a changed line wasn't drawn exactly once (principle 2), else 0. */
+export const exitCodeOf = (run: DiffRun): number =>
+	lostLines(run) > 0 ? 1 : 0;
 
 function parseCli(argv: string[]) {
 	return parseArgs({

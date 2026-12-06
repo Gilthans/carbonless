@@ -136,6 +136,15 @@ function statDeltas(a: Stats, b: Stats): string {
 	return bits.length ? `<div class="chips">${bits.join("")}</div>` : "";
 }
 
+/** A run's error, before and after, as the replay said it. */
+function errors(ch: Change): string {
+	const one = (when: string, e?: string) =>
+		e === undefined
+			? ""
+			: `<p class="error"><b>Error ${when}:</b> <code>${esc(e)}</code></p>`;
+	return one("before", ch.errorBefore) + one("after", ch.errorAfter);
+}
+
 function caseHtml(ch: Change): string {
 	const views = ch.views
 		.map(
@@ -153,7 +162,7 @@ function caseHtml(ch: Change): string {
 		: "";
 	return `<details class="case ${ch.verdict}" open>
 <summary><span class="dot" aria-hidden="true"></span><code>${esc(ch.id)}</code>${tags}</summary>
-${ch.why ? `<p class="why">${esc(ch.why)}</p>` : ""}${ch.note ? `<p class="note">${esc(ch.note)}</p>` : ""}${statDeltas(ch.statsBefore, ch.statsAfter)}
+${ch.why ? `<p class="why">${esc(ch.why)}</p>` : ""}${ch.note ? `<p class="note">${esc(ch.note)}</p>` : ""}${errors(ch)}${statDeltas(ch.statsBefore, ch.statsAfter)}
 ${views}
 </details>`;
 }
@@ -265,6 +274,7 @@ pre { margin: 0; background: var(--raised); border: 1px solid var(--line); borde
 .a mark { background: var(--add-word); color: inherit; }
 mark { background: var(--raised); color: inherit; outline: 1px solid var(--line); }
 .none { color: var(--muted); }
+.error { color: var(--bad); margin: 4px 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
