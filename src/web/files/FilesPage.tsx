@@ -50,6 +50,7 @@ import {
 	type RereviewTo,
 	sessionQuery,
 } from "../api";
+import { FiligreeLabel } from "../brand/Filigree";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
@@ -120,6 +121,7 @@ import {
 	unitsFinish,
 	unitsOf,
 } from "./since";
+import { scrollPageTo } from "./smoothScroll";
 import {
 	type PlacementInfo,
 	PlacementProvider,
@@ -214,9 +216,9 @@ function FilesSheet(props: {
 				<div className="flex items-center justify-between border-b border-line px-4 py-1">
 					<h2
 						id="files-sheet-title"
-						className="text-xs font-semibold tracking-[0.18em] text-label uppercase"
+						className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 					>
-						Files
+						<FiligreeLabel label="Files" />
 					</h2>
 					<button
 						type="button"
@@ -726,7 +728,7 @@ export function FilesPage() {
 		if (!data) return [];
 		const ordered = treeOrder(data.files);
 		if (!eyesOnly || !byFile) return ordered;
-		return ordered.filter((f) => eyesOf(f, byFile.get(f.index)) !== "carried");
+		return ordered.filter((f) => eyesOf(f, byFile.get(f.index)) === "read");
 	}, [data, eyesOnly, byFile]);
 	const stale = useSyncStale();
 	// False while another page shows (kept mounted, hidden): measuring and
@@ -817,6 +819,15 @@ export function FilesPage() {
 			root.style.removeProperty("--page-sticky");
 		};
 	}, [pageSticky, active]);
+	// The code's page keeps the plain canvas: no skull pattern behind the
+	// diffs (the owner, 2026-12-02; index.css, CAR-400), full diff and since
+	// view alike. Given back when another page shows.
+	useLayoutEffect(() => {
+		if (!active) return;
+		const root = document.documentElement;
+		root.setAttribute("data-plain-canvas", "");
+		return () => root.removeAttribute("data-plain-canvas");
+	}, [active]);
 	// Switching the unit keeps the row being read where it is on screen,
 	// whatever the counts' new widths do to the sticky bar or headers above it.
 	const unitAnchor = useRef<ScrollAnchor | null>(null);
@@ -917,11 +928,16 @@ export function FilesPage() {
 	 * Puts the file's header right below the app header and the sticky bar
 	 * (its border under the bar's).
 	 */
-	const scrollTo = (index: number) => {
+	/** Where the page scrolls to bring the file's header to the top. */
+	const topOf = (index: number): number | undefined => {
 		const section = document.getElementById(`file-${index}`);
-		if (!section) return;
+		if (!section) return undefined;
 		const top = section.getBoundingClientRect().top + window.scrollY;
-		window.scrollTo({ top: top - appHeader - barHeight + 1 });
+		return top - appHeader - barHeight + 1;
+	};
+	const scrollTo = (index: number) => {
+		const top = topOf(index);
+		if (top !== undefined) window.scrollTo({ top });
 	};
 	/**
 	 * Opens the file alone, as a pick does, without scrolling: the tree marks
@@ -937,15 +953,25 @@ export function FilesPage() {
 	 * Opens the file alone and brings its header to the top, once the other
 	 * files have closed; `focus`: its toggle takes the focus.
 	 */
-	const openAlone = (index: number, focus: boolean, shown?: () => void) => {
+	const openAlone = (
+		index: number,
+		focus: boolean,
+		shown?: () => unknown,
+		/** Scroll there smoothly (a move on), not at once (smoothScroll.ts). */
+		smooth = false,
+	) => {
 		openOnly(index);
-		requestAnimationFrame(() => {
+		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(index)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
-			scrollTo(index);
+			if (smooth) {
+				// The scroll and what follows (its rise) at once: one motion.
+				const at = window.scrollY;
+				void scrollPageTo(() => topOf(index) ?? at);
+			} else scrollTo(index);
 			shown?.();
 		});
 	};
@@ -973,7 +999,8 @@ export function FilesPage() {
 	/**
 	 * The reviewer's mark finished the open file: it closes and the next file
 	 * with something unreviewed (in the page's order, wrapping) opens at the
-	 * top, with the focus (the control used is gone), rising into place.
+	 * top, with the focus (the control used is gone), rising into place as
+	 * the page scrolls there smoothly (smoothScroll.ts).
 	 * With none left it closes and the verdict at the end rises into view.
 	 */
 	const finished = (index: number) => {
@@ -988,8 +1015,10 @@ export function FilesPage() {
 			// The since view's files the engine answered: left while a unit
 			// the bar counts is unmarked (countedUnits: with "Ignore
 			// whitespace" on, a file of nothing else is skipped, as the full
-			// diff skips one, CAR-218).
-			sinceAnswer && unitIndexes.has(f.index)
+			// diff skips one, CAR-218). One with no unit has nothing left
+			// here, even with lines left unreviewed at the compared patch
+			// set (the full diff's, CAR-444).
+			sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
 				? sinceCounted.units.some(
 						(u) => u.index === f.index && u.state === "unreviewed",
 					)
@@ -1042,12 +1071,18 @@ export function FilesPage() {
 		// place, risen (a long file can take a while to close).
 		const key = keyOf(next.index);
 		setMovedOn({ key, until: performance.now() + MOVE_ON_MAX_MS });
-		openAlone(next.index, true, async () => {
-			const section = sectionOf(next.index);
-			if (section) await arrive(section);
-			const until = performance.now() + UNDO_ARM_MS;
-			setMovedOn((m) => (m?.key === key ? { key, until } : m));
-		});
+		// The page scrolls there smoothly (smoothScroll.ts) as it rises.
+		openAlone(
+			next.index,
+			true,
+			async () => {
+				const section = sectionOf(next.index);
+				if (section) await arrive(section);
+				const until = performance.now() + UNDO_ARM_MS;
+				setMovedOn((m) => (m?.key === key ? { key, until } : m));
+			},
+			true,
+		);
 	};
 
 	// The since view's gone files (their reviewed work, gone since): shown
@@ -1603,6 +1638,7 @@ export function FilesPage() {
 			revealSeq={reveal}
 			opened={openedIndex}
 			eyesOf={byFile ? (f) => eyesOf(f, byFile.get(f.index)) : undefined}
+			eyesFrom={sinceView.from ?? undefined}
 			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
 			find={findMarks ? find.tree : undefined}
 			tabs={{
@@ -1763,6 +1799,12 @@ export function FilesPage() {
 						}
 					: undefined
 			: undefined;
+	// The full diff has nothing unreviewed left (the since view's "nothing
+	// to read" is then a done, else only "nothing changed here").
+	const fullDone =
+		data?.files.every((f) =>
+			f.clusters.every((c) => c.state !== "unreviewed"),
+		) ?? false;
 	const emptySince =
 		since !== null &&
 		sinceView.answer &&
@@ -1874,6 +1916,7 @@ export function FilesPage() {
 												whitespaceLeftOut={whitespaceLeftOut}
 												pending={progressPending}
 												instead={progressInstead}
+												view={`${since ?? "full"}|${readOnlyOf ?? "latest"}|${ignoreWs}`}
 												unit={unit}
 												onUnitChange={setUnit}
 												toRead={toRead}
@@ -1977,7 +2020,15 @@ export function FilesPage() {
 											{emptySince && (
 												<p
 													data-testid="since-empty-all"
-													className="mt-3 flex min-h-10 items-center gap-2 rounded-md border border-ok/30 bg-ok/10 px-3 text-sm text-ink"
+													// Green only when the full diff has nothing left
+													// either: lines left unreviewed at PS n and untouched
+													// since are no "done" (CAR-444), muted, never named.
+													data-tone={fullDone ? "ok" : "muted"}
+													className={`mt-3 flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm text-ink ${
+														fullDone
+															? "border-ok/30 bg-ok/10"
+															: "border-line bg-overlay"
+													}`}
 												>
 													{emptySince}
 													{(whitespaceLeftOut ?? 0) > 0 && (

@@ -91,37 +91,41 @@ export class HomePeople {
 		const ttl = m.people ? m.ttl : SEARCH_TTL_MS;
 		if (!m.loading && now - m.at >= ttl) {
 			m.loading = true;
-			fetchOrgMembers({ maxPages: this.#maxPages }).then(
-				({ people, truncated, skipped, failed }) => {
-					// Home's reset meanwhile replaced `m`: this answer is dropped.
-					if (this.#members !== m) return;
-					this.#members = {
-						people,
-						at: this.#now(),
-						// An org that failed as a retry may fix: asked again soon.
-						ttl: failed.length > 0 ? SEARCH_TTL_MS : ORG_MEMBERS_TTL_MS,
-						loading: false,
-					};
-					for (const org of skipped) {
-						if (this.#loggedSkip.has(org)) continue;
-						this.#loggedSkip.add(org);
-						console.error(
-							`crb: GitHub won't list ${org}'s members (SAML SSO or access); waiting-on suggests the others`,
-						);
-					}
-					if (truncated && !this.#loggedCut) {
-						this.#loggedCut = true;
-						console.error(
-							`crb: an org's member list stopped at its page cap; waiting-on suggests the rest only from your repos and GitHub's search`,
-						);
-					}
-				},
-				(error: unknown) => {
-					m.loading = false;
-					m.at = this.#now();
-					m.error = errorText(error);
-				},
-			);
+			// The orgs come with the viewer's teams (one query for both).
+			this.#home
+				.viewerOrgs()
+				.then((orgs) => fetchOrgMembers(orgs, { maxPages: this.#maxPages }))
+				.then(
+					({ people, truncated, skipped, failed }) => {
+						// Home's reset meanwhile replaced `m`: this answer is dropped.
+						if (this.#members !== m) return;
+						this.#members = {
+							people,
+							at: this.#now(),
+							// An org that failed as a retry may fix: asked again soon.
+							ttl: failed.length > 0 ? SEARCH_TTL_MS : ORG_MEMBERS_TTL_MS,
+							loading: false,
+						};
+						for (const org of skipped) {
+							if (this.#loggedSkip.has(org)) continue;
+							this.#loggedSkip.add(org);
+							console.error(
+								`crb: GitHub won't list ${org}'s members (SAML SSO or access); waiting-on suggests the others`,
+							);
+						}
+						if (truncated && !this.#loggedCut) {
+							this.#loggedCut = true;
+							console.error(
+								`crb: an org's member list stopped at its page cap; waiting-on suggests the rest only from your repos and GitHub's search`,
+							);
+						}
+					},
+					(error: unknown) => {
+						m.loading = false;
+						m.at = this.#now();
+						m.error = errorText(error);
+					},
+				);
 		}
 		return {
 			people: m.people ?? [],

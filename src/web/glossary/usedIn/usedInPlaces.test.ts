@@ -244,13 +244,6 @@ describe("usedInPlaces", () => {
 						},
 						// Neither (a rename since): no landing reaches it.
 						{ kind: "del", oldNo: 9, baseNo: null, text: "lost RoleMap" },
-						// An orphan removed row: no old number, its base number past ORPHAN_LEFT.
-						{
-							kind: "del",
-							baseNo: 77,
-							orphan: true,
-							text: "orphan RoleMap",
-						} as DiffLine,
 						add(60, "new RoleMap"),
 					],
 					50,
@@ -263,7 +256,6 @@ describe("usedInPlaces", () => {
 			{ shown: 52, target: { side: "LEFT", line: 42 } },
 			{ shown: 3, target: { side: "RIGHT", line: 3, earlier: true } },
 			{ shown: 9, target: null },
-			{ shown: 77, target: { side: "LEFT", line: 77 } },
 			{ shown: 60, target: { side: "RIGHT", line: 60 } },
 		]);
 		// The full diff's LEFT is the base already: as numbered.

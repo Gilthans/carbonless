@@ -58,7 +58,7 @@ export function repoOf(args) {
 	});
 	const [a0, a1] = args;
 	const cmd = `${a0} ${a1}`;
-	if (cmd === "auth status") return { kind: "none" };
+	if (cmd === "auth status" || cmd === "auth token") return { kind: "none" };
 	if (cmd === "api user" && args.length === 2) return { kind: "none" };
 	// `repo view --json nameWithOwner`: the cwd's remote, which is the
 	// scenario's nameWithOwner.

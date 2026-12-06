@@ -1820,20 +1820,23 @@ export async function postReply(
 }
 
 /**
- * Resolves or unresolves thread `id` (GraphQL; idempotent). Refusals by
- * writeRefusal (no such thread: "gone").
+ * Resolves or unresolves thread `id` (GraphQL; idempotent): whether
+ * GitHub's answer has it resolved (`resolved` when the answer doesn't
+ * say). Refusals by writeRefusal (no such thread: "gone").
  */
 export async function postResolved(
 	id: string,
 	resolved: boolean,
-): Promise<void> {
+): Promise<boolean> {
 	const mutation = resolved ? "resolveReviewThread" : "unresolveReviewThread";
 	const query = `mutation($id: ID!) { ${mutation}(input: { threadId: $id }) { thread { id isResolved } } }`;
-	await runWrite(
+	const out = await runWrite(
 		["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`],
 		resolved ? "resolving the thread" : "unresolving the thread",
 		() => null,
 	);
+	const is = rec(rec(rec(rec(safeJson(out)).data)[mutation]).thread).isResolved;
+	return typeof is === "boolean" ? is : resolved;
 }
 
 /** GitHub's REST answer to an edit: the comment's new text. */
@@ -2191,6 +2194,72 @@ export async function findThreadOf(
 		if (first.id === commentId && typeof t.id === "string" && t.id) {
 			return t.id;
 		}
+	}
+	return null;
+}
+
+/** How many of the PR's newest threads a new thread's read looks among, in full. */
+const NEWEST_FULL_THREADS = 5;
+const NEWEST_FULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(last: ${NEWEST_FULL_THREADS}) { nodes { ${THREAD_FIELDS} ${CONTENT_FIELDS} } }
+    }
+  }
+}`;
+
+/**
+ * The thread whose first comment is `commentId` (a GraphQL node id), with
+ * its summary and content, from one read of the PR's newest threads
+ * (CAR-419: a thread just started is among them): the id, the summary
+ * (THREAD_FIELDS) and the content (CONTENT_FIELDS) in one answer, where
+ * findThreadOf and a write's re-read took three. Null when GitHub's
+ * GraphQL doesn't list it among them (yet), or lists more comments than
+ * one page (read it the long way).
+ */
+export async function findNewThread(
+	ref: PrRef,
+	commentId: string,
+): Promise<{ id: string; summary: unknown; content: unknown } | null> {
+	const out = safeJson(
+		await runGh(
+			[
+				"api",
+				"graphql",
+				"-f",
+				`query=${NEWEST_FULL_QUERY}`,
+				"-f",
+				`owner=${ref.owner}`,
+				"-f",
+				`name=${ref.repo}`,
+				"-F",
+				`number=${ref.number}`,
+			],
+			{ what: "the new thread" },
+		),
+	);
+	const list = rec(
+		rec(rec(rec(rec(out).data).repository).pullRequest).reviewThreads,
+	).nodes;
+	if (!Array.isArray(list)) {
+		throw new GhError("gh returned an unexpected response for the threads");
+	}
+	for (const node of list) {
+		const t = rec(node);
+		const first = rec((rec(t.first).nodes as unknown[] | undefined)?.[0]);
+		if (first.id !== commentId || typeof t.id !== "string" || !t.id) continue;
+		const comments = rec(t.comments);
+		if (
+			!Array.isArray(comments.nodes) ||
+			rec(comments.pageInfo).hasNextPage === true
+		) {
+			return null;
+		}
+		return {
+			id: t.id,
+			summary: t,
+			content: { id: t.id, comments: t.comments },
+		};
 	}
 	return null;
 }

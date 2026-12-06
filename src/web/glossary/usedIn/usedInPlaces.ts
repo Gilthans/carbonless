@@ -20,7 +20,6 @@ import type {
 } from "../../../shared/types";
 import { fileLines, type SourceLine } from "../../files/find/findInPr";
 import type { FilesSearch } from "../../files/landing";
-import { isOrphanLeft, orphanBase } from "../../files/orphanLeft";
 
 /**
  * Where a place's link lands, as Files changed reads a landing: a LEFT
@@ -40,7 +39,7 @@ export interface UsedInPlace {
 	/** The row's side and number as the view keys it (leftNo's on LEFT). */
 	side: DiffSide;
 	line: number;
-	/** The number the row shows (an orphan removed row's: its base number). */
+	/** The number the row shows. */
 	shown: number;
 	/** Where its link goes; null when no landing reaches its row. */
 	target: PlaceTarget | null;
@@ -71,7 +70,7 @@ function placeOf(
 ): { shown: number; target: PlaceTarget | null } {
 	if (l.side === "RIGHT")
 		return { shown: l.line, target: { side: "RIGHT", line: l.line } };
-	const shown = isOrphanLeft(l.line) ? orphanBase(l.line) : l.line;
+	const shown = l.line;
 	if (!since) return { shown, target: { side: "LEFT", line: l.line } };
 	const base = l.source?.baseNo;
 	if (typeof base === "number")

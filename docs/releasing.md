@@ -530,7 +530,8 @@ own version (`extension/package.json`), notes, changelog and tags
   build:extension` (expects `extension/carbonless-extension-A.B.C.zip`,
   the store build: no manifest `key`), checks the zip's manifest
   (`ci:extension-zip`: Manifest V3, that version, exactly
-  `activeTab`, `contextMenus`, `declarativeContent`, `storage`, no host
+  `activeTab`, `alarms`, `contextMenus`, `declarativeContent`, `storage`,
+  matching `extension/scripts/manifest.mjs`'s list, no host
   permissions, no `key`) and writes the release's text
   (`ci:extension-notes`). `submit`, in the environment `chrome-web-store`
   (master only; Setup, step 13), runs `scripts/cws-upload.mjs` (no

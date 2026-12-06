@@ -1,9 +1,18 @@
-import { flushCompileCache } from "node:module";
+import { flushCompileCache, getCompileCacheDir } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runClient } from "./client.js";
+import { compileCacheEntries } from "./server/compileCache.js";
 import { killDetachedGits } from "./server/git.js";
 import { watchOwner } from "./server/owner.js";
+import {
+	endStartup,
+	noteListening,
+	recordStartup,
+	startupFacts,
+	startupStep,
+} from "./server/startup.js";
 import { rotationFromEnv, tracer } from "./server/trace.js";
 import { BUILD, formatVersion } from "./server/version.js";
 
@@ -47,6 +56,8 @@ const SERVE_ONLY = ["port", "host", "api-only", "new-key"] as const;
 const CLIENT_ONLY = ["open", "head", "as-of", "viewer"] as const;
 
 async function main(): Promise<void> {
+	// src/cli.ts began it: this module and its imports are loaded.
+	endStartup("load main");
 	// A spawned agent's stdio MCP server (bridge.ts): crb's /mcp over stdio.
 	if (process.argv[2] === "mcp-bridge") return mcpBridge(process.argv.slice(3));
 	// The telemetry mailbox (docs/telemetry-mailbox.md).
@@ -84,11 +95,13 @@ async function main(): Promise<void> {
 	}
 	const [first, ...extra] = positionals;
 	// Opt-in ($CRB_TRACE_DIR): this process's span, from its start to its exit.
-	const traced = tracer(first === "serve" ? "crb" : "crb-client");
-	traced.root(first === "serve" ? "crb serve" : "crb <pr>");
-	// A server runs for weeks: its files roll and old ones go
-	// ($CRB_TRACE_FILE_MB, $CRB_TRACE_KEEP_DAYS, $CRB_TRACE_MAX_MB).
-	if (first === "serve") traced.rotate(rotationFromEnv());
+	startupStep("tracer", () => {
+		const traced = tracer(first === "serve" ? "crb" : "crb-client");
+		traced.root(first === "serve" ? "crb serve" : "crb <pr>");
+		// A server runs for weeks: its files roll and old ones go
+		// ($CRB_TRACE_FILE_MB, $CRB_TRACE_KEEP_DAYS, $CRB_TRACE_MAX_MB).
+		if (first === "serve") traced.rotate(rotationFromEnv());
+	});
 	if (first === "serve") {
 		if (extra.length > 0) throw new Error("crb serve takes no arguments");
 		for (const option of CLIENT_ONLY) {
@@ -150,7 +163,20 @@ async function serve(values: {
 	}
 	// Loaded here, not at the top: crb <pr> is only a client, and the server
 	// (Fastify and all under it) costs it ~0.4 s of CPU to load.
-	const { startServer } = await import("./server/serve.js");
+	// The biggest packages first, each a step, so the trace says what the
+	// load costs by part (CAR-420); serve.js then finds them loaded.
+	await startupStep("load fastify", () => import("fastify"));
+	await startupStep("load mcp sdk", () =>
+		Promise.all([
+			import("@modelcontextprotocol/sdk/server/mcp.js"),
+			import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
+			import("zod"),
+		]),
+	);
+	const { startServer } = await startupStep(
+		"load server",
+		() => import("./server/serve.js"),
+	);
 	let closing = false;
 	let server: Awaited<ReturnType<typeof startServer>> | null = null;
 	const shutdown = async (code = 0) => {
@@ -192,24 +218,40 @@ async function serve(values: {
 	// Tests and agents parse this line to find the server.
 	const key = server.key ? `?key=${server.key}` : "";
 	const traced = tracer();
-	if (traced.enabled) {
-		traced
-			.start("crb serve: listening", undefined, {
-				startMs: performance.timeOrigin,
-			})
-			.end();
-	}
+	// From the process's start; each startup step a span under it (CAR-420).
+	const listening = traced.start(
+		"crb serve: listening",
+		{
+			...startupFacts(),
+			"node.version": process.version,
+			"os.platform": process.platform,
+		},
+		{ startMs: performance.timeOrigin },
+	);
+	recordStartup(traced, listening.context);
+	listening.end();
+	noteListening();
 	console.error(`carbonless listening on ${server.url}/${key}`);
 	if (server.publicUrl)
 		console.error(`carbonless open at ${server.publicUrl}/${key}`);
 	// The compile cache is written at exit (src/cli.ts); a server may never
 	// exit cleanly (killed, a crash): what it compiled to start, now.
+	// It blocks the loop (a build's first start writes every module's
+	// entry), often before the first request: a span of its own (CAR-420).
 	setImmediate(() => {
+		const span = traced.start("startup: flush compile cache", undefined, {
+			parent: listening.context,
+		});
 		try {
 			flushCompileCache();
 		} catch {
 			// Only the next start is slower.
 		}
+		// Node's folder for this Node, inside the one cli.ts gave it.
+		const dir = traced.enabled ? getCompileCacheDir() : undefined;
+		span.end(
+			dir ? { "compile_cache.entries": compileCacheEntries(dirname(dir)) } : {},
+		);
 	});
 }
 
