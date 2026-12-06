@@ -15,6 +15,8 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { FAKE_ACP_BIN, writeAcpScenario } from "../test/fake-acp/scenario";
+import { chip, reviewDrawer, spawnAgent } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight } from "./files-ui";
 import {
 	expect,
@@ -2097,4 +2099,274 @@ it("opening What's new checks again (a tap has no hover, CAR-422): the shown ver
 	await expect(toast(page)).toContainText(`v${NEWEST}`);
 	expect(installed.registry.tagsAsked).toBe(asked + 1);
 	await expectNoPageOverflow(page);
+});
+
+/** Writes config.json's `updates` for the crb `installed` starts. */
+function writeUpdates(workdir: string, updates: Record<string, unknown>) {
+	const dir = join(workdir, "config", "carbonless");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ updates }));
+}
+
+/** crb's /api/update now (null while it is down). */
+async function updateInfo(url: string): Promise<{
+	current: string;
+	state: string;
+	available: string | null;
+	autoWaiting: string | null;
+	failed: { version: string } | null;
+	lastChecked: string | null;
+} | null> {
+	try {
+		const res = await fetch(`${url}/api/update`);
+		return res.ok ? await res.json() : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The registry gets NEWER now, and crb checks it at once (Global settings' Check). */
+async function publishNewer(
+	url: string,
+	installed: { tags: Record<string, string> },
+) {
+	installed.tags.latest = NEWER;
+	installed.tags.rc = NEWER;
+	const res = await fetch(`${url}/api/update/check`, { method: "POST" });
+	expect(res.status).toBe(200);
+}
+
+const npmCalls = (installed: Installed) =>
+	existsSync(installed.npmLog)
+		? readFileSync(installed.npmLog, "utf8").trim().split("\n").length
+		: 0;
+
+it("Auto-install (CAR-423): on, a newer version installs by itself once crb is idle; the page reloads on it and What's new says what was installed", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+	expectConsoleError,
+}) => {
+	// An install and a restart (two for a failed one), on a loaded machine.
+	test.setTimeout(150_000);
+	await pr();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 740 });
+	writeUpdates(workdir, { autoInstall: true });
+	// Nothing newer yet: the page opens on a crb that stays up.
+	installed.tags.latest = CURRENT;
+	installed.tags.rc = CURRENT;
+	// The installed copy's own notes: What's new after the install reads them.
+	installed.setOwnNotes(NEWER_NOTES);
+	const { url } = await installed.start();
+	const version = await openGlobalSettings(page, url);
+	await expect(
+		version.getByRole("switch", { name: "Auto-install" }),
+	).toHaveAttribute("aria-checked", "true");
+	await page.evaluate(() => {
+		(window as unknown as { beforeUpdate: boolean }).beforeUpdate = true;
+	});
+	const restarted = expectConsoleError(CRB_DOWN);
+	await publishNewer(url, installed);
+	// Installed and restarted by itself; the page reloaded on it (nothing
+	// unsaved). The grace, npm and a start on a loaded machine: well past
+	// the default wait.
+	await expect
+		.poll(async () => (await updateInfo(url))?.current, { timeout: 90_000 })
+		.toBe(NEWER);
+	await expect
+		.poll(
+			() =>
+				page
+					.evaluate(
+						() =>
+							(window as unknown as { beforeUpdate?: boolean }).beforeUpdate ??
+							false,
+					)
+					.catch(() => true),
+			{ timeout: 30_000 },
+		)
+		.toBe(false);
+	restarted();
+	expect(npmCalls(installed)).toBe(1);
+	// What it installed, from the version it left.
+	await expect(toast(page)).toHaveAttribute("data-state", "installed");
+	await expect(toast(page)).toContainText(`Updated v${NEWER}`);
+	await expectNoPageOverflow(page);
+	await shot(page, "auto-installed", isMobile);
+	await toast(page).getByTestId("update-open").click();
+	await expect(modal(page)).toHaveAttribute("open", "");
+	await expect(modal(page)).toHaveAttribute("data-mode", "installed");
+	await expectNewerNotes(page);
+	await expect(modal(page).getByTestId("whats-new-range")).toContainText(
+		`v${CURRENT}`,
+	);
+	await expect(modal(page).getByTestId("whats-new-footer")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+	await modal(page).getByRole("button", { name: "Close" }).click();
+	// Seen: not again.
+	await page.reload();
+	await expect(page.getByTestId("settings-version")).toBeVisible();
+	await expect(toast(page)).toHaveCount(0);
+});
+
+it("Auto-install waits while a tab has an unsent comment (kept in storage or not), then installs once it is cleared", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+	expectConsoleError,
+	context,
+}) => {
+	// An install and a restart (two for a failed one), on a loaded machine.
+	test.setTimeout(150_000);
+	test.skip(isMobile, "no layout of its own");
+	await pr();
+	writeUpdates(workdir, { autoInstall: true });
+	installed.tags.latest = CURRENT;
+	installed.tags.rc = CURRENT;
+	const { url } = await installed.start();
+	const review = await openReview(url);
+	await page.goto(reviewPage(review, "verdict"));
+	const card = page.getByTestId("verdict-card-tab");
+	await card.getByRole("checkbox", { name: "Include a message" }).check();
+	const message = card.getByRole("textbox", { name: "Message" });
+	// Kept in storage (a reload brings it back), but typed and unsent: the
+	// tab says so before anything is on offer.
+	const reported = page.waitForResponse(
+		(r) => r.url().endsWith("/api/update/busy") && r.status() === 204,
+	);
+	await message.fill("Half a thought");
+	await reported;
+	await publishNewer(url, installed);
+	await expect
+		.poll(async () => (await updateInfo(url))?.autoWaiting)
+		.toBe("unsent");
+	// Global settings (another tab) says why it waits.
+	const other = await context.newPage();
+	const version = await openGlobalSettings(other, url);
+	await expect(version.getByTestId("auto-install-waiting")).toHaveText(
+		"· waits: unsent text",
+	);
+	await other.close();
+	// Another check while it waits: still nothing installed.
+	await fetch(`${url}/api/update/check`, { method: "POST" });
+	expect(await updateInfo(url)).toMatchObject({
+		state: "idle",
+		current: CURRENT,
+		autoWaiting: "unsent",
+	});
+	expect(npmCalls(installed)).toBe(0);
+	// Cleared: it installs, and the page reloads on the new version.
+	const restarted = expectConsoleError(CRB_DOWN);
+	await message.fill("");
+	await expect
+		.poll(async () => (await updateInfo(url))?.current, { timeout: 90_000 })
+		.toBe(NEWER);
+	restarted();
+	expect(npmCalls(installed)).toBe(1);
+});
+
+it("a failed auto-install shows like a failed Update and isn't tried again for that version, also by the crb that came back", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+	expectConsoleError,
+}) => {
+	// An install and a restart (two for a failed one), on a loaded machine.
+	test.setTimeout(150_000);
+	test.skip(isMobile, "no layout of its own");
+	await pr();
+	writeUpdates(workdir, { autoInstall: true });
+	writeFileSync(installed.failFile, "");
+	installed.tags.latest = CURRENT;
+	installed.tags.rc = CURRENT;
+	const { url } = await installed.start();
+	await page.goto(`${url}/`);
+	const restarted = expectConsoleError(CRB_DOWN);
+	await publishNewer(url, installed);
+	// The helper's install fails; it starts the old crb again, which reads
+	// the failure (and that it tried NEWER).
+	await expect(toast(page)).toHaveAttribute("data-state", "failed", {
+		timeout: 90_000,
+	});
+	restarted();
+	await expect(toast(page)).toContainText(`Update to v${NEWER} failed`);
+	await expect(toast(page).getByTestId("update-output")).toContainText(
+		"npm error 404 Not Found",
+	);
+	expect(npmCalls(installed)).toBe(1);
+	const before = (await updateInfo(url))?.lastChecked ?? "";
+	// The crb that came back checks again: NEWER is still on offer, never
+	// tried again by itself.
+	await fetch(`${url}/api/update/check`, { method: "POST" });
+	const after = await updateInfo(url);
+	// Why it doesn't come: it tried NEWER already (not idleness).
+	expect(after).toMatchObject({
+		current: CURRENT,
+		available: NEWER,
+		state: "idle",
+		autoWaiting: "tried",
+	});
+	expect(after?.lastChecked).not.toBe(before);
+	expect(npmCalls(installed)).toBe(1);
+	expect((await updateInfo(url))?.state).toBe("idle");
+});
+
+it("Auto-install waits while the review conversation's Ask agent box holds a question (memory only)", async ({
+	page,
+	workdir,
+	pr,
+	installed,
+	isMobile,
+}) => {
+	test.skip(isMobile, "no layout of its own");
+	test.slow();
+	await pr();
+	const dir = join(workdir, "config", "carbonless");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(
+		join(dir, "config.json"),
+		JSON.stringify({
+			agent: { command: "claude-agent-acp", args: [], env: {}, leash: "open" },
+			updates: { autoInstall: true },
+		}),
+	);
+	installed.tags.latest = CURRENT;
+	installed.tags.rc = CURRENT;
+	const scenario = writeAcpScenario(workdir, {
+		agent: { name: "Fake Agent", version: "9.9.9" },
+		answers: [{ text: "ok" }],
+	});
+	const { url } = await installed.start([], {
+		PATH: `${FAKE_ACP_BIN}:${installed.env.PATH ?? ""}`,
+		CRB_FAKE_ACP: scenario,
+		CRB_FAKE_ACP_LOG: join(workdir, "fake-acp.log"),
+	});
+	const review = await openReview(url);
+	await spawnAgent(review);
+	await page.goto(review);
+	await expect(chip(page)).toHaveAttribute("data-state", /ready|off/);
+	await chip(page).click();
+	const box = reviewDrawer(page).getByRole("textbox", { name: "Ask agent" });
+	const reported = page.waitForResponse(
+		(r) => r.url().endsWith("/api/update/busy") && r.status() === 204,
+	);
+	await box.fill("What about the edge case");
+	await reported;
+	await publishNewer(url, installed);
+	await expect
+		.poll(async () => (await updateInfo(url))?.autoWaiting)
+		.toBe("unsent");
+	expect(await updateInfo(url)).toMatchObject({
+		state: "idle",
+		current: CURRENT,
+		autoWaiting: "unsent",
+	});
+	expect(npmCalls(installed)).toBe(0);
+	await expect(box).toHaveValue("What about the edge case");
 });

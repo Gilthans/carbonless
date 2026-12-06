@@ -98,7 +98,8 @@ export function agentAsking(clientId: string): boolean {
 }
 
 /**
- * Whether an Ask agent composer holds a question not yet asked, or a
+ * Whether an Ask agent composer or box (a code span's, a thread's, the
+ * review conversation's) holds a question not yet asked, or a
  * conversation's reply box a follow-up not yet sent: nothing keeps them
  * past the page (they aren't drafts), so leaving would lose them
  * (useUnsaved). One on its way, or one cleared, doesn't count; one the
@@ -123,15 +124,14 @@ export function useUnaskedQuestion(): boolean {
 				(c) => c.id === id && c.anchor.subject !== "thread" && !c.resolved,
 			) === true,
 	);
-	// A follow-up that went along onto a posted thread's agent box, until
-	// sent or cleared there.
+	// A thread's Ask agent box, the review conversation's "Ask agent…"
+	// box, or a follow-up that went along onto a posted thread's agent box
+	// (moveCardReply): kept only in memory, until sent or cleared there.
 	const agentDrafts = useAgentDrafts();
-	const movedTyped = [...movedToThread].some(
-		(id) => (agentDrafts.get(id) ?? "").trim() !== "",
-	);
+	const draftTyped = [...agentDrafts.values()].some((t) => t.trim() !== "");
 	return (
 		cardTyped ||
-		movedTyped ||
+		draftTyped ||
 		composers.some((c) => {
 			const write = pending.get(c.clientId);
 			return c.text.trim() !== "" && (write === undefined || !!write.error);
@@ -153,7 +153,6 @@ const subscribeReplies = (l: () => void) => {
 /** Forgets every typed reply (tests). */
 export function resetRepliesTyped(): void {
 	cardReplies = new Map();
-	movedToThread = new Set();
 	for (const l of replyListeners) l();
 }
 
@@ -174,17 +173,10 @@ export function setCardReply(id: string, text: string): void {
 	for (const l of replyListeners) l();
 }
 
-/**
- * GitHub threads whose agent box got a card's follow-up (posted from the
- * card): what is typed there counts as unsaved (useUnaskedQuestion).
- */
-let movedToThread: ReadonlySet<string> = new Set();
-
 /** The card's follow-up of a conversation now on GitHub thread `githubId` goes to its agent box. */
 export function moveCardReply(conversation: string, githubId: string): void {
 	const text = cardReplyText(conversation);
 	if (!text) return;
-	movedToThread = new Set(movedToThread).add(githubId);
 	if (!agentDraftText(githubId)) setAgentDraft(githubId, text);
 	setCardReply(conversation, "");
 }

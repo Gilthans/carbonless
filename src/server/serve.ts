@@ -1,7 +1,12 @@
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
-import { readConfig, saveUpdateChannel, updateConfig } from "./config.js";
+import {
+	readConfig,
+	saveUpdateAutoInstall,
+	saveUpdateChannel,
+	updateConfig,
+} from "./config.js";
 import { startCacheUpkeep } from "./diskCaches.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { teamsFile, ViewerTeams } from "./home/teams.js";
@@ -104,8 +109,9 @@ export async function startServer(opts: {
 	const { registry, home, updater } = startupStep("services", () => {
 		// One gh login for the server: every open and Home read it from here.
 		const viewers = new ViewerCache();
+		const registry = new SessionRegistry({ viewers });
 		return {
-			registry: new SessionRegistry({ viewers }),
+			registry,
 			// Home reads GitHub only when its page asks (no timer to stop).
 			home: new HomeService({
 				config: configAccess(readConfig, updateConfig),
@@ -122,6 +128,12 @@ export async function startServer(opts: {
 				...(config.updates.channel ? { channel: config.updates.channel } : {}),
 				// Global settings' switch: the same setting as a hand edit.
 				saveChannel: saveUpdateChannel,
+				// Auto-install (CAR-423): off unless config.json says so; it
+				// waits for an agent's turn as for a request.
+				...(config.updates.autoInstall ? { autoInstall: true } : {}),
+				saveAutoInstall: saveUpdateAutoInstall,
+				busyElsewhere: () =>
+					registry.list().some(({ session }) => session.agent?.join.inTurn()),
 				exit: (code) => opts.exit?.(code),
 				port: () => actualPort,
 			}),

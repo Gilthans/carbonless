@@ -80,6 +80,7 @@ export function PersonInput(props: {
 			<input
 				ref={input}
 				role="combobox"
+				data-unsent="ignore"
 				aria-label="Someone else"
 				aria-autocomplete="list"
 				aria-expanded={listOpen}
