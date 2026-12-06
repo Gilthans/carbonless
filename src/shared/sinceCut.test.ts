@@ -1,0 +1,339 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { hunkView } from "../web/files/whitespace";
+import { size } from "./lineRanges";
+import {
+	cutSinceHunks,
+	lineRuns,
+	type SinceWhitespace,
+	sincePieces,
+	sinceUnits,
+} from "./pieces";
+import type { Cluster, DiffLine } from "./types";
+import { matchDisplayHunk, whitespaceLines } from "./whitespace";
+
+/*
+ * The since view's cut (cutSinceHunks, CAR-429, CAR-442): each region of
+ * a since hunk (its removed lines, then its added ones) is cut as the full
+ * diff cuts a git hunk, so a removed line and the added line it pairs with
+ * stay in one piece; principle 2 throughout: every changed line in exactly
+ * one piece and one row, nothing flagged whitespace-only that isn't, and
+ * nothing marked.
+ */
+
+const cluster = (key: string): Cluster =>
+	({
+		key,
+		kind: "lines",
+		oldStart: 1,
+		oldCount: 0,
+		newStart: 1,
+		newCount: 0,
+		removed: [],
+		added: [],
+		lines: 0,
+	}) as unknown as Cluster;
+
+/** Owning keys `a` and `b` (clusters of the viewed snapshot); `g`, a gone cluster's. */
+const CLUSTERS = [cluster("a"), cluster("b")];
+
+interface Built {
+	lines: DiffLine[];
+	/** Each region's changed lines (removed then added). */
+	regions: DiffLine[][];
+}
+
+/** A hunk from regions of [removed texts, added texts, keys], context lines between. */
+function build(
+	regions: { dels: string[]; adds: string[]; keys: (string | undefined)[] }[],
+): Built {
+	const lines: DiffLine[] = [];
+	const out: DiffLine[][] = [];
+	let oldNo = 1;
+	let newNo = 1;
+	const ctx = () =>
+		lines.push({
+			kind: "context",
+			text: "ctx",
+			oldNo: oldNo++,
+			newNo: newNo++,
+		});
+	ctx();
+	for (const r of regions) {
+		const region: DiffLine[] = [];
+		let k = 0;
+		const key = () => r.keys[k++ % Math.max(1, r.keys.length)];
+		for (const text of r.dels) {
+			const c = key();
+			region.push({
+				kind: "del",
+				text,
+				oldNo: oldNo++,
+				...(c === undefined ? {} : { clusterKey: c }),
+			});
+		}
+		for (const text of r.adds) {
+			const c = key();
+			region.push({
+				kind: "add",
+				text,
+				newNo: newNo++,
+				...(c === undefined ? {} : { clusterKey: c }),
+			});
+		}
+		lines.push(...region);
+		out.push(region);
+		ctx();
+	}
+	return { lines, regions: out };
+}
+
+const textArb = fc.constantFrom(
+	"a();",
+	"  a();",
+	"\ta();",
+	"b();",
+	"  b();",
+	"",
+	"\t",
+	"}",
+	"  }",
+	"x = 1;",
+	"x = 2;",
+);
+const regionArb = fc.record({
+	dels: fc.array(textArb, { maxLength: 6 }),
+	adds: fc.array(textArb, { maxLength: 6 }),
+	keys: fc.array(fc.constantFrom("a", "b", "g", undefined), {
+		minLength: 1,
+		maxLength: 3,
+	}),
+});
+
+const OWNING = new Set(["a", "b"]);
+/**
+ * Whether cutSinceHunks keeps a region's lines in pieces of one key: its
+ * added lines all one viewed cluster's, its removed lines that cluster's
+ * or none's; or no added line and one key.
+ */
+const fits = (lines: readonly DiffLine[]) => {
+	const adds = lines.filter((l) => l.kind === "add");
+	if (adds.length === 0)
+		return new Set(lines.map((l) => l.clusterKey)).size <= 1;
+	const key = adds[0]?.clusterKey;
+	if (key === undefined || !OWNING.has(key)) return false;
+	return lines.every(
+		(l) =>
+			l.clusterKey === key ||
+			(l.kind === "del" &&
+				(l.clusterKey === undefined || !OWNING.has(l.clusterKey))),
+	);
+};
+
+const id = (l: DiffLine) => `${l.kind}:${l.oldNo ?? ""}:${l.newNo ?? ""}`;
+
+describe("the since view's cut (cutSinceHunks)", () => {
+	it("principle 2: every changed line in exactly one piece and one row, each side in order, a twin pair in one piece, nothing flagged that isn't whitespace-only and marked", () => {
+		fc.assert(
+			fc.property(
+				fc.array(regionArb, { minLength: 1, maxLength: 4 }),
+				fc.boolean(),
+				fc.integer({ min: 0, max: 0xffff }),
+				(regions, withWs, seed) => {
+					const { lines, regions: input } = build(regions);
+					let s = seed;
+					const rand = (k: number) => {
+						s = (s * 1103515245 + 12345) & 0x7fffffff;
+						return (s >>> 16) % k;
+					};
+					const all = whitespaceLines(lines);
+					const wsLines = new Set([...all].filter(() => rand(5) > 0));
+					const marked = new Set([...wsLines].filter(() => rand(3) > 0));
+					const ws: SinceWhitespace | undefined = withWs
+						? { lines: wsLines, marked: (l) => marked.has(l) }
+						: undefined;
+					const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS, ws);
+					const [hunk] = cut.hunks;
+					if (!hunk) throw new Error("no hunk");
+					const out = hunk.lines;
+					// The same lines, each side in its order, context in place.
+					expect(out.map(id).sort()).toEqual(lines.map(id).sort());
+					expect(out.filter((l) => l.kind !== "add").map(id)).toEqual(
+						lines.filter((l) => l.kind !== "add").map(id),
+					);
+					expect(out.filter((l) => l.kind !== "del").map(id)).toEqual(
+						lines.filter((l) => l.kind !== "del").map(id),
+					);
+					out.forEach((l, i) => {
+						if (l.kind === "context") expect(lines[i]).toBe(l);
+					});
+					const byId = new Map(out.map((l) => [id(l), l]));
+					const pieces = sincePieces(cut.hunks, CLUSTERS, () => ({}), cut.ws);
+					// Each piece is one run of lineRuns, and every changed line is in one.
+					const runs = lineRuns(out).filter((r) => r.change);
+					expect(pieces.length).toBe(runs.length);
+					const pieceOf = new Map<DiffLine, number>();
+					pieces.forEach((p, k) => {
+						const n = size(p.old) + size(p.new);
+						const run = out.slice(p.line, p.line + n);
+						expect(run).toEqual(runs[k]?.lines);
+						for (const l of run) {
+							expect(pieceOf.has(l)).toBe(false);
+							pieceOf.set(l, k);
+						}
+						// Flagged only when every line is whitespace-only and marked
+						// (by the original line: the cut's copies map back).
+						if (p.whitespaceOnly) {
+							expect(ws).toBeDefined();
+							for (const l of run) {
+								expect(cut.ws?.lines.has(l)).toBe(true);
+								expect(cut.ws?.marked(l)).toBe(true);
+							}
+						}
+						// No piece mixes `~` lines with real changes.
+						if (cut.ws) {
+							const kinds = new Set(run.map((l) => cut.ws?.lines.has(l)));
+							expect(kinds.size).toBe(1);
+						}
+					});
+					for (const l of out) {
+						if (l.kind !== "context") expect(pieceOf.has(l)).toBe(true);
+					}
+					// Nothing marked: every unit to read, every changed line counted.
+					const units = sinceUnits(
+						[
+							{
+								index: 0,
+								path: "a.ts",
+								clusters: CLUSTERS.map((c) => ({
+									key: c.key,
+									kind: "reworked",
+								})),
+								pieces,
+							},
+						],
+						1,
+						() => CLUSTERS.map((c) => ({ ...c, state: "unreviewed" as const })),
+						[],
+					);
+					for (const u of units) {
+						expect(u.state).toBe("unreviewed");
+						expect(u.open).toBe(u.lines);
+					}
+					expect(units.reduce((n, u) => n + u.lines, 0)).toBe(
+						out.filter((l) => l.kind !== "context").length,
+					);
+					// A twin pair inside a region whose keys fit: one piece.
+					const twins = matchDisplayHunk(lines);
+					for (const region of input) {
+						if (!fits(region)) continue;
+						for (const d of region) {
+							const t = twins.get(d);
+							if (d.kind !== "del" || !t || !region.includes(t)) continue;
+							const [cd, ct] = [byId.get(id(d)), byId.get(id(t))];
+							expect(pieceOf.get(cd as DiffLine)).toBe(
+								pieceOf.get(ct as DiffLine),
+							);
+						}
+					}
+					// The view: every line in exactly one row; with the switch on,
+					// every pair and two-sided `~` row of a fitting region inside
+					// one piece.
+					const starts = new Set(pieces.map((p) => out[p.line] as DiffLine));
+					const fitting = new Set(
+						input
+							.filter(fits)
+							.flat()
+							.map((l) => byId.get(id(l))),
+					);
+					for (const on of [false, true]) {
+						const view = hunkView(out, on, starts);
+						const rows = view.runs.flatMap((r) =>
+							r.rows.flatMap((row) =>
+								row.kind === "line"
+									? [row.line]
+									: [row.del, row.add].filter((l) => l !== undefined),
+							),
+						);
+						expect(rows.length).toBe(out.length);
+						expect(new Set(rows).size).toBe(out.length);
+						if (!on) continue;
+						for (const [d, a] of view.pairs) {
+							if (!fitting.has(d) || !fitting.has(a)) continue;
+							// An unkeyed piece's lines are plain rows (no `~`), as before.
+							if (d.clusterKey === undefined) continue;
+							expect(pieceOf.get(d)).toBe(pieceOf.get(a));
+						}
+						for (const r of view.runs) {
+							for (const row of r.rows) {
+								if (row.kind !== "ws" || !row.del || !row.add) continue;
+								expect(pieceOf.get(row.del)).toBe(pieceOf.get(row.add));
+							}
+						}
+					}
+				},
+			),
+			{ numRuns: 400 },
+		);
+	});
+
+	it("a pair split by its keys before (a gone cluster's removal, the viewed cluster's addition) is one piece, keyed to the viewed cluster", () => {
+		const { lines } = build([
+			{ dels: ["x = 1;"], adds: ["x = 2;"], keys: ["g", "a"] },
+		]);
+		const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS, {
+			lines: new Set(),
+			marked: () => false,
+		});
+		const out = cut.hunks[0]?.lines ?? [];
+		const pieces = sincePieces(cut.hunks, CLUSTERS, () => ({}), cut.ws);
+		expect(pieces.map((p) => [p.key, p.old, p.new])).toEqual([
+			["a", [[2, 3]], [[2, 3]]],
+		]);
+		expect(
+			out.filter((l) => l.kind !== "context").map((l) => l.clusterKey),
+		).toEqual(["a", "a"]);
+	});
+
+	it("two viewed clusters' lines stay apart, cut where the key changes, as before", () => {
+		const { lines } = build([
+			{ dels: ["x = 1;"], adds: ["x = 2;"], keys: ["a", "b"] },
+		]);
+		const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS);
+		const pieces = sincePieces(cut.hunks, CLUSTERS);
+		expect(pieces.map((p) => p.key)).toEqual(["a", "b"]);
+	});
+
+	it("a re-indent between two edits (CAR-442's shape): the edit before it, its twin pair, the edits after, each one piece of both sides", () => {
+		const { lines } = build([
+			{
+				dels: ["x = 1;", "", "a();", "b();"],
+				adds: ["x = 2;", "\t", "  a(1);", "b(1);"],
+				keys: ["a"],
+			},
+		]);
+		const ws = whitespaceLines(lines);
+		const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS, {
+			lines: ws,
+			marked: () => true,
+		});
+		const out = cut.hunks[0]?.lines ?? [];
+		const pieces = sincePieces(cut.hunks, CLUSTERS, () => ({}), cut.ws);
+		expect(
+			pieces.map((p) =>
+				out
+					.slice(p.line, p.line + size(p.old) + size(p.new))
+					.map((l) => `${l.kind === "del" ? "-" : "+"}${l.text}`),
+			),
+		).toEqual([
+			["-x = 1;", "+x = 2;"],
+			["-", "+\t"],
+			["-a();", "-b();", "+  a(1);", "+b(1);"],
+		]);
+		expect(pieces.map((p) => p.whitespaceOnly === true)).toEqual([
+			false,
+			true,
+			false,
+		]);
+	});
+});

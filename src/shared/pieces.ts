@@ -22,6 +22,7 @@ import type {
 	SinceMark,
 	StateChange,
 } from "./types.js";
+import { cutByLines, matchDisplayHunk, matchedPerRun } from "./whitespace.js";
 
 /**
  * Marks on part of a cluster. The since view can show one cluster of the
@@ -573,6 +574,229 @@ export function sincePieces(
 		else delete piece.kind;
 	}
 	return out;
+}
+
+/**
+ * The since view's hunks cut into its pieces (CAR-429, CAR-442), so that
+ * a removed line and the added lines it reads with stay in one piece: a
+ * piece is drawn, paired and marked on its own (src/web/files/whitespace.ts
+ * hunkView), so a pair cut in two would read as two unrelated lines.
+ *
+ * Each region of a hunk (a run of changed lines of one `blockPiece`: one
+ * git hunk of the interdiff, or one Markdown block group, CAR-167), its
+ * removed lines then its added ones, is cut as the full diff cuts a git
+ * hunk (cutByLines, CAR-218): with `ws` holding any line (something of the
+ * file marked at the compared patch set), at its whitespace-only runs (a
+ * line with a whitespace twin, matchDisplayHunk), each twin pair inside
+ * the region one step and the lines between two pairs (removed, then
+ * added) one change; without, the region whole. Each piece's lines are
+ * laid out removed then added, so a twin pair, and every pair or group the
+ * view finds between two `~` rows, sits in one piece. Each side keeps its
+ * order: the view's whitespace matching over the cut lines is the one
+ * over these.
+ *
+ * Keys: a piece's added lines are all one cluster's of the viewed snapshot
+ * (`clusters`), and its removed lines that cluster's or no cluster's of
+ * it (a gone cluster's, one the compared patch set added, unkeyed); a
+ * piece with no added line has one key. Its lines all take its key, and a
+ * `blockPiece` of their own, so `lineRuns` gives each piece as one run. A
+ * removed line keyed otherwise is then marked with the cluster that
+ * replaced it, as a removed line keyed to its interdiff cluster's first
+ * addition always was (pieceRanges: it owns none of the cluster's lines);
+ * an added line never joins another cluster's piece (a base line put
+ * back, a gone cluster's: still a piece of its own, to read until marked).
+ * A part that doesn't fit is cut where the key changes, as before (a pair
+ * across that cut is two one-sided `~` rows, as in the full diff, CAR-218).
+ *
+ * Left as they are (sincePieces cuts them by key and whitespace run, as
+ * before): a hunk matched per git hunk (over the whitespace cap,
+ * matchedPerRun: its twins depend on the runs), and a region whose added
+ * lines don't all follow its removed ones. Every changed line stays in
+ * exactly one piece, each side in its order. `ws` comes back for the cut
+ * lines (copies where the key or group changed): `lines`, a cut region's
+ * lines the view draws as `~` rows (a twin, in a keyed piece), the rest as
+ * given; `marked`, by the line each was cut from.
+ */
+export function cutSinceHunks<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	clusters: readonly Pick<Cluster, "key" | "kind">[],
+	ws?: SinceWhitespace,
+): { hunks: H[]; ws?: SinceWhitespace } {
+	const owning = new Set(
+		clusters.filter((c) => c.kind === "lines").map((c) => c.key),
+	);
+	const origin = new Map<DiffLine, DiffLine>();
+	const wsLines = new Set(ws?.lines ?? []);
+	const cutWs = (ws?.lines.size ?? 0) > 0;
+	const out = hunks.map((hunk) => {
+		if (matchedPerRun(hunk.lines)) return hunk;
+		const twins = cutWs ? matchDisplayHunk(hunk.lines) : undefined;
+		let next = 0;
+		for (const l of hunk.lines) {
+			if (l.blockPiece !== undefined) next = Math.max(next, l.blockPiece + 1);
+		}
+		let cut = false;
+		const lines: DiffLine[] = [];
+		for (const region of regionsOf(hunk.lines)) {
+			const parts = region.change
+				? cutRegion(region.lines, owning, twins)
+				: null;
+			if (!parts) {
+				lines.push(...region.lines);
+				continue;
+			}
+			// The view's `~` rows: a twin in a keyed piece.
+			for (const l of region.lines) wsLines.delete(l);
+			const keyed = parts.map((part) => keyOf(part, owning));
+			if (sameRuns(parts, region.lines)) {
+				if (keyed[0] !== undefined) {
+					for (const l of region.lines) if (twins?.has(l)) wsLines.add(l);
+				}
+				lines.push(...region.lines);
+				continue;
+			}
+			cut = true;
+			parts.forEach((part, k) => {
+				const key = keyed[k];
+				const tag = next++;
+				for (const l of part) {
+					const { clusterKey: _k, ...rest } = l;
+					const copy: DiffLine = {
+						...rest,
+						...(key === undefined ? {} : { clusterKey: key }),
+						blockPiece: tag,
+					};
+					origin.set(copy, origin.get(l) ?? l);
+					if (key !== undefined && twins?.has(l)) wsLines.add(copy);
+					lines.push(copy);
+				}
+			});
+		}
+		return cut ? { ...hunk, lines } : hunk;
+	});
+	if (!ws) return { hunks: out };
+	const of = (l: DiffLine) => origin.get(l) ?? l;
+	return {
+		hunks: out,
+		ws: { lines: wsLines, marked: (l) => ws.marked(of(l)) },
+	};
+}
+
+/** A hunk's lines in runs: context lines, and changed lines of one `blockPiece`. */
+function regionsOf(
+	lines: readonly DiffLine[],
+): { change: boolean; lines: DiffLine[] }[] {
+	const out: { change: boolean; lines: DiffLine[] }[] = [];
+	for (const line of lines) {
+		const change = line.kind !== "context";
+		const last = out.at(-1);
+		if (
+			last &&
+			last.change === change &&
+			(!change || last.lines[0]?.blockPiece === line.blockPiece)
+		) {
+			last.lines.push(line);
+		} else out.push({ change, lines: [line] });
+	}
+	return out;
+}
+
+/**
+ * One region's pieces (cutSinceHunks), each as its lines in the order
+ * shown; null when its added lines don't all follow its removed ones.
+ * `twins`: the hunk's whitespace matching, when the cut is at whitespace
+ * runs.
+ */
+function cutRegion(
+	region: readonly DiffLine[],
+	owning: ReadonlySet<string>,
+	twins: ReadonlyMap<DiffLine, DiffLine> | undefined,
+): DiffLine[][] | null {
+	const dels = region.filter((l) => l.kind === "del");
+	const adds = region.filter((l) => l.kind === "add");
+	if (!region.every((l, i) => (i < dels.length ? l.kind === "del" : true))) {
+		return null;
+	}
+	const isWs = (l: DiffLine) => twins?.has(l) === true;
+	const addAt = new Map(adds.map((l, j) => [l, j]));
+	const pairs: [number, number][] = [];
+	dels.forEach((d, i) => {
+		const twin = twins?.get(d);
+		const j = twin ? addAt.get(twin) : undefined;
+		if (j !== undefined) pairs.push([i, j]);
+	});
+	const parts: DiffLine[][] = [];
+	for (const p of cutByLines(dels.map(isWs), adds.map(isWs), pairs)) {
+		const part = [
+			...dels.slice(p.removedFrom, p.removedTo),
+			...adds.slice(p.addedFrom, p.addedTo),
+		];
+		if (part.length === 0) continue;
+		if (fits(part, owning)) parts.push(part);
+		else parts.push(...byKey(part));
+	}
+	return parts;
+}
+
+/**
+ * A part kept whole: its added lines all one cluster's of the viewed
+ * snapshot and its removed lines that cluster's or none of its; with no
+ * added line, one key.
+ */
+function fits(
+	lines: readonly DiffLine[],
+	owning: ReadonlySet<string>,
+): boolean {
+	const adds = lines.filter((l) => l.kind === "add");
+	if (adds.length === 0)
+		return new Set(lines.map((l) => l.clusterKey)).size <= 1;
+	const key = adds[0]?.clusterKey;
+	if (key === undefined || !owning.has(key)) return false;
+	return lines.every(
+		(l) =>
+			l.clusterKey === key ||
+			(l.kind === "del" &&
+				(l.clusterKey === undefined || !owning.has(l.clusterKey))),
+	);
+}
+
+/** Lines cut where their key changes. */
+function byKey(lines: readonly DiffLine[]): DiffLine[][] {
+	const out: DiffLine[][] = [];
+	for (const l of lines) {
+		const last = out.at(-1);
+		if (last && last[0]?.clusterKey === l.clusterKey) last.push(l);
+		else out.push([l]);
+	}
+	return out;
+}
+
+/** A piece's key: its added lines' (fits), else its lines' one key. */
+function keyOf(
+	lines: readonly DiffLine[],
+	owning: ReadonlySet<string>,
+): string | undefined {
+	const add = lines.find((l) => l.kind === "add");
+	if (add?.clusterKey !== undefined && owning.has(add.clusterKey)) {
+		return add.clusterKey;
+	}
+	return lines[0]?.clusterKey;
+}
+
+/**
+ * Whether the parts are the region as it is and as lineRuns runs it
+ * already: one part, in order, all of one key.
+ */
+function sameRuns(
+	parts: readonly (readonly DiffLine[])[],
+	region: readonly DiffLine[],
+): boolean {
+	const [only] = parts;
+	if (parts.length !== 1 || !only || only.length !== region.length) {
+		return false;
+	}
+	const key = region[0]?.clusterKey;
+	return only.every((l, i) => l === region[i] && l.clusterKey === key);
 }
 
 /**
