@@ -1,0 +1,208 @@
+{
+	"version": 1,
+	"repo": "repo.git",
+	"base": "base",
+	"cases": [
+		{
+			"id": "car-429/marked",
+			"note": "A block PS1 added, nested one level deeper since; PS1 marked.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "all",
+			"paths": ["car429/run.ts"],
+			"views": { "diff": ["since"] },
+			"tags": ["car-429", "since-cut"],
+			"expect": [
+				{
+					"tilde": [4, 5],
+					"views": { "ignoreWhitespace": true },
+					"note": "f() is one ~ row"
+				},
+				{
+					"tilde": [5, 6],
+					"views": { "ignoreWhitespace": true },
+					"note": "h() is one ~ row"
+				},
+				{
+					"pair": [4, 5],
+					"views": { "ignoreWhitespace": false },
+					"note": "f() drawn beside its re-indent"
+				},
+				{
+					"pair": [3, 3],
+					"views": { "ignoreWhitespace": false },
+					"note": "the if drawn beside its edit"
+				}
+			]
+		},
+		{
+			"id": "car-429/unmarked",
+			"note": "The same with nothing marked at PS1: no cut, drawn right.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "none",
+			"paths": ["car429/run.ts"],
+			"views": { "diff": ["since"] },
+			"tags": ["car-429", "guard"],
+			"expect": [
+				{ "tilde": [4, 5], "views": { "ignoreWhitespace": true } },
+				{ "tilde": [5, 6], "views": { "ignoreWhitespace": true } },
+				{ "pair": [3, 3] },
+				{ "words": { "old": 3, "text": " && b" } }
+			]
+		},
+		{
+			"id": "car-442/marked",
+			"note": "A one-token edit (10 → 50) next to a blank line that gained a tab; PS1 marked.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "all",
+			"paths": ["car442/limits.ts"],
+			"views": { "diff": ["since"] },
+			"tags": ["car-442", "since-cut"],
+			"expect": [
+				{
+					"pair": [2, 2],
+					"note": "10 and 50 drawn together"
+				},
+				{
+					"words": { "new": 2, "text": "50" },
+					"views": { "ignoreWhitespace": true }
+				},
+				{
+					"words": { "new": 2, "text": "50" },
+					"views": { "ignoreWhitespace": false }
+				},
+				{
+					"pair": [4, 4],
+					"note": "the notes drawn together"
+				}
+			]
+		},
+		{
+			"id": "car-442/unmarked",
+			"note": "The same with nothing marked at PS1.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "none",
+			"paths": ["car442/limits.ts"],
+			"views": { "diff": ["since"] },
+			"tags": ["car-442", "guard"],
+			"expect": [
+				{ "pair": [2, 2] },
+				{ "words": { "new": 2, "text": "50" } },
+				{ "pair": [4, 4] },
+				{ "tilde": [3, 3], "views": { "ignoreWhitespace": true } }
+			]
+		},
+		{
+			"id": "car-220",
+			"note": "Block A leaves its if-branch; the else-branch's B is drawn as what A became.",
+			"head": "ps2",
+			"paths": ["car220/ids.py"],
+			"tags": ["car-220", "moved-code"],
+			"expect": [
+				{
+					"noPair": [12, 8],
+					"tags": ["known-bad:CAR-220"],
+					"note": "B's absolute_video_path line is not what A's frame.image_path line became"
+				},
+				{
+					"pair": [5, 8],
+					"tags": ["known-bad:CAR-220"],
+					"note": "A's frame.image_path line, moved"
+				}
+			]
+		},
+		{
+			"id": "car-221",
+			"note": "A comment kept whole, text appended and wrapped onto a new line.",
+			"head": "ps2",
+			"paths": ["car221/scale.py"],
+			"tags": ["car-221", "wrap"],
+			"expect": [
+				{ "pair": [2, 2] },
+				{ "words": { "new": 2, "text": ". Then the columns, which" } },
+				{
+					"words": { "new": 3, "text": "need their own factor" },
+					"tags": ["known-bad:CAR-221"],
+					"note": "the wrapped continuation marked as added text (owner decision open)"
+				}
+			]
+		},
+		{
+			"id": "car-88/clear-touch",
+			"note": "The owner's Clear/Touch (step 2 spec, appendix case 6): a Myers mess histogram fixes.",
+			"head": "ps2",
+			"paths": ["car88/cache.go"],
+			"tags": ["car-88", "line-diff"],
+			"expect": [
+				{
+					"pair": [7, 27],
+					"tags": ["known-bad:CAR-88"],
+					"note": "the .gz RemoveFile call beside what it became"
+				}
+			]
+		},
+		{
+			"id": "car-88/reindent",
+			"note": "A callback body wrapped in void (async () => { … })(): Myers keeps each line beside its re-indent (histogram would not).",
+			"head": "ps2",
+			"paths": ["car88/handler.ts"],
+			"tags": ["car-88", "guard"],
+			"expect": [
+				{ "tilde": [4, 5], "views": { "ignoreWhitespace": true } },
+				{ "tilde": [7, 8], "views": { "ignoreWhitespace": true } },
+				{ "tilde": [13, 14], "views": { "ignoreWhitespace": true } },
+				{ "pair": [3, 3] }
+			]
+		},
+		{
+			"id": "tool/binary",
+			"note": "A binary file: listed, no lines.",
+			"head": "ps2",
+			"paths": ["bin/logo.png"],
+			"views": {
+				"diff": ["full"],
+				"ignoreWhitespace": [false],
+				"layout": ["unified"]
+			},
+			"tags": ["tool"]
+		},
+		{
+			"id": "tool/carried",
+			"note": "PS1 marked: the kept lines carry their marks; the edited line's piece owns them too, so it reads unreviewed.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "all",
+			"paths": ["carry/list.ts"],
+			"views": {
+				"diff": ["since"],
+				"ignoreWhitespace": [false],
+				"layout": ["unified"]
+			},
+			"tags": ["tool"],
+			"expect": [{ "pair": [4, 4] }, { "words": { "new": 4, "text": "33" } }]
+		},
+		{
+			"id": "tool/reverted",
+			"note": "No paths: the since view lists a file PS2 put back too (the answer's files).",
+			"earlier": "ps1",
+			"head": "ps2",
+			"views": {
+				"diff": ["since"],
+				"ignoreWhitespace": [false],
+				"layout": ["unified"]
+			},
+			"tags": ["tool"]
+		},
+		{
+			"id": "car-130/split",
+			"note": "A comment line re-wrapped into two: one group.",
+			"head": "ps2",
+			"paths": ["car130/wrap.py"],
+			"tags": ["car-130", "guard"],
+			"expect": [{ "pair": [2, 2] }, { "pair": [2, 3] }]
+		}
+	]
+}
