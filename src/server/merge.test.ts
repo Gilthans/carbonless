@@ -4,6 +4,7 @@ import { prView, type Scenario } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import {
+	mergeBlockOn,
 	mergePrefsProblem,
 	mergeRequestProblem,
 	shownHeadFor,
@@ -117,6 +118,51 @@ describe("mergeFactsOf: when the banner shows, from GitHub's facts", () => {
 		).toBeNull();
 	});
 
+	it("a queue base takes a BEHIND PR (the queue merges onto the latest base) once its review and checks pass; never a BLOCKED one", () => {
+		const checks = (state: string | null) => ({
+			nodes: [{ commit: { statusCheckRollup: state && { state } } }],
+		});
+		const queue = (pr: Record<string, unknown>) =>
+			mergeFactsOf(read({ isMergeQueueEnabled: true, ...pr }), {}).offer;
+		for (const status of ["CLEAN", "HAS_HOOKS", "UNSTABLE"]) {
+			expect(queue({ mergeStateStatus: status }), status).toBe("enqueue");
+		}
+		const behind = {
+			mergeStateStatus: "BEHIND",
+			reviewDecision: "APPROVED",
+			headChecks: checks("SUCCESS"),
+		};
+		expect(queue(behind)).toBe("enqueue");
+		// No review rule, no checks at all: ready too.
+		expect(
+			queue({ ...behind, reviewDecision: null, headChecks: checks(null) }),
+		).toBe("enqueue");
+		// GitHub says BEHIND ahead of what else is missing (a real queue
+		// repo's BEHIND PRs: review required, checks failing): not ready.
+		expect(queue({ ...behind, reviewDecision: "REVIEW_REQUIRED" })).toBeNull();
+		expect(
+			queue({ ...behind, reviewDecision: "CHANGES_REQUESTED" }),
+		).toBeNull();
+		expect(queue({ ...behind, headChecks: checks("FAILURE") })).toBeNull();
+		expect(queue({ ...behind, headChecks: checks("PENDING") })).toBeNull();
+		// Required reviews or checks not met (Merge when ready would be
+		// auto-merge), conflicts, a draft: nothing.
+		for (const status of ["BLOCKED", "DIRTY", "DRAFT"]) {
+			expect(queue({ mergeStateStatus: status }), status).toBeNull();
+		}
+		expect(queue({ ...behind, mergeable: "CONFLICTING" })).toBeNull();
+		// Without a queue, BEHIND still waits for the branch to be updated.
+		expect(mergeFactsOf(read(behind), {}).offer).toBeNull();
+	});
+
+	it("says whether the viewer authored the PR (GitHub's viewerDidAuthor)", () => {
+		expect(mergeFactsOf(read({ viewerDidAuthor: true }), {}).yours).toBe(true);
+		expect(mergeFactsOf(read({ viewerDidAuthor: false }), {}).yours).toBe(
+			false,
+		);
+		expect(mergeFactsOf(read(), {}).yours).toBe(false);
+	});
+
 	it("a queued PR shows its queue state, whatever its merge state", () => {
 		const f = mergeFactsOf(
 			read({
@@ -150,6 +196,17 @@ describe("mergeFactsOf: final facts stop the page asking", () => {
 			mergeFactsOf(read({ state: "MERGED", viewerCanDeleteHeadRef: true }), {})
 				.final,
 		).toBe(false);
+	});
+});
+
+describe("mergeBlockOn: where the block shows", () => {
+	it("the author sees it on every page, anyone else on the Final Verdict only", () => {
+		for (const page of ["overview", "files", "verdict"] as const) {
+			expect(mergeBlockOn(page, true), page).toBe(true);
+		}
+		expect(mergeBlockOn("overview", false)).toBe(false);
+		expect(mergeBlockOn("files", false)).toBe(false);
+		expect(mergeBlockOn("verdict", false)).toBe(true);
 	});
 });
 
@@ -445,6 +502,51 @@ describe("merging through the session (fake gh)", () => {
 			.catch((e: unknown) => e);
 		expect((err as WriteRefusedError).code).toBe("invalid");
 		expect((err as Error).message).toBe("Head ref changed protection settings");
+	});
+
+	it("a squash-only repo, its squash title PR_TITLE and message BLANK, branches deleted on merge: no menu, squash with GitHub's prefill", async () => {
+		const shaped = {
+			mergeRepo: {
+				mergeCommitAllowed: false,
+				squashMergeAllowed: true,
+				rebaseMergeAllowed: false,
+				viewerDefaultMergeMethod: "SQUASH" as const,
+				squashMergeCommitTitle: "PR_TITLE" as const,
+				squashMergeCommitMessage: "BLANK" as const,
+				deleteBranchOnMerge: true,
+			},
+		};
+		ready(shaped);
+		const facts = await session.mergeFacts(true);
+		expect(facts).toMatchObject({
+			offer: "merge",
+			methods: ["SQUASH"],
+			method: "SQUASH",
+			messages: { SQUASH: { title: "Cache widgets (#12)", body: "" } },
+		});
+		const after = await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "SQUASH",
+		});
+		expect(stored().mergeWrites).toEqual([
+			{ op: "merge", number: 12, method: "SQUASH", head: pr.head() },
+		]);
+		// GitHub deleted the branch: nothing left to offer.
+		expect(after).toMatchObject({ offer: null, final: true });
+		// The same repo's queue base, a PR behind it: Merge when ready.
+		ready(
+			{ mergeRepo: { ...shaped.mergeRepo, mergeQueue: true } },
+			{
+				mergeStateStatus: "BEHIND",
+				reviewDecision: "APPROVED",
+				statusCheckRollup: [],
+			},
+		);
+		expect(await session.mergeFacts(true)).toMatchObject({
+			offer: "enqueue",
+			methods: [],
+		});
 	});
 
 	it("enqueues and dequeues on a base with a merge queue", async () => {

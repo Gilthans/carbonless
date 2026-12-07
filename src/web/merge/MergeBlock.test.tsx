@@ -12,7 +12,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MergeFacts } from "../../shared/merge";
+import type { MergeFacts, MergePage } from "../../shared/merge";
 import type { SessionInfo } from "../../shared/types";
 import { reviewQuery } from "../api";
 import { parseSearch, stringifySearch } from "../search";
@@ -46,6 +46,7 @@ const facts = (over: Partial<MergeFacts> = {}): MergeFacts => ({
 	queue: null,
 	branch: null,
 	final: false,
+	yours: true,
 	...over,
 });
 
@@ -65,6 +66,8 @@ function setup(opts: {
 	snapshotHead: string;
 	fresh?: () => MergeFacts | { error: string };
 	holdReview?: boolean;
+	/** The viewer isn't the PR's author. */
+	notYours?: boolean;
 	/** The Files page's read of GitHub's head is in (its diff loaded). */
 	seedHeadReview?: boolean;
 }) {
@@ -75,8 +78,12 @@ function setup(opts: {
 			calls.push(url);
 			if (url.startsWith("/api/session"))
 				return json(session(opts.snapshotHead));
-			if (url === "/api/merge?fresh=1") return json(opts.fresh?.() ?? facts());
-			if (url.startsWith("/api/merge")) return json(facts());
+			if (url === "/api/merge?fresh=1") {
+				return json(opts.fresh?.() ?? facts({ yours: !opts.notYours }));
+			}
+			if (url.startsWith("/api/merge")) {
+				return json(facts({ yours: !opts.notYours }));
+			}
 			if (url.startsWith("/api/review")) {
 				if (opts.holdReview) return new Promise<Response>(() => {});
 				return json({ revision: "r", files: [] });
@@ -94,16 +101,22 @@ function setup(opts: {
 		} as never);
 	}
 	const root = createRootRoute({ component: Outlet });
-	const page = (path: string) =>
-		createRoute({ getParentRoute: () => root, path, component: Probe });
-	function Probe() {
-		return <MergeBlock />;
-	}
+	const page = (path: string, on: MergePage) =>
+		createRoute({
+			getParentRoute: () => root,
+			path,
+			component: () => (
+				<MergeBlock
+					page={on}
+					replaces={<p data-testid="github-status">GitHub line</p>}
+				/>
+			),
+		});
 	const router = createRouter({
 		routeTree: root.addChildren([
-			page("/r/$id"),
-			page("/r/$id/files"),
-			page("/r/$id/verdict"),
+			page("/r/$id", "overview"),
+			page("/r/$id/files", "files"),
+			page("/r/$id/verdict", "verdict"),
 		]),
 		history: createMemoryHistory({ initialEntries: [opts.path] }),
 		parseSearch,
@@ -116,7 +129,7 @@ function setup(opts: {
 			</QueryClientProvider>
 		</StrictMode>,
 	);
-	return { calls };
+	return { calls, client };
 }
 
 afterEach(() => {
@@ -127,6 +140,28 @@ afterEach(() => {
 const R = "/r/01testreview0000000000000a";
 
 describe("MergeBlock", () => {
+	it.each([
+		["the Overview", R, false],
+		["Files changed", `${R}/files`, false],
+		["the Final Verdict", `${R}/verdict`, true],
+	])("for someone else's PR, on %s: shown %s", async (_, path, shown) => {
+		const { client } = setup({ path, snapshotHead: B, notYours: true });
+		// The facts are in: what shows now is the answer.
+		await waitFor(() =>
+			expect(client.getQueryState(["merge"])?.status).toBe("success"),
+		);
+		await waitFor(() =>
+			expect(client.getQueryState(["session"])?.status).toBe("success"),
+		);
+		if (shown) {
+			expect(await screen.findByTestId("merge-button")).toBeVisible();
+			expect(screen.queryByTestId("github-status")).toBeNull();
+		} else {
+			expect(await screen.findByTestId("github-status")).toBeVisible();
+			expect(screen.queryByTestId("merge-button")).toBeNull();
+		}
+	});
+
 	it("arms on the first click under StrictMode (its check's answer isn't dropped)", async () => {
 		setup({ path: R, snapshotHead: B });
 		const button = await screen.findByTestId("merge-button");

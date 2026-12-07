@@ -300,6 +300,10 @@ export interface Scenario {
 		deleteBranchOnMerge?: boolean;
 		/** The base branch requires a merge queue. */
 		mergeQueue?: boolean;
+		/** How GitHub prefills a squash's title (the fake: the PR's title, #n). */
+		squashMergeCommitTitle?: "PR_TITLE" | "COMMIT_OR_PR_TITLE";
+		/** A squash's prefilled body: BLANK, PR_BODY, else the commits' list. */
+		squashMergeCommitMessage?: "BLANK" | "PR_BODY" | "COMMIT_MESSAGES";
 	};
 	/**
 	 * Every merge write the fake took (written by the fake, for tests), in
@@ -309,7 +313,9 @@ export interface Scenario {
 	 * whose `head` isn't the view's head is refused as GitHub does
 	 * ("Head branch was modified"), and one on a PR GitHub wouldn't merge
 	 * (not MERGEABLE, or a merge state other than CLEAN, HAS_HOOKS or
-	 * UNSTABLE) with "Pull Request is not mergeable". For an enqueue that
+	 * UNSTABLE; an enqueue also BEHIND) with "Pull Request is not
+	 * mergeable". viewerDidAuthor: the view's author is the gh login. For an
+	 * enqueue that
 	 * rule mirrors crb's own conservative one, not a verified GitHub
 	 * behaviour (GitHub may enqueue a PR it reports BLOCKED, or one whose
 	 * checks are pending: unchecked against a real merge queue).

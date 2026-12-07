@@ -1713,10 +1713,37 @@ async function call(io) {
 								viewerCanDeleteHeadRef:
 									state === "MERGED" && !v.headDeleted && (r.viewerPermission ?? "WRITE") !== "READ",
 								headRef: v.headDeleted ? null : { id: `REF_fake_${n}`, name: head },
+								viewerDidAuthor: (v.author?.login ?? "").toLowerCase() === s.user.login.toLowerCase(),
+								reviewDecision: v.reviewDecision ?? null,
+								headChecks: {
+									nodes: [
+										{
+											commit: {
+												statusCheckRollup: v.statusCheckRollup?.length
+													? {
+															state: v.statusCheckRollup.every(
+																(c) => c.conclusion === "SUCCESS" || c.state === "SUCCESS",
+															)
+																? "SUCCESS"
+																: "FAILURE",
+														}
+													: null,
+											},
+										},
+									],
+								},
 								mergeHeadline: `Merge pull request #${n} from ${head}`,
 								mergeBody: title,
+								// The repo's squash settings, as GitHub applies them: the
+								// title PR_TITLE (COMMIT_OR_PR_TITLE alike here), the body
+								// BLANK, PR_BODY or (by default) COMMIT_MESSAGES.
 								squashHeadline: `${title} (#${n})`,
-								squashBody: "",
+								squashBody:
+									r.squashMergeCommitMessage === "BLANK"
+										? ""
+										: r.squashMergeCommitMessage === "PR_BODY"
+											? (v.body ?? "")
+											: `* ${title}`,
 							},
 						},
 					},
@@ -1749,7 +1776,10 @@ async function call(io) {
 					if (f.head !== v.headRefOid) {
 						gqlFail("UNPROCESSABLE", "Head branch was modified. Review and try the merge again.");
 					}
-					if ((v.state ?? "OPEN") !== "OPEN" || !ready()) gqlFail("UNPROCESSABLE", "Pull Request is not mergeable");
+					const queueReady = mergeOp === "PrEnqueue" && v.mergeable === "MERGEABLE" && v.mergeStateStatus === "BEHIND";
+					if ((v.state ?? "OPEN") !== "OPEN" || !(ready() || queueReady)) {
+						gqlFail("UNPROCESSABLE", "Pull Request is not mergeable");
+					}
 				}
 				if (mergeOp === "PrMerge") {
 					if (r.mergeQueue) gqlFail("UNPROCESSABLE", "Changes must be made through the merge queue");

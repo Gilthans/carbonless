@@ -23,6 +23,37 @@ const CAN_MERGE = new Set(["ADMIN", "MAINTAIN", "WRITE"]);
  * dirty (conflicts), draft and unknown offer nothing.
  */
 const READY_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
+/**
+ * With a merge queue, a PR behind its base can be queued: GitHub's docs,
+ * the queue "provides the same benefits as the Require branches to be up
+ * to date before merging branch protection, but does not require a pull
+ * request author to update their pull request branch" (it is merged onto
+ * the latest base in the queue). But GitHub reports BEHIND ahead of other
+ * unmet requirements (seen on a real queue repo: BEHIND PRs whose review
+ * was still required and checks failing), and a PR joins the queue only
+ * "once [it] has passed all required branch protection checks" (Merge
+ * when ready before that is auto-merge, out of scope). So BEHIND offers
+ * Merge when ready only with the review decision approved (or none
+ * required) and the head's checks all passing (or none): conservative,
+ * as a failing check that isn't required hides it too. BLOCKED never.
+ * Sources: docs.github.com, "Managing a merge queue" (its overview) and
+ * "Merging a pull request with a merge queue".
+ */
+function queueReady(pr: Json): boolean {
+	const status = str(pr.mergeStateStatus);
+	if (READY_STATES.has(status)) return true;
+	if (status !== "BEHIND") return false;
+	const decision = pr.reviewDecision;
+	if (decision !== null && decision !== undefined && decision !== "APPROVED") {
+		return false;
+	}
+	const nodes = obj(pr.headChecks).nodes;
+	const commit = obj(obj(Array.isArray(nodes) ? nodes[0] : null).commit);
+	const rollup = commit.statusCheckRollup;
+	return (
+		rollup === null || rollup === undefined || obj(rollup).state === "SUCCESS"
+	);
+}
 
 const isMethod = (v: unknown): v is MergeMethod =>
 	typeof v === "string" && (MERGE_METHODS as readonly string[]).includes(v);
@@ -40,6 +71,7 @@ export function noMerge(error?: string): MergeFacts {
 		queue: null,
 		branch: null,
 		final: false,
+		yours: false,
 		...(error ? { error } : {}),
 	};
 }
@@ -91,6 +123,7 @@ export function mergeFactsOf(
 		method,
 		edit: prefs.edit === true,
 		messages,
+		yours: pr.viewerDidAuthor === true,
 	};
 	const state = pr.state;
 	if (state === "MERGED") {
@@ -125,11 +158,14 @@ export function mergeFactsOf(
 		return { ...base, computing: true };
 	}
 	if (pr.mergeable !== "MERGEABLE") return base;
-	if (!READY_STATES.has(str(pr.mergeStateStatus))) return base;
+	const status = str(pr.mergeStateStatus);
+	// The queue is the PR's base's: enabled or not per PR.
 	if (pr.isMergeQueueEnabled === true) {
+		if (!queueReady(pr)) return base;
 		// The queue's settings pick the method: no menu.
 		return { ...base, offer: "enqueue", methods: [], method: null };
 	}
+	if (!READY_STATES.has(status)) return base;
 	if (methods.length === 0 || !base.headOid) return base;
 	return { ...base, offer: "merge" };
 }

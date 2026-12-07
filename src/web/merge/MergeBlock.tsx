@@ -22,7 +22,9 @@ import {
 	type MergeFacts,
 	type MergeMessage,
 	type MergeMethod,
+	type MergePage,
 	type MergeRequest,
+	mergeBlockOn,
 	shownHeadFor,
 } from "../../shared/merge";
 import type { SessionInfo } from "../../shared/types";
@@ -69,16 +71,21 @@ const ICON_BUTTON =
  * allowed) and the commit message box (merge and squash) are the
  * reviewer's choices, remembered per repo. A queued PR shows its queue
  * position and Remove from queue; a merged one whose branch is left,
- * Delete branch. Nothing shows while GitHub's answer is unknown or says
- * no: then `replaces` (the Final Verdict's GitHub line) shows instead; a
+ * Delete branch. The PR's author sees it on all three pages, anyone else
+ * on the Final Verdict only (mergeBlockOn). Nothing shows while GitHub's
+ * answer is unknown or says no: then `replaces` (the Final Verdict's GitHub line) shows instead; a
  * merged PR's Delete branch shows under it.
  */
 export function MergeBlock(props: {
+	/** Which page it sits on: only the Final Verdict's for a non-author. */
+	page: MergePage;
 	replaces?: ReactNode;
 	className?: string;
 }) {
 	const shown = useMergeShown();
-	if (!shown) return <>{props.replaces}</>;
+	if (!shown || !mergeBlockOn(props.page, shown.facts.yours)) {
+		return <>{props.replaces}</>;
+	}
 	const { facts, shownHead } = shown;
 	const block = (
 		<div className={props.className}>

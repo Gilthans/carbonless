@@ -2768,7 +2768,9 @@ const MERGE_FACTS_QUERY = `query PrMergeFacts($owner: String!, $name: String!, $
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     viewerDefaultMergeMethod viewerPermission deleteBranchOnMerge
     pullRequest(number: $number) {
-      id state isDraft mergeable mergeStateStatus headRefOid
+      id state isDraft mergeable mergeStateStatus headRefOid viewerDidAuthor
+      reviewDecision
+      headChecks: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       isMergeQueueEnabled isInMergeQueue
       mergeQueueEntry { position state }
       viewerCanDeleteHeadRef

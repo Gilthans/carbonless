@@ -273,6 +273,7 @@ function Blockers(props: {
 			{/* Ready to merge takes the GitHub line's place (CAR-454); while
 			    there's nothing to merge, the line says why. */}
 			<MergeBlock
+				page="verdict"
 				replaces={<StatusLine status={status} required={required} />}
 			/>
 			{rows.length > 0 && (

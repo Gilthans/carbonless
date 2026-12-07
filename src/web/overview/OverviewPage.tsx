@@ -295,7 +295,7 @@ function OverviewContent({
 			{overview.data && (
 				<>
 					{/* Ready to merge: above What it does (CAR-454). */}
-					<MergeBlock />
+					<MergeBlock page="overview" />
 					<WhatItDoes pr={overview.data} threads={threads.view} />
 					<WhosOnIt pr={overview.data} threads={threads.view} />
 					<IsItReady

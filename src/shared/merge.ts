@@ -52,6 +52,19 @@ export function shownHeadFor(
 		: snapshotHead;
 }
 
+/** The pages a merge block can sit on. */
+export type MergePage = "overview" | "files" | "verdict";
+
+/**
+ * Whether the merge block shows on `page` (the owner, 2026-12-07: "if I'm
+ * the author of the PR, the block should appear like today; if I'm not,
+ * the block should only appear under the "Final Verdict" tab"): every
+ * page for the PR's author, the Final Verdict alone for anyone else.
+ */
+export function mergeBlockOn(page: MergePage, yours: boolean): boolean {
+	return yours || page === "verdict";
+}
+
 /** A commit title and message (merge and squash only). */
 export interface MergeMessage {
 	title: string;
@@ -102,6 +115,8 @@ export interface MergeFacts {
 	 * to delete): the page stops asking.
 	 */
 	final: boolean;
+	/** The viewer is the PR's author (GitHub's viewerDidAuthor). */
+	yours: boolean;
 	/** Why GitHub couldn't be read (no banner then). */
 	error?: string;
 }

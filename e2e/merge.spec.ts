@@ -23,13 +23,16 @@ import {
  * would let the viewer merge now; two clicks merge (the first arms);
  * methods the repo allows, remembered per repo; the commit message box;
  * the merge queue; GitHub's refusals; the in-flight spinner. The viewer
- * is Octo_Cat; the PR is MERGEABLE and CLEAN unless a test says otherwise.
+ * is Octo_Cat, the PR's author; the PR is MERGEABLE and CLEAN unless a
+ * test says otherwise.
  */
 function ready(more: Partial<PrOptions> = {}): PrOptions {
 	return {
 		...more,
 		overview: {
 			title: "Cache widgets",
+			// The viewer's own PR: the block shows on every page.
+			author: { login: "Octo_Cat" },
 			headRefName: "feature/cache",
 			mergeable: "MERGEABLE",
 			mergeStateStatus: "CLEAN",
@@ -142,6 +145,30 @@ test("the block shows in each page's own place: above What it does, under the pr
 			),
 		).toBe(true);
 	}
+});
+
+test("someone else's PR: the block shows on the Final Verdict only", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(ready({ overview: { author: { login: "alice" } } }));
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(bar(page)).toBeVisible();
+	await expect(vis(page, "github-status")).toHaveCount(0);
+	// The facts are in (the Verdict shows the block): the other tabs,
+	// opened from it, show none.
+	await page.getByRole("link", { name: "Overview" }).click();
+	await expect(
+		page.getByRole("heading", { name: /what it does/i }),
+	).toBeVisible();
+	await expect(bar(page)).toHaveCount(0);
+	await page.getByRole("link", { name: "Files changed" }).click();
+	await expect(
+		page.getByRole("progressbar", { name: "Review progress" }),
+	).toBeVisible();
+	await expect(bar(page)).toHaveCount(0);
 });
 
 test("no banner where GitHub wouldn't merge: blocked, a draft, no permission", async ({
@@ -514,7 +541,14 @@ test("a merge queue: Merge when ready enqueues, the queued state shows, Remove d
 }) => {
 	const p = await pr(
 		ready({
-			overview: { queuePosition: 2 },
+			// Behind its base: the queue merges onto the latest base anyway.
+			// approved, its checks passing (none reported).
+			overview: {
+				queuePosition: 2,
+				mergeStateStatus: "BEHIND",
+				reviewDecision: "APPROVED",
+				statusCheckRollup: [],
+			},
 			scenario: { mergeRepo: { mergeQueue: true } },
 		}),
 	);

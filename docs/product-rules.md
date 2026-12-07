@@ -589,7 +589,11 @@ head branch (`deleteRef`), each on one press of its button
   the top"): above What it does on the Overview, under the progress bar on
   Files changed (the since view too), and in the Final Verdict's GitHub
   line's place, which shows as before whenever there is nothing to merge
-  (a merged PR's Delete branch shows under it).
+  (a merged PR's Delete branch shows under it). The PR's author sees it on
+  all three; anyone else on the Final Verdict only (the owner,
+  2026-12-07: "if I'm the author of the PR, the block should appear like
+  today; if I'm not, the block should only appear under the "Final
+  Verdict" tab"; GitHub's `viewerDidAuthor`).
 - **Two clicks merge.** The first click reads GitHub again and arms the
   button (yellow, "Confirm merge") for 5 s only if it still offers the
   merge on the head the page shows; otherwise the bar changes to what GitHub
@@ -625,12 +629,18 @@ head branch (`deleteRef`), each on one press of its button
   (a personal preference, never review data in git). The title and
   message go to GitHub as GraphQL variables (`gh api graphql -f`), never
   into the query.
-- **Merge queue:** a base that requires one shows "Merge when ready"
-  (`enqueuePullRequest`, the same two clicks, no method menu: the queue
-  picks it), so far only when the merge state is ready as above: whether
-  GitHub reports a ready PR on a queue base as BLOCKED is unchecked
-  against a real merge queue. A queued PR's banner shows its position and
-  state, and Remove from queue (one click).
+- **Merge queue:** a base that requires one (per PR: its base's
+  `isMergeQueueEnabled`) shows "Merge when ready" (`enqueuePullRequest`,
+  the same two clicks, no method menu: the queue picks it) when the PR is
+  MERGEABLE and CLEAN, HAS_HOOKS, UNSTABLE or BEHIND: a queue merges onto
+  the latest base, so a PR behind it needs no update first (GitHub's
+  "Managing a merge queue": the queue "provides the same benefits as the
+  Require branches to be up to date before merging branch protection, but
+  does not require a pull request author to update their pull request
+  branch"). Not BLOCKED: a PR joins the queue "once [it] has passed all
+  required branch protection checks"; GitHub's Merge when ready before
+  that enables auto-merge, which crb doesn't offer. A queued PR's block
+  shows its position and state, and Remove from queue (one click).
 - **After a merge** the review reads the PR again (as Refresh): it shows as
   merged. With `deleteBranchOnMerge` off and GitHub letting the viewer
   delete the head branch (`viewerCanDeleteHeadRef`), a Delete branch bar

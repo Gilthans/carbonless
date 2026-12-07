@@ -2032,7 +2032,7 @@ export function FilesPage() {
 												</span>
 											</ProgressBar>
 											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
-											<MergeBlock className="mt-3" />
+											<MergeBlock page="files" className="mt-3" />
 											{stale && (
 												<p
 													role="status"
