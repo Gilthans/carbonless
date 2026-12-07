@@ -1219,6 +1219,40 @@ export function MarkdownView(props: {
 	}
 
 	const { doc, units, oldHtml, newHtml, pair, sides } = model;
+	// A layout cluster joined across unchanged blocks (CAR-240; owner,
+	// 2026-12-06, "(c) definitely"): one block, as the Text view draws it.
+	// Its box on its first part; the unchanged rows between its parts (a
+	// fold stays folded) on its bar, in its first part's tone, never
+	// tinted as changed (they are unchanged).
+	const insideOf = new Map<number, Tone>();
+	{
+		const joined = new Set<string>();
+		for (const [k, u] of units) {
+			if (u.boxElsewhere) joined.add(k.slice(0, k.lastIndexOf("~")));
+		}
+		const spans = new Map<
+			string,
+			{ first: number; last: number; tone: Tone }
+		>();
+		doc.rows.forEach((row, i) => {
+			if (row.kind !== "change") return;
+			for (const k of row.units) {
+				const cut = k.lastIndexOf("~");
+				const base = joined.has(k) ? k : cut > 0 ? k.slice(0, cut) : k;
+				if (!joined.has(base)) continue;
+				const span = spans.get(base);
+				if (span) span.last = i;
+				else spans.set(base, { first: i, last: i, tone: row.tone });
+			}
+		});
+		for (const { first, last, tone } of spans.values()) {
+			for (let i = first + 1; i < last; i++) {
+				if (doc.rows[i]?.kind !== "change" && !insideOf.has(i)) {
+					insideOf.set(i, tone);
+				}
+			}
+		}
+	}
 	const htmlOf = (list: readonly { html: string }[], ids: number[]) =>
 		ids.map((i) => list[i]?.html ?? "").join("");
 	const noteId = (key: string) => `${idBase}-note-${key}`;
@@ -1247,9 +1281,15 @@ export function MarkdownView(props: {
 		left?: ReactNode;
 		right?: ReactNode;
 		onOld?: boolean;
+		/** An unchanged block inside a layout cluster: its bar, no tint. */
+		inside?: Tone;
 	}) => {
 		const tone = (shown: boolean) =>
-			o.tone && shown ? `md-body md-${o.tone}` : "md-body";
+			o.tone && shown
+				? `md-body md-${o.tone}`
+				: o.inside
+					? `md-body md-inside-${o.inside}`
+					: "md-body";
 		if (!split) {
 			return (
 				<>
@@ -1352,7 +1392,8 @@ export function MarkdownView(props: {
 		"data-find-current": findKey === key || undefined,
 	});
 
-	const sameRow = (block: number) => {
+	/** `inside`: within a layout cluster's bar (insideOf), its tone. */
+	const sameRow = (block: number, inside?: Tone) => {
 		const html = newHtml[block]?.html ?? "";
 		const key = `s${block}`;
 		return (
@@ -1361,6 +1402,7 @@ export function MarkdownView(props: {
 				data-testid="md-block"
 				data-tone="same"
 				data-block={block}
+				data-inside={inside}
 				className={rowClass}
 				{...rowMarks(key)}
 			>
@@ -1369,6 +1411,7 @@ export function MarkdownView(props: {
 					unified: content(html),
 					left: content(html),
 					right: content(html),
+					...(inside ? { inside } : {}),
 				})}
 				{threadsOf(key)}
 			</div>
@@ -1592,10 +1635,10 @@ export function MarkdownView(props: {
 		);
 	};
 
-	const foldRow = (row: Extract<DocRow, { kind: "fold" }>) => {
+	const foldRow = (row: Extract<DocRow, { kind: "fold" }>, inside?: Tone) => {
 		const first = row.blocks[0] as number;
 		const shown = open.has(first);
-		if (shown) return row.blocks.map(sameRow);
+		if (shown) return row.blocks.map((b) => sameRow(b, inside));
 		const names = row.headings.slice(0, 3);
 		const key = `f${first}`;
 		const button = (
@@ -1623,21 +1666,33 @@ export function MarkdownView(props: {
 		if (narrow) {
 			// No gutter: the bubble in a controls row, the fold across the row.
 			return (
-				<div key={key} className="md-row md-split md-narrow" {...rowMarks(key)}>
+				<div
+					key={key}
+					className="md-row md-split md-narrow"
+					data-inside={inside}
+					{...rowMarks(key)}
+				>
 					{bubble && (
 						<div className="md-controls" data-col="controls" data-side="new">
 							{bubble}
 						</div>
 					)}
-					<div className="md-fold-row md-narrow">{button}</div>
+					<div
+						className={`md-fold-row md-narrow ${inside ? `md-inside-${inside}` : ""}`}
+					>
+						{button}
+					</div>
 					{threadsOf(key)}
 				</div>
 			);
 		}
-		return bubble || hasExtra(key) ? (
-			<div key={key} className="md-row" {...rowMarks(key)}>
+		// Inside a layout cluster's bar (insideOf): on the bar, as a block.
+		return bubble || hasExtra(key) || inside ? (
+			<div key={key} className="md-row" data-inside={inside} {...rowMarks(key)}>
 				<div className="md-gutter">{bubble}</div>
-				<div className="md-body">{button}</div>
+				<div className={inside ? `md-body md-inside-${inside}` : "md-body"}>
+					{button}
+				</div>
 				{threadsOf(key)}
 			</div>
 		) : (
@@ -1674,9 +1729,9 @@ export function MarkdownView(props: {
 				)}
 				{doc.rows.map((row, i) =>
 					row.kind === "same"
-						? sameRow(row.block)
+						? sameRow(row.block, insideOf.get(i))
 						: row.kind === "fold"
-							? foldRow(row)
+							? foldRow(row, insideOf.get(i))
 							: changeRow(row, i),
 				)}
 			</div>

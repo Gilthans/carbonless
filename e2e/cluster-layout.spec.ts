@@ -392,7 +392,7 @@ test("Advanced off: no scissors or reset, but a stored custom layout still shows
 	await expect(boxes(again)).toHaveCount(4);
 });
 
-test("side by side: a range picked on the old numbers alone splits at those removed lines", async ({
+test("side by side: a range picked on the old numbers splits by the rows it covers, both columns; the highlight shows the cluster first", async ({
 	page,
 	pr,
 	startCrb,
@@ -422,33 +422,57 @@ test("side by side: a range picked on the old numbers alone splits at those remo
 	await sideBySide(page, true);
 	const section = await expand(page, FILE);
 	await expect(boxes(section)).toHaveCount(1);
-	await pick(section, "LEFT", 13, 15, isMobile);
+	// Old 13–15 picked: the rows they are on (owner, 2026-12-06: "split by
+	// the rows you see"), both columns. The display order keeps the five
+	// pairs' removed lines before their added ones, so the cluster that
+	// holds those rows also holds old 16 and new 12: they show picked
+	// before the scissors, so what is highlighted is what the split makes.
+	const number = (side: "LEFT" | "RIGHT", n: number) =>
+		row(section, side, n)
+			.getByTestId(side === "LEFT" ? "old" : "new")
+			.first();
+	if (isMobile) {
+		await number("LEFT", 13).tap();
+		await number("LEFT", 15).tap();
+	} else {
+		await number("LEFT", 13).click();
+		await number("LEFT", 15).click({ modifiers: ["Shift"] });
+	}
+	const highlighted = () =>
+		section.evaluate((el) =>
+			[...el.querySelectorAll('td[data-testid="code"][data-picked]')]
+				.map((td) => {
+					const tr = td.closest("tr");
+					return td.getAttribute("data-side") === "LEFT"
+						? `o${tr?.getAttribute("data-old-no")}`
+						: `n${tr?.getAttribute("data-new-no")}`;
+				})
+				.sort(),
+		);
+	await expect
+		.poll(highlighted)
+		.toEqual(["o13", "o14", "o15", "o16", "n12", "n13", "n14", "n15"].sort());
 	await splitButton(page).click();
 	await expect(boxes(section)).toHaveCount(3);
-	// The picked removed lines are a box of their own; their pairs'
-	// added halves stay below, with the last pair: the pairs straddle the
-	// cuts (spec, "Inline pairing"), each half on its own row.
+	// The cluster is what was highlighted, each pair still on its row.
 	expect(await boxRows(section)).toEqual([
 		["o12"],
-		["o13", "o14", "o15"],
-		["n12", "n13", "n14", "n15", "o16", "n16"],
+		["n12", "o13", "n13", "o14", "n14", "o15", "n15", "o16"],
+		["n16"],
 	]);
 	await expect(
 		section.locator('tr[data-testid="diff-line"][data-old-no="13"]'),
-	).not.toHaveAttribute("data-new-no");
-	await expect(
-		section.locator('tr[data-testid="diff-line"][data-new-no="13"]'),
-	).not.toHaveAttribute("data-old-no");
+	).toHaveAttribute("data-new-no", "13");
 	// Every changed line still shows, once.
 	expect(await shownChanged(section)).toEqual(
 		[...range("o", 12, 16), ...range("n", 12, 16)].sort(),
 	);
-	// Unified, the same boxes in git's order.
+	// Unified, the same boxes (unified's own order inside each).
 	await sideBySide(page, false);
-	expect(await boxRows(section)).toEqual([
+	expect((await boxRows(section)).map((b) => [...b].sort())).toEqual([
 		["o12"],
-		["o13", "o14", "o15"],
-		["o16", "n12", "n13", "n14", "n15", "n16"],
+		["n12", "n13", "n14", "n15", "o13", "o14", "o15", "o16"],
+		["n16"],
 	]);
 	await expectNoPageOverflow(page);
 });
@@ -751,11 +775,12 @@ test("since view: a piece crossing a cut shows as two boxes", async ({
 	await splitButton(page).click();
 	await expect(boxes(section)).toHaveCount(2, GIT_WAIT);
 	// The piece is cut in two at the new cut above 15. PS1's lines (the
-	// since view's old side) are no row of the layout: they stay in the
-	// box above, with the piece's start.
+	// since view's old side) are no row of the layout: each goes with the
+	// line that replaced it, as the word marks pair them (owner,
+	// 2026-12-06), so old 15–17 sit with new 15–17.
 	expect(await boxRows(section)).toEqual([
-		["o13", "o14", "n13", "n14", "o15", "o16", "o17"],
-		range("n", 15, 17),
+		["o13", "o14", "n13", "n14"],
+		["o15", "o16", "o17", ...range("n", 15, 17)],
 	]);
 	// Nothing marked by the split: both boxes are left to review.
 	for (const box of await boxes(section).all()) {

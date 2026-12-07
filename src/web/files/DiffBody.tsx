@@ -158,6 +158,7 @@ import {
 	pickRange,
 	setPicks,
 	usePicks,
+	useSplitPreview,
 } from "./linePicks";
 import { type Marker, pieceMark } from "./pieceMark";
 import { type ResolveCollapse, useResolveCollapse } from "./resolveCollapse";
@@ -5051,10 +5052,16 @@ function usePicker(
 	ignoreWs: boolean,
 ): Picker {
 	const picks = usePicks();
+	// Side by side, Split cluster's lines show picked too (CAR-240): what
+	// is highlighted is what the scissors make.
+	const preview = useSplitPreview();
 	const keys = useMemo(
 		() =>
-			new Set(picks?.path === path ? picks.lines.map((l) => pickKey(l)) : []),
-		[picks, path],
+			new Set([
+				...(picks?.path === path ? picks.lines.map((l) => pickKey(l)) : []),
+				...(preview?.path === path ? preview.keys : []),
+			]),
+		[picks, preview, path],
 	);
 	// The last focused button's stop, with the view and Ignore whitespace
 	// it was focused under: under others it may name no button (a context

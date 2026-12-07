@@ -1,4 +1,5 @@
 import { groupByBlocks } from "./blockCut.js";
+import { hunkItems } from "./hunkPairs.js";
 import { HUNK_ALIGN_WORD_OPS } from "./linePairing.js";
 import {
 	all,
@@ -422,8 +423,11 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
  * of the run, though the page's order interleaves pairs that git's keeps
  * apart (a cut between two edited lines' pairs: two pieces, not four).
  * `layoutOf` names a line's layout cluster; undefined (a line the layout
- * has no row for) takes its side's line before it, else after it, else
- * the run's first named one, so it is never a piece by itself. A grouping
+ * has no row for: the compared patch set's removed line) takes the one of
+ * the added line it pairs with (the word marks' pairing, hunkItems), so
+ * an old line sits with its replacement (owner, 2026-12-06) wherever
+ * that keeps each side in order; else its side's line before it, else after it, else the run's first named one,
+ * so it is never a piece by itself. A grouping
  * that would put a side's lines out of their order (a layout no display
  * order gives) is cut in place instead, where the id changes. Each group
  * is tagged `layoutPiece` (unique in the hunk), so it is a run, and a
@@ -444,23 +448,19 @@ export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 		}
 		const lines = lineRuns(hunk.lines).flatMap((run) => {
 			if (!run.change || run.lines.length < 2) return run.lines;
-			const filled = fillIds(run.lines, layoutOf);
-			if (!filled || filled.every((id) => id === filled[0])) return run.lines;
+			// An old line with its replacement where the sides' orders allow
+			// it; else by its neighbours, which always do.
+			let filled = fillIds(run.lines, layoutOf, true);
+			let grouped = filled && grouping(run.lines, filled);
+			if (filled && !grouped?.inOrder) {
+				filled = fillIds(run.lines, layoutOf, false);
+				grouped = filled && grouping(run.lines, filled);
+			}
+			if (!filled || !grouped || filled.every((id) => id === filled?.[0])) {
+				return run.lines;
+			}
 			cut = true;
-			const groups = new Map<string, number[]>();
-			filled.forEach((id, i) => {
-				const list = groups.get(id) ?? [];
-				list.push(i);
-				groups.set(id, list);
-			});
-			const ordered = groupOrder(run.lines, filled, [...groups.keys()]);
-			const order = (ordered ?? []).flatMap((id) => groups.get(id) ?? []);
-			const inOrder =
-				ordered !== null &&
-				(["del", "add"] as const).every((kind) => {
-					const at = order.filter((i) => run.lines[i]?.kind === kind);
-					return at.every((x, k) => k === 0 || (at[k - 1] as number) < x);
-				});
+			const { groups, ordered, inOrder } = grouped;
 			if (inOrder) {
 				return (ordered ?? []).flatMap((id) => {
 					const list = groups.get(id) ?? [];
@@ -479,6 +479,65 @@ export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 		});
 		return cut ? { ...hunk, lines } : hunk;
 	});
+}
+
+/**
+ * `ids` with each unnamed removed line given its partner's id: the added
+ * line hunkItems pairs it with, the first line of the added run it split
+ * into, or the added line its run was joined to. An added line's id is
+ * its own: only removed lines borrow.
+ */
+function withPartners(
+	lines: readonly DiffLine[],
+	ids: readonly (string | undefined)[],
+): (string | undefined)[] {
+	const at = new Map(lines.map((l, i) => [l, i] as const));
+	const idOf = (l: DiffLine | undefined) =>
+		l === undefined ? undefined : ids[at.get(l) ?? -1];
+	const partner = new Map<DiffLine, DiffLine>();
+	const items = hunkItems([lines.map((line) => ({ kind: "line", line }))]);
+	for (const [del, add] of items.pairs) partner.set(del, add);
+	for (const g of items.groups) {
+		if (g.one.kind === "del") {
+			const add = g.run.find((l) => idOf(l) !== undefined);
+			if (add) partner.set(g.one, add);
+		} else for (const del of g.run) partner.set(del, g.one);
+	}
+	return ids.map((id, i) => {
+		const line = lines[i] as DiffLine;
+		if (id !== undefined || line.kind !== "del") return id;
+		return idOf(partner.get(line));
+	});
+}
+
+/**
+ * A run's lines by filled layout id (`groups`, each its indexes), the
+ * groups' order (groupOrder), and whether in that order each side keeps
+ * its lines' order.
+ */
+function grouping(
+	lines: readonly DiffLine[],
+	filled: readonly string[],
+): {
+	groups: Map<string, number[]>;
+	ordered: string[] | null;
+	inOrder: boolean;
+} {
+	const groups = new Map<string, number[]>();
+	filled.forEach((id, i) => {
+		const list = groups.get(id) ?? [];
+		list.push(i);
+		groups.set(id, list);
+	});
+	const ordered = groupOrder(lines, filled, [...groups.keys()]);
+	const order = (ordered ?? []).flatMap((id) => groups.get(id) ?? []);
+	const inOrder =
+		ordered !== null &&
+		(["del", "add"] as const).every((kind) => {
+			const at = order.filter((i) => lines[i]?.kind === kind);
+			return at.every((x, k) => k === 0 || (at[k - 1] as number) < x);
+		});
+	return { groups, ordered, inOrder };
 }
 
 /**
@@ -520,17 +579,25 @@ function groupOrder(
 }
 
 /**
- * Each line's layout cluster id (cutRunsAtLayout): its own, else its
- * side's line before it, else its side's line after it, else the run's
- * first named one. Null when the layout names none of them.
+ * Each line's layout cluster id (cutRunsAtLayout): its own, else (a
+ * removed line, with `partners`) its partner's, the added line it pairs with or was split
+ * into or joined to (hunkItems over the run, as the word marks pair),
+ * else its side's line before it, else its side's line after it, else the
+ * run's first named one. Null when the layout names none of them.
  */
 function fillIds(
 	lines: readonly DiffLine[],
 	layoutOf: (line: DiffLine) => string | undefined,
+	partners: boolean,
 ): string[] | null {
-	const ids = lines.map((l) => layoutOf(l));
-	const first = ids.find((id) => id !== undefined);
+	const own = lines.map((l) => layoutOf(l));
+	const first = own.find((id) => id !== undefined);
 	if (first === undefined) return null;
+	const ids =
+		partners &&
+		own.some((id, i) => id === undefined && lines[i]?.kind === "del")
+			? withPartners(lines, own)
+			: own;
 	const out: (string | undefined)[] = [...ids];
 	for (const kind of ["del", "add"] as const) {
 		const at = lines.flatMap((l, i) => (l.kind === kind ? [i] : []));

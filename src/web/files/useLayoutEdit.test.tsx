@@ -14,6 +14,9 @@ import { REVIEW_KEY, reviewQuery, sessionQuery } from "../api";
 import { LayoutToast } from "./LayoutToast";
 import {
 	dismissLayoutRefusal,
+	rowsPicked,
+	type SplitLine,
+	splitRange,
 	splitRows,
 	useLayoutEdit,
 } from "./useLayoutEdit";
@@ -300,5 +303,81 @@ describe("splitRows (CAR-240)", () => {
 				false,
 			),
 		).toBeNull();
+	});
+});
+
+describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026-12-06)", () => {
+	const L = (line: number): SplitLine => ({ side: "LEFT", line });
+	const R = (line: number): SplitLine => ({ side: "RIGHT", line });
+	const name = (l: SplitLine) => `${l.side === "LEFT" ? "o" : "n"}${l.line}`;
+
+	it("every changed line on the rows from the first picked to the last, both columns", () => {
+		// Scratch #15's shape: o12|n19, o13–o16 alone, o17|n20, |n21,
+		// o18|n22, o19|n23; context above.
+		const rows: SplitLine[][] = [
+			[R(11)],
+			[L(12), R(19)],
+			[L(13)],
+			[L(14)],
+			[L(15)],
+			[L(16)],
+			[L(17), R(20)],
+			[R(21)],
+			[L(18), R(22)],
+			[L(19), R(23)],
+		];
+		// Old 16–18 on the left numbers: their rows, n20–22 included.
+		expect(rowsPicked(rows, [L(16), L(17), L(18)]).map(name)).toEqual([
+			"o16",
+			"o17",
+			"n20",
+			"n21",
+			"o18",
+			"n22",
+		]);
+		// A text selection's cells name the same rows.
+		expect(rowsPicked(rows, [R(20), L(18)]).map(name)).toEqual([
+			"o17",
+			"n20",
+			"n21",
+			"o18",
+			"n22",
+		]);
+		// Lines on no drawn row stay as picked.
+		expect(rowsPicked(rows, [R(99)]).map(name)).toEqual(["n99"]);
+	});
+
+	it("the cluster is the display-order range over them; `has` is what the highlight shows", () => {
+		// Five rewritten pairs: display order o12–o16, then n12–n16.
+		const five = fileOf([
+			cluster("k", {
+				oldStart: 12,
+				oldCount: 5,
+				newStart: 12,
+				newCount: 5,
+				removed: [12, 13, 14, 15, 16].map((n) => `core ${n}`),
+				added: [12, 13, 14, 15, 16].map((n) => `core ${n} v1`),
+				lines: 10,
+			}),
+		]);
+		const rows = [12, 13, 14, 15, 16].map((n) => [L(n), R(n)]);
+		const lines = rowsPicked(rows, [L(13), L(14), L(15)]);
+		const r = splitRange(five, lines, false);
+		expect(r && [r.from, r.to]).toEqual([
+			["o", 13],
+			["n", 15],
+		]);
+		// Not exact: old 16 and new 12 sit between them in that order, so
+		// they are in the cluster, and highlighted before the scissors.
+		expect(
+			rows
+				.flat()
+				.filter((l) => r?.has(l))
+				.map(name)
+				.sort(),
+		).toEqual(["o13", "o14", "o15", "o16", "n12", "n13", "n14", "n15"].sort());
+		// Every row of the block: exact.
+		const all = splitRange(five, rowsPicked(rows, [L(12), L(16)]), false);
+		expect(rows.flat().filter((l) => all?.has(l))).toHaveLength(10);
 	});
 });

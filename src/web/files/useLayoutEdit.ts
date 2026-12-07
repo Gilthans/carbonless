@@ -134,6 +134,27 @@ export function splitRows(
 	lines: readonly SplitLine[],
 	since: boolean,
 ): { from: LayoutRow; to: LayoutRow } | null {
+	const range = splitRange(file, lines, since);
+	return range && { from: range.from, to: range.to };
+}
+
+/** A picked line's layout row (splitRows), or null when it names none. */
+function rowOf(l: SplitLine, since: boolean): LayoutRow | null {
+	if (l.side === "RIGHT") return ["n", l.line];
+	if (!since) return ["o", l.line];
+	return typeof l.base === "number" ? ["o", l.base] : null;
+}
+
+/**
+ * splitRows's first and last rows, and `has`: whether a line lands in the
+ * cluster the split makes (every row between them in display order), what
+ * side by side highlights before the scissors is pressed.
+ */
+export function splitRange(
+	file: Pick<FileView, "clusters">,
+	lines: readonly SplitLine[],
+	since: boolean,
+): { from: LayoutRow; to: LayoutRow; has: (l: SplitLine) => boolean } | null {
 	const o = orderedRows(file.clusters);
 	const at = new Map<string, number>();
 	o.rows.forEach((r, i) => {
@@ -142,16 +163,42 @@ export function splitRows(
 	let lo = Number.POSITIVE_INFINITY;
 	let hi = -1;
 	for (const l of lines) {
-		let row: LayoutRow;
-		if (l.side === "RIGHT") row = ["n", l.line];
-		else if (!since) row = ["o", l.line];
-		else if (typeof l.base === "number") row = ["o", l.base];
-		else continue;
-		const i = at.get(rowKey(row));
-		if (i === undefined) continue;
+		const row = rowOf(l, since);
+		const i = row && at.get(rowKey(row));
+		if (i === undefined || i === null) continue;
 		lo = Math.min(lo, i);
 		hi = Math.max(hi, i);
 	}
 	if (hi < 0) return null;
-	return { from: o.rows[lo] as LayoutRow, to: o.rows[hi] as LayoutRow };
+	return {
+		from: o.rows[lo] as LayoutRow,
+		to: o.rows[hi] as LayoutRow,
+		has: (l) => {
+			const row = rowOf(l, since);
+			const i = row && at.get(rowKey(row));
+			return i !== undefined && i !== null && i >= lo && i <= hi;
+		},
+	};
+}
+
+/**
+ * Side by side (owner, 2026-12-06: "split by the rows you see"): the
+ * changed lines on every row from the first row holding a picked line to
+ * the last, both columns. `rows`: the table's rows top down, each its
+ * changed lines (a pair's two, a one-sided row's one; context rows none).
+ * Lines picked on no row (not drawn) are kept as they are.
+ */
+export function rowsPicked(
+	rows: readonly (readonly SplitLine[])[],
+	picked: readonly SplitLine[],
+): SplitLine[] {
+	const key = (l: SplitLine) => `${l.side}:${l.line}`;
+	const want = new Set(picked.map(key));
+	const hit = (row: readonly SplitLine[]) => row.some((l) => want.has(key(l)));
+	const first = rows.findIndex(hit);
+	if (first < 0) return [...picked];
+	const last = rows.length - 1 - [...rows].reverse().findIndex(hit);
+	const out = rows.slice(first, last + 1).flat();
+	const seen = new Set(out.map(key));
+	return [...out, ...picked.filter((l) => !seen.has(key(l)))];
 }

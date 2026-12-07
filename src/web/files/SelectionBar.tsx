@@ -5,6 +5,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -18,16 +19,24 @@ import { Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { advanced } from "../viewSettings";
+import { advanced, sideBySide } from "../viewSettings";
 import {
 	CODE_CELL,
+	cellLine,
 	type NoLine,
 	noLineIn,
 	onGithub,
 	spanOfCells,
 	spanOfRange,
 } from "./codeSpan";
-import { getPicks, type Picks, setPicks, usePicks } from "./linePicks";
+import {
+	getPicks,
+	type Picks,
+	pickKey,
+	setPicks,
+	setSplitPreview,
+	usePicks,
+} from "./linePicks";
 import { renderedSpanOf } from "./renderedSpans";
 import {
 	type CodeSpan,
@@ -44,7 +53,38 @@ import {
 	useMoveMode,
 	useMoveWrites,
 } from "./threadMove";
-import { type SplitLine, splitRows, useLayoutEdit } from "./useLayoutEdit";
+import {
+	rowsPicked,
+	type SplitLine,
+	splitRange,
+	useLayoutEdit,
+} from "./useLayoutEdit";
+
+/**
+ * The diff rows of file `path` as drawn, top down, each its code cells'
+ * lines (side by side: a pair row's two): what a side-by-side pick
+ * covers (rowsPicked).
+ */
+function tableRows(path: string): SplitLine[][] {
+	const out: SplitLine[][] = [];
+	for (const tr of document.querySelectorAll('tr[data-testid="diff-line"]')) {
+		if (tr.closest("[data-path]")?.getAttribute("data-path") !== path) continue;
+		out.push(
+			[...tr.querySelectorAll(`[${CODE_CELL}]`)].flatMap((cell) => {
+				const c = cellLine(cell);
+				if (!c) return [];
+				return [
+					{
+						side: c.side,
+						line: c.line,
+						...(c.base !== undefined ? { base: c.base } : {}),
+					},
+				];
+			}),
+		);
+	}
+	return out;
+}
 
 /** What the bar acts on: a span, where it ends on screen, and its text. */
 export interface BarTarget {
@@ -717,17 +757,51 @@ export function SelectionBar(props: {
 	// span holds a changed row of this snapshot.
 	const advancedOn = advanced.use();
 	const layout = useLayoutEdit(props.revision ?? "", target?.span.path ?? "");
-	const splitAt =
+	// Side by side, the rows the pick covers (owner, 2026-12-06: "split by
+	// the rows you see"): every changed line on them, both columns.
+	const sbs = sideBySide.use();
+	const picked = target?.lines;
+	const path = target?.span.path;
+	const shownRows = useMemo(
+		() => (sbs && advancedOn && picked && path ? tableRows(path) : null),
+		[sbs, advancedOn, picked, path],
+	);
+	const range =
 		advancedOn &&
 		props.revision &&
 		!props.readOnly &&
 		props.headSure !== false &&
 		file &&
-		target?.lines &&
+		picked &&
 		!props.gonePaths?.has(file.path) &&
 		file.clusters.some((c) => c.kind === "lines")
-			? splitRows(file, target.lines, props.since === true)
+			? splitRange(
+					file,
+					shownRows ? rowsPicked(shownRows, picked) : picked,
+					props.since === true,
+				)
 			: null;
+	const splitAt = range && { from: range.from, to: range.to };
+	// What the split makes, highlighted as picked before the scissors is
+	// pressed: the display order can hold lines of rows outside the pick
+	// (a pair's halves sit apart in it), and those show too.
+	const previewKeys =
+		range && shownRows && path
+			? shownRows
+					.flat()
+					.filter((l) => range.has(l))
+					.map(pickKey)
+					.sort()
+					.join(" ")
+			: "";
+	useEffect(() => {
+		setSplitPreview(
+			previewKeys && path
+				? { path, keys: new Set(previewKeys.split(" ")) }
+				: null,
+		);
+	}, [previewKeys, path]);
+	useEffect(() => () => setSplitPreview(null), []);
 	const splitting = layout.pending === "split";
 	const split = () => {
 		if (!splitAt || layout.pending !== null) return;

@@ -1425,6 +1425,50 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 		]);
 	});
 
+	it("an old line the layout doesn't name sits with the added line it pairs with (owner, 2026-12-06)", () => {
+		// Scratch #16's shape: four lines rewritten since, a cut before the
+		// third added line. The compared patch set's lines are no rows of the
+		// layout: each goes with its replacement, not all with the first.
+		const text = (n: number, side: string) => `const zone${n} = ${side}(${n});`;
+		const lines: DiffLine[] = [
+			...[21, 22, 23, 24].map(
+				(n): DiffLine => ({
+					kind: "del",
+					oldNo: n,
+					text: text(n, "old"),
+					clusterKey: "k",
+				}),
+			),
+			...[21, 22, 23, 24].map(
+				(n): DiffLine => ({
+					kind: "add",
+					newNo: n,
+					text: text(n, "new"),
+					clusterKey: "k",
+				}),
+			),
+		];
+		const at23 = (l: DiffLine) =>
+			l.kind === "add" ? ((l.newNo as number) < 23 ? "n20" : "n23") : undefined;
+		const cut = cutRunsAtLayout([{ newStart: 21, lines }], at23);
+		const pieces = sincePieces(cut, [], () => ({}), undefined, at23);
+		expect(pieces.map((p) => [p.layout, p.old, p.new])).toEqual([
+			["n20", [[21, 23]], [[21, 23]]],
+			["n23", [[23, 25]], [[23, 25]]],
+		]);
+		// Every line once, each side in its order.
+		expect(cut[0]?.lines.map((l) => `${l.kind}${l.oldNo ?? l.newNo}`)).toEqual([
+			"del21",
+			"del22",
+			"add21",
+			"add22",
+			"del23",
+			"del24",
+			"add23",
+			"add24",
+		]);
+	});
+
 	it("SincePiece.layout is its layout cluster's id", () => {
 		const lines = [
 			line("add", 1, "k"),

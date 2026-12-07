@@ -85,6 +85,25 @@
 	border-left-color: var(--color-warn);
 }
 
+/*
+ * Unchanged blocks inside a layout cluster joined across them (CAR-240):
+ * the cluster's bar runs through them, untinted (they are unchanged).
+ */
+.md-body.md-inside-added,
+.md-fold-row.md-inside-added {
+	border-left: 3px solid var(--color-ok);
+}
+
+.md-body.md-inside-removed,
+.md-fold-row.md-inside-removed {
+	border-left: 3px solid var(--color-bad);
+}
+
+.md-body.md-inside-changed,
+.md-fold-row.md-inside-changed {
+	border-left: 3px solid var(--color-warn);
+}
+
 /* Removed blocks, and the old side struck above the new. */
 .md-content.md-old > * {
 	text-decoration: line-through;

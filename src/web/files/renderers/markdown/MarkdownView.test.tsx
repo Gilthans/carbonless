@@ -879,6 +879,21 @@ describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
 			const row = middle[0] as HTMLElement;
 			expect(row).toHaveAttribute("data-tone", "same");
 			expect(row.querySelector(".md-new")).toBeNull();
+			// One block (owner, 2026-12-06, "(c)"): the unchanged block sits on
+			// the cluster's bar, untinted; one box, on its first part.
+			expect(row).toHaveAttribute("data-inside", "changed");
+			for (const body of row.querySelectorAll(".md-body")) {
+				expect(body.classList.contains("md-inside-changed")).toBe(true);
+				expect(body.classList.contains("md-changed")).toBe(false);
+			}
+			expect(root.querySelectorAll('[data-testid="md-box"]')).toHaveLength(1);
+			// Blocks outside the cluster stay off its bar.
+			for (const r of root.querySelectorAll<HTMLElement>(
+				'[data-testid="md-block"][data-tone="same"]',
+			)) {
+				if (r === row) continue;
+				expect(r).not.toHaveAttribute("data-inside");
+			}
 			if (sideBySide) {
 				expect(
 					row.querySelector('[data-col="old"]:not(.md-gutter)')?.textContent,

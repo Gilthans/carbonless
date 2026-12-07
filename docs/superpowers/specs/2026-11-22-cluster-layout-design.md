@@ -391,6 +391,21 @@ clusters they cut through are trimmed: a cut before the first picked row
 and one before the row after the last. Picking across two clusters makes
 the picked part one cluster, a split and a merge at once.
 
+**Side by side** (owner, 2026-12-06, "I agree with (b)": split by the rows
+you see). A pick in side by side, by line numbers or a text selection in
+either column, takes the rows it covers, from the first row holding a
+picked line to the last, and every changed line on them, both columns. The
+cluster is the display-order range from the first of those lines to the
+last. Where that range holds nothing more, the cluster is exactly the
+highlighted rows. Where it can't be (a block of consecutive pairs reads
+its removed lines before its added ones in that order, so the rows of
+part of the block are not one range), the range's other lines show picked
+too before the scissors is pressed: what is highlighted is what the split
+makes, never a different set after. Unified is unchanged: a pick there
+is its lines' range. (Scratch #15, old 16–18 picked: their rows o16, o17|n20,
+n21, o18|n22; the cluster is o16, n19, o17, n20, n21, o18, o19, n22, with
+n19 and o19 highlighted as well.)
+
 ```
 before                                after "Split cluster" on 14–16
 ☐ ┃ 12 - old line                       ☐ ┃ 12 - old line
@@ -429,6 +444,13 @@ as the split clusters that naturally occur in a new file. I don't think
 we need custom UI for it"). The same in the since view and in rendered
 Markdown (Model, "Authorship").
 
+**Rendered Markdown, a cluster joined across unchanged blocks** (owner,
+2026-12-06, "I agree, (c) definitely"): one block, as the Text view draws
+it. Its one box is on its first part; the unchanged blocks between its
+parts sit on the cluster's bar (folded as "N unchanged" when long, as the
+rendered view folds them), untinted, since they are unchanged; the bar runs
+to its last part.
+
 ### Phone
 
 Lines are picked by tapping numbers (as today); the bar's scissors are a
@@ -453,6 +475,14 @@ Lines are picked by tapping numbers (as today); the bar's scissors are a
 The since view's pieces are also cut at the layout's cuts: a piece crossing
 a cut shows as two, each with its box. (My call: the reviewer's units hold in
 every view.)
+
+The compared patch set's removed lines are no rows of the layout. Each
+goes in the layout cluster of the added line it pairs with (the pairing
+the word highlights use), so an old line sits with its replacement; an
+unpaired one takes its neighbour's (the line before it on its side, else
+after). (Owner, 2026-12-06: "Yes, definitely. It's extremely confusing
+when I see the markings of changed tokens inside the line, but the
+side-by-side doesn't match the actual lines that are compared.")
 
 ### Inline pairing
 
