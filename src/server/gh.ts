@@ -2213,8 +2213,9 @@ export async function findThreadOf(
 
 /**
  * The PR's newest threads, each with where it is and what the viewer may
- * do to it (THREAD_PLACE) and its first comment's id: no comments' text,
- * authors or pages (CAR-464: about 0.4 s less than NEWEST_FULL_QUERY on
+ * do to it (THREAD_PLACE), its first comment's id and how many comments
+ * it has (a reply may have come already): no comments' text, authors or
+ * pages (CAR-464: about 0.4 s less than NEWEST_FULL_QUERY on
  * GitHub, scratch PR #1, 15 runs). GitHub's comments don't name their
  * thread (no field on PullRequestReviewComment, nor in the REST answer),
  * so a thread just started is looked for among the newest.
@@ -2222,7 +2223,7 @@ export async function findThreadOf(
 const NEWEST_PLACES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      reviewThreads(last: ${NEWEST_FULL_THREADS}) { nodes { ${THREAD_PLACE} first: comments(first: 1) { nodes { id } } } }
+      reviewThreads(last: ${NEWEST_FULL_THREADS}) { nodes { ${THREAD_PLACE} first: comments(first: 1) { nodes { id } } comments { totalCount } } }
     }
   }
 }`;

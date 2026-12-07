@@ -322,7 +322,7 @@ describe("new threads", () => {
 		expect(threads[0]?.comments.map((c) => c.body)).toEqual(["Why not a map?"]);
 	});
 
-	it("another thread on the same line, same body, posted at the same moment (listed first, while GitHub lagged): each answer is its own thread, by its comment (CAR-464)", async () => {
+	it("another thread on the same line, same text, posted at the same moment (listed first, while GitHub lagged): the answer is its own thread, by its comment (a regression guard, CAR-464)", async () => {
 		tweak({ threadUnlisted: true });
 		const req = request();
 		writeWaits.sleep = async (ms) => {
@@ -343,8 +343,9 @@ describe("new threads", () => {
 					"-",
 				],
 				{
+					// Someone else's: the same text, its own client id.
 					input: JSON.stringify({
-						body: postedBody(req),
+						body: postedBody({ ...req, clientId: "other" }),
 						commit_id: req.commit,
 						path: req.path,
 						line: req.line,
@@ -383,6 +384,53 @@ describe("new threads", () => {
 			(t) => t.id,
 		);
 		expect(listed.filter((id) => id === "T12-1")).toHaveLength(1);
+	});
+
+	it("a reply landed before GitHub listed the new thread: the answer reads it in full and keeps the reply, never the opener alone (CAR-464)", async () => {
+		tweak({ threadUnlisted: true });
+		writeWaits.sleep = async (ms) => {
+			waited.push(ms);
+			if (waited.length > 1) return;
+			// A bot answers the new comment at once, before GitHub's GraphQL
+			// lists the thread.
+			const rest = JSON.parse(
+				execFileSync("gh", [
+					"api",
+					"repos/acme/widget/pulls/12/comments",
+					"--paginate",
+					"--slurp",
+				]).toString(),
+			) as { id: number; node_id: string }[][];
+			const opener = rest.flat().find((c) => c.node_id === "C12-1");
+			execFileSync(
+				"gh",
+				[
+					"api",
+					"-X",
+					"POST",
+					`repos/acme/widget/pulls/12/comments/${opener?.id}/replies`,
+					"-H",
+					"Accept: application/vnd.github.full+json",
+					"--input",
+					"-",
+				],
+				{ input: JSON.stringify({ body: "Done already" }) },
+			);
+			listReplies(process.env.CRB_FAKE_GH ?? "");
+		};
+		const { thread, comments } = await session.startThread(request());
+		expect(thread.id).toBe("T12-1");
+		expect(comments.comments.map((c) => c.body)).toEqual([
+			"Why not a map?",
+			"Done already",
+		]);
+		expect(thread.commentCount).toBe(2);
+		const { readId } = await session.overview();
+		const kept = await session.comments(readId, [thread.id]);
+		expect(kept.threads[0]?.comments.map((c) => c.body)).toEqual([
+			"Why not a map?",
+			"Done already",
+		]);
 	});
 
 	it("not among the PR's newest threads (five started since, while GitHub lagged): found among all of them, then read (CAR-419)", async () => {

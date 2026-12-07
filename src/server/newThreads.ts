@@ -521,9 +521,17 @@ async function answer(
 			: null;
 		if (posted && typeof posted.id === "string") {
 			threadId = posted.id;
-			read = { nodes: postedNodes(posted, record.posted), seq, startedAt };
+			// Only its opener, and a REST id to reply to: from the post's
+			// answer. Else (a reply came already) read in full below.
+			const count = (posted.comments as { totalCount?: unknown } | undefined)
+				?.totalCount;
+			if (count === 1 && record.posted.restId > 0) {
+				read = { nodes: postedNodes(posted, record.posted), seq, startedAt };
+			}
 			break;
 		}
+		// Just posted, a place read is all it takes to find it; not found,
+		// all threads are looked among below, and the thread read in full.
 		const found = fresh ? null : await findNewThread(target.ref, record.nodeId);
 		if (found) {
 			threadId = found.id;
