@@ -151,17 +151,20 @@ describe("/api/attention", () => {
 		});
 		expect((await viewers.quick()).login).toBe("ann");
 		now += VIEWER_TTL_MS + 1;
-		// Home's reads answer from ann meanwhile (the read of bob starts).
-		expect((await viewers.quick()).login).toBe("ann");
 		const a = await setup(viewers);
 		let done = false;
 		const res = pass(a, { next: ["carol"], viewer: "ann" }).then((r) => {
 			done = true;
 			return r;
 		});
+		// The gate itself asks for the current login (the second read; Home
+		// hasn't asked since), and it is held.
 		await vi.waitFor(() => expect(reads).toBe(2));
-		// Before the fix this wrote to GitHub as bob for ann's line.
+		// Home's reads meanwhile answer from ann at once.
+		expect((await viewers.quick()).login).toBe("ann");
+		expect(reads).toBe(2);
 		expect(done).toBe(false);
+		expect(fx?.current().requestWrites).toBeUndefined();
 		answer({ login: "bob", avatarUrl: "" });
 		const answered = await res;
 		expect(answered.statusCode).toBe(403);

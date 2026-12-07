@@ -13,7 +13,7 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
-import { limiter } from "../limiter.js";
+import { lanedLimiter } from "../limiter.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -192,6 +192,8 @@ interface RepoState {
 	/** The viewer's started reviews of its PRs, as of its last answer. */
 	started: StartedReview[];
 	reading: Promise<void> | null;
+	/** Moves `reading`, while it waits for its turn, to the front lane. */
+	promote: (() => void) | null;
 	/**
 	 * Bumped as each batch of a first read lands (RepoHome.progress): an
 	 * ask that has seen this many waits for the next.
@@ -213,7 +215,8 @@ export const PROGRESS_WAIT_MS = 20_000;
  * a few gh calls, so a view of many repos doesn't start dozens of gh
  * processes together; the rest start as one ends, in the order asked.
  * The browser asks a host at most six requests at once over HTTP/1.1.
- * A Refresh or Retry (`fresh`) takes no turn: the reviewer asked for it.
+ * A Refresh or Retry (`fresh`) goes before the timed reads waiting, within
+ * the same limit.
  */
 const HOME_READS_AT_ONCE = 6;
 
@@ -236,8 +239,8 @@ export interface HomeServiceOptions {
 	compactions?: Compactions;
 	/** The viewer's orgs and teams; none: kept in memory only. */
 	teams?: ViewerTeams;
-	/** Runs each repo read in its turn (default: HOME_READS_AT_ONCE at a time). */
-	readSlots?: <T>(task: () => Promise<T>) => Promise<T>;
+	/** How many repos are read from GitHub at once (default HOME_READS_AT_ONCE). */
+	readsAtOnce?: number;
 }
 
 export class HomeService {
@@ -252,7 +255,7 @@ export class HomeService {
 	/** The gh login (the server's, shared with every review's open). */
 	readonly #viewers: ViewerCache;
 	/** Repo reads, HOME_READS_AT_ONCE at a time. */
-	readonly #readSlots: <T>(task: () => Promise<T>) => Promise<T>;
+	readonly #readSlots: ReturnType<typeof lanedLimiter>;
 
 	/** The viewer as last read (for answers that don't wait for a read). */
 	#viewer: Person | null = null;
@@ -302,7 +305,7 @@ export class HomeService {
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
 		this.#teams = options.teams ?? new ViewerTeams({ now: this.#now });
-		this.#readSlots = options.readSlots ?? limiter(HOME_READS_AT_ONCE);
+		this.#readSlots = lanedLimiter(options.readsAtOnce ?? HOME_READS_AT_ONCE);
 	}
 
 	/**
@@ -383,6 +386,11 @@ export class HomeService {
 		return this.#compactions.idle();
 	}
 
+	/** How many repo reads run and wait for their turn now (tests). */
+	readQueue(): { running: number; waiting: number } {
+		return this.#readSlots.stats();
+	}
+
 	/** The repos it keeps facts for (the test hook's state). */
 	cachedRepos(): string[] {
 		return [...this.#repos.keys()];
@@ -449,6 +457,7 @@ export class HomeService {
 				failures: 0,
 				started: [],
 				reading: null,
+				promote: null,
 				progress: 0,
 				...progressGate(),
 			};
@@ -526,13 +535,19 @@ export class HomeService {
 				const task = async () => {
 					if (generation === this.#generation) await this.#read(name, state);
 				};
-				// A Refresh or Retry the reviewer asked for doesn't wait its
-				// turn behind the timed reads.
-				return (opts.fresh ? task() : this.#readSlots(task)).finally(() => {
+				// A Refresh or Retry the reviewer asked for goes before the
+				// timed reads waiting, still within the limit.
+				const turn = this.#readSlots.run(task, opts.fresh === true);
+				state.promote = turn.promote;
+				return turn.done.finally(() => {
 					state.reading = null;
+					state.promote = null;
 					state.bump();
 				});
 			});
+			// A Refresh or Retry joining a timed read still waiting for its
+			// turn: that read goes to the front.
+			if (opts.fresh) state.promote?.();
 			const reading = state.reading;
 			if (readBefore ? opts.fresh : opts.whole) await join(reading);
 			// Read before: a `wait` ask answers as the read ends. Never read in
@@ -737,6 +752,7 @@ export class HomeService {
 			// Read before and a read out: these rows are whole, newer ones coming.
 			refreshing: this.#refreshing(state),
 			progress: state.progress,
+			viewer: viewer.login,
 		};
 	}
 

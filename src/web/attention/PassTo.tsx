@@ -1,8 +1,10 @@
 import { AlertIcon, ArrowRightIcon } from "@primer/octicons-react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { PrAttention } from "../../shared/attention";
 import type { Person } from "../../shared/home";
+import { ApiError } from "../api";
+import { homeQuery } from "../home/homeApi";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
@@ -31,6 +33,7 @@ export function PassTo(props: {
 }) {
 	const line = useNextLine(props.attention, props.viewer, "pass");
 	const [failed, setFailed] = useState<string | null>(null);
+	const client = useQueryClient();
 	const send = useMutation({
 		mutationFn: () =>
 			passTurn(props.owner, props.repo, props.number, {
@@ -39,6 +42,14 @@ export function PassTo(props: {
 				viewer: props.viewer,
 			}),
 		onMutate: () => setFailed(null),
+		// Refused as built for someone else than the gh login: gh switched
+		// account. Home's view (its header, whom it shows as you) is read
+		// again (CAR-462).
+		onError: (error) => {
+			if (error instanceof ApiError && error.write?.code === "writes-off") {
+				void client.invalidateQueries({ queryKey: homeQuery.queryKey });
+			}
+		},
 		onSuccess: (answer) => {
 			props.onAnswer?.(answer.attention);
 			if (answer.failed) setFailed(answer.failed);

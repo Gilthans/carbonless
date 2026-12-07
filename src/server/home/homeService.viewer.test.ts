@@ -5,7 +5,6 @@ import {
 	type HomeFixture,
 } from "../../../test/home-fixture";
 import type { Person } from "../../shared/home.js";
-import { limiter } from "../limiter.js";
 import { VIEWER_TTL_MS, ViewerCache } from "../viewerCache.js";
 import { type HomeConfig, HomeService } from "./homeService.js";
 
@@ -62,7 +61,7 @@ function service(
 	opts: {
 		repos?: string[];
 		viewers?: ViewerCache;
-		readSlots?: <T>(task: () => Promise<T>) => Promise<T>;
+		readsAtOnce?: number;
 	} = {},
 ) {
 	const config: HomeConfig = {
@@ -77,7 +76,7 @@ function service(
 		started: { list: async () => [] },
 		now: () => clock.now,
 		...(opts.viewers ? { viewers: opts.viewers } : {}),
-		...(opts.readSlots ? { readSlots: opts.readSlots } : {}),
+		...(opts.readsAtOnce ? { readsAtOnce: opts.readsAtOnce } : {}),
 	});
 }
 
@@ -216,45 +215,76 @@ describe("Home's repo reads (CAR-462)", () => {
 	it("reads beyond the limit wait for a turn, in the order asked", async () => {
 		fx = twoRepos();
 		const clock = { now: T0 };
-		const one = limiter(1);
-		let asked = 0;
-		let started = 0;
 		const home = service(clock, {
 			repos: ["acme/api", "acme/web"],
-			readSlots: (task) => {
-				asked++;
-				return one(() => {
-					started++;
-					return task();
-				});
-			},
+			readsAtOnce: 1,
 		});
 		const api = home.repo("acme", "api", { whole: true });
 		const web = home.repo("acme", "web", { whole: true });
 		await vi.waitFor(() => {
-			expect(asked).toBe(2);
+			expect(home.readQueue()).toEqual({ running: 1, waiting: 1 });
 			expect(listReads()).toEqual(["api"]);
 		});
-		expect(started).toBe(1);
 		release(fx.path, "home:acme/api");
 		expect((await api).rows.map((r) => r.number)).toEqual([1]);
 		expect((await web).rows.map((r) => r.number)).toEqual([2]);
-		expect(started).toBe(2);
 		expect(listReads()).toEqual(["api", "web"]);
 	});
 
-	it("a Refresh doesn't wait its turn behind the timed reads", async () => {
-		fx = twoRepos();
+	it("a Refresh of seven repos keeps to six reads at once", async () => {
+		const names = ["a", "b", "c", "d", "e", "f", "g"];
+		fx = createHomeFixture({
+			repos: Object.fromEntries(
+				names.map((n, i) => [`acme/${n}`, { prs: [pr(`acme/${n}`, i + 1)] }]),
+			),
+			hold: ["home"],
+		});
+		const clock = { now: T0 };
+		const home = service(clock, { repos: names.map((n) => `acme/${n}`) });
+		const asks = names.map((n) => home.repo("acme", n, { fresh: true }));
+		await vi.waitFor(() =>
+			expect(home.readQueue()).toEqual({ running: 6, waiting: 1 }),
+		);
+		release(fx.path, "home");
+		const answers = await Promise.all(asks);
+		expect(answers.map((a) => a.rows.length)).toEqual(names.map(() => 1));
+		expect(home.readQueue()).toEqual({ running: 0, waiting: 0 });
+	});
+
+	it("a Refresh or Retry goes before the timed reads waiting, within the limit; one joining a waiting read moves it to the front", async () => {
+		fx = createHomeFixture({
+			repos: Object.fromEntries(
+				["api", "web", "console", "docs"].map((n, i) => [
+					`acme/${n}`,
+					{ prs: [pr(`acme/${n}`, i + 1)] },
+				]),
+			),
+			hold: ["home:acme/api"],
+		});
 		const clock = { now: T0 };
 		const home = service(clock, {
-			repos: ["acme/api", "acme/web"],
-			readSlots: limiter(1),
+			repos: ["acme/api", "acme/web", "acme/console", "acme/docs"],
+			readsAtOnce: 1,
 		});
-		const api = home.repo("acme", "api", { whole: true });
-		await vi.waitFor(() => expect(listReads()).toEqual(["api"]));
-		const web = await home.repo("acme", "web", { fresh: true });
-		expect(web.rows.map((r) => r.number)).toEqual([2]);
+		const asks = [
+			home.repo("acme", "api", { whole: true }),
+			home.repo("acme", "web", { whole: true }),
+			home.repo("acme", "console", { whole: true }),
+		];
+		await vi.waitFor(() =>
+			expect(home.readQueue()).toEqual({ running: 1, waiting: 2 }),
+		);
+		// A Retry of console joins its waiting read: to the front.
+		asks.push(home.repo("acme", "console", { fresh: true }));
+		// A Refresh of docs: after console, before web.
+		asks.push(home.repo("acme", "docs", { fresh: true }));
+		await vi.waitFor(() =>
+			expect(home.readQueue()).toEqual({ running: 1, waiting: 3 }),
+		);
+		// Still one at a time.
+		expect(listReads()).toEqual(["api"]);
 		release(fx.path, "home:acme/api");
-		expect((await api).rows.map((r) => r.number)).toEqual([1]);
+		await Promise.all(asks);
+		expect(listReads()).toEqual(["api", "console", "docs", "web"]);
 	});
 });
