@@ -12,6 +12,7 @@ import {
 	SECURE,
 	svgImage,
 	themeConfig,
+	typeName,
 	withoutElk,
 } from "./drawMermaid";
 import { parse as realParse } from "./frame";
@@ -400,7 +401,7 @@ describe("drawInline", () => {
 		[
 			"another type",
 			{ old: { other: "sequence" }, new: { other: "sequence" } },
-			"Inline is for flowcharts and state diagrams (this is a sequence)",
+			"Inline diff only supported for flowcharts and state diagrams (this is sequence)",
 		],
 		[
 			"a state diagram with concurrent regions",
@@ -523,5 +524,41 @@ describe("drawInline's guard", () => {
 			fallback: "The merged diagram isn't what crb wrote",
 		});
 		expect(render).not.toHaveBeenCalled();
+	});
+});
+
+describe("the note for a type Inline doesn't draw (owner QA 3)", () => {
+	it.each([
+		["architecture", "architecture"],
+		["block", "block"],
+		["c4", "C4"],
+		["classDiagram", "class"],
+		["class", "class"],
+		["er", "ER"],
+		["gantt", "Gantt"],
+		["gitGraph", "git graph"],
+		["journey", "journey"],
+		["kanban", "kanban"],
+		["mindmap", "mindmap"],
+		["packet", "packet"],
+		["pie", "pie"],
+		["quadrantChart", "quadrant chart"],
+		["radar", "radar"],
+		["requirement", "requirement"],
+		["sankey", "sankey"],
+		["sequence", "sequence"],
+		["timeline", "timeline"],
+		["treemap", "treemap"],
+		["xychart", "XY chart"],
+		["someNewDiagram-beta", "some new"],
+	])("%s reads as %s", async (id, name) => {
+		expect(typeName(id)).toBe(name);
+		vi.mocked(mermaidFrame).mockResolvedValue({
+			render: vi.fn(),
+			parse: vi.fn(async () => ({ other: id })),
+		});
+		expect(await drawInline("a", "b")).toEqual({
+			fallback: `Inline diff only supported for flowcharts and state diagrams (this is ${name})`,
+		});
 	});
 });

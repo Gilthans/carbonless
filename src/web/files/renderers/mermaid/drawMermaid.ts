@@ -205,7 +205,7 @@ export async function drawInline(
 					? "Concurrent regions aren't drawn inline"
 					: type.startsWith("stateDiagram with a ")
 						? `A state crb can't redraw (${type.slice("stateDiagram with a ".length)})`
-						: `Inline is for flowcharts and state diagrams${type ? ` (this is ${typeName(type)})` : ""}`,
+						: `Inline diff only supported for flowcharts and state diagrams${type ? ` (this is ${typeName(type)})` : ""}`,
 		};
 	}
 	const colours = diffColours();
@@ -258,14 +258,46 @@ export function mergedAsWritten(read: FlowGraph, shape: MergedShape): boolean {
 	);
 }
 
-/** A diagram type as Mermaid names it, readably (`sequence`, `state`). */
-const typeName = (type: string) =>
-	`a ${
-		type
-			.replace(/(Diagram)?(-v\d+)?$/i, "")
-			.replace(/[^a-z0-9 ]/gi, " ")
-			.trim() || "diagram"
-	}`;
+/** Mermaid's diagram types by their plain names. */
+const TYPE_NAMES: Readonly<Record<string, string>> = {
+	architecture: "architecture",
+	block: "block",
+	c4: "C4",
+	class: "class",
+	classDiagram: "class",
+	er: "ER",
+	gantt: "Gantt",
+	gitGraph: "git graph",
+	info: "info",
+	journey: "journey",
+	kanban: "kanban",
+	mindmap: "mindmap",
+	packet: "packet",
+	pie: "pie",
+	quadrantChart: "quadrant chart",
+	radar: "radar",
+	requirement: "requirement",
+	sankey: "sankey",
+	sequence: "sequence",
+	timeline: "timeline",
+	treemap: "treemap",
+	xychart: "XY chart",
+};
+
+/**
+ * A diagram type as Mermaid names it, plainly (`sequence`, `git graph`):
+ * the table's name, else the id without its `Diagram`, version or `-beta`
+ * and split at its capitals.
+ */
+export const typeName = (type: string) =>
+	TYPE_NAMES[type] ??
+	(type
+		.replace(/(Diagram)?(-v\d+)?(-beta)?$/i, "")
+		.replace(/([a-z])([A-Z])/g, "$1 $2")
+		.replace(/[^a-z0-9 ]/gi, " ")
+		.trim()
+		.toLowerCase() ||
+		"an unknown type");
 
 /** The inline diff's colours, from the design tokens. */
 export function diffColours(): DiffColours {

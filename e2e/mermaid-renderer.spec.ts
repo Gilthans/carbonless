@@ -694,7 +694,7 @@ test("Inline marks what changed: a removed node and edge red, an added node and 
 	const seq = await open(page, SEQ);
 	await expect(diagrams(seq)).toHaveCount(2);
 	await expect(seq.getByTestId("mermaid-inline-fallback")).toHaveText(
-		"Shown side by side: Inline is for flowcharts and state diagrams (this is a sequence)",
+		"Shown side by side: Inline diff only supported for flowcharts and state diagrams (this is sequence)",
 	);
 	await expect(seq.getByTestId("mermaid-inline")).toHaveCount(0);
 	await expectNoPageOverflow(page);

@@ -25,7 +25,7 @@ vi.mock("./drawMermaid", () => ({
 		after.includes("sequenceDiagram")
 			? {
 					fallback:
-						"Inline is for flowcharts and state diagrams (this is a sequence)",
+						"Inline diff only supported for flowcharts and state diagrams (this is sequence)",
 				}
 			: {
 					src: `data:image/svg+xml,${encodeURIComponent(`${before}|${after}`)}`,
@@ -289,7 +289,7 @@ describe("MermaidParts (CAR-436)", () => {
 		show(file(), { inline: true });
 		await waitFor(() =>
 			expect(fallbackNote()).toHaveTextContent(
-				"Inline is for flowcharts and state diagrams (this is a sequence)",
+				"Inline diff only supported for flowcharts and state diagrams (this is sequence)",
 			),
 		);
 		await waitFor(() =>
