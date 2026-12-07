@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
 	existsSync,
 	mkdtempSync,
@@ -11,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import {
+	killTreesSync,
 	killWindowsTree,
 	LOOK_SCRIPT,
 	look,
@@ -229,6 +231,16 @@ describe.runIf(win)(
 			});
 		});
 
+		it("crb's exit (killTreesSync): one blocking look, the tree killed by pid, the root by its handle, all before it returns", async () => {
+			const { root, child, since, bornBy } = await rootWithChild(true);
+			killTreesSync([{ child: root, spawned: { since, bornBy } }]);
+			// Killed already: only the processes' going is waited for.
+			await vi.waitFor(() => {
+				expect(alive(root.pid as number)).toBe(false);
+				expect(alive(child)).toBe(false);
+			});
+		});
+
 		it("a process's CreationDate is never more than SLACK_MS before Date.now() taken before its spawn (the window's slack)", async () => {
 			const starts: Array<{ pid: number; before: number }> = [];
 			for (let n = 0; n < 20; n++) {
@@ -246,15 +258,6 @@ describe.runIf(win)(
 				expect(p).toBeDefined();
 				return before - (p as Proc).born;
 			});
-			const borns = [
-				...new Set(
-					starts.map(({ pid }) => table.find((q) => q.pid === pid)?.born),
-				),
-			].sort();
-			// What the runner's CreationDate looks like, for the CI log.
-			console.log(
-				`CAR-499: CreationDate up to ${Math.max(...early).toFixed(2)} ms before Date.now(); ${borns.length} distinct starts for 20 spawns`,
-			);
 			for (const e of early) expect(e).toBeLessThan(SLACK_MS);
 		});
 	},
@@ -362,6 +365,78 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 		];
 		expect(sweep.take(later, 4_000)).toEqual([15]);
 		expect(sweep.take(later, 4_000)).toEqual([]);
+	});
+
+	it("a root that exited by itself ends its window there: what starts under its pid later isn't the tree's", () => {
+		const sweep = new TreeSweep(
+			[{ pid: 10, since: 1_000, live: true, bornBy: 1_005 }],
+			Number.POSITIVE_INFINITY,
+		);
+		sweep.ended(10, 1_500);
+		const table = [
+			P(11, 10, 1_400),
+			P(12, 10, 1_500 + SLACK_MS + 1), // under the pid's next owner
+		];
+		expect(sweep.take(table, 9_000)).toEqual([11]);
+	});
+
+	/** A fake ChildProcess: crb's handle on root 10. */
+	function fakeRoot() {
+		const child = Object.assign(new EventEmitter(), {
+			pid: 10,
+			exitCode: null as number | null,
+			signalCode: null as string | null,
+			kill: vi.fn(() => true),
+		});
+		return child;
+	}
+
+	it("a slow look never kills the root before it ran; once it answers, the git's children go with it (the wrapper's job would have taken git first)", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const child = fakeRoot();
+		let answer: (t: Proc[] | null) => void = () => {};
+		const table = [P(10, 1, 1_003), P(11, 10, 1_200), P(12, 11, 1_300)];
+		let looks = 0;
+		const terminated: number[] = [];
+		const { swept } = killWindowsTree(
+			child as unknown as ChildProcess,
+			{ since: 1_000, bornBy: 1_005 },
+			{
+				look: () => {
+					looks++;
+					if (looks === 1)
+						return new Promise<Proc[] | null>((r) => {
+							answer = r;
+						});
+					return Promise.resolve(table);
+				},
+				terminate: (pid) => terminated.push(pid),
+			},
+		);
+		// Far past any look's cap: no timer kills the root on its own.
+		vi.advanceTimersByTime(60_000);
+		await Promise.resolve();
+		expect(child.kill).not.toHaveBeenCalled();
+		answer(table);
+		await swept;
+		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+		expect(terminated.sort()).toEqual([11, 12]);
+	});
+
+	it("no look to be had: the root alone, by its handle", async () => {
+		const child = fakeRoot();
+		const terminated: number[] = [];
+		const { swept } = killWindowsTree(
+			child as unknown as ChildProcess,
+			{ since: 1_000, bornBy: 1_005 },
+			{
+				look: () => Promise.resolve(null),
+				terminate: (pid) => terminated.push(pid),
+			},
+		);
+		await swept;
+		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+		expect(terminated).toEqual([]);
 	});
 
 	it("treeOf: under the root since less SLACK_MS, each no earlier than its parent; a known member by its start, with its own", () => {

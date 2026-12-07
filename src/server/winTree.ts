@@ -24,7 +24,14 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
  *   root died started later.
  *
  * A process under a parent that died before the look (outside a TreeWatch)
- * is out of reach, as it was for taskkill.
+ * is out of reach, as it was for taskkill. Two races remain, both narrow:
+ *
+ * - A pid reused between a look and its kill: a taken process exits by
+ *   itself and its pid goes to another before process.kill (tens to a few
+ *   hundred ms; no atomic check is to be had in Constrained Language
+ *   Mode). crb's own roots are killed by their handle, never by pid.
+ * - On crb's exit, one blocking look: what the trees start after it may
+ *   outlive crb (every root still dies, by its handle).
  */
 
 /**
@@ -38,8 +45,6 @@ export const SLACK_MS = 100;
 const SWEEP_PASSES = 10;
 /** A look longer than this (a stuck WMI) is dropped. */
 const LOOK_TIMEOUT_MS = 5_000;
-/** A stop's root is killed by its handle if no look has taken it by then. */
-const ROOT_DEADLINE_MS = 2_000;
 /** crb's exit waits this long at most for its one look. */
 const EXIT_LOOK_MS = 3_000;
 
@@ -206,6 +211,12 @@ export class TreeSweep {
 		return found;
 	}
 
+	/** Root `pid` exited by itself at `at`: its window ends there. */
+	ended(pid: number, at: number): void {
+		const r = this.#roots.get(pid);
+		if (r && !r.exact && at < r.until) r.until = at;
+	}
+
 	/** `pids` were killed at `at`: a later child of theirs isn't theirs. */
 	killed(pids: number[], at: number): void {
 		for (const pid of pids) {
@@ -232,9 +243,10 @@ function terminate(pid: number): void {
 async function sweepLoop(
 	sweep: TreeSweep,
 	kill: (pid: number) => void,
+	lookAt: () => Promise<Proc[] | null> = look,
 ): Promise<boolean> {
 	for (let pass = 0; pass < SWEEP_PASSES; pass++) {
-		const table = await look();
+		const table = await lookAt();
 		if (!table) return false;
 		const pids = sweep.take(table, Date.now());
 		if (pids.length === 0) return true;
@@ -254,17 +266,25 @@ const log = (line: string) => process.stderr.write(`${line}\n`);
 
 /**
  * Kills `child`'s tree (see the top of this file). The root dies at the
- * first look (its pid checked by its start), or by its handle after
- * ROOT_DEADLINE_MS, or at once when no look can be had (then what it
- * started may outlive it, logged); `swept` settles once a look finds
+ * first look (its pid checked by its start), never before one ran: killed
+ * first, a Node wrapper's job takes its child with it, leaving that
+ * child's own children under a pid no look finds. When no look can be had
+ * (LOOK_TIMEOUT_MS at most), the root is killed by its handle alone (what
+ * it started may outlive it, logged). `swept` settles once a look finds
  * nothing of the tree. A stop costs one look (about a second on a loaded
  * runner) before the tree goes. `roots`: more it starts from
  * (TreeWatch.roots). `detached`: crb is on its way out (killTreesSync).
+ * `look` and `terminate`: tests' fakes.
  */
 export function killWindowsTree(
 	child: ChildProcess,
 	spawned: number | SpawnWindow,
-	options: { detached?: boolean; roots?: TreeRoot[] } = {},
+	options: {
+		detached?: boolean;
+		roots?: TreeRoot[];
+		look?: () => Promise<Proc[] | null>;
+		terminate?: (pid: number) => void;
+	} = {},
 ): { killed: boolean; swept: Promise<void> } {
 	if (child.pid === undefined || child.exitCode !== null)
 		return { killed: true, swept: Promise.resolve() };
@@ -279,15 +299,16 @@ export function killWindowsTree(
 		rootsOf(root, spawned, options.roots),
 		Number.POSITIVE_INFINITY,
 	);
+	// Gone by itself meanwhile: what started under its pid after this isn't
+	// the tree's.
+	child.once("exit", () => sweep.ended(root, Date.now()));
 	const killRoot = () => killByHandle(child);
-	const deadline = setTimeout(() => {
-		if (!sweep.has(root)) killRoot();
-	}, ROOT_DEADLINE_MS);
-	deadline.unref?.();
-	const swept = sweepLoop(sweep, (pid) =>
-		pid === root ? killRoot() : terminate(pid),
+	const kill = options.terminate ?? terminate;
+	const swept = sweepLoop(
+		sweep,
+		(pid) => (pid === root ? killRoot() : kill(pid)),
+		options.look,
 	).then((ok) => {
-		clearTimeout(deadline);
 		if (ok) return;
 		killRoot();
 		log(
@@ -295,6 +316,20 @@ export function killWindowsTree(
 		);
 	});
 	return { killed: true, swept };
+}
+
+/** What each module (git, the agent) has live, for crb's exit. */
+const exitTrees = new Set<() => TreeToKill[]>();
+
+/**
+ * Registers `trees` (Windows) to be killed on crb's exit: one blocking
+ * look for every module's trees together (killTreesSync).
+ */
+export function killTreesOnExit(trees: () => TreeToKill[]): void {
+	if (exitTrees.size === 0)
+		// However crb ends (a signal handler's exit, an uncaught error).
+		process.on("exit", () => killTreesSync([...exitTrees].flatMap((t) => t())));
+	exitTrees.add(trees);
 }
 
 /** One tree for killTreesSync. */

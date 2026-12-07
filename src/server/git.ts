@@ -10,7 +10,12 @@ import {
 } from "./gitSlots.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
-import { killTreesSync, killWindowsTree, type SpawnWindow } from "./winTree.js";
+import {
+	killTreesOnExit,
+	killTreesSync,
+	killWindowsTree,
+	type SpawnWindow,
+} from "./winTree.js";
 
 export class GitError extends Error {}
 
@@ -215,8 +220,16 @@ function trackDetached(child: ChildProcess, at: number): void {
 	child.on("close", () => detached.delete(child));
 	if (!killOnExit) {
 		killOnExit = true;
-		// However crb ends (a signal handler's exit, an uncaught error).
-		process.on("exit", killDetachedGits);
+		// However crb ends (a signal handler's exit, an uncaught error). On
+		// Windows one look for these and the agents' trees together.
+		if (process.platform === "win32")
+			killTreesOnExit(() =>
+				[...detached].map((c) => ({
+					child: c,
+					spawned: startedAt.get(c) ?? Date.now(),
+				})),
+			);
+		else process.on("exit", killDetachedGits);
 	}
 }
 

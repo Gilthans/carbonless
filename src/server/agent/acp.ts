@@ -23,7 +23,7 @@ import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
 import {
-	killTreesSync,
+	killTreesOnExit,
 	killWindowsTree,
 	type SpawnWindow,
 	type TreeRoot,
@@ -407,22 +407,23 @@ function track(child: ChildProcess, at: number): void {
 	child.on("close", () => live.delete(child));
 	if (!killOnExit) {
 		killOnExit = true;
-		process.on("exit", () => {
-			// crb is on its way out: one blocking look, then every agent by
-			// its handle (killTreesSync).
-			if (WINDOWS)
-				killTreesSync(
-					[...live].map((c) => {
-						const roots = watches.get(c)?.roots();
-						return {
-							child: c,
-							spawned: startedAt.get(c) ?? Date.now(),
-							...(roots ? { roots } : {}),
-						};
-					}),
-				);
-			else for (const c of live) void signalGroup(c, "SIGKILL");
-		});
+		// crb is on its way out. Windows: one blocking look with the timed
+		// gits' trees, then every agent by its handle (killTreesSync).
+		if (WINDOWS)
+			killTreesOnExit(() =>
+				[...live].map((c) => {
+					const roots = watches.get(c)?.roots();
+					return {
+						child: c,
+						spawned: startedAt.get(c) ?? Date.now(),
+						...(roots ? { roots } : {}),
+					};
+				}),
+			);
+		else
+			process.on("exit", () => {
+				for (const c of live) void signalGroup(c, "SIGKILL");
+			});
 	}
 }
 
