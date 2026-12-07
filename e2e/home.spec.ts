@@ -1555,11 +1555,10 @@ const requestWrites = (made: Pr) =>
 		.requestWrites ?? [];
 
 /** widget#7 asked of the viewer, bob and carol (by alice): the viewer's turn. */
-function askViewer(made: Pr) {
+function askViewer(made: Pr, asked = [VIEWER, "bob", "carol"]) {
 	made.editScenario((s) => {
 		const widget = s.repos?.[OWNER_REPO]?.prs[0];
 		if (!widget) throw new Error("no widget PR on Home");
-		const asked = [VIEWER, "bob", "carol"];
 		Object.assign(
 			widget,
 			homePr({
@@ -1933,6 +1932,69 @@ test("Pass to… from the review header", async ({
 	await expect(
 		rowOf(section(page, "Your turn"), "Add widget cache"),
 	).toHaveCount(0);
+});
+
+test("the review header's turn shows from Home's old details at once, then the fresh turn once its read lands (CAR-463)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	// Home read widget#7 (the viewer asked) a while ago, past the details'
+	// max age; GitHub now asks only bob and carol, and its read is held.
+	await expect
+		.poll(() =>
+			crb.homeAge(OWNER_REPO, staleDetailsMs(60) + 60_000, [PR_NUMBER]),
+		)
+		.toBe(1);
+	askViewer(made, ["bob", "carol"]);
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
+	await page.goto(reviewPage(crb.url, "files"));
+	const holders = page.getByTestId("review-holders");
+	const viewerHolds = holders.getByRole("img", {
+		name: new RegExp(`${VIEWER}: review requested by alice`),
+	});
+	// The old turn, without waiting for the held read.
+	await expect(viewerHolds).toBeVisible();
+	await expect(
+		holders.getByRole("status", { name: "Loading who has the turn" }),
+	).toHaveCount(0);
+	release(made.scenarioPath, `homePr:${PR_NUMBER}`);
+	// Corrected in the same view once the read lands.
+	await expect(viewerHolds).toHaveCount(0);
+	await expect(
+		holders.getByRole("img", { name: /bob: review requested by alice/ }),
+	).toBeVisible();
+});
+
+test("the review header's turn with nothing cached: a spinner until GitHub answers, never a turn (CAR-463)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
+	const crb = await startCrb();
+	await page.goto(reviewPage(crb.url, "files"));
+	const holders = page.getByTestId("review-holders");
+	await expectLoadingThen({
+		loading: holders.getByRole("status", { name: "Loading who has the turn" }),
+		empty: [holders.getByRole("img", { name: /: / })],
+		release: () => release(made.scenarioPath, `homePr:${PR_NUMBER}`),
+		result: holders.getByRole("img", {
+			name: new RegExp(`${VIEWER}: review requested by alice`),
+		}),
+	});
 });
 
 test("a note sits under the title on one line; hover or a tap shows all of it", async ({

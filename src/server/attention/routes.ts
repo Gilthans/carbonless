@@ -31,7 +31,10 @@ function prOf(params: PrParams) {
 
 export async function registerAttentionRoutes(
 	app: FastifyInstance,
-	home: Pick<HomeService, "attentionOf" | "refreshPr" | "viewerLogin">,
+	home: Pick<
+		HomeService,
+		"attentionOf" | "attentionSoon" | "refreshPr" | "viewerLogin"
+	>,
 ): Promise<void> {
 	await app.register((async (scope) => {
 		scope.setErrorHandler((error, _request, reply) => {
@@ -54,11 +57,15 @@ export async function registerAttentionRoutes(
 			return send(500, "Internal server error");
 		});
 
-		scope.get<{ Params: PrParams }>(
+		// From old details at once, marked `refreshing`, while the PR is read
+		// again (CAR-463); `?fresh=1` waits for that read.
+		scope.get<{ Params: PrParams; Querystring: { fresh?: string } }>(
 			"/api/attention/:owner/:repo/:number",
 			(request) => {
 				const pr = prOf(request.params);
-				return home.attentionOf(pr.owner, pr.repo, pr.number);
+				return request.query.fresh === "1"
+					? home.attentionOf(pr.owner, pr.repo, pr.number)
+					: home.attentionSoon(pr.owner, pr.repo, pr.number);
 			},
 		);
 		// Pass to…: hands the turn to the line's people (REST review requests).

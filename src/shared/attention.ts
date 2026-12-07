@@ -48,6 +48,11 @@ export interface PrAttention {
 	reviewers: { login: string; opinion: Opinion; team?: true }[];
 	state: "OPEN" | "MERGED" | "CLOSED";
 	draft: boolean;
+	/**
+	 * Answered from old details while the PR is read again (CAR-463,
+	 * `GET /api/attention/…`); `?fresh=1` waits for that read.
+	 */
+	refreshing?: true;
 }
 
 /**

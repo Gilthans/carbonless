@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { homePr } from "../../../test/fake-gh/scenario";
+import { homePr, release } from "../../../test/fake-gh/scenario";
 import {
 	createHomeFixture,
 	type HomeFixture,
@@ -21,7 +21,7 @@ afterEach(async () => {
 	fx = undefined;
 });
 
-async function setup(): Promise<FastifyInstance> {
+async function setup(clock?: { now: number }): Promise<FastifyInstance> {
 	fx = createHomeFixture({
 		user: { login: "bob" },
 		repos: {
@@ -47,6 +47,7 @@ async function setup(): Promise<FastifyInstance> {
 			update: async () => config,
 		},
 		started: { list: async () => [] },
+		...(clock ? { now: () => clock.now } : {}),
 	});
 	app = Fastify();
 	await registerAttentionRoutes(app, home);
@@ -73,6 +74,44 @@ describe("/api/attention", () => {
 		expect(set.holders.map((h) => [h.login, h.kind])).toEqual([
 			["bob", "requested"],
 		]);
+	});
+
+	it("GET answers from old details at once while their read is held, marked refreshing; ?fresh=1 waits for that read (CAR-463)", async () => {
+		const clock = { now: Date.parse("2026-12-07T10:00:00Z") };
+		const a = await setup(clock);
+		const get = (query = "") =>
+			a
+				.inject({ method: "GET", url: `/api/attention/acme/api/1${query}` })
+				.then((r) => r.json<PrAttention>());
+		// Nothing cached: waits for the read, never `refreshing`.
+		expect((await get()).refreshing).toBeUndefined();
+		// The agent memo's answer, past its lifetime.
+		clock.now += 60_000;
+		fx?.scenario({
+			repos: {
+				"acme/api": {
+					prs: [
+						homePr({
+							repo: "acme/api",
+							number: 1,
+							author: "ann",
+							requested: ["carol"],
+						}),
+					],
+				},
+			},
+			hold: ["homePr:1"],
+		});
+		const old = await get();
+		expect(old.refreshing).toBe(true);
+		expect(old.holders.map((h) => h.login)).toEqual(["bob"]);
+		const fresh = get("?fresh=1");
+		if (fx) release(fx.path, "homePr:1");
+		const after = await fresh;
+		expect(after.refreshing).toBeUndefined();
+		expect(after.holders.map((h) => h.login)).toEqual(["carol"]);
+		// Cached now: no `refreshing`.
+		expect((await get()).holders.map((h) => h.login)).toEqual(["carol"]);
 	});
 
 	it("pass rejects an empty or oversized next, a bad entry or a bad PR, writing nothing", async () => {

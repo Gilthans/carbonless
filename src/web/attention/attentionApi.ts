@@ -1,4 +1,8 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import {
+	type UseQueryResult,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import type { PrAttention } from "../../shared/attention";
 import { fetchJson } from "../api";
 
@@ -10,17 +14,38 @@ const path = (owner: string, repo: string, number: number) =>
 export const attentionKey = (owner: string, repo: string, number: number) =>
 	["attention", owner.toLowerCase(), repo.toLowerCase(), number] as const;
 
-/** A PR's attention set (`GET /api/attention/…`), for the Next line and the review header. */
+/**
+ * A PR's attention set (`GET /api/attention/…`), for the Next line and the
+ * review header. An answer from old details (`refreshing`, CAR-463) shows
+ * at once; the fresh one replaces it when its read lands, unless a newer
+ * answer (a Pass to…, a refetch that wasn't old) took its place first.
+ */
 export function useAttention(
 	owner: string,
 	repo: string,
 	number: number,
 	enabled = true,
 ): UseQueryResult<PrAttention> {
+	const client = useQueryClient();
+	const key = attentionKey(owner, repo, number);
 	return useQuery({
-		queryKey: attentionKey(owner, repo, number),
-		queryFn: ({ signal }) =>
-			fetchJson<PrAttention>(path(owner, repo, number), { signal }),
+		queryKey: key,
+		queryFn: async ({ signal }) => {
+			const a = await fetchJson<PrAttention>(path(owner, repo, number), {
+				signal,
+			});
+			if (a.refreshing) {
+				fetchJson<PrAttention>(`${path(owner, repo, number)}?fresh=1`)
+					.then((fresh) => {
+						if (client.getQueryData<PrAttention>(key)?.refreshing) {
+							client.setQueryData(key, fresh);
+						}
+					})
+					// The old answer stays; the next refetch reads again.
+					.catch(() => {});
+			}
+			return a;
+		},
 		staleTime: 30_000,
 		enabled,
 	});

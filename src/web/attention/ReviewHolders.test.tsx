@@ -62,6 +62,50 @@ describe("ReviewHolders", () => {
 		).toBeInTheDocument();
 	});
 
+	it("an answer from old details shows at once; the fresh one replaces it when its read lands (CAR-463)", async () => {
+		const held = heldJson();
+		const fetch = vi.fn(async (url: string) =>
+			url.endsWith("?fresh=1")
+				? held.response
+				: json({ ...attention([holder("noa")]), refreshing: true }),
+		);
+		vi.stubGlobal("fetch", fetch);
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<ReviewHolders
+					owner="acme"
+					repo="api"
+					number={7}
+					viewer="dan"
+					asOf={false}
+					writes="on"
+				/>
+			</QueryClientProvider>,
+		);
+		expect(
+			await screen.findByRole("img", {
+				name: "noa: review requested by tomer",
+			}),
+		).toBeInTheDocument();
+		await waitFor(() =>
+			expect(fetch.mock.calls.map((c) => c[0])).toContain(
+				"/api/attention/acme/api/7?fresh=1",
+			),
+		);
+		held.release(attention([holder("ido")]));
+		expect(
+			await screen.findByRole("img", {
+				name: "ido: review requested by tomer",
+			}),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("img", { name: "noa: review requested by tomer" }),
+		).toBeNull();
+	});
+
 	it("a set that can't be read is a warning, distinct from loading", async () => {
 		show(() => json({ error: "down" }, 502));
 		expect(
