@@ -65,6 +65,7 @@ import { usePrefetchComments } from "../threads/useThreadComments";
 import { useThreads } from "../threads/useThreads";
 import { ErrorMessage } from "../ui";
 import { useMedia, WIDE } from "../useMedia";
+import { useShownError } from "../useShownError";
 import { FilesVerdict } from "../verdict/FilesVerdict";
 import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
 import {
@@ -407,6 +408,10 @@ function useDiffThreads(
 				: ["data", "error"],
 	});
 	const served = asked && placed.data ? placed.data : null;
+	// A read gone (410) reads the overview again and the placements follow
+	// the new read: still on their way, failed only if that re-read fails
+	// (CAR-446).
+	const placedError = useShownError(placed.error, readId);
 	// A failure stays until an answer lands: a Retry (whose refetch clears
 	// the query's error, then may poll a pending job) keeps the list, with a
 	// spinner in its slot, rather than dropping it for a plain pending state.
@@ -419,7 +424,7 @@ function useDiffThreads(
 	// on the viewed head is placed again (CAR-208).
 	const answer = useHeldPlacements(
 		served,
-		asked && !placed.error && lastFailure?.key !== placingKey,
+		asked && !placedError && lastFailure?.key !== placingKey,
 		readId,
 		to && "patchset" in to ? { kind: "patchset", number: to.patchset } : null,
 		to && "patchset" in to
@@ -468,20 +473,20 @@ function useDiffThreads(
 	// after a failure, CAR-271, show no spinner: the failure stays shown).
 	const [retryAsked, setRetryAsked] = useState(false);
 	useEffect(() => {
-		if (placed.error) setLastFailure({ key: placingKey, error: placed.error });
+		if (placedError) setLastFailure({ key: placingKey, error: placedError });
 		else if (served !== null) setLastFailure(null);
-		if (placed.error || served !== null) setRetryAsked(false);
-	}, [placed.error, served, placingKey]);
+		if (placedError || served !== null) setRetryAsked(false);
+	}, [placedError, served, placingKey]);
 	const failedPlacing =
 		asked && answer === null
-			? (placed.error ??
+			? (placedError ??
 				(lastFailure?.key === placingKey ? lastFailure.error : null))
 			: null;
 	failedBefore.current = failedPlacing !== null;
 	const retryingPlacing =
 		failedPlacing !== null &&
 		retryAsked &&
-		(placed.isFetching || placed.error === null);
+		(placed.isFetching || placedError === null);
 	const unplacedOnError = useMemo(
 		() =>
 			failedPlacing && visible && snapshotHead
@@ -502,7 +507,7 @@ function useDiffThreads(
 			pending: asked && answer === null && failedPlacing === null,
 			error: failedPlacing,
 			// A partial answer kept while asking again failed (CAR-8).
-			stalled: answer !== null ? (placed.error ?? null) : null,
+			stalled: answer !== null ? (placedError ?? null) : null,
 			retry: () => {
 				setRetryAsked(true);
 				void refetchPlacements();
@@ -521,7 +526,7 @@ function useDiffThreads(
 			snapshotHead,
 			asked,
 			answer,
-			placed.error,
+			placedError,
 			retryingPlacing,
 			failedPlacing,
 			refetchPlacements,
