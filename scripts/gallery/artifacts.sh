@@ -21,7 +21,7 @@ attach() {
 	log "attached $side $path"
 }
 
-bench() { # <p95> <p99> <rps>
+bench() { # <p50> <p95> <p99> <rps>
 	printf '{\n  "endpoint": "/deliver",\n  "p50_ms": %s,\n  "p95_ms": %s,\n  "p99_ms": %s,\n  "rps": %s\n}\n' "$1" "$2" "$3" "$4"
 }
 
@@ -66,7 +66,7 @@ BODY
 	echo "$PR" >"$WORK/artifacts.pr"
 	crb_open "$PR"
 	D="$WORK/art"; mkdir -p "$D"
-	bench 212 340 480 >"$D/b.json"; bench 148 260 610 >"$D/h.json"
+	bench 120 212 340 480 >"$D/b.json"; bench 90 148 260 610 >"$D/h.json"
 	shot before "#c0c0c0" >"$D/b.svg"; shot after "#2f9e44" >"$D/h.svg"
 	printf '# Load test\n\nRun on the staging box, 60 s, 32 connections.\n\n- p95 improved\n- no errors\n' >"$D/r.md"
 	attach base perf/bench.json "$D/b.json"; attach head perf/bench.json "$D/h.json"
@@ -81,7 +81,7 @@ else
 	SHA="$(commit_all "relay: throw on failure")"
 	push_branch "case/$CASE"
 	crb_open "$PR"; wait_head "$SHA"
-	D="$WORK/art"; bench 139 245 640 >"$D/h2.json"
+	D="$WORK/art"; bench 80 139 245 640 >"$D/h2.json"
 	attach head perf/bench.json "$D/h2.json"
 	log "PS2 pushed; perf/bench.json has a fresher head version"
 fi
