@@ -292,6 +292,10 @@ function stateFlow(dbValue: unknown, config: string[]): FrameParsed {
 			[],
 		);
 		if (n.isGroup) {
+			// A concurrent region: an untitled group, its id Mermaid's own
+			// (new on every parse), nothing to match across versions.
+			if (!str(n.label).trim())
+				return { other: "stateDiagram with concurrent regions" };
 			subgraphs.push({
 				id,
 				title: labelText(n.label),
@@ -307,9 +311,15 @@ function stateFlow(dbValue: unknown, config: string[]): FrameParsed {
 		const shape = STATE_SHAPES[str(n.shape)];
 		if (!shape) return { other: `stateDiagram with a ${str(n.shape)}` };
 		const ends = n.shape === "stateStart" || n.shape === "stateEnd";
+		// Every description line (`A : first`, `A : second`), each its own
+		// line of the label: drawn and diffed, never dropped.
+		const lines = [
+			str(n.label),
+			...(Array.isArray(n.description) ? n.description.map(str) : []),
+		].filter((line, i, all) => line && all.indexOf(line) === i);
 		flowNodes.push({
 			id,
-			text: ends ? "" : labelText(n.label),
+			text: ends ? "" : labelText(lines.join("<br>")),
 			shape,
 			labelType: labelTypeOf(n.labelType),
 			fp,

@@ -32,7 +32,7 @@ async function merge(before: string, after: string) {
 	const graph = await flow(merged.source);
 	// Read back, it is exactly what crb wrote (drawInline's guard).
 	expect(mergedAsWritten(graph, merged.shape)).toBe(true);
-	return { source: merged.source, graph };
+	return { source: merged.source, graph, marks: merged.marks };
 }
 
 /** Why the merge declines `before` → `after` ("merged" when it doesn't). */
@@ -762,5 +762,34 @@ describe("state diagrams merge as flowcharts (owner QA 2)", () => {
 		);
 		// Only the two labels crb changed are targets of its marks.
 		expect(merged.marks.map((t) => t.el).sort()).toEqual(["edge", "node"]);
+	});
+});
+
+describe("a state's description lines (QA2)", () => {
+	const src = (second: string) =>
+		`stateDiagram-v2\n  [*] --> A\n  A : first line\n  A : ${second}\n  A --> [*]\n`;
+
+	it("every line is drawn: an unchanged multi-line state merges with both lines", async () => {
+		const m = await merge(src("second line"), src("second line"));
+		const a = m.graph.nodes.find((n) => plain(n.text).includes("first"));
+		expect(plain(a?.text ?? "")).toBe("first line\nsecond line");
+		expect(m.marks).toEqual([]);
+	});
+
+	it("a change on its second line is marked", async () => {
+		const m = await merge(src("second line"), src("changed line"));
+		const a = m.graph.nodes.find((n) => plain(n.text).includes("first"));
+		expect(plain(a?.text ?? "")).toBe("first line\nsecond +changed line");
+		expect(m.marks.map((target) => target.el)).toEqual(["node"]);
+	});
+});
+
+describe("concurrent regions (QA2)", () => {
+	it("fall back with their own reason", async () => {
+		const parsed = await parse(
+			"stateDiagram-v2\n  [*] --> Active\n  state Active {\n    [*] --> A\n    --\n    [*] --> B\n  }\n",
+			{ startOnLoad: false, securityLevel: "strict" },
+		);
+		expect(parsed).toEqual({ other: "stateDiagram with concurrent regions" });
 	});
 });

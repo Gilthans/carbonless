@@ -403,6 +403,14 @@ describe("drawInline", () => {
 			"Inline is for flowcharts and state diagrams (this is a sequence)",
 		],
 		[
+			"a state diagram with concurrent regions",
+			{
+				old: { other: "stateDiagram with concurrent regions" },
+				new: { other: "stateDiagram with concurrent regions" },
+			},
+			"Concurrent regions aren't drawn inline",
+		],
+		[
 			"the old side doesn't parse",
 			{ old: { error: "bad" }, new: { flow: graph(["a"]) } },
 			"The old version doesn't parse",

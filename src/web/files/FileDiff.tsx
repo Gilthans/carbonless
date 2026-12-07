@@ -133,6 +133,7 @@ import {
 	placeThreads,
 	sinceEarlier,
 	sinceLeft,
+	threadsOnLines,
 } from "./threadPlacement";
 import {
 	countedFile,
@@ -1075,6 +1076,26 @@ export function FileDiff(props: {
 			})
 		: null;
 	const header = filePlacement?.header ?? [];
+	// A Mermaid diagram shows no lines: the threads Text would place on a
+	// line of this view (full diff or since), for its chip.
+	const mermaidLineThreads =
+		renderer === "mermaid" && props.threads && hunks.data
+			? threadsOnLines(
+					placeOnView({
+						threads: props.threads.threads,
+						path: file.path,
+						snapshotHead: props.threads.snapshotHead,
+						placements: props.threads.placements,
+						hunks: hunks.data,
+						context: [],
+						noLines: false,
+						since: props.since,
+						clusters: file.clusters,
+						earlierHead,
+						earlierPending: props.threads.earlierPending,
+					}),
+				)
+			: [];
 	// The threads the tracer couldn't place here: listed under the header.
 	const fates = filePlacement?.fates ?? [];
 	// The file bubble's row is open (its threads and Comment on file).
@@ -1712,9 +1733,7 @@ export function FileDiff(props: {
 								view={viewSwitch(false)}
 								inline={!sideBySideOn}
 								onFailed={view.mermaid.onFailed}
-								lineThreads={header
-									.filter((h) => h.reason === "unplaced")
-									.map((h) => h.thread.id)}
+								lineThreads={mermaidLineThreads}
 							/>
 						}
 						below={body(true)}
@@ -2237,6 +2256,23 @@ export function GoneFile(props: {
 					earlierPending: agentEarlier,
 				})
 			: null;
+	// A Mermaid diagram shows no lines: the threads Text would place on a
+	// line of this comparison, for its chip.
+	const goneLineThreads =
+		renderer === "mermaid" && props.threads && hunks.data
+			? threadsOnLines(
+					placeOnView({
+						...onDocument,
+						hunks: hunks.data,
+						context: [],
+						noLines: false,
+						threads: props.threads.threads,
+						snapshotHead: props.threads.snapshotHead,
+						placements: props.threads.placements,
+						earlierPending: props.threads.earlierPending,
+					}),
+				)
+			: [];
 	const { save } = useSetStates();
 	// The header's whole-file actions, as on any file (CAR-155): every
 	// piece is the file's, marked on its since mark alone.
@@ -2412,9 +2448,7 @@ export function GoneFile(props: {
 								view={viewSwitch(false)}
 								inline={!sideBySideOn}
 								onFailed={view.mermaid.onFailed}
-								lineThreads={(props.threads?.threads ?? [])
-									.filter((t) => t.path === props.path && t.line !== null)
-									.map((t) => t.id)}
+								lineThreads={goneLineThreads}
 							/>
 						}
 						// The diagram alone: the file's own rows (a file-level piece) and
