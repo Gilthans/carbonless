@@ -67,7 +67,7 @@ import {
 } from "./artifacts/marks.js";
 import { resolveArtifacts } from "./artifacts/resolve.js";
 import { type ArtifactIo, gitArtifactIo } from "./artifacts/snapshot.js";
-import { ArtifactStore } from "./artifacts/store.js";
+import { type ArtifactAuthor, ArtifactStore } from "./artifacts/store.js";
 import {
 	type HandoffDeps,
 	type KeepDeps,
@@ -3218,20 +3218,26 @@ export class Session {
 	 * defaults to the snapshot's head or base. NoArtifactsError where the
 	 * session doesn't write.
 	 */
-	async attachArtifact(input: {
-		side: "base" | "head";
-		path: string;
-		commit?: string;
-		content: Uint8Array;
-		mediaType: string;
-	}): Promise<ArtifactVersion> {
+	async attachArtifact(
+		input: {
+			side: "base" | "head";
+			path: string;
+			commit?: string;
+			content: Uint8Array;
+			mediaType: string;
+		},
+		by?: ArtifactAuthor,
+	): Promise<ArtifactVersion> {
 		if (!this.#artifactStore) throw new NoArtifactsError();
 		const { commit, side, ...rest } = input;
-		return this.#artifactStore.attach({
-			...rest,
-			side,
-			commit: commit ?? this.#snapshot[side],
-		});
+		return this.#artifactStore.attach(
+			{
+				...rest,
+				side,
+				commit: commit ?? this.#snapshot[side],
+			},
+			by,
+		);
 	}
 
 	/**
