@@ -852,6 +852,7 @@ export class HomeService {
 			state: pr.state,
 			closedAt: pr.closedAt,
 			updatedAt: pr.updatedAt,
+			createdAt: pr.createdAt,
 			checks: pr.checks,
 			decision: pr.decision,
 			unresolvedThreads: pr.unresolvedThreads,

@@ -78,6 +78,21 @@ describe("viewOptions", () => {
 	});
 });
 
+describe("a Mermaid file (CAR-436)", () => {
+	it("Rendered and Text, nothing more: the Side by side setting picks how two versions show", () => {
+		expect(
+			viewOptions(file("a.mmd"), false).map((o) => [o.id, o.label]),
+		).toEqual([
+			["mermaid", "Rendered"],
+			["text", "Text"],
+		]);
+		expect(viewOptions(file("a.mmd"), true).map((o) => o.id)).toEqual([
+			"mermaid",
+			"text",
+		]);
+	});
+});
+
 describe("ViewSwitch", () => {
 	afterEach(cleanup);
 

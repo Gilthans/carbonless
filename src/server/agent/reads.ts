@@ -1,5 +1,7 @@
+import type { AgentViewTarget } from "../../shared/agent.js";
 import { inGitOrder } from "../../shared/diffHunk.js";
 import { hunkPairs } from "../../shared/hunkPairs.js";
+import type { SinceUnit } from "../../shared/pieces.js";
 import type { ThreadPlacement } from "../../shared/rereview/placement.js";
 import type {
 	DiffLine,
@@ -7,6 +9,8 @@ import type {
 	DisplayHunk,
 	FileHunks,
 	FileStatus,
+	Progress,
+	ReviewView,
 } from "../../shared/types.js";
 import { matchDisplayHunk } from "../../shared/whitespace.js";
 
@@ -50,6 +54,39 @@ export interface AgentDiff {
 	}[];
 	/** A file's display hunks, as the page gets them (the since view's: none when unchanged since). */
 	hunks(index: number): Promise<FileHunks>;
+}
+
+/**
+ * What `progress` asks the session for (Session.agentProgress, CAR-451):
+ * from/to as `diff` takes them, or a question's own view (its target and
+ * the patch set its since view compares from, null for the full view).
+ */
+export type AgentProgressRequest =
+	| { from?: number | "last"; to?: number | "head" }
+	| { view: { target: AgentViewTarget; since: number | null } };
+
+/**
+ * A comparison's coverage as the agent's `progress` reads it with from/to
+ * (Session.agentProgress, CAR-451): the same comparison `diff` names.
+ */
+export interface AgentProgressRead {
+	/** The full diff's merge base, or the since view's earlier patch set head. */
+	base: string;
+	head: string;
+	from: number | null;
+	to: number | null;
+	/** The compared head's view as the page shows it (the since view's with the engine's carries laid over). */
+	view: ReviewView;
+	/** The since view only: its units and the progress its bar shows (src/shared/rereview/sinceProgress.ts). */
+	since?: {
+		units: SinceUnit[];
+		progress: Progress;
+		interdiff: "available" | "unavailable";
+	};
+	/** As AgentDiff's: nothing pushed since the reviewer's last pass (this patch set). */
+	nothingPushed?: number;
+	/** The full view of a head past the newest patch set whose engine failed: no carried marks laid over. */
+	carries?: "unavailable";
 }
 
 /** A `diff` request the agent made that can't be served as made (the tool's `invalid`). */

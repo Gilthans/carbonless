@@ -6,11 +6,18 @@
  * never clusters, review states or coverage (principle 2).
  */
 import { isImagePath } from "../../../shared/imageTypes";
+import { isMermaidPath } from "../../../shared/mermaidPath";
 import type { FileSummary } from "../../../shared/types";
 import { mapSetting } from "../../viewSettings";
 import { TABLE_MAX_BYTES, tableDelimiter } from "./table/csv";
 
-export type RendererId = "text" | "binary" | "image" | "markdown" | "table";
+export type RendererId =
+	| "text"
+	| "binary"
+	| "image"
+	| "markdown"
+	| "mermaid"
+	| "table";
 
 /** What a renderer reads of a file to claim it. */
 export type RendererFile = Pick<
@@ -59,6 +66,14 @@ const renderable = (file: RendererFile) =>
 	file.markdownBlocks === true && !file.binary && !file.lfs && !file.submodule;
 
 /**
+ * A Mermaid file whose sides are text (CAR-436): Rendered draws its
+ * diagrams over its lines. In the since view's gone file too: its sides
+ * are the blob route's, as any since file's.
+ */
+const diagram = (file: RendererFile) =>
+	isMermaidPath(file.path) && !file.binary && !file.lfs && !file.submodule;
+
+/**
  * A `.csv` or `.tsv` text file (CAR-437): the Table view shows its lines
  * as cells, Text's rows otherwise (DiffBody). Over the cap on either side
  * (`tableTooLarge`), it stays in Text.
@@ -92,6 +107,14 @@ export const RENDERERS: readonly Renderer[] = [
 		anchors: ["file", "lines"],
 	},
 	{
+		// The diagram alone (no rows under it): one tick for the file, as
+		// an image's; Text ticks line by line (CAR-436, owner QA 2).
+		id: "mermaid",
+		claims: diagram,
+		units: "whole-file",
+		anchors: ["file"],
+	},
+	{
 		id: "table",
 		claims: tableable,
 		units: "lines",
@@ -121,6 +144,7 @@ export function rendererChoices(file: RendererFile): RendererId[] {
 	const plain: RendererId = file.binary ? "binary" : "text";
 	if (file.lfs || file.submodule) return [plain];
 	if (renderable(file)) return ["markdown", "text"];
+	if (diagram(file)) return ["mermaid", "text"];
 	if (tableable(file)) return ["table", "text"];
 	if (file.linesOnly) return [plain];
 	if (isImagePath(file.path)) return ["image", plain];
@@ -149,6 +173,7 @@ export const rendererPicks = mapSetting<RendererId>("crb.files.renderer", [
 	"binary",
 	"image",
 	"markdown",
+	"mermaid",
 	"table",
 ]);
 

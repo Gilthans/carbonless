@@ -9,6 +9,7 @@ import type { HomeRow, HomeSection, SectionId } from "../../shared/home";
 import { Flourish, SMALL_FLOURISH } from "../brand/Filigree";
 import { SkeletonBar } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
+import type { SortKey } from "./homeSort";
 import { PrRow, Sign } from "./PrRow";
 import { RowActions } from "./RowActions";
 
@@ -97,6 +98,13 @@ export function Section(props: {
 	 * out too, so it says so, and never "none".
 	 */
 	waiting?: string;
+	/**
+	 * Home's filters left none of this section's rows (CAR-453): it says
+	 * so, never the plain "none" (it has some).
+	 */
+	filteredOut?: boolean;
+	/** Home's sort column, for the rows (a stacked row shows Created then). */
+	sortKey?: SortKey;
 }) {
 	const loading = props.loading ?? false;
 	const missing = loading ? undefined : props.missing;
@@ -175,12 +183,21 @@ export function Section(props: {
 			</div>
 			{rows.length === 0 && !loading && !missing && !waiting && (
 				<div className="px-2 py-2">
-					<p
-						data-testid="section-none"
-						className="px-1 text-xs text-faint italic"
-					>
-						none
-					</p>
+					{props.filteredOut ? (
+						<p
+							data-testid="section-filtered-none"
+							className="px-1 text-xs text-faint italic"
+						>
+							None match the filters
+						</p>
+					) : (
+						<p
+							data-testid="section-none"
+							className="px-1 text-xs text-faint italic"
+						>
+							none
+						</p>
+					)}
 				</div>
 			)}
 			{/* Your turn is first: still loading with no rows, it keeps the
@@ -215,6 +232,7 @@ export function Section(props: {
 								row={row}
 								section={id}
 								viewer={props.viewer}
+								sortKey={props.sortKey}
 								actions={
 									<RowActions
 										row={row}
@@ -265,6 +283,7 @@ export function Section(props: {
 										row={row}
 										section={id}
 										viewer={props.viewer}
+										sortKey={props.sortKey}
 										actions={<RowActions row={row} viewer={props.viewer} />}
 									/>
 								))}

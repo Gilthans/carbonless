@@ -40,6 +40,10 @@ own spans (`browser.ui.header`, `browser.ui.threads_code`, Home's
 `browser.ui.repo_done`, ...) with the server's requests under them
 (`docs/test-profiling.md`, "Browser spans").
 The skeletons and spinners follow "Loading never looks empty" below.
+`crb serve` listens before loading anything the first page doesn't need
+(the MCP SDK, telemetry, maintenance: CAR-433), so the first page after an
+update's restart waits for as little as it can
+(`docs/test-profiling.md`, "Startup").
 
 Fewer GitHub calls never at the cost of the first paint (the owner,
 2026-11-13: "If you can merge queries in a way that keeps the faster
@@ -151,6 +155,26 @@ open's clone, says it too, and the open's own request stays one JSON
 answer. A clone shorter than a poll goes unsaid. The review page
 (`/r/<id>`) never waits on a clone: a review lives in its repo's clone, so
 a reopen finds one there.
+
+A hidden tab barely polls (CAR-421). Review tabs left open in the
+background were most of crb's requests (the agent's join poll every 15 s,
+overnight too). The owner, 2026-12-02: "instead of pause, let's reduce
+frequency". While a tab is hidden, its polls (`refetchInterval`) skip
+their ticks (TanStack Query's default: a review route would reopen a closed
+review and may ask GitHub). Only the agent's light join route
+(`/agent/join`) is still read, once every `HIDDEN_POLL_MS` (20 min) of a
+hidden spell by the wall clock (checked every minute, no request, so a
+machine's sleep can't stretch it), never at the hide itself, and tried
+again twice, 15 s apart, when it fails (`useHiddenTick`, `hiddenRead`,
+`src/web/hiddenPoll.ts`). That keeps a spawned buddy alive: its page idle
+time (`AGENT_PAGE_IDLE_MS`, 30 min) must stay above the hidden read's
+latest moment, and a test ties the two. ⏚ in the tab's title follows the
+hidden read: a join request that comes or goes between two reads shows or
+clears only at the next (most expire, 10 min, before one), and at once
+when the tab is seen. Shown again, every poll that missed a tick reads at
+once, then goes on at its own rate (`installHiddenPolling`). On Home those
+are the reads its focus refetch already makes (same staleness), so a show
+costs no gh call it didn't before.
 
 ## Loading never looks empty
 
@@ -307,7 +331,18 @@ re-read" show only when the engine's answer says so: the since view's
 unit left: no reworked, new or gone change between the two); it is
 green only when the full diff has nothing unreviewed either, else muted,
 never a "done", and a file untouched since but left unreviewed gets a
-muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444); a
+file that did change since, once all of that is marked, a muted "read
+since PS*n*" dot, never "unchanged since" (CAR-445). A tick that
+finishes a file in the since view closes it and moves on however fast
+the ticks come: while the comparison moves to the patch set the first
+tick started, the answer of the same two snapshots counts, and a tick
+made with no answer in at all is judged once it lands, never by the full
+diff's clusters: the file closes then only if that tick finished it
+(something of it left before, nothing after; an untick or a reset never
+waits), it is still the open file, nothing else was opened or closed
+since, and its save is stored (a failed save keeps it open) (CAR-445).
+The
 full diff's "nothing to read" is an identical diff with no reworked, new
 or gone cluster. Approving again on an identical diff posts a review only
 on the reviewer's press.
@@ -1326,6 +1361,20 @@ question would be on someone else's behalf, or about a past moment.
   unreviewed at that patch set are no part of it, as on the page
   (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
+  `progress` takes the same `from`/`to` (CAR-451; one resolution, never
+  a second): without them it reads the comparison of the question held,
+  its since view when it was asked in one (else the reviewer's latest
+  review-conversation message, else the review's default); with them,
+  any patch set's full view, the PR's head, or the since view, whatever
+  question is held or none, for a joined and a spawned agent alike. Its
+  numbers are the page's own for that comparison (the full view's
+  coverage, a head past the newest patch set with the engine's carries
+  waited for, never only once the page has asked; the since view's units
+  and bar, `unitsOf` and `sinceProgress`, shared with the page), and
+  every answer names its comparison (kind, commits, patch sets).
+  `nothingPushed` means nothing was pushed since the last patch set, never
+  that nothing is left to review. An unknown patch set is refused, never
+  answered as an empty comparison.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is
   an error, never an empty diff. `file` reads only commits `review`
@@ -1382,7 +1431,7 @@ question would be on someone else's behalf, or about a past moment.
   suggests stands, and one that doesn't withdraws a standing suggestion,
   so an older opinion never outlives a newer one (principle 2). On a
   review-conversation request the agent judges at the head `progress`
-  gives (the comparison the reviewer asked in), never `review`'s newest
+  gives without `from`/`to` (the comparison the reviewer asked in), never `review`'s newest
   head. The suggestion shows, inside the reply,
   "Resolve By Agent Suggestion" and rings Resolve in `ok`; only the
   reviewer's press resolves, through the same GitHub write as Resolve. A

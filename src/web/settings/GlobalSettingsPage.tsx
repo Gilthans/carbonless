@@ -8,12 +8,14 @@ import {
 	GitCommitIcon,
 	PackageIcon,
 	SyncIcon,
+	ZapIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { ReleaseNote } from "../../shared/releaseNotes";
 import type {
+	AutoInstallRequest,
 	ChannelRequest,
 	ChecksOff,
 	UpdateInfo,
@@ -26,6 +28,8 @@ import {
 } from "../../shared/whatsNew";
 import { fetchJson } from "../api";
 import { Logo } from "../brand/Brand";
+import { SkullGlyph } from "../brand/Calavera";
+import { checkingTrigger, useOfferCheck } from "../offerCheck";
 import { RelativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -125,6 +129,102 @@ function ChannelSwitch(props: {
 }
 
 /**
+ * Auto-install (CAR-423): a switch, off by default. Choosing saves it
+ * (config.json) and crb follows at once; `pending` (the value being
+ * saved) shows a spinner over the switch, in place. Off, with why beside
+ * it, where one-click Update isn't possible (checks off, updates by hand).
+ */
+function AutoInstallSwitch(props: {
+	on: boolean;
+	pending: boolean | null;
+	why: string | null;
+	busy: boolean;
+	/** What an auto-install on its way waits for (UpdateInfo.autoWaiting). */
+	waiting: UpdateInfo["autoWaiting"];
+	/** The version on offer (named when auto-install tried it already). */
+	available: string | null;
+	choose: (on: boolean) => void;
+}) {
+	const shown = props.pending ?? props.on;
+	const off = props.why !== null || props.busy || props.pending !== null;
+	return (
+		<>
+			<span className="relative flex">
+				<Tooltip
+					content={
+						props.why
+							? `Auto-install off: ${props.why}`
+							: "Install new versions by itself when idle"
+					}
+					describe={false}
+				>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							role="switch"
+							aria-checked={shown}
+							aria-label="Auto-install"
+							aria-disabled={off || undefined}
+							aria-busy={props.pending !== null || undefined}
+							data-testid="auto-install"
+							onClick={() => {
+								if (!off) props.choose(!props.on);
+							}}
+							className={`flex min-h-10 min-w-10 items-center justify-center rounded-md px-2 text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${
+								off ? "cursor-default opacity-60 hover:bg-transparent" : ""
+							}`}
+						>
+							<span
+								aria-hidden
+								className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${props.pending !== null ? "invisible" : ""} ${
+									shown
+										? "border-accent bg-accent"
+										: "border-line-strong bg-pressed"
+								}`}
+							>
+								<span
+									className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-[left] motion-reduce:transition-none ${
+										shown ? "left-[1.125rem] bg-canvas" : "left-0.5 bg-muted"
+									}`}
+								/>
+							</span>
+						</button>
+					)}
+				</Tooltip>
+				{props.pending !== null && (
+					<span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+						<Spinner label="Saving Auto-install" />
+					</span>
+				)}
+			</span>
+			{props.why && (
+				<span data-testid="auto-install-why" className="text-muted">
+					· {props.why}
+				</span>
+			)}
+			{!props.why &&
+				props.on &&
+				(props.waiting === "unsent" || props.waiting === "busy") && (
+					<span data-testid="auto-install-waiting" className="text-warn">
+						· waits: {props.waiting === "unsent" ? "unsent text" : "crb busy"}
+					</span>
+				)}
+			{/* Why a version never comes by itself: it failed before. */}
+			{!props.why &&
+				props.on &&
+				props.waiting === "tried" &&
+				props.available && (
+					<span data-testid="auto-install-tried" className="text-muted">
+						· <span className="font-mono">v{props.available}</span> failed, not
+						retried
+					</span>
+				)}
+		</>
+	);
+}
+
+/**
  * The result of the last check: a newer version (whatever happened since:
  * a failed check keeps what an earlier one found), a failure, or up to
  * date. While an update is under way, no failure: Check is off then.
@@ -138,6 +238,8 @@ function CheckResult(props: {
 }) {
 	const { info, updating } = props;
 	const flow = useUpdateFlow();
+	// Pointing at the offer's buttons checks once more (CAR-422).
+	const offer = useOfferCheck();
 	if (props.checking) {
 		return (
 			<Row icon={<SpinnerIcon />} label="Checking" testId="update-result">
@@ -152,10 +254,18 @@ function CheckResult(props: {
 		<div
 			data-testid="update-result"
 			data-state={version ? "available" : failure ? "failed" : "current"}
+			aria-busy={(version && offer.checking) || undefined}
 		>
 			{version && (
 				<Row
-					icon={<DownloadIcon className="text-accent" />}
+					icon={
+						// Checking for a newer one: the spinner in the icon's place.
+						offer.checking ? (
+							<SpinnerIcon className="text-accent" />
+						) : (
+							<DownloadIcon className="text-accent" />
+						)
+					}
 					label="Update available"
 				>
 					<span className="font-mono font-semibold">v{version}</span>
@@ -165,7 +275,7 @@ function CheckResult(props: {
 							{(trigger) => (
 								<button
 									type="button"
-									{...trigger}
+									{...checkingTrigger(trigger, offer.check)}
 									onClick={flow.whatsNew}
 									className={`${BUTTON} ml-auto`}
 								>
@@ -186,7 +296,7 @@ function CheckResult(props: {
 								{(trigger) => (
 									<button
 										type="button"
-										{...trigger}
+										{...checkingTrigger(trigger, offer.check)}
 										onClick={() => void flow.update(version)}
 										className={BUTTON}
 									>
@@ -267,7 +377,8 @@ function OlderVersion(props: { section: NotesSection }) {
 					))}
 				</ul>
 			) : (
-				<p className="flex min-h-10 items-center text-muted">
+				<p className="flex min-h-10 items-center gap-1.5 text-muted">
+					<SkullGlyph />
 					No user-facing changes
 				</p>
 			)}
@@ -331,7 +442,8 @@ function RunningNotes() {
 				</ul>
 			) : (
 				running.uncovered.length === 0 && (
-					<p className="flex min-h-10 items-center text-muted">
+					<p className="flex min-h-10 items-center gap-1.5 text-muted">
+						<SkullGlyph />
 						No user-facing changes
 					</p>
 				)
@@ -422,6 +534,21 @@ function VersionSection() {
 		onError: () =>
 			setSwitchFailedOn(client.getQueryState(UPDATE_KEY)?.dataUpdatedAt ?? 0),
 	});
+	// Auto-install: saved, then followed; a failure shows until fresher
+	// info arrives (as the channel switch's).
+	const [autoFailedOn, setAutoFailedOn] = useState(-1);
+	const auto = useMutation({
+		mutationFn: (on: boolean) =>
+			fetchJson<UpdateInfo>("/api/update/auto", {
+				method: "POST",
+				cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ on } satisfies AutoInstallRequest),
+			}),
+		onSuccess: (answer) => client.setQueryData(UPDATE_KEY, answer),
+		onError: () =>
+			setAutoFailedOn(client.getQueryState(UPDATE_KEY)?.dataUpdatedAt ?? 0),
+	});
 	const data = info.data;
 	if (!data) {
 		return (
@@ -455,8 +582,13 @@ function VersionSection() {
 	const how = data.install ? `${data.install} global` : null;
 	const switching = channel.isPending ? channel.variables : null;
 	const checking = check.isPending || switching !== null;
+	const autoWhy = data.checksOff
+		? "updates off"
+		: data.byHand
+			? "updates by hand"
+			: null;
 	return (
-		<Section title="Version" busy={checking}>
+		<Section title="Version" busy={checking || auto.isPending}>
 			<Row icon={<GitCommitIcon />} label="Running" testId="version-current">
 				{released ? (
 					<VersionLink
@@ -511,6 +643,27 @@ function VersionSection() {
 						Not switched: {channel.error.message}
 					</p>
 				)}
+			<Row icon={<ZapIcon />} label="Auto-install" testId="version-auto">
+				<AutoInstallSwitch
+					on={data.autoInstall}
+					pending={auto.isPending ? auto.variables : null}
+					why={autoWhy}
+					busy={updating}
+					waiting={data.autoWaiting}
+					available={data.available}
+					choose={(on) => auto.mutate(on)}
+				/>
+			</Row>
+			{auto.isError && info.dataUpdatedAt === autoFailedOn && (
+				<p
+					role="alert"
+					data-testid="auto-install-failed"
+					className="flex min-h-10 items-center gap-2 pl-6 text-bad"
+				>
+					<AlertIcon size={16} aria-hidden className="shrink-0" />
+					Not saved: {auto.error.message}
+				</p>
+			)}
 			{!data.checksOff && (
 				<>
 					<Row icon={<SyncIcon />} label="Last check" testId="version-checked">

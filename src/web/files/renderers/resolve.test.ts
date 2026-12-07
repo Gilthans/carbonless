@@ -253,3 +253,52 @@ describe("markdown", () => {
 		expect(rendererChoices(rendererFileIn(md("a.md"), {}))).toEqual(["text"]);
 	});
 });
+
+describe("mermaid (CAR-436)", () => {
+	it("a .mmd or .mermaid file opens Rendered, with Text beside it", () => {
+		for (const path of ["docs/flow.mmd", "Design.MERMAID", "a/b.Mmd"]) {
+			expect(resolveRenderer(f(path), undefined)).toBe("mermaid");
+			expect(rendererChoices(f(path))).toEqual(["mermaid", "text"]);
+		}
+	});
+
+	it("never for an LFS pointer, a submodule, a binary file or another extension", () => {
+		expect(rendererChoices(f("a.mmd", { lfs: true }))).toEqual(["text"]);
+		expect(rendererChoices(f("a.mmd", { submodule: true }))).toEqual(["text"]);
+		expect(rendererChoices(f("a.mmd", { binary: true }))).not.toContain(
+			"mermaid",
+		);
+		for (const path of ["mmd", ".mmd", "a.mmd.txt", "a.md", "mermaid.ts"]) {
+			expect(rendererChoices(f(path))).not.toContain("mermaid");
+		}
+	});
+
+	it("a gone file of the since view (lines only) is still drawn: its lines stay under it", () => {
+		const gone = f("flow.mmd", { linesOnly: true });
+		expect(rendererChoices(gone)).toEqual(["mermaid", "text"]);
+		expect(resolveRenderer(gone, undefined)).toBe("mermaid");
+	});
+
+	it("the reviewer's Text is kept; a stale pick elsewhere is ignored", () => {
+		expect(resolveRenderer(f("a.mmd"), "text")).toBe("text");
+		expect(resolveRenderer(f("a.mmd"), "image")).toBe("mermaid");
+		expect(resolveRenderer(f("a.ts"), "mermaid")).toBe("text");
+	});
+
+	it("a pick of Rendered is kept per path", () => {
+		rendererPicks.set("a.mmd", "mermaid");
+		try {
+			expect(rendererPicks.get("a.mmd")).toBe("mermaid");
+		} finally {
+			rendererPicks.reset();
+		}
+	});
+
+	it("ticks the whole file, as an image does: the diagram alone, its lines in Text (owner QA 2)", () => {
+		const by = Object.fromEntries(RENDERERS.map((r) => [r.id, r]));
+		expect(by.mermaid).toMatchObject({
+			units: "whole-file",
+			anchors: ["file"],
+		});
+	});
+});

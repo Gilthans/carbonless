@@ -58,6 +58,14 @@ export class ApiError extends Error {
 	}
 }
 
+/**
+ * A read the server no longer keeps (410: a Refresh, a restart, another
+ * session): the overview is read again and the query follows the new read,
+ * so it is still loading, never failed.
+ */
+export const readGone = (error: unknown): boolean =>
+	error instanceof ApiError && error.status === 410;
+
 const WRITE_CODES: readonly string[] = [
 	"pending-review",
 	"writes-off",
@@ -494,7 +502,7 @@ export const threadsQuery = (readId: string, stage: ThreadsStage) =>
 			try {
 				return await fetchThreads(readId, stage, signal);
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 410) {
+				if (readGone(error)) {
 					void client.invalidateQueries({ queryKey: overviewQuery.queryKey });
 				}
 				throw error;
@@ -681,7 +689,7 @@ class CommentsBatcher {
 				(error: unknown) => {
 					for (const w of batch) w.reject(error);
 					// The whole read is gone: nothing queued for it is sent.
-					if (error instanceof ApiError && error.status === 410) {
+					if (readGone(error)) {
 						this.#gone.set(readId, error);
 						const queued = this.#queue.filter((w) => w.readId === readId);
 						this.#queue = this.#queue.filter((w) => w.readId !== readId);
@@ -752,7 +760,7 @@ export const commentsQuery = (
 			try {
 				return await batcherOf(client).load(readId, threadId, !prefetch);
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 410) {
+				if (readGone(error)) {
 					void client.invalidateQueries(
 						{ queryKey: overviewQuery.queryKey },
 						{ cancelRefetch: false },
@@ -782,7 +790,7 @@ export const timelineQuery = (readId: string) =>
 			try {
 				return await fetchTimeline(readId, signal);
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 410) {
+				if (readGone(error)) {
 					void client.invalidateQueries({ queryKey: overviewQuery.queryKey });
 				}
 				throw error;
@@ -999,7 +1007,8 @@ const failuresInARow = new Map<string, number>();
  * included: the server answers a failed job's error for a while, then
  * starts it anew); it is then asked again by itself with backoff, and on
  * window focus or reconnect, so a passing failure clears without a Retry
- * (CAR-271).
+ * (CAR-271). A read no longer kept (410) reads the overview again; its
+ * users show it as loading (readGone), never as failed.
  */
 export const placementsQuery = (readId: string, to: RereviewTo) =>
 	queryOptions({
@@ -1014,6 +1023,14 @@ export const placementsQuery = (readId: string, to: RereviewTo) =>
 			try {
 				next = await fetchPlacements(readId, to);
 			} catch (error) {
+				// The read is gone: the overview is read again, as threadsQuery
+				// does, and the placements follow the new read (CAR-446).
+				if (readGone(error)) {
+					void client.invalidateQueries(
+						{ queryKey: overviewQuery.queryKey },
+						{ cancelRefetch: false },
+					);
+				}
 				const n = (failuresInARow.get(id) ?? 0) + 1;
 				failuresInARow.set(id, n);
 				if (error instanceof Error) (error as PlacementsFailure).inARow = n;

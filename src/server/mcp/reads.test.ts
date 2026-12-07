@@ -688,6 +688,14 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 		};
 		expect(d.nothingPushed).toBe(2);
 		expect(d.files).toEqual([]);
+		// With a path too: nothing pushed, never "isn't a file" (CAR-442).
+		const one = (await s.ok("diff", {
+			from: "last",
+			to: "head",
+			path: "b.txt",
+		})) as unknown as Diff & { nothingPushed?: number };
+		expect(one.nothingPushed).toBe(2);
+		expect(one.files).toEqual([]);
 		// An explicit from still compares, as asked.
 		const explicit = (await s.ok("diff", {
 			from: 1,

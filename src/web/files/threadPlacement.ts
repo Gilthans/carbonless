@@ -768,3 +768,18 @@ export function placeThreads<T extends Placeable = ReviewThread>(args: {
 	}
 	return placement;
 }
+
+/**
+ * The ids of the threads a placement puts on a line (shown or in a
+ * collapsed gap), in line order: what Text shows of them, for a view that
+ * shows no lines (a Mermaid diagram's chip). Never one only the header
+ * lists (unplaced, or outside this comparison).
+ */
+export function threadsOnLines<T extends Placeable & { id: string }>(
+	placement: FilePlacement<T>,
+): string[] {
+	const ids: string[] = [];
+	for (const list of [...placement.end.values(), ...placement.gaps.values()])
+		for (const t of list) if (!ids.includes(t.id)) ids.push(t.id);
+	return ids;
+}

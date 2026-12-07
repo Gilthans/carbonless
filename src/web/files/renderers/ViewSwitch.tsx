@@ -8,6 +8,7 @@ import {
 	MirrorIcon,
 	StackIcon,
 	TableIcon,
+	WorkflowIcon,
 } from "@primer/octicons-react";
 import { useId } from "react";
 import type { FileSummary } from "../../../shared/types";
@@ -67,6 +68,13 @@ const TABLE: ViewOption = {
 	label: "Table",
 	icon: TableIcon,
 };
+/** A Mermaid file's diagrams (CAR-436). */
+const DIAGRAM: ViewOption = {
+	id: "mermaid",
+	renderer: "mermaid",
+	label: "Rendered",
+	icon: WorkflowIcon,
+};
 const OTHERS: Record<"text" | "binary", ViewOption> = {
 	text: { id: "text", renderer: "text", label: "Text", icon: FileCodeIcon },
 	binary: {
@@ -95,6 +103,7 @@ export function viewOptions(file: RendererFile, modes: boolean): ViewOption[] {
 	const out: ViewOption[] = [];
 	if (choices.includes("image")) out.push(...(modes ? IMAGE_MODES : [IMAGE]));
 	if (choices.includes("markdown")) out.push(RENDERED);
+	if (choices.includes("mermaid")) out.push(DIAGRAM);
 	if (choices.includes("table")) out.push(TABLE);
 	for (const id of ["text", "binary"] as const)
 		if (choices.includes(id)) out.push(OTHERS[id]);
