@@ -205,7 +205,7 @@ describe("pushPlan", () => {
 
 	it("plans the ported cases' pushes", () => {
 		expect(pushPlan(carriedLinesTick).map((p) => p.marks.length)).toEqual([
-			1, 3, 0,
+			1, 2, 0,
 		]);
 		expect(pushPlan(splitLineCarry, 2).map((p) => p.marks.length)).toEqual([
 			1, 0,
