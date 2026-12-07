@@ -1169,7 +1169,7 @@ export const sinceMarkSides = (
 ): Sides[] => [...sinceOnlyPieces(pieces, keys), ...pieceRests(pieces)];
 
 /** The since-mark sides of every piece's `rest` (sinceFileChange marks them with the file). */
-export const pieceRests = (
+const pieceRests = (
 	pieces: readonly Pick<SincePiece, "owns" | "rest">[],
 ): Sides[] => pieces.flatMap((p) => (p.owns && p.rest ? [p.rest] : []));
 
