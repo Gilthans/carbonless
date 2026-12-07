@@ -1,4 +1,10 @@
-import { HistoryIcon, InfoIcon, SyncIcon } from "@primer/octicons-react";
+import {
+	CheckCircleIcon,
+	HistoryIcon,
+	InfoIcon,
+	PaperclipIcon,
+	SyncIcon,
+} from "@primer/octicons-react";
 import {
 	useIsFetching,
 	useMutation,
@@ -77,6 +83,8 @@ import { NOT_PHONE, useMedia } from "./useMedia";
 const tabClass =
 	"group/tab relative isolate flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
 const activeTabClass = "font-semibold text-ink";
+// A tab that is an icon on a phone: a 40px target, its icon centred.
+const phoneIconTab = "max-sm:w-10 max-sm:justify-center max-sm:px-0";
 // The active tab's underline: a brush stroke in the brand gradient, on the
 // header's border (CAR-408). Every tab holds one, shown only on the active
 // tab (the router's data-status), so switching tabs never moves anything.
@@ -647,18 +655,29 @@ export function App() {
 									aria-label="PR pages"
 									className="flex shrink-0 self-stretch"
 								>
-									<Link
-										to="/r/$id"
-										params={{ id }}
-										// Matched on the path only: a query (the first
-										// load's ?key=) must not unmark the tab.
-										activeOptions={{ exact: true, includeSearch: false }}
-										className={tabClass}
-										activeProps={{ className: activeTabClass }}
-									>
-										Overview
-										{tabBrush}
-									</Link>
+									{/*
+									 * An icon on a phone (Overview, Artifacts, Verdict): the 360px
+									 * row holds four tabs only that way.
+									 */}
+									<Tooltip content="Overview" describe={false}>
+										{(trigger) => (
+											<Link
+												{...trigger}
+												to="/r/$id"
+												params={{ id }}
+												aria-label="Overview"
+												// Matched on the path only: a query (the first
+												// load's ?key=) must not unmark the tab.
+												activeOptions={{ exact: true, includeSearch: false }}
+												className={`${tabClass} ${phoneIconTab}`}
+												activeProps={{ className: activeTabClass }}
+											>
+												<InfoIcon size={16} aria-hidden className="sm:hidden" />
+												<span className="hidden sm:inline">Overview</span>
+												{tabBrush}
+											</Link>
+										)}
+									</Tooltip>
 									{/* Short labels on a phone, where the full ones don't fit. */}
 									<Link
 										to="/r/$id/files"
@@ -672,33 +691,48 @@ export function App() {
 										<span className="hidden sm:inline">Files changed</span>
 										{tabBrush}
 									</Link>
-									{/*
-									 * Not on a phone: the 360px row has no room for a fourth tab
-									 * (the Overview links to it there, ReviewFilesButton).
-									 */}
-									<Link
-										to="/r/$id/artifacts"
-										params={{ id }}
-										aria-label="Review artifacts"
-										activeOptions={{ includeSearch: false }}
-										className={`${tabClass} max-sm:hidden`}
-										activeProps={{ className: activeTabClass }}
-									>
-										Artifacts
-										{tabBrush}
-									</Link>
-									<Link
-										to="/r/$id/verdict"
-										params={{ id }}
-										aria-label="Final Verdict"
-										activeOptions={{ includeSearch: false }}
-										className={tabClass}
-										activeProps={{ className: activeTabClass }}
-									>
-										<span className="sm:hidden">Verdict</span>
-										<span className="hidden sm:inline">Final Verdict</span>
-										{tabBrush}
-									</Link>
+									<Tooltip content="Review artifacts" describe={false}>
+										{(trigger) => (
+											<Link
+												{...trigger}
+												to="/r/$id/artifacts"
+												params={{ id }}
+												aria-label="Review artifacts"
+												activeOptions={{ includeSearch: false }}
+												className={`${tabClass} ${phoneIconTab}`}
+												activeProps={{ className: activeTabClass }}
+											>
+												<PaperclipIcon
+													size={16}
+													aria-hidden
+													className="sm:hidden"
+												/>
+												<span className="hidden sm:inline">Artifacts</span>
+												{tabBrush}
+											</Link>
+										)}
+									</Tooltip>
+									<Tooltip content="Final Verdict" describe={false}>
+										{(trigger) => (
+											<Link
+												{...trigger}
+												to="/r/$id/verdict"
+												params={{ id }}
+												aria-label="Final Verdict"
+												activeOptions={{ includeSearch: false }}
+												className={`${tabClass} ${phoneIconTab}`}
+												activeProps={{ className: activeTabClass }}
+											>
+												<CheckCircleIcon
+													size={16}
+													aria-hidden
+													className="sm:hidden"
+												/>
+												<span className="hidden sm:inline">Final Verdict</span>
+												{tabBrush}
+											</Link>
+										)}
+									</Tooltip>
 								</nav>
 							</div>
 							{/*

@@ -573,7 +573,12 @@ ownTest(
 		await expect(page.locator("[role=tooltip]:not([hidden])")).toHaveText(
 			"Home",
 		);
-		for (const name of ["Overview", "Files changed", "Final Verdict"]) {
+		for (const name of [
+			"Overview",
+			"Files changed",
+			"Review artifacts",
+			"Final Verdict",
+		]) {
 			await page.keyboard.press("Tab");
 			await expect(page.getByRole("link", { name })).toBeFocused();
 		}
