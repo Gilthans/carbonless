@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import carriedLinesTick from "../scripts/gallery/cases/carried-lines-tick";
+import { GALLERY_TEXT } from "../src/shared/preset/marker";
 import { fileSection, openFiles } from "./files-ui";
 import { expect, reviewPage, test } from "./fixtures";
 import { allowPresets, buildPresetCase } from "./preset-case";
@@ -30,7 +31,7 @@ test("carried-lines-tick as a preset opens on PS3 with step 5's outcome (gallery
 	const s = await startCrb();
 	await page.goto(s.url);
 	await expect(page.getByTestId("preset-banner")).toContainText(
-		"Pre-made marks",
+		GALLERY_TEXT,
 		GIT_WAIT,
 	);
 	// No mark of the preset failed to apply.

@@ -1702,7 +1702,10 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   (Gilthans/carbonless-gallery, Gilthans/carbonless-scratch) and on repos
   the reviewer lists in their own config (`presets.repos`), never from a
   repo or PR. Elsewhere it is ignored and nothing is fetched.
-- **Always telegraphed.** The Overview's banner ("Pre-made marks") is on
+- **Always telegraphed.** The banner ("This is a gallery PR, with simulated
+  actions. No actions can be made on your behalf in other places.", the
+  owner's words of 2026-12-07; on the Overview, under the Files page's
+  progress bar and on Final Verdict, one component and one state) is on
   every review that holds a preset's writes, and isn't dismissable; a stamp
   sits beside the patch set graph. Every event a preset writes carries
   `details.preset`.

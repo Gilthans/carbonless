@@ -6,6 +6,7 @@ import {
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { GALLERY_TEXT } from "../../shared/preset/marker";
 import type { PresetInfo } from "../../shared/types";
 import {
 	postPresetReset,
@@ -79,7 +80,25 @@ function Chip(props: {
 	);
 }
 
-export function PresetBanner(): ReactNode {
+/**
+ * Where a Reset lands: the new review's Overview, the URL's other params
+ * kept (the access key), never a comparison naming the old review's
+ * patch sets. The same from every page the banner is on.
+ */
+export function resetLanding(id: string): string {
+	const params = new URLSearchParams(window.location.search);
+	params.delete("ps");
+	params.delete("from");
+	const search = params.toString();
+	return `/r/${id}${search ? `?${search}` : ""}`;
+}
+
+/**
+ * The preset's banner: the same component, state and actions on the
+ * Overview, under the Files page's progress bar and on the Final Verdict
+ * page. `className` places it (a margin), only when it shows.
+ */
+export function PresetBanner(props: { className?: string } = {}): ReactNode {
 	const session = useQuery(sessionQuery);
 	const fresh = useQuery({
 		...presetQuery,
@@ -104,7 +123,7 @@ export function PresetBanner(): ReactNode {
 		mutationFn: postPresetReset,
 		onSuccess: ({ id }) => {
 			// A new review: the page loads it afresh.
-			window.location.assign(`/r/${id}${window.location.search}`);
+			window.location.assign(resetLanding(id));
 		},
 	});
 	const retry = useMutation({
@@ -144,7 +163,7 @@ export function PresetBanner(): ReactNode {
 			aria-label="Preset"
 			aria-busy={busy ? "true" : undefined}
 			data-testid="preset-banner"
-			className={`relative flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-1 ${frame}`}
+			className={`relative flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-1 ${frame} ${props.className ?? ""}`}
 		>
 			{busy && (
 				// Laid over the banner: its height kept, nothing below moves.
@@ -178,8 +197,8 @@ export function PresetBanner(): ReactNode {
 					</span>
 				) : (
 					<>
-						<span className="text-sm font-semibold text-ink">
-							{p.state === "available" ? "Preset available" : "Pre-made marks"}
+						<span className="min-w-0 flex-1 text-sm font-semibold text-ink">
+							{p.state === "available" ? "Preset available" : GALLERY_TEXT}
 						</span>
 						<Chip
 							tip={

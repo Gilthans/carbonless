@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
 import { presetFile, presetMarker } from "../scripts/gallery/preset";
+import { GALLERY_TEXT } from "../src/shared/preset/marker";
 import {
 	chooseUnit,
 	fileAction,
@@ -376,7 +377,7 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 		.getByRole("button", { name: "Reset" })
 		.click();
 	await expect(page).not.toHaveURL(before, GIT_WAIT);
-	await expect(banner).toContainText("Pre-made marks", GIT_WAIT);
+	await expect(banner).toContainText(GALLERY_TEXT, GIT_WAIT);
 	const presetUrl = page.url();
 	for (const [i, v] of views.entries()) {
 		await open(presetUrl, v);

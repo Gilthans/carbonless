@@ -45,3 +45,10 @@ export function presetAllowed(
 		extra.some((r) => r.toLowerCase() === key)
 	);
 }
+
+/**
+ * The banner's line on a review that holds a preset's marks, word for word
+ * (the owner, 2026-12-07).
+ */
+export const GALLERY_TEXT =
+	"This is a gallery PR, with simulated actions. No actions can be made on your behalf in other places.";

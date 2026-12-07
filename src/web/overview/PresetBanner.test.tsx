@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GALLERY_TEXT } from "../../shared/preset/marker";
 import type { PresetInfo, SessionInfo } from "../../shared/types";
 import { presetQuery, sessionQuery } from "../api";
-import { PRESET_ICON_LABEL, PresetBanner } from "./PresetBanner";
+import { PRESET_ICON_LABEL, PresetBanner, resetLanding } from "./PresetBanner";
 
 const applied: PresetInfo = {
 	name: "carried-lines-tick",
@@ -58,15 +60,32 @@ describe("PresetBanner", () => {
 		expect(screen.queryByTestId("preset-banner")).toBeNull();
 	});
 
-	it("applied, unchanged: the stamp, Pre-made marks and the name; no Reset", () => {
+	it("applied, unchanged: the stamp, the gallery text and the name; no Reset", () => {
 		show(applied);
 		expect(
 			within(banner()).getByRole("img", { name: PRESET_ICON_LABEL }),
 		).toBeTruthy();
-		expect(banner().textContent).toContain("Pre-made marks");
+		expect(banner().textContent).toContain(GALLERY_TEXT);
 		expect(banner().textContent).toContain("carried-lines-tick");
 		expect(banner().textContent).not.toContain("changed");
 		expect(reset()).toBeNull();
+	});
+
+	it("says exactly the owner's sentence (2026-12-07)", () => {
+		show(applied);
+		expect(
+			screen.getByText(
+				"This is a gallery PR, with simulated actions. No actions can be made on your behalf in other places.",
+			),
+		).toBeTruthy();
+		expect(banner().textContent).not.toContain("Pre-made marks");
+	});
+
+	it("a Reset lands on the new review's Overview, never a comparison of the old one", () => {
+		window.history.replaceState(null, "", "/r/old/files?key=k&ps=3&from=1");
+		expect(resetLanding("01hz0000000000000000000000")).toBe(
+			"/r/01hz0000000000000000000000?key=k",
+		);
 	});
 
 	it("changed: · changed and Reset", () => {
@@ -167,10 +186,10 @@ describe("PresetBanner", () => {
 		).toBeTruthy();
 		// The content stays under the opaque overlay (nothing moves), hidden
 		// from assistive tech: no Reset to reach.
-		expect(banner().textContent).toContain("Pre-made marks");
+		expect(banner().textContent).toContain(GALLERY_TEXT);
 		const content = screen.getByTestId("preset-banner-content");
 		expect(content.getAttribute("aria-hidden")).toBe("true");
-		expect(content.textContent).toContain("Pre-made marks");
+		expect(content.textContent).toContain(GALLERY_TEXT);
 		expect(reset()).toBeNull();
 	});
 
@@ -181,7 +200,7 @@ describe("PresetBanner", () => {
 			actions: false,
 			replacedBy: "01hz0000000000000000000000",
 		});
-		expect(banner().textContent).toContain("Pre-made marks");
+		expect(banner().textContent).toContain(GALLERY_TEXT);
 		expect(banner().textContent).toContain("· replaced");
 		expect(reset()).toBeNull();
 		expect(

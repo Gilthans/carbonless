@@ -54,6 +54,7 @@ import {
 import { FiligreeLabel } from "../brand/Filigree";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { MergeBlock } from "../merge/MergeBlock";
+import { PresetBanner } from "../overview/PresetBanner";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
@@ -2414,6 +2415,8 @@ export function FilesPage() {
 													)}
 												</span>
 											</ProgressBar>
+											{/* The preset's banner, as on the Overview (CAR-334). */}
+											<PresetBanner className="mt-3" />
 											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
 											<MergeBlock page="files" className="mt-3" />
 											{stale && (

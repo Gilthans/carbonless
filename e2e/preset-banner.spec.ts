@@ -1,13 +1,14 @@
 import type { Page } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
 import { presetFile } from "../scripts/gallery/preset";
+import { GALLERY_TEXT } from "../src/shared/preset/marker";
 import {
 	expectNoPageOverflow,
 	openFiles,
 	progress,
 	tapHeight,
 } from "./files-ui";
-import { expect, test } from "./fixtures";
+import { expect, reviewPage, test } from "./fixtures";
 import {
 	allowPresets,
 	buildPresetCase,
@@ -55,7 +56,7 @@ const resetButton = (page: Page) =>
 
 async function open(page: Page, url: string) {
 	await page.goto(url);
-	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+	await expect(banner(page)).toContainText(GALLERY_TEXT, GIT_WAIT);
 }
 
 test("the banner shows on a preset review; a tick makes it changed; Reset brings back the first open", async ({
@@ -88,7 +89,7 @@ test("the banner shows on a preset review; a tick makes it changed; Reset brings
 	const before = page.url();
 	await confirm.getByRole("button", { name: "Reset" }).click();
 	await expect(page).not.toHaveURL(before, GIT_WAIT);
-	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+	await expect(banner(page)).toContainText(GALLERY_TEXT, GIT_WAIT);
 	await expect(banner(page)).not.toContainText("changed", GIT_WAIT);
 	await openFiles(page, page.url(), "Lines");
 	await firstClusterBox(page);
@@ -153,7 +154,7 @@ test("a broken preset says why and offers Try again, which applies once fixed", 
 	]);
 	await banner(page).getByRole("button", { name: "Try again" }).click();
 	// Try again applies both patch sets on a loaded machine: up to a minute.
-	await expect(banner(page)).toContainText("Pre-made marks", {
+	await expect(banner(page)).toContainText(GALLERY_TEXT, {
 		timeout: 60_000,
 	});
 });
@@ -185,11 +186,11 @@ test("Reset while the preset loads: the banner busy, never an empty review", asy
 	});
 	await expect(loading).toBeVisible();
 	await expect(banner(page)).toHaveAttribute("aria-busy", "true");
-	await expect(banner(page)).toContainText("Pre-made marks");
+	await expect(banner(page)).toContainText(GALLERY_TEXT);
 	const before = page.url();
 	await holdPreset(sharedCrb, false);
 	await expect(page).not.toHaveURL(before, GIT_WAIT);
-	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+	await expect(banner(page)).toContainText(GALLERY_TEXT, GIT_WAIT);
 	await expect(loading).toHaveCount(0);
 	await expect(banner(page)).not.toContainText("changed", GIT_WAIT);
 });
@@ -301,4 +302,51 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 		new RegExp(`^/r/${current}/files`),
 	);
 	expect(await link.getAttribute("href")).not.toMatch(/[?&](ps|from)=/);
+});
+
+test("the same banner under the Files progress bar and on Final Verdict; Reset from Files lands where Overview's does", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(probe, { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	// Files: the banner right under the progress bar, pushing the diff down.
+	await openFiles(page, s.url, "Lines");
+	const files = banner(page);
+	await expect(files).toContainText(GALLERY_TEXT, GIT_WAIT);
+	const barBox = await progress(page).boundingBox();
+	const bannerBox = await files.boundingBox();
+	expect(bannerBox && barBox && bannerBox.y >= barBox.y + barBox.height).toBe(
+		true,
+	);
+	await expectNoPageOverflow(page);
+	// A tick: the same state, and Reset, on Files.
+	await (await firstClusterBox(page)).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	await expect(files).toContainText("· changed", GIT_WAIT);
+	await expect(resetButton(page)).toBeVisible();
+	expect(await tapHeight(resetButton(page))).toBeGreaterThanOrEqual(40);
+	// Final Verdict: the same banner, the same state.
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(banner(page)).toContainText(GALLERY_TEXT, GIT_WAIT);
+	await expect(banner(page)).toContainText("· changed", GIT_WAIT);
+	await expect(resetButton(page)).toBeVisible();
+	await expectNoPageOverflow(page);
+	// Reset from Files: onto the new review's Overview, as from the Overview.
+	await openFiles(page, reviewPage(s.url, "", "?ps=2&from=1"), "Lines");
+	await expect(resetButton(page)).toBeVisible(GIT_WAIT);
+	const oldId = /\/r\/([0-9a-z]{26})/.exec(s.url)?.[1] as string;
+	await resetButton(page).click();
+	await page
+		.getByTestId("preset-reset-confirm")
+		.getByRole("button", { name: "Reset" })
+		.click();
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}(\?|$)/, GIT_WAIT);
+	expect(page.url()).not.toContain(oldId);
+	expect(page.url()).not.toMatch(/[?&](ps|from)=/);
+	await expect(banner(page)).toContainText(GALLERY_TEXT, GIT_WAIT);
+	await expect(banner(page)).not.toContainText("changed", GIT_WAIT);
 });
