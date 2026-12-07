@@ -30,14 +30,13 @@ test("carried-lines-tick as a preset opens on PS3 with step 5's outcome (gallery
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	const s = await startCrb();
 	await page.goto(s.url);
-	await expect(page.getByTestId("preset-banner")).toContainText(
-		GALLERY_TEXT,
-		GIT_WAIT,
-	);
+	await expect(
+		page.locator('[data-testid="preset-banner"]:visible'),
+	).toContainText(GALLERY_TEXT, GIT_WAIT);
 	// No mark of the preset failed to apply.
-	await expect(page.getByTestId("preset-banner")).not.toContainText(
-		"didn't apply",
-	);
+	await expect(
+		page.locator('[data-testid="preset-banner"]:visible'),
+	).not.toContainText("didn't apply");
 	await openFiles(page, reviewPage(s.url, "", "?from=branch"), "Lines");
 	await expect(dot(page, "ps3")).toBeVisible(GIT_WAIT);
 	// Step 5, in the full diff: the three ticked lines carried, and the

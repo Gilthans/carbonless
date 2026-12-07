@@ -368,7 +368,7 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	await page.goto(s.url);
 	await page.getByRole("button", { name: "Refresh" }).click();
-	const banner = page.getByTestId("preset-banner");
+	const banner = page.locator('[data-testid="preset-banner"]:visible');
 	await expect(banner).toContainText("Preset available", GIT_WAIT);
 	const before = page.url();
 	await banner.getByRole("button", { name: "Reset to preset" }).click();

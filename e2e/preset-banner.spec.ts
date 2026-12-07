@@ -50,7 +50,10 @@ const probe = defineCase({
 	],
 });
 
-const banner = (page: Page) => page.getByTestId("preset-banner");
+// The page's own banner: a page kept mounted but hidden (Files while on
+// the Overview) holds one too.
+const banner = (page: Page) =>
+	page.locator('[data-testid="preset-banner"]:visible');
 const resetButton = (page: Page) =>
 	banner(page).getByRole("button", { name: "Reset to preset" });
 
