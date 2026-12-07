@@ -350,9 +350,40 @@ test("a long path scrolls in its header, starting at its end (the file name); th
 	});
 	expect(name).toBe(true);
 	if (isMobile) await expectNoPageOverflow(page);
-	// A tap on the path opens the file; on the header again closes it.
 	const toggle = long.getByTestId("used-in-file-toggle");
 	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	// Scrolling the path (a phone's pan, a desktop's wheel) toggles nothing.
+	const box = await path.boundingBox();
+	if (!box) throw new Error("no path box");
+	if (isMobile) {
+		// A finger pans right across the path (scrolling it left), in steps.
+		const y = box.y + box.height / 2;
+		const from = box.x + 20;
+		const span = box.width * 0.7;
+		const cdp = await page.context().newCDPSession(page);
+		const touch = (type: string, x: number) =>
+			cdp.send("Input.dispatchTouchEvent", {
+				type,
+				touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+			});
+		await touch("touchStart", from);
+		for (let i = 1; i <= 10; i++)
+			await touch("touchMove", from + (span * i) / 10);
+		await touch("touchEnd", from + span);
+		await cdp.detach();
+	} else {
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		await page.mouse.wheel(-200, 0);
+	}
+	await expect
+		.poll(() =>
+			path.evaluate(
+				(el) => el.scrollLeft + el.clientWidth < el.scrollWidth - 1,
+			),
+		)
+		.toBe(true);
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	// A tap on the path opens the file; on the header again closes it.
 	expect(await tapHeight(toggle)).toBeGreaterThanOrEqual(40);
 	expect(await tapWidth(toggle)).toBeGreaterThanOrEqual(40);
 	await tap(path, isMobile);

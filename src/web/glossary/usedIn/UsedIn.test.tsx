@@ -250,6 +250,33 @@ describe("UsedInSection", () => {
 		expect(rowsIn(path)).toHaveLength(1);
 	});
 
+	it("a drag that selects the path, or a pointer that moved, doesn't toggle the file", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "src/deep/a.ts")]), section());
+		await (await gh.next()).answer({ 0: "an Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		const path = "src/deep/a.ts";
+		const scroller = fileBox(path).querySelector(
+			'[data-testid="used-in-file-path"]',
+		) as HTMLElement;
+		// Selecting the path to copy it: the mouseup's click toggles nothing.
+		const range = document.createRange();
+		range.selectNodeContents(scroller);
+		const selection = window.getSelection() as Selection;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		fireEvent.click(scroller);
+		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
+		selection.removeAllRanges();
+		// A pointer that moved past the slop: no toggle; one that stayed: toggles.
+		fireEvent.pointerDown(scroller, { clientX: 10, clientY: 10 });
+		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
+		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
+		fireEvent.pointerDown(scroller, { clientX: 10, clientY: 10 });
+		fireEvent.click(scroller, { clientX: 12, clientY: 11 });
+		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "true");
+	});
+
 	it("Open all opens every file and turns to Close all; Close all closes them; one file closed again: Open all", async () => {
 		const gh = stubHunks();
 		show(clientWith([file(0, "a.ts"), file(1, "b.ts")]), section());

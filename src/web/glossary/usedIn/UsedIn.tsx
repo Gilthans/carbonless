@@ -328,6 +328,7 @@ function FilePlaces(props: {
 	const [expanded, setExpanded] = useState(false);
 	const { shown, more } = shownPlaces(file, expanded);
 	const list = useId();
+	const down = useRef<{ x: number; y: number } | null>(null);
 	const Chevron = props.open ? ChevronDownIcon : ChevronRightIcon;
 	return (
 		<div
@@ -339,14 +340,21 @@ function FilePlaces(props: {
 		>
 			{/* The file's header band: set apart from its rows (a band, an
 			    icon, the path in semibold, a border under it when open). A
-			    click anywhere on it toggles; a swipe or wheel over the path
-			    scrolls it (no click). The chevron is the control keyboards
-			    and screen readers use. */}
+			    click anywhere on it toggles; a wheel or a touch pan over the
+			    path scrolls it (the platform cancels the click of a touch that
+			    pans). A drag that selects the path, or moves the pointer, isn't
+			    a click to toggle (headerClick). The chevron is the control
+			    keyboards and screen readers use. */}
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer convenience; the chevron button is the control. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button takes the keys. */}
 			<div
 				data-testid="used-in-file-header"
-				onClick={props.onToggle}
+				onPointerDown={(e) => {
+					down.current = { x: e.clientX, y: e.clientY };
+				}}
+				onClick={(e) => {
+					if (headerClick(e, down.current)) props.onToggle();
+				}}
 				className={`group flex min-h-10 min-w-0 cursor-pointer items-center gap-0.5 bg-band pr-2 text-xs text-ink-soft hover:bg-overlay ${props.open ? "border-b border-line" : ""}`}
 			>
 				<button
@@ -373,7 +381,7 @@ function FilePlaces(props: {
 				{props.done && (
 					<span
 						data-testid="used-in-file-count"
-						className="ml-auto shrink-0 pl-1 text-faint tabular-nums"
+						className="ml-auto shrink-0 pl-2 text-faint tabular-nums"
 					>
 						{file.places.length}
 					</span>
@@ -403,6 +411,31 @@ function FilePlaces(props: {
 			)}
 		</div>
 	);
+}
+
+/** How far a pointer may move between down and up and still click. */
+const CLICK_SLOP = 4;
+
+/**
+ * Whether a click on a file header toggles it: not one that ends a drag
+ * selecting the path (a selection inside the header), nor one whose
+ * pointer moved more than CLICK_SLOP since it went down.
+ */
+function headerClick(
+	e: MouseEvent<HTMLElement>,
+	down: { x: number; y: number } | null,
+): boolean {
+	const selection = window.getSelection();
+	if (
+		selection &&
+		!selection.isCollapsed &&
+		selection.anchorNode &&
+		e.currentTarget.contains(selection.anchorNode)
+	)
+		return false;
+	if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_SLOP)
+		return false;
+	return true;
 }
 
 /**
