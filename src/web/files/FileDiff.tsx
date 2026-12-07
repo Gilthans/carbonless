@@ -83,7 +83,6 @@ import type { Landing } from "./landing";
 import { PicadoMeter } from "./PicadoMeter";
 import { WhitespaceLeftOut, whitespaceLeftOutLabel } from "./ProgressBar";
 import {
-	diagramModePicks,
 	type RendererFile,
 	rendererChoices,
 	rendererFileIn,
@@ -103,8 +102,6 @@ import {
 } from "./renderers/markdown/MarkdownView";
 import { MermaidParts } from "./renderers/mermaid/MermaidView";
 import {
-	type DiagramMode,
-	diagramModesOf,
 	imageModesOf,
 	pressedView,
 	VIEW_BAR,
@@ -761,7 +758,6 @@ export function FileDiff(props: {
 		section: sectionEl,
 		find: props.find,
 		landing: props.landing,
-		diagramModes: diagramModesOf(file, props.since !== undefined),
 	});
 	const { viewed, renderer, asText, viewSwitch } = view;
 	// The image view's state, for its box (ViewBox).
@@ -771,7 +767,9 @@ export function FileDiff(props: {
 	// clusters on its blocks, and leaves the file's rows and threads to
 	// DiffBody the same way.
 	const markdown = renderer === "markdown";
-	const linesHidden = renderer === "image" || markdown;
+	// A Mermaid file's Rendered view is the diagram alone (CAR-436).
+	const linesHidden =
+		renderer === "image" || markdown || renderer === "mermaid";
 	// The since view's answer still on its way or failed: the bodies'
 	// notes wait for it, never "Nothing to read" (principle 8).
 	const sinceAnswer =
@@ -1712,10 +1710,14 @@ export function FileDiff(props: {
 								revision={revision}
 								from={props.since}
 								view={viewSwitch(false)}
-								{...view.mermaid}
+								inline={!sideBySideOn}
+								onFailed={view.mermaid.onFailed}
+								lineThreads={header
+									.filter((h) => h.reason === "unplaced")
+									.map((h) => h.thread.id)}
 							/>
 						}
-						below={body()}
+						below={body(true)}
 					/>
 				) : linesHidden ? (
 					<ViewBox
@@ -1818,8 +1820,6 @@ function useFileView(props: {
 	section: RefObject<HTMLElement | null>;
 	find?: DiffFind;
 	landing?: Landing;
-	/** A Mermaid file's Rendered offers Inline and Side by side (diagramModesOf). */
-	diagramModes?: boolean;
 }) {
 	const { file } = props;
 	// A pick's wait for its view to keep the reader's place (keepPlace.ts).
@@ -1833,7 +1833,9 @@ function useFileView(props: {
 	// still lands on its exact line in Text, as does a document Rendered
 	// can't show whole.
 	const asText = useLineTargetText(
-		(resolved === "image" || resolved === "markdown") &&
+		(resolved === "image" ||
+			resolved === "markdown" ||
+			resolved === "mermaid") &&
 			rendererChoices(file).includes("text"),
 		resolved === "markdown" ? undefined : props.find,
 		props.landing,
@@ -1851,14 +1853,6 @@ function useFileView(props: {
 	// A Mermaid file's diagram couldn't be drawn (MermaidParts): Rendered
 	// stays shown, with Mermaid's message, and its button warns.
 	const [drawFailed, setDrawFailed] = useState(false);
-	// A Mermaid file's mode (CAR-436): Inline unless Side by side was picked
-	// for it; Inline that can't merge the two versions shows them side by
-	// side, and its button says why (`inlineFallback`).
-	const diagramPick = diagramModePicks.use(file.path) ?? "inline";
-	const [inlineFallback, setInlineFallback] = useState<string>();
-	const diagramMode: DiagramMode =
-		diagramPick === "inline" && inlineFallback ? "split" : diagramPick;
-	const diagramModes = props.diagramModes === true;
 	const mode = imageMode.use();
 	const pickView = (option: ViewOption) => {
 		// Mid-file, what the reader is on stays where it is (CAR-317).
@@ -1874,29 +1868,19 @@ function useFileView(props: {
 		if (option.renderer !== resolved)
 			rendererPicks.set(file.path, option.renderer);
 		if (option.mode) imageMode.set(option.mode);
-		if (option.diagramMode) diagramModePicks.set(file.path, option.diagramMode);
 	};
 	const warn: Partial<Record<ViewId, string>> = {};
 	if (renderFailed && renderer === "text")
 		warn.markdown = "Couldn't render this file";
-	if (renderer === "mermaid") {
-		if (drawFailed)
-			warn[diagramModes ? diagramMode : "mermaid"] =
-				"Couldn't draw this diagram";
-		if (diagramModes && inlineFallback)
-			warn.inline = `Shown side by side: ${inlineFallback}`;
-	}
+	if (renderer === "mermaid" && drawFailed)
+		warn.mermaid = "Couldn't draw this diagram";
 	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
 	// row of its own over Text and Binary, for a file with more than one
 	// renderer. A pick only changes the view: never a review state.
 	const viewSwitch = (modes: boolean) => (
 		<ViewSwitch
-			options={viewOptions(file, modes, diagramModes)}
-			pressed={
-				renderer === "mermaid" && diagramModes
-					? diagramMode
-					: pressedView(renderer, mode, modes)
-			}
+			options={viewOptions(file, modes)}
+			pressed={pressedView(renderer, mode, modes)}
 			onPick={pickView}
 			warn={Object.keys(warn).length > 0 ? warn : undefined}
 		/>
@@ -1911,12 +1895,8 @@ function useFileView(props: {
 		 * MermaidParts' mode (Inline, or Side by side), and its reports: a
 		 * diagram that couldn't be drawn, Inline that fell back (the reason).
 		 */
-		mermaid: {
-			mode: diagramModes ? diagramMode : ("split" as const),
-			inline: diagramModes && diagramPick === "inline",
-			onFailed: setDrawFailed,
-			onInlineFallback: setInlineFallback,
-		},
+		mermaid: { onFailed: setDrawFailed },
+
 		/** MarkdownView's ways back to Text, and its find step's state. */
 		markdown: {
 			onShowText: () => {
@@ -2165,8 +2145,6 @@ export function GoneFile(props: {
 		},
 		section: sectionEl,
 		find: props.find,
-		// The since view: both sides asked for (diagramModesOf).
-		diagramModes: true,
 	});
 	const { renderer, viewSwitch } = view;
 	const markdown = renderer === "markdown";
@@ -2298,7 +2276,10 @@ export function GoneFile(props: {
 		);
 	// The interdiff's lines (Text), or with its lines hidden under the
 	// Rendered view, which shows them on its blocks.
-	const body = (linesHidden?: true) => (
+	const body = (
+		linesHidden?: true,
+		elsewhere: boolean | undefined = linesHidden,
+	) => (
 		<DiffBody
 			file={file}
 			revision={props.revision}
@@ -2314,7 +2295,7 @@ export function GoneFile(props: {
 			headSure={props.headSure}
 			gone
 			linesHidden={linesHidden}
-			linesElsewhere={linesHidden}
+			linesElsewhere={elsewhere}
 		/>
 	);
 	return (
@@ -2429,10 +2410,16 @@ export function GoneFile(props: {
 								revision={props.revision}
 								from={props.since}
 								view={viewSwitch(false)}
-								{...view.mermaid}
+								inline={!sideBySideOn}
+								onFailed={view.mermaid.onFailed}
+								lineThreads={(props.threads?.threads ?? [])
+									.filter((t) => t.path === props.path && t.line !== null)
+									.map((t) => t.id)}
 							/>
 						}
-						below={body()}
+						// The diagram alone: the file's own rows (a file-level piece) and
+						// threads under it, its lines in Text.
+						below={body(true, false)}
 					/>
 				) : (
 					linesView(

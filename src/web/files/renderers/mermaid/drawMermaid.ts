@@ -200,7 +200,9 @@ export async function drawInline(
 	if ("other" in a || "other" in b) {
 		const type = "other" in b ? b.other : "other" in a ? a.other : "";
 		return {
-			fallback: `Inline is for flowcharts${type ? ` (this is ${typeName(type)})` : ""}`,
+			fallback: type.startsWith("stateDiagram with a ")
+				? `A state crb can't redraw (${type.slice("stateDiagram with a ".length)})`
+				: `Inline is for flowcharts and state diagrams${type ? ` (this is ${typeName(type)})` : ""}`,
 		};
 	}
 	const colours = diffColours();

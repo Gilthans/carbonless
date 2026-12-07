@@ -400,7 +400,7 @@ describe("drawInline", () => {
 		[
 			"another type",
 			{ old: { other: "sequence" }, new: { other: "sequence" } },
-			"Inline is for flowcharts (this is a sequence)",
+			"Inline is for flowcharts and state diagrams (this is a sequence)",
 		],
 		[
 			"the old side doesn't parse",

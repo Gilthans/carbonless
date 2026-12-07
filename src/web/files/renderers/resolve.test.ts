@@ -249,11 +249,11 @@ describe("mermaid (CAR-436)", () => {
 		}
 	});
 
-	it("is a lines renderer: rendering never changes what is ticked (principle 2)", () => {
+	it("ticks the whole file, as an image does: the diagram alone, its lines in Text (owner QA 2)", () => {
 		const by = Object.fromEntries(RENDERERS.map((r) => [r.id, r]));
 		expect(by.mermaid).toMatchObject({
-			units: "lines",
-			anchors: ["file", "lines"],
+			units: "whole-file",
+			anchors: ["file"],
 		});
 	});
 });

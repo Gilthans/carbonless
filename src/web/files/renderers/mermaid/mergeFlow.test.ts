@@ -695,3 +695,72 @@ describe("a label whose change holds no letter or digit gets the changed outline
 		expect(m.source).toMatch(/^linkStyle 0 stroke:#f5b625/m);
 	});
 });
+
+describe("state diagrams merge as flowcharts (owner QA 2)", () => {
+	const BASE =
+		"stateDiagram-v2\n  [*] --> Pending\n  Pending --> Paid : payment captured\n  Paid --> Shipped\n  Shipped --> [*]\n";
+	const NEXT =
+		"stateDiagram-v2\n  [*] --> Pending\n  Pending --> Paid : card payment captured\n  Pending --> Cancelled : customer cancels\n  Paid --> Shipped\n  Shipped --> [*]\n  Cancelled --> [*]\n";
+
+	it("an added state and transition green, a changed transition label marked; start and end drawn as such", async () => {
+		const m = await merge(BASE, NEXT);
+		expect(classOf(m, "Cancelled")).toBe("crbAdd");
+		expect(classOf(m, "Pending")).toBeUndefined();
+		const shapes = m.graph.nodes.map((n) => n.shape);
+		expect(shapes).toEqual(expect.arrayContaining(["sm-circ", "fr-circ"]));
+		const labels = m.graph.edges.map((e) => plain(e.text)).filter(Boolean);
+		expect(labels).toEqual(
+			expect.arrayContaining(["+card payment captured", "customer cancels"]),
+		);
+		const styled = linkStyles(m.source);
+		const cancels = m.graph.edges.findIndex(
+			(e) => plain(e.text) === "customer cancels",
+		);
+		expect(styled[cancels]).toContain(COLOURS.addStroke);
+	});
+
+	it("v1 syntax, composite states and notes: unchanged, read back as written", async () => {
+		const src =
+			"stateDiagram\n  [*] --> Shop\n  state Shop {\n    Cart --> Pay\n  }\n  note right of Shop : the whole shop\n  Shop --> [*]\n";
+		const m = await merge(src, src);
+		expect(m.graph.subgraphs).toHaveLength(1);
+		expect(m.graph.nodes.map((n) => n.shape)).toContain("notch-rect");
+		expect(m.source).not.toMatch(/^class |^linkStyle /m);
+	});
+
+	it("a state's style change falls back", async () => {
+		const src = (fill: string) =>
+			`${BASE}  classDef hot fill:${fill}\n  class Paid hot\n`;
+		expect(await declines(src("#f00"), src("#0f0"))).toBe(
+			"A class definition changed",
+		);
+	});
+
+	it("hostile descriptions and transition labels stay labels: no directive, nothing crb didn't write", async () => {
+		const hostile = (n: string) =>
+			[
+				"stateDiagram-v2",
+				`  A : x"] --> Evil[pwn] #37;#37;{init: {'theme':'dark'}}#37;#37; ${n}`,
+				`  A --> B : y"] --> E[z] \\x25\\x25{init} ${n}`,
+				"  B : ﬂ°°x2061¶ßfakeﬂ°°x2062¶ß",
+				"",
+			].join("\n");
+		const merged = mergeFlow(
+			await flow(hostile("1")),
+			await flow(hostile("2")),
+			COLOURS,
+		);
+		if (!("source" in merged)) throw new Error(merged.fallback);
+		const read = await flow(merged.source);
+		expect(read.config).toEqual([]);
+		expect(mergedAsWritten(read, merged.shape)).toBe(true);
+		expect(merged.source).not.toMatch(/%%|ﬂ/);
+		const { default: mermaid } = await import("mermaid");
+		const parsed = await mermaid.parse(merged.source);
+		expect(parsed && typeof parsed === "object" ? parsed.config : {}).toEqual(
+			{},
+		);
+		// Only the two labels crb changed are targets of its marks.
+		expect(merged.marks.map((t) => t.el).sort()).toEqual(["edge", "node"]);
+	});
+});

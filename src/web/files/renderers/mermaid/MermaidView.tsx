@@ -1,11 +1,17 @@
-import { AlertIcon } from "@primer/octicons-react";
+import {
+	AlertIcon,
+	CommentDiscussionIcon,
+	InfoIcon,
+} from "@primer/octicons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect } from "react";
 import type { FileView } from "../../../../shared/types";
 import { blobUrl } from "../../../api";
 import { SkeletonBar, Spinner } from "../../../Spinner";
+import { Tooltip } from "../../../Tooltip";
+import { threadFocus } from "../../threadFocus";
 import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
-import { type DiagramMode, VIEW_BAR } from "../ViewSwitch";
+import { VIEW_BAR } from "../ViewSwitch";
 import { type Drawn, drawInline, drawMermaid } from "./drawMermaid";
 
 /**
@@ -200,14 +206,18 @@ export function MermaidParts(props: {
 	view?: ReactNode;
 	/** A side couldn't be drawn (or none could be read): the switch warns. */
 	onFailed: (failed: boolean) => void;
-	/** Two versions shown as one merged diagram, or side by side (CAR-436). */
-	mode?: DiagramMode;
-	/** Inline is wanted: merged when it can be (`mode` says what shows). */
+	/**
+	 * Two versions as one merged diagram (the app's Side by side setting
+	 * off): Inline when it can be drawn, else side by side with why on top.
+	 */
 	inline?: boolean;
-	/** Why Inline shows the two sides instead (undefined: it doesn't). */
-	onInlineFallback?: (reason: string | undefined) => void;
+	/**
+	 * Threads on the file's lines (the diagram shows none): a chip in the
+	 * view bar counts them and opens the first in Text.
+	 */
+	lineThreads?: readonly string[];
 }) {
-	const { file, revision, from, onFailed, onInlineFallback } = props;
+	const { file, revision, from, onFailed } = props;
 	const since = from !== undefined;
 	// The since view's old side is the interdiff's (the earlier patch set's
 	// version): it may exist for a file the PR added (a 404 says it doesn't).
@@ -251,13 +261,8 @@ export function MermaidParts(props: {
 		(inlineResult && "fallback" in inlineResult
 			? inlineResult.fallback
 			: undefined);
-	useEffect(() => {
-		onInlineFallback?.(fallback);
-	}, [fallback, onInlineFallback]);
-	useEffect(() => () => onInlineFallback?.(undefined), [onInlineFallback]);
-	// Side by side's drawings: only when they show (or might: no inline).
-	const sidesShown =
-		props.mode !== "inline" || !inlineWanted || blocked !== undefined;
+	// Side by side's drawings: only when they show (no inline, or it fell back).
+	const sidesShown = !inlineWanted || fallback !== undefined;
 	const oldDrawn = useDrawn(text(oldSource), sidesShown);
 	const newDrawn = useDrawn(text(newSource), sidesShown);
 	const before =
@@ -311,12 +316,29 @@ export function MermaidParts(props: {
 		<>
 			<div data-view-bar className={VIEW_BAR}>
 				{props.view}
+				<LineThreadsChip ids={props.lineThreads ?? []} />
 			</div>
 			<div
 				data-testid="mermaid-view"
 				aria-busy={pending ? true : undefined}
 				className="@container border-line border-b p-3"
 			>
+				{inlineWanted && fallback !== undefined && two && !stale && (
+					<p
+						data-testid="mermaid-inline-fallback"
+						className="mb-3 flex items-start gap-2 text-ink-soft text-sm"
+					>
+						<InfoIcon
+							aria-hidden
+							size={16}
+							className="mt-0.5 shrink-0 text-muted"
+						/>
+						<span>
+							<span className="sr-only">Shown side by side: </span>
+							{fallback}
+						</span>
+					</p>
+				)}
 				{stale ? (
 					<p
 						role="status"
@@ -350,6 +372,35 @@ export function MermaidParts(props: {
 				)}
 			</div>
 		</>
+	);
+}
+
+/**
+ * How many threads sit on the file's lines, which the diagram doesn't
+ * show: a chip that opens the first one in Text (threadFocus: the file
+ * shows as Text for the view and the line's bubble takes the card).
+ */
+function LineThreadsChip(props: { ids: readonly string[] }) {
+	const [first] = props.ids;
+	if (first === undefined) return null;
+	const n = props.ids.length;
+	const label = `${n} ${n === 1 ? "thread" : "threads"} on lines: show in Text`;
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					aria-label={label}
+					data-testid="mermaid-line-threads"
+					onClick={() => threadFocus.request({ id: first })}
+					className="flex h-10 min-w-10 items-center justify-center gap-1 rounded-md px-2 text-muted text-sm hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					<CommentDiscussionIcon aria-hidden size={16} />
+					<span>{n}</span>
+				</button>
+			)}
+		</Tooltip>
 	);
 }
 

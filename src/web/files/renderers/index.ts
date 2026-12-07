@@ -74,10 +74,12 @@ export const RENDERERS: readonly Renderer[] = [
 		anchors: ["file", "lines"],
 	},
 	{
+		// The diagram alone (no rows under it): one tick for the file, as
+		// an image's; Text ticks line by line (CAR-436, owner QA 2).
 		id: "mermaid",
 		claims: diagram,
-		units: "lines",
-		anchors: ["file", "lines"],
+		units: "whole-file",
+		anchors: ["file"],
 	},
 	{
 		id: "binary",
@@ -124,15 +126,6 @@ export function resolveRenderer(
 		(file.binary ? "binary" : "text")
 	);
 }
-
-/**
- * A Mermaid file's mode, path → inline or split (this viewer, local
- * storage; CAR-436): Inline unless Side by side was picked for it.
- */
-export const diagramModePicks = mapSetting<"inline" | "split">(
-	"crb.files.diagramMode",
-	["inline", "split"],
-);
 
 /** The reviewer's picks, path → renderer id (this viewer, local storage). */
 export const rendererPicks = mapSetting<RendererId>("crb.files.renderer", [

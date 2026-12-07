@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen } from "../../../../../test/loading";
 import type { FileView } from "../../../../shared/types";
@@ -24,7 +23,10 @@ vi.mock("./drawMermaid", () => ({
 	),
 	drawInline: vi.fn(async (before: string, after: string) =>
 		after.includes("sequenceDiagram")
-			? { fallback: "Inline is for flowcharts (this is a sequence)" }
+			? {
+					fallback:
+						"Inline is for flowcharts and state diagrams (this is a sequence)",
+				}
 			: {
 					src: `data:image/svg+xml,${encodeURIComponent(`${before}|${after}`)}`,
 					width: 500,
@@ -77,14 +79,14 @@ afterEach(() => {
 	vi.mocked(reloadStale).mockClear();
 });
 
-function show(f: FileView, opts: { from?: number; inline?: boolean } = {}) {
+function show(
+	f: FileView,
+	opts: { from?: number; inline?: boolean; lineThreads?: string[] } = {},
+) {
 	const onFailed = vi.fn();
-	const onInlineFallback = vi.fn();
 	const client = newQueryClient();
-	/** FileDiff's part: a fallback shows the two sides (useFileView). */
-	function Parts() {
-		const [fallback, setFallback] = useState<string>();
-		return (
+	render(
+		<QueryClientProvider client={client}>
 			<MermaidParts
 				file={f}
 				revision="r1"
@@ -92,21 +94,15 @@ function show(f: FileView, opts: { from?: number; inline?: boolean } = {}) {
 				view={<span data-testid="switch" />}
 				onFailed={onFailed}
 				inline={opts.inline === true}
-				mode={opts.inline && !fallback ? "inline" : "split"}
-				onInlineFallback={(reason) => {
-					onInlineFallback(reason);
-					setFallback(reason);
-				}}
+				{...(opts.lineThreads ? { lineThreads: opts.lineThreads } : {})}
 			/>
-		);
-	}
-	render(
-		<QueryClientProvider client={client}>
-			<Parts />
 		</QueryClientProvider>,
 	);
-	return { onFailed, onInlineFallback };
+	return { onFailed };
 }
+
+/** The message over the two sides when Inline couldn't be drawn. */
+const fallbackNote = () => screen.queryByTestId("mermaid-inline-fallback");
 
 const diagrams = () => screen.queryAllByTestId("mermaid-diagram");
 const sidesAsked = () =>
@@ -276,7 +272,7 @@ describe("MermaidParts (CAR-436)", () => {
 	});
 
 	it("Inline: one diagram of both versions, the sides never drawn on their own", async () => {
-		const { onInlineFallback } = show(file(), { inline: true });
+		show(file(), { inline: true });
 		const merged = await screen.findByRole("img", {
 			name: "Diagram, its changes marked",
 		});
@@ -285,15 +281,15 @@ describe("MermaidParts (CAR-436)", () => {
 		);
 		expect(diagrams()).toHaveLength(0);
 		expect(drawMermaid).not.toHaveBeenCalled();
-		expect(onInlineFallback).not.toHaveBeenLastCalledWith(expect.any(String));
+		expect(fallbackNote()).toBeNull();
 	});
 
-	it("Inline it can't merge: side by side, and the reason goes to the switch", async () => {
+	it("Inline it can't merge: side by side, with why on top", async () => {
 		sides.new = "sequenceDiagram\n A->>B: hi\n";
-		const { onInlineFallback } = show(file(), { inline: true });
+		show(file(), { inline: true });
 		await waitFor(() =>
-			expect(onInlineFallback).toHaveBeenLastCalledWith(
-				"Inline is for flowcharts (this is a sequence)",
+			expect(fallbackNote()).toHaveTextContent(
+				"Inline is for flowcharts and state diagrams (this is a sequence)",
 			),
 		);
 		await waitFor(() =>
@@ -326,29 +322,25 @@ describe("MermaidParts (CAR-436)", () => {
 
 	it("Inline in the since view of a diagram added after the patch set (old side 404): one diagram, the reason to the switch, never a spinner forever", async () => {
 		sides.old = null;
-		const { onInlineFallback } = show(file({ status: "added" }), {
-			from: 1,
-			inline: true,
-		});
+		show(file({ status: "added" }), { from: 1, inline: true });
 		await waitFor(() =>
 			expect(diagrams()[0]).toHaveAttribute("data-state", "ready"),
 		);
 		expect(diagrams()).toHaveLength(1);
-		expect(onInlineFallback).toHaveBeenCalledWith(
-			"The old version isn't there",
-		);
+		// One diagram: nothing to say about Inline.
+		expect(fallbackNote()).toBeNull();
 		expect(drawInline).not.toHaveBeenCalled();
 	});
 
-	it("Inline with a side the blob route refuses (413): Too large to draw in its place, the reason to the switch", async () => {
+	it("Inline with a side the blob route refuses (413): Too large to draw in its place, why on top", async () => {
 		sides.old = 413;
-		const { onInlineFallback, onFailed } = show(file(), { inline: true });
+		const { onFailed } = show(file(), { inline: true });
 		await waitFor(() =>
 			expect(screen.getByTestId("mermaid-error")).toHaveTextContent(
 				"Too large to draw",
 			),
 		);
-		expect(onInlineFallback).toHaveBeenCalledWith(
+		expect(fallbackNote()).toHaveTextContent(
 			"The old version: Too large to draw",
 		);
 		await waitFor(() => expect(onFailed).toHaveBeenLastCalledWith(true));
@@ -365,6 +357,29 @@ describe("MermaidParts (CAR-436)", () => {
 			expect(diagrams()[0]).toHaveAttribute("data-state", "ready"),
 		);
 		expect(drawInline).not.toHaveBeenCalled();
+	});
+
+	it("Side by side (the setting): no merge, no message", async () => {
+		sides.new = "sequenceDiagram\n A->>B: hi\n";
+		show(file());
+		await waitFor(() =>
+			expect(diagrams().map((d) => d.getAttribute("data-state"))).toEqual([
+				"ready",
+				"ready",
+			]),
+		);
+		expect(drawInline).not.toHaveBeenCalled();
+		expect(fallbackNote()).toBeNull();
+	});
+
+	it("threads on the file's lines: a chip counts them; none, no chip", async () => {
+		show(file(), { lineThreads: ["t1", "t2"] });
+		expect(
+			screen.getByRole("button", { name: "2 threads on lines: show in Text" }),
+		).toBeInTheDocument();
+		cleanup();
+		show(file());
+		expect(screen.queryByTestId("mermaid-line-threads")).toBeNull();
 	});
 
 	it("a stale revision (409) reads the review again", async () => {

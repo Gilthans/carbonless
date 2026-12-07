@@ -153,6 +153,8 @@ export async function parse(
 	try {
 		const parsed = await mermaid.parse(source);
 		const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
+		const config = configKeys(parsed);
+		if (diagram.type === "stateDiagram") return stateFlow(diagram.db, config);
 		if (!/^flowchart/.test(diagram.type)) return { other: diagram.type };
 		const db = diagram.db as unknown as {
 			getDirection(): unknown;
@@ -213,15 +215,131 @@ export async function parse(
 			})),
 			classDefs: fingerprint(Object.fromEntries(classes), []),
 			classNames: [...classes.keys()],
-			config:
-				parsed && typeof parsed === "object" && parsed.config
-					? Object.keys(parsed.config)
-					: [],
+			config,
 		};
 		return { flow };
 	} catch (error) {
 		return { error: messageOf(error) };
 	}
+}
+
+/** The config a source's directives or front matter set (keys). */
+function configKeys(parsed: unknown): string[] {
+	const config =
+		parsed && typeof parsed === "object"
+			? (parsed as { config?: unknown }).config
+			: undefined;
+	return config && typeof config === "object" ? Object.keys(config) : [];
+}
+
+/**
+ * A state's kind as a flowchart shape (mergeFlow's names): the start a
+ * small filled circle, the end a framed one, a choice a diamond, a fork
+ * or join a bar, a note a card. Others (a divider) aren't redrawn.
+ */
+const STATE_SHAPES: Readonly<Record<string, string>> = {
+	rect: "round",
+	rectWithTitle: "round",
+	stateStart: "sm-circ",
+	stateEnd: "fr-circ",
+	choice: "diamond",
+	fork: "fork",
+	join: "fork",
+	note: "notch-rect",
+};
+
+/**
+ * A state diagram (v1 or v2) as a flowchart (CAR-436): its states as
+ * nodes, composite states as subgraphs, transitions (and a note's dashed
+ * link) as edges, from Mermaid's own layout data (`db.getData()`), so the
+ * flowchart merge, its read-back guard and structural marks serve it too.
+ * A note's group is no subgraph of its own: the note sits where its
+ * group does. A kind crb can't redraw is a FlowGraph it declines.
+ */
+function stateFlow(dbValue: unknown, config: string[]): FrameParsed {
+	const db = dbValue as {
+		getData(): {
+			nodes: Record<string, unknown>[];
+			edges: Record<string, unknown>[];
+		};
+		getDirection?(): unknown;
+		getClasses?(): Map<string, unknown>;
+	};
+	const data = db.getData();
+	const nodes = new Map(data.nodes.map((n) => [str(n.id), n]));
+	const isNoteGroup = (n: Record<string, unknown> | undefined) =>
+		n?.shape === "noteGroup";
+	/** A node's subgraph: its parent, a note's group read through. */
+	const parentOf = (n: Record<string, unknown>): string | undefined => {
+		let p = str(n.parentId) || undefined;
+		while (p && isNoteGroup(nodes.get(p)))
+			p = str(nodes.get(p)?.parentId) || undefined;
+		return p;
+	};
+	const flowNodes: FlowGraph["nodes"] = [];
+	const subgraphs: FlowGraph["subgraphs"] = [];
+	for (const n of data.nodes) {
+		if (isNoteGroup(n)) continue;
+		const id = str(n.id);
+		const fp = fingerprint(
+			{
+				css: n.cssCompiledStyles,
+				classes: str(n.cssClasses)
+					.replace(/\bstatediagram-\w+\b/g, "")
+					.trim(),
+				styles: n.cssStyles,
+			},
+			[],
+		);
+		if (n.isGroup) {
+			subgraphs.push({
+				id,
+				title: labelText(n.label),
+				members: data.nodes
+					.filter((m) => !isNoteGroup(m) && parentOf(m) === id)
+					.map((m) => str(m.id)),
+				dir: str(n.dir),
+				labelType: labelTypeOf(n.labelType),
+				fp,
+			});
+			continue;
+		}
+		const shape = STATE_SHAPES[str(n.shape)];
+		if (!shape) return { other: `stateDiagram with a ${str(n.shape)}` };
+		const ends = n.shape === "stateStart" || n.shape === "stateEnd";
+		flowNodes.push({
+			id,
+			text: ends ? "" : labelText(n.label),
+			shape,
+			labelType: labelTypeOf(n.labelType),
+			fp,
+		});
+	}
+	const edges: FlowGraph["edges"] = data.edges.map((e) => ({
+		start: str(e.start),
+		end: str(e.end),
+		text: labelText(e.label),
+		type: e.arrowhead === "none" ? "arrow_open" : "arrow_point",
+		stroke: e.pattern === "dashed" ? "dotted" : "normal",
+		length: 1,
+		labelType: labelTypeOf(e.labelType),
+		fp: fingerprint(
+			{ style: e.style, labelStyle: e.labelStyle, classes: e.classes },
+			[],
+		),
+	}));
+	const classes = db.getClasses?.() ?? new Map<string, unknown>();
+	return {
+		flow: {
+			direction: str(db.getDirection?.()) || "TB",
+			nodes: flowNodes,
+			edges,
+			subgraphs,
+			classDefs: fingerprint(Object.fromEntries(classes), []),
+			classNames: [...classes.keys()],
+			config,
+		},
+	};
 }
 
 const api: FrameApi = { render, parse };

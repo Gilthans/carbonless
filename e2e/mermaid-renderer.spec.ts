@@ -1,18 +1,23 @@
 import type { Locator, Page, Route } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
+	fileProgress,
 	fileSection,
 	marksReady,
 	openFiles,
 	progress,
+	sideBySide,
 	tapHeight,
 } from "./files-ui";
 import { expect, expectLoadingThen, test } from "./fixtures";
 
 /*
- * The Mermaid renderer (CAR-436): a .mmd/.mermaid file opens Rendered, its
- * diagrams (before and after) over the file's own rows; a diagram that
- * can't be drawn says why in place and warns on the Rendered button; a
+ * The Mermaid renderer (CAR-436): a .mmd/.mermaid file opens Rendered, the
+ * diagram alone (its lines are Text's, its tick the file's): one merged
+ * diagram under the unified setting, before and after under Side by side;
+ * Inline it can't draw shows side by side with why on top; a diagram
+ * that can't be drawn says why in place and warns on Rendered; a
  * ```mermaid fence in a Markdown file draws too. Mermaid runs strict:
  * nothing in a diagram runs or loads.
  */
@@ -44,6 +49,13 @@ const fixture = {
 };
 
 const GIT_WAIT = { timeout: 30_000 };
+
+/** The view switch's buttons' names, in order. */
+const viewNames = (section: Locator) =>
+	section
+		.getByRole("group", { name: "View" })
+		.getByRole("button")
+		.evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")));
 
 const viewButton = (
 	section: Locator,
@@ -88,7 +100,7 @@ async function open(page: Page, path: string) {
 	return section;
 }
 
-test("a modified .mmd opens Inline, its changes marked; Side by side shows before and after over the file's rows (stacked on a phone), kept for that file across a reload; an added one shows one diagram; a tick there is Text's", async ({
+test("a modified .mmd opens Rendered, Inline under the unified setting, side by side under Side by side (stacked on a phone); the diagram alone, no line rows; the view switch is Rendered and Text; an added one shows one diagram", async ({
 	page,
 	pr,
 	startCrb,
@@ -97,9 +109,10 @@ test("a modified .mmd opens Inline, its changes marked; Side by side shows befor
 	await pr(fixture);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	let section = await open(page, FLOW);
+	const section = await open(page, FLOW);
 	await shownAs(section, "mermaid");
-	await expect(viewButton(section, "Inline")).toHaveAttribute(
+	expect(await viewNames(section)).toEqual(["Rendered", "Text"]);
+	await expect(viewButton(section, "Rendered")).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
@@ -113,13 +126,20 @@ test("a modified .mmd opens Inline, its changes marked; Side by side shows befor
 		crbAdd: expect.arrayContaining(["NewStep", "End"]),
 	});
 	expect(merged).toContain("Review");
+	// The diagram alone: its lines are Text's.
+	await expect(section.getByTestId("diff-line")).toHaveCount(0);
+	await expect(section.getByTestId("mermaid-inline-fallback")).toHaveCount(0);
+	if (isMobile) {
+		for (const button of await section
+			.getByRole("group", { name: "View" })
+			.getByRole("button")
+			.all())
+			expect(await tapHeight(button)).toBeGreaterThanOrEqual(40);
+	}
 	await expectNoPageOverflow(page);
 
-	await viewButton(section, "Side by side").click();
-	await expect(viewButton(section, "Side by side")).toHaveAttribute(
-		"aria-pressed",
-		"true",
-	);
+	// The app's Side by side setting: before and after.
+	await sideBySide(page, true);
 	await expect(diagrams(section)).toHaveCount(2);
 	await expect(diagrams(section).first()).toHaveAttribute(
 		"data-state",
@@ -130,6 +150,7 @@ test("a modified .mmd opens Inline, its changes marked; Side by side shows befor
 		"before",
 		"after",
 	]);
+	await expect(section.getByTestId("mermaid-inline")).toHaveCount(0);
 	const [before, after] = await drawnText(section);
 	expect(before).toContain("BaseStep");
 	expect(before).not.toContain("NewStep");
@@ -144,45 +165,13 @@ test("a modified .mmd opens Inline, its changes marked; Side by side shows befor
 		expect(Math.abs(b.y - a.y)).toBeLessThanOrEqual(1);
 		expect(b.x).toBeGreaterThan(a.x + a.width);
 	}
-	// The file's own rows stay under the diagrams: every changed line.
-	await expect(
-		section.getByTestId("diff-line").filter({ hasText: "NewStep" }).first(),
-	).toBeVisible();
-	await expect(
-		section.getByTestId("diff-line").filter({ hasText: "BaseStep" }).first(),
-	).toBeVisible();
-	const box = section
-		.getByRole("checkbox", { name: "Mark cluster reviewed" })
-		.first();
-	await marksReady(page, section);
-	await box.click();
-	await expect(box).toBeChecked();
-	if (isMobile) {
-		for (const button of await section
-			.getByRole("group", { name: "View" })
-			.getByRole("button")
-			.all())
-			expect(await tapHeight(button)).toBeGreaterThanOrEqual(40);
-	}
+	await expect(section.getByTestId("diff-line")).toHaveCount(0);
 	await expectNoPageOverflow(page);
-	// Text: the same tick, no diagram.
-	await viewButton(section, "Text").click();
-	await shownAs(section, "text");
-	await expect(diagrams(section)).toHaveCount(0);
-	await expect(
-		section.getByRole("checkbox", { name: "Mark cluster reviewed" }).first(),
-	).toBeChecked();
-	await viewButton(section, "Side by side").click();
-	await shownAs(section, "mermaid");
-	await expect(diagrams(section)).toHaveCount(2);
-	// Side by side is this file's from now on: a reload keeps it.
-	await page.reload();
-	section = await open(page, FLOW);
-	await expect(viewButton(section, "Side by side")).toHaveAttribute(
-		"aria-pressed",
-		"true",
+	await sideBySide(page, false);
+	await expect(section.getByTestId("mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
 	);
-	await expect(diagrams(section)).toHaveCount(2);
 
 	const added = await open(page, ADDED);
 	await shownAs(added, "mermaid");
@@ -193,7 +182,80 @@ test("a modified .mmd opens Inline, its changes marked; Side by side shows befor
 	await expectNoPageOverflow(page);
 });
 
-test("a diagram that can't be parsed: Inline falls back to side by side and says why; that side shows Mermaid's message with a warning, the other still draws", async ({
+test("the whole-file tick in Rendered marks every changed line (Text shows them ticked); nothing in Rendered marks a line without it", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	let section = await open(page, FLOW);
+	await expect(section.getByTestId("mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
+	);
+	// Opening and drawing marked nothing: Text has every box open.
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	await expect(boxes.first()).toBeVisible();
+	for (const box of await boxes.all()) await expect(box).not.toBeChecked();
+	await viewButton(section, "Rendered").click();
+	await shownAs(section, "mermaid");
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	// Finished, the file closes; opened again in Text every line is ticked.
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(fileProgress(section)).toHaveAttribute("aria-valuenow", "100");
+	section = await open(page, FLOW);
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	for (const box of await section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.all())
+		await expect(box).toBeChecked();
+});
+
+test("threads on a .mmd's lines: a chip in the view bar counts them and opens the first in Text", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const head = p.repo.shas.at(-1) ?? "";
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: FLOW, line: 2, subjectType: "LINE" }, [
+				threadComment({ login: "rev1", text: "Why a new step?", commit: head }),
+			]),
+		];
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await open(page, FLOW);
+	await shownAs(section, "mermaid");
+	const chip = section.getByRole("button", {
+		name: "1 thread on lines: show in Text",
+	});
+	await expect(chip).toBeVisible();
+	await chip.click();
+	await shownAs(section, "text");
+	await expect(
+		section.getByTestId("files-thread").filter({ hasText: "Why a new step?" }),
+	).toBeVisible();
+	await expectNoPageOverflow(page);
+});
+
+test("a diagram that can't be parsed: Inline shows side by side with why on top; that side shows Mermaid's message, Rendered warns; under Side by side no message", async ({
 	page,
 	pr,
 	startCrb,
@@ -210,21 +272,16 @@ test("a diagram that can't be parsed: Inline falls back to side by side and says
 		"ready",
 	);
 	await expect(diagrams(section).last()).toHaveAttribute("data-state", "error");
-	await expect(viewButton(section, "Side by side")).toHaveAttribute(
-		"aria-pressed",
-		"true",
+	await expect(section.getByTestId("mermaid-inline-fallback")).toHaveText(
+		"Shown side by side: The new version doesn't parse",
 	);
 	await expect(
-		viewButton(section, "Side by side").getByTestId("view-warn"),
+		viewButton(section, "Rendered").getByTestId("view-warn"),
 	).toBeAttached();
-	await expect(
-		viewButton(section, "Inline").getByTestId("view-warn"),
-	).toHaveText("Shown side by side: The new version doesn't parse");
-	// Its lines stay to review.
-	await expect(
-		section.getByTestId("diff-line").filter({ hasText: "nope" }).first(),
-	).toBeVisible();
 	await expectNoPageOverflow(page);
+	await sideBySide(page, true);
+	await expect(diagrams(section)).toHaveCount(2);
+	await expect(section.getByTestId("mermaid-inline-fallback")).toHaveCount(0);
 });
 
 test("loading: each diagram shows a spinner while its text is held, never an empty box or an error", async ({
@@ -501,7 +558,7 @@ test("the since view: before is the compared patch set's version, after the head
 		crbAdd: ["SecondStep"],
 	});
 	expect(merged).not.toContain("BaseStep");
-	await viewButton(section, "Side by side").click();
+	await sideBySide(page, true);
 	await expect(diagrams(section)).toHaveCount(2, GIT_WAIT);
 	await expect(section.locator("[data-mermaid-svg] img")).toHaveCount(
 		2,
@@ -512,6 +569,7 @@ test("the since view: before is the compared patch set's version, after the head
 	expect(before).not.toContain("BaseStep");
 	expect(after).toContain("SecondStep");
 	await expectNoPageOverflow(page);
+	await sideBySide(page, false);
 
 	const gone = fileSection(page, GONE);
 	await expect(gone).toHaveAttribute("data-gone-file", GONE, GIT_WAIT);
@@ -527,15 +585,13 @@ test("the since view: before is the compared patch set's version, after the head
 		crbDel: ["TriedStep"],
 		crbAdd: ["OrigStep"],
 	});
-	await viewButton(gone, "Side by side").click();
+	await sideBySide(page, true);
 	await expect(gone.locator("[data-mermaid-svg] img")).toHaveCount(2, GIT_WAIT);
 	const [tried, orig] = await drawnText(gone);
 	expect(tried).toContain("TriedStep");
 	expect(orig).toContain("OrigStep");
-	// Its lines stay under the diagrams, to review.
-	await expect(
-		gone.getByTestId("diff-line").filter({ hasText: "TriedStep" }).first(),
-	).toBeVisible();
+	// The diagram alone: its lines are Text's.
+	await expect(gone.getByTestId("diff-line")).toHaveCount(0);
 
 	// Added since PS1: no earlier version to merge with (its old side's
 	// read answers 404, which the browser logs).
@@ -545,9 +601,8 @@ test("the since view: before is the compared patch set's version, after the head
 	await expect(diagrams(late)).toHaveCount(1, GIT_WAIT);
 	await expect(diagrams(late)).toHaveAttribute("data-state", "ready");
 	expect((await drawnText(late)).join(" ")).toContain("LateStep");
-	await expect(viewButton(late, "Inline").getByTestId("view-warn")).toHaveText(
-		"Shown side by side: The old version isn't there",
-	);
+	// One diagram: nothing to say about Inline.
+	await expect(late.getByTestId("mermaid-inline-fallback")).toHaveCount(0);
 	await expect(
 		late.getByRole("status", { name: "Drawing diagram" }),
 	).toHaveCount(0);
@@ -638,12 +693,8 @@ test("Inline marks what changed: a removed node and edge red, an added node and 
 
 	const seq = await open(page, SEQ);
 	await expect(diagrams(seq)).toHaveCount(2);
-	await expect(viewButton(seq, "Side by side")).toHaveAttribute(
-		"aria-pressed",
-		"true",
-	);
-	await expect(viewButton(seq, "Inline").getByTestId("view-warn")).toHaveText(
-		"Shown side by side: Inline is for flowcharts (this is a sequence)",
+	await expect(seq.getByTestId("mermaid-inline-fallback")).toHaveText(
+		"Shown side by side: Inline is for flowcharts and state diagrams (this is a sequence)",
 	);
 	await expect(seq.getByTestId("mermaid-inline")).toHaveCount(0);
 	await expectNoPageOverflow(page);
@@ -695,10 +746,50 @@ test("a label of the PR's never draws crb's marks: only the label crb changed is
 
 	const entities = await open(page, ENTITIES);
 	await expect(diagrams(entities)).toHaveCount(2);
-	await expect(
-		viewButton(entities, "Inline").getByTestId("view-warn"),
-	).toHaveText(
+	await expect(entities.getByTestId("mermaid-inline-fallback")).toHaveText(
 		"Shown side by side: A label holds the characters crb marks changes with",
 	);
 	await expect(entities.getByTestId("mermaid-inline")).toHaveCount(0);
+});
+
+test("a state diagram draws Inline: an added state and transition green, a changed transition label struck and +", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const STATES = "docs/order-states.mmd";
+	await pr({
+		base: {
+			[STATES]:
+				"stateDiagram-v2\n  [*] --> Pending\n  Pending --> Paid : payment captured\n  Paid --> Shipped\n  Shipped --> [*]\n",
+		},
+		files: [
+			{
+				message: "cancel",
+				files: {
+					[STATES]:
+						"stateDiagram-v2\n  [*] --> Pending\n  Pending --> Paid : card payment captured\n  Pending --> Cancelled : customer cancels\n  Paid --> Shipped\n  Shipped --> [*]\n  Cancelled --> [*]\n",
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await open(page, STATES);
+	await expect(section.getByTestId("mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
+	);
+	await expect(section.getByTestId("mermaid-inline-fallback")).toHaveCount(0);
+	const [svg = ""] = await drawnText(section);
+	expect(await nodesBy(page, svg)).toMatchObject({
+		crbAdd: ["Cancelled"],
+		crbDel: [],
+	});
+	const marked = await page.evaluate((text) => {
+		const d = new DOMParser().parseFromString(text, "image/svg+xml");
+		return [...d.querySelectorAll("[data-mark]")].map((m) => m.textContent);
+	}, svg);
+	expect(marked).toEqual(["+card"]);
+	await expectNoPageOverflow(page);
 });
