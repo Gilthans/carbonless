@@ -82,6 +82,7 @@ import { useFocusCard } from "../files/threadFocus";
 import { useReviewView } from "../files/useSetStates";
 import { GithubHtml, ImageErrorContext } from "../GithubHtml";
 import { StepText, useLoadingStep } from "../loadingStep";
+import { MergeBlock } from "../merge/MergeBlock";
 import { useMessageCopy } from "../messageCopy";
 import { usePageActive } from "../pageActive";
 import { RelativeTime, relativeTime, useNow } from "../RelativeTime";
@@ -293,6 +294,8 @@ function OverviewContent({
 			{updateError && <ErrorMessage error={updateError} onCanvas />}
 			{overview.data && (
 				<>
+					{/* Ready to merge: above What it does (CAR-454). */}
+					<MergeBlock />
 					<WhatItDoes pr={overview.data} threads={threads.view} />
 					<WhosOnIt pr={overview.data} threads={threads.view} />
 					<IsItReady

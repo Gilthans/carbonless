@@ -11,7 +11,7 @@ import {
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
 	MAX_MERGE_BODY,
 	MAX_MERGE_TITLE,
@@ -52,25 +52,57 @@ const ICON_BUTTON =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent";
 
 /**
- * "Ready to merge" (CAR-454): on every page of a review, pinned at the
- * top (App's slot: it pushes the page down), whenever GitHub would let the
- * viewer merge the PR, or add it to its merge queue, now. Merge takes two
- * clicks: the first arms it (Confirm merge) for MERGE_ARM_MS, the second
- * merges; Escape, a click elsewhere or the window lapsing disarms it. The
- * first click reads GitHub again and arms only if it still offers this on
- * this head (a failed check says so, unarmed); a confirm sooner than
- * MERGE_CONFIRM_MIN_MS after the arm, or a held key's repeat, is ignored.
- * The merge goes on the head the page shows (shownHeadFor): when GitHub's
- * head is another, the bar says the head moved (View, Refresh) and offers
- * no Merge.
- * The
- * method menu (only with more than one allowed) and the commit message box
- * (merge and squash) are the reviewer's choices, remembered per repo. A
- * queued PR shows its queue position and Remove from queue; a merged one
- * whose branch is left, Delete branch. Nothing shows while GitHub's answer
- * is unknown or says no.
+ * The merge block (CAR-454): a block inside the page, never a bar at the
+ * top (the owner, 2026-12-07: "It should appear above "What it does" in
+ * Overview, under the progress bar in "Files changed", and instead of the
+ * "GitHub: ready to merge" in the Final Verdict screen. It should be a
+ * block, not an actual banner at the top"). It shows whenever GitHub would
+ * let the viewer merge the PR, or add it to its merge queue, now. Merge
+ * takes two clicks: the first arms it (Confirm merge) for MERGE_ARM_MS,
+ * the second merges; Escape, a click elsewhere or the window lapsing
+ * disarms it. The first click reads GitHub again and arms only if it still
+ * offers this on this head (a failed check says so, unarmed); a confirm
+ * sooner than MERGE_CONFIRM_MIN_MS after the arm, or a held key's repeat,
+ * is ignored. The merge goes on the head the page shows (shownHeadFor):
+ * when GitHub's head is another, the block says the head moved (View,
+ * Refresh) and offers no Merge. The method menu (only with more than one
+ * allowed) and the commit message box (merge and squash) are the
+ * reviewer's choices, remembered per repo. A queued PR shows its queue
+ * position and Remove from queue; a merged one whose branch is left,
+ * Delete branch. Nothing shows while GitHub's answer is unknown or says
+ * no: then `replaces` (the Final Verdict's GitHub line) shows instead; a
+ * merged PR's Delete branch shows under it.
  */
-export function MergeBar() {
+export function MergeBlock(props: {
+	replaces?: ReactNode;
+	className?: string;
+}) {
+	const shown = useMergeShown();
+	if (!shown) return <>{props.replaces}</>;
+	const { facts, shownHead } = shown;
+	const block = (
+		<div className={props.className}>
+			{/* A new head or offer starts the block afresh (no arm or draft carried over). */}
+			<Bar
+				key={`${facts.offer} ${facts.headOid} ${shownHead}`}
+				facts={facts}
+				shownHead={shownHead}
+			/>
+		</div>
+	);
+	if (facts.offer === "delete-branch") {
+		return (
+			<>
+				{props.replaces}
+				{block}
+			</>
+		);
+	}
+	return block;
+}
+
+/** What the block shows, and on which head; null: nothing. */
+function useMergeShown(): { facts: MergeFacts; shownHead: string } | null {
 	const facts = useQuery(mergeQuery).data;
 	const session = useQuery(sessionQuery).data;
 	// Files changed may show another head than the session's (`?head=`):
@@ -92,19 +124,14 @@ export function MergeBar() {
 		enabled: false,
 	});
 	if (!facts?.offer || !session) return null;
-	const shownHead = shownHeadFor(
-		session.snapshotHead,
-		viewed && diff.isSuccess ? viewed : null,
-		facts.headOid,
-	);
-	// A new head or offer starts the bar afresh (no arm or draft carried over).
-	return (
-		<Bar
-			key={`${facts.offer} ${facts.headOid} ${shownHead}`}
-			facts={facts}
-			shownHead={shownHead}
-		/>
-	);
+	return {
+		facts,
+		shownHead: shownHeadFor(
+			session.snapshotHead,
+			viewed && diff.isSuccess ? viewed : null,
+			facts.headOid,
+		),
+	};
 }
 
 /** Files changed's address (`/r/<id>/files`). */
@@ -250,7 +277,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const stale =
 		write.error instanceof ApiError && write.error.write?.code === "stale";
 	const errorRow = error && (
-		<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 pb-1 sm:px-6">
+		<div className="flex items-center gap-2 px-2 pb-1.5 sm:px-3">
 			<span
 				role="alert"
 				data-testid="merge-error"
@@ -290,10 +317,10 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 			<section
 				aria-label="Merged"
 				aria-busy={busy || undefined}
-				data-testid="merge-bar"
-				className="border-b border-line bg-surface"
+				data-testid="merge-block"
+				className="rounded-xl border border-line bg-surface"
 			>
-				<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1 sm:px-6">
+				<div className="flex flex-wrap items-center gap-2 px-2 py-1.5 sm:px-3">
 					<BarIcon label="Merged" className="text-done">
 						<GitMergeIcon size={16} aria-hidden />
 					</BarIcon>
@@ -340,10 +367,10 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 			<section
 				aria-label="Merge queue"
 				aria-busy={busy || undefined}
-				data-testid="merge-bar"
-				className="border-b border-ok bg-ok-wash"
+				data-testid="merge-block"
+				className="rounded-xl border border-ok bg-ok-wash"
 			>
-				<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1 sm:px-6">
+				<div className="flex flex-wrap items-center gap-2 px-2 py-1.5 sm:px-3">
 					<BarIcon label="In the merge queue" className="text-ok">
 						<GitMergeQueueIcon size={16} aria-hidden />
 					</BarIcon>
@@ -387,11 +414,11 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 			<section
 				aria-label="Head moved"
 				aria-busy={busy || undefined}
-				data-testid="merge-bar"
+				data-testid="merge-block"
 				data-moved=""
-				className="border-b border-line bg-surface"
+				className="rounded-xl border border-line bg-surface"
 			>
-				<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1 sm:px-6">
+				<div className="flex flex-wrap items-center gap-2 px-2 py-1.5 sm:px-3">
 					<BarIcon label="Head moved" className="text-warn">
 						<AlertIcon size={16} aria-hidden />
 					</BarIcon>
@@ -450,10 +477,10 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 		<section
 			aria-label="Ready to merge"
 			aria-busy={busy || undefined}
-			data-testid="merge-bar"
-			className="border-b border-ok bg-ok-wash"
+			data-testid="merge-block"
+			className="rounded-xl border border-ok bg-ok-wash"
 		>
-			<div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1 sm:px-6">
+			<div className="flex flex-wrap items-center gap-2 px-2 py-1.5 sm:px-3">
 				<BarIcon label="Ready to merge" className="text-ok">
 					<GitMergeIcon size={16} aria-hidden />
 				</BarIcon>
@@ -474,7 +501,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 								setArmed(false);
 								remember({ method: next });
 							}}
-							className="h-10 min-w-0 max-w-[8rem] shrink rounded-md border border-line-strong bg-surface px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-accent sm:max-w-none"
+							className="h-10 min-w-0 max-w-[6.5rem] shrink rounded-md border border-line-strong bg-surface px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-accent sm:max-w-none"
 						>
 							{facts.methods.map((m) => (
 								<option key={m} value={m}>
@@ -575,7 +602,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 			{!queue && canEdit && editOpen && shown && message && (
 				<div
 					data-testid="merge-message"
-					className="mx-auto flex max-w-5xl flex-col gap-1 px-3 pb-2 sm:px-6"
+					className="flex flex-col gap-1 px-2 pb-2 sm:px-3"
 				>
 					<input
 						aria-label="Commit title"

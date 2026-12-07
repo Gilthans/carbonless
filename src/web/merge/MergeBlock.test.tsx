@@ -16,7 +16,7 @@ import type { MergeFacts } from "../../shared/merge";
 import type { SessionInfo } from "../../shared/types";
 import { reviewQuery } from "../api";
 import { parseSearch, stringifySearch } from "../search";
-import { MergeBar } from "./MergeBar";
+import { MergeBlock } from "./MergeBlock";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -56,7 +56,7 @@ const json = (body: unknown) =>
 	});
 
 /**
- * MergeBar under a router at `path` (an Overview, Files or Verdict
+ * MergeBlock under a router at `path` (an Overview, Files or Verdict
  * address), crb answering the session, the merge facts (`fresh`: the
  * first click's read) and, unless `holdReview`, the review reads.
  */
@@ -97,7 +97,7 @@ function setup(opts: {
 	const page = (path: string) =>
 		createRoute({ getParentRoute: () => root, path, component: Probe });
 	function Probe() {
-		return <MergeBar />;
+		return <MergeBlock />;
 	}
 	const router = createRouter({
 		routeTree: root.addChildren([
@@ -126,7 +126,7 @@ afterEach(() => {
 
 const R = "/r/01testreview0000000000000a";
 
-describe("MergeBar", () => {
+describe("MergeBlock", () => {
 	it("arms on the first click under StrictMode (its check's answer isn't dropped)", async () => {
 		setup({ path: R, snapshotHead: B });
 		const button = await screen.findByTestId("merge-button");

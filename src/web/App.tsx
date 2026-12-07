@@ -47,7 +47,6 @@ import {
 	useGlossaryDrawerPush,
 } from "./glossary/GlossaryDrawer";
 import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
-import { MergeBar } from "./merge/MergeBar";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -390,7 +389,8 @@ export function App() {
 	// Writes into the session cache (so only once the session has loaded, or
 	// its answer could overwrite ours); a failed check leaves the last answer.
 	useQuery({ ...headQuery, enabled: session.isSuccess });
-	// What the merge banner offers, read once the review is open (CAR-454).
+	// What the merge block offers, read once the review is open (CAR-454):
+	// one poll for the pages that show it (Overview, Files, Final Verdict).
 	useQuery({ ...mergeQuery, enabled: session.isSuccess });
 	const refresh = useMutation({
 		mutationFn: postRefresh,
@@ -421,9 +421,6 @@ export function App() {
 	// Move mode's bar (CAR-139), under the find bar's.
 	const [moveSlot, setMoveSlot] = useState<HTMLDivElement | null>(null);
 	const moveBar = useHeight(() => moveSlot, moveSlot);
-	// The merge banner (CAR-454), under the join request.
-	const [mergeSlot, setMergeSlot] = useState<HTMLDivElement | null>(null);
-	const mergeBar = useHeight(() => mergeSlot, mergeSlot);
 	// The Withdrawn banner (CAR-212), above everything: Root's, placed here.
 	const [topSlot, setTopSlot] = useState<HTMLDivElement | null>(null);
 	useLayoutEffect(() => {
@@ -431,7 +428,7 @@ export function App() {
 		return () => bannerSlot.set(null);
 	}, [topSlot]);
 	const banner = useHeight(() => topSlot, topSlot);
-	const above = banner + joinBar + mergeBar + (swapped ? findBar : 0) + moveBar;
+	const above = banner + joinBar + (swapped ? findBar : 0) + moveBar;
 	const id = useReviewId();
 	const navigate = useNavigate();
 	/** The toast's View: the Files page with the comparison target on the head. */
@@ -517,7 +514,6 @@ export function App() {
 						<div ref={setTopSlot} data-banner-slot />
 						{/* Like the chip, none without a PR: nothing to join. */}
 						<div ref={setJoinSlot}>{pr && <JoinBar />}</div>
-						<div ref={setMergeSlot}>{pr && <MergeBar />}</div>
 						<div ref={setSlot} data-find-slot />
 						<div ref={setMoveSlot} data-move-slot />
 					</div>

@@ -563,13 +563,13 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
-Merging (CAR-454): the merge banner merges the PR (GraphQL
+Merging (CAR-454): the merge block merges the PR (GraphQL
 `mergePullRequest`), adds it to or removes it from its base's merge queue
 (`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its
 head branch (`deleteRef`), each on one press of its button
-(`src/server/merge.ts`, `src/web/merge/MergeBar.tsx`).
+(`src/server/merge.ts`, `src/web/merge/MergeBlock.tsx`).
 
-- **The merge banner shows exactly when GitHub would merge now**, from
+- **The merge block shows exactly when GitHub would merge now**, from
   GitHub's facts alone (principle 7): the PR open and not a draft, the
   viewer with write, maintain or admin permission, `mergeable` MERGEABLE
   and `mergeStateStatus` CLEAN, HAS_HOOKS or UNSTABLE (as GitHub's merge
@@ -582,8 +582,14 @@ head branch (`deleteRef`), each on one press of its button
   one GitHub read; once the PR is closed, or merged with nothing
   left to delete, the page stops asking (a reopened PR shows again on
   Refresh or a reload). It is PR-level, so the since view has it too.
-  On every page of the review, pinned at the top under a join request
-  (bars push, never cover).
+  A block inside the page, never a bar at the top (the owner, 2026-12-07:
+  "It should appear above "What it does" in Overview, under the progress
+  bar in "Files changed", and instead of the "GitHub: ready to merge" in
+  the Final Verdict screen. It should be a block, not an actual banner at
+  the top"): above What it does on the Overview, under the progress bar on
+  Files changed (the since view too), and in the Final Verdict's GitHub
+  line's place, which shows as before whenever there is nothing to merge
+  (a merged PR's Delete branch shows under it).
 - **Two clicks merge.** The first click reads GitHub again and arms the
   button (yellow, "Confirm merge") for 5 s only if it still offers the
   merge on the head the page shows; otherwise the bar changes to what GitHub
