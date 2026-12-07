@@ -93,33 +93,65 @@ const SLACK_MS = 100;
 const ticks = (ms: number) =>
 	((BigInt(Math.round(ms)) + 62_135_596_800_000n) * 10_000n).toString();
 
+/** A dead process whose leftover children a sweep takes (see sweepScript). */
+export interface TreeRoot {
+	pid: number;
+	/** Its children started no earlier than this (ms): when it started. */
+	since: number;
+	/**
+	 * When it started (ms, from its CreationDate), when known: a live
+	 * process under its pid started then is still it (a member of the tree
+	 * that outlived the root), so killed too. Unknown: never killed.
+	 */
+	born?: number;
+}
+
 /**
  * The sweep's PowerShell. Plain language only (hashtables, DateTime
  * ticks), so it runs the same under Constrained Language Mode; any error
  * ends it (`Stop`, then exit 1), and every loop is bounded.
  *
- * A process is the tree's when its parent is one of the dead `pids` and it
- * started between `sinceMs` and `killedAt` (a later one is a stranger's
- * under a reused pid), or its parent is one the sweep found and it started
- * before the sweep killed that parent. Never the sweep itself.
+ * A process is the tree's when its parent is one of the `roots` and it
+ * started in that root's window, from its `since` to `untilMs` (a later
+ * one is a stranger's under a reused pid), or its parent is one the sweep
+ * found and it started before the sweep killed that parent. A live process
+ * under a root's pid is the root itself when it started at its `born`
+ * (killed, its children taken as the sweep's); else a stranger that reused
+ * the pid: never killed, and the root's window ends where it started.
+ * Never the sweep itself.
  */
-export function sweepScript(
-	pids: number[],
-	sinceMs: number,
-	killedAt: number,
-): string {
+export function sweepScript(roots: TreeRoot[], untilMs: number): string {
+	const set = roots
+		.map((r) => {
+			const pid = Math.trunc(r.pid);
+			const born = r.born === undefined ? "0" : ticks(r.born);
+			return `  $dead[${pid}] = [long]${ticks(r.since - SLACK_MS)}; $until[${pid}] = $end; $born[${pid}] = [long]${born}`;
+		})
+		.join("\n");
 	return `
 $ErrorActionPreference = 'Stop'
 try {
   $dead = @{}
-  foreach ($p in @(${pids.map((p) => Math.trunc(p)).join(",")})) { $dead[[int]$p] = $true }
+  $until = @{}
+  $born = @{}
+  $end = [long]${ticks(untilMs + SLACK_MS)}
+${set}
   $mine = @{}
-  $since = [long]${ticks(sinceMs - SLACK_MS)}
-  $until = [long]${ticks(killedAt + SLACK_MS)}
   $slack = [long]${SLACK_MS * 10_000}
   for ($i = 0; $i -lt ${SWEEP_PASSES}; $i++) {
     $all = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 10 -Property ProcessId,ParentProcessId,CreationDate)
     $found = @()
+    foreach ($p in $all) {
+      $id = [int]$p.ProcessId
+      if (-not $dead.ContainsKey($id) -or $mine.ContainsKey($id) -or $id -eq $PID -or $null -eq $p.CreationDate) { continue }
+      $at = $p.CreationDate.ToUniversalTime().Ticks
+      $off = $at - $born[$id]
+      if ($off -lt 0) { $off = -$off }
+      if ($born[$id] -gt 0 -and $off -le $slack) {
+        $mine[$id] = [long]::MaxValue
+        $found += $id
+      } elseif ($at -lt $until[$id]) { $until[$id] = $at }
+    }
     for ($j = 0; $j -lt 64; $j++) {
       $grew = $false
       foreach ($p in $all) {
@@ -127,9 +159,11 @@ try {
         $pp = [int]$p.ParentProcessId
         if ($id -eq $PID -or $dead.ContainsKey($id) -or $mine.ContainsKey($id) -or $null -eq $p.CreationDate) { continue }
         $at = $p.CreationDate.ToUniversalTime().Ticks
-        if ($at -lt $since) { continue }
-        if ($dead.ContainsKey($pp)) { $limit = $until }
-        elseif ($mine.ContainsKey($pp)) { $limit = $mine[$pp] }
+        if ($mine.ContainsKey($pp)) { $limit = $mine[$pp] }
+        elseif ($dead.ContainsKey($pp)) {
+          if ($at -lt $dead[$pp]) { continue }
+          $limit = $until[$pp]
+        }
         else { continue }
         if ($at -gt $limit) { continue }
         $mine[$id] = [long]::MaxValue
@@ -149,9 +183,10 @@ try {
 }
 
 /**
- * Kills every process `sweepScript` names as the tree's. Resolves once
- * done, or after `SWEEP_TIMEOUT_MS` (logged); never rejects (a failed
- * sweep leaves what it couldn't kill). Off Windows: nothing to do.
+ * Kills every process `sweepScript` names as the tree's, for dead `pids`
+ * that all started at `sinceMs`. Resolves once done, or after
+ * `SWEEP_TIMEOUT_MS` (logged); never rejects (a failed sweep leaves what
+ * it couldn't kill). Off Windows: nothing to do.
  */
 export function sweepOrphans(
 	pids: number[],
@@ -159,23 +194,173 @@ export function sweepOrphans(
 	killedAt = Date.now(),
 	options: { detached?: boolean } = {},
 ): Promise<void> {
-	if (process.platform !== "win32" || pids.length === 0)
+	return sweepTree(
+		pids.map((pid) => ({ pid, since: sinceMs })),
+		killedAt,
+		options,
+	);
+}
+
+/** sweepOrphans with a window per root (TreeRoot). */
+export function sweepTree(
+	roots: TreeRoot[],
+	untilMs: number,
+	options: { detached?: boolean } = {},
+): Promise<void> {
+	if (process.platform !== "win32" || roots.length === 0)
 		return Promise.resolve();
 	return runBounded(
 		"powershell",
-		[
-			"-NoProfile",
-			"-NonInteractive",
-			"-Command",
-			sweepScript(pids, sinceMs, killedAt),
-		],
+		["-NoProfile", "-NonInteractive", "-Command", sweepScript(roots, untilMs)],
 		{ ...options, timeoutMs: SWEEP_TIMEOUT_MS },
+	).then(() => {});
+}
+
+/** Epoch ms of .NET ticks (sweepScript's `ticks`, reversed). */
+const fromTicks = (t: bigint) => Number(t / 10_000n) - 62_135_596_800_000;
+
+/**
+ * The snapshot's PowerShell: every live descendant of `root` started
+ * since `sinceMs` (each after its parent), one "pid ticks" line each, its
+ * CreationDate in .NET ticks. Plain language, bounded, `exit 1` on error.
+ */
+export function treeScript(root: number, sinceMs: number): string {
+	return `
+$ErrorActionPreference = 'Stop'
+try {
+  $in = @{}
+  $in[${Math.trunc(root)}] = [long]${ticks(sinceMs - SLACK_MS)}
+  $all = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 10 -Property ProcessId,ParentProcessId,CreationDate)
+  for ($j = 0; $j -lt 64; $j++) {
+    $grew = $false
+    foreach ($p in $all) {
+      $id = [int]$p.ProcessId
+      $pp = [int]$p.ParentProcessId
+      if ($id -eq $PID -or $in.ContainsKey($id) -or -not $in.ContainsKey($pp) -or $null -eq $p.CreationDate) { continue }
+      $at = $p.CreationDate.ToUniversalTime().Ticks
+      if ($at -lt $in[$pp]) { continue }
+      $in[$id] = $at
+      [Console]::Out.WriteLine("$id $at")
+      $grew = $true
+    }
+    if (-not $grew) { break }
+  }
+} catch { exit 1 }
+`;
+}
+
+/** A live member of a tree, as a snapshot saw it: its pid and start (ms). */
+export interface TreeMember {
+	pid: number;
+	born: number;
+}
+
+/** treeScript's lines; anything else is skipped. */
+export function parseTree(out: string): TreeMember[] {
+	const members: TreeMember[] = [];
+	for (const line of out.split(/\r?\n/)) {
+		const m = /^(\d+) (\d+)$/.exec(line.trim());
+		if (!m) continue;
+		members.push({
+			pid: Number(m[1]),
+			born: fromTicks(BigInt(m[2] as string)),
+		});
+	}
+	return members;
+}
+
+/**
+ * The live descendants of `root` (TreeMember), started since `sinceMs`.
+ * Never rejects: a failed or cut look finds none. Off Windows: none.
+ */
+export async function snapshotTree(
+	root: number,
+	sinceMs: number,
+): Promise<TreeMember[]> {
+	if (process.platform !== "win32") return [];
+	const out = await runBounded(
+		"powershell",
+		["-NoProfile", "-NonInteractive", "-Command", treeScript(root, sinceMs)],
+		{ timeoutMs: SWEEP_TIMEOUT_MS, capture: true },
 	);
+	return parseTree(out ?? "");
+}
+
+/**
+ * A Windows agent's tree after its root exited by itself (a crash, CAR-411):
+ * no taskkill names its pids, and a process gone leaves no trace of its
+ * children but their parent's pid. So, while the tree runs, `learn` takes
+ * one snapshot of its members (the agent under a .cmd shim, its own
+ * layers); once the root exits unsignalled, `exited` sweeps the children
+ * of the root and of every member, each in its own window (the root's
+ * start, or the member's, to the exit), a member still running included:
+ * the root's pid and start time, so never a process that reused a pid.
+ * After a `signalled` stop, killWindowsTree's sweep has it: none.
+ */
+export class TreeWatch {
+	#members: Promise<TreeMember[]> = Promise.resolve([]);
+	#signalled = false;
+	#exited = false;
+
+	constructor(
+		private readonly root: number,
+		private readonly spawnedAt: number,
+		private readonly deps: {
+			snapshot: typeof snapshotTree;
+			sweep: typeof sweepTree;
+		} = { snapshot: snapshotTree, sweep: sweepTree },
+	) {}
+
+	/**
+	 * Takes the snapshot (once the tree is up); a later call takes it
+	 * again. Settles once taken (never rejects).
+	 */
+	learn(): Promise<void> {
+		if (this.#exited || this.#signalled) return Promise.resolve();
+		this.#members = this.deps.snapshot(this.root, this.spawnedAt);
+		return this.#members.then(
+			() => {},
+			() => {},
+		);
+	}
+
+	/** crb signalled the tree: its kill sweeps it. */
+	signalled(): void {
+		this.#signalled = true;
+	}
+
+	/**
+	 * The root exited (at `at`): the sweep of what it left, once the
+	 * snapshot under way is done; null when signalled (or already swept).
+	 * Never rejects.
+	 */
+	exited(at = Date.now()): Promise<void> | null {
+		if (this.#signalled || this.#exited) return null;
+		this.#exited = true;
+		const root: TreeRoot = { pid: this.root, since: this.spawnedAt };
+		return this.#members
+			.catch(() => [])
+			.then((members) =>
+				this.deps.sweep(
+					[
+						root,
+						...members.map((m) => ({
+							pid: m.pid,
+							since: m.born,
+							born: m.born,
+						})),
+					],
+					at,
+				),
+			)
+			.catch(() => {});
+	}
 }
 
 /**
  * Runs a command to its end, or kills it after `timeoutMs` and says so.
- * Resolves either way. `detached`: it may outlive this process (unref'd,
+ * Resolves either way: with its stdout when `capture` (what it wrote before
+ * a cut), else undefined. `detached`: it may outlive this process (unref'd,
  * its own job on Windows), so the timeout doesn't apply.
  */
 export function runBounded(
@@ -184,33 +369,40 @@ export function runBounded(
 	options: {
 		timeoutMs: number;
 		detached?: boolean;
+		capture?: boolean;
 		log?: (line: string) => void;
 	},
-): Promise<void> {
+): Promise<string | undefined> {
 	const log =
 		options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 	return new Promise((resolve) => {
+		const capture = options.capture === true && !options.detached;
 		const proc = spawn(command, args, {
-			stdio: "ignore",
+			stdio: ["ignore", capture ? "pipe" : "ignore", "ignore"],
 			windowsHide: true,
 			detached: options.detached === true,
 		});
 		if (options.detached) {
 			proc.unref();
 			proc.once("error", () => {});
-			resolve();
+			resolve(undefined);
 			return;
 		}
+		let out = "";
+		proc.stdout?.on("data", (d: Buffer) => {
+			out += d.toString();
+		});
+		const result = () => (capture ? out : undefined);
 		const timer = setTimeout(() => {
 			log(
 				`crb: the sweep for a killed process tree was cut short after ${options.timeoutMs} ms`,
 			);
 			proc.kill();
-			resolve();
+			resolve(result());
 		}, options.timeoutMs);
 		const done = () => {
 			clearTimeout(timer);
-			resolve();
+			resolve(result());
 		};
 		proc.once("error", done);
 		proc.once("close", done);
