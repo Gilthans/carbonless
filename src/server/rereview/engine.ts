@@ -10,6 +10,7 @@ import { type MdBlock, markdownBlocks } from "../../shared/markdownBlocks.js";
 import {
 	clusterAt,
 	cutRunsAtBlocks,
+	cutSinceHunks,
 	fileLevelSides,
 	lineRuns,
 	type SincePiece,
@@ -59,7 +60,7 @@ import {
 import { detectShape, type Shape } from "./shape.js";
 
 /** Bumped when the engine's cached, state-free result could change for the same inputs. */
-const ENGINE_VERSION = 16;
+const ENGINE_VERSION = 17;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -1417,6 +1418,14 @@ function sinceFileHunks(
 				b < c.oldStart + c.oldCount,
 		)?.key;
 	};
+	// Removed lines keyed by where they sit (its group's or its interdiff
+	// cluster's first addition, the cluster at its place) that no base line
+	// places (placedOrLeft: a line the compared patch set added, or one the
+	// maps can't place), so none of any cluster's own lines: the cut may let
+	// them read with the cluster that replaced them (cutSinceHunks). A line
+	// placed in the base may be its cluster's own: it keeps its key. By old
+	// number: the Markdown cut copies.
+	const placedBy = new Set<number>();
 	for (const hunk of hunks) {
 		// The first added line's key of each interdiff cluster, for its
 		// removed lines; in a Markdown file, of each of its block groups
@@ -1437,15 +1446,20 @@ function sinceFileHunks(
 		for (const line of hunk.lines) {
 			if (!line.clusterKey?.startsWith(TEMP)) continue;
 			const temp = line.clusterKey;
-			const key =
+			const own =
 				line.kind === "add"
 					? addKey(line)
 					: file.conflict
 						? byOld.get(line.oldNo as number)
-						: (gone(goneOld[line.oldNo as number]) ??
-							removedBy(line) ??
-							groupAdd.get(groupOf(line)) ??
-							firstAdd.get(temp));
+						: (gone(goneOld[line.oldNo as number]) ?? removedBy(line));
+			const near =
+				own !== undefined || line.kind === "add" || file.conflict
+					? undefined
+					: (groupAdd.get(groupOf(line)) ?? firstAdd.get(temp));
+			if (near !== undefined && placedOrLeft(line) === undefined) {
+				placedBy.add(line.oldNo as number);
+			}
+			const key = own ?? near;
 			if (key === undefined) delete line.clusterKey;
 			else line.clusterKey = key;
 		}
@@ -1458,7 +1472,12 @@ function sinceFileHunks(
 				if (line.newNo !== undefined) before = line.newNo;
 				else if (line.kind === "del" && line.clusterKey === undefined) {
 					const at = clusterAt(targetClusters, before);
-					if (at) line.clusterKey = at.key;
+					if (at) {
+						line.clusterKey = at.key;
+						if (placedOrLeft(line) === undefined) {
+							placedBy.add(line.oldNo as number);
+						}
+					}
 				}
 			}
 		}
@@ -1480,14 +1499,25 @@ function sinceFileHunks(
 				new: blocksOfSide(file.newLines),
 			})
 		: hunks;
-	// The keys are final here: the view matches these same arrays (its `~`
-	// rows), so the pieces' cut and its rows agree, the cap's per-run
-	// fallback included.
-	const pieces = sincePieces(
+	// Then each region is cut into the pieces it shows (cutSinceHunks,
+	// CAR-429): a removed line and the added lines it pairs with stay in
+	// one piece, its lines laid out removed then added and keyed alike.
+	// The cut keeps each side's order, so the view's matching over the cut
+	// lines (its `~` rows) is the one the cut used, and the pieces' cut and
+	// its rows agree; a hunk matched per run (the cap's fallback) isn't
+	// regrouped, so its runs, and its twins, stay as they are.
+	const cut = cutSinceHunks(
 		shown,
 		targetClusters,
-		() => ({ baseNo: placedOrLeft }),
 		sinceWhitespace(traced, entry.path, file, shown, sources, targetClusters),
+		(line) => line.kind === "del" && placedBy.has(line.oldNo as number),
+	);
+	const sinceHunks = cut.hunks;
+	const pieces = sincePieces(
+		sinceHunks,
+		targetClusters,
+		() => ({ baseNo: placedOrLeft }),
+		cut.ws,
 	);
 	// A removed line's GitHub line on the head (LEFT, in the base): what a
 	// comment on it posts with, never its number here (CAR-217). A
@@ -1505,7 +1535,7 @@ function sinceFileHunks(
 	const kept = file.conflict
 		? undefined
 		: traced.lineKeys.earlierKept?.[file.oldPath ?? file.path];
-	for (const hunk of shown) {
+	for (const hunk of sinceHunks) {
 		for (const line of hunk.lines) {
 			if (kept && line.kind === "context" && line.oldNo !== undefined) {
 				const n = line.oldNo;
@@ -1529,7 +1559,7 @@ function sinceFileHunks(
 	// An added or context line GitHub's diff (the head's, against its
 	// merge base: the target's clusters, with their context) hasn't: it
 	// reads as the base there, so GitHub refuses a comment on it (CAR-293).
-	for (const hunk of shown) {
+	for (const hunk of sinceHunks) {
 		for (const line of hunk.lines) {
 			if (line.newNo === undefined) continue;
 			if (!inDiffHunks(targetClusters, line.newNo, file.newLines.length)) {
@@ -1538,7 +1568,7 @@ function sinceFileHunks(
 		}
 	}
 	return {
-		hunks: shown,
+		hunks: sinceHunks,
 		newLineCount: file.newLines.length,
 		pieces,
 		...(file.markdown ? { markdownBlocks: true as const } : {}),

@@ -16,11 +16,14 @@ import {
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
+	restLeft,
 	type SinceFileAction,
 	type SincePiece,
+	settleSinceMark,
 	sinceFileChange,
+	sinceMarkChanges,
 	sinceMarkRest,
-	sinceOnlyPieces,
+	sinceMarkSides,
 	sinceToggleChange,
 	toggleChange,
 } from "../../shared/pieces";
@@ -890,19 +893,31 @@ export function FileDiff(props: {
 	// never a cluster's; like one, the last thing left finishes the file.
 	const sinceMark = (piece: SincePiece, cross: boolean) => {
 		if (props.since === undefined) return;
-		mark([
-			sinceToggleChange(props.sinceMarks, props.since, file.path, piece, cross),
-		]);
+		// A piece of a cluster that also shows lines none of its own
+		// (CAR-429): its lines on the cluster and the rest on the since mark,
+		// as one.
+		mark(
+			sinceMarkChanges(
+				file.clusters,
+				piece,
+				props.sinceMarks,
+				props.since,
+				file.path,
+				cross,
+			),
+		);
 	};
 	const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
 	// In the since view the file's pieces that own no line of its clusters
 	// (gone, reverted, removed) are its too: the header's actions mark and
 	// reset them with the clusters (CAR-155), on the file's since mark.
 	const since = props.since;
+	// ... and so are the rests of its clusters' pieces (lines none of the
+	// cluster's, CAR-429), on the same since mark.
 	const onlyPieces =
 		since === undefined
 			? []
-			: sinceOnlyPieces(
+			: sinceMarkSides(
 					props.sincePieces ?? [],
 					new Set(file.clusters.map((c) => c.key)),
 				);
@@ -928,7 +943,18 @@ export function FileDiff(props: {
 						action,
 					),
 				].filter((c) => c !== null);
-	const piecesLeft = sinceChange("reviewed").length > 0;
+	// A piece with a rest that reads unreviewed (its owned lines and its
+	// rest marked two ways, CAR-429) is left too, whatever its cluster says.
+	const piecesLeft =
+		sinceChange("reviewed").length > 0 ||
+		(since !== undefined &&
+			restLeft(
+				file.clusters,
+				props.sincePieces ?? [],
+				props.sinceMarks,
+				since,
+				file.path,
+			));
 	const left = unreviewed.length > 0 || piecesLeft;
 	// Each action is a toggle: it marks what's unreviewed; once nothing is
 	// (the file is finished: no cluster and no piece left), it resets its
@@ -961,15 +987,30 @@ export function FileDiff(props: {
 		!wholeMarks && props.sinceInfo?.fileLevelSince === true
 			? unreviewed.filter((c) => c.kind === "file")
 			: [];
-	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => [
-		...(wholeMarks
-			? unreviewed.map((c) => ({ key: c.key, state }))
-			: [
-					...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
-					...levelSince.map((c) => ({ key: c.key, state })),
-				]),
-		...sinceChange(state),
-	];
+	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => {
+		const changes = [
+			...(wholeMarks
+				? unreviewed.map((c) => ({ key: c.key, state }))
+				: [
+						...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
+						...levelSince.map((c) => ({ key: c.key, state })),
+					]),
+			...sinceChange(state),
+		];
+		// Every piece left in one state, never its lines one way and its
+		// rest another (CAR-429).
+		return since === undefined || wholeMarks
+			? changes
+			: settleSinceMark(
+					file.clusters,
+					props.sincePieces ?? [],
+					changes,
+					props.sinceMarks,
+					since,
+					file.path,
+					state,
+				);
+	};
 	// The since view's answer on its way: what the header would mark isn't
 	// known yet, so its marks wait, spinning in place (principle 8).
 	const marksPending =

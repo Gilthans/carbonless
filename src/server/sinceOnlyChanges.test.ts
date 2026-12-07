@@ -7,13 +7,13 @@ import { prView } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import {
-	pieceState,
 	type SincePiece,
 	sinceOnlyPieces,
 	sinceOnlyState,
+	sincePieceChanges,
+	sincePieceState,
 	sinceToggleChange,
 	sinceUnits,
-	toggleChange,
 } from "../shared/pieces";
 import type { FileHunks, RereviewAnswer, ReviewView } from "../shared/types";
 import { Session } from "./session";
@@ -173,8 +173,16 @@ describe("lines unchanged since PS1 but unreviewed there show only in the full d
 		for (const p of pieces) {
 			const cluster = clusterOf(p.key);
 			if (!cluster || !p.owns) continue;
-			if (pieceState(cluster, p.owns) !== "unreviewed") continue;
-			view = await s.setStates(view.revision, [toggleChange(cluster, p.owns)]);
+			if (
+				sincePieceState(cluster, p, view.sinceMarks, 1, PATH) !== "unreviewed"
+			) {
+				continue;
+			}
+			// As the page does: a piece's rest with it (CAR-429).
+			view = await s.setStates(
+				view.revision,
+				sincePieceChanges(cluster, p, view.sinceMarks, 1, PATH),
+			);
 		}
 		const keys = new Set(fileOf(view).clusters.map((c) => c.key));
 		for (const p of sinceOnlyPieces(pieces, keys)) {
