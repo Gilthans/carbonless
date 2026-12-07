@@ -1,4 +1,4 @@
-import { readFile, rm, stat } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Attrs, SpanContext, Tracer } from "../trace.js";
 
@@ -168,12 +168,16 @@ export async function takeUpdateTrace(
 	nowMs: number = Date.now(),
 ): Promise<UpdateTrace | null> {
 	const read = async (file: string) => {
+		// One handle: its size and its bytes are the same file's.
+		let handle: Awaited<ReturnType<typeof open>> | null = null;
 		try {
-			if ((await stat(file)).size > TRACE_MAX_BYTES) return null;
-			return await readFile(file, "utf8");
+			handle = await open(file, "r");
+			if ((await handle.stat()).size > TRACE_MAX_BYTES) return null;
+			return await handle.readFile("utf8");
 		} catch {
 			return null;
 		} finally {
+			await handle?.close().catch(() => {});
 			await rm(file, { force: true }).catch(() => {});
 		}
 	};
