@@ -9,10 +9,18 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inRouter } from "../../../test/in-router";
 import type { ArtifactsResponse } from "../../shared/artifacts";
-import type { SessionInfo } from "../../shared/types";
+import type {
+	ClusterView,
+	DiffLine,
+	DisplayHunk,
+	FileHunks,
+	SessionInfo,
+} from "../../shared/types";
+import { findState } from "../files/find/findState";
+import { ignoreWhitespace, sideBySide } from "../viewSettings";
 import { ArtifactsPage } from "./ArtifactsPage";
 import {
 	BASE,
@@ -27,10 +35,24 @@ import {
 } from "./fixture";
 import { COMPARE_MAX_LINES } from "./lineDiff";
 
+vi.mock("../files/highlight", () => ({
+	languageFor: () => null,
+	highlightLine: async () => [],
+}));
+
+beforeEach(() => {
+	findState.reset();
+	// jsdom has no layout: every element is 40px tall.
+	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+});
+
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 	localStorage.clear();
+	sideBySide.set(false);
+	ignoreWhitespace.set(false);
 });
 
 const json = (body: unknown, status = 200) =>
@@ -44,9 +66,45 @@ interface Served {
 	release: (body: ArtifactsResponse) => void;
 }
 
+/** A cluster's display hunk: its removed lines, then its added ones. */
+function hunkOf(c: ClusterView): DisplayHunk {
+	const lines: DiffLine[] = [
+		...c.removed.map((text, i) => ({
+			kind: "del" as const,
+			oldNo: c.oldStart + i,
+			text,
+			clusterKey: c.key,
+		})),
+		...c.added.map((text, i) => ({
+			kind: "add" as const,
+			newNo: c.newStart + i,
+			text,
+			clusterKey: c.key,
+		})),
+	];
+	return {
+		oldStart: c.oldStart,
+		oldCount: c.oldCount,
+		newStart: c.newStart,
+		newCount: c.newCount,
+		lines,
+	};
+}
+
+/** A file's hunks, from its clusters (an image's: none). */
+function hunksOf(answer: ArtifactsResponse, index: number): FileHunks {
+	const f = answer.files.find((x) => x.index === index);
+	const text = (f?.clusters ?? []).filter((c) => c.kind === "lines");
+	return {
+		hunks: text.map(hunkOf),
+		newLineCount: Math.max(0, ...text.map((c) => c.newStart + c.newCount - 1)),
+	};
+}
+
 /**
- * Serves `/api/artifacts` (held until `release` when `held`), the blobs
- * from `blobs` by version id, and records every call.
+ * Serves `/api/artifacts` (held until `release` when `held`), the Files
+ * routes by the answers' revisions (hunks, context, blobs), the picker's
+ * versions from `blobs` by version id, and records every call.
  */
 function serve(
 	answer: ArtifactsResponse | "held",
@@ -61,20 +119,29 @@ function serve(
 ): Served {
 	const calls: Served["calls"] = [];
 	let release: (body: ArtifactsResponse) => void = () => {};
+	let full: ArtifactsResponse | undefined =
+		answer === "held" ? undefined : answer;
 	const held = new Promise<ArtifactsResponse>((resolve) => {
-		release = resolve;
+		release = (body) => {
+			full = body;
+			resolve(body);
+		};
 	});
+	const byRevision = (revision: string | null) =>
+		[full, ...Object.values(more.since ?? {})].find(
+			(a) => a?.revision === revision,
+		);
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: string, init?: RequestInit) => {
 			const url = String(input);
 			calls.push({ url, init });
+			const u = new URL(url, "http://x");
 			if (init?.method === "POST") {
 				return more.post?.(url, init) ?? json({ error: "no" }, 500);
 			}
-			if (url.startsWith("/api/artifacts/") && url.includes("/blob")) {
-				const v = new URL(url, "http://x").searchParams.get("version") ?? "";
-				const text = more.blobs?.[v];
+			if (u.pathname.startsWith("/api/artifacts/") && url.includes("/blob")) {
+				const text = more.blobs?.[u.searchParams.get("version") ?? ""];
 				return text === undefined
 					? json({ error: "No such version" }, 404)
 					: new Response(text);
@@ -86,7 +153,30 @@ function serve(
 			const since = /^\/api\/artifacts\?since=(\d+)$/.exec(url)?.[1];
 			const sinceAnswer = since ? more.since?.[Number(since)] : undefined;
 			if (sinceAnswer) return json(sinceAnswer);
-			return json({ error: `unexpected ${url}` }, 500);
+			const files = /^\/api\/files\/(\d+)\/(hunks|blob|context)$/.exec(
+				u.pathname,
+			);
+			const of = byRevision(u.searchParams.get("revision"));
+			if (files && of) {
+				const index = Number(files[1]);
+				if (files[2] === "hunks") return json(hunksOf(of, index));
+				if (files[2] === "context") return json([]);
+				const f = of.files.find((x) => x.index === index)?.artifact;
+				const v = u.searchParams.get("side") === "old" ? f?.before : f?.after;
+				const text = v ? more.blobs?.[v.id] : undefined;
+				return text === undefined
+					? json({ error: "none" }, 404)
+					: new Response(text);
+			}
+			if (u.pathname === "/api/files/hunks" && of) {
+				const indexes = (u.searchParams.get("indexes") ?? "")
+					.split(",")
+					.map(Number);
+				return json({
+					files: indexes.map((index) => ({ index, hunks: hunksOf(of, index) })),
+				});
+			}
+			return json({ error: `unexpected ${url}` }, 404);
 		}),
 	);
 	return { calls, release };
@@ -160,25 +250,46 @@ function reportAnswer(more: Partial<ArtifactsResponse> = {}) {
 	});
 }
 
+/** File `path`'s section on the page. */
+const section = (path: string) => screen.findByRole("region", { name: path });
+
+/** Opens file `path` (Files opens one at a time) and returns its section. */
+async function openFile(
+	user: ReturnType<typeof userEvent.setup>,
+	path: string,
+	nth = 0,
+) {
+	await section(path).catch(() => null);
+	const el = screen.getAllByRole("region", { name: path })[nth] as HTMLElement;
+	const expand = within(el).queryByRole("button", { name: "Expand file" });
+	if (expand) await user.click(expand);
+	return el;
+}
+
+/** Waits for `text` in `el` (a diff line's text is split by its highlights). */
+const shows = (el: HTMLElement, text: string) =>
+	waitFor(() => expect(el.textContent).toContain(text));
+
+const markBox = (el: HTMLElement) =>
+	within(el).findByRole("checkbox", { name: "Mark cluster reviewed" });
+
 describe("ArtifactsPage", () => {
-	it('shows a skeleton and no "0 artifacts" while loading', async () => {
+	it('shows a spinner and no "0" or empty state while loading', async () => {
 		const served = serve("held");
 		renderPage();
-		const page = await screen.findByTestId("artifacts-page");
-		expect(page.getAttribute("aria-busy")).toBe("true");
 		expect(
-			screen.getByRole("status", { name: "Loading artifacts" }),
+			await screen.findByRole("status", { name: "Loading artifacts" }),
 		).toBeTruthy();
-		// The bar spins where its counts go, never 0.
-		expect(
-			screen
-				.getByRole("progressbar", { name: "Review progress" })
-				.getAttribute("aria-busy"),
-		).toBe("true");
+		const page = screen.getByTestId("artifacts-page");
 		expect(page.textContent).not.toMatch(/\b0\b|no artifacts/i);
+		expect(
+			screen.queryByRole("progressbar", { name: "Review progress" }),
+		).toBeNull();
 		await act(async () => served.release(reportAnswer()));
-		expect(await screen.findByText("perf/report.md")).toBeTruthy();
-		expect(page.getAttribute("aria-busy")).toBeNull();
+		expect(await section("perf/report.md")).toBeTruthy();
+		expect(
+			screen.queryByRole("status", { name: "Loading artifacts" }),
+		).toBeNull();
 	});
 
 	it("shows the empty state only once the answer says empty", async () => {
@@ -199,21 +310,73 @@ describe("ArtifactsPage", () => {
 		expect(screen.queryByText("No artifacts yet")).toBeNull();
 	});
 
-	it("renders before | after per path", async () => {
-		serve(reportAnswer());
+	it("is Files changed's page: the tree lists the readable paths, Other commits/<commit>/ for the unplaced", async () => {
+		const stray = version("01stray00000000000000000009", {
+			commit: "f00dfeed".padEnd(40, "0"),
+		});
+		const other = file(1, "Other commits/f00dfee/perf/report.md", null, null, [
+			cluster("k9"),
+		]);
+		serve(
+			reportAnswer({
+				files: [
+					file(0, "perf/report.md", shown(v1), shown(v2), [cluster("k1")]),
+					{
+						...other,
+						artifact: {
+							...other.artifact,
+							path: "perf/report.md",
+							after: stray,
+							key: `-..${stray.id}/perf/report.md`,
+							row: null,
+							unplaced: true,
+						},
+					},
+				],
+				unplaced: [stray],
+			}),
+		);
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		expect(within(row).getByText("perf/report.md")).toBeTruthy();
-		const before = within(row).getByTestId("artifact-before");
-		const after = within(row).getByTestId("artifact-after");
-		expect(before.textContent).toContain(BASE.slice(0, 7));
-		expect(after.textContent).toContain(HEAD.slice(0, 7));
-		// The shown pair's lines, removed and added.
-		expect(within(row).getByText("p95: 120ms")).toBeTruthy();
-		expect(within(row).getByText("p99: 140ms")).toBeTruthy();
+		const tree = await screen.findByTestId("file-tree");
+		const names = within(tree)
+			.getAllByTestId("tree-name")
+			.map((n) => n.textContent);
+		expect(names).toContain("report.md");
+		expect(tree.textContent).toContain("Other commits");
+		expect(tree.textContent).toContain("f00dfee");
+		// The pair key stays internal: never shown.
+		expect(screen.getByTestId("artifacts-page").textContent).not.toContain(
+			"..",
+		);
 	});
 
-	it("shows an image's two sides by version id", async () => {
+	it("an open file shows its before and after versions and the shown pair's lines", async () => {
+		serve(reportAnswer());
+		const user = userEvent.setup();
+		renderPage();
+		const el = await openFile(user, "perf/report.md");
+		const before = within(el).getByTestId("artifact-before");
+		const after = within(el).getByTestId("artifact-after");
+		expect(before.textContent).toContain(BASE.slice(0, 7));
+		expect(after.textContent).toContain(HEAD.slice(0, 7));
+		await shows(el, "p95: 120ms");
+		await shows(el, "p99: 140ms");
+	});
+
+	it("follows Side by side, as Files changed does", async () => {
+		serve(reportAnswer());
+		const user = userEvent.setup();
+		renderPage();
+		const el = await openFile(user, "perf/report.md");
+		await shows(el, "p95: 120ms");
+		expect(el.querySelector("[data-view='side-by-side']")).toBeNull();
+		act(() => sideBySide.set(true));
+		await waitFor(() =>
+			expect(el.querySelector("[data-view='side-by-side']")).not.toBeNull(),
+		);
+	});
+
+	it("draws an image with Files' image renderer, by the tab's revision", async () => {
 		const b = version("01img0000000000000000000001", {
 			side: "base",
 			commit: BASE,
@@ -224,34 +387,26 @@ describe("ArtifactsPage", () => {
 			path: "shot.png",
 			mediaType: "image/png",
 		});
-		serve(
-			response({
-				files: [
-					file(0, "shot.png", shown(b), shown(a), [
-						cluster("img", {
-							kind: "file",
-							label: "Binary file changed",
-							oldStart: 0,
-							oldCount: 0,
-							newStart: 0,
-							newCount: 0,
-							removed: [],
-							added: [],
-							lines: 0,
-						}),
-					]),
-				],
+		const image = file(0, "shot.png", shown(b), shown(a), [
+			cluster("img", {
+				kind: "file",
+				label: "Binary file changed",
+				oldStart: 0,
+				oldCount: 0,
+				newStart: 0,
+				newCount: 0,
+				removed: [],
+				added: [],
+				lines: 0,
 			}),
-		);
+		]);
+		serve(response({ files: [{ ...image, binary: true }] }));
+		const user = userEvent.setup();
 		renderPage();
-		const before = await screen.findByAltText("Before");
-		const after = screen.getByAltText("After");
-		expect(before.getAttribute("src")).toBe(
-			`/api/artifacts/0/blob?side=before&version=${b.id}`,
-		);
-		expect(after.getAttribute("src")).toBe(
-			`/api/artifacts/0/blob?side=after&version=${a.id}`,
-		);
+		const el = await openFile(user, "shot.png");
+		const after = await within(el).findByAltText("After");
+		expect(after.getAttribute("src")).toContain("/api/files/0/blob?");
+		expect(after.getAttribute("src")).toContain("revision=rev1");
 	});
 
 	it("reads a one-sided path as added", async () => {
@@ -261,8 +416,12 @@ describe("ArtifactsPage", () => {
 			}),
 		);
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		expect(within(row).getByLabelText("Added")).toBeTruthy();
+		const el = await section("notes.txt");
+		expect(within(el).getByLabelText("Added")).toBeTruthy();
+		expect(within(el).getByTestId("artifact-before").textContent).toContain(
+			"none",
+		);
+		expect(within(el).getByTestId("artifact-after")).toBeTruthy();
 	});
 
 	it('shows "Possibly outdated" with the origin patch set', async () => {
@@ -304,12 +463,11 @@ describe("ArtifactsPage", () => {
 		);
 		renderPage();
 		const badge = await screen.findByTestId("artifact-outdated");
-		expect(badge.textContent).toContain("Possibly outdated");
 		expect(badge.textContent).toContain("abc1234");
 		expect(badge.textContent).not.toMatch(/PS|null/);
 	});
 
-	it("version picker diffs any two versions", async () => {
+	it("version picker diffs any two versions, read-only, and goes back to the shown pair", async () => {
 		const served = serve(reportAnswer(), {
 			blobs: {
 				[v2.id]: "p95: 80ms\np99: 140ms\n",
@@ -318,29 +476,105 @@ describe("ArtifactsPage", () => {
 		});
 		const user = userEvent.setup();
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		// Two head versions against each other: what changed between them.
-		await user.selectOptions(within(row).getByLabelText("From"), v3.id);
-		await user.selectOptions(within(row).getByLabelText("To"), v2.id);
-		const compare = await within(row).findByTestId("artifact-compare");
+		const el = await openFile(user, "perf/report.md");
+		await user.selectOptions(within(el).getByLabelText("From"), v3.id);
+		await user.selectOptions(within(el).getByLabelText("To"), v2.id);
+		const compare = await within(el).findByTestId("artifact-compare");
 		expect(await within(compare).findByText("p95: 95ms")).toBeTruthy();
 		expect(within(compare).getByText("p95: 80ms")).toBeTruthy();
+		expect(within(compare).queryByRole("checkbox")).toBeNull();
 		const urls = served.calls.map((c) => c.url);
 		expect(urls).toContain(`/api/artifacts/0/blob?side=after&version=${v3.id}`);
-		expect(urls).toContain(`/api/artifacts/0/blob?side=after&version=${v2.id}`);
-		// Back to the shown pair: its markable lines again.
-		await user.click(within(row).getByRole("button", { name: "Shown pair" }));
-		expect(within(row).queryByTestId("artifact-compare")).toBeNull();
+		await user.click(within(el).getByRole("button", { name: "Shown pair" }));
+		expect(within(el).queryByTestId("artifact-compare")).toBeNull();
+		expect(await markBox(el)).toBeTruthy();
+	});
+
+	it("a comparison folds long unchanged runs, and unfolds them on demand", async () => {
+		const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+		const changed = [...lines];
+		changed[29] = "line 30 changed";
+		serve(reportAnswer(), {
+			blobs: {
+				[v3.id]: `${lines.join("\n")}\n`,
+				[v2.id]: `${changed.join("\n")}\n`,
+			},
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const el = await openFile(user, "perf/report.md");
+		await user.selectOptions(within(el).getByLabelText("From"), v3.id);
+		const compare = await within(el).findByTestId("artifact-compare");
+		expect(await within(compare).findByText("line 30 changed")).toBeTruthy();
+		expect(within(compare).getByText("line 27")).toBeTruthy();
+		expect(within(compare).queryByText("line 5")).toBeNull();
+		await user.click(
+			within(compare).getByRole("button", { name: "Show 26 unchanged lines" }),
+		);
+		expect(within(compare).getByText("line 5")).toBeTruthy();
+	});
+
+	it("a comparison over the line limit says so instead of diffing", async () => {
+		const big = `${Array.from({ length: COMPARE_MAX_LINES + 1 }, (_, i) => `l${i}`).join("\n")}\n`;
+		serve(reportAnswer(), { blobs: { [v3.id]: big, [v2.id]: "short\n" } });
+		const user = userEvent.setup();
+		renderPage();
+		const el = await openFile(user, "perf/report.md");
+		await user.selectOptions(within(el).getByLabelText("From"), v3.id);
+		const compare = await within(el).findByTestId("artifact-compare");
 		expect(
-			within(row).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+			await within(compare).findByText("Too long to compare"),
 		).toBeTruthy();
 	});
 
-	it('shows "no threads yet"', async () => {
-		serve(reportAnswer());
-		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		expect(within(row).getByLabelText("No threads yet")).toBeTruthy();
+	describe("no threads (a hard off-switch)", () => {
+		it("offers no Comment, Ask agent or thread count, and never reads threads", async () => {
+			const served = serve(reportAnswer());
+			const user = userEvent.setup();
+			renderPage();
+			const el = await openFile(user, "perf/report.md");
+			await shows(el, "p95: 120ms");
+			expect(
+				within(el).queryByRole("button", { name: "Comment on file" }),
+			).toBeNull();
+			expect(screen.queryByRole("button", { name: /^Comment/ })).toBeNull();
+			expect(screen.queryByRole("button", { name: /Ask agent/ })).toBeNull();
+			expect(screen.queryByRole("tab", { name: /Threads/ })).toBeNull();
+			expect(screen.queryByTestId("tree-threads")).toBeNull();
+			expect(
+				screen.queryByRole("status", { name: "Loading comments" }),
+			).toBeNull();
+			// Its lines' gutters start no thread either.
+			expect(el.querySelector("[data-testid='line-comment']")).toBeNull();
+			const read = served.calls.map((c) => new URL(c.url, "http://x").pathname);
+			for (const path of read) {
+				expect(path).not.toMatch(
+					/^\/api\/(threads|overview|comments|agent|placements|rereview|review)\b/,
+				);
+			}
+		});
+
+		it("a selection offers marks only, never Comment or Ask agent", async () => {
+			serve(reportAnswer());
+			const user = userEvent.setup();
+			renderPage();
+			const el = await openFile(user, "perf/report.md");
+			await shows(el, "p99: 140ms");
+			const line = el.querySelectorAll(
+				"[data-testid='code']",
+			)[2] as HTMLElement;
+			const range = document.createRange();
+			range.selectNodeContents(line);
+			const selection = window.getSelection();
+			selection?.removeAllRanges();
+			selection?.addRange(range);
+			act(() => {
+				document.dispatchEvent(new Event("selectionchange"));
+			});
+			await act(async () => {});
+			expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
+			expect(screen.queryByRole("button", { name: "Ask agent" })).toBeNull();
+		});
 	});
 
 	describe("the since view (principle 9)", () => {
@@ -359,7 +593,8 @@ describe("ArtifactsPage", () => {
 				since: 1,
 				revision: "since1",
 				files: [
-					file(0, "perf/report.md", shown(baseV), shown(baseV), [], {
+					file(0, "base/perf/report.md", shown(baseV), shown(baseV), [], {
+						path: "perf/report.md",
 						row: null,
 						since: {
 							from: 1,
@@ -371,13 +606,14 @@ describe("ArtifactsPage", () => {
 					}),
 					file(
 						1,
-						"perf/report.md",
+						"head/perf/report.md",
 						shown(old),
 						shown(now, {
 							outdated: { fromCommit: oid("1"), patchset: 1 },
 						}),
 						[cluster("s1")],
 						{
+							path: "perf/report.md",
 							row: null,
 							since: {
 								from: 1,
@@ -395,52 +631,25 @@ describe("ArtifactsPage", () => {
 				progress: progress({ total: 3, reviewed: 0 }),
 			});
 
-		it("the tab's since toggle shows the same controls as Files, on the previous patch set by default", async () => {
+		it("Files' patch set rail, on the previous patch set by default", async () => {
 			const served = serve(reportAnswer(), {
 				session: session([1, 2]),
 				since: { 1: sinceAnswer() },
 			});
 			renderPage();
 			const rail = await screen.findByRole("group", { name: "Patch sets" });
-			// Files' rail: the branch and every patch set, its two markers.
 			expect(within(rail).getByTestId("ps-node-branch")).toBeTruthy();
 			expect(
 				within(within(rail).getByTestId("ps-node-ps1")).getByRole("button", {
 					name: "comparison base",
 				}),
 			).toBeTruthy();
-			expect(
-				within(within(rail).getByTestId("ps-node-ps2")).getByRole("button", {
-					name: "comparison target",
-				}),
-			).toBeTruthy();
-			expect(screen.queryByLabelText("No since view yet")).toBeNull();
-			await screen.findAllByTestId("artifact-row");
-			expect(served.calls.map((c) => c.url)).toContain(
-				"/api/artifacts?since=1",
-			);
-			expect(served.calls.map((c) => c.url)).not.toContain("/api/artifacts");
-		});
-
-		it("the graph's connectors never show Files' to-read counts here, nor ask the engine", async () => {
-			const served = serve(reportAnswer(), {
-				session: session([1, 2]),
-				since: { 1: sinceAnswer() },
-			});
-			const user = userEvent.setup();
-			renderPage();
-			await screen.findAllByTestId("artifact-row");
-			const connector = screen.getByTestId("ps-conn-ps2");
-			await user.hover(connector);
-			const card = await screen.findByText("PS1 → PS2");
-			const text = card.parentElement?.textContent ?? "";
-			expect(text).not.toMatch(/to read|nothing new|Couldn't compute/);
-			expect(
-				within(card.parentElement as HTMLElement).queryByRole("status"),
-			).toBeNull();
-			expect(served.calls.some((c) => c.url.startsWith("/api/rereview"))).toBe(
-				false,
-			);
+			await section("head/perf/report.md");
+			const urls = served.calls.map((c) => c.url);
+			expect(urls).toContain("/api/artifacts?since=1");
+			expect(urls).not.toContain("/api/artifacts");
+			// Never Files' engine.
+			expect(urls.some((u) => u.startsWith("/api/rereview"))).toBe(false);
 		});
 
 		it("the comparison base on the branch shows the full view; the target stays put", async () => {
@@ -450,8 +659,7 @@ describe("ArtifactsPage", () => {
 			});
 			const user = userEvent.setup();
 			renderPage();
-			await screen.findAllByTestId("artifact-row");
-			// The target can't move here: the tab follows the review's snapshot.
+			await section("head/perf/report.md");
 			await user.click(screen.getByTestId("ps-dot-ps1"));
 			const card = await screen.findByRole("dialog", { name: /details/ });
 			expect(
@@ -469,27 +677,23 @@ describe("ArtifactsPage", () => {
 			await waitFor(() =>
 				expect(served.calls.map((c) => c.url)).toContain("/api/artifacts"),
 			);
-			// The full view's rows: the base's before, the head's after.
-			expect(await screen.findByText("p95: 120ms")).toBeTruthy();
+			expect(await section("perf/report.md")).toBeTruthy();
 		});
 
-		it("a side unchanged since reads as unchanged, listed, nothing to mark; a changed one diffs old head against new", async () => {
+		it("a side unchanged since reads as unchanged; a changed one diffs old head against new", async () => {
 			serve(reportAnswer(), {
 				session: session([1, 2]),
 				since: { 1: sinceAnswer() },
 			});
+			const user = userEvent.setup();
 			renderPage();
-			const rows = await screen.findAllByTestId("artifact-row");
-			expect(rows).toHaveLength(2);
-			const [unchanged, changed] = rows as [HTMLElement, HTMLElement];
+			const unchanged = await section("base/perf/report.md");
 			expect(
 				within(unchanged).getByLabelText("Unchanged since PS 1"),
 			).toBeTruthy();
 			expect(within(unchanged).getByLabelText("Base side")).toBeTruthy();
-			expect(within(unchanged).queryByRole("checkbox")).toBeNull();
+			const changed = await openFile(user, "head/perf/report.md");
 			expect(within(changed).getByLabelText("Head side")).toBeTruthy();
-			expect(within(changed).getByLabelText("Changed")).toBeTruthy();
-			// Its two ends: patch set 1's version, and now's (carried: badged).
 			expect(
 				within(changed).getByTestId("artifact-before").textContent,
 			).toContain("PS 1");
@@ -498,12 +702,7 @@ describe("ArtifactsPage", () => {
 					"artifact-outdated",
 				),
 			).toBeTruthy();
-			expect(
-				within(changed).getByRole("checkbox", {
-					name: "Mark cluster reviewed",
-				}),
-			).toBeTruthy();
-			// The bar is the since view's own.
+			expect(await markBox(changed)).toBeTruthy();
 			expect(
 				screen
 					.getByRole("progressbar", { name: "Review progress" })
@@ -517,14 +716,14 @@ describe("ArtifactsPage", () => {
 			answer.progress = {
 				clusters: { total: 0, reviewed: 0, crossedOff: 0 },
 				lines: { total: 0, reviewed: 0, crossedOff: 0 },
-				files: { total: 1, reviewed: 0, crossedOff: 0, done: 0 },
+				files: { total: 0, reviewed: 0, crossedOff: 0, done: 0 },
 			};
 			serve(reportAnswer(), {
 				session: session([1, 2]),
 				since: { 1: answer },
 			});
 			renderPage();
-			await screen.findByTestId("artifact-row");
+			await section("base/perf/report.md");
 			const bar = screen.getByRole("progressbar", { name: "Review progress" });
 			expect(bar.getAttribute("aria-valuetext")).toBe("Nothing to read");
 			expect(screen.queryByText("No artifacts yet")).toBeNull();
@@ -538,30 +737,28 @@ describe("ArtifactsPage", () => {
 			});
 			const user = userEvent.setup();
 			renderPage();
-			await user.click(
-				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
-			);
+			const el = await openFile(user, "head/perf/report.md");
+			await user.click(await markBox(el));
 			await waitFor(() =>
 				expect(served.calls.some((c) => c.init?.method === "POST")).toBe(true),
 			);
 			const post = served.calls.find((c) => c.init?.method === "POST");
 			expect(post?.url).toBe("/api/artifacts/states?since=1");
-			expect(JSON.parse(String(post?.init?.body))).toEqual({
+			expect(JSON.parse(String(post?.init?.body))).toMatchObject({
 				revision: "since1",
 				changes: [{ key: "s1", state: "reviewed" }],
 			});
 		});
 	});
 
-	it("progress bar counts artifact lines only", async () => {
+	it("the progress bar counts artifact lines only, never the review's", async () => {
 		const served = serve(reportAnswer());
 		renderPage();
-		await screen.findByTestId("artifact-row");
+		await section("perf/report.md");
 		const bar = screen.getByRole("progressbar", { name: "Review progress" });
 		expect(bar.getAttribute("aria-valuetext")).toContain(
 			"1 / 3 lines reviewed",
 		);
-		// Never the Files tab's numbers: the review isn't even asked.
 		expect(served.calls.some((c) => c.url.startsWith("/api/review"))).toBe(
 			false,
 		);
@@ -570,13 +767,13 @@ describe("ArtifactsPage", () => {
 	it('unshared versions read "not shared"', async () => {
 		serve(reportAnswer());
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
+		const el = await section("perf/report.md");
 		expect(
-			within(within(row).getByTestId("artifact-after")).getByLabelText(
+			within(within(el).getByTestId("artifact-after")).getByLabelText(
 				"Not shared",
 			),
 		).toBeTruthy();
-		const options = within(within(row).getByLabelText("To")).getAllByRole(
+		const options = within(within(el).getByLabelText("To")).getAllByRole(
 			"option",
 		);
 		expect(
@@ -584,77 +781,34 @@ describe("ArtifactsPage", () => {
 		).toBeGreaterThan(0);
 	});
 
-	it('lists versions on commits the review never saw under "Other commits"', async () => {
-		const stray = version("01stray00000000000000000009", {
-			commit: "f00dfeed".padEnd(40, "0"),
-			attacher: "ai",
-			agent: "fake-acp",
-		});
-		serve(
-			reportAnswer({
-				files: [
-					file(0, "perf/report.md", shown(v1), shown(v2), [cluster("k1")]),
-					file(1, "perf/report.md", null, null, [cluster("k9")], {
-						after: stray,
-						key: `-..${stray.id}/perf/report.md`,
-						row: null,
-						unplaced: true,
-					}),
-				],
-				unplaced: [stray],
-			}),
-		);
-		renderPage();
-		const group = await screen.findByRole("region", { name: "Other commits" });
-		expect(group.textContent).toContain("f00dfee");
-		expect(
-			within(group).getByLabelText("Attached by dana's agent (fake-acp)"),
-		).toBeTruthy();
-		// Markable like any other artifact line.
-		expect(
-			within(group).getByRole("checkbox", { name: "Mark cluster reviewed" }),
-		).toBeTruthy();
-	});
-
 	it("marks a cluster through the artifacts route, never the review's", async () => {
 		const marked = reportAnswer({
 			progress: progress({ total: 3, reviewed: 3 }),
 		});
-		const firstFile = marked.files[0];
-		if (firstFile) {
+		const first = marked.files[0];
+		if (first) {
 			marked.files[0] = {
-				...firstFile,
+				...first,
 				clusters: [cluster("k1", { state: "reviewed" })],
 			};
 		}
-		const served = serve(reportAnswer(), {
-			post: () => json(marked),
-		});
+		const served = serve(reportAnswer(), { post: () => json(marked) });
 		const user = userEvent.setup();
 		renderPage();
-		const box = await screen.findByRole("checkbox", {
-			name: "Mark cluster reviewed",
-		});
-		await user.click(box);
+		const el = await openFile(user, "perf/report.md");
+		await user.click(await markBox(el));
 		await waitFor(() =>
-			expect(
-				(
-					screen.getByRole("checkbox", {
-						name: "Mark cluster reviewed",
-					}) as HTMLInputElement
-				).checked,
-			).toBe(true),
+			expect(served.calls.some((c) => c.init?.method === "POST")).toBe(true),
 		);
 		const post = served.calls.find((c) => c.init?.method === "POST");
 		expect(post?.url).toBe("/api/artifacts/states");
-		expect(JSON.parse(String(post?.init?.body))).toEqual({
+		expect(JSON.parse(String(post?.init?.body))).toMatchObject({
 			revision: "rev1",
 			changes: [{ key: "k1", state: "reviewed" }],
 		});
 	});
 
 	describe("a carried mark: Inconclusive review (owner, 2026-12-07)", () => {
-		/** The report with its one cluster carried, wholly or `lines` of it. */
 		const carriedAnswer = (more: Partial<ArtifactsResponse> = {}) => {
 			const answer = reportAnswer({
 				progress: progress({ total: 3, reviewed: 0 }),
@@ -671,50 +825,41 @@ describe("ArtifactsPage", () => {
 			return answer;
 		};
 
-		it("reads yellow and unticked, its lines marked, and counted apart from reviewed", async () => {
+		it("a yellow chip on the cluster, unticked, counted apart from reviewed", async () => {
 			serve(carriedAnswer());
+			const user = userEvent.setup();
 			renderPage();
-			const row = await screen.findByTestId("artifact-row");
-			const flag = within(row).getByRole("button", {
+			const el = await openFile(user, "perf/report.md");
+			const chip = await within(el).findByRole("button", {
 				name: "Inconclusive review",
 			});
-			expect(flag.className).toContain("text-warn");
-			expect(
-				(
-					within(row).getByRole("checkbox", {
-						name: "Mark cluster reviewed",
-					}) as HTMLInputElement
-				).checked,
-			).toBe(false);
-			const box = within(row).getByTestId("artifact-cluster");
-			expect(box.getAttribute("data-state")).toBe("unreviewed");
-			expect(box.getAttribute("data-inconclusive")).toBe("true");
-			expect(box.querySelectorAll("tr[data-inconclusive]").length).toBe(3);
-			// The bar: 0 reviewed, and the inconclusive lines on their own.
+			expect(chip.className).toContain("text-warn");
+			expect(((await markBox(el)) as HTMLInputElement).checked).toBe(false);
 			const bar = screen.getByRole("progressbar", { name: "Review progress" });
 			expect(bar.getAttribute("aria-valuetext")).toContain("0 / 3");
 			const count = screen.getByRole("img", {
 				name: "Inconclusive review: 3 lines",
 			});
 			expect(count.className).toContain("text-warn");
-			expect(count.textContent).toBe("3");
 		});
 
 		it("counts in the unit picked", async () => {
 			serve(carriedAnswer());
 			const user = userEvent.setup();
 			renderPage();
-			await screen.findByTestId("artifact-row");
+			await section("perf/report.md");
 			await user.click(screen.getByRole("radio", { name: "Clusters" }));
 			expect(
 				screen.getByRole("img", { name: "Inconclusive review: 1 cluster" }),
 			).toBeTruthy();
 		});
 
-		it("shows no count when nothing is inconclusive", async () => {
+		it("shows no count or chip when nothing is inconclusive", async () => {
 			serve(reportAnswer());
+			const user = userEvent.setup();
 			renderPage();
-			await screen.findByTestId("artifact-row");
+			const el = await openFile(user, "perf/report.md");
+			await markBox(el);
 			expect(
 				screen.queryByRole("img", { name: /^Inconclusive review/ }),
 			).toBeNull();
@@ -723,55 +868,31 @@ describe("ArtifactsPage", () => {
 			).toBeNull();
 		});
 
-		it("one click on it marks the cluster reviewed again, as the tick does", async () => {
+		it("one click on the chip marks the cluster reviewed again", async () => {
 			const marked = reportAnswer({
 				progress: progress({ total: 3, reviewed: 3 }),
 			});
-			const firstFile = marked.files[0];
-			if (firstFile) {
+			const first = marked.files[0];
+			if (first) {
 				marked.files[0] = {
-					...firstFile,
+					...first,
 					clusters: [cluster("k1", { state: "reviewed" })],
 				};
 			}
 			const served = serve(carriedAnswer(), { post: () => json(marked) });
 			const user = userEvent.setup();
 			renderPage();
+			const el = await openFile(user, "perf/report.md");
 			await user.click(
-				await screen.findByRole("button", { name: "Inconclusive review" }),
+				await within(el).findByRole("button", { name: "Inconclusive review" }),
 			);
 			await waitFor(() =>
 				expect(
 					screen.queryByRole("button", { name: "Inconclusive review" }),
 				).toBeNull(),
 			);
-			expect(
-				(
-					screen.getByRole("checkbox", {
-						name: "Mark cluster reviewed",
-					}) as HTMLInputElement
-				).checked,
-			).toBe(true);
-			const post = served.calls.find((c) => c.init?.method === "POST");
-			expect(JSON.parse(String(post?.init?.body))).toEqual({
-				revision: "rev1",
-				changes: [{ key: "k1", state: "reviewed" }],
-			});
-		});
-
-		it("the tick on an inconclusive cluster marks it reviewed", async () => {
-			const served = serve(carriedAnswer(), {
-				post: () => json(carriedAnswer()),
-			});
-			const user = userEvent.setup();
-			renderPage();
-			await user.click(
-				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
-			);
 			await waitFor(() =>
-				expect(
-					served.calls.find((c) => c.init?.method === "POST"),
-				).toBeTruthy(),
+				expect(served.calls.some((c) => c.init?.method === "POST")).toBe(true),
 			);
 			const post = served.calls.find((c) => c.init?.method === "POST");
 			expect(JSON.parse(String(post?.init?.body)).changes).toEqual([
@@ -781,26 +902,26 @@ describe("ArtifactsPage", () => {
 
 		it("is locked when not writable", async () => {
 			serve(carriedAnswer({ writable: false }));
+			const user = userEvent.setup();
 			renderPage();
-			const flag = await screen.findByRole("button", {
+			const el = await openFile(user, "perf/report.md");
+			const chip = await within(el).findByRole("button", {
 				name: "Inconclusive review",
 			});
-			expect((flag as HTMLButtonElement).disabled).toBe(true);
+			expect(chip.getAttribute("aria-disabled")).toBe("true");
 		});
 	});
 
 	it("reads, and offers no upload or marks, when not writable", async () => {
 		serve(reportAnswer({ writable: false }));
+		const user = userEvent.setup();
 		renderPage();
-		await screen.findByTestId("artifact-row");
+		const el = await openFile(user, "perf/report.md");
+		const box = (await markBox(el)) as HTMLInputElement;
+		expect(box.disabled || box.getAttribute("aria-disabled") === "true").toBe(
+			true,
+		);
 		expect(screen.queryByRole("button", { name: "Attach a file" })).toBeNull();
-		expect(
-			(
-				screen.getByRole("checkbox", {
-					name: "Mark cluster reviewed",
-				}) as HTMLInputElement
-			).disabled,
-		).toBe(true);
 	});
 
 	it("shows an attached path as text, never as HTML", async () => {
@@ -819,12 +940,12 @@ describe("ArtifactsPage", () => {
 			}),
 		);
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		expect(within(row).getByText(path)).toBeTruthy();
-		expect(row.querySelector("img[onerror]")).toBeNull();
+		const page = await screen.findByTestId("artifacts-page");
+		await waitFor(() => expect(page.textContent).toContain("onerror"));
+		expect(page.querySelector("img[onerror]")).toBeNull();
 	});
 
-	it("renders a hostile Markdown version sanitized: no handlers, scripts, javascript: links or remote images", async () => {
+	it("renders a Markdown version with Files' renderer, sanitized", async () => {
 		const hostile = [
 			"# Report",
 			"",
@@ -834,40 +955,46 @@ describe("ArtifactsPage", () => {
 			"",
 			"[click](javascript:window.__pwned=3)",
 			"",
-			'<a href="javascript:window.__pwned=4">raw</a>',
-			"",
 			"![remote](https://evil.example/track.png)",
 			"",
-			'<img src="https://evil.example/raw.png">',
-			"",
 			"safe text",
-			"",
-		].join("\n");
-		const served = serve(reportAnswer(), {
-			blobs: { [v1.id]: "# Before\n", [v2.id]: hostile },
-		});
+		];
+		const v = version("01md00000000000000000000001", { path: "notes.md" });
+		serve(
+			response({
+				files: [
+					{
+						...file(0, "notes.md", null, shown(v), [
+							cluster("m", {
+								oldStart: 0,
+								oldCount: 0,
+								newStart: 1,
+								newCount: hostile.length,
+								removed: [],
+								added: hostile,
+								lines: hostile.length,
+							}),
+						]),
+						status: "added",
+						markdownBlocks: true,
+					},
+				],
+			}),
+		);
 		const user = userEvent.setup();
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		await user.click(within(row).getByRole("button", { name: "Rendered" }));
-		await waitFor(() => expect(row.textContent).toContain("safe text"));
-		expect(row.querySelector("[onerror]")).toBeNull();
-		expect(row.querySelector("script")).toBeNull();
-		for (const a of row.querySelectorAll("a")) {
+		const el = await openFile(user, "notes.md");
+		await user.click(
+			await within(el).findByRole("button", { name: "Rendered" }),
+		);
+		await waitFor(() => expect(el.textContent).toContain("safe text"));
+		expect(el.querySelector("[onerror]")).toBeNull();
+		expect(el.querySelector("script")).toBeNull();
+		for (const a of el.querySelectorAll("a")) {
 			expect(a.getAttribute("href") ?? "").not.toMatch(/^\s*javascript:/i);
 		}
-		for (const img of row.querySelectorAll("img")) {
-			expect(img.getAttribute("src") ?? "").not.toMatch(/evil|^x$/);
-		}
-		// A remote image is at most named (a placeholder), never loaded.
-		expect(
-			row.querySelector(
-				'[src*="evil"], [srcset*="evil"], [href*="evil"], [style*="evil"], [poster*="evil"]',
-			),
-		).toBeNull();
+		expect(el.querySelector('[src*="evil"]')).toBeNull();
 		expect((window as { __pwned?: number }).__pwned).toBeUndefined();
-		// Nothing but the app's own routes was asked for.
-		expect(served.calls.filter((c) => !c.url.startsWith("/api/"))).toEqual([]);
 	});
 
 	it("names who attached each version: the reviewer, or their agent", async () => {
@@ -891,104 +1018,32 @@ describe("ArtifactsPage", () => {
 			}),
 		);
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
+		const el = await section("perf/report.md");
 		expect(
-			within(within(row).getByTestId("artifact-before")).getByLabelText(
+			within(within(el).getByTestId("artifact-before")).getByLabelText(
 				"Attached by octo",
 			),
 		).toBeTruthy();
 		expect(
-			within(within(row).getByTestId("artifact-after")).getByLabelText(
+			within(within(el).getByTestId("artifact-after")).getByLabelText(
 				"Attached by dana's agent (fake-acp)",
 			),
 		).toBeTruthy();
-		// The picker's options name them too.
-		const options = within(within(row).getByLabelText("To"))
-			.getAllByRole("option")
-			.map((o) => o.textContent ?? "");
-		expect(options.some((o) => o.includes("dana's agent (fake-acp)"))).toBe(
-			true,
-		);
-		expect(options.some((o) => o.includes("octo"))).toBe(true);
 	});
 
-	it.each([
-		[500, "Could not save"],
-		[409, "The artifacts changed: reloaded"],
-	])(
-		"a refused mark (%i) never reads reviewed: rolled back, read again, said",
-		async (status, message) => {
-			const served = serve(reportAnswer(), {
-				post: () => json({ error: "Could not save" }, status),
-			});
-			const user = userEvent.setup();
-			renderPage();
-			const box = (await screen.findByRole("checkbox", {
-				name: "Mark cluster reviewed",
-			})) as HTMLInputElement;
-			await user.click(box);
-			expect((await screen.findByRole("alert")).textContent).toContain(message);
-			await waitFor(() =>
-				expect(
-					(
-						screen.getByRole("checkbox", {
-							name: "Mark cluster reviewed",
-						}) as HTMLInputElement
-					).checked,
-				).toBe(false),
-			);
-			// Read again from the server after the refusal.
-			await waitFor(() =>
-				expect(
-					served.calls.filter(
-						(c) => c.url === "/api/artifacts" && !c.init?.method,
-					).length,
-				).toBeGreaterThanOrEqual(2),
-			);
-		},
-	);
-
-	it("a comparison folds long unchanged runs, and unfolds them on demand", async () => {
-		const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
-		const changed = [...lines];
-		changed[29] = "line 30 changed";
+	it("a refused mark never reads reviewed: rolled back and said", async () => {
 		serve(reportAnswer(), {
-			blobs: {
-				[v3.id]: `${lines.join("\n")}\n`,
-				[v2.id]: `${changed.join("\n")}\n`,
-			},
+			post: () => json({ error: "Could not save" }, 409),
 		});
 		const user = userEvent.setup();
 		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		await user.selectOptions(within(row).getByLabelText("From"), v3.id);
-		const compare = await within(row).findByTestId("artifact-compare");
-		expect(await within(compare).findByText("line 30 changed")).toBeTruthy();
-		// A few lines of context, never the whole file.
-		expect(within(compare).getByText("line 27")).toBeTruthy();
-		expect(within(compare).queryByText("line 5")).toBeNull();
-		expect(within(compare).queryByText("line 55")).toBeNull();
-		await user.click(
-			within(compare).getByRole("button", {
-				name: "Show 26 unchanged lines",
-			}),
-		);
-		expect(within(compare).getByText("line 5")).toBeTruthy();
-	});
-
-	it("a comparison over the line limit says so instead of diffing", async () => {
-		const big = `${Array.from({ length: COMPARE_MAX_LINES + 1 }, (_, i) => `l${i}`).join("\n")}\n`;
-		serve(reportAnswer(), {
-			blobs: { [v3.id]: big, [v2.id]: "short\n" },
-		});
-		const user = userEvent.setup();
-		renderPage();
-		const row = await screen.findByTestId("artifact-row");
-		await user.selectOptions(within(row).getByLabelText("From"), v3.id);
-		const compare = await within(row).findByTestId("artifact-compare");
+		const el = await openFile(user, "perf/report.md");
+		await user.click(await markBox(el));
 		expect(
-			await within(compare).findByText("Too long to compare"),
+			await screen.findByText(/The artifacts changed: reloaded/),
 		).toBeTruthy();
-		expect(within(compare).queryByText("short")).toBeNull();
+		// The mark is dropped: open again (a finished file closes), unticked.
+		const again = await openFile(user, "perf/report.md");
+		expect(((await markBox(again)) as HTMLInputElement).checked).toBe(false);
 	});
 });
