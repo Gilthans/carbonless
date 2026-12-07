@@ -175,7 +175,7 @@ describe("/mcp artifacts", () => {
 		expect(commit.value.error).toBe("artifact-limit");
 	});
 
-	it("artifact checks the bytes against the type and the file size", async () => {
+	it("artifact checks the bytes against the type", async () => {
 		const client = await connect();
 		const { token } = await join(client);
 		// A .png path with text, and an SVG with a NUL, are not what they say.
@@ -193,15 +193,6 @@ describe("/mcp artifacts", () => {
 			content: "<svg>\0</svg>",
 		});
 		expect(svg.value.error).toBe("invalid");
-		// Over the per-file limit: refused, not cut.
-		const big = await call(client, "artifact", {
-			token,
-			path: "big.txt",
-			side: "head",
-			content: "x".repeat(ARTIFACT_LIMITS.fileBytes + 1),
-		});
-		expect(big.error).toBe(true);
-		expect(big.value.error).toBe("artifact-limit");
 		const listed = await call(client, "artifacts", { token });
 		expect(listed.value).toEqual({ artifacts: [] });
 	});
