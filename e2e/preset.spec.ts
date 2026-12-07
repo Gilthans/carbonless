@@ -317,20 +317,10 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 		.getByTestId("head-toast")
 		.getByRole("button", { name: "View" })
 		.click();
-	// The engine's answer for PS1 → the head in first: a since tick made
-	// while it is pending drops PS1's carries (a page race, reported
-	// apart from presets), and the walk would read less reviewed.
-	const reviewId = /\/r\/([0-9a-z]{26})/.exec(s.url)?.[1] as string;
-	await expect
-		.poll(
-			() =>
-				page.evaluate(
-					async (u) => (await fetch(u)).text(),
-					`/api/r/${reviewId}/rereview?from=1&head=${p.head()}`,
-				),
-			GIT_WAIT,
-		)
-		.not.toContain('"pending"');
+	// The engine's answer shown first (its "reworked" chip): a since tick made before it is
+	// in drops PS1's carry of alpha and beta (a page race, reported apart
+	// from presets), and the walk would read less reviewed.
+	await expect(fileSection(page, "a.txt")).toContainText("reworked", GIT_WAIT);
 	await (await firstClusterBox(page)).click();
 	// The tick shown, then stored.
 	await expect(reviewedSummary(page)).toContainText("1 / 1 line reviewed");
