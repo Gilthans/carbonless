@@ -430,6 +430,12 @@ side with nothing on the new commit shows the newest earlier version with a
 "Possibly outdated" badge, so last round's evidence doesn't vanish: attach a
 fresh one to clear it. Artifact lines never count in the Files numbers.
 
+The tab has Files' patch set graph: with the comparison base on an earlier
+patch set (the previous one by default) it shows what changed since then, the
+version each side had at that patch set against the one now. Marks you make
+there are the since view's own: they don't mark the full view, and the full
+view's don't mark them.
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`

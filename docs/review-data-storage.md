@@ -1215,6 +1215,20 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   `<before version id or ->..<after version id or ->/<attached path>`. Versions
   are immutable, so a mark always names fixed content; a new version gives a
   new key that starts unmarked until a carry fills it.
+- **The since view's marks** (principle 9; the tab's `?since=<n>`) are
+  `line-marks` events under a second fixed snapshot id, `artifacts-since`.
+  The since view's files are version pairs too, one per path and side: the
+  version shown at the reviewer's patch set *n* (resolved on its snapshot,
+  carrying only from their earlier patch sets and from versions attached
+  before *n* started) against the one shown now. Kept apart from the full
+  view's marks, as Files keeps its since-only pieces' `since-lines-state`
+  apart: neither id's marks
+  count, carry or show in the other view, even where both views show the
+  same pair (an artifact added since *n*, with no base side). One id serves
+  every *n*: a pair names its content, so the same two versions are the same
+  lines from any patch set. Carries, checks and the fail-closed rules are the
+  full view's, within that id. A side the same at both ends is listed as
+  unchanged with nothing to read.
 - **Carries of marks are computed at read time**, never stored: the content
   alone decides them (the same rules as Files: same change of the same
   attached path, or lines the blob diff leaves alone; an untick stops the
