@@ -305,6 +305,27 @@ describe("artifact routes", () => {
 		expect((await list()).files).toEqual([]);
 	});
 
+	it.each([
+		["a foreign Origin", { origin: "https://evil.example" }],
+		["Sec-Fetch-Site: cross-site", { "sec-fetch-site": "cross-site" }],
+	])(
+		"refuses a cross-site multipart upload (%s) and attaches nothing",
+		async (_, headers) => {
+			const { payload, "content-type": type } = form({
+				fields: { side: "head", path: "report.txt" },
+				file: { name: "report.txt", content: "forged\n" },
+			});
+			const res = await app.inject({
+				method: "POST",
+				url: `/api/r/${id}/artifacts`,
+				headers: { host, "content-type": type, ...headers },
+				payload,
+			});
+			expect(res.statusCode, res.body).toBe(403);
+			expect((await list()).files).toEqual([]);
+		},
+	);
+
 	it("serves an SVG with SVG_CSP and an image as itself, text as text/plain", async () => {
 		await attach("pic.svg", SVG);
 		await attach("shot.png", PNG);
