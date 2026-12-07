@@ -121,6 +121,20 @@ describe("scrollPageTo", () => {
 		expect(y).toBe(0);
 	});
 
+	it("lets go of its signal once in place: a later abort finds no listener (CAR-465)", async () => {
+		const move = new AbortController();
+		const add = vi.spyOn(move.signal, "addEventListener");
+		const remove = vi.spyOn(move.signal, "removeEventListener");
+		void scrollPageTo(() => 500, MOVE_SCROLL_MS, move.signal);
+		vi.advanceTimersByTime(MOVE_SCROLL_MS * 2);
+		await Promise.resolve();
+		expect(y).toBe(500);
+		expect(add).toHaveBeenCalledTimes(1);
+		expect(remove).toHaveBeenCalledWith("abort", add.mock.calls[0]?.[1]);
+		move.abort();
+		expect(y).toBe(500);
+	});
+
 	it("a key that doesn't scroll (Tab), a click in the page, or the page shifting leave it running", () => {
 		void scrollPageTo(() => 500);
 		vi.advanceTimersByTime(MOVE_SCROLL_MS / 4);
