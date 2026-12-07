@@ -13,6 +13,7 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
+import { limiter } from "../limiter.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -207,6 +208,14 @@ interface RepoState {
  */
 export const PROGRESS_WAIT_MS = 20_000;
 
+/**
+ * How many repos Home reads from GitHub at once (CAR-462): each read runs
+ * a few gh calls, so a view of many repos doesn't start dozens of gh
+ * processes together; the rest start as one ends, in the order asked.
+ * The browser asks a host at most six requests at once over HTTP/1.1.
+ */
+const HOME_READS_AT_ONCE = 6;
+
 function progressGate(): Pick<RepoState, "progressed" | "bump"> {
 	let bump = () => {};
 	const progressed = new Promise<void>((resolve) => {
@@ -226,6 +235,8 @@ export interface HomeServiceOptions {
 	compactions?: Compactions;
 	/** The viewer's orgs and teams; none: kept in memory only. */
 	teams?: ViewerTeams;
+	/** Runs each repo read in its turn (default: HOME_READS_AT_ONCE at a time). */
+	readSlots?: <T>(task: () => Promise<T>) => Promise<T>;
 }
 
 export class HomeService {
@@ -239,6 +250,8 @@ export class HomeService {
 	#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 	/** The gh login (the server's, shared with every review's open). */
 	readonly #viewers: ViewerCache;
+	/** Repo reads, HOME_READS_AT_ONCE at a time. */
+	readonly #readSlots: <T>(task: () => Promise<T>) => Promise<T>;
 
 	/** The viewer as last read (for answers that don't wait for a read). */
 	#viewer: Person | null = null;
@@ -288,11 +301,17 @@ export class HomeService {
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
 		this.#teams = options.teams ?? new ViewerTeams({ now: this.#now });
+		this.#readSlots = options.readSlots ?? limiter(HOME_READS_AT_ONCE);
 	}
 
-	async #ensureViewer(): Promise<Person> {
+	/**
+	 * The viewer: `quick` (Home's reads) answers from the last login known
+	 * while an expired one is read again in the background (CAR-462: the
+	 * view waited ~1 s on it); else kept or read now (a write in their name).
+	 */
+	async #ensureViewer(quick = false): Promise<Person> {
 		const generation = this.#generation;
-		const viewer = await this.#viewers.get();
+		const viewer = await (quick ? this.#viewers.quick() : this.#viewers.get());
 		if (generation === this.#generation) this.#viewer = viewer;
 		return viewer;
 	}
@@ -303,7 +322,7 @@ export class HomeService {
 	 */
 	async #viewerOrBlank(): Promise<{ viewer: Person; error: string | null }> {
 		try {
-			return { viewer: await this.#ensureViewer(), error: null };
+			return { viewer: await this.#ensureViewer(true), error: null };
 		} catch (error) {
 			return {
 				viewer: { login: "", avatarUrl: "" },
@@ -402,7 +421,7 @@ export class HomeService {
 	 * needs the viewer's login, as Home does.
 	 */
 	async viewerOrgs(): Promise<string[]> {
-		const viewer = await this.#ensureViewer();
+		const viewer = await this.#ensureViewer(true);
 		return (await this.#teams.get(viewer.login)).orgs;
 	}
 
@@ -485,12 +504,19 @@ export class HomeService {
 			// Shared: every ask waiting on it shows its step (activity.ts).
 			// Only gh runs in it (no git, so no git slot to yield: CAR-368's
 			// inBackground would do nothing), and a Refresh may join it.
-			state.reading ??= shared(() =>
-				this.#read(name, state).finally(() => {
+			state.reading ??= shared(() => {
+				// A gate the last read's end left open: this read's asks wait
+				// anew, a read waiting for its turn too.
+				Object.assign(state, progressGate());
+				const generation = this.#generation;
+				// One whose turn comes after a reset() reads nothing.
+				return this.#readSlots(async () => {
+					if (generation === this.#generation) await this.#read(name, state);
+				}).finally(() => {
 					state.reading = null;
 					state.bump();
-				}),
-			);
+				});
+			});
 			const reading = state.reading;
 			if (readBefore ? opts.fresh : opts.whole) await join(reading);
 			// Read before: a `wait` ask answers as the read ends. Never read in
@@ -529,10 +555,8 @@ export class HomeService {
 		// This read's progress only, and only while it runs: a batch landing
 		// after it ended (failed) never shows.
 		let live = true;
-		// A gate the last read's end left open: this read's asks wait anew.
-		Object.assign(state, progressGate());
 		try {
-			const viewer = await this.#ensureViewer();
+			const viewer = await this.#ensureViewer(true);
 			// Alongside the PR list (a kept list answers at once; only a
 			// first read takes a round trip): the teams are needed only to
 			// fold the rows, so a batch shows once they are in.

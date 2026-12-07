@@ -29,10 +29,12 @@ import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
 import { HomeToolbar } from "./HomeToolbar";
 import {
+	askRememberedRepos,
 	homeQuery,
 	incomplete,
 	refetchRepo,
 	refreshing,
+	rememberRepos,
 	repoQuery,
 } from "./homeApi";
 import {
@@ -306,6 +308,9 @@ export function HomePage(
 	const wanted = props.onRepo ? props.repo : ownRepo;
 	const setRepo =
 		props.onRepo ?? ((repo: string | undefined) => setOwnRepo(repo));
+	// The repos this browser saw last are asked alongside the view, not
+	// after it (CAR-462); their queries join those asks once it answers.
+	useState(() => askRememberedRepos(client));
 	const home = useQuery(homeQuery);
 	const [sort, setSort] = useState<HomeSort>(loadSort);
 	const onSort = (key: SortKey) => {
@@ -324,6 +329,13 @@ export function HomePage(
 	const data = home.data && viewSave.shown(home.data);
 	const saved = new Set(home.data?.view.repos ?? []);
 	const minutes = home.data?.refreshMinutes ?? 2;
+	// For the next load's early asks (askRememberedRepos).
+	const savedKey = home.data?.view.repos.join("\n");
+	useEffect(() => {
+		if (savedKey !== undefined) {
+			rememberRepos(savedKey ? savedKey.split("\n") : [], minutes);
+		}
+	}, [savedKey, minutes]);
 	const names = data?.view.repos ?? [];
 	// A repo is asked only once the server's view lists it (a save still
 	// out would 404 it); one added back shows its cached rows meanwhile.

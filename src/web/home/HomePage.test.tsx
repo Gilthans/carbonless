@@ -15,6 +15,7 @@ import type { HomeRow } from "../../shared/home";
 import { newQueryClient } from "../queryClient";
 import { pokeExtension } from "../settings/extensionBridge";
 import { HomePage } from "./HomePage";
+import { HOME_REPOS_KEY, rememberedRepos, rememberRepos } from "./homeApi";
 import { HOME_STORAGE_KEY, persistHome } from "./homePersist";
 import { Section } from "./Section";
 import {
@@ -969,6 +970,75 @@ describe("HomePage", () => {
 		await waitFor(() =>
 			expect(screen.queryByRole("status", { name: "Loading" })).toBeNull(),
 		);
+	});
+
+	it("a new load asks the repos it saw last alongside the view, not after it; each keeps its skeleton until its rows come (CAR-462)", async () => {
+		const home = view({
+			mine: [row({ title: "Api row" })],
+			reviewing: [row({ repo: "console", number: 2, title: "Console row" })],
+		});
+		const viewGate = held();
+		const apiGate = held();
+		const { calls } = fakeApi(home, {
+			"GET /api/home": async () => {
+				await viewGate.gate;
+				const { sections: _, repos: __, ...rest } = home;
+				return rest;
+			},
+			"GET /api/home/repos/acme/api": async () => {
+				await apiGate.gate;
+				return repoAnswer(home, "acme/api");
+			},
+		});
+		rememberRepos(["acme/api", "acme/console"], 2);
+		renderWithQuery(<HomePage />);
+		// The view is held: both repos are asked all the same.
+		await waitFor(() =>
+			expect(calls.map((c) => c.url).sort()).toEqual([
+				"/api/home",
+				"/api/home/repos/acme/api",
+				"/api/home/repos/acme/console",
+			]),
+		);
+		expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
+		expect(screen.queryByText("Console row")).toBeNull();
+		expect(within(section("Mine")).getByRole("heading")).not.toHaveTextContent(
+			"0",
+		);
+		act(() => viewGate.release());
+		// The view in: console's rows show, api's section still loading.
+		await screen.findByText("Console row");
+		expect(screen.queryByText("Api row")).toBeNull();
+		expect(within(section("Mine")).getByRole("heading")).not.toHaveTextContent(
+			"0",
+		);
+		act(() => apiGate.release());
+		await screen.findByText("Api row");
+		// Each repo asked once: the queries joined the early asks.
+		expect(
+			calls.filter((c) => c.url.startsWith("/api/home/repos/")).length,
+		).toBe(2);
+	});
+
+	it("a load with no repos remembered (or a bad entry) waits for the view, then remembers its repos", async () => {
+		const viewGate = held();
+		const home = view({ mine: [row({ title: "Api row" })] });
+		const { calls } = fakeApi(home, {
+			"GET /api/home": async () => {
+				await viewGate.gate;
+				const { sections: _, repos: __, ...rest } = home;
+				return rest;
+			},
+		});
+		localStorage.setItem(HOME_REPOS_KEY, '{"repos":["../evil"]}');
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/home"]));
+		act(() => viewGate.release());
+		await screen.findByText("Api row");
+		expect(rememberedRepos()).toEqual({
+			repos: ["acme/api", "acme/console"],
+			minutes: 2,
+		});
 	});
 
 	it("back on Home, a failed re-read keeps the saved rows and warns", async () => {
