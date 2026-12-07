@@ -26,13 +26,13 @@ import {
 import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
-import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import {
 	type MergePrefs,
 	type MergeRequest,
 	mergePrefsProblem,
 	mergeRequestProblem,
 } from "../shared/merge.js";
+import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
