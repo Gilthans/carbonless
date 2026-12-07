@@ -17,6 +17,7 @@ import type {
 	SectionId,
 } from "../../shared/home";
 import { newQueryClient } from "../queryClient";
+import { HOME_REPOS_KEY } from "./homeApi";
 
 // A loaded machine (several worktrees' suites at once) can take over the
 // default second to render Home's first answer.
@@ -179,6 +180,13 @@ export function fakeApi(
 ) {
 	const calls: Call[] = [];
 	const state = { home };
+	// Each test starts with no repos remembered from another's view
+	// (askRememberedRepos would ask them before the view).
+	try {
+		localStorage.removeItem(HOME_REPOS_KEY);
+	} catch {
+		// No storage: nothing remembered.
+	}
 	const fetch = vi.fn(async (input: string, init?: RequestInit) => {
 		const method = init?.method ?? "GET";
 		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
