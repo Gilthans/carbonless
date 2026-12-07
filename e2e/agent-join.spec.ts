@@ -195,14 +195,21 @@ test.afterEach(() => {
 	running.clear();
 });
 
+/** Script files written so far (each line gets its own). */
+let scripts = 0;
+
 function spawnLine(
 	line: string,
 	route: RegExp,
 	headers: Record<string, string>,
 ): Watcher {
 	if (hasCurl) {
-		// Its own process group, so a drop takes curl down with sh.
-		const child: ChildProcess = spawn("sh", ["-c", line], {
+		// The very line, as a script file sh runs (no command line built
+		// from crb's answer); its own process group, so a drop takes curl
+		// down with sh.
+		const script = test.info().outputPath(`line-${++scripts}.sh`);
+		writeFileSync(script, `${line}\n`);
+		const child: ChildProcess = spawn("sh", [script], {
 			detached: true,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
