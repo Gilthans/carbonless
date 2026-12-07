@@ -15,13 +15,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+	afterRefresh,
 	headQuery,
-	invalidateAgentThreads,
+	mergeQuery,
 	overviewQuery,
 	postRefresh,
-	REVIEW_KEY,
 	sessionQuery,
-	verdictQuery,
 } from "./api";
 import "./agent";
 import { AgentChip, CHIP_COLUMN, useAgentChipPlace } from "./agent/AgentChip";
@@ -390,6 +389,9 @@ export function App() {
 	// Writes into the session cache (so only once the session has loaded, or
 	// its answer could overwrite ours); a failed check leaves the last answer.
 	useQuery({ ...headQuery, enabled: session.isSuccess });
+	// What the merge block offers, read once the review is open (CAR-454):
+	// one poll for the pages that show it (Overview, Files, Final Verdict).
+	useQuery({ ...mergeQuery, enabled: session.isSuccess });
 	const refresh = useMutation({
 		mutationFn: postRefresh,
 		// A Refresh supersedes a re-read under way: it reads GitHub anew.
@@ -397,16 +399,8 @@ export function App() {
 			queryClient.cancelQueries({ queryKey: ["overview-revalidate"] }),
 		onSuccess: (info) => {
 			queryClient.setQueryData(sessionQuery.queryKey, info);
-			// A thread deleted on GitHub shows its conversation as a span.
-			// Not waited for: placements can take a while (a push being
-			// traced), and Refresh is done once the PR is read again.
-			void invalidateAgentThreads(queryClient);
-			return Promise.all([
-				queryClient.invalidateQueries({ queryKey: overviewQuery.queryKey }),
-				queryClient.invalidateQueries({ queryKey: REVIEW_KEY }),
-				// Read only once the tab has shown (refetched only if so).
-				queryClient.invalidateQueries({ queryKey: verdictQuery.queryKey }),
-			]);
+			// Refresh is done once the PR is read again (afterRefresh).
+			return afterRefresh(queryClient);
 		},
 	});
 	// The overview page bringing an old read up to date reads the PR from

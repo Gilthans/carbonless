@@ -563,6 +563,90 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+Merging (CAR-454): the merge block merges the PR (GraphQL
+`mergePullRequest`), adds it to or removes it from its base's merge queue
+(`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its
+head branch (`deleteRef`), each on one press of its button
+(`src/server/merge.ts`, `src/web/merge/MergeBlock.tsx`).
+
+- **The merge block shows exactly when GitHub would merge now**, from
+  GitHub's facts alone (principle 7): the PR open and not a draft, the
+  viewer with write, maintain or admin permission, `mergeable` MERGEABLE
+  and `mergeStateStatus` CLEAN, HAS_HOOKS or UNSTABLE (as GitHub's merge
+  box offers its button). Never crb's coverage. Closed, draft, conflicting,
+  blocked, behind or unknown: no banner; while GitHub still computes
+  (`mergeable` UNKNOWN) the page asks again every 5 s, six times at most.
+  It is read on load, on Refresh, every 5 minutes and on focus (the head
+  check's pace), never as of a cutoff or as `--viewer` someone else; a
+  failed read shows nothing. Pages of the review asking at once share
+  one GitHub read; once the PR is closed, or merged with nothing
+  left to delete, the page stops asking (a reopened PR shows again on
+  Refresh or a reload). It is PR-level, so the since view has it too.
+  A block inside the page, never a bar at the top (the owner, 2026-12-07:
+  "It should appear above "What it does" in Overview, under the progress
+  bar in "Files changed", and instead of the "GitHub: ready to merge" in
+  the Final Verdict screen. It should be a block, not an actual banner at
+  the top"): above What it does on the Overview, under the progress bar on
+  Files changed (the since view too), and in the Final Verdict's GitHub
+  line's place, which shows as before whenever there is nothing to merge
+  (a merged PR's Delete branch shows under it). The PR's author sees it on
+  all three; anyone else on the Final Verdict only (the owner,
+  2026-12-07: "if I'm the author of the PR, the block should appear like
+  today; if I'm not, the block should only appear under the "Final
+  Verdict" tab"; GitHub's `viewerDidAuthor`).
+- **Two clicks merge.** The first click reads GitHub again and arms the
+  button (yellow, "Confirm merge") for 5 s only if it still offers the
+  merge on the head the page shows; otherwise the bar changes to what GitHub
+  says now (a check that fails says "Couldn't check GitHub", unarmed).
+  The second click merges, but not within 500 ms of the arm and not from
+  a held key's repeats.
+  Escape, a click elsewhere or the window lapsing disarms it. A one-click
+  button that appears where Merge was (Delete branch, Remove from queue)
+  ignores clicks for its first second.
+- **On the head the page shows.** The merge's `expectedHeadOid` is the
+  page's head: the snapshot's (the patch set's once started, a pinned
+  head), or, on Files changed only, the head its comparison shows once
+  its diff has loaded, when that is exactly GitHub's (a full SHA; a
+  `?head=` on another page, a prefix or another case counts for
+  nothing). Never GitHub's head just because a read saw it: when GitHub's
+  head is another, the bar says "Head moved" with View (that head on
+  Files changed) and Refresh, and offers no Merge. GitHub refuses a head
+  that moved after the read ("Head branch was modified"), shown as "The
+  head moved" with a Refresh; any other refusal shows GitHub's message in
+  red; nothing is retried on its own; a write that may have landed reads
+  GitHub again, and a read that started before a write never lands over
+  its answer. While a write is out, the button shows the spinner in
+  place of its icon and the bar is `aria-busy`. The button keeps its width
+  armed or not.
+- **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
+  `rebaseMergeAllowed`): a menu only with more than one. The first default
+  is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the
+  viewer's last choice on that repo while it still allows it. The commit
+  message box (merge and squash) opens on the pencil, prefilled with
+  GitHub's own title and message (`viewerMergeHeadlineText` /
+  `viewerMergeBodyText`, the repo's settings applied); closed, GitHub's
+  defaults apply. The method and the box's open or closed state are
+  remembered per login and repo in `$XDG_STATE_HOME/carbonless/merge-prefs.json`
+  (a personal preference, never review data in git). The title and
+  message go to GitHub as GraphQL variables (`gh api graphql -f`), never
+  into the query.
+- **Merge queue:** a base that requires one (per PR: its base's
+  `isMergeQueueEnabled`) shows "Merge when ready" (`enqueuePullRequest`,
+  the same two clicks, no method menu: the queue picks it) when the PR is
+  MERGEABLE and CLEAN, HAS_HOOKS, UNSTABLE or BEHIND: a queue merges onto
+  the latest base, so a PR behind it needs no update first (GitHub's
+  "Managing a merge queue": the queue "provides the same benefits as the
+  Require branches to be up to date before merging branch protection, but
+  does not require a pull request author to update their pull request
+  branch"). Not BLOCKED: a PR joins the queue "once [it] has passed all
+  required branch protection checks"; GitHub's Merge when ready before
+  that enables auto-merge, which crb doesn't offer. A queued PR's block
+  shows its position and state, and Remove from queue (one click).
+- **After a merge** the review reads the PR again (as Refresh): it shows as
+  merged. With `deleteBranchOnMerge` off and GitHub letting the viewer
+  delete the head branch (`viewerCanDeleteHeadRef`), a Delete branch bar
+  stays until it is deleted; with it on, GitHub deletes it and nothing
+  shows.
 
 - **The telemetry mailbox is the one push crb makes on its own**, and only
   after the reviewer turns it on and names the repo (`crb telemetry on

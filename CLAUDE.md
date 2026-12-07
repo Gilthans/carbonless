@@ -198,7 +198,8 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   dismissing your own standing approval or change request, and the
   review requests a verdict's Next line or Pass to… hand the turn with,
   and re-requesting your own review after your reply or new comment,
-  which GitHub drops, while you hold the turn by a request):
+  which GitHub drops, while you hold the turn by a request, and the merge
+  block's merge, merge-queue add and remove, and delete branch):
   `docs/product-rules.md`, "Writing to GitHub".
 - The owner's main instance and branch instances: "Versions and instances" below.
 - Tests never call the real `gh`: `test/fake-gh/gh` serves a scenario

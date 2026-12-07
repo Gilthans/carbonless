@@ -52,6 +52,7 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { MergeBlock } from "../merge/MergeBlock";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
@@ -2030,6 +2031,8 @@ export function FilesPage() {
 													)}
 												</span>
 											</ProgressBar>
+											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
+											<MergeBlock page="files" className="mt-3" />
 											{stale && (
 												<p
 													role="status"
