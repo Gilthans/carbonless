@@ -15,12 +15,6 @@ import { Tooltip } from "../../Tooltip";
 import type { CompareMode } from "./image/ImageCompare";
 import { type RendererFile, type RendererId, rendererChoices } from "./index";
 
-/**
- * A Mermaid file's two versions: one merged diagram, or side by side
- * (CAR-436): the app's Side by side setting picks.
- */
-export type DiagramMode = "inline" | "split";
-
 /** One way to see a file: a renderer, and for Image its compare mode. */
 export type ViewId = CompareMode | RendererId;
 
