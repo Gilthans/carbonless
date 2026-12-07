@@ -74,6 +74,13 @@ an empty tree, data in footers.
 attachments). Gerrit puts those in tree files (notes keyed by commit) and keeps
 the message small.
 
+**Departure, 2026-12 (review artifacts, CAR-438):** the artifacts ref follows
+this note: its commits carry a tree (`<version-id>/<path>` holds each file's
+blob) while the events stay in the message. Blobs keep the content reachable
+and fetchable, store an unchanged file once and let a pack deltify versions;
+compaction keeps the trees. Every other ref still follows principle 6.
+`docs/review-data-storage.md`, "Artifacts ref", has the measured size.
+
 ### 7. Make commits readable with plain git
 
 **Why:** start each message with a short human summary (`crb: reviewed 3

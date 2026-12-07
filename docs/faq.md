@@ -421,6 +421,15 @@ Another reviewer of the same PR has their own, and a crb on another machine
 starts with an empty one. Sharing a glossary is planned as an explicit
 action, not a default.
 
+## What are review artifacts, and why does one say "Possibly outdated"?
+
+Artifacts (CAR-438) are files you or your agent attach to a commit of the
+review (screenshots, metrics, reports) in the Artifacts tab, with their own
+progress bar; they are never written to the branch or the PR. After a push, a
+side with nothing on the new commit shows the newest earlier version with a
+"Possibly outdated" badge, so last round's evidence doesn't vanish: attach a
+fresh one to clear it. Artifact lines never count in the Files numbers.
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
