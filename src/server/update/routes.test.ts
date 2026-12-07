@@ -112,6 +112,8 @@ describe("/api/update", () => {
 			service: async () => null,
 			exit: (c) => exits.push(c),
 			port: () => 4747,
+			// Never this test worker's exit (CAR-460's trace).
+			onProcessExit: () => {},
 			startHelper: async () => {},
 			graceMs: 10,
 		});

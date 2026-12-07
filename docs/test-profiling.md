@@ -123,6 +123,36 @@ every one that started, and none starts after it.
 `src/serveStartup.test.ts` (Linux and CI's Windows job) fails when one of
 them loads before crb says it listens.
 
+### Updates (CAR-460)
+
+After an update, the new crb writes one more trace once it listens:
+`crb update`, from the click (Update, or an auto-install) to the new crb
+listening. Its attributes: `update.from`, `update.to`, `update.how`
+(`service`: a service manager starts crb again; `helper`: the update
+helper does), `update.manager`, `update.auto`, `update.running` (the
+version that started), and `startup.trace_id`/`startup.span_id`, the new
+crb's `crb serve: listening` (also an OTLP link). The old crb and the
+helper keep their steps' times in `update-trace.json` and
+`update-trace-helper.json` in the state dir (`src/server/update/updateTrace.ts`);
+the new crb reads and removes both, and ignores a malformed one or one not
+from the last 10 minutes. Its spans:
+
+| span | what |
+| --- | --- |
+| `update: install` | a service's install, run by the old crb while it serves |
+| `update: start helper` | starting the helper (no service) |
+| `update: grace` | the old crb still answering "restarting", so open pages see it (6 s) |
+| `update: drain` | waiting for requests under way (`requests.in_flight` at its start) |
+| `update: shutdown` | from the old crb's exit call to its process's exit |
+| `update: helper wait for crb` | the helper waiting for the old crb's process to end |
+| `update: helper install` | the helper's install (`install.exit_code`) |
+| `update: helper find install` | finding the new version's `cli.js` (`found`) |
+| `update: restart gap` | from the old process's exit to the new one's start: a service manager's restart, or the helper's install and spawn |
+| `update: new crb start` | the new crb's start to listening (its own startup trace has the steps) |
+
+The old build writes the steps, so an update shows them from the first
+update away from a build that has this.
+
 `crb serve: first request` spans from the process's start to the first
 traced request's answer (`request`, `status`), once per server, whoever
 asked (`crb <pr>`'s handshake, a page polling through the restart).

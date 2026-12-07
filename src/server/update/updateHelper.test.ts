@@ -25,6 +25,7 @@ import {
 	type UpdateResult,
 } from "./updateHelper";
 import { startHelper } from "./updater";
+import { parseHelperTrace } from "./updateTrace";
 
 // Real processes, on Windows too (CI's windows-agent job runs this file):
 // the helper started as crb starts it (copied to a temp dir of its own, run
@@ -239,8 +240,14 @@ writeFileSync(${JSON.stringify(join(fresh, "cli.js"))}, ${JSON.stringify(CLI(joi
 		},
 		log: join(dir, "update.log"),
 		result: join(dir, "update-result.json"),
+		trace: join(dir, "update-trace-helper.json"),
 	};
 }
+
+/** The helper's steps for the next crb's update trace (CAR-460). */
+const traceSteps = () =>
+	parseHelperTrace(readFileSync(join(dir, "update-trace-helper.json"), "utf8"))
+		?.steps;
 
 const read = <T>(file: string): T =>
 	JSON.parse(readFileSync(join(dir, file), "utf8")) as T;
@@ -310,6 +317,22 @@ describe("update helper", () => {
 			expect(statSync(c.log).mode & 0o777).toBe(0o600);
 			expect(statSync(join(dir, "serve.log")).mode & 0o777).toBe(0o600);
 		}
+		// Its steps, timed, left before crb started (it reads them once it
+		// listens).
+		const steps = traceSteps() ?? [];
+		expect(steps.map((s) => s.name)).toEqual([
+			"wait for crb",
+			"install",
+			"find install",
+		]);
+		expect(steps[1]?.attrs).toEqual({ "install.exit_code": 0 });
+		expect(steps[2]?.attrs).toEqual({ found: true });
+		for (const [i, s] of steps.entries()) {
+			expect(s.endMs).toBeGreaterThanOrEqual(s.startMs);
+			expect(s.error).toBeUndefined();
+			if (i > 0)
+				expect(s.startMs).toBeGreaterThanOrEqual(steps[i - 1]?.endMs ?? 0);
+		}
 		// Its own temp dir is gone.
 		await until(() => helperDirs().length === 0, "helper dir removed");
 	});
@@ -326,6 +349,14 @@ describe("update helper", () => {
 		expect(read<{ cli: string }>("relaunched.json").cli).toBe(
 			realpathSync(join(dir, "old pkg", "dist", "cli.js")),
 		);
+		const steps = traceSteps() ?? [];
+		expect(steps.find((s) => s.name === "install")).toMatchObject({
+			attrs: { "install.exit_code": 1 },
+			error: "install exited with 1",
+		});
+		expect(steps.find((s) => s.name === "find install")?.attrs).toEqual({
+			found: false,
+		});
 		await until(() => helperDirs().length === 0, "helper dir removed");
 	});
 
@@ -342,6 +373,8 @@ describe("update helper", () => {
 			await until(() => helperDirs().length === 0, "helper dir removed");
 			expect(existsSync(join(dir, "installed.json"))).toBe(false);
 			expect(existsSync(join(dir, "relaunched.json"))).toBe(false);
+			// No crb starts to read it: none is left.
+			expect(existsSync(join(dir, "update-trace-helper.json"))).toBe(false);
 		} finally {
 			crb.kill();
 		}
