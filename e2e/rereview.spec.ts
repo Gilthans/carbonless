@@ -26,6 +26,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	type PrOptions,
+	reviewPage,
 	test,
 } from "./fixtures";
 import { GREEN, png as pngImage } from "./images";
@@ -750,9 +751,12 @@ test("the since view's bar keeps its height from counting to counted (the meter'
 	let passed = 0;
 	await page.route(REREVIEW, async (route) => {
 		asked++;
-		await held;
-		await route.continue();
-		passed++;
+		try {
+			await held;
+			await route.continue();
+		} finally {
+			passed++;
+		}
 	});
 	await toast(page).getByRole("button", { name: "View" }).click();
 	const bar = progress(page);
@@ -790,9 +794,12 @@ test("an empty since view says so once the engine has answered, with a spinner u
 	let passed = 0;
 	await page.route(REREVIEW, async (route) => {
 		asked++;
-		await held;
-		await route.continue();
-		passed++;
+		try {
+			await held;
+			await route.continue();
+		} finally {
+			passed++;
+		}
 	});
 	await toast(page).getByRole("button", { name: "View" }).click();
 	await expectLoadingThen({
@@ -830,6 +837,107 @@ test("an empty since view says so once the engine has answered, with a spinner u
 		"ok",
 	);
 });
+
+/**
+ * The engine's answer held, its route released by `release()` (the held
+ * calls let through first, then unrouted). `asked` counts the calls held.
+ */
+async function holdRereview(page: Page) {
+	let open = () => {};
+	const held = new Promise<void>((r) => {
+		open = r;
+	});
+	let asked = 0;
+	let passed = 0;
+	await page.route(REREVIEW, async (route) => {
+		asked++;
+		try {
+			await held;
+			await route.continue();
+		} finally {
+			passed++;
+		}
+	});
+	return {
+		release: async () => {
+			// The hold really held the engine's answer: a path that no
+			// longer matches fails here instead of passing vacuously.
+			await expect
+				.poll(() => asked, { message: "the hold saw the rereview call" })
+				.toBeGreaterThan(0);
+			open();
+			await expect.poll(() => passed).toBe(asked);
+			await page.unroute(REREVIEW);
+		},
+	};
+}
+
+/** PS1 adds alpha and beta, PS2 adds gamma below them: one cluster, two lines carried. */
+const appended: PrOptions = {
+	base: { "a.txt": text(["x"]) },
+	files: [{ message: "PS1", files: { "a.txt": text(["x", "alpha", "beta"]) } }],
+};
+const gamma = {
+	message: "PS2",
+	files: { "a.txt": text(["x", "alpha", "beta", "gamma"]) },
+};
+
+for (const view of ["since", "full"] as const) {
+	test(`in the ${view === "since" ? "since view" : "full diff"} of a new head, a cluster's box spins until the engine answers; the tick after it keeps the carried lines (CAR-488)`, async ({
+		page,
+		pr,
+		startCrb,
+	}) => {
+		const p = await pr(appended);
+		const s = await startCrb();
+		await openFiles(page, s.url, "Lines");
+		const section = fileSection(page, "a.txt");
+		await fileActionButton(section, "Mark remaining reviewed").click();
+		await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+		p.moveHead(gamma);
+		// Held from the reload on: the head's card asks too, and an answer
+		// the server already has would come with the head's view.
+		const hold = await holdRereview(page);
+		await page.reload();
+		await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+		await toast(page).getByRole("button", { name: "View" }).click();
+		await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+		// The full diff of the viewed head: the base on the branch dot.
+		if (view === "full") await page.keyboard.press("Control+Shift+[");
+		await section.getByRole("button", { name: "Expand file" }).click();
+		await expect(
+			section.getByTestId("diff-line").filter({ hasText: "gamma" }),
+		).toBeVisible(GIT_WAIT);
+		// Which lines carry isn't known yet: the box waits behind a spinner,
+		// in its own slot, and nothing marks.
+		const box = boxes(section);
+		await expect(
+			section.getByRole("status", { name: "Loading the comparison" }).first(),
+		).toBeVisible();
+		await expect(box).toHaveCount(0);
+		await hold.release();
+		await expect(box).toHaveCount(1, GIT_WAIT);
+		await expect(
+			section.getByRole("status", { name: "Loading the comparison" }),
+		).toHaveCount(0);
+		// The since view shows gamma alone; the full diff, the cluster with
+		// alpha and beta carried (mixed): its box marks the rest.
+		await box.click();
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+		await expect(
+			node(page, "ps2").getByRole("button", { name: "comparison target" }),
+		).toBeVisible();
+		// Stored: PS2's full diff has all three lines reviewed, the carried
+		// ones kept, after a reload too.
+		await page.goto(reviewPage(s.url, "files", "?ps=2&from=branch"));
+		await chooseUnit(page, "Lines");
+		await expect(progress(page)).toContainText(
+			"3 / 3 lines reviewed",
+			GIT_WAIT,
+		);
+	});
+}
 
 test("a first review shows a dot for the PR's current position, viewed and up to date, with no patch set written", async ({
 	page,
@@ -974,9 +1082,12 @@ test("the head connector's card spins in its to-read slot until the engine answe
 	let passed = 0;
 	await page.route(REREVIEW, async (route) => {
 		asked++;
-		await held;
-		await route.continue();
-		passed++;
+		try {
+			await held;
+			await route.continue();
+		} finally {
+			passed++;
+		}
 	});
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);

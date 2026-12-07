@@ -162,6 +162,8 @@ export function MarkdownView(props: {
 	revision: string;
 	sideBySide: boolean;
 	readOnly?: boolean;
+	/** The engine's answer on its way: the boxes spin (ClusterControls' `waiting`). */
+	marksWaiting?: boolean;
 	/** A cluster's box; in the since view, one piece of it. */
 	onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
@@ -1612,6 +1614,7 @@ export function MarkdownView(props: {
 										onToggle={u.toggle}
 										onCrossOff={u.crossOff}
 										readOnly={props.readOnly}
+										waiting={props.marksWaiting}
 									/>
 									{u.ws && (
 										<Tooltip content="Whitespace only" describe={false} lazy>

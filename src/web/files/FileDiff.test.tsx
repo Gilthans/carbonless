@@ -730,6 +730,50 @@ describe("FileDiff", () => {
 			);
 		});
 
+		for (const where of ["since view", "viewed head's full diff"] as const) {
+			it(`${where}: while the answer is on its way, a cluster's box spins in its place and ⊘ waits; nothing is sent; once in, it marks (CAR-488)`, async () => {
+				const f = file([cluster("k1")]);
+				const since = where === "since view" ? 1 : undefined;
+				const { posts, user, update } = setup(
+					f,
+					() => ({ status: 200, body: view(f) }),
+					hunks,
+					"clusters",
+					{ since, sincePending: true },
+				);
+				await user.click(screen.getByRole("button", { name: "Expand file" }));
+				await screen.findAllByTestId("diff-line");
+				expect(
+					screen.queryByRole("checkbox", { name: "Mark cluster reviewed" }),
+				).toBeNull();
+				const slot = screen.getAllByTestId("cluster-box-target")[0];
+				expect(slot).toHaveAttribute("aria-busy", "true");
+				expect(
+					within(slot as HTMLElement).getByRole("status", {
+						name: "Loading the comparison",
+					}),
+				).toBeInTheDocument();
+				const cross = screen.getByRole("button", { name: "Cross off cluster" });
+				expect(cross).toBeDisabled();
+				await user.click(cross);
+				expect(posts()).toEqual([]);
+				update({
+					sincePending: false,
+					...(since === undefined
+						? {}
+						: { sinceInterdiff: "available" as const }),
+				});
+				const box = await screen.findByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				});
+				expect(
+					screen.queryByRole("status", { name: "Loading the comparison" }),
+				).toBeNull();
+				await user.click(box);
+				await waitFor(() => expect(posts()).toHaveLength(1));
+			});
+		}
+
 		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {
 			const f = file([cluster("k3")]);
 			setup(f, () => ({ status: 200, body: view(f) }), hunks, "clusters", {

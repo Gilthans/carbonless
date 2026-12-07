@@ -1,6 +1,7 @@
 import { useContext } from "react";
 import { crossedCount, partlyMarked, reviewedCount } from "../../shared/pieces";
 import type { ClusterView } from "../../shared/types";
+import { Spinner } from "../Spinner";
 import { Tooltip, type TooltipTriggerProps } from "../Tooltip";
 import { CONTROLS, SLOT, StackControls } from "./stickyControls";
 
@@ -18,6 +19,12 @@ export function ClusterControls(props: {
 	onCrossOff: (cluster: ClusterView) => void;
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
+	/**
+	 * The engine's answer for the comparison on its way: which lines carry
+	 * isn't known, so a mark now could drop them (CAR-488). The box spins
+	 * in its own slot and the cross-off waits (principle 8).
+	 */
+	waiting?: boolean;
 }) {
 	const crossedOff = props.cluster.state === "crossed-off";
 	// Marked one piece at a time, not all of it: a dash; a click reviews
@@ -25,6 +32,7 @@ export function ClusterControls(props: {
 	const partly = partlyMarked(props.cluster);
 	const reviewed = props.cluster.state === "reviewed";
 	const readOnly = props.readOnly === true;
+	const waiting = props.waiting === true && !readOnly;
 	// On touch each control gets its own 40×40 target, out of the row's
 	// height (it reaches into the rows around it, above them at z 6), so a
 	// mis-tap can't reach the other one: stacked in a 40px column where the
@@ -69,7 +77,15 @@ export function ClusterControls(props: {
 				{...{ [CONTROLS]: "" }}
 				className={`relative z-[5] flex w-fit items-center gap-1 rounded-md data-[stuck=end]:z-[6] data-[stuck=fixed]:z-[6] pointer-coarse:z-[6] pointer-coarse:gap-0 ${stack ? "pointer-coarse:absolute pointer-coarse:top-0 pointer-coarse:left-0 pointer-coarse:flex-col" : ""} data-[stuck]:bg-raised data-[stuck]:shadow-control data-[stuck]:ring-1 data-[stuck]:ring-line-strong`}
 			>
-				{readOnly ? (
+				{waiting ? (
+					<span
+						data-testid="cluster-box-target"
+						aria-busy="true"
+						className={`${target} ${stack ? "pointer-coarse:-mt-2.5" : reach}`}
+					>
+						<Spinner label={WAITING_TIP} size={14} />
+					</span>
+				) : readOnly ? (
 					<Tooltip content={READ_ONLY_TIP} describe={false} lazy>
 						{(trigger) => box(trigger)}
 					</Tooltip>
@@ -84,14 +100,16 @@ export function ClusterControls(props: {
 					content={
 						readOnly
 							? READ_ONLY_TIP
-							: crossedOff
-								? "Undo cross-off"
-								: reviewed
-									? UNTICK_TO_CROSS
-									: "Cross off cluster"
+							: waiting
+								? WAITING_TIP
+								: crossedOff
+									? "Undo cross-off"
+									: reviewed
+										? UNTICK_TO_CROSS
+										: "Cross off cluster"
 					}
 					// Disabled, its reason is its description (its name says what it does).
-					describe={readOnly || reviewed}
+					describe={readOnly || waiting || reviewed}
 				>
 					{({ ref, onMouseEnter, onMouseLeave, ...trigger }) => (
 						// The wrapper takes the hover, so a disabled button still
@@ -108,7 +126,7 @@ export function ClusterControls(props: {
 								{...trigger}
 								aria-label="Cross off cluster"
 								aria-pressed={crossedOff}
-								disabled={readOnly || reviewed}
+								disabled={readOnly || waiting || reviewed}
 								onClick={() => props.onCrossOff(props.cluster)}
 								// Stacked under the box on touch, its glyph at the top of its
 								// target: on the cluster's second row, not two rows down.
@@ -143,6 +161,9 @@ function partlyTip(cluster: ClusterView): string {
 
 /** Why a reviewed cluster's cross-off is off (R21: untick it first). */
 export const UNTICK_TO_CROSS = "Reviewed: untick to cross off";
+
+/** What a mark waits for: the engine's answer (FileDiff's header says the same). */
+const WAITING_TIP = "Loading the comparison";
 
 /** Why a mark can't change on an earlier patch set. */
 export const READ_ONLY_TIP = "Read-only: an earlier patch set, as reviewed";

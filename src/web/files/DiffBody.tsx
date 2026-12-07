@@ -2485,6 +2485,8 @@ export function DiffBody(props: {
 	kinds?: Map<string, KindEntry>;
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
+	/** The engine's answer on its way: the boxes spin (ClusterControls' `waiting`). */
+	marksWaiting?: boolean;
 	/** The find's hits in this file and its current one (FilesPage). */
 	find?: DiffFind;
 	/**
@@ -3156,6 +3158,7 @@ export function DiffBody(props: {
 			onToggle={(c) => (marker ? marker.toggle() : props.onToggle(c))}
 			onCrossOff={(c) => (marker ? marker.crossOff() : props.onCrossOff(c))}
 			readOnly={props.readOnly}
+			waiting={props.marksWaiting}
 		/>
 	);
 
