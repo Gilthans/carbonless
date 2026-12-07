@@ -653,6 +653,142 @@ describe("ArtifactsPage", () => {
 		});
 	});
 
+	describe("a carried mark: Inconclusive review (owner, 2026-12-07)", () => {
+		/** The report with its one cluster carried, wholly or `lines` of it. */
+		const carriedAnswer = (more: Partial<ArtifactsResponse> = {}) => {
+			const answer = reportAnswer({
+				progress: progress({ total: 3, reviewed: 0 }),
+				inconclusive: { lines: 3, clusters: 1, files: 1 },
+				...more,
+			});
+			const first = answer.files[0];
+			if (first) {
+				answer.files[0] = {
+					...first,
+					clusters: [cluster("k1", { inconclusiveLines: [[0, 3]] })],
+				};
+			}
+			return answer;
+		};
+
+		it("reads yellow and unticked, its lines marked, and counted apart from reviewed", async () => {
+			serve(carriedAnswer());
+			renderPage();
+			const row = await screen.findByTestId("artifact-row");
+			const flag = within(row).getByRole("button", {
+				name: "Inconclusive review",
+			});
+			expect(flag.className).toContain("text-warn");
+			expect(
+				(
+					within(row).getByRole("checkbox", {
+						name: "Mark cluster reviewed",
+					}) as HTMLInputElement
+				).checked,
+			).toBe(false);
+			const box = within(row).getByTestId("artifact-cluster");
+			expect(box.getAttribute("data-state")).toBe("unreviewed");
+			expect(box.getAttribute("data-inconclusive")).toBe("true");
+			expect(box.querySelectorAll("tr[data-inconclusive]").length).toBe(3);
+			// The bar: 0 reviewed, and the inconclusive lines on their own.
+			const bar = screen.getByRole("progressbar", { name: "Review progress" });
+			expect(bar.getAttribute("aria-valuetext")).toContain("0 / 3");
+			const count = screen.getByRole("img", {
+				name: "Inconclusive review: 3 lines",
+			});
+			expect(count.className).toContain("text-warn");
+			expect(count.textContent).toBe("3");
+		});
+
+		it("counts in the unit picked", async () => {
+			serve(carriedAnswer());
+			const user = userEvent.setup();
+			renderPage();
+			await screen.findByTestId("artifact-row");
+			await user.click(screen.getByRole("radio", { name: "Clusters" }));
+			expect(
+				screen.getByRole("img", { name: "Inconclusive review: 1 cluster" }),
+			).toBeTruthy();
+		});
+
+		it("shows no count when nothing is inconclusive", async () => {
+			serve(reportAnswer());
+			renderPage();
+			await screen.findByTestId("artifact-row");
+			expect(
+				screen.queryByRole("img", { name: /^Inconclusive review/ }),
+			).toBeNull();
+			expect(
+				screen.queryByRole("button", { name: "Inconclusive review" }),
+			).toBeNull();
+		});
+
+		it("one click on it marks the cluster reviewed again, as the tick does", async () => {
+			const marked = reportAnswer({
+				progress: progress({ total: 3, reviewed: 3 }),
+			});
+			const firstFile = marked.files[0];
+			if (firstFile) {
+				marked.files[0] = {
+					...firstFile,
+					clusters: [cluster("k1", { state: "reviewed" })],
+				};
+			}
+			const served = serve(carriedAnswer(), { post: () => json(marked) });
+			const user = userEvent.setup();
+			renderPage();
+			await user.click(
+				await screen.findByRole("button", { name: "Inconclusive review" }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.queryByRole("button", { name: "Inconclusive review" }),
+				).toBeNull(),
+			);
+			expect(
+				(
+					screen.getByRole("checkbox", {
+						name: "Mark cluster reviewed",
+					}) as HTMLInputElement
+				).checked,
+			).toBe(true);
+			const post = served.calls.find((c) => c.init?.method === "POST");
+			expect(JSON.parse(String(post?.init?.body))).toEqual({
+				revision: "rev1",
+				changes: [{ key: "k1", state: "reviewed" }],
+			});
+		});
+
+		it("the tick on an inconclusive cluster marks it reviewed", async () => {
+			const served = serve(carriedAnswer(), {
+				post: () => json(carriedAnswer()),
+			});
+			const user = userEvent.setup();
+			renderPage();
+			await user.click(
+				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
+			);
+			await waitFor(() =>
+				expect(
+					served.calls.find((c) => c.init?.method === "POST"),
+				).toBeTruthy(),
+			);
+			const post = served.calls.find((c) => c.init?.method === "POST");
+			expect(JSON.parse(String(post?.init?.body)).changes).toEqual([
+				{ key: "k1", state: "reviewed" },
+			]);
+		});
+
+		it("is locked when not writable", async () => {
+			serve(carriedAnswer({ writable: false }));
+			renderPage();
+			const flag = await screen.findByRole("button", {
+				name: "Inconclusive review",
+			});
+			expect((flag as HTMLButtonElement).disabled).toBe(true);
+		});
+	});
+
 	it("reads, and offers no upload or marks, when not writable", async () => {
 		serve(reportAnswer({ writable: false }));
 		renderPage();

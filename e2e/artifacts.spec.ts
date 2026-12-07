@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import type { Locator, Page, Route } from "@playwright/test";
 import { testGitEnv } from "../test/git-fixture";
 import {
+	chooseUnit,
 	expectNoPageOverflow,
 	fileSection,
 	marksStored,
@@ -102,6 +103,17 @@ async function baseOn(page: Page, id: string) {
 
 /** The bar's text: "N%, a / b lines reviewed". */
 const valueText = (page: Page) => progress(page).getAttribute("aria-valuetext");
+
+/** The `warn` token as the page computes it (yellow: pending, inconclusive). */
+const warnColor = (page: Page) =>
+	page.evaluate(() => {
+		const probe = document.createElement("span");
+		probe.style.color = "var(--color-warn)";
+		document.body.append(probe);
+		const color = getComputedStyle(probe).color;
+		probe.remove();
+		return color;
+	});
 
 /** A commit on main with the same files, so the PR's base moves. */
 function moveMain(p: Pr): string {
@@ -335,6 +347,81 @@ test("the since view diffs the old head's artifact against the new head's, with 
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 	await page.reload();
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
+});
+
+test("after a push a carried mark reads Inconclusive review, yellow and not counted, until ticked again", async ({
+	page,
+	pr,
+	startCrb,
+}, info) => {
+	const p = await pr();
+	const s = await startCrb();
+	await startPatchSet(page, s.url);
+	await attach(s.url, "head", REPORT, HEAD_REPORT);
+	await artifactsPage(page, s.url);
+	const row = rowOf(page, REPORT);
+	await Promise.all([
+		page.waitForResponse(
+			(r) => r.url().includes("/artifacts/states") && r.ok(),
+		),
+		row.getByRole("checkbox", { name: "Mark cluster reviewed" }).click(),
+	]);
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
+
+	// A push, and the report attached again with a line more.
+	p.moveHead({ message: "faster", files: { "a.txt": "line 1\nfaster\n" } });
+	await page.reload();
+	await viewNewHead(page);
+	await attach(s.url, "head", REPORT, `${HEAD_REPORT}p99: 95 ms\n`);
+	await page.reload();
+	// The full view: the old report's lines carry, as inconclusive.
+	await baseOn(page, "branch");
+	const cluster = row.getByTestId("artifact-cluster");
+	const flag = cluster.getByRole("button", { name: "Inconclusive review" });
+	await expect(flag).toBeVisible();
+	await expect(flag).toHaveCSS("color", await warnColor(page));
+	await expect(cluster).toHaveAttribute("data-state", "unreviewed");
+	await expect(cluster.locator("tr[data-inconclusive]")).toHaveCount(5);
+	await expect(
+		row.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).not.toBeChecked();
+	// Never counted reviewed, the carried part counted apart: by cluster
+	// (the tests' default unit), then by line (0 of 6, 5 carried).
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/^0%, 0 \/ 1 cluster reviewed/,
+	);
+	await expect(
+		page.getByRole("img", { name: "Inconclusive review: 1 cluster" }),
+	).toBeVisible();
+	await chooseUnit(page, "Lines");
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/^0%, 0 \/ 6 lines reviewed/,
+	);
+	await expect(
+		page.getByRole("img", { name: "Inconclusive review: 5 lines" }),
+	).toBeVisible();
+	if (info.project.name === "phone") {
+		await expectNoPageOverflow(page);
+		expect(await tapHeight(flag)).toBeGreaterThanOrEqual(40);
+	}
+
+	// One click marks it reviewed again: the reviewer's own mark.
+	await Promise.all([
+		page.waitForResponse(
+			(r) => r.url().includes("/artifacts/states") && r.ok(),
+		),
+		flag.click(),
+	]);
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
+	await expect(flag).toHaveCount(0);
+	await expect(
+		page.getByRole("img", { name: /^Inconclusive review/ }),
+	).toHaveCount(0);
+	await expect(
+		row.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toBeChecked();
 });
 
 test("loading shows a spinner and a skeleton, never a 0 or an empty list, until the answer", async ({

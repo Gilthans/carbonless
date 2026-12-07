@@ -1280,6 +1280,14 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   nothing carries to it, the safe direction), and **carries are not stored**
   (no `marks-carried` event, no write on view, no race). Both fail closed
   (principle 2): a mark that can't be shown to apply stays unreviewed.
+  A carry that applies is still never a mark (the owner, 2026-12-07: "any
+  carried over artifact should have this state, until marked as reviewed
+  again"): every carried line, reviewed or crossed off at its source, reads
+  **Inconclusive review** (`ArtifactClusterView.inconclusiveLines`, yellow), counts
+  unreviewed in the tab's progress and apart in `ArtifactsView.inconclusive`,
+  and a carry needs no new state in storage. The reviewer's mark on it, whole
+  or by lines, writes their own mark over the carry (`artifactWrite` writes
+  against their own marks alone). Files' carries are unchanged.
 - **Carry-forward of the files themselves** ("Possibly outdated") is also read
   time: a side with no version on the current commit shows the newest version
   from an earlier head or base of the review, badged.

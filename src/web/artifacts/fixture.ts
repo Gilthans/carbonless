@@ -1,10 +1,11 @@
 import type {
+	ArtifactClusterView,
 	ArtifactFileView,
 	ArtifactShown,
 	ArtifactsResponse,
 	ArtifactVersion,
 } from "../../shared/artifacts";
-import type { ClusterView, Progress } from "../../shared/types";
+import type { Progress } from "../../shared/types";
 
 /** Test data for the Review Artifacts tab (CAR-438). */
 
@@ -34,8 +35,8 @@ export function version(
 
 export function cluster(
 	key: string,
-	more: Partial<ClusterView> = {},
-): ClusterView {
+	more: Partial<ArtifactClusterView> = {},
+): ArtifactClusterView {
 	return {
 		key,
 		kind: "lines",
@@ -63,7 +64,7 @@ export function file(
 	path: string,
 	before: ArtifactShown | null,
 	after: ArtifactShown | null,
-	clusters: ClusterView[],
+	clusters: ArtifactClusterView[],
 	more: Partial<ArtifactFileView["artifact"]> = {},
 ): ArtifactFileView {
 	const b = before?.version ?? null;
@@ -118,6 +119,7 @@ export function response(
 		since: null,
 		files: [],
 		progress: progress({ total: 0, reviewed: 0 }),
+		inconclusive: { lines: 0, clusters: 0, files: 0 },
 		unplaced: [],
 		attacher: "octo",
 		shared: false,

@@ -216,7 +216,7 @@ describe("artifact lines", () => {
 		});
 	});
 
-	it("marks carry to a new version when the source lines are identical", async () => {
+	it("marks carry to a new version when the source lines are identical, as inconclusive", async () => {
 		await attach(h1, "a\nb\nc\n");
 		const first = await read({ base, head: h1 });
 		await mark(first, all(first));
@@ -225,42 +225,114 @@ describe("artifact lines", () => {
 		const second = await read({ base, head: h2 }, [{ base, head: h1 }]);
 		const file = second.view.files[0];
 		expect(file?.artifact.after?.commit).toBe(h2);
-		expect(lines(second)).toMatchObject({ total: 4, reviewed: 3 });
+		// Carried: inconclusive, never reviewed (owner, 2026-12-07).
+		expect(lines(second)).toMatchObject({ total: 4, reviewed: 0 });
+		expect(second.view.inconclusive).toEqual({
+			lines: 3,
+			clusters: 1,
+			files: 1,
+		});
+		expect(file?.clusters[0]).toMatchObject({
+			state: "unreviewed",
+			inconclusiveLines: [[0, 3]],
+		});
+		expect(file?.clusters[0]?.reviewedLines).toBeUndefined();
+		expect(file?.done).toBe(false);
 		expect(file?.artifact.carriedFrom).toBe(
 			first.snapshot.files[0]?.key as string,
 		);
-		// The reviewer's tick on what is left confirms the carry as theirs.
+		// The reviewer's tick makes every line theirs: reviewed, nothing inconclusive.
 		await mark(second, all(second));
-		expect(
-			lines(await read({ base, head: h2 }, [{ base, head: h1 }])),
-		).toMatchObject({ total: 4, reviewed: 4 });
+		const third = await read({ base, head: h2 }, [{ base, head: h1 }]);
+		expect(lines(third)).toMatchObject({ total: 4, reviewed: 4 });
+		expect(third.view.inconclusive).toEqual({
+			lines: 0,
+			clusters: 0,
+			files: 0,
+		});
+		expect(third.view.files[0]?.clusters[0]?.inconclusiveLines).toBeUndefined();
 	});
 
-	it("the same content again carries whole", async () => {
+	it("the same content again carries whole, crossed off too, as inconclusive", async () => {
 		await attach(h1, "a\nb\n");
 		const first = await read({ base, head: h1 });
 		await mark(first, all(first, "report.txt", "crossed-off"));
 		await attach(h2, "a\nb\n");
 		const second = await read({ base, head: h2 }, [{ base, head: h1 }]);
 		const [cluster] = second.view.files[0]?.clusters ?? [];
-		expect(cluster).toMatchObject({ state: "crossed-off" });
-		expect(cluster?.carried?.rule).toBe("exact");
+		expect(cluster).toMatchObject({
+			state: "unreviewed",
+			inconclusiveLines: [[0, 2]],
+		});
+		expect(cluster?.carried).toBeUndefined();
+		expect(cluster?.crossedLines).toBeUndefined();
+		expect(lines(second)).toMatchObject({
+			total: 2,
+			reviewed: 0,
+			crossedOff: 0,
+		});
+		expect(second.view.inconclusive.clusters).toBe(1);
+		// Crossing it off again makes it the reviewer's own.
+		await mark(second, all(second, "report.txt", "crossed-off"));
+		const third = await read({ base, head: h2 }, [{ base, head: h1 }]);
+		expect(third.view.files[0]?.clusters[0]).toMatchObject({
+			state: "crossed-off",
+		});
+		expect(third.view.inconclusive.clusters).toBe(0);
 	});
 
-	it("a changed line does not carry", async () => {
+	it("a changed line does not carry; the carried ones are inconclusive", async () => {
 		await attach(h1, "a\nb\nc\n");
 		const first = await read({ base, head: h1 });
 		await mark(first, all(first));
 		await attach(h2, "a\nX\nc\n");
 		const second = await read({ base, head: h2 }, [{ base, head: h1 }]);
 		const [cluster] = second.view.files[0]?.clusters ?? [];
-		// Lines 1 and 3 carried, the changed line 2 unreviewed.
+		// Lines 1 and 3 carried (inconclusive), the changed line 2 unreviewed.
 		expect(cluster?.state).toBe("unreviewed");
-		expect(cluster?.reviewedLines).toEqual([
+		expect(cluster?.reviewedLines).toBeUndefined();
+		expect(cluster?.inconclusiveLines).toEqual([
 			[0, 1],
 			[2, 3],
 		]);
-		expect(lines(second)).toMatchObject({ total: 3, reviewed: 2 });
+		expect(lines(second)).toMatchObject({ total: 3, reviewed: 0 });
+		expect(second.view.inconclusive.lines).toBe(2);
+	});
+
+	it("a tick by lines on inconclusive lines makes them the reviewer's own", async () => {
+		await attach(h1, "a\nb\nc\n");
+		const first = await read({ base, head: h1 });
+		await mark(first, all(first));
+		await attach(h2, "a\nX\nc\n");
+		const second = await read({ base, head: h2 }, [{ base, head: h1 }]);
+		const key = second.view.files[0]?.clusters[0]?.key as string;
+		await mark(second, [{ key, state: "unreviewed", reviewedLines: [[0, 1]] }]);
+		const [cluster] =
+			(await read({ base, head: h2 }, [{ base, head: h1 }])).view.files[0]
+				?.clusters ?? [];
+		// Line 1 the reviewer's; line 3, left out of the change, unmarked.
+		expect(cluster?.reviewedLines).toEqual([[0, 1]]);
+		expect(cluster?.inconclusiveLines).toBeUndefined();
+	});
+
+	it("a wrong line mapping marks nothing, not even inconclusive", async () => {
+		await attach(h1, "a\nb\nc\n");
+		const first = await read({ base, head: h1 });
+		await mark(first, all(first));
+		await attach(h2, "a\nX\nc\n");
+		// A diff that says nothing changed: line 2 maps onto b, whose text differs.
+		// The run a, b, c checks as one: its text differs, so none of it carries.
+		const liar: ArtifactIo = { ...io, diff: async () => [] };
+		const second = await read({ base, head: h2 }, [{ base, head: h1 }], {
+			io: liar,
+		});
+		const [cluster] = second.view.files[0]?.clusters ?? [];
+		expect(cluster?.inconclusiveLines).toBeUndefined();
+		expect(second.view.inconclusive.lines).toBe(0);
+		expect(lines(second)).toMatchObject({ total: 3, reviewed: 0 });
+		// The honest mapping: lines 1 and 3 inconclusive.
+		const honest = await read({ base, head: h2 }, [{ base, head: h1 }]);
+		expect(honest.view.inconclusive.lines).toBe(2);
 	});
 
 	it("only the reviewer's own marks carry, never a carried one", async () => {
@@ -771,8 +843,13 @@ describe("the since view (principle 9)", () => {
 			{ base, head: h2 },
 		]);
 		const [cluster] = fileOf(third, "report.txt")?.clusters ?? [];
-		expect(cluster?.state).toBe("reviewed");
-		expect(cluster?.carried?.rule).toBe("exact");
+		// Carried: inconclusive in the since view too.
+		expect(cluster).toMatchObject({
+			state: "unreviewed",
+			inconclusiveLines: [[0, 2]],
+		});
+		expect(lines(third).reviewed).toBe(0);
+		expect(third.view.inconclusive.lines).toBe(2);
 	});
 
 	it("a changed line does not carry into the since view", async () => {
@@ -787,8 +864,10 @@ describe("the since view (principle 9)", () => {
 			{ base, head: h1 },
 			{ base, head: h2 },
 		]);
-		// b → C: the added C was never reviewed; the removed b was.
-		expect(lines(third)).toMatchObject({ total: 2, reviewed: 1 });
+		// b → C: the added C was never reviewed; the removed b was (carried:
+		// inconclusive, not reviewed).
+		expect(lines(third)).toMatchObject({ total: 2, reviewed: 0 });
+		expect(third.view.inconclusive.lines).toBe(1);
 	});
 
 	it("hand-written since marks on an invented pair or the full view's id are ignored", async () => {

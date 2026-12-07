@@ -76,7 +76,12 @@ crossed-off), counted in the tab's own bar and never in the files total.
 Marks carry between patch sets with the same logic as changed files (the
 storage doc's "Line marks" carries: exact, rename, lines; each carried mark is
 checked against the source lines' text hash). The owner's call, 2026-12-04.
-Missing or invalid data leaves lines unreviewed.
+Missing or invalid data leaves lines unreviewed. A carried mark is never
+"reviewed" (the owner's call, 2026-12-07: "As opposed to files changed, we
+need a third state here: 'Inconclusive Review'"): every carried line,
+reviewed or crossed off at its source, reads "Inconclusive review" in yellow,
+counts unreviewed in the bar (shown apart as its own count), and stays so
+until the reviewer marks it again (one click, as the tick).
 
 **Storage** (follows `docs/gitdb-design-principles.md`).
 - One ref per attacher, written only by them (principle 3):

@@ -475,6 +475,12 @@ side with nothing on the new commit shows the newest earlier version with a
 "Possibly outdated" badge, so last round's evidence doesn't vanish: attach a
 fresh one to clear it. Artifact lines never count in the Files numbers.
 
+Your marks on an artifact's lines carry to a newer version where those lines
+are unchanged, but unlike Files they never carry as reviewed: crb can't tell
+whether evidence needs a fresh look, so a carried mark reads "Inconclusive
+review" (a yellow question mark, counted apart and not as reviewed) until you
+tick it again.
+
 The tab has Files' patch set graph: with the comparison base on an earlier
 patch set (the previous one by default) it shows what changed since then, the
 version each side had at that patch set against the one now. Marks you make

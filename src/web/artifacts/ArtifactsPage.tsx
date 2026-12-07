@@ -1,5 +1,5 @@
 import "github-markdown-css/github-markdown-dark.css";
-import { PaperclipIcon } from "@primer/octicons-react";
+import { PaperclipIcon, QuestionIcon } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import type { ArtifactsResponse } from "../../shared/artifacts";
@@ -13,7 +13,8 @@ import {
 } from "../api";
 import { PatchsetGraph } from "../files/PatchsetGraph";
 import { ProgressBar } from "../files/ProgressBar";
-import { useUnit } from "../files/unit";
+import { unitWord, useUnit } from "../files/unit";
+import { LabeledIcon } from "../overview/parts";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { ErrorMessage } from "../ui";
 import { ArtifactRow } from "./ArtifactRow";
@@ -56,6 +57,7 @@ function withMarks(
 								crossedLines: _c,
 								carried: _k,
 								linesCarried: _l,
+								inconclusiveLines: _i,
 								...rest
 							} = c;
 							return { ...rest, state };
@@ -141,6 +143,8 @@ export function ArtifactsPage() {
 	// "Nothing to read", never a 100% made of nothing.
 	const nothing = data !== undefined && data.progress.clusters.total === 0;
 	const stale = marks.error instanceof ApiError && marks.error.status === 409;
+	// Carried marks (owner, 2026-12-07): counted apart, yellow, in the unit.
+	const inconclusive = pending || failed ? 0 : (data?.inconclusive[unit] ?? 0);
 	return (
 		<div
 			data-testid="artifacts-page"
@@ -164,6 +168,14 @@ export function ArtifactsPage() {
 				instead={failed ? "failed" : empty || nothing ? "empty" : undefined}
 				view={since === null ? "full" : `since ${since}`}
 			>
+				{inconclusive > 0 && (
+					<LabeledIcon
+						icon={QuestionIcon}
+						label={`Inconclusive review: ${inconclusive} ${unitWord(unit, inconclusive)}`}
+						text={String(inconclusive)}
+						className="gap-1 text-sm text-warn tabular-nums"
+					/>
+				)}
 				{/* A slot kept while loading: the button never shifts the bar. */}
 				<span className="ml-auto flex min-h-10 min-w-10 items-center gap-1">
 					{data?.writable && <UploadButton />}

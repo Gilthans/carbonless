@@ -1,5 +1,6 @@
 import { IMAGE_TYPES, imageTypeOf, sniffRaster } from "./imageTypes.js";
-import type { FileView, Progress } from "./types.js";
+import type { LineRanges } from "./lineRanges.js";
+import type { ClusterView, FileView, Progress } from "./types.js";
 
 /**
  * Review artifacts (CAR-438, docs/superpowers/specs/2026-12-04-review-artifacts-design.md):
@@ -186,12 +187,32 @@ interface ArtifactSince {
 	unchanged: boolean;
 }
 
+/** A cluster of the tab: the coverage join's view, and what reads inconclusive. */
+export interface ArtifactClusterView extends ClusterView {
+	/**
+	 * The lines (by line index; a file-level cluster's [[0, 1]]) whose mark
+	 * was carried from another version, reviewed or crossed off there
+	 * (owner, 2026-12-07). Never counted as marked: the cluster reads
+	 * unreviewed until the reviewer marks them again ("Inconclusive
+	 * review", yellow). Files has no such state.
+	 */
+	inconclusiveLines?: LineRanges;
+}
+
 /** One file of the tab: the coverage join's view, and what it shows. */
-export interface ArtifactFileView extends FileView {
+export interface ArtifactFileView extends Omit<FileView, "clusters"> {
+	clusters: ArtifactClusterView[];
 	artifact: ArtifactFile & {
 		/** The pair (its path) the newest carry into it came from. */
 		carriedFrom: string | null;
 	};
+}
+
+/** How much of the tab reads "Inconclusive review", per unit. */
+export interface ArtifactInconclusive {
+	lines: number;
+	clusters: number;
+	files: number;
 }
 
 /** The tab's files and progress: artifact lines only, never the Files'. */
@@ -204,7 +225,14 @@ export interface ArtifactsView {
 	 */
 	since: number | null;
 	files: ArtifactFileView[];
+	/** Carried marks never count here: they are `inconclusive`. */
 	progress: Progress;
+	/**
+	 * What reads "Inconclusive review" (ClusterView.inconclusiveLines), per
+	 * unit, among what `progress` counts: lines, clusters and files with
+	 * any. Counted unreviewed in `progress` (principle 2).
+	 */
+	inconclusive: ArtifactInconclusive;
 	/**
 	 * Versions on a commit the review never saw as a base or head: markable
 	 * and counted (one file each), listed here so none is ever lost.

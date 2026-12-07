@@ -8,6 +8,7 @@ import {
 	DiffRemovedIcon,
 	EyeIcon,
 	PersonIcon,
+	QuestionIcon,
 	SparkleFillIcon,
 	UndoIcon,
 	UnfoldIcon,
@@ -15,13 +16,14 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useMemo, useState } from "react";
 import type {
+	ArtifactClusterView,
 	ArtifactFileView,
 	ArtifactShown,
 	ArtifactVersion,
 } from "../../shared/artifacts";
+import { intersect, type LineRanges } from "../../shared/lineRanges";
 import type {
 	ClusterState,
-	ClusterView,
 	StateChange,
 } from "../../shared/types";
 import { artifactBlobUrl } from "../api";
@@ -263,38 +265,54 @@ const ROW_TONE: Record<DiffRow["kind"], string> = {
 };
 const SIGN: Record<DiffRow["kind"], string> = { same: " ", del: "-", add: "+" };
 
+/** A yellow rail on an inconclusive line (a carried mark, never reviewed). */
+const INCONCLUSIVE_ROW = "shadow-[inset_3px_0_0_var(--color-warn)]";
+
 /** Diff rows: old and new line numbers, the sign, the text (scrolls on its own). */
-function Lines({ rows, done }: { rows: DiffRow[]; done?: boolean }) {
+function Lines({
+	rows,
+	done,
+	inconclusive = [],
+}: {
+	rows: DiffRow[];
+	done?: boolean;
+	/** Rows (by index: a cluster's line index) whose mark is inconclusive. */
+	inconclusive?: LineRanges;
+}) {
 	return (
 		<div className="overflow-x-auto">
 			<table className="w-full border-collapse font-mono text-xs leading-5">
 				<tbody>
-					{rows.map((r, i) => (
-						<tr
-							// biome-ignore lint/suspicious/noArrayIndexKey: rows are positional.
-							key={i}
-							data-kind={r.kind}
-							className={`${ROW_TONE[r.kind]} ${done ? "opacity-60" : ""}`}
-						>
-							<td className="w-10 select-none px-1 text-right text-faint tabular-nums">
-								{r.old ?? ""}
-							</td>
-							<td className="w-10 select-none px-1 text-right text-faint tabular-nums">
-								{r.new ?? ""}
-							</td>
-							<td className="w-4 select-none text-center" aria-hidden>
-								{SIGN[r.kind]}
-							</td>
-							<td className="whitespace-pre pr-3">{r.text}</td>
-						</tr>
-					))}
+					{rows.map((r, i) => {
+						const open = intersect(inconclusive, [[i, i + 1]]).length > 0;
+						return (
+							<tr
+								// biome-ignore lint/suspicious/noArrayIndexKey: rows are positional.
+								key={i}
+								data-kind={r.kind}
+								data-inconclusive={open || undefined}
+								className={`${ROW_TONE[r.kind]} ${done ? "opacity-60" : ""} ${open ? INCONCLUSIVE_ROW : ""}`}
+							>
+								<td className="w-10 select-none px-1 text-right text-faint tabular-nums">
+									{r.old ?? ""}
+								</td>
+								<td className="w-10 select-none px-1 text-right text-faint tabular-nums">
+									{r.new ?? ""}
+								</td>
+								<td className="w-4 select-none text-center" aria-hidden>
+									{SIGN[r.kind]}
+								</td>
+								<td className="whitespace-pre pr-3">{r.text}</td>
+							</tr>
+						);
+					})}
 				</tbody>
 			</table>
 		</div>
 	);
 }
 
-const clusterRows = (c: ClusterView): DiffRow[] => [
+const clusterRows = (c: ArtifactClusterView): DiffRow[] => [
 	...c.removed.map((text, i) => ({
 		kind: "del" as const,
 		text,
@@ -307,6 +325,36 @@ const clusterRows = (c: ClusterView): DiffRow[] => [
 	})),
 ];
 
+/**
+ * A carried mark (owner, 2026-12-07): "Inconclusive review", yellow, until
+ * the reviewer marks it again; a click marks the cluster reviewed, as the
+ * tick does. 40px on touch.
+ */
+function InconclusiveFlag(props: { onReview: () => void; readOnly: boolean }) {
+	return (
+		<Tooltip
+			content={
+				props.readOnly
+					? READ_ONLY
+					: "Carried from another version: click to mark reviewed"
+			}
+		>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					aria-label="Inconclusive review"
+					disabled={props.readOnly}
+					onClick={props.onReview}
+					className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-warn hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed pointer-coarse:-my-2 pointer-coarse:h-10 pointer-coarse:w-10"
+				>
+					<QuestionIcon size={16} aria-hidden />
+				</button>
+			)}
+		</Tooltip>
+	);
+}
+
 /** The shown pair's clusters, each with its marks (the server's, counted). */
 function Clusters(props: {
 	file: ArtifactFileView;
@@ -314,7 +362,7 @@ function Clusters(props: {
 	onMark: (changes: StateChange[]) => void;
 }) {
 	const { file } = props;
-	const toggle = (c: ClusterView) =>
+	const toggle = (c: ArtifactClusterView) =>
 		props.onMark([
 			{
 				key: c.key,
@@ -323,7 +371,7 @@ function Clusters(props: {
 					: "unreviewed") as ClusterState,
 			},
 		]);
-	const crossOff = (c: ClusterView) =>
+	const crossOff = (c: ArtifactClusterView) =>
 		props.onMark([
 			{
 				key: c.key,
@@ -335,35 +383,56 @@ function Clusters(props: {
 	}
 	return (
 		<div className="divide-y divide-line">
-			{file.clusters.map((c) => (
-				<div key={c.key} data-testid="artifact-cluster" data-state={c.state}>
-					<div className="flex min-h-10 items-center gap-2 bg-hunk px-2 text-xs text-hunk-ink">
-						{file.artifact.unreadable ? (
-							<LabeledIcon
-								icon={AlertIcon}
-								label="Unreadable: can't be marked"
-								className="text-bad"
-							/>
-						) : (
-							<ClusterControls
-								cluster={c}
-								onToggle={toggle}
-								onCrossOff={crossOff}
-								readOnly={!props.writable}
-								readOnlyTip={READ_ONLY}
+			{file.clusters.map((c) => {
+				const inconclusive =
+					!file.artifact.unreadable && (c.inconclusiveLines?.length ?? 0) > 0;
+				return (
+					<div
+						key={c.key}
+						data-testid="artifact-cluster"
+						data-state={c.state}
+						data-inconclusive={inconclusive || undefined}
+					>
+						<div className="flex min-h-10 items-center gap-2 bg-hunk px-2 text-xs text-hunk-ink">
+							{file.artifact.unreadable ? (
+								<LabeledIcon
+									icon={AlertIcon}
+									label="Unreadable: can't be marked"
+									className="text-bad"
+								/>
+							) : (
+								<ClusterControls
+									cluster={c}
+									onToggle={toggle}
+									onCrossOff={crossOff}
+									readOnly={!props.writable}
+									readOnlyTip={READ_ONLY}
+								/>
+							)}
+							{inconclusive && (
+								<InconclusiveFlag
+									readOnly={!props.writable}
+									onReview={() =>
+										props.onMark([{ key: c.key, state: "reviewed" }])
+									}
+								/>
+							)}
+							<span className="min-w-0 truncate">
+								{c.kind === "file"
+									? c.label
+									: `${c.oldCount > 0 ? `−${c.oldStart}` : ""}${c.oldCount > 0 && c.newCount > 0 ? " " : ""}${c.newCount > 0 ? `+${c.newStart}` : ""}`}
+							</span>
+						</div>
+						{c.kind === "lines" && (
+							<Lines
+								rows={clusterRows(c)}
+								done={c.state !== "unreviewed"}
+								inconclusive={inconclusive ? c.inconclusiveLines : undefined}
 							/>
 						)}
-						<span className="min-w-0 truncate">
-							{c.kind === "file"
-								? c.label
-								: `${c.oldCount > 0 ? `−${c.oldStart}` : ""}${c.oldCount > 0 && c.newCount > 0 ? " " : ""}${c.newCount > 0 ? `+${c.newStart}` : ""}`}
-						</span>
 					</div>
-					{c.kind === "lines" && (
-						<Lines rows={clusterRows(c)} done={c.state !== "unreviewed"} />
-					)}
-				</div>
-			))}
+				);
+			})}
 		</div>
 	);
 }

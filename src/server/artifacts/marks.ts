@@ -1,6 +1,8 @@
 import type {
+	ArtifactClusterView,
 	ArtifactFile,
 	ArtifactFileView,
+	ArtifactInconclusive,
 	ArtifactsView,
 	ArtifactVersion,
 } from "../../shared/artifacts.js";
@@ -8,9 +10,10 @@ import {
 	intersect,
 	type LineRanges,
 	normalize,
+	size,
 	subtract,
 } from "../../shared/lineRanges.js";
-import { fitRanges } from "../../shared/pieces.js";
+import { fitRanges, marksOf } from "../../shared/pieces.js";
 import { fileFlags, reviewProgress } from "../../shared/progress.js";
 import {
 	createLineMapper,
@@ -19,6 +22,7 @@ import {
 import type {
 	Cluster,
 	ClusterState,
+	ClusterView,
 	FileSummary,
 	StateChange,
 } from "../../shared/types.js";
@@ -80,6 +84,13 @@ import {
  * text when read (lineMarks.ts verifiedMarks): a wrong mapping marks
  * nothing (principle 2). A rename doesn't arise: an attached path is the
  * artifact's identity, and another path is another artifact.
+ *
+ * A carried mark is never "reviewed" here (owner, 2026-12-07): the tab
+ * can't know whether the evidence needs a fresh look, so every carried
+ * line, reviewed or crossed off at its source, reads "Inconclusive
+ * review" (ArtifactClusterView.inconclusiveLines, yellow) and counts unreviewed
+ * until the reviewer marks it again, which writes their own mark over
+ * the carry (asInconclusive, artifactWrite).
  */
 
 export { ARTIFACT_MARKS, ARTIFACT_SINCE_MARKS };
@@ -369,6 +380,63 @@ function clusterLinesOf(file: FileSummary): Record<Side, LineRanges> {
 }
 
 /**
+ * A cluster's view as the tab shows it: its carried lines (a whole
+ * carry, `carried`, or by line, `linesCarried`), reviewed or crossed off
+ * at the source, are inconclusive, never marked: the cluster is
+ * unreviewed with only the reviewer's own marks, and the carried lines
+ * in `inconclusiveLines`. Every other view as it is.
+ */
+export function asInconclusive(view: ClusterView): ArtifactClusterView {
+	if (!view.carried && !view.linesCarried) return view;
+	const {
+		carried,
+		linesCarried,
+		reviewedLines: _r,
+		crossedLines: _c,
+		reason: _why,
+		...rest
+	} = view;
+	const all: LineRanges =
+		view.kind === "file" || view.lines === 0 ? [[0, 1]] : [[0, view.lines]];
+	if (carried) return { ...rest, state: "unreviewed", inconclusiveLines: all };
+	const lines = normalize(linesCarried?.lines ?? []);
+	const { reviewed, crossed } = marksOf(view);
+	const own = {
+		reviewed: subtract(reviewed, lines),
+		crossed: subtract(crossed, lines),
+	};
+	return {
+		...rest,
+		state: "unreviewed",
+		...(own.reviewed.length > 0 ? { reviewedLines: own.reviewed } : {}),
+		...(own.crossed.length > 0 ? { crossedLines: own.crossed } : {}),
+		inconclusiveLines: lines,
+	};
+}
+
+/** How much of `files` (the counted ones) reads inconclusive, per unit. */
+function inconclusiveOf(
+	files: readonly ArtifactFileView[],
+): ArtifactInconclusive {
+	const out: ArtifactInconclusive = { lines: 0, clusters: 0, files: 0 };
+	for (const file of files) {
+		let any = false;
+		for (const c of file.clusters) {
+			if (!c.inconclusiveLines?.length) continue;
+			any = true;
+			out.clusters++;
+			// As progress weighs lines: a file-level cluster its `lines`.
+			out.lines +=
+				c.kind === "file"
+					? c.lines
+					: Math.min(size(c.inconclusiveLines), c.lines);
+		}
+		if (any) out.files++;
+	}
+	return out;
+}
+
+/**
  * The coverage join on the tab's snapshot (coverage.ts buildReviewView's
  * rules): a cluster with no mark is unreviewed, marks on paths or lines
  * no file has are ignored, and an unreadable file's never count.
@@ -389,11 +457,13 @@ function artifactsView(
 	const files = art.files.map((info): ArtifactFileView => {
 		const file = art.snapshot.files[info.index] as FileSummary;
 		const views = file.clusters.map((c) =>
-			clusterView(
-				c,
-				!info.unreadable && keyCount.get(c.key) === 1
-					? states.get(c.key)
-					: undefined,
+			asInconclusive(
+				clusterView(
+					c,
+					!info.unreadable && keyCount.get(c.key) === 1
+						? states.get(c.key)
+						: undefined,
+				),
 			),
 		);
 		const { clusters: _, ...summary } = file;
@@ -404,15 +474,17 @@ function artifactsView(
 			artifact: { ...info, carriedFrom: carriedFrom.get(info.key) ?? null },
 		};
 	});
+	// A file with no change at all (the same bytes at both ends, in
+	// either view) is listed, never a file to review: it has nothing to
+	// mark, so it could never be done. An unreadable file always has its
+	// fail-closed cluster, so it still counts (principle 2).
+	const counted = files.filter((f) => f.clusters.length > 0);
 	return {
 		revision: art.snapshot.revision,
 		since: art.since,
 		files,
-		// A file with no change at all (the same bytes at both ends, in
-		// either view) is listed, never a file to review: it has nothing to
-		// mark, so it could never be done. An unreadable file always has its
-		// fail-closed cluster, so it still counts (principle 2).
-		progress: reviewProgress(files.filter((f) => f.clusters.length > 0)),
+		progress: reviewProgress(counted),
+		inconclusive: inconclusiveOf(counted),
 		unplaced,
 	};
 }
@@ -425,9 +497,9 @@ const STATES: ReadonlySet<string> = new Set<ClusterState>([
 
 /**
  * The `line-marks` files a write of `changes` on the tab stores
- * (lineWrite, as a Files write: a whole change marks every line of the
- * cluster, a change by lines leaves carried lines that hold the state
- * asked as they are). Refuses, naming every refused change, a key no
+ * (lineWrite, as a Files write, but against the reviewer's own marks
+ * alone: a carried line is inconclusive here, never a mark, so any change
+ * on it, whole or by lines, writes the reviewer's own). Refuses, naming every refused change, a key no
  * cluster has, an unknown state, lines past the cluster, a since mark
  * (Files' since-only pieces: the tab's since view marks its own pairs
  * plainly), and a cluster of an unreadable file.
@@ -496,7 +568,22 @@ export function artifactWrite(
 			payload: { path: file.key, ...(reason ? { reason } : {}) },
 		};
 	});
-	return lineWrite(art.snapshot, marks, undefined, parts).files;
+	return lineWrite(art.snapshot, ownMarks(marks), undefined, parts).files;
+}
+
+/** `marks` without the carried ones (what the tab shows as inconclusive). */
+function ownMarks(marks: PatchsetMarks): PatchsetMarks {
+	const out: PatchsetMarks = new Map();
+	for (const [key, fm] of marks) {
+		const own = fileMarksOf(out, key);
+		for (const side of SIDES) {
+			for (const seg of fm[side].segs) {
+				if (!seg.mark.carried)
+					own[side].assign([[seg.start, seg.end]], seg.mark);
+			}
+		}
+	}
+	return out;
 }
 
 /**
