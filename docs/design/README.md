@@ -908,21 +908,19 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
-- **Avatar petals (CAR-407).** Every round avatar (threads, timeline,
-  Home rows and holders, the header's attention set) and the agent's
-  icon and chip have a small spray of petals in each corner of their
-  square: the logo's own paint drop (`LOGO_DROP`, the same path as
-  `logo.svg`'s splashes; `src/web/brand/AvatarHalo.tsx`) pointing out
-  along the diagonal, round end tucked behind the face, tip in the
-  corner, and a smaller one (about 65%) springing from the rim either
-  side of it, splayed so its tip stands clear of the main drop; a canvas
-  hairline parts each from the one it overlaps. A corner's three share a
-  brand colour, going round the square (magenta, orange, yellow, violet)
-  from a per-person start. Clipped to outside the face, inside the
-  square: none covers a face, nothing moves. The viewer's own (their
-  accent "you" ring fills their corners): the same petals outside the
-  ring, reaching up to its width past the box (ink only). Chips stay
-  plain.
+- **Avatar corner flourishes (CAR-407).** Every round avatar (threads,
+  timeline, Home rows and holders, the header's attention set) and the
+  agent's icon and chip have a small flourish in each corner of their
+  square, in the gap between the round face and the square
+  (`src/web/brand/AvatarHalo.tsx`), drawn in the section labels'
+  filigree language (`Filigree.tsx`): a round-capped stroke running from
+  violet to magenta, a short curve hugging the rim whose ends curl out
+  toward the corner, and a dot out on the diagonal. At 16px and under
+  the curls go; the curve and the dot remain. Clipped to outside the
+  face, fitted inside the square: none covers a face, nothing moves.
+  The viewer's own (their accent "you" ring fills their corners): the
+  same flourishes outside the ring, reaching up to its width past the
+  box (ink only). Chips stay plain.
 - **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
   off: the header's green wash) dries to a stain: the same seed's splash
   without its flung lines, two drops in three, its blobs flattened into

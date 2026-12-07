@@ -1917,7 +1917,7 @@ test("a row's avatars wear a halo that moves nothing and covers no neighbour", a
 	await expect(row.getByTestId("holders")).toBeVisible();
 	// A stack: three frames, none touching another or a neighbour.
 	expect(await expectHalos(row.getByTestId("holders"))).toBe(3);
-	// The viewer first, ringed in accent, their petals outside that ring;
+	// The viewer first, ringed in accent, their flourishes outside that ring;
 	// bob's, right after, in his own square, clear of it.
 	const mine = rowOf(section(page, "Your turn"), "Retry flaky uploads");
 	const holders = mine.getByTestId("holders");
@@ -1958,7 +1958,7 @@ test("Pass to… from the review header", async ({
 			name: new RegExp(`${VIEWER}: review requested by alice`),
 		}),
 	).toBeVisible();
-	// The attention set (CAR-407): petals on every holder, never a mark on
+	// The attention set (CAR-407): flourishes on every holder, never a mark on
 	// a face (the viewer's outside their accent ring).
 	await expect(holders.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
 		"data-me",

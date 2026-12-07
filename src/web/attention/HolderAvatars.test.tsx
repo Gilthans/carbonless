@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 describe("HolderAvatars", () => {
-	it("halos (CAR-407): petals on every holder, the viewer's outside their accent ring", () => {
+	it("corner flourishes (CAR-407) on every holder, the viewer's outside their accent ring", () => {
 		render(
 			<HolderAvatars
 				holders={[holder("noa"), holder("Dan"), holder("eve")]}
