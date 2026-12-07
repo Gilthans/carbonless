@@ -735,7 +735,7 @@ describe("JoinBroker: restart", () => {
 		expect(left).toEqual([]);
 	});
 
-	it("restore() with no watcher back in graceMs: away, its last contact kept; lost once idleMs passed since it", async () => {
+	it("restore() of a session long gone: away at once (absent since its last contact, R2-N3); lost once idleMs passed since it", async () => {
 		let t = Date.parse("2026-12-01T10:00:00.000Z");
 		const old = make({ now: () => t });
 		const token = await joined(old);
@@ -745,7 +745,8 @@ describe("JoinBroker: restart", () => {
 		const b = make({ now: () => t });
 		await b.restore();
 		expect(b.seen()).toBe(Date.parse("2026-12-01T10:00:00.000Z"));
-		expect(b.view().presence).toBe("reconnecting");
+		// Never "reconnecting" for 60 s after a reopen: it was gone already.
+		expect(b.view().presence).toBe("away");
 		t += JOIN.graceMs;
 		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
 		expect(b.view().presence).toBe("away");
@@ -798,6 +799,90 @@ describe("JoinBroker: restart", () => {
 		await c.restore();
 		expect(c.view().joined).toMatchObject(WHO);
 		expect(c.check(token)).toBe(true);
+	});
+
+	it("restore() of a session just dropped: reconnecting for the rest of its window from its last contact", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		old.watcher(token)?.close();
+		old.close();
+		t += 20_000;
+		const b = make({ now: () => t });
+		await b.restore();
+		expect(b.view().presence).toBe("reconnecting");
+		t += JOIN.graceMs - 20_000 - 1;
+		expect(b.view().presence).toBe("reconnecting");
+		t += 1;
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("restore() removes a temp file a write killed before its rename left", async () => {
+		const old = make();
+		await joined(old);
+		old.close();
+		const leftover = join(dir, "joined.json.0f1e2d3c.tmp");
+		writeFileSync(leftover, '{"tokenHash":');
+		writeFileSync(join(dir, "acp-on.keep"), "");
+		const b = make();
+		await b.restore();
+		expect(b.view().joined).toMatchObject(WHO);
+		expect(existsSync(leftover)).toBe(false);
+		expect(existsSync(join(dir, "acp-on.keep"))).toBe(true);
+	});
+
+	it("restore() keeps the session's skills and that it called next (R2-S1): the picker never waits again", async () => {
+		const old = make();
+		await joined(old);
+		old.nexted();
+		old.setSkills({
+			skills: [
+				{ name: "rereview", description: "Review again", hint: "[pr]" },
+				{ name: "ship", description: "Ship it" },
+			],
+			rev: "ignored",
+		});
+		const listed = old.skills();
+		old.close();
+		const b = make();
+		await b.restore();
+		expect(b.skills()).toEqual({
+			...listed,
+			// The revision is the cleaned list's, as the skills tool makes it.
+			rev: expect.any(String),
+		});
+		// Nexted, no list: unreported (not pending) after a restore too.
+		const other = make();
+		await joined(other);
+		other.nexted();
+		other.close();
+		const c = make();
+		await c.restore();
+		expect(c.skills()).toEqual({ state: "unreported" });
+	});
+
+	it("restore() cleans skills from disk as the skills tool does", async () => {
+		const old = make();
+		await joined(old);
+		old.close();
+		const path = join(dir, "joined.json");
+		const raw = JSON.parse(readFileSync(path, "utf8")) as Record<
+			string,
+			unknown
+		>;
+		raw.skills = [
+			{ name: "ok", description: "line one\nline two" },
+			{ name: "bad name!", description: "x" },
+			"junk",
+		];
+		writeFileSync(path, JSON.stringify(raw));
+		const b = make();
+		await b.restore();
+		const s = b.skills();
+		expect(s?.state).toBe("listed");
+		expect(s && s.state === "listed" ? s.skills : []).toEqual([
+			{ name: "ok", description: "line one line two" },
+		]);
 	});
 
 	it("a crash mid-write of joined.json leaves the last whole file: the join restores", async () => {

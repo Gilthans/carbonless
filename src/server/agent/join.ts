@@ -2,8 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -18,8 +18,10 @@ import {
 	type JoinLeave,
 	type SkillList,
 } from "../../shared/agent.js";
+import { isAtomicLeftover, writeFileAtomicSync } from "../atomicFile.js";
 import type { Holder, ReviewClaim } from "./claim.js";
 import { oneLine } from "./prompt.js";
+import { skillList } from "./skills.js";
 
 /**
  * A session carbonless didn't launch, joined to one review through MCP:
@@ -248,6 +250,17 @@ export class JoinBroker {
 		const path = join(this.#deps.dir, JOINED_FILE);
 		if (!existsSync(path)) return;
 		if (!(await this.#hold())) return;
+		// A write killed between its temp file and the rename leaves the
+		// temp file: only the claim's holder writes here, so it's stale.
+		try {
+			for (const name of readdirSync(this.#deps.dir)) {
+				if (isAtomicLeftover(name, JOINED_FILE)) {
+					rmSync(join(this.#deps.dir, name), { force: true });
+				}
+			}
+		} catch {
+			// Nothing to sweep.
+		}
 		const fail = () => {
 			rmSync(path, { force: true });
 			void this.#drop();
@@ -269,6 +282,8 @@ export class JoinBroker {
 			since?: unknown;
 			seen?: unknown;
 			collected?: unknown;
+			skills?: unknown;
+			nexted?: unknown;
 		};
 		const ok =
 			typeof r.tokenHash === "string" &&
@@ -310,10 +325,18 @@ export class JoinBroker {
 			since: Date.parse(r.since as string),
 			hash: Buffer.from(r.tokenHash as string, "hex"),
 			collected: true,
+			// Cleaned again as the skills tool cleans them (the file is ours,
+			// but a hand edit or an older crb's must not reach the picker raw).
+			...(Array.isArray(r.skills) ? { skills: skillList(r.skills) } : {}),
+			...(r.nexted === true ? { nexted: true } : {}),
 		};
 		this.#seen = seen;
 		this.#seenWritten = seen;
 		this.#arm();
+		// Absent since its last contact, not since this restore: a session
+		// long away (an evicted review reopened) shows away at once, and one
+		// just dropped (a restart) reconnecting for the rest of its window.
+		this.#absentSince = seen;
 	}
 
 	/** A session asks to join; replaces any pending request. */
@@ -647,12 +670,17 @@ export class JoinBroker {
 
 	/** The joined session's skills (the `skills` tool): replaces its last list. */
 	setSkills(list: SkillList): void {
-		if (this.#joined) this.#joined.skills = list;
+		if (!this.#joined) return;
+		this.#joined.skills = list;
+		this.#contact(true);
 	}
 
 	/** The joined session called `next`: it says it's ready (skills). */
 	nexted(): void {
-		if (this.#joined) this.#joined.nexted = true;
+		const j = this.#joined;
+		if (!j || j.nexted) return;
+		j.nexted = true;
+		this.#contact(true);
 	}
 
 	/**
@@ -900,28 +928,26 @@ export class JoinBroker {
 	}
 
 	/**
-	 * joined.json, atomically (a temp file, then a rename): a crash mid-write
-	 * leaves the last whole file, never a torn one restore would drop.
+	 * joined.json, atomically (a temp file, then a rename, retried while
+	 * Windows has the file busy): a crash mid-write leaves the last whole
+	 * file, never a torn one restore would drop.
 	 */
 	#writeJoined(j: Joined, seen: number): void {
 		const path = join(this.#deps.dir, JOINED_FILE);
-		const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-		try {
-			writeFileSync(
-				tmp,
-				JSON.stringify({
-					tokenHash: j.hash.toString("hex"),
-					who: j.who,
-					since: new Date(j.since).toISOString(),
-					seen: new Date(seen).toISOString(),
-					collected: j.collected,
-				}),
-			);
-			renameSync(tmp, path);
-		} catch (error) {
-			rmSync(tmp, { force: true });
-			throw error;
-		}
+		writeFileAtomicSync(
+			path,
+			JSON.stringify({
+				tokenHash: j.hash.toString("hex"),
+				who: j.who,
+				since: new Date(j.since).toISOString(),
+				seen: new Date(seen).toISOString(),
+				collected: j.collected,
+				// Kept across a restart or an away review's eviction (S5):
+				// the skill picker's list, and whether `next` was called.
+				...(j.skills ? { skills: j.skills.skills } : {}),
+				...(j.nexted ? { nexted: true } : {}),
+			}),
+		);
 		this.#seenWritten = seen;
 	}
 
