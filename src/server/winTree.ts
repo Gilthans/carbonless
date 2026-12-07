@@ -39,7 +39,7 @@ const SWEEP_PASSES = 10;
 /** A look longer than this (a stuck WMI) is dropped. */
 const LOOK_TIMEOUT_MS = 5_000;
 /** A stop's root is killed by its handle if no look has taken it by then. */
-export const ROOT_DEADLINE_MS = 2_000;
+const ROOT_DEADLINE_MS = 2_000;
 /** crb's exit waits this long at most for its one look. */
 const EXIT_LOOK_MS = 3_000;
 
