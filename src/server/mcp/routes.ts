@@ -309,7 +309,7 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 }
 
 /** The approval wait's one line (no token: attach hands that out). */
-export function waitLine(
+function waitLine(
 	answer: "approved" | "denied" | "expired",
 	pr: string,
 	request: string,
