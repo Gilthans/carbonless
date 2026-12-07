@@ -367,6 +367,31 @@ test("finishing a file scrolls smoothly on to the next, landing where the jump d
 	).toBeGreaterThan(20);
 });
 
+test("opening a file during the move stops it: that file's header stays where it was opened (CAR-465)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(movingFixture);
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const first = await readFirstFile(page);
+	await holdClock(page);
+	await fileAction(first, "Mark remaining reviewed");
+	await expect(first.getByTestId("diff-line")).toHaveCount(0);
+	// The move under way (MOVE_SCROLL_MS 320), then a.ts opened again.
+	await page.clock.runFor(50);
+	await first.getByRole("button", { name: "Expand file" }).click();
+	await settle(page);
+	await expect(first.getByTestId("diff-line").first()).toBeAttached();
+	const opened = await topOf(page, "src/a.ts");
+	// Past the move's end: it took a.ts's header nowhere.
+	await page.clock.runFor(400);
+	expect(Math.abs((await topOf(page, "src/a.ts")) - opened)).toBeLessThan(1);
+	expect(opened).toBeGreaterThanOrEqual((await filesTop(page)) - 1);
+});
+
 test("with reduced motion the move on is at once", async ({
 	page,
 	pr,

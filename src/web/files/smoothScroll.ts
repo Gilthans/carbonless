@@ -6,7 +6,9 @@
  * and the last frame sets it exactly (the page's own shifts meanwhile, a
  * file's lines arriving, are set over). Instant with reduced motion. A
  * scroll the reviewer starts meanwhile (wheel, touch, a scroll key, a press
- * on the scrollbar) wins: the animation stops where it is.
+ * on the scrollbar) wins: the animation stops where it is, as does an
+ * abort of `signal` (the reviewer opened or closed a file meanwhile:
+ * FilesPage, CAR-465).
  */
 
 /** How long the move on scrolls (ms): short, one gesture with the bloom. */
@@ -34,12 +36,14 @@ const reduced = () =>
 /**
  * Scrolls the window to `target()` (read each frame) over `ms`, ease-out;
  * at once with reduced motion. Resolves once in place, or once the
- * reviewer's own scroll took over.
+ * reviewer's own scroll took over or `signal` aborted it.
  */
 export function scrollPageTo(
 	target: () => number,
 	ms = MOVE_SCROLL_MS,
+	signal?: AbortSignal,
 ): Promise<void> {
+	if (signal?.aborted) return Promise.resolve();
 	if (reduced() || ms <= 0) {
 		window.scrollTo({ top: target() });
 		return Promise.resolve();
@@ -55,6 +59,7 @@ export function scrollPageTo(
 			}
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("pointerdown", onPointer);
+			signal?.removeEventListener("abort", stop);
 			resolve();
 		};
 		const onKey = (event: KeyboardEvent) => {
@@ -69,6 +74,7 @@ export function scrollPageTo(
 		}
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("pointerdown", onPointer);
+		signal?.addEventListener("abort", stop);
 		const step = () => {
 			const t = Math.min((performance.now() - start) / ms, 1);
 			const to = target();

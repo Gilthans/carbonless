@@ -903,11 +903,21 @@ export function FilesPage() {
 	} | null>(null);
 	/** The header to keep where it was on screen as files open and close. */
 	const anchor = useRef<{ index: number; top: number } | null>(null);
+	/** Stops a move on's smooth scroll still under way (smoothScroll.ts). */
+	const moveScroll = useRef<AbortController | null>(null);
+	const stopMoveScroll = () => {
+		moveScroll.current?.abort();
+		moveScroll.current = null;
+	};
 	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
 	const toggleFile = (index: number, expanded: boolean, auto = false) => {
 		// The reviewer opened or closed a file: a Threads row's pending
-		// card is no longer where they are going.
-		if (!auto) threadFocus.cancel();
+		// card is no longer where they are going, nor is a move on's scroll
+		// still under way (it would carry the header they used off, CAR-465).
+		if (!auto) {
+			threadFocus.cancel();
+			stopMoveScroll();
+		}
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
@@ -986,16 +996,27 @@ export function FilesPage() {
 		smooth = false,
 	) => {
 		openOnly(index);
+		// A newer open takes over from a move on's scroll still under way.
+		stopMoveScroll();
+		const move = smooth ? new AbortController() : null;
+		moveScroll.current = move;
 		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(index)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
-			if (smooth) {
+			if (move) {
 				// The scroll and what follows (its rise) at once: one motion.
+				// Stopped before its first frame, it doesn't start.
 				const at = window.scrollY;
-				void scrollPageTo(() => topOf(index) ?? at);
+				void scrollPageTo(
+					() => topOf(index) ?? at,
+					undefined,
+					move.signal,
+				).then(() => {
+					if (moveScroll.current === move) moveScroll.current = null;
+				});
 			} else scrollTo(index);
 			shown?.();
 		});

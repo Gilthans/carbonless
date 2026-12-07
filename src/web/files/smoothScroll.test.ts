@@ -100,6 +100,27 @@ describe("scrollPageTo", () => {
 		}
 	});
 
+	it("stops where it is on its signal's abort, and doesn't start once aborted (CAR-465)", async () => {
+		const move = new AbortController();
+		let done = false;
+		void scrollPageTo(() => 500, MOVE_SCROLL_MS, move.signal).then(() => {
+			done = true;
+		});
+		vi.advanceTimersByTime(MOVE_SCROLL_MS / 4);
+		move.abort();
+		await Promise.resolve();
+		const stopped = y;
+		vi.advanceTimersByTime(MOVE_SCROLL_MS);
+		expect(y).toBe(stopped);
+		expect(y).toBeLessThan(500);
+		expect(done).toBe(true);
+
+		y = 0;
+		await scrollPageTo(() => 500, MOVE_SCROLL_MS, move.signal);
+		vi.advanceTimersByTime(MOVE_SCROLL_MS);
+		expect(y).toBe(0);
+	});
+
 	it("a key that doesn't scroll (Tab), a click in the page, or the page shifting leave it running", () => {
 		void scrollPageTo(() => 500);
 		vi.advanceTimersByTime(MOVE_SCROLL_MS / 4);
