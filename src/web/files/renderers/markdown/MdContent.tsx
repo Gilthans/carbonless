@@ -1,4 +1,5 @@
-import { memo, useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import { MermaidFences, mermaidFences } from "../mermaid/MermaidView";
 import { useGlossedHtml } from "./glossaryMarks";
 import { settleLoaded } from "./renderBlocks";
 
@@ -35,6 +36,8 @@ export const MdContent = memo(function MdContent(props: {
 	const el = useRef<HTMLDivElement>(null);
 	const drawn = useRef(html);
 	const { onRedrawn } = props;
+	// Its ```mermaid fences, drawn over it (CAR-436).
+	const fences = useMemo(() => mermaidFences(props.html), [props.html]);
 	// The view's passes ran on the HTML it last drew (MarkdownView's
 	// effects): a redraw of this block alone runs them again here.
 	useLayoutEffect(() => {
@@ -47,12 +50,19 @@ export const MdContent = memo(function MdContent(props: {
 		if (el.current) settleLoaded(el.current);
 		if (el.current?.querySelector("table")) onRedrawn();
 	}, [html, onRedrawn]);
-	return (
+	const content = (
 		<div
 			ref={el}
 			className={props.className}
 			// biome-ignore lint/security/noDangerouslySetInnerHtml: renderBlocks/renderPair output only, sanitized there (renderBlocks.ts); glossHtml adds only its own spans after sanitizing.
 			dangerouslySetInnerHTML={{ __html: html }}
 		/>
+	);
+	if (fences.length === 0) return content;
+	return (
+		<>
+			<MermaidFences sources={fences} />
+			{content}
+		</>
 	);
 });

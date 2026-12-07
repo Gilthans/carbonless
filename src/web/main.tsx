@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { stripAccessKey } from "./accessKey";
 import { threadFocus } from "./files/threadFocus";
 import { PetalBursts } from "./flair/PetalBursts";
+import { installHiddenPolling } from "./hiddenPoll";
 import { persistHome, reloadedHome, renderAfter } from "./home/homePersist";
 import { installRequestIds } from "./loadingStep";
 import { newQueryClient } from "./queryClient";
@@ -18,6 +19,8 @@ if (!root) throw new Error("Missing #root element");
 // Every API request carries an id: a slow load can ask what it waits on.
 installRequestIds();
 const queryClient = newQueryClient();
+// Shown again, a poll that missed a tick while hidden reads at once (CAR-421).
+installHiddenPolling(queryClient);
 // Before the router reads the URL.
 stripAccessKey(window.location, window.history);
 const router = createAppRouter();

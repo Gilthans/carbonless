@@ -385,8 +385,8 @@ says "none" until it has been read.
 
 ### A row
 
-Repo · number · title · pills (Draft) · status icons · turn · age or
-coverage · hover actions; your note on its own line under the title. Every icon has a tooltip and an
+Repo · author avatar · number · title · pills (Draft) · status icons ·
+turn · coverage · created · age · hover actions; your note on its own line under the title. Every icon has a tooltip and an
 accessible name (principle 6); colors are the design tokens with their
 code-review meaning.
 
@@ -394,12 +394,43 @@ code-review meaning.
   at the top of the list, so it's clear what are the elements of the
   row"): from `lg` (1024px) up a row is one line of fixed columns, Repo ·
   Pull request (number, title, pills; takes the rest) · Status · Turn ·
-  Reviewed (coverage) · Updated (age, at the row's right edge), and one
+  Reviewed (coverage) · Created (when the PR was opened, CAR-453) ·
+  Updated (age, at the row's right edge), and one
   header for the page names them, in line with them, in short words; it
   sticks at the top, so it names the columns of whichever section is in
   view, folded or not. Below `lg` a row stacks (title; repo and the rest)
-  and nothing lines up across rows, so there is no header **(call)**. A
-  sub-row's coverage and age sit under the Reviewed and Updated columns.
+  and nothing lines up across rows, so there is no header **(call)**;
+  stacked, Created shows only while Home sorts by it, behind a calendar
+  icon. A sub-row's coverage and age sit under the Reviewed and Updated
+  columns; its Created cell is empty. A row saved before rows carried
+  Created spins in that cell until the next read.
+- **Sorting** (CAR-453; owner, 2026-12-06: "I want each column to be
+  sortable by click"): Repo, Pull request, Created and Updated sort;
+  Status, Turn and Reviewed are plain names (owner, 2026-12-07: "It
+  doesn't make sense to sort by status, turn or reviewed"). A click on a
+  name sorts every section by its column first, in its first direction
+  (Updated and Created newest first, Created so being GitHub's default
+  list; Repo and Pull request A→Z), and keeps the columns clicked before
+  after it as tie-breakers, the latest first: the sort is stable ("if I
+  sort by PR and then by repo, it should give me groups of repos each
+  sorted by PR"). A click on the first column reverses it and keeps the
+  rest. An arrow marks the first column and its direction. The last
+  tie-break is Updated, newest first. Nothing saved: Updated, newest
+  first. The whole list is kept per viewer in localStorage ("Sorting
+  order should be remembered in local storage"); a save of one column
+  (before the list) reads as a list of it, keys no longer sortable are
+  dropped, and a bad value is the default. Below `lg`, a Sort chip in the
+  filter row offers the same columns as a list, with the same clicks.
+  Sorting is the page's: hidden rows sort among themselves behind their
+  footer, and the 20-row fold comes after it.
+- **Quick filters** (CAR-453): one row of chips above the sections, My
+  PRs, PRs by… (a searchable list of the authors of Home's rows, with
+  avatars; one author, cleared by its ×), Non-draft and Draft (one at a
+  time). They narrow every section and combine. A section's count and its
+  hidden footer count only rows that pass; a section they empty says
+  "None match the filters", never "none", and while loading keeps its
+  spinner. Not kept across visits **(call)**: a remembered filter would
+  hide PRs on the next visit without a word.
 - **Title**: always whole (owner, 2026-10-31: "The title should fully
   appear in every row. It should wrap inside the row if necessary"):
   never truncated or ellipsised, on any width; a word longer than the row
@@ -408,7 +439,10 @@ code-review meaning.
 - **Status icons**, in this order, each only when it applies: checks
   (`ok` passing, `bad` failing, `warn` running; none when there are no
   checks), review decision (`ok` approved, `bad` changes requested),
-  unresolved thread count (`warn`, bubble), author avatar (not on Mine).
+  unresolved thread count (`warn`, bubble). The author's avatar is not
+  among them: it starts every row's title line ("Authored by <login>" on
+  hover or a tap, the viewer's own ringed; CAR-453), in place of Your
+  turn's old "Your PR"/"Reviewing" icon.
 - **Turn** (replaced by the attention set, CAR-47:
   [its spec](2026-11-12-attention-set-design.md); the table below is history):
   an arrow and the avatar(s) of whoever the facts say should act,

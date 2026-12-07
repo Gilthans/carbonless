@@ -195,7 +195,7 @@ describe("HomePage", () => {
 			"Checks passing",
 			"Changes requested",
 			"2 unresolved threads",
-			"Author: tomer",
+			"Authored by tomer",
 		]) {
 			expect(within(r).getByRole("img", { name })).toBeInTheDocument();
 		}
@@ -215,7 +215,9 @@ describe("HomePage", () => {
 		expect(within(turn).getByTestId("avatar-noa")).not.toHaveAttribute(
 			"data-me",
 		);
-		expect(r.querySelector("time")).toHaveTextContent("1 hour ago");
+		expect(r.querySelector("[data-col=updated] time")).toHaveTextContent(
+			"1 hour ago",
+		);
 	});
 
 	it("shows a note on its own line under the title, one line at most, the whole of it in its tooltip", async () => {
@@ -286,7 +288,7 @@ describe("HomePage", () => {
 		expect(headers).toHaveLength(1);
 		const header = headers[0] as HTMLElement;
 		// Only where the rows are columns (lg up); a phone's stacked rows have none.
-		expect(header).toHaveClass("hidden", "lg:flex");
+		expect(header).toHaveClass("hidden", "lg:block");
 		const cols = [...header.querySelectorAll<HTMLElement>("[data-col]")];
 		expect(cols.map((c) => c.textContent)).toEqual([
 			"Repo",
@@ -294,6 +296,7 @@ describe("HomePage", () => {
 			"Status",
 			"Turn",
 			"Reviewed",
+			"Created",
 			"Updated",
 		]);
 		const width = (el: Element) =>
@@ -308,7 +311,7 @@ describe("HomePage", () => {
 		}
 	});
 
-	it("leaves the author out on Mine; an untaken PR shows its author holding the turn", async () => {
+	it("shows the author on Mine too (before the title, CAR-453); an untaken PR shows its author holding the turn", async () => {
 		fakeApi(
 			view({
 				mine: [row({ title: "Mine", author: person("dan") })],
@@ -323,9 +326,7 @@ describe("HomePage", () => {
 		);
 		renderWithQuery(<HomePage />);
 		await screen.findByText("Free");
-		expect(
-			within(section("Mine")).queryByRole("img", { name: /^Author/ }),
-		).toBeNull();
+		within(section("Mine")).getByRole("img", { name: "Authored by dan" });
 		expect(
 			within(section("Up for grabs")).getByRole("img", {
 				name: "tomer: request review",
@@ -357,7 +358,9 @@ describe("HomePage", () => {
 		expect(
 			within(r).getByRole("img", { name: "37 of 120 lines reviewed" }),
 		).toHaveTextContent("37 / 120");
-		expect(r.querySelector("time")).toHaveTextContent("1 hour ago");
+		expect(r.querySelector("[data-col=updated] time")).toHaveTextContent(
+			"1 hour ago",
+		);
 		expect(within(r).getByRole("link", { name: /A change/ })).toHaveAttribute(
 			"href",
 			"/r/01REV",
@@ -698,7 +701,7 @@ describe("HomePage", () => {
 		within(p).getByRole("img", { name: "New commits since your review" });
 	});
 
-	it("Your turn lists the viewer's rows first with their role icon", async () => {
+	it("Your turn lists the viewer's rows first with their author first (CAR-453)", async () => {
 		fakeApi(
 			view({
 				turn: inOrder([
@@ -729,20 +732,17 @@ describe("HomePage", () => {
 			HTMLElement,
 			HTMLElement,
 		];
-		const role = within(own).getByTestId("row-role");
-		expect(role).toHaveAccessibleName("Your PR");
+		// The author before the title, ringed for the viewer, in every
+		// section (no "Your PR"/"Reviewing" icon any more).
+		const author = within(own).getByRole("img", { name: "Authored by dan" });
+		expect(author.querySelector("[data-me]")).not.toBeNull();
 		// Focusable: a tap opens its tooltip too.
-		expect(role).toHaveAttribute("tabindex", "0");
-		await userEvent.hover(role);
-		expect(await shownTooltip()).toHaveTextContent("Your PR");
-		expect(within(asked).getByTestId("row-role")).toHaveAccessibleName(
-			"Reviewing",
-		);
-		// Their own PR leaves the author out here too.
-		expect(within(own).queryByRole("img", { name: /^Author/ })).toBeNull();
-		within(asked).getByRole("img", { name: "Author: tomer" });
-		// Other sections' rows carry no role icon.
-		expect(within(section("Mine")).queryByTestId("row-role")).toBeNull();
+		expect(author).toHaveAttribute("tabindex", "0");
+		await userEvent.hover(author);
+		expect(await shownTooltip()).toHaveTextContent("Authored by dan");
+		within(asked).getByRole("img", { name: "Authored by tomer" });
+		within(section("Mine")).getByRole("img", { name: "Authored by dan" });
+		expect(screen.queryByTestId("row-role")).toBeNull();
 	});
 
 	it("a row's holders show where the Turn cell was", async () => {

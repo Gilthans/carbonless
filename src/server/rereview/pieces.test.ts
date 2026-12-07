@@ -761,11 +761,6 @@ describe("a Markdown since view whose patch sets the full diff cut differently (
 		expect(entry?.markdownBlocks).toBeUndefined();
 		expect(hunks.markdownBlocks).toBeUndefined();
 		expect(coveredOnce(hunks)).toBeGreaterThan(4);
-		expect(
-			hunks.hunks.every((h) =>
-				h.lines.every((l) => l.blockPiece === undefined),
-			),
-		).toBe(true);
 	});
 
 	it("over the cap on both: runs as before, no flag on the file or its hunks", async () => {
@@ -1264,15 +1259,14 @@ describe("a Markdown since run cut at its blocks, then one block group at whites
 		expect(two?.block).toBeDefined();
 		expect(one?.block).not.toBe(two?.block);
 		// ... and item two's group cut again: the re-indent a piece of its
-		// own, whitespace-only; the edit next to it not.
-		expect(two).toMatchObject({ texts: ["-- two"], ws: false });
+		// own, whitespace-only, both sides; the edit next to it, with its
+		// replacement, not (CAR-429).
+		expect(two).toMatchObject({ texts: ["-- two", "+- two!"], ws: false });
 		expect(more).toMatchObject({
-			texts: ["-  more two"],
-			block: two?.block,
+			texts: ["-  more two", "+    more two"],
 			ws: true,
 		});
-		expect(of("+    more two")).toMatchObject({ ws: true });
-		expect(of("+- two!")).toMatchObject({ ws: false });
+		expect(more?.block).not.toBe(two?.block);
 	});
 });
 
@@ -1351,13 +1345,11 @@ describe("a run mixing a re-indent and a real edit (CAR-218)", () => {
 			p.whitespaceOnly === true,
 		]);
 
-	it("read in PS1: each run is cut at its re-indent, which alone is whitespace-only", async () => {
+	it("read in PS1: each run is cut at its re-indent, which alone is whitespace-only; each removed line in one piece with its replacement (CAR-429)", async () => {
 		const view = await sinceView(r.path, a, b, allReviewed(a));
 		expect(shape(view.hunks(0))).toEqual([
-			[["-one();", "-two();"], true],
-			[["-three();"], false],
-			[["+  one();", "+  two();"], true],
-			[["+three!();"], false],
+			[["-one();", "-two();", "+  one();", "+  two();"], true],
+			[["-three();", "+three!();"], false],
 		]);
 		expectAgree(view.hunks(0), true, "a.ts");
 	});
@@ -1400,7 +1392,7 @@ describe("a run mixing a re-indent and a real edit (CAR-218)", () => {
 		);
 		expect(
 			(both.hunks(0).pieces ?? []).filter((p) => p.whitespaceOnly),
-		).toHaveLength(2);
+		).toHaveLength(1);
 	});
 });
 
@@ -1738,9 +1730,10 @@ describe("the since pieces' whitespace cost (CAR-218)", () => {
 		const at = (path: string) => b.files.findIndex((f) => f.path === path);
 		const large = () => view.hunks(at("large.ts"));
 		const small = () => view.hunks(at("small.ts"));
-		// The cut is in play: 120 blocks, each a re-indent piece per side.
+		// The cut is in play: 120 blocks, each one re-indent piece of both
+		// sides (CAR-429).
 		expect((large().pieces ?? []).filter((p) => p.whitespaceOnly)).toHaveLength(
-			240,
+			120,
 		);
 		// The file 4x as large against four runs of the quarter (test/cpu.ts):
 		// linear is about 1x, a cost quadratic in the hunks 4x.

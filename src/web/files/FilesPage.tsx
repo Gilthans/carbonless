@@ -15,10 +15,11 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { type AgentThread, isSpanThread } from "../../shared/agent";
-import { sinceOnlyPieces } from "../../shared/pieces";
+import { sinceMarkSides } from "../../shared/pieces";
 import { openedOn } from "../../shared/rereview/openedOn";
 import type {
 	ReviewThread,
+	ReviewView,
 	SessionInfo,
 	StateChange,
 } from "../../shared/types";
@@ -64,6 +65,7 @@ import { usePrefetchComments } from "../threads/useThreadComments";
 import { useThreads } from "../threads/useThreads";
 import { ErrorMessage } from "../ui";
 import { useMedia, WIDE } from "../useMedia";
+import { useShownError } from "../useShownError";
 import { FilesVerdict } from "../verdict/FilesVerdict";
 import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
 import {
@@ -112,6 +114,7 @@ import {
 	goneFiles,
 	goneFileView,
 	liveToRead,
+	marksMore,
 	nothingSince,
 	sinceProgress,
 	toReadClusters,
@@ -406,6 +409,10 @@ function useDiffThreads(
 				: ["data", "error"],
 	});
 	const served = asked && placed.data ? placed.data : null;
+	// A read gone (410) reads the overview again and the placements follow
+	// the new read: still on their way, failed only if that re-read fails
+	// (CAR-446).
+	const placedError = useShownError(placed.error, readId);
 	// A failure stays until an answer lands: a Retry (whose refetch clears
 	// the query's error, then may poll a pending job) keeps the list, with a
 	// spinner in its slot, rather than dropping it for a plain pending state.
@@ -418,7 +425,7 @@ function useDiffThreads(
 	// on the viewed head is placed again (CAR-208).
 	const answer = useHeldPlacements(
 		served,
-		asked && !placed.error && lastFailure?.key !== placingKey,
+		asked && !placedError && lastFailure?.key !== placingKey,
 		readId,
 		to && "patchset" in to ? { kind: "patchset", number: to.patchset } : null,
 		to && "patchset" in to
@@ -467,20 +474,20 @@ function useDiffThreads(
 	// after a failure, CAR-271, show no spinner: the failure stays shown).
 	const [retryAsked, setRetryAsked] = useState(false);
 	useEffect(() => {
-		if (placed.error) setLastFailure({ key: placingKey, error: placed.error });
+		if (placedError) setLastFailure({ key: placingKey, error: placedError });
 		else if (served !== null) setLastFailure(null);
-		if (placed.error || served !== null) setRetryAsked(false);
-	}, [placed.error, served, placingKey]);
+		if (placedError || served !== null) setRetryAsked(false);
+	}, [placedError, served, placingKey]);
 	const failedPlacing =
 		asked && answer === null
-			? (placed.error ??
+			? (placedError ??
 				(lastFailure?.key === placingKey ? lastFailure.error : null))
 			: null;
 	failedBefore.current = failedPlacing !== null;
 	const retryingPlacing =
 		failedPlacing !== null &&
 		retryAsked &&
-		(placed.isFetching || placed.error === null);
+		(placed.isFetching || placedError === null);
 	const unplacedOnError = useMemo(
 		() =>
 			failedPlacing && visible && snapshotHead
@@ -501,7 +508,7 @@ function useDiffThreads(
 			pending: asked && answer === null && failedPlacing === null,
 			error: failedPlacing,
 			// A partial answer kept while asking again failed (CAR-8).
-			stalled: answer !== null ? (placed.error ?? null) : null,
+			stalled: answer !== null ? (placedError ?? null) : null,
 			retry: () => {
 				setRetryAsked(true);
 				void refetchPlacements();
@@ -520,7 +527,7 @@ function useDiffThreads(
 			snapshotHead,
 			asked,
 			answer,
-			placed.error,
+			placedError,
 			retryingPlacing,
 			failedPlacing,
 			refetchPlacements,
@@ -880,6 +887,21 @@ export function FilesPage() {
 		key: string;
 		until: number;
 	} | null>(null);
+	/**
+	 * A mark made in the since view while the engine's answer was on its
+	 * way (none to judge by, not even a held one): whether it finished the
+	 * open file is judged once the answer is in, by unitsFinish's rule on
+	 * the view it was made on (CAR-445). Any file opened or closed, or
+	 * another comparison base, drops it.
+	 */
+	const [awaitingFinish, setAwaitingFinish] = useState<{
+		key: string;
+		index: number;
+		path: string;
+		since: number;
+		before: ReviewView;
+		changes: readonly StateChange[];
+	} | null>(null);
 	/** The header to keep where it was on screen as files open and close. */
 	const anchor = useRef<{ index: number; top: number } | null>(null);
 	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
@@ -890,6 +912,8 @@ export function FilesPage() {
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
+		// Nor does a mark made before it close anything later.
+		setAwaitingFinish(null);
 		// Where the reader sees the header, stuck or not.
 		const header = headerOf(index);
 		anchor.current = header
@@ -944,6 +968,8 @@ export function FilesPage() {
 	 * and reveals it (a find's step scrolls to its hit itself).
 	 */
 	const openOnly = (index: number) => {
+		// A mark made before it closes nothing later (awaitingFinish).
+		setAwaitingFinish(null);
 		setCurrent(index);
 		openInTree(index);
 		anchor.current = null;
@@ -1035,7 +1061,8 @@ export function FilesPage() {
 									marks: data?.sinceMarks,
 									since,
 									path: f.path,
-									pieces: sinceOnlyPieces(
+									// ... and the rests of its clusters' pieces (CAR-429).
+									pieces: sinceMarkSides(
 										piecesByFile.get(f.index) ?? [],
 										new Set(f.clusters.map((c) => c.key)),
 									),
@@ -1139,6 +1166,7 @@ export function FilesPage() {
 		setCurrent(file.index);
 		openInTree(file.index);
 		anchor.current = null;
+		setAwaitingFinish(null);
 		setOpen(keyOf(file.index));
 	}, [
 		active,
@@ -1687,7 +1715,29 @@ export function FilesPage() {
 		sinceAnswer && data
 			? (changes: readonly StateChange[]) =>
 					unitsFinish(sinceAnswer, data, index, path, changes, ignoreWs)
-			: undefined;
+			: since !== null && sinceView.pending && data
+				? // No answer yet (a patch set's start switching the comparison
+					// before any answer of its snapshot is in): never judged by
+					// the full diff's clusters, which the since view doesn't
+					// show; judged once the answer lands (awaitingFinish).
+					(changes: readonly StateChange[]) => {
+						// An untick or a reset is never deferred: it drops a
+						// tick's that waited (it can't finish anything).
+						setAwaitingFinish(
+							marksMore(data, changes)
+								? {
+										key: keyOf(index),
+										index,
+										path,
+										since,
+										before: data,
+										changes,
+									}
+								: null,
+						);
+						return false;
+					}
+				: undefined;
 	// The files the since view's units cover (the engine answered them).
 	const unitIndexes = useMemo(
 		() => new Set(units.map((u) => u.index)),
@@ -1751,6 +1801,52 @@ export function FilesPage() {
 		}
 		return out;
 	}, [units, ignoreWs]);
+	// A mark made while the answer was on its way: once it is in, the open
+	// file closes and the page moves on if that mark finished it, by
+	// unitsFinish's rule on the view it was made on (something of it left
+	// before, nothing after), and nothing of it is left now. Only once its
+	// saves are stored: one that fails keeps it open (only a finished file
+	// closes, and an unsaved mark is the reviewer's to see).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: finished is this render's.
+	useEffect(() => {
+		if (!awaitingFinish || sinceView.pending) return;
+		const { key, index, path, before, changes } = awaitingFinish;
+		const saving = [...pending.values()].some((p) => p.path === path);
+		if (
+			sinceAnswer &&
+			saving &&
+			open === key &&
+			since === awaitingFinish.since
+		) {
+			// Judged once the file's saves are stored (or kept open on a failure).
+			return;
+		}
+		setAwaitingFinish(null);
+		if (!sinceAnswer || !data || open !== key) return;
+		if (since !== awaitingFinish.since) return;
+		if (
+			unitsFinish(sinceAnswer, before, index, path, changes, ignoreWs) !== true
+		) {
+			return;
+		}
+		const left = unitsByFile.get(index)?.units ?? [];
+		if (left.length === 0 || left.some((u) => u.state === "unreviewed")) {
+			return;
+		}
+		// The clicked control is gone; keep focus in the header.
+		headerOf(index)
+			?.querySelector<HTMLElement>("button[aria-expanded]")
+			?.focus({ preventScroll: true });
+		finished(index);
+	}, [
+		awaitingFinish,
+		sinceView.pending,
+		sinceAnswer,
+		open,
+		unitsByFile,
+		pending,
+		since,
+	]);
 	const progressPending = since !== null && sinceView.pending;
 	// The connector of the comparison on screen counts what is left here,
 	// as this view's bar does: the since view its units, the full diff

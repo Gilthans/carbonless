@@ -23,6 +23,7 @@ import {
 	type ThreadPlacement,
 	validAnchor,
 } from "../shared/rereview/placement.js";
+import { sinceProgress, unitsOf } from "../shared/rereview/sinceProgress.js";
 import type {
 	CommentsView,
 	DeleteAnswer,
@@ -61,7 +62,12 @@ import {
 } from "./activity.js";
 import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
-import { type AgentDiff, AgentDiffRequestError } from "./agent/reads.js";
+import {
+	type AgentDiff,
+	AgentDiffRequestError,
+	type AgentProgressRead,
+	type AgentProgressRequest,
+} from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import {
 	type HandoffDeps,
@@ -124,6 +130,7 @@ import {
 import { RereviewCache } from "./rereview/cache.js";
 import {
 	answerRereview,
+	carryingEarlier,
 	type EarlierPatchset,
 	interdiffBlobName,
 	interdiffFileContext,
@@ -306,6 +313,28 @@ interface Endpoints {
 }
 
 /**
+ * The cache key of the trace `since` → `target` under these earlier patch
+ * sets: keyed by those the trace walks, the ones holding a human state
+ * (CAR-418); one gaining one is another key.
+ */
+const traceKey = (
+	since: PatchsetRecord,
+	target: Snapshot,
+	earlier: readonly EarlierPatchset[],
+) =>
+	rereviewKey(
+		since.revision,
+		target.revision,
+		carryingEarlier(earlier).map((p) => `${p.number}@${p.revision}`),
+	);
+
+/** The progress and earlier patch sets a since answer reads (Session.#walkOf). */
+interface SinceWalk {
+	progress: ProgressState;
+	earlier: EarlierPatchset[];
+}
+
+/**
  * The engine's work for one comparison (`Session.rereview`), started on
  * the first ask and never waited for: the answer says `pending` until
  * `done`, and a failure is reported once and the job forgotten.
@@ -316,6 +345,8 @@ interface RereviewJob {
 	/** When it failed (Date.now()): its error is answered until PLACING_FAILURE_KEPT_MS later. */
 	failedAt?: number;
 	settled: Promise<void>;
+	/** The key of a retrace for marks newer than `done`'s trace, written into it when it settles (CAR-418). */
+	refreshing?: string;
 }
 
 /**
@@ -570,6 +601,7 @@ export class Session {
 			placedAtHead: (readId, current) =>
 				this.agentPlacedAtHead(readId, current),
 			diff: (c) => this.agentDiff(c),
+			progress: (c) => this.agentProgress(c),
 			reviewPatchsets: () => this.agentPatchsets(),
 			thread: async (id, maxAgeMs) => {
 				const { read, threads } = await this.#agentGithub(maxAgeMs);
@@ -601,7 +633,7 @@ export class Session {
 				}
 				return out;
 			},
-			coverage: (target) => this.coverage(target),
+			coverage: (target, opts) => this.coverage(target, opts),
 			// The head the page offers (spec "MCP", ruling PF12): the session's
 			// snapshot, the latest patch set (or the head, before the first).
 			layout: {
@@ -1083,7 +1115,13 @@ export class Session {
 		}
 		if (!job.done) return { pending: true };
 		const { target, traced } = job.done;
-		const { answer } = await this.#answerFor(since, target, traced);
+		// Never waits on the engine: a trace older than the marks is traced
+		// again into the job, and the answer is pending until then.
+		const answered = await this.#answerFor(since, target, traced, {
+			refresh: (fresh, key) => this.#refreshJob(job, fresh, key),
+		});
+		if (!answered) return { pending: true };
+		const { answer } = answered;
 		return { ...answer, threads: await this.#placedNow(target) };
 	}
 
@@ -1582,8 +1620,12 @@ export class Session {
 		if (!job?.done || job.done.target.revision !== snapshot.revision) {
 			return view;
 		}
-		const { answer } = await this.#answerFor(since, snapshot, job.done.traced);
-		return overlayCarries(view, answer);
+		const answered = await this.#answerFor(since, snapshot, job.done.traced, {
+			refresh: (fresh, key) => this.#refreshJob(job, fresh, key),
+		});
+		// A trace older than the marks: no provisional carries until the
+		// job holds the new one.
+		return answered ? overlayCarries(view, answered.answer) : view;
 	}
 
 	/**
@@ -1695,8 +1737,7 @@ export class Session {
 			(p) => p.number === from,
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
-		const traced = await this.#traced(since, snapshot);
-		const { answer } = await this.#answerFor(since, snapshot, traced);
+		const { answer, traced } = await this.#sinceAnswer(since, snapshot);
 		return interdiffBlobName(traced, snapshot, answer, index, side);
 	}
 
@@ -1752,7 +1793,6 @@ export class Session {
 			(p) => p.number === from,
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
-		const traced = await this.#traced(since, snapshot);
 		// `sources`: the patch set's marks (own and carried in) the answer
 		// judged its pieces' whitespace by; the page's pieces take the same, so they agree.
 		// `laidOut`: the snapshot with the layouts the answer's pieces were
@@ -1760,8 +1800,9 @@ export class Session {
 		const {
 			answer,
 			sources,
+			traced,
 			target: laidOut,
-		} = await this.#answerFor(since, snapshot, traced);
+		} = await this.#sinceAnswer(since, snapshot);
 		const known = new Set([
 			...snapshot.files.map((f) => f.index),
 			...answer.files.map((f) => f.index),
@@ -1813,19 +1854,25 @@ export class Session {
 	}
 
 	/**
-	 * A comparison for the agent's `diff` read (CAR-182): the full diff of
-	 * the review's snapshot (`to` omitted), of patch set `to`, or of the
-	 * PR's head (`to: "head"`, the page's head dot: #headSnapshot), or, with
-	 * `from`, the since view from patch set `from` ("last": the newest
-	 * patch set before the compared head, the page's defaultBase) to it, by
-	 * the same reads the page's hunks come from (loadFileHunks,
-	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
-	 * AgentDiffRequestError for a request it can't serve as made.
+	 * The comparison a `diff` or `progress` read names (CAR-182, CAR-451):
+	 * the review's snapshot (`to` omitted), patch set `to`, or the PR's
+	 * head (`to: "head"`, the page's head dot: #headSnapshot, only when the
+	 * PR moved past the review's head); with `from`, the patch set the
+	 * since view compares from ("last": the newest patch set before the
+	 * compared head, the page's defaultBase). `nothingPushed`: "since my
+	 * last pass" with nothing pushed since it. An AgentDiffRequestError for
+	 * a request it can't serve as made (an unknown patch set, a `from` not
+	 * before the head). Nothing is written.
 	 */
-	async agentDiff(c: {
+	async #agentComparison(c: {
 		from?: number | "last";
 		to?: number | "head";
-	}): Promise<AgentDiff> {
+	}): Promise<{
+		target: Snapshot;
+		to: number | null;
+		since: PatchsetRecord | null;
+		nothingPushed?: PatchsetRecord;
+	}> {
 		const progress = await this.#progress();
 		const bad = (message: string) => new AgentDiffRequestError(message);
 		const recordOf = (n: number) => {
@@ -1837,6 +1884,8 @@ export class Session {
 		// the review's own snapshot, as the page shows no head dot then.
 		const headMoved =
 			!this.options.asOf && this.#meta.headOid !== this.#snapshot.head;
+		// A `from` that is none of the reviewer's is refused before any read.
+		if (typeof c.from === "number") recordOf(c.from);
 		const target =
 			c.to === "head"
 				? headMoved
@@ -1850,11 +1899,61 @@ export class Session {
 				? c.to
 				: (progress.patchsets.find((p) => p.revision === target.revision)
 						?.number ?? null);
+		if (c.from === undefined) return { target, to, since: null };
+		const newest = [...progress.patchsets].sort(
+			(a, b) => b.number - a.number,
+		)[0];
+		// "Since my last pass" with nothing pushed: say so, never the pass itself.
+		if (
+			c.from === "last" &&
+			c.to === "head" &&
+			newest &&
+			newest.revision === target.revision
+		) {
+			return { target, to, since: newest, nothingPushed: newest };
+		}
+		let since: PatchsetRecord;
+		if (c.from === "last") {
+			const before = [...progress.patchsets]
+				.sort((a, b) => a.number - b.number)
+				.filter(
+					(p) =>
+						p.revision !== target.revision && (to === null || p.number < to),
+				)
+				.at(-1);
+			if (!before) {
+				throw bad(
+					"The reviewer has no pass before this head: there is only the full diff (call without from)",
+				);
+			}
+			since = before;
+		} else since = recordOf(c.from);
+		if (
+			(to !== null && since.number >= to) ||
+			since.revision === target.revision
+		) {
+			throw bad(`Patch set ${since.number} isn't before the compared head`);
+		}
+		return { target, to, since };
+	}
+
+	/**
+	 * A comparison for the agent's `diff` read (CAR-182): the full diff of
+	 * the comparison #agentComparison names, or its since view, by the
+	 * same reads the page's hunks come from (loadFileHunks,
+	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
+	 * AgentDiffRequestError for a request it can't serve as made.
+	 */
+	async agentDiff(c: {
+		from?: number | "last";
+		to?: number | "head";
+	}): Promise<AgentDiff> {
+		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
 		const fileLabels = (f: Snapshot["files"][number]) =>
 			f.clusters
 				.filter((x) => x.kind === "file" && x.label)
 				.map((x) => x.label as string);
-		if (c.from === undefined) {
+		if (since === null) {
 			return {
 				base: target.base,
 				head: target.head,
@@ -1874,49 +1973,18 @@ export class Session {
 				hunks: (index) => loadFileHunks(this.repo, target, index),
 			};
 		}
-		const newest = [...progress.patchsets].sort(
-			(a, b) => b.number - a.number,
-		)[0];
-		// "Since my last pass" with nothing pushed: say so, never the pass itself.
-		if (
-			c.from === "last" &&
-			c.to === "head" &&
-			newest &&
-			newest.revision === target.revision
-		) {
+		if (nothingPushed) {
 			return {
 				base: target.head,
 				head: target.head,
-				from: newest.number,
-				to: newest.number,
-				nothingPushed: newest.number,
+				from: nothingPushed.number,
+				to: nothingPushed.number,
+				nothingPushed: nothingPushed.number,
 				files: [],
 				hunks: async () => {
 					throw new Error("nothing pushed: no hunks");
 				},
 			};
-		}
-		let since: PatchsetRecord;
-		if (c.from === "last") {
-			const before = [...progress.patchsets]
-				.sort((a, b) => a.number - b.number)
-				.filter(
-					(p) =>
-						p.revision !== target.revision && (to === null || p.number < to),
-				)
-				.at(-1);
-			if (!before) {
-				throw bad(
-					"The reviewer has no pass before this head: there is only the full diff (call diff without from)",
-				);
-			}
-			since = before;
-		} else since = recordOf(c.from);
-		if (
-			(to !== null && since.number >= to) ||
-			since.revision === target.revision
-		) {
-			throw bad(`Patch set ${since.number} isn't before the compared head`);
 		}
 		const interdiff = await this.#interdiffOf(since.number, target.revision);
 		const indexes = new Set([
@@ -1967,6 +2035,98 @@ export class Session {
 			interdiff: interdiff.answer.interdiff,
 			files,
 			hunks: async (index) => interdiff.changed(index),
+		};
+	}
+
+	/**
+	 * The reviewer's coverage of a comparison, for the agent's `progress`
+	 * (CAR-451): the one `diff` would read for the same from/to
+	 * (#agentComparison), or a question's own view (`view`: its target,
+	 * and the patch set its since view compares from, if any). The full
+	 * view as the page serves it (coverage: /review, ?patchset=, ?head=
+	 * with the engine's carries), or the since view as the page counts
+	 * it: the engine's answer (#interdiffOf, the /rereview one), its
+	 * carries laid over a head that is no patch set yet (shownView), its
+	 * units (unitsOf) and its bar (sinceProgress). Nothing is written.
+	 */
+	async agentProgress(c: AgentProgressRequest): Promise<AgentProgressRead> {
+		let at: AgentViewTarget | undefined;
+		let to: number | null;
+		let since: PatchsetRecord | null;
+		let nothingPushed: PatchsetRecord | undefined;
+		if ("view" in c) {
+			const { patchsets } = await this.#progress();
+			const bad = (message: string) => new AgentDiffRequestError(message);
+			const recordOf = (n: number) => {
+				const r = patchsets.find((p) => p.number === n);
+				if (!r) throw bad(`No patch set ${n}`);
+				return r;
+			};
+			at = c.view.target;
+			to =
+				"patchset" in at
+					? recordOf(at.patchset).number
+					: (patchsets.find((p) => p.head === (at as { head: string }).head)
+							?.number ?? null);
+			since = c.view.since === null ? null : recordOf(c.view.since);
+		} else {
+			const read = await this.#agentComparison(c);
+			({ to, since, nothingPushed } = read);
+			at =
+				read.target === this.#snapshot
+					? undefined
+					: to !== null
+						? { patchset: to }
+						: { head: checkOid(read.target.head) };
+		}
+		const { base, head, view, carries } = await this.coverage(at);
+		if (since === null) {
+			return {
+				base,
+				head,
+				from: null,
+				to,
+				view,
+				...(carries ? { carries } : {}),
+			};
+		}
+		if (nothingPushed) {
+			return {
+				base: head,
+				head,
+				from: nothingPushed.number,
+				to: nothingPushed.number,
+				nothingPushed: nothingPushed.number,
+				view,
+				since: {
+					units: [],
+					progress: sinceProgress([]),
+					interdiff: "available",
+				},
+			};
+		}
+		if (
+			since.revision === view.revision ||
+			(to !== null && since.number >= to)
+		) {
+			throw new AgentDiffRequestError(
+				`Patch set ${since.number} isn't before the compared head`,
+			);
+		}
+		const { answer } = await this.#interdiffOf(since.number, view.revision);
+		const shown = view.patchset === null ? overlayCarries(view, answer) : view;
+		const units = unitsOf(answer, shown);
+		return {
+			base: since.head,
+			head,
+			from: since.number,
+			to,
+			view: shown,
+			since: {
+				units,
+				progress: sinceProgress(units),
+				interdiff: answer.interdiff,
+			},
 		};
 	}
 
@@ -2047,8 +2207,7 @@ export class Session {
 			(p) => p.number === from,
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
-		const traced = await this.#traced(since, snapshot);
-		const { answer } = await this.#answerFor(since, snapshot, traced);
+		const { answer, traced } = await this.#sinceAnswer(since, snapshot);
 		const context = interdiffFileContext(traced, answer, index, newFrom, newTo);
 		if (context === "none") return [];
 		if (context !== "untouched") return context;
@@ -2167,28 +2326,49 @@ export class Session {
 		throw new Error(`commit ${oid} is not in crb's clone and can't be fetched`);
 	}
 
-	/** The engine's state-free result for `since` → `target`: cached, or computed once. */
-	#traced(since: PatchsetRecord, target: Snapshot): Promise<Traced> {
-		const key = rereviewKey(
-			since.revision,
-			target.revision,
-			this.#patchsets
-				.filter((p) => p.number < since.number)
-				.sort((a, b) => b.number - a.number)
-				.map((p) => p.revision),
+	/**
+	 * What a since answer reads of the patch sets up to `since`, folded
+	 * once per request: the progress and the earlier patch sets with their
+	 * states (latest first).
+	 */
+	async #walkOf(since: PatchsetRecord): Promise<SinceWalk> {
+		// The patch sets' snapshots first: the fold reads their old-format
+		// marks through them (fold.ts), kept for the walk back.
+		await Promise.all(
+			(await this.#progress()).patchsets
+				.filter((record) => record.number <= since.number)
+				.map((record) => this.#snapshotOf(record)),
 		);
+		const progress = await this.#progress("all");
+		return { progress, earlier: await this.#earlierOf(since, progress) };
+	}
+
+	/** The engine's state-free result for `since` → `target`: cached, or computed once. */
+	async #traced(
+		since: PatchsetRecord,
+		target: Snapshot,
+		walk?: SinceWalk,
+	): Promise<Traced> {
+		const { progress, earlier } = walk ?? (await this.#walkOf(since));
+		// Keyed by the earlier patch sets the trace walks: those with a
+		// human state (CAR-418); one gaining one is another key.
+		const pair = `${since.revision}:${target.revision}:`;
+		const key = traceKey(since, target, earlier);
 		let pending = this.#tracing.get(key);
 		if (!pending) {
+			// One trace per comparison held: a newer walk replaces the older.
+			for (const k of this.#tracing.keys()) {
+				if (k.startsWith(pair)) this.#tracing.delete(k);
+			}
 			// Shared: whoever waits on it shows its step (activity.ts).
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
-				const progress = await this.#progress("all");
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
 						await this.#sinceOf(since, progress),
-						await this.#earlierOf(since, progress),
+						earlier,
 						this.#targetOf(target),
 						this.#stop.signal,
 					),
@@ -2204,30 +2384,122 @@ export class Session {
 		return join(pending);
 	}
 
-	/** The answer and the start the traced result gives under the marks of now. */
+	/**
+	 * A done job's trace replaced by `fresh` once it settles (a retrace for
+	 * marks newer than the job's trace, #answerFor); a failed one fails the
+	 * job, reported once. Each retrace (by its trace key) is hooked once,
+	 * however often the page polls meanwhile.
+	 */
+	#refreshJob(job: RereviewJob, fresh: Promise<Traced>, key: string): void {
+		if (job.refreshing === key) return;
+		job.refreshing = key;
+		const settle = () => {
+			if (job.refreshing === key) job.refreshing = undefined;
+		};
+		const done = fresh.then(
+			(traced) => {
+				if (job.done) job.done = { target: job.done.target, traced };
+				settle();
+			},
+			(error: unknown) => {
+				job.error = error as Error;
+				settle();
+			},
+		);
+		job.settled = Promise.all([job.settled, done]).then(() => {});
+	}
+
+	/**
+	 * The answer and the start the traced result gives under the marks of
+	 * now, with the trace it used. A trace that didn't walk a patch set
+	 * holding a human state now (marks of a later moment, e.g. synced from
+	 * another machine) is traced again: awaited, or with `refresh` (a read
+	 * that never waits on the engine) handed to it and no answer (null), so
+	 * the caller says pending rather than answer short.
+	 */
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
 		traced: Traced,
-	): Promise<ReturnType<typeof answerRereview> & { target: TargetSnapshot }> {
-		// The patch sets' snapshots first: the fold reads their old-format
-		// marks through them (fold.ts), kept for the walk back.
-		await Promise.all(
-			(await this.#progress()).patchsets
-				.filter((record) => record.number <= since.number)
-				.map((record) => this.#snapshotOf(record)),
-		);
-		const progress = await this.#progress("all");
+		opts?: { walk?: SinceWalk },
+	): Promise<
+		ReturnType<typeof answerRereview> & {
+			traced: Traced;
+			target: TargetSnapshot;
+		}
+	>;
+	async #answerFor(
+		since: PatchsetRecord,
+		target: Snapshot,
+		traced: Traced,
+		opts: {
+			walk?: SinceWalk;
+			refresh: (fresh: Promise<Traced>, key: string) => void;
+		},
+	): Promise<
+		| (ReturnType<typeof answerRereview> & {
+				traced: Traced;
+				target: TargetSnapshot;
+		  })
+		| null
+	>;
+	async #answerFor(
+		since: PatchsetRecord,
+		target: Snapshot,
+		traced: Traced,
+		{
+			walk,
+			refresh,
+		}: {
+			walk?: SinceWalk;
+			refresh?: (fresh: Promise<Traced>, key: string) => void;
+		} = {},
+	): Promise<
+		| (ReturnType<typeof answerRereview> & {
+				traced: Traced;
+				target: TargetSnapshot;
+		  })
+		| null
+	> {
+		const { progress, earlier } = walk ?? (await this.#walkOf(since));
+		const walked = new Set(traced.earlier);
+		let current = traced;
+		if (!carryingEarlier(earlier).every((p) => walked.has(p.number))) {
+			const fresh = this.#traced(since, target, { progress, earlier });
+			if (!refresh) current = await fresh;
+			else {
+				refresh(fresh, traceKey(since, target, earlier));
+				return null;
+			}
+		}
+		// The target with its layouts (CAR-240): the answer's pieces are cut
+		// at them, and the hunks' pieces take the same.
 		const laidOut = this.#targetOf(target, progress);
 		return {
 			...answerRereview(
-				traced,
+				current,
 				await this.#sinceOf(since, progress),
-				await this.#earlierOf(since, progress),
+				earlier,
 				laidOut,
 			),
+			traced: current,
 			target: laidOut,
 		};
+	}
+
+	/** `#traced` then `#answerFor`, the patch sets folded once. */
+	async #sinceAnswer(
+		since: PatchsetRecord,
+		target: Snapshot,
+	): Promise<
+		ReturnType<typeof answerRereview> & {
+			traced: Traced;
+			target: TargetSnapshot;
+		}
+	> {
+		const walk = await this.#walkOf(since);
+		const traced = await this.#traced(since, target, walk);
+		return this.#answerFor(since, target, traced, { walk });
 	}
 
 	async #sinceOf(
@@ -2299,8 +2571,7 @@ export class Session {
 	): Promise<PatchsetStart> {
 		const since = progress.patchset;
 		if (!since) return this.#firstStart();
-		const traced = await this.#traced(since, snapshot);
-		return (await this.#answerFor(since, snapshot, traced)).start;
+		return (await this.#sinceAnswer(since, snapshot)).start;
 	}
 
 	/**
@@ -3081,12 +3352,21 @@ export class Session {
 	/**
 	 * The coverage the page shows for a comparison, with its merge base and
 	 * head (the agent's `progress`): patch set `target.patchset` as reviewAt
-	 * reads it, head `target.head` as viewHead does, else the review as
-	 * review() does. It writes nothing: no patch set starts.
+	 * reads it, head `target.head` as the page shows it (viewHead's view
+	 * with the newest patch set's carries, waited for; without them,
+	 * flagged `carries: "unavailable"`, when the engine fails), else the
+	 * review as review() does. `carries: false`: never the engine (a
+	 * caller that needs only the commits, like `open`'s pin). It writes nothing: no patch set starts.
 	 */
 	async coverage(
 		target?: AgentViewTarget,
-	): Promise<{ base: string; head: string; view: ReviewView }> {
+		opts: { carries?: boolean } = {},
+	): Promise<{
+		base: string;
+		head: string;
+		view: ReviewView;
+		carries?: "unavailable";
+	}> {
 		if (target && "patchset" in target) {
 			const progress = await this.#progress();
 			const record = progress.patchsets.find(
@@ -3101,10 +3381,40 @@ export class Session {
 			return { base: snapshot.base, head: snapshot.head, view };
 		}
 		if (target) {
+			// As the page shows a viewed head: its view with the engine's
+			// carries from the reviewer's newest patch set laid over
+			// (useSince's overlay, shownView), computed now rather than only
+			// once the page has asked for them (viewHead), so the numbers are
+			// the page's whenever they are read (CAR-451).
 			const snapshot = await this.#headSnapshot(target.head);
-			const view = await this.viewHead(target.head);
-			if (view.revision !== snapshot.revision) {
-				throw new Error("The head's comparison moved while it was read");
+			const progress = await this.#progress([snapshot.revision]);
+			let view = buildReviewView(snapshot, progress);
+			const latest = [...(await this.#progress()).patchsets]
+				.sort((a, b) => a.number - b.number)
+				.at(-1);
+			if (
+				opts.carries !== false &&
+				view.patchset === null &&
+				latest &&
+				latest.revision !== snapshot.revision
+			) {
+				let answer: RereviewAnswer;
+				try {
+					({ answer } = await this.#interdiffOf(
+						latest.number,
+						snapshot.revision,
+					));
+				} catch {
+					// The engine failed: the view without carries, as the page
+					// shows it then (shownView with no answer), flagged.
+					return {
+						base: snapshot.base,
+						head: snapshot.head,
+						view,
+						carries: "unavailable",
+					};
+				}
+				view = overlayCarries(view, answer);
 			}
 			return { base: snapshot.base, head: snapshot.head, view };
 		}

@@ -22,12 +22,12 @@ import { Session } from "../src/server/session";
 import { orderedRows, rowKey } from "../src/shared/displayOrder";
 import { fileLayout } from "../src/shared/layout";
 import {
-	pieceState,
 	sinceOnlyPieces,
 	sinceOnlyState,
+	sincePieceChanges,
+	sincePieceState,
 	sinceToggleChange,
 	sinceUnits,
-	toggleChange,
 } from "../src/shared/pieces";
 import type { FileSummary, FileView, Snapshot } from "../src/shared/types";
 import {
@@ -886,10 +886,17 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 			for (const p of pieces) {
 				const cluster = clusterOf(p.key);
 				if (!cluster || !p.owns) continue;
-				if (pieceState(cluster, p.owns) !== "unreviewed") continue;
-				view = await s.setStates(view.revision, [
-					toggleChange(cluster, p.owns),
-				]);
+				if (
+					sincePieceState(cluster, p, view.sinceMarks, 1, f.path) !==
+					"unreviewed"
+				) {
+					continue;
+				}
+				// As the page does: a piece's rest with it (CAR-429).
+				view = await s.setStates(
+					view.revision,
+					sincePieceChanges(cluster, p, view.sinceMarks, 1, f.path),
+				);
 			}
 			const keys = new Set(
 				view.files.find((v) => v.index === f.index)?.clusters.map((c) => c.key),

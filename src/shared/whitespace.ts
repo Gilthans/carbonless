@@ -404,9 +404,18 @@ export function whitespaceLines(
 	return ws;
 }
 
-/** A display hunk's whitespace twins, line to line. */
-function matchLines(lines: readonly DiffLine[]): Map<DiffLine, DiffLine> {
-	const twins = new Map<DiffLine, DiffLine>();
+/**
+ * Whether `matchDisplayHunk` matches the display hunk per git hunk (each
+ * run of one cluster's lines, `lineRuns`) rather than whole: over the cap
+ * and not the same keys line for line. Then its twins depend on how the
+ * lines are keyed and grouped, not only on each side's order.
+ */
+export function matchedPerRun(lines: readonly DiffLine[]): boolean {
+	return sidesOf(lines).capped;
+}
+
+/** A display hunk's two sides as matchSides takes them, and whether it is over the cap. */
+function sidesOf(lines: readonly DiffLine[]) {
 	const isContext = (l: DiffLine) => l.kind === "context";
 	const old = lines.filter((l) => l.kind !== "add");
 	const young = lines.filter((l) => l.kind !== "del");
@@ -426,7 +435,21 @@ function matchLines(lines: readonly DiffLine[]): Map<DiffLine, DiffLine> {
 			(s, i) =>
 				s.key === (b[i] as Side).key && s.context === (b[i] as Side).context,
 		);
-	if (!same && a.length * b.length > SPLIT_CELLS) {
+	return {
+		old,
+		young,
+		a,
+		b,
+		capped: !same && a.length * b.length > SPLIT_CELLS,
+	};
+}
+
+/** A display hunk's whitespace twins, line to line. */
+function matchLines(lines: readonly DiffLine[]): Map<DiffLine, DiffLine> {
+	const twins = new Map<DiffLine, DiffLine>();
+	const isContext = (l: DiffLine) => l.kind === "context";
+	const { old, young, a, b, capped } = sidesOf(lines);
+	if (capped) {
 		for (const run of lineRuns(lines)) {
 			if (run.change) matchChanges(run.lines, twins);
 		}

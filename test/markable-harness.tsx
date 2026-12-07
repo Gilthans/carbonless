@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
 	crossOffChange,
-	sinceToggleChange,
+	sinceMarkChanges,
 	toggleChange,
 } from "../src/shared/pieces";
 import { reviewProgress } from "../src/shared/progress";
@@ -17,7 +17,7 @@ import { overlayReview, type PendingChange } from "../src/web/files/stateSync";
 
 /*
  * A file's diff with its review state kept the way the page keeps it
- * (FileDiff's changes: toggleChange, crossOffChange, sinceToggleChange;
+ * (FileDiff's changes: toggleChange, crossOffChange, sinceMarkChanges;
  * stateSync's overlayReview over the served view), for the markable
  * invariant's component tests (test/markable.ts). `store` is what a
  * remount reads, as a reload reads the stored marks.
@@ -94,18 +94,19 @@ export function MarkableDiff(props: {
 			onMark={(changes) => {
 				for (const change of changes) save(change);
 			}}
-			onSinceMark={(piece, cross) =>
-				props.from !== undefined &&
-				save(
-					sinceToggleChange(
-						view.sinceMarks,
-						props.from,
-						props.path,
-						piece,
-						cross,
-					),
-				)
-			}
+			onSinceMark={(piece, cross) => {
+				if (props.from === undefined) return;
+				for (const c of sinceMarkChanges(
+					file.clusters,
+					piece,
+					view.sinceMarks,
+					props.from,
+					props.path,
+					cross,
+				)) {
+					save(c);
+				}
+			}}
 		/>
 	);
 }

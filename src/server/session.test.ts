@@ -38,7 +38,11 @@ import { inBackgroundNow } from "./git";
 import { registerMcp } from "./mcp/routes";
 import { parseHead } from "./pinnedHead";
 import type { SessionRegistry } from "./registry";
-import { answerRereview, traceRereview } from "./rereview/engine";
+import {
+	answerRereview,
+	carryingEarlier,
+	traceRereview,
+} from "./rereview/engine";
 import { DeadMoveError, MoveCapError, ThreadPlacer } from "./rereview/threads";
 import { newEvent } from "./review/events";
 import { RefStore } from "./review/refStore";
@@ -52,6 +56,7 @@ vi.mock("./rereview/engine", async (original) => {
 	return {
 		...engine,
 		answerRereview: vi.fn(engine.answerRereview),
+		carryingEarlier: vi.fn(engine.carryingEarlier),
 		traceRereview: vi.fn(engine.traceRereview),
 	};
 });
@@ -2587,6 +2592,128 @@ describe("Session", () => {
 				shape: { code: "S1" },
 			});
 			expect(kinds(toPs2)).toEqual(kinds(answer));
+		});
+
+		/**
+		 * PS1 marked, PS2 started with its own mark, the head moved on: the
+		 * next since job's trace (PS2 → h3) is taken as before PS1's mark
+		 * reached this machine (keyed and traced with no earlier patch set
+		 * holding a human state). `retrace` stands in for the trace after it.
+		 */
+		const staleJob = async (
+			retrace?: (
+				real: typeof traceRereview,
+				...args: Parameters<typeof traceRereview>
+			) => ReturnType<typeof traceRereview>,
+		) => {
+			const s = await Session.open(pr.arg, process.cwd());
+			const ps1 = s.snapshot();
+			await s.setStates(ps1.revision, [
+				{ key: firstKey(s), state: "reviewed" },
+			]);
+			const h2 = pr.moveHead({ "later.txt": "later\n" });
+			await s.checkHead();
+			await settled(s, 1, { head: h2 });
+			const v2 = await s.viewHead(h2);
+			const later = v2.files.find((f) => f.path === "later.txt");
+			// PS2 starts with this mark; a.txt's first cluster carried from PS1.
+			await s.setStates(v2.revision, [
+				{ key: later?.clusters[0]?.key as string, state: "reviewed" },
+			]);
+			expect(s.info().patchset).toBe(2);
+			const h3 = pr.moveHead({ "more.txt": "more\n" });
+			await s.checkHead();
+			vi.mocked(carryingEarlier).mockImplementationOnce(() => []);
+			const real = vi.mocked(traceRereview).getMockImplementation();
+			if (!real) throw new Error("traceRereview isn't wrapped");
+			vi.mocked(traceRereview).mockImplementationOnce(
+				async (repo, ps, earlier, ...rest) =>
+					real(
+						repo,
+						ps,
+						earlier.map((p) => ({ ...p, states: new Map() })),
+						...rest,
+					),
+			);
+			if (retrace) {
+				vi.mocked(traceRereview).mockImplementationOnce((...args) =>
+					retrace(real, ...args),
+				);
+			}
+			return { s, h3 };
+		};
+		const fresh = {
+			"a.txt": ["carried:1", "new"],
+			"new.txt": ["new"],
+			"later.txt": ["carried:2"],
+			"more.txt": ["new"],
+		};
+
+		it("a job's trace older than the marks (an earlier patch set marked since, by sync) answers pending, then carries as a fresh trace does (CAR-418)", async () => {
+			const { s, h3 } = await staleJob();
+			const answer = await settled(s, 2, { head: h3 });
+			expect(kinds(answer)).toEqual(fresh);
+			// The viewed head's provisional carries agree.
+			const v3 = await s.viewHead(h3);
+			expect(v3.files[0]?.clusters[0]).toMatchObject({
+				state: "reviewed",
+				carried: { from: 1, rule: "exact" },
+			});
+		});
+
+		it("while a stale job's retrace runs: the answer is pending and the viewed head shows no provisional carries; then both carry (CAR-418)", async () => {
+			let release = () => {};
+			const held = new Promise<void>((r) => {
+				release = r;
+			});
+			let retracing = false;
+			const { s, h3 } = await staleJob(async (real, ...args) => {
+				retracing = true;
+				await held;
+				return real(...args);
+			});
+			// The page's polls: the job's (stale) trace, then its retrace, held.
+			const asked: unknown[] = [];
+			await vi.waitFor(
+				async () => {
+					asked.push(await s.rereview(2, { head: h3 }));
+					if (!retracing) throw new Error("no retrace yet");
+				},
+				{ timeout: 20_000, interval: 20 },
+			);
+			expect(asked.every((a) => "pending" in (a as object))).toBe(true);
+			expect(await s.rereview(2, { head: h3 })).toEqual({ pending: true });
+			const plain = await s.viewHead(h3);
+			expect(plain.files[0]?.clusters[0]?.carried).toBeUndefined();
+			expect(plain.files[0]?.clusters[0]?.state).not.toBe("reviewed");
+			release();
+			expect(kinds(await settled(s, 2, { head: h3 }))).toEqual(fresh);
+			const v3 = await s.viewHead(h3);
+			expect(v3.files[0]?.clusters[0]).toMatchObject({
+				carried: { from: 1, rule: "exact" },
+			});
+		});
+
+		it("a stale job's retrace that fails is answered once as the error, then a new job answers (no pending loop) (CAR-418)", async () => {
+			const { s, h3 } = await staleJob(async () => {
+				throw new Error("retrace failed");
+			});
+			// The page's polls until an answer: pending, the error once, a new
+			// job's pending, its answer.
+			const errors: string[] = [];
+			const answer = await vi.waitFor(
+				async () => {
+					const a = await s.rereview(2, { head: h3 }).catch((error) => {
+						errors.push((error as Error).message);
+						throw error;
+					});
+					if ("pending" in a) throw new Error("pending");
+					return a;
+				},
+				{ timeout: 20_000, interval: 20 },
+			);
+			expect(errors).toEqual(["retrace failed"]);
+			expect(kinds(answer)).toEqual(fresh);
 		});
 
 		it("the since view's context comes from the interdiff (PS1 numbering on the old side); a file it doesn't touch is one whole-file gap", async () => {

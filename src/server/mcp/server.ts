@@ -540,17 +540,24 @@ export function createMcpServer(
 			}),
 	);
 
+	const PATCHSET = z.number().int().min(1).max(100_000);
+	/** from/to as `diff` and `progress` take them: one comparison, the same meaning. */
+	const FROM = z.union([PATCHSET, z.literal("last")]).optional();
+	const TO = z.union([PATCHSET, z.literal("head")]).optional();
 	server.registerTool(
 		"progress",
 		{
 			description:
-				"What the reviewer has reviewed, read-only: the comparison of the question you hold (else of the reviewer's latest message in the review conversation, else the review's default), its base and head commits, and per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's), with the page's line counts.",
-			inputSchema: TOKEN,
+				"What the reviewer has reviewed, read-only. Without from and to: the comparison of the question you hold, its since view when it was asked in one (else of the reviewer's latest message in the review conversation, else the review's default). Pass from/to (as diff takes them) for any other comparison, with or without a question: to alone, a patch set number or \"head\" (the PR's head), is its full view against its merge base (to \"head\" for the reviewer's progress as of now); from (a patch set number, or \"last\") with to is the since view, counted as its progress bar counts it. comparison names what it describes: kind (full or since), base and head commits, from and patchset (the compared head's patch set), source. Full view: per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's). Since view: per file its lines and what is still to read there by kind; lines left unreviewed at the earlier patch set and unchanged since are not part of it (ask with to alone for them). nothingPushed: nothing was pushed since the reviewer's last patch set, so there is no since view to count; it never means nothing is left to review (ask with to alone for what is left). interdiff \"unavailable\": crb couldn't build what changed since, so it counts whole clusters, as the page does then. carries \"unavailable\" (the full view of a head past the newest patch set): crb couldn't compute which of the reviewer's marks carry over to it, so they are counted unreviewed, as the page shows then. lines: the page's line counts. An unknown patch set is refused.",
+			inputSchema: { ...TOKEN, from: FROM, to: TO },
 		},
-		({ token }) =>
+		({ token, from, to }) =>
 			run(async () => {
 				const { host, secret } = await tokenHost(token);
-				return await host.sessionProgress(secret);
+				return await host.sessionProgress(secret, {
+					...(from !== undefined ? { from } : {}),
+					...(to !== undefined ? { to } : {}),
+				});
 			}),
 	);
 
@@ -623,7 +630,6 @@ export function createMcpServer(
 			}),
 	);
 
-	const PATCHSET = z.number().int().min(1).max(100_000);
 	server.registerTool(
 		"diff",
 		{
@@ -636,8 +642,8 @@ export function createMcpServer(
 					.max(4096)
 					.optional()
 					.describe("One file of the comparison (as review or diff lists it)"),
-				from: z.union([PATCHSET, z.literal("last")]).optional(),
-				to: z.union([PATCHSET, z.literal("head")]).optional(),
+				from: FROM,
+				to: TO,
 				fromHunk: z.number().int().min(0).max(1_000_000).optional(),
 			},
 		},
