@@ -129,6 +129,7 @@ import {
 import { RereviewCache } from "./rereview/cache.js";
 import {
 	answerRereview,
+	carryingEarlier,
 	type EarlierPatchset,
 	interdiffBlobName,
 	interdiffFileContext,
@@ -310,6 +311,28 @@ interface Endpoints {
 }
 
 /**
+ * The cache key of the trace `since` → `target` under these earlier patch
+ * sets: keyed by those the trace walks, the ones holding a human state
+ * (CAR-418); one gaining one is another key.
+ */
+const traceKey = (
+	since: PatchsetRecord,
+	target: Snapshot,
+	earlier: readonly EarlierPatchset[],
+) =>
+	rereviewKey(
+		since.revision,
+		target.revision,
+		carryingEarlier(earlier).map((p) => `${p.number}@${p.revision}`),
+	);
+
+/** The progress and earlier patch sets a since answer reads (Session.#walkOf). */
+interface SinceWalk {
+	progress: ProgressState;
+	earlier: EarlierPatchset[];
+}
+
+/**
  * The engine's work for one comparison (`Session.rereview`), started on
  * the first ask and never waited for: the answer says `pending` until
  * `done`, and a failure is reported once and the job forgotten.
@@ -320,6 +343,8 @@ interface RereviewJob {
 	/** When it failed (Date.now()): its error is answered until PLACING_FAILURE_KEPT_MS later. */
 	failedAt?: number;
 	settled: Promise<void>;
+	/** The key of a retrace for marks newer than `done`'s trace, written into it when it settles (CAR-418). */
+	refreshing?: string;
 }
 
 /**
@@ -1070,7 +1095,13 @@ export class Session {
 		}
 		if (!job.done) return { pending: true };
 		const { target, traced } = job.done;
-		const { answer } = await this.#answerFor(since, target, traced);
+		// Never waits on the engine: a trace older than the marks is traced
+		// again into the job, and the answer is pending until then.
+		const answered = await this.#answerFor(since, target, traced, {
+			refresh: (fresh, key) => this.#refreshJob(job, fresh, key),
+		});
+		if (!answered) return { pending: true };
+		const { answer } = answered;
 		return { ...answer, threads: await this.#placedNow(target) };
 	}
 
@@ -1569,8 +1600,12 @@ export class Session {
 		if (!job?.done || job.done.target.revision !== snapshot.revision) {
 			return view;
 		}
-		const { answer } = await this.#answerFor(since, snapshot, job.done.traced);
-		return overlayCarries(view, answer);
+		const answered = await this.#answerFor(since, snapshot, job.done.traced, {
+			refresh: (fresh, key) => this.#refreshJob(job, fresh, key),
+		});
+		// A trace older than the marks: no provisional carries until the
+		// job holds the new one.
+		return answered ? overlayCarries(view, answered.answer) : view;
 	}
 
 	/**
@@ -1682,8 +1717,7 @@ export class Session {
 			(p) => p.number === from,
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
-		const traced = await this.#traced(since, snapshot);
-		const { answer } = await this.#answerFor(since, snapshot, traced);
+		const { answer, traced } = await this.#sinceAnswer(since, snapshot);
 		return interdiffBlobName(traced, snapshot, answer, index, side);
 	}
 
@@ -1739,10 +1773,12 @@ export class Session {
 			(p) => p.number === from,
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
-		const traced = await this.#traced(since, snapshot);
 		// `sources`: the patch set's marks (own and carried in) the answer
 		// judged its pieces' whitespace by; the page's pieces take the same, so they agree.
-		const { answer, sources } = await this.#answerFor(since, snapshot, traced);
+		const { answer, sources, traced } = await this.#sinceAnswer(
+			since,
+			snapshot,
+		);
 		const known = new Set([
 			...snapshot.files.map((f) => f.index),
 			...answer.files.map((f) => f.index),
@@ -2147,8 +2183,7 @@ export class Session {
 			(p) => p.number === from,
 		);
 		if (!since) throw new RangeError(`No patch set ${from}`);
-		const traced = await this.#traced(since, snapshot);
-		const { answer } = await this.#answerFor(since, snapshot, traced);
+		const { answer, traced } = await this.#sinceAnswer(since, snapshot);
 		const context = interdiffFileContext(traced, answer, index, newFrom, newTo);
 		if (context === "none") return [];
 		if (context !== "untouched") return context;
@@ -2267,28 +2302,49 @@ export class Session {
 		throw new Error(`commit ${oid} is not in crb's clone and can't be fetched`);
 	}
 
-	/** The engine's state-free result for `since` → `target`: cached, or computed once. */
-	#traced(since: PatchsetRecord, target: Snapshot): Promise<Traced> {
-		const key = rereviewKey(
-			since.revision,
-			target.revision,
-			this.#patchsets
-				.filter((p) => p.number < since.number)
-				.sort((a, b) => b.number - a.number)
-				.map((p) => p.revision),
+	/**
+	 * What a since answer reads of the patch sets up to `since`, folded
+	 * once per request: the progress and the earlier patch sets with their
+	 * states (latest first).
+	 */
+	async #walkOf(since: PatchsetRecord): Promise<SinceWalk> {
+		// The patch sets' snapshots first: the fold reads their old-format
+		// marks through them (fold.ts), kept for the walk back.
+		await Promise.all(
+			(await this.#progress()).patchsets
+				.filter((record) => record.number <= since.number)
+				.map((record) => this.#snapshotOf(record)),
 		);
+		const progress = await this.#progress("all");
+		return { progress, earlier: await this.#earlierOf(since, progress) };
+	}
+
+	/** The engine's state-free result for `since` → `target`: cached, or computed once. */
+	async #traced(
+		since: PatchsetRecord,
+		target: Snapshot,
+		walk?: SinceWalk,
+	): Promise<Traced> {
+		const { progress, earlier } = walk ?? (await this.#walkOf(since));
+		// Keyed by the earlier patch sets the trace walks: those with a
+		// human state (CAR-418); one gaining one is another key.
+		const pair = `${since.revision}:${target.revision}:`;
+		const key = traceKey(since, target, earlier);
 		let pending = this.#tracing.get(key);
 		if (!pending) {
+			// One trace per comparison held: a newer walk replaces the older.
+			for (const k of this.#tracing.keys()) {
+				if (k.startsWith(pair)) this.#tracing.delete(k);
+			}
 			// Shared: whoever waits on it shows its step (activity.ts).
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
-				const progress = await this.#progress("all");
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
 						await this.#sinceOf(since, progress),
-						await this.#earlierOf(since, progress),
+						earlier,
 						this.#targetOf(target),
 						this.#stop.signal,
 					),
@@ -2304,26 +2360,96 @@ export class Session {
 		return join(pending);
 	}
 
-	/** The answer and the start the traced result gives under the marks of now. */
+	/**
+	 * A done job's trace replaced by `fresh` once it settles (a retrace for
+	 * marks newer than the job's trace, #answerFor); a failed one fails the
+	 * job, reported once. Each retrace (by its trace key) is hooked once,
+	 * however often the page polls meanwhile.
+	 */
+	#refreshJob(job: RereviewJob, fresh: Promise<Traced>, key: string): void {
+		if (job.refreshing === key) return;
+		job.refreshing = key;
+		const settle = () => {
+			if (job.refreshing === key) job.refreshing = undefined;
+		};
+		const done = fresh.then(
+			(traced) => {
+				if (job.done) job.done = { target: job.done.target, traced };
+				settle();
+			},
+			(error: unknown) => {
+				job.error = error as Error;
+				settle();
+			},
+		);
+		job.settled = Promise.all([job.settled, done]).then(() => {});
+	}
+
+	/**
+	 * The answer and the start the traced result gives under the marks of
+	 * now, with the trace it used. A trace that didn't walk a patch set
+	 * holding a human state now (marks of a later moment, e.g. synced from
+	 * another machine) is traced again: awaited, or with `refresh` (a read
+	 * that never waits on the engine) handed to it and no answer (null), so
+	 * the caller says pending rather than answer short.
+	 */
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
 		traced: Traced,
-	): Promise<ReturnType<typeof answerRereview>> {
-		// The patch sets' snapshots first: the fold reads their old-format
-		// marks through them (fold.ts), kept for the walk back.
-		await Promise.all(
-			(await this.#progress()).patchsets
-				.filter((record) => record.number <= since.number)
-				.map((record) => this.#snapshotOf(record)),
-		);
-		const progress = await this.#progress("all");
-		return answerRereview(
-			traced,
-			await this.#sinceOf(since, progress),
-			await this.#earlierOf(since, progress),
-			this.#targetOf(target),
-		);
+		opts?: { walk?: SinceWalk },
+	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }>;
+	async #answerFor(
+		since: PatchsetRecord,
+		target: Snapshot,
+		traced: Traced,
+		opts: {
+			walk?: SinceWalk;
+			refresh: (fresh: Promise<Traced>, key: string) => void;
+		},
+	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null>;
+	async #answerFor(
+		since: PatchsetRecord,
+		target: Snapshot,
+		traced: Traced,
+		{
+			walk,
+			refresh,
+		}: {
+			walk?: SinceWalk;
+			refresh?: (fresh: Promise<Traced>, key: string) => void;
+		} = {},
+	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null> {
+		const { progress, earlier } = walk ?? (await this.#walkOf(since));
+		const walked = new Set(traced.earlier);
+		let current = traced;
+		if (!carryingEarlier(earlier).every((p) => walked.has(p.number))) {
+			const fresh = this.#traced(since, target, { progress, earlier });
+			if (!refresh) current = await fresh;
+			else {
+				refresh(fresh, traceKey(since, target, earlier));
+				return null;
+			}
+		}
+		return {
+			...answerRereview(
+				current,
+				await this.#sinceOf(since, progress),
+				earlier,
+				this.#targetOf(target),
+			),
+			traced: current,
+		};
+	}
+
+	/** `#traced` then `#answerFor`, the patch sets folded once. */
+	async #sinceAnswer(
+		since: PatchsetRecord,
+		target: Snapshot,
+	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }> {
+		const walk = await this.#walkOf(since);
+		const traced = await this.#traced(since, target, walk);
+		return this.#answerFor(since, target, traced, { walk });
 	}
 
 	async #sinceOf(
@@ -2382,8 +2508,7 @@ export class Session {
 	): Promise<PatchsetStart> {
 		const since = progress.patchset;
 		if (!since) return this.#firstStart();
-		const traced = await this.#traced(since, snapshot);
-		return (await this.#answerFor(since, snapshot, traced)).start;
+		return (await this.#sinceAnswer(since, snapshot)).start;
 	}
 
 	/**
