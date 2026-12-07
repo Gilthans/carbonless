@@ -182,6 +182,7 @@ describe("useEndPin", () => {
 	it.each([
 		["a wheel", () => new WheelEvent("wheel")],
 		["a touch drag", () => new Event("touchmove")],
+		["a finger down", () => new Event("touchstart")],
 		["a scroll key", () => new KeyboardEvent("keydown", { key: "PageUp" })],
 		[
 			"a press on its scroll bar",
@@ -220,11 +221,30 @@ describe("useEndPin", () => {
 		expect(box.el.scrollTop).toBe(400);
 	});
 
-	it("a finger down keeps its scrolls the reader's until it lifts (CAR-410)", () => {
+	it("a finger down makes its scrolls the reader's before its touchmove comes, until it lifts (CAR-410)", () => {
 		const { box, drift } = setup(500);
-		box.el.dispatchEvent(new Event("touchmove"));
+		box.el.dispatchEvent(new Event("touchstart"));
 		box.el.dispatchEvent(new Event("scrollend"));
 		drift(150);
+		expect(box.el.scrollTop).toBe(150);
+	});
+
+	it("a tap (no scroll while the finger is down) leaves nothing on: a later scroll that isn't the reader's snaps back (CAR-410)", () => {
+		const { box, drift } = setup(500);
+		box.el.dispatchEvent(new Event("touchstart"));
+		box.el.dispatchEvent(new Event("touchend"));
+		drift(150);
+		expect(box.el.scrollTop).toBe(400);
+	});
+
+	it("a drag's fling after the finger lifts is still the reader's (CAR-410)", () => {
+		const { box, drift } = setup(500);
+		box.el.dispatchEvent(new Event("touchstart"));
+		drift(390);
+		box.el.dispatchEvent(new Event("touchend"));
+		drift(150);
+		box.grow(900);
+		resize();
 		expect(box.el.scrollTop).toBe(150);
 	});
 

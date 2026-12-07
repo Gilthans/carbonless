@@ -57,9 +57,9 @@ export function useEndPin(
 	const anchor = useRef<Anchor | null>(null);
 	// The reader's own input on the box is under way: what scrolls now is
 	// theirs. Re-armed by each input and each scroll while it lasts.
-	const reader = useRef<{ on: boolean; arm: () => void }>({
+	const reader = useRef<{ on: boolean; scrolled: () => void }>({
 		on: false,
-		arm: () => {},
+		scrolled: () => {},
 	});
 	// The latest callbacks, read by the observer set up once per activation.
 	const latest = useRef(options);
@@ -89,12 +89,15 @@ export function useEndPin(
 		anchor.current = null;
 		const changed = () => latest.current.onChange?.();
 		toEnd(el);
-		// The reader's input: on from a wheel, a touch drag, a scroll key or
-		// a press on the box itself (its scroll bar), until its scroll ends
-		// (scrollend) or READER_MS pass without input or scroll. A finger
-		// down keeps it on until it lifts (then its fling's scroll).
+		// The reader's input: on from a wheel, a scroll key or a press on the
+		// box itself (its scroll bar), until its scroll ends (scrollend) or
+		// READER_MS pass without input or scroll. A finger on the box keeps
+		// it on until it lifts (its touchmove may come after the scroll it
+		// made: Chrome sends passive ones late), then for its fling if it
+		// scrolled; a tap leaves nothing on.
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let touching = false;
+		let dragged = false;
 		const quiet = () => {
 			clearTimeout(timer);
 			timer = undefined;
@@ -105,24 +108,32 @@ export function useEndPin(
 			clearTimeout(timer);
 			timer = setTimeout(quiet, READER_MS);
 		};
-		reader.current = { on: false, arm };
+		const scrolled = () => {
+			if (touching) dragged = true;
+			else arm();
+		};
+		reader.current = { on: false, scrolled };
 		const onKey = (e: KeyboardEvent) => {
 			if (scrollKey(e)) arm();
 		};
 		const onPress = (e: PointerEvent) => {
 			if (e.target === el) arm();
 		};
-		const onTouch = () => {
+		const onTouch = (e: Event) => {
+			if (e.type === "touchstart") dragged = false;
 			touching = true;
-			arm();
+			clearTimeout(timer);
+			reader.current.on = true;
 		};
 		const onLift = () => {
 			if (!touching) return;
 			touching = false;
-			arm();
+			if (dragged) arm();
+			else quiet();
 		};
 		const listen: [string, EventListener][] = [
 			["wheel", arm],
+			["touchstart", onTouch],
 			["touchmove", onTouch],
 			["touchend", onLift],
 			["touchcancel", onLift],
@@ -136,7 +147,7 @@ export function useEndPin(
 		const stop = () => {
 			for (const [type, fn] of listen) el.removeEventListener(type, fn);
 			clearTimeout(timer);
-			reader.current = { on: false, arm: () => {} };
+			reader.current = { on: false, scrolled: () => {} };
 		};
 		if (typeof ResizeObserver === "undefined") return stop;
 		const pin = new ResizeObserver(() => {
@@ -190,7 +201,7 @@ export function useEndPin(
 				else toEnd(el);
 				return;
 			}
-			if (reader.current.on) reader.current.arm();
+			if (reader.current.on) reader.current.scrolled();
 			seen.current = { top: el.scrollTop, height: el.scrollHeight };
 			atEnd.current = !latest.current.held?.() && isAtEnd(el);
 			mark();

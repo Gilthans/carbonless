@@ -467,6 +467,30 @@ export async function expectFollowsUntilReader(
 	if (!b) throw new Error("no scroller box");
 	const x = b.x + b.width / 2;
 	const y = b.y + b.height / 2;
+	await scroller.evaluate((el) => {
+		const log: string[] = [];
+		(window as unknown as { __log: string[] }).__log = log;
+		for (const t of [
+			"touchstart",
+			"touchmove",
+			"touchend",
+			"wheel",
+			"scroll",
+			"scrollend",
+			"pointerdown",
+		])
+			el.addEventListener(
+				t,
+				(e) =>
+					log.push(
+						`${t}:${(e.target as Element).tagName}:${Math.round(el.scrollTop)}`,
+					),
+				{ capture: true, passive: true },
+			);
+		window.addEventListener("scroll", () => log.push(`win:${scrollY}`), {
+			passive: true,
+		});
+	});
 	if (isMobile) {
 		// A real touch drag, finger down the screen (Chromium's gesture).
 		const cdp = await page.context().newCDPSession(page);
@@ -482,11 +506,33 @@ export async function expectFollowsUntilReader(
 		await page.mouse.move(x, y);
 		await page.mouse.wheel(0, -300);
 	}
-	await expect.poll(gap).toBeGreaterThan(100);
-	const left = await gap();
-	const grown = await last.evaluate(
-		(m, sc) =>
+	try {
+		await expect.poll(gap).toBeGreaterThan(100);
+	} catch (e) {
+		const log = await page.evaluate(() =>
+			(window as unknown as { __log: string[] }).__log.join(" "),
+		);
+		throw new Error(`${(e as Error).message}\nDEBUG ${x},${y}: ${log}`);
+	}
+	// Its scroll settled: what grows below moves nothing.
+	const before = await scroller.evaluate(
+		(el) =>
 			new Promise<number>((done) => {
+				// Unmoved over three frames.
+				let last = el.scrollTop;
+				let still = 0;
+				const tick = () => {
+					still = el.scrollTop === last ? still + 1 : 0;
+					last = el.scrollTop;
+					if (still >= 3) done(last);
+					else requestAnimationFrame(tick);
+				};
+				requestAnimationFrame(tick);
+			}),
+	);
+	const after = await last.evaluate(
+		(m, sc) =>
+			new Promise<{ top: number; gap: number }>((done) => {
 				const el = sc as HTMLElement;
 				const extra = document.createElement("div");
 				extra.style.height = "200px";
@@ -494,13 +540,17 @@ export async function expectFollowsUntilReader(
 				// The pin's ResizeObserver has run by the second frame.
 				requestAnimationFrame(() =>
 					requestAnimationFrame(() => {
-						const g = el.scrollHeight - el.clientHeight - el.scrollTop;
+						const at = {
+							top: el.scrollTop,
+							gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+						};
 						extra.remove();
-						done(g);
+						done(at);
 					}),
 				);
 			}),
 		await scroller.elementHandle(),
 	);
-	expect(Math.abs(grown - left - 200)).toBeLessThanOrEqual(2);
+	expect(Math.abs(after.top - before)).toBeLessThanOrEqual(1);
+	expect(after.gap).toBeGreaterThan(300);
 }
