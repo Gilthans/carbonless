@@ -609,6 +609,51 @@ describe("AcpAgent", () => {
 		}));
 
 	it.runIf(process.platform === "win32")(
+		"a crash leaves no tool of the agent's running: its exit's sweep goes to onSweep, before onExit (CAR-411)",
+		async () => {
+			scenario({ crashOnPrompt: true, toolOnPrompt: true });
+			let sweptAtExit = -1;
+			const { agent, seen } = await spawn({
+				onExit: (code, signal) => {
+					sweptAtExit = sweeps.length;
+					seen.exits.push([code, signal]);
+				},
+			});
+			const tools = () =>
+				acpLog(logPath)
+					.filter((e) => e.method === "tool")
+					.map((e) => (e.params as { pid: number }).pid);
+			try {
+				const kills = vi.mocked(killWindowsTree);
+				kills.mockClear();
+				expect((await agent.prompt(text("go"))).stop).toBe("error");
+				await vi.waitFor(() => expect(seen.exits).toHaveLength(1), {
+					timeout: 20_000,
+					interval: 20,
+				});
+				// crb didn't stop it: no kill, the exit's sweep instead.
+				expect(kills).not.toHaveBeenCalled();
+				expect(sweptAtExit).toBeGreaterThan(0);
+				const [tool] = tools();
+				expect(tool).toBeDefined();
+				await allSwept();
+				await vi.waitFor(() => expect(alive(tool as number)).toBe(false), {
+					timeout: 20_000,
+					interval: 20,
+				});
+			} finally {
+				for (const pid of tools()) {
+					try {
+						process.kill(pid);
+					} catch {
+						// Gone.
+					}
+				}
+			}
+		},
+	);
+
+	it.runIf(process.platform === "win32")(
 		"close doesn't wait for the tree's sweep; onSweep has it (CAR-359)",
 		async () => {
 			scenario();

@@ -52,6 +52,11 @@ export interface AcpScenario {
 	requests?: Array<{ kind: ActivityKind; title: string; rawInput?: unknown }>;
 	/** Exit 70 right after the first chunk. */
 	crashOnPrompt?: boolean;
+	/**
+	 * Starts a long-lived tool at each prompt, detached (it outlives the
+	 * agent, also on Windows), logged as `tool` with its `pid` (CAR-411).
+	 */
+	toolOnPrompt?: boolean;
 	/** Close stdout right after the first chunk and live on until killed. */
 	lingerOnPrompt?: boolean;
 	/**

@@ -44,8 +44,12 @@ log({
 	},
 });
 
-if (s.child) {
-	// A tool of its own, running until killed (or the test runner is gone).
+/**
+ * A tool of its own, running until killed (or the test runner is gone),
+ * logged as `method` with its pid. `detached`: on Windows, outside the
+ * job that takes a Node process's children when it exits.
+ */
+function startTool(method, detached = false) {
 	const owner = JSON.stringify(
 		new URL("../../scripts/owner.mjs", import.meta.url).href,
 	);
@@ -56,10 +60,13 @@ if (s.child) {
 			"-e",
 			`const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); setInterval(() => {}, 1000);`,
 		],
-		{ stdio: "ignore", windowsHide: true },
+		{ stdio: "ignore", windowsHide: true, detached },
 	);
-	log({ method: "child", params: { pid: c.pid } });
+	if (detached) c.unref();
+	log({ method, params: { pid: c.pid } });
 }
+
+if (s.child) startTool("child");
 
 if (s.stderr) process.stderr.write(s.stderr);
 if (s.stderrEnv) {
@@ -422,6 +429,7 @@ async function turn(cx) {
 	const stopped = () => cancelled.has(sessionId);
 	const update = (u) =>
 		cx.client.notify(methods.client.session.update, { sessionId, update: u });
+	if (s.toolOnPrompt) startTool("tool", true);
 	if (crbServer) return mcpTurn(cx, sessionId, prompt);
 	await permissions(cx, update, sessionId);
 	const answer = answerFor(latestText(prompt));
