@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
 	AGENT_ENV_MASK,
+	AGENT_PAGE_IDLE_MS,
 	AGENT_TURN_MS,
 	type AgentAnchor,
 	type AgentConfig,
@@ -132,7 +133,7 @@ import {
 } from "./store.js";
 
 /** No review page request this long ends a spawned agent (the registry's idle time). */
-const PAGE_IDLE_MS = 30 * 60_000;
+const PAGE_IDLE_MS = AGENT_PAGE_IDLE_MS;
 
 /** The port this server listens on (serve.ts sets it): the claim names it. */
 let listeningPort = 0;
