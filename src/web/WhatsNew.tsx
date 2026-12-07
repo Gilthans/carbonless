@@ -36,6 +36,7 @@ import {
 	type UpdateNotes,
 } from "../shared/whatsNew";
 import { fetchJson } from "./api";
+import { SkullGlyph } from "./brand/Calavera";
 import { FiligreeLabel, TITLE_FLOURISH } from "./brand/Filigree";
 import { fetchUpdate, UPDATE_KEY, useOfferCheck } from "./offerCheck";
 import { RelativeTime, useNow } from "./RelativeTime";
@@ -384,7 +385,10 @@ function Section(props: { section: NotesSection; compare: string }) {
 				</ul>
 			) : (
 				section.uncovered.length === 0 && (
-					<p className="py-2 text-sm text-muted">No user-facing changes</p>
+					<p className="py-2 text-sm text-muted">
+						<SkullGlyph className="mr-1.5" />
+						No user-facing changes
+					</p>
 				)
 			)}
 			<Uncovered count={section.uncovered.length} href={props.compare} />
@@ -621,7 +625,10 @@ export function WhatsNewModal(props: {
 				<>
 					<Dropped count={data.dropped} />
 					{data.sections.length === 0 ? (
-						<p className="py-3 text-sm text-muted">No user-facing changes</p>
+						<p className="py-3 text-sm text-muted">
+							<SkullGlyph className="mr-1.5" />
+							No user-facing changes
+						</p>
 					) : (
 						data.sections.map((s) => (
 							<Section key={s.version} section={s} compare={compare} />

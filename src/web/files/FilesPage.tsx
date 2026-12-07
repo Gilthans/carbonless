@@ -161,6 +161,7 @@ const NO_AGENT_THREADS: AgentThread[] = [];
 
 import { countedProgress } from "../../shared/progress";
 import { requestConversationOpen } from "../agent/conversationLinks";
+import { SkullGlyph } from "../brand/Calavera";
 import { type Unit, useUnit } from "./unit";
 import { STALE_MESSAGE, useReviewView, useSyncStale } from "./useSetStates";
 import { useViewShortcuts } from "./viewShortcuts";
@@ -2009,6 +2010,7 @@ export function FilesPage() {
 											{data.files.length === 0 && gone.length === 0 ? (
 												<>
 													<p className="mt-4 text-muted">
+														<SkullGlyph className="mr-1.5" />
 														This PR changes no files.
 													</p>
 													{notInComparison}

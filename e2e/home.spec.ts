@@ -608,6 +608,39 @@ test("a bare number lists that PR in each view repo; Enter opens the chosen one;
 	refused();
 });
 
+test("an empty answer in the open box shows the calavera beside its unchanged text", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setup(workdir, pr);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const box = page.getByRole("combobox", { name: "Open a pull request" });
+	await box.click();
+	await box.pressSequentially("sugarskull");
+	const empty = page.getByTestId("suggestions-empty");
+	await expect(empty).toHaveText("No matches");
+	const art = empty.getByTestId("calavera");
+	await expect(art).toHaveAttribute("aria-hidden", "true");
+	await expect(art).toHaveAttribute("data-face", "empty");
+	// Beside the text, never over it.
+	const artBox = await art.boundingBox();
+	const textLeft = await empty.evaluate((p) => {
+		const node = [...p.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+		if (!node) return null;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		return range.getBoundingClientRect().left;
+	});
+	expect(
+		artBox && textLeft !== null && artBox.x + artBox.width <= textLeft,
+	).toBe(true);
+	// The art isn't a tap target: a tap on it lands on the list, not the art.
+	await expect(art).toHaveCSS("pointer-events", "none");
+});
+
 test("a PR chosen in the open box shows at once, loading, then becomes its review", async ({
 	page,
 	workdir,
