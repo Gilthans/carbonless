@@ -492,7 +492,7 @@ export async function expectFollowsUntilReader(
 		});
 	});
 	if (isMobile) {
-		// A real touch drag, the finger 300px down the screen, in steps
+		// A real touch drag, the finger down the box, in steps
 		// (Chromium's touch input: it scrolls as a finger does).
 		const cdp = await page.context().newCDPSession(page);
 		const touch = (type: "touchStart" | "touchMove" | "touchEnd", dy: number) =>
@@ -500,21 +500,27 @@ export async function expectFollowsUntilReader(
 				type,
 				touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
 			});
-		await touch("touchStart", -150);
-		for (let i = 1; i <= 15; i++) await touch("touchMove", -150 + i * 20);
-		await touch("touchEnd", 150);
+		// From the box's top tenth to its bottom tenth: on it all the way.
+		const from = b.y + b.height * 0.1 - y;
+		const to = b.y + b.height * 0.9 - y;
+		await touch("touchStart", from);
+		for (let i = 1; i <= 15; i++)
+			await touch("touchMove", from + ((to - from) * i) / 15);
+		await touch("touchEnd", to);
 		await cdp.detach();
 	} else {
 		await page.mouse.move(x, y);
 		await page.mouse.wheel(0, -300);
 	}
 	try {
-		await expect.poll(gap).toBeGreaterThan(100);
+		await expect.poll(gap).toBeGreaterThan(Math.min(100, b.height / 3));
 	} catch (e) {
 		const log = await page.evaluate(() =>
 			(window as unknown as { __log: string[] }).__log.join(" "),
 		);
-		throw new Error(`${(e as Error).message}\nDEBUG ${x},${y}: ${log}`);
+		throw new Error(
+			`${(e as Error).message}\nDEBUG ${JSON.stringify(b)}: ${log}`,
+		);
 	}
 	// Its scroll settled: what grows below moves nothing.
 	const before = await scroller.evaluate(
