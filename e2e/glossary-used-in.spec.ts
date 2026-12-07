@@ -356,20 +356,30 @@ test("a long path scrolls in its header, starting at its end (the file name); th
 	const box = await path.boundingBox();
 	if (!box) throw new Error("no path box");
 	if (isMobile) {
-		// A finger pans right across the path (scrolling it left), in steps.
+		// A finger pans right across the path (scrolling it left), in steps,
+		// then rests before it lifts: no fling runs on, so the tap below is a
+		// tap (a tap during a fling only stops it, as on a real phone). The
+		// events carry their own times, a second back, so the rest needs no
+		// wait.
 		const y = box.y + box.height / 2;
 		const from = box.x + 20;
 		const span = box.width * 0.7;
+		const start = Date.now() / 1000 - 1;
 		const cdp = await page.context().newCDPSession(page);
-		const touch = (type: string, x: number) =>
+		const touch = (
+			type: "touchStart" | "touchMove" | "touchEnd",
+			x: number,
+			at: number,
+		) =>
 			cdp.send("Input.dispatchTouchEvent", {
 				type,
 				touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+				timestamp: start + at,
 			});
-		await touch("touchStart", from);
+		await touch("touchStart", from, 0);
 		for (let i = 1; i <= 10; i++)
-			await touch("touchMove", from + (span * i) / 10);
-		await touch("touchEnd", from + span);
+			await touch("touchMove", from + (span * i) / 10, i * 0.016);
+		await touch("touchEnd", from + span, 0.5);
 		await cdp.detach();
 	} else {
 		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

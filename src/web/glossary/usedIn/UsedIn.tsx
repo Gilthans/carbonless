@@ -328,7 +328,7 @@ function FilePlaces(props: {
 	const [expanded, setExpanded] = useState(false);
 	const { shown, more } = shownPlaces(file, expanded);
 	const list = useId();
-	const down = useRef<{ x: number; y: number } | null>(null);
+	const down = useRef<PointerStart | null>(null);
 	const Chevron = props.open ? ChevronDownIcon : ChevronRightIcon;
 	return (
 		<div
@@ -342,15 +342,23 @@ function FilePlaces(props: {
 			    icon, the path in semibold, a border under it when open). A
 			    click anywhere on it toggles; a wheel or a touch pan over the
 			    path scrolls it (the platform cancels the click of a touch that
-			    pans). A drag that selects the path, or moves the pointer, isn't
-			    a click to toggle (headerClick). The chevron is the control
-			    keyboards and screen readers use. */}
+			    pans, so a touch's click is always a tap). A mouse drag that
+			    selects the path, or moves the pointer, isn't a click to toggle
+			    (headerClick). The chevron is the control keyboards and screen
+			    readers use. */}
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer convenience; the chevron button is the control. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button takes the keys. */}
 			<div
 				data-testid="used-in-file-header"
 				onPointerDown={(e) => {
-					down.current = { x: e.clientX, y: e.clientY };
+					down.current = {
+						x: e.clientX,
+						y: e.clientY,
+						mouse: e.pointerType === "mouse",
+					};
+				}}
+				onPointerCancel={() => {
+					down.current = null;
 				}}
 				onClick={(e) => {
 					if (headerClick(e, down.current)) props.onToggle();
@@ -416,15 +424,25 @@ function FilePlaces(props: {
 /** How far a pointer may move between down and up and still click. */
 const CLICK_SLOP = 4;
 
+/** Where the last pointer on a file header went down, and whether a mouse. */
+interface PointerStart {
+	x: number;
+	y: number;
+	mouse: boolean;
+}
+
 /**
- * Whether a click on a file header toggles it: not one that ends a drag
- * selecting the path (a selection inside the header), nor one whose
- * pointer moved more than CLICK_SLOP since it went down.
+ * Whether a click on a file header toggles it. A mouse's click doesn't when
+ * it ends a drag selecting the path (a selection inside the header), or
+ * when the pointer moved more than CLICK_SLOP since it went down. A touch's
+ * click always does: the platform cancels a pan's click, and a tap's own
+ * point may be adjusted or a long press may have left a selection.
  */
 function headerClick(
 	e: MouseEvent<HTMLElement>,
-	down: { x: number; y: number } | null,
+	down: PointerStart | null,
 ): boolean {
+	if (!down?.mouse) return true;
 	const selection = window.getSelection();
 	if (
 		selection &&
@@ -433,9 +451,7 @@ function headerClick(
 		e.currentTarget.contains(selection.anchorNode)
 	)
 		return false;
-	if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_SLOP)
-		return false;
-	return true;
+	return Math.hypot(e.clientX - down.x, e.clientY - down.y) <= CLICK_SLOP;
 }
 
 /**

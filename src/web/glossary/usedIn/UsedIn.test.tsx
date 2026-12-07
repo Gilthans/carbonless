@@ -250,7 +250,7 @@ describe("UsedInSection", () => {
 		expect(rowsIn(path)).toHaveLength(1);
 	});
 
-	it("a drag that selects the path, or a pointer that moved, doesn't toggle the file", async () => {
+	it("a mouse drag that selects the path, or a mouse that moved, doesn't toggle the file; a touch's tap always does", async () => {
 		const gh = stubHunks();
 		show(clientWith([file(0, "src/deep/a.ts")]), section());
 		await (await gh.next()).answer({ 0: "an Entity" });
@@ -259,22 +259,42 @@ describe("UsedInSection", () => {
 		const scroller = fileBox(path).querySelector(
 			'[data-testid="used-in-file-path"]',
 		) as HTMLElement;
-		// Selecting the path to copy it: the mouseup's click toggles nothing.
-		const range = document.createRange();
-		range.selectNodeContents(scroller);
+		const down = (pointerType: string, clientX = 10, clientY = 10) =>
+			fireEvent.pointerDown(scroller, { pointerType, clientX, clientY });
 		const selection = window.getSelection() as Selection;
+		const select = () => {
+			const range = document.createRange();
+			range.selectNodeContents(scroller);
+			selection.removeAllRanges();
+			selection.addRange(range);
+		};
+		const expanded = (open: boolean) =>
+			expect(toggleOf(path)).toHaveAttribute("aria-expanded", String(open));
+		// A mouse selecting the path to copy it: the mouseup's click toggles nothing.
+		select();
+		down("mouse");
+		fireEvent.click(scroller, { clientX: 10, clientY: 10 });
+		expanded(false);
 		selection.removeAllRanges();
-		selection.addRange(range);
-		fireEvent.click(scroller);
-		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
-		selection.removeAllRanges();
-		// A pointer that moved past the slop: no toggle; one that stayed: toggles.
-		fireEvent.pointerDown(scroller, { clientX: 10, clientY: 10 });
+		// A mouse that moved past the slop: no toggle; one that stayed: toggles.
+		down("mouse");
 		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
-		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
-		fireEvent.pointerDown(scroller, { clientX: 10, clientY: 10 });
+		expanded(false);
+		down("mouse");
 		fireEvent.click(scroller, { clientX: 12, clientY: 11 });
-		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "true");
+		expanded(true);
+		// A touch's click is a tap (the platform drops a pan's): it toggles even
+		// with its point moved (touch adjustment) or a long press's selection.
+		select();
+		down("touch");
+		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
+		expanded(false);
+		selection.removeAllRanges();
+		// A mouse down that a touch pan's cancel follows: forgotten, not stale.
+		down("mouse");
+		fireEvent.pointerCancel(scroller);
+		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
+		expanded(true);
 	});
 
 	it("Open all opens every file and turns to Close all; Close all closes them; one file closed again: Open all", async () => {
