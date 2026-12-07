@@ -316,7 +316,9 @@ function OwedSign({ state }: { state: OwedState }) {
 				testId="coverage-unsaved"
 				className="text-warn"
 			>
-				<AlertIcon size={14} aria-hidden />
+				{/* The review page's "Saving is delayed" clock: never the
+				    read error's alert, whatever the colours. */}
+				<ClockIcon size={14} aria-hidden />
 			</Sign>
 		);
 	}

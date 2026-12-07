@@ -511,9 +511,9 @@ test("Home's read after a mark failing shows on the coverage as not read, never 
 		}),
 	);
 	await saves.release();
-	await expect(
-		widget.getByRole("img", { name: "Coverage not read" }),
-	).toBeVisible();
+	const unread = widget.getByRole("img", { name: "Coverage not read" });
+	await expect(unread).toBeVisible();
+	await expect(unread.locator("svg.octicon-alert")).toBeVisible();
 	await expect(
 		widget.getByRole("status", { name: "Counting coverage" }),
 	).toHaveCount(0);
@@ -559,6 +559,8 @@ test("Home right after a mark that keeps failing to save shows it as not saved, 
 	}
 	const unsaved = widget.getByRole("img", { name: "Coverage not saved" });
 	await expect(unsaved).toBeVisible();
+	// Its own icon, never the read error's alert (told apart without colour).
+	await expect(unsaved.locator("svg.octicon-clock")).toBeVisible();
 	await expect(spinner).toHaveCount(0);
 	await expect(
 		widget.getByRole("img", { name: /lines? reviewed$/ }),
