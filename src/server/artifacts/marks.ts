@@ -54,6 +54,7 @@ import {
 	artifactFile,
 	artifactSnapshot,
 	parsePairKey,
+	repeatedIds,
 } from "./snapshot.js";
 
 /*
@@ -299,6 +300,7 @@ async function carriedArtifactMarks(
 	own: ArtifactMarks,
 	versions: readonly ArtifactVersion[],
 	io: ArtifactIo,
+	repeated: ReadonlySet<string>,
 ): Promise<{ marks: PatchsetMarks; carriedFrom: Map<string, string> }> {
 	const marks: PatchsetMarks = new Map();
 	for (const [key, fm] of own.marks) marks.set(key, cloneFile(fm));
@@ -328,7 +330,14 @@ async function carriedArtifactMarks(
 			// A pair naming another path's versions (hand-written): none.
 			if (before && before.path !== file.path) continue;
 			if (after && after.path !== file.path) continue;
-			const built = await artifactFile(before, after, file.path, 0, io);
+			const built = await artifactFile(
+				before,
+				after,
+				file.path,
+				0,
+				io,
+				repeated,
+			);
 			if (built.unreadable) continue;
 			const did = await carryFrom(
 				{
@@ -399,13 +408,11 @@ function artifactsView(
 		revision: art.snapshot.revision,
 		since: art.since,
 		files,
-		// A since side unchanged at both ends is listed, never a file to
-		// review: it has nothing to mark, so it could never be done.
-		progress: reviewProgress(
-			files.filter(
-				(f) => !(f.artifact.since?.unchanged && f.clusters.length === 0),
-			),
-		),
+		// A file with no change at all (the same bytes at both ends, in
+		// either view) is listed, never a file to review: it has nothing to
+		// mark, so it could never be done. An unreadable file always has its
+		// fail-closed cluster, so it still counts (principle 2).
+		progress: reviewProgress(files.filter((f) => f.clusters.length > 0)),
 		unplaced,
 	};
 }
@@ -539,17 +546,22 @@ export async function artifactsState(input: {
 	 */
 	since?: { from: number; old: ResolvedArtifacts };
 }): Promise<ArtifactsState> {
+	// An id held twice (another reviewer's ref reusing it): its pairs are
+	// unreadable, and nothing carries from or to them.
+	const repeated = repeatedIds(input.versions);
 	const snapshot = await artifactSnapshot(
 		input.resolved,
 		input.io,
 		input.at,
 		input.since,
+		repeated,
 	);
 	const { marks, carriedFrom } = await carriedArtifactMarks(
 		snapshot,
 		foldArtifactMarks(input.events, snapshot.marks),
 		input.versions,
 		input.io,
+		repeated,
 	);
 	return {
 		snapshot,

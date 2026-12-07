@@ -127,9 +127,31 @@ export function parsePairKey(
 
 const ZERO = "0".repeat(40);
 
+/**
+ * Version ids held more than once across the reviewers' refs (a forged or
+ * hand-synced copy under another reviewer): a mark names version ids
+ * only, so a pair using such an id could make the viewer's marks apply to
+ * bytes they never read. Every copy stays listed; every pair using one
+ * reads unreadable (artifactFile's `repeated`): never markable, never done.
+ */
+export function repeatedIds(
+	versions: readonly ArtifactVersion[],
+): ReadonlySet<string> {
+	const seen = new Set<string>();
+	const repeated = new Set<string>();
+	for (const v of versions) {
+		if (seen.has(v.id)) repeated.add(v.id);
+		seen.add(v.id);
+	}
+	return repeated;
+}
+
+const isImage = (v: ArtifactVersion | null): boolean =>
+	v?.mediaType.startsWith("image/") ?? false;
+
 /** Whether a version's bytes are shown as lines (else one file-level change). */
 function isText(version: ArtifactVersion, bytes: Uint8Array): boolean {
-	if (version.mediaType.startsWith("image/")) return false;
+	if (isImage(version)) return false;
 	// git's own test: a NUL in the first 8000 bytes.
 	return !bytes.subarray(0, 8000).includes(0);
 }
@@ -151,7 +173,9 @@ export interface BuiltFile {
  * clusters from the blobs' diff (an added or removed file: all its
  * lines), keyed as a changed file's are; an image or other binary one
  * file-level cluster. A side that can't be read, or a diff that doesn't
- * fit its lines, gives one file-level cluster, flagged unreadable.
+ * fit its lines, gives one file-level cluster, flagged unreadable; so
+ * does a pair using a `repeated` version id (repeatedIds). An image's
+ * bytes are never read: it is shown as itself, one file-level change.
  */
 export async function artifactFile(
 	before: ArtifactVersion | null,
@@ -159,6 +183,7 @@ export async function artifactFile(
 	path: string,
 	index: number,
 	io: ArtifactIo,
+	repeated: ReadonlySet<string> = new Set(),
 ): Promise<BuiltFile> {
 	const status: FileSummary["status"] = !before
 		? "added"
@@ -211,6 +236,27 @@ export async function artifactFile(
 	};
 	// Fail closed: one change nobody can mark (marks.ts refuses and ignores it).
 	const fail = () => done(fileLevel("Unreadable", oids, true), true);
+	if (
+		(before && repeated.has(before.id)) ||
+		(after && repeated.has(after.id))
+	) {
+		return fail();
+	}
+	const binary = () => {
+		if (before?.blob === after?.blob) {
+			return done({
+				...base,
+				binary: true,
+				additions: 0,
+				deletions: 0,
+				clusters: [],
+				identities: [],
+			});
+		}
+		const what = !before ? "added" : !after ? "removed" : "changed";
+		return done(fileLevel(`Binary file ${what}`, oids, true));
+	};
+	if (isImage(before) || isImage(after)) return binary();
 	let oldBytes: Uint8Array;
 	let newBytes: Uint8Array;
 	try {
@@ -224,20 +270,7 @@ export async function artifactFile(
 	const text =
 		(!before || isText(before, oldBytes)) &&
 		(!after || isText(after, newBytes));
-	if (!text) {
-		if (before?.blob === after?.blob) {
-			return done({
-				...base,
-				binary: true,
-				additions: 0,
-				deletions: 0,
-				clusters: [],
-				identities: [],
-			});
-		}
-		const what = !before ? "added" : !after ? "removed" : "changed";
-		return done(fileLevel(`Binary file ${what}`, oids, true));
-	}
+	if (!text) return binary();
 	const decoded = fileText(Buffer.from(oldBytes), Buffer.from(newBytes));
 	const { oldLines, newLines } = decoded;
 	let hunks: MapHunk[];
@@ -379,6 +412,8 @@ export async function artifactSnapshot(
 	at: { base: string; head: string },
 	/** The since view: from patch set `from`, whose snapshot resolved to `old`. */
 	since?: { from: number; old: ResolvedArtifacts },
+	/** Version ids held more than once (repeatedIds): their pairs are unreadable. */
+	repeated: ReadonlySet<string> = new Set(),
 ): Promise<ArtifactSnapshot> {
 	const wanted = since
 		? sinceFiles(since.old, resolved, since.from)
@@ -394,7 +429,7 @@ export async function artifactSnapshot(
 	});
 	const built: BuiltFile[] = await Promise.all(
 		unique.map((w, index) =>
-			artifactFile(w.before, w.after, w.path, index, io),
+			artifactFile(w.before, w.after, w.path, index, io, repeated),
 		),
 	);
 	const files: ArtifactFile[] = unique.map((w, index) => ({

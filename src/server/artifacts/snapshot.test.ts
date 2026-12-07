@@ -7,6 +7,7 @@ import type { ArtifactVersion } from "../../shared/artifacts.js";
 import type { Cluster, Snapshot } from "../../shared/types.js";
 import { closeCatFiles } from "../catFile.js";
 import { snapshotId } from "../diff/snapshot.js";
+import { summary } from "../home/started.js";
 import { buildReviewView } from "../review/coverage.js";
 import { newEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
@@ -63,9 +64,14 @@ const attach = (
 async function read(
 	current: { base: string; head: string },
 	earlier: { base: string; head: string }[] = [],
-	over: { io?: ArtifactIo; slug?: string } = {},
+	over: {
+		io?: ArtifactIo;
+		slug?: string;
+		/** Every reviewer's versions, as the session joins their refs (default: dan's). */
+		versions?: ArtifactVersion[];
+	} = {},
 ): Promise<ArtifactsState> {
-	const versions = await artifacts.read();
+	const versions = over.versions ?? (await artifacts.read());
 	return artifactsState({
 		resolved: resolveArtifacts(versions, earlier, current),
 		versions,
@@ -359,6 +365,167 @@ describe("artifact lines", () => {
 				{ key: "f".repeat(64), state: "reviewed" },
 			]),
 		).toThrow();
+	});
+	it("artifact marks alone leave the review not started", async () => {
+		await attach(h1, "a\nb\n");
+		const state = await read({ base, head: h1 });
+		await mark(state, all(state));
+		expect(lines(await read({ base, head: h1 }))).toMatchObject({
+			reviewed: 2,
+		});
+		expect((await svc.getPatchsets(REVIEW, "dan")).patchsets).toEqual([]);
+		// Home's summary: no patch set, so not a started review.
+		const created = newEvent(
+			"review-created",
+			"dan",
+			{
+				source: "github-pr",
+				key: "acme/widget#12",
+				pr: {
+					owner: "acme",
+					repo: "widget",
+					number: 12,
+					url: "https://github.com/acme/widget/pull/12",
+					baseBranch: "main",
+					headBranch: "feature",
+					headRepo: "acme/widget",
+				},
+			} as never,
+			"human",
+		);
+		const events = await refs.readEvents(progressRef(REVIEW, "dan"));
+		expect(events.length).toBeGreaterThan(0);
+		expect(summary(REVIEW, [created], events)).toBeNull();
+		// The same history with a patch set started does read as started.
+		const started = newEvent(
+			"patchset-started",
+			"dan",
+			{ patchset: 1, revision: "rev1", mergeBase: base, head: h1 } as never,
+			"human",
+		);
+		expect(summary(REVIEW, [created], [...events, started])).not.toBeNull();
+	});
+
+	it("a pair with no change at all is listed but never counted as a file to review", async () => {
+		await attach(base, "same\n", "same.txt", "base");
+		await attach(h1, "same\n", "same.txt");
+		await attach(h1, "a\nb\n");
+		const state = await read({ base, head: h1 });
+		const same = state.view.files.find((f) => f.artifact.path === "same.txt");
+		expect(same?.clusters).toEqual([]);
+		expect(same?.artifact.unreadable).toBe(false);
+		expect(state.view.files).toHaveLength(2);
+		expect(state.view.progress.files).toMatchObject({ total: 1, done: 0 });
+		await mark(state, all(state));
+		const after = await read({ base, head: h1 });
+		// Every line marked: every file counted is done.
+		expect(after.view.progress.files).toMatchObject({ total: 1, done: 1 });
+	});
+
+	it("an unreadable file still counts, never done (principle 2)", async () => {
+		const v = await attach(h1, "a\nb\n");
+		const broken: ArtifactIo = {
+			...io,
+			read: async (blob) => {
+				if (blob === v.blob) throw new Error("missing blob");
+				return io.read(blob);
+			},
+		};
+		const gone = await read({ base, head: h1 }, [], { io: broken });
+		expect(gone.view.progress.files).toMatchObject({ total: 1, done: 0 });
+	});
+
+	it("never reads an image's bytes: one file-level change, or none when the same blob", async () => {
+		const png = (s: string) =>
+			new Uint8Array([
+				0x89,
+				0x50,
+				0x4e,
+				0x47,
+				0x0d,
+				0x0a,
+				0x1a,
+				0x0a,
+				...bytes(s),
+			]);
+		const shot = (commit: string, content: string, side: "base" | "head") =>
+			artifacts.attach({
+				commit,
+				side,
+				path: "shot.png",
+				content: png(content),
+				mediaType: "image/png",
+			});
+		const b = await shot(base, "old", "base");
+		const a = await shot(h1, "new", "head");
+		const read1: string[] = [];
+		const counting: ArtifactIo = {
+			...io,
+			read: (blob) => {
+				read1.push(blob);
+				return io.read(blob);
+			},
+		};
+		const state = await read({ base, head: h1 }, [], { io: counting });
+		const file = state.view.files.find((f) => f.artifact.path === "shot.png");
+		expect(file?.binary).toBe(true);
+		expect(file?.clusters.map((c) => c.kind)).toEqual(["file"]);
+		expect(file?.artifact.unreadable).toBe(false);
+		expect(read1).not.toContain(b.blob);
+		expect(read1).not.toContain(a.blob);
+		// The same image on both sides: nothing to review, nothing read.
+		await shot(h1, "old", "head");
+		read1.length = 0;
+		const same = await read({ base, head: h1 }, [], { io: counting });
+		const sameFile = same.view.files.find(
+			(f) => f.artifact.path === "shot.png",
+		);
+		expect(sameFile?.clusters).toEqual([]);
+		expect(read1).toEqual([]);
+	});
+
+	it("a version id repeated in another reviewer's ref makes every pair using it unreadable", async () => {
+		const v = await attach(h1, "a\nb\n");
+		await mark(
+			await read({ base, head: h1 }),
+			all(await read({ base, head: h1 })),
+		);
+		expect(lines(await read({ base, head: h1 }))).toMatchObject({
+			reviewed: 2,
+		});
+		// Another reviewer's ref (hand-forged or synced) reuses dan's id, with
+		// other bytes and a later time: dan never read these lines.
+		const eve = new ArtifactStore(refs, REVIEW, "eve");
+		const other = await eve.attach({
+			commit: h1,
+			side: "head",
+			path: "decoy.txt",
+			content: bytes("x\ny\nz\n"),
+			mediaType: "text/plain",
+		});
+		const forged: ArtifactVersion = {
+			...v,
+			reviewer: "eve",
+			blob: other.blob,
+			size: other.size,
+			at: new Date(Date.parse(v.at) + 60_000).toISOString(),
+		};
+		const both = [...(await artifacts.read()), forged];
+		const state = await read({ base, head: h1 }, [], { versions: both });
+		const files = state.view.files.filter(
+			(f) => f.artifact.after?.id === v.id || f.artifact.before?.id === v.id,
+		);
+		expect(files.length).toBeGreaterThan(0);
+		for (const f of files) {
+			expect(f.artifact.unreadable).toBe(true);
+			expect(f.done).toBe(false);
+			expect(f.clusters.every((c) => c.state === "unreviewed")).toBe(true);
+		}
+		expect(state.view.progress.lines.reviewed).toBe(0);
+		// And nothing using it can be marked.
+		expect(() =>
+			artifactWrite(state.snapshot, state.marks, all(state)),
+		).toThrow(InvalidChangeError);
 	});
 });
 
