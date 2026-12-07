@@ -221,6 +221,32 @@ describe("useEndPin", () => {
 		expect(box.el.scrollTop).toBe(400);
 	});
 
+	it("a mouse dragged with its button down (selecting text) lets go; one only moved, or a click's jitter, doesn't (CAR-410)", () => {
+		const { box, content, drift } = setup(500);
+		const move = (buttons: number, y: number) => {
+			const e = new MouseEvent("pointermove", {
+				bubbles: true,
+				buttons,
+				clientY: y,
+			});
+			Object.defineProperty(e, "pointerType", { value: "mouse" });
+			content.dispatchEvent(e);
+		};
+		content.dispatchEvent(
+			new MouseEvent("pointerdown", { bubbles: true, clientY: 50 }),
+		);
+		// Moved without a button, or a click's jitter: not a drag.
+		move(0, 0);
+		move(1, 47);
+		drift(150);
+		expect(box.el.scrollTop).toBe(400);
+		move(1, 20);
+		drift(150);
+		box.grow(900);
+		resize();
+		expect(box.el.scrollTop).toBe(150);
+	});
+
 	it("a finger down makes its scrolls the reader's before its touchmove comes, until it lifts (CAR-410)", () => {
 		const { box, drift } = setup(500);
 		box.el.dispatchEvent(new Event("touchstart"));

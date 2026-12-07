@@ -89,9 +89,9 @@ export function useEndPin(
 		anchor.current = null;
 		const changed = () => latest.current.onChange?.();
 		toEnd(el);
-		// The reader's input: on from a wheel, a scroll key or a press on the
-		// box itself (its scroll bar), until its scroll ends (scrollend) or
-		// READER_MS pass without input or scroll. A finger on the box keeps
+		// The reader's input: on from a wheel, a scroll key, a press on the
+		// box itself (its scroll bar) or a mouse drag, until its scroll ends
+		// (scrollend) or READER_MS pass without input or scroll. A finger on the box keeps
 		// it on until it lifts (its touchmove may come after the scroll it
 		// made: Chrome sends passive ones late), then for its fling if it
 		// scrolled; a tap leaves nothing on.
@@ -116,8 +116,16 @@ export function useEndPin(
 		const onKey = (e: KeyboardEvent) => {
 			if (scrollKey(e)) arm();
 		};
+		let down: { x: number; y: number } | null = null;
 		const onPress = (e: PointerEvent) => {
+			down = { x: e.clientX, y: e.clientY };
 			if (e.target === el) arm();
+		};
+		// A mouse dragged with its button down (selecting text past the
+		// box's edge scrolls it); not a click's jitter.
+		const onDrag = (e: PointerEvent) => {
+			if (!e.buttons || e.pointerType !== "mouse" || !down) return;
+			if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_PX) arm();
 		};
 		const onTouch = (e: Event) => {
 			if (e.type === "touchstart") dragged = false;
@@ -139,6 +147,7 @@ export function useEndPin(
 			["touchcancel", onLift],
 			["keydown", onKey as EventListener],
 			["pointerdown", onPress as EventListener],
+			["pointermove", onDrag as EventListener],
 			["scrollend", () => touching || quiet()],
 			[LEAVE_END, leave],
 		];
@@ -215,6 +224,9 @@ export function useEndPin(
  * scroll (a wheel that moved nothing has no scrollend).
  */
 const READER_MS = 1000;
+
+/** How far a pressed mouse moves before it is a drag, not a click. */
+const DRAG_PX = 8;
 
 /** The DOM event leaveEnd sends up to a pinned box. */
 const LEAVE_END = "crb-leave-end";
