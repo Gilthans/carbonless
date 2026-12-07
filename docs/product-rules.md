@@ -1330,6 +1330,20 @@ question would be on someone else's behalf, or about a past moment.
   unreviewed at that patch set are no part of it, as on the page
   (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
+  `progress` takes the same `from`/`to` (CAR-451; one resolution, never
+  a second): without them it reads the comparison of the question held,
+  its since view when it was asked in one (else the reviewer's latest
+  review-conversation message, else the review's default); with them,
+  any patch set's full view, the PR's head, or the since view, whatever
+  question is held or none, for a joined and a spawned agent alike. Its
+  numbers are the page's own for that comparison (the full view's
+  coverage, a head past the newest patch set with the engine's carries
+  waited for, never only once the page has asked; the since view's units
+  and bar, `unitsOf` and `sinceProgress`, shared with the page), and
+  every answer names its comparison (kind, commits, patch sets).
+  `nothingPushed` means nothing was pushed since the last patch set, never
+  that nothing is left to review. An unknown patch set is refused, never
+  answered as an empty comparison.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is
   an error, never an empty diff. `file` reads only commits `review`
@@ -1386,7 +1400,7 @@ question would be on someone else's behalf, or about a past moment.
   suggests stands, and one that doesn't withdraws a standing suggestion,
   so an older opinion never outlives a newer one (principle 2). On a
   review-conversation request the agent judges at the head `progress`
-  gives (the comparison the reviewer asked in), never `review`'s newest
+  gives without `from`/`to` (the comparison the reviewer asked in), never `review`'s newest
   head. The suggestion shows, inside the reply,
   "Resolve By Agent Suggestion" and rings Resolve in `ok`; only the
   reviewer's press resolves, through the same GitHub write as Resolve. A
