@@ -1271,6 +1271,12 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   lines from any patch set. Carries, checks and the fail-closed rules are the
   full view's, within that id. A side the same at both ends is listed as
   unchanged with nothing to read, and never counted as a file.
+- **Clusters are Files' own** (CAR-438, the tab drawn by Files changed's
+  page): an artifact pair's diff is cut as a PR file's is, at whitespace-only
+  runs and, for Markdown under the size cap, at its blocks (`cutClusters`),
+  and its cluster keys are Files' `clusterKeys` of the pair key. Marks made
+  before this cut (unreleased, PR #388's branch only) name keys no cluster
+  has any more and read unreviewed: the safe direction, nothing migrated.
 - **Carries of marks are computed at read time**, never stored: the content
   alone decides them (the same rules as Files: same change of the same
   attached path, or lines the blob diff leaves alone; an untick stops the
@@ -1283,7 +1289,7 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   A carry that applies is still never a mark (the owner, 2026-12-07: "any
   carried over artifact should have this state, until marked as reviewed
   again"): every carried line, reviewed or crossed off at its source, reads
-  **Inconclusive review** (`ArtifactClusterView.inconclusiveLines`, yellow), counts
+  **Inconclusive review** (`ClusterView.inconclusiveLines`, yellow), counts
   unreviewed in the tab's progress and apart in `ArtifactsView.inconclusive`,
   and a carry needs no new state in storage. The reviewer's mark on it, whole
   or by lines, writes their own mark over the carry (`artifactWrite` writes

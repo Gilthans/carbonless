@@ -67,8 +67,18 @@ commit the tool saw as head (or base) of this review's earlier snapshots, not
 git ancestry (principle 7). A version attached to the current commit clears the
 badge. Carrying never deletes, hides or marks anything.
 
-**Tab.** Files grouped by path with before | after and a version picker
-(any two versions diff). An artifact on one side only reads as added or
+**Tab.** Files changed's own page (the owner, 2026-12-07: "the artifacts
+view should be almost identical to the Files Changed view... except
+threads"): the same file tree (by attached path; versions on commits the
+review never saw under `Other commits/<commit>/`), diffs inline or side by
+side, the same renderers (images, Markdown), Ignore whitespace, find, the
+selection bar, shortcuts, marks and the patch set graph, over the tab's
+synthetic snapshot served by Files' revision routes. Threads, the agent and
+the verdict are switched off (`ReviewSource.threads`): nothing on the tab
+starts or lists a thread. What only an artifact has sits in each file's
+header: its before and after versions (commit, attacher, time, not shared),
+"Possibly outdated", the since view's side, and a version picker (any two
+versions diff, read-only). An artifact on one side only reads as added or
 removed. A path that exists only on a carried side still appears.
 
 **Coverage.** Artifact lines are marked like file lines (reviewed,

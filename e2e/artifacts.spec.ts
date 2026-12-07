@@ -22,7 +22,9 @@ import { png } from "./images";
 /*
  * Review artifacts (CAR-438, docs/superpowers/specs/2026-12-04-review-
  * artifacts-design.md): files attached to a commit of the review, in their
- * own tab with their own progress bar. They never count in the Files numbers.
+ * own tab with their own progress bar, drawn by Files changed's page, tree,
+ * diffs and renderers, with no threads. They never count in the Files
+ * numbers.
  */
 
 const REPORT = "perf/report.md";
@@ -60,10 +62,23 @@ async function attach(
 const artifactsPage = (page: Page, url: string) =>
 	page.goto(reviewPage(url, "artifacts"));
 
+/** File `path`'s section on the tab: Files changed's (CAR-438). */
 const rowOf = (page: Page, path: string) =>
-	page
-		.getByTestId("artifact-row")
-		.filter({ has: page.getByRole("heading", { name: path }) });
+	page.getByTestId("artifacts-page").getByRole("region", { name: path });
+
+/** Opens file `path` (Files opens one at a time) and returns its section. */
+async function openRow(page: Page, path: string): Promise<Locator> {
+	const row = rowOf(page, path);
+	await expect(row).toBeVisible();
+	const toggle = row.getByRole("button", { name: /^(Expand|Collapse) file$/ });
+	if ((await toggle.getAttribute("aria-label")) === "Expand file") {
+		await toggle.click();
+	}
+	await expect(
+		row.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	return row;
+}
 
 /**
  * Takes the pushed head up as a reviewer does: View (it opens Files), a
@@ -169,10 +184,16 @@ test("attach before and after, see the diff, mark lines; its own progress bar, t
 		await dialog.getByRole("button", { name: "Attach" }).click();
 		await expect(dialog).toHaveCount(0);
 	}
-	const row = rowOf(page, REPORT);
-	await expect(row).toBeVisible();
+	// Files' tree lists it by its path.
+	await expect(
+		page.getByTestId("artifacts-page").getByTestId("file-tree"),
+	).toContainText("report.md");
+	const row = await openRow(page, REPORT);
 	await expect(row.getByTestId("artifact-before")).toBeVisible();
 	await expect(row.getByTestId("artifact-after")).toBeVisible();
+	// Files' Markdown renderer, rendered by default; its Text view too.
+	await expect(row).toHaveAttribute("data-renderer", "markdown");
+	await row.getByRole("button", { name: "Text" }).click();
 	// The diff: what changed, line by line.
 	await expect(row).toContainText("p95: 120 ms");
 	await expect(row).toContainText("p95: 80 ms");
@@ -182,19 +203,22 @@ test("attach before and after, see the diff, mark lines; its own progress bar, t
 	const empty = await valueText(page);
 	expect(empty).not.toMatch(/^100%/);
 	const boxes = row.getByRole("checkbox", { name: "Mark cluster reviewed" });
-	const n = await boxes.count();
-	expect(n).toBeGreaterThan(0);
-	for (let i = 0; i < n; i++) {
-		// The tab saves its own marks: wait for each answer (the box shows
-		// the mark a tick after the click, so no check()).
-		await Promise.all([
-			page.waitForResponse(
-				(r) => r.url().includes("/artifacts/states") && r.ok(),
-			),
-			boxes.nth(i).click(),
-		]);
-		await expect(boxes.nth(i)).toBeChecked();
-	}
+	expect(await boxes.count()).toBeGreaterThan(0);
+	// The first box, then Files' Mark remaining: the tab saves its own
+	// marks (wait for each answer).
+	await Promise.all([
+		page.waitForResponse(
+			(r) => r.url().includes("/artifacts/states") && r.ok(),
+		),
+		boxes.first().click(),
+	]);
+	await expect(boxes.first()).toBeChecked();
+	await Promise.all([
+		page.waitForResponse(
+			(r) => r.url().includes("/artifacts/states") && r.ok(),
+		),
+		row.getByRole("button", { name: "Mark remaining reviewed" }).click(),
+	]);
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 	// The marks are stored: they survive a reload.
 	await page.reload();
@@ -233,6 +257,7 @@ test("a push: base and head are badged Possibly outdated, and attaching again cl
 	await page.reload();
 	// The new head waits for the reviewer's View (it opens Files).
 	await viewNewHead(page);
+	await expect(row).toBeVisible();
 	await expect(
 		row.getByTestId("artifact-before").getByTestId("artifact-outdated"),
 	).toContainText("Possibly outdated");
@@ -285,18 +310,39 @@ test("an image artifact shows before and after", async ({
 	await attach(s.url, "base", "shots/home.png", png(8, 8, [200, 0, 0, 255]));
 	await attach(s.url, "head", "shots/home.png", png(8, 8, [0, 200, 0, 255]));
 	await artifactsPage(page, s.url);
-	const row = rowOf(page, "shots/home.png");
+	const row = await openRow(page, "shots/home.png");
 	await expect(row.getByRole("img", { name: "Before" })).toBeVisible();
 	await expect(row.getByRole("img", { name: "After" })).toBeVisible();
 });
 
-test("the note where threads would be", async ({ page, pr, startCrb }) => {
+test("no threads: nothing on the tab starts or lists one", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
 	await pr();
 	const s = await startCrb();
 	await attach(s.url, "head", REPORT, HEAD_REPORT);
+	const reads: string[] = [];
+	page.on("request", (r) => reads.push(new URL(r.url()).pathname));
 	await artifactsPage(page, s.url);
-	const row = rowOf(page, REPORT);
-	await expect(row.getByRole("img", { name: "No threads yet" })).toBeVisible();
+	const tab = page.getByTestId("artifacts-page");
+	const row = await openRow(page, REPORT);
+	await expect(row).toContainText("p95: 80 ms");
+	await expect(
+		row.getByRole("button", { name: "Comment on file" }),
+	).toHaveCount(0);
+	await expect(tab.getByRole("tab", { name: /Threads/ })).toHaveCount(0);
+	await expect(tab.getByTestId("tree-threads")).toHaveCount(0);
+	// A line's selection offers marks, never Comment or Ask agent.
+	await row.getByText("p95: 80 ms").selectText();
+	await expect(page.getByRole("button", { name: "Comment" })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Ask agent" })).toHaveCount(0);
+	expect(
+		reads.filter((r) =>
+			/^\/api\/r\/[^/]+\/(threads|comments|placements)\b/.test(r),
+		),
+	).toEqual([]);
 });
 
 test("the since view diffs the old head's artifact against the new head's, with its own marks", async ({
@@ -322,12 +368,14 @@ test("the since view diffs the old head's artifact against the new head's, with 
 			.getByTestId("ps-node-ps1")
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	const row = rowOf(page, REPORT);
+	const row = await openRow(page, REPORT);
 	await expect(row.getByRole("img", { name: "Head side" })).toBeVisible();
 	await expect(row.getByTestId("artifact-before")).toContainText("PS 1");
 	// Only what changed since patch set 1: the added p99 line.
-	await expect(row.getByTestId("artifact-cluster")).toHaveCount(1);
-	await expect(row.getByTestId("artifact-cluster")).toContainText("p99: 95 ms");
+	await expect(
+		row.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(1);
+	await expect(row).toContainText("p99: 95 ms");
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^0%/);
 	if (info.project.name === "phone") await expectNoPageOverflow(page);
 	await Promise.all([
@@ -340,7 +388,10 @@ test("the since view diffs the old head's artifact against the new head's, with 
 
 	// The full view: the report against nothing, none of it reviewed.
 	await baseOn(page, "branch");
-	await expect(row.getByRole("img", { name: "Head side" })).toHaveCount(0);
+	await expect(rowOf(page, REPORT)).toBeVisible();
+	await expect(
+		rowOf(page, REPORT).getByRole("img", { name: "Head side" }),
+	).toHaveCount(0);
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^0%/);
 	// And back: the since view's marks are still its own.
 	await baseOn(page, "ps1");
@@ -359,12 +410,12 @@ test("after a push a carried mark reads Inconclusive review, yellow and not coun
 	await startPatchSet(page, s.url);
 	await attach(s.url, "head", REPORT, HEAD_REPORT);
 	await artifactsPage(page, s.url);
-	const row = rowOf(page, REPORT);
+	const first = await openRow(page, REPORT);
 	await Promise.all([
 		page.waitForResponse(
 			(r) => r.url().includes("/artifacts/states") && r.ok(),
 		),
-		row.getByRole("checkbox", { name: "Mark cluster reviewed" }).click(),
+		first.getByRole("button", { name: "Mark remaining reviewed" }).click(),
 	]);
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 
@@ -376,23 +427,24 @@ test("after a push a carried mark reads Inconclusive review, yellow and not coun
 	await page.reload();
 	// The full view: the old report's lines carry, as inconclusive.
 	await baseOn(page, "branch");
-	const cluster = row.getByTestId("artifact-cluster");
-	const flag = cluster.getByRole("button", { name: "Inconclusive review" });
+	const row = await openRow(page, REPORT);
+	// The chip on each carried cluster, as Files' "carried" chip (the
+	// report is cut at its blank lines, as Files cuts an added file).
+	const flags = row.getByRole("button", { name: "Inconclusive review" });
+	const flag = flags.first();
 	await expect(flag).toBeVisible();
 	await expect(flag).toHaveCSS("color", await warnColor(page));
-	await expect(cluster).toHaveAttribute("data-state", "unreviewed");
-	await expect(cluster.locator("tr[data-inconclusive]")).toHaveCount(5);
-	await expect(
-		row.getByRole("checkbox", { name: "Mark cluster reviewed" }),
-	).not.toBeChecked();
+	const carried = await flags.count();
 	// Never counted reviewed, the carried part counted apart: by cluster
-	// (the tests' default unit), then by line (0 of 6, 5 carried).
+	// (the tests' default unit), then by line (5 carried, p99 new).
 	await expect(progress(page)).toHaveAttribute(
 		"aria-valuetext",
-		/^0%, 0 \/ 1 cluster reviewed/,
+		/^0%, 0 \/ \d+ clusters? reviewed/,
 	);
 	await expect(
-		page.getByRole("img", { name: "Inconclusive review: 1 cluster" }),
+		page.getByRole("img", {
+			name: `Inconclusive review: ${carried} cluster${carried === 1 ? "" : "s"}`,
+		}),
 	).toBeVisible();
 	await chooseUnit(page, "Lines");
 	await expect(progress(page)).toHaveAttribute(
@@ -407,21 +459,21 @@ test("after a push a carried mark reads Inconclusive review, yellow and not coun
 		expect(await tapHeight(flag)).toBeGreaterThanOrEqual(40);
 	}
 
-	// One click marks it reviewed again: the reviewer's own mark.
-	await Promise.all([
-		page.waitForResponse(
-			(r) => r.url().includes("/artifacts/states") && r.ok(),
-		),
-		flag.click(),
-	]);
-	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
-	await expect(flag).toHaveCount(0);
+	// One click on each marks it reviewed again: the reviewer's own mark.
+	for (let i = 0; i < carried; i++) {
+		await Promise.all([
+			page.waitForResponse(
+				(r) => r.url().includes("/artifacts/states") && r.ok(),
+			),
+			flags.first().click(),
+		]);
+	}
+	await expect(flags).toHaveCount(0);
 	await expect(
 		page.getByRole("img", { name: /^Inconclusive review/ }),
 	).toHaveCount(0);
-	await expect(
-		row.getByRole("checkbox", { name: "Mark cluster reviewed" }),
-	).toBeChecked();
+	// The carried lines are the reviewer's own again (p99 shares their cluster).
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 });
 
 test("loading shows a spinner and a skeleton, never a 0 or an empty list, until the answer", async ({
@@ -448,8 +500,8 @@ test("loading shows a spinner and a skeleton, never a 0 or an empty list, until 
 			page.getByText("Nothing to read"),
 		],
 		release: async () => {
-			await expect(view).toHaveAttribute("aria-busy", "true");
-			await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+			await expect(view.locator("[aria-busy='true']").first()).toBeVisible();
+			await expect(progress(page)).toHaveCount(0);
 			await expect(view).not.toContainText(/\b0\b/);
 			await expect.poll(() => held.length).toBeGreaterThan(0);
 			holding = false;
@@ -457,7 +509,7 @@ test("loading shows a spinner and a skeleton, never a 0 or an empty list, until 
 		},
 		result: rowOf(page, REPORT),
 	});
-	await expect(view).not.toHaveAttribute("aria-busy", "true");
+	await expect(view.getByTestId("files-loading")).toHaveCount(0);
 });
 
 test("at 360px nothing scrolls sideways and the controls are 40px tall", async ({
@@ -476,8 +528,7 @@ test("at 360px nothing scrolls sideways and the controls are 40px tall", async (
 		`${HEAD_REPORT}${"a very long line that does not fit a phone ".repeat(8)}\n`,
 	);
 	await artifactsPage(page, s.url);
-	const row = rowOf(page, REPORT);
-	await expect(row).toBeVisible();
+	const row = await openRow(page, REPORT);
 	await expectNoPageOverflow(page);
 	const targets: [string, Locator][] = [
 		["Attach a file", page.getByRole("button", { name: "Attach a file" })],

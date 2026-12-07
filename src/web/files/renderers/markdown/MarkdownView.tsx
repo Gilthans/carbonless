@@ -69,7 +69,7 @@ import {
 	type DiffFind,
 	type DiffThreads,
 } from "../../DiffBody";
-import { KindChip } from "../../KindChip";
+import { InconclusiveChip, KindChip } from "../../KindChip";
 import type { Landing } from "../../landing";
 import { pieceMark } from "../../pieceMark";
 import { type RenderedSpan, registerRenderedSpans } from "../../renderedSpans";
@@ -331,6 +331,7 @@ export function MarkdownView(props: {
 							entry: props.kinds?.get(c.key),
 							carried: c.carried,
 							linesCarried: c.linesCarried,
+							inconclusive: (c.inconclusiveLines?.length ?? 0) > 0,
 						},
 					});
 				}
@@ -1465,7 +1466,7 @@ export function MarkdownView(props: {
 			if (adds.length > 0) right = under(right, rows(false, true));
 		}
 		const chips = controls.flatMap(({ key, u }) => {
-			const chip = unitChips(u, from);
+			const chip = unitChips(u, from, props.readOnly === true);
 			return chip ? [<span key={key}>{chip}</span>] : [];
 		});
 		const notes = controls.filter(({ u }) => u.cluster.state === "crossed-off");
@@ -1803,12 +1804,15 @@ interface UnitControl {
 	carried?: ClusterView["carried"];
 	linesCarried?: ClusterView["linesCarried"];
 	sinceOnly?: "reverted" | "removed";
+	/** Review artifacts: a carried mark, Inconclusive review (its chip re-ticks it). */
+	inconclusive?: boolean;
 }
 
 /** A unit's chips, as the line view's kind row shows them. */
 function unitChips(
 	u: UnitControl,
 	from: number | undefined,
+	readOnly: boolean,
 ): ReactElement | null {
 	const kind =
 		u.entry?.kind === "gone"
@@ -1820,9 +1824,20 @@ function unitChips(
 					: null;
 	const lines =
 		from === undefined && u.linesCarried ? size(u.linesCarried.lines) : 0;
-	if (!kind && !u.sinceOnly && lines === 0) return null;
+	if (!kind && !u.sinceOnly && lines === 0 && !u.inconclusive) return null;
+	// Some of its lines only: how many (none: the whole cluster).
+	const carriedLines = size(u.cluster.inconclusiveLines ?? []);
+	const inconclusive =
+		carriedLines < u.cluster.lines ? carriedLines : undefined;
 	return (
 		<span data-testid="cluster-kind" className="flex items-center gap-1">
+			{u.inconclusive && (
+				<InconclusiveChip
+					onReview={u.toggle}
+					readOnly={readOnly}
+					lines={inconclusive}
+				/>
+			)}
 			{kind && (
 				<KindChip
 					kind={kind}

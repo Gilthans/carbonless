@@ -124,9 +124,15 @@ const E2E_MAP = [
 	// Review artifacts (CAR-438): the store, the carry rule, the tab's
 	// synthetic snapshot and its marks, the tab and its shared types, the
 	// agent's tools, and the header's tab and the graph it shows; the spec
-	// is its own.
+	// is its own. The tab is drawn by Files changed's page (FilesPage with
+	// a source): its page, file, body, chips, marks and selection bar, and
+	// the session's revision routes that serve it, run the spec too.
 	[
 		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^src\/web\/files\/PatchsetGraph\.tsx$|^src\/web\/App\.tsx$|^e2e\/artifacts\.spec\.ts$/,
+		["artifacts"],
+	],
+	[
+		/^src\/web\/files\/(FilesPage|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
 		["artifacts"],
 	],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec

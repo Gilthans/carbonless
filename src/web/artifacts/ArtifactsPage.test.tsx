@@ -843,6 +843,27 @@ describe("ArtifactsPage", () => {
 			expect(count.className).toContain("text-warn");
 		});
 
+		it("shows its chip on a Rendered Markdown block too", async () => {
+			const answer = carriedAnswer();
+			const first = answer.files[0];
+			if (first) answer.files[0] = { ...first, markdownBlocks: true };
+			serve(answer, {
+				blobs: { [v1.id]: "p95: 120ms\n", [v2.id]: "p95: 80ms\np99: 140ms\n" },
+			});
+			const user = userEvent.setup();
+			renderPage();
+			const el = await openFile(user, "perf/report.md");
+			await user.click(
+				await within(el).findByRole("button", { name: "Rendered" }),
+			);
+			await waitFor(() =>
+				expect(el.getAttribute("data-renderer")).toBe("markdown"),
+			);
+			expect(
+				await within(el).findByRole("button", { name: "Inconclusive review" }),
+			).toBeTruthy();
+		});
+
 		it("counts in the unit picked", async () => {
 			serve(carriedAnswer());
 			const user = userEvent.setup();

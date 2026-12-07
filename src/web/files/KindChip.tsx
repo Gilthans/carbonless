@@ -113,7 +113,7 @@ export function InconclusiveChip(props: {
 					onClick={() => {
 						if (!props.readOnly) props.onReview();
 					}}
-					className="relative inline-flex h-5 items-center gap-1 rounded-full border border-warn px-2 font-sans text-[11px] leading-none whitespace-nowrap text-warn select-none hover:bg-warn/10 focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:content-['']"
+					className="relative inline-flex h-5 items-center gap-1 rounded-full border border-warn px-2 font-sans text-[11px] leading-none whitespace-nowrap text-warn select-none hover:bg-warn/10 focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']"
 				>
 					<QuestionIcon size={12} aria-hidden />
 					{props.lines === undefined
