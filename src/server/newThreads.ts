@@ -433,7 +433,7 @@ async function findStarted(
  * its one comment from GitHub's REST answer to the post, in the shapes a
  * summary (THREAD_FIELDS) and a content read (CONTENT_FIELDS) have.
  */
-export function postedNodes(place: Json, posted: PostedComment): ThreadNodes {
+function postedNodes(place: Json, posted: PostedComment): ThreadNodes {
 	const author = {
 		login: posted.author,
 		__typename: posted.authorType,
