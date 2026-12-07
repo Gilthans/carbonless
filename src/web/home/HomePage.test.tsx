@@ -1000,20 +1000,25 @@ describe("HomePage", () => {
 				"/api/home/repos/acme/console",
 			]),
 		);
-		expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
+		// Skeletons, never an empty section or a 0 count.
+		expect(screen.getAllByTestId("row-skeleton").length).toBeGreaterThan(0);
 		expect(screen.queryByText("Console row")).toBeNull();
 		expect(within(section("Mine")).getByRole("heading")).not.toHaveTextContent(
 			"0",
 		);
 		act(() => viewGate.release());
-		// The view in: console's rows show, api's section still loading.
-		await screen.findByText("Console row");
+		// The view in, api's rows still held: still loading, the spinner on.
+		expect(
+			await screen.findByRole("status", { name: "Loading" }),
+		).toBeInTheDocument();
+		expect(screen.getAllByTestId("row-skeleton").length).toBeGreaterThan(0);
 		expect(screen.queryByText("Api row")).toBeNull();
-		expect(within(section("Mine")).getByRole("heading")).not.toHaveTextContent(
-			"0",
-		);
 		act(() => apiGate.release());
 		await screen.findByText("Api row");
+		await screen.findByText("Console row");
+		await waitFor(() =>
+			expect(screen.queryAllByTestId("row-skeleton")).toHaveLength(0),
+		);
 		// Each repo asked once: the queries joined the early asks.
 		expect(
 			calls.filter((c) => c.url.startsWith("/api/home/repos/")).length,
