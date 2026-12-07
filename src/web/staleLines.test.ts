@@ -49,15 +49,16 @@ function client() {
 }
 
 describe("a snapshot's lines after the review's session is replaced (409)", () => {
-	for (const [name, query] of [
-		["hunks", hunksQuery("r1", 0)],
-		["since view's hunks", hunksQuery("r1", 0, 1)],
-		["context", contextQuery("r1", 0, 1, 5)],
-	] as const) {
+	const asks: [string, (qc: QueryClient) => Promise<unknown>][] = [
+		["hunks", (qc) => qc.fetchQuery(hunksQuery("r1", 0))],
+		["since view's hunks", (qc) => qc.fetchQuery(hunksQuery("r1", 0, 1))],
+		["context", (qc) => qc.fetchQuery(contextQuery("r1", 0, 1, 5))],
+	];
+	for (const [name, ask] of asks) {
 		it(`${name}: reads the review again, then asks once more and loads`, async () => {
 			const asked = server({ rebuilds: true });
 			const { qc, stop } = client();
-			await expect(qc.fetchQuery(query)).resolves.toEqual({ hunks: [] });
+			await expect(ask(qc)).resolves.toEqual({ hunks: [] });
 			const lines = asked.filter((u) => !u.includes("/review"));
 			expect(lines).toHaveLength(2);
 			// The review read between the two asks.
