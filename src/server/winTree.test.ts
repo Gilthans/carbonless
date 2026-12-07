@@ -14,7 +14,6 @@ import {
 	killWindowsTree,
 	parseTree,
 	runBounded,
-	settleDead,
 	snapshotTree,
 	sweepOrphans,
 	sweepScript,
@@ -209,12 +208,6 @@ describe.runIf(win)(
 );
 
 describe("killing a tree (any platform)", () => {
-	it("keeps only the named pids that are gone: a live one is outside the tree", async () => {
-		const live = sibling();
-		const dead = spawnSync(process.execPath, ["-e", ""]).pid;
-		expect(await settleDead([dead, live.pid as number])).toEqual([dead]);
-	});
-
 	it("a sweep that hangs is cut short, killed and logged; the caller goes on", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const dir = mkdtempSync(join(tmpdir(), "crb-wintree-"));
@@ -630,6 +623,18 @@ describe("a tree whose root exited by itself (any platform, CAR-411)", () => {
 			{ pid: 200, since: 6_000, born: 6_000, until: 8_000 },
 			{ pid: 300, since: 6_500, born: 6_500 },
 		]);
+	});
+
+	it("sweepScript marks a kill's live root as crb's own (CAR-499)", () => {
+		const script = sweepScript(
+			[
+				{ pid: 11, since: 1_000, live: true },
+				{ pid: 22, since: 1_000 },
+			],
+			3_000,
+		);
+		expect(script).toContain("$live[11] = $true");
+		expect(script).not.toContain("$live[22]");
 	});
 
 	it("sweepScript closes a root's window at its own `until` when earlier than the end", () => {

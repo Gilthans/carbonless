@@ -10,70 +10,42 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
  * pack-objects) is created after any one look, under a parent that then
  * dies (CAR-349).
  *
- * So taskkill takes the root alone (crb holds its handle: its pid is its
- * own), then a sweep takes the rest: a process whose parent is the root
- * and that started while the root ran, or whose parent the sweep took and
- * that started after that parent did (never an older orphan under a reused
- * pid), until a look finds none. `detached`: the sweep outlives crb (on
- * its way out); else it is crb's child and goes with it.
+ * So one sweep takes the tree, live root first: it looks before it kills,
+ * so every layer is known by pid and start (a Node wrapper's job kills its
+ * child with it, leaving that child's own children under a pid no later
+ * look sees). A process is the tree's when its parent is and it started
+ * after that parent did (never an older orphan under a reused pid), and
+ * later looks take what the tree was starting as it went. If the sweep
+ * can't run, taskkill /t does (the old way, strangers and all).
+ * `detached`: the sweep outlives crb (on its way out); else it is crb's
+ * child and goes with it. `roots`: more it starts from (TreeWatch.roots).
  */
 export function killWindowsTree(
 	child: ChildProcess,
 	startedAt: number,
-	/** `roots`: more the sweep starts from (TreeWatch.roots). */
 	options: { detached?: boolean; roots?: TreeRoot[] } = {},
 ): { killed: boolean; swept: Promise<void> } {
 	if (child.pid === undefined || child.exitCode !== null)
 		return { killed: true, swept: Promise.resolve() };
 	const root = child.pid;
-	const kill = spawnSync("taskkill", ["/pid", String(root), "/f"], {
-		encoding: "utf8",
-		windowsHide: true,
-	});
-	if (kill.error) return { killed: false, swept: Promise.resolve() };
-	const killedAt = Date.now();
-	const roots = [
-		{ pid: root, since: startedAt },
+	const roots: TreeRoot[] = [
+		{ pid: root, since: startedAt, live: true },
 		...(options.roots ?? []).filter((r) => r.pid !== root),
 	];
 	if (options.detached) {
-		// crb is exiting: no time to wait for the root to be gone.
-		void sweepTree(roots, killedAt, { detached: true });
+		void sweepTree(roots, Date.now(), { detached: true });
 		return { killed: true, swept: Promise.resolve() };
 	}
 	return {
 		killed: true,
-		// Gone first: a live process under its pid reads as a stranger's.
-		swept: settleDead([root]).then(() => sweepTree(roots, killedAt)),
+		swept: runSweep(roots, Date.now()).then((ok) => {
+			if (ok || child.exitCode !== null || child.signalCode !== null) return;
+			spawnSync("taskkill", ["/pid", String(root), "/t", "/f"], {
+				stdio: "ignore",
+				windowsHide: true,
+			});
+		}),
 	};
-}
-
-/** How long the root gets to be gone after taskkill. */
-const SETTLE_MS = 2_000;
-
-/**
- * Of `pids`, those gone once taskkill is done: a number that is still a
- * live process isn't the tree's (a parent outside it). A terminated
- * process can still answer for a moment, so each gets SETTLE_MS.
- */
-export async function settleDead(pids: number[]): Promise<number[]> {
-	const deadline = Date.now() + SETTLE_MS;
-	let alive = pids.filter(isAlive);
-	while (alive.length > 0 && Date.now() < deadline) {
-		await new Promise((r) => setTimeout(r, 50));
-		alive = alive.filter(isAlive);
-	}
-	return pids.filter((pid) => !alive.includes(pid));
-}
-
-function isAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		// EPERM: there, just not ours to signal.
-		return (error as NodeJS.ErrnoException).code === "EPERM";
-	}
 }
 
 /** How many looks a sweep takes at most (each kills what the last missed). */
@@ -109,6 +81,12 @@ export interface TreeRoot {
 	 * snapshot found gone).
 	 */
 	until?: number;
+	/**
+	 * crb's live child, its pid its own (crb holds its handle): the process
+	 * under its pid is it, killed with its children, those that started
+	 * after it and after `since` (the tree's start as crb knows it).
+	 */
+	live?: boolean;
 }
 
 /**
@@ -118,14 +96,14 @@ export interface TreeRoot {
  *
  * A process is the tree's when its parent is one of the `roots` and it
  * started in that root's window, from its `since` to its `until` or
- * `untilMs`, whichever is first (a later
- * one is a stranger's under a reused pid), or its parent is one the sweep
- * found and it started after that parent did and before the sweep killed
- * it (an orphan older than the parent is a stranger's whose own parent's
- * pid the tree's member reused, CAR-499). A live process
- * under a root's pid is the root itself when it started at its `born`
- * (killed, its children taken as the sweep's); else a stranger that reused
- * the pid: never killed, and the root's window ends where it started.
+ * `untilMs`, whichever is first (a later one is a stranger's under a
+ * reused pid), or its parent is one the sweep took and it started after
+ * that parent did (and after `since`, for a live root) and before the
+ * sweep killed it: an orphan older than the parent is a stranger's whose
+ * own parent's pid the tree reused (CAR-499). A live process under a
+ * root's pid is the root itself when it is `live` or started at its
+ * `born` (killed, its children taken); else a stranger that reused the
+ * pid: never killed, and the root's window ends where it started.
  * Never the sweep itself.
  */
 export function sweepScript(roots: TreeRoot[], untilMs: number): string {
@@ -137,7 +115,8 @@ export function sweepScript(roots: TreeRoot[], untilMs: number): string {
 				r.until === undefined || r.until > untilMs
 					? "$end"
 					: `[long]${ticks(r.until + SLACK_MS)}`;
-			return `  $dead[${pid}] = [long]${ticks(r.since)}; $until[${pid}] = ${until}; $born[${pid}] = [long]${born}`;
+			const live = r.live ? `; $live[${pid}] = $true` : "";
+			return `  $dead[${pid}] = [long]${ticks(r.since)}; $until[${pid}] = ${until}; $born[${pid}] = [long]${born}${live}`;
 		})
 		.join("\n");
 	return `
@@ -146,6 +125,7 @@ try {
   $dead = @{}
   $until = @{}
   $born = @{}
+  $live = @{}
   $end = [long]${ticks(untilMs + SLACK_MS)}
 ${set}
   $mine = @{}
@@ -160,9 +140,10 @@ ${set}
       $at = $p.CreationDate.ToUniversalTime().Ticks
       $off = $at - $born[$id]
       if ($off -lt 0) { $off = -$off }
-      if ($born[$id] -gt 0 -and $off -le $slack) {
+      if (($born[$id] -gt 0 -and $off -le $slack) -or $live.ContainsKey($id)) {
         $mine[$id] = [long]::MaxValue
         $started[$id] = $at
+        if ($live.ContainsKey($id) -and $at -lt $dead[$id]) { $started[$id] = $dead[$id] }
         $found += $id
       } elseif ($at -lt $until[$id]) { $until[$id] = $at }
     }
@@ -225,13 +206,22 @@ export function sweepTree(
 	untilMs: number,
 	options: { detached?: boolean } = {},
 ): Promise<void> {
+	return runSweep(roots, untilMs, options).then(() => {});
+}
+
+/** sweepTree, saying whether it ran to its end. */
+function runSweep(
+	roots: TreeRoot[],
+	untilMs: number,
+	options: { detached?: boolean } = {},
+): Promise<boolean> {
 	if (process.platform !== "win32" || roots.length === 0)
-		return Promise.resolve();
+		return Promise.resolve(true);
 	return runBounded(
 		"powershell",
 		["-NoProfile", "-NonInteractive", "-Command", sweepScript(roots, untilMs)],
 		{ ...options, timeoutMs: SWEEP_TIMEOUT_MS },
-	).then(() => {});
+	).then((run) => run.ok);
 }
 
 /** Epoch ms of .NET ticks (sweepScript's `ticks`, reversed). */
