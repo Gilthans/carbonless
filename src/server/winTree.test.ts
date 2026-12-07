@@ -463,9 +463,9 @@ describe("a tree whose root exited by itself (any platform, CAR-411)", () => {
 		);
 		const t = (ms: number) =>
 			((BigInt(ms) + 62_135_596_800_000n) * 10_000n).toString();
-		expect(script).toContain(`$dead[11] = [long]${t(900)}`);
+		expect(script).toContain(`$dead[11] = [long]${t(1_000)}`);
 		expect(script).toContain("$born[11] = [long]0");
-		expect(script).toContain(`$dead[22] = [long]${t(1_900)}`);
+		expect(script).toContain(`$dead[22] = [long]${t(2_000)}`);
 		expect(script).toContain(`$born[22] = [long]${t(2_000)}`);
 		expect(script).toContain(`$end = [long]${t(3_100)}`);
 	});
@@ -610,6 +610,25 @@ describe("a tree whose root exited by itself (any platform, CAR-411)", () => {
 		expect(w2.sweeps[0]?.roots).toEqual([
 			{ pid: 100, since: 5_000 },
 			{ pid: 200, since: 6_000, born: 6_000, until: 8_000 },
+		]);
+	});
+
+	it("roots(): the members as a kill's sweep roots, each from its start, a gone one to its end (CAR-499)", async () => {
+		const w = watched();
+		expect(w.watch.roots()).toEqual([]);
+		void w.watch.learn();
+		(await w.look()).give([
+			{ pid: 200, born: 6_000 },
+			{ pid: 300, born: 6_500 },
+		]);
+		void w.watch.learn();
+		const second = await w.look();
+		w.at(8_000);
+		second.give([{ pid: 300, born: 6_500 }]);
+		await w.watch.members();
+		expect(w.watch.roots()).toEqual([
+			{ pid: 200, since: 6_000, born: 6_000, until: 8_000 },
+			{ pid: 300, since: 6_500, born: 6_500 },
 		]);
 	});
 

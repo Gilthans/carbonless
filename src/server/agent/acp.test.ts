@@ -573,7 +573,7 @@ describe("AcpAgent", () => {
 				expect(kills).toHaveBeenCalledWith(
 					expect.anything(),
 					expect.any(Number),
-					{ detached: false },
+					expect.objectContaining({ detached: false }),
 				);
 			}
 		}));
@@ -606,7 +606,7 @@ describe("AcpAgent", () => {
 				expect(kills).toHaveBeenCalledWith(
 					expect.anything(),
 					expect.any(Number),
-					{ detached: false },
+					expect.objectContaining({ detached: false }),
 				);
 			}
 			releaseAcp(scenarioPath, "initialize");
@@ -1014,7 +1014,7 @@ describe("checkAgent", () => {
 				expect(kills).toHaveBeenCalledWith(
 					expect.anything(),
 					expect.any(Number),
-					{ detached: false },
+					expect.objectContaining({ detached: false }),
 				);
 			}
 		}));

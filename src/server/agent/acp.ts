@@ -22,7 +22,7 @@ import { inheritedEnv } from "../git.js";
 import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
-import { killWindowsTree, TreeWatch } from "../winTree.js";
+import { killWindowsTree, type TreeRoot, TreeWatch } from "../winTree.js";
 import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
@@ -418,12 +418,14 @@ function signalGroup(
 	child: ChildProcess,
 	signal: NodeJS.Signals,
 	exiting = false,
+	/** Windows: its tree's members as known (TreeWatch.roots), swept too. */
+	roots: TreeRoot[] = [],
 ): Promise<void> {
 	if (WINDOWS) {
 		const { killed, swept } = killWindowsTree(
 			child,
 			startedAt.get(child) ?? Date.now(),
-			{ detached: exiting },
+			roots.length > 0 ? { detached: exiting, roots } : { detached: exiting },
 		);
 		if (!killed) child.kill(signal);
 		return swept;
@@ -537,7 +539,7 @@ async function start(
 	const kill = (signal: NodeJS.Signals) => {
 		watch?.signalled();
 		// Killed whether or not anyone takes the sweep.
-		const swept = signalGroup(child, signal);
+		const swept = signalGroup(child, signal, false, watch?.roots());
 		opts.onSweep?.(swept);
 	};
 	child.stderr?.on("data", (chunk: Buffer) => {
