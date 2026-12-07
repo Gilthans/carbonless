@@ -10,6 +10,7 @@ function v(
 	return {
 		id: `01k${String(n).padStart(23, "0")}`,
 		attacher: "human",
+		reviewer: "dan",
 		path: "a.png",
 		blob: `blob${n}`,
 		mediaType: "image/png",

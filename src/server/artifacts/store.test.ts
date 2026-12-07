@@ -63,8 +63,11 @@ describe("ArtifactStore", () => {
 			mediaType: "text/markdown",
 			size: 8,
 			attacher: "human",
+			// The ref's owner: every version names who attached it.
+			reviewer: "dan",
 			shared: false,
 		});
+		expect(v.agent).toBeUndefined();
 		expect(v.id).toMatch(/^[0-9a-z]{26}$/);
 		expect(await store.read()).toEqual([v]);
 		// The bytes live in the tip's tree at <id>/<path>.
@@ -142,6 +145,9 @@ describe("ArtifactStore", () => {
 		const agent = { name: "fake-acp", version: "1.0.0", via: "mcp" as const };
 		const v = await store.attach(text("a.md"), { kind: "ai" as const, agent });
 		expect(v.attacher).toBe("ai");
+		// The reviewer's agent, by name, as attached and as read back.
+		expect(v).toMatchObject({ reviewer: "dan", agent: "fake-acp" });
+		expect(await store.read()).toEqual([v]);
 		await store.remove(v.id, { kind: "ai" as const, agent });
 		expect((await refs.readEvents(ref)).map((e) => e.by)).toEqual(["ai", "ai"]);
 	});

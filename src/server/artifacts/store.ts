@@ -58,6 +58,10 @@ const human: ArtifactAuthor = { kind: "human" };
 const agentOf = (by: ArtifactAuthor) =>
 	by.kind === "ai" ? { agent: by.agent } : {};
 
+/** An agent's attach names the agent (its identity's name). */
+const agentName = (e: { by: string; agent?: { name: string } }) =>
+	e.by === "ai" && e.agent ? { agent: e.agent.name } : {};
+
 type Attached = Extract<ArtifactEvent, { type: "artifact-attached" }>;
 
 const isArtifactEvent = (e: CrbEvent): e is ArtifactEvent =>
@@ -98,6 +102,7 @@ async function treeFiles(
 function fold(
 	events: readonly CrbEvent[],
 	files: ReadonlyMap<string, { oid: string; size: number }>,
+	reviewer: string,
 ): ArtifactVersion[] {
 	const seen = new Set<string>();
 	const sorted = events
@@ -119,6 +124,8 @@ function fold(
 		live.set(e.id, {
 			id: e.id,
 			attacher: e.by,
+			reviewer,
+			...agentName(e),
 			commit: e.commit,
 			side: e.side,
 			path: e.path,
@@ -157,7 +164,7 @@ export class ArtifactStore {
 	async read(): Promise<ArtifactVersion[]> {
 		const { tip, events } = await this.store.readEventsAt(this.#ref);
 		if (!tip) return [];
-		return fold(events, await treeFiles(this.store.repo, tip));
+		return fold(events, await treeFiles(this.store.repo, tip), this.slug);
 	}
 
 	/**
@@ -241,6 +248,8 @@ export class ArtifactStore {
 		}).then((event) => ({
 			id: event.id,
 			attacher: event.by,
+			reviewer: this.slug,
+			...agentName(event),
 			commit,
 			side,
 			path,

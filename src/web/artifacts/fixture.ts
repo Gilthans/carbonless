@@ -19,6 +19,7 @@ export function version(
 	return {
 		id,
 		attacher: "human",
+		reviewer: "dana",
 		commit: HEAD,
 		side: "head",
 		path: "perf/report.md",

@@ -190,6 +190,8 @@ describe("artifact routes", () => {
 		expect(refreshed.json()).toMatchObject({ snapshotHead: h2 });
 		const view = await list();
 		expect(view.unplaced).toEqual([]);
+		// Her version names her, never the viewer.
+		expect(view.files[0]?.artifact.row?.after?.version.reviewer).toBe("dana");
 		// Dana's commit, nobody's number here: no patch set to show.
 		expect(view.files[0]?.artifact.row?.after?.outdated).toEqual({
 			fromCommit: h1,
@@ -201,6 +203,7 @@ describe("artifact routes", () => {
 		const version = await attach("notes/report.md", "# Hi\n");
 		const view = await list();
 		expect(version.attacher).toBe("human");
+		expect(version.reviewer).toBe(view.attacher);
 		// In the viewer's own artifacts ref, never another reviewer's.
 		const session = await registry.get(id);
 		const repo = (session as unknown as { repo: string }).repo;

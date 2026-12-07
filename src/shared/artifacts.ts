@@ -113,6 +113,10 @@ export interface ArtifactVersion {
 	id: string;
 	/** Who attached it: the reviewer ("human") or their agent ("ai"). */
 	attacher: string;
+	/** The reviewer whose artifacts ref holds it (their slug): its attacher, or their agent's owner. */
+	reviewer: string;
+	/** The agent's name, when an agent attached it. */
+	agent?: string;
 	/** The PR commit it is pinned to. */
 	commit: string;
 	side: "base" | "head";
