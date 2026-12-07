@@ -304,6 +304,8 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
 	await fileAction(fileSection(page, "a.txt"), "Mark remaining reviewed");
+	// The marks shown, then stored (only then does the push come).
+	await expect(reviewedSummary(page)).toContainText("2 / 2 lines reviewed");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	const first = p.head();
 	p.moveHead({
@@ -316,6 +318,8 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 		.getByRole("button", { name: "View" })
 		.click();
 	await (await firstClusterBox(page)).click();
+	// The tick shown, then stored.
+	await expect(reviewedSummary(page)).toContainText("1 / 1 line reviewed");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	const views = ["?ps=2&from=1", "?ps=2&from=branch", "?ps=1&from=branch"];
 	const open = async (url: string, v: string) => {
