@@ -935,8 +935,11 @@ loses them their turn.
   fails is logged once; the write stays shown. A thread whose comments no kept read has yet is
   re-read first, as before. A new thread needs one read more (GitHub's
   comment doesn't name its thread, and GraphQL's thread-making mutation
-  would join a pending review): the PR's newest threads, summary and
-  comments in the same answer.
+  would join a pending review, and can't take an earlier commit): where
+  the PR's newest threads are and what the viewer may do on them, no
+  comments; the new one's comment is GitHub's answer to the post (CAR-464).
+  A resend that finds it posted reads the newest threads' comments too
+  (replies may have come).
 - **One thread, one write at a time.** Replies, resolving, edits and
   deletes on one thread run in the order asked, never at once.
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh

@@ -533,7 +533,8 @@ const SUMMARY_COMMENT = `id ${COMMENT_AUTHOR} ${COMMENT_TIMES}`;
 // What the viewer may do to it (reply, resolve, unresolve), and the
 // opener's REST id, which a reply is posted to. `headOf`: the PR's head in
 // the same answer, the commit its `line` counts on (thread placement).
-const THREAD_FIELDS = `id isResolved isOutdated path subjectType line originalLine startLine originalStartLine diffSide startDiffSide headOf: pullRequest { headRefOid } viewerCanReply viewerCanResolve viewerCanUnresolve first: comments(first: 1) { nodes { id databaseId ${COMMENT_AUTHOR} ${COMMENT_TIMES} originalCommit { oid } } } latest: comments(last: 1) { nodes { ${COMMENT_AUTHOR} ${COMMENT_TIMES} } } comments(first: 100) { totalCount ${COMMENT_PAGE} nodes { ${SUMMARY_COMMENT} } }`;
+const THREAD_PLACE = `id isResolved isOutdated path subjectType line originalLine startLine originalStartLine diffSide startDiffSide headOf: pullRequest { headRefOid } viewerCanReply viewerCanResolve viewerCanUnresolve`;
+const THREAD_FIELDS = `${THREAD_PLACE} first: comments(first: 1) { nodes { id databaseId ${COMMENT_AUTHOR} ${COMMENT_TIMES} originalCommit { oid } } } latest: comments(last: 1) { nodes { ${COMMENT_AUTHOR} ${COMMENT_TIMES} } } comments(first: 100) { totalCount ${COMMENT_PAGE} nodes { ${SUMMARY_COMMENT} } }`;
 /**
  * Each comment's text, and GitHub's diff hunk (the opening one's shows the
  * code); when it was last edited, what the viewer may do to it (only to
@@ -1955,7 +1956,14 @@ export type ThreadPlace =
 	  };
 
 /** GitHub's REST answer to a new thread's comment. */
-export type PostedComment = PostedReply;
+export interface PostedComment extends PostedReply {
+	/** GitHub's diff hunk up to its line (GraphQL's diffHunk). */
+	diffHunk: string;
+	/** The commit it was made on (GraphQL's originalCommit.oid). */
+	originalCommit: string;
+	/** "Bot" for an app's comment, else "User" (GraphQL's author.__typename). */
+	authorType: "User" | "Bot";
+}
 
 /** A REST review comment's fields a new thread's answer needs. */
 function postedFrom(out: string, what: string): PostedComment {
@@ -1973,6 +1981,9 @@ function postedFrom(out: string, what: string): PostedComment {
 		author: str(rec(c.user).login),
 		avatarUrl: avatar40(str(rec(c.user).avatar_url)),
 		createdAt: str(c.created_at),
+		diffHunk: str(c.diff_hunk),
+		originalCommit: str(c.original_commit_id),
+		authorType: rec(c.user).type === "Bot" ? "Bot" : "User",
 	};
 }
 
@@ -2137,6 +2148,8 @@ export async function fetchReviewComments(
 	});
 }
 
+/** How many of the PR's newest threads a new thread is looked for among. */
+const NEWEST_FULL_THREADS = 5;
 /** The PR's newest threads, by the id of each one's first comment. */
 const NEWEST_THREADS = 20;
 const NEWEST_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
@@ -2198,8 +2211,64 @@ export async function findThreadOf(
 	return null;
 }
 
-/** How many of the PR's newest threads a new thread's read looks among, in full. */
-const NEWEST_FULL_THREADS = 5;
+/**
+ * The PR's newest threads, each with where it is and what the viewer may
+ * do to it (THREAD_PLACE) and its first comment's id: no comments' text,
+ * authors or pages (CAR-464: about 0.4 s less than NEWEST_FULL_QUERY on
+ * GitHub, scratch PR #1, 15 runs). GitHub's comments don't name their
+ * thread (no field on PullRequestReviewComment, nor in the REST answer),
+ * so a thread just started is looked for among the newest.
+ */
+const NEWEST_PLACES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(last: ${NEWEST_FULL_THREADS}) { nodes { ${THREAD_PLACE} first: comments(first: 1) { nodes { id } } } }
+    }
+  }
+}`;
+
+/**
+ * The thread whose first comment is `commentId` (a GraphQL node id), as
+ * NEWEST_PLACES_QUERY reads it: its id, place, state and what the viewer
+ * may do, without its comments (a just-posted thread's are the post's
+ * own answer). Null when GitHub's GraphQL doesn't list it among the
+ * newest (yet).
+ */
+export async function findPostedThread(
+	ref: PrRef,
+	commentId: string,
+): Promise<Record<string, unknown> | null> {
+	const out = safeJson(
+		await runGh(
+			[
+				"api",
+				"graphql",
+				"-f",
+				`query=${NEWEST_PLACES_QUERY}`,
+				"-f",
+				`owner=${ref.owner}`,
+				"-f",
+				`name=${ref.repo}`,
+				"-F",
+				`number=${ref.number}`,
+			],
+			{ what: "the new thread" },
+		),
+	);
+	const list = rec(
+		rec(rec(rec(rec(out).data).repository).pullRequest).reviewThreads,
+	).nodes;
+	if (!Array.isArray(list)) {
+		throw new GhError("gh returned an unexpected response for the threads");
+	}
+	for (const node of list) {
+		const t = rec(node);
+		const first = rec((rec(t.first).nodes as unknown[] | undefined)?.[0]);
+		if (first.id === commentId && typeof t.id === "string" && t.id) return t;
+	}
+	return null;
+}
+
 const NEWEST_FULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {

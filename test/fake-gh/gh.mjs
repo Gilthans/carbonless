@@ -345,7 +345,7 @@ async function call(io) {
 			body,
 			body_text: rendered(body),
 			body_html: html,
-			user: { login: s.user.login, avatar_url: s.user.avatarUrl ?? "" },
+			user: { login: s.user.login, type: "User", avatar_url: s.user.avatarUrl ?? "" },
 			created_at: now,
 		};
 	}
@@ -482,7 +482,11 @@ async function call(io) {
 					...anchor,
 					diff_hunk: opener.diffHunk ?? "",
 					body: (j === 0 ? (t.first?.nodes?.[0]?.body ?? c.body) : c.body) ?? c.bodyText ?? "",
-					user: { login: c.author?.login ?? "", avatar_url: c.author?.avatarUrl ?? "" },
+					user: {
+						login: c.author?.login ?? "",
+						type: c.author?.__typename === "Bot" ? "Bot" : "User",
+						avatar_url: c.author?.avatarUrl ?? "",
+					},
 					created_at: c.createdAt,
 					...(j ? { in_reply_to_id: openerId } : {}),
 					...(s.restEdits?.[c.id] ?? {}),
@@ -813,7 +817,7 @@ async function call(io) {
 			body: req.body,
 			body_text: text.bodyText,
 			body_html: html,
-			user: { login: s.user.login, avatar_url: s.user.avatarUrl ?? "" },
+			user: { login: s.user.login, type: "User", avatar_url: s.user.avatarUrl ?? "" },
 			created_at: now,
 			updated_at: now,
 		});
