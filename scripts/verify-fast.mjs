@@ -137,10 +137,11 @@ const E2E_MAP = [
 		["glossary"],
 	],
 	// Review artifacts (CAR-438): the store, the carry rule, the tab's
-	// synthetic snapshot and its marks, the tab and its shared types, and
-	// the agent's tools; the spec is its own.
+	// synthetic snapshot and its marks, the tab and its shared types, the
+	// agent's tools, and the header's tab and the graph it shows; the spec
+	// is its own.
 	[
-		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
+		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^src\/web\/files\/PatchsetGraph\.tsx$|^src\/web\/App\.tsx$|^e2e\/artifacts\.spec\.ts$/,
 		["artifacts"],
 	],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
@@ -278,7 +279,7 @@ const E2E_MAP = [
 		["refused-writes"],
 	],
 	[
-		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
+		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites|PatchsetGraph)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
 		["verdict"],
 	],
 	// The verdict and the since view follow Ignore whitespace (CAR-184).
