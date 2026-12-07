@@ -372,15 +372,15 @@ describe.runIf(win)(
 			const exit = new Promise((r) => parent.once("exit", r));
 			parent.kill();
 			await exit;
+			// A root it isn't under, and nothing new under it: found as known.
 			const later =
-				(await snapshotTree(parent.pid as number, since, [
-					seen as TreeMember,
-				])) ?? [];
+				(await snapshotTree(process.pid, Date.now(), [seen as TreeMember])) ??
+				[];
 			expect(later.map((m) => m.pid)).toEqual(
 				expect.arrayContaining([member, grandchild]),
 			);
 			const stranger =
-				(await snapshotTree(parent.pid as number, since, [
+				(await snapshotTree(process.pid, Date.now(), [
 					{ pid: member, born: (seen as TreeMember).born - 10_000 },
 				])) ?? [];
 			expect(stranger.map((m) => m.pid)).not.toContain(member);

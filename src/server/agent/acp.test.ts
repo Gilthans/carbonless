@@ -734,6 +734,13 @@ describe("AcpAgent", () => {
 						// Gone.
 					}
 				}
+				// Gone before afterEach removes the dir it runs in.
+				await vi.waitFor(
+					() => {
+						for (const pid of tools()) expect(alive(pid)).toBe(false);
+					},
+					{ timeout: 20_000, interval: 20 },
+				);
 			}
 		},
 	);
