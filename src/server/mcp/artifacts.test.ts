@@ -6,10 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import { ARTIFACT_INSTRUCTION } from "../../shared/agent";
-import {
-	ARTIFACT_LIMITS,
-	type ArtifactsResponse,
-} from "../../shared/artifacts";
+import type { ArtifactsResponse } from "../../shared/artifacts";
 import { buildApp } from "../app";
 import { SessionRegistry } from "../registry";
 
