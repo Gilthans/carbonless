@@ -13,7 +13,12 @@ import {
 } from "../agent/drawerStore";
 
 export type GlossaryPane =
-	| { kind: "list" }
+	/**
+	 * `restore`: a list pushed over another pane to show a book (an entry's
+	 * book chip); the filter as it was, put back when this pane goes, so
+	 * the list underneath stays as it was left.
+	 */
+	| { kind: "list"; restore?: string | null }
 	/** `already`: opened by the Glossary action on a term already defined. */
 	| { kind: "entry"; id: string; already?: boolean }
 	| { kind: "edit"; id: string }
@@ -22,8 +27,32 @@ export type GlossaryPane =
 /** The open panel's panes, the shown one last; empty: closed. */
 let stack: readonly GlossaryPane[] = [];
 const listeners = new Set<() => void>();
+/**
+ * A list right over a list is the same pane twice (an entry deleted from
+ * the list: the list in its place): one, the lower, so Back never returns
+ * to the list it shows.
+ */
+function folded(next: readonly GlossaryPane[]): GlossaryPane[] {
+	const out: GlossaryPane[] = [];
+	for (const pane of next) {
+		if (pane.kind === "list" && out.at(-1)?.kind === "list") continue;
+		out.push(pane);
+	}
+	return out;
+}
+
+/** Puts back the filters of the pushed lists in `gone`, topmost first. */
+function unwind(gone: readonly GlossaryPane[]): void {
+	for (const pane of [...gone].reverse())
+		if (pane.kind === "list" && pane.restore !== undefined)
+			setBookFilter(pane.restore);
+}
+
 const set = (next: readonly GlossaryPane[]) => {
-	stack = next;
+	// The panes that go (no longer at their place): their filters back.
+	const before = stack;
+	stack = folded(next);
+	unwind([...new Set([...before, ...next])].filter((p) => !stack.includes(p)));
 	for (const l of listeners) l();
 };
 
@@ -119,4 +148,14 @@ const getFilter = () => bookFilter;
 
 export function useBookFilter(): string | null {
 	return useSyncExternalStore(subscribeFilter, getFilter, getFilter);
+}
+
+/**
+ * Opens `book`'s view over the shown pane (an entry's book chip): the
+ * list filtered to it, the strip's own filter. Back (or closing) puts
+ * the filter back as it was, so the list underneath is as it was left.
+ */
+export function openBookView(book: string): void {
+	goGlossary({ kind: "list", restore: bookFilter });
+	setBookFilter(book);
 }

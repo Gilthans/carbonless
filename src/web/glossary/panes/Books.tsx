@@ -9,7 +9,7 @@
  * to the entry.
  */
 import { BookIcon, PlusIcon, XIcon } from "@primer/octicons-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { BookRef, GlossaryEntry } from "../../../shared/glossary";
 import { FiligreeLabel, SMALL_FLOURISH } from "../../brand/Filigree";
 import { Tooltip } from "../../Tooltip";
@@ -21,18 +21,8 @@ import {
 	useUnfileEntry,
 } from "../api";
 import { BookPicker } from "../BookPicker";
-import { goGlossary, setBookFilter } from "../drawerStore";
+import { openBookView } from "../drawerStore";
 import { WriteFailed } from "./parts";
-
-/**
- * Opens `book`'s view: the list filtered to it (the strip's own filter),
- * over the current pane, so Back returns to it. A book this review no
- * longer uses falls back to All, as the list does for any filter.
- */
-function openBook(book: string): void {
-	setBookFilter(book);
-	goGlossary({ kind: "list" });
-}
 
 /**
  * One book's chip, with its × when it can be taken out; with `onOpen`, its
@@ -118,10 +108,14 @@ function AddBookButton(props: { onClick: () => void; open: boolean }) {
  * The Books section: framed and headed as Used in is (UsedIn.tsx), its
  * sibling in the entry pane, a centred filigreed label (CAR-390).
  */
-function Row(props: { children: React.ReactNode }) {
+function Row(props: {
+	children: React.ReactNode;
+	sectionRef?: React.Ref<HTMLElement>;
+}) {
 	const heading = useId();
 	return (
 		<section
+			ref={props.sectionRef}
 			aria-labelledby={heading}
 			data-testid="glossary-books-section"
 			className="grid gap-1.5 border-t border-line pt-3"
@@ -145,6 +139,12 @@ function Row(props: { children: React.ReactNode }) {
 }
 
 /**
+ * The chip last opened (entry and book): Back to that entry puts focus
+ * back on it, where the reviewer left.
+ */
+let opened: { entry: string; book: string } | null = null;
+
+/**
  * The entry's books, each change written at once. `openable` (the entry
  * pane): a chip opens its book. Not in the editor, where leaving would
  * drop the unsaved edit.
@@ -161,15 +161,35 @@ export function EntryBooks(props: {
 	const busy = file.isPending || unfile.isPending || create.isPending;
 	const put = (book: string) =>
 		file.mutate({ id: entry.id, book }, { onSuccess: () => setPicking(false) });
+	const list = useRef<HTMLElement>(null);
+	// Back from a book this entry's chip opened: focus on that chip again.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: on mount only.
+	useEffect(() => {
+		if (opened?.entry !== entry.id) return;
+		const back = opened.book;
+		opened = null;
+		list.current
+			?.querySelector<HTMLElement>(
+				`[data-book="${CSS.escape(back)}"] [data-testid="glossary-book-open"]`,
+			)
+			?.focus();
+	}, []);
 	return (
 		<>
-			<Row>
+			<Row sectionRef={list}>
 				{entry.books.map((book) => (
 					<BookChip
 						key={book.id}
 						book={book}
 						disabled={busy}
-						onOpen={props.openable ? () => openBook(book.id) : undefined}
+						onOpen={
+							props.openable
+								? () => {
+										opened = { entry: entry.id, book: book.id };
+										openBookView(book.id);
+									}
+								: undefined
+						}
 						onRemove={
 							book.id === REVIEW_BOOK
 								? undefined

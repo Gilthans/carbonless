@@ -993,7 +993,7 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 	expect(Math.abs(u.off)).toBeLessThanOrEqual(1);
 });
 
-test("an entry's book chip opens that book's view; Back returns to the entry", async ({
+test("an entry's book chip opens that book's view; Back returns to the entry, then to the list as it was left", async ({
 	page,
 	pr,
 	startCrb,
@@ -1003,17 +1003,26 @@ test("an entry's book chip opens that book's view; Back returns to the entry", a
 	const a = await startCrb();
 	const name = bookName("Kafka");
 	const book = await createBook(a.url, name);
-	for (const t of ["Offset", "Rebalance"])
-		await define(a.url, {
-			term: t,
-			definition: `${t} defined.`,
-			books: [book.id],
-		});
+	const otherName = bookName("Streams");
+	const other = await createBook(a.url, otherName);
+	await define(a.url, {
+		term: "Offset",
+		definition: "Offset defined.",
+		books: [book.id, other.id],
+	});
+	await define(a.url, {
+		term: "Rebalance",
+		definition: "Rebalance defined.",
+		books: [book.id],
+	});
 	await define(a.url, { term: "Entity", definition: "One record." });
 	await openWorker(page, a.url);
 	await openList(page, isMobile);
 	const g = glossary(page);
 	await expect(g.getByTestId("glossary-row")).toHaveCount(3);
+	// Left on the other book's view.
+	await press(stripBook(page, otherName), isMobile);
+	await expect(g.getByTestId("glossary-row")).toHaveCount(1);
 	await press(
 		g.getByTestId("glossary-row").filter({ hasText: "Offset" }),
 		isMobile,
@@ -1035,6 +1044,15 @@ test("an entry's book chip opens that book's view; Back returns to the entry", a
 	await press(g.getByRole("button", { name: "Back" }), isMobile);
 	await expect(g.getByTestId("glossary-entry")).toContainText("Offset");
 	await expect(g.getByRole("region", { name: "Books" })).toBeVisible();
+	// Back again: the list as it was left, the other book's view; the root
+	// has no Back.
+	await press(g.getByRole("button", { name: "Back" }), isMobile);
+	await expect(stripBook(page, otherName)).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(g.getByTestId("glossary-book-name")).toHaveText(otherName);
+	await expect(g.getByRole("button", { name: "Back" })).toHaveCount(0);
 });
 
 test("a book name at the limit truncates in the review picker's title, clear of Close, the page not overflowing", async ({

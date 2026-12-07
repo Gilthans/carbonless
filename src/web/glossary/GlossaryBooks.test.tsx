@@ -1029,6 +1029,64 @@ describe("an entry's book chips open the book", () => {
 		);
 	});
 
+	it("Back returns to the list as it was left (its filter)", async () => {
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Billing" }));
+		await user.click(
+			screen
+				.getAllByTestId("glossary-row")
+				.find((r) => r.dataset.entry === ID(3)) as HTMLElement,
+		);
+		await user.click(
+			await screen.findByRole("button", { name: "Open book Kafka" }),
+		);
+		expect(
+			within(strip()).getByRole("button", { name: "Kafka" }),
+		).toHaveAttribute("aria-pressed", "true");
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		await screen.findByRole("button", { name: "Open book Kafka" });
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		await screen.findByTestId("glossary-list");
+		expect(
+			within(strip()).getByRole("button", { name: "Billing" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(screen.getByTestId("glossary-book-name")).toHaveTextContent(
+			"Billing",
+		);
+		// The root list: no Back.
+		expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+	});
+
+	it("Back to the entry puts focus back on the chip pressed", async () => {
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		const { user } = show();
+		await user.click(
+			await screen.findByRole("button", { name: "Open book Kafka" }),
+		);
+		await screen.findByTestId("glossary-book-name");
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		const chip = await screen.findByRole("button", { name: "Open book Kafka" });
+		await waitFor(() => expect(chip).toHaveFocus());
+	});
+
+	it("an entry deleted from the list leaves the list, with no Back to the same list", async () => {
+		answer = (method) => json(null, method === "DELETE" ? 204 : 500);
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(
+			screen
+				.getAllByTestId("glossary-row")
+				.find((r) => r.dataset.entry === ID(2)) as HTMLElement,
+		);
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Delete" }));
+		await screen.findByTestId("glossary-list");
+		expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+	});
+
 	it("the chip's × takes the entry out, and doesn't navigate", async () => {
 		answer = () => json(entry(3, "RoleMap", [BILLING]));
 		act(() => openGlossary({ kind: "entry", id: ID(3) }));
