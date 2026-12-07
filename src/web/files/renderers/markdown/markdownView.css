@@ -85,25 +85,6 @@
 	border-left-color: var(--color-warn);
 }
 
-/*
- * Unchanged blocks inside a layout cluster joined across them (CAR-240):
- * the cluster's bar runs through them, untinted (they are unchanged).
- */
-.md-body.md-inside-added,
-.md-fold-row.md-inside-added {
-	border-left: 3px solid var(--color-ok);
-}
-
-.md-body.md-inside-removed,
-.md-fold-row.md-inside-removed {
-	border-left: 3px solid var(--color-bad);
-}
-
-.md-body.md-inside-changed,
-.md-fold-row.md-inside-changed {
-	border-left: 3px solid var(--color-warn);
-}
-
 /* Removed blocks, and the old side struck above the new. */
 .md-content.md-old > * {
 	text-decoration: line-through;
@@ -448,4 +429,32 @@
 	grid-column: 1 / -1;
 	padding-left: 6px;
 	padding-right: 6px;
+}
+
+/*
+ * A layout cluster joined across unchanged blocks (CAR-240): one bar from
+ * its first part to its last, through the unchanged blocks between, in the
+ * cluster's review state (the Text view's rail); the parts keep their
+ * tint, the unchanged blocks get none. After the tones, so it wins.
+ */
+.md-body.md-bar-unreviewed,
+.md-fold-row.md-bar-unreviewed {
+	border-left: 3px solid var(--color-unreviewed);
+}
+
+.md-body.md-bar-reviewed,
+.md-fold-row.md-bar-reviewed {
+	border-left: 3px solid var(--color-ok-fill);
+}
+
+.md-body.md-bar-crossed-off,
+.md-fold-row.md-bar-crossed-off {
+	border-left: 3px solid var(--color-crossed);
+}
+
+/* The bar runs each row's full height: no break between a part and the next row. */
+.md-row > .md-body.md-bar-unreviewed,
+.md-row > .md-body.md-bar-reviewed,
+.md-row > .md-body.md-bar-crossed-off {
+	align-self: stretch;
 }

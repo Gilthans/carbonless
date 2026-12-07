@@ -112,7 +112,11 @@ export interface BarTarget {
 	selected?: string;
 	/** Selected in the Rendered view of a Markdown file (CAR-356). */
 	rendered?: boolean;
-	/** Its lines as shown (what Split cluster splits at); none in a rendered view. */
+	/**
+	 * Its lines as shown, picked or under the selection; none in a
+	 * rendered view. Split cluster starts from them: unified, their range;
+	 * side by side, every changed line of the rows they are on (rowsPicked).
+	 */
 	lines?: readonly SplitLine[];
 }
 
@@ -762,38 +766,45 @@ export function SelectionBar(props: {
 	const sbs = sideBySide.use();
 	const picked = target?.lines;
 	const path = target?.span.path;
-	const shownRows = useMemo(
-		() => (sbs && advancedOn && picked && path ? tableRows(path) : null),
-		[sbs, advancedOn, picked, path],
-	);
-	const range =
+	const editable = Boolean(
 		advancedOn &&
-		props.revision &&
-		!props.readOnly &&
-		props.headSure !== false &&
-		file &&
-		picked &&
-		!props.gonePaths?.has(file.path) &&
-		file.clusters.some((c) => c.kind === "lines")
-			? splitRange(
-					file,
-					shownRows ? rowsPicked(shownRows, picked) : picked,
-					props.since === true,
-				)
-			: null;
+			props.revision &&
+			!props.readOnly &&
+			props.headSure !== false &&
+			file &&
+			!props.gonePaths?.has(file.path) &&
+			file.clusters.some((c) => c.kind === "lines"),
+	);
+	// A text selection's target is rebuilt on every scroll frame (its rects
+	// move): the split, and the rows it reads, follow the lines alone.
+	const pickedKey = picked
+		? picked.map((l) => `${pickKey(l)}:${l.base ?? ""}`).join(" ")
+		: "";
+	const pickedNow = useRef(picked);
+	pickedNow.current = picked;
+	const since = props.since === true;
+	const { range, previewKeys } = useMemo(() => {
+		const lines = pickedNow.current;
+		if (!editable || !file || !lines || !pickedKey) {
+			return { range: null, previewKeys: "" };
+		}
+		const rows = sbs && path ? tableRows(path) : null;
+		const r = splitRange(file, rows ? rowsPicked(rows, lines) : lines, since);
+		// What the split makes besides the picked lines (side by side: the
+		// display order can hold lines of rows outside the pick, a pair's
+		// halves sitting apart in it), outlined before the scissors.
+		const keys =
+			r && rows
+				? rows
+						.flat()
+						.filter((l) => r.has(l))
+						.map(pickKey)
+						.sort()
+						.join(" ")
+				: "";
+		return { range: r, previewKeys: keys };
+	}, [editable, file, pickedKey, sbs, path, since]);
 	const splitAt = range && { from: range.from, to: range.to };
-	// What the split makes, highlighted as picked before the scissors is
-	// pressed: the display order can hold lines of rows outside the pick
-	// (a pair's halves sit apart in it), and those show too.
-	const previewKeys =
-		range && shownRows && path
-			? shownRows
-					.flat()
-					.filter((l) => range.has(l))
-					.map(pickKey)
-					.sort()
-					.join(" ")
-			: "";
 	useEffect(() => {
 		setSplitPreview(
 			previewKeys && path

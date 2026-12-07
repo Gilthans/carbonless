@@ -425,8 +425,9 @@ test("side by side: a range picked on the old numbers splits by the rows it cove
 	// Old 13–15 picked: the rows they are on (owner, 2026-12-06: "split by
 	// the rows you see"), both columns. The display order keeps the five
 	// pairs' removed lines before their added ones, so the cluster that
-	// holds those rows also holds old 16 and new 12: they show picked
-	// before the scissors, so what is highlighted is what the split makes.
+	// holds those rows also holds old 16 and new 12: they show outlined
+	// before the scissors (never picked: Comment keeps the pick's lines),
+	// so what the split makes shows first.
 	const number = (side: "LEFT" | "RIGHT", n: number) =>
 		row(section, side, n)
 			.getByTestId(side === "LEFT" ? "old" : "new")
@@ -438,20 +439,23 @@ test("side by side: a range picked on the old numbers splits by the rows it cove
 		await number("LEFT", 13).click();
 		await number("LEFT", 15).click({ modifiers: ["Shift"] });
 	}
-	const highlighted = () =>
-		section.evaluate((el) =>
-			[...el.querySelectorAll('td[data-testid="code"][data-picked]')]
-				.map((td) => {
-					const tr = td.closest("tr");
-					return td.getAttribute("data-side") === "LEFT"
-						? `o${tr?.getAttribute("data-old-no")}`
-						: `n${tr?.getAttribute("data-new-no")}`;
-				})
-				.sort(),
+	const cellsWith = (attr: string) =>
+		section.evaluate(
+			(el, attr) =>
+				[...el.querySelectorAll(`td[data-testid="code"][${attr}]`)]
+					.map((td) => {
+						const tr = td.closest("tr");
+						return td.getAttribute("data-side") === "LEFT"
+							? `o${tr?.getAttribute("data-old-no")}`
+							: `n${tr?.getAttribute("data-new-no")}`;
+					})
+					.sort(),
+			attr,
 		);
 	await expect
-		.poll(highlighted)
-		.toEqual(["o13", "o14", "o15", "o16", "n12", "n13", "n14", "n15"].sort());
+		.poll(() => cellsWith("data-split-preview"))
+		.toEqual(["o16", "n12", "n13", "n14", "n15"].sort());
+	expect(await cellsWith("data-picked")).toEqual(["o13", "o14", "o15"]);
 	await splitButton(page).click();
 	await expect(boxes(section)).toHaveCount(3);
 	// The cluster is what was highlighted, each pair still on its row.
@@ -475,6 +479,82 @@ test("side by side: a range picked on the old numbers splits by the rows it cove
 		["n16"],
 	]);
 	await expectNoPageOverflow(page);
+});
+
+test("rendered Markdown: a cluster merged across unchanged blocks is one block, one box, its bar through them; no row overflows a phone", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const DOC = "docs/guide.md";
+	const paras = ["P1", "P2", "P3", "P4", "P5", "P6"].map(
+		(p) => `${p} stays the same, a paragraph long enough to wrap on a phone.`,
+	);
+	const doc = (first: string, last: string) =>
+		text(["# Guide", "", first, "", ...paras.flatMap((p) => [p, ""]), last]);
+	await pr({
+		base: { [DOC]: doc("Alpha old.", "Omega old.") },
+		files: [
+			{
+				message: "two edits",
+				files: { [DOC]: doc("Alpha new.", "Omega new.") },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await setSwitch(page, "Enable Advanced Features", true);
+	const section = fileSection(page, DOC);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const view = (name: "Rendered" | "Text") =>
+		section
+			.getByRole("group", { name: "View" })
+			.getByRole("button", { name, exact: true });
+	await view("Text").click();
+	await expect(boxes(section)).toHaveCount(2);
+	// Old 3 to new 17, across the unchanged lines between the hunks.
+	const from = row(section, "LEFT", 3).getByTestId("old").first();
+	const to = row(section, "RIGHT", 17).getByTestId("new").first();
+	if (isMobile) {
+		await from.tap();
+		await to.tap();
+	} else {
+		await from.click();
+		await to.click({ modifiers: ["Shift"] });
+	}
+	await splitButton(page).click();
+	await expect(boxes(section)).toHaveCount(1);
+	await view("Rendered").click();
+	const md = section.getByTestId("md-doc");
+	await expect(md).toBeVisible();
+	// One box, on the first part; the unchanged blocks between (folded) on
+	// the cluster's bar.
+	await expect(md.getByTestId("md-box")).toHaveCount(1);
+	await expect(
+		md
+			.getByTestId("md-block")
+			.filter({ hasText: "Alpha" })
+			.getByTestId("md-box"),
+	).toHaveCount(1);
+	await expect(
+		md.locator("[data-inside]").filter({ has: page.getByTestId("md-fold") }),
+	).toHaveCount(1);
+	// A screenshot for a design check, with DESIGN_SHOTS set (a directory).
+	const shots = process.env.DESIGN_SHOTS;
+	if (shots) {
+		await md.screenshot({
+			path: `${shots}/md-merged-${isMobile ? "phone" : "desktop"}.png`,
+		});
+	}
+	// Nothing wider than the page.
+	await expectNoPageOverflow(page);
+	const width = page.viewportSize()?.width ?? 0;
+	for (const r of await md.locator(".md-row, .md-fold-row").all()) {
+		const b = await r.boundingBox();
+		if (b) expect(b.x + b.width).toBeLessThanOrEqual(width + 0.5);
+	}
 });
 
 test.describe("on crb's own serve", () => {

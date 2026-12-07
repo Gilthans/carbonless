@@ -881,10 +881,20 @@ describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
 			expect(row.querySelector(".md-new")).toBeNull();
 			// One block (owner, 2026-12-06, "(c)"): the unchanged block sits on
 			// the cluster's bar, untinted; one box, on its first part.
-			expect(row).toHaveAttribute("data-inside", "changed");
+			expect(row).toHaveAttribute("data-inside", "unreviewed");
 			for (const body of row.querySelectorAll(".md-body")) {
-				expect(body.classList.contains("md-inside-changed")).toBe(true);
+				expect(body.classList.contains("md-bar-unreviewed")).toBe(true);
 				expect(body.classList.contains("md-changed")).toBe(false);
+			}
+			// One bar for the whole cluster: its parts' bars in its state too.
+			const parts = [
+				...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]'),
+			].filter((r) => r.getAttribute("data-tone") === "changed");
+			expect(parts).toHaveLength(2);
+			for (const part of parts) {
+				for (const body of part.querySelectorAll(".md-body.md-changed")) {
+					expect(body.classList.contains("md-bar-unreviewed")).toBe(true);
+				}
 			}
 			expect(root.querySelectorAll('[data-testid="md-box"]')).toHaveLength(1);
 			// Blocks outside the cluster stay off its bar.

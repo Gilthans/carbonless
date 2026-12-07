@@ -801,6 +801,12 @@ export function codeCellOf(line: RowLine): {
 interface Picker {
 	/** Picked rows, by pickKey. */
 	keys: ReadonlySet<string>;
+	/**
+	 * Side by side, Advanced on: the lines Split cluster would also put in
+	 * the new cluster (linePicks.ts SplitPreview), by pickKey. Their own
+	 * outline, never a pick: Comment acts on the picked lines alone.
+	 */
+	preview: ReadonlySet<string>;
 	/** The number button in the tab order, by `stopOf`. */
 	roving: string | null;
 	onPointerDown: (e: PointerEvent<HTMLElement>) => void;
@@ -841,6 +847,8 @@ interface NumberPick {
 	label: string;
 	button: boolean;
 	picked: boolean;
+	/** Not picked, but in the cluster Split cluster would make (Picker.preview). */
+	preview: boolean;
 }
 
 /** The pick a number makes for code cell `code`: its key, its name, whether it is picked. */
@@ -855,6 +863,8 @@ const pickOf = (
 		label: `${code.side === "LEFT" ? "Old line" : "Line"} ${code.line}`,
 		button,
 		picked: picker?.keys.has(key) ?? false,
+		preview:
+			(picker?.preview.has(key) ?? false) && !(picker?.keys.has(key) ?? false),
 	};
 };
 
@@ -1197,6 +1207,8 @@ function CodeCell(props: {
 		landed: boolean;
 		commented: boolean;
 		picked: boolean;
+		/** In the cluster Split cluster would make, not picked (Picker.preview). */
+		preview?: boolean;
 		current: boolean;
 	};
 }) {
@@ -1219,6 +1231,7 @@ function CodeCell(props: {
 			data-landed={cell?.landed || undefined}
 			data-commented={cell?.commented ? "" : undefined}
 			data-picked={cell?.picked || undefined}
+			data-split-preview={cell?.preview || undefined}
 			data-find-current={cell?.current || undefined}
 			aria-busy={props.words?.pending || undefined}
 			// Top-aligned next to its number, however tall the other side makes the row.
@@ -1920,7 +1933,7 @@ function PairRow(
 				: cell.commented
 					? "thread-mark-cell"
 					: ""
-		} ${cell.pick.picked ? "line-picked-cell" : ""}`;
+		} ${cell.pick.picked ? "line-picked-cell" : ""} ${cell.pick.preview ? "line-split-cell" : ""}`;
 		const numberBg = (reviewed ? REVIEWED_NUMBER_BG : NUMBER_BG)[line.kind];
 		const bg = (reviewed ? REVIEWED_ROW_BG : ROW_BG)[line.kind];
 		return (
@@ -1956,6 +1969,7 @@ function PairRow(
 						landed: cell.landed === "on",
 						commented: cell.commented,
 						picked: cell.pick.picked,
+						preview: cell.pick.preview,
 						current: cell.current,
 					}}
 					bubble={bubbles.bubble}
@@ -5052,16 +5066,18 @@ function usePicker(
 	ignoreWs: boolean,
 ): Picker {
 	const picks = usePicks();
-	// Side by side, Split cluster's lines show picked too (CAR-240): what
-	// is highlighted is what the scissors make.
-	const preview = useSplitPreview();
 	const keys = useMemo(
 		() =>
-			new Set([
-				...(picks?.path === path ? picks.lines.map((l) => pickKey(l)) : []),
-				...(preview?.path === path ? preview.keys : []),
-			]),
-		[picks, preview, path],
+			new Set(picks?.path === path ? picks.lines.map((l) => pickKey(l)) : []),
+		[picks, path],
+	);
+	// Side by side, the lines Split cluster would also take (CAR-240):
+	// outlined, apart from the pick, so what the scissors make shows first.
+	const split = useSplitPreview();
+	const preview = useMemo(
+		(): ReadonlySet<string> =>
+			split?.path === path ? split.keys : new Set<string>(),
+		[split, path],
 	);
 	// The last focused button's stop, with the view and Ignore whitespace
 	// it was focused under: under others it may name no button (a context
@@ -5140,6 +5156,7 @@ function usePicker(
 	};
 	return {
 		keys,
+		preview,
 		roving:
 			roving ??
 			(first

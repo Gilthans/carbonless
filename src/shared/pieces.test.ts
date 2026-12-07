@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { hunkItems } from "./hunkPairs";
 import { fromIndexes, type LineRanges } from "./lineRanges";
 import { blockOfLine, markdownBlocks } from "./markdownBlocks";
 import type { SincePiece } from "./pieces";
@@ -10,6 +11,7 @@ import {
 	cutRunsAtBlocks,
 	cutRunsAtLayout,
 	fitRanges,
+	hunkPartners,
 	keptCarry,
 	lineIndex,
 	lineRuns,
@@ -1466,6 +1468,99 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 			"del24",
 			"add23",
 			"add24",
+		]);
+	});
+
+	it("old lines pair as the view pairs them: past the hunk's budget, unpaired (neighbours), never a pairing the word marks don't show", () => {
+		// Seven unequal stretches of 40 removed and 39 added lines of 192
+		// tokens (each about 1.8M of the hunk's 12M word steps): the seventh
+		// is past the budget, and so is all after it (the view pairs nothing
+		// there; with six, the small stretch below still pairs). Then a small unequal stretch
+		// that alone would pair: its removed lines must not go by a pairing
+		// the view doesn't draw.
+		const words = (tag: string) =>
+			Array.from({ length: 192 }, (_, i) => `${tag}${i}`).join(" ");
+		const lines: DiffLine[] = [];
+		let o = 1;
+		let n = 1;
+		const ctx = () => {
+			lines.push({ kind: "context", oldNo: o++, newNo: n++, text: "" });
+		};
+		for (let s = 0; s < 7; s++) {
+			ctx();
+			for (let i = 0; i < 40; i++)
+				lines.push({
+					kind: "del",
+					oldNo: o++,
+					text: words(`a${i}y`),
+					clusterKey: "k",
+				});
+			for (let i = 0; i < 39; i++)
+				lines.push({
+					kind: "add",
+					newNo: n++,
+					text: words(`a${i}y`),
+					clusterKey: "k",
+				});
+		}
+		ctx();
+		const small: DiffLine[] = [
+			{
+				kind: "del",
+				oldNo: o++,
+				text: "const alpha = one();",
+				clusterKey: "k",
+			},
+			{
+				kind: "del",
+				oldNo: o++,
+				text: "const omega = two(3);",
+				clusterKey: "k",
+			},
+			{ kind: "add", newNo: n++, text: "// new start", clusterKey: "k" },
+			{
+				kind: "add",
+				newNo: n++,
+				text: "const alpha = one(1);",
+				clusterKey: "k",
+			},
+			{
+				kind: "add",
+				newNo: n++,
+				text: "const omega = two(4);",
+				clusterKey: "k",
+			},
+		];
+		lines.push(...small);
+		const [, oDel, n1, , n3] = small as [
+			DiffLine,
+			DiffLine,
+			DiffLine,
+			DiffLine,
+			DiffLine,
+		];
+		// The small stretch alone pairs its last removed line with the last
+		// added one (a fresh budget)…
+		const alone = hunkItems([small.map((line) => ({ kind: "line", line }))]);
+		expect(alone.pairs.some(([d, a]) => d === oDel && a === n3)).toBe(true);
+		// …but in the hunk, as the view reads it, the budget is spent.
+		const partners = hunkPartners(lines);
+		expect(partners.has(oDel)).toBe(false);
+		// So the cut leaves it with its neighbours: every removed line of
+		// that run in the first layout cluster, with "// new start".
+		const layoutOf = (l: DiffLine) =>
+			l.kind !== "add"
+				? undefined
+				: l.newNo === n1.newNo
+					? "x"
+					: (l.newNo as number) > (n1.newNo as number)
+						? "y"
+						: "big";
+		const cut = cutRunsAtLayout([{ newStart: 1, lines }], layoutOf);
+		const pieces = sincePieces(cut, [], () => ({}), undefined, layoutOf);
+		const x = pieces.find((p) => p.layout === "x");
+		expect(x?.old).toEqual([
+			[(oDel.oldNo as number) - 1, (oDel.oldNo as number) + 1],
 		]);
 	});
 

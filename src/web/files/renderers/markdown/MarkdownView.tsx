@@ -1221,34 +1221,45 @@ export function MarkdownView(props: {
 	const { doc, units, oldHtml, newHtml, pair, sides } = model;
 	// A layout cluster joined across unchanged blocks (CAR-240; owner,
 	// 2026-12-06, "(c) definitely"): one block, as the Text view draws it.
-	// Its box on its first part; the unchanged rows between its parts (a
-	// fold stays folded) on its bar, in its first part's tone, never
-	// tinted as changed (they are unchanged).
-	const insideOf = new Map<number, Tone>();
+	// Its box on its first part; one bar, in the cluster's review state
+	// (the Text view's rail), from its first part to its last, through the
+	// unchanged rows between (a fold stays folded), which are never tinted
+	// as changed (they are unchanged). `barOf`: a row's bar, by index;
+	// `insideOf`: the unchanged rows among them.
+	const barOf = new Map<number, ClusterView["state"]>();
+	const insideOf = new Map<number, ClusterView["state"]>();
 	{
 		const joined = new Set<string>();
 		for (const [k, u] of units) {
 			if (u.boxElsewhere) joined.add(k.slice(0, k.lastIndexOf("~")));
 		}
-		const spans = new Map<
-			string,
-			{ first: number; last: number; tone: Tone }
-		>();
+		const baseOf = (k: string) => {
+			const cut = k.lastIndexOf("~");
+			return joined.has(k) ? k : cut > 0 ? k.slice(0, cut) : k;
+		};
+		const spans = new Map<string, { first: number; last: number }>();
 		doc.rows.forEach((row, i) => {
 			if (row.kind !== "change") return;
 			for (const k of row.units) {
-				const cut = k.lastIndexOf("~");
-				const base = joined.has(k) ? k : cut > 0 ? k.slice(0, cut) : k;
+				const base = baseOf(k);
 				if (!joined.has(base)) continue;
 				const span = spans.get(base);
 				if (span) span.last = i;
-				else spans.set(base, { first: i, last: i, tone: row.tone });
+				else spans.set(base, { first: i, last: i });
 			}
 		});
-		for (const { first, last, tone } of spans.values()) {
-			for (let i = first + 1; i < last; i++) {
-				if (doc.rows[i]?.kind !== "change" && !insideOf.has(i)) {
-					insideOf.set(i, tone);
+		for (const [base, { first, last }] of spans) {
+			const state = units.get(base)?.cluster.state;
+			if (!state) continue;
+			for (let i = first; i <= last; i++) {
+				const row = doc.rows[i];
+				if (!row || barOf.has(i)) continue;
+				if (row.kind !== "change") {
+					barOf.set(i, state);
+					insideOf.set(i, state);
+				} else if (row.units.every((k) => baseOf(k) === base)) {
+					// A part's own row (a row shared with another cluster keeps its tone).
+					barOf.set(i, state);
 				}
 			}
 		}
@@ -1281,15 +1292,11 @@ export function MarkdownView(props: {
 		left?: ReactNode;
 		right?: ReactNode;
 		onOld?: boolean;
-		/** An unchanged block inside a layout cluster: its bar, no tint. */
-		inside?: Tone;
+		/** A joined layout cluster's row (barOf): its bar, in its state. */
+		bar?: ClusterView["state"];
 	}) => {
 		const tone = (shown: boolean) =>
-			o.tone && shown
-				? `md-body md-${o.tone}`
-				: o.inside
-					? `md-body md-inside-${o.inside}`
-					: "md-body";
+			`md-body ${o.tone && shown ? `md-${o.tone}` : ""} ${o.bar ? `md-bar-${o.bar}` : ""}`;
 		if (!split) {
 			return (
 				<>
@@ -1392,8 +1399,8 @@ export function MarkdownView(props: {
 		"data-find-current": findKey === key || undefined,
 	});
 
-	/** `inside`: within a layout cluster's bar (insideOf), its tone. */
-	const sameRow = (block: number, inside?: Tone) => {
+	/** `inside`: within a joined layout cluster's bar (insideOf), its state. */
+	const sameRow = (block: number, inside?: ClusterView["state"]) => {
 		const html = newHtml[block]?.html ?? "";
 		const key = `s${block}`;
 		return (
@@ -1411,7 +1418,7 @@ export function MarkdownView(props: {
 					unified: content(html),
 					left: content(html),
 					right: content(html),
-					...(inside ? { inside } : {}),
+					...(inside ? { bar: inside } : {}),
 				})}
 				{threadsOf(key)}
 			</div>
@@ -1569,6 +1576,7 @@ export function MarkdownView(props: {
 			>
 				{cells({
 					tone,
+					...(barOf.has(index) ? { bar: barOf.get(index) } : {}),
 					onOld: row.tone === "removed",
 					gutter: (
 						<>
@@ -1635,7 +1643,10 @@ export function MarkdownView(props: {
 		);
 	};
 
-	const foldRow = (row: Extract<DocRow, { kind: "fold" }>, inside?: Tone) => {
+	const foldRow = (
+		row: Extract<DocRow, { kind: "fold" }>,
+		inside?: ClusterView["state"],
+	) => {
 		const first = row.blocks[0] as number;
 		const shown = open.has(first);
 		if (shown) return row.blocks.map((b) => sameRow(b, inside));
@@ -1678,7 +1689,7 @@ export function MarkdownView(props: {
 						</div>
 					)}
 					<div
-						className={`md-fold-row md-narrow ${inside ? `md-inside-${inside}` : ""}`}
+						className={`md-fold-row md-narrow ${inside ? `md-bar-${inside}` : ""}`}
 					>
 						{button}
 					</div>
@@ -1690,7 +1701,7 @@ export function MarkdownView(props: {
 		return bubble || hasExtra(key) || inside ? (
 			<div key={key} className="md-row" data-inside={inside} {...rowMarks(key)}>
 				<div className="md-gutter">{bubble}</div>
-				<div className={inside ? `md-body md-inside-${inside}` : "md-body"}>
+				<div className={inside ? `md-body md-bar-${inside}` : "md-body"}>
 					{button}
 				</div>
 				{threadsOf(key)}

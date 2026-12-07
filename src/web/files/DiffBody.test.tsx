@@ -45,7 +45,7 @@ import {
 } from "./DiffBody";
 import { hiddenLines } from "./hiddenLines";
 import type { Landing } from "./landing";
-import { setPicks } from "./linePicks";
+import { setPicks, setSplitPreview } from "./linePicks";
 import type { CodeSpan } from "./selectionActions";
 import { ThreadBubble } from "./ThreadBubble";
 import type { Placements } from "./threadPlacement";
@@ -3910,6 +3910,53 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 			{ key: "A", state: "unreviewed", reviewedLines: [[3, 6]] },
 		]);
 		expect(onToggle).not.toHaveBeenCalled();
+	});
+
+	it("side by side, Split cluster's preview is outlined, never picked: Comment's lines stay the pick's (CAR-240)", async () => {
+		sideBySide.set(true);
+		try {
+			show(file([A]), sixAdded);
+			await screen.findByText("added f");
+			const right = {
+				side: "RIGHT" as const,
+				line: 3,
+				len: 9,
+				hunk: "h0",
+				path: PATH,
+			};
+			act(() => {
+				setPicks({ path: PATH, anchor: right, focus: right, lines: [right] });
+				setSplitPreview({ path: PATH, keys: new Set(["RIGHT:3", "RIGHT:4"]) });
+			});
+			const code = (n: number) =>
+				document.querySelector(
+					`tr[data-testid="diff-line"][data-new-no="${n}"] td[data-testid="code"][data-side="RIGHT"]`,
+				) as HTMLElement;
+			const number = (n: number) =>
+				document.querySelector(
+					`tr[data-testid="diff-line"][data-new-no="${n}"] td[data-testid="new"]`,
+				) as HTMLElement;
+			// The picked line: picked, not outlined.
+			expect(code(3)).toHaveAttribute("data-picked");
+			expect(code(3)).not.toHaveAttribute("data-split-preview");
+			// The preview-only line: outlined, not picked, its number neither.
+			expect(code(4)).toHaveAttribute("data-split-preview");
+			expect(code(4)).not.toHaveAttribute("data-picked");
+			expect(code(4).className).toContain("line-split-cell");
+			expect(code(4).className).not.toContain("line-picked-cell");
+			expect(number(4)).not.toHaveAttribute("data-picked");
+			expect(document.querySelector(`tr[data-new-no="4"]`)).not.toHaveAttribute(
+				"data-picked",
+			);
+			// Elsewhere: nothing.
+			expect(code(5)).not.toHaveAttribute("data-split-preview");
+		} finally {
+			act(() => {
+				setPicks(null);
+				setSplitPreview(null);
+			});
+			sideBySide.reset();
+		}
 	});
 
 	it("a split cluster's lines each show their own state", async () => {

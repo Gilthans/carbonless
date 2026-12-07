@@ -446,14 +446,21 @@ export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 		for (const l of hunk.lines) {
 			if (l.layoutPiece !== undefined) next = Math.max(next, l.layoutPiece + 1);
 		}
+		// The word marks' pairs, over the whole hunk as the view reads it
+		// (hunkPartners); worked out only for a run that needs them.
+		let partners: ReadonlyMap<DiffLine, DiffLine> | undefined;
+		const partnersOf = () => {
+			partners ??= hunkPartners(hunk.lines);
+			return partners;
+		};
 		const lines = lineRuns(hunk.lines).flatMap((run) => {
 			if (!run.change || run.lines.length < 2) return run.lines;
 			// An old line with its replacement where the sides' orders allow
 			// it; else by its neighbours, which always do.
-			let filled = fillIds(run.lines, layoutOf, true);
+			let filled = fillIds(run.lines, layoutOf, partnersOf);
 			let grouped = filled && grouping(run.lines, filled);
 			if (filled && !grouped?.inOrder) {
-				filled = fillIds(run.lines, layoutOf, false);
+				filled = fillIds(run.lines, layoutOf);
 				grouped = filled && grouping(run.lines, filled);
 			}
 			if (!filled || !grouped || filled.every((id) => id === filled?.[0])) {
@@ -482,31 +489,48 @@ export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
 }
 
 /**
- * `ids` with each unnamed removed line given its partner's id: the added
- * line hunkItems pairs it with, the first line of the added run it split
- * into, or the added line its run was joined to. An added line's id is
- * its own: only removed lines borrow.
+ * Each removed line's partner as the view pairs it (word marks, side by
+ * side): hunkItems over the whole hunk's runs in git order, with the
+ * view's budget (shared by the hunk's unequal stretches) and its filter
+ * (groups only in a cluster's run), as orderHunkRuns (hunkOrder.ts) calls
+ * it; so on a big hunk whose budget runs out, the lines the view leaves
+ * unpaired are unpaired here too. A pair's added line; a split's first
+ * added line; a join's one added line. Ignore whitespace (a page setting
+ * the server doesn't know) can end the view's stretches at `~` rows; a
+ * line its pairs miss falls back to its neighbours.
  */
+export function hunkPartners(
+	lines: readonly DiffLine[],
+): ReadonlyMap<DiffLine, DiffLine> {
+	const git = lineRuns(lines);
+	const items = hunkItems(
+		git.map((run) => run.lines.map((line) => ({ kind: "line", line }))),
+		undefined,
+		(r) => git[r]?.key !== undefined,
+	);
+	const out = new Map<DiffLine, DiffLine>();
+	for (const [del, add] of items.pairs) out.set(del, add);
+	for (const g of items.groups) {
+		if (g.one.kind === "del") {
+			const add = g.run[0];
+			if (add) out.set(g.one, add);
+		} else for (const del of g.run) out.set(del, g.one);
+	}
+	return out;
+}
+
+/** `ids` with each unnamed removed line given its partner's (hunkPartners). */
 function withPartners(
 	lines: readonly DiffLine[],
 	ids: readonly (string | undefined)[],
+	partner: ReadonlyMap<DiffLine, DiffLine>,
 ): (string | undefined)[] {
-	const at = new Map(lines.map((l, i) => [l, i] as const));
-	const idOf = (l: DiffLine | undefined) =>
-		l === undefined ? undefined : ids[at.get(l) ?? -1];
-	const partner = new Map<DiffLine, DiffLine>();
-	const items = hunkItems([lines.map((line) => ({ kind: "line", line }))]);
-	for (const [del, add] of items.pairs) partner.set(del, add);
-	for (const g of items.groups) {
-		if (g.one.kind === "del") {
-			const add = g.run.find((l) => idOf(l) !== undefined);
-			if (add) partner.set(g.one, add);
-		} else for (const del of g.run) partner.set(del, g.one);
-	}
+	const own = new Map(lines.map((l, i) => [l, ids[i]] as const));
 	return ids.map((id, i) => {
 		const line = lines[i] as DiffLine;
 		if (id !== undefined || line.kind !== "del") return id;
-		return idOf(partner.get(line));
+		const add = partner.get(line);
+		return add === undefined ? undefined : own.get(add);
 	});
 }
 
@@ -588,7 +612,7 @@ function groupOrder(
 function fillIds(
 	lines: readonly DiffLine[],
 	layoutOf: (line: DiffLine) => string | undefined,
-	partners: boolean,
+	partners?: () => ReadonlyMap<DiffLine, DiffLine>,
 ): string[] | null {
 	const own = lines.map((l) => layoutOf(l));
 	const first = own.find((id) => id !== undefined);
@@ -596,7 +620,7 @@ function fillIds(
 	const ids =
 		partners &&
 		own.some((id, i) => id === undefined && lines[i]?.kind === "del")
-			? withPartners(lines, own)
+			? withPartners(lines, own, partners())
 			: own;
 	const out: (string | undefined)[] = [...ids];
 	for (const kind of ["del", "add"] as const) {
