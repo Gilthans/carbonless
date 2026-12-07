@@ -120,7 +120,11 @@ import {
 	type StartedRecord,
 	startThread,
 } from "./newThreads.js";
-import { OverviewRead } from "./overviewRead.js";
+import {
+	type EarlyRead,
+	OverviewRead,
+	startEarlyRead,
+} from "./overviewRead.js";
 import type { HeadSpec } from "./pinnedHead.js";
 import {
 	BackgroundCounts,
@@ -203,6 +207,13 @@ import { ViewerCache } from "./viewerCache.js";
 const CARRY_MS = 120_000;
 
 const KEPT_READS = 3;
+
+/**
+ * How long after the open the first read may still take over GitHub's
+ * part read while the review opened (EarlyRead): the page asks at once,
+ * and a page opened later (a link printed by `crb <pr>`) reads anew.
+ */
+const EARLY_READ_MS = 10_000;
 
 /**
  * How young the open's read of the PR's head must be to answer the page's
@@ -432,6 +443,12 @@ export class Session {
 	 * or a Refresh (checkHead's reuseOpen; opens through the server only).
 	 */
 	#openHeadAt: number | null = null;
+	/**
+	 * GitHub's part of the first read, started while the review opened
+	 * (CAR-459), and until when a read may take it over; null once taken
+	 * or dropped.
+	 */
+	#early: { read: EarlyRead; until: number } | null = null;
 	/** Thread code from the clone; a Refresh retries what failed. */
 	readonly #threadCode: ThreadCodeSource;
 	/** Reads of GitHub, oldest first; see overview(). */
@@ -707,6 +724,7 @@ export class Session {
 		this.#closed ??= (async () => {
 			Session.#open.delete(this);
 			for (const read of this.#live) read.abort();
+			this.#dropEarly();
 			// A Refresh or head check under way: its gh and fetch too.
 			this.#stop.abort();
 			this.#threadCode.close();
@@ -776,10 +794,6 @@ export class Session {
 		progress: (message: string) => void,
 		options: SessionOptions,
 	): Promise<Session> {
-		// Named phases: a span each when tracing, and the step a request
-		// waiting on the open shows (activity.ts).
-		const step = <T>(name: string, run: () => Promise<T>): Promise<T> =>
-			phase(name, {}, run);
 		// No `gh auth status` first: a logged-out gh fails the first call
 		// below as "not logged in" all the same (runGh), and that check was
 		// 0.7 s before anything else on a real open.
@@ -790,14 +804,57 @@ export class Session {
 		// The PR's review negotiates with its patch set heads (CAR-416).
 		const findReview = (path: string) =>
 			new ReviewService(new RefStore(path)).findReview(ref);
-		const early = prefetchPr(ref.owner, ref.repo, ref.number, {
+		const prefetch = prefetchPr(ref.owner, ref.repo, ref.number, {
 			review: findReview,
 		}).catch(() => null);
-		// Independent reads: at once (each gh call is a few hundred ms). The
-		// login is the server's (ViewerCache), read only when it has none.
+		// The login is the server's (ViewerCache), read only when it has none.
+		const viewerRead = (options.viewers ?? new ViewerCache()).slug();
+		// GitHub's part of the page's first read needs neither the clone nor
+		// the fetch: it starts now, beside them (CAR-459), where it used to
+		// wait for the open to end and the page to ask. Not as of a cutoff
+		// (its checks are the snapshot head's of then).
+		const early = options.asOf
+			? Promise.resolve(null)
+			: viewerRead.then(
+					(v) => startEarlyRead(ref, options.viewer ?? v),
+					() => null,
+				);
+		try {
+			const session = await Session.openFetched(
+				ref,
+				findReview,
+				prefetch,
+				viewerRead,
+				progress,
+				options,
+			);
+			const read = await early;
+			if (read) session.#offerEarly(read);
+			return session;
+		} catch (error) {
+			// Nobody will take it over: its gh calls stop.
+			(await early)?.abort();
+			throw error;
+		}
+	}
+
+	/** openReview's part after the PR's ref is known (see there). */
+	private static async openFetched(
+		ref: PrRef,
+		findReview: (path: string) => Promise<string | null>,
+		prefetch: ReturnType<typeof prefetchPr>,
+		viewerRead: Promise<string>,
+		progress: (message: string) => void,
+		options: SessionOptions,
+	): Promise<Session> {
+		// Named phases: a span each when tracing, and the step a request
+		// waiting on the open shows (activity.ts).
+		const step = <T>(name: string, run: () => Promise<T>): Promise<T> =>
+			phase(name, {}, run);
+		// Independent reads: at once (each gh call is a few hundred ms).
 		let metaAt = 0;
 		const [viewer, prMeta] = await Promise.all([
-			(options.viewers ?? new ViewerCache()).slug(),
+			viewerRead,
 			fetchPrMeta(ref).then((m) => {
 				metaAt = Date.now();
 				return m;
@@ -827,17 +884,11 @@ export class Session {
 		// Its phase (crb: fetch pr) is the shared fetch's, under the repo lock.
 		// The review's lookup (a ref read) beside the early fetch's end.
 		const [earlyFetch, ownReview] = await Promise.all([
-			early,
+			prefetch,
 			findReview(repo).catch(() => null),
 		]);
 		// Into this clone only (a renamed repo's gh answer names another).
 		const prefetched = earlyFetch?.path === repo ? earlyFetch : undefined;
-		const fetched = await fetchPr(repo, meta, {
-			asOf,
-			pinned: pinned ?? undefined,
-			prefetched,
-			review: prefetched?.review ?? ownReview,
-		});
 		// Whether the PR is over comes from GitHub's PR state, never from
 		// history shape: squash and rebase merges leave the head outside the
 		// base (docs/git-methodology.md). As of a cutoff, meta says OPEN.
@@ -848,11 +899,52 @@ export class Session {
 		// pinned head has a review of its own: progress on the PR's review is
 		// pinned on its own patch set's head.
 		const view = { asOf, head: pinned ?? undefined };
-		const reviewId = over
-			? await reviews.findReview(meta, view)
-			: await reviews.findOrCreateReview(meta, viewer, view);
+		const fetching = fetchPr(repo, meta, {
+			asOf,
+			pinned: pinned ?? undefined,
+			prefetched,
+			review: prefetched?.review ?? ownReview,
+		});
+		// A started review's patch set is in the clone already: its reads
+		// and snapshot need nothing of the fetch, so they run beside it
+		// (CAR-459), where they used to wait for it. An open that fails
+		// still waits for them: nothing of it runs on after.
+		const started = (async () => {
+			const found = await reviews.findReview(meta, view);
+			if (found === null) return null;
+			const state = await reviews.getPatchsets(found, viewer);
+			const record = state.patchset;
+			if (!record) return { reviewId: found, state, built: null };
+			const snapshot = await step("crb: snapshot", () =>
+				buildSnapshot(repo, record.mergeBase, record.head),
+			);
+			const progress = await step("crb: progress", () =>
+				reviews.getProgress(found, viewer, [snapshot]),
+			);
+			return { reviewId: found, state, built: { snapshot, progress } };
+		})();
+		const seen = started.then(
+			(s) => (s ? readSeen(s.reviewId) : null),
+			() => null,
+		);
+		const [fetchedAt, startedAt] = await Promise.allSettled([
+			fetching,
+			started,
+		]);
+		if (fetchedAt.status === "rejected") throw fetchedAt.reason;
+		const fetched = fetchedAt.value;
+		const beside = startedAt.status === "fulfilled" ? startedAt.value : null;
+		const reviewId =
+			beside?.reviewId ??
+			(over
+				? await reviews.findReview(meta, view)
+				: await reviews.findOrCreateReview(meta, viewer, view));
 		const state =
-			reviewId === null ? null : await reviews.getPatchsets(reviewId, viewer);
+			beside?.reviewId === reviewId
+				? beside.state
+				: reviewId === null
+					? null
+					: await reviews.getPatchsets(reviewId, viewer);
 		if (reviewId === null || state === null || (over && !state.patchset)) {
 			throw new Error(refusal(meta));
 		}
@@ -860,19 +952,26 @@ export class Session {
 		// Losing the note (an unwritable state dir) costs the toast its
 		// "since you last looked", never the review; the open never waits on
 		// writing it.
-		const lastSeen = await readSeen(reviewId);
+		const lastSeen =
+			beside?.reviewId === reviewId ? await seen : await readSeen(reviewId);
 		recordSeen(reviewId, meta.headOid);
 		const { mergeBase, head } = state.patchset ?? fetched;
-		const snapshot = await step("crb: snapshot", () =>
-			buildSnapshot(repo, mergeBase, head),
-		);
+		const built =
+			beside?.reviewId === reviewId && beside.state === state
+				? beside.built
+				: null;
+		const snapshot =
+			built?.snapshot ??
+			(await step("crb: snapshot", () => buildSnapshot(repo, mergeBase, head)));
 		// Marks on whole hunks the snapshot now cuts at whitespace-only runs
 		// read on their pieces (CAR-156; fold.ts, in memory since CAR-373).
-		const progressNow = state.patchset
-			? await step("crb: progress", () =>
-					reviews.getProgress(reviewId, viewer, [snapshot]),
-				)
-			: state;
+		const progressNow =
+			built?.progress ??
+			(state.patchset
+				? await step("crb: progress", () =>
+						reviews.getProgress(reviewId, viewer, [snapshot]),
+					)
+				: state);
 		// The PR's head as fetched: the graph's head dot, with its commits
 		// over the patch set (none for a view that never moves on).
 		const headInfo =
@@ -2638,7 +2737,55 @@ export class Session {
 		const reading = current.findLast(
 			(r) => r.ended === null && now - r.started <= maxAgeMs,
 		);
-		return reading ?? this.#read();
+		return reading ?? this.#read(undefined, this.#takeEarly(maxAgeMs));
+	}
+
+	/**
+	 * Keeps `read` (GitHub's part of a read, started while the review
+	 * opened) for the first read asked for within EARLY_READ_MS.
+	 */
+	#offerEarly(read: EarlyRead): void {
+		const ref = this.#ref();
+		const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+		if (
+			this.closed ||
+			!same(read.ref.owner, ref.owner) ||
+			!same(read.ref.repo, ref.repo) ||
+			read.ref.number !== ref.number ||
+			read.viewer !== (this.options.viewer ?? this.viewer)
+		) {
+			// Another repo's name (gh answered with a renamed one's).
+			read.abort();
+			return;
+		}
+		this.#early = { read, until: Date.now() + EARLY_READ_MS };
+	}
+
+	/**
+	 * The early read, for a read that may be `maxAgeMs` old: only the
+	 * first one asked within EARLY_READ_MS of the open, and only while no
+	 * part of it failed (a new read tries GitHub again); dropped otherwise.
+	 */
+	#takeEarly(maxAgeMs: number): EarlyRead | undefined {
+		const early = this.#early;
+		if (!early) return undefined;
+		this.#early = null;
+		const now = Date.now();
+		if (
+			now <= early.until &&
+			now - early.read.started <= maxAgeMs &&
+			!early.read.failed()
+		) {
+			return early.read;
+		}
+		early.read.abort();
+		return undefined;
+	}
+
+	/** Stops and drops the early read, if no read took it. */
+	#dropEarly(): void {
+		this.#early?.read.abort();
+		this.#early = null;
 	}
 
 	/**
@@ -3211,15 +3358,18 @@ export class Session {
 	 * Starts a read of GitHub; its thread code waits for `ready` (a Refresh
 	 * moving the snapshot) to know the diff base.
 	 */
-	#read(ready?: Promise<unknown>): OverviewRead {
+	#read(ready?: Promise<unknown>, early?: EarlyRead): OverviewRead {
 		if (this.closed) throw new SessionClosedError("The session is closed");
+		// Any other read reads GitHub anew: the early one is nobody's then.
+		if (!early) this.#dropEarly();
 		// Opt-in ($CRB_TRACE_DIR): the read until its overview is in.
 		const traced = tracer();
-		if (!traced.enabled) return this.#newRead(ready);
+		if (!traced.enabled) return this.#newRead(ready, early);
 		const span = traced.start("crb: overview read", {
 			first: this.#reads.length === 0,
+			early: early !== undefined,
 		});
-		const read = traced.run(span, () => this.#newRead(ready));
+		const read = traced.run(span, () => this.#newRead(ready, early));
 		read.overview.then(
 			() => span.end(),
 			(error: unknown) => span.end(undefined, (error as Error)?.message),
@@ -3227,9 +3377,10 @@ export class Session {
 		return read;
 	}
 
-	#newRead(ready?: Promise<unknown>): OverviewRead {
+	#newRead(ready?: Promise<unknown>, early?: EarlyRead): OverviewRead {
 		const { asOf, viewer } = this.options;
 		const read = new OverviewRead({
+			early,
 			ref: this.#ref(),
 			viewer: viewer ?? this.viewer,
 			writes: this.writes(),
