@@ -165,6 +165,19 @@ describe("artifact routes", () => {
 		expect(after.progress.lines.reviewed).toBe(0);
 	});
 
+	it("attach first, no patch set started, then a push: the version is possibly outdated (patch set null), not unplaced", async () => {
+		const h1 = pr.head();
+		const version = await attach("report.txt", "a\nb\n");
+		const h2 = pr.moveHead({ "later.txt": "later\n" });
+		const refreshed = await post("/refresh", {});
+		expect(refreshed.json()).toMatchObject({ snapshotHead: h2 });
+		const view = await list();
+		expect(view.unplaced).toEqual([]);
+		const shown = view.files[0]?.artifact.row?.after;
+		expect(shown?.version.id).toBe(version.id);
+		expect(shown?.outdated).toEqual({ fromCommit: h1, patchset: null });
+	});
+
 	it("a reviewer who has not started still sees 'possibly outdated', not unplaced", async () => {
 		// Dana attached on the PR's first head and started her patch set 1 there
 		// (her refs in the review's clone); the viewer has no patch set at all.
@@ -356,7 +369,7 @@ describe("artifact routes", () => {
 		expect(j).toBeGreaterThanOrEqual(0);
 	});
 
-	it("an unplaced version's blob is served by its version id", async () => {
+	it("a version's blob is served by its version id, whoever attached it", async () => {
 		const other = await new ArtifactStore(
 			new RefStore(
 				((await registry.get(id)) as unknown as { repo: string }).repo,
@@ -371,7 +384,7 @@ describe("artifact routes", () => {
 			mediaType: "text/plain",
 		});
 		const view = await list();
-		const i = view.files.findIndex((f) => f.artifact.unplaced);
+		const i = view.files.findIndex((f) => f.artifact.path === "lost.txt");
 		expect(i).toBeGreaterThanOrEqual(0);
 		const res = await get(
 			`/artifacts/${i}/blob?side=after&version=${other.id}`,

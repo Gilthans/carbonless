@@ -3275,6 +3275,15 @@ export class Session {
 				.filter((p) => p.revision !== snapshot.revision)
 				.map((p) => ({ base: p.mergeBase, head: p.head, patchset: p.number })),
 			...(await this.#otherReviewersPatchsets()),
+			// A version's own commit counts as a commit this review saw, so an
+			// attach before any patch set still reads "possibly outdated" after a
+			// push (patch set null: nobody's number). Real patch sets come first
+			// and win; resolve.ts keeps exact matches first.
+			...versions.map((v) => ({
+				base: v.side === "base" ? v.commit : "",
+				head: v.side === "head" ? v.commit : "",
+				patchset: null,
+			})),
 		];
 		this.#artifactIo ??= gitArtifactIo(this.repo);
 		return artifactsState({

@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import { ARTIFACT_INSTRUCTION } from "../../shared/agent";
-import type { ArtifactsResponse } from "../../shared/artifacts";
+import {
+	ARTIFACT_LIMITS,
+	type ArtifactsResponse,
+} from "../../shared/artifacts";
 import { buildApp } from "../app";
 import { SessionRegistry } from "../registry";
 
@@ -52,16 +55,6 @@ describe("/mcp artifacts", () => {
 		const client = new Client({ name: "test-session", version: "1.0.0" });
 		await client.connect(
 			new StreamableHTTPClientTransport(new URL(`http://${host}/mcp${query}`)),
-		);
-		clients.push(client);
-		return client;
-	};
-	const connectWith = async (headers: Record<string, string>) => {
-		const client = new Client({ name: "spawned", version: "1.0.0" });
-		await client.connect(
-			new StreamableHTTPClientTransport(new URL(`http://${host}/mcp`), {
-				requestInit: { headers },
-			}),
 		);
 		clients.push(client);
 		return client;
@@ -180,6 +173,37 @@ describe("/mcp artifacts", () => {
 			content: "x",
 		});
 		expect(commit.value.error).toBe("artifact-limit");
+	});
+
+	it("artifact checks the bytes against the type and the file size", async () => {
+		const client = await connect();
+		const { token } = await join(client);
+		// A .png path with text, and an SVG with a NUL, are not what they say.
+		const png = await call(client, "artifact", {
+			token,
+			path: "shot.png",
+			side: "head",
+			content: "not a png",
+		});
+		expect(png.value.error).toBe("invalid");
+		const svg = await call(client, "artifact", {
+			token,
+			path: "icon.svg",
+			side: "head",
+			content: "<svg>\0</svg>",
+		});
+		expect(svg.value.error).toBe("invalid");
+		// Over the per-file limit: refused, not cut.
+		const big = await call(client, "artifact", {
+			token,
+			path: "big.txt",
+			side: "head",
+			content: "x".repeat(ARTIFACT_LIMITS.fileBytes + 1),
+		});
+		expect(big.error).toBe(true);
+		expect(big.value.error).toBe("artifact-limit");
+		const listed = await call(client, "artifacts", { token });
+		expect(listed.value).toEqual({ artifacts: [] });
 	});
 
 	it("artifacts lists versions", async () => {

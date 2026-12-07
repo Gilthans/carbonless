@@ -123,7 +123,11 @@ test("attach before and after, see the diff, mark lines; its own progress bar, t
 	await pr();
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	const filesBefore = await valueText(page);
+	// Counted, not "Counting the comparison": a read while loading would
+	// make the comparison below pass for nothing.
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^\d+%/);
+	const filesBefore = (await valueText(page)) ?? "";
+	expect(filesBefore).toMatch(/^0%, 0 \/ \d+/);
 
 	await artifactsPage(page, s.url);
 	await expect(page.getByText("No artifacts yet")).toBeVisible();
@@ -176,7 +180,7 @@ test("attach before and after, see the diff, mark lines; its own progress bar, t
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 
 	await openFiles(page, s.url);
-	expect(await valueText(page)).toBe(filesBefore);
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", filesBefore);
 });
 
 test("a push: base and head are badged Possibly outdated, and attaching again clears it", async ({
@@ -186,8 +190,7 @@ test("a push: base and head are badged Possibly outdated, and attaching again cl
 }) => {
 	const p = await pr();
 	const s = await startCrb();
-	// Patch set 1: what the carry compares the new head with.
-	await startPatchSet(page, s.url);
+	// Attached first: no patch set started, the carry still finds it.
 	await attach(s.url, "base", REPORT, BASE_REPORT);
 	await attach(s.url, "head", REPORT, HEAD_REPORT);
 	await artifactsPage(page, s.url);
