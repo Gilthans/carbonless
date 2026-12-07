@@ -289,9 +289,9 @@ export async function snapshotTree(
 /**
  * A Windows agent's tree after its root exited by itself (a crash, CAR-411):
  * no taskkill names its pids, and a process gone leaves no trace of its
- * children but their parent's pid. So, once the agent is up and before its first turn, `learn` takes
- * one snapshot of its members (the agent under a .cmd shim, its own
- * layers); once the root exits unsignalled, `exited` sweeps the children
+ * children but their parent's pid. So, once the agent is up and before
+ * its first turn, `learn` takes one snapshot of its members (the agent
+ * under a .cmd shim, its own layers); once the root exits unsignalled, `exited` sweeps the children
  * of the root and of every member, each in its own window (the root's
  * start, or the member's, to the exit), a member still running included:
  * the root's pid and start time, so never a process that reused a pid.

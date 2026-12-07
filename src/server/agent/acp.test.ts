@@ -486,8 +486,9 @@ describe("AcpAgent", () => {
 	it("reports available commands sent before any turn", async () => {
 		scenario({ commands: [{ name: "rereview", description: "d" }] });
 		const got: unknown[] = [];
+		let started: Promise<unknown> = Promise.resolve();
 		const listed = new Promise<void>((resolve) => {
-			void spawn({
+			started = spawn({
 				onCommands: (c) => {
 					got.push(c);
 					resolve();
@@ -495,6 +496,9 @@ describe("AcpAgent", () => {
 			});
 		});
 		await listed;
+		// Started too, so afterEach closes it (on Windows the start also
+		// waits for the tree's snapshot, CAR-411).
+		await started;
 		expect(got).toEqual([[{ name: "rereview", description: "d" }]]);
 		expect(methodsLogged()).not.toContain("session/prompt");
 	});
