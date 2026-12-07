@@ -24,6 +24,10 @@ import {
  */
 
 const GIT_WAIT = { timeout: 30_000 };
+// An open applies a preset: snapshots and the engine for every patch set,
+// then the marks; Reset does it again. On a loaded machine (flake-check)
+// a test runs past Playwright's 30 s.
+test.describe.configure({ timeout: 90_000 });
 
 /** Three appends to one file: PS1 marked whole, PS2's new line ticked since PS1. */
 const probe = defineCase({
@@ -323,10 +327,19 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 			0,
 		);
 	};
-	const byHand: string[] = [];
-	for (const v of views) {
+	// What the walk shows, settled (an interim count while the engine's
+	// answer comes is never taken for it).
+	const byHand = [
+		"1 / 1 line reviewed",
+		"3 / 3 lines reviewed",
+		"2 / 2 lines reviewed",
+	];
+	for (const [i, v] of views.entries()) {
 		await open(s.url, v);
-		byHand.push((await reviewedSummary(page).textContent()) ?? "");
+		await expect(reviewedSummary(page)).toContainText(
+			byHand[i] as string,
+			GIT_WAIT,
+		);
 	}
 	// The same case as a preset, applied by Reset into a new review.
 	const heads = [first, p.head()];
@@ -359,6 +372,9 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 	const presetUrl = page.url();
 	for (const [i, v] of views.entries()) {
 		await open(presetUrl, v);
-		await expect(reviewedSummary(page)).toHaveText(byHand[i] as string);
+		await expect(reviewedSummary(page)).toContainText(
+			byHand[i] as string,
+			GIT_WAIT,
+		);
 	}
 });

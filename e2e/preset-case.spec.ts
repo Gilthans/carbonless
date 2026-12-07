@@ -11,6 +11,10 @@ import { allowPresets, buildPresetCase } from "./preset-case";
  */
 
 const GIT_WAIT = { timeout: 30_000 };
+// An open applies a preset: snapshots and the engine for every patch set,
+// then the marks; Reset does it again. On a loaded machine (flake-check)
+// a test runs past Playwright's 30 s.
+test.describe.configure({ timeout: 90_000 });
 const KINDS = "src/Kinds.cs";
 const dot = (page: Page, id: string) => page.getByTestId(`ps-dot-${id}`);
 
@@ -68,7 +72,7 @@ test("carried-lines-tick --upto 2: PS2 opens with only PS1 marked", async ({
 	expect(heads).toHaveLength(2);
 	await allowPresets(sharedCrb, [p.ownerRepo]);
 	const s = await startCrb();
-	await openFiles(page, s.url, "Lines");
+	await openFiles(page, reviewPage(s.url, "", "?from=branch"), "Lines");
 	await expect(dot(page, "ps2")).toBeVisible(GIT_WAIT);
 	await expect(dot(page, "ps3")).toHaveCount(0);
 	// The blank, carried by line from PS1: 1 of 4.

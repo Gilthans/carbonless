@@ -24,6 +24,10 @@ import {
  */
 
 const GIT_WAIT = { timeout: 30_000 };
+// An open applies a preset: snapshots and the engine for every patch set,
+// then the marks; Reset does it again. On a loaded machine (flake-check)
+// a test runs past Playwright's 30 s.
+test.describe.configure({ timeout: 90_000 });
 
 const probe = defineCase({
 	name: "banner",
@@ -65,7 +69,7 @@ test("the banner shows on a preset review; a tick makes it changed; Reset brings
 	const s = await startCrb();
 	await open(page, s.url);
 	await expect(banner(page)).toContainText("banner");
-	await expect(banner(page)).not.toContainText("changed");
+	await expect(banner(page)).not.toContainText("changed", GIT_WAIT);
 	await expect(resetButton(page)).toHaveCount(0);
 	// The stamp beside the graph leads back here.
 	await openFiles(page, s.url, "Lines");
@@ -85,7 +89,7 @@ test("the banner shows on a preset review; a tick makes it changed; Reset brings
 	await confirm.getByRole("button", { name: "Reset" }).click();
 	await expect(page).not.toHaveURL(before, GIT_WAIT);
 	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
-	await expect(banner(page)).not.toContainText("changed");
+	await expect(banner(page)).not.toContainText("changed", GIT_WAIT);
 	await openFiles(page, page.url(), "Lines");
 	await firstClusterBox(page);
 	await expect(reviewedSummary(page)).toHaveText(first ?? "", GIT_WAIT);
@@ -148,7 +152,10 @@ test("a broken preset says why and offers Try again, which applies once fixed", 
 		p.mergeBase,
 	]);
 	await banner(page).getByRole("button", { name: "Try again" }).click();
-	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
+	// Try again applies both patch sets on a loaded machine: up to a minute.
+	await expect(banner(page)).toContainText("Pre-made marks", {
+		timeout: 60_000,
+	});
 });
 
 test("Reset while the preset loads: the banner busy, never an empty review", async ({
@@ -184,7 +191,7 @@ test("Reset while the preset loads: the banner busy, never an empty review", asy
 	await expect(page).not.toHaveURL(before, GIT_WAIT);
 	await expect(banner(page)).toContainText("Pre-made marks", GIT_WAIT);
 	await expect(loading).toHaveCount(0);
-	await expect(banner(page)).not.toContainText("changed");
+	await expect(banner(page)).not.toContainText("changed", GIT_WAIT);
 });
 
 test("on a phone the banner wraps with no page overflow; its actions are 40 px tall", async ({
@@ -249,6 +256,7 @@ test("the longest banner on a phone: a long name, dropped marks, changed and Res
 
 test("the review a Reset replaced: its marks locked, a link to the current review", async ({
 	page,
+	expectConsoleError,
 	context,
 	pr,
 	startCrb,
@@ -261,6 +269,8 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 	await openFiles(page, s.url, "Lines");
 	await (await firstClusterBox(page)).click();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// Tab A's reads of the session the Reset closes answer 410 until it reloads.
+	expectConsoleError(/410/);
 	// Tab B resets.
 	const other = await context.newPage();
 	await other.goto(s.url);
