@@ -5,7 +5,7 @@ import { inBackground, runGit } from "../git.js";
 import { tracer } from "../trace.js";
 import { conversionPatchsets, convertLegacy, parseLine } from "./convert.js";
 import { type CrbEvent, isSlug, newEvent, parseEventLines } from "./events.js";
-import { isLegacyMark } from "./fold.js";
+import { isLegacyMark, type PatchsetRecord } from "./fold.js";
 import { RefConflictError, RefStore } from "./refStore.js";
 
 /*
@@ -183,6 +183,8 @@ async function historyOf(
 	compactedRoot: boolean;
 	/** The root's compaction found its old marks couldn't be converted. */
 	unconverted: boolean;
+	/** A commit after the root holds an old-format mark (an older crb wrote). */
+	legacyOnTop: boolean;
 }> {
 	const out = await runGit(store.repo, [
 		"--no-replace-objects",
@@ -225,6 +227,9 @@ async function historyOf(
 		lines,
 		compactedRoot: marker !== undefined,
 		unconverted: marker?.details?.unconverted === true,
+		legacyOnTop: records
+			.slice(1)
+			.some((body) => parseEventLines(body).some(isLegacyMark)),
 	};
 }
 
@@ -235,11 +240,21 @@ async function compactRef(
 	author: string,
 	options: CompactOptions,
 	convert?: (lines: string[]) => Promise<ConvertOutcome>,
+	/**
+	 * Only to convert old-format marks (CAR-383, an open review): nothing
+	 * is written unless the conversion succeeds or a mismatch is recorded.
+	 */
+	convertOnly = false,
 ): Promise<CompactedRef | null> {
 	let tip: string | null = firstTip;
 	for (let attempt = 1; ; attempt++) {
 		const history = await historyOf(store, tip);
 		const { commits, compactedRoot } = history;
+		if (convertOnly) {
+			// No old mark, or a mismatch recorded with no old mark since.
+			if (!convert || !history.lines.some(isLegacyLine)) return null;
+			if (history.unconverted && !history.legacyOnTop) return null;
+		}
 		// Old-format marks become line marks when the result folds the same
 		// (convert.ts); else the lines stay as they are. A conversion that
 		// failed is recorded in the marker (one rewrite) and not tried again
@@ -248,7 +263,8 @@ async function compactRef(
 		const tryConvert =
 			convert !== undefined &&
 			history.lines.some(isLegacyLine) &&
-			!(history.unconverted && (commits <= 1 || commits - 1 < after));
+			(convertOnly ||
+				!(history.unconverted && (commits <= 1 || commits - 1 < after)));
 		const outcome = tryConvert ? await convert(history.lines) : null;
 		const converted = Array.isArray(outcome) ? outcome : null;
 		// Only a conversion that can't fold the same is recorded; one whose
@@ -256,6 +272,7 @@ async function compactRef(
 		// again by the next process.
 		const failed = outcome === "mismatch";
 		const lines = converted ?? history.lines;
+		if (convertOnly && !converted && !failed) return null;
 		// Already one commit (another compaction won the race): done.
 		if (commits <= 1 && !converted && !failed) return null;
 		// Compacted before, and too little on top yet to be worth a copy,
@@ -302,6 +319,85 @@ async function compactRef(
 	}
 }
 
+/** A patch set's snapshot, as the caller builds them (a session's, cached). */
+export type PatchsetSnapshots = (record: PatchsetRecord) => Promise<Snapshot>;
+
+/** Patch set `record`'s snapshot from its pins (else its record). */
+async function pinnedSnapshot(
+	store: RefStore,
+	reviewer: string,
+	record: PatchsetRecord,
+): Promise<Snapshot> {
+	const [head, base] = await Promise.all([
+		store.tip(`${reviewer}/patchsets/${record.number}`),
+		store.tip(`${reviewer}/patchsets/${record.number}-base`),
+	]);
+	return buildSnapshot(
+		store.repo,
+		base ?? record.mergeBase,
+		head ?? record.head,
+	);
+}
+
+/**
+ * Converts reviewer `slug`'s progress ref of review `reviewId` from
+ * old-format marks to line marks when a review is opened (CAR-383), by
+ * compaction's rewrite (compactRef: compare-and-swap, a write landing
+ * meanwhile makes it read and convert again, up to MAX_TRIES, else left
+ * as it was): only when the conversion folds the same; a mismatch is
+ * recorded in the marker (not tried again until an older crb writes an
+ * old mark on top); a snapshot that can't be built writes nothing (tried
+ * on the next open). Null when nothing was written.
+ */
+export async function convertProgress(
+	store: RefStore,
+	reviewId: string,
+	slug: string,
+	options: {
+		/** Test hook: the patch sets' snapshots (default: built from the pins). */
+		snapshots?: PatchsetSnapshots;
+		/** Test hook: as CompactOptions.beforeSwap. */
+		beforeSwap?: (ref: string) => Promise<void>;
+	} = {},
+): Promise<CompactedRef | null> {
+	if (!REVIEW_ID.test(reviewId)) {
+		throw new Error(`Invalid review id: ${reviewId}`);
+	}
+	if (!isSlug(slug)) throw new Error(`Invalid slug: ${slug}`);
+	const ref = `refs/crb/reviews/${reviewId}/reviewers/${slug}/progress`;
+	// The events as read for the page (cached by tip): no history walk
+	// unless there is something to convert, so opening a converted review
+	// costs nothing more.
+	const { tip, events } = await store.readEventsAt(ref);
+	if (!tip || !hasOldMarksToConvert(events)) return null;
+	return compactRef(
+		store,
+		ref,
+		tip,
+		slug,
+		{ beforeSwap: options.beforeSwap },
+		(lines) => convertRef(store, ref, lines, slug, options.snapshots),
+		true,
+	);
+}
+
+/**
+ * Whether `events` (oldest first) hold an old-format mark to convert: any,
+ * unless a recorded mismatch (a `compacted` marker with
+ * `details.unconverted`) came after every one of them.
+ */
+function hasOldMarksToConvert(events: CrbEvent[]): boolean {
+	let lastOld = -1;
+	let lastRefused = -1;
+	events.forEach((e, i) => {
+		if (isLegacyMark(e)) lastOld = i;
+		else if (e.type === "compacted" && e.details?.unconverted === true) {
+			lastRefused = i;
+		}
+	});
+	return lastOld >= 0 && lastOld > lastRefused;
+}
+
 /** An event line a crb before CAR-373 wrote: a mark by cluster key. */
 function isLegacyLine(line: string): boolean {
 	const event = parseLine(line);
@@ -309,37 +405,33 @@ function isLegacyLine(line: string): boolean {
 }
 
 /**
- * A progress ref's lines with its old-format marks converted (convertLegacy),
- * each patch set's snapshot built from its pins (else its record); null
- * when a snapshot can't be built or the conversion doesn't fold the same.
- */
-/**
  * A conversion's outcome: the converted lines; "mismatch" when it can't
  * fold the same (or a pin names another snapshot: lasting); "unavailable"
  * when a snapshot couldn't be built (maybe transient).
  */
 type ConvertOutcome = string[] | "mismatch" | "unavailable";
 
+/**
+ * A progress ref's lines with its old-format marks converted
+ * (convertLegacy), each patch set's snapshot from `source`, else built
+ * from its pins (else its record): "unavailable" when a snapshot can't be
+ * built, "mismatch" when the conversion doesn't fold the same.
+ */
 async function convertRef(
 	store: RefStore,
 	ref: string,
 	lines: string[],
 	author: string,
+	source?: PatchsetSnapshots,
 ): Promise<ConvertOutcome> {
 	const events = lines.map(parseLine).filter((e): e is CrbEvent => e !== null);
 	const reviewer = ref.slice(0, -"/progress".length);
 	const snapshots = new Map<string, Snapshot>();
 	try {
 		for (const record of conversionPatchsets(events)) {
-			const [head, base] = await Promise.all([
-				store.tip(`${reviewer}/patchsets/${record.number}`),
-				store.tip(`${reviewer}/patchsets/${record.number}-base`),
-			]);
-			const snapshot = await buildSnapshot(
-				store.repo,
-				base ?? record.mergeBase,
-				head ?? record.head,
-			);
+			const snapshot = source
+				? await source(record)
+				: await pinnedSnapshot(store, reviewer, record);
 			if (snapshot.revision !== record.revision) return "mismatch";
 			snapshots.set(snapshot.revision, snapshot);
 		}

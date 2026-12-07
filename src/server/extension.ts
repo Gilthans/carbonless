@@ -7,12 +7,13 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { keyDigest } from "../shared/extension.js";
+import { EXTENSION_ID, keyDigest, TURN_PATH } from "../shared/extension.js";
 import {
 	compareReleaseVersions,
 	parseReleaseNotesFile,
 	type ReleaseNotesFile,
 } from "../shared/releaseNotes.js";
+import type { HomeService } from "./home/homeService.js";
 
 /** The header Connect's request carries (a custom one forces a CORS preflight). */
 const EXTENSION_HEADER = "x-crb-extension";
@@ -43,7 +44,12 @@ async function readExtensionNotes(path: string): Promise<ReleaseNotesFile[]> {
 
 export function registerExtensionRoutes(
 	app: FastifyInstance,
-	options: { accessKey: string | null; notesPath: string },
+	options: {
+		accessKey: string | null;
+		notesPath: string;
+		/** Absent: crb runs without Home, and the turn route doesn't exist (404). */
+		home?: HomeService;
+	},
 ): void {
 	// The key for the extension's connect page. Behind the access key like
 	// every route; the custom header makes any other site's request a
@@ -69,4 +75,36 @@ export function registerExtensionRoutes(
 	// every request is served from memory (no file read per request).
 	const notes = readExtensionNotes(options.notesPath);
 	app.get("/api/extension/notes", async () => notes);
+	// The toolbar badge's count (CAR-413). The extension's service worker
+	// reads it with ?key=: CORS answers its origin only, and the host check's
+	// one cross-site exception (access.ts) is this path, for this origin.
+	// CORS is added in onSend, which also runs for replies an onRequest hook
+	// sent (the access key's 401, Fastify's 404 without Home): without it the
+	// browser blocks them, and the extension could not tell "reconnect" or
+	// "unsupported" from "unreachable". Exact raw path and origin only.
+	const extensionOrigin = `chrome-extension://${EXTENSION_ID}`;
+	app.addHook("onSend", async (request, reply) => {
+		if (
+			request.method !== "GET" ||
+			request.url.split("?")[0] !== TURN_PATH ||
+			request.headers.origin !== extensionOrigin
+		) {
+			return;
+		}
+		reply
+			.header("access-control-allow-origin", extensionOrigin)
+			.header("vary", "Origin")
+			.header("cache-control", "no-store");
+	});
+	const home = options.home;
+	if (home) {
+		app.get(TURN_PATH, async (_request, reply) => {
+			reply.header("cache-control", "no-store").header("vary", "Origin");
+			try {
+				return await home.turnCounts();
+			} catch {
+				return reply.status(500).send({ error: "Could not count" });
+			}
+		});
+	}
 }

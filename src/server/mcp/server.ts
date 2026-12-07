@@ -541,26 +541,32 @@ export function createMcpServer(
 			}),
 	);
 
+	const PATCHSET = z.number().int().min(1).max(100_000);
+	/** from/to as `diff` and `progress` take them: one comparison, the same meaning. */
+	const FROM = z.union([PATCHSET, z.literal("last")]).optional();
+	const TO = z.union([PATCHSET, z.literal("head")]).optional();
 	server.registerTool(
 		"progress",
 		{
 			description:
-				"What the reviewer has reviewed, read-only: the comparison of the question you hold (else of the reviewer's latest message in the review conversation, else the review's default), its base and head commits, and per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's), with the page's line counts.",
-			inputSchema: TOKEN,
+				"What the reviewer has reviewed, read-only. Without from and to: the comparison of the question you hold, its since view when it was asked in one (else of the reviewer's latest message in the review conversation, else the review's default). Pass from/to (as diff takes them) for any other comparison, with or without a question: to alone, a patch set number or \"head\" (the PR's head), is its full view against its merge base (to \"head\" for the reviewer's progress as of now); from (a patch set number, or \"last\") with to is the since view, counted as its progress bar counts it. comparison names what it describes: kind (full or since), base and head commits, from and patchset (the compared head's patch set), source. Full view: per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's). Since view: per file its lines and what is still to read there by kind; lines left unreviewed at the earlier patch set and unchanged since are not part of it (ask with to alone for them). nothingPushed: nothing was pushed since the reviewer's last patch set, so there is no since view to count; it never means nothing is left to review (ask with to alone for what is left). interdiff \"unavailable\": crb couldn't build what changed since, so it counts whole clusters, as the page does then. carries \"unavailable\" (the full view of a head past the newest patch set): crb couldn't compute which of the reviewer's marks carry over to it, so they are counted unreviewed, as the page shows then. lines: the page's line counts. An unknown patch set is refused.",
+			inputSchema: { ...TOKEN, from: FROM, to: TO },
 		},
-		({ token }) =>
+		({ token, from, to }) =>
 			run(async () => {
 				const { host, secret } = await tokenHost(token);
-				return await host.sessionProgress(secret);
+				return await host.sessionProgress(secret, {
+					...(from !== undefined ? { from } : {}),
+					...(to !== undefined ? { to } : {}),
+				});
 			}),
 	);
 
-	const PATCHSET = z.number().int().min(1).max(100_000);
 	server.registerTool(
 		"diff",
 		{
 			description:
-				'The PR\'s diff from carbonless\'s clone (you need none of its commits), read-only: by default the full diff of the review\'s head (review\'s head: the reviewer\'s newest patch set when there is one) against its merge base. to: a patch set number, or "head" for the PR\'s head on GitHub (review\'s prHead; when prHead.newer the author pushed past the reviewer\'s last pass). from: a patch set number, or "last" for the newest patch set before the compared head; with from you get the since view carbonless shows (its old side numbered in that patch set rebased onto the head\'s base). "What changed since I last looked" is from "last" with to "head": when nothing was pushed since the reviewer\'s newest patch set (prHead.newer false) it answers nothingPushed and no files. Per file: unified diff text, changes (file-level changes, labelled as carbonless labels them: a mode, a binary file; in the since view, what changed since that patch set), oldPath for a rename, and carbonless\'s analysis as the reviewer sees it: whitespaceOnly (changed lines that differ only in whitespace; LEFT old numbers, RIGHT new) and pairs ([old, new]: lines the page pairs as one edited line, with "Ignore whitespace" off). carbonless doesn\'t detect moved blocks of code yet: a move reads as a removal and an addition. Without path, every file within a size budget: files past it are named in omitted, a long one stops at nextHunk; ask for those by path (and fromHunk). In the since view each listed file says changed (whether the author changed it since) and notReviewedThen (lines unchanged since but left unreviewed at that patch set, which the page shows as "not reviewed in PSn" boxes: not new code); it only counts the files it shows nothing for (unchanged); those can still hold lines to read: see progress. A file past the budget is unread (no hunks or analysis).',
+				"The PR's diff from carbonless's clone (you need none of its commits), read-only: by default the full diff of the review's head (review's head: the reviewer's newest patch set when there is one) against its merge base. to: a patch set number, or \"head\" for the PR's head on GitHub (review's prHead; when prHead.newer the author pushed past the reviewer's last pass). from: a patch set number, or \"last\" for the newest patch set before the compared head; with from you get the since view carbonless shows (its old side numbered in that patch set rebased onto the head's base). \"What changed since I last looked\" is from \"last\" with to \"head\": when nothing was pushed since the reviewer's newest patch set (prHead.newer false) it answers nothingPushed and no files. Per file: unified diff text, changes (file-level changes, labelled as carbonless labels them: a mode, a binary file; in the since view, what changed since that patch set), oldPath for a rename, and carbonless's analysis as the reviewer sees it: whitespaceOnly (changed lines that differ only in whitespace; LEFT old numbers, RIGHT new) and pairs ([old, new]: lines the page pairs as one edited line, with \"Ignore whitespace\" off). carbonless doesn't detect moved blocks of code yet: a move reads as a removal and an addition. Without path, every file within a size budget: files past it are named in omitted, a long one stops at nextHunk; ask for those by path (and fromHunk). The since view shows only what changed between the two patch sets, as the page does: each listed file says changed; it only counts the files the author didn't change since (unchanged). Lines left unreviewed at the earlier patch set are no part of it, in a changed file or an unchanged one: progress lists every line still to read. A file past the budget is unread (no hunks or analysis).",
 			inputSchema: {
 				...TOKEN,
 				path: z
@@ -568,8 +574,8 @@ export function createMcpServer(
 					.max(4096)
 					.optional()
 					.describe("One file of the comparison (as review or diff lists it)"),
-				from: z.union([PATCHSET, z.literal("last")]).optional(),
-				to: z.union([PATCHSET, z.literal("head")]).optional(),
+				from: FROM,
+				to: TO,
 				fromHunk: z.number().int().min(0).max(1_000_000).optional(),
 			},
 		},

@@ -1,5 +1,185 @@
 # Changelog
 
+## 0.6.0 (2026-12-06)
+
+### New
+
+- A line split into several, or several joined into one, now reads as one group with a bracket, marking only the text that changed. (CAR-130, #273)
+- Home's Your turn shows the PRs waiting on you, and every PR shows who holds its turn. (CAR-47, #297)
+  <details><summary>More</summary>
+
+  Hand a PR on from the verdict card's Next line or with Pass to…, which replaces Waiting on.
+
+  </details>
+
+- A personal glossary per review. (CAR-335, #302)
+  <details><summary>More</summary>
+
+  Select a word and press the book icon to define it; terms are underlined in the diff, and your agent can add them too.
+
+  </details>
+
+- Edit the one-tap questions. (CAR-204, #319)
+  <details><summary>More</summary>
+
+  On Global settings, or with the pen next to the questions; a question can be a skill, like /rereview.
+
+  </details>
+
+- Switch between latest and rc from Global settings (CAR-376, #323)
+- Connect the Chrome extension from Global settings. (CAR-370, #325)
+- Auto-install updates (Global settings, off by default) (CAR-423, #355)
+- The browser extension's icon counts the PRs waiting on you (CAR-413, #367)
+
+### Improved
+
+- In the since view, a file that's no longer part of the PR now takes Ask agent and comments on its lines (a line only the earlier patch set had is commented on that patch set's commit; its other lines say "File no longer in the PR"), and shows the threads and agent conversations written on those lines. (CAR-256, #204)
+- A comment on code that moved elsewhere in its file now follows it and says "moved since"; a comment whose line has a look-alike elsewhere is listed as rewritten instead of guessing. (CAR-95, #213)
+- Reviews stay fast as fetches and review data pile up: crb packs its clones of your repositories in the background once a day while they're idle. (CAR-325, #272)
+- The image toolbar stays pinned under the file header over the whole file, including the file-level rows and threads under the picture. (CAR-345, #294)
+- Shorter release notes. (CAR-350, #301)
+  <details><summary>More</summary>
+
+  Each note shows a one-line summary, with details on expand.
+
+  </details>
+
+- A split line that also gains an argument now groups through its closing line. (CAR-354, #306)
+- Since view: a Markdown file that only the earlier push changed opens Rendered too. (CAR-269, #311)
+- Large images load without the server holding them whole in memory. (CAR-189, #312)
+- Rendered Markdown shows every image in the repo, not only changed ones. (CAR-268, #314)
+  <details><summary>More</summary>
+
+  Details: a changed image has a button that shows its before and after.
+
+  </details>
+
+- A Markdown file too large to render now shows Rendered greyed out with "Too large to render" instead of no switch at all. (CAR-365, #315)
+- Faster pages on Windows when crb has lots of git work to do. (CAR-368, #316)
+- Glossary definitions show Markdown, and file paths link to the file (CAR-357, #318)
+- Select text in Rendered Markdown to comment, ask the agent or add a glossary term (CAR-356, #320)
+- Home opens faster after crb restarts or updates: reviews you haven't touched since are no longer read again. (CAR-367, #321)
+- Marks stay on their lines when a change is regrouped. (CAR-373, #322)
+- Sugar-skull flair around the page. (CAR-390, #329)
+  <details><summary>More</summary>
+
+  Paint splashes on file headers that dry when a file is done, a papel picado progress meter, marigold blooms when a file or the review is finished, calavera verdicts, filigree on section headings, a painted spinner, petal bursts and other small touches.
+
+  </details>
+
+- Replies and resolves land faster. (CAR-419, #346)
+- Home shows its rows at once, greying old ones while they refresh. (CAR-415, #347)
+- Reviews open faster. (CAR-416, #348)
+- Home loads without waiting on your GitHub teams. (CAR-417, #351)
+- The update offer refreshes when you point at it (CAR-422, #352)
+- The since view shows only what changed between patch sets (CAR-444, #373)
+
+### Fixed
+
+- Updated dompurify to 3.4.17, which closes security advisories GHSA-c6gr-qvv4-5v3f, GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr (#201)
+- A comment inside a large block that was only re-indented now follows its line instead of showing as rewritten. (CAR-225, #213)
+- Threads follow look-alike lines that swap places (CAR-279, #221)
+- Threads follow look-alike lines swapped further apart (CAR-294, #258)
+- Ticking part of a cluster keeps its carried lines carried. (CAR-333, #281)
+- Numbered lists in rendered Markdown now count up like on GitHub. (CAR-344, #286)
+- Since view: an SVG shown as Image whose mode was put back since now shows that change's row and box under the picture, instead of only the picture while the bar says "1 to read". (CAR-343, #291)
+- Since view: the left side shows the earlier patch set's whole file again. (CAR-332, #293)
+- Agent error messages never show a secret. (CAR-346, #295)
+- On Windows, a git that crb stops (maintenance giving way to an open, a timeout) no longer leaves a stray process running and holding the clone. (CAR-349, #300)
+- On Windows, opening a review no longer fails with a permission error when crb has just finished with the same repo. (CAR-352, #304)
+- On Windows, clone maintenance now runs at idle CPU priority, so it gives way to other work on the machine. (CAR-353, #305)
+- Windows: closing an agent no longer leaves its processes running (CAR-359, #307)
+- A crashed agent's chip stays red; agent conversations stay at the newest answer. (CAR-362, #313)
+- Telemetry no longer reports another machine taking over the device's mailbox branch after crb was stopped mid-push and the next pushes failed offline. (CAR-366, #317)
+- PR search results on Home open in a new tab with middle-click or Ctrl+click. (CAR-414, #344)
+- A stalled GitHub fetch no longer hangs a review. (CAR-432, #362)
+  <details><summary>More</summary>
+
+  After 5 minutes it says so, with Retry.
+
+  </details>
+
+- A carried-over thread no longer lands on a copy of its code after a nearby block moved. (CAR-431, #364)
+- Marks carry through more than one push (CAR-443, #372)
+
+<details><summary>Every PR (74)</summary>
+
+- Clone maintenance: pack each clone once a day while idle, never pruning (CAR-325) (#272)
+- Release notes: a short summary, details on expand (CAR-350) (#301)
+- Flaky: maintenance gives way on Windows (CAR-349) (#300)
+- Word diff: a line split into several, or several joined into one, reads as one group (CAR-130) (#273)
+- Release notes are a few words each, not paragraphs (CAR-348) (#299)
+- Since view: an image's file-level change since (an SVG's mode put back) shows its row in Image view (CAR-343) (#291)
+- Rendered Markdown numbers ordered lists as GitHub does (CAR-344) (#286)
+- Flaky: maintenance builds its 32-fetch clone in a few git calls (CAR-351) (#303)
+- Windows: an open waits for a just-released repo lock instead of failing (CAR-352) (#304)
+- Maintenance's git runs at low priority from its first process (CAR-353) (#305)
+- A personal glossary per review, underlined in the diff (CAR-335) (#302)
+- Image toolbar stays pinned over the whole file, rows under the picture included (CAR-345) (#294)
+- Bump dompurify from 3.4.16 to 3.4.17 (#201)
+- Ticking one line keeps a cluster's carried lines carried (CAR-333) (#281)
+- An agent's error reply never shows a secret split by an escape code (CAR-346) (#295)
+- Thread carry-over: threads follow a block moved within its file; no wrong-line carries (CAR-95 step 3, CAR-225) (#213)
+- Thread carry-over: look-alike lines swapped around a kept line follow their text (CAR-279) (#221)
+- Attention set: whose turn it is on each PR (CAR-47) (#297)
+- Word diff: a split that also adds an argument groups through its closing line (CAR-354) (#306)
+- Since view: files gone from the comparison take Ask agent and comments, and show their threads (CAR-256) (#204)
+- Thread carry-over: look-alike lines swapped further apart in one block follow their text (CAR-294) (#258)
+- Glossary definitions are Markdown, with links to files (CAR-357) (#318)
+- Selecting text in Rendered Markdown offers the selection bar (CAR-356) (#320)
+- Since view: lines not reviewed in PSn stay on the left side, and edits around them pair (CAR-332, CAR-331) (#293)
+- Flaky: Home e2e read before the mark's save landed (CAR-361) (#308)
+- Flaky: wait for a mark's write before a reload (CAR-363) (#310)
+- Flaky: side-by-side selection test clicks clear of the selection bar (CAR-360) (#309)
+- Chrome extension: open the GitHub PR you're on in crb (CAR-370) (#325)
+- Telemetry mailbox: no false takeover after a stopped push and an offline wake-up (CAR-366) (#317)
+- Windows: stopping an agent kills its whole process tree (CAR-359) (#307)
+- Limit how many git processes run at once, the page's first (CAR-368) (#316)
+- Flaky: maintenance.test's sleeper lookup can't read a failed query as 0 (CAR-385) (#324)
+- Home's first load after a restart reads only reviews whose refs moved (CAR-367) (#321)
+- Flaky: agent chip after a crash, conversation pin on phone (CAR-362, CAR-355) (#313)
+- Switch the update channel (latest/rc) from Global settings (CAR-376) (#323)
+- Review marks stored by line; a cluster's state is derived from its lines (CAR-373) (#322)
+- Edit the one-tap agent questions on Global settings, skills included (CAR-204) (#319)
+- Calavera icons on the verdict choices (CAR-403) (#337)
+- Since view: Rendered for a Markdown file only the earlier push changed (CAR-269) (#311)
+- Large images stream from git instead of being read whole (CAR-189) (#312)
+- An oversized Markdown file says why it isn't rendered (CAR-365) (#315)
+- Tests wait for marks to be stored before reloading (CAR-361) (#339)
+- Flaky: queue.test fake flock rewrite, release-notes.test leftover git (CAR-364) (#343)
+- Flaky: the extension's connect page can close during its click (CAR-412) (#341)
+- Home's PR search results are real links: middle or Ctrl+click opens a new tab (CAR-414) (#344)
+- Papel picado progress meter (CAR-402) (#338)
+- Branded spinner and paint-sweep skeleton bars (CAR-406) (#331)
+- Marigold bloom when a file finishes and when the whole review reaches 100% (CAR-401) (#335)
+- Opening a review fetches beside gh pr view; opens share fetches (CAR-416) (#348)
+- Trace crb serve's startup step by step (CAR-420) (#350)
+- Posting or resolving a thread answers after GitHub's write alone (CAR-419) (#346)
+- The test queue survives a lock helper that fails to start (CAR-424) (#353)
+- Flaky: extension RF3 probe marks, RF5 Cancel close (CAR-426) (#354)
+- Brush-stroke underline on the active tab (CAR-408) (#328)
+- Petal burst when posting a comment or sending a verdict (CAR-404) (#333)
+- Small repeating skull pattern in the page background (CAR-400) (#342)
+- Home's PR list no longer waits for the viewer's teams (CAR-417) (#351)
+- Flaky: hunkItems property allows a split's inner lines (CAR-427) (#356)
+- The extension's icon counts the PRs waiting on you (CAR-413) (#367)
+- Paint splash on file headers, with a backing behind the text (CAR-388, CAR-389) (#330)
+- Filigree around Overview's section labels (CAR-390) (#329)
+- The extension's store upload accepts the alarms permission (CAR-441) (#370)
+- Since view: only what changed between the two patch sets (CAR-444) (#373)
+- Marks carry through any number of patch sets (CAR-443) (#372)
+- Rendered Markdown: in-repo images show at the file's revision; a changed one's change on request (CAR-268) (#314)
+- Flaky: glossary.spec selection, viewer 410 and card rest (CAR-428) (#358)
+- New or changed e2e tests pass 10 flake-check runs before ready (CAR-434) (#365)
+- release-note.yml: pull_request_target is allowed for it alone, so it must never run PR code (CAR-435) (#366)
+- A stalled PR fetch ends after 5 min with an error and Retry (CAR-432) (#362)
+- Home shows a repo's saved rows at once while it refreshes them (CAR-415) (#347)
+- Thread carry-over: a line edited in place behind a block moved up in its hunk stays (CAR-431) (#364)
+- Test hooks declare home-age once: the Home-wide aging hook moves to turn-age (CAR-448) (#376)
+- Hovering "Update available" checks again, so Update installs the newest version (CAR-422) (#352)
+- Auto-install updates: a Global settings switch, off by default (CAR-423) (#355)
+</details>
+
 ## 0.5.0 (2026-11-29)
 
 ### New

@@ -6,8 +6,10 @@ import {
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { HomeRow, HomeSection, SectionId } from "../../shared/home";
+import { Flourish, SMALL_FLOURISH } from "../brand/Filigree";
 import { SkeletonBar } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
+import type { SortKey } from "./homeSort";
 import { PrRow, Sign } from "./PrRow";
 import { RowActions } from "./RowActions";
 
@@ -69,6 +71,9 @@ function SkeletonRow() {
 	);
 }
 
+/** Home's labels are smaller than Overview's: so are their flourishes. */
+const HOME_FLOURISH = `${SMALL_FLOURISH} self-center`;
+
 /**
  * One section: its visible rows (20, then a fold), and its hidden ones
  * behind a footer that counts them and reveals them in place. Nothing is
@@ -93,6 +98,13 @@ export function Section(props: {
 	 * out too, so it says so, and never "none".
 	 */
 	waiting?: string;
+	/**
+	 * Home's filters left none of this section's rows (CAR-453): it says
+	 * so, never the plain "none" (it has some).
+	 */
+	filteredOut?: boolean;
+	/** Home's sort column, for the rows (a stacked row shows Created then). */
+	sortKey?: SortKey;
 }) {
 	const loading = props.loading ?? false;
 	const missing = loading ? undefined : props.missing;
@@ -132,8 +144,9 @@ export function Section(props: {
 			<div className="flex flex-wrap items-baseline gap-x-2 rounded-t-xl border-b border-line bg-raised px-3 py-2">
 				<h2
 					id={headingId}
-					className="flex items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
+					className="flex min-w-0 items-baseline gap-2 text-xs font-bold tracking-[0.14em] text-label uppercase"
 				>
+					<Flourish mirror size={HOME_FLOURISH} />
 					{id === "turn" && (
 						<ArrowRightIcon
 							size={12}
@@ -141,7 +154,7 @@ export function Section(props: {
 							className="self-center text-accent"
 						/>
 					)}
-					{SECTION_LABELS[id]}
+					<span className="whitespace-nowrap">{SECTION_LABELS[id]}</span>
 					{/* The spinner and the count share one place, as wide as a
 					    two-digit count: one replacing the other moves nothing. */}
 					{loading ? (
@@ -164,17 +177,27 @@ export function Section(props: {
 							<ClockIcon size={12} aria-hidden />
 						</Sign>
 					)}
+					<Flourish size={HOME_FLOURISH} />
 				</h2>
 				{HINTS[id] && <p className="text-xs text-faint">{HINTS[id]}</p>}
 			</div>
 			{rows.length === 0 && !loading && !missing && !waiting && (
 				<div className="px-2 py-2">
-					<p
-						data-testid="section-none"
-						className="px-1 text-xs text-faint italic"
-					>
-						none
-					</p>
+					{props.filteredOut ? (
+						<p
+							data-testid="section-filtered-none"
+							className="px-1 text-xs text-faint italic"
+						>
+							None match the filters
+						</p>
+					) : (
+						<p
+							data-testid="section-none"
+							className="px-1 text-xs text-faint italic"
+						>
+							none
+						</p>
+					)}
 				</div>
 			)}
 			{/* Your turn is first: still loading with no rows, it keeps the
@@ -209,6 +232,7 @@ export function Section(props: {
 								row={row}
 								section={id}
 								viewer={props.viewer}
+								sortKey={props.sortKey}
 								actions={
 									<RowActions
 										row={row}
@@ -259,6 +283,7 @@ export function Section(props: {
 										row={row}
 										section={id}
 										viewer={props.viewer}
+										sortKey={props.sortKey}
 										actions={<RowActions row={row} viewer={props.viewer} />}
 									/>
 								))}

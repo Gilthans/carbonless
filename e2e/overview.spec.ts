@@ -1986,3 +1986,85 @@ test("a closed card's Resolve, at the end of its Show more row, resolves without
 	await expect(humans.getByTestId("thread")).toHaveCount(1);
 	await expect(humans.getByRole("radio", { name: "1 resolved" })).toBeVisible();
 });
+
+test("each section label sits between two hidden flourishes, on one line", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	// The narrowest phone we support: the flourishes shrink, the label stays whole.
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await pr({ overview: { title: "Add widgets" } });
+	const s = await startCrb();
+	await page.goto(s.url);
+	for (const label of [
+		"What it does",
+		"Who's on it",
+		"Is it ready",
+		"Timeline",
+	]) {
+		const region = page.getByRole("region", { name: label });
+		// The flourishes add nothing to the heading's name.
+		const heading = region.getByRole("heading", { level: 2, name: label });
+		await expect(heading).toHaveAccessibleName(label);
+		const flourishes = heading.getByTestId("flourish");
+		await expect(flourishes).toHaveCount(2);
+		for (const f of await flourishes.all()) {
+			await expect(f).toBeVisible();
+			await expect(f).toHaveAttribute("aria-hidden", "true");
+			expect(await f.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe(
+				"none",
+			);
+		}
+		// Left, label, right; the label on one line, the right one mirrored back.
+		const left = flourishes.first();
+		const right = flourishes.last();
+		const text = heading.getByText(label, { exact: true });
+		const [l, t, r] = await Promise.all(
+			[left, text, right].map((x) => x.boundingBox()),
+		);
+		expect(l && t && r).toBeTruthy();
+		if (!l || !t || !r) return;
+		expect(l.x + l.width).toBeLessThanOrEqual(t.x);
+		expect(t.x + t.width).toBeLessThanOrEqual(r.x);
+		expect(await text.evaluate((el) => el.getClientRects().length)).toBe(1);
+		const lineHeight = await text.evaluate((el) =>
+			Number.parseFloat(getComputedStyle(el).lineHeight),
+		);
+		expect(t.height).toBeLessThan(lineHeight * 1.5);
+		const headingBox = await heading.boundingBox();
+		expect(headingBox).toBeTruthy();
+		if (!headingBox) return;
+		expect(l.x).toBeGreaterThanOrEqual(headingBox.x);
+		expect(r.x + r.width).toBeLessThanOrEqual(headingBox.x + headingBox.width);
+	}
+	await expectNoPageOverflow(page);
+});
+
+test("empty answers on the Overview carry the skull glyph, their text unchanged", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr({ overview: { body: "" }, bodyHTML: "", threads: [] });
+	const s = await startCrb();
+	await page.goto(s.url);
+	const what = page.getByRole("region", { name: "What it does" });
+	const who = page.getByRole("region", { name: "Who's on it" });
+	const bots = page.getByRole("region", { name: "Bot reviews" });
+	const cases = [
+		what.getByText("No description", { exact: true }),
+		who.getByText("None", { exact: true }).first(),
+		bots.getByText("No threads", { exact: true }),
+	];
+	for (const text of cases) {
+		await expect(text).toBeVisible();
+		const glyph = text.getByTestId("skull-glyph");
+		await expect(glyph).toHaveAttribute("aria-hidden", "true");
+		// 1em, beside the text: no taller than the line.
+		const g = await glyph.boundingBox();
+		const t = await text.boundingBox();
+		expect(g && t && g.height <= t.height).toBe(true);
+	}
+});

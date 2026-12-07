@@ -221,6 +221,10 @@ ownTest(
 			const origin = new URL(s.url).origin;
 			await page.goto(`${origin}/r/01zzzzzzzzzzzzzzzzzzzzzzzz`);
 			await expect(page.getByTestId("not-found")).toHaveText("No such review.");
+			// An error, not an empty answer: the calavera's lost face.
+			const lost = page.getByTestId("calavera");
+			await expect(lost).toHaveAttribute("data-face", "lost");
+			await expect(lost).toHaveAttribute("aria-hidden", "true");
 			await page.getByRole("link", { name: "Home" }).click();
 			await expect(page).toHaveURL(`${origin}/`);
 		} finally {

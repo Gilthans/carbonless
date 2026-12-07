@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	createBrowserHistory,
 	createMemoryHistory,
@@ -14,6 +14,7 @@ import { useEffect } from "react";
 import { App } from "./App";
 import { ApiError, bindReview, sessionQuery } from "./api";
 import { parseArtifactsSearch } from "./artifacts/since";
+import { Calavera } from "./brand/Calavera";
 import { parseFilesSearch } from "./files/landing";
 import { threadFocus } from "./files/threadFocus";
 import { useUnsavedGuard } from "./files/useSetStates";
@@ -44,6 +45,7 @@ export function NotFound({ reason }: { reason?: string | null }) {
 	const why = reason ?? notFoundReason();
 	return (
 		<div className="-m-2 flex w-fit flex-col items-start gap-2 rounded-md bg-canvas p-2 text-muted">
+			<Calavera size={96} face="lost" />
 			<p data-testid="not-found">{why ?? "No such page."}</p>
 			<Link
 				to="/"
@@ -91,6 +93,19 @@ function ReviewRoot() {
 		if (!bound) window.location.assign(window.location.href);
 	}, [bound]);
 	const session = useQuery({ ...sessionQuery, enabled: bound });
+	const queryClient = useQueryClient();
+	// A failed load isn't kept for the next visit (sessionQuery doesn't
+	// retry on mount): Back to the review, then to it again, asks anew
+	// rather than showing the old error (CAR-432).
+	useEffect(
+		() => () => {
+			const { queryKey } = sessionQuery;
+			if (queryClient.getQueryState(queryKey)?.status === "error") {
+				queryClient.removeQueries({ queryKey, exact: true });
+			}
+		},
+		[queryClient],
+	);
 	if (!bound) return null;
 	const error = session.error instanceof ApiError ? session.error : null;
 	// No such review, or one its PR now refuses (merged, closed): say why.

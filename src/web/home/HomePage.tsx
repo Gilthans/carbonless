@@ -15,7 +15,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RepoHome } from "../../shared/home";
 import { composeSections } from "../../shared/homeSections";
 import { Logo } from "../brand/Brand";
@@ -23,10 +23,33 @@ import { useLoadingStep } from "../loadingStep";
 import { RelativeTime } from "../RelativeTime";
 import { Settings } from "../Settings";
 import { SpinnerIcon } from "../Spinner";
+import { pokeExtension } from "../settings/extensionBridge";
 import { useOpenShortcutsHelp } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
-import { homeQuery, incomplete, refetchRepo, repoQuery } from "./homeApi";
+import { HomeToolbar } from "./HomeToolbar";
+import {
+	homeQuery,
+	incomplete,
+	refetchRepo,
+	refreshing,
+	repoQuery,
+} from "./homeApi";
+import {
+	filtering,
+	filterRows,
+	type HomeFilters,
+	NO_FILTERS,
+} from "./homeFilter";
+import {
+	type HomeSort,
+	loadSort,
+	nextSort,
+	primary,
+	type SortKey,
+	saveSort,
+	sortRows,
+} from "./homeSort";
 import { OpenBox } from "./OpenBox";
 import { ColumnHeader, Sign } from "./PrRow";
 import { Section } from "./Section";
@@ -49,6 +72,11 @@ const failureOf = (q: RepoResult): string | null =>
 		: incomplete(q.data)
 			? null
 			: (q.data?.error ?? null);
+
+/** A repo refreshing rows whose details are old: they show greyed (CAR-415). */
+const refreshingRows = (data: RepoHome | undefined) =>
+	refreshing(data) &&
+	(data?.rows.some((r) => r.stale === "refreshing") ?? false);
 
 /**
  * Where a view repo is: "saving" (added by a save the server hasn't
@@ -161,6 +189,16 @@ function RepoChip(props: {
 					>
 						<SpinnerIcon size={12} />
 					</Sign>
+				) : refreshingRows(query.data) ? (
+					// Its old rows are greyed until this read lands (CAR-415):
+					// the spinner takes the repo icon's place.
+					<Sign
+						label={`Refreshing ${name}`}
+						className="text-faint"
+						testId="repo-refreshing"
+					>
+						<SpinnerIcon size={12} />
+					</Sign>
 				) : state === "saving" ? (
 					<Sign label={`Waiting for the save: ${name}`} className="text-faint">
 						<ClockIcon size={12} aria-hidden />
@@ -269,6 +307,13 @@ export function HomePage(
 	const setRepo =
 		props.onRepo ?? ((repo: string | undefined) => setOwnRepo(repo));
 	const home = useQuery(homeQuery);
+	const [sort, setSort] = useState<HomeSort>(loadSort);
+	const onSort = (key: SortKey) => {
+		const next = nextSort(sort, key);
+		setSort(next);
+		saveSort(next);
+	};
+	const [filters, setFilters] = useState<HomeFilters>(NO_FILTERS);
 	const [editing, setEditing] = useState(false);
 	const openHelp = useOpenShortcutsHelp();
 	const viewSave = useViewSave();
@@ -325,13 +370,15 @@ export function HomePage(
 				home === "home" &&
 				(kind === "view" || (kind === "repo" && shownKeys.has(String(name)))),
 		}) > 0;
-	// A first read still landing is busy between its asks too: the spinner
-	// stays put until the repo is complete.
+	// A first read still landing, or a refresh the server is making, is
+	// busy between its asks too: the spinner stays put until it's done.
 	const busy =
 		fetching ||
 		viewSave.saving ||
 		refresh.isPending ||
-		repos.some(({ state }) => state === "loading");
+		repos.some(
+			({ state, query }) => state === "loading" || refreshing(query.data),
+		);
 	// Until every repo has answered once (a failure counts), sections show
 	// placeholders, never a count of rows still to come.
 	// A repo a save is still adding isn't read yet: its chip says so,
@@ -357,12 +404,43 @@ export function HomePage(
 		adding.length > 0
 			? `Waiting for the save: ${adding.map(({ name }) => name).join(", ")}`
 			: undefined;
-	const sections = composeSections(
-		shown.flatMap(({ query }) => query.data?.rows ?? []),
-	);
+	const shownRows = shown.flatMap(({ query }) => query.data?.rows ?? []);
+	const composed = composeSections(shownRows);
+	// One sort for every section, kept for the next visit; filters only
+	// for this one (CAR-453).
+	const sections = composed.map((s) => ({
+		...s,
+		rows: filterRows(sortRows(s.rows, sort), filters),
+	}));
+	const filtered = filtering(filters);
 	useEffect(() => {
 		document.title = "carbonless";
 	}, []);
+	// The extension's badge counts your-turn PRs across the whole view (not
+	// the repo filter's subset): tell it when that set changes, once every
+	// repo has answered (no partial set), debounced. The first complete set
+	// may poke once; the extension ignores a non-rise.
+	const turnKey = repos.some(
+		({ state }) => state === "loading" || state === "saving",
+	)
+		? null
+		: repos
+				.flatMap(({ query }) => query.data?.rows ?? [])
+				.filter((r) => r.section === "turn" && r.hidden === null)
+				.map((r) => `${r.owner}/${r.repo}#${r.number}`.toLowerCase())
+				.sort()
+				.join(",");
+	const pokedKey = useRef<string | null>(null);
+	useEffect(() => {
+		if (home.isPending || turnKey === null || turnKey === pokedKey.current) {
+			return;
+		}
+		const timer = setTimeout(() => {
+			pokedKey.current = turnKey;
+			void pokeExtension();
+		}, 1000);
+		return () => clearTimeout(timer);
+	}, [home.isPending, turnKey]);
 
 	return (
 		<div className="min-h-screen font-sans text-ink">
@@ -507,12 +585,25 @@ export function HomePage(
 								</Tooltip>
 							)}
 						</div>
-						{sections.some((s) => s.rows.length > 0) && (
+						{data.view.repos.length > 0 && (
+							<HomeToolbar
+								filters={filters}
+								onFilters={setFilters}
+								sort={sort}
+								onSort={onSort}
+								viewer={data.viewer.login}
+								rows={shownRows}
+								// Rows of a repo a save is still adding are coming
+								// too: the author list never says none meanwhile.
+								loading={loading || adding.length > 0}
+							/>
+						)}
+						{composed.some((s) => s.rows.length > 0) && (
 							// One for the page, sticky: the columns are the same in
 							// every section.
-							<ColumnHeader />
+							<ColumnHeader sort={sort} onSort={onSort} />
 						)}
-						{sections.map((s) => (
+						{sections.map((s, i) => (
 							<Section
 								key={s.id}
 								section={s}
@@ -520,6 +611,12 @@ export function HomePage(
 								loading={loading && data.view.repos.length > 0}
 								missing={missing}
 								waiting={waiting}
+								filteredOut={
+									filtered &&
+									s.rows.length === 0 &&
+									(composed[i]?.rows.length ?? 0) > 0
+								}
+								sortKey={primary(sort).key}
 							/>
 						))}
 						<ViewSettings

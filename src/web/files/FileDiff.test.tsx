@@ -704,9 +704,7 @@ describe("FileDiff", () => {
 				expect(b).toHaveAttribute("aria-busy", "true");
 				expect(b).toHaveAccessibleDescription("Loading the comparison");
 				// Never the empty state while it waits.
-				expect(b).not.toHaveAccessibleDescription(
-					"The rest is in the full diff",
-				);
+				expect(b).not.toHaveAccessibleDescription("Nothing to read since PS1");
 			}
 			update({
 				sincePending: false,
@@ -724,7 +722,7 @@ describe("FileDiff", () => {
 			);
 		});
 
-		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and say where the rest is (CAR-333)", async () => {
+		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {
 			const f = file([cluster("k3")]);
 			setup(f, () => ({ status: 200, body: view(f) }), hunks, "clusters", {
 				since: 1,
@@ -734,7 +732,7 @@ describe("FileDiff", () => {
 			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
 				const b = screen.getByRole("button", { name });
 				expect(b).toBeDisabled();
-				expect(b).toHaveAccessibleDescription("The rest is in the full diff");
+				expect(b).toHaveAccessibleDescription("Nothing to read since PS1");
 			}
 		});
 
@@ -1094,6 +1092,10 @@ describe("FileDiff", () => {
 		const empty = screen.getByRole("progressbar", { name: "File progress" });
 		expect(empty).toHaveTextContent("Nothing to read");
 		expect(empty).not.toHaveTextContent(/\d/);
+		expect(within(empty).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 		cleanup();
 		// The full diff: its one cluster.
 		setup(f, undefined, hunks, "clusters");
@@ -1537,8 +1539,11 @@ describe("FileDiff", () => {
 		const wrapper = cross.parentElement;
 		if (!wrapper) throw new Error("no wrapper");
 		await user.hover(wrapper);
-		expect(await screen.findByRole("tooltip")).toHaveTextContent(
-			"No clusters in this file",
+		const tip = await screen.findByRole("tooltip");
+		expect(tip.textContent).toBe("No clusters in this file");
+		expect(within(tip).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
 		);
 		expect(screen.queryByRole("button", { name: "Undo cross-off" })).toBeNull();
 	});

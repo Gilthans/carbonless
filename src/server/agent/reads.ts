@@ -1,5 +1,7 @@
-import { inGitOrder, keptOnBothSides } from "../../shared/diffHunk.js";
+import type { AgentViewTarget } from "../../shared/agent.js";
+import { inGitOrder } from "../../shared/diffHunk.js";
 import { hunkPairs } from "../../shared/hunkPairs.js";
+import type { SinceUnit } from "../../shared/pieces.js";
 import type { ThreadPlacement } from "../../shared/rereview/placement.js";
 import type {
 	DiffLine,
@@ -7,6 +9,8 @@ import type {
 	DisplayHunk,
 	FileHunks,
 	FileStatus,
+	Progress,
+	ReviewView,
 } from "../../shared/types.js";
 import { matchDisplayHunk } from "../../shared/whitespace.js";
 
@@ -45,15 +49,44 @@ export interface AgentDiff {
 		changes?: string[];
 		/** The since view only: whether the author changed the file since (the engine's interdiff). */
 		changed?: boolean;
-		/**
-		 * The since view only: whether the page's since view shows it at all:
-		 * a change since, or lines left unreviewed at that patch set that
-		 * nothing carries (CAR-216).
-		 */
+		/** The since view only: whether the page's since view shows it at all (a change since). */
 		shown?: boolean;
 	}[];
 	/** A file's display hunks, as the page gets them (the since view's: none when unchanged since). */
 	hunks(index: number): Promise<FileHunks>;
+}
+
+/**
+ * What `progress` asks the session for (Session.agentProgress, CAR-451):
+ * from/to as `diff` takes them, or a question's own view (its target and
+ * the patch set its since view compares from, null for the full view).
+ */
+export type AgentProgressRequest =
+	| { from?: number | "last"; to?: number | "head" }
+	| { view: { target: AgentViewTarget; since: number | null } };
+
+/**
+ * A comparison's coverage as the agent's `progress` reads it with from/to
+ * (Session.agentProgress, CAR-451): the same comparison `diff` names.
+ */
+export interface AgentProgressRead {
+	/** The full diff's merge base, or the since view's earlier patch set head. */
+	base: string;
+	head: string;
+	from: number | null;
+	to: number | null;
+	/** The compared head's view as the page shows it (the since view's with the engine's carries laid over). */
+	view: ReviewView;
+	/** The since view only: its units and the progress its bar shows (src/shared/rereview/sinceProgress.ts). */
+	since?: {
+		units: SinceUnit[];
+		progress: Progress;
+		interdiff: "available" | "unavailable";
+	};
+	/** As AgentDiff's: nothing pushed since the reviewer's last pass (this patch set). */
+	nothingPushed?: number;
+	/** The full view of a head past the newest patch set whose engine failed: no carried marks laid over. */
+	carries?: "unavailable";
 }
 
 /** A `diff` request the agent made that can't be served as made (the tool's `invalid`). */
@@ -100,37 +133,12 @@ export interface DiffFileOut extends Partial<DiffAnalysis> {
 	hunks?: number;
 	/** Not read: the budget was spent before it (ask for it by path). */
 	unread?: true;
-	/** The since view: whether the author changed the file since (false: only lines left unreviewed show). */
+	/** The since view: whether the author changed the file since. */
 	changed?: boolean;
-	/**
-	 * The since view: lines unchanged since that patch set but not reviewed
-	 * there (the page's "not reviewed in PSn" boxes, CAR-216); LEFT in the
-	 * base's numbering, RIGHT in the head's.
-	 */
-	notReviewedThen?: { LEFT: Ranges; RIGHT: Ranges };
 	/** Past the budget: the first hunk left out; ask again with `fromHunk`. */
 	nextHunk?: number;
 	/** The file's diff couldn't be read (it is still one of the comparison's). */
 	error?: string;
-}
-
-/** The given hunks' orphan lines (DiffLine.orphan, CAR-216), within `shown`; null for none. */
-export function orphanRanges(
-	hunks: readonly DisplayHunk[],
-	shown?: ReadonlySet<DiffLine>,
-): { LEFT: Ranges; RIGHT: Ranges } | null {
-	const left: number[] = [];
-	const right: number[] = [];
-	for (const h of hunks) {
-		for (const l of h.lines) {
-			if (!l.orphan || (shown && !shown.has(l))) continue;
-			if (l.kind === "del" && typeof l.baseNo === "number") left.push(l.baseNo);
-			if (l.kind === "add" && l.newNo !== undefined) right.push(l.newNo);
-		}
-	}
-	return left.length + right.length > 0
-		? { LEFT: toRanges(left), RIGHT: toRanges(right) }
-		: null;
 }
 
 /** Sorted numbers as inclusive ranges. */
@@ -145,22 +153,11 @@ export function toRanges(numbers: Iterable<number>): Ranges {
 	return out;
 }
 
-/**
- * Each line's sign in unified diff text, the lines in git's order. A
- * since-view row not reviewed in PSn that is unchanged since (CAR-332,
- * keptOnBothSides) is context, as git's diff of the two patch sets shows
- * it; notReviewedThen names it. Right below removed base lines not
- * reviewed then either (an unreviewed base edit), it stays `+`: the pair
- * reads as the one edit (base to head) it is, never as the author
- * removing a line since PSn.
- */
+/** Each line's sign in unified diff text. */
 export function signsOf(lines: readonly DiffLine[]): (" " | "+" | "-")[] {
-	let baseEdit = false;
-	return lines.map((l) => {
-		if (keptOnBothSides(l)) return baseEdit ? "+" : " ";
-		baseEdit = l.kind === "del" && l.orphan === true;
-		return l.kind === "context" ? " " : l.kind === "add" ? "+" : "-";
-	});
+	return lines.map((l) =>
+		l.kind === "context" ? " " : l.kind === "add" ? "+" : "-",
+	);
 }
 
 /** A hunk as unified diff text, in git's order, with its heading. */

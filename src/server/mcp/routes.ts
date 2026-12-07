@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { JOIN } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
@@ -10,6 +9,7 @@ import { ACP_ON_FILE } from "../agent/join.js";
 import { prSlug } from "../home/facts.js";
 import type { HomeService } from "../home/homeService.js";
 import { StartedReviews } from "../home/started.js";
+import { lazyLoad } from "../lazyLoad.js";
 import { type SessionRegistry, UnknownReviewError } from "../registry.js";
 import type { Session } from "../session.js";
 import { slugify } from "../slug.js";
@@ -19,7 +19,7 @@ import {
 	listJoinable,
 	NO_HOME_ATTENTION,
 } from "./reviews.js";
-import { createMcpServer, type McpRequestContext } from "./server.js";
+import type { McpRequestContext } from "./server.js";
 import { isSafeOrigin, parseSessionToken, REVIEW_ID } from "./watch.js";
 
 /**
@@ -45,6 +45,30 @@ export interface McpRouteDeps {
 	/** The watcher's keep-alive period (tests). */
 	keepAliveMs?: number;
 }
+
+/**
+ * The MCP SDK (with zod and ajv) and crb's tools on it, loaded on the first
+ * /mcp request, not before crb serve listens: about 40% of the modules a
+ * start loaded, and no page needs them (CAR-433). serve.ts warms it a
+ * while after listening.
+ */
+export const loadMcp = lazyLoad(async () => {
+	const [server, http] = await Promise.all([
+		import("./server.js"),
+		import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
+	]);
+	return {
+		createMcpServer: server.createMcpServer,
+		StreamableHTTPServerTransport: http.StreamableHTTPServerTransport,
+	};
+});
+
+/** JSON-RPC's answer to a request crb couldn't handle. */
+const INTERNAL_ERROR = {
+	jsonrpc: "2.0",
+	error: { code: -32603, message: "Internal server error" },
+	id: null,
+} as const;
 
 /** This server as the request reached it: a proxy's origin, the Host, else baseUrl. */
 function originOf(
@@ -83,6 +107,14 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			remote: request.ip,
 			...spawnHeader(request),
 		};
+		let mcp: Awaited<ReturnType<typeof loadMcp>>;
+		try {
+			mcp = await loadMcp();
+		} catch (error) {
+			console.error(error);
+			return reply.code(500).send(INTERNAL_ERROR);
+		}
+		const { createMcpServer, StreamableHTTPServerTransport } = mcp;
 		const server = createMcpServer(deps, ctx);
 		const transport = new StreamableHTTPServerTransport({
 			sessionIdGenerator: undefined,
@@ -101,13 +133,7 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			console.error(error);
 			if (!reply.raw.headersSent) {
 				reply.raw.writeHead(500, { "content-type": "application/json" });
-				reply.raw.end(
-					JSON.stringify({
-						jsonrpc: "2.0",
-						error: { code: -32603, message: "Internal server error" },
-						id: null,
-					}),
-				);
+				reply.raw.end(JSON.stringify(INTERNAL_ERROR));
 			}
 		}
 	});

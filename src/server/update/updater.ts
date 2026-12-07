@@ -19,9 +19,11 @@ import {
 	type UpdateInfo,
 } from "../../shared/update.js";
 import type { UpdateNotes } from "../../shared/whatsNew.js";
+import { writeFileAtomic } from "../atomicFile.js";
 import { ConfigUnreadableError } from "../config.js";
 import { cacheDir, stateDir } from "../paths.js";
 import { BOOT_ID, type BuildInfo } from "../version.js";
+import { IdleWatch } from "./idle.js";
 import {
 	detectInstall,
 	type Install,
@@ -66,6 +68,16 @@ export type Channel = "rc" | "latest";
 export const CHECK_EVERY_MS = 60 * 60_000;
 
 /**
+ * How long a finished soft check (checkSoon: hovering or opening the
+ * offer, CAR-422) answers the next ones instead of asking the registry
+ * again: every tab's hovers share it, so pointing at the offer again and
+ * again never floods npm. The hourly and Global settings' checks don't
+ * start it: a hover right after one asks once more, which costs one
+ * request, and keeps the window measurable from the page.
+ */
+export const CHECK_FRESH_MS = 30_000;
+
+/**
  * How long crb keeps answering "restarting" before it stops: every open
  * page polls /api/update more often than this while an update is on offer
  * (UPDATE_WATCH_MS), so each shows the update and waits to reload.
@@ -75,13 +87,29 @@ const RESTART_GRACE_MS = 6_000;
 /** How long a service's install may run before it counts as failed. */
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 
+/**
+ * How often an auto-install looks again whether crb is idle (besides when
+ * a check ends, the last request ends or a tab clears).
+ */
+const AUTO_TICK_MS = 5_000;
+
+/** How long an exit waits for the requests under way to end, at most. */
+const DRAIN_MS = 30_000;
+const DRAIN_POLL_MS = 100;
+
+/** How long after crb may have turned idle it looks (QUIET_MS and a bit). */
+const QUIET_LOOK_MS = 1_200;
+
 /** How long the helper waits for crb to exit before giving up. */
 const HELPER_WAIT_MS = 60_000;
 
 /** A request the updater refuses (HTTP 409). */
 export class UpdateRefusedError extends Error {}
 
-/** A channel switch whose config.json write failed (HTTP 500, its reason). */
+/**
+ * A setting's config.json write failed (HTTP 500, its reason): the channel
+ * switch's, Auto-install's.
+ */
 export class ChannelSaveError extends Error {}
 
 /** The package directory this build runs from (dist/server/update/ → root), real. */
@@ -132,6 +160,8 @@ export interface UpdaterOptions {
 	/** Reads the remembered channel's file (default: fs; tests hold it). */
 	readChannelFile?: (file: string) => Promise<string>;
 	checkEveryMs?: number;
+	/** CHECK_FRESH_MS, other in tests. */
+	freshMs?: number;
 	service?: () => Promise<Service | null>;
 	/** Stops the server and exits with `code` (crb serve's shutdown). */
 	exit: (code: number) => void;
@@ -161,13 +191,42 @@ export interface UpdaterOptions {
 	platform?: NodeJS.Platform;
 	/** The clock lastChecked reads (tests). */
 	now?: () => Date;
+	/** config.json's `updates.autoInstall` (CAR-423): off unless true. */
+	autoInstall?: boolean;
+	/** Saves Global settings' Auto-install (config.json, updateConfig). */
+	saveAutoInstall?: (on: boolean) => Promise<void>;
+	/**
+	 * Where the last auto-install's version (and the one it started from)
+	 * is kept: never tried twice, and What's new after it.
+	 */
+	autoFile?: string;
+	/** Work outside requests an auto-install waits for (an agent's turn). */
+	busyElsewhere?: () => boolean;
+	/** The requests and tabs an auto-install waits for (app.ts feeds it). */
+	idle?: IdleWatch;
+	/** AUTO_TICK_MS, shorter in tests. */
+	autoTickMs?: number;
+	/** DRAIN_MS, shorter in tests. */
+	drainMs?: number;
 }
+
+/** What the auto-install file holds. */
+interface AutoRecord {
+	/** The newest version auto-install tried: never tried again. */
+	tried?: string;
+	/** The version it was tried from, until the next crb read it. */
+	from?: string;
+}
+
+const goodVersion = (v: unknown): v is string =>
+	typeof v === "string" && v.length <= 64 && parseVersion(v) !== null;
 
 /**
  * crb's self-update (CAR-108): asks npm for a newer version at start and
  * every CHECK_EVERY_MS (and when the Global settings page asks), and on
  * the reviewer's click installs exactly that version and restarts crb in
- * place. Never automatic. A failed check is only recorded (`checkError`),
+ * place; by itself only when Auto-install is on (CAR-423,
+ * autoInstallIfIdle). A failed check is only recorded (`checkError`),
  * for the Global settings page; the toast stays silent.
  */
 export class Updater {
@@ -185,6 +244,8 @@ export class Updater {
 	#service: Service | null = null;
 	#timer: NodeJS.Timeout | null = null;
 	#checking: Promise<void> | null = null;
+	/** When the last soft check finished (the clock's ms), for checkSoon. */
+	#softDone: number | null = null;
 	#channel: Channel;
 	/** The channel chosen (config.json, or the page since): over the remembered one. */
 	#chosen: Channel | null;
@@ -201,6 +262,23 @@ export class Updater {
 	readonly #o: UpdaterOptions;
 	readonly #now: () => Date;
 	readonly #notes: NotesCache;
+	/** Auto-install on (CAR-423). */
+	#auto: boolean;
+	/** The newest version auto-install tried (the auto file's). */
+	#tried: string | null = null;
+	/** This crb was auto-installed from `from`. */
+	#installed: { from: string; version: string } | null = null;
+	/**
+	 * The offer the last check confirmed (a successful answer naming it, not
+	 * deprecated): only that one is ever auto-installed.
+	 */
+	#confirmed: string | null = null;
+	#autoTimer: NodeJS.Timeout | null = null;
+	#autoSoon: NodeJS.Timeout | null = null;
+	#autoRunning = false;
+	#stopIdle: (() => void) | null = null;
+	/** Requests and tabs: what an auto-install waits for. */
+	readonly idle: IdleWatch;
 
 	constructor(options: UpdaterOptions) {
 		this.#o = options;
@@ -215,12 +293,18 @@ export class Updater {
 						fetchOfferedNotes(version, { registry: registryUrl(options.env) }));
 		this.#notes = new NotesCache(load);
 		this.#chosen = options.channel ?? null;
+		this.#auto = options.autoInstall === true;
+		this.idle = options.idle ?? new IdleWatch();
 		// Until start() reads the remembered one: the version's own.
 		this.#channel = options.channel ?? channelOf(options.build.version);
 	}
 
 	get #resultFile() {
 		return this.#o.resultFile ?? join(stateDir(), "update-result.json");
+	}
+
+	get #autoFile() {
+		return this.#o.autoFile ?? join(stateDir(), "auto-install.json");
 	}
 
 	get #logFile() {
@@ -237,6 +321,7 @@ export class Updater {
 			return;
 		}
 		await this.#readResult();
+		await this.#readAuto();
 		const sticky = await this.#stickyChannel(true);
 		// A switch that landed while the file was read wins (CAR-376).
 		this.#channel = this.#chosen ?? sticky;
@@ -247,11 +332,223 @@ export class Updater {
 		const every = this.#o.checkEveryMs ?? CHECK_EVERY_MS;
 		this.#timer = setInterval(() => void this.checkNow(), every);
 		this.#timer.unref();
+		this.#autoTimer = setInterval(
+			() => void this.autoInstallIfIdle(),
+			this.#o.autoTickMs ?? AUTO_TICK_MS,
+		);
+		this.#autoTimer.unref();
+		// The last request ended, a tab cleared: look once crb stayed quiet.
+		this.#stopIdle = this.idle.onChange(() => this.#autoLater());
 	}
 
 	stop(): void {
 		if (this.#timer) clearInterval(this.#timer);
 		this.#timer = null;
+		if (this.#autoTimer) clearInterval(this.#autoTimer);
+		this.#autoTimer = null;
+		if (this.#autoSoon) clearTimeout(this.#autoSoon);
+		this.#autoSoon = null;
+		this.#stopIdle?.();
+		this.#stopIdle = null;
+	}
+
+	/** An auto-install look once crb may have been quiet long enough. */
+	#autoLater(): void {
+		if (!this.#auto || this.#autoSoon || !this.#autoTimer) return;
+		this.#autoSoon = setTimeout(() => {
+			this.#autoSoon = null;
+			void this.autoInstallIfIdle();
+		}, QUIET_LOOK_MS);
+		this.#autoSoon.unref();
+	}
+
+	/**
+	 * Auto-install (CAR-423): when it is on, installs the offer the last
+	 * check confirmed (newer than the running version, not deprecated) if
+	 * crb is idle (no request under way nor for a moment, no tab with
+	 * something unsent, no agent in a turn), one-click Update is possible,
+	 * nothing is being installed, and auto-install never tried that
+	 * version (or a newer one) before. The version is recorded before the
+	 * install starts, so a failure (or a crash) never loops. Resolves
+	 * true when it started one. Never rejects.
+	 */
+	async autoInstallIfIdle(): Promise<boolean> {
+		if (!this.#autoReady()) return false;
+		this.#autoRunning = true;
+		const before = this.#tried;
+		let recorded = false;
+		try {
+			// Asked again right now: a version npm withdrew (deprecated) since
+			// the last check is never installed (the check drops it).
+			await this.checkNow();
+			const version = this.#available;
+			if (version === null || !this.#autoReady(true, true)) return false;
+			const record: AutoRecord = {
+				tried: version,
+				from: this.#o.build.version,
+			};
+			try {
+				await mkdir(dirname(this.#autoFile), { recursive: true });
+				await writeFileAtomic(this.#autoFile, `${JSON.stringify(record)}\n`);
+			} catch (error) {
+				// Unrecorded, it could loop: not tried.
+				const why = error instanceof Error ? error.message : String(error);
+				this.#log(
+					`[${new Date().toISOString()}] auto-install of ${version} skipped: ${why}\n`,
+				);
+				return false;
+			}
+			this.#tried = version;
+			recorded = true;
+			// Still idle and still this offer after the write: else the
+			// record goes back to what it was (not tried, no `from`).
+			if (this.#available !== version || !this.#autoReady(true)) {
+				this.#tried = before;
+				await this.#writeAuto(before);
+				return false;
+			}
+			this.#log(`[${new Date().toISOString()}] auto-install of ${version}\n`);
+			await this.update(version);
+			return true;
+		} catch {
+			// Shown like a failed Update (#failed); never retried.
+			if (recorded) await this.#writeAuto(this.#tried);
+			return false;
+		} finally {
+			this.#autoRunning = false;
+		}
+	}
+
+	/** The auto file with `tried` alone (no `from`: nothing is being installed). */
+	async #writeAuto(tried: string | null): Promise<void> {
+		await writeFileAtomic(
+			this.#autoFile,
+			`${JSON.stringify(tried ? { tried } : {})}\n`,
+		).catch(() => {});
+	}
+
+	/** An auto-install would start now but for crb's idleness. */
+	#autoCandidate(running = false, checkTried = !running): boolean {
+		const v = this.#available;
+		return (
+			this.#autoOffer() &&
+			v !== null &&
+			(!this.#autoRunning || running) &&
+			(!checkTried || this.#tried === null || isNewer(v, this.#tried))
+		);
+	}
+
+	/** An offer auto-install may take, but for what was tried and who runs. */
+	#autoOffer(): boolean {
+		const v = this.#available;
+		return (
+			this.#o.enabled &&
+			this.#auto &&
+			!this.#starting &&
+			this.#state === "idle" &&
+			v !== null &&
+			v === this.#confirmed &&
+			isNewer(v, this.#o.build.version) &&
+			this.#oneClick()
+		);
+	}
+
+	#autoReady(running = false, checkTried = !running): boolean {
+		return (
+			this.#autoCandidate(running, checkTried) &&
+			!this.#o.busyElsewhere?.() &&
+			this.idle.idle()
+		);
+	}
+
+	/** What an auto-install on its way waits for (UpdateInfo.autoWaiting). */
+	#autoWaiting(): UpdateInfo["autoWaiting"] {
+		const v = this.#available;
+		// Tried before (it failed, or crb didn't come back on it): never again.
+		if (
+			this.#autoOffer() &&
+			v !== null &&
+			this.#tried !== null &&
+			!isNewer(v, this.#tried)
+		) {
+			return "tried";
+		}
+		if (!this.#autoCandidate()) return null;
+		if (this.idle.busyTabs() > 0) return "unsent";
+		if (this.idle.inFlight() > 0 || this.#o.busyElsewhere?.()) return "busy";
+		return null;
+	}
+
+	/** The auto file: what was tried, and whether this crb is what it installed. */
+	async #readAuto(): Promise<void> {
+		let record: AutoRecord;
+		try {
+			const parsed = JSON.parse(
+				await readFile(this.#autoFile, "utf8"),
+			) as unknown;
+			if (typeof parsed !== "object" || parsed === null) return;
+			record = parsed as AutoRecord;
+		} catch {
+			return;
+		}
+		const tried = goodVersion(record.tried) ? record.tried : null;
+		this.#tried = tried;
+		if (record.from === undefined) return;
+		if (
+			tried !== null &&
+			goodVersion(record.from) &&
+			tried === this.#o.build.version
+		) {
+			this.#installed = { from: record.from, version: tried };
+		}
+		// Read once: a later restart doesn't say it again.
+		await writeFileAtomic(
+			this.#autoFile,
+			`${JSON.stringify(tried ? { tried } : {})}\n`,
+		).catch(() => {});
+	}
+
+	/**
+	 * Global settings' Auto-install (CAR-423): saves it (config.json's
+	 * `updates.autoInstall`, as a hand edit would) and follows it at once.
+	 * Turning it on is refused while checks are off or updates are by
+	 * hand; ChannelSaveError when the config can't be written (nothing
+	 * changes).
+	 */
+	async setAutoInstall(on: boolean): Promise<UpdateInfo> {
+		if (!this.#o.enabled) {
+			throw new UpdateRefusedError("Update checks are off");
+		}
+		if (on && this.#byHandReason() !== null) {
+			throw new UpdateRefusedError("Updates here are by hand");
+		}
+		try {
+			await this.#o.saveAutoInstall?.(on);
+		} catch (error) {
+			if (error instanceof ConfigUnreadableError) {
+				throw new UpdateRefusedError(error.message);
+			}
+			const why = error instanceof Error ? error.message : String(error);
+			throw new ChannelSaveError(`config.json not saved: ${why}`);
+		}
+		this.#auto = on;
+		if (on) this.#autoLater();
+		return this.info();
+	}
+
+	/**
+	 * What's new from the version auto-install started from to the running
+	 * one, from this build's own notes. UpdateRefusedError when this crb
+	 * wasn't auto-installed, NotesError when it has no notes.
+	 */
+	async installedNotes(): Promise<UpdateNotes> {
+		const installed = this.#installed;
+		if (!installed) throw new UpdateRefusedError("Nothing auto-installed");
+		const own = await (this.#o.ownNotes ?? runningBuildNotes)().catch(
+			() => null,
+		);
+		if (!own) throw new NotesError("No notes in this version");
+		return prepareUpdateNotes(installed.from, installed.version, own, null);
 	}
 
 	/**
@@ -311,7 +608,13 @@ export class Updater {
 					newer !== null && newer.length <= 64 && isNewer(newer, current)
 						? newer
 						: null;
-				if (valid !== null) this.#available = valid;
+				// Never while an update is under way: the version being
+				// installed stays the one every page shows and waits for.
+				const idle = this.#state === "idle" && !this.#starting;
+				// Auto-install takes only what this answer named and was
+				// applied as the offer (CAR-423).
+				this.#confirmed = answer && valid !== null && idle ? valid : null;
+				if (valid !== null && idle) this.#available = valid;
 				else if (
 					answer &&
 					this.#replaceOffer &&
@@ -333,8 +636,32 @@ export class Updater {
 			} finally {
 				this.#checking = null;
 			}
+			void this.autoInstallIfIdle();
 		})();
 		return this.#checking;
+	}
+
+	/**
+	 * A soft check (the offer's hover and What's new, CAR-422): none when
+	 * one finished within CHECK_FRESH_MS (its answer stands), else one (a
+	 * check under way is shared). Repeated, they ask the registry once per
+	 * window. Never rejects.
+	 */
+	checkSoon(): Promise<void> {
+		// An update under way: nothing to offer meanwhile.
+		if (this.#starting || this.#state !== "idle") return Promise.resolve();
+		const done = this.#softDone;
+		const fresh = this.#o.freshMs ?? CHECK_FRESH_MS;
+		if (
+			this.#checking === null &&
+			done !== null &&
+			this.#now().getTime() - done < fresh
+		) {
+			return Promise.resolve();
+		}
+		return (this.#checking ?? this.checkNow()).finally(() => {
+			this.#softDone = this.#now().getTime();
+		});
 	}
 
 	/** Resolves once the check under way (if any) is done; starts none. */
@@ -480,6 +807,9 @@ export class Updater {
 				isNewer(this.#o.build.version, this.#tagged)
 					? this.#tagged
 					: null,
+			autoInstall: this.#auto,
+			autoWaiting: this.#autoWaiting(),
+			installed: this.#installed,
 			install: this.#o.enabled ? (this.#o.install?.pm ?? null) : null,
 			byHand: reason !== null,
 			byHandReason: reason,
@@ -569,6 +899,8 @@ export class Updater {
 					this.#exitSoon(exitCode);
 				} else {
 					this.#failed = { version, tail: tailOf(output), command: display };
+					// crb goes on: nothing installed says "Updated" later.
+					if (this.#tried !== null) void this.#writeAuto(this.#tried);
 					this.#state = "idle";
 				}
 			})();
@@ -611,6 +943,7 @@ export class Updater {
 					tail: `The updater could not start: ${why}`,
 					command: display,
 				};
+				if (this.#tried !== null) void this.#writeAuto(this.#tried);
 				throw error;
 			} finally {
 				this.#starting = null;
@@ -623,11 +956,24 @@ export class Updater {
 		return done;
 	}
 
+	/**
+	 * Exits after RESTART_GRACE_MS, once no request is under way (at most
+	 * DRAIN_MS more): a reply posted while a service's install ran gets its
+	 * answer, never cut off (and sent again as a duplicate).
+	 */
 	#exitSoon(code: number): void {
-		setTimeout(
-			() => this.#o.exit(code),
-			this.#o.graceMs ?? RESTART_GRACE_MS,
-		).unref();
+		const drainUntil =
+			Date.now() +
+			(this.#o.graceMs ?? RESTART_GRACE_MS) +
+			(this.#o.drainMs ?? DRAIN_MS);
+		const exitWhenDrained = () => {
+			if (this.idle.inFlight() === 0 || Date.now() >= drainUntil) {
+				this.#o.exit(code);
+				return;
+			}
+			setTimeout(exitWhenDrained, DRAIN_POLL_MS).unref();
+		};
+		setTimeout(exitWhenDrained, this.#o.graceMs ?? RESTART_GRACE_MS).unref();
 	}
 
 	#log(text: string): void {
@@ -705,6 +1051,18 @@ export const serveChecksOff = (opts: {
 	!opts.canRestart ? "unavailable" : opts.configCheck ? null : "config";
 
 /**
+ * Test only: `$CRB_UPDATE_FRESH_MS`, a positive whole number of ms, over
+ * CHECK_FRESH_MS (an e2e test widens the window so a slow runner can't
+ * outlast it). Unset or anything else: null, the real window.
+ */
+export function freshMsFrom(env: NodeJS.ProcessEnv): number | null {
+	const raw = env.CRB_UPDATE_FRESH_MS?.trim();
+	if (!raw || !/^\d{1,10}$/.test(raw)) return null;
+	const ms = Number(raw);
+	return ms > 0 ? ms : null;
+}
+
+/**
  * The updater of this crb: on when it is a build npm served
  * (isFromNpm) and neither `$CRB_NO_UPDATE_CHECK` nor config.json's
  * `updates.check: false` turns it off (`off`: "config", or "unavailable"
@@ -715,6 +1073,9 @@ export function updaterFor(opts: {
 	off: ChecksOff | null;
 	channel?: Channel;
 	saveChannel?: (channel: Channel) => Promise<void>;
+	autoInstall?: boolean;
+	saveAutoInstall?: (on: boolean) => Promise<void>;
+	busyElsewhere?: () => boolean;
 	exit: (code: number) => void;
 	port: () => number;
 	env?: NodeJS.ProcessEnv;
@@ -729,13 +1090,18 @@ export function updaterFor(opts: {
 				? null
 				: "local-build");
 	const enabled = off === null;
+	const freshMs = freshMsFrom(env);
 	return new Updater({
 		build: opts.build,
 		enabled,
 		...(off ? { off } : {}),
 		install: enabled ? detectInstall(root) : null,
+		...(freshMs !== null ? { freshMs } : {}),
 		...(opts.channel ? { channel: opts.channel } : {}),
 		...(opts.saveChannel ? { saveChannel: opts.saveChannel } : {}),
+		...(opts.autoInstall ? { autoInstall: true } : {}),
+		...(opts.saveAutoInstall ? { saveAutoInstall: opts.saveAutoInstall } : {}),
+		...(opts.busyElsewhere ? { busyElsewhere: opts.busyElsewhere } : {}),
 		exit: opts.exit,
 		port: opts.port,
 		env,

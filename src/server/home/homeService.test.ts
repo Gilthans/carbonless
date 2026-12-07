@@ -18,11 +18,14 @@ import { Compactions } from "../review/compact.js";
 import type { StartedReview } from "./facts.js";
 import {
 	configAccess,
+	detailsStale,
 	FRESH_MS,
 	type HomeConfig,
 	HomeService,
 	KEEP_MS,
+	staleDetailsMs,
 } from "./homeService.js";
+import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
 // Each fake gh call is a node process: give a loaded machine time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -95,8 +98,14 @@ async function load(
 			const [owner = "", repo = ""] = name.split("/");
 			// As the page does: a first read still landing is asked again.
 			let answer = await home.repo(owner, repo, opts);
-			while (answer.complete === false) {
-				answer = await home.repo(owner, repo, { seen: answer.progress });
+			while (answer.complete === false || answer.refreshing) {
+				answer = await home.repo(
+					owner,
+					repo,
+					answer.refreshing
+						? { whole: true, wait: true }
+						: { seen: answer.progress },
+				);
 			}
 			return answer;
 		}),
@@ -139,6 +148,7 @@ const scenarioPrs = () => [
 		repo: "acme/api",
 		number: 3,
 		author: "alice",
+		created: iso(T0 - 9 * DAY),
 		updatedAt: iso(T0 - 3 * H),
 	}),
 	homePr({
@@ -250,6 +260,8 @@ describe("HomeService", () => {
 		expect(row(view, 8)?.reviewers).toEqual(["acme/backend"]);
 		expect(row(view, 8)?.people["acme/backend"]?.login).toBe("acme/backend");
 		expect(row(view, 3)?.reviewers).toEqual([]);
+		// When it was opened: GitHub's createdAt (CAR-453).
+		expect(row(view, 3)?.createdAt).toBe(iso(T0 - 9 * DAY));
 	});
 
 	it("an open PR whose set holds the viewer is in Your turn, whatever its role", async () => {
@@ -653,9 +665,11 @@ describe("HomeService", () => {
 		clock.now = T0 + 2 * 60_000 - 1;
 		await home.repo("acme", "api");
 		expect(listReads(fx.ghLog())).toEqual(["api"]);
-		// The period is up: the next ask, whoever's, reads.
+		// The period is up: the next ask, whoever's, reads (in the
+		// background: it answers at once, refreshing; CAR-415).
 		clock.now = T0 + 2 * 60_000;
-		await home.repo("acme", "api");
+		expect((await home.repo("acme", "api")).refreshing).toBe(true);
+		await home.repo("acme", "api", { wait: true });
 		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
 		// Refresh or Retry reads at once, however fresh the cache.
 		clock.now += 1000;
@@ -1438,5 +1452,258 @@ describe("HomeService, review round 1", () => {
 		// Retry reads at once.
 		await home.repo("acme", "api", { fresh: true });
 		expect(listReads(fx.ghLog())).toHaveLength(4);
+	});
+});
+
+describe("a repo read before answers its saved rows at once (CAR-415)", () => {
+	const many = (n: number) =>
+		Array.from({ length: n }, (_, i) =>
+			homePr({
+				repo: "acme/api",
+				number: i + 1,
+				author: "alice",
+				updatedAt: iso(T0 - (i + 1) * 60_000),
+			}),
+		);
+	/** The fake gh's details queries (one per batch). */
+	const batches = (log: string) =>
+		log.split("\n").filter((l) => /r0: repository/.test(l)).length;
+
+	/** Whether `p` has settled (polled: each fake gh call is a process). */
+	function tracked<T>(p: Promise<T>) {
+		const t = { done: false, value: undefined as T | undefined };
+		void p.then((v) => {
+			t.done = true;
+			t.value = v;
+		});
+		return t;
+	}
+
+	/**
+	 * N PRs read, then every one past its max age, the refresh's list query
+	 * held: the ask settles while it is held (it never waits on the read),
+	 * with every row; the details batches come after, in the background.
+	 */
+	async function staleAsk(n: number) {
+		const f = createHomeFixture({ repos: { "acme/api": { prs: many(n) } } });
+		fx = f;
+		const { home, clock } = service();
+		await load(home);
+		clock.now += DETAILS_MAX_AGE_MS + 1;
+		f.scenario({ hold: ["home:acme/api"] });
+		const before = f.ghLog().length;
+		const ask = tracked(home.repo("acme", "api"));
+		// The refresh's list query is out and held…
+		await expect
+			.poll(() => listReads(f.ghLog().slice(before)), { timeout: 20_000 })
+			.toEqual(["api"]);
+		// …and the ask has its answer meanwhile.
+		await expect.poll(() => ask.done, { timeout: 20_000 }).toBe(true);
+		const onPath = batches(f.ghLog().slice(before));
+		release(f.path, "home:acme/api");
+		const done = await home.repo("acme", "api", { wait: true });
+		const background = batches(f.ghLog().slice(before));
+		await f.cleanup();
+		fx = undefined;
+		return { answer: ask.value as RepoHome, onPath, done, background };
+	}
+
+	it("past the max age, N unchanged PRs: rows at once while the refresh is held, its details batches in the background, at N and 4N", async () => {
+		const small = await staleAsk(5);
+		const large = await staleAsk(20);
+		for (const [r, n] of [
+			[small, 5],
+			[large, 20],
+		] as const) {
+			expect(r.answer.rows).toHaveLength(n);
+			expect(r.answer).toMatchObject({ complete: true, refreshing: true });
+			expect(r.onPath).toBe(0);
+			// The refresh read every PR's details again, after the answer.
+			expect(r.done).toMatchObject({ complete: true, refreshing: false });
+			expect(r.done.rows).toHaveLength(n);
+		}
+		expect(small.background).toBe(1);
+		expect(large.background).toBe(1);
+	});
+
+	it("a background refresh that fails keeps the rows and says why on the wait ask; the backoff holds", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+		const { home, clock } = service({ minutes: 2 });
+		const good = repoOf(await load(home), "acme/api") as RepoHome;
+		const numbers = (r: RepoHome) => r.rows.map((x) => x.number).sort();
+		// Held: the plain ask's answer never races the failing read.
+		fx.scenario({ rateLimited: true, hold: ["home:acme/api"] });
+		clock.now += 2 * 60_000;
+		const at = await home.repo("acme", "api");
+		expect(at).toMatchObject({ refreshing: true, error: null, failures: 0 });
+		expect(numbers(at)).toEqual(numbers(good));
+		release(fx.path, "home:acme/api");
+		const failed = await home.repo("acme", "api", { wait: true });
+		expect(failed).toMatchObject({
+			refreshing: false,
+			complete: true,
+			error: expect.stringMatching(/rate limit/i),
+			failures: 1,
+			refreshedAt: good.refreshedAt,
+		});
+		expect(numbers(failed)).toEqual(numbers(good));
+		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
+		// One failure: 4 min from the failed read's end. Asks inside it read nothing.
+		clock.now += 4 * 60_000 - 1;
+		const inside = await home.repo("acme", "api");
+		expect(inside).toMatchObject({ refreshing: false, failures: 1 });
+		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
+	});
+
+	it("two tabs and a wait ask during a held refresh share one read", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: many(3) } } });
+		const { home, clock } = service();
+		await load(home);
+		clock.now += 3 * 60_000;
+		fx.scenario({ hold: ["home:acme/api"] });
+		const [a, b] = await Promise.all([
+			home.repo("acme", "api"),
+			home.repo("acme", "api"),
+		]);
+		expect(a.refreshing && b.refreshing).toBe(true);
+		const waiting = tracked(home.repo("acme", "api", { wait: true }));
+		await expect
+			.poll(() => listReads(fx?.ghLog() ?? ""), { timeout: 20_000 })
+			.toEqual(["api", "api"]);
+		expect(waiting.done).toBe(false);
+		release(fx.path, "home:acme/api");
+		await expect.poll(() => waiting.done, { timeout: 20_000 }).toBe(true);
+		expect(waiting.value?.refreshing).toBe(false);
+		expect(listReads(fx.ghLog())).toEqual(["api", "api"]);
+	});
+
+	it("a PR whose updatedAt moved is read again in the background; a `wait` ask gets it once in", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: many(3) } } });
+		const { home, clock } = service();
+		await load(home);
+		clock.now += 3 * 60_000;
+		bumpHomePr(fx.path, "acme/api", 2, iso(clock.now - 1000), "bob");
+		fx.scenario({ hold: ["home:acme/api"] });
+		const at = await home.repo("acme", "api");
+		expect(at.refreshing).toBe(true);
+		expect(at.rows.find((r) => r.number === 2)?.updatedAt).toBe(
+			iso(T0 - 2 * 60_000),
+		);
+		const waiting = home.repo("acme", "api", { wait: true });
+		release(fx.path, "home:acme/api");
+		const done = await waiting;
+		expect(done.refreshing).toBe(false);
+		expect(done.rows.find((r) => r.number === 2)?.updatedAt).toBe(
+			iso(clock.now - 1000),
+		);
+		// Only the moved PR was read again (the others' facts are young).
+		const read = [...fx.ghLog().matchAll(/p(\d+): pullRequest/g)].map((m) =>
+			Number(m[1]),
+		);
+		expect(read.filter((n) => n === 2)).toHaveLength(2);
+		expect(read.filter((n) => n !== 2).sort()).toEqual([1, 3]);
+	});
+
+	it("Refresh (fresh) still answers once its read is done", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: many(2) } } });
+		const { home, clock } = service();
+		await load(home);
+		clock.now += 3 * 60_000;
+		bumpHomePr(fx.path, "acme/api", 1, iso(clock.now - 1000), "bob");
+		const r = await home.repo("acme", "api", { fresh: true });
+		expect(r.refreshing).toBe(false);
+		expect(r.rows.find((x) => x.number === 1)?.updatedAt).toBe(
+			iso(clock.now - 1000),
+		);
+	});
+});
+
+describe("rows whose saved details are old (CAR-415, option B)", () => {
+	it("old at staleDetailsMs, not a millisecond before: the details max age plus the longer of 30 min and refresh.minutes, plus 5 min", () => {
+		for (const minutes of [2, 60]) {
+			const at = staleDetailsMs(minutes);
+			expect(detailsStale(T0 - at, T0, minutes)).toBe(true);
+			expect(detailsStale(T0 - at + 1, T0, minutes)).toBe(false);
+			expect(detailsStale(T0, T0, minutes)).toBe(false);
+		}
+		// Plus 5 min for a read's own duration (the period counts from its end).
+		expect(staleDetailsMs(2)).toBe(DETAILS_MAX_AGE_MS + 35 * 60_000);
+		expect(staleDetailsMs(60)).toBe(DETAILS_MAX_AGE_MS + 65 * 60_000);
+	});
+
+	const three = () =>
+		[1, 2, 3].map((n) =>
+			homePr({
+				repo: "acme/api",
+				number: n,
+				author: "alice",
+				updatedAt: iso(T0 - n * 60_000),
+			}),
+		);
+	it("refresh.minutes = 60: a tab asking every refresh.minutes never sees a row greyed", async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: three() } } });
+		const { home, clock } = service({ minutes: 60 });
+		await load(home);
+		// Just short of each hour: a PR whose max age is 2 h is due only at
+		// the ask after, 2 h 59 min after its read.
+		for (let hour = 1; hour <= 6; hour++) {
+			clock.now = T0 + hour * H - 60_000;
+			const at = await home.repo("acme", "api");
+			expect(
+				at.rows.filter((r) => r.stale !== undefined),
+				`at ${hour} h`,
+			).toEqual([]);
+			if (at.refreshing) await home.repo("acme", "api", { wait: true });
+		}
+	});
+
+	/** PRs 1 and 3 read at T0, PR 2 an hour later; now past staleDetailsMs for 1 and 3 only. */
+	async function aged() {
+		const f = createHomeFixture({ repos: { "acme/api": { prs: three() } } });
+		fx = f;
+		const { home, clock } = service();
+		await load(home);
+		clock.now = T0 + H;
+		bumpHomePr(f.path, "acme/api", 2, iso(clock.now - 1000), "bob");
+		await home.repo("acme", "api", { fresh: true });
+		clock.now = T0 + staleDetailsMs(2);
+		return { f, home };
+	}
+	const staleOf = (r: RepoHome) =>
+		Object.fromEntries(
+			[...r.rows]
+				.sort((a, b) => a.number - b.number)
+				.map((x) => [x.number, x.stale ?? null]),
+		);
+
+	it("while its repo's refresh is out: old rows say refreshing, a fresh one nothing; done, none", async () => {
+		const { f, home } = await aged();
+		f.scenario({ hold: ["home:acme/api"] });
+		const at = await home.repo("acme", "api");
+		expect(at.refreshing).toBe(true);
+		expect(staleOf(at)).toEqual({ 1: "refreshing", 2: null, 3: "refreshing" });
+		release(f.path, "home:acme/api");
+		const done = await home.repo("acme", "api", { wait: true });
+		expect(done.refreshing).toBe(false);
+		expect(staleOf(done)).toEqual({ 1: null, 2: null, 3: null });
+	});
+
+	it("a refresh that fails leaves the old rows unrefreshed (not greyed, not fresh)", async () => {
+		const { f, home } = await aged();
+		// Held: the plain ask's answer never races the failing read.
+		f.scenario({ rateLimited: true, hold: ["home:acme/api"] });
+		const at = await home.repo("acme", "api");
+		expect(staleOf(at)).toEqual({ 1: "refreshing", 2: null, 3: "refreshing" });
+		release(f.path, "home:acme/api");
+		const failed = await home.repo("acme", "api", { wait: true });
+		expect(failed).toMatchObject({
+			refreshing: false,
+			error: expect.stringMatching(/rate limit/i),
+		});
+		expect(staleOf(failed)).toEqual({
+			1: "unrefreshed",
+			2: null,
+			3: "unrefreshed",
+		});
 	});
 });

@@ -8,6 +8,7 @@ import {
 	ATTENTION_WINDOW,
 	DETAILS_BATCH,
 	DETAILS_MAX_AGE_MS,
+	detailsMaxAge,
 	FIRST_BATCH,
 	fetchPrDetails,
 	fetchRepoPrs,
@@ -106,6 +107,19 @@ describe("mapPrNode", () => {
 		expect(
 			mapPrNode("acme", "api", homePr({ ...base, checks: "SUCCESS" }))?.checks,
 		).toBe("passing");
+	});
+
+	it('maps GitHub\'s createdAt; a node without one reads as "" (CAR-453)', () => {
+		const node = homePr({
+			repo: "acme/api",
+			number: 3,
+			author: "a",
+			created: iso(NOW - 3 * DAY),
+			updatedAt: iso(NOW),
+		});
+		expect(mapPrNode("acme", "api", node)?.createdAt).toBe(iso(NOW - 3 * DAY));
+		const { createdAt: _, ...without } = node;
+		expect(mapPrNode("acme", "api", without)?.createdAt).toBe("");
 	});
 
 	it("a merged PR's closedAt is its merge time; odd nodes are skipped", () => {
@@ -452,6 +466,76 @@ describe("fetchRepoPrs (fake gh)", () => {
 			iso(NOW + 1000),
 		);
 		expect(again).toHaveLength(4);
+	});
+
+	it("facts read together expire spread out, a batch a read: never all at once, never a query for a PR or two (CAR-415)", async () => {
+		const n = 40;
+		const prs = Array.from({ length: n }, (_, i) => open(i + 1));
+		fx = createHomeFixture({ repos: { "acme/api": { prs } } });
+		const first = await fetchRepoPrs("acme", "api", SINCE, { now: NOW });
+		const known = new Map<number, Known>(
+			first.map((f) => [f.number, { facts: f, readAt: NOW }]),
+		);
+		// Every max age lies in (3/4, 1] of DETAILS_MAX_AGE_MS.
+		for (let k = 1; k <= 1000; k++) {
+			expect(detailsMaxAge(k)).toBeGreaterThan(0.75 * DETAILS_MAX_AGE_MS);
+			expect(detailsMaxAge(k)).toBeLessThanOrEqual(DETAILS_MAX_AGE_MS);
+		}
+		const readAt = async (now: number) => {
+			const before = fx.ghLog().length;
+			const got = await fetchRepoPrs("acme", "api", SINCE, { known, now });
+			expect(got).toHaveLength(n);
+			const calls = fx.ghLog().slice(before);
+			return {
+				batches: calls.split("\n").filter((l) => /r0: repository/.test(l))
+					.length,
+				read: [...calls.matchAll(/p(\d+): pullRequest/g)]
+					.map((m) => Number(m[1]))
+					.sort((a, b) => a - b),
+			};
+		};
+		// Before any PR's own max age: nothing read again.
+		expect(await readAt(NOW + 0.74 * DETAILS_MAX_AGE_MS)).toEqual({
+			batches: 0,
+			read: [],
+		});
+		// Some are due: one batch, the due ones and those nearest their max
+		// age (all read at once here: the shortest max ages).
+		const at = 0.8 * DETAILS_MAX_AGE_MS;
+		const numbers = prs.map((p) => p.number);
+		const due = numbers.filter((k) => detailsMaxAge(k) <= at);
+		expect(due.length).toBeGreaterThan(0);
+		expect(due.length).toBeLessThan(DETAILS_BATCH);
+		const nearest = [...numbers]
+			.sort((a, b) => detailsMaxAge(a) - detailsMaxAge(b) || a - b)
+			.slice(0, DETAILS_BATCH)
+			.sort((a, b) => a - b);
+		const { batches, read } = await readAt(NOW + at);
+		expect(batches).toBe(1);
+		expect(read).toEqual(nearest);
+		for (const k of due) expect(read).toContain(k);
+	});
+
+	it("a read of moved PRs alone fills no batch: the ripe ones wait for their own age (CAR-415)", async () => {
+		const prs = Array.from({ length: 10 }, (_, i) => open(i + 1));
+		fx = createHomeFixture({ repos: { "acme/api": { prs } } });
+		const first = await fetchRepoPrs("acme", "api", SINCE, { now: NOW });
+		const known = new Map<number, Known>(
+			first.map((f) => [f.number, { facts: f, readAt: NOW }]),
+		);
+		// Ripe (past 3/4 of their age), none due yet; PR 3 moves.
+		const now = NOW + 0.74 * DETAILS_MAX_AGE_MS;
+		bumpHomePr(fx.path, "acme/api", 3, iso(now - 1000), "bob");
+		const before = fx.ghLog().length;
+		const got = await fetchRepoPrs("acme", "api", SINCE, { known, now });
+		const read = [
+			...fx
+				.ghLog()
+				.slice(before)
+				.matchAll(/p(\d+): pullRequest/g),
+		].map((m) => Number(m[1]));
+		expect(read).toEqual([3]);
+		expect(got).toHaveLength(10);
 	});
 
 	it("with listedSince, stops listing at known history and keeps the rest", async () => {

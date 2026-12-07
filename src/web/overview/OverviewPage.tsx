@@ -66,6 +66,8 @@ import {
 	revalidateOverviewQuery,
 	sessionQuery,
 } from "../api";
+import { SkullGlyph } from "../brand/Calavera";
+import { FiligreeLabel } from "../brand/Filigree";
 import { type FilesSearch, threadTarget } from "../files/landing";
 import { WhitespaceLeftOut } from "../files/ProgressBar";
 import {
@@ -353,7 +355,7 @@ function OverviewFrames({ bar }: { bar: (width: string) => ReactNode }) {
 						className="rounded-xl border border-line bg-surface"
 					>
 						<div className="rounded-t-xl border-b border-line bg-raised px-4 py-3 text-center text-[0.8125rem] font-semibold tracking-[0.2em] text-label uppercase">
-							{label}
+							<FiligreeLabel label={label} />
 						</div>
 						<div className="space-y-2.5 px-4 py-4">
 							{bar("w-2/3")}
@@ -535,7 +537,12 @@ function Description({ pr }: { pr: PrOverview }) {
 		return () => el.removeEventListener("focusin", reveal);
 	}, [box, clipped]);
 	if (!html && !text) {
-		return <p className="text-sm text-muted italic">No description</p>;
+		return (
+			<p className="text-sm text-muted italic">
+				<SkullGlyph className="mr-1.5" />
+				No description
+			</p>
+		);
 	}
 	return (
 		<div>
@@ -635,7 +642,12 @@ function Column(props: { icon: Icon; title: string; children: ReactNode }) {
 }
 
 function None() {
-	return <p className="mt-1 text-sm text-faint">None</p>;
+	return (
+		<p className="mt-1 text-sm text-faint">
+			<SkullGlyph className="mr-1.5" />
+			None
+		</p>
+	);
 }
 
 /**
@@ -1335,7 +1347,10 @@ function ThreadGroup(props: {
 					<SkeletonBar className="w-32" />
 				) : props.threads === undefined ? null : threads.length === 0 &&
 					draftCount === 0 ? (
-					<p className="text-sm text-faint">No threads</p>
+					<p className="text-sm text-faint">
+						<SkullGlyph className="mr-1.5" />
+						No threads
+					</p>
 				) : (
 					<ul
 						aria-label="Thread counts"
@@ -1410,6 +1425,7 @@ function ThreadGroup(props: {
 					listed.length === 0 &&
 					shownFilter !== "drafts" && (
 						<p className="text-sm text-faint">
+							<SkullGlyph className="mr-1.5" />
 							{showResolved ? "No resolved threads" : "No unresolved threads"}
 						</p>
 					)}

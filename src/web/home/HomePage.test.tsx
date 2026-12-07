@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HomeRow } from "../../shared/home";
 import { newQueryClient } from "../queryClient";
+import { pokeExtension } from "../settings/extensionBridge";
 import { HomePage } from "./HomePage";
 import { HOME_STORAGE_KEY, persistHome } from "./homePersist";
 import { Section } from "./Section";
@@ -31,7 +32,13 @@ import {
 	view,
 } from "./testing";
 
+vi.mock("../settings/extensionBridge", () => ({
+	pokeExtension: vi.fn(async () => {}),
+}));
+
 afterEach(() => {
+	vi.useRealTimers();
+	vi.mocked(pokeExtension).mockClear();
 	cleanup();
 	vi.unstubAllGlobals();
 	for (const stop of stops.splice(0)) stop();
@@ -188,7 +195,7 @@ describe("HomePage", () => {
 			"Checks passing",
 			"Changes requested",
 			"2 unresolved threads",
-			"Author: tomer",
+			"Authored by tomer",
 		]) {
 			expect(within(r).getByRole("img", { name })).toBeInTheDocument();
 		}
@@ -208,7 +215,9 @@ describe("HomePage", () => {
 		expect(within(turn).getByTestId("avatar-noa")).not.toHaveAttribute(
 			"data-me",
 		);
-		expect(r.querySelector("time")).toHaveTextContent("1 hour ago");
+		expect(r.querySelector("[data-col=updated] time")).toHaveTextContent(
+			"1 hour ago",
+		);
 	});
 
 	it("shows a note on its own line under the title, one line at most, the whole of it in its tooltip", async () => {
@@ -279,7 +288,7 @@ describe("HomePage", () => {
 		expect(headers).toHaveLength(1);
 		const header = headers[0] as HTMLElement;
 		// Only where the rows are columns (lg up); a phone's stacked rows have none.
-		expect(header).toHaveClass("hidden", "lg:flex");
+		expect(header).toHaveClass("hidden", "lg:block");
 		const cols = [...header.querySelectorAll<HTMLElement>("[data-col]")];
 		expect(cols.map((c) => c.textContent)).toEqual([
 			"Repo",
@@ -287,6 +296,7 @@ describe("HomePage", () => {
 			"Status",
 			"Turn",
 			"Reviewed",
+			"Created",
 			"Updated",
 		]);
 		const width = (el: Element) =>
@@ -301,7 +311,7 @@ describe("HomePage", () => {
 		}
 	});
 
-	it("leaves the author out on Mine; an untaken PR shows its author holding the turn", async () => {
+	it("shows the author on Mine too (before the title, CAR-453); an untaken PR shows its author holding the turn", async () => {
 		fakeApi(
 			view({
 				mine: [row({ title: "Mine", author: person("dan") })],
@@ -316,9 +326,7 @@ describe("HomePage", () => {
 		);
 		renderWithQuery(<HomePage />);
 		await screen.findByText("Free");
-		expect(
-			within(section("Mine")).queryByRole("img", { name: /^Author/ }),
-		).toBeNull();
+		within(section("Mine")).getByRole("img", { name: "Authored by dan" });
 		expect(
 			within(section("Up for grabs")).getByRole("img", {
 				name: "tomer: request review",
@@ -350,7 +358,9 @@ describe("HomePage", () => {
 		expect(
 			within(r).getByRole("img", { name: "37 of 120 lines reviewed" }),
 		).toHaveTextContent("37 / 120");
-		expect(r.querySelector("time")).toHaveTextContent("1 hour ago");
+		expect(r.querySelector("[data-col=updated] time")).toHaveTextContent(
+			"1 hour ago",
+		);
 		expect(within(r).getByRole("link", { name: /A change/ })).toHaveAttribute(
 			"href",
 			"/r/01REV",
@@ -691,7 +701,7 @@ describe("HomePage", () => {
 		within(p).getByRole("img", { name: "New commits since your review" });
 	});
 
-	it("Your turn lists the viewer's rows first with their role icon", async () => {
+	it("Your turn lists the viewer's rows first with their author first (CAR-453)", async () => {
 		fakeApi(
 			view({
 				turn: inOrder([
@@ -722,20 +732,17 @@ describe("HomePage", () => {
 			HTMLElement,
 			HTMLElement,
 		];
-		const role = within(own).getByTestId("row-role");
-		expect(role).toHaveAccessibleName("Your PR");
+		// The author before the title, ringed for the viewer, in every
+		// section (no "Your PR"/"Reviewing" icon any more).
+		const author = within(own).getByRole("img", { name: "Authored by dan" });
+		expect(author.querySelector("[data-me]")).not.toBeNull();
 		// Focusable: a tap opens its tooltip too.
-		expect(role).toHaveAttribute("tabindex", "0");
-		await userEvent.hover(role);
-		expect(await shownTooltip()).toHaveTextContent("Your PR");
-		expect(within(asked).getByTestId("row-role")).toHaveAccessibleName(
-			"Reviewing",
-		);
-		// Their own PR leaves the author out here too.
-		expect(within(own).queryByRole("img", { name: /^Author/ })).toBeNull();
-		within(asked).getByRole("img", { name: "Author: tomer" });
-		// Other sections' rows carry no role icon.
-		expect(within(section("Mine")).queryByTestId("row-role")).toBeNull();
+		expect(author).toHaveAttribute("tabindex", "0");
+		await userEvent.hover(author);
+		expect(await shownTooltip()).toHaveTextContent("Authored by dan");
+		within(asked).getByRole("img", { name: "Authored by tomer" });
+		within(section("Mine")).getByRole("img", { name: "Authored by dan" });
+		expect(screen.queryByTestId("row-role")).toBeNull();
 	});
 
 	it("a row's holders show where the Turn cell was", async () => {
@@ -1031,5 +1038,92 @@ describe("Your turn while loading", () => {
 			"italic",
 		);
 		expect(within(region).queryByTestId("row-skeleton")).toBeNull();
+	});
+});
+
+describe("HomePage tells the extension when your turn changes", () => {
+	const ANNOTATE = "POST /api/home/prs/acme/api/7/annotations";
+	const turnRow = (number: number, repo = "api") =>
+		row({ number, repo, title: `PR ${number}` });
+	const settle = async (ms = 1000) => {
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	};
+
+	it("pokes once, 1 s after every repo answered, and not again for the same set", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		fakeApi(view({ turn: [turnRow(1), turnRow(2, "console")] }));
+		renderWithQuery(<HomePage />);
+		await screen.findByText("PR 2");
+		expect(pokeExtension).not.toHaveBeenCalled();
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+		await settle(5000);
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not poke while a repo is still loading, then pokes with the full set", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const gate = held();
+		fakeApi(view({ turn: [turnRow(1), turnRow(2, "console")] }), {
+			"GET /api/home/repos/acme/console": async () => {
+				await gate.gate;
+				return repoAnswer(
+					view({ turn: [turnRow(1), turnRow(2, "console")] }),
+					"acme/console",
+				);
+			},
+		});
+		renderWithQuery(<HomePage />);
+		await screen.findByText("PR 1");
+		await settle(5000);
+		expect(pokeExtension).not.toHaveBeenCalled();
+		gate.release();
+		await screen.findByText("PR 2");
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+	});
+
+	it("counts every repo of the view, not the repo filter's subset", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		fakeApi(view({ turn: [turnRow(1), turnRow(2, "console")] }));
+		renderWithQuery(<HomePage repo="acme/api" onRepo={() => {}} />);
+		await screen.findByText("PR 1");
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+	});
+
+	it("pokes again when a snooze takes a row out of your turn", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const r = row({
+			number: 7,
+			title: "Seven",
+			attention: attention([holder("dan")]),
+			people: { dan: person("dan") },
+		});
+		fakeApi(view({ turn: [r] }), {
+			[ANNOTATE]: () => ({
+				...r,
+				hidden: "snoozed",
+				annotations: {
+					snooze: { until: ago(-60), wakeOnActivity: true, at: ago(0) },
+				},
+			}),
+		});
+		renderWithQuery(<HomePage />);
+		await screen.findByText("Seven");
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(1);
+		await userEvent.click(screen.getByRole("button", { name: "Snooze" }));
+		await userEvent.click(
+			within(screen.getByRole("dialog", { name: "Snooze" })).getByRole(
+				"button",
+				{ name: /Tomorrow/ },
+			),
+		);
+		await waitFor(() => expect(screen.queryByText("Seven")).toBeNull());
+		await settle();
+		expect(pokeExtension).toHaveBeenCalledTimes(2);
 	});
 });

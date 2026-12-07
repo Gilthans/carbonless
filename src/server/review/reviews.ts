@@ -15,7 +15,11 @@ import { readBlob, readRef } from "../catFile.js";
 import { clonePathIn } from "../clone.js";
 import { buildSnapshot } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
-import { type CompactResult, compactReview } from "./compact.js";
+import {
+	type CompactResult,
+	compactReview,
+	convertProgress,
+} from "./compact.js";
 import {
 	type CarriedEvent,
 	type CrbEvent,
@@ -32,12 +36,14 @@ import {
 	type ShapeCode,
 } from "./events.js";
 import {
+	foldChecked,
 	foldLegacy,
 	foldProgress,
 	legacyPatchsets,
 	type PatchsetRecord,
 	type ProgressState,
 } from "./fold.js";
+import { CarryVerdicts } from "./lineMarks.js";
 import { carriesOf, lineCarriesOf, lineWrite } from "./lineWrite.js";
 import { pruneOlderThan, STAMP_MAX_AGE_MS } from "./refStamp.js";
 import { RefConflictError, RefStore } from "./refStore.js";
@@ -237,6 +243,11 @@ export class ReviewService {
 	readonly #folds = new Map<string, ProgressState>();
 	/** Snapshots the default source built, by snapshot id. */
 	readonly #built = new Map<string, Promise<Snapshot>>();
+	/**
+	 * Chained carries' content-check verdicts (CAR-443): an earlier patch
+	 * set's snapshot is built once for them, never again for a fold.
+	 */
+	readonly #verdicts = new CarryVerdicts();
 
 	constructor(
 		private readonly store: RefStore,
@@ -299,9 +310,11 @@ export class ReviewService {
 
 	/**
 	 * The snapshots folding `events` for `need` takes (legacyPatchsets),
-	 * besides `known`: one that can't be built is left out (its old marks
-	 * read unreviewed: fail closed). Built only when asked for: a review
-	 * written since CAR-373 needs none.
+	 * besides `known`, and those a chained carry's source needs while no
+	 * verdict of its checks is kept (foldChecked, CAR-443): one that can't
+	 * be built is left out (its old marks read unreviewed, its carried
+	 * lines carry no further: fail closed). Built only when asked for: a
+	 * review written since CAR-373 needs none beyond those.
 	 */
 	async #snapshotsFor(
 		reviewId: string,
@@ -323,7 +336,14 @@ export class ReviewService {
 					}
 				}),
 		);
-		return out;
+		const { snapshots } = await foldChecked(
+			events,
+			out,
+			need,
+			this.#verdicts,
+			(record) => this.#source(record, reviewId, slug),
+		);
+		return snapshots;
 	}
 
 	/**
@@ -353,10 +373,14 @@ export class ReviewService {
 			known,
 			need,
 		);
-		const folded = foldProgress(events, snapshots, need);
+		const folded = foldProgress(events, snapshots, need, this.#verdicts);
 		// Kept only when every snapshot it needed was there: one that failed
 		// to build is tried again on the next read.
-		if (tip !== null && wanted.every((r) => snapshots.has(r.revision))) {
+		if (
+			tip !== null &&
+			folded.unchecked.size === 0 &&
+			wanted.every((r) => snapshots.has(r.revision))
+		) {
 			if (this.#folds.size >= MAX_FOLDS) {
 				const oldest = this.#folds.keys().next().value;
 				if (oldest !== undefined) this.#folds.delete(oldest);
@@ -433,6 +457,22 @@ export class ReviewService {
 	 */
 	compact(reviewId: string, actor: string): Promise<CompactResult> {
 		return compactReview(this.store, reviewId, actor);
+	}
+
+	/**
+	 * Rewrites the reviewer's progress ref from old-format marks to line
+	 * marks, when it holds any and the result folds the same (CAR-383,
+	 * compact.ts convertProgress). Its snapshots are its own, built from
+	 * the pins, never this service's shared ones: a page's read never waits
+	 * on a build started at background priority (an earlier patch set may
+	 * be built twice). True when the ref was rewritten (converted, or a
+	 * mismatch recorded).
+	 */
+	async convertOldMarks(reviewId: string, slug: string): Promise<boolean> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		const done = await convertProgress(this.store, reviewId, slug);
+		return done !== null;
 	}
 
 	/**
@@ -700,7 +740,12 @@ export class ReviewService {
 		// take writes and the stamps must follow the new tip's events. A mark
 		// never lands silently on a patch set that became read-only (CAR-229).
 		await this.store.appendBuilt(ref, slug, (current) => {
-			const folded = foldProgress(current, lookup, [snapshot.revision]);
+			const folded = foldProgress(
+				current,
+				lookup,
+				[snapshot.revision],
+				this.#verdicts,
+			);
 			checkWritable(folded, snapshot);
 			const stamp = stamper(current);
 			// Every change of the call in one commit: a reader (a reload, another

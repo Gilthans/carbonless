@@ -830,6 +830,16 @@ earlier events" (the Load more button's style) sits above the rail.
 
 ## Flair
 
+- **Filigree (CAR-390).** Section labels sit between two mirrored
+  flourishes (`src/web/brand/Filigree.tsx`): swirls, petals and dots from
+  `label` to `magenta`. `FiligreeLabel` centres them on Overview's sections
+  (and their loading frames), Final Verdict's Blockers and Reviews, and the
+  verdict card, whose header is Overview's (the standing verdict a subtitle
+  under the title), Global settings' sections (Overview's heading bar,
+  `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
+  clear of Close, and its groups, small); Home's section labels take a
+  smaller `Flourish` pair.
+  Hidden from assistive tech; they shrink on a phone so a label never wraps.
 - **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
   Request changes, and "You approved / commented / requested changes", show a
   small sugar skull (smiling, talking, stern) in the choice's own colour, in
@@ -877,6 +887,16 @@ earlier events" (the Load more button's style) sits above the rail.
   handle. Skeleton bars
   sweep a faint magenta, yellow, teal band over the overlay grey
   (`.skeleton-sweep`, `index.css`). Both hold still under reduced motion.
+- **File header splash (CAR-388).** Each file header on Files changed has a
+  paint splash flung in from the left, seeded by the file's path (same file,
+  same splash) in three brand hues (`src/web/brand/splashShapes.ts`, `Splash.tsx`).
+  It paints as a tint (`mix-blend-color`: the paint's hue at the header's
+  lightness), so text keeps its contrast while the paint reads clearly,
+  under a band of the header's own colour (`splash-band`: `--splash-bg` at
+  `--splash-band`, 35% raised, 50% finished; theme.test.ts). On a phone it
+  spans the whole header.
+  The review title gets one from each side (`TitleSplash`, seeded by the
+  review) under a 55% band of the header's surface.
 - **Marigold bloom** (`src/web/brand/Bloom.tsx`, CAR-401). The reviewer's
   own mark finishing a file opens a small marigold on its header's status
   icon (a since view's gone file, which has none: on its toggle; 450 ms;
@@ -888,4 +908,20 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
+- **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
+  off: the header's green wash) dries to a stain: the same seed's splash
+  without its flung lines, two drops in three, its blobs flattened into
+  pools, in `ok-fill` and `ok` only (green already means done there; a
+  violet stain would read as the brand violet of a bright splash). Its
+  header keeps the band every finished header has; the stain alone says
+  dried: multiplied (`mix-blend-multiply`) rather than tinted, so it
+  darkens the wash into damp pools (text only gains contrast,
+  `theme.test.ts`), where the wet paint's tint keeps the wash's lightness.
 - **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), a ~3px stroke in a 14px slot, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.
+- **Empty states (CAR-405).** An empty answer gets a sugar skull
+  (`src/web/brand/Calavera.tsx`): the full calavera, its one eye the
+  logo's magnifier, beside a picker's "No matches"; a 1em `SkullGlyph` in
+  the text's colour before the short ones ("None", "No threads", "Nothing
+  to read", ...). The not-found page's calavera has the `lost` face
+  (cracked lens, no handle, frown): an error never looks like an empty
+  answer. Only once the answer is empty; loading keeps its spinner.

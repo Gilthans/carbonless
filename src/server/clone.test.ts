@@ -631,6 +631,25 @@ describe("withRepoLock", () => {
 		).toBe("got it");
 	});
 
+	it("a wait that runs out on a live holder says it's busy, not to delete the lock (CAR-432)", async () => {
+		const path = join(tmp, "repo.git");
+		writeFileSync(`${path}.lock`, `${hostname()} ${process.pid} token\n`);
+		const busy = await withRepoLock(path, async () => "got it", {
+			timeoutMs: 0,
+		}).then(
+			() => null,
+			(error: Error) => error.message,
+		);
+		expect(busy).toBe(
+			`Timed out waiting for ${path}.lock: crb (pid ${process.pid}) is still using the repo; try again`,
+		);
+		// A holder it can't see (another host): the old advice.
+		writeFileSync(`${path}.lock`, "elsewhere 1 token\n");
+		await expect(
+			withRepoLock(path, async () => "got it", { timeoutMs: 0 }),
+		).rejects.toThrow("If no other crb is running, delete it.");
+	});
+
 	it("keeps a long-running holder's lock fresh", {
 		timeout: 15_000,
 	}, async () => {

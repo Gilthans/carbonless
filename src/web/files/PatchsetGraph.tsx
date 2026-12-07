@@ -19,6 +19,7 @@ import {
 	rereviewQuery,
 	snapshotKey,
 } from "../api";
+import { SkullGlyph } from "../brand/Calavera";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
@@ -313,7 +314,14 @@ function ThreadsRow(props: { number: number; session: SessionInfo }) {
 	const opened = view.threads.filter(
 		(t) => openedOn(t.createdAt, props.session.patchsets) === props.number,
 	);
-	if (opened.length === 0) return <>No threads created</>;
+	if (opened.length === 0) {
+		return (
+			<>
+				<SkullGlyph className="mr-1.5" />
+				No threads created
+			</>
+		);
+	}
 	const resolved = opened.filter((t) => t.resolved).length;
 	return (
 		<>

@@ -350,6 +350,37 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 }
 
 /*
+ * The band over a paint splash (the file header, CAR-388): one layer of
+ * the header's own colour (`--splash-bg`) across the whole header, above
+ * the paint and under the text, so the paint shows through it softened.
+ * Its strength (`--splash-band`) is set per header state; theme.test.ts
+ * holds every text and icon at its contrast over the worst paint seen
+ * through it:
+ * - raised 35%, finished 50%: file headers paint a tint (the paint's
+ *   hue at the header's own lightness, Splash `tint`), which keeps the
+ *   contrast of everything on raised on its own; on the green wash the
+ *   buttons' line-strong outlines (3:1, a phone's splash spans them) pass
+ *   from 45%. The band is the owner's semi-transparent layer over the
+ *   text, light enough that the paint reads clearly.
+ * - title 55%: the PR title's splash is screened (brighter); its muted
+ *   #number (4.5:1) binds at 51%.
+ */
+:root {
+	--splash-band-raised: 35%;
+	--splash-band-finished: 50%;
+	--splash-band-title: 55%;
+}
+
+@utility splash-band {
+	background-color: color-mix(
+		in srgb,
+		var(--splash-bg, var(--color-raised))
+			var(--splash-band, var(--splash-band-raised)),
+		transparent
+	);
+}
+
+/*
  * Lines picked by their numbers (Files changed): the numbers at 35% accent
  * in `ink` (stronger than thread-mark's 20%: a pick is the thing in hand),
  * every cell under a 10% accent wash. theme.test.ts checks the numbers.

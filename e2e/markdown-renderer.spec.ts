@@ -10,8 +10,15 @@ import {
 	sideBySide,
 	tapHeight,
 	tapWidth,
+	withTree,
 } from "./files-ui";
-import { expect, expectLoadingThen, type Pr, test } from "./fixtures";
+import {
+	expect,
+	expectLoadingThen,
+	type Pr,
+	type PrOptions,
+	test,
+} from "./fixtures";
 import { BLUE, GREEN, png as pngImage, RED } from "./images";
 
 /*
@@ -268,11 +275,15 @@ test("loading shows the skeleton while the hunks are held, never an empty docume
 	});
 });
 
-test("images load only from the review's own files; a remote one on a click, http(s) only; nothing else leaves the review's blob route", async ({
+test("images load only from the review's own commits; a remote one on a click, http(s) only; nothing else leaves the review's routes", async ({
 	page,
 	pr,
 	startCrb,
+	expectConsoleError,
 }) => {
+	// `/.//evil.example/p.png` is a repo path the head hasn't: the tree
+	// route's 404 (CAR-268), shown as a still placeholder.
+	expectConsoleError(/404/);
 	const IMAGES = `# Images
 
 ![ok](img/logo.png)
@@ -322,11 +333,16 @@ test("images load only from the review's own files; a remote one on a click, htt
 	const src = (await imgs.first().getAttribute("src")) ?? "";
 	expect(new URL(src, origin).pathname).toMatch(/\/files\/\d+\/blob$/);
 	expect(src).not.toContain("logo");
-	// A relative one the review can't load: a still placeholder, no
-	// button (a click would load nothing).
+	// A relative one the review can't load (above the root; a path its
+	// head hasn't, asked of the tree route, CAR-268): a still placeholder,
+	// no button (a click would load nothing).
 	const stills = doc.locator(".md-local-image");
 	await expect(stills).toHaveCount(2);
-	await expect(stills.first()).toHaveAttribute("title", "Not in this PR");
+	await expect(stills.first()).toHaveAttribute("title", "Not loaded");
+	await expect(stills.nth(1)).toHaveAttribute(
+		"aria-label",
+		"root, /.//evil.example/p.png: not loaded",
+	);
 	await expect(doc.locator("button", { hasText: "x.png" })).toHaveCount(0);
 	// Every remote one is a placeholder button, loaded by nothing.
 	const holders = doc.locator("button.md-remote-image");
@@ -398,6 +414,201 @@ test("images load only from the review's own files; a remote one on a click, htt
 	);
 });
 
+test("in-repo images show at the file's revision, changed or not, a skeleton while they load; a changed one's control shows its change in this PR, and in the since view what changed since; full diff and since view, desktop and phone (CAR-268)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const DOC = (title: string) =>
+		`# ${title}\n\n![Unchanged](img/unchanged.png)\n\n![Changed](img/changed.png)\n\n![Kept](img/kept.png)\n`;
+	const p = await pr({
+		base: { [README]: "# Guide\n" },
+		baseBinary: {
+			"img/unchanged.png": pngImage(30, 20, BLUE),
+			"img/changed.png": pngImage(40, 20, RED),
+			"img/kept.png": pngImage(50, 20, RED),
+		},
+		files: [
+			{
+				message: "images",
+				files: { [README]: DOC("Guide") },
+				binary: {
+					"img/changed.png": pngImage(40, 20, GREEN),
+					"img/kept.png": pngImage(50, 20, GREEN),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	const origin = new URL(s.url).origin;
+	const natural = (img: Locator) =>
+		img.evaluate((i) => (i as HTMLImageElement).naturalWidth);
+	const fromOf = (src: string) => new URL(src, origin).searchParams.get("from");
+	const sidesOf = (dialog: Locator) =>
+		dialog
+			.locator("img")
+			.evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src") ?? ""));
+	const noSideScroll = () =>
+		page.evaluate(
+			() =>
+				document.documentElement.scrollWidth <=
+				document.documentElement.clientWidth,
+		);
+	const tapSize = async (el: Locator) => {
+		const box = await el.boundingBox();
+		expect(box?.width).toBeGreaterThanOrEqual(40);
+		expect(box?.height).toBeGreaterThanOrEqual(40);
+	};
+	const openChange = async (doc: Locator, alt: string) => {
+		const control = doc
+			.locator(`img[alt="${alt}"] + button.md-image-change`)
+			.first();
+		await expect(control).toHaveAccessibleName("Show this image's change");
+		await tapSize(control);
+		await control.click();
+		return control;
+	};
+	const check = async (section: Locator, since: boolean) => {
+		const doc = section.getByTestId("md-doc");
+		const unchanged = doc.locator('img[alt="Unchanged"]').first();
+		const changed = doc.locator('img[alt="Changed"]').first();
+		// The image the PR didn't change: by its path, at the head, loaded.
+		const src = new URL((await unchanged.getAttribute("src")) ?? "", origin);
+		expect(src.pathname).toMatch(/\/tree\/blob$/);
+		expect(src.searchParams.get("path")).toBe("img/unchanged.png");
+		expect(src.searchParams.has("from")).toBe(false);
+		await expect.poll(() => natural(unchanged)).toBe(30);
+		await expect(unchanged).not.toHaveAttribute("aria-busy", "true");
+		// The changed one: its file at the revision, not its change.
+		expect(
+			new URL((await changed.getAttribute("src")) ?? "", origin).pathname,
+		).toMatch(/\/files\/\d+\/blob$/);
+		await expect.poll(() => natural(changed)).toBe(40);
+		await expect(page.getByTestId("md-image-change")).toHaveCount(0);
+		// One control per changed image (the unchanged one has none).
+		await expect(
+			doc.locator('img[alt="Unchanged"] + button.md-image-change'),
+		).toHaveCount(0);
+
+		// The changed image: the PR's change (base to head) first.
+		const control = await openChange(doc, "Changed");
+		const dialog = page.getByRole("dialog", { name: "img/changed.png" });
+		await expect(dialog).toBeVisible();
+		const view = dialog.getByTestId("image-view");
+		await expect(view).toHaveAttribute("data-image-state", "compare");
+		for (const side of await sidesOf(dialog)) expect(fromOf(side)).toBeNull();
+		expect(await noSideScroll()).toBe(true);
+		// The image toolbar sits at the top of the dialog's body, above the
+		// picture: never pinned below the page's own sticky bars, over it.
+		const body = await dialog.getByTestId("md-image-change-body").boundingBox();
+		const bar = await dialog.locator("[data-view-bar]").boundingBox();
+		const stage = await dialog.getByTestId("image-stage").boundingBox();
+		expect(body && bar && stage).toBeTruthy();
+		if (body && bar && stage) {
+			expect(Math.abs(bar.y - body.y)).toBeLessThanOrEqual(1);
+			expect(bar.y + bar.height).toBeLessThanOrEqual(stage.y + 1);
+		}
+		await tapSize(dialog.getByRole("button", { name: "Close" }));
+		if (since) {
+			// Changed since PS1 too: that change on request.
+			const scope = dialog.getByTestId("md-image-scope");
+			const sinceButton = scope.getByRole("button", { name: "Since PS1" });
+			await expect(sinceButton).toBeVisible();
+			await tapSize(sinceButton);
+			await sinceButton.click();
+			await expect(view).toHaveAttribute("data-image-state", "compare");
+			await expect
+				.poll(async () => (await sidesOf(dialog)).map(fromOf))
+				.toEqual(["1", "1"]);
+		} else {
+			await expect(dialog.getByTestId("md-image-scope")).toHaveCount(0);
+		}
+		await page.keyboard.press("Escape");
+		await expect(dialog).toHaveCount(0);
+		await expect(control).toBeFocused();
+
+		if (since) {
+			// Unchanged since PS1: the PR's change only, no second choice.
+			await openChange(doc, "Kept");
+			const kept = page.getByRole("dialog", { name: "img/kept.png" });
+			await expect(
+				kept.getByRole("img", { name: "Unchanged since PS1" }),
+			).toBeVisible();
+			await expect(kept.getByRole("button", { name: "Since PS1" })).toHaveCount(
+				0,
+			);
+			await expect(kept.getByTestId("image-view")).toHaveAttribute(
+				"data-image-state",
+				"compare",
+			);
+			for (const side of await sidesOf(kept)) expect(fromOf(side)).toBeNull();
+			await kept.getByRole("button", { name: "Close" }).click();
+			await expect(kept).toHaveCount(0);
+		}
+	};
+
+	// A document image still loading: a busy skeleton in its place, never
+	// a blank or a "Not loaded" placeholder (principle 8).
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/tree/blob?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await openFiles(page, s.url);
+	const section = await openRendered(page);
+	const doc = section.getByTestId("md-doc");
+	await expectLoadingThen({
+		loading: doc.locator('img[alt="Unchanged"][aria-busy="true"]'),
+		empty: [doc.locator(".md-local-image")],
+		release: async () => {
+			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+			await expect(
+				doc.locator('img[alt="Unchanged"].md-img-pending'),
+			).toBeVisible();
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: doc.locator('img[alt="Unchanged"]:not([aria-busy])'),
+	});
+	await check(section, false);
+
+	// The since view: PS2 changes the "Changed" image again, not "Kept".
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "retitle, recolour",
+		files: { [README]: DOC("Guide, again") },
+		binary: { "img/changed.png": pngImage(40, 20, BLUE) },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const since = fileSection(page, README);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(since, "markdown");
+	for (const fold of await since.getByTestId("md-fold").all()) {
+		await fold.click();
+	}
+	await check(since, true);
+});
+
 /** An image's frame against a design token's color (both computed). */
 async function framedIn(el: Locator, token: string) {
 	return el.evaluate((node, t) => {
@@ -414,7 +625,7 @@ async function framedIn(el: Locator, token: string) {
 	}, token);
 }
 
-test("a changed image: the removed one framed red and faded from the old side, the added one framed green; an alt-only change shows both alts; full diff and since view (CAR-167 QA)", async ({
+test("a changed image: the removed one framed red and faded from the old side, the added one framed green; an alt-only change of an image the PR didn't change shows it with both alts; full diff and since view (CAR-167 QA, CAR-268)", async ({
 	page,
 	pr,
 	startCrb,
@@ -443,7 +654,7 @@ test("a changed image: the removed one framed red and faded from the old side, t
 	const check = async (section: Locator, from?: string) => {
 		const row = section
 			.getByTestId("md-block")
-			.filter({ has: page.locator("del.md-del img") });
+			.filter({ has: page.locator('del.md-del img[alt="Screen"]') });
 		const removed = row.locator("del.md-del img");
 		const added = row.locator("ins.md-ins img");
 		await expect(removed).toHaveCount(1);
@@ -464,22 +675,31 @@ test("a changed image: the removed one framed red and faded from the old side, t
 		const green = await framedIn(added, "--color-ok");
 		expect(green.match).toBe(true);
 		expect(green.opacity).toBe(1);
-		// The route map isn't in the PR: placeholders, each with its alt.
-		const maps = section.getByTestId("md-block").locator(".md-local-image");
+		// The route map isn't in the PR: shown at the revision by its path
+		// (CAR-268), each side with its alt.
+		const maps = section
+			.getByTestId("md-block")
+			.locator('img[src*="/tree/blob?"]');
 		await expect(maps).toHaveCount(2);
+		for (const map of await maps.all()) {
+			await expect
+				.poll(() => map.evaluate((i) => (i as HTMLImageElement).naturalWidth))
+				.toBe(40);
+		}
 		expect((await framedIn(maps.first(), "--color-bad")).match).toBe(true);
 		expect((await framedIn(maps.last(), "--color-ok")).match).toBe(true);
+		expect((await params(maps.first())).get("from")).toBe(from ?? null);
+		expect((await params(maps.last())).get("from")).toBeNull();
 		return maps;
 	};
 
 	const section = await openRendered(page);
 	const maps = await check(section);
-	await expect(maps.first().locator(".md-image-alt")).toHaveText(
+	await expect(maps.first()).toHaveAttribute(
+		"alt",
 		"Route map of the three ports",
 	);
-	await expect(maps.last().locator(".md-image-alt")).toHaveText(
-		"Route map: Strandkaien",
-	);
+	await expect(maps.last()).toHaveAttribute("alt", "Route map: Strandkaien");
 	await shot(section, "md-images-full");
 
 	// The since view: push 2 puts the departures screen back, and retitles
@@ -512,12 +732,11 @@ test("a changed image: the removed one framed red and faded from the old side, t
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	const sinceMaps = await check(since, "1");
-	await expect(sinceMaps.first().locator(".md-image-alt")).toHaveText(
+	await expect(sinceMaps.first()).toHaveAttribute(
+		"alt",
 		"Route map: Strandkaien",
 	);
-	await expect(sinceMaps.last().locator(".md-image-alt")).toHaveText(
-		"Route map: Nordnes",
-	);
+	await expect(sinceMaps.last()).toHaveAttribute("alt", "Route map: Nordnes");
 	await shot(since, "md-images-since");
 });
 
@@ -734,6 +953,386 @@ test("phone: side by side shows old and new rendered in two columns, the control
 	await shot(since, "md-sbs-phone-since");
 });
 
+/** README's tree row's text (its name, counts and the comparison's dot). */
+/**
+ * Checks README's tree row (its name, counts and the comparison's dot):
+ * in the sidebar, or in the Files sheet on a phone (withTree).
+ */
+const readmeRow = (page: Page, check: (row: Locator) => Promise<void>) =>
+	withTree(page, (tree) =>
+		check(tree.getByRole("button", { name: /\bREADME\.md\b/ })),
+	);
+
+/**
+ * PS1 reviews only the notes; a push changes README twice more. The since
+ * view of the new head opens with the engine's answer held as pending (the
+ * page sees `pending` while the server computes it for real), so the first
+ * tick lands before any answer is in, as on a fast runner (CAR-445).
+ */
+async function sinceOnNewHead(
+	page: Page,
+	pr: (opts?: PrOptions) => Promise<Pr>,
+	startCrb: () => Promise<{ url: string }>,
+	view: "Rendered" | "Text",
+) {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// A first open, on a loaded machine: the review and the notes' sides.
+	const notes = fileSection(page, NOTES);
+	await notes.getByRole("button", { name: "Expand file" }).click();
+	await expect(notes.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await marksReady(page, notes);
+	await notes.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "rework", files: { [README]: PS2 } });
+	// The head's answer: fetched from the server (so its job runs), shown
+	// to the page as pending until `late` says how to deliver it.
+	const head = {
+		ready: false,
+		late: null as null | (() => Promise<void>),
+	};
+	await page.route(/\/rereview\?from=1&head=/, async (route) => {
+		const res = await route.fetch();
+		const body = (await res.json()) as object;
+		if (!("pending" in body)) head.ready = true;
+		const wait = head.late;
+		if (wait) await wait();
+		await route.fulfill(
+			wait ? { response: res, json: body } : { json: { pending: true } },
+		);
+	});
+	// PS2's answer (the switch's read): held until released.
+	const ps2: Route[] = [];
+	await page.route(/\/rereview\?from=1&to=2/, (route) => {
+		ps2.push(route);
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	const section = fileSection(page, README);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	if (view === "Text") {
+		await viewButton(section, "Text").click();
+		await shownAs(section, "text");
+	} else {
+		await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	}
+	await marksReady(page, section);
+	const unticked = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+		checked: false,
+	});
+	await expect(unticked).toHaveCount(2, GIT_WAIT);
+	// The server has the answer; the page still sees it pending.
+	await expect.poll(() => head.ready, GIT_WAIT).toBe(true);
+	await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+	return { section, unticked, head, ps2 };
+}
+
+for (const view of ["Rendered", "Text"] as const) {
+	test(`a second tick while PS2's start switches the comparison closes the finished file, ${view} (CAR-445)`, async ({
+		page,
+		pr,
+		startCrb,
+	}) => {
+		// A review, a push and the engine's answer: past the default budget
+		// on a loaded machine.
+		test.slow();
+		const { section, unticked, head, ps2 } = await sinceOnNewHead(
+			page,
+			pr,
+			startCrb,
+			view,
+		);
+		// The head's answer to the first tick's re-read lands only once the
+		// page has moved to PS2 and asked for PS2's answer (held).
+		let switched: () => void = () => {};
+		const switchedP = new Promise<void>((r) => {
+			switched = r;
+		});
+		head.late = () => switchedP;
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(1);
+		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+		switched();
+		// The head's answer is the same snapshots': it counts PS2 while
+		// PS2's own read is out.
+		await expect(progress(page)).not.toHaveAttribute(
+			"aria-busy",
+			"true",
+			GIT_WAIT,
+		);
+		await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(0);
+		// It closes with PS2's read still held.
+		await expect(
+			section.getByRole("button", { name: "Expand file" }),
+		).toBeVisible();
+		// README changed since PS1: read here, never "unchanged since".
+		await readmeRow(page, async (row) => {
+			await expect(row).toContainText("read since PS1");
+			await expect(row).not.toContainText("unchanged since");
+		});
+		for (const r of ps2.splice(0)) await r.fallback();
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+		await expect(
+			section.getByRole("button", { name: "Expand file" }),
+		).toBeVisible();
+		await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
+		await expect(progress(page)).toContainText("0 to read");
+	});
+
+	test(`both ticks before any answer of the new head is in: the finished file closes once it lands, ${view} (CAR-445)`, async ({
+		page,
+		pr,
+		startCrb,
+	}) => {
+		test.slow();
+		const { section, unticked, ps2 } = await sinceOnNewHead(
+			page,
+			pr,
+			startCrb,
+			view,
+		);
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(1);
+		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(0);
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+		// No answer to judge by: still open, counting, and no row reads as
+		// a result (no dot, never "unchanged since").
+		await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+		await expect(
+			section.getByRole("button", { name: "Collapse file" }),
+		).toBeVisible();
+		await readmeRow(page, async (row) => {
+			await expect(row).toBeVisible();
+			await expect(row).not.toContainText("since PS1");
+			await expect(row).not.toContainText("needs eyes");
+		});
+		for (const r of ps2.splice(0)) await r.fallback();
+		await expect(
+			section.getByRole("button", { name: "Expand file" }),
+		).toBeVisible(GIT_WAIT);
+		await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
+		await expect(progress(page)).toContainText("0 to read");
+	});
+}
+
+// Principle 2 for a tick judged once the answer lands (CAR-445): only a
+// mark that finished the file closes it, only while that file is the one
+// open, and only once its save is stored.
+test("ticks made before the new head's answer: one of two, or a tick undone, leave the file open once it lands (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const { section, unticked, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+	);
+	const ticked = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+		checked: true,
+	});
+	// One of two: the first tick starts PS2 (its read held).
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	// The second ticked, then undone, all before the answer.
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	await ticked.last().click();
+	await expect(unticked).toHaveCount(1);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	// Open, one unit left, needs eyes.
+	await expect(
+		section.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(unticked).toHaveCount(1);
+	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
+	await expect(progress(page)).toContainText("1 to read");
+});
+
+test("a finishing tick before the new head's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const { section, unticked, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+	);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The reviewer opens the notes: README closes, the notes stay open.
+	const notes = fileSection(page, NOTES);
+	await notes.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		notes.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
+	// The answer moved nothing: the notes are still the open file.
+	await expect(
+		notes.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+});
+
+test("a finishing tick before the new head's answer whose save fails: the file stays open once it lands (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	test.slow();
+	const { section, unticked, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+	);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// The next write fails for good (not a transient error).
+	expectConsoleError(/status of 400/);
+	await page.route("**/api/r/*/review/states", (route) =>
+		route.fulfill({
+			status: 400,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "disk full" }),
+		}),
+	);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	const failed = page.getByRole("alert").filter({ hasText: "disk full" });
+	await expect(failed).toBeVisible(GIT_WAIT);
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	// Unsaved: the file stays open, the failure in view.
+	await expect(
+		section.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(failed).toContainText(README);
+});
+
+test("the full diff: a second tick while PS2's start switches the comparison closes the finished file (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// A first open, on a loaded machine: the review and the notes' sides.
+	const notes = fileSection(page, NOTES);
+	await notes.getByRole("button", { name: "Expand file" }).click();
+	await expect(notes.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await marksReady(page, notes);
+	await notes.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "rework", files: { [README]: PS2 } });
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	// The comparison base onto the branch: the full diff of the head.
+	const branchBase = page
+		.getByTestId("ps-node-branch")
+		.getByRole("button", { name: "comparison base" });
+	await expect(async () => {
+		if ((await branchBase.count()) === 0) {
+			await page.keyboard.press("Control+Shift+[");
+		}
+		await expect(branchBase).toBeVisible({ timeout: 1000 });
+	}).toPass();
+	const section = fileSection(page, README);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await marksReady(page, section);
+	const unticked = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+		checked: false,
+	});
+	const n = await unticked.count();
+	expect(n).toBeGreaterThan(1);
+	// Once the first tick starts PS2, the page moves to it and reads PS2's
+	// review again: that read is held, so every other tick lands in the
+	// switch.
+	let armed = false;
+	const held: Route[] = [];
+	await page.route(/\/api\/r\/[^/]+\/review$/, async (route) => {
+		if (armed && route.request().method() === "GET") held.push(route);
+		else await route.fallback();
+	});
+	armed = true;
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(n - 1);
+	await expect(page).toHaveURL(/[?&]ps=2/, GIT_WAIT);
+	await expect.poll(() => held.length, GIT_WAIT).toBeGreaterThan(0);
+	for (let left = n - 1; left > 0; left--) {
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(left - 1);
+	}
+	// Closed with the switch's read still held.
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	armed = false;
+	for (const r of held.splice(0)) await r.fallback();
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+});
+
 // Over the 512 KiB cap (snapshot.ts MARKDOWN_CUT_MAX_BYTES): ~600 KiB.
 const HUGE = `${"A line of prose that fills the file.\n\n".repeat(16_000)}Tail.\n`;
 
@@ -898,11 +1497,14 @@ test("the since view: one box per piece on its block; a tick in Rendered is the 
 	await expectNoPageOverflow(page);
 });
 
-test('the since view renders "not reviewed in PS1" rows: on their blocks, as source, every box there and ticking them all finishes the file (CAR-328)', async ({
+test("the since view of Markdown shows only what changed since PS1: nothing PS1 left unread, in a changed file or an untouched one (CAR-444)", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
+	// A review, a push and the engine's answer, two files: past the default
+	// budget on a loaded machine.
+	test.slow();
 	const OTHER = "docs/other.md";
 	const p = await pr({
 		base: {
@@ -943,31 +1545,16 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 			.getByTestId("ps-node-ps1")
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	// README: changed since PS1 and orphan rows (never read in PS1).
+	// README: only what changed since PS1, nothing PS1 left unread.
 	const section = fileSection(page, README);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
 	await shownAs(section, "markdown");
-	// Orphan lines show as source on their block, chipped: the "Gone"
-	// section (base lines only) on the item above it, "- two".
-	const orphanLine = (text: string) =>
-		section.getByTestId("md-block").filter({
-			has: page
-				.getByTestId("md-orphan")
-				.getByTestId("md-hidden-line")
-				.filter({ hasText: text }),
-		});
-	const goneRow = orphanLine("Gone text.");
-	await expect(goneRow).toHaveCount(1);
-	await expect(goneRow.getByRole("listitem")).toHaveText("two");
-	await expect(goneRow.locator('[data-kind="unreviewed"]').first()).toHaveText(
-		"not reviewed in PS1",
-	);
-	// The base's intro line, which PS1 replaced: on the intro.
-	await expect(orphanLine("Intro old words here.")).toContainText(
-		"Intro newer words here.",
-	);
-	// Every box of Text is in Rendered: nothing dropped.
+	await expect(section.getByTestId("md-box").first()).toBeVisible();
+	await expect(
+		section.getByTestId("md-hidden-line").filter({ hasText: "Gone text." }),
+	).toHaveCount(0);
+	// Every box of Rendered is in Text, and the other way round.
 	const rendered = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
 	});
@@ -979,8 +1566,7 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 	).toHaveCount(n);
 	await viewButton(section, "Rendered").click();
 	await expect(section.getByTestId("md-doc")).toBeVisible();
-	await shot(section, "markdown-since-orphans");
-	// Ticking every box in Rendered finishes the file.
+	// Ticking every box in Rendered finishes the file here.
 	await marksReady(page, section);
 	const unticked = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
@@ -989,39 +1575,27 @@ test('the since view renders "not reviewed in PS1" rows: on their blocks, as sou
 	for (let left = n; left > 0; left--) {
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(left - 1);
+		// Back to back: the first tick starts PS2 on the viewed head and the
+		// page moves the comparison to it; a tick landing in that switch
+		// still closes the finished file (CAR-445; held deterministically
+		// in "a second tick while PS2's start switches the comparison").
 	}
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible(GIT_WAIT);
-	// other.md: unchanged since PS1, its rows all orphans: Rendered too.
+	// other.md: untouched since PS1, never read there: nothing here.
 	const other = fileSection(page, OTHER);
-	// Finishing README may have opened it (the move-on).
-	const otherDoc = other.getByTestId("md-doc");
 	const expandOther = other.getByRole("button", { name: "Expand file" });
-	await expect(otherDoc.or(expandOther)).toBeVisible(GIT_WAIT);
+	const empty = other.getByTestId("since-empty");
+	await expect(empty.or(expandOther)).toBeVisible(GIT_WAIT);
 	if (await expandOther.isVisible()) await expandOther.click();
-	await expect(otherDoc).toBeVisible(GIT_WAIT);
-	await shownAs(other, "markdown");
-	const otherRow = (text: string) =>
-		other.getByTestId("md-block").filter({
-			has: page
-				.getByTestId("md-orphan")
-				.getByTestId("md-hidden-line")
-				.filter({ hasText: text }),
-		});
-	// The top removal on the first block; the mid-file one on the block
-	// it followed; the added paragraph on its own.
-	await expect(otherRow("Top line.").getByRole("heading")).toHaveText("Other");
-	await expect(otherRow("Gone para.")).toContainText("Mid para.");
-	await expect(otherRow("Added in PS1.")).toHaveCount(1);
-	// Every box of Text is in Rendered.
-	const otherBoxes = other.getByRole("checkbox", {
-		name: "Mark cluster reviewed",
-	});
-	const m = await otherBoxes.count();
-	await viewButton(other, "Text").click();
-	await shownAs(other, "text");
-	await expect(otherBoxes).toHaveCount(m);
+	await expect(empty).toHaveText(
+		"Nothing to read since PS1 · 0 carried",
+		GIT_WAIT,
+	);
+	await expect(
+		other.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(0);
 	await expectNoPageOverflow(page);
 });
 

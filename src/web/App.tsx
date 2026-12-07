@@ -43,6 +43,7 @@ import { SendViewHost } from "./agent/threadAgent";
 import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
 import { BrushStroke } from "./brand/BrushStroke";
+import { TitleSplash } from "./brand/Splash";
 import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
@@ -75,7 +76,7 @@ import {
 import { Tooltip } from "./Tooltip";
 import { EDITOR_KEYS } from "./threads/ReplyBox";
 import { useThreadWritesSetup } from "./threads/threadWrites";
-import { ErrorMessage, safeHref } from "./ui";
+import { ErrorMessage, ErrorWithRetry, safeHref } from "./ui";
 import { NOT_PHONE, useMedia } from "./useMedia";
 
 // Tight on a phone (px-1.5, and no gap in the row): at 360px the compact row
@@ -366,6 +367,23 @@ function useFindSwap(
 	return { swapped, yielded: phone && swapped };
 }
 
+/** The title's frame while the PR loads, where it will show (principle 8). */
+function HeaderLoading(props: { className?: string }) {
+	return (
+		<div
+			aria-busy="true"
+			data-testid="header-loading"
+			className={`flex min-h-11 items-center gap-2 sm:min-h-12 sm:gap-3 ${props.className ?? ""}`}
+		>
+			<Spinner label="Loading the PR" size={20} />
+			<div className="min-w-0 flex-1 space-y-2.5">
+				<SkeletonBar className="w-2/3 max-w-sm" />
+				<SkeletonBar className="w-1/3 max-w-40" />
+			</div>
+		</div>
+	);
+}
+
 /**
  * Layout: PR header, tabs and the current page. The header is sticky: it
  * scrolls until only its last row (tabs, Refresh) is left, which stays at the
@@ -435,6 +453,17 @@ export function App() {
 			search: { head: oid },
 		});
 	const pr = session.data?.pr;
+	// The last failed load, kept while Retry asks again (a retried query
+	// is pending, its error gone): the header keeps its slot.
+	const [failed, setFailed] = useState<Error | null>(null);
+	useEffect(() => {
+		if (session.error) setFailed(session.error);
+		else if (session.isSuccess) setFailed(null);
+	}, [session.error, session.isSuccess]);
+	const shownError =
+		pr && session.isFetching
+			? null
+			: (session.error ?? (session.isPending ? failed : null));
 	// Pass to… writes as the reviewer: only where the overview says writes
 	// are on (never as of a cutoff or viewing as someone else). Read here
 	// too, so any tab knows (shared with the pages that read it).
@@ -516,23 +545,39 @@ export function App() {
 						}`}
 					>
 						<div className="mx-auto max-w-5xl px-4 pt-3 pb-2 sm:px-6 sm:pt-4">
-							{session.isPending && (
-								// The title's frame, where it will show (principle 8).
+							{session.isPending && !failed && <HeaderLoading />}
+							{shownError && (
+								// A failed load, with Retry (CAR-432). Its slot stays
+								// while Retry loads, the title's frame laid over it, so
+								// the header never changes height (principle 8).
 								<div
-									aria-busy="true"
-									data-testid="header-loading"
-									className="flex min-h-11 items-center gap-2 sm:min-h-12 sm:gap-3"
+									data-testid="header-error"
+									className="relative flex min-h-11 items-center sm:min-h-12"
 								>
-									<Spinner label="Loading the PR" size={20} />
-									<div className="min-w-0 flex-1 space-y-2.5">
-										<SkeletonBar className="w-2/3 max-w-sm" />
-										<SkeletonBar className="w-1/3 max-w-40" />
+									<div
+										className={session.isFetching ? "invisible" : undefined}
+										aria-hidden={session.isFetching || undefined}
+										inert={session.isFetching}
+									>
+										<ErrorWithRetry
+											error={shownError}
+											onRetry={() => void session.refetch()}
+										/>
 									</div>
+									{session.isFetching && (
+										<HeaderLoading className="absolute inset-0" />
+									)}
 								</div>
 							)}
-							{session.isError && <ErrorMessage error={session.error} />}
 							{pr && (
-								<div className="flex items-center gap-2 sm:gap-3">
+								<div
+									data-testid="header-title-row"
+									className="relative isolate flex items-center gap-2 rounded-lg [--splash-band:var(--splash-band-title)] [--splash-bg:var(--color-surface)] sm:gap-3"
+								>
+									{/* Paint flung in from both sides, the same for a PR
+									    every time, under a band of the header's colour
+									    across the title row (CAR-388); on a phone a strip each, top left and bottom right. */}
+									<TitleSplash seed={`${pr.owner}/${pr.repo}#${pr.number}`} />
 									<Tooltip content="Home" describe={false}>
 										{(trigger) => (
 											<Link

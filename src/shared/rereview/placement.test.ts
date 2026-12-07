@@ -493,6 +493,15 @@ function rewrite(
 	});
 }
 
+/** A placement in brief: "changed 7 moved", "placed 3", or an unplaced one's fate. */
+function brief(p: ThreadPlacement): string {
+	if (p.kind === "changed" || p.kind === "placed") {
+		const moved = p.kind === "changed" && p.inFileMove ? " moved" : "";
+		return `${p.kind} ${p.anchor.line}${moved}`;
+	}
+	return p.kind === "unplaced" ? p.fate : p.kind;
+}
+
 /** Where a placement sits: "changed 4-5", "deleted near 1", .... */
 function where(p: ThreadPlacement): string {
 	if (p.kind === "changed" || p.kind === "placed") {
@@ -2018,6 +2027,28 @@ describe("placeThread property (principle 2)", () => {
 					}
 				},
 			),
+			{
+				// Ranges whose stayed part crossed (CAR-431; seeds 254089949 and
+				// -686400043): its start came out below its end.
+				examples: [
+					[
+						["a := 1", "a := 1", "}", "a := 2", "a := 1", "a := 1"],
+						[
+							{ gap: 2, remove: 0, insert: ["a := 2"] },
+							{ gap: 1, remove: 1, insert: ["a := 1"] },
+							{ gap: 1, remove: 1, insert: ["a := 2", "return a"] },
+						],
+					],
+					[
+						["a := 2", "a := 1", "log(a, b)", "a := 1", "log(a, b)", "a := 1"],
+						[
+							{ gap: 0, remove: 1, insert: ["log(a, b)", "a := 1"] },
+							{ gap: 1, remove: 0, insert: [] },
+							{ gap: 0, remove: 2, insert: ["a := 1", "a := 2"] },
+						],
+					],
+				],
+			},
 		);
 	});
 });
@@ -2057,6 +2088,235 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 		{ contestMargin: 0.1 },
 		{ contestMargin: 0.2 },
 	];
+
+	/** Old line `line`'s placement in a scenario, in brief: "changed 7 moved", "rewritten". */
+	function placedIn(o: MoveDraw, line: number): string {
+		const { old, now, hunks } = moveScenario(o);
+		return brief(
+			placeThread(rewrite(old, now, hunks, at(line)), () => now.length),
+		);
+	}
+
+	/**
+	 * CAR-431: a block moved up within its own hunk, past a statement edited
+	 * in place there, leaves that statement's partner out of order (the
+	 * pairing can't cross it). With its dropped neighbour, the two read as a
+	 * block that left together for a copy of their function in new code,
+	 * and the neighbour's thread landed on the copy. The edited version at
+	 * home says the first one stayed: the neighbour is unplaced, the moved
+	 * block still followed. The first draw failed on CI; the others came
+	 * from a hunt on master (`fc.check(fc.property(moveDraws, check),
+	 * { numRuns: 40000 })` once per tuning, today's and each nudge, random
+	 * seeds): 5 of the 9 tunings found one, all of this shape. Each is
+	 * checked at its own tuning (with exact placements) and at every other.
+	 */
+	const outOfOrder: {
+		name: string;
+		tuning: Partial<typeof TUNING>;
+		draw: MoveDraw;
+		/** Old line to its placement (`brief`), at `tuning`. */
+		placed: Record<number, string>;
+	}[] = [
+		{
+			name: "seed -701314806 (the ticket's, CI)",
+			tuning: {},
+			draw: {
+				functions: [
+					[2, 3],
+					[-1, -1, -1, -1, 0, 2],
+					[2, -1, 1, -1, -1],
+					[-1, -1],
+					[1, 1, -1],
+					[-1, -1, -1, 4, 3],
+					[0, -1, -1, 2, -1, -1],
+					[4, 0, -1, -1, -1, -1],
+					[0, -1],
+					[3, 0, 1, -1],
+					[1, 2, -1, -1, -1],
+					[1, -1, -1, 4, -1],
+					[-1, -1, -1, 1, -1, -1],
+					[-1, 3, 1],
+				],
+				edits: [0],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 1, at: 2, k: 2, to: 1 },
+				drop: null,
+				decoys: ["copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: { 7: "deleted", 8: "rewritten", 9: "changed 7", 10: "changed 8" },
+		},
+		{
+			name: "seed 840776014",
+			tuning: {},
+			draw: {
+				functions: [
+					[-1, -1, -1, 4],
+					[-1, -1, -1, 0],
+					[1, -1, -1, -1],
+					[-1, -1, 3, -1, -1],
+					[-1, 1, 3, 0],
+					[-1, -1, -1, -1, 4],
+				],
+				edits: [0],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 0, at: 2, k: 2, to: 0 },
+				drop: null,
+				decoys: ["copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: { 2: "deleted", 3: "rewritten", 4: "changed 2", 5: "changed 3" },
+		},
+		{
+			name: "seed 617238400",
+			tuning: { minAlnum: 15 },
+			draw: {
+				functions: [
+					[-1, 1, -1, 4, -1, -1],
+					[-1, -1, -1, 0],
+					[3, -1, -1],
+					[4, -1, 4, -1, -1, -1],
+					[4, -1, 1, -1],
+					[-1, -1, -1, 3, -1],
+				],
+				edits: [23],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 1, at: 2, k: 2, to: 1 },
+				drop: null,
+				decoys: ["copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: {
+				11: "deleted",
+				12: "rewritten",
+				13: "changed 16",
+				14: "changed 17",
+			},
+		},
+		{
+			name: "seed -1819574426",
+			tuning: { contextMargin: 0.15 },
+			draw: {
+				functions: [
+					[-1, -1, -1, -1, -1, -1],
+					[-1, 3, -1],
+					[-1, -1, 2],
+					[2, -1, 1, 2, 2, 0],
+					[-1, -1, -1, 3, 4, 4],
+					[-1, -1, 4, -1],
+					[-1, -1, -1, -1, -1, -1],
+					[3, -1],
+					[-1, -1, 2, 0, -1],
+				],
+				edits: [17],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 6, at: 2, k: 2, to: 6 },
+				drop: null,
+				decoys: ["copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: {
+				48: "deleted",
+				49: "rewritten",
+				50: "changed 55",
+				51: "changed 56",
+			},
+		},
+		{
+			name: "seed 565992217",
+			tuning: { contextMargin: 0.35 },
+			draw: {
+				functions: [
+					[-1, -1],
+					[2, -1, -1, -1, 2],
+					[-1, -1, 1, 2, 2, -1],
+					[3, 2],
+					[1, 0, -1, -1, -1, -1],
+					[-1, 3, 3, 3, -1, -1],
+					[-1, -1, -1],
+					[4, -1, 3, 3],
+					[1, 2, 1, 0],
+				],
+				edits: [24],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 2, at: 2, k: 2, to: 2 },
+				drop: null,
+				decoys: ["copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: {
+				15: "deleted",
+				16: "rewritten",
+				17: "changed 22",
+				18: "changed 23",
+			},
+		},
+		{
+			name: "seed 560166604",
+			tuning: { contestMargin: 0.1 },
+			draw: {
+				functions: [
+					[-1, 2, 3, 0],
+					[-1, -1, 0, 4, -1],
+					[2, 3, 0],
+					[-1, -1],
+					[4, 2, 4],
+					[2, -1, 2, -1, 1, -1],
+					[2, 1, 0, -1, 4, -1],
+					[-1, -1, -1, -1, -1, -1],
+					[-1, -1, -1, 3, 1],
+					[-1, 0, -1, -1],
+					[-1, -1, 2, 4, -1, 3],
+					[-1, 0, 3, 3, 0, 1],
+					[1, 3],
+					[-1, 2, 2, -1],
+				],
+				edits: [0, 30],
+				sizes: [0, 0, 0],
+				dropNeighbour: [false, true, false],
+				deleted: [],
+				move: { fn: 1, at: 2, k: 2, to: 1 },
+				drop: null,
+				decoys: ["copy-edited", "copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: {
+				9: "deleted",
+				10: "rewritten",
+				11: "changed 9",
+				12: "changed 10",
+			},
+		},
+	];
+	for (const c of outOfOrder) {
+		it(`an edit out of order behind a block moved up in its hunk stays: ${c.name} (CAR-431)`, () => {
+			const saved = { ...TUNING };
+			try {
+				Object.assign(TUNING, c.tuning);
+				const got = Object.fromEntries(
+					Object.keys(c.placed).map((l) => [l, placedIn(c.draw, Number(l))]),
+				);
+				expect(got).toEqual(c.placed);
+				for (const nudge of [{}, ...nudges]) {
+					Object.assign(TUNING, saved, nudge);
+					check(c.draw);
+				}
+			} finally {
+				Object.assign(TUNING, saved);
+			}
+		});
+	}
+
 	for (const nudge of nudges) {
 		it(`with ${JSON.stringify(nudge)}`, () => {
 			const saved = { ...TUNING };
@@ -2068,6 +2328,264 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 			}
 		});
 	}
+});
+
+describe("an edit out of order in its hunk reads as the same edit in order (CAR-431)", () => {
+	/*
+	 * The pairing keeps order: a line edited in place behind a block moved
+	 * up past it in the same hunk has no partner there, and the move search
+	 * used to count it gone. It now stays (trace.ts `editedOutOfOrder`), as
+	 * when its edit is in order. That cuts both ways: a copy elsewhere no
+	 * longer carries it with a neighbour (the property's fixed cases), and
+	 * the lines a pure deletion's copy must carry no longer include it, so
+	 * a copy of the hunk's other lines can carry them. Each case here is
+	 * pinned against the same file with the edit in order.
+	 */
+	const placements = (
+		old: string[],
+		now: string[],
+		hunks: MapHunk[],
+		lines: number[],
+	) =>
+		Object.fromEntries(
+			lines.map((l) => [
+				l,
+				brief(placeThread(rewrite(old, now, hunks, at(l)), () => now.length)),
+			]),
+		);
+	/** Old lines `i` and `j` of `now` swapped: the edit put back in order. */
+	const swap = (now: string[], i: number, j: number) => {
+		const out = [...now];
+		[out[i - 1], out[j - 1]] = [now[j - 1] as string, now[i - 1] as string];
+		return out;
+	};
+	const G = (name: string) => [
+		`func ${name}() {`,
+		"\tx := 1",
+		"\ty := 2",
+		"\tz := 3",
+		"\tw := 4",
+		"\tv := 5",
+		"\tu := 6",
+		"}",
+		"",
+	];
+	const C = "\tresult := computeTheValue(alpha, beta, gamma)";
+	const D = "\tother := somethingElse(delta, epsilon, omicron, rho)";
+	const A = "\tfirst := deletedLineOne(zeta, eta, theta)";
+	const B = "\tsecond := deletedLineTwo(iota, kappa, lambda)";
+
+	it("a pure deletion's copy elsewhere carries the hunk's other lines", () => {
+		// C edited in place, crossed by D (edited too, paired first); A and B
+		// deleted, found together in a function far below.
+		const old = ["func f() {", C, D, A, B, "}", "", ...G("g")];
+		const now = [
+			"func f() {",
+			"\tother := somethingElse(delta, epsilon, omicron, sigma)",
+			"\tresult := computeTheValue(alpha, betaChanged, gammaChanged)",
+			"}",
+			"",
+			...G("g"),
+			"func copyOfF() {",
+			A,
+			B,
+			"}",
+		];
+		const lines = [2, 3, 4, 5];
+		const got = placements(old, now, lcsHunks(old, now), lines);
+		expect(got).toEqual({
+			2: "deleted",
+			3: "changed 2",
+			4: "changed 16 moved",
+			5: "changed 17 moved",
+		});
+		const inOrder = swap(now, 2, 3);
+		expect(placements(old, inOrder, lcsHunks(old, inOrder), [4, 5])).toEqual({
+			4: "changed 16 moved",
+			5: "changed 17 moved",
+		});
+	});
+
+	it("an edit whose hunk is cut off from code added beside it decides nothing", () => {
+		// The same, the copy right below `g`: the run is cut at `g`'s close
+		// and C's partner can't be told ("unknown"), so it doesn't stay.
+		const old = [
+			"func f() {",
+			C,
+			D,
+			A,
+			B,
+			"}",
+			"",
+			"func g() {",
+			"\tx := 1",
+			"}",
+		];
+		const now = [
+			"func f() {",
+			"\tother := somethingElse(delta, epsilon, omicron, sigma)",
+			"\tresult := computeTheValue(alpha, betaChanged, gammaChanged)",
+			"}",
+			"",
+			"func g() {",
+			"\tx := 1",
+			"}",
+			"",
+			"func copyOfF() {",
+			A,
+			B,
+			"}",
+		];
+		expect(placements(old, now, lcsHunks(old, now), [4, 5])).toEqual({
+			4: "rewritten",
+			5: "rewritten",
+		});
+	});
+
+	// The hunks below are the move scenario's (test/move-scenario.ts): the
+	// moved block inside the hunk, as git gives it when it pairs the edit.
+	const E = "\tresult := computeTheValue(alpha, beta, gamma)";
+	const E2 = "\tresult := computeTheValue(alpha, betaChanged, gamma)";
+	const M1 = "\tmovedUp := blockLineNumberOne(kappa, lambda, mu)";
+	const M2 = "\tmovedToo := blockLineNumberTwo(nu, xi, omicron)";
+
+	it("a partner nearby that a block moved onto is the line's own again", () => {
+		// E edited out of order, its neighbour N deleted; L, in another
+		// function, replaced by a copy of E and N: L's partner nearby is N's
+		// copy. N no longer moves there with E (E stayed), so L keeps it.
+		const N = "\ttotal := sumValues(first, second, fourth)";
+		const L = "\ttotal := sumValues(first, second, third)";
+		const E3 = "\tresult := computeTheValue(alpha, betaOther, gamma)";
+		const head = [
+			"func a() {",
+			L,
+			"\tdebugOnly(zz)",
+			"\tt.Log(total)",
+			"}",
+			"",
+		];
+		const old = [...head, ...G("g"), "func b() {", E, N, M1, M2, "}"];
+		const top = ["func a() {", E3, N, "\tt.Log(total)", "}", "", ...G("g")];
+		const now = [...top, "func b() {", M1, M2, E2, "}"];
+		const hunks = [h(2, 2, 2, 2), h(17, 4, 17, 3)];
+		expect(placements(old, now, hunks, [2, 17, 18, 19, 20])).toEqual({
+			2: "changed 3",
+			17: "deleted",
+			18: "rewritten",
+			19: "changed 17",
+			20: "changed 18",
+		});
+		const inOrder = [...top, "func b() {", E2, M1, M2, "}"];
+		expect(placements(old, inOrder, hunks, [2, 18])).toEqual({
+			2: "changed 3",
+			18: "rewritten",
+		});
+	});
+
+	it("of two copies, the one that holds what left wins", () => {
+		// E edited out of order; N and F deleted. One copy holds E and N,
+		// another N and F: N and F left together, E stayed.
+		const N = "\ttotal := sumValues(first, second, fourth)";
+		const F = "\tlogged := writeTheLog(total, verbose, sink)";
+		const old = ["func b() {", E, N, F, M1, M2, "}", "", ...G("g"), ...G("h")];
+		const tail = [
+			...G("g"),
+			"func c1() {",
+			E,
+			N,
+			"}",
+			"",
+			...G("h"),
+			"func c2() {",
+			N,
+			F,
+			"}",
+			"",
+		];
+		const hunks = [h(2, 5, 2, 3), h(16, 0, 15, 5), h(25, 0, 29, 5)];
+		const now = ["func b() {", M1, M2, E2, "}", "", ...tail];
+		const want = { 3: "changed 31 moved", 4: "changed 32 moved" };
+		expect(placements(old, now, hunks, [3, 4])).toEqual(want);
+		const inOrder = ["func b() {", E2, M1, M2, "}", "", ...tail];
+		expect(placements(old, inOrder, hunks, [3, 4])).toEqual(want);
+	});
+
+	it("four times the functions cost about four of the quarter", () => {
+		// Every function: an edit out of order behind a block moved up, its
+		// neighbour deleted, and a copy of both far below; a thread on each
+		// of the four: every neighbour's move search asks whether its edit
+		// stayed.
+		const file = (n: number) => {
+			const stmt = (i: number, w: string) =>
+				`\t${w}${i} := compute${w}${i}(input${i}, option${i}, extra${i})`;
+			const old: string[] = [];
+			const now: string[] = [];
+			const hunks: MapHunk[] = [];
+			const copies: string[] = [];
+			for (let i = 0; i < n; i++) {
+				const [e, d, m1, m2] = ["edit", "drop", "up", "too"].map((w) =>
+					stmt(i, w),
+				) as [string, string, string, string];
+				hunks.push(h(old.length + 2, 4, now.length + 2, 3));
+				old.push(`func f${i}() {`, e, d, m1, m2, "}", "");
+				now.push(
+					`func f${i}() {`,
+					m1,
+					m2,
+					e.replace("option", "setting"),
+					"}",
+					"",
+				);
+				copies.push(`func c${i}() {`, e.replace("option", "other"), d, "}", "");
+			}
+			// Far below (past a kept function): not cut off from them.
+			old.push(...G("g"));
+			now.push(...G("g"));
+			hunks.push(h(old.length, 0, now.length + 1, copies.length));
+			now.push(...copies);
+			const threads = Array.from({ length: n }, (_, i) => [
+				7 * i + 2,
+				7 * i + 3,
+				7 * i + 4,
+				7 * i + 5,
+			]).flat();
+			return { f: { old, now, hunks }, threads };
+		};
+		const one = file(1);
+		expect(placements(one.f.old, one.f.now, one.f.hunks, [3])).toEqual({
+			3: "rewritten",
+		});
+		const run = (x: ReturnType<typeof file>) => () => {
+			const bd = createLineMapper(x.f.hunks);
+			const oldLineText = (p: { line: number }) => x.f.old[p.line - 1] ?? null;
+			const newLineText = (p: { line: number }) => x.f.now[p.line - 1] ?? null;
+			for (const line of x.threads) {
+				placeThread(
+					input({
+						anchor: at(line),
+						diffs: {
+							ac: IDENTITY,
+							bd,
+							cd: IDENTITY,
+							oldLineText,
+							newLineCount: { LEFT: x.f.now.length, RIGHT: x.f.now.length },
+						},
+						newLineText,
+					}),
+					() => x.f.now.length,
+				);
+			}
+		};
+		const big = file(160);
+		const small = file(40);
+		const { best, ref, ratio } = bestCpuRatio(run(big), () => {
+			for (let i = 0; i < 4; i++) run(small)();
+		});
+		console.info(
+			`edits out of order, 160 functions: ${best} µs, ${ratio.toFixed(2)}x four of 40 (${ref} µs)`,
+		);
+		expect(ratio).toBeLessThan(2);
+	});
 });
 
 describe("validAnchor", () => {

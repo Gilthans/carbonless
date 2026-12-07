@@ -50,6 +50,8 @@ import {
 } from "../agent/placeable";
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import { FileBloom } from "../brand/Bloom";
+import { SkullGlyph } from "../brand/Calavera";
+import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
@@ -179,7 +181,7 @@ function onScreen(el: Element | null): boolean {
  */
 function HeaderIconButton(props: {
 	label: string;
-	tooltip: string;
+	tooltip: ReactNode;
 	icon: string;
 	tone: keyof typeof tones;
 	pressed?: boolean;
@@ -311,6 +313,16 @@ function HeaderIconButton(props: {
 				</span>
 			)}
 		</Tooltip>
+	);
+}
+
+/** A tooltip saying there is nothing to do, after the empty-state skull. */
+function emptyTip(text: string) {
+	return (
+		<>
+			<SkullGlyph className="mr-1" />
+			{text}
+		</>
 	);
 }
 
@@ -536,8 +548,9 @@ function FileProgress(props: {
 				data-state="empty"
 				// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 				tabIndex={0}
-				className="flex h-9 w-28 shrink-0 items-center justify-end rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
+				className="flex h-9 w-28 shrink-0 items-center justify-end gap-1 rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
 			>
+				<SkullGlyph />
 				Nothing to read
 			</div>
 		);
@@ -941,10 +954,20 @@ export function FileDiff(props: {
 	// nothing is line-carried: whole marks, as in the full diff.
 	const wholeMarks =
 		since === undefined || props.sinceInterdiff === "unavailable";
+	// A file-level cluster (no lines) shows as its own row; in the since
+	// view only when its change is new since (CAR-444), and then it is
+	// marked whole with the rest.
+	const levelSince =
+		!wholeMarks && props.sinceInfo?.fileLevelSince === true
+			? unreviewed.filter((c) => c.kind === "file")
+			: [];
 	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => [
 		...(wholeMarks
 			? unreviewed.map((c) => ({ key: c.key, state }))
-			: sinceMarkRest(unreviewed, props.sincePieces ?? [], state)),
+			: [
+					...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
+					...levelSince.map((c) => ({ key: c.key, state })),
+				]),
 		...sinceChange(state),
 	];
 	// The since view's answer on its way: what the header would mark isn't
@@ -988,11 +1011,14 @@ export function FileDiff(props: {
 		.filter(Boolean)
 		.join(" · ");
 	const idle = left
-		? // The since view: only lines it doesn't show are left.
-			"The rest is in the full diff"
-		: file.clusters.length === 0 && onlyPieces.length === 0
-			? "No clusters in this file"
-			: "Nothing unreviewed";
+		? // The since view: nothing it shows is left (what is, unchanged
+			// since, is the full diff's alone: CAR-444).
+			emptyTip(`Nothing to read since PS${since}`)
+		: emptyTip(
+				file.clusters.length === 0 && onlyPieces.length === 0
+					? "No clusters in this file"
+					: "Nothing unreviewed",
+			);
 
 	// Every thread of the file on the viewed head, hunks or not: a closed
 	// file's header counts them all.
@@ -1422,6 +1448,11 @@ export function FileDiff(props: {
 			lead={lead}
 			file={file}
 			revision={revision}
+			fileLevelHidden={
+				!wholeMarks &&
+				props.sinceInfo !== undefined &&
+				!props.sinceInfo.fileLevelSince
+			}
 			onToggle={toggle}
 			onCrossOff={crossOff}
 			landing={props.landing}
@@ -1471,16 +1502,31 @@ export function FileDiff(props: {
 				// header must not let lines show through. Finished (every cluster
 				// reviewed or crossed off): an opaque green wash and a green left
 				// edge, so unreviewed files stand out while scrolling.
-				className={`@container border-b border-line px-1.5 ${
+				// The splash's band takes the header's background (--splash-bg) at
+				// the state's strength (--splash-band); sticky or relative, the
+				// header isolates so splash and band stay behind its content.
+				className={`@container isolate border-b border-line px-1.5 ${
 					shown.done
-						? "bg-ok-wash shadow-[inset_3px_0_0_var(--color-ok-fill)]"
-						: "bg-raised"
+						? "bg-ok-wash shadow-[inset_3px_0_0_var(--color-ok-fill)] [--splash-band:var(--splash-band-finished)] [--splash-bg:var(--color-ok-wash)]"
+						: "bg-raised [--splash-bg:var(--color-raised)]"
 				} ${
 					expanded
 						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
-						: ""
+						: "relative"
 				}`}
 			>
+				{/* Paint from the left, the same for a path every time, as a
+				    tint under a band of the header's own colour across the
+				    whole header (on a phone, across all its rows). Both start
+				    past the finished header's 3px green edge, which is the
+				    header's own shadow and would sit under them. */}
+				<Splash
+					seed={file.path}
+					tint
+					dried={shown.done}
+					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
+					band="inset-y-0 right-0 left-[3px]"
+				/>
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
 				 * their own row, everything else below it. Wide headers are one row, reordered
@@ -1884,7 +1930,7 @@ function FileMarkActions(props: {
 	review: { undo: boolean; none: boolean };
 	readOnly?: boolean;
 	/** The tooltip when there is nothing to do. */
-	idle: string;
+	idle: ReactNode;
 	ignoreClicksUntil?: number;
 	/** What the marks would mark is on its way (the since view's answer). */
 	pending?: boolean;
@@ -2234,14 +2280,21 @@ export function GoneFile(props: {
 			}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
+			{/* The full diff's header splash too (principle 9), same seed. */}
 			<header
 				ref={headerEl}
-				className={`@container flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 ${
+				className={`@container isolate flex min-h-11 flex-wrap items-center gap-1.5 border-b border-line bg-raised px-1.5 [--splash-bg:var(--color-raised)] ${
 					expanded
 						? "sticky top-[calc(var(--app-header,0px)+var(--files-bar,0px))] z-10"
-						: ""
+						: "relative"
 				}`}
 			>
+				<Splash
+					seed={props.path}
+					tint
+					className="inset-y-0 right-0 left-[3px] @lg:right-auto @lg:w-[min(40%,520px)]"
+					band="inset-y-0 right-0 left-[3px]"
+				/>
 				<button
 					ref={toggleButton}
 					type="button"
@@ -2280,7 +2333,7 @@ export function GoneFile(props: {
 							cross={{ undo: unCross !== null, none: !left && !unCross }}
 							review={{ undo: unReview !== null, none: !left && !unReview }}
 							readOnly={props.readOnly}
-							idle="Nothing unreviewed"
+							idle={emptyTip("Nothing unreviewed")}
 							ignoreClicksUntil={ignoreMarksUntil}
 							onMark={(state) => send(change(state))}
 							onReset={(kind) => send(kind === "reviewed" ? unReview : unCross)}
