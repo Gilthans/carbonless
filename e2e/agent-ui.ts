@@ -401,7 +401,9 @@ export async function inBox(el: Locator, scroller: Locator): Promise<boolean> {
 
 /**
  * Scrolls `scroller` so `el`'s top sits `at` px below its top edge (by
- * scrollBy: right in a reversed box too).
+ * scrollBy: right in a reversed box too), as the reader: a wheel on it
+ * first, as only the reader's input lets a pinned box leave its end
+ * (useEndPin, CAR-410).
  */
 export async function scrollTopTo(
 	el: Locator,
@@ -411,6 +413,7 @@ export async function scrollTopTo(
 	await el.evaluate(
 		(e, [sc, y]) => {
 			const s = sc as Element;
+			s.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
 			s.scrollBy(
 				0,
 				e.getBoundingClientRect().top -
@@ -420,4 +423,84 @@ export async function scrollTopTo(
 		},
 		[await scroller.elementHandle(), at] as const,
 	);
+}
+
+/**
+ * An agent conversation's box follows its end through any scroll that
+ * isn't the reader's, and lets go on the reader's own (useEndPin,
+ * CAR-410). `scroller` is following its end; `last` is its last message.
+ *
+ * First, content at the end shrinks and comes back in one task: the
+ * browser clamps scrollTop, and the clamp's scroll event comes once the
+ * content is back at its height, away from the end. Not the reader's: the
+ * box goes back to its end. Then the reader scrolls up (a wheel; a touch
+ * drag on a phone): it lets go, and what grows below moves nothing.
+ */
+export async function expectFollowsUntilReader(
+	page: Page,
+	scroller: Locator,
+	last: Locator,
+	isMobile: boolean,
+): Promise<void> {
+	const gap = () =>
+		scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+	await expect.poll(gap).toBeLessThanOrEqual(1);
+	const clamped = await last.evaluate(
+		(m, sc) => {
+			const el = sc as HTMLElement;
+			const hide = m as HTMLElement;
+			hide.style.display = "none";
+			// Layout: the shorter content clamps scrollTop.
+			void el.scrollTop;
+			hide.style.display = "";
+			return el.scrollHeight - el.clientHeight - el.scrollTop;
+		},
+		await scroller.elementHandle(),
+	);
+	// The clamp left it away from the end, until its scroll event.
+	expect(clamped).toBeGreaterThan(20);
+	await expect.poll(gap).toBeLessThanOrEqual(1);
+
+	// The reader's scroll up lets go.
+	await scroller.scrollIntoViewIfNeeded();
+	const b = await scroller.boundingBox();
+	if (!b) throw new Error("no scroller box");
+	const x = b.x + b.width / 2;
+	const y = b.y + b.height / 2;
+	if (isMobile) {
+		// A real touch drag, finger down the screen (Chromium's gesture).
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send("Input.synthesizeScrollGesture", {
+			x,
+			y,
+			yDistance: 300,
+			gestureSourceType: "touch",
+			preventFling: true,
+		});
+		await cdp.detach();
+	} else {
+		await page.mouse.move(x, y);
+		await page.mouse.wheel(0, -300);
+	}
+	await expect.poll(gap).toBeGreaterThan(100);
+	const left = await gap();
+	const grown = await last.evaluate(
+		(m, sc) =>
+			new Promise<number>((done) => {
+				const el = sc as HTMLElement;
+				const extra = document.createElement("div");
+				extra.style.height = "200px";
+				m.parentElement?.append(extra);
+				// The pin's ResizeObserver has run by the second frame.
+				requestAnimationFrame(() =>
+					requestAnimationFrame(() => {
+						const g = el.scrollHeight - el.clientHeight - el.scrollTop;
+						extra.remove();
+						done(g);
+					}),
+				);
+			}),
+		await scroller.elementHandle(),
+	);
+	expect(Math.abs(grown - left - 200)).toBeLessThanOrEqual(2);
 }

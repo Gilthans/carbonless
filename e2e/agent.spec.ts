@@ -14,6 +14,7 @@ import {
 	chip,
 	chipName,
 	expect,
+	expectFollowsUntilReader,
 	fixture,
 	openAgentModal,
 	openFile,
@@ -409,19 +410,20 @@ test("a long conversation scrolls in its capped box, opens at its end and keeps 
 	await expectNoPageOverflow(page);
 	await shot(page, "agent-card-scroll", isMobile);
 
-	// A landing on an earlier message (scrollIntoView in an animation frame,
-	// as threadFocus's) in the same frame as the content grows: its
-	// ResizeObserver runs before the scroll event, and the pin lets go
-	// rather than undo the landing.
+	// A landing on an earlier message (leaveEnd, then scrollIntoView in an
+	// animation frame, as threadFocus's) in the same frame as the content
+	// grows: its ResizeObserver runs before the scroll event, and the pin
+	// lets go rather than undo the landing.
 	await scroller.evaluate(
 		(el) =>
 			new Promise<void>((done) => {
 				const inner = el.firstElementChild as Element;
 				const extra = document.createElement("div");
 				requestAnimationFrame(() => {
-					el.querySelector("[data-testid=agent-message-human]")?.scrollIntoView(
-						{ block: "center" },
-					);
+					const to = el.querySelector("[data-testid=agent-message-human]");
+					// leaveEnd's event (src/web/agent/endPin.ts).
+					to?.dispatchEvent(new Event("crb-leave-end", { bubbles: true }));
+					to?.scrollIntoView({ block: "center" });
 					extra.style.height = "50px";
 					inner.append(extra);
 					requestAnimationFrame(() =>
@@ -451,8 +453,10 @@ test("a long conversation scrolls in its capped box, opens at its end and keeps 
 	await expect.poll(async () => gap(await measure())).toBeLessThanOrEqual(1);
 	await expect(card.getByText("End two.")).toBeInViewport();
 
-	// Scrolled up, a new answer doesn't move what is in sight.
+	// Scrolled up (the reader's wheel), a new answer doesn't move what is
+	// in sight.
 	await scroller.evaluate((el) => {
+		el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
 		el.scrollTop = el.scrollHeight - el.clientHeight - 600;
 	});
 	const paragraph = card
@@ -483,6 +487,40 @@ test("a long conversation scrolls in its capped box, opens at its end and keeps 
 	expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
 	expect(gap(await measure())).toBeGreaterThan(100);
 	await expectNoPageOverflow(page);
+});
+
+test("a conversation on code follows its newest answer through any scroll but the reader's: content at its end shrinking doesn't let go, a wheel or a touch does (CAR-410)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 760 });
+	await pr(fixture);
+	const s = await agentCrb({
+		scenario: {
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			answers: [
+				{
+					text: [
+						...Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}.`),
+						"End one.",
+					].join("\n\n"),
+				},
+			],
+		},
+	});
+	await holdSeenMarks(page);
+	const section = await openFile(page, s.url, CALC);
+	const card = await ask(page, section, 3, "Tell me everything");
+	const answers = card.getByTestId("agent-message-ai");
+	await expect(answers).toContainText("End one.");
+	await expectFollowsUntilReader(
+		page,
+		card.getByTestId("agent-thread-scroll"),
+		answers.last(),
+		isMobile,
+	);
 });
 
 test("typing in a suggested comment at the end of a long conversation keeps the box at its end and the comment in sight (CAR-246)", async ({

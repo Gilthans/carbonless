@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { UIEvent } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isAtEnd, useEndPin } from "./endPin";
+import { isAtEnd, leaveEnd, useEndPin } from "./endPin";
 
 /** A scroll box whose sizes the test sets; scrollTop clamps as a browser's does. */
 function scrollBox(height: number, client = 100) {
@@ -80,15 +80,24 @@ function setup(
 			useEndPin(refs.box, refs.content, { ...options, active: p.active }),
 		{ initialProps: { active } },
 	);
-	const scroll = (top: number) => {
-		box.el.scrollTop = top;
+	/** A scroll event as the box is now. */
+	const event = () =>
 		act(() =>
 			hook.result.current.onScroll({
 				currentTarget: box.el,
 			} as unknown as UIEvent<HTMLElement>),
 		);
+	/** Not the reader's: scrollTop moved (a clamp, a restore), then its event. */
+	const drift = (top: number) => {
+		box.el.scrollTop = top;
+		event();
 	};
-	return { box, content, hook, scroll };
+	/** The reader's: a wheel on the box, then the scroll it made. */
+	const scroll = (top: number) => {
+		box.el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+		drift(top);
+	};
+	return { box, content, hook, scroll, drift, event };
 }
 
 describe("useEndPin", () => {
@@ -125,8 +134,11 @@ describe("useEndPin", () => {
 		expect(box.el.scrollTop).toBe(500);
 	});
 
-	it("moved by someone else as the content grew (a landing), it lets go", () => {
-		const { box } = setup(500);
+	it("a landing (leaveEnd, then a move as the content grew) lets go", () => {
+		const { box, content } = setup(500);
+		const message = document.createElement("p");
+		content.append(message);
+		leaveEnd(message);
 		box.el.scrollTop = 120;
 		box.grow(550);
 		resize();
@@ -134,6 +146,86 @@ describe("useEndPin", () => {
 		box.grow(800);
 		resize();
 		expect(box.el.scrollTop).toBe(120);
+	});
+
+	it("following, a move that isn't the reader's is taken back to the end as the content grows (CAR-410)", () => {
+		const { box } = setup(500);
+		box.el.scrollTop = 120;
+		box.grow(550);
+		resize();
+		expect(box.el.scrollTop).toBe(450);
+	});
+
+	it("following, a scroll event that isn't the reader's snaps back to the end: a clamp read after the content grew again (CAR-410)", () => {
+		const { box, event } = setup(500);
+		// The content shrank (scrollTop clamped to 200), then grew back
+		// before the clamp's scroll event came: no resize to see.
+		box.grow(300);
+		box.size.height = 500;
+		event();
+		expect(box.el.scrollTop).toBe(400);
+		// Still following: the next answer keeps it at the end.
+		box.grow(700);
+		resize();
+		expect(box.el.scrollTop).toBe(600);
+	});
+
+	it("following, a scrollTop put back mid-way (not the reader's) is taken back to the end (CAR-410)", () => {
+		const { box, drift } = setup(500);
+		drift(150);
+		expect(box.el.scrollTop).toBe(400);
+		box.grow(900);
+		resize();
+		expect(box.el.scrollTop).toBe(800);
+	});
+
+	it.each([
+		["a wheel", () => new WheelEvent("wheel")],
+		["a touch drag", () => new Event("touchmove")],
+		["a scroll key", () => new KeyboardEvent("keydown", { key: "PageUp" })],
+		[
+			"a press on its scroll bar",
+			() => new MouseEvent("pointerdown", { bubbles: true }),
+		],
+	] as const)("%s lets go (CAR-410)", (_, make) => {
+		const { box, drift } = setup(500);
+		box.el.dispatchEvent(make());
+		drift(150);
+		box.grow(900);
+		resize();
+		expect(box.el.scrollTop).toBe(150);
+	});
+
+	it("typing in a text box isn't the reader leaving the end; a press inside the content isn't either (CAR-410)", () => {
+		const { box, content, drift } = setup(500);
+		const text = document.createElement("textarea");
+		content.append(text);
+		text.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+		);
+		text.dispatchEvent(
+			new KeyboardEvent("keydown", { key: " ", bubbles: true }),
+		);
+		text.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+		drift(150);
+		expect(box.el.scrollTop).toBe(400);
+	});
+
+	it("once the reader's scroll ends, a later scroll that isn't theirs snaps back again (CAR-410)", () => {
+		const { box, scroll, drift } = setup(500);
+		// A wheel down at the end: nothing to scroll, it stays following.
+		scroll(400);
+		box.el.dispatchEvent(new Event("scrollend"));
+		drift(150);
+		expect(box.el.scrollTop).toBe(400);
+	});
+
+	it("a finger down keeps its scrolls the reader's until it lifts (CAR-410)", () => {
+		const { box, drift } = setup(500);
+		box.el.dispatchEvent(new Event("touchmove"));
+		box.el.dispatchEvent(new Event("scrollend"));
+		drift(150);
+		expect(box.el.scrollTop).toBe(150);
 	});
 
 	it("a clamp from shrinking content pins again", () => {

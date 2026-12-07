@@ -7,6 +7,7 @@ import {
 	CALC,
 	chip,
 	expect,
+	expectFollowsUntilReader,
 	fixture,
 	inBox,
 	openFile,
@@ -938,4 +939,30 @@ test("scrolled up, an answer streaming in keeps what you read in place; at the e
 	const after = await topIn(paragraph, scroller);
 	expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 	await expectNoPageOverflow(page);
+});
+
+test("the review conversation follows its newest answer through any scroll but the reader's: content at its end shrinking doesn't let go, a wheel or a touch does (CAR-410)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: tall("End one.") }] },
+	});
+	await page.route(/\/agent\/threads\/[^/]+\/seen$/, () => {});
+	await page.goto(s.url);
+	await chip(page).click();
+	const drawer = reviewDrawer(page);
+	const scroller = drawer.getByTestId("review-conversation-scroll");
+	const answers = drawer.getByTestId("agent-message-ai");
+	await send(page, "A first question", isMobile);
+	await expect(answers.first()).toContainText("End one.");
+	await expect(drawer.getByTestId("agent-answering")).toHaveCount(0);
+	// At the end (the answer's "new" rule may have taken it up).
+	await scroller.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expectFollowsUntilReader(page, scroller, answers.last(), isMobile);
 });
