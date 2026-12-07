@@ -1,4 +1,5 @@
 import type { Locator, Page, Route } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
 	fileSection,
@@ -117,14 +118,17 @@ test("a .csv opens as a table: a changed cell holds its - old and + new value wi
 	// shows it), the pinned strip not shown while that row is in view.
 	await expect(bodyHeader(section)).toHaveText(["id", "name", "price", "note"]);
 	await expect(section.getByTestId("table-header")).toBeHidden();
-	// Rows, not lines: the header has no number; row 17's note spans two
-	// lines and is one row, one number; the rows after count on.
+	// Rows, not lines: the header is #, row 17's note spans two lines and
+	// is one row, one number (its second line ↳); the rows after count on.
 	const rowNo = (n: number) =>
 		atNew(section, n).locator('td[data-testid="new"]');
-	await expect(rowNo(1)).toHaveText("\u00a0");
+	await expect(rowNo(1)).toHaveText("#");
 	await expect(rowNo(2)).toHaveText("1");
 	await expect(rowNo(17)).toHaveText("16");
-	await expect(rowNo(18)).toHaveText("\u00a0");
+	await expect(rowNo(18)).toHaveText("↳");
+	await expect(rowNo(18).getByRole("button")).toHaveAccessibleName(
+		"Row 16, continued",
+	);
 	await expect(rowNo(19)).toHaveText("17");
 	await expect(rowNo(17).getByRole("button")).toHaveAccessibleName("Row 16");
 	// Row 1: one row for its removed and added line; its price cell holds both.
@@ -503,12 +507,18 @@ test("the header line shows once: as the body's header row while it's in view, t
 	await expect(headerRow).toBeVisible();
 	await expect(headerRow.locator("[data-csv-col]")).toHaveText(["id", "value"]);
 	await expect(strip).toBeHidden();
+	// Where a row sits on the page (not on screen): the strip showing must
+	// not move it by a pixel (the bar gives back exactly what it adds).
+	const lower = atNew(section, 20);
+	const pageTop = () =>
+		lower.evaluate((tr) => tr.getBoundingClientRect().top + window.scrollY);
+	const before = await pageTop();
 	// Scrolled down until the header row has gone under the pinned bar:
 	// the strip shows the header, once.
-	const lower = atNew(section, 20);
 	await lower.scrollIntoViewIfNeeded();
 	await page.evaluate(() => window.scrollBy(0, 200));
 	await expect(strip).toBeVisible();
+	expect(Math.abs((await pageTop()) - before)).toBeLessThanOrEqual(0.5);
 	await expect(
 		strip.locator('[data-header-side="pair"] [data-csv-col]'),
 	).toHaveText(["id", "value"]);
@@ -523,6 +533,58 @@ test("the header line shows once: as the body's header row while it's in view, t
 	});
 	expect(below).toBe(true);
 	await expectNoPageOverflow(page);
+	// Side by side: the same, the header row once at the top.
+	await page.evaluate(() => window.scrollTo(0, 0));
+	await sideBySide(page, true);
+	await expect(
+		headerRow.locator('[data-csv-side="new"] [data-csv-col]'),
+	).toHaveText(["id", "value"]);
+	await section.scrollIntoViewIfNeeded();
+	await expect(headerRow).toBeInViewport();
+	await expect(strip).toBeHidden();
+	await sideBySide(page, false);
+});
+
+test("rows count on across what the diff doesn't show, and a thread's chip names its row", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Rows 2 and 35 changed: the second hunk starts after unseen rows.
+	const rowsOf = (a: string, b: string) =>
+		Array.from({ length: 40 }, (_, k) =>
+			k === 1 ? `${k},${a}` : k === 34 ? `${k},${b}` : `${k},same`,
+		).join("\n");
+	const p = await pr({
+		base: { [CSV]: `id,value\n${rowsOf("x", "y")}\n` },
+		files: [
+			{ message: "two", files: { [CSV]: `id,value\n${rowsOf("x2", "y2")}\n` } },
+		],
+	});
+	// A comment on new line 36 (row 35).
+	const head = p.head();
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: CSV, line: 36, diffSide: "RIGHT" }, [
+				threadComment({ login: "rev1", text: "Why y2?", commit: head }),
+			]),
+		];
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	const rowNo = (n: number) =>
+		atNew(section, n).locator('td[data-testid="new"]');
+	// The second hunk's first row (line 33): row 32, every record above
+	// counted though the diff shows only a few.
+	await expect(rowNo(33)).toHaveText("32");
+	await expect(rowNo(36)).toHaveText("35");
+	// The thread's chip says the row, not the line.
+	await expect(
+		atNew(section, 36).getByRole("button", { name: /comment on row 35$/ }),
+	).toBeVisible(GIT_WAIT);
 });
 
 test("find: hits are drawn in the cells and a step stays in the Table view", async ({

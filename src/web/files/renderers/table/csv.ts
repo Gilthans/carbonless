@@ -378,8 +378,8 @@ function rowsOf(side: SideCells): Map<number, RowOf> {
 
 /**
  * How the Table view names a line by its row (the owner, 2026-12-07: "the
- * 'line counters' should be 'row counters'"): the gutter's number (none
- * on the header or on a record's later lines) and the name a button,
+ * 'line counters' should be 'row counters'"): the gutter's number (`#` on
+ * the header, `↳` on a record's later lines) and the name a button,
  * tooltip or thread chip uses for it. Undefined for a line the side
  * doesn't have.
  */
@@ -391,9 +391,10 @@ export function rowName(
 	const r = table.rows[side].get(lineNo);
 	if (!r) return undefined;
 	const old = side === "old" ? "old " : "";
-	if (r.row === 0) return { display: "", label: `${old}header row` };
+	// Never a blank button: the header's `#`, a record's later line's `↳`.
+	if (r.row === 0) return { display: "#", label: `${old}header row` };
 	return r.cont
-		? { display: "", label: `${old}row ${r.row}, continued` }
+		? { display: "↳", label: `${old}row ${r.row}, continued` }
 		: { display: String(r.row), label: `${old}row ${r.row}` };
 }
 

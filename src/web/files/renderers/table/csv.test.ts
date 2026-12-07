@@ -521,17 +521,17 @@ describe("pairShowsChange", () => {
 });
 
 describe("rows, not lines (the Table gutter)", () => {
-	it("numbers each record once, the header none, a record's later line none", () => {
+	it("numbers each record once: the header #, a record's later line ↳", () => {
 		const t = buildTable(
 			{ old: [], new: ["id,note", "1,a", '2,"two', 'lines"', "3,c"] },
 			",",
 		);
 		if (!t) throw new Error("no table");
 		expect([1, 2, 3, 4, 5].map((n) => rowName(t, "new", n))).toEqual([
-			{ display: "", label: "header row" },
+			{ display: "#", label: "header row" },
 			{ display: "1", label: "row 1" },
 			{ display: "2", label: "row 2" },
-			{ display: "", label: "row 2, continued" },
+			{ display: "↳", label: "row 2, continued" },
 			{ display: "3", label: "row 3" },
 		]);
 		expect(t.headerLines.new).toBe(1);

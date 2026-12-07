@@ -1033,13 +1033,6 @@ function HiddenWarning({ kind }: { kind: RowLine["kind"] }) {
 	);
 }
 
-/**
- * A line's number on one side (`old`/`new`), as wide as the file's numbers
- * need. With a picker, the pointer picks its row's line from it (the
- * number's own cell side by side, the code cell's line in unified), and the
- * cell's own number is a button for the keyboard (Enter or Space clicks it,
- * the click bubbles to the cell).
- */
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
@@ -1059,6 +1052,15 @@ function whereOn(
 	return byRow ? `on ${byRow.label}` : line;
 }
 
+/**
+ * A line's number on one side (`old`/`new`), as wide as the file's numbers
+ * need. With a picker, the pointer picks its row's line from it (the
+ * number's own cell side by side, the code cell's line in unified), and the
+ * cell's own number is a button for the keyboard (Enter or Space clicks it,
+ * the click bubbles to the cell). In the Table view (CAR-437) it shows the
+ * row instead (rowName): its number, `#` on the header, `↳` on a record's
+ * later lines, and the button is named for it.
+ */
 function NumberCell(props: {
 	side: DiffSide;
 	n?: number;

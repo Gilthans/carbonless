@@ -609,8 +609,6 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 		let frame = 0;
 		let watching = false;
 		const bar = el.closest<HTMLElement>("[data-view-bar]");
-		// The strip's height, kept from when it last showed.
-		let height = 0;
 		const place = () => {
 			frame = 0;
 			// The file's header line on screen as a body row (the grid's
@@ -622,15 +620,20 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 				"tr[data-csv-header]",
 			);
 			const last = headerRows[headerRows.length - 1];
-			if (el.style.display !== "none") height = el.offsetHeight;
 			if (last && bar) {
-				const stripShown = el.style.display !== "none";
-				const barEnd =
-					bar.getBoundingClientRect().bottom - (stripShown ? height : 0);
-				const under = last.getBoundingClientRect().bottom <= barEnd + 1;
+				// What the strip adds to the bar, measured both ways each time
+				// (its own height, the bar's row gap, its margins): never a
+				// height kept from an earlier run. The bar gives exactly that
+				// back, so the rows below don't move by a pixel.
+				bar.style.marginBottom = "";
+				el.style.display = "none";
+				const without = bar.getBoundingClientRect();
+				el.style.display = "";
+				const added = bar.getBoundingClientRect().height - without.height;
+				const under = last.getBoundingClientRect().bottom <= without.bottom + 1;
 				el.style.display = under ? "" : "none";
 				el.dataset.overlay = "";
-				bar.style.marginBottom = under ? `-${height}px` : "";
+				bar.style.marginBottom = under ? `-${added}px` : "";
 				if (!under) return;
 			} else {
 				el.style.display = "";
@@ -655,18 +658,9 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 				}
 				shown = true;
 				track.style.visibility = "";
-				// The code column's visible part: right of the pinned numbers
-				// (unified), inside the strip.
-				const numbers =
-					side === "pair"
-						? code.closest("tr")?.querySelector('td[data-testid="new"]')
-						: null;
+				// The code column's visible part, inside the strip.
 				const c = code.getBoundingClientRect();
-				const left = Math.max(
-					box.left,
-					c.left,
-					numbers ? numbers.getBoundingClientRect().right : box.left,
-				);
+				const left = Math.max(box.left, c.left);
 				const right = Math.min(box.right, c.right);
 				track.style.left = `${left - box.left}px`;
 				track.style.width = `${Math.max(0, right - left)}px`;
@@ -714,6 +708,7 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 			watch(false);
 			if (frame !== 0) cancelAnimationFrame(frame);
 			if (bar) bar.style.marginBottom = "";
+			el.style.display = "";
 		};
 	}, [sideBySide, table]);
 	return (
