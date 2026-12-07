@@ -1198,9 +1198,13 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   `<id>/<path>`: a missing or mismatched file drops the version (it is never
   invented). A removed version stays in the history.
 - **Limits** (`ARTIFACT_LIMITS`, `src/shared/artifacts.ts`): path 200
-  characters, a segment 100, a file 5 MiB, 25 MiB per review. A media type from
-  the extension's allow-list only (raster images, SVG, Markdown, plain text,
-  JSON, CSV), and the bytes must match it. Refused on write, never truncated.
+  characters, a segment 100, a file 5 MiB, 25 MiB per reviewer per review
+  (summed over one artifacts ref's attaches, so a review with several
+  attachers can hold more). A removed version still counts toward it: its
+  blob stays in the tip tree (a remove adds no file and drops none), and
+  compaction keeps that tree. A media type from the extension's allow-list
+  only (raster images, SVG, Markdown, plain text, JSON, CSV), and the bytes
+  must match it. Refused on write, never truncated.
 - **Pins:** the commit an artifact is attached to is pinned by
   `artifact-pins/<commit>`, written with the attach (`RefStore.appendBuilt`
   `pins`), so it survives a force-push and `git gc`, as a patch set's pins do

@@ -736,7 +736,7 @@ export function createMcpServer(
 	server.registerTool(
 		"artifact",
 		{
-			description: `Attach a text file to the review as a new artifact version (an earlier one of the same path stays), as the reviewer's agent: by ai. path: relative, at most ${ARTIFACT_LIMITS.pathLength} characters; side: base or head; commit: a PR commit, default the review's current head or base; content: the file's text (UTF-8; text types only here: md, markdown, txt, log, json, csv). At most ${ARTIFACT_LIMITS.fileBytes} bytes a file. Refused: artifact-limit (a limit or bad path or commit), invalid (a type artifacts don't take). Returns the version. You never mark artifact lines: the reviewer does.`,
+			description: `Attach a text file to the review as a new artifact version (an earlier one of the same path stays), as the reviewer's agent: by ai. path: relative, at most ${ARTIFACT_LIMITS.pathLength} characters; side: base or head; commit: a PR commit, default the review's current head or base; content: the file's text (UTF-8; text only here: md, markdown, txt, log, json, csv, or svg; no raster images). At most ${ARTIFACT_LIMITS.fileBytes} bytes a file. Refused: invalid (an unsafe path, or a type or content artifacts don't take), artifact-limit (a size limit per file or per review, or a bad or unknown commit). Returns the version. You never mark artifact lines: the reviewer does.`,
 			inputSchema: {
 				...TOKEN,
 				path: z.string().max(10_000),

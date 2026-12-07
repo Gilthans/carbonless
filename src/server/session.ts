@@ -370,11 +370,6 @@ export function refusal(
 	}
 }
 
-/**
- * One reviewer's review of one PR, as served by `crb`. The snapshot is the
- * reviewer's patch set once they started one, else the PR's head; it only
- * moves on an explicit refresh, and never off a started patch set.
- */
 /** A session that writes no artifacts: as of a cutoff, or as someone else (HTTP 404 no-artifacts). */
 export class NoArtifactsError extends Error {
 	constructor() {
@@ -384,6 +379,11 @@ export class NoArtifactsError extends Error {
 	}
 }
 
+/**
+ * One reviewer's review of one PR, as served by `crb`. The snapshot is the
+ * reviewer's patch set once they started one, else the PR's head; it only
+ * moves on an explicit refresh, and never off a started patch set.
+ */
 export class Session {
 	#meta: PrMeta;
 	#snapshot: Snapshot;
@@ -3343,8 +3343,11 @@ export class Session {
 	 * patch sets and those versions' own commits. A version attached later
 	 * is never in it, even one naming patch set `at`'s commit: the reviewer
 	 * never saw it there. Other reviewers' patch sets carry no start time
-	 * and are left out: a version only they reach reads as added since,
-	 * more to read, never less (principle 2).
+	 * and are left out, so the old end is not guaranteed to be exactly
+	 * what the reviewer read then, nor a superset of it. That only moves
+	 * which pairs the since view diffs: its marks are its own
+	 * (ARTIFACT_SINCE_MARKS) and never mark the full view, so nothing it
+	 * shows here hides a line there.
 	 */
 	#shownAt(
 		at: {
