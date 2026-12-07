@@ -401,7 +401,7 @@ export async function inBox(el: Locator, scroller: Locator): Promise<boolean> {
 
 /**
  * Scrolls `scroller` so `el`'s top sits `at` px below its top edge (by
- * scrollBy: right in a reversed box too), as the reader: a wheel on it
+ * scrollBy: right in a reversed box too), as the reader: a wheel up on it
  * first, as only the reader's input lets a pinned box leave its end
  * (useEndPin, CAR-410).
  */
@@ -413,7 +413,7 @@ export async function scrollTopTo(
 	await el.evaluate(
 		(e, [sc, y]) => {
 			const s = sc as Element;
-			s.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+			s.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
 			s.scrollBy(
 				0,
 				e.getBoundingClientRect().top -
@@ -436,15 +436,19 @@ export async function scrollTopTo(
  * box goes back to its end. Then the reader scrolls up (a wheel; a touch
  * drag on a phone): it lets go, and what grows below moves nothing.
  */
-export async function expectFollowsUntilReader(
-	page: Page,
+/**
+ * The pinned `scroller`, at its end, gets a scroll that isn't the
+ * reader's: `last` shrinks and comes back in one task, the browser clamps
+ * scrollTop, and the clamp's scroll event comes once the content is back
+ * at its height, away from the end (CAR-246's stored reply taking the
+ * streamed one's place). It goes back to its end (useEndPin, CAR-410).
+ * `between` runs after the clamp, before the end is looked for.
+ */
+export async function expectClampTakenBack(
 	scroller: Locator,
 	last: Locator,
-	isMobile: boolean,
+	between?: () => Promise<void>,
 ): Promise<void> {
-	const gap = () =>
-		scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
-	await expect.poll(gap).toBeLessThanOrEqual(1);
 	const clamped = await last.evaluate(
 		(m, sc) => {
 			const el = sc as HTMLElement;
@@ -459,36 +463,28 @@ export async function expectFollowsUntilReader(
 	);
 	// The clamp left it away from the end, until its scroll event.
 	expect(clamped).toBeGreaterThan(20);
-	await expect.poll(gap).toBeLessThanOrEqual(1);
+	await between?.();
+	await expect
+		.poll(() =>
+			scroller.evaluate(
+				(el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+			),
+		)
+		.toBeLessThanOrEqual(1);
+}
 
-	// The reader's scroll up lets go.
-	await scroller.scrollIntoViewIfNeeded();
-	const b = await scroller.boundingBox();
-	if (!b) throw new Error("no scroller box");
-	const x = b.x + b.width / 2;
-	const y = b.y + b.height / 2;
-	if (isMobile) {
-		// A real touch drag, the finger down the box, in steps
-		// (Chromium's touch input: it scrolls as a finger does).
-		const cdp = await page.context().newCDPSession(page);
-		const touch = (type: "touchStart" | "touchMove" | "touchEnd", dy: number) =>
-			cdp.send("Input.dispatchTouchEvent", {
-				type,
-				touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
-			});
-		// From the box's top tenth to its bottom tenth: on it all the way.
-		const from = b.y + b.height * 0.1 - y;
-		const to = b.y + b.height * 0.9 - y;
-		await touch("touchStart", from);
-		for (let i = 1; i <= 15; i++)
-			await touch("touchMove", from + ((to - from) * i) / 15);
-		await touch("touchEnd", to);
-		await cdp.detach();
-	} else {
-		await page.mouse.move(x, y);
-		await page.mouse.wheel(0, -300);
-	}
-	await expect.poll(gap).toBeGreaterThan(Math.min(100, b.height / 3));
+/**
+ * The pinned `scroller` lets go and stays where the reader put it: away
+ * from its end, and what grows below moves nothing.
+ */
+export async function expectLetGo(
+	scroller: Locator,
+	last: Locator,
+	min = 100,
+): Promise<void> {
+	const gap = () =>
+		scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+	await expect.poll(gap).toBeGreaterThan(min);
 	// Its scroll settled: what grows below moves nothing.
 	const before = await scroller.evaluate(
 		(el) =>
@@ -528,4 +524,45 @@ export async function expectFollowsUntilReader(
 	);
 	expect(Math.abs(after.top - before)).toBeLessThanOrEqual(1);
 	expect(after.gap).toBeGreaterThan(200);
+}
+
+export async function expectFollowsUntilReader(
+	page: Page,
+	scroller: Locator,
+	last: Locator,
+	isMobile: boolean,
+): Promise<void> {
+	const gap = () =>
+		scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+	await expect.poll(gap).toBeLessThanOrEqual(1);
+	await expectClampTakenBack(scroller, last);
+
+	// The reader's scroll up lets go.
+	await scroller.scrollIntoViewIfNeeded();
+	const b = await scroller.boundingBox();
+	if (!b) throw new Error("no scroller box");
+	const x = b.x + b.width / 2;
+	const y = b.y + b.height / 2;
+	if (isMobile) {
+		// A real touch drag, the finger down the box, in steps
+		// (Chromium's touch input: it scrolls as a finger does).
+		const cdp = await page.context().newCDPSession(page);
+		const touch = (type: "touchStart" | "touchMove" | "touchEnd", dy: number) =>
+			cdp.send("Input.dispatchTouchEvent", {
+				type,
+				touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
+			});
+		// From the box's top tenth to its bottom tenth: on it all the way.
+		const from = b.y + b.height * 0.1 - y;
+		const to = b.y + b.height * 0.9 - y;
+		await touch("touchStart", from);
+		for (let i = 1; i <= 15; i++)
+			await touch("touchMove", from + ((to - from) * i) / 15);
+		await touch("touchEnd", to);
+		await cdp.detach();
+	} else {
+		await page.mouse.move(x, y);
+		await page.mouse.wheel(0, -300);
+	}
+	await expectLetGo(scroller, last, Math.min(100, b.height / 3));
 }

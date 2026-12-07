@@ -57,10 +57,7 @@ export function useEndPin(
 	const anchor = useRef<Anchor | null>(null);
 	// The reader's own input on the box is under way: what scrolls now is
 	// theirs. Re-armed by each input and each scroll while it lasts.
-	const reader = useRef<{ on: boolean; scrolled: () => void }>({
-		on: false,
-		scrolled: () => {},
-	});
+	const reader = useRef<ReaderInput>(NO_INPUT);
 	// The latest callbacks, read by the observer set up once per activation.
 	const latest = useRef(options);
 	latest.current = options;
@@ -79,6 +76,16 @@ export function useEndPin(
 		atEnd.current = false;
 		pinned.current = null;
 		mark();
+		// A landing that didn't move the box off its end (nothing to scroll,
+		// or the target already at the end): it follows again.
+		const el = box.current;
+		if (!el || typeof requestAnimationFrame === "undefined") return;
+		requestAnimationFrame(() => {
+			if (atEnd.current || latest.current.held?.() || !isAtEnd(el)) return;
+			if (box.current !== el) return;
+			atEnd.current = true;
+			anchor.current = null;
+		});
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: mark, toEnd and leave read refs only.
 	useLayoutEffect(() => {
@@ -89,74 +96,139 @@ export function useEndPin(
 		anchor.current = null;
 		const changed = () => latest.current.onChange?.();
 		toEnd(el);
-		// The reader's input: on from a wheel, a scroll key, a press on the
-		// box itself (its scroll bar) or a mouse drag, until its scroll ends
-		// (scrollend) or READER_MS pass without input or scroll. A finger on the box keeps
-		// it on until it lifts (its touchmove may come after the scroll it
-		// made: Chrome sends passive ones late), then for its fling if it
-		// scrolled; a tap leaves nothing on.
+		// The reader's input that can take the box off its end: a wheel up;
+		// an upward key (PageUp, ArrowUp, Home, Shift+Space) while focus or
+		// the last press is in the box; Tab bringing focus into it; a press
+		// on the box itself (its scroll bar) or with the middle button
+		// (autoscroll); a mouse drag from in it (selecting text). It counts
+		// until its scroll ends (scrollend) or READER_MS pass without input
+		// or scroll (iOS has no scrollend).
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		let touching = false;
-		let dragged = false;
+		// A finger on the box: where it went down, whether it moved down
+		// the screen (the box up), and whether a scroll came before that
+		// showed (Chrome sends passive touchmoves late): that scroll is held,
+		// neither taken back nor let go, until the finger shows whose it
+		// was. A resting thumb or a tap counts for nothing.
+		let touch: { y: number; up: boolean; held: boolean } | null = null;
 		const quiet = () => {
 			clearTimeout(timer);
 			timer = undefined;
-			if (!touching) reader.current.on = false;
+			if (!touch?.up) reader.current.on = false;
 		};
 		const arm = () => {
 			reader.current.on = true;
 			clearTimeout(timer);
 			timer = setTimeout(quiet, READER_MS);
 		};
-		const scrolled = () => {
-			if (touching) dragged = true;
-			else arm();
+		// A held scroll, now decided: the reader's, or back to the end.
+		const settle = () => {
+			if (!touch?.held) return;
+			touch.held = false;
+			if (!atEnd.current) return;
+			if (reader.current.on) {
+				atEnd.current = !latest.current.held?.() && isAtEnd(el);
+				mark();
+			} else if (!isAtEnd(el)) toEnd(el);
 		};
-		reader.current = { on: false, scrolled };
-		const onKey = (e: KeyboardEvent) => {
-			if (scrollKey(e)) arm();
+		reader.current = {
+			on: false,
+			scrolled: () => {
+				if (!touch) arm();
+			},
+			hold: () => {
+				if (!touch) return false;
+				touch.held = true;
+				return true;
+			},
+			holding: () => touch?.held === true,
 		};
-		let down: { x: number; y: number } | null = null;
-		const onPress = (e: PointerEvent) => {
-			down = { x: e.clientX, y: e.clientY };
-			if (e.target === el) arm();
+		const onWheel = (e: WheelEvent) => {
+			if (e.deltaY < 0) arm();
 		};
-		// A mouse dragged with its button down (selecting text past the
-		// box's edge scrolls it); not a click's jitter.
-		const onDrag = (e: PointerEvent) => {
-			if (!e.buttons || e.pointerType !== "mouse" || !down) return;
-			if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_PX) arm();
+		const onTouchStart = (e: TouchEvent) => {
+			const t = e.touches[0];
+			touch = { y: t?.clientY ?? 0, up: false, held: false };
 		};
-		const onTouch = (e: Event) => {
-			if (e.type === "touchstart") dragged = false;
-			touching = true;
+		const onTouchMove = (e: TouchEvent) => {
+			const t = e.touches[0];
+			if (!touch || !t || touch.up || t.clientY - touch.y < TOUCH_PX) return;
+			touch.up = true;
 			clearTimeout(timer);
 			reader.current.on = true;
+			settle();
 		};
 		const onLift = () => {
-			if (!touching) return;
-			touching = false;
-			if (dragged) arm();
-			else quiet();
+			const t = touch;
+			if (!t) return;
+			touch = { ...t, up: false };
+			if (t.up) arm();
+			else {
+				reader.current.on = false;
+				settle();
+			}
+			touch = null;
 		};
-		const listen: [string, EventListener][] = [
-			["wheel", arm],
-			["touchstart", onTouch],
-			["touchmove", onTouch],
-			["touchend", onLift],
-			["touchcancel", onLift],
-			["keydown", onKey as EventListener],
-			["pointerdown", onPress as EventListener],
-			["pointermove", onDrag as EventListener],
-			["scrollend", () => touching || quiet()],
-			[LEAVE_END, leave],
+		// Keys go to what has focus, which may be outside the box (clicked
+		// text leaves it on the body): listened to on the document.
+		let pressedIn = false;
+		let tabbing = false;
+		let down: { x: number; y: number } | null = null;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Tab") {
+				tabbing = true;
+				return;
+			}
+			if (!upKey(e)) return;
+			const f = document.activeElement;
+			const free = !f || f === document.body || f === document.documentElement;
+			if ((f && el.contains(f)) || (pressedIn && free)) arm();
+		};
+		const onKeyUp = () => {
+			tabbing = false;
+		};
+		const onFocus = () => {
+			if (tabbing) arm();
+		};
+		const onPress = (e: PointerEvent) => {
+			pressedIn = e.target instanceof Node && el.contains(e.target);
+			down = pressedIn ? { x: e.clientX, y: e.clientY } : null;
+			if (pressedIn && (e.target === el || e.button === 1)) arm();
+		};
+		const onDrag = (e: PointerEvent) => {
+			if (!down || !e.buttons || e.pointerType !== "mouse") return;
+			if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_PX) arm();
+		};
+		const onRelease = () => {
+			down = null;
+		};
+		const onLeaveEnd = (e: Event) => {
+			// The nearest pinned box only.
+			e.stopPropagation();
+			leave();
+		};
+		const listen: [EventTarget, string, EventListener][] = [
+			[el, "wheel", onWheel as EventListener],
+			[el, "touchstart", onTouchStart as EventListener],
+			[el, "touchmove", onTouchMove as EventListener],
+			[el, "touchend", onLift],
+			[el, "touchcancel", onLift],
+			[el, "focusin", onFocus],
+			[el, "scrollend", () => touch || quiet()],
+			[el, LEAVE_END, onLeaveEnd],
+			[document, "keydown", onKey as EventListener],
+			[document, "keyup", onKeyUp],
+			[document, "pointerdown", onPress as EventListener],
+			[document, "pointermove", onDrag as EventListener],
+			[document, "pointerup", onRelease],
+			[document, "pointercancel", onRelease],
 		];
-		for (const [type, fn] of listen)
-			el.addEventListener(type, fn, { passive: true });
+		for (const [on, type, fn] of listen)
+			on.addEventListener(type, fn, { capture: true, passive: true });
 		const stop = () => {
-			for (const [type, fn] of listen) el.removeEventListener(type, fn);
+			for (const [on, type, fn] of listen)
+				on.removeEventListener(type, fn, { capture: true });
 			clearTimeout(timer);
-			reader.current = { on: false, scrolled: () => {} };
+			reader.current = { ...NO_INPUT };
 		};
 		if (typeof ResizeObserver === "undefined") return stop;
 		const pin = new ResizeObserver(() => {
@@ -172,6 +244,8 @@ export function useEndPin(
 				mark();
 				return;
 			}
+			// A scroll held for a finger's touchmove: nothing pins until then.
+			if (reader.current.holding()) return;
 			// The reader moved it, their scroll event not in yet: theirs.
 			const moved = Math.abs(el.scrollTop - seen.current.top) >= 1;
 			if (moved && reader.current.on && !isAtEnd(el)) {
@@ -202,6 +276,9 @@ export function useEndPin(
 			}
 			pinned.current = null;
 			if (atEnd.current && !reader.current.on) {
+				seen.current = { top: el.scrollTop, height: el.scrollHeight };
+				// A finger is on the box: wait for its touchmove.
+				if (reader.current.hold()) return;
 				// Following, and not the reader's scroll (a clamp as content
 				// shrank, a scrollTop put back, read after the content grew
 				// again): back to the end (CAR-410).
@@ -225,6 +302,9 @@ export function useEndPin(
  */
 const READER_MS = 1000;
 
+/** How far a finger moves down the screen before it is a drag, not a rest. */
+const TOUCH_PX = 8;
+
 /** How far a pressed mouse moves before it is a drag, not a click. */
 const DRAG_PX = 8;
 
@@ -240,15 +320,45 @@ export function leaveEnd(el: Element): void {
 	el.dispatchEvent(new Event(LEAVE_END, { bubbles: true }));
 }
 
-/** A key that scrolls the box: in a text field, only those that leave it. */
-function scrollKey(e: KeyboardEvent): boolean {
-	if (e.key === "Tab" || e.key === "PageUp" || e.key === "PageDown")
-		return true;
-	const t = e.target as HTMLElement | null;
-	if (t?.isContentEditable || t?.closest?.("input, textarea, select"))
+/**
+ * A key that can scroll the box up, off its end: PageUp anywhere; in a
+ * text field nothing else; ArrowUp, Home, and Shift+Space (not on a
+ * button or link, which it presses).
+ */
+function upKey(e: KeyboardEvent): boolean {
+	if (e.key === "PageUp") return true;
+	const t = e.target instanceof Element ? e.target : null;
+	if (
+		(t as HTMLElement | null)?.isContentEditable ||
+		t?.closest("input, textarea, select")
+	)
 		return false;
-	return ["ArrowUp", "ArrowDown", "Home", "End", " "].includes(e.key);
+	if (e.key === "ArrowUp" || e.key === "Home") return true;
+	return (
+		e.key === " " &&
+		e.shiftKey &&
+		!t?.closest("button, [role=button], summary, a")
+	);
 }
+
+/** The reader's input on a pinned box, as onScroll and the observer see it. */
+interface ReaderInput {
+	/** The reader's input is under way: what scrolls now is theirs. */
+	on: boolean;
+	/** A scroll of theirs: keeps it on. */
+	scrolled: () => void;
+	/** A scroll while a finger rests: held for its touchmove (true) or not. */
+	hold: () => boolean;
+	/** A scroll is held. */
+	holding: () => boolean;
+}
+
+const NO_INPUT: ReaderInput = {
+	on: false,
+	scrolled: () => {},
+	hold: () => false,
+	holding: () => false,
+};
 
 /** At the end of its scroll (2px of slack for fractional sizes). */
 export function isAtEnd(el: {

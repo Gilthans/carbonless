@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { UIEvent } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAtEnd, leaveEnd, useEndPin } from "./endPin";
 
 /** A scroll box whose sizes the test sets; scrollTop clamps as a browser's does. */
@@ -92,9 +92,11 @@ function setup(
 		box.el.scrollTop = top;
 		event();
 	};
-	/** The reader's: a wheel on the box, then the scroll it made. */
+	/** The reader's: a wheel up on the box, then the scroll it made. */
 	const scroll = (top: number) => {
-		box.el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+		box.el.dispatchEvent(
+			new WheelEvent("wheel", { bubbles: true, deltaY: -100 }),
+		);
 		drift(top);
 	};
 	return { box, content, hook, scroll, drift, event };
@@ -179,49 +181,166 @@ describe("useEndPin", () => {
 		expect(box.el.scrollTop).toBe(800);
 	});
 
-	it.each([
-		["a wheel", () => new WheelEvent("wheel")],
-		["a touch drag", () => new Event("touchmove")],
-		["a finger down", () => new Event("touchstart")],
-		["a scroll key", () => new KeyboardEvent("keydown", { key: "PageUp" })],
-		[
-			"a press on its scroll bar",
-			() => new MouseEvent("pointerdown", { bubbles: true }),
-		],
-	] as const)("%s lets go (CAR-410)", (_, make) => {
-		const { box, drift } = setup(500);
-		box.el.dispatchEvent(make());
-		drift(150);
-		box.grow(900);
+	/** A touch event on `el`, the finger at `y`. */
+	const finger = (el: Element, type: string, y = 0) => {
+		const e = new Event(type, { bubbles: true });
+		const touches = type === "touchend" ? [] : [{ clientY: y }];
+		Object.defineProperty(e, "touches", { value: touches });
+		el.dispatchEvent(e);
+	};
+	/** Lets go: a scroll up to 150, then growth moves nothing. */
+	const letsGo = (box: ReturnType<typeof setup>) => {
+		box.drift(150);
+		box.box.grow(900);
 		resize();
-		expect(box.el.scrollTop).toBe(150);
+		expect(box.box.el.scrollTop).toBe(150);
+	};
+
+	it("a wheel up lets go; a wheel down at the end (passed on to the page) doesn't (CAR-410)", () => {
+		const b = setup(500);
+		b.box.el.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 }));
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(400);
+		b.box.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+		letsGo(b);
+	});
+
+	it("a press on its scroll bar lets go; with the middle button (autoscroll) too (CAR-410)", () => {
+		const b = setup(500);
+		b.box.el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+		letsGo(b);
+		const c = setup(500);
+		const p = document.createElement("p");
+		c.content.append(p);
+		p.dispatchEvent(
+			new MouseEvent("pointerdown", { bubbles: true, button: 1 }),
+		);
+		letsGo(c);
+	});
+
+	it("an upward key after a press on the box's text (focus left on the body) lets go; a key after a press elsewhere doesn't (CAR-410)", () => {
+		const b = setup(500);
+		const p = document.createElement("p");
+		b.content.append(p);
+		const outside = document.createElement("p");
+		document.body.append(outside);
+		outside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+		document.body.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+		);
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(400);
+		p.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+		document.body.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+		);
+		letsGo(b);
+	});
+
+	it("a downward key doesn't let go; nor Space or Shift+Space on a button in the box (CAR-410)", () => {
+		const b = setup(500);
+		const button = document.createElement("button");
+		b.content.append(button);
+		button.focus();
+		for (const init of [
+			{ key: "PageDown" },
+			{ key: "End" },
+			{ key: " " },
+			{ key: " ", shiftKey: true },
+			{ key: "Enter" },
+		])
+			button.dispatchEvent(
+				new KeyboardEvent("keydown", { ...init, bubbles: true }),
+			);
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(400);
+		button.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+		);
+		letsGo(b);
+	});
+
+	it("Tab bringing focus into the box lets go; focus moved there by the app doesn't (CAR-410)", () => {
+		const b = setup(500);
+		const link = document.createElement("a");
+		link.href = "#x";
+		b.content.append(link);
+		link.focus();
+		link.blur();
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(400);
+		document.body.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Tab", bubbles: true }),
+		);
+		link.focus();
+		document.body.dispatchEvent(
+			new KeyboardEvent("keyup", { key: "Tab", bubbles: true }),
+		);
+		letsGo(b);
 	});
 
 	it("typing in a text box isn't the reader leaving the end; a press inside the content isn't either (CAR-410)", () => {
 		const { box, content, drift } = setup(500);
 		const text = document.createElement("textarea");
 		content.append(text);
-		text.dispatchEvent(
-			new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
-		);
-		text.dispatchEvent(
-			new KeyboardEvent("keydown", { key: " ", bubbles: true }),
-		);
 		text.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+		text.focus();
+		for (const key of ["ArrowUp", " ", "Home"])
+			text.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
 		drift(150);
 		expect(box.el.scrollTop).toBe(400);
 	});
 
 	it("once the reader's scroll ends, a later scroll that isn't theirs snaps back again (CAR-410)", () => {
 		const { box, scroll, drift } = setup(500);
-		// A wheel down at the end: nothing to scroll, it stays following.
+		// A wheel up at the end, then its scroll ends.
 		scroll(400);
 		box.el.dispatchEvent(new Event("scrollend"));
 		drift(150);
 		expect(box.el.scrollTop).toBe(400);
 	});
 
-	it("a mouse dragged with its button down (selecting text) lets go; one only moved, or a click's jitter, doesn't (CAR-410)", () => {
+	describe("with fake timers", () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("a wheel's window lasts READER_MS without scrollend (iOS): within it a scroll is the reader's, after it one isn't (CAR-410)", () => {
+			const b = setup(500);
+			// A wheel up that moved nothing (no scroll, no scrollend).
+			b.box.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+			vi.advanceTimersByTime(1001);
+			b.drift(150);
+			expect(b.box.el.scrollTop).toBe(400);
+			b.box.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+			vi.advanceTimersByTime(900);
+			letsGo(b);
+		});
+
+		it("a landing that doesn't move the box off its end follows again (CAR-410)", () => {
+			const raf = globalThis.requestAnimationFrame;
+			globalThis.requestAnimationFrame = (cb) =>
+				setTimeout(() => cb(0), 16) as unknown as number;
+			try {
+				const b = setup(500);
+				const message = document.createElement("p");
+				b.content.append(message);
+				// Landed (the message already in sight): nothing scrolled.
+				leaveEnd(message);
+				vi.advanceTimersByTime(20);
+				b.box.grow(700);
+				resize();
+				expect(b.box.el.scrollTop).toBe(600);
+			} finally {
+				globalThis.requestAnimationFrame = raf;
+			}
+		});
+	});
+
+	it("a mouse dragged with its button down (selecting text) lets go, also once it left the box; one only moved, or a click's jitter, doesn't (CAR-410)", () => {
 		const { box, content, drift } = setup(500);
 		const move = (buttons: number, y: number) => {
 			const e = new MouseEvent("pointermove", {
@@ -230,7 +349,8 @@ describe("useEndPin", () => {
 				clientY: y,
 			});
 			Object.defineProperty(e, "pointerType", { value: "mouse" });
-			content.dispatchEvent(e);
+			// Past the box's edge: the document gets it.
+			document.body.dispatchEvent(e);
 		};
 		content.dispatchEvent(
 			new MouseEvent("pointerdown", { bubbles: true, clientY: 50 }),
@@ -247,31 +367,57 @@ describe("useEndPin", () => {
 		expect(box.el.scrollTop).toBe(150);
 	});
 
-	it("a finger down makes its scrolls the reader's before its touchmove comes, until it lifts (CAR-410)", () => {
-		const { box, drift } = setup(500);
-		box.el.dispatchEvent(new Event("touchstart"));
-		box.el.dispatchEvent(new Event("scrollend"));
-		drift(150);
-		expect(box.el.scrollTop).toBe(150);
+	it("a finger dragging the box up: a scroll before its touchmove is held, then the reader's (CAR-410)", () => {
+		const b = setup(500);
+		finger(b.box.el, "touchstart", 100);
+		// Its scroll came first: held, neither taken back nor let go.
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(150);
+		b.box.grow(520);
+		resize();
+		expect(b.box.el.scrollTop).toBe(150);
+		finger(b.box.el, "touchmove", 140);
+		b.box.grow(900);
+		resize();
+		expect(b.box.el.scrollTop).toBe(150);
 	});
 
-	it("a tap (no scroll while the finger is down) leaves nothing on: a later scroll that isn't the reader's snaps back (CAR-410)", () => {
+	it("a resting thumb: a scroll under it is held, then taken back as it lifts (CAR-410)", () => {
+		const b = setup(500);
+		finger(b.box.el, "touchstart", 100);
+		finger(b.box.el, "touchmove", 102);
+		b.drift(150);
+		finger(b.box.el, "touchend");
+		expect(b.box.el.scrollTop).toBe(400);
+		b.box.grow(700);
+		resize();
+		expect(b.box.el.scrollTop).toBe(600);
+	});
+
+	it("a finger moving up the screen (the box down, at its end) isn't the reader leaving (CAR-410)", () => {
+		const b = setup(500);
+		finger(b.box.el, "touchstart", 300);
+		finger(b.box.el, "touchmove", 200);
+		finger(b.box.el, "touchend");
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(400);
+	});
+
+	it("a tap leaves nothing on: a later scroll that isn't the reader's snaps back (CAR-410)", () => {
 		const { box, drift } = setup(500);
-		box.el.dispatchEvent(new Event("touchstart"));
-		box.el.dispatchEvent(new Event("touchend"));
+		finger(box.el, "touchstart", 100);
+		finger(box.el, "touchend");
 		drift(150);
 		expect(box.el.scrollTop).toBe(400);
 	});
 
 	it("a drag's fling after the finger lifts is still the reader's (CAR-410)", () => {
-		const { box, drift } = setup(500);
-		box.el.dispatchEvent(new Event("touchstart"));
-		drift(390);
-		box.el.dispatchEvent(new Event("touchend"));
-		drift(150);
-		box.grow(900);
-		resize();
-		expect(box.el.scrollTop).toBe(150);
+		const b = setup(500);
+		finger(b.box.el, "touchstart", 100);
+		finger(b.box.el, "touchmove", 130);
+		b.drift(390);
+		finger(b.box.el, "touchend");
+		letsGo(b);
 	});
 
 	it("a clamp from shrinking content pins again", () => {

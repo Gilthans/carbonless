@@ -7,6 +7,8 @@ import { acpLog, releaseAcp } from "../test/fake-acp/scenario";
 import type { Scenario } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import {
+	type AgentCrb,
+	type AgentOptions,
 	ask,
 	askReviewByApi,
 	bar,
@@ -14,7 +16,9 @@ import {
 	chip,
 	chipName,
 	expect,
+	expectClampTakenBack,
 	expectFollowsUntilReader,
+	expectLetGo,
 	fixture,
 	openAgentModal,
 	openFile,
@@ -456,7 +460,7 @@ test("a long conversation scrolls in its capped box, opens at its end and keeps 
 	// Scrolled up (the reader's wheel), a new answer doesn't move what is
 	// in sight.
 	await scroller.evaluate((el) => {
-		el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+		el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
 		el.scrollTop = el.scrollHeight - el.clientHeight - 600;
 	});
 	const paragraph = card
@@ -521,6 +525,112 @@ test("a conversation on code follows its newest answer through any scroll but th
 		answers.last(),
 		isMobile,
 	);
+});
+
+/** A conversation on code with one long answer, at its end. */
+async function longAnswer(
+	page: Page,
+	pr: (f: typeof fixture) => Promise<unknown>,
+	agentCrb: (opts?: AgentOptions) => Promise<AgentCrb>,
+	isMobile: boolean,
+) {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 760 });
+	await pr(fixture);
+	const long = (end: string) =>
+		[...Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}.`), end].join(
+			"\n\n",
+		);
+	const s = await agentCrb({
+		scenario: {
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			answers: [
+				{ match: "second", text: long("End two.") },
+				{ text: long("End one.") },
+			],
+		},
+	});
+	await holdSeenMarks(page);
+	const section = await openFile(page, s.url, CALC);
+	const card = await ask(page, section, 3, "Tell me everything");
+	const answers = card.getByTestId("agent-message-ai");
+	await expect(answers).toContainText("End one.");
+	const scroller = card.getByTestId("agent-thread-scroll");
+	await expect
+		.poll(() =>
+			scroller.evaluate(
+				(el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+			),
+		)
+		.toBeLessThanOrEqual(1);
+	return { card, answers, scroller };
+}
+
+test("a key after a click on an answer's text scrolls the conversation up, and it stays where the key put it (CAR-410)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "keys are a desktop's");
+	const { answers, scroller } = await longAnswer(page, pr, agentCrb, false);
+	// The text isn't focusable: focus stays on the page, the key scrolls
+	// the box clicked last.
+	await answers.last().getByText("End one.", { exact: true }).click();
+	await page.keyboard.press("PageUp");
+	await expectLetGo(scroller, answers.last());
+});
+
+test("a wheel down over the conversation at its end (passed on to the page), or a thumb resting on it, doesn't stop it following (CAR-410)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { card, answers, scroller } = await longAnswer(
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	);
+	await scroller.scrollIntoViewIfNeeded();
+	const b = await scroller.boundingBox();
+	if (!b) throw new Error("no scroller box");
+	const x = b.x + b.width / 2;
+	const y = b.y + b.height / 2;
+	if (isMobile) {
+		// A thumb down on the box, still: the clamp under it is held, and
+		// taken back as it lifts.
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send("Input.dispatchTouchEvent", {
+			type: "touchStart",
+			touchPoints: [{ x, y }],
+		});
+		await expectClampTakenBack(scroller, answers.last(), async () => {
+			await cdp.send("Input.dispatchTouchEvent", {
+				type: "touchEnd",
+				touchPoints: [],
+			});
+		});
+		await cdp.detach();
+	} else {
+		await page.mouse.move(x, y);
+		await page.mouse.wheel(0, 300);
+		await expectClampTakenBack(scroller, answers.last());
+	}
+	// Still following: the next answer keeps it at its end.
+	await card
+		.getByRole("textbox", { name: "Reply to your agent" })
+		.fill("A second question");
+	await card.getByTestId("agent-reply-ask").click();
+	await expect(answers).toHaveCount(2);
+	await expect(answers.nth(1)).toContainText("End two.");
+	await expect
+		.poll(() =>
+			scroller.evaluate(
+				(el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+			),
+		)
+		.toBeLessThanOrEqual(1);
 });
 
 test("typing in a suggested comment at the end of a long conversation keeps the box at its end and the comment in sight (CAR-246)", async ({
