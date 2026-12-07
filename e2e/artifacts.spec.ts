@@ -159,8 +159,17 @@ test("attach before and after, see the diff, mark lines; its own progress bar, t
 	const boxes = row.getByRole("checkbox", { name: "Mark cluster reviewed" });
 	const n = await boxes.count();
 	expect(n).toBeGreaterThan(0);
-	for (let i = 0; i < n; i++) await boxes.nth(i).check();
-	await marksStored(page);
+	for (let i = 0; i < n; i++) {
+		// The tab saves its own marks: wait for each answer (the box shows
+		// the mark a tick after the click, so no check()).
+		await Promise.all([
+			page.waitForResponse(
+				(r) => r.url().includes("/artifacts/states") && r.ok(),
+			),
+			boxes.nth(i).click(),
+		]);
+		await expect(boxes.nth(i)).toBeChecked();
+	}
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 	// The marks are stored: they survive a reload.
 	await page.reload();
