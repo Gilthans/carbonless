@@ -280,6 +280,9 @@ export async function artifactFile(
 		} catch {
 			return fail();
 		}
+		// Different bytes with no hunk (a parser bug, a git config that
+		// changes diff's output): never "nothing to review" (principle 2).
+		if (before.blob !== after.blob && hunks.length === 0) return fail();
 	} else {
 		hunks =
 			oldLines.length + newLines.length === 0

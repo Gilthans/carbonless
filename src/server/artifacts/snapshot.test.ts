@@ -406,6 +406,21 @@ describe("artifact lines", () => {
 		expect(summary(REVIEW, [created], [...events, started])).not.toBeNull();
 	});
 
+	it("no hunks between different blobs reads unreadable and still counts (full view)", async () => {
+		await attach(base, "x\n", "report.txt", "base");
+		await attach(h1, "y\n");
+		// A diff that finds nothing between two different blobs (a parser
+		// bug, a user's git config): never "nothing to review".
+		const blind: ArtifactIo = { ...io, diff: async () => [] };
+		const state = await read({ base, head: h1 }, [], { io: blind });
+		const file = state.view.files.find((f) => f.artifact.path === "report.txt");
+		expect(file?.artifact.unreadable).toBe(true);
+		expect(file?.clusters.length).toBeGreaterThan(0);
+		expect(file?.done).toBe(false);
+		expect(state.view.progress.files).toMatchObject({ total: 1, done: 0 });
+		expect(state.view.progress.clusters.total).toBeGreaterThan(0);
+	});
+
 	it("a pair with no change at all is listed but never counted as a file to review", async () => {
 		await attach(base, "same\n", "same.txt", "base");
 		await attach(h1, "same\n", "same.txt");
@@ -608,6 +623,31 @@ describe("the since view (principle 9)", () => {
 		expect(state.snapshot.snapshot.revision).not.toBe(
 			full.snapshot.snapshot.revision,
 		);
+	});
+
+	it("no hunks between different blobs reads unreadable and still counts (since view)", async () => {
+		await attach(base, "x\n", "report.txt", "base");
+		await attach(h1, "a\n");
+		await attach(h2, "b\n");
+		const real = io;
+		io = { ...real, diff: async () => [] };
+		try {
+			const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+				{ base, head: h1 },
+			]);
+			const head = fileOf(state, "report.txt");
+			expect(head?.artifact.since?.unchanged).toBe(false);
+			expect(head?.artifact.unreadable).toBe(true);
+			expect(head?.done).toBe(false);
+			// The unchanged base side stays a listed, uncounted file.
+			const baseSide = fileOf(state, "report.txt", "base");
+			expect(baseSide?.artifact.since?.unchanged).toBe(true);
+			expect(baseSide?.artifact.unreadable).toBe(false);
+			expect(baseSide?.clusters).toEqual([]);
+			expect(state.view.progress.files).toMatchObject({ total: 1, done: 0 });
+		} finally {
+			io = real;
+		}
 	});
 
 	it("an unchanged side is listed but never counted as a file to review", async () => {
