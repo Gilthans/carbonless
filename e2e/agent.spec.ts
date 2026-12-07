@@ -615,6 +615,11 @@ test("a wheel down over the conversation at its end (passed on to the page), or 
 	} else {
 		await page.mouse.move(x, y);
 		await page.mouse.wheel(0, 300);
+		// The wheel goes on as the answer lands (Chrome may have ended the
+		// first one's gesture already): one more, right before the clamp.
+		await scroller.evaluate((el) =>
+			el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 100 })),
+		);
 		await expectClampTakenBack(scroller, answers.last());
 	}
 	// Still following: the next answer keeps it at its end.
