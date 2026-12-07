@@ -148,6 +148,7 @@ const scenarioPrs = () => [
 		repo: "acme/api",
 		number: 3,
 		author: "alice",
+		created: iso(T0 - 9 * DAY),
 		updatedAt: iso(T0 - 3 * H),
 	}),
 	homePr({
@@ -259,6 +260,8 @@ describe("HomeService", () => {
 		expect(row(view, 8)?.reviewers).toEqual(["acme/backend"]);
 		expect(row(view, 8)?.people["acme/backend"]?.login).toBe("acme/backend");
 		expect(row(view, 3)?.reviewers).toEqual([]);
+		// When it was opened: GitHub's createdAt (CAR-453).
+		expect(row(view, 3)?.createdAt).toBe(iso(T0 - 9 * DAY));
 	});
 
 	it("an open PR whose set holds the viewer is in Your turn, whatever its role", async () => {

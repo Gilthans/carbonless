@@ -72,6 +72,7 @@ export function row(over: Partial<HomeRow> = {}): HomeRow {
 		state: "OPEN",
 		closedAt: null,
 		updatedAt: ago(60),
+		createdAt: ago(60 * 24),
 		checks: null,
 		decision: null,
 		unresolvedThreads: 0,

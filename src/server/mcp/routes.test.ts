@@ -26,7 +26,9 @@ import {
 	REVIEW_PREAMBLE,
 	SUGGEST_RESOLVE,
 } from "../../shared/agent";
-import type { ReviewView } from "../../shared/types";
+import { sinceProgress, unitsOf } from "../../shared/rereview/sinceProgress";
+import type { RereviewAnswer, ReviewView } from "../../shared/types";
+import { shownView } from "../../web/files/since";
 import { buildApp } from "../app";
 import { type HomeConfig, HomeService } from "../home/homeService";
 import { SessionRegistry } from "../registry";
@@ -35,6 +37,29 @@ import { reviewIdOf } from "./server";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
+
+/**
+ * The re-review engine as a test sets it (CAR-451): `hold` keeps every
+ * trace waiting until released; `fail` makes every answer throw.
+ */
+const engineGate = vi.hoisted(() => ({
+	hold: null as Promise<void> | null,
+	fail: false,
+}));
+vi.mock("../rereview/engine", async (original) => {
+	const engine = await original<typeof import("../rereview/engine")>();
+	return {
+		...engine,
+		traceRereview: async (...args: Parameters<typeof engine.traceRereview>) => {
+			if (engineGate.hold) await engineGate.hold;
+			return engine.traceRereview(...args);
+		},
+		answerRereview: (...args: Parameters<typeof engine.answerRereview>) => {
+			if (engineGate.fail) throw new Error("the engine is down");
+			return engine.answerRereview(...args);
+		},
+	};
+});
 
 type Tool = { error: boolean; value: Record<string, unknown> };
 
@@ -66,6 +91,8 @@ describe("/mcp", () => {
 		await start();
 	});
 	afterEach(async () => {
+		engineGate.fail = false;
+		engineGate.hold = null;
 		await Promise.all(clients.map((c) => c.close().catch(() => {})));
 		await app.close();
 		await registry.closeAll();
@@ -932,8 +959,10 @@ describe("/mcp", () => {
 			const threadsBefore = await threads();
 			const p = await progressOf(client, a.token);
 			expect(p.comparison).toEqual({
+				kind: "full",
 				base: pr.mergeBase,
 				head: pr.head(),
+				from: null,
 				patchset: v.patchset,
 				source: "default",
 			});
@@ -1113,6 +1142,349 @@ describe("/mcp", () => {
 				subject: "line",
 				commit: h1,
 				line: 26,
+			});
+		});
+
+		describe("any comparison with from/to (CAR-451)", () => {
+			type SinceProgress = {
+				comparison: Progress["comparison"] & {
+					kind: "full" | "since";
+					from: number | null;
+				};
+				files: {
+					path: string;
+					lines: Progress["lines"];
+					toRead?: { lines: number; units: Record<string, number> };
+				}[];
+				lines: Progress["lines"];
+			};
+			const progressWith = async (
+				client: Client,
+				token: string,
+				args: Record<string, unknown>,
+			) => {
+				const r = await call(client, "progress", { token, ...args });
+				expect(r.error, JSON.stringify(r.value)).toBe(false);
+				return r.value as unknown as SinceProgress;
+			};
+			/** The engine's answer the page's since view reads (/rereview), once computed: to a patch set or a head. */
+			const rereview = (from: number, to: number | string) =>
+				vi.waitFor(
+					async () => {
+						const res = await api(
+							typeof to === "number"
+								? `/rereview?from=${from}&to=${to}`
+								: `/rereview?from=${from}&head=${to}`,
+						);
+						expect(res.statusCode, res.body).toBe(200);
+						const answer = res.json() as RereviewAnswer | { pending: true };
+						if ("pending" in answer) throw new Error("still computing");
+						return answer;
+					},
+					{ timeout: 30_000, interval: 20 },
+				);
+			/**
+			 * PS1: a.txt's line 2 reviewed, its line 26 and new.txt left
+			 * unreviewed. PS2 adds b.txt (reviewed) and c.txt (crossed off).
+			 */
+			const twoPatchsets = async () => {
+				const first = await view();
+				await mark(first, [
+					{ key: keyOf(first, "a.txt", 2), state: "reviewed" },
+				]);
+				const h1 = pr.head();
+				const h2 = pr.moveHead({ "b.txt": "b\n", "c.txt": "c\n" });
+				const refreshed = await api("/refresh", "POST");
+				expect(refreshed.statusCode, refreshed.body).toBe(200);
+				const atHead = await view(`?head=${h2}`);
+				await mark(atHead, [
+					{ key: keyOf(atHead, "b.txt"), state: "reviewed" },
+					{ key: keyOf(atHead, "c.txt"), state: "crossed-off" },
+				]);
+				expect((await view("?patchset=2")).patchset).toBe(2);
+				return { h1, h2 };
+			};
+			/** An agent joined, holding the reviewer's question asked on PS1. */
+			const holdingPs1 = async () => {
+				const asked = await askReview({
+					view: { target: { patchset: 1 }, from: { branch: true } },
+				});
+				const client = await connect();
+				const a = await join(client);
+				const q = (await call(client, "next", { token: a.token })).value as {
+					thread: string;
+				};
+				expect(q.thread).toBe(asked.id);
+				return { client, token: a.token };
+			};
+
+			it("no args: the held question's PS1, as before; to: 2 reads PS2's full view as the page counts it", async () => {
+				const { h1, h2 } = await twoPatchsets();
+				const { client, token } = await holdingPs1();
+				const stored = await refs();
+				const held = await progressWith(client, token, {});
+				expect(held.comparison).toMatchObject({
+					kind: "full",
+					head: h1,
+					patchset: 1,
+					source: "message",
+				});
+				expect(held.lines).toEqual((await view("?patchset=1")).progress.lines);
+				const ps2 = await progressWith(client, token, { to: 2 });
+				expect(ps2.comparison).toEqual({
+					kind: "full",
+					base: pr.mergeBase,
+					head: h2,
+					from: null,
+					patchset: 2,
+					source: "request",
+				});
+				const page = await view("?patchset=2");
+				expect(ps2.lines).toEqual(page.progress.lines);
+				expect(ps2.lines.crossedOff).toBe(1);
+				expect(ps2.files.map((f) => f.path)).toEqual([
+					"a.txt",
+					"b.txt",
+					"c.txt",
+					"new.txt",
+				]);
+				// Read-only.
+				expect(await refs()).toBe(stored);
+			});
+
+			it("from: 1, to: 2 reads the since view as its bar counts it: what changed since, crossed-off lines included", async () => {
+				const { h1, h2 } = await twoPatchsets();
+				const { client, token } = await holdingPs1();
+				const stored = await refs();
+				const p = await progressWith(client, token, { from: 1, to: 2 });
+				expect(p.comparison).toEqual({
+					kind: "since",
+					base: h1,
+					head: h2,
+					from: 1,
+					patchset: 2,
+					source: "request",
+				});
+				// The page's since view: its units (unitsOf) and its bar (sinceProgress).
+				const answer = await rereview(1, 2);
+				const page = sinceProgress(unitsOf(answer, await view("?patchset=2")));
+				expect(p.lines).toEqual(page.lines);
+				expect(p.lines).toEqual({ total: 2, reviewed: 1, crossedOff: 1 });
+				expect(p.files).toEqual([
+					{ path: "b.txt", lines: { total: 1, reviewed: 1, crossedOff: 0 } },
+					{ path: "c.txt", lines: { total: 1, reviewed: 0, crossedOff: 1 } },
+				]);
+				// "last" relative to PS2 is PS1: the same comparison.
+				const last = await progressWith(client, token, {
+					from: "last",
+					to: 2,
+				});
+				expect(last.lines).toEqual(p.lines);
+				expect(await refs()).toBe(stored);
+			});
+
+			it("to: head past the newest patch set counts the engine's carried marks as the page does, read before the page ever asked", async () => {
+				const { h1 } = await twoPatchsets();
+				// A push past PS2 that leaves b.txt and c.txt alone.
+				const h3 = pr.moveHead({ "d.txt": "d\n" });
+				const refreshed = await api("/refresh", "POST");
+				expect(refreshed.statusCode, refreshed.body).toBe(200);
+				const client = await connect();
+				const a = await join(client);
+				const stored = await refs();
+				const full = await progressWith(client, a.token, { to: "head" });
+				expect(full.comparison).toEqual({
+					kind: "full",
+					base: pr.mergeBase,
+					head: h3,
+					from: null,
+					patchset: null,
+					source: "request",
+				});
+				// The page on that head: /review?head= with the engine's carries
+				// from the newest patch set laid over (useSince, shownView).
+				const fromPs2 = await rereview(2, h3);
+				const page = shownView(await view(`?head=${h3}`), fromPs2, new Map());
+				expect(full.lines).toEqual(page.progress.lines);
+				// b.txt's mark and c.txt's cross-off carried to h3.
+				expect(full.lines.reviewed).toBeGreaterThan(0);
+				expect(full.lines.crossedOff).toBe(1);
+				// The since view from PS1 to that head, as its bar counts it.
+				const since = await progressWith(client, a.token, {
+					from: 1,
+					to: "head",
+				});
+				expect(since.comparison).toEqual({
+					kind: "since",
+					base: h1,
+					head: h3,
+					from: 1,
+					patchset: null,
+					source: "request",
+				});
+				const fromPs1 = await rereview(1, h3);
+				const shown = shownView(await view(`?head=${h3}`), fromPs1, new Map());
+				expect(since.lines).toEqual(
+					sinceProgress(unitsOf(fromPs1, shown)).lines,
+				);
+				expect(since.files.map((f) => f.path)).toContain("d.txt");
+				// Read-only: no patch set started on h3.
+				expect(await refs()).toBe(stored);
+				expect((await view(`?head=${h3}`)).patchset).toBeNull();
+			});
+
+			it("open's line pin on a head question never waits for the engine: the question's head and merge base while it is held", async () => {
+				await twoPatchsets();
+				let release = () => {};
+				engineGate.hold = new Promise<void>((r) => {
+					release = r;
+				});
+				try {
+					const h3 = pr.moveHead({ "d.txt": "d\n" });
+					const refreshed = await api("/refresh", "POST");
+					expect(refreshed.statusCode, refreshed.body).toBe(200);
+					const asked = await askReview({
+						view: { target: { head: h3 }, from: { branch: true } },
+					});
+					const client = await connect();
+					const a = await join(client);
+					const q = (await call(client, "next", { token: a.token })).value as {
+						thread: string;
+					};
+					expect(q.thread).toBe(asked.id);
+					// A RIGHT line on the question's head, a LEFT one at its merge base.
+					for (const code of [
+						{ path: "b.txt", line: 1 },
+						{ path: "a.txt", line: 2, side: "LEFT" },
+					]) {
+						const opened = await call(client, "open", {
+							token: a.token,
+							text: "This line.",
+							code,
+						});
+						expect(opened.error, JSON.stringify(opened.value)).toBe(false);
+						const t = (await threads()).find(
+							(x) => x.id === opened.value.thread,
+						);
+						expect(t?.anchor).toMatchObject({ commit: h3, line: code.line });
+					}
+				} finally {
+					release();
+				}
+			});
+
+			it("the engine failing: a head's progress is its view without carries, flagged, as the page shows it; the since view fails", async () => {
+				await twoPatchsets();
+				const h3 = pr.moveHead({ "d.txt": "d\n" });
+				const refreshed = await api("/refresh", "POST");
+				expect(refreshed.statusCode, refreshed.body).toBe(200);
+				await askReview({
+					view: { target: { head: h3 }, from: { branch: true } },
+				});
+				const client = await connect();
+				const a = await join(client);
+				engineGate.fail = true;
+				// The page then: /review?head= with no answer laid over.
+				const page = await view(`?head=${h3}`);
+				for (const args of [{ to: "head" }, {}]) {
+					const r = await call(client, "progress", { token: a.token, ...args });
+					expect(r.error, JSON.stringify(r.value)).toBe(false);
+					expect(r.value, JSON.stringify(args)).toMatchObject({
+						comparison: { kind: "full", head: h3 },
+						carries: "unavailable",
+						lines: page.progress.lines,
+					});
+				}
+				// No since view without the engine: an error, never "invalid".
+				const since = await call(client, "progress", {
+					token: a.token,
+					from: 1,
+					to: "head",
+				});
+				expect(since).toMatchObject({ error: true });
+				expect(since.value.error).not.toBe("invalid");
+				// Back up: the carries, and no flag.
+				engineGate.fail = false;
+				const r = await call(client, "progress", {
+					token: a.token,
+					to: "head",
+				});
+				expect(r.error, JSON.stringify(r.value)).toBe(false);
+				expect(r.value).not.toHaveProperty("carries");
+				expect((r.value.lines as Progress["lines"]).reviewed).toBeGreaterThan(
+					0,
+				);
+			});
+
+			it("no args, holding a question asked in the since view: the same as from/to on the real session", async () => {
+				await twoPatchsets();
+				const asked = await askReview({
+					view: { target: { patchset: 2 }, from: { patchset: 1 } },
+				});
+				const client = await connect();
+				const a = await join(client);
+				const q = (await call(client, "next", { token: a.token })).value as {
+					thread: string;
+				};
+				expect(q.thread).toBe(asked.id);
+				const held = await progressWith(client, a.token, {});
+				const asking = await progressWith(client, a.token, { from: 1, to: 2 });
+				expect(held.comparison).toEqual({
+					...asking.comparison,
+					source: "message",
+				});
+				expect(held.comparison.kind).toBe("since");
+				expect(held.files).toEqual(asking.files);
+				expect(held.lines).toEqual(asking.lines);
+			});
+
+			it("from last to head with nothing pushed since the last patch set says nothingPushed, never an empty since view", async () => {
+				await twoPatchsets();
+				const client = await connect();
+				const a = await join(client);
+				const r = await call(client, "progress", {
+					token: a.token,
+					from: "last",
+					to: "head",
+				});
+				expect(r.error, JSON.stringify(r.value)).toBe(false);
+				expect(r.value).toMatchObject({
+					comparison: { kind: "since", from: 2, patchset: 2 },
+					nothingPushed: 2,
+					files: [],
+					lines: { total: 0, reviewed: 0, crossedOff: 0 },
+				});
+			});
+
+			it("a joined session with no question reads the PR's head with to: head", async () => {
+				const { h2 } = await twoPatchsets();
+				const client = await connect();
+				const a = await join(client);
+				const p = await progressWith(client, a.token, { to: "head" });
+				expect(p.comparison).toMatchObject({
+					kind: "full",
+					head: h2,
+					patchset: 2,
+					source: "request",
+				});
+				expect(p.lines).toEqual((await view()).progress.lines);
+			});
+
+			it("an unknown patch set, or a from not before the head, is refused with the reason", async () => {
+				await twoPatchsets();
+				const client = await connect();
+				const a = await join(client);
+				for (const [args, why] of [
+					[{ to: 9 }, "No patch set 9"],
+					[{ from: 9, to: 2 }, "No patch set 9"],
+					[{ from: 2, to: 1 }, "isn't before the compared head"],
+				] as const) {
+					const r = await call(client, "progress", { token: a.token, ...args });
+					expect(r, JSON.stringify(args)).toMatchObject({
+						error: true,
+						value: { error: "invalid", message: expect.stringContaining(why) },
+					});
+				}
 			});
 		});
 

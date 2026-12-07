@@ -29,7 +29,7 @@ const REQUESTED =
 	"requestedReviewer { __typename ... on User { login } ... on Mannequin { login } ... on Team { slug organization { login } } }";
 
 /** The fields of one PR node (PR_NODE in test/fake-gh/scenario.ts serves them). */
-const PR_FIELDS = `number title url isDraft state updatedAt closedAt mergedAt headRefOid
+const PR_FIELDS = `number title url isDraft state createdAt updatedAt closedAt mergedAt headRefOid
 author { ${PERSON} }
 reviewDecision
 reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { ${PERSON} } ... on Mannequin { ${PERSON} } ... on Team { slug organization { login } avatarUrl(size: 40) } } } }
@@ -244,6 +244,7 @@ export function mapPrNode(
 		closedAt: state === "OPEN" ? null : (str(n.mergedAt) ?? str(n.closedAt)),
 		headOid: str(n.headRefOid) ?? "",
 		updatedAt,
+		createdAt: str(n.createdAt) ?? "",
 		checks: CHECKS[String(rec(lastCommit.statusCheckRollup).state)] ?? null,
 		decision: decisionOf(n.reviewDecision, opinions),
 		unresolvedThreads,
