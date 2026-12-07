@@ -17,6 +17,7 @@ import {
 } from "../review/reviews.js";
 import {
 	ARTIFACT_MARKS,
+	ARTIFACT_SINCE_MARKS,
 	type ArtifactsState,
 	artifactsState,
 	artifactWrite,
@@ -358,5 +359,235 @@ describe("artifact lines", () => {
 				{ key: "f".repeat(64), state: "reviewed" },
 			]),
 		).toThrow();
+	});
+});
+
+describe("the since view (principle 9)", () => {
+	let h3: string;
+	beforeEach(async () => {
+		h3 = await refs.commit(null, "head 3", [], "dan");
+	});
+
+	/**
+	 * The since view from patch set `from` (its snapshot `old`, after
+	 * `oldEarlier`) to `current` (after `earlier`), as the reviewer `dan`
+	 * reads it.
+	 */
+	async function readSince(
+		from: number,
+		old: { base: string; head: string },
+		current: { base: string; head: string },
+		earlier: { base: string; head: string }[],
+		oldEarlier: { base: string; head: string }[] = [],
+	): Promise<ArtifactsState> {
+		const versions = await artifacts.read();
+		return artifactsState({
+			resolved: resolveArtifacts(versions, earlier, current),
+			versions,
+			at: current,
+			events: await refs.readEvents(progressRef(REVIEW, "dan")),
+			io,
+			since: { from, old: resolveArtifacts(versions, oldEarlier, old) },
+		});
+	}
+
+	/** Writes `changes` under the marks id of the view `state` is. */
+	const markOn = (
+		state: ArtifactsState,
+		changes: Parameters<typeof artifactWrite>[2],
+	) =>
+		svc.recordArtifactMarks(
+			REVIEW,
+			"dan",
+			() => artifactWrite(state.snapshot, state.marks, changes),
+			state.snapshot.marks,
+		);
+
+	const fileOf = (state: ArtifactsState, path: string, side = "head") =>
+		state.view.files.find(
+			(f) => f.artifact.path === path && f.artifact.since?.side === side,
+		);
+
+	it("since view diffs old-head artifacts against new-head artifacts", async () => {
+		const b = await attach(base, "x\ny\n", "report.txt", "base");
+		const v1 = await attach(h1, "a\nb\n");
+		const v2 = await attach(h2, "a\nB\nc\n");
+		const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		expect(state.view.since).toBe(1);
+		const head = fileOf(state, "report.txt");
+		expect(head?.artifact.before?.id).toBe(v1.id);
+		expect(head?.artifact.after?.id).toBe(v2.id);
+		expect(head?.artifact.since).toMatchObject({
+			from: 1,
+			side: "head",
+			unchanged: false,
+		});
+		expect(head?.status).toBe("modified");
+		// b → B and the added c: not the base's lines against the head's.
+		expect(head?.deletions).toBe(1);
+		expect(head?.additions).toBe(2);
+		// The base side: the same version at both, listed as unchanged.
+		const baseSide = fileOf(state, "report.txt", "base");
+		expect(baseSide?.artifact.before?.id).toBe(b.id);
+		expect(baseSide?.artifact.after?.id).toBe(b.id);
+		expect(baseSide?.artifact.since?.unchanged).toBe(true);
+		expect(baseSide?.clusters).toEqual([]);
+		// Only the head's changed lines count, in the since view's own numbers.
+		expect(lines(state)).toMatchObject({ total: 3, reviewed: 0 });
+		// Its own snapshot id: never the full view's.
+		const full = await read({ base, head: h2 }, [{ base, head: h1 }]);
+		expect(state.snapshot.snapshot.revision).not.toBe(
+			full.snapshot.snapshot.revision,
+		);
+	});
+
+	it("a path unchanged between the two heads reads as unchanged, carry badge kept", async () => {
+		const v1 = await attach(h1, "a\nb\n");
+		const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		const file = fileOf(state, "report.txt");
+		expect(file).toBeDefined();
+		expect(file?.artifact.since?.unchanged).toBe(true);
+		expect(file?.artifact.before?.id).toBe(v1.id);
+		expect(file?.artifact.after?.id).toBe(v1.id);
+		// Now it is carried from h1: "Possibly outdated" in the since view too.
+		expect(file?.artifact.since?.new?.outdated).toMatchObject({
+			fromCommit: h1,
+		});
+		expect(file?.artifact.since?.old?.outdated).toBeNull();
+		expect(file?.clusters).toEqual([]);
+		expect(lines(state)).toMatchObject({ total: 0 });
+	});
+
+	it("a path added since the earlier patch set reads as added", async () => {
+		const v = await attach(h2, "new\nlines\n", "new.txt");
+		const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		const file = fileOf(state, "new.txt");
+		expect(file?.status).toBe("added");
+		expect(file?.artifact.before).toBeNull();
+		expect(file?.artifact.after?.id).toBe(v.id);
+		expect(lines(state)).toMatchObject({ total: 2 });
+	});
+
+	it("since marks are kept apart from the full view's", async () => {
+		await attach(h1, "a\nb\n");
+		await attach(h2, "a\nB\n");
+		// Added since patch set 1, and no base side: the same version pair
+		// (nothing → it) in both views, kept apart all the same.
+		await attach(h2, "n\n", "new.txt");
+		const current = { base, head: h2 };
+		const earlier = [{ base, head: h1 }];
+		const since = await readSince(1, { base, head: h1 }, current, earlier);
+		const added = fileOf(since, "new.txt");
+		const fullFirst = await read(current, earlier);
+		expect(added?.artifact.key).toBe(
+			fullFirst.view.files.find((f) => f.artifact.path === "new.txt")?.artifact
+				.key,
+		);
+		await markOn(since, [...all(since), ...all(since, "new.txt")]);
+		const sinceAfter = await readSince(1, { base, head: h1 }, current, earlier);
+		expect(lines(sinceAfter)).toMatchObject({ total: 3, reviewed: 3 });
+		// Stored under the since view's own id.
+		const events = await refs.readEvents(progressRef(REVIEW, "dan"));
+		expect(events.at(-1)).toMatchObject({
+			type: "line-marks",
+			patchset: ARTIFACT_SINCE_MARKS,
+		});
+		// The full view: nothing reviewed, not even the shared pair.
+		const full = await read(current, earlier);
+		expect(lines(full).reviewed).toBe(0);
+		// And the other way: the full view's marks never reach the since view.
+		await markOn(full, [...all(full), ...all(full, "new.txt")]);
+		expect(lines(await read(current, earlier)).reviewed).toBe(
+			lines(full).total,
+		);
+		await markOn(sinceAfter, [
+			...all(sinceAfter, "report.txt").map((c) => ({
+				...c,
+				state: "unreviewed" as const,
+			})),
+			...all(sinceAfter, "new.txt").map((c) => ({
+				...c,
+				state: "unreviewed" as const,
+			})),
+		]);
+		expect(
+			lines(await readSince(1, { base, head: h1 }, current, earlier)).reviewed,
+		).toBe(0);
+	});
+
+	it("since marks carry to the same change of a newer version", async () => {
+		await attach(h1, "a\nb\n");
+		await attach(h2, "a\nB\n");
+		const first = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		await markOn(first, all(first));
+		// Patch set 3: the same content again, a new version.
+		await attach(h3, "a\nB\n");
+		const third = await readSince(1, { base, head: h1 }, { base, head: h3 }, [
+			{ base, head: h1 },
+			{ base, head: h2 },
+		]);
+		const [cluster] = fileOf(third, "report.txt")?.clusters ?? [];
+		expect(cluster?.state).toBe("reviewed");
+		expect(cluster?.carried?.rule).toBe("exact");
+	});
+
+	it("a changed line does not carry into the since view", async () => {
+		await attach(h1, "a\nb\n");
+		await attach(h2, "a\nB\n");
+		const first = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		await markOn(first, all(first));
+		await attach(h3, "a\nC\n");
+		const third = await readSince(1, { base, head: h1 }, { base, head: h3 }, [
+			{ base, head: h1 },
+			{ base, head: h2 },
+		]);
+		// b → C: the added C was never reviewed; the removed b was.
+		expect(lines(third)).toMatchObject({ total: 2, reviewed: 1 });
+	});
+
+	it("hand-written since marks on an invented pair or the full view's id are ignored", async () => {
+		const v1 = await attach(h1, "a\n");
+		const v2 = await attach(h2, "b\n");
+		const forged = (path: string, patchset = ARTIFACT_SINCE_MARKS) =>
+			newEvent(
+				"line-marks",
+				"dan",
+				{
+					patchset,
+					files: [{ path, marks: [{ state: "reviewed", new: [[1, 2]] }] }],
+				},
+				"human",
+			);
+		await refs.appendEvents(
+			progressRef(REVIEW, "dan"),
+			"forged",
+			[
+				forged(
+					pairKey(
+						v1,
+						{ id: "01k0000000000000000000000z" } as ArtifactVersion,
+						"report.txt",
+					),
+				),
+				forged(pairKey(v2, v1, "report.txt")),
+				// The right pair, but under the full view's id.
+				forged(pairKey(v1, v2, "report.txt"), ARTIFACT_MARKS),
+			],
+			"dan",
+		);
+		const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		expect(lines(state)).toMatchObject({ total: 2, reviewed: 0 });
 	});
 });

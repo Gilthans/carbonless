@@ -115,6 +115,7 @@ export function response(
 ): ArtifactsResponse {
 	return {
 		revision: "rev1",
+		since: null,
 		files: [],
 		progress: progress({ total: 0, reviewed: 0 }),
 		unplaced: [],

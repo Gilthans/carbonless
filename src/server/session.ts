@@ -3165,8 +3165,8 @@ export class Session {
 	 * snapshot with the viewer's own marks and their carries (marks.ts).
 	 * Its progress is artifact lines only, never the Files numbers.
 	 */
-	async artifacts(): Promise<ArtifactsResponse> {
-		return this.#artifactsResponse((await this.#artifactsState()).view);
+	async artifacts(since?: number): Promise<ArtifactsResponse> {
+		return this.#artifactsResponse((await this.#artifactsState(since)).view);
 	}
 
 	#artifactsResponse(view: ArtifactsState["view"]): ArtifactsResponse {
@@ -3183,15 +3183,17 @@ export class Session {
 	 * this `revision` (ArtifactsView.revision): a tab showing other
 	 * versions gets a StaleSnapshotError. No patch set starts. Only the
 	 * viewer's own session writes (never as of a cutoff or as someone
-	 * else): the marks are stored as the human's.
+	 * else): the marks are stored as the human's. With `since`, on the
+	 * since view from that patch set: its own marks (ARTIFACT_SINCE_MARKS).
 	 */
 	setArtifactStates(
 		revision: string,
 		changes: StateChange[],
+		since?: number,
 	): Promise<ArtifactsResponse> {
 		if (!this.#artifactStore) return Promise.reject(new NoArtifactsError());
 		return this.#exclusive(async () => {
-			const state = await this.#artifactsState();
+			const state = await this.#artifactsState(since);
 			if (state.view.revision !== revision) {
 				throw new StaleSnapshotError("The artifacts changed; reload them");
 			}
@@ -3205,11 +3207,15 @@ export class Session {
 					artifactWrite(
 						state.snapshot,
 						// The ref's own marks now, with the carries just read.
-						withCarries(foldArtifactMarks(current).marks, state.marks),
+						withCarries(
+							foldArtifactMarks(current, state.snapshot.marks).marks,
+							state.marks,
+						),
 						changes,
 					),
+				state.snapshot.marks,
 			);
-			return this.#artifactsResponse((await this.#artifactsState()).view);
+			return this.#artifactsResponse((await this.#artifactsState(since)).view);
 		});
 	}
 
@@ -3244,17 +3250,28 @@ export class Session {
 	 * The bytes of artifact file `index` of the tab (`ArtifactsView.files`),
 	 * one side of its pair, or, with `version`, one of that side's own
 	 * versions (the picker); never a version of another path or side.
-	 * Null where there is none (a missing side, an unknown version).
+	 * Null where there is none (a missing side, an unknown version). With
+	 * `since`, file `index` of the since view from that patch set.
 	 */
 	async artifactBlob(
 		index: number,
 		side: "before" | "after",
 		version?: string,
+		since?: number,
 	): Promise<ArtifactVersion | null> {
-		const { view } = await this.#artifactsState();
+		const { view } = await this.#artifactsState(since);
 		const file = view.files[index]?.artifact;
 		if (!file) return null;
 		if (version === undefined) return file[side];
+		// A since file's two ends are one side's versions: either end's list.
+		if (file.since) {
+			const { old, new: now } = file.since;
+			return (
+				[...(old?.versions ?? []), ...(now?.versions ?? [])].find(
+					(v) => v.id === version,
+				) ?? null
+			);
+		}
 		// An unplaced file has no row: its one version is its own.
 		if (!file.row) return file[side]?.id === version ? file[side] : null;
 		return file.row[side]?.versions.find((v) => v.id === version) ?? null;
@@ -3262,7 +3279,12 @@ export class Session {
 
 	#artifactIo: ArtifactIo | null = null;
 
-	async #artifactsState(): Promise<ArtifactsState> {
+	/**
+	 * The tab's state: the full view, or with `since` the since view from
+	 * the viewer's patch set of that number (an earlier one than the
+	 * snapshot's; else a RangeError "No patch set n", 404).
+	 */
+	async #artifactsState(since?: number): Promise<ArtifactsState> {
 		const [versions, patchsets, events] = await Promise.all([
 			this.#artifactVersions(),
 			this.reviews.getPatchsets(this.reviewId, this.viewer),
@@ -3270,6 +3292,13 @@ export class Session {
 		]);
 		const snapshot = this.#snapshot;
 		const current = { base: snapshot.base, head: snapshot.head };
+		const from =
+			since === undefined
+				? undefined
+				: patchsets.patchsets.find((p) => p.number === since);
+		if (since !== undefined && (!from || from.revision === snapshot.revision)) {
+			throw new RangeError(`No patch set ${since}`);
+		}
 		const earlier = [
 			...patchsets.patchsets
 				.filter((p) => p.revision !== snapshot.revision)
@@ -3292,7 +3321,51 @@ export class Session {
 			at: current,
 			events,
 			io: this.#artifactIo,
+			...(from
+				? {
+						since: {
+							from: from.number,
+							old: resolveArtifacts(
+								versions,
+								this.#seenBefore(from, patchsets.patchsets, versions),
+								{ base: from.mergeBase, head: from.head },
+							),
+						},
+					}
+				: {}),
 		});
+	}
+
+	/**
+	 * What the review had seen when patch set `at` started, for the since
+	 * view's old end: the viewer's earlier patch sets, and the commits of
+	 * versions attached before it started. Never a later commit (a version
+	 * attached since would be carried back into what patch set `at`
+	 * showed). Other reviewers' patch sets carry no start time and are left
+	 * out: a version only they reach reads as added since, more to read,
+	 * never less (principle 2).
+	 */
+	#seenBefore(
+		at: { number: number; startedAt: number },
+		patchsets: readonly {
+			number: number;
+			mergeBase: string;
+			head: string;
+		}[],
+		versions: readonly ArtifactVersion[],
+	): { base: string; head: string; patchset: number | null }[] {
+		return [
+			...patchsets
+				.filter((p) => p.number < at.number)
+				.map((p) => ({ base: p.mergeBase, head: p.head, patchset: p.number })),
+			...versions
+				.filter((v) => Date.parse(v.at) < at.startedAt)
+				.map((v) => ({
+					base: v.side === "base" ? v.commit : "",
+					head: v.side === "head" ? v.commit : "",
+					patchset: null,
+				})),
+		];
 	}
 
 	/**

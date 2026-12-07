@@ -29,6 +29,14 @@ import type { ResolvedArtifacts } from "./resolve.js";
  */
 export const ARTIFACT_MARKS = "artifacts";
 
+/**
+ * The snapshot id of the reviewer's marks in the since view (principle 9):
+ * its version pairs' marks are kept apart from the full view's, as the
+ * Files since view's `since-lines-state` are, even where both views show
+ * the same pair (an artifact added since, with no base side).
+ */
+export const ARTIFACT_SINCE_MARKS = "artifacts-since";
+
 /** How the snapshot reads blobs and diffs them (git; tests may break it). */
 export interface ArtifactIo {
 	read(blob: string): Promise<Uint8Array>;
@@ -87,6 +95,10 @@ export interface ArtifactSnapshot {
 	files: ArtifactFile[];
 	/** Each file's cluster identities (BuiltFile), by index. */
 	identities: string[][];
+	/** The snapshot id its marks are stored under (ARTIFACT_MARKS or ARTIFACT_SINCE_MARKS). */
+	marks: string;
+	/** The since view's earlier patch set; null for the full view. */
+	since: number | null;
 }
 
 /** The marks path of a version pair: `<before id>..<after id>/<path>`. */
@@ -287,18 +299,11 @@ export async function artifactFile(
 	});
 }
 
-/**
- * The tab's synthetic snapshot: a file per row (before against after) in
- * path order, then one per unplaced version (against nothing), newest
- * first. Its `revision` names the versions shown (a tab showing others is
- * stale); `base` and `head` are the PR snapshot's (`at`).
- */
-export async function artifactSnapshot(
-	resolved: ResolvedArtifacts,
-	io: ArtifactIo,
-	at: { base: string; head: string },
-): Promise<ArtifactSnapshot> {
-	const wanted: Omit<ArtifactFile, "index" | "key" | "unreadable">[] = [
+type Wanted = Omit<ArtifactFile, "index" | "key" | "unreadable">;
+
+/** The full view's files: a row's before against its after, then the unplaced. */
+function fullFiles(resolved: ResolvedArtifacts): Wanted[] {
+	return [
 		...resolved.rows.map((row) => ({
 			path: row.path,
 			before: row.before?.version ?? null,
@@ -306,14 +311,78 @@ export async function artifactSnapshot(
 			row,
 			unplaced: false,
 		})),
-		...resolved.unplaced.map((v) => ({
-			path: v.path,
-			before: null,
-			after: v,
-			row: null,
-			unplaced: true,
-		})),
+		...unplacedFiles(resolved),
 	];
+}
+
+const unplacedFiles = (resolved: ResolvedArtifacts): Wanted[] =>
+	resolved.unplaced.map((v) => ({
+		path: v.path,
+		before: null,
+		after: v,
+		row: null,
+		unplaced: true,
+	}));
+
+/**
+ * The since view's files (principle 9): per path and side, the version
+ * shown at the earlier patch set (`old`, resolved on its snapshot) against
+ * the one shown now, so a head-side artifact diffs against the old head's
+ * and a base-side one against the old base's. A side the same at both is
+ * listed as unchanged (nothing to read); one at one end only reads as
+ * added or removed. The unplaced keep their group, against nothing.
+ */
+function sinceFiles(
+	old: ResolvedArtifacts,
+	now: ResolvedArtifacts,
+	from: number,
+): Wanted[] {
+	const oldRows = new Map(old.rows.map((r) => [r.path, r]));
+	const nowRows = new Map(now.rows.map((r) => [r.path, r]));
+	const paths = [...new Set([...oldRows.keys(), ...nowRows.keys()])].sort();
+	const out: Wanted[] = [];
+	for (const path of paths) {
+		for (const side of ["base", "head"] as const) {
+			const end = side === "base" ? "before" : "after";
+			const o = oldRows.get(path)?.[end] ?? null;
+			const n = nowRows.get(path)?.[end] ?? null;
+			if (!o && !n) continue;
+			out.push({
+				path,
+				before: o?.version ?? null,
+				after: n?.version ?? null,
+				row: null,
+				unplaced: false,
+				since: {
+					from,
+					side,
+					old: o,
+					new: n,
+					unchanged: !!o && !!n && o.version.blob === n.version.blob,
+				},
+			});
+		}
+	}
+	return [...out, ...unplacedFiles(now)];
+}
+
+/**
+ * The tab's synthetic snapshot: a file per row (before against after) in
+ * path order, then one per unplaced version (against nothing), newest
+ * first; with `since`, the since view's files instead (sinceFiles), its
+ * marks under ARTIFACT_SINCE_MARKS. Its `revision` names the versions shown (a tab showing others is
+ * stale); `base` and `head` are the PR snapshot's (`at`).
+ */
+export async function artifactSnapshot(
+	resolved: ResolvedArtifacts,
+	io: ArtifactIo,
+	at: { base: string; head: string },
+	/** The since view: from patch set `from`, whose snapshot resolved to `old`. */
+	since?: { from: number; old: ResolvedArtifacts },
+): Promise<ArtifactSnapshot> {
+	const wanted = since
+		? sinceFiles(since.old, resolved, since.from)
+		: fullFiles(resolved);
 	// The same pair twice (an unplaced version also shown) would share
 	// marks: the row keeps it.
 	const seen = new Set<string>();
@@ -334,8 +403,10 @@ export async function artifactSnapshot(
 		key: pairKey(w.before, w.after, w.path),
 		unreadable: built[index]?.unreadable ?? true,
 	}));
+	// The since view's id is never the full view's, nor another since's.
+	const view = since ? `since ${since.from}` : "full";
 	const revision = createHash("sha256")
-		.update(`crb-artifacts\0${files.map((f) => f.key).join("\0")}`)
+		.update(`crb-artifacts\0${view}\0${files.map((f) => f.key).join("\0")}`)
 		.digest("hex");
 	return {
 		snapshot: {
@@ -346,5 +417,7 @@ export async function artifactSnapshot(
 		},
 		files,
 		identities: built.map((b) => b.identities),
+		marks: since ? ARTIFACT_SINCE_MARKS : ARTIFACT_MARKS,
+		since: since?.from ?? null,
 	};
 }

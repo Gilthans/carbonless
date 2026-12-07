@@ -167,6 +167,23 @@ export interface ArtifactFile {
 	 * whole file and can't be marked (principle 2: never reads reviewed).
 	 */
 	unreadable: boolean;
+	/** In the since view: one side of a path, then against now (else absent). */
+	since?: ArtifactSince;
+}
+
+/**
+ * A file of the since view (principle 9): one side's version shown at an
+ * earlier patch set (`before`) against the one shown now (`after`).
+ */
+export interface ArtifactSince {
+	/** The earlier patch set: the comparison base. */
+	from: number;
+	side: "base" | "head";
+	/** What each end shows (carry badges, the version picker); null: none. */
+	old: ArtifactShown | null;
+	new: ArtifactShown | null;
+	/** The same bytes at both ends: listed, nothing to read. */
+	unchanged: boolean;
 }
 
 /** One file of the tab: the coverage join's view, and what it shows. */
@@ -181,6 +198,11 @@ export interface ArtifactFileView extends FileView {
 export interface ArtifactsView {
 	/** The tab's snapshot id: a write names it (a stale tab is refused). */
 	revision: string;
+	/**
+	 * The since view's earlier patch set (GET /artifacts?since=n): its
+	 * files, marks and progress are its own. Null: the full view.
+	 */
+	since: number | null;
 	files: ArtifactFileView[];
 	progress: Progress;
 	/**

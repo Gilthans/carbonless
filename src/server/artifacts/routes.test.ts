@@ -485,6 +485,81 @@ describe("artifact routes", () => {
 		}
 	});
 
+	describe("the since view (GET /artifacts?since=<n>)", () => {
+		/** Patch set 1 on the PR's head with `v1`, patch set 2 on a pushed one with `v2`. */
+		const twoPatchsets = async (v1: string, v2: string) => {
+			await startPatchset();
+			const one = await attach("report.txt", v1);
+			const h2 = pr.moveHead({ "later.txt": "later\n" });
+			await startPatchset(h2);
+			const two = await attach("report.txt", v2);
+			return { one, two };
+		};
+
+		it("diffs patch set n's head artifacts against the head's now, with its own numbers", async () => {
+			const { one, two } = await twoPatchsets("a\nb\n", "a\nB\nc\n");
+			const res = await get("/artifacts?since=1");
+			expect(res.statusCode, res.body).toBe(200);
+			const since: ArtifactsResponse = res.json();
+			expect(since.since).toBe(1);
+			const file = since.files.find((f) => f.artifact.since?.side === "head");
+			expect(file?.artifact.before?.id).toBe(one.id);
+			expect(file?.artifact.after?.id).toBe(two.id);
+			expect(since.progress.lines.total).toBe(3);
+			const full = await list();
+			expect(full.since).toBeNull();
+			// The full view: nothing → the head's version, all its lines.
+			expect(full.progress.lines.total).toBe(3);
+			expect(full.revision).not.toBe(since.revision);
+			// Its marks, by its own revision, are its own.
+			const key = file?.clusters[0]?.key ?? "";
+			const stale = await post("/artifacts/states?since=1", {
+				revision: full.revision,
+				changes: [{ key, state: "reviewed" }],
+			});
+			expect(stale.statusCode).toBe(409);
+			const marked = await post("/artifacts/states?since=1", {
+				revision: since.revision,
+				changes: [{ key, state: "reviewed" }],
+			});
+			expect(marked.statusCode, marked.body).toBe(200);
+			expect(marked.json()).toMatchObject({ since: 1 });
+			expect(
+				(marked.json() as ArtifactsResponse).progress.lines.reviewed,
+			).toBeGreaterThan(0);
+			expect((await list()).progress.lines.reviewed).toBe(0);
+			// A version's bytes through the since view's file.
+			const blob = await get(
+				`/artifacts/${since.files.indexOf(file as never)}/blob?side=before&version=${one.id}&since=1`,
+			);
+			expect(blob.statusCode, blob.body).toBe(200);
+			expect(blob.body).toBe("a\nb\n");
+		});
+
+		it("a version attached after patch set 1 is never carried back into it", async () => {
+			await startPatchset();
+			const h2 = pr.moveHead({ "later.txt": "later\n" });
+			await startPatchset(h2);
+			// Attached now, on the new head: it wasn't there at patch set 1.
+			const v = await attach("report.txt", "a\n");
+			const since: ArtifactsResponse = (await get("/artifacts?since=1")).json();
+			const file = since.files[0];
+			expect(since.since).toBe(1);
+			expect(file?.artifact.since).toMatchObject({ side: "head", old: null });
+			expect(file?.artifact.before).toBeNull();
+			expect(file?.artifact.after?.id).toBe(v.id);
+			expect(file?.status).toBe("added");
+		});
+
+		it("refuses a since that isn't an earlier patch set of the viewer's", async () => {
+			await twoPatchsets("a\n", "b\n");
+			expect((await get("/artifacts?since=2")).statusCode).toBe(404);
+			expect((await get("/artifacts?since=7")).statusCode).toBe(404);
+			expect((await get("/artifacts?since=x")).statusCode).toBe(400);
+			expect((await get("/artifacts?since=0")).statusCode).toBe(400);
+		});
+	});
+
 	it("an error is an error, never an empty list", async () => {
 		const session = await registry.get(id);
 		if (!session) throw new Error("no session");

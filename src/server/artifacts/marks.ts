@@ -48,6 +48,7 @@ import {
 import type { ResolvedArtifacts } from "./resolve.js";
 import {
 	ARTIFACT_MARKS,
+	ARTIFACT_SINCE_MARKS,
 	type ArtifactIo,
 	type ArtifactSnapshot,
 	artifactFile,
@@ -80,7 +81,7 @@ import {
  * artifact's identity, and another path is another artifact.
  */
 
-export { ARTIFACT_MARKS };
+export { ARTIFACT_MARKS, ARTIFACT_SINCE_MARKS };
 
 /** The reviewer's own artifact marks, and when each pair was last marked. */
 export interface ArtifactMarks {
@@ -91,17 +92,19 @@ export interface ArtifactMarks {
 
 /**
  * The reviewer's own marks on artifact lines in `events` (their progress
- * ref): `line-marks` by a human under ARTIFACT_MARKS, on pair paths,
- * folded in (ts, id) order, later winning; anything else is ignored.
+ * ref): `line-marks` by a human under `id` (ARTIFACT_MARKS, the full
+ * view's; ARTIFACT_SINCE_MARKS, the since view's), on pair paths, folded
+ * in (ts, id) order, later winning; anything else is ignored.
  */
-export function foldArtifactMarks(events: readonly CrbEvent[]): ArtifactMarks {
+export function foldArtifactMarks(
+	events: readonly CrbEvent[],
+	id: string = ARTIFACT_MARKS,
+): ArtifactMarks {
 	const seen = new Set<string>();
 	const ordered = events
 		.filter(
 			(e): e is LineMarksEvent =>
-				e.type === "line-marks" &&
-				e.by === "human" &&
-				e.patchset === ARTIFACT_MARKS,
+				e.type === "line-marks" && e.by === "human" && e.patchset === id,
 		)
 		.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 		.filter((e) => !seen.has(e.id) && seen.add(e.id));
@@ -394,6 +397,7 @@ function artifactsView(
 	});
 	return {
 		revision: art.snapshot.revision,
+		since: art.since,
 		files,
 		progress: reviewProgress(files),
 		unplaced,
@@ -412,7 +416,8 @@ const STATES: ReadonlySet<string> = new Set<ClusterState>([
  * cluster, a change by lines leaves carried lines that hold the state
  * asked as they are). Refuses, naming every refused change, a key no
  * cluster has, an unknown state, lines past the cluster, a since mark
- * (the tab has none), and a cluster of an unreadable file.
+ * (Files' since-only pieces: the tab's since view marks its own pairs
+ * plainly), and a cluster of an unreadable file.
  */
 export function artifactWrite(
 	art: ArtifactSnapshot,
@@ -522,11 +527,21 @@ export async function artifactsState(input: {
 	/** The reviewer's own progress ref's events. */
 	events: readonly CrbEvent[];
 	io: ArtifactIo;
+	/**
+	 * The since view from patch set `from` (`old`: its snapshot resolved):
+	 * its own files, and its own marks and carries (ARTIFACT_SINCE_MARKS).
+	 */
+	since?: { from: number; old: ResolvedArtifacts };
 }): Promise<ArtifactsState> {
-	const snapshot = await artifactSnapshot(input.resolved, input.io, input.at);
+	const snapshot = await artifactSnapshot(
+		input.resolved,
+		input.io,
+		input.at,
+		input.since,
+	);
 	const { marks, carriedFrom } = await carriedArtifactMarks(
 		snapshot,
-		foldArtifactMarks(input.events),
+		foldArtifactMarks(input.events, snapshot.marks),
 		input.versions,
 		input.io,
 	);

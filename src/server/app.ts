@@ -1445,11 +1445,21 @@ export async function buildApp(
 			// The review artifacts tab (CAR-438): the viewer's own marks and
 			// uploads. An error is an error (never `files: []`); as of a cutoff or
 			// as someone else the tab reads (`writable: false`) and refuses writes.
-			review.get("/artifacts", (request) => sessionOf(request).artifacts());
-			review.post("/artifacts/states", (request) => {
-				const { revision, changes } = parseStatesBody(request.body);
-				return sessionOf(request).setArtifactStates(revision, changes);
-			});
+			// `since=<n>`: the since view from the viewer's patch set n, its own
+			// files, marks and progress (404 for no earlier patch set n).
+			review.get<{ Querystring: { since?: unknown } }>(
+				"/artifacts",
+				(request) =>
+					sessionOf(request).artifacts(sinceParam(request.query.since)),
+			);
+			review.post<{ Querystring: { since?: unknown } }>(
+				"/artifacts/states",
+				(request) => {
+					const since = sinceParam(request.query.since);
+					const { revision, changes } = parseStatesBody(request.body);
+					return sessionOf(request).setArtifactStates(revision, changes, since);
+				},
+			);
 			review.post(
 				"/artifacts",
 				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },
@@ -1501,13 +1511,14 @@ export async function buildApp(
 			// it the URL's bytes change with the next upload, so it revalidates).
 			review.route<{
 				Params: { index: string };
-				Querystring: { side?: unknown; version?: unknown };
+				Querystring: { side?: unknown; version?: unknown; since?: unknown };
 			}>({
 				method: ["GET", "HEAD"],
 				url: "/artifacts/:index/blob",
 				handler: async (request, reply) => {
 					const index = fileIndex(request.params.index);
 					const { side, version } = request.query;
+					const since = sinceParam(request.query.since);
 					if (side !== "before" && side !== "after") {
 						throw new BadRequestError("side must be before or after");
 					}
@@ -1515,7 +1526,7 @@ export async function buildApp(
 						throw new BadRequestError("version must be a version id");
 					}
 					const session = sessionOf(request);
-					const found = await session.artifactBlob(index, side, version);
+					const found = await session.artifactBlob(index, side, version, since);
 					if (!found) {
 						return reply.status(404).send({ error: `No ${side} side` });
 					}
@@ -2261,6 +2272,11 @@ function revisionParam(raw: unknown): string {
 		throw new BadRequestError("revision is required");
 	}
 	return raw;
+}
+
+/** An optional `since=<n>` (the artifacts tab's since view): absent, or a patch set number. */
+function sinceParam(raw: unknown): number | undefined {
+	return raw === undefined ? undefined : patchsetParam(raw);
 }
 
 function patchsetParam(raw: unknown): number {

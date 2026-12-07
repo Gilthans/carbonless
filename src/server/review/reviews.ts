@@ -10,7 +10,7 @@ import type {
 	Snapshot,
 	StateChange,
 } from "../../shared/types.js";
-import { ARTIFACT_MARKS } from "../artifacts/snapshot.js";
+import { ARTIFACT_MARKS, ARTIFACT_SINCE_MARKS } from "../artifacts/snapshot.js";
 import { readBlob, readRef } from "../catFile.js";
 import { clonePathIn } from "../clone.js";
 import { buildSnapshot } from "../diff/snapshot.js";
@@ -786,16 +786,21 @@ export class ReviewService {
 	 * Records the reviewer's marks on artifact lines (CAR-438,
 	 * src/server/artifacts/marks.ts): `build` gives the `line-marks` files
 	 * from the progress ref's events, again on every try. Written under
-	 * ARTIFACT_MARKS, never a patch set's snapshot id: no patch set starts
-	 * and the Files fold never reads them. Nothing to write: no commit.
+	 * ARTIFACT_MARKS (the since view's: ARTIFACT_SINCE_MARKS), never a
+	 * patch set's snapshot id: no patch set starts and the Files fold never
+	 * reads them. Nothing to write: no commit.
 	 */
 	async recordArtifactMarks(
 		reviewId: string,
 		slug: string,
 		build: (existing: CrbEvent[]) => LineMarksEvent["files"],
+		marksId: string = ARTIFACT_MARKS,
 	): Promise<void> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
+		if (marksId !== ARTIFACT_MARKS && marksId !== ARTIFACT_SINCE_MARKS) {
+			throw new Error(`Not an artifact marks id: ${marksId}`);
+		}
 		const nothing = new Error("nothing to write");
 		try {
 			await this.store.appendBuilt(
@@ -809,7 +814,7 @@ export class ReviewService {
 						newEvent(
 							"line-marks",
 							slug,
-							{ patchset: ARTIFACT_MARKS, files: chunk },
+							{ patchset: marksId, files: chunk },
 							"human",
 							stamp(),
 						),
