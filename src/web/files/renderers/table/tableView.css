@@ -1,37 +1,41 @@
 /*
  * The Table view (CAR-437): DiffBody's rows, each line's code as cells.
- * Unified, the line numbers (the table's row numbers) stay pinned at the
- * diff's left while a wide table scrolls sideways, right of the cluster
- * controls' column (whose controls float there themselves:
- * stickyControls.ts), so nothing jumps when the scroll starts.
+ * Unified, on a wide screen, the line numbers (the table's row numbers)
+ * stay pinned at the diff's left while a wide table scrolls sideways,
+ * right of the cluster controls' column (whose controls float there
+ * themselves: stickyControls.ts), so nothing jumps when the scroll
+ * starts. On a phone they scroll away with the cells: the screen is too
+ * narrow to give them up (the owner, 2026-12-07).
  */
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"]
-	> td[data-testid="old"],
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"]
-	> td[data-testid="new"] {
-	position: sticky;
-	z-index: 2;
-}
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"]
-	> td[data-testid="old"] {
-	left: calc(0.25rem + var(--controls-w));
-}
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"]
-	> td[data-testid="new"] {
-	left: calc(0.25rem + var(--controls-w) + var(--num-w, 3rem));
-}
-/* A number without a tint of its own (an unchanged row's): the code's ground, so cells pass under it. */
-table[data-csv="unified"]
-	> tbody
-	> tr[data-testid="diff-line"]
-	> td:is([data-testid="old"], [data-testid="new"]):not([class*="bg-"]) {
-	background-color: var(--color-code);
+@media (min-width: 640px) {
+	table[data-csv="unified"]
+		> tbody
+		> tr[data-testid="diff-line"]
+		> td[data-testid="old"],
+	table[data-csv="unified"]
+		> tbody
+		> tr[data-testid="diff-line"]
+		> td[data-testid="new"] {
+		position: sticky;
+		z-index: 2;
+	}
+	table[data-csv="unified"]
+		> tbody
+		> tr[data-testid="diff-line"]
+		> td[data-testid="old"] {
+		left: calc(0.25rem + var(--controls-w));
+	}
+	table[data-csv="unified"]
+		> tbody
+		> tr[data-testid="diff-line"]
+		> td[data-testid="new"] {
+		left: calc(0.25rem + var(--controls-w) + var(--num-w, 3rem));
+	}
+	/* A number without a tint of its own (an unchanged row's): the code's ground, so cells pass under it. */
+	table[data-csv="unified"]
+		> tbody
+		> tr[data-testid="diff-line"]
+		> td:is([data-testid="old"], [data-testid="new"]):not([class*="bg-"]) {
+		background-color: var(--color-code);
+	}
 }

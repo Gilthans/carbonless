@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildTable,
+	cellChanged,
 	cellFinds,
 	cellsOf,
+	lineEdges,
 	matchColumns,
 	overCap,
 	pairShowsChange,
 	parseSide,
 	placeCells,
 	rawAt,
+	rawChanged,
 	tableDelimiter,
 } from "./csv";
 
@@ -406,13 +409,24 @@ describe("pairShowsChange", () => {
 	});
 
 	it.each([
-		['5,"widget",1', "5,widget,1"],
-		['a"b,c', '"a""b",c'],
-		['"x"y,1', "xy,1"],
+		['5,"widget",1', "5,widget,1", 1],
+		['a"b,c', '"a""b",c', 0],
+		['"x"y,1', "xy,1", 0],
 	])(
-		"a change only in quoting (%s → %s) doesn't show in cells: the row shows its text",
-		(before, after) => {
-			expect(pair(["a,b,c", before], ["a,b,c", after])).toBe(false);
+		"a change only in quoting (%s → %s) shows as cells: that cell as written, on both lines",
+		(before, after, col) => {
+			const t = buildTable(
+				{ old: ["a,b,c", before], new: ["a,b,c", after] },
+				",",
+			);
+			const del = t?.old.get(2);
+			const add = t?.new.get(2);
+			if (!t || !del || !add) throw new Error("no table");
+			expect(pairShowsChange(t, del, add)).toBe(true);
+			const o = placeCells(t, "old", del);
+			const n = placeCells(t, "new", add);
+			expect(rawChanged(o[col], n[col])).toBe(true);
+			expect(o[col]?.raw).not.toBe(n[col]?.raw);
 		},
 	);
 
@@ -426,22 +440,27 @@ describe("pairShowsChange", () => {
 		["\uFEFFid,v\n1,x", "id,v,c\n1,x,z"],
 		["id,v\r\n1,x\r", "id,v,c\r\n1,x,z"],
 	])(
-		"a quoting, BOM or line-end change beside an added column still shows: the row as text (%j)",
+		"a quoting, BOM or line-end change beside an added column shows as cells (%j)",
 		(before, after) => {
 			const o = before.split("\n");
 			const n = after.split("\n");
 			const t = buildTable({ old: o, new: n }, ",");
 			const del = t?.old.get(o.length);
 			const add = t?.new.get(n.length);
-			if (!t || !del || !add) throw new Error("no table");
+			const h0 = t?.old.get(1);
+			const h1 = t?.new.get(1);
+			if (!t || !del || !add || !h0 || !h1) throw new Error("no table");
 			expect(t.columns.map((c) => c.kind)).toEqual(["same", "same", "added"]);
-			if (before.startsWith("\uFEFF")) {
-				// The BOM is on line 1: the header line's pair goes to text.
-				const h0 = t.old.get(1);
-				const h1 = t.new.get(1);
-				if (!h0 || !h1) throw new Error("no header");
-				expect(pairShowsChange(t, h0, h1)).toBe(false);
-			} else expect(pairShowsChange(t, del, add)).toBe(false);
+			expect(pairShowsChange(t, h0, h1)).toBe(true);
+			expect(pairShowsChange(t, del, add)).toBe(true);
+			const edges = lineEdges(
+				before.startsWith("\uFEFF") ? h0 : del,
+				before.startsWith("\uFEFF") ? h1 : add,
+			);
+			if (before.startsWith("\uFEFF"))
+				expect(edges.bom).toEqual({ old: true, new: false });
+			if (before.includes("\r"))
+				expect(edges.cr).toEqual({ old: true, new: false });
 		},
 	);
 
@@ -463,7 +482,7 @@ describe("pairShowsChange", () => {
 		},
 	);
 
-	it("a re-quote whose value didn't change is formatting even beside another cell's change: the row as text", () => {
+	it("a re-quote whose value didn't change shows as written, beside another cell's change", () => {
 		const t = buildTable(
 			{ old: ["h,v,w", '1,say "hi",a'], new: ["h,v,w", '1,"say ""hi""",b'] },
 			",",
@@ -471,7 +490,15 @@ describe("pairShowsChange", () => {
 		const del = t?.old.get(2);
 		const add = t?.new.get(2);
 		if (!t || !del || !add) throw new Error("no table");
-		expect(pairShowsChange(t, del, add)).toBe(false);
+		expect(pairShowsChange(t, del, add)).toBe(true);
+		const o = placeCells(t, "old", del);
+		const n = placeCells(t, "new", add);
+		// The re-quoted cell: same value, written another way.
+		expect(cellChanged(o[1], n[1])).toBe(false);
+		expect(rawChanged(o[1], n[1])).toBe(true);
+		expect([o[1]?.raw, n[1]?.raw]).toEqual(['say "hi"', '"say ""hi"""']);
+		// The other cell: its value.
+		expect(cellChanged(o[2], n[2])).toBe(true);
 	});
 
 	it("a .tsv's needed quotes are about tabs, not commas", () => {
@@ -482,9 +509,8 @@ describe("pairShowsChange", () => {
 		const del = t?.old.get(2);
 		const add = t?.new.get(2);
 		if (!t || !del || !add) throw new Error("no table");
-		// No tab in the value: those quotes weren't needed, and the value
-		// changed too; the row still shows (here as text: formatting).
-		expect(pairShowsChange(t, del, add)).toBe(false);
+		// The value changed: its cell shows it.
+		expect(pairShowsChange(t, del, add)).toBe(true);
 	});
 
 	it("a row that lost a trailing cell shows as cells (its old cell, red)", () => {

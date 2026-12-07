@@ -147,17 +147,20 @@ test("a .csv opens as a table: a changed cell holds its - old and + new value wi
 	const rest = atNew(section, 18).locator('[data-csv-col="3"]');
 	await expect(rest).toHaveText("lines");
 	await expect(rest).toHaveAttribute("data-cont", "");
-	// Row 21's change is only its quotes: same cells, so the row shows its
-	// two lines' text, its word marks and all, never an unchanged row.
+	// Row 21's change is only its quotes: still a row of cells, the name
+	// cell as written on each line, - and +, the quotes marked.
 	const quoted = atNew(section, 22);
-	await expect(quoted.locator("[data-csv-raw]")).toHaveCount(1);
-	await expect(quoted.locator("[data-csv-cells]")).toHaveCount(0);
-	await expect(quoted.locator('[data-sub="new"]')).toContainText(
-		'21,"item21",1.00,plain',
-	);
-	await expect(quoted.locator('[data-sub="old"]')).toContainText(
-		"21,item21,1.00,plain",
-	);
+	await expect(quoted.locator("[data-csv-raw]")).toHaveCount(0);
+	await expect(quoted.locator("[data-csv-cells]")).toHaveCount(1);
+	const name = quoted.locator('[data-csv-col="1"]');
+	await expect(name).toHaveAttribute("data-written", "");
+	await expect(name.locator('[data-sub="old"]')).toContainText("item21");
+	await expect(name.locator('[data-sub="new"]')).toContainText('"item21"');
+	await expect(name.locator('[data-sub="new"] [data-word]')).toHaveText([
+		'"',
+		'"',
+	]);
+	await expect(quoted.locator('[data-csv-col="0"]')).toHaveText("21");
 	// The added row: green, its markup as text.
 	const added = atNew(section, 26);
 	await expect(added).toHaveAttribute("data-kind", "add");
@@ -284,11 +287,14 @@ test("a column moved beside an added one shows as added here and removed there; 
 	await m.getByRole("button", { name: "Collapse file" }).click();
 	const q = await openTable(page, quoted);
 	// Row 1 changed only its quoting (and gained the added column's cell):
-	// its two lines as text, the quotes there to see.
+	// cells, the re-quoted one as written on each line.
 	const row1 = atNew(q, 2);
-	await expect(row1.locator("[data-csv-raw]")).toHaveCount(1);
-	await expect(row1.locator('[data-sub="old"]')).toContainText('1,"x"');
-	await expect(row1.locator('[data-sub="new"]')).toContainText("1,x,z");
+	await expect(row1.locator("[data-csv-raw]")).toHaveCount(0);
+	const v = row1.locator('[data-csv-col="1"]');
+	await expect(v).toHaveAttribute("data-written", "");
+	await expect(v.locator('[data-sub="old"]')).toContainText('"x"');
+	await expect(v.locator('[data-sub="new"]')).toContainText("x");
+	await expect(row1.locator('[data-csv-col="2"]')).toHaveText("z");
 	// Row 2's change is all cells: shown as cells.
 	await expect(atNew(q, 3).locator("[data-csv-cells]")).toHaveCount(1);
 	await expectNoPageOverflow(page);
@@ -368,6 +374,7 @@ test("a wide table scrolls in its own box, the header following it, never the pa
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	const cols = Array.from({ length: 14 }, (_, i) => `column_${i}`);
 	const wide = (v: string) => cols.map((c) => `${c}_${v}`).join(",");
@@ -397,10 +404,56 @@ test("a wide table scrolls in its own box, the header following it, never the pa
 		})
 		.toBeLessThanOrEqual(1);
 	await expect(headCell).toBeInViewport();
-	// The row numbers stay in view.
-	await expect(
-		atNew(section, 2).locator('td[data-testid="new"]'),
-	).toBeInViewport();
+	// On a wide screen the row numbers stay in view; on a phone they
+	// scroll away with the cells (the next test).
+	if (!isMobile)
+		await expect(
+			atNew(section, 2).locator('td[data-testid="new"]'),
+		).toBeInViewport();
+	await expectNoPageOverflow(page);
+});
+
+test("scrolled sideways, the line numbers stay pinned on a wide screen and scroll away on a phone", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const cols = Array.from({ length: 14 }, (_, i) => `column_${i}`);
+	const wide = (v: string) =>
+		cols.map((c, i) => (i === 0 ? "r1" : `${c}_${v}`)).join(",");
+	await pr({
+		base: { [CSV]: `${cols.join(",")}\n${wide("a")}\n` },
+		files: [
+			{
+				message: "wide",
+				files: { [CSV]: `${cols.join(",")}\n${wide("b")}\n` },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	const row = atNew(section, 2);
+	const number = row.locator('td[data-testid="new"]');
+	const before = (await number.boundingBox())?.x ?? -1;
+	// The diff's own scroller, scrolled sideways.
+	await row.evaluate((tr) => {
+		const scroller = tr.closest("table")?.parentElement;
+		if (scroller) scroller.scrollLeft = 400;
+	});
+	await expect
+		.poll(async () =>
+			row.evaluate((tr) => tr.closest("table")?.parentElement?.scrollLeft ?? 0),
+		)
+		.toBeGreaterThan(100);
+	const after = async () =>
+		Math.round((await number.boundingBox())?.x ?? -9999);
+	if (isMobile)
+		// A phone: the numbers go with the cells.
+		await expect.poll(after).toBeLessThan(Math.round(before) - 100);
+	// A wide screen: they stay where they were.
+	else await expect.poll(after).toBe(Math.round(before));
 	await expectNoPageOverflow(page);
 });
 

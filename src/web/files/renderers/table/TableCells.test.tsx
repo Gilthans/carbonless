@@ -143,6 +143,55 @@ describe("PairCellsView", () => {
 		).not.toBeNull();
 	});
 
+	it("a change only in quoting draws the cell as written, - and +, the quotes marked; the row stays cells", () => {
+		const t = tableOf(["id,label", '2,"quoted"'], ["id,label", "2,quoted"]);
+		const { container } = render(
+			<PairCellsView
+				table={t}
+				del={line(t, "old", 2)}
+				add={line(t, "new", 2)}
+			/>,
+		);
+		const cell = container.querySelector('[data-csv-col="1"]');
+		expect(cell).toHaveAttribute("data-written");
+		expect(cell?.querySelector('[data-sub="old"]')?.textContent).toContain(
+			'"quoted"',
+		);
+		expect(cell?.querySelector('[data-sub="new"]')?.textContent).toContain(
+			"quoted",
+		);
+		const marked = [
+			...(cell?.querySelectorAll('[data-sub="old"] [data-word]') ?? []),
+		];
+		expect(marked.map((m) => m.textContent).join("")).toBe('""');
+		// The id: unchanged, once.
+		expect(container.querySelector('[data-csv-col="0"]')?.textContent).toBe(
+			"2",
+		);
+	});
+
+	it("a BOM or CR line end that came or went is a marked token on the row's first or last cell", () => {
+		const t = tableOf(["\uFEFFid,v\r"], ["id,v"]);
+		const { container } = render(
+			<PairCellsView
+				table={t}
+				del={line(t, "old", 1)}
+				add={line(t, "new", 1)}
+			/>,
+		);
+		const first = container.querySelector('[data-csv-col="0"]');
+		const last = container.querySelector('[data-csv-col="1"]');
+		expect(
+			first?.querySelector('[data-sub="old"] [data-edge="BOM"]'),
+		).not.toBeNull();
+		expect(first?.querySelector('[data-sub="new"] [data-edge]')).toBeNull();
+		expect(
+			last?.querySelector('[data-sub="old"] [data-edge="CR"]'),
+		).not.toBeNull();
+		expect(screen.getByText("byte order mark removed")).toBeInTheDocument();
+		expect(screen.getByText("carriage return removed")).toBeInTheDocument();
+	});
+
 	it("a row whose only change is an added column: its other cells unchanged", () => {
 		const t = tableOf(["id,name", "1,a"], ["id,name,mail", "1,a,m"]);
 		const { container } = render(

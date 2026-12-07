@@ -16,9 +16,11 @@ import {
 	cellChanged,
 	cellFinds,
 	type LineCells,
+	lineEdges,
 	MIN_WIDTH,
 	type PlacedCell,
 	placeCells,
+	rawChanged,
 } from "./csv";
 
 /**
@@ -39,9 +41,13 @@ const widthOf = (chars: number): CSSProperties => ({
 });
 
 // Relative: a screen reader's text inside (sr-only, absolute) stays in the
-// diff's scroller, never past the page's edge.
+// diff's scroller, never past the page's edge. Grid lines right of and
+// under every cell, the rows' left edge on their container (GRID).
 const CELL =
-	"relative inline-block shrink-0 border-line border-r px-2 align-top whitespace-pre-wrap [overflow-wrap:anywhere]";
+	"relative inline-block shrink-0 border-edge border-r border-b px-2 align-top whitespace-pre-wrap [overflow-wrap:anywhere]";
+
+/** A row's cells: a spreadsheet's left edge, top-aligned beside the row's sign. */
+const GRID = "inline-flex align-top border-edge border-l";
 
 /** A column only one side has: its colour, on every row and the header. */
 const COLUMN_TINT: Record<Column["kind"], string> = {
@@ -166,12 +172,23 @@ export function LineCellsView(props: {
 		? placeCells(table, "old", props.contextOld)
 		: null;
 	const tone = side === "old" ? "del" : "add";
+	const edges =
+		partner && other
+			? side === "old"
+				? lineEdges(cells, partner)
+				: lineEdges(partner, cells)
+			: null;
+	const shared = other
+		? side === "old"
+			? sharedEdges(table, mine, other)
+			: sharedEdges(table, other, mine)
+		: { first: -1, last: -1 };
 	return (
 		<span
 			data-csv-cells=""
 			data-csv-side={side}
 			// Top-aligned beside the row's sign, whatever its first cell holds.
-			className="inline-flex align-top"
+			className={GRID}
 		>
 			{table.columns.map((col, u) => {
 				const has =
@@ -179,17 +196,33 @@ export function LineCellsView(props: {
 				const cell =
 					mine[u] ?? (col.kind === "removed" ? before?.[u] : undefined);
 				const theirs = other?.[u];
-				const changed =
+				const kept = col.kind === "same" || col.kind === "renamed";
+				const valueChanged =
 					other !== null &&
 					has &&
-					(col.kind === "same" || col.kind === "renamed") &&
+					kept &&
 					(cell?.text ?? "") !== (theirs?.text ?? "");
-				const marks = changed
-					? tokenMarks(
-							side === "old" ? (cell?.text ?? "") : (theirs?.text ?? ""),
-							side === "old" ? (theirs?.text ?? "") : (cell?.text ?? ""),
-						)[side]
-					: undefined;
+				// The same value written another way (its quotes): as written.
+				const written =
+					other !== null && kept && !valueChanged && rawChanged(cell, theirs);
+				const bom =
+					edges !== null &&
+					u === shared.first &&
+					edges.bom[side] !== edges.bom[side === "old" ? "new" : "old"];
+				const cr =
+					edges !== null &&
+					u === shared.last &&
+					edges.cr[side] !== edges.cr[side === "old" ? "new" : "old"];
+				const changed = valueChanged || written || bom || cr;
+				const pairTexts = (mineText: string, theirText: string) =>
+					side === "old"
+						? tokenMarks(mineText, theirText)[side]
+						: tokenMarks(theirText, mineText)[side];
+				const marks = valueChanged
+					? pairTexts(cell?.text ?? "", theirs?.text ?? "")
+					: written
+						? pairTexts(cell?.raw ?? "", theirs?.raw ?? "")
+						: undefined;
 				const tint = changed
 					? side === "old"
 						? "bg-del"
@@ -208,12 +241,18 @@ export function LineCellsView(props: {
 						className={`${CELL} ${tint}`}
 						style={widthOf(table.widths[u] ?? MIN_WIDTH)}
 					>
+						{bom && edges?.bom[side] && (
+							<EdgeMark side={side} label="BOM" sr="byte order mark" />
+						)}
 						<Value
-							cell={cell}
+							cell={written ? asWritten(cell) : cell}
 							marks={marks}
 							tone={props.reviewed ? `${tone}-done` : tone}
 							finds={mine[u] ? props.finds : undefined}
 						/>
+						{cr && edges?.cr[side] && (
+							<EdgeMark side={side} label="CR" sr="carriage return" />
+						)}
 					</span>
 				);
 			})}
@@ -246,12 +285,10 @@ export function PairCellsView(props: {
 		return o === n ? null : tokenMarks(o, n);
 	});
 	const changed = table.columns.map((_, u) => cellChanged(before[u], after[u]));
+	const edges = lineEdges(props.del, props.add);
+	const { first, last } = sharedEdges(table, before, after);
 	return (
-		<span
-			data-csv-cells=""
-			data-csv-side="pair"
-			className="inline-flex align-top"
-		>
+		<span data-csv-cells="" data-csv-side="pair" className={GRID}>
 			{table.columns.map((col, u) => {
 				const o = before[u];
 				const n = after[u];
@@ -275,9 +312,62 @@ export function PairCellsView(props: {
 				if (col.kind === "added") return one(n, props.newFinds);
 				if (col.kind === "removed") return one(o, props.oldFinds);
 				const m = marks[u];
-				if (!changed[u])
+				// The same value written another way (its quotes), or the
+				// row's BOM / CR end on its first / last shared cell.
+				const written = !changed[u] && rawChanged(o, n);
+				const bom = u === first && edges.bom.old !== edges.bom.new;
+				const cr = u === last && edges.cr.old !== edges.cr.new;
+				if (!changed[u] && !written && !bom && !cr)
 					// The same on both lines: either line's hits on it.
 					return one(n, props.newFinds, { cell: o, finds: props.oldFinds });
+				if (!changed[u]) {
+					const rawMarks = written
+						? tokenMarks(o?.raw ?? "", n?.raw ?? "")
+						: { old: [], new: [] };
+					const line = (side: "old" | "new") => {
+						const cell = side === "old" ? o : n;
+						const has = side === "old";
+						return (
+							<SubLine side={side} reviewed={reviewed}>
+								{bom && edges.bom[side] && (
+									<EdgeMark side={side} label="BOM" sr="byte order mark" />
+								)}
+								<Value
+									cell={written ? asWritten(cell) : cell}
+									marks={written ? rawMarks[side] : undefined}
+									tone={
+										reviewed
+											? has
+												? "del-done"
+												: "add-done"
+											: has
+												? "del"
+												: "add"
+									}
+									finds={side === "old" ? props.oldFinds : props.newFinds}
+								/>
+								{cr && edges.cr[side] && (
+									<EdgeMark side={side} label="CR" sr="carriage return" />
+								)}
+							</SubLine>
+						);
+					};
+					return (
+						<span
+							// biome-ignore lint/suspicious/noArrayIndexKey: columns are positions.
+							key={u}
+							data-csv-col={u}
+							data-col-kind={col.kind}
+							data-changed=""
+							data-written=""
+							className={CELL}
+							style={style}
+						>
+							{line("old")}
+							{line("new")}
+						</span>
+					);
+				}
 				return (
 					<span
 						// biome-ignore lint/suspicious/noArrayIndexKey: columns are positions.
@@ -309,6 +399,52 @@ export function PairCellsView(props: {
 					</span>
 				);
 			})}
+		</span>
+	);
+}
+
+/** A cell shown as written (its quotes and all), its find hits still landing. */
+const asWritten = (cell: Cell): Cell =>
+	cell?.span.raw
+		? { ...cell, text: cell.raw, span: { at: cell.span.raw[0] } }
+		: cell;
+
+/**
+ * The first and last columns both lines have a cell in: where a row's
+ * BOM and CR line end show.
+ */
+function sharedEdges(
+	table: CsvTable,
+	before: readonly Cell[],
+	after: readonly Cell[],
+): { first: number; last: number } {
+	let first = -1;
+	let last = -1;
+	table.columns.forEach((_, u) => {
+		if (before[u] === undefined || after[u] === undefined) return;
+		if (first < 0) first = u;
+		last = u;
+	});
+	return { first, last };
+}
+
+/**
+ * A mark for what the line has beyond its cells (a BOM at its start, a CR
+ * at its end), on the line that has it: marked as a changed token is,
+ * named for screen readers.
+ */
+function EdgeMark(props: { side: "old" | "new"; label: string; sr: string }) {
+	const added = props.side === "new";
+	return (
+		<span
+			data-word=""
+			data-edge={props.label}
+			className={`mx-0.5 rounded-sm px-0.5 text-[0.8em] ${added ? "bg-add-word text-add-ink" : "bg-del-word text-del-ink"}`}
+		>
+			<span aria-hidden>{props.label}</span>
+			<span className="sr-only">
+				{props.sr} {added ? "added" : "removed"}
+			</span>
 		</span>
 	);
 }
@@ -535,7 +671,7 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 			className="relative -mx-2 -mb-1 basis-full overflow-hidden border-line border-t bg-band font-mono text-xs leading-5 font-semibold text-ink"
 		>
 			{/* In the flow for the strip's height; the tracks lie over it. */}
-			<div aria-hidden className="invisible inline-flex">
+			<div aria-hidden className={`invisible ${GRID}`}>
 				{table.columns.map((col, u) => (
 					<HeaderCell
 						// biome-ignore lint/suspicious/noArrayIndexKey: columns are positions.
@@ -554,7 +690,7 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 					data-header-side={side}
 					className="absolute top-0 bottom-0 overflow-hidden"
 				>
-					<div className="inline-flex">
+					<div className={GRID}>
 						{table.columns.map((col, u) => (
 							<HeaderCell
 								// biome-ignore lint/suspicious/noArrayIndexKey: columns are positions.

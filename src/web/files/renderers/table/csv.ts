@@ -35,6 +35,8 @@ export interface CellSpan {
 	at: number;
 	/** The cell is (or continues) a quoted field. */
 	quoted?: true;
+	/** The field as written on its line (quotes and all): `[from, to)` in the line. */
+	raw?: [number, number];
 	/** Each character's line index, when they don't run on from `at` (quotes, `""`). */
 	map?: number[];
 }
@@ -91,6 +93,8 @@ export function parseSide(
 		let buf = "";
 		// A line inside a quoted field starts with that field's rest.
 		let span: CellSpan = inQuote ? { at: shift, quoted: true } : { at: shift };
+		// Where the field being read starts in the line (its quote, if any).
+		let fieldStart = shift;
 		// A character of the cell at line index `j`.
 		const put = (ch: string, j: number) => {
 			if (!span.map && j !== span.at + buf.length) {
@@ -114,8 +118,9 @@ export function parseSide(
 			}
 			if (ch === delimiter) {
 				cells.push(buf);
-				spans.push(span);
+				spans.push({ ...span, raw: [fieldStart, j] });
 				buf = "";
+				fieldStart = j + 1;
 				span = { at: j + 1 };
 				col++;
 				fresh = true;
@@ -131,7 +136,7 @@ export function parseSide(
 			put(ch, j);
 		}
 		cells.push(buf);
-		spans.push(span);
+		spans.push({ ...span, raw: [fieldStart, end] });
 		// A record ends with its line unless a quoted field runs on.
 		if (!inQuote) col = 0;
 		out.set(i + 1, {
@@ -511,6 +516,8 @@ export interface PlacedCell {
 	cont: boolean;
 	/** A piece of a field that runs over several lines. */
 	multiline: boolean;
+	/** The field as written on its line: its quotes and all. */
+	raw: string;
 }
 
 /** A line's cell at each shown column (undefined: none there), with its span. */
@@ -528,6 +535,10 @@ export function placeCells(
 			text,
 			span: line.spans[i] ?? { at: 0 },
 			cont: i === 0 && line.cont,
+			raw: (() => {
+				const r = line.spans[i]?.raw;
+				return r ? line.text.slice(r[0], r[1]) : text;
+			})(),
 			// A piece of a field over several lines: quoted however it reads.
 			multiline:
 				(i === 0 && line.cont) ||
@@ -537,51 +548,32 @@ export function placeCells(
 	return out;
 }
 
-/**
- * What a pair's cells can't show: a cell quoted on one side and not the
- * other where neither value needs quotes (`"x"` → `x`), a BOM or a CRLF
- * line end that came or went. Cells are values; these change only how
- * they're written. A value that gained or lost a delimiter, a quote or a
- * line break needs its quotes changed: its cell shows that edit. Quotes
- * that changed on a cell whose value didn't are formatting, whatever
- * else on the line changed.
- */
-function formatChanged(
-	table: CsvTable,
-	del: LineCells,
-	add: LineCells,
-): boolean {
+/** How a pair's two lines are written beyond their cells: a BOM, a CR line end. */
+export interface LineEdges {
+	bom: { old: boolean; new: boolean };
+	cr: { old: boolean; new: boolean };
+}
+
+export function lineEdges(del: LineCells, add: LineCells): LineEdges {
 	const bom = (l: LineCells) => l.text.startsWith("\uFEFF");
 	const cr = (l: LineCells) => l.text.endsWith("\r");
-	if (bom(del) !== bom(add) || cr(del) !== cr(add)) return true;
-	const before = placeCells(table, "old", del);
-	const after = placeCells(table, "new", add);
-	const needs = (c: PlacedCell) =>
-		c.multiline || c.text.includes(table.delimiter) || /["\r\n]/.test(c.text);
-	// Quotes a value needs on one side (a comma, a quote, a line break
-	// came or went) are part of its edit, which its cell shows.
-	return table.columns.some((_, u) => {
-		const o = before[u];
-		const n = after[u];
-		return (
-			o !== undefined &&
-			n !== undefined &&
-			!o.span.quoted !== !n.span.quoted &&
-			// Needed quotes excuse a quoting change only beside the edit
-			// that needs them (the cell's own change); else it's formatting.
-			((!needs(o) && !needs(n)) || !cellChanged(o, n))
-		);
-	});
+	return {
+		bom: { old: bom(del), new: bom(add) },
+		cr: { old: cr(del), new: cr(add) },
+	};
 }
 
 /**
  * Whether a removed and an added line paired on one row show all of
- * their change as cells: what the column match explains (a column added,
- * removed or moved, each shown on every row and in the header) and cells
- * that differ. Anything else the two lines differ in (formatChanged: the
- * quoting, a BOM, a line end), or a pair whose cells come out the same,
- * shows the two lines' text instead, with Text's word marks, so no part
- * of a change is invisible (principle 2).
+ * their change as cells (PairCellsView, and side by side LineCellsView):
+ * what the column match explains (a column added, removed or moved, each
+ * shown on every row and in the header), a cell whose value changed, a
+ * cell written another way (its quotes: shown as the raw field, the
+ * quotes marked), and a BOM or CR line end that came or went (a marked
+ * token at the row's first or last cell). Two lines that differ in none
+ * of these are the same line; should that ever not hold, the row shows
+ * the two lines' text instead, so no part of a change is invisible
+ * (principle 2).
  */
 export function pairShowsChange(
 	table: CsvTable,
@@ -589,17 +581,31 @@ export function pairShowsChange(
 	add: LineCells,
 ): boolean {
 	if (del.text === add.text) return true;
-	if (formatChanged(table, del, add)) return false;
+	const edges = lineEdges(del, add);
 	const before = placeCells(table, "old", del);
 	const after = placeCells(table, "new", add);
+	// A BOM or CR shows on a cell both lines have.
+	if (
+		(edges.bom.old !== edges.bom.new || edges.cr.old !== edges.cr.new) &&
+		table.columns.some(
+			(_, u) => before[u] !== undefined && after[u] !== undefined,
+		)
+	)
+		return true;
 	return table.columns.some((c, u) => {
 		const o = before[u];
 		const n = after[u];
 		if (c.kind === "added") return n !== undefined;
 		if (c.kind === "removed") return o !== undefined;
-		return cellChanged(o, n);
+		return cellChanged(o, n) || rawChanged(o, n);
 	});
 }
+
+/** A cell written another way with the same value (its quoting). */
+export const rawChanged = (
+	o: PlacedCell | undefined,
+	n: PlacedCell | undefined,
+) => o !== undefined && n !== undefined && o.raw !== n.raw;
 
 /**
  * Whether a column's cell differs between a pair's two lines: its value,
