@@ -2485,8 +2485,8 @@ export function DiffBody(props: {
 	kinds?: Map<string, KindEntry>;
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
-	/** The engine's answer on its way: the boxes spin (ClusterControls' `waiting`). */
-	marksWaiting?: boolean;
+	/** The engine's answer on its way, or failed: the boxes wait (ClusterControls' `waiting`). */
+	marksWaiting?: "pending" | "failed";
 	/** The find's hits in this file and its current one (FilesPage). */
 	find?: DiffFind;
 	/**

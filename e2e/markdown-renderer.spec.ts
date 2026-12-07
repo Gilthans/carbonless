@@ -972,16 +972,17 @@ const readmeRow = (page: Page, check: (row: Locator) => Promise<void>) =>
  * view of the new head opens with the engine's answer held as pending (the
  * page sees `pending` while the server computes it for real): the boxes
  * spin, as no mark may land before the carries are known (CAR-488). Then
- * the answer lands. With `reread`, a tick and its undo start PS2 and the
- * page is read again on it, PS2's answer held: the ticks after that land
- * before any answer is in, as on a fast runner (CAR-445).
+ * the answer lands ("answered"), or not yet ("pending": `head.late` holds
+ * the next one). With "reread", a tick and its undo start PS2 and the page
+ * is read again on it, PS2's answer held: the ticks after that land before
+ * any answer is in, as on a fast runner (CAR-445).
  */
 async function sinceOnNewHead(
 	page: Page,
 	pr: (opts?: PrOptions) => Promise<Pr>,
 	startCrb: () => Promise<{ url: string }>,
 	view: "Rendered" | "Text",
-	reread = false,
+	mode: "answered" | "reread" | "pending" = "answered",
 ) {
 	const p = await pr(fixture);
 	const s = await startCrb();
@@ -995,14 +996,25 @@ async function sinceOnNewHead(
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	p.moveHead({ message: "rework", files: { [README]: PS2 } });
 	// The head's answer: fetched from the server (so its job runs), shown
-	// to the page as pending until `deliver`.
-	const head = { ready: false, deliver: false };
+	// to the page as pending until `deliver`, or until `late` resolves (an
+	// ask made while it is set waits for it, then gets the answer).
+	const head = {
+		ready: false,
+		deliver: false,
+		late: null as null | (() => Promise<void>),
+		waiting: 0,
+	};
 	await page.route(/\/rereview\?from=1&head=/, async (route) => {
 		const res = await route.fetch();
 		const body = (await res.json()) as object;
 		if (!("pending" in body)) head.ready = true;
+		const wait = head.late;
+		if (wait) {
+			head.waiting++;
+			await wait();
+		}
 		await route.fulfill(
-			head.deliver
+			head.deliver || wait
 				? { response: res, json: body }
 				: { json: { pending: true } },
 		);
@@ -1048,9 +1060,10 @@ async function sinceOnNewHead(
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toHaveCount(0);
+	if (mode === "pending") return { section, unticked, head, ps2 };
 	head.deliver = true;
 	await expect(unticked).toHaveCount(2, GIT_WAIT);
-	if (reread) {
+	if (mode === "reread") {
 		// A tick and its undo: PS2 starts, README as it was.
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(1);
@@ -1069,7 +1082,7 @@ async function sinceOnNewHead(
 		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
 		await expect(progress(page)).toHaveAttribute("aria-busy", "true");
 	}
-	return { section, unticked, ps2 };
+	return { section, unticked, head, ps2 };
 }
 
 for (const view of ["Rendered", "Text"] as const) {
@@ -1131,7 +1144,7 @@ for (const view of ["Rendered", "Text"] as const) {
 			pr,
 			startCrb,
 			view,
-			true,
+			"reread",
 		);
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(1);
@@ -1158,6 +1171,62 @@ for (const view of ["Rendered", "Text"] as const) {
 	});
 }
 
+// Something other than a mark here starts PS2 (a new thread; a verdict,
+// another device's mark): the new head's answer can land after the page
+// moved to PS2, under the key it left, and still counts PS2 (CAR-445).
+test("a new thread starts PS2 before the new head's answer is in: that answer, landing after the switch, counts PS2 while PS2's read is out (CAR-445)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	test.slow();
+	const { section, unticked, head, ps2 } = await sinceOnNewHead(
+		page,
+		pr,
+		startCrb,
+		"Rendered",
+		"pending",
+	);
+	let switched: () => void = () => {};
+	const switchedP = new Promise<void>((r) => {
+		switched = r;
+	});
+	head.late = () => switchedP;
+	// A poll of the head's answer out, held until the switch.
+	await expect.poll(() => head.waiting, GIT_WAIT).toBeGreaterThan(0);
+	await section.getByRole("button", { name: "Comment on file" }).click();
+	const composer = section.getByTestId("new-thread");
+	await composer.getByRole("textbox", { name: "Comment" }).fill("On the head");
+	await composer.getByRole("button", { name: "Comment" }).click();
+	await expect(section.getByTestId("new-thread")).toHaveCount(0);
+	await expect(page).toHaveURL(/[?&]ps=2/, GIT_WAIT);
+	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+	// No answer of the two snapshots yet: still counting.
+	await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+	switched();
+	// The head's answer is the same snapshots': it counts PS2 while
+	// PS2's own read is out.
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
+	await expect(unticked).toHaveCount(2, GIT_WAIT);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(1);
+	await unticked.first().click();
+	await expect(unticked).toHaveCount(0);
+	// It closes with PS2's read still held.
+	await expect(
+		section.getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	for (const r of ps2.splice(0)) await r.fallback();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await readmeRow(page, (row) => expect(row).toContainText("read since PS1"));
+	await expect(progress(page)).toContainText("0 to read");
+});
+
 // Principle 2 for a tick judged once the answer lands (CAR-445): only a
 // mark that finished the file closes it, only while that file is the one
 // open, and only once its save is stored.
@@ -1172,7 +1241,7 @@ test("ticks made before PS2's answer: one of two, or a tick undone, leave the fi
 		pr,
 		startCrb,
 		"Rendered",
-		true,
+		"reread",
 	);
 	const ticked = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
@@ -1214,7 +1283,7 @@ test("a finishing tick before PS2's answer, then another file opened: nothing cl
 		pr,
 		startCrb,
 		"Rendered",
-		true,
+		"reread",
 	);
 	await unticked.first().click();
 	await expect(unticked).toHaveCount(1);
@@ -1256,7 +1325,7 @@ test("a finishing tick before PS2's answer whose save fails: the file stays open
 		pr,
 		startCrb,
 		"Rendered",
-		true,
+		"reread",
 	);
 	await unticked.first().click();
 	await expect(unticked).toHaveCount(1);
