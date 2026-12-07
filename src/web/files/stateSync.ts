@@ -534,6 +534,9 @@ function withState(c: ClusterView, change: StateChange): ClusterView {
 		reviewedLines: had,
 		crossedLines: hadX,
 		linesCarried,
+		// A carried mark the artifacts tab reads inconclusive: any mark of
+		// the reviewer's on the cluster replaces it (CAR-438).
+		inconclusiveLines: _inconclusive,
 		...rest
 	} = c;
 	if (change.reviewedLines !== undefined || change.crossedLines !== undefined) {

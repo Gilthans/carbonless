@@ -111,6 +111,7 @@ import {
 import { useResolveCollapse } from "./resolveCollapse";
 import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
+import { fileSectionId, useReviewSource } from "./source";
 import { isStale } from "./stateSync";
 import {
 	ChangeCount,
@@ -726,8 +727,23 @@ export function FileDiff(props: {
 	ignoreMarksUntil?: number;
 	/** The review's files: a Markdown file's relative images load from them. */
 	files?: readonly ImageFile[];
+	/**
+	 * What the header adds on a row of its own (another page's: Review
+	 * artifacts' versions, badges and version picker).
+	 */
+	extra?: ReactNode;
+	/**
+	 * What the open file shows instead of its body, given the body (another
+	 * page's: Review artifacts' comparison of two other versions).
+	 */
+	wrapBody?: (shown: ReactNode) => ReactNode;
 }) {
 	const { file, revision, readOnly } = props;
+	const wrapBody = props.wrapBody ?? ((shown: ReactNode) => shown);
+	// Whose file it is: its section's id, and whether threads exist at all
+	// (source.tsx: off, none show and none can start).
+	const source = useReviewSource();
+	const threadsOn = source.threads;
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
 	const setExpanded = (next: boolean, auto = false) => {
@@ -1112,10 +1128,12 @@ export function FileDiff(props: {
 	const composers = useComposers();
 	const fileItems = useMemo(
 		() =>
-			newThreadItems(drafts, composers).filter(
-				(i) => i.span.subject === "file" && i.span.path === file.path,
-			),
-		[drafts, composers, file.path],
+			threadsOn
+				? newThreadItems(drafts, composers).filter(
+						(i) => i.span.subject === "file" && i.span.path === file.path,
+					)
+				: [],
+		[drafts, composers, file.path, threadsOn],
 	);
 	// One carrying an agent conversation whose card is on screen: drawn in
 	// that card (pendingThread.ts), not again here.
@@ -1153,8 +1171,9 @@ export function FileDiff(props: {
 	// The reviewer's agent threads on the file (FilesPage reads them): those
 	// on the whole file, and lines the diff can't show, beside the file's
 	// comment threads with their own bubble; and Ask agent on the file.
-	const agentAll = useQuery({ ...agentThreadsQuery, enabled: false }).data
+	const agentRead = useQuery({ ...agentThreadsQuery, enabled: false }).data
 		?.threads;
+	const agentAll = threadsOn ? agentRead : undefined;
 	// Each where the tracer put it in the viewed head (as GitHub's threads
 	// are), else where it was asked.
 	const agentPlacing = useAgentPlacing();
@@ -1277,7 +1296,7 @@ export function FileDiff(props: {
 		() => setAgentOpen(true),
 	);
 	const agentFileItems = useAgentComposers().filter(
-		(c) => c.span.subject === "file" && c.span.path === file.path,
+		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
 	);
 	const agentComposers = agentFileItems.length > 0 && (
 		<div data-testid="file-agent-composers" className="space-y-2">
@@ -1445,7 +1464,7 @@ export function FileDiff(props: {
 	// rendered Markdown file).
 	const body = (linesHidden?: true) => (
 		<DiffBody
-			lead={lead}
+			lead={threadsOn ? lead : undefined}
 			file={file}
 			revision={revision}
 			fileLevelHidden={
@@ -1474,7 +1493,7 @@ export function FileDiff(props: {
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${file.index}`}
+			id={fileSectionId(source, file.index)}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-file-index={file.index}
 			// How the body shows it (renderers/), open or closed.
@@ -1649,6 +1668,14 @@ export function FileDiff(props: {
 								summary={summary}
 								trigger={summaryTrigger}
 							/>
+							{props.extra && (
+								<div
+									data-testid="file-extra"
+									className="flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 pb-1 pl-1 @lg:order-7"
+								>
+									{props.extra}
+								</div>
+							)}
 						</div>
 					)}
 				</Tooltip>
@@ -1674,48 +1701,50 @@ export function FileDiff(props: {
 				</div>
 			)}
 			{expanded &&
-				(markdown ? (
-					<MarkdownView
-						file={file}
-						revision={revision}
-						sideBySide={sideBySideOn}
-						readOnly={readOnly}
-						onToggle={toggle}
-						onCrossOff={crossOff}
-						threads={props.threads}
-						placement={filePlacement}
-						headSure={props.headSure}
-						find={props.find}
-						landing={props.landing}
-						view={viewSwitch(false)}
-						head={body(true)}
-						{...view.markdown}
-						agentPlacement={agentPlaced}
-						from={props.since}
-						kinds={props.sinceInfo?.kinds}
-						sinceAnswer={sinceAnswer}
-						onSinceMark={sinceMark}
-						sinceMarks={props.sinceMarks}
-						files={props.files}
-					/>
-				) : linesHidden ? (
-					<ViewBox
-						image={imageState}
-						top={
-							<ImageParts
-								file={file}
-								revision={revision}
-								from={props.since}
-								sideBySide={sideBySideOn}
-								view={viewSwitch(imageModes)}
-								onState={setImageState}
-							/>
-						}
-						below={body(true)}
-					/>
-				) : (
-					linesView(switchRow && viewSwitch(imageModes), body())
-				))}
+				wrapBody(
+					markdown ? (
+						<MarkdownView
+							file={file}
+							revision={revision}
+							sideBySide={sideBySideOn}
+							readOnly={readOnly}
+							onToggle={toggle}
+							onCrossOff={crossOff}
+							threads={props.threads}
+							placement={filePlacement}
+							headSure={props.headSure}
+							find={props.find}
+							landing={props.landing}
+							view={viewSwitch(false)}
+							head={body(true)}
+							{...view.markdown}
+							agentPlacement={agentPlaced}
+							from={props.since}
+							kinds={props.sinceInfo?.kinds}
+							sinceAnswer={sinceAnswer}
+							onSinceMark={sinceMark}
+							sinceMarks={props.sinceMarks}
+							files={props.files}
+						/>
+					) : linesHidden ? (
+						<ViewBox
+							image={imageState}
+							top={
+								<ImageParts
+									file={file}
+									revision={revision}
+									from={props.since}
+									sideBySide={sideBySideOn}
+									view={viewSwitch(imageModes)}
+									onState={setImageState}
+								/>
+							}
+							below={body(true)}
+						/>
+					) : (
+						linesView(switchRow && viewSwitch(imageModes), body())
+					),
+				)}
 		</section>
 	);
 }

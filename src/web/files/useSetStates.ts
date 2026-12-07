@@ -8,6 +8,7 @@ import type { ReviewView, StateChange } from "../../shared/types";
 import { agentCommentsUnsent, subscribeKept } from "../agent/agentComments";
 import { useUnaskedQuestion } from "../agent/agentWrites";
 import {
+	ARTIFACTS_KEY,
 	CURRENT_REVIEW,
 	postStates,
 	REVIEW_KEY,
@@ -15,6 +16,7 @@ import {
 	reviewQuery,
 	sessionQuery,
 } from "../api";
+import { artifactsSyncFor } from "../artifacts/artifactsSync";
 import { noteOwnMark } from "../brand/bloomRules";
 import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
@@ -22,6 +24,7 @@ import { useThreadWrites } from "../threads/threadWrites";
 import { useTypedFields } from "../typedFields";
 import { useVerdictDraft, verdictDraftFor } from "../verdict/verdictDraft";
 import { noteOwnMark as noteOwnMeterMark } from "./ownMark";
+import { useReviewSource } from "./source";
 import { overlayReview, StateSync, type SyncState } from "./stateSync";
 
 export const STALE_MESSAGE = "The review moved to a new snapshot; reloaded.";
@@ -46,6 +49,8 @@ export function reloadStale(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey });
 	void queryClient.invalidateQueries({ queryKey: ["hunks"] });
 	void queryClient.invalidateQueries({ queryKey: ["rereview"] });
+	// The artifacts tab's files are read by revision too (an image there).
+	void queryClient.invalidateQueries({ queryKey: ARTIFACTS_KEY });
 }
 
 const syncs = new WeakMap<QueryClient, StateSync>();
@@ -104,9 +109,19 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 	return sync;
 }
 
+/**
+ * The page's sync: its source's (source.tsx; the artifacts tab's own),
+ * else Files changed's. Never none: a missing provider is Files'.
+ */
+function useSync(): StateSync {
+	const client = useQueryClient();
+	const source = useReviewSource();
+	return (source.sync ?? stateSyncFor)(client);
+}
+
 /** The sync's state: what is pending, delayed, failed or stale. */
 export function useSyncState(): SyncState {
-	const sync = stateSyncFor(useQueryClient());
+	const sync = useSync();
 	return useSyncExternalStore(sync.subscribe, sync.getState, sync.getState);
 }
 
@@ -120,7 +135,7 @@ export function useSyncState(): SyncState {
  * notification per highlighted line (CAR-147).
  */
 function useSyncPart<T>(select: (state: SyncState) => T): T {
-	const sync = stateSyncFor(useQueryClient());
+	const sync = useSync();
 	const get = () => select(sync.getState());
 	return useSyncExternalStore(sync.subscribe, get, get);
 }
@@ -128,6 +143,9 @@ function useSyncPart<T>(select: (state: SyncState) => T): T {
 const pendingOf = (s: SyncState) => s.pending;
 const staleOf = (s: SyncState) => s.stale;
 const anyPending = (s: SyncState) => s.pending.size > 0;
+
+/** The page's marks not yet stored, by cluster key (its source's sync). */
+export const usePendingStates = () => useSyncPart(pendingOf);
 
 /** The write the server refused because the snapshot moved (SyncState.stale). */
 export const useSyncStale = () => useSyncPart(staleOf);
@@ -137,7 +155,7 @@ export const useSyncStale = () => useSyncPart(staleOf);
  * once and resolves once stored (see StateSync.apply).
  */
 export function useSetStates() {
-	const sync = stateSyncFor(useQueryClient());
+	const sync = useSync();
 	return {
 		save: (revision: string, path: string, changes: StateChange[]) => {
 			// The reviewer's own mark in this tab: what may bloom (bloomRules.ts).
@@ -206,6 +224,14 @@ export function useUnsavedGuard() {
  */
 export function useUnsaved(): boolean {
 	const states = useSyncPart(anyPending);
+	// The artifacts tab's marks too, wherever this is asked from.
+	const artifactSync = artifactsSyncFor(useQueryClient());
+	const getArtifacts = () => anyPending(artifactSync.getState());
+	const artifactStates = useSyncExternalStore(
+		artifactSync.subscribe,
+		getArtifacts,
+		getArtifacts,
+	);
 	const drafts = unsent(useDrafts());
 	const durable = useDraftsDurable();
 	const { busy, lost } = useThreadWrites();
@@ -222,6 +248,7 @@ export function useUnsaved(): boolean {
 	const question = useUnaskedQuestion();
 	return (
 		states ||
+		artifactStates ||
 		view ||
 		lost ||
 		verdictUnsaved ||

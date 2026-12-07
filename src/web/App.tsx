@@ -40,6 +40,7 @@ import {
 } from "./agent/ReviewConversationDrawer";
 import { AgentSetupHost } from "./agent/setup/AgentSetup";
 import { SendViewHost } from "./agent/threadAgent";
+import { ARTIFACTS_SOURCE } from "./artifacts/artifactsSync";
 import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
 import { BrushStroke } from "./brand/BrushStroke";
@@ -48,6 +49,7 @@ import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
 import { SyncNotices } from "./files/SyncNotices";
+import { FILES_SOURCE, ReviewSourceProvider } from "./files/source";
 import { GlossaryCardHost } from "./glossary/GlossaryCard";
 import {
 	GlossaryDrawer,
@@ -422,7 +424,10 @@ export function App() {
 	const revalidating = useIsFetching({ queryKey: ["overview-revalidate"] }) > 0;
 	const refreshing = refresh.isPending || revalidating;
 	// Follows the page showing, which switches only once it can render.
-	const wide = useActivePage() === "/r/$id/files";
+	const activePage = useActivePage();
+	// Files changed's page, and Review artifacts drawn by it (CAR-438).
+	const wide =
+		activePage === "/r/$id/files" || activePage === "/r/$id/artifacts";
 	// The open find bar goes above the header; a phone's takes its place.
 	const phone = !useMedia(NOT_PHONE);
 	const { swapped, yielded: yieldToFind } = useFindSwap(phone, wide);
@@ -904,7 +909,16 @@ export function App() {
 							<Wordmark className="text-sm" />
 						</span>
 					</footer>
-					<SyncNotices />
+					{/* The page's own marks' notices: Review artifacts' sync there. */}
+					<ReviewSourceProvider
+						value={
+							activePage === "/r/$id/artifacts"
+								? ARTIFACTS_SOURCE
+								: FILES_SOURCE
+						}
+					>
+						<SyncNotices />
+					</ReviewSourceProvider>
 					{pr && <JoinToast />}
 					{/* New commits: a toast, never a banner (nothing above the page moves). */}
 					{session.data?.head && (

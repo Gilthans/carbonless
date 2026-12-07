@@ -27,12 +27,14 @@ import {
 import { getPicks, type Picks, setPicks, usePicks } from "./linePicks";
 import { renderedSpanOf } from "./renderedSpans";
 import {
+	actionAllowed,
 	type CodeSpan,
 	type SelectionAction,
 	type SelectionContext,
 	selectionActions,
 	subscribeSelectionActions,
 } from "./selectionActions";
+import { useThreadsOn } from "./source";
 import {
 	endMoveMode,
 	getMoving,
@@ -474,11 +476,14 @@ export function SelectionBar(props: {
 	// Move mode (CAR-139): the bar offers "Place here" alone.
 	const moving = useMoveMode();
 	const moveWrites = useMoveWrites();
-	const actions = useSyncExternalStore(
+	const registered = useSyncExternalStore(
 		subscribeSelectionActions,
 		selectionActions,
 		selectionActions,
 	);
+	// A page without threads (source.tsx) offers no Comment, no Ask agent.
+	const threadsOn = useThreadsOn();
+	const actions = registered.filter((a) => actionAllowed(a, threadsOn));
 	const [text, setText] = useState<BarTarget | null>(null);
 	/** Escape put the bar away for this span (until the span changes). */
 	const [dismissed, setDismissed] = useState<string | null>(null);
@@ -709,7 +714,9 @@ export function SelectionBar(props: {
 	// phone has no keyboard shortcuts). Ctrl/Cmd+C stays the browser's copy.
 	const byKey = (key: string) => () => {
 		const cur = now.current;
-		const action = selectionActions().find((a) => a.shortcut === key);
+		const action = selectionActions().find(
+			(a) => a.shortcut === key && actionAllowed(a, threadsOn),
+		);
 		return (
 			wide &&
 			getMoving() === null &&
@@ -719,7 +726,9 @@ export function SelectionBar(props: {
 		);
 	};
 	const runKey = (key: string) => (e: KeyboardEvent) => {
-		const action = selectionActions().find((a) => a.shortcut === key);
+		const action = selectionActions().find(
+			(a) => a.shortcut === key && actionAllowed(a, threadsOn),
+		);
 		if (!action || !now.current) return;
 		e.preventDefault();
 		run(action);

@@ -82,6 +82,7 @@ import {
 } from "../../selectionActions";
 import type { KindEntry } from "../../since";
 import { SinceNotes } from "../../sinceNotes";
+import { useThreadsOn } from "../../source";
 import { ThreadBubble } from "../../ThreadBubble";
 import { AgentThreadCards, ThreadBlock } from "../../ThreadRow";
 import { useFocusAmong } from "../../threadFocus";
@@ -676,8 +677,11 @@ export function MarkdownView(props: {
 		span.earlier === true &&
 		earlierHead !== undefined &&
 		span.commit === earlierHead;
+	// A page without threads (source.tsx): no composer, no Comment on block.
+	const threadsOn = useThreadsOn();
 	const lineItems = allItems.filter(
 		(i) =>
+			threadsOn &&
 			i.span.path === file.path &&
 			i.span.subject === "line" &&
 			(i.span.commit === snapshotHead || onEarlier(i.span)) &&
@@ -724,6 +728,7 @@ export function MarkdownView(props: {
 	// Ask agent on lines: under the block, as comments being written are.
 	const agentItems = useAgentComposers().filter(
 		(c) =>
+			threadsOn &&
 			c.span.path === file.path &&
 			c.span.subject === "line" &&
 			(c.span.commit === snapshotHead || onEarlier(c.span)),
@@ -1329,6 +1334,7 @@ export function MarkdownView(props: {
 
 	/** A changed block's comment button: on its last cluster's changed lines. */
 	const commentOf = (row: Extract<DocRow, { kind: "change" }>) => {
+		if (!threadsOn) return null;
 		const range = blockCommentSpan(
 			row.units.flatMap((k) => {
 				const u = model.lines.get(k);
