@@ -32,10 +32,12 @@ its expectations judge it: `improved` (some now pass, none now fail),
 (no expectations: a human's call). `--html` writes
 that comparison as a static page, the way the impact of a diff change is
 shown to the owner: the counts (compared, changed, each verdict, and the
-run's lost lines), then each case grouped by verdict (worse first), its
+run's lost lines; a verdict's count links to its section), then each case grouped by verdict (worse first), its
 why, the counts that moved, and per changed view its before and after side
 by side. To keep a large file's page small, a hunk both renderings have
-alike is left out (`… N unchanged hunk(s)`); the rest are aligned row by
+alike is left out (`⋯ N unchanged hunks`): the hunks line up by a longest
+common subsequence of their text, so a hunk only one side has, or one
+split or merged, stays on both sides. The rest are aligned row by
 row (a piece's or cluster's number on a `──` heading is ignored there: it
 shifts with the cut before it), the rows only one side has are outlined,
 and a stretch of rows both share that is more than 4 rows from a change
