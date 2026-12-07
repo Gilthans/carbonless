@@ -350,6 +350,102 @@ describe("ThreadWrites: new threads", () => {
 	});
 });
 
+describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492)", () => {
+	const CONV = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+	let log: string[];
+
+	function setupHold() {
+		calls = [];
+		created = [];
+		log = [];
+		drafts = new DraftStore(() => undefined);
+		return new ThreadWrites({
+			reply: never,
+			resolve: never,
+			edit: never,
+			remove: never,
+			gone: () => {},
+			theirs: () => {},
+			applied: () => {},
+			drafts,
+			knownComments: () => [],
+			create: (req) =>
+				new Promise((resolve, reject) => calls.push({ req, resolve, reject })),
+			created: (a) => created.push(a),
+			hold: (conversation) => {
+				log.push(`hold ${conversation}`);
+				return (a) => log.push(`release ${a ? a.thread.id : "none"}`);
+			},
+			landTogether: (a, done, drop) => {
+				log.push(`land ${a.thread.id}`);
+				done();
+				drop();
+			},
+		});
+	}
+
+	it("held from the first send, kept across a transient retry, let go with the answer before it lands", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		expect(log).toEqual([`hold ${CONV}`]);
+		calls[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		// Waiting out the back-off: still held (a read now could move the card).
+		expect(log).toEqual([`hold ${CONV}`]);
+		await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+		expect(calls).toHaveLength(2);
+		expect(log).toEqual([`hold ${CONV}`]);
+		calls[1]?.resolve(answer("T9"));
+		await flush();
+		expect(log).toEqual([`hold ${CONV}`, "release T9", "land T9"]);
+		expect(created).toHaveLength(1);
+	});
+
+	it("refused: let go, no answer", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		calls[0]?.reject(new ApiError(409, "no", undefined, { code: "stale" }));
+		await flush();
+		expect(log).toEqual([`hold ${CONV}`, "release none"]);
+		// Retry is a new press: a new hold.
+		w.retry("new:c1");
+		expect(log.at(-1)).toBe(`hold ${CONV}`);
+	});
+
+	it("discarded while it waits out a back-off: let go", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		calls[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		w.discard("new:c1");
+		expect(log).toEqual([`hold ${CONV}`, "release none"]);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(calls).toHaveLength(1);
+	});
+
+	it("discarded while out: let go when its answer fails", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		w.discard("new:c1");
+		calls[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		expect(log).toEqual([`hold ${CONV}`, "release none"]);
+	});
+
+	it("a new thread carrying no conversation holds nothing", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", TARGET, "x");
+		w.createThread("c1");
+		calls[0]?.resolve(answer("T9"));
+		await flush();
+		expect(log).toEqual(["land T9"]);
+	});
+});
+
 describe("addThread", () => {
 	it("lists the new thread first in every read's lists, once, with its comments", () => {
 		const client = new QueryClient();

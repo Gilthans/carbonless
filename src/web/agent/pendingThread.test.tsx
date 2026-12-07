@@ -56,6 +56,7 @@ import {
 	useHeldByCard,
 	useLandWhere,
 } from "./pendingThread";
+import { isHeldWhilePosting, resetPostingHolds } from "./postingHold";
 import { AgentHandle } from "./ThreadAgentButton";
 import {
 	resetAgentDrafts,
@@ -140,6 +141,7 @@ afterEach(() => {
 	resetAgentDrafts();
 	threadFocus.reset();
 	resetLanding();
+	resetPostingHolds();
 	document.body.innerHTML = "";
 	vi.restoreAllMocks();
 	resetLinkProblems();
@@ -639,8 +641,9 @@ describe("fix round 1", () => {
 		placeAt(article, 100);
 		await typeComment("Add v3?");
 		await userEvent.click(screen.getByTestId("new-thread-post"));
-		// Nothing noted at post.
+		// Nothing noted at post; where the conversation shows is held.
 		expect(landingFor(ID)).toBeUndefined();
+		expect(isHeldWhilePosting(ID)).toBe(true);
 		// Something above grew while it was sent.
 		placeAt(article, 160);
 		await act(async () => release(answer));
@@ -648,6 +651,7 @@ describe("fix round 1", () => {
 			expect(screen.queryByTestId("new-thread")).toBeNull(),
 		);
 		expect(landingFor(ID)).toEqual({ kind: "thread", top: 160 });
+		expect(isHeldWhilePosting(ID)).toBe(false);
 	});
 
 	it("a post GitHub refuses notes nothing and leaves the anchoring alone", async () => {
@@ -672,6 +676,13 @@ describe("fix round 1", () => {
 		);
 		expect(landingFor(ID)).toBeUndefined();
 		expect(document.documentElement.dataset.landing).toBeUndefined();
+		// Let go, and the agent threads read again (a read it held may be due).
+		expect(isHeldWhilePosting(ID)).toBe(false);
+		expect(
+			vi
+				.mocked(fetch)
+				.mock.calls.some(([url]) => String(url).endsWith("/agent/threads")),
+		).toBe(true);
 	});
 
 	it("an answer whose link failed notes nothing", async () => {

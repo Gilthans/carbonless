@@ -681,21 +681,43 @@ test("Comment on a conversation, the agent threads read again before the post's 
 	// The server joins the conversation to the new thread before its answer
 	// reaches the page: the status poll (on that stored write) reads the
 	// agent threads again first, the conversation joined to a thread the
-	// page doesn't list yet. The post's answer waits for that read.
+	// page doesn't list yet. The post's answer waits until the page shows
+	// that read: it carries a mark, an unread answer in the review
+	// conversation (the chip's count, away from the code).
+	let joinedRead = false;
+	await page.route(/\/api\/r\/[^/]+\/agent\/threads$/, async (route) => {
+		if (route.request().method() !== "GET" || !joinedRead) {
+			return route.fallback();
+		}
+		const res = await route.fetch();
+		const body = (await res.json()) as { threads: unknown[] };
+		body.threads.push({
+			id: "01kmarkmarkmarkmarkmarkmark",
+			anchor: { subject: "review" },
+			openedBy: "human",
+			at: "2026-12-07T10:00:00Z",
+			messages: [
+				{ id: "q", by: "human", at: "2026-12-07T10:00:00Z", text: "Mark?" },
+				{ id: "a", by: "ai", at: "2026-12-07T10:00:01Z", text: "Read." },
+			],
+			resolved: false,
+			waiting: false,
+			unread: true,
+		});
+		await route.fulfill({ response: res, json: body });
+	});
 	await page.route(/\/api\/r\/[^/]+\/threads(\?.*)?$/, async (route) => {
 		if (route.request().method() !== "POST") return route.fallback();
 		const answer = await route.fetch();
-		// A read asked from now on is one the join is in.
-		const read = page.waitForRequest(
-			(r) =>
-				r.method() === "GET" &&
-				/\/agent\/threads$/.test(new URL(r.url()).pathname),
-		);
+		// From now on a read is one the join is in.
+		joinedRead = true;
 		// Shown again, the page reads the status at once (else its next poll).
 		await page.evaluate(() =>
 			document.dispatchEvent(new Event("visibilitychange")),
 		);
-		expect((await (await read).response())?.ok()).toBe(true);
+		await expect(page.getByTestId("agent-chip").first()).toHaveAccessibleName(
+			/1 unread/,
+		);
 		await route.fulfill({ response: answer });
 	});
 	await postInPlace(page, section, lower);
