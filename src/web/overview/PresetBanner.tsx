@@ -231,7 +231,7 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 							<>
 								<span className="text-sm text-muted">· replaced</span>
 								<a
-									href={`/r/${p.replacedBy}${window.location.search}`}
+									href={resetLanding(p.replacedBy)}
 									className="inline-flex min-h-10 items-center rounded-md px-1 text-sm font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 								>
 									Current review

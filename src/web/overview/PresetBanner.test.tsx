@@ -86,6 +86,7 @@ describe("PresetBanner", () => {
 		expect(resetLanding("01hz0000000000000000000000")).toBe(
 			"/r/01hz0000000000000000000000?key=k",
 		);
+		window.history.replaceState(null, "", "/");
 	});
 
 	it("changed: · changed and Reset", () => {
