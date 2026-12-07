@@ -12,7 +12,7 @@ import type { HomeRow } from "../../shared/home";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { authorsOf, type HomeFilters, isAuthor } from "./homeFilter";
-import { ariaSort, type HomeSort, type SortKey } from "./homeSort";
+import { ariaSort, type HomeSort, primary, type SortKey } from "./homeSort";
 import { Avatar, SORT_COLUMNS, SortArrow } from "./PrRow";
 
 /** A chip: 40px tall for a coarse pointer, accent when pressed, as the repo chips are. */
@@ -81,9 +81,9 @@ export function HomeToolbar(props: {
 		onFilters({ ...filters, author: author || null });
 	const setDraft = (draft: HomeFilters["draft"]) =>
 		onFilters({ ...filters, draft: filters.draft === draft ? null : draft });
-	const sortTitle =
-		SORT_COLUMNS.find((c) => c.key === props.sort.key)?.title ?? "";
-	const direction = ariaSort(props.sort);
+	const first = primary(props.sort);
+	const sortTitle = SORT_COLUMNS.find((c) => c.key === first.key)?.title ?? "";
+	const direction = ariaSort(first);
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a flex row that wraps; a fieldset's min-content width would not.
 		<div
@@ -185,7 +185,7 @@ export function HomeToolbar(props: {
 					className={`${panelClass} right-0 w-56 lg:hidden`}
 				>
 					{SORT_COLUMNS.map((c) => {
-						const active = c.key === props.sort.key;
+						const active = c.key === first.key;
 						return (
 							<button
 								key={c.key}
@@ -199,7 +199,7 @@ export function HomeToolbar(props: {
 								className={`${itemClass} ${active ? "font-semibold" : ""}`}
 							>
 								<span className="flex-1">{c.title}</span>
-								{active && <SortArrow sort={props.sort} />}
+								{active && <SortArrow level={first} />}
 							</button>
 						);
 					})}

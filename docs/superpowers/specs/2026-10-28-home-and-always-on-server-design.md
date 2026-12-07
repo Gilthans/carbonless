@@ -405,20 +405,24 @@ code-review meaning.
   columns; its Created cell is empty. A row saved before rows carried
   Created spins in that cell until the next read.
 - **Sorting** (CAR-453; owner, 2026-12-06: "I want each column to be
-  sortable by click"): a header name sorts every section by its column;
-  a click on the sorted one reverses it, and an arrow marks which and
-  which way. First directions: Updated and Created newest first (Created
-  so is GitHub's default list), Repo and Pull request A→Z (repo ties by
-  number), Reviewed least reviewed first (rows with no counted review
-  last either way), Status worst first (failing checks, changes
-  requested, running, unresolved threads, then passing/approved), Turn the
-  rows the viewer holds first, then by the first holder's login. Ties by
-  Updated, newest first. Nothing saved: Updated, newest first. The choice
-  is kept per viewer in localStorage ("Sorting order should be
-  remembered in local storage"); a bad value is the default. Below `lg`, a
-  Sort chip in the filter row offers the same columns as a menu. Sorting
-  is the page's: hidden rows sort among themselves behind their footer,
-  and the 20-row fold comes after it.
+  sortable by click"): Repo, Pull request, Created and Updated sort;
+  Status, Turn and Reviewed are plain names (owner, 2026-12-07: "It
+  doesn't make sense to sort by status, turn or reviewed"). A click on a
+  name sorts every section by its column first, in its first direction
+  (Updated and Created newest first, Created so being GitHub's default
+  list; Repo and Pull request A→Z), and keeps the columns clicked before
+  after it as tie-breakers, the latest first: the sort is stable ("if I
+  sort by PR and then by repo, it should give me groups of repos each
+  sorted by PR"). A click on the first column reverses it and keeps the
+  rest. An arrow marks the first column and its direction. The last
+  tie-break is Updated, newest first. Nothing saved: Updated, newest
+  first. The whole list is kept per viewer in localStorage ("Sorting
+  order should be remembered in local storage"); a save of one column
+  (before the list) reads as a list of it, keys no longer sortable are
+  dropped, and a bad value is the default. Below `lg`, a Sort chip in the
+  filter row offers the same columns as a list, with the same clicks.
+  Sorting is the page's: hidden rows sort among themselves behind their
+  footer, and the 20-row fold comes after it.
 - **Quick filters** (CAR-453): one row of chips above the sections, My
   PRs, PRs by… (a searchable list of the authors of Home's rows, with
   avatars; one author, cleared by its ×), Non-draft and Draft (one at a

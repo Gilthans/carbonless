@@ -45,6 +45,7 @@ import {
 	type HomeSort,
 	loadSort,
 	nextSort,
+	primary,
 	type SortKey,
 	saveSort,
 	sortRows,
@@ -407,10 +408,9 @@ export function HomePage(
 	const composed = composeSections(shownRows);
 	// One sort for every section, kept for the next visit; filters only
 	// for this one (CAR-453).
-	const viewer = data?.viewer.login ?? "";
 	const sections = composed.map((s) => ({
 		...s,
-		rows: filterRows(sortRows(s.rows, sort, viewer), filters),
+		rows: filterRows(sortRows(s.rows, sort), filters),
 	}));
 	const filtered = filtering(filters);
 	useEffect(() => {
@@ -616,7 +616,7 @@ export function HomePage(
 									s.rows.length === 0 &&
 									(composed[i]?.rows.length ?? 0) > 0
 								}
-								sortKey={sort.key}
+								sortKey={primary(sort).key}
 							/>
 						))}
 						<ViewSettings

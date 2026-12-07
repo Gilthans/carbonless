@@ -2,60 +2,66 @@ import type { HomeRow } from "../../shared/home";
 import { compareRows } from "../../shared/homeSections";
 
 /**
- * Home's sort (CAR-453): one column for the whole page, every section's
- * rows ordered by it. A click on a column header sorts by it in its own
- * first direction; a click on the sorted one reverses it. Kept per viewer
- * in localStorage (owner, 2026-12-06: "Sorting order should be remembered
- * in local storage").
+ * Home's sort (CAR-453): one order for the whole page, every section's
+ * rows sorted by it. A click on a column header makes that column the
+ * first key, in its own first direction; the keys clicked before stay as
+ * tie-breakers, the latest first, so the sort is stable (owner,
+ * 2026-12-07: "if I sort by PR and then by repo, it should give me groups
+ * of repos each sorted by PR"). A click on the first key reverses it and
+ * keeps the rest. Only Repo, Pull request, Created and Updated sort ("It
+ * doesn't make sense to sort by status, turn or reviewed"). Kept per
+ * viewer in localStorage ("Sorting order should be remembered in local
+ * storage").
  */
-const SORT_KEYS = [
-	"repo",
-	"title",
-	"status",
-	"turn",
-	"coverage",
-	"created",
-	"updated",
-] as const;
+const SORT_KEYS = ["repo", "title", "created", "updated"] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 
-export interface HomeSort {
+export interface SortLevel {
 	key: SortKey;
 	/** Against the column's first direction (FIRST). */
 	reversed: boolean;
 }
 
+/** The keys, the first deciding; each at most once; never empty. */
+export type HomeSort = readonly SortLevel[];
+
 /** Nothing saved: today's order, the last activity newest first. */
-export const DEFAULT_SORT: HomeSort = { key: "updated", reversed: false };
+export const DEFAULT_SORT: HomeSort = [{ key: "updated", reversed: false }];
+
+/** The key the page is sorted by first: the header's arrow, the phone's chip. */
+export const primary = (sort: HomeSort): SortLevel =>
+	sort[0] ?? { key: "updated", reversed: false };
 
 /**
  * Each column's first direction, as aria-sort names it: dates newest
- * first (Created so = GitHub's default list), names A→Z, Reviewed least
- * first, Status worst first, Turn the viewer's first.
+ * first (Created so = GitHub's default list), names A→Z.
  */
 const FIRST: Record<SortKey, "ascending" | "descending"> = {
 	repo: "ascending",
 	title: "ascending",
-	status: "descending",
-	turn: "ascending",
-	coverage: "ascending",
 	created: "descending",
 	updated: "descending",
 };
 
-export function ariaSort(sort: HomeSort): "ascending" | "descending" {
-	const first = FIRST[sort.key];
-	if (!sort.reversed) return first;
+export function ariaSort(level: SortLevel): "ascending" | "descending" {
+	const first = FIRST[level.key];
+	if (!level.reversed) return first;
 	return first === "ascending" ? "descending" : "ascending";
 }
 
-/** A click on `key`'s header: its first direction, or the other way round. */
-export const nextSort = (sort: HomeSort, key: SortKey): HomeSort =>
-	sort.key === key
-		? { key, reversed: !sort.reversed }
-		: { key, reversed: false };
+/**
+ * A click on `key`'s header: it becomes the first key in its own first
+ * direction, the others kept after it in their order; already first, it
+ * reverses, the rest kept.
+ */
+export function nextSort(sort: HomeSort, key: SortKey): HomeSort {
+	const first = primary(sort);
+	if (first.key === key) {
+		return [{ key, reversed: !first.reversed }, ...sort.slice(1)];
+	}
+	return [{ key, reversed: false }, ...sort.filter((l) => l.key !== key)];
+}
 
-const lower = (s: string) => s.toLowerCase();
 const ms = (iso: string | undefined) => {
 	const t = Date.parse(iso ?? "");
 	return Number.isFinite(t) ? t : null;
@@ -63,104 +69,43 @@ const ms = (iso: string | undefined) => {
 const text = (a: string, b: string) =>
 	a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
 
-/** Worse first: failing checks, changes requested, running, threads, then the rest. */
-function badness(r: HomeRow): number[] {
-	return [
-		r.checks === "failing" ? 1 : 0,
-		r.decision === "changes-requested" ? 1 : 0,
-		r.checks === "running" ? 1 : 0,
-		r.unresolvedThreads,
-		// Neither passing nor approved reads worse than either, both best.
-		-((r.checks === "passing" ? 1 : 0) + (r.decision === "approved" ? 1 : 0)),
-	];
-}
-
-const byVector = (a: number[], b: number[]) => {
-	for (let i = 0; i < a.length; i++) {
-		const d = (a[i] ?? 0) - (b[i] ?? 0);
-		if (d) return d;
-	}
-	return 0;
-};
-
-/** The reviewed fraction of its newest review; null with none counted. */
-function fraction(r: HomeRow): number | null {
-	const c = r.reviews[0]?.coverage;
-	if (!c) return null;
-	return c.total > 0 ? Math.min(1, c.done / c.total) : 1;
-}
-
-/** 0: the viewer holds it; 1: someone else; 2: no turn (closed, unknown). */
-function turnOf(r: HomeRow, viewer: string): [number, string] {
-	if (r.state !== "OPEN" || !r.attention) return [2, ""];
-	const holders = r.attention.holders;
-	// None (never, by the fold's invariant): the author, as the cell shows.
-	const first = holders[0]?.login ?? r.author.login;
-	const logins = holders.length ? holders.map((h) => h.login) : [first];
-	const mine = logins.some((l) => lower(l) === lower(viewer));
-	return [mine ? 0 : 1, lower(first)];
-}
-
 /**
- * `a` before `b` in `key`'s first direction (negative), after it
- * (positive), or a tie (0). `dir` is -1 when reversed: what must stay
- * last either way (a row with no review under Reviewed, no date) applies
- * it itself.
+ * `a` before `b` by one key in its first direction (negative), after it
+ * (positive), or a tie (0). `dir` is -1 when reversed: a row without a
+ * date (an older answer) stays last either way.
  */
-function compareBy(
-	key: SortKey,
-	a: HomeRow,
-	b: HomeRow,
-	dir: 1 | -1,
-	viewer: string,
-): number {
-	const last = <T>(x: T | null, y: T | null, cmp: (x: T, y: T) => number) =>
-		x === null || y === null
-			? (x === null ? 1 : 0) - (y === null ? 1 : 0)
-			: dir * cmp(x, y);
+function compareBy(key: SortKey, a: HomeRow, b: HomeRow, dir: 1 | -1): number {
 	switch (key) {
 		case "updated":
 		case "created": {
 			const field = key === "updated" ? "updatedAt" : "createdAt";
-			// Newest first; a row without the date (an older answer) last.
-			return last(ms(a[field]), ms(b[field]), (x, y) => y - x);
+			const x = ms(a[field]);
+			const y = ms(b[field]);
+			if (x === null || y === null) {
+				return (x === null ? 1 : 0) - (y === null ? 1 : 0);
+			}
+			// Newest first.
+			return dir * (y - x);
 		}
 		case "repo":
-			return (
-				dir *
-				(text(`${a.owner}/${a.repo}`, `${b.owner}/${b.repo}`) ||
-					a.number - b.number)
-			);
+			return dir * text(`${a.owner}/${a.repo}`, `${b.owner}/${b.repo}`);
 		case "title":
 			return dir * text(a.title, b.title);
-		case "status":
-			return dir * byVector(badness(b), badness(a));
-		case "coverage":
-			return last(fraction(a), fraction(b), (x, y) => x - y);
-		case "turn": {
-			const [ga, la] = turnOf(a, viewer);
-			const [gb, lb] = turnOf(b, viewer);
-			// No turn (closed, or its set still loading) stays last either
-			// way: a row never jumps to the top while its set loads.
-			if (ga === 2 || gb === 2) return (ga === 2 ? 1 : 0) - (gb === 2 ? 1 : 0);
-			return dir * (ga - gb || text(la, lb));
-		}
 	}
 }
 
 /**
- * `rows` in `sort`'s order (a new array); ties by the last activity,
- * newest first, then repo and number (compareRows), whichever way.
+ * `rows` in `sort`'s order (a new array): its keys in turn, then the last
+ * activity, newest first, then repo and number (compareRows).
  */
-export function sortRows(
-	rows: readonly HomeRow[],
-	sort: HomeSort,
-	viewer: string,
-): HomeRow[] {
-	const dir = sort.reversed ? -1 : 1;
-	return [...rows].sort(
-		(a, b) => compareBy(sort.key, a, b, dir, viewer) || compareRows(a, b),
-	);
+export function sortRows(rows: readonly HomeRow[], sort: HomeSort): HomeRow[] {
+	return [...rows].sort((a, b) => {
+		for (const level of sort) {
+			const d = compareBy(level.key, a, b, level.reversed ? -1 : 1);
+			if (d) return d;
+		}
+		return compareRows(a, b);
+	});
 }
 
 export const SORT_STORAGE_KEY = "crb.home.sort";
@@ -173,20 +118,30 @@ function storage(): Storage | undefined {
 	}
 }
 
-/** The saved sort; the default when none, unreadable or not one. */
+const isKey = (k: unknown): k is SortKey =>
+	(SORT_KEYS as readonly unknown[]).includes(k);
+
+/**
+ * The saved sort: its known keys, each once (a column no longer sortable,
+ * like Status, dropped); a save from before the list (one `{key,
+ * reversed}`) read as a list of it. The default when none, unreadable or
+ * nothing left.
+ */
 export function loadSort(store = storage()): HomeSort {
 	try {
 		const raw = store?.getItem(SORT_STORAGE_KEY);
 		if (!raw) return DEFAULT_SORT;
-		const v = JSON.parse(raw) as Partial<HomeSort> | null;
-		if (
-			v &&
-			typeof v === "object" &&
-			(SORT_KEYS as readonly unknown[]).includes(v.key) &&
-			typeof v.reversed === "boolean"
-		) {
-			return { key: v.key as SortKey, reversed: v.reversed };
+		const v: unknown = JSON.parse(raw);
+		const levels = Array.isArray(v) ? v : [v];
+		const out: SortLevel[] = [];
+		for (const l of levels) {
+			if (!l || typeof l !== "object") continue;
+			const { key, reversed } = l as Record<string, unknown>;
+			if (!isKey(key) || typeof reversed !== "boolean") continue;
+			if (out.some((o) => o.key === key)) continue;
+			out.push({ key, reversed });
 		}
+		if (out.length > 0) return out;
 	} catch {
 		// Blocked or corrupt: the default.
 	}

@@ -38,7 +38,13 @@ import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
 import { useMedia } from "../useMedia";
 import { leaveHome, prPath } from "./homeApi";
-import { ariaSort, type HomeSort, type SortKey } from "./homeSort";
+import {
+	ariaSort,
+	type HomeSort,
+	primary,
+	type SortKey,
+	type SortLevel,
+} from "./homeSort";
 
 /** An icon (or a few) that means something: a tooltip and an accessible name. */
 export function Sign(props: {
@@ -420,26 +426,26 @@ const COLUMN_TITLES: Record<Column, string> = {
 	updated: "Updated",
 };
 
-/** Each column sorts by its own key (homeSort.ts). */
-const SORTS: Record<Column, SortKey> = {
+/**
+ * The columns that sort, each by its own key (homeSort.ts); Status, Turn
+ * and Reviewed don't (owner, 2026-12-07).
+ */
+const SORTS: Partial<Record<Column, SortKey>> = {
 	repo: "repo",
 	title: "title",
-	status: "status",
-	turn: "turn",
-	coverage: "coverage",
 	created: "created",
 	updated: "updated",
 };
 
-/** The columns, as the phone's Sort menu offers them. */
-export const SORT_COLUMNS = (Object.keys(COLUMNS) as Column[]).map((c) => ({
-	key: SORTS[c],
-	title: COLUMN_TITLES[c],
-}));
+/** The sortable columns, as the phone's Sort list offers them. */
+export const SORT_COLUMNS = (Object.keys(COLUMNS) as Column[]).flatMap((c) => {
+	const key = SORTS[c];
+	return key ? [{ key, title: COLUMN_TITLES[c] }] : [];
+});
 
 /** The sorted column's arrow: which way its rows run. */
-export function SortArrow({ sort }: { sort: HomeSort }) {
-	return ariaSort(sort) === "ascending" ? (
+export function SortArrow({ level }: { level: SortLevel }) {
+	return ariaSort(level) === "ascending" ? (
 		<ArrowUpIcon size={12} aria-hidden className="shrink-0" />
 	) : (
 		<ArrowDownIcon size={12} aria-hidden className="shrink-0" />
@@ -450,8 +456,10 @@ export function SortArrow({ sort }: { sort: HomeSort }) {
  * The names of the rows' columns, over the page's lists: from lg up only,
  * where the rows are columns (a phone's stacked rows have nothing to line
  * up with). Its padding is a row's plus the list's border. Sticky, so it
- * names the columns of whichever section is in view. Each name sorts
- * every section by its column; again, the other way (CAR-453).
+ * names the columns of whichever section is in view. A sortable one
+ * (Repo, Pull request, Created, Updated) sorts every section by its
+ * column first, the earlier keys kept after it; again, the other way
+ * (CAR-453). The others are plain names.
  */
 export function ColumnHeader(props: {
 	sort: HomeSort;
@@ -475,7 +483,9 @@ export function ColumnHeader(props: {
 			{/* biome-ignore lint/a11y/useFocusableInteractive: its buttons take focus. */}
 			<div role="row" className="flex items-center gap-x-3">
 				{(Object.keys(COLUMNS) as Column[]).map((c) => {
-					const sorted = props.sort.key === SORTS[c];
+					const key = SORTS[c];
+					const first = primary(props.sort);
+					const sorted = key !== undefined && first.key === key;
 					return (
 						// biome-ignore lint/a11y/useSemanticElements: see above.
 						// biome-ignore lint/a11y/useFocusableInteractive: its button takes focus.
@@ -483,18 +493,22 @@ export function ColumnHeader(props: {
 							key={c}
 							role="columnheader"
 							data-col={c}
-							aria-sort={sorted ? ariaSort(props.sort) : undefined}
+							aria-sort={sorted ? ariaSort(first) : undefined}
 							className={`flex ${COLUMNS[c]}`}
 						>
-							<button
-								type="button"
-								aria-label={`Sort by ${COLUMN_TITLES[c]}`}
-								onClick={() => props.onSort(SORTS[c])}
-								className={`flex min-w-0 items-center gap-1 rounded-sm font-bold tracking-[0.12em] uppercase hover:text-ink focus-visible:outline-2 focus-visible:outline-accent any-pointer-coarse:min-h-10 ${sorted ? "text-ink-soft" : ""}`}
-							>
-								{COLUMN_TITLES[c]}
-								{sorted && <SortArrow sort={props.sort} />}
-							</button>
+							{key ? (
+								<button
+									type="button"
+									aria-label={`Sort by ${COLUMN_TITLES[c]}`}
+									onClick={() => props.onSort(key)}
+									className={`flex min-w-0 items-center gap-1 rounded-sm font-bold tracking-[0.12em] uppercase hover:text-ink focus-visible:outline-2 focus-visible:outline-accent any-pointer-coarse:min-h-10 ${sorted ? "text-ink-soft" : ""}`}
+								>
+									{COLUMN_TITLES[c]}
+									{sorted && <SortArrow level={first} />}
+								</button>
+							) : (
+								COLUMN_TITLES[c]
+							)}
 						</span>
 					);
 				})}

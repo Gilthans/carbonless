@@ -164,15 +164,37 @@ describe("sorting", () => {
 			within(header).getByRole("button", { name: "Sort by Pull request" }),
 		);
 		expect(numbers("Mine")).toEqual([2, 1, 3]);
-		expect(JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "")).toEqual({
-			key: "title",
-			reversed: false,
-		});
+		// The whole list, the latest first: the earlier keys break its ties.
+		expect(JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "")).toEqual([
+			{ key: "title", reversed: false },
+			{ key: "created", reversed: true },
+			{ key: "updated", reversed: false },
+		]);
 		unmount();
 		cleanup();
 		vi.unstubAllGlobals();
 		await renderHome();
 		expect(numbers("Mine")).toEqual([2, 1, 3]);
+	});
+
+	it("Status, Turn and Reviewed are plain names: no sort, no aria-sort (owner, 2026-12-07)", async () => {
+		await renderHome();
+		const header = screen.getByTestId("home-columns");
+		for (const col of ["status", "turn", "coverage"]) {
+			const head = header.querySelector(`[data-col="${col}"]`) as HTMLElement;
+			expect(within(head).queryByRole("button")).toBeNull();
+			expect(head).not.toHaveAttribute("aria-sort");
+		}
+		expect(
+			within(header)
+				.getAllByRole("button")
+				.map((b) => b.getAttribute("aria-label")),
+		).toEqual([
+			"Sort by Repo",
+			"Sort by Pull request",
+			"Sort by Created",
+			"Sort by Updated",
+		]);
 	});
 
 	it("a corrupt saved sort falls back to Updated", async () => {
@@ -192,15 +214,7 @@ describe("sorting", () => {
 			within(menu)
 				.getAllByRole("button")
 				.map((i) => i.textContent),
-		).toEqual([
-			"Repo",
-			"Pull request",
-			"Status",
-			"Turn",
-			"Reviewed",
-			"Created",
-			"Updated",
-		]);
+		).toEqual(["Repo", "Pull request", "Created", "Updated"]);
 		await userEvent.click(
 			within(menu).getByRole("button", { name: "Created" }),
 		);
@@ -218,6 +232,21 @@ describe("sorting", () => {
 		expect(
 			screen.getByRole("button", { name: "Sort by Created, ascending" }),
 		).toBeInTheDocument();
+		// Stable too: Pull request first, Created (oldest first) after it.
+		await userEvent.click(
+			screen.getByRole("button", { name: "Sort by Created, ascending" }),
+		);
+		await userEvent.click(
+			within(screen.getByRole("group", { name: "Sort by" })).getByRole(
+				"button",
+				{ name: "Pull request" },
+			),
+		);
+		expect(JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "")).toEqual([
+			{ key: "title", reversed: false },
+			{ key: "created", reversed: true },
+			{ key: "updated", reversed: false },
+		]);
 	});
 });
 

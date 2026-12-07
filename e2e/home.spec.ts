@@ -2852,9 +2852,24 @@ test("each section's label sits between two hidden flourishes, with no sideways 
 async function setupSorting(
 	workdir: string,
 	pr: (opts?: object) => Promise<Pr>,
+	{ widgetInView = false } = {},
 ) {
-	const made = await setup(workdir, pr);
+	const made = await setup(workdir, pr, { widgetInView });
 	made.editScenario((s) => {
+		// With the widget repo in the view: one of its PRs up for grabs too,
+		// #50 "Middle tidy" (45 min; opened 3 hours ago).
+		if (widgetInView) {
+			s.repos?.[OWNER_REPO]?.prs.push(
+				homePr({
+					repo: OWNER_REPO,
+					number: 50,
+					title: "Middle tidy",
+					author: "carol",
+					created: iso(180),
+					updatedAt: iso(45),
+				}),
+			);
+		}
 		s.repos?.["acme/api"]?.prs.push(
 			homePr({
 				repo: "acme/api",
@@ -2894,7 +2909,7 @@ const rowNumbers = async (page: Page, name: string) =>
 			.allTextContents()
 	).map((t) => Number(t.match(/^#(\d+)/)?.[1]));
 
-test("a column header sorts every section, again the other way, kept on reload; each row starts with its author (CAR-453)", async ({
+test("a column header sorts every section, again the other way; a second keeps the first as its tie-break, kept on reload; each row starts with its author (CAR-453)", async ({
 	page,
 	workdir,
 	pr,
@@ -2903,31 +2918,45 @@ test("a column header sorts every section, again the other way, kept on reload; 
 }) => {
 	test.skip(isMobile, "the header is lg+; the phone's Sort chip has its test");
 	await page.setViewportSize({ width: 1280, height: 900 });
-	await setupSorting(workdir, pr);
+	await setupSorting(workdir, pr, { widgetInView: true });
 	const crb = await startCrb();
 	await goHome(page, crb.url);
 	const grabs = "Up for grabs";
-	await expect.poll(() => rowNumbers(page, grabs)).toEqual([3, 11, 12]);
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([3, 11, 50, 12]);
 	const header = page.getByTestId("home-columns");
 	const created = header.getByRole("button", { name: "Sort by Created" });
 	const createdHead = header.getByRole("columnheader", { name: /Created/ });
 	await created.click();
 	// Newest opened first, as GitHub lists them.
-	await expect.poll(() => rowNumbers(page, grabs)).toEqual([3, 12, 11]);
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([3, 12, 50, 11]);
 	await expect(createdHead).toHaveAttribute("aria-sort", "descending");
 	await created.click();
-	await expect.poll(() => rowNumbers(page, grabs)).toEqual([11, 12, 3]);
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([11, 50, 12, 3]);
 	await expect(createdHead).toHaveAttribute("aria-sort", "ascending");
 	// Its date in the row, under the header's Created.
 	await expect(
 		rowOf(section(page, grabs), "Zeta tidy").locator("[data-col=created] time"),
 	).toHaveText("2 days ago");
+	// Status, Turn and Reviewed don't sort: plain names.
+	await expect(
+		header.locator("[data-col=status], [data-col=turn], [data-col=coverage]"),
+	).toHaveText(["Status", "Turn", "Reviewed"]);
+	await expect(
+		header.getByRole("button", { name: /Sort by (Status|Turn|Reviewed)/ }),
+	).toHaveCount(0);
+	// Stable (owner, 2026-12-07): Pull request, then Repo gives each repo's
+	// rows sorted by title.
+	await header.getByRole("button", { name: "Sort by Pull request" }).click();
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 50, 3, 11]);
+	await header.getByRole("button", { name: "Sort by Repo" }).click();
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 3, 11, 50]);
+	await expect(
+		header.getByRole("columnheader", { name: /Repo/ }),
+	).toHaveAttribute("aria-sort", "ascending");
+	await expect(createdHead).not.toHaveAttribute("aria-sort");
 	await page.reload();
 	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
-	await expect.poll(() => rowNumbers(page, grabs)).toEqual([11, 12, 3]);
-	await expect(createdHead).toHaveAttribute("aria-sort", "ascending");
-	await header.getByRole("button", { name: "Sort by Pull request" }).click();
-	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 3, 11]);
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 3, 11, 50]);
 	// The author before the title, named on hover; the viewer's ringed.
 	const author = rowOf(section(page, grabs), "Zeta tidy").getByRole("img", {
 		name: "Authored by carol",
