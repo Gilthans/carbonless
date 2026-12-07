@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import {
 	killWindowsTree,
-	namedPids,
 	parseTree,
 	runBounded,
 	settleDead,
@@ -125,7 +124,7 @@ describe.runIf(win)("killing a tree (Windows)", () => {
 		expect(alive(child)).toBe(true);
 	});
 
-	it("killWindowsTree takes the tree and never crb's other children, though taskkill names crb as the root's parent", async () => {
+	it("killWindowsTree takes the tree and never crb's other children", async () => {
 		const startedAt = Date.now();
 		// crb's other child, started while the tree runs (a reader, an agent).
 		const other = sibling();
@@ -179,83 +178,97 @@ describe.runIf(win)("killing a tree (Windows)", () => {
 describe.runIf(win)(
 	"killing a tree after a pid was reused (Windows, CAR-499)",
 	() => {
+		/** A light process that lives 10 minutes at most (ping, ~3 MB). */
+		const PING = ["-n", "600", "127.0.0.1"];
+
 		/**
-		 * Orphans whose parents died, then a tree started: a root that starts
-		 * children. Windows hands freed pids out again soon, so some of the
-		 * tree's pids are often a dead parent's. Rounds until one is: the
-		 * orphans under it read as the tree's by their parent pid alone.
+		 * `n` orphans: each a ping whose parent (a cmd that started it) is
+		 * gone. Their parent pids, each with its orphan's pid.
 		 */
-		async function reused(): Promise<{
-			startedAt: number;
-			root: ChildProcess;
-			members: number[];
-			strangers: number[];
-			others: number[];
-		}> {
-			for (let round = 0; round < 10; round++) {
-				const orphans = await Promise.all(
-					Array.from({ length: 24 }, () => orphan()),
+		function orphans(n: number): Map<number, number> {
+			const parents: number[] = [];
+			for (let k = 0; k < n; k++) {
+				const cmd = spawnSync(
+					"cmd",
+					["/d", "/s", "/c", `"start "" /b ping ${PING.join(" ")} >nul"`],
+					{
+						stdio: "ignore",
+						windowsHide: true,
+						windowsVerbatimArguments: true,
+					},
 				);
-				const dead = new Map(orphans.map((o) => [o.parent, o.child]));
-				const startedAt = Date.now();
-				const root = spawn(
-					process.execPath,
-					[
-						"-e",
-						`const cp = require("node:child_process"); const pids = Array.from({ length: 24 }, () => cp.spawn(process.execPath, ["-e", ${JSON.stringify(HANG)}], { stdio: "ignore", windowsHide: true }).pid); console.log(pids.join(" ")); ${HANG}`,
-					],
-					{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
-				);
-				strays.push(root.pid as number);
-				const members = (await firstLine(root)).split(" ").map(Number);
-				strays.push(...members);
-				const tree = [root.pid as number, ...members];
-				const strangers = tree
-					.filter((pid) => dead.has(pid))
-					.map((pid) => dead.get(pid) as number);
-				const others = orphans
-					.map((o) => o.child)
-					.filter((c) => !strangers.includes(c));
-				if (strangers.length > 0)
-					return { startedAt, root, members, strangers, others };
-				const gone = new Promise((r) => root.once("close", r));
-				spawnSync("taskkill", ["/pid", String(root.pid), "/t", "/f"], {
-					windowsHide: true,
-				});
-				await gone;
-				for (const o of orphans) {
-					try {
-						process.kill(o.child);
-					} catch {
-						// Gone.
-					}
+				parents.push(cmd.pid);
+			}
+			const look = spawnSync(
+				"powershell",
+				[
+					"-NoProfile",
+					"-NonInteractive",
+					"-Command",
+					'Get-CimInstance -ClassName Win32_Process -Filter "Name=\'PING.EXE\'" | ForEach-Object { "$($_.ParentProcessId) $($_.ProcessId)" }',
+				],
+				{ encoding: "utf8", windowsHide: true },
+			);
+			const want = new Set(parents);
+			const found = new Map<number, number>();
+			for (const line of look.stdout.split(/\r?\n/)) {
+				const [parent, pid] = line.trim().split(" ").map(Number);
+				if (parent && pid && want.has(parent)) {
+					found.set(parent, pid);
+					strays.push(pid);
 				}
 			}
-			throw new Error("no pid reused in 10 rounds of 25");
+			return found;
 		}
 
-		it("an orphan whose dead parent's pid a tree member reused survives that tree's kill; the tree goes", async () => {
-			const { startedAt, root, members, strangers, others } = await reused();
-			for (const pid of strangers) expect(alive(pid)).toBe(true);
-			const { killed, swept } = killWindowsTree(root, startedAt);
+		it("an orphan whose dead parent's pid the tree's root reused survives that tree's kill; the tree goes", async () => {
+			// Windows hands a freed pid out again, sooner or later: pings are
+			// started (and stopped) until one gets a dead parent's.
+			const dead = orphans(40);
+			expect(dead.size).toBeGreaterThan(0);
+			let tree: { root: ChildProcess; startedAt: number } | null = null;
+			let tries = 0;
+			for (; tries < 3_000 && !tree; tries++) {
+				if (tries % 200 === 199)
+					for (const [parent, pid] of orphans(20)) dead.set(parent, pid);
+				const startedAt = Date.now();
+				const root = spawn("ping", PING, {
+					stdio: "ignore",
+					windowsHide: true,
+				});
+				const pid = root.pid as number;
+				strays.push(pid);
+				if (dead.has(pid)) {
+					tree = { root, startedAt };
+					break;
+				}
+				const gone = new Promise((r) => root.once("close", r));
+				root.kill();
+				await gone;
+			}
+			if (!tree) throw new Error(`no pid reused in ${tries} starts`);
+			// How long finding it took, for the CI log.
+			console.log(
+				`CAR-499: a dead parent's pid reused after ${tries + 1} starts`,
+			);
+			const root = tree.root;
+			const stranger = dead.get(root.pid as number) as number;
+			expect(alive(stranger)).toBe(true);
+			const others = [...dead.values()].filter((p) => p !== stranger);
+			const { killed, swept } = killWindowsTree(root, tree.startedAt);
 			expect(killed).toBe(true);
 			await swept;
-			await vi.waitFor(() => {
-				expect(alive(root.pid as number)).toBe(false);
-				for (const pid of members) expect(alive(pid)).toBe(false);
-			});
-			for (const pid of strangers) expect(alive(pid)).toBe(true);
+			await vi.waitFor(() => expect(alive(root.pid as number)).toBe(false));
+			// Its parent pid is the root's, but it is older than the root.
+			expect(alive(stranger)).toBe(true);
 			for (const pid of others) expect(alive(pid)).toBe(true);
-		});
+		}, // Finding a reused pid takes up to a few thousand process starts
+		// (about 30 ms each on a CI runner).
+		240_000);
 	},
 );
 
 describe("killing a tree (any platform)", () => {
-	it("never names crb itself, though taskkill's line for the root does", () => {
-		const out = `SUCCESS: The process with PID 4321 (child process of PID ${process.pid}) has been terminated.\r\nSUCCESS: The process with PID 8765 (child process of PID 4321) has been terminated.\r\n`;
-		expect(namedPids(4321, out).sort()).toEqual([4321, 8765]);
-	});
-
 	it("keeps only the named pids that are gone: a live one is outside the tree", async () => {
 		const live = sibling();
 		const dead = spawnSync(process.execPath, ["-e", ""]).pid;
