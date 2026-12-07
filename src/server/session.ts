@@ -490,6 +490,8 @@ export class Session {
 	 * or dropped.
 	 */
 	#early: { read: EarlyRead; until: number } | null = null;
+	/** Early reads dropped and still running: close() waits for them. */
+	readonly #droppedEarly = new Set<Promise<void>>();
 	/** Thread code from the clone; a Refresh retries what failed. */
 	readonly #threadCode: ThreadCodeSource;
 	/** Reads of GitHub, oldest first; see overview(). */
@@ -796,6 +798,7 @@ export class Session {
 			this.#threadCode.close();
 			await Promise.all([
 				...[...this.#live].map((r) => r.settled),
+				...this.#droppedEarly,
 				...[...this.#jobs.values()].map((j) => j.settled),
 				...[...this.#placing.values()].map((j) => j.settled),
 				...[...this.#retiredPlacing].map((j) => j.settled),
@@ -898,8 +901,11 @@ export class Session {
 			if (read) session.#offerEarly(read);
 			return session;
 		} catch (error) {
-			// Nobody will take it over: its gh calls stop.
-			(await early)?.abort();
+			// Nobody will take it over: its gh calls stop, and the open ends
+			// only once none runs.
+			const read = await early;
+			read?.abort();
+			await read?.settled;
 			throw error;
 		}
 	}
@@ -979,8 +985,11 @@ export class Session {
 		// (CAR-459), where they used to wait for it. An open that fails
 		// still waits for them: nothing of it runs on after.
 		// An earlier review a Reset to preset left behind (CAR-334) is read
-		// after the fetch, as before.
-		const started = (async () => {
+		// after the fetch, as before. In an Activity of its own: a request
+		// waiting on the open shows the fetch's step meanwhile, this work's
+		// only once the fetch is in.
+		const side = new Activity();
+		const started = runIn(side, async () => {
 			if (options.review) return null;
 			const found = await reviews.findReview(meta, view);
 			if (found === null) return null;
@@ -994,15 +1003,13 @@ export class Session {
 				reviews.getProgress(found, viewer, [snapshot]),
 			);
 			return { reviewId: found, state, built: { snapshot, progress } };
-		})();
+		});
 		const seen = started.then(
 			(s) => (s ? readSeen(s.reviewId) : null),
 			() => null,
 		);
-		const [fetchedAt, startedAt] = await Promise.allSettled([
-			fetching,
-			started,
-		]);
+		const [fetchedAt] = await Promise.allSettled([fetching]);
+		const [startedAt] = await Promise.allSettled([waitOn(started, () => side)]);
 		if (fetchedAt.status === "rejected") throw fetchedAt.reason;
 		const fetched = fetchedAt.value;
 		const beside = startedAt.status === "fulfilled" ? startedAt.value : null;
@@ -3111,7 +3118,7 @@ export class Session {
 			read.viewer !== (this.options.viewer ?? this.viewer)
 		) {
 			// Another repo's name (gh answered with a renamed one's).
-			read.abort();
+			this.#stopEarly(read);
 			return;
 		}
 		this.#early = { read, until: Date.now() + EARLY_READ_MS };
@@ -3134,14 +3141,22 @@ export class Session {
 		) {
 			return early.read;
 		}
-		early.read.abort();
+		this.#stopEarly(early.read);
 		return undefined;
 	}
 
 	/** Stops and drops the early read, if no read took it. */
 	#dropEarly(): void {
-		this.#early?.read.abort();
+		if (this.#early) this.#stopEarly(this.#early.read);
 		this.#early = null;
+	}
+
+	/** Stops `read`'s gh calls; close() waits until none runs. */
+	#stopEarly(read: EarlyRead): void {
+		read.abort();
+		const settled = read.settled;
+		this.#droppedEarly.add(settled);
+		void settled.then(() => this.#droppedEarly.delete(settled));
 	}
 
 	/**

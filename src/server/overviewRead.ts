@@ -25,6 +25,7 @@ import { limiter } from "./limiter.js";
 import { mapComments, mapThreads, openerOf, withContent } from "./overview.js";
 import type { DiffBase, ThreadCodeSource } from "./threadCode.js";
 import { buildTimeline } from "./timeline.js";
+import { tracer } from "./trace.js";
 
 /** What a read reads from, and where its thread code comes from. */
 export interface ReadSources {
@@ -61,6 +62,8 @@ export interface EarlyRead {
 	failed: () => boolean;
 	/** Stops its gh calls. */
 	abort: () => void;
+	/** Once every part has come in or failed: none of its gh calls runs. */
+	settled: Promise<void>;
 	/**
 	 * Its parts' Activities, the read's that takes it over: its calls are
 	 * never the open's step (they run beside it, under these).
@@ -70,6 +73,17 @@ export interface EarlyRead {
 
 /** Starts GitHub's part of a read of `ref` as `viewer` (EarlyRead). */
 export function startEarlyRead(ref: PrRef, viewer: string): EarlyRead {
+	// A trace of its own (opt-in, $CRB_TRACE_DIR): its calls outlive the
+	// open, and never read as the open's time.
+	const traced = tracer();
+	if (!traced.enabled) return earlyRead(ref, viewer);
+	const span = traced.start("crb: early read", {}, { parent: null });
+	const read = traced.run(span, () => earlyRead(ref, viewer));
+	void read.settled.then(() => span.end());
+	return read;
+}
+
+function earlyRead(ref: PrRef, viewer: string): EarlyRead {
 	const stop = new AbortController();
 	const read = { signal: stop.signal };
 	const parts = new WorkParts<ReadPart>();
@@ -80,22 +94,26 @@ export function startEarlyRead(ref: PrRef, viewer: string): EarlyRead {
 		});
 		return p;
 	};
+	const overview = watch(
+		parts.run("overview", () =>
+			fetchOverview(ref, viewer, undefined, read).then((fields) => ({
+				fields,
+				at: Date.now(),
+			})),
+		),
+	);
+	const summaries = watch(
+		parts.run("summary", () => fetchThreadSummaries(ref, read)),
+	);
+	const timeline = watch(parts.run("timeline", () => fetchTimeline(ref, read)));
 	return {
 		ref: { owner: ref.owner, repo: ref.repo, number: ref.number },
 		viewer,
 		started: Date.now(),
-		overview: watch(
-			parts.run("overview", () =>
-				fetchOverview(ref, viewer, undefined, read).then((fields) => ({
-					fields,
-					at: Date.now(),
-				})),
-			),
-		),
-		summaries: watch(
-			parts.run("summary", () => fetchThreadSummaries(ref, read)),
-		),
-		timeline: watch(parts.run("timeline", () => fetchTimeline(ref, read))),
+		overview,
+		summaries,
+		timeline,
+		settled: Promise.allSettled([overview, summaries, timeline]).then(() => {}),
 		failed: () => failed,
 		abort: () => stop.abort(),
 		parts,
