@@ -185,6 +185,9 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const write = useMutation({
 		mutationFn: postMerge,
 		onSuccess: async (after, req) => {
+			// A read that started before the write must not land after it
+			// with the old facts (a poll, a Refresh's re-read).
+			await queryClient.cancelQueries({ queryKey: mergeQuery.queryKey });
 			queryClient.setQueryData(mergeQuery.queryKey, after);
 			// The PR changed on GitHub (merged, queued): read it again.
 			if (req.action !== "delete-branch") {

@@ -614,7 +614,8 @@ head branch (`deleteRef`), each on one press of its button
   that moved after the read ("Head branch was modified"), shown as "The
   head moved" with a Refresh; any other refusal shows GitHub's message in
   red; nothing is retried on its own; a write that may have landed reads
-  GitHub again. While a write is out, the button shows the spinner in
+  GitHub again, and a read that started before a write never lands over
+  its answer. While a write is out, the button shows the spinner in
   place of its icon and the bar is `aria-busy`. The button keeps its width
   armed or not.
 - **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,

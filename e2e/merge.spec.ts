@@ -6,7 +6,7 @@ import {
 	MERGE_CLICK_GUARD_MS,
 	MERGE_CONFIRM_MIN_MS,
 } from "../src/shared/merge";
-import { release, type Scenario } from "../test/fake-gh/scenario";
+import { letThrough, release, type Scenario } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import {
 	advanceUntilVisible,
@@ -311,6 +311,9 @@ test("the head the page shows: a newer head on GitHub offers View, not Merge", a
 	pr,
 	startCrb,
 }) => {
+	// It opens the review six times (four addresses, the Overview, the new
+	// head): 15-27 s on a loaded machine, past the default's reach.
+	test.setTimeout(60_000);
 	const p = await pr(ready());
 	const s = await startCrb();
 	await installClock(page);
@@ -580,6 +583,55 @@ test("a merge queue: Merge when ready enqueues, the queued state shows, Remove d
 	release(p.scenarioPath, "merge");
 	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
 	expect(writes(p).map((w) => w.op)).toEqual(["enqueue", "dequeue"]);
+});
+
+test("a read of GitHub that started before a write never lands over its answer", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(
+		ready({
+			overview: { isInMergeQueue: true, queuePosition: 1 },
+			scenario: { mergeRepo: { mergeQueue: true } },
+		}),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(vis(page, "merge-queue-state")).toBeVisible();
+	await page.clock.fastForward(MERGE_CLICK_GUARD_MS);
+	// A Refresh's re-read of the merge facts is out, held at GitHub: it
+	// read the PR still queued.
+	p.editScenario((sc) => {
+		sc.hold = ["mergeFacts"];
+	});
+	const before = (p.ghLog().match(/query PrMergeFacts/g) ?? []).length;
+	const staleRead = page.waitForRequest(
+		(r) => r.method() === "GET" && new URL(r.url()).pathname.endsWith("/merge"),
+	);
+	await page.getByRole("button", { name: "Refresh" }).click();
+	const stale = await staleRead;
+	const settled = new Promise<void>((resolve) => {
+		const done = (r: import("@playwright/test").Request) => {
+			if (r === stale) resolve();
+		};
+		page.on("requestfinished", done);
+		page.on("requestfailed", done);
+	});
+	await expect
+		.poll(() => (p.ghLog().match(/query PrMergeFacts/g) ?? []).length)
+		.toBe(before + 1);
+	// The dequeue's own reads go at once; it lands.
+	letThrough(p.scenarioPath, "mergeFacts");
+	await vis(page, "merge-dequeue").click();
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
+	// The old read answers now (still queued): it changes nothing.
+	release(p.scenarioPath, "mergeFacts");
+	await settled;
+	await page.clock.runFor(100);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
+	await expect(vis(page, "merge-queue-state")).toHaveCount(0);
 });
 
 test("GitHub's refusal shows its message in red, and nothing is retried", async ({
