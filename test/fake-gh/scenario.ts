@@ -287,8 +287,8 @@ export interface Scenario {
 	 * allowed, MERGE the viewer's default, WRITE permission, branches kept
 	 * on merge, no merge queue. The PR's own facts come from its `view`:
 	 * `state`, `isDraft`, `mergeable`, `mergeStateStatus` (default
-	 * BLOCKED, for this read and the verdict's: no banner; UNKNOWN is GitHub
-	 * still computing), `headRefName`, and the fake's own
+	 * BLOCKED here: no banner; UNKNOWN is GitHub still computing; the
+	 * verdict's read defaults to UNKNOWN), `headRefName`, and the fake's own
 	 * `isInMergeQueue`, `queuePosition` (default 1) and `headDeleted`.
 	 */
 	mergeRepo?: {
@@ -328,7 +328,8 @@ export interface Scenario {
 			/**
 			 * `gh pr view --json` object; only the requested fields are printed.
 			 * The Final Verdict's GraphQL read takes its `state`,
-			 * `mergeStateStatus` (default BLOCKED), `reviewDecision` (default
+			 * `mergeStateStatus` (default UNKNOWN; the merge banner's read:
+			 * BLOCKED), `reviewDecision` (default
 			 * null), `reviewRequests` (each with `asCodeOwner`, default false)
 			 * and `statusCheckRollup` (each with `required`, GitHub's
 			 * isRequired, default false) from here too.

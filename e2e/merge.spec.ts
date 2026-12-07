@@ -364,17 +364,16 @@ for (const queue of [false, true]) {
 				() => document.documentElement.scrollWidth <= window.innerWidth,
 			),
 		).toBe(true);
-		if (!isMobile) {
-			// The pointer leaves and comes back: the tooltip opens on hover.
-			await page.mouse.move(0, 0);
-			await mergeButton(page).hover();
-			// Its tooltip is aria-hidden (the name says the same): by its text.
-			await expect(
-				page.locator('[role="tooltip"]', {
-					hasText: "Click again to merge",
-				}),
-			).toBeVisible();
-		}
+		// Focused anew (the keyboard's way in): the tooltip opens at once,
+		// placed by its trigger's ref.
+		await mergeButton(page).evaluate((el) => (el as HTMLElement).blur());
+		await mergeButton(page).focus();
+		// Its tooltip is aria-hidden (the name says the same): by its text.
+		await expect(
+			page.locator('[role="tooltip"]', {
+				hasText: "Click again to merge",
+			}),
+		).toBeVisible();
 	});
 }
 

@@ -34,11 +34,16 @@ class FakeGhExit extends Error {
  * true once the caller killed gh.
  */
 /**
- * A PR's mergeStateStatus when its view gives none, for every read (the
- * Final Verdict's and the merge banner's): BLOCKED, so no merge banner
- * shows and nothing re-reads as if GitHub were still computing.
+ * A PR's mergeStateStatus when its view gives none. Not one value on
+ * purpose: the Final Verdict's read keeps GitHub's "not known yet"
+ * (UNKNOWN), which its tests' cards are built on (as BLOCKED, update.spec's
+ * unsaved-work test fails); the merge banner's read says BLOCKED, as
+ * UNKNOWN would make every page re-read it every 5 s as if GitHub were
+ * still computing (and knock on a crb an update restarts). A test that
+ * cares sets the view's own.
  */
-const DEFAULT_MERGE_STATE = "BLOCKED";
+const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
+const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
 
 export async function fakeGh(io) {
 	try {
@@ -1698,7 +1703,7 @@ async function call(io) {
 								state,
 								isDraft: v.isDraft ?? false,
 								mergeable: v.mergeable ?? "UNKNOWN",
-								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_MERGE_STATE,
+								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_BANNER_MERGE_STATE,
 								headRefOid: v.headRefOid,
 								isMergeQueueEnabled: r.mergeQueue === true,
 								isInMergeQueue: v.isInMergeQueue === true,
@@ -1801,7 +1806,7 @@ async function call(io) {
 						repository: {
 							pullRequest: {
 								state: v.state ?? "OPEN",
-								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_MERGE_STATE,
+								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_VERDICT_MERGE_STATE,
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
 								baseRefName: v.baseRefName ?? "main",

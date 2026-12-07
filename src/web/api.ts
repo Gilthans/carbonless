@@ -1106,6 +1106,9 @@ export const mergeQuery = queryOptions({
 	queryKey: ["merge"],
 	queryFn: () => fetchMergeFacts(),
 	staleTime: 30_000,
+	// Its own pace asks again; retries would only knock on a crb that is
+	// down (an update's restart) for seconds after.
+	retry: false,
 	// Closed, or merged with nothing left to do: nothing can change.
 	refetchOnWindowFocus: (query) => !query.state.data?.final,
 	refetchInterval: (query) => {
