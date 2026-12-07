@@ -3068,7 +3068,20 @@ describe("Split cluster in the selection bar (CAR-240)", () => {
 			{
 				revision: "r1",
 				path: PATH,
-				edit: { op: "split", from: ["n", 4], to: ["n", 5] },
+				// The picked rows, and the last line of each side drawn above
+				// and below them, so unpicked lines stay where they were shown.
+				edit: {
+					op: "split",
+					rows: [
+						["n", 4],
+						["n", 5],
+					],
+					before: [
+						["o", 4],
+						["n", 3],
+					],
+					after: [],
+				},
 			},
 		]);
 		await expectLoadingThen({
