@@ -1243,8 +1243,27 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   | Cold `read()` of the 13 versions | 11 ms wall |
 
   The packed figure is for compressible text; an image or already-compressed
-  file stores at its own size, so a review is bounded by the 25 MiB limit.
-  Three versions of one file cost one blob each before `gc` and a delta after.
+  file stores at its own size. Three versions of one file cost one blob each
+  before `gc` and a delta after.
+
+  **Against the target.** The "about 50 KiB per typical review" target
+  (Constraints) covers review *state*: events, marks, pins. This is a
+  departure for artifacts, named as one: the payload is the reviewer's own
+  content, so it is bounded by the 25 MiB per-reviewer-per-review limit, not by
+  that target (199 KiB packed above is about 4x it). What the format itself
+  adds is small, measured the same way (`git gc`, packed `size-pack`):
+
+  | Case | Value |
+  |---|---|
+  | Fixed cost of an attachment, no payload (10 one-byte files: 31 objects, 2 refs) | 4 KiB packed, about 0.4 KiB each (132 KiB loose, 4 KiB blocks) |
+  | A typical review: two 60 KiB PNGs (incompressible) and a 2 KiB report | 122 KiB packed for 122 KiB of payload: the payload, plus almost nothing |
+  | A review with no artifacts | no ref, no object: reading an empty store writes nothing (no write on view) |
+
+  Method (a scratch script, not kept): a bare repo from `createBareRepo`, a
+  `RefStore` and an `ArtifactStore` for one review and slug, one commit to pin;
+  `attach` each file, `git count-objects -v` (loose), `git gc --prune=now`,
+  `git count-objects -v` again (`size-pack`), `git for-each-ref refs/crb`
+  before and after. Re-run it when the format changes.
   Nothing here is on a path of everyday git: the objects hang off the review's
   own refs only (principle 3).
 
