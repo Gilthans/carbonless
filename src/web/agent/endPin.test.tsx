@@ -394,6 +394,47 @@ describe("useEndPin", () => {
 		expect(b.box.el.scrollTop).toBe(600);
 	});
 
+	it("a finger whose node goes mid-touch: its pointerup on the document lifts it, and the box follows again (CAR-410)", () => {
+		const b = setup(500);
+		const p = document.createElement("p");
+		b.content.append(p);
+		finger(p, "touchstart", 100);
+		// A streamed answer re-drawn: the touched node goes.
+		p.remove();
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(150);
+		// The browser starting to pan sends a pointercancel: still held.
+		const cancel = new MouseEvent("pointercancel", { bubbles: true });
+		Object.defineProperty(cancel, "pointerType", { value: "touch" });
+		document.body.dispatchEvent(cancel);
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(150);
+		// Its touchend goes to the detached node; its pointerup reaches the document.
+		finger(p, "touchend");
+		const up = new MouseEvent("pointerup", { bubbles: true });
+		Object.defineProperty(up, "pointerType", { value: "touch" });
+		document.body.dispatchEvent(up);
+		expect(b.box.el.scrollTop).toBe(400);
+		b.box.grow(700);
+		resize();
+		expect(b.box.el.scrollTop).toBe(600);
+	});
+
+	it("Tab counts once: focus the app moves into the box after it doesn't (CAR-410)", () => {
+		const b = setup(500);
+		const link = document.createElement("a");
+		link.href = "#x";
+		const other = document.createElement("button");
+		b.content.append(link, other);
+		document.body.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Tab", bubbles: true }),
+		);
+		window.dispatchEvent(new Event("blur"));
+		other.focus();
+		b.drift(150);
+		expect(b.box.el.scrollTop).toBe(400);
+	});
+
 	it("a finger moving up the screen (the box down, at its end) isn't the reader leaving (CAR-410)", () => {
 		const b = setup(500);
 		finger(b.box.el, "touchstart", 300);

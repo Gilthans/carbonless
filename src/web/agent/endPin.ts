@@ -146,6 +146,11 @@ export function useEndPin(
 			if (e.deltaY < 0) arm();
 		};
 		const onTouchStart = (e: TouchEvent) => {
+			// One finger down: any finger still on record is stale.
+			if (e.touches.length === 1 && touch?.held) {
+				reader.current.on = false;
+				settle();
+			}
 			const t = e.touches[0];
 			touch = { y: t?.clientY ?? 0, up: false, held: false };
 		};
@@ -188,6 +193,10 @@ export function useEndPin(
 		};
 		const onFocus = () => {
 			if (tabbing) arm();
+			tabbing = false;
+		};
+		const onBlur = () => {
+			tabbing = false;
 		};
 		const onPress = (e: PointerEvent) => {
 			pressedIn = e.target instanceof Node && el.contains(e.target);
@@ -198,8 +207,13 @@ export function useEndPin(
 			if (!down || !e.buttons || e.pointerType !== "mouse") return;
 			if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_PX) arm();
 		};
-		const onRelease = () => {
+		const onRelease = (e: PointerEvent) => {
 			down = null;
+			// A finger whose node went mid-touch (a streamed answer re-drawn):
+			// its touchend never reaches the box, its pointerup the document.
+			// Not a pointercancel: the browser sends that as it starts to pan,
+			// with the finger still dragging.
+			if (e.type === "pointerup" && e.pointerType === "touch") onLift();
 		};
 		const onLeaveEnd = (e: Event) => {
 			// The nearest pinned box only.
@@ -219,8 +233,9 @@ export function useEndPin(
 			[document, "keyup", onKeyUp],
 			[document, "pointerdown", onPress as EventListener],
 			[document, "pointermove", onDrag as EventListener],
-			[document, "pointerup", onRelease],
-			[document, "pointercancel", onRelease],
+			[document, "pointerup", onRelease as EventListener],
+			[document, "pointercancel", onRelease as EventListener],
+			[window, "blur", onBlur],
 		];
 		for (const [on, type, fn] of listen)
 			on.addEventListener(type, fn, { capture: true, passive: true });
