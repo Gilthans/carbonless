@@ -37,6 +37,7 @@ import { Tooltip } from "../Tooltip";
 import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
 import { useMedia } from "../useMedia";
+import { useOwedCoverage } from "./coverageOwed";
 import { leaveHome, prPath } from "./homeApi";
 import {
 	ariaSort,
@@ -274,7 +275,25 @@ function HeadMoved() {
  * when it couldn't be counted, never "0 / 0" nor a spinner that would
  * never stop (CAR-336, principle 8).
  */
-function CoverageCell({ coverage }: { coverage: Coverage | null }) {
+function CoverageCell({
+	coverage,
+	owed = false,
+}: {
+	coverage: Coverage | null;
+	/** A mark of this page's not read yet (CAR-409): the count is old. */
+	owed?: boolean;
+}) {
+	if (owed) {
+		return (
+			<span aria-busy="true" className="flex">
+				<Spinner
+					label="Counting coverage"
+					size={14}
+					testId="coverage-loading"
+				/>
+			</span>
+		);
+	}
 	if (!coverage) {
 		return (
 			<Sign
@@ -555,6 +574,10 @@ export function PrRow(props: {
 	const hidden = row.hidden !== null;
 	const single = row.reviews.length === 1 ? row.reviews[0] : undefined;
 	const subs = row.reviews.length > 1 ? byLastActed(row.reviews) : [];
+	// This page's marks Home hasn't read yet: whose count is old (CAR-409).
+	const owed = useOwedCoverage(row);
+	// A review not listed yet (its first mark) is the PR's.
+	const rowOwed = owed === "row" || (owed !== null && owed === single?.id);
 	// On touch the actions' "⋯" floats at the row's top right: room for it
 	// at the title line's end (stacked), or the row's (one line). With a
 	// mouse, stacked, the floating bar sits at the title line's end: the
@@ -679,7 +702,11 @@ export function PrRow(props: {
 					</Cell>
 					<Cell col="coverage" className="gap-1.5">
 						{single?.headMoved && <HeadMoved />}
-						{single && <CoverageCell coverage={single.coverage} />}
+						{rowOwed ? (
+							<CoverageCell coverage={null} owed />
+						) : (
+							single && <CoverageCell coverage={single.coverage} />
+						)}
 					</Cell>
 					<Cell col="created" className={createdShown ? "" : "max-lg:hidden"}>
 						<CreatedCell row={row} stacked={createdShown} />
@@ -695,14 +722,14 @@ export function PrRow(props: {
 			{/* Sub-rows stay at full strength while the row is greyed: their
 			    coverage comes from the review refs, never old. */}
 			{subs.map((review) => (
-				<SubRow key={review.id} review={review} />
+				<SubRow key={review.id} review={review} owed={owed === review.id} />
 			))}
 		</>
 	);
 }
 
 /** One of a PR's several started reviews, under its row. */
-function SubRow({ review }: { review: RowReview }) {
+function SubRow({ review, owed }: { review: RowReview; owed: boolean }) {
 	// The PR row's room for the touch "⋯", so the columns line up.
 	const touch = !useMedia("(hover: hover)");
 	return (
@@ -728,7 +755,7 @@ function SubRow({ review }: { review: RowReview }) {
 			<span className="ml-auto flex items-center gap-3">
 				<Cell col="coverage" className="gap-1.5">
 					{review.headMoved && <HeadMoved />}
-					<CoverageCell coverage={review.coverage} />
+					<CoverageCell coverage={review.coverage} owed={owed} />
 				</Cell>
 				{/* The PR row's Created: a review has none. */}
 				<Cell col="created" />

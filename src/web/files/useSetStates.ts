@@ -16,6 +16,7 @@ import {
 	sessionQuery,
 } from "../api";
 import { noteOwnMark } from "../brand/bloomRules";
+import { coverageOwedFor } from "../home/coverageOwed";
 import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
 import { useThreadWrites } from "../threads/threadWrites";
@@ -68,6 +69,9 @@ const syncs = new WeakMap<QueryClient, StateSync>();
 export function stateSyncFor(queryClient: QueryClient): StateSync {
 	let sync = syncs.get(queryClient);
 	if (!sync) {
+		// Home, shown in this page while marks land, reads them again
+		// (CAR-409): it never shows a count older than the last stored mark.
+		const owed = coverageOwedFor(queryClient);
 		sync = new StateSync({
 			post: postStates,
 			stored: async (view) => {
@@ -91,18 +95,28 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 					queryKey: sessionQuery.queryKey,
 				});
 				void queryClient.invalidateQueries({ queryKey: ["rereview"] });
+				owed.landed();
 			},
-			staled: () => reloadStale(queryClient),
+			staled: () => {
+				reloadStale(queryClient);
+				owed.landed();
+			},
 			// A batch's marks land whole or not at all, but a patch set it
 			// started may have been written: reread what the server has.
 			failed: () => {
 				void queryClient.invalidateQueries({ queryKey: REVIEW_KEY });
+				owed.landed();
 			},
 		});
+		const s = sync;
+		s.subscribe(() => owed.saving(savingOf(s.getState())));
 		syncs.set(queryClient, sync);
 	}
 	return sync;
 }
+
+/** Marks on their way: pending changes not refused for good. */
+const savingOf = (s: SyncState) => s.pending.size > s.rejected.size;
 
 /** The sync's state: what is pending, delayed, failed or stale. */
 export function useSyncState(): SyncState {

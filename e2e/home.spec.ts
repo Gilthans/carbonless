@@ -376,6 +376,80 @@ test("a started review whose patch set's commits aren't readable shows as not co
 	await expectNoPageOverflow(page);
 });
 
+test("Home right after a mark: the coverage spins until the save lands, then shows the new count without waiting for a refresh (CAR-409)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setup(workdir, pr, { widgetInView: true });
+	await startReview(page, startCrb);
+	// Home's reads, counted from here: the marks alone never cause one.
+	const homeReads: string[] = [];
+	page.on("request", (r) => {
+		if (new URL(r.url()).pathname.startsWith("/api/home")) {
+			homeReads.push(r.url());
+		}
+	});
+	const held: Route[] = [];
+	await page.route("**/api/r/*/review/states", (route) => {
+		held.push(route);
+	});
+	const a = fileSection(page, "a.txt");
+	await fileAction(a, "Mark remaining reviewed");
+	await expect(
+		a.getByRole("progressbar", { name: "File progress" }),
+	).toHaveAttribute("aria-valuenow", "100");
+	await expect.poll(() => held.length).toBe(1);
+	expect(homeReads).toEqual([]);
+	// Home in the same page (the header's link), while the save is held.
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expectLoadingThen({
+		loading: widget.getByRole("status", { name: "Counting coverage" }),
+		// Never the count from before the mark, as if it were current.
+		empty: [widget.getByRole("img", { name: /lines? reviewed$/ })],
+		release: async () => {
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: widget.getByRole("img", { name: "3 of 3 lines reviewed" }),
+	});
+	await page.unroute("**/api/r/*/review/states");
+});
+
+test("Home right after a review's first mark: the row's coverage spins, then shows the started review (CAR-409)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setup(workdir, pr, { widgetInView: true });
+	const crb = await startCrb();
+	await openFiles(page, crb.url, "Lines");
+	const held: Route[] = [];
+	await page.route("**/api/r/*/review/states", (route) => {
+		held.push(route);
+	});
+	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
+	await expect.poll(() => held.length).toBe(1);
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expectLoadingThen({
+		loading: widget.getByRole("status", { name: "Counting coverage" }),
+		empty: [widget.getByRole("img", { name: /reviewed$/ })],
+		release: async () => {
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: widget.getByRole("img", { name: "1 of 3 lines reviewed" }),
+	});
+	// The row now opens the started review.
+	await expect(widget.getByRole("link")).toHaveAttribute(
+		"href",
+		new URL(crb.url).pathname,
+	);
+	await page.unroute("**/api/r/*/review/states");
+});
+
 test("a row whose saved details are old shows greyed and busy while its repo refreshes, then at full strength (CAR-415)", async ({
 	page,
 	workdir,
