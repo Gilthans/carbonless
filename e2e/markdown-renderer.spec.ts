@@ -949,6 +949,10 @@ test("phone: side by side shows old and new rendered in two columns, the control
 	const since = fileSection(page, README);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(since.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	// Its boxes take ticks once the head's answer is in (CAR-488).
+	await expect(
+		since.getByRole("checkbox", { name: "Mark cluster reviewed" }).first(),
+	).toBeVisible(GIT_WAIT);
 	await check(since, "Intro");
 	await shot(since, "md-sbs-phone-since");
 });
@@ -966,14 +970,18 @@ const readmeRow = (page: Page, check: (row: Locator) => Promise<void>) =>
 /**
  * PS1 reviews only the notes; a push changes README twice more. The since
  * view of the new head opens with the engine's answer held as pending (the
- * page sees `pending` while the server computes it for real), so the first
- * tick lands before any answer is in, as on a fast runner (CAR-445).
+ * page sees `pending` while the server computes it for real): the boxes
+ * spin, as no mark may land before the carries are known (CAR-488). Then
+ * the answer lands. With `reread`, a tick and its undo start PS2 and the
+ * page is read again on it, PS2's answer held: the ticks after that land
+ * before any answer is in, as on a fast runner (CAR-445).
  */
 async function sinceOnNewHead(
 	page: Page,
 	pr: (opts?: PrOptions) => Promise<Pr>,
 	startCrb: () => Promise<{ url: string }>,
 	view: "Rendered" | "Text",
+	reread = false,
 ) {
 	const p = await pr(fixture);
 	const s = await startCrb();
@@ -987,19 +995,16 @@ async function sinceOnNewHead(
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	p.moveHead({ message: "rework", files: { [README]: PS2 } });
 	// The head's answer: fetched from the server (so its job runs), shown
-	// to the page as pending until `late` says how to deliver it.
-	const head = {
-		ready: false,
-		late: null as null | (() => Promise<void>),
-	};
+	// to the page as pending until `deliver`.
+	const head = { ready: false, deliver: false };
 	await page.route(/\/rereview\?from=1&head=/, async (route) => {
 		const res = await route.fetch();
 		const body = (await res.json()) as object;
 		if (!("pending" in body)) head.ready = true;
-		const wait = head.late;
-		if (wait) await wait();
 		await route.fulfill(
-			wait ? { response: res, json: body } : { json: { pending: true } },
+			head.deliver
+				? { response: res, json: body }
+				: { json: { pending: true } },
 		);
 	});
 	// PS2's answer (the switch's read): held until released.
@@ -1018,23 +1023,53 @@ async function sinceOnNewHead(
 		.getByRole("button", { name: "View" })
 		.click();
 	const section = fileSection(page, README);
-	await section.getByRole("button", { name: "Expand file" }).click();
-	if (view === "Text") {
-		await viewButton(section, "Text").click();
-		await shownAs(section, "text");
-	} else {
-		await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
-	}
-	await marksReady(page, section);
+	const open = async () => {
+		await section.getByRole("button", { name: "Expand file" }).click();
+		if (view === "Text") {
+			await viewButton(section, "Text").click();
+			await shownAs(section, "text");
+		} else {
+			await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+		}
+		await marksReady(page, section);
+	};
+	await open();
 	const unticked = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
 		checked: false,
 	});
-	await expect(unticked).toHaveCount(2, GIT_WAIT);
-	// The server has the answer; the page still sees it pending.
+	// The server has the answer; the page still sees it pending: the boxes
+	// wait in their slots, none takes a tick (CAR-488).
 	await expect.poll(() => head.ready, GIT_WAIT).toBe(true);
 	await expect(progress(page)).toHaveAttribute("aria-busy", "true");
-	return { section, unticked, head, ps2 };
+	await expect(
+		section.getByRole("status", { name: "Loading the comparison" }),
+	).toHaveCount(2);
+	await expect(
+		section.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(0);
+	head.deliver = true;
+	await expect(unticked).toHaveCount(2, GIT_WAIT);
+	if (reread) {
+		// A tick and its undo: PS2 starts, README as it was.
+		await unticked.first().click();
+		await expect(unticked).toHaveCount(1);
+		await section
+			.getByRole("checkbox", { name: "Mark cluster reviewed", checked: true })
+			.click();
+		await expect(unticked).toHaveCount(2);
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+		await expect(page).toHaveURL(/[?&]ps=2/, GIT_WAIT);
+		for (const r of ps2.splice(0)) await r.fallback();
+		// Read again on PS2: its answer held (a patch set's review holds its
+		// carries, so its boxes take ticks while it is out).
+		await page.reload();
+		await open();
+		await expect(unticked).toHaveCount(2, GIT_WAIT);
+		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
+		await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+	}
+	return { section, unticked, ps2 };
 }
 
 for (const view of ["Rendered", "Text"] as const) {
@@ -1046,23 +1081,17 @@ for (const view of ["Rendered", "Text"] as const) {
 		// A review, a push and the engine's answer: past the default budget
 		// on a loaded machine.
 		test.slow();
-		const { section, unticked, head, ps2 } = await sinceOnNewHead(
+		const { section, unticked, ps2 } = await sinceOnNewHead(
 			page,
 			pr,
 			startCrb,
 			view,
 		);
-		// The head's answer to the first tick's re-read lands only once the
-		// page has moved to PS2 and asked for PS2's answer (held).
-		let switched: () => void = () => {};
-		const switchedP = new Promise<void>((r) => {
-			switched = r;
-		});
-		head.late = () => switchedP;
+		// The first tick starts PS2; the page moves to it and asks for
+		// PS2's answer (held).
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(1);
 		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
-		switched();
 		// The head's answer is the same snapshots': it counts PS2 while
 		// PS2's own read is out.
 		await expect(progress(page)).not.toHaveAttribute(
@@ -1091,7 +1120,7 @@ for (const view of ["Rendered", "Text"] as const) {
 		await expect(progress(page)).toContainText("0 to read");
 	});
 
-	test(`both ticks before any answer of the new head is in: the finished file closes once it lands, ${view} (CAR-445)`, async ({
+	test(`both ticks before PS2's answer is in: the finished file closes once it lands, ${view} (CAR-445)`, async ({
 		page,
 		pr,
 		startCrb,
@@ -1102,10 +1131,10 @@ for (const view of ["Rendered", "Text"] as const) {
 			pr,
 			startCrb,
 			view,
+			true,
 		);
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(1);
-		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
 		await unticked.first().click();
 		await expect(unticked).toHaveCount(0);
 		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
@@ -1132,7 +1161,7 @@ for (const view of ["Rendered", "Text"] as const) {
 // Principle 2 for a tick judged once the answer lands (CAR-445): only a
 // mark that finished the file closes it, only while that file is the one
 // open, and only once its save is stored.
-test("ticks made before the new head's answer: one of two, or a tick undone, leave the file open once it lands (CAR-445)", async ({
+test("ticks made before PS2's answer: one of two, or a tick undone, leave the file open once it lands (CAR-445)", async ({
 	page,
 	pr,
 	startCrb,
@@ -1143,12 +1172,13 @@ test("ticks made before the new head's answer: one of two, or a tick undone, lea
 		pr,
 		startCrb,
 		"Rendered",
+		true,
 	);
 	const ticked = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
 		checked: true,
 	});
-	// One of two: the first tick starts PS2 (its read held).
+	// One of two, PS2's read held.
 	await unticked.first().click();
 	await expect(unticked).toHaveCount(1);
 	await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);
@@ -1173,7 +1203,7 @@ test("ticks made before the new head's answer: one of two, or a tick undone, lea
 	await expect(progress(page)).toContainText("1 to read");
 });
 
-test("a finishing tick before the new head's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
+test("a finishing tick before PS2's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
 	page,
 	pr,
 	startCrb,
@@ -1184,6 +1214,7 @@ test("a finishing tick before the new head's answer, then another file opened: n
 		pr,
 		startCrb,
 		"Rendered",
+		true,
 	);
 	await unticked.first().click();
 	await expect(unticked).toHaveCount(1);
@@ -1213,7 +1244,7 @@ test("a finishing tick before the new head's answer, then another file opened: n
 	).toBeVisible();
 });
 
-test("a finishing tick before the new head's answer whose save fails: the file stays open once it lands (CAR-445)", async ({
+test("a finishing tick before PS2's answer whose save fails: the file stays open once it lands (CAR-445)", async ({
 	page,
 	pr,
 	startCrb,
@@ -1225,6 +1256,7 @@ test("a finishing tick before the new head's answer whose save fails: the file s
 		pr,
 		startCrb,
 		"Rendered",
+		true,
 	);
 	await unticked.first().click();
 	await expect(unticked).toHaveCount(1);
@@ -1301,6 +1333,8 @@ test("the full diff: a second tick while PS2's start switches the comparison clo
 		name: "Mark cluster reviewed",
 		checked: false,
 	});
+	// The boxes take ticks once the head's answer is in (CAR-488).
+	await expect(unticked.first()).toBeVisible(GIT_WAIT);
 	const n = await unticked.count();
 	expect(n).toBeGreaterThan(1);
 	// Once the first tick starts PS2, the page moves to it and reads PS2's
@@ -1558,6 +1592,8 @@ test("the since view of Markdown shows only what changed since PS1: nothing PS1 
 	const rendered = section.getByRole("checkbox", {
 		name: "Mark cluster reviewed",
 	});
+	// The boxes take ticks once the head's answer is in (CAR-488).
+	await expect(rendered.first()).toBeVisible(GIT_WAIT);
 	const n = await rendered.count();
 	await viewButton(section, "Text").click();
 	await shownAs(section, "text");

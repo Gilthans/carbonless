@@ -683,6 +683,12 @@ export function FileDiff(props: {
 	countedLeftOut?: number;
 	/** The engine is still computing: the chips' slot spins. */
 	sincePending?: boolean;
+	/**
+	 * A viewed head's engine answer on its way (FilesPage): the review
+	 * shown lacks its carries, so no mark is taken until it is in; the
+	 * boxes spin in place (CAR-488).
+	 */
+	carriesPending?: boolean;
 	/** The engine's answer failed (the page's banner says why). */
 	sinceFailed?: boolean;
 	/**
@@ -847,16 +853,23 @@ export function FileDiff(props: {
 	 * stale refusal doesn't reopen it: the page is reloading a new snapshot.
 	 */
 	const marksIgnored = () => performance.now() < (ignoreMarksUntil ?? 0);
-	// The engine's answer for the comparison on its way (the since view, or
-	// a viewed head's provisional carries): which lines carry isn't known,
-	// so a mark computed now could save fewer marks than the view will show
-	// (a piece's tick dropping the carried lines, CAR-488). Every mark
-	// waits, spinning in place (principle 8).
-	const marksPending = props.sincePending === true;
+	// A viewed head's engine answer on its way: which lines carry isn't
+	// known, so a mark computed now could save fewer marks than the view
+	// will show (a piece's tick dropping the carried lines, CAR-488). Every
+	// mark waits, its box spinning in place (principle 8).
+	const carriesPending = props.carriesPending === true;
+	// The since view's answer on its way: what the header would mark isn't
+	// known yet, so its marks wait, spinning in place (principle 8).
+	const marksPending =
+		carriesPending ||
+		(props.since !== undefined &&
+			props.sinceInterdiff === undefined &&
+			props.sincePending === true);
 	const mark = (changes: StateChange[]) => {
-		// An earlier patch set, as reviewed, takes no marks; none before the
-		// engine's answer either (marksPending).
-		if (readOnly || marksPending || marksIgnored()) return;
+		// An earlier patch set, as reviewed, takes no marks; a viewed head
+		// none before its carries are known (the header's own wait is its
+		// disabled buttons).
+		if (readOnly || carriesPending || marksIgnored()) return;
 		// The since view judges by the file's units, as its header's state
 		// does (CAR-218): it never closes while a counted unit is unmarked.
 		const closing =
@@ -1530,7 +1543,7 @@ export function FileDiff(props: {
 			linesElsewhere={linesHidden && markdown}
 			sincePieces={props.sincePieces}
 			sinceAnswer={sinceAnswer}
-			marksWaiting={marksPending}
+			marksWaiting={carriesPending}
 		/>
 	);
 
@@ -1750,7 +1763,7 @@ export function FileDiff(props: {
 						revision={revision}
 						sideBySide={sideBySideOn}
 						readOnly={readOnly}
-						marksWaiting={marksPending}
+						marksWaiting={carriesPending}
 						onToggle={toggle}
 						onCrossOff={crossOff}
 						onMark={mark}

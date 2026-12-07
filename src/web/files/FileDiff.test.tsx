@@ -185,6 +185,8 @@ type Extra = {
 	sinceInfo?: FileSince;
 	/** The engine's answer still on its way, or failed. */
 	sincePending?: boolean;
+	/** A viewed head's answer on its way (FilesPage's carriesPending). */
+	carriesPending?: boolean;
 	sinceFailed?: boolean;
 	/** The find's view of the file's diff (a step bumps its stepSeq). */
 	find?: DiffFind;
@@ -225,6 +227,7 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
 						sincePending={extra.sincePending}
+						carriesPending={extra.carriesPending}
 						sinceFailed={extra.sinceFailed}
 						find={extra.find}
 						landing={extra.landing}
@@ -739,7 +742,7 @@ describe("FileDiff", () => {
 					() => ({ status: 200, body: view(f) }),
 					hunks,
 					"clusters",
-					{ since, sincePending: true },
+					{ since, sincePending: true, carriesPending: true },
 				);
 				await user.click(screen.getByRole("button", { name: "Expand file" }));
 				await screen.findAllByTestId("diff-line");
@@ -759,6 +762,7 @@ describe("FileDiff", () => {
 				expect(posts()).toEqual([]);
 				update({
 					sincePending: false,
+					carriesPending: false,
 					...(since === undefined
 						? {}
 						: { sinceInterdiff: "available" as const }),
@@ -773,6 +777,25 @@ describe("FileDiff", () => {
 				await waitFor(() => expect(posts()).toHaveLength(1));
 			});
 		}
+
+		it("a patch set's since view, its answer on its way: the boxes take ticks (its carries are stored), the header waits (CAR-488)", async () => {
+			const f = file([cluster("k1")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ since: 1, sincePending: true },
+			);
+			expect(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			).toHaveAttribute("aria-busy", "true");
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			await user.click(
+				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
+			);
+			await waitFor(() => expect(posts()).toHaveLength(1));
+		});
 
 		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {
 			const f = file([cluster("k3")]);
