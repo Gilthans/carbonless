@@ -175,7 +175,7 @@ export interface ArtifactFile {
  * A file of the since view (principle 9): one side's version shown at an
  * earlier patch set (`before`) against the one shown now (`after`).
  */
-export interface ArtifactSince {
+interface ArtifactSince {
 	/** The earlier patch set: the comparison base. */
 	from: number;
 	side: "base" | "head";

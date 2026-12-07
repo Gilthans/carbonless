@@ -490,6 +490,25 @@ describe("ArtifactsPage", () => {
 			).toContain("0 / 3 lines reviewed");
 		});
 
+		it("a since view with nothing changed reads 'Nothing to read', never 100%", async () => {
+			const answer = sinceAnswer();
+			answer.files = answer.files.slice(0, 1);
+			answer.progress = {
+				clusters: { total: 0, reviewed: 0, crossedOff: 0 },
+				lines: { total: 0, reviewed: 0, crossedOff: 0 },
+				files: { total: 1, reviewed: 0, crossedOff: 0, done: 0 },
+			};
+			serve(reportAnswer(), {
+				session: session([1, 2]),
+				since: { 1: answer },
+			});
+			renderPage();
+			await screen.findByTestId("artifact-row");
+			const bar = screen.getByRole("progressbar", { name: "Review progress" });
+			expect(bar.getAttribute("aria-valuetext")).toBe("Nothing to read");
+			expect(screen.queryByText("No artifacts yet")).toBeNull();
+		});
+
 		it("a since mark posts with since=1 and the since view's revision", async () => {
 			const served = serve(reportAnswer(), {
 				session: session([1, 2]),

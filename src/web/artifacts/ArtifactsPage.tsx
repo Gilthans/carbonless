@@ -137,6 +137,9 @@ export function ArtifactsPage() {
 		f.artifact.unplaced ? [{ file: f, index: i }] : [],
 	);
 	const empty = data !== undefined && data.files.length === 0;
+	// Rows with no line to read (a since view where nothing changed):
+	// "Nothing to read", never a 100% made of nothing.
+	const nothing = data !== undefined && data.progress.clusters.total === 0;
 	const stale = marks.error instanceof ApiError && marks.error.status === 409;
 	return (
 		<div
@@ -158,7 +161,7 @@ export function ArtifactsPage() {
 				unit={unit}
 				onUnitChange={setUnit}
 				pending={pending}
-				instead={failed ? "failed" : empty ? "empty" : undefined}
+				instead={failed ? "failed" : empty || nothing ? "empty" : undefined}
 				view={since === null ? "full" : `since ${since}`}
 			>
 				{/* A slot kept while loading: the button never shifts the bar. */}
