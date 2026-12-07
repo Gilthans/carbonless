@@ -4,6 +4,7 @@
 // every permission answer it is given, to $CRB_FAKE_ACP_LOG (JSONL).
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { Readable, Writable } from "node:stream";
 import {
 	agent,
@@ -86,7 +87,9 @@ async function shellThenCrash() {
 			"-e",
 			`import { spawn } from "node:child_process"; const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); const t = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(tool)}], { detached: true, stdio: "ignore", windowsHide: true }); t.unref(); console.log(t.pid); setInterval(() => {}, 1000);`,
 		],
-		{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+		// Outside the agent's cwd: a test's dir, removed while the tool it
+		// leaves (on purpose) may still be going.
+		{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true, cwd: tmpdir() },
 	);
 	const toolPid = await new Promise((resolve) => {
 		let out = "";
