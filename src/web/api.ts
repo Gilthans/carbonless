@@ -907,10 +907,41 @@ export const reviewQuery = (target: ReviewTarget = CURRENT_REVIEW) =>
 		queryFn: () => fetchReview(target),
 	});
 
+/**
+ * Asks for a snapshot's lines; a 409 (the review's session no longer knows
+ * the revision: a restart or another session replaced the one that built
+ * it) reads the review again, whose answer has the new session build the
+ * viewed snapshot (a viewed head, a patch set), then asks once more, so the
+ * lines recover by themselves and the file shows loading meanwhile, never
+ * failed (CAR-489). The session and overview are read again too. When the
+ * review moved to another revision the page follows it to the new key, and
+ * the second ask's 409 lands on a key nobody shows.
+ */
+async function followingSnapshot<T>(
+	client: QueryClient,
+	ask: () => Promise<T>,
+): Promise<T> {
+	try {
+		return await ask();
+	} catch (error) {
+		if (!(error instanceof ApiError && error.status === 409)) throw error;
+		for (const queryKey of [sessionQuery.queryKey, overviewQuery.queryKey]) {
+			void client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+		}
+		// Every review shown (another tab's comparison too) asked once at a time.
+		await client.refetchQueries(
+			{ queryKey: REVIEW_KEY, type: "active" },
+			{ cancelRefetch: false },
+		);
+		return ask();
+	}
+}
+
 export const hunksQuery = (revision: string, index: number, from?: number) =>
 	queryOptions({
 		queryKey: ["hunks", revision, index, from ?? null],
-		queryFn: () => fetchHunks(revision, index, from),
+		queryFn: ({ client }) =>
+			followingSnapshot(client, () => fetchHunks(revision, index, from)),
 		// A revision's hunks never change.
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
@@ -1082,7 +1113,10 @@ export const contextQuery = (
 ) =>
 	queryOptions({
 		queryKey: ["context", revision, index, from, to, since ?? null],
-		queryFn: () => fetchContext(revision, index, from, to, since),
+		queryFn: ({ client }) =>
+			followingSnapshot(client, () =>
+				fetchContext(revision, index, from, to, since),
+			),
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
 	});

@@ -2052,6 +2052,56 @@ async function threadsPushed(
 	return p;
 }
 
+for (const view of ["full diff", "since view"] as const) {
+	test(`${view}: a viewed head's file expanded after the review's session is replaced loads its lines, never failed (CAR-489)`, async ({
+		page,
+		pr,
+		startCrb,
+		expectConsoleError,
+	}) => {
+		// A review, a push, then two crb starts: past the default under load.
+		test.setTimeout(120_000);
+		// The first ask under the old revision answers 409, then is asked
+		// again; the swap also leaves the old read gone (410: placements) and
+		// no agent for the new session (404).
+		expectConsoleError(/40[49]|410/);
+		await threadsPushed(page, pr, startCrb);
+		// The pushed head, not a patch set yet: its snapshot is the session's own.
+		await toast(page).getByRole("button", { name: "View" }).click();
+		if (view === "full diff") await baseOn(page, "branch", "[");
+		else await baseOn(page, "ps1", "]");
+		const coreS = fileSection(page, "src/core.ts");
+		await expect(coreS).toBeVisible(GIT_WAIT);
+		// Another --viewer replaces the review's session, and the reviewer's
+		// own again: the new one never built the viewed head's snapshot.
+		await startCrb(undefined, ["--viewer", "someone-else"]);
+		await startCrb();
+		// The review read again is held, to see the lines on their way.
+		let releaseReview = () => {};
+		const reviewHeld = new Promise<void>((r) => {
+			releaseReview = r;
+		});
+		await page.route("**/api/r/*/review?*", async (route) => {
+			await reviewHeld;
+			await route.continue();
+		});
+		const stale = page.waitForResponse(
+			(r) => r.url().includes("/hunks?") && r.status() === 409,
+		);
+		const expand = coreS.getByRole("button", { name: "Expand file" });
+		if (await expand.isVisible()) await expand.click();
+		await stale;
+		await expectLoadingThen({
+			loading: coreS.getByRole("status", { name: "Loading diff" }),
+			empty: [coreS.getByRole("alert")],
+			release: releaseReview,
+			result: coreS.getByTestId("diff-line"),
+			...GIT_WAIT,
+		});
+		await expect(coreS.getByRole("alert")).toHaveCount(0);
+	});
+}
+
 test("resolving an unplaced thread from its row folds it into one quiet line, kept after a reload; expanded and unresolved, it is the full row again", async ({
 	page,
 	pr,
