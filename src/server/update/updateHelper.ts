@@ -294,6 +294,24 @@ export function writeAtomic(
 	writeFileSync(file, text, { mode: PRIVATE });
 }
 
+/**
+ * Writes an update's trace file (CAR-460) as writeAtomic does, but never
+ * retries a busy rename: on Windows a scanner holding the file would make
+ * the update wait (RENAME_BACKOFF's sleeps) right where the trace measures
+ * it. A rename that fails writes in place at once; a torn file is ignored
+ * by the crb that reads it. `rename` and `sleep` are for tests.
+ */
+export function writeTraceFile(
+	file: string,
+	text: string,
+	deps: {
+		rename?: (from: string, to: string) => void;
+		sleep?: (ms: number) => void;
+	} = {},
+): void {
+	writeAtomic(file, text, { ...deps, windows: false });
+}
+
 /** serve.log for appending (0600), moved aside first past LOG_LIMIT. */
 function openServeLog(file: string): number {
 	try {
@@ -323,7 +341,7 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 	const leaveTrace = () => {
 		if (!config.trace) return;
 		try {
-			writeAtomic(
+			writeTraceFile(
 				config.trace,
 				`${JSON.stringify({ to: config.version, steps })}\n`,
 			);

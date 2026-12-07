@@ -8,6 +8,7 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
+import { flushCompileCache } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,7 +57,7 @@ import {
 	runCommand,
 	tailOf,
 	type UpdateResult,
-	writeAtomic,
+	writeTraceFile,
 } from "./updateHelper.js";
 import {
 	type CrbTrace,
@@ -1052,7 +1053,7 @@ export class Updater {
 		const write = () => {
 			try {
 				mkdirSync(dirname(file), { recursive: true });
-				writeAtomic(file, `${JSON.stringify(trace)}\n`);
+				writeTraceFile(file, `${JSON.stringify(trace)}\n`);
 			} catch {
 				// Only the trace is lost.
 			}
@@ -1061,6 +1062,14 @@ export class Updater {
 		const exitRequestedMs = Date.now();
 		try {
 			(this.#o.onProcessExit ?? ((fn) => process.once("exit", fn)))(() => {
+				// What Node would write after this listener anyway (cli.ts
+				// enabled the cache): now, so it counts in shutdown, never in
+				// the restart gap read as the service manager's delay.
+				try {
+					flushCompileCache();
+				} catch {
+					// Only the next start is slower.
+				}
 				const exitMs = Date.now();
 				trace.steps.push({
 					name: "shutdown",

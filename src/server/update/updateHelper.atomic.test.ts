@@ -27,7 +27,7 @@ vi.mock("node:fs", async (original) => {
 	};
 });
 
-const { RENAME_BACKOFF, runHelper, writeAtomic } = await import(
+const { RENAME_BACKOFF, runHelper, writeAtomic, writeTraceFile } = await import(
 	"./updateHelper"
 );
 
@@ -109,6 +109,24 @@ it("a rename that keeps failing: the file is written in place rather than lost, 
 		"result-false.json",
 		"result-true.json",
 	]);
+});
+
+it("an update's trace file (CAR-460): a busy rename never waits, on Windows too; written in place at once", () => {
+	const file = join(dir, "update-trace.json");
+	const waits: number[] = [];
+	let tries = 0;
+	writeTraceFile(file, '{"to":"0.3.0","steps":[]}\n', {
+		sleep: (ms) => waits.push(ms),
+		rename: () => {
+			tries++;
+			throw busy("EPERM");
+		},
+	});
+	// One try, no backoff: the update never waits on its trace.
+	expect(tries).toBe(1);
+	expect(waits).toEqual([]);
+	expect(readFileSync(file, "utf8")).toBe('{"to":"0.3.0","steps":[]}\n');
+	expect(fs.readdirSync(dir)).toEqual(["update-trace.json"]);
 });
 
 it("an earlier update's pid file is gone before this one starts crb", async () => {

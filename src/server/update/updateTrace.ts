@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Attrs, SpanContext, Tracer } from "../trace.js";
 
@@ -50,8 +50,18 @@ export const helperTraceFile = (resultFile: string) =>
 	join(dirname(resultFile), HELPER_FILE);
 const HELPER_FILE = "update-trace-helper.json";
 
-/** Steps older than this before the new crb's start aren't this update's. */
+/**
+ * A file whose last time is older than this before the new crb's start
+ * isn't this update's (a helper whose crb never exited, days ago).
+ */
 export const TRACE_SANE_MS = 10 * 60 * 1000;
+/**
+ * The longest an update's file may span, click to exit: an install may
+ * take 10 minutes (INSTALL_TIMEOUT_MS), then the grace and the drain.
+ */
+export const TRACE_SPAN_MS = 30 * 60 * 1000;
+/** Bigger than this, a file isn't ours: never read (a few hundred bytes). */
+export const TRACE_MAX_BYTES = 64 * 1024;
 const MAX_STEPS = 32;
 const MAX_TEXT = 200;
 const MAX_ATTRS = 16;
@@ -159,6 +169,7 @@ export async function takeUpdateTrace(
 ): Promise<UpdateTrace | null> {
 	const read = async (file: string) => {
 		try {
+			if ((await stat(file)).size > TRACE_MAX_BYTES) return null;
 			return await readFile(file, "utf8");
 		} catch {
 			return null;
@@ -177,9 +188,13 @@ export async function takeUpdateTrace(
 		const times = t.steps.flatMap((s) => [s.startMs, s.endMs]);
 		if (t.exitMs !== undefined) times.push(t.exitMs);
 		if (times.length === 0) return null;
-		// Every step this update's: none from the future, none ages old.
-		if (Math.max(...times) > nowMs) return null;
-		if (startedMs - Math.min(...times) > TRACE_SANE_MS) return null;
+		// This update's: nothing from the future, its end just before this
+		// start (a slow install kept), no longer than an update can take.
+		const first = Math.min(...times);
+		const last = Math.max(...times);
+		if (last > nowMs) return null;
+		if (startedMs - last > TRACE_SANE_MS) return null;
+		if (last - first > TRACE_SPAN_MS) return null;
 		return t;
 	};
 	const crb = fresh(crbRaw === null ? null : parseCrbTrace(crbRaw));
