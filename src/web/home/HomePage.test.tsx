@@ -992,9 +992,10 @@ describe("HomePage", () => {
 		});
 		rememberRepos(["acme/api", "acme/console"], 2);
 		renderWithQuery(<HomePage />);
-		// The view is held: both repos are asked all the same.
+		// The view is held: both repos are asked all the same, the view first
+		// (in the order sent, unsorted).
 		await waitFor(() =>
-			expect(calls.map((c) => c.url).sort()).toEqual([
+			expect(calls.map((c) => c.url)).toEqual([
 				"/api/home",
 				"/api/home/repos/acme/api",
 				"/api/home/repos/acme/console",
@@ -1025,6 +1026,29 @@ describe("HomePage", () => {
 		).toBe(2);
 	});
 
+	it("asks at most five remembered repos early, after the view (CAR-462)", async () => {
+		const viewGate = held();
+		const home = view({ mine: [row({ title: "Api row" })] });
+		const { calls } = fakeApi(home, {
+			"GET /api/home": async () => {
+				await viewGate.gate;
+				const { sections: _, repos: __, ...rest } = home;
+				return rest;
+			},
+		});
+		const many = ["a", "b", "c", "d", "e", "f", "g"].map((r) => `acme/${r}`);
+		rememberRepos(many, 2);
+		renderWithQuery(<HomePage />);
+		await waitFor(() => expect(calls).toHaveLength(6));
+		expect(calls.map((c) => c.url)).toEqual([
+			"/api/home",
+			...many.slice(0, 5).map((r) => `/api/home/repos/${r}`),
+		]);
+		act(() => viewGate.release());
+		await screen.findByText("Api row");
+		expect(calls.map((c) => c.url).filter((u) => u.endsWith("/f"))).toEqual([]);
+	});
+
 	it("a load with no repos remembered (or a bad entry) waits for the view, then remembers its repos", async () => {
 		const viewGate = held();
 		const home = view({ mine: [row({ title: "Api row" })] });
@@ -1036,6 +1060,11 @@ describe("HomePage", () => {
 			},
 		});
 		localStorage.setItem(HOME_REPOS_KEY, '{"repos":["../evil"]}');
+		expect(rememberedRepos()).toBe(null);
+		for (const dots of ["acme/..", "acme/."]) {
+			localStorage.setItem(HOME_REPOS_KEY, JSON.stringify({ repos: [dots] }));
+			expect(rememberedRepos()).toBe(null);
+		}
 		renderWithQuery(<HomePage />);
 		await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/home"]));
 		act(() => viewGate.release());
