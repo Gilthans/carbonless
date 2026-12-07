@@ -15,7 +15,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { type AgentThread, isSpanThread } from "../../shared/agent";
-import { sinceOnlyPieces } from "../../shared/pieces";
+import { sinceMarkSides } from "../../shared/pieces";
 import { openedOn } from "../../shared/rereview/openedOn";
 import type {
 	ReviewThread,
@@ -1033,7 +1033,8 @@ export function FilesPage() {
 									marks: data?.sinceMarks,
 									since,
 									path: f.path,
-									pieces: sinceOnlyPieces(
+									// ... and the rests of its clusters' pieces (CAR-429).
+									pieces: sinceMarkSides(
 										piecesByFile.get(f.index) ?? [],
 										new Set(f.clusters.map((c) => c.key)),
 									),

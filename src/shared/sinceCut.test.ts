@@ -5,8 +5,13 @@ import { contains, fromIndexes, type LineRanges, size } from "./lineRanges";
 import {
 	cutSinceHunks,
 	lineRuns,
+	restLeft,
 	type SincePiece,
 	type SinceWhitespace,
+	settleSinceMark,
+	sinceFileChange,
+	sinceMarkRest,
+	sinceMarkSides,
 	sincePieceChanges,
 	sincePieceState,
 	sincePieces,
@@ -341,8 +346,12 @@ describe("the since view's cut (cutSinceHunks)", () => {
 						expect(stateOf(p)).toBe("unreviewed");
 						for (const l of linesOf(p)) {
 							if (!p.rest) continue;
-							if (l.kind === "del") {
+							// Neither side of the rest stays held (CAR-429 fix round 2).
+							if (l.kind === "del" && has(p.rest.old, l.oldNo as number)) {
 								expect(has(mark.reviewed.old, l.oldNo as number)).toBe(false);
+							}
+							if (l.kind === "add" && has(p.rest.new, l.newNo as number)) {
+								expect(has(mark.reviewed.new, l.newNo as number)).toBe(false);
 							}
 						}
 					}
@@ -479,5 +488,136 @@ describe("the since view's cut (cutSinceHunks)", () => {
 			true,
 			false,
 		]);
+	});
+});
+
+describe("a piece with a rest under the header's whole-file marks (CAR-429 fix round 2)", () => {
+	// Cluster k's lines 0-1 are new lines 3-4; the piece also shows old
+	// line 3 (a line PS1 added) and new line 9 (none of k's): its rest.
+	const k: ClusterView = {
+		key: "k",
+		kind: "lines",
+		oldStart: 1,
+		oldCount: 0,
+		newStart: 3,
+		newCount: 2,
+		removed: [],
+		added: ["a", "b"],
+		lines: 2,
+		state: "unreviewed",
+	} as ClusterView;
+	const piece: SincePiece = {
+		hunk: 0,
+		line: 0,
+		key: "k",
+		owns: [[0, 2]],
+		old: [[3, 4]],
+		new: [
+			[3, 5],
+			[9, 10],
+		],
+		rest: { old: [[3, 4]], new: [[9, 10]] },
+	};
+	const keys = new Set(["k"]);
+	const apply = (
+		view: ClusterView,
+		marks: SinceMark[],
+		changes: readonly StateChange[],
+	) => {
+		let v = view;
+		let m = marks;
+		for (const c of changes) {
+			if (c.sinceMark) m = [c.sinceMark];
+			else if (c.key === v.key) {
+				v =
+					c.reviewedLines === undefined && c.crossedLines === undefined
+						? {
+								...v,
+								state: c.state,
+								reviewedLines: undefined,
+								crossedLines: undefined,
+							}
+						: (viewOfLines(
+								v,
+								c.reviewedLines ?? [],
+								c.crossedLines ?? [],
+							) as ClusterView);
+			}
+		}
+		return { v, m };
+	};
+	const header = (
+		view: ClusterView,
+		marks: SinceMark[],
+		state: "reviewed" | "crossed-off",
+	) =>
+		settleSinceMark(
+			[view],
+			[piece],
+			[
+				...sinceMarkRest(
+					view.state === "unreviewed" ? [view] : [],
+					[piece],
+					state,
+				),
+				...[
+					sinceFileChange(
+						marks,
+						1,
+						"a.ts",
+						sinceMarkSides([piece], keys),
+						state,
+					),
+				].filter((c) => c !== null),
+			],
+			marks,
+			1,
+			"a.ts",
+			state,
+		);
+
+	it("the cluster crossed off in the full diff: the piece is left, and the header's Mark reviewed leaves it one state, never mixed", () => {
+		const crossed = { ...k, state: "crossed-off" as const };
+		expect(restLeft([crossed], [piece], [], 1, "a.ts")).toBe(true);
+		const { v, m } = apply(crossed, [], header(crossed, [], "reviewed"));
+		const now = sincePieceState(v, piece, m, 1, "a.ts");
+		expect(now).not.toBe("unreviewed");
+		// What's marked stays as marked (R21): crossed off, rest with it.
+		expect(now).toBe("crossed-off");
+		expect(restLeft([v], [piece], m, 1, "a.ts")).toBe(false);
+	});
+
+	it("the reverse: reviewed in the full diff, then the header's cross-off: one state", () => {
+		const reviewed = { ...k, state: "reviewed" as const };
+		const { v, m } = apply(reviewed, [], header(reviewed, [], "crossed-off"));
+		expect(sincePieceState(v, piece, m, 1, "a.ts")).toBe("reviewed");
+	});
+
+	it("nothing marked: the header marks both, as its state", () => {
+		const { v, m } = apply(k, [], header(k, [], "reviewed"));
+		expect(sincePieceState(v, piece, m, 1, "a.ts")).toBe("reviewed");
+	});
+
+	it("the next-file fallback and the header wait for the rests too (sinceMarkSides)", () => {
+		expect(sinceMarkSides([piece], keys)).toEqual([piece.rest]);
+	});
+
+	it("unticking clears the rest's new side as well as its old", () => {
+		let state = { v: k, m: [] as SinceMark[] };
+		state = apply(
+			state.v,
+			state.m,
+			sincePieceChanges(state.v, piece, state.m, 1, "a.ts"),
+		);
+		expect(state.m[0]?.reviewed).toEqual({ old: [[3, 4]], new: [[9, 10]] });
+		state = apply(
+			state.v,
+			state.m,
+			sincePieceChanges(state.v, piece, state.m, 1, "a.ts"),
+		);
+		expect(state.m[0]?.reviewed).toEqual({ old: [], new: [] });
+		expect(sincePieceState(state.v, piece, state.m, 1, "a.ts")).toBe(
+			"unreviewed",
+		);
 	});
 });

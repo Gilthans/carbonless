@@ -1042,6 +1042,132 @@ export function sinceMarkChanges(
 		: [sinceToggleChange(marks, since, path, piece, cross)];
 }
 
+/** A cluster view once `change` (its own key's) applies; null when it can't take it. */
+function applied(
+	cluster: ClusterView,
+	change: StateChange,
+): ClusterView | null {
+	if (change.reviewedLines === undefined && change.crossedLines === undefined) {
+		const { reviewedLines: _r, crossedLines: _x, ...rest } = cluster;
+		return { ...rest, state: change.state };
+	}
+	return viewOfLines(
+		cluster,
+		change.reviewedLines ?? [],
+		change.crossedLines ?? [],
+	);
+}
+
+/**
+ * The header's whole-file mark in the since view (`state`), made whole
+ * (CAR-429): `changes` (its marks of the unreviewed: sinceMarkRest, the
+ * file-level rows, sinceFileChange) can leave a piece with a rest mixed,
+ * its owned lines one way and its rest another (a cluster crossed off in
+ * the full diff, its rest then marked reviewed with the since-only
+ * pieces), reading unreviewed while the header reads done. Each such
+ * piece is brought to one state: its owned lines' when they are done
+ * (what's marked stays as marked, R21), else `state` for both. Returns
+ * `changes` with those of the touched clusters and the since mark
+ * replaced by their settled marks.
+ */
+export function settleSinceMark(
+	clusters: readonly ClusterView[],
+	pieces: readonly SincePiece[],
+	changes: readonly StateChange[],
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+	state: "reviewed" | "crossed-off",
+): StateChange[] {
+	const after = new Map(clusters.map((c) => [c.key, c]));
+	for (const c of changes) {
+		const v = c.sinceMark ? undefined : after.get(c.key);
+		const next = v && applied(v, c);
+		if (next) after.set(c.key, next);
+	}
+	const key = sinceMarkKey(since, path);
+	let mark =
+		changes.find((c) => c.key === key)?.sinceMark ??
+		markOf(marks, since, path) ??
+		({ since, path, reviewed: NONE, crossed: NONE } satisfies SinceMark);
+	const touched = new Set<string>();
+	let markTouched = false;
+	for (const p of pieces) {
+		if (!p.owns || !p.rest || p.key === undefined) continue;
+		const c = after.get(p.key);
+		if (!c) continue;
+		if (sincePieceState(c, p, [mark], since, path) !== "unreviewed") continue;
+		const own = pieceState(c, p.owns);
+		const target = own === "unreviewed" ? state : own;
+		if (own === "unreviewed") {
+			const { reviewed, crossed } = marksOf(c);
+			const change =
+				target === "reviewed"
+					? changeFor(c, union(reviewed, p.owns), subtract(crossed, p.owns))
+					: changeFor(c, subtract(reviewed, p.owns), union(crossed, p.owns));
+			const next = applied(c, change);
+			if (next) {
+				after.set(p.key, next);
+				touched.add(p.key);
+			}
+		}
+		mark = {
+			since,
+			path,
+			reviewed:
+				target === "reviewed"
+					? plus(mark.reviewed, p.rest)
+					: minus(mark.reviewed, p.rest),
+			crossed:
+				target === "crossed-off"
+					? plus(mark.crossed, p.rest)
+					: minus(mark.crossed, p.rest),
+		};
+		markTouched = true;
+	}
+	if (touched.size === 0 && !markTouched) return [...changes];
+	const out = changes.filter(
+		(c) => !touched.has(c.key) && !(markTouched && c.key === key),
+	);
+	const byKey = new Map(clusters.map((c) => [c.key, c]));
+	for (const k of touched) {
+		const v = after.get(k) as ClusterView;
+		const { reviewed, crossed } = marksOf(v);
+		out.push(changeFor(byKey.get(k) ?? v, reviewed, crossed));
+	}
+	if (markTouched) out.push({ key, state, sinceMark: mark });
+	return out;
+}
+
+/**
+ * Whether a piece with a rest (CAR-429) reads unreviewed under the marks
+ * as they stand: the header has it left to mark, whatever its cluster's
+ * own state.
+ */
+export const restLeft = (
+	clusters: readonly ClusterView[],
+	pieces: readonly SincePiece[],
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+): boolean =>
+	pieces.some((p) => {
+		if (!p.owns || !p.rest || p.key === undefined) return false;
+		const c = clusters.find((x) => x.key === p.key);
+		return !!c && sincePieceState(c, p, marks, since, path) === "unreviewed";
+	});
+
+/**
+ * What a file in the since view waits for on its since mark besides its
+ * clusters (fileFinish's SinceOnly, the header's actions): its since-only
+ * pieces (sinceOnlyPieces) and the rests of its clusters' pieces
+ * (CAR-429). FileDiff's and the page's next-file fallback alike.
+ */
+export const sinceMarkSides = (
+	pieces: readonly SincePiece[],
+	keys: ReadonlySet<string>,
+): Sides[] => [...sinceOnlyPieces(pieces, keys), ...pieceRests(pieces)];
+
 /** The since-mark sides of every piece's `rest` (sinceFileChange marks them with the file). */
 export const pieceRests = (
 	pieces: readonly Pick<SincePiece, "owns" | "rest">[],
