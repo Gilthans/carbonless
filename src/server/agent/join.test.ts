@@ -70,6 +70,13 @@ async function joined(b: JoinBroker): Promise<string> {
 	return o.token;
 }
 
+/** The approval wait for a request `b` knows. */
+function waitOf(b: JoinBroker, request: string) {
+	const w = b.answerOf(request);
+	if (!w) throw new Error(`unknown request ${request}`);
+	return w;
+}
+
 /** Whether a promise has settled (after the microtasks queued so far). */
 async function settled(p: Promise<unknown>): Promise<boolean> {
 	let done = false;
@@ -316,6 +323,51 @@ describe("JoinBroker: requests", () => {
 		);
 	});
 
+	it("answerOf (the approval wait): resolves on Approve, never collects, still approved after the token is collected", async () => {
+		const b = make();
+		const { request } = b.request(WHO);
+		const wait = waitOf(b, request);
+		expect(await settled(wait.answer)).toBe(false);
+		await vi.advanceTimersByTimeAsync(JOIN.attachWaitMs * 3);
+		expect(await settled(wait.answer)).toBe(false);
+		await b.answer(request, true);
+		expect(await wait.answer).toBe("approved");
+		// Not collected by the wait: attach still hands the token out.
+		const o = await b.outcome(request, 0);
+		expect(o.state).toBe("approved");
+		expect(JSON.stringify(await b.answerOf(request)?.answer)).not.toContain(
+			(o as Extract<AttachOutcome, { state: "approved" }>).token,
+		);
+		expect(await b.answerOf(request)?.answer).toBe("approved");
+	});
+
+	it("answerOf: denied, expired, replaced, the review closing; an unknown id is null; cancel stops waiting", async () => {
+		const b = make();
+		const one = b.request(WHO).request;
+		const denied = waitOf(b, one);
+		await b.answer(one, false);
+		expect(await denied.answer).toBe("denied");
+		const two = b.request(WHO).request;
+		const expired = waitOf(b, two);
+		await vi.advanceTimersByTimeAsync(JOIN.expiryMs);
+		expect(await expired.answer).toBe("expired");
+		const three = b.request(WHO).request;
+		const replaced = waitOf(b, three);
+		b.request(WHO);
+		expect(await replaced.answer).toBe("expired");
+		// Answered earlier: said again at once. Never asked here: unknown.
+		expect(await b.answerOf(one)?.answer).toBe("denied");
+		expect(b.answerOf("01k9e6m2q8x4v7c3n5b0h1j2t6")).toBeNull();
+		const c = make();
+		const four = c.request(WHO).request;
+		const cancelled = waitOf(c, four);
+		cancelled.cancel();
+		const closing = waitOf(c, four);
+		c.close();
+		expect(await closing.answer).toBe("expired");
+		expect(await settled(cancelled.answer)).toBe(false);
+	});
+
 	it("outcome waits up to waitMs: pending with no answer, early when answered", async () => {
 		const b = make();
 		const { request } = b.request(WHO);
@@ -351,7 +403,7 @@ describe("JoinBroker: presence", () => {
 		expect(await settled(lease.deliver)).toBe(true);
 	});
 
-	it("closed without a delivery: reconnecting, then lost after graceMs", async () => {
+	it("closed without a delivery: reconnecting, then away after graceMs, its token still good; back: listening", async () => {
 		const b = make();
 		const token = await joined(b);
 		const lease = b.watcher(token) as WatchLease;
@@ -359,22 +411,24 @@ describe("JoinBroker: presence", () => {
 		lease.close();
 		expect(b.view().presence).toBe("reconnecting");
 		await vi.advanceTimersByTimeAsync(JOIN.graceMs - 1);
+		expect(b.view().presence).toBe("reconnecting");
+		await vi.advanceTimersByTimeAsync(1);
+		expect(b.view().presence).toBe("away");
+		// Away, not gone: no leave, nothing revoked, joined.json kept.
+		await vi.advanceTimersByTimeAsync(JOIN.busyMs * 3);
 		expect(left).toEqual([]);
-		// Back in time: listening again, no leave.
+		expect(b.view().joined).toMatchObject(WHO);
+		expect(existsSync(join(dir, "joined.json"))).toBe(true);
+		// Back with the same token: listening again.
 		const again = b.watcher(token) as WatchLease;
-		await vi.advanceTimersByTimeAsync(JOIN.graceMs * 2);
-		expect(left).toEqual([]);
+		expect(again).not.toBeNull();
 		expect(b.view().presence).toBe("listening");
 		again.close();
-		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
-		expect(left).toEqual(["lost"]);
-		expect(b.view().left).toMatchObject({ ...WHO, why: "lost" });
-		expect(b.view().joined).toBeUndefined();
-		expect(b.check(token)).toBe(false);
-		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+		expect(b.view().presence).toBe("reconnecting");
+		expect(left).toEqual([]);
 	});
 
-	it("a delivered question: busy until the session replies or reconnects; lost after busyMs", async () => {
+	it("a delivered question: busy until the session replies or reconnects; away after busyMs, not lost", async () => {
 		const b = make();
 		const token = await joined(b);
 		const lease = b.watcher(token) as WatchLease;
@@ -384,9 +438,11 @@ describe("JoinBroker: presence", () => {
 		expect(b.view().presence).toBe("busy");
 		// Past the grace window: busy isn't an interruption.
 		await vi.advanceTimersByTimeAsync(JOIN.graceMs * 2);
-		expect(left).toEqual([]);
+		expect(b.view().presence).toBe("busy");
 		await vi.advanceTimersByTimeAsync(JOIN.busyMs);
-		expect(left).toEqual(["lost"]);
+		expect(b.view().presence).toBe("away");
+		expect(left).toEqual([]);
+		expect(b.check(token)).toBe(true);
 	});
 
 	it("a watcher dropped mid-delivery: delivered again on reconnect", async () => {
@@ -401,20 +457,22 @@ describe("JoinBroker: presence", () => {
 		expect(await settled(second.deliver)).toBe(true);
 	});
 
-	it("handOut with no reply and no watcher for busyMs: lost, and the hand-out cleared", async () => {
+	it("handOut with no reply and no watcher for busyMs: away, the hand-out kept for its reply", async () => {
 		const b = make();
-		await joined(b);
+		const token = await joined(b);
 		b.handOut("t1", "m1");
 		expect(b.handedOut()).toEqual({ thread: "t1", asked: "m1" });
 		expect(b.view().presence).toBe("busy");
 		await vi.advanceTimersByTimeAsync(JOIN.busyMs - 1);
-		expect(left).toEqual([]);
+		expect(b.view().presence).toBe("busy");
 		await vi.advanceTimersByTimeAsync(1);
-		expect(left).toEqual(["lost"]);
-		expect(b.handedOut()).toBeNull();
+		expect(b.view().presence).toBe("away");
+		expect(left).toEqual([]);
+		expect(b.handedOut()).toEqual({ thread: "t1", asked: "m1" });
+		expect(b.check(token)).toBe(true);
 	});
 
-	it("replied clears the hand-out; with no watcher the grace window runs", async () => {
+	it("replied clears the hand-out; with no watcher the grace window runs, then away", async () => {
 		const b = make();
 		await joined(b);
 		b.handOut("t1", undefined);
@@ -422,7 +480,81 @@ describe("JoinBroker: presence", () => {
 		expect(b.handedOut()).toBeNull();
 		expect(b.view().presence).toBe("reconnecting");
 		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
+		expect(b.view().presence).toBe("away");
+		expect(left).toEqual([]);
+	});
+
+	it("a question asked while away is held and delivered when the watcher reconnects", async () => {
+		const b = make();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		await vi.advanceTimersByTimeAsync(JOIN.graceMs * 5);
+		expect(b.view().presence).toBe("away");
+		// Asked now: no watcher to wake.
+		waiting = true;
+		b.wake();
+		const back = b.watcher(token) as WatchLease;
+		expect(await settled(back.deliver)).toBe(true);
+	});
+
+	it("reconnects with the same token after any gap short of idleMs; a tool call restarts the count", async () => {
+		const b = make();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		await vi.advanceTimersByTimeAsync(JOIN.idleMs - 1_000);
+		expect(left).toEqual([]);
+		expect(b.view().presence).toBe("away");
+		// A tool call: contact, the week starts again from it.
+		expect(b.check(token)).toBe(true);
+		await vi.advanceTimersByTimeAsync(JOIN.idleMs - 1_000);
+		expect(left).toEqual([]);
+		const lease = b.watcher(token) as WatchLease;
+		expect(lease).not.toBeNull();
+		expect(b.view().presence).toBe("listening");
+		// A watcher open for longer than idleMs: never idle.
+		await vi.advanceTimersByTimeAsync(JOIN.idleMs * 2);
+		expect(left).toEqual([]);
+	});
+
+	it("no contact at all for idleMs: lost, the token revoked, joined.json gone", async () => {
+		const b = make();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		await vi.advanceTimersByTimeAsync(JOIN.idleMs - 1);
+		expect(left).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
 		expect(left).toEqual(["lost"]);
+		expect(b.view().left).toMatchObject({ ...WHO, why: "lost" });
+		expect(b.view().joined).toBeUndefined();
+		expect(b.check(token)).toBe(false);
+		expect(b.watcher(token)).toBeNull();
+		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+	});
+
+	it("joined.json keeps the last contact: written at most once a minute, and when a watcher closes", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const b = make({ now: () => t });
+		const token = await joined(b);
+		const seenOnDisk = () =>
+			(
+				JSON.parse(readFileSync(join(dir, "joined.json"), "utf8")) as {
+					seen: string;
+				}
+			).seen;
+		expect(seenOnDisk()).toBe("2026-12-01T10:00:00.000Z");
+		t += 30_000;
+		b.check(token);
+		expect(seenOnDisk()).toBe("2026-12-01T10:00:00.000Z");
+		t += 30_000;
+		b.check(token);
+		expect(seenOnDisk()).toBe("2026-12-01T10:01:00.000Z");
+		const lease = b.watcher(token) as WatchLease;
+		t += 90_000;
+		lease.alive();
+		expect(seenOnDisk()).toBe("2026-12-01T10:02:30.000Z");
+		t += 5_000;
+		lease.close();
+		expect(seenOnDisk()).toBe("2026-12-01T10:02:35.000Z");
 	});
 
 	it("a new lease closes the old one as replaced", async () => {
@@ -565,16 +697,63 @@ describe("JoinBroker: restart", () => {
 		expect(left).toEqual([]);
 	});
 
-	it("restore() with no watcher back in graceMs: lost", async () => {
+	it("restore() with no watcher back in graceMs: away, its last contact kept; lost once idleMs passed since it", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		old.close();
+		t += 3 * 60 * 60_000;
+		vi.setSystemTime(t);
+		const b = make({ now: () => t });
+		await b.restore();
+		expect(b.seen()).toBe(Date.parse("2026-12-01T10:00:00.000Z"));
+		expect(b.view().presence).toBe("reconnecting");
+		t += JOIN.graceMs;
+		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
+		expect(b.view().presence).toBe("away");
+		expect(left).toEqual([]);
+		// The week runs from the last contact, not from the restart.
+		const rest = JOIN.idleMs - 3 * 60 * 60_000 - JOIN.graceMs;
+		t += rest - 1;
+		await vi.advanceTimersByTimeAsync(rest - 1);
+		expect(left).toEqual([]);
+		t += 1;
+		await vi.advanceTimersByTimeAsync(1);
+		expect(left).toEqual(["lost"]);
+		expect(b.check(token)).toBe(false);
+		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+	});
+
+	it("restore() of a join idle for idleMs already: lost at once, the file gone", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		old.close();
+		t += JOIN.idleMs;
+		const b = make({ now: () => t });
+		await b.restore();
+		expect(left).toEqual(["lost"]);
+		expect(b.view().joined).toBeUndefined();
+		expect(b.view().left).toMatchObject({ ...WHO, why: "lost" });
+		expect(b.check(token)).toBe(false);
+		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+	});
+
+	it("restore() of a joined.json with no last contact (an older server's): its mtime", async () => {
 		const old = make();
 		await joined(old);
 		old.close();
+		const path = join(dir, "joined.json");
+		const raw = JSON.parse(readFileSync(path, "utf8")) as Record<
+			string,
+			unknown
+		>;
+		delete raw.seen;
+		writeFileSync(path, JSON.stringify(raw));
 		const b = make();
 		await b.restore();
-		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
-		expect(left).toEqual(["lost"]);
-		expect(b.view().left).toMatchObject({ ...WHO, why: "lost" });
-		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+		expect(b.seen()).toBe(Math.min(statSync(path).mtimeMs, Date.now()));
+		expect(b.view().joined).toMatchObject(WHO);
 	});
 
 	it("restore() ignores a missing or corrupt joined.json", async () => {
@@ -650,7 +829,7 @@ describe("the grace gate (test-only CRB_JOIN_GRACE_GATE)", () => {
 		}
 	});
 
-	it("a dropped watcher stays reconnecting past graceMs, and leaves as lost once the file exists", async () => {
+	it("a dropped watcher stays reconnecting past graceMs, and is away once the file exists (still joined)", async () => {
 		const gate = join(dir, "grace-gate");
 		const b = make({ graceGate: gate });
 		const token = await joined(b);
@@ -658,12 +837,11 @@ describe("the grace gate (test-only CRB_JOIN_GRACE_GATE)", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		lease.close();
 		await vi.advanceTimersByTimeAsync(JOIN.graceMs * 2);
-		expect(left).toEqual([]);
 		expect(b.view().presence).toBe("reconnecting");
 		writeFileSync(gate, "");
-		await vi.advanceTimersByTimeAsync(100);
-		expect(left).toEqual(["lost"]);
-		expect(b.check(token)).toBe(false);
+		expect(b.view().presence).toBe("away");
+		expect(left).toEqual([]);
+		expect(b.check(token)).toBe(true);
 	});
 
 	it("a watcher back inside a gated window stops it: the gate opening later doesn't end the session", async () => {
@@ -681,7 +859,7 @@ describe("the grace gate (test-only CRB_JOIN_GRACE_GATE)", () => {
 		expect(b.view().presence).toBe("listening");
 	});
 
-	it("gates only the grace window: a busy session still leaves after busyMs, open gate or not", async () => {
+	it("gates only the grace window: a busy session is busy until busyMs, open gate or not", async () => {
 		const gate = join(dir, "grace-gate");
 		writeFileSync(gate, "");
 		const b = make({ graceGate: gate });
@@ -690,11 +868,12 @@ describe("the grace gate (test-only CRB_JOIN_GRACE_GATE)", () => {
 		b.wake();
 		await lease.deliver;
 		lease.close();
-		// Busy, not grace: the open gate doesn't end it.
+		// Busy, not grace: the open gate doesn't make it away.
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(left).toEqual([]);
+		expect(b.view().presence).toBe("busy");
 		await vi.advanceTimersByTimeAsync(JOIN.busyMs);
-		expect(left).toEqual(["lost"]);
+		expect(b.view().presence).toBe("away");
+		expect(left).toEqual([]);
 	});
 });
 

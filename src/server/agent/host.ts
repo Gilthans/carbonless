@@ -777,7 +777,9 @@ export class AgentHost {
 					? "ready"
 					: presence === "busy"
 						? "busy"
-						: "reconnecting",
+						: presence === "away"
+							? "away"
+							: "reconnecting",
 			agent: {
 				name: joined.name,
 				version: joined.harness ?? "",

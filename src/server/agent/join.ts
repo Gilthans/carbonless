@@ -34,8 +34,8 @@ import { oneLine } from "./prompt.js";
 /**
  * Test only: `CRB_JOIN_GRACE_GATE` names a file. While it's set, a dropped
  * watcher's grace window doesn't run on the clock: it ends when that file
- * exists, so an end-to-end test sees the session leave as `lost` on its own
- * cue (a gate, not a shortened timer). Unset or blank: the real window.
+ * exists, so an end-to-end test sees the session go `away` on its own cue
+ * (a gate, not a shortened timer). Unset or blank: the real window.
  */
 export function joinGraceGate(
 	env: NodeJS.ProcessEnv = process.env,
@@ -43,8 +43,11 @@ export function joinGraceGate(
 	return env.CRB_JOIN_GRACE_GATE?.trim() || undefined;
 }
 
-/** How often a gated grace window looks for its file. */
-const GATE_POLL_MS = 50;
+/** At most one write of the last contact to joined.json this often (a lease's close always writes). */
+const SEEN_WRITE_MS = 60_000;
+
+/** How a join request was answered, as the approval wait reports it (never a token). */
+export type JoinAnswer = "approved" | "denied" | "expired";
 
 export type AttachOutcome =
 	| { state: "pending"; request: string }
@@ -78,6 +81,8 @@ export interface WatchLease {
 	deliver: Promise<void>;
 	ended: Promise<"replaced" | "left" | "closed">;
 	close(): void;
+	/** The connection is still up (its keep-alive): the last contact moves on. */
+	alive(): void;
 }
 
 export interface JoinBrokerDeps {
@@ -99,7 +104,7 @@ export interface JoinBrokerDeps {
 	graceGate?: string;
 }
 
-type Presence = "listening" | "busy" | "reconnecting";
+type Presence = "listening" | "busy" | "reconnecting" | "away";
 
 interface Pending {
 	id: string;
@@ -195,13 +200,23 @@ export class JoinBroker {
 	#approving: Pending | null = null;
 	/** Answered, replaced or expired requests → what `outcome` says. */
 	readonly #finished = new Map<string, AttachOutcome>();
+	/** The same requests → how they were answered (kept after the token is collected). */
+	readonly #answers = new Map<string, JoinAnswer>();
 	#joined: Joined | null = null;
 	#lease: Lease | null = null;
 	/** The last lease delivered a question and closed: busy, not reconnecting. */
 	#woken = false;
 	#handed: { thread: string; asked: string | undefined } | null = null;
-	/** No watcher: leaves as `lost` when it fires. */
+	/**
+	 * No watcher: an approved join never collected leaves as `lost` when it
+	 * fires (JOIN.expiryMs); a collected one, after JOIN.idleMs with no
+	 * contact at all.
+	 */
 	#absence: ReturnType<typeof setTimeout> | null = null;
+	/** Since when no watcher (ms): the grace (reconnecting) or busy window runs from it, then away. */
+	#absentSince = 0;
+	/** When joined.json last got the last contact (ms). */
+	#seenWritten = 0;
 	readonly #gate: string | undefined;
 	#left: (JoinIdentity & { why: JoinLeave; at: number }) | null = null;
 	/** The joined session's last tool call or watcher contact (ms). */
@@ -248,6 +263,7 @@ export class JoinBroker {
 			tokenHash?: unknown;
 			who?: Partial<JoinIdentity>;
 			since?: unknown;
+			seen?: unknown;
 		};
 		const ok =
 			typeof r.tokenHash === "string" &&
@@ -261,12 +277,29 @@ export class JoinBroker {
 			fail();
 			return;
 		}
+		// The last contact: written with the join (an older file has none:
+		// its last write, the file's mtime).
+		let seen = typeof r.seen === "string" ? Date.parse(r.seen) : Number.NaN;
+		if (Number.isNaN(seen)) {
+			try {
+				seen = statSync(path).mtimeMs;
+			} catch {
+				seen = this.#now();
+			}
+		}
 		this.#joined = {
 			who: cleanIdentity(r.who as JoinIdentity),
 			since: Date.parse(r.since as string),
 			hash: Buffer.from(r.tokenHash as string, "hex"),
 			collected: true,
 		};
+		this.#seen = Math.min(seen, this.#now());
+		this.#seenWritten = this.#seen;
+		// No contact for JOIN.idleMs: the join ended while no server ran.
+		if (this.#now() - this.#seen >= JOIN.idleMs) {
+			this.leave("lost");
+			return;
+		}
 		this.#arm();
 	}
 
@@ -436,6 +469,38 @@ export class JoinBroker {
 		return Promise.resolve(this.#collect(request));
 	}
 
+	/**
+	 * How `request` gets answered, for the approval wait: resolves once the
+	 * reviewer approves or denies it, or it expires (also when the review
+	 * closes). Never collects, never carries the token. Null for a request
+	 * this broker doesn't know (never asked here, or long forgotten).
+	 * `cancel()` when the waiter goes.
+	 */
+	answerOf(
+		request: string,
+	): { answer: Promise<JoinAnswer>; cancel(): void } | null {
+		const pending =
+			this.#pending?.id === request
+				? this.#pending
+				: this.#approving?.id === request
+					? this.#approving
+					: null;
+		const now = (): JoinAnswer => this.#answers.get(request) ?? "expired";
+		if (!pending) {
+			if (!this.#answers.has(request)) return null;
+			return { answer: Promise.resolve(now()), cancel: () => {} };
+		}
+		let done!: () => void;
+		const answer = new Promise<JoinAnswer>((resolve) => {
+			done = () => {
+				pending.waiters.delete(done);
+				resolve(now());
+			};
+			pending.waiters.add(done);
+		});
+		return { answer, cancel: () => pending.waiters.delete(done) };
+	}
+
 	/** The reviewer's Approve or Deny; only the pending request's first answer counts. */
 	async answer(request: string, approve: boolean): Promise<void> {
 		const pending = this.#pending;
@@ -486,14 +551,7 @@ export class JoinBroker {
 			this.#seen = null;
 			this.#woken = false;
 			mkdirSync(this.#deps.dir, { recursive: true });
-			writeFileSync(
-				join(this.#deps.dir, JOINED_FILE),
-				JSON.stringify({
-					tokenHash: joined.hash.toString("hex"),
-					who: joined.who,
-					since: new Date(joined.since).toISOString(),
-				}),
-			);
+			this.#writeJoined(joined, joined.since);
 		} catch (error) {
 			// Nothing half-installed: the request ends, no join, the claim
 			// goes back (the spawn flag may be cleared: Spawn sets it again).
@@ -547,7 +605,7 @@ export class JoinBroker {
 		if (!j || typeof token !== "string" || !token) return false;
 		const ok = timingSafeEqual(hashOf(token), j.hash);
 		// Every tool call and the watcher check the token: the session is seen.
-		if (ok) this.#seen = this.#now();
+		if (ok) this.#contact(false);
 		return ok;
 	}
 
@@ -641,10 +699,13 @@ export class JoinBroker {
 		return {
 			deliver: delivered,
 			ended,
+			alive: () => {
+				if (this.#lease === lease) this.#contact(false);
+			},
 			close: () => {
 				if (this.#lease !== lease) return;
 				this.#lease = null;
-				this.#seen = this.#now();
+				this.#contact(true);
 				if (lease.delivered) this.#woken = true;
 				this.#arm();
 			},
@@ -773,45 +834,95 @@ export class JoinBroker {
 		await this.#deps.claim?.drop("join").catch(() => {});
 	}
 
+	/**
+	 * A joined session with no watcher: reconnecting for JOIN.graceMs (or
+	 * busy for JOIN.busyMs with a question handed out or delivered), then
+	 * away until it reconnects (its token still good) or JOIN.idleMs ends it.
+	 */
 	#presence(): Presence {
-		if (this.#handed) return "busy";
-		if (this.#joined?.spawned) return this.#busy ? "busy" : "listening";
-		if (this.#lease) return "listening";
-		return this.#woken ? "busy" : "reconnecting";
+		if (this.#joined?.spawned) {
+			return this.#handed || this.#busy ? "busy" : "listening";
+		}
+		if (this.#lease) return this.#handed ? "busy" : "listening";
+		const absent = this.#now() - this.#absentSince;
+		if (this.#handed || this.#woken) {
+			return absent < JOIN.busyMs ? "busy" : "away";
+		}
+		// Approved, not collected yet: the session is on its way.
+		if (!this.#joined?.collected) return "reconnecting";
+		const gate = this.#gate;
+		// Test only: the window ends on the test's cue, not the clock.
+		if (gate) return existsSync(gate) ? "away" : "reconnecting";
+		return absent < JOIN.graceMs ? "reconnecting" : "away";
 	}
 
-	/** (Re)starts or stops the absence timer for the current presence. */
+	/** The session was heard from: its last contact, written to joined.json at most once a minute (always with `force`). */
+	#contact(force: boolean): void {
+		const j = this.#joined;
+		if (!j) return;
+		const now = this.#now();
+		this.#seen = now;
+		if (j.spawned || this.#closed) return;
+		if (!force && now - this.#seenWritten < SEEN_WRITE_MS) return;
+		try {
+			this.#writeJoined(j, now);
+		} catch (error) {
+			console.warn(`crb: joined.json: ${(error as Error).message}`);
+		}
+	}
+
+	#writeJoined(j: Joined, seen: number): void {
+		writeFileSync(
+			join(this.#deps.dir, JOINED_FILE),
+			JSON.stringify({
+				tokenHash: j.hash.toString("hex"),
+				who: j.who,
+				since: new Date(j.since).toISOString(),
+				seen: new Date(seen).toISOString(),
+			}),
+		);
+		this.#seenWritten = seen;
+	}
+
+	/**
+	 * (Re)starts the absence window (reconnecting or busy, then away) and
+	 * its one timer: an approved join never collected leaves as `lost`
+	 * after JOIN.expiryMs; a collected one only after JOIN.idleMs with no
+	 * contact at all (a watcher, a tool call). A watcher open: none.
+	 */
 	#arm(): void {
 		this.#disarm();
 		const j = this.#joined;
 		// A spawned agent's presence is its process: no absence timers.
 		if (!j || j.spawned || this.#closed || this.#lease) return;
+		this.#absentSince = this.#now();
 		const lost = () => {
 			this.#absence = null;
 			if (this.#joined === j) this.leave("lost");
 		};
-		const grace = j.collected && !this.#handed && !this.#woken;
-		const gate = grace ? this.#gate : undefined;
-		if (gate) {
-			// Test only: the window ends on the test's cue, not the clock.
-			const poll = setInterval(() => {
-				if (!existsSync(gate)) return;
-				clearInterval(poll);
-				lost();
-			}, GATE_POLL_MS);
-			this.#absence = poll;
+		if (!j.collected) {
+			this.#absence = setTimeout(lost, JOIN.expiryMs);
 			return;
 		}
-		const ms = !j.collected
-			? JOIN.expiryMs
-			: grace
-				? JOIN.graceMs
-				: JOIN.busyMs;
-		this.#absence = setTimeout(lost, ms);
+		const idle = () => {
+			this.#absence = null;
+			if (this.#joined !== j || this.#lease) return;
+			const left =
+				(this.#seen ?? this.#absentSince) + JOIN.idleMs - this.#now();
+			if (left <= 0) lost();
+			// A tool call since: the rest of the window from it.
+			else this.#absence = setTimeout(idle, left);
+		};
+		const from = this.#seen ?? this.#absentSince;
+		this.#absence = setTimeout(
+			idle,
+			Math.max(0, from + JOIN.idleMs - this.#absentSince),
+		);
+		// Never what keeps the process alive.
+		this.#absence.unref?.();
 	}
 
 	#disarm(): void {
-		// clearTimeout ends a gate's setInterval too (Node shares the ids).
 		if (this.#absence) clearTimeout(this.#absence);
 		this.#absence = null;
 	}
@@ -830,6 +941,13 @@ export class JoinBroker {
 		while (this.#finished.size > MAX_FINISHED) {
 			const oldest = this.#finished.keys().next().value as string;
 			this.#finished.delete(oldest);
+		}
+		if (outcome.state === "pending") return;
+		this.#answers.delete(request);
+		this.#answers.set(request, outcome.state);
+		while (this.#answers.size > MAX_FINISHED) {
+			const oldest = this.#answers.keys().next().value as string;
+			this.#answers.delete(oldest);
 		}
 	}
 

@@ -258,6 +258,13 @@ export function mcpLine(
 export const joinLine = (origin: string, id: string): string =>
 	`join the carbonless review at ${origin}/r/${encodeURIComponent(id)}`;
 
+/**
+ * What the reviewer sends a joined session whose watcher stopped (CAR-495):
+ * run it again. No token or key: the session already has them.
+ */
+export const rejoinLine = (origin: string, id: string): string =>
+	`your carbonless watcher for ${origin}/r/${encodeURIComponent(id)} stopped: run your watch command again in the background (your token is still valid)`;
+
 /** The review's agent threads; refetched when the status moves (useAgentSync). */
 export const agentThreadsQuery = queryOptions({
 	queryKey: AGENT_THREADS_KEY,

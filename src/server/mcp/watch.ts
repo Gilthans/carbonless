@@ -42,17 +42,54 @@ export class UnsafeKeyError extends Error {
 	}
 }
 
+/** A join request's id (a lowercase ULID): the approval wait's only credential. */
+export const JOIN_REQUEST = /^[0-9a-hjkmnp-tv-z]{26}$/;
+
 /**
- * The background command (POSIX sh). curl's output is filtered inside a
- * command substitution, so the keep-alive newlines never reach the
- * harness; curl's status comes through as a `crb-exit <n>` line (no
- * pipefail needed). Ends 0 printing crb's one `carbonless:` line (a
- * question waits, or the session left), 3 on any HTTP status >= 400
- * (curl -f's 22; a 4xx: detached, token gone), 4 after WATCH_TRIES
- * refused or timed-out connects in a row (each connect gives up after
- * WATCH_CONNECT_S, so that is at most about 15 minutes); any other end (a dropped stream: crb restarting)
- * resets that count and reconnects after 5 s. Throws if any part isn't
- * in its alphabet.
+ * The retry loop both background commands share (POSIX sh). curl's output
+ * is filtered inside a command substitution, so the keep-alive newlines
+ * never reach the harness; curl's status comes through as a `crb-exit <n>`
+ * line (no pipefail needed). Ends 0 printing crb's one `carbonless:` line,
+ * 3 on any HTTP status >= 400 (curl -f's 22), 4 after WATCH_TRIES refused
+ * or timed-out connects in a row (each connect gives up after
+ * WATCH_CONNECT_S, so that is at most about 15 minutes); any other end (a
+ * dropped stream: crb restarting) resets that count and reconnects after
+ * 5 s. `curlArgs`, `refused` and `gaveUp` are trusted (checked by the
+ * caller); `refused`/`gaveUp` print a line of their own when given.
+ */
+function loop(
+	curlArgs: string,
+	ends: { refused?: string; gaveUp?: string } = {},
+): string {
+	const say = (line: string | undefined) =>
+		line === undefined ? "" : `printf '%s\\n' '${line}'; `;
+	return [
+		"n=0; while :; do",
+		`r=$({ curl -sfN --connect-timeout ${WATCH_CONNECT_S} ${curlArgs}; echo "crb-exit $?"; } | grep -m1 -E '^(carbonless:|crb-exit )');`,
+		"case $r in",
+		`carbonless:*) printf '%s\\n' "$r"; exit 0;;`,
+		`'crb-exit 22') ${say(ends.refused)}exit 3;;`,
+		"'crb-exit 7'|'crb-exit 28') n=$((n+1));;",
+		"*) n=0;;",
+		"esac;",
+		`[ "$n" -ge ${WATCH_TRIES} ] && { ${say(ends.gaveUp)}exit 4; };`,
+		"sleep 5;",
+		"done",
+	].join(" ");
+}
+
+/** `origin`/`key` checked for a shell line; throws otherwise. */
+function checkServer(origin: string, key: string | null): void {
+	if (!isSafeOrigin(origin)) throw new Error("Unsafe origin for the watcher");
+	if (key !== null && !KEY.test(key)) throw new UnsafeKeyError();
+}
+
+/**
+ * The watcher (the joined session's background command): `loop` on
+ * `/mcp/watch/<review>` with its token as a Bearer header. Ends 0 with
+ * crb's line (a question waits, or the session left), 3 on a 4xx
+ * (detached, token gone), 4 when crb stays unreachable. Throws if any
+ * part isn't in its alphabet.
  */
 export function watchCommand(
 	origin: string,
@@ -60,23 +97,40 @@ export function watchCommand(
 	token: string,
 	key: string | null,
 ): string {
-	if (!isSafeOrigin(origin)) throw new Error("Unsafe origin for the watcher");
+	checkServer(origin, key);
 	if (!REVIEW_ID.test(id)) throw new Error("Unsafe review id for the watcher");
 	if (!SESSION_TOKEN.test(token))
 		throw new Error("Unsafe token for the watcher");
-	if (key !== null && !KEY.test(key)) throw new UnsafeKeyError();
 	const url = `${origin}/mcp/watch/${id}${key === null ? "" : `?key=${key}`}`;
-	return [
-		"n=0; while :; do",
-		`r=$({ curl -sfN --connect-timeout ${WATCH_CONNECT_S} -H 'Authorization: Bearer ${token}' '${url}'; echo "crb-exit $?"; } | grep -m1 -E '^(carbonless:|crb-exit )');`,
-		"case $r in",
-		`carbonless:*) printf '%s\\n' "$r"; exit 0;;`,
-		"'crb-exit 22') exit 3;;",
-		"'crb-exit 7'|'crb-exit 28') n=$((n+1));;",
-		"*) n=0;;",
-		"esac;",
-		`[ "$n" -ge ${WATCH_TRIES} ] && exit 4;`,
-		"sleep 5;",
-		"done",
-	].join(" ");
+	return loop(`-H 'Authorization: Bearer ${token}' '${url}'`);
+}
+
+/** The approval wait's own lines when crb never answers with one. */
+export const WAIT_REFUSED =
+	"carbonless: crb refused this approval wait. Call attach again to ask again.";
+export const WAIT_UNREACHABLE =
+	"carbonless: crb is unreachable. Once it is back, call attach again to ask again.";
+
+/**
+ * The approval wait (CAR-495), run in the background right after `attach`
+ * asks to join: `loop` on `/mcp/attach-wait/<review>/<request>`, which
+ * holds until the reviewer answers. It carries no token (the request id is
+ * its only credential, and crb never sends a token on that route) and
+ * always ends with one `carbonless:` line: approved (call attach with the
+ * request), denied, or expired (call attach again); crb's refusal (exit 3)
+ * and an unreachable crb (exit 4) print their own. Throws if any part
+ * isn't in its alphabet.
+ */
+export function approvalWaitCommand(
+	origin: string,
+	id: string,
+	request: string,
+	key: string | null,
+): string {
+	checkServer(origin, key);
+	if (!REVIEW_ID.test(id)) throw new Error("Unsafe review id for the wait");
+	if (!JOIN_REQUEST.test(request))
+		throw new Error("Unsafe join request for the wait");
+	const url = `${origin}/mcp/attach-wait/${id}/${request}${key === null ? "" : `?key=${key}`}`;
+	return loop(`'${url}'`, { refused: WAIT_REFUSED, gaveUp: WAIT_UNREACHABLE });
 }
