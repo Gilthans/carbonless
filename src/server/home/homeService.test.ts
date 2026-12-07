@@ -446,10 +446,16 @@ describe("HomeService", () => {
 			expect(details()).toBe(before + 1);
 		});
 
-		it("answers from the agent memo the same way, outside Home's repos", async () => {
+		it("answers from the agent memo as it is within its lifetime; past it the same way, outside Home's repos", async () => {
 			fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
-			const { home } = service({ repos: [] });
+			const { home, clock } = service({ repos: [] });
 			await home.attentionOf("acme", "api", 4);
+			// Within the memo's lifetime (FRESH_MS here): as it is, no read.
+			const known = await home.attentionSoon("acme", "api", 4);
+			expect(known.refreshing).toBeUndefined();
+			expect(logins(known)).toEqual(["bob"]);
+			expect(details()).toBe(1);
+			clock.now += FRESH_MS;
 			carolAsked();
 			fx.scenario({ hold: ["homePr:4"] });
 			const soon = await home.attentionSoon("acme", "api", 4);

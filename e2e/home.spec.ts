@@ -1944,17 +1944,20 @@ test("the review header's turn shows from Home's old details at once, then the f
 	askViewer(made);
 	const crb = await startCrb();
 	await goHome(page, crb.url);
+	await expect(rowOf(page, "Add widget cache")).toBeVisible();
+	// Its details read is held from here on: nothing reads the new turn
+	// before the review page asks.
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
 	// Home read widget#7 (the viewer asked) a while ago, past the details'
-	// max age; GitHub now asks only bob and carol, and its read is held.
+	// max age; GitHub now asks only bob and carol.
 	await expect
 		.poll(() =>
 			crb.homeAge(OWNER_REPO, staleDetailsMs(60) + 60_000, [PR_NUMBER]),
 		)
 		.toBe(1);
 	askViewer(made, ["bob", "carol"]);
-	made.editScenario((s) => {
-		s.hold = [`homePr:${PR_NUMBER}`];
-	});
 	await page.goto(reviewPage(crb.url, "files"));
 	const holders = page.getByTestId("review-holders");
 	const viewerHolds = holders.getByRole("img", {
@@ -1965,12 +1968,16 @@ test("the review header's turn shows from Home's old details at once, then the f
 	await expect(
 		holders.getByRole("status", { name: "Loading who has the turn" }),
 	).toHaveCount(0);
+	// Pass to… never pre-fills from the old set: it waits for the fresh one.
+	const pass = holders.getByRole("button", { name: "Pass to…" });
+	await expect(pass).toHaveAttribute("aria-disabled", "true");
 	release(made.scenarioPath, `homePr:${PR_NUMBER}`);
 	// Corrected in the same view once the read lands.
 	await expect(viewerHolds).toHaveCount(0);
 	await expect(
 		holders.getByRole("img", { name: /bob: review requested by alice/ }),
 	).toBeVisible();
+	await expect(pass).not.toHaveAttribute("aria-disabled");
 });
 
 test("the review header's turn with nothing cached: a spinner until GitHub answers, never a turn (CAR-463)", async ({

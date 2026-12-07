@@ -62,48 +62,128 @@ describe("ReviewHolders", () => {
 		).toBeInTheDocument();
 	});
 
-	it("an answer from old details shows at once; the fresh one replaces it when its read lands (CAR-463)", async () => {
-		const held = heldJson();
-		const fetch = vi.fn(async (url: string) =>
-			url.endsWith("?fresh=1")
-				? held.response
-				: json({ ...attention([holder("noa")]), refreshing: true }),
-		);
-		vi.stubGlobal("fetch", fetch);
-		const client = new QueryClient({
-			defaultOptions: { queries: { retry: false } },
+	describe("an answer from old details (CAR-463)", () => {
+		const OLD = "noa: review requested by tomer";
+		const NEW = "ido: review requested by tomer";
+		const freshAsked = (fetch: ReturnType<typeof vi.fn>) =>
+			fetch.mock.calls.filter((c) => String(c[0]).endsWith("?fresh=1")).length;
+		/** Mounts the header with `answers` for the plain GETs and `fresh` for ?fresh=1, in order. */
+		function mount(
+			answers: (() => Promise<Response>)[],
+			fresh: (() => Promise<Response>)[],
+		) {
+			let plain = 0;
+			let fresher = 0;
+			const fetch = vi.fn(async (url: string) => {
+				const list = String(url).endsWith("?fresh=1") ? fresh : answers;
+				const i = list === fresh ? fresher++ : plain++;
+				const answer = list[Math.min(i, list.length - 1)];
+				if (!answer) throw new Error("no answer");
+				return answer();
+			});
+			vi.stubGlobal("fetch", fetch);
+			const client = new QueryClient({
+				defaultOptions: { queries: { retry: false } },
+			});
+			render(
+				<QueryClientProvider client={client}>
+					<ReviewHolders
+						owner="acme"
+						repo="api"
+						number={7}
+						viewer="dan"
+						asOf={false}
+						writes="on"
+					/>
+				</QueryClientProvider>,
+			);
+			return { fetch, client };
+		}
+		const old =
+			(over = {}) =>
+			() =>
+				json({ ...attention([holder("noa")], over), refreshing: true });
+
+		it("shows at once; Pass to… waits (spinning, disabled) until the fresh one replaces it", async () => {
+			const held = heldJson();
+			const { fetch } = mount([old()], [() => held.response]);
+			expect(await screen.findByRole("img", { name: OLD })).toBeInTheDocument();
+			await waitFor(() => expect(freshAsked(fetch)).toBe(1));
+			const pass = screen.getByRole("button", { name: "Pass to…" });
+			expect(pass).toHaveAttribute("aria-disabled", "true");
+			expect(pass).toHaveAttribute("aria-busy", "true");
+			await userEvent.click(pass);
+			expect(screen.queryByRole("dialog")).toBeNull();
+			held.release(attention([holder("ido")]));
+			expect(await screen.findByRole("img", { name: NEW })).toBeInTheDocument();
+			expect(screen.queryByRole("img", { name: OLD })).toBeNull();
+			expect(
+				screen.getByRole("button", { name: "Pass to…" }),
+			).not.toHaveAttribute("aria-disabled");
 		});
-		render(
-			<QueryClientProvider client={client}>
-				<ReviewHolders
-					owner="acme"
-					repo="api"
-					number={7}
-					viewer="dan"
-					asOf={false}
-					writes="on"
-				/>
-			</QueryClientProvider>,
-		);
-		expect(
-			await screen.findByRole("img", {
-				name: "noa: review requested by tomer",
-			}),
-		).toBeInTheDocument();
-		await waitFor(() =>
-			expect(fetch.mock.calls.map((c) => c[0])).toContain(
-				"/api/attention/acme/api/7?fresh=1",
-			),
-		);
-		held.release(attention([holder("ido")]));
-		expect(
-			await screen.findByRole("img", {
-				name: "ido: review requested by tomer",
-			}),
-		).toBeInTheDocument();
-		expect(
-			screen.queryByRole("img", { name: "noa: review requested by tomer" }),
-		).toBeNull();
+
+		it("a fresh read that fails keeps the old turn with the warning sign, and no Pass to…", async () => {
+			const held = heldJson();
+			mount([old()], [() => held.response]);
+			expect(await screen.findByRole("img", { name: OLD })).toBeInTheDocument();
+			expect(
+				screen.queryByRole("img", { name: "Couldn't read who has the turn" }),
+			).toBeNull();
+			held.release({ error: "down" }, 502);
+			expect(
+				await screen.findByRole("img", {
+					name: "Couldn't read who has the turn",
+				}),
+			).toBeInTheDocument();
+			expect(screen.getByRole("img", { name: OLD })).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Pass to…" })).toBeNull();
+		});
+
+		it("a fresh answer only ever replaces the answer it came with, never a newer one", async () => {
+			const first = heldJson();
+			const second = heldJson();
+			const { fetch, client } = mount(
+				[
+					old(),
+					() => json({ ...attention([holder("eve")]), refreshing: true }),
+				],
+				[() => first.response, () => second.response],
+			);
+			expect(await screen.findByRole("img", { name: OLD })).toBeInTheDocument();
+			await waitFor(() => expect(freshAsked(fetch)).toBe(1));
+			// A verdict landed: the set is asked again, its fresh read out too.
+			await client.invalidateQueries({ queryKey: ["attention"] });
+			expect(
+				await screen.findByRole("img", {
+					name: "eve: review requested by tomer",
+				}),
+			).toBeInTheDocument();
+			await waitFor(() => expect(freshAsked(fetch)).toBe(2));
+			// The first fresh read (from before) lands, then the second (both
+			// through the same steps, in that order): only the second counts.
+			// Taking the first would drop the second as no longer for an old
+			// answer, leaving zoe's turn from before.
+			first.release(attention([holder("zoe")]));
+			second.release(attention([holder("ido")]));
+			expect(await screen.findByRole("img", { name: NEW })).toBeInTheDocument();
+			expect(
+				screen.queryByRole("img", { name: "zoe: review requested by tomer" }),
+			).toBeNull();
+		});
+
+		it("an old answer saying merged keeps the chip's slot (a spinner) until the fresh one: never gone, then back", async () => {
+			const held = heldJson();
+			mount([old({ state: "MERGED", holders: [] })], [() => held.response]);
+			const chip = await screen.findByTestId("review-holders");
+			await waitFor(() =>
+				expect(
+					screen.getByRole("status", { name: "Loading who has the turn" }),
+				).toBeInTheDocument(),
+			);
+			expect(chip).toHaveAttribute("aria-busy", "true");
+			held.release(attention([holder("ido")]));
+			expect(await screen.findByRole("img", { name: NEW })).toBeInTheDocument();
+		});
 	});
 
 	it("a set that can't be read is a warning, distinct from loading", async () => {

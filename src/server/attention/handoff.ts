@@ -35,10 +35,12 @@ export interface HandoffPlan {
 
 /** What a hand-off needs of Home (HomeService). */
 export interface HandoffDeps {
+	/** `own`: a read of its own, begun after the hand-off's write. */
 	attentionOf(
 		owner: string,
 		repo: string,
 		number: number,
+		opts?: { own?: boolean },
 	): Promise<PrAttention>;
 	refreshPr(owner: string, repo: string, number: number): Promise<void>;
 }
@@ -480,6 +482,9 @@ export async function passTurn(
 	line: { viewer: string; next: string[]; removed: string[] },
 ): Promise<{ attention: PrAttention; failed?: string }> {
 	const { failed } = await handOff(deps, ref, line, false);
-	const attention = await deps.attentionOf(ref.owner, ref.repo, ref.number);
+	// Never a read begun before the write (the review page's read behind).
+	const attention = await deps.attentionOf(ref.owner, ref.repo, ref.number, {
+		own: true,
+	});
 	return failed === null ? { attention } : { attention, failed };
 }

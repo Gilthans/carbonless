@@ -83,9 +83,20 @@ describe("/api/attention", () => {
 			a
 				.inject({ method: "GET", url: `/api/attention/acme/api/1${query}` })
 				.then((r) => r.json<PrAttention>());
+		const reads = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
 		// Nothing cached: waits for the read, never `refreshing`.
 		expect((await get()).refreshing).toBeUndefined();
-		// The agent memo's answer (acme/api never read in full).
+		expect(reads()).toBe(1);
+		// The agent memo's answer (acme/api never read in full), within its
+		// lifetime (FRESH_MS): as it is, no read.
+		expect((await get()).refreshing).toBeUndefined();
+		expect(reads()).toBe(1);
+		// Past it: old, so `refreshing`, read behind.
+		clock.now += 60_000;
 		fx?.scenario({
 			repos: {
 				"acme/api": {
@@ -109,8 +120,13 @@ describe("/api/attention", () => {
 		const after = await fresh;
 		expect(after.refreshing).toBeUndefined();
 		expect(after.holders.map((h) => h.login)).toEqual(["carol"]);
-		// Cached now: no `refreshing`.
-		expect((await get()).holders.map((h) => h.login)).toEqual(["carol"]);
+		// One read behind, shared by ?fresh=1.
+		expect(reads()).toBe(2);
+		// Cached now: as it is, no `refreshing`, no read.
+		const cached = await get();
+		expect(cached.refreshing).toBeUndefined();
+		expect(cached.holders.map((h) => h.login)).toEqual(["carol"]);
+		expect(reads()).toBe(2);
 	});
 
 	it("pass rejects an empty or oversized next, a bad entry or a bad PR, writing nothing", async () => {
