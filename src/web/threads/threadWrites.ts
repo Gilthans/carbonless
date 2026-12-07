@@ -25,6 +25,7 @@ import type {
 import { moveCardReply } from "../agent/agentWrites";
 import { setLinkProblem } from "../agent/linkProblems";
 import { prepareLanding } from "../agent/pendingThread";
+import { holdWhilePosting } from "../agent/postingHold";
 import {
 	AGENT_PLACEMENTS_KEY,
 	AGENT_THREADS_KEY,
@@ -1917,12 +1918,33 @@ export function applyVerdict(client: QueryClient, answer: VerdictAnswer): void {
 export function threadWritesFor(client: QueryClient): ThreadWrites {
 	let writes = pages.get(client);
 	if (!writes) {
+		// A post's hold on its agent conversation, by the post's answer.
+		const holds = new WeakMap<NewThreadAnswer, () => void>();
 		writes = new ThreadWrites({
 			reply: postReply,
 			resolve: postResolved,
 			edit: patchComment,
 			remove: deleteComment,
-			create: postThread,
+			// One carrying an agent conversation holds it as the page has it
+			// until its answer lands (postingHold.ts); refused or lost, it
+			// lets go and the threads are read again.
+			create: async (req) => {
+				const conversation = req.agentThread;
+				if (!conversation) return postThread(req);
+				const release = holdWhilePosting(conversation);
+				try {
+					const answer = await postThread(req);
+					holds.set(answer, release);
+					return answer;
+				} catch (error) {
+					release();
+					void client.invalidateQueries({
+						queryKey: AGENT_THREADS_KEY,
+						exact: true,
+					});
+					throw error;
+				}
+			},
 			created: (answer) => addThread(client, answer),
 			// The draft goes in the same notify as the lists that show the
 			// thread: one render swaps the one for the other.
@@ -1930,6 +1952,19 @@ export function threadWritesFor(client: QueryClient): ThreadWrites {
 				// Where its pending thread is right before the swap (one that
 				// carried a conversation GitHub's thread now holds).
 				if (answer.agentThread) prepareLanding(answer.agentThread);
+				// Let go before addThread links the conversation (its own
+				// write would be held too), which then reads the threads
+				// again; not linked, they are read again here.
+				const release = holds.get(answer);
+				if (release) {
+					release();
+					if (!answer.agentThread) {
+						void client.invalidateQueries({
+							queryKey: AGENT_THREADS_KEY,
+							exact: true,
+						});
+					}
+				}
 				notifyManager.batch(() => {
 					created();
 					notifyManager.schedule(drop);

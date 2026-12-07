@@ -3,7 +3,11 @@
  * visible), its threads, and the writes that ask, reply, resolve and stop.
  * The config routes are machine-wide, not the review's.
  */
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+	queryOptions,
+	replaceEqualDeep,
+	useQuery,
+} from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
 	AGENT_POLL_MS,
@@ -33,6 +37,7 @@ import {
 } from "../api";
 import type { Placements } from "../files/threadPlacement";
 import { hiddenRead, useHiddenTick } from "../hiddenPoll";
+import { keepHeld } from "./postingHold";
 
 const json = (method: string, body?: unknown): RequestInit => ({
 	method,
@@ -265,6 +270,9 @@ export const agentThreadsQuery = queryOptions({
 	staleTime: Number.POSITIVE_INFINITY,
 	// A review with no agent (--viewer, --as-of) answers 404: no threads.
 	retry: false,
+	// A conversation whose pending thread is on its way to GitHub stays as
+	// the page has it until the post's answer links it (postingHold.ts).
+	structuralSharing: (old, next) => replaceEqualDeep(old, keepHeld(old, next)),
 });
 
 /**

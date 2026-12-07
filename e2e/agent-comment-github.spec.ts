@@ -649,3 +649,56 @@ test("Comment on a conversation asked in the since view on a line only PS1 had: 
 		"Why was this dropped?",
 	]);
 });
+
+test("Comment on a conversation, the agent threads read again before the post's answer: it still lands where the pending thread was", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	// Two answered questions, a post (CAR-492).
+	test.slow();
+	await pr(fixture);
+	const s = await agentCrb({
+		scenario: {
+			agent: AGENT,
+			answers: [
+				{ match: "First", text: "First answer." },
+				{ match: "Second", text: "Second answer." },
+			],
+		},
+	});
+	await holdSeen(page);
+	const section = await openFile(page, s.url, CALC);
+	const one = await ask(page, section, 3, "First question");
+	await expect(one.getByTestId("agent-message-ai")).toHaveText("First answer.");
+	const two = await ask(page, section, 3, "Second question", [0, 6]);
+	await expect(two.getByTestId("agent-message-ai")).toHaveText(
+		"Second answer.",
+	);
+	const [a, b] = [await viewportTop(one), await viewportTop(two)];
+	const lower = a > b ? one : two;
+	const other = a > b ? two : one;
+	// The server joins the conversation to the new thread before its answer
+	// reaches the page: the status poll (on that stored write) reads the
+	// agent threads again first, the conversation joined to a thread the
+	// page doesn't list yet. The post's answer waits for that read.
+	await page.route(/\/api\/r\/[^/]+\/threads(\?.*)?$/, async (route) => {
+		if (route.request().method() !== "POST") return route.fallback();
+		const answer = await route.fetch();
+		// A read asked from now on is one the join is in.
+		const read = page.waitForRequest(
+			(r) =>
+				r.method() === "GET" &&
+				/\/agent\/threads$/.test(new URL(r.url()).pathname),
+		);
+		// Shown again, the page reads the status at once (else its next poll).
+		await page.evaluate(() =>
+			document.dispatchEvent(new Event("visibilitychange")),
+		);
+		expect((await (await read).response())?.ok()).toBe(true);
+		await route.fulfill({ response: answer });
+	});
+	await postInPlace(page, section, lower);
+	await expect(section.getByTestId("agent-thread")).toHaveCount(1);
+	await expect(other).toBeVisible();
+});
