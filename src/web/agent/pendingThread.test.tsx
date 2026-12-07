@@ -656,7 +656,10 @@ describe("fix round 1", () => {
 			vi.fn(async (url: string, init?: RequestInit) =>
 				String(url).endsWith("/api/threads") && init?.method === "POST"
 					? new Response(JSON.stringify({ error: "no" }), { status: 422 })
-					: new Response("{}", { status: 200 }),
+					: // The refusal reads the agent threads again: as the page has them.
+						String(url).endsWith("/agent/threads")
+						? new Promise<Response>(() => {})
+						: new Response("{}", { status: 200 }),
 			),
 		);
 		show();
