@@ -285,7 +285,7 @@ describe("toReadClusters under a custom cluster layout (CAR-240)", () => {
 
 	it("counts the layout clusters the full diff shows: each to read while any of its parts is", () => {
 		// "a" cut in two: two to read, its unmarked lines in lines.
-		const split = core({ cuts: [{ before: ["n", 3], by: "me" }], joins: [] });
+		const split = core({ cuts: [{ o: null, n: 3, by: "me" }], joins: [] });
 		expect(toReadClusters(a, split, "clusters", false)).toBe(2);
 		expect(toReadClusters(a, split, "lines", false)).toBe(3);
 		// "a" and the carried "b" merged: one, its lines a's alone.

@@ -122,23 +122,7 @@ export interface SplitLine {
 	base?: number | null | "unknown";
 }
 
-/**
- * The picked or selected span's first and last changed rows in canonical
- * order (the file's display order, orderedRows); null without one. Context
- * lines name no changed row and are left out. The since view names a
- * removed line by its base line (`base`), and skips one with none (a line
- * only the compared patch set had is no row of this snapshot).
- */
-export function splitRows(
-	file: Pick<FileView, "clusters">,
-	lines: readonly SplitLine[],
-	since: boolean,
-): { from: LayoutRow; to: LayoutRow } | null {
-	const range = splitRange(file, lines, since);
-	return range && { from: range.from, to: range.to };
-}
-
-/** A picked line's layout row (splitRows), or null when it names none. */
+/** A picked line's layout row, or null when it names none. */
 function rowOf(l: SplitLine, since: boolean): LayoutRow | null {
 	if (l.side === "RIGHT") return ["n", l.line];
 	if (!since) return ["o", l.line];
@@ -146,39 +130,49 @@ function rowOf(l: SplitLine, since: boolean): LayoutRow | null {
 }
 
 /**
- * splitRows's first and last rows, and `has`: whether a line lands in the
- * cluster the split makes (every row between them in display order), what
- * side by side highlights before the scissors is pressed.
+ * Split cluster's edit for the picked or selected lines (CAR-240): the
+ * changed rows they name, which the split makes exactly one cluster
+ * (owner, 2026-12-07: "The scissors should cut what I ask exactly").
+ * Context lines name no changed row and are left out. The since view
+ * names a removed line by its base line (`base`), and skips one with none
+ * (a line only the compared patch set had is no row of this snapshot).
+ * `table`, side by side: the table's rows top down (rowsPicked), so the
+ * split takes every changed line of the rows the pick covers, and a side
+ * none of them has splits where the table showed it (`before`: the last
+ * line of each side on the rows above). `has`: whether a line goes in the
+ * new cluster. Null when the pick names no changed row.
  */
-export function splitRange(
+export function splitEdit(
 	file: Pick<FileView, "clusters">,
 	lines: readonly SplitLine[],
 	since: boolean,
-): { from: LayoutRow; to: LayoutRow; has: (l: SplitLine) => boolean } | null {
-	const o = orderedRows(file.clusters);
-	const at = new Map<string, number>();
-	o.rows.forEach((r, i) => {
-		at.set(rowKey(r), i);
-	});
-	let lo = Number.POSITIVE_INFINITY;
-	let hi = -1;
-	for (const l of lines) {
-		const row = rowOf(l, since);
-		const i = row && at.get(rowKey(row));
-		if (i === undefined || i === null) continue;
-		lo = Math.min(lo, i);
-		hi = Math.max(hi, i);
-	}
-	if (hi < 0) return null;
-	return {
-		from: o.rows[lo] as LayoutRow,
-		to: o.rows[hi] as LayoutRow,
-		has: (l) => {
+	table?: readonly (readonly SplitLine[])[],
+): {
+	edit: LayoutEdit & { op: "split" };
+	has: (l: SplitLine) => boolean;
+} | null {
+	const changed = new Set(orderedRows(file.clusters).rows.map(rowKey));
+	const rowsOf = (list: readonly SplitLine[]): LayoutRow[] =>
+		list.flatMap((l) => {
 			const row = rowOf(l, since);
-			const i = row && at.get(rowKey(row));
-			return i !== undefined && i !== null && i >= lo && i <= hi;
-		},
+			return row && changed.has(rowKey(row)) ? [row] : [];
+		});
+	const picked = table ? rowsPicked(table, lines) : lines;
+	const rows = rowsOf(picked);
+	if (rows.length === 0) return null;
+	const mine = new Set(rows.map(rowKey));
+	const has = (l: SplitLine) => {
+		const row = rowOf(l, since);
+		return row !== null && mine.has(rowKey(row));
 	};
+	if (!table) return { edit: { op: "split", rows }, has };
+	const first = table.findIndex((row) => row.some(has));
+	const above = rowsOf(table.slice(0, Math.max(first, 0)).flat());
+	const before = (["o", "n"] as const).flatMap((side) => {
+		const last = above.filter((r) => r[0] === side).at(-1);
+		return last ? [last] : [];
+	});
+	return { edit: { op: "split", rows, before }, has };
 }
 
 /**

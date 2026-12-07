@@ -158,10 +158,7 @@ describe("overlayCarries: the carried layout (CAR-240)", () => {
 	};
 	/** k1 cut between its removed and its added line. */
 	const split = {
-		cuts: [
-			{ before: ["o", 2] as const, by: "h" },
-			{ before: ["n", 2] as const, by: "h" },
-		],
+		cuts: [{ o: null, n: 2, by: "h" }],
 		joins: [],
 	};
 	const withLayout = (layout = split): RereviewAnswer => {

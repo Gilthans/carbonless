@@ -512,7 +512,7 @@ describe("a custom cluster layout (CAR-240)", () => {
 	const split: FileView = {
 		...file([four]),
 		additions: 4,
-		layout: { cuts: [{ before: ["n", 3], by: "me" }], joins: [] },
+		layout: { cuts: [{ o: null, n: 3, by: "me" }], joins: [] },
 	};
 
 	it("file row and header count layout clusters", () => {

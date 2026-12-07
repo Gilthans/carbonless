@@ -33,7 +33,8 @@ const source = () =>
 	orderedRows([cluster("X", 9, 0, 10, 3), cluster("Y", 17, 0, 20, 2)]);
 
 const IDENT: LayoutMap = { fromPath: "a.ts", head: null, base: null };
-const cut = (before: LayoutRow, by = "h") => ({ before, by });
+/** A two-sided cut: the first removed and added lines after it (null: none). */
+const cut = (o: number | null, n: number | null, by = "h") => ({ o, n, by });
 const join = (after: LayoutRow, before: LayoutRow, by = "h") => ({
 	after,
 	before,
@@ -43,23 +44,32 @@ const join = (after: LayoutRow, before: LayoutRow, by = "h") => ({
 describe("carryLayout (CAR-240, spec 'Carry')", () => {
 	it("identity carry keeps every valid entry", () => {
 		const stored: StoredLayout = {
-			cuts: [cut(["n", 10]), cut(["n", 11], "claude")],
+			cuts: [cut(null, 11, "claude"), cut(null, 21)],
 			joins: [join(["n", 12], ["n", 20], "claude")],
 		};
-		expect(carryLayout(stored, IDENT, source())).toEqual(stored);
+		expect(carryLayout(stored, IDENT, source(), source())).toEqual(stored);
 	});
 
-	it("a cut whose row was edited since drops", () => {
+	it("a cut whose line after it was edited since drops; the run stays the reviewer's", () => {
 		// Line 11 rewritten between the heads: no image.
 		const map: LayoutMap = {
 			...IDENT,
 			head: [{ oldStart: 11, oldCount: 1, newStart: 11, newCount: 1 }],
 		};
-		const stored = { cuts: [cut(["n", 11]), cut(["n", 12])], joins: [] };
-		expect(carryLayout(stored, map, source())).toEqual({
-			cuts: [cut(["n", 12])],
+		const stored = { cuts: [cut(null, 11), cut(null, 12)], joins: [] };
+		expect(carryLayout(stored, map, source(), source())).toEqual({
+			cuts: [cut(null, 12)],
 			joins: [],
 		});
+		// Its only cut dropped: its marker, so it stays one cluster.
+		expect(
+			carryLayout(
+				{ cuts: [cut(null, 11, "claude")], joins: [] },
+				map,
+				source(),
+				source(),
+			),
+		).toEqual({ cuts: [cut(null, 10, "claude")], joins: [] });
 	});
 
 	it("a cut moves with inserted lines above", () => {
@@ -73,8 +83,50 @@ describe("carryLayout (CAR-240, spec 'Carry')", () => {
 			cluster("Y", 17, 0, 22, 2),
 		]);
 		expect(
-			carryLayout({ cuts: [cut(["n", 11], "claude")], joins: [] }, map, target),
-		).toEqual({ cuts: [cut(["n", 13], "claude")], joins: [] });
+			carryLayout(
+				{ cuts: [cut(null, 11, "claude")], joins: [] },
+				map,
+				target,
+				source(),
+			),
+		).toEqual({ cuts: [cut(null, 13, "claude")], joins: [] });
+	});
+
+	it("a two-sided cut: a removed line maps by the bases, an added one by the heads", () => {
+		// Removed 5–6, added 4: the cut after o5 and n4.
+		const from = orderedRows([cluster("S", 5, 2, 4, 1)]);
+		const map: LayoutMap = {
+			...IDENT,
+			head: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 3 }],
+			base: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 3 }],
+		};
+		const target = orderedRows([cluster("D", 8, 2, 7, 1)]);
+		expect(
+			carryLayout({ cuts: [cut(6, null)], joins: [] }, map, target, from),
+		).toEqual({ cuts: [cut(9, null)], joins: [] });
+		// The heads moved its added side elsewhere: it no longer separates
+		// the same lines, so it drops (the run keeps its marker).
+		const moved: LayoutMap = {
+			...map,
+			head: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 7 }],
+		};
+		expect(
+			carryLayout({ cuts: [cut(6, null)], joins: [] }, moved, target, from),
+		).toEqual({ cuts: [cut(8, 7)], joins: [] });
+	});
+
+	it("an added line inserted inside a cluster stays on its side of the cut", () => {
+		// old 1–3 → new 1–3, cut after o1 and n1–2; the new head adds a line
+		// at 2: the new side's first line after (n3) is n4 now.
+		const from = orderedRows([cluster("A", 1, 3, 1, 3)]);
+		const map: LayoutMap = {
+			...IDENT,
+			head: [{ oldStart: 1, oldCount: 0, newStart: 2, newCount: 1 }],
+		};
+		const target = orderedRows([cluster("A", 1, 3, 1, 4)]);
+		expect(
+			carryLayout({ cuts: [cut(2, 3)], joins: [] }, map, target, from),
+		).toEqual({ cuts: [cut(2, 4)], joins: [] });
 	});
 
 	it("join that would span new lines drops", () => {
@@ -94,6 +146,7 @@ describe("carryLayout (CAR-240, spec 'Carry')", () => {
 				{ cuts: [], joins: [join(["n", 12], ["n", 20])] },
 				map,
 				target,
+				source(),
 			),
 		).toBeNull();
 	});
@@ -114,6 +167,7 @@ describe("carryLayout (CAR-240, spec 'Carry')", () => {
 				{ cuts: [], joins: [join(["n", 12], ["n", 20], "claude")] },
 				map,
 				target,
+				source(),
 			),
 		).toEqual({ cuts: [], joins: [join(["n", 12], ["n", 21], "claude")] });
 	});
@@ -126,32 +180,14 @@ describe("carryLayout (CAR-240, spec 'Carry')", () => {
 				{ cuts: [], joins: [join(["n", 12], ["n", 20])] },
 				IDENT,
 				target,
+				source(),
 			),
 		).toBeNull();
 	});
 
-	it("a removed row maps by the bases", () => {
-		// Removed lines 5–6; the new base has three lines more above them.
-		const from = { cuts: [cut(["o", 6])], joins: [] };
-		const map: LayoutMap = {
-			...IDENT,
-			// The heads moved too, by other lines: an "o" row never reads them.
-			head: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 7 }],
-			base: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 3 }],
-		};
-		const target = orderedRows([cluster("D", 8, 2, 7, 1)]);
-		expect(carryLayout(from, map, target)).toEqual({
-			cuts: [cut(["o", 9])],
-			joins: [],
-		});
-	});
-
 	it("all dropped → null", () => {
-		const target = orderedRows([cluster("D", 5, 2, 4, 1)]);
-		const stored = {
-			cuts: [cut(["o", 6]), cut(["n", 4])],
-			joins: [],
-		};
+		const from = orderedRows([cluster("D", 5, 2, 4, 1)]);
+		const stored = { cuts: [cut(6, 4)], joins: [] };
 		// The base file is new in the target base: no removed line maps; the
 		// added line maps onto an unchanged one.
 		expect(
@@ -162,20 +198,26 @@ describe("carryLayout (CAR-240, spec 'Carry')", () => {
 					base: "none",
 					head: [{ oldStart: 4, oldCount: 1, newStart: 4, newCount: 1 }],
 				},
-				target,
+				from,
+				from,
 			),
 		).toBeNull();
 		// Nothing maps onto a changed row of the target.
 		expect(
-			carryLayout(stored, IDENT, orderedRows([cluster("E", 30, 1, 30, 1)])),
+			carryLayout(
+				stored,
+				IDENT,
+				orderedRows([cluster("E", 30, 1, 30, 1)]),
+				from,
+			),
 		).toBeNull();
 	});
 
 	it("junk entries carry nothing, never throw", () => {
 		const junk = {
-			cuts: [{ before: ["x", 1] }, { before: ["n", -3] }, null],
+			cuts: [{ before: ["x", 1] }, { o: "n", n: -3 }, null],
 			joins: [{ after: ["n", 10] }],
 		} as unknown as StoredLayout;
-		expect(carryLayout(junk, IDENT, source())).toBeNull();
+		expect(carryLayout(junk, IDENT, source(), source())).toBeNull();
 	});
 });

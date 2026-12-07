@@ -53,12 +53,7 @@ import {
 	useMoveMode,
 	useMoveWrites,
 } from "./threadMove";
-import {
-	rowsPicked,
-	type SplitLine,
-	splitRange,
-	useLayoutEdit,
-} from "./useLayoutEdit";
+import { type SplitLine, splitEdit, useLayoutEdit } from "./useLayoutEdit";
 
 /**
  * The diff rows of file `path` as drawn, top down, each its code cells'
@@ -114,8 +109,9 @@ export interface BarTarget {
 	rendered?: boolean;
 	/**
 	 * Its lines as shown, picked or under the selection; none in a
-	 * rendered view. Split cluster starts from them: unified, their range;
-	 * side by side, every changed line of the rows they are on (rowsPicked).
+	 * rendered view. Split cluster makes them one cluster: unified, these
+	 * lines; side by side, every changed line of the rows they are on
+	 * (splitEdit).
 	 */
 	lines?: readonly SplitLine[];
 }
@@ -783,16 +779,16 @@ export function SelectionBar(props: {
 	const pickedNow = useRef(picked);
 	pickedNow.current = picked;
 	const since = props.since === true;
-	const { range, previewKeys } = useMemo(() => {
+	const { split: splitAt, previewKeys } = useMemo(() => {
 		const lines = pickedNow.current;
 		if (!editable || !file || !lines || !pickedKey) {
-			return { range: null, previewKeys: "" };
+			return { split: null, previewKeys: "" };
 		}
-		const rows = sbs && path ? tableRows(path) : null;
-		const r = splitRange(file, rows ? rowsPicked(rows, lines) : lines, since);
-		// What the split makes besides the picked lines (side by side: the
-		// display order can hold lines of rows outside the pick, a pair's
-		// halves sitting apart in it), outlined before the scissors.
+		const rows = sbs && path ? tableRows(path) : undefined;
+		const r = splitEdit(file, lines, since, rows);
+		// The lines of the picked rows besides the picked ones (side by
+		// side: a pick in one column takes its rows' other column too),
+		// outlined before the scissors.
 		const keys =
 			r && rows
 				? rows
@@ -802,9 +798,8 @@ export function SelectionBar(props: {
 						.sort()
 						.join(" ")
 				: "";
-		return { range: r, previewKeys: keys };
+		return { split: r?.edit ?? null, previewKeys: keys };
 	}, [editable, file, pickedKey, sbs, path, since]);
-	const splitAt = range && { from: range.from, to: range.to };
 	useEffect(() => {
 		setSplitPreview(
 			previewKeys && path
@@ -816,7 +811,7 @@ export function SelectionBar(props: {
 	const splitting = layout.pending === "split";
 	const split = () => {
 		if (!splitAt || layout.pending !== null) return;
-		void layout.run({ op: "split", ...splitAt }).then(clear);
+		void layout.run(splitAt).then(clear);
 	};
 	const run = (action: SelectionAction) => {
 		if (!target) return;

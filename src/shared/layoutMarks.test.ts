@@ -320,9 +320,23 @@ describe("split and merge change no mark (property)", () => {
 		fc.tuple(fc.constantFrom("o", "n", "x"), fc.integer({ min: -3, max: 80 })),
 	);
 	const layoutArb = fc.record({
-		cuts: fc.array(fc.record({ before: rowArb, by: fc.constant("h") }), {
-			maxLength: 8,
-		}),
+		// Two-sided cuts: a side's line (of any run), its end, or junk.
+		cuts: fc.array(
+			fc.record({
+				o: fc.oneof(
+					fc.constant(null),
+					fc.constantFrom(...rows.filter((r) => r[0] === "o").map((r) => r[1])),
+					fc.integer({ min: -3, max: 80 }),
+				),
+				n: fc.oneof(
+					fc.constant(null),
+					fc.constantFrom(...rows.filter((r) => r[0] === "n").map((r) => r[1])),
+					fc.integer({ min: -3, max: 80 }),
+				),
+				by: fc.constant("h"),
+			}),
+			{ maxLength: 8 },
+		),
 		joins: fc.array(
 			fc.record({ after: rowArb, before: rowArb, by: fc.constant("h") }),
 			{ maxLength: 4 },

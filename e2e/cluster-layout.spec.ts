@@ -392,30 +392,32 @@ test("Advanced off: no scissors or reset, but a stored custom layout still shows
 	await expect(boxes(again)).toHaveCount(4);
 });
 
-test("side by side: a range picked on the old numbers splits by the rows it covers, both columns; the highlight shows the cluster first", async ({
+/** Five rewritten pairs: old 12–16 → new 12–16, one cluster. */
+const FIVE_PAIRS = {
+	base: { [FILE]: text(core) },
+	files: [
+		{
+			message: "rewrite",
+			files: {
+				[FILE]: edit(core, {
+					12: "core 12 v1",
+					13: "core 13 v1",
+					14: "core 14 v1",
+					15: "core 15 v1",
+					16: "core 16 v1",
+				}),
+			},
+		},
+	],
+};
+
+test("side by side: a range picked on the old numbers splits exactly the rows it covers, both columns (owner, 2026-12-07)", async ({
 	page,
 	pr,
 	startCrb,
 	isMobile,
 }) => {
-	// Old 12–16 rewritten: five pairs, one cluster.
-	await pr({
-		base: { [FILE]: text(core) },
-		files: [
-			{
-				message: "rewrite",
-				files: {
-					[FILE]: edit(core, {
-						12: "core 12 v1",
-						13: "core 13 v1",
-						14: "core 14 v1",
-						15: "core 15 v1",
-						16: "core 16 v1",
-					}),
-				},
-			},
-		],
-	});
+	await pr(FIVE_PAIRS);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
 	await setSwitch(page, "Enable Advanced Features", true);
@@ -423,11 +425,9 @@ test("side by side: a range picked on the old numbers splits by the rows it cove
 	const section = await expand(page, FILE);
 	await expect(boxes(section)).toHaveCount(1);
 	// Old 13–15 picked: the rows they are on (owner, 2026-12-06: "split by
-	// the rows you see"), both columns. The display order keeps the five
-	// pairs' removed lines before their added ones, so the cluster that
-	// holds those rows also holds old 16 and new 12: they show outlined
-	// before the scissors (never picked: Comment keeps the pick's lines),
-	// so what the split makes shows first.
+	// the rows you see"), both columns. The other column's lines on those
+	// rows show outlined before the scissors (never picked: Comment keeps
+	// the pick's lines); nothing outside the rows.
 	const number = (side: "LEFT" | "RIGHT", n: number) =>
 		row(section, side, n)
 			.getByTestId(side === "LEFT" ? "old" : "new")
@@ -454,30 +454,68 @@ test("side by side: a range picked on the old numbers splits by the rows it cove
 		);
 	await expect
 		.poll(() => cellsWith("data-split-preview"))
-		.toEqual(["o16", "n12", "n13", "n14", "n15"].sort());
+		.toEqual(["n13", "n14", "n15"]);
 	expect(await cellsWith("data-picked")).toEqual(["o13", "o14", "o15"]);
 	await splitButton(page).click();
 	await expect(boxes(section)).toHaveCount(3);
-	// The cluster is what was highlighted, each pair still on its row.
+	// The cluster is exactly the picked rows, each pair still on its row;
+	// the rows above and below keep theirs.
 	expect(await boxRows(section)).toEqual([
-		["o12"],
-		["n12", "o13", "n13", "o14", "n14", "o15", "n15", "o16"],
-		["n16"],
+		["o12", "n12"],
+		["o13", "n13", "o14", "n14", "o15", "n15"],
+		["o16", "n16"],
 	]);
-	await expect(
-		section.locator('tr[data-testid="diff-line"][data-old-no="13"]'),
-	).toHaveAttribute("data-new-no", "13");
+	for (const n of [12, 13, 14, 15, 16]) {
+		await expect(
+			section.locator(`tr[data-testid="diff-line"][data-old-no="${n}"]`),
+		).toHaveAttribute("data-new-no", `${n}`);
+	}
 	// Every changed line still shows, once.
 	expect(await shownChanged(section)).toEqual(
 		[...range("o", 12, 16), ...range("n", 12, 16)].sort(),
 	);
 	// Unified, the same boxes (unified's own order inside each).
 	await sideBySide(page, false);
-	expect((await boxRows(section)).map((b) => [...b].sort())).toEqual([
-		["o12"],
-		["n12", "n13", "n14", "n15", "o13", "o14", "o15", "o16"],
-		["n16"],
+	expect(await boxRows(section)).toEqual([
+		["o12", "n12"],
+		["o13", "o14", "o15", "n13", "n14", "n15"],
+		["o16", "n16"],
 	]);
+	await expectNoPageOverflow(page);
+});
+
+test("unified: old lines alone picked inside a rewrite split exactly as shown (owner, 2026-12-07)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(FIVE_PAIRS);
+	const s = await startCrb();
+	const section = await open(page, s.url);
+	await expect(boxes(section)).toHaveCount(1);
+	// Unified shows the five removed lines, then the five added ones.
+	expect(await boxRows(section)).toEqual([
+		[...range("o", 12, 16), ...range("n", 12, 16)],
+	]);
+	await pick(section, "LEFT", 13, 15, isMobile);
+	await splitButton(page).click();
+	await expect(boxes(section)).toHaveCount(3);
+	// Exactly old 13–15; the added lines shown after them stay after.
+	expect(await boxRows(section)).toEqual([
+		["o12"],
+		["o13", "o14", "o15"],
+		["o16", ...range("n", 12, 16)],
+	]);
+	expect(await shownChanged(section)).toEqual(
+		[...range("o", 12, 16), ...range("n", 12, 16)].sort(),
+	);
+	// Ticking the middle box marks old 13–15 only.
+	await tick(section, "LEFT", 13);
+	await expect(section.locator("tr[data-reviewed]")).toHaveCount(3);
+	for (const n of [13, 14, 15]) {
+		await expect(row(section, "LEFT", n)).toHaveAttribute("data-reviewed");
+	}
 	await expectNoPageOverflow(page);
 });
 
@@ -602,8 +640,10 @@ test.describe("on crb's own serve", () => {
 		const patchset = stored?.patchset ?? "";
 		expect(patchset).not.toBe("");
 
+		// A two-sided cut on one side's line (the other side at its end).
 		const cut = (side: "o" | "n", line: number) => ({
-			before: [side, line],
+			o: side === "o" ? line : null,
+			n: side === "n" ? line : null,
 			by: "mallory",
 		});
 		const layout = (
@@ -662,11 +702,12 @@ test.describe("on crb's own serve", () => {
 			layout(everyRow, [], FILE, "ai"),
 			// rows that don't parse;
 			layout([cut("n", 0)], []),
-			layout([{ before: ["x", 12], by: "m" }], []),
-			layout([{ before: ["n", 1.5], by: "m" }], []),
-			layout([{ before: ["n", -3], by: "m" }], []),
-			layout([{ before: "n12", by: "m" }], []),
-			layout([{ before: ["n", 12], by: "m".repeat(200) }], []),
+			layout([{ o: "x", n: 12, by: "m" }], []),
+			layout([{ o: null, n: 1.5, by: "m" }], []),
+			layout([{ o: null, n: -3, by: "m" }], []),
+			layout([{ o: null, by: "m" }], []),
+			layout([{ before: ["n", 12], by: "m" }], []),
+			layout([{ o: null, n: 12, by: "m".repeat(200) }], []),
 			// a reset with a state on it;
 			{ ...layout(null, null), state: "reviewed" },
 			// another file's layout with a state, and one by auto.

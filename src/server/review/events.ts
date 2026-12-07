@@ -994,6 +994,10 @@ function parseLayoutRow(raw: unknown): LayoutRow | null {
 	return [raw[0], raw[1]];
 }
 
+/** A cut's side: a line number, or null (the run's end on that side). */
+const parseCutSide = (raw: unknown): number | null | undefined =>
+	raw === null ? null : isPosInt(raw) ? raw : undefined;
+
 /** A cut's or join's author: non-empty, at most MAX_LAYOUT_BY code points. */
 const isLayoutBy = (by: unknown): by is string =>
 	isStr(by) && [...by].length <= MAX_LAYOUT_BY;
@@ -1011,9 +1015,12 @@ function parseLayoutEntries(
 	const outCuts: LayoutCut[] = [];
 	for (const c of cuts) {
 		if (!isObj(c) || hasMarkField(c)) return null;
-		const before = parseLayoutRow(c.before);
-		if (!before || !isLayoutBy(c.by)) return null;
-		outCuts.push({ before, by: c.by });
+		const o = parseCutSide(c.o);
+		const n = parseCutSide(c.n);
+		if (o === undefined || n === undefined || (o === null && n === null))
+			return null;
+		if (!isLayoutBy(c.by)) return null;
+		outCuts.push({ o, n, by: c.by });
 	}
 	const outJoins: LayoutJoin[] = [];
 	for (const j of joins) {

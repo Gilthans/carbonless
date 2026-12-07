@@ -44,7 +44,8 @@ const fixture = (bRemoved = ["qqq"]) => {
 const keys = (clusters: readonly Cluster[], stored: unknown) =>
 	fileLayout(clusters, stored).clusters.map((c) => c.parts.map((p) => p.key));
 
-const cut = (before: LayoutRow) => ({ before, by: "human" });
+/** A two-sided cut: the first removed and added lines after it (null: none). */
+const cut = (o: number | null, n: number | null) => ({ o, n, by: "human" });
 const join = (after: LayoutRow, before: LayoutRow) => ({
 	after,
 	before,
@@ -71,8 +72,8 @@ describe("applyLayout", () => {
 	});
 
 	it("a cut in a run makes the run the reviewer's: only its stored cuts", () => {
-		const { clusters, o, rows } = fixture();
-		const stored = { cuts: [cut(rows[1] as LayoutRow)], joins: [] };
+		const { clusters, o } = fixture();
+		const stored = { cuts: [cut(2, 1)], joins: [] };
 		const r = applyLayout(o, stored);
 		expect(r.starts).toEqual([0, 1, 5]);
 		expect(r.custom).toBe(true);
@@ -80,8 +81,8 @@ describe("applyLayout", () => {
 	});
 
 	it("a cut on a run's first row marks the run, adds no boundary", () => {
-		const { clusters, o, rows } = fixture();
-		const stored = { cuts: [cut(rows[0] as LayoutRow)], joins: [] };
+		const { clusters, o } = fixture();
+		const stored = { cuts: [cut(1, 1)], joins: [] };
 		const r = applyLayout(o, stored);
 		expect(r.starts).toEqual([0, 5]);
 		expect(r.custom).toBe(true);
@@ -117,7 +118,7 @@ describe("applyLayout", () => {
 	it("a join and the marker at one gap: the join decides the gap", () => {
 		const { o, rows } = fixture();
 		const stored = {
-			cuts: [cut(rows[5] as LayoutRow)],
+			cuts: [cut(40, 40)],
 			joins: [join(rows[4] as LayoutRow, rows[5] as LayoutRow)],
 		};
 		const r = applyLayout(o, stored);
@@ -127,17 +128,75 @@ describe("applyLayout", () => {
 		expect(r.valid.joins).toHaveLength(1);
 	});
 
+	it("a cut is two-sided: each side splits at its own line", () => {
+		const { clusters, o } = fixture();
+		// o1 and n1 before it; o2, o3 and n2 after: not one stretch of the
+		// display order (o1 o2 n1 o3 n2), shown cluster by cluster.
+		const stored = { cuts: [cut(2, 2)], joins: [] };
+		const r = applyLayout(o, stored);
+		expect(r.cluster).toEqual([0, 1, 0, 1, 1, 2, 2]);
+		expect(r.order).toEqual([0, 2, 1, 3, 4, 5, 6]);
+		expect(r.starts).toEqual([0, 2, 5]);
+		const l = fileLayout(clusters, stored);
+		expect(l.order.map((x) => x.join(""))).toEqual([
+			"o1",
+			"n1",
+			"o2",
+			"o3",
+			"n2",
+			"o40",
+			"n40",
+		]);
+		expect(l.clusters.map((c) => c.parts)).toEqual([
+			[
+				{
+					key: "A",
+					lines: [
+						[0, 1],
+						[2, 3],
+					],
+				},
+			],
+			[
+				{ key: "A", lines: [[1, 2]] },
+				{ key: "B", lines: [[0, 2]] },
+			],
+			[{ key: "C", lines: [[0, 2]] }],
+		]);
+		expect(l.clusters.map((c) => c.id)).toEqual(["o1", "o2", "o40"]);
+	});
+
+	it("a cut with one side at the run's end, and crossing cuts: the first kept", () => {
+		const { o } = fixture();
+		// Every removed line before it, no added one: [o1 o2 o3] [n1 n2].
+		const ends = applyLayout(o, { cuts: [cut(null, 1)] });
+		expect(ends.cluster).toEqual([0, 0, 1, 0, 1, 2, 2]);
+		// (1 old, 1 new) and (2 old, 0 new) cross: the second drops.
+		const crossing = applyLayout(o, { cuts: [cut(2, 2), cut(3, 1)] });
+		expect(crossing.valid.cuts).toEqual([cut(2, 2)]);
+		expect(crossing.cluster).toEqual([0, 1, 0, 1, 1, 2, 2]);
+		// A chain stays, written in any order.
+		const chain = applyLayout(o, { cuts: [cut(3, 2), cut(2, 1)] });
+		expect(chain.valid.cuts).toEqual([cut(2, 1), cut(3, 2)]);
+		expect(chain.starts).toEqual([0, 1, 3, 5]);
+	});
+
 	it("bad entries dropped one by one", () => {
-		const { o, rows } = fixture();
-		const good = cut(rows[1] as LayoutRow);
+		const { o } = fixture();
+		const good = cut(2, 1);
 		const stored = {
 			cuts: [
-				{ before: [-1], by: "x" },
-				{ before: ["x", 3], by: "x" },
-				{ before: ["n", 1.5], by: "x" },
-				{ before: ["n", 20], by: "x" }, // an unchanged line
-				{ before: ["o", 0], by: "x" },
-				{ before: ["n", Number.NaN], by: "x" },
+				{ o: -1, n: null, by: "x" },
+				{ o: "3", n: null, by: "x" },
+				{ o: null, n: 1.5, by: "x" },
+				{ o: null, n: 20, by: "x" }, // an unchanged line
+				{ o: 0, n: null, by: "x" },
+				{ o: null, n: Number.NaN, by: "x" },
+				{ o: null, n: null, by: "x" }, // names no run
+				{ o: 2, by: "x" }, // a side missing
+				{ o: 1, n: 40, by: "x" }, // two runs
+				{ o: null, n: null, by: "x", at: "end" },
+				{ before: ["o", 2], by: "x" }, // not a cut
 				null,
 				{},
 				"o1",
@@ -170,7 +229,7 @@ describe("applyLayout", () => {
 	it("duplicates collapse", () => {
 		const { o, rows } = fixture();
 		const stored = {
-			cuts: [cut(rows[1] as LayoutRow), cut([...(rows[1] as LayoutRow)])],
+			cuts: [cut(2, 1), cut(2, 1)],
 			joins: [
 				join(rows[4] as LayoutRow, rows[5] as LayoutRow),
 				join(rows[4] as LayoutRow, rows[5] as LayoutRow),
@@ -182,8 +241,10 @@ describe("applyLayout", () => {
 	});
 
 	it("an empty file has no clusters", () => {
-		const r = applyLayout(orderedRows([]), { cuts: [cut(["n", 1])] });
+		const r = applyLayout(orderedRows([]), { cuts: [cut(null, 1)] });
 		expect(r).toEqual({
+			cluster: [],
+			order: [],
 			starts: [],
 			custom: false,
 			valid: { cuts: [], joins: [] },
@@ -204,9 +265,12 @@ describe("fileLayout", () => {
 			id({ joins: [join(rows[4] as LayoutRow, rows[5] as LayoutRow)] }),
 		).toEqual(["o1", `o${b.oldStart}`]);
 		// A cut elsewhere leaves B's cluster id alone.
-		expect(
-			id({ cuts: [cut(rows[3] as LayoutRow), cut(rows[6] as LayoutRow)] }),
-		).toEqual(["o1", `o${b.oldStart}`, "o40", "n40"]);
+		expect(id({ cuts: [cut(3, 2), cut(null, 40)] })).toEqual([
+			"o1",
+			`o${b.oldStart}`,
+			"o40",
+			"n40",
+		]);
 	});
 
 	it("a cluster with no removed line is named by its first added", () => {
@@ -237,8 +301,8 @@ describe("fileLayout", () => {
 	});
 
 	it("parts carry the cluster's line indexes, and lines add up", () => {
-		const { clusters, rows } = fixture();
-		const l = fileLayout(clusters, { cuts: [cut(rows[1] as LayoutRow)] });
+		const { clusters } = fixture();
+		const l = fileLayout(clusters, { cuts: [cut(2, 1)] });
 		expect(l.clusters.map((c) => c.parts)).toEqual([
 			[{ key: "A", lines: [[0, 1]] }],
 			[
@@ -261,10 +325,9 @@ describe("fileLayout", () => {
 			split: { key: "h", removedAt: 1, addedAt: 1, removed: 2 },
 		});
 		const cs = [a, b];
-		const rows = orderedRows(cs).rows;
 		const plain = fileLayout(cs, null).clusters;
 		expect(plain.map((c) => c.whitespaceOnly)).toEqual([true, undefined]);
-		const merged = fileLayout(cs, { cuts: [cut(rows[0] as LayoutRow)] });
+		const merged = fileLayout(cs, { cuts: [cut(1, 1)] });
 		expect(merged.clusters).toHaveLength(1);
 		expect(merged.clusters[0]?.whitespaceOnly).toBeUndefined();
 	});
@@ -295,7 +358,7 @@ describe("fileLayout", () => {
 		const { clusters, rows } = fixture();
 		const dup = clusters.map((c) => (c.key === "B" ? { ...c, key: "A" } : c));
 		const l = fileLayout(dup, {
-			cuts: [cut(rows[1] as LayoutRow)],
+			cuts: [cut(2, 1)],
 			joins: [join(rows[4] as LayoutRow, rows[5] as LayoutRow)],
 		});
 		expect(l.custom).toBe(false);
@@ -304,9 +367,9 @@ describe("fileLayout", () => {
 	});
 
 	it("memoized per clusters array and stored object", () => {
-		const { clusters, rows } = fixture();
+		const { clusters } = fixture();
 		expect(fileLayout(clusters, null)).toBe(fileLayout(clusters, undefined));
-		const stored = { cuts: [cut(rows[1] as LayoutRow)] };
+		const stored = { cuts: [cut(2, 1)] };
 		expect(fileLayout(clusters, stored)).toBe(fileLayout(clusters, stored));
 		expect(fileLayout(clusters, stored)).not.toBe(
 			fileLayout(clusters, { ...stored }),

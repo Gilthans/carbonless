@@ -10,11 +10,14 @@ import {
 } from "./whitespace";
 
 /**
- * The full diff under a custom cluster layout (CAR-240, spec "UI"): a
- * hunk's runs cut where their rows change layout cluster, so each layout
- * cluster draws as one box (its first segment) and a rail (the rest). A
- * view only: every row a run had is in exactly one segment, so no layout
- * can hide a line (CLAUDE.md, design principle 2).
+ * The full diff under a custom cluster layout (CAR-240, spec "UI"): each
+ * git hunk's changed lines shown cluster by cluster (a layout cluster is a
+ * range of the hunk's removed lines and one of its added lines, so it
+ * needn't be one stretch of the hunk's order), each cluster's rows in the
+ * order the hunk shows them; a run is cut where its rows change layout
+ * cluster, so each layout cluster draws as one box (its first segment) and
+ * a rail (the rest). A view only: every row a run had is in exactly one
+ * segment, so no layout can hide a line (CLAUDE.md, design principle 2).
  */
 
 export interface LayoutSegment {
@@ -55,94 +58,93 @@ const linesOf = (r: DiffRow): DiffLine[] =>
 		? [r.line]
 		: [r.del, r.add].filter((l): l is DiffLine => l !== undefined);
 
-const idOfLine = (idOf: LayoutOf, line: DiffLine): string =>
-	idOf(line)?.cluster.id ?? "";
+/**
+ * A row as rows of one layout cluster each: a `~` pair whose two lines
+ * are in two clusters becomes its two one-sided rows (a twin elsewhere).
+ */
+const ownRows = (r: DiffRow, idOf: LayoutOf): DiffRow[] =>
+	r.kind === "ws" && r.del && r.add && idOf(r.del) !== idOf(r.add)
+		? [
+				{ kind: "ws", del: r.del },
+				{ kind: "ws", add: r.add },
+			]
+		: [r];
 
-/** A row's layout cluster id ("" for none), or null when its two lines are in two. */
-function rowId(r: DiffRow, idOf: LayoutOf): string | null {
-	const ids = new Set(linesOf(r).map((l) => idOfLine(idOf, l)));
-	return ids.size === 1 ? ([...ids][0] as string) : null;
-}
-
-/** Every row's lines in one layout cluster, and each cluster's rows together. */
-function consecutive(rows: readonly DiffRow[], idOf: LayoutOf): boolean {
-	const done = new Set<string>();
-	let current: string | undefined;
-	for (const r of rows) {
-		const id = rowId(r, idOf);
-		if (id === null) return false;
-		if (id === current) continue;
-		if (current !== undefined) done.add(current);
-		if (done.has(id)) return false;
-		current = id;
-	}
-	return true;
+/**
+ * Each item's place in a git hunk's layout order: its layout cluster's
+ * rank, then where it showed. An item no layout cluster holds goes with
+ * the one before it (else first).
+ */
+function layoutSort<T>(
+	items: readonly T[],
+	lvOf: (x: T) => LayoutView | undefined,
+): T[] {
+	let last = -1;
+	const keyed = items.map((x, at) => {
+		const rank = lvOf(x)?.rank;
+		if (rank !== undefined) last = rank;
+		return { x, at, rank: rank ?? last + 0.5 };
+	});
+	return keyed.sort((a, b) => a.rank - b.rank || a.at - b.at).map((k) => k.x);
 }
 
 /**
- * A hunk's keyed runs cut at layout boundaries, in the rows hunkView shows.
- * A run whose layout clusters wouldn't each be consecutive (Ignore
- * whitespace on: a `~` row across a cut, a pair moved past one) comes back
- * plain: one row per line, in `plain`'s order (the hunk's view with Ignore
- * whitespace off, the order the layout cuts), else git's. Context runs and
- * lines no layout cluster holds stay runs as they are. `firstSeen`: the
- * layout clusters already shown above (grown here).
+ * A hunk's keyed runs cut at layout boundaries, in the rows hunkView
+ * shows: each stretch of keyed runs (a git hunk: context, or a changed
+ * run with no key, ends one) shown cluster by cluster, a segment per run
+ * and layout cluster. Context runs and runs no layout cluster holds stay
+ * as they are. `firstSeen`: the layout clusters already shown above
+ * (grown here).
  */
 export function layoutSegments(
 	view: HunkView,
 	idOf: LayoutOf,
 	firstSeen: Set<string>,
-	plain?: HunkView,
 ): (ViewRun | LayoutSegment)[] {
 	const out: (ViewRun | LayoutSegment)[] = [];
-	view.runs.forEach((run, i) => {
-		if (run.key === undefined) {
-			out.push(run);
+	let stretch: ViewRun[] = [];
+	const flush = () => {
+		const runs = stretch;
+		stretch = [];
+		const rows = runs.flatMap((run, ri) =>
+			run.rows.flatMap((r) => ownRows(r, idOf).map((row) => ({ row, ri }))),
+		);
+		const lvOf = (x: { row: DiffRow }) => idOf(linesOf(x.row)[0] as DiffLine);
+		if (!rows.some((x) => lvOf(x) !== undefined)) {
+			out.push(...runs);
 			return;
 		}
-		let rows = run.rows;
-		if (!consecutive(rows, idOf)) {
-			const alt = plain?.runs[i];
-			rows =
-				alt &&
-				alt.key === run.key &&
-				alt.lines.length === run.lines.length &&
-				alt.lines.every((l, j) => l === run.lines[j]) &&
-				alt.rows.every((r) => r.kind === "line")
-					? alt.rows
-					: run.lines.map((line): DiffRow => ({ kind: "line", line }));
-		}
-		// Cut wherever the layout cluster changes; a row of two clusters
-		// (only in rows that weren't consecutive, now one line each) can't be.
-		const pieces: { id: string; rows: DiffRow[] }[] = [];
-		for (const r of rows) {
-			const id = rowId(r, idOf) ?? "";
+		const pieces: { ri: number; lv?: LayoutView; rows: DiffRow[] }[] = [];
+		for (const x of layoutSort(rows, lvOf)) {
+			const lv = lvOf(x);
 			const last = pieces.at(-1);
-			if (last && last.id === id) last.rows.push(r);
-			else pieces.push({ id, rows: [r] });
-		}
-		if (pieces.length === 1 && pieces[0]?.id === "" && rows === run.rows) {
-			out.push(run);
-			return;
+			if (last && last.ri === x.ri && last.lv === lv) last.rows.push(x.row);
+			else pieces.push({ ri: x.ri, lv, rows: [x.row] });
 		}
 		for (const piece of pieces) {
+			const run = runs[piece.ri] as ViewRun;
 			const mine = new Set(piece.rows.flatMap(linesOf));
 			const part: ViewRun = {
 				...run,
 				lines: run.lines.filter((l) => mine.has(l)),
 				rows: piece.rows,
 			};
-			const lv = piece.id
-				? idOf(linesOf(piece.rows[0] as DiffRow)[0] as DiffLine)
-				: undefined;
-			if (!lv) {
+			if (!piece.lv) {
 				out.push(part);
 				continue;
 			}
-			out.push({ run: part, layout: lv, first: !firstSeen.has(piece.id) });
-			firstSeen.add(piece.id);
+			const id = piece.lv.cluster.id;
+			out.push({ run: part, layout: piece.lv, first: !firstSeen.has(id) });
+			firstSeen.add(id);
 		}
-	});
+	};
+	for (const run of view.runs) {
+		if (run.key === undefined) {
+			flush();
+			out.push(run);
+		} else stretch.push(run);
+	}
+	flush();
 	return out;
 }
 
@@ -150,8 +152,8 @@ export const isSegment = (x: ViewRun | LayoutSegment): x is LayoutSegment =>
 	"layout" in x;
 
 /**
- * The file's changed lines in the order the layout cuts (hunkView with
- * Ignore whitespace off), context and hunk edges between them, and where
+ * The file's changed lines in the layout's order (hunkView with Ignore
+ * whitespace off, each git hunk cluster by cluster), context and hunk edges between them, and where
  * each layout cluster sits: the context lines (and the gaps between hunks,
  * by the index of the hunk below) between two segments of one layout
  * cluster, which draw inside its bar; and the layout clusters each hunk's
@@ -168,25 +170,30 @@ function walk(hunks: readonly DisplayHunk[], idOf: LayoutOf) {
 	hunks.forEach((hunk, h) => {
 		before.push(new Set(seen));
 		if (h > 0) pendingGaps.push(h);
+		let stretch: DiffLine[] = [];
+		const flush = () => {
+			for (const line of layoutSort(stretch, idOf)) {
+				const lv = idOf(line);
+				if (lv && prev && lv.cluster.id === prev.cluster.id) {
+					for (const l of pendingLines) lines.set(l, lv);
+					for (const g of pendingGaps) gaps.set(g, lv);
+				}
+				if (lv) seen.add(lv.cluster.id);
+				prev = lv;
+				pendingLines = [];
+				pendingGaps = [];
+			}
+			stretch = [];
+		};
 		for (const run of hunkView(hunk.lines, false).runs) {
 			if (run.key === undefined) {
+				flush();
 				pendingLines.push(...run.lines);
 				continue;
 			}
-			for (const r of run.rows) {
-				for (const line of linesOf(r)) {
-					const lv = idOf(line);
-					if (lv && prev && lv.cluster.id === prev.cluster.id) {
-						for (const l of pendingLines) lines.set(l, lv);
-						for (const g of pendingGaps) gaps.set(g, lv);
-					}
-					if (lv) seen.add(lv.cluster.id);
-					prev = lv;
-					pendingLines = [];
-					pendingGaps = [];
-				}
-			}
+			stretch.push(...run.rows.flatMap(linesOf));
 		}
+		flush();
 	});
 	return { lines, gaps, before };
 }

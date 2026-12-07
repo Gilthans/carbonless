@@ -75,11 +75,13 @@ unreviewed until a human marks it, whatever layout is stored.**
 
 1. **Lines come from git, never from stored data.** The set of changed lines
    is the snapshot's, computed from the diff as today. A layout holds no
-   lines: only boundaries before named rows.
+   lines: only boundaries.
 2. **The assignment is total.** The display order is built from git's
    changed lines and holds each exactly once (checked, not assumed: a
    display order that doesn't is replaced by git's own order). Boundaries
-   only cut that sequence, so every line lands in exactly one cluster.
+   only cut each run's removed lines and its added lines, each a sequence
+   in its own order, at monotone points, so every line lands in exactly
+   one cluster.
    There is no code path where a line belongs to none.
 3. **Bad entries are dropped, one by one.** A cut or join that doesn't
    parse, names a line out of range, or names a line that isn't changed is
@@ -173,7 +175,14 @@ changes", and the document on CAR-32.
 ## Model
 
 Revised 2026-11-24 after a spike on realignment (see Approaches,
-"Realignment"): cuts are anchored to rows, not to two-sided positions.
+"Realignment"): cuts are anchored to rows. Revised again 2026-12-07 (owner
+QA 3): a cut is two-sided, anchored to a row on each side, so a split is
+always exactly the pick (owner: "The scissors should cut what I ask
+exactly. If necessary, it should perform multiple cuts in the background,
+but it should be exactly what I see. This needs to be true in side-by-side
+as well as in unified. Why can't we make both create the right split
+exactly as seen?"). Nothing had shipped, so the earlier one-sided format
+was replaced, not migrated.
 
 **Row.** A changed line of the file, named by its side and line number in
 the patch set's base or head: `["n", 42]` (added, head line 42) or
@@ -188,10 +197,21 @@ from git's changed lines, it holds each exactly once (rule 2).
 **Runs and gaps.** In display order, changed rows with no unchanged line
 between them form a **run**; unchanged lines between runs are a **gap**.
 
-**Cut.** A boundary just before a row, wherever that row is shown:
-`{ before: row }`. A removed line's cut moves with it: split a deleted
-function in two and realign it next to its moved copy later, and the split
-holds.
+**Sides of a run.** Inside a run, the removed lines and the added lines
+are each a sequence of their own, in line order. The display order
+interleaves them (a pair reads together) but keeps each side's order.
+
+**Cut.** A two-sided boundary in one run: a split point in its removed
+lines and one in its added lines, at once. Stored as `{ o, n }`: the
+first removed line after it (its base line) and the first added line
+after it (its head line), `null` for a side whose lines are all before it
+(the run's end there). A cut whose sides are the run's first lines (nothing
+before it) is the run's **marker** (below). A run's cuts are a chain,
+monotone on both sides, so a **cluster is a range of a run's removed lines
+plus a range of its added lines**, either of which may be empty. Every
+default piece is already of that shape. A removed line's cut moves with
+it: split a deleted function in two and realign it next to its moved copy
+later, and the split holds.
 
 **Join.** `{ after: rowA, before: rowB }`: names both sides of the gap it
 closes, so that gap no longer separates its two clusters. Valid only while
@@ -205,9 +225,9 @@ would merge what nobody chose to merge, so it drops instead.
 
 **Undo, not stacking** (owner, 2026-11-29: "Joining split cluster resets
 the split; splitting a joined cluster resets the join"). Joining at a
-stored cut removes the cut; splitting at a stored join removes the join; a
-cut where a default boundary already is stores nothing. A boundary never
-holds both a cut and a join.
+stored cut removes the cut; splitting at a stored join removes the join;
+an edit that leaves a run's boundaries at its defaults stores nothing for
+that run. A boundary never holds both a cut and a join.
 
 **Boundaries.** Clusters are cut at:
 - every gap, unless a join names both its sides;
@@ -216,11 +236,13 @@ holds both a cut and a join.
   whitespace-run cuts).
 
 **Layout.** For one file in one patch set: the sets of `cuts` and `joins`.
-Changed rows between two consecutive boundaries in display order form one
-cluster, so every cluster is **contiguous on screen** by construction. No
-cluster is ever only unchanged lines (a stretch with no changed row makes
-none), and no two overlap. A cluster that spans a gap shows the gap's
-unchanged lines inside it.
+In a run, the lines between two consecutive cuts on each side form one
+cluster; the page shows a run **cluster by cluster**, each cluster's rows in
+the display order (pairs read together), so every cluster is **contiguous
+on screen** by construction, in unified and in side by side alike (side by
+side builds its rows per cluster). No cluster is ever only unchanged lines
+(a stretch with no changed row makes none), and no two overlap. A cluster
+that spans a gap shows the gap's unchanged lines inside it.
 
 Why boundaries at gaps are implicit (builder check, my call): a stored
 layout then names only what the reviewer or agent changed. A new hunk in a
@@ -230,16 +252,19 @@ diff algorithm where it matters: a run the reviewer cut keeps exactly the
 reviewer's cuts, and a new default split never touches it.
 
 **Valid entry** (checked on read; an invalid one is dropped, rule 3): its
-row parses, is in range, and is a changed line on that side. Entries are a
-set: no order to get wrong, duplicates collapse, and a cut that falls where
-a boundary already is changes nothing.
+rows parse, are in range, and are changed lines on their sides; a cut's
+two sides are in one run, and it isn't at the run's end on both. A cut
+that crosses one of its run kept before it (before it on one side, after
+it on the other) is dropped too, so a run's cuts stay a chain. Duplicates
+collapse, and a cut that falls where a boundary already is changes
+nothing.
 
 **When matching changes** (a pairing update such as CAR-130 or CAR-221, and
 later a realignment, CAR-31/32/33). The layout takes as input the file's
 changed rows, their display order and their pairs, and nothing else, so it
 works whatever produces them:
-- A cut follows its row wherever that row is shown, and is dropped if the
-  row stops being a changed row (clusters only get coarser there).
+- A cut follows its rows wherever they are shown, and is dropped if one
+  stops being a changed row (clusters only get coarser there).
 - A join applies only while its two rows are adjacent changed rows with a
   gap between them; otherwise it is dropped (the clusters separate).
 - Every changed row lands in exactly one contiguous cluster for any row
@@ -257,12 +282,26 @@ are kept on CAR-32. The one constraint this feature relies on is
 principle 2: whatever realignment does, every line git shows as changed
 stays a line to review.
 
-**Writing a run's cuts.** The first edit that cuts inside a run stores that
-run's whole set of cuts as shown at that moment (its default whitespace
-cuts included), so from then on the run is the reviewer's, whatever the
-default does later. A cut on a run's first row marks the run as the
-reviewer's without adding a boundary (the gap above it is decided by its
-join), so a run merged back into one cluster stays one (planning, 2026-12-01).
+**Writing a run's cuts.** A run's stored cuts are its whole set: the first
+edit that cuts inside a run stores every boundary showing there at that
+moment (its default whitespace cuts included), so from then on the run is
+the reviewer's, whatever the default does later. The marker (a cut with
+nothing before it) marks the run as the reviewer's without adding a
+boundary (the gap above it is decided by its join); it is stored only when
+the run's set is empty, so a run merged back into one cluster stays one
+(planning, 2026-12-01).
+
+**A split is exact** (owner, 2026-12-07). Any pick, in unified or side by
+side, by line numbers or a text selection, is a contiguous range on each
+side of each run it touches (the display order and the side-by-side rows
+both keep each side in order). The split makes exactly that set one
+cluster: it puts a cut at the pick's two edges, removes the cuts inside
+it, and moves a cut that crosses it (before it on one side, after it on
+the other) to its edge on that side. Unpicked lines stay with the cluster
+they were in, as far as the order allows. A side the pick has no line on
+in a run splits where the view showed the pick: the lines of that side
+shown before the picked rows stay before, those after stay after. Across
+hunks a pick joins them, as before; each hunk's part is exact.
 
 **Default layout.** A file with no stored layout shows today's clusters
 (hunks cut at whitespace runs) and follows whatever the current algorithm
@@ -308,11 +347,17 @@ artifact"). So this feature adds no mark event and no mark translation:
   marks are (`overlayCarries`), so nothing reshapes when the first write
   lands. Home and MCP `progress` count the same clusters before and after.
 - **Carry.** When the next patch set starts, each file's layout is carried in
-  the same commit as the `carried` events: each entry's row maps through
+  the same commit as the `carried` events: each entry's rows map through
   the interdiff's line maps (head to head for an added line, base to base
-  for a removed one; identity when the base didn't move). A cut whose row
-  changed, vanished or is no longer a changed line is dropped (its two
-  clusters join). A join is kept only if both its rows map and are still
+  for a removed one; identity when the base didn't move). A two-sided cut
+  is kept only when both its sides still separate the same lines: each
+  side's first line after it maps onto a changed line of one run (a side
+  at its run's end: that side's last line maps onto the run's last line on
+  that side), and the cut still falls inside that run; otherwise it is
+  dropped (its two clusters join), as is one that would cross a cut kept
+  before it. A run whose cuts all drop keeps its marker, so it stays one
+  cluster. Dropping is always safe: it only joins clusters, never hides a
+  line. A join is kept only if both its rows map and are still
   adjacent changed rows with only a gap between them; otherwise it is
   dropped (its clusters separate), so a join never grows to cover lines
   the reviewer didn't join. New hunks are their own clusters
@@ -328,16 +373,17 @@ same change; read `docs/gitdb-design-principles.md` first):
 
 | Event | Fields |
 |---|---|
-| `cluster-layout` | `patchset`, `path`, `cuts`: a list of `{ before: row, by }`; `joins`: a list of `{ after: row, before: row, by }`; a row is `["n" | "o", line]`; `by` `"h"` or an agent name; or `null` for both (back to the default layout). The whole layout of that file; the latest per (`patchset`, `path`) wins. Event `by: "human"` or `"ai"` (with `agent`), whoever made this edit. |
+| `cluster-layout` | `patchset`, `path`, `cuts`: a list of `{ o, n, by }` (`o`, `n`: the first removed and added line after the cut, or `null`); `joins`: a list of `{ after: row, before: row, by }`; a row is `["n" | "o", line]`; `by` `"h"` or an agent name; or `null` for both (back to the default layout). The whole layout of that file; the latest per (`patchset`, `path`) wins. Event `by: "human"` or `"ai"` (with `agent`), whoever made this edit. |
 | `layout-carried` | `from`, `to`, `files`: list of `{ path, cuts, joins }` (as carried, already filtered, authors kept). `by: "auto"`, in the `patchset-started` commit. |
 
 Write rules (in `validateForWrite` and `parseEvent`, tested):
 - `cluster-layout` is `by: "human"` or `"ai"`, never `"auto"`; `layout-carried`
   only `"auto"`.
 - Neither carries a state field; one that does is dropped.
-- `cuts` and `joins` are arrays of at most 2,000 entries in all, each
-  row (`before`, and a join's `after`) a side (`"n"` or `"o"`) and a
-  positive integer, and `by` a short string.
+- `cuts` and `joins` are arrays of at most 2,000 entries in all; a cut's
+  `o` and `n` each a positive integer or `null`, not both `null`; a join's
+  rows a side (`"n"` or `"o"`) and a positive integer; and `by` a short
+  string.
   Anything else drops the event (the file shows its default layout). Read-time
   validity against the diff (Model) drops single entries.
 
@@ -386,26 +432,27 @@ data, and the invariant doesn't depend on the setting.
 
 The reviewer picks lines as they do for a new comment (line numbers, or a
 text selection). With Advanced on, the selection bar gains a **scissors**
-button, "Split cluster". The picked rows become one cluster, and the
-clusters they cut through are trimmed: a cut before the first picked row
-and one before the row after the last. Picking across two clusters makes
-the picked part one cluster, a split and a merge at once.
+button, "Split cluster". The picked rows become exactly one cluster
+(Model, "A split is exact"), and the clusters they cut through are
+trimmed. Picking across two clusters makes the picked part one cluster, a
+split and a merge at once.
+
+**Unified:** the cluster is the picked lines. Old 13–15 picked alone in a
+five-pair rewrite (o12–o16 shown before n12–n16) gives [o12] [o13–15]
+[o16 n12–16], exactly as unified showed it.
 
 **Side by side** (owner, 2026-12-06, "I agree with (b)": split by the rows
 you see). A pick in side by side, by line numbers or a text selection in
 either column, takes the rows it covers, from the first row holding a
-picked line to the last, and every changed line on them, both columns. The
-cluster is the display-order range from the first of those lines to the
-last. Where that range holds nothing more, the cluster is exactly the
-highlighted rows. Where it can't be (a block of consecutive pairs reads
-its removed lines before its added ones in that order, so the rows of
-part of the block are not one range), the range's other lines show
-outlined (dashed, apart from the pick's wash) before the scissors is
-pressed, so what the split makes shows first, never a different set
-after; they are never picked, so Comment still acts on the picked lines. Unified is unchanged: a pick there
-is its lines' range. (Scratch #15, old 16–18 picked: their rows o16, o17|n20,
-n21, o18|n22; the cluster is o16, n19, o17, n20, n21, o18, o19, n22, with
-n19 and o19 outlined.)
+picked line to the last, and every changed line on them, both columns:
+that set is the cluster (owner, 2026-12-07: "exactly what I see"). The
+other column's lines on those rows show outlined (dashed, apart from the
+pick's wash) before the scissors is pressed; they are never picked, so
+Comment still acts on the picked lines. Rows 13–15 of the five-pair
+rewrite give [o12 n12] [o13–15 n13–15] [o16 n16], every pair intact.
+Scratch #15 (old 12–19 → new 19–23, rows o12|n19, o13, o14, o15, o16,
+o17|n20, n21, o18|n22, o19|n23), old 16–18 picked: the cluster is o16,
+o17, n20, n21, o18, n22, and the rest stays [o12–15 n19] [o19 n23].
 
 ```
 before                                after "Split cluster" on 14–16
@@ -430,7 +477,11 @@ server's `merge` op stay, for agents. A merged cluster spanning a gap
 keeps the gap's context rows (and their "⋯ N lines" fold) inside its bar.
 
 Splitting where a join is removes the join, and splitting across a cut
-removes the cut (Model, "Undo, not stacking").
+removes the cut (Model, "Undo, not stacking"). The server's `split` takes
+a range in the layout's order (`from`, `to`: what unified shows; the MCP
+tool's form) or the picked rows themselves (`rows`, with `before`: the
+view's last line of each side above the pick, where a side the pick
+lacks splits; the page's form).
 
 In the file header, a **reset** button (Advanced on, custom layout only)
 returns the file to the default layout. Resetting writes `cuts: null`; no
@@ -476,7 +527,9 @@ Lines are picked by tapping numbers (as today); the bar's scissors are a
 
 The since view's pieces are also cut at the layout's cuts: a piece crossing
 a cut shows as two, each with its box. (My call: the reviewer's units hold in
-every view.)
+every view.) Each piece's lines group by their layout cluster, in the
+clusters' order; with two-sided cuts the layout's clusters are already in
+order on both sides, so named lines always group in order.
 
 The compared patch set's removed lines are no rows of the layout. Each
 goes in the layout cluster of the added line it pairs with (the pairing

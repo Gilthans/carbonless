@@ -31,8 +31,9 @@ const ctx = (oldNo: number, newNo: number): DiffLine => ({
 	text: `ctx ${newNo}`,
 });
 
-/** A stand-in layout cluster: only its id is read here. */
-const lv = (id: string) => ({ cluster: { id } }) as unknown as LayoutView;
+/** A stand-in layout cluster: only its id and its rank (A, B, … in order) are read here. */
+const lv = (id: string) =>
+	({ cluster: { id }, rank: id.charCodeAt(0) }) as unknown as LayoutView;
 
 /** Layout clusters by line, as a map the test fills. */
 function layoutBy(entries: [DiffLine, string][]): LayoutOf {
@@ -103,7 +104,42 @@ describe("layoutSegments", () => {
 		});
 	});
 
-	it("a two-sided ~ row split by a cut: the run comes back plain", () => {
+	it("a hunk shows cluster by cluster: a two-sided cluster isn't one stretch of it", () => {
+		// o1 o2 n1 n2 (git's order); A holds o1 and n1, B o2 and n2.
+		const [o1, o2, n1, n2] = [
+			del(1, "p"),
+			del(2, "q"),
+			add(1, "r"),
+			add(2, "s"),
+		];
+		const lines = [ctx(0, 0), o1, o2, n1, n2, ctx(3, 3)] as DiffLine[];
+		const idOf = layoutBy([
+			[o1 as DiffLine, "A"],
+			[n1 as DiffLine, "A"],
+			[o2 as DiffLine, "B"],
+			[n2 as DiffLine, "B"],
+		]);
+		const segs = layoutSegments(hunkView(lines, false), idOf, new Set()).filter(
+			isSegment,
+		);
+		expect(segs.map((s) => s.layout.cluster.id)).toEqual(["A", "B"]);
+		expect(segs.map((s) => s.run.rows.flatMap(linesOf))).toEqual([
+			[o1, n1],
+			[o2, n2],
+		]);
+		// The walk (bars, the clusters shown above) reads the same order:
+		// nothing inside a bar, both seen.
+		const hunk: DisplayHunk = {
+			oldStart: 0,
+			oldCount: 4,
+			newStart: 0,
+			newCount: 4,
+			lines,
+		};
+		expect(insideOf([hunk], idOf).size).toBe(0);
+	});
+
+	it("a two-sided ~ row split by a cut: its lines show apart, each a ~ row", () => {
 		// "\tx" and "  x" are whitespace-equal: one `~` row with the setting on.
 		const d = del(2, "\tx");
 		const a = add(2, "  x");
@@ -114,12 +150,12 @@ describe("layoutSegments", () => {
 			[d, "A"],
 			[a, "B"],
 		]);
-		const out = layoutSegments(on, idOf, new Set(), hunkView(lines, false));
+		const out = layoutSegments(on, idOf, new Set());
 		const segs = out.filter(isSegment);
 		expect(segs.map((s) => s.layout.cluster.id)).toEqual(["A", "B"]);
 		expect(segs.map((s) => s.run.rows)).toEqual([
-			[{ kind: "line", line: d }],
-			[{ kind: "line", line: a }],
+			[{ kind: "ws", del: d }],
+			[{ kind: "ws", add: a }],
 		]);
 		// Not cut, the `~` row stays as it is.
 		const one = layoutBy([
@@ -181,12 +217,7 @@ describe("layoutSegments", () => {
 	it("every changed line in exactly one segment", () => {
 		fc.assert(
 			fc.property(hunkArb, fc.boolean(), ({ lines, idOf }, ws) => {
-				const out = layoutSegments(
-					hunkView(lines, ws),
-					idOf,
-					new Set(),
-					hunkView(lines, false),
-				);
+				const out = layoutSegments(hunkView(lines, ws), idOf, new Set());
 				const shown = out.flatMap((x) => runOf(x).rows.flatMap(linesOf));
 				// Each line of the hunk once, none added.
 				expect(shown.length).toBe(lines.length);

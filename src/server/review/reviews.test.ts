@@ -1309,8 +1309,8 @@ describe("patch set n+1", () => {
 		const carried = {
 			path: "mod.ts",
 			cuts: [
-				{ before: ["o", 2] as const, by: "h" },
-				{ before: ["n", 2] as const, by: "claude" },
+				{ o: 2, n: null, by: "h" },
+				{ o: null, n: 2, by: "claude" },
 			],
 			joins: [],
 		};
@@ -2476,13 +2476,10 @@ describe("recordLayout (CAR-240)", () => {
 			["layout-carried", "auto"],
 			["cluster-layout", "human"],
 		]);
-		// Merged back: the default clusters, the run kept as the reviewer's
-		// by its marker cut alone.
+		// Merged back to the default clusters: nothing stored (undo, not a
+		// stack).
 		const merged = layoutOf(progress, otherSnap);
-		expect(merged).toEqual({
-			cuts: [{ before: rows()[0], by: "h" }],
-			joins: [],
-		});
+		expect(merged).toBeUndefined();
 		expect(
 			fileLayout(file().clusters, merged).clusters.map((c) => c.id),
 		).toEqual(ids());

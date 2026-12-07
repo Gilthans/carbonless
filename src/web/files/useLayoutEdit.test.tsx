@@ -16,8 +16,7 @@ import {
 	dismissLayoutRefusal,
 	rowsPicked,
 	type SplitLine,
-	splitRange,
-	splitRows,
+	splitEdit,
 	useLayoutEdit,
 } from "./useLayoutEdit";
 
@@ -70,7 +69,7 @@ const view = (f: FileView): ReviewView => ({
 /** k1: old 5–6 → new 5–6, shown in git order: o5 o6 n5 n6. */
 const plain = fileOf([cluster("k1")]);
 const split = fileOf([cluster("k1")], {
-	cuts: [{ before: ["o", 6], by: "human" }],
+	cuts: [{ o: 6, n: 5, by: "human" }],
 	joins: [],
 });
 
@@ -227,53 +226,44 @@ describe("LayoutToast (CAR-240)", () => {
 	});
 });
 
-describe("splitRows (CAR-240)", () => {
+describe("splitEdit (CAR-240)", () => {
 	const f = fileOf([cluster("k1")]);
+	const rowsOf = (lines: SplitLine[], since = false) => {
+		const r = splitEdit(f, lines, since);
+		return r && "rows" in r.edit ? r.edit.rows : null;
+	};
 
-	it("picks out of order give canonical first and last", () => {
-		// Display order: o5 o6 n5 n6.
+	it("the picked changed lines, exactly", () => {
 		expect(
-			splitRows(
-				f,
-				[
-					{ side: "RIGHT", line: 6 },
-					{ side: "LEFT", line: 5 },
-					{ side: "RIGHT", line: 5 },
-				],
-				false,
-			),
-		).toEqual({ from: ["o", 5], to: ["n", 6] });
-		expect(
-			splitRows(
-				f,
-				[
-					{ side: "RIGHT", line: 5 },
-					{ side: "LEFT", line: 6 },
-				],
-				false,
-			),
-		).toEqual({ from: ["o", 6], to: ["n", 5] });
+			rowsOf([
+				{ side: "RIGHT", line: 6 },
+				{ side: "LEFT", line: 5 },
+				{ side: "RIGHT", line: 5 },
+			]),
+		).toEqual([
+			["n", 6],
+			["o", 5],
+			["n", 5],
+		]);
 	});
 
 	it("context lines ignored", () => {
 		expect(
-			splitRows(
-				f,
-				[
-					{ side: "RIGHT", line: 4 },
-					{ side: "LEFT", line: 6 },
-					{ side: "RIGHT", line: 6 },
-					{ side: "RIGHT", line: 7 },
-				],
-				false,
-			),
-		).toEqual({ from: ["o", 6], to: ["n", 6] });
+			rowsOf([
+				{ side: "RIGHT", line: 4 },
+				{ side: "LEFT", line: 6 },
+				{ side: "RIGHT", line: 6 },
+				{ side: "RIGHT", line: 7 },
+			]),
+		).toEqual([
+			["o", 6],
+			["n", 6],
+		]);
 	});
 
 	it("since view maps removed lines by base, skips base null", () => {
 		expect(
-			splitRows(
-				f,
+			rowsOf(
 				[
 					// The compared patch set's line 9 is base line 5.
 					{ side: "LEFT", line: 9, base: 5 },
@@ -284,17 +274,20 @@ describe("splitRows (CAR-240)", () => {
 				],
 				true,
 			),
-		).toEqual({ from: ["o", 5], to: ["n", 5] });
+		).toEqual([
+			["o", 5],
+			["n", 5],
+		]);
 		// Its own number never names the row in the since view.
-		expect(splitRows(f, [{ side: "LEFT", line: 6, base: null }], true)).toBe(
+		expect(splitEdit(f, [{ side: "LEFT", line: 6, base: null }], true)).toBe(
 			null,
 		);
 	});
 
 	it("nothing changed picked → null", () => {
-		expect(splitRows(f, [], false)).toBeNull();
+		expect(splitEdit(f, [], false)).toBeNull();
 		expect(
-			splitRows(
+			splitEdit(
 				f,
 				[
 					{ side: "RIGHT", line: 2 },
@@ -347,8 +340,8 @@ describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026
 		expect(rowsPicked(rows, [R(99)]).map(name)).toEqual(["n99"]);
 	});
 
-	it("the cluster is the display-order range over them; `has` is what the highlight shows", () => {
-		// Five rewritten pairs: display order o12–o16, then n12–n16.
+	it("the cluster is exactly the rows' lines (owner, 2026-12-07); `has` is what the highlight shows", () => {
+		// Five rewritten pairs.
 		const five = fileOf([
 			cluster("k", {
 				oldStart: 12,
@@ -361,23 +354,38 @@ describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026
 			}),
 		]);
 		const rows = [12, 13, 14, 15, 16].map((n) => [L(n), R(n)]);
-		const lines = rowsPicked(rows, [L(13), L(14), L(15)]);
-		const r = splitRange(five, lines, false);
-		expect(r && [r.from, r.to]).toEqual([
-			["o", 13],
-			["n", 15],
-		]);
-		// Not exact: old 16 and new 12 sit between them in that order, so
-		// they are in the cluster, and highlighted before the scissors.
+		const r = splitEdit(five, [L(13), L(14), L(15)], false, rows);
+		expect(r?.edit).toEqual({
+			op: "split",
+			rows: [
+				["o", 13],
+				["n", 13],
+				["o", 14],
+				["n", 14],
+				["o", 15],
+				["n", 15],
+			],
+			// The view's last line of each side above the pick.
+			before: [
+				["o", 12],
+				["n", 12],
+			],
+		});
 		expect(
 			rows
 				.flat()
 				.filter((l) => r?.has(l))
 				.map(name)
 				.sort(),
-		).toEqual(["o13", "o14", "o15", "o16", "n12", "n13", "n14", "n15"].sort());
-		// Every row of the block: exact.
-		const all = splitRange(five, rowsPicked(rows, [L(12), L(16)]), false);
-		expect(rows.flat().filter((l) => all?.has(l))).toHaveLength(10);
+		).toEqual(["o13", "o14", "o15", "n13", "n14", "n15"].sort());
+		// Unified: the picked lines alone, no hint.
+		expect(splitEdit(five, [L(13), L(14), L(15)], false)?.edit).toEqual({
+			op: "split",
+			rows: [
+				["o", 13],
+				["o", 14],
+				["o", 15],
+			],
+		});
 	});
 });

@@ -949,6 +949,8 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			expect(merged.clusters.map((c) => c.lines).sort()).toEqual(
 				listed.clusters.map((c) => c.lines).sort(),
 			);
+			// Back at the default: nothing stored (undo, not a stack).
+			expect(merged.layout).toBe("default");
 			const end = await s.ok("progress");
 			expect(marks(end)).toEqual(marks(before));
 			expect(total(end)).toBe(total(before));
@@ -958,9 +960,10 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			})) as unknown as FileOut;
 			expect(reset.layout).toBe("default");
 			expect(marks(await s.ok("progress"))).toEqual(marks(before));
-			// The edits wrote layouts only: no mark event.
+			// The edits wrote layouts only, the reset none (nothing to reset):
+			// no mark event.
 			const written = (await events()).map((e) => e.type as string);
-			expect(written.filter((t) => t === "cluster-layout")).toHaveLength(3);
+			expect(written.filter((t) => t === "cluster-layout")).toHaveLength(2);
 			expect(written.filter((t) => MARKS.includes(t))).toHaveLength(markEvents);
 		});
 

@@ -786,8 +786,14 @@ export function answerRereview(
 			const stored = map && ps.layouts.get(map.fromPath);
 			const from = map && sourceAt.get(map.fromPath);
 			if (!map || !stored || !from) continue;
-			const { valid } = applyLayout(orderedRows(from.clusters), stored);
-			const carried = carryLayout(valid, map, orderedRows(file.clusters));
+			const source = orderedRows(from.clusters);
+			const { valid } = applyLayout(source, stored);
+			const carried = carryLayout(
+				valid,
+				map,
+				orderedRows(file.clusters),
+				source,
+			);
 			if (carried) layoutOf.set(file.path, carried);
 		}
 	}

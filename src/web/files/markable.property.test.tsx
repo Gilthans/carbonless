@@ -180,10 +180,23 @@ function layoutFor(
 	const o = orderedRows(clusters);
 	const n = o.rows.length;
 	const gaps = o.rows.flatMap((_, i) => (i > 0 && gapBefore(o, i) ? [i] : []));
+	// Two-sided cuts: a removed line and an added one (or null, a side's
+	// end), often of two runs (dropped); and forged sides.
+	const side = (k: "o" | "n", i: number) => {
+		const list = o.rows.filter((r) => r[0] === k).map((r) => r[1]);
+		const at = i % (list.length + 1);
+		return at === list.length ? null : list[at];
+	};
 	const cuts: unknown[] = [
-		...(n > 0 ? recipe.cuts.map((i) => o.rows[i % n]) : []),
-		...recipe.rawCuts,
-	].map((before) => ({ before, by: recipe.by }));
+		...(n > 0
+			? recipe.cuts.map((i) => ({ o: side("o", i), n: side("n", i >> 2) }))
+			: []),
+		...recipe.rawCuts.map((raw) =>
+			Array.isArray(raw) && raw[0] === "n"
+				? { o: null, n: raw[1] }
+				: { o: Array.isArray(raw) ? raw[1] : raw, n: null },
+		),
+	].map((c) => ({ ...c, by: recipe.by }));
 	const joins: unknown[] = [
 		...(gaps.length > 0
 			? recipe.joins.map((k) => {

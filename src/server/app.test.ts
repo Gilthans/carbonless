@@ -464,7 +464,7 @@ describe("API", () => {
 			const after: ReviewView = res.json();
 			expect(after.patchset).toBe(1);
 			expect(after.files.find((f) => f.path === "a.txt")?.layout).toEqual({
-				cuts: expect.arrayContaining([{ before: ["n", 2], by: "h" }]),
+				cuts: expect.arrayContaining([{ o: null, n: 2, by: "h" }]),
 				joins: [],
 			});
 			expect(after.progress.clusters.total).toBe(total + 1);

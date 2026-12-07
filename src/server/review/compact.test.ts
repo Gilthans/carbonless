@@ -386,10 +386,7 @@ describe("compactReview", () => {
 	it("compaction keeps layouts (CAR-240)", async () => {
 		const id = await seedReview(6);
 		const dan = progressRef(id, "dan");
-		const cut = (line: number) => ({
-			before: ["o", line] as ["o", number],
-			by: "h",
-		});
+		const cut = (line: number) => ({ o: line, n: null, by: "h" });
 		const layout = (
 			patchset: string,
 			path: string,

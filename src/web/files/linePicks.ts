@@ -101,10 +101,11 @@ function between(
 }
 
 /**
- * The lines Split cluster would put in the new cluster, by pickKey, in
- * file `path` (CAR-240, side by side): the bar works them out, the diff
- * highlights them as picked, so what is highlighted is what the scissors
- * make (owner, 2026-12-06). Null when there is no such preview.
+ * The lines Split cluster puts in the new cluster, by pickKey, in file
+ * `path` (CAR-240, side by side: every changed line of the picked rows,
+ * both columns): the bar works them out, the diff outlines those not
+ * picked, so what shows is what the scissors make (owner, 2026-12-06,
+ * 2026-12-07). Null when there is no such preview.
  */
 export interface SplitPreview {
 	path: string;

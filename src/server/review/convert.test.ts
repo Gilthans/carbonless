@@ -216,10 +216,7 @@ function review(): CrbEvent[] {
 
 describe("convertLegacy", () => {
 	it("keeps layouts as they are, and sameProgress tells layouts apart (CAR-240)", () => {
-		const cut = (line: number) => ({
-			before: ["o", line] as ["o", number],
-			by: "h",
-		});
+		const cut = (line: number) => ({ o: line, n: null, by: "h" });
 		const layout = (revision: string, path: string, line: number) =>
 			ev(
 				newEvent("cluster-layout", "dan", {

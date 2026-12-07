@@ -226,7 +226,7 @@ describe("validateForWrite", () => {
 
 	it("refuses a cluster-layout or layout-carried event over the size cap (CAR-240)", () => {
 		const huge = "p".repeat(5 * 1024 * 1024);
-		const cut = { before: ["n", 1] as const, by: "h" };
+		const cut = { o: null, n: 1, by: "h" };
 		const layout = newEvent("cluster-layout", "dan", {
 			patchset: "r",
 			path: huge,
@@ -1263,7 +1263,7 @@ describe("glossary events", () => {
 
 describe("cluster-layout and layout-carried", () => {
 	const agent = { name: "claude", version: "1" };
-	const cuts = [{ before: ["n", 4] as ["n", number], by: "octo" }];
+	const cuts = [{ o: null, n: 4, by: "octo" }];
 	const joins = [
 		{
 			after: ["o", 2] as ["o", number],
@@ -1302,7 +1302,7 @@ describe("cluster-layout and layout-carried", () => {
 		expect(() => validateForWrite(e as CrbEvent)).toThrow();
 	};
 	const many = (n: number) =>
-		Array.from({ length: n }, (_, i) => ({ before: ["n", i + 1], by: "o" }));
+		Array.from({ length: n }, (_, i) => ({ o: null, n: i + 1, by: "o" }));
 
 	it("drops and refuses what breaks the rules", () => {
 		bad({ ...human, by: "auto" });
@@ -1318,15 +1318,22 @@ describe("cluster-layout and layout-carried", () => {
 			cuts: many(1000),
 			joins: many(1001).map((c) => ({
 				after: ["o", 1],
-				before: c.before,
+				before: ["n", c.n],
 				by: "o",
 			})),
 		});
-		for (const row of [["x", 1], ["n", 0], ["n", 1.5], ["n"]]) {
-			bad({ ...human, cuts: [{ before: row, by: "o" }] });
+		for (const side of [
+			{ o: "x", n: null },
+			{ o: 0, n: null },
+			{ o: null, n: 1.5 },
+			{ o: null },
+			{ o: null, n: null },
+			{ before: ["n", 1] },
+		]) {
+			bad({ ...human, cuts: [{ ...side, by: "o" }] });
 		}
-		bad({ ...human, cuts: [{ before: ["n", 1], by: "x".repeat(81) }] });
-		bad({ ...human, cuts: [{ before: ["n", 1], by: "" }] });
+		bad({ ...human, cuts: [{ o: null, n: 1, by: "x".repeat(81) }] });
+		bad({ ...human, cuts: [{ o: null, n: 1, by: "" }] });
 		bad({ ...human, cuts: null, joins });
 		bad({ ...carried, from: 2, to: 2 });
 		bad({ ...carried, files: [{ path: "a", cuts: null, joins: null }] });
@@ -1336,7 +1343,7 @@ describe("cluster-layout and layout-carried", () => {
 		const by = "\u{1F600}".repeat(80);
 		const e = newEvent("cluster-layout", "octo", {
 			...base,
-			cuts: [{ before: ["n", 1], by }],
+			cuts: [{ o: null, n: 1, by }],
 			joins: [],
 		});
 		expect(() => validateForWrite(e)).not.toThrow();
@@ -1365,7 +1372,8 @@ describe("cluster-layout and layout-carried", () => {
 
 	it("measured: a 10-cut event is under 600 bytes", () => {
 		const tenCuts = Array.from({ length: 10 }, (_, i) => ({
-			before: ["n", 100 + i] as ["n", number],
+			o: null,
+			n: 100 + i,
 			by: "octo",
 		}));
 		const e = newEvent("cluster-layout", "octo", {

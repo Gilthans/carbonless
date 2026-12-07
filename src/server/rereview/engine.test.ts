@@ -183,12 +183,9 @@ describe("the engine", () => {
 		});
 	});
 
-	/** a.txt at PS1: two runs, each cut in two, and a join across the gap. */
+	/** a.txt at PS1: its first run cut between o2 and n2, and a join across the gap. */
 	const LAYOUT = {
-		cuts: [
-			{ before: ["o", 2] as const, by: "h" },
-			{ before: ["n", 2] as const, by: "h" },
-		],
+		cuts: [{ o: null, n: 2, by: "h" }],
 		joins: [
 			{ after: ["n", 2] as const, before: ["o", 30] as const, by: "claude" },
 		],
@@ -223,12 +220,7 @@ describe("the engine", () => {
 			ps1,
 			marked(ps1),
 			null,
-			new Map([
-				[
-					"a.txt",
-					{ cuts: [{ before: ["n", 35] as const, by: "h" }], joins: [] },
-				],
-			]),
+			new Map([["a.txt", { cuts: [{ o: null, n: 35, by: "h" }], joins: [] }]]),
 		);
 		const none = answerRereview(traced, junk, [], target);
 		expect(none.start).not.toHaveProperty("layoutCarried");

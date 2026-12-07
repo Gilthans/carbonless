@@ -28,6 +28,8 @@ interface PartView {
  */
 export interface LayoutView {
 	cluster: LayoutCluster;
+	/** Its place in the file's layout order (0, 1, …): the page shows them so. */
+	rank: number;
 	view: ClusterView;
 	parts: PartView[];
 }
@@ -148,7 +150,7 @@ function buildViews(
 			if (whole && p.lines.length > 0) parts.push({ whole, lines: p.lines });
 		}
 		if (parts.length === 0) continue;
-		out.push({ cluster: lc, view: viewOf(lc, parts), parts });
+		out.push({ cluster: lc, rank: out.length, view: viewOf(lc, parts), parts });
 	}
 	return out;
 }

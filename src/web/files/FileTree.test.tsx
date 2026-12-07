@@ -1701,7 +1701,7 @@ describe("FileTree: a custom cluster layout (CAR-240)", () => {
 					state: "unreviewed",
 				},
 			],
-			layout: { cuts: [{ before: ["n", 3], by: "me" }], joins: [] },
+			layout: { cuts: [{ o: null, n: 3, by: "me" }], joins: [] },
 		};
 		const plain = file(1, "src/x/plain.ts", ["unreviewed"]);
 		render(

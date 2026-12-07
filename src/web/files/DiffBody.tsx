@@ -803,8 +803,9 @@ interface Picker {
 	keys: ReadonlySet<string>;
 	/**
 	 * Side by side, Advanced on: the lines Split cluster would also put in
-	 * the new cluster (linePicks.ts SplitPreview), by pickKey. Their own
-	 * outline, never a pick: Comment acts on the picked lines alone.
+	 * the new cluster (linePicks.ts SplitPreview: the picked rows' other
+	 * column), by pickKey. Their own outline, never a pick: Comment acts on
+	 * the picked lines alone.
 	 */
 	preview: ReadonlySet<string>;
 	/** The number button in the tab order, by `stopOf`. */
@@ -4529,12 +4530,7 @@ function HunkRows(props: {
 			: undefined;
 		const shown = hunkView(hunk.lines, ignoreWhitespace, starts);
 		const cut: (ViewRun | LayoutSegment)[] = lineLayout
-			? layoutSegments(
-					shown,
-					lineLayout,
-					new Set(shownAbove),
-					ignoreWhitespace ? hunkView(hunk.lines, false) : undefined,
-				)
+			? layoutSegments(shown, lineLayout, new Set(shownAbove))
 			: shown.runs;
 		const runs = cut.map((x) => {
 			const seg = isSegment(x) ? x : undefined;

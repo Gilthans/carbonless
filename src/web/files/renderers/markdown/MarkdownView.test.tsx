@@ -770,8 +770,8 @@ describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
 	const R_EDITS: Edit[] = [{ key: "k1", new: [3, 8] }];
 	const split: StoredLayout = {
 		cuts: [
-			{ before: ["n", 5], by: "h" },
-			{ before: ["n", 7], by: "h" },
+			{ o: null, n: 5, by: "h" },
+			{ o: null, n: 7, by: "h" },
 		],
 		joins: [],
 	};
@@ -957,9 +957,18 @@ describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
 			),
 		);
 		const layoutArb = fc.record({
-			cuts: fc.array(fc.record({ before: rowArb, by: fc.constant("h") }), {
-				maxLength: 8,
-			}),
+			cuts: fc.array(
+				rowArb.chain((r) =>
+					fc.record({
+						o: fc.constantFrom(r[0] === "o" ? r[1] : null, null),
+						n: fc.constantFrom(r[0] === "n" ? r[1] : null, 5, null),
+						by: fc.constant("h"),
+					}),
+				),
+				{
+					maxLength: 8,
+				},
+			),
 			joins: fc.array(
 				fc.oneof(
 					fc.integer({ min: 1, max: rows.length - 1 }).map((i) => ({

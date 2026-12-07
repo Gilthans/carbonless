@@ -8,7 +8,7 @@ import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { buildSnapshot } from "../server/diff/snapshot";
 import { gapBefore, type LayoutRow, orderedRows, rowKey } from "./displayOrder";
 import type { DiffRow } from "./hunkPairs";
-import { applyLayout, fileLayout } from "./layout";
+import { applyLayout, editLayout, fileLayout, type LayoutEdit } from "./layout";
 import { fromIndexes, size } from "./lineRanges";
 import type { orderRun } from "./pairOrder";
 import type { Cluster } from "./types";
@@ -192,7 +192,19 @@ function storedArb(cs: readonly Cluster[], foreign: readonly LayoutRow[]) {
 	const gaps = rows.flatMap((r, i) =>
 		i > 0 && o.run[i] !== o.run[i - 1] ? [[rows[i - 1], r] as const] : [],
 	);
-	const validCutArb = row.map((before) => ({ before, by: "human" }));
+	const side = (k: "o" | "n") =>
+		fc.oneof(
+			fc.constant(null),
+			fc.constantFrom(
+				...rows.filter((r) => r[0] === k).map((r) => r[1]),
+				...(rows.some((r) => r[0] === k) ? [] : [1]),
+			),
+		);
+	const validCutArb = fc.record({
+		o: side("o"),
+		n: side("n"),
+		by: fc.constant("human"),
+	});
 	const validJoinArb = fc.oneof(
 		gaps.length > 0
 			? fc
@@ -207,7 +219,12 @@ function storedArb(cs: readonly Cluster[], foreign: readonly LayoutRow[]) {
 			cuts: manyOf(
 				fc.oneof(
 					validCutArb,
-					bad.map((before) => ({ before, by: "x" })),
+					fc.record({
+						o: fc.anything(),
+						n: fc.anything(),
+						by: fc.constant("x"),
+					}),
+					bad.map((r) => ({ o: r, n: null, by: "x" })),
 					fc.anything(),
 				),
 			),
@@ -263,55 +280,81 @@ function check(
 	expect(layout.clusters.reduce((n, c) => n + c.lines, 0)).toBe(
 		lineClusters.reduce((n, c) => n + c.lines, 0),
 	);
-	// Each layout cluster is a contiguous stretch of rows, in order.
-	const at = new Map<string, number>();
-	o.rows.forEach((_, i) => {
-		at.set(`${cs[o.piece[i] as number]?.key}:${o.line[i]}`, i);
+	// In each run, each layout cluster is a range of its removed lines and
+	// one of its added lines, the clusters in order on both sides; and the
+	// layout's order shows them cluster by cluster.
+	const clusterOfRow = new Map<string, number>();
+	layout.clusters.forEach((lc, k) => {
+		for (const p of lc.parts) {
+			const c = cs.find((x) => x.key === p.key) as Cluster;
+			for (const [s, e] of p.lines) {
+				for (let i = s; i < e; i++) {
+					clusterOfRow.set(
+						rowKey(
+							i < c.removed.length
+								? ["o", c.oldStart + i]
+								: ["n", c.newStart + i - c.removed.length],
+						),
+						k,
+					);
+				}
+			}
+		}
 	});
-	let next = 0;
-	for (const lc of layout.clusters) {
-		const idx = lc.parts
-			.flatMap((p) =>
-				p.lines.flatMap(([s, e]) =>
-					Array.from({ length: e - s }, (_, k) => at.get(`${p.key}:${s + k}`)),
-				),
-			)
-			.sort((x, y) => (x as number) - (y as number));
-		expect(idx).toEqual(Array.from({ length: lc.lines }, (_, k) => next + k));
-		next += lc.lines;
+	expect(clusterOfRow.size).toBe(o.rows.length);
+	for (const run of new Set(o.run)) {
+		for (const side of ["o", "n"] as const) {
+			const ks = o.rows
+				.filter((r, i) => o.run[i] === run && r[0] === side)
+				.sort((x, y) => x[1] - y[1])
+				.map((r) => clusterOfRow.get(rowKey(r)) as number);
+			ks.forEach((k, i) => {
+				if (i > 0) expect(k).toBeGreaterThanOrEqual(ks[i - 1] as number);
+			});
+		}
 	}
-	expect(next).toBe(o.rows.length);
+	expect(layout.order.map(rowKey).sort()).toEqual(o.rows.map(rowKey).sort());
+	layout.order.forEach((r, i) => {
+		const k = clusterOfRow.get(rowKey(r)) as number;
+		if (i > 0) {
+			const prev = clusterOfRow.get(
+				rowKey(layout.order[i - 1] as LayoutRow),
+			) as number;
+			expect(k === prev || k === prev + 1).toBe(true);
+		}
+	});
 	// The layout's starts match its clusters, and its valid entries alone
 	// give the same layout.
 	if (new Set(lineClusters.map((c) => c.key)).size === lineClusters.length) {
 		expect(applied.starts.length).toBe(layout.clusters.length);
-		expect(applyLayout(o, applied.valid).starts).toEqual(applied.starts);
-		expect(applyLayout(o, applied.valid).custom).toBe(applied.custom);
+		const again = applyLayout(o, applied.valid);
+		expect(again.cluster).toEqual(applied.cluster);
+		expect(again.custom).toBe(applied.custom);
 	}
-	expect(new Set(applied.valid.cuts.map((c) => rowKey(c.before))).size).toBe(
+	expect(new Set(applied.valid.cuts.map((c) => `${c.o}:${c.n}`)).size).toBe(
 		applied.valid.cuts.length,
 	);
-	// Stored entries land at their rows' positions in this order (spec: a
-	// cut follows its row wherever it is shown), whatever the pairing.
+	// A valid cut names changed lines of one run.
 	const index = new Map(o.rows.map((r, i) => [rowKey(r), i]));
-	const starts = new Set(applied.starts);
-	const cutIndexes = new Set<number>();
 	for (const c of applied.valid.cuts) {
-		const i = index.get(rowKey(c.before)) as number;
-		expect(i).toBeDefined();
-		cutIndexes.add(i);
-		if (!gapBefore(o, i)) expect(starts.has(i)).toBe(true);
+		const runs = new Set(
+			[
+				c.o === null ? undefined : index.get(`o${c.o}`),
+				c.n === null ? undefined : index.get(`n${c.n}`),
+			]
+				.filter((i) => i !== undefined)
+				.map((i) => o.run[i as number]),
+		);
+		expect(runs.size).toBe(1);
 	}
 	for (const j of applied.valid.joins) {
 		const i = index.get(rowKey(j.before)) as number;
 		expect(i).toBeDefined();
 		expect(gapBefore(o, i)).toBe(true);
-		expect(starts.has(i)).toBe(false);
-	}
-	const customRuns = new Set([...cutIndexes].map((i) => o.run[i]));
-	for (const i of applied.starts) {
-		if (!gapBefore(o, i) && customRuns.has(o.run[i]))
-			expect(cutIndexes.has(i)).toBe(true);
+		// The run above's last cluster goes on as this run's first.
+		const of = (run: number | undefined) =>
+			applied.cluster.filter((_, x) => o.run[x] === run);
+		expect(Math.min(...of(o.run[i]))).toBe(Math.max(...of(o.run[i - 1])));
 	}
 }
 
@@ -341,6 +384,190 @@ describe("layout: every changed line in exactly one cluster", () => {
 				},
 			),
 			{ numRuns: 200 },
+		);
+	});
+});
+
+/** Each layout cluster's rows, as sets of row keys. */
+const clusterSets = (cs: readonly Cluster[], stored: unknown): Set<string>[] =>
+	fileLayout(cs, stored).clusters.map((lc) => {
+		const out = new Set<string>();
+		for (const p of lc.parts) {
+			const c = cs.find((x) => x.key === p.key) as Cluster;
+			for (const [s, e] of p.lines) {
+				for (let i = s; i < e; i++) {
+					out.add(
+						rowKey(
+							i < c.removed.length
+								? ["o", c.oldStart + i]
+								: ["n", c.newStart + i - c.removed.length],
+						),
+					);
+				}
+			}
+		}
+		return out;
+	});
+
+/**
+ * A layout's side-by-side table, as the page draws it with no pairs:
+ * each git hunk cluster by cluster, each cluster's piece's lines a row per
+ * place (its i-th removed line beside its i-th added one).
+ */
+function table(cs: readonly Cluster[], stored: unknown): LayoutRow[][][] {
+	const o = orderedRows(cs);
+	const layout = fileLayout(cs, stored);
+	const at = new Map(o.rows.map((r, i) => [rowKey(r), i]));
+	const runs: LayoutRow[][][] = [];
+	let segment: LayoutRow[] = [];
+	let key = "";
+	const flush = () => {
+		if (segment.length === 0) return;
+		const olds = segment.filter((r) => r[0] === "o");
+		const news = segment.filter((r) => r[0] === "n");
+		const rows: LayoutRow[][] = [];
+		for (let i = 0; i < Math.max(olds.length, news.length); i++) {
+			rows.push([olds[i], news[i]].filter((r) => r !== undefined));
+		}
+		(runs[runs.length - 1] as LayoutRow[][]).push(...rows);
+		segment = [];
+	};
+	const sets = clusterSets(cs, stored);
+	let run = -1;
+	for (const r of layout.order) {
+		const i = at.get(rowKey(r)) as number;
+		const k = sets.findIndex((s) => s.has(rowKey(r)));
+		const next = `${o.run[i]}:${k}:${o.piece[i]}`;
+		if (next !== key) flush();
+		if (o.run[i] !== run) {
+			run = o.run[i] as number;
+			runs.push([]);
+		}
+		key = next;
+		segment.push(r);
+	}
+	flush();
+	return runs;
+}
+
+/** Some splits to start from: random unified picks inside one run. */
+function startFrom(cs: readonly Cluster[], picks: [number, number][]) {
+	const o = orderedRows(cs);
+	let stored: unknown = null;
+	for (const [x, y] of picks) {
+		const order = fileLayout(cs, stored).order;
+		const a = x % order.length;
+		const b = Math.min(order.length - 1, a + (y % 6));
+		const r = editLayout(
+			o,
+			cs,
+			stored,
+			{ op: "split", from: order[a] as LayoutRow, to: order[b] as LayoutRow },
+			"h",
+		);
+		if (r.ok) stored = r.layout;
+	}
+	return stored;
+}
+
+describe("split: the cluster is exactly the pick (owner, 2026-12-07)", () => {
+	const unique = () =>
+		files.filter(
+			(cs) =>
+				new Set(cs.filter((c) => c.kind === "lines").map((c) => c.key)).size ===
+				cs.filter((c) => c.kind === "lines").length,
+		);
+	const exact = (
+		cs: readonly Cluster[],
+		stored: unknown,
+		edit: LayoutEdit,
+		want: readonly LayoutRow[],
+	) => {
+		const o = orderedRows(cs);
+		const r = editLayout(o, cs, stored, edit, "h");
+		expect(r.ok).toBe(true);
+		if (!r.ok) return;
+		const sets = clusterSets(cs, r.layout);
+		const keys = new Set(want.map(rowKey));
+		expect(
+			sets.some(
+				(s) => s.size === keys.size && [...keys].every((k) => s.has(k)),
+			),
+		).toBe(true);
+		// Every line once, each side in order (the invariant check).
+		check(cs, r.layout, () => undefined);
+		// The same pick again changes nothing.
+		const again = editLayout(o, cs, r.layout, edit, "h");
+		expect(again.ok && again.changed).toBe(false);
+	};
+
+	it("a contiguous pick in the unified order, as a range or as rows", () => {
+		const all = unique();
+		fc.assert(
+			fc.property(
+				fc.nat({ max: all.length - 1 }),
+				fc.array(fc.tuple(fc.nat(), fc.nat()), { maxLength: 3 }),
+				fc.nat(),
+				fc.nat(),
+				(k, before, x, y) => {
+					const cs = all[k] as Cluster[];
+					const stored = startFrom(cs, before);
+					const order = fileLayout(cs, stored).order;
+					const a = x % order.length;
+					const b = a + (y % (order.length - a));
+					const want = order.slice(a, b + 1);
+					exact(
+						cs,
+						stored,
+						{
+							op: "split",
+							from: order[a] as LayoutRow,
+							to: order[b] as LayoutRow,
+						},
+						want,
+					);
+					exact(cs, stored, { op: "split", rows: [...want] }, want);
+				},
+			),
+			{ numRuns: 150 },
+		);
+	});
+
+	it("a contiguous pick of side-by-side rows in one hunk", () => {
+		const all = unique();
+		fc.assert(
+			fc.property(
+				fc.nat({ max: all.length - 1 }),
+				fc.array(fc.tuple(fc.nat(), fc.nat()), { maxLength: 3 }),
+				fc.nat(),
+				fc.nat(),
+				fc.nat(),
+				(k, before, h, x, y) => {
+					const cs = all[k] as Cluster[];
+					const stored = startFrom(cs, before);
+					const runs = table(cs, stored);
+					const rows = runs[h % runs.length] as LayoutRow[][];
+					const a = x % rows.length;
+					const b = a + (y % (rows.length - a));
+					const want = rows.slice(a, b + 1).flat();
+					const above = rows.slice(0, a).flat();
+					const last = (side: "o" | "n") =>
+						above.filter((r) => r[0] === side).at(-1);
+					exact(
+						cs,
+						stored,
+						{
+							op: "split",
+							rows: want,
+							before: [last("o"), last("n")].filter(
+								(r): r is LayoutRow => r !== undefined,
+							),
+						},
+						want,
+					);
+				},
+			),
+			{ numRuns: 150 },
 		);
 	});
 });

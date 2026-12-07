@@ -2294,7 +2294,7 @@ function parseLayoutBody(body: unknown): {
 		throw fail(`path must be at most ${MAX_LAYOUT_PATH} characters`);
 	}
 	if (typeof edit !== "object" || edit === null) throw fail("edit is required");
-	const { op, from, to, ids } = edit as Record<string, unknown>;
+	const { op, from, to, ids, rows, before } = edit as Record<string, unknown>;
 	const row = (r: unknown, name: string): LayoutRow => {
 		if (
 			!Array.isArray(r) ||
@@ -2307,6 +2307,27 @@ function parseLayoutBody(body: unknown): {
 		}
 		return [r[0], r[1] as number];
 	};
+	if (op === "split" && rows !== undefined) {
+		const list = (x: unknown, name: string): LayoutRow[] => {
+			if (!Array.isArray(x)) throw fail(`${name} must be an array`);
+			// A pick's changed lines, a file's at most.
+			if (x.length > MAX_SPLIT_ROWS) {
+				throw fail(`At most ${MAX_SPLIT_ROWS} ${name}`);
+			}
+			return x.map((r) => row(r, name));
+		};
+		const picked = list(rows, "rows");
+		if (picked.length === 0) throw fail("rows must not be empty");
+		return {
+			revision,
+			path,
+			edit: {
+				op,
+				rows: picked,
+				...(before === undefined ? {} : { before: list(before, "before") }),
+			},
+		};
+	}
 	if (op === "split") {
 		return {
 			revision,
@@ -2329,6 +2350,8 @@ function parseLayoutBody(body: unknown): {
 	if (op === "reset") return { revision, path, edit: { op } };
 	throw fail("op must be split, merge or reset");
 }
+
+const MAX_SPLIT_ROWS = 50_000;
 
 function parseStatesBody(body: unknown): {
 	revision: string;

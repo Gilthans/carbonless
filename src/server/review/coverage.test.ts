@@ -777,14 +777,14 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 				joins,
 			}),
 		);
-	const split: LayoutCut[] = [{ before: ["o", 3], by: "h" }];
+	const split: LayoutCut[] = [{ o: 3, n: null, by: "h" }];
 
 	it("FileView.layout only on the patch set's own revision", () => {
 		const events = [
 			started(1, REV),
 			layout(REV, "a.ts", split),
 			started(2, REV2),
-			layout(REV2, "b.ts", [{ before: ["n", 6], by: "h" }]),
+			layout(REV2, "b.ts", [{ o: null, n: 6, by: "h" }]),
 		];
 		const progress = foldProgress(events);
 		const ps1 = realBuild(snapOf(REV), progress);
@@ -798,7 +798,7 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 		const ps2 = realBuild(snapOf(REV2), progress);
 		expect(ps2.files.map((f) => f.layout)).toEqual([
 			undefined,
-			{ cuts: [{ before: ["n", 6], by: "h" }], joins: [] },
+			{ cuts: [{ o: null, n: 6, by: "h" }], joins: [] },
 		]);
 		// A revision that is no patch set: no layout at all.
 		const other = realBuild(snapOf("c".repeat(64)), progress);
@@ -817,7 +817,14 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 			),
 		) as fc.Arbitrary<LayoutRow>;
 		const by = fc.constantFrom("h", "claude", "");
-		const cuts = fc.array(fc.record({ before: row, by }), { maxLength: 12 });
+		const side = fc.oneof(
+			fc.constant(null),
+			fc.integer({ min: 1, max: 60 }),
+			fc.integer({ min: -3, max: 1e9 }),
+		);
+		const cuts = fc.array(fc.record({ o: side, n: side, by }), {
+			maxLength: 12,
+		});
 		const joins = fc.array(fc.record({ after: row, before: row, by }), {
 			maxLength: 12,
 		});
@@ -864,7 +871,14 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 			),
 		) as fc.Arbitrary<LayoutRow>;
 		const by = fc.constantFrom("h", "claude", "", "auto");
-		const cuts = fc.array(fc.record({ before: row, by }), { maxLength: 10 });
+		const side = fc.oneof(
+			fc.constant(null),
+			fc.integer({ min: 1, max: 60 }),
+			fc.integer({ min: -3, max: 1e9 }),
+		);
+		const cuts = fc.array(fc.record({ o: side, n: side, by }), {
+			maxLength: 10,
+		});
 		const joins = fc.array(fc.record({ after: row, before: row, by }), {
 			maxLength: 10,
 		});
@@ -1056,7 +1070,7 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 										files: [
 											{
 												path: "a.ts",
-												cuts: [{ before: ["o", 3], by: "h" }],
+												cuts: [{ o: 3, n: null, by: "h" }],
 												joins: [],
 											},
 										],
@@ -1068,7 +1082,7 @@ describe("buildReviewView and cluster layouts (CAR-240)", () => {
 					],
 					[
 						[
-							[layout(REV, "b.ts", [{ before: ["n", 6], by: "h" }])],
+							[layout(REV, "b.ts", [{ o: null, n: 6, by: "h" }])],
 							[
 								newEvent("line-marks", "dan", {
 									patchset: REV,

@@ -154,7 +154,7 @@ describe("coverageOf (CAR-240)", () => {
 		{
 			patchset: REV,
 			path: "a.ts",
-			cuts: [{ before: ["o", 3], by: "h" }],
+			cuts: [{ o: 3, n: null, by: "h" }],
 			joins: [],
 		},
 		"human",

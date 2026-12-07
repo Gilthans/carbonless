@@ -339,7 +339,7 @@ Initial event types:
 | progress | `patchset-started` | patch set number, snapshot id (`revision`), merge base, head; optional, from re-review on: `since` (the patch set it follows, a smaller number), `shape` (`S1`, `S3`, `S4a`, `S4b`, `S4c`, `S5`, `S6`, `S7`), `baseBranch` (GitHub's base branch name then), `interdiff` (`available` or `unavailable`) |
 | progress | `line-marks` | snapshot id (`patchset`), `files`: a list of `{ path, marks }`, each mark `{ state, old?, new?, reason? }`: these lines of the file (real numbers; `old` the patch set's merge base, `new` its head; old-side line 0 the file-level change) take `state` (`reviewed`, `crossed-off`, or `unreviewed`), in order; see "Line marks" (CAR-373) |
 | progress | `marks-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, fromPath?, rule, state, check, old?, fromOld?, new?, fromNew? }`, each side's lines in `to` taking `state` (`reviewed` or `crossed-off`) from as many lines in `from`, paired in order; `rule` `exact`, `rename` or `lines`; `check` a 16-hex hash of the source lines' text; the `from*` fields written only when they differ; see "Line marks" |
-| progress | `cluster-layout` | snapshot id (`patchset`), file `path`, `cuts`: a list of `{ before: row, by }`, `joins`: a list of `{ after: row, before: row, by }` (a row is `["n" \| "o", line]`: an added line by its head line, a removed one by its base line; `by` `"h"` or an agent's name), or both `null` to reset the file to the default layout; `by: "human"` or `"ai"` (with `agent`), whoever made this edit; the whole layout of that file, the latest wins; see "Cluster layouts" (CAR-240) |
+| progress | `cluster-layout` | snapshot id (`patchset`), file `path`, `cuts`: a list of `{ o, n, by }` (a two-sided cut in a run: `o` the first removed line after it by its base line, `n` the first added line after it by its head line, `null` for a side with none after it), `joins`: a list of `{ after: row, before: row, by }` (a row is `["n" \| "o", line]`: an added line by its head line, a removed one by its base line; `by` `"h"` or an agent's name), or both `null` to reset the file to the default layout; `by: "human"` or `"ai"` (with `agent`), whoever made this edit; the whole layout of that file, the latest wins; see "Cluster layouts" (CAR-240) |
 | progress | `layout-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, cuts, joins }`, each file's layout as carried (already filtered, authors kept); `by: "auto"`, in the `patchset-started` commit; see "Cluster layouts" |
 | progress | `cluster-state` | **read only since CAR-373**, but for the one reset in "Line marks": snapshot id (`patchset`), cluster identity hash, file path, state (`unreviewed`, `reviewed`, `crossed-off`), optional reason for crossed off |
 | progress | `carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `rule` (`exact` or `rename`), `states`: a list of `{ key, fromKey, state }`, one per cluster carried under that rule, `state` being `reviewed` or `crossed-off`; `fromKey` is written only when it differs from `key` (absent means equal: the reader fills it in) |
@@ -375,7 +375,7 @@ a reader drops what breaks them:
   `lines`, its state `reviewed` or `crossed-off`, a 16-hex `check`, and
   each side's lines as many as their source lines; at most 2,000 entries
   and 200,000 ranges an event. One bad entry drops the event.
-- `cluster-layout` must have `by: "human"` or `"ai"`, never `"auto"`, and an `ai` one names its `agent`. `cuts` and `joins` are both arrays or both `null` (a reset); at most 2,000 entries in all per file; every row is `[side, line]` with side `"n"` or `"o"` and a positive integer line; an entry's `by` is a string of at most 80 code points (a longer one is cut to it by the writer, not refused). A `state`, `lines` or `reviewed` field anywhere in the event or its entries drops the whole event: a layout can never hold a mark.
+- `cluster-layout` must have `by: "human"` or `"ai"`, never `"auto"`, and an `ai` one names its `agent`. `cuts` and `joins` are both arrays or both `null` (a reset); at most 2,000 entries in all per file; a cut's `o` and `n` are each a positive integer line or `null`, not both `null`; every join row is `[side, line]` with side `"n"` or `"o"` and a positive integer line; an entry's `by` is a string of at most 80 code points (a longer one is cut to it by the writer, not refused). A `state`, `lines` or `reviewed` field anywhere in the event or its entries drops the whole event: a layout can never hold a mark.
 - `layout-carried` must have `by: "auto"`, `from < to`, and is written only in the `patchset-started` commit. Its files follow the same entry rules; at most 20,000 entries in all per event (`MAX_LAYOUT_CARRIED_ENTRIES`), packed across events by `packLayoutCarries` like `marks-carried`. A mark field drops the event.
 - `validateForWrite` refuses a `cluster-layout` or `layout-carried` event over 4 MiB, like `line-marks` and `marks-carried`.
 - `cluster-state` must have `by: "human"`.
@@ -640,41 +640,55 @@ A review's clusters are git's hunks cut at whitespace-only runs. A
 reviewer or an agent can split any cluster into several and merge a run of
 adjacent ones; that is stored as a **layout** per file and patch set, a
 layer over git's hunks. Marks stay on lines (see "Line marks"), so a layout
-holds no lines and no state: only boundaries before named rows. The
-invariant (every changed line of the comparison appears in exactly one
-cluster, unreviewed until a human marks it, whatever layout is stored)
-holds by construction, because lines always come from git and a layout
-only cuts their display order (`docs/product-rules.md`, "A layout can't
-hide a change").
+holds no lines and no state: only boundaries. The invariant (every changed
+line of the comparison appears in exactly one cluster, unreviewed until a
+human marks it, whatever layout is stored) holds by construction, because
+lines always come from git and a layout only cuts each run's two sides
+(`docs/product-rules.md`, "A layout can't hide a change").
 
 **Model.** A row is a changed line named by side and line number: `["n",
 42]` (added, head line 42) or `["o", 17]` (removed, base line 17). These
 never change for a patch set. In display order (the file's order, with
 removed lines where the current pairing shows them), changed rows with no
 unchanged line between them are a run and the unchanged lines between runs
-a gap. A **cut** (`before`) is a boundary just before a row. A **join**
-(`after`, `before`) names both rows around a gap and closes it, so the gap
+a gap. In a run, the removed lines and the added lines are each a sequence
+of their own (by line number). A **cut** (`o`, `n`) is two-sided: a split
+point in each, named by the first removed and the first added line after
+it (`null`: the side's lines are all before it). So a cluster is a range
+of a run's removed lines plus a range of its added lines, either possibly
+empty, and a run's cuts are monotone on both sides (owner, 2026-12-07:
+"The scissors should cut what I ask exactly"). A **join** (`after`,
+`before`) names both rows around a gap (the last row of the run above and
+the first of the run below, in the display order) and closes it, so the gap
 doesn't separate its two clusters. Clusters are cut at every gap unless a
 join closes it, and inside a run at its stored cuts when the layout holds
 any cut in that run; a run with no stored cut takes today's default split.
 A file with no stored layout is the default, and follows whatever the
-current algorithm is.
+current algorithm is. The page shows a run cluster by cluster, each
+cluster's rows in the display order.
 
 **Reading.** Each entry is checked against the diff on read: one that
 doesn't parse, names a line out of range, or a line that isn't changed is
-dropped (two clusters join or separate, never fewer lines), and a join
+dropped (two clusters join or separate, never fewer lines), as is a cut
+whose two sides are in two runs, one at a run's end on both sides, or one
+that crosses a cut of its run kept before it (before it on one side, after
+it on the other); and a join
 applies only while its two rows are adjacent changed rows with only a gap
 between them. A display order that doesn't hold each changed line exactly
 once is replaced by git's own.
 
-**Writing a run's cuts.** The first edit that cuts inside a run stores the
-run's whole set of cuts as shown at that moment (its default cuts
-included), so the run stays the reviewer's whatever the default does later.
-A cut on a run's first row adds no boundary: it is the run marker, so a run
-merged back into one cluster stays custom instead of reverting to the
-default split. Edits undo rather than stack: joining at a stored cut removes
-the cut, splitting at a stored join removes the join, and a cut where a
-default boundary already is stores nothing. A boundary never holds both.
+**Writing a run's cuts.** A run's stored cuts are its whole set: the first
+edit that cuts inside a run stores every boundary showing there at that
+moment (its default cuts included), so the run stays the reviewer's
+whatever the default does later. A cut with nothing before it (the run's
+first lines on both sides) adds no boundary: it is the run marker, stored
+only when the run's set is empty, so a run merged back into one cluster
+stays custom instead of reverting to the default split. Edits undo rather
+than stack: an edit that leaves a run's boundaries at its defaults stores
+none for it, joining at a stored cut removes the cut, and splitting at a
+stored join removes the join. A boundary never holds both. A split makes
+exactly the picked lines one cluster: its two edges become cuts, the cuts
+inside it go, and one crossing it moves to its edge on that side.
 Each cut and join keeps who made it (`h` or the agent's name) as data;
 nothing on screen shows it.
 
@@ -696,9 +710,13 @@ events past its cap), `by: "auto"`:
   row head to head, a removed row base to base (`"none"`, a file new in the
   base, maps none). A row inside a changed region of the interdiff maps
   nowhere.
-- A **cut** is kept when its row maps to a changed row of the new patch set
-  (a run's marker cut included, so a run whose real cuts all drop stays one
-  cluster). A dropped cut joins its two clusters.
+- A **cut** is kept only when both its sides still separate the same
+  lines: each side's first line after it maps onto a changed line of one
+  run of the new patch set (a side at its run's end: the side's last line
+  maps onto that run's last line on that side), and it still falls inside
+  that run; one that would cross a cut kept before it drops. A run whose
+  cuts all drop keeps its marker, so it stays one cluster. A dropped cut
+  joins its two clusters.
 - A **join** is kept only when both its rows map and are still adjacent
   changed rows with only a gap between them, so a join never grows over
   lines nobody joined. Otherwise it is dropped and its clusters separate.
@@ -2013,7 +2031,9 @@ file is one entry whatever its blocks (the old table below counted one
 100 KiB deflated, a piece's commit under 1 KiB, the carry under 50 KiB raw.
 
 **Cluster layouts** (CAR-240), measured 2026-12-03. A `cluster-layout`
-event with 10 cuts is 577 bytes of JSON. A
+event with 10 cuts is 577 bytes of JSON. Two-sided cuts (`{ o, n, by }`,
+2026-12-07) are no bigger: ten of them are 301 to 311 bytes of JSON
+against 331 for ten `{ before, by }`, so the figures below hold. A
 10-file review, built in a throwaway repo (10 files of 120 lines, each
 with a 60-line hunk changed) and driven through `ReviewService.recordLayout`
 (the same path as the page and MCP): each file's hunk split into three

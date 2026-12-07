@@ -3896,7 +3896,7 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 		const { onMark, onToggle } = show(
 			{
 				...file([A]),
-				layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+				layout: { cuts: [{ o: null, n: 5, by: "me" }], joins: [] },
 			},
 			sixAdded,
 		);
@@ -3964,7 +3964,7 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 		show(
 			{
 				...file([{ ...A, reviewedLines: [[3, 6]] }]),
-				layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+				layout: { cuts: [{ o: null, n: 5, by: "me" }], joins: [] },
 			},
 			sixAdded,
 		);
@@ -4070,12 +4070,12 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 		const seen: string[][][] = [];
 		for (const [layout, onMark] of [
 			// No layout drawn: no way to mark one.
-			[{ cuts: [{ before: ["n", 5], by: "me" }], joins: [] }, false],
+			[{ cuts: [{ o: null, n: 5, by: "me" }], joins: [] }, false],
 			// None stored, and one none of whose entries takes effect.
 			[undefined, true],
 			[
 				{
-					cuts: [{ before: ["n", 99], by: "me" }],
+					cuts: [{ o: null, n: 99, by: "me" }],
 					joins: [{ after: ["o", -1], before: ["x", 2], by: "me" }],
 				},
 				true,
@@ -4223,7 +4223,7 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 				default: file(AB),
 				custom: {
 					...file([A]),
-					layout: { cuts: [{ before: ["n", 5], by: "me" }], joins: [] },
+					layout: { cuts: [{ o: null, n: 5, by: "me" }], joins: [] },
 				} as FileView,
 				hunks: abHunks,
 				customHunks: sixAdded,
@@ -4241,7 +4241,7 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 				default: file(gapClusters),
 				custom: {
 					...file(gapClusters),
-					layout: { cuts: [{ before: ["n", 12], by: "me" }], joins: [] },
+					layout: { cuts: [{ o: null, n: 12, by: "me" }], joins: [] },
 				} as FileView,
 				hunks: gapHunks,
 				customHunks: gapHunks,

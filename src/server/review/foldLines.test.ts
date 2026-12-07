@@ -843,7 +843,7 @@ describe("writers split events under the caps", () => {
 });
 
 describe("cluster layouts (CAR-240)", () => {
-	const cut = (line: number): LayoutCut => ({ before: ["o", line], by: "h" });
+	const cut = (line: number): LayoutCut => ({ o: line, n: null, by: "h" });
 	const layout = (
 		revision: string,
 		cuts: LayoutCut[] | null,
@@ -971,7 +971,7 @@ describe("cluster layouts (CAR-240)", () => {
 		];
 		const layouts = [
 			layout(REV1, [cut(11)]),
-			layout(REV1, [{ before: ["n", 31], by: "h" }]),
+			layout(REV1, [{ o: null, n: 31, by: "h" }]),
 			layout(REV2, [cut(16)], { by: "ai" }),
 			carriedLayout([{ path: "a.ts", cuts: [cut(16)], joins: [] }]),
 			layout(REV1, null),

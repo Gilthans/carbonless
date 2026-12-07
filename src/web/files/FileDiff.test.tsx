@@ -4206,7 +4206,7 @@ describe("FileDiff: the Advanced setting's cluster layout controls (CAR-240)", (
 
 	/** k1 (old 5 → new 5) cut before its added line: two layout clusters. */
 	const split = file([cluster("k1")], {
-		layout: { cuts: [{ before: ["n", 5], by: "human" }], joins: [] },
+		layout: { cuts: [{ o: null, n: 5, by: "human" }], joins: [] },
 	});
 	const reset = () => screen.queryByRole("button", { name: "Reset clusters" });
 	const boxes = () =>
