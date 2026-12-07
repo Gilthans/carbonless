@@ -3,7 +3,7 @@ import { defineCase, text } from "../case";
 /**
  * CAR-333 (gallery #79): ticking the since view's pieces of a cluster PS2
  * grew around a blank PS1 reviewed keeps the blank the engine's line carry.
- * The preset marks PS1 (Mark remaining reviewed) and PS2's three pieces in
+ * The preset marks PS1 (Mark remaining reviewed) and PS2's pieces in
  * the since view, so PS3 opens on the outcome; `--upto 2` stops on PS2 for
  * the walk by hand.
  */
@@ -52,8 +52,8 @@ export default defineCase({
 					'    private static readonly HashSet<string> Plain = new(["a", "b", Extra]);',
 				),
 			},
-			// The since view's three pieces against PS1, one at a time, as
-			// steps 3 and 4 tick them.
+			// The since view's pieces against PS1, one at a time, as steps 3
+			// and 4 tick them.
 			marks: [
 				{
 					do: "tick",
@@ -62,19 +62,14 @@ export default defineCase({
 					lines: ['+ private const string Extra = "c";'],
 				},
 				{
+					// The old comment and set and the new ones: one piece since
+					// CAR-442 (a removed line stays with the line it pairs with).
 					do: "tick",
 					since: 1,
 					file: KINDS,
 					lines: [
 						"- // The plain kinds, any case.",
 						'- private static readonly HashSet<string> Plain = new(["a", "b"]);',
-					],
-				},
-				{
-					do: "tick",
-					since: 1,
-					file: KINDS,
-					lines: [
 						"+ // The plain kinds and the extra one, any case.",
 						'+ private static readonly HashSet<string> Plain = new(["a", "b", Extra]);',
 					],
@@ -103,9 +98,9 @@ Built with \`pnpm gallery-case carried-lines-tick\` (carbonless, \`scripts/galle
 What to look at:
 
 1. PS1 (\`{ps1}\`): **Mark remaining reviewed** on \`Kinds.cs\`.
-2. PS2 (\`{ps2}\`), since PS1: three pieces (\`Extra\`, the old comment and set, the new comment and set). 1 of 4 lines reviewed: the blank.
+2. PS2 (\`{ps2}\`), since PS1: two pieces (\`Extra\`, and the old comment and set with the new ones they pair with). 1 of 4 lines reviewed: the blank.
 3. Tick the \`Extra\` piece. Switch the comparison base to the base branch (full diff): the cluster is mixed and still reads **1 carried**.
-4. Back to since PS1, tick the other two pieces. The file closes, done. In the full diff the cluster is reviewed and still reads **1 carried**.
+4. Back to since PS1, tick the other piece. The file closes, done. In the full diff the cluster is reviewed and still reads **1 carried**.
 5. PS3 (head), in the full diff: \`Kinds.cs\` shows 4 of 4 lines reviewed, all **4 carried** from PS2: your three ticked lines and, since CAR-443 (marks carry through any number of patch sets), the engine's carry of the blank too.
 6. Control: start over and, in step 4, use the cluster's own box in the full diff instead (or tick the blank yourself after unticking it). That confirms the blank as yours: in PS2 the cluster no longer reads **1 carried**. PS3 then reads as in step 5.
 
