@@ -1,10 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { constants } from "node:module";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { constants, createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { compileCacheEntries, compileCacheStatusName } from "./compileCache";
+import {
+	compileCacheDir,
+	compileCacheEntries,
+	compileCacheStatusName,
+	nodeFolderPrefix,
+} from "./compileCache";
 
 /*
  * crb serve's startup trace says whether the compile cache was warm by
@@ -46,4 +58,152 @@ describe("compileCacheEntries", () => {
 		).toBe("already_enabled");
 		expect(compileCacheStatusName(99)).toBe("99");
 	});
+});
+
+/*
+ * An update's first start (CAR-461): the new build's files are at a new
+ * path (pnpm's global store) or changed in place (npm), the dependencies
+ * it kept at the same path. Every build turns the cache on in the same
+ * folder (compileCacheDir), so the new build finds those dependencies'
+ * code, which is most of a start's compiling (Fastify, the MCP SDK).
+ */
+describe("the compile cache across an update", () => {
+	const require = createRequire(import.meta.url);
+	/** The server's heaviest dependencies, at the path an update keeps. */
+	const deps = [
+		require.resolve("fastify"),
+		require.resolve("@modelcontextprotocol/sdk/server/mcp.js"),
+		require.resolve("zod"),
+	];
+
+	/**
+	 * A start as cli.ts makes it: the cache on in `dir`, then a build's
+	 * modules (`app`, which loads the dependencies). Its CPU µs from the
+	 * cache on to the modules loaded, and the cache's status.
+	 */
+	const start = (dir: string, app: string) => {
+		const script = [
+			'const m = require("node:module");',
+			"const r = m.enableCompileCache(process.argv[1]);",
+			"const before = process.cpuUsage();",
+			"require(process.argv[2]);",
+			"const cpu = process.cpuUsage(before);",
+			"m.flushCompileCache();",
+			"process.stdout.write(JSON.stringify({ status: r.status, cpu: cpu.user + cpu.system }));",
+		].join("\n");
+		const run = spawnSync(process.execPath, ["-e", script, dir, app], {
+			encoding: "utf8",
+			env: { ...process.env, NODE_COMPILE_CACHE: "" },
+		});
+		expect(run.status, run.stderr).toBe(0);
+		return JSON.parse(run.stdout) as { status: number; cpu: number };
+	};
+
+	/** A build of crb at `root`: its own module, loading the dependencies. */
+	const build = (root: string, version: string) => {
+		mkdirSync(join(root, "dist"), { recursive: true });
+		const app = join(root, "dist", "server.cjs");
+		writeFileSync(
+			app,
+			[
+				`exports.version = ${JSON.stringify(version)};`,
+				...deps.map((d) => `require(${JSON.stringify(d)});`),
+			].join("\n"),
+		);
+		return app;
+	};
+
+	/** Every entry of this Node's folder in `dir`: name → mtime and size. */
+	const entriesOf = (dir: string) => {
+		const found = new Map<string, string>();
+		for (const node of readdirSync(dir)) {
+			if (!node.startsWith(nodeFolderPrefix())) continue;
+			for (const f of readdirSync(join(dir, node))) {
+				const s = statSync(join(dir, node, f));
+				found.set(join(node, f), `${s.mtimeMs}:${s.size}`);
+			}
+		}
+		return found;
+	};
+
+	it("the new build's first start finds the kept dependencies compiled, and spends less CPU than a cold one", () => {
+		const root = mkdtempSync(join(tmpdir(), "crb-compile-update-"));
+		try {
+			// Two builds' cache folders are one: nothing in it names a build.
+			const cache = join(root, "cache");
+			const dir = compileCacheDir(cache);
+			const before = build(join(root, "pkg", "0.6.0"), "0.6.0");
+			const after = build(join(root, "pkg", "0.7.0"), "0.7.0");
+
+			expect(start(dir, before).status).toBe(
+				constants.compileCacheStatus.ENABLED,
+			);
+			const kept = entriesOf(dir);
+			// The dependencies' modules, compiled by the build before.
+			expect(kept.size).toBeGreaterThan(deps.length);
+
+			// The update: the new build's first start.
+			expect(start(dir, after).status).toBe(
+				constants.compileCacheStatus.ENABLED,
+			);
+			const now = entriesOf(dir);
+			// Every entry it found it used as it was (Node rewrites one it
+			// rejected or compiled anew), and it added only its own module.
+			for (const [name, stamp] of kept) expect(now.get(name)).toBe(stamp);
+			expect(now.size).toBe(kept.size + 1);
+
+			// CPU: that first start against a cold one (an empty cache), the
+			// best of a few each, in turn so they see the same load.
+			let warm = Number.POSITIVE_INFINITY;
+			let cold = Number.POSITIVE_INFINITY;
+			for (let round = 0; round < 5; round++) {
+				const shared = join(root, `round-${round}`, "shared");
+				start(shared, before);
+				warm = Math.min(warm, start(shared, after).cpu);
+				cold = Math.min(
+					cold,
+					start(join(root, `round-${round}`, "cold"), after).cpu,
+				);
+			}
+			// Measured 0.67-0.73 on the dev machine (V8 still compiles the
+			// functions it runs, lazily); a folder per build (the layout
+			// before) starts cold: ~1.
+			expect(warm / cold, `warm ${warm} µs, cold ${cold} µs`).toBeLessThan(
+				0.85,
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 60_000);
+
+	it("never runs a changed module's old code (npm updates in place)", () => {
+		const root = mkdtempSync(join(tmpdir(), "crb-compile-update-"));
+		try {
+			const dir = compileCacheDir(join(root, "cache"));
+			const mod = join(root, "pkg", "dist", "version.cjs");
+			mkdirSync(join(root, "pkg", "dist"), { recursive: true });
+			const read = () => {
+				const script = [
+					'const m = require("node:module");',
+					"m.enableCompileCache(process.argv[1]);",
+					"process.stdout.write(require(process.argv[2])());",
+					"m.flushCompileCache();",
+				].join("\n");
+				const run = spawnSync(process.execPath, ["-e", script, dir, mod], {
+					encoding: "utf8",
+					env: { ...process.env, NODE_COMPILE_CACHE: "" },
+				});
+				expect(run.status, run.stderr).toBe(0);
+				return run.stdout;
+			};
+			writeFileSync(mod, 'module.exports = () => "0.6.0";');
+			expect(read()).toBe("0.6.0");
+			expect(read()).toBe("0.6.0");
+			// The same path, the same length, new code.
+			writeFileSync(mod, 'module.exports = () => "0.7.0";');
+			expect(read()).toBe("0.7.0");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 60_000);
 });

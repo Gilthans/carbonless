@@ -1,6 +1,10 @@
 import { mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
-import { compileCacheName, compileCacheRoot } from "./compileCache.js";
+import {
+	COMPILE_CACHE_NAME,
+	compileCacheRoot,
+	nodeFolderPrefix,
+} from "./compileCache.js";
 import { runGit } from "./git.js";
 import { cacheDir } from "./paths.js";
 import { rereviewCacheDir, rereviewCacheRoot } from "./rereview/cache.js";
@@ -14,12 +18,14 @@ import { seenDir } from "./seen.js";
  * while after it starts, then daily) and never fails anything: an entry
  * it can't judge or remove stays.
  *
- * Other builds' folders: every crb serve touches its own compile-cache
- * folder and its own engine version's re-review folder when it starts and
- * every TOUCH_EVERY_MS (startCacheUpkeep), so a folder's mtime says when
- * a serve last used it. A sibling folder is deleted only once untouched
- * for SIBLING_UNUSED_MS: two serves of different builds sharing a cache
- * (main and a branch instance) never delete each other's.
+ * Other builds' folders: every crb serve touches its compile-cache
+ * folder (and its Node's folder in it) and its own engine version's
+ * re-review folder when it starts and every TOUCH_EVERY_MS
+ * (startCacheUpkeep), so a folder's mtime says when a serve last used it.
+ * A sibling folder is deleted only once untouched for SIBLING_UNUSED_MS:
+ * two serves of different builds sharing a cache (main and a branch
+ * instance, or a build from before the shared compile cache) never delete
+ * each other's.
  *
  * Never racing a write: every file here is written whole (a temporary
  * file renamed over it), and a read that loses its file to a prune
@@ -45,6 +51,16 @@ const TOUCH_EVERY_MS = HOUR_MS;
  */
 export const SIBLING_UNUSED_MS = 7 * DAY_MS;
 
+/**
+ * The shared compile cache's bytes at most (CAR-461). A whole build's
+ * entries take ~3 MB, its own modules ~1 MB of them: each update whose
+ * install moves crb's files (pnpm) leaves about that much behind, so the
+ * cap holds dozens of updates. Node never marks an entry it read, so past
+ * the cap this Node's entries go all at once: the next start compiles
+ * everything, once.
+ */
+export const COMPILE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+
 /** A comparison not read for this long is dropped (computed again when asked). */
 export const REREVIEW_MAX_AGE_MS = 30 * DAY_MS;
 
@@ -66,7 +82,7 @@ export interface CacheLayout {
 	/** `<cache>`: its clones under `repos/`. */
 	cache: string;
 	compileRoot: string;
-	/** This build's folder name in compileRoot. */
+	/** The compile cache's folder name in compileRoot (COMPILE_CACHE_NAME). */
 	compileName: string;
 	rereviewRoot: string;
 	/** This engine version's folder, in rereviewRoot. */
@@ -77,7 +93,7 @@ export interface CacheLayout {
 const defaultLayout = (): CacheLayout => ({
 	cache: cacheDir(),
 	compileRoot: compileCacheRoot(cacheDir()),
-	compileName: compileCacheName(),
+	compileName: COMPILE_CACHE_NAME,
 	rereviewRoot: rereviewCacheRoot(),
 	rereviewDir: rereviewCacheDir(),
 	seenDir: seenDir(),
@@ -120,17 +136,22 @@ async function remove(path: string): Promise<boolean> {
 
 /**
  * Marks this serve's own folders as in use (their mtime now): the
- * compile-cache folder when there is one (a preset NODE_COMPILE_CACHE
- * leaves it unmade), and this engine version's re-review folder, made if
- * need be. Never throws.
+ * compile-cache folder and this Node's folders in it when there are (a
+ * preset NODE_COMPILE_CACHE leaves them unmade), and this engine
+ * version's re-review folder, made if need be. Never throws.
  */
 export async function touchOwnFolders(
 	layout: CacheLayout = defaultLayout(),
 	now: Date = new Date(),
+	prefix = nodeFolderPrefix(),
 ): Promise<void> {
-	await utimes(join(layout.compileRoot, layout.compileName), now, now).catch(
-		() => {},
-	);
+	const compile = join(layout.compileRoot, layout.compileName);
+	await utimes(compile, now, now).catch(() => {});
+	for (const e of await entries(compile)) {
+		if (e.isDir && e.name.startsWith(prefix)) {
+			await utimes(e.path, now, now).catch(() => {});
+		}
+	}
 	try {
 		await mkdir(layout.rereviewDir, { recursive: true });
 		await utimes(layout.rereviewDir, now, now);
@@ -163,18 +184,58 @@ async function pruneSiblings(
 	return deleted;
 }
 
+/** The bytes of the files in `dir` and in its folders (one level down). */
+async function folderBytes(dir: string): Promise<number> {
+	let total = 0;
+	for (const e of await entries(dir)) {
+		const inside = e.isDir ? await entries(e.path) : [e];
+		for (const f of inside) total += (await mtimeOf(f.path))?.size ?? 0;
+	}
+	return total;
+}
+
 /**
- * The compile cache keeps this build's folder only (compileCache.ts): the
- * other builds' folders, and the files of the layout before (Node's
- * folders straight under the root), go.
+ * The compile cache keeps its shared folder only (compileCache.ts): the
+ * folders of the layouts before (one per crb build, CAR-338, and Node's
+ * own straight under the root) go once unused for SIBLING_UNUSED_MS, like
+ * another Node's folder in the shared one. Past `maxBytes`, this Node's
+ * entries go (COMPILE_CACHE_MAX_BYTES): Node compiles them again. Returns
+ * the names deleted, relative to `root`.
  */
-export function pruneCompileCache(
+export async function pruneCompileCache(
 	root = compileCacheRoot(cacheDir()),
-	keep = compileCacheName(),
+	keep = COMPILE_CACHE_NAME,
 	now = Date.now(),
 	signal?: AbortSignal,
+	opts: { maxBytes?: number; prefix?: string } = {},
 ): Promise<string[]> {
-	return pruneSiblings(root, keep, now, signal);
+	const deleted = await pruneSiblings(root, keep, now, signal);
+	const shared = join(root, keep);
+	const prefix = opts.prefix ?? nodeFolderPrefix();
+	const own = (await entries(shared)).filter(
+		(e) => e.isDir && e.name.startsWith(prefix),
+	);
+	// Another Node's folder: one Node is never another's.
+	for (const e of await entries(shared)) {
+		if (signal?.aborted) return deleted;
+		if (own.some((o) => o.name === e.name)) continue;
+		const s = await mtimeOf(e.path);
+		if (!s || now - s.mtimeMs <= SIBLING_UNUSED_MS) continue;
+		if (await remove(e.path)) deleted.push(join(keep, e.name));
+	}
+	if (signal?.aborted) return deleted;
+	if ((await folderBytes(shared)) <= (opts.maxBytes ?? COMPILE_CACHE_MAX_BYTES))
+		return deleted;
+	// The folder stays: a serve writing into it still can.
+	for (const dir of own) {
+		let emptied = false;
+		for (const f of await entries(dir.path)) {
+			if (signal?.aborted) return deleted;
+			if (await remove(f.path)) emptied = true;
+		}
+		if (emptied) deleted.push(join(keep, dir.name));
+	}
+	return deleted;
 }
 
 /**

@@ -12,9 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
-import { compileCacheName } from "./compileCache";
+import { COMPILE_CACHE_NAME, nodeFolderPrefix } from "./compileCache";
 import {
 	type CacheLayout,
+	COMPILE_CACHE_MAX_BYTES,
 	heldReviewIds,
 	pruneCompileCache,
 	pruneDiskCaches,
@@ -56,46 +57,105 @@ const file = (path: string, data: string, ageMs: number) => {
 const hex = (n: number) => n.toString(16).padStart(64, "0");
 
 describe("pruneCompileCache", () => {
-	it("keeps this build's folder; another build's goes once unused for a week, an old layout's too", async () => {
+	const NODE = nodeFolderPrefix();
+	/** A Node folder `name` in `dir` holding `bytes` of entries, `ageMs` old. */
+	const nodeFolder = (
+		dir: string,
+		name: string,
+		bytes: number,
+		ageMs: number,
+	) => {
+		mkdirSync(join(dir, name), { recursive: true });
+		file(join(dir, name, "a1b2c3d4"), "x".repeat(bytes), ageMs);
+		age(join(dir, name), ageMs);
+	};
+
+	it("keeps the shared folder; an old layout's folders go once unused for a week", async () => {
 		const root = temp();
 		for (const [name, ageMs] of [
-			["crb-0.5.0-aaaa", 30 * DAY], // this build, however old
-			["crb-0.4.0-bbbb", SIBLING_UNUSED_MS + DAY], // a build unused for 8 days
-			["crb-0.4.1-dddd", SIBLING_UNUSED_MS - DAY], // used 6 days ago
+			[COMPILE_CACHE_NAME, 30 * DAY], // every build's, however old
+			["crb-0.4.0-bbbb", SIBLING_UNUSED_MS + DAY], // a build's own, unused for 8 days
+			["crb-0.4.1-dddd", SIBLING_UNUSED_MS - DAY], // used 6 days ago (an older crb still running)
 			["v24.11.0-x64-1234", 30 * DAY], // the layout before: Node's own folder
 		] as const) {
-			mkdirSync(join(root, name, "v24", "x"), { recursive: true });
-			writeFileSync(join(root, name, "v24", "x", "f"), "code");
+			nodeFolder(join(root, name), `${NODE}abc`, 4, 0);
 			age(join(root, name), ageMs);
 		}
-		const deleted = await pruneCompileCache(root, "crb-0.5.0-aaaa", NOW);
+		const deleted = await pruneCompileCache(root, COMPILE_CACHE_NAME, NOW);
 		expect(deleted.sort()).toEqual(["crb-0.4.0-bbbb", "v24.11.0-x64-1234"]);
 		expect(readdirSync(root).sort()).toEqual([
 			"crb-0.4.1-dddd",
-			"crb-0.5.0-aaaa",
+			COMPILE_CACHE_NAME,
 		]);
-		expect(await pruneCompileCache(join(root, "missing"), "x", NOW)).toEqual(
-			[],
+		expect(
+			await pruneCompileCache(join(root, "missing"), COMPILE_CACHE_NAME, NOW),
+		).toEqual([]);
+	});
+
+	it("in the shared folder: this Node's entries stay however old, another Node's go once unused for a week", async () => {
+		const root = temp();
+		const shared = join(root, COMPILE_CACHE_NAME);
+		nodeFolder(shared, `${NODE}abc`, 4, 90 * DAY);
+		nodeFolder(shared, "v22.0.0-x64-aaa", 4, SIBLING_UNUSED_MS + DAY);
+		nodeFolder(shared, "v23.0.0-x64-bbb", 4, SIBLING_UNUSED_MS - DAY);
+		const deleted = await pruneCompileCache(root, COMPILE_CACHE_NAME, NOW);
+		expect(deleted).toEqual([join(COMPILE_CACHE_NAME, "v22.0.0-x64-aaa")]);
+		expect(readdirSync(shared).sort()).toEqual(
+			[`${NODE}abc`, "v23.0.0-x64-bbb"].sort(),
+		);
+		expect(readdirSync(join(shared, `${NODE}abc`))).toEqual(["a1b2c3d4"]);
+	});
+
+	it("stays under its byte cap however many updates pile up: past it, this Node's entries go and its folder stays", async () => {
+		const root = temp();
+		const shared = join(root, COMPILE_CACHE_NAME);
+		const own = join(shared, `${NODE}abc`);
+		mkdirSync(own, { recursive: true });
+		// Each update leaves its build's entries behind (pnpm: a new path).
+		const cap = 10_000;
+		let peak = 0;
+		for (let update = 0; update < 30; update++) {
+			for (let m = 0; m < 10; m++) {
+				file(join(own, `${update}-${m}`), "x".repeat(100), 0);
+			}
+			await pruneCompileCache(root, COMPILE_CACHE_NAME, NOW, undefined, {
+				maxBytes: cap,
+			});
+			const bytes = readdirSync(own).length * 100;
+			peak = Math.max(peak, bytes);
+			expect(bytes).toBeLessThanOrEqual(cap);
+		}
+		expect(peak).toBeGreaterThan(cap / 2);
+		expect(readdirSync(shared)).toEqual([`${NODE}abc`]);
+		// The default cap holds dozens of a whole build's ~3 MB.
+		expect(COMPILE_CACHE_MAX_BYTES).toBeGreaterThanOrEqual(
+			20 * 3 * 1024 * 1024,
 		);
 	});
 });
 
 describe("two serves of different builds on one cache", () => {
-	/** A serve's layout in the shared `root`: its build's folders. */
-	const layoutOf = (root: string, build: string, engine: string) => {
+	/**
+	 * A serve's layout in the shared `root`: its build's folders. A build
+	 * from before the shared compile cache (CAR-461) has a folder of its own.
+	 */
+	const layoutOf = (
+		root: string,
+		engine: string,
+		compileName = COMPILE_CACHE_NAME,
+	) => {
 		const l: CacheLayout = {
 			cache: join(root, "cache"),
 			compileRoot: join(root, "compile-cache"),
-			compileName: `crb-${build}`,
+			compileName,
 			rereviewRoot: join(root, "rereview"),
 			rereviewDir: join(root, "rereview", `v${engine}`),
 			seenDir: join(root, "seen"),
 		};
 		// What Node and the comparisons write deep in each folder.
-		mkdirSync(join(l.compileRoot, l.compileName, "v24-x64", "ab"), {
-			recursive: true,
-		});
-		writeFileSync(join(l.compileRoot, l.compileName, "v24-x64", "ab", "c"), "");
+		const node = join(l.compileRoot, l.compileName, `${nodeFolderPrefix()}ab`);
+		mkdirSync(node, { recursive: true });
+		writeFileSync(join(node, "c"), "");
 		mkdirSync(l.rereviewDir, { recursive: true });
 		writeFileSync(join(l.rereviewDir, `${hex(1)}.json`), "{}");
 		return l;
@@ -104,8 +164,9 @@ describe("two serves of different builds on one cache", () => {
 
 	it("never delete each other's folders while both run; one stopped for a week loses them", async () => {
 		const root = temp();
-		const a = layoutOf(root, "0.5.0-aaaa", "3.9");
-		const b = layoutOf(root, "0.6.0-bbbb", "3.10");
+		// A: an older crb, its compile cache in a folder of its own.
+		const a = layoutOf(root, "3.9", "crb-0.5.0-aaaa");
+		const b = layoutOf(root, "3.10");
 		// Each serve, each day: its touches (startCacheUpkeep's), then its pass.
 		const serveDay = async (l: CacheLayout, d: number) => {
 			await touchOwnFolders(l, new Date(NOW + day(d)));
@@ -382,29 +443,5 @@ describe("startCacheUpkeep", () => {
 		} finally {
 			vi.useRealTimers();
 		}
-	});
-});
-
-describe("compileCacheName", () => {
-	const named = (info: unknown) => {
-		const dir = temp();
-		if (info !== undefined) {
-			writeFileSync(join(dir, "build-info.json"), JSON.stringify(info));
-		}
-		return compileCacheName(dir);
-	};
-	it("names the build by version and short commit, -dirty kept, file-safe; crb-dev from source", () => {
-		const sha = "0123456789abcdef0123456789abcdef01234567";
-		expect(named({ version: "0.5.0-rc.3", commit: sha })).toBe(
-			"crb-0.5.0-rc.3-0123456789ab",
-		);
-		expect(named({ version: "0.5.0", commit: `${sha}-dirty` })).toBe(
-			"crb-0.5.0-0123456789ab-dirty",
-		);
-		expect(named({ version: "1/../x y", commit: sha })).toBe(
-			"crb-1_.._x_y-0123456789ab",
-		);
-		expect(named(undefined)).toBe("crb-dev");
-		expect(named({ version: 5 })).toBe("crb-dev");
 	});
 });
