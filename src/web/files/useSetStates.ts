@@ -46,6 +46,9 @@ export function reloadStale(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey });
 	void queryClient.invalidateQueries({ queryKey: ["hunks"] });
 	void queryClient.invalidateQueries({ queryKey: ["rereview"] });
+	// Byte reads keep a stale answer as an answer: asked again too (CAR-489).
+	void queryClient.invalidateQueries({ queryKey: ["mermaid-source"] });
+	void queryClient.invalidateQueries({ queryKey: ["md-image-since"] });
 }
 
 const syncs = new WeakMap<QueryClient, StateSync>();

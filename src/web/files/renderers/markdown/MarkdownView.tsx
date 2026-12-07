@@ -6,7 +6,7 @@ import {
 	CommentIcon,
 	EyeClosedIcon,
 } from "@primer/octicons-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	type MouseEvent,
 	type ReactElement,
@@ -37,10 +37,12 @@ import { useAgentComposers } from "../../../agent/askAgentAction";
 import { shownOutsideCard, useHeldByCard } from "../../../agent/pendingThread";
 import type { AgentPlaceable } from "../../../agent/placeable";
 import {
+	againUrl,
 	contextQuery,
 	hunksQuery,
 	overviewQuery,
 	sessionQuery,
+	staleThenReread,
 } from "../../../api";
 import { CodeLine, type Mark } from "../../../code/Invisibles";
 import { SkeletonBar, Spinner } from "../../../Spinner";
@@ -101,6 +103,7 @@ import {
 	type ImageFile,
 	imageChange,
 	imageResolver,
+	ownByteRoute,
 	remoteImageUrl,
 } from "./images";
 import { coalesced, MdContent } from "./MdContent";
@@ -413,6 +416,7 @@ export function MarkdownView(props: {
 
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
 	const root = useRef<HTMLDivElement>(null);
+	const queryClient = useQueryClient();
 	// A changed block's body is never hidden: content's own <details> stay open.
 	// A table's rows, one table each, line their columns up (tableAlign.ts).
 	useLayoutEffect(() => {
@@ -486,10 +490,24 @@ export function MarkdownView(props: {
 		if (!ready || !el) return;
 		const onError = (e: Event) => {
 			const img = e.target;
-			if (img instanceof HTMLImageElement) {
+			if (!(img instanceof HTMLImageElement)) return;
+			const src = img.getAttribute("src") ?? "";
+			const still = () => {
 				imageSettled(img);
-				stillImage(img, failedImageWhy(img.getAttribute("src") ?? "", from));
+				stillImage(img, failedImageWhy(src, from));
+			};
+			// One of the review's own images, its first failure: a 409 reads
+			// the review again and asks once more, its skeleton kept (CAR-489).
+			if (img.dataset.again === undefined && ownByteRoute(src) !== null) {
+				img.dataset.again = "";
+				void staleThenReread(queryClient, src).then((again) => {
+					if (!img.isConnected) return;
+					if (again) img.setAttribute("src", againUrl(src));
+					else still();
+				});
+				return;
 			}
+			still();
 		};
 		// A loaded image's skeleton goes (principle 8: a loading image is a
 		// skeleton in its place, never a blank); one already in, at once.
@@ -503,7 +521,7 @@ export function MarkdownView(props: {
 			el.removeEventListener("error", onError, true);
 			el.removeEventListener("load", onLoad, true);
 		};
-	}, [ready, from]);
+	}, [ready, from, queryClient]);
 	const idBase = useId();
 	// The changed image whose change shows (its file's index), CAR-268.
 	const [changeOf, setChangeOf] = useState<number | null>(null);

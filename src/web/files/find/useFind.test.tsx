@@ -704,10 +704,33 @@ describe("useFind", () => {
 		expect(result.current.failed).toBe(0);
 	});
 
-	it.each([
-		["comes back on the same revision", () => Promise.resolve("r1")],
-		["fails", () => Promise.reject(new Error("down"))],
-	])(
+	it("after a 409, when the review read comes back on the same revision (its session replaced, CAR-489), the files are asked once more; a 409 again counts them failed", async () => {
+		const files = [file(0, [], ["save"]), file(1, [], ["y"])];
+		const onStale = vi.fn(() => Promise.resolve("r1"));
+		const { result } = renderFind({
+			revision: "r1",
+			files,
+			openIndex: null,
+			onStale,
+		});
+		search("save");
+		await waitFor(() => expect(batches).toHaveLength(1));
+		await act(async () => {
+			batches[0]?.held.release({ error: "stale" }, 409);
+		});
+		await waitFor(() => expect(batches).toHaveLength(2));
+		expect(batches[1]?.indexes).toEqual([0, 1]);
+		expect(result.current.searching).toBe(true);
+		expect(result.current.failed).toBe(0);
+		await act(async () => {
+			batches[1]?.held.release({ error: "stale" }, 409);
+		});
+		await waitFor(() => expect(result.current.failed).toBe(2));
+		expect(onStale).toHaveBeenCalledTimes(2);
+		expect(result.current.searching).toBe(false);
+	});
+
+	it.each([["fails", () => Promise.reject(new Error("down"))]])(
 		"after a 409, when the review read %s, the files count as failed and Retry asks again",
 		async (_, answer) => {
 			const files = [file(0, [], ["save"]), file(1, [], ["y"])];

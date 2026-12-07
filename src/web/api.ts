@@ -205,12 +205,18 @@ const fetchReview = (target: ReviewTarget = CURRENT_REVIEW) =>
 	request<ReviewView>(reviewPath(target));
 
 /** With `from`, the since view's hunks: the interdiff from patch set `from`. */
-const fetchHunks = (revision: string, index: number, from?: number) =>
+const fetchHunks = (
+	revision: string,
+	index: number,
+	from?: number,
+	signal?: AbortSignal,
+) =>
 	request<FileHunks>(
 		`/api/files/${index}/hunks?${new URLSearchParams({
 			revision,
 			...(from === undefined ? {} : { from: String(from) }),
 		})}`,
+		signal ? { signal } : undefined,
 	);
 
 /**
@@ -312,6 +318,7 @@ const fetchContext = (
 	from: number,
 	to: number,
 	since?: number,
+	signal?: AbortSignal,
 ) =>
 	request<DiffLine[]>(
 		`/api/files/${index}/context?${new URLSearchParams({
@@ -320,6 +327,7 @@ const fetchContext = (
 			newTo: String(to),
 			...(since === undefined ? {} : { from: String(since) }),
 		})}`,
+		signal ? { signal } : undefined,
 	);
 
 /**
@@ -907,41 +915,99 @@ export const reviewQuery = (target: ReviewTarget = CURRENT_REVIEW) =>
 		queryFn: () => fetchReview(target),
 	});
 
+/** A per-revision read answered 409: the review's session doesn't know that revision. */
+const staleAnswer = (error: unknown): boolean =>
+	error instanceof ApiError && error.status === 409;
+
 /**
- * Asks for a snapshot's lines; a 409 (the review's session no longer knows
- * the revision: a restart or another session replaced the one that built
- * it) reads the review again, whose answer has the new session build the
- * viewed snapshot (a viewed head, a patch set), then asks once more, so the
- * lines recover by themselves and the file shows loading meanwhile, never
- * failed (CAR-489). The session and overview are read again too. When the
- * review moved to another revision the page follows it to the new key, and
- * the second ask's 409 lands on a key nobody shows.
+ * After a per-revision read answered 409 (the review's session no longer
+ * knows the revision: a restart or another session replaced the one that
+ * built it), reads every review shown again: the new session builds the
+ * viewed snapshot (a viewed head, a patch set) as it answers, or the page
+ * moves to the review's new revision. The session and overview are read
+ * again too. One read for a burst: a 409 while one is out joins it
+ * (`cancelRefetch: false`). Never rejects (a failed read leaves the next
+ * ask to fail as it would have) (CAR-489).
+ */
+export async function rereadReview(client: QueryClient): Promise<void> {
+	for (const queryKey of [sessionQuery.queryKey, overviewQuery.queryKey]) {
+		void client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+	}
+	await client.refetchQueries(
+		{ queryKey: REVIEW_KEY, type: "active" },
+		{ cancelRefetch: false },
+	);
+}
+
+/**
+ * Asks for a snapshot's lines; a 409 reads the review again (rereadReview),
+ * then asks once more, so the lines recover by themselves and the file
+ * shows loading meanwhile, never failed (CAR-489). A second 409 fails.
+ * When the review moved to another revision the page follows it to the
+ * new key; the old key's query, unobserved, is cancelled (`signal`), so
+ * it makes no read of its own.
  */
 async function followingSnapshot<T>(
 	client: QueryClient,
+	signal: AbortSignal,
 	ask: () => Promise<T>,
 ): Promise<T> {
 	try {
 		return await ask();
 	} catch (error) {
-		if (!(error instanceof ApiError && error.status === 409)) throw error;
-		for (const queryKey of [sessionQuery.queryKey, overviewQuery.queryKey]) {
-			void client.invalidateQueries({ queryKey }, { cancelRefetch: false });
-		}
-		// Every review shown (another tab's comparison too) asked once at a time.
-		await client.refetchQueries(
-			{ queryKey: REVIEW_KEY, type: "active" },
-			{ cancelRefetch: false },
-		);
+		if (!staleAnswer(error) || signal.aborted) throw error;
+		await rereadReview(client);
+		if (signal.aborted) throw error;
 		return ask();
 	}
 }
 
+/**
+ * A byte read by url (the blob and tree routes, which answer 409 as the
+ * lines do): once more after rereadReview when it answered 409. The
+ * second answer is the caller's, a 409 included.
+ */
+export async function fetchFollowing(
+	client: QueryClient,
+	url: string,
+	init?: RequestInit,
+): Promise<Response> {
+	const first = await fetch(url, init);
+	if (first.status !== 409 || init?.signal?.aborted) return first;
+	await rereadReview(client);
+	return fetch(url, init);
+}
+
+/**
+ * An `<img>` that failed: whether its url answered 409 and the review has
+ * been read again (rereadReview), so the image is worth asking once more
+ * (`againUrl`). A HEAD: no bytes.
+ */
+export async function staleThenReread(
+	client: QueryClient,
+	url: string,
+): Promise<boolean> {
+	try {
+		const response = await fetch(url, { method: "HEAD" });
+		if (response.status !== 409) return false;
+	} catch {
+		return false;
+	}
+	await rereadReview(client);
+	return true;
+}
+
+/** Marks a byte url's second ask, so the browser asks anew (the server ignores it). */
+export const againUrl = (url: string): string =>
+	`${url}${url.includes("?") ? "&" : "?"}again=1`;
+
 export const hunksQuery = (revision: string, index: number, from?: number) =>
 	queryOptions({
 		queryKey: ["hunks", revision, index, from ?? null],
-		queryFn: ({ client }) =>
-			followingSnapshot(client, () => fetchHunks(revision, index, from)),
+		queryFn: ({ client, signal }) =>
+			followingSnapshot(client, signal, () =>
+				fetchHunks(revision, index, from, signal),
+			),
 		// A revision's hunks never change.
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
@@ -1113,9 +1179,9 @@ export const contextQuery = (
 ) =>
 	queryOptions({
 		queryKey: ["context", revision, index, from, to, since ?? null],
-		queryFn: ({ client }) =>
-			followingSnapshot(client, () =>
-				fetchContext(revision, index, from, to, since),
+		queryFn: ({ client, signal }) =>
+			followingSnapshot(client, signal, () =>
+				fetchContext(revision, index, from, to, since, signal),
 			),
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,

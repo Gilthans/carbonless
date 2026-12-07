@@ -28,6 +28,7 @@ import {
 	type PrOptions,
 	test,
 } from "./fixtures";
+import { GREEN, png as pngImage } from "./images";
 
 /*
  * Re-review after new pushes (design: Linear CAR-5):
@@ -2052,6 +2053,48 @@ async function threadsPushed(
 	return p;
 }
 
+/**
+ * Another --viewer takes the review's session, then the reviewer's own
+ * again: the new session never built the snapshot the page views. While
+ * the other viewer's holds it, the agent's status poll may answer 404 (no
+ * agent for that viewer): `notFound` collects every 404, for
+ * `onlyAgentNotFound` (CAR-446, CAR-489).
+ */
+async function swapSession(
+	startCrb: (arg?: string, extraArgs?: string[]) => Promise<Crb>,
+) {
+	await startCrb(undefined, ["--viewer", "someone-else"]);
+	await startCrb();
+}
+
+/** Every 404 the page gets from now on, by url. */
+function notFoundsOf(page: Page): string[] {
+	const urls: string[] = [];
+	page.on("response", (r) => {
+		if (r.status() === 404) urls.push(r.url());
+	});
+	return urls;
+}
+
+/** The only 404 a session swap may cause: the agent's status (no agent for the other viewer). */
+const onlyAgentNotFound = (urls: string[]) =>
+	expect(
+		urls.filter((u) => !/\/api\/r\/[^/]+\/agent$/.test(new URL(u).pathname)),
+	).toEqual([]);
+
+/** Holds the review's next reads until `release` (the re-read after a 409). */
+async function holdReviewReads(page: Page) {
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	await page.route("**/api/r/*/review?*", async (route) => {
+		await held;
+		await route.continue();
+	});
+	return release;
+}
+
 for (const view of ["full diff", "since view"] as const) {
 	test(`${view}: a viewed head's file expanded after the review's session is replaced loads its lines, never failed (CAR-489)`, async ({
 		page,
@@ -2063,33 +2106,25 @@ for (const view of ["full diff", "since view"] as const) {
 		test.setTimeout(120_000);
 		// The first ask under the old revision answers 409, then is asked
 		// again; the swap also leaves the old read gone (410: placements) and
-		// no agent for the new session (404).
+		// may answer the agent's poll 404 (onlyAgentNotFound).
 		expectConsoleError(/40[49]|410/);
+		const notFound = notFoundsOf(page);
 		await threadsPushed(page, pr, startCrb);
 		// The pushed head, not a patch set yet: its snapshot is the session's own.
 		await toast(page).getByRole("button", { name: "View" }).click();
 		if (view === "full diff") await baseOn(page, "branch", "[");
 		else await baseOn(page, "ps1", "]");
+		// A new snapshot opens with its files closed, in either view.
 		const coreS = fileSection(page, "src/core.ts");
-		await expect(coreS).toBeVisible(GIT_WAIT);
-		// Another --viewer replaces the review's session, and the reviewer's
-		// own again: the new one never built the viewed head's snapshot.
-		await startCrb(undefined, ["--viewer", "someone-else"]);
-		await startCrb();
+		const expand = coreS.getByRole("button", { name: "Expand file" });
+		await expect(expand).toBeVisible(GIT_WAIT);
+		await swapSession(startCrb);
 		// The review read again is held, to see the lines on their way.
-		let releaseReview = () => {};
-		const reviewHeld = new Promise<void>((r) => {
-			releaseReview = r;
-		});
-		await page.route("**/api/r/*/review?*", async (route) => {
-			await reviewHeld;
-			await route.continue();
-		});
+		const releaseReview = await holdReviewReads(page);
 		const stale = page.waitForResponse(
 			(r) => r.url().includes("/hunks?") && r.status() === 409,
 		);
-		const expand = coreS.getByRole("button", { name: "Expand file" });
-		if (await expand.isVisible()) await expand.click();
+		await expand.click();
 		await stale;
 		await expectLoadingThen({
 			loading: coreS.getByRole("status", { name: "Loading diff" }),
@@ -2099,8 +2134,112 @@ for (const view of ["full diff", "since view"] as const) {
 			...GIT_WAIT,
 		});
 		await expect(coreS.getByRole("alert")).toHaveCount(0);
+		onlyAgentNotFound(notFound);
 	});
 }
+
+const PNG = "img/logo.png";
+const FLOW = "docs/flow.mmd";
+const STALE = "The review moved to a new snapshot; reloaded.";
+
+/**
+ * PS1 reviewed, then a push adding an image and a Mermaid diagram, viewed
+ * from the toast in the full diff (files closed), then the review's
+ * session replaced: the new one never built the viewed head's snapshot.
+ */
+async function bytesAfterSwap(
+	page: Page,
+	pr: (o: PrOptions) => Promise<Pr>,
+	startCrb: (arg?: string, extraArgs?: string[]) => Promise<Crb>,
+) {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await reviewAll(page);
+	p.moveHead({
+		message: "an image and a diagram",
+		files: { [FLOW]: "graph TD\n  Ask --> Answer\n" },
+		binary: { [PNG]: pngImage(120, 80, GREEN) },
+	});
+	const url = new URL(s.url);
+	const id = url.pathname.split("/r/")[1]?.replace(/\/.*/, "") ?? "";
+	const fresh = await page.request.get(
+		`${url.origin}/api/r/${id}/overview?maxAge=0${url.search.replace("?", "&")}`,
+	);
+	expect(fresh.ok()).toBe(true);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await baseOn(page, "branch", "[");
+	for (const path of [PNG, FLOW]) {
+		await expect(
+			fileSection(page, path).getByRole("button", { name: "Expand file" }),
+		).toBeVisible(GIT_WAIT);
+	}
+	await swapSession(startCrb);
+}
+
+test("an image viewed after the review's session is replaced loads, never stale (CAR-489)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	// A review, a push, then two crb starts: past the default under load.
+	test.setTimeout(120_000);
+	expectConsoleError(/40[49]|410/);
+	const notFound = notFoundsOf(page);
+	await bytesAfterSwap(page, pr, startCrb);
+	const section = fileSection(page, PNG);
+	const releaseReview = await holdReviewReads(page);
+	const stale = page.waitForResponse(
+		(r) => r.url().includes("/blob?") && r.status() === 409,
+	);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await stale;
+	await expectLoadingThen({
+		loading: section.getByRole("status", { name: "Loading image" }),
+		empty: [section.getByText(STALE)],
+		release: releaseReview,
+		// The stage shows (busy) while the image loads; loaded, it isn't.
+		result: section.locator('[data-testid="image-stage"]:not([aria-busy])'),
+		...GIT_WAIT,
+	});
+	await expect(section.getByText(STALE)).toHaveCount(0);
+	await expect(section.locator('[data-image-state="fallback"]')).toHaveCount(0);
+	onlyAgentNotFound(notFound);
+});
+
+test("a Mermaid diagram viewed after the review's session is replaced draws, never stale (CAR-489)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	// A review, a push, then two crb starts: past the default under load.
+	test.setTimeout(120_000);
+	expectConsoleError(/40[49]|410/);
+	const notFound = notFoundsOf(page);
+	await bytesAfterSwap(page, pr, startCrb);
+	const section = fileSection(page, FLOW);
+	const releaseReview = await holdReviewReads(page);
+	const stale = page.waitForResponse(
+		(r) => r.url().includes("/blob?") && r.status() === 409,
+	);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await stale;
+	await expectLoadingThen({
+		loading: section.getByRole("status", { name: "Drawing diagram" }),
+		empty: [section.getByText(STALE)],
+		release: releaseReview,
+		result: section.locator(
+			'[data-testid="mermaid-diagram"][data-state="ready"]',
+		),
+		...GIT_WAIT,
+	});
+	await expect(section.getByText(STALE)).toHaveCount(0);
+	onlyAgentNotFound(notFound);
+});
 
 test("resolving an unplaced thread from its row folds it into one quiet line, kept after a reload; expanded and unresolved, it is the full row again", async ({
 	page,
@@ -2314,8 +2453,10 @@ test("a read gone while the placements are asked reads the overview again and pl
 }) => {
 	// A review, a push, then two crb starts: past the default under load.
 	test.setTimeout(120_000);
-	// 409: the lines first asked under a revision the new session lacks.
-	expectConsoleError(/409|410/);
+	// 409: the lines first asked under a revision the new session lacks;
+	// 404: the agent's poll during the swap (onlyAgentNotFound).
+	expectConsoleError(/40[49]|410/);
+	const notFound = notFoundsOf(page);
 	await threadsPushed(page, pr, startCrb);
 	// The placements held: the first read's while it goes, then the new
 	// read's, to see what shows while they are on their way.
@@ -2347,8 +2488,7 @@ test("a read gone while the placements are asked reads the overview again and pl
 	await expect.poll(() => asked, GIT_WAIT).toBeGreaterThan(0);
 	// Another --viewer replaces the review's session, and the reviewer's own
 	// again: every read the page was served is gone (410).
-	await startCrb(undefined, ["--viewer", "someone-else"]);
-	await startCrb();
+	await swapSession(startCrb);
 	// Its lines read after the session went: the first ask's revision is
 	// one the new session never built (409), the review read again builds
 	// it and the lines follow (CAR-489).
@@ -2371,6 +2511,7 @@ test("a read gone while the placements are asked reads the overview again and pl
 		...GIT_WAIT,
 	});
 	await expect(page.getByTestId("placements-failed")).toHaveCount(0);
+	onlyAgentNotFound(notFound);
 });
 
 /** The PR's reviews as the fake gh keeps them (a verdict appends one). */

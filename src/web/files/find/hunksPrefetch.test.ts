@@ -157,12 +157,61 @@ describe("HunksPrefetcher", () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	const answerAll = (call: Call | undefined) =>
+		call?.resolve({
+			files: call.indexes.map((index) => ({
+				index,
+				hunks: hunks(String(index)),
+			})),
+		});
+
+	it("after a 409, when the review comes back on the same revision (its session replaced: the re-read built it again, CAR-489), the held files are asked once more, first, and land", async () => {
+		const onStale = vi.fn(() => Promise.resolve(false));
+		const p = new HunksPrefetcher(client, "r", fetchBatch, onStale);
+		p.queue(nums(0, HUNKS_BATCH * 3));
+		calls[0]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		expect(onStale).toHaveBeenCalledTimes(1);
+		expect(p.snapshot()).toEqual({ pending: HUNKS_BATCH * 3, failed: [] });
+		// The held batch goes first, before the one waiting its turn.
+		expect(calls).toHaveLength(3);
+		expect(calls[2]?.indexes).toEqual(nums(0, HUNKS_BATCH));
+		answerAll(calls[1]);
+		answerAll(calls[2]);
+		await flushAll();
+		expect(calls).toHaveLength(4);
+		expect(calls[3]?.indexes).toEqual(nums(HUNKS_BATCH * 2, HUNKS_BATCH));
+		answerAll(calls[3]);
+		await flushAll();
+		expect(p.snapshot()).toEqual({ pending: 0, failed: [] });
+	});
+
+	it("a 409 again on the files asked once more, the review still on the same revision: they and the queue fail, never an endless loop", async () => {
+		const onStale = vi.fn(() => Promise.resolve(false));
+		const p = new HunksPrefetcher(client, "r", fetchBatch, onStale);
+		p.queue(nums(0, HUNKS_BATCH * 3));
+		calls[0]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		calls[2]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		expect(onStale).toHaveBeenCalledTimes(2);
+		expect(p.snapshot().failed).toEqual(
+			nums(0, HUNKS_BATCH).concat(nums(HUNKS_BATCH * 2, HUNKS_BATCH)),
+		);
+		expect(calls).toHaveLength(3);
+		// An answer in between starts the next 409 afresh: asked once more.
+		answerAll(calls[1]);
+		await flushAll();
+		p.retry();
+		calls[3]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		expect(onStale).toHaveBeenCalledTimes(3);
+		expect(p.snapshot().failed).toEqual([]);
+		expect(calls.at(-1)?.indexes).toEqual(calls[3]?.indexes);
+	});
+
 	it.each([
 		["the review can't be read again", () => Promise.reject(new Error("down"))],
-		[
-			"the review comes back on the same revision",
-			() => Promise.resolve(false),
-		],
 	])(
 		"after a 409, when %s, its files and the queue fail (no endless spinner), and Retry sends again",
 		async (_, answer) => {

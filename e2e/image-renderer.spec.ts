@@ -547,7 +547,7 @@ test("loading shows a spinner, never a blank stage", async ({
 	await expect(section.getByTestId("image-dims")).toContainText("120×80");
 });
 
-test("stale image shows refresh, not binary fallback", async ({
+test("an image whose review moved on (another tab's Refresh) stays loading while the review is read again, then shows at the new snapshot; never stale or the binary fallback", async ({
 	page,
 	context,
 	pr,
@@ -576,11 +576,15 @@ test("stale image shows refresh, not binary fallback", async ({
 	});
 	const section = fileSection(page, PNG);
 	await section.getByRole("button", { name: "Expand file" }).click();
+	// The 409 reads the review again (CAR-489): held, the image still loading.
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+	await expect(
+		section.getByRole("status", { name: "Loading image" }).first(),
+	).toBeVisible();
 	await expect(
 		section.getByText("The review moved to a new snapshot; reloaded."),
-	).toBeVisible();
+	).toHaveCount(0);
 	await expect(section.locator('[data-image-state="fallback"]')).toHaveCount(0);
-	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
 	holding = false;
 	for (const route of held.splice(0)) await route.continue();
 	// The page moved to the new snapshot (which opens with its files
