@@ -176,6 +176,80 @@ describe.runIf(win)("killing a tree (Windows)", () => {
 	});
 });
 
+describe.runIf(win)(
+	"killing a tree after a pid was reused (Windows, CAR-499)",
+	() => {
+		/**
+		 * Orphans whose parents died, then a tree started: a root that starts
+		 * children. Windows hands freed pids out again soon, so some of the
+		 * tree's pids are often a dead parent's. Rounds until one is: the
+		 * orphans under it read as the tree's by their parent pid alone.
+		 */
+		async function reused(): Promise<{
+			startedAt: number;
+			root: ChildProcess;
+			members: number[];
+			strangers: number[];
+			others: number[];
+		}> {
+			for (let round = 0; round < 10; round++) {
+				const orphans = await Promise.all(
+					Array.from({ length: 24 }, () => orphan()),
+				);
+				const dead = new Map(orphans.map((o) => [o.parent, o.child]));
+				const startedAt = Date.now();
+				const root = spawn(
+					process.execPath,
+					[
+						"-e",
+						`const cp = require("node:child_process"); const pids = Array.from({ length: 24 }, () => cp.spawn(process.execPath, ["-e", ${JSON.stringify(HANG)}], { stdio: "ignore", windowsHide: true }).pid); console.log(pids.join(" ")); ${HANG}`,
+					],
+					{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+				);
+				strays.push(root.pid as number);
+				const members = (await firstLine(root)).split(" ").map(Number);
+				strays.push(...members);
+				const tree = [root.pid as number, ...members];
+				const strangers = tree
+					.filter((pid) => dead.has(pid))
+					.map((pid) => dead.get(pid) as number);
+				const others = orphans
+					.map((o) => o.child)
+					.filter((c) => !strangers.includes(c));
+				if (strangers.length > 0)
+					return { startedAt, root, members, strangers, others };
+				const gone = new Promise((r) => root.once("close", r));
+				spawnSync("taskkill", ["/pid", String(root.pid), "/t", "/f"], {
+					windowsHide: true,
+				});
+				await gone;
+				for (const o of orphans) {
+					try {
+						process.kill(o.child);
+					} catch {
+						// Gone.
+					}
+				}
+			}
+			throw new Error("no pid reused in 10 rounds of 25");
+		}
+
+		it("an orphan whose dead parent's pid a tree member reused survives that tree's kill; the tree goes", async () => {
+			const { startedAt, root, members, strangers, others } = await reused();
+			for (const pid of strangers) expect(alive(pid)).toBe(true);
+			const { killed, swept } = killWindowsTree(root, startedAt);
+			expect(killed).toBe(true);
+			await swept;
+			await vi.waitFor(() => {
+				expect(alive(root.pid as number)).toBe(false);
+				for (const pid of members) expect(alive(pid)).toBe(false);
+			});
+			for (const pid of strangers) expect(alive(pid)).toBe(true);
+			for (const pid of others) expect(alive(pid)).toBe(true);
+		});
+	},
+);
+
 describe("killing a tree (any platform)", () => {
 	it("never names crb itself, though taskkill's line for the root does", () => {
 		const out = `SUCCESS: The process with PID 4321 (child process of PID ${process.pid}) has been terminated.\r\nSUCCESS: The process with PID 8765 (child process of PID 4321) has been terminated.\r\n`;
