@@ -22,10 +22,7 @@ import type {
 	ArtifactVersion,
 } from "../../shared/artifacts";
 import { intersect, type LineRanges } from "../../shared/lineRanges";
-import type {
-	ClusterState,
-	StateChange,
-} from "../../shared/types";
+import type { ClusterState, StateChange } from "../../shared/types";
 import { artifactBlobUrl } from "../api";
 import { ClusterControls } from "../files/ClusterControls";
 import { ImageSingle } from "../files/renderers/image/ImageSingle";

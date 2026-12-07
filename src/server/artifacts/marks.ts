@@ -386,7 +386,7 @@ function clusterLinesOf(file: FileSummary): Record<Side, LineRanges> {
  * unreviewed with only the reviewer's own marks, and the carried lines
  * in `inconclusiveLines`. Every other view as it is.
  */
-export function asInconclusive(view: ClusterView): ArtifactClusterView {
+function asInconclusive(view: ClusterView): ArtifactClusterView {
 	if (!view.carried && !view.linesCarried) return view;
 	const {
 		carried,
