@@ -688,6 +688,52 @@ describe("ArtifactsPage", () => {
 		expect(row.querySelector("img[onerror]")).toBeNull();
 	});
 
+	it("renders a hostile Markdown version sanitized: no handlers, scripts, javascript: links or remote images", async () => {
+		const hostile = [
+			"# Report",
+			"",
+			'<img src=x onerror="window.__pwned=1">',
+			"",
+			"<script>window.__pwned=2</script>",
+			"",
+			"[click](javascript:window.__pwned=3)",
+			"",
+			'<a href="javascript:window.__pwned=4">raw</a>',
+			"",
+			"![remote](https://evil.example/track.png)",
+			"",
+			'<img src="https://evil.example/raw.png">',
+			"",
+			"safe text",
+			"",
+		].join("\n");
+		const served = serve(reportAnswer(), {
+			blobs: { [v1.id]: "# Before\n", [v2.id]: hostile },
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		await user.click(within(row).getByRole("button", { name: "Rendered" }));
+		await waitFor(() => expect(row.textContent).toContain("safe text"));
+		expect(row.querySelector("[onerror]")).toBeNull();
+		expect(row.querySelector("script")).toBeNull();
+		for (const a of row.querySelectorAll("a")) {
+			expect(a.getAttribute("href") ?? "").not.toMatch(/^\s*javascript:/i);
+		}
+		for (const img of row.querySelectorAll("img")) {
+			expect(img.getAttribute("src") ?? "").not.toMatch(/evil|^x$/);
+		}
+		// A remote image is at most named (a placeholder), never loaded.
+		expect(
+			row.querySelector(
+				'[src*="evil"], [srcset*="evil"], [href*="evil"], [style*="evil"], [poster*="evil"]',
+			),
+		).toBeNull();
+		expect((window as { __pwned?: number }).__pwned).toBeUndefined();
+		// Nothing but the app's own routes was asked for.
+		expect(served.calls.filter((c) => !c.url.startsWith("/api/"))).toEqual([]);
+	});
+
 	it("names who attached each version: the reviewer, or their agent", async () => {
 		const mine = version("01mine00000000000000000001", {
 			side: "base",
