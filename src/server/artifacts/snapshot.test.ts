@@ -443,6 +443,35 @@ describe("the since view (principle 9)", () => {
 		);
 	});
 
+	it("an unchanged side is listed but never counted as a file to review", async () => {
+		await attach(base, "x\n", "report.txt", "base");
+		await attach(h1, "a\n");
+		await attach(h2, "b\n");
+		const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		expect(fileOf(state, "report.txt", "base")?.artifact.since?.unchanged).toBe(
+			true,
+		);
+		expect(state.view.progress.files).toMatchObject({ total: 1, done: 0 });
+		await markOn(
+			state,
+			(fileOf(state, "report.txt")?.clusters ?? []).map((c) => ({
+				key: c.key,
+				state: "reviewed" as const,
+			})),
+		);
+		const after = await readSince(1, { base, head: h1 }, { base, head: h2 }, [
+			{ base, head: h1 },
+		]);
+		// Every line marked: every file counted is done.
+		expect(after.view.progress.files).toMatchObject({
+			total: 1,
+			done: 1,
+			reviewed: 1,
+		});
+	});
+
 	it("a path unchanged between the two heads reads as unchanged, carry badge kept", async () => {
 		const v1 = await attach(h1, "a\nb\n");
 		const state = await readSince(1, { base, head: h1 }, { base, head: h2 }, [

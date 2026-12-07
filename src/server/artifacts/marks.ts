@@ -399,7 +399,13 @@ function artifactsView(
 		revision: art.snapshot.revision,
 		since: art.since,
 		files,
-		progress: reviewProgress(files),
+		// A since side unchanged at both ends is listed, never a file to
+		// review: it has nothing to mark, so it could never be done.
+		progress: reviewProgress(
+			files.filter(
+				(f) => !(f.artifact.since?.unchanged && f.clusters.length === 0),
+			),
+		),
 		unplaced,
 	};
 }
