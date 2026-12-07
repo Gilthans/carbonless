@@ -33,7 +33,7 @@ import {
 } from "./clone";
 import { clearSnapshotCaches } from "./diff/snapshot";
 import { fetchAuthEnv, forgetFetchToken, resetFetchAuth } from "./fetchAuth";
-import type { PrMeta } from "./gh";
+import { ghRunning, type PrMeta } from "./gh";
 import { Session } from "./session";
 
 /*
@@ -291,13 +291,16 @@ describe("fetches of a clone", () => {
 		git(origin.path, "branch", "release", "main");
 		const head = pushPr(1);
 		const early = await prefetchPr("acme", "widget", 1);
+		// The guess's fetch is done first: fetchPr's ask can't join it.
+		await early?.done;
 		await fetchPr(clone, meta(1, head, "release"), {
 			prefetched: early ?? undefined,
 		});
-		// The right base is fetched too: in a fetch of its own, or (asked
-		// before the prefetch's started, CAR-459) in the same one.
-		expect(fetches().length).toBeLessThanOrEqual(2);
-		expect(fetches().at(-1)?.args).toContain(
+		expect(fetches()).toHaveLength(2);
+		expect(fetches()[0]?.args).not.toContain(
+			"+refs/heads/release:refs/remotes/origin/release",
+		);
+		expect(fetches()[1]?.args).toContain(
 			"+refs/heads/release:refs/remotes/origin/release",
 		);
 
@@ -635,6 +638,25 @@ describe("gh's login for fetches", () => {
 		}
 	});
 
+	it("past its TTL, a token gh didn't give isn't served: the fetch waits for the new read", async () => {
+		pr.scenario({ authToken: "gho_x\r\nX-Evil: 1" });
+		git(bare, "remote", "add", "origin", "https://github.com/acme/widget.git");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			expect(await fetchAuthEnv(bare)).toEqual({});
+			pr.scenario({ authToken: "gho_newToken1" });
+			vi.setSystemTime(Date.now() + 11 * 60_000);
+			const basic = Buffer.from("x-access-token:gho_newToken1").toString(
+				"base64",
+			);
+			expect((await fetchAuthEnv(bare)).GIT_CONFIG_VALUE_0).toBe(
+				`AUTHORIZATION: basic ${basic}`,
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a token that could break the header is never used", async () => {
 		pr.scenario({ authToken: "gho_x\r\nX-Evil: 1" });
 		git(bare, "remote", "add", "origin", "https://github.com/acme/widget.git");
@@ -770,7 +792,10 @@ describe("opening a review", () => {
 			.filter((l) => l.includes("query PrOverview")).length;
 
 	it("reads GitHub's part of the page's first read while the fetch is held, and only then", async () => {
+		// close() waits for its early read's gh calls (dropped): none lands
+		// in the log after it.
 		await (await Session.open(pr.arg, process.cwd())).close();
+		expect(ghRunning().calls).toEqual([]);
 		pr.moveHead({ "later.txt": "later\n" });
 		const before = overviewReads();
 		const held = holdFetches();
@@ -795,22 +820,40 @@ describe("opening a review", () => {
 	it("a read asked for long after the open, or a fresh one, reads GitHub anew", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		try {
-			const s = await Session.open(pr.arg, process.cwd());
 			const before = overviewReads();
+			const s = await Session.open(pr.arg, process.cwd());
+			// Its early read's call has reached gh (nothing stops it yet).
+			await expect.poll(overviewReads).toBe(before + 1);
 			// The page opened later (a link `crb <pr>` printed).
 			vi.setSystemTime(Date.now() + 60_000);
 			await s.overview(Number.POSITIVE_INFINITY, true);
-			expect(overviewReads()).toBe(before + 1);
+			expect(overviewReads()).toBe(before + 2);
 			await s.close();
 
-			const t = await Session.open(pr.arg, process.cwd());
 			const then = overviewReads();
+			const t = await Session.open(pr.arg, process.cwd());
+			await expect.poll(overviewReads).toBe(then + 1);
 			// maxAge 0: a new read whatever was read while it opened.
 			await t.overview(0, true);
-			expect(overviewReads()).toBe(then + 1);
+			expect(overviewReads()).toBe(then + 2);
 			await t.close();
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it("close() returns once the early read nobody took has stopped: no gh of it runs on", async () => {
+		pr.scenario({ hold: ["threads"] });
+		const s = await Session.open(pr.arg, process.cwd());
+		try {
+			// The early read's summaries are held at the fake gh.
+			await expect
+				.poll(() => ghRunning().calls.some((c) => c.includes("graphql")))
+				.toBe(true);
+			await s.close();
+			expect(ghRunning().calls).toEqual([]);
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "threads");
 		}
 	});
 

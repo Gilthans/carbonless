@@ -20,8 +20,14 @@ const TOKEN_TTL_MS = 10 * 60_000;
 /** Each clone's https origin host, once read (by clone path). */
 const hosts = new Map<string, string | null>();
 
-/** Each host's token, as read at `at` (null: gh gave none). */
-const tokens = new Map<string, { at: number; token: Promise<string | null> }>();
+/**
+ * Each host's token, as read at `at` (null: gh gave none); `value` once
+ * it is in.
+ */
+const tokens = new Map<
+	string,
+	{ at: number; token: Promise<string | null>; value?: string | null }
+>();
 
 /** GitHub's tokens (`gho_…`, `ghp_…`, `github_pat_…`): nothing that could break a header. */
 const TOKEN = /^[A-Za-z0-9_.-]{1,255}$/;
@@ -69,12 +75,26 @@ function tokenFor(host: string): Promise<string | null> {
 		},
 		() => null,
 	);
-	tokens.set(host, { at: now, token });
-	// Past its TTL, the token read last still serves this fetch, the new
-	// one read beside it for the next (CAR-459): no fetch waits on gh but
-	// a server's first. One GitHub refuses sends its fetch through the
-	// helper and is read anew (forgetFetchToken).
-	return cached ? cached.token : token;
+	const entry: {
+		at: number;
+		token: Promise<string | null>;
+		value?: string | null;
+	} = {
+		at: now,
+		token,
+	};
+	void token.then((value) => {
+		entry.value = value;
+	});
+	tokens.set(host, entry);
+	// Past its TTL, a token read last still serves this fetch, the new one
+	// read beside it for the next (CAR-459): no fetch waits on gh but a
+	// server's first. One GitHub refuses sends its fetch through the
+	// helper and is read anew (forgetFetchToken). When gh gave none (or
+	// hasn't answered yet), this fetch waits for the new read.
+	return typeof cached?.value === "string"
+		? Promise.resolve(cached.value)
+		: token;
 }
 
 /**
