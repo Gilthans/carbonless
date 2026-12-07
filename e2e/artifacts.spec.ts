@@ -91,6 +91,15 @@ async function startPatchSet(page: Page, url: string) {
 	await marksStored(page);
 }
 
+/** Gives the dot `id` (`branch`, `ps1`…) the comparison base, by its card. */
+async function baseOn(page: Page, id: string) {
+	await page.getByTestId(`ps-dot-${id}`).click();
+	await page
+		.getByRole("dialog", { name: /details/ })
+		.getByRole("button", { name: "Comparison Base" })
+		.click();
+}
+
 /** The bar's text: "N%, a / b lines reviewed". */
 const valueText = (page: Page) => progress(page).getAttribute("aria-valuetext");
 
@@ -244,8 +253,14 @@ test("after a force-push the artifact still opens, as carried or listed under ot
 	await expect(page.getByRole("alert")).toHaveCount(0);
 	await expect(page.getByText(REPORT).first()).toBeVisible();
 	await expect(page.getByText("No artifacts yet")).toHaveCount(0);
-	// Its lines are still countable: never a complete bar from nothing.
-	await expect(progress(page)).not.toHaveAttribute("aria-valuetext", /^100%/);
+	// The since view from patch set 1: the same version, nothing to read.
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		"Nothing to read",
+	);
+	// The full view: its lines are still countable, never a complete bar.
+	await baseOn(page, "branch");
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^0%/);
 });
 
 test("an image artifact shows before and after", async ({
@@ -263,20 +278,63 @@ test("an image artifact shows before and after", async ({
 	await expect(row.getByRole("img", { name: "After" })).toBeVisible();
 });
 
-test("the notes where threads and the since view would be", async ({
-	page,
-	pr,
-	startCrb,
-}) => {
+test("the note where threads would be", async ({ page, pr, startCrb }) => {
 	await pr();
 	const s = await startCrb();
 	await attach(s.url, "head", REPORT, HEAD_REPORT);
 	await artifactsPage(page, s.url);
 	const row = rowOf(page, REPORT);
 	await expect(row.getByRole("img", { name: "No threads yet" })).toBeVisible();
+});
+
+test("the since view diffs the old head's artifact against the new head's, with its own marks", async ({
+	page,
+	pr,
+	startCrb,
+}, info) => {
+	const p = await pr();
+	const s = await startCrb();
+	await startPatchSet(page, s.url);
+	await attach(s.url, "head", REPORT, HEAD_REPORT);
+	// A push: patch set 2, and the report attached again on its head.
+	p.moveHead({ message: "faster", files: { "a.txt": "line 1\nfaster\n" } });
+	await artifactsPage(page, s.url);
+	await viewNewHead(page);
+	await attach(s.url, "head", REPORT, `${HEAD_REPORT}p99: 95 ms\n`);
+	await page.reload();
+
+	// Files' graph, its base on patch set 1 by default: the since view.
+	const rail = page.getByRole("group", { name: "Patch sets" });
 	await expect(
-		page.getByRole("img", { name: "No since view yet" }),
+		rail
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
+	const row = rowOf(page, REPORT);
+	await expect(row.getByRole("img", { name: "Head side" })).toBeVisible();
+	await expect(row.getByTestId("artifact-before")).toContainText("PS 1");
+	// Only what changed since patch set 1: the added p99 line.
+	await expect(row.getByTestId("artifact-cluster")).toHaveCount(1);
+	await expect(row.getByTestId("artifact-cluster")).toContainText("p99: 95 ms");
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^0%/);
+	if (info.project.name === "phone") await expectNoPageOverflow(page);
+	await Promise.all([
+		page.waitForResponse(
+			(r) => r.url().includes("/artifacts/states?since=1") && r.ok(),
+		),
+		row.getByRole("checkbox", { name: "Mark cluster reviewed" }).click(),
+	]);
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
+
+	// The full view: the report against nothing, none of it reviewed.
+	await baseOn(page, "branch");
+	await expect(row.getByRole("img", { name: "Head side" })).toHaveCount(0);
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^0%/);
+	// And back: the since view's marks are still its own.
+	await baseOn(page, "ps1");
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
+	await page.reload();
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^100%/);
 });
 
 test("loading shows a spinner and a skeleton, never a 0 or an empty list, until the answer", async ({
