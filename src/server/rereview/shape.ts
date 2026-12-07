@@ -199,8 +199,28 @@ export async function commitsSince(
 	checkOid(from);
 	checkOid(to);
 	checkOid(mergeBase);
-	const behind = await countBetween(repo, to, from, signal);
-	return countBetween(repo, behind === 0 ? from : mergeBase, to, signal, true);
+	// One git for the usual case (CAR-459: it is on the open's path).
+	// Over `from...to` with --first-parent, the left count is 0 exactly
+	// when `to` descends from `from` (then `from` is their merge base,
+	// excluded with all its history), and the right count is then `to`'s
+	// own commits since `from`, as `--first-parent from..to` counts them.
+	const out = await runGit(
+		repo,
+		[
+			"rev-list",
+			"--left-right",
+			"--count",
+			"--first-parent",
+			`${from}...${to}`,
+			"--",
+		],
+		{ signal },
+	);
+	const [left, right] = out.trim().split(/\s+/).map(Number);
+	if (left === 0 && right !== undefined && Number.isInteger(right)) {
+		return right;
+	}
+	return countBetween(repo, mergeBase, to, signal, true);
 }
 
 /**

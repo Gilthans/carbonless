@@ -7,7 +7,8 @@ import { runGit } from "./git.js";
  * The credential helper (`gh auth git-credential`) costs a 401 round trip
  * and two gh processes (get, then store) on every fetch of a private repo:
  * ~1 s on Linux, more on Windows. Instead the token is read once
- * (`gh auth token`, again after TOKEN_TTL_MS or a failed fetch) and handed
+ * (`gh auth token`, again after a failed fetch, and beside a fetch once
+ * TOKEN_TTL_MS old) and handed
  * to git as an Authorization header scoped to the remote's host, through
  * git's environment (GIT_CONFIG_COUNT, git 2.31+; older git ignores it and
  * falls back to the helper): never on a command line.
@@ -69,7 +70,11 @@ function tokenFor(host: string): Promise<string | null> {
 		() => null,
 	);
 	tokens.set(host, { at: now, token });
-	return token;
+	// Past its TTL, the token read last still serves this fetch, the new
+	// one read beside it for the next (CAR-459): no fetch waits on gh but
+	// a server's first. One GitHub refuses sends its fetch through the
+	// helper and is read anew (forgetFetchToken).
+	return cached ? cached.token : token;
 }
 
 /**
