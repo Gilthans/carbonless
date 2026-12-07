@@ -159,17 +159,22 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 		// L1 and L2 (unchanged since PS1, reviewed there) carry as reviewed.
 		expect(cluster?.reviewedLines).toEqual([[0, 2]]);
 		expect(cluster?.linesCarried).toEqual({ from: 1, lines: [[0, 2]] });
+		// The piece owns the edited line (+4) and, with it on the since mark,
+		// the removed line PS1 marked (rest 1): its tick covers both, so it
+		// reads unreviewed until the reviewer ticks it (principle 2).
 		expect(view("tool/carried", "since/nows/uni")).toContain(
-			"── piece 1, of cluster 1, owns 1 ──",
+			"── piece 1, of cluster 1, owns 1, rest 1 ──",
 		);
 		const stats = run.cases.find((k) => k.id === "tool/carried")?.stats;
 		expect(stats?.["since/nows/uni"]?.readMarked).toBe(0);
 	});
 
-	it("counts a pair drawn apart once, side by side as unified (CAR-442's pairs sit in two runs)", () => {
+	it("draws CAR-442's pairs together, unified and side by side (none apart since CAR-442)", () => {
 		const stats = run.cases.find((c) => c.id === "car-442/marked")?.stats;
-		expect(stats?.["since/nows/uni"]?.apart).toBe(5);
-		expect(stats?.["since/nows/sbs"]?.apart).toBe(5);
+		for (const v of ["since/nows/uni", "since/nows/sbs"] as const) {
+			expect(stats?.[v]?.pairs).toBe(5);
+			expect(stats?.[v]?.apart).toBe(0);
+		}
 	});
 
 	it("draws a binary file as (binary), and lists a file PS2 put back in a since view without paths", () => {
@@ -192,7 +197,7 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 		);
 		expect(failing).toEqual([]);
 		expect(new Set(knownBad.map(([, t]) => t))).toEqual(
-			new Set(["CAR-429", "CAR-442", "CAR-220", "CAR-221", "CAR-88"]),
+			new Set(["CAR-220", "CAR-221", "CAR-88"]),
 		);
 		const t = tally(run);
 		expect(t).toEqual({
@@ -207,23 +212,19 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 		expect(exitCodeOf(run)).toBe(0);
 	});
 
-	it("draws one-sided ~ rows, pieces and their folds (CAR-429, PS1 marked)", () => {
+	it("draws a re-indented line as a two-sided ~ row, its pieces and their folds (CAR-429, PS1 marked)", () => {
 		expect(view("car-429/marked", "since/ws/uni")).toMatchInlineSnapshot(`
 			"@@ -1,8 +1,10 @@
 			     1   1 │ export function run(a: boolean, b: boolean) {
 			     2   2 │ ⇥start();
-			── piece 1, since only, removed ──
-			-    3    ✓│ ⇥if (a && b) {
-			── piece 2, since only, removed, whitespace only, folded ──
-			~-   4    ✓│ ⇥⇥f();
-			~-   5    ✓│ ⇥⇥h();
-			── piece 3, of cluster 1, owns 2 ──
-			+        3 │ ⇥if (a) {
+			── piece 1, of cluster 1, owns 2, rest 1 ──
+			-    3    ✓│ ⇥if (a⟦ && b⟧) {  ⇄+3
+			+        3 │ ⇥if (a) {  ⇄-3
 			+        4 │ ⇥⇥if (b) {
-			── piece 4, of cluster 1, owns 2, whitespace only, folded ──
-			~+       5 │ ⇥⇥⇥f();
-			~+       6 │ ⇥⇥⇥h();
-			── piece 5, of cluster 1, owns 1 ──
+			── piece 2, of cluster 1, owns 2, rest 2, whitespace only, folded ──
+			~    4   5✓│ ⇥⇥⇥f();
+			~    5   6✓│ ⇥⇥⇥h();
+			── piece 3, of cluster 1, owns 1 ──
 			+        7 │ ⇥⇥}
 			     6   8 │ ⇥}
 			     7   9 │ ⇥done();
@@ -236,7 +237,7 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			"@@ -1,8 +1,10 @@
 			     1   1 │ export function run(a: boolean, b: boolean) {
 			     2   2 │ ⇥start();
-			── piece 1, of cluster 1, owns 5 ──
+			── piece 1, of cluster 1, owns 5, rest 3 ──
 			-    3     │ ⇥if (a⟦ && b⟧) {  ⇄+3
 			+        3 │ ⇥if (a) {  ⇄-3
 			+        4 │ ⇥⇥if (b) {
@@ -249,44 +250,36 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 		`);
 	});
 
-	it("draws pairs drawn apart, and side by side a row per table row (CAR-442)", () => {
+	it("draws pairs together with their word marks, and side by side a row per table row (CAR-442)", () => {
 		expect(view("car-442/marked", "since/nows/uni")).toMatchInlineSnapshot(`
 			"@@ -1,7 +1,7 @@
 			     1   1 │ export const config = {};
-			── piece 1, since only, removed ──
-			-    2    ✓│ const MAX = ⟦10⟧;  ⇄+2 apart
-			── piece 2, since only, removed, whitespace only ──
-			-    3    ✓│   ⇄+3 apart
-			── piece 3, of cluster 1, owns 1 ──
-			-    4    ✓│ // ⟦old⟧ note  ⇄+4 apart
-			-    5    ✓│ const ⟦A⟧ = new ⟦Map⟧([  ⇄+5 apart
-			-    6    ✓│ ⇥⟦[⟧1,⟦ "one"],⟧  ⇄+6 apart
-			+        2 │ const MAX = ⟦50⟧;  ⇄-2 apart
-			── piece 4, of cluster 1, owns 1, whitespace only ──
-			+        3 │ ⟦⇥⟧  ⇄-3 apart
-			── piece 5, of cluster 1, owns 3 ──
-			+        4 │ // ⟦new⟧ note  ⇄-4 apart
-			+        5 │ const ⟦B⟧ = new ⟦Set⟧([  ⇄-5 apart
-			+        6 │ ⇥1,  ⇄-6 apart
+			── piece 1, of cluster 1, owns 1, rest 1 ──
+			-    2    ✓│ const MAX = ⟦10⟧;  ⇄+2
+			+        2 │ const MAX = ⟦50⟧;  ⇄-2
+			── piece 2, of cluster 1, owns 1, rest 1, whitespace only ──
+			-    3    ✓│   ⇄+3
+			+        3 │ ⟦⇥⟧  ⇄-3
+			── piece 3, of cluster 1, owns 3, rest 3 ──
+			-    4    ✓│ // ⟦old⟧ note  ⇄+4
+			-    5    ✓│ const ⟦A⟧ = new ⟦Map⟧([  ⇄+5
+			-    6    ✓│ ⇥⟦[⟧1,⟦ "one"],⟧  ⇄+6
+			+        4 │ // ⟦new⟧ note  ⇄-4
+			+        5 │ const ⟦B⟧ = new ⟦Set⟧([  ⇄-5
+			+        6 │ ⇥1,  ⇄-6
 			     7   7 │ ]);"
 		`);
 		expect(view("car-442/marked", "since/nows/sbs")).toMatchInlineSnapshot(`
 			"@@ -1,7 +1,7 @@
 			   1   export const config = {}; │    1  export const config = {};
-			── piece 1, since only, removed ──
-			   2 -✓const MAX = ⟦10⟧;         │   ⇄+2 apart
-			── piece 2, since only, removed, whitespace only ──
-			   3 -✓                          │   ⇄+3 apart
-			── piece 3, of cluster 1, owns 1 ──
-			   4 -✓// ⟦old⟧ note             │    2 + const MAX = ⟦50⟧;  ⇄+4 apart  ⇄-2 apart
-			   5 -✓const ⟦A⟧ = new ⟦Map⟧([   │   ⇄+5 apart
-			   6 -✓⇥⟦[⟧1,⟦ "one"],⟧          │   ⇄+6 apart
-			── piece 4, of cluster 1, owns 1, whitespace only ──
-			                                 │    3 + ⟦⇥⟧  ⇄-3 apart
-			── piece 5, of cluster 1, owns 3 ──
-			                                 │    4 + // ⟦new⟧ note  ⇄-4 apart
-			                                 │    5 + const ⟦B⟧ = new ⟦Set⟧([  ⇄-5 apart
-			                                 │    6 + ⇥1,  ⇄-6 apart
+			── piece 1, of cluster 1, owns 1, rest 1 ──
+			   2 -✓const MAX = ⟦10⟧;         │    2 + const MAX = ⟦50⟧;
+			── piece 2, of cluster 1, owns 1, rest 1, whitespace only ──
+			   3 -✓                          │    3 + ⟦⇥⟧
+			── piece 3, of cluster 1, owns 3, rest 3 ──
+			   4 -✓// ⟦old⟧ note             │    4 + // ⟦new⟧ note
+			   5 -✓const ⟦A⟧ = new ⟦Map⟧([   │    5 + const ⟦B⟧ = new ⟦Set⟧([
+			   6 -✓⇥⟦[⟧1,⟦ "one"],⟧          │    6 + ⇥1,
 			   7   ]);                       │    7  ]);"
 		`);
 	});
@@ -332,7 +325,9 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			const corpus = join(out, "corpus.json");
 			const one = {
 				...seed,
-				cases: seed.cases.filter((c) => c.id.startsWith("car-442/")),
+				cases: seed.cases.filter((c) =>
+					["car-221", "car-130/split"].includes(c.id),
+				),
 			};
 			writeFileSync(corpus, JSON.stringify(one));
 			expect(
@@ -342,14 +337,15 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 				readFileSync(join(out, "score-diff.json"), "utf8"),
 			) as DiffRun;
 			expect(first.cases.map((c) => c.id)).toEqual([
-				"car-442/marked",
-				"car-442/unmarked",
+				"car-221",
+				"car-130/split",
 			]);
-			// An earlier build that drew -2 and +2 together: the marked case now fails it.
+			// An earlier build that marked the wrapped continuation (CAR-221's
+			// known-bad #2): the case now fails it.
 			const earlier = structuredClone(first);
-			const marked = earlier.cases[0] as CaseRun;
-			marked.views["since/nows/uni"] = "(an earlier rendering)";
-			for (const k of marked.checks) if (k.index === 0) k.ok = true;
+			const wrapped = earlier.cases[0] as CaseRun;
+			wrapped.views["full/nows/uni"] = "(an earlier rendering)";
+			for (const k of wrapped.checks) if (k.index === 2) k.ok = true;
 			const previous = join(out, "previous.json");
 			writeFileSync(previous, JSON.stringify(earlier));
 			const html = join(out, "report.html");
@@ -357,7 +353,7 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			writeFileSync(
 				labels,
 				JSON.stringify({
-					"car-442/marked": {
+					"car-221": {
 						verdict: "improved",
 						why: "a human's call",
 						featured: true,
@@ -384,18 +380,20 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 				"compared: 2 case(s), 1 changed (improved 0, worse 1, unclear 0, unlabelled 0)",
 			);
 			expect(printed).toContain(
-				"== car-442/marked: worse (now fails #0 since/nows/uni",
+				"== car-221: worse (now fails #2 full/nows/uni",
 			);
 			expect(printed).toContain(
-				"--- since/nows/uni before\n(an earlier rendering)\n--- since/nows/uni after\n@@ -1,7 +1,7 @@",
+				"--- full/nows/uni before\n(an earlier rendering)\n--- full/nows/uni after\n@@ -1,3 +1,4 @@",
 			);
 			const page = readFileSync(html, "utf8");
 			expect(page).toContain("<title>Diff corpus comparison</title>");
-			expect(page).toContain("car-442/marked");
-			expect(page).toContain("const MAX = <mark>50</mark>;");
+			expect(page).toContain("car-221");
+			expect(page).toContain(
+				"# Scale rows first<mark>. Then the columns, which</mark>",
+			);
 			// --labels: the human's verdict, featured (open), and the run's lost lines.
 			expect(page).toContain(
-				'<details class="case improved" open>\n<summary><span class="dot" aria-hidden="true"></span><code>car-442/marked</code>',
+				'<details class="case improved" open>\n<summary><span class="dot" aria-hidden="true"></span><code>car-221</code>',
 			);
 			expect(page).toContain("a human&#39;s call");
 			expect(page).toContain("<b>0</b><span>lost lines</span>");
@@ -628,6 +626,92 @@ describe("score-diff: principle 2, a line not drawn exactly once", () => {
 		);
 		expect(printed.split("\n").at(-1)).toMatch(/; 2 lost line\(s\)$/);
 		expect(exitCodeOf(run)).toBe(1);
+	});
+});
+
+// No seed case draws a pair apart since CAR-442's fix: a stand-in layout
+// keeps the count (and the `apart` note) that would catch it coming back.
+describe("score-diff: a pair drawn apart", () => {
+	it("counts one in two runs once in either layout, and side by side one on two rows of a run too", async () => {
+		const line = (kind: "del" | "add", no: number, text: string): DiffLine =>
+			kind === "del"
+				? { kind, oldNo: no, text, clusterKey: "k" }
+				: { kind, newNo: no, text, clusterKey: "k" };
+		const del1 = line("del", 1, "const MAX = 10;");
+		const del2 = line("del", 2, "const MIN = 1;");
+		const add1 = line("add", 1, "const MAX = 50;");
+		const add2 = line("add", 2, "const MIN = 2;");
+		const add3 = line("add", 3, "const MID = 3;");
+		const hunk = {
+			oldStart: 1,
+			oldCount: 2,
+			newStart: 1,
+			newCount: 3,
+			lines: [del1, del2, add1, add2, add3],
+		};
+		const row = (l: DiffLine) => ({ kind: "line" as const, line: l });
+		// -1 sits in a run of its own, +1 in the next: apart (two runs).
+		// -2 and +2 share the second run; side by side +3 is drawn beside
+		// -2 and +2 on a row below: apart there (two rows of one run) only.
+		const drawn = (sbs: boolean): DrawnHunk[] => [
+			{
+				hunk,
+				layout: {
+					runs: [
+						{
+							key: "k",
+							lines: [del1],
+							rows: [row(del1)],
+							side: sbs ? [{ kind: "pair", del: del1, ws: false }] : null,
+						},
+						{
+							key: "k",
+							lines: [del2, add1, add2, add3],
+							rows: [row(del2), row(add1), row(add2), row(add3)],
+							side: sbs
+								? [
+										{ kind: "pair", del: del2, add: add3, ws: false },
+										{ kind: "pair", add: add1, ws: false },
+										{ kind: "pair", add: add2, ws: false },
+									]
+								: null,
+						},
+					],
+					items: {
+						pairs: [
+							[del1, add1],
+							[del2, add2],
+						],
+						groups: [],
+					},
+					groups: new Map(),
+				},
+				words: new Map(),
+			},
+		];
+		const file = {
+			path: "a.ts",
+			hunks: [hunk],
+			pieces: null,
+			wsOnly: new Set<string>(),
+			marked: new Set<DiffLine>(),
+			prose: false,
+		};
+		const uni = await renderFile(
+			file,
+			{ diff: "full", ignoreWhitespace: false, layout: "unified" },
+			drawn(false),
+		);
+		expect(uni.stats).toMatchObject({ pairs: 2, apart: 1, lost: 0 });
+		expect(uni.text).toContain("const MAX = 10;  ⇄+1 apart");
+		expect(uni.text).toContain("const MIN = 1;  ⇄+2\n");
+		const sbs = await renderFile(
+			file,
+			{ diff: "full", ignoreWhitespace: false, layout: "side-by-side" },
+			drawn(true),
+		);
+		expect(sbs.stats).toMatchObject({ pairs: 2, apart: 2, lost: 0 });
+		expect(sbs.text).toContain("⇄+1 apart");
 	});
 });
 

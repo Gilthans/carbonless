@@ -16,25 +16,21 @@
 				{
 					"tilde": [4, 5],
 					"views": { "ignoreWhitespace": true },
-					"tags": ["known-bad:CAR-429"],
 					"note": "f() is one ~ row"
 				},
 				{
 					"tilde": [5, 6],
 					"views": { "ignoreWhitespace": true },
-					"tags": ["known-bad:CAR-429"],
 					"note": "h() is one ~ row"
 				},
 				{
 					"pair": [4, 5],
 					"views": { "ignoreWhitespace": false },
-					"tags": ["known-bad:CAR-429"],
 					"note": "f() drawn beside its re-indent"
 				},
 				{
 					"pair": [3, 3],
 					"views": { "ignoreWhitespace": false },
-					"tags": ["known-bad:CAR-429"],
 					"note": "the if drawn beside its edit"
 				}
 			]
@@ -67,13 +63,11 @@
 			"expect": [
 				{
 					"pair": [2, 2],
-					"tags": ["known-bad:CAR-442"],
 					"note": "10 and 50 drawn together"
 				},
 				{
 					"words": { "new": 2, "text": "50" },
-					"views": { "ignoreWhitespace": true },
-					"tags": ["known-bad:CAR-442"]
+					"views": { "ignoreWhitespace": true }
 				},
 				{
 					"words": { "new": 2, "text": "50" },
@@ -81,7 +75,6 @@
 				},
 				{
 					"pair": [4, 4],
-					"tags": ["known-bad:CAR-442"],
 					"note": "the notes drawn together"
 				}
 			]

@@ -19,7 +19,7 @@ summary), every expectation's result and a summary that keeps tracked
 failures apart from regressions:
 
 ```
-12 case(s): expectations 56 pass, 0 fail, 34 known-bad (tracked), 0 known-bad now passing; 0 lost line(s)
+12 case(s): expectations 74 pass, 0 fail, 16 known-bad (tracked), 0 known-bad now passing; 0 lost line(s)
 ```
 
 `--out` writes `score-diff.json` (every case's renderings, counts and
@@ -84,10 +84,19 @@ first's file.
 			"paths": ["car442/limits.ts"],
 			"views": { "diff": ["since"], "ignoreWhitespace": [true, false] },
 			"expect": [
-				{ "pair": [2, 2], "tags": ["known-bad:CAR-442"] },
+				{ "pair": [2, 2] },
 				{ "words": { "new": 2, "text": "50" }, "views": { "ignoreWhitespace": false } }
 			],
 			"tags": ["since-cut"]
+		},
+		{
+			"id": "car-221",
+			"head": "ps2",
+			"paths": ["car221/scale.py"],
+			"expect": [
+				{ "pair": [2, 2] },
+				{ "words": { "new": 3, "text": "need their own factor" }, "tags": ["known-bad:CAR-221"] }
+			]
 		}
 	]
 }
@@ -173,13 +182,15 @@ must always be 0.
 bad-diff ticket so far, on a throwaway repo (`seed.ts` beside it, built by
 `scripts/score-diff.test.ts`; `tsx test/fixtures/score-diff/seed.ts <dir>`
 builds it for a run by hand): CAR-429 and CAR-442 (the since view's cut,
-with and without PS1 marks), CAR-220 (a block moved out of an if-branch),
+with and without PS1 marks; fixed, so now regression guards), CAR-220 (a block moved out of an if-branch),
 CAR-221 (a line kept whole, its added text wrapped), CAR-88's Clear/Touch
 and a re-indent histogram would split, CAR-130's split as a guard, and
 the tool's own cases (a binary file, a file the head put back, marks
 carried into kept lines). The
 expectations say the right result; those the tickets track are
-`known-bad`, and the test asserts they fail as tracked.
+`known-bad`, and the test asserts they fail as tracked (CAR-220, CAR-221,
+CAR-88 today). A pair drawn apart, as CAR-442 did, has no seed case left:
+a stand-in layout in the test keeps its count covered.
 
 ## A sweep of public PRs
 
