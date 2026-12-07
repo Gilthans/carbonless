@@ -4,6 +4,7 @@ import {
 	cellChanged,
 	cellFinds,
 	cellsOf,
+	isHeaderLine,
 	lineEdges,
 	matchColumns,
 	overCap,
@@ -12,6 +13,7 @@ import {
 	placeCells,
 	rawAt,
 	rawChanged,
+	rowName,
 	tableDelimiter,
 } from "./csv";
 
@@ -515,5 +517,40 @@ describe("pairShowsChange", () => {
 
 	it("a row that lost a trailing cell shows as cells (its old cell, red)", () => {
 		expect(pair(["a,b,c", "1,2,3"], ["a,b,c", "1,2"])).toBe(true);
+	});
+});
+
+describe("rows, not lines (the Table gutter)", () => {
+	it("numbers each record once, the header none, a record's later line none", () => {
+		const t = buildTable(
+			{ old: [], new: ["id,note", "1,a", '2,"two', 'lines"', "3,c"] },
+			",",
+		);
+		if (!t) throw new Error("no table");
+		expect([1, 2, 3, 4, 5].map((n) => rowName(t, "new", n))).toEqual([
+			{ display: "", label: "header row" },
+			{ display: "1", label: "row 1" },
+			{ display: "2", label: "row 2" },
+			{ display: "", label: "row 2, continued" },
+			{ display: "3", label: "row 3" },
+		]);
+		expect(t.headerLines.new).toBe(1);
+		expect(isHeaderLine(t, { kind: "context", newNo: 1, oldNo: 1 })).toBe(true);
+		expect(isHeaderLine(t, { kind: "add", newNo: 2 })).toBe(false);
+	});
+
+	it("a header over two lines (a quoted line break) is two header lines; its rows count from there", () => {
+		const t = buildTable(
+			{
+				old: ['id,"long', 'name"', "1,a"],
+				new: ['id,"long', 'name"', "1,a", "2,b"],
+			},
+			",",
+		);
+		if (!t) throw new Error("no table");
+		expect(t.headerLines).toEqual({ old: 2, new: 2 });
+		expect(rowName(t, "new", 2)?.label).toBe("header row");
+		expect(rowName(t, "new", 4)).toEqual({ display: "2", label: "row 2" });
+		expect(rowName(t, "old", 3)).toEqual({ display: "1", label: "old row 1" });
 	});
 });

@@ -144,7 +144,12 @@ import {
 	usePicks,
 } from "./linePicks";
 import { type Marker, pieceMark } from "./pieceMark";
-import { cellsOf, pairShowsChange } from "./renderers/table/csv";
+import {
+	cellsOf,
+	isHeaderLine,
+	pairShowsChange,
+	rowName,
+} from "./renderers/table/csv";
 import { keyedRows } from "./renderers/table/rows";
 import {
 	LineCellsView,
@@ -1035,6 +1040,25 @@ function HiddenWarning({ kind }: { kind: RowLine["kind"] }) {
  * cell's own number is a button for the keyboard (Enter or Space clicks it,
  * the click bubbles to the cell).
  */
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Where a thread or a bubble is, as its row names it: in the Table view
+ * by the row (CAR-437: "row 3", "header row"), else by the line.
+ */
+function whereOn(
+	state: TableState | null,
+	side: "old" | "new",
+	n: number | undefined,
+	line: string,
+): string {
+	const byRow =
+		state?.status === "ready" && n !== undefined
+			? rowName(state.table, side, n)
+			: undefined;
+	return byRow ? `on ${byRow.label}` : line;
+}
+
 function NumberCell(props: {
 	side: DiffSide;
 	n?: number;
@@ -1051,6 +1075,15 @@ function NumberCell(props: {
 	group?: string;
 }) {
 	const { picker, pick, n, group } = props;
+	// The Table view numbers rows, not lines (CAR-437): none on the header
+	// or on a record's later lines; its name says "row".
+	const numbering = useContext(TableContext);
+	const byRow =
+		numbering?.status === "ready" && n !== undefined
+			? rowName(numbering.table, props.side === "LEFT" ? "old" : "new", n)
+			: undefined;
+	const named = byRow && capitalize(byRow.label);
+	const shown = byRow ? byRow.display || "\u00a0" : n;
 	const groupId = useId();
 	const picks = Boolean(picker && pick?.button);
 	// A finger's long press on a group line's number holds its label open
@@ -1077,7 +1110,7 @@ function NumberCell(props: {
 				type="button"
 				data-pick={pick.key}
 				tabIndex={picker.roving === stop ? 0 : -1}
-				aria-label={pick.label}
+				aria-label={named ? named : pick.label}
 				aria-describedby={group ? groupId : undefined}
 				aria-pressed={pick.picked}
 				onKeyDown={(e) => {
@@ -1136,7 +1169,7 @@ function NumberCell(props: {
 			onClick={picker?.onClick}
 			className={`${NUMBER_W} ${NUMBER_PAD} text-right align-top select-none ${props.className} ${picker ? "cursor-pointer" : ""}`}
 		>
-			{picks && n !== undefined ? button(n, group) : n}
+			{picks && n !== undefined ? button(shown, group) : shown}
 			{group &&
 				(picks ? (
 					// The button's description: read with it, once (hidden, a
@@ -1616,7 +1649,10 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 		(line.kind === "ws" &&
 			ending.length > 0 &&
 			ending.every((t) => t.anchor?.side === "LEFT"));
-	const where = onOld ? `on old line ${line.oldNo}` : `on line ${line.newNo}`;
+	const rowState = useContext(TableContext);
+	const where = onOld
+		? whereOn(rowState, "old", line.oldNo, `on old line ${line.oldNo}`)
+		: whereOn(rowState, "new", line.newNo, `on line ${line.newNo}`);
 	// The commented range: the accent stripe and tinted numbers (thread-mark),
 	// unlike a landed line's tint and rail; not while it is landed on.
 	const mark = commented && landed !== "on" ? "thread-mark" : "";
@@ -1636,10 +1672,14 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 		group && group.at !== "last"
 			? { label: group.label, side: cell.side }
 			: null;
+	// The Table view (CAR-437): the file's header line is the grid's header.
+	const csvHeader =
+		rowState?.status === "ready" && isHeaderLine(rowState.table, line);
 	return (
 		<>
 			<tr
 				data-testid="diff-line"
+				data-csv-header={csvHeader || undefined}
 				data-kind={line.kind}
 				data-ws={line.kind === "ws" ? wsSide(line) : undefined}
 				data-reviewed={reviewed || undefined}
@@ -1795,6 +1835,7 @@ function PairRow(
 	},
 ) {
 	const { row, state, threads, shape, picker, lead, agent } = props;
+	const tableState = useContext(TableContext);
 	const reviewed = state === "reviewed";
 	const cellOf = (
 		line: RowLine,
@@ -1823,7 +1864,12 @@ function PairRow(
 	if (row.kind === "context") {
 		const line = row.line;
 		const keys = threads ? rowKeys(line) : [];
-		const both = cellOf(line, line, keys, `on line ${line.newNo}`);
+		const both = cellOf(
+			line,
+			line,
+			keys,
+			whereOn(tableState, "new", line.newNo, `on line ${line.newNo}`),
+		);
 		// One line shown twice, its threads' bubble in both cells: each
 		// opens them under its own side's key, so under the side clicked.
 		// Opened under both keys (a comment posted on it while open), the
@@ -1857,7 +1903,12 @@ function PairRow(
 			keys: [],
 			endKey: both.endKey && leftKey,
 			open: openLeft,
-			where: `on old line ${line.oldNo}`,
+			where: whereOn(
+				tableState,
+				"old",
+				line.oldNo,
+				`on old line ${line.oldNo}`,
+			),
 			pick: { ...both.pick, label: `Old line ${line.oldNo}` },
 			shared: shared(openLeft),
 			agentKeys: [],
@@ -1869,7 +1920,7 @@ function PairRow(
 				line,
 				row.del,
 				threads ? rowKeys(line) : [],
-				`on old line ${line.oldNo}`,
+				whereOn(tableState, "old", line.oldNo, `on old line ${line.oldNo}`),
 			);
 		}
 		if (row.add) {
@@ -1878,7 +1929,7 @@ function PairRow(
 				line,
 				row.add,
 				threads ? rowKeys(line) : [],
-				`on line ${line.newNo}`,
+				whereOn(tableState, "new", line.newNo, `on line ${line.newNo}`),
 			);
 		}
 	}
@@ -1932,7 +1983,6 @@ function PairRow(
 	};
 	// The unified Table view (CAR-437): the pair on one row, each column
 	// once, a changed cell holding its old and new value (PairCellsView).
-	const tableState = useContext(TableContext);
 	const merged = tableState !== null && shape.view === "unified";
 	const own = !shape.split && !merged;
 	// A split or joined line's group (CAR-130): each side's line's place
@@ -2018,10 +2068,19 @@ function PairRow(
 		left: Boolean(left?.line.noNewline),
 		right: Boolean(right?.line.noNewline),
 	};
+	// The Table view (CAR-437): the file's header line is the grid's header.
+	const csvHeader =
+		tableState?.status === "ready" &&
+		[
+			row.kind === "context" ? row.line : undefined,
+			row.kind === "pair" ? row.del : undefined,
+			row.kind === "pair" ? row.add : undefined,
+		].some((l) => l !== undefined && isHeaderLine(tableState.table, l));
 	return (
 		<>
 			<tr
 				data-testid="diff-line"
+				data-csv-header={csvHeader || undefined}
 				data-kind={
 					merged && row.kind === "pair"
 						? row.del && row.add
@@ -2234,6 +2293,9 @@ function MergedCells(props: {
 					table={table}
 					del={o.cells}
 					add={n.cells}
+					header={
+						isHeaderLine(table, left.line) || isHeaderLine(table, right.line)
+					}
 					oldFinds={left.finds}
 					newFinds={right.finds}
 					reviewed={reviewed}

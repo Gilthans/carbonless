@@ -77,6 +77,12 @@ const box = (section: Locator, text: string) =>
 			has: section.page().getByTestId("diff-line").filter({ hasText: text }),
 		})
 		.getByRole("checkbox", { name: "Mark cluster reviewed" });
+/**
+ * The file's header line drawn in the body as the grid's header (when the
+ * diff shows that line): its cells.
+ */
+const bodyHeader = (section: Locator) =>
+	section.locator("tr[data-csv-header] [data-csv-col]");
 /** The pinned header's cells (each side's, side by side). */
 const headerCells = (section: Locator, side = "pair") =>
 	section
@@ -107,13 +113,20 @@ test("a .csv opens as a table: a changed cell holds its - old and + new value wi
 		"aria-pressed",
 		"true",
 	);
-	// The header row, pinned over the rows.
-	await expect(headerCells(section)).toHaveText([
-		"id",
-		"name",
-		"price",
-		"note",
-	]);
+	// The header line is the grid's header, once: its body row (the diff
+	// shows it), the pinned strip not shown while that row is in view.
+	await expect(bodyHeader(section)).toHaveText(["id", "name", "price", "note"]);
+	await expect(section.getByTestId("table-header")).toBeHidden();
+	// Rows, not lines: the header has no number; row 17's note spans two
+	// lines and is one row, one number; the rows after count on.
+	const rowNo = (n: number) =>
+		atNew(section, n).locator('td[data-testid="new"]');
+	await expect(rowNo(1)).toHaveText("\u00a0");
+	await expect(rowNo(2)).toHaveText("1");
+	await expect(rowNo(17)).toHaveText("16");
+	await expect(rowNo(18)).toHaveText("\u00a0");
+	await expect(rowNo(19)).toHaveText("17");
+	await expect(rowNo(17).getByRole("button")).toHaveAccessibleName("Row 16");
 	// Row 1: one row for its removed and added line; its price cell holds both.
 	const row1 = atNew(section, 2);
 	await expect(row1).toHaveAttribute("data-kind", "pair");
@@ -204,8 +217,17 @@ test("columns: an added one green with +, a removed one red with -, a rename's h
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const section = await openTable(page, path);
-	const head = headerCells(section);
+	// The header line changed: its row in the body is the grid's header,
+	// reviewable (its box) and shown once (no pinned strip over it).
+	const head = bodyHeader(section);
 	await expect(head).toHaveCount(5);
+	await expect(section.getByTestId("table-header")).toBeHidden();
+	await expect(
+		section
+			.locator("tbody")
+			.filter({ has: page.locator("tr[data-csv-header]") })
+			.getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toBeVisible();
 	expect(
 		await head.evaluateAll((cs) =>
 			cs.map((c) => c.getAttribute("data-col-kind")),
@@ -213,9 +235,9 @@ test("columns: an added one green with +, a removed one red with -, a rename's h
 	).toEqual(["same", "renamed", "removed", "same", "added"]);
 	await expect(head.nth(1).locator('[data-sub="old"]')).toContainText("price");
 	await expect(head.nth(1).locator('[data-sub="new"]')).toContainText("cost");
-	await expect(head.nth(2)).toContainText("gone");
+	await expect(head.nth(2)).toHaveText("−Removed: gone");
 	await expect(head.nth(2)).toHaveClass(/bg-del/);
-	await expect(head.nth(4)).toContainText("mail");
+	await expect(head.nth(4)).toHaveText("+Added: mail");
 	await expect(head.nth(4)).toHaveClass(/bg-add/);
 	// Row 1: only the columns changed: its kept cells unchanged, the removed
 	// column's old value red, the added one's new value green.
@@ -259,7 +281,7 @@ test("a column moved beside an added one shows as added here and removed there; 
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const m = await openTable(page, moved);
-	const head = headerCells(m);
+	const head = bodyHeader(m);
 	expect(
 		await head.evaluateAll((cs) =>
 			cs.map((c) => `${c.getAttribute("data-col-kind")}:${c.textContent}`),
@@ -310,13 +332,20 @@ test("side by side: both sides are grids with the same columns, row for row, eac
 	// The same record (its id kept), its other cells changed.
 	const wide = (v: string, id = "r1") =>
 		cols.map((c, i) => (i === 0 ? id : `${c}_${v}`)).join(",");
+	// Six unchanged rows first: the header line stays out of the diff, so
+	// the pinned header strip is the grid's header here.
+	const above = Array.from({ length: 6 }, (_, k) => wide("u", `u${k}`)).join(
+		"\n",
+	);
 	await pr({
-		base: { [CSV]: `${cols.join(",")}\n${wide("a")}\n${wide("k", "r2")}\n` },
+		base: {
+			[CSV]: `${cols.join(",")}\n${above}\n${wide("a")}\n${wide("k", "r2")}\n`,
+		},
 		files: [
 			{
 				message: "wide",
 				files: {
-					[CSV]: `${cols.join(",")}\n${wide("b")}\n${wide("k", "r2")}\n`,
+					[CSV]: `${cols.join(",")}\n${above}\n${wide("b")}\n${wide("k", "r2")}\n`,
 				},
 			},
 		],
@@ -325,7 +354,7 @@ test("side by side: both sides are grids with the same columns, row for row, eac
 	await openFiles(page, s.url);
 	await sideBySide(page, true);
 	const section = await openTable(page);
-	const row = atNew(section, 2);
+	const row = atNew(section, 8);
 	const left = row.locator('[data-csv-side="old"] [data-csv-col]');
 	const right = row.locator('[data-csv-side="new"] [data-csv-col]');
 	await expect(left).toHaveCount(8);
@@ -374,23 +403,27 @@ test("a wide table scrolls in its own box, the header following it, never the pa
 	page,
 	pr,
 	startCrb,
-	isMobile,
 }) => {
 	const cols = Array.from({ length: 14 }, (_, i) => `column_${i}`);
 	const wide = (v: string) => cols.map((c) => `${c}_${v}`).join(",");
+	// Six unchanged rows first: the header line stays out of the diff, so
+	// the pinned header strip is the grid's header here.
+	const above = Array.from({ length: 6 }, (_, k) =>
+		cols.map((c) => `${c}_u${k}`).join(","),
+	).join("\n");
 	await pr({
-		base: { [CSV]: `${cols.join(",")}\n${wide("a")}\n` },
+		base: { [CSV]: `${cols.join(",")}\n${above}\n${wide("a")}\n` },
 		files: [
 			{
 				message: "wide",
-				files: { [CSV]: `${cols.join(",")}\n${wide("b")}\n` },
+				files: { [CSV]: `${cols.join(",")}\n${above}\n${wide("b")}\n` },
 			},
 		],
 	});
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const section = await openTable(page);
-	const cell = atNew(section, 2).locator('[data-csv-col="13"]');
+	const cell = atNew(section, 8).locator('[data-csv-col="13"]');
 	await expect(cell).toBeAttached();
 	await expectNoPageOverflow(page);
 	// Scrolled sideways to the last column: the header's column over it.
@@ -404,20 +437,13 @@ test("a wide table scrolls in its own box, the header following it, never the pa
 		})
 		.toBeLessThanOrEqual(1);
 	await expect(headCell).toBeInViewport();
-	// On a wide screen the row numbers stay in view; on a phone they
-	// scroll away with the cells (the next test).
-	if (!isMobile)
-		await expect(
-			atNew(section, 2).locator('td[data-testid="new"]'),
-		).toBeInViewport();
 	await expectNoPageOverflow(page);
 });
 
-test("scrolled sideways, the line numbers stay pinned on a wide screen and scroll away on a phone", async ({
+test("scrolled sideways, the row numbers scroll away with the cells, on every screen", async ({
 	page,
 	pr,
 	startCrb,
-	isMobile,
 }) => {
 	const cols = Array.from({ length: 14 }, (_, i) => `column_${i}`);
 	const wide = (v: string) =>
@@ -449,11 +475,53 @@ test("scrolled sideways, the line numbers stay pinned on a wide screen and scrol
 		.toBeGreaterThan(100);
 	const after = async () =>
 		Math.round((await number.boundingBox())?.x ?? -9999);
-	if (isMobile)
-		// A phone: the numbers go with the cells.
-		await expect.poll(after).toBeLessThan(Math.round(before) - 100);
-	// A wide screen: they stay where they were.
-	else await expect.poll(after).toBe(Math.round(before));
+	// Never pinned (the owner, 2026-12-07): they go with the cells.
+	await expect.poll(after).toBeLessThan(Math.round(before) - 100);
+	await expectNoPageOverflow(page);
+});
+
+test("the header line shows once: as the body's header row while it's in view, then pinned over the rows once it's gone under the bar", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Every row changed: the unchanged header line is the diff's first
+	// context line, and the rows under it are tall enough to scroll.
+	const rowsOf = (v: string) =>
+		Array.from({ length: 40 }, (_, k) => `${k},${v}${k}`).join("\n");
+	await pr({
+		base: { [CSV]: `id,value\n${rowsOf("old")}\n` },
+		files: [
+			{ message: "one", files: { [CSV]: `id,value\n${rowsOf("new")}\n` } },
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	const headerRow = section.locator("tr[data-csv-header]");
+	const strip = section.getByTestId("table-header");
+	await expect(headerRow).toBeVisible();
+	await expect(headerRow.locator("[data-csv-col]")).toHaveText(["id", "value"]);
+	await expect(strip).toBeHidden();
+	// Scrolled down until the header row has gone under the pinned bar:
+	// the strip shows the header, once.
+	const lower = atNew(section, 20);
+	await lower.scrollIntoViewIfNeeded();
+	await page.evaluate(() => window.scrollBy(0, 200));
+	await expect(strip).toBeVisible();
+	await expect(
+		strip.locator('[data-header-side="pair"] [data-csv-col]'),
+	).toHaveText(["id", "value"]);
+	const below = await page.evaluate(() => {
+		const bar = document
+			.querySelector("[data-view-bar]")
+			?.getBoundingClientRect();
+		const row = document
+			.querySelector("tr[data-csv-header]")
+			?.getBoundingClientRect();
+		return bar && row ? row.bottom <= bar.bottom + 1 : false;
+	});
+	expect(below).toBe(true);
 	await expectNoPageOverflow(page);
 });
 

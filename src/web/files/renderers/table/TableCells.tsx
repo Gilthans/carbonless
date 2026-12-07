@@ -272,6 +272,8 @@ export function PairCellsView(props: {
 	table: CsvTable;
 	del: LineCells;
 	add: LineCells;
+	/** The file's header line: an added or removed column names its change. */
+	header?: boolean;
 	oldFinds?: readonly FindMark[];
 	newFinds?: readonly FindMark[];
 	reviewed?: boolean;
@@ -306,7 +308,14 @@ export function PairCellsView(props: {
 						className={`${CELL} ${COLUMN_TINT[col.kind]}`}
 						style={style}
 					>
-						<Value cell={cell} finds={finds} also={also} />
+						{props.header &&
+						(col.kind === "added" || col.kind === "removed") ? (
+							<ColumnChange col={col}>
+								<Value cell={cell} finds={finds} also={also} />
+							</ColumnChange>
+						) : (
+							<Value cell={cell} finds={finds} also={also} />
+						)}
 					</span>
 				);
 				if (col.kind === "added") return one(n, props.newFinds);
@@ -472,6 +481,49 @@ function LineBreak(props: { side: "old" | "new" }) {
 	);
 }
 
+/**
+ * A column only one side has, named in a header: `+` added or `−` removed
+ * (said for screen readers), its name, and a ⇄ (with its tooltip) when it
+ * moved rather than came or went.
+ */
+function ColumnChange(props: { col: Column; children: ReactNode }) {
+	const { col } = props;
+	const added = col.kind === "added";
+	return (
+		<>
+			<span
+				aria-hidden
+				className={`mr-1 ${added ? "text-add-ink" : "text-del-ink"}`}
+			>
+				{added ? "+" : "−"}
+			</span>
+			<span className="sr-only">{added ? "Added: " : "Removed: "}</span>
+			{props.children}
+			{col.moved && (
+				<Tooltip
+					content={added ? "Moved here" : "Moved from here"}
+					describe={false}
+				>
+					{(trigger) => (
+						<span
+							{...trigger}
+							role="img"
+							aria-label={added ? "Moved here" : "Moved from here"}
+							// Focusable: its tooltip opens on focus too.
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: an icon's tooltip, as elsewhere.
+							tabIndex={0}
+							data-moved=""
+							className="ml-1 text-muted focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							⇄
+						</span>
+					)}
+				</Tooltip>
+			)}
+		</>
+	);
+}
+
 /** A column's header cell: its name, or its change (`+`, `-`, a rename's two lines). */
 function HeaderCell(props: {
 	col: Column;
@@ -517,37 +569,9 @@ function HeaderCell(props: {
 	} else if (col.kind === "added" || col.kind === "removed") {
 		const added = col.kind === "added";
 		body = (
-			<>
-				<span
-					aria-hidden
-					className={`mr-1 ${added ? "text-add-ink" : "text-del-ink"}`}
-				>
-					{added ? "+" : "−"}
-				</span>
-				<span className="sr-only">{added ? "Added: " : "Removed: "}</span>
+			<ColumnChange col={col}>
 				{name(added ? col.newName : col.oldName)}
-				{col.moved && (
-					<Tooltip
-						content={added ? "Moved here" : "Moved from here"}
-						describe={false}
-					>
-						{(trigger) => (
-							<span
-								{...trigger}
-								role="img"
-								aria-label={added ? "Moved here" : "Moved from here"}
-								// Focusable: its tooltip opens on focus too.
-								// biome-ignore lint/a11y/noNoninteractiveTabindex: an icon's tooltip, as elsewhere.
-								tabIndex={0}
-								data-moved=""
-								className="ml-1 text-muted focus-visible:outline-2 focus-visible:outline-accent"
-							>
-								⇄
-							</span>
-						)}
-					</Tooltip>
-				)}
-			</>
+			</ColumnChange>
 		);
 	} else {
 		body = name(col.newName ?? col.oldName);
@@ -584,8 +608,35 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 		if (!el || !section) return;
 		let frame = 0;
 		let watching = false;
+		const bar = el.closest<HTMLElement>("[data-view-bar]");
+		// The strip's height, kept from when it last showed.
+		let height = 0;
 		const place = () => {
 			frame = 0;
+			// The file's header line on screen as a body row (the grid's
+			// header): the strip shows only once that row has gone under
+			// the bar, laid over what's there (the bar gives its height
+			// back as a negative margin: nothing below moves). With no such
+			// row, the strip is the header, in the flow.
+			const headerRows = section.querySelectorAll<HTMLElement>(
+				"tr[data-csv-header]",
+			);
+			const last = headerRows[headerRows.length - 1];
+			if (el.style.display !== "none") height = el.offsetHeight;
+			if (last && bar) {
+				const stripShown = el.style.display !== "none";
+				const barEnd =
+					bar.getBoundingClientRect().bottom - (stripShown ? height : 0);
+				const under = last.getBoundingClientRect().bottom <= barEnd + 1;
+				el.style.display = under ? "" : "none";
+				el.dataset.overlay = "";
+				bar.style.marginBottom = under ? `-${height}px` : "";
+				if (!under) return;
+			} else {
+				el.style.display = "";
+				delete el.dataset.overlay;
+				if (bar) bar.style.marginBottom = "";
+			}
 			const box = el.getBoundingClientRect();
 			let shown = false;
 			sides.forEach((side, k) => {
@@ -662,6 +713,7 @@ export function TableHeader(props: { table: CsvTable; sideBySide: boolean }) {
 			seen?.disconnect();
 			watch(false);
 			if (frame !== 0) cancelAnimationFrame(frame);
+			if (bar) bar.style.marginBottom = "";
 		};
 	}, [sideBySide, table]);
 	return (

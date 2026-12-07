@@ -311,6 +311,16 @@ export function matchColumns(
 
 /** The whole table: both sides' cells, their columns matched, and the widths. */
 export interface CsvTable {
+	/**
+	 * How many lines each side's header (its first record) takes: the
+	 * Table view draws them as the grid's header, never as body rows too.
+	 */
+	headerLines: { old: number; new: number };
+	/**
+	 * Each line's row (record) on its side: 0 for the header, 1, 2, … for
+	 * the data rows, `cont` for a record's later lines (a quoted line break).
+	 */
+	rows: { old: Map<number, RowOf>; new: Map<number, RowOf> };
 	/** The file's delimiter: what a value needs quotes for. */
 	delimiter: "," | "\t";
 	old: SideCells;
@@ -345,6 +355,71 @@ function firstRecord(side: SideCells): string[] {
 		});
 	}
 	return Array.from(fields, (f) => f ?? "");
+}
+
+/** A line's row: its record's place (0 the header), and whether it continues one. */
+interface RowOf {
+	row: number;
+	cont: boolean;
+}
+
+/** Each line's row on a side (rowsOf: records numbered from the header's 0). */
+function rowsOf(side: SideCells): Map<number, RowOf> {
+	const out = new Map<number, RowOf>();
+	let row = -1;
+	for (let k = 1; side.has(k); k++) {
+		const line = side.get(k) as LineCells;
+		const cont = line.cont;
+		if (!cont) row++;
+		out.set(k, { row: Math.max(row, 0), cont });
+	}
+	return out;
+}
+
+/**
+ * How the Table view names a line by its row (the owner, 2026-12-07: "the
+ * 'line counters' should be 'row counters'"): the gutter's number (none
+ * on the header or on a record's later lines) and the name a button,
+ * tooltip or thread chip uses for it. Undefined for a line the side
+ * doesn't have.
+ */
+export function rowName(
+	table: CsvTable,
+	side: "old" | "new",
+	lineNo: number,
+): { display: string; label: string } | undefined {
+	const r = table.rows[side].get(lineNo);
+	if (!r) return undefined;
+	const old = side === "old" ? "old " : "";
+	if (r.row === 0) return { display: "", label: `${old}header row` };
+	return r.cont
+		? { display: "", label: `${old}row ${r.row}, continued` }
+		: { display: String(r.row), label: `${old}row ${r.row}` };
+}
+
+/** How many lines a side's first record takes (0 for an empty side). */
+function recordLines(side: SideCells): number {
+	let n = 0;
+	for (let k = 1; side.has(k); k++) {
+		const line = side.get(k) as LineCells;
+		if (k > 1 && !line.cont) break;
+		n = k;
+	}
+	return n;
+}
+
+/**
+ * Whether a row's line is part of its side's header (the first record):
+ * a removed line by its old number, an added one by its new number, an
+ * unchanged one by either.
+ */
+export function isHeaderLine(
+	table: CsvTable,
+	line: { kind: string; oldNo?: number; newNo?: number },
+): boolean {
+	const old = line.oldNo !== undefined && line.oldNo <= table.headerLines.old;
+	const fresh = line.newNo !== undefined && line.newNo <= table.headerLines.new;
+	return line.kind === "del" ? old : line.kind === "add" ? fresh : old || fresh;
 }
 
 /** How many columns a side's widest line reaches. */
@@ -471,7 +546,17 @@ export function buildTable(
 		widen(u, c.oldName);
 		widen(u, c.newName);
 	});
-	return { delimiter, old, new: nu, columns, oldAt, newAt, widths };
+	return {
+		delimiter,
+		old,
+		new: nu,
+		columns,
+		oldAt,
+		newAt,
+		widths,
+		headerLines: { old: recordLines(old), new: recordLines(nu) },
+		rows: { old: rowsOf(old), new: rowsOf(nu) },
+	};
 }
 
 /**
