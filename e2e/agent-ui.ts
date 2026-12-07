@@ -492,15 +492,17 @@ export async function expectFollowsUntilReader(
 		});
 	});
 	if (isMobile) {
-		// A real touch drag, finger down the screen (Chromium's gesture).
+		// A real touch drag, the finger 300px down the screen, in steps
+		// (Chromium's touch input: it scrolls as a finger does).
 		const cdp = await page.context().newCDPSession(page);
-		await cdp.send("Input.synthesizeScrollGesture", {
-			x,
-			y,
-			yDistance: 300,
-			gestureSourceType: "touch",
-			preventFling: true,
-		});
+		const touch = (type: "touchStart" | "touchMove" | "touchEnd", dy: number) =>
+			cdp.send("Input.dispatchTouchEvent", {
+				type,
+				touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
+			});
+		await touch("touchStart", -150);
+		for (let i = 1; i <= 15; i++) await touch("touchMove", -150 + i * 20);
+		await touch("touchEnd", 150);
 		await cdp.detach();
 	} else {
 		await page.mouse.move(x, y);
