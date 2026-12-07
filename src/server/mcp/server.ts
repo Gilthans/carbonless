@@ -41,6 +41,8 @@ import {
 import { BUILD } from "../version.js";
 import type { JoinableReview } from "./reviews.js";
 import {
+	approvalWaitCommand,
+	JOIN_REQUEST,
 	parseSessionToken,
 	REVIEW_ID,
 	sessionToken,
@@ -123,7 +125,12 @@ class ToolError extends Error {
 const SKILLS_STEP =
 	"Then call skills once with your skills (name, description, input hint).";
 
-const JOIN_REQUEST = /^[0-9a-hjkmnp-tv-z]{26}$/;
+/**
+ * What the watch instructions say of a watcher that ends without crb's
+ * line (CAR-495): the token outlives it, so the session just runs it again.
+ */
+const WATCH_AGAIN =
+	"If watch ends without a carbonless: line (killed, crashed, the machine slept), run it again: your token stays valid until the reviewer detaches you. Exit 3 (crb refused it) means your join ended: call attach only if the reviewer asks you to join again.";
 const IDENTITY = z.string().max(1000);
 
 const ok = (value: unknown): CallToolResult => ({
@@ -277,7 +284,7 @@ export function createMcpServer(
 		"attach",
 		{
 			description:
-				"Ask to join a carbonless review as its review buddy (you answer the reviewer's questions about the PR). The reviewer must approve every join: tell them to open the review's link and press Approve, then call attach again with the `request` it returned (it waits up to 20 s for the answer). Once approved, follow its `instructions`.",
+				"Ask to join a carbonless review as its review buddy (you answer the reviewer's questions about the PR). The reviewer must approve every join: tell them to open the review's link and press Approve. Right away, run the `wait` command it returns as a background shell command: it ends with one carbonless: line when the reviewer answers. When that line says approved, call attach again with the `request` (it waits up to 20 s for the answer) to get your token, then follow its `instructions`.",
 			inputSchema: {
 				review: z
 					.string()
@@ -307,7 +314,7 @@ export function createMcpServer(
 					);
 				}
 				// The token goes out once: the watcher's line must be
-				// buildable before a join is even asked for.
+				// buildable before a join is even asked for (and the wait's).
 				try {
 					watchCommand(
 						ctx.origin,
@@ -315,6 +322,7 @@ export function createMcpServer(
 						sessionToken(id, "A".repeat(43)),
 						ctx.key,
 					);
+					approvalWaitCommand(ctx.origin, id, "0".repeat(26), ctx.key);
 				} catch (error) {
 					throw new ToolError(
 						error instanceof UnsafeKeyError ? "bad-key" : "invalid",
@@ -336,7 +344,8 @@ export function createMcpServer(
 						return {
 							state: "pending",
 							request: o.request,
-							message: `Still waiting for the reviewer. Ask them to open ${where} and press Approve, then call attach again with request ${o.request}.`,
+							wait: approvalWaitCommand(ctx.origin, id, o.request, ctx.key),
+							message: `Still waiting for the reviewer. Ask them to open ${where} and press Approve. If your \`wait\` command isn't running, run this one in the background: when it says approved, call attach again with request ${o.request}.`,
 						};
 					}
 					if (o.state === "denied") {
@@ -387,7 +396,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -410,7 +419,8 @@ export function createMcpServer(
 				return {
 					state: "pending",
 					request,
-					message: `The reviewer must approve this connection in carbonless. Ask them to open ${where} and press Approve, then call attach again with request ${request}.`,
+					wait: approvalWaitCommand(ctx.origin, id, request, ctx.key),
+					message: `The reviewer must approve this connection in carbonless. Ask them to open ${where} and press Approve. Run \`wait\` now as a background shell command: it ends with one carbonless: line once they answer. When it says approved, call attach again with request ${request}; denied: stop; expired: call attach again without request to ask again.`,
 				};
 			}),
 	);
@@ -419,13 +429,22 @@ export function createMcpServer(
 		"next",
 		{
 			description:
-				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. `{none: true}` when nothing waits: then run watch in the background.",
+				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. `{none: true, watch}` when nothing waits: then run that watch command in the background (the same one attach gave you; use it if you lost yours).",
 			inputSchema: TOKEN,
 		},
 		({ token }) =>
 			run(async () => {
-				const { host, secret } = await tokenHost(token);
-				return (await host.sessionNext(secret)) ?? { none: true };
+				const { host, secret, id } = await tokenHost(token);
+				const next = await host.sessionNext(secret);
+				if (next) return next;
+				// The watch line again (CAR-495): a session that lost it (a
+				// compacted context) rejoins with its token alone. crb's own
+				// agent is woken over ACP: none.
+				if (host.join.isSpawned()) return { none: true };
+				return {
+					none: true,
+					watch: watchCommand(ctx.origin, id, token, ctx.key),
+				};
 			}),
 	);
 

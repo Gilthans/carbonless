@@ -1411,7 +1411,24 @@ question would be on someone else's behalf, or about a past moment.
   written) and stops the ACP buddy. When the joined session leaves
   (detach, Disconnect, lost, replaced), nothing starts the ACP buddy again
   until the reviewer's Spawn. Questions wait (yellow) meanwhile, and a
-  question handed to a session that never replied waits again.
+  question handed to a session that left without replying waits again.
+- **An approved join lasts until the reviewer ends it (CAR-495, owner
+  2026-12-07: "An approved token should be reusable by the model, so that
+  if it disconnects by mistake it can reconnect without requiring
+  reapproval").** A dropped watcher never revokes the token: the session
+  is reconnecting, then away (since when), and runs its watch again with
+  the same token; questions asked meanwhile wait for it. A question it
+  was handed shows waiting, not answering, once it is away, and `next`
+  hands it back when it returns; `next` with nothing to do also returns
+  the watch line, so a session that lost it rejoins with its token
+  alone. Away with nothing handed out, the review may close as idle;
+  `joined.json` brings the join back on the next open. Only Detach
+  (also the away view's Revoke & Invite Another Session), another
+  approved session, or 7 days with no contact at all (`JOIN.idleMs`, kept
+  across restarts in `joined.json`) end it; a restart also drops,
+  quietly, a join whose token was never collected. A session learns of its own
+  approval through the approval wait `attach` hands it, never from the
+  reviewer; the token never appears in a shell line's output.
 
 - **Resolving is always a human action; the agent may only suggest it
   (owner, 2026-11-11: "Resolving a thread is ALWAYS a human action. The
