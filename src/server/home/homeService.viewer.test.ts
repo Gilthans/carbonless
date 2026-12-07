@@ -81,6 +81,17 @@ function service(
 	});
 }
 
+/** The repos of Home's list queries, one per repo read. */
+const listReads = () =>
+	[...(fx?.ghLog() ?? "").matchAll(/-f name=(\S+) -F withOpen=/g)].map(
+		(m) => m[1],
+	);
+/** The logins of the teams queries (userLogins), in order. */
+const teamQueries = () =>
+	[...(fx?.ghLog() ?? "").matchAll(/userLogins: (\[[^\]]*\])/g)].map(
+		(m) => m[1],
+	);
+
 const pr = (repo: string, number: number) =>
 	homePr({
 		repo,
@@ -126,22 +137,54 @@ describe("Home's viewer (CAR-462)", () => {
 		expect((await viewing).viewer).toEqual(octo);
 	});
 
-	it("a repo's read doesn't wait for the known login's read again", async () => {
+	it("a repo's read sends its PR list while the known login's read again is held; its teams wait for that read", async () => {
 		fx = createHomeFixture({
 			repos: { "acme/api": { prs: [pr("acme/api", 1)] } },
+			viewerTeams: ["acme/backend"],
 		});
 		const clock = { now: T0 };
 		const v = viewerReads(clock);
 		const home = service(clock, { viewers: v.cache });
 		expect((await home.repo("acme", "api")).rows).toHaveLength(1);
+		expect(teamQueries()).toEqual(['["Octo"]']);
 
+		// gh switched to Other; the known login (Octo) is out of date.
 		clock.now += VIEWER_TTL_MS + 1;
 		v.held();
-		// A Refresh waits for its own read, which no longer waits on the viewer.
-		const answer = await home.repo("acme", "api", { fresh: true });
+		let answered = false;
+		const refreshing = home.repo("acme", "api", { fresh: true }).then((r) => {
+			answered = true;
+			return r;
+		});
+		await vi.waitFor(() => expect(listReads()).toHaveLength(2));
+		// No teams read for the unconfirmed login: Other's orgs never go
+		// into Octo's list.
+		expect(teamQueries()).toEqual(['["Octo"]']);
+		expect(answered).toBe(false);
+		v.answer(other);
+		const answer = await refreshing;
 		expect(answer.rows.map((r) => r.number)).toEqual([1]);
-		expect(answer.error).toBe(null);
-		v.answer(octo);
+		expect(teamQueries()).toEqual(['["Octo"]', '["Other"]']);
+	});
+
+	it("a gate on a write in the viewer's name waits for the current login, never the last one known", async () => {
+		const clock = { now: T0 };
+		const v = viewerReads(clock);
+		const home = service(clock, { viewers: v.cache });
+		expect(await home.viewerLogin()).toBe("Octo");
+		clock.now += VIEWER_TTL_MS + 1;
+		v.held();
+		// Reads take the known one at once.
+		expect(await home.viewerLoginForRead()).toBe("Octo");
+		let login: string | undefined;
+		const gate = home.viewerLogin().then((l) => {
+			login = l;
+		});
+		await vi.waitFor(() => expect(v.reads()).toBe(2));
+		expect(login).toBeUndefined();
+		v.answer(other);
+		await gate;
+		expect(login).toBe("Other");
 	});
 });
 
@@ -154,11 +197,6 @@ describe("Home's repo reads (CAR-462)", () => {
 			},
 			hold: ["home:acme/api"],
 		});
-	const listReads = () =>
-		[...(fx?.ghLog() ?? "").matchAll(/-f name=(\S+) -F withOpen=/g)].map(
-			(m) => m[1],
-		);
-
 	it("a second repo is read, and answers, while the first's read is held", async () => {
 		fx = twoRepos();
 		const clock = { now: T0 };
@@ -203,5 +241,20 @@ describe("Home's repo reads (CAR-462)", () => {
 		expect((await web).rows.map((r) => r.number)).toEqual([2]);
 		expect(started).toBe(2);
 		expect(listReads()).toEqual(["api", "web"]);
+	});
+
+	it("a Refresh doesn't wait its turn behind the timed reads", async () => {
+		fx = twoRepos();
+		const clock = { now: T0 };
+		const home = service(clock, {
+			repos: ["acme/api", "acme/web"],
+			readSlots: limiter(1),
+		});
+		const api = home.repo("acme", "api", { whole: true });
+		await vi.waitFor(() => expect(listReads()).toEqual(["api"]));
+		const web = await home.repo("acme", "web", { fresh: true });
+		expect(web.rows.map((r) => r.number)).toEqual([2]);
+		release(fx.path, "home:acme/api");
+		expect((await api).rows.map((r) => r.number)).toEqual([1]);
 	});
 });

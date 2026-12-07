@@ -53,7 +53,9 @@ function parseKnown(text: string): { viewer: Person; host: string } | null {
 	if (typeof login !== "string" || !slugify(login).replace(/-/g, "")) {
 		return null;
 	}
+	// Shown as an image: GitHub's https URL, or none.
 	if (typeof avatarUrl !== "string") return null;
+	if (avatarUrl !== "" && !/^https:\/\//i.test(avatarUrl)) return null;
 	return { viewer: { login, avatarUrl }, host };
 }
 
@@ -114,12 +116,23 @@ export class ViewerCache {
 	/**
 	 * The gh login and avatar: kept, or else the last one known (an expired
 	 * one, or the file's after a restart) at once while it is read again in
-	 * the background; read now only when none is known.
+	 * the background; read now only when none is known. For reads only:
+	 * never a gate on a write in the viewer's name (get()).
 	 */
 	async quick(): Promise<Person> {
+		return (await this.quickRead()).viewer;
+	}
+
+	/**
+	 * quick(), and whether its login is confirmed: read within the TTL, not
+	 * the last one known while a read of the current one is out (a gh
+	 * account switch shows only once that lands). Anything kept per login
+	 * (the teams list) is read for a confirmed one only.
+	 */
+	async quickRead(): Promise<{ viewer: Person; confirmed: boolean }> {
 		await this.#load();
 		const kept = this.#kept();
-		if (kept?.done) return kept.viewer;
+		if (kept?.done) return { viewer: await kept.viewer, confirmed: true };
 		const known = this.#known;
 		if (
 			known &&
@@ -132,9 +145,9 @@ export class ViewerCache {
 					// Known stays: a logout bumps loggedOutCount, so the next ask waits.
 				});
 			}
-			return known.viewer;
+			return { viewer: known.viewer, confirmed: false };
 		}
-		return kept?.viewer ?? this.#readNow();
+		return { viewer: await (kept?.viewer ?? this.#readNow()), confirmed: true };
 	}
 
 	/** The read out, or the kept one within its TTL; none after a logout was seen. */

@@ -21,7 +21,10 @@ import { VIEWER_TTL_MS, ViewerCache } from "./viewerCache";
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
 describe("ViewerCache", () => {
-	const octo: Person = { login: "Octo_Cat", avatarUrl: "a" };
+	const octo: Person = {
+		login: "Octo_Cat",
+		avatarUrl: "https://avatars.example/a",
+	};
 	/** A cache over a counted read, on a clock the test moves. */
 	const counted = (answers: (() => Promise<Person>)[] = []) => {
 		let now = 1_000;
@@ -86,7 +89,10 @@ describe("ViewerCache", () => {
 	});
 
 	describe("quick() (CAR-462)", () => {
-		const other: Person = { login: "Other", avatarUrl: "b" };
+		const other: Person = {
+			login: "Other",
+			avatarUrl: "https://avatars.example/b",
+		};
 		/** A read the test answers by hand. */
 		const heldRead = () => {
 			let answer: (p: Person) => void = () => {};
@@ -185,6 +191,10 @@ describe("ViewerCache", () => {
 				[
 					"github.com",
 					'{"v":1,"host":"github.com","login":"--","avatarUrl":""}',
+				],
+				[
+					"github.com",
+					'{"v":1,"host":"github.com","login":"Octo","avatarUrl":"javascript:alert(1)"}',
 				],
 			];
 			for (const [name, text] of cases) {

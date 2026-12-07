@@ -213,6 +213,7 @@ export const PROGRESS_WAIT_MS = 20_000;
  * a few gh calls, so a view of many repos doesn't start dozens of gh
  * processes together; the rest start as one ends, in the order asked.
  * The browser asks a host at most six requests at once over HTTP/1.1.
+ * A Refresh or Retry (`fresh`) takes no turn: the reviewer asked for it.
  */
 const HOME_READS_AT_ONCE = 6;
 
@@ -310,19 +311,30 @@ export class HomeService {
 	 * view waited ~1 s on it); else kept or read now (a write in their name).
 	 */
 	async #ensureViewer(quick = false): Promise<Person> {
+		return (await this.#viewerRead(quick)).viewer;
+	}
+
+	/** #ensureViewer, and whether its login is confirmed (ViewerCache.quickRead). */
+	async #viewerRead(
+		quick: boolean,
+	): Promise<{ viewer: Person; confirmed: boolean }> {
 		const generation = this.#generation;
-		const viewer = await (quick ? this.#viewers.quick() : this.#viewers.get());
-		if (generation === this.#generation) this.#viewer = viewer;
-		return viewer;
+		const read = quick
+			? await this.#viewers.quickRead()
+			: { viewer: await this.#viewers.get(), confirmed: true };
+		if (generation === this.#generation) this.#viewer = read.viewer;
+		return read;
 	}
 
 	/**
 	 * The viewer, or while their login can't be read (offline, logged out)
 	 * a blank one and why: Home still answers.
 	 */
-	async #viewerOrBlank(): Promise<{ viewer: Person; error: string | null }> {
+	async #viewerOrBlank(
+		quick: boolean,
+	): Promise<{ viewer: Person; error: string | null }> {
 		try {
-			return { viewer: await this.#ensureViewer(true), error: null };
+			return { viewer: await this.#ensureViewer(quick), error: null };
 		} catch (error) {
 			return {
 				viewer: { login: "", avatarUrl: "" },
@@ -421,7 +433,8 @@ export class HomeService {
 	 * needs the viewer's login, as Home does.
 	 */
 	async viewerOrgs(): Promise<string[]> {
-		const viewer = await this.#ensureViewer(true);
+		// Kept per login: read for a confirmed one only.
+		const viewer = await this.#ensureViewer();
 		return (await this.#teams.get(viewer.login)).orgs;
 	}
 
@@ -510,9 +523,12 @@ export class HomeService {
 				Object.assign(state, progressGate());
 				const generation = this.#generation;
 				// One whose turn comes after a reset() reads nothing.
-				return this.#readSlots(async () => {
+				const task = async () => {
 					if (generation === this.#generation) await this.#read(name, state);
-				}).finally(() => {
+				};
+				// A Refresh or Retry the reviewer asked for doesn't wait its
+				// turn behind the timed reads.
+				return (opts.fresh ? task() : this.#readSlots(task)).finally(() => {
 					state.reading = null;
 					state.bump();
 				});
@@ -556,11 +572,19 @@ export class HomeService {
 		// after it ended (failed) never shows.
 		let live = true;
 		try {
-			const viewer = await this.#ensureViewer(true);
+			const { viewer, confirmed } = await this.#viewerRead(true);
 			// Alongside the PR list (a kept list answers at once; only a
 			// first read takes a round trip): the teams are needed only to
-			// fold the rows, so a batch shows once they are in.
-			const teamsRead = this.#ensureTeams(viewer.login);
+			// fold the rows, so a batch shows once they are in. Kept per
+			// login, they are read for a confirmed one only: the last one
+			// known waits for its read again (a switched account's orgs
+			// never go into the old login's list).
+			const teamsRead = confirmed
+				? this.#ensureTeams(viewer.login)
+				: this.#ensureViewer().then(
+						(current) => this.#ensureTeams(current.login),
+						(error: unknown) => `teams: ${refreshReason(error)}`,
+					);
 			const teamsIn = teamsRead.then(() => {});
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
@@ -739,7 +763,8 @@ export class HomeService {
 	 */
 	async view(): Promise<HomeView> {
 		const generation = this.#generation;
-		const { viewer, error } = await this.#viewerOrBlank();
+		// The last login known will do (CAR-462): nothing here writes.
+		const { viewer, error } = await this.#viewerOrBlank(true);
 		if (generation === this.#generation) this.#viewerError = error;
 		if (viewer.login) {
 			try {
@@ -1280,9 +1305,21 @@ export class HomeService {
 		}
 	}
 
-	/** The viewer's login, "" while it can't be read. */
+	/**
+	 * The viewer's current login, "" while it can't be read: kept within its
+	 * TTL, else read now. A gate on a write in their name (a hand-off) asks
+	 * this, never the last one known (CAR-462).
+	 */
 	async viewerLogin(): Promise<string> {
-		return (await this.#viewerOrBlank()).viewer.login;
+		return (await this.#viewerOrBlank(false)).viewer.login;
+	}
+
+	/**
+	 * The viewer's login for reads (search's people, the agent's reviews):
+	 * the last one known at once while it is read again (ViewerCache.quick).
+	 */
+	async viewerLoginForRead(): Promise<string> {
+		return (await this.#viewerOrBlank(true)).viewer.login;
 	}
 
 	/** The viewer's login if already read, else null (never reads GitHub). */
@@ -1324,7 +1361,7 @@ export class HomeService {
 		prs: readonly PrFacts[],
 	): Promise<Map<string, HomeRow["hidden"]>> {
 		const out = new Map<string, HomeRow["hidden"]>();
-		const { viewer } = await this.#viewerOrBlank();
+		const { viewer } = await this.#viewerOrBlank(true);
 		if (!viewer.login) return out;
 		const slug = slugify(viewer.login);
 		const byRepo = new Map<string, PrFacts[]>();

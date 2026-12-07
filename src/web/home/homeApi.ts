@@ -184,6 +184,18 @@ export const HOME_REPOS_KEY = "crb.home.repos";
 /** More than this many is no list (never a burst of asks from a bad entry). */
 const REMEMBERED_MAX = 50;
 const REPO_NAME = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/;
+/** An `owner/repo` the server takes (gh.ts validOwnerRepo: never `.` or `..`). */
+const repoName = (r: unknown): r is string =>
+	typeof r === "string" &&
+	REPO_NAME.test(r) &&
+	!r.endsWith("/.") &&
+	!r.endsWith("/..");
+/**
+ * At most this many early asks: over HTTP/1.1 a browser opens six
+ * connections to a host, and a first read's ask is held until its first
+ * batch, so one stays free for the view and the page's other calls.
+ */
+const EARLY_ASKS_MAX = 5;
 
 /** Keeps the view's repos (and its refresh period) for the next load. */
 export function rememberRepos(repos: readonly string[], minutes: number): void {
@@ -208,7 +220,7 @@ export function rememberedRepos(): { repos: string[]; minutes: number } | null {
 	if (typeof o !== "object" || o === null) return null;
 	const { repos, minutes } = o as Record<string, unknown>;
 	if (!Array.isArray(repos) || repos.length > REMEMBERED_MAX) return null;
-	if (!repos.every((r) => typeof r === "string" && REPO_NAME.test(r))) {
+	if (!repos.every(repoName)) {
 		return null;
 	}
 	return {
@@ -221,9 +233,10 @@ export function rememberedRepos(): { repos: string[]; minutes: number } | null {
 }
 
 /**
- * Asks the remembered repos' rows now, while the view's answer is still
- * out (CAR-462: they were asked only after it, a second later): each
- * repo's query then joins its ask once the view lists it. Only on a load
+ * Asks the view, then the first EARLY_ASKS_MAX remembered repos' rows,
+ * at once (CAR-462: the repos were asked only after the view answered, a
+ * second later): the page's queries join these asks, each repo's once the
+ * view lists it. Only on a load
  * with no view yet (a restored one enables the queries itself), and never
  * a repo whose query already has rows or an ask out. Returns the repos
  * asked (tests).
@@ -232,8 +245,11 @@ export function askRememberedRepos(client: QueryClient): string[] {
 	if (client.getQueryData(homeQuery.queryKey)) return [];
 	const known = rememberedRepos();
 	if (!known) return [];
+	// The view first: its ask leaves before the repos', and the page's
+	// query joins it.
+	void client.prefetchQuery(homeQuery);
 	const asked: string[] = [];
-	for (const name of known.repos) {
+	for (const name of known.repos.slice(0, EARLY_ASKS_MAX)) {
 		const state = client.getQueryState(repoKey(name));
 		if (state?.data !== undefined || state?.fetchStatus === "fetching")
 			continue;

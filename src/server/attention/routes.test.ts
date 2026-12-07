@@ -7,6 +7,7 @@ import {
 } from "../../../test/home-fixture";
 import type { PrAttention } from "../../shared/attention";
 import { type HomeConfig, HomeService } from "../home/homeService";
+import { VIEWER_TTL_MS, ViewerCache } from "../viewerCache";
 import { registerAttentionRoutes } from "./routes";
 
 // Each fake gh call is a node process: give a loaded machine time.
@@ -21,7 +22,7 @@ afterEach(async () => {
 	fx = undefined;
 });
 
-async function setup(): Promise<FastifyInstance> {
+async function setup(viewers?: ViewerCache): Promise<FastifyInstance> {
 	fx = createHomeFixture({
 		user: { login: "bob" },
 		repos: {
@@ -47,6 +48,7 @@ async function setup(): Promise<FastifyInstance> {
 			update: async () => config,
 		},
 		started: { list: async () => [] },
+		...(viewers ? { viewers } : {}),
 	});
 	app = Fastify();
 	await registerAttentionRoutes(app, home);
@@ -128,6 +130,42 @@ describe("/api/attention", () => {
 			error: "Writing to GitHub is off when viewing as someone else",
 			code: "writes-off",
 		});
+		expect(fx?.current().requestWrites).toBeUndefined();
+	});
+
+	it("after a gh account switch, a line built for the last login known waits for the current one and is refused (CAR-462)", async () => {
+		// ann was the gh login; gh switched to bob, read again but held.
+		let now = 1_000;
+		let answer: (p: { login: string; avatarUrl: string }) => void = () => {};
+		let reads = 0;
+		const viewers = new ViewerCache({
+			now: () => now,
+			read: () => {
+				reads++;
+				if (reads === 1)
+					return Promise.resolve({ login: "ann", avatarUrl: "" });
+				return new Promise((resolve) => {
+					answer = resolve;
+				});
+			},
+		});
+		expect((await viewers.quick()).login).toBe("ann");
+		now += VIEWER_TTL_MS + 1;
+		// Home's reads answer from ann meanwhile (the read of bob starts).
+		expect((await viewers.quick()).login).toBe("ann");
+		const a = await setup(viewers);
+		let done = false;
+		const res = pass(a, { next: ["carol"], viewer: "ann" }).then((r) => {
+			done = true;
+			return r;
+		});
+		await vi.waitFor(() => expect(reads).toBe(2));
+		// Before the fix this wrote to GitHub as bob for ann's line.
+		expect(done).toBe(false);
+		answer({ login: "bob", avatarUrl: "" });
+		const answered = await res;
+		expect(answered.statusCode).toBe(403);
+		expect(answered.json()).toMatchObject({ code: "writes-off" });
 		expect(fx?.current().requestWrites).toBeUndefined();
 	});
 
