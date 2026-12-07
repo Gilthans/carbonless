@@ -24,7 +24,6 @@ import {
 	sinceMarkChanges,
 	sinceMarkRest,
 	sinceMarkSides,
-	sinceOnlyPieces,
 	sinceToggleChange,
 	toggleChange,
 } from "../../shared/pieces";
