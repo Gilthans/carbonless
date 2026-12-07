@@ -356,14 +356,10 @@ describe("HomeService", () => {
 				?.ghLog()
 				.split("\n")
 				.filter((l) => /r0: repository/.test(l)).length ?? 0;
-		// A repo Home never read: read, into the agent memo (no state made
-		// for it), which answers for its lifetime (FRESH_MS here), not longer.
+		// A repo Home never read: read each time, no state made for it.
 		expect((await home.attentionOf("acme", "api", 4)).holders).toEqual([
 			expect.objectContaining({ login: "bob", kind: "requested" }),
 		]);
-		await home.attentionOf("acme", "api", 4);
-		expect(details()).toBe(1);
-		clock.now += FRESH_MS;
 		await home.attentionOf("acme", "api", 4);
 		expect(details()).toBe(2);
 		expect(home.cachedRepos()).toEqual([]);
@@ -450,11 +446,10 @@ describe("HomeService", () => {
 			expect(details()).toBe(before + 1);
 		});
 
-		it("answers from an old agent memo the same way, outside Home's repos", async () => {
+		it("answers from the agent memo the same way, outside Home's repos", async () => {
 			fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
-			const { home, clock } = service({ repos: [] });
+			const { home } = service({ repos: [] });
 			await home.attentionOf("acme", "api", 4);
-			clock.now += FRESH_MS;
 			carolAsked();
 			fx.scenario({ hold: ["homePr:4"] });
 			const soon = await home.attentionSoon("acme", "api", 4);

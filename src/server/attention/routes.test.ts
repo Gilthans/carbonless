@@ -85,8 +85,7 @@ describe("/api/attention", () => {
 				.then((r) => r.json<PrAttention>());
 		// Nothing cached: waits for the read, never `refreshing`.
 		expect((await get()).refreshing).toBeUndefined();
-		// The agent memo's answer, past its lifetime.
-		clock.now += 60_000;
+		// The agent memo's answer (acme/api never read in full).
 		fx?.scenario({
 			repos: {
 				"acme/api": {

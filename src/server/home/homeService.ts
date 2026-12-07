@@ -871,39 +871,44 @@ export class HomeService {
 
 	/**
 	 * One PR's attention set (a hand-off, the agent tools, the review page
-	 * waiting for a refresh), from facts read within DETAILS_MAX_AGE_MS
-	 * (Home's) or the memo's lifetime (the agent memo's), else from the
-	 * read of the PR under way, else read now (and cached: Home's when Home
-	 * has read its repo in full, else the agent memo). Throws when GitHub
-	 * can't be read or doesn't know the PR.
+	 * waiting for a refresh), from Home's facts read within
+	 * DETAILS_MAX_AGE_MS, else from the read of the PR under way, else read
+	 * now (and cached: Home's when Home has read its repo in full, else the
+	 * agent memo). Throws when GitHub can't be read or doesn't know the PR.
 	 */
 	async attentionOf(
 		owner: string,
 		repo: string,
 		number: number,
 	): Promise<PrAttention> {
-		const known = this.knownAttention(owner, repo, number);
-		if (known) return known;
+		const known = this.#repos
+			.get(`${owner}/${repo}`.toLowerCase())
+			?.facts.get(number);
+		if (known && this.#now() - known.readAt < DETAILS_MAX_AGE_MS) {
+			return foldAttention(known.facts);
+		}
 		return foldAttention(await this.#readShared(owner, repo, number));
 	}
 
 	/**
 	 * The review page's attention set (CAR-463): as attentionOf, but when
-	 * the only facts held are older (Home's past DETAILS_MAX_AGE_MS, the
-	 * agent memo's past its lifetime), answers from them at once, marked
-	 * `refreshing`, and reads the PR behind (attentionOf then waits for that
-	 * read). Nothing held: waits for the read, as attentionOf.
+	 * the only facts held are older (Home's past DETAILS_MAX_AGE_MS, or the
+	 * agent memo's), answers from them at once, marked `refreshing`, and
+	 * reads the PR behind (attentionOf then waits for that read). Nothing
+	 * held: waits for the read, as attentionOf.
 	 */
 	async attentionSoon(
 		owner: string,
 		repo: string,
 		number: number,
 	): Promise<PrAttention> {
-		const known = this.knownAttention(owner, repo, number);
-		if (known) return known;
-		const old =
-			this.#repos.get(`${owner}/${repo}`.toLowerCase())?.facts.get(number) ??
-			this.#agentMemo.get(prSlug({ owner, repo, number }));
+		const held = this.#repos
+			.get(`${owner}/${repo}`.toLowerCase())
+			?.facts.get(number);
+		if (held && this.#now() - held.readAt < DETAILS_MAX_AGE_MS) {
+			return foldAttention(held.facts);
+		}
+		const old = held ?? this.#agentMemo.get(prSlug({ owner, repo, number }));
 		if (!old) return this.attentionOf(owner, repo, number);
 		// Its failure shows on the ask that waits for it (attentionOf).
 		this.#readShared(owner, repo, number).catch(() => {});
@@ -924,8 +929,9 @@ export class HomeService {
 
 	/**
 	 * One PR's attention set from cached facts, else null: Home's, read
-	 * within DETAILS_MAX_AGE_MS; else the agent memo's (where attentionOf's
-	 * reads of a PR Home doesn't hold go), within the memo's lifetime (the refresh period as of the
+	 * within DETAILS_MAX_AGE_MS (what attentionOf answers without reading);
+	 * else the agent memo's (where attentionOf's reads of a PR Home doesn't
+	 * hold go), within the memo's lifetime (the refresh period as of the
 	 * last config read, at least FRESH_MS). Never reads GitHub
 	 * (keepAfterComment's check after a reply).
 	 */
