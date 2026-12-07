@@ -65,7 +65,10 @@ import {
 	foldArtifactMarks,
 	withCarries,
 } from "./artifacts/marks.js";
-import { resolveArtifacts } from "./artifacts/resolve.js";
+import {
+	type ResolvedArtifacts,
+	resolveArtifacts,
+} from "./artifacts/resolve.js";
 import { type ArtifactIo, gitArtifactIo } from "./artifacts/snapshot.js";
 import { type ArtifactAuthor, ArtifactStore } from "./artifacts/store.js";
 import {
@@ -3325,11 +3328,7 @@ export class Session {
 				? {
 						since: {
 							from: from.number,
-							old: resolveArtifacts(
-								versions,
-								this.#seenBefore(from, patchsets.patchsets, versions),
-								{ base: from.mergeBase, head: from.head },
-							),
+							old: this.#shownAt(from, patchsets.patchsets, versions),
 						},
 					}
 				: {}),
@@ -3337,35 +3336,53 @@ export class Session {
 	}
 
 	/**
-	 * What the review had seen when patch set `at` started, for the since
-	 * view's old end: the viewer's earlier patch sets, and the commits of
-	 * versions attached before it started. Never a later commit (a version
-	 * attached since would be carried back into what patch set `at`
-	 * showed). Other reviewers' patch sets carry no start time and are left
-	 * out: a version only they reach reads as added since, more to read,
-	 * never less (principle 2).
+	 * What patch set `at` showed, for the since view's old end: resolved on
+	 * its snapshot from the versions attached before the viewer's next
+	 * patch set started (the reviewer read patch set `at` until then; a
+	 * report attached during it counts), carrying from the viewer's earlier
+	 * patch sets and those versions' own commits. A version attached later
+	 * is never in it, even one naming patch set `at`'s commit: the reviewer
+	 * never saw it there. Other reviewers' patch sets carry no start time
+	 * and are left out: a version only they reach reads as added since,
+	 * more to read, never less (principle 2).
 	 */
-	#seenBefore(
-		at: { number: number; startedAt: number },
+	#shownAt(
+		at: {
+			number: number;
+			mergeBase: string;
+			head: string;
+		},
 		patchsets: readonly {
 			number: number;
 			mergeBase: string;
 			head: string;
+			startedAt: number;
 		}[],
 		versions: readonly ArtifactVersion[],
-	): { base: string; head: string; patchset: number | null }[] {
-		return [
-			...patchsets
-				.filter((p) => p.number < at.number)
-				.map((p) => ({ base: p.mergeBase, head: p.head, patchset: p.number })),
-			...versions
-				.filter((v) => Date.parse(v.at) < at.startedAt)
-				.map((v) => ({
+	): ResolvedArtifacts {
+		const next = patchsets
+			.filter((p) => p.number > at.number)
+			.sort((x, y) => x.number - y.number)[0];
+		const cutoff = next?.startedAt ?? Number.POSITIVE_INFINITY;
+		const then = versions.filter((v) => Date.parse(v.at) < cutoff);
+		return resolveArtifacts(
+			then,
+			[
+				...patchsets
+					.filter((p) => p.number < at.number)
+					.map((p) => ({
+						base: p.mergeBase,
+						head: p.head,
+						patchset: p.number,
+					})),
+				...then.map((v) => ({
 					base: v.side === "base" ? v.commit : "",
 					head: v.side === "head" ? v.commit : "",
 					patchset: null,
 				})),
-		];
+			],
+			{ base: at.mergeBase, head: at.head },
+		);
 	}
 
 	/**

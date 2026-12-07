@@ -551,6 +551,22 @@ describe("artifact routes", () => {
 			expect(file?.status).toBe("added");
 		});
 
+		it("a version attached to patch set 1's head after patch set 2 started is not what patch set 1 showed", async () => {
+			await startPatchset();
+			const h1 = pr.head();
+			const seen = await attach("report.txt", "a\n");
+			const h2 = pr.moveHead({ "later.txt": "later\n" });
+			await startPatchset(h2);
+			await attach("report.txt", "b\n");
+			// Later, on h1 by name, with the new head's very bytes.
+			await attach("report.txt", "b\n", "head", { commit: h1 });
+			const since: ArtifactsResponse = (await get("/artifacts?since=1")).json();
+			const file = since.files.find((f) => f.artifact.since?.side === "head");
+			expect(file?.artifact.before?.id).toBe(seen.id);
+			expect(file?.artifact.since?.unchanged).toBe(false);
+			expect(since.progress.lines.total).toBe(2);
+		});
+
 		it("refuses a since that isn't an earlier patch set of the viewer's", async () => {
 			await twoPatchsets("a\n", "b\n");
 			expect((await get("/artifacts?since=2")).statusCode).toBe(404);
