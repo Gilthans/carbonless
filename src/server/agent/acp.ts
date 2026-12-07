@@ -472,11 +472,6 @@ interface Started {
 	redact: (text: string) => string;
 	/** Signals its group; the Windows sweep goes to `onSweep`. */
 	kill: (signal: NodeJS.Signals) => void;
-	/**
-	 * Windows: notes the tree's members now that it is up, for the sweep
-	 * after an exit crb didn't ask for (CAR-411). Elsewhere: nothing.
-	 */
-	learnTree: () => void;
 }
 
 /**
@@ -488,6 +483,8 @@ async function start(
 	opts: Omit<AcpSpawn, "stderrFile" | "onExit"> & { stderrFile?: string },
 	timeoutMs: number,
 	then: (s: Started) => Promise<void>,
+	/** Windows: snapshot the tree before it's handed out (TreeWatch.learn). */
+	learn = false,
 ): Promise<Started> {
 	checkCommand(opts.command, opts.args);
 	const [{ client, methods, ndJsonStream }, spawn] = await Promise.all([
@@ -657,9 +654,14 @@ async function start(
 				stderr,
 				redact,
 				kill,
-				learnTree: () => void watch?.learn(),
 			};
+			// Windows: it answered, so its layers (a .cmd shim, npx) are up.
+			// Their snapshot, for the sweep after an exit crb didn't ask for
+			// (CAR-411), is taken beside `then` and done before any turn: a
+			// tool starts only in a turn, under a layer the snapshot saw.
+			const learned = learn ? watch?.learn() : undefined;
 			await then(started);
+			await learned;
 			return started;
 		})();
 		return await Promise.race([handshake, failed, timeout, stopped]);
@@ -725,20 +727,23 @@ export class AcpAgent {
 		timeoutMs = AGENT_START_MS,
 	): Promise<AcpAgent> {
 		let session: ActiveSession | null = null;
-		const started = await start(opts, timeoutMs, async (s) => {
-			const mcpServers = opts.mcp
-				? [crbMcpServer(opts.mcp, s.mcpHttp, opts.bridge)]
-				: [];
-			session = await s.conn.agent
-				.buildSession({ cwd: opts.cwd, mcpServers })
-				.start()
-				.catch((error: unknown) =>
-					afterBreak(s.conn, error, s.stderr, s.redact),
-				);
-		});
+		const started = await start(
+			opts,
+			timeoutMs,
+			async (s) => {
+				const mcpServers = opts.mcp
+					? [crbMcpServer(opts.mcp, s.mcpHttp, opts.bridge)]
+					: [];
+				session = await s.conn.agent
+					.buildSession({ cwd: opts.cwd, mcpServers })
+					.start()
+					.catch((error: unknown) =>
+						afterBreak(s.conn, error, s.stderr, s.redact),
+					);
+			},
+			true,
+		);
 		if (!session) throw new Error("no session");
-		// Up, its layers (a .cmd shim, npx) started: what a crash would leave.
-		started.learnTree();
 		const agent = new AcpAgent(started, session, opts.onUpdate);
 		void started.exited.then(({ code, signal }) => {
 			started.conn.close(new Error("The agent exited"));
