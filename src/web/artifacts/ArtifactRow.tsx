@@ -2,6 +2,7 @@ import {
 	AlertIcon,
 	CloudOfflineIcon,
 	CommentIcon,
+	DashIcon,
 	DiffAddedIcon,
 	DiffModifiedIcon,
 	DiffRemovedIcon,
@@ -113,6 +114,8 @@ function OutdatedBadge({
 /** One side's version: commit, attacher, time, and what isn't shared. */
 function VersionCell(props: {
 	label: "before" | "after";
+	/** Shown instead of the label (the since view's "PS 1" and "now"). */
+	title?: string;
 	shown: ArtifactVersion | null;
 	outdated?: ArtifactShown["outdated"];
 	testId: string;
@@ -125,7 +128,7 @@ function VersionCell(props: {
 			className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted"
 		>
 			<span className={`font-semibold uppercase tracking-wide ${tone}`}>
-				{props.label}
+				{props.title ?? props.label}
 			</span>
 			{v ? (
 				<>
@@ -149,10 +152,16 @@ function VersionCell(props: {
 	);
 }
 
-/** The path's change: added, removed or changed. */
+/** The path's change: added, removed or changed (or, since, unchanged). */
 function StatusIcon({ file }: { file: ArtifactFileView }) {
-	const { before, after } = file.artifact;
-	return !before ? (
+	const { before, after, since } = file.artifact;
+	return since?.unchanged ? (
+		<LabeledIcon
+			icon={DashIcon}
+			label={`Unchanged since PS ${since.from}`}
+			className="text-faint"
+		/>
+	) : !before ? (
 		<LabeledIcon icon={DiffAddedIcon} label="Added" className="text-add-ink" />
 	) : !after ? (
 		<LabeledIcon
@@ -532,6 +541,7 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 	const { file, index } = props;
 	const { artifact } = file;
 	const row = artifact.row;
+	const since = artifact.since ?? null;
 	const shownBefore = artifact.before?.id ?? "";
 	const shownAfter = artifact.after?.id ?? "";
 	const [picked, setPicked] = useState<{ from: string; to: string } | null>(
@@ -540,12 +550,15 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 	const from = picked?.from ?? shownBefore;
 	const to = picked?.to ?? shownAfter;
 	const comparing = from !== shownBefore || to !== shownAfter;
-	const versions = [
-		...(row?.before?.versions ?? []),
-		...(row?.after?.versions ?? []),
-	].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+	// A since file's ends are one side's versions: one list (either end's).
+	const versions = (
+		since
+			? ((since.new ?? since.old)?.versions ?? [])
+			: [...(row?.before?.versions ?? []), ...(row?.after?.versions ?? [])]
+	).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 	// A version's bytes through this file: by its side in the row (an
-	// unplaced file has its one version as its after).
+	// unplaced file has its one version as its after; a since file's
+	// server finds any of its side's versions through either end).
 	const source = (id: string): Source | null => {
 		if (!id) return null;
 		const version =
@@ -553,14 +566,18 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 			(artifact.after?.id === id ? artifact.after : null) ??
 			(artifact.before?.id === id ? artifact.before : null);
 		if (!version) return null;
-		const side: "before" | "after" = !row
-			? artifact.after?.id === id
-				? "after"
-				: "before"
-			: version.side === "base"
-				? "before"
-				: "after";
-		return { version, url: artifactBlobUrl(index, side, id) };
+		const side: "before" | "after" =
+			!row || since
+				? artifact.after?.id === id
+					? "after"
+					: "before"
+				: version.side === "base"
+					? "before"
+					: "after";
+		return {
+			version,
+			url: artifactBlobUrl(index, side, id, since?.from ?? null),
+		};
 	};
 	const fromSource = source(from);
 	const toSource = source(to);
@@ -581,6 +598,29 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 				<h3 className="min-w-0 flex-1 font-mono text-sm break-all text-ink">
 					{artifact.path}
 				</h3>
+				{since && (
+					<Tooltip
+						content={
+							since.side === "base"
+								? "The base's version then and now"
+								: "The head's version then and now"
+						}
+						describe={false}
+					>
+						{(trigger) => (
+							<span
+								{...trigger}
+								role="img"
+								aria-label={since.side === "base" ? "Base side" : "Head side"}
+								// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+								tabIndex={0}
+								className="inline-flex min-h-6 items-center rounded-full border border-line-strong px-2 text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								{since.side}
+							</span>
+						)}
+					</Tooltip>
+				)}
 				{markdown && !images && (
 					<Tooltip
 						content={rendered ? "Show lines" : "Show rendered"}
@@ -607,7 +647,24 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 				/>
 			</header>
 			<div className="grid gap-1 border-b border-line px-3 py-2 sm:grid-cols-2 sm:gap-3">
-				{row ? (
+				{since ? (
+					<>
+						<VersionCell
+							testId="artifact-before"
+							label="before"
+							title={`PS ${since.from}`}
+							shown={artifact.before}
+							outdated={since.old?.outdated}
+						/>
+						<VersionCell
+							testId="artifact-after"
+							label="after"
+							title="now"
+							shown={artifact.after}
+							outdated={since.new?.outdated}
+						/>
+					</>
+				) : row ? (
 					<>
 						<VersionCell
 							testId="artifact-before"
@@ -630,7 +687,7 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 					/>
 				)}
 			</div>
-			{row && versions.length > 1 && (
+			{(row || since) && versions.length > 1 && (
 				<div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5">
 					<Picker
 						label="From"
@@ -661,7 +718,7 @@ export const ArtifactRow = memo(function ArtifactRow(props: {
 					)}
 				</div>
 			)}
-			{comparing ? (
+			{since?.unchanged && !comparing ? null : comparing ? (
 				<div data-testid="artifact-compare">
 					{images ? (
 						<div className="p-3">

@@ -813,6 +813,11 @@ export function PatchsetGraph(props: {
 	 */
 	live?: { from: number; to: Viewing; toRead: ToRead };
 	onViewHead?: () => void;
+	/**
+	 * The comparison target can't move here (the Review Artifacts tab's
+	 * graph, on the review's snapshot), and why: only the base moves.
+	 */
+	targetFixed?: string;
 }) {
 	const { comparison } = props;
 	const session = useWithCommits(props.session);
@@ -872,14 +877,25 @@ export function PatchsetGraph(props: {
 	});
 	const headConnector = connectors.find((c) => c.to.kind === "head") ?? null;
 	/** A dot's Comparison Base or Target: the move, or why not (moveMarker). */
-	const pressed = (role: "base" | "target", dot: Dot) =>
-		comparison.viewing
-			? moveMarker(role, all.indexOf(dot), all, {
-					viewing: comparison.viewing,
-					base: comparison.base,
-					baseChosen: comparison.baseChosen,
-				})
-			: { disabled: "Loading" };
+	const pressed = (
+		role: "base" | "target",
+		dot: Dot,
+	): ReturnType<typeof moveMarker> => {
+		if (!comparison.viewing) return { disabled: "Loading" };
+		const { targetFixed } = props;
+		if (role === "target" && targetFixed) return { disabled: targetFixed };
+		const move = moveMarker(role, all.indexOf(dot), all, {
+			viewing: comparison.viewing,
+			base: comparison.base,
+			baseChosen: comparison.baseChosen,
+		});
+		// A base that would push the target along can't go there either.
+		return targetFixed &&
+			!("disabled" in move) &&
+			!sameViewing(move.viewing, comparison.viewing)
+			? { disabled: targetFixed }
+			: move;
+	};
 	const press = (role: "base" | "target", dot: Dot) => {
 		const move = pressed(role, dot);
 		if ("disabled" in move) return;
@@ -896,7 +912,8 @@ export function PatchsetGraph(props: {
 		dx: number;
 	} | null>(null);
 	const rail = useRef<HTMLDivElement>(null);
-	const canView = (dot: Dot) => dot.viewing !== undefined;
+	const canView = (dot: Dot) =>
+		dot.viewing !== undefined && props.targetFixed === undefined;
 	const view = (dot: Dot) => {
 		if (!dot.viewing) return;
 		comparison.setViewing(dot.viewing);

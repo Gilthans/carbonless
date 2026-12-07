@@ -1051,17 +1051,35 @@ export const contextQuery = (
 /** The Review Artifacts tab's answer (CAR-438): its own files and progress. */
 export const ARTIFACTS_KEY = ["artifacts"] as const;
 
-export const artifactsQuery = queryOptions({
-	queryKey: [...ARTIFACTS_KEY],
-	queryFn: () => request<ArtifactsResponse>("/api/artifacts"),
-});
+/** `?since=<n>` for the since view from patch set n; nothing for the full view. */
+const sinceSearch = (since: number | null) =>
+	since === null ? "" : `?${new URLSearchParams({ since: String(since) })}`;
+
+/** The tab's key: the full view's (`since` null) or the since view's. */
+export const artifactsKey = (since: number | null) =>
+	[...ARTIFACTS_KEY, since ?? "full"] as const;
+
+/** The full view, or with `since` the since view from that patch set (principle 9). */
+export const artifactsQuery = (since: number | null) =>
+	queryOptions({
+		queryKey: artifactsKey(since),
+		queryFn: () =>
+			request<ArtifactsResponse>(`/api/artifacts${sinceSearch(since)}`),
+	});
 
 /**
  * Marks on the tab's lines; `revision` is ArtifactsResponse.revision (409
- * `stale` once other versions show).
+ * `stale` once other versions show), `since` the view's (its own marks).
  */
-export const postArtifactStates = (revision: string, changes: StateChange[]) =>
-	post<ArtifactsResponse>("/api/artifacts/states", { revision, changes });
+export const postArtifactStates = (
+	revision: string,
+	changes: StateChange[],
+	since: number | null,
+) =>
+	post<ArtifactsResponse>(`/api/artifacts/states${sinceSearch(since)}`, {
+		revision,
+		changes,
+	});
 
 /** Attaches `file` at `path` on the base or head side (multipart). */
 export const postArtifact = (req: {
@@ -1088,7 +1106,13 @@ export const artifactBlobUrl = (
 	index: number,
 	side: "before" | "after",
 	version: string,
+	/** The since view's file `index` (its patch set); null: the full view's. */
+	since: number | null = null,
 ) =>
 	reviewApiPath(
-		`/api/artifacts/${index}/blob?${new URLSearchParams({ side, version })}`,
+		`/api/artifacts/${index}/blob?${new URLSearchParams({
+			side,
+			version,
+			...(since === null ? {} : { since: String(since) }),
+		})}`,
 	);

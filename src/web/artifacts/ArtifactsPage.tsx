@@ -1,21 +1,23 @@
 import "github-markdown-css/github-markdown-dark.css";
-import { HistoryIcon, PaperclipIcon } from "@primer/octicons-react";
+import { PaperclipIcon } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import type { ArtifactsResponse } from "../../shared/artifacts";
 import type { Progress, StateChange } from "../../shared/types";
 import {
 	ApiError,
-	ARTIFACTS_KEY,
+	artifactsKey,
 	artifactsQuery,
 	postArtifactStates,
+	sessionQuery,
 } from "../api";
+import { PatchsetGraph } from "../files/PatchsetGraph";
 import { ProgressBar } from "../files/ProgressBar";
 import { useUnit } from "../files/unit";
-import { LabeledIcon } from "../overview/parts";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { ErrorMessage } from "../ui";
 import { ArtifactRow } from "./ArtifactRow";
+import { TARGET_FIXED, useArtifactsComparison } from "./since";
 import { UploadButton } from "./UploadButton";
 
 /**
@@ -23,6 +25,8 @@ import { UploadButton } from "./UploadButton";
  * commits, before | after per path, with their own marks and progress
  * (artifact lines only, never the Files numbers). Versions on commits the
  * review never saw list under "Other commits", markable and counted.
+ * Files' patch set graph picks the comparison base (since.ts): on an
+ * earlier patch set, the since view, its own files, marks and progress.
  */
 
 /** Only read while pending, where the bar shows no numbers. */
@@ -62,24 +66,24 @@ function withMarks(
 	};
 }
 
-function useMarks(revision: string | undefined) {
+/** Marks on the view shown: the full view's, or the since view's (`since`). */
+function useMarks(revision: string | undefined, since: number | null) {
 	const client = useQueryClient();
+	const key = artifactsKey(since);
 	return useMutation({
 		mutationFn: (changes: StateChange[]) =>
-			postArtifactStates(revision ?? "", changes),
+			postArtifactStates(revision ?? "", changes, since),
 		onMutate: async (changes) => {
-			await client.cancelQueries({ queryKey: ARTIFACTS_KEY });
-			const before = client.getQueryData<ArtifactsResponse>(ARTIFACTS_KEY);
-			if (before) {
-				client.setQueryData(ARTIFACTS_KEY, withMarks(before, changes));
-			}
+			await client.cancelQueries({ queryKey: key });
+			const before = client.getQueryData<ArtifactsResponse>(key);
+			if (before) client.setQueryData(key, withMarks(before, changes));
 			return { before };
 		},
-		onSuccess: (answer) => client.setQueryData(ARTIFACTS_KEY, answer),
+		onSuccess: (answer) => client.setQueryData(key, answer),
 		onError: (_error, _changes, context) => {
 			// Never a mark the server didn't keep: back to what it holds.
-			if (context?.before) client.setQueryData(ARTIFACTS_KEY, context.before);
-			void client.invalidateQueries({ queryKey: ARTIFACTS_KEY });
+			if (context?.before) client.setQueryData(key, context.before);
+			void client.invalidateQueries({ queryKey: key });
 		},
 	});
 }
@@ -106,17 +110,26 @@ function Loading() {
 }
 
 export function ArtifactsPage() {
-	const query = useQuery(artifactsQuery);
+	const session = useQuery(sessionQuery);
+	const comparison = useArtifactsComparison(session.data);
+	const { since } = comparison;
+	// Asked once the session says which view (the since view by default
+	// after a second patch set, as Files): pending, never empty, until then.
+	const query = useQuery({
+		...artifactsQuery(since),
+		enabled: comparison.viewing !== null,
+	});
 	const [unit, setUnit] = useUnit();
 	const data = query.data;
-	const marks = useMarks(data?.revision);
+	const marks = useMarks(data?.revision, since);
 	// Stable, so a mark re-renders only the rows whose data changed (memo).
 	const { mutate } = marks;
 	const mark = useCallback(
 		(changes: StateChange[]) => mutate(changes),
 		[mutate],
 	);
-	const pending = query.isPending;
+	const failed = session.isError || query.isError;
+	const pending = query.isPending && !failed;
 	const rows = data?.files.flatMap((f, i) =>
 		f.artifact.unplaced ? [] : [{ file: f, index: i }],
 	);
@@ -132,20 +145,24 @@ export function ArtifactsPage() {
 			className="space-y-3"
 		>
 			<h1 className="sr-only">Review artifacts</h1>
+			{/* Files' graph (principle 9): the base on a patch set is the since view. */}
+			{session.data && (
+				<PatchsetGraph
+					session={session.data}
+					comparison={comparison}
+					targetFixed={TARGET_FIXED}
+				/>
+			)}
 			<ProgressBar
 				progress={data?.progress ?? NO_PROGRESS}
 				unit={unit}
 				onUnitChange={setUnit}
 				pending={pending}
-				instead={query.isError ? "failed" : empty ? "empty" : undefined}
+				instead={failed ? "failed" : empty ? "empty" : undefined}
+				view={since === null ? "full" : `since ${since}`}
 			>
-				<span className="ml-auto flex items-center gap-1">
-					{/* Principle 9: where the since view would be, until it is built. */}
-					<LabeledIcon
-						icon={HistoryIcon}
-						label="No since view yet"
-						className="text-faint"
-					/>
+				{/* A slot kept while loading: the button never shifts the bar. */}
+				<span className="ml-auto flex min-h-10 min-w-10 items-center gap-1">
 					{data?.writable && <UploadButton />}
 				</span>
 			</ProgressBar>
@@ -156,8 +173,10 @@ export function ArtifactsPage() {
 					}
 				/>
 			)}
-			{query.isError ? (
-				<ErrorMessage error={query.error} />
+			{failed ? (
+				<ErrorMessage
+					error={session.error ?? query.error ?? new Error("Failed")}
+				/>
 			) : pending ? (
 				<Loading />
 			) : empty ? (

@@ -13,6 +13,7 @@ import {
 import { useEffect } from "react";
 import { App } from "./App";
 import { ApiError, bindReview, sessionQuery } from "./api";
+import { parseArtifactsSearch } from "./artifacts/since";
 import { parseFilesSearch } from "./files/landing";
 import { threadFocus } from "./files/threadFocus";
 import { useUnsavedGuard } from "./files/useSetStates";
@@ -184,6 +185,8 @@ const filesRoute = createRoute({
 const artifactsRoute = createRoute({
 	getParentRoute: () => reviewRoute,
 	path: "/artifacts",
+	// The comparison base, as Files names it (artifacts/since.ts).
+	validateSearch: parseArtifactsSearch,
 	loader: () => ArtifactsPage.preload?.(),
 	component: keptPage,
 	pendingComponent: keptPage,

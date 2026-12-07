@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inRouter } from "../../../test/in-router";
 import type { ArtifactsResponse } from "../../shared/artifacts";
+import type { SessionInfo } from "../../shared/types";
 import { ArtifactsPage } from "./ArtifactsPage";
 import {
 	BASE,
@@ -52,6 +53,10 @@ function serve(
 	more: {
 		blobs?: Record<string, string>;
 		post?: (url: string, init: RequestInit) => Response;
+		/** The review's session (default: no patch set yet). */
+		session?: SessionInfo;
+		/** The since views' answers, by patch set. */
+		since?: Record<number, ArtifactsResponse>;
 	} = {},
 ): Served {
 	const calls: Served["calls"] = [];
@@ -77,6 +82,10 @@ function serve(
 			if (url === "/api/artifacts") {
 				return json(answer === "held" ? await held : answer);
 			}
+			if (url === "/api/session") return json(more.session ?? session([]));
+			const since = /^\/api\/artifacts\?since=(\d+)$/.exec(url)?.[1];
+			const sinceAnswer = since ? more.since?.[Number(since)] : undefined;
+			if (sinceAnswer) return json(sinceAnswer);
 			return json({ error: `unexpected ${url}` }, 500);
 		}),
 	);
@@ -95,6 +104,35 @@ function renderPage() {
 		</QueryClientProvider>,
 	);
 	return client;
+}
+
+const oid = (c: string) => c.repeat(40);
+
+/** The review's session with the viewer's patch sets `numbers`. */
+function session(numbers: number[]): SessionInfo {
+	return {
+		pr: { owner: "acme", repo: "widget", number: 7, title: "T", url: "" },
+		viewer: "octo",
+		snapshotHead: numbers.length ? oid(String(numbers.at(-1))) : oid("a"),
+		currentHead: numbers.length ? oid(String(numbers.at(-1))) : oid("a"),
+		headMoved: false,
+		patchset: numbers.at(-1) ?? null,
+		asOf: null,
+		pinnedHead: null,
+		patchsets: numbers.map((number) => ({
+			number,
+			head: oid(String(number)),
+			mergeBase: oid("0"),
+			revision: `r${number}`,
+			baseBranch: "main",
+			startedAt: Date.parse("2026-12-01T00:00:00Z") + number * 1000,
+			since: number === 1 ? null : number - 1,
+			shape: number === 1 ? null : ("S1" as const),
+			commits: number,
+		})),
+		lastSeen: null,
+		head: null,
+	};
 }
 
 const v1 = version("01base000000000000000000001", {
@@ -305,10 +343,174 @@ describe("ArtifactsPage", () => {
 		expect(within(row).getByLabelText("No threads yet")).toBeTruthy();
 	});
 
-	it('says "no since view yet" where the since view would be', async () => {
-		serve(reportAnswer());
-		renderPage();
-		expect(await screen.findByLabelText("No since view yet")).toBeTruthy();
+	describe("the since view (principle 9)", () => {
+		const old = version("01head000000000000000000009", {
+			commit: oid("1"),
+			at: "2026-11-30T10:00:00Z",
+		});
+		const now = version("01head000000000000000000008", { commit: oid("2") });
+		const baseV = version("01base000000000000000000007", {
+			side: "base",
+			commit: oid("0"),
+		});
+		/** Since patch set 1: the head side changed, the base side didn't. */
+		const sinceAnswer = () =>
+			response({
+				since: 1,
+				revision: "since1",
+				files: [
+					file(0, "perf/report.md", shown(baseV), shown(baseV), [], {
+						row: null,
+						since: {
+							from: 1,
+							side: "base",
+							old: shown(baseV),
+							new: shown(baseV),
+							unchanged: true,
+						},
+					}),
+					file(
+						1,
+						"perf/report.md",
+						shown(old),
+						shown(now, {
+							outdated: { fromCommit: oid("1"), patchset: 1 },
+						}),
+						[cluster("s1")],
+						{
+							row: null,
+							since: {
+								from: 1,
+								side: "head",
+								old: shown(old),
+								new: shown(now, {
+									outdated: { fromCommit: oid("1"), patchset: 1 },
+									versions: [now, old],
+								}),
+								unchanged: false,
+							},
+						},
+					),
+				],
+				progress: progress({ total: 3, reviewed: 0 }),
+			});
+
+		it("the tab's since toggle shows the same controls as Files, on the previous patch set by default", async () => {
+			const served = serve(reportAnswer(), {
+				session: session([1, 2]),
+				since: { 1: sinceAnswer() },
+			});
+			renderPage();
+			const rail = await screen.findByRole("group", { name: "Patch sets" });
+			// Files' rail: the branch and every patch set, its two markers.
+			expect(within(rail).getByTestId("ps-node-branch")).toBeTruthy();
+			expect(
+				within(within(rail).getByTestId("ps-node-ps1")).getByRole("button", {
+					name: "comparison base",
+				}),
+			).toBeTruthy();
+			expect(
+				within(within(rail).getByTestId("ps-node-ps2")).getByRole("button", {
+					name: "comparison target",
+				}),
+			).toBeTruthy();
+			expect(screen.queryByLabelText("No since view yet")).toBeNull();
+			await screen.findAllByTestId("artifact-row");
+			expect(served.calls.map((c) => c.url)).toContain(
+				"/api/artifacts?since=1",
+			);
+			expect(served.calls.map((c) => c.url)).not.toContain("/api/artifacts");
+		});
+
+		it("the comparison base on the branch shows the full view; the target stays put", async () => {
+			const served = serve(reportAnswer(), {
+				session: session([1, 2]),
+				since: { 1: sinceAnswer() },
+			});
+			const user = userEvent.setup();
+			renderPage();
+			await screen.findAllByTestId("artifact-row");
+			// The target can't move here: the tab follows the review's snapshot.
+			await user.click(screen.getByTestId("ps-dot-ps1"));
+			const card = await screen.findByRole("dialog", { name: /details/ });
+			expect(
+				within(card)
+					.getByRole("button", { name: "Comparison Target" })
+					.getAttribute("aria-disabled"),
+			).not.toBeNull();
+			await user.keyboard("{Escape}");
+			await user.click(screen.getByTestId("ps-dot-branch"));
+			await user.click(
+				within(
+					await screen.findByRole("dialog", { name: /details/ }),
+				).getByRole("button", { name: "Comparison Base" }),
+			);
+			await waitFor(() =>
+				expect(served.calls.map((c) => c.url)).toContain("/api/artifacts"),
+			);
+			// The full view's rows: the base's before, the head's after.
+			expect(await screen.findByText("p95: 120ms")).toBeTruthy();
+		});
+
+		it("a side unchanged since reads as unchanged, listed, nothing to mark; a changed one diffs old head against new", async () => {
+			serve(reportAnswer(), {
+				session: session([1, 2]),
+				since: { 1: sinceAnswer() },
+			});
+			renderPage();
+			const rows = await screen.findAllByTestId("artifact-row");
+			expect(rows).toHaveLength(2);
+			const [unchanged, changed] = rows as [HTMLElement, HTMLElement];
+			expect(
+				within(unchanged).getByLabelText("Unchanged since PS 1"),
+			).toBeTruthy();
+			expect(within(unchanged).getByLabelText("Base side")).toBeTruthy();
+			expect(within(unchanged).queryByRole("checkbox")).toBeNull();
+			expect(within(changed).getByLabelText("Head side")).toBeTruthy();
+			expect(within(changed).getByLabelText("Changed")).toBeTruthy();
+			// Its two ends: patch set 1's version, and now's (carried: badged).
+			expect(
+				within(changed).getByTestId("artifact-before").textContent,
+			).toContain("PS 1");
+			expect(
+				within(within(changed).getByTestId("artifact-after")).getByTestId(
+					"artifact-outdated",
+				),
+			).toBeTruthy();
+			expect(
+				within(changed).getByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				}),
+			).toBeTruthy();
+			// The bar is the since view's own.
+			expect(
+				screen
+					.getByRole("progressbar", { name: "Review progress" })
+					.getAttribute("aria-valuetext"),
+			).toContain("0 / 3 lines reviewed");
+		});
+
+		it("a since mark posts with since=1 and the since view's revision", async () => {
+			const served = serve(reportAnswer(), {
+				session: session([1, 2]),
+				since: { 1: sinceAnswer() },
+				post: () => json(sinceAnswer()),
+			});
+			const user = userEvent.setup();
+			renderPage();
+			await user.click(
+				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
+			);
+			await waitFor(() =>
+				expect(served.calls.some((c) => c.init?.method === "POST")).toBe(true),
+			);
+			const post = served.calls.find((c) => c.init?.method === "POST");
+			expect(post?.url).toBe("/api/artifacts/states?since=1");
+			expect(JSON.parse(String(post?.init?.body))).toEqual({
+				revision: "since1",
+				changes: [{ key: "s1", state: "reviewed" }],
+			});
+		});
 	});
 
 	it("progress bar counts artifact lines only", async () => {
