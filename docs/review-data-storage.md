@@ -629,9 +629,9 @@ whose line carries come from it), until compaction converts it.
 
 **Conversion** ("Compaction"): compaction rewrites a progress ref's old
 mark events as line marks (`convertLegacy`, `src/server/review/convert.ts`)
-when the result folds the same. Open reviews keep their old events until
-their PR is merged or closed, so the old reader stays (see "Compaction",
-"Dropping old events").
+when the result folds the same, and so does **opening a review** whose PR
+is still open (CAR-383, owner 2026-11-30: "convert when review is
+opened"; see "Compaction", "On open" and "Dropping old events").
 
 ## Cluster layouts
 
@@ -1804,14 +1804,54 @@ unreachable, so a later prune can drop them.
   never by a fold) and tried again only when the ref is compacted again
   anyway; one whose snapshots couldn't be built (maybe transient) records
   nothing and is tried again by the next process.
-- **Dropping old events.** Compaction is not enough to drop the old
-  reader: it runs only on merged or closed PRs a crb opens or lists, so
-  open (and abandoned) reviews keep old events, as do refs whose
-  conversion is refused. Dropping it needs either a conversion of open
-  reviews (on open: a second rewrite path, not built; the owner's call)
-  or a cutoff after which such reviews read unreviewed (fails closed,
-  loses marks). Until then the reset in "Line marks" is the only
-  old-format write.
+- **On open** (CAR-383). Opening a review whose PR is open converts the
+  reviewer's progress ref the same way (`convertProgress` in
+  `compact.ts`, `ReviewService.convertOldMarks`), with compaction's
+  rewrite and its guarantees: the fold is checked the same or nothing is
+  written; a snapshot that can't be built writes nothing (the next open
+  tries again); a mismatch is recorded in the marker and not tried again
+  until an older crb writes an old mark on top. It writes only to
+  convert or to record a mismatch, never just to squash; the result is a
+  compacted root (a `compacted` marker), so a later compaction counts
+  `RECOMPACT_AFTER` from it. It runs after the open, in the background
+  at low git priority under an activity of its own (the page renders from
+  the unconverted ref meanwhile: the same marks either way); the
+  session's close waits for it. It builds its snapshots from the pins on
+  its own, never through the session's shared ones, so a page read of
+  the same patch set (the since view) never waits on a build started at
+  background priority. The cost: an earlier patch set's snapshot may be
+  built twice, by the conversion and by the page, and only on the open
+  that converts a review still holding old marks. An open of a review
+  already converted reads only its events, as the page does (cached by
+  tip): no history walk. A mark written while it converts makes its
+  compare-and-swap fail: it reads the new tip and converts again (5
+  tries, else left as it was), so the mark is kept. Never in a view of the past or a pinned
+  head (dev modes); a review whose PR is over is compaction's.
+- **Other clones of a converted ref.** Nothing pushes or fetches review
+  refs yet (sync, CAR-12, is not built): each clone converts its own copy
+  when it opens the review. Once sync exists, a rewritten ref is like any
+  compacted one: its tip holds a `compacted` marker, so a client replaces
+  its copy instead of merging (keeping its own unpushed events, rebuilt
+  on top) and pushes it with `--force-with-lease`; an old crb that merged
+  the old history back would bring old events back, which the next open
+  converts again (they fold the same).
+- **A downgrade.** A crb older than CAR-373 skips line marks. Before
+  CAR-383 only merged or closed reviews were converted; now every review
+  the reviewer opens is too. So after a downgrade below CAR-373 (a
+  withdrawn release, or an older crb pinned on purpose), **every review
+  opened since the upgrade shows its marks as unreviewed** in that older
+  crb: nothing reads as more reviewed than it is (fails closed), but the
+  reviewer has to mark those reviews again there. Upgrading again shows
+  them as they were (nothing was lost from the ref).
+- **Dropping old events.** After CAR-383, old events remain in: reviews
+  nobody opens again (open PRs abandoned before the upgrade, closed ones
+  Home never lists), refs whose conversion is refused (a recorded
+  mismatch, or snapshots that never build: commits gone from the clone),
+  and copies on machines still running an older crb. Dropping the old
+  reader therefore still needs a cutoff after which such reviews read
+  unreviewed (fails closed, loses marks), or a sweep that opens every
+  started review (Home's list could run it). Until then the reset in
+  "Line marks" is the only old-format write.
 - **Concurrency.** Each ref is its own compare-and-swap (`update-ref <ref>
   <new> <old>`): a write that lands while it builds (another tab marking a
   line) makes it read the new tip and build again, up to 5 tries; a ref
