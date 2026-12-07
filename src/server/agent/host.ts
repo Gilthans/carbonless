@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
 	AGENT_ENV_MASK,
+	AGENT_PAGE_IDLE_MS,
 	AGENT_TURN_MS,
 	type AgentAnchor,
 	type AgentConfig,
@@ -37,7 +38,7 @@ import {
 	subtract,
 	union,
 } from "../../shared/lineRanges.js";
-import { marksOf } from "../../shared/pieces.js";
+import { marksOf, type SinceUnit } from "../../shared/pieces.js";
 import type { ThreadPlacement } from "../../shared/rereview/placement.js";
 import type {
 	ClusterState,
@@ -102,6 +103,8 @@ import {
 import {
 	type AgentDiff,
 	AgentDiffRequestError,
+	type AgentProgressRead,
+	type AgentProgressRequest,
 	type AtHead,
 	analyse,
 	atHead,
@@ -130,7 +133,7 @@ import {
 } from "./store.js";
 
 /** No review page request this long ends a spawned agent (the registry's idle time). */
-const PAGE_IDLE_MS = 30 * 60_000;
+const PAGE_IDLE_MS = AGENT_PAGE_IDLE_MS;
 
 /** The port this server listens on (serve.ts sets it): the claim names it. */
 let listeningPort = 0;
@@ -362,12 +365,17 @@ export interface SessionFacts {
 	facts: RunnerFacts;
 	viewer?: string;
 	/** The coverage the page shows for `target` (none: the review's default comparison). */
-	coverage?(target?: AgentViewTarget): Promise<SessionCoverage>;
+	coverage?(
+		target?: AgentViewTarget,
+		opts?: { carries?: boolean },
+	): Promise<SessionCoverage>;
 	/** A comparison's files and hunks for `diff` (Session.agentDiff). */
 	diff?(c: {
 		from?: number | "last";
 		to?: number | "head";
 	}): Promise<AgentDiff>;
+	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
+	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's (Session.agentPatchsets). */
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** A text file's lines at `commit:path` from crb's clone, as the page decodes them. */
@@ -437,6 +445,8 @@ interface SessionCoverage {
 	base: string;
 	head: string;
 	view: ReviewView;
+	/** A head past the newest patch set whose engine failed: the view without its carries. */
+	carries?: "unavailable";
 }
 
 /** The reviewer's progress couldn't be read (code unavailable): never an empty or all-reviewed answer. */
@@ -449,7 +459,7 @@ interface SideRanges {
 }
 
 /** One changed file's lines in `progress`: each changed line in exactly one of the three. */
-interface SessionProgressFile {
+export interface SessionProgressFile {
 	path: string;
 	oldPath?: string;
 	status: FileStatus;
@@ -460,19 +470,69 @@ interface SessionProgressFile {
 	whole?: { label?: string; state: ClusterState }[];
 }
 
-/** What `progress` answers: the comparison on screen and its coverage by line. */
-export interface SessionProgress {
-	comparison: {
-		base: string;
-		head: string;
-		patchset: number | null;
-		/** The view of the reviewer's latest message in the review conversation, or the review's default. */
-		source: "message" | "default";
-	};
-	files: SessionProgressFile[];
-	/** The page's line counts for this comparison. */
+/**
+ * One file of the since view in `progress` (CAR-451): its lines as the
+ * since view's bar counts them, and what is still to read there by kind
+ * (units: a piece of what changed since, or a cluster's rest).
+ */
+interface SessionSinceFile {
+	path: string;
 	lines: Counts;
+	/** Unmarked: their lines, and how many units of each kind. */
+	toRead?: {
+		lines: number;
+		units: Partial<Record<SinceUnit["kind"], number>>;
+	};
 }
+
+/** The comparison a `progress` answer describes. */
+interface ProgressComparison<K extends "full" | "since"> {
+	/** The full diff against the merge base, or the since view from patch set `from`. */
+	kind: K;
+	/** The full view's merge base (LEFT lines' numbering), or the since view's earlier patch set's head. */
+	base: string;
+	head: string;
+	/** The since view's earlier patch set; null for the full view. */
+	from: number | null;
+	/** The compared head's patch set; null for a head that is none yet. */
+	patchset: number | null;
+	/**
+	 * `request`: the from/to asked for; else the view of the question
+	 * held, or of the reviewer's latest message in the review
+	 * conversation (`message`), or the review's default.
+	 */
+	source: "request" | "message" | "default";
+}
+
+/** What `progress` answers: the comparison and its coverage, by its kind. */
+export type SessionProgress =
+	| {
+			comparison: ProgressComparison<"full">;
+			/** Lines by range. */
+			files: SessionProgressFile[];
+			/** The page's line counts for this comparison. */
+			lines: Counts;
+			/**
+			 * A head past the newest patch set whose carried marks crb
+			 * couldn't compute: counted without them, as the page shows it
+			 * then (so fewer lines read as reviewed).
+			 */
+			carries?: "unavailable";
+	  }
+	| {
+			comparison: ProgressComparison<"since">;
+			/** Counts per file, as the since view's bar counts them. */
+			files: SessionSinceFile[];
+			/** The since view's bar. */
+			lines: Counts;
+			/**
+			 * Nothing pushed since the reviewer's last patch set (this one):
+			 * no since view to count, not "nothing left to review".
+			 */
+			nothingPushed?: number;
+			/** The since view couldn't be built as an interdiff: it counts whole clusters, as the page does then. */
+			interdiff?: "unavailable";
+	  };
 
 /** A request the agent host refuses as made (the app answers 400). */
 export class AgentRequestError extends Error {}
@@ -1684,7 +1744,8 @@ export class AgentHost {
 		if (reviewQuestion && coverage) {
 			const view = await this.#comparisonView();
 			pinned = await Promise.resolve()
-				.then(() => coverage(view?.target))
+				// Only the commits: never the engine's carries (CAR-451).
+				.then(() => coverage(view?.target, { carries: false }))
 				.then(
 					(c) =>
 						OID.test(c.head) && OID.test(c.base)
@@ -1787,20 +1848,40 @@ export class AgentHost {
 	}
 
 	/**
-	 * The reviewer's progress for `progress`, read-only: the comparison the
-	 * view of their latest message in the review conversation names (else
-	 * the review's default), read with the page's own coverage join. A read
-	 * that fails is a CoverageError, never an empty or all-reviewed answer.
+	 * The reviewer's progress for `progress`, read-only. With `from` or
+	 * `to` (CAR-451), the comparison `diff` reads for them, whatever
+	 * question is held (none needed): the full view of a patch set or the
+	 * PR's head, or the since view as its bar counts it. Without, the
+	 * comparison the view of the question held (else of the reviewer's
+	 * latest message in the review conversation) names, else the
+	 * review's default, read with the page's own coverage join. A request
+	 * it can't serve as made (an unknown patch set) is a BadReadError; a
+	 * read that fails is a CoverageError, never an empty or all-reviewed
+	 * answer.
 	 */
-	async sessionProgress(secret: string): Promise<SessionProgress> {
+	async sessionProgress(
+		secret: string,
+		args: { from?: number | "last"; to?: number | "head" } = {},
+	): Promise<SessionProgress> {
 		await this.#token(secret);
-		const { coverage } = this.#facts();
 		const fail = (why: string) =>
 			new CoverageError(
 				`The reviewer's progress can't be read now (${why}): say so, don't guess it`,
 			);
-		if (!coverage) throw fail("this review has no coverage");
+		if (args.from !== undefined || args.to !== undefined) {
+			return this.#requestedProgress(args, fail, "request");
+		}
+		const { coverage, progress } = this.#facts();
 		const view = await this.#comparisonView();
+		// A question asked in the since view: that since view (principle 9).
+		if (view && "patchset" in view.from && progress) {
+			return this.#requestedProgress(
+				{ view: { target: view.target, since: view.from.patchset } },
+				fail,
+				"message",
+			);
+		}
+		if (!coverage) throw fail("this review has no coverage");
 		let read: SessionCoverage;
 		try {
 			read = await coverage(view?.target);
@@ -1813,13 +1894,68 @@ export class AgentHost {
 		const { total, reviewed, crossedOff } = read.view.progress.lines;
 		return {
 			comparison: {
+				kind: "full",
 				base: read.base,
 				head: read.head,
+				from: null,
 				patchset: read.view.patchset,
 				source: view ? "message" : "default",
 			},
 			files: read.view.files.map(progressFile),
 			lines: { total, reviewed, crossedOff },
+			...(read.carries ? { carries: read.carries } : {}),
+		};
+	}
+
+	/** `progress` read by the session's agentProgress (from/to, or a question's since view), mapped. */
+	async #requestedProgress(
+		args: AgentProgressRequest,
+		fail: (why: string) => CoverageError,
+		source: "request" | "message",
+	): Promise<SessionProgress> {
+		const { progress } = this.#facts();
+		if (!progress) throw fail("this review has no comparisons for agents");
+		let read: AgentProgressRead;
+		try {
+			read = await progress(args);
+		} catch (error) {
+			// Only the request's own faults are the agent's: a stored
+			// question's view it can't serve is ours (a no-args call).
+			if (error instanceof AgentDiffRequestError && source === "request") {
+				throw new BadReadError(sanitizeThirdParty(error.message));
+			}
+			throw fail(sanitizeThirdParty(oneError(error)));
+		}
+		if (!OID.test(read.base) || !OID.test(read.head)) {
+			throw fail("no commit ids");
+		}
+		const comparison = {
+			base: read.base,
+			head: read.head,
+			from: read.from,
+			patchset: read.to,
+			source,
+		};
+		if (!read.since) {
+			const { total, reviewed, crossedOff } = read.view.progress.lines;
+			return {
+				comparison: { kind: "full" as const, ...comparison },
+				files: read.view.files.map(progressFile),
+				lines: { total, reviewed, crossedOff },
+				...(read.carries ? { carries: read.carries } : {}),
+			};
+		}
+		const { total, reviewed, crossedOff } = read.since.progress.lines;
+		return {
+			comparison: { kind: "since" as const, ...comparison },
+			files: sinceFiles(read.since.units),
+			lines: { total, reviewed, crossedOff },
+			...(read.nothingPushed !== undefined
+				? { nothingPushed: read.nothingPushed }
+				: {}),
+			...(read.since.interdiff === "unavailable"
+				? { interdiff: "unavailable" as const }
+				: {}),
 		};
 	}
 
@@ -2561,6 +2697,35 @@ async function withMissingCommits(
 }
 
 /**
+ * The since view's units by file for `progress` (CAR-451): each file's
+ * lines as sinceProgress counts them, and its unmarked units by kind. A
+ * unit in a state it doesn't know counts as unreviewed (fails closed).
+ */
+function sinceFiles(units: readonly SinceUnit[]): SessionSinceFile[] {
+	const byIndex = new Map<number, SessionSinceFile>();
+	for (const u of units) {
+		let f = byIndex.get(u.index);
+		if (!f) {
+			f = {
+				path: sanitizeThirdParty(u.path),
+				lines: { total: 0, reviewed: 0, crossedOff: 0 },
+			};
+			byIndex.set(u.index, f);
+		}
+		f.lines.total += u.lines;
+		if (u.state === "reviewed") f.lines.reviewed += u.lines;
+		else if (u.state === "crossed-off") f.lines.crossedOff += u.lines;
+		else {
+			const toRead = f.toRead ?? { lines: 0, units: {} };
+			toRead.lines += u.state === "unreviewed" ? u.open : u.lines;
+			toRead.units[u.kind] = (toRead.units[u.kind] ?? 0) + 1;
+			f.toRead = toRead;
+		}
+	}
+	return [...byIndex.entries()].sort(([a], [b]) => a - b).map(([, f]) => f);
+}
+
+/**
  * A file's coverage by line for `progress`: its clusters' reviewed,
  * crossed-off and unreviewed lines on each side (pieces.ts marksOf, as
  * the page counts them). Fails closed: a state it doesn't know is
@@ -2818,6 +2983,8 @@ export interface ReviewAgentSource {
 		from?: number | "last";
 		to?: number | "head";
 	}): Promise<AgentDiff>;
+	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
+	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's. */
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** One review thread, null when GitHub doesn't list it; a deleted one says so (`unavailable`). */
@@ -2852,7 +3019,10 @@ export interface ReviewAgentSource {
 		maxAgeMs?: number,
 	): Promise<Map<string, { author: string; body: string }[]>>;
 	/** The coverage the page shows for a comparison (`progress`). */
-	coverage?(target?: AgentViewTarget): Promise<SessionCoverage>;
+	coverage?(
+		target?: AgentViewTarget,
+		opts?: { carries?: boolean },
+	): Promise<SessionCoverage>;
 }
 
 /** What the session reads of one GitHub thread for a thread turn. */
@@ -3111,6 +3281,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.diff ? { diff: src.diff } : {}),
+			...(src.progress ? { progress: src.progress } : {}),
 			...(src.reviewPatchsets ? { reviewPatchsets: src.reviewPatchsets } : {}),
 			fileLines: async (commit, path) => {
 				// The object's name goes on cat-file's stdin, never in argv;

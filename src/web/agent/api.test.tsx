@@ -7,8 +7,8 @@ import {
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_POLL_MS, type AgentStatus } from "../../shared/agent";
+import { HIDDEN_POLL_MS } from "../hiddenPoll";
 import {
-	AGENT_HIDDEN_POLL_MS,
 	agentStatusQuery,
 	answerJoin,
 	type JoinPoll,
@@ -27,7 +27,7 @@ const status: AgentStatus = {
 let visibility: DocumentVisibilityState = "visible";
 const setVisibility = (v: DocumentVisibilityState) => {
 	visibility = v;
-	document.dispatchEvent(new Event("visibilitychange"));
+	document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
 };
 
 function Poll() {
@@ -78,9 +78,7 @@ describe("the status poll", () => {
 		act(() => setVisibility("hidden"));
 		await act(async () => hold?.());
 		// Hidden: no poll.
-		await act(async () =>
-			vi.advanceTimersByTimeAsync(4 * AGENT_HIDDEN_POLL_MS),
-		);
+		await act(async () => vi.advanceTimersByTimeAsync(4 * HIDDEN_POLL_MS));
 		const hiddenCalls = fetchMock.mock.calls.length;
 		expect(hiddenCalls).toBe(2);
 		// Back: polling again.
@@ -93,7 +91,7 @@ describe("the status poll", () => {
 });
 
 describe("the hidden tab's join poll", () => {
-	it("reads only the light route, every 15 s while hidden, never while visible", async () => {
+	it("reads only the light route: never at the hide, once every HIDDEN_POLL_MS while hidden, never while visible", async () => {
 		const client = new QueryClient({
 			defaultOptions: {
 				queries: { retry: false, refetchOnWindowFocus: false },
@@ -120,25 +118,29 @@ describe("the hidden tab's join poll", () => {
 				<Hidden />
 			</QueryClientProvider>,
 		);
-		await act(async () =>
-			vi.advanceTimersByTimeAsync(2 * AGENT_HIDDEN_POLL_MS),
-		);
+		await act(async () => vi.advanceTimersByTimeAsync(2 * HIDDEN_POLL_MS));
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(seen).toBeUndefined();
+		// Hidden: nothing within the visible tab's poll window, nor up to
+		// just before HIDDEN_POLL_MS.
 		act(() => setVisibility("hidden"));
-		await act(async () => vi.advanceTimersByTimeAsync(0));
+		await act(async () => vi.advanceTimersByTimeAsync(HIDDEN_POLL_MS - 1));
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(seen).toBeUndefined();
+		await act(async () => vi.advanceTimersByTimeAsync(1));
 		expect(fetchMock).toHaveBeenCalledTimes(1);
-		expect(seen).toEqual({ joinRequest: request });
-		await act(async () => vi.advanceTimersByTimeAsync(AGENT_HIDDEN_POLL_MS));
+		await vi.waitFor(async () => {
+			await act(async () => vi.advanceTimersByTimeAsync(0));
+			expect(seen).toEqual({ joinRequest: request });
+		});
+		await act(async () => vi.advanceTimersByTimeAsync(HIDDEN_POLL_MS));
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(
 			fetchMock.mock.calls.every(([url]) => url === "/api/agent/join"),
 		).toBe(true);
 		// Visible: stops, and its answer no longer counts.
 		act(() => setVisibility("visible"));
-		await act(async () =>
-			vi.advanceTimersByTimeAsync(3 * AGENT_HIDDEN_POLL_MS),
-		);
+		await act(async () => vi.advanceTimersByTimeAsync(3 * HIDDEN_POLL_MS));
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(seen).toBeUndefined();
 	});
@@ -176,6 +178,7 @@ describe("the hidden tab's join poll", () => {
 			</QueryClientProvider>,
 		);
 		act(() => setVisibility("hidden"));
+		await act(async () => vi.advanceTimersByTimeAsync(HIDDEN_POLL_MS));
 		await act(async () => {
 			release?.();
 			await vi.advanceTimersByTimeAsync(0);
@@ -187,7 +190,7 @@ describe("the hidden tab's join poll", () => {
 		answer = {};
 		const from = renders.length;
 		act(() => setVisibility("hidden"));
-		await act(async () => vi.advanceTimersByTimeAsync(0));
+		await act(async () => vi.advanceTimersByTimeAsync(HIDDEN_POLL_MS));
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(renders.length).toBeGreaterThan(from);
 		expect(renders.slice(from)).toEqual(
@@ -213,9 +216,7 @@ describe("the hidden tab's join poll", () => {
 			</QueryClientProvider>,
 		);
 		act(() => setVisibility("hidden"));
-		await act(async () =>
-			vi.advanceTimersByTimeAsync(2 * AGENT_HIDDEN_POLL_MS),
-		);
+		await act(async () => vi.advanceTimersByTimeAsync(2 * HIDDEN_POLL_MS));
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });

@@ -19,6 +19,7 @@ import { sinceOnlyPieces } from "../../shared/pieces";
 import { openedOn } from "../../shared/rereview/openedOn";
 import type {
 	ReviewThread,
+	ReviewView,
 	SessionInfo,
 	StateChange,
 } from "../../shared/types";
@@ -111,6 +112,7 @@ import {
 	goneFiles,
 	goneFileView,
 	liveToRead,
+	marksMore,
 	nothingSince,
 	sinceProgress,
 	toReadClusters,
@@ -879,6 +881,21 @@ export function FilesPage() {
 		key: string;
 		until: number;
 	} | null>(null);
+	/**
+	 * A mark made in the since view while the engine's answer was on its
+	 * way (none to judge by, not even a held one): whether it finished the
+	 * open file is judged once the answer is in, by unitsFinish's rule on
+	 * the view it was made on (CAR-445). Any file opened or closed, or
+	 * another comparison base, drops it.
+	 */
+	const [awaitingFinish, setAwaitingFinish] = useState<{
+		key: string;
+		index: number;
+		path: string;
+		since: number;
+		before: ReviewView;
+		changes: readonly StateChange[];
+	} | null>(null);
 	/** The header to keep where it was on screen as files open and close. */
 	const anchor = useRef<{ index: number; top: number } | null>(null);
 	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
@@ -889,6 +906,8 @@ export function FilesPage() {
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
+		// Nor does a mark made before it close anything later.
+		setAwaitingFinish(null);
 		// Where the reader sees the header, stuck or not.
 		const header = headerOf(index);
 		anchor.current = header
@@ -943,6 +962,8 @@ export function FilesPage() {
 	 * and reveals it (a find's step scrolls to its hit itself).
 	 */
 	const openOnly = (index: number) => {
+		// A mark made before it closes nothing later (awaitingFinish).
+		setAwaitingFinish(null);
 		setCurrent(index);
 		openInTree(index);
 		anchor.current = null;
@@ -1138,6 +1159,7 @@ export function FilesPage() {
 		setCurrent(file.index);
 		openInTree(file.index);
 		anchor.current = null;
+		setAwaitingFinish(null);
 		setOpen(keyOf(file.index));
 	}, [
 		active,
@@ -1686,7 +1708,29 @@ export function FilesPage() {
 		sinceAnswer && data
 			? (changes: readonly StateChange[]) =>
 					unitsFinish(sinceAnswer, data, index, path, changes, ignoreWs)
-			: undefined;
+			: since !== null && sinceView.pending && data
+				? // No answer yet (a patch set's start switching the comparison
+					// before any answer of its snapshot is in): never judged by
+					// the full diff's clusters, which the since view doesn't
+					// show; judged once the answer lands (awaitingFinish).
+					(changes: readonly StateChange[]) => {
+						// An untick or a reset is never deferred: it drops a
+						// tick's that waited (it can't finish anything).
+						setAwaitingFinish(
+							marksMore(data, changes)
+								? {
+										key: keyOf(index),
+										index,
+										path,
+										since,
+										before: data,
+										changes,
+									}
+								: null,
+						);
+						return false;
+					}
+				: undefined;
 	// The files the since view's units cover (the engine answered them).
 	const unitIndexes = useMemo(
 		() => new Set(units.map((u) => u.index)),
@@ -1750,6 +1794,52 @@ export function FilesPage() {
 		}
 		return out;
 	}, [units, ignoreWs]);
+	// A mark made while the answer was on its way: once it is in, the open
+	// file closes and the page moves on if that mark finished it, by
+	// unitsFinish's rule on the view it was made on (something of it left
+	// before, nothing after), and nothing of it is left now. Only once its
+	// saves are stored: one that fails keeps it open (only a finished file
+	// closes, and an unsaved mark is the reviewer's to see).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: finished is this render's.
+	useEffect(() => {
+		if (!awaitingFinish || sinceView.pending) return;
+		const { key, index, path, before, changes } = awaitingFinish;
+		const saving = [...pending.values()].some((p) => p.path === path);
+		if (
+			sinceAnswer &&
+			saving &&
+			open === key &&
+			since === awaitingFinish.since
+		) {
+			// Judged once the file's saves are stored (or kept open on a failure).
+			return;
+		}
+		setAwaitingFinish(null);
+		if (!sinceAnswer || !data || open !== key) return;
+		if (since !== awaitingFinish.since) return;
+		if (
+			unitsFinish(sinceAnswer, before, index, path, changes, ignoreWs) !== true
+		) {
+			return;
+		}
+		const left = unitsByFile.get(index)?.units ?? [];
+		if (left.length === 0 || left.some((u) => u.state === "unreviewed")) {
+			return;
+		}
+		// The clicked control is gone; keep focus in the header.
+		headerOf(index)
+			?.querySelector<HTMLElement>("button[aria-expanded]")
+			?.focus({ preventScroll: true });
+		finished(index);
+	}, [
+		awaitingFinish,
+		sinceView.pending,
+		sinceAnswer,
+		open,
+		unitsByFile,
+		pending,
+		since,
+	]);
 	const progressPending = since !== null && sinceView.pending;
 	// The connector of the comparison on screen counts what is left here,
 	// as this view's bar does: the since view its units, the full diff

@@ -296,7 +296,7 @@ test("shows the sections from GitHub, and a started review with its coverage", a
 	await expect(
 		widget.getByRole("img", { name: /^1 of \d+ lines? reviewed$/ }),
 	).toBeVisible();
-	await expect(widget.locator("time")).toBeVisible();
+	await expect(widget.locator("[data-col=updated] time")).toBeVisible();
 	await expect(widget.getByRole("link")).toHaveAttribute(
 		"href",
 		new URL(crb.url).pathname,
@@ -1488,7 +1488,10 @@ test("Your turn holds the PR the viewer must act on; avatars name who holds each
 	const turn = section(page, "Your turn");
 	const row = rowOf(turn, "Retry flaky uploads");
 	await expect(turn.getByTestId("home-row")).toHaveCount(1);
-	await expect(row.getByRole("img", { name: "Reviewing" })).toBeVisible();
+	// Its author before the title (CAR-453).
+	await expect(
+		row.getByRole("img", { name: "Authored by alice" }),
+	).toBeVisible();
 	const me = row.getByRole("img", {
 		name: `${VIEWER}: review requested by alice`,
 	});
@@ -2198,6 +2201,9 @@ test("an open popover is on top of the rows after it", async ({
 	isMobile,
 }) => {
 	test.skip(isMobile, "popovers are desktop's; touch uses the sheet");
+	// Tall enough for the whole popover (elementFromPoint sees only the
+	// viewport) under the filter row (CAR-453).
+	await page.setViewportSize({ width: 1280, height: 900 });
 	await setup(workdir, pr, { widgetInView: true });
 	const crb = await startReview(page, startCrb);
 	await goHome(page, crb.url);
@@ -2245,7 +2251,7 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 	const r = rowOf(section(page, "Up for grabs"), "Snapshot reviews");
 	const ageRight = async () => {
 		const row = await r.boundingBox();
-		const age = await r.locator("time").boundingBox();
+		const age = await r.locator("[data-col=updated] time").boundingBox();
 		if (!row || !age) throw new Error("no box");
 		return row.x + row.width - (age.x + age.width);
 	};
@@ -2276,7 +2282,7 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		await expect(bar).toHaveCSS("opacity", "1");
 		const barBox = await bar.boundingBox();
 		const rowBox = await r.boundingBox();
-		const ageBox = await r.locator("time").boundingBox();
+		const ageBox = await r.locator("[data-col=updated] time").boundingBox();
 		if (!barBox || !rowBox || !ageBox) throw new Error("no box");
 		expect(barBox.x + barBox.width, `${width}`).toBeLessThanOrEqual(
 			rowBox.x + rowBox.width,
@@ -2364,7 +2370,7 @@ test("with a coarse pointer and hover (a touch laptop) the bar's buttons are 40p
 		}
 		const barBox = await bar.boundingBox();
 		const rowBox = await r.boundingBox();
-		const ageBox = await r.locator("time").boundingBox();
+		const ageBox = await r.locator("[data-col=updated] time").boundingBox();
 		if (!barBox || !rowBox || !ageBox) throw new Error("no box");
 		expect(barBox.y, `${width}`).toBeGreaterThanOrEqual(rowBox.y - 0.5);
 		expect(barBox.y + barBox.height, `${width}`).toBeLessThanOrEqual(
@@ -2509,6 +2515,7 @@ test("at desktop width: every title in full, and the header names the columns in
 		"Status",
 		"Turn",
 		"Reviewed",
+		"Created",
 		"Updated",
 	]);
 	// Each name starts where its column does, on every row.
@@ -2936,4 +2943,257 @@ test("each section's label sits between two hidden flourishes, with no sideways 
 			() => document.documentElement.scrollWidth <= window.innerWidth,
 		),
 	).toBe(true);
+});
+
+/**
+ * Two more PRs up for grabs (CAR-453), carol's, and a draft of hers in
+ * Other open. Up for grabs then holds #3 (updated 15 min ago, opened
+ * then), #11 "Zeta tidy" (40 min; opened 2 days ago) and #12 "Alpha
+ * docs" (50 min; opened an hour ago).
+ */
+async function setupSorting(
+	workdir: string,
+	pr: (opts?: object) => Promise<Pr>,
+	{ widgetInView = false } = {},
+) {
+	const made = await setup(workdir, pr, { widgetInView });
+	made.editScenario((s) => {
+		// With the widget repo in the view: one of its PRs up for grabs too,
+		// #50 "Middle tidy" (45 min; opened 3 hours ago).
+		if (widgetInView) {
+			s.repos?.[OWNER_REPO]?.prs.push(
+				homePr({
+					repo: OWNER_REPO,
+					number: 50,
+					title: "Middle tidy",
+					author: "carol",
+					created: iso(180),
+					updatedAt: iso(45),
+				}),
+			);
+		}
+		s.repos?.["acme/api"]?.prs.push(
+			homePr({
+				repo: "acme/api",
+				number: 11,
+				title: "Zeta tidy",
+				author: "carol",
+				created: iso(60 * 24 * 2),
+				updatedAt: iso(40),
+			}),
+			homePr({
+				repo: "acme/api",
+				number: 12,
+				title: "Alpha docs",
+				author: "carol",
+				created: iso(60),
+				updatedAt: iso(50),
+			}),
+			homePr({
+				repo: "acme/api",
+				number: 13,
+				title: "Sketch of a cache",
+				author: "carol",
+				draft: true,
+				updatedAt: iso(70),
+			}),
+		);
+	});
+	return made;
+}
+
+/** A section's row numbers, top to bottom. */
+const rowNumbers = async (page: Page, name: string) =>
+	(
+		await section(page, name)
+			.getByTestId("home-row")
+			.getByRole("link")
+			.allTextContents()
+	).map((t) => Number(t.match(/^#(\d+)/)?.[1]));
+
+test("a column header sorts every section, again the other way; a second keeps the first as its tie-break, kept on reload; each row starts with its author (CAR-453)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "the header is lg+; the phone's Sort chip has its test");
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await setupSorting(workdir, pr, { widgetInView: true });
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const grabs = "Up for grabs";
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([3, 11, 50, 12]);
+	const header = page.getByTestId("home-columns");
+	const created = header.getByRole("button", { name: "Sort by Created" });
+	const createdHead = header.getByRole("columnheader", { name: /Created/ });
+	await created.click();
+	// Newest opened first, as GitHub lists them.
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([3, 12, 50, 11]);
+	await expect(createdHead).toHaveAttribute("aria-sort", "descending");
+	await created.click();
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([11, 50, 12, 3]);
+	await expect(createdHead).toHaveAttribute("aria-sort", "ascending");
+	// Its date in the row, under the header's Created.
+	await expect(
+		rowOf(section(page, grabs), "Zeta tidy").locator("[data-col=created] time"),
+	).toHaveText("2 days ago");
+	// Status, Turn and Reviewed don't sort: plain names.
+	await expect(
+		header.locator("[data-col=status], [data-col=turn], [data-col=coverage]"),
+	).toHaveText(["Status", "Turn", "Reviewed"]);
+	await expect(
+		header.getByRole("button", { name: /Sort by (Status|Turn|Reviewed)/ }),
+	).toHaveCount(0);
+	// Stable (owner, 2026-12-07): Pull request, then Repo gives each repo's
+	// rows sorted by title.
+	await header.getByRole("button", { name: "Sort by Pull request" }).click();
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 50, 3, 11]);
+	await header.getByRole("button", { name: "Sort by Repo" }).click();
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 3, 11, 50]);
+	await expect(
+		header.getByRole("columnheader", { name: /Repo/ }),
+	).toHaveAttribute("aria-sort", "ascending");
+	await expect(createdHead).not.toHaveAttribute("aria-sort");
+	await page.reload();
+	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
+	await expect.poll(() => rowNumbers(page, grabs)).toEqual([12, 3, 11, 50]);
+	// The author before the title, named on hover; the viewer's ringed.
+	const author = rowOf(section(page, grabs), "Zeta tidy").getByRole("img", {
+		name: "Authored by carol",
+	});
+	await author.hover();
+	await expect(page.locator("[role=tooltip]:not([hidden])")).toHaveText(
+		"Authored by carol",
+	);
+	await expect(
+		rowOf(section(page, "Mine"), "Snooze PRs")
+			.getByRole("img", { name: `Authored by ${VIEWER}` })
+			.getByTestId(`avatar-${VIEWER}`),
+	).toHaveAttribute("data-me", "true");
+});
+
+test("quick filters narrow every section and combine: My PRs, PRs by…, Draft, Non-draft (CAR-453)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setupSorting(workdir, pr);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	await expect.poll(() => rowNumbers(page, "Up for grabs")).toHaveLength(3);
+	const filters = page.getByRole("group", { name: "Filters" });
+	const chip = (name: string) =>
+		filters.getByRole("button", { name, exact: true });
+	const none = (name: string) =>
+		section(page, name).getByTestId("section-filtered-none");
+	await chip("My PRs").click();
+	await expect(chip("My PRs")).toHaveAttribute("aria-pressed", "true");
+	await expect.poll(() => rowNumbers(page, "Mine")).toEqual([1]);
+	await expect(none("Up for grabs")).toHaveText("None match the filters");
+	await expect(section(page, "Up for grabs").getByRole("heading")).toHaveText(
+		/0$/,
+	);
+	// PRs by… another author replaces My PRs.
+	await chip("PRs by…").click();
+	const picker = page.getByRole("dialog", { name: "PRs by" });
+	await picker.getByRole("searchbox", { name: "Search authors" }).fill("CAR");
+	await expect(picker.getByRole("list").getByRole("button")).toHaveText([
+		"carol",
+	]);
+	await picker.getByRole("button", { name: "carol" }).click();
+	await expect(picker).toBeHidden();
+	await expect(chip("My PRs")).toHaveAttribute("aria-pressed", "false");
+	await expect.poll(() => rowNumbers(page, "Up for grabs")).toEqual([11, 12]);
+	await expect.poll(() => rowNumbers(page, "Other open")).toEqual([13]);
+	await expect(none("Mine")).toBeVisible();
+	// Draft and Non-draft: one at a time, with the author.
+	await chip("Draft").click();
+	await expect.poll(() => rowNumbers(page, "Other open")).toEqual([13]);
+	await expect(none("Up for grabs")).toBeVisible();
+	await chip("Non-draft").click();
+	await expect(chip("Draft")).toHaveAttribute("aria-pressed", "false");
+	await expect.poll(() => rowNumbers(page, "Up for grabs")).toEqual([11, 12]);
+	await expect(none("Other open")).toBeVisible();
+	await chip("Clear author").click();
+	await expect.poll(() => rowNumbers(page, "Other open")).toEqual([4]);
+	await chip("Non-draft").click();
+	await expect.poll(() => rowNumbers(page, "Other open")).toEqual([4, 13]);
+	// Not kept: a reload shows everyone's again.
+	await chip("My PRs").click();
+	await page.reload();
+	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
+	await expect(chip("My PRs")).toHaveAttribute("aria-pressed", "false");
+	await expect.poll(() => rowNumbers(page, "Up for grabs")).toHaveLength(3);
+});
+
+test("at 360px: the filters wrap with no sideways scroll, the Sort chip sorts, 40px targets on touch (CAR-453)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await page.setViewportSize({ width: 360, height: 800 });
+	await setupSorting(workdir, pr);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const filters = page.getByRole("group", { name: "Filters" });
+	const sortChip = filters.getByRole("button", {
+		name: "Sort by Updated, descending",
+	});
+	await expect(sortChip).toBeVisible();
+	await sortChip.click();
+	const menu = page.getByRole("group", { name: "Sort by" });
+	await menu.getByRole("button", { name: "Created" }).click();
+	await expect(menu).toBeHidden();
+	await expect
+		.poll(() => rowNumbers(page, "Up for grabs"))
+		.toEqual([3, 12, 11]);
+	// Stacked, a row shows its Created date only when sorted by it.
+	await expect(
+		rowOf(section(page, "Up for grabs"), "Zeta tidy").locator(
+			"[data-col=created] time",
+		),
+	).toBeVisible();
+	await filters
+		.getByRole("button", { name: "Sort by Created, descending" })
+		.click();
+	await menu.getByRole("button", { name: "Created" }).click();
+	await expect
+		.poll(() => rowNumbers(page, "Up for grabs"))
+		.toEqual([11, 12, 3]);
+	// A picked author's chip, its clear and the open picker stay inside.
+	await filters.getByRole("button", { name: "PRs by…" }).click();
+	await page
+		.getByRole("dialog", { name: "PRs by" })
+		.getByRole("button", {
+			name: "carol",
+		})
+		.click();
+	await filters.getByRole("button", { name: "PRs by: carol" }).click();
+	await expect(page.getByRole("dialog", { name: "PRs by" })).toBeVisible();
+	await expectNoPageOverflow(page);
+	const picker = await page
+		.getByRole("dialog", { name: "PRs by" })
+		.boundingBox();
+	expect((picker?.x ?? 0) + (picker?.width ?? 0)).toBeLessThanOrEqual(360);
+	await page.keyboard.press("Escape");
+	if (isMobile) {
+		for (const name of [
+			"My PRs",
+			"PRs by: carol",
+			"Clear author",
+			"Non-draft",
+			"Draft",
+			"Sort by Created, ascending",
+		]) {
+			const box = await filters
+				.getByRole("button", { name, exact: true })
+				.boundingBox();
+			expect(box?.height ?? 0, name).toBeGreaterThanOrEqual(40);
+		}
+	}
 });

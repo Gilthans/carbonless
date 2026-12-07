@@ -22,6 +22,8 @@ import {
 	SKILL_INSTRUCTION,
 	SUGGEST_RESOLVE,
 } from "../../shared/agent.js";
+import type { SinceUnit } from "../../shared/pieces.js";
+import { sinceProgress } from "../../shared/rereview/sinceProgress.js";
 import type {
 	ClusterView,
 	CodeWindow,
@@ -51,6 +53,7 @@ import {
 	NotHoldingError,
 	OwnThreadError,
 	type SessionFacts,
+	type SessionProgressFile,
 	type SessionQuestion,
 	SessionTokenError,
 	ThreadUnavailableError,
@@ -1062,8 +1065,10 @@ describe("AgentHost with a session joined through MCP", () => {
 				const token = await approve();
 				const p = await host.sessionProgress(token);
 				expect(p.comparison).toEqual({
+					kind: "full",
 					base: C,
 					head: D,
+					from: null,
 					patchset: 1,
 					source: "default",
 				});
@@ -1102,7 +1107,8 @@ describe("AgentHost with a session joined through MCP", () => {
 					]),
 				});
 				const token = await approve();
-				const [f] = (await host.sessionProgress(token)).files;
+				const [f] = (await host.sessionProgress(token))
+					.files as SessionProgressFile[];
 				expect(f?.reviewed).toEqual({ LEFT: [], RIGHT: [] });
 				expect(f?.unreviewed).toEqual({ LEFT: [[2, 2]], RIGHT: [[2, 3]] });
 			});
@@ -1122,7 +1128,8 @@ describe("AgentHost with a session joined through MCP", () => {
 					]),
 				});
 				const token = await approve();
-				const [f] = (await host.sessionProgress(token)).files;
+				const [f] = (await host.sessionProgress(token))
+					.files as SessionProgressFile[];
 				expect(f?.whole).toEqual([
 					{ label: "Renamed from x.txt", state: "unreviewed" },
 				]);
@@ -1186,6 +1193,363 @@ describe("AgentHost with a session joined through MCP", () => {
 					"default",
 				);
 				expect(seen).toEqual([undefined, { head: D }, undefined]);
+			});
+
+			describe("any comparison with from/to (CAR-451)", () => {
+				const E = "e".repeat(40);
+				const rebuild = async () => {
+					await host.close();
+					host = make();
+				};
+				const unit = (over: Partial<SinceUnit>): SinceUnit => ({
+					index: 0,
+					path: "a.txt",
+					kind: "reworked",
+					lines: 2,
+					state: "unreviewed",
+					open: 2,
+					...over,
+				});
+				/** The session's agentProgress, as asked: PS1 and PS2, marks in both. */
+				let asked: unknown[];
+				/** What the stub says of the since view's interdiff. */
+				let interdiff: "available" | "unavailable";
+				const twoPatchsets = async () => {
+					asked = [];
+					interdiff = "available";
+					coverage = async (target) => {
+						asked.push({ coverage: target });
+						return {
+							base: C,
+							head: D,
+							view: viewOf([cluster({ state: "reviewed" })]),
+						};
+					};
+					sessionExtra = {
+						progress: async (asking) => {
+							asked.push(asking);
+							// A question's view, as from/to.
+							const c =
+								"view" in asking
+									? {
+											...(asking.view.since !== null
+												? { from: asking.view.since }
+												: {}),
+											to:
+												"patchset" in asking.view.target
+													? asking.view.target.patchset
+													: ("head" as const),
+										}
+									: asking;
+							if (c.to === 9 || c.from === 9) {
+								throw new AgentDiffRequestError("No patch set 9");
+							}
+							const ps2 = {
+								...viewOf([
+									cluster({ key: "x", state: "crossed-off" }),
+									cluster({ key: "y", newStart: 30, oldStart: 30 }),
+								]),
+								patchset: 2,
+								progress: {
+									clusters: { total: 2, reviewed: 0, crossedOff: 1 },
+									lines: { total: 6, reviewed: 0, crossedOff: 3 },
+									files: { total: 1, reviewed: 0, crossedOff: 0, done: 0 },
+								},
+							} as ReviewView;
+							if (c.from === undefined) {
+								return {
+									base: C,
+									head: E,
+									from: null,
+									to: c.to === "head" ? null : (c.to ?? null),
+									view:
+										c.to === "head"
+											? ({ ...ps2, patchset: null } as ReviewView)
+											: ps2,
+								};
+							}
+							const units = [
+								unit({ state: "reviewed" }),
+								unit({ kind: "new", lines: 3, open: 3 }),
+								unit({ kind: "gone", lines: 1, open: 0, state: "crossed-off" }),
+								unit({
+									index: 1,
+									path: "b\u202e.txt",
+									kind: "removed",
+									lines: 1,
+									open: 1,
+								}),
+							];
+							return {
+								base: D,
+								head: E,
+								from: 1,
+								to: 2,
+								view: ps2,
+								since: {
+									units,
+									progress: sinceProgress(units),
+									interdiff,
+								},
+							};
+						},
+					};
+					await rebuild();
+				};
+				/** An agent holding a question asked on PS1. */
+				const holdingPs1 = async () => {
+					hostPatchsets = PATCHSETS;
+					const token = await approve();
+					await host.open({
+						clientId: "c1",
+						text: "How far along on PS1?",
+						review: true,
+						view: { target: { patchset: 1 }, from: { branch: true } },
+					});
+					expect(await host.sessionNext(token)).toBeTruthy();
+					return token;
+				};
+
+				it("no args: the held question's comparison (PS1), as before", async () => {
+					await twoPatchsets();
+					const token = await holdingPs1();
+					const p = await host.sessionProgress(token);
+					expect(p.comparison).toMatchObject({
+						kind: "full",
+						patchset: 1,
+						source: "message",
+					});
+					expect(asked).toEqual([{ coverage: { patchset: 1 } }]);
+				});
+
+				it("no args, holding a question asked in the since view: that since view, labelled so", async () => {
+					await twoPatchsets();
+					hostPatchsets = [
+						...PATCHSETS,
+						{
+							number: 2,
+							head: E,
+							mergeBase: C,
+							startedAt: "2026-11-02T00:00:00Z",
+						},
+					];
+					const token = await approve();
+					await host.open({
+						clientId: "c1",
+						text: "What's left since PS1?",
+						review: true,
+						view: { target: { patchset: 2 }, from: { patchset: 1 } },
+					});
+					expect(await host.sessionNext(token)).toBeTruthy();
+					const p = await host.sessionProgress(token);
+					expect(asked).toEqual([
+						{ view: { target: { patchset: 2 }, since: 1 } },
+					]);
+					expect(p.comparison).toEqual({
+						kind: "since",
+						base: D,
+						head: E,
+						from: 1,
+						patchset: 2,
+						source: "message",
+					});
+					expect(p.lines).toEqual({ total: 7, reviewed: 2, crossedOff: 1 });
+				});
+
+				it("a stored question's view the session can't serve: an unavailable read for a no-args call, never invalid", async () => {
+					await twoPatchsets();
+					sessionExtra = {
+						progress: async (asking) => {
+							throw new AgentDiffRequestError(
+								"view" in asking ? "No patch set 7" : "No patch set 9",
+							);
+						},
+					};
+					await rebuild();
+					hostPatchsets = [
+						...PATCHSETS,
+						{
+							number: 2,
+							head: E,
+							mergeBase: C,
+							startedAt: "2026-11-02T00:00:00Z",
+						},
+					];
+					const token = await approve();
+					await host.open({
+						clientId: "c1",
+						text: "What's left since PS1?",
+						review: true,
+						view: { target: { patchset: 2 }, from: { patchset: 1 } },
+					});
+					expect(await host.sessionNext(token)).toBeTruthy();
+					const error = await host.sessionProgress(token).catch((e) => e);
+					expect(error).toBeInstanceOf(CoverageError);
+					expect(error.message).toMatch(/can't be read now \(No patch set 7\)/);
+					// The agent's own request stays its fault.
+					await expect(
+						host.sessionProgress(token, { to: 9 }),
+					).rejects.toBeInstanceOf(BadReadError);
+				});
+
+				it("a head whose carries couldn't be computed is flagged, asked or by default", async () => {
+					await twoPatchsets();
+					coverage = async () => ({
+						base: C,
+						head: E,
+						view: { ...viewOf([cluster({})]), patchset: null } as ReviewView,
+						carries: "unavailable",
+					});
+					sessionExtra = {
+						progress: async () => ({
+							base: C,
+							head: E,
+							from: null,
+							to: null,
+							view: { ...viewOf([cluster({})]), patchset: null } as ReviewView,
+							carries: "unavailable",
+						}),
+					};
+					await rebuild();
+					const token = await approve();
+					expect(await host.sessionProgress(token)).toMatchObject({
+						comparison: { kind: "full", source: "default" },
+						carries: "unavailable",
+					});
+					expect(
+						await host.sessionProgress(token, { to: "head" }),
+					).toMatchObject({
+						comparison: { kind: "full", source: "request" },
+						carries: "unavailable",
+					});
+				});
+
+				it("a since view crb couldn't build as an interdiff says so", async () => {
+					await twoPatchsets();
+					interdiff = "unavailable";
+					const token = await approve();
+					const p = await host.sessionProgress(token, { from: 1, to: 2 });
+					expect(p).toMatchObject({
+						comparison: { kind: "since" },
+						interdiff: "unavailable",
+					});
+					interdiff = "available";
+					expect(
+						await host.sessionProgress(token, { from: 1, to: 2 }),
+					).not.toHaveProperty("interdiff");
+				});
+
+				it("to: 2 reads PS2's full view, whatever question is held", async () => {
+					await twoPatchsets();
+					const token = await holdingPs1();
+					const p = await host.sessionProgress(token, { to: 2 });
+					expect(asked).toEqual([{ to: 2 }]);
+					expect(p.comparison).toEqual({
+						kind: "full",
+						base: C,
+						head: E,
+						from: null,
+						patchset: 2,
+						source: "request",
+					});
+					const [f] = p.files as SessionProgressFile[];
+					expect(f?.crossedOff.RIGHT).toEqual([[2, 3]]);
+					expect(f?.unreviewed.RIGHT).toEqual([[30, 31]]);
+					// The served PS2 view's own counts, passed through.
+					expect(p.lines).toEqual({ total: 6, reviewed: 0, crossedOff: 3 });
+				});
+
+				it("from: 1, to: 2 reads the since view as its bar counts it", async () => {
+					await twoPatchsets();
+					const token = await holdingPs1();
+					const p = await host.sessionProgress(token, { from: 1, to: 2 });
+					expect(asked).toEqual([{ from: 1, to: 2 }]);
+					expect(p.comparison).toEqual({
+						kind: "since",
+						base: D,
+						head: E,
+						from: 1,
+						patchset: 2,
+						source: "request",
+					});
+					expect(p.lines).toEqual({ total: 7, reviewed: 2, crossedOff: 1 });
+					expect(p.files).toEqual([
+						{
+							path: "a.txt",
+							lines: { total: 6, reviewed: 2, crossedOff: 1 },
+							toRead: { lines: 3, units: { new: 1 } },
+						},
+						{
+							// Sanitised, like every path the agent reads.
+							path: "b.txt",
+							lines: { total: 1, reviewed: 0, crossedOff: 0 },
+							toRead: { lines: 1, units: { removed: 1 } },
+						},
+					]);
+				});
+
+				it("a joined session with no question reads the PR's head with to: head", async () => {
+					await twoPatchsets();
+					const token = await approve();
+					const p = await host.sessionProgress(token, { to: "head" });
+					expect(asked).toEqual([{ to: "head" }]);
+					expect(p.comparison).toMatchObject({
+						kind: "full",
+						head: E,
+						patchset: null,
+						source: "request",
+					});
+				});
+
+				it("a spawned session with no question reads it too", async () => {
+					await twoPatchsets();
+					const secret = "S".repeat(43);
+					const { request } = host.join.admit(
+						{ name: "fake-acp", machine: "devbox", harness: "1.0.0" },
+						secret,
+					);
+					const o = await host.join.outcome(request, 0, secret);
+					const token = (o as { token: string }).token;
+					const p = await host.sessionProgress(token, { from: 1, to: 2 });
+					expect(p.comparison).toMatchObject({ kind: "since", from: 1 });
+				});
+
+				it("an unknown patch set is refused with the reason, never an empty answer", async () => {
+					await twoPatchsets();
+					const token = await approve();
+					for (const args of [{ to: 9 }, { from: 9, to: 2 }] as const) {
+						const error = await host
+							.sessionProgress(token, args)
+							.catch((e) => e);
+						expect(error, JSON.stringify(args)).toBeInstanceOf(BadReadError);
+						expect(error.message).toBe("No patch set 9");
+					}
+				});
+
+				it("a failed read is a CoverageError; a review with no comparisons says so", async () => {
+					const token = await approve();
+					await expect(
+						host.sessionProgress(token, { to: 2 }),
+					).rejects.toBeInstanceOf(CoverageError);
+					sessionExtra = {
+						progress: async () => {
+							throw new Error("git: bad object");
+						},
+					};
+					await rebuild();
+					const again = await approve();
+					await expect(host.sessionProgress(again, { to: 2 })).rejects.toThrow(
+						/can't be read now \(git: bad object\)/,
+					);
+				});
+
+				it("refuses a token that isn't joined, with from/to too", async () => {
+					await twoPatchsets();
+					await expect(
+						host.sessionProgress("Z".repeat(43), { to: 2 }),
+					).rejects.toBeInstanceOf(SessionTokenError);
+					expect(asked).toEqual([]);
+				});
 			});
 
 			it("refuses a token that isn't joined", async () => {

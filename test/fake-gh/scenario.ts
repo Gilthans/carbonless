@@ -839,6 +839,7 @@ export interface HomePrNode {
 	url: string;
 	isDraft: boolean;
 	state: "OPEN" | "MERGED" | "CLOSED";
+	createdAt: string;
 	updatedAt: string;
 	closedAt: string | null;
 	mergedAt: string | null;
@@ -1035,6 +1036,7 @@ export function homePr(p: {
 		url: `https://github.com/${owner}/${name}/pull/${p.number}`,
 		isDraft: p.draft ?? false,
 		state,
+		createdAt: p.created ?? first,
 		updatedAt,
 		closedAt: state === "OPEN" ? null : (p.closedAt ?? updatedAt),
 		mergedAt: state === "MERGED" ? (p.closedAt ?? updatedAt) : null,
