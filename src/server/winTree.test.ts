@@ -178,85 +178,33 @@ describe.runIf(win)("killing a tree (Windows)", () => {
 describe.runIf(win)(
 	"killing a tree after a pid was reused (Windows, CAR-499)",
 	() => {
-		/** A light process that lives 10 minutes at most (ping, ~3 MB). */
-		const PING = ["-n", "600", "127.0.0.1"];
-
-		/** Pings whose parent is one of `parents`: pid → parent pid. */
-		function pingsUnder(parents: Set<number>): Map<number, number> {
-			const look = spawnSync(
-				"powershell",
+		// A real reuse can't be made on cue: on the CI runner no dead
+		// parent's pid came back in 3000 process starts, nor right after it
+		// died in 300 tries. So the reuse is played by the start time: the
+		// tree's root has a child that started before the tree did, as an
+		// orphan of a dead parent whose pid the root took reads (its parent
+		// pid the root's, its start older than the root's).
+		it("a process under the root's pid that is older than the tree survives its kill; the root goes", async () => {
+			const root = spawn(
+				process.execPath,
 				[
-					"-NoProfile",
-					"-NonInteractive",
-					"-Command",
-					'Get-CimInstance -ClassName Win32_Process -Filter "Name=\'PING.EXE\'" | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+					"-e",
+					`const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(HANG)}], { detached: true, stdio: "ignore", windowsHide: true }); c.unref(); console.log(c.pid); ${HANG}`,
 				],
-				{ encoding: "utf8", windowsHide: true },
+				{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
 			);
-			const found = new Map<number, number>();
-			for (const line of look.stdout.split(/\r?\n/)) {
-				const [pid, parent] = line.trim().split(" ").map(Number);
-				if (pid && parent && parents.has(parent)) found.set(pid, parent);
-			}
-			return found;
-		}
-
-		it("an orphan whose dead parent's pid the tree's root reused survives that tree's kill; the tree goes", async () => {
-			// A cmd starts a ping and exits: the ping is an orphan of a dead
-			// pid. Windows mostly hands the last freed pid to the next
-			// process, so a ping started right then is often given it.
-			const parents = new Set<number>();
-			let tree: { root: ChildProcess; startedAt: number } | null = null;
-			let tries = 0;
-			try {
-				for (; tries < 300 && !tree; tries++) {
-					const parent = spawnSync(
-						"cmd",
-						["/d", "/s", "/c", `"start "" /b ping ${PING.join(" ")} >nul"`],
-						{
-							stdio: "ignore",
-							windowsHide: true,
-							windowsVerbatimArguments: true,
-						},
-					).pid;
-					parents.add(parent);
-					const startedAt = Date.now();
-					const root = spawn("ping", PING, {
-						stdio: "ignore",
-						windowsHide: true,
-					});
-					strays.push(root.pid as number);
-					if (root.pid === parent) {
-						tree = { root, startedAt };
-						break;
-					}
-					const gone = new Promise((r) => root.once("close", r));
-					root.kill();
-					await gone;
-				}
-			} finally {
-				// Every orphan made, whatever happened: killed after the test.
-				for (const pid of pingsUnder(parents).keys()) strays.push(pid);
-			}
-			if (!tree) throw new Error(`no pid reused in ${tries} tries`);
-			// How long finding it took, for the CI log.
-			console.log(`CAR-499: a dead parent's pid reused at try ${tries + 1}`);
-			const root = tree.root;
-			const under = [...pingsUnder(new Set([root.pid as number])).keys()];
-			// Its orphan: its parent pid reads as the root's.
-			expect(under.length).toBeGreaterThan(0);
-			const others = [...pingsUnder(parents).keys()].filter(
-				(pid) => !under.includes(pid),
-			);
-			const { killed, swept } = killWindowsTree(root, tree.startedAt);
+			strays.push(root.pid as number);
+			const older = Number(await firstLine(root));
+			strays.push(older);
+			// The tree as crb knows it starts now: after that child did.
+			const startedAt = Date.now();
+			const { killed, swept } = killWindowsTree(root, startedAt);
 			expect(killed).toBe(true);
 			await swept;
 			await vi.waitFor(() => expect(alive(root.pid as number)).toBe(false));
-			// Older than the root: never the tree's.
-			for (const pid of under) expect(alive(pid)).toBe(true);
-			for (const pid of others) expect(alive(pid)).toBe(true);
-		}, // Up to a few hundred process starts (each ~50 ms on a CI runner).
-		120_000);
+			// taskkill /t took it by its parent pid alone.
+			expect(alive(older)).toBe(true);
+		});
 	},
 );
 
