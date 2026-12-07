@@ -2314,7 +2314,8 @@ test("a read gone while the placements are asked reads the overview again and pl
 }) => {
 	// A review, a push, then two crb starts: past the default under load.
 	test.setTimeout(120_000);
-	expectConsoleError(/410/);
+	// 409: the lines first asked under a revision the new session lacks.
+	expectConsoleError(/409|410/);
 	await threadsPushed(page, pr, startCrb);
 	// The placements held: the first read's while it goes, then the new
 	// read's, to see what shows while they are on their way.
@@ -2344,15 +2345,17 @@ test("a read gone while the placements are asked reads the overview again and pl
 	await toast(page).getByRole("button", { name: "View" }).click();
 	await baseOn(page, "branch", "[");
 	await expect.poll(() => asked, GIT_WAIT).toBeGreaterThan(0);
-	// Its lines read before the session goes (a revision the next one
-	// doesn't know answers 409).
-	const coreS = fileSection(page, "src/core.ts");
-	await coreS.getByRole("button", { name: "Expand file" }).click();
-	await expect(coreS.getByTestId("diff-line").first()).toBeVisible(GIT_WAIT);
 	// Another --viewer replaces the review's session, and the reviewer's own
 	// again: every read the page was served is gone (410).
 	await startCrb(undefined, ["--viewer", "someone-else"]);
 	await startCrb();
+	// Its lines read after the session went: the first ask's revision is
+	// one the new session never built (409), the review read again builds
+	// it and the lines follow (CAR-489).
+	const coreS = fileSection(page, "src/core.ts");
+	await coreS.getByRole("button", { name: "Expand file" }).click();
+	await expect(coreS.getByTestId("diff-line").first()).toBeVisible(GIT_WAIT);
+	await expect(coreS.getByRole("alert")).toHaveCount(0);
 	const gone = page.waitForResponse(
 		(r) => r.url().includes("/placements?") && r.status() === 410,
 	);
