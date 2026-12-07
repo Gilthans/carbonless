@@ -139,7 +139,8 @@ export interface TreeRoot {
  * look's table, `killed` says when they went. Pure: no process is touched.
  */
 export class TreeSweep {
-	#roots = new Map<number, TreeRoot & { until: number }>();
+	/** `exact`: its end is a stranger's CreationDate (no rounding to allow). */
+	#roots = new Map<number, TreeRoot & { until: number; exact?: boolean }>();
 	/** Taken: its start (what its children start after) and kill time. */
 	#mine = new Map<number, { started: number; limit: number }>();
 
@@ -176,6 +177,7 @@ export class TreeSweep {
 			} else if (p.born < r.until) {
 				// A stranger under its pid: the root was gone before it came.
 				r.until = p.born;
+				r.exact = true;
 			}
 		}
 		for (let grew = true; grew; ) {
@@ -188,8 +190,10 @@ export class TreeSweep {
 				} else {
 					const r = this.#roots.get(p.ppid);
 					if (!r) continue;
-					const end = r.live ? Math.min(r.until, now) : r.until;
-					if (p.born < r.since - SLACK_MS || p.born > end + SLACK_MS) continue;
+					const end = r.exact
+						? r.until
+						: (r.live ? Math.min(r.until, now) : r.until) + SLACK_MS;
+					if (p.born < r.since - SLACK_MS || p.born > end) continue;
 				}
 				this.#mine.set(p.pid, {
 					started: p.born,
