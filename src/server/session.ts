@@ -3215,6 +3215,9 @@ export class Session {
 
 	#writeTarget(): ThreadWriteTarget {
 		if (this.closed) throw new SessionClosedError("The session is closed");
+		// A write to GitHub: the early read may miss it (its edits go only to
+		// the kept reads), so the next read reads anew.
+		this.#dropEarly();
 		const kept = () => [...this.#reads].reverse();
 		return {
 			ref: this.#ref(),

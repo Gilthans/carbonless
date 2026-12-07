@@ -61,12 +61,18 @@ export interface EarlyRead {
 	failed: () => boolean;
 	/** Stops its gh calls. */
 	abort: () => void;
+	/**
+	 * Its parts' Activities, the read's that takes it over: its calls are
+	 * never the open's step (they run beside it, under these).
+	 */
+	parts: WorkParts<ReadPart>;
 }
 
 /** Starts GitHub's part of a read of `ref` as `viewer` (EarlyRead). */
 export function startEarlyRead(ref: PrRef, viewer: string): EarlyRead {
 	const stop = new AbortController();
 	const read = { signal: stop.signal };
+	const parts = new WorkParts<ReadPart>();
 	let failed = false;
 	const watch = <T>(p: Promise<T>): Promise<T> => {
 		p.catch(() => {
@@ -79,15 +85,20 @@ export function startEarlyRead(ref: PrRef, viewer: string): EarlyRead {
 		viewer,
 		started: Date.now(),
 		overview: watch(
-			fetchOverview(ref, viewer, undefined, read).then((fields) => ({
-				fields,
-				at: Date.now(),
-			})),
+			parts.run("overview", () =>
+				fetchOverview(ref, viewer, undefined, read).then((fields) => ({
+					fields,
+					at: Date.now(),
+				})),
+			),
 		),
-		summaries: watch(fetchThreadSummaries(ref, read)),
-		timeline: watch(fetchTimeline(ref, read)),
+		summaries: watch(
+			parts.run("summary", () => fetchThreadSummaries(ref, read)),
+		),
+		timeline: watch(parts.run("timeline", () => fetchTimeline(ref, read))),
 		failed: () => failed,
 		abort: () => stop.abort(),
+		parts,
 	};
 }
 
@@ -208,7 +219,7 @@ export class OverviewRead {
 	 * Its parts' Activities (activity.ts): a request waiting on the
 	 * threads' code shows the code's step, never the timeline's call.
 	 */
-	readonly parts = new WorkParts<ReadPart>();
+	readonly parts: WorkParts<ReadPart>;
 
 	constructor(sources: ReadSources) {
 		this.#sources = sources;
@@ -217,6 +228,7 @@ export class OverviewRead {
 		this.#writes = sources.writes === "on";
 		const { early } = sources;
 		this.started = early?.started ?? Date.now();
+		this.parts = early?.parts ?? new WorkParts<ReadPart>();
 		const read = { signal: this.#stop.signal };
 		if (early) {
 			this.#stop.signal.addEventListener("abort", () => early.abort(), {
