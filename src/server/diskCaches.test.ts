@@ -132,6 +132,24 @@ describe("pruneCompileCache", () => {
 			20 * 3 * 1024 * 1024,
 		);
 	});
+
+	it("caps this Node's bytes only: another Node's recently used folders past the cap never empty ours", async () => {
+		const root = temp();
+		const shared = join(root, COMPILE_CACHE_NAME);
+		nodeFolder(shared, `${NODE}abc`, 4_000, DAY);
+		// Another Node in use this week, its entries alone past the cap.
+		nodeFolder(shared, "v26.0.0-x64-ccc", 20_000, DAY);
+		nodeFolder(shared, "v25.0.0-x64-ddd", 20_000, DAY);
+		const deleted = await pruneCompileCache(
+			root,
+			COMPILE_CACHE_NAME,
+			NOW,
+			undefined,
+			{ maxBytes: 10_000 },
+		);
+		expect(deleted).toEqual([]);
+		expect(readdirSync(join(shared, `${NODE}abc`))).toEqual(["a1b2c3d4"]);
+	});
 });
 
 describe("two serves of different builds on one cache", () => {

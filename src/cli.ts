@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { enableCompileCache } from "node:module";
 import {
+	adoptBuildFolder,
 	compileCacheDir,
 	compileCacheEntries,
 	compileCacheStatusName,
@@ -28,9 +29,18 @@ const serving = process.argv[2] === "serve";
 // (biome-plugins/no-static-private-method.grit).
 startupStep("compile cache", () => {
 	try {
+		// Node's own cache, set or off: nothing of crb's to move.
+		if (
+			!process.env.NODE_COMPILE_CACHE &&
+			!process.env.NODE_DISABLE_COMPILE_CACHE
+		) {
+			adoptBuildFolder(cacheDir());
+		}
 		const cache = enableCompileCache(compileCacheDir(cacheDir()));
-		// crb serve's trace says whether this start found modules compiled
-		// (none on a first start, or after the folder was pruned whole).
+		// crb serve's trace says how many modules the cache held at the
+		// start (none on a first start, or after the folder was pruned
+		// whole); `hit` is only "not empty". What this start compiled is
+		// the flush's count (main.ts) less this one.
 		if (serving) {
 			const entries = cache.directory
 				? compileCacheEntries(cache.directory)

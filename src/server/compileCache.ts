@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, statSync } from "node:fs";
 import { constants } from "node:module";
 import { join } from "node:path";
 
@@ -25,6 +25,42 @@ export const COMPILE_CACHE_NAME = "shared";
 /** The folder cli.ts turns Node's compile cache on in. */
 export const compileCacheDir = (cache: string): string =>
 	join(compileCacheRoot(cache), COMPILE_CACHE_NAME);
+
+/** A build's own folder of the layout before (CAR-338): `crb-<version>-<commit>`. */
+const BUILD_FOLDER = /^crb-/;
+
+/**
+ * The first start of a crb with the shared folder (CAR-461): the newest
+ * folder of the layout before, a build's own (the one that just exited
+ * for this update), becomes the shared one, so this start already finds
+ * the dependencies it kept compiled. Only when there is no shared folder
+ * yet; one readdir and one rename. Anything in the way (no such folder, a
+ * locked one on Windows, another crb starting at once) leaves the start
+ * cold, never failed. Returns the folder taken, or null.
+ */
+export function adoptBuildFolder(
+	cache: string,
+	rename: (from: string, to: string) => void = renameSync,
+): string | null {
+	try {
+		const root = compileCacheRoot(cache);
+		const shared = compileCacheDir(cache);
+		if (existsSync(shared)) return null;
+		let newest: { name: string; mtimeMs: number } | null = null;
+		for (const e of readdirSync(root, { withFileTypes: true })) {
+			if (!e.isDirectory() || !BUILD_FOLDER.test(e.name)) continue;
+			const { mtimeMs } = statSync(join(root, e.name));
+			if (!newest || mtimeMs > newest.mtimeMs)
+				newest = { name: e.name, mtimeMs };
+		}
+		if (!newest) return null;
+		rename(join(root, newest.name), shared);
+		return newest.name;
+	} catch {
+		// Cold, once.
+		return null;
+	}
+}
 
 /**
  * The start of the folder name Node gives this Node's entries in the

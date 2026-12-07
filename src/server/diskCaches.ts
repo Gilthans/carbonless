@@ -52,7 +52,7 @@ const TOUCH_EVERY_MS = HOUR_MS;
 export const SIBLING_UNUSED_MS = 7 * DAY_MS;
 
 /**
- * The shared compile cache's bytes at most (CAR-461). A whole build's
+ * This Node's bytes at most in the shared compile cache (CAR-461). A whole build's
  * entries take ~3 MB, its own modules ~1 MB of them: each update whose
  * install moves crb's files (pnpm) leaves about that much behind, so the
  * cap holds dozens of updates. Node never marks an entry it read, so past
@@ -184,12 +184,13 @@ async function pruneSiblings(
 	return deleted;
 }
 
-/** The bytes of the files in `dir` and in its folders (one level down). */
-async function folderBytes(dir: string): Promise<number> {
+/** The bytes of the files in `dirs`. */
+async function filesBytes(dirs: Entry[]): Promise<number> {
 	let total = 0;
-	for (const e of await entries(dir)) {
-		const inside = e.isDir ? await entries(e.path) : [e];
-		for (const f of inside) total += (await mtimeOf(f.path))?.size ?? 0;
+	for (const dir of dirs) {
+		for (const f of await entries(dir.path)) {
+			total += (await mtimeOf(f.path))?.size ?? 0;
+		}
 	}
 	return total;
 }
@@ -198,9 +199,9 @@ async function folderBytes(dir: string): Promise<number> {
  * The compile cache keeps its shared folder only (compileCache.ts): the
  * folders of the layouts before (one per crb build, CAR-338, and Node's
  * own straight under the root) go once unused for SIBLING_UNUSED_MS, like
- * another Node's folder in the shared one. Past `maxBytes`, this Node's
- * entries go (COMPILE_CACHE_MAX_BYTES): Node compiles them again. Returns
- * the names deleted, relative to `root`.
+ * another Node's folder in the shared one. Past `maxBytes` of this
+ * Node's entries (COMPILE_CACHE_MAX_BYTES), they go: Node compiles them
+ * again. Returns the names deleted, relative to `root`.
  */
 export async function pruneCompileCache(
 	root = compileCacheRoot(cacheDir()),
@@ -224,7 +225,9 @@ export async function pruneCompileCache(
 		if (await remove(e.path)) deleted.push(join(keep, e.name));
 	}
 	if (signal?.aborted) return deleted;
-	if ((await folderBytes(shared)) <= (opts.maxBytes ?? COMPILE_CACHE_MAX_BYTES))
+	// This Node's entries only: another Node's, young or not, never
+	// costs this one its warm start (it goes once unused for a week).
+	if ((await filesBytes(own)) <= (opts.maxBytes ?? COMPILE_CACHE_MAX_BYTES))
 		return deleted;
 	// The folder stays: a serve writing into it still can.
 	for (const dir of own) {

@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { constants, createRequire } from "node:module";
@@ -12,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	adoptBuildFolder,
 	compileCacheDir,
 	compileCacheEntries,
 	compileCacheStatusName,
@@ -206,4 +209,69 @@ describe("the compile cache across an update", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	}, 60_000);
+});
+
+describe("compileCacheDir", () => {
+	it("is one folder named for no build: <cache>/compile-cache/shared", () => {
+		expect(compileCacheDir(join("c", "x"))).toBe(
+			join("c", "x", "compile-cache", "shared"),
+		);
+	});
+});
+
+describe("adoptBuildFolder", () => {
+	/** A cache whose compile cache holds build folders `names`, oldest first. */
+	const cacheWith = (names: string[]) => {
+		const cache = mkdtempSync(join(tmpdir(), "crb-compile-adopt-"));
+		const root = join(cache, "compile-cache");
+		names.forEach((name, i) => {
+			mkdirSync(join(root, name), { recursive: true });
+			writeFileSync(join(root, name, "entry"), name);
+			const t = Date.now() / 1000 - 3600 * (names.length - i);
+			utimesSync(join(root, name), t, t);
+		});
+		return { cache, root };
+	};
+
+	it("takes the newest build's folder as the shared one, once", () => {
+		const { cache, root } = cacheWith([
+			"crb-0.6.1-bbbb",
+			"crb-0.6.0-aaaa",
+			"crb-0.6.2-cccc",
+		]);
+		try {
+			expect(adoptBuildFolder(cache)).toBe("crb-0.6.2-cccc");
+			expect(readdirSync(root).sort()).toEqual([
+				"crb-0.6.0-aaaa",
+				"crb-0.6.1-bbbb",
+				"shared",
+			]);
+			expect(readdirSync(join(root, "shared"))).toEqual(["entry"]);
+			// The shared folder there: nothing more moves.
+			expect(adoptBuildFolder(cache)).toBeNull();
+			expect(existsSync(join(root, "crb-0.6.1-bbbb"))).toBe(true);
+		} finally {
+			rmSync(cache, { recursive: true, force: true });
+		}
+	});
+
+	it("leaves the start cold when there's nothing to take or the rename fails", () => {
+		const empty = mkdtempSync(join(tmpdir(), "crb-compile-adopt-"));
+		const { cache, root } = cacheWith(["crb-0.6.0-aaaa", "v24.0.0-x64-1"]);
+		try {
+			expect(adoptBuildFolder(empty)).toBeNull();
+			expect(
+				adoptBuildFolder(cache, () => {
+					throw Object.assign(new Error("busy"), { code: "EBUSY" });
+				}),
+			).toBeNull();
+			expect(readdirSync(root).sort()).toEqual([
+				"crb-0.6.0-aaaa",
+				"v24.0.0-x64-1",
+			]);
+		} finally {
+			rmSync(empty, { recursive: true, force: true });
+			rmSync(cache, { recursive: true, force: true });
+		}
+	});
 });

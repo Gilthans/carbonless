@@ -3,8 +3,10 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -13,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nodeFolderPrefix } from "./server/compileCache";
 import { writeServerState } from "./server/serverState";
 import { BUILD, formatVersion } from "./server/version";
 
@@ -139,6 +142,82 @@ describe("the compile cache", () => {
 			const code = await new Promise((done) => child.once("close", done));
 			expect(code, output).toBe(0);
 			expect(output.trim()).toBe(formatVersion(BUILD));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
+
+	/** `crb --version` from source with `env` added; its exit code and output. */
+	const version = async (env: NodeJS.ProcessEnv) => {
+		const root = fileURLToPath(new URL("..", import.meta.url));
+		// crb's own cache: neither Node's variable set.
+		const {
+			NODE_COMPILE_CACHE: _cache,
+			NODE_DISABLE_COMPILE_CACHE: _off,
+			...rest
+		} = process.env;
+		const child = spawn(
+			process.execPath,
+			["--import", "tsx", "src/cli.ts", "--version"],
+			{
+				cwd: root,
+				env: { ...rest, ...env },
+				stdio: ["ignore", "pipe", "pipe"],
+			},
+		);
+		let output = "";
+		child.stdout.on("data", (chunk: Buffer) => {
+			output += chunk;
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			output += chunk;
+		});
+		const code = await new Promise((done) => child.once("close", done));
+		return { code, output };
+	};
+
+	// CAR-461: every build in one folder, named for no build, so an
+	// update's first start finds the dependencies it kept compiled.
+	it("goes to <cache>/compile-cache/shared, whatever the build", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-cli-cache-"));
+		try {
+			const { code, output } = await version({ XDG_CACHE_HOME: dir });
+			expect(code, output).toBe(0);
+			const root = join(dir, "carbonless", "compile-cache");
+			expect(readdirSync(root)).toEqual(["shared"]);
+			const nodes = readdirSync(join(root, "shared"));
+			expect(nodes).toHaveLength(1);
+			expect(nodes[0]?.startsWith(nodeFolderPrefix())).toBe(true);
+			expect(
+				readdirSync(join(root, "shared", nodes[0] ?? "")).length,
+			).toBeGreaterThan(0);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
+
+	it("takes the newest build's own folder (the layout before) as the shared one on its first start", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-cli-cache-"));
+		try {
+			const root = join(dir, "carbonless", "compile-cache");
+			const build = (name: string, ageS: number) => {
+				const node = join(root, name, `${nodeFolderPrefix()}abc`);
+				mkdirSync(node, { recursive: true });
+				writeFileSync(join(node, `from-${name}`), "");
+				const t = Date.now() / 1000 - ageS;
+				utimesSync(join(root, name), t, t);
+			};
+			build("crb-0.6.0-aaaaaaaaaaaa", 7200);
+			build("crb-0.6.1-bbbbbbbbbbbb", 60); // the build that just exited
+			const { code, output } = await version({ XDG_CACHE_HOME: dir });
+			expect(code, output).toBe(0);
+			expect(readdirSync(root).sort()).toEqual([
+				"crb-0.6.0-aaaaaaaaaaaa",
+				"shared",
+			]);
+			expect(
+				readdirSync(join(root, "shared", `${nodeFolderPrefix()}abc`)),
+			).toContain("from-crb-0.6.1-bbbbbbbbbbbb");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
