@@ -467,30 +467,6 @@ export async function expectFollowsUntilReader(
 	if (!b) throw new Error("no scroller box");
 	const x = b.x + b.width / 2;
 	const y = b.y + b.height / 2;
-	await scroller.evaluate((el) => {
-		const log: string[] = [];
-		(window as unknown as { __log: string[] }).__log = log;
-		for (const t of [
-			"touchstart",
-			"touchmove",
-			"touchend",
-			"wheel",
-			"scroll",
-			"scrollend",
-			"pointerdown",
-		])
-			el.addEventListener(
-				t,
-				(e) =>
-					log.push(
-						`${t}:${(e.target as Element).tagName}:${Math.round(el.scrollTop)}`,
-					),
-				{ capture: true, passive: true },
-			);
-		window.addEventListener("scroll", () => log.push(`win:${scrollY}`), {
-			passive: true,
-		});
-	});
 	if (isMobile) {
 		// A real touch drag, the finger down the box, in steps
 		// (Chromium's touch input: it scrolls as a finger does).
@@ -512,16 +488,7 @@ export async function expectFollowsUntilReader(
 		await page.mouse.move(x, y);
 		await page.mouse.wheel(0, -300);
 	}
-	try {
-		await expect.poll(gap).toBeGreaterThan(Math.min(100, b.height / 3));
-	} catch (e) {
-		const log = await page.evaluate(() =>
-			(window as unknown as { __log: string[] }).__log.join(" "),
-		);
-		throw new Error(
-			`${(e as Error).message}\nDEBUG ${JSON.stringify(b)}: ${log}`,
-		);
-	}
+	await expect.poll(gap).toBeGreaterThan(Math.min(100, b.height / 3));
 	// Its scroll settled: what grows below moves nothing.
 	const before = await scroller.evaluate(
 		(el) =>
