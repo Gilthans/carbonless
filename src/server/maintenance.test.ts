@@ -347,18 +347,26 @@ describe("clone maintenance", () => {
 		const { clone } = grow(tmp, 2);
 		const order: string[] = [];
 		// Held until the run is told to give way: only the open can end it.
-		const gate = (signal: AbortSignal) =>
-			signal.aborted
+		let locked = () => {};
+		const holding = new Promise<void>((r) => {
+			locked = r;
+		});
+		const gate = (signal: AbortSignal) => {
+			locked();
+			return signal.aborted
 				? Promise.resolve()
 				: new Promise<void>((r) =>
 						signal.addEventListener("abort", () => r(), { once: true }),
 					);
+		};
 		const run = maintainClone(clone, { gate }).then((r) => {
 			order.push("maintenance done");
 			return r;
 		});
-		// The run holds the lock (its gate is shut) before the open asks.
-		await vi.waitFor(() => expect(existsSync(`${clone}.lock`)).toBe(true));
+		// The run holds the lock (its gate is shut) before the open asks:
+		// the gate is reached with the lock held, however long that took.
+		await holding;
+		expect(existsSync(`${clone}.lock`)).toBe(true);
 		const open = withRepoLock(clone, async () => {
 			order.push("open");
 		});
@@ -401,6 +409,15 @@ const hang = (tag: string) => ["-c", `alias.crbhang=!sleep 6${tag}`, "crbhang"];
  * lives (its whole pid: other suites run beside this one, CAR-385).
  */
 const hangTag = (n: number) => `${process.pid}${n}`;
+
+/**
+ * How long to look for a step's git to start. Before it come a few gits
+ * (count-objects, and for the first test the repack itself), at idle
+ * priority (lowPriority): on a loaded Windows runner, with other test
+ * files' processes beside them, they took past waitFor's default 1 s
+ * (CAR-493). The wait ends as soon as the git shows.
+ */
+const STEP_START = { timeout: 15_000 };
 
 /**
  * Pids of the hang's `sleep 6<tag>` still running: by pgrep, or on Windows
@@ -477,8 +494,9 @@ describe("maintenance gives way", () => {
 		const geometric = maintenanceCommands([2, 53])[0] as string[];
 		const run = maintainClone(clone, { steps: [geometric, hang(tag)] });
 		// The repack has run; the next step hangs, holding the lock.
-		await vi.waitFor(() =>
-			expect(gitChildren().some((c) => c.includes(`6${tag}`))).toBe(true),
+		await vi.waitFor(
+			() => expect(gitChildren().some((c) => c.includes(`6${tag}`))).toBe(true),
+			STEP_START,
 		);
 		// Its pid, read once: a second query could find none, and
 		// getPriority(undefined) is this process's own 0 (CAR-385).
@@ -524,8 +542,9 @@ describe("maintenance gives way", () => {
 			steps: [hang(tag)],
 			signal: stop.signal,
 		});
-		await vi.waitFor(() =>
-			expect(gitChildren().some((c) => c.includes(`6${tag}`))).toBe(true),
+		await vi.waitFor(
+			() => expect(gitChildren().some((c) => c.includes(`6${tag}`))).toBe(true),
+			STEP_START,
 		);
 		stop.abort();
 		expect(await run).toEqual({ ran: false, reason: "yielded" });
