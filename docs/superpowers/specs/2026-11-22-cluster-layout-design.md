@@ -540,7 +540,12 @@ every view.) Each piece's lines group by their layout cluster, in the
 clusters' order; with two-sided cuts the layout's clusters are already in
 order on both sides, so named lines always group in order (only the
 compared patch set's removed lines, placed by their partners, can still
-need the neighbour rule).
+need the neighbour rule). The layout cut runs on the since view's own
+pieces (a removed line kept with the added lines it pairs with, CAR-429)
+and wins over them: when the reviewer's layout puts a removed line's base
+row in another cluster than its partner, the pair shows as two pieces,
+each in its cluster. No line is lost; each piece is read and marked on its
+own.
 
 A split picked in the since view names the snapshot's rows; its range on
 each side can hold snapshot lines the since view doesn't show (unchanged

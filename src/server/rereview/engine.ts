@@ -68,8 +68,12 @@ import {
 } from "./interdiff.js";
 import { detectShape, type Shape } from "./shape.js";
 
-/** Bumped when the engine's cached, state-free result could change for the same inputs. */
-const ENGINE_VERSION = 17;
+/**
+ * Bumped when the engine's cached, state-free result could change for the
+ * same inputs. 18: Traced holds both `earlier` (CAR-418) and `layoutMaps`
+ * (CAR-240), which master and CAR-240 had each taken 17 for.
+ */
+const ENGINE_VERSION = 18;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
