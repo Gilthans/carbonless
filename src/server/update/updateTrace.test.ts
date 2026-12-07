@@ -17,7 +17,9 @@ import {
 	helperTraceFile,
 	parseCrbTrace,
 	recordUpdateTrace,
+	TRACE_MAX_BYTES,
 	TRACE_SANE_MS,
+	TRACE_SPAN_MS,
 	takeUpdateTrace,
 	traceLastUpdate,
 } from "./updateTrace";
@@ -112,7 +114,7 @@ describe("an update's trace (CAR-460)", () => {
 		const old = STARTED - TRACE_SANE_MS - 1;
 		write(files().crb, {
 			...CRB,
-			steps: [{ name: "install", startMs: old, endMs: old + 10 }],
+			steps: [{ name: "install", startMs: old - 10, endMs: old }],
 			exitMs: undefined,
 		});
 		// Steps after now: not this start's either.
@@ -121,6 +123,46 @@ describe("an update's trace (CAR-460)", () => {
 			steps: [{ name: "install", startMs: LISTENED, endMs: LISTENED + 1 }],
 		});
 		expect(await takeUpdateTrace(files(), STARTED, LISTENED)).toBeNull();
+		expect(readdirSync(dir)).toEqual([]);
+	});
+
+	it("a slow install is kept: freshness is from the file's last time (its exit), not the click", async () => {
+		const click = STARTED - 12 * 60_000;
+		write(files().crb, {
+			...CRB,
+			steps: [
+				{ name: "install", startMs: click, endMs: STARTED - 8_000 },
+				{ name: "shutdown", startMs: STARTED - 2_500, endMs: STARTED - 2_000 },
+			],
+			exitMs: STARTED - 2_000,
+		});
+		const t = await takeUpdateTrace(files(), STARTED, LISTENED);
+		expect(t?.crb?.steps[0]?.startMs).toBe(click);
+		// Longer than any update can take: not one update's.
+		write(files().crb, {
+			...CRB,
+			steps: [
+				{
+					name: "install",
+					startMs: STARTED - TRACE_SPAN_MS - 3_000,
+					endMs: STARTED - 2_000,
+				},
+			],
+			exitMs: STARTED - 2_000,
+		});
+		expect(await takeUpdateTrace(files(), STARTED, LISTENED)).toBeNull();
+	});
+
+	it("a file over 64 KB is never read, and goes", async () => {
+		write(files().crb, {
+			...CRB,
+			manager: "x".repeat(TRACE_MAX_BYTES),
+		});
+		write(files().helper, HELPER);
+		expect(await takeUpdateTrace(files(), STARTED, LISTENED)).toEqual({
+			crb: null,
+			helper: HELPER,
+		});
 		expect(readdirSync(dir)).toEqual([]);
 	});
 
