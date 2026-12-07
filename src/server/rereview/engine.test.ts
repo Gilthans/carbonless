@@ -1809,6 +1809,7 @@ describe("toRead.withoutWhitespaceOnly (CAR-247)", () => {
 				},
 				interdiff: { status: "unavailable", reason: "unrelated" },
 				traced: [],
+				earlier: [],
 				lineKeys: { old: {}, new: {}, base: {}, baseLine: {} },
 			};
 			const { answer } = answerRereview(

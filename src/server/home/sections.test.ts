@@ -20,6 +20,7 @@ function pr(over: Partial<PrFacts> = {}): PrFacts {
 		closedAt: null,
 		headOid: "",
 		updatedAt: iso(NOW - 1000),
+		createdAt: iso(NOW - 2 * DAY),
 		checks: null,
 		decision: null,
 		unresolvedThreads: 0,

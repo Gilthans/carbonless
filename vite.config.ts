@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
@@ -18,6 +19,23 @@ export default defineConfig({
 	build: {
 		outDir: "../../dist/web",
 		emptyOutDir: true,
+		rollupOptions: {
+			input: {
+				index: fileURLToPath(new URL("src/web/index.html", import.meta.url)),
+				// Where Mermaid draws, loading nothing (CAR-436).
+				"mermaid-frame": fileURLToPath(
+					new URL("src/web/mermaid-frame.html", import.meta.url),
+				),
+			},
+		},
+	},
+	resolve: {
+		alias: {
+			// crb lays Mermaid diagrams out with dagre: no ELK (elkStub.ts).
+			"elkjs/lib/elk.bundled.js": fileURLToPath(
+				new URL("src/web/files/renderers/mermaid/elkStub.ts", import.meta.url),
+			),
+		},
 	},
 	server: {
 		port: 5173,

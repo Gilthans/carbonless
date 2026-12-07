@@ -388,9 +388,11 @@ Mockups: `release-notes-mockups.html`.
   same reason. Escape, the backdrop and ✕
   (40px, tooltip "Close") close it; Tab stays inside; focus goes back
   where it was. The toast stays dismissible per version as now.
-- **Header**: the download icon (`accent`), "What's new" (20px bold), the
-  range in monospace `muted` ("v0.3.0 → v0.5.0"; on an RC, "rc.3 →
-  v0.4.0-rc.5"; below 400px only "→ v0.5.0"), a fixed spinner slot, ✕.
+- **Header** (CAR-452): a fixed spinner slot, "What's new" (20px bold)
+  between its filigree flourishes with no icon, ✕. The range is on its own
+  line under the title, centred with it, in monospace `muted`
+  ("v0.3.0 → v0.5.0"; on an RC, "rc.3 → v0.4.0-rc.5"), whole at every
+  width (wrapping, never cut, past the modal's).
 - **Body** (scrolls inside the dialog): a section per version, newest
   first: the version (monospace, bold), its date (`RelativeTime`: short
   relative, exact date and zone on hover/focus; from `date` in the notes),
