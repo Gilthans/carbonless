@@ -136,17 +136,23 @@ function rowOf(l: SplitLine, since: boolean): LayoutRow | null {
  * Context lines name no changed row and are left out. The since view
  * names a removed line by its base line (`base`), and skips one with none
  * (a line only the compared patch set had is no row of this snapshot).
- * `table`, side by side: the table's rows top down (rowsPicked), so the
- * split takes every changed line of the rows the pick covers, and a side
- * none of them has splits where the table showed it (`before`: the last
- * line of each side on the rows above). `has`: whether a line goes in the
- * new cluster. Null when the pick names no changed row.
+ * `drawn`: the file's rows as the page draws them, top down (each its
+ * changed lines). Side by side, the split takes every changed line of the
+ * rows the pick covers (rowsPicked). Either way, a side the pick has no
+ * line on splits exactly where the drawn rows showed it: `before`, the
+ * last line of each side on the rows above the pick, and `after`, the
+ * first below it (Ignore whitespace's order and the side-by-side rows
+ * included). `has`: whether a line goes in the new cluster. Null when the
+ * pick names no changed row.
  */
 export function splitEdit(
 	file: Pick<FileView, "clusters">,
 	lines: readonly SplitLine[],
 	since: boolean,
-	table?: readonly (readonly SplitLine[])[],
+	drawn?: {
+		rows: readonly (readonly SplitLine[])[];
+		sideBySide: boolean;
+	},
 ): {
 	edit: LayoutEdit & { op: "split" };
 	has: (l: SplitLine) => boolean;
@@ -157,7 +163,7 @@ export function splitEdit(
 			const row = rowOf(l, since);
 			return row && changed.has(rowKey(row)) ? [row] : [];
 		});
-	const picked = table ? rowsPicked(table, lines) : lines;
+	const picked = drawn?.sideBySide ? rowsPicked(drawn.rows, lines) : lines;
 	const rows = rowsOf(picked);
 	if (rows.length === 0) return null;
 	const mine = new Set(rows.map(rowKey));
@@ -165,14 +171,23 @@ export function splitEdit(
 		const row = rowOf(l, since);
 		return row !== null && mine.has(rowKey(row));
 	};
-	if (!table) return { edit: { op: "split", rows }, has };
+	if (!drawn) return { edit: { op: "split", rows }, has };
+	const table = drawn.rows;
 	const first = table.findIndex((row) => row.some(has));
-	const above = rowsOf(table.slice(0, Math.max(first, 0)).flat());
-	const before = (["o", "n"] as const).flatMap((side) => {
-		const last = above.filter((r) => r[0] === side).at(-1);
-		return last ? [last] : [];
+	if (first < 0) return { edit: { op: "split", rows }, has };
+	let last = first;
+	table.forEach((row, i) => {
+		if (row.some(has)) last = i;
 	});
-	return { edit: { op: "split", rows, before }, has };
+	const sides = (list: LayoutRow[], end: "first" | "last") =>
+		(["o", "n"] as const).flatMap((side) => {
+			const of = list.filter((r) => r[0] === side);
+			const r = end === "last" ? of.at(-1) : of[0];
+			return r ? [r] : [];
+		});
+	const before = sides(rowsOf(table.slice(0, first).flat()), "last");
+	const after = sides(rowsOf(table.slice(last + 1).flat()), "first");
+	return { edit: { op: "split", rows, before, after }, has };
 }
 
 /**

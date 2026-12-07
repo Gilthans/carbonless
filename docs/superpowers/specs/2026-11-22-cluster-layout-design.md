@@ -297,10 +297,17 @@ side of each run it touches (the display order and the side-by-side rows
 both keep each side in order). The split makes exactly that set one
 cluster: it puts a cut at the pick's two edges, removes the cuts inside
 it, and moves a cut that crosses it (before it on one side, after it on
-the other) to its edge on that side. Unpicked lines stay with the cluster
+the other). Which edge wins is fixed: a cut that is before the pick's
+start on either side moves to the start (its sides taken as the lesser
+of its own and the start's), so its lines past the pick on the other side
+go to the cluster after the pick; any other crossing cut moves to the
+pick's end (the greater of its own and the end's). Unpicked lines stay with the cluster
 they were in, as far as the order allows. A side the pick has no line on
 in a run splits where the view showed the pick: the lines of that side
-shown before the picked rows stay before, those after stay after. Across
+shown before the picked rows stay before, those after stay after. The page
+sends where they were drawn (the last line of each side above the pick and
+the first below), so that holds with Ignore whitespace's order, in side by
+side, and in every hunk of a pick across hunks. Across
 hunks a pick joins them, as before; each hunk's part is exact.
 
 **Default layout.** A file with no stored layout shows today's clusters
@@ -357,7 +364,9 @@ artifact"). So this feature adds no mark event and no mark translation:
   dropped (its two clusters join), as is one that would cross a cut kept
   before it. A run whose cuts all drop keeps its marker, so it stays one
   cluster. Dropping is always safe: it only joins clusters, never hides a
-  line. A join is kept only if both its rows map and are still
+  line. "The same lines" is read on the lines the cut had: a line new in
+  the next patch set right at the cut falls before it (the source's lines
+  stay apart exactly as they were), so the cut isn't dropped for it. A join is kept only if both its rows map and are still
   adjacent changed rows with only a gap between them; otherwise it is
   dropped (its clusters separate), so a join never grows to cover lines
   the reviewer didn't join. New hunks are their own clusters
@@ -479,9 +488,9 @@ keeps the gap's context rows (and their "⋯ N lines" fold) inside its bar.
 Splitting where a join is removes the join, and splitting across a cut
 removes the cut (Model, "Undo, not stacking"). The server's `split` takes
 a range in the layout's order (`from`, `to`: what unified shows; the MCP
-tool's form) or the picked rows themselves (`rows`, with `before`: the
-view's last line of each side above the pick, where a side the pick
-lacks splits; the page's form).
+tool's form) or the picked rows themselves (`rows`, with `before` and
+`after`: the view's last line of each side above the pick and first below
+it, where a side the pick lacks splits; the page's form, in both views).
 
 In the file header, a **reset** button (Advanced on, custom layout only)
 returns the file to the default layout. Resetting writes `cuts: null`; no
@@ -529,7 +538,14 @@ The since view's pieces are also cut at the layout's cuts: a piece crossing
 a cut shows as two, each with its box. (My call: the reviewer's units hold in
 every view.) Each piece's lines group by their layout cluster, in the
 clusters' order; with two-sided cuts the layout's clusters are already in
-order on both sides, so named lines always group in order.
+order on both sides, so named lines always group in order (only the
+compared patch set's removed lines, placed by their partners, can still
+need the neighbour rule).
+
+A split picked in the since view names the snapshot's rows; its range on
+each side can hold snapshot lines the since view doesn't show (unchanged
+since the compared patch set). They go in the new cluster too: among the
+lines the since view shows, the cluster is exactly the pick.
 
 The compared patch set's removed lines are no rows of the layout. Each
 goes in the layout cluster of the added line it pairs with (the pairing

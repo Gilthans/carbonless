@@ -560,6 +560,78 @@ describe('exact splits (owner, 2026-12-07: "exactly what I see")', () => {
 		]);
 	});
 
+	it("unified with Ignore whitespace on: an unpicked side lands where the drawn rows showed it", () => {
+		const cs = [rewrite(5, 12, 12)];
+		const o = orderedRows(cs);
+		// The `~` order drew new 12 above old 13: it stays above the pick,
+		// though the order with the setting off shows it below.
+		const l = layoutOf(
+			editLayout(
+				o,
+				cs,
+				null,
+				{
+					op: "split",
+					rows: [
+						["o", 13],
+						["o", 14],
+						["o", 15],
+					],
+					before: [
+						["o", 12],
+						["n", 12],
+					],
+					after: [
+						["o", 16],
+						["n", 13],
+					],
+				},
+				"h",
+			),
+		);
+		expect(shown(cs, l)).toEqual([
+			["o12", "n12"],
+			["o13", "o14", "o15"],
+			["o16", "n13", "n14", "n15", "n16"],
+		]);
+	});
+
+	it("side by side across hunks: the last hunk's unpicked side lands where the rows showed it", () => {
+		// Hunk A (o1 → n1), hunk B (o40–41 → n40–41). With Ignore whitespace
+		// on, B drew n40 first, then o40 beside its twin n41, then o41. A
+		// pick from A's row to B's first row (n40 alone): B's removed lines
+		// were drawn below the pick, so they stay out of it, though the
+		// order with the setting off shows them before n40.
+		const cs = [
+			cluster("A", 1, ["a"], 1, ["b"]),
+			cluster("B", 40, ["\tx", "y"], 40, ["z", "  x"]),
+		];
+		const o = orderedRows(cs);
+		const edit: LayoutEdit = {
+			op: "split",
+			rows: [
+				["o", 1],
+				["n", 1],
+				["n", 40],
+			],
+			before: [],
+			after: [
+				["o", 40],
+				["n", 41],
+			],
+		};
+		const rows = shown(cs, layoutOf(editLayout(o, cs, null, edit, "h")));
+		expect(clusterWith(rows, "n40")?.sort()).toEqual(["n1", "n40", "o1"]);
+		expect(clusterWith(rows, "o40")?.sort()).toEqual(["n41", "o40", "o41"]);
+		// Without the hint, the order with the setting off decides.
+		const { after: _after, ...plain } = edit as { after: LayoutRow[] };
+		const guess = shown(
+			cs,
+			layoutOf(editLayout(o, cs, null, plain as LayoutEdit, "h")),
+		);
+		expect(clusterWith(guess, "n40")).toContain("o40");
+	});
+
 	it("a cut crossing the pick moves to its edge", () => {
 		const cs = [rewrite(5, 12, 12)];
 		const o = orderedRows(cs);

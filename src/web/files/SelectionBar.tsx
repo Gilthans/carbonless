@@ -506,7 +506,7 @@ export function SelectionBar(props: {
 	 * Split cluster sends its edit (CAR-240). No Split cluster without it.
 	 */
 	revision?: string;
-	/** The since view: a removed line is named by its base line (splitRows). */
+	/** The since view: a removed line is named by its base line (splitEdit). */
 	since?: boolean;
 	/**
 	 * The since view: the compared patch set's head, where a span of lines
@@ -784,13 +784,14 @@ export function SelectionBar(props: {
 		if (!editable || !file || !lines || !pickedKey) {
 			return { split: null, previewKeys: "" };
 		}
-		const rows = sbs && path ? tableRows(path) : undefined;
-		const r = splitEdit(file, lines, since, rows);
+		// The drawn rows, both views: where an unpicked side's lines showed.
+		const rows = path ? tableRows(path) : undefined;
+		const r = splitEdit(file, lines, since, rows && { rows, sideBySide: sbs });
 		// The lines of the picked rows besides the picked ones (side by
 		// side: a pick in one column takes its rows' other column too),
 		// outlined before the scissors.
 		const keys =
-			r && rows
+			r && rows && sbs
 				? rows
 						.flat()
 						.filter((l) => r.has(l))

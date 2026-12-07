@@ -427,7 +427,9 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
  * the added line it pairs with (the word marks' pairing, hunkItems), so
  * an old line sits with its replacement (owner, 2026-12-06) wherever
  * that keeps each side in order; else its side's line before it, else after it, else the run's first named one,
- * so it is never a piece by itself. A grouping
+ * so it is never a piece by itself. Layout clusters are ranges on each
+ * side (two-sided cuts), so the named lines alone always group in order;
+ * only a partner fill can break it. A grouping
  * that would put a side's lines out of their order (a layout no display
  * order gives) is cut in place instead, where the id changes. Each group
  * is tagged `layoutPiece` (unique in the hunk), so it is a run, and a

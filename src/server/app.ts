@@ -2294,7 +2294,10 @@ function parseLayoutBody(body: unknown): {
 		throw fail(`path must be at most ${MAX_LAYOUT_PATH} characters`);
 	}
 	if (typeof edit !== "object" || edit === null) throw fail("edit is required");
-	const { op, from, to, ids, rows, before } = edit as Record<string, unknown>;
+	const { op, from, to, ids, rows, before, after } = edit as Record<
+		string,
+		unknown
+	>;
 	const row = (r: unknown, name: string): LayoutRow => {
 		if (
 			!Array.isArray(r) ||
@@ -2325,6 +2328,7 @@ function parseLayoutBody(body: unknown): {
 				op,
 				rows: picked,
 				...(before === undefined ? {} : { before: list(before, "before") }),
+				...(after === undefined ? {} : { after: list(after, "after") }),
 			},
 		};
 	}

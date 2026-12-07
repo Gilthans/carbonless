@@ -336,6 +336,44 @@ describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026
 			"o18",
 			"n22",
 		]);
+		// splitEdit on that table: exactly those rows' lines, and the rows
+		// around them for where unpicked lines showed. (The model makes
+		// exactly this cluster: layoutEdit.test.ts, "scratch #15".)
+		const f15 = fileOf([
+			cluster("s", {
+				oldStart: 12,
+				oldCount: 8,
+				newStart: 19,
+				newCount: 5,
+				removed: [12, 13, 14, 15, 16, 17, 18, 19].map((n) => `old ${n}`),
+				added: [19, 20, 21, 22, 23].map((n) => `new ${n}`),
+				lines: 13,
+			}),
+		]);
+		expect(
+			splitEdit(f15, [L(16), L(17), L(18)], false, {
+				rows,
+				sideBySide: true,
+			})?.edit,
+		).toEqual({
+			op: "split",
+			rows: [
+				["o", 16],
+				["o", 17],
+				["n", 20],
+				["n", 21],
+				["o", 18],
+				["n", 22],
+			],
+			before: [
+				["o", 15],
+				["n", 19],
+			],
+			after: [
+				["o", 19],
+				["n", 23],
+			],
+		});
 		// Lines on no drawn row stay as picked.
 		expect(rowsPicked(rows, [R(99)]).map(name)).toEqual(["n99"]);
 	});
@@ -354,7 +392,10 @@ describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026
 			}),
 		]);
 		const rows = [12, 13, 14, 15, 16].map((n) => [L(n), R(n)]);
-		const r = splitEdit(five, [L(13), L(14), L(15)], false, rows);
+		const r = splitEdit(five, [L(13), L(14), L(15)], false, {
+			rows,
+			sideBySide: true,
+		});
 		expect(r?.edit).toEqual({
 			op: "split",
 			rows: [
@@ -365,10 +406,14 @@ describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026
 				["o", 15],
 				["n", 15],
 			],
-			// The view's last line of each side above the pick.
+			// The view's last line of each side above the pick, first below.
 			before: [
 				["o", 12],
 				["n", 12],
+			],
+			after: [
+				["o", 16],
+				["n", 16],
 			],
 		});
 		expect(
@@ -378,7 +423,42 @@ describe("side by side: a pick splits by the rows it covers (CAR-240, owner 2026
 				.map(name)
 				.sort(),
 		).toEqual(["o13", "o14", "o15", "n13", "n14", "n15"].sort());
-		// Unified: the picked lines alone, no hint.
+		// Unified as drawn with Ignore whitespace on (a `~` order put new 12
+		// above old 13): the picked lines alone, and where new 12 showed.
+		const unified = [
+			[L(12)],
+			[R(12)],
+			[L(13)],
+			[L(14)],
+			[L(15)],
+			[L(16)],
+			[R(13)],
+			[R(14)],
+			[R(15)],
+			[R(16)],
+		];
+		expect(
+			splitEdit(five, [L(13), L(14), L(15)], false, {
+				rows: unified,
+				sideBySide: false,
+			})?.edit,
+		).toEqual({
+			op: "split",
+			rows: [
+				["o", 13],
+				["o", 14],
+				["o", 15],
+			],
+			before: [
+				["o", 12],
+				["n", 12],
+			],
+			after: [
+				["o", 16],
+				["n", 13],
+			],
+		});
+		// No drawn rows: the picked lines alone, no hint.
 		expect(splitEdit(five, [L(13), L(14), L(15)], false)?.edit).toEqual({
 			op: "split",
 			rows: [

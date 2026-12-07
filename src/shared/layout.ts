@@ -472,14 +472,22 @@ export const MAX_LAYOUT_BY = 80;
  * page shows, unified), or `rows`, the picked rows themselves (side by
  * side: the rows' lines). In each run a pick is a range on each side, its
  * least to its greatest picked line. A side a run's pick has no line on
- * splits where the view showed the pick: after `before`'s line of that
- * side when it is in the run (the view's last line of each side above the
- * pick), else after the lines of that side the layout's order shows
- * before the pick's first row there.
+ * splits where the view showed the pick: `before` and `after` are the
+ * view's last line of each side above the pick and its first line of each
+ * side below it (the drawn rows, with Ignore whitespace and side by side
+ * as shown); the pick's first run splits after `before`'s line of that
+ * side (none in the run: at its start), its last run before `after`'s
+ * (none in the run: at its end). Without them, the layout's order says
+ * where the pick showed.
  */
 export type LayoutEdit =
 	| { op: "split"; from: LayoutRow; to: LayoutRow }
-	| { op: "split"; rows: LayoutRow[]; before?: LayoutRow[] }
+	| {
+			op: "split";
+			rows: LayoutRow[];
+			before?: LayoutRow[];
+			after?: LayoutRow[];
+	  }
 	| { op: "merge"; ids: string[] }
 	| { op: "reset" };
 export type EditResult =
@@ -644,14 +652,31 @@ export function editLayout(
 			const runsPicked = picked.map(runOf);
 			ra = least(runsPicked);
 			rb = most(runsPicked);
-			const hint = new Map<string, number>();
-			for (const r of edit.before ?? []) {
-				const i = index.get(rowKey(r));
-				if (i === undefined) continue;
-				const k = `${runOf(i)}${r[0]}`;
-				const at = (runs[runOf(i)] as Run).at.get(rowKey(r)) as number;
-				hint.set(k, Math.max(hint.get(k) ?? -1, at));
-			}
+			/** A hint's lines' places by run and side: the greatest, or the least. */
+			const placesOf = (
+				list: readonly LayoutRow[] | undefined,
+				top: boolean,
+			) => {
+				const out = new Map<string, number>();
+				for (const r of list ?? []) {
+					const i = index.get(rowKey(r));
+					if (i === undefined) continue;
+					const k = `${runOf(i)}${r[0]}`;
+					const at = (runs[runOf(i)] as Run).at.get(rowKey(r)) as number;
+					const was = out.get(k);
+					out.set(
+						k,
+						was === undefined
+							? at
+							: top
+								? Math.max(was, at)
+								: Math.min(was, at),
+					);
+				}
+				return out;
+			};
+			const above = placesOf(edit.before, true);
+			const below = placesOf(edit.after, false);
 			const edge = (ri: number, last: boolean): Point => {
 				const r = runs[ri] as Run;
 				const mine = picked.filter((i) => runOf(i) === ri);
@@ -664,8 +689,15 @@ export function editLayout(
 						return last ? most(at) + 1 : least(at);
 					}
 					// An empty side: where the view showed the pick.
-					if (last) return shownBefore(ri, s, most(shown) + 1);
-					if (edit.before) return (hint.get(`${ri}${s}`) ?? -1) + 1;
+					if (last) {
+						if (edit.after) {
+							return (
+								below.get(`${ri}${s}`) ?? (s === "o" ? r.olds : r.news).length
+							);
+						}
+						return shownBefore(ri, s, most(shown) + 1);
+					}
+					if (edit.before) return (above.get(`${ri}${s}`) ?? -1) + 1;
 					return shownBefore(ri, s, least(shown));
 				};
 				return [side("o"), side("n")];
