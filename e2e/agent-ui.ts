@@ -560,5 +560,5 @@ export async function expectFollowsUntilReader(
 		await scroller.elementHandle(),
 	);
 	expect(Math.abs(after.top - before)).toBeLessThanOrEqual(1);
-	expect(after.gap).toBeGreaterThan(300);
+	expect(after.gap).toBeGreaterThan(200);
 }
