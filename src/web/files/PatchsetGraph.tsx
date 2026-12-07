@@ -492,13 +492,16 @@ function ConnectorCard(props: { c: Connector; baseBranch?: string }) {
 			/>
 		);
 	}
-	// Nothing to compute (the first patch set over the branch): the count alone.
+	// Nothing to compute (the first patch set over the branch, or no engine
+	// asked: the Review Artifacts tab): what the session knows, no to-read.
 	if (!c.answer) {
 		return (
 			<Card
 				head={head}
 				body={
-					c.commits !== null ? (
+					c.shape !== null && c.commits !== null ? (
+						connectorLine(stubShape(c.shape, c.commits), null)
+					) : c.commits !== null ? (
 						commitsLabel(c.commits, false)
 					) : c.countError !== null ? (
 						<span className="text-bad">
@@ -827,7 +830,10 @@ export function PatchsetGraph(props: {
 	// The engine's answer for each connector between two patch sets (its
 	// commit count is only there) and for the head's (its line and to-read
 	// count; its count comes from git at once).
+	// With the target fixed (the Review Artifacts tab) the engine isn't
+	// asked: its to-read counts are Files' lines, not that page's.
 	const pairs = all.flatMap((to, i) => {
+		if (props.targetFixed !== undefined) return [];
 		const from = all[i - 1];
 		if (from?.kind !== "patchset") return [];
 		if (to.kind === "patchset" || to.kind === "head") return [{ from, to }];

@@ -422,6 +422,27 @@ describe("ArtifactsPage", () => {
 			expect(served.calls.map((c) => c.url)).not.toContain("/api/artifacts");
 		});
 
+		it("the graph's connectors never show Files' to-read counts here, nor ask the engine", async () => {
+			const served = serve(reportAnswer(), {
+				session: session([1, 2]),
+				since: { 1: sinceAnswer() },
+			});
+			const user = userEvent.setup();
+			renderPage();
+			await screen.findAllByTestId("artifact-row");
+			const connector = screen.getByTestId("ps-conn-ps2");
+			await user.hover(connector);
+			const card = await screen.findByText("PS1 → PS2");
+			const text = card.parentElement?.textContent ?? "";
+			expect(text).not.toMatch(/to read|nothing new|Couldn't compute/);
+			expect(
+				within(card.parentElement as HTMLElement).queryByRole("status"),
+			).toBeNull();
+			expect(served.calls.some((c) => c.url.startsWith("/api/rereview"))).toBe(
+				false,
+			);
+		});
+
 		it("the comparison base on the branch shows the full view; the target stays put", async () => {
 			const served = serve(reportAnswer(), {
 				session: session([1, 2]),
