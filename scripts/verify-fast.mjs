@@ -276,6 +276,12 @@ const E2E_MAP = [
 		/^src\/web\/files\/renderers\/|^src\/shared\/imageTypes|^src\/web\/files\/(FileDiff|DiffBody)\.tsx$/,
 		["image-renderer"],
 	],
+	// The Mermaid renderer (CAR-436): its view, the blob route's text, the
+	// fences it draws in a Markdown file.
+	[
+		/^src\/web\/files\/renderers\/(mermaid\/|index\.ts$|ViewSwitch\.tsx$|markdown\/MdContent\.tsx$)|^src\/shared\/mermaidPath\.ts$|^src\/web\/files\/FileDiff\.tsx$/,
+		["mermaid-renderer"],
+	],
 	// The view switch's bar pinned mid-file, a switch keeping the place (CAR-317).
 	[/^src\/web\/files\/(renderers\/|FileDiff\.tsx$)/, ["view-bar"]],
 	[/^src\/server\/review\//, ["files", "persistence"]],
