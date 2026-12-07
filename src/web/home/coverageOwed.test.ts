@@ -18,13 +18,16 @@ function page() {
 		pr: { owner: "Acme", repo: "Widget", number: 7, title: "", url: "" },
 	} as SessionInfo);
 	let reads = 0;
-	let answer: (() => void) | undefined;
+	let answer: ((fail?: boolean) => void) | undefined;
 	const options = {
 		queryKey: repoKey(REPO),
 		queryFn: () =>
-			new Promise<RepoHome>((resolve) => {
+			new Promise<RepoHome>((resolve, reject) => {
 				reads++;
-				answer = () => resolve({ rows: [] } as unknown as RepoHome);
+				answer = (fail) =>
+					fail
+						? reject(new Error("crb unreachable"))
+						: resolve({ rows: [] } as unknown as RepoHome);
 			}),
 	};
 	const tracker = coverageOwedFor(client);
@@ -34,8 +37,9 @@ function page() {
 		tracker,
 		options,
 		reads: () => reads,
-		answer: async () => {
-			answer?.();
+		/** Answers the read out (`fail`: with an error). */
+		answer: async (fail = false) => {
+			answer?.(fail);
 			await flush();
 		},
 		flush,
@@ -57,6 +61,7 @@ describe("coverageOwedFor (CAR-409)", () => {
 			repo: REPO,
 			number: 7,
 			reviewId: "r1",
+			state: "loading",
 		});
 		const stop = mountHome(p);
 		await p.flush();
@@ -157,5 +162,47 @@ describe("coverageOwedFor (CAR-409)", () => {
 		p.tracker.saving(true);
 		p.tracker.landed();
 		expect(p.tracker.get()).toBeNull();
+	});
+	it("Home's read after the landing failing shows as unread, never loading; asked again it loads, and its answer settles it", async () => {
+		const p = page();
+		p.tracker.saving(true);
+		const stop = mountHome(p);
+		await p.flush();
+		await p.answer();
+		p.tracker.landed();
+		p.tracker.saving(false);
+		await p.flush();
+		expect(p.reads()).toBe(2);
+		expect(p.tracker.get()?.state).toBe("loading");
+		await p.answer(true);
+		expect(p.tracker.get()?.state).toBe("unread");
+		void p.client.refetchQueries({ queryKey: repoKey(REPO) });
+		await p.flush();
+		expect(p.reads()).toBe(3);
+		expect(p.tracker.get()?.state).toBe("loading");
+		await p.answer();
+		expect(p.tracker.get()).toBeNull();
+		stop();
+	});
+
+	it("a read asked before the landing that fails isn't the answer: still loading", async () => {
+		const p = page();
+		p.tracker.saving(true);
+		const stop = mountHome(p);
+		await p.flush();
+		await p.answer(true);
+		expect(p.tracker.get()?.state).toBe("loading");
+		stop();
+	});
+
+	it("a save that keeps failing shows as unsaved, until it lands", () => {
+		const p = page();
+		p.tracker.saving(true);
+		expect(p.tracker.get()?.state).toBe("loading");
+		p.tracker.saving(true, true);
+		expect(p.tracker.get()?.state).toBe("unsaved");
+		p.tracker.landed();
+		p.tracker.saving(false, false);
+		expect(p.tracker.get()?.state).toBe("loading");
 	});
 });

@@ -109,7 +109,10 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 			},
 		});
 		const s = sync;
-		s.subscribe(() => owed.saving(savingOf(s.getState())));
+		s.subscribe(() => {
+			const state = s.getState();
+			owed.saving(savingOf(state), state.stalled !== null);
+		});
 		syncs.set(queryClient, sync);
 	}
 	return sync;
