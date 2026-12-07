@@ -353,6 +353,24 @@ export function HomePage(
 			state: stateOf(query, saved.has(name.toLowerCase())),
 		};
 	});
+	// A repo folded for another login than the view's (gh switched account,
+	// the view answered from the last one known: CAR-462): the view is
+	// asked again at once, not on its next minute. Once per pair.
+	const viewLogin = home.data?.viewer.login;
+	const foldedFor =
+		viewLogin === undefined
+			? undefined
+			: repos
+					.map(({ query }) => query.data?.viewer)
+					.find((v) => v && v.toLowerCase() !== viewLogin.toLowerCase());
+	const viewAskedFor = useRef<string | null>(null);
+	useEffect(() => {
+		if (!foldedFor || home.isFetching) return;
+		const pair = `${viewLogin} ${foldedFor}`;
+		if (viewAskedFor.current === pair) return;
+		viewAskedFor.current = pair;
+		void client.invalidateQueries({ queryKey: homeQuery.queryKey });
+	}, [foldedFor, viewLogin, home.isFetching, client]);
 	// The repo filter: only among the view's repos, so `?repo=` never
 	// reaches the page as anything but one of their names.
 	const filter = wanted

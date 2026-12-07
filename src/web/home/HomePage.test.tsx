@@ -1026,6 +1026,34 @@ describe("HomePage", () => {
 		).toBe(2);
 	});
 
+	it("a repo folded for another login than the view's has the view asked again at once, not on its next minute (CAR-462)", async () => {
+		// gh switched from dan to eve: the view answered from the login it
+		// knew, the repo's rows were folded for the current one.
+		const home = view(
+			{ mine: [row({ title: "Api row" })] },
+			{ repos: { "acme/api": { viewer: "eve" } } },
+		);
+		let views = 0;
+		const { calls } = fakeApi(home, {
+			"GET /api/home": () => {
+				views++;
+				const { sections: _, repos: __, ...rest } = home;
+				return { ...rest, viewer: person(views === 1 ? "dan" : "eve") };
+			},
+		});
+		const { client } = renderWithQuery(<HomePage />);
+		await screen.findByText("Api row");
+		await waitFor(() =>
+			expect(
+				client.getQueryData<{ viewer: { login: string } }>(["home", "view"])
+					?.viewer.login,
+			).toBe("eve"),
+		);
+		// Asked once more, not again and again.
+		await waitFor(() => expect(views).toBe(2));
+		expect(calls.filter((c) => c.url === "/api/home")).toHaveLength(2);
+	});
+
 	it("asks at most five remembered repos early, after the view (CAR-462)", async () => {
 		const viewGate = held();
 		const home = view({ mine: [row({ title: "Api row" })] });

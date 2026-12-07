@@ -28,7 +28,7 @@ function show(answer: (call: Call) => unknown, a: PrAttention = SET) {
 	const api = fakeApi(view(), { [PASS]: answer });
 	const done: PrAttention[] = [];
 	const answered: PrAttention[] = [];
-	renderWithQuery(
+	const { client } = renderWithQuery(
 		<PassTo
 			owner="acme"
 			repo="api"
@@ -42,7 +42,7 @@ function show(answer: (call: Call) => unknown, a: PrAttention = SET) {
 	);
 	const sends = () =>
 		api.calls.filter((c) => `${c.method} ${c.url}` === PASS).map((c) => c.body);
-	return { done, answered, sends };
+	return { done, answered, sends, client };
 }
 
 const send = () => screen.getByRole("button", { name: "Pass" });
@@ -97,6 +97,31 @@ describe("PassTo", () => {
 		expect(done).toEqual([]);
 		expect(answered).toEqual([SET]);
 		expect(screen.getByTestId("pass-to")).toBeInTheDocument();
+	});
+
+	it("a line refused as writes-off (gh switched account) has Home's view read again (CAR-462)", async () => {
+		const { client } = show(
+			() =>
+				new Response(
+					JSON.stringify({
+						error: "Writing to GitHub is off when viewing as someone else",
+						code: "writes-off",
+					}),
+					{ status: 403 },
+				),
+		);
+		client.setQueryData(["home", "view"], view());
+		await userEvent.click(
+			within(line()).getByRole("button", { name: "Add someone" }),
+		);
+		await userEvent.type(
+			screen.getByRole("combobox", { name: "Someone else" }),
+			"carol{Enter}",
+		);
+		await userEvent.click(send());
+		await waitFor(() =>
+			expect(client.getQueryState(["home", "view"])?.isInvalidated).toBe(true),
+		);
 	});
 
 	it("while a send is out, Send spins and takes no second press", async () => {
