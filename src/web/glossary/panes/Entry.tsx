@@ -74,7 +74,7 @@ export function EntryPane(props: { id: string; already?: boolean }) {
 					}}
 				/>
 			</div>
-			<EntryBooks entry={entry} />
+			<EntryBooks entry={entry} openable />
 			<AlsoIn
 				entry={entry.id}
 				hidden={hidden}

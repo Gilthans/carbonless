@@ -997,6 +997,63 @@ describe("the entry pane's order", () => {
 	});
 });
 
+describe("an entry's book chips open the book", () => {
+	it("Books and Used in share one heading and frame", async () => {
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		show();
+		const entry = await screen.findByTestId("glossary-entry");
+		const books = within(entry).getByRole("region", { name: "Books" });
+		const usedIn = within(entry).getByTestId("glossary-used-in");
+		expect(books.className).toBe(usedIn.className);
+		const h = (el: HTMLElement) => within(el).getByRole("heading");
+		expect(h(books).className).toBe(h(usedIn).className);
+		expect(h(books)).toHaveAccessibleName("Books");
+	});
+
+	it("a chip opens the list filtered to its book; Back returns to the entry", async () => {
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Open book Kafka" }));
+		expect(await screen.findByTestId("glossary-book-name")).toHaveTextContent(
+			"Kafka",
+		);
+		expect(
+			within(strip()).getByRole("button", { name: "Kafka" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(rows()).toEqual([ID(1), ID(3), ID(5)]);
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		expect(await screen.findByTestId("glossary-entry")).toHaveAttribute(
+			"data-entry",
+			ID(3),
+		);
+	});
+
+	it("the chip's × takes the entry out, and doesn't navigate", async () => {
+		answer = () => json(entry(3, "RoleMap", [BILLING]));
+		act(() => openGlossary({ kind: "entry", id: ID(3) }));
+		const { user } = show();
+		await screen.findByTestId("glossary-entry");
+		await user.click(screen.getByRole("button", { name: "Take out of Kafka" }));
+		await waitFor(() =>
+			expect(writes.some((w) => w.path.includes(KAFKA.id))).toBe(true),
+		);
+		expect(screen.getByTestId("glossary-entry")).toHaveAttribute(
+			"data-entry",
+			ID(3),
+		);
+		expect(screen.queryByTestId("glossary-list")).toBeNull();
+	});
+
+	it("the editor's chips don't open (leaving would drop the edit)", async () => {
+		act(() => openGlossary({ kind: "edit", id: ID(3) }));
+		show();
+		await screen.findByRole("textbox", { name: "Term" });
+		expect(screen.queryByRole("button", { name: /^Open book/ })).toBeNull();
+		expect(screen.getAllByTestId("glossary-book-chip")).toHaveLength(2);
+	});
+});
+
 describe("the book menu asks before Remove and Delete", () => {
 	async function openMenu() {
 		act(() => openGlossary({ kind: "list" }));

@@ -83,6 +83,14 @@ export function useGlossaryPane(): GlossaryPane | null {
 	return useGlossaryPanes().at(-1) ?? null;
 }
 
+/**
+ * Whether Back has a pane to return to. The list has one when it was
+ * opened over another pane (an entry's book chip opening that book).
+ */
+export function useGlossaryHasBack(): boolean {
+	return useGlossaryPanes().length > 1;
+}
+
 // The review conversation's drawer opening takes the slot.
 subscribeReviewDrawer(() => {
 	if (isReviewDrawerOpen()) closeGlossary();

@@ -955,6 +955,86 @@ test("flair: the book header, the Books row and the pickers' titles are filigree
 	);
 	const books = g.getByRole("region", { name: "Books" });
 	await expectFiligree(books.getByRole("heading", { name: "Books" }), "Books");
+	// Books and Used in are siblings: one heading (centred, same type), one frame.
+	const usedIn = g.getByTestId("glossary-used-in");
+	await expectFiligree(
+		usedIn.getByRole("heading", { name: "Used in" }),
+		"Used in",
+	);
+	const look = async (section: Locator, label: string) => {
+		const style = await section.evaluate((el) => {
+			const h = el.querySelector("h3");
+			if (!h) throw new Error("no heading");
+			const css = getComputedStyle(h);
+			const box = getComputedStyle(el);
+			return {
+				font: `${css.fontSize} ${css.fontWeight} ${css.letterSpacing} ${css.textTransform} ${css.color}`,
+				frame: `${box.borderTopWidth} ${box.borderTopStyle} ${box.borderTopColor} ${box.paddingTop} ${box.rowGap}`,
+			};
+		});
+		const [s, t] = await Promise.all([
+			section.boundingBox(),
+			section
+				.getByRole("heading")
+				.getByText(label, { exact: true })
+				.boundingBox(),
+		]);
+		if (!s || !t) throw new Error("not laid out");
+		// The label centred in its section.
+		return { ...style, off: t.x + t.width / 2 - (s.x + s.width / 2) };
+	};
+	const [b, u] = await Promise.all([
+		look(books, "Books"),
+		look(usedIn, "Used in"),
+	]);
+	expect(b.font).toBe(u.font);
+	expect(b.frame).toBe(u.frame);
+	expect(Math.abs(b.off)).toBeLessThanOrEqual(1);
+	expect(Math.abs(u.off)).toBeLessThanOrEqual(1);
+});
+
+test("an entry's book chip opens that book's view; Back returns to the entry", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const a = await startCrb();
+	const name = bookName("Kafka");
+	const book = await createBook(a.url, name);
+	for (const t of ["Offset", "Rebalance"])
+		await define(a.url, {
+			term: t,
+			definition: `${t} defined.`,
+			books: [book.id],
+		});
+	await define(a.url, { term: "Entity", definition: "One record." });
+	await openWorker(page, a.url);
+	await openList(page, isMobile);
+	const g = glossary(page);
+	await expect(g.getByTestId("glossary-row")).toHaveCount(3);
+	await press(
+		g.getByTestId("glossary-row").filter({ hasText: "Offset" }),
+		isMobile,
+	);
+	const open = g.getByRole("button", { name: `Open book ${name}` });
+	await expect(open).toBeVisible();
+	if (isMobile) {
+		expect(await tapHeight(open)).toBeGreaterThanOrEqual(40);
+		expect(
+			await tapHeight(g.getByRole("button", { name: `Take out of ${name}` })),
+		).toBeGreaterThanOrEqual(40);
+		await expectNoPageOverflow(page);
+	}
+	await press(open, isMobile);
+	// The book's view: its header, its terms only, its strip chip pressed.
+	await expect(g.getByTestId("glossary-book-name")).toHaveText(name);
+	await expect(g.getByTestId("glossary-row")).toHaveCount(2);
+	await expect(stripBook(page, name)).toHaveAttribute("aria-pressed", "true");
+	await press(g.getByRole("button", { name: "Back" }), isMobile);
+	await expect(g.getByTestId("glossary-entry")).toContainText("Offset");
+	await expect(g.getByRole("region", { name: "Books" })).toBeVisible();
 });
 
 test("a book name at the limit truncates in the review picker's title, clear of Close, the page not overflowing", async ({

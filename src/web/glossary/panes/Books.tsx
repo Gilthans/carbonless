@@ -4,12 +4,14 @@
  * in This review or in books, never both: putting a This review entry in a
  * book moves it; out of its last book, it's back in This review.
  * EntryBooks writes at once (the entry and edit panes); DraftBooks keeps
- * the choice until Add (the add pane).
+ * the choice until Add (the add pane). In the entry pane a chip opens its
+ * book: the list filtered to it, as the strip's chip does, Back returning
+ * to the entry.
  */
 import { BookIcon, PlusIcon, XIcon } from "@primer/octicons-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { BookRef, GlossaryEntry } from "../../../shared/glossary";
-import { Flourish, SMALL_FLOURISH } from "../../brand/Filigree";
+import { FiligreeLabel, SMALL_FLOURISH } from "../../brand/Filigree";
 import { Tooltip } from "../../Tooltip";
 import {
 	REVIEW_BOOK,
@@ -19,25 +21,62 @@ import {
 	useUnfileEntry,
 } from "../api";
 import { BookPicker } from "../BookPicker";
+import { goGlossary, setBookFilter } from "../drawerStore";
 import { WriteFailed } from "./parts";
 
-/** One book's chip, with its × when it can be taken out. */
+/**
+ * Opens `book`'s view: the list filtered to it (the strip's own filter),
+ * over the current pane, so Back returns to it. A book this review no
+ * longer uses falls back to All, as the list does for any filter.
+ */
+function openBook(book: string): void {
+	setBookFilter(book);
+	goGlossary({ kind: "list" });
+}
+
+/**
+ * One book's chip, with its × when it can be taken out; with `onOpen`, its
+ * name is a button that opens the book (the × stays its own button).
+ */
 function BookChip(props: {
 	book: BookRef;
 	onRemove?: () => void;
+	onOpen?: () => void;
 	disabled?: boolean;
 }) {
 	const { book } = props;
-	return (
-		<li
-			data-testid="glossary-book-chip"
-			data-book={book.id}
-			className={`flex min-h-10 max-w-full items-center rounded-full border border-line-strong text-xs text-ink-soft ${props.onRemove ? "pl-3" : "px-3"}`}
-		>
+	const name = (
+		<>
 			{book.id !== REVIEW_BOOK && (
 				<BookIcon size={12} aria-hidden className="mr-1 shrink-0 text-muted" />
 			)}
 			<span className="min-w-0 truncate">{book.name}</span>
+		</>
+	);
+	return (
+		<li
+			data-testid="glossary-book-chip"
+			data-book={book.id}
+			className={`flex min-h-10 max-w-full items-center rounded-full border border-line-strong text-xs text-ink-soft ${props.onOpen ? "" : props.onRemove ? "pl-3" : "px-3"}`}
+		>
+			{props.onOpen ? (
+				<Tooltip content={`Open ${book.name}`} describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label={`Open book ${book.name}`}
+							data-testid="glossary-book-open"
+							onClick={props.onOpen}
+							className={`flex min-h-10 min-w-0 items-center rounded-full hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent ${props.onRemove ? "pr-1 pl-3" : "px-3"}`}
+						>
+							{name}
+						</button>
+					)}
+				</Tooltip>
+			) : (
+				name
+			)}
 			{props.onRemove && (
 				<Tooltip content={`Take out of ${book.name}`} describe={false}>
 					{(trigger) => (
@@ -75,14 +114,23 @@ function AddBookButton(props: { onClick: () => void; open: boolean }) {
 	);
 }
 
+/**
+ * The Books section: framed and headed as Used in is (UsedIn.tsx), its
+ * sibling in the entry pane, a centred filigreed label (CAR-390).
+ */
 function Row(props: { children: React.ReactNode }) {
+	const heading = useId();
 	return (
-		<section aria-label="Books" className="space-y-1.5">
-			{/* Between flourishes like Home's section labels (CAR-390). */}
-			<h3 className="flex items-center gap-2 text-xs text-muted">
-				<Flourish mirror size={SMALL_FLOURISH} />
-				<span className="whitespace-nowrap">Books</span>
-				<Flourish size={SMALL_FLOURISH} />
+		<section
+			aria-labelledby={heading}
+			data-testid="glossary-books-section"
+			className="grid gap-1.5 border-t border-line pt-3"
+		>
+			<h3
+				id={heading}
+				className="text-xs font-semibold tracking-wider text-label uppercase"
+			>
+				<FiligreeLabel label="Books" size={SMALL_FLOURISH} />
 			</h3>
 			<div className="relative">
 				<ul
@@ -96,8 +144,15 @@ function Row(props: { children: React.ReactNode }) {
 	);
 }
 
-/** The entry's books, each change written at once. */
-export function EntryBooks(props: { entry: GlossaryEntry }) {
+/**
+ * The entry's books, each change written at once. `openable` (the entry
+ * pane): a chip opens its book. Not in the editor, where leaving would
+ * drop the unsaved edit.
+ */
+export function EntryBooks(props: {
+	entry: GlossaryEntry;
+	openable?: boolean;
+}) {
 	const { entry } = props;
 	const file = useFileEntry();
 	const unfile = useUnfileEntry();
@@ -114,6 +169,7 @@ export function EntryBooks(props: { entry: GlossaryEntry }) {
 						key={book.id}
 						book={book}
 						disabled={busy}
+						onOpen={props.openable ? () => openBook(book.id) : undefined}
 						onRemove={
 							book.id === REVIEW_BOOK
 								? undefined
