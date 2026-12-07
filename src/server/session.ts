@@ -83,7 +83,15 @@ import {
 	type ResolvedArtifacts,
 	resolveArtifacts,
 } from "./artifacts/resolve.js";
-import { type ArtifactIo, gitArtifactIo } from "./artifacts/snapshot.js";
+import {
+	type ArtifactIo,
+	type ArtifactSnapshot,
+	artifactContext,
+	artifactHunks,
+	artifactHunksBatch,
+	artifactSide,
+	gitArtifactIo,
+} from "./artifacts/snapshot.js";
 import { type ArtifactAuthor, ArtifactStore } from "./artifacts/store.js";
 import {
 	type HandoffDeps,
@@ -409,6 +417,9 @@ export function refusal(
 			return `Could not open the review of ${pr}`;
 	}
 }
+
+/** The artifacts tab's snapshots kept for the Files routes (Session.#artifactSnapshots). */
+const ARTIFACT_SNAPSHOTS_KEPT = 8;
 
 /** A session that writes no artifacts: as of a cutoff, or as someone else (HTTP 404 no-artifacts). */
 export class NoArtifactsError extends Error {
@@ -1676,6 +1687,15 @@ export class Session {
 		side: "old" | "new",
 		from?: number,
 	): Promise<{ oid: string; path: string; size: number } | null> {
+		// The artifacts tab's: the version's blob, by its attached path.
+		const art = this.#artifactSnapshots.get(revision);
+		if (art) {
+			if (from !== undefined) throw new RangeError("No since view here");
+			const version = artifactSide(art, index, side);
+			return (
+				version && { oid: version.blob, path: version.path, size: version.size }
+			);
+		}
 		const name =
 			from === undefined
 				? blobName(this.#current(revision), index, side)
@@ -1735,6 +1755,8 @@ export class Session {
 	): Promise<{ oid: string; size: number } | null> {
 		const checked = treePath(path);
 		if (checked === null) throw new Error("Not a tree path");
+		// An artifact's Markdown has no tree: its relative images show none.
+		if (this.#artifactSnapshots.has(revision)) return null;
 		let commit = this.#current(revision).head;
 		if (from !== undefined) {
 			const since = (await this.#progress()).patchsets.find(
@@ -3439,6 +3461,8 @@ export class Session {
 
 	/** Display hunks of a file of the snapshot with this `revision`. */
 	async fileHunks(revision: string, index: number): Promise<FileHunks> {
+		const art = this.#artifactSnapshots.get(revision);
+		if (art) return artifactHunks(art, index, this.#artifactIoOf());
 		return loadFileHunks(this.repo, this.#current(revision), index);
 	}
 
@@ -3447,6 +3471,8 @@ export class Session {
 		revision: string,
 		indexes: readonly number[],
 	): Promise<HunksBatch> {
+		const art = this.#artifactSnapshots.get(revision);
+		if (art) return artifactHunksBatch(art, indexes, this.#artifactIoOf());
 		return loadHunksBatch(this.repo, this.#current(revision), indexes);
 	}
 
@@ -3457,6 +3483,10 @@ export class Session {
 		newFrom: number,
 		newTo: number,
 	): Promise<DiffLine[]> {
+		const art = this.#artifactSnapshots.get(revision);
+		if (art) {
+			return artifactContext(art, index, newFrom, newTo, this.#artifactIoOf());
+		}
 		const snapshot = this.#current(revision);
 		return loadContext(this.repo, snapshot, index, newFrom, newTo);
 	}
@@ -3628,6 +3658,25 @@ export class Session {
 
 	#artifactIo: ArtifactIo | null = null;
 
+	#artifactIoOf(): ArtifactIo {
+		this.#artifactIo ??= gitArtifactIo(this.repo);
+		return this.#artifactIo;
+	}
+
+	/**
+	 * The tab's snapshots last served, by revision (a few: the full view and
+	 * since views): the Files routes read their files' hunks, context and
+	 * blobs by it (CAR-438). A revision names its version pairs, whose blobs
+	 * never change, so a kept one is never wrong; an unknown one is stale
+	 * (409), as an unknown Files revision is.
+	 */
+	readonly #artifactSnapshots = new Map<string, ArtifactSnapshot>();
+
+	/** Whether `revision` is the artifacts tab's (the routes refuse `from` on one). */
+	isArtifactRevision(revision: string): boolean {
+		return this.#artifactSnapshots.has(revision);
+	}
+
 	/**
 	 * The tab's state: the full view, or with `since` the since view from
 	 * the viewer's patch set of that number (an earlier one than the
@@ -3663,13 +3712,12 @@ export class Session {
 				patchset: null,
 			})),
 		];
-		this.#artifactIo ??= gitArtifactIo(this.repo);
-		return artifactsState({
+		const state = await artifactsState({
 			resolved: resolveArtifacts(versions, earlier, current),
 			versions,
 			at: current,
 			events,
-			io: this.#artifactIo,
+			io: this.#artifactIoOf(),
 			...(from
 				? {
 						since: {
@@ -3679,6 +3727,16 @@ export class Session {
 					}
 				: {}),
 		});
+		// Kept for the Files routes; the newest last, the oldest dropped.
+		const revision = state.snapshot.snapshot.revision;
+		this.#artifactSnapshots.delete(revision);
+		this.#artifactSnapshots.set(revision, state.snapshot);
+		while (this.#artifactSnapshots.size > ARTIFACT_SNAPSHOTS_KEPT) {
+			const [oldest] = this.#artifactSnapshots.keys();
+			if (oldest === undefined) break;
+			this.#artifactSnapshots.delete(oldest);
+		}
+		return state;
 	}
 
 	/**

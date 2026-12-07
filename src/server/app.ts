@@ -503,6 +503,19 @@ export async function buildApp(
 	 * and an immutable cache on a 200 or 304 only, an SVG's sandbox CSP.
 	 * HEAD reads no bytes.
 	 */
+	/**
+	 * The artifacts tab's files on the Files routes (CAR-438) have no
+	 * interdiff: its since view is a snapshot of its own (its revision).
+	 */
+	const noArtifactSince = (
+		request: FastifyRequest,
+		revision: string,
+		from: unknown,
+	) => {
+		if (from !== undefined && sessionOf(request).isArtifactRevision(revision)) {
+			throw new BadRequestError("The artifacts' files take no from");
+		}
+	};
 	const sendImage = async (
 		request: FastifyRequest,
 		reply: import("fastify").FastifyReply,
@@ -1114,6 +1127,7 @@ export async function buildApp(
 				if (indexes.length > HUNKS_BATCH) {
 					throw new BadRequestError(`At most ${HUNKS_BATCH} files a request`);
 				}
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunksBatch(
 						patchsetParam(from),
@@ -1132,6 +1146,7 @@ export async function buildApp(
 				const revision = revisionParam(request.query.revision);
 				const index = fileIndex(request.params.index);
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunks(
 						patchsetParam(from),
@@ -1167,6 +1182,7 @@ export async function buildApp(
 					if (sniff !== undefined && sniff !== "1") {
 						throw new BadRequestError("sniff must be 1");
 					}
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.blob(
 						revision,
@@ -1204,6 +1220,7 @@ export async function buildApp(
 						return reply.status(415).send({ error: "Not an image" });
 					}
 					const { from } = request.query;
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.treeBlob(
 						revision,
@@ -1240,6 +1257,7 @@ export async function buildApp(
 				// With `from=<n>`, the since view's: the interdiff's context
 				// (Session.interdiffContext), numbered as its hunks are.
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffContext(
 						patchsetParam(from),

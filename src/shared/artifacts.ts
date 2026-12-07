@@ -1,6 +1,6 @@
 import { IMAGE_TYPES, imageTypeOf, sniffRaster } from "./imageTypes.js";
-import type { LineRanges } from "./lineRanges.js";
-import type { ClusterView, FileView, Progress } from "./types.js";
+import { size } from "./lineRanges.js";
+import type { FileView, Progress } from "./types.js";
 
 /**
  * Review artifacts (CAR-438, docs/superpowers/specs/2026-12-04-review-artifacts-design.md):
@@ -187,21 +187,13 @@ interface ArtifactSince {
 	unchanged: boolean;
 }
 
-/** A cluster of the tab: the coverage join's view, and what reads inconclusive. */
-export interface ArtifactClusterView extends ClusterView {
-	/**
-	 * The lines (by line index; a file-level cluster's [[0, 1]]) whose mark
-	 * was carried from another version, reviewed or crossed off there
-	 * (owner, 2026-12-07). Never counted as marked: the cluster reads
-	 * unreviewed until the reviewer marks them again ("Inconclusive
-	 * review", yellow). Files has no such state.
-	 */
-	inconclusiveLines?: LineRanges;
-}
-
-/** One file of the tab: the coverage join's view, and what it shows. */
-export interface ArtifactFileView extends Omit<FileView, "clusters"> {
-	clusters: ArtifactClusterView[];
+/**
+ * One file of the tab: the coverage join's view (its `path` the shown
+ * one: the attached path, or under "Other commits/<commit>/" for an
+ * unplaced version; the marks' pair key is `artifact.key`), and what it
+ * shows. A carried mark reads inconclusive (ClusterView.inconclusiveLines).
+ */
+export interface ArtifactFileView extends FileView {
 	artifact: ArtifactFile & {
 		/** The pair (its path) the newest carry into it came from. */
 		carriedFrom: string | null;
@@ -217,8 +209,13 @@ export interface ArtifactInconclusive {
 
 /** The tab's files and progress: artifact lines only, never the Files'. */
 export interface ArtifactsView {
-	/** The tab's snapshot id: a write names it (a stale tab is refused). */
+	/**
+	 * The tab's snapshot id: a write names it (a stale tab is refused), and
+	 * the Files routes read its files' hunks, context and image blobs by it.
+	 */
 	revision: string;
+	/** No patch set: a ReviewView with the artifacts' own files and progress. */
+	patchset: null;
 	/**
 	 * The since view's earlier patch set (GET /artifacts?since=n): its
 	 * files, marks and progress are its own. Null: the full view.
@@ -248,4 +245,30 @@ export interface ArtifactsResponse extends ArtifactsView {
 	shared: false;
 	/** False as of a cutoff or as someone else: upload and marks are refused. */
 	writable: boolean;
+}
+
+/**
+ * How much of `files` (the counted ones) reads inconclusive, per unit
+ * (ArtifactsView.inconclusive): the server's count, and the tab's again
+ * with the reviewer's pending marks laid over it.
+ */
+export function inconclusiveOf(
+	files: readonly FileView[],
+): ArtifactInconclusive {
+	const out: ArtifactInconclusive = { lines: 0, clusters: 0, files: 0 };
+	for (const file of files) {
+		let any = false;
+		for (const c of file.clusters) {
+			if (!c.inconclusiveLines?.length) continue;
+			any = true;
+			out.clusters++;
+			// As progress weighs lines: a file-level cluster its `lines`.
+			out.lines +=
+				c.kind === "file"
+					? c.lines
+					: Math.min(size(c.inconclusiveLines), c.lines);
+		}
+		if (any) out.files++;
+	}
+	return out;
 }

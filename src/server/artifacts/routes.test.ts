@@ -434,6 +434,95 @@ describe("artifact routes", () => {
 		expect((await get("/artifacts/0/blob?side=after")).statusCode).toBe(200);
 	});
 
+	describe("the Files routes on the tab's revision (CAR-438)", () => {
+		it("serves a text artifact's hunks, batch and context by the tab's revision", async () => {
+			const v1 = await attach("notes.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n");
+			await attach("notes.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nJ\n", "base");
+			const view = await list();
+			const i = view.files.findIndex((f) => f.artifact.path === "notes.txt");
+			// Its path is the attached one (the tree's), its pair key apart.
+			expect(view.files[i]?.path).toBe("notes.txt");
+			expect(view.files[i]?.artifact.key).toMatch(/^[0-9a-z]{26}\.\./);
+			expect(v1.path).toBe("notes.txt");
+			const rev = encodeURIComponent(view.revision);
+			const hunks = await get(`/files/${i}/hunks?revision=${rev}`);
+			expect(hunks.statusCode, hunks.body).toBe(200);
+			const body = hunks.json();
+			expect(body.newLineCount).toBe(10);
+			const lines = body.hunks.flatMap(
+				(h: { lines: { kind: string; text: string }[] }) => h.lines,
+			);
+			expect(
+				lines.filter((l: { kind: string }) => l.kind !== "context"),
+			).toEqual([
+				expect.objectContaining({ kind: "del", text: "J" }),
+				expect.objectContaining({ kind: "add", text: "j" }),
+			]);
+			const batch = await get(`/files/hunks?revision=${rev}&indexes=${i}`);
+			expect(batch.statusCode, batch.body).toBe(200);
+			expect(batch.json().files[0].hunks).toEqual(body);
+			const context = await get(
+				`/files/${i}/context?revision=${rev}&newFrom=1&newTo=3`,
+			);
+			expect(context.statusCode, context.body).toBe(200);
+			expect(context.json().map((l: { text: string }) => l.text)).toEqual([
+				"a",
+				"b",
+				"c",
+			]);
+			// No interdiff on an artifacts revision: its since view is its own.
+			for (const path of [
+				`/files/${i}/hunks?revision=${rev}&from=1`,
+				`/files/hunks?revision=${rev}&indexes=${i}&from=1`,
+				`/files/${i}/context?revision=${rev}&newFrom=1&newTo=3&from=1`,
+				`/files/${i}/blob?revision=${rev}&side=new&from=1`,
+			]) {
+				expect((await get(path)).statusCode, path).toBe(400);
+			}
+			// A revision no tab served: stale, as a Files one.
+			expect(
+				(await get(`/files/${i}/hunks?revision=${"f".repeat(64)}`)).statusCode,
+			).toBe(409);
+		});
+
+		it("serves an image artifact's sides on the blob route, never a text one", async () => {
+			await attach("shot.png", PNG);
+			await attach("pic.svg", SVG);
+			await attach("report.md", "<b>bold</b>\n");
+			const view = await list();
+			const at = (path: string) =>
+				view.files.findIndex((f) => f.artifact.path === path);
+			const rev = encodeURIComponent(view.revision);
+			const png = await get(
+				`/files/${at("shot.png")}/blob?revision=${rev}&side=new`,
+			);
+			expect(png.statusCode, png.body).toBe(200);
+			expect(png.headers["content-type"]).toBe("image/png");
+			expect(png.rawPayload.equals(PNG)).toBe(true);
+			// An added file has no old side.
+			expect(
+				(await get(`/files/${at("shot.png")}/blob?revision=${rev}&side=old`))
+					.statusCode,
+			).toBe(404);
+			const svg = await get(
+				`/files/${at("pic.svg")}/blob?revision=${rev}&side=new`,
+			);
+			expect(svg.headers["content-security-policy"]).toMatch(/sandbox/);
+			// Text is never served as an image.
+			expect(
+				(await get(`/files/${at("report.md")}/blob?revision=${rev}&side=new`))
+					.statusCode,
+			).toBe(415);
+			// An artifact's Markdown has no repo tree to embed from.
+			expect(
+				(await get(`/tree/blob?revision=${rev}&path=shot.png`)).statusCode,
+			).toBe(404);
+			// The image's one file-level change, and its hunks are none.
+			const hunks = await get(`/files/${at("shot.png")}/hunks?revision=${rev}`);
+			expect(hunks.json()).toEqual({ hunks: [], newLineCount: 0 });
+		});
+	});
+
 	it("marks lines as the viewer, a stale revision is 409", async () => {
 		await attach("report.txt", "a\nb\n");
 		const view = await list();

@@ -1,16 +1,14 @@
-import type {
-	ArtifactClusterView,
-	ArtifactFile,
-	ArtifactFileView,
-	ArtifactInconclusive,
-	ArtifactsView,
-	ArtifactVersion,
+import {
+	type ArtifactFile,
+	type ArtifactFileView,
+	type ArtifactsView,
+	type ArtifactVersion,
+	inconclusiveOf,
 } from "../../shared/artifacts.js";
 import {
 	intersect,
 	type LineRanges,
 	normalize,
-	size,
 	subtract,
 } from "../../shared/lineRanges.js";
 import { fitRanges, marksOf } from "../../shared/pieces.js";
@@ -88,7 +86,7 @@ import {
  * A carried mark is never "reviewed" here (owner, 2026-12-07): the tab
  * can't know whether the evidence needs a fresh look, so every carried
  * line, reviewed or crossed off at its source, reads "Inconclusive
- * review" (ArtifactClusterView.inconclusiveLines, yellow) and counts unreviewed
+ * review" (ClusterView.inconclusiveLines, yellow) and counts unreviewed
  * until the reviewer marks it again, which writes their own mark over
  * the carry (asInconclusive, artifactWrite).
  */
@@ -386,7 +384,7 @@ function clusterLinesOf(file: FileSummary): Record<Side, LineRanges> {
  * unreviewed with only the reviewer's own marks, and the carried lines
  * in `inconclusiveLines`. Every other view as it is.
  */
-function asInconclusive(view: ClusterView): ArtifactClusterView {
+function asInconclusive(view: ClusterView): ClusterView {
 	if (!view.carried && !view.linesCarried) return view;
 	const {
 		carried,
@@ -414,26 +412,40 @@ function asInconclusive(view: ClusterView): ArtifactClusterView {
 	};
 }
 
-/** How much of `files` (the counted ones) reads inconclusive, per unit. */
-function inconclusiveOf(
-	files: readonly ArtifactFileView[],
-): ArtifactInconclusive {
-	const out: ArtifactInconclusive = { lines: 0, clusters: 0, files: 0 };
-	for (const file of files) {
-		let any = false;
-		for (const c of file.clusters) {
-			if (!c.inconclusiveLines?.length) continue;
-			any = true;
-			out.clusters++;
-			// As progress weighs lines: a file-level cluster its `lines`.
-			out.lines +=
-				c.kind === "file"
-					? c.lines
-					: Math.min(size(c.inconclusiveLines), c.lines);
-		}
-		if (any) out.files++;
+/**
+ * Each file's shown path (FileView.path: the tree's folders, the header,
+ * the renderer by extension), by index: a row's attached path; an
+ * unplaced version's under `Other commits/<commit>/`; in the since view,
+ * under `base/` or `head/` when both sides of a path are listed. Unique
+ * in the tab (a clash gets `~2`, `~3` on its first folder); the marks'
+ * pair key stays `artifact.key`, never shown.
+ */
+function shownPathsOf(files: readonly ArtifactFile[]): string[] {
+	const bothSides = new Set<string>();
+	const sides = new Map<string, Set<string>>();
+	for (const f of files) {
+		if (!f.since) continue;
+		const set = sides.get(f.path) ?? new Set<string>();
+		set.add(f.since.side);
+		sides.set(f.path, set);
+		if (set.size > 1) bothSides.add(f.path);
 	}
-	return out;
+	const taken = new Set<string>();
+	return files.map((f) => {
+		const [first, ...rest] = f.unplaced
+			? [
+					`Other commits/${(f.after ?? f.before)?.commit.slice(0, 7) ?? "?"}`,
+					f.path,
+				]
+			: f.since && bothSides.has(f.path)
+				? [f.since.side, f.path]
+				: [f.path];
+		const join = (head: string) => [head, ...rest].join("/");
+		let shown = join(first as string);
+		for (let n = 2; taken.has(shown); n++) shown = join(`${first}~${n}`);
+		taken.add(shown);
+		return shown;
+	});
 }
 
 /**
@@ -448,6 +460,7 @@ function artifactsView(
 	unplaced: ArtifactVersion[],
 ): ArtifactsView {
 	const states = statesOf(art.snapshot, marks);
+	const shownPaths = shownPathsOf(art.files);
 	const keyCount = new Map<string, number>();
 	for (const file of art.snapshot.files) {
 		for (const c of file.clusters) {
@@ -469,6 +482,7 @@ function artifactsView(
 		const { clusters: _, ...summary } = file;
 		return {
 			...summary,
+			path: shownPaths[info.index] as string,
 			clusters: views,
 			...fileFlags(views),
 			artifact: { ...info, carriedFrom: carriedFrom.get(info.key) ?? null },
@@ -481,6 +495,7 @@ function artifactsView(
 	const counted = files.filter((f) => f.clusters.length > 0);
 	return {
 		revision: art.snapshot.revision,
+		patchset: null,
 		since: art.since,
 		files,
 		progress: reviewProgress(counted),

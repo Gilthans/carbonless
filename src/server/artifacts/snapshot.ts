@@ -1,12 +1,30 @@
 import { createHash } from "node:crypto";
-import type { ArtifactFile, ArtifactVersion } from "../../shared/artifacts.js";
+import {
+	ARTIFACT_LIMITS,
+	type ArtifactFile,
+	type ArtifactVersion,
+	isArtifactMediaType,
+} from "../../shared/artifacts.js";
 import type { MapHunk } from "../../shared/tracer/lineMapper.js";
-import type { Cluster, FileSummary, Snapshot } from "../../shared/types.js";
+import type {
+	Cluster,
+	DiffLine,
+	FileHunks,
+	FileSummary,
+	HunksBatch,
+	Snapshot,
+} from "../../shared/types.js";
 import { readBlob } from "../catFile.js";
-import { parseU0Patch } from "../diff/clusters.js";
+import { addedCut, parseU0Patch, WHOLE_SALT } from "../diff/clusters.js";
 import { DIFF_ARGS } from "../diff/files.js";
+import { buildDisplayHunks, contextLines } from "../diff/hunks.js";
 import { clusterKeys } from "../diff/identity.js";
-import { fileText } from "../diff/snapshot.js";
+import {
+	cutClusters,
+	cutsMarkdown,
+	fileText,
+	markdownTooLarge,
+} from "../diff/snapshot.js";
 import { runGitBuffer } from "../git.js";
 import type { ResolvedArtifacts } from "./resolve.js";
 
@@ -228,7 +246,7 @@ export async function artifactFile(
 	};
 	const oids: [string, string] = [before?.blob ?? ZERO, after?.blob ?? ZERO];
 	const done = (
-		file: ReturnType<typeof fileLevel>,
+		file: FileSummary & { identities: string[] },
 		unreadable = false,
 	): BuiltFile => {
 		const { identities, ...summary } = file;
@@ -302,6 +320,13 @@ export async function artifactFile(
 			fileLevel(`Empty file ${!before ? "added" : "removed"}`, oids, false),
 		);
 	}
+	// Which side ends without a newline (git's "\ No newline at end of
+	// file"): the hunk holding that side's last line says so, as a Files
+	// cluster does, so the whitespace cut never pairs the two as twins.
+	const oldNoNewline = fileText(
+		Buffer.from(newBytes),
+		Buffer.from(oldBytes),
+	).noNewlineAtEnd;
 	const unkeyed: Omit<Cluster, "key">[] = [];
 	for (const h of hunks) {
 		const removed = oldLines.slice(h.oldStart - 1, h.oldStart - 1 + h.oldCount);
@@ -311,6 +336,14 @@ export async function artifactFile(
 		if (removed.length !== h.oldCount || added.length !== h.newCount) {
 			return fail();
 		}
+		const oldEnd =
+			oldNoNewline &&
+			h.oldCount > 0 &&
+			h.oldStart + h.oldCount - 1 === oldLines.length;
+		const newEnd =
+			decoded.noNewlineAtEnd &&
+			h.newCount > 0 &&
+			h.newStart + h.newCount - 1 === newLines.length;
 		unkeyed.push({
 			kind: "lines",
 			oldStart: h.oldStart,
@@ -320,18 +353,45 @@ export async function artifactFile(
 			removed,
 			added,
 			lines: removed.length + added.length,
+			...(oldEnd ? { noNewlineOld: true } : {}),
+			...(newEnd ? { noNewlineNew: true } : {}),
 		});
 	}
-	const options = { encoding: decoded.encoding };
-	const keys = clusterKeys(key, unkeyed, newLines, options);
-	const clusters = unkeyed.map((c, i) => ({ ...c, key: keys[i] as string }));
+	// Cut as a changed file's are (cutClusters: whitespace-only runs, a
+	// Markdown file's blocks, an added file's blank lines), so Ignore
+	// whitespace and the Rendered view work on its clusters as on Files'.
+	// Part of cluster identity: a cut that moves resets the marks on it.
+	const cut = status === "added" ? addedCut(path) : "blocks";
+	const options = {
+		encoding: decoded.encoding,
+		...(cut === "machine" ? { salt: WHOLE_SALT } : {}),
+	};
+	const oldBuf = Buffer.from(oldBytes);
+	const newBuf = Buffer.from(newBytes);
+	const markdown = cutsMarkdown({ path }, oldBuf, newBuf);
+	const clusters = cutClusters(
+		unkeyed,
+		(cs) => clusterKeys(key, cs, newLines, options),
+		{ oldLines, newLines, noNewlineAtEnd: decoded.noNewlineAtEnd },
+		{ blankLines: status === "added" && cut === "blocks", markdown },
+	);
 	return done({
 		...base,
 		binary: false,
+		...(markdown ? { markdownBlocks: true as const } : {}),
+		...(!markdown && markdownTooLarge({ path }, oldBuf, newBuf)
+			? { markdownSkipped: "size" as const }
+			: {}),
 		additions: clusters.reduce((n, c) => n + c.added.length, 0),
 		deletions: clusters.reduce((n, c) => n + c.removed.length, 0),
 		clusters,
-		identities: clusterKeys(path, unkeyed, newLines, options),
+		// The same cut keyed by the attached path: what an exact carry matches.
+		identities: clusterKeys(
+			path,
+			clusters.map(({ key: _k, split: _s, ...c }) => c),
+			newLines,
+			options,
+		),
 	});
 }
 
@@ -458,4 +518,121 @@ export async function artifactSnapshot(
 		marks: since ? ARTIFACT_SINCE_MARKS : ARTIFACT_MARKS,
 		since: since?.from ?? null,
 	};
+}
+
+/*
+ * The tab's files read as the Files routes read a changed file's (CAR-438:
+ * the tab draws its files with Files' components): display hunks, context
+ * and image blobs by the snapshot's revision, from the version pair's own
+ * blobs. Fail closed: an unreadable file has no lines to show (its one
+ * cluster stays unmarkable), and a read that fails throws.
+ */
+
+const EMPTY_TEXT = new Uint8Array();
+
+function fileOf(art: ArtifactSnapshot, index: number) {
+	const summary = art.snapshot.files[index];
+	const file = art.files[index];
+	if (!summary || !file || summary.index !== index) {
+		throw new RangeError(`No file ${index} in this snapshot`);
+	}
+	return { summary, file };
+}
+
+/** A text file's two sides, decoded as artifactFile decoded them. */
+async function artifactText(
+	art: ArtifactSnapshot,
+	index: number,
+	io: ArtifactIo,
+) {
+	const { summary, file } = fileOf(art, index);
+	if (file.unreadable) throw new Error("Couldn't read this artifact");
+	if (summary.binary) return null;
+	const [oldBytes, newBytes] = await Promise.all([
+		file.before ? io.read(file.before.blob) : EMPTY_TEXT,
+		file.after ? io.read(file.after.blob) : EMPTY_TEXT,
+	]);
+	return {
+		summary,
+		text: fileText(Buffer.from(oldBytes), Buffer.from(newBytes)),
+	};
+}
+
+/** File `index`'s display hunks (none for an image or other binary). */
+export async function artifactHunks(
+	art: ArtifactSnapshot,
+	index: number,
+	io: ArtifactIo,
+): Promise<FileHunks> {
+	const read = await artifactText(art, index, io);
+	if (!read) return { hunks: [], newLineCount: 0 };
+	const { summary, text } = read;
+	return {
+		hunks: buildDisplayHunks(
+			text.oldLines,
+			text.newLines,
+			summary.clusters,
+			3,
+			text.noNewlineAtEnd,
+		),
+		newLineCount: text.newLines.length,
+	};
+}
+
+/** Several files' hunks; a file that fails answers with `error`. */
+export async function artifactHunksBatch(
+	art: ArtifactSnapshot,
+	indexes: readonly number[],
+	io: ArtifactIo,
+): Promise<HunksBatch> {
+	for (const index of indexes) fileOf(art, index);
+	const files: HunksBatch["files"] = [];
+	for (const index of indexes) {
+		try {
+			files.push({ index, hunks: await artifactHunks(art, index, io) });
+		} catch {
+			files.push({ index, error: "Couldn't read this file" });
+		}
+	}
+	return { files };
+}
+
+/** Unchanged lines `newFrom..newTo` of file `index`, for expanding context. */
+export async function artifactContext(
+	art: ArtifactSnapshot,
+	index: number,
+	newFrom: number,
+	newTo: number,
+	io: ArtifactIo,
+): Promise<DiffLine[]> {
+	const read = await artifactText(art, index, io);
+	if (!read) return [];
+	const { summary, text } = read;
+	return contextLines(
+		text.oldLines,
+		text.newLines,
+		summary.clusters,
+		newFrom,
+		newTo,
+		text.noNewlineAtEnd,
+	);
+}
+
+/**
+ * One side's version of file `index` (old: its before, new: its after),
+ * for the blob route: null for a side it hasn't, for an unreadable pair,
+ * and for a version the allow-list or the size cap refuses now.
+ */
+export function artifactSide(
+	art: ArtifactSnapshot,
+	index: number,
+	side: "old" | "new",
+): ArtifactVersion | null {
+	const { file } = fileOf(art, index);
+	if (file.unreadable) return null;
+	const version = side === "old" ? file.before : file.after;
+	if (!version) return null;
+	if (!isArtifactMediaType(version.mediaType)) return null;
+	if (version.size > ARTIFACT_LIMITS.fileBytes) return null;
+	return version;
 }

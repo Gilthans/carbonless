@@ -24,7 +24,14 @@ import {
 	artifactWrite,
 } from "./marks.js";
 import { resolveArtifacts } from "./resolve.js";
-import { type ArtifactIo, gitArtifactIo, pairKey } from "./snapshot.js";
+import {
+	type ArtifactIo,
+	artifactContext,
+	artifactHunks,
+	artifactSide,
+	gitArtifactIo,
+	pairKey,
+} from "./snapshot.js";
 import { ArtifactStore } from "./store.js";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
@@ -520,6 +527,79 @@ describe("artifact lines", () => {
 		};
 		const gone = await read({ base, head: h1 }, [], { io: broken });
 		expect(gone.view.progress.files).toMatchObject({ total: 1, done: 0 });
+	});
+
+	it("an unreadable file serves no lines and no blob (fail closed)", async () => {
+		const v = await attach(h1, "a\nb\n");
+		const broken: ArtifactIo = {
+			...io,
+			read: async (blob) => {
+				if (blob === v.blob) throw new Error("missing blob");
+				return io.read(blob);
+			},
+		};
+		const state = await read({ base, head: h1 }, [], { io: broken });
+		const [file] = state.view.files;
+		expect(file?.artifact.unreadable).toBe(true);
+		// Its one fail-closed cluster stands for the file: no hunks, context
+		// or bytes are ever read through the Files routes.
+		await expect(artifactHunks(state.snapshot, 0, io)).rejects.toThrow();
+		await expect(
+			artifactContext(state.snapshot, 0, 1, 2, io),
+		).rejects.toThrow();
+		expect(artifactSide(state.snapshot, 0, "new")).toBeNull();
+		// The same pair, readable: its lines and its (text) side.
+		const ok = await read({ base, head: h1 });
+		const hunks = await artifactHunks(ok.snapshot, 0, io);
+		expect(hunks.newLineCount).toBe(2);
+		expect(hunks.hunks[0]?.lines.map((l) => [l.kind, l.text])).toEqual([
+			["add", "a"],
+			["add", "b"],
+		]);
+		expect(artifactSide(ok.snapshot, 0, "new")?.id).toBe(v.id);
+		expect(artifactSide(ok.snapshot, 0, "old")).toBeNull();
+		// A version the allow-list refuses now (it shrank): never served.
+		const f = ok.snapshot.files[0];
+		if (!f?.after) throw new Error("no after");
+		f.after = { ...f.after, mediaType: "text/html" };
+		expect(artifactSide(ok.snapshot, 0, "new")).toBeNull();
+		expect(() => artifactSide(ok.snapshot, 9, "new")).toThrow(RangeError);
+	});
+
+	it("cuts clusters as Files does: whitespace-only runs and Markdown blocks", async () => {
+		const before = "# Title\n\nOne para.\n\n  indented\n\nTwo para.\n";
+		const after =
+			"# Title\n\nOne para, edited.\n\nindented\n\nTwo para, edited.\n";
+		await attach(base, before, "notes.md", "base");
+		await attach(h1, after, "notes.md");
+		const state = await read({ base, head: h1 });
+		const file = state.view.files.find((f) => f.artifact.path === "notes.md");
+		expect(file?.markdownBlocks).toBe(true);
+		// Three changes, the re-indented one whitespace-only (Ignore
+		// whitespace leaves it out), as a changed file's would be.
+		expect(file?.clusters.length).toBe(3);
+		expect(file?.clusters.filter((c) => c.whitespaceOnly)).toHaveLength(1);
+		// Each piece's identity is by the attached path: an exact carry
+		// finds the same change of another pair.
+		const ids = state.snapshot.identities[file?.index ?? -1] ?? [];
+		expect(ids).toHaveLength(3);
+		expect(new Set(ids).size).toBe(3);
+		expect(ids).not.toContain(file?.clusters[0]?.key);
+	});
+
+	it("shows an unplaced version under Other commits/<commit>/, the pair key apart", async () => {
+		await attach(h1, "a\n");
+		await attach(other, "x\n");
+		const state = await read({ base, head: h1 });
+		const paths = state.view.files.map((f) => f.path);
+		expect(paths).toEqual([
+			"report.txt",
+			`Other commits/${other.slice(0, 7)}/report.txt`,
+		]);
+		expect(state.view.files[1]?.artifact.key).toBe(
+			pairKey(null, state.view.files[1]?.artifact.after ?? null, "report.txt"),
+		);
+		expect(state.view.patchset).toBeNull();
 	});
 
 	it("never reads an image's bytes: one file-level change, or none when the same blob", async () => {
