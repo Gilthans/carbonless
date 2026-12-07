@@ -17,7 +17,7 @@ import {
 } from "../../../test/fake-acp/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
 import { AGENT_ENV_MASK } from "../../shared/agent.js";
-import { killWindowsTree } from "../winTree.js";
+import { killWindowsTree, TreeWatch } from "../winTree.js";
 import {
 	AcpAgent,
 	type AcpSpawn,
@@ -645,6 +645,87 @@ describe("AcpAgent", () => {
 					timeout: 20_000,
 					interval: 20,
 				});
+			} finally {
+				for (const pid of tools()) {
+					try {
+						process.kill(pid);
+					} catch {
+						// Gone.
+					}
+				}
+			}
+		},
+	);
+
+	it.runIf(process.platform === "win32")(
+		"a process spawned during session/new and still alive at the first turn is in the crash sweep's members (CAR-411)",
+		async () => {
+			scenario({ layerOnSessionNew: true });
+			const { agent } = await spawn();
+			const layer = acpLog(logPath).find((e) => e.method === "layer")
+				?.params as { pid: number };
+			expect(alive(layer.pid)).toBe(true);
+			expect((await agent.prompt(text("go"))).stop).toBe("end_turn");
+			// The turn's look, done (whether or not the start's saw it).
+			expect(await agent.treeMembers()).toContain(layer.pid);
+		},
+	);
+
+	it.runIf(process.platform === "win32")(
+		"every turn takes a look at the tree, and doesn't wait for it (CAR-411)",
+		async () => {
+			scenario();
+			const { agent } = await spawn();
+			const learn = vi
+				.spyOn(TreeWatch.prototype, "learn")
+				.mockReturnValue(new Promise<void>(() => {}));
+			try {
+				expect((await agent.prompt(text("one"))).stop).toBe("end_turn");
+				expect((await agent.prompt(text("two"))).stop).toBe("end_turn");
+				expect(learn).toHaveBeenCalledTimes(2);
+			} finally {
+				learn.mockRestore();
+			}
+		},
+	);
+
+	it.runIf(process.platform === "win32")(
+		"KNOWN GAP (CAR-411): a tool under a shell born in a turn after its look, which dies in the crash, is left running",
+		async () => {
+			scenario({ shellOnPrompt: true, hold: ["shell"] });
+			const { agent, seen } = await spawn();
+			const tools = () =>
+				acpLog(logPath)
+					.filter((e) => e.method === "tool")
+					.map((e) => (e.params as { pid: number }).pid);
+			try {
+				const turn = agent.prompt(text("go"));
+				await vi.waitFor(
+					() => expect(methodsLogged()).toContain("session/prompt"),
+					{ timeout: 20_000, interval: 20 },
+				);
+				// The turn's look is done before the shell is born.
+				await agent.treeMembers();
+				releaseAcp(scenarioPath, "shell");
+				expect((await turn).stop).toBe("error");
+				await vi.waitFor(() => expect(seen.exits).toHaveLength(1), {
+					timeout: 20_000,
+					interval: 20,
+				});
+				const shell = acpLog(logPath).find((e) => e.method === "shell")
+					?.params as { pid: number };
+				const [tool] = tools();
+				expect(tool).toBeDefined();
+				// The shell went with the agent (its job); its pid no look saw.
+				await vi.waitFor(() => expect(alive(shell.pid)).toBe(false), {
+					timeout: 20_000,
+					interval: 20,
+				});
+				expect(await agent.treeMembers()).not.toContain(shell.pid);
+				await allSwept();
+				// The gap as it stands: the sweep can't reach the tool. A fix
+				// (a job object for the agent's tree) flips this to false.
+				expect(alive(tool as number)).toBe(true);
 			} finally {
 				for (const pid of tools()) {
 					try {

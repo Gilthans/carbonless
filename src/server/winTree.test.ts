@@ -40,7 +40,12 @@ const alive = (pid: number): boolean => {
 	}
 };
 
-const HANG = "setTimeout(() => {}, 600000)";
+/**
+ * Runs until killed, or until the test process is gone (watchOwner: a
+ * runner killed mid-test never leaves these behind).
+ */
+const OWNER = new URL("../../scripts/owner.mjs", import.meta.url).href;
+const HANG = `import(${JSON.stringify(OWNER)}).then((m) => m.watchOwner(() => process.exit(0))); setInterval(() => {}, 1000)`;
 
 /** Pids the test started, killed after each test whatever happened. */
 const strays: number[] = [];
@@ -243,7 +248,7 @@ describe.runIf(win)(
 			strays.push(root.pid as number);
 			const child = Number(await firstLine(root));
 			strays.push(child);
-			const members = await snapshotTree(root.pid as number, since);
+			const members = (await snapshotTree(root.pid as number, since)) ?? [];
 			const seen = members.find((m) => m.pid === child);
 			expect(seen).toBeDefined();
 			// Its CreationDate, on the same clock: after the root's spawn, by now.
@@ -314,7 +319,7 @@ describe.runIf(win)(
 			strays.push(parent.pid as number);
 			const child = Number(await firstLine(parent));
 			strays.push(child);
-			const seen = (await snapshotTree(process.pid, since)).find(
+			const seen = ((await snapshotTree(process.pid, since)) ?? []).find(
 				(m) => m.pid === parent.pid,
 			);
 			expect(seen).toBeDefined();
@@ -345,6 +350,42 @@ describe.runIf(win)(
 			});
 		});
 
+		it("a later look still finds a known member whose parent died (by its pid and start), and its children; not one under its pid with another start", async () => {
+			const since = Date.now();
+			const parent = spawn(
+				process.execPath,
+				[
+					"-e",
+					`const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(HANG)}], { stdio: "ignore", windowsHide: true }); console.log(g.pid); ${HANG}`)}], { detached: true, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }); c.stdout.once("data", (d) => { console.log(c.pid + " " + String(d).trim()); }); ${HANG}`,
+				],
+				{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+			);
+			strays.push(parent.pid as number);
+			const [member, grandchild] = (await firstLine(parent))
+				.split(" ")
+				.map(Number) as [number, number];
+			strays.push(member, grandchild);
+			const first = (await snapshotTree(parent.pid as number, since)) ?? [];
+			const seen = first.find((m) => m.pid === member);
+			expect(seen).toBeDefined();
+			// Its parent dies: no longer under the root.
+			const exit = new Promise((r) => parent.once("exit", r));
+			parent.kill();
+			await exit;
+			const later =
+				(await snapshotTree(parent.pid as number, since, [
+					seen as TreeMember,
+				])) ?? [];
+			expect(later.map((m) => m.pid)).toEqual(
+				expect.arrayContaining([member, grandchild]),
+			);
+			const stranger =
+				(await snapshotTree(parent.pid as number, since, [
+					{ pid: member, born: (seen as TreeMember).born - 10_000 },
+				])) ?? [];
+			expect(stranger.map((m) => m.pid)).not.toContain(member);
+		});
+
 		it("both scripts run under Constrained Language Mode", async () => {
 			const { since, parent, child, born } = await family();
 			const clm = (script: string) =>
@@ -358,7 +399,7 @@ describe.runIf(win)(
 					],
 					{ encoding: "utf8", windowsHide: true },
 				);
-			const look = clm(treeScript(parent, since));
+			const look = clm(treeScript(process.pid, since, [{ pid: parent, born }]));
 			expect(look.status).toBe(7);
 			expect(parseTree(look.stdout).map((m) => m.pid)).toContain(child);
 			const sweep = clm(
@@ -402,43 +443,54 @@ describe("a tree whose root exited by itself (any platform, CAR-411)", () => {
 		expect(script).toContain(`$end = [long]${t(3_100)}`);
 	});
 
-	/** A TreeWatch with a held snapshot and a recorded sweep. */
+	/** A TreeWatch whose looks the test answers, with a set clock and a recorded sweep. */
 	function watched(root = 100, spawnedAt = 5_000) {
-		let give: (m: TreeMember[]) => void = () => {};
-		let fail: (e: Error) => void = () => {};
-		const snapshots: number[] = [];
+		const looks: Array<{
+			known: TreeMember[];
+			give: (m: TreeMember[] | null) => void;
+			fail: (e: Error) => void;
+		}> = [];
+		let clock = 0;
 		const sweeps: Array<{ roots: TreeRoot[]; until: number }> = [];
 		const watch = new TreeWatch(root, spawnedAt, {
-			snapshot: (pid, since) => {
-				snapshots.push(pid, since);
-				return new Promise<TreeMember[]>((resolve, reject) => {
-					give = resolve;
-					fail = reject;
+			snapshot: (pid, since, known = []) => {
+				expect([pid, since]).toEqual([root, spawnedAt]);
+				return new Promise<TreeMember[] | null>((give, fail) => {
+					looks.push({ known, give, fail });
 				});
 			},
 			sweep: async (roots, until) => {
 				sweeps.push({ roots, until });
 			},
+			now: () => clock,
 		});
+		/** The next look asked for. */
+		const look = async () => {
+			await vi.waitFor(() => expect(looks.length).toBeGreaterThan(0));
+			return looks.shift() as (typeof looks)[number];
+		};
 		return {
 			watch,
-			snapshots,
 			sweeps,
-			give: (m: TreeMember[]) => give(m),
-			fail: (e: Error) => fail(e),
+			look,
+			pending: () => looks.length,
+			at: (t: number) => {
+				clock = t;
+			},
 		};
 	}
 
-	it("an exit crb didn't ask for sweeps the root (its pid and spawn time) and every member the snapshot saw, each in its own window, up to the exit", async () => {
+	it("an exit crb didn't ask for sweeps the root (its pid and spawn time) and every member a look saw, each in its own window, up to the exit", async () => {
 		const w = watched();
 		void w.watch.learn();
-		expect(w.snapshots).toEqual([100, 5_000]);
+		const first = await w.look();
+		expect(first.known).toEqual([]);
 		const exited = w.watch.exited(9_000);
 		expect(exited).not.toBeNull();
-		// It waits for the snapshot under way.
+		// It waits for the look under way.
 		await Promise.resolve();
 		expect(w.sweeps).toEqual([]);
-		w.give([{ pid: 200, born: 6_000 }]);
+		first.give([{ pid: 200, born: 6_000 }]);
 		await exited;
 		expect(w.sweeps).toEqual([
 			{
@@ -451,28 +503,137 @@ describe("a tree whose root exited by itself (any platform, CAR-411)", () => {
 		]);
 	});
 
-	it("no snapshot, or a failed one: the root alone", async () => {
+	it("no look, a failed one or one that says nothing: the root alone", async () => {
 		const bare = watched();
 		await bare.watch.exited(9_000);
 		expect(bare.sweeps[0]?.roots).toEqual([{ pid: 100, since: 5_000 }]);
-		const failed = watched();
-		void failed.watch.learn();
-		const exited = failed.watch.exited(9_000);
-		failed.fail(new Error("no CIM"));
-		await exited;
-		expect(failed.sweeps[0]?.roots).toEqual([{ pid: 100, since: 5_000 }]);
+		for (const answer of ["reject", "null"] as const) {
+			const w = watched();
+			void w.watch.learn();
+			const look = await w.look();
+			const exited = w.watch.exited(9_000);
+			if (answer === "reject") look.fail(new Error("no CIM"));
+			else look.give(null);
+			await exited;
+			expect(w.sweeps[0]?.roots).toEqual([{ pid: 100, since: 5_000 }]);
+		}
 	});
 
-	it("a stop crb asked for (signalled) is its kill's to sweep: no second sweep; nor a second exit", async () => {
+	it("a later look (a turn's) adds what started since, and is given the members it knows", async () => {
+		const w = watched();
+		void w.watch.learn();
+		(await w.look()).give([{ pid: 200, born: 6_000 }]);
+		// A layer session/new started after the first look.
+		void w.watch.learn();
+		const second = await w.look();
+		expect(second.known).toEqual([{ pid: 200, born: 6_000 }]);
+		second.give([
+			{ pid: 200, born: 6_000 },
+			{ pid: 300, born: 7_000 },
+		]);
+		expect((await w.watch.members()).map((m) => m.pid)).toEqual([200, 300]);
+		await w.watch.exited(9_000);
+		expect(w.sweeps[0]?.roots).toEqual([
+			{ pid: 100, since: 5_000 },
+			{ pid: 200, since: 6_000, born: 6_000 },
+			{ pid: 300, since: 7_000, born: 7_000 },
+		]);
+	});
+
+	it("a member a later look finds gone has its window closed at that look's end: its pid reused later is never taken for it", async () => {
+		const w = watched();
+		void w.watch.learn();
+		(await w.look()).give([
+			{ pid: 200, born: 6_000 },
+			{ pid: 300, born: 6_500 },
+		]);
+		void w.watch.learn();
+		const second = await w.look();
+		w.at(8_000);
+		// 200 died mid-session; 300 runs on.
+		second.give([{ pid: 300, born: 6_500 }]);
+		// A failed look closes nothing.
+		void w.watch.learn();
+		w.at(8_500);
+		(await w.look()).give(null);
+		// The gone one is no longer asked about.
+		void w.watch.learn();
+		const fourth = await w.look();
+		expect(fourth.known).toEqual([{ pid: 300, born: 6_500 }]);
+		// 200 again, under another start: a new member, its own window.
+		w.at(8_800);
+		fourth.give([
+			{ pid: 300, born: 6_500 },
+			{ pid: 200, born: 8_700 },
+		]);
+		await w.watch.exited(9_000);
+		expect(w.sweeps[0]?.roots).toEqual([
+			{ pid: 100, since: 5_000 },
+			{ pid: 200, since: 8_700, born: 8_700 },
+			{ pid: 300, since: 6_500, born: 6_500 },
+		]);
+		const w2 = watched();
+		void w2.watch.learn();
+		(await w2.look()).give([{ pid: 200, born: 6_000 }]);
+		void w2.watch.learn();
+		const gone = await w2.look();
+		w2.at(8_000);
+		gone.give([]);
+		await w2.watch.exited(9_000);
+		expect(w2.sweeps[0]?.roots).toEqual([
+			{ pid: 100, since: 5_000 },
+			{ pid: 200, since: 6_000, born: 6_000, until: 8_000 },
+		]);
+	});
+
+	it("sweepScript closes a root's window at its own `until` when earlier than the end", () => {
+		const t = (ms: number) =>
+			((BigInt(ms) + 62_135_596_800_000n) * 10_000n).toString();
+		const script = sweepScript(
+			[
+				{ pid: 11, since: 1_000, until: 2_000 },
+				{ pid: 22, since: 1_000, until: 5_000 },
+			],
+			3_000,
+		);
+		expect(script).toContain(`$until[11] = [long]${t(2_100)}`);
+		expect(script).toContain("$until[22] = $end");
+	});
+
+	it("parseTree drops a last line cut mid-way (a look cut short)", () => {
+		const at = Date.UTC(2026, 11, 7, 10, 0, 0, 0);
+		const ticks = ((BigInt(at) + 62_135_596_800_000n) * 10_000n).toString();
+		expect(parseTree(`4321 ${ticks}\n8765 ${ticks.slice(0, 6)}`)).toEqual([
+			{ pid: 4321, born: at },
+		]);
+	});
+
+	it("a stop crb asked for (signalled) is its kill's to sweep: no look, no second sweep; nor a second exit", async () => {
 		const w = watched();
 		w.watch.signalled();
 		expect(w.watch.exited(9_000)).toBeNull();
-		void w.watch.learn();
-		expect(w.snapshots).toEqual([]);
+		await w.watch.learn();
+		expect(w.pending()).toBe(0);
 		const once = watched();
 		await once.watch.exited(9_000);
 		expect(once.watch.exited(9_500)).toBeNull();
 		expect(once.sweeps).toHaveLength(1);
+	});
+
+	it("a look cut short logs as a look, not a sweep", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const lines: string[] = [];
+		const run = runBounded(process.execPath, ["-e", HANG], {
+			timeoutMs: 5_000,
+			capture: true,
+			what: "the look at an agent's process tree",
+			log: (l) => lines.push(l),
+		});
+		vi.advanceTimersByTime(5_000);
+		expect(await run).toMatchObject({ ok: false });
+		expect(lines).toEqual([
+			"crb: the look at an agent's process tree was cut short after 5000 ms",
+		]);
 	});
 
 	it.skipIf(win)(

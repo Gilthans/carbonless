@@ -472,6 +472,8 @@ interface Started {
 	redact: (text: string) => string;
 	/** Signals its group; the Windows sweep goes to `onSweep`. */
 	kill: (signal: NodeJS.Signals) => void;
+	/** Windows: its tree's members, for the sweep after a crash (CAR-411). */
+	watch: TreeWatch | null;
 }
 
 /**
@@ -654,11 +656,12 @@ async function start(
 				stderr,
 				redact,
 				kill,
+				watch,
 			};
 			// Windows: it answered, so its layers (a .cmd shim, npx) are up.
 			// Their snapshot, for the sweep after an exit crb didn't ask for
-			// (CAR-411), is taken beside `then` and done before any turn: a
-			// tool starts only in a turn, under a layer the snapshot saw.
+			// (CAR-411), is taken beside `then` and done before any turn;
+			// every turn takes another (prompt).
 			const learned = learn ? watch?.learn() : undefined;
 			await then(started);
 			await learned;
@@ -775,6 +778,12 @@ export class AcpAgent {
 		]);
 	}
 
+	/** Windows: the pids its crash sweep knows as members, once the look under way is done (tests). */
+	async treeMembers(): Promise<number[]> {
+		const members = (await this.started.watch?.members()) ?? [];
+		return members.filter((m) => m.gone === undefined).map((m) => m.pid);
+	}
+
 	/** The last lines the agent wrote to stderr, as the page shows them (stderrForPage). */
 	stderrTail(): string {
 		return this.started.stderr();
@@ -791,6 +800,9 @@ export class AcpAgent {
 		blocks: ContentBlock[],
 	): Promise<{ text: string; stop: AgentStop; error?: string }> {
 		let text = "";
+		// Windows: what session/new and earlier turns left running is in
+		// the crash sweep's members (CAR-411). The turn doesn't wait for it.
+		void this.started.watch?.learn();
 		try {
 			void this.session.prompt(blocks).catch(() => {});
 			for (;;) {

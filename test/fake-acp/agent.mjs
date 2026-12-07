@@ -68,6 +68,38 @@ function startTool(method, detached = false) {
 
 if (s.child) startTool("child");
 
+/**
+ * A shell born in the turn (in this process's job, so it dies with it)
+ * starts a tool detached (outside any job), logged as `shell` and `tool`;
+ * then this agent crashes (exit 70). The tool's parent is then a dead pid
+ * no look saw (CAR-411's known gap).
+ */
+async function shellThenCrash() {
+	const owner = JSON.stringify(
+		new URL("../../scripts/owner.mjs", import.meta.url).href,
+	);
+	const tool = `const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); setInterval(() => {}, 1000);`;
+	const shell = spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`import { spawn } from "node:child_process"; const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); const t = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(tool)}], { detached: true, stdio: "ignore", windowsHide: true }); t.unref(); console.log(t.pid); setInterval(() => {}, 1000);`,
+		],
+		{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+	);
+	const toolPid = await new Promise((resolve) => {
+		let out = "";
+		shell.stdout.on("data", (d) => {
+			out += d.toString();
+			if (out.includes("\n")) resolve(Number(out.split("\n")[0]));
+		});
+	});
+	log({ method: "shell", params: { pid: shell.pid } });
+	log({ method: "tool", params: { pid: toolPid } });
+	process.exit(70);
+}
+
 if (s.stderr) process.stderr.write(s.stderr);
 if (s.stderrEnv) {
 	process.stderr.write(`${s.stderrEnv}=${process.env[s.stderrEnv] ?? ""}\n`);
@@ -396,6 +428,8 @@ agent({ name })
 	})
 	.onRequest(methods.agent.session.new, async (cx) => {
 		log({ method: "session/new", params: cx.params });
+		// A layer of its own started while the session starts (CAR-411).
+		if (s.layerOnSessionNew) startTool("layer");
 		// The agent's own words as the JSON-RPC error's message (as an auth failure answers).
 		if (s.sessionNewError) throw new RequestError(-32000, s.sessionNewError);
 		crbServer =
@@ -430,6 +464,10 @@ async function turn(cx) {
 	const update = (u) =>
 		cx.client.notify(methods.client.session.update, { sessionId, update: u });
 	if (s.toolOnPrompt) startTool("tool", true);
+	if (s.shellOnPrompt) {
+		await hold("shell");
+		await shellThenCrash();
+	}
 	if (crbServer) return mcpTurn(cx, sessionId, prompt);
 	await permissions(cx, update, sessionId);
 	const answer = answerFor(latestText(prompt));

@@ -7,7 +7,7 @@ import { writeFileAtomic } from "../fake-gh/atomic.mjs";
 export const FAKE_ACP_BIN = resolve(import.meta.dirname, "bin");
 
 /** What a held step waits for: `release()` takes it out of `hold`. */
-export type AcpHoldOp = "prompt" | "initialize";
+export type AcpHoldOp = "prompt" | "initialize" | "shell";
 
 /**
  * What the fake agent (agent.mjs) does, read from $CRB_FAKE_ACP when it
@@ -25,6 +25,8 @@ export interface AcpScenario {
 	stderr?: string;
 	/** Starts a long-lived child process at start, logged as `child` with its `pid` (CAR-359). */
 	child?: boolean;
+	/** Starts a long-lived child process during session/new, logged as `layer` (CAR-411). */
+	layerOnSessionNew?: boolean;
 	/**
 	 * Answers to prompts: the first whose `match` is a substring of the
 	 * latest message's text, else the last; by default one "ok". `chunks`
@@ -57,6 +59,12 @@ export interface AcpScenario {
 	 * agent, also on Windows), logged as `tool` with its `pid` (CAR-411).
 	 */
 	toolOnPrompt?: boolean;
+	/**
+	 * At a prompt (after `hold: ["shell"]`, if held), starts a shell that
+	 * dies with the agent and a detached tool under it, logged as `shell`
+	 * and `tool`, then exits 70 (CAR-411's known gap).
+	 */
+	shellOnPrompt?: boolean;
 	/** Close stdout right after the first chunk and live on until killed. */
 	lingerOnPrompt?: boolean;
 	/**
