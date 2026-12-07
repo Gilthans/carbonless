@@ -63,3 +63,6 @@ A malformed corpus is refused before anything runs, each problem named
 `test/fixtures/score-carry/corpus.json` is a synthetic example on a throwaway
 repo (`scripts/score-carry.test.ts` builds it). Corpora from real reviews
 stay out of this repository.
+
+The diff itself (pairs, `~` rows, the since view's cut, word marks) has its
+own corpus and replay: `pnpm score-diff`, [diff-corpus.md](diff-corpus.md).
