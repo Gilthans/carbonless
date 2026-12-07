@@ -23,6 +23,7 @@ import {
 import { useCodeLinkRouter } from "../../agent/useCodeLinkRouter";
 import { FiligreeLabel, SMALL_FLOURISH } from "../../brand/Filigree";
 import { DRAWER_PUSH } from "../../DrawerShell";
+import { ClippedFade, usePinnedRight } from "../../pinnedRight";
 import { SkeletonBar, Spinner } from "../../Spinner";
 import { Tooltip } from "../../Tooltip";
 import { useMedia } from "../../useMedia";
@@ -337,26 +338,38 @@ function FilePlaces(props: {
 			className="grid overflow-hidden rounded-md border border-line"
 		>
 			{/* The file's header band: set apart from its rows (a band, an
-			    icon, the path in semibold, a border under it when open). */}
-			<button
-				type="button"
-				data-testid="used-in-file-toggle"
-				// The count reads as places ("a.ts 2 places"), not a bare number.
-				aria-label={
-					props.done
-						? `${file.path} ${file.places.length} ${file.places.length === 1 ? "place" : "places"}`
-						: file.path
-				}
-				aria-expanded={props.open}
-				aria-controls={props.open ? list : undefined}
+			    icon, the path in semibold, a border under it when open). A
+			    click anywhere on it toggles; a swipe or wheel over the path
+			    scrolls it (no click). The chevron is the control keyboards
+			    and screen readers use. */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer convenience; the chevron button is the control. */}
+			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button takes the keys. */}
+			<div
+				data-testid="used-in-file-header"
 				onClick={props.onToggle}
-				className={`flex min-h-10 min-w-0 items-center gap-1.5 bg-band px-2 text-left text-xs text-ink-soft hover:bg-overlay focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${props.open ? "border-b border-line" : ""}`}
+				className={`group flex min-h-10 min-w-0 cursor-pointer items-center gap-0.5 bg-band pr-2 text-xs text-ink-soft hover:bg-overlay ${props.open ? "border-b border-line" : ""}`}
 			>
-				<Chevron size={14} aria-hidden className="shrink-0 text-muted" />
-				<FileIcon size={14} aria-hidden className="shrink-0 text-muted" />
-				<span className="min-w-0 truncate font-mono font-semibold">
-					{file.path}
-				</span>
+				<button
+					type="button"
+					data-testid="used-in-file-toggle"
+					// The count reads as places ("a.ts 2 places"), not a bare number.
+					aria-label={
+						props.done
+							? `${file.path} ${file.places.length} ${file.places.length === 1 ? "place" : "places"}`
+							: file.path
+					}
+					aria-expanded={props.open}
+					aria-controls={props.open ? list : undefined}
+					onClick={(e) => {
+						e.stopPropagation();
+						props.onToggle();
+					}}
+					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+				>
+					<Chevron size={14} aria-hidden />
+				</button>
+				<FileIcon size={14} aria-hidden className="mr-1 shrink-0 text-muted" />
+				<HeaderPath path={file.path} />
 				{props.done && (
 					<span
 						data-testid="used-in-file-count"
@@ -365,7 +378,7 @@ function FilePlaces(props: {
 						{file.places.length}
 					</span>
 				)}
-			</button>
+			</div>
 			{props.open && (
 				<div id={list} className="grid gap-px py-1 pr-1 pl-5">
 					{shown.map((p) => (
@@ -388,6 +401,40 @@ function FilePlaces(props: {
 					)}
 				</div>
 			)}
+		</div>
+	);
+}
+
+/**
+ * A file header's path: its own horizontal scroller, starting scrolled to
+ * the right so the file name shows (as the file headers' path does).
+ */
+function HeaderPath(props: { path: string }) {
+	const { box, inner, clipped, onScroll } = usePinnedRight(props.path);
+	return (
+		<div className="relative min-w-0 flex-1">
+			{/* biome-ignore lint/a11y/useSemanticElements: a named group; a fieldset is for form controls, not a path. */}
+			<div
+				ref={box}
+				role="group"
+				aria-label={`Path: ${props.path}`}
+				// A scroll box must be reachable by keyboard to scroll it (WCAG 2.1.1).
+				// biome-ignore lint/a11y/noNoninteractiveTabindex: see above.
+				tabIndex={0}
+				data-testid="used-in-file-path"
+				onScroll={onScroll}
+				className="overflow-x-auto rounded font-mono font-semibold whitespace-nowrap [scrollbar-width:thin] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+			>
+				<span ref={inner} className="inline-block py-1">
+					{props.path}
+				</span>
+			</div>
+			<ClippedFade
+				clipped={clipped}
+				fade="from-band group-hover:from-overlay"
+				text="text-xs"
+				testId="used-in-path-fade"
+			/>
 		</div>
 	);
 }

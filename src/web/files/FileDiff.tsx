@@ -52,6 +52,7 @@ import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import { FileBloom } from "../brand/Bloom";
 import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
+import { ClippedFade, usePinnedRight } from "../pinnedRight";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
 import { Tooltip, TooltipPath, type TooltipTriggerProps } from "../Tooltip";
@@ -413,25 +414,8 @@ function PathScroller({
 	kind: string;
 	className?: string;
 }) {
-	const box = useRef<HTMLDivElement>(null);
-	const inner = useRef<HTMLSpanElement>(null);
-	// More of the path sits to the left: fade the left edge to say so.
-	const [clipped, setClipped] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-pin on a new path.
-	useLayoutEffect(() => {
-		const el = box.current;
-		if (!el) return;
-		const toEnd = () => {
-			el.scrollLeft = el.scrollWidth;
-			setClipped(el.scrollLeft > 0);
-		};
-		toEnd();
-		if (typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(toEnd);
-		observer.observe(el);
-		if (inner.current) observer.observe(inner.current);
-		return () => observer.disconnect();
-	}, [text]);
+	// More of the path sits to the left: the left edge fades to say so.
+	const { box, inner, clipped, onScroll } = usePinnedRight(text);
 	return (
 		<div className={`relative min-w-0 flex-1 ${className}`}>
 			<Tooltip
@@ -456,7 +440,7 @@ function PathScroller({
 						// biome-ignore lint/a11y/noNoninteractiveTabindex: see above.
 						tabIndex={0}
 						data-testid="file-path"
-						onScroll={(event) => setClipped(event.currentTarget.scrollLeft > 0)}
+						onScroll={onScroll}
 						className="overflow-x-auto rounded font-mono text-sm whitespace-nowrap text-ink [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-accent"
 					>
 						<span ref={inner} className="inline-block py-1">
@@ -465,15 +449,7 @@ function PathScroller({
 					</div>
 				)}
 			</Tooltip>
-			{clipped && (
-				<span
-					aria-hidden
-					data-testid="path-fade"
-					className={`pointer-events-none absolute inset-y-0 left-0 flex w-6 items-center bg-gradient-to-r ${fade} from-40% to-transparent font-mono text-sm text-faint`}
-				>
-					…
-				</span>
-			)}
+			<ClippedFade clipped={clipped} fade={fade} />
 		</div>
 	);
 }
