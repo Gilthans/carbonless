@@ -10,7 +10,7 @@ import {
 } from "./gitSlots.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
-import { killWindowsTree } from "./winTree.js";
+import { killTreesSync, killWindowsTree, type SpawnWindow } from "./winTree.js";
 
 export class GitError extends Error {}
 
@@ -103,19 +103,16 @@ export function inheritedEnv(): NodeJS.ProcessEnv {
 
 /**
  * Kills a detached child's whole process group (the child alone if that
- * fails). On Windows the tree goes, then a sweep for what it was starting
- * as it went (winTree.ts): the promise settles once that is done too.
- * `exiting`: crb is on its way out, so the sweep is started detached and
- * outlives it (else it would go with crb, leaving what it was after).
+ * fails). On Windows the tree goes, checked by start times (winTree.ts):
+ * the promise settles once a look finds nothing of it.
  */
-function killGroup(child: ChildProcess, exiting = false): Promise<void> {
+function killGroup(child: ChildProcess): Promise<void> {
 	if (process.platform === "win32") {
 		// No process groups: the tree goes (a repack's pack-objects, an
 		// alias's shell), else they outlive git holding the clone's files.
 		const { killed, swept } = killWindowsTree(
 			child,
 			startedAt.get(child) ?? Date.now(),
-			{ detached: exiting },
 		);
 		if (!killed) child.kill("SIGKILL");
 		return swept;
@@ -129,8 +126,8 @@ function killGroup(child: ChildProcess, exiting = false): Promise<void> {
 	return Promise.resolve();
 }
 
-/** When each timed git started: a Windows sweep's lower bound. */
-const startedAt = new WeakMap<ChildProcess, number>();
+/** When each timed git started: its Windows tree's spawn window. */
+const startedAt = new WeakMap<ChildProcess, SpawnWindow>();
 
 /**
  * Timed gits still running. They are in their own process groups, so a
@@ -194,17 +191,26 @@ export function gitChildren(): string[] {
 
 /**
  * Kills every timed git still running, with its children. On crb's way
- * out: a Windows sweep runs on by itself, detached.
+ * out on Windows: one blocking look for all of them, then each git by its
+ * handle whatever it found (killTreesSync): none outlives crb.
  */
 export function killDetachedGits(): void {
-	for (const child of detached) void killGroup(child, true);
+	if (process.platform === "win32")
+		killTreesSync(
+			[...detached].map((child) => ({
+				child,
+				spawned: startedAt.get(child) ?? Date.now(),
+			})),
+		);
+	else for (const child of detached) void killGroup(child);
 	detached.clear();
 }
 
 /** `at`: taken before the spawn, so a Windows sweep's window opens before
- * the first process of the tree (a low-priority git's wrapper) starts. */
+ * the first process of the tree (a low-priority git's wrapper) starts;
+ * called once spawn() returned, which bounds the root's own start. */
 function trackDetached(child: ChildProcess, at: number): void {
-	startedAt.set(child, at);
+	startedAt.set(child, { since: at, bornBy: Date.now() });
 	detached.add(child);
 	child.on("close", () => detached.delete(child));
 	if (!killOnExit) {

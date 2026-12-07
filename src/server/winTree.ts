@@ -1,317 +1,426 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 
-/**
+/*
  * Windows has no process groups, and a process's parent pid is never
  * updated: once its parent dies, the pid can go to an unrelated process,
- * and the orphan reads as that one's child. `taskkill /t` walks parent
- * pids alone, so it took such strangers (CAR-499: a test worker's git,
- * killed by another worker's tree kill). And a process the tree was
- * starting as it went (an MSYS shell exec'ing its command, git starting
- * pack-objects) is created after any one look, under a parent that then
- * dies (CAR-349).
+ * and an orphan of the dead one reads as the new one's child. `taskkill
+ * /t` walks parent pids alone, so it took such strangers (CAR-499: a test
+ * worker's git, killed by another worker's tree kill). And a process the
+ * tree was starting as it went (an MSYS shell exec'ing its command, git
+ * starting pack-objects) is created after any one look, under a parent
+ * that then dies (CAR-349).
  *
- * So one sweep takes the tree, live root first: it looks before it kills,
- * so every layer is known by pid and start (a Node wrapper's job kills its
- * child with it, leaving that child's own children under a pid no later
- * look sees). A process is the tree's when its parent is and it started
- * after that parent did (never an older orphan under a reused pid), and
- * later looks take what the tree was starting as it went. If the sweep
- * can't run, taskkill /t does (the old way, strangers and all).
- * `detached`: the sweep outlives crb (on its way out); else it is crb's
- * child and goes with it. `roots`: more it starts from (TreeWatch.roots).
+ * So a tree is found from a look at every process (pid, parent pid,
+ * CreationDate; PowerShell, the only part that is), and taken by rules
+ * this file decides (TreeSweep, treeOf: tested on fixed tables):
+ *
+ * - A process is a tree's when its parent was taken and it started no
+ *   earlier than that parent did (one under a reused pid is older than
+ *   the pid's new owner), and before the parent was killed.
+ * - A root's window opens SLACK_MS before `since` (a time crb took before
+ *   the spawn): CreationDate is tick-grained, Date.now() isn't.
+ * - crb's live root is the process under its pid only if it started by the
+ *   time spawn() returned (`bornBy`): one that reused the pid after the
+ *   root died started later.
+ *
+ * A process under a parent that died before the look (outside a TreeWatch)
+ * is out of reach, as it was for taskkill.
+ */
+
+/**
+ * Rounding between Date.now() and a process's CreationDate (one clock, but
+ * CreationDate is tick-grained, ~15.6 ms): how far a window is stretched,
+ * or a start matched.
+ */
+export const SLACK_MS = 100;
+
+/** How many looks a sweep takes at most (each kills what the last missed). */
+const SWEEP_PASSES = 10;
+/** A look longer than this (a stuck WMI) is dropped. */
+const LOOK_TIMEOUT_MS = 5_000;
+/** A stop's root is killed by its handle if no look has taken it by then. */
+export const ROOT_DEADLINE_MS = 2_000;
+/** crb's exit waits this long at most for its one look. */
+const EXIT_LOOK_MS = 3_000;
+
+/** .NET ticks of the Unix epoch. */
+const EPOCH_TICKS = 621_355_968_000_000_000n;
+
+/** One process as a look saw it: `born` in epoch ms (fractional). */
+export interface Proc {
+	pid: number;
+	ppid: number;
+	born: number;
+}
+
+/**
+ * The look's PowerShell: every process, one "pid ppid ticks" line each
+ * (CreationDate in .NET ticks), then END. Cmdlets only: it runs the same
+ * under Constrained Language Mode.
+ */
+export const LOOK_SCRIPT = `$ErrorActionPreference = 'Stop'
+try {
+  Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 4 -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {
+    if ($null -ne $_.CreationDate) { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().Ticks)" }
+  }
+  'END'
+} catch { exit 1 }`;
+
+const LOOK_ARGS = ["-NoProfile", "-NonInteractive", "-Command", LOOK_SCRIPT];
+
+/** LOOK_SCRIPT's output; null without its END (a look cut or failed). */
+export function parseTable(out: string): Proc[] | null {
+	const lines = out.split(/\r?\n/).map((l) => l.trim());
+	if (!lines.includes("END")) return null;
+	const table: Proc[] = [];
+	for (const line of lines) {
+		const m = /^(\d+) (\d+) (\d+)$/.exec(line);
+		if (!m) continue;
+		table.push({
+			pid: Number(m[1]),
+			ppid: Number(m[2]),
+			born: Number(BigInt(m[3] as string) - EPOCH_TICKS) / 10_000,
+		});
+	}
+	return table;
+}
+
+/** A look at every process; null when it failed or was cut. Never rejects. */
+export async function look(): Promise<Proc[] | null> {
+	if (process.platform !== "win32") return [];
+	let self = -1;
+	const run = await runBounded("powershell", LOOK_ARGS, {
+		timeoutMs: LOOK_TIMEOUT_MS,
+		capture: true,
+		what: "a look at the process tree",
+		onSpawn: (pid) => {
+			self = pid;
+		},
+	});
+	const table = run.ok ? parseTable(run.out) : null;
+	return table ? table.filter((p) => p.pid !== self) : null;
+}
+
+/** look(), blocking (crb's exit); null when it failed or took `timeoutMs`. */
+function lookSync(timeoutMs: number): Proc[] | null {
+	const run = spawnSync("powershell", LOOK_ARGS, {
+		encoding: "utf8",
+		windowsHide: true,
+		timeout: timeoutMs,
+	});
+	if (run.error || run.status !== 0) return null;
+	const table = parseTable(`${run.stdout}`);
+	return table ? table.filter((p) => p.pid !== run.pid) : null;
+}
+
+/** Where a sweep starts: a process of the tree, live or dead. */
+export interface TreeRoot {
+	pid: number;
+	/** Its children started no earlier than this (ms, less SLACK_MS). */
+	since: number;
+	/**
+	 * When it started (ms, a CreationDate), when known: a live process
+	 * under its pid started then is still it (a member that outlived the
+	 * tree's root), so taken. Unknown: never taken.
+	 */
+	born?: number;
+	/** Its children started no later than this (ms): it died by then. */
+	until?: number;
+	/**
+	 * crb's live child: the process under its pid is it when it started by
+	 * `bornBy` (ms, taken once spawn() returned; else the sweep's start).
+	 */
+	live?: boolean;
+	bornBy?: number;
+}
+
+/**
+ * The rules of a sweep, look by look: `take` names what to kill from a
+ * look's table, `killed` says when they went. Pure: no process is touched.
+ */
+export class TreeSweep {
+	#roots = new Map<number, TreeRoot & { until: number }>();
+	/** Taken: its start (what its children start after) and kill time. */
+	#mine = new Map<number, { started: number; limit: number }>();
+
+	constructor(roots: TreeRoot[], untilMs: number) {
+		for (const r of roots)
+			this.#roots.set(r.pid, {
+				...r,
+				until: Math.min(r.until ?? untilMs, untilMs),
+			});
+	}
+
+	/** Whether `pid` was taken (a root found live, or a descendant). */
+	has(pid: number): boolean {
+		return this.#mine.has(pid);
+	}
+
+	/** What to kill, from a look's `table`, at `now` (ms). */
+	take(table: Proc[], now: number): number[] {
+		const found: number[] = [];
+		for (const p of table) {
+			const r = this.#roots.get(p.pid);
+			if (!r || this.#mine.has(p.pid)) continue;
+			const isIt = r.live
+				? p.born <= (r.bornBy ?? now) + SLACK_MS
+				: r.born !== undefined && Math.abs(p.born - r.born) <= SLACK_MS;
+			if (isIt) {
+				// A live root's children start after the tree did, too.
+				const floor = r.live ? r.since - SLACK_MS : p.born;
+				this.#mine.set(p.pid, {
+					started: Math.max(p.born, floor),
+					limit: Number.POSITIVE_INFINITY,
+				});
+				found.push(p.pid);
+			} else if (p.born < r.until) {
+				// A stranger under its pid: the root was gone before it came.
+				r.until = p.born;
+			}
+		}
+		for (let grew = true; grew; ) {
+			grew = false;
+			for (const p of table) {
+				if (this.#mine.has(p.pid) || this.#roots.has(p.pid)) continue;
+				const parent = this.#mine.get(p.ppid);
+				if (parent) {
+					if (p.born < parent.started || p.born > parent.limit) continue;
+				} else {
+					const r = this.#roots.get(p.ppid);
+					if (!r) continue;
+					const end = r.live ? Math.min(r.until, now) : r.until;
+					if (p.born < r.since - SLACK_MS || p.born > end + SLACK_MS) continue;
+				}
+				this.#mine.set(p.pid, {
+					started: p.born,
+					limit: Number.POSITIVE_INFINITY,
+				});
+				found.push(p.pid);
+				grew = true;
+			}
+		}
+		return found;
+	}
+
+	/** `pids` were killed at `at`: a later child of theirs isn't theirs. */
+	killed(pids: number[], at: number): void {
+		for (const pid of pids) {
+			const m = this.#mine.get(pid);
+			if (m) m.limit = at + SLACK_MS;
+		}
+	}
+}
+
+/** Kills `pid` (TerminateProcess); gone already is fine. */
+function terminate(pid: number): void {
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// Gone meanwhile.
+	}
+}
+
+/**
+ * Looks and kills until a look finds nothing of the tree (SWEEP_PASSES at
+ * most). `kill` kills one pid (crb's own root by its handle). Resolves
+ * false when a look failed. Never rejects.
+ */
+async function sweepLoop(
+	sweep: TreeSweep,
+	kill: (pid: number) => void,
+): Promise<boolean> {
+	for (let pass = 0; pass < SWEEP_PASSES; pass++) {
+		const table = await look();
+		if (!table) return false;
+		const pids = sweep.take(table, Date.now());
+		if (pids.length === 0) return true;
+		for (const pid of pids) kill(pid);
+		sweep.killed(pids, Date.now());
+	}
+	return true;
+}
+
+/** When crb spawned a process: before spawn() and once it returned. */
+export interface SpawnWindow {
+	since: number;
+	bornBy?: number;
+}
+
+const log = (line: string) => process.stderr.write(`${line}\n`);
+
+/**
+ * Kills `child`'s tree (see the top of this file). The root dies at the
+ * first look (its pid checked by its start), or by its handle after
+ * ROOT_DEADLINE_MS, or at once when no look can be had (then what it
+ * started may outlive it, logged); `swept` settles once a look finds
+ * nothing of the tree. A stop costs one look (about a second on a loaded
+ * runner) before the tree goes. `roots`: more it starts from
+ * (TreeWatch.roots). `detached`: crb is on its way out (killTreesSync).
  */
 export function killWindowsTree(
 	child: ChildProcess,
-	startedAt: number,
+	spawned: number | SpawnWindow,
 	options: { detached?: boolean; roots?: TreeRoot[] } = {},
 ): { killed: boolean; swept: Promise<void> } {
 	if (child.pid === undefined || child.exitCode !== null)
 		return { killed: true, swept: Promise.resolve() };
-	const root = child.pid;
-	const roots: TreeRoot[] = [
-		{ pid: root, since: startedAt, live: true },
-		...(options.roots ?? []).filter((r) => r.pid !== root),
-	];
 	if (options.detached) {
-		void sweepTree(roots, Date.now(), { detached: true });
+		killTreesSync([
+			{ child, spawned, ...(options.roots ? { roots: options.roots } : {}) },
+		]);
 		return { killed: true, swept: Promise.resolve() };
 	}
-	return {
-		killed: true,
-		swept: runSweep(roots, Date.now()).then((ok) => {
-			if (ok || child.exitCode !== null || child.signalCode !== null) return;
-			spawnSync("taskkill", ["/pid", String(root), "/t", "/f"], {
-				stdio: "ignore",
-				windowsHide: true,
-			});
-		}),
-	};
+	const root = child.pid;
+	const sweep = new TreeSweep(
+		rootsOf(root, spawned, options.roots),
+		Number.POSITIVE_INFINITY,
+	);
+	const killRoot = () => killByHandle(child);
+	const deadline = setTimeout(() => {
+		if (!sweep.has(root)) killRoot();
+	}, ROOT_DEADLINE_MS);
+	deadline.unref?.();
+	const swept = sweepLoop(sweep, (pid) =>
+		pid === root ? killRoot() : terminate(pid),
+	).then((ok) => {
+		clearTimeout(deadline);
+		if (ok) return;
+		killRoot();
+		log(
+			"crb: no look at a process tree could be had: its root was killed alone",
+		);
+	});
+	return { killed: true, swept };
 }
 
-/** How many looks a sweep takes at most (each kills what the last missed). */
-const SWEEP_PASSES = 10;
-/** A sweep longer than this (a stuck WMI) is stopped: what's left stays. */
-const SWEEP_TIMEOUT_MS = 20_000;
+/** One tree for killTreesSync. */
+export interface TreeToKill {
+	child: ChildProcess;
+	spawned: number | SpawnWindow;
+	roots?: TreeRoot[];
+}
+
 /**
- * Rounding between Date.now() and a process's CreationDate (one clock):
- * the most a window's end is stretched, or a start told apart. A window's
- * start never is: a child starts after its parent, and `since` is taken
- * before the spawn (or is the parent's CreationDate).
+ * crb's way out: one blocking look (EXIT_LOOK_MS at most) for every tree,
+ * what it takes killed, then every root by its handle whatever the look
+ * found: a root never outlives crb (a timed git holds its clone's lock).
+ * What the trees start after the look may: the price of a synchronous exit.
  */
-const SLACK_MS = 100;
+export function killTreesSync(trees: TreeToKill[]): void {
+	const live = trees.filter(
+		(t) => t.child.pid !== undefined && t.child.exitCode === null,
+	);
+	if (live.length === 0) return;
+	const table = lookSync(EXIT_LOOK_MS);
+	for (const t of live) {
+		const root = t.child.pid as number;
+		if (table) {
+			const sweep = new TreeSweep(
+				rootsOf(root, t.spawned, t.roots),
+				Date.now(),
+			);
+			for (const pid of sweep.take(table, Date.now()))
+				if (pid !== root) terminate(pid);
+		}
+		killByHandle(t.child);
+	}
+}
 
-/** .NET ticks (100 ns since 0001-01-01 UTC) of an epoch time in ms. */
-const ticks = (ms: number) =>
-	((BigInt(Math.round(ms)) + 62_135_596_800_000n) * 10_000n).toString();
+/** crb's own root, then `extra` (not the root again). */
+function rootsOf(
+	root: number,
+	spawned: number | SpawnWindow,
+	extra: TreeRoot[] = [],
+): TreeRoot[] {
+	const at = typeof spawned === "number" ? { since: spawned } : spawned;
+	return [
+		{
+			pid: root,
+			since: at.since,
+			live: true,
+			...(at.bornBy === undefined ? {} : { bornBy: at.bornBy }),
+		},
+		...extra.filter((r) => r.pid !== root),
+	];
+}
 
-/** A dead process whose leftover children a sweep takes (see sweepScript). */
-export interface TreeRoot {
-	pid: number;
-	/** Its children started no earlier than this (ms): when it started. */
-	since: number;
-	/**
-	 * When it started (ms, from its CreationDate), when known: a live
-	 * process under its pid started then is still it (a member of the tree
-	 * that outlived the root), so killed too. Unknown: never killed.
-	 */
-	born?: number;
-	/**
-	 * Its children started no later than this (ms), when it is known to
-	 * have died earlier than the sweep's end (TreeWatch: a member a later
-	 * snapshot found gone).
-	 */
-	until?: number;
-	/**
-	 * crb's live child, its pid its own (crb holds its handle): the process
-	 * under its pid is it, killed with its children, those that started
-	 * after it and after `since` (the tree's start as crb knows it).
-	 */
-	live?: boolean;
+/** TerminateProcess on crb's own handle: never another process. */
+function killByHandle(child: ChildProcess): void {
+	if (child.exitCode === null && child.signalCode === null)
+		child.kill("SIGKILL");
 }
 
 /**
- * The sweep's PowerShell. Plain language only (hashtables, DateTime
- * ticks), so it runs the same under Constrained Language Mode; any error
- * ends it (`Stop`, then exit 1), and every loop is bounded.
- *
- * A process is the tree's when its parent is one of the `roots` and it
- * started in that root's window, from its `since` to its `until` or
- * `untilMs`, whichever is first (a later one is a stranger's under a
- * reused pid), or its parent is one the sweep took and it started after
- * that parent did (and after `since`, for a live root) and before the
- * sweep killed it: an orphan older than the parent is a stranger's whose
- * own parent's pid the tree reused (CAR-499). A live process under a
- * root's pid is the root itself when it is `live` or started at its
- * `born` (killed, its children taken); else a stranger that reused the
- * pid: never killed, and the root's window ends where it started.
- * Never the sweep itself.
- */
-export function sweepScript(roots: TreeRoot[], untilMs: number): string {
-	const set = roots
-		.map((r) => {
-			const pid = Math.trunc(r.pid);
-			const born = r.born === undefined ? "0" : ticks(r.born);
-			const until =
-				r.until === undefined || r.until > untilMs
-					? "$end"
-					: `[long]${ticks(r.until + SLACK_MS)}`;
-			const live = r.live ? `; $live[${pid}] = $true` : "";
-			return `  $dead[${pid}] = [long]${ticks(r.since)}; $until[${pid}] = ${until}; $born[${pid}] = [long]${born}${live}`;
-		})
-		.join("\n");
-	return `
-$ErrorActionPreference = 'Stop'
-try {
-  $dead = @{}
-  $until = @{}
-  $born = @{}
-  $live = @{}
-  $end = [long]${ticks(untilMs + SLACK_MS)}
-${set}
-  $mine = @{}
-  $started = @{}
-  $slack = [long]${SLACK_MS * 10_000}
-  for ($i = 0; $i -lt ${SWEEP_PASSES}; $i++) {
-    $all = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 10 -Property ProcessId,ParentProcessId,CreationDate)
-    $found = @()
-    foreach ($p in $all) {
-      $id = [int]$p.ProcessId
-      if (-not $dead.ContainsKey($id) -or $mine.ContainsKey($id) -or $id -eq $PID -or $null -eq $p.CreationDate) { continue }
-      $at = $p.CreationDate.ToUniversalTime().Ticks
-      $off = $at - $born[$id]
-      if ($off -lt 0) { $off = -$off }
-      if (($born[$id] -gt 0 -and $off -le $slack) -or $live.ContainsKey($id)) {
-        $mine[$id] = [long]::MaxValue
-        $started[$id] = $at
-        if ($live.ContainsKey($id) -and $at -lt $dead[$id]) { $started[$id] = $dead[$id] }
-        $found += $id
-      } elseif ($at -lt $until[$id]) { $until[$id] = $at }
-    }
-    for ($j = 0; $j -lt 64; $j++) {
-      $grew = $false
-      foreach ($p in $all) {
-        $id = [int]$p.ProcessId
-        $pp = [int]$p.ParentProcessId
-        if ($id -eq $PID -or $dead.ContainsKey($id) -or $mine.ContainsKey($id) -or $null -eq $p.CreationDate) { continue }
-        $at = $p.CreationDate.ToUniversalTime().Ticks
-        if ($mine.ContainsKey($pp)) {
-          if ($at -lt $started[$pp]) { continue }
-          $limit = $mine[$pp]
-        }
-        elseif ($dead.ContainsKey($pp)) {
-          if ($at -lt $dead[$pp]) { continue }
-          $limit = $until[$pp]
-        }
-        else { continue }
-        if ($at -gt $limit) { continue }
-        $mine[$id] = [long]::MaxValue
-        $started[$id] = $at
-        $found += $id
-        $grew = $true
-      }
-      if (-not $grew) { break }
-    }
-    if ($found.Count -eq 0) { break }
-    foreach ($id in $found) {
-      Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
-      $mine[$id] = [datetime]::UtcNow.Ticks + $slack
-    }
-  }
-} catch { exit 1 }
-`;
-}
-
-/**
- * Kills every process `sweepScript` names as the tree's, for dead `pids`
- * that all started at `sinceMs`. Resolves once done, or after
- * `SWEEP_TIMEOUT_MS` (logged); never rejects (a failed sweep leaves what
- * it couldn't kill). Off Windows: nothing to do.
+ * Kills every process `sweepTree`'s rules take from `roots` (dead ones,
+ * none crb's own), all started at `sinceMs`. Resolves once done; never
+ * rejects. Off Windows: nothing to do.
  */
 export function sweepOrphans(
 	pids: number[],
 	sinceMs: number,
-	killedAt = Date.now(),
-	options: { detached?: boolean } = {},
+	untilMs = Date.now(),
 ): Promise<void> {
 	return sweepTree(
 		pids.map((pid) => ({ pid, since: sinceMs })),
-		killedAt,
-		options,
+		untilMs,
 	);
 }
 
-/** sweepOrphans with a window per root (TreeRoot). */
-export function sweepTree(
+/** Sweeps from `roots`, their windows ending at `untilMs` at the latest. */
+export async function sweepTree(
 	roots: TreeRoot[],
 	untilMs: number,
-	options: { detached?: boolean } = {},
 ): Promise<void> {
-	return runSweep(roots, untilMs, options).then(() => {});
+	if (process.platform !== "win32" || roots.length === 0) return;
+	await sweepLoop(new TreeSweep(roots, untilMs), terminate);
 }
 
-/** sweepTree, saying whether it ran to its end. */
-function runSweep(
-	roots: TreeRoot[],
-	untilMs: number,
-	options: { detached?: boolean } = {},
-): Promise<boolean> {
-	if (process.platform !== "win32" || roots.length === 0)
-		return Promise.resolve(true);
-	return runBounded(
-		"powershell",
-		["-NoProfile", "-NonInteractive", "-Command", sweepScript(roots, untilMs)],
-		{ ...options, timeoutMs: SWEEP_TIMEOUT_MS },
-	).then((run) => run.ok);
-}
-
-/** Epoch ms of .NET ticks (sweepScript's `ticks`, reversed). */
-const fromTicks = (t: bigint) => Number(t / 10_000n) - 62_135_596_800_000;
-
-/** A snapshot longer than this (a stuck WMI) is dropped: it only loses coverage. */
-const SNAPSHOT_TIMEOUT_MS = 5_000;
-
-/**
- * The snapshot's PowerShell: every live descendant of `root` started
- * since `sinceMs` (each after its parent), and every `known` member still
- * running under its pid with its start (one whose parent died is no
- * longer under the root), with their descendants too. One "pid ticks"
- * line each, its CreationDate in .NET ticks. Plain language, bounded,
- * `exit 1` on error.
- */
-export function treeScript(
-	root: number,
-	sinceMs: number,
-	known: TreeMember[] = [],
-): string {
-	const seeds = known
-		.map((m) => `  $known[${Math.trunc(m.pid)}] = [long]${ticks(m.born)}`)
-		.join("\n");
-	return `
-$ErrorActionPreference = 'Stop'
-try {
-  $in = @{}
-  $in[${Math.trunc(root)}] = [long]${ticks(sinceMs)}
-  $known = @{}
-${seeds}
-  $slack = [long]${SLACK_MS * 10_000}
-  $all = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 4 -Property ProcessId,ParentProcessId,CreationDate)
-  foreach ($p in $all) {
-    $id = [int]$p.ProcessId
-    if (-not $known.ContainsKey($id) -or $in.ContainsKey($id) -or $null -eq $p.CreationDate) { continue }
-    $at = $p.CreationDate.ToUniversalTime().Ticks
-    $off = $at - $known[$id]
-    if ($off -lt 0) { $off = -$off }
-    if ($off -gt $slack) { continue }
-    $in[$id] = $at
-    "$id $at"
-  }
-  for ($j = 0; $j -lt 64; $j++) {
-    $grew = $false
-    foreach ($p in $all) {
-      $id = [int]$p.ProcessId
-      $pp = [int]$p.ParentProcessId
-      if ($id -eq $PID -or $in.ContainsKey($id) -or -not $in.ContainsKey($pp) -or $null -eq $p.CreationDate) { continue }
-      $at = $p.CreationDate.ToUniversalTime().Ticks
-      if ($at -lt $in[$pp]) { continue }
-      $in[$id] = $at
-      "$id $at"
-      $grew = $true
-    }
-    if (-not $grew) { break }
-  }
-} catch { exit 1 }
-`;
-}
-
-/** A live member of a tree, as a snapshot saw it: its pid and start (ms). */
+/** A live member of a tree, as a look saw it: its pid and start (ms). */
 export interface TreeMember {
 	pid: number;
 	born: number;
 }
 
 /**
- * treeScript's lines; anything else is skipped, and so is a last line with
- * no newline after it (a look cut mid-line).
+ * The tree under `root` in `table`: every process started since `sinceMs`
+ * (less SLACK_MS) under it, each no earlier than its parent; and every
+ * `known` member still running under its pid with its start (one whose
+ * parent died is no longer under the root), with its own. Not the root.
  */
-export function parseTree(out: string): TreeMember[] {
-	const members: TreeMember[] = [];
-	const lines = out.split(/\r?\n/);
-	lines.pop();
-	for (const line of lines) {
-		const m = /^(\d+) (\d+)$/.exec(line.trim());
-		if (!m) continue;
-		members.push({
-			pid: Number(m[1]),
-			born: fromTicks(BigInt(m[2] as string)),
-		});
+export function treeOf(
+	table: Proc[],
+	root: number,
+	sinceMs: number,
+	known: TreeMember[] = [],
+): TreeMember[] {
+	const into = new Map<number, number>([[root, sinceMs - SLACK_MS]]);
+	const out: TreeMember[] = [];
+	const bornOf = new Map(known.map((m) => [m.pid, m.born]));
+	for (const p of table) {
+		const born = bornOf.get(p.pid);
+		if (born === undefined || into.has(p.pid)) continue;
+		if (Math.abs(p.born - born) > SLACK_MS) continue;
+		into.set(p.pid, p.born);
+		out.push({ pid: p.pid, born: p.born });
 	}
-	return members;
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const p of table) {
+			if (into.has(p.pid)) continue;
+			const floor = into.get(p.ppid);
+			if (floor === undefined || p.born < floor) continue;
+			into.set(p.pid, p.born);
+			out.push({ pid: p.pid, born: p.born });
+			grew = true;
+		}
+	}
+	return out;
 }
 
 /**
- * The live descendants of `root` started since `sinceMs`, and the `known`
- * members still running (TreeMember). Null when the look failed or was
- * cut (it says nothing of who is gone). Never rejects. Off Windows: none.
+ * The live tree under `root` (treeOf), from one look. Null when the look
+ * failed or was cut (it says nothing of who is gone). Never rejects. Off
+ * Windows: none.
  */
 export async function snapshotTree(
 	root: number,
@@ -319,21 +428,8 @@ export async function snapshotTree(
 	known: TreeMember[] = [],
 ): Promise<TreeMember[] | null> {
 	if (process.platform !== "win32") return [];
-	const run = await runBounded(
-		"powershell",
-		[
-			"-NoProfile",
-			"-NonInteractive",
-			"-Command",
-			treeScript(root, sinceMs, known),
-		],
-		{
-			timeoutMs: SNAPSHOT_TIMEOUT_MS,
-			capture: true,
-			what: "the look at an agent's process tree",
-		},
-	);
-	return run.ok ? parseTree(run.out) : null;
+	const table = await look();
+	return table && treeOf(table, root, sinceMs, known);
 }
 
 /** A member TreeWatch keeps: its start, and when a look found it gone. */
@@ -463,6 +559,8 @@ export function runBounded(
 		capture?: boolean;
 		what?: string;
 		log?: (line: string) => void;
+		/** Its pid, once spawned. */
+		onSpawn?: (pid: number) => void;
 	},
 ): Promise<{ ok: boolean; out: string }> {
 	const log =
@@ -475,6 +573,7 @@ export function runBounded(
 			windowsHide: true,
 			detached: options.detached === true,
 		});
+		if (proc.pid !== undefined) options.onSpawn?.(proc.pid);
 		if (options.detached) {
 			proc.unref();
 			proc.once("error", () => {});
