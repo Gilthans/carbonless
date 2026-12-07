@@ -294,8 +294,10 @@ describe("fetches of a clone", () => {
 		await fetchPr(clone, meta(1, head, "release"), {
 			prefetched: early ?? undefined,
 		});
-		expect(fetches()).toHaveLength(2);
-		expect(fetches()[1]?.args).toContain(
+		// The right base is fetched too: in a fetch of its own, or (asked
+		// before the prefetch's started, CAR-459) in the same one.
+		expect(fetches().length).toBeLessThanOrEqual(2);
+		expect(fetches().at(-1)?.args).toContain(
 			"+refs/heads/release:refs/remotes/origin/release",
 		);
 
