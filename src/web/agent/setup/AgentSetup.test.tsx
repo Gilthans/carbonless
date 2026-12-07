@@ -444,7 +444,7 @@ describe("AgentSetup: Invite, the joined session away (CAR-495)", () => {
 			"01k9e6m2q8x4v7c3n5b0h1j2t6",
 		);
 		expect(line).toBe(
-			"your carbonless watcher for http://100.64.1.2:4801/r/01k9e6m2q8x4v7c3n5b0h1j2t6 stopped: run your watch command again in the background (your token is still valid)",
+			"your carbonless watcher for http://100.64.1.2:4801/r/01k9e6m2q8x4v7c3n5b0h1j2t6 stopped: run your watch command again in the background (your token is still valid; if you lost the command, call crb's next tool with your token: it returns watch)",
 		);
 		expect(line).not.toMatch(/key=|Bearer/);
 	});
@@ -464,6 +464,11 @@ describe("AgentSetup: Invite, the joined session away (CAR-495)", () => {
 		await waitFor(() => expect(names(writes.log)).toEqual(["postAgentDetach"]));
 		expect(revoke).toBeDisabled();
 		expect(revoke.getAttribute("aria-busy")).toBe("true");
+		expect(revoke.getAttribute("aria-label")).toBe("Revoking…");
+		// The spinner takes the icon's place at its size: nothing moves.
+		const spinner = revoke.querySelector<HTMLElement>("[data-spinner]");
+		expect(spinner?.style.width).toBe("16px");
+		expect(revoke.querySelector("svg.octicon-x")).toBeNull();
 		current = status({
 			left: { ...JOINED, why: "disconnected", at: SINCE },
 		});

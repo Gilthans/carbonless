@@ -2235,6 +2235,21 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 	});
 
+	it("a thread handed out to a session gone away: away, no answering; the hand-out kept for next", async () => {
+		await approve();
+		host.join.handOut("t1", "m1");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			vi.setSystemTime(Date.now() + JOIN.busyMs);
+			const s = await host.status();
+			expect(s.state).toBe("away");
+			expect(s.answering).toBeUndefined();
+			expect(host.join.handedOut()).toEqual({ thread: "t1", asked: "m1" });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a question while joined wakes the watcher, not the ACP runner", async () => {
 		const token = await approve();
 		const lease = host.join.watcher(token);

@@ -57,12 +57,16 @@ export const JOIN_REQUEST = /^[0-9a-hjkmnp-tv-z]{26}$/;
  * 5 s. `curlArgs`, `refused` and `gaveUp` are trusted (checked by the
  * caller); `refused`/`gaveUp` print a line of their own when given.
  */
-function loop(
+export function loop(
 	curlArgs: string,
 	ends: { refused?: string; gaveUp?: string } = {},
 ): string {
-	const say = (line: string | undefined) =>
-		line === undefined ? "" : `printf '%s\\n' '${line}'; `;
+	const say = (line: string | undefined) => {
+		if (line === undefined) return "";
+		// Single-quoted below: nothing in it may end the quotes.
+		if (/['\\\n]/.test(line)) throw new Error(`Unsafe fixed line: ${line}`);
+		return `printf '%s\\n' '${line}'; `;
+	};
 	return [
 		"n=0; while :; do",
 		`r=$({ curl -sfN --connect-timeout ${WATCH_CONNECT_S} ${curlArgs}; echo "crb-exit $?"; } | grep -m1 -E '^(carbonless:|crb-exit )');`,

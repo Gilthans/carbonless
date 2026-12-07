@@ -426,8 +426,11 @@ describe("/mcp", () => {
 				machine: "devbox",
 			},
 		});
+		// Nothing waits: the watch line again, the very one attach gave
+		// (CAR-495: a session that lost it rejoins with its token alone).
 		expect((await call(client, "next", { token: a.token })).value).toEqual({
 			none: true,
+			watch: a.watch,
 		});
 		const all = await call(client, "threads", { token: a.token });
 		expect(all.value.threads).toHaveLength(1);
@@ -1888,6 +1891,10 @@ describe("/mcp", () => {
 		// The token works like a joined session's.
 		const t = await call(right, "threads", { token: ok.value.token });
 		expect(t.error).toBe(false);
+		// Nothing waits: no watch line for crb's own agent.
+		expect(
+			(await call(right, "next", { token: ok.value.token })).value,
+		).toEqual({ none: true });
 	});
 
 	it("skills stores an invited session's list (CAR-251)", async () => {
@@ -2267,6 +2274,37 @@ describe("/mcp", () => {
 			const w = await watcher(a.token);
 			expect(w.res.status).toBe(200);
 			w.ac.abort();
+		});
+
+		it("a session away lets its review close as idle; its watcher reopens it from joined.json on the same token (S4)", async () => {
+			const client = await connect();
+			const a = await join(client);
+			const w = await watcher(a.token);
+			await vi.waitFor(async () =>
+				expect((await status()).state).toBe("ready"),
+			);
+			w.ac.abort();
+			await vi.waitFor(async () =>
+				expect((await status()).state).toBe("reconnecting"),
+			);
+			// Past the grace window and the registry's idle time: away, and closed.
+			vi.useFakeTimers({ toFake: ["Date"] });
+			try {
+				vi.setSystemTime(Date.now() + 31 * 60_000);
+				// (No page read first: it would count as a use.)
+				await registry.sweep();
+				expect(registry.peek(id)).toBeUndefined();
+				// The session reconnects: the review opens again, still joined.
+				const back = await watcher(a.token);
+				expect(back.res.status).toBe(200);
+				expect(registry.peek(id)).toBeDefined();
+				await vi.waitFor(async () =>
+					expect((await status()).state).toBe("ready"),
+				);
+				back.ac.abort();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("a dropped watcher (not delivering) makes the session reconnecting", async () => {

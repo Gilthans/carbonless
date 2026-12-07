@@ -749,7 +749,9 @@ revokes it.
 A dropped stream (crb restarting, the network) isn't counted: the loop
 retries every 5 s. A watch command that ends with no line at all (killed
 for memory, crashed, the machine asleep) is run again by the session: its
-token stays valid until the reviewer detaches it (CAR-495).
+token stays valid until the reviewer detaches it (CAR-495). A session
+that lost the command (a compacted context) calls `next` with its token:
+with nothing to do, it returns `{none: true, watch}`.
 
 **The approval wait.** `attach` (asking to join) also returns `wait`, a
 second `sh` loop the session runs in the background at once. It holds
@@ -766,7 +768,10 @@ a `carbonless:` line too, saying to call `attach` again.
 neither for 10 minutes it turns away. Any other drop turns the chip yellow
 (reconnecting) at once, then away after 60 s. Away (yellow, with since
 when) is still joined: questions asked meanwhile wait and go out when the
-watcher reconnects with the same token. The Invite tab then says the
+watcher reconnects with the same token. A question it was handed shows
+waiting again (not answering), and `next` hands it back on its return.
+Away with nothing handed out, the review may close as idle; the watcher's
+reconnect opens it again from `joined.json`. The Invite tab then says the
 session lost its watch, with a line to send it (run the watch again) and
 **Revoke & Invite Another Session** (Detach, back to Invite). The join
 ends only by Detach, another approved session, or 7 days with no contact
@@ -774,7 +779,9 @@ at all (no watcher, no tool call): then it leaves as lost.
 
 **Restarts.** The approval survives a crb restart (`joined.json` in
 `<cache>/agents/<review-id>/`, with the token's hash only, and the last
-contact, written at most once a minute): the watch loop reconnects with
-the same token. A join whose last contact is 7 days old ends on restore.
+contact, written atomically at most once a minute): the watch loop
+reconnects with the same token. A join whose last contact is 7 days old,
+or whose token was never collected before the restart, is dropped on
+restore (no toast).
 A new session (a restart on the session's side without `--continue`)
 needs a new `attach` and a new Approve.

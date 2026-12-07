@@ -263,7 +263,7 @@ export const joinLine = (origin: string, id: string): string =>
  * run it again. No token or key: the session already has them.
  */
 export const rejoinLine = (origin: string, id: string): string =>
-	`your carbonless watcher for ${origin}/r/${encodeURIComponent(id)} stopped: run your watch command again in the background (your token is still valid)`;
+	`your carbonless watcher for ${origin}/r/${encodeURIComponent(id)} stopped: run your watch command again in the background (your token is still valid; if you lost the command, call crb's next tool with your token: it returns watch)`;
 
 /** The review's agent threads; refetched when the status moves (useAgentSync). */
 export const agentThreadsQuery = queryOptions({

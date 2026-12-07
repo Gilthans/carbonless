@@ -118,12 +118,13 @@ function AwayView(props: { status: AgentStatus; name: string }) {
 				<button
 					type="button"
 					aria-busy={pressed || undefined}
+					aria-label={pressed ? "Revoking…" : "Revoke & Invite Another Session"}
 					disabled={pressed}
 					onClick={() => revoke.mutate()}
 					className="flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong px-3.5 text-sm font-medium text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60"
 				>
 					{pressed ? (
-						<SpinnerIcon size={14} />
+						<SpinnerIcon size={16} />
 					) : (
 						<XIcon size={16} aria-hidden />
 					)}

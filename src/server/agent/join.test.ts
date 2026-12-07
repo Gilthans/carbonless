@@ -22,15 +22,28 @@ import {
 	type WatchLease,
 } from "./join.js";
 
-// Every file write and removal, in order (the Approve's ordering test).
+// Every file write, rename and removal, in order (the Approve's ordering
+// test). `tear`: the next joined.json write stops halfway and throws, as a
+// crash mid-write would leave it.
 const fsCalls = vi.hoisted(() => [] as string[]);
+const tear = vi.hoisted(() => ({ next: false }));
 vi.mock("node:fs", async (importOriginal) => {
 	const real = await importOriginal<typeof import("node:fs")>();
 	return {
 		...real,
 		writeFileSync: (...args: Parameters<typeof real.writeFileSync>) => {
 			fsCalls.push(`write ${String(args[0])}`);
+			if (tear.next && String(args[0]).includes("joined.json")) {
+				tear.next = false;
+				const text = String(args[1]);
+				real.writeFileSync(args[0], text.slice(0, text.length / 2));
+				throw new Error("killed mid-write");
+			}
 			return real.writeFileSync(...args);
+		},
+		renameSync: (...args: Parameters<typeof real.renameSync>) => {
+			fsCalls.push(`rename ${String(args[1])}`);
+			return real.renameSync(...args);
 		},
 		rmSync: (...args: Parameters<typeof real.rmSync>) => {
 			fsCalls.push(`rm ${String(args[0])}`);
@@ -98,6 +111,7 @@ beforeEach(() => {
 	left = [];
 	approved = 0;
 	waiting = false;
+	tear.next = false;
 });
 
 afterEach(() => {
@@ -283,7 +297,7 @@ describe("JoinBroker: requests", () => {
 		fsCalls.length = 0;
 		await joined(b);
 		const flag = fsCalls.indexOf(`rm ${join(dir, "acp-on")}`);
-		const file = fsCalls.indexOf(`write ${join(dir, "joined.json")}`);
+		const file = fsCalls.indexOf(`rename ${join(dir, "joined.json")}`);
 		expect(flag).toBeGreaterThanOrEqual(0);
 		expect(file).toBeGreaterThan(flag);
 		expect(order).toEqual(["no acp-on"]);
@@ -482,6 +496,30 @@ describe("JoinBroker: presence", () => {
 		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
 		expect(b.view().presence).toBe("away");
 		expect(left).toEqual([]);
+	});
+
+	it("away with nothing handed out lets the review close (not active); reconnecting, busy or handed out keep it", async () => {
+		const b = make();
+		const token = await joined(b);
+		const lease = b.watcher(token) as WatchLease;
+		expect(b.active()).toBe(true);
+		lease.close();
+		expect(b.view().presence).toBe("reconnecting");
+		expect(b.active()).toBe(true);
+		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
+		expect(b.view().presence).toBe("away");
+		expect(b.active()).toBe(false);
+		b.handOut("t1", undefined);
+		expect(b.active()).toBe(true);
+		await vi.advanceTimersByTimeAsync(JOIN.busyMs);
+		expect(b.view().presence).toBe("away");
+		expect(b.active()).toBe(true);
+		b.replied("t1");
+		await vi.advanceTimersByTimeAsync(JOIN.graceMs);
+		expect(b.active()).toBe(false);
+		// A request to join keeps it in use, away or not.
+		b.request(WHO);
+		expect(b.active()).toBe(true);
 	});
 
 	it("a question asked while away is held and delivered when the watcher reconnects", async () => {
@@ -724,7 +762,7 @@ describe("JoinBroker: restart", () => {
 		expect(existsSync(join(dir, "joined.json"))).toBe(false);
 	});
 
-	it("restore() of a join idle for idleMs already: lost at once, the file gone", async () => {
+	it("restore() of a join idle for idleMs already: dropped quietly (no left, no toast), the file gone", async () => {
 		let t = Date.parse("2026-12-01T10:00:00.000Z");
 		const old = make({ now: () => t });
 		const token = await joined(old);
@@ -732,11 +770,54 @@ describe("JoinBroker: restart", () => {
 		t += JOIN.idleMs;
 		const b = make({ now: () => t });
 		await b.restore();
-		expect(left).toEqual(["lost"]);
+		expect(left).toEqual([]);
 		expect(b.view().joined).toBeUndefined();
-		expect(b.view().left).toMatchObject({ ...WHO, why: "lost" });
+		expect(b.view().left).toBeUndefined();
 		expect(b.check(token)).toBe(false);
 		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+	});
+
+	it("restore() of a join approved but never collected: dropped quietly, never away", async () => {
+		const old = make();
+		const { request } = old.request(WHO);
+		await old.answer(request, true);
+		// crb restarts before the session calls attach({request}).
+		old.close();
+		expect(existsSync(join(dir, "joined.json"))).toBe(true);
+		const b = make();
+		await b.restore();
+		expect(b.view().joined).toBeUndefined();
+		expect(b.view().presence).toBeUndefined();
+		expect(b.view().left).toBeUndefined();
+		expect(existsSync(join(dir, "joined.json"))).toBe(false);
+		// Collected before the restart: restored.
+		const again = make();
+		const token = await joined(again);
+		again.close();
+		const c = make();
+		await c.restore();
+		expect(c.view().joined).toMatchObject(WHO);
+		expect(c.check(token)).toBe(true);
+	});
+
+	it("a crash mid-write of joined.json leaves the last whole file: the join restores", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		tear.next = true;
+		t += 5 * 60_000;
+		// A tool call writes the last contact: killed halfway.
+		expect(old.check(token)).toBe(true);
+		expect(warn).toHaveBeenCalled();
+		old.close();
+		const b = make({ now: () => t });
+		await b.restore();
+		expect(b.view().joined).toMatchObject(WHO);
+		expect(b.check(token)).toBe(true);
+		// No temp file is left behind.
+		const { readdirSync } = await import("node:fs");
+		expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 	});
 
 	it("restore() of a joined.json with no last contact (an older server's): its mtime", async () => {

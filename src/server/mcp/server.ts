@@ -429,13 +429,22 @@ export function createMcpServer(
 		"next",
 		{
 			description:
-				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. `{none: true}` when nothing waits: then run watch in the background.",
+				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. `{none: true, watch}` when nothing waits: then run that watch command in the background (the same one attach gave you; use it if you lost yours).",
 			inputSchema: TOKEN,
 		},
 		({ token }) =>
 			run(async () => {
-				const { host, secret } = await tokenHost(token);
-				return (await host.sessionNext(secret)) ?? { none: true };
+				const { host, secret, id } = await tokenHost(token);
+				const next = await host.sessionNext(secret);
+				if (next) return next;
+				// The watch line again (CAR-495): a session that lost it (a
+				// compacted context) rejoins with its token alone. crb's own
+				// agent is woken over ACP: none.
+				if (host.join.isSpawned()) return { none: true };
+				return {
+					none: true,
+					watch: watchCommand(ctx.origin, id, token, ctx.key),
+				};
 			}),
 	);
 

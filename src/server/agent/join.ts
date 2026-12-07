@@ -3,6 +3,7 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -231,13 +232,16 @@ export class JoinBroker {
 
 	constructor(deps: JoinBrokerDeps) {
 		this.#deps = deps;
-		this.#now = deps.now ?? Date.now;
+		this.#now = deps.now ?? (() => Date.now());
 		this.#gate = deps.graceGate ?? joinGraceGate();
 	}
 
 	/**
 	 * A `joined.json` left by the last server: joined again, reconnecting,
 	 * the grace window running. Only on the server that takes the claim.
+	 * A join whose token was never collected (its request died with the
+	 * last server) or with no contact for JOIN.idleMs is dropped quietly:
+	 * the file goes, no `left` (no toast for a session long gone).
 	 */
 	async restore(): Promise<void> {
 		if (this.#joined || this.#closed) return;
@@ -264,6 +268,7 @@ export class JoinBroker {
 			who?: Partial<JoinIdentity>;
 			since?: unknown;
 			seen?: unknown;
+			collected?: unknown;
 		};
 		const ok =
 			typeof r.tokenHash === "string" &&
@@ -277,6 +282,13 @@ export class JoinBroker {
 			fail();
 			return;
 		}
+		// Approved, never collected: the request it would be collected with
+		// is gone with the last server, so no session can ever use it. (An
+		// older file has no flag: written at Approve, taken as collected.)
+		if (r.collected === false) {
+			fail();
+			return;
+		}
 		// The last contact: written with the join (an older file has none:
 		// its last write, the file's mtime).
 		let seen = typeof r.seen === "string" ? Date.parse(r.seen) : Number.NaN;
@@ -287,19 +299,20 @@ export class JoinBroker {
 				seen = this.#now();
 			}
 		}
+		seen = Math.min(seen, this.#now());
+		// No contact for JOIN.idleMs: the join ended while no server ran.
+		if (this.#now() - seen >= JOIN.idleMs) {
+			fail();
+			return;
+		}
 		this.#joined = {
 			who: cleanIdentity(r.who as JoinIdentity),
 			since: Date.parse(r.since as string),
 			hash: Buffer.from(r.tokenHash as string, "hex"),
 			collected: true,
 		};
-		this.#seen = Math.min(seen, this.#now());
-		this.#seenWritten = this.#seen;
-		// No contact for JOIN.idleMs: the join ended while no server ran.
-		if (this.#now() - this.#seen >= JOIN.idleMs) {
-			this.leave("lost");
-			return;
-		}
+		this.#seen = seen;
+		this.#seenWritten = seen;
 		this.#arm();
 	}
 
@@ -585,10 +598,22 @@ export class JoinBroker {
 		return { ok: true };
 	}
 
-	/** Joined, asked to join or watched: the review is in use (no idle eviction). */
+	/**
+	 * Joined, asked to join or watched: the review is in use (no idle
+	 * eviction). A session away with nothing handed out isn't: the review
+	 * may close, and its joined.json brings the join back on the next open
+	 * (its watcher's or a tool call's, or the page's).
+	 */
 	active(): boolean {
+		const j = this.#joined;
+		const resting =
+			j !== null &&
+			!j.spawned &&
+			this.#lease === null &&
+			this.#handed === null &&
+			this.#presence() === "away";
 		return (
-			this.#joined !== null ||
+			(j !== null && !resting) ||
 			this.#pending !== null ||
 			this.#approving !== null ||
 			this.#lease !== null
@@ -665,7 +690,10 @@ export class JoinBroker {
 		// A spawned agent is woken over ACP, never through a watcher.
 		if (this.#closed || this.isSpawned() || !this.check(token)) return null;
 		const joined = this.#joined as Joined;
-		joined.collected = true;
+		if (!joined.collected) {
+			joined.collected = true;
+			this.#contact(true);
+		}
 		this.#lease?.end("replaced");
 		let deliver!: () => void;
 		let end!: (how: "replaced" | "left" | "closed") => void;
@@ -871,16 +899,29 @@ export class JoinBroker {
 		}
 	}
 
+	/**
+	 * joined.json, atomically (a temp file, then a rename): a crash mid-write
+	 * leaves the last whole file, never a torn one restore would drop.
+	 */
 	#writeJoined(j: Joined, seen: number): void {
-		writeFileSync(
-			join(this.#deps.dir, JOINED_FILE),
-			JSON.stringify({
-				tokenHash: j.hash.toString("hex"),
-				who: j.who,
-				since: new Date(j.since).toISOString(),
-				seen: new Date(seen).toISOString(),
-			}),
-		);
+		const path = join(this.#deps.dir, JOINED_FILE);
+		const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+		try {
+			writeFileSync(
+				tmp,
+				JSON.stringify({
+					tokenHash: j.hash.toString("hex"),
+					who: j.who,
+					since: new Date(j.since).toISOString(),
+					seen: new Date(seen).toISOString(),
+					collected: j.collected,
+				}),
+			);
+			renameSync(tmp, path);
+		} catch (error) {
+			rmSync(tmp, { force: true });
+			throw error;
+		}
 		this.#seenWritten = seen;
 	}
 
@@ -902,6 +943,8 @@ export class JoinBroker {
 		};
 		if (!j.collected) {
 			this.#absence = setTimeout(lost, JOIN.expiryMs);
+			// Never what keeps the process alive (joined.json outlives it).
+			this.#absence.unref?.();
 			return;
 		}
 		const idle = () => {
@@ -963,8 +1006,9 @@ export class JoinBroker {
 			const j = this.#joined;
 			if (j && timingSafeEqual(hashOf(o.token), j.hash)) {
 				j.collected = true;
-				// The approved attach collected: a tool call.
-				this.#seen = this.#now();
+				// The approved attach collected: a tool call, and joined.json
+				// says so (a restart before it drops the join: S1).
+				this.#contact(true);
 				this.#arm();
 			} else {
 				return { state: "expired" };

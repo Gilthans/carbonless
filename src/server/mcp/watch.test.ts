@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture";
 import {
 	approvalWaitCommand,
+	loop,
 	parseSessionToken,
 	sessionToken,
 	UnsafeKeyError,
@@ -210,6 +211,18 @@ describe("the watch command", () => {
 			for (const line of [WAIT_REFUSED, WAIT_UNREACHABLE]) {
 				expect(line).toMatch(/^carbonless: [^'\\\n]+$/);
 			}
+		});
+
+		it("a fixed line that could end its single quotes is refused when the line is built", () => {
+			for (const line of [
+				"carbonless: it's down",
+				"carbonless: a\\b",
+				"carbonless: a\nb",
+			]) {
+				expect(() => loop("'x'", { refused: line }), line).toThrow(/Unsafe/);
+				expect(() => loop("'x'", { gaveUp: line }), line).toThrow(/Unsafe/);
+			}
+			expect(loop("'x'", { refused: WAIT_REFUSED })).toContain(WAIT_REFUSED);
 		});
 
 		it("refuses a key, origin, review id or request that could leave the quotes", () => {
