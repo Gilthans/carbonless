@@ -24,6 +24,7 @@ import {
 	shown,
 	version,
 } from "./fixture";
+import { COMPARE_MAX_LINES } from "./lineDiff";
 
 afterEach(() => {
 	cleanup();
@@ -345,6 +346,7 @@ describe("ArtifactsPage", () => {
 		const stray = version("01stray00000000000000000009", {
 			commit: "f00dfeed".padEnd(40, "0"),
 			attacher: "ai",
+			agent: "fake-acp",
 		});
 		serve(
 			reportAnswer({
@@ -363,7 +365,9 @@ describe("ArtifactsPage", () => {
 		renderPage();
 		const group = await screen.findByRole("region", { name: "Other commits" });
 		expect(group.textContent).toContain("f00dfee");
-		expect(within(group).getByLabelText("Attached by an agent")).toBeTruthy();
+		expect(
+			within(group).getByLabelText("Attached by dana's agent (fake-acp)"),
+		).toBeTruthy();
 		// Markable like any other artifact line.
 		expect(
 			within(group).getByRole("checkbox", { name: "Mark cluster reviewed" }),
@@ -440,5 +444,127 @@ describe("ArtifactsPage", () => {
 		const row = await screen.findByTestId("artifact-row");
 		expect(within(row).getByText(path)).toBeTruthy();
 		expect(row.querySelector("img[onerror]")).toBeNull();
+	});
+
+	it("names who attached each version: the reviewer, or their agent", async () => {
+		const mine = version("01mine00000000000000000001", {
+			side: "base",
+			commit: BASE,
+			reviewer: "octo",
+		});
+		const agents = version("01agnt00000000000000000002", {
+			attacher: "ai",
+			agent: "fake-acp",
+			reviewer: "dana",
+		});
+		serve(
+			response({
+				files: [
+					file(0, "perf/report.md", shown(mine), shown(agents), [
+						cluster("k1"),
+					]),
+				],
+			}),
+		);
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		expect(
+			within(within(row).getByTestId("artifact-before")).getByLabelText(
+				"Attached by octo",
+			),
+		).toBeTruthy();
+		expect(
+			within(within(row).getByTestId("artifact-after")).getByLabelText(
+				"Attached by dana's agent (fake-acp)",
+			),
+		).toBeTruthy();
+		// The picker's options name them too.
+		const options = within(within(row).getByLabelText("To"))
+			.getAllByRole("option")
+			.map((o) => o.textContent ?? "");
+		expect(options.some((o) => o.includes("dana's agent (fake-acp)"))).toBe(
+			true,
+		);
+		expect(options.some((o) => o.includes("octo"))).toBe(true);
+	});
+
+	it.each([
+		[500, "Could not save"],
+		[409, "The artifacts changed: reloaded"],
+	])(
+		"a refused mark (%i) never reads reviewed: rolled back, read again, said",
+		async (status, message) => {
+			const served = serve(reportAnswer(), {
+				post: () => json({ error: "Could not save" }, status),
+			});
+			const user = userEvent.setup();
+			renderPage();
+			const box = (await screen.findByRole("checkbox", {
+				name: "Mark cluster reviewed",
+			})) as HTMLInputElement;
+			await user.click(box);
+			expect((await screen.findByRole("alert")).textContent).toContain(message);
+			await waitFor(() =>
+				expect(
+					(
+						screen.getByRole("checkbox", {
+							name: "Mark cluster reviewed",
+						}) as HTMLInputElement
+					).checked,
+				).toBe(false),
+			);
+			// Read again from the server after the refusal.
+			await waitFor(() =>
+				expect(
+					served.calls.filter(
+						(c) => c.url === "/api/artifacts" && !c.init?.method,
+					).length,
+				).toBeGreaterThanOrEqual(2),
+			);
+		},
+	);
+
+	it("a comparison folds long unchanged runs, and unfolds them on demand", async () => {
+		const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+		const changed = [...lines];
+		changed[29] = "line 30 changed";
+		serve(reportAnswer(), {
+			blobs: {
+				[v3.id]: `${lines.join("\n")}\n`,
+				[v2.id]: `${changed.join("\n")}\n`,
+			},
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		await user.selectOptions(within(row).getByLabelText("From"), v3.id);
+		const compare = await within(row).findByTestId("artifact-compare");
+		expect(await within(compare).findByText("line 30 changed")).toBeTruthy();
+		// A few lines of context, never the whole file.
+		expect(within(compare).getByText("line 27")).toBeTruthy();
+		expect(within(compare).queryByText("line 5")).toBeNull();
+		expect(within(compare).queryByText("line 55")).toBeNull();
+		await user.click(
+			within(compare).getByRole("button", {
+				name: "Show 26 unchanged lines",
+			}),
+		);
+		expect(within(compare).getByText("line 5")).toBeTruthy();
+	});
+
+	it("a comparison over the line limit says so instead of diffing", async () => {
+		const big = `${Array.from({ length: COMPARE_MAX_LINES + 1 }, (_, i) => `l${i}`).join("\n")}\n`;
+		serve(reportAnswer(), {
+			blobs: { [v3.id]: big, [v2.id]: "short\n" },
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const row = await screen.findByTestId("artifact-row");
+		await user.selectOptions(within(row).getByLabelText("From"), v3.id);
+		const compare = await within(row).findByTestId("artifact-compare");
+		expect(
+			await within(compare).findByText("Too long to compare"),
+		).toBeTruthy();
+		expect(within(compare).queryByText("short")).toBeNull();
 	});
 });

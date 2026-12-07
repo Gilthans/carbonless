@@ -9,6 +9,15 @@ export interface DiffRow {
 	new?: number;
 }
 
+/** More lines than this on a side and the comparison isn't drawn (diff-match-patch's line mode holds 40,000). */
+export const COMPARE_MAX_LINES = 40_000;
+
+function lineCount(text: string): number {
+	let n = 0;
+	for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) n++;
+	return text.endsWith("\n") || text === "" ? n : n + 1;
+}
+
 const splitLines = (text: string): string[] => {
 	const lines = text.split("\n");
 	if (lines.at(-1) === "") lines.pop();
@@ -20,7 +29,18 @@ const splitLines = (text: string): string[] => {
  * character), every line of both shown: a version picker's comparison of
  * any two versions, read-only (marks are the shown pair's, by the server).
  */
-export function lineDiff(oldText: string, newText: string): DiffRow[] {
+export function lineDiff(
+	oldText: string,
+	newText: string,
+): DiffRow[] | "too-long" {
+	// Past it, diff-match-patch lumps the rest into one line: a diff that
+	// misleads. Said instead.
+	if (
+		lineCount(oldText) > COMPARE_MAX_LINES ||
+		lineCount(newText) > COMPARE_MAX_LINES
+	) {
+		return "too-long";
+	}
 	const dmp = new DiffMatchPatch();
 	const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(
 		oldText,

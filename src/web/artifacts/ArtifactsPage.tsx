@@ -1,6 +1,7 @@
 import "github-markdown-css/github-markdown-dark.css";
 import { HistoryIcon, PaperclipIcon } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
 import type { ArtifactsResponse } from "../../shared/artifacts";
 import type { Progress, StateChange } from "../../shared/types";
 import {
@@ -109,6 +110,12 @@ export function ArtifactsPage() {
 	const [unit, setUnit] = useUnit();
 	const data = query.data;
 	const marks = useMarks(data?.revision);
+	// Stable, so a mark re-renders only the rows whose data changed (memo).
+	const { mutate } = marks;
+	const mark = useCallback(
+		(changes: StateChange[]) => mutate(changes),
+		[mutate],
+	);
 	const pending = query.isPending;
 	const rows = data?.files.flatMap((f, i) =>
 		f.artifact.unplaced ? [] : [{ file: f, index: i }],
@@ -166,7 +173,7 @@ export function ArtifactsPage() {
 							file={file}
 							index={index}
 							writable={data?.writable ?? false}
-							onMark={(changes) => marks.mutate(changes)}
+							onMark={mark}
 						/>
 					))}
 					{others && others.length > 0 && (
@@ -180,7 +187,7 @@ export function ArtifactsPage() {
 									file={file}
 									index={index}
 									writable={data?.writable ?? false}
-									onMark={(changes) => marks.mutate(changes)}
+									onMark={mark}
 								/>
 							))}
 						</section>

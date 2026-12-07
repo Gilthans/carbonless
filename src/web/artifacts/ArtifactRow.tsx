@@ -9,9 +9,10 @@ import {
 	PersonIcon,
 	SparkleFillIcon,
 	UndoIcon,
+	UnfoldIcon,
 } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import type {
 	ArtifactFileView,
 	ArtifactShown,
@@ -52,18 +53,24 @@ const isMarkdown = (v: ArtifactVersion | null) =>
 	v?.mediaType === "text/markdown";
 
 /** A version's attacher as an icon: the reviewer or their agent. */
-function Attacher({ attacher }: { attacher: string }) {
-	return attacher === "ai" ? (
+function attacherName(v: ArtifactVersion): string {
+	if (v.attacher !== "ai") return v.reviewer;
+	return `${v.reviewer}'s agent${v.agent ? ` (${v.agent})` : ""}`;
+}
+
+function Attacher({ version }: { version: ArtifactVersion }) {
+	const label = `Attached by ${attacherName(version)}`;
+	return version.attacher === "ai" ? (
 		<LabeledIcon
 			icon={SparkleFillIcon}
-			label="Attached by an agent"
+			label={label}
 			size={12}
 			className="text-agent-ink"
 		/>
 	) : (
 		<LabeledIcon
 			icon={PersonIcon}
-			label="Attached by a person"
+			label={label}
 			size={12}
 			className="text-muted"
 		/>
@@ -123,7 +130,7 @@ function VersionCell(props: {
 			{v ? (
 				<>
 					<span className="font-mono text-ink-soft">{short(v.commit)}</span>
-					<Attacher attacher={v.attacher} />
+					<Attacher version={v} />
 					<RelativeTime iso={v.at} />
 					{!v.shared && (
 						<LabeledIcon
@@ -360,6 +367,14 @@ function TextCompare(props: { from: Source | null; to: Source | null }) {
 		(props.from !== null && from.isPending) ||
 		(props.to !== null && to.isPending);
 	const error = from.error ?? to.error;
+	// Diffed once per pair of texts, never on a re-render (a mark elsewhere).
+	const rows = useMemo(
+		() =>
+			from.data === undefined && to.data === undefined
+				? []
+				: lineDiff(from.data ?? "", to.data ?? ""),
+		[from.data, to.data],
+	);
 	if (pending) {
 		return (
 			<div aria-busy="true" className="space-y-2 p-3">
@@ -370,11 +385,104 @@ function TextCompare(props: { from: Source | null; to: Source | null }) {
 		);
 	}
 	if (error) return <ErrorMessage error={error} />;
-	const rows = lineDiff(from.data ?? "", to.data ?? "");
+	if (rows === "too-long") {
+		return <p className="px-3 py-2 text-xs text-warn">Too long to compare</p>;
+	}
 	if (rows.every((r) => r.kind === "same")) {
 		return <p className="px-3 py-2 text-xs text-muted">Identical</p>;
 	}
-	return <Lines rows={rows} />;
+	return <FoldedLines rows={rows} />;
+}
+
+/** Unchanged lines kept around each change (the rest fold). */
+const CONTEXT = 3;
+/** Rows drawn at a time; more on demand. */
+const ROWS_PAGE = 2000;
+
+type Piece = { rows: DiffRow[] } | { fold: DiffRow[]; at: number };
+
+/** Runs of unchanged rows longer than the context fold, at the edges too. */
+function foldRows(rows: readonly DiffRow[], context = CONTEXT): Piece[] {
+	const pieces: Piece[] = [];
+	let shown: DiffRow[] = [];
+	let i = 0;
+	while (i < rows.length) {
+		if (rows[i]?.kind !== "same") {
+			shown.push(rows[i] as DiffRow);
+			i++;
+			continue;
+		}
+		let j = i;
+		while (j < rows.length && rows[j]?.kind === "same") j++;
+		const run = rows.slice(i, j);
+		const keepBefore = i === 0 ? 0 : context;
+		const keepAfter = j === rows.length ? 0 : context;
+		if (run.length > keepBefore + keepAfter + 1) {
+			shown.push(...run.slice(0, keepBefore));
+			if (shown.length > 0) pieces.push({ rows: shown });
+			pieces.push({
+				fold: run.slice(keepBefore, run.length - keepAfter),
+				at: i + keepBefore,
+			});
+			shown = run.slice(run.length - keepAfter);
+		} else {
+			shown.push(...run);
+		}
+		i = j;
+	}
+	if (shown.length > 0) pieces.push({ rows: shown });
+	return pieces;
+}
+
+/** A comparison's rows, long unchanged runs folded behind a button, drawn a page at a time. */
+function FoldedLines({ rows }: { rows: DiffRow[] }) {
+	const pieces = useMemo(() => foldRows(rows), [rows]);
+	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+	const [limit, setLimit] = useState(ROWS_PAGE);
+	const out: ReactNode[] = [];
+	let drawn = 0;
+	for (const [i, piece] of pieces.entries()) {
+		if (drawn >= limit) break;
+		const list =
+			"rows" in piece ? piece.rows : open.has(piece.at) ? piece.fold : null;
+		if (list) {
+			const part = list.slice(0, limit - drawn);
+			drawn += part.length;
+			out.push(<Lines key={i} rows={part} />);
+		} else if ("fold" in piece) {
+			const n = piece.fold.length;
+			out.push(
+				<button
+					key={i}
+					type="button"
+					onClick={() => setOpen(new Set([...open, piece.at]))}
+					className="flex min-h-10 w-full items-center justify-center gap-1 bg-hunk text-xs text-hunk-ink hover:bg-overlay focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+				>
+					<UnfoldIcon size={14} aria-hidden />
+					{`Show ${n} unchanged ${n === 1 ? "line" : "lines"}`}
+				</button>,
+			);
+		}
+	}
+	const total = pieces.reduce(
+		(n, p) =>
+			n + ("rows" in p ? p.rows.length : open.has(p.at) ? p.fold.length : 0),
+		0,
+	);
+	return (
+		<div>
+			{out}
+			{drawn < total && (
+				<button
+					type="button"
+					onClick={() => setLimit(limit + ROWS_PAGE)}
+					className="flex min-h-10 w-full items-center justify-center text-xs text-muted hover:bg-overlay focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+				>
+					{`Show ${Math.min(ROWS_PAGE, total - drawn)} more lines`}
+				</button>
+			)}
+		</div>
+	);
 }
 
 /** A version picker option's text (plain: an option holds no markup). */
@@ -382,7 +490,7 @@ function optionText(v: ArtifactVersion, now: number): string {
 	return [
 		v.side,
 		short(v.commit),
-		v.attacher === "ai" ? "agent" : "person",
+		attacherName(v),
 		relativeTime(new Date(v.at), now),
 		...(v.shared ? [] : ["not shared"]),
 	].join(" · ");
@@ -414,7 +522,7 @@ function Picker(props: {
 	);
 }
 
-export function ArtifactRow(props: {
+export const ArtifactRow = memo(function ArtifactRow(props: {
 	file: ArtifactFileView;
 	/** Its position in ArtifactsResponse.files: the blob route's index. */
 	index: number;
@@ -585,4 +693,4 @@ export function ArtifactRow(props: {
 			)}
 		</article>
 	);
-}
+});
