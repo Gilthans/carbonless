@@ -409,7 +409,10 @@ clones and caches it can rebuild. A running `crb serve` prunes the
 rebuildable ones a few minutes after it starts, then daily
 (`src/server/diskCaches.ts`, CAR-338):
 
-- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `compile-cache/`: Node's compiled code, one folder every crb build
+  shares, so the first start after an update finds the dependencies it
+  kept compiled. Past 64 MB (dozens of updates), its entries go at once
+  and the next start compiles everything again.
 - `rereview/`: patch-set comparisons, one folder per engine version. A
   comparison not read for 30 days goes, or the least recently read while
   they pass 256 MB. A pruned comparison is computed again the next time
@@ -428,7 +431,7 @@ Home's own caches are kept apart from that upkeep (`src/server/home/started.ts`)
   moved. A file not written for two weeks goes on the next write; a file
   still in use is marked so hourly (`started/`) and never goes.
 
-Each running `crb serve` marks its own build's `compile-cache/` folder and
+Each running `crb serve` marks its `compile-cache/` folder and
 its engine version's `rereview/` folder as used when it starts and every
 hour. Another build's or version's folder goes only after a week with no
 serve using it, so a branch instance and the main one sharing a cache keep

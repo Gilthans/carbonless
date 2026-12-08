@@ -83,10 +83,13 @@ unit in [remote-machine.md](remote-machine.md) sets it):
 
 crb serve's start is traced step by step, from the process's start
 (`performance.timeOrigin`) on. `crb serve: listening` spans the whole start,
-its attributes saying whether Node's compile cache was found warm
+its attributes saying what Node's compile cache held at the start
 (`compile_cache.status`: `enabled`, `already_enabled`, `failed`, `disabled`;
-`compile_cache.entries`, the modules cached for this build and Node, 0 on a
-build's first start; `compile_cache.hit`), `node.version` and
+`compile_cache.entries`, the modules cached for this Node, 0 on a
+first start; `compile_cache.hit`, only "not empty": the cache is shared by
+every build, CAR-461, so it is true on nearly every start; the modules a
+start compiled are `startup: flush compile cache`'s entries less these),
+`node.version` and
 `os.platform`. Under it, a `startup: <step>` span per step, kept before the
 tracer exists (`src/server/startup.ts`) and written once it listens:
 
@@ -289,7 +292,7 @@ Global setup also points `NODE_COMPILE_CACHE` at one temp directory per
 run (removed at its end), so every crb of the run shares one compile
 cache, which the warm-up fills. Without it each test's own
 `XDG_CACHE_HOME` would leave crb's default cache
-(`$XDG_CACHE_HOME/carbonless/compile-cache/crb-<version>-<commit>`) empty
+(`$XDG_CACHE_HOME/carbonless/compile-cache/shared`) empty
 at every start;
 `e2e/fixtures.spec.ts` checks both paths.
 

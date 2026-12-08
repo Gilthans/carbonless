@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { enableCompileCache } from "node:module";
-import { join } from "node:path";
 import {
+	adoptBuildFolder,
+	compileCacheDir,
 	compileCacheEntries,
-	compileCacheName,
-	compileCacheRoot,
 	compileCacheStatusName,
 } from "./server/compileCache.js";
 import { cacheDir } from "./server/paths.js";
@@ -19,8 +18,9 @@ const serving = process.argv[2] === "serve";
 // else loads, hence this small entry and main.js behind it. Node checks
 // each entry against its module's source (and keeps a directory per Node
 // version), so a new crb or Node never runs stale code from it. One folder
-// per crb build (compileCache.ts): a later crb serve deletes the folders of
-// other builds (diskCaches.ts, CAR-338), as Node never prunes it.
+// every crb build shares (compileCache.ts, CAR-461): an update's first start
+// finds the code of the dependencies it kept. crb serve bounds it
+// (diskCaches.ts, CAR-338), as Node never prunes it.
 // $NODE_COMPILE_CACHE, when set, has Node turn it on before this runs, and
 // $NODE_DISABLE_COMPILE_CACHE keeps it off. A cache that can't be turned on
 // (unwritable directory, …) is only slower, never a failed start.
@@ -29,11 +29,18 @@ const serving = process.argv[2] === "serve";
 // (biome-plugins/no-static-private-method.grit).
 startupStep("compile cache", () => {
 	try {
-		const cache = enableCompileCache(
-			join(compileCacheRoot(cacheDir()), compileCacheName()),
-		);
-		// crb serve's trace says whether this start found its modules
-		// compiled (a build's first start compiles them all).
+		// Node's own cache, set or off: nothing of crb's to move.
+		if (
+			!process.env.NODE_COMPILE_CACHE &&
+			!process.env.NODE_DISABLE_COMPILE_CACHE
+		) {
+			adoptBuildFolder(cacheDir());
+		}
+		const cache = enableCompileCache(compileCacheDir(cacheDir()));
+		// crb serve's trace says how many modules the cache held at the
+		// start (none on a first start, or after the folder was pruned
+		// whole); `hit` is only "not empty". What this start compiled is
+		// the flush's count (main.ts) less this one.
 		if (serving) {
 			const entries = cache.directory
 				? compileCacheEntries(cache.directory)
