@@ -35,6 +35,7 @@ import {
 	type AgentThread,
 } from "../shared/agent";
 import { IMAGE_MAX_BYTES } from "../shared/imageTypes";
+import { MERMAID_MAX_BYTES } from "../shared/mermaidPath";
 import { DEFAULT_QUESTIONS } from "../shared/quickQuestions";
 import type {
 	CommentsView,
@@ -423,6 +424,148 @@ describe("API", () => {
 		expect(bad.json().keys).toEqual([key, "k2"]);
 		const view: ReviewView = await get("/api/review");
 		expect(view.progress.clusters.reviewed).toBe(0);
+	});
+
+	describe("POST /review/layout (CAR-240)", () => {
+		/** a.txt's two clusters: lines 2 and 26, each a removed and an added line. */
+		const aRows = async () => {
+			const view: ReviewView = await get("/api/review");
+			const a = view.files.find((f) => f.path === "a.txt");
+			if (!a) throw new Error("no a.txt");
+			return { view, a };
+		};
+		/** The types of the events in the reviewer's progress ref (none: no ref). */
+		const progressTypes = async () => {
+			const info: SessionInfo = await get("/api/session");
+			const clone = clonePath(info.pr.owner, info.pr.repo);
+			const ref = execFileSync(
+				"git",
+				[
+					"for-each-ref",
+					"--format=%(refname)",
+					`refs/crb/reviews/${id}/reviewers/`,
+				],
+				{ cwd: clone, encoding: "utf8", env: testGitEnv() },
+			)
+				.split("\n")
+				.find((r) => r.endsWith("/progress"));
+			if (!ref) return [];
+			return (await new RefStore(clone).readEvents(ref)).map((e) => e.type);
+		};
+
+		it("splits a cluster: the view has the layout and one more cluster; marks untouched", async () => {
+			const { view } = await aRows();
+			const total = view.progress.clusters.total;
+			const res = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "split", from: ["o", 2], to: ["o", 2] },
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			const after: ReviewView = res.json();
+			expect(after.patchset).toBe(1);
+			expect(after.files.find((f) => f.path === "a.txt")?.layout).toEqual({
+				cuts: expect.arrayContaining([{ o: null, n: 2, by: "h" }]),
+				joins: [],
+			});
+			expect(after.progress.clusters.total).toBe(total + 1);
+			expect(after.progress.clusters.reviewed).toBe(0);
+			expect((await get("/api/review")).progress.clusters.total).toBe(
+				total + 1,
+			);
+		});
+
+		it("400 refused naming ids, writing nothing", async () => {
+			const { view } = await aRows();
+			const res = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "merge", ids: ["o2", "o999"] },
+			});
+			expect(res.statusCode).toBe(400);
+			expect(res.json()).toMatchObject({
+				error: expect.stringContaining("o999"),
+				reason: expect.stringContaining("o999"),
+				ids: ["o999"],
+			});
+			const unknown = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "nope.txt",
+				edit: { op: "reset" },
+			});
+			expect(unknown.statusCode).toBe(400);
+			expect(unknown.json().reason).toBeTruthy();
+			// Nothing started: no patch set, no layout in the progress ref.
+			const types = await progressTypes();
+			expect(types).not.toContain("patchset-started");
+			expect(types).not.toContain("cluster-layout");
+			expect((await get("/api/session")).patchset).toBeNull();
+		});
+
+		it("409 stale on a revision the session isn't on", async () => {
+			const res = await post("/api/review/layout", {
+				revision: "f".repeat(64),
+				path: "a.txt",
+				edit: { op: "reset" },
+			});
+			expect(res.statusCode).toBe(409);
+			expect(res.json()).toEqual({ error: "stale" });
+		});
+
+		const row = (r: unknown) => ({
+			revision: "x",
+			path: "a.txt",
+			edit: { op: "split", from: r, to: ["n", 2] },
+		});
+		it.each([
+			["no body", undefined],
+			["no revision", { path: "a.txt", edit: { op: "reset" } }],
+			["no path", { revision: "x", edit: { op: "reset" } }],
+			["path not a string", { revision: "x", path: 5, edit: { op: "reset" } }],
+			[
+				"path over 4096",
+				{ revision: "x", path: "p".repeat(4097), edit: { op: "reset" } },
+			],
+			["no edit", { revision: "x", path: "a.txt" }],
+			["unknown op", { revision: "x", path: "a.txt", edit: { op: "undo" } }],
+			["a row not an array", row("n2")],
+			["a row of three", row(["n", 2, 3])],
+			["a row's side", row(["x", 2])],
+			["a row's line a fraction", row(["n", 1.5])],
+			["a row's line a string", row(["n", "2"])],
+			["a row's line zero", row(["n", 0])],
+			[
+				"ids not an array",
+				{ revision: "x", path: "a.txt", edit: { op: "merge", ids: "o2" } },
+			],
+			[
+				"an id not a string",
+				{ revision: "x", path: "a.txt", edit: { op: "merge", ids: [2, 3] } },
+			],
+			[
+				"an id over 100",
+				{
+					revision: "x",
+					path: "a.txt",
+					edit: { op: "merge", ids: ["o2", "o".repeat(101)] },
+				},
+			],
+			[
+				"over 2000 ids",
+				{
+					revision: "x",
+					path: "a.txt",
+					edit: {
+						op: "merge",
+						ids: Array.from({ length: 2001 }, (_, i) => `n${i + 1}`),
+					},
+				},
+			],
+		])("400 on a bad body (%s)", async (_, body) => {
+			const res = await post("/api/review/layout", body);
+			expect(res.statusCode).toBe(400);
+			expect(res.json().error).toBeTruthy();
+		});
 	});
 
 	it("records part of a cluster reviewed: the cluster stays unreviewed with those lines", async () => {
@@ -3595,6 +3738,26 @@ describe("API", () => {
 			expect((await inject("/api/rereview?from=1&to=9")).statusCode).toBe(404);
 		});
 
+		it("POST /review/layout on the viewed head starts PS2; on PS1 is 409 stale (CAR-240)", async () => {
+			const { ps1, newHead } = await setup();
+			await answered(1, newHead);
+			const view: ReviewView = await get(`/api/review?head=${newHead}`);
+			const started = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "split", from: ["o", 2], to: ["o", 2] },
+			});
+			expect(started.statusCode, started.body).toBe(200);
+			expect((started.json() as ReviewView).patchset).toBe(2);
+			const stale = await post("/api/review/layout", {
+				revision: ps1.revision,
+				path: "a.txt",
+				edit: { op: "reset" },
+			});
+			expect(stale.statusCode).toBe(409);
+			expect(stale.json()).toEqual({ error: "stale" });
+		});
+
 		it("GET /review?head= views the head; ?patchset= an earlier one read-only; hunks?from= the since view; writes against PS1 are 409 stale", async () => {
 			const { ps1, key, newHead } = await setup();
 			await answered(1, newHead);
@@ -4832,6 +4995,9 @@ describe("blob route", () => {
 		]);
 	const SVG =
 		'<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>\n';
+	const MMD_OLD = "graph TD\n  A --> B\n";
+	/** HTML in a label: served as text, never as markup. */
+	const MMD_NEW = 'graph TD\n  A --> C["<script>x()</script>"]\n';
 	let pr: PrFixture;
 	let registry: SessionRegistry;
 	let id: string;
@@ -4842,7 +5008,10 @@ describe("blob route", () => {
 
 	beforeEach(async () => {
 		pr = createPrFixture({
-			base: { binary: { "pic.png": png(1), "old.png": png(2, 42) } },
+			base: {
+				binary: { "pic.png": png(1), "old.png": png(2, 42) },
+				files: { "flow.mmd": MMD_OLD },
+			},
 			pr: {
 				rename: { "old.png": "moved.png" },
 				binary: {
@@ -4855,6 +5024,8 @@ describe("blob route", () => {
 					"logo.svg": SVG,
 					"svg.dat": SVG,
 					"page.dat": "<!DOCTYPE html><html><body>hi</body></html>\n",
+					"flow.mmd": MMD_NEW,
+					"big.mermaid": `graph TD\n${"%% x\n".repeat(MERMAID_MAX_BYTES / 4)}`,
 				},
 			},
 		});
@@ -4996,6 +5167,26 @@ describe("blob route", () => {
 		expect(res.headers["referrer-policy"]).toBe("no-referrer");
 		expect(res.headers["x-content-type-options"]).toBe("nosniff");
 		expect(res.body).toBe(SVG);
+	});
+
+	it("a Mermaid file's sides as plain text, nosniff, cached by oid; over its cap 413 (CAR-436)", async () => {
+		for (const [side, text] of [
+			["old", MMD_OLD],
+			["new", MMD_NEW],
+		] as const) {
+			const res = await blob("flow.mmd", `side=${side}`);
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.body).toBe(text);
+			expect(res.headers).toMatchObject({
+				"content-type": "text/plain; charset=utf-8",
+				"x-content-type-options": "nosniff",
+				"cache-control": "private, max-age=31536000, immutable",
+				"content-security-policy": "frame-ancestors 'none'",
+			});
+		}
+		const big = await blob("big.mermaid");
+		expect(big.statusCode).toBe(413);
+		expect(big.headers["cache-control"]).toBeUndefined();
 	});
 
 	it("unknown extension: 415 without sniff=1; with sniff=1 a PNG signature serves image/png; an SVG or HTML body is 415 even with sniff=1", async () => {

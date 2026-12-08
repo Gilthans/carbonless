@@ -1,3 +1,4 @@
+import type { StoredLayout } from "../../shared/layout.js";
 import {
 	contains,
 	intersect,
@@ -537,6 +538,12 @@ export interface ProgressState {
 	 * (CAR-139), never written again.
 	 */
 	placed: ThreadPlacedEvent[];
+	/**
+	 * Each patch set's stored cluster layouts (CAR-240), by its snapshot
+	 * id, then by path: the latest `cluster-layout` or `layout-carried`
+	 * of each file. Raw: read against the diff by layout.ts. Never a mark.
+	 */
+	layouts: Map<string, Map<string, StoredLayout>>;
 }
 
 /**
@@ -675,8 +682,14 @@ export function foldProgress(
 	let legacyCount = 0;
 	ordered.forEach((e, i) => {
 		if (!isLegacyMark(e)) {
-			if (e.type === "line-marks" || e.type === "marks-carried") after.push(e);
-			else before.push(e);
+			if (
+				e.type === "line-marks" ||
+				e.type === "marks-carried" ||
+				e.type === "cluster-layout" ||
+				e.type === "layout-carried"
+			) {
+				after.push(e);
+			} else before.push(e);
 			return;
 		}
 		if (
@@ -741,8 +754,43 @@ export function foldProgress(
 	}
 
 	// Phase 2: in order.
+	const layouts = new Map<string, Map<string, StoredLayout>>();
+	const layoutsOf = (revision: string) => {
+		let out = layouts.get(revision);
+		if (!out) {
+			out = new Map();
+			layouts.set(revision, out);
+		}
+		return out;
+	};
 	for (const e of after) {
 		switch (e.type) {
+			// Layouts set boundaries only, never a mark (principle 2): the
+			// latest per (patch set, path) wins, a reset (both null) deletes.
+			case "cluster-layout": {
+				if (e.by !== "human" && e.by !== "ai") break;
+				if (!marks.has(e.patchset)) break;
+				if (e.cuts === null && e.joins === null) {
+					layouts.get(e.patchset)?.delete(e.path);
+				} else {
+					layoutsOf(e.patchset).set(e.path, {
+						cuts: e.cuts ?? [],
+						joins: e.joins ?? [],
+					});
+				}
+				break;
+			}
+			case "layout-carried": {
+				if (e.by !== "auto" || e.from >= e.to) break;
+				const from = byNumber.get(e.from);
+				const to = byNumber.get(e.to);
+				if (!from || !to) break;
+				const target = layoutsOf(to.revision);
+				for (const file of e.files) {
+					target.set(file.path, { cuts: file.cuts, joins: file.joins });
+				}
+				break;
+			}
 			case "line-marks": {
 				if (e.by !== "human") break;
 				const target = marks.get(e.patchset);
@@ -891,6 +939,7 @@ export function foldProgress(
 		unchecked,
 		sinceMarks: read.sinceMarks,
 		placed: read.placed,
+		layouts,
 	};
 }
 

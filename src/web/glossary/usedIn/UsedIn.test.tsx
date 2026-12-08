@@ -168,6 +168,10 @@ const toggleOf = (path: string) =>
 	fileBox(path).querySelector(
 		'[data-testid="used-in-file-toggle"]',
 	) as HTMLElement;
+const headerOf = (path: string) =>
+	fileBox(path).querySelector(
+		'[data-testid="used-in-file-header"]',
+	) as HTMLElement;
 const openFile = (path: string) => fireEvent.click(toggleOf(path));
 const rowsIn = (path: string) =>
 	fileBox(path).querySelectorAll('[data-testid="used-in-row"]');
@@ -206,7 +210,7 @@ describe("UsedInSection", () => {
 		for (const path of ["a.ts", "b.ts"]) {
 			expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
 			expect(toggleOf(path)).toHaveAccessibleName(`${path} 1 place`);
-			expect(toggleOf(path)).toHaveTextContent(`${path}1`);
+			expect(headerOf(path)).toHaveTextContent(`${path}1`);
 			expect(rowsIn(path)).toHaveLength(0);
 		}
 		expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
@@ -224,6 +228,74 @@ describe("UsedInSection", () => {
 		openFile("a.ts");
 		expect(toggleOf("a.ts")).toHaveAttribute("aria-expanded", "false");
 		expect(rowsIn("a.ts")).toHaveLength(0);
+	});
+
+	it("a file's header toggles on a click anywhere on it (its path too); its chevron toggles once", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "src/deep/a.ts")]), section());
+		await (await gh.next()).answer({ 0: "an Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		const path = "src/deep/a.ts";
+		const scroller = fileBox(path).querySelector(
+			'[data-testid="used-in-file-path"]',
+		) as HTMLElement;
+		expect(scroller).toHaveTextContent(path);
+		expect(scroller).toHaveAccessibleName(`Path: ${path}`);
+		fireEvent.click(scroller);
+		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "true");
+		fireEvent.click(headerOf(path));
+		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "false");
+		// The chevron's click doesn't reach the header too (no double flip).
+		fireEvent.click(toggleOf(path));
+		expect(toggleOf(path)).toHaveAttribute("aria-expanded", "true");
+		expect(rowsIn(path)).toHaveLength(1);
+	});
+
+	it("a mouse drag that selects the path, or a mouse that moved, doesn't toggle the file; a touch's tap always does", async () => {
+		const gh = stubHunks();
+		show(clientWith([file(0, "src/deep/a.ts")]), section());
+		await (await gh.next()).answer({ 0: "an Entity" });
+		await vi.waitFor(() => screen.getByTestId("used-in-summary"));
+		const path = "src/deep/a.ts";
+		const scroller = fileBox(path).querySelector(
+			'[data-testid="used-in-file-path"]',
+		) as HTMLElement;
+		const down = (pointerType: string, clientX = 10, clientY = 10) =>
+			fireEvent.pointerDown(scroller, { pointerType, clientX, clientY });
+		const selection = window.getSelection() as Selection;
+		const select = () => {
+			const range = document.createRange();
+			range.selectNodeContents(scroller);
+			selection.removeAllRanges();
+			selection.addRange(range);
+		};
+		const expanded = (open: boolean) =>
+			expect(toggleOf(path)).toHaveAttribute("aria-expanded", String(open));
+		// A mouse selecting the path to copy it: the mouseup's click toggles nothing.
+		select();
+		down("mouse");
+		fireEvent.click(scroller, { clientX: 10, clientY: 10 });
+		expanded(false);
+		selection.removeAllRanges();
+		// A mouse that moved past the slop: no toggle; one that stayed: toggles.
+		down("mouse");
+		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
+		expanded(false);
+		down("mouse");
+		fireEvent.click(scroller, { clientX: 12, clientY: 11 });
+		expanded(true);
+		// A touch's click is a tap (the platform drops a pan's): it toggles even
+		// with its point moved (touch adjustment) or a long press's selection.
+		select();
+		down("touch");
+		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
+		expanded(false);
+		selection.removeAllRanges();
+		// A mouse down that a touch pan's cancel follows: forgotten, not stale.
+		down("mouse");
+		fireEvent.pointerCancel(scroller);
+		fireEvent.click(scroller, { clientX: 30, clientY: 10 });
+		expanded(true);
 	});
 
 	it("Open all opens every file and turns to Close all; Close all closes them; one file closed again: Open all", async () => {

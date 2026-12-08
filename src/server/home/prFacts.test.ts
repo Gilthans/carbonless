@@ -109,6 +109,19 @@ describe("mapPrNode", () => {
 		).toBe("passing");
 	});
 
+	it('maps GitHub\'s createdAt; a node without one reads as "" (CAR-453)', () => {
+		const node = homePr({
+			repo: "acme/api",
+			number: 3,
+			author: "a",
+			created: iso(NOW - 3 * DAY),
+			updatedAt: iso(NOW),
+		});
+		expect(mapPrNode("acme", "api", node)?.createdAt).toBe(iso(NOW - 3 * DAY));
+		const { createdAt: _, ...without } = node;
+		expect(mapPrNode("acme", "api", without)?.createdAt).toBe("");
+	});
+
 	it("a merged PR's closedAt is its merge time; odd nodes are skipped", () => {
 		const merged = homePr({
 			repo: "acme/api",

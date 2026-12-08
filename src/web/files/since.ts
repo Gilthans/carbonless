@@ -1,22 +1,27 @@
+import { layoutViews } from "../../shared/layoutMarks";
+import { intersect, size } from "../../shared/lineRanges";
 import {
 	crossedCount,
+	marksOf,
 	reviewedCount,
 	type SinceUnit,
-	sinceUnits,
 } from "../../shared/pieces";
 import { fileFlags, withoutWhitespaceOnly } from "../../shared/progress";
 import { overlayCarries } from "../../shared/rereview/overlay";
+import { sinceProgress, unitsOf } from "../../shared/rereview/sinceProgress";
 import type {
 	ClusterView,
 	FileView,
 	MarkdownSkipped,
-	Progress,
 	RereviewAnswer,
 	ReviewView,
 	StateChange,
 } from "../../shared/types";
 import { overlayReview, type PendingChange } from "./stateSync";
 import type { Unit } from "./unit";
+
+// The page's and the agent's `progress` (CAR-451) share these.
+export { sinceProgress, unitsOf };
 
 /**
  * The review to show: the engine's provisional carries laid over the
@@ -87,28 +92,12 @@ export interface FileSince {
 	};
 	/** Its units not marked yet: how many, and their lines. */
 	left: { units: number; lines: number };
-}
-
-/**
- * The since view's units under the view's marks (sinceUnits): only what
- * it shows (CAR-444), or, `full` (the full diff's per-file state: its
- * dots and "needs eyes"), every rest too, as the full diff shows every
- * unreviewed line (principle 2). Without an interdiff the since view shows
- * whole clusters: every rest.
- */
-export function unitsOf(
-	answer: RereviewAnswer,
-	view: ReviewView,
-	full = false,
-): SinceUnit[] {
-	const viewFiles = new Map(view.files.map((f) => [f.index, f]));
-	return sinceUnits(
-		answer.files,
-		answer.from,
-		(index) => viewFiles.get(index)?.clusters ?? [],
-		view.sinceMarks,
-		full || answer.interdiff !== "available" ? "all" : "shown",
-	);
+	/**
+	 * It has units at all, marked or not: it changed in this comparison,
+	 * so with nothing left it was read here, never "unchanged since"
+	 * (eyesOf, CAR-445).
+	 */
+	changed?: true;
 }
 
 /**
@@ -198,6 +187,54 @@ export function unitsFinish(
 	return !left(overlayReview(view, pending));
 }
 
+const rangesSize = (r: readonly (readonly [number, number])[] = []) =>
+	r.reduce((n, [a, b]) => n + (b - a), 0);
+
+/**
+ * Whether `changes` only add marks to the view (ticks, cross-offs), never
+ * take any away (an untick, a reset): a deferred move-on judges only
+ * those (CAR-445). A cluster counts its marked lines, a since mark its
+ * marked lines on both sides.
+ */
+export function marksMore(
+	view: ReviewView,
+	changes: readonly StateChange[],
+): boolean {
+	const clusters = new Map(
+		view.files.flatMap((f) => f.clusters.map((c) => [c.key, c] as const)),
+	);
+	return changes.every((change) => {
+		if (change.sinceMark) {
+			const m = change.sinceMark;
+			const was = view.sinceMarks?.find(
+				(s) => s.since === m.since && s.path === m.path,
+			);
+			const size = (x: typeof m | undefined) =>
+				x
+					? rangesSize(x.reviewed.old) +
+						rangesSize(x.reviewed.new) +
+						rangesSize(x.crossed.old) +
+						rangesSize(x.crossed.new)
+					: 0;
+			return size(m) > size(was);
+		}
+		const c = clusters.get(change.key);
+		if (!c) return false;
+		const marked = (
+			state: ClusterView["state"],
+			reviewed?: readonly (readonly [number, number])[],
+			crossed?: readonly (readonly [number, number])[],
+		) =>
+			state === "unreviewed"
+				? rangesSize(reviewed) + rangesSize(crossed)
+				: c.lines;
+		return (
+			marked(change.state, change.reviewedLines, change.crossedLines) >
+			marked(c.state, c.reviewedLines, c.crossedLines)
+		);
+	});
+}
+
 /**
  * What the engine says, by file index, over the view's files and marks.
  * With "Ignore whitespace" on, a file's counts leave its whitespace-only
@@ -253,7 +290,14 @@ export function sinceByFile(
 	);
 	for (const u of counted) {
 		const info = out.get(u.index);
-		if (!info || u.state !== "unreviewed") continue;
+		if (!info) continue;
+		// Counted units, as the header counts them: with "Ignore whitespace"
+		// on, whitespace-only units next to other changes are left out, but
+		// a file changed here by whitespace alone keeps them all
+		// (countedFileUnits), so it is still `changed`: "read since" once
+		// marked, never "unchanged since".
+		info.changed = true;
+		if (u.state !== "unreviewed") continue;
 		info.counts[u.kind]++;
 		info.left.units++;
 		info.left.lines += u.open;
@@ -343,16 +387,42 @@ function toReadByFile(
 	const kinds = new Map(
 		answer.files.flatMap((f) => f.clusters.map((c) => [c.key, c.kind])),
 	);
+	const toRead = (c: ClusterView) => {
+		const kind = kinds.get(c.key);
+		return (kind === "reworked" || kind === "new") && c.state === "unreviewed";
+	};
+	const open = (c: ClusterView) => c.lines - reviewedCount(c) - crossedCount(c);
 	return view.files.map((whole) => {
 		const file = ignoreWhitespace ? withoutWhitespaceOnly(whole) : whole;
 		let count = 0;
-		for (const c of file.clusters) {
-			const kind = kinds.get(c.key);
-			if ((kind !== "reworked" && kind !== "new") || c.state !== "unreviewed") {
-				continue;
+		// Under a custom layout the full diff's boxes are its layout clusters
+		// (CAR-240): one to read while any of its parts' clusters is, its
+		// lines those parts' lines not marked yet.
+		const views = layoutViews(file);
+		if (views) {
+			for (const c of file.clusters) {
+				if (c.kind !== "lines" && toRead(c))
+					count += unit === "lines" ? open(c) : 1;
 			}
-			count +=
-				unit === "lines" ? c.lines - reviewedCount(c) - crossedCount(c) : 1;
+			for (const lv of views) {
+				const parts = lv.parts.filter((p) => toRead(p.whole));
+				if (parts.length === 0 || lv.view.state !== "unreviewed") continue;
+				if (unit !== "lines") {
+					count += 1;
+					continue;
+				}
+				for (const { whole: c, lines } of parts) {
+					const marks = marksOf(c);
+					count +=
+						size(lines) -
+						size(intersect(marks.reviewed, lines)) -
+						size(intersect(marks.crossed, lines));
+				}
+			}
+			return { index: whole.index, count };
+		}
+		for (const c of file.clusters) {
+			if (toRead(c)) count += unit === "lines" ? open(c) : 1;
 		}
 		return { index: whole.index, count };
 	});
@@ -393,38 +463,6 @@ export function fullDiffToRead(
 }
 
 /**
- * The since view's progress (owner: "the progress bar should also be
- * related to the current view"): its units in the clusters unit, their
- * shown lines in lines, the files with any in files.
- */
-export function sinceProgress(units: readonly SinceUnit[]): Progress {
-	const clusters = { total: 0, reviewed: 0, crossedOff: 0 };
-	const lines = { total: 0, reviewed: 0, crossedOff: 0 };
-	const byFile = new Map<number, SinceUnit[]>();
-	for (const u of units) {
-		clusters.total++;
-		lines.total += u.lines;
-		if (u.state === "reviewed") {
-			clusters.reviewed++;
-			lines.reviewed += u.lines;
-		} else if (u.state === "crossed-off") {
-			clusters.crossedOff++;
-			lines.crossedOff += u.lines;
-		}
-		byFile.set(u.index, [...(byFile.get(u.index) ?? []), u]);
-	}
-	const files = { total: 0, reviewed: 0, crossedOff: 0, done: 0 };
-	for (const list of byFile.values()) {
-		files.total++;
-		const done = list.every((u) => u.state !== "unreviewed");
-		if (done) files.done++;
-		if (list.every((u) => u.state === "crossed-off")) files.crossedOff++;
-		else if (done) files.reviewed++;
-	}
-	return { clusters, lines, files };
-}
-
-/**
  * The file as the since view counts it (its header meter and sentence):
  * one cluster per unit, with the unit's lines and state.
  */
@@ -444,7 +482,9 @@ export function unitsFile(
 		lines: u.lines,
 		state: u.state,
 	}));
-	return { ...file, clusters, ...fileFlags(clusters) };
+	// Units, not the snapshot's clusters: no layout reads them.
+	const { layout: _, ...rest } = file;
+	return { ...rest, clusters, ...fileFlags(clusters) };
 }
 
 /**
@@ -470,7 +510,7 @@ export function liveToRead(
 }
 
 /** The tree's dot for a file in a comparison (eyesOf). */
-export type Eyes = "read" | "carried" | "unchanged";
+export type Eyes = "read" | "carried" | "unchanged" | "readSince";
 
 /**
  * The tree's dot for a file in a comparison the engine has answered:
@@ -478,8 +518,11 @@ export type Eyes = "read" | "carried" | "unchanged";
  * `since` was counted with: the since view's own, or the full diff's
  * every rest; or a conflict); "unchanged" when nothing of the since view
  * is left but the full diff still has unreviewed lines (unchanged since
- * the compared patch set, never reviewed there: not carried, CAR-444);
- * "carried" when nothing is left anywhere; null without an answer for it.
+ * the compared patch set, never reviewed there: not carried, CAR-444),
+ * or "readSince" when the file did change here and the reviewer marked
+ * all of that (CAR-445: a changed file is never "unchanged since");
+ * "carried" when
+ * nothing is left anywhere; null without an answer for it.
  */
 export function eyesOf(
 	_file: FileView,
@@ -489,7 +532,13 @@ export function eyesOf(
 	if (since.conflict || since.left.units > 0) {
 		return "read";
 	}
-	return since.unreviewed === true ? "unchanged" : "carried";
+	if (since.unreviewed !== true) return "carried";
+	// `changed` counts as the header does (countedFileUnits): with "Ignore
+	// whitespace" on, a file whose only change since is whitespace still
+	// counts as changed, so it never reads "unchanged since".
+	return since.changed === true || since.fileLevelSince === true
+		? "readSince"
+		: "unchanged";
 }
 
 /**

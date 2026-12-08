@@ -20,6 +20,8 @@ export interface PrFacts {
 	headOid: string;
 	/** GitHub's `updatedAt`: any push, comment, review or state change. */
 	updatedAt: string;
+	/** GitHub's `createdAt`: when the PR was opened; "" when GitHub gave none. */
+	createdAt: string;
 	checks: HomeRow["checks"];
 	decision: HomeRow["decision"];
 	unresolvedThreads: number;

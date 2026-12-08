@@ -4,13 +4,7 @@
  * The config routes are machine-wide, not the review's.
  */
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import {
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
 	AGENT_POLL_MS,
 	type AgentCheck,
@@ -38,6 +32,7 @@ import {
 	reviewApiPath,
 } from "../api";
 import type { Placements } from "../files/threadPlacement";
+import { hiddenRead, useHiddenTick } from "../hiddenPoll";
 
 const json = (method: string, body?: unknown): RequestInit => ({
 	method,
@@ -128,7 +123,8 @@ export function agentPollMs(
  * only a changed answer moves the chip's dot. Hidden tabs skip the ticks
  * (refetchIntervalInBackground), never the interval itself: an answer
  * landing while hidden must not stop the poll. A hidden tab polls only
- * useHiddenJoinPoll's light route.
+ * useHiddenJoinPoll's light route, and shown again it reads at once
+ * (focus refetch, and installHiddenPolling).
  */
 export const agentStatusQuery = queryOptions({
 	queryKey: ["agent"],
@@ -140,25 +136,8 @@ export const agentStatusQuery = queryOptions({
 	staleTime: AGENT_BUSY_POLL_MS,
 });
 
-/** A hidden tab's join poll. */
-export const AGENT_HIDDEN_POLL_MS = 15_000;
-
 /** What the hidden tab's poll answers: a pending request, the last leave. */
 export type JoinPoll = Pick<AgentStatus, "joinRequest" | "left">;
-
-/**
- * `GET /api/r/<id>/agent/join`: a pure lookup on the server (it never
- * opens the review, counts as a use, or wakes its agent).
- */
-const joinPollQuery = queryOptions({
-	queryKey: ["agent-join"],
-	queryFn: () => review<JoinPoll>("agent/join"),
-	refetchInterval: AGENT_HIDDEN_POLL_MS,
-	refetchIntervalInBackground: true,
-	refetchOnWindowFocus: false,
-	retry: false,
-	staleTime: 0,
-});
 
 const subscribeVisibility = (onChange: () => void) => {
 	document.addEventListener("visibilitychange", onChange);
@@ -173,21 +152,27 @@ function useTabHidden(): boolean {
 
 /**
  * While the tab is hidden (and the review has an agent): whether a session
- * asks to join, read every AGENT_HIDDEN_POLL_MS from the light route.
- * `undefined` while visible, or before its first answer since hidden.
+ * asks to join, read from the light route `GET /api/r/<id>/agent/join` (a
+ * pure lookup on the server: it never opens the review, counts as a use,
+ * or wakes its agent) once every HIDDEN_POLL_MS of the hidden spell
+ * (useHiddenTick), never at the hide (CAR-421). Each tick is its own key,
+ * so an earlier tick's (or spell's) answer never counts. `undefined` while
+ * visible, or before the spell's first answer.
  */
 export function useHiddenJoinPoll(on: boolean): JoinPoll | undefined {
 	const hidden = useTabHidden();
-	const poll = useQuery({ ...joinPollQuery, enabled: on && hidden });
-	// When this hidden spell began, noted in the render that sees the tab
-	// hide: an answer from an earlier spell never counts, not even for that
-	// render.
-	const since = useRef<number | null>(null);
-	if (!hidden) since.current = null;
-	else if (since.current === null) since.current = Date.now();
-	return on && hidden && poll.dataUpdatedAt >= (since.current ?? 0)
-		? poll.data
-		: undefined;
+	const tick = useHiddenTick();
+	const live = on && hidden && tick > 0;
+	const poll = useQuery({
+		queryKey: ["agent-join", tick],
+		queryFn: () => hiddenRead(() => review<JoinPoll>("agent/join")),
+		enabled: live,
+		retry: false,
+		refetchOnWindowFocus: false,
+		staleTime: Number.POSITIVE_INFINITY,
+		gcTime: 0,
+	});
+	return live ? poll.data : undefined;
 }
 
 /** What an Approve or Deny of a join request came to. */
@@ -272,6 +257,13 @@ export function mcpLine(
 /** The sentence a session is told to join this review. */
 export const joinLine = (origin: string, id: string): string =>
 	`join the carbonless review at ${origin}/r/${encodeURIComponent(id)}`;
+
+/**
+ * What the reviewer sends a joined session whose watcher stopped (CAR-495):
+ * run it again. No token or key: the session already has them.
+ */
+export const rejoinLine = (origin: string, id: string): string =>
+	`your carbonless watcher for ${origin}/r/${encodeURIComponent(id)} stopped: run your watch command again in the background (your token is still valid; if you lost the command, call crb's next tool with your token: it returns watch)`;
 
 /** The review's agent threads; refetched when the status moves (useAgentSync). */
 export const agentThreadsQuery = queryOptions({

@@ -11,6 +11,7 @@ import {
 } from "@primer/octicons-react";
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
 import type { AgentThread } from "../../shared/agent";
+import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
 import type { FindMark } from "../code/Invisibles";
@@ -160,15 +161,17 @@ function MarkDot({ mark, legend }: { mark: Mark; legend?: boolean }) {
  * What the comparison's dot says of a file. "unchanged": nothing of the
  * since view's to read, but not done either (left unreviewed at the
  * compared patch set, untouched since: the full diff's, CAR-444).
+ * "readSince": changed since and all of that marked, lines left at the
+ * compared patch set the full diff's (CAR-445).
  */
 const eyesText = (eyes: Eyes, from?: number) =>
 	eyes === "read"
 		? "needs eyes"
 		: eyes === "carried"
 			? "carried"
-			: `unchanged since ${from === undefined ? "the compared patch set" : `PS${from}`}`;
+			: `${eyes === "readSince" ? "read" : "unchanged"} since ${from === undefined ? "the compared patch set" : `PS${from}`}`;
 
-/** The comparison's dot: yellow needs eyes, green every mark carried, muted unchanged since. */
+/** The comparison's dot: yellow needs eyes, green every mark carried, muted unchanged or read since. */
 function EyesDot({ eyes }: { eyes: Eyes }) {
 	return (
 		<span
@@ -584,14 +587,15 @@ function FolderItem(props: Level & { folder: Folder }) {
 	// Only renamed files' old paths inside: a faded ghost with no numbers.
 	const ghost = files.length === 0;
 	// Counted as the page's bar counts (countedFolder); the change count is
-	// all of it.
+	// all of it, in clusters as each file's row counts them (its layout
+	// clusters, CAR-240).
 	const counted = folderUnitProgress(
 		countedFolder(files, ignoreWhitespace.use()),
 		unit,
 	);
 	const p = {
 		...counted,
-		clusters: files.flatMap((f) => f.clusters),
+		clusters: files.flatMap((f) => unitClusters(f)),
 	};
 	const numbers = ghost ? "" : describeFolderProgress(p, unit);
 	const found = files.reduce(

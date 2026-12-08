@@ -916,6 +916,19 @@ earlier events" (the Load more button's style) sits above the rail.
   (the review's over its own progress bar only); none with reduced
   motion. The move on to the next file it plays with scrolls there in a
   short ease-out (`src/web/files/smoothScroll.ts`).
+- **Avatar corner flourishes (CAR-407).** Every round avatar (threads,
+  timeline, Home rows and holders, the header's attention set) and the
+  agent's icon and chip have a small flourish in each corner of their
+  square, in the gap between the round face and the square
+  (`src/web/brand/AvatarHalo.tsx`), drawn in the section labels'
+  filigree language (`Filigree.tsx`): a round-capped stroke running from
+  violet to magenta, a short curve hugging the rim whose ends curl out
+  toward the corner, and a dot out on the diagonal. At 16px and under
+  the curls go; the curve and the dot remain. Clipped to outside the
+  face, fitted inside the square: none covers a face, nothing moves.
+  The viewer's own (their accent "you" ring fills their corners): the
+  same flourishes outside the ring, reaching up to its width past the
+  box (ink only). Chips stay plain.
 - **Dried splash (CAR-389).** A finished file's splash (reviewed or crossed
   off: the header's green wash) dries to a stain: the same seed's splash
   without its flung lines, two drops in three, its blobs flattened into
@@ -926,3 +939,10 @@ earlier events" (the Load more button's style) sits above the rail.
   darkens the wash into damp pools (text only gains contrast,
   `theme.test.ts`), where the wet paint's tint keeps the wash's lightness.
 - **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), a ~3px stroke in a 14px slot, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.
+- **Empty states (CAR-405).** An empty answer gets a sugar skull
+  (`src/web/brand/Calavera.tsx`): the full calavera, its one eye the
+  logo's magnifier, beside a picker's "No matches"; a 1em `SkullGlyph` in
+  the text's colour before the short ones ("None", "No threads", "Nothing
+  to read", ...). The not-found page's calavera has the `lost` face
+  (cracked lens, no handle, frown): an error never looks like an empty
+  answer. Only once the answer is empty; loading keeps its spinner.

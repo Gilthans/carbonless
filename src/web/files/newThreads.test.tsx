@@ -6,11 +6,13 @@ import {
 	fireEvent,
 	render,
 	screen,
+	waitFor,
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectLoadingThen, heldJson } from "../../../test/loading";
 import { quietFor } from "../../../test/sleep";
 import type {
 	CodeAnchor,
@@ -35,7 +37,12 @@ import {
 	resetComposers,
 } from "../threads/newThreads";
 import type { SpanRange } from "../threads/spanMarks";
-import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	showInvisibles,
+	sideBySide,
+} from "../viewSettings";
 import { CODE_CELL, cellLine, spanOfRange } from "./codeSpan";
 import { contextRanges } from "./contextRanges";
 import { codeCellOf, DiffBody, type DiffThreads } from "./DiffBody";
@@ -212,13 +219,27 @@ function setup(
 		/** The diff shown is the viewed head's (default yes). */
 		headSure?: boolean;
 		/** The selection bar's own view facts (FilesPage's). */
-		bar?: { headSure?: boolean; readOnly?: boolean };
+		bar?: {
+			headSure?: boolean;
+			readOnly?: boolean;
+			revision?: string;
+			since?: boolean;
+		};
+		/** The file shown (default `file()`). */
+		file?: FileView;
+		/** Answers a request the fake server doesn't (a layout edit). */
+		answer?: (
+			url: URL,
+			init?: RequestInit,
+		) => Response | Promise<Response> | undefined;
 	} = {},
 ) {
 	vi.stubGlobal(
 		"fetch",
-		vi.fn(async (input: RequestInfo | URL) => {
+		vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = new URL(String(input), "http://test");
+			const own = opts.answer?.(url, init);
+			if (own) return own;
 			if (url.pathname === "/api/files/0/hunks") {
 				return new Response(JSON.stringify(HUNKS));
 			}
@@ -251,7 +272,7 @@ function setup(
 			<ShortcutsProvider>
 				<section data-path={PATH}>
 					<DiffBody
-						file={file()}
+						file={opts.file ?? file()}
 						revision="r1"
 						onToggle={() => {}}
 						onCrossOff={() => {}}
@@ -260,7 +281,7 @@ function setup(
 					/>
 				</section>
 				{opts.children}
-				<SelectionBar files={[file()]} {...opts.bar} />
+				<SelectionBar files={[opts.file ?? file()]} {...opts.bar} />
 			</ShortcutsProvider>
 		</QueryClientProvider>
 	);
@@ -339,6 +360,7 @@ afterEach(() => {
 	localStorage.clear();
 	showInvisibles.reset();
 	ignoreWhitespace.reset();
+	advanced.set(false);
 	vi.restoreAllMocks();
 });
 
@@ -586,6 +608,11 @@ describe("Ignore whitespace and GitHub's order", () => {
 			sameAsBase: false,
 			noLine: null,
 			cells: { head: pair, last: cell("LEFT", 4) },
+			// Every line selected, as shown (Split cluster's rows).
+			lines: [
+				{ side: "RIGHT", line: 3 },
+				{ side: "LEFT", line: 4 },
+			],
 		});
 		expect(
 			commentAvailable(found?.span as CodeSpan, {
@@ -2955,5 +2982,121 @@ describe("a comment and a question switched in the diff", () => {
 			off: true,
 			tip: "The new head's diff is loading",
 		});
+	});
+});
+
+describe("Split cluster in the selection bar (CAR-240)", () => {
+	/** k's texts, so its rows are known: old 3–4, new 3–5. */
+	const k = file({
+		clusters: [
+			{
+				...(file().clusters[0] as FileView["clusters"][number]),
+				removed: ["\tconst y = 2;", "const x = 1;"],
+				added: ["  const y = 2;", "const x = 2;", "tail"],
+			},
+		],
+	});
+	const number = (side: "LEFT" | "RIGHT", n: number) =>
+		within(cell(side, n).closest("tr") as HTMLElement).getByRole("button", {
+			name: `${side === "LEFT" ? "Old line" : "Line"} ${n}`,
+		});
+	const press = (el: Element, init: Partial<PointerEventInit> = {}) => {
+		fireEvent.pointerDown(el, {
+			pointerType: "mouse",
+			button: 0,
+			buttons: 1,
+			...init,
+		});
+		fireEvent.pointerUp(window);
+		fireEvent.click(el, { detail: 1, ...init });
+	};
+	const pick = (from: number, to: number) => {
+		press(number("RIGHT", from).closest("td") as Element);
+		press(number("RIGHT", to).closest("td") as Element, { shiftKey: true });
+	};
+	const scissors = () =>
+		screen.queryByRole("button", { name: "Split cluster" });
+
+	it("scissors only with Advanced on", async () => {
+		setup({ file: k, bar: { revision: "r1" } });
+		await loaded();
+		pick(4, 6);
+		const bar = await screen.findByTestId("selection-bar");
+		expect(within(bar).getByRole("button", { name: "Comment" })).toBeVisible();
+		expect(scissors()).toBeNull();
+		act(() => advanced.set(true));
+		expect(scissors()).toBeInTheDocument();
+		// Picked context only: nothing to split.
+		pick(7, 8);
+		await waitFor(() => expect(scissors()).toBeNull());
+	});
+
+	it("not on an earlier patch set", async () => {
+		advanced.set(true);
+		setup({ file: k, bar: { revision: "r1", readOnly: true } });
+		await loaded();
+		pick(4, 6);
+		await screen.findByTestId("selection-bar");
+		expect(scissors()).toBeNull();
+		cleanup();
+		// Nor before the viewed head's diff is shown.
+		setup({ file: k, bar: { revision: "r1", headSure: false } });
+		await loaded();
+		pick(4, 6);
+		await screen.findByTestId("selection-bar");
+		expect(scissors()).toBeNull();
+	});
+
+	it("splits at the picked rows, spinning in its place until the answer", async () => {
+		advanced.set(true);
+		const held = heldJson();
+		const posted: unknown[] = [];
+		setup({
+			file: k,
+			bar: { revision: "r1" },
+			// The layout edit's answer, held until the test lets it go.
+			answer: (url, init) => {
+				if (url.pathname !== "/api/review/layout") return undefined;
+				posted.push(JSON.parse(String(init?.body)));
+				return held.response;
+			},
+		});
+		await loaded();
+		pick(4, 5);
+		fireEvent.click(scissors() as HTMLElement);
+		expect(posted).toEqual([
+			{
+				revision: "r1",
+				path: PATH,
+				// The picked rows, and the last line of each side drawn above
+				// and below them, so unpicked lines stay where they were shown.
+				edit: {
+					op: "split",
+					rows: [
+						["n", 4],
+						["n", 5],
+					],
+					before: [
+						["o", 4],
+						["n", 3],
+					],
+					after: [],
+				},
+			},
+		]);
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByRole("status", { name: "Splitting cluster" }),
+			// The bar and its picks stay meanwhile.
+			empty: [
+				() => (screen.queryByTestId("selection-bar") ? null : document.body),
+			],
+			release: () =>
+				held.release({ revision: "r1", patchset: 1, files: [k], progress: {} }),
+			result: () =>
+				screen.queryByTestId("selection-bar") ? null : document.body,
+		});
+		expect(scissors()).toBeNull();
+		expect(getPicks()).toBeNull();
 	});
 });

@@ -16,6 +16,7 @@ import {
 	fullDiffToRead,
 	goneFiles,
 	liveToRead,
+	marksMore,
 	nothingSince,
 	shownView,
 	sinceByFile,
@@ -258,6 +259,45 @@ describe("toReadClusters", () => {
 		expect(toReadClusters(a, marks, "lines", false)).toBe(2 + 1);
 		expect(toReadClusters(a, marks, "clusters", false)).toBe(2);
 		expect(toReadClusters(a, marks, "files", false)).toBe(2);
+	});
+});
+
+describe("toReadClusters under a custom cluster layout (CAR-240)", () => {
+	// core.ts: "a" reworked (new 1–4), "b" carried (new 20–21).
+	const A = {
+		...cluster("a", "unreviewed", false, 4),
+		oldCount: 0,
+		newCount: 4,
+		removed: [],
+		added: ["p", "q", "r", "s"],
+		reviewedLines: [[0, 1]] as [number, number][],
+	};
+	const B = {
+		...cluster("b", "unreviewed", false, 2),
+		oldStart: 20,
+		oldCount: 0,
+		newStart: 20,
+		newCount: 2,
+		removed: [],
+		added: ["x", "y"],
+	};
+	const core = (layout: FileView["layout"]) =>
+		view([{ ...file(0, "core.ts", [A, B]), layout }]);
+
+	it("counts the layout clusters the full diff shows: each to read while any of its parts is", () => {
+		// "a" cut in two: two to read, its unmarked lines in lines.
+		const split = core({ cuts: [{ o: null, n: 3, by: "me" }], joins: [] });
+		expect(toReadClusters(a, split, "clusters", false)).toBe(2);
+		expect(toReadClusters(a, split, "lines", false)).toBe(3);
+		// "a" and the carried "b" merged: one, its lines a's alone.
+		const merged = core({
+			cuts: [],
+			joins: [{ after: ["n", 4], before: ["n", 20], by: "me" }],
+		});
+		expect(toReadClusters(a, merged, "clusters", false)).toBe(1);
+		expect(toReadClusters(a, merged, "lines", false)).toBe(3);
+		// The default layout: "a" alone.
+		expect(toReadClusters(a, core(undefined), "clusters", false)).toBe(1);
 	});
 });
 
@@ -664,6 +704,71 @@ describe("the connector of the comparison open in the full diff counts as its ba
 	});
 });
 
+describe("marksMore (CAR-445)", () => {
+	const at = view([
+		file(0, "a.md", [
+			{ ...cluster("p", "unreviewed", false, 4), reviewedLines: [[0, 2]] },
+			cluster("r", "reviewed"),
+		]),
+	]);
+	it("a tick or a cross-off adds marks", () => {
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "unreviewed", reviewedLines: [[0, 3]] },
+			]),
+		).toBe(true);
+		expect(marksMore(at, [{ key: "p", state: "reviewed" }])).toBe(true);
+		expect(
+			marksMore(at, [
+				{
+					key: "p",
+					state: "unreviewed",
+					reviewedLines: [[0, 2]],
+					crossedLines: [[3, 4]],
+				},
+			]),
+		).toBe(true);
+	});
+	it("an untick, a reset or a change of nothing never does", () => {
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "unreviewed", reviewedLines: [[0, 1]] },
+			]),
+		).toBe(false);
+		expect(marksMore(at, [{ key: "r", state: "unreviewed" }])).toBe(false);
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "unreviewed", reviewedLines: [[0, 2]] },
+			]),
+		).toBe(false);
+		// One untick among ticks: not only adding.
+		expect(
+			marksMore(at, [
+				{ key: "p", state: "reviewed" },
+				{ key: "r", state: "unreviewed" },
+			]),
+		).toBe(false);
+		// A key the view doesn't have: never judged as a tick.
+		expect(marksMore(at, [{ key: "x", state: "reviewed" }])).toBe(false);
+	});
+	it("a since mark counts its lines on both sides", () => {
+		const mark = (n: number) => ({
+			since: 1,
+			path: "a.md",
+			reviewed: { old: [[0, n]] as [number, number][], new: [] },
+			crossed: { old: [], new: [] },
+		});
+		const withMark = { ...at, sinceMarks: [mark(1)] };
+		const change = (n: number) => ({
+			key: "m",
+			state: "reviewed" as const,
+			sinceMark: mark(n),
+		});
+		expect(marksMore(withMark, [change(2)])).toBe(true);
+		expect(marksMore(withMark, [change(0)])).toBe(false);
+	});
+});
+
 describe("eyesOf", () => {
 	it("an untouched file left unreviewed at PS1: unchanged since in the since view, never carried; read in the full diff (CAR-444)", () => {
 		const untouched = view([
@@ -697,6 +802,50 @@ describe("eyesOf", () => {
 		expect(
 			eyesOf(done.files[0] as FileView, sinceByFile(ans, done).get(0)),
 		).toBe("carried");
+	});
+
+	it("a file changed since PS1, its since pieces all marked, lines left unread at PS1: read since, never unchanged since (CAR-445)", () => {
+		// "n" changed since PS1 (its piece, line 1); "u" was left unread at
+		// PS1 and is untouched since: the full diff's alone.
+		const ans = answer(
+			[
+				{
+					index: 0,
+					path: "README.md",
+					conflict: false,
+					clusters: [
+						{ key: "n", kind: "new" },
+						{ key: "u", kind: "new", unchangedSince: true },
+					],
+					pieces: [
+						{
+							hunk: 0,
+							line: 0,
+							key: "n",
+							owns: [[1, 2]],
+							old: [],
+							new: [[3, 4]],
+						},
+					],
+				},
+			],
+			{ files: 1, clusters: 1 },
+			"available",
+		);
+		const at = (n: FileView["clusters"][number]) =>
+			view([file(0, "README.md", [n, cluster("u", "unreviewed", false, 3)])]);
+		const open = at(cluster("n", "unreviewed", false, 1));
+		expect(
+			eyesOf(open.files[0] as FileView, sinceByFile(ans, open).get(0)),
+		).toBe("read");
+		// The reviewer marks n's piece: nothing left here, the file changed.
+		const marked = at({
+			...cluster("n", "unreviewed", false, 1),
+			reviewedLines: [[1, 2]],
+		});
+		const since = sinceByFile(ans, marked).get(0);
+		expect(since?.left).toEqual({ units: 0, lines: 0 });
+		expect(eyesOf(marked.files[0] as FileView, since)).toBe("readSince");
 	});
 
 	it("read for anything to look at, carried when every mark carried, null without an answer", () => {

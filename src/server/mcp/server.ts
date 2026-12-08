@@ -47,9 +47,12 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "../registry.js";
+import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { BUILD } from "../version.js";
 import type { JoinableReview } from "./reviews.js";
 import {
+	approvalWaitCommand,
+	JOIN_REQUEST,
 	parseSessionToken,
 	REVIEW_ID,
 	sessionToken,
@@ -134,7 +137,12 @@ class ToolError extends Error {
 const SKILLS_STEP =
 	"Then call skills once with your skills (name, description, input hint).";
 
-const JOIN_REQUEST = /^[0-9a-hjkmnp-tv-z]{26}$/;
+/**
+ * What the watch instructions say of a watcher that ends without crb's
+ * line (CAR-495): the token outlives it, so the session just runs it again.
+ */
+const WATCH_AGAIN =
+	"If watch ends without a carbonless: line (killed, crashed, the machine slept), run it again: your token stays valid until the reviewer detaches you. Exit 3 (crb refused it) means your join ended: call attach only if the reviewer asks you to join again.";
 const IDENTITY = z.string().max(1000);
 
 const ok = (value: unknown): CallToolResult => ({
@@ -201,8 +209,25 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		if (error instanceof RefusedReviewError) {
 			return fail("refused", error.message);
 		}
+		if (error instanceof LayoutRefusedError) {
+			return fail("refused", layoutReason(error));
+		}
+		// A layout write on a patch set the reviewer moved off (or another
+		// crb started one elsewhere): nothing written.
+		if (error instanceof StaleSnapshotError) {
+			return fail("refused", error.message);
+		}
 		throw error;
 	}
+}
+
+/** A refused layout edit's reason, naming the cluster ids at fault (when it doesn't already). */
+function layoutReason(error: LayoutRefusedError): string {
+	const ids = error.ids ?? [];
+	const missing = ids.filter((id) => !error.reason.includes(id));
+	return missing.length > 0
+		? `${error.reason}: ${missing.join(", ")}`
+		: error.reason;
 }
 
 /** The review id in a review's link (`…/r/<id>…`) or a bare id. */
@@ -294,7 +319,7 @@ export function createMcpServer(
 		"attach",
 		{
 			description:
-				"Ask to join a carbonless review as its review buddy (you answer the reviewer's questions about the PR). The reviewer must approve every join: tell them to open the review's link and press Approve, then call attach again with the `request` it returned (it waits up to 20 s for the answer). Once approved, follow its `instructions`.",
+				"Ask to join a carbonless review as its review buddy (you answer the reviewer's questions about the PR). The reviewer must approve every join: tell them to open the review's link and press Approve. Right away, run the `wait` command it returns as a background shell command: it ends with one carbonless: line when the reviewer answers. When that line says approved, call attach again with the `request` (it waits up to 20 s for the answer) to get your token, then follow its `instructions`.",
 			inputSchema: {
 				review: z
 					.string()
@@ -324,7 +349,7 @@ export function createMcpServer(
 					);
 				}
 				// The token goes out once: the watcher's line must be
-				// buildable before a join is even asked for.
+				// buildable before a join is even asked for (and the wait's).
 				try {
 					watchCommand(
 						ctx.origin,
@@ -332,6 +357,7 @@ export function createMcpServer(
 						sessionToken(id, "A".repeat(43)),
 						ctx.key,
 					);
+					approvalWaitCommand(ctx.origin, id, "0".repeat(26), ctx.key);
 				} catch (error) {
 					throw new ToolError(
 						error instanceof UnsafeKeyError ? "bad-key" : "invalid",
@@ -353,7 +379,8 @@ export function createMcpServer(
 						return {
 							state: "pending",
 							request: o.request,
-							message: `Still waiting for the reviewer. Ask them to open ${where} and press Approve, then call attach again with request ${o.request}.`,
+							wait: approvalWaitCommand(ctx.origin, id, o.request, ctx.key),
+							message: `Still waiting for the reviewer. Ask them to open ${where} and press Approve. If your \`wait\` command isn't running, run this one in the background: when it says approved, call attach again with request ${o.request}.`,
 						};
 					}
 					if (o.state === "denied") {
@@ -404,7 +431,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -427,7 +454,8 @@ export function createMcpServer(
 				return {
 					state: "pending",
 					request,
-					message: `The reviewer must approve this connection in carbonless. Ask them to open ${where} and press Approve, then call attach again with request ${request}.`,
+					wait: approvalWaitCommand(ctx.origin, id, request, ctx.key),
+					message: `The reviewer must approve this connection in carbonless. Ask them to open ${where} and press Approve. Run \`wait\` now as a background shell command: it ends with one carbonless: line once they answer. When it says approved, call attach again with request ${request}; denied: stop; expired: call attach again without request to ask again.`,
 				};
 			}),
 	);
@@ -436,13 +464,22 @@ export function createMcpServer(
 		"next",
 		{
 			description:
-				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. `{none: true}` when nothing waits: then run watch in the background.",
+				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. `{none: true, watch}` when nothing waits: then run that watch command in the background (the same one attach gave you; use it if you lost yours).",
 			inputSchema: TOKEN,
 		},
 		({ token }) =>
 			run(async () => {
-				const { host, secret } = await tokenHost(token);
-				return (await host.sessionNext(secret)) ?? { none: true };
+				const { host, secret, id } = await tokenHost(token);
+				const next = await host.sessionNext(secret);
+				if (next) return next;
+				// The watch line again (CAR-495): a session that lost it (a
+				// compacted context) rejoins with its token alone. crb's own
+				// agent is woken over ACP: none.
+				if (host.join.isSpawned()) return { none: true };
+				return {
+					none: true,
+					watch: watchCommand(ctx.origin, id, token, ctx.key),
+				};
 			}),
 	);
 
@@ -539,21 +576,96 @@ export function createMcpServer(
 			}),
 	);
 
+	const PATCHSET = z.number().int().min(1).max(100_000);
+	/** from/to as `diff` and `progress` take them: one comparison, the same meaning. */
+	const FROM = z.union([PATCHSET, z.literal("last")]).optional();
+	const TO = z.union([PATCHSET, z.literal("head")]).optional();
 	server.registerTool(
 		"progress",
 		{
 			description:
-				"What the reviewer has reviewed, read-only: the comparison of the question you hold (else of the reviewer's latest message in the review conversation, else the review's default), its base and head commits, and per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's), with the page's line counts.",
+				"What the reviewer has reviewed, read-only. Without from and to: the comparison of the question you hold, its since view when it was asked in one (else of the reviewer's latest message in the review conversation, else the review's default). Pass from/to (as diff takes them) for any other comparison, with or without a question: to alone, a patch set number or \"head\" (the PR's head), is its full view against its merge base (to \"head\" for the reviewer's progress as of now); from (a patch set number, or \"last\") with to is the since view, counted as its progress bar counts it. comparison names what it describes: kind (full or since), base and head commits, from and patchset (the compared head's patch set), source. Full view: per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's). Since view: per file its lines and what is still to read there by kind; lines left unreviewed at the earlier patch set and unchanged since are not part of it (ask with to alone for them). nothingPushed: nothing was pushed since the reviewer's last patch set, so there is no since view to count; it never means nothing is left to review (ask with to alone for what is left). interdiff \"unavailable\": crb couldn't build what changed since, so it counts whole clusters, as the page does then. carries \"unavailable\" (the full view of a head past the newest patch set): crb couldn't compute which of the reviewer's marks carry over to it, so they are counted unreviewed, as the page shows then. lines: the page's line counts; the full view also has clusters, the page's cluster counts (the reviewer's split and merged clusters under a custom layout). An unknown patch set is refused.",
+			inputSchema: { ...TOKEN, from: FROM, to: TO },
+		},
+		({ token, from, to }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionProgress(secret, {
+					...(from !== undefined ? { from } : {}),
+					...(to !== undefined ? { to } : {}),
+				});
+			}),
+	);
+
+	// Cluster layouts (CAR-240): the agent splits, merges and resets on the
+	// reviewer's request; marks are never touched (principle 2).
+	const ROW = z
+		.object({ side: z.enum(["LEFT", "RIGHT"]), line: LINE })
+		.strict();
+	const PATH = z.string().min(1).max(4096);
+	const rowOf = (r: z.infer<typeof ROW>) =>
+		[r.side === "LEFT" ? "o" : "n", r.line] as const;
+	server.registerTool(
+		"clusters",
+		{
+			description:
+				"The review's clusters per changed file of its latest head: id, old and new line ranges (inclusive), changed lines, reviewed and crossed-off lines, and whether the file's layout is default or custom. Read-only.",
 			inputSchema: TOKEN,
 		},
 		({ token }) =>
 			run(async () => {
 				const { host, secret } = await tokenHost(token);
-				return await host.sessionProgress(secret);
+				return { files: await host.sessionClusters(secret) };
+			}),
+	);
+	server.registerTool(
+		"split",
+		{
+			description:
+				"Only when the reviewer asks: make the changed lines from `from` to `to` (in the order the page shows them; LEFT old, RIGHT new) one cluster of `path`. Never marks anything. Returns the file's clusters.",
+			inputSchema: { ...TOKEN, path: PATH, from: ROW, to: ROW },
+		},
+		({ token, path, from, to }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, {
+					op: "split",
+					from: rowOf(from),
+					to: rowOf(to),
+				});
+			}),
+	);
+	server.registerTool(
+		"merge",
+		{
+			description:
+				"Only when the reviewer asks: merge two or more adjacent clusters of `path` (ids as clusters lists them) into one. Never marks anything. Returns the file's clusters.",
+			inputSchema: {
+				...TOKEN,
+				path: PATH,
+				ids: z.array(z.string().max(32)).min(2).max(2000),
+			},
+		},
+		({ token, path, ids }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, { op: "merge", ids });
+			}),
+	);
+	server.registerTool(
+		"reset",
+		{
+			description:
+				"Only when the reviewer asks: put `path`'s clusters back to the default layout. Never marks anything. Returns the file's clusters.",
+			inputSchema: { ...TOKEN, path: PATH },
+		},
+		({ token, path }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, { op: "reset" });
 			}),
 	);
 
-	const PATCHSET = z.number().int().min(1).max(100_000);
 	server.registerTool(
 		"diff",
 		{
@@ -566,8 +678,8 @@ export function createMcpServer(
 					.max(4096)
 					.optional()
 					.describe("One file of the comparison (as review or diff lists it)"),
-				from: z.union([PATCHSET, z.literal("last")]).optional(),
-				to: z.union([PATCHSET, z.literal("head")]).optional(),
+				from: FROM,
+				to: TO,
 				fromHunk: z.number().int().min(0).max(1_000_000).optional(),
 			},
 		},

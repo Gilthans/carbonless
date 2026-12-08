@@ -215,6 +215,56 @@ function review(): CrbEvent[] {
 }
 
 describe("convertLegacy", () => {
+	it("keeps layouts as they are, and sameProgress tells layouts apart (CAR-240)", () => {
+		const cut = (line: number) => ({ o: line, n: null, by: "h" });
+		const layout = (revision: string, path: string, line: number) =>
+			ev(
+				newEvent("cluster-layout", "dan", {
+					patchset: revision,
+					path,
+					cuts: [cut(line)],
+					joins: [],
+				}),
+			);
+		const carry = ev(
+			newEvent(
+				"layout-carried",
+				"dan",
+				{
+					from: 1,
+					to: 2,
+					files: [{ path: "a.ts", cuts: [cut(15)], joins: [] }],
+				},
+				"auto",
+			),
+		);
+		const events = [
+			...review(),
+			layout(REV1, "a.ts", 11),
+			carry,
+			layout(REV2, "c.ts", 5),
+		];
+		const out = convertLegacy(text(events), snapshots, "dan");
+		expect(out).not.toBeNull();
+		const after = parsed(out as string[]);
+		const a = foldProgress(events, snapshots);
+		const b = foldProgress(after, snapshots);
+		expect(b.layouts).toEqual(a.layouts);
+		expect(b.layouts.get(REV2)?.size).toBe(2);
+		expect(sameProgress(a, b, snapshots)).toBe(true);
+		// A fold that lost a layout, or holds another, is not the same.
+		const lost = foldProgress(
+			events.filter((e) => e.type !== "layout-carried"),
+			snapshots,
+		);
+		expect(sameProgress(a, lost, snapshots)).toBe(false);
+		const moved = foldProgress(
+			[...events, layout(REV1, "a.ts", 12)],
+			snapshots,
+		);
+		expect(sameProgress(a, moved, snapshots)).toBe(false);
+	});
+
 	it("folds the same, carries and reasons kept, with no old-format event left", () => {
 		const events = review();
 		const out = convertLegacy(text(events), snapshots, "dan");

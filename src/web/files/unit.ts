@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { unitClusters } from "../../shared/layoutMarks";
 import { size } from "../../shared/lineRanges";
 import { withoutWhitespaceOnly } from "../../shared/progress";
 import type { Counts, FileView, Progress } from "../../shared/types";
@@ -121,9 +122,10 @@ const clustersPhrase = (n: number) =>
 const BY_LINES = (lines: number) => lines;
 const BY_CLUSTER = () => 1;
 
+/** A file's clusters as the clusters unit counts them: its layout clusters (CAR-240). */
 function clusterCounts(file: FileView, weight: (lines: number) => number) {
 	const counts: Counts = { total: 0, reviewed: 0, crossedOff: 0 };
-	for (const c of file.clusters) {
+	for (const c of unitClusters(file)) {
 		const w = weight(c.lines);
 		counts.total += w;
 		const crossed = weight === BY_LINES ? size(c.crossedLines ?? []) : 0;
@@ -145,14 +147,14 @@ function clusterCounts(file: FileView, weight: (lines: number) => number) {
  * reviewed cluster counts as reviewed.
  */
 export function fileUnitProgress(file: FileView, unit: Unit): FileUnitProgress {
-	const clustersLeft = file.clusters.filter(
-		(c) => c.state === "unreviewed",
-	).length;
+	// Its units: its layout clusters under a custom layout (CAR-240).
+	const units = unitClusters(file);
+	const clustersLeft = units.filter((c) => c.state === "unreviewed").length;
 	// The server's rule (FileView.reviewed), not re-derived here.
 	const reviewed = file.reviewed;
 	const partlyCrossedOff =
 		file.done && !file.crossedOff
-			? file.clusters.filter((c) => c.state === "crossed-off").length
+			? units.filter((c) => c.state === "crossed-off").length
 			: 0;
 	const base = { clustersLeft, partlyCrossedOff, hiddenLeft: false };
 	// A finished file: "crossed off" when all of it is, else "done" (plus
@@ -308,7 +310,8 @@ export function folderUnitProgress(
 	return {
 		counts,
 		clustersLeft: files.reduce(
-			(n, f) => n + f.clusters.filter((c) => c.state === "unreviewed").length,
+			(n, f) =>
+				n + unitClusters(f).filter((c) => c.state === "unreviewed").length,
 			0,
 		),
 		filesLeft: files.filter((f) => !f.done).length,
@@ -316,7 +319,7 @@ export function folderUnitProgress(
 		crossedOff: files.length > 0 && files.every((f) => f.crossedOff),
 		additions: files.reduce((n, f) => n + f.additions, 0),
 		deletions: files.reduce((n, f) => n + f.deletions, 0),
-		clusters: files.flatMap((f) => f.clusters),
+		clusters: files.flatMap((f) => unitClusters(f)),
 	};
 }
 

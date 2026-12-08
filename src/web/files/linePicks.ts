@@ -99,3 +99,45 @@ function between(
 		)
 		.sort((x, y) => (x.order as number) - (y.order as number));
 }
+
+/**
+ * The lines Split cluster puts in the new cluster, by pickKey, in file
+ * `path` (CAR-240, side by side: every changed line of the picked rows,
+ * both columns): the bar works them out, the diff outlines those not
+ * picked, so what shows is what the scissors make (owner, 2026-12-06,
+ * 2026-12-07). Null when there is no such preview.
+ */
+export interface SplitPreview {
+	path: string;
+	keys: ReadonlySet<string>;
+}
+
+let preview: SplitPreview | null = null;
+const previewListeners = new Set<() => void>();
+
+const samePreview = (a: SplitPreview | null, b: SplitPreview | null) =>
+	a === b ||
+	(a !== null &&
+		b !== null &&
+		a.path === b.path &&
+		a.keys.size === b.keys.size &&
+		[...a.keys].every((k) => b.keys.has(k)));
+
+export function setSplitPreview(next: SplitPreview | null): void {
+	if (samePreview(next, preview)) return;
+	preview = next;
+	for (const l of previewListeners) l();
+}
+
+const getPreview = (): SplitPreview | null => preview;
+
+const subscribePreview = (l: () => void) => {
+	previewListeners.add(l);
+	return () => {
+		previewListeners.delete(l);
+	};
+};
+
+export function useSplitPreview(): SplitPreview | null {
+	return useSyncExternalStore(subscribePreview, getPreview, getPreview);
+}

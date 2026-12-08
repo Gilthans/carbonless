@@ -15,6 +15,7 @@ import type { UpdateInfo } from "../shared/update";
 import type { UpdateNotes } from "../shared/whatsNew";
 import { ToastStack } from "./Toasts";
 import { UpdateToast } from "./UpdateToast";
+import { versionRange } from "./WhatsNew";
 
 vi.mock("./files/useSetStates", () => ({
 	useUnsaved: () => false,
@@ -195,7 +196,11 @@ describe("What's new", () => {
 			1,
 		);
 		// A version whose tickets all said none.
-		expect(within(modal).getByText("No user-facing changes")).toBeTruthy();
+		const none = within(modal).getByText("No user-facing changes");
+		expect(within(none).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 	});
 
 	it("a long note: its summary, the details behind its chevron, which opens and closes them", async () => {
@@ -471,5 +476,18 @@ describe("What's new", () => {
 			"href",
 			"https://github.com/Gilthans/carbonless/releases/tag/v0.5.0",
 		);
+	});
+});
+
+describe("versionRange (the line under What's new)", () => {
+	it("from the running version to the new one; from an RC of the same release, rc.N", () => {
+		expect(versionRange("0.3.0", "0.5.0")).toBe("v0.3.0 → v0.5.0");
+		expect(versionRange("0.4.0-rc.3", "0.4.0-rc.5")).toBe("rc.3 → v0.4.0-rc.5");
+		expect(versionRange("0.3.0-rc.2", "0.4.0")).toBe("v0.3.0-rc.2 → v0.4.0");
+	});
+
+	it("the version alone when there is no other end (never a bare 'v →')", () => {
+		expect(versionRange("", "0.5.0")).toBe("v0.5.0");
+		expect(versionRange("0.5.0", "0.5.0")).toBe("v0.5.0");
 	});
 });

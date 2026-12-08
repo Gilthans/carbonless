@@ -8,6 +8,7 @@ import {
 	openFiles,
 	progress,
 	tapHeight,
+	tapWidth,
 } from "./files-ui";
 import { expectLoadingThen, type PrOptions } from "./fixtures";
 
@@ -250,10 +251,10 @@ test("files come closed; Open all and Close all; a row takes its line's tone (ad
 	await expect(places(page)).toHaveCount(0);
 	for (const t of await toggles.all())
 		await expect(t).toHaveAttribute("aria-expanded", "false");
-	await expect(toggles.nth(0)).toContainText(OTHER);
-	await expect(toggles.nth(0).getByTestId("used-in-file-count")).toHaveText(
-		"2",
+	await expect(files.nth(0).getByTestId("used-in-file-header")).toContainText(
+		OTHER,
 	);
+	await expect(files.nth(0).getByTestId("used-in-file-count")).toHaveText("2");
 	await expect(toggles.nth(0)).toHaveAccessibleName(`${OTHER} 2 places`);
 	// Tap targets, and nothing overflows the phone.
 	expect(await tapHeight(toggles.nth(0))).toBeGreaterThanOrEqual(40);
@@ -295,6 +296,112 @@ test("files come closed; Open all and Close all; a row takes its line's tone (ad
 	await tap(openAllButton(page), isMobile);
 	await expect(places(page)).toHaveCount(0);
 	await expect(openAllButton(page)).toHaveAccessibleName("Open all");
+});
+
+const LONG = `src/${"a-rather-long-directory-name/".repeat(4)}roles.ts`;
+
+test("a long path scrolls in its header, starting at its end (the file name); the header still toggles", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr({
+		base: { [WORKER]: text(BASE), [LONG]: text(["const a = 1;"]) },
+		files: [
+			{
+				message: "long",
+				files: {
+					[WORKER]: text([...BASE, ...ADDED]),
+					[LONG]: text(["const a = 1;", "const m = new RoleMap();"]),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await define(s.url, ROLEMAP);
+	await openFiles(page, s.url);
+	const worker = await expanded(fileSection(page, WORKER));
+	await openCard(page, worker, LINE(1), isMobile);
+	await tap(card(page).getByTestId("glossary-card-uses"), isMobile);
+	const long = usedIn(page).locator(
+		`[data-testid="used-in-file"][data-path="${LONG}"]`,
+	);
+	const path = long.getByTestId("used-in-file-path");
+	await expect(path).toHaveText(LONG);
+	// Scrolled to its end: the file name shows, the rest is to the left.
+	await expect
+		.poll(() =>
+			path.evaluate((el) => ({
+				scrolled: el.scrollLeft > 0,
+				atEnd: el.scrollLeft + el.clientWidth >= el.scrollWidth - 1,
+			})),
+		)
+		.toEqual({ scrolled: true, atEnd: true });
+	await expect(long.getByTestId("used-in-path-fade")).toBeVisible();
+	const name = await path.evaluate((el) => {
+		const range = document.createRange();
+		const node = el.querySelector("span")?.firstChild as Text;
+		range.setStart(node, node.length - "roles.ts".length);
+		range.setEnd(node, node.length);
+		const r = range.getBoundingClientRect();
+		const box = el.getBoundingClientRect();
+		return r.left >= box.left && r.right <= box.right + 1;
+	});
+	expect(name).toBe(true);
+	if (isMobile) await expectNoPageOverflow(page);
+	const toggle = long.getByTestId("used-in-file-toggle");
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	// Scrolling the path (a phone's pan, a desktop's wheel) toggles nothing.
+	const box = await path.boundingBox();
+	if (!box) throw new Error("no path box");
+	if (isMobile) {
+		// A finger pans right across the path (scrolling it left), in steps,
+		// then rests before it lifts: no fling runs on, so the tap below is a
+		// tap (a tap during a fling only stops it, as on a real phone). The
+		// events carry their own times, a second back, so the rest needs no
+		// wait.
+		const y = box.y + box.height / 2;
+		const from = box.x + 20;
+		const span = box.width * 0.7;
+		const start = Date.now() / 1000 - 1;
+		const cdp = await page.context().newCDPSession(page);
+		const touch = (
+			type: "touchStart" | "touchMove" | "touchEnd",
+			x: number,
+			at: number,
+		) =>
+			cdp.send("Input.dispatchTouchEvent", {
+				type,
+				touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+				timestamp: start + at,
+			});
+		await touch("touchStart", from, 0);
+		for (let i = 1; i <= 10; i++)
+			await touch("touchMove", from + (span * i) / 10, i * 0.016);
+		await touch("touchEnd", from + span, 0.5);
+		await cdp.detach();
+	} else {
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		await page.mouse.wheel(-200, 0);
+	}
+	await expect
+		.poll(() =>
+			path.evaluate(
+				(el) => el.scrollLeft + el.clientWidth < el.scrollWidth - 1,
+			),
+		)
+		.toBe(true);
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	// A tap on the path opens the file; on the header again closes it.
+	expect(await tapHeight(toggle)).toBeGreaterThanOrEqual(40);
+	expect(await tapWidth(toggle)).toBeGreaterThanOrEqual(40);
+	await tap(path, isMobile);
+	await expect(toggle).toHaveAttribute("aria-expanded", "true");
+	await expect(long.getByTestId("used-in-row")).toHaveCount(1);
+	await tap(toggle, isMobile);
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	await expect(long.getByTestId("used-in-row")).toHaveCount(0);
 });
 
 test("the since view lists the since view's lines only", async ({

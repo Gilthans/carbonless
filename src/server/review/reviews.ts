@@ -2,6 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ulid } from "ulid";
+import type { AgentIdentity } from "../../shared/agent.js";
+import { orderedRows } from "../../shared/displayOrder.js";
+import {
+	editLayout,
+	type LayoutEdit,
+	type StoredLayout,
+} from "../../shared/layout.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import { fitRanges, sinceMarkKey } from "../../shared/pieces.js";
 import type {
@@ -24,10 +31,12 @@ import {
 	type CrbEvent,
 	type EventBase,
 	isSlug,
+	type LayoutCarriedEvent,
 	type LinesCarriedEvent,
 	type MarksCarriedEntry,
 	newEvent,
 	packCarries,
+	packLayoutCarries,
 	packLineMarks,
 	parseEventLines,
 	type ReviewCreatedEvent,
@@ -77,6 +86,47 @@ export class UnknownClusterError extends RefusedChangeError {}
 export class InvalidChangeError extends RefusedChangeError {}
 
 /**
+ * A cluster layout edit refused for what it says (HTTP 400): an unknown
+ * path, a file with no line clusters, rows that aren't changed lines,
+ * clusters that are unknown or not adjacent, too many entries. `reason`
+ * says why; `ids`, when given, are the layout cluster ids at fault. Not a
+ * RefusedChangeError: those name cluster keys of state changes.
+ */
+export class LayoutRefusedError extends Error {
+	constructor(
+		readonly reason: string,
+		readonly ids?: string[],
+	) {
+		super(reason);
+	}
+}
+
+/** Who edits a layout: the reviewer, or an agent (named in the event). */
+export type LayoutAuthor = { by: "human" } | { by: "ai"; agent: AgentIdentity };
+
+/**
+ * The layout of file `path` that starting a patch set with `start` carries
+ * in (its `layoutCarried`), so a layout edit on a snapshot that is no patch
+ * set yet is checked against what the reviewer sees before it starts one.
+ */
+function layoutOnStart(
+	start: PatchsetStart | undefined,
+	path: string,
+): StoredLayout | undefined {
+	const file = start?.layoutCarried?.files.find((f) => f.path === path);
+	return file ? { cuts: file.cuts, joins: file.joins } : undefined;
+}
+
+/** A layout edit that leaves the stored layout as it is: nothing to write. */
+class UnchangedLayout extends Error {}
+
+const LAYOUT_VERBS = {
+	split: "split clusters",
+	merge: "merged clusters",
+	reset: "reset clusters",
+} as const;
+
+/**
  * The message for `refused` changes: the first one's, and how many more.
  */
 export function refusedMessage(first: string, refused: number): string {
@@ -116,6 +166,11 @@ export interface PatchsetStart {
 	carried: Omit<CarriedEvent, keyof EventBase | "to">[];
 	/** The line carries (CAR-195), one event; none: nothing carried by line. */
 	linesCarried?: Pick<LinesCarriedEvent, "from" | "states">;
+	/**
+	 * The cluster layouts carried in (CAR-240), as written: `layout-carried`
+	 * by auto. None: no file carries a layout.
+	 */
+	layoutCarried?: Pick<LayoutCarriedEvent, "from" | "files">;
 }
 
 /** PS1's start: nothing before it, nothing carried. */
@@ -818,6 +873,108 @@ export class ReviewService {
 		return this.getProgress(reviewId, slug, [snapshot]);
 	}
 
+	/**
+	 * Records an edit of file `path`'s cluster layout in `snapshot`'s patch
+	 * set (CAR-240): one `cluster-layout` event holding the file's whole new
+	 * layout, by the author. It never touches a mark (principle 2). A
+	 * snapshot that is no patch set yet is started first, as recordStates
+	 * does; an earlier patch set is read-only. The edit is computed again on
+	 * the newest fold on every try, so racing writes compose; one that
+	 * changes nothing writes nothing. Refused (LayoutRefusedError) before
+	 * anything is written when the path, the rows or the ids don't fit.
+	 */
+	async recordLayout(
+		reviewId: string,
+		slug: string,
+		snapshot: Snapshot,
+		path: string,
+		edit: LayoutEdit,
+		author: LayoutAuthor,
+		start?: PatchsetStart,
+	): Promise<ProgressState> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		// `path` is only a key into the snapshot: never a git argument.
+		const file = snapshot.files.find((f) => f.path === path);
+		if (!file?.clusters.some((c) => c.kind === "lines")) {
+			throw new LayoutRefusedError(
+				file ? "No changed lines to lay out" : "No such file in this snapshot",
+			);
+		}
+		const { clusters } = file;
+		// The rows and the clusters from the same snapshot (orderedRows memo).
+		const o = orderedRows(clusters);
+		const by = author.by === "human" ? "h" : author.agent.name;
+		const edited = (stored: StoredLayout | undefined) => {
+			const result = editLayout(o, clusters, stored, edit, by);
+			if (!result.ok) throw new LayoutRefusedError(result.reason, result.ids);
+			return result;
+		};
+		const ref = progressRef(reviewId, slug);
+		let progress = foldProgress(
+			await this.store.readEvents(ref),
+			undefined,
+			[],
+		);
+		const known = progress.patchsets.some(
+			(p) => p.revision === snapshot.revision,
+		);
+		// Checked before a start is written, so a refused edit (any kind)
+		// starts nothing: against the stored layout, or on a snapshot that is
+		// no patch set yet, the one its start would carry in.
+		edited(
+			known
+				? progress.layouts.get(snapshot.revision)?.get(path)
+				: layoutOnStart(start, path),
+		);
+		if (known) checkWritable(progress, snapshot);
+		else {
+			// PS1 needs no start; a later one does (else the tab is stale).
+			const how = start ?? (progress.patchset ? null : FIRST_START);
+			if (!how) checkWritable(progress, snapshot);
+			else {
+				await this.ensurePatchset(reviewId, slug, snapshot, how);
+				progress = foldProgress(
+					await this.store.readEvents(ref),
+					undefined,
+					[],
+				);
+				checkWritable(progress, snapshot);
+			}
+		}
+		try {
+			await this.store.appendBuilt(ref, slug, (current) => {
+				const folded = foldProgress(current, undefined, []);
+				checkWritable(folded, snapshot);
+				const result = edited(folded.layouts.get(snapshot.revision)?.get(path));
+				if (!result.changed) throw new UnchangedLayout();
+				const event = newEvent(
+					"cluster-layout",
+					slug,
+					{
+						patchset: snapshot.revision,
+						path,
+						cuts: result.layout?.cuts ?? null,
+						joins: result.layout?.joins ?? null,
+						...(author.by === "ai" ? { agent: author.agent } : {}),
+					},
+					author.by,
+					stamper(current)(),
+				);
+				return {
+					summary: subjectOf(
+						[{ verb: LAYOUT_VERBS[edit.op], clusters: false }],
+						[path],
+					),
+					events: [event],
+				};
+			});
+		} catch (error) {
+			if (!(error instanceof UnchangedLayout)) throw error;
+		}
+		return this.getProgress(reviewId, slug, [snapshot]);
+	}
+
 	/** The snapshots of the patch sets `start`'s carries come from, by number. */
 	async #sourcesOf(
 		reviewId: string,
@@ -907,6 +1064,21 @@ export class ReviewService {
 				),
 			);
 		});
+		// The carried cluster layouts (CAR-240): boundaries only, after the
+		// marks, in the same commit.
+		const layoutFrom = start.layoutCarried?.from;
+		const layouts =
+			layoutFrom === undefined
+				? []
+				: packLayoutCarries(start.layoutCarried?.files ?? []).map((files) =>
+						newEvent(
+							"layout-carried",
+							slug,
+							{ from: layoutFrom, to: number, files },
+							"auto",
+							stamp(),
+						),
+					);
 		const total = start.carried.reduce((n, e) => n + e.states.length, 0);
 		const lineTotal = (start.linesCarried?.states ?? []).reduce(
 			(n, e) => n + size(e.lines),
@@ -925,7 +1097,7 @@ export class ReviewService {
 		const commit = await this.store.commit(
 			tip,
 			summary,
-			[started, ...carried],
+			[started, ...carried, ...layouts],
 			slug,
 		);
 		const refs = patchsetRefs(reviewerRef(reviewId, slug), number);

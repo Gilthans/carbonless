@@ -81,6 +81,7 @@ async function sinceView(
 			interdiff: null,
 			snapshot: ps1,
 			states: reviewedAll(ps1, reviewed),
+			layouts: new Map(),
 		};
 		const t = { ...target, baseBranch: "main" };
 		const traced = await traceRereview(fx.path, ps, [], t);

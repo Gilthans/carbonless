@@ -1,4 +1,5 @@
 import { groupByBlocks } from "./blockCut.js";
+import { hunkItems } from "./hunkPairs.js";
 import { HUNK_ALIGN_WORD_OPS } from "./linePairing.js";
 import {
 	all,
@@ -22,6 +23,7 @@ import type {
 	SinceMark,
 	StateChange,
 } from "./types.js";
+import { cutByLines, matchDisplayHunk, matchedPerRun } from "./whitespace.js";
 
 /**
  * Marks on part of a cluster. The since view can show one cluster of the
@@ -84,12 +86,15 @@ export interface PieceFacts {
  * (the first for those before any), a removed one the first piece; any
  * other stays with no piece, so ticking every piece can't review it
  * (principle 2: it is only for the full diff). A piece that shows none of
- * the cluster's lines owns nothing (null).
+ * the cluster's lines owns nothing (null). `owned`, when given, collects
+ * each shown line that is the cluster's line its piece owns (the rest of a
+ * piece's lines are SincePiece.rest).
  */
 export function pieceRanges(
 	cluster: Cluster,
 	pieces: readonly (readonly DiffLine[])[],
 	facts: PieceFacts = {},
+	owned?: Set<DiffLine>,
 ): (LineRanges | null)[] {
 	if (cluster.kind !== "lines" || cluster.lines === 0) {
 		return pieces.map(() => null);
@@ -112,7 +117,10 @@ export function pieceRanges(
 				// The text is a guard: a line at that place reads the same.
 				if (at !== undefined && removed[at] === line.text) i = at;
 			}
-			if (i !== undefined && owner[i] === undefined) owner[i] = p;
+			if (i !== undefined && owner[i] === undefined) {
+				owner[i] = p;
+				owned?.add(line);
+			}
 		}
 	});
 	const shown = new Set(owner.filter((p) => p !== undefined));
@@ -322,7 +330,8 @@ export function fitRanges(
 
 /**
  * A hunk's lines in runs: context runs, and runs of changed lines with one
- * cluster key (or none) and one `blockPiece` (cutRunsAtBlocks). A changed
+ * cluster key (or none), one `blockPiece` (cutRunsAtBlocks) and one
+ * `layoutPiece` (cutRunsAtLayout). A changed
  * run is never merged into context, so an unkeyed removal shows, and is
  * marked, as a piece of its own.
  */
@@ -338,7 +347,8 @@ export function lineRuns(
 			last &&
 			last.change === change &&
 			last.key === key &&
-			last.lines[0]?.blockPiece === line.blockPiece
+			last.lines[0]?.blockPiece === line.blockPiece &&
+			last.lines[0]?.layoutPiece === line.layoutPiece
 		) {
 			last.lines.push(line);
 		} else {
@@ -411,6 +421,267 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
 }
 
 /**
+ * The since view's hunks cut at the viewed snapshot's cluster layout
+ * (CAR-240, spec "Since view"): each run of one cluster's changed lines
+ * (lineRuns) is regrouped by the layout cluster of its lines, one group
+ * per layout cluster in the order they first show, each group's lines in
+ * the run's order (its removals before its additions, as git shows them),
+ * so a piece never crosses a layout cut and a layout cluster is one piece
+ * of the run, though the page's order interleaves pairs that git's keeps
+ * apart (a cut between two edited lines' pairs: two pieces, not four).
+ * `layoutOf` names a line's layout cluster; undefined (a line the layout
+ * has no row for: the compared patch set's removed line) takes the one of
+ * the added line it pairs with (the word marks' pairing, hunkItems), so
+ * an old line sits with its replacement (owner, 2026-12-06) wherever
+ * that keeps each side in order; else its side's line before it, else after it, else the run's first named one,
+ * so it is never a piece by itself. Layout clusters are ranges on each
+ * side (two-sided cuts), so the named lines alone always group in order;
+ * only a partner fill can break it. A grouping
+ * that would put a side's lines out of their order (a layout no display
+ * order gives) is cut in place instead, where the id changes. Each group
+ * is tagged `layoutPiece` (unique in the hunk), so it is a run, and a
+ * piece (sincePieces), of its own. Only regrouped: every line stays in
+ * exactly one run, whatever `layoutOf` answers (the invariant: no layout
+ * can hide a change). Hunks with nothing to cut are returned as they are.
+ */
+export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	layoutOf: (line: DiffLine) => string | undefined,
+): H[] {
+	return hunks.map((hunk) => {
+		let cut = false;
+		// Tags past any the hunk has: two runs never share one and merge.
+		let next = 0;
+		for (const l of hunk.lines) {
+			if (l.layoutPiece !== undefined) next = Math.max(next, l.layoutPiece + 1);
+		}
+		// The word marks' pairs, over the whole hunk as the view reads it
+		// (hunkPartners); worked out only for a run that needs them.
+		let partners: ReadonlyMap<DiffLine, DiffLine> | undefined;
+		const partnersOf = () => {
+			partners ??= hunkPartners(hunk.lines);
+			return partners;
+		};
+		const lines = lineRuns(hunk.lines).flatMap((run) => {
+			if (!run.change || run.lines.length < 2) return run.lines;
+			// An old line with its replacement where the sides' orders allow
+			// it; else by its neighbours, which always do.
+			let filled = fillIds(run.lines, layoutOf, partnersOf);
+			let grouped = filled && grouping(run.lines, filled);
+			if (filled && !grouped?.inOrder) {
+				filled = fillIds(run.lines, layoutOf);
+				grouped = filled && grouping(run.lines, filled);
+			}
+			if (!filled || !grouped || filled.every((id) => id === filled?.[0])) {
+				return run.lines;
+			}
+			cut = true;
+			const { groups, ordered, inOrder } = grouped;
+			if (inOrder) {
+				return (ordered ?? []).flatMap((id) => {
+					const list = groups.get(id) ?? [];
+					const tag = next++;
+					return list.map((i) => ({
+						...(run.lines[i] as DiffLine),
+						layoutPiece: tag,
+					}));
+				});
+			}
+			let tag = next++;
+			return run.lines.map((l, i) => {
+				if (i > 0 && filled[i] !== filled[i - 1]) tag = next++;
+				return { ...l, layoutPiece: tag };
+			});
+		});
+		return cut ? { ...hunk, lines } : hunk;
+	});
+}
+
+/**
+ * cutRunsAtLayout with the since view's whitespace lines (CAR-240 over
+ * CAR-218/CAR-429): the copies the layout cut makes read as the lines
+ * they were cut from, so `ws` names the same lines, its `~` rows and
+ * marks unchanged.
+ */
+export function cutSinceAtLayout<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	layoutOf: (line: DiffLine) => string | undefined,
+	ws?: SinceWhitespace,
+): { hunks: H[]; ws?: SinceWhitespace } {
+	const out = cutRunsAtLayout(hunks, layoutOf);
+	if (!ws) return { hunks: out };
+	const origin = new Map<DiffLine, DiffLine>();
+	const place = (l: DiffLine) => `${l.kind}:${l.oldNo ?? ""}:${l.newNo ?? ""}`;
+	out.forEach((hunk, i) => {
+		const was = hunks[i] as H;
+		if (hunk === was) return;
+		const at = new Map(was.lines.map((l) => [place(l), l] as const));
+		for (const l of hunk.lines) {
+			const o = at.get(place(l));
+			if (o && o !== l) origin.set(l, o);
+		}
+	});
+	if (origin.size === 0) return { hunks: out, ws };
+	const lines = new Set(ws.lines);
+	for (const [copy, o] of origin) if (ws.lines.has(o)) lines.add(copy);
+	return {
+		hunks: out,
+		ws: { lines, marked: (l) => ws.marked(origin.get(l) ?? l) },
+	};
+}
+
+/**
+ * Each removed line's partner as the view pairs it (word marks, side by
+ * side): hunkItems over the whole hunk's runs in git order, with the
+ * view's budget (shared by the hunk's unequal stretches) and its filter
+ * (groups only in a cluster's run), as orderHunkRuns (hunkOrder.ts) calls
+ * it; so on a big hunk whose budget runs out, the lines the view leaves
+ * unpaired are unpaired here too. A pair's added line; a split's first
+ * added line; a join's one added line. Ignore whitespace (a page setting
+ * the server doesn't know) can end the view's stretches at `~` rows; a
+ * line its pairs miss falls back to its neighbours.
+ */
+export function hunkPartners(
+	lines: readonly DiffLine[],
+): ReadonlyMap<DiffLine, DiffLine> {
+	const git = lineRuns(lines);
+	const items = hunkItems(
+		git.map((run) => run.lines.map((line) => ({ kind: "line", line }))),
+		undefined,
+		(r) => git[r]?.key !== undefined,
+	);
+	const out = new Map<DiffLine, DiffLine>();
+	for (const [del, add] of items.pairs) out.set(del, add);
+	for (const g of items.groups) {
+		if (g.one.kind === "del") {
+			const add = g.run[0];
+			if (add) out.set(g.one, add);
+		} else for (const del of g.run) out.set(del, g.one);
+	}
+	return out;
+}
+
+/** `ids` with each unnamed removed line given its partner's (hunkPartners). */
+function withPartners(
+	lines: readonly DiffLine[],
+	ids: readonly (string | undefined)[],
+	partner: ReadonlyMap<DiffLine, DiffLine>,
+): (string | undefined)[] {
+	const own = new Map(lines.map((l, i) => [l, ids[i]] as const));
+	return ids.map((id, i) => {
+		const line = lines[i] as DiffLine;
+		if (id !== undefined || line.kind !== "del") return id;
+		const add = partner.get(line);
+		return add === undefined ? undefined : own.get(add);
+	});
+}
+
+/**
+ * A run's lines by filled layout id (`groups`, each its indexes), the
+ * groups' order (groupOrder), and whether in that order each side keeps
+ * its lines' order.
+ */
+function grouping(
+	lines: readonly DiffLine[],
+	filled: readonly string[],
+): {
+	groups: Map<string, number[]>;
+	ordered: string[] | null;
+	inOrder: boolean;
+} {
+	const groups = new Map<string, number[]>();
+	filled.forEach((id, i) => {
+		const list = groups.get(id) ?? [];
+		list.push(i);
+		groups.set(id, list);
+	});
+	const ordered = groupOrder(lines, filled, [...groups.keys()]);
+	const order = (ordered ?? []).flatMap((id) => groups.get(id) ?? []);
+	const inOrder =
+		ordered !== null &&
+		(["del", "add"] as const).every((kind) => {
+			const at = order.filter((i) => lines[i]?.kind === kind);
+			return at.every((x, k) => k === 0 || (at[k - 1] as number) < x);
+		});
+	return { groups, ordered, inOrder };
+}
+
+/**
+ * The order of a run's layout groups that keeps each side's lines in
+ * theirs (cutRunsAtLayout): a group comes before another when one of its
+ * lines comes before one of the other's on the same side; ties in the
+ * order first seen. Null when the sides disagree (no such order).
+ */
+function groupOrder(
+	lines: readonly DiffLine[],
+	filled: readonly string[],
+	seen: readonly string[],
+): string[] | null {
+	const after = new Map<string, Set<string>>(seen.map((id) => [id, new Set()]));
+	for (const kind of ["del", "add"] as const) {
+		let prev: string | undefined;
+		lines.forEach((l, i) => {
+			if (l.kind !== kind) return;
+			const id = filled[i] as string;
+			if (prev !== undefined && prev !== id) after.get(prev)?.add(id);
+			prev = id;
+		});
+	}
+	const before = new Map<string, number>(seen.map((id) => [id, 0]));
+	for (const next of after.values()) {
+		for (const id of next) before.set(id, (before.get(id) ?? 0) + 1);
+	}
+	const out: string[] = [];
+	const left = new Set(seen);
+	while (left.size > 0) {
+		const id = seen.find((x) => left.has(x) && before.get(x) === 0);
+		if (id === undefined) return null;
+		left.delete(id);
+		out.push(id);
+		for (const n of after.get(id) ?? [])
+			before.set(n, (before.get(n) ?? 0) - 1);
+	}
+	return out;
+}
+
+/**
+ * Each line's layout cluster id (cutRunsAtLayout): its own, else (a
+ * removed line, with `partners`) its partner's, the added line it pairs with or was split
+ * into or joined to (hunkItems over the run, as the word marks pair),
+ * else its side's line before it, else its side's line after it, else the
+ * run's first named one. Null when the layout names none of them.
+ */
+function fillIds(
+	lines: readonly DiffLine[],
+	layoutOf: (line: DiffLine) => string | undefined,
+	partners?: () => ReadonlyMap<DiffLine, DiffLine>,
+): string[] | null {
+	const own = lines.map((l) => layoutOf(l));
+	const first = own.find((id) => id !== undefined);
+	if (first === undefined) return null;
+	const ids =
+		partners &&
+		own.some((id, i) => id === undefined && lines[i]?.kind === "del")
+			? withPartners(lines, own, partners())
+			: own;
+	const out: (string | undefined)[] = [...ids];
+	for (const kind of ["del", "add"] as const) {
+		const at = lines.flatMap((l, i) => (l.kind === kind ? [i] : []));
+		let last: string | undefined;
+		for (const i of at) {
+			if (ids[i] !== undefined) last = ids[i];
+			else out[i] = last;
+		}
+		let after: string | undefined;
+		for (const i of [...at].reverse()) {
+			if (ids[i] !== undefined) after = ids[i];
+			else if (out[i] === undefined) out[i] = after;
+		}
+	}
+	return out.map((id) => id ?? first);
+}
+
+/**
  * The line cluster of the viewed snapshot at a place between its new lines
  * `p` and `p + 1` (where the since view shows a removal): one whose added
  * lines include `p + 1`, else `p`, else a pure deletion sitting after `p`.
@@ -451,6 +722,18 @@ export interface SincePiece {
 	new: LineRanges;
 	kind?: "reverted" | "removed";
 	/**
+	 * Of a piece that owns lines of its cluster (`owns`), the lines it shows
+	 * that are none of them (a removed line the compared patch set added, a
+	 * gone cluster's, one the cluster's own lines don't place: CAR-429), as
+	 * the since view's sides. They are marked on the file's since mark, as a
+	 * since-only piece is: the piece reads reviewed (or crossed off) only
+	 * when its owned lines are and the since mark holds these too
+	 * (sincePieceState), so a mark made where these lines don't show (the
+	 * full diff) never reviews them (principle 2). Unset when there are
+	 * none.
+	 */
+	rest?: { old: LineRanges; new: LineRanges };
+	/**
 	 * A re-indent since the compared patch set that the reviewer already
 	 * read there (CAR-218): every line is whitespace-only on the interdiff
 	 * (its display hunk's one matching, `whitespaceLines`) and held a human
@@ -469,6 +752,12 @@ export interface SincePiece {
 	 * unit of no lines.
 	 */
 	file?: string;
+	/**
+	 * The id of the viewed snapshot's layout cluster its lines are in
+	 * (CAR-240, cutRunsAtLayout): the first of its lines the layout names.
+	 * Absent when none is (lines the viewed snapshot doesn't change).
+	 */
+	layout?: string;
 }
 
 /**
@@ -500,13 +789,16 @@ export interface SinceWhitespace {
  * the base view's cut cuts git hunks, so a piece never mixes `~` rows with
  * real changes; a piece is `whitespaceOnly` when every line is in
  * `ws.lines` and `ws.marked`. Every changed line is in exactly one piece,
- * in order, with or without it.
+ * in order, with or without it. With `layoutOf` (the one the hunks were
+ * cut by, cutRunsAtLayout), each piece names its layout cluster
+ * (SincePiece.layout); it never changes which lines a piece holds.
  */
 export function sincePieces(
 	hunks: readonly { newStart: number; lines: readonly DiffLine[] }[],
 	clusters: readonly Cluster[],
 	facts: (cluster: Cluster) => PieceFacts = () => ({}),
 	ws?: SinceWhitespace,
+	layoutOf?: (line: DiffLine) => string | undefined,
 ): SincePiece[] {
 	const byKey = new Map(clusters.map((c) => [c.key, c]));
 	const out: SincePiece[] = [];
@@ -533,6 +825,15 @@ export function sincePieces(
 						),
 					),
 				};
+				if (layoutOf) {
+					for (const l of run.lines) {
+						const id = layoutOf(l);
+						if (id !== undefined) {
+							piece.layout = id;
+							break;
+						}
+					}
+				}
 				if (ws && run.lines.every((l) => ws.lines.has(l) && ws.marked(l))) {
 					piece.whitespaceOnly = true;
 				}
@@ -556,13 +857,26 @@ export function sincePieces(
 	});
 	for (const [key, list] of ofKey) {
 		const cluster = byKey.get(key) as Cluster;
+		const owned = new Set<DiffLine>();
 		const ranges = pieceRanges(
 			cluster,
 			list.map((x) => x.lines),
 			facts(cluster),
+			owned,
 		);
 		list.forEach((x, i) => {
 			x.piece.owns = ranges[i] ?? null;
+			if (!x.piece.owns) return;
+			const other = x.lines.filter((l) => !owned.has(l));
+			if (other.length === 0) return;
+			x.piece.rest = {
+				old: fromIndexes(
+					other.flatMap((l) => (l.kind === "del" && l.oldNo ? [l.oldNo] : [])),
+				),
+				new: fromIndexes(
+					other.flatMap((l) => (l.kind === "add" && l.newNo ? [l.newNo] : [])),
+				),
+			};
 		});
 	}
 	// A cluster's own piece is chipped only when it shows nothing but
@@ -573,6 +887,233 @@ export function sincePieces(
 		else delete piece.kind;
 	}
 	return out;
+}
+
+/**
+ * The since view's hunks cut into its pieces (CAR-429, CAR-442), so that
+ * a removed line and the added lines it reads with stay in one piece: a
+ * piece is drawn, paired and marked on its own (src/web/files/whitespace.ts
+ * hunkView), so a pair cut in two would read as two unrelated lines.
+ *
+ * Each region of a hunk (a run of changed lines of one `blockPiece`: one
+ * git hunk of the interdiff, or one Markdown block group, CAR-167), its
+ * removed lines then its added ones, is cut as the full diff cuts a git
+ * hunk (cutByLines, CAR-218): with `ws` holding any line (something of the
+ * file marked at the compared patch set), at its whitespace-only runs (a
+ * line with a whitespace twin, matchDisplayHunk), each twin pair inside
+ * the region one step and the lines between two pairs (removed, then
+ * added) one change; without, the region whole. Each piece's lines are
+ * laid out removed then added, so a twin pair, and every pair or group the
+ * view finds between two `~` rows, sits in one piece. Each side keeps its
+ * order: the view's whitespace matching over the cut lines is the one
+ * over these.
+ *
+ * Keys: a piece's added lines are all one cluster's of the viewed snapshot
+ * (`clusters`), and its removed lines that cluster's or no cluster's of
+ * it (a gone cluster's, unkeyed, or keyed only by where it sits:
+ * `placed`, the engine's fallback to the addition beside it); a piece
+ * with no added line has one key. Its lines all take its key, and a
+ * `blockPiece` of their own, so `lineRuns` gives each piece as one run. A
+ * removed line keyed otherwise is then marked with the cluster that
+ * replaced it, as a removed line keyed to its interdiff cluster's first
+ * addition always was (pieceRanges: it owns none of the cluster's lines);
+ * an added line never joins another cluster's piece (a base line put
+ * back, a gone cluster's: still a piece of its own, to read until marked).
+ * A part that doesn't fit is cut where the key changes, as before (a pair
+ * across that cut is two one-sided `~` rows, as in the full diff, CAR-218).
+ *
+ * Left as they are (sincePieces cuts them by key and whitespace run, as
+ * before): a hunk matched per git hunk (over the whitespace cap,
+ * matchedPerRun: its twins depend on the runs), and a region whose added
+ * lines don't all follow its removed ones. Every changed line stays in
+ * exactly one piece, each side in its order. `ws` comes back for the cut
+ * lines (copies where the key or group changed): `lines`, a cut region's
+ * lines the view draws as `~` rows (a twin, in a keyed piece), the rest as
+ * given; `marked`, by the line each was cut from.
+ */
+export function cutSinceHunks<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	clusters: readonly Pick<Cluster, "key" | "kind">[],
+	ws?: SinceWhitespace,
+	placed: (line: DiffLine) => boolean = () => false,
+): { hunks: H[]; ws?: SinceWhitespace } {
+	const owning = new Set(
+		clusters.filter((c) => c.kind === "lines").map((c) => c.key),
+	);
+	const origin = new Map<DiffLine, DiffLine>();
+	const wsLines = new Set(ws?.lines ?? []);
+	const cutWs = (ws?.lines.size ?? 0) > 0;
+	const out = hunks.map((hunk) => {
+		if (matchedPerRun(hunk.lines)) return hunk;
+		const twins = cutWs ? matchDisplayHunk(hunk.lines) : undefined;
+		let next = 0;
+		for (const l of hunk.lines) {
+			if (l.blockPiece !== undefined) next = Math.max(next, l.blockPiece + 1);
+		}
+		let cut = false;
+		const lines: DiffLine[] = [];
+		for (const region of regionsOf(hunk.lines)) {
+			const parts = region.change
+				? cutRegion(region.lines, owning, twins, placed)
+				: null;
+			if (!parts) {
+				lines.push(...region.lines);
+				continue;
+			}
+			// The view's `~` rows: a twin in a keyed piece.
+			for (const l of region.lines) wsLines.delete(l);
+			const keyed = parts.map((part) => keyOf(part, owning));
+			if (sameRuns(parts, region.lines)) {
+				if (keyed[0] !== undefined) {
+					for (const l of region.lines) if (twins?.has(l)) wsLines.add(l);
+				}
+				lines.push(...region.lines);
+				continue;
+			}
+			cut = true;
+			parts.forEach((part, k) => {
+				const key = keyed[k];
+				const tag = next++;
+				for (const l of part) {
+					const { clusterKey: _k, ...rest } = l;
+					const copy: DiffLine = {
+						...rest,
+						...(key === undefined ? {} : { clusterKey: key }),
+						blockPiece: tag,
+					};
+					origin.set(copy, origin.get(l) ?? l);
+					if (key !== undefined && twins?.has(l)) wsLines.add(copy);
+					lines.push(copy);
+				}
+			});
+		}
+		return cut ? { ...hunk, lines } : hunk;
+	});
+	if (!ws) return { hunks: out };
+	const of = (l: DiffLine) => origin.get(l) ?? l;
+	return {
+		hunks: out,
+		ws: { lines: wsLines, marked: (l) => ws.marked(of(l)) },
+	};
+}
+
+/** A hunk's lines in runs: context lines, and changed lines of one `blockPiece`. */
+function regionsOf(
+	lines: readonly DiffLine[],
+): { change: boolean; lines: DiffLine[] }[] {
+	const out: { change: boolean; lines: DiffLine[] }[] = [];
+	for (const line of lines) {
+		const change = line.kind !== "context";
+		const last = out.at(-1);
+		if (
+			last &&
+			last.change === change &&
+			(!change || last.lines[0]?.blockPiece === line.blockPiece)
+		) {
+			last.lines.push(line);
+		} else out.push({ change, lines: [line] });
+	}
+	return out;
+}
+
+/**
+ * One region's pieces (cutSinceHunks), each as its lines in the order
+ * shown; null when its added lines don't all follow its removed ones.
+ * `twins`: the hunk's whitespace matching, when the cut is at whitespace
+ * runs.
+ */
+function cutRegion(
+	region: readonly DiffLine[],
+	owning: ReadonlySet<string>,
+	twins: ReadonlyMap<DiffLine, DiffLine> | undefined,
+	placed: (line: DiffLine) => boolean,
+): DiffLine[][] | null {
+	const dels = region.filter((l) => l.kind === "del");
+	const adds = region.filter((l) => l.kind === "add");
+	if (!region.every((l, i) => (i < dels.length ? l.kind === "del" : true))) {
+		return null;
+	}
+	const isWs = (l: DiffLine) => twins?.has(l) === true;
+	const addAt = new Map(adds.map((l, j) => [l, j]));
+	const pairs: [number, number][] = [];
+	dels.forEach((d, i) => {
+		const twin = twins?.get(d);
+		const j = twin ? addAt.get(twin) : undefined;
+		if (j !== undefined) pairs.push([i, j]);
+	});
+	const parts: DiffLine[][] = [];
+	for (const p of cutByLines(dels.map(isWs), adds.map(isWs), pairs)) {
+		const part = [
+			...dels.slice(p.removedFrom, p.removedTo),
+			...adds.slice(p.addedFrom, p.addedTo),
+		];
+		if (part.length === 0) continue;
+		if (fits(part, owning, placed)) parts.push(part);
+		else parts.push(...byKey(part));
+	}
+	return parts;
+}
+
+/**
+ * A part kept whole: its added lines all one cluster's of the viewed
+ * snapshot and its removed lines that cluster's or none of its; with no
+ * added line, one key.
+ */
+function fits(
+	lines: readonly DiffLine[],
+	owning: ReadonlySet<string>,
+	placed: (line: DiffLine) => boolean,
+): boolean {
+	const adds = lines.filter((l) => l.kind === "add");
+	if (adds.length === 0)
+		return new Set(lines.map((l) => l.clusterKey)).size <= 1;
+	const key = adds[0]?.clusterKey;
+	if (key === undefined || !owning.has(key)) return false;
+	return lines.every(
+		(l) =>
+			l.clusterKey === key ||
+			(l.kind === "del" &&
+				(l.clusterKey === undefined || !owning.has(l.clusterKey) || placed(l))),
+	);
+}
+
+/** Lines cut where their key changes. */
+function byKey(lines: readonly DiffLine[]): DiffLine[][] {
+	const out: DiffLine[][] = [];
+	for (const l of lines) {
+		const last = out.at(-1);
+		if (last && last[0]?.clusterKey === l.clusterKey) last.push(l);
+		else out.push([l]);
+	}
+	return out;
+}
+
+/** A piece's key: its added lines' (fits), else its lines' one key. */
+function keyOf(
+	lines: readonly DiffLine[],
+	owning: ReadonlySet<string>,
+): string | undefined {
+	const add = lines.find((l) => l.kind === "add");
+	if (add?.clusterKey !== undefined && owning.has(add.clusterKey)) {
+		return add.clusterKey;
+	}
+	return lines[0]?.clusterKey;
+}
+
+/**
+ * Whether the parts are the region as it is and as lineRuns runs it
+ * already: one part, in order, all of one key.
+ */
+function sameRuns(
+	parts: readonly (readonly DiffLine[])[],
+	region: readonly DiffLine[],
+): boolean {
+	const [only] = parts;
+	if (parts.length !== 1 || !only || only.length !== region.length) {
+		return false;
+	}
+	const key = region[0]?.clusterKey;
+	return only.every((l, i) => l === region[i] && l.clusterKey === key);
 }
 
 /**
@@ -679,6 +1220,240 @@ export function sinceToggleChange(
 	};
 	return { key: sinceMarkKey(since, path), state: target, sinceMark: next };
 }
+
+/**
+ * A piece's state (CAR-429): one that owns lines of its cluster reads as
+ * those lines (pieceState), and, when it also shows lines none of the
+ * cluster's (`rest`), only as far as the file's since mark holds those
+ * too: reviewed when both are reviewed, crossed off when both are, else
+ * unreviewed (principle 2: a mark the reviewer made where those lines
+ * don't show, the full diff, never reviews them). A piece that owns none
+ * is the since mark's alone (sinceOnlyState).
+ */
+export function sincePieceState(
+	cluster: ClusterView | undefined,
+	piece: Pick<SincePiece, "owns" | "rest" | "old" | "new">,
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+): ClusterState {
+	if (!piece.owns || !cluster) {
+		return sinceOnlyState(marks, since, path, piece);
+	}
+	const own = pieceState(cluster, piece.owns);
+	if (!piece.rest || own === "unreviewed") return own;
+	return sinceOnlyState(marks, since, path, piece.rest) === own
+		? own
+		: "unreviewed";
+}
+
+/**
+ * The changes that tick (`cross`: cross off) a piece of a cluster that
+ * also shows lines none of the cluster's (`rest`), or undo its mark, as
+ * one: its owned lines on the cluster, the rest on the file's since mark,
+ * both to the one state the piece goes to (sincePieceState): reviewed (or
+ * crossed off) from anything else, else unreviewed. Without a rest, the
+ * cluster's change alone (toggleChange, crossOffChange).
+ */
+export function sincePieceChanges(
+	cluster: ClusterView,
+	piece: Pick<SincePiece, "owns" | "rest" | "old" | "new">,
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+	cross = false,
+): StateChange[] {
+	const owns = piece.owns ?? [];
+	if (!piece.rest) {
+		return [
+			cross ? crossOffChange(cluster, owns) : toggleChange(cluster, owns),
+		];
+	}
+	const now = sincePieceState(cluster, piece, marks, since, path);
+	const target: ClusterState = cross
+		? now === "crossed-off"
+			? "unreviewed"
+			: "crossed-off"
+		: now === "unreviewed"
+			? "reviewed"
+			: "unreviewed";
+	const { reviewed, crossed } = marksOf(cluster);
+	const clusterChange =
+		target === "reviewed"
+			? changeFor(cluster, union(reviewed, owns), subtract(crossed, owns))
+			: target === "crossed-off"
+				? changeFor(cluster, subtract(reviewed, owns), union(crossed, owns))
+				: changeFor(cluster, subtract(reviewed, owns), subtract(crossed, owns));
+	const mark = markOf(marks, since, path);
+	const r = mark?.reviewed ?? NONE;
+	const x = mark?.crossed ?? NONE;
+	const rest = piece.rest;
+	const next: SinceMark = {
+		since,
+		path,
+		reviewed: target === "reviewed" ? plus(r, rest) : minus(r, rest),
+		crossed: target === "crossed-off" ? plus(x, rest) : minus(x, rest),
+	};
+	return [
+		clusterChange,
+		{ key: sinceMarkKey(since, path), state: target, sinceMark: next },
+	];
+}
+
+/**
+ * The changes a since-view piece's box makes that `onSinceMark` carries:
+ * a piece of a cluster (`clusters`) that also shows lines none of its own
+ * marks both as one (sincePieceChanges); one that owns no line of a
+ * cluster, its lines on the since mark (sinceToggleChange). FileDiff's,
+ * and the markable harness's, so they can't drift.
+ */
+export function sinceMarkChanges(
+	clusters: readonly ClusterView[],
+	piece: SincePiece,
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+	cross: boolean,
+): StateChange[] {
+	const whole =
+		piece.owns && piece.key !== undefined
+			? clusters.find((c) => c.key === piece.key)
+			: undefined;
+	return whole
+		? sincePieceChanges(whole, piece, marks, since, path, cross)
+		: [sinceToggleChange(marks, since, path, piece, cross)];
+}
+
+/** A cluster view once `change` (its own key's) applies; null when it can't take it. */
+function applied(
+	cluster: ClusterView,
+	change: StateChange,
+): ClusterView | null {
+	if (change.reviewedLines === undefined && change.crossedLines === undefined) {
+		const { reviewedLines: _r, crossedLines: _x, ...rest } = cluster;
+		return { ...rest, state: change.state };
+	}
+	return viewOfLines(
+		cluster,
+		change.reviewedLines ?? [],
+		change.crossedLines ?? [],
+	);
+}
+
+/**
+ * The header's whole-file mark in the since view (`state`), made whole
+ * (CAR-429): `changes` (its marks of the unreviewed: sinceMarkRest, the
+ * file-level rows, sinceFileChange) can leave a piece with a rest mixed,
+ * its owned lines one way and its rest another (a cluster crossed off in
+ * the full diff, its rest then marked reviewed with the since-only
+ * pieces), reading unreviewed while the header reads done. Each such
+ * piece is brought to one state: its owned lines' when they are done
+ * (what's marked stays as marked, R21), else `state` for both. Returns
+ * `changes` with those of the touched clusters and the since mark
+ * replaced by their settled marks.
+ */
+export function settleSinceMark(
+	clusters: readonly ClusterView[],
+	pieces: readonly SincePiece[],
+	changes: readonly StateChange[],
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+	state: "reviewed" | "crossed-off",
+): StateChange[] {
+	const after = new Map(clusters.map((c) => [c.key, c]));
+	for (const c of changes) {
+		const v = c.sinceMark ? undefined : after.get(c.key);
+		const next = v && applied(v, c);
+		if (next) after.set(c.key, next);
+	}
+	const key = sinceMarkKey(since, path);
+	let mark =
+		changes.find((c) => c.key === key)?.sinceMark ??
+		markOf(marks, since, path) ??
+		({ since, path, reviewed: NONE, crossed: NONE } satisfies SinceMark);
+	const touched = new Set<string>();
+	let markTouched = false;
+	for (const p of pieces) {
+		if (!p.owns || !p.rest || p.key === undefined) continue;
+		const c = after.get(p.key);
+		if (!c) continue;
+		if (sincePieceState(c, p, [mark], since, path) !== "unreviewed") continue;
+		const own = pieceState(c, p.owns);
+		const target = own === "unreviewed" ? state : own;
+		if (own === "unreviewed") {
+			const { reviewed, crossed } = marksOf(c);
+			const change =
+				target === "reviewed"
+					? changeFor(c, union(reviewed, p.owns), subtract(crossed, p.owns))
+					: changeFor(c, subtract(reviewed, p.owns), union(crossed, p.owns));
+			const next = applied(c, change);
+			if (next) {
+				after.set(p.key, next);
+				touched.add(p.key);
+			}
+		}
+		mark = {
+			since,
+			path,
+			reviewed:
+				target === "reviewed"
+					? plus(mark.reviewed, p.rest)
+					: minus(mark.reviewed, p.rest),
+			crossed:
+				target === "crossed-off"
+					? plus(mark.crossed, p.rest)
+					: minus(mark.crossed, p.rest),
+		};
+		markTouched = true;
+	}
+	if (touched.size === 0 && !markTouched) return [...changes];
+	const out = changes.filter(
+		(c) => !touched.has(c.key) && !(markTouched && c.key === key),
+	);
+	const byKey = new Map(clusters.map((c) => [c.key, c]));
+	for (const k of touched) {
+		const v = after.get(k) as ClusterView;
+		const { reviewed, crossed } = marksOf(v);
+		out.push(changeFor(byKey.get(k) ?? v, reviewed, crossed));
+	}
+	if (markTouched) out.push({ key, state, sinceMark: mark });
+	return out;
+}
+
+/**
+ * Whether a piece with a rest (CAR-429) reads unreviewed under the marks
+ * as they stand: the header has it left to mark, whatever its cluster's
+ * own state.
+ */
+export const restLeft = (
+	clusters: readonly ClusterView[],
+	pieces: readonly SincePiece[],
+	marks: readonly SinceMark[] | undefined,
+	since: number,
+	path: string,
+): boolean =>
+	pieces.some((p) => {
+		if (!p.owns || !p.rest || p.key === undefined) return false;
+		const c = clusters.find((x) => x.key === p.key);
+		return !!c && sincePieceState(c, p, marks, since, path) === "unreviewed";
+	});
+
+/**
+ * What a file in the since view waits for on its since mark besides its
+ * clusters (fileFinish's SinceOnly, the header's actions): its since-only
+ * pieces (sinceOnlyPieces) and the rests of its clusters' pieces
+ * (CAR-429). FileDiff's and the page's next-file fallback alike.
+ */
+export const sinceMarkSides = (
+	pieces: readonly SincePiece[],
+	keys: ReadonlySet<string>,
+): Sides[] => [...sinceOnlyPieces(pieces, keys), ...pieceRests(pieces)];
+
+/** The since-mark sides of every piece's `rest` (sinceFileChange marks them with the file). */
+const pieceRests = (
+	pieces: readonly Pick<SincePiece, "owns" | "rest">[],
+): Sides[] => pieces.flatMap((p) => (p.owns && p.rest ? [p.rest] : []));
 
 /**
  * A file's since-only pieces: those that own no line of a cluster of the
@@ -869,7 +1644,7 @@ export function sinceUnits(
 			if (p.owns && cluster && p.key !== undefined) {
 				owned.set(p.key, union(owned.get(p.key) ?? [], p.owns));
 				const kind = kinds.get(p.key) === "new" ? "new" : "reworked";
-				const state = pieceState(cluster, p.owns);
+				const state = sincePieceState(cluster, p, marks, since, file.path);
 				const open = state === "unreviewed" ? lines : 0;
 				out.push({
 					...base,

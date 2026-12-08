@@ -153,6 +153,16 @@ into several, or several joined into one, reads as one group with a bracket
 in the gutter, and only the text that changed is marked (a pure split marks
 nothing; its lines are still changed and unreviewed).
 
+## Why does a review's cluster count differ from the hunk count?
+
+A cluster is a unit you tick, not a git hunk. By default each hunk is one
+cluster, cut at its whitespace-only runs, so a long hunk can be several. You
+(Settings → Enable Advanced Features, then pick lines and the scissors) or
+your agent can also split a cluster into parts or merge adjacent ones, and those splits carry to the next patch set where
+their lines still match. Counts, Home and the page all count these
+clusters. Line totals never change: marks are per line, and every changed
+line is in exactly one cluster, however they are cut.
+
 ## Why doesn't Find in PR find a line I know is in the file?
 
 Only what the diff can show is searched: file paths, changed lines and the
@@ -747,18 +757,41 @@ revokes it.
 | 4 | 60 refused or timed-out connects in a row, 5 s apart, each giving up after 10 s (crb unreachable for 5 to 15 minutes) | stops; run the watch again once crb is back, or `attach` again |
 
 A dropped stream (crb restarting, the network) isn't counted: the loop
-retries every 5 s.
+retries every 5 s. A watch command that ends with no line at all (killed
+for memory, crashed, the machine asleep) is run again by the session: its
+token stays valid until the reviewer detaches it (CAR-495). A session
+that lost the command (a compacted context) calls `next` with its token:
+with nothing to do, it returns `{none: true, watch}`.
+
+**The approval wait.** `attach` (asking to join) also returns `wait`, a
+second `sh` loop the session runs in the background at once. It holds
+`/mcp/attach-wait/<review>/<request>` open until the reviewer answers and
+ends with one line: approved (then the session calls `attach` with its
+`request` and gets its token), denied, or expired (ask again). It carries
+no token, and crb never sends one on that route: the request id is its
+only credential. A refusal (exit 3) or an unreachable crb (exit 4) print
+a `carbonless:` line too, saying to call `attach` again.
 
 **Presence.** While the watcher is connected the chip is green
 (listening). Once it has delivered a question the chip is yellow
 (answering) until the session replies or runs the watch again; with
-neither for 10 minutes the session is detached as lost. Any other drop
-turns the chip yellow (reconnecting) at once; with no watcher back within
-60 s the session is detached (a "… disconnected" toast). A question it was
-handed but didn't answer goes back to waiting.
+neither for 10 minutes it turns away. Any other drop turns the chip yellow
+(reconnecting) at once, then away after 60 s. Away (yellow, with since
+when) is still joined: questions asked meanwhile wait and go out when the
+watcher reconnects with the same token. A question it was handed shows
+waiting again (not answering), and `next` hands it back on its return.
+Away with nothing handed out, the review may close as idle; the watcher's
+reconnect opens it again from `joined.json`. The Invite tab then says the
+session lost its watch, with a line to send it (run the watch again) and
+**Revoke & Invite Another Session** (Detach, back to Invite). The join
+ends only by Detach, another approved session, or 7 days with no contact
+at all (no watcher, no tool call): then it leaves as lost.
 
 **Restarts.** The approval survives a crb restart (`joined.json` in
-`<cache>/agents/<review-id>/`, with the token's hash only): the watch loop
-reconnects, and a session back within the 60 s window stays joined with
-the same token. A new session (a restart on the session's side without
-`--continue`) needs a new `attach` and a new Approve.
+`<cache>/agents/<review-id>/`, with the token's hash only, and the last
+contact, written atomically at most once a minute): the watch loop
+reconnects with the same token. A join whose last contact is 7 days old,
+or whose token was never collected before the restart, is dropped on
+restore (no toast).
+A new session (a restart on the session's side without `--continue`)
+needs a new `attach` and a new Approve.

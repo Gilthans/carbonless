@@ -13,6 +13,7 @@ import {
 	normalizeTerm,
 	type UsedBook,
 } from "../../../shared/glossary";
+import { SkullGlyph } from "../../brand/Calavera";
 import { Flourish, SMALL_FLOURISH } from "../../brand/Filigree";
 import { ARMED_TONE, useConfirmArm } from "../../confirmArm";
 import { SkeletonBar, Spinner } from "../../Spinner";
@@ -126,10 +127,12 @@ export function ListPane() {
 				<BookReadFailed name={used.name} />
 			) : inView.length === 0 ? (
 				<p data-testid="glossary-empty" className="text-sm text-muted">
+					<SkullGlyph className="mr-1.5" />
 					No terms yet
 				</p>
 			) : shown && shown.length === 0 ? (
 				<p data-testid="glossary-no-match" className="text-sm text-muted">
+					<SkullGlyph className="mr-1.5" />
 					No match
 				</p>
 			) : (

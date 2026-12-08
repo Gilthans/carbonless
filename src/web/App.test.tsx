@@ -424,6 +424,10 @@ describe("App", () => {
 		expect(await screen.findByTestId("not-found")).toHaveTextContent(
 			"No such review.",
 		);
+		// An error's face, never the empty answer's.
+		const lost = screen.getByTestId("calavera");
+		expect(lost).toHaveAttribute("data-face", "lost");
+		expect(lost).toHaveAttribute("aria-hidden", "true");
 		expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
 			"href",
 			"/",
@@ -690,8 +694,10 @@ describe("App", () => {
 		).findByRole("button", { name: "Settings" });
 		await user.click(gear);
 		expect(gear).toHaveAttribute("aria-expanded", "true");
-		// Focus moves on through the three switches, the shortcuts entry
+		// Focus moves on through the four switches, the shortcuts entry
 		// and Global settings, then out of the popover.
+		await user.tab();
+		expect(gear).toHaveAttribute("aria-expanded", "true");
 		await user.tab();
 		expect(gear).toHaveAttribute("aria-expanded", "true");
 		await user.tab();
@@ -1322,6 +1328,13 @@ describe("OverviewPage", () => {
 		});
 		const bots = await screen.findByRole("region", { name: "Bot reviews" });
 		expect(bots).toHaveTextContent("No threads");
+		// The empty answer's glyph, before the unchanged text.
+		const none = within(bots).getByText("No threads", { exact: true });
+		expect(none.textContent).toBe("No threads");
+		expect(within(none).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 		const humans = screen.getByRole("region", { name: "Human reviews" });
 		expect(humans).toHaveTextContent("2 resolved");
 		expect(
@@ -1412,6 +1425,11 @@ describe("OverviewPage", () => {
 		});
 		const humans = await screen.findByRole("region", { name: "Human reviews" });
 		expect(humans).toHaveTextContent("No unresolved threads");
+		expect(
+			within(
+				within(humans).getByText("No unresolved threads", { exact: true }),
+			).getByTestId("skull-glyph"),
+		).toHaveAttribute("aria-hidden", "true");
 		const open = within(humans).getByRole("radio", { name: "0 unresolved" });
 		expect(open).toBeChecked();
 		const done = within(humans).getByRole("radio", { name: "1 resolved" });
@@ -2734,6 +2752,19 @@ describe("Timeline", () => {
 		expect(rows[3]).not.toHaveTextContent(/from .+ to/);
 		expect(rows[1]).toHaveTextContent(/force-pushed.*aaaaaaa.*ccccccc/);
 		expect(within(section).queryAllByTestId("timeline-item")).toHaveLength(0);
+	});
+
+	it("with no events, says No activity after the skull glyph", async () => {
+		renderApp({ "/api/timeline": ok({ gaps: [], events: [] }) });
+		const section = await screen.findByRole("region", { name: "Timeline" });
+		const none = await within(section).findByText("No activity", {
+			exact: true,
+		});
+		expect(none.textContent).toBe("No activity");
+		expect(within(none).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 	});
 
 	it("opens a commit run into its commits", async () => {

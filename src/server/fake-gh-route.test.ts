@@ -347,6 +347,22 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"GraphQL the merge banner's read",
+		graphql(
+			"query PrMergeFacts($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
+			{ ...R, number: "7" },
+		),
+		[REPO],
+	],
+	[
+		"GraphQL a merge write, by node id",
+		graphql(
+			"mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) { mergePullRequest(input: { pullRequestId: $id }) { pullRequest { state } } }",
+			{ id: "PR_fake_7", head: "0".repeat(40), method: "MERGE" },
+		),
+		"none",
+	],
+	[
 		"GraphQL the description",
 		graphql(PR_Q("bodyHTML"), { ...R, number: "7" }),
 		[REPO],

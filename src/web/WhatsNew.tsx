@@ -2,7 +2,6 @@ import {
 	AlertIcon,
 	ArrowUpIcon,
 	ChevronDownIcon,
-	DownloadIcon,
 	LinkExternalIcon,
 	PlusCircleIcon,
 	PlusIcon,
@@ -36,6 +35,7 @@ import {
 	type UpdateNotes,
 } from "../shared/whatsNew";
 import { fetchJson } from "./api";
+import { SkullGlyph } from "./brand/Calavera";
 import { FiligreeLabel, TITLE_FLOURISH } from "./brand/Filigree";
 import { fetchUpdate, UPDATE_KEY, useOfferCheck } from "./offerCheck";
 import { RelativeTime, useNow } from "./RelativeTime";
@@ -384,7 +384,10 @@ function Section(props: { section: NotesSection; compare: string }) {
 				</ul>
 			) : (
 				section.uncovered.length === 0 && (
-					<p className="py-2 text-sm text-muted">No user-facing changes</p>
+					<p className="py-2 text-sm text-muted">
+						<SkullGlyph className="mr-1.5" />
+						No user-facing changes
+					</p>
 				)
 			)}
 			<Uncovered count={section.uncovered.length} href={props.compare} />
@@ -408,11 +411,15 @@ export function Dropped(props: { count: number }) {
 	);
 }
 
-/** The range: "v0.3.0 → v0.5.0"; from an RC of the same release, "rc.3 → …". */
-function range(current: string, available: string): string {
+/**
+ * The range: "v0.3.0 → v0.5.0"; from an RC of the same release,
+ * "rc.3 → v0.4.0-rc.5"; the version alone when there is no other end.
+ */
+export function versionRange(current: string, available: string): string {
+	if (current === "" || current === available) return `v${available}`;
 	const [cur, curPre] = current.split(/-(.*)/s);
 	const [av] = available.split("-");
-	return curPre && cur === av ? curPre : `v${current}`;
+	return `${curPre && cur === av ? curPre : `v${current}`} → v${available}`;
 }
 
 /**
@@ -621,7 +628,10 @@ export function WhatsNewModal(props: {
 				<>
 					<Dropped count={data.dropped} />
 					{data.sections.length === 0 ? (
-						<p className="py-3 text-sm text-muted">No user-facing changes</p>
+						<p className="py-3 text-sm text-muted">
+							<SkullGlyph className="mr-1.5" />
+							No user-facing changes
+						</p>
 					) : (
 						data.sections.map((s) => (
 							<Section key={s.version} section={s} compare={compare} />
@@ -680,39 +690,12 @@ export function WhatsNewModal(props: {
 						className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-edge"
 					/>
 				)}
-				<div className="flex shrink-0 items-center gap-2 border-b border-line py-2 pr-2 pl-4">
-					<DownloadIcon
-						size={16}
-						aria-hidden
-						className="shrink-0 text-accent"
-					/>
-					<h2
-						id={titleId}
-						ref={(el) => {
-							heading.current = el;
-							// The dialog's own first focus lands here, not on a button.
-							el?.setAttribute("autofocus", "");
-						}}
-						tabIndex={-1}
-						className="min-w-0 text-xl font-bold text-ink outline-none"
-					>
-						<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
-					</h2>
-					{info && version && (
-						<span
-							data-testid="whats-new-range"
-							// Whole: the title's flourishes give way instead (it fits
-							// beside the title from 360px up).
-							className="min-w-0 shrink-0 truncate font-mono text-[13px] text-muted"
-						>
-							<span className="max-[400px]:hidden">
-								{range(from, version)}{" "}
-							</span>
-							→ v{version}
-						</span>
-					)}
-					<span className="flex-1" />
-					{/* The spinner's slot: kept, so showing it moves nothing. */}
+				<div
+					data-testid="whats-new-header"
+					className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-2"
+				>
+					{/* The spinner's slot: kept, so showing it moves nothing; it
+					    balances Close, so the title sits in the middle. */}
 					<span
 						data-testid="whats-new-spinner-slot"
 						className="flex size-10 shrink-0 items-center justify-center"
@@ -726,6 +709,30 @@ export function WhatsNewModal(props: {
 							/>
 						)}
 					</span>
+					<div className="flex min-w-0 flex-1 flex-col items-center">
+						<h2
+							id={titleId}
+							ref={(el) => {
+								heading.current = el;
+								// The dialog's own first focus lands here, not on a button.
+								el?.setAttribute("autofocus", "");
+							}}
+							tabIndex={-1}
+							className="min-w-0 max-w-full text-xl font-bold text-ink outline-none"
+						>
+							<FiligreeLabel label="What's new" size={TITLE_FLOURISH} />
+						</h2>
+						{/* Its own line under the title: whole while it fits the
+						    modal, wrapping (never cut) past that. Its line's height
+						    is kept even without a version (the dialog shows only
+						    once there is one), so the range never moves the header. */}
+						<span
+							data-testid="whats-new-range"
+							className="min-h-[18px] max-w-full text-center font-mono text-[13px] leading-[18px] text-muted [overflow-wrap:anywhere]"
+						>
+							{info && version ? versionRange(from, version) : null}
+						</span>
+					</div>
 					<Tooltip content="Close" describe={false}>
 						{(trigger) => (
 							<button

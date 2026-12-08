@@ -1,4 +1,6 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
+import type { LayoutEdit } from "../shared/layout";
+import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge";
 import type {
 	MoveAnswer,
 	MoveRequest,
@@ -57,6 +59,14 @@ export class ApiError extends Error {
 		this.name = "ApiError";
 	}
 }
+
+/**
+ * A read the server no longer keeps (410: a Refresh, a restart, another
+ * session): the overview is read again and the query follows the new read,
+ * so it is still loading, never failed.
+ */
+export const readGone = (error: unknown): boolean =>
+	error instanceof ApiError && error.status === 410;
 
 const WRITE_CODES: readonly string[] = [
 	"pending-review",
@@ -321,6 +331,14 @@ const fetchContext = (
 export const postStates = (revision: string, changes: StateChange[]) =>
 	post<ReviewView>("/api/review/states", { revision, changes });
 
+/**
+ * Splits, merges or resets file `path`'s clusters (CAR-240) on the
+ * ReviewView.revision shown: 409 `stale` when the snapshot moved or is an
+ * earlier patch set, 400 with `reason` (and `ids`) when the edit doesn't fit.
+ */
+export const postLayout = (revision: string, path: string, edit: LayoutEdit) =>
+	post<ReviewView>("/api/review/layout", { revision, path, edit });
+
 /** Posts a reply to GitHub now (REST, never into a pending review). */
 export const postReply = (threadId: string, req: ReplyRequest) =>
 	post<ThreadUpdate>(
@@ -494,7 +512,7 @@ export const threadsQuery = (readId: string, stage: ThreadsStage) =>
 			try {
 				return await fetchThreads(readId, stage, signal);
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 410) {
+				if (readGone(error)) {
 					void client.invalidateQueries({ queryKey: overviewQuery.queryKey });
 				}
 				throw error;
@@ -681,7 +699,7 @@ class CommentsBatcher {
 				(error: unknown) => {
 					for (const w of batch) w.reject(error);
 					// The whole read is gone: nothing queued for it is sent.
-					if (error instanceof ApiError && error.status === 410) {
+					if (readGone(error)) {
 						this.#gone.set(readId, error);
 						const queued = this.#queue.filter((w) => w.readId === readId);
 						this.#queue = this.#queue.filter((w) => w.readId !== readId);
@@ -752,7 +770,7 @@ export const commentsQuery = (
 			try {
 				return await batcherOf(client).load(readId, threadId, !prefetch);
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 410) {
+				if (readGone(error)) {
 					void client.invalidateQueries(
 						{ queryKey: overviewQuery.queryKey },
 						{ cancelRefetch: false },
@@ -782,7 +800,7 @@ export const timelineQuery = (readId: string) =>
 			try {
 				return await fetchTimeline(readId, signal);
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 410) {
+				if (readGone(error)) {
 					void client.invalidateQueries({ queryKey: overviewQuery.queryKey });
 				}
 				throw error;
@@ -878,7 +896,7 @@ export const AGENT_PLACEMENTS_KEY = ["agent-placements"] as const;
  * can delete a thread, and its conversation then shows as an orphan span
  * (the server's join), not under a card that is gone.
  */
-export const invalidateAgentThreads = (client: QueryClient) =>
+const invalidateAgentThreads = (client: QueryClient) =>
 	Promise.all([
 		client.invalidateQueries({ queryKey: AGENT_THREADS_KEY }),
 		client.invalidateQueries({ queryKey: AGENT_PLACEMENTS_KEY }),
@@ -999,7 +1017,8 @@ const failuresInARow = new Map<string, number>();
  * included: the server answers a failed job's error for a while, then
  * starts it anew); it is then asked again by itself with backoff, and on
  * window focus or reconnect, so a passing failure clears without a Retry
- * (CAR-271).
+ * (CAR-271). A read no longer kept (410) reads the overview again; its
+ * users show it as loading (readGone), never as failed.
  */
 export const placementsQuery = (readId: string, to: RereviewTo) =>
 	queryOptions({
@@ -1014,6 +1033,14 @@ export const placementsQuery = (readId: string, to: RereviewTo) =>
 			try {
 				next = await fetchPlacements(readId, to);
 			} catch (error) {
+				// The read is gone: the overview is read again, as threadsQuery
+				// does, and the placements follow the new read (CAR-446).
+				if (readGone(error)) {
+					void client.invalidateQueries(
+						{ queryKey: overviewQuery.queryKey },
+						{ cancelRefetch: false },
+					);
+				}
 				const n = (failuresInARow.get(id) ?? 0) + 1;
 				failuresInARow.set(id, n);
 				if (error instanceof Error) (error as PlacementsFailure).inARow = n;
@@ -1069,3 +1096,78 @@ export const contextQuery = (
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
 	});
+
+/** How long a merge read waits before asking again while GitHub computes. */
+const MERGE_COMPUTING_MS = 5_000;
+/** How many times it asks again while GitHub computes (then the head check's pace). */
+const MERGE_COMPUTING_TRIES = 6;
+
+/**
+ * What the merge banner offers (CAR-454), read on the head check's pace
+ * (on load, every 5 minutes and on focus) and again on Refresh; a few
+ * times more, briefly, while GitHub is still working out mergeability.
+ */
+/** The merge banner's facts; `fresh`: a new GitHub read, not the server's shared one. */
+export const fetchMergeFacts = (fresh = false) =>
+	request<MergeFacts>(fresh ? "/api/merge?fresh=1" : "/api/merge");
+
+export const mergeQuery = queryOptions({
+	queryKey: ["merge"],
+	queryFn: () => fetchMergeFacts(),
+	staleTime: 30_000,
+	// Its own pace asks again; retries would only knock on a crb that is
+	// down (an update's restart) for seconds after.
+	retry: false,
+	// Closed, or merged with nothing left to do: nothing can change.
+	refetchOnWindowFocus: (query) => !query.state.data?.final,
+	refetchInterval: (query) => {
+		if (query.state.data?.final) return false;
+		// Answers in a row that said "computing" (a settled one starts over).
+		if (!query.state.data?.computing) computingAnswers = 0;
+		else if (query.state.dataUpdatedAt !== computingAt) {
+			computingAt = query.state.dataUpdatedAt;
+			computingAnswers++;
+		}
+		return query.state.data?.computing &&
+			computingAnswers <= MERGE_COMPUTING_TRIES
+			? MERGE_COMPUTING_MS
+			: 300_000;
+	},
+});
+// Module state: a page shows one review for its life (bindReview).
+let computingAnswers = 0;
+let computingAt = 0;
+
+/** One merge write on the reviewer's click: the facts after it. */
+export const postMerge = (req: MergeRequest) =>
+	post<MergeFacts>("/api/merge", req);
+
+/** Remembers the reviewer's merge choices on this repo. */
+export const postMergePrefs = (prefs: MergePrefs) =>
+	post<null>("/api/merge/prefs", prefs);
+
+/**
+ * Reads the PR from GitHub again, as the header's Refresh does: the
+ * session, then the overview, the review and the verdict.
+ */
+export async function refreshReview(client: QueryClient): Promise<SessionInfo> {
+	await client.cancelQueries({ queryKey: ["overview-revalidate"] });
+	const info = await postRefresh();
+	client.setQueryData(sessionQuery.queryKey, info);
+	await afterRefresh(client);
+	return info;
+}
+
+/** What a Refresh reads again once the session is back (App's and refreshReview). */
+export function afterRefresh(client: QueryClient) {
+	// A thread deleted on GitHub shows its conversation as a span. Not
+	// waited for: placements can take a while.
+	void invalidateAgentThreads(client);
+	return Promise.all([
+		client.invalidateQueries({ queryKey: overviewQuery.queryKey }),
+		client.invalidateQueries({ queryKey: REVIEW_KEY }),
+		// Read only once the tab has shown (refetched only if so).
+		client.invalidateQueries({ queryKey: verdictQuery.queryKey }),
+		client.invalidateQueries({ queryKey: mergeQuery.queryKey }),
+	]);
+}
