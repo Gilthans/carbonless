@@ -1047,6 +1047,61 @@ for (const view of ["since", "full"] as const) {
 	});
 }
 
+test("a comparison that keeps failing keeps its failure sign while it is asked again, never a spinner in between (CAR-504)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/status of 500/);
+	// The engine as it fails for good: each ask after a failure starts the
+	// job anew (pending), and the ask after that gets its failure.
+	let failing = true;
+	let asks = 0;
+	const { s, section } = await viewNewHead(
+		page,
+		pr,
+		startCrb,
+		"since",
+		async () => {
+			await page.route(REREVIEW, async (route) => {
+				if (!failing) return route.fallback();
+				asks++;
+				await (asks % 2 === 1
+					? route.fulfill({ status: 500, json: { error: "engine down" } })
+					: route.fulfill({ json: { pending: true } }));
+			});
+		},
+	);
+	const sign = section.getByRole("img", { name: "Comparison not computed" });
+	await expect(sign.first()).toBeVisible(GIT_WAIT);
+	// From here on, any spinner in the file's section is recorded, however
+	// briefly it shows.
+	await section.evaluate((el) => {
+		const w = window as unknown as { spun: number };
+		w.spun = 0;
+		const spinning = () =>
+			el.querySelector('[role="status"][aria-label="Loading the comparison"]');
+		new MutationObserver(() => {
+			if (spinning()) w.spun++;
+		}).observe(el, { subtree: true, childList: true, attributes: true });
+	});
+	// A restarted job's pending answer, and the failure after it.
+	const seen = asks;
+	await expect.poll(() => asks, GIT_WAIT).toBeGreaterThanOrEqual(seen + 2);
+	await expect(sign.first()).toBeVisible();
+	expect(
+		await page.evaluate(() => (window as unknown as { spun: number }).spun),
+	).toBe(0);
+	await expect(boxes(section)).toHaveCount(0);
+	// The engine is back: the next ask (with backoff, a few seconds of
+	// real time; the page's clock would also stall the git work) clears it.
+	failing = false;
+	await expect(boxes(section)).toHaveCount(1, GIT_WAIT);
+	await expect(sign).toHaveCount(0);
+	await tickKeepsCarries(page, s, section);
+});
+
 test("a first review shows a dot for the PR's current position, viewed and up to date, with no patch set written", async ({
 	page,
 	pr,

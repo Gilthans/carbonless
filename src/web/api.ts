@@ -1027,13 +1027,38 @@ export const hunksQuery = (revision: string, index: number, from?: number) =>
 export const REREVIEW_POLL_MS = 2000;
 
 /**
+ * A comparison's failures in a row (by its query key), until an answer
+ * lands: the last failure, and whether a job the server started anew
+ * after it is still out (answered pending since).
+ */
+const rereviewRuns = new Map<
+	string,
+	{ inARow: number; error: Error; retrying: boolean }
+>();
+
+/**
+ * The failure a comparison still stands at while it is asked again: the
+ * last one, until an answer lands (CAR-504). A query that never had data
+ * drops its error each time it is asked again; this keeps the failure
+ * shown meanwhile, never a spinner between two failures.
+ */
+export const rereviewFailure = (from: number, to: RereviewTo): Error | null =>
+	rereviewRuns.get(JSON.stringify(rereviewQuery(from, to).queryKey))?.error ??
+	null;
+
+/**
  * The engine's answer for patch set `from` to `to`: polled every
  * REREVIEW_POLL_MS while `pending`, then kept (a mark on the compared
  * patch set invalidates it: the carries follow the marks). A failed ask
- * (a server or network failure, never a refusal) is asked again at the
- * same pace: the server drops a failed job and starts it anew on the next
+ * (a server or network failure, never a refusal) is asked again by
+ * itself: the server drops a failed job and starts it anew on the next
  * ask, and a viewed head's marks wait for the answer (CAR-488), so a
- * failed first ask must not leave them waiting until a reload.
+ * failed first ask must not leave them waiting until a reload. It backs
+ * off as placements do (1 s, 2 s, 4 s … up to 30 s by the failures in a
+ * row), so an engine that keeps failing isn't restarted every 2 s; while
+ * the restarted job is out (answered pending) it is asked every
+ * REREVIEW_POLL_MS, and the query keeps standing at the failure, so the
+ * failure's sign never flickers to a spinner and back (CAR-504).
  */
 export const rereviewQuery = (from: number, to: RereviewTo) =>
 	queryOptions({
@@ -1042,13 +1067,42 @@ export const rereviewQuery = (from: number, to: RereviewTo) =>
 			from,
 			...("patchset" in to ? ["ps", to.patchset] : ["head", to.head]),
 		],
-		queryFn: () => fetchRereview(from, to),
+		queryFn: async ({ queryKey }) => {
+			const id = JSON.stringify(queryKey);
+			let next: RereviewAnswer | { pending: true };
+			try {
+				next = await fetchRereview(from, to);
+			} catch (error) {
+				const inARow = (rereviewRuns.get(id)?.inARow ?? 0) + 1;
+				rereviewRuns.set(id, {
+					inARow,
+					error: error as Error,
+					retrying: false,
+				});
+				throw error;
+			}
+			const run = rereviewRuns.get(id);
+			if (!("pending" in next)) rereviewRuns.delete(id);
+			else if (run) {
+				// The job started anew: still the failure until it answers.
+				run.retrying = true;
+				throw run.error;
+			}
+			return next;
+		},
 		staleTime: Number.POSITIVE_INFINITY,
-		refetchInterval: (query) =>
-			(query.state.data && "pending" in query.state.data) ||
-			(query.state.status === "error" && !refusal(query.state.error))
+		refetchInterval: (query) => {
+			if (query.state.status === "error") {
+				if (refusal(query.state.error)) return false;
+				const run = rereviewRuns.get(JSON.stringify(query.queryKey));
+				return run?.retrying
+					? REREVIEW_POLL_MS
+					: placementsBackoff(run?.inARow ?? 1);
+			}
+			return query.state.data && "pending" in query.state.data
 				? REREVIEW_POLL_MS
-				: false,
+				: false;
+		},
 	});
 
 /**
