@@ -72,6 +72,51 @@ describe("carryLayout (CAR-240, spec 'Carry')", () => {
 		).toEqual({ cuts: [cut(null, 10, "claude")], joins: [] });
 	});
 
+	it("a layout carries across a renamed file: the map's fromPath differs, the lines map the same (CAR-455)", () => {
+		// PS1 at a.ts; PS2 at b.ts, two lines inserted at the top and line 20
+		// elsewhere edited (not a cut line).
+		const map: LayoutMap = {
+			fromPath: "a.ts",
+			head: [
+				{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 2 },
+				{ oldStart: 25, oldCount: 1, newStart: 27, newCount: 1 },
+			],
+			base: null,
+		};
+		const target = orderedRows([
+			cluster("N", 0, 0, 1, 2),
+			cluster("X", 9, 0, 12, 3),
+			cluster("Y", 17, 0, 22, 2),
+		]);
+		expect(
+			carryLayout(
+				{ cuts: [cut(null, 11, "claude"), cut(null, 21)], joins: [] },
+				map,
+				target,
+				source(),
+			),
+		).toEqual({
+			cuts: [cut(null, 13, "claude"), cut(null, 23)],
+			joins: [],
+		});
+	});
+
+	it("across a rename, a cut whose first line after it changed drops to the run's marker; no line lost or invented (CAR-455)", () => {
+		const map: LayoutMap = {
+			fromPath: "a.ts",
+			head: [{ oldStart: 11, oldCount: 1, newStart: 11, newCount: 1 }],
+			base: null,
+		};
+		const carried = carryLayout(
+			{ cuts: [cut(null, 11, "claude")], joins: [] },
+			map,
+			source(),
+			source(),
+		);
+		// The run keeps its place as one cluster (marker), no cut invented.
+		expect(carried).toEqual({ cuts: [cut(null, 10, "claude")], joins: [] });
+	});
+
 	it("a cut moves with inserted lines above", () => {
 		const map: LayoutMap = {
 			...IDENT,
