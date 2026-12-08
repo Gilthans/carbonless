@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { DiffSide } from "../../shared/types";
-import type { CellLine } from "./codeSpan";
+import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
 
 /** A picked row: its code cell's line, without the element. */
 export type PickedLine = Omit<CellLine, "cell">;
@@ -22,6 +22,11 @@ export interface Picks {
 	focus: PickedLine;
 	lines: PickedLine[];
 	column?: DiffSide;
+	/**
+	 * Picked by a link (the address, CAR-449): highlighted, without the
+	 * selection bar until the reader clicks a picked number.
+	 */
+	quiet?: boolean;
 }
 
 let picks: Picks | null = null;
@@ -140,4 +145,20 @@ const subscribePreview = (l: () => void) => {
 
 export function useSplitPreview(): SplitPreview | null {
 	return useSyncExternalStore(subscribePreview, getPreview, getPreview);
+}
+
+/**
+ * The code cells under `root` top down, one per line and side: a context
+ * line shown twice (side by side) is one pick.
+ */
+export function codeCellsIn(root: Element | null | undefined): CellLine[] {
+	const out: CellLine[] = [];
+	for (const el of root?.querySelectorAll(`[${CODE_CELL}]`) ?? []) {
+		const c = cellLine(el);
+		if (!c) continue;
+		const last = out[out.length - 1];
+		if (last && last.side === c.side && last.line === c.line) continue;
+		out.push(c);
+	}
+	return out;
 }

@@ -17,6 +17,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	type PrOptions,
+	reloadClosed,
 	test,
 } from "./fixtures";
 import { BLUE, GREEN, png as pngImage, RED } from "./images";
@@ -173,7 +174,8 @@ test("a .md file opens Rendered; a tick there is the same cluster's in Text and 
 
 	// Text kept for README only.
 	await viewButton(section, "Text").click();
-	await page.reload();
+	// A fresh open: what each path keeps, every file closed.
+	await reloadClosed(page);
 	section = fileSection(page, README);
 	await shownAs(section, "text");
 	await shownAs(fileSection(page, NOTES), "markdown");
@@ -1024,7 +1026,8 @@ async function sinceOnNewHead(
 	await page.route(/\/rereview\?from=1&to=2/, (route) => {
 		ps2.push(route);
 	});
-	await page.reload();
+	// A fresh open (a plain reload would land on the open file, opened).
+	await reloadClosed(page);
 	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
 		"data-state",
 		"head",
@@ -1075,8 +1078,9 @@ async function sinceOnNewHead(
 		await expect(page).toHaveURL(/[?&]ps=2/, GIT_WAIT);
 		for (const r of ps2.splice(0)) await r.fallback();
 		// Read again on PS2: its answer held (a patch set's review holds its
-		// carries, so its boxes take ticks while it is out).
-		await page.reload();
+		// carries, so its boxes take ticks while it is out). A fresh open:
+		// a plain reload would land on the open file, opened.
+		await reloadClosed(page);
 		await open();
 		await expect(unticked).toHaveCount(2, GIT_WAIT);
 		await expect.poll(() => ps2.length, GIT_WAIT).toBeGreaterThan(0);

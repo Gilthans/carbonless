@@ -16,7 +16,7 @@ import {
 	tapHeight,
 	tapWidth,
 } from "./files-ui";
-import { installClock, type Pr, placedBox } from "./fixtures";
+import { installClock, type Pr, placedBox, reloadClosed } from "./fixtures";
 
 /*
  * Split and merge review clusters (CAR-240), end to end: the Advanced
@@ -265,7 +265,7 @@ test("Advanced on: pick lines 14–16, Split cluster → three boxes; ticking th
 	}
 	// The split and the mark are stored: after a reload, the same.
 	await marksStored(page);
-	await page.reload();
+	await reloadClosed(page);
 	await expect(progress(page)).toBeVisible();
 	const again = await expand(page, FILE);
 	expect(await boxRows(again)).toEqual([
@@ -386,7 +386,7 @@ test("Advanced off: no scissors or reset, but a stored custom layout still shows
 	).toBeVisible();
 	await expect(splitButton(page)).toHaveCount(0);
 	// Reloaded, still the stored layout.
-	await page.reload();
+	await reloadClosed(page);
 	await expect(progress(page)).toBeVisible();
 	const again = await expand(page, FILE);
 	await expect(boxes(again)).toHaveCount(4);
@@ -721,7 +721,7 @@ test.describe("on crb's own serve", () => {
 		);
 		git(["update-ref", ref, commit]);
 
-		await page.reload();
+		await reloadClosed(page);
 		await expect(progress(page)).toBeVisible();
 		const again = await expand(page, FILE);
 		// Only the well-formed event's one valid cut took: two boxes in the

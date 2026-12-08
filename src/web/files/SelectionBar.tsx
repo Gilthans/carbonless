@@ -81,6 +81,33 @@ function tableRows(path: string): SplitLine[][] {
 	return out;
 }
 
+/**
+ * An Escape that something other than a link's pick may take: pressed in
+ * a field, a dialog, a popover or a menu, or with a visible dialog or a
+ * popover open.
+ */
+function escapeTaken(e: KeyboardEvent): boolean {
+	const at = e.target instanceof Element ? e.target : document.activeElement;
+	if (
+		at?.matches("input, select, textarea, [contenteditable]") ||
+		at?.closest("dialog, [role=dialog], [role=menu], [popover]")
+	) {
+		return true;
+	}
+	// An open dialog the reader sees (a kept page's hidden one doesn't count).
+	for (const d of document.querySelectorAll<HTMLElement>("dialog[open]")) {
+		if (d.checkVisibility ? d.checkVisibility() : d.offsetParent !== null) {
+			return true;
+		}
+	}
+	try {
+		return document.querySelector(":popover-open") !== null;
+	} catch {
+		// No :popover-open (an older engine): nothing open to tell.
+		return false;
+	}
+}
+
 /** What the bar acts on: a span, where it ends on screen, and its text. */
 export interface BarTarget {
 	span: CodeSpan;
@@ -576,7 +603,21 @@ export function SelectionBar(props: {
 	const target =
 		text ?? (picks && commit ? ofPicks(picks, commit, props.earlier) : null);
 	const targetKey = target ? keyOf(target.span) : null;
-	const hidden = !target || dismissed === targetKey;
+	// A link's pick (CAR-449) shows no bar until a picked number is clicked.
+	const quiet = !text && picks?.quiet === true;
+	const hidden = !target || dismissed === targetKey || quiet;
+	// Escape clears a link's pick too (the bar's own Escape needs it shown),
+	// unless it was another's to take: a field, a dialog, a popover.
+	useEffect(() => {
+		if (!quiet) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Escape" || e.defaultPrevented) return;
+			if (escapeTaken(e)) return;
+			setPicks(null);
+		};
+		document.addEventListener("keydown", onKey);
+		return () => document.removeEventListener("keydown", onKey);
+	}, [quiet]);
 	// Escape's dismissal lasts while its span does: gone or changed, a span
 	// picked or selected again (even the same one) brings the bar back.
 	useEffect(() => {

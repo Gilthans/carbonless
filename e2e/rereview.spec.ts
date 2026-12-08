@@ -26,6 +26,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	type PrOptions,
+	reloadClosed,
 	reviewPage,
 	test,
 } from "./fixtures";
@@ -354,7 +355,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(boxes(coreS).last()).not.toBeChecked();
 	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
-	await page.reload();
+	await reloadClosed(page);
 	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
 	await expect(
 		node(page, "ps2").getByRole("button", { name: "comparison target" }),
@@ -1531,7 +1532,7 @@ test("the rail on a phone: 40px targets, no page overflow at 360px", async ({
 	await openFiles(page, s.url);
 	await reviewAll(page);
 	p.moveHead(rework);
-	await page.reload();
+	await reloadClosed(page);
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await expectNoPageOverflow(page);
 	for (const el of [
@@ -1913,7 +1914,7 @@ test("threads: a rewritten line is changed with the code it was written on, a de
 	await expect(
 		target.getByRole("button", { name: /2 comments/ }),
 	).toBeVisible();
-	await page.reload();
+	await reloadClosed(page);
 	const reloaded = fileSection(page, "src/core.ts");
 	await reloaded.getByRole("button", { name: "Expand file" }).click();
 	await expect(
@@ -3164,7 +3165,7 @@ test("a cluster in three pieces: each piece marks only itself; the full diff sho
 	await expect(all.nth(1)).not.toBeChecked();
 	await expect(all.nth(0)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await page.reload();
+	await reloadClosed(page);
 	await expect(toRead(page)).toBeVisible(GIT_WAIT);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(since)).toHaveCount(5, GIT_WAIT);
@@ -3228,7 +3229,7 @@ test("a removal-only piece inside a cluster is markable, chipped removed, and ma
 	await expect(all.nth(4)).toBeChecked();
 	await expect(toRead(page)).toHaveText(/3 to read/);
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await page.reload();
+	await reloadClosed(page);
 	await expect(toRead(page)).toHaveText(/3 to read/, GIT_WAIT);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(since)).toHaveCount(5, GIT_WAIT);
@@ -4049,7 +4050,7 @@ test("ticking the shown pieces of a grown cluster keeps the blank's carry: the f
 	await expect(full.getByTestId("lines-carried")).toHaveText("1 carried");
 	await expect(blankRow(full)).toHaveAttribute("data-reviewed", "true");
 	// A reload reads the same from the stored marks.
-	await page.reload();
+	await reloadClosed(page);
 	await full.getByRole("button", { name: "Expand file" }).click();
 	await expect(full.getByTestId("lines-carried")).toHaveText(
 		"1 carried",
@@ -4106,7 +4107,7 @@ test("in the full diff, the box of a grown cluster holding a carry confirms it: 
 	await full.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(full)).toBeChecked();
 	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
-	await page.reload();
+	await reloadClosed(page);
 	await full.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(full)).toBeChecked(GIT_WAIT);
 	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
@@ -4688,7 +4689,7 @@ test("a comment on a line the since view shows removed goes on its base line: Gi
 	).toBeVisible(GIT_WAIT);
 	await toSince(page);
 	// After a reload too, on its row.
-	await page.reload();
+	await reloadClosed(page);
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible(GIT_WAIT);
