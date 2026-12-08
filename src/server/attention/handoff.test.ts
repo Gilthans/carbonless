@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { homePr, release } from "../../../test/fake-gh/scenario";
+import { homePr, letThrough, release } from "../../../test/fake-gh/scenario";
 import {
 	createHomeFixture,
 	type HomeFixture,
@@ -664,6 +664,49 @@ describe("passTurn, through the fake gh", () => {
 			["bob", "rerequested"],
 			["carol", "requested"],
 		]);
+	});
+
+	it("answers the set read after its write, never the review page's read behind begun before it (CAR-463)", async () => {
+		fx = createHomeFixture({
+			user: { login: "bob" },
+			repos: { "acme/api": { prs: [pr(["bob"])] } },
+		});
+		let now = Date.parse("2026-12-07T10:00:00Z");
+		const home = homeOf(() => now);
+		// The review page read it once (into the memo, acme/api never read
+		// in full); a while later its next ask answers from it, reading
+		// behind, and that read is held (GitHub slow).
+		await home.attentionOf("acme", "api", 1);
+		now += 60_000;
+		fx.scenario({ hold: ["homePr:1"] });
+		expect((await home.attentionSoon("acme", "api", 1)).refreshing).toBe(true);
+		await vi.waitFor(
+			() =>
+				expect(
+					fx
+						?.ghLog()
+						.split("\n")
+						.filter((l) => /r0: repository/.test(l)),
+				).toHaveLength(2),
+			{ timeout: 10_000 },
+		);
+		// Bob passes to carol: his reads go past the held one.
+		now += 1000;
+		letThrough(fx.path, "homePr:1");
+		const answer = await passTurn(home, ref, {
+			viewer: "bob",
+			next: ["carol"],
+			removed: [],
+		});
+		expect(answer.failed).toBeUndefined();
+		expect(answer.attention.holders.map((h) => h.login)).toEqual(["carol"]);
+		release(fx.path, "homePr:1");
+		// The read behind lands (joined here), begun before the pass: the
+		// memo keeps the pass's newer read.
+		await home.attentionOf("acme", "api", 1);
+		expect(
+			home.knownAttention("acme", "api", 1)?.holders.map((h) => h.login),
+		).toEqual(["carol"]);
 	});
 
 	it("a refused write answers GitHub's message with the set as it is", async () => {

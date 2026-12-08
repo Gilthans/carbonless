@@ -279,6 +279,12 @@ export class HomeService {
 	#refreshMinutes = 2;
 	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
 	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
+	/**
+	 * attentionOf's and attentionSoon's reads under way, by prSlug
+	 * (#readShared). A later ask joins one, so its answer can be of GitHub
+	 * as of a moment before that ask: a hand-off never joins one.
+	 */
+	readonly #prReads = new Map<string, Promise<PrFacts>>();
 
 	constructor(options: HomeServiceOptions) {
 		this.#config = options.config;
@@ -337,6 +343,7 @@ export class HomeService {
 		this.#repos.clear();
 		this.#agentMemo.clear();
 		this.#agentReads.clear();
+		this.#prReads.clear();
 		this.#inView = new Set();
 		this.#startedList = [];
 		this.#viewerError = null;
@@ -868,15 +875,22 @@ export class HomeService {
 	}
 
 	/**
-	 * One PR's attention set (the review page, a hand-off, the agent tools),
-	 * from facts read within DETAILS_MAX_AGE_MS, else read now (and cached,
-	 * when Home has read its repo in full). Throws when GitHub can't be read or
+	 * One PR's attention set (a hand-off's answer, the MCP `review` tool, the
+	 * review page waiting for a refresh): from Home's facts read within
+	 * DETAILS_MAX_AGE_MS, else read from GitHub. Never from the agent memo:
+	 * the agent tools ask this for GitHub's set as of now. The read joins
+	 * one of the PR already under way (#readShared), which may have begun
+	 * before the ask; `own` (a hand-off, after its write) reads anew. What
+	 * it reads is cached: into Home's facts when Home has read the repo in
+	 * full, else into the memo (for attentionSoon, knownAttention and the
+	 * agent tools' attentionOfMany). Throws when GitHub can't be read or
 	 * doesn't know the PR.
 	 */
 	async attentionOf(
 		owner: string,
 		repo: string,
 		number: number,
+		opts: { own?: boolean } = {},
 	): Promise<PrAttention> {
 		const known = this.#repos
 			.get(`${owner}/${repo}`.toLowerCase())
@@ -884,7 +898,46 @@ export class HomeService {
 		if (known && this.#now() - known.readAt < DETAILS_MAX_AGE_MS) {
 			return foldAttention(known.facts);
 		}
-		return foldAttention(await this.#readPr(owner, repo, number));
+		const facts = opts.own
+			? await this.#readPr(owner, repo, number)
+			: await this.#readShared(owner, repo, number);
+		return foldAttention(facts);
+	}
+
+	/**
+	 * The review page's attention set (CAR-463). Cached facts within their
+	 * age (knownAttention: Home's within DETAILS_MAX_AGE_MS, the memo's
+	 * within its lifetime) answer as they are. Older ones (Home's, or the
+	 * memo's) answer at once, marked `refreshing`, while the PR is read
+	 * behind (attentionOf then waits for that read). Nothing held: waits
+	 * for the read, as attentionOf.
+	 */
+	async attentionSoon(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrAttention> {
+		const known = this.knownAttention(owner, repo, number);
+		if (known) return known;
+		const old =
+			this.#repos.get(`${owner}/${repo}`.toLowerCase())?.facts.get(number) ??
+			this.#agentMemo.get(prSlug({ owner, repo, number }));
+		if (!old) return this.attentionOf(owner, repo, number);
+		// Its failure shows on the ask that waits for it (attentionOf).
+		this.#readShared(owner, repo, number).catch(() => {});
+		return { ...foldAttention(old.facts), refreshing: true };
+	}
+
+	/** #readPr, shared by concurrent asks for the PR (refreshPr never shares one). */
+	#readShared(owner: string, repo: string, number: number): Promise<PrFacts> {
+		const slug = prSlug({ owner, repo, number });
+		const under = this.#prReads.get(slug);
+		if (under !== undefined) return under;
+		const read = this.#readPr(owner, repo, number).finally(() => {
+			if (this.#prReads.get(slug) === read) this.#prReads.delete(slug);
+		});
+		this.#prReads.set(slug, read);
+		return read;
 	}
 
 	/**
@@ -1039,7 +1092,12 @@ export class HomeService {
 		const state = this.#repos.get(`${owner}/${repo}`.toLowerCase());
 		if (generation === this.#generation) {
 			if (state?.listedAt !== undefined) {
-				state.facts.set(number, { facts, readAt });
+				// One begun no later than this read gives way to it (a read
+				// behind the review page's answer landing after a hand-off's).
+				const held = state.facts.get(number);
+				if (!held || held.readAt <= readAt) {
+					state.facts.set(number, { facts, readAt });
+				}
 			} else {
 				// Not Home's: the agent memo, so `reviews` agrees with it (a
 				// hand-off's refreshPr, review's attentionOf).

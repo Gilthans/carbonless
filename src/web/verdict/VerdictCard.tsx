@@ -29,7 +29,11 @@ import type {
 	VerdictSince,
 } from "../../shared/types";
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
-import { attentionKey, useAttention } from "../attention/attentionApi";
+import {
+	attentionKey,
+	settledAttention,
+	useAttention,
+} from "../attention/attentionApi";
 import { NextLine, useNextLine } from "../attention/NextLine";
 import { FiligreeLabel } from "../brand/Filigree";
 import {
@@ -563,14 +567,17 @@ export function VerdictCard(props: {
 	const pr = session.pr;
 	const handing = !off && overview.writes === "on" && overview.state === "OPEN";
 	const attention = useAttention(pr.owner, pr.repo, pr.number, handing);
-	const line = useNextLine(attention.data, session.viewer, "review");
+	// The line builds from a current set only: an old answer (CAR-463) is
+	// still loading; one whose refresh failed, an error.
+	const current = settledAttention(attention.data);
+	const line = useNextLine(current, session.viewer, "review");
 	// Avatars from Home's rows, when Home read the PR; else initials.
 	const people =
 		client
 			.getQueryData<RepoHome>(repoKey(`${pr.owner}/${pr.repo}`))
 			?.rows.find((r) => r.number === pr.number)?.people ?? {};
 	const nextOf = () => {
-		const a = attention.data;
+		const a = current;
 		if (!handing || !a) return undefined;
 		// The author's line emptied: the set stays theirs.
 		const next = line.value.length > 0 ? line.value : [a.author];
@@ -838,14 +845,15 @@ export function VerdictCard(props: {
 			)}
 			{handing && (
 				<NextLine
-					attention={attention.data}
+					attention={current}
 					viewer={session.viewer}
 					mode="review"
 					value={line.value}
 					onChange={line.onChange}
 					people={people}
 					error={
-						attention.isError && !attention.data
+						(attention.isError && !attention.data) ||
+						attention.data?.refreshFailed
 							? "Couldn't read who has the turn"
 							: null
 					}
