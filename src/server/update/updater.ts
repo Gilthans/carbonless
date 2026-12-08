@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import {
 	copyFile,
 	mkdir,
@@ -8,6 +8,7 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
+import { flushCompileCache } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,7 +57,14 @@ import {
 	runCommand,
 	tailOf,
 	type UpdateResult,
+	writeTraceFile,
 } from "./updateHelper.js";
+import {
+	type CrbTrace,
+	crbTraceFile,
+	helperTraceFile,
+	type TimedStep,
+} from "./updateTrace.js";
 
 export type Channel = "rc" | "latest";
 
@@ -208,6 +216,11 @@ export interface UpdaterOptions {
 	autoTickMs?: number;
 	/** DRAIN_MS, shorter in tests. */
 	drainMs?: number;
+	/**
+	 * Runs `fn` when this process exits (default: process's `exit` event):
+	 * the update's trace notes when the old crb ended (CAR-460).
+	 */
+	onProcessExit?: (fn: () => void) => void;
 }
 
 /** What the auto-install file holds. */
@@ -279,6 +292,11 @@ export class Updater {
 	#stopIdle: (() => void) | null = null;
 	/** Requests and tabs: what an auto-install waits for. */
 	readonly idle: IdleWatch;
+	/**
+	 * The update under way's steps, left for the next crb's trace (CAR-460,
+	 * updateTrace.ts); null when none is.
+	 */
+	#trace: CrbTrace | null = null;
 
 	constructor(options: UpdaterOptions) {
 		this.#o = options;
@@ -881,6 +899,15 @@ export class Updater {
 			env: this.#o.env ?? process.env,
 		});
 		const display = this.#command(version);
+		const clickedMs = Date.now();
+		const trace: CrbTrace = {
+			from: this.#o.build.version,
+			to: version,
+			how: this.#service ? "service" : "helper",
+			...(this.#service ? { manager: this.#service.manager } : {}),
+			...(this.#autoRunning ? { auto: true } : {}),
+			steps: [],
+		};
 		if (this.#service) {
 			const exitCode = this.#service.exitCode as number;
 			this.#failed = null;
@@ -894,7 +921,14 @@ export class Updater {
 					timeoutMs: this.#o.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
 					platform,
 				});
+				trace.steps.push({
+					name: "install",
+					startMs: clickedMs,
+					endMs: Date.now(),
+					attrs: { "install.pm": install.pm, "install.exit_code": code },
+				});
 				if (code === 0) {
+					this.#trace = trace;
 					this.#state = "restarting";
 					this.#exitSoon(exitCode);
 				} else {
@@ -928,6 +962,7 @@ export class Updater {
 			},
 			log: this.#logFile,
 			result: this.#resultFile,
+			trace: helperTraceFile(this.#resultFile),
 		};
 		this.#failed = null;
 		const done = (async () => {
@@ -948,6 +983,12 @@ export class Updater {
 			} finally {
 				this.#starting = null;
 			}
+			trace.steps.push({
+				name: "start helper",
+				startMs: clickedMs,
+				endMs: Date.now(),
+			});
+			this.#trace = trace;
 			this.#state = "restarting";
 			this.#exitSoon(0);
 			return this.info();
@@ -962,18 +1003,85 @@ export class Updater {
 	 * answer, never cut off (and sent again as a duplicate).
 	 */
 	#exitSoon(code: number): void {
+		const graceStartMs = Date.now();
 		const drainUntil =
-			Date.now() +
+			graceStartMs +
 			(this.#o.graceMs ?? RESTART_GRACE_MS) +
 			(this.#o.drainMs ?? DRAIN_MS);
+		let drainStartMs: number | null = null;
+		let inFlight = 0;
 		const exitWhenDrained = () => {
+			if (drainStartMs === null) {
+				drainStartMs = Date.now();
+				inFlight = this.idle.inFlight();
+				this.#step({
+					name: "grace",
+					startMs: graceStartMs,
+					endMs: drainStartMs,
+				});
+			}
 			if (this.idle.inFlight() === 0 || Date.now() >= drainUntil) {
+				this.#step({
+					name: "drain",
+					startMs: drainStartMs,
+					endMs: Date.now(),
+					attrs: { "requests.in_flight": inFlight },
+				});
+				this.#leaveTrace();
 				this.#o.exit(code);
 				return;
 			}
 			setTimeout(exitWhenDrained, DRAIN_POLL_MS).unref();
 		};
 		setTimeout(exitWhenDrained, this.#o.graceMs ?? RESTART_GRACE_MS).unref();
+	}
+
+	#step(step: TimedStep): void {
+		this.#trace?.steps.push(step);
+	}
+
+	/**
+	 * Writes the update's steps for the next crb (updateTrace.ts), now and
+	 * again as this process exits (`shutdown`: from here to its exit, and
+	 * when it exited). Best effort, synchronous: nothing waits on it, and an
+	 * exiting process runs no more async work.
+	 */
+	#leaveTrace(): void {
+		const trace = this.#trace;
+		if (!trace) return;
+		const file = crbTraceFile(dirname(this.#resultFile));
+		const write = () => {
+			try {
+				mkdirSync(dirname(file), { recursive: true });
+				writeTraceFile(file, `${JSON.stringify(trace)}\n`);
+			} catch {
+				// Only the trace is lost.
+			}
+		};
+		write();
+		const exitRequestedMs = Date.now();
+		try {
+			(this.#o.onProcessExit ?? ((fn) => process.once("exit", fn)))(() => {
+				// What Node would write after this listener anyway (cli.ts
+				// enabled the cache): now, so it counts in shutdown, never in
+				// the restart gap read as the service manager's delay.
+				try {
+					flushCompileCache();
+				} catch {
+					// Only the next start is slower.
+				}
+				const exitMs = Date.now();
+				trace.steps.push({
+					name: "shutdown",
+					startMs: exitRequestedMs,
+					endMs: exitMs,
+				});
+				trace.exitMs = exitMs;
+				write();
+			});
+		} catch {
+			// Only the trace is lost.
+		}
 	}
 
 	#log(text: string): void {

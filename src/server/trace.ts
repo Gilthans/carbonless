@@ -60,6 +60,8 @@ export interface RecordedSpan {
 	attrs?: Attrs;
 	error?: string;
 	kind?: SpanKind;
+	/** Spans of other traces it relates to (OTLP links). */
+	links?: SpanContext[];
 	/**
 	 * Another service.name for it than the tracer's (the page's spans:
 	 * `crb-browser`), the rest of the resource the same.
@@ -347,6 +349,14 @@ export function otlpLine(
 						startTimeUnixNano: toNanos(s.startMs),
 						endTimeUnixNano: toNanos(s.endMs),
 						attributes: otlpAttrs(s.attrs),
+						...(s.links?.length
+							? {
+									links: s.links.map((l) => ({
+										traceId: l.traceId,
+										spanId: l.spanId,
+									})),
+								}
+							: {}),
 						...(s.error ? { status: { code: 2, message: s.error } } : {}),
 					})),
 				},

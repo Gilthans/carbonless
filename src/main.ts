@@ -5,8 +5,10 @@ import { parseArgs } from "node:util";
 import { compileCacheEntries } from "./server/compileCache.js";
 import { killDetachedGits } from "./server/git.js";
 import { watchOwner } from "./server/owner.js";
+import { stateDir } from "./server/paths.js";
 import {
 	endStartup,
+	listenedAt,
 	noteListening,
 	recordStartup,
 	startupFacts,
@@ -231,6 +233,20 @@ async function serve(values: {
 	console.error(`carbonless listening on ${server.url}/${key}`);
 	if (server.publicUrl)
 		console.error(`carbonless open at ${server.publicUrl}/${key}`);
+	// An update's steps, left by the crb before and its helper (CAR-460):
+	// one trace, `crb update`, linked to this start's. Read once listening,
+	// so it never delays a start.
+	const listenedMs = listenedAt() ?? Date.now();
+	void import("./server/update/updateTrace.js")
+		.then((m) =>
+			m.traceLastUpdate(traced, listening.context, {
+				dir: stateDir(),
+				startedMs: performance.timeOrigin,
+				listenedMs,
+				version: BUILD.version,
+			}),
+		)
+		.catch(() => {});
 	// The compile cache is written at exit (src/cli.ts); a server may never
 	// exit cleanly (killed, a crash): what it compiled to start, now.
 	// It blocks the loop (a build's first start writes every module's
