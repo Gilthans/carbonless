@@ -20,6 +20,7 @@ import {
 import type { FileView } from "../../../shared/types";
 import {
 	type RereviewTo,
+	rereviewError,
 	rereviewQuery,
 	reviewQuery,
 	sessionQuery,
@@ -179,6 +180,9 @@ function useDefaultSource(on: boolean): UsedInSourceState {
 		...rereviewQuery(from ?? 1, to ?? { patchset: 1 }),
 		enabled: on && asked,
 	});
+	// A failure stays a failure while it is asked again (CAR-504).
+	const failed =
+		rereviewError(from ?? 1, to ?? { patchset: 1 }, rereview) !== null;
 	const answer =
 		asked && rereview.data && !("pending" in rereview.data)
 			? rereview.data
@@ -207,7 +211,7 @@ function useDefaultSource(on: boolean): UsedInSourceState {
 		if (!session.data || !review.data || !search) return PENDING;
 		// The since view's gone files come with its answer: nothing final
 		// before it (a failed answer: on without them, as the page shows).
-		if (asked && !answer && !rereview.isError) return PENDING;
+		if (asked && !answer && !failed) return PENDING;
 		return {
 			status: "ready",
 			revision: review.data.revision,
@@ -224,7 +228,7 @@ function useDefaultSource(on: boolean): UsedInSourceState {
 		search,
 		asked,
 		answer,
-		rereview.isError,
+		failed,
 		from,
 		onStale,
 	]);

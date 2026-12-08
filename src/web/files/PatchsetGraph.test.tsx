@@ -13,7 +13,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
 import type { RereviewAnswer, SessionInfo } from "../../shared/types";
-import { patchsetCommitsQuery, REREVIEW_POLL_MS } from "../api";
+import {
+	patchsetCommitsQuery,
+	REREVIEW_POLL_MS,
+	resetRereviewRuns,
+} from "../api";
 import { ShortcutsProvider } from "../shortcuts";
 import type { Comparison, ComparisonBase, Viewing } from "./comparison";
 import { headIsNewer, PatchsetGraph, railDots } from "./PatchsetGraph";
@@ -157,6 +161,7 @@ const ps = (number: number): Viewing => ({ kind: "patchset", number });
 afterEach(() => {
 	// A test that timed out on a fake clock leaks it to none after.
 	vi.useRealTimers();
+	resetRereviewRuns();
 	cleanup();
 	vi.unstubAllGlobals();
 });
@@ -421,6 +426,50 @@ describe("PatchsetGraph", () => {
 				screen.queryByText("3 new commits · 1 file, 2 clusters to read"),
 		});
 		expect(conn).toHaveAttribute("data-tone", "warn");
+	});
+
+	it("a failed engine answer stays on the connector's card while it is asked again, never a spinner between (CAR-504)", async () => {
+		vi.useFakeTimers();
+		try {
+			const held = heldJson();
+			let headAsks = 0;
+			renderGraph(
+				session([1, 2], oid("f")),
+				{ viewing: ps(2), base: ps(1) as ComparisonBase },
+				(url) => {
+					if (!url.searchParams.has("head"))
+						return { status: 200, body: answer({ toHead: oid("2") }) };
+					headAsks++;
+					// The first ask fails (no data yet); the next one is held.
+					return headAsks === 1
+						? { status: 500, body: { error: "engine down" } }
+						: held.response;
+				},
+			);
+			const conn = screen.getByTestId("ps-conn-head");
+			act(() => conn.focus());
+			await act(() => vi.advanceTimersByTimeAsync(0));
+			expect(
+				screen.queryByText(/Couldn't compute: engine down/),
+			).not.toBeNull();
+			// Asked again (1 s on), the ask out: still the failure (moved on
+			// a little: the query's notifications come on a timer).
+			await act(() => vi.advanceTimersByTimeAsync(1000));
+			await act(() => vi.advanceTimersByTimeAsync(100));
+			expect(headAsks).toBe(2);
+			expect(
+				screen.queryByText(/Couldn't compute: engine down/),
+			).not.toBeNull();
+			expect(screen.queryByTestId("rereview-pending")).toBeNull();
+			held.release(answer());
+			await act(() => vi.advanceTimersByTimeAsync(0));
+			expect(
+				screen.queryByText("3 new commits · 1 file, 2 clusters to read"),
+			).not.toBeNull();
+			expect(screen.queryByText(/Couldn't compute/)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("the connector goes green when nothing is new, red for conflicts", async () => {

@@ -4,7 +4,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RereviewAnswer, SessionInfo } from "../../shared/types";
-import { rereviewQuery } from "../api";
+import { rereviewQuery, resetRereviewRuns } from "../api";
 import type { Comparison, Viewing } from "./comparison";
 import { useSince } from "./useSince";
 
@@ -59,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	client.clear();
+	resetRereviewRuns();
 	vi.restoreAllMocks();
 });
 
