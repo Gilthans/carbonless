@@ -49,10 +49,7 @@ export const presetWarns = (p: PresetInfo): boolean =>
  * 2026-12-08: "put down the <case> in gray at the bottom for debug").
  * Text only; a long name wraps, never widens the page.
  */
-export function PresetCase(props: {
-	name: string;
-	className?: string;
-}): ReactNode {
+function PresetCase(props: { name: string; className?: string }): ReactNode {
 	return (
 		<span
 			data-testid="preset-case"
