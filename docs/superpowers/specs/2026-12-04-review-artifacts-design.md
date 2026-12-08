@@ -75,11 +75,15 @@ side, the same renderers (images, Markdown), Ignore whitespace, find, the
 selection bar, shortcuts, marks and the patch set graph, over the tab's
 synthetic snapshot served by Files' revision routes. Threads, the agent and
 the verdict are switched off (`ReviewSource.threads`): nothing on the tab
-starts or lists a thread. What only an artifact has sits in each file's
-header: its before and after versions (commit, attacher, time, not shared),
-"Possibly outdated", the since view's side, and a version picker (any two
-versions diff, read-only). An artifact on one side only reads as added or
-removed. A path that exists only on a carried side still appears.
+starts or lists a thread. A file is present on a side or not, as any
+file (the owner, 2026-12-08: "This is like a file, we either have it for
+previous patchset/base or we don't"): no before/after banner. The header
+adds only what the file view can't say, as icons with tooltips: "Possibly
+outdated" (yellow, its origin commit and patch set) on a side carried
+from an earlier commit, not shared, unreadable, unchanged since the since
+view's patch set, and who attached it; and, when a side has more than
+one version, a Compare versions button whose pickers diff any two
+(read-only). An artifact on one side only reads as added or removed. A path that exists only on a carried side still appears.
 
 **Coverage.** Artifact lines are marked like file lines (reviewed,
 crossed-off), counted in the tab's own bar and never in the files total.

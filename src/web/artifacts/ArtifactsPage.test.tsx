@@ -350,15 +350,17 @@ describe("ArtifactsPage", () => {
 		);
 	});
 
-	it("an open file shows its before and after versions and the shown pair's lines", async () => {
+	it("an open file shows the shown pair's lines, and no before/after banner", async () => {
 		serve(reportAnswer());
 		const user = userEvent.setup();
 		renderPage();
 		const el = await openFile(user, "perf/report.md");
-		const before = within(el).getByTestId("artifact-before");
-		const after = within(el).getByTestId("artifact-after");
-		expect(before.textContent).toContain(BASE.slice(0, 7));
-		expect(after.textContent).toContain(HEAD.slice(0, 7));
+		// A file, present or not on a side (owner, 2026-12-08): no row
+		// naming each side's commit, attacher and time.
+		const extra = within(el).getByTestId("file-extra");
+		expect(extra.textContent).not.toMatch(/before|after/i);
+		expect(extra.textContent).not.toContain(BASE.slice(0, 7));
+		expect(extra.textContent).not.toContain(HEAD.slice(0, 7));
 		await shows(el, "p95: 120ms");
 		await shows(el, "p99: 140ms");
 	});
@@ -418,10 +420,10 @@ describe("ArtifactsPage", () => {
 		renderPage();
 		const el = await section("notes.txt");
 		expect(within(el).getByLabelText("Added")).toBeTruthy();
-		expect(within(el).getByTestId("artifact-before").textContent).toContain(
-			"none",
-		);
-		expect(within(el).getByTestId("artifact-after")).toBeTruthy();
+		// One version a side: nothing to pick.
+		expect(
+			within(el).queryByRole("button", { name: "Compare versions" }),
+		).toBeNull();
 	});
 
 	it('shows "Possibly outdated" with the origin patch set', async () => {
@@ -440,9 +442,12 @@ describe("ArtifactsPage", () => {
 		);
 		renderPage();
 		const badge = await screen.findByTestId("artifact-outdated");
-		expect(badge.textContent).toContain("Possibly outdated");
-		expect(badge.textContent).toContain("PS 2");
-		expect(badge.textContent).toContain("abc1234");
+		const label = badge.getAttribute("aria-label") ?? "";
+		expect(label).toMatch(/^Possibly outdated/);
+		expect(label).toContain("PS 2");
+		expect(label).toContain("abc1234");
+		expect(badge.getAttribute("data-side")).toBe("head");
+		expect(badge.className).toContain("text-warn");
 	});
 
 	it("shows the origin commit alone when no patch set number is known", async () => {
@@ -463,8 +468,9 @@ describe("ArtifactsPage", () => {
 		);
 		renderPage();
 		const badge = await screen.findByTestId("artifact-outdated");
-		expect(badge.textContent).toContain("abc1234");
-		expect(badge.textContent).not.toMatch(/PS|null/);
+		const label = badge.getAttribute("aria-label") ?? "";
+		expect(label).toContain("abc1234");
+		expect(label).not.toMatch(/PS|null/);
 	});
 
 	it("version picker diffs any two versions, read-only, and goes back to the shown pair", async () => {
@@ -477,6 +483,11 @@ describe("ArtifactsPage", () => {
 		const user = userEvent.setup();
 		renderPage();
 		const el = await openFile(user, "perf/report.md");
+		// One button, never a permanent row: the pickers open from it.
+		expect(within(el).queryByLabelText("From")).toBeNull();
+		const button = within(el).getByRole("button", { name: "Compare versions" });
+		expect(button.className).toContain("h-10 w-10");
+		await user.click(button);
 		await user.selectOptions(within(el).getByLabelText("From"), v3.id);
 		await user.selectOptions(within(el).getByLabelText("To"), v2.id);
 		const compare = await within(el).findByTestId("artifact-compare");
@@ -503,6 +514,9 @@ describe("ArtifactsPage", () => {
 		const user = userEvent.setup();
 		renderPage();
 		const el = await openFile(user, "perf/report.md");
+		await user.click(
+			within(el).getByRole("button", { name: "Compare versions" }),
+		);
 		await user.selectOptions(within(el).getByLabelText("From"), v3.id);
 		const compare = await within(el).findByTestId("artifact-compare");
 		expect(await within(compare).findByText("line 30 changed")).toBeTruthy();
@@ -520,6 +534,9 @@ describe("ArtifactsPage", () => {
 		const user = userEvent.setup();
 		renderPage();
 		const el = await openFile(user, "perf/report.md");
+		await user.click(
+			within(el).getByRole("button", { name: "Compare versions" }),
+		);
 		await user.selectOptions(within(el).getByLabelText("From"), v3.id);
 		const compare = await within(el).findByTestId("artifact-compare");
 		expect(
@@ -691,17 +708,12 @@ describe("ArtifactsPage", () => {
 			expect(
 				within(unchanged).getByLabelText("Unchanged since PS 1"),
 			).toBeTruthy();
-			expect(within(unchanged).getByLabelText("Base side")).toBeTruthy();
 			const changed = await openFile(user, "head/perf/report.md");
-			expect(within(changed).getByLabelText("Head side")).toBeTruthy();
 			expect(
-				within(changed).getByTestId("artifact-before").textContent,
-			).toContain("PS 1");
-			expect(
-				within(within(changed).getByTestId("artifact-after")).getByTestId(
-					"artifact-outdated",
-				),
-			).toBeTruthy();
+				within(changed)
+					.getByTestId("artifact-outdated")
+					.getAttribute("data-side"),
+			).toBe("head");
 			expect(await markBox(changed)).toBeTruthy();
 			expect(
 				screen
@@ -767,12 +779,12 @@ describe("ArtifactsPage", () => {
 	it('unshared versions read "not shared"', async () => {
 		serve(reportAnswer());
 		renderPage();
+		const user = userEvent.setup();
 		const el = await section("perf/report.md");
-		expect(
-			within(within(el).getByTestId("artifact-after")).getByLabelText(
-				"Not shared",
-			),
-		).toBeTruthy();
+		expect(within(el).getByLabelText("Not shared")).toBeTruthy();
+		await user.click(
+			within(el).getByRole("button", { name: "Compare versions" }),
+		);
 		const options = within(within(el).getByLabelText("To")).getAllByRole(
 			"option",
 		);
@@ -1040,16 +1052,14 @@ describe("ArtifactsPage", () => {
 		);
 		renderPage();
 		const el = await section("perf/report.md");
+		// Icons, named in their tooltips: never text on the header.
+		expect(within(el).getByLabelText("Attached by octo")).toBeTruthy();
 		expect(
-			within(within(el).getByTestId("artifact-before")).getByLabelText(
-				"Attached by octo",
-			),
+			within(el).getByLabelText("Attached by dana's agent (fake-acp)"),
 		).toBeTruthy();
-		expect(
-			within(within(el).getByTestId("artifact-after")).getByLabelText(
-				"Attached by dana's agent (fake-acp)",
-			),
-		).toBeTruthy();
+		expect(within(el).getByTestId("file-extra").textContent).not.toContain(
+			"octo",
+		);
 	});
 
 	it("a refused mark never reads reviewed: rolled back and said", async () => {

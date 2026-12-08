@@ -6,6 +6,7 @@ import {
 	SparkleFillIcon,
 	UndoIcon,
 	UnfoldIcon,
+	VersionsIcon,
 } from "@primer/octicons-react";
 import {
 	type QueryClient,
@@ -22,7 +23,7 @@ import { artifactBlobUrl } from "../api";
 import { ImageSingle } from "../files/renderers/image/ImageSingle";
 import { useImageSide } from "../files/renderers/image/useImageSide";
 import { LabeledIcon } from "../overview/parts";
-import { RelativeTime, relativeTime } from "../RelativeTime";
+import { relativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { ErrorMessage } from "../ui";
@@ -30,10 +31,15 @@ import { type DiffRow, lineDiff } from "./lineDiff";
 
 /**
  * What a Review Artifacts file adds to Files changed's file header
- * (CAR-438): its before and after versions (commit, attacher, time, not
- * shared), the "Possibly outdated" badge, the since view's side, and a
- * version picker that compares any two versions (read-only: marks are
- * the shown pair's). Every text from an attacher renders as text.
+ * (CAR-438), only what the file view can't say (owner, 2026-12-08: "This
+ * is like a file, we either have it for previous patchset/base or we
+ * don't"): a side carried from an earlier commit ("Possibly outdated",
+ * its origin in the tooltip), a version not shared, an unreadable file,
+ * a side unchanged since the since view's patch set, who attached it (an
+ * icon, named in its tooltip), and, when a side has more than one
+ * version, a picker behind one button that compares any two (read-only:
+ * marks are the shown pair's). Every text from an attacher renders as
+ * text.
  */
 
 const short = (oid: string) => oid.slice(0, 7);
@@ -44,6 +50,7 @@ function attacherName(v: ArtifactVersion): string {
 	return `${v.reviewer}'s agent${v.agent ? ` (${v.agent})` : ""}`;
 }
 
+/** Who attached `version`: an icon, named in its tooltip. */
 function Attacher({ version }: { version: ArtifactVersion }) {
 	const label = `Attached by ${attacherName(version)}`;
 	return version.attacher === "ai" ? (
@@ -63,77 +70,32 @@ function Attacher({ version }: { version: ArtifactVersion }) {
 	);
 }
 
-/** "Possibly outdated": shown from an earlier commit (and its patch set). */
-function OutdatedBadge({
-	outdated,
-}: {
+/** A shown side carried from an earlier commit: a yellow icon, its origin in the tooltip. */
+function OutdatedBadge(props: {
 	outdated: NonNullable<ArtifactShown["outdated"]>;
+	side: "base" | "head";
 }) {
-	const origin =
-		outdated.patchset === null
-			? short(outdated.fromCommit)
-			: `PS ${outdated.patchset} · ${short(outdated.fromCommit)}`;
+	const { outdated } = props;
+	const label = `Possibly outdated: the ${props.side}'s version was attached to ${short(outdated.fromCommit)}${
+		outdated.patchset === null ? "" : ` (PS ${outdated.patchset})`
+	}, not to this commit`;
 	return (
-		<Tooltip
-			content={`Attached to ${short(outdated.fromCommit)}${
-				outdated.patchset === null ? "" : ` (patch set ${outdated.patchset})`
-			}, not to this commit`}
-		>
+		<Tooltip content={label} describe={false}>
 			{(trigger) => (
 				<span
 					{...trigger}
+					role="img"
+					aria-label={label}
 					data-testid="artifact-outdated"
+					data-side={props.side}
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 					tabIndex={0}
-					className="inline-flex min-h-6 items-center gap-1 rounded-full border border-warn/50 px-2 text-xs font-medium text-warn focus-visible:outline-2 focus-visible:outline-accent"
+					className="relative inline-flex shrink-0 cursor-help items-center text-warn after:absolute after:top-1/2 after:left-1/2 after:h-10 after:w-8 after:-translate-x-1/2 after:-translate-y-1/2 focus-visible:outline-2 focus-visible:outline-accent"
 				>
-					<AlertIcon size={12} aria-hidden />
-					Possibly outdated
-					<span className="font-mono text-faint">{origin}</span>
+					<AlertIcon size={16} aria-hidden />
 				</span>
 			)}
 		</Tooltip>
-	);
-}
-
-/** One side's version: commit, attacher, time, and what isn't shared. */
-function VersionCell(props: {
-	label: "before" | "after";
-	/** Shown instead of the label (the since view's "PS 1" and "now"). */
-	title?: string;
-	shown: ArtifactVersion | null;
-	outdated?: ArtifactShown["outdated"];
-	testId: string;
-}) {
-	const v = props.shown;
-	const tone = props.label === "before" ? "text-del-ink" : "text-add-ink";
-	return (
-		<div
-			data-testid={props.testId}
-			className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted"
-		>
-			<span className={`font-semibold uppercase tracking-wide ${tone}`}>
-				{props.title ?? props.label}
-			</span>
-			{v ? (
-				<>
-					<span className="font-mono text-ink-soft">{short(v.commit)}</span>
-					<Attacher version={v} />
-					<RelativeTime iso={v.at} />
-					{!v.shared && (
-						<LabeledIcon
-							icon={CloudOfflineIcon}
-							label="Not shared"
-							size={12}
-							className="text-faint"
-						/>
-					)}
-					{props.outdated && <OutdatedBadge outdated={props.outdated} />}
-				</>
-			) : (
-				<span className="text-faint">none</span>
-			)}
-		</div>
 	);
 }
 
@@ -264,7 +226,35 @@ function sourceOf(
 	};
 }
 
-/** A file's header extra: its versions, badges, side and picker. */
+/** The versions the file shows, with the side each is on and its carry. */
+function shownSides(file: ArtifactFileView): {
+	side: "base" | "head";
+	version: ArtifactVersion;
+	outdated: ArtifactShown["outdated"];
+}[] {
+	const { artifact } = file;
+	const { row, since } = artifact;
+	const out: ReturnType<typeof shownSides> = [];
+	const add = (
+		version: ArtifactVersion | null,
+		outdated: ArtifactShown["outdated"] | undefined,
+	) => {
+		if (version)
+			out.push({ side: version.side, version, outdated: outdated ?? null });
+	};
+	if (since) {
+		// Its two ends are one side's then and now: the carry that matters is now's.
+		add(artifact.after ?? artifact.before, (since.new ?? since.old)?.outdated);
+	} else if (row) {
+		add(artifact.before, row.before?.outdated);
+		add(artifact.after, row.after?.outdated);
+	} else {
+		add(artifact.after, null);
+	}
+	return out;
+}
+
+/** A file's header extra: what only an artifact has (see the top). */
 export function ArtifactHeader(props: { file: ArtifactFileView }) {
 	const { file } = props;
 	const { artifact } = file;
@@ -274,6 +264,7 @@ export function ArtifactHeader(props: { file: ArtifactFileView }) {
 		to: artifact.after?.id ?? "",
 	};
 	const { picked, setPicked } = usePicked(artifact.key);
+	const [open, setOpen] = useState(false);
 	const from = picked?.from ?? shown.from;
 	const to = picked?.to ?? shown.to;
 	const comparing = from !== shown.from || to !== shown.to;
@@ -283,30 +274,21 @@ export function ArtifactHeader(props: { file: ArtifactFileView }) {
 			from: next.from ?? from,
 			to: next.to ?? to,
 		});
+	const sides = shownSides(file);
+	const attachers = [
+		...new Map(
+			sides.map(({ version }) => [attacherName(version), version]),
+		).values(),
+	];
+	const unshared = sides.some(({ version }) => !version.shared);
+	const pickable = (row !== null || since !== null) && versions.length > 1;
 	return (
 		<>
-			{since && (
-				<Tooltip
-					content={
-						since.side === "base"
-							? "The base's version then and now"
-							: "The head's version then and now"
-					}
-					describe={false}
-				>
-					{(trigger) => (
-						<span
-							{...trigger}
-							role="img"
-							aria-label={since.side === "base" ? "Base side" : "Head side"}
-							// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-							tabIndex={0}
-							className="inline-flex min-h-6 items-center rounded-full border border-line-strong px-2 text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent"
-						>
-							{since.side}
-						</span>
-					)}
-				</Tooltip>
+			{sides.map(
+				({ side, outdated }) =>
+					outdated && (
+						<OutdatedBadge key={side} side={side} outdated={outdated} />
+					),
 			)}
 			{since?.unchanged && (
 				<LabeledIcon
@@ -322,47 +304,62 @@ export function ArtifactHeader(props: { file: ArtifactFileView }) {
 					className="text-bad"
 				/>
 			)}
-			{since ? (
-				<>
-					<VersionCell
-						testId="artifact-before"
-						label="before"
-						title={`PS ${since.from}`}
-						shown={artifact.before}
-						outdated={since.old?.outdated}
-					/>
-					<VersionCell
-						testId="artifact-after"
-						label="after"
-						title="now"
-						shown={artifact.after}
-						outdated={since.new?.outdated}
-					/>
-				</>
-			) : row ? (
-				<>
-					<VersionCell
-						testId="artifact-before"
-						label="before"
-						shown={artifact.before}
-						outdated={row.before?.outdated}
-					/>
-					<VersionCell
-						testId="artifact-after"
-						label="after"
-						shown={artifact.after}
-						outdated={row.after?.outdated}
-					/>
-				</>
-			) : (
-				<VersionCell
-					testId="artifact-after"
-					label="after"
-					shown={artifact.after}
+			{unshared && (
+				<LabeledIcon
+					icon={CloudOfflineIcon}
+					label="Not shared"
+					size={12}
+					className="text-faint"
 				/>
 			)}
-			{(row || since) && versions.length > 1 && (
-				<div className="flex min-w-0 basis-full flex-wrap items-center gap-2 sm:basis-auto sm:flex-1">
+			{attachers.map((v) => (
+				<Attacher key={attacherName(v)} version={v} />
+			))}
+			{pickable && (
+				<Tooltip
+					content={comparing ? "Comparing other versions" : "Compare versions"}
+					describe={false}
+				>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label="Compare versions"
+							aria-expanded={open}
+							aria-pressed={comparing}
+							onClick={() => setOpen(!open)}
+							className={`flex h-10 w-10 items-center justify-center rounded-md hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent ${
+								comparing ? "text-accent" : "text-muted"
+							}`}
+						>
+							<VersionsIcon size={16} aria-hidden />
+						</button>
+					)}
+				</Tooltip>
+			)}
+			{pickable && comparing && (
+				<Tooltip content="Back to the shown pair" describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label="Shown pair"
+							onClick={() => {
+								setPicked(null);
+								setOpen(false);
+							}}
+							className="flex h-10 w-10 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							<UndoIcon size={16} aria-hidden />
+						</button>
+					)}
+				</Tooltip>
+			)}
+			{pickable && open && (
+				<div
+					data-testid="artifact-picker"
+					className="flex min-w-0 basis-full flex-wrap items-center gap-2"
+				>
 					<Picker
 						label="From"
 						value={from}
@@ -375,21 +372,6 @@ export function ArtifactHeader(props: { file: ArtifactFileView }) {
 						versions={versions}
 						onChange={(id) => pick({ to: id })}
 					/>
-					{comparing && (
-						<Tooltip content="Back to the shown pair" describe={false}>
-							{(trigger) => (
-								<button
-									type="button"
-									{...trigger}
-									aria-label="Shown pair"
-									onClick={() => setPicked(null)}
-									className="flex h-10 w-10 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
-								>
-									<UndoIcon size={16} aria-hidden />
-								</button>
-							)}
-						</Tooltip>
-					)}
 				</div>
 			)}
 		</>

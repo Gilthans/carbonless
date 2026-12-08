@@ -189,8 +189,11 @@ test("attach before and after, see the diff, mark lines; its own progress bar, t
 		page.getByTestId("artifacts-page").getByTestId("file-tree"),
 	).toContainText("report.md");
 	const row = await openRow(page, REPORT);
-	await expect(row.getByTestId("artifact-before")).toBeVisible();
-	await expect(row.getByTestId("artifact-after")).toBeVisible();
+	// A file, present or not on a side: no before/after banner (owner,
+	// 2026-12-08), the attacher an icon named in its tooltip.
+	await expect(row.getByTestId("file-extra")).not.toContainText(
+		/before|after/i,
+	);
 	// Files' Markdown renderer, rendered by default; its Text view too.
 	await expect(row).toHaveAttribute("data-renderer", "markdown");
 	await row.getByRole("button", { name: "Text" }).click();
@@ -258,12 +261,15 @@ test("a push: base and head are badged Possibly outdated, and attaching again cl
 	// The new head waits for the reviewer's View (it opens Files).
 	await viewNewHead(page);
 	await expect(row).toBeVisible();
-	await expect(
-		row.getByTestId("artifact-before").getByTestId("artifact-outdated"),
-	).toContainText("Possibly outdated");
-	await expect(
-		row.getByTestId("artifact-after").getByTestId("artifact-outdated"),
-	).toContainText("Possibly outdated");
+	// Each carried side: a yellow icon, its origin in its name.
+	for (const side of ["base", "head"]) {
+		await expect(
+			row.locator(`[data-testid="artifact-outdated"][data-side="${side}"]`),
+		).toHaveAttribute(
+			"aria-label",
+			/^Possibly outdated: .* attached to [0-9a-f]{7}/,
+		);
+	}
 
 	await attach(s.url, "base", REPORT, BASE_REPORT);
 	await attach(s.url, "head", REPORT, `${HEAD_REPORT}p99: 95 ms\n`);
@@ -369,8 +375,6 @@ test("the since view diffs the old head's artifact against the new head's, with 
 			.getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	const row = await openRow(page, REPORT);
-	await expect(row.getByRole("img", { name: "Head side" })).toBeVisible();
-	await expect(row.getByTestId("artifact-before")).toContainText("PS 1");
 	// Only what changed since patch set 1: the added p99 line.
 	await expect(
 		row.getByRole("checkbox", { name: "Mark cluster reviewed" }),
@@ -389,9 +393,6 @@ test("the since view diffs the old head's artifact against the new head's, with 
 	// The full view: the report against nothing, none of it reviewed.
 	await baseOn(page, "branch");
 	await expect(rowOf(page, REPORT)).toBeVisible();
-	await expect(
-		rowOf(page, REPORT).getByRole("img", { name: "Head side" }),
-	).toHaveCount(0);
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^0%/);
 	// And back: the since view's marks are still its own.
 	await baseOn(page, "ps1");
