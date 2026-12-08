@@ -73,11 +73,30 @@ function counts(): Counts {
  * clusters drop and mixed ones keep their other parts (layoutMarks.ts).
  */
 export function withoutWhitespaceOnly(file: FileView): FileView {
-	if (!file.clusters.some((c) => c.whitespaceOnly)) return file;
+	const hit = filtered.get(file.clusters);
+	if (hit) return hit.clusters ? { ...file, ...hit } : file;
+	if (!file.clusters.some((c) => c.whitespaceOnly)) {
+		filtered.set(file.clusters, {});
+		return file;
+	}
 	const clusters = file.clusters.filter((c) => !c.whitespaceOnly);
 	noteFiltered(clusters, file.clusters);
-	return { ...file, clusters, ...fileFlags(clusters) };
+	const out = { clusters, ...fileFlags(clusters) };
+	filtered.set(file.clusters, out);
+	return { ...file, ...out };
 }
+
+/**
+ * The filtered clusters (and their flags) per file clusters array, so a
+ * render with the switch on hands layoutViews the same array each time
+ * and its memo holds (CAR-456: a miss rebuilt a large file's layout
+ * clusters, ~3 ms, on every render). A mark makes a new array, so a new
+ * entry: never a stale one. Empty: nothing to leave out.
+ */
+const filtered = new WeakMap<
+	readonly ClusterView[],
+	Partial<Pick<FileView, "clusters" | "done" | "reviewed" | "crossedOff">>
+>();
 
 /**
  * The review's progress with "Ignore whitespace" on: every file without
