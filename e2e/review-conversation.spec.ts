@@ -577,10 +577,24 @@ test("between 640 and 1023px the drawer lies over the page, below its pinned top
 	// Scrolled, it follows the header's compact row up.
 	await page.getByTestId("find-box").press("Escape");
 	await expect(find).toHaveCount(0);
+	// The page settled first: a loading row going (Placing threads) shortens
+	// it under the scroll, and the page scrolls back above where the header
+	// sticks. Short enough that it sticks however long the page is.
+	await expect(
+		page
+			.getByRole("region", { name: "Files changed" })
+			.locator('[aria-busy="true"]'),
+	).toHaveCount(0);
+	await page.setViewportSize({ width: 900, height: 480 });
+	const full = await bottom(header);
 	await page.mouse.wheel(0, 600);
+	// The header down to its compact row, the drawer right under it.
+	await expect.poll(() => bottom(header)).toBeLessThan(full - 20);
 	await expect
-		.poll(async () => (await drawer.boundingBox())?.y ?? 0)
-		.toBeLessThanOrEqual(Math.ceil(await bottom(header)) + 1);
+		.poll(async () =>
+			Math.abs(((await drawer.boundingBox())?.y ?? 0) - (await bottom(header))),
+		)
+		.toBeLessThanOrEqual(1);
 	await chip(page).click({ trial: true });
 	// The chip still toggles it.
 	await chip(page).click();
