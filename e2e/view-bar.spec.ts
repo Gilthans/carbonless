@@ -187,13 +187,12 @@ test("the view bar pins under the header deep in a file; switching mid-file keep
 	section = fileSection(page, DOC);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
-	// The comparison's answer in first: landing, it grows the phone's
-	// progress bar, which moves the view bar under a click; Playwright's
-	// retry then scrolls the sticky button into view, losing the place
-	// read before the switch (CAR-506).
+	// Wait for the comparison's answer: the counted bar. Its landing grows
+	// the progress bar on a phone and moves the view bar under a click,
+	// whose retry scrolls the page and loses the line read (CAR-506).
 	await expect(
 		page.getByRole("progressbar", { name: "Review progress" }),
-	).not.toHaveAttribute("aria-busy", "true", GIT_WAIT);
+	).toHaveAttribute("aria-valuetext", /, 30 to read$/, GIT_WAIT);
 	await expect(section.locator('[aria-busy="true"]')).toHaveCount(0, GIT_WAIT);
 	// The since view folds what didn't change since: open every fold.
 	const folds = section.getByTestId("md-fold");
