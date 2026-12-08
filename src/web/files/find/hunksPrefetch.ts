@@ -25,9 +25,12 @@ export interface PrefetchSnapshot {
  * sends nothing more, and calls `onStale` once: the page reads the review
  * again, moves to the new revision and starts a new prefetcher (stopping
  * this one), so the search never looks final with files unsearched. When
- * that read fails or finds the same revision (`onStale` rejects or resolves
- * false), the held files and the queue fail instead (Retry sends them, and
- * a 409 again asks the page again), so the spinner never stays. Any
+ * that read finds the same revision (`onStale` resolves false), the review's
+ * session was replaced and the read had it build this revision's snapshot
+ * again (CAR-489): the held files are asked once more. When the read fails,
+ * or the same revision comes back from a second 409 in a row, the held
+ * files and the queue fail instead (Retry sends them, and a 409 again asks
+ * the page again), so the spinner never stays. Any
  * other failure marks every file of the request failed; so does a file the
  * answer leaves out.
  */
@@ -40,6 +43,11 @@ export class HunksPrefetcher {
 	readonly #onStale: () => Promise<boolean>;
 	/** A request answered 409 and the page is reading the review again. */
 	#stale = false;
+	/**
+	 * The held files were asked once more after a same-revision re-read; a
+	 * 409 again fails them. Cleared by an answer.
+	 */
+	#askedAgain = false;
 	/** Files of the requests answered 409, held pending meanwhile. */
 	#held = new Set<number>();
 	#queue: number[] = [];
@@ -196,6 +204,29 @@ export class HunksPrefetcher {
 		}
 	}
 
+	/**
+	 * The page read the review and stayed on this revision: the first time,
+	 * the held files are asked again, first in line; else they fail.
+	 */
+	#sameRevision(): void {
+		if (this.#stopped) return;
+		if (this.#askedAgain) {
+			this.#notMoved();
+			return;
+		}
+		this.#askedAgain = true;
+		this.#stale = false;
+		const held = [...this.#held].filter((i) => !this.#queued.has(i));
+		this.#held = new Set();
+		for (const index of held) {
+			this.#inFlight.delete(index);
+			this.#queued.add(index);
+		}
+		this.#queue = [...held, ...this.#queue];
+		this.#flush();
+		this.#changed();
+	}
+
 	/** The page stayed on this revision: what the 409 held, and the queue, fail. */
 	#notMoved(): void {
 		if (this.#stopped) return;
@@ -218,6 +249,7 @@ export class HunksPrefetcher {
 		let failed: number[] = [];
 		try {
 			const answer = await this.#fetchBatch(this.#revision, batch, this.#from);
+			this.#askedAgain = false;
 			const answered = new Set<number>();
 			for (const file of answer.files) {
 				if (!batch.includes(file.index) || answered.has(file.index)) continue;
@@ -245,7 +277,7 @@ export class HunksPrefetcher {
 				this.#stale = true;
 				void this.#onStale().then(
 					(moved) => {
-						if (!moved) this.#notMoved();
+						if (!moved) this.#sameRevision();
 					},
 					() => this.#notMoved(),
 				);

@@ -3,10 +3,14 @@ import {
 	CommentDiscussionIcon,
 	InfoIcon,
 } from "@primer/octicons-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	type QueryClient,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useEffect } from "react";
 import type { FileView } from "../../../../shared/types";
-import { blobUrl } from "../../../api";
+import { blobUrl, fetchFollowing } from "../../../api";
 import { SkeletonBar, Spinner } from "../../../Spinner";
 import { Tooltip } from "../../../Tooltip";
 import { threadFocus } from "../../threadFocus";
@@ -31,8 +35,14 @@ type Source =
 	| { stale: true }
 	| { error: string };
 
-async function readSource(url: string, mayBeAbsent: boolean): Promise<Source> {
-	const response = await fetch(url);
+async function readSource(
+	client: QueryClient,
+	url: string,
+	mayBeAbsent: boolean,
+	signal: AbortSignal,
+): Promise<Source> {
+	// A 409 reads the review again and asks once more (CAR-489).
+	const response = await fetchFollowing(client, url, { signal });
 	if (response.ok) return { text: await response.text() };
 	if (response.status === 409) return { stale: true };
 	if (response.status === 404 && mayBeAbsent) return { missing: true };
@@ -44,7 +54,8 @@ async function readSource(url: string, mayBeAbsent: boolean): Promise<Source> {
 function useSource(url: string | null, mayBeAbsent: boolean) {
 	return useQuery({
 		queryKey: ["mermaid-source", url, mayBeAbsent],
-		queryFn: () => readSource(url ?? "", mayBeAbsent),
+		queryFn: ({ client, signal }) =>
+			readSource(client, url ?? "", mayBeAbsent, signal),
 		enabled: url !== null,
 		// Named by the revision: its bytes never change.
 		staleTime: Number.POSITIVE_INFINITY,

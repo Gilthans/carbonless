@@ -1,5 +1,5 @@
 import { GitCompareIcon, XIcon } from "@primer/octicons-react";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import {
 	type CSSProperties,
 	useCallback,
@@ -8,7 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { blobUrl } from "../../../api";
+import { blobUrl, fetchFollowing } from "../../../api";
 import { SpinnerIcon } from "../../../Spinner";
 import { Tooltip, TooltipLayer } from "../../../Tooltip";
 import { ImageParts, type ImageState, ViewBox } from "../image/ImageView";
@@ -162,14 +162,20 @@ type SinceChange = "changed" | "unchanged";
  * else (an error, no ETag) reads as changed: the choice stays offered.
  */
 async function sinceChange(
+	client: QueryClient,
 	revision: string,
 	index: number,
 	from: number,
 ): Promise<SinceChange> {
 	const side = async (s: "old" | "new") => {
-		const res = await fetch(blobUrl(revision, index, s, from), {
-			method: "HEAD",
-		});
+		// A 409 reads the review again and asks once more (CAR-489).
+		const res = await fetchFollowing(
+			client,
+			blobUrl(revision, index, s, from),
+			{
+				method: "HEAD",
+			},
+		);
 		if (res.status === 404) return "none";
 		return res.ok ? (res.headers.get("etag") ?? null) : null;
 	};
@@ -193,7 +199,7 @@ function SinceChoice(props: {
 	const { file, revision, from } = props;
 	const change = useQuery({
 		queryKey: ["md-image-since", revision, file.index, from],
-		queryFn: () => sinceChange(revision, file.index, from),
+		queryFn: ({ client }) => sinceChange(client, revision, file.index, from),
 		retry: false,
 		staleTime: Number.POSITIVE_INFINITY,
 	});
