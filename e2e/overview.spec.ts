@@ -752,7 +752,7 @@ test("Review files opens the files tab, which survives a reload", async ({
 	const review = page.getByRole("link", { name: /Review files/ });
 	await expect(review).toContainText("0 / 2");
 	await review.click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expect(
 		page.getByRole("link", { name: "Files changed" }),
 	).toHaveAttribute("aria-current", "page");
@@ -835,7 +835,7 @@ test("the logo shares the title's line, both pages end with a footer, and Review
 	expect(f.y).toBeGreaterThanOrEqual(r.y + r.height);
 
 	await page.getByRole("link", { name: "Files changed" }).click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	const footer2 = page.getByTestId("app-footer");
 	await expect(footer2).toContainText("Diff by");
 	await expect(footer2).toContainText("carbonless");
@@ -1399,7 +1399,7 @@ test("a thread's file:line opens Files changed at that line, highlighted; a move
 	const place = threads.first().getByRole("link", { name: "b.txt:60" });
 	expect((await place.boundingBox())?.height).toBeGreaterThanOrEqual(40);
 	await place.click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	const section = page.getByRole("region", { name: "b.txt" });
 	await expect(
 		section.getByRole("button", { name: "Collapse file" }),

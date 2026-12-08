@@ -8,7 +8,7 @@ import {
 	tapFilesButton,
 	tapHeight,
 } from "./files-ui";
-import { expect, reviewPage, test } from "./fixtures";
+import { expect, reloadClosed, reviewPage, test } from "./fixtures";
 import { BLUE, GREEN, png as pngImage, RED } from "./images";
 
 /*
@@ -484,7 +484,8 @@ test("a click while the switch waits for its view ends the hold: the view lands 
 		await viewButton(section, "Text").click();
 		await shownAs(section, "text");
 	}
-	await page.reload();
+	// A fresh open: what each path keeps, every file closed.
+	await reloadClosed(page);
 	const held: Route[] = [];
 	await page.route("**/files/*/context?*", (route) => {
 		held.push(route);

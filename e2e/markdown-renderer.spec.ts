@@ -17,6 +17,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	type PrOptions,
+	reloadClosed,
 	test,
 } from "./fixtures";
 import { BLUE, GREEN, png as pngImage, RED } from "./images";
@@ -173,7 +174,8 @@ test("a .md file opens Rendered; a tick there is the same cluster's in Text and 
 
 	// Text kept for README only.
 	await viewButton(section, "Text").click();
-	await page.reload();
+	// A fresh open: what each path keeps, every file closed.
+	await reloadClosed(page);
 	section = fileSection(page, README);
 	await shownAs(section, "text");
 	await shownAs(fileSection(page, NOTES), "markdown");

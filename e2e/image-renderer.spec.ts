@@ -22,6 +22,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	placedBox,
+	reloadClosed,
 	reviewPage,
 	test,
 } from "./fixtures";
@@ -129,7 +130,7 @@ test("view switch: PNG → Binary → Fade, kept across reloads; a .ts file has 
 	await tapSized(image, isMobile);
 	await expectNoPageOverflow(page);
 
-	await page.reload();
+	await reloadClosed(page);
 	image = fileSection(page, PNG);
 	await shownAs(image, "binary");
 	await shownAs(fileSection(page, BMP), "image");
@@ -144,7 +145,7 @@ test("view switch: PNG → Binary → Fade, kept across reloads; a .ts file has 
 	await expect(
 		image.getByRole("slider", { name: "Fade before to after" }),
 	).toBeVisible();
-	await page.reload();
+	await reloadClosed(page);
 	image = await openImage(page, PNG);
 	await shownAs(image, "image");
 	await expect(viewButton(image, "Fade")).toHaveAttribute(
@@ -192,7 +193,7 @@ test("view switch: SVG Image → Text → Slider, kept across a reload", async (
 	await expectNoPageOverflow(page);
 	await shot("svg-toolbar-text");
 
-	await page.reload();
+	await reloadClosed(page);
 	section = fileSection(page, SVG);
 	await shownAs(section, "text");
 	await section.getByRole("button", { name: "Expand file" }).click();
@@ -321,7 +322,7 @@ test("fade, and the mode is remembered across reload", async ({
 	);
 	await expectNoPageOverflow(page);
 
-	await page.reload();
+	await reloadClosed(page);
 	section = await openImage(page, PNG);
 	await expect(section.getByRole("button", { name: "Fade" })).toHaveAttribute(
 		"aria-pressed",
@@ -846,7 +847,9 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	await expect(progress(page)).toContainText("1 / 2");
 	// Stored before the reload: a reload overtakes a write on its way.
 	await marksStored(page);
-	await page.reload();
+	// A fresh open reads the stored marks (a plain reload lands on the
+	// file read, opened: CAR-449).
+	await reloadClosed(page);
 	section = fileSection(page, BMP);
 	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
 	await expect(fileActionButton(section, "Unmark reviewed")).toBeVisible();
@@ -993,7 +996,9 @@ test("find in an SVG in Image view: stepping to a line hit switches that file to
 	await expect(stageOf(landed)).toBeVisible();
 	await expect(landed.locator('[aria-busy="true"]')).toHaveCount(0);
 	await expect(landed.getByTestId("landing-hint")).toHaveCount(0);
-	await page.reload();
+	// A fresh open (not the link again, which the address still names):
+	// the stored view, the image.
+	await reloadClosed(page);
 	await shownAs(fileSection(page, SVG), "image");
 });
 

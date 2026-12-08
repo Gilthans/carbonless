@@ -149,6 +149,7 @@ import {
 	seenBefore,
 } from "./layoutRuns";
 import {
+	codeCellsIn,
 	getPicks,
 	type Picks,
 	picked,
@@ -4274,6 +4275,43 @@ function useFindStep(
 	}, [root, seq, ready, old, line]);
 }
 
+/** The code cell a landing's row shows its line in (unified: the row's one). */
+function landingCell(root: Element, at: LineRef) {
+	const row = root.querySelector(
+		`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`,
+	);
+	const cell =
+		row?.querySelector(
+			`[${CODE_CELL}][data-side="${at.old ? "LEFT" : "RIGHT"}"]`,
+		) ?? row?.querySelector(`[${CODE_CELL}]`);
+	return cell ? cellLine(cell) : null;
+}
+
+/**
+ * Picks a landing's line, through its `end` when it names a range (an end
+ * no row shows: the line alone), as a link's pick (`quiet`).
+ */
+function repick(
+	root: Element,
+	at: LineRef,
+	landing: Landing,
+	left: SinceLeft | undefined,
+) {
+	const from = landingCell(root, at);
+	if (!from) return;
+	const endAt =
+		landing.end === undefined
+			? null
+			: landingRow(
+					landing.endSide ?? landing.side ?? "RIGHT",
+					landing.end,
+					left,
+				);
+	const to = (endAt && landingCell(root, endAt)) ?? from;
+	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
+	if (picks) setPicks({ ...picks, quiet: true });
+}
+
 /**
  * Follows a thread link's landing once the hunks are in: scrolls the line
  * just below the sticky headers and highlights it for a moment, or, when the
@@ -4374,6 +4412,10 @@ function useLanding(
 		setHint(null);
 		// A few lines of context above it stay in view.
 		scrollTo(row, 60);
+		// The link's line (or range) is picked again, quietly: the address
+		// keeps naming it, the bar waits for a click (CAR-449). A moved
+		// line's number isn't this diff's: never picked.
+		if (!landing.moved) repick(el, at, landing, leftNow.current);
 		const { old, line } = at;
 		setLanded({ old, line, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
@@ -5085,18 +5127,7 @@ function usePicker(
 	}, []);
 	// The file's code cells top down, one per line and side: a context line
 	// shown twice (side by side) is one pick.
-	const cells = useCallback(() => {
-		const out: CellLine[] = [];
-		for (const el of scroller.current?.querySelectorAll(`[${CODE_CELL}]`) ??
-			[]) {
-			const c = cellLine(el);
-			if (!c) continue;
-			const last = out[out.length - 1];
-			if (last && last.side === c.side && last.line === c.line) continue;
-			out.push(c);
-		}
-		return out;
-	}, [scroller]);
+	const cells = useCallback(() => codeCellsIn(scroller.current), [scroller]);
 	const targetOf = (el: Element) => {
 		const row = el.closest("tr");
 		const side = el.closest("td")?.getAttribute("data-side");
@@ -5115,7 +5146,14 @@ function usePicker(
 	const pickTo = (t: CellLine, extend: boolean, column: Element) => {
 		const cur = getPicks();
 		const mine = cur?.path === t.path ? cur : null;
-		if (extend && mine) {
+		if (
+			!extend &&
+			mine?.quiet &&
+			mine.lines.some((l) => pickKey(l) === pickKey(t))
+		) {
+			// A link's pick: a click on it brings the bar, the pick kept.
+			setPicks({ ...mine, quiet: undefined });
+		} else if (extend && mine) {
 			setPicks(
 				withColumn(pickRange(cells(), mine.anchor, picked(t)), column) ?? mine,
 			);
@@ -5180,7 +5218,10 @@ function usePicker(
 				const cur = getPicks();
 				pickTo(
 					t,
-					cur?.path === t.path && pickKey(cur.anchor) !== pickKey(t),
+					// A link's pick isn't the reader's to extend: a tap starts anew.
+					cur?.path === t.path &&
+						!cur.quiet &&
+						pickKey(cur.anchor) !== pickKey(t),
 					e.currentTarget,
 				);
 			}
