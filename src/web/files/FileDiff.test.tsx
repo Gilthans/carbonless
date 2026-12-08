@@ -40,7 +40,7 @@ import { openComposer, resetComposers } from "../threads/newThreads";
 import { advanced, ignoreWhitespace, sideBySide } from "../viewSettings";
 import { contextRanges } from "./contextRanges";
 import type { DiffFind, DiffThreads } from "./DiffBody";
-import { FileDiff, UNDO_ARM_MS } from "./FileDiff";
+import { FileDiff, marksRefused, UNDO_ARM_MS } from "./FileDiff";
 import { LayoutToast } from "./LayoutToast";
 import type { Landing } from "./landing";
 import { rendererPicks } from "./renderers";
@@ -185,6 +185,8 @@ type Extra = {
 	sinceInfo?: FileSince;
 	/** The engine's answer still on its way, or failed. */
 	sincePending?: boolean;
+	/** A viewed head's answer not in (FilesPage's carriesWait). */
+	carriesWait?: "pending" | "failed";
 	sinceFailed?: boolean;
 	/** The find's view of the file's diff (a step bumps its stepSeq). */
 	find?: DiffFind;
@@ -225,6 +227,7 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
 						sincePending={extra.sincePending}
+						carriesWait={extra.carriesWait}
 						sinceFailed={extra.sinceFailed}
 						find={extra.find}
 						landing={extra.landing}
@@ -728,6 +731,161 @@ describe("FileDiff", () => {
 					{ key: "k2", state: "reviewed" },
 				]),
 			);
+		});
+
+		for (const where of ["since view", "viewed head's full diff"] as const) {
+			it(`${where}: while the answer is on its way, a cluster's box spins in its place and ⊘ waits; nothing is sent; once in, it marks (CAR-488)`, async () => {
+				const f = file([cluster("k1")]);
+				const since = where === "since view" ? 1 : undefined;
+				const { posts, user, update } = setup(
+					f,
+					() => ({ status: 200, body: view(f) }),
+					hunks,
+					"clusters",
+					{ since, sincePending: true, carriesWait: "pending" },
+				);
+				await user.click(screen.getByRole("button", { name: "Expand file" }));
+				await screen.findAllByTestId("diff-line");
+				expect(
+					screen.queryByRole("checkbox", { name: "Mark cluster reviewed" }),
+				).toBeNull();
+				const slot = screen.getAllByTestId("cluster-box-target")[0];
+				expect(slot).toHaveAttribute("aria-busy", "true");
+				expect(
+					within(slot as HTMLElement).getByRole("status", {
+						name: "Loading the comparison",
+					}),
+				).toBeInTheDocument();
+				const cross = screen.getByRole("button", { name: "Cross off cluster" });
+				expect(cross).toBeDisabled();
+				await user.click(cross);
+				expect(posts()).toEqual([]);
+				update({
+					sincePending: false,
+					carriesWait: undefined,
+					...(since === undefined
+						? {}
+						: { sinceInterdiff: "available" as const }),
+				});
+				const box = await screen.findByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				});
+				expect(
+					screen.queryByRole("status", { name: "Loading the comparison" }),
+				).toBeNull();
+				await user.click(box);
+				await waitFor(() => expect(posts()).toHaveLength(1));
+			});
+		}
+
+		for (const where of ["since view", "viewed head's full diff"] as const) {
+			it(`${where}: while the answer has failed, the box slot shows the failure, ✓ and ⊘ are off saying why; nothing is sent; once in, it marks (CAR-488)`, async () => {
+				const f = file([cluster("k1")]);
+				const since = where === "since view" ? 1 : undefined;
+				const { posts, user, update } = setup(
+					f,
+					() => ({ status: 200, body: view(f) }),
+					hunks,
+					"clusters",
+					{ since, sinceFailed: true, carriesWait: "failed" },
+				);
+				for (const name of ["Mark remaining reviewed", "Cross off file"]) {
+					const b = screen.getByRole("button", { name });
+					expect(b).toBeDisabled();
+					expect(b).toHaveAccessibleDescription("Comparison not computed");
+				}
+				await user.click(screen.getByRole("button", { name: "Expand file" }));
+				await screen.findAllByTestId("diff-line");
+				expect(
+					screen.queryByRole("checkbox", { name: "Mark cluster reviewed" }),
+				).toBeNull();
+				const slot = screen.getAllByTestId("cluster-box-target")[0];
+				expect(slot).not.toHaveAttribute("aria-busy");
+				expect(
+					within(slot as HTMLElement).getByRole("img", {
+						name: "Comparison not computed",
+					}),
+				).toBeInTheDocument();
+				// Never a spinner or an empty state for a failure.
+				expect(within(slot as HTMLElement).queryByRole("status")).toBeNull();
+				const cross = screen.getByRole("button", { name: "Cross off cluster" });
+				expect(cross).toBeDisabled();
+				await user.click(cross);
+				expect(posts()).toEqual([]);
+				update({
+					sinceFailed: false,
+					carriesWait: undefined,
+					...(since === undefined
+						? {}
+						: { sinceInterdiff: "available" as const }),
+				});
+				const box = await screen.findByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				});
+				expect(
+					screen.queryByRole("img", { name: "Comparison not computed" }),
+				).toBeNull();
+				await user.click(box);
+				await waitFor(() => expect(posts()).toHaveLength(1));
+			});
+		}
+
+		it("a finished file on a viewed head: Unmark waits for the answer too (CAR-488)", async () => {
+			const f = file([cluster("k1", { state: "reviewed" })]);
+			const { update } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ sincePending: true, carriesWait: "pending" },
+			);
+			const unmark = screen.getByRole("button", { name: "Unmark reviewed" });
+			expect(unmark).toBeDisabled();
+			expect(unmark).toHaveAttribute("aria-busy", "true");
+			update({ sincePending: false, carriesWait: undefined });
+			expect(
+				screen.getByRole("button", { name: "Unmark reviewed" }),
+			).toBeEnabled();
+		});
+
+		it("mark() and reset() refuse while a viewed head's answer isn't in, on its way or failed (CAR-488)", () => {
+			const at = { readOnly: false, ignored: false } as const;
+			expect(marksRefused({ ...at, carriesWait: undefined })).toBe(false);
+			expect(marksRefused({ ...at, carriesWait: "pending" })).toBe(true);
+			expect(marksRefused({ ...at, carriesWait: "failed" })).toBe(true);
+			expect(
+				marksRefused({
+					readOnly: true,
+					ignored: false,
+					carriesWait: undefined,
+				}),
+			).toBe(true);
+			expect(
+				marksRefused({
+					readOnly: false,
+					ignored: true,
+					carriesWait: undefined,
+				}),
+			).toBe(true);
+		});
+
+		it("a patch set's since view, its answer on its way: the boxes take ticks (its carries are stored), the header waits (CAR-488)", async () => {
+			const f = file([cluster("k1")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ since: 1, sincePending: true },
+			);
+			expect(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			).toHaveAttribute("aria-busy", "true");
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			await user.click(
+				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
+			);
+			await waitFor(() => expect(posts()).toHaveLength(1));
 		});
 
 		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {

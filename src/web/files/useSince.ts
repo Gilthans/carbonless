@@ -88,9 +88,11 @@ export function useSince(
 			: undefined;
 	const viewedRevision = viewedPatchset?.revision;
 	// The head's own answer, read from the cache without asking (CAR-445):
-	// the session can name the patch set before the head's read answers
-	// (a fast second mark lands in that switch), and that answer then
-	// arrives under the key the page left. Watching it keeps it in reach
+	// the session can name the patch set before the head's read answers,
+	// when something other than a mark here starts it (a new thread or a
+	// verdict on the viewed head, a mark from another tab or device; a mark
+	// here waits for that answer, CAR-488), and that answer then arrives
+	// under the key the page left. Watching it keeps it in reach
 	// whenever it lands, not only if it was shown before the switch. It may
 	// predate the latest marks: the answer is the engine's (keyed by the two
 	// snapshots), the marks are the view's, laid over it as for any answer,

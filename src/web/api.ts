@@ -1029,7 +1029,11 @@ export const REREVIEW_POLL_MS = 2000;
 /**
  * The engine's answer for patch set `from` to `to`: polled every
  * REREVIEW_POLL_MS while `pending`, then kept (a mark on the compared
- * patch set invalidates it: the carries follow the marks).
+ * patch set invalidates it: the carries follow the marks). A failed ask
+ * (a server or network failure, never a refusal) is asked again at the
+ * same pace: the server drops a failed job and starts it anew on the next
+ * ask, and a viewed head's marks wait for the answer (CAR-488), so a
+ * failed first ask must not leave them waiting until a reload.
  */
 export const rereviewQuery = (from: number, to: RereviewTo) =>
 	queryOptions({
@@ -1041,7 +1045,8 @@ export const rereviewQuery = (from: number, to: RereviewTo) =>
 		queryFn: () => fetchRereview(from, to),
 		staleTime: Number.POSITIVE_INFINITY,
 		refetchInterval: (query) =>
-			query.state.data && "pending" in query.state.data
+			(query.state.data && "pending" in query.state.data) ||
+			(query.state.status === "error" && !refusal(query.state.error))
 				? REREVIEW_POLL_MS
 				: false,
 	});

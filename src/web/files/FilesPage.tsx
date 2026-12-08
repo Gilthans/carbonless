@@ -728,6 +728,19 @@ export function FilesPage() {
 	// hunks, the provisional carries over a viewed head (under the
 	// reviewer's pending states, shownView).
 	const sinceView = useSince(comparison, session, servedRaw, pending);
+	// A viewed head (no patch set yet) whose engine answer isn't in, on its
+	// way or failed so far (asked again by its poll): the review shown has
+	// none of its carries, so a mark computed on it would drop them once
+	// its first mark starts the patch set with them (CAR-488). A patch
+	// set's own review holds its carries: no wait there.
+	const carriesWait: "pending" | "failed" | undefined =
+		comparison.viewing?.kind === "head" &&
+		sinceView.asked &&
+		sinceView.answer === null
+			? sinceView.error
+				? "failed"
+				: "pending"
+			: undefined;
 	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
 	const latest = session?.patchsets.at(-1)?.number ?? null;
@@ -2264,6 +2277,7 @@ export function FilesPage() {
 																	file.clusters.filter((c) => c.carried).length,
 																)}
 																sincePending={sinceView.pending}
+																carriesWait={carriesWait}
 																sinceFailed={sinceView.error !== null}
 																sinceInterdiff={sinceAnswer?.interdiff}
 																sinceMarks={data.sinceMarks}
