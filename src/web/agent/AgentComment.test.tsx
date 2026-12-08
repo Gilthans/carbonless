@@ -104,10 +104,14 @@ function show(
 	text: string,
 	thread: AgentThread = lineThread(),
 	msg: AgentMessage = thread.messages[0] ?? message(),
+	/** The page's client (a box mounted again on the same page); a new page's by default. */
+	page?: QueryClient,
 ) {
-	const client = new QueryClient({
-		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-	});
+	const client =
+		page ??
+		new QueryClient({
+			defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+		});
 	client.setQueryData(overviewQuery.queryKey, {
 		readId: "r1",
 		writes: "on",
@@ -1025,7 +1029,20 @@ describe("AgentComment: kept in the browser", () => {
 			);
 		});
 
-		it("is looked for on GitHub, a spinner meanwhile (never the box's plain state); found, Posted and recorded, nothing posted", async () => {
+		/** Whether a "may have landed" alert ever showed from now on (a flash too). */
+		function watchAlerts(): () => boolean {
+			let seen = !!document.querySelector('[role="alert"]');
+			const o = new MutationObserver(() => {
+				if (document.querySelector('[role="alert"]')) seen = true;
+			});
+			o.observe(document.body, { childList: true, subtree: true });
+			return () => {
+				o.disconnect();
+				return seen;
+			};
+		}
+
+		it("is looked for on GitHub, a spinner from the first paint, never an alert nor the box's plain state; a box mounted again waits on the same lookup; found, Posted and recorded, nothing posted", async () => {
 			let found: (r: Response) => void = () => {};
 			answer = (method, path) => {
 				if (method === "GET" && path.endsWith(LOOKUP)) {
@@ -1035,12 +1052,31 @@ describe("AgentComment: kept in the browser", () => {
 				}
 				return Promise.resolve(json(off));
 			};
-			show("x", off);
+			const alerted = watchAlerts();
+			const { client } = show("x", off);
+			// The first paint: placing, a spinner, no alert.
+			expect(
+				screen
+					.getByRole("group", { name: SUGGESTED })
+					.getAttribute("aria-busy"),
+			).toBe("true");
+			expect(screen.queryByRole("alert")).toBeNull();
 			await vi.waitFor(() => expect(lookups()).toHaveLength(1));
 			const group = screen.getByRole("group", { name: SUGGESTED });
 			expect(group.getAttribute("aria-busy")).toBe("true");
-			expect(screen.queryByRole("alert")).toBeNull();
 			expect(screen.queryByText("Posted")).toBeNull();
+			// Mounted again on the page while it is out: still on its way,
+			// asked once.
+			cleanup();
+			show("x", off, off.messages[0], client);
+			expect(
+				screen
+					.getByRole("group", { name: SUGGESTED })
+					.getAttribute("aria-busy"),
+			).toBe("true");
+			await act(async () => {});
+			expect(lookups()).toHaveLength(1);
+			expect(alerted()).toBe(false);
 			await act(async () =>
 				found(json({ answer: newThreadAnswer("Sent before") })),
 			);

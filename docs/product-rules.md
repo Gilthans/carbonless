@@ -771,8 +771,8 @@ head branch (`deleteRef`), each on one press of its button
   the next load, from any view (an earlier patch set's too: the box posts
   on the review's head). Where the box can't post at all (its lines gone
   or untraced), crb looks for the press on GitHub instead, never posting:
-  found, it is Posted; GitHub having none, the box is as before the press
-  (CAR-502).
+  found, it is Posted; GitHub having none when asked, the box is as before
+  the press (a later press still looks first, so never twice; CAR-502).
   The agent has no tool to post; a refusal is never retried by itself.
   **A posted comment ties the conversation to its thread** (the owner,
   2026-11-22: "I'd like it to be tied together, instead of just another

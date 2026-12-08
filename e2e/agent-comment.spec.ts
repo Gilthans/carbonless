@@ -806,7 +806,7 @@ test("an earlier patch set that doesn't list the joined thread shows the convers
 	await expect(box(card)).toContainText("Posted");
 });
 
-test("Add review comment cut short by leaving for an earlier patch set without its lines: that patch set's box shows it on its way, then Posted, posted once", async ({
+test("Add review comment cut short by leaving for PS1, on a file PS1 hasn't: PS1's box resends it (it posts on the head), on its way, then Posted, posted once", async ({
 	page,
 	pr,
 	agentCrb,
@@ -888,4 +888,141 @@ test("Add review comment cut short by leaving for an earlier patch set without i
 	expect(
 		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
 	).toHaveLength(1);
+});
+
+/**
+ * A conversation on calc.ts's line 3, asked, then a push and a Refresh
+ * (no patch set yet: the review moves to the new head), so its box posts
+ * through the conversation's placement on the head. Its card, on line 3.
+ */
+async function placedOnNewHead(page: Page, url: string, p: Pr) {
+	await askLine3(page, url);
+	p.moveHead({
+		message: "another file",
+		files: { "src/other.ts": "export const o = 1;\n" },
+	});
+	const refreshed = page.waitForResponse(
+		(r) => r.url().endsWith("/refresh") && r.ok(),
+	);
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await refreshed;
+	const section = await openFile(page, url, CALC);
+	const card = section
+		.getByTestId("agent-thread")
+		.filter({ hasText: "Anything to ask the author?" });
+	await expect(
+		card.or(row(section, 3).getByTestId("agent-bubble")),
+	).toBeVisible();
+	if (!(await card.isVisible())) {
+		await row(section, 3).getByTestId("agent-bubble").click();
+	}
+	await expect(addButton(card)).not.toHaveAttribute("aria-disabled", "true");
+	return card;
+}
+
+/**
+ * Presses Add review comment and leaves before the page sees the answer
+ * (the request still reaches crb); back, the conversation's placements
+ * fail, so the box can't post (CAR-502). The card again.
+ */
+async function cutShortWhereItCantPost(page: Page, card: Locator) {
+	// crb gets the post; the page never sees its answer.
+	await page.route(/\/api\/r\/[^/]+\/threads$/, async (route) => {
+		if (route.request().method() !== "POST") return route.fallback();
+		await route.fetch().catch(() => {});
+	});
+	const sent = page.waitForRequest(
+		(r) => r.method() === "POST" && /\/api\/r\/[^/]+\/threads$/.test(r.url()),
+	);
+	await addButton(card).click();
+	await sent;
+	// The route stays: let go, a held request would be sent again.
+	// The lines can't be traced to the head now: the box is off.
+	await page.route(/\/agent\/placements\?/, (route) =>
+		route.fulfill({ status: 500, body: '{"error":"down"}' }),
+	);
+	await page.reload();
+	const section = fileSection(page, CALC);
+	const again = section
+		.getByTestId("agent-thread")
+		.filter({ hasText: "Anything to ask the author?" })
+		.or(
+			page
+				.getByTestId("agent-placements-failed")
+				.getByTestId("agent-thread")
+				.filter({ hasText: "Anything to ask the author?" }),
+		);
+	return again;
+}
+
+test("Add review comment cut short, back where its box can't post: looked for on GitHub, on its way meanwhile, then Posted and recorded, posted once (CAR-502)", async ({
+	page,
+	pr,
+	agentCrb,
+	expectConsoleError,
+}) => {
+	test.slow();
+	// The placements this test fails on purpose.
+	expectConsoleError(/500/);
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: ANSWER }] },
+	});
+	const card = await placedOnNewHead(page, s.url, p);
+	// GitHub holds the post while the box looks for it.
+	p.editScenario((sc) => {
+		sc.hold = ["comment"];
+	});
+	const back = await cutShortWhereItCantPost(page, card);
+	await expect(back).toBeVisible({ timeout: 30_000 });
+	await expect(box(back)).toHaveAttribute("aria-busy", "true");
+	await expect(box(back).getByRole("alert")).toHaveCount(0);
+	await expect(box(back)).not.toContainText("Posted");
+	// Nothing resends it: it can't post here.
+	await expect.poll(() => newThreadPosts(p).length).toBe(1);
+	// It lands: found, Posted, its record written (the conversation then
+	// joins the new thread, CAR-236), posted once.
+	const recorded = page.waitForResponse(
+		(r) =>
+			r.request().method() === "POST" &&
+			/\/agent\/threads\/[^/]+\/posted$/.test(new URL(r.url()).pathname),
+	);
+	release(p.scenarioPath, "comment");
+	const record = await recorded;
+	expect(record.ok()).toBe(true);
+	expect(record.request().postDataJSON()).toMatchObject({
+		block: 0,
+		text: SUGGESTED,
+	});
+	expect(newThreadPosts(p)).toHaveLength(1);
+	expect(
+		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
+	).toHaveLength(1);
+});
+
+test("Add review comment cut short and refused by GitHub, back where its box can't post: GitHub has none, the box is back as before the press (CAR-502)", async ({
+	page,
+	pr,
+	agentCrb,
+	expectConsoleError,
+}) => {
+	test.slow();
+	// The placements this test fails on purpose.
+	expectConsoleError(/500/);
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: ANSWER }] },
+	});
+	const card = await placedOnNewHead(page, s.url, p);
+	p.editScenario((sc) => {
+		sc.failNext = { op: "comment", status: 403, message: "Not allowed here" };
+	});
+	const back = await cutShortWhereItCantPost(page, card);
+	await expect(back).toBeVisible({ timeout: 30_000 });
+	const text = await write(back);
+	await expect(text).toBeEditable({ timeout: 30_000 });
+	await expect(text).toHaveValue(SUGGESTED);
+	await expect(box(back).getByRole("alert")).toHaveCount(0);
+	await expect(box(back)).not.toContainText("Posted");
+	expect(storedThreads(p)).toEqual([]);
 });

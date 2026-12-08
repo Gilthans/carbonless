@@ -570,7 +570,7 @@ export function subscribeKept(listener: () => void): () => void {
 export function resetAgentComments(): void {
 	memory.clear();
 	resent.clear();
-	looked.clear();
+	lookups.clear();
 	recording.clear();
 	for (const l of listeners) l();
 }
@@ -798,19 +798,60 @@ async function landed(
 	return { ...shown, githubThread: github.thread, recorded };
 }
 
-/** Blocks this page has looked for on GitHub (findAgentComment, once each). */
-const looked = new Set<string>();
+/**
+ * Blocks this page has looked for on GitHub (findAgentComment, once each):
+ * the lookup on its way, or how it ended. Any box of the block (a second
+ * one, or one mounted again) shows it, never "may have landed" while it
+ * is out.
+ */
+const lookups = new Map<
+	string,
+	{
+		state: "out" | "failed" | "done";
+		found: Promise<AgentPostedComment | null>;
+	}
+>();
+
+/**
+ * Where block `clientId`'s lookup stands (findAgentComment): `due`, a
+ * press an earlier page left is kept and nothing has looked yet; `out`,
+ * on its way; `failed`, GitHub couldn't be asked (in doubt); `none`,
+ * nothing to look for (no such press, or answered). For
+ * useSyncExternalStore: read in render, so a box shows the spinner from
+ * its first paint.
+ */
+export function lookupState(
+	clientId: string,
+): "due" | "out" | "failed" | "none" {
+	const l = lookups.get(clientId);
+	if (l) return l.state === "done" ? "none" : l.state;
+	const kept = keptOf(clientId);
+	const { sending } = kept;
+	return sending && !sending.known && !kept.posted ? "due" : "none";
+}
+
+/**
+ * Whether a press an earlier page left is still to be resent on this
+ * page (takeResend hasn't taken it): read in render, so the box shows it
+ * on its way from its first paint, never "may have landed" first.
+ */
+export function resendDue(clientId: string): boolean {
+	if (resent.has(clientId)) return false;
+	const kept = keptOf(clientId);
+	return kept.sending !== undefined && !kept.posted;
+}
 
 /**
  * A press of block `block` an earlier page left on its way, where the
- * box can't post (its lines gone or untraced, CAR-502): looked for on GitHub
- * (once per block per page), never sent. Found, it is Posted (kept, then
- * recorded) and answered; GitHub having none, the press didn't land: it
- * is dropped, and the box is as before it (null). Undefined, nothing
- * asked, when there is no such press to look for (none, looked for
- * already, or a reply's: a reply posts from any view, which resends it).
- * Rejects with AgentCommentError (in doubt) when GitHub couldn't be
- * asked: the press stays, resent where it can post.
+ * box can't post (its lines gone or untraced, CAR-502): looked for on
+ * GitHub (once per block per page), never sent. Found, it is Posted (kept,
+ * then recorded), its thread added to the page's, and answered. GitHub
+ * having none when asked, the press didn't land: it is dropped, and the
+ * box is as before it (null). The lookup already asked: the same promise.
+ * Undefined, nothing asked, when there is no such press (none, or a
+ * reply's: a reply posts from any view, which resends it). Rejects with
+ * AgentCommentError (in doubt) when GitHub couldn't be asked: the press
+ * stays, resent where it can post.
  */
 export function findAgentComment(
 	client: QueryClient,
@@ -818,13 +859,11 @@ export function findAgentComment(
 ): Promise<AgentPostedComment | null> | undefined {
 	const { thread, message, block } = args;
 	const clientId = agentCommentClientId(thread.id, message.id, block);
-	const kept = keptOf(clientId);
-	const { sending } = kept;
-	if (looked.has(clientId) || !sending || sending.known || kept.posted) {
-		return undefined;
-	}
-	looked.add(clientId);
-	return (async () => {
+	const asked = lookups.get(clientId);
+	if (asked) return asked.found;
+	if (lookupState(clientId) !== "due") return undefined;
+	const sending = keptOf(clientId).sending as NonNullable<Kept["sending"]>;
+	const found = (async () => {
 		let answer: Awaited<ReturnType<typeof findThread>>["answer"];
 		try {
 			({ answer } = await findThread(clientId));
@@ -839,6 +878,11 @@ export function findAgentComment(
 			const { sending: _, ...rest } = now;
 			setKept(clientId, rest);
 			return null;
+		}
+		try {
+			addThread(client, answer);
+		} catch {
+			// Showing it failed; GitHub has it all the same.
 		}
 		const opener = answer.comments.comments[0];
 		const {
@@ -860,6 +904,18 @@ export function findAgentComment(
 		});
 		return shown;
 	})();
+	const entry = { state: "out" as "out" | "failed" | "done", found };
+	lookups.set(clientId, entry);
+	const settle = (state: "failed" | "done") => {
+		entry.state = state;
+		for (const l of listeners) l();
+	};
+	found.then(
+		() => settle("done"),
+		() => settle("failed"),
+	);
+	for (const l of listeners) l();
+	return found;
 }
 
 /**
