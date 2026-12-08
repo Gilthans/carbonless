@@ -681,6 +681,18 @@ function viewedRevisionOf(
 }
 
 export function FilesPage() {
+	/**
+	 * A move on's smooth scroll still under way (smoothScroll.ts): any newer
+	 * step of the reviewer's (an open or close, a pick, a find step, a
+	 * thread jump, a link, another comparison, leaving the page) stops it,
+	 * or its frames would carry the page off where that step put it
+	 * (CAR-465).
+	 */
+	const moveScroll = useRef<AbortController | null>(null);
+	const stopMoveScroll = useCallback(() => {
+		moveScroll.current?.abort();
+		moveScroll.current = null;
+	}, []);
 	// The comparison (the graph's markers): which review to show.
 	const session = useQuery(sessionQuery).data;
 	const comparison = useComparison(session);
@@ -695,10 +707,14 @@ export function FilesPage() {
 		path: string;
 		from: string | undefined;
 	} | null>(null);
-	const showVersion = useCallback((v: Viewing, path: string) => {
-		setOpenOnArrival({ path, from: revisionNow.current });
-		comparisonNow.current.setViewing(v);
-	}, []);
+	const showVersion = useCallback(
+		(v: Viewing, path: string) => {
+			stopMoveScroll();
+			setOpenOnArrival({ path, from: revisionNow.current });
+			comparisonNow.current.setViewing(v);
+		},
+		[stopMoveScroll],
+	);
 	// The reviewer's intended states over the server's (useSetStates).
 	const { review, raw: served, pending } = useReviewView(comparison.target);
 	// Never another patch set's review under this one's name (CAR-194).
@@ -744,6 +760,32 @@ export function FilesPage() {
 	// False while another page shows (kept mounted, hidden): measuring and
 	// tracking pause, root styles are given back, the sheet closes.
 	const active = usePageActive();
+	// Leaving the page (a hidden page keeps its scroll) or unmounting it.
+	useEffect(() => {
+		if (!active) stopMoveScroll();
+		return stopMoveScroll;
+	}, [active, stopMoveScroll]);
+	// The reviewer moving the graph's markers: another comparison's files,
+	// where an index may name another file (a PS2 the first tick starts
+	// isn't the reviewer's step: its move on goes on).
+	const pickedComparison = useMemo<Comparison>(
+		() => ({
+			...comparison,
+			setViewing: (v) => {
+				stopMoveScroll();
+				comparison.setViewing(v);
+			},
+			setBase: (b) => {
+				stopMoveScroll();
+				comparison.setBase(b);
+			},
+			set: (v, b) => {
+				stopMoveScroll();
+				comparison.set(v, b);
+			},
+		}),
+		[comparison, stopMoveScroll],
+	);
 	// `w` and `s` flip the diff's view settings while this page shows.
 	useViewShortcuts();
 	const diffs = useRef<HTMLDivElement>(null);
@@ -910,8 +952,12 @@ export function FilesPage() {
 	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
 	const toggleFile = (index: number, expanded: boolean, auto = false) => {
 		// The reviewer opened or closed a file: a Threads row's pending
-		// card is no longer where they are going.
-		if (!auto) threadFocus.cancel();
+		// card is no longer where they are going, nor is a move on's scroll
+		// still under way (it would carry the header they used off, CAR-465).
+		if (!auto) {
+			threadFocus.cancel();
+			stopMoveScroll();
+		}
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
@@ -990,16 +1036,27 @@ export function FilesPage() {
 		smooth = false,
 	) => {
 		openOnly(index);
+		// A newer open takes over from a move on's scroll still under way.
+		stopMoveScroll();
+		const move = smooth ? new AbortController() : null;
+		moveScroll.current = move;
 		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(index)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
-			if (smooth) {
+			if (move) {
 				// The scroll and what follows (its rise) at once: one motion.
+				// Stopped before its first frame, it doesn't start.
 				const at = window.scrollY;
-				void scrollPageTo(() => topOf(index) ?? at);
+				void scrollPageTo(
+					() => topOf(index) ?? at,
+					undefined,
+					move.signal,
+				).then(() => {
+					if (moveScroll.current === move) moveScroll.current = null;
+				});
 			} else scrollTo(index);
 			shown?.();
 		});
@@ -1150,6 +1207,7 @@ export function FilesPage() {
 		const target = landingTarget(data.files, gone, search, sinceWaiting);
 		if (target.wait) return;
 		threadFocus.cancel();
+		stopMoveScroll();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
 			// Its card: its review thread's for a conversation on one.
@@ -1252,6 +1310,7 @@ export function FilesPage() {
 	// next. One in a closed file is gone to: its step opens the file.
 	const stepFind = (dir: 1 | -1) => {
 		threadFocus.cancel();
+		stopMoveScroll();
 		const hit = find.step(
 			dir,
 			(h) => h.index === openIndex && hitSeen(h, appHeader + barHeight),
@@ -1629,6 +1688,7 @@ export function FilesPage() {
 		// again when it hid the card's file.
 		const plan = focusPlan(row, focusWorld);
 		threadFocus.cancel();
+		stopMoveScroll();
 		if (plan.unhide) setEyesOnly(false);
 		if (plan.open !== null && plan.open !== openIndex) openOnly(plan.open);
 		if (plan.request) {
@@ -1975,7 +2035,7 @@ export function FilesPage() {
 									{session && (
 										<PatchsetGraph
 											session={session}
-											comparison={comparison}
+											comparison={pickedComparison}
 											live={live}
 										/>
 									)}
@@ -2041,7 +2101,7 @@ export function FilesPage() {
 																type="button"
 																onClick={() =>
 																	latest !== null &&
-																	comparison.setViewing({
+																	pickedComparison.setViewing({
 																		kind: "patchset",
 																		number: latest,
 																	})
