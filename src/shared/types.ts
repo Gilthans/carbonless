@@ -258,6 +258,14 @@ export interface FileHunks {
 	 * lines, so all `newLineCount` of them are one gap (gaps.ts).
 	 */
 	wholeGap?: true;
+	/**
+	 * The since view's only: the snapshot's file-level cluster of the file
+	 * (a mode, a binary, a submodule pointer, a rename) is this view's to
+	 * show: its change is new since the compared patch set, or there is no
+	 * interdiff (every change is). Without, it is the full diff's alone
+	 * (CAR-444). With the hunks, so its row comes with them (CAR-503).
+	 */
+	fileLevelShown?: true;
 }
 
 /**

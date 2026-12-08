@@ -2914,6 +2914,9 @@ describe("Session", () => {
 				wholeGap: true,
 				// Its path at PS1 (CAR-268: a moved Markdown file's old images).
 				oldPath: "new.txt",
+				// Its rename is new since: its row is the since view's, with
+				// the hunks (CAR-444, CAR-503).
+				fileLevelShown: true,
 			});
 			expect(await s.interdiffContext(1, view.revision, renamed, 1, 1)).toEqual(
 				[{ kind: "context", oldNo: 1, newNo: 1, text: "new" }],
