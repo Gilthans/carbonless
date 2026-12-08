@@ -249,6 +249,8 @@ test("the longest banner on a phone: a long name, dropped marks, changed and Res
 	const chip = banner(page).getByTestId("preset-dropped");
 	await expect(chip).toContainText("2 marks didn't apply");
 	await expect(resetButton(page)).toBeVisible();
+	// The case in gray at the bottom (the owner, 2026-12-08) wraps too.
+	await expect(banner(page).getByTestId("preset-case")).toHaveText(long.name);
 	await expectNoPageOverflow(page);
 	expect(await tapHeight(chip)).toBeGreaterThanOrEqual(40);
 	expect(await tapHeight(resetButton(page))).toBeGreaterThanOrEqual(40);

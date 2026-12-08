@@ -44,6 +44,35 @@ export const presetWarns = (p: PresetInfo): boolean =>
 	p.dropped.length > 0 ||
 	(p.patchsets !== null && p.patchsets.applied < p.patchsets.of);
 
+/**
+ * The preset's case name, small and muted at the bottom (the owner,
+ * 2026-12-08: "put down the <case> in gray at the bottom for debug").
+ * Text only; a long name wraps, never widens the page.
+ */
+export function PresetCase(props: {
+	name: string;
+	className?: string;
+}): ReactNode {
+	return (
+		<span
+			data-testid="preset-case"
+			className={`block min-w-0 text-xs text-muted [overflow-wrap:anywhere] ${props.className ?? ""}`}
+		>
+			{props.name}
+		</span>
+	);
+}
+
+/** The stamp's tooltip: the banner's sentence, the case below it. */
+export function PresetTip(props: { name: string }): ReactNode {
+	return (
+		<>
+			<span className="block">{GALLERY_TEXT}</span>
+			<PresetCase name={props.name} className="mt-1" />
+		</>
+	);
+}
+
 const button =
 	"flex min-h-10 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
 
@@ -301,6 +330,7 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 						</span>
 					) : null}
 				</span>
+				<PresetCase name={p.name} className="basis-full pb-1" />
 			</div>
 			{asking && (
 				<ConfirmPopover

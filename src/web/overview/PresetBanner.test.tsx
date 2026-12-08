@@ -81,6 +81,30 @@ describe("PresetBanner", () => {
 		expect(banner().textContent).not.toContain("Pre-made marks");
 	});
 
+	it("the case name in gray at the bottom, as text, wrapping (the owner, 2026-12-08)", () => {
+		show({
+			...applied,
+			name: "<b>a-very-long-case-name-without-any-break</b>",
+		});
+		const line = screen.getByTestId("preset-case");
+		expect(line.textContent).toBe(
+			"<b>a-very-long-case-name-without-any-break</b>",
+		);
+		expect(line.querySelector("b")).toBeNull();
+		expect(line.className).toContain("text-muted");
+		expect(line.className).toContain("[overflow-wrap:anywhere]");
+		// Its own row, the last thing in the banner.
+		expect(line.className).toContain("basis-full");
+		const content = screen.getByTestId("preset-banner-content");
+		expect(content.lastElementChild).toBe(line);
+		cleanup();
+		// Shown when the preset couldn't load too.
+		show({ ...applied, state: "error", error: "x" });
+		expect(screen.getByTestId("preset-case").textContent).toBe(
+			"carried-lines-tick",
+		);
+	});
+
 	it("a Reset lands on the new review's Overview, never a comparison of the old one", () => {
 		window.history.replaceState(null, "", "/r/old/files?key=k&ps=3&from=1");
 		expect(resetLanding("01hz0000000000000000000000")).toBe(
