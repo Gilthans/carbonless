@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { LayoutCut, LayoutJoin } from "../../shared/layout.js";
 import type { Cluster, FileSummary, Snapshot } from "../../shared/types.js";
 import {
 	type CrbEvent,
@@ -838,5 +839,171 @@ describe("writers split events under the caps", () => {
 			);
 			expect(() => validateForWrite(e)).not.toThrow();
 		}
+	});
+});
+
+describe("cluster layouts (CAR-240)", () => {
+	const cut = (line: number): LayoutCut => ({ o: line, n: null, by: "h" });
+	const layout = (
+		revision: string,
+		cuts: LayoutCut[] | null,
+		opts: { path?: string; by?: "human" | "ai" | "auto"; ts?: number } = {},
+	): CrbEvent => {
+		const e = newEvent(
+			"cluster-layout",
+			"dan",
+			{
+				patchset: revision,
+				path: opts.path ?? "a.ts",
+				cuts,
+				joins: cuts === null ? null : [],
+				...(opts.by === "ai"
+					? { agent: { name: "claude", version: "1" } }
+					: {}),
+			} as never,
+			opts.by ?? "human",
+		);
+		return opts.ts === undefined ? at(e) : { ...e, ts: opts.ts };
+	};
+	const carriedLayout = (
+		files: { path: string; cuts: LayoutCut[]; joins: LayoutJoin[] }[],
+		opts: { from?: number; to?: number; by?: "human" | "auto" } = {},
+	): CrbEvent =>
+		at(
+			newEvent(
+				"layout-carried",
+				"dan",
+				{ from: opts.from ?? 1, to: opts.to ?? 2, files },
+				opts.by ?? "auto",
+			),
+		);
+	const layoutsOf = (events: CrbEvent[]) => foldProgress(events, both).layouts;
+
+	it("latest cluster-layout per (patchset, path) wins in (ts, id) order", () => {
+		const first = layout(REV1, [cut(11)]);
+		const second = layout(REV1, [cut(12)]);
+		const other = layout(REV1, [cut(31)], { path: "b.ts" });
+		const ai = layout(REV1, [cut(13)], { by: "ai" });
+		const events = [started(1, REV1), first, second, other];
+		const got = layoutsOf(events);
+		expect(got.get(REV1)?.get("a.ts")).toEqual({ cuts: [cut(12)], joins: [] });
+		expect(got.get(REV1)?.get("b.ts")).toEqual({ cuts: [cut(31)], joins: [] });
+		// Whatever order the events come in.
+		expect(layoutsOf([...events].reverse())).toEqual(got);
+		// An agent's layout is a decision too, and the latest wins.
+		expect(
+			layoutsOf([...events, ai])
+				.get(REV1)
+				?.get("a.ts"),
+		).toEqual({
+			cuts: [cut(13)],
+			joins: [],
+		});
+		// Same ts: the id orders them.
+		const a = { ...layout(REV1, [cut(11)]), ts: 5000, id: "0a" };
+		const b = { ...layout(REV1, [cut(12)]), ts: 5000, id: "0b" };
+		expect(
+			layoutsOf([started(1, REV1), b, a])
+				.get(REV1)
+				?.get("a.ts")?.cuts,
+		).toEqual([cut(12)]);
+		// The engine never writes one: an auto cluster-layout is ignored.
+		const auto = layout(REV1, [cut(14)], { by: "auto" });
+		expect(
+			layoutsOf([...events, auto])
+				.get(REV1)
+				?.get("a.ts")?.cuts,
+		).toEqual([cut(12)]);
+	});
+
+	it("layout-carried sets the target's layouts; a later cluster-layout wins; an earlier one (forged ts) loses to the carry", () => {
+		const forged = layout(REV2, [cut(16)], { ts: 1 });
+		const events = [
+			started(1, REV1),
+			layout(REV1, [cut(11)]),
+			started(2, REV2),
+			carriedLayout([{ path: "a.ts", cuts: [cut(16)], joins: [] }]),
+		];
+		const carriedOnly = layoutsOf(events);
+		expect(carriedOnly.get(REV2)?.get("a.ts")).toEqual({
+			cuts: [cut(16)],
+			joins: [],
+		});
+		// The source keeps its own.
+		expect(carriedOnly.get(REV1)?.get("a.ts")?.cuts).toEqual([cut(11)]);
+		const later = layout(REV2, [cut(17)]);
+		expect(
+			layoutsOf([...events, later])
+				.get(REV2)
+				?.get("a.ts")?.cuts,
+		).toEqual([cut(17)]);
+		const forgedEarly = { ...forged, cuts: [cut(18)] };
+		expect(
+			layoutsOf([...events, forgedEarly])
+				.get(REV2)
+				?.get("a.ts")?.cuts,
+		).toEqual([cut(16)]);
+	});
+
+	it("a reset (null) goes back to default", () => {
+		const events = [
+			started(1, REV1),
+			layout(REV1, [cut(11)]),
+			layout(REV1, null),
+		];
+		expect(layoutsOf(events).get(REV1)?.has("a.ts") ?? false).toBe(false);
+		// And a layout after the reset holds again.
+		expect(
+			layoutsOf([...events, layout(REV1, [cut(12)])])
+				.get(REV1)
+				?.get("a.ts")?.cuts,
+		).toEqual([cut(12)]);
+	});
+
+	it("layout events never change marks", () => {
+		const marks = [
+			started(1, REV1),
+			lineMarks(REV1, [
+				{ state: "reviewed", old: [[10, 11]], new: [[10, 13]] },
+			]),
+			clusterState(REV1, key(2), "crossed-off"),
+			started(2, REV2),
+		];
+		const layouts = [
+			layout(REV1, [cut(11)]),
+			layout(REV1, [{ o: null, n: 31, by: "h" }]),
+			layout(REV2, [cut(16)], { by: "ai" }),
+			carriedLayout([{ path: "a.ts", cuts: [cut(16)], joins: [] }]),
+			layout(REV1, null),
+		];
+		const without = foldProgress(marks, both);
+		const withLayouts = foldProgress([...marks, ...layouts], both);
+		expect(withLayouts.marks).toEqual(without.marks);
+		expect(clusterStates(withLayouts, ps1)).toEqual(
+			clusterStates(without, ps1),
+		);
+		expect(clusterStates(withLayouts, ps2)).toEqual(
+			clusterStates(without, ps2),
+		);
+		expect(withLayouts.patchsets).toEqual(without.patchsets);
+		expect(without.layouts.size).toBe(0);
+	});
+
+	it("layout-carried of an unknown patch set, or from >= to, is ignored", () => {
+		const file = { path: "a.ts", cuts: [cut(16)], joins: [] };
+		const base = [started(1, REV1), started(2, REV2)];
+		for (const bad of [
+			carriedLayout([file], { from: 1, to: 3 }),
+			carriedLayout([file], { from: 7, to: 2 }),
+			carriedLayout([file], { from: 2, to: 2 }),
+			carriedLayout([file], { from: 2, to: 1 }),
+			carriedLayout([file], { by: "human" }),
+		]) {
+			expect(layoutsOf([...base, bad]).size).toBe(0);
+		}
+		// A cluster-layout on a revision that is no patch set is ignored too.
+		expect(layoutsOf([...base, layout("9".repeat(64), [cut(11)])]).size).toBe(
+			0,
+		);
 	});
 });

@@ -89,6 +89,7 @@ import { hitSeen } from "./find/hitSeen";
 import { useFind } from "./find/useFind";
 import { foldsKey } from "./folderFold";
 import { useHeadSure } from "./headSure";
+import { LayoutToast } from "./LayoutToast";
 import {
 	type FilesSearch,
 	type Landing,
@@ -2244,12 +2245,15 @@ export function FilesPage() {
 												</div>
 											)}
 											{active && <MoveBar />}
+											<LayoutToast />
 											<SelectionBar
 												files={data.files}
 												gonePaths={gonePaths}
 												commit={agentHead}
 												headSure={headSure}
 												readOnly={readOnly}
+												revision={data.revision}
+												since={since !== null}
 												earlier={
 													since === null
 														? undefined

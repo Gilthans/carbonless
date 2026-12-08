@@ -518,6 +518,43 @@ Tests read the units the same way in jsdom and on a live page
 `expectEveryUnitMarkable` in `e2e/fixtures.ts`, `e2e/markable.spec.ts`);
 add every new kind of diff row to them.
 
+## A layout can't hide a change
+
+Clusters can be split and merged by hand or by an agent (CAR-240). The
+owner: "No matter what cluster splits the user or the AI makes, it's
+impossible for a changed line not to appear in the PR diff. If the AI
+mistakenly forgot to mark a cluster - it will still appear. Even if a
+malicious user tries to hide a change, I want it to be impossible."
+
+**Every changed line of the comparison appears in exactly one cluster,
+unreviewed until a human marks it, whatever layout is stored.**
+
+A stored layout holds only boundaries (a cut is two-sided: a split point
+in a hunk's removed lines and one in its added lines), never lines or a
+state; lines always come from git. A bad entry is dropped on its own (two
+clusters join or separate, never fewer lines), and marks stay per line:
+splitting, merging or carrying a layout never marks or unmarks anything, and
+a merged cluster of a reviewed and an unreviewed part shows partly
+reviewed. Tests that try to break it: the layout property test
+(`src/shared/layout.property.test.ts`), the markable property test, the
+forged-layout e2e and the MCP test that checks no mark changes.
+
+- **Enable Advanced Features.** The selection bar's scissors (Split
+  cluster) and the header's reset show only with Settings → Enable
+  Advanced Features on (per browser, off by default). The scissors also
+  merge: picking across two clusters makes the picked part one (owner,
+  2026-12-06); there is no join button. The new cluster is exactly what
+  was picked, in unified and in side by side (side by side: the picked
+  rows, both columns; owner, 2026-12-07: "The scissors should cut what I
+  ask exactly"). Layouts that already exist (the
+  reviewer's earlier ones, an agent's) show either way: they are review
+  data, and the invariant doesn't depend on the setting. An agent splits
+  and merges through MCP with no setting needed.
+- **A custom boundary looks like a default one.** A boundary made by hand
+  or by an agent draws exactly as the default boundary between two
+  clusters (each its own box and rail, the seam where two touch), with no
+  divider or control of its own; authorship is data, never shown.
+
 ## Verify against a real PR, not only fixtures
 
 Synthetic fixtures prove behaviour; a real PR proves the assumptions about the

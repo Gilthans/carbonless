@@ -25,6 +25,11 @@ import {
 } from "../shared/agent.js";
 import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
+import {
+	type LayoutEdit,
+	type LayoutRow,
+	MAX_LAYOUT_ENTRIES,
+} from "../shared/layout.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
 import {
 	type MergePrefs,
@@ -132,6 +137,7 @@ import {
 import { isLowerUlid } from "./review/events.js";
 import {
 	InvalidChangeError,
+	LayoutRefusedError,
 	RefusedChangeError,
 	refusedMessage,
 	StaleSnapshotError,
@@ -591,6 +597,13 @@ export async function buildApp(
 		}
 		if (error instanceof RefusedReviewError) {
 			return reply.status(409).send({ error: error.message, code: "refused" });
+		}
+		if (error instanceof LayoutRefusedError) {
+			return reply.status(400).send({
+				error: error.message,
+				reason: error.reason,
+				...(error.ids ? { ids: error.ids } : {}),
+			});
 		}
 		if (error instanceof RefusedChangeError) {
 			return reply.status(400).send({ error: error.message, keys: error.keys });
@@ -1225,6 +1238,13 @@ export async function buildApp(
 			review.post("/review/states", (request) => {
 				const { revision, changes } = parseStatesBody(request.body);
 				return sessionOf(request).setStates(revision, changes);
+			});
+			// A file's cluster layout: split, merge, reset (CAR-240).
+			review.post("/review/layout", (request) => {
+				const { revision, path, edit } = parseLayoutBody(request.body);
+				return sessionOf(request).editLayout(revision, path, edit, {
+					by: "human",
+				});
 			});
 			// Thread writes, posted to GitHub at once (threadWrites.ts, newThreads.ts).
 			review.post("/threads", async (request) => {
@@ -2280,6 +2300,96 @@ function oidParam(name: string, raw: unknown): string {
 	}
 	return raw;
 }
+
+/** The longest path a layout write names (a lookup key, never a git argument). */
+const MAX_LAYOUT_PATH = 4096;
+/** The longest layout cluster id ("o<n>" / "n<n>") a merge names. */
+const MAX_LAYOUT_ID = 100;
+
+/**
+ * POST /review/layout's body, checked for shape and caps (HTTP 400): the
+ * edit's rows are `[side, line]` with a positive integer line, a merge's
+ * ids short strings and at most MAX_LAYOUT_ENTRIES of them. Whether they
+ * fit the file is the store's check (LayoutRefusedError).
+ */
+function parseLayoutBody(body: unknown): {
+	revision: string;
+	path: string;
+	edit: LayoutEdit;
+} {
+	const fail = (message: string) => new BadRequestError(message);
+	if (typeof body !== "object" || body === null) {
+		throw fail("Expected a JSON body");
+	}
+	const { revision, path, edit } = body as Record<string, unknown>;
+	if (typeof revision !== "string") throw fail("revision is required");
+	if (typeof path !== "string" || path === "") throw fail("path is required");
+	if (path.length > MAX_LAYOUT_PATH) {
+		throw fail(`path must be at most ${MAX_LAYOUT_PATH} characters`);
+	}
+	if (typeof edit !== "object" || edit === null) throw fail("edit is required");
+	const { op, from, to, ids, rows, before, after } = edit as Record<
+		string,
+		unknown
+	>;
+	const row = (r: unknown, name: string): LayoutRow => {
+		if (
+			!Array.isArray(r) ||
+			r.length !== 2 ||
+			(r[0] !== "o" && r[0] !== "n") ||
+			!Number.isSafeInteger(r[1]) ||
+			(r[1] as number) < 1
+		) {
+			throw fail(`${name} must be ["o" or "n", a line number]`);
+		}
+		return [r[0], r[1] as number];
+	};
+	if (op === "split" && rows !== undefined) {
+		const list = (x: unknown, name: string): LayoutRow[] => {
+			if (!Array.isArray(x)) throw fail(`${name} must be an array`);
+			// A pick's changed lines, a file's at most.
+			if (x.length > MAX_SPLIT_ROWS) {
+				throw fail(`At most ${MAX_SPLIT_ROWS} ${name}`);
+			}
+			return x.map((r) => row(r, name));
+		};
+		const picked = list(rows, "rows");
+		if (picked.length === 0) throw fail("rows must not be empty");
+		return {
+			revision,
+			path,
+			edit: {
+				op,
+				rows: picked,
+				...(before === undefined ? {} : { before: list(before, "before") }),
+				...(after === undefined ? {} : { after: list(after, "after") }),
+			},
+		};
+	}
+	if (op === "split") {
+		return {
+			revision,
+			path,
+			edit: { op, from: row(from, "from"), to: row(to, "to") },
+		};
+	}
+	if (op === "merge") {
+		if (!Array.isArray(ids)) throw fail("ids must be an array");
+		if (ids.length > MAX_LAYOUT_ENTRIES) {
+			throw fail(`At most ${MAX_LAYOUT_ENTRIES} ids`);
+		}
+		for (const id of ids) {
+			if (typeof id !== "string" || id.length > MAX_LAYOUT_ID) {
+				throw fail(`Each id must be a string of at most ${MAX_LAYOUT_ID}`);
+			}
+		}
+		return { revision, path, edit: { op, ids: ids as string[] } };
+	}
+	if (op === "reset") return { revision, path, edit: { op } };
+	throw fail("op must be split, merge or reset");
+}
+
+const MAX_SPLIT_ROWS = 50_000;
 
 function parseStatesBody(body: unknown): {
 	revision: string;

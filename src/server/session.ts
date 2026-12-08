@@ -4,6 +4,7 @@ import type {
 	AgentView,
 	AgentViewTarget,
 } from "../shared/agent.js";
+import type { LayoutEdit } from "../shared/layout.js";
 import {
 	foldMoves,
 	liveMove,
@@ -59,7 +60,7 @@ import {
 	waitOn,
 	workOf,
 } from "./activity.js";
-import { type AgentHost, reviewAgentHost } from "./agent/host.js";
+import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import {
 	type AgentDiff,
@@ -173,6 +174,7 @@ import {
 } from "./review/fold.js";
 import { RefStore } from "./review/refStore.js";
 import {
+	type LayoutAuthor,
 	type PatchsetStart,
 	ReadOnlyPatchsetError,
 	ReviewService,
@@ -645,6 +647,24 @@ export class Session {
 				return out;
 			},
 			coverage: (target, opts) => this.coverage(target, opts),
+			// The head the page offers (spec "MCP", ruling PF12): the session's
+			// snapshot, the latest patch set (or the head, before the first).
+			layout: {
+				clusters: async () => {
+					const snapshot = this.#snapshot;
+					const view = buildReviewView(
+						snapshot,
+						await this.#progress([snapshot.revision]),
+					);
+					return view.files.flatMap((f) => fileClusters(f) ?? []);
+				},
+				edit: async (path, edit, agent) => {
+					await this.editLayout(this.#snapshot.revision, path, edit, {
+						by: "ai",
+						agent,
+					});
+				},
+			},
 			githubThread: async (id, view) => {
 				const { read, threads } = await this.#agentGithub();
 				const thread = threads.find((t) => t.id === id);
@@ -1788,10 +1808,14 @@ export class Session {
 		if (!since) throw new RangeError(`No patch set ${from}`);
 		// `sources`: the patch set's marks (own and carried in) the answer
 		// judged its pieces' whitespace by; the page's pieces take the same, so they agree.
-		const { answer, sources, traced } = await this.#sinceAnswer(
-			since,
-			snapshot,
-		);
+		// `laidOut`: the snapshot with the layouts the answer's pieces were
+		// cut at (CAR-240); the hunks' pieces take the same, so they agree.
+		const {
+			answer,
+			sources,
+			traced,
+			target: laidOut,
+		} = await this.#sinceAnswer(since, snapshot);
 		const known = new Set([
 			...snapshot.files.map((f) => f.index),
 			...answer.files.map((f) => f.index),
@@ -1800,12 +1824,12 @@ export class Session {
 			answer,
 			has: (index) => known.has(index),
 			changed: (index) =>
-				interdiffFileHunks(traced, snapshot, answer, index, sources),
+				interdiffFileHunks(traced, laidOut, answer, index, sources),
 			facts: (index) => interdiffFileFacts(traced, answer, index),
 			hunks: async (index) => {
 				const hunks = interdiffFileHunks(
 					traced,
-					snapshot,
+					laidOut,
 					answer,
 					index,
 					sources,
@@ -2411,7 +2435,12 @@ export class Session {
 		target: Snapshot,
 		traced: Traced,
 		opts?: { walk?: SinceWalk },
-	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }>;
+	): Promise<
+		ReturnType<typeof answerRereview> & {
+			traced: Traced;
+			target: TargetSnapshot;
+		}
+	>;
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
@@ -2420,7 +2449,13 @@ export class Session {
 			walk?: SinceWalk;
 			refresh: (fresh: Promise<Traced>, key: string) => void;
 		},
-	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null>;
+	): Promise<
+		| (ReturnType<typeof answerRereview> & {
+				traced: Traced;
+				target: TargetSnapshot;
+		  })
+		| null
+	>;
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
@@ -2432,7 +2467,13 @@ export class Session {
 			walk?: SinceWalk;
 			refresh?: (fresh: Promise<Traced>, key: string) => void;
 		} = {},
-	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null> {
+	): Promise<
+		| (ReturnType<typeof answerRereview> & {
+				traced: Traced;
+				target: TargetSnapshot;
+		  })
+		| null
+	> {
 		const { progress, earlier } = walk ?? (await this.#walkOf(since));
 		const walked = new Set(traced.earlier);
 		let current = traced;
@@ -2444,14 +2485,18 @@ export class Session {
 				return null;
 			}
 		}
+		// The target with its layouts (CAR-240): the answer's pieces are cut
+		// at them, and the hunks' pieces take the same.
+		const laidOut = this.#targetOf(target, progress);
 		return {
 			...answerRereview(
 				current,
 				await this.#sinceOf(since, progress),
 				earlier,
-				this.#targetOf(target),
+				laidOut,
 			),
 			traced: current,
+			target: laidOut,
 		};
 	}
 
@@ -2459,7 +2504,12 @@ export class Session {
 	async #sinceAnswer(
 		since: PatchsetRecord,
 		target: Snapshot,
-	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }> {
+	): Promise<
+		ReturnType<typeof answerRereview> & {
+			traced: Traced;
+			target: TargetSnapshot;
+		}
+	> {
 		const walk = await this.#walkOf(since);
 		const traced = await this.#traced(since, target, walk);
 		return this.#answerFor(since, target, traced, { walk });
@@ -2476,6 +2526,7 @@ export class Session {
 			baseBranch: record.baseBranch ?? this.#snapshotBase,
 			snapshot: await this.#snapshotOf(record),
 			states: clusterStates(progress, await this.#snapshotOf(record)),
+			layouts: progress.layouts.get(record.revision) ?? new Map(),
 		};
 	}
 
@@ -2496,8 +2547,20 @@ export class Session {
 		);
 	}
 
-	#targetOf(snapshot: Snapshot): TargetSnapshot {
-		return { ...snapshot, baseBranch: this.#meta.baseBranch };
+	/**
+	 * The engine's target: with `progress`, its own cluster layouts when it
+	 * is a patch set already (CAR-240: the since view's pieces cut at them;
+	 * a head that is none yet takes the carried ones, sinceLayout).
+	 */
+	#targetOf(snapshot: Snapshot, progress?: ProgressState): TargetSnapshot {
+		const target: TargetSnapshot = {
+			...snapshot,
+			baseBranch: this.#meta.baseBranch,
+		};
+		if (progress?.patchsets.some((p) => p.revision === snapshot.revision)) {
+			target.layouts = progress.layouts.get(snapshot.revision) ?? new Map();
+		}
+		return target;
 	}
 
 	/** PS1's start: nothing before it, nothing carried; the base branch's name. */
@@ -3563,28 +3626,66 @@ export class Session {
 	 * lands on a snapshot the reviewer never saw.
 	 */
 	setStates(revision: string, changes: StateChange[]): Promise<ReviewView> {
+		return this.#writeOn(revision, (snapshot, start) =>
+			this.reviews.recordStates(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				changes,
+				start,
+			),
+		);
+	}
+
+	/**
+	 * Records an edit of file `path`'s cluster layout (CAR-240) made against
+	 * the snapshot with this `revision`, as setStates does marks. `author` is
+	 * the reviewer, or an agent.
+	 */
+	editLayout(
+		revision: string,
+		path: string,
+		edit: LayoutEdit,
+		author: LayoutAuthor,
+	): Promise<ReviewView> {
+		return this.#writeOn(revision, (snapshot, start) =>
+			this.reviews.recordLayout(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				path,
+				edit,
+				author,
+				start,
+			),
+		);
+	}
+
+	/**
+	 * A progress write (`write`) against the snapshot with this `revision`,
+	 * the view after it. A snapshot that is no patch set yet starts the next
+	 * one (the first with nothing before it; a later one with the engine's
+	 * carries from the latest, awaited) inside the write. A tab still
+	 * showing a snapshot the session has moved off, by head or by base, or
+	 * an earlier patch set, gets a StaleSnapshotError.
+	 */
+	#writeOn(
+		revision: string,
+		write: (
+			snapshot: Snapshot,
+			start: PatchsetStart | undefined,
+		) => Promise<ProgressState>,
+	): Promise<ReviewView> {
 		return this.#exclusive(async () => {
 			const snapshot = this.#current(revision);
+			let known = false;
 			try {
-				// A snapshot that is no patch set yet starts the next one (the
-				// first with nothing before it; a later one with the engine's
-				// carries from the latest, awaited), then takes the marks.
 				const before = await this.#progress();
-				const known = before.patchsets.some(
-					(p) => p.revision === snapshot.revision,
-				);
+				known = before.patchsets.some((p) => p.revision === snapshot.revision);
 				const start = known
 					? undefined
 					: await this.#startFor(snapshot, before);
-				const progress = this.#noted(
-					await this.reviews.recordStates(
-						this.reviewId,
-						this.viewer,
-						snapshot,
-						changes,
-						start,
-					),
-				);
+				const progress = this.#noted(await write(snapshot, start));
 				if (!known) this.#adopt(snapshot, progress);
 				const view = buildReviewView(snapshot, progress);
 				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
@@ -3597,6 +3698,15 @@ export class Session {
 						mergeBase: snapshot.base,
 						head: snapshot.head,
 					});
+				} else if (!known) {
+					// Refused after its start landed (a race): the session still
+					// takes the patch set it started.
+					const progress = await this.#progress();
+					if (
+						progress.patchsets.some((p) => p.revision === snapshot.revision)
+					) {
+						this.#adopt(snapshot, progress);
+					}
 				}
 				throw error;
 			}

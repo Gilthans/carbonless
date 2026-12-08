@@ -1,4 +1,5 @@
 import { groupByBlocks } from "./blockCut.js";
+import { hunkItems } from "./hunkPairs.js";
 import { HUNK_ALIGN_WORD_OPS } from "./linePairing.js";
 import {
 	all,
@@ -329,7 +330,8 @@ export function fitRanges(
 
 /**
  * A hunk's lines in runs: context runs, and runs of changed lines with one
- * cluster key (or none) and one `blockPiece` (cutRunsAtBlocks). A changed
+ * cluster key (or none), one `blockPiece` (cutRunsAtBlocks) and one
+ * `layoutPiece` (cutRunsAtLayout). A changed
  * run is never merged into context, so an unkeyed removal shows, and is
  * marked, as a piece of its own.
  */
@@ -345,7 +347,8 @@ export function lineRuns(
 			last &&
 			last.change === change &&
 			last.key === key &&
-			last.lines[0]?.blockPiece === line.blockPiece
+			last.lines[0]?.blockPiece === line.blockPiece &&
+			last.lines[0]?.layoutPiece === line.layoutPiece
 		) {
 			last.lines.push(line);
 		} else {
@@ -415,6 +418,267 @@ export function cutRunsAtBlocks<H extends { lines: readonly DiffLine[] }>(
 		});
 		return cut ? { ...hunk, lines } : hunk;
 	});
+}
+
+/**
+ * The since view's hunks cut at the viewed snapshot's cluster layout
+ * (CAR-240, spec "Since view"): each run of one cluster's changed lines
+ * (lineRuns) is regrouped by the layout cluster of its lines, one group
+ * per layout cluster in the order they first show, each group's lines in
+ * the run's order (its removals before its additions, as git shows them),
+ * so a piece never crosses a layout cut and a layout cluster is one piece
+ * of the run, though the page's order interleaves pairs that git's keeps
+ * apart (a cut between two edited lines' pairs: two pieces, not four).
+ * `layoutOf` names a line's layout cluster; undefined (a line the layout
+ * has no row for: the compared patch set's removed line) takes the one of
+ * the added line it pairs with (the word marks' pairing, hunkItems), so
+ * an old line sits with its replacement (owner, 2026-12-06) wherever
+ * that keeps each side in order; else its side's line before it, else after it, else the run's first named one,
+ * so it is never a piece by itself. Layout clusters are ranges on each
+ * side (two-sided cuts), so the named lines alone always group in order;
+ * only a partner fill can break it. A grouping
+ * that would put a side's lines out of their order (a layout no display
+ * order gives) is cut in place instead, where the id changes. Each group
+ * is tagged `layoutPiece` (unique in the hunk), so it is a run, and a
+ * piece (sincePieces), of its own. Only regrouped: every line stays in
+ * exactly one run, whatever `layoutOf` answers (the invariant: no layout
+ * can hide a change). Hunks with nothing to cut are returned as they are.
+ */
+export function cutRunsAtLayout<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	layoutOf: (line: DiffLine) => string | undefined,
+): H[] {
+	return hunks.map((hunk) => {
+		let cut = false;
+		// Tags past any the hunk has: two runs never share one and merge.
+		let next = 0;
+		for (const l of hunk.lines) {
+			if (l.layoutPiece !== undefined) next = Math.max(next, l.layoutPiece + 1);
+		}
+		// The word marks' pairs, over the whole hunk as the view reads it
+		// (hunkPartners); worked out only for a run that needs them.
+		let partners: ReadonlyMap<DiffLine, DiffLine> | undefined;
+		const partnersOf = () => {
+			partners ??= hunkPartners(hunk.lines);
+			return partners;
+		};
+		const lines = lineRuns(hunk.lines).flatMap((run) => {
+			if (!run.change || run.lines.length < 2) return run.lines;
+			// An old line with its replacement where the sides' orders allow
+			// it; else by its neighbours, which always do.
+			let filled = fillIds(run.lines, layoutOf, partnersOf);
+			let grouped = filled && grouping(run.lines, filled);
+			if (filled && !grouped?.inOrder) {
+				filled = fillIds(run.lines, layoutOf);
+				grouped = filled && grouping(run.lines, filled);
+			}
+			if (!filled || !grouped || filled.every((id) => id === filled?.[0])) {
+				return run.lines;
+			}
+			cut = true;
+			const { groups, ordered, inOrder } = grouped;
+			if (inOrder) {
+				return (ordered ?? []).flatMap((id) => {
+					const list = groups.get(id) ?? [];
+					const tag = next++;
+					return list.map((i) => ({
+						...(run.lines[i] as DiffLine),
+						layoutPiece: tag,
+					}));
+				});
+			}
+			let tag = next++;
+			return run.lines.map((l, i) => {
+				if (i > 0 && filled[i] !== filled[i - 1]) tag = next++;
+				return { ...l, layoutPiece: tag };
+			});
+		});
+		return cut ? { ...hunk, lines } : hunk;
+	});
+}
+
+/**
+ * cutRunsAtLayout with the since view's whitespace lines (CAR-240 over
+ * CAR-218/CAR-429): the copies the layout cut makes read as the lines
+ * they were cut from, so `ws` names the same lines, its `~` rows and
+ * marks unchanged.
+ */
+export function cutSinceAtLayout<H extends { lines: readonly DiffLine[] }>(
+	hunks: readonly H[],
+	layoutOf: (line: DiffLine) => string | undefined,
+	ws?: SinceWhitespace,
+): { hunks: H[]; ws?: SinceWhitespace } {
+	const out = cutRunsAtLayout(hunks, layoutOf);
+	if (!ws) return { hunks: out };
+	const origin = new Map<DiffLine, DiffLine>();
+	const place = (l: DiffLine) => `${l.kind}:${l.oldNo ?? ""}:${l.newNo ?? ""}`;
+	out.forEach((hunk, i) => {
+		const was = hunks[i] as H;
+		if (hunk === was) return;
+		const at = new Map(was.lines.map((l) => [place(l), l] as const));
+		for (const l of hunk.lines) {
+			const o = at.get(place(l));
+			if (o && o !== l) origin.set(l, o);
+		}
+	});
+	if (origin.size === 0) return { hunks: out, ws };
+	const lines = new Set(ws.lines);
+	for (const [copy, o] of origin) if (ws.lines.has(o)) lines.add(copy);
+	return {
+		hunks: out,
+		ws: { lines, marked: (l) => ws.marked(origin.get(l) ?? l) },
+	};
+}
+
+/**
+ * Each removed line's partner as the view pairs it (word marks, side by
+ * side): hunkItems over the whole hunk's runs in git order, with the
+ * view's budget (shared by the hunk's unequal stretches) and its filter
+ * (groups only in a cluster's run), as orderHunkRuns (hunkOrder.ts) calls
+ * it; so on a big hunk whose budget runs out, the lines the view leaves
+ * unpaired are unpaired here too. A pair's added line; a split's first
+ * added line; a join's one added line. Ignore whitespace (a page setting
+ * the server doesn't know) can end the view's stretches at `~` rows; a
+ * line its pairs miss falls back to its neighbours.
+ */
+export function hunkPartners(
+	lines: readonly DiffLine[],
+): ReadonlyMap<DiffLine, DiffLine> {
+	const git = lineRuns(lines);
+	const items = hunkItems(
+		git.map((run) => run.lines.map((line) => ({ kind: "line", line }))),
+		undefined,
+		(r) => git[r]?.key !== undefined,
+	);
+	const out = new Map<DiffLine, DiffLine>();
+	for (const [del, add] of items.pairs) out.set(del, add);
+	for (const g of items.groups) {
+		if (g.one.kind === "del") {
+			const add = g.run[0];
+			if (add) out.set(g.one, add);
+		} else for (const del of g.run) out.set(del, g.one);
+	}
+	return out;
+}
+
+/** `ids` with each unnamed removed line given its partner's (hunkPartners). */
+function withPartners(
+	lines: readonly DiffLine[],
+	ids: readonly (string | undefined)[],
+	partner: ReadonlyMap<DiffLine, DiffLine>,
+): (string | undefined)[] {
+	const own = new Map(lines.map((l, i) => [l, ids[i]] as const));
+	return ids.map((id, i) => {
+		const line = lines[i] as DiffLine;
+		if (id !== undefined || line.kind !== "del") return id;
+		const add = partner.get(line);
+		return add === undefined ? undefined : own.get(add);
+	});
+}
+
+/**
+ * A run's lines by filled layout id (`groups`, each its indexes), the
+ * groups' order (groupOrder), and whether in that order each side keeps
+ * its lines' order.
+ */
+function grouping(
+	lines: readonly DiffLine[],
+	filled: readonly string[],
+): {
+	groups: Map<string, number[]>;
+	ordered: string[] | null;
+	inOrder: boolean;
+} {
+	const groups = new Map<string, number[]>();
+	filled.forEach((id, i) => {
+		const list = groups.get(id) ?? [];
+		list.push(i);
+		groups.set(id, list);
+	});
+	const ordered = groupOrder(lines, filled, [...groups.keys()]);
+	const order = (ordered ?? []).flatMap((id) => groups.get(id) ?? []);
+	const inOrder =
+		ordered !== null &&
+		(["del", "add"] as const).every((kind) => {
+			const at = order.filter((i) => lines[i]?.kind === kind);
+			return at.every((x, k) => k === 0 || (at[k - 1] as number) < x);
+		});
+	return { groups, ordered, inOrder };
+}
+
+/**
+ * The order of a run's layout groups that keeps each side's lines in
+ * theirs (cutRunsAtLayout): a group comes before another when one of its
+ * lines comes before one of the other's on the same side; ties in the
+ * order first seen. Null when the sides disagree (no such order).
+ */
+function groupOrder(
+	lines: readonly DiffLine[],
+	filled: readonly string[],
+	seen: readonly string[],
+): string[] | null {
+	const after = new Map<string, Set<string>>(seen.map((id) => [id, new Set()]));
+	for (const kind of ["del", "add"] as const) {
+		let prev: string | undefined;
+		lines.forEach((l, i) => {
+			if (l.kind !== kind) return;
+			const id = filled[i] as string;
+			if (prev !== undefined && prev !== id) after.get(prev)?.add(id);
+			prev = id;
+		});
+	}
+	const before = new Map<string, number>(seen.map((id) => [id, 0]));
+	for (const next of after.values()) {
+		for (const id of next) before.set(id, (before.get(id) ?? 0) + 1);
+	}
+	const out: string[] = [];
+	const left = new Set(seen);
+	while (left.size > 0) {
+		const id = seen.find((x) => left.has(x) && before.get(x) === 0);
+		if (id === undefined) return null;
+		left.delete(id);
+		out.push(id);
+		for (const n of after.get(id) ?? [])
+			before.set(n, (before.get(n) ?? 0) - 1);
+	}
+	return out;
+}
+
+/**
+ * Each line's layout cluster id (cutRunsAtLayout): its own, else (a
+ * removed line, with `partners`) its partner's, the added line it pairs with or was split
+ * into or joined to (hunkItems over the run, as the word marks pair),
+ * else its side's line before it, else its side's line after it, else the
+ * run's first named one. Null when the layout names none of them.
+ */
+function fillIds(
+	lines: readonly DiffLine[],
+	layoutOf: (line: DiffLine) => string | undefined,
+	partners?: () => ReadonlyMap<DiffLine, DiffLine>,
+): string[] | null {
+	const own = lines.map((l) => layoutOf(l));
+	const first = own.find((id) => id !== undefined);
+	if (first === undefined) return null;
+	const ids =
+		partners &&
+		own.some((id, i) => id === undefined && lines[i]?.kind === "del")
+			? withPartners(lines, own, partners())
+			: own;
+	const out: (string | undefined)[] = [...ids];
+	for (const kind of ["del", "add"] as const) {
+		const at = lines.flatMap((l, i) => (l.kind === kind ? [i] : []));
+		let last: string | undefined;
+		for (const i of at) {
+			if (ids[i] !== undefined) last = ids[i];
+			else out[i] = last;
+		}
+		let after: string | undefined;
+		for (const i of [...at].reverse()) {
+			if (ids[i] !== undefined) after = ids[i];
+			else if (out[i] === undefined) out[i] = after;
+		}
+	}
+	return out.map((id) => id ?? first);
 }
 
 /**
@@ -488,6 +752,12 @@ export interface SincePiece {
 	 * unit of no lines.
 	 */
 	file?: string;
+	/**
+	 * The id of the viewed snapshot's layout cluster its lines are in
+	 * (CAR-240, cutRunsAtLayout): the first of its lines the layout names.
+	 * Absent when none is (lines the viewed snapshot doesn't change).
+	 */
+	layout?: string;
 }
 
 /**
@@ -519,13 +789,16 @@ export interface SinceWhitespace {
  * the base view's cut cuts git hunks, so a piece never mixes `~` rows with
  * real changes; a piece is `whitespaceOnly` when every line is in
  * `ws.lines` and `ws.marked`. Every changed line is in exactly one piece,
- * in order, with or without it.
+ * in order, with or without it. With `layoutOf` (the one the hunks were
+ * cut by, cutRunsAtLayout), each piece names its layout cluster
+ * (SincePiece.layout); it never changes which lines a piece holds.
  */
 export function sincePieces(
 	hunks: readonly { newStart: number; lines: readonly DiffLine[] }[],
 	clusters: readonly Cluster[],
 	facts: (cluster: Cluster) => PieceFacts = () => ({}),
 	ws?: SinceWhitespace,
+	layoutOf?: (line: DiffLine) => string | undefined,
 ): SincePiece[] {
 	const byKey = new Map(clusters.map((c) => [c.key, c]));
 	const out: SincePiece[] = [];
@@ -552,6 +825,15 @@ export function sincePieces(
 						),
 					),
 				};
+				if (layoutOf) {
+					for (const l of run.lines) {
+						const id = layoutOf(l);
+						if (id !== undefined) {
+							piece.layout = id;
+							break;
+						}
+					}
+				}
 				if (ws && run.lines.every((l) => ws.lines.has(l) && ws.marked(l))) {
 					piece.whitespaceOnly = true;
 				}

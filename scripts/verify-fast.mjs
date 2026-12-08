@@ -101,6 +101,12 @@ const E2E_MAP = [
 		/^src\/server\/review\/(splitCarry|fold|events|reviews)\.ts$|^src\/server\/home\/started\.ts$|^e2e\/ws-split\.spec\.ts$/,
 		["ws-split", "whitespace"],
 	],
+	// Cluster layouts (CAR-240): the shared layout, its marks and the
+	// display order; the split, merge and reset controls; their spec.
+	[
+		/^src\/shared\/(layout[^/]*|displayOrder)\.ts$|^src\/web\/files\/(layoutRuns|useLayoutEdit|ClusterDivider|LayoutToast)[^/]*$|^src\/web\/ScissorsIcon\.tsx$|^e2e\/cluster-layout\.spec\.ts$/,
+		["cluster-layout", "markable", "mobile"],
+	],
 	// The page's spans, only while crb serve traces (CAR-288).
 	[
 		/^src\/web\/trace\/|^src\/server\/browserTrace\.ts$|^e2e\/browser-trace\.spec\.ts$/,

@@ -19,6 +19,8 @@ import { clusterStates } from "../src/server/review/fold";
 import { RefStore } from "../src/server/review/refStore";
 import { ReviewService } from "../src/server/review/reviews";
 import { Session } from "../src/server/session";
+import { orderedRows, rowKey } from "../src/shared/displayOrder";
+import { fileLayout } from "../src/shared/layout";
 import {
 	sinceOnlyPieces,
 	sinceOnlyState,
@@ -27,7 +29,7 @@ import {
 	sinceToggleChange,
 	sinceUnits,
 } from "../src/shared/pieces";
-import type { FileSummary, Snapshot } from "../src/shared/types";
+import type { FileSummary, FileView, Snapshot } from "../src/shared/types";
 import {
 	fakeGhEnv,
 	reviewThread,
@@ -920,6 +922,61 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		expect(left).toEqual([]);
 	});
 
+	it("a cut carries to the next patch set", async () => {
+		const s = await open();
+		const ps1 = s.snapshot();
+		/** a.txt's layout clusters in a view, and how many it has by default. */
+		const aTxtOf = (view: { files: FileView[] }) => {
+			const file = view.files.find((f) => f.path === "a.txt");
+			if (!file) throw new Error("no a.txt");
+			return {
+				shown: fileLayout(file.clusters, file.layout).clusters.length,
+				byDefault: fileLayout(file.clusters, undefined).clusters.length,
+				rows: new Set(orderedRows(file.clusters).rows.map(rowKey)),
+			};
+		};
+		// Line 2's change cut between its removed and its added line.
+		const split = await s.editLayout(
+			ps1.revision,
+			"a.txt",
+			{ op: "split", from: ["o", 2], to: ["o", 2] },
+			{ by: "human" },
+		);
+		const at1 = aTxtOf(split);
+		expect(at1.shown).toBe(at1.byDefault + 1);
+		stage("updated");
+		await s.refresh();
+		let answer = await s.rereview(1, { head: repo.heads.updated });
+		while ("pending" in answer) {
+			await new Promise((r) => setTimeout(r, 20));
+			answer = await s.rereview(1, { head: repo.heads.updated });
+		}
+		const view = await s.viewHead(repo.heads.updated);
+		if (m.update === "none") {
+			// The head is PS1's own snapshot: PS1's layout.
+			expect(view.patchset).toBe(1);
+			expect(aTxtOf(view).shown).toBe(at1.shown);
+			return;
+		}
+		expect(view.patchset).toBeNull();
+		const preview = aTxtOf(view);
+		// The cut holds wherever line 2 is still a changed line on both sides
+		// (a base that took it in leaves no row to cut at).
+		const survives = preview.rows.has("o2") && preview.rows.has("n2");
+		expect(preview.shown).toBe(preview.byDefault + (survives ? 1 : 0));
+		// The first write starts PS2 with the carry: nothing reshapes, no
+		// count moves.
+		const first = view.files.flatMap((f) => f.clusters)[0];
+		if (!first) throw new Error("no cluster");
+		const started = await s.setStates(view.revision, [
+			{ key: first.key, state: "crossed-off", reason: "matrix" },
+		]);
+		expect(started.patchset).toBe(2);
+		expect(aTxtOf(started).shown).toBe(preview.shown);
+		expect(started.progress.clusters.total).toBe(view.progress.clusters.total);
+		expect(aTxtOf(await (await open()).review()).shown).toBe(preview.shown);
+	});
+
 	it("re-review from the opened head to the updated one: the shape, the interdiff and the carry; the first action on the viewed head starts PS2 with them", async () => {
 		const want = RE_REVIEW[m.update];
 		const s = await open();
@@ -1005,6 +1062,7 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 				baseBranch: "main",
 				snapshot: ps1,
 				states: clusterStates(progress, ps1),
+				layouts: progress.layouts.get(ps1.revision) ?? new Map(),
 			},
 			[],
 			{

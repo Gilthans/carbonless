@@ -138,8 +138,14 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await gear.click();
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	const switches = dialog.getByRole("switch");
-	await expect(switches).toHaveCount(3);
+	await expect(switches).toHaveCount(4);
 	await expect(switches.nth(2)).toHaveAccessibleName("Side by side");
+	await expect(switches.nth(3)).toHaveAccessibleName(
+		"Enable Advanced Features",
+	);
+	expect((await switches.nth(3).boundingBox())?.height).toBeGreaterThanOrEqual(
+		40,
+	);
 	const whitespace = dialog.getByRole("switch", { name: "Ignore whitespace" });
 	const side = dialog.getByRole("switch", { name: "Side by side" });
 	await expect(side).toHaveAttribute("aria-checked", "false");
@@ -156,6 +162,40 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await expect(whitespace).toHaveAttribute("aria-checked", "false");
 	await side.click();
 	await expect(side).toHaveAttribute("aria-checked", "false");
+});
+
+test("The Enable Advanced Features tooltip shows above the Settings popover or sheet", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await pr();
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files"));
+	await page
+		.getByTestId("app-header-row")
+		.getByRole("button", { name: "Settings" })
+		.click();
+	const dialog = page.getByRole("dialog", { name: "Settings" });
+	await dialog
+		.getByRole("switch", { name: "Enable Advanced Features" })
+		.focus();
+	const tip = page.getByRole("tooltip", {
+		name: "This enables features you usually won't use, and clutter the UX, but instead delegate to your AI, e.g. splitting clusters manually",
+	});
+	await expect(tip).toBeVisible();
+	// The top layer would paint a body-level tooltip under the dialog.
+	const onTop = await tip.evaluate((el) => {
+		// The tip ignores the pointer, so a hit test would skip it.
+		(el as HTMLElement).style.pointerEvents = "auto";
+		const r = el.getBoundingClientRect();
+		return el.contains(
+			document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+		);
+	});
+	expect(onTop).toBe(true);
 });
 
 test("Global settings: each section's heading bar has its label between two hidden flourishes", async ({

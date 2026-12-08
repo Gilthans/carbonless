@@ -11,6 +11,7 @@ import {
 } from "@primer/octicons-react";
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
 import type { AgentThread } from "../../shared/agent";
+import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
 import type { FindMark } from "../code/Invisibles";
@@ -586,14 +587,15 @@ function FolderItem(props: Level & { folder: Folder }) {
 	// Only renamed files' old paths inside: a faded ghost with no numbers.
 	const ghost = files.length === 0;
 	// Counted as the page's bar counts (countedFolder); the change count is
-	// all of it.
+	// all of it, in clusters as each file's row counts them (its layout
+	// clusters, CAR-240).
 	const counted = folderUnitProgress(
 		countedFolder(files, ignoreWhitespace.use()),
 		unit,
 	);
 	const p = {
 		...counted,
-		clusters: files.flatMap((f) => f.clusters),
+		clusters: files.flatMap((f) => unitClusters(f)),
 	};
 	const numbers = ghost ? "" : describeFolderProgress(p, unit);
 	const found = files.reduce(

@@ -38,6 +38,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "../registry.js";
+import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { BUILD } from "../version.js";
 import type { JoinableReview } from "./reviews.js";
 import {
@@ -191,8 +192,25 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		if (error instanceof RefusedReviewError) {
 			return fail("refused", error.message);
 		}
+		if (error instanceof LayoutRefusedError) {
+			return fail("refused", layoutReason(error));
+		}
+		// A layout write on a patch set the reviewer moved off (or another
+		// crb started one elsewhere): nothing written.
+		if (error instanceof StaleSnapshotError) {
+			return fail("refused", error.message);
+		}
 		throw error;
 	}
+}
+
+/** A refused layout edit's reason, naming the cluster ids at fault (when it doesn't already). */
+function layoutReason(error: LayoutRefusedError): string {
+	const ids = error.ids ?? [];
+	const missing = ids.filter((id) => !error.reason.includes(id));
+	return missing.length > 0
+		? `${error.reason}: ${missing.join(", ")}`
+		: error.reason;
 }
 
 /** The review id in a review's link (`…/r/<id>…`) or a bare id. */
@@ -549,7 +567,7 @@ export function createMcpServer(
 		"progress",
 		{
 			description:
-				"What the reviewer has reviewed, read-only. Without from and to: the comparison of the question you hold, its since view when it was asked in one (else of the reviewer's latest message in the review conversation, else the review's default). Pass from/to (as diff takes them) for any other comparison, with or without a question: to alone, a patch set number or \"head\" (the PR's head), is its full view against its merge base (to \"head\" for the reviewer's progress as of now); from (a patch set number, or \"last\") with to is the since view, counted as its progress bar counts it. comparison names what it describes: kind (full or since), base and head commits, from and patchset (the compared head's patch set), source. Full view: per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's). Since view: per file its lines and what is still to read there by kind; lines left unreviewed at the earlier patch set and unchanged since are not part of it (ask with to alone for them). nothingPushed: nothing was pushed since the reviewer's last patch set, so there is no since view to count; it never means nothing is left to review (ask with to alone for what is left). interdiff \"unavailable\": crb couldn't build what changed since, so it counts whole clusters, as the page does then. carries \"unavailable\" (the full view of a head past the newest patch set): crb couldn't compute which of the reviewer's marks carry over to it, so they are counted unreviewed, as the page shows then. lines: the page's line counts. An unknown patch set is refused.",
+				"What the reviewer has reviewed, read-only. Without from and to: the comparison of the question you hold, its since view when it was asked in one (else of the reviewer's latest message in the review conversation, else the review's default). Pass from/to (as diff takes them) for any other comparison, with or without a question: to alone, a patch set number or \"head\" (the PR's head), is its full view against its merge base (to \"head\" for the reviewer's progress as of now); from (a patch set number, or \"last\") with to is the since view, counted as its progress bar counts it. comparison names what it describes: kind (full or since), base and head commits, from and patchset (the compared head's patch set), source. Full view: per changed file the reviewed, unreviewed and crossed-off lines (inclusive ranges; LEFT in the base's numbering, RIGHT in the head's). Since view: per file its lines and what is still to read there by kind; lines left unreviewed at the earlier patch set and unchanged since are not part of it (ask with to alone for them). nothingPushed: nothing was pushed since the reviewer's last patch set, so there is no since view to count; it never means nothing is left to review (ask with to alone for what is left). interdiff \"unavailable\": crb couldn't build what changed since, so it counts whole clusters, as the page does then. carries \"unavailable\" (the full view of a head past the newest patch set): crb couldn't compute which of the reviewer's marks carry over to it, so they are counted unreviewed, as the page shows then. lines: the page's line counts; the full view also has clusters, the page's cluster counts (the reviewer's split and merged clusters under a custom layout). An unknown patch set is refused.",
 			inputSchema: { ...TOKEN, from: FROM, to: TO },
 		},
 		({ token, from, to }) =>
@@ -559,6 +577,75 @@ export function createMcpServer(
 					...(from !== undefined ? { from } : {}),
 					...(to !== undefined ? { to } : {}),
 				});
+			}),
+	);
+
+	// Cluster layouts (CAR-240): the agent splits, merges and resets on the
+	// reviewer's request; marks are never touched (principle 2).
+	const ROW = z
+		.object({ side: z.enum(["LEFT", "RIGHT"]), line: LINE })
+		.strict();
+	const PATH = z.string().min(1).max(4096);
+	const rowOf = (r: z.infer<typeof ROW>) =>
+		[r.side === "LEFT" ? "o" : "n", r.line] as const;
+	server.registerTool(
+		"clusters",
+		{
+			description:
+				"The review's clusters per changed file of its latest head: id, old and new line ranges (inclusive), changed lines, reviewed and crossed-off lines, and whether the file's layout is default or custom. Read-only.",
+			inputSchema: TOKEN,
+		},
+		({ token }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return { files: await host.sessionClusters(secret) };
+			}),
+	);
+	server.registerTool(
+		"split",
+		{
+			description:
+				"Only when the reviewer asks: make the changed lines from `from` to `to` (in the order the page shows them; LEFT old, RIGHT new) one cluster of `path`. Never marks anything. Returns the file's clusters.",
+			inputSchema: { ...TOKEN, path: PATH, from: ROW, to: ROW },
+		},
+		({ token, path, from, to }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, {
+					op: "split",
+					from: rowOf(from),
+					to: rowOf(to),
+				});
+			}),
+	);
+	server.registerTool(
+		"merge",
+		{
+			description:
+				"Only when the reviewer asks: merge two or more adjacent clusters of `path` (ids as clusters lists them) into one. Never marks anything. Returns the file's clusters.",
+			inputSchema: {
+				...TOKEN,
+				path: PATH,
+				ids: z.array(z.string().max(32)).min(2).max(2000),
+			},
+		},
+		({ token, path, ids }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, { op: "merge", ids });
+			}),
+	);
+	server.registerTool(
+		"reset",
+		{
+			description:
+				"Only when the reviewer asks: put `path`'s clusters back to the default layout. Never marks anything. Returns the file's clusters.",
+			inputSchema: { ...TOKEN, path: PATH },
+		},
+		({ token, path }) =>
+			run(async () => {
+				const { host, secret } = await tokenHost(token);
+				return await host.sessionLayout(secret, path, { op: "reset" });
 			}),
 	);
 

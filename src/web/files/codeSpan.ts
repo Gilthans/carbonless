@@ -352,6 +352,8 @@ export function spanOfRange(
 	noLine: NoLine | null;
 	/** The code cells of its first and last line, as shown (SelectionBar's geometry). */
 	cells: { head: Element; last: Element };
+	/** Every line selected, as shown: side, line and (since view) base line. */
+	lines: Pick<CellLine, "side" | "line" | "base">[];
 } | null {
 	if (range.collapsed) return null;
 	let cells = selectedCells(range);
@@ -400,5 +402,10 @@ export function spanOfRange(
 		sameAsBase: !!(head.offGithub || last.offGithub),
 		noLine: noLineIn(cells, earlier),
 		cells: { head: head.cell, last: last.cell },
+		lines: cells.map((c) => ({
+			side: c.side,
+			line: c.line,
+			...(c.base === undefined ? {} : { base: c.base }),
+		})),
 	};
 }

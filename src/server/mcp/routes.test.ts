@@ -200,19 +200,23 @@ describe("/mcp", () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
 			"attach",
+			"clusters",
 			"define",
 			"detach",
 			"diff",
 			"file",
 			"forget",
 			"glossary",
+			"merge",
 			"next",
 			"open",
 			"progress",
 			"reply",
+			"reset",
 			"review",
 			"reviews",
 			"skills",
+			"split",
 			"threads",
 		]);
 		for (const t of tools) expect(t.description).toEqual(expect.any(String));

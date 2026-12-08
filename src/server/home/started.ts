@@ -227,7 +227,7 @@ function summaryEntry(id: string, value: unknown): SummaryEntry | null {
  * mode changes) are left, clusters stand in, so nothing unreviewed looks
  * done (principle 2).
  */
-function coverageOf(
+export function coverageOf(
 	snapshot: Snapshot,
 	progress: ReturnType<typeof foldProgress>,
 ): Coverage {

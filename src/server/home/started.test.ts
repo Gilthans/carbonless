@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import { seedStartedReviews } from "../../../test/started-seed";
-import type { Snapshot } from "../../shared/types.js";
+import type { Cluster, Snapshot } from "../../shared/types.js";
 import { clonePath, ensureClone, ensureRepoInit, fetchPr } from "../clone.js";
 import { buildSnapshot, clearSnapshotCaches } from "../diff/snapshot.js";
 import { runGit } from "../git.js";
@@ -23,12 +23,13 @@ import { listJoinable } from "../mcp/reviews.js";
 import { cacheDir } from "../paths.js";
 import { compactReview } from "../review/compact.js";
 import { newEvent } from "../review/events.js";
+import { foldProgress } from "../review/fold.js";
 import { refsChanged } from "../review/refStamp.js";
 import { RefStore } from "../review/refStore.js";
 import { ReviewService } from "../review/reviews.js";
 import type { BuildInfo } from "../version.js";
 import type { StartedReview } from "./facts.js";
-import { buildKey, StartedReviews, TRUST_MS } from "./started.js";
+import { buildKey, coverageOf, StartedReviews, TRUST_MS } from "./started.js";
 
 /** src/server, for a child process that imports crb's own modules. */
 const SRC = join(import.meta.dirname, "..");
@@ -60,6 +61,121 @@ const PR = {
 	headBranch: "feature",
 	headRepo: "acme/widget",
 };
+
+describe("coverageOf (CAR-240)", () => {
+	const REV = "e".repeat(64);
+	const lines = (
+		key: string,
+		oldStart: number,
+		r: number,
+		newStart: number,
+		a: number,
+	): Cluster => ({
+		key,
+		kind: "lines",
+		oldStart,
+		oldCount: r,
+		newStart,
+		newCount: a,
+		removed: Array.from({ length: r }, (_, i) => `${key} old ${i}`),
+		added: Array.from({ length: a }, (_, i) => `${key} new ${i}`),
+		lines: r + a,
+	});
+	const fileOf = (
+		index: number,
+		path: string,
+		clusters: Cluster[],
+		binary = false,
+	) => ({
+		index,
+		path,
+		status: "modified" as const,
+		binary,
+		submodule: false,
+		additions: 0,
+		deletions: 0,
+		clusters,
+	});
+	/** a.ts: A removes o1..o4, B adds n40..n41; logo.png: a file-level change. */
+	const snap: Snapshot = {
+		base: "1".repeat(40),
+		head: "2".repeat(40),
+		revision: REV,
+		files: [
+			fileOf(0, "a.ts", [lines("A", 1, 4, 1, 0), lines("B", 50, 0, 40, 2)]),
+			fileOf(
+				1,
+				"logo.png",
+				[
+					{
+						...lines("P", 0, 0, 0, 0),
+						kind: "file",
+						label: "Binary file changed",
+					},
+				],
+				true,
+			),
+		],
+	};
+	let ts = 1000;
+	const events = [
+		newEvent(
+			"patchset-started",
+			"dan",
+			{
+				patchset: 1,
+				revision: REV,
+				mergeBase: "1".repeat(40),
+				head: "2".repeat(40),
+			},
+			"human",
+			ts++,
+		),
+		// Every line of a.ts reviewed by hand.
+		newEvent(
+			"line-marks",
+			"dan",
+			{
+				patchset: REV,
+				files: [
+					{
+						path: "a.ts",
+						marks: [{ state: "reviewed", old: [[1, 5]], new: [[40, 42]] }],
+					},
+				],
+			},
+			"human",
+			ts++,
+		),
+	];
+	const split = newEvent(
+		"cluster-layout",
+		"dan",
+		{
+			patchset: REV,
+			path: "a.ts",
+			cuts: [{ o: 3, n: null, by: "h" }],
+			joins: [],
+		},
+		"human",
+		ts++,
+	);
+
+	it("counts a split file's layout clusters", () => {
+		// The default: A and B, both done; the image left.
+		expect(coverageOf(snap, foldProgress(events))).toEqual({
+			done: 2,
+			total: 3,
+			unit: "clusters",
+		});
+		// A split in two: three clusters in a.ts.
+		expect(coverageOf(snap, foldProgress([...events, split]))).toEqual({
+			done: 3,
+			total: 4,
+			unit: "clusters",
+		});
+	});
+});
 
 describe("StartedReviews", () => {
 	let fx: PrFixture;
