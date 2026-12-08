@@ -31,8 +31,8 @@ import { gitChildren } from "./git";
  * remote is a real one that never answers (test/stall-remote.mjs as git's
  * ssh), and the timeout's minutes pass on a fake clock. Whether its
  * process is gone is told by its connection to the test, never by its
- * pid: Windows hands a dead process's pid to the next one at once, so a
- * pid that answers may be a stranger's (CAR-507).
+ * pid: Windows hands a dead process's pid to another one soon, so a pid
+ * that answers may be a stranger's (CAR-507).
  */
 
 // Real git and node processes: see GIT_TEST_TIMEOUTS.
@@ -71,9 +71,7 @@ describe("a PR fetch GitHub never answers", () => {
 	let head: string;
 	let server: Server;
 	let port: number;
-	/** The stalled remote's processes still running, by their connection. */
-	let live: Set<number>;
-	/** Those whose connection closed: gone. */
+	/** The stalled remote's processes whose connection closed: gone. */
 	let gone: Set<number>;
 	let sockets: Set<Socket>;
 	const saved: Record<string, string | undefined> = {};
@@ -92,7 +90,6 @@ describe("a PR fetch GitHub never answers", () => {
 		vi.waitFor(() => expect(stalls()).toHaveLength(n), { timeout: 10_000 });
 
 	beforeEach(async () => {
-		live = new Set();
 		gone = new Set();
 		sockets = new Set();
 		server = createServer((socket) => {
@@ -103,12 +100,10 @@ describe("a PR fetch GitHub never answers", () => {
 				line += chunk.toString();
 				if (pid === 0 && line.includes("\n")) {
 					pid = Number(line.split("\n")[0]);
-					live.add(pid);
 				}
 			});
 			socket.on("error", () => {});
 			socket.on("close", () => {
-				live.delete(pid);
 				gone.add(pid);
 			});
 		});
@@ -151,16 +146,8 @@ describe("a PR fetch GitHub never answers", () => {
 
 	afterEach(async () => {
 		vi.useRealTimers();
-		// Only one still connected: a pid whose process is gone may be a
-		// stranger's by now.
-		for (const pid of live) {
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {
-				// Gone meanwhile.
-			}
-		}
-		// A stall that connected unseen ends with its connection.
+		// Never a kill by pid (a dead stall's pid may be a stranger's by
+		// now): a stall still running exits once its connection ends.
 		for (const socket of sockets) socket.destroy();
 		await new Promise<void>((r) => server.close(() => r()));
 		for (const [key, value] of Object.entries(saved)) {

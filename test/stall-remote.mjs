@@ -2,7 +2,7 @@
 // for a fetch that stalls. Connects to the test's port (its second
 // argument) and sends its pid there: that connection closes only when this
 // process is gone, which is how the test knows it died (a pid alone can't
-// say: Windows reuses a dead process's pid at once, CAR-507). Once
+// say: Windows soon reuses a dead process's pid, CAR-507). Once
 // connected, appends its pid to the file named by its first argument (one
 // line per connection), then waits for ever, as a stalled GitHub does; it
 // exits once its connection or the test process that started it is gone
