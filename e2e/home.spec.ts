@@ -32,6 +32,7 @@ import {
 	reviewPage,
 	test,
 } from "./fixtures";
+import { expectHalos } from "./halo-ui";
 
 // Its own crb serve: Home writes config views, caches repo facts and lists every clone.
 test.use({ crbServer: "own" });
@@ -1886,6 +1887,62 @@ test("Pass to… from Home moves the PR out of Your turn and names the new holde
 	]);
 });
 
+test("a row's avatars wear a halo that moves nothing and covers no neighbour", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	// widget#7: three hold its turn (alice, bob, carol), none the viewer.
+	const made = await setup(workdir, pr, { widgetInView: true });
+	// api#8: the viewer holds it, and bob beside them.
+	made.editScenario((s) => {
+		s.repos?.["acme/api"]?.prs.push(
+			homePr({
+				repo: "acme/api",
+				number: 8,
+				title: "Retry flaky uploads",
+				author: "alice",
+				requested: [VIEWER, "bob"],
+				requestEvents: [
+					{ who: VIEWER, by: "alice", at: iso(30) },
+					{ who: "bob", by: "alice", at: iso(30) },
+				],
+				updatedAt: iso(30),
+			}),
+		);
+	});
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	const row = rowOf(page, "Add widget cache");
+	await expect(row.getByTestId("holders")).toBeVisible();
+	// A stack: three frames, none touching another or a neighbour.
+	expect(await expectHalos(row.getByTestId("holders"))).toBe(3);
+	// The viewer first, ringed in accent, their flourishes outside that ring;
+	// bob's, right after, in his own square, clear of it.
+	const mine = rowOf(section(page, "Your turn"), "Retry flaky uploads");
+	const holders = mine.getByTestId("holders");
+	await expect(holders.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
+		"data-me",
+		"true",
+	);
+	await expect(holders.getByTestId("avatar-bob")).toBeVisible();
+	await expect(holders.getByTestId("avatar-halo")).toHaveCount(2);
+	// Nothing on the viewer's ring (expectHalos inflates their avatar by
+	// it), nor on the author's avatar on the same row.
+	await expectHalos(mine);
+	await expectNoPageOverflow(page);
+	// Pass to…: the line's chips stay plain.
+	const dialog = await rowAction(page, mine, "Pass to…");
+	const chip = dialog
+		.getByRole("group", { name: "Next" })
+		.getByTestId("next-bob");
+	await expect(chip).toBeVisible();
+	await expect(chip.getByTestId("avatar-halo")).toHaveCount(0);
+});
+
 test("Pass to… from the review header", async ({
 	page,
 	workdir,
@@ -1904,6 +1961,13 @@ test("Pass to… from the review header", async ({
 			name: new RegExp(`${VIEWER}: review requested by alice`),
 		}),
 	).toBeVisible();
+	// The attention set (CAR-407): flourishes on every holder, never a mark on
+	// a face (the viewer's outside their accent ring).
+	await expect(holders.getByTestId(`avatar-${VIEWER}`)).toHaveAttribute(
+		"data-me",
+		"true",
+	);
+	await expectHalos(holders);
 	await holders.getByRole("button", { name: "Pass to…" }).click();
 	const dialog = page.getByRole("dialog", { name: "Pass to…" });
 	const line = dialog.getByRole("group", { name: "Next" });
@@ -2533,16 +2597,21 @@ test("at desktop width a long login or many signs stay inside their columns", as
 			...document.querySelectorAll("[data-testid^=home-row] [data-col]"),
 		].flatMap((cell) => {
 			const box = cell.getBoundingClientRect();
-			return [...cell.querySelectorAll("*")]
-				.map((el) => [el, el.getBoundingClientRect()] as const)
-				.filter(
-					([, r]) =>
-						r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1),
-				)
-				.map(
-					([el, r]) =>
-						`${(cell as HTMLElement).dataset.col}: ${el.textContent?.slice(0, 20)} ${r.left}–${r.right} outside ${box.left}–${box.right}`,
-				);
+			return (
+				[...cell.querySelectorAll("*")]
+					// An avatar's halo (CAR-407) is decoration drawn past its
+					// avatar's edge, into the gap between columns: not content.
+					.filter((el) => !el.closest("[data-testid=avatar-halo]"))
+					.map((el) => [el, el.getBoundingClientRect()] as const)
+					.filter(
+						([, r]) =>
+							r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1),
+					)
+					.map(
+						([el, r]) =>
+							`${(cell as HTMLElement).dataset.col}: ${el.textContent?.slice(0, 20)} ${r.left}–${r.right} outside ${box.left}–${box.right}`,
+					)
+			);
 		}),
 	);
 	expect(spills).toEqual([]);

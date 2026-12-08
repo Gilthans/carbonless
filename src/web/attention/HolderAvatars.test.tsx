@@ -11,6 +11,26 @@ afterEach(() => {
 });
 
 describe("HolderAvatars", () => {
+	it("corner flourishes (CAR-407) on every holder, the viewer's outside their accent ring", () => {
+		render(
+			<HolderAvatars
+				holders={[holder("noa"), holder("Dan"), holder("eve")]}
+				people={{}}
+				viewer="dan"
+			/>,
+		);
+		const box = screen.getByTestId("holders");
+		const haloOf = (login: string) =>
+			within(box)
+				.getByTestId(`avatar-${login}`)
+				.closest("[data-testid=haloed]")
+				?.querySelector("[data-testid=avatar-halo]");
+		// The viewer's too, outside their accent ring.
+		expect(haloOf("Dan")).toBeTruthy();
+		expect(haloOf("noa")).toBeTruthy();
+		expect(haloOf("eve")).toBeTruthy();
+	});
+
 	it("viewer first and ringed, +N past three, tooltip with reason and time", async () => {
 		render(
 			<HolderAvatars

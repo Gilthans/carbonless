@@ -30,6 +30,7 @@ import type {
 	SectionId,
 } from "../../shared/home";
 import { HolderAvatars } from "../attention/HolderAvatars";
+import { Haloed, type HaloFit, haloSeed } from "../brand/AvatarHalo";
 import { Meter } from "../files/ProgressBar";
 import { fullDate, RelativeTime } from "../RelativeTime";
 import { Spinner, SpinnerIcon } from "../Spinner";
@@ -79,33 +80,51 @@ export function Sign(props: {
 	);
 }
 
-/** A person's avatar; their initials on their tint while it loads or fails. */
-export function Avatar(props: { person: Person; me?: boolean; size?: number }) {
+/**
+ * A person's avatar; their initials on their tint while it loads or fails.
+ * Petals in its square's corners (the logo's drop, CAR-407); the viewer's
+ * own outside their accent ring; none where `halo` is false (chips).
+ */
+export function Avatar(props: {
+	person: Person;
+	me?: boolean;
+	size?: number;
+	halo?: false | HaloFit;
+}) {
 	const { login, avatarUrl } = props.person;
 	const [failed, setFailed] = useState(false);
 	const size = props.size ?? 18;
 	const src = safeHref(avatarUrl);
 	return (
-		<span
-			data-testid={`avatar-${login}`}
-			data-me={props.me || undefined}
-			style={{ width: size, height: size }}
-			className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full text-[9px] font-bold text-ink ${
-				TINTS[hashTint(login)]?.fill
-			} ${props.me ? "ring-2 ring-accent ring-offset-1 ring-offset-surface" : ""}`}
+		// The viewer's own: the petals start outside their accent "you" ring
+		// (ring-2 ring-offset-1: 3px past the rim), never on it or the face.
+		<Haloed
+			size={size}
+			seed={haloSeed(login)}
+			off={props.halo === false}
+			fit={props.me ? { ring: 3 } : props.halo || undefined}
 		>
-			{src && !failed ? (
-				<img
-					src={src}
-					alt=""
-					width={size}
-					height={size}
-					onError={() => setFailed(true)}
-				/>
-			) : (
-				<span aria-hidden>{login.slice(0, 2).toUpperCase()}</span>
-			)}
-		</span>
+			<span
+				data-testid={`avatar-${login}`}
+				data-me={props.me || undefined}
+				style={{ width: size, height: size }}
+				className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full text-[9px] font-bold text-ink ${
+					TINTS[hashTint(login)]?.fill
+				} ${props.me ? "ring-2 ring-accent ring-offset-1 ring-offset-surface" : ""}`}
+			>
+				{src && !failed ? (
+					<img
+						src={src}
+						alt=""
+						width={size}
+						height={size}
+						onError={() => setFailed(true)}
+					/>
+				) : (
+					<span aria-hidden>{login.slice(0, 2).toUpperCase()}</span>
+				)}
+			</span>
+		</Haloed>
 	);
 }
 

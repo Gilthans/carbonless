@@ -33,6 +33,7 @@ import type {
 } from "../../shared/types";
 import { unreachable } from "../../shared/unreachable";
 import { sessionQuery, timelineQuery } from "../api";
+import { Haloed, haloSeed } from "../brand/AvatarHalo";
 import { SkullGlyph } from "../brand/Calavera";
 import { type FilesSearch, threadTarget } from "../files/landing";
 import { RelativeTime } from "../RelativeTime";
@@ -343,16 +344,18 @@ function Actor({ actor }: { actor: TimelineActor }) {
 	return (
 		<span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink">
 			{src && !broken && (
-				<img
-					src={src}
-					alt=""
-					width={20}
-					height={20}
-					loading="lazy"
-					referrerPolicy="no-referrer"
-					onError={() => setBroken(true)}
-					className="h-5 w-5 shrink-0 rounded-full bg-overlay"
-				/>
+				<Haloed size={20} seed={haloSeed(actor.login)}>
+					<img
+						src={src}
+						alt=""
+						width={20}
+						height={20}
+						loading="lazy"
+						referrerPolicy="no-referrer"
+						onError={() => setBroken(true)}
+						className="h-5 w-5 shrink-0 rounded-full bg-overlay"
+					/>
+				</Haloed>
 			)}
 			<span className="break-all">{actor.login}</span>
 			{actor.bot && <BotIcon />}
