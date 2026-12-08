@@ -19,6 +19,7 @@ import {
 	testGitEnv,
 } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
+import { countSpawns } from "../../test/spawn-count";
 import { closeCatFiles } from "./catFile";
 import {
 	clonePath,
@@ -30,8 +31,9 @@ import {
 	prefetchPr,
 	queuedPrAsks,
 } from "./clone";
+import { clearSnapshotCaches } from "./diff/snapshot";
 import { fetchAuthEnv, forgetFetchToken, resetFetchAuth } from "./fetchAuth";
-import type { PrMeta } from "./gh";
+import { ghRunning, type PrMeta } from "./gh";
 import { Session } from "./session";
 
 /*
@@ -289,10 +291,15 @@ describe("fetches of a clone", () => {
 		git(origin.path, "branch", "release", "main");
 		const head = pushPr(1);
 		const early = await prefetchPr("acme", "widget", 1);
+		// The guess's fetch is done first: fetchPr's ask can't join it.
+		await early?.done;
 		await fetchPr(clone, meta(1, head, "release"), {
 			prefetched: early ?? undefined,
 		});
 		expect(fetches()).toHaveLength(2);
+		expect(fetches()[0]?.args).not.toContain(
+			"+refs/heads/release:refs/remotes/origin/release",
+		);
 		expect(fetches()[1]?.args).toContain(
 			"+refs/heads/release:refs/remotes/origin/release",
 		);
@@ -554,6 +561,102 @@ describe("gh's login for fetches", () => {
 		expect(tokenCalls()).toHaveLength(0);
 	});
 
+	it("past its TTL, a fetch gets the token read last while gh reads the new one for the next", async () => {
+		git(bare, "remote", "add", "origin", "https://github.com/acme/widget.git");
+		const header = (token: string) =>
+			`AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			expect((await fetchAuthEnv(bare)).GIT_CONFIG_VALUE_0).toBe(
+				header("gho_fakeToken0"),
+			);
+			pr.scenario({ authToken: "gho_newToken1" });
+			vi.setSystemTime(Date.now() + 11 * 60_000);
+			// Before CAR-459 this fetch waited for `gh auth token`.
+			expect((await fetchAuthEnv(bare)).GIT_CONFIG_VALUE_0).toBe(
+				header("gho_fakeToken0"),
+			);
+			await expect.poll(() => tokenCalls().length).toBe(2);
+			expect((await fetchAuthEnv(bare)).GIT_CONFIG_VALUE_0).toBe(
+				header("gho_newToken1"),
+			);
+			expect(tokenCalls()).toHaveLength(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("the token reaches git through its environment only: never argv, never the clone's config", async () => {
+		const origin = createGitFixture([
+			{ message: "c0", files: { "a.txt": "a\n" } },
+		]);
+		const clone = clonePath("acme", "widget");
+		try {
+			git(tmpdir(), "clone", "--quiet", "--bare", origin.path, clone);
+			const head = origin.shas[0] ?? "";
+			git(origin.path, "update-ref", "refs/pull/1/head", head);
+			git(
+				clone,
+				"remote",
+				"set-url",
+				"origin",
+				"https://github.com/acme/widget.git",
+			);
+			git(
+				clone,
+				"config",
+				`url.${origin.path}.insteadOf`,
+				"https://github.com/acme/widget.git",
+			);
+			const spawns = countSpawns();
+			try {
+				await fetchPr(clone, meta(1, head));
+				await fetchPr(clone, meta(1, head));
+			} finally {
+				spawns.stop();
+			}
+			// Two fetches, gh's token read once, handed over as a header.
+			expect(fetches()).toHaveLength(2);
+			expect(fetches().every((f) => f.env?.GIT_CONFIG_COUNT === "1")).toBe(
+				true,
+			);
+			expect(tokenCalls()).toHaveLength(1);
+			const secrets = [
+				"gho_fakeToken0",
+				Buffer.from("x-access-token:gho_fakeToken0").toString("base64"),
+			];
+			const argv = spawns.calls.join("\n");
+			const config = readFileSync(join(clone, "config"), "utf8");
+			for (const secret of secrets) {
+				expect(argv).not.toContain(secret);
+				expect(config).not.toContain(secret);
+			}
+		} finally {
+			await closeCatFiles();
+			rmSync(clone, { recursive: true, force: true });
+			origin.cleanup();
+		}
+	});
+
+	it("past its TTL, a token gh didn't give isn't served: the fetch waits for the new read", async () => {
+		pr.scenario({ authToken: "gho_x\r\nX-Evil: 1" });
+		git(bare, "remote", "add", "origin", "https://github.com/acme/widget.git");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			expect(await fetchAuthEnv(bare)).toEqual({});
+			pr.scenario({ authToken: "gho_newToken1" });
+			vi.setSystemTime(Date.now() + 11 * 60_000);
+			const basic = Buffer.from("x-access-token:gho_newToken1").toString(
+				"base64",
+			);
+			expect((await fetchAuthEnv(bare)).GIT_CONFIG_VALUE_0).toBe(
+				`AUTHORIZATION: basic ${basic}`,
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a token that could break the header is never used", async () => {
 		pr.scenario({ authToken: "gho_x\r\nX-Evil: 1" });
 		git(bare, "remote", "add", "origin", "https://github.com/acme/widget.git");
@@ -678,6 +781,130 @@ describe("opening a review", () => {
 		expect(s.info().currentHead).toBe(head);
 		// The early fetch stood in for the open's own.
 		expect(fetches()).toHaveLength(1);
+		await s.close();
+	});
+
+	/** gh calls of the overview's query so far. */
+	const overviewReads = () =>
+		pr
+			.ghLog()
+			.split("\n")
+			.filter((l) => l.includes("query PrOverview")).length;
+
+	it("reads GitHub's part of the page's first read while the fetch is held, and only then", async () => {
+		// close() waits for its early read's gh calls (dropped): none lands
+		// in the log after it.
+		await (await Session.open(pr.arg, process.cwd())).close();
+		expect(ghRunning().calls).toEqual([]);
+		pr.moveHead({ "later.txt": "later\n" });
+		const before = overviewReads();
+		const held = holdFetches();
+		const opening = Session.open(pr.arg, process.cwd());
+		try {
+			await held.waiting;
+			// Before CAR-459 it started once the open had ended and the page asked.
+			await expect.poll(overviewReads).toBe(before + 1);
+		} finally {
+			held.release();
+		}
+		const s = await opening;
+		const overview = await s.overview(Number.POSITIVE_INFINITY, true);
+		expect(overview.title).toBeTruthy();
+		const threads = await s.threads(overview.readId, "summary");
+		expect(threads.threads).toEqual(expect.any(Array));
+		// The page's first read took it over: no second read of GitHub.
+		expect(overviewReads()).toBe(before + 1);
+		await s.close();
+	});
+
+	it("a read asked for long after the open, or a fresh one, reads GitHub anew", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const before = overviewReads();
+			const s = await Session.open(pr.arg, process.cwd());
+			// Its early read's call has reached gh (nothing stops it yet).
+			await expect.poll(overviewReads).toBe(before + 1);
+			// The page opened later (a link `crb <pr>` printed).
+			vi.setSystemTime(Date.now() + 60_000);
+			await s.overview(Number.POSITIVE_INFINITY, true);
+			expect(overviewReads()).toBe(before + 2);
+			await s.close();
+
+			const then = overviewReads();
+			const t = await Session.open(pr.arg, process.cwd());
+			await expect.poll(overviewReads).toBe(then + 1);
+			// maxAge 0: a new read whatever was read while it opened.
+			await t.overview(0, true);
+			expect(overviewReads()).toBe(then + 2);
+			await t.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("close() returns once the early read nobody took has stopped: no gh of it runs on", async () => {
+		pr.scenario({ hold: ["threads"] });
+		const s = await Session.open(pr.arg, process.cwd());
+		try {
+			// The early read's summaries are held at the fake gh.
+			await expect
+				.poll(() => ghRunning().calls.some((c) => c.includes("graphql")))
+				.toBe(true);
+			await s.close();
+			expect(ghRunning().calls).toEqual([]);
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "threads");
+		}
+	});
+
+	it("a started review's patch set snapshot is built while the fetch is held; after it, no git but the head's", async () => {
+		// A started review: a mark starts patch set 1.
+		const first = await Session.open(pr.arg, process.cwd());
+		const view = await first.review();
+		const cluster = view.files[0]?.clusters[0];
+		if (!cluster) throw new Error("no cluster");
+		await first.setStates(view.revision, [
+			{ key: cluster.key, state: "reviewed" },
+		]);
+		await first.close();
+		clearSnapshotCaches();
+		await closeCatFiles();
+		const head = pr.moveHead({ "later.txt": "later\n" });
+		const held = holdFetches();
+		const spawns = countSpawns();
+		let after: ReturnType<typeof countSpawns> | undefined;
+		const opening = Session.open(pr.arg, process.cwd());
+		try {
+			await held.waiting;
+			// Before CAR-459 the snapshot waited for the fetch.
+			await expect
+				.poll(() => spawns.shapes.filter((x) => x === "git diff").length)
+				.toBeGreaterThan(0);
+		} finally {
+			after = countSpawns();
+			held.release();
+		}
+		const s = await opening;
+		after.stop();
+		spawns.stop();
+		expect(s.info().currentHead).toBe(head);
+		expect(s.info().patchset).toBe(1);
+		// After the fetch, fetchPr's own gits: one merge-base, its checks of
+		// the head and the base's tip through the shared cat-file (before
+		// CAR-459: two `cat-file -e` and a `rev-parse`), the branch name's
+		// check without git (it was a `check-ref-format`).
+		expect(
+			after.shapes.filter((x) =>
+				[
+					"git cat-file",
+					"git rev-parse",
+					"git rev-parse --verify",
+					"git check-ref-format",
+				].includes(x),
+			),
+		).toEqual([]);
+		expect(after.shapes.filter((x) => x === "git merge-base")).toHaveLength(1);
+		expect(spawns.shapes).not.toContain("git check-ref-format");
 		await s.close();
 	});
 });
