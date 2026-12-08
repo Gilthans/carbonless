@@ -15,6 +15,7 @@ import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, useId, useState } from "react";
 import type { HomeRow, RowReview } from "../../shared/home";
 import { ApiError, boundReviewId, fetchJson, sessionQuery } from "../api";
+import { SkullGlyph } from "../brand/Calavera";
 import { homeQuery, repoQuery } from "../home/homeApi";
 import {
 	Marked,
@@ -328,6 +329,7 @@ function StartedReviews(props: {
 						data-testid="review-picker-empty"
 						className="px-2.5 py-2 text-sm text-muted"
 					>
+						<SkullGlyph className="mr-1.5" />
 						No other reviews
 					</p>
 				)

@@ -626,6 +626,22 @@ describe("pickers", () => {
 		});
 	});
 
+	it("the review picker's empty answers carry the sugar skull (CAR-405)", async () => {
+		routes["GET /api/home"] = () =>
+			json({ startedRepos: [], refreshMinutes: 5 } as Partial<HomeView>);
+		act(() => openGlossary({ kind: "list" }));
+		const { user } = show();
+		await screen.findByTestId("glossary-list");
+		await user.click(within(strip()).getByRole("button", { name: "Kafka" }));
+		await user.click(screen.getByRole("button", { name: "Book actions" }));
+		await user.click(
+			screen.getByRole("button", { name: "Use in another review…" }),
+		);
+		const empty = await screen.findByTestId("review-picker-empty");
+		expect(empty).toHaveTextContent("No other reviews");
+		expect(within(empty).getByTestId("skull-glyph")).toBeInTheDocument();
+	});
+
 	it("the review picker shows skeletons until every repo is read, open PRs first", async () => {
 		const home = heldJson();
 		const repo = heldJson();
