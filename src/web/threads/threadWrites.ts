@@ -25,6 +25,7 @@ import type {
 import { moveCardReply } from "../agent/agentWrites";
 import { setLinkProblem } from "../agent/linkProblems";
 import { prepareLanding } from "../agent/pendingThread";
+import { holdWhilePosting } from "../agent/postingHold";
 import {
 	AGENT_PLACEMENTS_KEY,
 	AGENT_THREADS_KEY,
@@ -146,6 +147,12 @@ type Op =
 			discarded?: boolean;
 			/** A refused write's Retry: landing settles the refusal. */
 			again?: boolean;
+			/**
+			 * Lets go of its agent conversation's hold (deps.hold), taken when
+			 * it first goes out and kept across retries until it lands or
+			 * leaves the line.
+			 */
+			release?: (answer?: NewThreadAnswer) => void;
 	  };
 
 /**
@@ -300,6 +307,13 @@ export interface ThreadWritesDeps {
 	/** A new thread's answer: into every thread list and its comments. */
 	created?: (answer: NewThreadAnswer) => void;
 	/**
+	 * A new thread carrying agent conversation `conversation` goes out: the
+	 * page holds where that conversation shows until it lands (the answer,
+	 * right before `landTogether`) or leaves the line (refused, discarded:
+	 * no answer). Kept across retries (postingHold.ts).
+	 */
+	hold?: (conversation: string) => (answer?: NewThreadAnswer) => void;
+	/**
 	 * Runs `created` and drops the new thread's draft as one change the
 	 * page sees at once (TanStack's notify batch: its lists tell the page a
 	 * task later, so a draft dropped at once would leave the spot empty
@@ -402,6 +416,16 @@ const stored = (threadId: string, f: WriteFailure): StoredRefusal => ({
 
 const asError = (error: unknown) =>
 	error instanceof Error ? error : new Error(String(error ?? "Unknown error"));
+
+/** Lets go of a new thread's hold on its agent conversation (once). */
+function letGo(
+	op: Extract<Op, { kind: "create" }>,
+	answer?: NewThreadAnswer,
+): void {
+	const release = op.release;
+	op.release = undefined;
+	release?.(answer);
+}
 
 /**
  * The reviewer's writes to GitHub threads (replies, resolve, unresolve,
@@ -846,6 +870,7 @@ export class ThreadWrites {
 						op.discarded = true;
 						return true;
 					}
+					letGo(op);
 					return false;
 				}
 				if (op.kind !== "reply") return true;
@@ -903,6 +928,7 @@ export class ThreadWrites {
 					op.discarded = true;
 					return true;
 				}
+				letGo(op);
 				return false;
 			}
 			if (op.kind !== "reply" || !op.resumed) return true;
@@ -1281,6 +1307,9 @@ export class ThreadWrites {
 				attemptedAt: sending?.attemptedAt ?? this.#stamp(),
 				retry: op.retry || sending?.sentOnce === true,
 			};
+			if (c.agentThread && !op.release && this.#deps.hold) {
+				op.release = this.#deps.hold(c.agentThread);
+			}
 			const out = this.#deps.create(req);
 			drafts.markNewSent(op.clientId);
 			answer = await out;
@@ -1300,6 +1329,7 @@ export class ThreadWrites {
 			}
 		};
 		const drop = () => drafts.discard(laneId);
+		letGo(op, answer);
 		if (this.#deps.landTogether) {
 			this.#deps.landTogether(answer, created, drop);
 		} else {
@@ -1419,6 +1449,7 @@ export class ThreadWrites {
 				op.kind === "verdict") &&
 			op.discarded
 		) {
+			if (op.kind === "create") letGo(op);
 			// Discarded while out: it didn't land, or a reload shows it did.
 			// A verdict's refusal stays listed (discardResumed let it go).
 			if (op.again && op.kind !== "verdict") {
@@ -1456,6 +1487,8 @@ export class ThreadWrites {
 			this.#pump();
 			return;
 		}
+		// Refused: it won't go again (a Retry is a new press).
+		if (op.kind === "create") letGo(op);
 		const write = error instanceof ApiError ? error.write : undefined;
 		if (op.kind === "delete" && write?.code === "gone") {
 			// The thread is gone on GitHub (a comment already gone answers
@@ -1923,6 +1956,20 @@ export function threadWritesFor(client: QueryClient): ThreadWrites {
 			edit: patchComment,
 			remove: deleteComment,
 			create: postThread,
+			// Where a conversation a post carries shows, held until it lands
+			// (postingHold.ts). Landed linked, addThread reads the threads
+			// again; else (refused, discarded, not linked) they are read here.
+			hold: (conversation) => {
+				const release = holdWhilePosting(conversation);
+				return (answer) => {
+					release();
+					if (answer?.agentThread) return;
+					void client.invalidateQueries({
+						queryKey: AGENT_THREADS_KEY,
+						exact: true,
+					});
+				};
+			},
 			created: (answer) => addThread(client, answer),
 			// The draft goes in the same notify as the lists that show the
 			// thread: one render swaps the one for the other.

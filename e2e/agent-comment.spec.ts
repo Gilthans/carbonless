@@ -777,8 +777,18 @@ test("an earlier patch set that doesn't list the joined thread shows the convers
 		.getByTestId("agent-thread")
 		.filter({ hasText: "Anything to ask the author?" });
 	await expect(onHead).toBeVisible();
+	// The post's record (agent-comment-posted) is what PS1 shows Posted
+	// from: leaving before it is written cuts the press short (the gh post
+	// may have landed, the browser never saw its answer), and PS1's box,
+	// which can't post, never resends it.
+	const recorded = page.waitForResponse(
+		(r) =>
+			r.request().method() === "POST" &&
+			/\/agent\/threads\/[^/]+\/posted$/.test(new URL(r.url()).pathname),
+	);
 	await addButton(onHead).click();
-	await expect.poll(() => newThreadPosts(p).length).toBe(2);
+	expect((await recorded).ok()).toBe(true);
+	expect(newThreadPosts(p)).toHaveLength(2);
 	// PS1 lists only threads published before PS2 started: not the joined
 	// one, so the conversation shows where it was asked, Posted.
 	await page.goto(reviewPage(s.url, "files", "ps=1"));
