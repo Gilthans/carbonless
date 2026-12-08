@@ -4454,6 +4454,10 @@ describe("FileDiff: the Advanced setting's cluster layout controls (CAR-240)", (
  * image), with the answer, a spinner holding its place.
  */
 describe("FileDiff: the since view's file-level rows while the answer is out (CAR-503)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
 	const mode: ClusterView = {
 		...cluster("mode"),
 		kind: "file",
@@ -4520,6 +4524,23 @@ describe("FileDiff: the since view's file-level rows while the answer is out (CA
 		});
 		update({ sincePending: false, sinceInfo: info(true) });
 		expect(modeRow()).toBeInTheDocument();
+	});
+
+	it("no interdiff (every change new): the row shows, as the hunks say", async () => {
+		setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			{ ...hunks, fileLevelShown: true },
+			"clusters",
+			{ since: 1, sinceInterdiff: "unavailable", sinceInfo: info(false) },
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(
+			await screen.findByText("Mode changed 100644 → 100755"),
+		).toBeInTheDocument();
+		expect(
+			screen.getAllByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toHaveLength(2);
 	});
 
 	it("an image (no hunks read): a spinner holds the row's place until the answer says", async () => {
