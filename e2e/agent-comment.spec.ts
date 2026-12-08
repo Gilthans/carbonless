@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import {
+	release,
 	reviewThread,
 	type Scenario,
 	threadComment,
@@ -803,4 +804,88 @@ test("an earlier patch set that doesn't list the joined thread shows the convers
 		.filter({ hasText: "Anything to ask the author?" });
 	await expect(card).toBeVisible();
 	await expect(box(card)).toContainText("Posted");
+});
+
+test("Add review comment cut short by leaving for an earlier patch set without its lines: that patch set's box shows it on its way, then Posted, posted once", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: ANSWER }] },
+	});
+	// A mark starts PS1.
+	const section = await openFile(page, s.url, CALC);
+	await marksReady(page, section);
+	await section
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await marksStored(page);
+	// A push adding a file PS1 hasn't, viewed: asked on its line 1.
+	const NEW = "src/new.ts";
+	p.moveHead({
+		message: "new file",
+		files: { [NEW]: "export const n = 1;\n" },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		{ timeout: 30_000 },
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	const since = fileSection(page, NEW);
+	await since.getByRole("button", { name: "Expand file" }).click();
+	const onHead = await ask(page, since, 1, "Anything to ask the author?");
+	await expect(box(onHead)).toHaveCount(1);
+	// Asked before PS2 starts (PS1 lists it); a mark starts PS2, whose
+	// head the box posts on.
+	await since
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first()
+		.click();
+	await expect(page.getByTestId("ps-node-ps2")).toBeVisible({
+		timeout: 30_000,
+	});
+	// The reviewed file folds: open again, its card on line 1.
+	await since.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		onHead.or(row(since, 1).getByTestId("agent-bubble")),
+	).toBeVisible();
+	if (!(await onHead.isVisible())) {
+		await row(since, 1).getByTestId("agent-bubble").click();
+	}
+	await expect(addButton(onHead)).not.toHaveAttribute("aria-disabled", "true");
+	// GitHub holds the post: the page leaves before its answer.
+	p.editScenario((sc) => {
+		sc.hold = ["comment"];
+	});
+	await addButton(onHead).click();
+	await expect.poll(() => newThreadPosts(p).length).toBe(1);
+	await page.goto(reviewPage(s.url, "files", "ps=1"));
+	// PS1 hasn't the file: the conversation is listed outside. Its box
+	// posts on the review's head from any view, so it takes the press up
+	// again (the server finds the first one): on its way, never the plain
+	// box, "may have landed" nor Posted yet (CAR-502).
+	const card = page
+		.getByTestId("agent-not-in-comparison")
+		.getByTestId("agent-outside")
+		.filter({ hasText: "Anything to ask the author?" });
+	await expect(card).toBeVisible({ timeout: 30_000 });
+	await expect(box(card)).toHaveAttribute("aria-busy", "true");
+	await expect(box(card).getByRole("alert")).toHaveCount(0);
+	await expect(box(card)).not.toContainText("Posted");
+	// It lands: Posted there, posted once.
+	release(p.scenarioPath, "comment");
+	await expect(box(card)).toContainText("Posted", { timeout: 30_000 });
+	expect(newThreadPosts(p)).toHaveLength(1);
+	expect(
+		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
+	).toHaveLength(1);
 });

@@ -767,7 +767,12 @@ head branch (`deleteRef`), each on one press of its button
   exactly what may have landed. Posted shows only after GitHub's answer, and
   is kept in the agent ref (`agent-comment-posted`); until that record is
   written, the browser keeps the post, shows it Posted and writes the record
-  on a later load.
+  on a later load. A press a page left before GitHub answered is resent on
+  the next load, from any view (an earlier patch set's too: the box posts
+  on the review's head). Where the box can't post at all (its lines gone
+  or untraced), crb looks for the press on GitHub instead, never posting:
+  found, it is Posted; GitHub having none, the box is as before the press
+  (CAR-502).
   The agent has no tool to post; a refusal is never retried by itself.
   **A posted comment ties the conversation to its thread** (the owner,
   2026-11-22: "I'd like it to be tied together, instead of just another

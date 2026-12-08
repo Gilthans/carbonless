@@ -1311,6 +1311,14 @@ export async function buildApp(
 					};
 				}
 			});
+			// The thread a post under a client id started, found, never posted
+			// (CAR-502): a box that can't post, for a press cut short.
+			review.get<{ Params: { clientId: string } }>(
+				"/threads/started/:clientId",
+				async (request) => ({
+					answer: await sessionOf(request).findThread(request.params.clientId),
+				}),
+			);
 			review.post<{ Params: { threadId: string } }>(
 				"/threads/:threadId/replies",
 				(request) => {

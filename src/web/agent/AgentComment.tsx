@@ -58,6 +58,7 @@ import {
 	type CommentPlace,
 	commentPlace,
 	dropKeptPosted,
+	findAgentComment,
 	keptOf,
 	opensThreadCard,
 	type PostingThread,
@@ -228,6 +229,8 @@ function usePlace(thread: PostingThread, clientId: string): CommentPlace {
 type Phase =
 	| { kind: "ready" }
 	| { kind: "sending" }
+	/** A press an earlier page left on its way, looked for on GitHub. */
+	| { kind: "finding" }
 	| { kind: "refused"; why: string }
 	| { kind: "doubt" };
 
@@ -264,7 +267,7 @@ function CommentBox(props: {
 	const place = usePlace(thread, clientId);
 	const writes = useWritesOn();
 	const [phase, setPhase] = useState<Phase>({ kind: "ready" });
-	const sending = phase.kind === "sending";
+	const sending = phase.kind === "sending" || phase.kind === "finding";
 	// Markdown the reviewer didn't write: read first (CAR-202).
 	const box = useRef<HTMLTextAreaElement>(null);
 	const view = useWritePreview({ initial: "preview", text, box });
@@ -348,6 +351,23 @@ function CommentBox(props: {
 		const resend = takeResend(clientId);
 		if (resend) send(resend.body, resend);
 	}, [posted, postable, clientId, send]);
+	// Where it can't post at all (its lines gone, untraced; CAR-502): such
+	// a press is looked for on GitHub instead, Posted when it landed.
+	const looks = writes && place.kind === "off" && sentBody !== null;
+	const ready = phase.kind === "ready";
+	useEffect(() => {
+		if (posted || !looks || !ready) return;
+		const found = findAgentComment(client, { thread, message, block });
+		if (!found) return;
+		setPhase({ kind: "finding" });
+		found.then(
+			(p) => {
+				if (p) setPostedNow(p);
+				setPhase({ kind: "ready" });
+			},
+			() => setPhase({ kind: "doubt" }),
+		);
+	}, [posted, looks, ready, client, thread, message, block]);
 	// Posted on an earlier load whose record didn't land: written now.
 	useEffect(() => {
 		if (!keptPosted) return;
@@ -492,7 +512,9 @@ function CommentBox(props: {
 					className="flex items-start gap-1.5 text-sm text-warn break-words"
 				>
 					<AlertIcon size={14} aria-hidden className="mt-0.5 shrink-0" />
-					May have landed; press again to check
+					{postable
+						? "May have landed; press again to check"
+						: "May have landed"}
 				</p>
 			)}
 			{why ? (
