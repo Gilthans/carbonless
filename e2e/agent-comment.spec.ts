@@ -925,7 +925,7 @@ async function placedOnNewHead(page: Page, url: string, p: Pr) {
  * (the request still reaches crb); back, the conversation's placements
  * fail, so the box can't post (CAR-502). The card again.
  */
-async function cutShortWhereItCantPost(page: Page, card: Locator) {
+async function cutShortWhereItCantPost(page: Page, p: Pr, card: Locator) {
 	// crb gets the post; the page never sees its answer.
 	await page.route(/\/api\/r\/[^/]+\/threads$/, async (route) => {
 		if (route.request().method() !== "POST") return route.fallback();
@@ -937,6 +937,8 @@ async function cutShortWhereItCantPost(page: Page, card: Locator) {
 	await addButton(card).click();
 	await sent;
 	// The route stays: let go, a held request would be sent again.
+	// crb has the post (GitHub too, held or refused) before the reload.
+	await expect.poll(() => newThreadPosts(p).length).toBe(1);
 	// The lines can't be traced to the head now: the box is off.
 	await page.route(/\/agent\/placements\?/, (route) =>
 		route.fulfill({ status: 500, body: '{"error":"down"}' }),
@@ -973,13 +975,13 @@ test("Add review comment cut short, back where its box can't post: looked for on
 	p.editScenario((sc) => {
 		sc.hold = ["comment"];
 	});
-	const back = await cutShortWhereItCantPost(page, card);
+	const back = await cutShortWhereItCantPost(page, p, card);
 	await expect(back).toBeVisible({ timeout: 30_000 });
 	await expect(box(back)).toHaveAttribute("aria-busy", "true");
 	await expect(box(back).getByRole("alert")).toHaveCount(0);
 	await expect(box(back)).not.toContainText("Posted");
 	// Nothing resends it: it can't post here.
-	await expect.poll(() => newThreadPosts(p).length).toBe(1);
+	expect(newThreadPosts(p)).toHaveLength(1);
 	// It lands: found, Posted, its record written (the conversation then
 	// joins the new thread, CAR-236), posted once.
 	const recorded = page.waitForResponse(
@@ -995,6 +997,12 @@ test("Add review comment cut short, back where its box can't post: looked for on
 		text: SUGGESTED,
 	});
 	expect(newThreadPosts(p)).toHaveLength(1);
+	// On screen: Posted, where the conversation now is (the new GitHub
+	// thread's agent panel, CAR-236), the placements back.
+	await page.unroute(/\/agent\/placements\?/);
+	await expect(box((await joinedPanel(page, s.url)).panel)).toContainText(
+		"Posted",
+	);
 	expect(
 		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
 	).toHaveLength(1);
@@ -1017,7 +1025,7 @@ test("Add review comment cut short and refused by GitHub, back where its box can
 	p.editScenario((sc) => {
 		sc.failNext = { op: "comment", status: 403, message: "Not allowed here" };
 	});
-	const back = await cutShortWhereItCantPost(page, card);
+	const back = await cutShortWhereItCantPost(page, p, card);
 	await expect(back).toBeVisible({ timeout: 30_000 });
 	const text = await write(back);
 	await expect(text).toBeEditable({ timeout: 30_000 });
