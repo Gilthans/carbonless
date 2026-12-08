@@ -430,8 +430,11 @@ describe("/mcp", () => {
 				machine: "devbox",
 			},
 		});
+		// Nothing waits: the watch line again, the very one attach gave
+		// (CAR-495: a session that lost it rejoins with its token alone).
 		expect((await call(client, "next", { token: a.token })).value).toEqual({
 			none: true,
+			watch: a.watch,
 		});
 		const all = await call(client, "threads", { token: a.token });
 		expect(all.value.threads).toHaveLength(1);
@@ -1892,6 +1895,10 @@ describe("/mcp", () => {
 		// The token works like a joined session's.
 		const t = await call(right, "threads", { token: ok.value.token });
 		expect(t.error).toBe(false);
+		// Nothing waits: no watch line for crb's own agent.
+		expect(
+			(await call(right, "next", { token: ok.value.token })).value,
+		).toEqual({ none: true });
 	});
 
 	it("skills stores an invited session's list (CAR-251)", async () => {
@@ -2273,6 +2280,37 @@ describe("/mcp", () => {
 			w.ac.abort();
 		});
 
+		it("a session away lets its review close as idle; its watcher reopens it from joined.json on the same token (S4)", async () => {
+			const client = await connect();
+			const a = await join(client);
+			const w = await watcher(a.token);
+			await vi.waitFor(async () =>
+				expect((await status()).state).toBe("ready"),
+			);
+			w.ac.abort();
+			await vi.waitFor(async () =>
+				expect((await status()).state).toBe("reconnecting"),
+			);
+			// Past the grace window and the registry's idle time: away, and closed.
+			vi.useFakeTimers({ toFake: ["Date"] });
+			try {
+				vi.setSystemTime(Date.now() + 31 * 60_000);
+				// (No page read first: it would count as a use.)
+				await registry.sweep();
+				expect(registry.peek(id)).toBeUndefined();
+				// The session reconnects: the review opens again, still joined.
+				const back = await watcher(a.token);
+				expect(back.res.status).toBe(200);
+				expect(registry.peek(id)).toBeDefined();
+				await vi.waitFor(async () =>
+					expect((await status()).state).toBe("ready"),
+				);
+				back.ac.abort();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it("a dropped watcher (not delivering) makes the session reconnecting", async () => {
 			const client = await connect();
 			const a = await join(client);
@@ -2284,6 +2322,104 @@ describe("/mcp", () => {
 			await vi.waitFor(async () =>
 				expect((await status()).state).toBe("reconnecting"),
 			);
+		});
+	});
+
+	describe("the approval wait (CAR-495)", () => {
+		/** The wait's held GET, as curl would hold it: its status and whole body. */
+		const waitFor = async (review: string, request: string) => {
+			const res = await fetch(
+				`http://${host}/mcp/attach-wait/${review}/${request}`,
+			);
+			return { status: res.status, body: res.text() };
+		};
+		const ask = async (client: Client) => {
+			const r = await call(client, "attach", { review: link(), name: "s" });
+			expect(r.value.state).toBe("pending");
+			return r.value as { request: string; wait: string; message: string };
+		};
+
+		it("attach hands out the wait line (no token, no header); it holds until Approve, then says approved; attach collects the token", async () => {
+			const client = await connect();
+			const r = await ask(client);
+			expect(r.wait).toContain(
+				`'http://${host}/mcp/attach-wait/${id}/${r.request}'`,
+			);
+			expect(r.wait).not.toContain("Authorization");
+			expect(r.message).toMatch(/background/);
+			const w = await waitFor(id, r.request);
+			expect(w.status).toBe(200);
+			let settled = false;
+			void w.body.then(() => {
+				settled = true;
+			});
+			await vi.waitFor(async () =>
+				expect((await status()).joinRequest?.id).toBe(r.request),
+			);
+			expect(settled).toBe(false);
+			await api(`/agent/join/${r.request}`, "POST", { approve: true });
+			const line = (await w.body).trim();
+			expect(line).toBe(
+				`carbonless: the reviewer approved your join to acme/widget#12. Call attach with request ${r.request} now.`,
+			);
+			const a = await call(client, "attach", {
+				review: link(),
+				name: "s",
+				request: r.request,
+			});
+			expect(a.value.state).toBe("approved");
+			expect(line).not.toContain(a.value.token as string);
+			expect(line).not.toContain((a.value.token as string).split(".")[1]);
+			// Asked again after the token was collected: still approved, no token.
+			const again = (await (await waitFor(id, r.request)).body).trim();
+			expect(again).toBe(line);
+			expect(a.value.instructions).toMatch(/run it again/);
+		});
+
+		it("says denied, and expired for a request replaced by a newer one", async () => {
+			const client = await connect();
+			const one = await ask(client);
+			const w1 = await waitFor(id, one.request);
+			await vi.waitFor(async () =>
+				expect((await status()).joinRequest?.id).toBe(one.request),
+			);
+			await api(`/agent/join/${one.request}`, "POST", { approve: false });
+			expect((await w1.body).trim()).toMatch(
+				/^carbonless: the reviewer denied your join to acme\/widget#12\./,
+			);
+			const two = await ask(client);
+			const w2 = await waitFor(id, two.request);
+			await vi.waitFor(async () =>
+				expect((await status()).joinRequest?.id).toBe(two.request),
+			);
+			await ask(client);
+			expect((await w2.body).trim()).toBe(
+				"carbonless: your join request to acme/widget#12 expired. Call attach again to ask again.",
+			);
+		});
+
+		it("refuses a request it doesn't know, another review's id, a review not open, or a malformed one (404)", async () => {
+			const client = await connect();
+			const r = await ask(client);
+			const other = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+			const peek = vi.spyOn(registry, "peek");
+			const get = vi.spyOn(registry, "get");
+			for (const [review, request] of [
+				[id, other],
+				[other, r.request],
+				[id, "../x"],
+				[id, r.request.toUpperCase()],
+				["nope", r.request],
+			] as const) {
+				const res = await fetch(
+					`http://${host}/mcp/attach-wait/${review}/${request}`,
+				);
+				expect(res.status, `${review}/${request}`).toBe(404);
+				expect(await res.text()).not.toMatch(/carbonless:/);
+			}
+			// A review not open is never opened by a wait.
+			expect(get).not.toHaveBeenCalled();
+			expect(peek).toHaveBeenCalledWith(other);
 		});
 	});
 
@@ -2315,6 +2451,13 @@ describe("/mcp", () => {
 			expect(a.value.watch).toContain(
 				`'http://${host}/mcp/watch/${id}?key=k3y_9'`,
 			);
+			expect(r.value.wait).toContain(
+				`'http://${host}/mcp/attach-wait/${id}/${r.value.request}?key=k3y_9'`,
+			);
+			const bareWait = await fetch(
+				`http://${host}/mcp/attach-wait/${id}/${r.value.request}`,
+			);
+			expect(bareWait.status).toBe(401);
 		});
 
 		it("a POST from another origin is refused", async () => {

@@ -14,7 +14,9 @@ export type AgentState =
 	| "busy"
 	| "error"
 	| "elsewhere"
-	| "reconnecting";
+	| "reconnecting"
+	/** A joined session's watcher is gone past its grace (since `seen`): its token stays good until Detach or JOIN.idleMs. */
+	| "away";
 
 export interface AgentIdentity {
 	name: string;
@@ -32,7 +34,7 @@ export interface JoinIdentity {
 	harness?: string;
 }
 
-/** Why a joined session left: its detach, the reviewer's Disconnect, its watcher gone, a newer join. */
+/** Why a joined session left: its detach, the reviewer's Disconnect, no contact for JOIN.idleMs (or never collected), a newer join. */
 export type JoinLeave = "detached" | "disconnected" | "lost" | "replaced";
 
 export type ActivityKind =
@@ -486,10 +488,12 @@ export const JOIN = {
 	attachWaitMs: 20_000,
 	/** The watcher's keep-alive byte. */
 	keepAliveMs: 15_000,
-	/** No watcher this long (and nothing handed out): the session is lost. */
+	/** No watcher this long (and nothing handed out): reconnecting turns to away. */
 	graceMs: 60_000,
-	/** A thread handed out (or a question delivered) with no reply and no watcher this long: lost. */
+	/** A thread handed out (or a question delivered) with no reply and no watcher this long: busy turns to away. */
 	busyMs: 600_000,
+	/** No contact at all (no watcher, no tool call) this long: the join ends as lost, its token revoked. */
+	idleMs: 7 * 24 * 60 * 60_000,
 	/** An ACP turn running at Approve gets this long, then is cancelled. */
 	acpStopMs: 30_000,
 } as const;

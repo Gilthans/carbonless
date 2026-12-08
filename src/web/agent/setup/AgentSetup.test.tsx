@@ -19,7 +19,7 @@ import {
 	type AgentStatus,
 	type AgentThread,
 } from "../../../shared/agent";
-import { mcpLine } from "../api";
+import { mcpLine, rejoinLine } from "../api";
 import { closeReviewDrawer, isReviewDrawerOpen } from "../drawerStore";
 import {
 	closeAgentSetup,
@@ -407,6 +407,84 @@ describe("AgentSetup: Invite", () => {
 		expect(
 			await within(dialog).findByRole("heading", { name: "Review Agent" }),
 		).toBeTruthy();
+	});
+});
+
+describe("AgentSetup: Invite, the joined session away (CAR-495)", () => {
+	const away = (s: Partial<AgentStatus> = {}) =>
+		status({
+			state: "away",
+			via: "mcp",
+			connected: true,
+			joined: JOINED,
+			agent: { name: JOINED.name, version: "Claude Code", via: "mcp" },
+			seen: new Date(Date.now() - 12 * 60_000).toISOString(),
+			...s,
+		});
+
+	it("shows the session lost its watch and since when, in place of Invite's steps", async () => {
+		current = away();
+		const { dialog } = await opened(openInviteSetup);
+		const view = await within(dialog).findByTestId("join-away");
+		expect(within(dialog).getByRole("heading").textContent).toContain(
+			"Setup Review Agent",
+		);
+		expect(view.textContent).toContain(JOINED.name);
+		expect(within(view).getByTestId("join-away-what").textContent).toMatch(
+			/^Lost its watch · 12 minutes ago$/,
+		);
+		// Invite's steps make way for it.
+		expect(within(dialog).queryByTestId("join-request-none")).toBeNull();
+		expect(within(dialog).queryByText("One-time setup")).toBeNull();
+	});
+
+	it("the rejoin line names the review and carries no token or key", () => {
+		const line = rejoinLine(
+			"http://100.64.1.2:4801",
+			"01k9e6m2q8x4v7c3n5b0h1j2t6",
+		);
+		expect(line).toBe(
+			"your carbonless watcher for http://100.64.1.2:4801/r/01k9e6m2q8x4v7c3n5b0h1j2t6 stopped: run your watch command again in the background (your token is still valid; if you lost the command, call crb's next tool with your token: it returns watch)",
+		);
+		expect(line).not.toMatch(/key=|Bearer/);
+	});
+
+	it("Revoke & Invite Another Session detaches (a spinner meanwhile), then the regular Invite", async () => {
+		current = away();
+		let release!: () => void;
+		writes.detach = () =>
+			new Promise<void>((r) => {
+				release = r;
+			});
+		const { user, dialog, client } = await opened(openInviteSetup);
+		const revoke = await within(dialog).findByRole("button", {
+			name: "Revoke & Invite Another Session",
+		});
+		await user.click(revoke);
+		await waitFor(() => expect(names(writes.log)).toEqual(["postAgentDetach"]));
+		expect(revoke).toBeDisabled();
+		expect(revoke.getAttribute("aria-busy")).toBe("true");
+		expect(revoke.getAttribute("aria-label")).toBe("Revoking…");
+		// The spinner takes the icon's place at its size: nothing moves.
+		const spinner = revoke.querySelector<HTMLElement>("[data-spinner]");
+		expect(spinner?.style.width).toBe("16px");
+		expect(revoke.querySelector("svg.octicon-x")).toBeNull();
+		current = status({
+			left: { ...JOINED, why: "disconnected", at: SINCE },
+		});
+		release();
+		await client.invalidateQueries({ queryKey: ["agent"] });
+		expect(await within(dialog).findByTestId("join-request-none")).toBeTruthy();
+		expect(within(dialog).queryByTestId("join-away")).toBeNull();
+	});
+
+	it("listening or reconnecting again: the connected view, not the away one", async () => {
+		current = away({ state: "reconnecting" });
+		const { dialog } = await opened(openInviteSetup);
+		expect(
+			await within(dialog).findByRole("heading", { name: "Review Agent" }),
+		).toBeTruthy();
+		expect(within(dialog).queryByTestId("join-away")).toBeNull();
 	});
 });
 

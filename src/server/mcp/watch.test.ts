@@ -11,9 +11,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture";
 import {
+	approvalWaitCommand,
+	loop,
 	parseSessionToken,
 	sessionToken,
 	UnsafeKeyError,
+	WAIT_REFUSED,
+	WAIT_UNREACHABLE,
 	WATCH_TRIES,
 	watchCommand,
 } from "./watch";
@@ -159,6 +163,102 @@ describe("the watch command", () => {
 			);
 		}
 		expect(() => watchCommand(ORIGIN, "../etc", TOKEN, null)).toThrow(/id/);
+	});
+
+	describe("the approval wait (CAR-495)", () => {
+		const REQUEST = "01kbq3z7d2e8f9g0h1j2k3m4n5";
+		const wait = (key: string | null = null) =>
+			approvalWaitCommand(ORIGIN, ID, REQUEST, key);
+		const APPROVED = `carbonless: the reviewer approved your join to acme/widget#12. Call attach with request ${REQUEST} now.`;
+
+		it("passes curl only the connect timeout and its URL: no header, no token", () => {
+			const { args } = runIt(wait("k3y_-Z9"), [`0 ${APPROVED}`]);
+			expect(args).toEqual([
+				"-sfN",
+				"--connect-timeout",
+				"10",
+				`${ORIGIN}/mcp/attach-wait/${ID}/${REQUEST}?key=k3y_-Z9`,
+			]);
+			expect(wait("k3y_-Z9")).not.toContain("Authorization");
+			expect(wait()).not.toContain(SECRET);
+		});
+
+		it("prints crb's one line (approved, denied or expired) after dropped streams, exit 0", () => {
+			for (const line of [
+				APPROVED,
+				"carbonless: the reviewer denied your join to acme/widget#12. Don't ask again unless they tell you to.",
+				"carbonless: your join request to acme/widget#12 expired. Call attach again to ask again.",
+			]) {
+				const r = runIt(wait(), ["18", "52", `0 ${line}`]);
+				expect(r).toMatchObject({ code: 0, out: `${line}\n`, calls: 3 });
+				rmSync(join(bin, "count"));
+			}
+		});
+
+		it("a 4xx and an unreachable crb end with a carbonless line of its own (exit 3, 4)", () => {
+			expect(runIt(wait(), ["22"])).toMatchObject({
+				code: 3,
+				out: `${WAIT_REFUSED}\n`,
+				calls: 1,
+			});
+			rmSync(join(bin, "count"));
+			const plan = Array.from({ length: WATCH_TRIES + 5 }, () => "7");
+			expect(runIt(wait(), plan)).toMatchObject({
+				code: 4,
+				out: `${WAIT_UNREACHABLE}\n`,
+				calls: WATCH_TRIES,
+			});
+			for (const line of [WAIT_REFUSED, WAIT_UNREACHABLE]) {
+				expect(line).toMatch(/^carbonless: [^'\\\n]+$/);
+			}
+		});
+
+		it("a fixed line that could end its single quotes is refused when the line is built", () => {
+			for (const line of [
+				"carbonless: it's down",
+				"carbonless: a\\b",
+				"carbonless: a\nb",
+			]) {
+				expect(() => loop("'x'", { refused: line }), line).toThrow(/Unsafe/);
+				expect(() => loop("'x'", { gaveUp: line }), line).toThrow(/Unsafe/);
+			}
+			expect(loop("'x'", { refused: WAIT_REFUSED })).toContain(WAIT_REFUSED);
+		});
+
+		it("refuses a key, origin, review id or request that could leave the quotes", () => {
+			for (const key of ["k'; touch /tmp/pwned; '", "a b", "a$(id)", ""]) {
+				expect(
+					() => approvalWaitCommand(ORIGIN, ID, REQUEST, key),
+					key,
+				).toThrow(UnsafeKeyError);
+			}
+			for (const request of [
+				`${REQUEST.slice(0, -1)}'`,
+				"x",
+				`${REQUEST}/../x`,
+				REQUEST.toUpperCase(),
+				`${REQUEST.slice(0, -1)}$(id)`,
+				`${REQUEST.slice(0, -1)}u`,
+			]) {
+				expect(
+					() => approvalWaitCommand(ORIGIN, ID, request, null),
+					request,
+				).toThrow(/request/);
+			}
+			for (const origin of [
+				"http://evil'$(id)'",
+				"http://a b",
+				"http://host/p",
+			]) {
+				expect(
+					() => approvalWaitCommand(origin, ID, REQUEST, null),
+					origin,
+				).toThrow(/origin/);
+			}
+			expect(() =>
+				approvalWaitCommand(ORIGIN, "../etc", REQUEST, null),
+			).toThrow(/id/);
+		});
 	});
 
 	it("parses only well-formed tokens", () => {

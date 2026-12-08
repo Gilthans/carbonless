@@ -1,5 +1,6 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import type { LayoutEdit } from "../shared/layout";
+import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge";
 import type {
 	MoveAnswer,
 	MoveRequest,
@@ -895,7 +896,7 @@ export const AGENT_PLACEMENTS_KEY = ["agent-placements"] as const;
  * can delete a thread, and its conversation then shows as an orphan span
  * (the server's join), not under a card that is gone.
  */
-export const invalidateAgentThreads = (client: QueryClient) =>
+const invalidateAgentThreads = (client: QueryClient) =>
 	Promise.all([
 		client.invalidateQueries({ queryKey: AGENT_THREADS_KEY }),
 		client.invalidateQueries({ queryKey: AGENT_PLACEMENTS_KEY }),
@@ -1095,3 +1096,78 @@ export const contextQuery = (
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
 	});
+
+/** How long a merge read waits before asking again while GitHub computes. */
+const MERGE_COMPUTING_MS = 5_000;
+/** How many times it asks again while GitHub computes (then the head check's pace). */
+const MERGE_COMPUTING_TRIES = 6;
+
+/**
+ * What the merge banner offers (CAR-454), read on the head check's pace
+ * (on load, every 5 minutes and on focus) and again on Refresh; a few
+ * times more, briefly, while GitHub is still working out mergeability.
+ */
+/** The merge banner's facts; `fresh`: a new GitHub read, not the server's shared one. */
+export const fetchMergeFacts = (fresh = false) =>
+	request<MergeFacts>(fresh ? "/api/merge?fresh=1" : "/api/merge");
+
+export const mergeQuery = queryOptions({
+	queryKey: ["merge"],
+	queryFn: () => fetchMergeFacts(),
+	staleTime: 30_000,
+	// Its own pace asks again; retries would only knock on a crb that is
+	// down (an update's restart) for seconds after.
+	retry: false,
+	// Closed, or merged with nothing left to do: nothing can change.
+	refetchOnWindowFocus: (query) => !query.state.data?.final,
+	refetchInterval: (query) => {
+		if (query.state.data?.final) return false;
+		// Answers in a row that said "computing" (a settled one starts over).
+		if (!query.state.data?.computing) computingAnswers = 0;
+		else if (query.state.dataUpdatedAt !== computingAt) {
+			computingAt = query.state.dataUpdatedAt;
+			computingAnswers++;
+		}
+		return query.state.data?.computing &&
+			computingAnswers <= MERGE_COMPUTING_TRIES
+			? MERGE_COMPUTING_MS
+			: 300_000;
+	},
+});
+// Module state: a page shows one review for its life (bindReview).
+let computingAnswers = 0;
+let computingAt = 0;
+
+/** One merge write on the reviewer's click: the facts after it. */
+export const postMerge = (req: MergeRequest) =>
+	post<MergeFacts>("/api/merge", req);
+
+/** Remembers the reviewer's merge choices on this repo. */
+export const postMergePrefs = (prefs: MergePrefs) =>
+	post<null>("/api/merge/prefs", prefs);
+
+/**
+ * Reads the PR from GitHub again, as the header's Refresh does: the
+ * session, then the overview, the review and the verdict.
+ */
+export async function refreshReview(client: QueryClient): Promise<SessionInfo> {
+	await client.cancelQueries({ queryKey: ["overview-revalidate"] });
+	const info = await postRefresh();
+	client.setQueryData(sessionQuery.queryKey, info);
+	await afterRefresh(client);
+	return info;
+}
+
+/** What a Refresh reads again once the session is back (App's and refreshReview). */
+export function afterRefresh(client: QueryClient) {
+	// A thread deleted on GitHub shows its conversation as a span. Not
+	// waited for: placements can take a while.
+	void invalidateAgentThreads(client);
+	return Promise.all([
+		client.invalidateQueries({ queryKey: overviewQuery.queryKey }),
+		client.invalidateQueries({ queryKey: REVIEW_KEY }),
+		// Read only once the tab has shown (refetched only if so).
+		client.invalidateQueries({ queryKey: verdictQuery.queryKey }),
+		client.invalidateQueries({ queryKey: mergeQuery.queryKey }),
+	]);
+}

@@ -802,7 +802,9 @@ export class AgentHost {
 					? "ready"
 					: presence === "busy"
 						? "busy"
-						: "reconnecting",
+						: presence === "away"
+							? "away"
+							: "reconnecting",
 			agent: {
 				name: joined.name,
 				version: joined.harness ?? "",
@@ -810,7 +812,9 @@ export class AgentHost {
 				machine: joined.machine,
 			},
 			since: joined.since,
-			...(handed
+			// Away: no "answering" on its thread (the hand-out stays, so
+			// `next` gives it back on reconnect).
+			...(handed && presence !== "away"
 				? {
 						answering: {
 							thread: handed.thread,

@@ -10,6 +10,7 @@ import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
 import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
+import { relativeTime } from "../RelativeTime";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { agentStatusQuery, agentThreadsQuery, useAgentOn } from "./api";
@@ -20,7 +21,7 @@ import {
 	useReviewDrawerOpen,
 } from "./drawerStore";
 import { useReviewConversation } from "./reviewConversation";
-import { openAgentSetupOver } from "./setupStore";
+import { openAgentSetupOver, setAgentSetupTab } from "./setupStore";
 import { unseenMessages } from "./threadAgent";
 
 /**
@@ -42,14 +43,18 @@ export function agentDot(status: AgentStatus): string {
 		gap === "starting" ||
 		status.state === "starting" ||
 		status.state === "busy" ||
-		status.state === "reconnecting"
+		status.state === "reconnecting" ||
+		status.state === "away"
 	)
 		return "bg-warn";
 	return "bg-unreviewed";
 }
 
-/** What the chip's tooltip says of the status. */
-export function agentTip(status: AgentStatus): string {
+/** What the chip's tooltip says of the status; `now` for an away session's "since". */
+export function agentTip(
+	status: AgentStatus,
+	now: number = Date.now(),
+): string {
 	const who = status.agent
 		? `${status.agent.name}${status.agent.version ? ` ${status.agent.version}` : ""}`
 		: "";
@@ -58,6 +63,11 @@ export function agentTip(status: AgentStatus): string {
 		const name = status.joined.name;
 		if (status.state === "busy") return `${name} · answering`;
 		if (status.state === "reconnecting") return `${name} · reconnecting`;
+		if (status.state === "away") {
+			return status.seen
+				? `${name} · away · ${relativeTime(new Date(status.seen), now)}`
+				: `${name} · away`;
+		}
 		return `${name} · listening`;
 	}
 	const gap = spawnGap(status);
@@ -149,7 +159,9 @@ function useAgentSync(
  * drawer alone: an agent is connected to this review (`connected`: a
  * spawned agent's process up, even after a failed turn, or a joined
  * session), or on its way (starting, reconnecting, another server
- * answering, a spawn whose runner isn't up yet). Otherwise the drawer
+ * answering, a spawn whose runner isn't up yet). A joined session that is
+ * away (its watcher lost) opens the setup over it, on Invite: its rejoin
+ * view (CAR-495). Otherwise the drawer
  * opens with the agent setup on top of it, so that once the setup is done
  * the conversation is there: an agent that failed with none live
  * (crashed, failed to start), stopped or never joined, configured or not;
@@ -157,6 +169,7 @@ function useAgentSync(
  */
 export function chipOpensDrawer(status: AgentStatus | undefined): boolean {
 	if (!status) return false;
+	if (status.state === "away") return false;
 	if (status.connected) return true;
 	if (status.state === "error" || status.error) return false;
 	if (status.state === "off") return spawnGap(status) === "starting";
@@ -195,7 +208,11 @@ export const openSetupOverDrawer = (): void =>
 /** Opens what the status says: the drawer, with the setup over it when no agent is connected. */
 const openForStatus = (status: AgentStatus | undefined): void => {
 	openReviewDrawer();
-	if (!chipOpensDrawer(status)) openSetupOverDrawer();
+	if (!chipOpensDrawer(status)) {
+		// Away: the rejoin view is Invite's.
+		if (status?.state === "away") setAgentSetupTab("invite");
+		openSetupOverDrawer();
+	}
 };
 
 /**

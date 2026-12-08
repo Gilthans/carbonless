@@ -20,6 +20,7 @@ import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { MergeBlock } from "../merge/MergeBlock";
 import {
 	BotIcon,
 	LabeledIcon,
@@ -269,7 +270,12 @@ function Blockers(props: {
 	const n = blockerCount(rows);
 	return (
 		<>
-			<StatusLine status={status} required={required} />
+			{/* Ready to merge takes the GitHub line's place (CAR-454); while
+			    there's nothing to merge, the line says why. */}
+			<MergeBlock
+				page="verdict"
+				replaces={<StatusLine status={status} required={required} />}
+			/>
 			{rows.length > 0 && (
 				<section
 					aria-labelledby={headingId}
