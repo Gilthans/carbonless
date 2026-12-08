@@ -568,12 +568,15 @@ describe("AcpAgent", () => {
 				interval: 20,
 			});
 			if (process.platform === "win32") {
-				// taskkill, then the sweep for what the tree was starting as it
-				// went (CAR-359), run as crb's child: never a bare taskkill /t.
+				// The checked tree kill (CAR-359, CAR-499), run as crb's child:
+				// never a bare taskkill /t.
 				expect(kills).toHaveBeenCalledWith(
 					expect.anything(),
-					expect.any(Number),
-					{ detached: false },
+					expect.objectContaining({
+						since: expect.any(Number),
+						bornBy: expect.any(Number),
+					}),
+					expect.not.objectContaining({ detached: true }),
 				);
 			}
 		}));
@@ -605,8 +608,11 @@ describe("AcpAgent", () => {
 			if (process.platform === "win32") {
 				expect(kills).toHaveBeenCalledWith(
 					expect.anything(),
-					expect.any(Number),
-					{ detached: false },
+					expect.objectContaining({
+						since: expect.any(Number),
+						bornBy: expect.any(Number),
+					}),
+					expect.not.objectContaining({ detached: true }),
 				);
 			}
 			releaseAcp(scenarioPath, "initialize");
@@ -1013,8 +1019,11 @@ describe("checkAgent", () => {
 			if (process.platform === "win32") {
 				expect(kills).toHaveBeenCalledWith(
 					expect.anything(),
-					expect.any(Number),
-					{ detached: false },
+					expect.objectContaining({
+						since: expect.any(Number),
+						bornBy: expect.any(Number),
+					}),
+					expect.not.objectContaining({ detached: true }),
 				);
 			}
 		}));

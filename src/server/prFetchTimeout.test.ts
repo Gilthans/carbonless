@@ -164,10 +164,10 @@ describe("a PR fetch GitHub never answers", () => {
 	};
 
 	/**
-	 * Waits for `state` to settle on checks that move fake time too: on
-	 * Windows the kill's sweep polls on setTimeout (winTree.ts settleDead),
-	 * which a bare await would leave stopped. taskkill and the sweep's
-	 * PowerShell take seconds on a loaded runner: 20 s of looking.
+	 * Waits for `state` to settle on checks that move fake time too (a
+	 * bare await would leave a timer stopped). On Windows the kill is the
+	 * sweep's PowerShell (winTree.ts), seconds on a loaded runner: 20 s of
+	 * looking.
 	 */
 	const settled = (state: { done: boolean }) =>
 		vi.waitFor(() => expect(state.done).toBe(true), { timeout: 20_000 });

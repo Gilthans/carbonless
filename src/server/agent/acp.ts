@@ -22,7 +22,13 @@ import { inheritedEnv } from "../git.js";
 import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
-import { killWindowsTree, TreeWatch } from "../winTree.js";
+import {
+	killTreesOnExit,
+	killWindowsTree,
+	type SpawnWindow,
+	type TreeRoot,
+	TreeWatch,
+} from "../winTree.js";
 import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
@@ -389,41 +395,57 @@ function crbMcpServer(
 
 /** Live agents' process groups: killed when crb exits. */
 const live = new Set<ChildProcess>();
-/** When each agent started: a Windows sweep's lower bound (winTree.ts). */
-const startedAt = new WeakMap<ChildProcess, number>();
+/** When each agent started: its Windows tree's spawn window (winTree.ts). */
+const startedAt = new WeakMap<ChildProcess, SpawnWindow>();
+/** Each agent's TreeWatch (Windows): its members, swept on crb's exit too. */
+const watches = new WeakMap<ChildProcess, TreeWatch>();
 let killOnExit = false;
+/** `at`: taken before the spawn; called once spawn() returned. */
 function track(child: ChildProcess, at: number): void {
-	startedAt.set(child, at);
+	startedAt.set(child, { since: at, bornBy: Date.now() });
 	live.add(child);
 	child.on("close", () => live.delete(child));
 	if (!killOnExit) {
 		killOnExit = true;
-		process.on("exit", () => {
-			// crb is on its way out: a Windows sweep runs on by itself.
-			for (const c of live) void signalGroup(c, "SIGKILL", true);
-		});
+		// crb is on its way out. Windows: one blocking look with the timed
+		// gits' trees, then every agent by its handle (killTreesSync).
+		if (WINDOWS)
+			killTreesOnExit(() =>
+				[...live].map((c) => {
+					const roots = watches.get(c)?.roots();
+					return {
+						child: c,
+						spawned: startedAt.get(c) ?? Date.now(),
+						...(roots ? { roots } : {}),
+					};
+				}),
+			);
+		else
+			process.on("exit", () => {
+				for (const c of live) void signalGroup(c, "SIGKILL");
+			});
 	}
 }
 
 /**
  * Signals the child's process group (its own tools too), else the child.
- * On Windows (no process groups or signals) the tree goes at once, else
- * killing a .cmd shim's cmd.exe would orphan the agent under it; then a
- * sweep for what the tree was starting as it went (winTree.ts, CAR-359),
- * run in the background: the promise settles once it is done (at once
- * elsewhere). `exiting`: crb is on its way out, so the sweep is started
- * detached and outlives it.
+ * On Windows (no process groups or signals) the whole tree goes, else
+ * killing a .cmd shim's cmd.exe would orphan the agent under it: found by
+ * a look, checked by start times, then what it was starting as it went
+ * (winTree.ts, CAR-359, CAR-499). The promise settles once that is done
+ * (at once elsewhere).
  */
 function signalGroup(
 	child: ChildProcess,
 	signal: NodeJS.Signals,
-	exiting = false,
+	/** Windows: its tree's members as known (TreeWatch.roots), swept too. */
+	roots: TreeRoot[] = [],
 ): Promise<void> {
 	if (WINDOWS) {
 		const { killed, swept } = killWindowsTree(
 			child,
 			startedAt.get(child) ?? Date.now(),
-			{ detached: exiting },
+			roots.length > 0 ? { roots } : {},
 		);
 		if (!killed) child.kill(signal);
 		return swept;
@@ -530,6 +552,7 @@ async function start(
 		WINDOWS && child.pid !== undefined
 			? new TreeWatch(child.pid, spawnedAt)
 			: null;
+	if (watch) watches.set(child, watch);
 	child.once("exit", () => {
 		const swept = watch?.exited();
 		if (swept !== null && swept !== undefined) opts.onSweep?.(swept);
@@ -537,7 +560,7 @@ async function start(
 	const kill = (signal: NodeJS.Signals) => {
 		watch?.signalled();
 		// Killed whether or not anyone takes the sweep.
-		const swept = signalGroup(child, signal);
+		const swept = signalGroup(child, signal, watch?.roots());
 		opts.onSweep?.(swept);
 	};
 	child.stderr?.on("data", (chunk: Buffer) => {
