@@ -698,6 +698,12 @@ it("unsaved work: Update asks first; crb back, Reload, and leaving asks as alway
 	const card = page.getByTestId("verdict-card-tab");
 	await card.getByRole("checkbox", { name: "Include a message" }).check();
 	await card.getByRole("textbox", { name: "Message" }).fill("Half a thought");
+	// The message is there before Update is asked about it: once on CI it
+	// was empty right after the fill (the textarea mounted ~40ms before),
+	// and the failure showed up later as "Update asked nothing" (CAR-494).
+	await expect(card.getByRole("textbox", { name: "Message" })).toHaveValue(
+		"Half a thought",
+	);
 	const asked: string[] = [];
 	page.once("dialog", (d) => {
 		asked.push(d.type());
