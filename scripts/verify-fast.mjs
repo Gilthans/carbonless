@@ -133,6 +133,14 @@ const E2E_MAP = [
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
 		["glossary"],
 	],
+	// Used in (CAR-382): an entry's places, its section and the card's count.
+	[
+		/^src\/web\/glossary\/usedIn\/|^e2e\/glossary-used-in\.spec\.ts$/,
+		["glossary-used-in", "glossary"],
+	],
+	// The pinned-right path scroller (CAR-382): the file headers' path and
+	// Used in's file headers.
+	[/^src\/web\/pinnedRight\.tsx?$/, ["files", "mobile", "glossary-used-in"]],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],

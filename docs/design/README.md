@@ -837,8 +837,9 @@ earlier events" (the Load more button's style) sits above the rail.
   verdict card, whose header is Overview's (the standing verdict a subtitle
   under the title), Global settings' sections (Overview's heading bar,
   `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
-  clear of Close, and its groups, small); Home's section labels take a
-  smaller `Flourish` pair.
+  clear of Close, and its groups, small) and the glossary entry's Used in
+  (small, `SMALL_FLOURISH`, its loading frame too); Home's section labels
+  take a smaller `Flourish` pair.
   Hidden from assistive tech; they shrink on a phone so a label never wraps.
 - **Calavera verdicts** (`src/web/brand/SkullIcon.tsx`): Approve, Comment and
   Request changes, and "You approved / commented / requested changes", show a

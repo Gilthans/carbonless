@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { codeFromHunk } from "../../../test/code-window";
 import type { FileView, ReviewThread } from "../../shared/types";
-import { landingFile, parseFilesSearch, threadTarget } from "./landing";
+import {
+	landingFile,
+	landingTarget,
+	parseFilesSearch,
+	threadTarget,
+} from "./landing";
 
 type Thread = ReviewThread;
 
@@ -161,5 +166,38 @@ describe("landingFile", () => {
 		expect(landingFile(files, { path: "a.ts" })?.index).toBe(0);
 		expect(landingFile(files, { path: "old.ts" })?.index).toBe(1);
 		expect(landingFile(files, { path: "gone.ts" })).toBeUndefined();
+	});
+});
+
+describe("landingTarget (CAR-382)", () => {
+	const a = { index: 0, path: "a.ts" } as FileView;
+	const gone = [{ index: 7, path: "g.ts" }];
+
+	it("a file of the diff, whatever the since answer", () => {
+		expect(landingTarget([a], gone, { path: "a.ts", line: 3 }, true)).toEqual({
+			file: a,
+		});
+	});
+
+	it("a line-less link to a gone file opens it", () => {
+		expect(landingTarget([a], gone, { path: "g.ts" }, false)).toEqual({
+			gone: gone[0],
+		});
+	});
+
+	it("a thread's or agent's link with a line to a gone file keeps the hint, and never waits", () => {
+		expect(
+			landingTarget([a], gone, { path: "g.ts", line: 2, side: "RIGHT" }, false),
+		).toEqual({});
+		expect(
+			landingTarget([a], [], { path: "g.ts", line: 2, side: "RIGHT" }, true),
+		).toEqual({});
+	});
+
+	it("a line-less path not in the diff waits for the since answer, then gives the hint", () => {
+		expect(landingTarget([a], [], { path: "g.ts" }, true)).toEqual({
+			wait: true,
+		});
+		expect(landingTarget([a], [], { path: "g.ts" }, false)).toEqual({});
 	});
 });
