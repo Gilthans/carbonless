@@ -14,7 +14,9 @@ export type AgentState =
 	| "busy"
 	| "error"
 	| "elsewhere"
-	| "reconnecting";
+	| "reconnecting"
+	/** A joined session's watcher is gone past its grace (since `seen`): its token stays good until Detach or JOIN.idleMs. */
+	| "away";
 
 export interface AgentIdentity {
 	name: string;
@@ -32,7 +34,7 @@ export interface JoinIdentity {
 	harness?: string;
 }
 
-/** Why a joined session left: its detach, the reviewer's Disconnect, its watcher gone, a newer join. */
+/** Why a joined session left: its detach, the reviewer's Disconnect, no contact for JOIN.idleMs (or never collected), a newer join. */
 export type JoinLeave = "detached" | "disconnected" | "lost" | "replaced";
 
 export type ActivityKind =
@@ -464,6 +466,12 @@ export const MAX_ACTIVITY_ENTRIES = 50;
 /** An activity list's JSON, in UTF-8 bytes. */
 export const MAX_ACTIVITY_BYTES = 4096;
 export const AGENT_POLL_MS = 5000;
+/**
+ * No review page request this long ends a spawned agent (host.ts). A
+ * hidden tab's join poll (HIDDEN_POLL_MS, src/web/hiddenPoll.ts) stays
+ * well under it: a test ties the two.
+ */
+export const AGENT_PAGE_IDLE_MS = 30 * 60_000;
 export const AGENT_TURN_MS = 30 * 60_000;
 
 /** Join through MCP: the timers (spec 2026-11-10, "Global constraints"). */
@@ -474,10 +482,12 @@ export const JOIN = {
 	attachWaitMs: 20_000,
 	/** The watcher's keep-alive byte. */
 	keepAliveMs: 15_000,
-	/** No watcher this long (and nothing handed out): the session is lost. */
+	/** No watcher this long (and nothing handed out): reconnecting turns to away. */
 	graceMs: 60_000,
-	/** A thread handed out (or a question delivered) with no reply and no watcher this long: lost. */
+	/** A thread handed out (or a question delivered) with no reply and no watcher this long: busy turns to away. */
 	busyMs: 600_000,
+	/** No contact at all (no watcher, no tool call) this long: the join ends as lost, its token revoked. */
+	idleMs: 7 * 24 * 60 * 60_000,
 	/** An ACP turn running at Approve gets this long, then is cancelled. */
 	acpStopMs: 30_000,
 } as const;
@@ -539,7 +549,7 @@ export const REVIEW_TOOLS = [
 	'`diff` (the diff with carbonless\'s analysis: whitespace-only lines, paired lines; from "last" to "head": what was pushed since the reviewer\'s last pass, or nothingPushed)',
 	"`file` (a file at one of the review's commits)",
 	"`threads` (the review's agent conversations)",
-	"`progress` (what the reviewer has reviewed in the comparison on screen, line by line)",
+	"`progress` (what the reviewer has reviewed, line by line: by default in the comparison of the question; with from/to, as diff takes them, in any patch set's full view or the since view between two)",
 	"`open` (points the reviewer at specific code or a GitHub thread: it starts a conversation there, which you cite in your reply)",
 	"`glossary` (the reviewer's personal glossary of this PR's terms)",
 	"`define` (adds a glossary entry, or fixes one by id)",
@@ -567,7 +577,7 @@ export const SUGGEST_RESOLVE = "[suggest-resolve]";
  * `open` tool's description: reply's rule (threadPreamble), for the
  * comparison the question was asked in.
  */
-export const OPEN_SUGGEST_RESOLVE = `On a GitHub thread, end text with a line holding exactly \`${SUGGEST_RESOLVE}\` only when the thread is resolved at the head \`progress\` gives (the comparison the question you hold was asked in, which is \`view.right\` in a thread question; not \`review\`'s newest head), never for a fix that exists only in a later commit; the reviewer decides whether to resolve it. On code there is nothing to resolve: open refuses that line there.`;
+export const OPEN_SUGGEST_RESOLVE = `On a GitHub thread, end text with a line holding exactly \`${SUGGEST_RESOLVE}\` only when the thread is resolved at the head \`progress\` gives without from or to (the comparison the question you hold was asked in, which is \`view.right\` in a thread question; not \`review\`'s newest head), never for a fix that exists only in a later commit; the reviewer decides whether to resolve it. On code there is nothing to resolve: open refuses that line there.`;
 
 /**
  * Appended to JOINED_PREAMBLE for a conversation on a GitHub review thread

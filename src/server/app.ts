@@ -27,6 +27,13 @@ import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
 import {
+	type MergePrefs,
+	type MergeRequest,
+	mergePrefsProblem,
+	mergeRequestProblem,
+} from "../shared/merge.js";
+import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
+import {
 	type ClusterState,
 	COMMENTS_BATCH,
 	type EditRequest,
@@ -39,11 +46,14 @@ import {
 	type VerdictRequest,
 	type WriteError,
 } from "../shared/types.js";
-import type {
-	ChannelRequest,
-	CheckRequest,
-	UpdateInfo,
-	UpdateRequest,
+import {
+	type AutoInstallRequest,
+	type BusyReport,
+	type ChannelRequest,
+	type CheckRequest,
+	TAB_ID,
+	type UpdateInfo,
+	type UpdateRequest,
 } from "../shared/update.js";
 import {
 	isPublicIcon,
@@ -95,6 +105,7 @@ import {
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
+import { lazyCompilers } from "./lazyCompilers.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
@@ -135,6 +146,7 @@ import { defaultLimits, registerTestHooks } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
+import { ignoredRequest } from "./update/idle.js";
 import {
 	NotesError,
 	type ParsedNotes,
@@ -217,6 +229,9 @@ const noUpdate = (): UpdateInfo => ({
 	// No updater: nothing is followed; the version's own, for the page.
 	channel: channelOf(BUILD.version),
 	channelOlder: null,
+	autoInstall: false,
+	autoWaiting: null,
+	installed: null,
 	install: null,
 	byHand: false,
 	byHandReason: null,
@@ -252,6 +267,8 @@ const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
  */
 const SVG_CSP =
 	"default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
+/** A Mermaid file's text: plain text, never sniffed (nosniff) into HTML. */
+const MERMAID_TYPE = "text/plain; charset=utf-8";
 /** A blob is named by its oid: its bytes never change. */
 const IMMUTABLE = "private, max-age=31536000, immutable";
 
@@ -402,6 +419,37 @@ function trackActivity(app: FastifyInstance): void {
 	});
 }
 
+/**
+ * Feeds the updater's IdleWatch (CAR-423): every API request from its
+ * start to its response or abort, but the pages' update polls and the
+ * like (ignoredRequest), which never keep an auto-install waiting.
+ */
+function watchIdle(
+	app: FastifyInstance,
+	idle: { request: () => () => void },
+): void {
+	const ends = new WeakMap<object, () => void>();
+	app.addHook("onRequest", (request, _reply, done) => {
+		const url = request.url;
+		if (url.startsWith("/api/") && !ignoredRequest(url)) {
+			ends.set(request, idle.request());
+		}
+		done();
+	});
+	const end = (request: object) => {
+		ends.get(request)?.();
+		ends.delete(request);
+	};
+	app.addHook("onResponse", (request, _reply, done) => {
+		end(request);
+		done();
+	});
+	app.addHook("onRequestAbort", (request, done) => {
+		end(request);
+		done();
+	});
+}
+
 export async function buildApp(
 	registry: SessionRegistry,
 	options: AppOptions,
@@ -414,10 +462,14 @@ export async function buildApp(
 		// preconnected sockets. Every write is already an atomic git commit,
 		// so there's nothing to drain.
 		forceCloseConnections: true,
+		// Its ajv and serializer compiler load only for a route with a
+		// schema, not before crb listens (lazyCompilers.ts, CAR-433).
+		schemaController: { compilersFactory: lazyCompilers() },
 	});
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);
 	trackActivity(app);
+	if (options.updater) watchIdle(app, options.updater.idle);
 	// Lowered only by a test (/api/_test/limits).
 	const limits = defaultLimits();
 	/**
@@ -433,11 +485,14 @@ export async function buildApp(
 		session: Session,
 		blob: { oid: string; path: string; size: number },
 		sniff: boolean,
+		/** A Mermaid path is served as its text (the blob route, CAR-436). */
+		diagrams = false,
 	) => {
-		if (blob.size > limits.imageMaxBytes) {
+		const diagram = diagrams && isMermaidPath(blob.path);
+		if (blob.size > (diagram ? MERMAID_MAX_BYTES : limits.imageMaxBytes)) {
 			return reply.status(413).send({ error: "Too large to show" });
 		}
-		let type = imageTypeOf(blob.path);
+		let type = diagram ? MERMAID_TYPE : imageTypeOf(blob.path);
 		// Opened only when its first bytes are needed (the sniff here, the
 		// send below): the bytes stream from git, never held whole
 		// (CAR-189). A read that fails before its first byte rejects here,
@@ -685,6 +740,38 @@ export async function buildApp(
 		}
 		if (!options.updater) throw new UpdateRefusedError("Update checks are off");
 		return options.updater.switchChannel(body.channel);
+	});
+	// Global settings' Auto-install (CAR-423): saved to config.json,
+	// followed at once; its answer the fresh info.
+	app.post("/api/update/auto", async (request, reply) => {
+		reply.header("cache-control", "no-store");
+		const body = request.body as Partial<AutoInstallRequest> | undefined;
+		if (typeof body?.on !== "boolean") {
+			throw new BadRequestError("Expected { on: true | false }");
+		}
+		if (!options.updater) throw new UpdateRefusedError("Update checks are off");
+		return options.updater.setAutoInstall(body.on);
+	});
+	// A tab's "something typed and unsent here" (CAR-423): an auto-install
+	// waits while any tab says so.
+	app.post("/api/update/busy", async (request, reply) => {
+		const body = request.body as Partial<BusyReport> | undefined;
+		if (
+			typeof body?.tab !== "string" ||
+			!TAB_ID.test(body.tab) ||
+			typeof body.busy !== "boolean"
+		) {
+			throw new BadRequestError("Expected { tab, busy }");
+		}
+		options.updater?.idle.report(body.tab, body.busy);
+		return reply.status(204).send();
+	});
+	// What's new up to this crb, after an auto-install installed it.
+	app.get("/api/update/installed-notes", async (_request, reply) => {
+		reply.header("cache-control", "no-store");
+		if (!options.updater)
+			throw new UpdateRefusedError("Nothing auto-installed");
+		return options.updater.installedNotes();
 	});
 	// What's new up to the version on offer (the toast's and Global
 	// settings' modal): loaded when the update was found, kept per version.
@@ -1055,7 +1142,8 @@ export async function buildApp(
 					if (!blob) {
 						return reply.status(404).send({ error: `No ${side} side` });
 					}
-					return sendImage(request, reply, session, blob, sniff === "1");
+					// A Mermaid file's text too, for its Rendered view (CAR-436).
+					return sendImage(request, reply, session, blob, sniff === "1", true);
 				},
 			});
 			// A path's bytes in one of the review's own commits, for an image
@@ -1294,6 +1382,27 @@ export async function buildApp(
 					},
 					options.home,
 				);
+			});
+			// The merge banner (CAR-454): what GitHub would let the viewer do
+			// now, one write on their click, and their choices on this repo.
+			// `fresh=1`: a new read (the first click's check), never a shared one.
+			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
+				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			);
+			review.post("/merge", (request) => {
+				const problem = mergeRequestProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				return sessionOf(request).merge(request.body as MergeRequest);
+			});
+			review.post("/merge/prefs", async (request, reply) => {
+				const problem = mergePrefsProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				const { method, edit } = request.body as MergePrefs;
+				await sessionOf(request).setMergePrefs({
+					...(method ? { method } : {}),
+					...(edit === undefined ? {} : { edit }),
+				});
+				return reply.status(204).send();
 			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
@@ -1768,7 +1877,7 @@ const isThreadWrite = (method: string, url: string) =>
 	/^\/api\/threads\/[^/?]+\/(replies|resolved|comments\/[^/?]+)(\?|$)/.test(
 		url,
 	) ||
-	(method === "POST" && /^\/api\/(threads|verdict)(\?|$)/.test(url));
+	(method === "POST" && /^\/api\/(threads|verdict|merge)(\?|$)/.test(url));
 
 /** Why a conversation didn't move onto its new thread, in a few words. */
 function linkProblemOf(error: unknown): string {

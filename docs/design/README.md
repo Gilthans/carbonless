@@ -919,3 +919,10 @@ earlier events" (the Load more button's style) sits above the rail.
   darkens the wash into damp pools (text only gains contrast,
   `theme.test.ts`), where the wet paint's tint keeps the wash's lightness.
 - **Brush-stroke tab (CAR-408).** The active tab's underline is a brush stroke in the brand gradient (tapered ends, three flecks; `BrushStroke`, `src/web/brand/BrushStroke.tsx`), a ~3px stroke in a 14px slot, its lowest fleck on the header's border, painted beneath the tab so the focus ring stays whole. Every tab holds one and only the active one shows it, so nothing moves; focus rings stay plain.
+- **Empty states (CAR-405).** An empty answer gets a sugar skull
+  (`src/web/brand/Calavera.tsx`): the full calavera, its one eye the
+  logo's magnifier, beside a picker's "No matches"; a 1em `SkullGlyph` in
+  the text's colour before the short ones ("None", "No threads", "Nothing
+  to read", ...). The not-found page's calavera has the `lost` face
+  (cracked lens, no handle, frown): an error never looks like an empty
+  answer. Only once the answer is empty; loading keeps its spinner.

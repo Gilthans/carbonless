@@ -160,15 +160,17 @@ function MarkDot({ mark, legend }: { mark: Mark; legend?: boolean }) {
  * What the comparison's dot says of a file. "unchanged": nothing of the
  * since view's to read, but not done either (left unreviewed at the
  * compared patch set, untouched since: the full diff's, CAR-444).
+ * "readSince": changed since and all of that marked, lines left at the
+ * compared patch set the full diff's (CAR-445).
  */
 const eyesText = (eyes: Eyes, from?: number) =>
 	eyes === "read"
 		? "needs eyes"
 		: eyes === "carried"
 			? "carried"
-			: `unchanged since ${from === undefined ? "the compared patch set" : `PS${from}`}`;
+			: `${eyes === "readSince" ? "read" : "unchanged"} since ${from === undefined ? "the compared patch set" : `PS${from}`}`;
 
-/** The comparison's dot: yellow needs eyes, green every mark carried, muted unchanged since. */
+/** The comparison's dot: yellow needs eyes, green every mark carried, muted unchanged or read since. */
 function EyesDot({ eyes }: { eyes: Eyes }) {
 	return (
 		<span

@@ -95,7 +95,8 @@ export interface Scenario {
 			| "dismiss"
 			| "reviews"
 			| "requested_reviewers"
-			| "pull";
+			| "pull"
+			| "merge";
 		status?: number;
 		afterWrite?: boolean;
 		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
@@ -280,13 +281,61 @@ export interface Scenario {
 		/** Answers this late. */
 		delayMs?: number;
 	};
+	/**
+	 * The repo's merge settings and the viewer's standing on it, for the
+	 * merge banner's read (gh.ts MERGE_FACTS_QUERY). Absent: every method
+	 * allowed, MERGE the viewer's default, WRITE permission, branches kept
+	 * on merge, no merge queue. The PR's own facts come from its `view`:
+	 * `state`, `isDraft`, `mergeable`, `mergeStateStatus` (default
+	 * BLOCKED here: no banner; UNKNOWN is GitHub still computing; the
+	 * verdict's read defaults to UNKNOWN), `headRefName`, and the fake's own
+	 * `isInMergeQueue`, `queuePosition` (default 1) and `headDeleted`.
+	 */
+	mergeRepo?: {
+		mergeCommitAllowed?: boolean;
+		squashMergeAllowed?: boolean;
+		rebaseMergeAllowed?: boolean;
+		viewerDefaultMergeMethod?: "MERGE" | "SQUASH" | "REBASE";
+		viewerPermission?: string;
+		deleteBranchOnMerge?: boolean;
+		/** The base branch requires a merge queue. */
+		mergeQueue?: boolean;
+		/** How GitHub prefills a squash's title (the fake: the PR's title, #n). */
+		squashMergeCommitTitle?: "PR_TITLE" | "COMMIT_OR_PR_TITLE";
+		/** A squash's prefilled body: BLANK, PR_BODY, else the commits' list. */
+		squashMergeCommitMessage?: "BLANK" | "PR_BODY" | "COMMIT_MESSAGES";
+	};
+	/**
+	 * Every merge write the fake took (written by the fake, for tests), in
+	 * order: a merge sets the view's state MERGED (and `headDeleted` with
+	 * deleteBranchOnMerge); an enqueue puts it in the queue; a dequeue
+	 * takes it out; a branch delete sets `headDeleted`. A merge or enqueue
+	 * whose `head` isn't the view's head is refused as GitHub does
+	 * ("Head branch was modified"), and one on a PR GitHub wouldn't merge
+	 * (not MERGEABLE, or a merge state other than CLEAN, HAS_HOOKS or
+	 * UNSTABLE; an enqueue also BEHIND) with "Pull Request is not
+	 * mergeable". viewerDidAuthor: the view's author is the gh login. For an
+	 * enqueue that
+	 * rule mirrors crb's own conservative one, not a verified GitHub
+	 * behaviour (GitHub may enqueue a PR it reports BLOCKED, or one whose
+	 * checks are pending: unchecked against a real merge queue).
+	 */
+	mergeWrites?: {
+		op: "merge" | "enqueue" | "dequeue" | "deleteRef";
+		number: number;
+		method?: string;
+		head?: string;
+		title?: string;
+		body?: string;
+	}[];
 	prs: Record<
 		string,
 		{
 			/**
 			 * `gh pr view --json` object; only the requested fields are printed.
 			 * The Final Verdict's GraphQL read takes its `state`,
-			 * `mergeStateStatus` (default UNKNOWN), `reviewDecision` (default
+			 * `mergeStateStatus` (default UNKNOWN; the merge banner's read:
+			 * BLOCKED), `reviewDecision` (default
 			 * null), `reviewRequests` (each with `asCodeOwner`, default false)
 			 * and `statusCheckRollup` (each with `required`, GitHub's
 			 * isRequired, default false) from here too.
@@ -640,7 +689,11 @@ export type HoldOp =
 	| "dismiss"
 	| "requested_reviewers"
 	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
-	| "pull";
+	| "pull"
+	/** The merge banner's read (gh.ts MERGE_FACTS_QUERY). */
+	| "mergeFacts"
+	/** A merge write: merge, enqueue, dequeue or a branch delete. */
+	| "merge";
 
 /** Lets the held calls of kind `op` go (the scenario file at `path`, its writes kept). */
 export function release(path: string, op: HoldOp): void {
@@ -839,6 +892,7 @@ export interface HomePrNode {
 	url: string;
 	isDraft: boolean;
 	state: "OPEN" | "MERGED" | "CLOSED";
+	createdAt: string;
 	updatedAt: string;
 	closedAt: string | null;
 	mergedAt: string | null;
@@ -1035,6 +1089,7 @@ export function homePr(p: {
 		url: `https://github.com/${owner}/${name}/pull/${p.number}`,
 		isDraft: p.draft ?? false,
 		state,
+		createdAt: p.created ?? first,
 		updatedAt,
 		closedAt: state === "OPEN" ? null : (p.closedAt ?? updatedAt),
 		mergedAt: state === "MERGED" ? (p.closedAt ?? updatedAt) : null,

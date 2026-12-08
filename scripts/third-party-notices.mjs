@@ -126,9 +126,19 @@ function repositoryOf(pkg) {
 	return raw ? raw.replace(/^git\+/, "").replace(/\.git$/, "") : undefined;
 }
 
+/**
+ * Packages whose package.json names no license, and the one their shipped
+ * license file grants (read it before adding one).
+ */
+const LICENSE_FIELDS = {
+	// khroma@2 (Mermaid's colours) ships an MIT `license` file only.
+	khroma: "MIT",
+};
+
 /** The SPDX expression of a package.json (`license`, or old `licenses`). */
 function licenseOf(pkg) {
 	if (typeof pkg.license === "string") return pkg.license;
+	if (Object.hasOwn(LICENSE_FIELDS, pkg.name)) return LICENSE_FIELDS[pkg.name];
 	if (pkg.license?.type) return pkg.license.type;
 	if (Array.isArray(pkg.licenses)) {
 		return pkg.licenses.map((l) => l.type ?? l).join(" OR ");

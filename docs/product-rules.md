@@ -40,6 +40,10 @@ own spans (`browser.ui.header`, `browser.ui.threads_code`, Home's
 `browser.ui.repo_done`, ...) with the server's requests under them
 (`docs/test-profiling.md`, "Browser spans").
 The skeletons and spinners follow "Loading never looks empty" below.
+`crb serve` listens before loading anything the first page doesn't need
+(the MCP SDK, telemetry, maintenance: CAR-433), so the first page after an
+update's restart waits for as little as it can
+(`docs/test-profiling.md`, "Startup").
 
 Fewer GitHub calls never at the cost of the first paint (the owner,
 2026-11-13: "If you can merge queries in a way that keeps the faster
@@ -151,6 +155,26 @@ open's clone, says it too, and the open's own request stays one JSON
 answer. A clone shorter than a poll goes unsaid. The review page
 (`/r/<id>`) never waits on a clone: a review lives in its repo's clone, so
 a reopen finds one there.
+
+A hidden tab barely polls (CAR-421). Review tabs left open in the
+background were most of crb's requests (the agent's join poll every 15 s,
+overnight too). The owner, 2026-12-02: "instead of pause, let's reduce
+frequency". While a tab is hidden, its polls (`refetchInterval`) skip
+their ticks (TanStack Query's default: a review route would reopen a closed
+review and may ask GitHub). Only the agent's light join route
+(`/agent/join`) is still read, once every `HIDDEN_POLL_MS` (20 min) of a
+hidden spell by the wall clock (checked every minute, no request, so a
+machine's sleep can't stretch it), never at the hide itself, and tried
+again twice, 15 s apart, when it fails (`useHiddenTick`, `hiddenRead`,
+`src/web/hiddenPoll.ts`). That keeps a spawned buddy alive: its page idle
+time (`AGENT_PAGE_IDLE_MS`, 30 min) must stay above the hidden read's
+latest moment, and a test ties the two. ⏚ in the tab's title follows the
+hidden read: a join request that comes or goes between two reads shows or
+clears only at the next (most expire, 10 min, before one), and at once
+when the tab is seen. Shown again, every poll that missed a tick reads at
+once, then goes on at its own rate (`installHiddenPolling`). On Home those
+are the reads its focus refetch already makes (same staleness), so a show
+costs no gh call it didn't before.
 
 ## Loading never looks empty
 
@@ -307,7 +331,18 @@ re-read" show only when the engine's answer says so: the since view's
 unit left: no reworked, new or gone change between the two); it is
 green only when the full diff has nothing unreviewed either, else muted,
 never a "done", and a file untouched since but left unreviewed gets a
-muted "unchanged since PS*n*" dot, never green "carried" (CAR-444). The
+muted "unchanged since PS*n*" dot, never green "carried" (CAR-444); a
+file that did change since, once all of that is marked, a muted "read
+since PS*n*" dot, never "unchanged since" (CAR-445). A tick that
+finishes a file in the since view closes it and moves on however fast
+the ticks come: while the comparison moves to the patch set the first
+tick started, the answer of the same two snapshots counts, and a tick
+made with no answer in at all is judged once it lands, never by the full
+diff's clusters: the file closes then only if that tick finished it
+(something of it left before, nothing after; an untick or a reset never
+waits), it is still the open file, nothing else was opened or closed
+since, and its save is stored (a failed save keeps it open) (CAR-445).
+The
 full diff's "nothing to read" is an identical diff with no reworked, new
 or gone cluster. Approving again on an identical diff posts a review only
 on the reviewer's press.
@@ -528,6 +563,90 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+Merging (CAR-454): the merge block merges the PR (GraphQL
+`mergePullRequest`), adds it to or removes it from its base's merge queue
+(`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its
+head branch (`deleteRef`), each on one press of its button
+(`src/server/merge.ts`, `src/web/merge/MergeBlock.tsx`).
+
+- **The merge block shows exactly when GitHub would merge now**, from
+  GitHub's facts alone (principle 7): the PR open and not a draft, the
+  viewer with write, maintain or admin permission, `mergeable` MERGEABLE
+  and `mergeStateStatus` CLEAN, HAS_HOOKS or UNSTABLE (as GitHub's merge
+  box offers its button). Never crb's coverage. Closed, draft, conflicting,
+  blocked, behind or unknown: no banner; while GitHub still computes
+  (`mergeable` UNKNOWN) the page asks again every 5 s, six times at most.
+  It is read on load, on Refresh, every 5 minutes and on focus (the head
+  check's pace), never as of a cutoff or as `--viewer` someone else; a
+  failed read shows nothing. Pages of the review asking at once share
+  one GitHub read; once the PR is closed, or merged with nothing
+  left to delete, the page stops asking (a reopened PR shows again on
+  Refresh or a reload). It is PR-level, so the since view has it too.
+  A block inside the page, never a bar at the top (the owner, 2026-12-07:
+  "It should appear above "What it does" in Overview, under the progress
+  bar in "Files changed", and instead of the "GitHub: ready to merge" in
+  the Final Verdict screen. It should be a block, not an actual banner at
+  the top"): above What it does on the Overview, under the progress bar on
+  Files changed (the since view too), and in the Final Verdict's GitHub
+  line's place, which shows as before whenever there is nothing to merge
+  (a merged PR's Delete branch shows under it). The PR's author sees it on
+  all three; anyone else on the Final Verdict only (the owner,
+  2026-12-07: "if I'm the author of the PR, the block should appear like
+  today; if I'm not, the block should only appear under the "Final
+  Verdict" tab"; GitHub's `viewerDidAuthor`).
+- **Two clicks merge.** The first click reads GitHub again and arms the
+  button (yellow, "Confirm merge") for 5 s only if it still offers the
+  merge on the head the page shows; otherwise the bar changes to what GitHub
+  says now (a check that fails says "Couldn't check GitHub", unarmed).
+  The second click merges, but not within 500 ms of the arm and not from
+  a held key's repeats.
+  Escape, a click elsewhere or the window lapsing disarms it. A one-click
+  button that appears where Merge was (Delete branch, Remove from queue)
+  ignores clicks for its first second.
+- **On the head the page shows.** The merge's `expectedHeadOid` is the
+  page's head: the snapshot's (the patch set's once started, a pinned
+  head), or, on Files changed only, the head its comparison shows once
+  its diff has loaded, when that is exactly GitHub's (a full SHA; a
+  `?head=` on another page, a prefix or another case counts for
+  nothing). Never GitHub's head just because a read saw it: when GitHub's
+  head is another, the bar says "Head moved" with View (that head on
+  Files changed) and Refresh, and offers no Merge. GitHub refuses a head
+  that moved after the read ("Head branch was modified"), shown as "The
+  head moved" with a Refresh; any other refusal shows GitHub's message in
+  red; nothing is retried on its own; a write that may have landed reads
+  GitHub again, and a read that started before a write never lands over
+  its answer. While a write is out, the button shows the spinner in
+  place of its icon and the bar is `aria-busy`. The button keeps its width
+  armed or not.
+- **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
+  `rebaseMergeAllowed`): a menu only with more than one. The first default
+  is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the
+  viewer's last choice on that repo while it still allows it. The commit
+  message box (merge and squash) opens on the pencil, prefilled with
+  GitHub's own title and message (`viewerMergeHeadlineText` /
+  `viewerMergeBodyText`, the repo's settings applied); closed, GitHub's
+  defaults apply. The method and the box's open or closed state are
+  remembered per login and repo in `$XDG_STATE_HOME/carbonless/merge-prefs.json`
+  (a personal preference, never review data in git). The title and
+  message go to GitHub as GraphQL variables (`gh api graphql -f`), never
+  into the query.
+- **Merge queue:** a base that requires one (per PR: its base's
+  `isMergeQueueEnabled`) shows "Merge when ready" (`enqueuePullRequest`,
+  the same two clicks, no method menu: the queue picks it) when the PR is
+  MERGEABLE and CLEAN, HAS_HOOKS, UNSTABLE or BEHIND: a queue merges onto
+  the latest base, so a PR behind it needs no update first (GitHub's
+  "Managing a merge queue": the queue "provides the same benefits as the
+  Require branches to be up to date before merging branch protection, but
+  does not require a pull request author to update their pull request
+  branch"). Not BLOCKED: a PR joins the queue "once [it] has passed all
+  required branch protection checks"; GitHub's Merge when ready before
+  that enables auto-merge, which crb doesn't offer. A queued PR's block
+  shows its position and state, and Remove from queue (one click).
+- **After a merge** the review reads the PR again (as Refresh): it shows as
+  merged. With `deleteBranchOnMerge` off and GitHub letting the viewer
+  delete the head branch (`viewerCanDeleteHeadRef`), a Delete branch bar
+  stays until it is deleted; with it on, GitHub deletes it and nothing
+  shows.
 
 - **The telemetry mailbox is the one push crb makes on its own**, and only
   after the reviewer turns it on and names the repo (`crb telemetry on
@@ -1326,6 +1445,20 @@ question would be on someone else's behalf, or about a past moment.
   unreviewed at that patch set are no part of it, as on the page
   (CAR-444). crb
   detects no moved blocks yet, and `diff` says so rather than guess.
+  `progress` takes the same `from`/`to` (CAR-451; one resolution, never
+  a second): without them it reads the comparison of the question held,
+  its since view when it was asked in one (else the reviewer's latest
+  review-conversation message, else the review's default); with them,
+  any patch set's full view, the PR's head, or the since view, whatever
+  question is held or none, for a joined and a spawned agent alike. Its
+  numbers are the page's own for that comparison (the full view's
+  coverage, a head past the newest patch set with the engine's carries
+  waited for, never only once the page has asked; the since view's units
+  and bar, `unitsOf` and `sinceProgress`, shared with the page), and
+  every answer names its comparison (kind, commits, patch sets).
+  `nothingPushed` means nothing was pushed since the last patch set, never
+  that nothing is left to review. An unknown patch set is refused, never
+  answered as an empty comparison.
   Past its budget, the remaining files are named (`omitted`, `unread`,
   with no hunk count or analysis) without being read; a since view crb can't build, or a file it can't read, is
   an error, never an empty diff. `file` reads only commits `review`
@@ -1362,7 +1495,24 @@ question would be on someone else's behalf, or about a past moment.
   written) and stops the ACP buddy. When the joined session leaves
   (detach, Disconnect, lost, replaced), nothing starts the ACP buddy again
   until the reviewer's Spawn. Questions wait (yellow) meanwhile, and a
-  question handed to a session that never replied waits again.
+  question handed to a session that left without replying waits again.
+- **An approved join lasts until the reviewer ends it (CAR-495, owner
+  2026-12-07: "An approved token should be reusable by the model, so that
+  if it disconnects by mistake it can reconnect without requiring
+  reapproval").** A dropped watcher never revokes the token: the session
+  is reconnecting, then away (since when), and runs its watch again with
+  the same token; questions asked meanwhile wait for it. A question it
+  was handed shows waiting, not answering, once it is away, and `next`
+  hands it back when it returns; `next` with nothing to do also returns
+  the watch line, so a session that lost it rejoins with its token
+  alone. Away with nothing handed out, the review may close as idle;
+  `joined.json` brings the join back on the next open. Only Detach
+  (also the away view's Revoke & Invite Another Session), another
+  approved session, or 7 days with no contact at all (`JOIN.idleMs`, kept
+  across restarts in `joined.json`) end it; a restart also drops,
+  quietly, a join whose token was never collected. A session learns of its own
+  approval through the approval wait `attach` hands it, never from the
+  reviewer; the token never appears in a shell line's output.
 
 - **Resolving is always a human action; the agent may only suggest it
   (owner, 2026-11-11: "Resolving a thread is ALWAYS a human action. The
@@ -1382,7 +1532,7 @@ question would be on someone else's behalf, or about a past moment.
   suggests stands, and one that doesn't withdraws a standing suggestion,
   so an older opinion never outlives a newer one (principle 2). On a
   review-conversation request the agent judges at the head `progress`
-  gives (the comparison the reviewer asked in), never `review`'s newest
+  gives without `from`/`to` (the comparison the reviewer asked in), never `review`'s newest
   head. The suggestion shows, inside the reply,
   "Resolve By Agent Suggestion" and rings Resolve in `ok`; only the
   reviewer's press resolves, through the same GitHub write as Resolve. A

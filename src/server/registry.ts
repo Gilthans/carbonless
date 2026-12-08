@@ -97,7 +97,7 @@ export class SessionRegistry {
 		} = {},
 	) {
 		this.#idleMs = options.idleMs ?? IDLE_MS;
-		this.#now = options.now ?? Date.now;
+		this.#now = options.now ?? (() => Date.now());
 		this.viewers = options.viewers ?? new ViewerCache();
 		this.#timer = setInterval(
 			() => void this.sweep(),

@@ -336,9 +336,12 @@ describe("FilesPage", () => {
 
 	it("says when the PR changes no files", async () => {
 		renderPage({ "/api/review": () => ({ status: 200, body: emptyReview }) });
-		expect(
-			await screen.findByText("This PR changes no files."),
-		).toBeInTheDocument();
+		const none = await screen.findByText("This PR changes no files.");
+		expect(none.textContent).toBe("This PR changes no files.");
+		expect(within(none).getByTestId("skull-glyph")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
 		expect(
 			screen.getByRole("progressbar", { name: "Review progress" }),
 		).toHaveAttribute("aria-valuenow", "100");

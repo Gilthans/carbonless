@@ -311,6 +311,8 @@ describe("the chip's tap", () => {
 			false,
 		],
 		["joined", status(joined({ configured: false })), true],
+		// Away (its watcher lost, CAR-495): the setup over it, on Invite's rejoin view.
+		["joined, away", status(joined({ state: "away" })), false],
 		["joined, a session left before", status(joined({ left })), true],
 		[
 			"a session left, none joined",
@@ -913,6 +915,12 @@ describe("the agent chip", () => {
 			"carbonless · main · reconnecting",
 		],
 		[
+			"a joined session away, no last contact known",
+			joined({ state: "away" }),
+			"bg-warn",
+			"carbonless · main · away",
+		],
+		[
 			"off, with a config",
 			{ state: "off", agent: undefined },
 			"bg-unreviewed",
@@ -929,6 +937,13 @@ describe("the agent chip", () => {
 		// The chip's icon takes the dot's colour, as text.
 		expect(agentInk(status(more))).toBe(dot.replace("bg-", "text-"));
 		expect(agentTip(status(more))).toBe(tip);
+	});
+
+	it("a joined session away says since when, relative", () => {
+		const now = Date.parse("2026-12-07T12:00:00Z");
+		const s = status(joined({ state: "away", seen: "2026-12-07T11:48:00Z" }));
+		expect(agentTip(s, now)).toBe("carbonless · main · away · 12 minutes ago");
+		expect(agentDot(s)).toBe("bg-warn");
 	});
 
 	it("is not there without an agent (--viewer, --as-of), and asks nothing", () => {

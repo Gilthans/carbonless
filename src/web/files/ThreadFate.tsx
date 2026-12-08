@@ -60,6 +60,7 @@ import {
 } from "../threads/Conversation";
 import { MoreToggle, useReplyCount } from "../threads/MoreToggle";
 import { Avatar, usePerson } from "../threads/people";
+import { useShownError } from "../useShownError";
 import { FullDiffLink } from "./FullDiffLink";
 import { type ThreadFocus, useFocusCard } from "./threadFocus";
 import {
@@ -1113,13 +1114,17 @@ export function useSessionPlacements(
 	// clears its error), until an answer lands (CAR-271).
 	const key = asked ? JSON.stringify([readId, to]) : "";
 	const [held, setHeld] = useState<{ key: string; error: Error } | null>(null);
+	// A read gone (410) reads the overview again and the placements follow
+	// the new read: still on their way, failed only if that re-read fails
+	// (CAR-446).
+	const failure = useShownError(query.error, readId);
 	useEffect(() => {
-		if (query.error) setHeld({ key, error: query.error });
+		if (failure) setHeld({ key, error: failure });
 		else if (answer) setHeld(null);
-	}, [query.error, answer, key]);
+	}, [failure, answer, key]);
 	const error =
 		asked && answer === null
-			? (query.error ?? (held?.key === key ? held.error : null))
+			? (failure ?? (held?.key === key ? held.error : null))
 			: null;
 	const placements = usePlacementMap(answer);
 	const moves = useMemo(() => movesOf(answer), [answer]);

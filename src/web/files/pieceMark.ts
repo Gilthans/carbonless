@@ -1,9 +1,9 @@
 import { type LineRanges, size } from "../../shared/lineRanges";
 import {
-	pieceState,
 	type SincePiece,
 	sinceMarkKey,
 	sinceOnlyState,
+	sincePieceState,
 } from "../../shared/pieces";
 import type { ClusterView, SinceMark } from "../../shared/types";
 
@@ -14,13 +14,14 @@ export interface Marker {
 }
 
 /**
- * A piece shown as a cluster of its own: reviewed or crossed off when every
- * line it owns is; whitespace only as the piece is (`whitespaceOnly`, judged
- * on the interdiff, CAR-218), never as its cluster is against the base.
+ * A piece shown as a cluster of its own, in `state` (sincePieceState: every
+ * line it owns, and its rest on the since mark); whitespace only as the
+ * piece is (`whitespaceOnly`, judged on the interdiff, CAR-218), never as
+ * its cluster is against the base.
  */
 function pieceView(
 	whole: ClusterView,
-	piece: LineRanges,
+	state: ClusterView["state"],
 	whitespaceOnly: boolean,
 ): ClusterView {
 	const {
@@ -32,7 +33,7 @@ function pieceView(
 	} = whole;
 	return {
 		...rest,
-		state: pieceState(whole, piece),
+		state,
 		...(whitespaceOnly ? { whitespaceOnly: true } : {}),
 	};
 }
@@ -40,7 +41,9 @@ function pieceView(
 /**
  * The since view: a piece as a box (the line view's and the Rendered
  * view's alike). A piece of a cluster marks those of its lines it owns; one
- * that owns no line of this snapshot is marked on its own (`onSinceMark`).
+ * that owns no line of this snapshot is marked on its own (`onSinceMark`),
+ * and so is one that also shows lines none of its cluster's (`rest`,
+ * CAR-429): `onSinceMark` then marks both as one (sincePieceChanges).
  * Undefined for a piece whose cluster the view doesn't list.
  */
 export function pieceMark(
@@ -62,11 +65,20 @@ export function pieceMark(
 		return {
 			// Whitespace only as the piece is (judged on the interdiff,
 			// CAR-218), not as its cluster is against the base.
-			cluster: pieceView(whole, owns, piece.whitespaceOnly === true),
-			marker: {
-				toggle: () => ctx.onToggle(whole, owns),
-				crossOff: () => ctx.onCrossOff(whole, owns),
-			},
+			cluster: pieceView(
+				whole,
+				sincePieceState(whole, piece, ctx.sinceMarks, ctx.since, ctx.path),
+				piece.whitespaceOnly === true,
+			),
+			marker: piece.rest
+				? {
+						toggle: () => ctx.onSinceMark?.(piece, false),
+						crossOff: () => ctx.onSinceMark?.(piece, true),
+					}
+				: {
+						toggle: () => ctx.onToggle(whole, owns),
+						crossOff: () => ctx.onCrossOff(whole, owns),
+					},
 			whole,
 		};
 	}

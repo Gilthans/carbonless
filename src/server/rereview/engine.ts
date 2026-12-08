@@ -10,6 +10,7 @@ import { type MdBlock, markdownBlocks } from "../../shared/markdownBlocks.js";
 import {
 	clusterAt,
 	cutRunsAtBlocks,
+	cutSinceHunks,
 	fileLevelSides,
 	lineRuns,
 	type SincePiece,
@@ -59,7 +60,7 @@ import {
 import { detectShape, type Shape } from "./shape.js";
 
 /** Bumped when the engine's cached, state-free result could change for the same inputs. */
-const ENGINE_VERSION = 16;
+const ENGINE_VERSION = 17;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -111,6 +112,11 @@ export interface Traced {
 	shape: Shape;
 	interdiff: Interdiff;
 	traced: TracedCluster[];
+	/**
+	 * The earlier patch sets traced, by number: those holding a human
+	 * state (carryingEarlier), the only ones the carry reads (CAR-418).
+	 */
+	earlier: number[];
 	lineKeys: {
 		/** By the virtual rebase's path, old line → since cluster key. */
 		old: Record<string, Record<number, string>>;
@@ -181,10 +187,34 @@ export interface Traced {
 export const rereviewKey = (
 	fromRevision: string,
 	toRevision: string,
-	/** The earlier patch sets' snapshot ids, latest first (their numbers are the review's own). */
+	/**
+	 * The earlier patch sets the trace walks (carryingEarlier), latest
+	 * first, each as `<number>@<snapshot id>`.
+	 */
 	earlierRevisions: readonly string[] = [],
 ) =>
 	`${fromRevision}:${toRevision}:${earlierRevisions.join("+")}:${REREVIEW_CACHE_VERSION}`;
+
+/**
+ * Whether a patch set's states hold a human one (a carried state is not):
+ * the only kind the carry's walk back reads (carryTraced), an untick too
+ * (it stops an older mark).
+ */
+function hasHumanState(states: ReadonlyMap<string, StateEntry>): boolean {
+	for (const s of states.values()) if (s.carried === undefined) return true;
+	return false;
+}
+
+/**
+ * The earlier patch sets the carry can take a state from: those holding a
+ * human one. The others' landings would change no answer, so the trace
+ * runs no git for them (CAR-418).
+ */
+export const carryingEarlier = <
+	T extends { states: ReadonlyMap<string, StateEntry> },
+>(
+	earlier: readonly T[],
+): T[] => earlier.filter((p) => hasHumanState(p.states));
 
 /** A mapper under which no line survives (the file is not on that side). */
 export const NONE: LineMapper = {
@@ -244,6 +274,26 @@ export async function diffMap(
 	return map;
 }
 
+/** `diffMap` once per (old, fresh, paths) within one trace: identical diffs run once (CAR-418). */
+type DiffMaps = (
+	old: string,
+	fresh: string,
+	paths: Set<string>,
+) => Promise<Map<string, DiffEntry>>;
+
+function diffMaps(repo: string): DiffMaps {
+	const runs = new Map<string, Promise<Map<string, DiffEntry>>>();
+	return (old, fresh, paths) => {
+		const key = [old, fresh, ...[...paths].sort()].join("\0");
+		let run = runs.get(key);
+		if (!run) {
+			run = diffMap(repo, old, fresh, paths);
+			runs.set(key, run);
+		}
+		return run;
+	};
+}
+
 /** The paths a snapshot's files have on either side. */
 function pathsOf(snapshot: Snapshot, into: Set<string>): void {
 	for (const f of snapshot.files) {
@@ -261,7 +311,7 @@ export const linesMapper = (clusters: readonly Cluster[]) =>
  * `ac` from the source base's file to the target base's.
  */
 async function mappersInto(
-	repo: string,
+	diff: DiffMaps,
 	source: { mergeBase: string; head: string; snapshot: Snapshot },
 	target: Snapshot,
 ): Promise<Map<string, FileMappers>> {
@@ -269,8 +319,8 @@ async function mappersInto(
 	pathsOf(target, paths);
 	pathsOf(source.snapshot, paths);
 	const [bd, ac] = await Promise.all([
-		diffMap(repo, source.head, target.head, paths),
-		diffMap(repo, source.mergeBase, target.base, paths),
+		diff(source.head, target.head, paths),
+		diff(source.mergeBase, target.base, paths),
 	]);
 	const result = new Map<string, FileMappers>();
 	for (const file of target.files) {
@@ -310,12 +360,15 @@ const sourceOf = (ps: {
  * where every cluster of the since patch set (and of the earlier ones)
  * lands in the target. Runs git (shape, interdiff, one diff per source
  * patch set for the heads and one for the bases, each limited to the
- * files involved); the rest is the pure tracer and carry.
+ * files involved, an identical one once); the rest is the pure tracer and
+ * carry. Of the earlier patch sets it traces only those holding a human
+ * state (carryingEarlier): the rest give the carry nothing, so their
+ * states matter only as that yes or no (CAR-418).
  */
 export async function traceRereview(
 	repo: string,
 	ps: Omit<SincePatchset, "states">,
-	earlier: Omit<EarlierPatchset, "states">[],
+	allEarlier: readonly EarlierPatchset[],
 	target: TargetSnapshot,
 	signal?: AbortSignal,
 ): Promise<Traced> {
@@ -338,14 +391,17 @@ export async function traceRereview(
 		baseLine: {},
 	};
 	// No carry across an unavailable interdiff: nothing is traced.
+	const earlier = carryingEarlier(allEarlier);
+	const tracedEarlier = earlier.map((p) => p.number);
 	if (interdiff.status !== "available") {
-		return { shape, interdiff, traced: [], lineKeys };
+		return { shape, interdiff, traced: [], earlier: tracedEarlier, lineKeys };
 	}
+	const diff = diffMaps(repo);
 	const conflicted = new Set(
 		interdiff.files.filter((f) => f.conflict).map((f) => f.path),
 	);
 	const [latest, ...older] = await Promise.all(
-		[ps, ...earlier].map((s) => mappersInto(repo, s, target)),
+		[ps, ...earlier].map((s) => mappersInto(diff, s, target)),
 	);
 	const targetFiles: TargetFile[] = [];
 	const conflictedSources = new Set<string>();
@@ -396,8 +452,8 @@ export async function traceRereview(
 	const [prime, rebaseDiff] = sinceBase
 		? [new Map<string, DiffEntry>(), null]
 		: await Promise.all([
-				diffMap(repo, ps.head, interdiff.virtualHead, primePaths),
-				diffMap(repo, target.base, interdiff.virtualHead, primePaths),
+				diff(ps.head, interdiff.virtualHead, primePaths),
+				diff(target.base, interdiff.virtualHead, primePaths),
 			]);
 	const primeByOld = new Map<string, { path: string; mapper: LineMapper }>();
 	for (const [path, entry] of prime) {
@@ -626,7 +682,26 @@ export async function traceRereview(
 			t.absorbed = true;
 		}
 	}
-	return { shape, interdiff, traced, lineKeys };
+	return { shape, interdiff, traced, earlier: tracedEarlier, lineKeys };
+}
+
+/**
+ * The earlier patch sets the carry may walk back through with `traced`:
+ * all of them, up to the first holding a human state the trace didn't walk
+ * (marks of a later moment than the trace's, e.g. synced from another
+ * machine). Its states could block an older mark the trace knows nothing
+ * against, so the walk stops there: the answer carries less, never more
+ * (principle 2; CAR-418).
+ */
+function walkBack(
+	traced: Traced,
+	earlier: readonly EarlierPatchset[],
+): readonly EarlierPatchset[] {
+	const walked = new Set(traced.earlier);
+	const stop = earlier.findIndex(
+		(p) => !walked.has(p.number) && hasHumanState(p.states),
+	);
+	return stop === -1 ? earlier : earlier.slice(0, stop);
 }
 
 /**
@@ -653,7 +728,7 @@ export function answerRereview(
 	const { shape, interdiff } = traced;
 	const { carried, reworked, gone, absorbed } = carryTraced(
 		traced.traced,
-		[ps, ...earlier].map(sourceOf),
+		[ps, ...walkBack(traced, earlier)].map(sourceOf),
 	);
 	const carriedByKey = new Map(carried.map((c) => [c.key, c]));
 	const conflicted = new Set(
@@ -1343,6 +1418,14 @@ function sinceFileHunks(
 				b < c.oldStart + c.oldCount,
 		)?.key;
 	};
+	// Removed lines keyed by where they sit (its group's or its interdiff
+	// cluster's first addition, the cluster at its place) that no base line
+	// places (placedOrLeft: a line the compared patch set added, or one the
+	// maps can't place), so none of any cluster's own lines: the cut may let
+	// them read with the cluster that replaced them (cutSinceHunks). A line
+	// placed in the base may be its cluster's own: it keeps its key. By old
+	// number: the Markdown cut copies.
+	const placedBy = new Set<number>();
 	for (const hunk of hunks) {
 		// The first added line's key of each interdiff cluster, for its
 		// removed lines; in a Markdown file, of each of its block groups
@@ -1363,15 +1446,20 @@ function sinceFileHunks(
 		for (const line of hunk.lines) {
 			if (!line.clusterKey?.startsWith(TEMP)) continue;
 			const temp = line.clusterKey;
-			const key =
+			const own =
 				line.kind === "add"
 					? addKey(line)
 					: file.conflict
 						? byOld.get(line.oldNo as number)
-						: (gone(goneOld[line.oldNo as number]) ??
-							removedBy(line) ??
-							groupAdd.get(groupOf(line)) ??
-							firstAdd.get(temp));
+						: (gone(goneOld[line.oldNo as number]) ?? removedBy(line));
+			const near =
+				own !== undefined || line.kind === "add" || file.conflict
+					? undefined
+					: (groupAdd.get(groupOf(line)) ?? firstAdd.get(temp));
+			if (near !== undefined && placedOrLeft(line) === undefined) {
+				placedBy.add(line.oldNo as number);
+			}
+			const key = own ?? near;
 			if (key === undefined) delete line.clusterKey;
 			else line.clusterKey = key;
 		}
@@ -1384,7 +1472,12 @@ function sinceFileHunks(
 				if (line.newNo !== undefined) before = line.newNo;
 				else if (line.kind === "del" && line.clusterKey === undefined) {
 					const at = clusterAt(targetClusters, before);
-					if (at) line.clusterKey = at.key;
+					if (at) {
+						line.clusterKey = at.key;
+						if (placedOrLeft(line) === undefined) {
+							placedBy.add(line.oldNo as number);
+						}
+					}
 				}
 			}
 		}
@@ -1406,14 +1499,25 @@ function sinceFileHunks(
 				new: blocksOfSide(file.newLines),
 			})
 		: hunks;
-	// The keys are final here: the view matches these same arrays (its `~`
-	// rows), so the pieces' cut and its rows agree, the cap's per-run
-	// fallback included.
-	const pieces = sincePieces(
+	// Then each region is cut into the pieces it shows (cutSinceHunks,
+	// CAR-429): a removed line and the added lines it pairs with stay in
+	// one piece, its lines laid out removed then added and keyed alike.
+	// The cut keeps each side's order, so the view's matching over the cut
+	// lines (its `~` rows) is the one the cut used, and the pieces' cut and
+	// its rows agree; a hunk matched per run (the cap's fallback) isn't
+	// regrouped, so its runs, and its twins, stay as they are.
+	const cut = cutSinceHunks(
 		shown,
 		targetClusters,
-		() => ({ baseNo: placedOrLeft }),
 		sinceWhitespace(traced, entry.path, file, shown, sources, targetClusters),
+		(line) => line.kind === "del" && placedBy.has(line.oldNo as number),
+	);
+	const sinceHunks = cut.hunks;
+	const pieces = sincePieces(
+		sinceHunks,
+		targetClusters,
+		() => ({ baseNo: placedOrLeft }),
+		cut.ws,
 	);
 	// A removed line's GitHub line on the head (LEFT, in the base): what a
 	// comment on it posts with, never its number here (CAR-217). A
@@ -1431,7 +1535,7 @@ function sinceFileHunks(
 	const kept = file.conflict
 		? undefined
 		: traced.lineKeys.earlierKept?.[file.oldPath ?? file.path];
-	for (const hunk of shown) {
+	for (const hunk of sinceHunks) {
 		for (const line of hunk.lines) {
 			if (kept && line.kind === "context" && line.oldNo !== undefined) {
 				const n = line.oldNo;
@@ -1455,7 +1559,7 @@ function sinceFileHunks(
 	// An added or context line GitHub's diff (the head's, against its
 	// merge base: the target's clusters, with their context) hasn't: it
 	// reads as the base there, so GitHub refuses a comment on it (CAR-293).
-	for (const hunk of shown) {
+	for (const hunk of sinceHunks) {
 		for (const line of hunk.lines) {
 			if (line.newNo === undefined) continue;
 			if (!inDiffHunks(targetClusters, line.newNo, file.newLines.length)) {
@@ -1464,7 +1568,7 @@ function sinceFileHunks(
 		}
 	}
 	return {
-		hunks: shown,
+		hunks: sinceHunks,
 		newLineCount: file.newLines.length,
 		pieces,
 		...(file.markdown ? { markdownBlocks: true as const } : {}),

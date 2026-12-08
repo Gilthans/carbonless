@@ -57,6 +57,12 @@ export interface HomeRow {
 	state: "OPEN" | "MERGED" | "CLOSED";
 	closedAt: string | null;
 	updatedAt: string; // last GitHub activity, the row's age
+	/**
+	 * When the PR was opened (GitHub's createdAt); "" when GitHub gave
+	 * none. Missing in an answer saved before it (CAR-453): its cell spins
+	 * until the next read, never empty.
+	 */
+	createdAt: string;
 	checks: "passing" | "failing" | "running" | null;
 	decision: "approved" | "changes-requested" | null;
 	unresolvedThreads: number;

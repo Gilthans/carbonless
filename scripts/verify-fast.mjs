@@ -53,6 +53,9 @@ const E2E_MAP = [
 	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
 	// crb serve: unmapped, so all specs.
 	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
+	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
+	// is installed on every page (main.tsx): unmapped, so all specs.
+	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
 	// The agent's own skills in every agent box (CAR-251): its own spec.
 	[
 		/^src\/web\/agent\/(SkillPicker|skills)\.tsx?$|^src\/server\/agent\/skills\.ts$|^e2e\/agent-skills\.spec\.ts$/,
@@ -63,6 +66,12 @@ const E2E_MAP = [
 	[
 		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
 		["one-tap-questions", "review-conversation"],
+	],
+	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
+	// the session, gh.ts and the fake gh stay unmapped: every page.
+	[
+		/^src\/(shared|server)\/merge(\.test)?\.ts$|^src\/web\/merge\/|^e2e\/merge\.spec\.ts$/,
+		["merge"],
 	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
@@ -281,11 +290,24 @@ const E2E_MAP = [
 		/^src\/web\/files\/renderers\/|^src\/shared\/imageTypes|^src\/web\/files\/(FileDiff|DiffBody)\.tsx$/,
 		["image-renderer"],
 	],
+	// The Mermaid renderer (CAR-436): its view, the blob route's text, the
+	// fences it draws in a Markdown file.
+	[
+		/^src\/web\/files\/renderers\/(mermaid\/|index\.ts$|ViewSwitch\.tsx$|markdown\/MdContent\.tsx$)|^src\/shared\/mermaidPath\.ts$|^src\/web\/files\/FileDiff\.tsx$/,
+		["mermaid-renderer"],
+	],
 	// The view switch's bar pinned mid-file, a switch keeping the place (CAR-317).
 	[/^src\/web\/files\/(renderers\/|FileDiff\.tsx$)/, ["view-bar"]],
 	[/^src\/server\/review\//, ["files", "persistence"]],
 	// score-carry.test.ts's example corpus.
 	[/^test\/fixtures\/score-carry\//, []],
+	// score-diff.test.ts's seed corpus (CAR-450).
+	[/^test\/fixtures\/score-diff\//, []],
+	// HunkRows' runs and pairs, pure (DiffBody's, CAR-450).
+	[
+		/^src\/web\/files\/hunkLayout\.ts$/,
+		["markable", "inlineDiff", "linePairing", "split-lines"],
+	],
 	// Unit-test data (wordBlocks.fixture.test.ts); inlineDiff.spec.ts reads
 	// a few of its cases.
 	[/^test\/fixtures\/inline-diff\//, ["inlineDiff"]],

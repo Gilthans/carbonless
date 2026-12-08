@@ -565,6 +565,22 @@ carried from one patch set by one cluster rule reads as a whole carry
 ("carried" chip, and it carries on whole); otherwise its carried lines
 show as line carries ("N carried").
 
+**Which earlier patch sets the carry walks** (CAR-418). The walk back reads
+only an earlier patch set's own marks (an untick included; a carried
+state never), so the trace (`traceRereview`) diffs into the target only
+the earlier patch sets holding one (`carryingEarlier`), and an identical
+diff once: one with no human state costs no git, however many pushes the
+PR has. The cached trace is keyed by those patch sets (`<number>@<snapshot
+id>`, `ENGINE_VERSION` 14) and lists them (`earlier`). Marks can reach a
+patch set after its trace (synced from another machine): the answer
+(`answerRereview`) then walks back only to the first patch set holding a
+human state the trace didn't walk, so it carries less, never more (an
+untick there may block an older mark), and the session traces again: a
+read that never waits on the engine (the since answer, the viewed head's
+provisional carries) says pending, or shows no carries, until the new
+trace replaces the job's. The answer is the one tracing every patch set gives
+(`earlierDiffs.test.ts`).
+
 **Reading** (`foldProgress`, `src/server/review/fold.ts`). A review written
 since CAR-373 folds with no diff, but for a chained carry's source with no kept verdict (above). Old events are read through the patch
 set's snapshot, only for the patch sets a read needs (`need`: the one
@@ -616,9 +632,9 @@ whose line carries come from it), until compaction converts it.
 
 **Conversion** ("Compaction"): compaction rewrites a progress ref's old
 mark events as line marks (`convertLegacy`, `src/server/review/convert.ts`)
-when the result folds the same. Open reviews keep their old events until
-their PR is merged or closed, so the old reader stays (see "Compaction",
-"Dropping old events").
+when the result folds the same, and so does **opening a review** whose PR
+is still open (CAR-383, owner 2026-11-30: "convert when review is
+opened"; see "Compaction", "On open" and "Dropping old events").
 
 ## Marks on part of a cluster
 
@@ -672,6 +688,41 @@ engine computes it for the since view's hunks, `interdiffFileHunks`):
   snapshot's cluster at its place (`clusterAt`): the author changed that
   place again, so its lines are that cluster's piece (the gallery's
   `rr-pieces`, second section).
+
+**Where a hunk is cut into pieces** (`cutSinceHunks`, CAR-429, CAR-442).
+Each run of changed lines of a since hunk (one git hunk of the interdiff,
+or one Markdown block group) is cut the way the full diff cuts a git hunk
+(`cutByLines`): with something of the file marked at the earlier patch
+set, at its whitespace-only runs, each whitespace twin pair as one step
+and the lines between two pairs (removed, then added) as one change, so a
+piece is never part `~` rows, part real changes; otherwise whole. Each
+piece's lines are laid out removed then added, so a removed line and the
+added line it pairs with (its twin, a similarity pair, a split or joined
+line) are drawn, paired and marked as one piece. A piece's added lines
+are all one cluster's of the snapshot, and it takes that key; a removed
+line that is none of that cluster's own lines (a gone cluster's, or one
+keyed only by where it sits that no base line places, such as a line
+the earlier patch set added) may join it. Such lines are the piece's
+**rest** (`SincePiece.rest`): they are marked on the file's since mark
+(`since-lines-state`), as a since-only piece's are, and the piece reads
+reviewed (or crossed off) only when the cluster's lines it owns are and
+the since mark holds its rest too (`sincePieceState`); its box writes
+both as one (`sincePieceChanges`), and the header's actions and "Mark
+remaining" mark the rests with the since-only pieces. So a mark made
+where those lines don't show (the full diff's box) never reviews them
+(principle 2). On master a removal keyed to its interdiff cluster's first
+addition rode on that cluster's marks alone; it is a rest now too, so a
+piece holding one that was ticked before reads unreviewed once (fails
+safe; one tick marks it again). An added line never joins another
+cluster's piece (a base line put back stays a piece of its own, to read
+until marked), and where two clusters meet the part is cut where the key
+changes, as before. Each side keeps its order, so the view's whitespace matching is
+the same before and after the cut; a hunk over the whitespace cap is
+matched per git hunk and is not regrouped. Before, the cut followed the
+line order (every removed line, then every added one) and split each pair
+(`ENGINE_VERSION` 17 recomputes cached answers). Marks are by line, so
+none is deleted: a piece reads marked when every line it owns is and its
+rest is on the since mark (a since-only piece: every line it shows).
 
 **Line carries** (CAR-195). When the next patch set starts, each line of
 a reworked or new cluster that no piece of the since view shows takes the
@@ -1714,14 +1765,54 @@ unreachable, so a later prune can drop them.
   never by a fold) and tried again only when the ref is compacted again
   anyway; one whose snapshots couldn't be built (maybe transient) records
   nothing and is tried again by the next process.
-- **Dropping old events.** Compaction is not enough to drop the old
-  reader: it runs only on merged or closed PRs a crb opens or lists, so
-  open (and abandoned) reviews keep old events, as do refs whose
-  conversion is refused. Dropping it needs either a conversion of open
-  reviews (on open: a second rewrite path, not built; the owner's call)
-  or a cutoff after which such reviews read unreviewed (fails closed,
-  loses marks). Until then the reset in "Line marks" is the only
-  old-format write.
+- **On open** (CAR-383). Opening a review whose PR is open converts the
+  reviewer's progress ref the same way (`convertProgress` in
+  `compact.ts`, `ReviewService.convertOldMarks`), with compaction's
+  rewrite and its guarantees: the fold is checked the same or nothing is
+  written; a snapshot that can't be built writes nothing (the next open
+  tries again); a mismatch is recorded in the marker and not tried again
+  until an older crb writes an old mark on top. It writes only to
+  convert or to record a mismatch, never just to squash; the result is a
+  compacted root (a `compacted` marker), so a later compaction counts
+  `RECOMPACT_AFTER` from it. It runs after the open, in the background
+  at low git priority under an activity of its own (the page renders from
+  the unconverted ref meanwhile: the same marks either way); the
+  session's close waits for it. It builds its snapshots from the pins on
+  its own, never through the session's shared ones, so a page read of
+  the same patch set (the since view) never waits on a build started at
+  background priority. The cost: an earlier patch set's snapshot may be
+  built twice, by the conversion and by the page, and only on the open
+  that converts a review still holding old marks. An open of a review
+  already converted reads only its events, as the page does (cached by
+  tip): no history walk. A mark written while it converts makes its
+  compare-and-swap fail: it reads the new tip and converts again (5
+  tries, else left as it was), so the mark is kept. Never in a view of the past or a pinned
+  head (dev modes); a review whose PR is over is compaction's.
+- **Other clones of a converted ref.** Nothing pushes or fetches review
+  refs yet (sync, CAR-12, is not built): each clone converts its own copy
+  when it opens the review. Once sync exists, a rewritten ref is like any
+  compacted one: its tip holds a `compacted` marker, so a client replaces
+  its copy instead of merging (keeping its own unpushed events, rebuilt
+  on top) and pushes it with `--force-with-lease`; an old crb that merged
+  the old history back would bring old events back, which the next open
+  converts again (they fold the same).
+- **A downgrade.** A crb older than CAR-373 skips line marks. Before
+  CAR-383 only merged or closed reviews were converted; now every review
+  the reviewer opens is too. So after a downgrade below CAR-373 (a
+  withdrawn release, or an older crb pinned on purpose), **every review
+  opened since the upgrade shows its marks as unreviewed** in that older
+  crb: nothing reads as more reviewed than it is (fails closed), but the
+  reviewer has to mark those reviews again there. Upgrading again shows
+  them as they were (nothing was lost from the ref).
+- **Dropping old events.** After CAR-383, old events remain in: reviews
+  nobody opens again (open PRs abandoned before the upgrade, closed ones
+  Home never lists), refs whose conversion is refused (a recorded
+  mismatch, or snapshots that never build: commits gone from the clone),
+  and copies on machines still running an older crb. Dropping the old
+  reader therefore still needs a cutoff after which such reviews read
+  unreviewed (fails closed, loses marks), or a sweep that opens every
+  started review (Home's list could run it). Until then the reset in
+  "Line marks" is the only old-format write.
 - **Concurrency.** Each ref is its own compare-and-swap (`update-ref <ref>
   <new> <old>`): a write that lands while it builds (another tab marking a
   line) makes it read the new tip and build again, up to 5 tries; a ref

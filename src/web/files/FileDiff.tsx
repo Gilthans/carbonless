@@ -16,11 +16,14 @@ import {
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
+	restLeft,
 	type SinceFileAction,
 	type SincePiece,
+	settleSinceMark,
 	sinceFileChange,
+	sinceMarkChanges,
 	sinceMarkRest,
-	sinceOnlyPieces,
+	sinceMarkSides,
 	sinceToggleChange,
 	toggleChange,
 } from "../../shared/pieces";
@@ -50,6 +53,7 @@ import {
 } from "../agent/placeable";
 import { hunksQuery, overviewQuery, sessionQuery } from "../api";
 import { FileBloom } from "../brand/Bloom";
+import { SkullGlyph } from "../brand/Calavera";
 import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
 import { ClippedFade, usePinnedRight } from "../pinnedRight";
@@ -100,10 +104,12 @@ import {
 	documentContextQuery,
 	MarkdownView,
 } from "./renderers/markdown/MarkdownView";
+import { MermaidParts } from "./renderers/mermaid/MermaidView";
 import {
 	imageModesOf,
 	pressedView,
 	VIEW_BAR,
+	type ViewId,
 	type ViewOption,
 	ViewSwitch,
 	viewOptions,
@@ -131,6 +137,7 @@ import {
 	placeThreads,
 	sinceEarlier,
 	sinceLeft,
+	threadsOnLines,
 } from "./threadPlacement";
 import {
 	countedFile,
@@ -181,7 +188,7 @@ function onScreen(el: Element | null): boolean {
  */
 function HeaderIconButton(props: {
 	label: string;
-	tooltip: string;
+	tooltip: ReactNode;
 	icon: string;
 	tone: keyof typeof tones;
 	pressed?: boolean;
@@ -313,6 +320,16 @@ function HeaderIconButton(props: {
 				</span>
 			)}
 		</Tooltip>
+	);
+}
+
+/** A tooltip saying there is nothing to do, after the empty-state skull. */
+function emptyTip(text: string) {
+	return (
+		<>
+			<SkullGlyph className="mr-1" />
+			{text}
+		</>
 	);
 }
 
@@ -513,8 +530,9 @@ function FileProgress(props: {
 				data-state="empty"
 				// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 				tabIndex={0}
-				className="flex h-9 w-28 shrink-0 items-center justify-end rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
+				className="flex h-9 w-28 shrink-0 items-center justify-end gap-1 rounded-sm text-xs text-muted focus-visible:outline-2 focus-visible:outline-accent @lg:order-6 @2xl:w-48"
 			>
+				<SkullGlyph />
 				Nothing to read
 			</div>
 		);
@@ -729,7 +747,9 @@ export function FileDiff(props: {
 	// clusters on its blocks, and leaves the file's rows and threads to
 	// DiffBody the same way.
 	const markdown = renderer === "markdown";
-	const linesHidden = renderer === "image" || markdown;
+	// A Mermaid file's Rendered view is the diagram alone (CAR-436).
+	const linesHidden =
+		renderer === "image" || markdown || renderer === "mermaid";
 	// The since view's answer still on its way or failed: the bodies'
 	// notes wait for it, never "Nothing to read" (principle 8).
 	const sinceAnswer =
@@ -854,19 +874,31 @@ export function FileDiff(props: {
 	// never a cluster's; like one, the last thing left finishes the file.
 	const sinceMark = (piece: SincePiece, cross: boolean) => {
 		if (props.since === undefined) return;
-		mark([
-			sinceToggleChange(props.sinceMarks, props.since, file.path, piece, cross),
-		]);
+		// A piece of a cluster that also shows lines none of its own
+		// (CAR-429): its lines on the cluster and the rest on the since mark,
+		// as one.
+		mark(
+			sinceMarkChanges(
+				file.clusters,
+				piece,
+				props.sinceMarks,
+				props.since,
+				file.path,
+				cross,
+			),
+		);
 	};
 	const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
 	// In the since view the file's pieces that own no line of its clusters
 	// (gone, reverted, removed) are its too: the header's actions mark and
 	// reset them with the clusters (CAR-155), on the file's since mark.
 	const since = props.since;
+	// ... and so are the rests of its clusters' pieces (lines none of the
+	// cluster's, CAR-429), on the same since mark.
 	const onlyPieces =
 		since === undefined
 			? []
-			: sinceOnlyPieces(
+			: sinceMarkSides(
 					props.sincePieces ?? [],
 					new Set(file.clusters.map((c) => c.key)),
 				);
@@ -892,7 +924,18 @@ export function FileDiff(props: {
 						action,
 					),
 				].filter((c) => c !== null);
-	const piecesLeft = sinceChange("reviewed").length > 0;
+	// A piece with a rest that reads unreviewed (its owned lines and its
+	// rest marked two ways, CAR-429) is left too, whatever its cluster says.
+	const piecesLeft =
+		sinceChange("reviewed").length > 0 ||
+		(since !== undefined &&
+			restLeft(
+				file.clusters,
+				props.sincePieces ?? [],
+				props.sinceMarks,
+				since,
+				file.path,
+			));
 	const left = unreviewed.length > 0 || piecesLeft;
 	// Each action is a toggle: it marks what's unreviewed; once nothing is
 	// (the file is finished: no cluster and no piece left), it resets its
@@ -925,15 +968,30 @@ export function FileDiff(props: {
 		!wholeMarks && props.sinceInfo?.fileLevelSince === true
 			? unreviewed.filter((c) => c.kind === "file")
 			: [];
-	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => [
-		...(wholeMarks
-			? unreviewed.map((c) => ({ key: c.key, state }))
-			: [
-					...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
-					...levelSince.map((c) => ({ key: c.key, state })),
-				]),
-		...sinceChange(state),
-	];
+	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => {
+		const changes = [
+			...(wholeMarks
+				? unreviewed.map((c) => ({ key: c.key, state }))
+				: [
+						...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
+						...levelSince.map((c) => ({ key: c.key, state })),
+					]),
+			...sinceChange(state),
+		];
+		// Every piece left in one state, never its lines one way and its
+		// rest another (CAR-429).
+		return since === undefined || wholeMarks
+			? changes
+			: settleSinceMark(
+					file.clusters,
+					props.sincePieces ?? [],
+					changes,
+					props.sinceMarks,
+					since,
+					file.path,
+					state,
+				);
+	};
 	// The since view's answer on its way: what the header would mark isn't
 	// known yet, so its marks wait, spinning in place (principle 8).
 	const marksPending =
@@ -977,10 +1035,12 @@ export function FileDiff(props: {
 	const idle = left
 		? // The since view: nothing it shows is left (what is, unchanged
 			// since, is the full diff's alone: CAR-444).
-			`Nothing to read since PS${since}`
-		: file.clusters.length === 0 && onlyPieces.length === 0
-			? "No clusters in this file"
-			: "Nothing unreviewed";
+			emptyTip(`Nothing to read since PS${since}`)
+		: emptyTip(
+				file.clusters.length === 0 && onlyPieces.length === 0
+					? "No clusters in this file"
+					: "Nothing unreviewed",
+			);
 
 	// Every thread of the file on the viewed head, hunks or not: a closed
 	// file's header counts them all.
@@ -1033,6 +1093,26 @@ export function FileDiff(props: {
 			})
 		: null;
 	const header = filePlacement?.header ?? [];
+	// A Mermaid diagram shows no lines: the threads Text would place on a
+	// line of this view (full diff or since), for its chip.
+	const mermaidLineThreads =
+		renderer === "mermaid" && props.threads && hunks.data
+			? threadsOnLines(
+					placeOnView({
+						threads: props.threads.threads,
+						path: file.path,
+						snapshotHead: props.threads.snapshotHead,
+						placements: props.threads.placements,
+						hunks: hunks.data,
+						context: [],
+						noLines: false,
+						since: props.since,
+						clusters: file.clusters,
+						earlierHead,
+						earlierPending: props.threads.earlierPending,
+					}),
+				)
+			: [];
 	// The threads the tracer couldn't place here: listed under the header.
 	const fates = filePlacement?.fates ?? [];
 	// The file bubble's row is open (its threads and Comment on file).
@@ -1660,6 +1740,21 @@ export function FileDiff(props: {
 						sinceMarks={props.sinceMarks}
 						files={props.files}
 					/>
+				) : renderer === "mermaid" ? (
+					<ViewBox
+						top={
+							<MermaidParts
+								file={file}
+								revision={revision}
+								from={props.since}
+								view={viewSwitch(false)}
+								inline={!sideBySideOn}
+								onFailed={view.mermaid.onFailed}
+								lineThreads={mermaidLineThreads}
+							/>
+						}
+						below={body(true)}
+					/>
 				) : linesHidden ? (
 					<ViewBox
 						image={imageState}
@@ -1774,7 +1869,9 @@ function useFileView(props: {
 	// still lands on its exact line in Text, as does a document Rendered
 	// can't show whole.
 	const asText = useLineTargetText(
-		(resolved === "image" || resolved === "markdown") &&
+		(resolved === "image" ||
+			resolved === "markdown" ||
+			resolved === "mermaid") &&
 			rendererChoices(file).includes("text"),
 		resolved === "markdown" ? undefined : props.find,
 		props.landing,
@@ -1789,6 +1886,9 @@ function useFileView(props: {
 	// Rendered fell back to Text by itself (it can't show this document
 	// whole): its button says so until another pick.
 	const [renderFailed, setRenderFailed] = useState(false);
+	// A Mermaid file's diagram couldn't be drawn (MermaidParts): Rendered
+	// stays shown, with Mermaid's message, and its button warns.
+	const [drawFailed, setDrawFailed] = useState(false);
 	const mode = imageMode.use();
 	const pickView = (option: ViewOption) => {
 		// Mid-file, what the reader is on stays where it is (CAR-317).
@@ -1805,6 +1905,11 @@ function useFileView(props: {
 			rendererPicks.set(file.path, option.renderer);
 		if (option.mode) imageMode.set(option.mode);
 	};
+	const warn: Partial<Record<ViewId, string>> = {};
+	if (renderFailed && renderer === "text")
+		warn.markdown = "Couldn't render this file";
+	if (renderer === "mermaid" && drawFailed)
+		warn.mermaid = "Couldn't draw this diagram";
 	// The view switch (renderers/ViewSwitch): in the image toolbar, or a
 	// row of its own over Text and Binary, for a file with more than one
 	// renderer. A pick only changes the view: never a review state.
@@ -1813,11 +1918,7 @@ function useFileView(props: {
 			options={viewOptions(file, modes)}
 			pressed={pressedView(renderer, mode, modes)}
 			onPick={pickView}
-			warn={
-				renderFailed && renderer === "text"
-					? { markdown: "Couldn't render this file" }
-					: undefined
-			}
+			warn={Object.keys(warn).length > 0 ? warn : undefined}
 		/>
 	);
 	return {
@@ -1826,6 +1927,12 @@ function useFileView(props: {
 		renderer,
 		asText,
 		viewSwitch,
+		/**
+		 * MermaidParts' mode (Inline, or Side by side), and its reports: a
+		 * diagram that couldn't be drawn, Inline that fell back (the reason).
+		 */
+		mermaid: { onFailed: setDrawFailed },
+
 		/** MarkdownView's ways back to Text, and its find step's state. */
 		markdown: {
 			onShowText: () => {
@@ -1892,7 +1999,7 @@ function FileMarkActions(props: {
 	review: { undo: boolean; none: boolean };
 	readOnly?: boolean;
 	/** The tooltip when there is nothing to do. */
-	idle: string;
+	idle: ReactNode;
 	ignoreClicksUntil?: number;
 	/** What the marks would mark is on its way (the since view's answer). */
 	pending?: boolean;
@@ -2166,6 +2273,23 @@ export function GoneFile(props: {
 					earlierPending: agentEarlier,
 				})
 			: null;
+	// A Mermaid diagram shows no lines: the threads Text would place on a
+	// line of this comparison, for its chip.
+	const goneLineThreads =
+		renderer === "mermaid" && props.threads && hunks.data
+			? threadsOnLines(
+					placeOnView({
+						...onDocument,
+						hunks: hunks.data,
+						context: [],
+						noLines: false,
+						threads: props.threads.threads,
+						snapshotHead: props.threads.snapshotHead,
+						placements: props.threads.placements,
+						earlierPending: props.threads.earlierPending,
+					}),
+				)
+			: [];
 	const { save } = useSetStates();
 	// The header's whole-file actions, as on any file (CAR-155): every
 	// piece is the file's, marked on its since mark alone.
@@ -2205,7 +2329,10 @@ export function GoneFile(props: {
 		);
 	// The interdiff's lines (Text), or with its lines hidden under the
 	// Rendered view, which shows them on its blocks.
-	const body = (linesHidden?: true) => (
+	const body = (
+		linesHidden?: true,
+		elsewhere: boolean | undefined = linesHidden,
+	) => (
 		<DiffBody
 			file={file}
 			revision={props.revision}
@@ -2221,7 +2348,7 @@ export function GoneFile(props: {
 			headSure={props.headSure}
 			gone
 			linesHidden={linesHidden}
-			linesElsewhere={linesHidden}
+			linesElsewhere={elsewhere}
 		/>
 	);
 	return (
@@ -2295,7 +2422,7 @@ export function GoneFile(props: {
 							cross={{ undo: unCross !== null, none: !left && !unCross }}
 							review={{ undo: unReview !== null, none: !left && !unReview }}
 							readOnly={props.readOnly}
-							idle="Nothing unreviewed"
+							idle={emptyTip("Nothing unreviewed")}
 							ignoreClicksUntil={ignoreMarksUntil}
 							onMark={(state) => send(change(state))}
 							onReset={(kind) => send(kind === "reviewed" ? unReview : unCross)}
@@ -2327,6 +2454,23 @@ export function GoneFile(props: {
 						agentPlacement={agentPlacement}
 						headSure={props.headSure}
 						gone
+					/>
+				) : renderer === "mermaid" ? (
+					<ViewBox
+						top={
+							<MermaidParts
+								file={file}
+								revision={props.revision}
+								from={props.since}
+								view={viewSwitch(false)}
+								inline={!sideBySideOn}
+								onFailed={view.mermaid.onFailed}
+								lineThreads={goneLineThreads}
+							/>
+						}
+						// The diagram alone: the file's own rows (a file-level piece) and
+						// threads under it, its lines in Text.
+						below={body(true, false)}
 					/>
 				) : (
 					linesView(

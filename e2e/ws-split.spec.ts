@@ -403,15 +403,15 @@ test("the since view follows the switch: its bar, the header and the move-on lea
 		.getByRole("button", { name: "View" })
 		.click();
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
-	// Each changed run is two pieces here (its old lines and its new
-	// ones): six, two of them whitespace-only since PS1 (the re-indent
-	// the reviewer read there).
-	await expect(progress(page)).toContainText("0 / 6 clusters reviewed");
+	// One changed run cut as the full diff cuts it (CAR-429): the change,
+	// the re-indent, the change, each its old lines with their new ones;
+	// the re-indent whitespace-only since PS1 (the reviewer read it there).
+	await expect(progress(page)).toContainText("0 / 3 clusters reviewed");
 	await expect(sinceLeftOut(page)).toHaveCount(0);
 
-	// On: four to read, the `~` says two are left out.
+	// On: two to read, the `~` says one is left out.
 	await ignoreWhitespace(page, true);
-	await expect(progress(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
 	await expect(sinceLeftOut(page)).toBeVisible();
 	const since = await expand(page);
 	const pieceBox = (line: string) =>
@@ -419,14 +419,10 @@ test("the since view follows the switch: its bar, the header and the move-on lea
 			.getByRole("row")
 			.filter({ has: page.getByRole("button", { name: line, exact: true }) })
 			.getByRole("checkbox", { name: /cluster reviewed$/ });
-	for (const [i, line] of ["Old line 4", "Old line 8", "Line 4"].entries()) {
-		await pieceBox(line).click();
-		await expect(progress(page)).toContainText(
-			`${i + 1} / 4 clusters reviewed`,
-		);
-	}
-	await pieceBox("Line 8").click();
-	await expect(progress(page)).toContainText("4 / 4 clusters reviewed");
+	await pieceBox("Old line 4").click();
+	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	await pieceBox("Old line 8").click();
+	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
 	await expect(sinceLeftOut(page)).toBeVisible();
 	await expect(header(since)).toHaveAttribute("data-finished");
 	await expect(
@@ -435,7 +431,7 @@ test("the since view follows the switch: its bar, the header and the move-on lea
 
 	// Off: the whitespace-only cluster is to read again.
 	await ignoreWhitespace(page, false);
-	await expect(progress(page)).toContainText("4 / 6 clusters reviewed");
+	await expect(progress(page)).toContainText("2 / 3 clusters reviewed");
 	await expect(sinceLeftOut(page)).toHaveCount(0);
 	await expect(header(since)).not.toHaveAttribute("data-finished");
 	await expect(
@@ -634,8 +630,9 @@ test("the since view: a run mixing a re-indent read in PS1 and a real edit is on
 	// A review, a push, the engine's answer and four marks: past the default budget on a loaded machine.
 	test.slow();
 	// PS1 adds three lines after line 8 (one cluster), reviewed. PS2
-	// re-indents two of them and edits the third: since PS1, each run (the
-	// gone PS1 lines, the new ones) is a re-indent piece and an edit piece.
+	// re-indents two of them and edits the third: since PS1, the run is a
+	// re-indent piece and an edit piece, each PS1's lines with PS2's that
+	// replace them (CAR-429).
 	const ps1 = [...lines.slice(0, 8), "one();", "two();", "three();"];
 	ps1.push(...lines.slice(8));
 	const p = await pr({
@@ -669,47 +666,37 @@ test("the since view: a run mixing a re-indent read in PS1 and a real edit is on
 		.getByRole("button", { name: "View" })
 		.click();
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
-	await expect(progress(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
 	const since = await expand(page);
 	// Every piece has its box (each its own run of the view).
-	await expect(boxes(since)).toHaveCount(4);
+	await expect(boxes(since)).toHaveCount(2);
 	const pieceBox = (line: string) =>
 		since
 			.getByRole("row")
 			.filter({ has: page.getByRole("button", { name: line, exact: true }) })
 			.getByRole("checkbox", { name: /cluster reviewed$/ });
-	// Off: the edits, PS1's line and PS2's.
+	// Off: the edit, PS1's line with PS2's.
 	await pieceBox("Old line 11").click();
-	await expect(progress(page)).toContainText("1 / 4 clusters reviewed");
-	await pieceBox("Line 11").click();
-	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
-	// On: the re-indents are left out; still each with its box, to tick.
-	// PS2's is a collapsed whitespace-only row (its own flag, CAR-218);
-	// PS1's, gone, shows its lines until marked, then is quiet too.
+	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	// On: the re-indent is left out, a collapsed whitespace-only row (its
+	// own flag, CAR-218), still with its box, to tick.
 	await ignoreWhitespace(page, true);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
-	await expect(boxes(since)).toHaveCount(4);
-	const quiet = since.getByTestId("ws-cluster");
-	await expect(quiet).toHaveCount(1);
-	await pieceBox("Old line 9").click();
-	await expect(quiet).toHaveCount(2);
-	await expect(
-		since.getByRole("checkbox", { name: /cluster reviewed$/, checked: true }),
-	).toHaveCount(3);
+	await expect(progress(page)).toContainText("1 / 1 cluster reviewed");
+	await expect(boxes(since)).toHaveCount(2);
+	await expect(since.getByTestId("ws-cluster")).toHaveCount(1);
 	// The last box: the file is done and the move-on folds it.
 	await since
 		.getByRole("checkbox", { name: /cluster reviewed$/, checked: false })
 		.click();
-	// Off: all four marked, the gone PS1 run's two pieces among them.
+	// Off: both marked.
 	await ignoreWhitespace(page, false);
-	await expect(progress(page)).toContainText("4 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
 	await expect(header(since)).toHaveAttribute("data-finished");
 });
 
-// The since view's `~` in the test above: the whitespace-only cluster's
-// new lines, and its old ones, a piece of PS1's re-indent (gone in PS2:
-// no cluster of PS2's, so a unit of its own; CAR-218).
-const SINCE_LEFT_OUT = "2 whitespace-only clusters not counted";
+// The since view's `~` in the test above: the re-indent, its old lines
+// with its new ones (one piece, CAR-429; CAR-218).
+const SINCE_LEFT_OUT = "1 whitespace-only cluster not counted";
 const sinceLeftOut = (page: Page) =>
 	page
 		.locator("[data-page-bar]")

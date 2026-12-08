@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { JOIN } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
@@ -10,6 +9,7 @@ import { ACP_ON_FILE } from "../agent/join.js";
 import { prSlug } from "../home/facts.js";
 import type { HomeService } from "../home/homeService.js";
 import { StartedReviews } from "../home/started.js";
+import { lazyLoad } from "../lazyLoad.js";
 import { type SessionRegistry, UnknownReviewError } from "../registry.js";
 import type { Session } from "../session.js";
 import { slugify } from "../slug.js";
@@ -19,14 +19,21 @@ import {
 	listJoinable,
 	NO_HOME_ATTENTION,
 } from "./reviews.js";
-import { createMcpServer, type McpRequestContext } from "./server.js";
-import { isSafeOrigin, parseSessionToken, REVIEW_ID } from "./watch.js";
+import type { McpRequestContext } from "./server.js";
+import {
+	isSafeOrigin,
+	JOIN_REQUEST,
+	parseSessionToken,
+	REVIEW_ID,
+} from "./watch.js";
 
 /**
  * `/mcp`: crb's MCP server over Streamable HTTP, stateless (a crb restart
  * needs no re-initialise), behind the access key and Host/Origin checks
  * like every route. `/mcp/watch/<review>`: a joined session's watcher, a
- * held GET that is its keep-alive.
+ * held GET that is its keep-alive. `/mcp/attach-wait/<review>/<request>`:
+ * a session's approval wait, held until the reviewer answers its request
+ * (never carries a token).
  */
 
 export interface McpRouteDeps {
@@ -45,6 +52,30 @@ export interface McpRouteDeps {
 	/** The watcher's keep-alive period (tests). */
 	keepAliveMs?: number;
 }
+
+/**
+ * The MCP SDK (with zod and ajv) and crb's tools on it, loaded on the first
+ * /mcp request, not before crb serve listens: about 40% of the modules a
+ * start loaded, and no page needs them (CAR-433). serve.ts warms it a
+ * while after listening.
+ */
+export const loadMcp = lazyLoad(async () => {
+	const [server, http] = await Promise.all([
+		import("./server.js"),
+		import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
+	]);
+	return {
+		createMcpServer: server.createMcpServer,
+		StreamableHTTPServerTransport: http.StreamableHTTPServerTransport,
+	};
+});
+
+/** JSON-RPC's answer to a request crb couldn't handle. */
+const INTERNAL_ERROR = {
+	jsonrpc: "2.0",
+	error: { code: -32603, message: "Internal server error" },
+	id: null,
+} as const;
 
 /** This server as the request reached it: a proxy's origin, the Host, else baseUrl. */
 function originOf(
@@ -83,6 +114,14 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			remote: request.ip,
 			...spawnHeader(request),
 		};
+		let mcp: Awaited<ReturnType<typeof loadMcp>>;
+		try {
+			mcp = await loadMcp();
+		} catch (error) {
+			console.error(error);
+			return reply.code(500).send(INTERNAL_ERROR);
+		}
+		const { createMcpServer, StreamableHTTPServerTransport } = mcp;
 		const server = createMcpServer(deps, ctx);
 		const transport = new StreamableHTTPServerTransport({
 			sessionIdGenerator: undefined,
@@ -101,13 +140,7 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			console.error(error);
 			if (!reply.raw.headersSent) {
 				reply.raw.writeHead(500, { "content-type": "application/json" });
-				reply.raw.end(
-					JSON.stringify({
-						jsonrpc: "2.0",
-						error: { code: -32603, message: "Internal server error" },
-						id: null,
-					}),
-				);
+				reply.raw.end(JSON.stringify(INTERNAL_ERROR));
 			}
 		}
 	});
@@ -179,10 +212,12 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			});
 			res.flushHeaders();
 			let done = false;
-			const keepAlive = setInterval(
-				() => res.write("\n"),
-				deps.keepAliveMs ?? JOIN.keepAliveMs,
-			);
+			// The keep-alive is contact too: its last contact on disk moves on
+			// (a restart never finds a watched join idle).
+			const keepAlive = setInterval(() => {
+				res.write("\n");
+				lease.alive();
+			}, deps.keepAliveMs ?? JOIN.keepAliveMs);
 			const finish = (line: string | null) => {
 				if (done) return;
 				done = true;
@@ -221,6 +256,71 @@ export function registerMcp(app: FastifyInstance, deps: McpRouteDeps): void {
 			});
 		},
 	);
+
+	app.get<{ Params: { review: string; request: string } }>(
+		"/mcp/attach-wait/:review/:request",
+		async (request, reply) => {
+			const { review: id, request: ask } = request.params;
+			if (!REVIEW_ID.test(id) || !JOIN_REQUEST.test(ask)) {
+				return reply.code(404).send({ error: "Not a join request" });
+			}
+			// Never opens a review: a request lives only on an open one (a
+			// crb restart forgets it, and the wait's 4xx line says ask again).
+			const session = deps.registry.peek(id);
+			const wait = session?.agent?.join.answerOf(ask) ?? null;
+			if (!session || !wait) {
+				return reply
+					.code(404)
+					.send({ error: "Unknown join request: call attach again" });
+			}
+			const m = session.prMeta();
+			const pr = `${m.owner}/${m.repo}#${m.number}`;
+			reply.hijack();
+			carryHeaders(reply);
+			const res = reply.raw;
+			res.writeHead(200, {
+				"content-type": "text/plain; charset=utf-8",
+				"cache-control": "no-store",
+				"x-accel-buffering": "no",
+			});
+			res.flushHeaders();
+			let done = false;
+			const keepAlive = setInterval(
+				() => res.write("\n"),
+				deps.keepAliveMs ?? JOIN.keepAliveMs,
+			);
+			const stop = () => {
+				done = true;
+				clearInterval(keepAlive);
+				wait.cancel();
+			};
+			res.on("close", stop);
+			if (request.socket.destroyed) {
+				stop();
+				return;
+			}
+			void wait.answer.then((answer) => {
+				if (done) return;
+				stop();
+				res.end(`${waitLine(answer, pr, ask)}\n`);
+			});
+		},
+	);
+}
+
+/** The approval wait's one line (no token: attach hands that out). */
+function waitLine(
+	answer: "approved" | "denied" | "expired",
+	pr: string,
+	request: string,
+): string {
+	if (answer === "approved") {
+		return `carbonless: the reviewer approved your join to ${pr}. Call attach with request ${request} now.`;
+	}
+	if (answer === "denied") {
+		return `carbonless: the reviewer denied your join to ${pr}. Don't ask again unless they tell you to.`;
+	}
+	return `carbonless: your join request to ${pr} expired. Call attach again to ask again.`;
 }
 
 /** listJoinable's sources on a running server: the registry, the clones, Home's cache. */
