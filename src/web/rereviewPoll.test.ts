@@ -2,7 +2,6 @@
 import {
 	focusManager,
 	onlineManager,
-	QueryClient,
 	QueryObserver,
 } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +12,7 @@ import {
 	rereviewQuery,
 	resetRereviewRuns,
 } from "./api";
+import { newQueryClient } from "./queryClient";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -56,9 +56,8 @@ let next = 100;
 function observe(fetch: typeof globalThis.fetch) {
 	vi.useFakeTimers();
 	vi.stubGlobal("fetch", fetch);
-	const client = new QueryClient({
-		defaultOptions: { queries: { retry: false } },
-	});
+	// The app's client (no refetch on focus by default), as production.
+	const client = newQueryClient();
 	// As QueryClientProvider does: focus and reconnect reach the queries.
 	client.mount();
 	const from = next++;
@@ -85,6 +84,8 @@ function observe(fetch: typeof globalThis.fetch) {
 	return {
 		log,
 		client,
+		from,
+		to,
 		queryKey: query.queryKey,
 		result: () => observer.getCurrentResult(),
 		failure: () => rereviewError(from, to, observer.getCurrentResult()),
@@ -307,6 +308,40 @@ describe("the comparison poll after a failure (CAR-504)", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(o.result().data).toEqual({ pending: true });
 			expect(o.failure()).toBeNull();
+		} finally {
+			o.done();
+		}
+	});
+	it("an ask left out from before (cancelled, its fetch not) that fails after a newer answer leaves no failure behind", async () => {
+		const asks: ((r: Response) => void)[] = [];
+		const o = observe(
+			vi.fn(
+				() =>
+					new Promise<Response>((r) => {
+						asks.push(r);
+					}),
+			),
+		);
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			asks[0]?.(Response.json(answer));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(o.result().data).toEqual(answer);
+			// A mark asks again (A); another mark asks again (B), A cancelled.
+			void o.client.invalidateQueries({ queryKey: o.queryKey });
+			await vi.advanceTimersByTimeAsync(0);
+			void o.client.invalidateQueries({ queryKey: o.queryKey });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(asks).toHaveLength(3);
+			asks[2]?.(Response.json(answer));
+			await vi.advanceTimersByTimeAsync(0);
+			asks[1]?.(Response.json({ error: "down" }, { status: 500 }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(o.result().data).toEqual(answer);
+			// The next ask out reads as loading, never A's failure.
+			expect(
+				rereviewError(o.from, o.to, { error: null, isFetching: true }),
+			).toBeNull();
 		} finally {
 			o.done();
 		}

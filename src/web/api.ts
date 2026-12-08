@@ -1035,7 +1035,7 @@ const rereviewRuns = new Map<
 	string,
 	{ inARow: number; error: Error; retrying: boolean }
 >();
-/** Bumped when a comparison is left: an ask out then writes no run. */
+/** Bumped when a comparison is left or answered: an ask out then writes no run. */
 const rereviewEpochs = new Map<string, number>();
 /** The clients whose cache ends a run when its comparison is left. */
 const watchedClients = new WeakSet<QueryClient>();
@@ -1142,8 +1142,12 @@ export const rereviewQuery = (from: number, to: RereviewTo) =>
 				throw error;
 			}
 			const run = left() ? undefined : rereviewRuns.get(id);
-			if (!("pending" in next)) rereviewRuns.delete(id);
-			else if (run) {
+			if (!("pending" in next)) {
+				rereviewRuns.delete(id);
+				// An ask still out from before (cancelled, its fetch not)
+				// writes no failure over this answer.
+				rereviewEpochs.set(id, (rereviewEpochs.get(id) ?? 0) + 1);
+			} else if (run) {
 				// The job started anew: still the failure until it answers.
 				run.retrying = true;
 				throw run.error;
