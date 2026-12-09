@@ -22,6 +22,7 @@ import type {
 import {
 	overviewQuery,
 	rereviewQuery,
+	resetRereviewRuns,
 	reviewQuery,
 	sessionQuery,
 } from "../../api";
@@ -74,6 +75,7 @@ const SESSION = {
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
+	resetRereviewRuns();
 });
 
 interface Asked {
@@ -701,6 +703,54 @@ describe("UsedInSection", () => {
 		expect(screen.getByTestId("used-in-file")).toHaveAttribute(
 			"data-gone",
 			"true",
+		);
+	});
+
+	it("the since view whose answer failed stays searched while it is asked again, never back to Searching… (CAR-504)", async () => {
+		const gh = stubHunks();
+		const hunksFetch = gh.fetch;
+		let rereviewAsks = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((url: string) => {
+				if (!url.includes("/rereview")) return hunksFetch(url);
+				rereviewAsks++;
+				// The first ask fails (no data yet); the next one is held.
+				return rereviewAsks === 1
+					? Promise.resolve(
+							new Response(JSON.stringify({ error: "down" }), {
+								status: 500,
+							}),
+						)
+					: new Promise<Response>(() => {});
+			}),
+		);
+		const session = {
+			snapshotHead: "b".repeat(40),
+			patchsets: [
+				{ number: 1, head: "a".repeat(40), revision: "p1" },
+				{ number: 2, head: "b".repeat(40), revision: "r1" },
+			],
+		} as unknown as SessionInfo;
+		const client = clientWith([file(0, "a.ts")], { session });
+		client.setQueryData(["hunks", "r1", 0, 1], hunks("an Entity"));
+		show(client, section());
+		await vi.waitFor(() =>
+			expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
+				"1 place · 1 file",
+			),
+		);
+		// Asked again, the ask out: still searched, the failure standing.
+		act(() => {
+			void client.refetchQueries({
+				queryKey: rereviewQuery(1, { patchset: 2 }).queryKey,
+			});
+		});
+		await vi.waitFor(() => expect(rereviewAsks).toBe(2));
+		await act(() => quietFor(20, "the source going back to pending"));
+		expect(screen.queryByTestId("used-in-searching")).toBeNull();
+		expect(screen.getByTestId("used-in-summary")).toHaveTextContent(
+			"1 place · 1 file",
 		);
 	});
 

@@ -5,7 +5,7 @@ import type {
 	ReviewView,
 	SessionInfo,
 } from "../../shared/types";
-import { type RereviewTo, rereviewQuery } from "../api";
+import { type RereviewTo, rereviewError, rereviewQuery } from "../api";
 import { ignoreWhitespace } from "../viewSettings";
 import type { Comparison } from "./comparison";
 import { type FileSince, shownView, sinceByFile } from "./since";
@@ -72,7 +72,10 @@ export function useSince(
 	});
 	const served =
 		asked && query.data && !("pending" in query.data) ? query.data : null;
-	const error = asked ? (query.error ?? null) : null;
+	// A failure stays shown while it is asked again (CAR-504).
+	const error = asked
+		? rereviewError(from ?? 1, to ?? { patchset: 1 }, query)
+		: null;
 	// Neither a spinner nor a shift for a snapshot already answered under
 	// another name (CAR-208): a mark on the viewed head starts a patch set
 	// of that very snapshot, the comparison moves to it (another query

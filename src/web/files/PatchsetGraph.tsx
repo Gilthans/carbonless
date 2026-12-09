@@ -16,6 +16,8 @@ import type { RereviewAnswer, SessionInfo, Shape } from "../../shared/types";
 import {
 	overviewQuery,
 	patchsetCommitsQuery,
+	type RereviewTo,
+	rereviewError,
 	rereviewQuery,
 	snapshotKey,
 } from "../api";
@@ -836,13 +838,19 @@ export function PatchsetGraph(props: {
 		if (to.kind === "patchset" || to.kind === "head") return [{ from, to }];
 		return [];
 	});
+	const targetOf = (to: Dot): RereviewTo =>
+		to.kind === "head" ? { head: to.oid } : { patchset: to.position };
 	const answers = useQueries({
 		queries: pairs.map(({ from, to }) =>
-			rereviewQuery(
-				from.position,
-				to.kind === "head" ? { head: to.oid } : { patchset: to.position },
-			),
+			rereviewQuery(from.position, targetOf(to)),
 		),
+	});
+	// A failure stays shown while it is asked again (CAR-504).
+	const failures = answers.map((a, i) => {
+		const pair = pairs[i];
+		return pair
+			? rereviewError(pair.from.position, targetOf(pair.to), a)
+			: null;
 	});
 	const connectors: Connector[] = all.slice(1).map((to, i) => {
 		const from = all[i] as Dot;
@@ -856,8 +864,8 @@ export function PatchsetGraph(props: {
 			answer:
 				at === -1
 					? undefined
-					: answers[at]?.error
-						? { error: answers[at].error.message }
+					: failures[at]
+						? { error: failures[at].message }
 						: (answers[at]?.data ?? { pending: true }),
 			commits:
 				to.kind === "head" && session.head
