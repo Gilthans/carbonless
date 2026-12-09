@@ -1308,6 +1308,14 @@ export function interdiffFileHunks(
 		file?.oldPath !== undefined && file.oldPath !== file.path
 			? { oldPath: file.oldPath }
 			: {};
+	// Whether the snapshot's file-level cluster of the file is the since
+	// view's to show (CAR-444): with the hunks, so the row comes with them
+	// and never shows, then goes, while the answer is on its way (CAR-503).
+	const shown =
+		traced.interdiff.status !== "available" ||
+		fileLevelSince(traced, answer, index)
+			? { fileLevelShown: true as const }
+			: {};
 	return {
 		...withFileLevel(
 			sinceFileHunks(traced, entry, file, targetClusters, sources, layout),
@@ -1318,6 +1326,7 @@ export function interdiffFileHunks(
 			file,
 		),
 		...moved,
+		...shown,
 	};
 }
 

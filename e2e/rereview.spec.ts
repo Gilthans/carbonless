@@ -5318,13 +5318,17 @@ const modeFixture: PrOptions = {
 	],
 };
 
-/** PS1 fully reviewed from the closed headers, then `push`, viewed since PS1. */
+/**
+ * PS1 fully reviewed from the closed headers, then `push`, viewed since
+ * PS1. `beforeReload` sets up routes the reload's reads must meet.
+ */
 async function sinceAfter(
 	page: Page,
 	s: Crb,
 	p: Pr,
 	paths: string[],
 	push: FixtureCommit,
+	beforeReload?: () => Promise<unknown>,
 ) {
 	await openFiles(page, s.url);
 	for (const path of paths) {
@@ -5341,6 +5345,7 @@ async function sinceAfter(
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	p.moveHead(push);
+	await beforeReload?.();
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
@@ -5415,6 +5420,52 @@ test("a mode change new since the last review shows its label and box in the sin
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await expect(toRead(page)).toHaveText(/0 to read/);
+});
+
+test("a mode change unchanged since the last review has no row in the since view, not even while its answer loads: nothing moves when it lands (CAR-503)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(modeFixture);
+	const s = await startCrb();
+	let hold: Awaited<ReturnType<typeof holdRereview>> | undefined;
+	await sinceAfter(
+		page,
+		s,
+		p,
+		["bin/run.sh", "src/core.ts"],
+		{
+			message: "core again",
+			files: {
+				"src/core.ts": edit(core, {
+					5: "core 5 changed",
+					30: "core 30 changed",
+					40: "core 40 changed",
+				}),
+			},
+		},
+		async () => {
+			hold = await holdRereview(page);
+		},
+	);
+	if (!hold) throw new Error("no hold");
+	const run = fileSection(page, "bin/run.sh");
+	await run.getByRole("button", { name: "Expand file" }).click();
+	// Its body is in (its one line a gap), the engine's answer still held.
+	await expect(run.getByTestId("diff-loading")).toHaveCount(0, GIT_WAIT);
+	await expect(run.getByTestId("gap-row")).toBeVisible();
+	await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+	await expect(run).not.toContainText("Mode changed");
+	await expect(run.getByRole("checkbox")).toHaveCount(0);
+	await hold.release();
+	await expect(progress(page)).not.toHaveAttribute(
+		"aria-busy",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(run).not.toContainText("Mode changed");
+	await expect(run.getByRole("checkbox")).toHaveCount(0);
 });
 
 test("a rename undone since the last review: the gone file's row says Renamed from …, its header offers ✓ not Unmark, and crossing the row off finishes it (CAR-297)", async ({

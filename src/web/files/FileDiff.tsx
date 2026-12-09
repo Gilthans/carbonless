@@ -1533,11 +1533,8 @@ export function FileDiff(props: {
 			lead={lead}
 			file={file}
 			revision={revision}
-			fileLevelHidden={
-				!wholeMarks &&
-				props.sinceInfo !== undefined &&
-				!props.sinceInfo.fileLevelSince
-			}
+			// Hidden while the answer is on its way, too (CAR-503).
+			fileLevelHidden={!wholeMarks && props.sinceInfo?.fileLevelSince !== true}
 			onToggle={toggle}
 			onCrossOff={crossOff}
 			onMark={mark}

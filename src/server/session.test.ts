@@ -2914,6 +2914,9 @@ describe("Session", () => {
 				wholeGap: true,
 				// Its path at PS1 (CAR-268: a moved Markdown file's old images).
 				oldPath: "new.txt",
+				// Its rename is new since: its row is the since view's, with
+				// the hunks (CAR-444, CAR-503).
+				fileLevelShown: true,
 			});
 			expect(await s.interdiffContext(1, view.revision, renamed, 1, 1)).toEqual(
 				[{ kind: "context", oldNo: 1, newNo: 1, text: "new" }],
@@ -3133,6 +3136,31 @@ describe("Session", () => {
 				expect(await s.blob(view.revision, 0, "new", 1)).toMatchObject({
 					path: "a.txt",
 				});
+			});
+
+			it("since hunks, interdiff unavailable: a file-level change's row is the since view's, every change new (CAR-503)", async () => {
+				const real = vi.mocked(traceRereview).getMockImplementation();
+				if (!real) throw new Error("traceRereview isn't wrapped");
+				vi.mocked(traceRereview).mockImplementationOnce(async (...args) => ({
+					...(await real(...args)),
+					interdiff: { status: "unavailable", reason: "shallow" },
+				}));
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				// A mode change: a.txt's file-level cluster.
+				const newHead = pr.moveHead({}, { executable: ["a.txt"] });
+				await s.checkHead();
+				const answer = await settled(s, 1, { head: newHead });
+				expect(answer.interdiff).toBe("unavailable");
+				const view = await s.viewHead(newHead);
+				const a = view.files.find((f) => f.path === "a.txt");
+				if (!a) throw new Error("no a.txt");
+				expect(a.clusters.some((c) => c.kind === "file")).toBe(true);
+				const hunks = await s.interdiffHunks(1, view.revision, a.index);
+				expect(hunks.fileLevelShown).toBe(true);
 			});
 
 			it("since hunks (CAR-268): a file moved since the patch set carries its path there; one that didn't, none", async () => {

@@ -4445,3 +4445,128 @@ describe("FileDiff: the Advanced setting's cluster layout controls (CAR-240)", (
 		expect(screen.queryByTestId("layout-refused")).toBeNull();
 	});
 });
+
+/*
+ * The since view's file-level rows (CAR-444: only for a change new since)
+ * while the engine's answer is on its way (CAR-503, principle 8): a row
+ * the answer would take away never shows first; one it keeps comes with
+ * the hunks (FileHunks.fileLevelShown), or, with no hunks read (an
+ * image), with the answer, a spinner holding its place.
+ */
+describe("FileDiff: the since view's file-level rows while the answer is out (CAR-503)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+	const mode: ClusterView = {
+		...cluster("mode"),
+		kind: "file",
+		label: "Mode changed 100644 → 100755",
+		lines: 0,
+	};
+	const info = (fileLevelSince: boolean): FileSince => ({
+		kinds: new Map(),
+		conflict: false,
+		counts: {
+			reworked: 0,
+			new: 0,
+			gone: 0,
+			carried: 0,
+			reverted: 0,
+			removed: 0,
+			unticked: 0,
+		},
+		left: { units: 1, lines: 2 },
+		...(fileLevelSince ? { fileLevelSince: true as const } : {}),
+	});
+	const modeRow = () => screen.queryByText("Mode changed 100644 → 100755");
+
+	it("unchanged since: no row while the hunks and the answer load, nor once they land", async () => {
+		const held = heldJson();
+		const { user, update } = setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			() => held.response,
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading diff" }),
+			empty: [modeRow],
+			release: () => held.release(hunks),
+			result: () => screen.queryAllByText(codeLine("new five"))[0] ?? null,
+		});
+		// The hunks are in, the answer still out: no row to take away later.
+		expect(modeRow()).toBeNull();
+		update({ sincePending: false, sinceInfo: info(false) });
+		expect(modeRow()).toBeNull();
+		expect(
+			screen.getAllByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toHaveLength(1);
+	});
+
+	it("new since: the row comes with the hunks, the answer still out, and stays once it lands", async () => {
+		const held = heldJson();
+		const { user, update } = setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			() => held.response,
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading diff" }),
+			empty: [modeRow],
+			release: () => held.release({ ...hunks, fileLevelShown: true }),
+			result: modeRow,
+		});
+		update({ sincePending: false, sinceInfo: info(true) });
+		expect(modeRow()).toBeInTheDocument();
+	});
+
+	it("no interdiff (every change new): the row shows, as the hunks say", async () => {
+		setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			{ ...hunks, fileLevelShown: true },
+			"clusters",
+			{ since: 1, sinceInterdiff: "unavailable", sinceInfo: info(false) },
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(
+			await screen.findByText("Mode changed 100644 → 100755"),
+		).toBeInTheDocument();
+		expect(
+			screen.getAllByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toHaveLength(2);
+	});
+
+	it("an image (no hunks read): a spinner holds the row's place until the answer says", async () => {
+		const png = file([{ ...mode, label: "Binary file changed" }], {
+			path: "img/logo.png",
+			binary: true,
+			additions: 0,
+			deletions: 0,
+		});
+		const binary = () => screen.queryByText("Binary file changed");
+		const { user, update } = setup(
+			png,
+			undefined,
+			{ newLineCount: 0, hunks: [] },
+			"clusters",
+			{ since: 1, sincePending: true, sincePieces: [] },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findByTestId("since-notes-loading")).toBeVisible();
+		expect(binary()).toBeNull();
+		update({
+			sincePending: false,
+			sinceInfo: info(true),
+			sinceInterdiff: "available",
+		});
+		expect(await screen.findByText("Binary file changed")).toBeInTheDocument();
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
+	});
+});

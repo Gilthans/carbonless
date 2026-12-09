@@ -2452,9 +2452,11 @@ export function DiffBody(props: {
 	file: FileView;
 	revision: string;
 	/**
-	 * The since view: the file's file-level clusters didn't change since
-	 * the compared patch set, so they have no row here (CAR-444: the full
-	 * diff's alone, even left unreviewed).
+	 * The since view with no hunks read (an image or a diagram: lines hidden): the
+	 * engine's answer doesn't say yet that the file's file-level clusters
+	 * changed since the compared patch set, so they have no row here
+	 * (CAR-444: the full diff's alone, even left unreviewed). With hunks
+	 * read, the hunks say it (FileHunks.fileLevelShown, CAR-503).
 	 */
 	fileLevelHidden?: boolean;
 	/** A cluster's checkbox; in the since view, one piece of it (`piece`, pieces.ts). */
@@ -2618,7 +2620,17 @@ export function DiffBody(props: {
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
-	const fileClusters = props.fileLevelHidden
+	// The since view's file-level rows: only for a change new since
+	// (CAR-444). As the hunks say, so they come with the hunks, under the
+	// same spinner, never shown and then taken away when the answer lands
+	// (CAR-503, principle 8); with none read (an image or a diagram), as the
+	// answer says.
+	const fileLevelHidden =
+		props.from !== undefined &&
+		(linesHidden && !props.linesElsewhere
+			? props.fileLevelHidden === true
+			: read.data?.fileLevelShown !== true);
+	const fileClusters = fileLevelHidden
 		? []
 		: file.clusters.filter((c) => c.kind === "file");
 	// The since view's file-level pieces (a mode or binary put back since,
@@ -3847,7 +3859,7 @@ export function DiffBody(props: {
 						<SinceNotes
 							from={props.from}
 							clusters={
-								props.fileLevelHidden
+								fileLevelHidden
 									? file.clusters.filter((c) => c.kind !== "file")
 									: file.clusters
 							}
