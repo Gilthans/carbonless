@@ -1055,6 +1055,57 @@ test("an entry's book chip opens that book's view; Back returns to the entry, th
 	await expect(g.getByRole("button", { name: "Back" })).toHaveCount(0);
 });
 
+test("a term's card names its books; each opens that book's view, closing the card; Close puts the list back", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}, testInfo) => {
+	await pr(fixture);
+	const a = await startCrb();
+	const name = bookName("Kafka");
+	const book = await createBook(a.url, name);
+	const otherName = bookName("Streams");
+	const other = await createBook(a.url, otherName);
+	await define(a.url, {
+		term: "RoleMap",
+		definition: "Tenant → Role lookup.",
+		books: [other.id, book.id],
+	});
+	await define(a.url, {
+		term: "Entity",
+		definition: "One record.",
+		books: [book.id],
+	});
+	await define(a.url, { term: "IngestQueue", definition: "The inbox." });
+	const section = await openWorker(page, a.url);
+	await press(term(section, LINE(2), "RoleMap"), isMobile);
+	const books = card(page).getByTestId("glossary-card-books");
+	// Both names, "·" between them (sorted by name, so either order).
+	await expect(books).toHaveText(
+		new RegExp(`^(${otherName} · ${name}|${name} · ${otherName})$`),
+	);
+	const open = card(page).getByRole("button", { name: `Open book ${name}` });
+	await expect(open).toHaveText(name);
+	if (isMobile) {
+		expect(await tapHeight(open)).toBeGreaterThanOrEqual(40);
+		await expectNoPageOverflow(page);
+		await page.screenshot({ path: testInfo.outputPath("card-books.png") });
+	}
+	await press(open, isMobile);
+	await expect(card(page)).toHaveCount(0);
+	// The book's view: its header, its terms only, its strip chip pressed.
+	const g = glossary(page);
+	await expect(g.getByTestId("glossary-book-name")).toHaveText(name);
+	await expect(g.getByTestId("glossary-row")).toHaveCount(2);
+	await expect(stripBook(page, name)).toHaveAttribute("aria-pressed", "true");
+	// Closed and opened again: the list as it was, every term.
+	await closePanel(page, isMobile);
+	await openList(page, isMobile);
+	await expect(g.getByTestId("glossary-row")).toHaveCount(3);
+	await expect(stripBook(page, name)).toHaveAttribute("aria-pressed", "false");
+});
+
 test("a book name at the limit truncates in the review picker's title, clear of Close, the page not overflowing", async ({
 	page,
 	pr,

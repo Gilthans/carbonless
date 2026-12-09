@@ -29,7 +29,13 @@ import type {
 import type { PrOverview, SessionInfo } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
 import { CONFIRM_MS, UNDO_ARM_MS } from "../confirmArm";
-import { closeGlossary, openGlossary, setBookFilter } from "./drawerStore";
+import {
+	closeGlossary,
+	openGlossary,
+	setBookFilter,
+	shownGlossaryPane,
+	useBookFilter,
+} from "./drawerStore";
 import { GlossaryCardHost } from "./GlossaryCard";
 import { GlossaryDrawer } from "./GlossaryDrawer";
 import { reviewChoices } from "./ReviewPicker";
@@ -812,6 +818,25 @@ describe("the card", () => {
 		// This review's: no foot.
 		card(ENTRIES, HIDDEN, ID(2));
 		expect(screen.queryByTestId("glossary-card-books")).toBeNull();
+	});
+
+	it("a book's name in the card opens that book's view and closes the card", () => {
+		const filters: (string | null)[] = [];
+		function Probe() {
+			filters.push(useBookFilter());
+			return null;
+		}
+		render(<Probe />);
+		card(ENTRIES, HIDDEN, ID(3));
+		const kafka = screen.getByRole("button", { name: "Open book Kafka" });
+		expect(kafka).toHaveTextContent(/^Kafka$/);
+		fireEvent.click(kafka);
+		expect(screen.queryByRole("dialog", { name: "RoleMap" })).toBeNull();
+		expect(shownGlossaryPane()).toEqual({ kind: "list", restore: null });
+		expect(filters.at(-1)).toBe(KAFKA.id);
+		// Closing puts the list's filter back as it was.
+		act(() => closeGlossary());
+		expect(filters.at(-1)).toBeNull();
 	});
 
 	it("the card's Also in expands the other definition in place", () => {
